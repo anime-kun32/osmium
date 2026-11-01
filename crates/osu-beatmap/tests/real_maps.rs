@@ -67,3 +67,21 @@ fn slider_timing_sane_on_real_maps() {
     }
     eprintln!("checked {n} sliders");
 }
+
+/// Stacking runs on every real map without panics and only produces small counts.
+#[test]
+fn stacking_on_real_maps() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)/Songs");
+    let mut files = vec![];
+    walk(&root, &mut files);
+    let (mut stacked, mut total) = (0, 0);
+    for f in &files {
+        let bm = osu_beatmap::parse(&String::from_utf8_lossy(&fs::read(f).unwrap()));
+        let h = osu_beatmap::stacking::stack_heights(&bm, 0);
+        assert_eq!(h.len(), bm.hit_objects.len());
+        assert!(h.iter().all(|&s| (-20..=20).contains(&s)), "{f:?}");
+        stacked += h.iter().filter(|&&s| s != 0).count();
+        total += h.len();
+    }
+    eprintln!("{stacked}/{total} objects stacked");
+}

@@ -2,6 +2,7 @@
 pub mod curve;
 pub mod difficulty;
 pub mod slider;
+pub mod stacking;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq)]
