@@ -4,4 +4,4 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-lzma-rs = "0.3.0"
+lzma-rs = "0.3"

@@ -137,10 +137,24 @@ pub struct Score {
     pub mode: u8, pub version: i32, pub beatmap_md5: String, pub player: String, pub replay_md5: String,
     pub n300: i16, pub n100: i16, pub n50: i16, pub geki: i16, pub katu: i16, pub miss: i16,
     pub score: i32, pub max_combo: i16, pub perfect: bool, pub mods: i32,
-    pub timestamp_ticks: i64, pub online_id: i64, pub target_practice_acc: Option<f64>,
+    pub timestamp_ticks: i64, pub online_id: i64, pub replay_data: Vec<u8>, pub target_practice_acc: Option<f64>,
 }
 
-/// (version, (beatmap md5, scores)); online id is i64 since 20140721, i32 from 20121008.
+fn read_score(r: &mut Reader) -> R<Score> {
+    let mut s = Score { mode: r.u8()?, version: r.i32()?, beatmap_md5: r.string()?, player: r.string()?, replay_md5: r.string()?, ..Default::default() };
+    s.n300 = r.i16()?; s.n100 = r.i16()?; s.n50 = r.i16()?; s.geki = r.i16()?; s.katu = r.i16()?; s.miss = r.i16()?;
+    s.score = r.i32()?; s.max_combo = r.i16()?; s.perfect = r.bool()?; s.mods = r.i32()?;
+    r.string()?; // hp graph (always empty in practice)
+    s.timestamp_ticks = r.i64()?;
+    let n = r.i32()?; // replay byte array: len>0 => bytes follow, <0 => null
+    if n > 0 { s.replay_data = r.take(n as usize)?.to_vec(); }
+    if s.version >= 20140721 { s.online_id = r.i64()?; } else if s.version >= 20121008 { s.online_id = r.i32()? as i64; }
+    if s.mods & (1 << 23) != 0 { s.target_practice_acc = Some(r.f64()?); }
+    Ok(s)
+}
+
+/// (version, (beatmap md5, scores)); online id is i64 since 20140721, i32 from 20121008, absent before.
+/// Layout verified against stable's reader.
 pub fn parse_scores(b: &[u8]) -> R<(i32, Vec<(String, Vec<Score>)>)> {
     let mut r = Reader::new(b);
     let version = r.i32()?;
@@ -149,19 +163,44 @@ pub fn parse_scores(b: &[u8]) -> R<(i32, Vec<(String, Vec<Score>)>)> {
         let md5 = r.string()?;
         let mut v = vec![];
         for _ in 0..r.i32()? {
-            let mut s = Score { mode: r.u8()?, version: r.i32()?, beatmap_md5: r.string()?, player: r.string()?, replay_md5: r.string()?, ..Default::default() };
-            s.n300 = r.i16()?; s.n100 = r.i16()?; s.n50 = r.i16()?; s.geki = r.i16()?; s.katu = r.i16()?; s.miss = r.i16()?;
-            s.score = r.i32()?; s.max_combo = r.i16()?; s.perfect = r.bool()?; s.mods = r.i32()?;
-            r.string()?; // hp graph (always empty in practice)
-            s.timestamp_ticks = r.i64()?;
-            r.i32()?; // always -1
-            s.online_id = if s.version >= 20140721 { r.i64()? } else { r.i32()? as i64 };
-            if s.mods & (1 << 23) != 0 { s.target_practice_acc = Some(r.f64()?); }
+            let s = read_score(&mut r)?;
             v.push(s);
         }
         out.push((md5, v));
     }
     Ok((version, out))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame { pub time: i32, pub x: f32, pub y: f32, pub buttons: i32 }
+
+#[derive(Debug)]
+pub struct Replay { pub score: Score, pub frames: Vec<Frame>, pub seed: i32 }
+
+/// Decode the LZMA(.lzma header) replay text: `dt|x|y|buttons,` frames, time accumulates; `-12345|0|0|seed` sets the RNG seed.
+/// Mirrors stable's reader.
+pub fn parse_replay_data(compressed: &[u8]) -> io::Result<(Vec<Frame>, i32)> {
+    let mut raw = vec![];
+    lzma_rs::lzma_decompress(&mut io::Cursor::new(compressed), &mut raw).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("lzma: {e:?}")))?;
+    let text = String::from_utf8_lossy(&raw);
+    let (mut frames, mut seed, mut t) = (vec![], 0, 0i32);
+    let bad = |what: &str, f: &str| io::Error::new(io::ErrorKind::InvalidData, format!("bad {what} in frame {f:?}"));
+    for f in text.split(',').filter(|f| !f.is_empty()) {
+        let p: Vec<&str> = f.split('|').collect();
+        if p.len() < 4 { continue; }
+        if p[0] == "-12345" { seed = p[3].parse().map_err(|_| bad("seed", f))?; continue; }
+        t += p[0].parse::<i32>().map_err(|_| bad("time", f))?;
+        frames.push(Frame { time: t, x: p[1].parse().map_err(|_| bad("x", f))?, y: p[2].parse().map_err(|_| bad("y", f))?, buttons: p[3].parse().map_err(|_| bad("buttons", f))? });
+    }
+    Ok((frames, seed))
+}
+
+/// A .osr file = one scores.db entry (same field layout) whose replay byte array is the LZMA frame stream.
+pub fn parse_osr(b: &[u8]) -> io::Result<Replay> {
+    let mut r = Reader::new(b);
+    let score = read_score(&mut r)?;
+    let (frames, seed) = parse_replay_data(&score.replay_data)?;
+    Ok(Replay { score, frames, seed })
 }
 
 #[cfg(test)]
@@ -198,5 +237,41 @@ mod tests {
         let (_, v) = parse_scores(&b).unwrap();
         let sc = &v[0].1[0];
         assert_eq!((sc.n300, sc.score, sc.online_id, sc.target_practice_acc), (300, 123456, 99, Some(0.5)));
+    }
+
+    #[test]
+    fn osr_roundtrip() {
+        let text = "0|256|-500|0,16|100.5|200|1,17|101|201|0,-12345|0|0|31337,";
+        let mut lz = vec![];
+        lzma_rs::lzma_compress(&mut io::Cursor::new(text.as_bytes()), &mut lz).unwrap();
+        let mut b = vec![0u8]; // osu!standard
+        b.extend(20240101i32.to_le_bytes()); b.extend(s("md5")); b.extend(s("me")); b.extend(s("rep"));
+        for x in [10i16, 2, 1, 0, 0, 0] { b.extend(x.to_le_bytes()); }
+        b.extend(5000i32.to_le_bytes()); b.extend(12i16.to_le_bytes()); b.push(0); b.extend(72i32.to_le_bytes()); b.push(0);
+        b.extend(1i64.to_le_bytes()); b.extend((lz.len() as i32).to_le_bytes()); b.extend(&lz); b.extend(77i64.to_le_bytes());
+        let r = parse_osr(&b).unwrap();
+        assert_eq!((r.seed, r.score.mods, r.score.online_id, r.frames.len()), (31337, 72, 77, 3));
+        assert_eq!(r.frames[2], Frame { time: 33, x: 101.0, y: 201.0, buttons: 0 });
+        assert_eq!(r.frames[0].y, -500.0);
+    }
+
+    #[test]
+    fn scores_with_replay_bytes_and_old_version() {
+        let mk = |ver: i32, replay: &[u8], id: &[u8]| {
+            let mut b = ver.to_le_bytes().to_vec();
+            b.extend(1i32.to_le_bytes()); b.extend(s("md5")); b.extend(1i32.to_le_bytes());
+            b.push(0); b.extend(ver.to_le_bytes()); b.extend(s("md5")); b.extend(s("me")); b.extend(s("rep"));
+            for x in [1i16, 2, 3, 4, 5, 6] { b.extend(x.to_le_bytes()); }
+            b.extend(7i32.to_le_bytes()); b.extend(8i16.to_le_bytes()); b.push(1); b.extend(0i32.to_le_bytes()); b.push(0);
+            b.extend(9i64.to_le_bytes());
+            b.extend((if replay.is_empty() { -1 } else { replay.len() as i32 }).to_le_bytes()); b.extend(replay); b.extend(id);
+            b
+        };
+        let (_, v) = parse_scores(&mk(20140721, &[1, 2, 3], &42i64.to_le_bytes())).unwrap();
+        assert_eq!(v[0].1[0].online_id, 42);
+        let (_, v) = parse_scores(&mk(20121008, &[], &7i32.to_le_bytes())).unwrap();
+        assert_eq!(v[0].1[0].online_id, 7);
+        let (_, v) = parse_scores(&mk(20100101, &[], &[])).unwrap();
+        assert_eq!((v[0].1[0].online_id, v[0].1[0].miss, v[0].1[0].perfect), (0, 6, true));
     }
 }
