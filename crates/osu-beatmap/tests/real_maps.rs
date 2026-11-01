@@ -68,7 +68,7 @@ fn slider_timing_sane_on_real_maps() {
     eprintln!("checked {n} sliders");
 }
 
-/// Stacking runs on every real map without panics and only produces small counts.
+/// Stacking runs on every real map without panics and stays bounded (lane-style maps like Insert Coin [Hard] legitimately reach ~100).
 #[test]
 fn stacking_on_real_maps() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)/Songs");
@@ -79,7 +79,7 @@ fn stacking_on_real_maps() {
         let bm = osu_beatmap::parse(&String::from_utf8_lossy(&fs::read(f).unwrap()));
         let h = osu_beatmap::stacking::stack_heights(&bm, 0);
         assert_eq!(h.len(), bm.hit_objects.len());
-        assert!(h.iter().all(|&s| (-20..=20).contains(&s)), "{f:?}");
+        assert!(h.iter().all(|&s| s.abs() <= 200), "{f:?}");
         stacked += h.iter().filter(|&&s| s != 0).count();
         total += h.len();
     }
