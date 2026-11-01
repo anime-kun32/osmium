@@ -8,6 +8,7 @@ pub struct Reader<'a> {
 }
 
 type R<T> = io::Result<T>;
+pub mod replay;
 
 impl<'a> Reader<'a> {
     pub fn new(b: &'a [u8]) -> Self { Self { b, pos: 0 } }
@@ -18,6 +19,7 @@ impl<'a> Reader<'a> {
         self.pos += n;
         Ok(s)
     }
+    pub fn bytes(&mut self, n: usize) -> R<&'a [u8]> { self.take(n) }
     pub fn u8(&mut self) -> R<u8> { Ok(self.take(1)?[0]) }
     pub fn bool(&mut self) -> R<bool> { Ok(self.u8()? != 0) }
     pub fn i16(&mut self) -> R<i16> { Ok(i16::from_le_bytes(self.take(2)?.try_into().unwrap())) }
