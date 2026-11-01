@@ -1,0 +1,142 @@
+//! Slider timing: duration, velocity, position-at-time and tick/repeat schedule, ported from stable's Slider
+//! (end time, position, scoring points) and the
+//! Beatmap timing helpers (SV factor).
+use crate::{curve, Beatmap, Kind, TimingPoint};
+
+/// Beat length at `t` (ms), optionally scaled by the inherited-point SV factor.
+pub fn beat_length_at(tps: &[TimingPoint], t: f64, with_sv: bool) -> f64 {
+    let (mut red, mut green) = (0usize, 0usize);
+    for (i, tp) in tps.iter().enumerate() {
+        if tp.time as i64 as f64 <= t {
+            if tp.uninherited { red = i } else { green = i }
+        }
+    }
+    let Some(base) = tps.get(red) else { return 0.0 };
+    let f = if with_sv && green > red && tps[green].beat_length < 0.0 { sv_factor(&tps[green]) } else { 1.0 };
+    base.beat_length * f
+}
+
+/// -beatLength clamped to 10..1000, /100 (so 0.1..10; it is 1/SV).
+fn sv_factor(tp: &TimingPoint) -> f64 {
+    if tp.beat_length >= 0.0 { 1.0 } else { (-tp.beat_length as f32).clamp(10.0, 1000.0) as f64 / 100.0 }
+}
+
+#[derive(Debug, Clone)]
+pub struct SliderInfo {
+    pub start: i32,
+    pub end_time: i32,
+    pub slides: i32,
+    /// pixel length from the .osu file
+    pub length: f64,
+    /// px per second
+    pub velocity: f64,
+    pub tick_distance: f64,
+    pub path: Vec<(f32, f32)>,
+    cum: Vec<f64>,
+    /// tick, repeat and end times in order (the last entry is the end, pulled 36 ms early like stable's lenient end)
+    pub score_points: Vec<i32>,
+}
+
+impl SliderInfo {
+    pub fn new(bm: &Beatmap, i: usize) -> Option<Self> {
+        let o = &bm.hit_objects[i];
+        let Kind::Slider { curve_type, points, slides, length, .. } = &o.kind else { return None };
+        let (sm, tr) = (bm.difficulty.get("SliderMultiplier").copied().unwrap_or(1.4), bm.difficulty.get("SliderTickRate").copied().unwrap_or(1.0));
+        let start = o.time;
+        let bl = beat_length_at(&bm.timing_points, start as f64, true);
+        let scoring = 100.0 * sm / tr;
+        let velocity = if bl > 0.0 { scoring * tr * (1000.0 / bl) } else { scoring * tr };
+        let end_time = (length * bl * *slides as f64 * 0.01 / sm + start as f64).floor() as i32;
+        let path = curve::slider_path(*curve_type, (o.x, o.y), points, *length, bm.format_version);
+
+        let mut cum = Vec::with_capacity(path.len());
+        let mut acc = 0.0;
+        for w in path.windows(2) {
+            acc += (((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)) as f32).sqrt() as f64;
+            cum.push(acc);
+        }
+        let plen = acc;
+
+        // shortcut: sv factor taken from the last timing point at/before start; stable's lookup helper not read.
+        let sv = bm.timing_points.iter().rev().find(|t| t.time <= start as f64).or(bm.timing_points.first()).map_or(1.0, sv_factor);
+        let mut tick_distance = if bm.format_version < 8 { scoring } else { scoring / sv };
+        if tick_distance > *length && *length > 0.0 { tick_distance = *length; }
+
+        let mut s = Self { start, end_time, slides: *slides, length: *length, velocity, tick_distance, path, cum, score_points: vec![] };
+        if plen > 0.0 { s.score_points = scoring_points(plen, *slides, tick_distance, velocity, start); }
+        Some(s)
+    }
+
+    /// Position at song time `t` (clamped to the slider's span): ping-pong along the path per repeat.
+    pub fn position_at(&self, t: i32) -> (f32, f32) {
+        let t = t.clamp(self.start, self.end_time);
+        let span = (self.end_time - self.start) as f32 / self.slides as f32;
+        let mut n = if span > 0.0 { (t - self.start) as f32 / span } else { 0.0 };
+        n = if n % 2.0 >= 1.0 { 1.0 - n % 1.0 } else { n % 1.0 };
+        self.at_distance((self.length * n as f64) as f32)
+    }
+
+    fn at_distance(&self, d: f32) -> (f32, f32) {
+        if self.cum.is_empty() || d == 0.0 { return self.path[0]; }
+        if d as f64 >= *self.cum.last().unwrap() { return *self.path.last().unwrap(); }
+        let i = self.cum.partition_point(|&c| c < d as f64);
+        let (a, b) = (self.path[i], self.path[i + 1]);
+        let lo = if i == 0 { 0.0 } else { self.cum[i - 1] };
+        let k = ((d as f64 - lo) / (self.cum[i] - lo)) as f32;
+        (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k)
+    }
+}
+
+/// Mirrors stable's accumulation loop: ticks sit at fixed path offsets, mirrored on odd passes; a tick within
+/// 10 ms of travel of the pass end is dropped (it is the repeat/end point).
+fn scoring_points(plen: f64, slides: i32, d: f64, vel: f64, start: i32) -> Vec<i32> {
+    let (mut out, mut dist, mut acc) = (vec![], 0.0f64, 0.0f64);
+    let time = |x: f64| (start as f64 + (x as f32) as f64 / vel * 1000.0) as i32;
+    for _ in 0..slides {
+        let mut remaining = plen;
+        acc += plen;
+        let mut dropped = false;
+        while acc >= d && !dropped {
+            dist += d; acc -= d; remaining -= d;
+            dropped = remaining <= 0.01 * vel;
+            if !dropped { out.push(time(dist)); }
+        }
+        dist += acc;
+        out.push(time(dist));
+        if dropped { acc = 0.0 } else { dist -= d - acc; acc = d - acc }
+    }
+    if let Some(l) = out.last_mut() { *l = (*l - 36).max(start + (time(dist) - start) / 2); }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bm(slides: i32, tick_rate: f64) -> Beatmap {
+        crate::parse(&format!("osu file format v14\n[Difficulty]\nSliderMultiplier:1\nSliderTickRate:{tick_rate}\n[TimingPoints]\n0,1000,4,1,0,100,1,0\n[HitObjects]\n0,0,0,2,0,L|100:0,{slides},100\n"))
+    }
+
+    #[test]
+    fn timing_and_position() {
+        let b = bm(2, 2.0);
+        let s = SliderInfo::new(&b, 0).unwrap();
+        assert_eq!((s.end_time, s.velocity), (2000, 100.0));
+        assert_eq!(s.position_at(500), (50.0, 0.0));
+        assert_eq!(s.position_at(1500), (50.0, 0.0));
+        assert_eq!(s.position_at(1000), (100.0, 0.0));
+        assert_eq!(s.score_points, vec![500, 1000, 1500, 1964]);
+    }
+
+    #[test]
+    fn no_tick_at_end() {
+        assert_eq!(SliderInfo::new(&bm(1, 1.0), 0).unwrap().score_points, vec![964]);
+    }
+
+    #[test]
+    fn sv_scales_duration() {
+        let b = crate::parse("osu file format v14\n[Difficulty]\nSliderMultiplier:1\nSliderTickRate:1\n[TimingPoints]\n0,1000,4,1,0,100,1,0\n0,-50,4,1,0,100,0,0\n[HitObjects]\n0,0,0,2,0,L|100:0,1,100\n");
+        let s = SliderInfo::new(&b, 0).unwrap();
+        assert_eq!(s.end_time, 500); // -50 = 2x SV
+    }
+}

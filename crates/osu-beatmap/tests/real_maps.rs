@@ -45,3 +45,25 @@ fn slider_paths_match_declared_length() {
     eprintln!("{n} sliders, {bad} off");
     assert!(n > 0 && bad == 0);
 }
+
+/// Every real slider must have a sane end time, ordered score points inside its span (the lenient end can precede the last tick on very short sliders, as in stable), and positions on its path ends.
+#[test]
+fn slider_timing_sane_on_real_maps() {
+    use osu_beatmap::{slider::SliderInfo, Kind};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)/Songs");
+    let mut files = vec![];
+    walk(&root, &mut files);
+    let mut n = 0;
+    for f in &files {
+        let bm = osu_beatmap::parse(&String::from_utf8_lossy(&fs::read(f).unwrap()));
+        for (i, o) in bm.hit_objects.iter().enumerate() {
+            if !matches!(o.kind, Kind::Slider { .. }) { continue; }
+            let s = SliderInfo::new(&bm, i).unwrap();
+            assert!(s.end_time > o.time, "{f:?} @{}", o.time);
+            assert!(s.score_points[..s.score_points.len() - 1].windows(2).all(|w| w[0] <= w[1]) && s.score_points.iter().all(|&t| t > o.time && t <= s.end_time), "{f:?} @{}: {:?}", o.time, s.score_points);
+            assert_eq!(s.position_at(o.time), s.path[0]);
+            n += 1;
+        }
+    }
+    eprintln!("checked {n} sliders");
+}

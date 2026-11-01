@@ -1,5 +1,7 @@
 //! .osu parser. Format per stable's Beatmap writer.
 pub mod curve;
+pub mod difficulty;
+pub mod slider;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq)]
