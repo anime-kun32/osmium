@@ -79,7 +79,7 @@ fn stacking_on_real_maps() {
         let bm = osu_beatmap::parse(&String::from_utf8_lossy(&fs::read(f).unwrap()));
         let h = osu_beatmap::stacking::stack_heights(&bm, 0);
         assert_eq!(h.len(), bm.hit_objects.len());
-        assert!(h.iter().all(|&s| s.abs() <= 200), "{f:?}");
+        assert!(h.iter().all(|&s| s.abs() <= 150), "{f:?}");
         stacked += h.iter().filter(|&&s| s != 0).count();
         total += h.len();
     }

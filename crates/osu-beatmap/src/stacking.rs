@@ -91,6 +91,8 @@ fn run(o: &[O], threshold: f32, version: i32) -> Vec<i32> {
 
 /// Stack count per hit object (osu!standard only; other modes return zeros).
 pub fn stack_heights(bm: &Beatmap, mods: i32) -> Vec<i32> {
+    // stable returns early unless PlayModes.Osu
+    if bm.general.get("Mode").is_some_and(|m| m.trim() != "0") { return vec![0; bm.hit_objects.len()]; }
     let d = |k: &str, def: f64| bm.difficulty.get(k).copied().unwrap_or(def);
     let ar = bm.difficulty.get("ApproachRate").copied().unwrap_or(d("OverallDifficulty", 5.0));
     let df = difficulty::compute(d("CircleSize", 5.0), d("OverallDifficulty", 5.0), ar, d("SliderMultiplier", 1.4), d("SliderTickRate", 1.0), mods);
