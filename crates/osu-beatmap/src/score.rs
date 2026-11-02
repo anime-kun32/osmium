@@ -58,6 +58,37 @@ pub fn hit_score(base: i32, combo: i32, difficulty_multiplier: i32, mod_multipli
     base + ((combo - 1).max(0) as f64 * ((base / 25) as f64 * (difficulty_multiplier as f64 * mod_multiplier))) as i32
 }
 
+/// Scale by playback rate (DT 1.5x, HT 0.75x). Nightcore always carries DT.
+pub fn to_rate(v: f64, mods: i32) -> f64 {
+    if mods & Mods::DOUBLE_TIME != 0 { v * 1.5 } else if mods & Mods::HALF_TIME != 0 { v * 0.75 } else { v }
+}
+
+/// Inverse of `to_rate` (e.g. song-time ms -> real-time ms).
+pub fn from_rate(v: f64, mods: i32) -> f64 {
+    if mods & Mods::DOUBLE_TIME != 0 { v / 1.5 } else if mods & Mods::HALF_TIME != 0 { v / 0.75 } else { v }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grade { F, D, C, B, A, S, SH, X, XH }
+
+/// std accuracy as stable computes it: (50*n50 + 100*n100 + 300*n300) / (300 * (n300+n100+n50+miss)), f32.
+pub fn accuracy(n300: i32, n100: i32, n50: i32, miss: i32) -> f32 {
+    let total = n300 + n100 + n50 + miss;
+    (n50 * 50 + n100 * 100 + n300 * 300) as f32 / (total * 300) as f32
+}
+
+/// std grade: based on the 300 ratio and 50 ratio; Hidden/Flashlight upgrade S/X to the silver variants.
+pub fn grade(n300: i32, n100: i32, n50: i32, miss: i32, mods: i32) -> Grade {
+    let total = (n300 + n100 + n50 + miss) as f32;
+    let (r300, r50) = (n300 as f32 / total, n50 as f32 / total);
+    let silver = mods & (Mods::HIDDEN | Mods::FLASHLIGHT) != 0;
+    if r300 == 1.0 { return if silver { Grade::XH } else { Grade::X } }
+    if r300 as f64 > 0.9 && r50 as f64 <= 0.01 && miss == 0 { return if silver { Grade::SH } else { Grade::S } }
+    if (r300 as f64 > 0.8 && miss == 0) || r300 as f64 > 0.9 { return Grade::A }
+    if (r300 as f64 > 0.7 && miss == 0) || r300 as f64 > 0.8 { return Grade::B }
+    if r300 as f64 > 0.6 { Grade::C } else { Grade::D }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,5 +111,20 @@ mod tests {
         assert!((mod_multiplier(Mods::HIDDEN | Mods::HARD_ROCK | Mods::DOUBLE_TIME, false) - 1.06 * 1.06 * 1.12).abs() < 1e-12);
         assert_eq!(mod_multiplier(Mods::RELAX, false), 0.0);
         assert!((mod_multiplier(Mods::HARD_ROCK | Mods::NO_FAIL, true) - 1.1).abs() < 1e-12);
+    }
+
+    #[test]
+    fn accuracy_grade_rate() {
+        assert_eq!(accuracy(10, 0, 0, 0), 1.0);
+        assert!((accuracy(8, 1, 0, 1) - 2500.0 / 3000.0).abs() < 1e-6);
+        assert_eq!(grade(10, 0, 0, 0, 0), Grade::X);
+        assert_eq!(grade(10, 0, 0, 0, Mods::HIDDEN), Grade::XH);
+        assert_eq!(grade(95, 5, 0, 0, 0), Grade::S);
+        assert_eq!(grade(95, 3, 2, 0, 0), Grade::A); // 2% fifties disqualify S
+        assert_eq!(grade(85, 15, 0, 0, 0), Grade::A);
+        assert_eq!(grade(85, 14, 0, 1, 0), Grade::B); // miss: needs >90% for A
+        assert_eq!(grade(65, 35, 0, 0, 0), Grade::C);
+        assert_eq!(grade(50, 50, 0, 0, 0), Grade::D);
+        assert_eq!((to_rate(100.0, Mods::DOUBLE_TIME), from_rate(150.0, Mods::DOUBLE_TIME), to_rate(100.0, Mods::HALF_TIME)), (150.0, 100.0, 75.0));
     }
 }
