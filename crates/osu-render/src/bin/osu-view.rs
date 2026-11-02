@@ -31,7 +31,8 @@ fn main() {
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &builtin, hires: true };
         let sprites = osu_render::skinned::Sprites::load(&skin).expect("default sprites");
         let (w, h) = (a.get(5).and_then(|s| s.parse().ok()).unwrap_or(1280), a.get(6).and_then(|s| s.parse().ok()).unwrap_or(720));
-        let buf = Scene::new(&load(&a[2]), 0).render_skinned(a[3].parse().expect("time_ms"), w, h, &sprites);
+        let mods: i32 = std::env::var("OSU_MODS").ok().and_then(|v| v.parse().ok()).unwrap_or(0); // mod bitmask, e.g. 2048 = Auto
+        let buf = Scene::new(&load(&a[2]), mods).render_skinned(a[3].parse().expect("time_ms"), w, h, &sprites);
         std::fs::write(&a[4], to_ppm(&buf, w, h)).expect("write");
         return;
     }

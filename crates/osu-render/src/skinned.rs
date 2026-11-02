@@ -7,7 +7,7 @@ use super::*;
 use crate::{hitcircle, slider_body};
 use osu_assets::{Image, SkinLookup};
 
-pub struct Sprites { circle: Sp, overlay: Sp, approach: Sp, ball: Sp, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, tick: Sp, arrow: Sp, digits: Vec<Sp>, hit300: Option<Sp>, font: Vec<(char, Sp)>, bar: Option<(Sp, Sp, Sp)> }
+pub struct Sprites { circle: Sp, overlay: Sp, approach: Sp, ball: Sp, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, tick: Sp, arrow: Sp, digits: Vec<Sp>, hit300: Option<Sp>, font: Vec<(char, Sp)>, bar: Option<(Sp, Sp, Sp)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, mod_icons: Vec<(i32, Sp)> }
 struct Sp { img: Image, scale: u32 }
 
 impl Sprites {
@@ -16,6 +16,9 @@ impl Sprites {
         Some(Self {
             circle: get("hitcircle")?, overlay: get("hitcircleoverlay")?, approach: get("approachcircle")?,
             ball: get("sliderb0")?, ball_spec: get("sliderb-spec"), ball_nd: get("sliderb-nd"), follow: get("sliderfollowcircle")?, tick: get("sliderscorepoint")?, arrow: get("reversearrow")?, hit300: get("hit300"),
+            pie: get("circularmetre"), key: get("inputoverlay-key"), key_bg: get("inputoverlay-background"),
+            mod_icons: [(1, "nofail"), (2, "easy"), (8, "hidden"), (0x10, "hardrock"), (0x20, "suddendeath"), (0x40, "doubletime"), (0x80, "relax"), (0x100, "halftime"), (0x200, "nightcore"), (0x400, "flashlight"), (0x800, "autoplay"), (0x1000, "spunout"), (0x2000, "relax2"), (0x4000, "perfect")]
+                .iter().filter_map(|&(b, n)| get(&format!("selection-mod-{n}")).map(|s| (b, s))).collect(),
             bar: get("scorebar-bg").zip(get("scorebar-colour")).zip(get("scorebar-marker")).map(|((a, b), c)| (a, b, c)),
             font: ('0'..='9').map(|c| (c, format!("score-{c}"))).chain([('.', "score-dot".into()), ('%', "score-percent".into()), (',', "score-comma".into()), ('x', "score-x".into())]).filter_map(|(c, n)| get(&n).map(|s| (c, s))).collect(),
             digits: (0..10).map(|d| get(&format!("default-{d}"))).collect::<Option<_>>()?,
@@ -204,6 +207,43 @@ impl Scene {
             let cw = col.img.w as f32 / col.scale as f32 * 0.625;
             blit(&mut buf, w, h, mk, (7.5 + cw) * ratio, 10.625 * ratio, ratio, 0.625, (255, 255, 255), 1.0);
         }
+        // song-progress pie: `circularmetre` ring centred at accuracy pos + (width*0.625*scale + 24, height/2), wedge radius 10 virtual from 12 o'clock, white alpha 0.6
+        if let Some(pie) = &sp.pie {
+            let vw = w as f32 / ratio;
+            let acc_mult = 0.96 * 0.6 * 0.625;
+            let aw = hud_width(sp, "100.00%", acc_mult);
+            let ah = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32) * acc_mult;
+            let (pcx, pcy) = ((vw - 6.0 - aw - 24.0) * ratio, (46.0 * 0.96 * 0.625 + ah / 2.0) * ratio);
+            blit(&mut buf, w, h, pie, pcx, pcy, ratio, 0.625, (255, 255, 255), 0.6);
+            let p = ((t - self.span.0) as f32 / (self.span.1 - self.span.0).max(1) as f32).clamp(0.0, 1.0);
+            if p > 0.0 {
+                let r = 10.0 * ratio;
+                let a0 = -std::f32::consts::FRAC_PI_2;
+                for y in ((pcy - r).floor().max(0.0) as usize)..=((pcy + r).ceil().min(h as f32 - 1.0) as usize) {
+                    for x in ((pcx - r).floor().max(0.0) as usize)..=((pcx + r).ceil().min(w as f32 - 1.0) as usize) {
+                        let (dx, dy) = (x as f32 + 0.5 - pcx, y as f32 + 0.5 - pcy);
+                        if dx * dx + dy * dy > r * r { continue }
+                        let ang = (dy.atan2(dx) - a0).rem_euclid(std::f32::consts::TAU);
+                        if ang <= p * std::f32::consts::TAU { buf[y * w + x] = over(buf[y * w + x], [255.0, 255.0, 255.0], 1.0, 0.6) }
+                    }
+                }
+            }
+        }
+        // key overlay: background rotated 90° at (W, H/2-40) scale (1.05,1); keys K1,K2,M1,M2 at x=W-15, y = H/2-40+19+29.5*i. Key labels/counters need a text font (not ported); keys drawn idle
+        if let (Some(bg), Some(key)) = (&sp.key_bg, &sp.key) {
+            let vw = w as f32 / ratio;
+            let top = 240.0 - 40.0;
+            let (bw, bh) = (bg.img.w as f32 / bg.scale as f32 * 0.625, bg.img.h as f32 / bg.scale as f32 * 0.625);
+            blit_rot(&mut buf, w, h, bg, (vw - bh / 2.0) * ratio, (top + bw * 1.05 / 2.0) * ratio, ratio, 0.625 * 1.025, std::f32::consts::FRAC_PI_2, 1.0);
+            for i in 0..4 { blit(&mut buf, w, h, key, (vw - 15.0) * ratio, (top + 19.0 + 29.5 * i as f32) * ratio, ratio, 0.625, (255, 255, 255), 1.0) }
+        }
+        // mod icons (replay path): `selection-mod-<name>` centred at (30 + 10*i from the right edge, 94), depth-ordered; persistent in replays
+        let mut mx = 30.0;
+        for (bit, icon) in &sp.mod_icons {
+            if self.mods & bit == 0 || (*bit == 0x40 && self.mods & 0x200 != 0) { continue }
+            blit(&mut buf, w, h, icon, (w as f32 / ratio - mx) * ratio, 94.0 * ratio, ratio, 0.625, (255, 255, 255), 1.0);
+            mx -= 50.0;
+        }
         // HUD score + accuracy (perfect-play assumption): ctor — right-aligned at field right - 6, y 0, scale 0.96 * 0.625; accuracy below at 0.6x
         let score = self.score_at(t);
         let vw = w as f32 / ratio;
@@ -241,6 +281,12 @@ fn hud_text(buf: &mut [u32], w: usize, h: usize, sp: &Sprites, text: &str, x: f3
         blit(buf, w, h, g, cx + gwp / 2.0, y + ghp / 2.0, ratio, mult, (255, 255, 255), 1.0);
         cx += (gw(g) - OVERLAP) * mult * ratio;
     }
+}
+
+/// Width in virtual px of `hud_text` output (same advance rule).
+fn hud_width(sp: &Sprites, text: &str, mult: f32) -> f32 {
+    let g: Vec<f32> = text.chars().filter_map(|c| sp.font.iter().find(|(f, _)| *f == c).map(|(_, g)| g.img.w as f32 / g.scale as f32)).collect();
+    g.iter().map(|w| (w - 2.0) * mult).sum::<f32>() + 2.0 * mult
 }
 
 /// Combo number: `default-N` sprites at 0.8 text scale, advance = width - overlap (overlap -2 default per SkinOsu; unverified).

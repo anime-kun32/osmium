@@ -12,7 +12,7 @@ const DEFAULT_COLOURS: [(u8, u8, u8); 4] = [(255, 192, 0), (0, 202, 0), (18, 124
 struct Obj { x: f32, y: f32, start: i32, end: i32, colour: (u8, u8, u8), combo_no: i32, slider: Option<SliderInfo> }
 
 pub struct Scene { objs: Vec<Obj>, /// (time, score after, combo after) under perfect play
-    timeline: Vec<(i32, i32, i32)>, preempt: i32, fade_in: i32, radius: f32, stack_offset: f32 }
+    timeline: Vec<(i32, i32, i32)>, mods: i32, span: (i32, i32), preempt: i32, fade_in: i32, radius: f32, stack_offset: f32 }
 
 /// Score/combo checkpoints if every object is hit perfectly (no replay yet).
 /// shortcut: slider pieces (head/tick/repeat/end) are flat 30/10/30/30 and the 300 final uses the combo bonus — my reading of stable, unverified; spinners score 0.
@@ -63,7 +63,8 @@ impl Scene {
             Obj { x: h.x as f32 - off, y: h.y as f32 - off, start: h.time, end, colour: colours[(ci + colours.len() - 1) % colours.len()], combo_no: n, slider }
         }).collect();
         let timeline = perfect_timeline(bm, &objs, d("HPDrainRate", 5.0) as f32, d("OverallDifficulty", 5.0) as f32, d("CircleSize", 5.0) as f32, mods);
-        Self { objs, timeline, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0 }
+        let span = (objs.first().map_or(0, |o| o.start), objs.iter().map(|o| o.end).max().unwrap_or(0));
+        Self { objs, timeline, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0 }
     }
 
     /// (score, combo) under perfect play at song time `t`.
