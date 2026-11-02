@@ -1,5 +1,6 @@
 //! usage: osu-view <map.osu> <time_ms> <out.ppm> [w h]      (headless frame dump)
 //!        osu-view --skinned <install-dir> <map.osu> <time_ms> <out.ppm> [w h]   (real sprites from the install; out.ppm is gitignored)
+//!        osu-view --video <install-dir> <map.osu> <out.mp4> [w h fps]   (perfect play + map audio via ffmpeg; no hitsounds)
 //!        osu-view --window <map.osu>                        (needs `--features window`; plays in real time from the first object)
 use osu_render::{to_ppm, Scene};
 
@@ -21,8 +22,49 @@ fn window(path: &str) {
     }
 }
 
+fn video(a: &[String]) {
+    use osu_assets::{Resources, SkinLookup};
+    use std::io::Write;
+    let inst = std::path::Path::new(&a[1]);
+    let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).expect("open dll")).collect();
+    let builtin: Vec<&Resources> = res.iter().collect();
+    let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &builtin, hires: true };
+    let sprites = osu_render::skinned::Sprites::load(&skin).expect("default sprites");
+    let n = |i: usize, d: usize| a.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
+    let (w, h, fps) = (n(4, 1280), n(5, 720), n(6, 60));
+    let bm = load(&a[2]);
+    let scene = Scene::new(&bm, 0);
+    let first = bm.hit_objects.first().map_or(0, |o| o.time);
+    let last = bm.hit_objects.iter().map(|o| match o.kind { osu_beatmap::Kind::Spinner { end_time } => end_time.max(o.time), _ => o.time }).max().unwrap_or(0);
+    // shortcut: end of a trailing slider is not included, +4 s tail covers typical maps
+    let (start, end) = ((first - 2000).max(0), last + 4000);
+    let audio = std::path::Path::new(&a[2]).parent().unwrap().join(bm.general.get("AudioFilename").expect("AudioFilename"));
+    let mut ff = std::process::Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
+        .args(["-ss", &format!("{:.3}", start as f64 / 1000.0), "-i"]).arg(audio)
+        .args(["-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"]).arg(&a[3])
+        .stdin(std::process::Stdio::piped()).spawn().expect("spawn ffmpeg");
+    let mut sink = ff.stdin.take().unwrap();
+    let total = ((end - start) as usize * fps / 1000).max(1);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    for chunk in (0..total).collect::<Vec<_>>().chunks(threads * 2) {
+        let frames: Vec<Vec<u8>> = std::thread::scope(|sc| {
+            let hs: Vec<_> = chunk.chunks(2).map(|c| { let (scene, sprites) = (&scene, &sprites); sc.spawn(move || c.iter().map(|&i| {
+                let buf = scene.render_skinned(start + (i * 1000 / fps) as i32, w, h, sprites);
+                buf.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect::<Vec<u8>>()
+            }).collect::<Vec<_>>()) }).collect();
+            hs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+        });
+        for f in frames { sink.write_all(&f).expect("ffmpeg pipe") }
+        eprint!("\r{}/{total}", chunk.last().unwrap() + 1);
+    }
+    drop(sink);
+    assert!(ff.wait().unwrap().success(), "ffmpeg failed");
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
+    if a.first().map(String::as_str) == Some("--video") { return video(&a) }
     if a.first().map(String::as_str) == Some("--skinned") {
         use osu_assets::{Resources, SkinLookup};
         let inst = std::path::Path::new(&a[1]);
