@@ -14,6 +14,8 @@ struct Obj { x: f32, y: f32, start: i32, end: i32, colour: (u8, u8, u8), combo_n
 pub struct Scene { objs: Vec<Obj>, judged: Judged,
     /// per object: (time, code) of its circle / slider-final / spinner result
     results: Vec<Option<(i32, i32)>>,
+    /// per slider: time its head was hit
+    head_hit: Vec<Option<i32>>,
     mods: i32, span: (i32, i32), preempt: i32, fade_in: i32, radius: f32, stack_offset: f32, windows: (i32, i32, i32) }
 
 impl Scene {
@@ -21,7 +23,9 @@ impl Scene {
     pub fn new(bm: &Beatmap, mods: i32) -> Self { Self::with_inputs(bm, mods, &judge::auto_inputs(bm, mods)) }
 
     /// Play driven by recorded inputs (replay frames in absolute song ms).
-    pub fn with_inputs(bm: &Beatmap, mods: i32, inputs: &[Input]) -> Self {
+    pub fn with_inputs(bm: &Beatmap, mods: i32, inputs: &[Input]) -> Self { Self::with_replay(bm, mods, inputs, judge::Opts::default()) }
+
+    pub fn with_replay(bm: &Beatmap, mods: i32, inputs: &[Input], opts: judge::Opts) -> Self {
         let d = |k: &str, def: f64| bm.difficulty.get(k).copied().unwrap_or(def);
         let df = difficulty::compute(d("CircleSize", 5.0), d("OverallDifficulty", 5.0), bm.difficulty.get("ApproachRate").copied().unwrap_or(d("OverallDifficulty", 5.0)), d("SliderMultiplier", 1.4), d("SliderTickRate", 1.0), mods);
         let stacks = stacking::stack_heights(bm, mods);
@@ -35,11 +39,15 @@ impl Scene {
             let end = match &h.kind { Kind::Slider { .. } => slider.as_ref().map_or(h.time, |s| s.end_time), Kind::Spinner { end_time } | Kind::Hold { end_time } => *end_time, Kind::Circle => h.time };
             Obj { x: h.x as f32 - off, y: h.y as f32 - off, start: h.time, end, colour: colours[(ci + colours.len() - 1) % colours.len()], combo_no: n, slider }
         }).collect();
-        let judged = judge::judge(bm, mods, inputs);
+        let judged = judge::judge_with(bm, mods, inputs, opts);
         let mut results = vec![None; objs.len()];
-        for e in &judged.events { if matches!(e.part, Part::Circle | Part::Final | Part::Spin) { results[e.obj] = Some((e.t, e.code)) } }
+        let mut head_hit = vec![None; objs.len()];
+        for e in &judged.events {
+            if matches!(e.part, Part::Circle | Part::Final | Part::Spin) { results[e.obj] = Some((e.t, e.code)) }
+            if e.part == Part::Head && e.code > 0 { head_hit[e.obj] = Some(e.t) }
+        }
         let span = (objs.first().map_or(0, |o| o.start), objs.iter().map(|o| o.end).max().unwrap_or(0));
-        Self { objs, judged, results, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50) }
+        Self { objs, judged, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50) }
     }
 
     pub fn score_at(&self, t: i32) -> i32 { self.judged.score_at(t) }

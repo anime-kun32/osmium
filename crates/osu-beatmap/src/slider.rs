@@ -67,13 +67,19 @@ impl SliderInfo {
         Some(s)
     }
 
-    /// Position at song time `t` (clamped to the slider's span): ping-pong along the path per repeat.
+    /// Position at song time `t` (clamped to the slider's span). Stable moves the ball along the polyline at `velocity`
+    /// with passes chained back to back (segment durations = 1000*len/velocity), so a pass lasts
+    /// polyline_length/velocity, not (end-start)/slides; the ball rests at the end of the last pass.
     pub fn position_at(&self, t: i32) -> (f32, f32) {
+        let plen = self.cum.last().copied().unwrap_or(0.0);
         let t = t.clamp(self.start, self.end_time);
-        let span = (self.end_time - self.start) as f32 / self.slides as f32;
-        let mut n = if span > 0.0 { (t - self.start) as f32 / span } else { 0.0 };
-        n = if n % 2.0 >= 1.0 { 1.0 - n % 1.0 } else { n % 1.0 };
-        self.at_distance((self.length * n as f64) as f32)
+        if plen <= 0.0 || self.velocity <= 0.0 { return self.path[0]; }
+        let pass = plen / self.velocity * 1000.0;
+        let el = (t - self.start) as f64;
+        let k = ((el / pass).floor() as i32).min(self.slides - 1);
+        let d = (self.velocity * (el - k as f64 * pass) / 1000.0).min(plen);
+        let d = if k % 2 == 1 { plen - d } else { d };
+        self.at_distance(d as f32)
     }
 
     fn at_distance(&self, d: f32) -> (f32, f32) {

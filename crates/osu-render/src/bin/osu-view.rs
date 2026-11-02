@@ -40,7 +40,7 @@ fn main() {
                 let mods = if std::env::var("OSU_MODS").is_ok() { mods } else { r.score.mods };
                 let mut t = 0i64;
                 let inputs: Vec<_> = r.frames.iter().map(|f| { t += f.dt; osu_beatmap::judge::Input { t: t as i32, x: f.x, y: f.y, keys: f.keys & 15 } }).collect();
-                Scene::with_inputs(&bm, mods, &inputs)
+                Scene::with_replay(&bm, mods, &inputs, osu_beatmap::judge::Opts { version: r.score.version })
             }
             Err(_) => Scene::new(&bm, mods),
         };
