@@ -39,7 +39,7 @@ pub struct Difficulty {
 pub fn compute(cs: f64, od: f64, ar: f64, slider_multiplier: f64, tick_rate: f64, mods: i32) -> Difficulty {
     let preempt = difficulty_range(ar, 1800.0, 1200.0, 450.0, mods) as i32;
     // stable: (gamefield width 640 / 8) * (1 - 0.7*scale) is the 640-space diameter = 64 in 512-space;
-    // radius = 32 * (1 - 0.7*scale) == 54.4 - 4.48*CS (the well-known formula). Width 640 is assumed, not read.
+    // radius = 32 * (1 - 0.7*scale) * 1.00041 (stable: D/2/ratio*1.00041f; D = playfieldWidth/8*(1-0.7*scale), width = 512*ratio so it cancels). ~54.4 - 4.48*CS.
     let scale = (adjust(cs, 1.3, mods) - 5.0) / 5.0;
     Difficulty {
         preempt,
@@ -48,7 +48,7 @@ pub fn compute(cs: f64, od: f64, ar: f64, slider_multiplier: f64, tick_rate: f64
         hit100: difficulty_range(od, 140.0, 100.0, 60.0, mods) as i32,
         hit50: difficulty_range(od, 200.0, 150.0, 100.0, mods) as i32,
         spinner_ratio: difficulty_range(od, 3.0, 5.0, 7.5, mods),
-        circle_radius: 32.0 * (1.0 - 0.7 * scale),
+        circle_radius: 32.0 * (1.0 - 0.7 * scale) * 1.00041_f32 as f64,
         scoring_distance: 100.0 * slider_multiplier / tick_rate,
     }
 }
@@ -89,7 +89,7 @@ mod tests {
         let d = compute(4.0, 8.0, 9.0, 1.4, 1.0, 0);
         assert_eq!((d.hit300, d.hit100, d.hit50), (32, 76, 120));
         assert_eq!((d.preempt, d.fade_in), (600, 400));
-        assert!((d.circle_radius - (54.4 - 4.48 * 4.0)).abs() < 1e-9);
+        assert!((d.circle_radius - (54.4 - 4.48 * 4.0) * 1.00041).abs() < 1e-3);
         assert_eq!(d.scoring_distance, 140.0);
     }
 
@@ -99,7 +99,7 @@ mod tests {
         let d = compute(4.0, 5.0, 8.0, 1.0, 1.0, HARD_ROCK);
         assert_eq!(d.preempt, 450);
         assert_eq!(d.hit300, (50.0 - 30.0 * 0.4) as i32);
-        assert!((d.circle_radius - (54.4 - 4.48 * 5.2)).abs() < 1e-9);
+        assert!((d.circle_radius - (54.4 - 4.48 * 5.2) * 1.00041).abs() < 1e-3);
         // EZ halves AR
         assert_eq!(compute(5.0, 5.0, 8.0, 1.0, 1.0, EASY).preempt, 1320);
     }
