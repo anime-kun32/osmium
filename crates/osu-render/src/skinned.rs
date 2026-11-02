@@ -281,14 +281,19 @@ impl Scene {
         // health bar: ctor, marker-skin path: bg at (0,0), colour at (7.5,7.8) cropped to HP/200 of its width, marker centred at x=(7.5+cropW/1.6), y=10.625; sprites at 1/1.6
         if let Some((bg, col, mk)) = &sp.bar {
             let k = 0.625 * ratio;
-            let tl = |s: &Sp, x: f32, y: f32, buf: &mut [u32]| blit(buf, w, h, s, x * ratio + s.img.w as f32 / s.scale as f32 * k / 2.0, y * ratio + s.img.h as f32 / s.scale as f32 * k / 2.0, ratio, 0.625, (255, 255, 255), 1.0);
-            tl(bg, 0.0, 0.0, &mut buf);
+            // low-HP tint of colour bar + marker (std only): HP<40 Black->Red by (40-hp)/40, HP<100 White->Black by (100-hp)/100; pulse not ported
+            let hp = self.judged.hp_display_at(t);
+            let lerp = |a: [f64; 3], b: [f64; 3], f: f64| [0, 1, 2].map(|i| ((a[i] + (b[i] - a[i]) * f) * 255.0).round() as u8);
+            let tc = if hp < 40.0 { lerp([0.0; 3], [1.0, 0.0, 0.0], (40.0 - hp) / 40.0) } else if hp < 100.0 { lerp([1.0; 3], [0.0; 3], (100.0 - hp) / 100.0) } else { [255; 3] };
+            let tc = (tc[0], tc[1], tc[2]);
+            let tl = |s: &Sp, x: f32, y: f32, tint: (u8, u8, u8), buf: &mut [u32]| blit(buf, w, h, s, x * ratio + s.img.w as f32 / s.scale as f32 * k / 2.0, y * ratio + s.img.h as f32 / s.scale as f32 * k / 2.0, ratio, 0.625, tint, 1.0);
+            tl(bg, 0.0, 0.0, (255, 255, 255), &mut buf);
             // crop the colour bar to HP/200 of its width (integer texel width)
-            let nw = ((col.img.w as f64 * self.judged.hp_display_at(t) / 200.0) as u32).min(col.img.w);
+            let nw = ((col.img.w as f64 * hp / 200.0) as u32).min(col.img.w);
             let cropped = Sp { img: Image { w: nw, h: col.img.h, rgba: (0..col.img.h as usize).flat_map(|r| col.img.rgba[r * col.img.w as usize * 4..][..nw as usize * 4].to_vec()).collect() }, scale: col.scale };
-            if nw > 0 { tl(&cropped, 7.5, 7.8, &mut buf) }
+            if nw > 0 { tl(&cropped, 7.5, 7.8, tc, &mut buf) }
             let cw = nw as f32 / col.scale as f32 * 0.625;
-            blit(&mut buf, w, h, mk, (7.5 + cw) * ratio, 10.625 * ratio, ratio, 0.625, (255, 255, 255), 1.0);
+            blit(&mut buf, w, h, mk, (7.5 + cw) * ratio, 10.625 * ratio, ratio, 0.625, tc, 1.0);
         }
         // song-progress pie: `circularmetre` ring centred at accuracy pos + (width*0.625*scale + 24, height/2), wedge radius 10 virtual from 12 o'clock, white alpha 0.6
         if let Some(pie) = &sp.pie {
