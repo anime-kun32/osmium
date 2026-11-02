@@ -1,4 +1,5 @@
 //! usage: osu-view <map.osu> <time_ms> <out.ppm> [w h]      (headless frame dump)
+//!        osu-view --skinned <install-dir> <map.osu> <time_ms> <out.ppm> [w h]   (real sprites from the install; out.ppm is gitignored)
 //!        osu-view --window <map.osu>                        (needs `--features window`; plays in real time from the first object)
 use osu_render::{to_ppm, Scene};
 
@@ -22,6 +23,18 @@ fn window(path: &str) {
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
+    if a.first().map(String::as_str) == Some("--skinned") {
+        use osu_assets::{Resources, SkinLookup};
+        let inst = std::path::Path::new(&a[1]);
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).expect("open dll")).collect();
+        let builtin: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &builtin, hires: true };
+        let sprites = osu_render::skinned::Sprites::load(&skin).expect("default sprites");
+        let (w, h) = (a.get(5).and_then(|s| s.parse().ok()).unwrap_or(1280), a.get(6).and_then(|s| s.parse().ok()).unwrap_or(720));
+        let buf = Scene::new(&load(&a[2]), 0).render_skinned(a[3].parse().expect("time_ms"), w, h, &sprites);
+        std::fs::write(&a[4], to_ppm(&buf, w, h)).expect("write");
+        return;
+    }
     if a.first().map(String::as_str) == Some("--window") {
         #[cfg(feature = "window")]
         return window(&a[1]);

@@ -439,6 +439,7 @@ name = "osu-render"
 version = "0.1.0"
 dependencies = [
  "minifb",
+ "osu-assets",
  "osu-beatmap",
 ]
 

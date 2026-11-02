@@ -3,3 +3,17 @@
 /research/
 /tools/
 /osu-screenshots/
+# never commit rendered frames or anything derived from the game's assets
+/out/
+*.ppm
+*.png
+*.jpg
+*.dll
+*.exe
+*.wav
+*.mp3
+*.ogg
+*.osu
+*.osz
+*.osr
+*.db
