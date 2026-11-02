@@ -7,7 +7,7 @@ use super::*;
 use crate::{hitcircle, slider_body};
 use osu_assets::{Image, SkinLookup};
 
-pub struct Sprites { circle: Sp, overlay: Sp, approach: Sp, ball: Sp, follow: Sp, tick: Sp, arrow: Sp, digits: Vec<Sp> }
+pub struct Sprites { circle: Sp, overlay: Sp, approach: Sp, ball: Sp, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, tick: Sp, arrow: Sp, digits: Vec<Sp> }
 struct Sp { img: Image, scale: u32 }
 
 impl Sprites {
@@ -15,7 +15,7 @@ impl Sprites {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: f.img, scale: f.scale });
         Some(Self {
             circle: get("hitcircle")?, overlay: get("hitcircleoverlay")?, approach: get("approachcircle")?,
-            ball: get("sliderb0")?, follow: get("sliderfollowcircle")?, tick: get("sliderscorepoint")?, arrow: get("reversearrow")?,
+            ball: get("sliderb0")?, ball_spec: get("sliderb-spec"), ball_nd: get("sliderb-nd"), follow: get("sliderfollowcircle")?, tick: get("sliderscorepoint")?, arrow: get("reversearrow")?,
             digits: (0..10).map(|d| get(&format!("default-{d}"))).collect::<Option<_>>()?,
         })
     }
@@ -43,6 +43,11 @@ fn over(dst: u32, rgb: [f32; 3], src_a: f32, a: f32) -> u32 {
 
 /// Draw `sp` centred at (cx, cy); `unit` = px per 128 logical sprite px (D/128), `mult` extra scale.
 fn blit(buf: &mut [u32], w: usize, h: usize, sp: &Sp, cx: f32, cy: f32, unit: f32, mult: f32, tint: (u8, u8, u8), alpha: f32) {
+    blit_mode(buf, w, h, sp, cx, cy, unit, mult, tint, alpha, false)
+}
+
+/// `additive`: dst += premultiplied src (stable's additive blend, used by `sliderb-spec`).
+fn blit_mode(buf: &mut [u32], w: usize, h: usize, sp: &Sp, cx: f32, cy: f32, unit: f32, mult: f32, tint: (u8, u8, u8), alpha: f32, additive: bool) {
     if alpha <= 0.0 { return }
     let k = unit * mult / sp.scale as f32; // dest px per texel
     let (hw, hh) = (sp.img.w as f32 * k / 2.0, sp.img.h as f32 * k / 2.0);
@@ -51,7 +56,13 @@ fn blit(buf: &mut [u32], w: usize, h: usize, sp: &Sp, cx: f32, cy: f32, unit: f3
         for x in ((cx - hw).floor().max(0.0) as usize)..((cx + hw).ceil().min(w as f32) as usize) {
             let (u, v) = ((x as f32 + 0.5 - cx + hw) / k, (y as f32 + 0.5 - cy + hh) / k);
             let s = texel(&sp.img, u, v);
-            if s[3] > 0.0 { buf[y * w + x] = over(buf[y * w + x], [s[0] * t[0], s[1] * t[1], s[2] * t[2]], s[3] / 255.0, alpha) }
+            if s[3] <= 0.0 { continue }
+            let c = [s[0] * t[0], s[1] * t[1], s[2] * t[2]];
+            buf[y * w + x] = if additive {
+                let d = buf[y * w + x];
+                let m = |sh: u32, v: f32| (((d >> sh) & 255) as f32 + v * alpha).round().clamp(0.0, 255.0) as u32;
+                m(16, c[0]) << 16 | m(8, c[1]) << 8 | m(0, c[2])
+            } else { over(buf[y * w + x], c, s[3] / 255.0, alpha) };
         }
     }
 }
@@ -151,7 +162,10 @@ impl Scene {
                     let p = sl.position_at(t);
                     let (bx, by) = at(p.0 + off, p.1 + off);
                     blit(&mut buf, w, h, &sp.follow, bx, by, unit, 1.0, (255, 255, 255), 1.0);
-                    blit(&mut buf, w, h, &sp.ball, bx, by, unit, 1.0, (255, 255, 255), 1.0);
+                    // nd (near-black, behind) + ball tinted with the SliderBall default (2,170,255) + additive spec; frame 0 only
+                    if let Some(nd) = &sp.ball_nd { blit(&mut buf, w, h, nd, bx, by, unit, 1.0, (5, 5, 5), 1.0) }
+                    blit(&mut buf, w, h, &sp.ball, bx, by, unit, 1.0, (2, 170, 255), 1.0);
+                    if let Some(spec) = &sp.ball_spec { blit_mode(&mut buf, w, h, spec, bx, by, unit, 1.0, (255, 255, 255), 1.0, true) }
                 }
             }
             if t < o.start && (o.end == o.start || o.slider.is_some()) { approaches.push((cx, cy, o.colour, f)) }
