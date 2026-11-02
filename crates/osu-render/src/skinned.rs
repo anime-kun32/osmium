@@ -199,6 +199,21 @@ impl Scene {
         let vw = w as f32 / ratio;
         hud_text(&mut buf, w, h, sp, &format!("{score:08}"), (vw - 6.0) * ratio, 0.0, ratio, 0.96 * 0.625, true);
         hud_text(&mut buf, w, h, sp, "100.00%", (vw - 6.0) * ratio, 46.0 * 0.96 * 0.625 * ratio, ratio, 0.96 * 0.6 * 0.625, true);
+        // combo counter: "Nx" at (2,472) virtual, bottom 9 above the origin, scale 1.28 (pops 1.28->1.4->1.28 over 100 ms on +1);
+        // a second additive copy shrinks 2->1.28 while fading 0.6->0 over 300 ms
+        let (combo, since) = self.combo_at(t);
+        if combo > 0 {
+            let dt = (t - since) as f32;
+            let txt = format!("{combo}x");
+            let gh = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32);
+            let pop = if dt < 50.0 { 1.28 + 0.12 * dt / 50.0 } else if dt < 100.0 { 1.4 - 0.12 * (dt - 50.0) / 50.0 } else { 1.28 };
+            let y = |sc: f32| (472.0 - 9.0 * sc - gh * 0.625 * sc) * ratio;
+            hud_text(&mut buf, w, h, sp, &txt, 2.0 * ratio, y(pop), ratio, 0.625 * pop, false);
+            if dt < 300.0 {
+                let sc = 2.0 - 0.72 * dt / 300.0;
+                hud_text_add(&mut buf, w, h, sp, &txt, 5.0 * ratio, y(sc), ratio, 0.625 * sc, 0.6 * (1.0 - dt / 300.0));
+            }
+        }
         for (cx, cy, c, f) in approaches { blit(&mut buf, w, h, &sp.approach, cx, cy, unit, f.approach_scale, c, f.approach_alpha) }
         buf
     }
@@ -219,6 +234,16 @@ fn hud_text(buf: &mut [u32], w: usize, h: usize, sp: &Sprites, text: &str, x: f3
 }
 
 /// Combo number: `default-N` sprites at 0.8 text scale, advance = width - overlap (overlap -2 default per SkinOsu; unverified).
+/// `hud_text` variant: additive, fixed alpha, left aligned.
+fn hud_text_add(buf: &mut [u32], w: usize, h: usize, sp: &Sprites, text: &str, x: f32, y: f32, ratio: f32, mult: f32, alpha: f32) {
+    let mut cx = x;
+    for g in text.chars().filter_map(|c| sp.font.iter().find(|(f, _)| *f == c).map(|(_, g)| g)) {
+        let (gw, gh) = (g.img.w as f32 / g.scale as f32 * mult * ratio, g.img.h as f32 / g.scale as f32 * mult * ratio);
+        blit_mode(buf, w, h, g, cx + gw / 2.0, y + gh / 2.0, ratio, mult, (255, 255, 255), alpha, true);
+        cx += gw - 2.0 * mult * ratio;
+    }
+}
+
 fn number(buf: &mut [u32], w: usize, h: usize, sp: &Sprites, cx: f32, cy: f32, unit: f32, n: i32, alpha: f32, ts: f32) {
     let ds: Vec<&Sp> = n.to_string().bytes().map(|b| &sp.digits[(b - b'0') as usize]).collect();
     let lw = |d: &Sp| d.img.w as f32 / d.scale as f32 * ts; // logical px at text scale

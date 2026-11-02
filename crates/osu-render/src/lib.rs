@@ -69,6 +69,9 @@ impl Scene {
     /// (score, combo) under perfect play at song time `t`.
     pub fn score_at(&self, t: i32) -> i32 { self.timeline.iter().take_while(|e| e.0 <= t).last().map_or(0, |e| e.1) }
 
+    /// (combo, time of the last increment) under perfect play.
+    pub fn combo_at(&self, t: i32) -> (i32, i32) { self.timeline.iter().take_while(|e| e.0 <= t).last().map_or((0, i32::MIN), |e| (e.2, e.0)) }
+
     /// Render the playfield at song time `t` (ms) into a `w*h` buffer.
     pub fn render(&self, t: i32, w: usize, h: usize) -> Vec<u32> {
         let mut buf = vec![BG; w * h];
