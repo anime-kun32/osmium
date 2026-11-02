@@ -1,6 +1,7 @@
 //! Software playfield renderer: beatmap + song time -> 0x00RRGGBB pixel buffer. No GPU/window dependency, so it is testable headless.
 //! Visual rules (approach circle 4x -> 1x over preempt, fade in over fade_in) follow stable's behaviour only loosely: this is a skeleton, not a port.
 pub mod hitcircle;
+pub mod slider_body;
 use osu_beatmap::{difficulty, slider::SliderInfo, stacking, Beatmap, Kind};
 
 const BG: u32 = 0x00_10_10_18;
