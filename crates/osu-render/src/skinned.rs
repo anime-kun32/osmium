@@ -108,10 +108,14 @@ impl Scene {
         let at = |x: f32, y: f32| (ox + x * ratio, oy + y * ratio);
         let mut approaches = Vec::new();
         for o in self.objs.iter().rev() {
-            let fade_out = if o.slider.is_some() || o.end > o.start { 200 } else { 150 };
+            let plain = o.slider.is_none() && o.end == o.start;
+            // stable hit anim: 240 ms, circle+overlay scale 1->1.4 (ease out), number 0.8->1.12, all fade 1->0. Assumes every circle is hit on time.
+            let fade_out = if plain { 240 } else { 200 };
             if t < o.start - self.preempt || t > o.end + fade_out { continue; }
             let f = hitcircle::circle_frame(o.start, self.preempt, false, t);
-            let out = if t > o.end { 1.0 - (t - o.end) as f32 / fade_out as f32 } else { 1.0 };
+            let hp = if t > o.end { (t - o.end) as f32 / fade_out as f32 } else { 0.0 };
+            let out = 1.0 - hp;
+            let (cs, ns) = if plain { let e = 1.0 - (1.0 - hp) * (1.0 - hp); (1.0 + 0.4 * e, 0.8 + 0.32 * e) } else { (1.0, 0.8) };
             let alpha = f.body_alpha * out;
             let (cx, cy) = at(o.x, o.y);
             if let Some(sl) = &o.slider {
@@ -152,9 +156,9 @@ impl Scene {
                 }
             }
             if t < o.start || o.slider.is_none() {
-                blit(&mut buf, w, h, &sp.circle, cx, cy, unit, 1.0, o.colour, alpha);
-                blit(&mut buf, w, h, &sp.overlay, cx, cy, unit, 1.0, (255, 255, 255), alpha);
-                if o.end == o.start || o.slider.is_some() { number(&mut buf, w, h, sp, cx, cy, unit, o.combo_no, alpha) }
+                blit(&mut buf, w, h, &sp.circle, cx, cy, unit, cs, o.colour, alpha);
+                blit(&mut buf, w, h, &sp.overlay, cx, cy, unit, cs, (255, 255, 255), alpha);
+                if o.end == o.start || o.slider.is_some() { number(&mut buf, w, h, sp, cx, cy, unit, o.combo_no, alpha, ns) }
             }
             if let Some(sl) = &o.slider {
                 if t >= o.start && t <= o.end {
@@ -176,13 +180,13 @@ impl Scene {
 }
 
 /// Combo number: `default-N` sprites at 0.8 text scale, advance = width - overlap (overlap -2 default per SkinOsu; unverified).
-fn number(buf: &mut [u32], w: usize, h: usize, sp: &Sprites, cx: f32, cy: f32, unit: f32, n: i32, alpha: f32) {
+fn number(buf: &mut [u32], w: usize, h: usize, sp: &Sprites, cx: f32, cy: f32, unit: f32, n: i32, alpha: f32, ts: f32) {
     let ds: Vec<&Sp> = n.to_string().bytes().map(|b| &sp.digits[(b - b'0') as usize]).collect();
-    let lw = |d: &Sp| d.img.w as f32 / d.scale as f32 * 0.8; // logical px at text scale
-    let total: f32 = ds.iter().map(|d| lw(d)).sum::<f32>() + 2.0 * 0.8 * (ds.len() as f32 - 1.0);
+    let lw = |d: &Sp| d.img.w as f32 / d.scale as f32 * ts; // logical px at text scale
+    let total: f32 = ds.iter().map(|d| lw(d)).sum::<f32>() + 2.0 * ts * (ds.len() as f32 - 1.0);
     let mut x = -total / 2.0;
     for d in ds {
-        blit(buf, w, h, d, cx + (x + lw(d) / 2.0) * unit, cy, unit, 0.8, (255, 255, 255), alpha);
-        x += lw(d) + 2.0 * 0.8;
+        blit(buf, w, h, d, cx + (x + lw(d) / 2.0) * unit, cy, unit, ts, (255, 255, 255), alpha);
+        x += lw(d) + 2.0 * ts;
     }
 }
