@@ -5,9 +5,10 @@
 //! fade-out), digit spacing/slider-ball frames/follow-circle scale unverified, per-pixel slider distance is O(path) slow.
 use super::*;
 use crate::{hitcircle, slider_body};
+use osu_beatmap::judge;
 use osu_assets::{Image, SkinLookup};
 
-pub struct Sprites { circle: Sp, overlay: Sp, approach: Sp, ball: Sp, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, tick: Sp, arrow: Sp, digits: Vec<Sp>, hit300: Option<Sp>, font: Vec<(char, Sp)>, bar: Option<(Sp, Sp, Sp)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, mod_icons: Vec<(i32, Sp)> }
+pub struct Sprites { circle: Sp, overlay: Sp, approach: Sp, ball: Sp, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, tick: Sp, arrow: Sp, digits: Vec<Sp>, hits: Vec<(&'static str, Sp)>, font: Vec<(char, Sp)>, bar: Option<(Sp, Sp, Sp)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, mod_icons: Vec<(i32, Sp)> }
 struct Sp { img: Image, scale: u32 }
 
 impl Sprites {
@@ -15,7 +16,8 @@ impl Sprites {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: f.img, scale: f.scale });
         Some(Self {
             circle: get("hitcircle")?, overlay: get("hitcircleoverlay")?, approach: get("approachcircle")?,
-            ball: get("sliderb0")?, ball_spec: get("sliderb-spec"), ball_nd: get("sliderb-nd"), follow: get("sliderfollowcircle")?, tick: get("sliderscorepoint")?, arrow: get("reversearrow")?, hit300: get("hit300"),
+            ball: get("sliderb0")?, ball_spec: get("sliderb-spec"), ball_nd: get("sliderb-nd"), follow: get("sliderfollowcircle")?, tick: get("sliderscorepoint")?, arrow: get("reversearrow")?,
+            hits: ["hit0", "hit50", "hit100", "hit100k", "hit300", "hit300k", "hit300g"].iter().filter_map(|&n| get(n).map(|s| (n, s))).collect(),
             pie: get("circularmetre"), key: get("inputoverlay-key"), key_bg: get("inputoverlay-background"),
             mod_icons: [(1, "nofail"), (2, "easy"), (8, "hidden"), (0x10, "hardrock"), (0x20, "suddendeath"), (0x40, "doubletime"), (0x80, "relax"), (0x100, "halftime"), (0x200, "nightcore"), (0x400, "flashlight"), (0x800, "autoplay"), (0x1000, "spunout"), (0x2000, "relax2"), (0x4000, "perfect")]
                 .iter().filter_map(|&(b, n)| get(&format!("selection-mod-{n}")).map(|s| (b, s))).collect(),
@@ -121,26 +123,20 @@ impl Scene {
         let unit = rad * 2.0 / 128.0;
         let at = |x: f32, y: f32| (ox + x * ratio, oy + y * ratio);
         let mut approaches = Vec::new();
-        for o in self.objs.iter().rev() {
-            // judgement (assumed 300 on time) at the object's end position; default skin's hit300 is blank
-            if let Some(j) = &sp.hit300 {
-                let dt = t - o.end;
-                if (0..1100).contains(&dt) {
-                    let (a, sc) = judgement_frame(dt);
-                    let (jx, jy) = match &o.slider { Some(sl) => { let off = o.x - sl.path[0].0; let e = sl.path.last().unwrap(); at(e.0 + off, e.1 + off) } None => at(o.x, o.y) };
-                    blit(&mut buf, w, h, j, jx, jy, ratio, sc, (255, 255, 255), a);
-                }
-            }
+        for (oi, o) in self.objs.iter().enumerate().rev() {
             let plain = o.slider.is_none() && o.end == o.start;
             // stable hit anim: 240 ms, circle+overlay scale 1->1.4 (ease out), number 0.8->1.12, all fade 1->0. Assumes every circle is hit on time.
             let fade_out = if plain { 240 } else { 200 };
-            if t < o.start - self.preempt || t > o.end + fade_out.max(1100) { continue; }
-            if t > o.end + fade_out { continue; }
+            // result known at `t` (replay-driven): hit -> hit anim from the hit time; unhit -> scheduled fade over [start+w100, start+w50]
+            let hit_t = self.results[oi].filter(|r| r.0 <= t && r.1 > 0).map(|r| r.0);
+            if t < o.start - self.preempt { continue; }
+            if plain { if hit_t.map_or(t > o.start + self.windows.2 + 60, |rt| t > rt + fade_out) { continue; } } else if t > o.end + fade_out { continue; }
             let f = hitcircle::circle_frame(o.start, self.preempt, false, t);
-            let hp = if t > o.end { (t - o.end) as f32 / fade_out as f32 } else { 0.0 };
+            let hp = match (plain, hit_t) { (true, Some(rt)) => (t - rt).max(0) as f32 / fade_out as f32, (true, None) => 0.0, _ => if t > o.end { (t - o.end) as f32 / fade_out as f32 } else { 0.0 } };
+            let unhit = if plain && hit_t.is_none() { 1.0 - ((t - (o.start + self.windows.1)) as f32 / (self.windows.2 - self.windows.1).max(1) as f32).clamp(0.0, 1.0) } else { 1.0 };
             let out = 1.0 - hp;
             let (cs, ns) = if plain { let e = 1.0 - (1.0 - hp) * (1.0 - hp); (1.0 + 0.4 * e, 0.8 + 0.32 * e) } else { (1.0, 0.8) };
-            let alpha = f.body_alpha * out.max(0.0);
+            let alpha = f.body_alpha * out.max(0.0) * unhit;
             let (cx, cy) = at(o.x, o.y);
             if let Some(sl) = &o.slider {
                 let off = o.x - sl.path[0].0; // stack offset
@@ -196,22 +192,35 @@ impl Scene {
                     if let Some(spec) = &sp.ball_spec { blit_mode(&mut buf, w, h, spec, bx, by, unit, 1.0, (255, 255, 255), 1.0, true) }
                 }
             }
-            if t < o.start && (o.end == o.start || o.slider.is_some()) { approaches.push((cx, cy, o.colour, f)) }
+            if t < o.start && hit_t.is_none() && (o.end == o.start || o.slider.is_some()) { approaches.push((cx, cy, o.colour, f)) }
         }
-        // health bar at full HP (perfect play): ctor, marker-skin path: bg at (0,0), colour at (7.5,7.8) cropped to HP/200 of its width, marker centred at x=(7.5+cropW/1.6), y=10.625; sprites at 1/1.6
+        // judgement popups, one per circle / slider-final / spinner result and per missed slider head
+        for e in self.judged.events.iter().filter(|e| matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin) || (e.part == judge::Part::Head && e.code == judge::MISS)) {
+            let dt = t - e.t;
+            if !(0..1100).contains(&dt) { continue; }
+            let name = match e.code { c if c < 0 => "hit0", 256 | 257 => "hit50", 512 | 513 => "hit100", 514 => "hit100k", 1024 | 1025 => "hit300", 1026 => "hit300k", 1028 => "hit300g", _ => continue };
+            let Some(j) = sp.hits.iter().find(|(n, _)| *n == name).or_else(|| sp.hits.iter().find(|(n, _)| name.starts_with(*n))).map(|(_, s)| s) else { continue };
+            let (a, sc) = judgement_frame(dt); // shortcut: the miss popup's rotation/2x-scale-in animation is not ported
+            let (jx, jy) = at(e.pos.0, e.pos.1);
+            blit(&mut buf, w, h, j, jx, jy, ratio, sc, (255, 255, 255), a);
+        }
+        // health bar: ctor, marker-skin path: bg at (0,0), colour at (7.5,7.8) cropped to HP/200 of its width, marker centred at x=(7.5+cropW/1.6), y=10.625; sprites at 1/1.6
         if let Some((bg, col, mk)) = &sp.bar {
             let k = 0.625 * ratio;
             let tl = |s: &Sp, x: f32, y: f32, buf: &mut [u32]| blit(buf, w, h, s, x * ratio + s.img.w as f32 / s.scale as f32 * k / 2.0, y * ratio + s.img.h as f32 / s.scale as f32 * k / 2.0, ratio, 0.625, (255, 255, 255), 1.0);
             tl(bg, 0.0, 0.0, &mut buf);
-            tl(col, 7.5, 7.8, &mut buf);
-            let cw = col.img.w as f32 / col.scale as f32 * 0.625;
+            // crop the colour bar to HP/200 of its width (integer texel width); shortcut: real HP, not the eased display HP
+            let nw = ((col.img.w as f64 * self.hp_at(t) / 200.0) as u32).min(col.img.w);
+            let cropped = Sp { img: Image { w: nw, h: col.img.h, rgba: (0..col.img.h as usize).flat_map(|r| col.img.rgba[r * col.img.w as usize * 4..][..nw as usize * 4].to_vec()).collect() }, scale: col.scale };
+            if nw > 0 { tl(&cropped, 7.5, 7.8, &mut buf) }
+            let cw = nw as f32 / col.scale as f32 * 0.625;
             blit(&mut buf, w, h, mk, (7.5 + cw) * ratio, 10.625 * ratio, ratio, 0.625, (255, 255, 255), 1.0);
         }
         // song-progress pie: `circularmetre` ring centred at accuracy pos + (width*0.625*scale + 24, height/2), wedge radius 10 virtual from 12 o'clock, white alpha 0.6
         if let Some(pie) = &sp.pie {
             let vw = w as f32 / ratio;
             let acc_mult = 0.96 * 0.6 * 0.625;
-            let aw = hud_width(sp, "100.00%", acc_mult);
+            let aw = hud_width(sp, &format!("{:05.2}%", self.accuracy_at(t)), acc_mult);
             let ah = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32) * acc_mult;
             let (pcx, pcy) = ((vw - 6.0 - aw - 24.0) * ratio, (46.0 * 0.96 * 0.625 + ah / 2.0) * ratio);
             blit(&mut buf, w, h, pie, pcx, pcy, ratio, 0.625, (255, 255, 255), 0.6);
@@ -235,7 +244,12 @@ impl Scene {
             let top = 240.0 - 40.0;
             let (bw, bh) = (bg.img.w as f32 / bg.scale as f32 * 0.625, bg.img.h as f32 / bg.scale as f32 * 0.625);
             blit_rot(&mut buf, w, h, bg, (vw - bh / 2.0) * ratio, (top + bw * 1.05 / 2.0) * ratio, ratio, 0.625 * 1.025, std::f32::consts::FRAC_PI_2, 1.0);
-            for i in 0..4 { blit(&mut buf, w, h, key, (vw - 15.0) * ratio, (top + 19.0 + 29.5 * i as f32) * ratio, ratio, 0.625, (255, 255, 255), 1.0) }
+            // order K1, K2, M1, M2; pressed tint (255,222,0) for keys / (248,0,158) for mice. shortcut: no 160 ms scale-back animation, no labels/counters
+            let keys = self.keys_at(t);
+            for (i, (bit, on)) in [(4, (255, 222, 0)), (8, (255, 222, 0)), (1, (248, 0, 158)), (2, (248, 0, 158))].into_iter().enumerate() {
+                let tint = if keys & bit != 0 { on } else { (255, 255, 255) };
+                blit(&mut buf, w, h, key, (vw - 15.0) * ratio, (top + 19.0 + 29.5 * i as f32) * ratio, ratio, 0.625, tint, 1.0)
+            }
         }
         // mod icons (replay path): `selection-mod-<name>` centred at (30 + 10*i from the right edge, 94), depth-ordered; persistent in replays
         let mut mx = 30.0;
@@ -248,7 +262,7 @@ impl Scene {
         let score = self.score_at(t);
         let vw = w as f32 / ratio;
         hud_text(&mut buf, w, h, sp, &format!("{score:08}"), (vw - 6.0) * ratio, 0.0, ratio, 0.96 * 0.625, true);
-        hud_text(&mut buf, w, h, sp, "100.00%", (vw - 6.0) * ratio, 46.0 * 0.96 * 0.625 * ratio, ratio, 0.96 * 0.6 * 0.625, true);
+        hud_text(&mut buf, w, h, sp, &format!("{:05.2}%", self.accuracy_at(t)), (vw - 6.0) * ratio, 46.0 * 0.96 * 0.625 * ratio, ratio, 0.96 * 0.6 * 0.625, true);
         // combo counter: "Nx" at (2,472) virtual, bottom 9 above the origin, scale 1.28 (pops 1.28->1.4->1.28 over 100 ms on +1);
         // a second additive copy shrinks 2->1.28 while fading 0.6->0 over 300 ms
         let (combo, since) = self.combo_at(t);

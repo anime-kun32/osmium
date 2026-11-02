@@ -3,7 +3,7 @@
 pub mod hitcircle;
 pub mod skinned;
 pub mod slider_body;
-use osu_beatmap::{difficulty, slider::SliderInfo, stacking, Beatmap, Kind};
+use osu_beatmap::{difficulty, judge::{self, Input, Judged, Part}, slider::SliderInfo, stacking, Beatmap, Kind};
 
 const BG: u32 = 0x00_10_10_18;
 // shortcut: stable's default combo colours not extracted; these are placeholders until read from the skin defaults.
@@ -11,44 +11,17 @@ const DEFAULT_COLOURS: [(u8, u8, u8); 4] = [(255, 192, 0), (0, 202, 0), (18, 124
 
 struct Obj { x: f32, y: f32, start: i32, end: i32, colour: (u8, u8, u8), combo_no: i32, slider: Option<SliderInfo> }
 
-pub struct Scene { objs: Vec<Obj>, /// (time, score after, combo after) under perfect play
-    timeline: Vec<(i32, i32, i32)>, mods: i32, span: (i32, i32), preempt: i32, fade_in: i32, radius: f32, stack_offset: f32 }
-
-/// Score/combo checkpoints if every object is hit perfectly (no replay yet).
-/// shortcut: slider pieces (head/tick/repeat/end) are flat 30/10/30/30 and the 300 final uses the combo bonus — my reading of stable, unverified; spinners score 0.
-fn perfect_timeline(bm: &Beatmap, objs: &[Obj], hp: f32, od: f32, cs: f32, mods: i32) -> Vec<(i32, i32, i32)> {
-    use osu_beatmap::score;
-    let dm = score::difficulty_multiplier(hp, od, cs, bm.hit_objects.len() as i32, score::drain_seconds(bm));
-    let mm = score::mod_multiplier(mods, false);
-    let (mut sc, mut combo) = (0, 0);
-    let mut ev: Vec<(i32, i32, i32)> = Vec::new(); // (time, flat points, combo+1 count)
-    for o in objs {
-        match &o.slider {
-            Some(sl) => {
-                ev.push((o.start, 30, 1));
-                let span = (sl.end_time - sl.start) as f32 / sl.slides as f32;
-                let pass_of = |p: i32| (((p - sl.start) as f32 / span) as i32).min(sl.slides - 1);
-                for (i, &p) in sl.score_points.iter().enumerate() {
-                    // the last point of each pass is the repeat / end (30), the others are ticks (10)
-                    let last = sl.score_points.get(i + 1).map_or(true, |&q| pass_of(q) != pass_of(p));
-                    ev.push((p, if last { 30 } else { 10 }, 1));
-                }
-                ev.push((o.end, -300, 1)); // marker: final 300 with combo bonus, resolved below
-            }
-            None if o.end == o.start => ev.push((o.start, -300, 1)),
-            None => {}
-        }
-    }
-    ev.sort_by_key(|e| e.0);
-    ev.into_iter().map(|(t, pts, _)| {
-        let add = if pts == -300 { score::hit_score(300, combo, dm, mm) } else { pts };
-        sc += add; combo += 1;
-        (t, sc, combo)
-    }).collect()
-}
+pub struct Scene { objs: Vec<Obj>, judged: Judged,
+    /// per object: (time, code) of its circle / slider-final / spinner result
+    results: Vec<Option<(i32, i32)>>,
+    mods: i32, span: (i32, i32), preempt: i32, fade_in: i32, radius: f32, stack_offset: f32, windows: (i32, i32, i32) }
 
 impl Scene {
-    pub fn new(bm: &Beatmap, mods: i32) -> Self {
+    /// Perfect play (auto-generated inputs).
+    pub fn new(bm: &Beatmap, mods: i32) -> Self { Self::with_inputs(bm, mods, &judge::auto_inputs(bm, mods)) }
+
+    /// Play driven by recorded inputs (replay frames in absolute song ms).
+    pub fn with_inputs(bm: &Beatmap, mods: i32, inputs: &[Input]) -> Self {
         let d = |k: &str, def: f64| bm.difficulty.get(k).copied().unwrap_or(def);
         let df = difficulty::compute(d("CircleSize", 5.0), d("OverallDifficulty", 5.0), bm.difficulty.get("ApproachRate").copied().unwrap_or(d("OverallDifficulty", 5.0)), d("SliderMultiplier", 1.4), d("SliderTickRate", 1.0), mods);
         let stacks = stacking::stack_heights(bm, mods);
@@ -62,16 +35,25 @@ impl Scene {
             let end = match &h.kind { Kind::Slider { .. } => slider.as_ref().map_or(h.time, |s| s.end_time), Kind::Spinner { end_time } | Kind::Hold { end_time } => *end_time, Kind::Circle => h.time };
             Obj { x: h.x as f32 - off, y: h.y as f32 - off, start: h.time, end, colour: colours[(ci + colours.len() - 1) % colours.len()], combo_no: n, slider }
         }).collect();
-        let timeline = perfect_timeline(bm, &objs, d("HPDrainRate", 5.0) as f32, d("OverallDifficulty", 5.0) as f32, d("CircleSize", 5.0) as f32, mods);
+        let judged = judge::judge(bm, mods, inputs);
+        let mut results = vec![None; objs.len()];
+        for e in &judged.events { if matches!(e.part, Part::Circle | Part::Final | Part::Spin) { results[e.obj] = Some((e.t, e.code)) } }
         let span = (objs.first().map_or(0, |o| o.start), objs.iter().map(|o| o.end).max().unwrap_or(0));
-        Self { objs, timeline, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0 }
+        Self { objs, judged, results, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50) }
     }
 
-    /// (score, combo) under perfect play at song time `t`.
-    pub fn score_at(&self, t: i32) -> i32 { self.timeline.iter().take_while(|e| e.0 <= t).last().map_or(0, |e| e.1) }
+    pub fn score_at(&self, t: i32) -> i32 { self.judged.score_at(t) }
 
-    /// (combo, time of the last increment) under perfect play.
-    pub fn combo_at(&self, t: i32) -> (i32, i32) { self.timeline.iter().take_while(|e| e.0 <= t).last().map_or((0, i32::MIN), |e| (e.2, e.0)) }
+    /// (combo, time of the last change)
+    pub fn combo_at(&self, t: i32) -> (i32, i32) { self.judged.combo_at(t) }
+
+    pub fn accuracy_at(&self, t: i32) -> f64 { self.judged.accuracy_at(t) }
+
+    /// real HP 0..200
+    pub fn hp_at(&self, t: i32) -> f64 { self.judged.hp_at(t) }
+
+    /// replay key bits (M1=1 M2=2 K1=4 K2=8)
+    pub fn keys_at(&self, t: i32) -> i32 { self.judged.keys_at(t) }
 
     /// Render the playfield at song time `t` (ms) into a `w*h` buffer.
     pub fn render(&self, t: i32, w: usize, h: usize) -> Vec<u32> {

@@ -441,6 +441,7 @@ dependencies = [
  "minifb",
  "osu-assets",
  "osu-beatmap",
+ "osu-db",
 ]
 
 [[package]]

@@ -1,6 +1,7 @@
 //! .osu parser. Format per stable's Beatmap writer.
 pub mod curve;
 pub mod difficulty;
+pub mod judge;
 pub mod score;
 pub mod slider;
 pub mod stacking;
@@ -67,6 +68,8 @@ pub struct Beatmap {
     pub background: Option<String>,
     pub timing_points: Vec<TimingPoint>,
     pub hit_objects: Vec<HitObject>,
+    /// `[Events]` break periods `2,start,end` (raw file values)
+    pub breaks: Vec<(i32, i32)>,
 }
 
 fn kv(line: &str) -> Option<(&str, &str)> {
@@ -215,12 +218,16 @@ pub fn parse(text: &str) -> Beatmap {
                 if f.len() >= 3 && f[0] == "0" && f[1] == "0" && bm.background.is_none() {
                     bm.background = Some(f[2].trim_matches('"').to_string());
                 }
+                if f.len() >= 3 && (f[0] == "2" || f[0] == "Break") {
+                    if let (Ok(a), Ok(b)) = (f[1].trim().parse(), f[2].trim().parse()) { bm.breaks.push((a, b)); }
+                }
             }
             "TimingPoints" => bm.timing_points.extend(timing(line)),
             "HitObjects" => bm.hit_objects.extend(hit_object(line)),
             _ => {}
         }
     }
+    bm.breaks.sort();
     if !bm.difficulty.contains_key("ApproachRate") {
         if let Some(&od) = bm.difficulty.get("OverallDifficulty") { bm.difficulty.insert("ApproachRate".into(), od); }
     }

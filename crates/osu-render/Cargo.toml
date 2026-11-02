@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 osu-beatmap = { path = "../osu-beatmap" }
 osu-assets = { path = "../osu-assets" }
+osu-db = { path = "../osu-db" }
 minifb = { version = "0.28", optional = true }
 
 [features]

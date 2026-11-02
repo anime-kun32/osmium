@@ -32,7 +32,19 @@ fn main() {
         let sprites = osu_render::skinned::Sprites::load(&skin).expect("default sprites");
         let (w, h) = (a.get(5).and_then(|s| s.parse().ok()).unwrap_or(1280), a.get(6).and_then(|s| s.parse().ok()).unwrap_or(720));
         let mods: i32 = std::env::var("OSU_MODS").ok().and_then(|v| v.parse().ok()).unwrap_or(0); // mod bitmask, e.g. 2048 = Auto
-        let buf = Scene::new(&load(&a[2]), mods).render_skinned(a[3].parse().expect("time_ms"), w, h, &sprites);
+        let bm = load(&a[2]);
+        // OSU_REPLAY=<file.osr>: play that replay (its mods win unless OSU_MODS is set); otherwise perfect play
+        let scene = match std::env::var("OSU_REPLAY") {
+            Ok(p) => {
+                let r = osu_db::replay::parse_replay(&std::fs::read(p).expect("read replay")).expect("parse replay");
+                let mods = if std::env::var("OSU_MODS").is_ok() { mods } else { r.score.mods };
+                let mut t = 0i64;
+                let inputs: Vec<_> = r.frames.iter().map(|f| { t += f.dt; osu_beatmap::judge::Input { t: t as i32, x: f.x, y: f.y, keys: f.keys & 15 } }).collect();
+                Scene::with_inputs(&bm, mods, &inputs)
+            }
+            Err(_) => Scene::new(&bm, mods),
+        };
+        let buf = scene.render_skinned(a[3].parse().expect("time_ms"), w, h, &sprites);
         std::fs::write(&a[4], to_ppm(&buf, w, h)).expect("write");
         return;
     }
