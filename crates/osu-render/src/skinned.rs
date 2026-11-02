@@ -7,7 +7,7 @@ use super::*;
 use crate::{hitcircle, slider_body};
 use osu_assets::{Image, SkinLookup};
 
-pub struct Sprites { circle: Sp, overlay: Sp, approach: Sp, ball: Sp, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, tick: Sp, arrow: Sp, digits: Vec<Sp> }
+pub struct Sprites { circle: Sp, overlay: Sp, approach: Sp, ball: Sp, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, tick: Sp, arrow: Sp, digits: Vec<Sp>, hit300: Option<Sp> }
 struct Sp { img: Image, scale: u32 }
 
 impl Sprites {
@@ -15,10 +15,19 @@ impl Sprites {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: f.img, scale: f.scale });
         Some(Self {
             circle: get("hitcircle")?, overlay: get("hitcircleoverlay")?, approach: get("approachcircle")?,
-            ball: get("sliderb0")?, ball_spec: get("sliderb-spec"), ball_nd: get("sliderb-nd"), follow: get("sliderfollowcircle")?, tick: get("sliderscorepoint")?, arrow: get("reversearrow")?,
+            ball: get("sliderb0")?, ball_spec: get("sliderb-spec"), ball_nd: get("sliderb-nd"), follow: get("sliderfollowcircle")?, tick: get("sliderscorepoint")?, arrow: get("reversearrow")?, hit300: get("hit300"),
             digits: (0..10).map(|d| get(&format!("default-{d}"))).collect::<Option<_>>()?,
         })
     }
+}
+
+/// Judgement popup for a non-miss single-texture result, `dt` ms after the hit: (alpha, scale).
+/// Timings 120 / 500 / 600 ms: fade in over 120; scale 0.6->1.1 over 96, hold, 0.9->1.0 over [120,168]; fade out over [500,1100].
+pub fn judgement_frame(dt: i32) -> (f32, f32) {
+    let lerp = |a: f32, b: f32, t0: i32, t1: i32| a + (b - a) * ((dt - t0) as f32 / (t1 - t0) as f32).clamp(0.0, 1.0);
+    let scale = if dt >= 120 { lerp(0.9, 1.0, 120, 168) } else if dt >= 96 { 1.1 } else { lerp(0.6, 1.1, 0, 96) };
+    let alpha = if dt < 500 { lerp(0.0, 1.0, 0, 120) } else { lerp(1.0, 0.0, 500, 1100) };
+    (alpha, scale)
 }
 
 /// Premultiplied bilinear sample of a straight-alpha RGBA image at texel coords (u, v).
@@ -108,15 +117,25 @@ impl Scene {
         let at = |x: f32, y: f32| (ox + x * ratio, oy + y * ratio);
         let mut approaches = Vec::new();
         for o in self.objs.iter().rev() {
+            // judgement (assumed 300 on time) at the object's end position; default skin's hit300 is blank
+            if let Some(j) = &sp.hit300 {
+                let dt = t - o.end;
+                if (0..1100).contains(&dt) {
+                    let (a, sc) = judgement_frame(dt);
+                    let (jx, jy) = match &o.slider { Some(sl) => { let off = o.x - sl.path[0].0; let e = sl.path.last().unwrap(); at(e.0 + off, e.1 + off) } None => at(o.x, o.y) };
+                    blit(&mut buf, w, h, j, jx, jy, ratio, sc, (255, 255, 255), a);
+                }
+            }
             let plain = o.slider.is_none() && o.end == o.start;
             // stable hit anim: 240 ms, circle+overlay scale 1->1.4 (ease out), number 0.8->1.12, all fade 1->0. Assumes every circle is hit on time.
             let fade_out = if plain { 240 } else { 200 };
-            if t < o.start - self.preempt || t > o.end + fade_out { continue; }
+            if t < o.start - self.preempt || t > o.end + fade_out.max(1100) { continue; }
+            if t > o.end + fade_out { continue; }
             let f = hitcircle::circle_frame(o.start, self.preempt, false, t);
             let hp = if t > o.end { (t - o.end) as f32 / fade_out as f32 } else { 0.0 };
             let out = 1.0 - hp;
             let (cs, ns) = if plain { let e = 1.0 - (1.0 - hp) * (1.0 - hp); (1.0 + 0.4 * e, 0.8 + 0.32 * e) } else { (1.0, 0.8) };
-            let alpha = f.body_alpha * out;
+            let alpha = f.body_alpha * out.max(0.0);
             let (cx, cy) = at(o.x, o.y);
             if let Some(sl) = &o.slider {
                 let off = o.x - sl.path[0].0; // stack offset
@@ -188,5 +207,20 @@ fn number(buf: &mut [u32], w: usize, h: usize, sp: &Sprites, cx: f32, cy: f32, u
     for d in ds {
         blit(buf, w, h, d, cx + (x + lw(d) / 2.0) * unit, cy, unit, ts, (255, 255, 255), alpha);
         x += lw(d) + 2.0 * ts;
+    }
+}
+
+#[cfg(test)]
+mod judgement_tests {
+    use super::judgement_frame;
+    #[test]
+    fn judgement_timeline() {
+        assert_eq!(judgement_frame(0), (0.0, 0.6));
+        assert!((judgement_frame(60).0 - 0.5).abs() < 1e-6);
+        assert_eq!(judgement_frame(100).1, 1.1);
+        assert_eq!(judgement_frame(168), (1.0, 1.0));
+        assert_eq!(judgement_frame(500), (1.0, 1.0));
+        assert!((judgement_frame(800).0 - 0.5).abs() < 1e-6);
+        assert_eq!(judgement_frame(1100).0, 0.0);
     }
 }
