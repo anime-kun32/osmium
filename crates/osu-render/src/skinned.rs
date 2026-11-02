@@ -7,7 +7,7 @@ use super::*;
 use crate::{hitcircle, slider_body};
 use osu_assets::{Image, SkinLookup};
 
-pub struct Sprites { circle: Sp, overlay: Sp, approach: Sp, ball: Sp, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, tick: Sp, arrow: Sp, digits: Vec<Sp>, hit300: Option<Sp> }
+pub struct Sprites { circle: Sp, overlay: Sp, approach: Sp, ball: Sp, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, tick: Sp, arrow: Sp, digits: Vec<Sp>, hit300: Option<Sp>, font: Vec<(char, Sp)> }
 struct Sp { img: Image, scale: u32 }
 
 impl Sprites {
@@ -16,6 +16,7 @@ impl Sprites {
         Some(Self {
             circle: get("hitcircle")?, overlay: get("hitcircleoverlay")?, approach: get("approachcircle")?,
             ball: get("sliderb0")?, ball_spec: get("sliderb-spec"), ball_nd: get("sliderb-nd"), follow: get("sliderfollowcircle")?, tick: get("sliderscorepoint")?, arrow: get("reversearrow")?, hit300: get("hit300"),
+            font: ('0'..='9').map(|c| (c, format!("score-{c}"))).chain([('.', "score-dot".into()), ('%', "score-percent".into()), (',', "score-comma".into()), ('x', "score-x".into())]).filter_map(|(c, n)| get(&n).map(|s| (c, s))).collect(),
             digits: (0..10).map(|d| get(&format!("default-{d}"))).collect::<Option<_>>()?,
         })
     }
@@ -193,8 +194,27 @@ impl Scene {
             }
             if t < o.start && (o.end == o.start || o.slider.is_some()) { approaches.push((cx, cy, o.colour, f)) }
         }
+        // HUD score + accuracy (perfect-play assumption): ctor — right-aligned at field right - 6, y 0, scale 0.96 * 0.625; accuracy below at 0.6x
+        let score = self.score_at(t);
+        let vw = w as f32 / ratio;
+        hud_text(&mut buf, w, h, sp, &format!("{score:08}"), (vw - 6.0) * ratio, 0.0, ratio, 0.96 * 0.625, true);
+        hud_text(&mut buf, w, h, sp, "100.00%", (vw - 6.0) * ratio, 46.0 * 0.96 * 0.625 * ratio, ratio, 0.96 * 0.6 * 0.625, true);
         for (cx, cy, c, f) in approaches { blit(&mut buf, w, h, &sp.approach, cx, cy, unit, f.approach_scale, c, f.approach_alpha) }
         buf
+    }
+}
+
+/// Skin-font text (`score-*` sprites, stable's FontScore). `mult` is the sprite scale (0.625 * element scale); advance = glyph width - overlap (2, measured from gameplay1.png; the skin default is unconfirmed). `right`: x is the text's right edge, else left.
+fn hud_text(buf: &mut [u32], w: usize, h: usize, sp: &Sprites, text: &str, x: f32, y: f32, ratio: f32, mult: f32, right: bool) {
+    const OVERLAP: f32 = 2.0;
+    let glyphs: Vec<&Sp> = text.chars().filter_map(|c| sp.font.iter().find(|(f, _)| *f == c).map(|(_, g)| g)).collect();
+    let gw = |g: &Sp| g.img.w as f32 / g.scale as f32;
+    let total: f32 = glyphs.iter().map(|g| (gw(g) - OVERLAP) * mult * ratio).sum::<f32>() + OVERLAP * mult * ratio;
+    let mut cx = if right { x - total } else { x };
+    for g in glyphs {
+        let (gwp, ghp) = (gw(g) * mult * ratio, g.img.h as f32 / g.scale as f32 * mult * ratio);
+        blit(buf, w, h, g, cx + gwp / 2.0, y + ghp / 2.0, ratio, mult, (255, 255, 255), 1.0);
+        cx += (gw(g) - OVERLAP) * mult * ratio;
     }
 }
 

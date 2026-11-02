@@ -11,7 +11,41 @@ const DEFAULT_COLOURS: [(u8, u8, u8); 4] = [(255, 192, 0), (0, 202, 0), (18, 124
 
 struct Obj { x: f32, y: f32, start: i32, end: i32, colour: (u8, u8, u8), combo_no: i32, slider: Option<SliderInfo> }
 
-pub struct Scene { objs: Vec<Obj>, preempt: i32, fade_in: i32, radius: f32, stack_offset: f32 }
+pub struct Scene { objs: Vec<Obj>, /// (time, score after, combo after) under perfect play
+    timeline: Vec<(i32, i32, i32)>, preempt: i32, fade_in: i32, radius: f32, stack_offset: f32 }
+
+/// Score/combo checkpoints if every object is hit perfectly (no replay yet).
+/// shortcut: slider pieces (head/tick/repeat/end) are flat 30/10/30/30 and the 300 final uses the combo bonus — my reading of stable, unverified; spinners score 0.
+fn perfect_timeline(bm: &Beatmap, objs: &[Obj], hp: f32, od: f32, cs: f32, mods: i32) -> Vec<(i32, i32, i32)> {
+    use osu_beatmap::score;
+    let dm = score::difficulty_multiplier(hp, od, cs, bm.hit_objects.len() as i32, score::drain_seconds(bm));
+    let mm = score::mod_multiplier(mods, false);
+    let (mut sc, mut combo) = (0, 0);
+    let mut ev: Vec<(i32, i32, i32)> = Vec::new(); // (time, flat points, combo+1 count)
+    for o in objs {
+        match &o.slider {
+            Some(sl) => {
+                ev.push((o.start, 30, 1));
+                let span = (sl.end_time - sl.start) as f32 / sl.slides as f32;
+                let pass_of = |p: i32| (((p - sl.start) as f32 / span) as i32).min(sl.slides - 1);
+                for (i, &p) in sl.score_points.iter().enumerate() {
+                    // the last point of each pass is the repeat / end (30), the others are ticks (10)
+                    let last = sl.score_points.get(i + 1).map_or(true, |&q| pass_of(q) != pass_of(p));
+                    ev.push((p, if last { 30 } else { 10 }, 1));
+                }
+                ev.push((o.end, -300, 1)); // marker: final 300 with combo bonus, resolved below
+            }
+            None if o.end == o.start => ev.push((o.start, -300, 1)),
+            None => {}
+        }
+    }
+    ev.sort_by_key(|e| e.0);
+    ev.into_iter().map(|(t, pts, _)| {
+        let add = if pts == -300 { score::hit_score(300, combo, dm, mm) } else { pts };
+        sc += add; combo += 1;
+        (t, sc, combo)
+    }).collect()
+}
 
 impl Scene {
     pub fn new(bm: &Beatmap, mods: i32) -> Self {
@@ -21,15 +55,19 @@ impl Scene {
         let colours: Vec<(u8, u8, u8)> = (1..=8).filter_map(|i| bm.colours.get(&format!("Combo{i}")).copied()).collect();
         let colours = if colours.is_empty() { DEFAULT_COLOURS.to_vec() } else { colours };
         let (mut ci, mut n) = (0usize, 0);
-        let objs = bm.hit_objects.iter().enumerate().map(|(i, h)| {
+        let objs: Vec<Obj> = bm.hit_objects.iter().enumerate().map(|(i, h)| {
             if h.new_combo || i == 0 { ci = (ci + 1 + h.combo_skip as usize) % colours.len(); n = 1 } else { n += 1 }
             let off = stacks[i] as f32 * (df.circle_radius as f32 / 10.0);
             let slider = SliderInfo::new(bm, i);
             let end = match &h.kind { Kind::Slider { .. } => slider.as_ref().map_or(h.time, |s| s.end_time), Kind::Spinner { end_time } | Kind::Hold { end_time } => *end_time, Kind::Circle => h.time };
             Obj { x: h.x as f32 - off, y: h.y as f32 - off, start: h.time, end, colour: colours[(ci + colours.len() - 1) % colours.len()], combo_no: n, slider }
         }).collect();
-        Self { objs, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0 }
+        let timeline = perfect_timeline(bm, &objs, d("HPDrainRate", 5.0) as f32, d("OverallDifficulty", 5.0) as f32, d("CircleSize", 5.0) as f32, mods);
+        Self { objs, timeline, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0 }
     }
+
+    /// (score, combo) under perfect play at song time `t`.
+    pub fn score_at(&self, t: i32) -> i32 { self.timeline.iter().take_while(|e| e.0 <= t).last().map_or(0, |e| e.1) }
 
     /// Render the playfield at song time `t` (ms) into a `w*h` buffer.
     pub fn render(&self, t: i32, w: usize, h: usize) -> Vec<u32> {
