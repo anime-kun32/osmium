@@ -7,7 +7,7 @@
 
 pub type Rgba = [f32; 4]; // straight (non-premultiplied) 0..255
 
-const TEX_W: usize = 128;
+pub const TEX_W: usize = 128;
 
 fn lighten(c: [u8; 3]) -> [f32; 3] { c.map(|v| (v as f32 * 1.125 + 63.75).min(255.0)) }
 fn darken(c: [u8; 3]) -> [f32; 3] { c.map(|v| (v as f32 / 1.1).min(255.0)) }

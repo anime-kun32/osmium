@@ -49,6 +49,8 @@ pub struct Judged {
     pub fail: Option<i32>,
     /// per slider: spans (obj, from, to) during which the follow circle is active (ball tracked)
     pub follow: Vec<(usize, i32, i32)>,
+    /// per-frame spinner state, ordered by time
+    pub spins: Vec<SpinSample>,
     disp: Vec<f32>,
     disp_t0: i32,
 }
@@ -136,9 +138,10 @@ fn base_points(code: i32) -> i32 {
     match code { TICK | 16 => 10, HEAD | SLIDER_END => 30, 256 | 257 => 50, 512..=514 => 100, 1024..=1028 => 300, 8192 => 100, 16384 => 1100, _ => 0 }
 }
 
+#[derive(Clone)]
 struct Obj {
     start: i32, end: i32, pos: (f32, f32), stack: i32, last_of_combo: bool,
-    slider: Option<SliderInfo>, spinner: bool,
+    slider: Option<std::rc::Rc<SliderInfo>>, spinner: bool,
     judged: bool,
     head_judged: bool, head_hit: bool, hit_pts: i32, miss_pts: i32, tracking: bool, track_since: i32,
     /// latched button (1 = left, 2 = right) of the current tracking
@@ -147,7 +150,28 @@ struct Obj {
 }
 
 #[derive(Default, Clone)]
-struct Spin { req: i32, count: i32, rot: f64, vel: f64, target: f64, prev_angle: Option<f64>, still: i32, floor: i32 }
+struct Spin { req: i32, count: i32, rot: f64, vel: f64, target: f64, prev_angle: Option<f64>, still: i32, floor: i32, angle: f64, rpm: f64, state: u8,
+    /// time of the previous update, smoothed update length (real ms)
+    last_t: Option<i32>, ft: f64 }
+
+/// Spinner visual state after one 60 fps update: what the renderer needs to draw the spinner.
+#[derive(Debug, Clone, Copy)]
+pub struct SpinSample {
+    pub obj: usize, pub t: i32,
+    /// accumulated rotation in radians of the `spinner-top` sprite's driver (`vel * frame`; top turns at half of it, bottom a third of top)
+    pub angle: f64,
+    /// completed-rotation counter (fractional; progress = rot / required)
+    pub rot: f64,
+    pub count: i32,
+    /// rotations required to clear
+    pub req: i32,
+    /// smoothed rpm shown in the HUD
+    pub rpm: f64,
+    /// current angular velocity (rad/ms, signed)
+    pub vel: f64,
+    /// 0 = spinning, 1 = past the `spinner-spin` hint threshold, 2 = cleared
+    pub state: u8,
+}
 
 /// Replay-dependent options.
 #[derive(Debug, Clone, Copy)]
@@ -157,14 +181,27 @@ pub struct Opts {
 }
 impl Default for Opts { fn default() -> Self { Self { version: 20260101 } } }
 
+#[derive(Clone)]
 struct Run {
     mods: i32, old_spinner: bool, hpdr: f64, dm: i32, mm: f64, mul: f64, mulb: f64, rate: f64, time_rate: f64,
     objs: Vec<Obj>, drain: Vec<(i32, i32, f64)>,
     hp: f64, hp_t: i32, score: i32, combo: i32, n: [i32; 4], c100: i32, c50miss: i32,
-    events: Vec<Event>, fail: Option<i32>, follow: Vec<(usize, i32, i32)>,
+    events: Vec<Event>, fail: Option<i32>, follow: Vec<(usize, i32, i32)>, spins: Vec<SpinSample>,
     w: [i32; 3], radius: f32, preempt: i32,
     /// buttons pressed on the previous step (1 = left M1|K1, 2 = right M2|K2)
     prev_btn: i32,
+    /// stable's button history (updated only when left/right changes): current, the state before the
+    /// last change and the one before that; bits 1 = left (M1/K1), 2 = right (M2/K2)
+    bst: [i32; 3],
+    /// a button went down since everything was last released
+    held: bool,
+    /// left / right newly pressed this step (per-key edges, so K1 while M1 is held counts)
+    lnew: bool,
+    rnew: bool,
+    /// judging a recorded replay / this step consumed a replay frame
+    replay: bool,
+    frame: bool,
+
 }
 
 impl Run {
@@ -222,8 +259,10 @@ impl Run {
         if !head { self.objs[oi].judged = true }
         if self.mods & 0x4000 != 0 && matches!(code, 256 | 512) { code = MISS }
         match code { 512 => self.c100 += 1, MISS | 256 => self.c50miss += 1, _ => {} }
-        if !head && self.objs[oi].last_of_combo {
-            if code > 0 {
+        // a slider head miss lands here too: stable finds the head by BinarySearch on start time, i.e. at the slider's index, so a head miss
+        // on the combo's last slider also resets the counters
+        if self.objs[oi].last_of_combo {
+            if code > 0 && !head {
                 code |= if self.c100 == 0 && self.c50miss == 0 { 4 } else if self.c50miss == 0 { 2 } else { 1 };
             }
             self.c100 = 0; self.c50miss = 0;
@@ -256,6 +295,8 @@ impl Run {
         if self.objs[i].slider.is_some() {
             if self.objs[i].head_judged { return; }
             self.objs[i].head_judged = true;
+            // head click latches the newly pressed button
+            if self.lnew || self.rnew { self.objs[i].latch = if self.lnew { 1 } else { 2 } }
             if code > 0 { self.objs[i].head_hit = true; self.objs[i].hit_pts += 1; self.handler(HEAD, i, Part::Head, t, false) } else { self.handler(TICK_MISS, i, Part::Head, t, false) }
         } else {
             self.manager(i, code, t, false);
@@ -263,7 +304,7 @@ impl Run {
     }
 
     /// `btn`: currently pressed buttons (1 left, 2 right); `new_press`: a button went down this step.
-    fn step_objects(&mut self, t: i32, cur: (f32, f32), btn: i32, new_press: bool) {
+    fn step_objects(&mut self, t: i32, cur: (f32, f32), btn: i32, new_press: bool, at_frame: bool) {
         let hi = self.objs.partition_point(|o| o.start - self.preempt <= t);
         if self.relax() {
             // Relax: stable calls the click handler every update for each object starting within 12 ms
@@ -274,18 +315,28 @@ impl Run {
         }
         for i in 0..hi {
             if self.fail.is_some() { return; }
-            if self.objs[i].judged { continue; }
+            if self.objs[i].spinner && !self.objs[i].judged { self.spinner(i, t, cur, btn != 0 || self.relax()) }
+        }
+        if !at_frame { return; }
+        // tracking runs for the Player's current object only: the first slider/spinner that has
+        // started and is still running or unjudged
+        if let Some(i) = (0..hi).find(|&i| { let o = &self.objs[i]; o.end != o.start && o.start <= t && (o.end >= t || !o.judged) }) {
+            if self.objs[i].slider.is_some() && !self.objs[i].judged { self.track(i, t, cur, btn, new_press) }
+        }
+        // then the manager's per-object checks; the slider head miss applies even when the slider already finished
+        for i in 0..hi {
+            if self.fail.is_some() { return; }
             let (start, end) = (self.objs[i].start, self.objs[i].end);
-            if self.objs[i].spinner { self.spinner(i, t, cur, btn != 0 || self.relax()); continue; }
+            if self.objs[i].spinner { continue; }
             if self.objs[i].slider.is_none() {
-                if end + self.w[2] < t { self.manager(i, MISS, t, false) }
+                if !self.objs[i].judged && end + self.w[2] < t { self.manager(i, MISS, t, false) }
                 continue;
             }
             if start + self.w[2] < t && !self.objs[i].head_judged {
                 self.objs[i].head_judged = true;
-                self.manager(i, MISS, t, true);
+                // the slider head circle turns its miss into -262144 (slider-point miss HP, no 50/miss count)
+                self.manager(i, TICK_MISS, t, true);
             }
-            if t >= start { self.track(i, t, cur, btn, new_press) }
             if end <= t && !self.objs[i].judged {
                 if self.objs[i].tracking { self.close_follow(i, t) }
                 let o = &self.objs[i];
@@ -294,6 +345,15 @@ impl Run {
                 self.manager(i, code, t, false);
             }
         }
+    }
+
+    /// Something in the manager/tracking pass would act at `t` (a head/circle miss, a score point, a slider end).
+    fn due(&self, t: i32) -> bool {
+        let hi = self.objs.partition_point(|o| o.start - self.preempt <= t);
+        self.objs[..hi].iter().any(|o| !o.spinner && match &o.slider {
+            None => !o.judged && o.end + self.w[2] < t,
+            Some(sl) => (!o.head_judged && o.start + self.w[2] < t) || (!o.judged && (o.end <= t || sl.score_points.get((o.hit_pts - o.head_hit as i32 + o.miss_pts) as usize).is_some_and(|&p| p <= t))),
+        })
     }
 
     fn close_follow(&mut self, i: usize, t: i32) {
@@ -307,17 +367,21 @@ impl Run {
         let relax = self.relax();
         let o = &self.objs[i];
         let sl = o.slider.as_ref().unwrap();
-        let ball = self.slider_pos(i, sl.position_at(t));
+        let ball = self.slider_pos(i, sl.ball_at(t));
         let r = self.radius * if o.tracking { 2.4 } else { 1.0 };
-        // button latch: a fresh press latches that button; tracking lasts while the latched button is held
+        // button latch: re-latched (newly pressed button first, else the held ones) unless both buttons
+        // have been held without change; `flag3` alone also counts as holding
+        let [bcur, bprev, bprev2] = self.bst;
+        let flag3 = self.held && (bprev != 3 || bprev2 != bcur);
         let mut latch = o.latch;
         let mut flag2 = false;
-        if btn != 0 {
-            if latch == 0 || (btn != 3 && new_press) { latch = if btn & 1 != 0 { 1 } else { 2 }; flag2 = true }
-            else if btn & latch != 0 { flag2 = true }
+        if self.held {
+            if latch == 0 || (bcur != 3 && flag3) { latch = if self.lnew { 1 } else if self.rnew { 2 } else { bcur }; flag2 = true }
+            else if bcur & latch != 0 { flag2 = true }
         } else { latch = 0 }
+        let _ = (btn, new_press);
         let in_range = (cur.0 - ball.0).powi(2) + (cur.1 - ball.1).powi(2) <= r * r;
-        let flag = (flag2 || (btn != 0 && new_press) || relax) && in_range;
+        let flag = (flag2 || flag3 || relax) && in_range;
         let count = sl.score_points.len() as i32;
         let passed = sl.score_points.iter().take_while(|&&p| p <= t).count() as i32;
         let per_pass = (count / sl.slides.max(1)).max(1);
@@ -352,15 +416,21 @@ impl Run {
             return;
         }
         if t < start { return; }
-        // update on a 60 fps real-time frame grid (frame length in song time scales with DT/HT)
+        // stable updates spinners on the 60 Hz flag (live) or on every replay frame (playback, a flag set per processed frame);
+        // live play here uses a 60 fps grid in song time (scales with DT/HT)
         let frame = FRAME * self.time_rate;
-        if (t - start) as f64 % frame >= 1.0 { return; }
+        if if self.replay { !self.frame } else { (t - start) as f64 % frame >= 1.0 } { return; }
         let dur = (end - start) as f64;
         let accel = 8e-5 + ((5000.0 - dur) / 1000.0 / 2000.0).max(0.0);
         let auto_spin = self.mods & (score::Mods::SPUN_OUT | score::Mods::RELAX2) != 0;
-        let (relax, tr) = (self.relax(), self.time_rate);
+        let (relax, tr, old) = (self.relax(), self.time_rate, self.old_spinner);
         let centre = self.objs[i].pos;
         let s = &mut self.objs[i].sp;
+        // song ms since the previous update (16.67 real ms before the first); smooths it with 0.999^el
+        let el = s.last_t.map_or(FRAME * tr, |l| (t - l) as f64);
+        s.last_t = Some(t);
+        let k = 0.999f64.powf(el);
+        s.ft = k * s.ft + (1.0 - k) * el;
         let ang = ((cur.1 - centre.1) as f64).atan2((cur.0 - centre.0) as f64);
         let prev = *s.prev_angle.get_or_insert(ang);
         let mut d = ang - prev;
@@ -371,7 +441,8 @@ impl Run {
         } else {
             s.still = 0;
             if !held { d = 0.0 }
-            s.target = if d.abs() < std::f64::consts::PI { d / FRAME } else { 0.0 };
+            // per real ms: over the real update length when updates are slow (smoothed > 17.33 ms), else per nominal 60 Hz frame
+            s.target = if d.abs() >= std::f64::consts::PI { 0.0 } else if s.ft / tr > 17.333332697550457 { if el > 0.0 { d / (el / tr) } else { 0.0 } } else { d / FRAME };
         }
         s.prev_angle = Some(ang);
         // rotation count change -> spin result (checked against the rotation of the previous frame, like stable)
@@ -383,12 +454,21 @@ impl Run {
         }
         s.floor = f;
         if auto_spin { s.vel = 0.03 } else {
-            let a = accel * FRAME / tr;
+            let a = accel * el / tr;
             let slow = |sign: f64| if relax && s.vel * sign > 0.0 { a / 4.0 } else { a };
             s.vel += if s.target > s.vel { (s.target - s.vel).min(slow(-1.0)) } else { (s.target - s.vel).max(-slow(1.0)) };
         }
         s.vel = s.vel.clamp(-0.05, 0.05);
-        s.rot += (s.vel * FRAME / std::f64::consts::PI).abs().min(1.0);
+        // sprite angle advances in real time, the rotation count in song time
+        s.angle += s.vel * el / tr;
+        s.rot += (s.vel * el / std::f64::consts::PI).abs().min(1.0);
+        let k = 0.9f64.powf(el / FRAME);
+        s.rpm = s.rpm * k + (1.0 - k) * s.vel.abs() * 1000.0 / (2.0 * std::f64::consts::PI) * 60.0;
+        // hint/clear state machine, one step per frame
+        let (hint, clear) = if old { (s.req, s.req + 1) } else { ((s.req / 4).max(0), s.req) };
+        if s.state == 0 && s.count >= hint { s.state = 1 } else if s.state == 1 && s.count >= clear { s.state = 2 }
+        let sample = SpinSample { obj: i, t, angle: s.angle, rot: s.rot, count: s.count, req: s.req, rpm: s.rpm, vel: s.vel, state: s.state };
+        self.spins.push(sample);
         if code != 0 { self.handler(code, i, Part::Spin, t, false) }
     }
 }
@@ -404,7 +484,7 @@ fn setup(bm: &Beatmap, mods: i32) -> Setup {
     let radius = df.circle_radius as f32;
     let n = bm.hit_objects.len();
     let objs = bm.hit_objects.iter().enumerate().map(|(i, h)| {
-        let slider = SliderInfo::new(bm, i);
+        let slider = SliderInfo::new(bm, i).map(std::rc::Rc::new);
         let (end, spinner) = match &h.kind { Kind::Slider { .. } => (slider.as_ref().map_or(h.time, |s| s.end_time), false), Kind::Spinner { end_time } | Kind::Hold { end_time } => (*end_time, matches!(h.kind, Kind::Spinner { .. })), Kind::Circle => (h.time, false) };
         let off = stacks[i] as f32 * radius / 10.0;
         let req = if spinner { ((end - h.time) as f32 / 1000.0) as f64 * df.spinner_ratio } else { 0.0 } as i32;
@@ -415,14 +495,21 @@ fn setup(bm: &Beatmap, mods: i32) -> Setup {
         mm: score::mod_multiplier(mods, false), hpdr: d("HPDrainRate", 5.0) }
 }
 
-/// Live drain-active intervals with weights: from the first object's approach start to the last
-/// object's end, not while inside a break (`[start, end]` of the file's break events), and x0.25 while a spinner is the active object.
-/// Note the calibration walk (`calibrate`) uses a different (coarser) break rule; both are stable's.
+/// Live drain-active intervals with weights: from the first object's start to the last object's end,
+/// not around breaks (see below), and x0.25 while a spinner is the active object. Note the calibration walk
+/// (`calibrate`) uses a different (coarser) break rule; both are stable's.
 fn drain_intervals(bm: &Beatmap, objs: &[Obj], preempt: i32) -> Vec<(i32, i32, f64)> {
     let (Some(first), Some(last)) = (objs.first(), objs.last()) else { return vec![] };
-    let (a, b) = (first.start - preempt, last.end);
+    let _ = preempt;
+    // drain starts with the first object (the lead-in counts as a break, so keeps drain off until an object starts; verified
+    // against a real replay's score frames, the `first.start - preempt` bound never applies)
+    let (a, b) = (first.start, last.end);
     let mut cuts: Vec<(i32, i32, f64)> = vec![(a, b, 1.0)];
     for &(bs, be) in &bm.breaks {
+        // drain stops when the object before the break ends (format >= 8) and resumes only when an object starts after the
+        // break (= time during the break, cleared by the first object starting at or after it)
+        let before = objs.iter().rev().find(|o| o.start < bs).map(|o| o.end).filter(|_| bm.format_version >= 8).unwrap_or(bs);
+        let (bs, be) = (before.min(bs), objs.iter().find(|o| o.start >= be).map_or(be, |o| o.start));
         cuts = cuts.into_iter().flat_map(|(s, e, w)| {
             if be <= s || bs >= e { return vec![(s, e, w)]; }
             let mut v = vec![];
@@ -500,13 +587,37 @@ pub fn auto_inputs(bm: &Beatmap, mods: i32) -> Vec<Input> {
     let mut v: Vec<Input> = vec![];
     for o in &s.objs {
         let at = |t: i32| o.slider.as_ref().map_or(o.pos, |sl| { let p = sl.position_at(t); let off = o.stack as f32 * s.radius / 10.0; (p.0 - off, p.1 - off) });
-        v.push(Input { t: o.start - 12, x: o.pos.0, y: o.pos.1, keys: 0 });
         if o.spinner {
-            let (mut t, mut a) = (o.start, 0.0f32);
-            while t < o.end + 20 { v.push(Input { t, x: 256.0 + 100.0 * a.cos(), y: 192.0 + 100.0 * a.sin(), keys: 1 }); a += 0.8; t += 16 }
-            v.push(Input { t: o.end + 40, x: 256.0, y: 192.0, keys: 0 });
+            // stable's Auto: enter at the tangent point of the radius-50 circle around (256,192) seen from the previous
+            // cursor position, then one frame per 16.67 ms (x rate) at angle -elapsed/20 (0.05 rad/ms real time, the spinner's velocity cap), M1 held;
+            // the cursor stays at the end position.
+            let rate = if mods & score::Mods::DOUBLE_TIME != 0 { 1.5 } else if mods & score::Mods::HALF_TIME != 0 { 0.75 } else { 1.0 };
+            let c = (256.0f32, 192.0f32);
+            let prev = v.last().map_or(c, |i| (i.x, i.y));
+            let (mut dx, mut dy) = (c.0 - prev.0, c.1 - prev.1);
+            let d = dx.hypot(dy);
+            let p0 = if d <= 50.0 {
+                if d > 0.0 { (c.0 - dx * 50.0 / d, c.1 - dy * 50.0 / d) } else { (c.0, c.1 - 50.0) }
+            } else {
+                let a = (50.0 / d).asin();
+                dx = dx * a.cos() - dy * a.sin();
+                dy = dx * a.sin() + dy * a.cos(); // uses the already-rotated x, as stable does
+                let (n, k) = (dx.hypot(dy), (d * d - 2500.0).sqrt());
+                (prev.0 + dx / n * k, prev.1 + dy / n * k)
+            };
+            let a0 = if p0 == c { 0.0 } else { (p0.1 - c.1).atan2(p0.0 - c.0) };
+            let at = |t: f32| { let a = -((t - o.start as f32) / rate) / 20.0 + a0; (c.0 + 50.0 * a.cos(), c.1 + 50.0 * a.sin()) };
+            v.push(Input { t: o.start - 12, x: p0.0, y: p0.1, keys: 0 });
+            v.push(Input { t: o.start, x: p0.0, y: p0.1, keys: 1 });
+            let step = (1000.0 / 60.0) * rate;
+            let mut t = o.start as f32 + step;
+            while t < o.end as f32 { let p = at(t); v.push(Input { t: t as i32, x: p.0, y: p.1, keys: 1 }); t += step }
+            let p = at(o.end as f32);
+            v.push(Input { t: o.end, x: p.0, y: p.1, keys: 1 });
+            v.push(Input { t: o.end + 1, x: p.0, y: p.1, keys: 0 });
             continue;
         }
+        v.push(Input { t: o.start - 12, x: o.pos.0, y: o.pos.1, keys: 0 });
         v.push(Input { t: o.start, x: o.pos.0, y: o.pos.1, keys: 1 });
         let mut t = o.start;
         while t < o.end { t = (t + 8).min(o.end); let p = at(t); v.push(Input { t, x: p.0, y: p.1, keys: 1 }); }
@@ -522,41 +633,108 @@ pub fn auto_inputs(bm: &Beatmap, mods: i32) -> Vec<Input> {
 pub fn judge(bm: &Beatmap, mods: i32, inputs: &[Input]) -> Judged { judge_with(bm, mods, inputs, Opts::default()) }
 
 pub fn judge_with(bm: &Beatmap, mods: i32, inputs: &[Input], opts: Opts) -> Judged {
-    let s = setup(bm, mods);
-    let (rate, mul, mulb) = calibrate(bm, &s, mods);
-    let drain = drain_intervals(bm, &s.objs, s.preempt);
-    let rate = if mods & score::Mods::HALF_TIME != 0 { rate * 0.75 } else { rate };
-    let time_rate = if mods & score::Mods::DOUBLE_TIME != 0 { 1.5 } else if mods & score::Mods::HALF_TIME != 0 { 0.75 } else { 1.0 };
-    let (t_end, t_start) = (s.objs.iter().map(|o| o.end).max().unwrap_or(0) + 500, s.objs.first().map_or(0, |o| o.start) - s.preempt - 1);
-    let mut r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0 };
-    let (mut k, mut prev_keys) = (0usize, 0);
-    for t in t_start..t_end {
-        let mut pressed = false;
-        let mut frame_pos = None;
-        while k < inputs.len() && inputs[k].t <= t {
-            // rising edge of any of the four key bits is a click (each of M1/K1/M2/K2 is edge-detected)
-            if inputs[k].keys & !prev_keys & 15 != 0 { pressed = true }
-            prev_keys = inputs[k].keys;
-            frame_pos = Some((inputs[k].x, inputs[k].y));
-            k += 1;
-        }
-        let clamp = |v: (f32, f32)| (v.0.clamp(-500.0, 1000.0), v.1.clamp(-500.0, 1000.0));
-        let cur = clamp(if let (true, Some(p)) = (pressed, frame_pos) { p } else if k == 0 { inputs.first().map_or((0.0, 0.0), |i| (i.x, i.y)) } else if k >= inputs.len() { let i = inputs[k - 1]; (i.x, i.y) } else {
-            let (a, b) = (inputs[k - 1], inputs[k]);
-            let f = if b.t == a.t { 0.0 } else { (t - a.t) as f32 / (b.t - a.t) as f32 };
-            (a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
-        });
-        let btn = (prev_keys & 5 != 0) as i32 | ((prev_keys & 10 != 0) as i32) << 1;
-        let new_press = btn & !r.prev_btn != 0;
-        r.prev_btn = btn;
-        if pressed { r.click(t, cur) }
-        r.step_objects(t, cur, btn, new_press);
-        if r.fail.is_some() { break; }
+    let mut s = Session::new(bm, mods, opts);
+    s.inputs = inputs.to_vec();
+    s.replay = true;
+    let t_end = s.t_end;
+    s.advance_to(t_end);
+    s.snapshot(bm, false)
+}
+
+/// Incremental judge: push input frames as they happen (non-decreasing `t`), `advance_to` the clock (1 ms steps), `snapshot` at any time.
+/// `judge_with` is this driven over a recorded replay.
+pub struct Session {
+    r: Run, drain: Vec<(i32, i32, f64)>, rate: f64, mods: i32,
+    inputs: Vec<Input>, k: usize, prev_keys: i32,
+    /// inputs are a recorded replay (frames only where stable recorded them) rather than live polling
+    replay: bool,
+    /// next step to run
+    t: i32,
+    pub t_start: i32,
+    /// end of the map (+500 ms)
+    pub t_end: i32,
+}
+
+impl Session {
+    pub fn new(bm: &Beatmap, mods: i32, opts: Opts) -> Self {
+        let s = setup(bm, mods);
+        let (rate, mul, mulb) = calibrate(bm, &s, mods);
+        let drain = drain_intervals(bm, &s.objs, s.preempt);
+        let rate = if mods & score::Mods::HALF_TIME != 0 { rate * 0.75 } else { rate };
+        let time_rate = if mods & score::Mods::DOUBLE_TIME != 0 { 1.5 } else if mods & score::Mods::HALF_TIME != 0 { 0.75 } else { 1.0 };
+        let (t_end, t_start) = (s.objs.iter().map(|o| o.end).max().unwrap_or(0) + 500, s.objs.first().map_or(0, |o| o.start) - s.preempt - 1);
+        let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false };
+        Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, replay: false, t: t_start, t_start, t_end }
     }
-    let leadin: i32 = bm.general.get("AudioLeadIn").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
-    let mut j = Judged { events: r.events, inputs: inputs.to_vec(), drain_rate: rate, drain, fail: r.fail, follow: r.follow, disp: vec![], disp_t0: 0 };
-    j.build_display(bm, leadin, mods, t_end);
-    j
+
+    /// Time of the next step (everything before it is judged).
+    pub fn now(&self) -> i32 { self.t }
+    pub fn failed(&self) -> Option<i32> { self.r.fail }
+    pub fn push(&mut self, i: Input) { self.inputs.push(i) }
+    pub fn events(&self) -> &[Event] { &self.r.events }
+    /// sliders whose ball is tracked right now: (object, tracking since)
+    pub fn open_follow(&self) -> Vec<(usize, i32)> { self.r.objs.iter().enumerate().filter(|(_, o)| o.slider.is_some() && o.tracking).map(|(i, o)| (i, o.track_since)).collect() }
+    /// most recent spinner frame
+    pub fn last_spin(&self) -> Option<SpinSample> { self.r.spins.last().copied() }
+
+    /// Judge every millisecond up to and including `t_to - 1`.
+    pub fn advance_to(&mut self, t_to: i32) {
+        let r = &mut self.r;
+        let inputs = &self.inputs;
+        while self.t < t_to && r.fail.is_none() {
+            let t = self.t;
+            self.t += 1;
+            let mut pressed = false;
+            let prev_keys = self.prev_keys;
+            let mut frame_pos = None;
+            while self.k < inputs.len() && inputs[self.k].t <= t {
+                // rising edge of any of the four key bits is a click (each of M1/K1/M2/K2 is edge-detected)
+                if inputs[self.k].keys & !self.prev_keys & 15 != 0 { pressed = true }
+                self.prev_keys = inputs[self.k].keys;
+                frame_pos = Some((inputs[self.k].x, inputs[self.k].y));
+                self.k += 1;
+            }
+            let k = self.k;
+            let clamp = |v: (f32, f32)| (v.0.clamp(-500.0, 1000.0), v.1.clamp(-500.0, 1000.0));
+            let cur = clamp(if let (true, Some(p)) = (pressed, frame_pos) { p } else if k == 0 { inputs.first().map_or((0.0, 0.0), |i| (i.x, i.y)) } else if k >= inputs.len() { let i = inputs[k - 1]; (i.x, i.y) } else {
+                let (a, b) = (inputs[k - 1], inputs[k]);
+                let f = if b.t == a.t { 0.0 } else { (t - a.t) as f32 / (b.t - a.t) as f32 };
+                (a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
+            });
+            let btn = (self.prev_keys & 5 != 0) as i32 | ((self.prev_keys & 10 != 0) as i32) << 1;
+            let new_press = btn & !r.prev_btn != 0;
+            if btn != r.prev_btn { r.bst = [btn, r.bst[0], r.bst[1]] }
+            (r.lnew, r.rnew) = if pressed { let e = self.prev_keys & !prev_keys; (e & 5 != 0, e & 10 != 0) } else { (false, false) };
+            if r.lnew || r.rnew { r.held = true } else if btn == 0 { r.held = false }
+            r.prev_btn = btn;
+            (r.replay, r.frame) = (self.replay, frame_pos.is_some());
+            if !self.replay || frame_pos.is_some() {
+                // one click per side that went down (enqueues the handler for a new left and a new right press), then the Player update
+                for _ in 0..(r.lnew as u8 + r.rnew as u8) { r.click(t, cur) }
+                r.step_objects(t, cur, btn, new_press, true);
+            } else if r.due(t) {
+                // Between two recorded frames. Live stable ticked here too, but it records a frame on every tick with a visible change (button, hit,
+                // combo change, tracking change), so a tick here can only have had silent outcomes (misses that leave the combo
+                // as it is, slider finals); anything visible must wait for the next frame.
+                let snap = r.clone();
+                r.step_objects(t, cur, btn, new_press, true);
+                let silent = r.events[snap.events.len()..].iter().all(|e| e.combo == snap.combo) && r.objs.iter().zip(&snap.objs).all(|(a, b)| a.tracking == b.tracking);
+                if !silent { *r = snap; r.step_objects(t, cur, btn, new_press, false) }
+            } else {
+                r.step_objects(t, cur, btn, new_press, false);
+            }
+        }
+    }
+
+    /// Results so far. `live`: also report the slider spans that are being tracked right now (ending at the current step).
+    pub fn snapshot(&self, bm: &Beatmap, live: bool) -> Judged {
+        let leadin: i32 = bm.general.get("AudioLeadIn").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        let mut follow = self.r.follow.clone();
+        if live { follow.extend(self.r.objs.iter().enumerate().filter(|(_, o)| o.slider.is_some() && o.tracking).map(|(i, o)| (i, o.track_since, self.t))) }
+        let mut j = Judged { events: self.r.events.clone(), inputs: self.inputs.clone(), drain_rate: self.rate, drain: self.drain.clone(), fail: self.r.fail, follow, spins: self.r.spins.clone(), disp: vec![], disp_t0: 0 };
+        j.build_display(bm, leadin, self.mods, if live { self.t } else { self.t_end });
+        j
+    }
 }
 
 impl Judged {
@@ -632,13 +810,23 @@ mod tests {
     }
 
     #[test]
+    fn both_keys_in_one_frame_are_two_clicks() {
+        // two stacked-in-time circles under the cursor; K1+K2 going down in the same frame judges both (one click per side)
+        let bm = map("100,100,1000,5,0,0:0:0:0:\n110,100,1060,1,0,0:0:0:0:", "");
+        let inp = [Input { t: 0, x: 105.0, y: 100.0, keys: 0 }, Input { t: 1040, x: 105.0, y: 100.0, keys: 15 }, Input { t: 1200, x: 105.0, y: 100.0, keys: 0 }];
+        let j = judge_with(&bm, 0, &inp, Opts::default());
+        assert_eq!(j.events.iter().filter(|e| e.part == Part::Circle && e.code > 0 && e.t == 1040).count(), 2);
+    }
+
+    #[test]
     fn break_pauses_drain() {
-        let bm = map("100,100,1000,5,0,0:0:0:0:\n300,100,20000,1,0,0:0:0:0:", "2,3000,19000");
+        let bm = map("100,100,1000,5,0,0:0:0:0:\n300,100,20000,1,0,0:0:0:0:\n100,100,21000,1,0,0:0:0:0:", "2,3000,19000");
         let j = judge(&bm, 0, &auto_inputs(&bm, 0));
-        // live drain stops inside the break [3000, 19000] and resumes after it
-        assert!(j.hp_at(2900) > j.hp_at(2999) - 1e-9 && j.hp_at(2000) > j.hp_at(2900));
-        assert_eq!(j.hp_at(3000), j.hp_at(19000));
-        assert!(j.hp_at(19900) < j.hp_at(19000));
+        // no drain before the first object starts, from the end of the object before the break until the next object starts (format >= 8),
+        // then drain again (verified against a real replay's score frames, see NOTES)
+        assert_eq!(j.hp_at(500), 200.0);
+        assert_eq!(j.hp_at(1001), j.hp_at(19999));
+        assert!(j.hp_at(20900) < j.hp_at(20001));
     }
 
     #[test]
@@ -674,8 +862,38 @@ mod tests {
     #[test]
     fn spun_out_spinner_clears_without_input() {
         let bm = map("256,192,2000,12,0,6000", "");
-        let j = judge(&bm, score::Mods::SPUN_OUT, &[]);
+        // replays update spinners on their frames: a parked cursor, no keys, one frame per 60 Hz tick
+        let idle: Vec<Input> = (0..400).map(|i| Input { t: 1000 + i * 50 / 3, x: 300.0, y: 192.0, keys: 0 }).collect();
+        let j = judge(&bm, score::Mods::SPUN_OUT, &idle);
         assert_eq!(j.events.last().unwrap().code & !7, H300);
-        assert!(judge(&bm, 0, &[]).events.last().unwrap().code < 0);
+        assert!(judge(&bm, 0, &idle).events.last().unwrap().code < 0);
+    }
+
+    #[test]
+    fn live_session_matches_batch_judging() {
+        // no spinner: replays update spinners per frame (stable's playback), so 1 ms frames would spin differently from live play's 60 Hz updates
+        let bm = map("100,100,2000,5,0,0:0:0:0:\n300,100,2500,1,0,0:0:0:0:\n100,200,3500,6,0,L|200:200,1,100", "");
+        // dense (1 ms) replay frames so that "no future frame" in live play changes nothing
+        let sparse = auto_inputs(&bm, 0);
+        let (t0, t1) = (sparse[0].t, sparse.last().unwrap().t + 100);
+        let dense: Vec<Input> = (t0..t1).map(|t| {
+            let i = sparse.partition_point(|f| f.t <= t);
+            if i == 0 { return Input { t, ..sparse[0] } }
+            if i == sparse.len() { return Input { t, ..sparse[i - 1] } }
+            let (a, b) = (sparse[i - 1], sparse[i]);
+            let f = (t - a.t) as f32 / (b.t - a.t).max(1) as f32;
+            Input { t, x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, keys: a.keys }
+        }).collect();
+        let batch = judge(&bm, 0, &dense);
+        let mut s = Session::new(&bm, 0, Opts::default());
+        for chunk in dense.chunks(16) {
+            chunk.iter().for_each(|i| s.push(*i));
+            s.advance_to(chunk.last().unwrap().t + 1);
+        }
+        s.advance_to(s.t_end);
+        let live = s.snapshot(&bm, true);
+        let key = |j: &Judged| j.events.iter().map(|e| (e.t, e.obj, e.code, e.score)).collect::<Vec<_>>();
+        assert_eq!(key(&live), key(&batch));
+        assert!(!batch.events.is_empty());
     }
 }

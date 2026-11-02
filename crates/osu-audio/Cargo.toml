@@ -1,0 +1,8 @@
+[package]
+name = "osu-audio"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+osu-beatmap = { path = "../osu-beatmap" }
+osu-assets = { path = "../osu-assets" }

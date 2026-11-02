@@ -7,8 +7,21 @@ edition = "2021"
 osu-beatmap = { path = "../osu-beatmap" }
 osu-assets = { path = "../osu-assets" }
 osu-db = { path = "../osu-db" }
-minifb = { version = "0.28", optional = true }
+osu-audio = { path = "../osu-audio" }
+glow = { version = "0.16", optional = true }
+glutin = { version = "0.32", optional = true }
+glutin-winit = { version = "0.5", optional = true }
+winit = { version = "0.30", optional = true }
 fontdue = "0.9.5"
 
 [features]
-window = ["dep:minifb"]
+window = ["dep:glow", "dep:glutin", "dep:glutin-winit", "dep:winit"]
+
+[[bin]]
+name = "osu-play"
+path = "src/bin/osu-play.rs"
+required-features = ["window"]
+
+[[example]]
+name = "gpu_diff"
+required-features = ["window"]

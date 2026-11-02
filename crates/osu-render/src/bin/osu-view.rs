@@ -1,26 +1,10 @@
 //! usage: osu-view <map.osu> <time_ms> <out.ppm> [w h]      (headless frame dump)
 //!        osu-view --skinned <install-dir> <map.osu> <time_ms> <out.ppm> [w h]   (real sprites from the install; out.ppm is gitignored)
+//!        osu-view --menu <install-dir> <out.ppm> [w h] [ms]   (title screen / menu frame, simulated mouse activity)
 //!        osu-view --video <install-dir> <map.osu> <out.mp4> [w h fps]   (perfect play + map audio via ffmpeg; no hitsounds)
-//!        osu-view --window <map.osu>                        (needs `--features window`; plays in real time from the first object)
 use osu_render::{to_ppm, Scene};
 
 fn load(p: &str) -> osu_beatmap::Beatmap { osu_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(p).expect("read map"))) }
-
-#[cfg(feature = "window")]
-fn window(path: &str) {
-    use minifb::{Key, Window, WindowOptions};
-    let bm = load(path);
-    let scene = Scene::new(&bm, 0);
-    let (w, h) = (1024, 768);
-    let mut win = Window::new("osu-view", w, h, WindowOptions::default()).expect("window");
-    win.set_target_fps(60);
-    let t0 = std::time::Instant::now();
-    let start = bm.hit_objects.first().map_or(0, |o| o.time) - 2000;
-    while win.is_open() && !win.is_key_down(Key::Escape) {
-        let t = start + t0.elapsed().as_millis() as i32;
-        win.update_with_buffer(&scene.render(t, w, h), w, h).expect("present");
-    }
-}
 
 fn video(a: &[String]) {
     use osu_assets::{Resources, SkinLookup};
@@ -39,10 +23,16 @@ fn video(a: &[String]) {
     // shortcut: end of a trailing slider is not included, +4 s tail covers typical maps
     let (start, end) = ((first - 2000).max(0), last + 4000);
     let audio = std::path::Path::new(&a[2]).parent().unwrap().join(bm.general.get("AudioFilename").expect("AudioFilename"));
+    // hitsounds: scheduled from the judge's events, mixed to raw PCM starting at `start`, then amix-ed with the music
+    let bank = osu_audio::Bank::new(std::path::Path::new(&a[2]).parent(), None, &builtin);
+    let pcm = osu_audio::render(&osu_audio::schedule(&bm, scene.judged(), &bank), start as f64, end as f64);
+    let hs_path = std::env::temp_dir().join(format!("osu-view-hitsounds-{}.f32le", std::process::id()));
+    osu_audio::write_f32le(&hs_path, &pcm).expect("write hitsounds");
     let mut ff = std::process::Command::new("ffmpeg")
         .args(["-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
         .args(["-ss", &format!("{:.3}", start as f64 / 1000.0), "-i"]).arg(audio)
-        .args(["-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"]).arg(&a[3])
+        .args(["-f", "f32le", "-ar", "44100", "-ac", "2", "-i"]).arg(&hs_path)
+        .args(["-filter_complex", "[1:a][2:a]amix=inputs=2:normalize=0:duration=first[a]", "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"]).arg(&a[3])
         .stdin(std::process::Stdio::piped()).spawn().expect("spawn ffmpeg");
     let mut sink = ff.stdin.take().unwrap();
     let total = ((end - start) as usize * fps / 1000).max(1);
@@ -60,11 +50,36 @@ fn video(a: &[String]) {
     }
     drop(sink);
     assert!(ff.wait().unwrap().success(), "ffmpeg failed");
+    let _ = std::fs::remove_file(hs_path);
 }
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.first().map(String::as_str) == Some("--video") { return video(&a) }
+    if a.first().map(String::as_str) == Some("--menu") {
+        use osu_assets::{Resources, SkinLookup};
+        use osu_render::menu::{self, Menu, MenuSprites};
+        let inst = std::path::Path::new(&a[1]);
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).expect("open dll")).collect();
+        let builtin: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &builtin, hires: true };
+        let sprites = osu_render::skinned::Sprites::load(&skin).expect("sprites");
+        let n = |i: usize, d: usize| a.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
+        let (w, h, at) = (n(3, 1280), n(4, 720), n(5, 9000));
+        let maps = menu::scan_maps(&inst.join("Songs"));
+        let track = maps.first().and_then(|p| menu::load_track(p));
+        let mut m = Menu::new(MenuSprites::load(&skin, &builtin, 4).expect("menu sprites"), 0.0);
+        let mut t = 0.0;
+        while t < at as f64 {
+            // the mouse wiggles during the first 1.5 s (wakes the menu), then rests
+            let mouse = if t < 1500.0 { (w as f32 / 2.0 + (t as f32 * 0.5).sin() * 40.0, h as f32 / 2.0 + 120.0) } else { (w as f32 * 0.8, h as f32 * 0.7) };
+            let song = track.as_ref().map_or(0.0, |tr| tr.preview_ms + t);
+            m.update(t, mouse, false, &[], (w, h), &menu::Audio { track: track.as_ref(), song_ms: song, playing: track.is_some() });
+            t += 16.6;
+        }
+        std::fs::write(&a[2], to_ppm(&m.render(t, (w, h), &sprites), w, h)).expect("write");
+        return;
+    }
     if a.first().map(String::as_str) == Some("--skinned") {
         use osu_assets::{Resources, SkinLookup};
         let inst = std::path::Path::new(&a[1]);
@@ -89,12 +104,6 @@ fn main() {
         let buf = scene.render_skinned(a[3].parse().expect("time_ms"), w, h, &sprites);
         std::fs::write(&a[4], to_ppm(&buf, w, h)).expect("write");
         return;
-    }
-    if a.first().map(String::as_str) == Some("--window") {
-        #[cfg(feature = "window")]
-        return window(&a[1]);
-        #[cfg(not(feature = "window"))]
-        return eprintln!("rebuild with --features window");
     }
     let (w, h) = (a.get(3).and_then(|s| s.parse().ok()).unwrap_or(640), a.get(4).and_then(|s| s.parse().ok()).unwrap_or(480));
     let buf = Scene::new(&load(&a[0]), 0).render(a[1].parse().expect("time_ms"), w, h);

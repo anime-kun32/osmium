@@ -93,6 +93,17 @@ impl Resources {
     }
 
     pub fn image(&self, name: &str) -> Option<Image> { decode_png(self.png(name)?) }
+
+    /// JPEG bytes of a `System.Drawing.Bitmap` entry stored as a JPEG (the `menu-background*` blobs).
+    pub fn jpeg(&self, name: &str) -> Option<&[u8]> {
+        let b = self.bytes(name)?;
+        let i = b.windows(3).position(|w| w == [0xFF, 0xD8, 0xFF])?;
+        let j = b.iter().rposition(|&x| x == 0xD9).filter(|&j| b[j - 1] == 0xFF)?;
+        b.get(i..=j)
+    }
+
+    /// PNG- or JPEG-backed bitmap entry.
+    pub fn image_any(&self, name: &str) -> Option<Image> { self.image(name).or_else(|| decode_jpeg(self.jpeg(name)?)) }
 }
 
 pub fn decode_png(bytes: &[u8]) -> Option<Image> {
@@ -110,6 +121,18 @@ pub fn decode_png(bytes: &[u8]) -> Option<Image> {
         png::ColorType::Indexed => return None,
     };
     Some(Image { w: info.width, h: info.height, rgba })
+}
+
+pub fn decode_jpeg(bytes: &[u8]) -> Option<Image> {
+    let mut d = jpeg_decoder::Decoder::new(bytes);
+    let px = d.decode().ok()?;
+    let i = d.info()?;
+    let rgba = match i.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => px.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        jpeg_decoder::PixelFormat::L8 => px.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        _ => return None,
+    };
+    Some(Image { w: i.width as u32, h: i.height as u32, rgba })
 }
 
 /// Result of a skin lookup: the image plus its scale (2 = an `@2x` file, sprites are drawn at half size).
@@ -138,8 +161,8 @@ impl SkinLookup<'_> {
         if let Some((img, scale)) = self.beatmap_dir.as_deref().and_then(|d| file(d, false)) { return Some(Found { img, scale, source: Source::Beatmap }); }
         if let Some((img, scale)) = self.skin_dir.as_deref().and_then(|d| file(d, self.hires)) { return Some(Found { img, scale, source: Source::Skin }); }
         for r in self.builtin {
-            if self.hires { if let Some(img) = r.image(&format!("{name}@2x")) { return Some(Found { img, scale: 2, source: Source::Builtin }); } }
-            if let Some(img) = r.image(name) { return Some(Found { img, scale: 1, source: Source::Builtin }); }
+            if self.hires { if let Some(img) = r.image_any(&format!("{name}@2x")) { return Some(Found { img, scale: 2, source: Source::Builtin }); } }
+            if let Some(img) = r.image_any(name) { return Some(Found { img, scale: 1, source: Source::Builtin }); }
         }
         None
     }
@@ -195,5 +218,14 @@ mod tests {
             if g.bytes(&n).is_some_and(|b| b.windows(8).any(|w| w == PNG_SIG)) { assert!(g.image(&n).is_some(), "{n}"); png += 1 } else { other += 1 }
         }
         assert!(png > 250, "png={png} other={other}");
+    }
+
+    #[test]
+    fn menu_background_is_a_jpeg_blob() {
+        let Some(u) = dll("osu!ui.dll") else { return };
+        assert!(u.image("menu-background-4").is_none());
+        let i = u.image_any("menu-background-4").expect("jpeg blob");
+        assert_eq!((i.w, i.h), (1366, 768));
+        assert_eq!(i.rgba.len(), 1366 * 768 * 4);
     }
 }

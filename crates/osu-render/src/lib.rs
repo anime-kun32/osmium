@@ -1,6 +1,13 @@
-//! Software playfield renderer: beatmap + song time -> 0x00RRGGBB pixel buffer. No GPU/window dependency, so it is testable headless.
+//! Playfield renderer: beatmap + song time -> a `draw::Canvas` draw list, executed on the CPU (`Canvas::raster`, headless/testable) or on
+//! OpenGL ES 2.0 (`gpu`, `window`; feature `window`).
 //! Visual rules (approach circle 4x -> 1x over preempt, fade in over fade_in) follow stable's behaviour only loosely: this is a skeleton, not a port.
+pub mod draw;
+#[cfg(feature = "window")]
+pub mod gpu;
+#[cfg(feature = "window")]
+pub mod window;
 pub mod hitcircle;
+pub mod menu;
 pub mod skinned;
 pub mod slider_body;
 use osu_beatmap::{difficulty, judge::{self, Input, Judged, Part}, slider::SliderInfo, stacking, Beatmap, Kind};
@@ -9,14 +16,31 @@ const BG: u32 = 0x00_10_10_18;
 // shortcut: stable's default combo colours not extracted; these are placeholders until read from the skin defaults.
 const DEFAULT_COLOURS: [(u8, u8, u8); 4] = [(255, 192, 0), (0, 202, 0), (18, 124, 255), (242, 24, 57)];
 
-struct Obj { x: f32, y: f32, start: i32, end: i32, colour: (u8, u8, u8), combo_no: i32, slider: Option<SliderInfo> }
+struct Obj { x: f32, y: f32, start: i32, end: i32, colour: (u8, u8, u8), combo_no: i32, slider: Option<SliderInfo>, spinner: bool, /// rotations required to clear
+    req: i32 }
 
 pub struct Scene { objs: Vec<Obj>, judged: Judged,
+    /// per object: spinner frames (empty for non-spinners)
+    spins: Vec<Vec<judge::SpinSample>>,
     /// per object: (time, code) of its circle / slider-final / spinner result
     results: Vec<Option<(i32, i32)>>,
     /// per slider: time its head was hit
     head_hit: Vec<Option<i32>>,
     mods: i32, span: (i32, i32), preempt: i32, fade_in: i32, radius: f32, stack_offset: f32, windows: (i32, i32, i32) }
+
+type Derived = (Vec<Option<(i32, i32)>>, Vec<Option<i32>>, Vec<Vec<judge::SpinSample>>);
+
+fn derive(n: usize, judged: &Judged) -> Derived {
+    let mut results = vec![None; n];
+    let mut head_hit = vec![None; n];
+    for e in &judged.events {
+        if matches!(e.part, Part::Circle | Part::Final | Part::Spin) { results[e.obj] = Some((e.t, e.code)) }
+        if e.part == Part::Head && e.code > 0 { head_hit[e.obj] = Some(e.t) }
+    }
+    let mut spins = vec![vec![]; n];
+    for x in &judged.spins { spins[x.obj].push(*x) }
+    (results, head_hit, spins)
+}
 
 impl Scene {
     /// Perfect play (auto-generated inputs).
@@ -25,7 +49,10 @@ impl Scene {
     /// Play driven by recorded inputs (replay frames in absolute song ms).
     pub fn with_inputs(bm: &Beatmap, mods: i32, inputs: &[Input]) -> Self { Self::with_replay(bm, mods, inputs, judge::Opts::default()) }
 
-    pub fn with_replay(bm: &Beatmap, mods: i32, inputs: &[Input], opts: judge::Opts) -> Self {
+    pub fn with_replay(bm: &Beatmap, mods: i32, inputs: &[Input], opts: judge::Opts) -> Self { Self::from_judged(bm, mods, judge::judge_with(bm, mods, inputs, opts)) }
+
+    /// Scene around an existing judging result (e.g. a live `Session` snapshot; refresh it with `update`).
+    pub fn from_judged(bm: &Beatmap, mods: i32, judged: Judged) -> Self {
         let d = |k: &str, def: f64| bm.difficulty.get(k).copied().unwrap_or(def);
         let df = difficulty::compute(d("CircleSize", 5.0), d("OverallDifficulty", 5.0), bm.difficulty.get("ApproachRate").copied().unwrap_or(d("OverallDifficulty", 5.0)), d("SliderMultiplier", 1.4), d("SliderTickRate", 1.0), mods);
         let stacks = stacking::stack_heights(bm, mods);
@@ -37,18 +64,28 @@ impl Scene {
             let off = stacks[i] as f32 * (df.circle_radius as f32 / 10.0);
             let slider = SliderInfo::new(bm, i);
             let end = match &h.kind { Kind::Slider { .. } => slider.as_ref().map_or(h.time, |s| s.end_time), Kind::Spinner { end_time } | Kind::Hold { end_time } => *end_time, Kind::Circle => h.time };
-            Obj { x: h.x as f32 - off, y: h.y as f32 - off, start: h.time, end, colour: colours[(ci + colours.len() - 1) % colours.len()], combo_no: n, slider }
+            Obj { x: h.x as f32 - off, y: h.y as f32 - off, start: h.time, end, colour: colours[(ci + colours.len() - 1) % colours.len()], combo_no: n, slider, spinner: matches!(h.kind, Kind::Spinner { .. }), req: if matches!(h.kind, Kind::Spinner { .. }) { (((end - h.time) as f32 / 1000.0) as f64 * df.spinner_ratio) as i32 } else { 0 } }
         }).collect();
-        let judged = judge::judge_with(bm, mods, inputs, opts);
-        let mut results = vec![None; objs.len()];
-        let mut head_hit = vec![None; objs.len()];
-        for e in &judged.events {
-            if matches!(e.part, Part::Circle | Part::Final | Part::Spin) { results[e.obj] = Some((e.t, e.code)) }
-            if e.part == Part::Head && e.code > 0 { head_hit[e.obj] = Some(e.t) }
-        }
+        let (results, head_hit, spins) = derive(objs.len(), &judged);
         let span = (objs.first().map_or(0, |o| o.start), objs.iter().map(|o| o.end).max().unwrap_or(0));
-        Self { objs, judged, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50) }
+        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50) }
     }
+
+    /// Replace the judging result (live play: a new snapshot every frame).
+    pub fn update(&mut self, judged: Judged) {
+        (self.results, self.head_hit, self.spins) = derive(self.objs.len(), &judged);
+        self.judged = judged;
+    }
+
+    /// Window pixel -> playfield coordinates for a `w` x `h` frame (inverse of the renderer's playfield transform).
+    pub fn screen_to_field(x: f32, y: f32, w: usize, h: usize) -> (f32, f32) {
+        let ratio = h as f32 / 480.0;
+        let (ox, oy) = ((w as f32 - 512.0 * ratio) / 2.0, (h as f32 - 384.0 * ratio) / 4.0 * 3.0 - 16.0 * ratio);
+        ((x - ox) / ratio, (y - oy) / ratio)
+    }
+
+    /// What the judge made of the play (events, spinner frames, follow spans); used for audio.
+    pub fn judged(&self) -> &Judged { &self.judged }
 
     pub fn score_at(&self, t: i32) -> i32 { self.judged.score_at(t) }
 

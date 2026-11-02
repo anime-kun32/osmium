@@ -7,7 +7,8 @@ use std::io;
 pub struct Frame { pub dt: i64, pub x: f32, pub y: f32, pub keys: i32 }
 
 #[derive(Debug, Default)]
-pub struct Replay { pub score: Score, pub frames: Vec<Frame>, pub seed: Option<i32> }
+pub struct Replay { pub score: Score, pub frames: Vec<Frame>, pub seed: Option<i32>, /// stable's "time|hp," samples (hp 0..1)
+    pub hp_graph: String }
 
 fn bad(m: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, m.to_string()) }
 
@@ -16,7 +17,7 @@ pub fn parse_replay(b: &[u8]) -> io::Result<Replay> {
     let mut s = Score { mode: r.u8()?, version: r.i32()?, beatmap_md5: r.string()?, player: r.string()?, replay_md5: r.string()?, ..Default::default() };
     s.n300 = r.i16()?; s.n100 = r.i16()?; s.n50 = r.i16()?; s.geki = r.i16()?; s.katu = r.i16()?; s.miss = r.i16()?;
     s.score = r.i32()?; s.max_combo = r.i16()?; s.perfect = r.bool()?; s.mods = r.i32()?;
-    r.string()?; // hp graph
+    let hp_graph = r.string()?;
     s.timestamp_ticks = r.i64()?;
     let len = r.i32()?;
     let mut rep = Replay::default();
@@ -29,6 +30,7 @@ pub fn parse_replay(b: &[u8]) -> io::Result<Replay> {
     s.online_id = if s.version >= 20140721 { r.i64()? } else { r.i32()? as i64 };
     if s.mods & (1 << 23) != 0 { s.target_practice_acc = Some(r.f64()?); }
     rep.score = s;
+    rep.hp_graph = hp_graph;
     Ok(rep)
 }
 

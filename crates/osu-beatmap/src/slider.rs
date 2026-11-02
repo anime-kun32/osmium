@@ -82,6 +82,34 @@ impl SliderInfo {
         self.at_distance(d as f32)
     }
 
+    /// Ball position as stable's tracking sees it: the ball sprite gets one Movement per path segment and pass, with start/end times truncated
+    /// to int while the running time stays a double; the lookup takes the first Movement with start <= t <= end
+    /// and lerps in f32, past the last one it extrapolates that one. Differs from `position_at` by up to ~1 ms of travel.
+    pub fn ball_at(&self, t: i32) -> (f32, f32) {
+        let n = self.cum.len();
+        if n == 0 || self.velocity <= 0.0 { return self.path[0]; }
+        let lerp = |p1: (f32, f32), p2: (f32, f32), s: i32, e: i32| {
+            if e == s { return p2 }
+            let k = 1.0 - (e - t) as f32 / (e - s) as f32;
+            (p1.0 + (p2.0 - p1.0) * k, p1.1 + (p2.1 - p1.1) * k)
+        };
+        let (mut t0, mut last) = (self.start as f64, None);
+        for pass in 0..self.slides {
+            let rev = pass % 2 == 1;
+            for k in 0..n {
+                let i = if rev { n - 1 - k } else { k };
+                let len = (self.cum[i] - if i == 0 { 0.0 } else { self.cum[i - 1] }) as f32;
+                let dur = (1000f32 * len) as f64 / self.velocity;
+                let (p1, p2) = if rev { (self.path[i + 1], self.path[i]) } else { (self.path[i], self.path[i + 1]) };
+                let (s, e) = (t0 as i32, (t0 + dur) as i32);
+                if s <= t && e >= t { return lerp(p1, p2, s, e) }
+                last = Some((p1, p2, s, e));
+                t0 += dur;
+            }
+        }
+        match last { Some((p1, p2, s, e)) if t > e => lerp(p1, p2, s, e), _ => self.path[0] }
+    }
+
     fn at_distance(&self, d: f32) -> (f32, f32) {
         if self.cum.is_empty() || d == 0.0 { return self.path[0]; }
         if d as f64 >= *self.cum.last().unwrap() { return *self.path.last().unwrap(); }

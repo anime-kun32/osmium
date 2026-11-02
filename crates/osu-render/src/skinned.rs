@@ -4,19 +4,33 @@
 //! shortcuts: no snaking-in, no ticks/reverse arrows, no combo-burst/judgements, circles vanish at their time (no hit
 //! fade-out), digit spacing/slider-ball frames/follow-circle scale unverified, per-pixel slider distance is O(path) slow.
 use super::*;
-use crate::{hitcircle, slider_body};
+use crate::{draw::{Canvas, Cmd}, hitcircle, slider_body};
+use std::sync::Arc;
 use osu_beatmap::judge;
 use osu_assets::{Image, SkinLookup};
 
-pub struct Sprites { circle: Sp, overlay: Sp, approach: Sp, ball: Sp, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, tick: Sp, arrow: Sp, digits: Vec<Sp>, hits: Vec<(&'static str, Sp)>, entry: Vec<(char, Sp)>, label_font: Option<fontdue::Font>, font: Vec<(char, Sp)>, bar: Option<(Sp, Sp, Sp)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, mod_icons: Vec<(i32, Sp)> }
-struct Sp { img: Image, scale: u32 }
+/// New-style spinner art: the skin must provide all of it.
+struct SpinnerSprites { top: Sp, bottom: Sp, middle: Sp, middle2: Option<Sp>, glow: Sp, approach: Sp, spin: Sp, clear: Sp, rpm: Sp,
+    /// `spinner-approachcircle` is only created when `spinner-top` does not come from the built-in skin (source != 1)
+    approach_shown: bool }
+
+/// `cursor`, `cursormiddle` (optional) and `cursortrail`
+struct CursorSprites { cursor: Sp, middle: Option<Sp>, trail: Sp }
+
+pub struct Sprites { cursor: Option<CursorSprites>, spinner: Option<SpinnerSprites>, circle: Sp, overlay: Sp, approach: Sp, ball: Vec<Sp>, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, tick: Sp, arrow: Sp, digits: Vec<Sp>, hits: Vec<(&'static str, Sp)>, entry: Vec<(char, Sp)>, label_font: Option<fontdue::Font>, font: Vec<(char, Sp)>, bar: Option<(Sp, Sp, Sp)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, mod_icons: Vec<(i32, Sp)> }
+#[derive(Clone)]
+pub(crate) struct Sp { pub(crate) img: Arc<Image>, pub(crate) scale: u32 }
 
 impl Sprites {
     pub fn load(skin: &SkinLookup) -> Option<Self> {
-        let get = |n: &str| skin.find(n).map(|f| Sp { img: f.img, scale: f.scale });
+        let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        let spinner = (|| Some(SpinnerSprites { top: get("spinner-top")?, bottom: get("spinner-bottom")?, middle: get("spinner-middle")?, middle2: get("spinner-middle2"), glow: get("spinner-glow")?, approach: get("spinner-approachcircle")?, spin: get("spinner-spin")?, clear: get("spinner-clear")?, rpm: get("spinner-rpm")?, approach_shown: skin.find("spinner-top")?.source != osu_assets::Source::Builtin }))();
+        let cursor = get("cursor").zip(get("cursortrail")).map(|(cursor, trail)| CursorSprites { cursor, middle: get("cursormiddle"), trail });
         Some(Self {
+            cursor,
+            spinner,
             circle: get("hitcircle")?, overlay: get("hitcircleoverlay")?, approach: get("approachcircle")?,
-            ball: get("sliderb0")?, ball_spec: get("sliderb-spec"), ball_nd: get("sliderb-nd"), follow: get("sliderfollowcircle")?, tick: get("sliderscorepoint")?, arrow: get("reversearrow")?,
+            ball: { let v: Vec<Sp> = (0..).map(|i| get(&format!("sliderb{i}"))).take_while(Option::is_some).flatten().collect(); if v.is_empty() { vec![get("sliderb")?] } else { v } }, ball_spec: get("sliderb-spec"), ball_nd: get("sliderb-nd"), follow: get("sliderfollowcircle")?, tick: get("sliderscorepoint")?, arrow: get("reversearrow")?,
             hits: ["hit0", "hit50", "hit100", "hit100k", "hit300", "hit300k", "hit300g"].iter().filter_map(|&n| get(n).map(|s| (n, s))).collect(),
             entry: ('0'..='9').filter_map(|c| get(&format!("scoreentry-{c}")).map(|s| (c, s))).collect(),
             // key-overlay labels are drawn with the built-in Aller Light TTF (stable's default UI font; the exact font/size of text is a guess)
@@ -41,7 +55,7 @@ pub fn judgement_frame(dt: i32) -> (f32, f32) {
 }
 
 /// Ease-out quad (stable easing type 1) and ease-in quad (type 2).
-fn ease_out(x: f32) -> f32 { 1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(2) }
+pub(crate) fn ease_out(x: f32) -> f32 { 1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(2) }
 
 /// Miss popup (`hit0`, single frame) `dt` ms after the miss: (alpha, scale, rotation): fade in 120, scale 2->1 over 120,
 /// rotation 0->r over 120 then r->2r (ease-in) until 1100, fade out [500,1100]. `r` is rand(-0.15, 0.15) in stable; here a deterministic hash of the miss time.
@@ -54,6 +68,21 @@ pub fn miss_frame(dt: i32, r: f32) -> (f32, f32, f32) {
 
 /// Pseudo-random in [-0.15, 0.15] from an event time.
 fn miss_rot(t: i32) -> f32 { ((t as u32).wrapping_mul(2654435761) >> 8) as f32 / (1u32 << 24) as f32 * 0.3 - 0.15 }
+
+/// Slider ball frame (`sliderb0..N`): the animation clock starts at the slider start with `max(150 / velocity * 16.67, 16.67)` ms per frame
+/// and its direction flips on every pass boundary (which keeps the shown frame continuous), so on
+/// odd passes the frames run backwards.
+pub fn ball_frame(sl: &osu_beatmap::slider::SliderInfo, n: usize, t: i32) -> usize {
+    if n < 2 { return 0 }
+    let plen: f64 = sl.path.windows(2).map(|w| ((w[1].0 - w[0].0) as f64).hypot((w[1].1 - w[0].1) as f64)).sum();
+    let pass = (1000.0 * plen / sl.velocity).max(1.0);
+    let delay = (150.0 / sl.velocity * 1000.0 / 60.0).max(1000.0 / 60.0);
+    let el = (t - sl.start).max(0) as f64;
+    let k = ((el / pass) as i64).min(sl.slides as i64 - 1).max(0);
+    let mut p: f64 = (0..k).map(|j| if j % 2 == 0 { pass } else { -pass } / delay).sum();
+    p += if k % 2 == 0 { 1.0 } else { -1.0 } * (el - k as f64 * pass) / delay;
+    p.rem_euclid(n as f64) as usize
+}
 
 /// Follow circle at `t` for one tracked span: appear (fade 0->1 over 60, scale 0.5->1 over 180 ease-out), a 1.1->k pulse at every
 /// score point, and when tracking stops: fade 1->0 + scale 1->2 over the 100 ms before the next score point; at the end: fade 1->0, scale 1->0.8 over 200 ms.
@@ -75,7 +104,7 @@ pub fn follow_frame(sl: &osu_beatmap::slider::SliderInfo, from: i32, to: i32, t:
     }
     if ended {
         if t > sl.end_time { alpha = lerp(1.0, 0.0, sl.end_time, sl.end_time + 200); scale = lerp(1.0, 0.8, sl.end_time, sl.end_time + 200); if t >= sl.end_time + 200 { return None } }
-    } else if t >= nxt - 100 {
+    } else if t >= to && t >= nxt - 100 {
         alpha = lerp(1.0, 0.0, nxt - 100, nxt); scale = lerp(1.0, 2.0, nxt - 100, nxt);
         if t >= nxt { return None }
     }
@@ -83,7 +112,7 @@ pub fn follow_frame(sl: &osu_beatmap::slider::SliderInfo, from: i32, to: i32, t:
 }
 
 /// Premultiplied bilinear sample of a straight-alpha RGBA image at texel coords (u, v).
-fn texel(img: &Image, u: f32, v: f32) -> [f32; 4] {
+pub(crate) fn texel(img: &Image, u: f32, v: f32) -> [f32; 4] {
     let (x, y) = ((u - 0.5).clamp(0.0, img.w as f32 - 1.0), (v - 0.5).clamp(0.0, img.h as f32 - 1.0));
     let (x0, y0) = (x as usize, y as usize);
     let (x1, y1) = ((x0 + 1).min(img.w as usize - 1), (y0 + 1).min(img.h as usize - 1));
@@ -96,54 +125,31 @@ fn texel(img: &Image, u: f32, v: f32) -> [f32; 4] {
 }
 
 /// Straight-alpha source-over of premultiplied colour `s` (0..255 scale) with extra opacity `a`.
-fn over(dst: u32, rgb: [f32; 3], src_a: f32, a: f32) -> u32 {
+pub(crate) fn over(dst: u32, rgb: [f32; 3], src_a: f32, a: f32) -> u32 {
     let k = src_a * a; // coverage 0..1
     let m = |sh: u32, s: f32| { let d = ((dst >> sh) & 255) as f32; (s * a + d * (1.0 - k)).round().clamp(0.0, 255.0) as u32 };
     m(16, rgb[0]) << 16 | m(8, rgb[1]) << 8 | m(0, rgb[2])
 }
 
 /// Draw `sp` centred at (cx, cy); `unit` = px per 128 logical sprite px (D/128), `mult` extra scale.
-fn blit(buf: &mut [u32], w: usize, h: usize, sp: &Sp, cx: f32, cy: f32, unit: f32, mult: f32, tint: (u8, u8, u8), alpha: f32) {
-    blit_mode(buf, w, h, sp, cx, cy, unit, mult, tint, alpha, false)
+pub(crate) fn blit(cv: &mut Canvas, sp: &Sp, cx: f32, cy: f32, unit: f32, mult: f32, tint: (u8, u8, u8), alpha: f32) {
+    sprite(cv, sp, cx, cy, unit, mult, 0.0, tint, alpha, false)
 }
 
-/// `additive`: dst += premultiplied src (stable's additive blend, used by `sliderb-spec`).
-fn blit_mode(buf: &mut [u32], w: usize, h: usize, sp: &Sp, cx: f32, cy: f32, unit: f32, mult: f32, tint: (u8, u8, u8), alpha: f32, additive: bool) {
-    if alpha <= 0.0 { return }
-    let k = unit * mult / sp.scale as f32; // dest px per texel
-    let (hw, hh) = (sp.img.w as f32 * k / 2.0, sp.img.h as f32 * k / 2.0);
-    let t = [tint.0 as f32 / 255.0, tint.1 as f32 / 255.0, tint.2 as f32 / 255.0];
-    for y in ((cy - hh).floor().max(0.0) as usize)..((cy + hh).ceil().min(h as f32) as usize) {
-        for x in ((cx - hw).floor().max(0.0) as usize)..((cx + hw).ceil().min(w as f32) as usize) {
-            let (u, v) = ((x as f32 + 0.5 - cx + hw) / k, (y as f32 + 0.5 - cy + hh) / k);
-            let s = texel(&sp.img, u, v);
-            if s[3] <= 0.0 { continue }
-            let c = [s[0] * t[0], s[1] * t[1], s[2] * t[2]];
-            buf[y * w + x] = if additive {
-                let d = buf[y * w + x];
-                let m = |sh: u32, v: f32| (((d >> sh) & 255) as f32 + v * alpha).round().clamp(0.0, 255.0) as u32;
-                m(16, c[0]) << 16 | m(8, c[1]) << 8 | m(0, c[2])
-            } else { over(buf[y * w + x], c, s[3] / 255.0, alpha) };
-        }
-    }
+/// `additive`: stable's additive blend (SrcAlpha/One), used by `sliderb-spec`, glows, the cursor trail.
+pub(crate) fn blit_mode(cv: &mut Canvas, sp: &Sp, cx: f32, cy: f32, unit: f32, mult: f32, tint: (u8, u8, u8), alpha: f32, additive: bool) {
+    sprite(cv, sp, cx, cy, unit, mult, 0.0, tint, alpha, additive)
 }
 
 /// `blit` with a rotation (radians, clockwise on screen) about the sprite centre.
-fn blit_rot(buf: &mut [u32], w: usize, h: usize, sp: &Sp, cx: f32, cy: f32, unit: f32, mult: f32, ang: f32, alpha: f32) {
+pub(crate) fn blit_rot(cv: &mut Canvas, sp: &Sp, cx: f32, cy: f32, unit: f32, mult: f32, ang: f32, tint: (u8, u8, u8), alpha: f32) {
+    sprite(cv, sp, cx, cy, unit, mult, ang, tint, alpha, false)
+}
+
+fn sprite(cv: &mut Canvas, sp: &Sp, cx: f32, cy: f32, unit: f32, mult: f32, ang: f32, tint: (u8, u8, u8), alpha: f32, additive: bool) {
     if alpha <= 0.0 { return }
-    let k = unit * mult / sp.scale as f32;
-    let (hw, hh) = (sp.img.w as f32 * k / 2.0, sp.img.h as f32 * k / 2.0);
-    let r = hw.hypot(hh).ceil();
-    let (sn, cs) = ang.sin_cos();
-    for y in ((cy - r).floor().max(0.0) as usize)..((cy + r).ceil().min(h as f32) as usize) {
-        for x in ((cx - r).floor().max(0.0) as usize)..((cx + r).ceil().min(w as f32) as usize) {
-            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-            let (u, v) = ((dx * cs + dy * sn + hw) / k, (-dx * sn + dy * cs + hh) / k);
-            if u < 0.0 || v < 0.0 || u >= sp.img.w as f32 || v >= sp.img.h as f32 { continue }
-            let s = texel(&sp.img, u, v);
-            if s[3] > 0.0 { buf[y * w + x] = over(buf[y * w + x], [s[0], s[1], s[2]], s[3] / 255.0, alpha) }
-        }
-    }
+    let k = unit * mult / sp.scale as f32; // dest px per texel
+    cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx, cy, w: sp.img.w as f32 * k, h: sp.img.h as f32 * k, ang, uv: [0.0, 0.0, 1.0, 1.0], tint: [tint.0, tint.1, tint.2].map(|v| v as f32 / 255.0), alpha, additive });
 }
 
 /// Slider tick animation: (alpha, scale) at `t` for a tick at `tick`.
@@ -160,16 +166,99 @@ pub fn tick_anim(first_pass: bool, start: i32, pass_start: i32, tick: i32, preem
 }
 
 impl Scene {
-    pub fn render_skinned(&self, t: i32, w: usize, h: usize, sp: &Sprites) -> Vec<u32> {
-        let mut buf = vec![BG; w * h];
+    /// Spinners (new-style art): all sprites sit at the screen centre x, y = 248 (virtual; `29 + 219`, std play), 0.625 sprite scale.
+    fn draw_spinners(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32) {
+        let w = cv.w;
+        let Some(s) = &sp.spinner else { return };
+        let (cx, cy, k) = (w as f32 / 2.0, 248.0 * ratio, 0.625);
+        let tint = if self.mods & 0x3000 != 0 { (128, 128, 128) } else { (255, 255, 255) };
+        let lerp = |a: f32, b: f32, t0: i32, t1: i32| a + (b - a) * ((t - t0) as f32 / (t1 - t0).max(1) as f32).clamp(0.0, 1.0);
+        // TopLeft-origin sprite at virtual (x, y)
+        let tl = |cv: &mut Canvas, g: &Sp, x: f32, y: f32, mult: f32, tint: (u8, u8, u8), a: f32| {
+            blit(cv, g, x * ratio + g.img.w as f32 / g.scale as f32 * mult * ratio / 2.0, y * ratio + g.img.h as f32 / g.scale as f32 * mult * ratio / 2.0, ratio, mult, tint, a)
+        };
+        for (oi, o) in self.objs.iter().enumerate().filter(|(_, o)| o.spinner) {
+            let (start, end) = (o.start, o.end);
+            if t < start - 400 || t > end + 300 { continue }
+            let dur = (end - start).max(1);
+            let fin = lerp(0.0, 1.0, start - 400, start);
+            // every sprite: fade in over the 400 ms before `start`, out over 240 ms after `end`
+            let a = fin * lerp(1.0, 0.0, end, end + 240);
+            let frames = &self.spins[oi];
+            let cur = frames.partition_point(|f| f.t <= t).checked_sub(1).map(|i| frames[i]);
+            let angle = cur.map_or(0.0, |f| f.angle) as f32;
+            let state_t = |st: u8| frames.iter().find(|f| f.state >= st).map(|f| f.t);
+            // progress visuals only update until the spinner is cleared (state 2), then stay frozen
+            let vis = match state_t(2) { Some(t2) if t2 <= t => frames.iter().rfind(|f| f.t < t2).copied(), _ => cur };
+            let prog = if o.req <= 0 { 1.0 } else { (vis.map_or(0.0, |f| f.rot) as f32 / o.req as f32).clamp(0.0, 1.0) };
+            let sc = k * (0.8 + 0.2 * ease_out(prog));
+            // glow: additive (3,151,255), alpha = progress, out over 240 ms after the end; each spin bonus flashes it white -> blue over 200 ms
+            let glow_tint = self.judged.events.iter().rfind(|e| e.obj == oi && e.part == judge::Part::Spin && e.code == 16384 && e.t <= t).map_or((3, 151, 255), |e| {
+                let f = ((t - e.t) as f32 / 200.0).clamp(0.0, 1.0);
+                let mix = |w: f32, c: f32| (w + (c - w) * f) as u8;
+                (mix(255.0, 3.0), mix(255.0, 151.0), mix(255.0, 255.0))
+            });
+            if t >= start { blit_mode(cv, &s.glow, cx, cy, ratio, sc, glow_tint, prog * lerp(1.0, 0.0, end, end + 240), true) }
+            blit_rot(cv, &s.bottom, cx, cy, ratio, sc, angle * 0.5 / 3.0, tint, a);
+            blit_rot(cv, &s.top, cx, cy, ratio, sc, angle * 0.5, tint, a);
+            // centre dot: rotates at the full spin rate (top gets 0.5 because it exists); like `spinner-middle` it is
+            // created TransparentWhite, but stable's sprites take their alpha from the Fade transforms, so both show from the fade-in
+            if let Some(m2) = &s.middle2 { blit_rot(cv, m2, cx, cy, ratio, sc, angle, tint, a) }
+            if s.approach_shown && self.mods & 8 == 0 { blit(cv, &s.approach, cx, cy, ratio, k * lerp(1.86, 0.1, start, end), tint, a) }
+            // timer ring: white, then white -> red over the spinner's duration (tinted per update from the start)
+            let f = ((t - start) as f32 / dur as f32).clamp(0.0, 1.0);
+            let ring = (255, (255.0 * (1.0 - f)) as u8, (255.0 * (1.0 - f)) as u8);
+            blit(cv, &s.middle, cx, cy, ratio, sc, ring, a);
+            // "spin!" hint: fades in 200 ms before start, out over 400 ms before the end, and 300 ms after the hint threshold is reached
+            let spin_a = lerp(0.0, 1.0, start - 200, start) * lerp(1.0, 0.0, end - dur.min(400), end) * state_t(1).map_or(1.0, |t1| 1.0 - ((t - t1) as f32 / 300.0).clamp(0.0, 1.0));
+            blit(cv, &s.spin, cx, 364.0 * ratio, ratio, k, tint, spin_a);
+            // "clear": pops in when the rotation requirement is met
+            if let Some(t2) = state_t(2) {
+                let (e1, e2) = ((t2 + 240).min(end), (t2 + 400).min(end));
+                let fade = if t < end - 50 { ease_out(lerp(0.0, 1.0, t2, e2)) } else { lerp(1.0, 0.0, end - 50, end) };
+                let scale = if t < e1 { 2.0 + (0.8 - 2.0) * ease_out((t - t2) as f32 / (e1 - t2).max(1) as f32) } else { lerp(0.8, 1.0, e1, e2) };
+                if t >= t2 { blit(cv, &s.clear, cx, 144.0 * ratio, ratio, k * scale, tint, fade) }
+            }
+            // rpm label + value: slide up 50 px while fading in
+            let up = 50.0 * (1.0 - ease_out(fin));
+            tl(cv, &s.rpm, cx / ratio - 87.0, 445.0 + up, k, tint, a);
+            let rpm = cur.map_or(0.0, |f| f.rpm).round() as i64;
+            hud_text_a(cv, sp, &rpm.to_string(), (cx / ratio + 80.0) * ratio, (448.0 + up) * ratio, ratio, k * 0.9, true, tint, a);
+            // bonus score popup (1000 per extra 2 rotations): scale 2 -> 1.28, fade 1 -> 0 over 800 ms
+            // one reused sprite: a newer bonus replaces the previous text
+            if let Some(e) = self.judged.events.iter().filter(|e| e.obj == oi && e.part == judge::Part::Spin && e.code == 16384 && (0..800).contains(&(t - e.t))).last() {
+                let n = frames.partition_point(|f| f.t <= e.t).checked_sub(1).map_or(0, |i| frames[i].count);
+                let text = (1000 * (n - (o.req + 3)) / 2).to_string();
+                let m = k * (2.0 + (1.28 - 2.0) * ease_out((t - e.t) as f32 / 800.0));
+                let gh = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32) * m;
+                let x = cx - hud_width(sp, &text, m) * ratio / 2.0;
+                hud_text_a(cv, sp, &text, x, (328.0 - gh / 2.0) * ratio, ratio, m, false, tint, 1.0 - (t - e.t) as f32 / 800.0);
+            }
+        }
+    }
+
+    /// Cursor (rotation, expand, trail): `cursor` rotates once per 10 s and expands 1 -> 1.3 over 100 ms (ease out)
+    /// on a key press, back over 100 ms on release; `cursormiddle` stays put; the trail (used when `cursormiddle` exists) is additive quads every `trail_w * 0.625 * ratio / 2.5` px
+    /// along the path, each fading linearly over 500 ms. Sprites are `w * 0.625 * ratio` px wide like the HUD.
+    fn draw_cursor(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32)) {
+        draw_cursor_inputs(cv, sp, &self.judged.inputs, t, ratio, at)
+    }
+
+    pub fn render_skinned(&self, t: i32, w: usize, h: usize, sp: &Sprites) -> Vec<u32> { self.draw_skinned(t, w, h, sp).raster() }
+
+    /// Draw list for the frame at song time `t` (execute with `Canvas::raster` or the GPU backend).
+    pub fn draw_skinned(&self, t: i32, w: usize, h: usize, sp: &Sprites) -> Canvas {
+        let mut cv = Canvas::new(w, h, BG);
         let ratio = h as f32 / 480.0;
         let (ox, oy) = ((w as f32 - 512.0 * ratio) / 2.0, (h as f32 - 384.0 * ratio) / 4.0 * 3.0 - 16.0 * ratio);
         let rad = self.radius * ratio; // logical radius * ratio = D/2 (incl. the 1.00041 factor)
         let unit = rad * 2.0 / 128.0;
         let at = |x: f32, y: f32| (ox + x * ratio, oy + y * ratio);
+        self.draw_spinners(&mut cv, sp, t, ratio);
         let mut approaches = Vec::new();
         let hidden = self.mods & 8 != 0;
         for (oi, o) in self.objs.iter().enumerate().rev() {
+            if o.spinner { continue }
             let plain = o.slider.is_none() && o.end == o.start;
             // stable hit anim: 240 ms, circle+overlay scale 1->1.4 (ease out), number 0.8->1.12, all fade 1->0. Assumes every circle is hit on time.
             let fade_out = if plain { 240 } else { 200 };
@@ -196,18 +285,10 @@ impl Scene {
                 let off = o.x - sl.path[0].0; // stack offset
                 let path: Vec<(f32, f32)> = sl.path.iter().map(|&(x, y)| at(x + off, y + off)).collect();
                 let tex = slider_body::gradient([o.colour.0, o.colour.1, o.colour.2], [255, 255, 255], rad);
-                let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-                for p in &path { x0 = x0.min(p.0); y0 = y0.min(p.1); x1 = x1.max(p.0); y1 = y1.max(p.1) }
-                for y in ((y0 - rad).floor().max(0.0) as usize)..((y1 + rad).ceil().min(h as f32) as usize) {
-                    for x in ((x0 - rad).floor().max(0.0) as usize)..((x1 + rad).ceil().min(w as f32) as usize) {
-                        if let Some(c) = slider_body::body_pixel(&tex, &path, rad, (x as f32 + 0.5, y as f32 + 0.5)) {
-                            buf[y * w + x] = over(buf[y * w + x], [c[0], c[1], c[2]], c[3] / 255.0, body_a);
-                        }
-                    }
-                }
-                let e = path.last().unwrap();
-                blit(&mut buf, w, h, &sp.circle, e.0, e.1, unit, 1.0, o.colour, body_a);
-                blit(&mut buf, w, h, &sp.overlay, e.0, e.1, unit, 1.0, (255, 255, 255), body_a);
+                let e = *path.last().unwrap();
+                cv.cmds.push(Cmd::Body { path, radius: rad, tex, alpha: body_a });
+                blit(&mut cv, &sp.circle, e.0, e.1, unit, 1.0, o.colour, body_a);
+                blit(&mut cv, &sp.overlay, e.0, e.1, unit, 1.0, (255, 255, 255), body_a);
                 let span = (sl.end_time - sl.start) as f32 / sl.slides as f32;
                 let pass_of = |p: i32| (((p - sl.start) as f32 / span) as i32).min(sl.slides - 1);
                 for (i, &p) in sl.score_points.iter().enumerate() {
@@ -219,7 +300,7 @@ impl Scene {
                     let (tx, ty) = at(q.0 + off, q.1 + off);
                     // Hidden: ticks fade out over the last second before the tick
                     let hd = if hidden { 1.0 - ((t - (p - 1000).max(0)) as f32 / 1000.0).clamp(0.0, 1.0) } else { 1.0 };
-                    blit(&mut buf, w, h, &sp.tick, tx, ty, unit, sc, (255, 255, 255), a * out * hd);
+                    blit(&mut cv, &sp.tick, tx, ty, unit, sc, (255, 255, 255), a * out * hd);
                 }
                 // reverse arrows: one at each end that still has a repeat ahead; pulse 1.3 -> 1 every 300 ms
                 let k = if t <= sl.start { 0 } else { pass_of(t) };
@@ -228,7 +309,7 @@ impl Scene {
                     let (ax, ay) = at(end_pt.0 + off, end_pt.1 + off);
                     let ang = (prev_pt.1 - end_pt.1).atan2(prev_pt.0 - end_pt.0);
                     let pulse = 1.3 - 0.3 * (((t - sl.start).max(0) % 300) as f32 / 300.0);
-                    blit_rot(&mut buf, w, h, &sp.arrow, ax, ay, unit, pulse, ang, body_a);
+                    blit_rot(&mut cv, &sp.arrow, ax, ay, unit, pulse, ang, (255, 255, 255), body_a);
                 }
             }
             // head: plain circles use the result-driven values above; a slider head is visible until `start`, or plays the hit animation from its hit time
@@ -236,28 +317,33 @@ impl Scene {
             if show_head {
                 let (hcs, hns) = if o.slider.is_some() { let e = ease_out(hh); (1.0 + 0.4 * e, 0.8 + 0.32 * e) } else { (cs, ns) };
                 let ha = if o.slider.is_some() { f.body_alpha * (1.0 - hh) * unhit } else { alpha };
-                blit(&mut buf, w, h, &sp.circle, cx, cy, unit, hcs, o.colour, ha);
-                blit(&mut buf, w, h, &sp.overlay, cx, cy, unit, hcs, (255, 255, 255), ha);
-                if o.end == o.start || o.slider.is_some() { number(&mut buf, w, h, sp, cx, cy, unit, o.combo_no, ha, hns) }
+                blit(&mut cv, &sp.circle, cx, cy, unit, hcs, o.colour, ha);
+                blit(&mut cv, &sp.overlay, cx, cy, unit, hcs, (255, 255, 255), ha);
+                if o.end == o.start || o.slider.is_some() { number(&mut cv, sp, cx, cy, unit, o.combo_no, ha, hns) }
             }
             if let Some(sl) = &o.slider {
                 if t >= o.start && t <= o.end {
                     let off = o.x - sl.path[0].0;
-                    let p = sl.position_at(t);
+                    let p = sl.ball_at(t);
                     let (bx, by) = at(p.0 + off, p.1 + off);
-                    // nd (near-black, behind) + ball tinted with the SliderBall default (2,170,255) + additive spec; frame 0 only
-                    if let Some(nd) = &sp.ball_nd { blit(&mut buf, w, h, nd, bx, by, unit, 1.0, (5, 5, 5), 1.0) }
-                    blit(&mut buf, w, h, &sp.ball, bx, by, unit, 1.0, (2, 170, 255), 1.0);
-                    if let Some(spec) = &sp.ball_spec { blit_mode(&mut buf, w, h, spec, bx, by, unit, 1.0, (255, 255, 255), 1.0, true) }
+                    // nd (near-black, behind) + ball tinted with the SliderBall default (2,170,255) + additive spec; frames cycle like stable (`ball_frame`)
+                    if let Some(nd) = &sp.ball_nd { blit(&mut cv, nd, bx, by, unit, 1.0, (5, 5, 5), 1.0) }
+                    // the ball rotates to face its travel direction (atan2 of the Movement segment; -π on odd slides); nd/spec stay upright
+                    let q = sl.position_at((t + 8).min(sl.end_time));
+                    let p0 = sl.position_at((t - 8).max(o.start));
+                    let odd = ((t - o.start) as f64 / ((o.end - o.start) as f64 / sl.slides as f64).max(1.0)) as i32 % 2 == 1;
+                    let ang = (q.1 - p0.1).atan2(q.0 - p0.0) - if odd { std::f32::consts::PI } else { 0.0 };
+                    blit_rot(&mut cv, &sp.ball[ball_frame(sl, sp.ball.len(), t)], bx, by, unit, 1.0, ang, (2, 170, 255), 1.0);
+                    if let Some(spec) = &sp.ball_spec { blit_mode(&mut cv, spec, bx, by, unit, 1.0, (255, 255, 255), 1.0, true) }
                 }
             }
             if let Some(sl) = &o.slider {
                 let off = o.x - sl.path[0].0;
                 for &(_, from, to) in self.judged.follow.iter().filter(|f| f.0 == oi) {
                     if let Some((a, sc)) = follow_frame(sl, from, to, t) {
-                        let p = sl.position_at(t.min(sl.end_time));
+                        let p = sl.ball_at(t.min(sl.end_time));
                         let (fx, fy) = at(p.0 + off, p.1 + off);
-                        blit(&mut buf, w, h, &sp.follow, fx, fy, unit, sc, (255, 255, 255), a);
+                        blit(&mut cv, &sp.follow, fx, fy, unit, sc, (255, 255, 255), a);
                     }
                 }
             }
@@ -272,10 +358,10 @@ impl Scene {
             let (jx, jy) = at(e.pos.0, e.pos.1);
             if e.code < 0 {
                 let (a, sc, rot) = miss_frame(dt, miss_rot(e.t));
-                blit_rot(&mut buf, w, h, j, jx, jy, ratio, sc, rot, a);
+                blit_rot(&mut cv, j, jx, jy, ratio, sc * 0.625, rot, (255, 255, 255), a);
             } else {
                 let (a, sc) = judgement_frame(dt);
-                blit(&mut buf, w, h, j, jx, jy, ratio, sc, (255, 255, 255), a);
+                blit(&mut cv, j, jx, jy, ratio, sc * 0.625, (255, 255, 255), a);
             }
         }
         // health bar: ctor, marker-skin path: bg at (0,0), colour at (7.5,7.8) cropped to HP/200 of its width, marker centred at x=(7.5+cropW/1.6), y=10.625; sprites at 1/1.6
@@ -286,14 +372,16 @@ impl Scene {
             let lerp = |a: [f64; 3], b: [f64; 3], f: f64| [0, 1, 2].map(|i| ((a[i] + (b[i] - a[i]) * f) * 255.0).round() as u8);
             let tc = if hp < 40.0 { lerp([0.0; 3], [1.0, 0.0, 0.0], (40.0 - hp) / 40.0) } else if hp < 100.0 { lerp([1.0; 3], [0.0; 3], (100.0 - hp) / 100.0) } else { [255; 3] };
             let tc = (tc[0], tc[1], tc[2]);
-            let tl = |s: &Sp, x: f32, y: f32, tint: (u8, u8, u8), buf: &mut [u32]| blit(buf, w, h, s, x * ratio + s.img.w as f32 / s.scale as f32 * k / 2.0, y * ratio + s.img.h as f32 / s.scale as f32 * k / 2.0, ratio, 0.625, tint, 1.0);
-            tl(bg, 0.0, 0.0, (255, 255, 255), &mut buf);
+            let tl = |cv: &mut Canvas, s: &Sp, x: f32, y: f32, tint: (u8, u8, u8)| blit(cv, s, x * ratio + s.img.w as f32 / s.scale as f32 * k / 2.0, y * ratio + s.img.h as f32 / s.scale as f32 * k / 2.0, ratio, 0.625, tint, 1.0);
+            tl(&mut cv, bg, 0.0, 0.0, (255, 255, 255));
             // crop the colour bar to HP/200 of its width (integer texel width)
             let nw = ((col.img.w as f64 * hp / 200.0) as u32).min(col.img.w);
-            let cropped = Sp { img: Image { w: nw, h: col.img.h, rgba: (0..col.img.h as usize).flat_map(|r| col.img.rgba[r * col.img.w as usize * 4..][..nw as usize * 4].to_vec()).collect() }, scale: col.scale };
-            if nw > 0 { tl(&cropped, 7.5, 7.8, tc, &mut buf) }
+            if nw > 0 {
+                let (qw, qh) = (nw as f32 / col.scale as f32 * k, col.img.h as f32 / col.scale as f32 * k);
+                cv.cmds.push(Cmd::Sprite { img: col.img.clone(), cx: 7.5 * ratio + qw / 2.0, cy: 7.8 * ratio + qh / 2.0, w: qw, h: qh, ang: 0.0, uv: [0.0, 0.0, nw as f32 / col.img.w as f32, 1.0], tint: [tc.0, tc.1, tc.2].map(|v| v as f32 / 255.0), alpha: 1.0, additive: false });
+            }
             let cw = nw as f32 / col.scale as f32 * 0.625;
-            blit(&mut buf, w, h, mk, (7.5 + cw) * ratio, 10.625 * ratio, ratio, 0.625, tc, 1.0);
+            blit(&mut cv, mk, (7.5 + cw) * ratio, 10.625 * ratio, ratio, 0.625, tc, 1.0);
         }
         // song-progress pie: `circularmetre` ring centred at accuracy pos + (width*0.625*scale + 24, height/2), wedge radius 10 virtual from 12 o'clock, white alpha 0.6
         if let Some(pie) = &sp.pie {
@@ -302,19 +390,14 @@ impl Scene {
             let aw = hud_width(sp, &format!("{:05.2}%", self.accuracy_at(t)), acc_mult);
             let ah = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32) * acc_mult;
             let (pcx, pcy) = ((vw - 6.0 - aw - 24.0) * ratio, (46.0 * 0.96 * 0.625 + ah / 2.0) * ratio);
-            blit(&mut buf, w, h, pie, pcx, pcy, ratio, 0.625, (255, 255, 255), 0.6);
+            blit(&mut cv, pie, pcx, pcy, ratio, 0.625, (255, 255, 255), 0.6);
             let p = ((t - self.span.0) as f32 / (self.span.1 - self.span.0).max(1) as f32).clamp(0.0, 1.0);
             if p > 0.0 {
                 let r = 10.0 * ratio;
-                let a0 = -std::f32::consts::FRAC_PI_2;
-                for y in ((pcy - r).floor().max(0.0) as usize)..=((pcy + r).ceil().min(h as f32 - 1.0) as usize) {
-                    for x in ((pcx - r).floor().max(0.0) as usize)..=((pcx + r).ceil().min(w as f32 - 1.0) as usize) {
-                        let (dx, dy) = (x as f32 + 0.5 - pcx, y as f32 + 0.5 - pcy);
-                        if dx * dx + dy * dy > r * r { continue }
-                        let ang = (dy.atan2(dx) - a0).rem_euclid(std::f32::consts::TAU);
-                        if ang <= p * std::f32::consts::TAU { buf[y * w + x] = over(buf[y * w + x], [255.0, 255.0, 255.0], 1.0, 0.6) }
-                    }
-                }
+                // triangle fan from 12 o'clock, clockwise on screen
+                let n = (p * 64.0).ceil() as usize;
+                let pt = |i: usize| { let a = -std::f32::consts::FRAC_PI_2 + p * std::f32::consts::TAU * i as f32 / n as f32; (pcx + r * a.cos(), pcy + r * a.sin()) };
+                cv.cmds.push(Cmd::Tris { pts: (0..n).flat_map(|i| [(pcx, pcy), pt(i), pt(i + 1)]).collect(), rgb: [255.0; 3], alpha: 0.6, additive: false });
             }
         }
         // key overlay: background rotated 90° at (W, H/2-40) scale (1.05,1); keys K1,K2,M1,M2 at x=W-15, y = H/2-40+19+29.5*i. Key labels/counters need a text font (not ported); keys drawn idle
@@ -322,7 +405,7 @@ impl Scene {
             let vw = w as f32 / ratio;
             let top = 240.0 - 40.0;
             let (bw, bh) = (bg.img.w as f32 / bg.scale as f32 * 0.625, bg.img.h as f32 / bg.scale as f32 * 0.625);
-            blit_rot(&mut buf, w, h, bg, (vw - bh / 2.0) * ratio, (top + bw * 1.05 / 2.0) * ratio, ratio, 0.625 * 1.025, std::f32::consts::FRAC_PI_2, 1.0);
+            blit_rot(&mut cv, bg, (vw - bh / 2.0) * ratio, (top + bw * 1.05 / 2.0) * ratio, ratio, 0.625 * 1.025, std::f32::consts::FRAC_PI_2, (255, 255, 255), 1.0);
             // lamps K1, K2, M1, M2: press -> tint (255,222,0) keys / (248,0,158) mice instantly + scale 1->0.8 over 160 ms (ease-out);
             // release -> tint back to white over 100 ms + scale back to 1 over 160 ms. The label ("K1"…) fades out over 100 ms on the first press and the press counter
             // (scoreentry digits) fades in; shortcut: label font/size is a guess (Aller Light, 12 px)
@@ -340,7 +423,7 @@ impl Scene {
                     None => ((255, 255, 255), 1.0),
                 };
                 let (kx, ky) = ((vw - 15.0) * ratio, (top + 19.0 + 29.5 * i as f32) * ratio);
-                blit(&mut buf, w, h, key, kx, ky, ratio, 0.625 * sc, tint, 1.0);
+                blit(&mut cv, key, kx, ky, ratio, 0.625 * sc, tint, 1.0);
                 let first = spans[i].first().map(|s| s.0);
                 let pressed_ago = first.map_or(-1, |f| t - f);
                 let count = self.judged.key_count(i, t);
@@ -352,9 +435,11 @@ impl Scene {
                         let mut x = kx - width / 2.0;
                         for c in name.chars() {
                             let (m, bmp) = font.rasterize(c, px);
-                            for (j, v) in bmp.iter().enumerate() {
-                                let (gx, gy) = (x as i32 + m.xmin + (j % m.width) as i32, (ky + px * 0.35) as i32 - m.ymin - m.height as i32 + (j / m.width) as i32);
-                                if gx >= 0 && gy >= 0 && (gx as usize) < w && (gy as usize) < h { let p = &mut buf[gy as usize * w + gx as usize]; *p = over(*p, [0.0, 0.0, 0.0], *v as f32 / 255.0, 1.0) }
+                            if m.width > 0 && m.height > 0 {
+                                // glyph coverage as a pixel-aligned black sprite
+                                let (gx, gy) = ((x as i32 + m.xmin) as f32, ((ky + px * 0.35) as i32 - m.ymin - m.height as i32) as f32);
+                                let img = Arc::new(Image { w: m.width as u32, h: m.height as u32, rgba: bmp.iter().flat_map(|&v| [255, 255, 255, v]).collect() });
+                                cv.cmds.push(Cmd::Sprite { img, cx: gx + m.width as f32 / 2.0, cy: gy + m.height as f32 / 2.0, w: m.width as f32, h: m.height as f32, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [0.0; 3], alpha: 1.0, additive: false });
                             }
                             x += m.advance_width;
                         }
@@ -365,7 +450,7 @@ impl Scene {
                     let gw = |c: char| sp.entry.iter().find(|(f, _)| *f == c).map_or(0.0, |(_, g)| g.img.w as f32 / g.scale as f32 * 0.625 * ratio);
                     let mut x = kx - txt.chars().map(gw).sum::<f32>() / 2.0;
                     for c in txt.chars() {
-                        if let Some((_, g)) = sp.entry.iter().find(|(f, _)| *f == c) { blit(&mut buf, w, h, g, x + gw(c) / 2.0, ky, ratio, 0.625, (0, 0, 0), a) }
+                        if let Some((_, g)) = sp.entry.iter().find(|(f, _)| *f == c) { blit(&mut cv, g, x + gw(c) / 2.0, ky, ratio, 0.625, (0, 0, 0), a) }
                         x += gw(c);
                     }
                 }
@@ -375,15 +460,15 @@ impl Scene {
         let mut mx = 30.0;
         for (bit, icon) in &sp.mod_icons {
             if self.mods & bit == 0 || (*bit == 0x40 && self.mods & 0x200 != 0) { continue }
-            blit(&mut buf, w, h, icon, (w as f32 / ratio - mx) * ratio, 94.0 * ratio, ratio, 0.625, (255, 255, 255), 1.0);
+            blit(&mut cv, icon, (w as f32 / ratio - mx) * ratio, 94.0 * ratio, ratio, 0.625, (255, 255, 255), 1.0);
             mx -= 50.0;
         }
         // HUD score + accuracy (perfect-play assumption): ctor — right-aligned at field right - 6, y 0, scale 0.96 * 0.625; accuracy below at 0.6x
         let score = self.score_at(t);
         let vw = w as f32 / ratio;
-        hud_text(&mut buf, w, h, sp, &format!("{score:08}"), (vw - 6.0) * ratio, 0.0, ratio, 0.96 * 0.625, true);
-        hud_text(&mut buf, w, h, sp, &format!("{:05.2}%", self.accuracy_at(t)), (vw - 6.0) * ratio, 46.0 * 0.96 * 0.625 * ratio, ratio, 0.96 * 0.6 * 0.625, true);
-        // combo counter: "Nx" at (2,472) virtual, bottom 9 above the origin, scale 1.28 (pops 1.28->1.4->1.28 over 100 ms on +1);
+        hud_text(&mut cv, sp, &format!("{score:08}"), (vw - 6.0) * ratio, 0.0, ratio, 0.96 * 0.625, true);
+        hud_text(&mut cv, sp, &format!("{:05.2}%", self.accuracy_at(t)), (vw - 6.0) * ratio, 46.0 * 0.96 * 0.625 * ratio, ratio, 0.96 * 0.6 * 0.625, true);
+        // combo counter: "Nx" at x=2 virtual, bottom at y=478.7 (measured; stable's origin maths gave 9 px above 472, which was too high), scale 1.28 (pops 1.28->1.4->1.28 over 100 ms on +1);
         // a second additive copy shrinks 2->1.28 while fading 0.6->0 over 300 ms
         let (combo, since) = self.combo_at(t);
         if combo > 0 {
@@ -391,20 +476,26 @@ impl Scene {
             let txt = format!("{combo}x");
             let gh = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32);
             let pop = if dt < 50.0 { 1.28 + 0.12 * dt / 50.0 } else if dt < 100.0 { 1.4 - 0.12 * (dt - 50.0) / 50.0 } else { 1.28 };
-            let y = |sc: f32| (472.0 - 9.0 * sc - gh * 0.625 * sc) * ratio;
-            hud_text(&mut buf, w, h, sp, &txt, 2.0 * ratio, y(pop), ratio, 0.625 * pop, false);
+            // measured on osu-screenshots/gameplay1.png: the glyph image box sits 1.3 above the bottom edge (480), scaling up from its bottom-left
+            let y = |sc: f32| (478.7 - gh * 0.625 * sc) * ratio;
+            hud_text(&mut cv, sp, &txt, 2.0 * ratio, y(pop), ratio, 0.625 * pop, false);
             if dt < 300.0 {
                 let sc = 2.0 - 0.72 * dt / 300.0;
-                hud_text_add(&mut buf, w, h, sp, &txt, 5.0 * ratio, y(sc), ratio, 0.625 * sc, 0.6 * (1.0 - dt / 300.0));
+                hud_text_add(&mut cv, sp, &txt, 5.0 * ratio, y(sc), ratio, 0.625 * sc, 0.6 * (1.0 - dt / 300.0));
             }
         }
-        for (cx, cy, c, f) in approaches { blit(&mut buf, w, h, &sp.approach, cx, cy, unit, f.approach_scale, c, f.approach_alpha) }
-        buf
+        for (cx, cy, c, f) in approaches { blit(&mut cv, &sp.approach, cx, cy, unit, f.approach_scale, c, f.approach_alpha) }
+        self.draw_cursor(&mut cv, sp, t, ratio, at);
+        cv
     }
 }
 
 /// Skin-font text (`score-*` sprites, stable's FontScore). `mult` is the sprite scale (0.625 * element scale); advance = glyph width - overlap (2, measured from gameplay1.png; the skin default is unconfirmed). `right`: x is the text's right edge, else left.
-fn hud_text(buf: &mut [u32], w: usize, h: usize, sp: &Sprites, text: &str, x: f32, y: f32, ratio: f32, mult: f32, right: bool) {
+fn hud_text(cv: &mut Canvas, sp: &Sprites, text: &str, x: f32, y: f32, ratio: f32, mult: f32, right: bool) {
+    hud_text_a(cv, sp, text, x, y, ratio, mult, right, (255, 255, 255), 1.0)
+}
+
+fn hud_text_a(cv: &mut Canvas, sp: &Sprites, text: &str, x: f32, y: f32, ratio: f32, mult: f32, right: bool, tint: (u8, u8, u8), alpha: f32) {
     const OVERLAP: f32 = 2.0;
     let glyphs: Vec<&Sp> = text.chars().filter_map(|c| sp.font.iter().find(|(f, _)| *f == c).map(|(_, g)| g)).collect();
     let gw = |g: &Sp| g.img.w as f32 / g.scale as f32;
@@ -412,7 +503,7 @@ fn hud_text(buf: &mut [u32], w: usize, h: usize, sp: &Sprites, text: &str, x: f3
     let mut cx = if right { x - total } else { x };
     for g in glyphs {
         let (gwp, ghp) = (gw(g) * mult * ratio, g.img.h as f32 / g.scale as f32 * mult * ratio);
-        blit(buf, w, h, g, cx + gwp / 2.0, y + ghp / 2.0, ratio, mult, (255, 255, 255), 1.0);
+        blit(cv, g, cx + gwp / 2.0, y + ghp / 2.0, ratio, mult, tint, alpha);
         cx += (gw(g) - OVERLAP) * mult * ratio;
     }
 }
@@ -425,23 +516,64 @@ fn hud_width(sp: &Sprites, text: &str, mult: f32) -> f32 {
 
 /// Combo number: `default-N` sprites at 0.8 text scale, advance = width - overlap (overlap -2 default per SkinOsu; unverified).
 /// `hud_text` variant: additive, fixed alpha, left aligned.
-fn hud_text_add(buf: &mut [u32], w: usize, h: usize, sp: &Sprites, text: &str, x: f32, y: f32, ratio: f32, mult: f32, alpha: f32) {
+fn hud_text_add(cv: &mut Canvas, sp: &Sprites, text: &str, x: f32, y: f32, ratio: f32, mult: f32, alpha: f32) {
     let mut cx = x;
     for g in text.chars().filter_map(|c| sp.font.iter().find(|(f, _)| *f == c).map(|(_, g)| g)) {
         let (gw, gh) = (g.img.w as f32 / g.scale as f32 * mult * ratio, g.img.h as f32 / g.scale as f32 * mult * ratio);
-        blit_mode(buf, w, h, g, cx + gw / 2.0, y + gh / 2.0, ratio, mult, (255, 255, 255), alpha, true);
+        blit_mode(cv, g, cx + gw / 2.0, y + gh / 2.0, ratio, mult, (255, 255, 255), alpha, true);
         cx += gw - 2.0 * mult * ratio;
     }
 }
 
-fn number(buf: &mut [u32], w: usize, h: usize, sp: &Sprites, cx: f32, cy: f32, unit: f32, n: i32, alpha: f32, ts: f32) {
+fn number(cv: &mut Canvas, sp: &Sprites, cx: f32, cy: f32, unit: f32, n: i32, alpha: f32, ts: f32) {
     let ds: Vec<&Sp> = n.to_string().bytes().map(|b| &sp.digits[(b - b'0') as usize]).collect();
     let lw = |d: &Sp| d.img.w as f32 / d.scale as f32 * ts; // logical px at text scale
     let total: f32 = ds.iter().map(|d| lw(d)).sum::<f32>() + 2.0 * ts * (ds.len() as f32 - 1.0);
     let mut x = -total / 2.0;
     for d in ds {
-        blit(buf, w, h, d, cx + (x + lw(d) / 2.0) * unit, cy, unit, ts, (255, 255, 255), alpha);
+        blit(cv, d, cx + (x + lw(d) / 2.0) * unit, cy, unit, ts, (255, 255, 255), alpha);
         x += lw(d) + 2.0 * ts;
+    }
+}
+
+pub(crate) fn draw_cursor_inputs(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t: i32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32)) {
+    let Some(c) = &sp.cursor else { return };
+    if inp.is_empty() { return }
+    let screen = |i: &judge::Input| at(i.x, i.y);
+    let n = inp.partition_point(|i| i.t <= t);
+    let pos = if n == 0 { screen(&inp[0]) } else if n == inp.len() { screen(&inp[n - 1]) } else {
+        let (a, b) = (&inp[n - 1], &inp[n]);
+        let f = if b.t == a.t { 0.0 } else { (t - a.t) as f32 / (b.t - a.t) as f32 };
+        at(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
+    };
+    if let Some(mid) = &c.middle {
+        let spacing = c.trail.img.w as f32 / c.trail.scale as f32 * 0.625 * ratio / 2.5;
+        let mut last = screen(&inp[inp.partition_point(|i| i.t < t - 500).saturating_sub(1)]);
+        let mut pts = vec![];
+        for b in inp.iter().filter(|i| i.t >= t - 500 && i.t <= t) {
+            let p = screen(b);
+            let d = ((p.0 - last.0).powi(2) + (p.1 - last.1).powi(2)).sqrt();
+            let n2 = d / spacing;
+            for i in 0..n2 as i32 { let f = i as f32 / n2; pts.push((last.0 + (p.0 - last.0) * f, last.1 + (p.1 - last.1) * f, (t - b.t) as f32)) }
+            if n2 >= 1.0 { let f = n2.floor() / n2; last = (last.0 + (p.0 - last.0) * f, last.1 + (p.1 - last.1) * f) }
+        }
+        for (x, y, age) in pts { blit_mode(cv, &c.trail, x, y, ratio, 0.625, (255, 255, 255), 1.0 - age / 500.0, true) }
+        // expand: the latest press / release edge decides the phase
+        let held = |k: i32| k & 15 != 0;
+        let edge = (1..n).rev().find(|&i| held(inp[i].keys) != held(inp[i - 1].keys) || (held(inp[i].keys) && inp[i].keys & !inp[i - 1].keys & 15 != 0));
+        let scale = edge.map_or(1.0, |i| {
+            let ease = |ms: i32| ease_out(ms as f32 / 100.0);
+            if held(inp[i].keys) { 1.0 + 0.3 * ease(t - inp[i].t) } else {
+                // value reached when the key came up, then back to 1
+                let press = (0..i).rev().find(|&j| !held(inp[j].keys)).map_or(inp[0].t, |j| inp[j + 1].t);
+                let from = 1.0 + 0.3 * ease(inp[i].t - press);
+                1.0 + (from - 1.0) * (1.0 - ease(t - inp[i].t))
+            }
+        });
+        blit_rot(cv, &c.cursor, pos.0, pos.1, ratio, 0.625 * scale, (t.rem_euclid(10000) as f32 / 10000.0) * std::f32::consts::TAU, (255, 255, 255), 1.0);
+        blit(cv, mid, pos.0, pos.1, ratio, 0.625, (255, 255, 255), 1.0);
+    } else {
+        blit_rot(cv, &c.cursor, pos.0, pos.1, ratio, 0.625, (t.rem_euclid(10000) as f32 / 10000.0) * std::f32::consts::TAU, (255, 255, 255), 1.0);
     }
 }
 
@@ -457,5 +589,41 @@ mod judgement_tests {
         assert_eq!(judgement_frame(500), (1.0, 1.0));
         assert!((judgement_frame(800).0 - 0.5).abs() < 1e-6);
         assert_eq!(judgement_frame(1100).0, 0.0);
+    }
+}
+
+#[cfg(test)]
+mod slider_anim_tests {
+    use super::*;
+
+    fn slider() -> osu_beatmap::slider::SliderInfo {
+        let bm = osu_beatmap::parse("osu file format v14\n[Difficulty]\nCircleSize:4\nSliderMultiplier:1\nSliderTickRate:1\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n100,100,1000,2,0,L|300:100,2,200\n");
+        osu_beatmap::slider::SliderInfo::new(&bm, 0).unwrap()
+    }
+
+    #[test]
+    fn ball_cycles_forward_then_backward() {
+        let sl = slider();
+        // 200 px at 200 px/s * ... pass length from the path; 16.67 ms per frame when fast
+        let f: Vec<usize> = (0..6).map(|i| ball_frame(&sl, 10, sl.start + i * 17)).collect();
+        assert_eq!(f, vec![0, 1, 2, 3, 4, 5], "{f:?}");
+        let pass = (1000.0 * 200.0 / sl.velocity) as i32;
+        let (a, b) = (ball_frame(&sl, 10, sl.start + pass - 2), ball_frame(&sl, 10, sl.start + pass + 40));
+        assert!(b == (a + 10 - 2) % 10 || b == (a + 10 - 3) % 10, "second pass runs backwards: {a} -> {b}");
+    }
+
+    #[test]
+    fn follow_circle_only_fades_after_tracking_stopped() {
+        let sl = slider();
+        let to_open = sl.score_points[0] + 50; // still tracking: "now"
+        // 60 ms before the next score point nothing fades while the span is open
+        let t = sl.score_points[1] - 60;
+        let (a, s) = follow_frame(&sl, sl.start, t + 1, t).unwrap();
+        assert_eq!(a, 1.0);
+        assert!(s <= 1.1);
+        let _ = to_open;
+        // once tracking stopped (to < t) the fade/grow towards the next point applies
+        let (a2, s2) = follow_frame(&sl, sl.start, sl.score_points[0], t).unwrap();
+        assert!(a2 < 1.0 && s2 > 1.0);
     }
 }

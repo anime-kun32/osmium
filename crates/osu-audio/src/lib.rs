@@ -1,0 +1,353 @@
+//! Hitsounds: turns the judge's events into sample triggers following stable's rules and mixes them to PCM.
+//! Ported parts: the audio engine (sample lookup, layered play, tick, sample table),
+//! circle/spinner sets, sliders,
+//! spinner. Shortcuts: all volumes are the timing point's (user volume settings = 100%), no DT/HT rate scaling, taiko/mania sets,
+//! custom sample-file names, pre-v5 sample names and per-frame slider-loop re-selection are not handled.
+use osu_assets::Resources;
+use osu_beatmap::{judge::{self, Event, Judged, Part}, slider::SliderInfo, Beatmap, Kind, TimingPoint};
+use std::{cell::RefCell, collections::HashMap, io::Write, path::{Path, PathBuf}, sync::Arc};
+
+pub mod engine;
+pub use engine::{decode_music, Engine, Mixer};
+
+pub const RATE: usize = 44100;
+
+/// Stereo PCM at 44.1 kHz.
+pub struct Sample { pub l: Vec<f32>, pub r: Vec<f32>, /// sample rate of the source file (spinner frequency modulation is relative to it)
+    pub native_rate: u32 }
+
+fn resample(ch: Vec<Vec<f32>>, rate: u32) -> (Vec<f32>, Vec<f32>) {
+    let (l, r) = (ch[0].clone(), ch.get(1).unwrap_or(&ch[0]).clone());
+    if rate as usize == RATE { return (l, r) }
+    let n = (l.len() as f64 * RATE as f64 / rate as f64) as usize;
+    let at = |v: &[f32], i: usize| { let p = i as f64 * rate as f64 / RATE as f64; let (a, f) = (p as usize, (p - p.floor()) as f32); v[a.min(v.len() - 1)] * (1.0 - f) + v[(a + 1).min(v.len() - 1)] * f };
+    ((0..n).map(|i| at(&l, i)).collect(), (0..n).map(|i| at(&r, i)).collect())
+}
+
+/// RIFF/WAVE PCM (8/16/24/32-bit) or float.
+pub fn decode_wav(b: &[u8]) -> Option<Sample> {
+    if b.len() < 12 || &b[..4] != b"RIFF" || &b[8..12] != b"WAVE" { return None }
+    let (mut i, mut fmt, mut data) = (12, None, None);
+    while i + 8 <= b.len() {
+        let sz = u32::from_le_bytes(b[i + 4..i + 8].try_into().ok()?) as usize;
+        let body = &b[i + 8..(i + 8 + sz).min(b.len())];
+        match &b[i..i + 4] { b"fmt " if body.len() >= 16 => fmt = Some((u16::from_le_bytes([body[0], body[1]]), u16::from_le_bytes([body[2], body[3]]) as usize, u32::from_le_bytes(body[4..8].try_into().ok()?), u16::from_le_bytes([body[14], body[15]]) as usize)), b"data" => data = Some(body), _ => {} }
+        i += 8 + sz + (sz & 1);
+    }
+    let ((tag, ch, rate, bits), data) = (fmt?, data?);
+    if ch == 0 || ch > 2 || rate == 0 || !(tag == 1 || tag == 3 || tag == 0xFFFE) { return None }
+    let bytes = bits / 8;
+    let frame = ch * bytes;
+    let n = data.len() / frame;
+    let rd = |p: &[u8]| -> Option<f32> { Some(match (tag == 3, bits) {
+        (_, 8) if tag != 3 => (p[0] as f32 - 128.0) / 128.0,
+        (false, 16) => i16::from_le_bytes([p[0], p[1]]) as f32 / 32768.0,
+        (false, 24) => (i32::from_le_bytes([0, p[0], p[1], p[2]]) >> 8) as f32 / 8388608.0,
+        (false, 32) => i32::from_le_bytes(p[..4].try_into().ok()?) as f32 / 2147483648.0,
+        (true, 32) => f32::from_le_bytes(p[..4].try_into().ok()?),
+        _ => return None }) };
+    let mut chans = vec![Vec::with_capacity(n); ch];
+    for f in 0..n { for c in 0..ch { chans[c].push(rd(&data[f * frame + c * bytes..])?) } }
+    let (l, r) = resample(chans, rate);
+    Some(Sample { l, r, native_rate: rate })
+}
+
+/// Anything else (mp3/ogg/ADPCM wav) goes through the `ffmpeg` binary.
+pub fn decode_ffmpeg(b: &[u8]) -> Option<Sample> {
+    let mut ff = std::process::Command::new("ffmpeg").args(["-v", "error", "-i", "pipe:0", "-f", "f32le", "-ar", "44100", "-ac", "2", "pipe:1"])
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let mut stdin = ff.stdin.take()?;
+    let data = b.to_vec();
+    let w = std::thread::spawn(move || { let _ = stdin.write_all(&data); });
+    let out = ff.wait_with_output().ok()?;
+    let _ = w.join();
+    let v: Vec<f32> = out.stdout.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    if v.is_empty() { return None }
+    Some(Sample { l: v.iter().step_by(2).copied().collect(), r: v.iter().skip(1).step_by(2).copied().collect(), native_rate: RATE as u32 })
+}
+
+pub fn decode(b: &[u8]) -> Option<Sample> { decode_wav(b).or_else(|| decode_ffmpeg(b)) }
+
+/// Sample lookup: beatmap folder (custom index >= 1 only) -> skin folder -> built-in resources.
+pub struct Bank<'a> { beatmap_dir: HashMap<String, PathBuf>, skin_dir: HashMap<String, PathBuf>, builtin: &'a [&'a Resources], cache: RefCell<HashMap<String, Option<Arc<Sample>>>> }
+
+fn index(dir: Option<&Path>) -> HashMap<String, PathBuf> {
+    dir.and_then(|d| std::fs::read_dir(d).ok()).map(|rd| rd.flatten().map(|e| (e.file_name().to_string_lossy().to_lowercase(), e.path())).collect()).unwrap_or_default()
+}
+
+impl<'a> Bank<'a> {
+    pub fn new(beatmap_dir: Option<&Path>, skin_dir: Option<&Path>, builtin: &'a [&'a Resources]) -> Self {
+        Self { beatmap_dir: index(beatmap_dir), skin_dir: index(skin_dir), builtin, cache: Default::default() }
+    }
+    fn file(dir: &HashMap<String, PathBuf>, stem: &str) -> Option<Arc<Sample>> {
+        ["wav", "mp3", "ogg"].iter().find_map(|e| dir.get(&format!("{stem}.{e}")))
+            .and_then(|p| std::fs::read(p).ok()).and_then(|b| decode(&b)).map(Arc::new)
+    }
+    /// `{set}-{base}` with the custom-index suffix (>1) for the beatmap folder; e.g. `soft-hitnormal2`.
+    pub fn find(&self, set: i32, base: &str, custom: i32) -> Option<Arc<Sample>> {
+        let stem = format!("{}-{base}", set_name(set));
+        let key = format!("{stem}#{custom}");
+        if let Some(c) = self.cache.borrow().get(&key) { return c.clone() }
+        let found = (custom >= 1).then(|| Self::file(&self.beatmap_dir, &format!("{stem}{}", if custom > 1 { custom.to_string() } else { String::new() }))).flatten()
+            .or_else(|| self.named(&stem));
+        self.cache.borrow_mut().insert(key, found.clone());
+        found
+    }
+    /// skin folder, then built-in (`spinnerspin`, `spinnerbonus`, ...)
+    pub fn named(&self, name: &str) -> Option<Arc<Sample>> {
+        let key = format!("={name}");
+        if let Some(c) = self.cache.borrow().get(&key) { return c.clone() }
+        let found = Self::file(&self.skin_dir, name).or_else(|| self.builtin.iter().find_map(|r| r.bytes(name)).and_then(decode).map(Arc::new));
+        self.cache.borrow_mut().insert(key, found.clone());
+        found
+    }
+}
+
+/// Set None and Soft -> soft, Drum -> drum, everything else normal.
+fn set_name(set: i32) -> &'static str { match set { 0 | 2 => "soft", 3 => "drum", _ => "normal" } }
+
+pub struct Hit { pub t: f64, pub s: Arc<Sample>, pub vol: f32, pub pan: f32 }
+/// A looped sample played over `segs` (start ms, end ms, playback-rate factor); the read position carries over between segments.
+pub struct Loop { pub s: Arc<Sample>, pub vol: f32, pub segs: Vec<(f64, f64, f32)> }
+#[derive(Default)]
+pub struct Mix { pub hits: Vec<Hit>, pub loops: Vec<Loop> }
+
+/// stable (`Desc::create`): None or layered hit sounds force the Normal sample on (LayeredHitSounds defaults to on).
+#[derive(Clone, Copy)]
+struct Desc { sound: i32, set: i32, add: i32, custom: i32, vol: i32 }
+fn desc(sound: i32, set: i32, custom: i32, vol: i32, add: i32) -> Desc { Desc { sound: sound | 1, set, add, custom, vol } }
+
+/// Last timing point at or before `t`, else the first (for the sample set / custom index / volume that apply there).
+fn tp_at(bm: &Beatmap, t: f64) -> Option<&TimingPoint> { bm.timing_points.iter().rev().find(|p| p.time <= t).or(bm.timing_points.first()) }
+
+fn pan_of(x: f32) -> f32 { (x / 512.0 - 0.5) * 0.8 }
+
+/// Normal x0.8 (set), finish x1, whistle/clap x0.85 (addition set); volume at least 8 (`boost`).
+fn play(bank: &Bank, mix: &mut Mix, d: Desc, t: f64, pan: f32, boost: bool) {
+    let num = if boost { d.vol.max(8) } else { d.vol };
+    let add = if d.add == 0 { d.set } else { d.add };
+    let mut push = |set: i32, base: &str, v: i32| if let Some(s) = bank.find(set, base, d.custom) { mix.hits.push(Hit { t, s, vol: v as f32 / 100.0, pan }) };
+    if d.sound & 1 != 0 { push(d.set, "hitnormal", (num as f64 * 0.8) as i32) }
+    if d.sound & 4 != 0 { push(add, "hitfinish", num) }
+    if d.sound & 2 != 0 { push(add, "hitwhistle", (num as f64 * 0.85) as i32) }
+    if d.sound & 8 != 0 { push(add, "hitclap", (num as f64 * 0.85) as i32) }
+}
+
+/// Circle / spinner result: timing point at start+5, object values win over the timing point's.
+fn object_sound(bm: &Beatmap, bank: &Bank, mix: &mut Mix, oi: usize, t: f64, pan: f32) {
+    let h = &bm.hit_objects[oi];
+    let tp = tp_at(bm, h.time as f64 + 5.0);
+    let set = if h.sample.normal_set == 0 { tp.map_or(0, |p| p.sample_set) } else { h.sample.normal_set };
+    let custom = if h.sample.custom_index == 0 { tp.map_or(0, |p| p.sample_index) } else { h.sample.custom_index };
+    let vol = if h.sample.volume != 0 { h.sample.volume } else { tp.map_or(100, |p| p.volume) };
+    // an explicit sample file (beatmap folder) replaces the whole layered sound
+    if !h.sample.filename.is_empty() {
+        let stem = h.sample.filename.rsplit_once('.').map_or(h.sample.filename.as_str(), |(a, _)| a);
+        if let Some(s) = Bank::file(&bank.beatmap_dir, &stem.to_lowercase()) { return mix.hits.push(Hit { t, s, vol: vol as f32 / 100.0, pan }) }
+    }
+    play(bank, mix, desc(h.hitsound, set, custom, vol, h.sample.addition_set), t, pan, true);
+}
+
+/// Slider edge `idx` (0 = head, `slides` = end) sound: per-edge sound/sets when the file lists them,
+/// timing point values (sample volume of the object is NOT used).
+fn edge_sound(bm: &Beatmap, bank: &Bank, mix: &mut Mix, oi: usize, idx: i32, t: f64, pan: f32) {
+    let h = &bm.hit_objects[oi];
+    let Kind::Slider { slides, edge_hitsounds, edge_sets, .. } = &h.kind else { return };
+    let per_edge = !edge_hitsounds.is_empty();
+    let (sound, mut set, add) = if per_edge {
+        let i = idx as usize;
+        let sound = edge_hitsounds.get(i).copied().unwrap_or(h.hitsound);
+        let (s, a) = edge_sets.get(i).copied().unwrap_or((h.sample.normal_set, h.sample.addition_set));
+        (sound, if idx == 0 && s == 0 && bm.format_version < 14 { h.sample.normal_set } else { s }, a)
+    } else { (h.hitsound, h.sample.normal_set, h.sample.addition_set) };
+    let span = (SliderInfo::new(bm, oi).map_or(h.time, |s| s.end_time) - h.time) as f64 / (*slides).max(1) as f64;
+    let tp = tp_at(bm, if idx == 0 { h.time as f64 } else { h.time as f64 + span * idx as f64 } + 5.0);
+    if set == 0 { set = tp.map_or(1, |p| p.sample_set) }
+    let add = if add == 0 { set } else { add };
+    play(bank, mix, desc(sound, set, tp.map_or(0, |p| p.sample_index), tp.map_or(100, |p| p.volume), add), t, pan, true);
+}
+
+/// Slider tick: the slider's own normal set (else the timing point's), timing point custom index and volume, no boost.
+fn tick_sound(bm: &Beatmap, bank: &Bank, mix: &mut Mix, oi: usize, t: f64, pan: f32) {
+    let h = &bm.hit_objects[oi];
+    let tp = tp_at(bm, t + 2.0);
+    let set = if h.sample.normal_set == 0 { tp.map_or(1, |p| p.sample_set) } else { h.sample.normal_set };
+    let custom = tp.map_or(0, |p| p.sample_index);
+    if let Some(s) = bank.find(set, "slidertick", custom) { mix.hits.push(Hit { t, s, vol: tp.map_or(100, |p| p.volume) as f32 / 100.0, pan }) }
+}
+
+/// Turns judge events into hit sounds, once each; keeps the per-slider score-point ordinals.
+pub struct Scheduler { infos: Vec<Option<SliderInfo>>, ord: Vec<i32>, next: usize }
+
+impl Scheduler {
+    pub fn new(bm: &Beatmap) -> Self {
+        Self { infos: (0..bm.hit_objects.len()).map(|i| SliderInfo::new(bm, i)).collect(), ord: vec![0; bm.hit_objects.len()], next: 0 }
+    }
+
+    /// Hit sounds for the events not seen by an earlier call (`events` only ever grows).
+    pub fn poll(&mut self, bm: &Beatmap, bank: &Bank, events: &[Event]) -> Vec<Hit> {
+        let mut mix = Mix::default();
+        for e in &events[self.next.min(events.len())..] {
+            let (h, t) = (&bm.hit_objects[e.obj], e.t as f64);
+            let pan = pan_of(e.pos.0);
+            match (e.part, &h.kind) {
+                (Part::Circle, Kind::Circle) if e.code > 0 => object_sound(bm, bank, &mut mix, e.obj, t, pan),
+                (Part::Head, Kind::Slider { .. }) if e.code > 0 => edge_sound(bm, bank, &mut mix, e.obj, 0, t, pan),
+                (Part::Tick | Part::Repeat | Part::End, Kind::Slider { slides, .. }) => {
+                    // every score point yields exactly one event (hit or miss), in order; the last one is the end (no sound of its own)
+                    let p = self.ord[e.obj];
+                    self.ord[e.obj] += 1;
+                    let n = self.infos[e.obj].as_ref().map_or(0, |s| s.score_points.len() as i32);
+                    let per_pass = (n / (*slides).max(1)).max(1);
+                    if e.code > 0 && e.part != Part::End { if (p + 1) % per_pass > 0 { tick_sound(bm, bank, &mut mix, e.obj, t, pan) } else { edge_sound(bm, bank, &mut mix, e.obj, (p + 1) / per_pass, t, pan) } }
+                }
+                (Part::Final, Kind::Slider { slides, .. }) if e.code > 0 => {
+                    let mid = h.time + (self.infos[e.obj].as_ref().map_or(h.time, |s| s.end_time) - h.time) / 2;
+                    edge_sound(bm, bank, &mut mix, e.obj, if e.t > mid { *slides } else { 0 }, t, pan)
+                }
+                (Part::Spin, Kind::Spinner { .. }) => {
+                    if e.code == 16384 {
+                        if let Some(s) = bank.named("spinnerbonus") { mix.hits.push(Hit { t, s, vol: tp_at(bm, t).map_or(100, |p| p.volume).max(8) as f32 / 100.0, pan: 0.0 }) }
+                    } else if e.code > 0 && e.code & (4096 | 8192 | 16384) == 0 { object_sound(bm, bank, &mut mix, e.obj, t, 0.0) }
+                }
+                _ => {}
+            }
+        }
+        self.next = events.len();
+        mix.hits
+    }
+}
+
+/// Slider loops while the ball is tracked: object-level whistle flag, set/custom/volume from the timing point.
+/// Returns (sample, volume, is_whistle) for the tracking that started at `from`.
+fn slider_loops(bm: &Beatmap, bank: &Bank, oi: usize, from: i32) -> Vec<(Arc<Sample>, f32, u8)> {
+    let h = &bm.hit_objects[oi];
+    let tp = tp_at(bm, from as f64);
+    let set = if bm.format_version >= 14 && h.sample.normal_set != 0 { h.sample.normal_set } else { tp.map_or(1, |p| p.sample_set) };
+    let add = if bm.format_version >= 14 && h.sample.addition_set != 0 { h.sample.addition_set } else { set };
+    let (custom, vol) = (tp.map_or(0, |p| p.sample_index), tp.map_or(100, |p| p.volume).max(8) as f32 / 100.0);
+    let mut v = vec![];
+    if let Some(s) = bank.find(set, "sliderslide", custom) { v.push((s, vol, 0)) }
+    if h.hitsound & 2 != 0 { if let Some(s) = bank.find(add, "sliderwhistle", custom) { v.push((s, vol, 1)) } }
+    v
+}
+
+/// BASS frequency of `spinnerspin` (20000 + 40000 * count / required Hz, only for samples over 8192 bytes) relative to the file's rate.
+fn spin_rate(s: &Sample, f: &judge::SpinSample) -> f32 {
+    if s.l.len() * 4 <= 8192 { return 1.0 }
+    let hz = if f.req <= 0 { 100000.0 } else { (20000.0 + 40000.0 * f.count as f32 / f.req as f32).min(100000.0) };
+    hz / s.native_rate as f32
+}
+
+pub fn schedule(bm: &Beatmap, j: &Judged, bank: &Bank) -> Mix {
+    let mut mix = Mix { hits: Scheduler::new(bm).poll(bm, bank, &j.events), loops: vec![] };
+    for &(oi, from, to) in &j.follow {
+        for (s, vol, _) in slider_loops(bm, bank, oi, from) { mix.loops.push(Loop { s, vol, segs: vec![(from as f64, to as f64, 1.0)] }) }
+    }
+    // spinner loop while the spinner has angular velocity
+    if let Some(s) = bank.named("spinnerspin") {
+        let mut by_obj: HashMap<usize, Vec<&judge::SpinSample>> = HashMap::new();
+        for f in &j.spins { by_obj.entry(f.obj).or_default().push(f) }
+        for (_, fr) in by_obj {
+            let segs: Vec<_> = fr.windows(2).filter(|w| w[0].vel != 0.0).map(|w| (w[0].t as f64, w[1].t as f64, spin_rate(&s, w[0]))).collect();
+            let vol = tp_at(bm, fr[0].t as f64).map_or(100, |p| p.volume).max(8) as f32 / 100.0;
+            if !segs.is_empty() { mix.loops.push(Loop { s: s.clone(), vol, segs }) }
+        }
+    }
+    mix
+}
+
+/// A loop that should be playing right now (live play); `key` identifies it across polls.
+pub struct LoopSpec { pub key: (usize, u8), pub s: Arc<Sample>, pub vol: f32, pub rate: f32 }
+
+/// The loops wanted at the current instant: tracked sliders (`open_follow`) and a spinning spinner (`spin`: its latest frame).
+pub fn live_loops(bm: &Beatmap, bank: &Bank, open_follow: &[(usize, i32)], spin: Option<judge::SpinSample>, now: i32) -> Vec<LoopSpec> {
+    let mut v = vec![];
+    for &(oi, from) in open_follow {
+        for (s, vol, kind) in slider_loops(bm, bank, oi, from) { v.push(LoopSpec { key: (oi, kind), s, vol, rate: 1.0 }) }
+    }
+    if let Some(f) = spin.filter(|f| f.vel != 0.0 && f.t >= now - 40) {
+        if let Some(s) = bank.named("spinnerspin") {
+            let (rate, vol) = (spin_rate(&s, &f), tp_at(bm, f.t as f64).map_or(100, |p| p.volume).max(8) as f32 / 100.0);
+            v.push(LoopSpec { key: (f.obj, 2), s, vol, rate });
+        }
+    }
+    v
+}
+
+/// Interleaved stereo f32 at 44.1 kHz for song time [from_ms, to_ms).
+pub fn render(mix: &Mix, from_ms: f64, to_ms: f64) -> Vec<f32> {
+    let n = ((to_ms - from_ms).max(0.0) / 1000.0 * RATE as f64) as usize;
+    let mut out = vec![0f32; n * 2];
+    let gains = |vol: f32, pan: f32| (vol * if pan > 0.0 { 1.0 - pan } else { 1.0 }, vol * if pan < 0.0 { 1.0 + pan } else { 1.0 });
+    let frame = |ms: f64| ((ms - from_ms) / 1000.0 * RATE as f64).round() as i64;
+    for h in &mix.hits {
+        let (gl, gr) = gains(h.vol, h.pan);
+        let s0 = frame(h.t);
+        for (i, (l, r)) in h.s.l.iter().zip(&h.s.r).enumerate() {
+            let o = s0 + i as i64;
+            if o < 0 { continue }
+            if o as usize >= n { break }
+            out[o as usize * 2] += l * gl;
+            out[o as usize * 2 + 1] += r * gr;
+        }
+    }
+    for lp in &mix.loops {
+        let len = lp.s.l.len();
+        if len == 0 { continue }
+        let mut phase = 0f64;
+        for &(t0, t1, rate) in &lp.segs {
+            for o in frame(t0).max(0)..frame(t1).min(n as i64) {
+                let (a, f) = (phase as usize % len, (phase - phase.floor()) as f32);
+                let b = (a + 1) % len;
+                out[o as usize * 2] += (lp.s.l[a] * (1.0 - f) + lp.s.l[b] * f) * lp.vol;
+                out[o as usize * 2 + 1] += (lp.s.r[a] * (1.0 - f) + lp.s.r[b] * f) * lp.vol;
+                phase += rate as f64;
+            }
+        }
+    }
+    out
+}
+
+/// Raw little-endian f32 (what `ffmpeg -f f32le -ar 44100 -ac 2` reads).
+pub fn write_f32le(path: impl AsRef<Path>, pcm: &[f32]) -> std::io::Result<()> {
+    std::fs::write(path, pcm.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wav(rate: u32, ch: u16, samples: &[i16]) -> Vec<u8> {
+        let mut b = b"RIFF".to_vec();
+        b.extend((36 + samples.len() as u32 * 2).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        b.extend(16u32.to_le_bytes()); b.extend(1u16.to_le_bytes()); b.extend(ch.to_le_bytes());
+        b.extend(rate.to_le_bytes()); b.extend((rate * ch as u32 * 2).to_le_bytes()); b.extend((ch * 2).to_le_bytes()); b.extend(16u16.to_le_bytes());
+        b.extend(b"data"); b.extend((samples.len() as u32 * 2).to_le_bytes());
+        for s in samples { b.extend(s.to_le_bytes()) }
+        b
+    }
+
+    #[test]
+    fn decodes_mono_and_resamples() {
+        let s = decode_wav(&wav(22050, 1, &[16384; 100])).unwrap();
+        assert_eq!(s.l.len(), 200);
+        assert!((s.l[10] - 0.5).abs() < 1e-3 && s.l[10] == s.r[10]);
+    }
+
+    #[test]
+    fn hit_lands_at_its_time_with_pan() {
+        let s = Arc::new(Sample { l: vec![1.0], r: vec![1.0], native_rate: RATE as u32 });
+        let mix = Mix { hits: vec![Hit { t: 10.0, s, vol: 0.5, pan: 0.5 }], loops: vec![] };
+        let out = render(&mix, 0.0, 20.0);
+        let i = (0.010 * RATE as f64).round() as usize * 2;
+        assert_eq!((out[i], out[i + 1]), (0.25, 0.5)); // pan right halves the left channel
+        assert_eq!(out.iter().filter(|v| **v != 0.0).count(), 2);
+    }
+
+    #[test]
+    fn set_names_follow_stable_table() {
+        assert_eq!((set_name(0), set_name(1), set_name(2), set_name(3)), ("soft", "normal", "soft", "drum"));
+    }
+}
