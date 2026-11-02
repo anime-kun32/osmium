@@ -7,7 +7,7 @@ use super::*;
 use crate::{hitcircle, slider_body};
 use osu_assets::{Image, SkinLookup};
 
-pub struct Sprites { circle: Sp, overlay: Sp, approach: Sp, ball: Sp, follow: Sp, digits: Vec<Sp> }
+pub struct Sprites { circle: Sp, overlay: Sp, approach: Sp, ball: Sp, follow: Sp, tick: Sp, arrow: Sp, digits: Vec<Sp> }
 struct Sp { img: Image, scale: u32 }
 
 impl Sprites {
@@ -15,7 +15,7 @@ impl Sprites {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: f.img, scale: f.scale });
         Some(Self {
             circle: get("hitcircle")?, overlay: get("hitcircleoverlay")?, approach: get("approachcircle")?,
-            ball: get("sliderb0")?, follow: get("sliderfollowcircle")?,
+            ball: get("sliderb0")?, follow: get("sliderfollowcircle")?, tick: get("sliderscorepoint")?, arrow: get("reversearrow")?,
             digits: (0..10).map(|d| get(&format!("default-{d}"))).collect::<Option<_>>()?,
         })
     }
@@ -56,6 +56,37 @@ fn blit(buf: &mut [u32], w: usize, h: usize, sp: &Sp, cx: f32, cy: f32, unit: f3
     }
 }
 
+/// `blit` with a rotation (radians, clockwise on screen) about the sprite centre.
+fn blit_rot(buf: &mut [u32], w: usize, h: usize, sp: &Sp, cx: f32, cy: f32, unit: f32, mult: f32, ang: f32, alpha: f32) {
+    if alpha <= 0.0 { return }
+    let k = unit * mult / sp.scale as f32;
+    let (hw, hh) = (sp.img.w as f32 * k / 2.0, sp.img.h as f32 * k / 2.0);
+    let r = hw.hypot(hh).ceil();
+    let (sn, cs) = ang.sin_cos();
+    for y in ((cy - r).floor().max(0.0) as usize)..((cy + r).ceil().min(h as f32) as usize) {
+        for x in ((cx - r).floor().max(0.0) as usize)..((cx + r).ceil().min(w as f32) as usize) {
+            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+            let (u, v) = ((dx * cs + dy * sn + hw) / k, (-dx * sn + dy * cs + hh) / k);
+            if u < 0.0 || v < 0.0 || u >= sp.img.w as f32 || v >= sp.img.h as f32 { continue }
+            let s = texel(&sp.img, u, v);
+            if s[3] > 0.0 { buf[y * w + x] = over(buf[y * w + x], [s[0], s[1], s[2]], s[3] / 255.0, alpha) }
+        }
+    }
+}
+
+/// Slider tick animation: (alpha, scale) at `t` for a tick at `tick`.
+/// First pass appears halfway to the tick minus 2/3 preempt; later passes halfway from the pass start, 200 ms fade.
+pub fn tick_anim(first_pass: bool, start: i32, pass_start: i32, tick: i32, preempt: i32, t: i32) -> (f32, f32) {
+    let lerp = |a: f32, b: f32, t0: i32, t1: i32| a + (b - a) * ((t - t0) as f32 / (t1 - t0) as f32).clamp(0.0, 1.0);
+    if first_pass {
+        let a = (tick - start) / 2 + start - preempt * 2 / 3;
+        (lerp(0.0, 1.0, a, a + 150), if t < a + 150 { lerp(0.5, 1.2, a, a + 150) } else { lerp(1.2, 1.0, a + 150, a + 300) })
+    } else {
+        let m = pass_start + (tick - pass_start) / 2;
+        (lerp(0.0, 1.0, m - 200, m), if t < m - 50 { lerp(0.5, 1.2, m - 200, m - 50) } else { lerp(1.2, 1.0, m - 50, m + 150) })
+    }
+}
+
 impl Scene {
     pub fn render_skinned(&self, t: i32, w: usize, h: usize, sp: &Sprites) -> Vec<u32> {
         let mut buf = vec![BG; w * h];
@@ -88,6 +119,26 @@ impl Scene {
                 let e = path.last().unwrap();
                 blit(&mut buf, w, h, &sp.circle, e.0, e.1, unit, 1.0, o.colour, alpha);
                 blit(&mut buf, w, h, &sp.overlay, e.0, e.1, unit, 1.0, (255, 255, 255), alpha);
+                let span = (sl.end_time - sl.start) as f32 / sl.slides as f32;
+                let pass_of = |p: i32| (((p - sl.start) as f32 / span) as i32).min(sl.slides - 1);
+                for (i, &p) in sl.score_points.iter().enumerate() {
+                    // the last score point of each pass is the repeat / end, not a tick
+                    if sl.score_points.get(i + 1).map_or(true, |&n| pass_of(n) != pass_of(p)) || t >= p { continue }
+                    let k = pass_of(p);
+                    let (a, sc) = tick_anim(k == 0, sl.start, sl.start + (span * k as f32) as i32, p, self.preempt, t);
+                    let q = sl.position_at(p);
+                    let (tx, ty) = at(q.0 + off, q.1 + off);
+                    blit(&mut buf, w, h, &sp.tick, tx, ty, unit, sc, (255, 255, 255), a * out);
+                }
+                // reverse arrows: one at each end that still has a repeat ahead; pulse 1.3 -> 1 every 300 ms
+                let k = if t <= sl.start { 0 } else { pass_of(t) };
+                for r in k..(sl.slides - 1).min(k + 2) {
+                    let (end_pt, prev_pt) = if r % 2 == 0 { (sl.path[sl.path.len() - 1], sl.path[sl.path.len().saturating_sub(2)]) } else { (sl.path[0], sl.path[1.min(sl.path.len() - 1)]) };
+                    let (ax, ay) = at(end_pt.0 + off, end_pt.1 + off);
+                    let ang = (prev_pt.1 - end_pt.1).atan2(prev_pt.0 - end_pt.0);
+                    let pulse = 1.3 - 0.3 * (((t - sl.start).max(0) % 300) as f32 / 300.0);
+                    blit_rot(&mut buf, w, h, &sp.arrow, ax, ay, unit, pulse, ang, alpha);
+                }
             }
             if t < o.start || o.slider.is_none() {
                 blit(&mut buf, w, h, &sp.circle, cx, cy, unit, 1.0, o.colour, alpha);
