@@ -1,6 +1,6 @@
 //! Reads stable's built-in assets (default skin, samples, fonts, GLSL) from the user's own install at runtime.
 //! They live as a .NET `.resources` blob embedded in `osu!ui.dll` / `osu!gameplay.dll` / `osu!seasonal.dll`; nothing is copied or shipped.
-use std::{collections::HashMap, io, path::Path};
+use std::{collections::HashMap, fs, io, path::{Path, PathBuf}};
 
 const MAGIC: [u8; 4] = [0xCE, 0xCA, 0xEF, 0xBE];
 const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
@@ -112,6 +112,39 @@ pub fn decode_png(bytes: &[u8]) -> Option<Image> {
     Some(Image { w: info.width, h: info.height, rgba })
 }
 
+/// Result of a skin lookup: the image plus its scale (2 = an `@2x` file, sprites are drawn at half size).
+pub struct Found { pub img: Image, pub scale: u32, pub source: Source }
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Source { Beatmap, Skin, Builtin }
+
+/// Texture lookup like stable's: beatmap folder (flag 4) -> user skin folder (flag 2)
+/// -> built-in resources (flag 1). On disk each source tries `<name>@2x.png` first when `hires` (skin folder only, as in
+/// stable), then `<name>.png`; names that already contain a '.' are used as-is.
+/// shortcut: PNG only (stable also tries .jpg), built-in `@2x` preference assumed, no caching; add both when needed.
+pub struct SkinLookup<'a> { pub beatmap_dir: Option<PathBuf>, pub skin_dir: Option<PathBuf>, pub builtin: &'a [&'a Resources], pub hires: bool }
+
+impl SkinLookup<'_> {
+    pub fn find(&self, name: &str) -> Option<Found> {
+        let file = |dir: &Path, hires: bool| {
+            let f = if name.contains('.') { name.to_owned() } else { format!("{name}.png") };
+            if hires {
+                if let Some(i) = f.rfind('.') {
+                    let p = dir.join(format!("{}@2x{}", &f[..i], &f[i..]));
+                    if let Some(img) = fs::read(p).ok().and_then(|b| decode_png(&b)) { return Some((img, 2)); }
+                }
+            }
+            fs::read(dir.join(f)).ok().and_then(|b| decode_png(&b)).map(|i| (i, 1))
+        };
+        if let Some((img, scale)) = self.beatmap_dir.as_deref().and_then(|d| file(d, false)) { return Some(Found { img, scale, source: Source::Beatmap }); }
+        if let Some((img, scale)) = self.skin_dir.as_deref().and_then(|d| file(d, self.hires)) { return Some(Found { img, scale, source: Source::Skin }); }
+        for r in self.builtin {
+            if self.hires { if let Some(img) = r.image(&format!("{name}@2x")) { return Some(Found { img, scale: 2, source: Source::Builtin }); } }
+            if let Some(img) = r.image(name) { return Some(Found { img, scale: 1, source: Source::Builtin }); }
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +167,24 @@ mod tests {
         assert_eq!(ui.names().count(), 727);
         assert!(std::str::from_utf8(ui.bytes("sh_Texture_fs").unwrap()).unwrap().contains("texture2D(m_Sampler"));
         assert_eq!(dll("osu!seasonal.dll").unwrap().names().count(), 5);
+    }
+
+    #[test]
+    fn skin_lookup_order() {
+        let Some(g) = dll("osu!gameplay.dll") else { return };
+        let d = std::env::temp_dir().join("osu_skin_lookup_test");
+        std::fs::create_dir_all(&d).unwrap();
+        let hc = g.png("hitcircle").unwrap();
+        std::fs::write(d.join("hitcircle.png"), hc).unwrap();
+        let r = [&g];
+        let mut l = SkinLookup { beatmap_dir: None, skin_dir: Some(d.clone()), builtin: &r, hires: true };
+        let f = l.find("hitcircle").unwrap();
+        assert_eq!((f.source, f.scale), (Source::Skin, 1));
+        assert_eq!(l.find("hitcircleoverlay").unwrap().source, Source::Builtin);
+        l.beatmap_dir = Some(d.clone());
+        assert_eq!(l.find("hitcircle").unwrap().source, Source::Beatmap);
+        assert!(l.find("no-such-sprite").is_none());
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
