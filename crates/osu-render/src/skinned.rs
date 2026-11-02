@@ -7,7 +7,7 @@ use super::*;
 use crate::{hitcircle, slider_body};
 use osu_assets::{Image, SkinLookup};
 
-pub struct Sprites { circle: Sp, overlay: Sp, approach: Sp, ball: Sp, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, tick: Sp, arrow: Sp, digits: Vec<Sp>, hit300: Option<Sp>, font: Vec<(char, Sp)> }
+pub struct Sprites { circle: Sp, overlay: Sp, approach: Sp, ball: Sp, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, tick: Sp, arrow: Sp, digits: Vec<Sp>, hit300: Option<Sp>, font: Vec<(char, Sp)>, bar: Option<(Sp, Sp, Sp)> }
 struct Sp { img: Image, scale: u32 }
 
 impl Sprites {
@@ -16,6 +16,7 @@ impl Sprites {
         Some(Self {
             circle: get("hitcircle")?, overlay: get("hitcircleoverlay")?, approach: get("approachcircle")?,
             ball: get("sliderb0")?, ball_spec: get("sliderb-spec"), ball_nd: get("sliderb-nd"), follow: get("sliderfollowcircle")?, tick: get("sliderscorepoint")?, arrow: get("reversearrow")?, hit300: get("hit300"),
+            bar: get("scorebar-bg").zip(get("scorebar-colour")).zip(get("scorebar-marker")).map(|((a, b), c)| (a, b, c)),
             font: ('0'..='9').map(|c| (c, format!("score-{c}"))).chain([('.', "score-dot".into()), ('%', "score-percent".into()), (',', "score-comma".into()), ('x', "score-x".into())]).filter_map(|(c, n)| get(&n).map(|s| (c, s))).collect(),
             digits: (0..10).map(|d| get(&format!("default-{d}"))).collect::<Option<_>>()?,
         })
@@ -193,6 +194,15 @@ impl Scene {
                 }
             }
             if t < o.start && (o.end == o.start || o.slider.is_some()) { approaches.push((cx, cy, o.colour, f)) }
+        }
+        // health bar at full HP (perfect play): ctor, marker-skin path: bg at (0,0), colour at (7.5,7.8) cropped to HP/200 of its width, marker centred at x=(7.5+cropW/1.6), y=10.625; sprites at 1/1.6
+        if let Some((bg, col, mk)) = &sp.bar {
+            let k = 0.625 * ratio;
+            let tl = |s: &Sp, x: f32, y: f32, buf: &mut [u32]| blit(buf, w, h, s, x * ratio + s.img.w as f32 / s.scale as f32 * k / 2.0, y * ratio + s.img.h as f32 / s.scale as f32 * k / 2.0, ratio, 0.625, (255, 255, 255), 1.0);
+            tl(bg, 0.0, 0.0, &mut buf);
+            tl(col, 7.5, 7.8, &mut buf);
+            let cw = col.img.w as f32 / col.scale as f32 * 0.625;
+            blit(&mut buf, w, h, mk, (7.5 + cw) * ratio, 10.625 * ratio, ratio, 0.625, (255, 255, 255), 1.0);
         }
         // HUD score + accuracy (perfect-play assumption): ctor — right-aligned at field right - 6, y 0, scale 0.96 * 0.625; accuracy below at 0.6x
         let score = self.score_at(t);
