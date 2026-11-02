@@ -1,0 +1,11 @@
+[package]
+name = "osu-render"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+osu-beatmap = { path = "../osu-beatmap" }
+minifb = { version = "0.28", optional = true }
+
+[features]
+window = ["dep:minifb"]
