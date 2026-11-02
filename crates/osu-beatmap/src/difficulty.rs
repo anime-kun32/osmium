@@ -53,6 +53,26 @@ pub fn compute(cs: f64, od: f64, ar: f64, slider_multiplier: f64, tick_rate: f64
     }
 }
 
+/// osu!mania hit windows in ms.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ManiaWindows { pub w320: i32, pub w300: i32, pub w200: i32, pub w100: i32, pub w50: i32, pub miss: i32 }
+
+/// `v2` = stable's branch taken when the player's score object has a flag set (ScoreV2-style windows, OD-ranged; semantics of that
+/// field not fully traced). Otherwise the classic windows: 300 = 34+3*(10-OD) etc. Each is scaled by HR (/1.4) or EZ (*1.4), then DT (*1.5) / HT (*0.75), truncated.
+pub fn mania_windows(od: f32, mods: i32, v2: bool) -> ManiaWindows {
+    let adj = |w: f64| {
+        let mut w = if mods & HARD_ROCK != 0 { w / 1.4 } else if mods & EASY != 0 { w * 1.4 } else { w };
+        if mods & DOUBLE_TIME != 0 { w *= 1.5 } else if mods & HALF_TIME != 0 { w *= 0.75 }
+        w as i32
+    };
+    let r = |a: f64, b: f64, c: f64| difficulty_range(od as f64, a, b, c, 0);
+    if v2 {
+        return ManiaWindows { w320: adj(r(22.4, 19.4, 13.9)), w300: adj(r(64.0, 49.0, 34.0)), w200: adj(r(97.0, 82.0, 67.0)), w100: adj(r(127.0, 112.0, 97.0)), w50: adj(r(151.0, 136.0, 121.0)), miss: r(188.0, 173.0, 158.0) as i32 };
+    }
+    let n = (10.0f32 - od).max(0.0).min(10.0) as f64;
+    ManiaWindows { w320: adj(16.0), w300: adj(34.0 + 3.0 * n), w200: adj(67.0 + 3.0 * n), w100: adj(97.0 + 3.0 * n), w50: adj(121.0 + 3.0 * n), miss: adj(158.0 + 3.0 * n) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,5 +95,14 @@ mod tests {
         assert!((d.circle_radius - (54.4 - 4.48 * 5.2)).abs() < 1e-9);
         // EZ halves AR
         assert_eq!(compute(5.0, 5.0, 8.0, 1.0, 1.0, EASY).preempt, 1320);
+    }
+
+    #[test]
+    fn mania() {
+        let w = mania_windows(8.0, 0, false);
+        assert_eq!((w.w320, w.w300, w.w200, w.w100, w.w50, w.miss), (16, 40, 73, 103, 127, 164));
+        assert_eq!(mania_windows(8.0, DOUBLE_TIME, false).w300, 60);
+        assert_eq!(mania_windows(8.0, HARD_ROCK, false).w300, (40.0f64 / 1.4) as i32);
+        assert_eq!(mania_windows(5.0, 0, true).w300, 49);
     }
 }
