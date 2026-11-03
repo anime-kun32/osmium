@@ -2,6 +2,9 @@
 //! (field 12, BottomRight, (238,51,153); the upper one turns (187,17,119) on hover), FontAwesome chevron_circle_left 18 and "back" 15 (Aller Light from 20 pt, i.e. H ≥ 1024).
 //! Hover slides them out over 600 ms (OutElastic), leaving slides back over 600, a click over 400 (InOutBack, approximated by the same curve).
 //! Hover sound `back-button-hover` else "menuclick", click `back-button-click` else "menuback" (no skin samples here: the fallbacks).
+//! With a skin `menu-back` (animation frames `menu-back-N`, skin or built-in; not for the options panel / key bindings) it is that animation
+//! instead: BottomLeft at (0, 480) of the 640 field, plus an additive copy on top at alpha 1/255 that fades to 0.4 over 250 ms on
+//! hover (back on leave); both loop one pass per second (or skin.ini AnimationFramerate) from the button's creation.
 use crate::draw::{Canvas, Cmd};
 use crate::skinned::Sp;
 use osu_assets::{Image, Resources, SkinLookup};
@@ -12,6 +15,8 @@ const DARK_PINK: [f32; 3] = [187.0, 17.0, 119.0];
 
 pub struct BackButton {
     layer: Option<Sp>,
+    /// skin `menu-back` frames, ms per frame, animation start (first update)
+    anim: Vec<Sp>, delay: f64, born: f64,
     font: Option<fontdue::Font>,
     /// Aller Light: pSpriteText's face from 20 pt up
     light: Option<fontdue::Font>,
@@ -26,9 +31,13 @@ pub struct BackButton {
 }
 
 impl BackButton {
-    pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
+    /// `use_skin`: a skin `menu-back` replaces the layers (stable's argument).
+    pub fn new(skin: &SkinLookup, res: &[&Resources], use_skin: bool) -> Self {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
-        Self { layer: skin.find("back-button-layer").map(|f| Sp { img: Arc::new(f.img), scale: f.scale }), font: font("Aller"), light: font("Aller_Lt"), awesome: font("FontAwesome"),
+        let anim: Vec<Sp> = if use_skin { skin.frames("menu-back", true).into_iter().map(|f| Sp { img: Arc::new(f.img), scale: f.scale }).collect() } else { vec![] };
+        let fps = osu_assets::skin::SkinIni::load(skin.skin_dir.as_deref()).get("General", "AnimationFramerate").and_then(|v| v.parse::<i32>().ok()).filter(|&f| f > 0);
+        let delay = 1000.0 / fps.map_or(anim.len().max(1) as f64, |f| f as f64);
+        Self { anim, delay, born: f64::NAN, layer: skin.find("back-button-layer").map(|f| Sp { img: Arc::new(f.img), scale: f.scale }), font: font("Aller"), light: font("Aller_Lt"), awesome: font("FontAwesome"),
             text: RefCell::new(None), state: (false, f64::MIN, false), beat: None, pulse: None }
     }
 
@@ -40,6 +49,7 @@ impl BackButton {
 
     /// hit area = the lower layer (BottomRight at x 60, 86 hovered)
     fn rect(&self) -> [f32; 4] {
+        if let Some(f) = self.anim.first() { return [0.0, 480.0 - f.img.h as f32 / f.scale as f32 * 0.625, f.img.w as f32 / f.scale as f32 * 0.625, 480.0] }
         let (w, h) = self.layer.as_ref().map_or((100.0, 36.25), |b| (b.img.w as f32 / b.scale as f32 * 0.625, b.img.h as f32 / b.scale as f32 * 0.625));
         let x = if self.state.0 { 86.0 } else { 60.0 } + self.extra();
         [x - w, 480.0 - h, x, 480.0]
@@ -48,6 +58,7 @@ impl BackButton {
     /// Mouse at virtual (x, y), `pressed` = left press this frame, `beat` = (beat index, beat length) of the music (None: no beat).
     /// Returns (hovered, clicked).
     pub fn update(&mut self, now: f64, (x, y): (f32, f32), pressed: bool, beat: Option<(i64, f64)>, sounds: &mut Vec<&'static str>) -> (bool, bool) {
+        if self.born.is_nan() { self.born = now }
         let r = self.rect();
         let hov = x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
         if hov != self.state.0 { self.state = (hov, now, false); if hov { sounds.push("menuclick") } }
@@ -70,6 +81,18 @@ impl BackButton {
 
     pub fn draw(&self, cv: &mut Canvas, now: f64, alpha: f32) {
         let r = cv.h as f32 / 480.0;
+        if !self.anim.is_empty() {
+            let f = &self.anim[((now - if self.born.is_nan() { now } else { self.born }).max(0.0) / self.delay) as usize % self.anim.len()];
+            let (w, h) = (f.img.w as f32 / f.scale as f32 * 0.625 * r, f.img.h as f32 / f.scale as f32 * 0.625 * r);
+            // hover glow: from the value at the last change toward 0.4 (hovered) / 1/255 over 250 ms
+            let (hov, t, _) = self.state;
+            let k = if t == f64::MIN { 1.0 } else { ((now - t) / 250.0).clamp(0.0, 1.0) as f32 };
+            let glow = if hov { 1.0 / 255.0 + (0.4 - 1.0 / 255.0) * k } else { 0.4 + (1.0 / 255.0 - 0.4) * k };
+            for (a, add) in [(1.0, false), (glow, true)] {
+                cv.cmds.push(Cmd::Sprite { img: f.img.clone(), cx: w / 2.0, cy: 480.0 * r - h / 2.0, w, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a * alpha, additive: add });
+            }
+            return;
+        }
         let Some(b) = &self.layer else { return };
         let (hov, t, click) = self.state;
         let k = out_elastic(((now - t) / if click { 400.0 } else { 600.0 }) as f32);
@@ -116,7 +139,7 @@ pub(crate) fn out_elastic(x: f32) -> f32 { let x = x.clamp(0.0, 1.0); if x >= 1.
 mod tests {
     use super::*;
 
-    fn button() -> BackButton { BackButton { layer: None, font: None, light: None, awesome: None, text: RefCell::new(None), state: (false, f64::MIN, false), beat: None, pulse: None } }
+    fn button() -> BackButton { BackButton { anim: vec![], delay: 16.0, born: f64::NAN, layer: None, font: None, light: None, awesome: None, text: RefCell::new(None), state: (false, f64::MIN, false), beat: None, pulse: None } }
 
     #[test]
     fn heartbeat_on_every_beat() {

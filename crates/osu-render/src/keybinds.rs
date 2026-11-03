@@ -38,7 +38,7 @@ impl KeyBindings {
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         Self { open: None, closed: None, waiting: None, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, hover: None, pressed: None, prev_left: false, last_t: f64::NAN,
-            back: BackButton::new(skin, res), regular: font("Aller"), light: font("Aller_Lt"), text: HashMap::new() }
+            back: BackButton::new(skin, res, false), regular: font("Aller"), light: font("Aller_Lt"), text: HashMap::new() }
     }
 
     /// Open (the dialog takes all input while open).

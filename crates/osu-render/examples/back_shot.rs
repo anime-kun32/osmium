@@ -8,7 +8,7 @@ fn main() {
     let b: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
     for (name, m) in [("nohover", (300.0, 100.0)), ("hover", (20.0, 470.0))] {
-        let mut btn = osu_render::back::BackButton::new(&skin, &b);
+        let mut btn = osu_render::back::BackButton::new(&skin, &b, false);
         btn.update(0.0, m, false, None, &mut vec![]);
         let mut cv = osu_render::draw::Canvas::new(h * 4 / 3, h, 0);
         btn.draw(&mut cv, 5000.0, 1.0);

@@ -162,6 +162,34 @@ pub enum Source { Beatmap, Skin, Builtin }
 pub struct SkinLookup<'a> { pub beatmap_dir: Option<PathBuf>, pub skin_dir: Option<PathBuf>, pub builtin: &'a [&'a Resources], pub hires: bool }
 
 impl SkinLookup<'_> {
+    /// Animation frames: `<name>[-]0`, `<name>[-]1`, … while they exist, each frame looked up only in frame 0's
+    /// source; used when frame 0's source ranks at least as high as plain `<name>`'s (beatmap > skin > built-in), else `[<name>]`.
+    /// `hyphen`: frames are `name-N` (`hit300-0`) rather than `nameN` (`sliderb0`).
+    pub fn frames(&self, name: &str, hyphen: bool) -> Vec<Found> {
+        let dash = if hyphen { "-" } else { "" };
+        let frame = |i: usize| match name.rfind('.') { Some(d) => format!("{}{dash}{i}{}", &name[..d], &name[d..]), None => format!("{name}{dash}{i}") };
+        let rank = |s: Source| match s { Source::Beatmap => 3, Source::Skin => 2, Source::Builtin => 1 };
+        let first = self.find(&frame(0));
+        let plain = self.find(name);
+        match (first, plain) {
+            (Some(f), p) if p.as_ref().map_or(true, |p| rank(f.source) >= rank(p.source)) => {
+                let src = f.source;
+                let mut out = vec![f];
+                while let Some(n) = self.find_in(&frame(out.len()), src) { out.push(n) }
+                out
+            }
+            (_, Some(p)) => vec![p],
+            _ => vec![],
+        }
+    }
+
+    /// `find` restricted to one source.
+    pub fn find_in(&self, name: &str, src: Source) -> Option<Found> {
+        let only = SkinLookup { beatmap_dir: self.beatmap_dir.clone().filter(|_| src == Source::Beatmap), skin_dir: self.skin_dir.clone().filter(|_| src == Source::Skin),
+            builtin: if src == Source::Builtin { self.builtin } else { &[] }, hires: self.hires };
+        only.find(name)
+    }
+
     pub fn find(&self, name: &str) -> Option<Found> {
         let file = |dir: &Path, hires: bool| {
             let f = if name.contains('.') { name.to_owned() } else { format!("{name}.png") };
@@ -231,6 +259,12 @@ mod tests {
         l.beatmap_dir = Some(d.clone());
         assert_eq!(l.find("hitcircle").unwrap().source, Source::Beatmap);
         assert!(l.find("no-such-sprite").is_none());
+        // frames stay in frame 0's source: a skin `sliderb0` alone does not pull built-in `sliderb1..9`
+        l.beatmap_dir = None;
+        std::fs::write(d.join("sliderb0.png"), hc).unwrap();
+        let f = l.frames("sliderb", false);
+        assert_eq!((f.len(), f[0].source), (1, Source::Skin));
+        assert!(l.frames("followpoint", true).len() > 0);
         std::fs::remove_dir_all(d).unwrap();
     }
 

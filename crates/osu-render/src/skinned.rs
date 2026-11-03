@@ -21,8 +21,10 @@ struct OldSpinner { bg: Option<Sp>, circle: Sp, metre: Option<Sp> }
 /// `cursor`, `cursormiddle` (optional) and `cursortrail`
 struct CursorSprites { cursor: Sp, middle: Option<Sp>, trail: Sp }
 
-pub struct Sprites { cursor: Option<CursorSprites>, spinner: Option<SpinnerSprites>, circle: Sp, overlay: Sp, approach: Sp, ball: Vec<Sp>, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, followpoint: Option<Sp>, tick: Sp, arrow: Sp, digits: Vec<Sp>, hits: Vec<(&'static str, Sp)>, entry: Vec<(char, Sp)>, label_font: Option<fontdue::Font>, font: Vec<(char, Sp)>, /// health bar: bg, colour, [normal, HP < 100, HP < 40] knob, marker layout (else the old `scorebar-ki` one)
-    bar: Option<(Sp, Sp, [Option<Sp>; 3], bool)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, rate_arrow: Option<Sp>, mod_icons: Vec<(i32, Sp)>, lighting: Option<Sp>, star2: Option<Sp>,
+pub struct Sprites { cursor: Option<CursorSprites>, spinner: Option<SpinnerSprites>, circle: Sp, overlay: Sp, approach: Sp, ball: Vec<Sp>, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, /// `followpoint-N` frames (else `followpoint`)
+    followpoint: Vec<Sp>, tick: Sp, arrow: Sp, digits: Vec<Sp>, /// judgement frames (`hit300-N`, else `hit300`)
+    hits: Vec<(&'static str, Vec<Sp>)>, entry: Vec<(char, Sp)>, label_font: Option<fontdue::Font>, font: Vec<(char, Sp)>, /// health bar: bg, colour, [normal, HP < 100, HP < 40] knob, marker layout (else the old `scorebar-ki` one)
+    bar: Option<(Sp, Vec<Sp>, [Option<Sp>; 3], bool)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, rate_arrow: Option<Sp>, mod_icons: Vec<(i32, Sp)>, lighting: Option<Sp>, star2: Option<Sp>,
     /// `particle50/100/300`, only when found in the same source as `hit<N>` (loads it from the judgement texture's source)
     particles: Vec<(i32, Sp)>,
     /// `comboburst-N` frames, else `comboburst` (std ruleset)
@@ -53,7 +55,8 @@ impl Sprites {
         let circle_pair = |n: &str| { let (name, c) = [n, "hitcircle"].into_iter().find_map(|k| get(k).map(|c| (k, c)))?; Some((c, get(&format!("{name}overlay")))) };
         let glyphs = |prefix: &str| -> Vec<(char, Sp)> { ('0'..='9').map(|c| (c, format!("{prefix}-{c}"))).chain([('.', format!("{prefix}-dot")), ('%', format!("{prefix}-percent")), (',', format!("{prefix}-comma")), ('x', format!("{prefix}-x"))]).filter_map(|(c, n)| get(&n).map(|s| (c, s))).collect() };
         // `sliderb-nd` / `sliderb-spec` and the SliderBall tint only go with the built-in ball
-        let ball_builtin = skin.find("sliderb0").or_else(|| skin.find("sliderb")).is_some_and(|f| f.source == osu_assets::Source::Builtin);
+        let ball_builtin = skin.frames("sliderb", false).first().is_some_and(|f| f.source == osu_assets::Source::Builtin);
+        let frames = |n: &str, hyphen: bool| -> Vec<Sp> { skin.frames(n, hyphen).into_iter().map(|f| Sp { img: Arc::new(f.img), scale: f.scale }).collect() };
         // old-style spinner: unless the skin is new-style and has no skin-folder `spinner-background`
         let old_spinner = !ini.new_style() || skin.find("spinner-background").is_some_and(|f| f.source == osu_assets::Source::Skin);
         let old = if old_spinner { get("spinner-circle").map(|circle| OldSpinner { bg: get("spinner-background"), circle, metre: get("spinner-metre") }) } else { None };
@@ -67,21 +70,23 @@ impl Sprites {
             cursor,
             spinner,
             circle: get("hitcircle")?, overlay: get("hitcircleoverlay")?, approach: get("approachcircle")?,
-            ball: { let v: Vec<Sp> = (0..).map(|i| get(&format!("sliderb{i}"))).take_while(Option::is_some).flatten().collect(); if v.is_empty() { vec![get("sliderb")?] } else { v } }, ball_spec: get("sliderb-spec").filter(|_| ball_builtin), ball_nd: get("sliderb-nd").filter(|_| ball_builtin), follow: get("sliderfollowcircle")?, followpoint: get("followpoint-0").or_else(|| get("followpoint")), tick: get("sliderscorepoint")?, arrow: get("reversearrow")?,
-            hits: ["hit0", "hit50", "hit100", "hit100k", "hit300", "hit300k", "hit300g"].iter().filter_map(|&n| get(n).map(|s| (n, s))).collect(),
+            ball: { let v = frames("sliderb", false); if v.is_empty() { return None } v }, ball_spec: get("sliderb-spec").filter(|_| ball_builtin), ball_nd: get("sliderb-nd").filter(|_| ball_builtin), follow: get("sliderfollowcircle")?, followpoint: frames("followpoint", true), tick: get("sliderscorepoint")?, arrow: get("reversearrow")?,
+            hits: ["hit0", "hit50", "hit100", "hit100k", "hit300", "hit300k", "hit300g"].iter().map(|&n| (n, frames(n, true))).filter(|h| !h.1.is_empty()).collect(),
             entry: ('0'..='9').filter_map(|c| get(&format!("scoreentry-{c}")).map(|s| (c, s))).collect(),
             // key-overlay labels are drawn with the built-in Aller Light TTF (stable's default UI font; the exact font/size of text is a guess)
             label_font: skin.builtin.iter().find_map(|r| r.bytes("Aller_Lt")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
             lighting: get("lighting"), star2: get("star2"), sections: get("section-pass").zip(get("section-fail")),
             ranks: { use osu_beatmap::score::Grade::*; [XH, SH, X, S, A, B, C, D].into_iter().filter_map(|g| get(&format!("ranking-{g:?}-small")).map(|s| (g, s))).collect() },
             bursts: { let v: Vec<Sp> = (0..).map(|i| get(&format!("comboburst-{i}"))).take_while(Option::is_some).flatten().collect(); if v.is_empty() { get("comboburst").into_iter().collect() } else { v } },
-            particles: [50, 100, 300].into_iter().filter_map(|n| { let (h, p) = (skin.find(&format!("hit{n}"))?, skin.find(&format!("particle{n}"))?); (h.source == p.source).then(|| (n, Sp { img: Arc::new(p.img), scale: p.scale })) }).collect(),
+            particles: [50, 100, 300].into_iter().filter_map(|n| { let h = skin.frames(&format!("hit{n}"), true).into_iter().next()?; let p = skin.find_in(&format!("particle{n}"), h.source)?; Some((n, Sp { img: Arc::new(p.img), scale: p.scale })) }).collect(),
             pie: get("circularmetre"), key: get("inputoverlay-key"), key_bg: get("inputoverlay-background"), rate_arrow: get("editor-rate-arrow"),
             mod_icons: [(1, "nofail"), (2, "easy"), (8, "hidden"), (0x10, "hardrock"), (0x20, "suddendeath"), (0x40, "doubletime"), (0x80, "relax"), (0x100, "halftime"), (0x200, "nightcore"), (0x400, "flashlight"), (0x800, "autoplay"), (0x1000, "spunout"), (0x2000, "relax2"), (0x4000, "perfect")]
                 .iter().filter_map(|&(b, n)| get(&format!("selection-mod-{n}")).map(|s| (b, s))).collect(),
             // ctor: the marker layout when `scorebar-colour` is built-in or `scorebar-marker` comes from the skin folder;
             // otherwise `scorebar-ki` / `-kidanger` / `-kidanger2` (each may be missing: not drawn)
-            bar: get("scorebar-bg").zip(get("scorebar-colour")).map(|(bg, col)| {
+            // the colour bar animates (`scorebar-colour-N`); a built-in `-0` stands for the plain sprite
+            bar: get("scorebar-bg").zip(Some(frames("scorebar-colour", true)).filter(|v| !v.is_empty())).map(|(bg, col)| {
+                let col = if skin.frames("scorebar-colour", true)[0].source == osu_assets::Source::Builtin { get("scorebar-colour").map_or(col, |c| vec![c]) } else { col };
                 let src = |n: &str| skin.find(n).map(|f| f.source);
                 if src("scorebar-colour") == Some(osu_assets::Source::Builtin) || src("scorebar-marker") == Some(osu_assets::Source::Skin) {
                     let m = get("scorebar-marker");
@@ -293,6 +298,12 @@ fn fail_fx(cmds: &mut [Cmd], n: f32, fall: &[(std::ops::Range<usize>, Option<u32
 /// Slider ball frame (`sliderb0..N`): the animation clock starts at the slider start with `max(150 / velocity * 16.67, 16.67)` ms per frame
 /// and its direction flips on every pass boundary (which keeps the shown frame continuous), so on
 /// odd passes the frames run backwards.
+/// Animation sprite: ms per frame = 1000 / skin.ini AnimationFramerate, else the whole animation in one second.
+fn anim_delay(sp: &Sprites, n: usize) -> f64 {
+    let fps = sp.ini.get("General", "AnimationFramerate").and_then(|v| v.parse::<i32>().ok()).filter(|&f| f > 0);
+    1000.0 / fps.map_or(n.max(1) as f64, |f| f as f64)
+}
+
 pub fn ball_frame(sl: &osu_beatmap::slider::SliderInfo, n: usize, t: i32) -> usize {
     if n < 2 { return 0 }
     let plen: f64 = sl.path.windows(2).map(|w| ((w[1].0 - w[0].0) as f64).hypot((w[1].1 - w[0].1) as f64)).sum();
@@ -403,7 +414,8 @@ impl Scene {
     /// T = prevEnd + f·(nextStart − prevEnd): fade in over [T − 800, T − 400], out over [T, T + 400], rotated along the line. Default skin
     /// with both asset DLLs present also scales 1.5 → 1 and moves from the point at f − 0.1 to f, ease out, over the fade-in.
     /// Returns (x, y, rotation, alpha, scale) in osu!px; `default_skin` adds the scale/move. shortcut: animated `followpoint-N` skins show frame 0 only.
-    pub(crate) fn follow_points(&self, t: i32, default_skin: bool) -> Vec<(f32, f32, f32, f32, f32)> {
+    /// Also returns the fade-in start (animation clock).
+    pub(crate) fn follow_points(&self, t: i32, default_skin: bool) -> Vec<(f32, f32, f32, f32, f32, i32)> {
         let mut out = vec![];
         for w in self.objs.windows(2) {
             let (p, o) = (&w[0], &w[1]);
@@ -421,7 +433,7 @@ impl Scene {
                 if alpha > 0.0 {
                     let e = if default_skin { ease_out((t - t0) as f32 / 400.0) } else { 1.0 };
                     let g = f - 0.1 + 0.1 * e;
-                    out.push((a.0 + g * dx, a.1 + g * dy, ang, alpha, 1.5 - 0.5 * e));
+                    out.push((a.0 + g * dx, a.1 + g * dy, ang, alpha, 1.5 - 0.5 * e, t0));
                 }
                 d += 32;
             }
@@ -577,6 +589,15 @@ impl Scene {
         }
     }
 
+    /// HP gains up to `t` (with a positive increase): (time, HP after it).
+    fn hp_gains(&self, t: i32) -> Vec<(i32, f64)> {
+        let ev = &self.judged.events[..self.judged.events.partition_point(|e| e.t <= t)];
+        ev.iter().enumerate().filter(|&(i, e)| {
+            let before = match i.checked_sub(1).map(|j| &ev[j]) { Some(p) if p.t == e.t => p.hp, _ => self.judged.hp_at(e.t - 1) };
+            e.hp > before + 1e-9
+        }).map(|(_, e)| (e.t, e.hp)).collect()
+    }
+
     /// Combo colour: the beatmap's when it has `[Colours]` combos, else the skin's (as in the Beatmap class).
     fn col(&self, o: &Obj, sp: &Sprites) -> (u8, u8, u8) { if self.bm_colours || sp.combo.is_empty() { o.colour } else { sp.combo[o.combo_ix % sp.combo.len()] } }
 
@@ -635,8 +656,15 @@ impl Scene {
         }
         let fade_from = cv.cmds.len();
         // follow points (depth 0 in the playfield, added at load: under the lighting and the objects)
-        if let Some(fp) = &sp.followpoint {
-            for (x, y, ang, a, sc) in self.follow_points(t, sp.default_skin) { let (px, py) = at(x, y); sprite(&mut cv, fp, px, py, ratio, 0.625 * sc, ang, (255, 255, 255), a, false) }
+        if !sp.followpoint.is_empty() {
+            // animation: loops from the fade-in start, one pass per second (or skin.ini AnimationFramerate)
+            let n = sp.followpoint.len();
+            let delay = anim_delay(sp, n);
+            for (x, y, ang, a, sc, t0) in self.follow_points(t, sp.default_skin) {
+                let fp = &sp.followpoint[(((t - t0).max(0) as f64 / delay) as usize) % n];
+                let (px, py) = at(x, y);
+                sprite(&mut cv, fp, px, py, ratio, 0.625 * sc, ang, (255, 255, 255), a, false)
+            }
         }
         // hit lighting (depth 0 in the playfield: under the objects), on every non-miss circle / slider-end / spinner result, combo colour, additive;
         // spin ticks/bonuses (4096/8192/16384) skip the judgement handler that spawns it, so they get none
@@ -812,14 +840,22 @@ impl Scene {
             let dt = t - e.t;
             if !(0..1100).contains(&dt) { continue; }
             let name = match e.code { c if c < 0 => "hit0", 256 | 257 => "hit50", 512 | 513 => "hit100", 514 => "hit100k", 1024 | 1025 => "hit300", 1026 => "hit300k", 1028 => "hit300g", _ => continue };
-            let Some(j) = sp.hits.iter().find(|(n, _)| *n == name).or_else(|| sp.hits.iter().find(|(n, _)| name.starts_with(*n))).map(|(_, s)| s) else { continue };
+            let Some(fr) = sp.hits.iter().find(|(n, _)| *n == name).or_else(|| sp.hits.iter().find(|(n, _)| name.starts_with(*n))).map(|(_, s)| s) else { continue };
+            // frames play once at 60 fps from the hit (LoopOnce, default delay); animated judgements get only the fades
+            let j = &fr[((dt as f64 / (1000.0 / 60.0)) as usize).min(fr.len() - 1)];
             let (jx, jy) = at(e.pos.0, e.pos.1);
-            if e.code < 0 {
+            let particle = sp.particles.iter().any(|(n, _)| *n == judgement_score(e.code));
+            if fr.len() > 1 {
+                let fade_in = if e.code < 0 || !particle { 120 } else { 80 };
+                let a = if dt < 500 { (dt as f32 / fade_in as f32).min(1.0) } else { 1.0 - (dt - 500) as f32 / 600.0 };
+                if particle && e.code > 0 && e.part != judge::Part::Spin && dt < 340 { let (ga, gs) = judgement_glow_frame(dt); sprite(&mut cv, j, jx, jy, ratio, gs * 0.625, 0.0, (255, 255, 255), ga, true) }
+                blit(&mut cv, j, jx, jy, ratio, 0.625, (255, 255, 255), a);
+            } else if e.code < 0 {
                 let (a, sc, rot) = miss_frame(dt, miss_rot(e.t));
                 // new-style skins: the X drops from y-5 to y+40 (ease in) over [0, 1100]
                 let (jx, jy) = if sp.new_style() { at(e.pos.0, e.pos.1 - 5.0 + 45.0 * (dt as f32 / 1100.0).powi(2)) } else { (jx, jy) };
                 blit_rot(&mut cv, j, jx, jy, ratio, sc * 0.625, rot, (255, 255, 255), a);
-            } else if sp.particles.iter().any(|(n, _)| *n == judgement_score(e.code)) {
+            } else if particle {
                 // with particles: an additive glow copy (not for spinners, `flag3`), then the judgement itself
                 if e.part != judge::Part::Spin && dt < 340 { let (a, sc) = judgement_glow_frame(dt); sprite(&mut cv, j, jx, jy, ratio, sc * 0.625, 0.0, (255, 255, 255), a, true) }
                 let (a, sc) = particle_judgement_frame(dt);
@@ -834,8 +870,12 @@ impl Scene {
         let acc_y = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| (g.img.h / g.scale) as f32) * 0.625 * 0.96 + if sp.new_style() { 3.0 } else { 0.0 };
         // health bar: bg at (0,0), colour cropped to HP/200 of its width at (7.5,7.8), knob centred at x=(7.5+cropW/1.6), y=10.625
         // (marker layout); the `scorebar-ki` layout puts the colour at (3,10) and the knob at (3+cropW/1.6, 10), untinted, normal blending,
-        // `-kidanger2` below HP 40, `-kidanger` below 100; sprites at 1/1.6. shortcut: the gain bump / HP>180 explosion are not ported
-        if let Some((bg, col, knobs, marker)) = &sp.bar {
+        // `-kidanger2` below HP 40, `-kidanger` below 100; sprites at 1/1.6. Knob: scale 1.2 -> 0.8 over 150 ms on every HP gain,
+        // staying at 0.8 afterwards; a gain to over 180 spawns a copy of the normal knob (120 ms, ease out): additive 0.5 -> 0 / scale 1 -> 2
+        // when the knob is additive (marker layout at HP >= 100), else 1 -> 0 / 1 -> 1.6.
+        // shortcut: the bumps of the refill at the start (every 150 ms while it fills) and the low-HP pulse are not ported
+        if let Some((bg, cols, knobs, marker)) = &sp.bar {
+            let col = &cols[((t.max(0) as f64 / anim_delay(sp, cols.len())) as usize) % cols.len()];
             let k = 0.625 * ratio;
             // low-HP tint of colour bar + marker (std only): HP<40 Black->Red by (40-hp)/40, HP<100 White->Black by (100-hp)/100; pulse not ported
             let hp = self.judged.hp_display_at(t);
@@ -852,7 +892,18 @@ impl Scene {
                 cv.cmds.push(Cmd::Sprite { img: col.img.clone(), cx: bx * ratio + qw / 2.0, cy: by * ratio + qh / 2.0, w: qw, h: qh, ang: 0.0, uv: [0.0, 0.0, nw as f32 / col.img.w as f32, 1.0], tint: [tc.0, tc.1, tc.2].map(|v| v as f32 / 255.0), alpha: 1.0, additive: false });
             }
             let cw = nw as f32 / col.scale as f32 * 0.625;
-            if let Some(mk) = &knobs[if hp < 40.0 { 2 } else if hp < 100.0 { 1 } else { 0 }] { blit(&mut cv, mk, (bx + cw) * ratio, ky * ratio, ratio, 0.625, tc, 1.0) }
+            let (kx, ky) = ((bx + cw) * ratio, ky * ratio);
+            let gains = self.hp_gains(t);
+            let ks = gains.last().map_or(1.0, |&(g, _)| if t - g < 150 { 1.2 - 0.4 * (t - g) as f32 / 150.0 } else { 0.8 });
+            let add = *marker && hp >= 100.0;
+            if let Some(mk) = &knobs[if hp < 40.0 { 2 } else if hp < 100.0 { 1 } else { 0 }] { sprite(&mut cv, mk, kx, ky, ratio, 0.625 * ks, 0.0, tc, 1.0, add) }
+            if let Some(mk) = &knobs[0] {
+                for &(g, _) in gains.iter().rev().take_while(|&&(g, _)| t - g < 120).filter(|&&(_, hp)| hp > 180.0) {
+                    let e = ease_out((t - g) as f32 / 120.0);
+                    let (a, sc) = if add { (0.5 * (1.0 - e), 1.0 + e) } else { (1.0 - e, 1.0 + 0.6 * e) };
+                    sprite(&mut cv, mk, kx, ky, ratio, 0.625 * sc, 0.0, (255, 255, 255), a, add);
+                }
+            }
         }
         // song-progress pie: `circularmetre` ring (full alpha) centred at accuracy pos + (width*0.625*scale + 24, height/2),
         // measured once on the ctor's "00.00%" text; wedge radius 10 virtual from 12 o'clock, white alpha 0.6

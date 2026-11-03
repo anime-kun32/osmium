@@ -236,7 +236,7 @@ impl SongSelect {
         let sel = (start.min(sets.len().saturating_sub(1)), 0);
         Some(Self { sets, sel, thumbs: true, parallax: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.0, f64::NAN), text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), hovered: None, hover_btn: [None; 6], cursor: None,
-            back: crate::back::BackButton::new(skin, res), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![],
+            back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![],
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel,
             // the user panel sits right of the options button (x after the buttons + 96, y 429)
@@ -260,7 +260,7 @@ impl SongSelect {
     /// Another skin's sprites (Options > Skin), keeping the screen's state.
     pub fn reskin(&mut self, skin: &SkinLookup, res: &[&Resources]) {
         if let Some(t) = Self::tex(skin) { self.tex = t }
-        self.back = crate::back::BackButton::new(skin, res);
+        self.back = crate::back::BackButton::new(skin, res, true);
         let pos = self.user.pos;
         self.user = crate::menu::UserPanel::new(skin, res, pos);
     }
