@@ -277,7 +277,7 @@ fn main() {
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(&["welcome", "seeya", "menuhit", "menuclick", "menuback", "heartbeat", "menu-play-click", "menu-edit-click", "menu-freeplay-click",
         "menu-multiplayer-click", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar",
-        "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause"]);
+        "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak"]);
     let mut win = Window::new("osu!", w, h, fullscreen, &builtin).expect("window");
     if let Some(m) = map { while game(&mut win, &ctx, Path::new(&m), None) {} return }
     let (mut last, mut intro) = (None, true);
@@ -748,7 +748,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let auto = replay.filter(|r| !r.is_empty()).or_else(|| generated.then(|| osu_beatmap::judge::auto_inputs(&bm, mods)));
     let (mut last_in, mut last_loops) = ((f32::NAN, f32::NAN, 0, i32::MIN), Instant::now());
     let (mut done, mut fail): (bool, Option<Fail>) = (false, None);
-    // combo-burst sounds: events scanned, bursts played, next `comboburst-N`
+    // combo-burst / combo-break sounds: events scanned, bursts played, next `comboburst-N`
     let mut burst = (0usize, 0usize, 0u32);
     let spinner_spans = osu_beatmap::judge::spinner_spans(&bm);
     // the play was completed and the ranking screen is due (3000 ms after the last object's end)
@@ -901,7 +901,13 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // combo-burst sound (Player, skins without ComboSoundBursts): `comboburst-N` cycling from 0, else `comboburst`.
             // shortcut: skin.ini ComboSoundBursts (sounds at listed combos instead) is not read
             if session.events().len() != burst.0 {
-                burst.0 = session.events().len();
+                // combo break: a result that breaks a combo above 20 plays `combobreak` (volume 100), not with Relax / Autopilot.
+                // shortcut: stable's red flash of the overlay that goes with it is not ported
+                let ev = session.events();
+                if mods & (128 | 8192) == 0 && ev[burst.0.saturating_sub(1)..].windows(2).any(|w| w[0].combo > 20 && w[1].combo == 0) {
+                    if let Some(s) = ctx.bank.named("combobreak") { sfx.hits(vec![osu_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                }
+                burst.0 = ev.len();
                 let n = if mods & osu_render::modselect::CINEMA != 0 { 0 } else { osu_beatmap::judge::combo_bursts(session.events().iter().map(|e| (e.t, e.combo)), &spinner_spans).len() };
                 for _ in burst.1..n {
                     let s = ctx.bank.named(&format!("comboburst-{}", burst.2)).map(|s| { burst.2 += 1; s })
