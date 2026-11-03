@@ -126,7 +126,7 @@ impl Ctx<'_> {
     fn reskin(&self) -> bool {
         let (dir, samples) = { let o = self.opts.borrow(); (skin_dir(self.inst, &o.cfg), o.cfg.bool("SkinSamples", true)) };
         let sample_dir = dir.clone().filter(|_| samples);
-        if *self.sample_dir.borrow() != sample_dir { self.bank.set_skin_dir(sample_dir.as_deref()); *self.sample_dir.borrow_mut() = sample_dir }
+        if *self.sample_dir.borrow() != sample_dir { self.bank.set_skin_dir(sample_dir.as_deref()); self.bank.preload(UI_SOUNDS); *self.sample_dir.borrow_mut() = sample_dir }
         if *self.skin_dir.borrow() == dir { return false }
         *self.skin_dir.borrow_mut() = dir;
         if let Some(sp) = osu_render::skinned::Sprites::load(&self.skin()) { *self.sprites.borrow_mut() = Arc::new(sp) }
@@ -308,9 +308,7 @@ fn main() {
         sets: Default::default(), outro: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_tip: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osu_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
-    ctx.bank.preload(&["welcome", "seeya", "menuhit", "menuclick", "menuback", "heartbeat", "menu-play-click", "menu-edit-click", "menu-freeplay-click",
-        "menu-multiplayer-click", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar",
-        "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak", "sectionpass", "sectionfail"]);
+    ctx.bank.preload(UI_SOUNDS);
     let mut win = Window::new("osu!", w, h, fullscreen, &builtin).expect("window");
     if let Some(m) = map { while game(&mut win, &ctx, Path::new(&m), None) {} } else {
         let (mut last, mut intro) = (None, true);
@@ -323,6 +321,11 @@ fn main() {
     let saved = ctx.opts.borrow().save();
     if let Err(e) = saved { eprintln!("saving the cfg: {e}") }
 }
+
+/// UI / gameplay-effect sounds kept decoded in `Ctx::bank` (decoded again after a skin switch)
+const UI_SOUNDS: &[&str] = &["welcome", "seeya", "menuhit", "menuclick", "menuback", "heartbeat", "menu-play-click", "menu-edit-click", "menu-freeplay-click",
+    "menu-multiplayer-click", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar",
+    "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak", "sectionpass", "sectionfail"];
 
 /// The cfg's `Skin` folder under `Skins/`; "Default" or a missing folder = the built-in skin.
 fn skin_dir(inst: &Path, cfg: &options::Cfg) -> Option<PathBuf> {
@@ -703,6 +706,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let vs = ctx.visual.borrow().get(&folder).copied().unwrap_or_else(|| osu_render::visual::Settings::from_cfg(&ctx.opts.borrow().cfg));
     win.set_title(&format!("osu! - {} - {}", bm.metadata.get("Title").map_or("", |s| s.as_str()), bm.metadata.get("Version").map_or("", |s| s.as_str())));
     let mut bank = osu_audio::Bank::new(map_path.parent().filter(|_| !vs.hitsounds_off), ctx.sample_dir.borrow().as_deref(), ctx.builtin);
+    bank.preload_map(&bm);
 
     let mut session = Session::new(&bm, mods, Opts::default());
     let first = bm.hit_objects.first().map_or(0, |o| o.time);
@@ -851,7 +855,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                     // Before the start the map reloads with them, after it a notice. shortcut: the port has no beatmap skins
                     // or video, so only the hitsounds reload (the bank)
                     Change::Skin | Change::Video | Change::Hitsounds if started => { let s = ctx.opts.borrow().l("FunSpoiler_Restart"); ctx.notice.borrow_mut().show(&s, 1000.0, now, h as f32) }
-                    Change::Hitsounds => bank = osu_audio::Bank::new(map_path.parent().filter(|_| !v.s.hitsounds_off), ctx.sample_dir.borrow().as_deref(), ctx.builtin),
+                    Change::Hitsounds => { bank = osu_audio::Bank::new(map_path.parent().filter(|_| !v.s.hitsounds_off), ctx.sample_dir.borrow().as_deref(), ctx.builtin); bank.preload_map(&bm) }
                     _ => {}
                 }
             }

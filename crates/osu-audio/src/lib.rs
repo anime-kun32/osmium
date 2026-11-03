@@ -133,6 +133,28 @@ impl<'a> Bank<'a> {
         });
         for (n, f) in found { self.cache.borrow_mut().insert(format!("={n}"), f); }
     }
+    /// Decode everything `bm` can play, in parallel, before the play starts: the skin / built-in `{set}-{base}` samples, the spinner sounds,
+    /// and the beatmap folder's custom-index files. A first use during play would decode on the game thread (ffmpeg for .ogg / .mp3, ~50 ms).
+    pub fn preload_map(&self, bm: &Beatmap) {
+        const BASES: [&str; 7] = ["hitnormal", "hitwhistle", "hitfinish", "hitclap", "slidertick", "sliderslide", "sliderwhistle"];
+        let stems: Vec<String> = ["normal", "soft", "drum"].iter().flat_map(|s| BASES.iter().map(move |b| format!("{s}-{b}"))).collect();
+        let mut names: Vec<&str> = stems.iter().map(String::as_str).collect();
+        names.extend(["spinnerspin", "spinnerbonus"]);
+        self.preload(&names);
+        let mut customs: Vec<i32> = bm.timing_points.iter().map(|p| p.sample_index).chain(bm.hit_objects.iter().map(|h| h.sample.custom_index)).filter(|&c| c >= 1).collect();
+        customs.sort_unstable();
+        customs.dedup();
+        let dir = &self.beatmap_dir;
+        let found: Vec<_> = std::thread::scope(|sc| {
+            let hs: Vec<_> = customs.iter().flat_map(|&c| stems.iter().map(move |st| (c, st)))
+                .map(|(c, st)| sc.spawn(move || (format!("{st}#{c}"), st, Self::file(dir, &format!("{st}{}", if c > 1 { c.to_string() } else { String::new() }))))).collect();
+            hs.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+        for (key, st, f) in found {
+            let f = f.or_else(|| self.named(st));
+            self.cache.borrow_mut().insert(key, f);
+        }
+    }
 }
 
 /// Set None and Soft -> soft, Drum -> drum, everything else normal.
@@ -401,5 +423,26 @@ mod preload_tests {
         let t = std::time::Instant::now();
         assert!(bank.named("seeya").is_some() && bank.named("menuhit").is_some());
         assert!(t.elapsed().as_millis() < 5, "lookup after preload decoded again");
+    }
+
+    #[test]
+    fn preload_map_covers_every_hitsound() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !root.join("osu!gameplay.dll").exists() { return eprintln!("skip: no install") }
+        let g = Resources::open(root.join("osu!gameplay.dll")).unwrap();
+        let res = [&g];
+        // a skin folder with an .ogg sample (decoded by ffmpeg, ~50 ms) and a map using custom index 2
+        let d = std::env::temp_dir().join("osu_preload_map_test");
+        std::fs::create_dir_all(&d).unwrap();
+        let ok = std::process::Command::new("ffmpeg").args(["-v", "quiet", "-y", "-f", "lavfi", "-i", "sine=d=0.1", d.join("soft-hitclap.ogg").to_str().unwrap()]).status().is_ok_and(|s| s.success());
+        if !ok { return eprintln!("skip: no ffmpeg") }
+        let bm = osu_beatmap::parse("osu file format v14\n[TimingPoints]\n0,500,4,2,2,100,1,0\n[HitObjects]\n256,192,1000,1,8,0:0:0:0:\n");
+        let bank = Bank::new(Some(&d), Some(&d), &res);
+        bank.preload_map(&bm);
+        let t = std::time::Instant::now();
+        for set in 1..=3 { for b in ["hitnormal", "hitwhistle", "hitfinish", "hitclap", "slidertick", "sliderslide", "sliderwhistle"] { bank.find(set, b, 0); bank.find(set, b, 2); } }
+        assert!(bank.find(2, "hitclap", 0).is_some());
+        assert!(t.elapsed().as_millis() < 5, "a lookup decoded during play: {:?}", t.elapsed());
+        std::fs::remove_dir_all(d).unwrap();
     }
 }
