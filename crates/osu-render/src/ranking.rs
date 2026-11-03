@@ -130,7 +130,24 @@ pub struct Ranking {
     /// the scroll container; last update (ms)
     scroll: crate::options::Scroll, last_t: f64,
     dialog: Option<RankDialog>,
+    /// drag-scroll after a press nothing took
+    pan: Option<Pan>,
+    /// scrollbar thumb: (shown, since, alpha then), hovered; mouse inside the window last update
+    bar: (bool, f64, f32), bar_hov: bool, mouse_in: bool,
+    /// Save replay checkbox press waiting for its release, virtual
+    check_press: Option<(f32, f32)>,
 }
+
+/// A drag-scroll: mouse y at the press, scroll position it starts from, last mouse y, ms since the velocity last changed, started (moved),
+/// on the scrollbar thumb (else the content follows the mouse). A press that did not arm one never drags.
+struct Pan { y0: f32, from: f32, last: f32, idle: f32, on: bool, thumb: bool }
+
+/// Scroll view height (480 − the 60 top margin) and the content height with the dialog.
+const VIEW: f32 = 420.0;
+const CONTENT: f32 = 480.0 * 1.875 - 60.0;
+/// scrollbar thumb height: max(14, view / content · view − 4)
+const THUMB: f32 = VIEW / CONTENT * VIEW - 4.0;
+const YELLOW_GREEN: [f32; 3] = [154.0, 205.0, 50.0];
 
 /// The ranking dialog below the results (offline / logged-out parts).
 struct RankDialog {
@@ -205,7 +222,8 @@ impl Ranking {
             fonts: [font("Aller"), font("Aller_Lt")], text: HashMap::new(), created: now, t0, grade_at, skipped: false, digits_t0: t0,
             hover: [(false, f64::MIN, 0.7); 2], back: crate::back::BackButton::new(skin, res), beat: None, prev_buttons: !0, rng: now.to_bits() | 1,
             bg, dark: (dark, f64::NAN), segs, s,
-            scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: if dialog.is_some() { 840.0 - 420.0 } else { 0.0 } }, last_t: now, dialog }
+            scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: if dialog.is_some() { CONTENT - VIEW } else { 0.0 } }, last_t: now, dialog,
+            pan: None, bar: (false, f64::MIN, 0.0), bar_hov: false, mouse_in: false, check_press: None }
     }
 
     /// Within 5 s of T0 the first call jumps every animation to its end and returns false.
@@ -250,11 +268,56 @@ impl Ranking {
             let to = self.scroll.target() - 100.0 * wheel;
             self.scroll.go(to, 0.0);
         }
-        self.scroll.step((now - self.last_t).clamp(0.0, 100.0) as f32);
+        let dt = (now - self.last_t).clamp(0.0, 100.0) as f32;
         self.last_t = now;
+        let left = buttons & 1 != 0;
+        // drag-scroll (runs on mouse moves while held): the content follows the mouse with half-strength overscroll
+        // (pos = clamp(t)·0.5 + t·0.5), the thumb maps its travel onto the range (clamped); velocity = smoothed mouse speed, weight 0.9^ms when
+        // reversing / speeding up else 0.95^ms, decay −max(0.5, 0.996 − 0.002/|v|); release: v ·= 0.95^max(0, ms idle − 66).
+        // shortcut: the velocity is sampled per frame (stable: per mouse-move event), as in the options panel
+        let panning = if let Some(p) = &mut self.pan {
+            let sc = &mut self.scroll;
+            if !left {
+                if p.on { sc.vel *= 0.95f32.powf((p.idle - 66.0).max(0.0)) }
+                self.pan = None;
+                false
+            } else {
+                if !p.on && m.1 != p.y0 { p.on = true; p.last = p.y0; p.idle = 0.0 }
+                if p.on {
+                    sc.decay = if sc.vel == 0.0 { 0.5 } else { -(0.996 - 0.002 / sc.vel.abs()).max(0.5) };
+                    p.idle += dt;
+                    // in mouse units in both modes, so after a thumb drag the content coasts against the drag (stable's quirk, kept)
+                    let v = if p.idle > 0.0 { (p.last - m.1) / p.idle } else { 0.0 };
+                    if v != 0.0 {
+                        let k = if v.signum() == -sc.vel.signum() || v.abs() > sc.vel.abs() { 0.9f32 } else { 0.95 }.powf(p.idle);
+                        sc.vel = sc.vel * k + (1.0 - k) * v;
+                        p.idle = 0.0;
+                    }
+                    p.last = m.1;
+                    sc.pos = if p.thumb { (p.from + (m.1 - p.y0) * (CONTENT - VIEW) / (VIEW - THUMB - 4.0)).clamp(0.0, sc.max) } else {
+                        let t = p.from + (p.y0 - m.1);
+                        t.clamp(0.0, sc.max) * 0.5 + t * 0.5
+                    };
+                }
+                p.on
+            }
+        } else { false };
+        // the container's update doesn't move it while dragging (returns 0)
+        if !panning { self.scroll.step(dt) }
         let sy = self.scroll.pos;
-        let (_, back) = self.back.update(now, if taken { (-1e4, -1e4) } else { m }, press, self.beat, &mut sounds);
+        // scrollbar thumb: 6 × THUMB at (vw − 8, 62 + pos / range · (view − THUMB − 4)), not scrolled with the content;
+        // shown (FadeIn / FadeOut 50) while the mouse is over the container or it is scrolling, YellowGreen while hovered
+        let range = self.scroll.max;
+        let by = 62.0 + if range > 0.0 { sy / range * (VIEW - THUMB - 4.0) } else { 0.0 };
+        self.mouse_in = !taken && m.0 >= 0.0 && m.0 < vw && m.1 >= 0.0 && m.1 < 480.0;
+        let show = range > 0.0 && (self.mouse_in || self.scroll.vel.abs() > 0.01 || panning);
+        if show != self.bar.0 { self.bar = (show, now, self.bar_alpha(now)) }
+        self.bar_hov = show && self.mouse_in && m.0 >= vw - 8.0 && m.0 < vw - 2.0 && m.1 >= by && m.1 < by + THUMB;
+        // what this press lands on: a clickable sprite takes it, so it cannot start a drag
+        let mut took = false;
+        let (back_hov, back) = self.back.update(now, if taken { (-1e4, -1e4) } else { m }, press, self.beat, &mut sounds);
         if back { return (sounds, Action::Back) }
+        took |= back_hov;
         if let Some(d) = self.dialog.as_mut() {
             // the button hides once scrolled past 20 and only takes input while shown
             let show = sy <= 20.0;
@@ -264,14 +327,18 @@ impl Ranking {
             let (bx, by, bw, bh) = d.button_rect(vw, tw);
             let hov = show && !taken && m.0 >= bx && m.0 < bx + bw && m.1 >= by && m.1 < by + bh;
             if hov != d.hov.0 { d.hov = (hov, now); if hov { sounds.push("click-short") } }
-            if hov && press { sounds.push("click-short-confirm"); self.scroll.go(480.0 * 0.875, -0.99) }
-            // Save replay checkbox (circle at (vw − 152, 18) in the dialog, label to its right): toggles on release in stable, on press here
+            if hov && press { took = true; sounds.push("click-short-confirm"); self.scroll.go(480.0 * 0.875, -0.99) }
+            // Save replay checkbox (circle at (vw − 152, 18) in the dialog, label to its right): clicks on release, when the
+            // release is within 10 units of the press and still on it; the press does not block a drag
             let cy = 480.0 - sy + 18.0;
             let lw = self.text_w(&self.dialog.as_ref().unwrap().save_label.clone(), 15.0 * 0.7, h as f32);
             let d = self.dialog.as_mut().unwrap();
-            if !taken && press && m.0 >= vw - 160.0 && m.0 < vw - 160.0 + 14.0 + lw && (m.1 - cy).abs() < 8.0 {
-                d.save = !d.save;
-                sounds.push(if d.save { "check-on" } else { "check-off" });
+            let on_check = !taken && m.0 >= vw - 160.0 && m.0 < vw - 160.0 + 14.0 + lw && (m.1 - cy).abs() < 8.0;
+            if press && on_check { self.check_press = Some(m) }
+            if !left {
+                if let Some(p) = self.check_press.take() {
+                    if on_check && (m.0 - p.0).hypot(m.1 - p.1) < 10.0 { d.save = !d.save; sounds.push(if d.save { "check-on" } else { "check-off" }) }
+                }
             }
         }
         let mut hit = None;
@@ -281,6 +348,13 @@ impl Ranking {
             let hov = !taken && m.0 >= vw - bw && m.0 < vw && (m.1 + sy - y).abs() < bh / 2.0;
             if hov != self.hover[i].0 { self.hover[i] = (hov, now, self.button_alpha(i, now)) }
             if hov { hit = Some(i) }
+        }
+        took |= hit.is_some();
+        // A free press over the container arms the drag; the thumb (hovered) chooses the thumb mode. The start compensates a
+        // current overscroll.
+        if press && left && !took && self.mouse_in && range > 0.0 {
+            let p = self.scroll.pos;
+            self.pan = Some(Pan { y0: m.1, from: if self.bar_hov { p } else { p + (p - p.clamp(0.0, range)) }, last: m.1, idle: 0.0, on: false, thumb: self.bar_hov });
         }
         if press {
             match hit {
@@ -298,6 +372,8 @@ impl Ranking {
         }
         (sounds, Action::None)
     }
+
+    fn bar_alpha(&self, now: f64) -> f32 { let (on, t, from) = self.bar; from + (if on { 1.0 } else { 0.0 } - from) * prog(now, t, 50.0) }
 
     /// width (virtual) of `s` at stable size `size`
     fn text_w(&mut self, s: &str, size: f32, h: f32) -> f32 { self.text_img(s, size, h).map_or(0.0, |i| i.w as f32 * 480.0 / h) }
@@ -449,15 +525,6 @@ impl Ranking {
         for (i, y) in self.buttons() {
             if let Some(b) = self.button_sp(i) { out.push((0.94, sprite(b, (0.0, y), true, (1.0, 0.5), 1.0, 0.0, [255.0; 3], self.button_alpha(i, now), false))) }
         }
-        out.push((0.99, Cmd::Tris { pts: vec![(0.0, 0.0), (vw * r, 0.0), (vw * r, 60.0 * r), (0.0, 0.0), (vw * r, 60.0 * r), (0.0, 60.0 * r)], rgb: [0.0; 3], alpha: 0.8, additive: false }));
-        for (s, size, pos) in [(self.s.title.clone(), 22.0, (0.0, 0.0)), (format!("Beatmap by {}", self.s.creator), 16.0, (1.0, 20.0)),
-            (format!("Played by {} on {}.", self.s.player, self.s.date), 16.0, (1.0, 34.0))] {
-            if let Some(img) = self.text_img(&s, size, h as f32) {
-                let (iw, ih) = (img.w as f32, img.h as f32);
-                out.push((0.991, Cmd::Sprite { img, cx: (pos.0 * r).round() + iw / 2.0, cy: (pos.1 * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false }));
-            }
-        }
-        if let Some(t) = &self.title_sp { out.push((0.991, sprite(t, (20.0, 0.0), true, (1.0, 0.0), 1.0, 0.0, [255.0; 3], 1.0, false))) }
         // HP graph (depth 0.85), drawn along its length over 4 s from T0; before T0 the negative length draws a short stub backwards, like stable
         let total: f32 = self.segs.iter().map(|s| seg_len(s.0, s.1)).sum();
         let mut left = total * ((now - self.t0) / 4000.0).min(1.0) as f32;
@@ -468,8 +535,25 @@ impl Ranking {
             if l >= left { break }
             left -= l;
         }
+        // everything so far scrolls; the header below (and the scrollbar) is flagged, which skips the container's offset
+        for c in &mut out { shift(&mut c.1, -sy * r) }
+        out.push((0.99, Cmd::Tris { pts: vec![(0.0, 0.0), (vw * r, 0.0), (vw * r, 60.0 * r), (0.0, 0.0), (vw * r, 60.0 * r), (0.0, 60.0 * r)], rgb: [0.0; 3], alpha: 0.8, additive: false }));
+        for (s, size, pos) in [(self.s.title.clone(), 22.0, (0.0, 0.0)), (format!("Beatmap by {}", self.s.creator), 16.0, (1.0, 20.0)),
+            (format!("Played by {} on {}.", self.s.player, self.s.date), 16.0, (1.0, 34.0))] {
+            if let Some(img) = self.text_img(&s, size, h as f32) {
+                let (iw, ih) = (img.w as f32, img.h as f32);
+                out.push((0.991, Cmd::Sprite { img, cx: (pos.0 * r).round() + iw / 2.0, cy: (pos.1 * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false }));
+            }
+        }
+        if let Some(t) = &self.title_sp { out.push((0.991, sprite(t, (20.0, 0.0), true, (1.0, 0.0), 1.0, 0.0, [255.0; 3], 1.0, false))) }
+        let ba = self.bar_alpha(now);
+        if ba > 0.0 && self.scroll.max > 0.0 {
+            let by = 62.0 + sy / self.scroll.max * (VIEW - THUMB - 4.0);
+            let rgb = if self.bar_hov { YELLOW_GREEN } else { [255.0; 3] };
+            out.push((1.1, Cmd::Tris { pts: vec![((vw - 8.0) * r, by * r), ((vw - 2.0) * r, by * r), ((vw - 2.0) * r, (by + THUMB) * r), ((vw - 8.0) * r, by * r), ((vw - 2.0) * r, (by + THUMB) * r), ((vw - 8.0) * r, (by + THUMB) * r)], rgb, alpha: ba, additive: false }));
+        }
         out.sort_by(|a, b| a.0.total_cmp(&b.0));
-        cv.cmds.extend(out.into_iter().map(|(_, mut c)| { shift(&mut c, -sy * r); c }));
+        cv.cmds.extend(out.into_iter().map(|c| c.1));
         // the last manager: back button, Online Ranking button, then the white flash (removed by a skip)
         self.back.draw(&mut cv, now, 1.0);
         if self.dialog.is_some() { self.draw_online_button(&mut cv, now, vw, r) }
@@ -637,7 +721,8 @@ mod tests {
         Ranking { replay_view: false, panel: None, graph: None, title_sp: None, overlay: None, grade: None, retry: None, replay: None, mods: vec![], glyphs: vec![], items: vec![],
             fonts: [None, None], text: HashMap::new(), created: now, t0: now + 300.0, grade_at: now + 2700.0, skipped: false, digits_t0: now + 300.0, hover: [(false, f64::MIN, 0.7); 2],
             back: crate::back::BackButton::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[]), beat: None, prev_buttons: 0, rng: 1, bg: None, dark: (0.5, f64::NAN), segs: vec![], s,
-            scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 420.0 }, last_t: now, dialog: None }
+            scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 420.0 }, last_t: now, dialog: None,
+            pan: None, bar: (false, f64::MIN, 0.0), bar_hov: false, mouse_in: false, check_press: None }
     }
 
     #[test]
@@ -651,6 +736,31 @@ mod tests {
         let mut rk = bare(0.0);
         rk.update(6000.0, (300.0, 200.0), 1, 0.0, &[], size, false);
         assert!(!rk.skipped);
+    }
+
+    #[test]
+    fn drag_scrolls_content_and_thumb() {
+        let size = (640, 480);
+        // content: 100 units up while held follows exactly; overscroll past the top is halved; release coasts on
+        let mut rk = bare(0.0);
+        rk.update(5000.0, (300.0, 300.0), 0, 0.0, &[], size, false);
+        rk.update(6000.0, (300.0, 300.0), 1, 0.0, &[], size, false);
+        for i in 1..=10 { rk.update(6000.0 + 16.0 * i as f64, (300.0, 300.0 - 10.0 * i as f32), 1, 0.0, &[], size, false); }
+        assert!((rk.scroll.pos - 100.0).abs() < 1e-3, "{}", rk.scroll.pos);
+        rk.update(6200.0, (300.0, 200.0), 0, 0.0, &[], size, false);
+        for i in 1..100 { rk.update(6200.0 + 16.0 * i as f64, (300.0, 200.0), 0, 0.0, &[], size, false); }
+        assert!(rk.scroll.pos > 150.0 && rk.scroll.pos <= 420.0, "coasts on after the release: {}", rk.scroll.pos);
+        let mut rk = bare(0.0);
+        rk.update(6000.0, (300.0, 300.0), 1, 0.0, &[], size, false);
+        rk.update(6016.0, (300.0, 400.0), 1, 0.0, &[], size, false);
+        assert!((rk.scroll.pos + 50.0).abs() < 1e-3, "half-strength overscroll: {}", rk.scroll.pos);
+        // thumb at (vw − 8, 62): dragging it the whole track scrolls the whole range
+        let mut rk = bare(0.0);
+        rk.update(6000.0, (636.0, 100.0), 0, 0.0, &[], size, false);
+        assert!(rk.bar_hov);
+        rk.update(6016.0, (636.0, 100.0), 1, 0.0, &[], size, false);
+        rk.update(6032.0, (636.0, 100.0 + VIEW - THUMB - 4.0), 1, 0.0, &[], size, false);
+        assert!((rk.scroll.pos - 420.0).abs() < 1e-2, "{}", rk.scroll.pos);
     }
 
     #[test]

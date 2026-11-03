@@ -29,7 +29,7 @@ fn main() {
     let notches: f32 = std::env::var("OSU_SCROLL").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
     // frames up to `t` so the background darkness eases like on screen
     let mut now = 0.0;
-    while now < t { rk.update(now, (0.0, 0.0), 0, if (now - 500.0).abs() < 8.0 { -notches } else { 0.0 }, &[], (w, h), false); rk.draw(now, (w, h)); now += 1000.0 / 60.0 }
+    while now < t { rk.update(now, (w as f32 / 2.0, h as f32 / 2.0), 0, if (now - 500.0).abs() < 8.0 { -notches } else { 0.0 }, &[], (w, h), false); rk.draw(now, (w, h)); now += 1000.0 / 60.0 }
     let cv = rk.draw(t, (w, h));
     std::fs::write(&a[3], osu_render::to_ppm(&cv.raster(), w, h)).unwrap();
 }
