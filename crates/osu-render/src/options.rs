@@ -2,14 +2,14 @@
 //! (virtual units, 480 high) sliding in from the left. Labels are the English `OsuString` table read from the user's osu!.exe (`osu_assets::loc`),
 //! settings are the `osu!.cfg` / `osu!.<user>.cfg` keys with stable's defaults.
 //! shortcuts: no skin preview widget, no version footer, text fields display only (no login / editing), no offset wizard / mania layout
-//! dialogs (their buttons only flash; Key Bindings is reported by `take_clicked`, see `keybinds`), changes are kept in memory (not written back to the cfg files).
+//! dialogs (their buttons only flash; Key Bindings is reported by `take_clicked`, see `keybinds`). Changes are written back on exit (`Options::save`).
 use crate::draw::{Canvas, Cmd};
 use crate::notice::out_back;
 use crate::select::wrapped_text;
 use crate::skinned::{ease_out, Sp};
 use osu_assets::{Image, Resources, SkinLookup};
 use osu_audio::{EFFECT, MASTER, MUSIC, VOLUME};
-use std::{collections::HashMap, path::Path, sync::{atomic::Ordering::Relaxed, Arc}};
+use std::{collections::HashMap, fmt::Write as _, path::{Path, PathBuf}, sync::{atomic::Ordering::Relaxed, Arc}};
 
 const PINK: [u8; 3] = [236, 117, 140];
 const BLUE: [u8; 3] = [34, 153, 187];
@@ -24,23 +24,56 @@ const ELEM: f32 = 244.0;
 /// Lighten a colour by `f`.
 fn lighten(c: [u8; 3], f: f32) -> [u8; 3] { let f = f * 0.5; c.map(|v| (v as f32 * (1.0 + 0.5 * f) + 255.0 * f).min(255.0) as u8) }
 
-/// The settings as stable stores them (`Key = Value` lines, bools as 0/1, enums by name).
+/// The settings as stable stores them (`Key = Value` lines, bools as 0/1, enums by name), in load / insertion order (stable's dictionary).
 #[derive(Default)]
-pub struct Cfg { vals: HashMap<String, String> }
+pub struct Cfg { vals: HashMap<String, String>, order: Vec<String>, dir: PathBuf }
+
+/// `Environment.UserName` as stable puts it in the file name (invalid file name chars and dots removed).
+fn user_name() -> String {
+    std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default().chars().filter(|c| !"<>:\"/\\|?*.".contains(*c) && !c.is_control()).collect()
+}
+
+/// `DateTime.Now.ToLongDateString()` (en-US): "Tuesday, November 3, 2026".
+fn long_date() -> String {
+    const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let t = unsafe { libc::time(std::ptr::null_mut()) };
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&t, &mut tm) };
+    format!("{}, {} {}, {}", DAYS[tm.tm_wday as usize % 7], MONTHS[tm.tm_mon as usize % 12], tm.tm_mday, tm.tm_year + 1900)
+}
 
 impl Cfg {
     /// `osu!.cfg`, then `osu!.<user>.cfg` over it.
     pub fn load(inst: &Path) -> Self {
-        let mut vals = HashMap::new();
-        let mut files: Vec<_> = std::fs::read_dir(inst).into_iter().flatten().flatten().map(|e| e.path())
-            .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("osu!.") && n.ends_with(".cfg"))).collect();
-        files.sort_by_key(|p| p.file_name().is_some_and(|n| n != "osu!.cfg"));
-        for f in files {
-            for line in std::fs::read_to_string(f).unwrap_or_default().lines() {
-                if let Some((k, v)) = line.split_once('=') { vals.insert(k.trim().to_string(), v.trim().to_string()); }
+        let mut c = Self { dir: inst.to_path_buf(), ..Self::default() };
+        for f in ["osu!.cfg".to_string(), format!("osu!.{}.cfg", user_name())] {
+            for line in std::fs::read_to_string(inst.join(f)).unwrap_or_default().lines() {
+                if line.starts_with('#') { continue }
+                if let Some((k, v)) = line.split_once('=') { c.put(k.trim(), v.trim().to_string()) }
             }
         }
-        Self { vals }
+        c
+    }
+    fn put(&mut self, key: &str, v: String) { if self.vals.insert(key.to_string(), v).is_none() { self.order.push(key.to_string()) } }
+    /// Writes both files: keys with a `_` go to `osu!.cfg`, the rest to `osu!.<user>.cfg` under
+    /// the `head` comment lines (`ConfigManager_*`), CRLF, each through a temp file renamed over the old one. The volumes are the live values.
+    pub fn save(&self, head: [String; 4]) -> std::io::Result<()> {
+        let name = self.str("Username").filter(|s| !s.is_empty()).map_or_else(user_name, str::to_string);
+        let mut user = format!("# {}\r\n# {}\r\n\r\n# {}\r\n# {}\r\n\r\n", head[0].replace("{0}", &name), head[1].replace("{0}", &long_date()), head[2], head[3]);
+        let mut global = String::new();
+        let vols = ["VolumeUniversal", "VolumeEffect", "VolumeMusic"].into_iter().filter(|k| !self.vals.contains_key(*k));
+        for k in self.order.iter().map(String::as_str).chain(vols) {
+            let v = Self::volume(k).map_or_else(|| self.vals[k].clone(), |i| VOLUME[i].load(Relaxed).to_string());
+            let _ = write!(if k.contains('_') { &mut global } else { &mut user }, "{k} = {v}\r\n");
+        }
+        for (f, text) in [(format!("osu!.{}.cfg", user_name()), user), ("osu!.cfg".to_string(), global)] {
+            let path = self.dir.join(f);
+            let tmp = path.with_extension(format!("cfg.{}", std::process::id()));
+            std::fs::write(&tmp, text)?;
+            std::fs::rename(&tmp, &path)?;
+        }
+        Ok(())
     }
     fn volume(key: &str) -> Option<usize> { match key { "VolumeUniversal" => Some(MASTER), "VolumeEffect" => Some(EFFECT), "VolumeMusic" => Some(MUSIC), _ => None } }
     pub fn str(&self, key: &str) -> Option<&str> { self.vals.get(key).map(String::as_str) }
@@ -52,7 +85,7 @@ impl Cfg {
     }
     pub fn set(&mut self, key: &str, v: String) {
         if let (Some(i), Ok(n)) = (Self::volume(key), v.parse::<f64>()) { VOLUME[i].store(n.round() as i32, Relaxed) }
-        self.vals.insert(key.to_string(), v);
+        self.put(key, v);
     }
 }
 
@@ -433,6 +466,10 @@ impl Options {
     /// formats it ("0" for int settings, else "0.##") plus the suffix.
     /// the whole English `OsuString` table
     pub fn strings(&self) -> &HashMap<String, String> { &self.loc }
+    /// Write the settings back to the install's cfg files (stable saves on exit).
+    pub fn save(&self) -> std::io::Result<()> {
+        self.cfg.save(["ConfigManager_OsuConfigurationFor0", "ConfigManager_LastUpdatedOn0", "ConfigManager_DoNotShare", "ConfigManager_DoNotShare2"].map(|k| self.l(k)))
+    }
 
     /// English string `key` from osu!.exe (`OsuString` name)
     pub fn loc(&self, key: &str) -> Option<&str> { self.loc.get(key).map(String::as_str) }
@@ -1115,6 +1152,25 @@ fn clip(cmds: &mut [Cmd], x0: f32, x1: f32) {
 mod tests {
     use super::{drop_row_motion, Canvas, Cmd, Image, In, Kind, Options, Scroll, WHITE};
     use std::sync::Arc;
+
+    #[test]
+    fn cfg_round_trip() {
+        let dir = std::env::temp_dir().join(format!("osu-cfg-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let user = format!("osu!.{}.cfg", super::user_name());
+        std::fs::write(dir.join("osu!.cfg"), "h_osu!.exe = abc\r\n_ReleaseStream = Stable40\r\n").unwrap();
+        std::fs::write(dir.join(&user), "# osu! configuration for x\r\n\r\nFullscreen = 0\r\nWidth = 2560\r\n").unwrap();
+        let mut c = super::Cfg::load(&dir);
+        c.set("Fullscreen", "1".into());
+        c.set("NewKey", "v".into());
+        c.save(["for {0}".into(), "on {0}".into(), "a".into(), "b".into()]).unwrap();
+        let u = std::fs::read_to_string(dir.join(&user)).unwrap();
+        assert!(u.starts_with("# for ") && u.contains("\r\n\r\n# a\r\n# b\r\n\r\nFullscreen = 1\r\nWidth = 2560\r\nNewKey = v\r\n"), "{u}");
+        assert!(!u.contains("_ReleaseStream"));
+        assert_eq!(std::fs::read_to_string(dir.join("osu!.cfg")).unwrap(), "h_osu!.exe = abc\r\n_ReleaseStream = Stable40\r\n");
+        assert!(super::Cfg::load(&dir).bool("Fullscreen", false));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     use osu_assets::{Resources, SkinLookup};
 
     /// Clicking a sidebar button makes that section the active one once the scroll settles, including the last (Maintenance).

@@ -259,7 +259,7 @@ impl Ctx<'_> {
     }
 }
 
-/// Startup volumes from the install's cfg files, as stable loads them. shortcut: read-only, changes are not saved back.
+/// Startup volumes from the install's cfg files, as stable loads them. (saved back on exit with the rest of the cfg)
 fn load_volumes(cfg: &options::Cfg) {
     for (k, i) in [("VolumeUniversal", osu_audio::MASTER), ("VolumeEffect", osu_audio::EFFECT), ("VolumeMusic", osu_audio::MUSIC)] {
         if let Some(v) = cfg.str(k).and_then(|v| v.parse::<i32>().ok()) { osu_audio::VOLUME[i].store(v.clamp(0, 100), Relaxed) }
@@ -294,13 +294,16 @@ fn main() {
         "menu-multiplayer-click", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar",
         "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak", "sectionpass", "sectionfail"]);
     let mut win = Window::new("osu!", w, h, fullscreen, &builtin).expect("window");
-    if let Some(m) = map { while game(&mut win, &ctx, Path::new(&m), None) {} return }
-    let (mut last, mut intro) = (None, true);
-    while let Some(m) = run_menu(&mut win, &ctx, last.take(), std::mem::take(&mut intro)) {
-        while game(&mut win, &ctx, &m, None) {}
-        last = Some(m);
-        while win.is_open() && win.is_key_down(Key::Escape) { win.update(); std::thread::sleep(Duration::from_millis(5)) }
+    if let Some(m) = map { while game(&mut win, &ctx, Path::new(&m), None) {} } else {
+        let (mut last, mut intro) = (None, true);
+        while let Some(m) = run_menu(&mut win, &ctx, last.take(), std::mem::take(&mut intro)) {
+            while game(&mut win, &ctx, &m, None) {}
+            last = Some(m);
+            while win.is_open() && win.is_key_down(Key::Escape) { win.update(); std::thread::sleep(Duration::from_millis(5)) }
+        }
     }
+    let saved = ctx.opts.borrow().save();
+    if let Err(e) = saved { eprintln!("saving the cfg: {e}") }
 }
 
 /// 2 idle, 1 fading in, 0 fading out, 3 faded out (screen change due)
@@ -311,7 +314,7 @@ fn rng() -> usize { std::time::SystemTime::now().duration_since(std::time::UNIX_
 
 /// Title screen + menu. `Some(map)` = the map picked in song select; `None` = exit. `back_to`: the map just played, reopens song select on it.
 /// Next menu tip: with ShowMenuTips (default on), `MenuTip_{n+1}` for n = cfg MenuTip mod 30, and MenuTip
-/// advances. shortcut: the counter only advances in memory (cfg is never written back), so each launch starts from the saved tip.
+/// advances (saved on exit).
 fn menu_tip(ctx: &Ctx) -> Option<String> {
     let mut o = ctx.opts.borrow_mut();
     if !o.cfg.bool("ShowMenuTips", true) { return None }
