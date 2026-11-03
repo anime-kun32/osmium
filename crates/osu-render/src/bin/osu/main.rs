@@ -896,7 +896,16 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osu_beatmap::Beatmap, map_path:
     let passes: Vec<bool> = bm.breaks.iter().filter(|b| b.0 < last).map(|b| j.hp_at(b.0) >= 100.0).chain([j.hp_at(i32::MAX) >= 100.0]).collect();
     let applause = passes.iter().filter(|&&p| p).count() > passes.iter().filter(|&&p| !p).count();
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
-    let mut rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, replaying, !j.inputs.is_empty(), bg, dark);
+    // local rank (dry run): 1 + local scores of this map (same mode) scoring at least as much; −1 from 250 on.
+    // shortcut: the port never writes scores.db, so this play is not in it afterwards
+    let local_rank = {
+        let md5: String = std::fs::read(map_path).map(|b| osu_assets::osz2::md5(&b).iter().map(|x| format!("{x:02x}")).collect()).unwrap_or_default();
+        let better = std::fs::read(ctx.inst.join("scores.db")).ok().and_then(|b| osu_db::parse_scores(&b).ok())
+            .and_then(|(_, maps)| maps.into_iter().find(|m| m.0 == md5)).map_or(0, |(_, sc)| sc.iter().filter(|x| x.mode == 0 && x.score >= s.score).count());
+        if better >= 250 { -1 } else { better as i32 + 1 }
+    };
+    let (name, loc) = { let o = ctx.opts.borrow(); (o.cfg.str("Username").unwrap_or("").to_string(), o.strings().clone()) };
+    let mut rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, replaying, !j.inputs.is_empty(), bg, dark, ranking::DialogText { local_rank, name: &name, loc: &loc });
     // its sounds stop when the screen goes (applause + every sample)
     let sfx = osu_audio::Engine::start(None, 0.0);
     let play = |n: &str| if let Some(s) = ctx.bank.named(n) { sfx.hits(vec![osu_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) };
@@ -916,8 +925,9 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osu_beatmap::Beatmap, map_path:
         if ctx.opts_took.get() { keys.clear() }
         rk.beat = osu_render::menu::beat(bm, music.song_time()).map(|(_, i, l, _)| (i, l));
         if leaving.is_none() {
-            let (sounds, a) = rk.update(now, win.get_mouse_pos(), win.mouse_buttons(), &keys, (w, h), taken.mouse);
-            for n in sounds { play(n) }
+            let (sounds, a) = rk.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse);
+            // the hover sound goes through stable's 50 ms UI throttle
+            for n in sounds { if n != "click-short" || ctx.ui_sound() { play(n) } }
             if a != Action::None { leaving = Some(a); ctx.fade_out(false) }
         }
         if ctx.faded() { break leaving.unwrap_or(Action::Back) }

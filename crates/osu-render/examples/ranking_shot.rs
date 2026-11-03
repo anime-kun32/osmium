@@ -1,4 +1,5 @@
 // dev aid: the ranking screen, headless. usage: ranking_shot <install> <map.osu> <ms after open> <out.ppm> [w h] [miss every n-th press]
+// OSU_SCROLL=<notches>: wheel down that many notches at 500 ms
 // (a perfect play with every n-th key press dropped, default 7, so the counts / graph / grade are not all trivial)
 use osu_assets::{Resources, SkinLookup};
 use osu_render::ranking::{self, Ranking, Score};
@@ -23,10 +24,12 @@ fn main() {
     s.date = ranking::date_string(1_700_000_000);
     let bg = bm.background.as_ref().and_then(|f| std::fs::read(path.parent().unwrap().join(f)).ok()).and_then(|b| osu_assets::decode_png(&b).or_else(|| osu_assets::decode_jpeg(&b))).map(std::sync::Arc::new);
     eprintln!("{} 300 {} 100 {} 50 {} miss, combo {} / perfect {}, grade {}", s.n300, s.n100, s.n50, s.miss, s.max_combo, s.perfect, s.grade());
-    let mut rk = Ranking::new(s, &skin, &b, 0.0, false, true, bg, 0.5);
+    let loc: std::collections::HashMap<String, String> = osu_assets::loc::english(&inst.join("osu!.exe")).unwrap_or_default().into_iter().map(|(k, v)| (k, v.replace("\\n", "\n"))).collect();
+    let mut rk = Ranking::new(s, &skin, &b, 0.0, false, true, bg, 0.5, ranking::DialogText { local_rank: 1, name: "", loc: &loc });
+    let notches: f32 = std::env::var("OSU_SCROLL").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
     // frames up to `t` so the background darkness eases like on screen
     let mut now = 0.0;
-    while now < t { rk.draw(now, (w, h)); now += 1000.0 / 60.0 }
+    while now < t { rk.update(now, (0.0, 0.0), 0, if (now - 500.0).abs() < 8.0 { -notches } else { 0.0 }, &[], (w, h), false); rk.draw(now, (w, h)); now += 1000.0 / 60.0 }
     let cv = rk.draw(t, (w, h));
     std::fs::write(&a[3], osu_render::to_ppm(&cv.raster(), w, h)).unwrap();
 }

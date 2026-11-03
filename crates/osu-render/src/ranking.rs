@@ -22,7 +22,17 @@
 //! - Retry (`pause-retry`, the default skin's) field 8 CentreRight (0, 360), Replay (`pause-replay`) below it at +60: α 0.7, hover → 1 over 200.
 //! - Input: a click, Enter or Space within 5 s of T0 jumps every animation to its end (the first Replay click only does that);
 //!   Retry → "menuhit" + play again; Replay → "menuhit" + watch; Esc / back button → "menuback" + song select.
-//! Not ported: online ranking panel, F2 save replay, the hit-error / unstable-rate tooltip on the graph, taiko / catch / mania layouts.
+//! - Scroll (rect (0, 0, vw, 480), top margin 60): with the ranking dialog the content is 480·1.875 − 60 = 840 high in a
+//!   420 view, so it scrolls 0..420 (wheel 100 per notch from the projected rest point; options panel physics). Everything above scrolls except
+//!   the background, the rotating overlay, the back button, the flash and the "▼ Online Ranking ▼" button (dialog-style, BlueViolet,
+//!   (vw/2 − 100, 454) 200×30, FadeOut 50 once scrolled past 20, FadeIn 50 back; click → scroll to 420 with decay −0.99).
+//! - Ranking dialog (only for a passed, non-Relax / Autopilot play that is not a watched replay), at y 480 of the content,
+//!   drawn under it: `ranking-dialog-left` / stretched `-middle` (168.75, vw − 343.75 wide) / `-right` (field 8) α 220, "You achieved the #N
+//!   score on local rankings!" 22 Centre (vw − 410, 20) (255,203,33) fading in 400, logged out: "Guest player name:" 12 (vw − 520, 40) + the
+//!   name box (vw − 420, 40), "Save replay to Replays folder" checkbox (0.7) at (vw − 160, 10), "Checking map rating..." 16 Centre (vw/2, 355),
+//!   10 `star3` Centre (vw/2 − 144 + 32i, 380) black α 50; the rest fades in 300 when shown (at once).
+//! Not ported: online ranking results / map rating (need a login), drag-scrolling, the name box's editing and the Save replay action
+//! (the checkbox only toggles), F2 save replay, the hit-error / unstable-rate tooltip on the graph, taiko / catch / mania layouts.
 use crate::draw::{Canvas, Cmd};
 use crate::skinned::{ease_out, Sp};
 use osu_assets::{Image, Resources, SkinLookup};
@@ -117,7 +127,32 @@ pub struct Ranking {
     bg: Option<Arc<Image>>, dark: (f32, f64),
     /// HP graph segments (virtual units), green
     segs: Vec<((f32, f32), (f32, f32), bool)>,
+    /// the scroll container; last update (ms)
+    scroll: crate::options::Scroll, last_t: f64,
+    dialog: Option<RankDialog>,
 }
+
+/// The ranking dialog below the results (offline / logged-out parts).
+struct RankDialog {
+    left: Option<Sp>, mid: Option<Sp>, right: Option<Sp>, star: Option<Sp>, check: [Option<Sp>; 2], caps: Option<(Sp, Sp, Sp)>,
+    /// local rank line (empty: none), guest label, name, Save replay label, rating line, button text
+    rank: String, guest: String, name: String, save_label: String, rating: String, online: String,
+    save: bool,
+    /// Online Ranking button: (hovered, since); (shown, since, alpha then)
+    hov: (bool, f64), vis: (bool, f64, f32),
+}
+
+const BLUE_VIOLET: [f32; 3] = [138.0, 43.0, 226.0];
+const SKIN_PINK: [f32; 3] = [236.0, 117.0, 140.0];
+
+impl RankDialog {
+    fn button_alpha(&self, now: f64) -> f32 { let (on, t, from) = self.vis; from + (if on { 1.0 } else { 0.0 } - from) * prog(now, t, 50.0) }
+    /// (x, y, w, h) virtual: 200 × 30 at (vw/2 − 100, 454), widened to the text
+    fn button_rect(&self, vw: f32, text_w: f32) -> (f32, f32, f32, f32) { (vw / 2.0 - 100.0, 454.0, text_w.max(200.0), 30.0) }
+}
+
+/// What the ranking dialog shows offline: `local_rank` (−1: none), the cfg user name, the English `OsuString` table.
+pub struct DialogText<'a> { pub local_rank: i32, pub name: &'a str, pub loc: &'a HashMap<String, String> }
 
 fn prog(now: f64, t: f64, ms: f64) -> f32 { ((now - t) / ms).clamp(0.0, 1.0) as f32 }
 fn ease_in(x: f32) -> f32 { x * x }
@@ -129,7 +164,7 @@ impl Ranking {
     /// `replay_view`: the result of a watched replay; `has_replay`: the score has replay frames (shows Replay); `dark`: the background's darkness
     /// when the screen opens.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(s: Score, skin: &SkinLookup, res: &[&Resources], now: f64, replay_view: bool, has_replay: bool, bg: Option<Arc<Image>>, dark: f32) -> Self {
+    pub fn new(s: Score, skin: &SkinLookup, res: &[&Resources], now: f64, replay_view: bool, has_replay: bool, bg: Option<Arc<Image>>, dark: f32, dt: DialogText) -> Self {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         let t0 = now + 300.0;
@@ -153,6 +188,15 @@ impl Ranking {
         let glyphs = ('0'..='9').map(|c| (c, format!("score-{c}"))).chain([('.', "score-dot".into()), ('%', "score-percent".into()), ('x', "score-x".into())])
             .filter_map(|(c, n)| get(&n).map(|g| (c, g))).collect();
         let segs = graph_segments(&s.hp, (165.0, 385.0, 186.0, 86.0));
+        // No dialog for a watched replay or Relax / Autopilot
+        let l = |k: &str| dt.loc.get(k).cloned().unwrap_or_else(|| k.to_string());
+        let dialog = (!replay_view && s.mods & (128 | 8192) == 0).then(|| RankDialog {
+            left: get("ranking-dialog-left"), mid: get("ranking-dialog-middle"), right: get("ranking-dialog-right"), star: get("star3"),
+            check: [get("circle-full"), get("circle-empty")], caps: (|| Some((get("button-left")?, get("button-middle")?, get("button-right")?)))(),
+            rank: if dt.local_rank > -1 { l("RankingDialog_LocalRanking").replace("{0}", &dt.local_rank.to_string()) } else { String::new() },
+            guest: l("RankingDialog_GuestPlayerName"), name: dt.name.to_string(), save_label: l("RankingDialog_SaveReplay"), rating: l("RankingDialog_CheckingMapRating"),
+            online: "Online Ranking".into(), save: false, hov: (false, f64::MIN), vis: (true, f64::MIN, 1.0),
+        });
         Self { replay_view, panel: get("ranking-panel"), graph: get("ranking-graph"), title_sp: get("ranking-title"), overlay: get("ranking-background-overlay"),
             grade: get(&format!("ranking-{}", s.grade())),
             // `ranking-retry` / `ranking-replay` are skipped for the new-style default skin: the pause buttons stand in
@@ -160,7 +204,8 @@ impl Ranking {
             mods: mod_slots(s.mods).iter().map(|n| get(&format!("selection-mod-{n}"))).collect(), glyphs, items,
             fonts: [font("Aller"), font("Aller_Lt")], text: HashMap::new(), created: now, t0, grade_at, skipped: false, digits_t0: t0,
             hover: [(false, f64::MIN, 0.7); 2], back: crate::back::BackButton::new(skin, res), beat: None, prev_buttons: !0, rng: now.to_bits() | 1,
-            bg, dark: (dark, f64::NAN), segs, s }
+            bg, dark: (dark, f64::NAN), segs, s,
+            scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: if dialog.is_some() { 840.0 - 420.0 } else { 0.0 } }, last_t: now, dialog }
     }
 
     /// Within 5 s of T0 the first call jumps every animation to its end and returns false.
@@ -188,9 +233,10 @@ impl Ranking {
         if h { from + (1.0 - from) * prog(now, t, 200.0) } else { from + (0.7 - from) * prog(now, t, 200.0) }
     }
 
-    /// One frame. `mouse` in window px, `buttons` held mouse buttons, `keys`: '\n' (Enter / Space), '\x1b' (Esc). `taken`: another layer
-    /// has the mouse. Sounds to play, and what to do next.
-    pub fn update(&mut self, now: f64, mouse: (f32, f32), buttons: i32, keys: &[char], (w, h): (usize, usize), taken: bool) -> (Vec<&'static str>, Action) {
+    /// One frame. `mouse` in window px, `buttons` held mouse buttons, `wheel` notches (+ = up), `keys`: '\n' (Enter / Space), '\x1b' (Esc).
+    /// `taken`: another layer has the mouse; `wheel_taken`: the wheel. Sounds to play, and what to do next.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update(&mut self, now: f64, mouse: (f32, f32), buttons: i32, wheel: f32, keys: &[char], (w, h): (usize, usize), taken: bool) -> (Vec<&'static str>, Action) {
         let r = h as f32 / 480.0;
         let vw = w as f32 / r;
         let m = (mouse.0 / r, mouse.1 / r);
@@ -198,13 +244,41 @@ impl Ranking {
         let press = buttons & !self.prev_buttons != 0;
         self.prev_buttons = buttons;
         let mut sounds = vec![];
+        // wheel (input types 0 / 1): ±100 from where the scroll would come to rest, dropping velocity the other way
+        if wheel != 0.0 && self.scroll.max > 0.0 {
+            if (wheel < 0.0 && self.scroll.vel < 0.0) || (wheel > 0.0 && self.scroll.vel > 0.0) { self.scroll.vel = 0.0 }
+            let to = self.scroll.target() - 100.0 * wheel;
+            self.scroll.go(to, 0.0);
+        }
+        self.scroll.step((now - self.last_t).clamp(0.0, 100.0) as f32);
+        self.last_t = now;
+        let sy = self.scroll.pos;
         let (_, back) = self.back.update(now, if taken { (-1e4, -1e4) } else { m }, press, self.beat, &mut sounds);
         if back { return (sounds, Action::Back) }
+        if let Some(d) = self.dialog.as_mut() {
+            // the button hides once scrolled past 20 and only takes input while shown
+            let show = sy <= 20.0;
+            if show != d.vis.0 { d.vis = (show, now, d.button_alpha(now)) }
+            let tw = self.text_w(&d_online(&self.dialog), 14.0 * 30.0 / 18.0, h as f32) + 1.7 * 14.0 * 30.0 / 18.0 * 4.0 / 3.0 * 480.0 / 768.0;
+            let d = self.dialog.as_mut().unwrap();
+            let (bx, by, bw, bh) = d.button_rect(vw, tw);
+            let hov = show && !taken && m.0 >= bx && m.0 < bx + bw && m.1 >= by && m.1 < by + bh;
+            if hov != d.hov.0 { d.hov = (hov, now); if hov { sounds.push("click-short") } }
+            if hov && press { sounds.push("click-short-confirm"); self.scroll.go(480.0 * 0.875, -0.99) }
+            // Save replay checkbox (circle at (vw − 152, 18) in the dialog, label to its right): toggles on release in stable, on press here
+            let cy = 480.0 - sy + 18.0;
+            let lw = self.text_w(&self.dialog.as_ref().unwrap().save_label.clone(), 15.0 * 0.7, h as f32);
+            let d = self.dialog.as_mut().unwrap();
+            if !taken && press && m.0 >= vw - 160.0 && m.0 < vw - 160.0 + 14.0 + lw && (m.1 - cy).abs() < 8.0 {
+                d.save = !d.save;
+                sounds.push(if d.save { "check-on" } else { "check-off" });
+            }
+        }
         let mut hit = None;
         for (i, y) in self.buttons() {
             let Some(sp) = self.button_sp(i) else { continue };
             let (bw, bh) = (sp.img.w as f32 / sp.scale as f32 * 0.625, sp.img.h as f32 / sp.scale as f32 * 0.625);
-            let hov = !taken && m.0 >= vw - bw && m.0 < vw && (m.1 - y).abs() < bh / 2.0;
+            let hov = !taken && m.0 >= vw - bw && m.0 < vw && (m.1 + sy - y).abs() < bh / 2.0;
             if hov != self.hover[i].0 { self.hover[i] = (hov, now, self.button_alpha(i, now)) }
             if hov { hit = Some(i) }
         }
@@ -223,6 +297,18 @@ impl Ranking {
             }
         }
         (sounds, Action::None)
+    }
+
+    /// width (virtual) of `s` at stable size `size`
+    fn text_w(&mut self, s: &str, size: f32, h: f32) -> f32 { self.text_img(s, size, h).map_or(0.0, |i| i.w as f32 * 480.0 / h) }
+
+    /// pSpriteText `s` at virtual (x, y) with origin (ax, ay) of its box
+    #[allow(clippy::too_many_arguments)]
+    fn text_at(&mut self, out: &mut Vec<(f32, Cmd)>, depth: f32, s: &str, size: f32, (x, y): (f32, f32), (ax, ay): (f32, f32), rgb: [f32; 3], alpha: f32, h: f32) {
+        if s.is_empty() || alpha <= 0.0 { return }
+        let Some(img) = self.text_img(s, size, h) else { return };
+        let (iw, ih, r) = (img.w as f32, img.h as f32, h / 480.0);
+        out.push((depth, Cmd::Sprite { img, cx: (x * r - iw * ax).round() + iw / 2.0, cy: (y * r - ih * ay).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: rgb.map(|v| v / 255.0), alpha, additive: false }));
     }
 
     /// Transform progress in [start, start + ms] (every transform is at its end once skipped).
@@ -290,6 +376,39 @@ impl Ranking {
             let ang = (((now - self.created) % 20000.0) / 20000.0) as f32 * std::f32::consts::TAU;
             cv.cmds.push(sprite(o, (180.0, 200.0), true, (0.5, 0.5), 1.0, ang, [255.0; 3], 1.0, true));
         }
+        let sy = self.scroll.pos;
+        // the dialog's manager (inside the scroll container at y 480, drawn before the main one), by depth
+        if self.dialog.is_some() {
+            let mut dl: Vec<(f32, Cmd)> = vec![];
+            let fade = prog(now, self.created, 300.0);
+            let y0 = 480.0 - sy;
+            let d = self.dialog.as_ref().unwrap();
+            let (left, mid, right, star, check) = (d.left.clone(), d.mid.clone(), d.right.clone(), d.star.clone(), d.check[!d.save as usize].clone());
+            let (rank, guest, name, save_label, rating) = (d.rank.clone(), d.guest.clone(), d.name.clone(), d.save_label.clone(), d.rating.clone());
+            let bg_a = 220.0 / 255.0 * fade;
+            if let Some(l) = &left { dl.push((0.5, sprite(l, (0.0, y0), false, (0.0, 0.0), 1.0, 0.0, [255.0; 3], bg_a, false))) }
+            if let Some(m) = &mid {
+                // VectorScale ((vw − 343.75)·1.6, 1): exactly the gap between the caps
+                let k = 0.625 / m.scale as f32 * r;
+                let (mw, mh) = (vw - 343.75, m.img.h as f32 * k / r);
+                dl.push((0.5, Cmd::Sprite { img: m.img.clone(), cx: (168.75 + mw / 2.0) * r, cy: (y0 + mh / 2.0) * r, w: mw * r, h: mh * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: bg_a, additive: false }));
+            }
+            if let Some(rt) = &right { dl.push((0.5, sprite(rt, (0.0, y0), true, (1.0, 0.0), 1.0, 0.0, [255.0; 3], bg_a, false))) }
+            let num2 = vw - 410.0;
+            let hh = h as f32;
+            self.text_at(&mut dl, 0.95, &rank, 22.0, (num2, y0 + 20.0), (0.5, 0.5), [255.0, 203.0, 33.0], prog(now, self.created, 400.0), hh);
+            self.text_at(&mut dl, 0.95, &guest, 12.0, (num2 - 110.0, y0 + 40.0), (0.0, 0.0), [255.0; 3], fade, hh);
+            // shortcut: the name box is drawn as its text only (no box, not editable)
+            self.text_at(&mut dl, 0.95, &name, 12.0, (num2 - 10.0, y0 + 40.0), (0.0, 0.0), [255.0; 3], fade, hh);
+            if let Some(c) = &check { dl.push((0.95, sprite(c, (vw - 152.0, y0 + 18.0), false, (0.5, 0.5), 0.7, 0.0, SKIN_PINK, fade, false))) }
+            self.text_at(&mut dl, 0.95, &save_label, 15.0 * 0.7, (vw - 160.0 + 14.0, y0 + 18.0), (0.0, 0.5), [255.0; 3], fade, hh);
+            self.text_at(&mut dl, 0.98, &rating, 16.0, (vw / 2.0, y0 + 355.0), (0.5, 0.5), [255.0; 3], fade, hh);
+            if let Some(st) = &star {
+                for i in 0..10 { dl.push((0.98, sprite(st, (vw / 2.0 - 144.0 + 32.0 * i as f32, y0 + 380.0), false, (0.5, 0.5), 1.0, 0.0, [0.0; 3], 50.0 / 255.0 * fade, false))) }
+            }
+            dl.sort_by(|a, b| a.0.total_cmp(&b.0));
+            cv.cmds.extend(dl.into_iter().map(|c| c.1));
+        }
         // the scroll container's manager, by depth (ties in creation order)
         let mut out: Vec<(f32, Cmd)> = vec![];
         if let Some(p) = &self.panel { out.push((0.2, sprite(p, (0.0, 64.0), false, (0.0, 0.0), 1.0, 0.0, [255.0; 3], 1.0, false))) }
@@ -350,13 +469,65 @@ impl Ranking {
             left -= l;
         }
         out.sort_by(|a, b| a.0.total_cmp(&b.0));
-        cv.cmds.extend(out.into_iter().map(|c| c.1));
-        // the last manager: back button, then the white flash (removed by a skip)
+        cv.cmds.extend(out.into_iter().map(|(_, mut c)| { shift(&mut c, -sy * r); c }));
+        // the last manager: back button, Online Ranking button, then the white flash (removed by a skip)
         self.back.draw(&mut cv, now, 1.0);
+        if self.dialog.is_some() { self.draw_online_button(&mut cv, now, vw, r) }
         if !self.skipped && now >= self.grade_at + 1000.0 {
             cv.rect(0.0, 0.0, w as f32, h as f32, [255.0; 3], 0.5 * (1.0 - prog(now, self.grade_at + 1000.0, 1400.0)), true);
         }
         cv
+    }
+}
+
+/// Moves a draw command `dy` px down.
+fn shift(c: &mut Cmd, dy: f32) {
+    match c {
+        Cmd::Sprite { cy, .. } => *cy += dy,
+        Cmd::Tris { pts, .. } => for p in pts { p.1 += dy },
+        Cmd::Body { path, .. } => for p in path { p.1 += dy },
+        Cmd::Bloom { .. } => {}
+    }
+}
+
+fn d_online(d: &Option<RankDialog>) -> String { d.as_ref().map_or_else(String::new, |d| d.online.clone()) }
+
+impl Ranking {
+    /// button: caps scaled to its height, middle stretched; tint colour − 20, hover → colour over 50 ms; text 14·h/18, shadowed.
+    fn draw_online_button(&mut self, cv: &mut Canvas, now: f64, vw: f32, r: f32) {
+        let h = cv.h as f32;
+        let text = d_online(&self.dialog);
+        let size = 14.0 * 30.0 / 18.0;
+        let tw = self.text_w(&text, size, h) + 1.7 * size * 4.0 / 3.0 * 480.0 / 768.0;
+        let img = self.text_img(&text, size, h).map(|i| Arc::new(crate::dialog::shadowed(&i)));
+        let Some(d) = self.dialog.as_ref() else { return };
+        let a = d.button_alpha(now);
+        if a <= 0.0 { return }
+        let (x, y, bw, bh) = d.button_rect(vw, tw);
+        let k = prog(now, d.hov.1, 50.0);
+        let k = if d.hov.1 == f64::MIN { 0.0 } else if d.hov.0 { k } else { 1.0 - k };
+        let tint: [f32; 3] = std::array::from_fn(|j| ((BLUE_VIOLET[j] - 20.0).max(0.0) + 20.0f32.min(BLUE_VIOLET[j]) * k) / 255.0);
+        let quad = |cv: &mut Canvas, img: &Arc<Image>, qx: f32, qy: f32, qw: f32, qh: f32, tint: [f32; 3]| {
+            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (qx + qw / 2.0) * r, cy: (qy + qh / 2.0) * r, w: qw * r, h: qh * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: a, additive: false });
+        };
+        if let Some((l, m, rt)) = &d.caps {
+            let cw = |s: &Sp| s.img.w as f32 / s.img.h as f32 * bh;
+            quad(cv, &l.img, x, y, cw(l), bh, tint);
+            quad(cv, &m.img, x + cw(l), y, bw - cw(l) - cw(rt), bh, tint);
+            quad(cv, &rt.img, x + bw - cw(rt), y, cw(rt), bh, tint);
+        }
+        if let Some(t) = img {
+            let (iw, ih) = (t.w as f32, t.h as f32);
+            let (cx, cy) = ((x + bw / 2.0) * r, (y + bh / 2.0) * r);
+            cv.cmds.push(Cmd::Sprite { img: t, cx: (cx - iw / 2.0).round() + iw / 2.0, cy: (cy - ih / 2.0).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
+            // "▼ Online Ranking ▼": Aller has no ▼ (stable's GDI text falls back to another font), so the arrows are triangles a space away.
+            // shortcut: arrow size / spacing eyeballed (0.5 em wide, 0.35 em gap)
+            let em = size * h / 768.0 * 4.0 / 3.0;
+            let (sw, gap) = (0.5 * em, 0.35 * em);
+            for x0 in [cx - iw / 2.0 - gap - sw, cx + iw / 2.0 + gap] {
+                cv.cmds.push(Cmd::Tris { pts: vec![(x0, cy - sw * 0.4), (x0 + sw, cy - sw * 0.4), (x0 + sw / 2.0, cy + sw * 0.45)], rgb: [255.0; 3], alpha: a, additive: false });
+            }
+        }
     }
 }
 
@@ -465,19 +636,35 @@ mod tests {
         let s = Score { n300: 10, score: 1234, ..Default::default() };
         Ranking { replay_view: false, panel: None, graph: None, title_sp: None, overlay: None, grade: None, retry: None, replay: None, mods: vec![], glyphs: vec![], items: vec![],
             fonts: [None, None], text: HashMap::new(), created: now, t0: now + 300.0, grade_at: now + 2700.0, skipped: false, digits_t0: now + 300.0, hover: [(false, f64::MIN, 0.7); 2],
-            back: crate::back::BackButton::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[]), beat: None, prev_buttons: 0, rng: 1, bg: None, dark: (0.5, f64::NAN), segs: vec![], s }
+            back: crate::back::BackButton::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[]), beat: None, prev_buttons: 0, rng: 1, bg: None, dark: (0.5, f64::NAN), segs: vec![], s,
+            scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 420.0 }, last_t: now, dialog: None }
     }
 
     #[test]
     fn early_click_skips_then_esc_leaves() {
         let mut rk = bare(0.0);
         let size = (640, 480);
-        assert_eq!(rk.update(1000.0, (300.0, 200.0), 1, &[], size, false).1, Action::None);
+        assert_eq!(rk.update(1000.0, (300.0, 200.0), 1, 0.0, &[], size, false).1, Action::None);
         assert!(rk.skipped && rk.digits_t0 == 1000.0 - 7000.0);
-        assert_eq!(rk.update(1100.0, (300.0, 200.0), 0, &['\x1b'], size, false), (vec!["menuback"], Action::Back));
+        assert_eq!(rk.update(1100.0, (300.0, 200.0), 0, 0.0, &['\x1b'], size, false), (vec!["menuback"], Action::Back));
         // after 5 s a click does not skip any more
         let mut rk = bare(0.0);
-        rk.update(6000.0, (300.0, 200.0), 1, &[], size, false);
+        rk.update(6000.0, (300.0, 200.0), 1, 0.0, &[], size, false);
         assert!(!rk.skipped);
+    }
+
+    #[test]
+    fn wheel_scrolls_down_to_the_dialog_and_back() {
+        let mut rk = bare(0.0);
+        let size = (640, 480);
+        rk.update(10.0, (300.0, 200.0), 0, -3.0, &[], size, false);
+        for t in 1..200 { rk.update(10.0 + 16.0 * t as f64, (300.0, 200.0), 0, 0.0, &[], size, false); }
+        assert!((rk.scroll.pos - 300.0).abs() < 1.0, "{}", rk.scroll.pos);
+        rk.update(4000.0, (300.0, 200.0), 0, -5.0, &[], size, false);
+        for t in 1..300 { rk.update(4000.0 + 16.0 * t as f64, (300.0, 200.0), 0, 0.0, &[], size, false); }
+        assert!((rk.scroll.pos - 420.0).abs() < 1.0, "clamped to 420, got {}", rk.scroll.pos);
+        rk.update(9000.0, (300.0, 200.0), 0, 10.0, &[], size, false);
+        for t in 1..300 { rk.update(9000.0 + 16.0 * t as f64, (300.0, 200.0), 0, 0.0, &[], size, false); }
+        assert!(rk.scroll.pos.abs() < 1.0, "{}", rk.scroll.pos);
     }
 }

@@ -79,7 +79,7 @@ fn xtea_decrypt(buf: &mut [u8], key: &Key) {
     simple_decrypt(&mut buf[full..], &key.b);
 }
 
-pub(crate) fn md5(msg: &[u8]) -> [u8; 16] {
+pub fn md5(msg: &[u8]) -> [u8; 16] {
     const S: [u32; 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
     let k: Vec<u32> = (0..64).map(|i| ((i as f64 + 1.0).sin().abs() * 4294967296.0) as u32).collect();
     let mut m = msg.to_vec();
