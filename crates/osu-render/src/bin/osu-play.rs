@@ -22,10 +22,20 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: Arc<osu_
     /// options panel; its `cfg` holds every setting (osu!.cfg + osu!.<user>.cfg)
     opts: RefCell<Options>,
     /// the panel took this frame's input (screens then ignore their keys too)
-    opts_took: std::cell::Cell<bool>, /// menu / song-select sounds, decoded once (`Bank::preload`)
+    opts_took: std::cell::Cell<bool>,
+    /// last UI sound let through `ui_sound` (ms of `t0`)
+    ui_last: std::cell::Cell<f64>, /// menu / song-select sounds, decoded once (`Bank::preload`)
     bank: osu_audio::Bank<'a> }
 
 impl Ctx<'_> {
+    /// stable's UI sound call drops a sample within 50 ms of the previous one (one timestamp shared by all
+    /// of them), so hovering rows while scrolling does not burst. Callers pass only samples stable sends through it.
+    fn ui_sound(&self) -> bool {
+        let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+        if now - self.ui_last.get() <= 50.0 { return false }
+        self.ui_last.set(now);
+        true
+    }
     fn skin(&self) -> SkinLookup<'_> { SkinLookup { beatmap_dir: None, skin_dir: None, builtin: self.builtin, hires: true } }
 
     /// Feed this frame's input to the options panel (it has input priority, `InputTargetPriority.Options`), then to the volume overlay;
@@ -52,7 +62,8 @@ impl Ctx<'_> {
         // Ctrl+O is the panel's: the menu must not also see its O key
         let took = took || ctrl_o;
         self.opts_took.set(took);
-        for (n, p) in sounds { pitched(n, p) }
+        for (n, p) in sounds { // all of the panel's sounds go through the UI sound call except the checkbox toggle (played elsewhere, not traced)
+        if n.starts_with("check-") || self.ui_sound() { pitched(n, p) } }
         let mut vol = self.vol.borrow_mut();
         vol.wheel_disabled = o.cfg.bool("MouseDisableWheel", false);
         let k = |c| if took { (false, 0) } else { (win.is_key_pressed(c), win.key_repeats(c)) };
@@ -118,7 +129,7 @@ fn main() {
     let vol = Volume::new(&skin, &builtin);
     let opts = Options::new(inst, &skin, &builtin);
     load_volumes(&opts.cfg);
-    let ctx = Ctx { inst, builtin: &builtin, sprites: Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites")), mods, vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts: RefCell::new(opts), opts_took: Default::default(), bank: osu_audio::Bank::new(None, None, &builtin) };
+    let ctx = Ctx { inst, builtin: &builtin, sprites: Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites")), mods, vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts: RefCell::new(opts), opts_took: Default::default(), ui_last: std::cell::Cell::new(f64::MIN), bank: osu_audio::Bank::new(None, None, &builtin) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(&["welcome", "seeya", "menuhit", "menuclick", "menuback", "heartbeat", "menu-play-click", "menu-edit-click", "menu-freeplay-click",
         "menu-multiplayer-click", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar"]);
@@ -146,7 +157,8 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let mut m = menu::Menu::new(sprites, 0.0);
     // menu sounds go through their own stream so they play while the music is paused / stopped
     let sfx = osu_audio::Engine::start(None, 0.0);
-    let play = |s: &[&str]| sfx.hits(s.iter().filter_map(|s| bank.named(s)).map(|s| osu_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }).collect());
+    // the menu / song-select clicks go through the UI sound call; the carousel's select-expand etc. do not
+    let play = |s: &[&str]| sfx.hits(s.iter().filter(|s| !s.starts_with("click-short") || ctx.ui_sound()).filter_map(|s| bank.named(s)).map(|s| osu_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }).collect());
     // random track; the title screen plays songs from their start (only song select uses the preview point)
     let mut idx = if maps.is_empty() { 0 } else { rng() % maps.len() };
     let pick = |idx: usize| (!maps.is_empty()).then(|| menu::load_track(&maps[idx % maps.len()])).flatten();
