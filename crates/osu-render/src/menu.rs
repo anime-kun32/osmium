@@ -12,8 +12,9 @@ const IDLE_MS: f64 = 6000.0;
 /// Intro length; the cover lifts 120 ms before it
 const INTRO_MS: f64 = 2558.0;
 const COVER_OFF: f64 = INTRO_MS - 120.0;
-/// the intro stage (< 100) ends ~20 frames (+5 each) after the cover lifts
-const INTRO_END: f64 = COVER_OFF + 20.0 * 1000.0 / 60.0;
+/// the intro stage (< 100) ends 20 updates (+5 each) after the cover lifts, at the menu update rate (2·refresh = 120/s,
+/// see `Ctx` music level), so the parallax snap happens under the 240 ms cover fade. shortcut: assumes 60 Hz, like `music_k`.
+const INTRO_END: f64 = COVER_OFF + 20.0 * 1000.0 / 120.0;
 /// outro: the mode transition fades to black at 0.6 per frame = 2778 ms
 const OUTRO_MS: f64 = 100.0 / 0.6 * 1000.0 / 60.0;
 
