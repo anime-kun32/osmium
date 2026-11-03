@@ -739,7 +739,8 @@ pub(crate) fn draw_cursor_inputs(cv: &mut Canvas, sp: &Sprites, inp: &[judge::In
         // expand: the latest press / release edge decides the phase
         let held = |k: i32| k & 15 != 0;
         let edge = (1..n).rev().find(|&i| held(inp[i].keys) != held(inp[i - 1].keys) || (held(inp[i].keys) && inp[i].keys & !inp[i - 1].keys & 15 != 0));
-        let scale = edge.map_or(1.0, |i| {
+        // no edge in the kept history: a press held longer than that is fully expanded
+        let scale = edge.map_or(if n > 0 && held(inp[n - 1].keys) { 1.3 } else { 1.0 }, |i| {
             let ease = |ms: i32| ease_out(ms as f32 / 100.0);
             if held(inp[i].keys) { 1.0 + 0.3 * ease(t - inp[i].t) } else {
                 // value reached when the key came up, then back to 1

@@ -181,6 +181,10 @@ pub struct Menu {
     clicks: Vec<(usize, f64, f32)>,
     /// game cursor alpha: FadeIn(100) when shown, FadeOut(300) when hidden
     cursor_a: f32,
+    /// last raw input (any mouse move, button, key), for hiding the cursor
+    last_input: f64,
+    /// alpha of the bars layer (bars, copyright, user panel) and the music controls, faded on inactivity
+    ui_a: f32,
     bars: Vec<f32>,
     fft_off: usize,
     off_acc: f64,
@@ -282,7 +286,7 @@ impl Menu {
     pub fn new(sp: MenuSprites, now: f64) -> Self {
         let btn = sp.buttons.iter().map(|_| Btn { vis: false, since: now, fade_in: 0.0, slide: 0.0, from_dx: 0.0 }).collect();
         let hover = vec![Hover::default(); sp.buttons.len()];
-        Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, avg: 0.0, beat: i64::MIN,
+        Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, last_input: now, ui_a: 1.0, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, avg: 0.0, beat: i64::MIN,
             shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_down: false, prev_t: now, hover_logo: false, inputs: vec![], exit_at: None, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now }
     }
 
@@ -408,11 +412,17 @@ impl Menu {
         let gate = covered || self.exit_at.is_some();
         let (buttons, keys) = if gate { (0, &[][..]) } else { (if taken { 0 } else { buttons }, keys) };
         let down = buttons & 1 != 0;
-        // the cursor is hidden while covered and in Exit mode; linear fades from the current alpha
-        self.cursor_a = if gate { (self.cursor_a - dt as f32 / 300.0).max(0.0) } else { (self.cursor_a + dt as f32 / 100.0).min(1.0) };
+        if mouse != self.prev_mouse || raw != 0 || !keys.is_empty() { self.last_input = now }
+        // the cursor is hidden while covered, in Exit mode, and in the menu after 5 s without input;
+        // linear fades from the current alpha
+        let show_cursor = !gate && now - self.last_input < 5000.0;
+        self.cursor_a = if show_cursor { (self.cursor_a + dt as f32 / 100.0).min(1.0) } else { (self.cursor_a - dt as f32 / 300.0).max(0.0) };
         let moved = !gate && self.prev_mouse.0.is_finite() && ((mouse.0 - self.prev_mouse.0).powi(2) + (mouse.1 - self.prev_mouse.1).powi(2)).sqrt() > 5.0 * dtf.max(0.2);
         // only refreshes the timer while awake: when idle, nothing but the logo (or P/E/O) brings the buttons back
         if moved && !self.idle { self.last_active = now }
+        // bars layer + music controls: +0.08 per frame up to 1 while the mouse moves or within 6 s of activity,
+        // else −0.001 per frame down to 0.01 (moving the mouse lights them up even while the menu stays idle)
+        self.ui_a = if moved || now - self.last_active < 6000.0 { (self.ui_a + 0.08 * dtf).min(1.0) } else { (self.ui_a - 0.001 * dtf).max(0.01) };
         let pressed = down && !self.prev_down;
         if self.last_active > 0.0 { self.set_idle(now - self.last_active > IDLE_MS, now) }
         let par = self.parallax(now, mouse, (w, h));
@@ -660,6 +670,7 @@ impl Menu {
         let exit_fade = self.exit_progress(now).unwrap_or(0.0);
         // top / bottom bars: alpha 0 during the intro, FadeTo(0.4, 500) when the menu appears
         let bar_a = it.map_or(0.4, |t| 0.4 * ((t - COVER_OFF) / 500.0).clamp(0.0, 1.0) as f32);
+        let layer = cv.cmds.len();
         shade(&mut cv, 0, (54.0 * ratio) as usize, bar_a);
         shade(&mut cv, h.saturating_sub((54.0 * ratio) as usize), h, bar_a);
         // the ppy logo (`menu-copyright`) lives in the bars layer, drawn after the black cover, so it shows during the welcome sequence too
@@ -667,16 +678,19 @@ impl Menu {
             let (cw, ch) = (c.img.w as f32 / c.scale as f32 * 0.625 * ratio, c.img.h as f32 / c.scale as f32 * 0.625 * ratio);
             blit(&mut cv, c, 2.0 * ratio + cw / 2.0, h as f32 - 2.0 * ratio - ch / 2.0, ratio, 0.625, (255, 255, 255), 1.0);
         }
+        fade_from(&mut cv, layer, self.ui_a);
         if it.is_some_and(|t| t < COVER_OFF) { return cv }
+        let layer = cv.cmds.len();
         // music controls
         let vw = w as f32 / ratio;
         for (k, kind) in [(136.0, 0), (116.0, 1), (96.0, 2), (76.0, 3), (56.0, 4)] { icon(&mut cv, kind, (vw - k) * ratio, 11.0 * ratio, 7.0 * ratio) }
         self.sp.user.draw(&mut cv, now, ratio);
+        fade_from(&mut cv, layer, self.ui_a);
         // the cursor is hidden once exiting
         if self.cursor_a > 0.0 {
             let n = cv.cmds.len();
             draw_cursor_inputs(&mut cv, sprites, &self.inputs, now as i32, ratio, |x, y| (x, y));
-            for c in &mut cv.cmds[n..] { match c { Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } => *alpha *= self.cursor_a } }
+            fade_from(&mut cv, n, self.cursor_a);
         }
         if exit_fade > 0.0 { shade(&mut cv, 0, h, exit_fade) }
         cv
@@ -753,6 +767,11 @@ fn line_add(cv: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, rgb: (u8, u8, u
     cv.cmds.push(Cmd::Tris { pts: vec![p, q, r, p, r, s], rgb: [rgb.0, rgb.1, rgb.2].map(f32::from), alpha: a, additive: true });
 }
 
+/// Multiply the alpha of everything drawn since command `from` (a sprite layer's alpha).
+fn fade_from(cv: &mut Canvas, from: usize, a: f32) {
+    for c in &mut cv.cmds[from..] { match c { Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } => *alpha *= a } }
+}
+
 /// Black overlay with alpha over rows `y0..y1`.
 fn shade(cv: &mut Canvas, y0: usize, y1: usize, a: f32) { let w = cv.w as f32; cv.rect(0.0, y0 as f32, w, y1 as f32, [0.0; 3], a, false) }
 
@@ -776,6 +795,39 @@ fn icon(cv: &mut Canvas, kind: i32, cx: f32, cy: f32, r: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_and_bars_hide_on_inactivity_and_a_held_press_stays_expanded() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let sprites = Sprites::load(&skin).unwrap();
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        let audio = Audio { track: None, song_ms: 0.0, playing: false };
+        let size = (1280, 720);
+        let mut t = 0.0;
+        let mut run = |m: &mut Menu, ms: f64, mouse: (f32, f32), btn: i32| { let end = t + ms; while t < end { t += 16.0; m.update(t, mouse, btn, &[], size, &audio, false); } t };
+        // cursor width = the last sprite drawn (the cursor middle comes after the rotating cursor)
+        let cursor_w = |m: &Menu, t: f64| { let cv = m.draw(t, size, &sprites); cv.cmds.iter().rev().filter_map(|c| if let Cmd::Sprite { w, .. } = c { Some(*w) } else { None }).nth(1).unwrap() };
+        let t1 = run(&mut m, 500.0, (100.0, 600.0), 0);
+        let rest = cursor_w(&m, t1);
+        // held for 1 s: still expanded (1.3x)
+        let t1 = run(&mut m, 1000.0, (100.0, 600.0), 1);
+        assert!((cursor_w(&m, t1) / rest - 1.3).abs() < 0.01, "{} vs {}", cursor_w(&m, t1), rest);
+        let t1 = run(&mut m, 300.0, (100.0, 600.0), 0);
+        assert!((cursor_w(&m, t1) / rest - 1.0).abs() < 0.01);
+        // 5 s without input: the cursor fades out; the bars layer fades slowly (0.001 per frame) without recent activity
+        // (the menu never woke up here, so there is none)
+        run(&mut m, 5400.0, (100.0, 600.0), 0);
+        assert_eq!(m.cursor_a, 0.0);
+        run(&mut m, 2000.0, (100.0, 600.0), 0);
+        assert!(m.ui_a < 0.9 && m.ui_a > 0.01, "{}", m.ui_a);
+        // moving brings both back
+        for k in 0..10 { run(&mut m, 16.0, (100.0 + k as f32 * 20.0, 600.0), 0); }
+        assert!(m.cursor_a == 1.0 && m.ui_a == 1.0, "{} {}", m.cursor_a, m.ui_a);
+    }
 
     #[test]
     fn idle_menu_wakes_only_on_logo_click() {
