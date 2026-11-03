@@ -132,12 +132,12 @@ impl KeyBindings {
             let (iw, ih) = (img.w as f32, img.h as f32);
             cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: x.round() + iw / 2.0, cy: y.round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: col(tint), alpha, additive: false })
         };
-        // a box with its text at the top (left-aligned or centred); the border (2·H/768 px inside the box) is LightGray × the text colour,
-        // e.g. (211, 178, 0) around the gold keys (measured on a stable screenshot)
+        // a box with its text at the top (left-aligned or centred); the border (2·H/768 px inside the box) is LightGray × the text's
+        // creation colour `base` (white rows: (211,211,211), gold keys: (211,178,0)); hover recolours the text, not the border (stable screenshots)
         let bt = 2.0 * 480.0 / 768.0;
-        let boxed = |cv: &mut Canvas, img: Option<Arc<Image>>, [x, y, bw, bh]: [f32; 4], bg: [u8; 3], bg_a: f32, fg: [u8; 3], border: bool, centre: bool| {
+        let boxed = |cv: &mut Canvas, img: Option<Arc<Image>>, [x, y, bw, bh]: [f32; 4], bg: [u8; 3], bg_a: f32, fg: [u8; 3], base: [u8; 3], border: bool, centre: bool| {
             cv.rect(x * r, y * r, (x + bw) * r, (y + bh) * r, bg.map(f32::from), bg_a * a, false);
-            let bc: [f32; 3] = std::array::from_fn(|i| LIGHT_GRAY[i] as f32 * fg[i] as f32 / 255.0);
+            let bc: [f32; 3] = std::array::from_fn(|i| LIGHT_GRAY[i] as f32 * base[i] as f32 / 255.0);
             if border { for (x0, y0, x1, y1) in [(x, y, x + bw, y + bt), (x, y + bh - bt, x + bw, y + bh), (x, y + bt, x + bt, y + bh - bt), (x + bw - bt, y + bt, x + bw, y + bh - bt)] { cv.rect(x0 * r, y0 * r, x1 * r, y1 * r, bc, a, false) } }
             if let Some(t) = img { put(cv, &t, if centre { (x + bw / 2.0) * r - t.w as f32 / 2.0 } else { (x + 2.0) * r }, y * r, fg, a) }
         };
@@ -151,15 +151,15 @@ impl KeyBindings {
             let hov = self.hover == Some(row);
             if row == RESET {
                 let t = self.img(&opts.l("Options_ResetAllBindings"), 14.0, h);
-                boxed(cv, t, [x0, y, 402.0, ROW], if hov { [255, 0, 0] } else { [0; 3] }, 1.0, [255; 3], true, true);
+                boxed(cv, t, [x0, y, 402.0, ROW], if hov { [255, 0, 0] } else { [0; 3] }, 1.0, [255; 3], [255; 3], true, true);
             } else if let Some(name) = LIST[row].1.strip_prefix('_') {
                 let t = self.img(name, 16.0, h);
-                boxed(cv, t, [x0, y, 402.0, ROW], [0; 3], 1.0, [154, 205, 50], false, true);
+                boxed(cv, t, [x0, y, 402.0, ROW], [0; 3], 1.0, [154, 205, 50], [154, 205, 50], false, true);
             } else {
                 let t = self.img(LIST[row].1, 14.0, h);
-                boxed(cv, t, [x0, y, 402.0, ROW], if hov { GRAY } else { [0; 3] }, 1.0, if hov { [0; 3] } else { [255; 3] }, true, false);
+                boxed(cv, t, [x0, y, 402.0, ROW], if hov { GRAY } else { [0; 3] }, 1.0, if hov { [0; 3] } else { [255; 3] }, [255; 3], true, false);
                 let k = self.img(&bindings::display(opts.binds.key(row)), 12.0, h);
-                boxed(cv, k, [x0 + 300.0, y + 1.0, 100.0, 15.0], [0; 3], 160.0 / 255.0, [255, 215, 0], true, true);
+                boxed(cv, k, [x0 + 300.0, y + 1.0, 100.0, 15.0], [0; 3], 160.0 / 255.0, [255, 215, 0], [255, 215, 0], true, true);
             }
         }
         clip_y(&mut cv.cmds[from..], 30.0 * r, 450.0 * r);
