@@ -738,7 +738,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
                 Action::None => {}
             }
             if pause.resume_hovered() { ctx.tip.borrow_mut().set(Some(&ctx.opts.borrow().l("Player_ClickToResume")), now) }
-            hist.push(Input { t: now as i32, x: mx, y: my, keys: buttons });
+            hist.push(Input { t: now as i32, x: mx, y: my, keys: buttons | win.is_xna_down(left) as i32 * 5 | win.is_xna_down(right) as i32 * 10 });
             hist.retain(|i| i.t >= now as i32 - 600);
         }
         if paused_at.is_some() {
@@ -790,7 +790,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
             if fail.is_some() || t > session.t_end { done = true }
         }
         if let Some(f) = fail.as_mut().filter(|_| paused_at.is_none()) {
-            hist.push(Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } });
+            hist.push(Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } | win.is_xna_down(left) as i32 * 5 | win.is_xna_down(right) as i32 * 10 });
             hist.retain(|i| i.t >= now as i32 - 600);
             if f.advance(now, &engine) {
                 // the fail menu: music paused, `pause-loop`
