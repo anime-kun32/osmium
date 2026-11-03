@@ -222,7 +222,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let mut track = circles;
     if track.is_none() { match &back_to { Some(p) => loader.request(p, true), None => if let Some(p) = maps.get(idx) { loader.request(p, false) } } }
     let mut open_select = back_to.is_some();
-    let mut engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.pcm.clone()), 0.0));
+    let mut engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.music.clone()), 0.0));
     // the intro runs on the music clock (stable starts circles! with the intro; the visualiser fades in/out with its build-up and the menu
     // appears on the drop at 2558 ms): intro time 0 = song time 0, which the engine reaches after its start-up latency (and after decoding)
     if intro {
@@ -254,7 +254,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if taken.keys { keys.retain(|c| !"\u{2190}\u{2192}".contains(*c)) }
         if ctx.opts_took.get() { keys.clear() }
         let song_ms = engine.as_ref().map_or(resume_at, |e| e.song_time());
-        let len_ms = track.as_ref().map_or(0.0, |t| t.pcm.len() as f64 / 2.0 / 44.1);
+        let len_ms = track.as_ref().map_or(0.0, |t| t.music.len_ms());
         let audio = menu::Audio { track: track.as_ref(), song_ms, playing: engine.is_some() && !paused };
         let (sounds, action) = m.update(now, mouse, down, &keys, (w, h), &audio, taken.mouse);
         play(&sounds);
@@ -286,13 +286,13 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
                 notice("Play");
                 if let Some(mut e) = engine.take() { e.stop() }
                 let from = if paused && !user_stopped { resume_at } else { 0.0 };
-                engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.pcm.clone()), from));
+                engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.music.clone()), from));
                 (paused, user_stopped) = (false, false);
             }
             menu::Action::Music(Music::Pause) => {
                 notice(if paused { "Unpause" } else { "Pause" });
                 if let Some(mut e) = engine.take() { resume_at = song_ms; e.stop(); paused = true }
-                else if let Some(t) = &track { engine = Some(osu_audio::Engine::start(Some(t.pcm.clone()), resume_at)); paused = false }
+                else if let Some(t) = &track { engine = Some(osu_audio::Engine::start(Some(t.music.clone()), resume_at)); paused = false }
                 user_stopped = paused;
             }
             menu::Action::Music(Music::Stop) => {
@@ -302,7 +302,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             }
             menu::Action::Music(Music::Seek(f)) => {
                 let to = f as f64 * len_ms;
-                if let Some(mut e) = engine.take() { e.stop(); engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.pcm.clone()), to)) } else { resume_at = to }
+                if let Some(mut e) = engine.take() { e.stop(); engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.music.clone()), to)) } else { resume_at = to }
             }
             menu::Action::Music(Music::Info { permanent }) => {
                 notice(&format!("Song Info will be {}", if permanent { "permanently displayed." } else { "temporarily displayed." }));
@@ -323,7 +323,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if let Some((t, at)) = loader.poll() {
             if let Some(mut e) = engine.take() { e.stop() }
             track = t;
-            engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.pcm.clone()), at));
+            engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.music.clone()), at));
             (paused, user_stopped) = (false, false);
             if let Some(t) = &track { m.now_playing(np(t), now) }
         }
@@ -380,7 +380,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
         if let Some((t, at)) = loader.poll() {
             if let Some(mut e) = engine.take() { e.stop() }
             *track = t;
-            *engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.pcm.clone()), at));
+            *engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.music.clone()), at));
             *paused = false;
         }
         play(&sounds);
@@ -391,7 +391,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
         }
         // the preview loops from its preview point
         if let (Some(e), Some(t)) = (engine.as_mut(), track.as_ref()) {
-            if e.song_time() > t.pcm.len() as f64 / 2.0 / 44.1 - 200.0 { e.stop(); *engine = Some(osu_audio::Engine::start(Some(t.pcm.clone()), t.preview_ms)) }
+            if e.song_time() > t.music.len_ms() - 200.0 { e.stop(); *engine = Some(osu_audio::Engine::start(Some(t.music.clone()), t.preview_ms)) }
         }
         ctx.present(win, sel.draw(now, (w, h), &ctx.sprites));
         std::thread::sleep(Duration::from_millis(2));
@@ -410,7 +410,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) {
     let mut session = Session::new(&bm, mods, Opts::default());
     let first = bm.hit_objects.first().map_or(0, |o| o.time);
     let song_start = (first - 2000) as f64;
-    let music = bm.general.get("AudioFilename").and_then(|f| osu_audio::decode_music(&map_path.parent().unwrap().join(f)));
+    let music = bm.general.get("AudioFilename").and_then(|f| osu_audio::Music::open(&map_path.parent().unwrap().join(f)));
     if music.is_none() { eprintln!("warning: no music decoded (ffmpeg / AudioFilename)") }
     ctx.play_warnings(win, music.is_none());
     let scene = Scene::from_judged(&bm, mods, session.snapshot(&bm, true));

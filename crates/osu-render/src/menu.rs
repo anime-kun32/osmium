@@ -27,7 +27,7 @@ pub enum Action { None, Solo, Exit, /// a music control (top right) or its key
     Options }
 
 /// The track playing behind the menu.
-pub struct Track { pub path: PathBuf, pub bm: Beatmap, pub pcm: Arc<Vec<f32>>, pub preview_ms: f64 }
+pub struct Track { pub path: PathBuf, pub bm: Beatmap, pub music: Arc<osu_audio::Music>, pub preview_ms: f64 }
 
 /// One .osu per beatmap set folder.
 pub fn scan_maps(songs: &Path) -> Vec<PathBuf> {
@@ -39,9 +39,9 @@ pub fn scan_maps(songs: &Path) -> Vec<PathBuf> {
 
 pub fn load_track(path: &Path) -> Option<Track> {
     let bm = osu_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(path).ok()?));
-    let pcm = osu_audio::decode_music(&path.parent()?.join(bm.general.get("AudioFilename")?))?;
-    let preview_ms = bm.general.get("PreviewTime").and_then(|v| v.trim().parse::<f64>().ok()).filter(|&p| p > 0.0).unwrap_or(pcm.len() as f64 / 2.0 / 44.1 * 0.4);
-    Some(Track { path: path.to_path_buf(), bm, pcm, preview_ms })
+    let music = osu_audio::Music::open(&path.parent()?.join(bm.general.get("AudioFilename")?))?;
+    let preview_ms = bm.general.get("PreviewTime").and_then(|v| v.trim().parse::<f64>().ok()).filter(|&p| p > 0.0).unwrap_or(music.len_ms() * 0.4);
+    Some(Track { path: path.to_path_buf(), bm, music, preview_ms })
 }
 
 /// "nekodex - circles!", the intro track stable plays first: the `bgm_welcome_circles` resource is an osz2 package
@@ -52,9 +52,9 @@ pub fn intro_track(res: &[&Resources]) -> Option<Track> {
     let (name, osu) = file(".osu")?;
     let bm = osu_beatmap::parse(&String::from_utf8_lossy(osu));
     let s = osu_audio::decode_ffmpeg(&file(bm.general.get("AudioFilename").map_or(".ogg", |f| f.as_str()))?.1)?;
-    let pcm = Arc::new(s.l.iter().zip(&s.r).flat_map(|(l, r)| [*l, *r]).collect());
+    let music = Arc::new(osu_audio::Music::from_pcm(s.l.iter().zip(&s.r).flat_map(|(l, r)| [*l, *r]).collect()));
     let preview_ms = bm.general.get("PreviewTime").and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
-    Some(Track { path: PathBuf::from(name), bm, pcm, preview_ms })
+    Some(Track { path: PathBuf::from(name), bm, music, preview_ms })
 }
 
 /// Everything the menu reads from the audio side each frame.
@@ -257,11 +257,11 @@ fn fft2048(x: &mut [(f32, f32)]) {
 }
 
 /// 1024 FFT magnitudes (0..~1) of the 2048 mono samples ending at `song_ms` (BASS `FFT2048`: Hann window).
-pub fn spectrum(pcm: &[f32], song_ms: f64) -> Vec<f32> {
-    let end = (song_ms * 44.1) as i64;
-    let mut x: Vec<(f32, f32)> = (0..2048i64).map(|i| {
-        let s = end - 2048 + i;
-        let m = if s >= 0 && (s as usize) * 2 + 1 < pcm.len() { (pcm[s as usize * 2] + pcm[s as usize * 2 + 1]) * 0.5 } else { 0.0 };
+pub fn spectrum(music: &osu_audio::Music, song_ms: f64) -> Vec<f32> {
+    let mut pcm = vec![0f32; 4096];
+    music.read((song_ms * 44.1) as i64 - 2048, &mut pcm);
+    let mut x: Vec<(f32, f32)> = (0..2048usize).map(|i| {
+        let m = (pcm[i * 2] + pcm[i * 2 + 1]) * 0.5;
         (m * (0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / 2047.0).cos()), 0.0)
     }).collect();
     fft2048(&mut x);
@@ -269,12 +269,11 @@ pub fn spectrum(pcm: &[f32], song_ms: f64) -> Vec<f32> {
 }
 
 /// Peak |sample| of left / right over the 20 ms before `song_ms` (BASS `ChannelGetLevel`).
-pub fn levels(pcm: &[f32], song_ms: f64) -> (f32, f32) {
-    let end = ((song_ms * 44.1) as i64).max(0) as usize;
-    let start = end.saturating_sub(882);
-    let (mut l, mut r) = (0f32, 0f32);
-    for s in start..end { if s * 2 + 1 < pcm.len() { l = l.max(pcm[s * 2].abs()); r = r.max(pcm[s * 2 + 1].abs()) } }
-    (l, r)
+pub fn levels(music: &osu_audio::Music, song_ms: f64) -> (f32, f32) {
+    let end = ((song_ms * 44.1) as i64).max(0);
+    let mut pcm = vec![0f32; (end - (end - 882).max(0)) as usize * 2];
+    music.read((end - 882).max(0), &mut pcm);
+    pcm.chunks_exact(2).fold((0f32, 0f32), |(l, r), s| (l.max(s[0].abs()), r.max(s[1].abs())))
 }
 
 /// (phase 0..1 within the beat, beat index, beat length ms) from the map's uninherited timing points.
@@ -508,7 +507,7 @@ impl Menu {
         // top-right music controls (hidden by the intro cover; their manager is visible whenever the bars layer is)
         let (m, _) = self.music.update(now, (w as f32 / ratio, h), (mouse.0 / ratio, mouse.1 / ratio), pressed && !taken, keys, !gate, &mut sounds);
         if m != crate::music::Music::None { action = Action::Music(m) }
-        let len = audio.track.map_or(0.0, |t| t.pcm.len() as f64 / 2.0 / 44.1);
+        let len = audio.track.map_or(0.0, |t| t.music.len_ms());
         self.progress = (len > 0.0).then(|| (audio.song_ms / len) as f32);
         // ppy logo (`menu-copyright`): BottomLeft at (2, 2) from the bottom left, hover = tint and a springy scale (see `ppy_look`);
         // click (on release) opens osu.ppy.sh. shortcut: the website is not opened.
@@ -533,13 +532,13 @@ impl Menu {
         if let (Some(tr), true) = (audio.track, audio.playing) {
             tp_idx = tr.bm.timing_points.iter().filter(|p| p.time <= audio.song_ms).count().saturating_sub(1);
             if let Some((p, i, l, me)) = beat(&tr.bm, audio.song_ms) { (phase, bidx, blen, meter) = (p, i, l, me) }
-            lr = levels(&tr.pcm, audio.song_ms);
+            lr = levels(&tr.music, audio.song_ms);
             self.kiai = kiai(&tr.bm, audio.song_ms);
             lvl = (lr.0 + lr.1) * 0.5 * 0.8;
             // spectrum bars: rotate the read offset by 50 bins every 10 ms, bars rise instantly and decay by 0.95 per frame
             // FFT scaled: 2 during the intro, 1.6 after
             let gain = if covered { 2.0 } else { 1.6 };
-            let fft: Vec<f32> = spectrum(&tr.pcm, audio.song_ms).into_iter().map(|v| v * gain).collect();
+            let fft: Vec<f32> = spectrum(&tr.music, audio.song_ms).into_iter().map(|v| v * gain).collect();
             self.off_acc += dt;
             let steps = (self.off_acc / 10.0) as usize;
             self.off_acc -= steps as f64 * 10.0;

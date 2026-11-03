@@ -8,7 +8,7 @@ use osu_beatmap::{judge::{self, Event, Judged, Part}, slider::SliderInfo, Beatma
 use std::{cell::RefCell, collections::HashMap, io::Write, path::{Path, PathBuf}, sync::Arc};
 
 pub mod engine;
-pub use engine::{decode_music, Engine, Mixer};
+pub use engine::{Engine, Mixer, Music};
 
 pub const RATE: usize = 44100;
 
