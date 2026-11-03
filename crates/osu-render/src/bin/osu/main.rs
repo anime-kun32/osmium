@@ -813,8 +813,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let esc = win.is_key_pressed(Key::Escape) || win.is_xna_pressed(pause_key);
         if let Some(v) = visual.as_mut() {
             let vi = osu_render::visual::In { mouse: (mx, my), left: !taken.mouse && win.mouse_buttons() & 1 != 0, size: (w, h), started, paused: pause.active(),
-                replay: replaying || generated, skip_hovered: skip.as_ref().is_some_and(|s| s.hovered()),
-                left_key: win.is_key_pressed(Key::ArrowLeft) || win.key_repeats(Key::ArrowLeft) > 0, right_key: win.is_key_pressed(Key::ArrowRight) || win.key_repeats(Key::ArrowRight) > 0 };
+                replay: replaying || generated, skip_hovered: skip.as_ref().is_some_and(|s| s.hovered()) };
             let (sounds, changes) = v.update(now, &vi);
             // the slider's sound goes through the UI sound throttle, the checkbox's does not
             for (n, p) in sounds { if let Some(s) = ctx.bank.named(n).filter(|_| n != "sliderbar" || ctx.ui_sound()) { ctx.ui_sfx.hits(vec![osu_audio::Hit { t: 0.0, s: Arc::new(s.pitched(p)), vol: 1.0, pan: 0.0 }]) } }
