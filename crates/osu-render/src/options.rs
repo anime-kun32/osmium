@@ -1,11 +1,11 @@
 //! Options panel, ported from stable (see NOTES "Options panel"): a 40 px icon sidebar and a 274 px scrolling column
 //! (virtual units, 480 high) sliding in from the left. Labels are the English `OsuString` table read from the user's osu!.exe (`osu_assets::loc`),
 //! settings are the `osu!.cfg` / `osu!.<user>.cfg` keys with stable's defaults.
-//! shortcuts: no tooltips (so slider values and their suffixes are not shown), no skin preview widget, no version footer, text fields display only (no login / editing), no key-binding / offset
+//! shortcuts: no skin preview widget, no version footer, text fields display only (no login / editing), no key-binding / offset
 //! wizard / mania layout dialogs (their buttons only flash), changes are kept in memory (not written back to the cfg files).
 use crate::draw::{Canvas, Cmd};
 use crate::notice::out_back;
-use crate::select::text_image;
+use crate::select::wrapped_text;
 use crate::skinned::{ease_out, Sp};
 use osu_assets::{Image, Resources, SkinLookup};
 use osu_audio::{EFFECT, MASTER, MUSIC, VOLUME};
@@ -75,6 +75,8 @@ enum Kind {
 
 struct Item {
     kind: Kind, label: String, terms: Vec<String>, parent: Option<usize>, hidden: bool,
+    /// checkbox tooltip; for sliders the value suffix (the tooltip is value + suffix, none without a suffix)
+    tip: String,
     /// layout of this frame (virtual units, content coordinates before scrolling)
     x: f32, y: f32, h: f32,
     /// last click / toggle (checkbox pop, button flash), hover start (buttons)
@@ -127,6 +129,8 @@ struct Tex { full: Sp, empty: Sp, b_left: Sp, b_mid: Sp, b_right: Sp }
 pub struct Options {
     items: Vec<Item>,
     pub cfg: Cfg,
+    /// English `OsuString` table (key → text, `\n` as newlines)
+    loc: HashMap<String, String>,
     tex: Option<Tex>,
     fonts: HashMap<Face, fontdue::Font>,
     text: HashMap<(Face, String, u32, u32), Arc<Image>>,
@@ -157,16 +161,16 @@ impl Tree<'_> {
     fn push(&mut self, kind: Kind, label: String, terms: Vec<String>) -> usize {
         let parent = match kind { Kind::Section { .. } => None, Kind::Sub => self.sec, _ => self.sub };
         let terms = terms.into_iter().chain([label.clone()]).map(|t| t.to_lowercase()).collect();
-        self.items.push(Item { kind, label, terms, parent, hidden: false, x: 0.0, y: 0.0, h: 0.0, t_click: f64::MIN, t_hover: None, nub: (f32::NAN, 0.0), pending: None });
+        self.items.push(Item { kind, label, terms, parent, hidden: false, tip: String::new(), x: 0.0, y: 0.0, h: 0.0, t_click: f64::MIN, t_hover: None, nub: (f32::NAN, 0.0), pending: None });
         self.items.len() - 1
     }
     fn section(&mut self, key: &str, icon: u32) { let l = self.l(key); let i = self.push(Kind::Section { icon: char::from_u32(icon).unwrap_or(' ') }, l, vec![key.into()]); self.sec = Some(i); self.adv = false }
     fn sub(&mut self, key: &str, extra: &[&str], adv: bool) { let l = self.l(key); let i = self.push(Kind::Sub, l, std::iter::once(key.to_string()).chain(extra.iter().map(|s| s.to_string())).collect()); self.sub = Some(i); self.adv = adv }
     /// checkbox labelled by an `OsuString`; its tooltip (search term) is the next table entry
-    fn check(&mut self, label: &str, key: &'static str, def: bool) { let (l, tip) = (self.l(label), self.next.get(label).cloned().unwrap_or_default()); self.push(Kind::Check { key, def }, l, vec![label.into(), tip]); }
-    fn check_lit(&mut self, label: &str, tip: &str, key: &'static str, def: bool) { self.push(Kind::Check { key, def }, label.into(), vec![tip.into()]); }
+    fn check(&mut self, label: &str, key: &'static str, def: bool) { let (l, tip) = (self.l(label), self.next.get(label).cloned().unwrap_or_default()); let i = self.push(Kind::Check { key, def }, l, vec![label.into(), tip.clone()]); self.items[i].tip = tip }
+    fn check_lit(&mut self, label: &str, tip: &str, key: &'static str, def: bool) { let i = self.push(Kind::Check { key, def }, label.into(), vec![tip.into()]); self.items[i].tip = tip.into() }
     #[allow(clippy::too_many_arguments)]
-    fn slider(&mut self, label: &str, key: &'static str, def: f64, min: f64, max: f64, int: bool, live: bool) { let l = self.l(label); self.push(Kind::Slider { key, def, min, max, int, live }, l, vec![label.into()]); }
+    fn slider(&mut self, label: &str, key: &'static str, def: f64, min: f64, max: f64, int: bool, live: bool, suffix: &str) { let l = self.l(label); let i = self.push(Kind::Slider { key, def, min, max, int, live }, l, vec![label.into()]); self.items[i].tip = suffix.into() }
     fn drop(&mut self, label: &str, key: &'static str, def: &str, opts: Vec<(String, String)>) {
         let l = self.l(label);
         let terms = std::iter::once(label.to_string()).chain(opts.iter().map(|o| o.0.clone())).collect();
@@ -228,7 +232,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
     t.check_lit("Render at native resolution", &tip, "Letterboxing", true);
     let letterbox = cfg.bool("Letterboxing", cfg.bool("Fullscreen", true));
     for (l, k) in [("Options_Graphics_LetterboxPositionX", "LetterboxPositionX"), ("Options_Graphics_LetterboxPositionY", "LetterboxPositionY")] {
-        t.slider(l, k, 0.0, -100.0, 100.0, true, false);
+        t.slider(l, k, 0.0, -100.0, 100.0, true, false, "%");
         let it = t.items.last_mut().unwrap();
         it.hidden = !letterbox;
         it.terms.extend(["letterboxing".into(), "offset".into()]);
@@ -247,30 +251,31 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
 
     t.section("Options_TabGameplay", 0xf10c);
     t.sub("Options_General", &[], false);
-    t.slider("FunSpoiler_BackgroundDim", "DimLevel", 80.0, 0.0, 100.0, true, true);
+    t.slider("FunSpoiler_BackgroundDim", "DimLevel", 80.0, 0.0, 100.0, true, true, "%");
     t.check("Options_HateFun", "IHateHavingFun", false);
     t.check_lit("Show leaderboard during gameplay", "Affects both solo and multiplayer.", "ScoreboardVisible", true);
     let o = t.opts(&[("Options_Graphics_Progress1", "Pie"), ("Options_Graphics_Progress2", "TopRight"), ("Options_Graphics_Progress3", "BottomRight"), ("Options_Graphics_Progress4", "Bottom")]);
     t.drop("Options_Graphics_Progress", "ProgressBarType", "Pie", o);
     let o = t.opts(&[("Options_Graphics_Meter0", "None"), ("General_Colour", "Colour"), ("Options_Graphics_Meter2", "Error")]);
     t.drop("Options_TabSkin_ScoreMeter", "ScoreMeter", "Error", o);
-    t.slider("Options_ScoreMeterScale", "ScoreMeterScale", 1.0, 0.5, 5.0, false, true);
+    t.slider("Options_ScoreMeterScale", "ScoreMeterScale", 1.0, 0.5, 5.0, false, true, "x");
     for (l, k, d) in [("Options_KeyOverlay", "KeyOverlay", false), ("Options_Gameplay_Hidden_Approach", "HiddenShowFirstApproach", true), ("Options_ScaleManiaSpeedWithBPM", "ManiaSpeedBPMScale", false), ("Options_UsePerBeatmapManiaSpeed", "UsePerBeatmapManiaSpeed", false)] { t.check(l, k, d) }
     t.sub("Options_SongSelect", &["difficulty"], false);
-    t.slider("Options_Gameplay_MinimumStars", "DisplayStarsMinimum", 0.0, 0.0, 10.0, false, false);
-    t.slider("Options_Gameplay_MaximumStars", "DisplayStarsMaximum", 10.0, 0.0, 10.0, false, false);
+    let stars = format!(" {}", t.l("Options_Gameplay_Stars"));
+    t.slider("Options_Gameplay_MinimumStars", "DisplayStarsMinimum", 0.0, 0.0, 10.0, false, false, &stars);
+    t.slider("Options_Gameplay_MaximumStars", "DisplayStarsMaximum", 10.0, 0.0, 10.0, false, false, "");
 
     t.section("Options_TabAudio", 0xf026);
     t.sub("Options_Audio_Device", &[], false);
     t.drop("Options_Audio_AudioDevice", "AudioDevice", "", vec![(t.l("General_Default"), String::new())]);
     t.check_lit("Audio compatibility mode", "Use legacy audio engine (higher latency but more compatible)", "AudioCompatibility", false);
     t.sub("Options_Audio_Volume", &[], false);
-    t.slider("Options_Audio_Master", "VolumeUniversal", 100.0, 0.0, 100.0, true, true);
-    t.slider("Options_Audio_Music", "VolumeMusic", 80.0, 0.0, 100.0, true, true);
-    t.slider("Options_Audio_Effect", "VolumeEffect", 80.0, 0.0, 100.0, true, true);
+    t.slider("Options_Audio_Master", "VolumeUniversal", 100.0, 0.0, 100.0, true, true, "%");
+    t.slider("Options_Audio_Music", "VolumeMusic", 80.0, 0.0, 100.0, true, true, "%");
+    t.slider("Options_Audio_Effect", "VolumeEffect", 80.0, 0.0, 100.0, true, true, "%");
     t.check("FunSpoiler_Hitsounds", "IgnoreBeatmapSamples", false);
     adv_sub!("Options_Audio_Offset", &[]);
-    t.slider("OptionsOffsetWizard_UniversalOffset", "Offset", 0.0, -300.0, 300.0, true, true);
+    t.slider("OptionsOffsetWizard_UniversalOffset", "Offset", 0.0, -300.0, 300.0, true, true, "ms");
     t.button("Options_Audio_OffsetWizard", BLUE);
 
     t.section("Options_TabSkin", 0xf1fc);
@@ -282,13 +287,13 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
     let n = t.items.len();
     for i in n - 3..n { adv.push(i) }
     for (l, k, d) in [("Options_TabSkin_IgnoreBeatmapSkins", "IgnoreBeatmapSkins", false), ("Options_UseSkinSamples", "SkinSamples", true), ("Options_UseTaikoSkin", "UseTaikoSkin", false), ("Options_UseSkinCursor", "UseSkinCursor", false)] { t.check(l, k, d) }
-    t.slider("Options_CursorSize", "CursorSize", 1.0, 0.1, 2.0, false, true);
+    t.slider("Options_CursorSize", "CursorSize", 1.0, 0.1, 2.0, false, true, "x");
     t.check("Options_AutomaticCursorSizing", "AutomaticCursorSizing", false);
     t.check("Options_ComboColourSliderBall", "ComboColourSliderBall", true);
 
     t.section("Options_TabInput", 0xf11b);
     t.sub("Options_Input_Mouse", &[], false);
-    t.slider("Options_Input_MouseSensitivity", "MouseSpeed", 1.0, 0.1, 6.0, false, false);
+    t.slider("Options_Input_MouseSensitivity", "MouseSpeed", 1.0, 0.1, 6.0, false, false, "x");
     t.check("Options_Input_RawInput", "RawInput", false);
     t.check("Options_Input_AbsoluteToOsuWindow", "AbsoluteToOsuWindow", cfg.bool("RawInput", false));
     let o = t.opts(&[("General_Never", "Never"), ("Options_Input_ConfineMouse_Fullscreen", "Fullscreen"), ("General_Always", "Always")]);
@@ -344,7 +349,8 @@ impl Options {
         let fonts = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
             .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
         let n = items.len();
-        Self { items, cfg, tex, fonts, text: HashMap::new(), title, open: false, first: true, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
+        let loc = loc.into_iter().map(|(k, v)| (k, v.replace("\\n", "\n"))).collect();
+        Self { items, cfg, loc, tex, fonts, text: HashMap::new(), title, open: false, first: true, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
             active: None, active_t: vec![f64::MIN; n], drag: None, drop: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0) }
     }
@@ -368,28 +374,7 @@ impl Options {
         let key = (face, s.to_string(), (pt * 16.0) as u32, wrap.map_or(0, |w| w as u32));
         if let Some(i) = self.text.get(&key) { return Some(i.clone()) }
         let font = self.fonts.get(&face)?;
-        let px = pt * 4.0 / 3.0;
-        let max = wrap.map(|w| w * h / 480.0);
-        let mut lines = vec![];
-        for para in s.split('\n') {
-            let mut cur = String::new();
-            for word in para.split(' ') {
-                let cand = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
-                let wpx: f32 = cand.chars().map(|c| font.metrics(c, px).advance_width).sum();
-                if max.is_some_and(|m| wpx > m) && !cur.is_empty() { lines.push(std::mem::replace(&mut cur, word.to_string())) } else { cur = cand }
-            }
-            lines.push(cur);
-        }
-        let imgs: Vec<Image> = lines.iter().filter_map(|l| text_image(font, if l.is_empty() { " " } else { l }, px)).collect();
-        let (w, hh) = (imgs.iter().map(|i| i.w).max()?, imgs.iter().map(|i| i.h).sum::<u32>());
-        let mut rgba = vec![255u8; (w * hh * 4) as usize];
-        for p in rgba.chunks_mut(4) { p[3] = 0 }
-        let mut y0 = 0;
-        for im in &imgs {
-            for y in 0..im.h { let d = ((y0 + y) * w * 4) as usize; let s = (y * im.w * 4) as usize; rgba[d..d + (im.w * 4) as usize].copy_from_slice(&im.rgba[s..s + (im.w * 4) as usize]) }
-            y0 += im.h;
-        }
-        let img = Arc::new(Image { w, h: hh, rgba });
+        let img = Arc::new(wrapped_text(font, s, pt * 4.0 / 3.0, wrap.map(|w| w * h / 480.0))?);
         self.text.insert(key, img.clone());
         Some(img)
     }
@@ -405,6 +390,27 @@ impl Options {
         match &self.items[i].kind {
             Kind::Slider { key, def, min, max, .. } => self.items[i].pending.unwrap_or_else(|| self.cfg.num(key, *def)).clamp(*min, *max),
             _ => 0.0,
+        }
+    }
+
+    /// English text of an `OsuString` key (the key itself when missing)
+    pub fn l(&self, k: &str) -> String { self.loc.get(k).cloned().unwrap_or_else(|| k.to_string()) }
+
+    /// Tooltip of the hovered row (the panel puts the row's tooltip on its background sprite). Sliders show their value as stable
+    /// formats it ("0" for int settings, else "0.##") plus the suffix.
+    pub fn tooltip(&self) -> Option<String> {
+        let j = self.hover.filter(|_| self.open)?;
+        let tip = &self.items[j].tip;
+        if tip.is_empty() { return None }
+        match self.items[j].kind {
+            Kind::Check { .. } => Some(tip.clone()),
+            // + 0.0 turns -0 into 0 (.NET 3.5 prints "0")
+            Kind::Slider { int: true, .. } => Some(format!("{}{tip}", self.value(j).round() + 0.0)),
+            Kind::Slider { .. } => {
+                let v = format!("{:.2}", (self.value(j) * 100.0).round() / 100.0 + 0.0);
+                Some(format!("{}{tip}", v.trim_end_matches('0').trim_end_matches('.')))
+            }
+            _ => None,
         }
     }
 

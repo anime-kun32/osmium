@@ -74,7 +74,7 @@ fn main() {
             // the mouse wiggles during the first 1.5 s (wakes the menu), then rests
             let mouse = if t < 1500.0 { (w as f32 / 2.0 + (t as f32 * 0.5).sin() * 40.0, h as f32 / 2.0 + 120.0) } else { (w as f32 * 0.8, h as f32 * 0.7) };
             let song = track.as_ref().map_or(0.0, |tr| tr.preview_ms + t);
-            m.update(t, mouse, 0, &[], (w, h), &menu::Audio { track: track.as_ref(), song_ms: song, playing: track.is_some() });
+            m.update(t, mouse, 0, &[], (w, h), &menu::Audio { track: track.as_ref(), song_ms: song, playing: track.is_some() }, false);
             t += 16.6;
         }
         std::fs::write(&a[2], to_ppm(&m.render(t, (w, h), &sprites), w, h)).expect("write");

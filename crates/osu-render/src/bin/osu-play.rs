@@ -8,13 +8,17 @@
 use osu_render::window::{KeyCode as Key, Window};
 use osu_assets::{Resources, SkinLookup};
 use osu_beatmap::judge::{Input, Opts, Session};
-use osu_render::{menu, options::{self, Options}, volume::{self, Volume}, Scene};
+use osu_render::{menu, notification::{self, Notifications}, options::{self, Options}, volume::{self, Volume}, Scene};
 use std::{cell::RefCell, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
 
 /// `vol`: the volume overlay, on the `t0` clock (shared by every screen so its timers survive screen changes)
 struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: Arc<osu_render::skinned::Sprites>, mods: i32, vol: RefCell<Volume>, t0: Instant,
     /// centre message box (e.g. for the DisableMouseButtons toggle, F10)
     notice: RefCell<osu_render::notice::Notice>,
+    /// global tooltip, fed from the options panel's hovered row (the only tooltip source ported)
+    tip: RefCell<osu_render::tooltip::Tooltip>,
+    /// bottom-right notifications; `warned_mouse`: the DisableMouseButtons reminder was shown (once per run, like stable)
+    notes: RefCell<Notifications>, warned_mouse: std::cell::Cell<bool>,
     /// options panel; its `cfg` holds every setting (osu!.cfg + osu!.<user>.cfg)
     opts: RefCell<Options>,
     /// the panel took this frame's input (screens then ignore their keys too)
@@ -38,6 +42,13 @@ impl Ctx<'_> {
         let oi = options::In { mouse: win.get_mouse_pos(), left: win.mouse_buttons() & 1 != 0, wheel: win.wheel(), typed: if ctrl { "" } else { win.typed() },
             backspace: hit(Key::Backspace), escape: win.is_key_pressed(Key::Escape), left_key: hit(Key::ArrowLeft), right_key: hit(Key::ArrowRight) };
         let (sounds, took) = o.update(now, &oi, win.get_size());
+        self.tip.borrow_mut().set(o.tooltip().as_deref(), now);
+        // notifications: blocked in play only with PopupDuringGameplay off (shortcut: stable blocks from the first object on, not the whole play)
+        let playing = mode == volume::Mode::Play;
+        let (act, on_note) = self.notes.borrow_mut().update(now, win.get_mouse_pos(), win.mouse_buttons() & 1 != 0, win.get_size(), playing && !o.cfg.bool("PopupDuringGameplay", true), playing);
+        // Music / master back to their defaults if 0
+        if act == Some("restore-volume") { for (i, d) in [(osu_audio::MUSIC, 80), (osu_audio::MASTER, 100)] { if osu_audio::VOLUME[i].load(Relaxed) == 0 { osu_audio::VOLUME[i].store(d, Relaxed) } } }
+        let took = took || (on_note && !playing);
         // Ctrl+O is the panel's: the menu must not also see its O key
         let took = took || ctrl_o;
         self.opts_took.set(took);
@@ -52,6 +63,21 @@ impl Ctx<'_> {
         volume::Taken { keys: taken.keys || took, mouse: taken.mouse || took }
     }
 
+    /// Player load: audio failure, the DisableMouseButtons reminder (once), music or master volume at 0.
+    fn play_warnings(&self, win: &Window, no_audio: bool) {
+        let (now, h) = (self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+        let o = self.opts.borrow();
+        let mut n = self.notes.borrow_mut();
+        // shortcut: stable returns to song select here; the port plays on without music
+        if no_audio { n.show_default(&o.l("Player_CantLoadAudio"), now, h) }
+        if o.cfg.bool("MouseDisableButtons", false) && !self.warned_mouse.replace(true) {
+            n.show(&o.l("InputManager_MouseButtonsDisabledWarning").replace("{0}", "F10"), notification::BEIGE, 10000.0, None, now, h);
+        }
+        if osu_audio::VOLUME[osu_audio::MUSIC].load(Relaxed) == 0 || osu_audio::VOLUME[osu_audio::MASTER].load(Relaxed) == 0 {
+            n.show(&o.l("Player_MusicVolumeWarning"), notification::RED, 5000.0, Some("restore-volume"), now, h);
+        }
+    }
+
     fn present(&self, win: &mut Window, mut cv: osu_render::draw::Canvas) {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         // global binding: DisableMouseButtons, F10 by default
@@ -62,8 +88,11 @@ impl Ctx<'_> {
             self.notice.borrow_mut().show(&format!("Mouse buttons are {}.", if off { "disabled" } else { "enabled" }), 1000.0, now, cv.h as f32);
         }
         self.opts.borrow_mut().draw(&mut cv, now);
+        self.notes.borrow_mut().draw(&mut cv, now);
         self.notice.borrow_mut().draw(&mut cv, now);
         self.vol.borrow_mut().draw(&mut cv, now);
+        // after the cursor
+        self.tip.borrow_mut().draw(&mut cv, now, win.get_mouse_pos());
         win.present(&cv);
     }
 }
@@ -89,7 +118,7 @@ fn main() {
     let vol = Volume::new(&skin, &builtin);
     let opts = Options::new(inst, &skin, &builtin);
     load_volumes(&opts.cfg);
-    let ctx = Ctx { inst, builtin: &builtin, sprites: Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites")), mods, vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), opts: RefCell::new(opts), opts_took: Default::default(), bank: osu_audio::Bank::new(None, None, &builtin) };
+    let ctx = Ctx { inst, builtin: &builtin, sprites: Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites")), mods, vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts: RefCell::new(opts), opts_took: Default::default(), bank: osu_audio::Bank::new(None, None, &builtin) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(&["welcome", "seeya", "menuhit", "menuclick", "menuback", "heartbeat", "menu-play-click", "menu-edit-click", "menu-freeplay-click",
         "menu-multiplayer-click", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar"]);
@@ -145,14 +174,14 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if w == 0 || h == 0 { std::thread::sleep(Duration::from_millis(16)); continue }
         let mouse = win.get_mouse_pos();
         let taken = ctx.volume(win, volume::Mode::Menu, &sfx, bank);
-        let down = if taken.mouse { 0 } else { win.mouse_buttons() };
+        let down = win.mouse_buttons();
         let mut keys = vec![];
         for (k, c) in [(Key::KeyP, 'p'), (Key::KeyE, 'e'), (Key::KeyO, 'o'), (Key::KeyQ, 'q'), (Key::Escape, '\x1b')] { if win.is_key_pressed(k) { keys.push(c) } }
         if ctx.opts_took.get() { keys.clear() }
         let song_ms = engine.as_ref().map_or(resume_at, |e| e.song_time());
         let len_ms = track.as_ref().map_or(0.0, |t| t.pcm.len() as f64 / 2.0 / 44.1);
         let audio = menu::Audio { track: track.as_ref(), song_ms, playing: engine.is_some() && !paused };
-        let (sounds, action) = m.update(now, mouse, down, &keys, (w, h), &audio);
+        let (sounds, action) = m.update(now, mouse, down, &keys, (w, h), &audio, taken.mouse);
         play(&sounds);
         let mut next_track = None;
         match action {
@@ -220,7 +249,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
         // arrows the volume overlay used are not song-select navigation
         if taken.keys { keys.retain(|c| !"udlr".contains(*c)) }
         if ctx.opts_took.get() { keys.clear() }
-        let (sounds, action) = sel.update(now, win.get_mouse_pos(), if taken.mouse { 0 } else { win.mouse_buttons() }, &keys, (w, h));
+        let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), &keys, (w, h), taken.mouse);
         if action == Action::Preview {
             if let Some(mut e) = engine.take() { e.stop() }
             *track = sel.selected().and_then(|d| menu::load_track(&d.path));
@@ -256,6 +285,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) {
     let song_start = (first - 2000) as f64;
     let music = bm.general.get("AudioFilename").and_then(|f| osu_audio::decode_music(&map_path.parent().unwrap().join(f)));
     if music.is_none() { eprintln!("warning: no music decoded (ffmpeg / AudioFilename)") }
+    ctx.play_warnings(win, music.is_none());
     let scene = Scene::from_judged(&bm, mods, session.snapshot(&bm, true));
 
     // render thread: always draws the latest snapshot it was handed

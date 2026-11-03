@@ -69,7 +69,10 @@ impl SongSelect {
     fn row_of(&self, sel: (usize, usize)) -> usize { self.rows().iter().position(|&r| r == sel).unwrap_or(0) }
 
     /// `keys`: ↑ ↓ (difficulty, crossing sets), ← → (set), `\n` play, `\x1b` back. Returns the sounds to play and the requested action.
-    pub fn update(&mut self, now: f64, mouse: (f32, f32), buttons: i32, keys: &[char], (w, h): (usize, usize)) -> (Vec<&'static str>, Action) {
+    /// `buttons`: raw held mouse buttons (the cursor expands on any); `taken`: an overlay took the mouse, so no clicks here.
+    pub fn update(&mut self, now: f64, mouse: (f32, f32), buttons: i32, keys: &[char], (w, h): (usize, usize), taken: bool) -> (Vec<&'static str>, Action) {
+        let raw = buttons;
+        let buttons = if taken { 0 } else { buttons };
         let ratio = h as f32 / 480.0;
         let dt = (now - self.prev_t).clamp(0.0, 100.0);
         self.prev_t = now;
@@ -105,7 +108,7 @@ impl SongSelect {
         }
         let target = self.row_of(self.sel) as f32;
         self.scroll += (target - self.scroll) * (1.0 - 0.9f32.powf(dt as f32 / (1000.0 / 60.0)));
-        self.inputs.push(Input { t: now as i32, x: mouse.0, y: mouse.1, keys: buttons });
+        self.inputs.push(Input { t: now as i32, x: mouse.0, y: mouse.1, keys: raw });
         let cut = self.inputs.partition_point(|i| (i.t as f64) < now - 700.0);
         self.inputs.drain(..cut.saturating_sub(1));
         (sounds, action)
@@ -191,6 +194,30 @@ pub(crate) fn text_image(font: &fontdue::Font, s: &str, px: f32) -> Option<Image
         x += m.advance_width;
     }
     Some(Image { w: iw as u32, h: ih as u32, rgba })
+}
+
+/// `text_image` lines split at '\n' and word-wrapped to `max` px, stacked top to bottom.
+pub(crate) fn wrapped_text(font: &fontdue::Font, s: &str, px: f32, max: Option<f32>) -> Option<Image> {
+    let mut lines = vec![];
+    for para in s.split('\n') {
+        let mut cur = String::new();
+        for word in para.split(' ') {
+            let cand = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+            let wpx: f32 = cand.chars().map(|c| font.metrics(c, px).advance_width).sum();
+            if max.is_some_and(|m| wpx > m) && !cur.is_empty() { lines.push(std::mem::replace(&mut cur, word.to_string())) } else { cur = cand }
+        }
+        lines.push(cur);
+    }
+    let imgs: Vec<Image> = lines.iter().filter_map(|l| text_image(font, if l.is_empty() { " " } else { l }, px)).collect();
+    let (w, hh) = (imgs.iter().map(|i| i.w).max()?, imgs.iter().map(|i| i.h).sum::<u32>());
+    let mut rgba = vec![255u8; (w * hh * 4) as usize];
+    for p in rgba.chunks_mut(4) { p[3] = 0 }
+    let mut y0 = 0;
+    for im in &imgs {
+        for y in 0..im.h { let d = ((y0 + y) * w * 4) as usize; let s = (y * im.w * 4) as usize; rgba[d..d + (im.w * 4) as usize].copy_from_slice(&im.rgba[s..s + (im.w * 4) as usize]) }
+        y0 += im.h;
+    }
+    Some(Image { w, h: hh, rgba })
 }
 
 #[cfg(test)]

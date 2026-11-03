@@ -9,10 +9,12 @@ pub mod window;
 pub mod hitcircle;
 pub mod menu;
 pub mod notice;
+pub mod notification;
 pub mod options;
 pub mod select;
 pub mod skinned;
 pub mod slider_body;
+pub mod tooltip;
 pub mod volume;
 use osu_beatmap::{difficulty, judge::{self, Input, Judged, Part}, slider::SliderInfo, stacking, Beatmap, Kind};
 

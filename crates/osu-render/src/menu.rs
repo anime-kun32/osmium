@@ -331,9 +331,11 @@ impl Menu {
         }
     }
 
-    /// Advance the menu to `now` (ms of wall time). `mouse` in window pixels, `buttons` = held mouse buttons (bit 0 left: clicks; any bit expands the cursor), `keys` = characters pressed this frame (p, e, o, q, `\x1b` for escape).
+    /// Advance the menu to `now` (ms of wall time). `mouse` in window pixels, `buttons` = held mouse buttons (bit 0 left: clicks; any bit expands the cursor), `taken`: an overlay took the mouse (no clicks here, the cursor still expands), `keys` = characters pressed this frame (p, e, o, q, `\x1b` for escape).
     /// Returns the sounds to play and the requested action.
-    pub fn update(&mut self, now: f64, mouse: (f32, f32), buttons: i32, keys: &[char], (w, h): (usize, usize), audio: &Audio) -> (Vec<&'static str>, Action) {
+    pub fn update(&mut self, now: f64, mouse: (f32, f32), buttons: i32, keys: &[char], (w, h): (usize, usize), audio: &Audio, taken: bool) -> (Vec<&'static str>, Action) {
+        // stable expands the cursor on any raw press, before input reaches a screen
+        let raw = buttons;
         let ratio = h as f32 / 480.0;
         let dt = (now - self.prev_t).clamp(0.0, 100.0);
         let dtf = (dt / (1000.0 / 60.0)) as f32;
@@ -345,7 +347,7 @@ impl Menu {
         let covered = it.is_some_and(|t| t < COVER_OFF);
         // activity: the mouse moved more than 5 px per frame or something was clicked
         let gate = covered || self.exit_at.is_some();
-        let (buttons, keys) = if gate { (0, &[][..]) } else { (buttons, keys) };
+        let (buttons, keys) = if gate { (0, &[][..]) } else { (if taken { 0 } else { buttons }, keys) };
         let down = buttons & 1 != 0;
         // the cursor is hidden while covered and in Exit mode; linear fades from the current alpha
         self.cursor_a = if gate { (self.cursor_a - dt as f32 / 300.0).max(0.0) } else { (self.cursor_a + dt as f32 / 100.0).min(1.0) };
@@ -509,7 +511,7 @@ impl Menu {
         self.shocks.retain(|s| now - s.0 < 1000.0);
         self.clicks.retain(|c| now - c.1 < 500.0);
         // cursor history
-        self.inputs.push(Input { t: now as i32, x: mouse.0, y: mouse.1, keys: buttons });
+        self.inputs.push(Input { t: now as i32, x: mouse.0, y: mouse.1, keys: if gate { 0 } else { raw } });
         let cut = self.inputs.partition_point(|i| (i.t as f64) < now - 700.0);
         self.inputs.drain(..cut.saturating_sub(1));
         (sounds, action)
@@ -724,17 +726,21 @@ mod tests {
         let audio = Audio { track: None, song_ms: 0.0, playing: false };
         let size = (1280, 720);
         // sweep the mouse and click away from the logo: still idle
-        for i in 0..60 { m.update(i as f64 * 16.0, (50.0 + i as f32 * 20.0, 700.0), (i % 10 == 5) as i32, &[], size, &audio); }
+        for i in 0..60 { m.update(i as f64 * 16.0, (50.0 + i as f32 * 20.0, 700.0), (i % 10 == 5) as i32, &[], size, &audio, false); }
         assert!(m.idle);
-        m.update(1000.0, (640.0, 360.0), 0, &[], size, &audio);
-        let (sounds, action) = m.update(1016.0, (640.0, 360.0), 1, &[], size, &audio);
+        // a press an overlay took: no click on the logo, but the cursor still sees it (it expands)
+        m.update(984.0, (640.0, 360.0), 0, &[], size, &audio, false);
+        let (sounds, _) = m.update(992.0, (640.0, 360.0), 1, &[], size, &audio, true);
+        assert!(m.idle && sounds.is_empty() && m.inputs.last().unwrap().keys == 1);
+        m.update(1000.0, (640.0, 360.0), 0, &[], size, &audio, false);
+        let (sounds, action) = m.update(1016.0, (640.0, 360.0), 1, &[], size, &audio, false);
         assert!(!m.idle);
         assert_eq!((sounds, action), (vec!["menuhit"], Action::None));
         // after the logo moved left, a click where it overlaps the Play button hits the logo (Play tier), not the button underneath
-        for i in 0..40 { m.update(1032.0 + i as f64 * 16.0, (565.0, 210.0), 0, &[], size, &audio); }
+        for i in 0..40 { m.update(1032.0 + i as f64 * 16.0, (565.0, 210.0), 0, &[], size, &audio, false); }
         assert_eq!(m.tier, Tier::Main);
         assert!(m.hover.iter().all(|h| !h.on), "button hovered through the logo");
-        let (sounds, _) = m.update(1700.0, (565.0, 210.0), 1, &[], size, &audio);
+        let (sounds, _) = m.update(1700.0, (565.0, 210.0), 1, &[], size, &audio, false);
         assert_eq!((m.tier, sounds), (Tier::Play, vec!["menu-play-click"]));
     }
 
@@ -748,20 +754,20 @@ mod tests {
         let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
         let audio = Audio { track: None, song_ms: 0.0, playing: false };
         let size = (1280, 720);
-        m.update(0.0, (640.0, 360.0), 0, &[], size, &audio);
-        m.update(16.0, (640.0, 360.0), 1, &[], size, &audio); // wake
-        for i in 0..40 { m.update(32.0 + i as f64 * 16.0, (640.0, 700.0), 0, &[], size, &audio); }
+        m.update(0.0, (640.0, 360.0), 0, &[], size, &audio, false);
+        m.update(16.0, (640.0, 360.0), 1, &[], size, &audio, false); // wake
+        for i in 0..40 { m.update(32.0 + i as f64 * 16.0, (640.0, 700.0), 0, &[], size, &audio, false); }
         let exit = m.sp.buttons.iter().position(|b| b.0 == "exit").unwrap();
         assert!(m.btn_state(exit, 700.0).0 > 0.99);
-        let (_, action) = m.update(700.0, (640.0, 700.0), 0, &['q'], size, &audio);
+        let (_, action) = m.update(700.0, (640.0, 700.0), 0, &['q'], size, &audio, false);
         assert_eq!(action, Action::Exit);
         assert_eq!(m.clicks.len(), 1);
         // the cursor fades out over 300 ms; a hovered button's offset stays where the collapse froze it
         assert!(m.hover.iter().all(|h| h.frozen.is_some()));
         m.hover[exit].frozen = Some((20.0, 1.0));
-        for i in 1..=9 { m.update(700.0 + i as f64 * 16.0, (640.0, 700.0), 0, &[], size, &audio); }
+        for i in 1..=9 { m.update(700.0 + i as f64 * 16.0, (640.0, 700.0), 0, &[], size, &audio, false); }
         assert!((m.cursor_a - 0.52).abs() < 0.03, "{}", m.cursor_a); // 144 ms in
-        for i in 10..=20 { m.update(700.0 + i as f64 * 16.0, (640.0, 700.0), 0, &[], size, &audio); }
+        for i in 10..=20 { m.update(700.0 + i as f64 * 16.0, (640.0, 700.0), 0, &[], size, &audio, false); }
         assert_eq!(m.cursor_a, 0.0);
         assert_eq!(m.hover[exit].dx(1000.0), 20.0);
         for i in 0..m.btn.len() {
@@ -782,14 +788,14 @@ mod tests {
         let paused = Audio { track: None, song_ms: 0.0, playing: false };
         let size = (1280, 720);
         // hovering the cookie under the welcome cover: no hover, no pop
-        for i in 0..60 { m.update(i as f64 * 16.0, (640.0, 360.0), 0, &[], size, &paused); }
+        for i in 0..60 { m.update(i as f64 * 16.0, (640.0, 360.0), 0, &[], size, &paused, false); }
         assert!(!m.hover_logo && m.pop == 0.0);
         // after the intro, music paused, cursor on the cookie: a shockwave and a heartbeat every second once 16 s in
         let (mut shocks, mut beats) = (0, 0);
         let mut t = 3000.0;
         while t < 20000.0 {
             let before = m.beat;
-            let (sounds, _) = m.update(t, (640.0, 360.0), 0, &[], size, &paused);
+            let (sounds, _) = m.update(t, (640.0, 360.0), 0, &[], size, &paused, false);
             if m.beat != before { shocks += 1; assert!(m.shocks.last().is_some_and(|s| s.0 == t)) }
             beats += sounds.iter().filter(|s| **s == "heartbeat").count();
             t += 16.0;
@@ -815,7 +821,7 @@ mod tests {
             let song = 10500.0 + t;
             let f0 = m.flashes.map(|f| f.0);
             let n = m.stars.len();
-            m.update(t, (640.0, 700.0), 0, &[], (1280, 720), &Audio { track: Some(&track), song_ms: song, playing: true });
+            m.update(t, (640.0, 700.0), 0, &[], (1280, 720), &Audio { track: Some(&track), song_ms: song, playing: true }, false);
             spawned += m.stars.len().saturating_sub(n);
             let (l, r) = (m.flashes[0].0 != f0[0], m.flashes[1].0 != f0[1]);
             if song < 12993.0 { if l || r { assert!(l && r, "outside kiai both sides flash together"); both += 1 } }
