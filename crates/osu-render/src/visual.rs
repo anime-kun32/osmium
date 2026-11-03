@@ -10,7 +10,9 @@
 //! hidden (and not on the skip button) keeps it open, else it closes once the open time ran out: to 45 (peek) or 0 (hidden),
 //! 400 ms ease in when that moves it up, 600 ms OutBounce when down. While open the pause menu fades (alpha
 //! 1 − (offset − 75) / 75) and takes no input.
-//! shortcuts: the slider's arrow keys and its 100 ms nub glide (only while the nub itself is hovered) are not ported; the chat-overlay and
+//! Deviation (user request): ←/→ step the hovered dim slider by 1 (stable never enables the slider class's key handler
+//! here; only the options menu sets its flag).
+//! shortcuts: the slider's 100 ms nub glide (only while the nub itself is hovered) are not ported; the chat-overlay and
 //! window-focus conditions of the hover test are not checked.
 use crate::dialog::{out_bounce, shadowed};
 use crate::draw::{Canvas, Cmd};
@@ -45,7 +47,8 @@ impl Settings {
 pub enum Change { Dim, Storyboard, Video, Skin, Hitsounds }
 
 /// One frame's input. `mouse` in window px; `started`: the song runs; `replay`: a replay / Auto (stable's replay mode).
-pub struct In { pub mouse: (f32, f32), pub left: bool, pub size: (usize, usize), pub started: bool, pub paused: bool, pub replay: bool, pub skip_hovered: bool }
+pub struct In { pub mouse: (f32, f32), pub left: bool, pub size: (usize, usize), pub started: bool, pub paused: bool, pub replay: bool, pub skip_hovered: bool, /// ←/→ pressed or auto-repeated this frame
+    pub left_key: bool, pub right_key: bool }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Target { Check(usize), Slider }
@@ -185,6 +188,10 @@ impl Visual {
             }
             _ => {}
         }
+        if self.slider_hover && self.press.is_none() {
+            let d = i.right_key as i32 - i.left_key as i32;
+            if d != 0 { self.set_dim(self.s.dim + d as f64, true, &mut out) }
+        }
         out
     }
 
@@ -263,7 +270,7 @@ mod tests {
         Visual { s, enabled: [false, false, true, true], open: false, hidden: replay, close_at: 0.0, moved: false, mouse0: (320.0, 240.0), off: (0.0, 0.0, 0.0, 0.0, 1),
             pop: [f64::MIN; 4], press: None, sliding: false, slider_hover: false, prev_left: false, label_w: [0.0; 4], labels: Default::default(), circle: None, fonts: [None, None, None], text: HashMap::new() }
     }
-    fn at(m: (f32, f32), left: bool, started: bool, paused: bool) -> In { In { mouse: m, left, size: (640, 480), started, paused, replay: false, skip_hovered: false } }
+    fn at(m: (f32, f32), left: bool, started: bool, paused: bool) -> In { In { mouse: m, left, size: (640, 480), started, paused, replay: false, skip_hovered: false, left_key: false, right_key: false } }
 
     #[test]
     fn opens_at_load_holds_while_hovered_and_hides_once_playing() {
@@ -296,6 +303,11 @@ mod tests {
         let (_, ch) = v.update(20.0, &at((120.0, y + 1.0), true, false, false));
         v.update(30.0, &at((120.0, y + 1.0), false, false, false));
         assert!((v.s.dim - 50.0).abs() < 1e-6 && ch.contains(&Change::Dim));
+        // ←/→ step the hovered slider by 1, nothing elsewhere
+        let (_, ch) = v.update(31.0, &In { right_key: true, ..at((120.0, y + 1.0), false, false, false) });
+        assert!((v.s.dim - 51.0).abs() < 1e-6 && ch == vec![Change::Dim]);
+        v.update(32.0, &In { left_key: true, ..at((320.0, 240.0), false, false, false) });
+        assert!((v.s.dim - 51.0).abs() < 1e-6);
         let cy = 480.0 - OPEN + CHECKS[3].1 + 8.0;
         v.update(40.0, &at((CHECKS[3].0 + 8.0, cy), true, false, false));
         let (snd, ch) = v.update(50.0, &at((CHECKS[3].0 + 8.0, cy), false, false, false));
