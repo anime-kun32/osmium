@@ -530,10 +530,11 @@ impl Scene {
             let (cs, ns) = if plain { let e = 1.0 - (1.0 - hp) * (1.0 - hp); (1.0 + 0.4 * e, 0.8 + 0.32 * e) } else { (1.0, 0.8) };
             let alpha = f.body_alpha * out.max(0.0) * unhit;
             // slider body/tail: own fade (fade-in 400 ms from approach start; Hidden: then fades out linearly to the end, ease-out) --
-            let body_a = if o.slider.is_some() && hidden {
+            let rest = if o.slider.is_some() && hidden {
                 let t1 = o.start - self.preempt + 400;
-                fb.body_alpha * (1.0 - ease_out((t - t1) as f32 / (o.end - t1).max(1) as f32)) * out.max(0.0)
-            } else { fb.body_alpha * out.max(0.0) };
+                1.0 - ease_out((t - t1) as f32 / (o.end - t1).max(1) as f32)
+            } else { 1.0 } * out.max(0.0);
+            let body_a = fb.body_alpha * rest;
             let (cx, cy) = at(o.x, o.y);
             if let Some(sl) = &o.slider {
                 let off = o.x - sl.path[0].0; // stack offset
@@ -542,9 +543,17 @@ impl Scene {
                 // the tail circle stays at the path's real end while the body snakes
                 let e = { let &(x, y) = sl.path.last().unwrap(); at(x + off, y + off) };
                 cv.cmds.push(Cmd::Body { path, radius: rad, tex, alpha: body_a, tint: [1.0; 3], additive: false });
-                blit(&mut cv, &sp.circle, e.0, e.1, unit, 1.0, o.colour, body_a);
-                blit(&mut cv, &sp.overlay, e.0, e.1, unit, 1.0, (255, 255, 255), body_a);
                 let span = (sl.end_time - sl.start) as f32 / sl.slides as f32;
+                // end/repeat circle of pass r (created): the first appears once the
+                // snake is done (start - preempt*2/3; start - preempt without snaking), later ones one span before their pass
+                let appear = |r: i32| if r == 0 { o.start - if self.snaking { self.preempt * 2 / 3 } else { self.preempt } } else { sl.start + (span * (r - 1) as f32) as i32 };
+                let a0 = appear(0);
+                let tail_a = if hidden {
+                    let (h0, h1) = (o.start - (self.preempt as f64 * 0.6) as i32, o.start - (self.preempt as f64 * 0.3) as i32);
+                    lerp(0.0, 1.0, a0, h0) * lerp(1.0, 0.0, h0, h1)
+                } else { lerp(0.0, 1.0, a0, (a0 + 400).min(sl.start + span as i32)) } * out.max(0.0);
+                blit(&mut cv, &sp.circle, e.0, e.1, unit, 1.0, o.colour, tail_a);
+                blit(&mut cv, &sp.overlay, e.0, e.1, unit, 1.0, (255, 255, 255), tail_a);
                 let pass_of = |p: i32| (((p - sl.start) as f32 / span) as i32).min(sl.slides - 1);
                 for (i, &p) in sl.score_points.iter().enumerate() {
                     // the last score point of each pass is the repeat / end, not a tick
@@ -564,7 +573,7 @@ impl Scene {
                     let (ax, ay) = at(end_pt.0 + off, end_pt.1 + off);
                     let ang = (prev_pt.1 - end_pt.1).atan2(prev_pt.0 - end_pt.0);
                     let pulse = 1.3 - 0.3 * (((t - sl.start).max(0) % 300) as f32 / 300.0);
-                    blit_rot(&mut cv, &sp.arrow, ax, ay, unit, pulse, ang, (255, 255, 255), body_a);
+                    blit_rot(&mut cv, &sp.arrow, ax, ay, unit, pulse, ang, (255, 255, 255), lerp(0.0, 1.0, appear(r), appear(r) + 150) * rest);
                 }
             }
             // head: plain circles use the result-driven values above; a slider head is visible until `start`, or plays the hit animation from its hit time
