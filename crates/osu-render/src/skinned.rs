@@ -412,9 +412,10 @@ impl Scene {
             }
         }
         let fade_from = cv.cmds.len();
-        // hit lighting (depth 0 in the playfield: under the objects), on every non-miss circle / slider-end / spinner result, combo colour, additive
+        // hit lighting (depth 0 in the playfield: under the objects), on every non-miss circle / slider-end / spinner result, combo colour, additive;
+        // spin ticks/bonuses (4096/8192/16384) skip the judgement handler that spawns it, so they get none
         if let Some(l) = &sp.lighting {
-            for e in self.judged.events.iter().filter(|e| e.code > 0 && matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin)) {
+            for e in self.judged.events.iter().filter(|e| (256..=1028).contains(&e.code) && matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin)) {
                 if !(0..1400).contains(&(t - e.t)) { continue }
                 let (a, sc) = hit_lighting_frame(t - e.t, self.kiai_at(e.t));
                 let (lx, ly) = at(e.pos.0, e.pos.1);
