@@ -11,7 +11,7 @@ use crate::draw::{Canvas, Cmd};
 use crate::skinned::{draw_cursor_inputs, Sp, Sprites};
 use osu_assets::{Image, Resources, SkinLookup};
 use osu_beatmap::judge::Input;
-use std::{collections::HashMap, path::{Path, PathBuf}, sync::Arc};
+use std::{collections::HashMap, path::{Path, PathBuf}, sync::{mpsc, Arc}};
 
 pub struct Diff {
     pub path: PathBuf, pub title: String, pub artist: String, pub creator: String, pub version: String,
@@ -91,7 +91,8 @@ pub enum Action { None, Play, Back, /// the selected set changed: start its prev
 type Key = (usize, Option<usize>);
 
 /// Per-panel animation state (positions in virtual units, content coordinates).
-struct Panel { x: f32, y: f32, born: f64, col: ([f32; 3], [f32; 3], f64, f64), stars_at: f64 }
+struct Panel { x: f32, y: f32, born: f64, col: ([f32; 3], [f32; 3], f64, f64), stars_at: f64, /// thumbnail: (last drawn, ms drawn in a row, loaded at)
+    thumb: [f64; 3] }
 
 const PINK: [f32; 3] = [235.0, 73.0, 153.0];
 const ORANGE: [f32; 3] = [233.0, 104.0, 0.0];
@@ -119,6 +120,8 @@ pub struct SongSelect {
     fonts: HashMap<Face, fontdue::Font>,
     text: HashMap<(Face, String, u32), Arc<Image>>,
     images: HashMap<PathBuf, Option<Arc<Image>>>,
+    /// background shown (kept until the next one is decoded); the one being decoded off the game thread
+    bg: Arc<Image>, bg_load: Option<(PathBuf, mpsc::Receiver<Option<Arc<Image>>>)>,
     panels: HashMap<Key, Panel>,
     /// scroll position (virtual units), velocity (units/ms), decay per ms; follow the selection (keyboard / click),
     scroll: f64, vel: f64, decay: f64, follow: bool,
@@ -148,7 +151,7 @@ impl SongSelect {
             modes: ["osu", "taiko", "fruits", "mania"].map(|m| get(&format!("mode-{m}-small"))),
         };
         let sel = (start.min(sets.len().saturating_sub(1)), 0);
-        Some(Self { sets, sel, thumbs: true, tex, menu_bg, fonts, text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
+        Some(Self { sets, sel, thumbs: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), hovered: None, hover_btn: [None; 6],
             back: crate::back::BackButton::new(skin, res), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![] })
     }
@@ -186,7 +189,7 @@ impl SongSelect {
         // stable: a panel that becomes visible starts where the selected panel is
         let from = self.panels.get(&(self.sel.0, Some(self.sel.1))).or_else(|| self.panels.get(&(to.0, None))).map(|p| (p.x, p.y));
         self.sel = to;
-        if let Some((x, y)) = from { for d in 0..self.sets[to.0].len() { self.panels.entry((to.0, Some(d))).or_insert(Panel { x, y, born: f64::NAN, col: ([0.0; 3], [0.0; 3], f64::MIN, 0.0), stars_at: f64::NAN }); } }
+        if let Some((x, y)) = from { for d in 0..self.sets[to.0].len() { self.panels.entry((to.0, Some(d))).or_insert(Panel { x, y, born: f64::NAN, col: ([0.0; 3], [0.0; 3], f64::MIN, 0.0), stars_at: f64::NAN, thumb: [f64::NAN, 0.0, f64::NAN] }); } }
         self.follow = true;
     }
 
@@ -341,7 +344,7 @@ impl SongSelect {
         for (i, &k) in rows.iter().enumerate() {
             let ty = ys[i] as f32 + match hov_i { Some(hi) if hi < i => 10.0, Some(hi) if hi > i => -10.0, _ => 0.0 };
             let c = self.colour(k);
-            let p = self.panels.entry(k).or_insert_with(|| Panel { x: f32::NAN, y: ty, born: f64::NAN, col: (c, c, f64::MIN, 0.0), stars_at: f64::NAN });
+            let p = self.panels.entry(k).or_insert_with(|| Panel { x: f32::NAN, y: ty, born: f64::NAN, col: (c, c, f64::MIN, 0.0), stars_at: f64::NAN, thumb: [f64::NAN, 0.0, f64::NAN] });
             if p.born.is_nan() { p.born = now; p.col = (c, c, f64::MIN, 0.0); if k.1.is_some() { p.stars_at = now } }
             let sy = p.y - self.scroll as f32 + rest as f32;
             let tx = vw - 340.0 + ((sy / 480.0 - 0.5).abs() * 75.0).min(200.0) - if k.1.is_some() { 50.0 } else { 0.0 } - if Some(i) == hov_i { 45.0 } else { 0.0 };
@@ -379,18 +382,32 @@ impl SongSelect {
     }
 
 
-    fn image(&mut self, p: &Path) -> Option<Arc<Image>> {
-        self.images.entry(p.to_path_buf()).or_insert_with(|| {
-            let b = std::fs::read(p).ok()?;
-            osu_assets::decode_png(&b).or_else(|| osu_assets::decode_jpeg(&b)).map(Arc::new)
-        }).clone()
+    fn image(&mut self, p: &Path) -> Option<Arc<Image>> { self.images.entry(p.to_path_buf()).or_insert_with(|| decode_file(p)).clone() }
+
+    /// The selected map's background, decoded on a background thread like stable's loader (the load runs
+    /// off the game thread, a newer request makes older results stale, the old background stays up until the new one is in).
+    fn background(&mut self) -> Arc<Image> {
+        let Some(want) = self.selected().and_then(|d| d.bg.clone()) else { self.bg = self.menu_bg.clone(); return self.bg.clone() };
+        if !self.images.contains_key(&want) {
+            if self.bg_load.as_ref().is_none_or(|l| l.0 != want) {
+                let (tx, rx) = mpsc::channel();
+                let p = want.clone();
+                std::thread::spawn(move || { let _ = tx.send(decode_file(&p)); });
+                self.bg_load = Some((want.clone(), rx));
+            }
+            let Some(img) = self.bg_load.as_ref().and_then(|l| l.1.try_recv().ok()) else { return self.bg.clone() };
+            self.images.insert(want.clone(), img);
+            self.bg_load = None;
+        }
+        self.bg = self.images[&want].clone().unwrap_or_else(|| self.menu_bg.clone());
+        self.bg.clone()
     }
 
     pub fn draw(&mut self, now: f64, (w, h): (usize, usize), sprites: &Sprites) -> Canvas {
         let r = h as f32 / 480.0;
         let vw = w as f32 / r;
         let mut cv = Canvas::new(w, h, 0);
-        let bg = self.selected().and_then(|d| d.bg.clone()).and_then(|p| self.image(&p)).unwrap_or_else(|| self.menu_bg.clone());
+        let bg = self.background();
         let s = (w as f32 / bg.w as f32).max(h as f32 / bg.h as f32);
         cv.cmds.push(Cmd::Sprite { img: bg.clone(), cx: w as f32 / 2.0, cy: h as f32 / 2.0, w: bg.w as f32 * s, h: bg.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
         let scroll = self.scroll as f32;
@@ -406,13 +423,17 @@ impl SongSelect {
             let d = &self.sets[k.0][k.1.unwrap_or(0)];
             let (thumb, title, by, version, stars, grade, mode) = (d.thumb.clone(), d.title.clone(), format!("{} // {}", d.artist, d.creator), d.version.clone(), d.stars, d.grade, d.mode);
             let num2 = if self.thumbs && thumb.is_some() { 75.0 } else { 5.0 };
-            if self.thumbs { if let Some(img) = thumb.and_then(|t| self.image(&t)) {
+            // thumbnail = stable's web sprite (its texture getter): loaded only once drawn for 500 ms (draws < 200 ms apart add
+            // up, a longer gap restarts), so scrolling past panels loads nothing; it fades in over 400 ms (the panel's load callback)
+            let loaded = if self.thumbs && thumb.is_some() { let t = &mut self.panels.get_mut(&k).unwrap().thumb; let gap = now - t[0];
+                t[1] = if gap < 200.0 { t[1] + gap } else { 0.0 }; t[0] = now; if t[1] >= 500.0 && t[2].is_nan() { t[2] = now } t[2] } else { f64::NAN };
+            if !loaded.is_nan() { if let Some(img) = thumb.and_then(|t| self.image(&t)) {
                 // thumbnail: CentreLeft (5.2, 0.25), 1.425 × 0.5 for the large one; (50,50,50) until its set is expanded (300 ms)
                 let lit = if k.1.is_some() { ((now - p_born(&self.panels, k)) / 300.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
                 let g = 50.0 + 205.0 * lit;
                 let sz = 0.625 * 1.425 * 0.5;
                 let (tw, th) = (img.w as f32 * sz * r, img.h as f32 * sz * r);
-                cv.cmds.push(Cmd::Sprite { img, cx: (x + 5.2) * r + tw / 2.0, cy: (y + 0.25) * r, w: tw, h: th, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [g / 255.0; 3], alpha: fade * ((now - p_born(&self.panels, k)) / 400.0).clamp(0.0, 1.0) as f32, additive: false });
+                cv.cmds.push(Cmd::Sprite { img, cx: (x + 5.2) * r + tw / 2.0, cy: (y + 0.25) * r, w: tw, h: th, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [g / 255.0; 3], alpha: fade * ((now - loaded) / 400.0).clamp(0.0, 1.0) as f32, additive: false });
             } }
             // icons: rank (grade) and mode (non-osu! maps) on expanded difficulties; they push the text right
             let mode_icon = k.1.is_some() && mode != 0;
@@ -476,6 +497,11 @@ impl SongSelect {
         self.text(cv, &l5, 8.0, false, 1.0, 48.0, (0.0, 0.0), WHITE, 1.0);
     }
 
+}
+
+fn decode_file(p: &Path) -> Option<Arc<Image>> {
+    let b = std::fs::read(p).ok()?;
+    osu_assets::decode_png(&b).or_else(|| osu_assets::decode_jpeg(&b)).map(Arc::new)
 }
 
 fn p_born(panels: &HashMap<Key, Panel>, k: Key) -> f64 { panels.get(&k).map_or(f64::MIN, |p| p.born) }

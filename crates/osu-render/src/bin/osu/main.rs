@@ -28,7 +28,35 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: Arc<osu_
     opts_took: std::cell::Cell<bool>,
     /// last UI sound let through `ui_sound` (ms of `t0`)
     ui_last: std::cell::Cell<f64>, /// menu / song-select sounds, decoded once (`Bank::preload`)
-    bank: osu_audio::Bank<'a> }
+    bank: osu_audio::Bank<'a>,
+    /// song select's beatmap list: scanned on a thread from startup (stable reads osu!.db at boot, not when song select opens), kept across plays
+    sets: RefCell<Vec<Vec<osu_render::select::Diff>>>, scan: std::cell::Cell<Option<std::thread::JoinHandle<Vec<Vec<osu_render::select::Diff>>>>> }
+
+/// Track switches off the game thread. Stable opens the audio as a BASS stream (`BASS_StreamCreateFileUser`, decode on
+/// demand), a few ms on the game thread; `menu::load_track` decodes the whole song with ffmpeg (50-200 ms), so it runs here. The newest
+/// request wins (older results are dropped, like stable's background loads).
+struct Loader { tx: mpsc::Sender<(u64, Option<menu::Track>)>, rx: mpsc::Receiver<(u64, Option<menu::Track>)>, gen: u64,
+    /// the track being loaded, and whether it starts at its preview point (song select) or from 0 (title screen)
+    want: Option<PathBuf>, preview: bool }
+
+impl Loader {
+    fn new() -> Self { let (tx, rx) = mpsc::channel(); Self { tx, rx, gen: 0, want: None, preview: false } }
+    fn request(&mut self, p: &Path, preview: bool) {
+        self.gen += 1;
+        (self.want, self.preview) = (Some(p.to_path_buf()), preview);
+        let (tx, g, p) = (self.tx.clone(), self.gen, p.to_path_buf());
+        std::thread::spawn(move || { let _ = tx.send((g, menu::load_track(&p))); });
+    }
+    /// The requested track once loaded (`None` inside: it failed), with the song time to start it at.
+    fn poll(&mut self) -> Option<(Option<menu::Track>, f64)> {
+        let mut got = None;
+        while let Ok((g, t)) = self.rx.try_recv() { if g == self.gen { got = Some(t) } }
+        let t = got?;
+        self.want = None;
+        let at = if self.preview { t.as_ref().map_or(0.0, |t| t.preview_ms) } else { 0.0 };
+        Some((t, at))
+    }
+}
 
 impl Ctx<'_> {
     /// stable's UI sound call drops a sample within 50 ms of the previous one (one timestamp shared by all
@@ -131,12 +159,15 @@ fn main() {
     let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &builtin, hires: true };
     let vol = Volume::new(&skin, &builtin);
     let opts = Options::new(inst, &skin, &builtin);
+    let opts_sort = opts.cfg.str("TreeSortMode2").unwrap_or("Title").to_string();
     load_volumes(&opts.cfg);
     // cfg `Fullscreen` (stable's default: on) unless a size is given on the command line; windowed size = cfg Width/Height (9999 = unset)
     let cfg_size = |k: &str| opts.cfg.str(k).and_then(|v| v.parse::<usize>().ok()).filter(|&v| v < 9999);
     let fullscreen = nums.is_empty() && opts.cfg.bool("Fullscreen", true);
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
-    let ctx = Ctx { inst, builtin: &builtin, sprites: Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites")), mods, vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts: RefCell::new(opts), opts_took: Default::default(), ui_last: std::cell::Cell::new(f64::MIN), bank: osu_audio::Bank::new(None, None, &builtin) };
+    let ctx = Ctx { inst, builtin: &builtin, sprites: Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites")), mods, vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts: RefCell::new(opts), opts_took: Default::default(), ui_last: std::cell::Cell::new(f64::MIN), bank: osu_audio::Bank::new(None, None, &builtin),
+        sets: Default::default(),
+        scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osu_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(&["welcome", "seeya", "menuhit", "menuclick", "menuback", "heartbeat", "menu-play-click", "menu-edit-click", "menu-freeplay-click",
         "menu-multiplayer-click", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar"]);
@@ -184,14 +215,14 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let play = |s: &[&str]| sfx.hits(s.iter().filter(|s| !s.starts_with("click-short") || ctx.ui_sound()).filter_map(|s| bank.named(s)).map(|s| osu_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }).collect());
     // random track; the title screen plays songs from their start (only song select uses the preview point)
     let mut idx = if maps.is_empty() { 0 } else { rng() % maps.len() };
-    let pick = |idx: usize| (!maps.is_empty()).then(|| menu::load_track(&maps[idx % maps.len()])).flatten();
+    let mut loader = Loader::new();
     // the intro plays circles! from its start; the menu moves on to Songs/ when it ends
     let circles = if intro && back_to.is_none() { menu::intro_track(ctx.builtin) } else { None };
     let intro_start = circles.is_some();
-    let mut track = circles.or_else(|| match &back_to { Some(p) => menu::load_track(p), None => pick(idx) });
-    let mut sets = None;
+    let mut track = circles;
+    if track.is_none() { match &back_to { Some(p) => loader.request(p, true), None => if let Some(p) = maps.get(idx) { loader.request(p, false) } } }
     let mut open_select = back_to.is_some();
-    let mut engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.pcm.clone()), if back_to.is_some() { t.preview_ms } else { 0.0 }));
+    let mut engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.pcm.clone()), 0.0));
     // the intro runs on the music clock (stable starts circles! with the intro; the visualiser fades in/out with its build-up and the menu
     // appears on the drop at 2558 ms): intro time 0 = song time 0, which the engine reaches after its start-up latency (and after decoding)
     if intro {
@@ -286,14 +317,19 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if let Some(n) = next_track {
             idx = n % maps.len().max(1);
             if let Some(mut e) = engine.take() { e.stop() }
-            track = pick(idx);
-            engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.pcm.clone()), 0.0));
+            if let Some(p) = maps.get(idx) { loader.request(p, false) }
+            (paused, user_stopped) = (false, false);
+        }
+        if let Some((t, at)) = loader.poll() {
+            if let Some(mut e) = engine.take() { e.stop() }
+            track = t;
+            engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.pcm.clone()), at));
             (paused, user_stopped) = (false, false);
             if let Some(t) = &track { m.now_playing(np(t), now) }
         }
         if std::mem::take(&mut open_select) {
-            let sets = sets.get_or_insert_with(|| osu_render::select::scan(ctx.inst, ctx.opts.borrow().cfg.str("TreeSortMode2").unwrap_or("Title")));
-            if let Some(p) = run_select(win, ctx, sets, &play, &sfx, bank, t0, &mut track, &mut engine, &mut paused) { return Some(p) }
+            if let Some(h) = ctx.scan.take() { *ctx.sets.borrow_mut() = h.join().unwrap_or_default() }
+            if let Some(p) = run_select(win, ctx, &mut ctx.sets.borrow_mut(), &play, &sfx, bank, t0, &mut track, &mut engine, &mut paused, &mut loader) { return Some(p) }
             if !win.is_open() { return None }
             m.reenter(t0.elapsed().as_secs_f64() * 1000.0);
             m.set_tip(menu_tip(ctx), t0.elapsed().as_secs_f64() * 1000.0);
@@ -314,9 +350,9 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
 
 /// Song select over the menu's music. `Some(map)` = play it; `None` = back (or the window closed).
 #[allow(clippy::too_many_arguments)]
-fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select::Diff>>, play: &dyn Fn(&[&str]), sfx: &osu_audio::Engine, bank: &osu_audio::Bank, t0: Instant, track: &mut Option<menu::Track>, engine: &mut Option<osu_audio::Engine>, paused: &mut bool) -> Option<PathBuf> {
+fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select::Diff>>, play: &dyn Fn(&[&str]), sfx: &osu_audio::Engine, bank: &osu_audio::Bank, t0: Instant, track: &mut Option<menu::Track>, engine: &mut Option<osu_audio::Engine>, paused: &mut bool, loader: &mut Loader) -> Option<PathBuf> {
     use osu_render::select::{Action, SongSelect};
-    let cur = track.as_ref().map(|t| t.path.clone());
+    let cur = loader.want.clone().or_else(|| track.as_ref().map(|t| t.path.clone()));
     let start = cur.as_ref().and_then(|c| sets.iter().position(|s| s.first().is_some_and(|d| d.path.parent() == c.parent()))).unwrap_or(0);
     let Some(mut sel) = SongSelect::new(std::mem::take(sets), &ctx.skin(), ctx.builtin, start) else { return None };
     sel.thumbs = ctx.opts.borrow().cfg.bool("SongSelectThumbnails", true);
@@ -338,8 +374,13 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
         let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse);
         if action == Action::Preview {
             if let Some(mut e) = engine.take() { e.stop() }
-            *track = sel.selected().and_then(|d| menu::load_track(&d.path));
-            *engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.pcm.clone()), t.preview_ms));
+            if let Some(d) = sel.selected() { loader.request(&d.path, true) }
+            *paused = false;
+        }
+        if let Some((t, at)) = loader.poll() {
+            if let Some(mut e) = engine.take() { e.stop() }
+            *track = t;
+            *engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.pcm.clone()), at));
             *paused = false;
         }
         play(&sounds);
