@@ -599,6 +599,8 @@ impl Scene {
             }
         }
         let playfield_end = cv.cmds.len();
+        // accuracy row y: below the score text's height (first glyph, x 0.625 x 0.96), +3 for new-style skins
+        let acc_y = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| (g.img.h / g.scale) as f32) * 0.625 * 0.96 + if NEW_STYLE_SKIN { 3.0 } else { 0.0 };
         // health bar: ctor, marker-skin path: bg at (0,0), colour at (7.5,7.8) cropped to HP/200 of its width, marker centred at x=(7.5+cropW/1.6), y=10.625; sprites at 1/1.6
         if let Some((bg, col, mk)) = &sp.bar {
             let k = 0.625 * ratio;
@@ -618,14 +620,15 @@ impl Scene {
             let cw = nw as f32 / col.scale as f32 * 0.625;
             blit(&mut cv, mk, (7.5 + cw) * ratio, 10.625 * ratio, ratio, 0.625, tc, 1.0);
         }
-        // song-progress pie: `circularmetre` ring centred at accuracy pos + (width*0.625*scale + 24, height/2), wedge radius 10 virtual from 12 o'clock, white alpha 0.6
+        // song-progress pie: `circularmetre` ring (full alpha) centred at accuracy pos + (width*0.625*scale + 24, height/2),
+        // measured once on the ctor's "00.00%" text; wedge radius 10 virtual from 12 o'clock, white alpha 0.6
         if let Some(pie) = &sp.pie {
             let vw = w as f32 / ratio;
             let acc_mult = 0.96 * 0.6 * 0.625;
-            let aw = hud_width(sp, &format!("{:05.2}%", self.accuracy_at(t)), acc_mult);
+            let aw = text_layout(sp, "00.00%", true, 0.0).1 * acc_mult;
             let ah = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32) * acc_mult;
-            let (pcx, pcy) = ((vw - 6.0 - aw - 24.0) * ratio, (46.0 * 0.96 * 0.625 + ah / 2.0) * ratio);
-            blit(&mut cv, pie, pcx, pcy, ratio, 0.625, (255, 255, 255), 0.6);
+            let (pcx, pcy) = ((vw - 6.0 - aw - 24.0) * ratio, (acc_y + ah / 2.0) * ratio);
+            blit(&mut cv, pie, pcx, pcy, ratio, 0.625, (255, 255, 255), 1.0);
             let p = ((t - self.span.0) as f32 / (self.span.1 - self.span.0).max(1) as f32).clamp(0.0, 1.0);
             if p > 0.0 {
                 let r = 10.0 * ratio;
@@ -699,10 +702,12 @@ impl Scene {
             mx -= 50.0;
         }
         // HUD score + accuracy (perfect-play assumption): ctor — right-aligned at field right - 6, y 0, scale 0.96 * 0.625; accuracy below at 0.6x
+        // constant spacing on, FontScoreOverlap (0 by default)
         let score = self.score_at(t);
         let vw = w as f32 / ratio;
-        hud_text(&mut cv, sp, &format!("{score:08}"), (vw - 6.0) * ratio, 0.0, ratio, 0.96 * 0.625, true);
-        hud_text(&mut cv, sp, &format!("{:05.2}%", self.accuracy_at(t)), (vw - 6.0) * ratio, 46.0 * 0.96 * 0.625 * ratio, ratio, 0.96 * 0.6 * 0.625, true);
+        let fixed = |s: &str| text_layout(sp, s, true, 0.0);
+        hud_text_l(&mut cv, &fixed(&format!("{score:08}")), (vw - 6.0) * ratio, 0.0, ratio, 0.96 * 0.625, true, (255, 255, 255), 1.0);
+        hud_text_l(&mut cv, &fixed(&format!("{:05.2}%", self.accuracy_at(t))), (vw - 6.0) * ratio, acc_y * ratio, ratio, 0.96 * 0.6 * 0.625, true, (255, 255, 255), 1.0);
         // combo counter: "Nx" at x=2 virtual, bottom at y=478.7 (measured; stable's origin maths gave 9 px above 472, which was too high), scale 1.28 (pops 1.28->1.4->1.28 over 100 ms on +1);
         // a second additive copy shrinks 2->1.28 while fading 0.6->0 over 300 ms
         let (combo, since) = self.combo_at(t);
@@ -713,7 +718,7 @@ impl Scene {
             let pop = if dt < 50.0 { 1.28 + 0.12 * dt / 50.0 } else if dt < 100.0 { 1.4 - 0.12 * (dt - 50.0) / 50.0 } else { 1.28 };
             // measured on osu-screenshots/gameplay1.png: the glyph image box sits 1.3 above the bottom edge (480), scaling up from its bottom-left
             let y = |sc: f32| (478.7 - gh * 0.625 * sc) * ratio;
-            hud_text(&mut cv, sp, &txt, 2.0 * ratio, y(pop), ratio, 0.625 * pop, false);
+            hud_text_l(&mut cv, &text_layout(sp, &txt, false, 0.0), 2.0 * ratio, y(pop), ratio, 0.625 * pop, false, (255, 255, 255), 1.0);
             if dt < 300.0 {
                 let sc = 2.0 - 0.72 * dt / 300.0;
                 hud_text_add(&mut cv, sp, &txt, 5.0 * ratio, y(sc), ratio, 0.625 * sc, 0.6 * (1.0 - dt / 300.0));
@@ -732,28 +737,42 @@ impl Scene {
     }
 }
 
-/// Skin-font text (`score-*` sprites, stable's FontScore). `mult` is the sprite scale (0.625 * element scale); advance = glyph width - overlap (2, measured from gameplay1.png; the skin default is unconfirmed). `right`: x is the text's right edge, else left.
-fn hud_text(cv: &mut Canvas, sp: &Sprites, text: &str, x: f32, y: f32, ratio: f32, mult: f32, right: bool) {
-    hud_text_a(cv, sp, text, x, y, ratio, mult, right, (255, 255, 255), 1.0)
+/// Skin-font text (`score-*` sprites, stable's FontScore). `mult` is the sprite scale (0.625 * element scale). `right`: x is the text's right edge, else left.
+/// Old spacing rule (advance = width - 2) kept for the callers not checked against the source (spinner).
+fn hud_text_a(cv: &mut Canvas, sp: &Sprites, text: &str, x: f32, y: f32, ratio: f32, mult: f32, right: bool, tint: (u8, u8, u8), alpha: f32) {
+    hud_text_l(cv, &text_layout(sp, text, false, 2.0), x, y, ratio, mult, right, tint, alpha)
 }
 
-fn hud_text_a(cv: &mut Canvas, sp: &Sprites, text: &str, x: f32, y: f32, ratio: f32, mult: f32, right: bool, tint: (u8, u8, u8), alpha: f32) {
-    const OVERLAP: f32 = 2.0;
-    let glyphs: Vec<&Sp> = text.chars().filter_map(|c| sp.font.iter().find(|(f, _)| *f == c).map(|(_, g)| g)).collect();
-    let gw = |g: &Sp| g.img.w as f32 / g.scale as f32;
-    let total: f32 = glyphs.iter().map(|g| (gw(g) - OVERLAP) * mult * ratio).sum::<f32>() + OVERLAP * mult * ratio;
-    let mut cx = if right { x - total } else { x };
-    for g in glyphs {
-        let (gwp, ghp) = (gw(g) * mult * ratio, g.img.h as f32 / g.scale as f32 * mult * ratio);
-        blit(cv, g, cx + gwp / 2.0, y + ghp / 2.0, ratio, mult, tint, alpha);
-        cx += (gw(g) - OVERLAP) * mult * ratio;
+/// Draws a `text_layout` result.
+fn hud_text_l(cv: &mut Canvas, l: &(Vec<(&Sp, f32)>, f32), x: f32, y: f32, ratio: f32, mult: f32, right: bool, tint: (u8, u8, u8), alpha: f32) {
+    let left = if right { x - l.1 * mult * ratio } else { x };
+    for &(g, gx) in &l.0 {
+        let (gwp, ghp) = (g.img.w as f32 / g.scale as f32 * mult * ratio, g.img.h as f32 / g.scale as f32 * mult * ratio);
+        blit(cv, g, left + gx * mult * ratio + gwp / 2.0, y + ghp / 2.0, ratio, mult, tint, alpha);
     }
+}
+
+/// pSpriteText layout, in 1x texture units: glyph x offsets and total width. `overlap` = skin font overlap
+/// (FontScoreOverlap/FontComboOverlap, 0 by default). `fixed` (constant spacing): digits take the width of `5`, centred by
+/// max(0, (w5 - w) / 2) (integer); other glyphs keep their own width.
+fn text_layout<'a>(sp: &'a Sprites, text: &str, fixed: bool, overlap: f32) -> (Vec<(&'a Sp, f32)>, f32) {
+    let w = |g: &Sp| (g.img.w / g.scale as u32) as i32;
+    let w5 = sp.font.iter().find(|(c, _)| *c == '5').map_or(40, |(_, g)| w(g));
+    let mut x = 0.0;
+    let mut out = Vec::new();
+    for c in text.chars() {
+        let Some((_, g)) = sp.font.iter().find(|(f, _)| *f == c) else { continue };
+        let (off, adv) = if fixed && c.is_ascii_digit() { (0.max((w5 - w(g)) / 2), w5) } else { (0, w(g)) };
+        out.push((g, x + off as f32));
+        x += adv as f32 - overlap;
+    }
+    if !fixed && !out.is_empty() { x += overlap } // proportional text: no overlap after the last glyph
+    (out, x)
 }
 
 /// Width in virtual px of `hud_text` output (same advance rule).
 fn hud_width(sp: &Sprites, text: &str, mult: f32) -> f32 {
-    let g: Vec<f32> = text.chars().filter_map(|c| sp.font.iter().find(|(f, _)| *f == c).map(|(_, g)| g.img.w as f32 / g.scale as f32)).collect();
-    g.iter().map(|w| (w - 2.0) * mult).sum::<f32>() + 2.0 * mult
+    text_layout(sp, text, false, 2.0).1 * mult
 }
 
 /// Combo number: `default-N` sprites at 0.8 text scale, advance = width - overlap (overlap -2 default per SkinOsu; unverified).
@@ -763,7 +782,7 @@ fn hud_text_add(cv: &mut Canvas, sp: &Sprites, text: &str, x: f32, y: f32, ratio
     for g in text.chars().filter_map(|c| sp.font.iter().find(|(f, _)| *f == c).map(|(_, g)| g)) {
         let (gw, gh) = (g.img.w as f32 / g.scale as f32 * mult * ratio, g.img.h as f32 / g.scale as f32 * mult * ratio);
         blit_mode(cv, g, cx + gw / 2.0, y + gh / 2.0, ratio, mult, (255, 255, 255), alpha, true);
-        cx += gw - 2.0 * mult * ratio;
+        cx += gw; // FontComboOverlap: 0 by default
     }
 }
 
