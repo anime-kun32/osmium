@@ -857,19 +857,19 @@ impl Scene {
         hud_text_l(&mut cv, &fixed(&format!("{score:08}")), (vw - 6.0) * ratio, 0.0, ratio, 0.96 * 0.625, true, (255, 255, 255), 1.0);
         hud_text_l(&mut cv, &fixed(&format!("{:05.2}%", self.accuracy_at(t))), (vw - 6.0) * ratio, acc_y * ratio, ratio, 0.96 * 0.6 * 0.625, true, (255, 255, 255), 1.0);
         // combo counter: "Nx" at x=2 virtual, bottom at y=478.7 (measured; stable's origin maths gave 9 px above 472, which was too high), scale 1.28 (pops 1.28->1.4->1.28 over 100 ms on +1);
-        // a second additive copy shrinks 2->1.28 while fading 0.6->0 over 300 ms
+        // a second additive copy (origin x 3, i.e. shifted left) shrinks 2->1.28 while fading 0.6->0 over 300 ms
         let (combo, since) = self.combo_at(t);
         if combo > 0 {
             let dt = (t - since) as f32;
             let txt = format!("{combo}x");
             let gh = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32);
             let pop = if dt < 50.0 { 1.28 + 0.12 * dt / 50.0 } else if dt < 100.0 { 1.4 - 0.12 * (dt - 50.0) / 50.0 } else { 1.28 };
-            // measured on osu-screenshots/gameplay1.png: the glyph image box sits 1.3 above the bottom edge (480), scaling up from its bottom-left
-            let y = |sc: f32| (478.7 - gh * 0.625 * sc) * ratio;
+            // both sprites scale about their custom origin at (2, 472); measured on osu-screenshots/gameplay1.png: at scale 1.28 the glyph box bottom is 6.7 below it (478.7)
+            let y = |sc: f32| (472.0 + 6.7 * sc / 1.28 - gh * 0.625 * sc) * ratio;
             hud_text_l(&mut cv, &text_layout(sp, &txt, false, 0.0), 2.0 * ratio, y(pop), ratio, 0.625 * pop, false, (255, 255, 255), 1.0);
             if dt < 300.0 {
                 let sc = 2.0 - 0.72 * dt / 300.0;
-                hud_text_add(&mut cv, sp, &txt, 5.0 * ratio, y(sc), ratio, 0.625 * sc, 0.6 * (1.0 - dt / 300.0));
+                hud_text_add(&mut cv, sp, &txt, (2.0 - 3.0 * 0.625 * sc) * ratio, y(sc), ratio, 0.625 * sc, 0.6 * (1.0 - dt / 300.0));
             }
         }
         self.draw_hit_error(&mut cv, sp, t, ratio, vw);
