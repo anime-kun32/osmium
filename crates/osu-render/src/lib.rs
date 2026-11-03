@@ -54,7 +54,9 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     /// "ComboBurst" option: the `comboburst` sprite slides in at each burst (the stars, flash and sound come regardless)
     pub combo_burst: bool,
     /// when a spinner holds combo bursts (`judge::spinner_spans`)
-    spinner_spans: Vec<(i32, i32)> }
+    spinner_spans: Vec<(i32, i32)>,
+    /// `[Events]` breaks (section pass / fail; none on the tutorial)
+    breaks: Vec<(i32, i32)> }
 
 /// Kiai sections and the kiai beat events. A beat event fires when `floor((t - tp.time) / beatLength)` changes,
 /// i.e. on every beat of the uninherited point in effect and when a new one starts.
@@ -123,7 +125,7 @@ impl Scene {
         let (results, head_hit, spins) = derive(objs.len(), &judged);
         let span = (objs.first().map_or(0, |o| o.start), objs.iter().map(|o| o.end).max().unwrap_or(0));
         let (kiai, kiai_beats) = kiai_timeline(bm, mods, span.1);
-        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, spinner_spans: judge::spinner_spans(bm) }
+        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() } }
     }
 
     pub fn kiai_at(&self, t: i32) -> bool { self.kiai.iter().any(|k| (k.0..k.1).contains(&t)) }
@@ -148,6 +150,13 @@ impl Scene {
 
     /// (combo, time of the last change)
     pub fn combo_at(&self, t: i32) -> (i32, i32) { self.judged.combo_at(t) }
+
+    /// Section pass / fail per break: (shown at, pass). Judged at the break's start (Player: song time past the first object, not
+    /// failed): pass = real HP ≥ 100 (base ruleset). None on the "osu! tutorial" map.
+    pub fn sections(&self) -> Vec<(i32, bool)> {
+        self.breaks.iter().filter(|b| b.0 > self.span.0 && !self.judged.fail.is_some_and(|f| f <= b.0))
+            .filter_map(|&(s, e)| skinned::section_time(s, e).map(|at| (at, self.judged.hp_at(s) >= 100.0))).collect()
+    }
 
     /// (time, combo) of each combo burst; none with Cinema
     pub fn combo_bursts(&self) -> Vec<(i32, i32)> { if self.mods & modselect::CINEMA != 0 { vec![] } else { self.judged.combo_bursts(&self.spinner_spans) } }

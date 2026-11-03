@@ -277,7 +277,7 @@ fn main() {
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(&["welcome", "seeya", "menuhit", "menuclick", "menuback", "heartbeat", "menu-play-click", "menu-edit-click", "menu-freeplay-click",
         "menu-multiplayer-click", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar",
-        "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak"]);
+        "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak", "sectionpass", "sectionfail"]);
     let mut win = Window::new("osu!", w, h, fullscreen, &builtin).expect("window");
     if let Some(m) = map { while game(&mut win, &ctx, Path::new(&m), None) {} return }
     let (mut last, mut intro) = (None, true);
@@ -751,6 +751,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // combo-burst / combo-break sounds: events scanned, bursts played, next `comboburst-N`
     let mut burst = (0usize, 0usize, 0u32);
     let spinner_spans = osu_beatmap::judge::spinner_spans(&bm);
+    // section pass / fail sound: next break to judge, (song time due, pass) of the pending one
+    let mut section: (usize, Option<(i32, bool)>) = (0, None);
     // the play was completed and the ranking screen is due (3000 ms after the last object's end)
     let mut to_rank = false;
     let (mut frames, mut iters, mut stat) = (0u32, 0u32, Instant::now());
@@ -915,6 +917,20 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                     if let Some(s) = s { sfx.hits(vec![osu_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
                 }
                 burst.1 = n;
+            }
+            // section pass / fail: judged as a break starts (past the first object, not failed), the sample at
+            // `section_time` + 20 (pass) / + 130 (fail); the visual is `Scene::sections`
+            while let Some(&(s, e)) = bm.breaks.get(section.0).filter(|b| t >= b.0 && bm.metadata.get("Title").map(String::as_str) != Some("osu! tutorial")) {
+                section.0 += 1;
+                if s <= first || session.failed().is_some() { continue }
+                if let Some(at) = osu_render::skinned::section_time(s, e) {
+                    let pass = session.snapshot(&bm, true).hp_at(s) >= 100.0;
+                    section.1 = Some((at + osu_render::skinned::section_sound(pass), pass));
+                }
+            }
+            if let Some((at, pass)) = section.1.filter(|d| t >= d.0) {
+                section.1 = None;
+                if let Some(s) = ctx.bank.named(if pass { "sectionpass" } else { "sectionfail" }).filter(|_| t < at + 500) { sfx.hits(vec![osu_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
             if last_loops.elapsed() >= Duration::from_millis(8) {
                 engine.loops(osu_audio::live_loops(&bm, &bank, &session.open_follow(), session.last_spin(), t));

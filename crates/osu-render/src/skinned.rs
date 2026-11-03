@@ -21,7 +21,9 @@ pub struct Sprites { cursor: Option<CursorSprites>, spinner: Option<SpinnerSprit
     /// `particle50/100/300`, only when found in the same source as `hit<N>` (loads it from the judgement texture's source)
     particles: Vec<(i32, Sp)>,
     /// `comboburst-N` frames, else `comboburst` (std ruleset)
-    bursts: Vec<Sp> }
+    bursts: Vec<Sp>,
+    /// `section-pass`, `section-fail`
+    sections: Option<(Sp, Sp)> }
 #[derive(Clone)]
 pub(crate) struct Sp { pub(crate) img: Arc<Image>, pub(crate) scale: u32 }
 
@@ -39,7 +41,7 @@ impl Sprites {
             entry: ('0'..='9').filter_map(|c| get(&format!("scoreentry-{c}")).map(|s| (c, s))).collect(),
             // key-overlay labels are drawn with the built-in Aller Light TTF (stable's default UI font; the exact font/size of text is a guess)
             label_font: skin.builtin.iter().find_map(|r| r.bytes("Aller_Lt")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
-            lighting: get("lighting"), star2: get("star2"),
+            lighting: get("lighting"), star2: get("star2"), sections: get("section-pass").zip(get("section-fail")),
             bursts: { let v: Vec<Sp> = (0..).map(|i| get(&format!("comboburst-{i}"))).take_while(Option::is_some).flatten().collect(); if v.is_empty() { get("comboburst").into_iter().collect() } else { v } },
             particles: [50, 100, 300].into_iter().filter_map(|n| { let (h, p) = (skin.find(&format!("hit{n}"))?, skin.find(&format!("particle{n}"))?); (h.source == p.source).then(|| (n, Sp { img: Arc::new(p.img), scale: p.scale })) }).collect(),
             pie: get("circularmetre"), key: get("inputoverlay-key"), key_bg: get("inputoverlay-background"), rate_arrow: get("editor-rate-arrow"),
@@ -166,6 +168,21 @@ pub fn burst_stars(s: i32, combo: i32, vw: f32, t: i32) -> impl Iterator<Item = 
         let (r0, r1) = (rr(5) * 4.0 - 2.0, rr(6) * 4.0 - 2.0);
         Some((x0 + vx * tau, y0 + vy * tau + 240.0 * tau * tau, 1.0 + (smax - 1.0) * e, 1.0 - e, r0 + (r1 - r0) * e))
     }))
+}
+
+/// When a break [s, e] shows its section pass / fail: breaks over 2880 ms only, at
+/// the middle if half of it is over 2880 ms, else 2880 ms before its end.
+pub fn section_time(s: i32, e: i32) -> Option<i32> { let n = e - s; (n > 2880).then(|| if n / 2 > 2880 { s + n / 2 } else { e - 2880 }) }
+
+/// Ms after `section_time` its sample plays: `sectionpass` at +20, `sectionfail` at +130 (volume 100).
+pub fn section_sound(pass: bool) -> i32 { if pass { 20 } else { 130 } }
+
+/// `section-pass` / `section-fail` alpha `dt` ms after `section_time`: instant blinks (pass: on 20, off 100, on 160, off 230, on 280; fail: on 130,
+/// off 230, on 280), then fade out over [1280, 1480].
+pub fn section_alpha(pass: bool, dt: i32) -> f32 {
+    if dt >= 1280 { return (1.0 - (dt - 1280) as f32 / 200.0).max(0.0) }
+    let steps: &[(i32, f32)] = if pass { &[(20, 1.0), (100, 0.0), (160, 1.0), (230, 0.0), (280, 1.0)] } else { &[(130, 1.0), (230, 0.0), (280, 1.0)] };
+    steps.iter().rev().find(|s| dt >= s.0).map_or(0.0, |s| s.1)
 }
 
 /// 50 / 100 / 300 for a hit result code (the `particle<N>` number).
@@ -840,6 +857,12 @@ impl Scene {
             let fade = [0..stars, fade_from..playfield_end, approaches_from..cv.cmds.len()];
             fail_fx(&mut cv.cmds, fail, &fall, &fade, oy, ratio);
         }
+        // section pass / fail: Centre of the 640x480 space (field 10), depth 1 in Player's layer, scale 1
+        if let Some((ps, fs)) = &sp.sections {
+            for (at, pass) in self.sections().into_iter().filter(|s| (s.0..s.0 + 1480).contains(&t)) {
+                blit(&mut cv, if pass { ps } else { fs }, w as f32 / 2.0, h as f32 / 2.0, ratio, 0.625, (255, 255, 255), section_alpha(pass, t - at));
+            }
+        }
         self.draw_cursor(&mut cv, sp, t, ratio, at);
         cv
     }
@@ -965,6 +988,16 @@ mod judgement_tests {
         assert_eq!((x, y, sc, a), (30.0, 490.0, 1.0, 1.0));
         let (x, y, ..) = star_frame(1000, true, 3, 853.0, 1230).unwrap();
         assert!(x < 823.0 && y < 400.0);
+    }
+
+    #[test]
+    fn section_pass_fail_timing() {
+        use super::{section_alpha, section_time};
+        assert_eq!(section_time(0, 2880), None);
+        assert_eq!(section_time(0, 4000), Some(1120));
+        assert_eq!(section_time(0, 10000), Some(5000));
+        assert_eq!([0, 20, 100, 160, 230, 280, 1280].map(|d| section_alpha(true, d)), [0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0]);
+        assert_eq!([20, 130, 230, 280, 1380, 1480].map(|d| section_alpha(false, d)), [0.0, 1.0, 0.0, 1.0, 0.5, 0.0]);
     }
 
     #[test]
