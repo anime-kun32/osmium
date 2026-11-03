@@ -1143,6 +1143,7 @@ dependencies = [
 name = "osu-audio"
 version = "0.1.0"
 dependencies = [
+ "libloading",
  "osu-assets",
  "osu-beatmap",
 ]

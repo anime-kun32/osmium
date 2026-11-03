@@ -1,8 +1,8 @@
-//! Real-time output: a mixer thread streams 44.1 kHz stereo f32 to `pw-cat` (or `paplay` / `aplay`), paced by the wall clock.
-//! The game clock is derived from the same wall clock minus the assumed output latency (`OSU_AUDIO_LATENCY` ms, default 100), so what is seen matches what is heard.
-//! shortcut: no access to the device's real playback position (no cpal: alsa headers are not installed), so a constant latency is assumed.
+//! Real-time output: a mixer thread streams 44.1 kHz stereo f32 to libpulse-simple (loaded at runtime; PipeWire provides it), else to
+//! `pw-cat` (or `paplay` / `aplay`), paced by the wall clock. The game clock is the same wall clock minus the output latency, so what is
+//! seen matches what is heard: measured from `pa_simple_get_latency` (smoothed), or `OSU_AUDIO_LATENCY` ms when set / 100 with a pipe sink.
 use crate::{gain, Hit, LoopSpec, Sample, EFFECT, MUSIC, RATE};
-use std::{collections::HashMap, io::{BufRead, Read, Write}, path::Path, process::{Child, Command, Stdio}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc, Arc, RwLock, Weak}, thread, time::{Duration, Instant}};
+use std::{collections::HashMap, io::{BufRead, Read, Write}, path::Path, process::{Child, Command, Stdio}, sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}, mpsc, Arc, RwLock, Weak}, thread, time::{Duration, Instant}};
 
 const CHUNK: usize = 256;
 const PRE_MS: f64 = 500.0;
@@ -76,8 +76,44 @@ pub struct Engine {
     tx: mpsc::Sender<Cmd>,
     t0: Instant,
     song_start: f64,
-    latency_ms: f64,
+    /// f64 bits: ms the audible output trails the wall clock (set by the mixer thread)
+    latency_ms: Arc<AtomicU64>,
 }
+
+/// A libpulse-simple playback stream (`pa_simple_write` / `pa_simple_get_latency`).
+struct Pulse {
+    s: *mut std::ffi::c_void,
+    write: unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize, *mut i32) -> i32,
+    latency: unsafe extern "C" fn(*mut std::ffi::c_void, *mut i32) -> u64,
+    free: unsafe extern "C" fn(*mut std::ffi::c_void),
+    _lib: libloading::Library,
+}
+
+impl Pulse {
+    fn open() -> Option<Self> {
+        #[repr(C)] struct Spec { format: i32, rate: u32, channels: u8 }
+        #[repr(C)] struct Attr { maxlength: u32, tlength: u32, prebuf: u32, minreq: u32, fragsize: u32 }
+        type New = unsafe extern "C" fn(*const i8, *const i8, i32, *const i8, *const i8, *const Spec, *const std::ffi::c_void, *const Attr, *mut i32) -> *mut std::ffi::c_void;
+        unsafe {
+            let lib = libloading::Library::new("libpulse-simple.so.0").ok()?;
+            let new: New = *lib.get(b"pa_simple_new\0").ok()?;
+            let (write, latency, free) = (*lib.get(b"pa_simple_write\0").ok()?, *lib.get(b"pa_simple_get_latency\0").ok()?, *lib.get(b"pa_simple_free\0").ok()?);
+            // FLOAT32LE (5), playback (1); a 40 ms server buffer keeps the 25 ms lead from ever blocking
+            let (spec, attr) = (Spec { format: 5, rate: RATE as u32, channels: 2 }, Attr { maxlength: u32::MAX, tlength: (RATE * 8 * 40 / 1000) as u32, prebuf: u32::MAX, minreq: u32::MAX, fragsize: u32::MAX });
+            let mut err = 0;
+            let s = new(std::ptr::null(), c"osu!".as_ptr(), 1, std::ptr::null(), c"osu!".as_ptr(), &spec, std::ptr::null(), &attr, &mut err);
+            (!s.is_null()).then_some(Self { s, write, latency, free, _lib: lib })
+        }
+    }
+    fn write(&mut self, b: &[u8]) -> bool { unsafe { (self.write)(self.s, b.as_ptr(), b.len(), &mut 0) == 0 } }
+    /// ms from the last written frame until it is heard
+    fn latency_ms(&mut self) -> f64 { unsafe { (self.latency)(self.s, &mut 0) as f64 / 1000.0 } }
+}
+
+// only ever used by the mixer thread it moves into
+unsafe impl Send for Pulse {}
+
+impl Drop for Pulse { fn drop(&mut self) { unsafe { (self.free)(self.s) } } }
 
 fn spawn_sink() -> Option<Child> {
     let cands: [(&str, &[&str]); 3] = [
@@ -93,10 +129,14 @@ impl Engine {
     pub fn start(music: Option<Arc<Music>>, song_start: f64) -> Self {
         let (tx, rx) = mpsc::channel::<Cmd>();
         let t0 = Instant::now();
-        let latency_ms = std::env::var("OSU_AUDIO_LATENCY").ok().and_then(|v| v.parse().ok()).unwrap_or(100.0);
+        let fixed: Option<f64> = std::env::var("OSU_AUDIO_LATENCY").ok().and_then(|v| v.parse().ok());
+        let mut pulse = Pulse::open();
+        let latency_ms = Arc::new(AtomicU64::new(fixed.unwrap_or(if pulse.is_some() { 30.0 } else { 100.0 }).to_bits()));
+        let lat = latency_ms.clone();
         thread::spawn(move || {
-            let mut child = spawn_sink();
+            let mut child = if pulse.is_none() { spawn_sink() } else { None };
             let mut sink = child.as_mut().and_then(|c| c.stdin.take());
+            let mut measured = None::<f64>;
             let mut mixer = Mixer::new(music, song_start - PRE_MS);
             let (mut produced, mut buf) = (0u64, vec![0f32; CHUNK * 2]);
             'run: loop {
@@ -107,10 +147,16 @@ impl Engine {
                     }
                     mixer.render(&mut buf);
                     produced += CHUNK as u64;
-                    if let Some(w) = sink.as_mut() {
-                        let bytes: Vec<u8> = buf.iter().flat_map(|v| v.clamp(-1.0, 1.0).to_le_bytes()).collect();
-                        if w.write_all(&bytes).is_err() { sink = None }
-                    }
+                    let bytes: Vec<u8> = buf.iter().flat_map(|v| v.clamp(-1.0, 1.0).to_le_bytes()).collect();
+                    if let Some(p) = pulse.as_mut() { if !p.write(&bytes) { pulse = None } }
+                    if let Some(w) = sink.as_mut() { if w.write_all(&bytes).is_err() { sink = None } }
+                }
+                if let (Some(p), None) = (pulse.as_mut(), fixed) {
+                    // audible song position = written - latency; the clock's lag behind the wall clock, smoothed against jitter
+                    let m = t0.elapsed().as_secs_f64() * 1000.0 - (produced as f64 * 1000.0 / RATE as f64 - p.latency_ms());
+                    let v = measured.map_or(m, |l| l + (m - l) * 0.02);
+                    measured = Some(v);
+                    lat.store(v.to_bits(), Ordering::Relaxed);
                 }
                 thread::sleep(Duration::from_millis(1));
                 while let Ok(c) = rx.try_recv() {
@@ -124,7 +170,7 @@ impl Engine {
     }
 
     /// Song time (ms) matching what is audible right now (can be below the start time during the initial silence).
-    pub fn song_time(&self) -> f64 { self.song_start + self.t0.elapsed().as_secs_f64() * 1000.0 - PRE_MS - self.latency_ms }
+    pub fn song_time(&self) -> f64 { self.song_start + self.t0.elapsed().as_secs_f64() * 1000.0 - PRE_MS - f64::from_bits(self.latency_ms.load(Ordering::Relaxed)) }
 
     pub fn hits(&self, h: Vec<Hit>) { if !h.is_empty() { let _ = self.tx.send(Cmd::Hits(h)); } }
     pub fn loops(&self, l: Vec<LoopSpec>) { let _ = self.tx.send(Cmd::Loops(l)); }
