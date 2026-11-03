@@ -22,6 +22,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: RefCell<
     mods: std::cell::Cell<i32>, vol: RefCell<Volume>, t0: Instant,
     /// centre message box (e.g. for the DisableMouseButtons toggle, F10)
     notice: RefCell<osu_render::notice::Notice>,
+    /// FPS counter (cfg `FpsCounter`), fed once per presented frame; `mode`: the screen running (set by `volume`, for the counter's target rate)
+    fps: RefCell<osu_render::fps::Fps>, mode: std::cell::Cell<volume::Mode>,
     /// one-shot UI sounds that must outlive the screen playing them (pause menu Retry / Back clicks: the play ends at the fade's end)
     ui_sfx: osu_audio::Engine,
     /// global tooltip, fed from the options panel's hovered row (the only tooltip source ported)
@@ -138,6 +140,7 @@ impl Ctx<'_> {
     /// option lands in `dialog_pick`.
     fn volume(&self, win: &Window, mode: volume::Mode, sfx: &osu_audio::Engine, bank: &osu_audio::Bank) -> volume::Taken {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+        self.mode.set(mode);
         let pitched = |n: &str, p: f32| if let Some(s) = bank.named(n) { sfx.hits(vec![osu_audio::Hit { t: 0.0, s: Arc::new(s.pitched(p)), vol: 1.0, pan: 0.0 }]) };
         let mut dlg = self.dialogs.borrow_mut();
         let was_open = dlg.active();
@@ -237,6 +240,14 @@ impl Ctx<'_> {
         self.dialogs.borrow_mut().draw(&mut cv, now);
         self.notes.borrow_mut().draw(&mut cv, now);
         self.notice.borrow_mut().draw(&mut cv, now);
+        // drawn right after the notice overlay. shortcut: 60 Hz display assumed (as below)
+        {
+            let o = self.opts.borrow();
+            let rate = osu_render::fps::update_rate(o.cfg.str("FrameSync"), o.cfg.str("CustomFrameLimit").and_then(|v| v.parse().ok()), self.mode.get() == volume::Mode::Play, 60.0);
+            let mut fps = self.fps.borrow_mut();
+            fps.frame(now, rate, 60.0, o.cfg.bool("FpsCounter", false));
+            fps.draw(&mut cv, now);
+        }
         self.vol.borrow_mut().draw(&mut cv, now);
         // after the cursor
         self.tip.borrow_mut().draw(&mut cv, now, win.get_mouse_pos());
@@ -303,7 +314,7 @@ fn main() {
     let cfg_size = |k: &str| opts.cfg.str(k).and_then(|v| v.parse::<usize>().ok()).filter(|&v| v < 9999);
     let fullscreen = nums.is_empty() && opts.cfg.bool("Fullscreen", true);
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
-    let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osu_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), ui_sfx: osu_audio::Engine::start(None, 0.0), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), opts: RefCell::new(opts),
+    let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osu_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), fps: RefCell::new(osu_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), ui_sfx: osu_audio::Engine::start(None, 0.0), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osu_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osu_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osu_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN),
         sets: Default::default(), outro: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_tip: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osu_render::select::scan(&i, &sort)) })) };

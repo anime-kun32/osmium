@@ -1047,7 +1047,7 @@ fn hud_text_a(cv: &mut Canvas, sp: &Sprites, text: &str, x: f32, y: f32, ratio: 
 }
 
 /// Draws a `text_layout` result.
-fn hud_text_l(cv: &mut Canvas, l: &(Vec<(&Sp, f32)>, f32), x: f32, y: f32, ratio: f32, mult: f32, right: bool, tint: (u8, u8, u8), alpha: f32) {
+pub(crate) fn hud_text_l(cv: &mut Canvas, l: &(Vec<(&Sp, f32)>, f32), x: f32, y: f32, ratio: f32, mult: f32, right: bool, tint: (u8, u8, u8), alpha: f32) {
     let left = if right { x - l.1 * mult * ratio } else { x };
     for &(g, gx) in &l.0 {
         let (gwp, ghp) = (g.img.w as f32 / g.scale as f32 * mult * ratio, g.img.h as f32 / g.scale as f32 * mult * ratio);
@@ -1058,7 +1058,7 @@ fn hud_text_l(cv: &mut Canvas, l: &(Vec<(&Sp, f32)>, f32), x: f32, y: f32, ratio
 /// pSpriteText layout, in 1x texture units: glyph x offsets and total width. `overlap` = skin font overlap
 /// (FontScoreOverlap/FontComboOverlap, 0 by default). `fixed` (constant spacing): digits take the width of `5`, centred by
 /// max(0, (w5 - w) / 2) (integer); other glyphs keep their own width.
-fn text_layout<'a>(font: &'a [(char, Sp)], text: &str, fixed: bool, overlap: f32) -> (Vec<(&'a Sp, f32)>, f32) {
+pub(crate) fn text_layout<'a>(font: &'a [(char, Sp)], text: &str, fixed: bool, overlap: f32) -> (Vec<(&'a Sp, f32)>, f32) {
     let w = |g: &Sp| (g.img.w / g.scale as u32) as i32;
     let w5 = font.iter().find(|(c, _)| *c == '5').map_or(40, |(_, g)| w(g));
     let mut x = 0.0;

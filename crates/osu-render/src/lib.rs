@@ -5,6 +5,7 @@ pub mod back;
 pub mod bindings;
 pub mod dialog;
 pub mod draw;
+pub mod fps;
 #[cfg(feature = "window")]
 pub mod gpu;
 #[cfg(feature = "window")]
