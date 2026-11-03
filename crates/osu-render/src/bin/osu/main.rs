@@ -568,6 +568,10 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
     ctx.fade_in();
     // Play / Back chosen: the screen runs on without input until faded out
     let mut leaving: Option<Option<PathBuf>> = None;
+    // preview switch (state = 0): another set's map fades the music out by 8 per update
+    // (120/s here) down to 10 before its preview loads; a loaded preview starts at level 0 and the engine's restore
+    // (`present`) fades it in, held at 0 through the engine's pre-roll. `fade_in_at`: song time the loaded preview starts at.
+    let (mut switch, mut fade_in_at, mut last_now, mut last_sel): (Option<PathBuf>, Option<f64>, f64, _) = (None, None, f64::NAN, sel.sel);
     let result = loop {
         let f0 = Instant::now();
         win.update();
@@ -593,17 +597,33 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
         sel.mods = ctx.mods.get();
         let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel || leaving.is_some() { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse || leaving.is_some());
         lap.push(("update", f0.elapsed()));
-        if action == Action::Preview {
-            if let Some(mut e) = engine.take() { e.stop() }
-            if let Some(d) = sel.selected() { loader.request(&d.path, true) }
-            *paused = false;
+        let dt = if last_now.is_nan() { 0.0 } else { now - last_now };
+        last_now = now;
+        if action == Action::Preview { switch = sel.selected().map(|d| d.path.clone()) }
+        else if sel.sel != last_sel && sel.sel.0 == last_sel.0 {
+            // same set, other difficulty: the same audio continues and cuts the level to a third (before 98 % of the track)
+            if let (Some(e), Some(t)) = (engine.as_ref(), track.as_ref()) { if !*paused && e.song_time() / t.music.len_ms() < 0.98 { ctx.music_k.set((ctx.music_k.get() / 3.0).floor().max(10.0)) } }
+        }
+        last_sel = sel.sel;
+        if let Some(p) = switch.clone() {
+            let k = (ctx.music_k.get() - 8.0 * 0.12 * dt).max(10.0);
+            ctx.music_k.set(k);
+            // nothing audible to fade: load at once (stable loads when the music is stopped)
+            if k <= 10.0 || engine.is_none() || *paused {
+                if let Some(mut e) = engine.take() { e.stop() }
+                loader.request(&p, true);
+                (switch, *paused) = (None, false);
+            }
         }
         if let Some((t, at)) = loader.poll() {
             if let Some(mut e) = engine.take() { e.stop() }
             *track = t;
             *engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.music.clone()), at));
             *paused = false;
+            fade_in_at = Some(at);
+            ctx.music_k.set(0.0);
         }
+        if let (Some(at), Some(e)) = (fade_in_at, engine.as_ref()) { if e.song_time() < at { ctx.music_k.set(0.0) } else { fade_in_at = None } }
         // starting the map ("menuhit") leaves this screen, whose `sfx` stops when dropped: play it on the engine that outlives screens
         if action == Action::Play { ctx.ui_sfx.hits(sounds.iter().filter_map(|s| bank.named(s)).map(|s| osu_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }).collect()) } else { play(&sounds) }
         if let Some(id) = ctx.dialog_pick.take() { beatmap_option(ctx, &mut sel, id, h as f32) }
@@ -914,7 +934,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 Action::Back => ctx.fade_out(true),
                 Action::None => {}
             }
-            if pause.resume_hovered() { ctx.tip.borrow_mut().set(Some(&ctx.opts.borrow().l("Player_ClickToResume")), now) }
+            if pause.resume_hovered(now) { ctx.tip.borrow_mut().set(Some(&ctx.opts.borrow().l("Player_ClickToResume")), now) }
             hist.push(Input { t: now as i32, x: mx, y: my, keys: buttons | win.is_xna_down(left) as i32 * 5 | win.is_xna_down(right) as i32 * 10 });
             hist.retain(|i| i.t >= now as i32 - 600);
         }

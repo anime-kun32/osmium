@@ -995,15 +995,15 @@ impl Scene {
         hud_text_l(&mut cv, &fixed(&format!("{:05.2}%", self.accuracy_at(t))), (vw - 6.0) * ratio, acc_y * ratio, ratio, 0.96 * 0.6 * 0.625, true, (255, 255, 255), 1.0);
         // combo counter: "Nx" at x=2 virtual, bottom at y=478.7 (measured; stable's origin maths gave 9 px above 472, which was too high), scale 1.28 (pops 1.28->1.4->1.28 over 100 ms on +1);
         // a second additive copy (origin x 3, i.e. shifted left) shrinks 2->1.28 while fading 0.6->0 over 300 ms
-        let (combo, since) = self.combo_at(t);
-        if combo > 0 {
+        let (combo, combo_a, since) = combo_display(&self.judged.events, |e| (e.t, e.combo), t);
+        if combo_a > 0.0 {
             let dt = (t - since) as f32;
             let txt = format!("{combo}x");
             let gh = sp.combo_font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32);
             let pop = if dt < 50.0 { 1.28 + 0.12 * dt / 50.0 } else if dt < 100.0 { 1.4 - 0.12 * (dt - 50.0) / 50.0 } else { 1.28 };
             // both sprites scale about their custom origin at (2, 472); measured on osu-screenshots/gameplay1.png: at scale 1.28 the glyph box bottom is 6.7 below it (478.7)
             let y = |sc: f32| (472.0 + 6.7 * sc / 1.28 - gh * 0.625 * sc) * ratio;
-            hud_text_l(&mut cv, &text_layout(&sp.combo_font, &txt, false, sp.ini.overlap("ComboOverlap") as f32), 2.0 * ratio, y(pop), ratio, 0.625 * pop, false, (255, 255, 255), 1.0);
+            hud_text_l(&mut cv, &text_layout(&sp.combo_font, &txt, false, sp.ini.overlap("ComboOverlap") as f32), 2.0 * ratio, y(pop), ratio, 0.625 * pop, false, (255, 255, 255), combo_a);
             if dt < 300.0 {
                 let sc = 2.0 - 0.72 * dt / 300.0;
                 hud_text_add(&mut cv, sp, &txt, (2.0 - 3.0 * 0.625 * sc) * ratio, y(sc), ratio, 0.625 * sc, 0.6 * (1.0 - dt / 300.0));
@@ -1038,6 +1038,33 @@ impl Scene {
         self.draw_cursor(&mut cv, sp, t, ratio, at);
         cv
     }
+}
+
+/// Combo counter state (called every update outside breaks) at `t` from the judged (time, combo)
+/// sequence: (number shown, alpha, time of the last event while the combo is up, for the pop). After a break the shown number counts down
+/// one per update (480/s: play's rate with the default "Optimal" limiter at 60 Hz) to 0, then "0x" fades out over 120 ms; the first hit after
+/// a zero combo fades it back in over 120 ms (from 0 at the map's start).
+/// shortcut: alpha held at 1 during the countdown (stable flips FadeIn / FadeOut every update there, which dims it slightly).
+fn combo_display<E>(ev: &[E], key: impl Fn(&E) -> (i32, i32), t: i32) -> (i32, f32, i32) {
+    const UPDATES_PER_MS: f64 = 0.48;
+    let n = ev.partition_point(|e| key(e).0 <= t);
+    // number shown and alpha at `at` for the zero run starting at index z
+    let zero = |z: usize, at: i32| -> (i32, f32) {
+        let prev = if z == 0 { 0 } else { key(&ev[z - 1]).1 };
+        if prev == 0 { return (0, 0.0) }
+        let tb = key(&ev[z]).0;
+        let shown = (prev - 1 - ((at - tb) as f64 * UPDATES_PER_MS).floor() as i32).max(0);
+        let end = tb as f64 + (prev - 1) as f64 / UPDATES_PER_MS;
+        (shown, if shown > 0 { 1.0 } else { (1.0 - (at as f64 - end) / 120.0).clamp(0.0, 1.0) as f32 })
+    };
+    let Some(last) = n.checked_sub(1) else { return (0, 0.0, i32::MIN) };
+    let (lt, combo) = key(&ev[last]);
+    // first index of the run (all zero / all non-zero combos) ending at `last`
+    let start = (0..=last).rev().take_while(|&i| (key(&ev[i]).1 > 0) == (combo > 0)).last().unwrap_or(last);
+    if combo == 0 { let (shown, a) = zero(start, t); return (shown, a, i32::MIN) }
+    let rs = key(&ev[start]).0;
+    let a0 = (0..start).rev().take_while(|&i| key(&ev[i]).1 == 0).last().map_or(0.0, |z| zero(z, rs).1);
+    (combo, a0 + (1.0 - a0) * ((t - rs) as f32 / 120.0).clamp(0.0, 1.0), lt)
 }
 
 /// Skin-font text (`score-*` sprites, stable's FontScore). `mult` is the sprite scale (0.625 * element scale). `right`: x is the text's right edge, else left.
@@ -1247,6 +1274,22 @@ mod judgement_tests {
 #[cfg(test)]
 mod slider_anim_tests {
     use super::*;
+
+    #[test]
+    fn combo_counts_down_and_fades() {
+        let ev = [(1000, 1), (1100, 2), (1200, 50), (2000, 0), (2100, 0), (3000, 1)];
+        let at = |t| combo_display(&ev, |e| *e, t);
+        assert_eq!(at(500), (0, 0.0, i32::MIN));
+        assert_eq!(at(1060), (1, 0.5, 1000)); // fade in
+        assert_eq!(at(1500).0, 50);
+        assert_eq!(at(2000).0, 49); // one per update from the break
+        assert_eq!(at(2050).0, 25);
+        let end = 2000.0 + 49.0 / 0.48f64;
+        assert_eq!(at(end.ceil() as i32).0, 0);
+        assert!((at((end + 60.0) as i32).1 - 0.5).abs() < 0.02, "0x fading out");
+        assert_eq!(at(2500).1, 0.0);
+        assert_eq!(at(3060), (1, 0.5, 3000));
+    }
 
     #[test]
     fn fail_fx_is_continuous_and_spin_follows_the_object() {

@@ -60,8 +60,9 @@ impl Pause {
 
     /// The game is frozen (paused or waiting for the resume click).
     pub fn active(&self) -> bool { self.state != State::Hidden }
-    /// Hovering the resume cursor (stable's tooltip: Player_ClickToResume).
-    pub fn resume_hovered(&self) -> bool { self.state == State::Resuming && self.cur_hover.0 }
+    /// Hovering the resume cursor (stable's tooltip: Player_ClickToResume), once the pause screen's 800 ms fade-out is over: like the click
+    /// so the tooltip never shows over the fading menu.
+    pub fn resume_hovered(&self, now: f64) -> bool { self.state == State::Resuming && self.cur_hover.0 && now - self.since >= 800.0 }
 
     fn bg_alpha(&self, now: f64) -> f32 {
         match self.state {
