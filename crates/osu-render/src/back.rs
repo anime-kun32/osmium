@@ -1,5 +1,5 @@
 //! The "back" button without a skin `menu-back`, shared by song select and the options panel: two `back-button-layer`s
-//! (field 12, BottomRight, (238,51,153); the upper one turns (187,17,119) on hover), FontAwesome chevron_circle_left 18 and "back" 15.
+//! (field 12, BottomRight, (238,51,153); the upper one turns (187,17,119) on hover), FontAwesome chevron_circle_left 18 and "back" 15 (Aller Light from 20 pt, i.e. H ≥ 1024).
 //! Hover slides them out over 600 ms (OutElastic), leaving slides back over 600, a click over 400 (InOutBack, approximated by the same curve).
 //! Hover sound `back-button-hover` else "menuclick", click `back-button-click` else "menuback" (no skin samples here: the fallbacks).
 use crate::draw::{Canvas, Cmd};
@@ -13,6 +13,8 @@ const DARK_PINK: [f32; 3] = [187.0, 17.0, 119.0];
 pub struct BackButton {
     layer: Option<Sp>,
     font: Option<fontdue::Font>,
+    /// Aller Light: pSpriteText's face from 20 pt up
+    light: Option<fontdue::Font>,
     awesome: Option<fontdue::Font>,
     /// rendered "back" and chevron for a window height
     text: RefCell<Option<(usize, Option<Arc<Image>>, Option<Arc<Image>>)>>,
@@ -26,7 +28,7 @@ pub struct BackButton {
 impl BackButton {
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
-        Self { layer: skin.find("back-button-layer").map(|f| Sp { img: Arc::new(f.img), scale: f.scale }), font: font("Aller"), awesome: font("FontAwesome"),
+        Self { layer: skin.find("back-button-layer").map(|f| Sp { img: Arc::new(f.img), scale: f.scale }), font: font("Aller"), light: font("Aller_Lt"), awesome: font("FontAwesome"),
             text: RefCell::new(None), state: (false, f64::MIN, false), beat: None, pulse: None }
     }
 
@@ -87,10 +89,12 @@ impl BackButton {
         if cache.as_ref().is_none_or(|c| c.0 != h) {
             // pSpriteText: pt = size · H/768, px = pt · 4/3
             let img = |f: &Option<fontdue::Font>, s: &str, size: f32| f.as_ref().and_then(|f| crate::select::text_image(f, s, size * h as f32 / 576.0)).map(Arc::new);
-            *cache = Some((h, img(&self.font, "back", 15.0), img(&self.awesome, "\u{f137}", 18.0)));
+            *cache = Some((h, img(if 15.0 * h as f32 / 768.0 < 20.0 { &self.font } else { &self.light }, "back", 15.0), img(&self.awesome, "\u{f137}", 18.0)));
         }
         let (_, text, chevron) = cache.as_ref().unwrap();
-        let y = (480.0 - 21.0) * r;
+        // stable: (0, 21) Centre for both; shortcut: drawn 1 unit higher, measured vs stable at 1440p and ~1800p (cause not found, GDI+ box
+        // derivation gives the same bitmap), revisit if other pSpriteTexts show the same offset
+        let y = (480.0 - 22.0) * r;
         if let Some(c) = chevron {
             let s = self.chevron_scale(now);
             let (w, hh) = (c.w as f32 * s, c.h as f32 * s);
@@ -112,7 +116,7 @@ pub(crate) fn out_elastic(x: f32) -> f32 { let x = x.clamp(0.0, 1.0); if x >= 1.
 mod tests {
     use super::*;
 
-    fn button() -> BackButton { BackButton { layer: None, font: None, awesome: None, text: RefCell::new(None), state: (false, f64::MIN, false), beat: None, pulse: None } }
+    fn button() -> BackButton { BackButton { layer: None, font: None, light: None, awesome: None, text: RefCell::new(None), state: (false, f64::MIN, false), beat: None, pulse: None } }
 
     #[test]
     fn heartbeat_on_every_beat() {
