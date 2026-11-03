@@ -1,10 +1,11 @@
-//! Real-time output through cpal (WASAPI / CoreAudio / ALSA): the device's callback pulls the mixer's 44.1 kHz stereo, resampled to the
+//! Real-time output through cpal (WASAPI / CoreAudio / PipeWire, else ALSA): the device's callback pulls the mixer's 44.1 kHz stereo, resampled to the
 //! device format when needed. The game clock is the wall clock minus the measured output lag (the callback's playback timestamp, smoothed),
 //! so what is seen matches what is heard; `OSU_AUDIO_LATENCY` (ms) forces a fixed lag instead.
 use crate::{gain, Hit, LoopSpec, Sample, EFFECT, MUSIC, RATE};
 use std::{collections::HashMap, io::{BufRead, Read}, path::Path, process::{Command, Stdio}, sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}, mpsc, Arc, RwLock, Weak}, thread, time::Instant};
 
-const CHUNK: usize = 256;
+/// mixer frames rendered at a time: a hit sound starts after what is already rendered, so this bounds its extra delay (1.5 ms)
+const CHUNK: usize = 64;
 const PRE_MS: f64 = 500.0;
 
 struct Voice { s: Arc<Sample>, pos: usize, gl: f32, gr: f32 }
@@ -118,6 +119,10 @@ impl Feed {
 /// `lag`: where to publish the measured lag (None: fixed). shortcut: f32 devices only (every WASAPI shared / CoreAudio / PipeWire one); add i16 when one shows up.
 fn open_stream(mixer: Mixer, rx: mpsc::Receiver<Cmd>, t0: Instant, lag: Option<Arc<AtomicU64>>) -> Option<cpal::Stream> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    // Linux: PipeWire's own API when it runs (its ALSA plugin adds ~25 ms of buffering), else the platform default
+    #[cfg(target_os = "linux")]
+    let dev = cpal::host_from_id(cpal::HostId::PipeWire).ok().and_then(|h| h.default_output_device()).or_else(|| cpal::default_host().default_output_device())?;
+    #[cfg(not(target_os = "linux"))]
     let dev = cpal::default_host().default_output_device()?;
     let f32_ = cpal::SampleFormat::F32;
     let sup = dev.supported_output_configs().ok()?.find(|c| c.sample_format() == f32_ && c.channels() == 2 && (c.min_sample_rate()..=c.max_sample_rate()).contains(&(RATE as u32)))

@@ -7,3 +7,6 @@ edition = "2021"
 osu-beatmap = { path = "../osu-beatmap" }
 osu-assets = { path = "../osu-assets" }
 cpal = "0.18.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18.2", features = ["pipewire"] }
