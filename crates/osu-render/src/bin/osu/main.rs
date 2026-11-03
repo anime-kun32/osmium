@@ -1,10 +1,13 @@
-//! usage: osu-play <install-dir> [map.osu] [w h]      (needs `--features window`)
+//! usage: osu <install-dir> [map.osu] [w h]      (needs `--features window`)
+//!        osu --frame|--skinned|--menu|--video ...   (headless frame / video dumps, see `view.rs`)
 //! Without a map: title screen + menu; Play > Solo opens song select (↑↓ difficulty, ←→ set, Enter / click the selected panel plays, Esc back),
 //! which comes back after each play. The first menu plays stable's intro ("welcome to osu!"); Exit plays the outro ("see ya", fade to black). With a map: straight into that map.
 //! The window is resizable (frames are re-rendered at the new size). Z / X (or the mouse buttons) hit, Esc leaves. OSU_MODS=<bitmask> sets mods,
 //! OSU_AUDIO_LATENCY=<ms> the assumed output latency (default 100).
 //! Linux: runs through XWayland when available (drawing tablets need it); OSU_WAYLAND=1 uses native Wayland.
 //! Gameplay: input is polled every ~1 ms and judged live (`judge::Session`); a render thread records the draw list of the latest snapshot, the main thread submits it to the GPU (`osu_render::window`, GLES2); audio goes through `osu_audio::Engine`.
+mod view;
+
 use osu_render::window::{KeyCode as Key, Window};
 use osu_assets::{Resources, SkinLookup};
 use osu_beatmap::judge::{Input, Opts, Session};
@@ -117,7 +120,8 @@ fn load_volumes(cfg: &options::Cfg) {
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    if a.is_empty() { return eprintln!("usage: osu-play <install-dir> [map.osu] [w h]") }
+    if a.first().is_some_and(|f| ["--frame", "--skinned", "--menu", "--video"].contains(&f.as_str())) { return view::run(&a) }
+    if a.is_empty() { return eprintln!("usage: osu <install-dir> [map.osu] [w h]\n       osu --frame|--skinned|--menu|--video ... (see src/bin/osu/view.rs)") }
     let map = a.get(1).filter(|s| s.ends_with(".osu")).cloned();
     let nums: Vec<usize> = a.iter().skip(1).filter_map(|s| s.parse().ok()).collect();
     let (w, h) = (nums.first().copied().unwrap_or(1280), nums.get(1).copied().unwrap_or(720));
@@ -356,7 +360,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) {
     let (mut w, mut h) = win.get_size();
     let mods = ctx.mods;
     let bm = osu_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(map_path).expect("read map")));
-    win.set_title(&format!("osu-play - {} - {}", bm.metadata.get("Title").map_or("", |s| s.as_str()), bm.metadata.get("Version").map_or("", |s| s.as_str())));
+    win.set_title(&format!("osu! - {} - {}", bm.metadata.get("Title").map_or("", |s| s.as_str()), bm.metadata.get("Version").map_or("", |s| s.as_str())));
     let bank = osu_audio::Bank::new(map_path.parent(), None, ctx.builtin);
 
     let mut session = Session::new(&bm, mods, Opts::default());

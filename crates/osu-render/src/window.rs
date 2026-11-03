@@ -1,4 +1,4 @@
-//! GPU window for `osu-play`: winit + glutin (EGL/GLX, OpenGL ES 2.0 context, desktop GL fallback) presenting `draw::Canvas` lists through `gpu::Gpu`.
+//! GPU window for the `osu` binary: winit + glutin (EGL/GLX, OpenGL ES 2.0 context, desktop GL fallback) presenting `draw::Canvas` lists through `gpu::Gpu`.
 //! Polled like a game loop (`update` pumps pending events without blocking), so input can be sampled every millisecond.
 use crate::{draw::Canvas, gpu::Gpu};
 use glutin::{config::ConfigTemplateBuilder, context::{ContextApi, ContextAttributesBuilder, PossiblyCurrentContext, Version}, display::GetGlDisplay, prelude::*, surface::{Surface, SwapInterval, WindowSurface}};

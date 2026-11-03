@@ -1,7 +1,8 @@
-//! usage: osu-view <map.osu> <time_ms> <out.ppm> [w h]      (headless frame dump)
-//!        osu-view --skinned <install-dir> <map.osu> <time_ms> <out.ppm> [w h]   (real sprites from the install; out.ppm is gitignored)
-//!        osu-view --menu <install-dir> <out.ppm> [w h] [ms]   (title screen / menu frame, simulated mouse activity)
-//!        osu-view --video <install-dir> <map.osu> <out.mp4> [w h fps]   (perfect play + map audio via ffmpeg; no hitsounds)
+//! Headless tools (formerly `osu-view`), no window opened:
+//!   osu --frame <map.osu> <time_ms> <out.ppm> [w h]      (unskinned frame dump)
+//!   osu --skinned <install-dir> <map.osu> <time_ms> <out.ppm> [w h]   (real sprites from the install; out.ppm is gitignored)
+//!   osu --menu <install-dir> <out.ppm> [w h] [ms]   (title screen / menu frame, simulated mouse activity)
+//!   osu --video <install-dir> <map.osu> <out.mp4> [w h fps]   (perfect play + map audio + hitsounds via ffmpeg)
 use osu_render::{to_ppm, Scene};
 
 fn load(p: &str) -> osu_beatmap::Beatmap { osu_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(p).expect("read map"))) }
@@ -26,7 +27,7 @@ fn video(a: &[String]) {
     // hitsounds: scheduled from the judge's events, mixed to raw PCM starting at `start`, then amix-ed with the music
     let bank = osu_audio::Bank::new(std::path::Path::new(&a[2]).parent(), None, &builtin);
     let pcm = osu_audio::render(&osu_audio::schedule(&bm, scene.judged(), &bank), start as f64, end as f64);
-    let hs_path = std::env::temp_dir().join(format!("osu-view-hitsounds-{}.f32le", std::process::id()));
+    let hs_path = std::env::temp_dir().join(format!("osu-hitsounds-{}.f32le", std::process::id()));
     osu_audio::write_f32le(&hs_path, &pcm).expect("write hitsounds");
     let mut ff = std::process::Command::new("ffmpeg")
         .args(["-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
@@ -53,9 +54,9 @@ fn video(a: &[String]) {
     let _ = std::fs::remove_file(hs_path);
 }
 
-fn main() {
-    let a: Vec<String> = std::env::args().skip(1).collect();
-    if a.first().map(String::as_str) == Some("--video") { return video(&a) }
+/// `a`: the arguments, starting with the mode flag.
+pub fn run(a: &[String]) {
+    if a.first().map(String::as_str) == Some("--video") { return video(a) }
     if a.first().map(String::as_str) == Some("--menu") {
         use osu_assets::{Resources, SkinLookup};
         use osu_render::menu::{self, Menu, MenuSprites};
@@ -105,6 +106,7 @@ fn main() {
         std::fs::write(&a[4], to_ppm(&buf, w, h)).expect("write");
         return;
     }
+    let a = &a[1..]; // --frame
     let (w, h) = (a.get(3).and_then(|s| s.parse().ok()).unwrap_or(640), a.get(4).and_then(|s| s.parse().ok()).unwrap_or(480));
     let buf = Scene::new(&load(&a[0]), 0).render(a[1].parse().expect("time_ms"), w, h);
     std::fs::write(&a[2], to_ppm(&buf, w, h)).expect("write");

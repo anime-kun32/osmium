@@ -21,8 +21,8 @@ x11rb = { version = "0.13", optional = true }
 window = ["dep:glow", "dep:glutin", "dep:glutin-winit", "dep:winit", "dep:x11rb"]
 
 [[bin]]
-name = "osu-play"
-path = "src/bin/osu-play.rs"
+name = "osu"
+path = "src/bin/osu/main.rs"
 required-features = ["window"]
 
 [[example]]
