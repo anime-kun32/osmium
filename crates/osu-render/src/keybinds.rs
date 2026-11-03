@@ -6,8 +6,9 @@
 //! A binding row clicks on release and waits for a key: (0,0,0,220) over the screen, its name size 40 orange at y 120, "Press a key…" size 40
 //! white at y 240 and the conflicts notice size 30 light yellow at y 360 (both fading in over 200 ms). Esc cancels the wait, any other key
 //! binds it (refused when it is the other osu! click key); Esc / Enter otherwise close the dialog.
-//! shortcut: the scroll area is centred on wide windows (stable's widescreen placement of dialog sprites not traced), it does not drag-scroll,
-//! and its borders are 1 unit wide.
+//! Box borders are 2·H/768 px inside the box, coloured LightGray × the text colour; texts sit at the top of their box (checked against a
+//! 2559×1439 stable screenshot).
+//! shortcut: the scroll area does not drag-scroll.
 use crate::{bindings::{self, Bindings, LIST}, back::BackButton, dialog::shadowed, draw::{Canvas, Cmd}, options::{Options, Scroll}, select::wrapped_text, skinned::ease_out};
 use osu_assets::{Image, Resources, SkinLookup};
 use std::{collections::HashMap, sync::Arc};
@@ -131,11 +132,14 @@ impl KeyBindings {
             let (iw, ih) = (img.w as f32, img.h as f32);
             cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: x.round() + iw / 2.0, cy: y.round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: col(tint), alpha, additive: false })
         };
-        // a box with a border and its text (align: 0 left, 1 centre)
+        // a box with its text at the top (left-aligned or centred); the border (2·H/768 px inside the box) is LightGray × the text colour,
+        // e.g. (211, 178, 0) around the gold keys (measured on a stable screenshot)
+        let bt = 2.0 * 480.0 / 768.0;
         let boxed = |cv: &mut Canvas, img: Option<Arc<Image>>, [x, y, bw, bh]: [f32; 4], bg: [u8; 3], bg_a: f32, fg: [u8; 3], border: bool, centre: bool| {
             cv.rect(x * r, y * r, (x + bw) * r, (y + bh) * r, bg.map(f32::from), bg_a * a, false);
-            if border { for (x0, y0, x1, y1) in [(x, y, x + bw, y + 1.0), (x, y + bh - 1.0, x + bw, y + bh), (x, y, x + 1.0, y + bh), (x + bw - 1.0, y, x + bw, y + bh)] { cv.rect(x0 * r, y0 * r, x1 * r, y1 * r, LIGHT_GRAY.map(f32::from), a, false) } }
-            if let Some(t) = img { put(cv, &t, if centre { (x + bw / 2.0) * r - t.w as f32 / 2.0 } else { (x + 2.0) * r }, (y + bh / 2.0) * r - t.h as f32 / 2.0, fg, a) }
+            let bc: [f32; 3] = std::array::from_fn(|i| LIGHT_GRAY[i] as f32 * fg[i] as f32 / 255.0);
+            if border { for (x0, y0, x1, y1) in [(x, y, x + bw, y + bt), (x, y + bh - bt, x + bw, y + bh), (x, y + bt, x + bt, y + bh - bt), (x + bw - bt, y + bt, x + bw, y + bh - bt)] { cv.rect(x0 * r, y0 * r, x1 * r, y1 * r, bc, a, false) } }
+            if let Some(t) = img { put(cv, &t, if centre { (x + bw / 2.0) * r - t.w as f32 / 2.0 } else { (x + 2.0) * r }, y * r, fg, a) }
         };
         cv.rect(0.0, 0.0, w, h, [0.0; 3], 240.0 / 255.0 * a, false);
         if let Some(t) = self.img(&opts.l("Options_Input_KeyBindings"), 24.0, h).map(|t| Arc::new(shadowed(&t))) { put(cv, &t, 2.0 * r, 2.0 * r, [255; 3], a) }
