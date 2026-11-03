@@ -325,8 +325,10 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         let audio = menu::Audio { track: track.as_ref(), song_ms, playing: engine.is_some() && !paused };
         // while fading out to song select the menu runs on without input
         if ctx.fading_out() { keys.clear() }
+        m.confirm_exit = ctx.opts.borrow().cfg.bool("ConfirmExit", false);
         let (sounds, action) = m.update(now, mouse, down, &keys, (w, h), &audio, taken.mouse || ctx.fading_out());
         play(&sounds);
+        if ctx.dialog_pick.take() == Some("exit") { play(&m.exit(now)) }
         let cnow = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         if let Some(t) = m.tooltip() { ctx.tip.borrow_mut().set(Some(t), cnow) }
         let notice = |s: &str| ctx.notice.borrow_mut().show(s, 1000.0, cnow, h as f32);
@@ -338,6 +340,12 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             // Solo: song select once the screen faded to black
             menu::Action::Solo => ctx.fade_out(false),
             menu::Action::Exit => {}
+            // One prompt at a time; the text is hard-coded English in stable
+            menu::Action::ConfirmExit => if !ctx.dialogs.borrow().active() && m.exit_progress(now).is_none() {
+                use osu_render::dialog::*;
+                let o = ctx.opts.borrow();
+                ctx.dialogs.borrow_mut().show(Dialog::new("Are you sure you want to exit osu!?").opt(o.l("General_Confirm"), YELLOW_GREEN, Some("exit")).opt(o.l("General_Cancel"), ORANGE_RED, None));
+            }
             // the Options action only opens; the panel runs on the ctx clock, not the menu's
             menu::Action::Options => ctx.opts.borrow_mut().set_open(true, ctx.t0.elapsed().as_secs_f64() * 1000.0),
             // the music control handlers

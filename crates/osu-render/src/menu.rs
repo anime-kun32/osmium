@@ -24,7 +24,9 @@ pub enum Tier { Main, Play }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action { None, Solo, Exit, /// a music control (top right) or its key
     Music(crate::music::Music), /// the Options button: toggle the options panel
-    Options }
+    Options,
+    /// Esc / Q on the main tier, or Exit with `confirm_exit`: ask first, then call `exit` if confirmed
+    ConfirmExit }
 
 /// The track playing behind the menu.
 pub struct Track { pub path: PathBuf, pub bm: Beatmap, pub music: Arc<osu_audio::Music>, pub preview_ms: f64 }
@@ -220,6 +222,8 @@ pub struct Menu {
     hover_logo: bool,
     inputs: Vec<Input>,
     exit_at: Option<f64>,
+    /// cfg `ConfirmExit` (default off): the Exit button asks too; Esc / Q always ask
+    pub confirm_exit: bool,
     /// last played music level (0..1), for the kiai-less glow
     level_smooth: f32,
     /// `level_smooth` latched while the music plays (ghost logo alpha factor)
@@ -309,7 +313,7 @@ impl Menu {
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, last_input: now, ui_a: 1.0, tip: None, tip_lines: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
             music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, avg: 0.0, beat: i64::MIN,
-            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_down: false, prev_t: now, hover_logo: false, inputs: vec![], exit_at: None, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now }
+            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_down: false, prev_t: now, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
@@ -472,7 +476,8 @@ impl Menu {
                 "play" => this.goto(Tier::Play, now),
                 "back" => this.goto(Tier::Main, now),
                 "freeplay" => { *action = Action::Solo; this.start_collapse(now, idx) }
-                "exit" => if this.exit_at.is_none() { this.exit_at = Some(now); this.start_collapse(now, None); sounds.push("seeya"); *action = Action::Exit },
+                "exit" if this.confirm_exit => *action = Action::ConfirmExit,
+                "exit" => { this.start_exit(now, sounds); *action = Action::Exit }
                 // Opens the options panel (expanded)
                 "options" => *action = Action::Options,
                 _ => {} // edit / multiplayer: not available
@@ -510,7 +515,7 @@ impl Menu {
             // idle: a button shortcut only wakes the menu (with "menuhit") and is consumed
             if self.idle && matches!(k, 'p' | 'e' | 'o') { sounds.push("menuhit"); self.last_active = now; self.set_idle(false, now); continue }
             if self.tier == Tier::Main {
-                match k { 'p' => activate(self, "play", now, &mut sounds, &mut action), 'e' => activate(self, "edit", now, &mut sounds, &mut action), 'o' => activate(self, "options", now, &mut sounds, &mut action), 'q' | '\x1b' => activate(self, "exit", now, &mut sounds, &mut action), _ => {} }
+                match k { 'p' => activate(self, "play", now, &mut sounds, &mut action), 'e' => activate(self, "edit", now, &mut sounds, &mut action), 'o' => activate(self, "options", now, &mut sounds, &mut action), 'q' | '\x1b' => action = Action::ConfirmExit, _ => {} }
             } else { match k { 'p' => activate(self, "freeplay", now, &mut sounds, &mut action), '\x1b' => activate(self, "back", now, &mut sounds, &mut action), _ => {} } }
         }
         // top-right music controls (hidden by the intro cover; their manager is visible whenever the bars layer is)
@@ -648,6 +653,14 @@ impl Menu {
 
     /// PermanentSongInfo from the config
     pub fn set_permanent_info(&mut self, on: bool) { self.music.permanent = on }
+
+    /// The exit sequence (mode change to Exit, hooked): buttons collapse, "seeya", the outro starts.
+    fn start_exit(&mut self, now: f64, sounds: &mut Vec<&'static str>) {
+        if self.exit_at.is_none() { self.exit_at = Some(now); self.start_collapse(now, None); sounds.push("seeya") }
+    }
+
+    /// Exit confirmed (the prompt's "Let's do it!"); returns the sounds to play.
+    pub fn exit(&mut self, now: f64) -> Vec<&'static str> { let mut s = vec![]; self.start_exit(now, &mut s); s }
 
     pub fn exit_progress(&self, now: f64) -> Option<f32> { self.exit_at.map(|t| ((now - t) / OUTRO_MS).clamp(0.0, 1.0) as f32) }
 
@@ -948,9 +961,11 @@ mod tests {
         for i in 0..40 { m.update(32.0 + i as f64 * 16.0, (640.0, 700.0), 0, &[], size, &audio, false); }
         let exit = m.sp.buttons.iter().position(|b| b.0 == "exit").unwrap();
         assert!(m.btn_state(exit, 700.0).0 > 0.99);
+        // Q / Esc only ask (no button click); the confirmed exit starts the sequence
         let (_, action) = m.update(700.0, (640.0, 700.0), 0, &['q'], size, &audio, false);
-        assert_eq!(action, Action::Exit);
-        assert_eq!(m.clicks.len(), 1);
+        assert_eq!((action, m.clicks.len(), m.exit_progress(700.0)), (Action::ConfirmExit, 0, None));
+        assert_eq!(m.exit(700.0), vec!["seeya"]);
+        assert!(m.exit(700.0).is_empty());
         // the cursor fades out over 300 ms; a hovered button's offset stays where the collapse froze it
         assert!(m.hover.iter().all(|h| h.frozen.is_some()));
         m.hover[exit].frozen = Some((20.0, 1.0));
