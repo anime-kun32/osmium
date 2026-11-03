@@ -786,6 +786,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
             if fail.is_some() || t > session.t_end { done = true }
         }
         if let Some(f) = fail.as_mut().filter(|_| paused_at.is_none()) {
+            hist.push(Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } });
+            hist.retain(|i| i.t >= now as i32 - 600);
             if f.advance(now, &engine) {
                 // the fail menu: music paused, `pause-loop`
                 paused_at = Some(f.song_at(now));
@@ -800,7 +802,16 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
             let mut sl = slot.lock().unwrap();
             if sl.is_none() { *sl = Some((session.snapshot(&bm, true), t, fail_ticks, bloom)); shown = done }
         }
-        if let Some(cv) = rx.try_iter().last() { ctx.present(win, cv); frames += 1 }
+        if let Some(mut cv) = rx.try_iter().last() {
+            // during the fail animation the playfield stops taking input, but stable's cursor still follows the mouse: swap in the live one (keeping the bloom pass)
+            if let (Some(c), true) = (cv.cursor, fail.is_some()) {
+                let tail = cv.cmds.split_off(c);
+                osu_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
+                cv.cmds.extend(tail.into_iter().filter(|c| matches!(c, osu_render::draw::Cmd::Bloom { .. })));
+            }
+            ctx.present(win, cv);
+            frames += 1
+        }
         if verbose && stat.elapsed() >= Duration::from_secs(2) {
             eprintln!("song {:>7} ms | {:.1} fps | {:.0} input polls/s | judged to {} | events {}", t, frames as f32 / stat.elapsed().as_secs_f32(), iters as f32 / stat.elapsed().as_secs_f32(), session.now(), session.events().len());
             (frames, iters, stat) = (0, 0, Instant::now());
