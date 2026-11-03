@@ -24,7 +24,7 @@ impl SkinIni {
     /// The skin folder's `skin.ini`; `None` (Default skin) or a folder without one gives the defaults at version 2.7.
     /// shortcut: an unreadable Version keeps 1.0 (stable throws and falls back to the Default skin).
     pub fn load(dir: Option<&Path>) -> Self {
-        dir.and_then(|d| std::fs::read(d.join("skin.ini")).ok()).map_or_else(Self::default, |b| Self::parse(&String::from_utf8_lossy(&b)))
+        dir.and_then(|d| crate::read_ci(&d.join("skin.ini"))).map_or_else(Self::default, |b| Self::parse(&String::from_utf8_lossy(&b)))
     }
 
     pub fn parse(text: &str) -> Self {
@@ -103,6 +103,13 @@ mod tests {
         assert!(!old.new_style());
         assert_eq!(old.combo_colours(), vec![(255, 192, 0), (0, 202, 0), (1, 1, 1), (242, 24, 57)]);
         assert!(SkinIni::default().new_style());
+        // `Skin.ini` (any case) with indented keys, as skin generators write it
+        let d = std::env::temp_dir().join("osu_skin_ini_case_test");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("Skin.ini"), "[General]\r\n    Version: 1.0\r\n    CursorExpand: 0\r\n").unwrap();
+        let l = SkinIni::load(Some(&d));
+        assert!(!l.new_style() && !l.bool("CursorExpand", true));
+        std::fs::remove_dir_all(d).unwrap();
         assert_eq!(SkinIni::default().combo_colours().len(), 4);
     }
 }

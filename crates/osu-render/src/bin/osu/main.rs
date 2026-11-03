@@ -717,6 +717,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut scene = Scene::from_judged(&bm, mods, session.snapshot(&bm, true));
     scene.snaking = ctx.opts.borrow().cfg.bool("SnakingSliders", true);
     scene.combo_burst = ctx.opts.borrow().cfg.bool("ComboBurst", false);
+    scene.combo_ball = ctx.opts.borrow().cfg.bool("ComboColourSliderBall", true);
 
     // render thread: always draws the latest snapshot it was handed
     // (results, song time, fail-animation ticks, bloom renderer on)

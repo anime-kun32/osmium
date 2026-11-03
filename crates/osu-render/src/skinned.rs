@@ -11,13 +11,18 @@ use osu_assets::{Image, SkinLookup};
 
 /// New-style spinner art: the skin must provide all of it.
 struct SpinnerSprites { top: Sp, bottom: Sp, middle: Sp, middle2: Option<Sp>, glow: Sp, approach: Sp, spin: Sp, clear: Sp, rpm: Sp,
-    /// `spinner-approachcircle` is only created when `spinner-top` does not come from the built-in skin (source != 1)
-    approach_shown: bool }
+    /// `spinner-approachcircle` is only created when `spinner-top` (old style: `spinner-circle`) does not come from the built-in skin (source != 1)
+    approach_shown: bool,
+    /// old-style art (replaces top / bottom / middle / middle2 / glow)
+    old: Option<OldSpinner> }
+#[derive(Clone)]
+struct OldSpinner { bg: Option<Sp>, circle: Sp, metre: Option<Sp> }
 
 /// `cursor`, `cursormiddle` (optional) and `cursortrail`
 struct CursorSprites { cursor: Sp, middle: Option<Sp>, trail: Sp }
 
-pub struct Sprites { cursor: Option<CursorSprites>, spinner: Option<SpinnerSprites>, circle: Sp, overlay: Sp, approach: Sp, ball: Vec<Sp>, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, followpoint: Option<Sp>, tick: Sp, arrow: Sp, digits: Vec<Sp>, hits: Vec<(&'static str, Sp)>, entry: Vec<(char, Sp)>, label_font: Option<fontdue::Font>, font: Vec<(char, Sp)>, bar: Option<(Sp, Sp, Sp)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, rate_arrow: Option<Sp>, mod_icons: Vec<(i32, Sp)>, lighting: Option<Sp>, star2: Option<Sp>,
+pub struct Sprites { cursor: Option<CursorSprites>, spinner: Option<SpinnerSprites>, circle: Sp, overlay: Sp, approach: Sp, ball: Vec<Sp>, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, followpoint: Option<Sp>, tick: Sp, arrow: Sp, digits: Vec<Sp>, hits: Vec<(&'static str, Sp)>, entry: Vec<(char, Sp)>, label_font: Option<fontdue::Font>, font: Vec<(char, Sp)>, /// health bar: bg, colour, [normal, HP < 100, HP < 40] knob, marker layout (else the old `scorebar-ki` one)
+    bar: Option<(Sp, Sp, [Option<Sp>; 3], bool)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, rate_arrow: Option<Sp>, mod_icons: Vec<(i32, Sp)>, lighting: Option<Sp>, star2: Option<Sp>,
     /// `particle50/100/300`, only when found in the same source as `hit<N>` (loads it from the judgement texture's source)
     particles: Vec<(i32, Sp)>,
     /// `comboburst-N` frames, else `comboburst` (std ruleset)
@@ -30,8 +35,13 @@ pub struct Sprites { cursor: Option<CursorSprites>, spinner: Option<SpinnerSprit
     pub ini: osu_assets::skin::SkinIni, pub default_skin: bool,
     /// skin Combo1..8 (used when the beatmap has none), SliderBorder, SliderTrackOverride, SliderBall
     combo: Vec<(u8, u8, u8)>, border: (u8, u8, u8), track: Option<(u8, u8, u8)>, ball_tint: (u8, u8, u8),
+    /// the ball may take the combo colour: built-in frames or skin.ini AllowSliderBallTint
+    ball_combo: bool,
     /// FontCombo glyphs (`font` is FontScore)
-    combo_font: Vec<(char, Sp)> }
+    combo_font: Vec<(char, Sp)>,
+    /// slider head / tail circle + overlay: first existing of `sliderstartcircle` / `sliderendcircle` and `hitcircle`, overlay = that name + "overlay"
+    /// (some objects override the names); a missing overlay is not drawn
+    head: (Sp, Option<Sp>), tail: (Sp, Option<Sp>) }
 #[derive(Clone)]
 pub(crate) struct Sp { pub(crate) img: Arc<Image>, pub(crate) scale: u32 }
 
@@ -40,11 +50,19 @@ impl Sprites {
     pub fn load(skin: &SkinLookup) -> Option<Self> {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let ini = osu_assets::skin::SkinIni::load(skin.skin_dir.as_deref());
+        let circle_pair = |n: &str| { let (name, c) = [n, "hitcircle"].into_iter().find_map(|k| get(k).map(|c| (k, c)))?; Some((c, get(&format!("{name}overlay")))) };
         let glyphs = |prefix: &str| -> Vec<(char, Sp)> { ('0'..='9').map(|c| (c, format!("{prefix}-{c}"))).chain([('.', format!("{prefix}-dot")), ('%', format!("{prefix}-percent")), (',', format!("{prefix}-comma")), ('x', format!("{prefix}-x"))]).filter_map(|(c, n)| get(&n).map(|s| (c, s))).collect() };
         // `sliderb-nd` / `sliderb-spec` and the SliderBall tint only go with the built-in ball
         let ball_builtin = skin.find("sliderb0").or_else(|| skin.find("sliderb")).is_some_and(|f| f.source == osu_assets::Source::Builtin);
-        let spinner = (|| Some(SpinnerSprites { top: get("spinner-top")?, bottom: get("spinner-bottom")?, middle: get("spinner-middle")?, middle2: get("spinner-middle2"), glow: get("spinner-glow")?, approach: get("spinner-approachcircle")?, spin: get("spinner-spin")?, clear: get("spinner-clear")?, rpm: get("spinner-rpm")?, approach_shown: skin.find("spinner-top")?.source != osu_assets::Source::Builtin }))();
-        let cursor = get("cursor").zip(get("cursortrail")).map(|(cursor, trail)| CursorSprites { cursor, middle: get("cursormiddle"), trail });
+        // old-style spinner: unless the skin is new-style and has no skin-folder `spinner-background`
+        let old_spinner = !ini.new_style() || skin.find("spinner-background").is_some_and(|f| f.source == osu_assets::Source::Skin);
+        let old = if old_spinner { get("spinner-circle").map(|circle| OldSpinner { bg: get("spinner-background"), circle, metre: get("spinner-metre") }) } else { None };
+        let shown_src = if old.is_some() { "spinner-circle" } else { "spinner-top" };
+        let spinner = (|| Some(SpinnerSprites { old: old.clone(), top: get("spinner-top")?, bottom: get("spinner-bottom")?, middle: get("spinner-middle")?, middle2: get("spinner-middle2"), glow: get("spinner-glow")?, approach: get("spinner-approachcircle")?, spin: get("spinner-spin")?, clear: get("spinner-clear")?, rpm: get("spinner-rpm")?, approach_shown: skin.find(shown_src)?.source != osu_assets::Source::Builtin }))();
+        // `cursormiddle` is looked up in the cursor's own source only
+        let cursor_src = skin.find("cursor").map(|f| f.source);
+        let middle = skin.find("cursormiddle").filter(|f| Some(f.source) == cursor_src).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        let cursor = get("cursor").zip(get("cursortrail")).map(|(cursor, trail)| CursorSprites { cursor, middle, trail });
         Some(Self {
             cursor,
             spinner,
@@ -61,11 +79,21 @@ impl Sprites {
             pie: get("circularmetre"), key: get("inputoverlay-key"), key_bg: get("inputoverlay-background"), rate_arrow: get("editor-rate-arrow"),
             mod_icons: [(1, "nofail"), (2, "easy"), (8, "hidden"), (0x10, "hardrock"), (0x20, "suddendeath"), (0x40, "doubletime"), (0x80, "relax"), (0x100, "halftime"), (0x200, "nightcore"), (0x400, "flashlight"), (0x800, "autoplay"), (0x1000, "spunout"), (0x2000, "relax2"), (0x4000, "perfect")]
                 .iter().filter_map(|&(b, n)| get(&format!("selection-mod-{n}")).map(|s| (b, s))).collect(),
-            bar: get("scorebar-bg").zip(get("scorebar-colour")).zip(get("scorebar-marker")).map(|((a, b), c)| (a, b, c)),
+            // ctor: the marker layout when `scorebar-colour` is built-in or `scorebar-marker` comes from the skin folder;
+            // otherwise `scorebar-ki` / `-kidanger` / `-kidanger2` (each may be missing: not drawn)
+            bar: get("scorebar-bg").zip(get("scorebar-colour")).map(|(bg, col)| {
+                let src = |n: &str| skin.find(n).map(|f| f.source);
+                if src("scorebar-colour") == Some(osu_assets::Source::Builtin) || src("scorebar-marker") == Some(osu_assets::Source::Skin) {
+                    let m = get("scorebar-marker");
+                    (bg, col, [m.clone(), m.clone(), m], true)
+                } else { (bg, col, [get("scorebar-ki"), get("scorebar-kidanger"), get("scorebar-kidanger2")], false) }
+            }),
             font: glyphs(&ini.font("ScorePrefix")), combo_font: glyphs(&ini.font("ComboPrefix")),
             digits: { let p = ini.font("HitCirclePrefix"); (0..10).map(|d| get(&format!("{p}-{d}")).or_else(|| get(&format!("default-{d}")))).collect::<Option<_>>()? },
             combo: ini.combo_colours(), border: ini.colour("SliderBorder").unwrap_or((255, 255, 255)), track: ini.colour("SliderTrackOverride"),
+            ball_combo: ball_builtin || ini.bool("AllowSliderBallTint", false),
             ball_tint: if ball_builtin { ini.colour("SliderBall").unwrap_or((255, 255, 255)) } else { (255, 255, 255) },
+            head: circle_pair("sliderstartcircle")?, tail: circle_pair("sliderendcircle")?,
             ini, default_skin: skin.skin_dir.is_none(),
         })
     }
@@ -446,6 +474,31 @@ impl Scene {
                 let mix = |w: f32, c: f32| (w + (c - w) * f) as u8;
                 (mix(255.0, 3.0), mix(255.0, 151.0), mix(255.0, 255.0))
             });
+            // SpinnerFadePlayfield (skin.ini, default off for new-style skins): black strips over the top 29 and bottom 19 of the 640 field
+            if sp.ini.bool("SpinnerFadePlayfield", !sp.new_style()) {
+                for (y0, y1) in [(0.0, 29.0), (461.0, 480.0)] { cv.rect(0.0, y0 * ratio, 640.0 * ratio, y1 * ratio, [0.0; 3], a, false) }
+            }
+            if let Some(old) = &s.old {
+                // background tinted skin `SpinnerBackground` (default (100,100,100)), circle at the full spin angle (no `spinner-middle2`)
+                if let Some(bg) = &old.bg { blit(cv, bg, cx, cy, ratio, k, sp.ini.colour("SpinnerBackground").unwrap_or((100, 100, 100)), a) }
+                blit_rot(cv, &old.circle, cx, cy, ratio, k, angle, tint, a);
+                // metre: 10 bars of 69.2 texels from the bottom; the next bar blinks on with chance (p % 10) / 10 (SpinnerNoBlink: always)
+                if let Some(m) = &old.metre {
+                    let p = (prog * 100.0).min(99.0);
+                    let blink = sp.ini.bool("SpinnerNoBlink", false) || rnd((t / 16) as u32 ^ oi as u32) < (p as i32 % 10) as f32 / 10.0;
+                    let n = (p as i32 / 10 + blink as i32) as f32;
+                    let (tw, th) = (m.img.w as f32, m.img.h as f32);
+                    let (y0, hh) = ((69.2 * (10.0 - n)).floor() * m.scale as f32, (69.2 * n).floor() * m.scale as f32);
+                    let hh = hh.min(th - y0);
+                    if hh > 0.0 {
+                        let (qw, qh) = (tw / m.scale as f32 * k * ratio, hh / m.scale as f32 * k * ratio);
+                        let (x0, top) = ((cx / ratio - 320.0) * ratio, (29.0 + 43.25 * (10.0 - n)) * ratio);
+                        cv.cmds.push(Cmd::Sprite { img: m.img.clone(), cx: x0 + qw / 2.0, cy: top + qh / 2.0, w: qw, h: qh, ang: 0.0, uv: [0.0, y0 / th, 1.0, (y0 + hh) / th],
+                            tint: [tint.0, tint.1, tint.2].map(|v| v as f32 / 255.0), alpha: a, additive: false });
+                    }
+                }
+                if s.approach_shown && self.mods & 8 == 0 { blit(cv, &s.approach, cx, cy, ratio, k * lerp(1.86, 0.1, start, end), tint, a) }
+            } else {
             if t >= start { blit_mode(cv, &s.glow, cx, cy, ratio, sc, glow_tint, prog * lerp(1.0, 0.0, end, end + 240), true) }
             blit_rot(cv, &s.bottom, cx, cy, ratio, sc, angle * 0.5 / 3.0, tint, a);
             blit_rot(cv, &s.top, cx, cy, ratio, sc, angle * 0.5, tint, a);
@@ -457,6 +510,7 @@ impl Scene {
             let f = ((t - start) as f32 / dur as f32).clamp(0.0, 1.0);
             let ring = (255, (255.0 * (1.0 - f)) as u8, (255.0 * (1.0 - f)) as u8);
             blit(cv, &s.middle, cx, cy, ratio, sc, ring, a);
+            }
             // "spin!" hint: fades in 200 ms before start, out over 400 ms before the end, and 300 ms after the hint threshold is reached
             let spin_a = lerp(0.0, 1.0, start - 200, start) * lerp(1.0, 0.0, end - dur.min(400), end) * state_t(1).map_or(1.0, |t1| 1.0 - ((t - t1) as f32 / 300.0).clamp(0.0, 1.0));
             blit(cv, &s.spin, cx, 364.0 * ratio, ratio, k, tint, spin_a);
@@ -665,8 +719,8 @@ impl Scene {
                     let (h0, h1) = (o.start - (self.preempt as f64 * 0.6) as i32, o.start - (self.preempt as f64 * 0.3) as i32);
                     lerp(0.0, 1.0, a0, h0) * lerp(1.0, 0.0, h0, h1)
                 } else { lerp(0.0, 1.0, a0, (a0 + 400).min(sl.start + span as i32)) } * out.max(0.0);
-                blit(&mut cv, &sp.circle, e.0, e.1, unit, 1.0, self.col(o, sp), tail_a);
-                blit(&mut cv, &sp.overlay, e.0, e.1, unit, 1.0, (255, 255, 255), tail_a);
+                blit(&mut cv, &sp.tail.0, e.0, e.1, unit, 1.0, self.col(o, sp), tail_a);
+                if let Some(ov) = &sp.tail.1 { blit(&mut cv, ov, e.0, e.1, unit, 1.0, (255, 255, 255), tail_a) }
                 let pass_of = |p: i32| (((p - sl.start) as f32 / span) as i32).min(sl.slides - 1);
                 for (i, &p) in sl.score_points.iter().enumerate() {
                     // the last score point of each pass is the repeat / end, not a tick
@@ -679,13 +733,15 @@ impl Scene {
                     let hd = if hidden { 1.0 - ((t - (p - 1000).max(0)) as f32 / 1000.0).clamp(0.0, 1.0) } else { 1.0 };
                     blit(&mut cv, &sp.tick, tx, ty, unit, sc, (255, 255, 255), a * out * hd);
                 }
-                // reverse arrows: one at each end that still has a repeat ahead; pulse 1.3 -> 1 every 300 ms
+                // reverse arrows: one at each end that still has a repeat ahead; pulse 1.3 -> 1 every 300 ms from the arrow's appear time
+                // ease out on new-style skins, else linear with the rotation swinging angle ± π/32
                 let k = if t <= sl.start { 0 } else { pass_of(t) };
                 for r in k..(sl.slides - 1).min(k + 2) {
                     let (end_pt, prev_pt) = if r % 2 == 0 { (sl.path[sl.path.len() - 1], sl.path[sl.path.len().saturating_sub(2)]) } else { (sl.path[0], sl.path[1.min(sl.path.len() - 1)]) };
                     let (ax, ay) = at(end_pt.0 + off, end_pt.1 + off);
                     let ang = (prev_pt.1 - end_pt.1).atan2(prev_pt.0 - end_pt.0);
-                    let pulse = 1.3 - 0.3 * (((t - sl.start).max(0) % 300) as f32 / 300.0);
+                    let ph = ((t - appear(r)).max(0) % 300) as f32 / 300.0;
+                    let (pulse, ang) = if sp.new_style() { (1.3 - 0.3 * ease_out(ph), ang) } else { (1.3 - 0.3 * ph, ang + std::f32::consts::PI / 32.0 * (1.0 - 2.0 * ph)) };
                     blit_rot(&mut cv, &sp.arrow, ax, ay, unit, pulse, ang, (255, 255, 255), lerp(0.0, 1.0, appear(r), appear(r) + 150) * rest);
                 }
             }
@@ -694,8 +750,9 @@ impl Scene {
             if show_head {
                 let (hcs, hns) = if o.slider.is_some() { let e = ease_out(hh); (1.0 + 0.4 * e, 0.8 + 0.32 * e) } else { (cs, ns) };
                 let ha = if o.slider.is_some() { f.body_alpha * (1.0 - hh) * unhit } else { alpha };
-                blit(&mut cv, &sp.circle, cx, cy, unit, hcs, self.col(o, sp), ha);
-                blit(&mut cv, &sp.overlay, cx, cy, unit, hcs, (255, 255, 255), ha);
+                let (body, ov) = if o.slider.is_some() { (&sp.head.0, sp.head.1.as_ref()) } else { (&sp.circle, Some(&sp.overlay)) };
+                blit(&mut cv, body, cx, cy, unit, hcs, self.col(o, sp), ha);
+                if let Some(ov) = ov { blit(&mut cv, ov, cx, cy, unit, hcs, (255, 255, 255), ha) }
                 if o.end == o.start || o.slider.is_some() { number(&mut cv, sp, cx, cy, unit, o.combo_no, ha, hns) }
             }
             // the fail strips Movement transforms, so ball + follow circle stay where they were at the fail
@@ -713,7 +770,8 @@ impl Scene {
                     let p0 = sl.position_at((tb - 8).max(o.start));
                     let odd = ((tb - o.start) as f64 / ((o.end - o.start) as f64 / sl.slides as f64).max(1.0)) as i32 % 2 == 1;
                     let ang = (q.1 - p0.1).atan2(q.0 - p0.0) - if odd { std::f32::consts::PI } else { 0.0 };
-                    blit_rot(&mut cv, &sp.ball[ball_frame(sl, sp.ball.len(), t)], bx, by, unit, 1.0, ang, sp.ball_tint, 1.0);
+                    let tint = if sp.ball_combo && self.combo_ball { self.col(o, sp) } else { sp.ball_tint };
+                    blit_rot(&mut cv, &sp.ball[ball_frame(sl, sp.ball.len(), t)], bx, by, unit, 1.0, ang, tint, 1.0);
                     if let Some(spec) = &sp.ball_spec { blit_mode(&mut cv, spec, bx, by, unit, 1.0, (255, 255, 255), 1.0, true) }
                 }
             }
@@ -774,24 +832,27 @@ impl Scene {
         let playfield_end = cv.cmds.len();
         // accuracy row y: below the score text's height (first glyph, x 0.625 x 0.96), +3 for new-style skins
         let acc_y = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| (g.img.h / g.scale) as f32) * 0.625 * 0.96 + if sp.new_style() { 3.0 } else { 0.0 };
-        // health bar: ctor, marker-skin path: bg at (0,0), colour at (7.5,7.8) cropped to HP/200 of its width, marker centred at x=(7.5+cropW/1.6), y=10.625; sprites at 1/1.6
-        if let Some((bg, col, mk)) = &sp.bar {
+        // health bar: bg at (0,0), colour cropped to HP/200 of its width at (7.5,7.8), knob centred at x=(7.5+cropW/1.6), y=10.625
+        // (marker layout); the `scorebar-ki` layout puts the colour at (3,10) and the knob at (3+cropW/1.6, 10), untinted, normal blending,
+        // `-kidanger2` below HP 40, `-kidanger` below 100; sprites at 1/1.6. shortcut: the gain bump / HP>180 explosion are not ported
+        if let Some((bg, col, knobs, marker)) = &sp.bar {
             let k = 0.625 * ratio;
             // low-HP tint of colour bar + marker (std only): HP<40 Black->Red by (40-hp)/40, HP<100 White->Black by (100-hp)/100; pulse not ported
             let hp = self.judged.hp_display_at(t);
             let lerp = |a: [f64; 3], b: [f64; 3], f: f64| [0, 1, 2].map(|i| ((a[i] + (b[i] - a[i]) * f) * 255.0).round() as u8);
             let tc = if hp < 40.0 { lerp([0.0; 3], [1.0, 0.0, 0.0], (40.0 - hp) / 40.0) } else if hp < 100.0 { lerp([1.0; 3], [0.0; 3], (100.0 - hp) / 100.0) } else { [255; 3] };
-            let tc = (tc[0], tc[1], tc[2]);
+            let tc = if *marker { (tc[0], tc[1], tc[2]) } else { (255, 255, 255) };
+            let (bx, by, ky) = if *marker { (7.5, 7.8, 10.625) } else { (3.0, 10.0, 10.0) };
             let tl = |cv: &mut Canvas, s: &Sp, x: f32, y: f32, tint: (u8, u8, u8)| blit(cv, s, x * ratio + s.img.w as f32 / s.scale as f32 * k / 2.0, y * ratio + s.img.h as f32 / s.scale as f32 * k / 2.0, ratio, 0.625, tint, 1.0);
             tl(&mut cv, bg, 0.0, 0.0, (255, 255, 255));
             // crop the colour bar to HP/200 of its width (integer texel width)
             let nw = ((col.img.w as f64 * hp / 200.0) as u32).min(col.img.w);
             if nw > 0 {
                 let (qw, qh) = (nw as f32 / col.scale as f32 * k, col.img.h as f32 / col.scale as f32 * k);
-                cv.cmds.push(Cmd::Sprite { img: col.img.clone(), cx: 7.5 * ratio + qw / 2.0, cy: 7.8 * ratio + qh / 2.0, w: qw, h: qh, ang: 0.0, uv: [0.0, 0.0, nw as f32 / col.img.w as f32, 1.0], tint: [tc.0, tc.1, tc.2].map(|v| v as f32 / 255.0), alpha: 1.0, additive: false });
+                cv.cmds.push(Cmd::Sprite { img: col.img.clone(), cx: bx * ratio + qw / 2.0, cy: by * ratio + qh / 2.0, w: qw, h: qh, ang: 0.0, uv: [0.0, 0.0, nw as f32 / col.img.w as f32, 1.0], tint: [tc.0, tc.1, tc.2].map(|v| v as f32 / 255.0), alpha: 1.0, additive: false });
             }
             let cw = nw as f32 / col.scale as f32 * 0.625;
-            blit(&mut cv, mk, (7.5 + cw) * ratio, 10.625 * ratio, ratio, 0.625, tc, 1.0);
+            if let Some(mk) = &knobs[if hp < 40.0 { 2 } else if hp < 100.0 { 1 } else { 0 }] { blit(&mut cv, mk, (bx + cw) * ratio, ky * ratio, ratio, 0.625, tc, 1.0) }
         }
         // song-progress pie: `circularmetre` ring (full alpha) centred at accuracy pos + (width*0.625*scale + 24, height/2),
         // measured once on the ctor's "00.00%" text; wedge radius 10 virtual from 12 o'clock, white alpha 0.6
@@ -992,56 +1053,79 @@ pub fn draw_cursor_inputs(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
     let Some(c) = &sp.cursor else { return };
     if inp.is_empty() { return }
     let screen = |i: &judge::Input| at(i.x, i.y);
-    let n = inp.partition_point(|i| i.t <= t);
-    let pos = if n == 0 { screen(&inp[0]) } else if n == inp.len() { screen(&inp[n - 1]) } else {
-        let (a, b) = (&inp[n - 1], &inp[n]);
-        let f = if b.t == a.t { 0.0 } else { (t - a.t) as f32 / (b.t - a.t) as f32 };
-        at(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
-    };
-    if let Some(mid) = &c.middle {
-        let spacing = c.trail.img.w as f32 / c.trail.scale as f32 * 0.625 * ratio / 2.5;
-        let mut last = screen(&inp[inp.partition_point(|i| i.t < t - 500).saturating_sub(1)]);
-        let mut pts = vec![];
-        for b in inp.iter().filter(|i| i.t >= t - 500 && i.t <= t) {
-            let p = screen(b);
-            let d = ((p.0 - last.0).powi(2) + (p.1 - last.1).powi(2)).sqrt();
-            let n2 = d / spacing;
-            for i in 0..n2 as i32 { let f = i as f32 / n2; pts.push((last.0 + (p.0 - last.0) * f, last.1 + (p.1 - last.1) * f, (t - b.t) as f32)) }
-            if n2 >= 1.0 { let f = n2.floor() / n2; last = (last.0 + (p.0 - last.0) * f, last.1 + (p.1 - last.1) * f) }
+    let pos_at = |t: i32| {
+        let n = inp.partition_point(|i| i.t <= t);
+        if n == 0 { screen(&inp[0]) } else if n == inp.len() { screen(&inp[n - 1]) } else {
+            let (a, b) = (&inp[n - 1], &inp[n]);
+            let f = if b.t == a.t { 0.0 } else { (t - a.t) as f32 / (b.t - a.t) as f32 };
+            at(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
         }
-        for (x, y, age) in pts { blit_mode(cv, &c.trail, x, y, ratio, 0.625, (255, 255, 255), 1.0 - age / 500.0, true) }
-        // expand: the latest press / release edge decides the phase
-        let held = |k: i32| k & 15 != 0;
-        let edge = (1..n).rev().find(|&i| held(inp[i].keys) != held(inp[i - 1].keys) || (held(inp[i].keys) && inp[i].keys & !inp[i - 1].keys & 15 != 0));
-        // no edge in the kept history: a press held longer than that is fully expanded
-        let scale = edge.map_or(if n > 0 && held(inp[n - 1].keys) { 1.3 } else { 1.0 }, |i| {
-            let ease = |ms: i32| ease_out(ms as f32 / 100.0);
-            if held(inp[i].keys) { 1.0 + 0.3 * ease(t - inp[i].t) } else {
-                // value reached when the key came up, then back to 1
-                let press = (0..i).rev().find(|&j| !held(inp[j].keys)).map_or(inp[0].t, |j| inp[j + 1].t);
-                let from = 1.0 + 0.3 * ease(inp[i].t - press);
-                1.0 + (from - 1.0) * (1.0 - ease(t - inp[i].t))
+    };
+    let expand = sp.ini.bool("CursorExpand", true);
+    let scale_at = |t: i32| if expand { expand_at(inp, t) } else { 1.0 };
+    let trail_w = c.trail.img.w as f32 / c.trail.scale as f32;
+    // No trail when `cursortrail` is narrower than 5 px
+    if trail_w >= 5.0 {
+        if c.middle.is_some() {
+            let spacing = trail_w * 0.625 * ratio / 2.5;
+            let mut last = screen(&inp[inp.partition_point(|i| i.t < t - 500).saturating_sub(1)]);
+            let mut pts = vec![];
+            for b in inp.iter().filter(|i| i.t >= t - 500 && i.t <= t) {
+                let p = screen(b);
+                let d = ((p.0 - last.0).powi(2) + (p.1 - last.1).powi(2)).sqrt();
+                let n2 = d / spacing;
+                for i in 0..n2 as i32 { let f = i as f32 / n2; pts.push((last.0 + (p.0 - last.0) * f, last.1 + (p.1 - last.1) * f, (t - b.t) as f32)) }
+                if n2 >= 1.0 { let f = n2.floor() / n2; last = (last.0 + (p.0 - last.0) * f, last.1 + (p.1 - last.1) * f) }
             }
-        });
-        let scale = if sp.ini.bool("CursorExpand", true) { scale } else { 1.0 };
-        cursor_sprite(cv, sp, &c.cursor, pos, ratio, scale, cursor_angle(sp, t));
-        cursor_sprite(cv, sp, mid, pos, ratio, 1.0, 0.0);
-    } else {
-        cursor_sprite(cv, sp, &c.cursor, pos, ratio, 1.0, cursor_angle(sp, t));
+            for (x, y, age) in pts { blit_mode(cv, &c.trail, x, y, ratio, 0.625, (255, 255, 255), 1.0 - age / 500.0, true) }
+        } else {
+            // legacy trail (no `cursormiddle`): every 16.67 ms a `cursortrail` copy of the cursor (its scale, origin, and rotation
+            // with CursorTrailRotate) fading 1 -> 0 over 150 ms, normal blending, just below the cursor; oldest first
+            const STEP: f64 = 1000.0 / 60.0;
+            let last = (t as f64 / STEP).floor();
+            for k in (0..10).rev() {
+                let ts = ((last - k as f64) * STEP) as i32;
+                let a = 1.0 - (t - ts) as f32 / 150.0;
+                if a <= 0.0 || ts < inp[0].t { continue }
+                let ang = if sp.ini.bool("CursorTrailRotate", false) { cursor_angle(sp, ts) } else { 0.0 };
+                cursor_sprite(cv, sp, &c.trail, pos_at(ts), ratio, scale_at(ts), ang, a);
+            }
+        }
     }
+    let pos = pos_at(t);
+    cursor_sprite(cv, sp, &c.cursor, pos, ratio, scale_at(t), cursor_angle(sp, t), 1.0);
+    if let Some(mid) = &c.middle { cursor_sprite(cv, sp, mid, pos, ratio, 1.0, 0.0, 1.0) }
+}
+
+/// Cursor expand (skin.ini CursorExpand): 1 -> 1.3 over 100 ms (ease out) on a press, back to 1 over 100 ms on
+/// release; the latest press / release edge decides the phase.
+fn expand_at(inp: &[judge::Input], t: i32) -> f32 {
+    let n = inp.partition_point(|i| i.t <= t);
+    let held = |k: i32| k & 15 != 0;
+    let edge = (1..n).rev().find(|&i| held(inp[i].keys) != held(inp[i - 1].keys) || (held(inp[i].keys) && inp[i].keys & !inp[i - 1].keys & 15 != 0));
+    // no edge in the kept history: a press held longer than that is fully expanded
+    edge.map_or(if n > 0 && held(inp[n - 1].keys) { 1.3 } else { 1.0 }, |i| {
+        let ease = |ms: i32| ease_out(ms as f32 / 100.0);
+        if held(inp[i].keys) { 1.0 + 0.3 * ease(t - inp[i].t) } else {
+            // value reached when the key came up, then back to 1
+            let press = (0..i).rev().find(|&j| !held(inp[j].keys)).map_or(inp[0].t, |j| inp[j + 1].t);
+            let from = 1.0 + 0.3 * ease(inp[i].t - press);
+            1.0 + (from - 1.0) * (1.0 - ease(t - inp[i].t))
+        }
+    })
 }
 
 /// skin.ini CursorRotate (default on): one turn per 10 s.
 fn cursor_angle(sp: &Sprites, t: i32) -> f32 { if sp.ini.bool("CursorRotate", true) { (t.rem_euclid(10000) as f32 / 10000.0) * std::f32::consts::TAU } else { 0.0 } }
 
 /// Cursor sprite at `pos`: origin Centre, or TopLeft when skin.ini CursorCentre is off.
-fn cursor_sprite(cv: &mut Canvas, sp: &Sprites, s: &Sp, pos: (f32, f32), ratio: f32, scale: f32, ang: f32) {
+fn cursor_sprite(cv: &mut Canvas, sp: &Sprites, s: &Sp, pos: (f32, f32), ratio: f32, scale: f32, ang: f32, alpha: f32) {
     let (mut x, mut y) = pos;
     if !sp.ini.bool("CursorCentre", true) {
         let (hw, hh) = (s.img.w as f32 / s.scale as f32 * 0.625 * ratio * scale / 2.0, s.img.h as f32 / s.scale as f32 * 0.625 * ratio * scale / 2.0);
         (x, y) = (x + hw * ang.cos() - hh * ang.sin(), y + hw * ang.sin() + hh * ang.cos());
     }
-    blit_rot(cv, s, x, y, ratio, 0.625 * scale, ang, (255, 255, 255), 1.0);
+    blit_rot(cv, s, x, y, ratio, 0.625 * scale, ang, (255, 255, 255), alpha);
 }
 
 #[cfg(test)]

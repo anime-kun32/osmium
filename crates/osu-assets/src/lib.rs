@@ -184,7 +184,7 @@ impl SkinLookup<'_> {
 }
 
 /// Read a file, matching its name case-insensitively when the exact name is missing (skins are made on Windows, e.g. `HitCircle.png`).
-fn read_ci(p: &Path) -> Option<Vec<u8>> {
+pub(crate) fn read_ci(p: &Path) -> Option<Vec<u8>> {
     fs::read(p).ok().or_else(|| {
         let name = p.file_name()?.to_str()?;
         let e = fs::read_dir(p.parent()?).ok()?.flatten().find(|e| e.file_name().to_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))?;
