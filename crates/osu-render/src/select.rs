@@ -741,12 +741,13 @@ impl SongSelect {
         let loaded = if self.thumbs && thumb.is_some() { let t = &mut p.thumb; if live { let gap = now - t[0];
             t[1] = if gap < 200.0 { t[1] + gap } else { 0.0 }; t[0] = now; if t[1] >= 500.0 && t[2].is_nan() { t[2] = now } } t[2] } else { f64::NAN };
         if !loaded.is_nan() { if let Some(img) = thumb.and_then(|t| self.image(&t)) {
-            // thumbnail: CentreLeft (5.2, 0.25), 1.425 × 0.5 for the large one; (50,50,50) until its set is expanded (300 ms)
+            // thumbnail: CentreLeft (5.2, 0.25), 1.425 × 0.5 for the large one; additive (50,50,50) until its set is
+            // expanded, then normal blending fading to white (300 ms),
             let lit = if k.1.is_some() { ((now - p.exp) / 300.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
             let g = 50.0 + 205.0 * lit;
             let sz = 0.625 * 1.425 * 0.5;
             let (tw, th) = (img.w as f32 * sz * r, img.h as f32 * sz * r);
-            cv.cmds.push(Cmd::Sprite { img, cx: (x + 5.2) * r + tw / 2.0, cy: (y + 0.25) * r, w: tw, h: th, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [g / 255.0; 3], alpha: fade * ((now - loaded) / 400.0).clamp(0.0, 1.0) as f32, additive: false });
+            cv.cmds.push(Cmd::Sprite { img, cx: (x + 5.2) * r + tw / 2.0, cy: (y + 0.25) * r, w: tw, h: th, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [g / 255.0; 3], alpha: fade * ((now - loaded) / 400.0).clamp(0.0, 1.0) as f32, additive: k.1.is_none() });
         } }
         // icons: rank (grade) and mode (non-osu! maps) on expanded difficulties; they push the text right
         let mode_icon = k.1.is_some() && mode != 0;
