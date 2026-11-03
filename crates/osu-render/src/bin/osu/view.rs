@@ -1,6 +1,6 @@
 //! Headless tools (formerly `osu-view`), no window opened:
 //!   osu --frame <map.osu> <time_ms> <out.ppm> [w h]      (unskinned frame dump)
-//!   osu --skinned <install-dir> <map.osu> <time_ms> <out.ppm> [w h]   (real sprites from the install; out.ppm is gitignored)
+//!   osu --skinned <install-dir> <map.osu> <time_ms> <out.ppm> [w h]   (real sprites from the install; out.ppm is gitignored; OSU_SKIN=<dir> = a user skin folder)
 //!   osu --menu <install-dir> <out.ppm> [w h] [ms]   (title screen / menu frame, simulated mouse activity)
 //!   osu --video <install-dir> <map.osu> <out.mp4> [w h fps]   (perfect play + map audio + hitsounds via ffmpeg)
 use osu_render::{to_ppm, Scene};
@@ -86,7 +86,7 @@ pub fn run(a: &[String]) {
         let inst = std::path::Path::new(&a[1]);
         let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).expect("open dll")).collect();
         let builtin: Vec<&Resources> = res.iter().collect();
-        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &builtin, hires: true };
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSU_SKIN").map(Into::into), builtin: &builtin, hires: true };
         let sprites = osu_render::skinned::Sprites::load(&skin).expect("default sprites");
         let (w, h) = (a.get(5).and_then(|s| s.parse().ok()).unwrap_or(1280), a.get(6).and_then(|s| s.parse().ok()).unwrap_or(720));
         let mods: i32 = std::env::var("OSU_MODS").ok().and_then(|v| v.parse().ok()).unwrap_or(0); // mod bitmask, e.g. 2048 = Auto

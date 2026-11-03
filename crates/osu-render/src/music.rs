@@ -26,7 +26,7 @@ struct Np { text: String, at: f64, /// buttons' offset when it started
     off0: f32 }
 
 pub struct MusicControls {
-    awesome: Option<fontdue::Font>, text_fonts: [Option<fontdue::Font>; 2], np_sprite: Option<Sp>,
+    awesome: Option<fontdue::Font>, text_fonts: [Option<fontdue::Font>; 2], pub(crate) np_sprite: Option<Sp>,
     /// per button: (hovered, since, scale when the change happened), last click
     hover: [(bool, f64, f32); 7], click: [f64; 7],
     bar_hover: (bool, f64, f32),

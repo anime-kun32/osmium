@@ -183,6 +183,8 @@ impl Ranking {
     #[allow(clippy::too_many_arguments)]
     pub fn new(s: Score, skin: &SkinLookup, res: &[&Resources], now: f64, replay_view: bool, has_replay: bool, bg: Option<Arc<Image>>, dark: f32, dt: DialogText) -> Self {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        let ini = osu_assets::skin::SkinIni::load(skin.skin_dir.as_deref());
+        let new_style = ini.new_style();
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         let t0 = now + 300.0;
         let mut items = vec![];
@@ -196,13 +198,14 @@ impl Ranking {
         for (n, pos, v) in [("hit300", (40.0, 160.0), s.n300), ("hit100", (40.0, 220.0), s.n100), ("hit50", (40.0, 280.0), s.n50),
             ("hit300g", (240.0, 160.0), s.geki), ("hit100k", (240.0, 220.0), s.katu), ("hit0", (240.0, 280.0), s.miss)] {
             // new-style skins put the text 16 up (25 for old ones)
-            add(get(n), pos, (0.5, 0.5), (1.0, 0.5), 0.9, 0.0, Some((format!("{v}x"), (pos.0 + 40.0, pos.1 - 16.0))));
+            add(get(n), pos, (0.5, 0.5), (1.0, 0.5), 0.9, 0.0, Some((format!("{v}x"), (pos.0 + 40.0, pos.1 - if new_style { 16.0 } else { 25.0 }))));
         }
         add(get("ranking-maxcombo"), (5.0, 300.0), (0.0, 0.0), (1.0, 1.0), 0.81, 0.0, Some((format!("{}x", s.max_combo), (15.0, 330.0))));
         add(get("ranking-accuracy"), (182.0, 300.0), (0.0, 0.0), (1.0, 1.0), 0.81, 0.0, Some((format!("{:.2}%", s.accuracy() * 100.0), (194.0, 330.0))));
         if s.perfect { add(get("ranking-perfect"), (260.0, 430.0), (0.5, 0.5), (1.1, 1.0), 0.99, 300.0, None) }
         let grade_at = t0 + 300.0 + 300.0 * k;
-        let glyphs = ('0'..='9').map(|c| (c, format!("score-{c}"))).chain([('.', "score-dot".into()), ('%', "score-percent".into()), ('x', "score-x".into())])
+        let f = ini.font("ScorePrefix");
+        let glyphs = ('0'..='9').map(|c| (c, format!("{f}-{c}"))).chain([('.', format!("{f}-dot")), ('%', format!("{f}-percent")), ('x', format!("{f}-x"))])
             .filter_map(|(c, n)| get(&n).map(|g| (c, g))).collect();
         let segs = graph_segments(&s.hp, (165.0, 385.0, 186.0, 86.0));
         // No dialog for a watched replay or Relax / Autopilot
@@ -216,8 +219,10 @@ impl Ranking {
         });
         Self { replay_view, panel: get("ranking-panel"), graph: get("ranking-graph"), title_sp: get("ranking-title"), overlay: get("ranking-background-overlay"),
             grade: get(&format!("ranking-{}", s.grade())),
-            // `ranking-retry` / `ranking-replay` are skipped for the new-style default skin: the pause buttons stand in
-            retry: get("pause-retry"), replay: if has_replay { get("pause-replay") } else { None },
+            // Old skins take `ranking-retry` / `ranking-replay` from anywhere; new-style ones only a skin-folder
+            // `ranking-retry` (no replay one), else the pause buttons stand in
+            retry: (if new_style { skin.skin_dir.clone().and_then(|d| SkinLookup { beatmap_dir: None, skin_dir: Some(d), builtin: &[], hires: skin.hires }.find("ranking-retry")).map(|f| Sp { img: Arc::new(f.img), scale: f.scale }) } else { get("ranking-retry") }).or_else(|| get("pause-retry")),
+            replay: if has_replay { (if new_style { None } else { get("ranking-replay") }).or_else(|| get("pause-replay")) } else { None },
             mods: mod_slots(s.mods).iter().map(|n| get(&format!("selection-mod-{n}"))).collect(), glyphs, items,
             fonts: [font("Aller"), font("Aller_Lt")], text: HashMap::new(), created: now, t0, grade_at, skipped: false, digits_t0: t0,
             hover: [(false, f64::MIN, 0.7); 2], back: crate::back::BackButton::new(skin, res), beat: None, prev_buttons: !0, rng: now.to_bits() | 1,

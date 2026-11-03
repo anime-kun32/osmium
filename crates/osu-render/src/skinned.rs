@@ -25,20 +25,31 @@ pub struct Sprites { cursor: Option<CursorSprites>, spinner: Option<SpinnerSprit
     /// `section-pass`, `section-fail`
     sections: Option<(Sp, Sp)>,
     /// `ranking-<grade>-small` (break rank letter)
-    ranks: Vec<(osu_beatmap::score::Grade, Sp)> }
+    ranks: Vec<(osu_beatmap::score::Grade, Sp)>,
+    /// the skin's skin.ini (defaults for the Default skin); `default_skin`: no user skin folder
+    pub ini: osu_assets::skin::SkinIni, pub default_skin: bool,
+    /// skin Combo1..8 (used when the beatmap has none), SliderBorder, SliderTrackOverride, SliderBall
+    combo: Vec<(u8, u8, u8)>, border: (u8, u8, u8), track: Option<(u8, u8, u8)>, ball_tint: (u8, u8, u8),
+    /// FontCombo glyphs (`font` is FontScore)
+    combo_font: Vec<(char, Sp)> }
 #[derive(Clone)]
 pub(crate) struct Sp { pub(crate) img: Arc<Image>, pub(crate) scale: u32 }
 
 impl Sprites {
+    /// Sprites + skin.ini of `skin` (skin.ini is read from `skin.skin_dir`).
     pub fn load(skin: &SkinLookup) -> Option<Self> {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        let ini = osu_assets::skin::SkinIni::load(skin.skin_dir.as_deref());
+        let glyphs = |prefix: &str| -> Vec<(char, Sp)> { ('0'..='9').map(|c| (c, format!("{prefix}-{c}"))).chain([('.', format!("{prefix}-dot")), ('%', format!("{prefix}-percent")), (',', format!("{prefix}-comma")), ('x', format!("{prefix}-x"))]).filter_map(|(c, n)| get(&n).map(|s| (c, s))).collect() };
+        // `sliderb-nd` / `sliderb-spec` and the SliderBall tint only go with the built-in ball
+        let ball_builtin = skin.find("sliderb0").or_else(|| skin.find("sliderb")).is_some_and(|f| f.source == osu_assets::Source::Builtin);
         let spinner = (|| Some(SpinnerSprites { top: get("spinner-top")?, bottom: get("spinner-bottom")?, middle: get("spinner-middle")?, middle2: get("spinner-middle2"), glow: get("spinner-glow")?, approach: get("spinner-approachcircle")?, spin: get("spinner-spin")?, clear: get("spinner-clear")?, rpm: get("spinner-rpm")?, approach_shown: skin.find("spinner-top")?.source != osu_assets::Source::Builtin }))();
         let cursor = get("cursor").zip(get("cursortrail")).map(|(cursor, trail)| CursorSprites { cursor, middle: get("cursormiddle"), trail });
         Some(Self {
             cursor,
             spinner,
             circle: get("hitcircle")?, overlay: get("hitcircleoverlay")?, approach: get("approachcircle")?,
-            ball: { let v: Vec<Sp> = (0..).map(|i| get(&format!("sliderb{i}"))).take_while(Option::is_some).flatten().collect(); if v.is_empty() { vec![get("sliderb")?] } else { v } }, ball_spec: get("sliderb-spec"), ball_nd: get("sliderb-nd"), follow: get("sliderfollowcircle")?, followpoint: get("followpoint-0").or_else(|| get("followpoint")), tick: get("sliderscorepoint")?, arrow: get("reversearrow")?,
+            ball: { let v: Vec<Sp> = (0..).map(|i| get(&format!("sliderb{i}"))).take_while(Option::is_some).flatten().collect(); if v.is_empty() { vec![get("sliderb")?] } else { v } }, ball_spec: get("sliderb-spec").filter(|_| ball_builtin), ball_nd: get("sliderb-nd").filter(|_| ball_builtin), follow: get("sliderfollowcircle")?, followpoint: get("followpoint-0").or_else(|| get("followpoint")), tick: get("sliderscorepoint")?, arrow: get("reversearrow")?,
             hits: ["hit0", "hit50", "hit100", "hit100k", "hit300", "hit300k", "hit300g"].iter().filter_map(|&n| get(n).map(|s| (n, s))).collect(),
             entry: ('0'..='9').filter_map(|c| get(&format!("scoreentry-{c}")).map(|s| (c, s))).collect(),
             // key-overlay labels are drawn with the built-in Aller Light TTF (stable's default UI font; the exact font/size of text is a guess)
@@ -51,8 +62,11 @@ impl Sprites {
             mod_icons: [(1, "nofail"), (2, "easy"), (8, "hidden"), (0x10, "hardrock"), (0x20, "suddendeath"), (0x40, "doubletime"), (0x80, "relax"), (0x100, "halftime"), (0x200, "nightcore"), (0x400, "flashlight"), (0x800, "autoplay"), (0x1000, "spunout"), (0x2000, "relax2"), (0x4000, "perfect")]
                 .iter().filter_map(|&(b, n)| get(&format!("selection-mod-{n}")).map(|s| (b, s))).collect(),
             bar: get("scorebar-bg").zip(get("scorebar-colour")).zip(get("scorebar-marker")).map(|((a, b), c)| (a, b, c)),
-            font: ('0'..='9').map(|c| (c, format!("score-{c}"))).chain([('.', "score-dot".into()), ('%', "score-percent".into()), (',', "score-comma".into()), ('x', "score-x".into())]).filter_map(|(c, n)| get(&n).map(|s| (c, s))).collect(),
-            digits: (0..10).map(|d| get(&format!("default-{d}"))).collect::<Option<_>>()?,
+            font: glyphs(&ini.font("ScorePrefix")), combo_font: glyphs(&ini.font("ComboPrefix")),
+            digits: { let p = ini.font("HitCirclePrefix"); (0..10).map(|d| get(&format!("{p}-{d}")).or_else(|| get(&format!("default-{d}")))).collect::<Option<_>>()? },
+            combo: ini.combo_colours(), border: ini.colour("SliderBorder").unwrap_or((255, 255, 255)), track: ini.colour("SliderTrackOverride"),
+            ball_tint: if ball_builtin { ini.colour("SliderBall").unwrap_or((255, 255, 255)) } else { (255, 255, 255) },
+            ini, default_skin: skin.skin_dir.is_none(),
         })
     }
 }
@@ -66,9 +80,11 @@ pub fn judgement_frame(dt: i32) -> (f32, f32) {
     (alpha, scale)
 }
 
-/// True when the install has osu!gameplay.dll + osu!ui.dll and the skin is Default, "User" or has Version > 1.
-/// shortcut: no skin.ini parsing yet, so always true (exact for the default skin); old (Version 1) user skins need skin.ini's Version.
-pub const NEW_STYLE_SKIN: bool = true;
+impl Sprites {
+    /// True when the install has osu!gameplay.dll + osu!ui.dll (the port needs both) and the skin is
+    /// Default, "User" or has Version > 1.
+    pub fn new_style(&self) -> bool { self.ini.new_style() }
+}
 
 /// Judgement popup when the skin has `particle<N>` (particle flag): fade in over 80, scale 0.9 -> 1.05 over [0, 1100], fade out over [500, 1100].
 pub fn particle_judgement_frame(dt: i32) -> (f32, f32) {
@@ -113,9 +129,9 @@ fn rnd(seed: u32) -> f32 { let x = seed.wrapping_mul(0x9E37_79B9) ^ (seed >> 15)
 
 /// Hit lighting (`lighting`, HitLighting option, default on) `dt` ms after a hit: (alpha, scale).
 /// Scale 0.8 -> peak (ease out) over d, then -> 2.2 until 1400; fade 1 -> 0 over 1400. In kiai (and not "MyPcSucks") d = 300, peak 2.0, else 600 / 1.85.
-/// New-style skins (`NEW_STYLE_SKIN`) take the other branch: scale 0.8 -> 1.2 (ease out) over 600, fade in over 200, out over [400, 1400].
-pub fn hit_lighting_frame(dt: i32, kiai: bool) -> (f32, f32) {
-    if NEW_STYLE_SKIN { return (if dt < 400 { (dt as f32 / 200.0).min(1.0) } else { 1.0 - (dt - 400) as f32 / 1000.0 }, 0.8 + 0.4 * ease_out(dt as f32 / 600.0)) }
+/// New-style skins (`Sprites::new_style`) take the other branch: scale 0.8 -> 1.2 (ease out) over 600, fade in over 200, out over [400, 1400].
+pub fn hit_lighting_frame(dt: i32, kiai: bool, new_style: bool) -> (f32, f32) {
+    if new_style { return (if dt < 400 { (dt as f32 / 200.0).min(1.0) } else { 1.0 - (dt - 400) as f32 / 1000.0 }, 0.8 + 0.4 * ease_out(dt as f32 / 600.0)) }
     let (d, peak) = if kiai { (300, 2.0) } else { (600, 1.85) };
     let scale = if dt < d { 0.8 + (peak - 0.8) * ease_out(dt as f32 / d as f32) } else { peak + (2.2 - peak) * (dt - d) as f32 / (1400 - d) as f32 };
     (1.0 - dt as f32 / 1400.0, scale)
@@ -358,9 +374,8 @@ impl Scene {
     /// a dot every 32 osu!px from 48 px after the previous end to 32 px before the next start, at fraction f = d / dist with time
     /// T = prevEnd + f·(nextStart − prevEnd): fade in over [T − 800, T − 400], out over [T, T + 400], rotated along the line. Default skin
     /// with both asset DLLs present also scales 1.5 → 1 and moves from the point at f − 0.1 to f, ease out, over the fade-in.
-    /// Returns (x, y, rotation, alpha, scale) in osu!px. shortcut: animated `followpoint-N` skins show frame 0 only; user skins still get the default-skin
-    /// scale/move (skin source not tracked here), fix when skins carry their source.
-    pub(crate) fn follow_points(&self, t: i32) -> Vec<(f32, f32, f32, f32, f32)> {
+    /// Returns (x, y, rotation, alpha, scale) in osu!px; `default_skin` adds the scale/move. shortcut: animated `followpoint-N` skins show frame 0 only.
+    pub(crate) fn follow_points(&self, t: i32, default_skin: bool) -> Vec<(f32, f32, f32, f32, f32)> {
         let mut out = vec![];
         for w in self.objs.windows(2) {
             let (p, o) = (&w[0], &w[1]);
@@ -376,7 +391,7 @@ impl Scene {
                 let t0 = t1 - 800;
                 let alpha = if t < t1 { ((t - t0) as f32 / 400.0).clamp(0.0, 1.0) } else { 1.0 - ((t - t1) as f32 / 400.0).clamp(0.0, 1.0) };
                 if alpha > 0.0 {
-                    let e = ease_out((t - t0) as f32 / 400.0);
+                    let e = if default_skin { ease_out((t - t0) as f32 / 400.0) } else { 1.0 };
                     let g = f - 0.1 + 0.1 * e;
                     out.push((a.0 + g * dx, a.1 + g * dy, ang, alpha, 1.5 - 0.5 * e));
                 }
@@ -508,6 +523,15 @@ impl Scene {
         }
     }
 
+    /// Combo colour: the beatmap's when it has `[Colours]` combos, else the skin's (as in the Beatmap class).
+    fn col(&self, o: &Obj, sp: &Sprites) -> (u8, u8, u8) { if self.bm_colours || sp.combo.is_empty() { o.colour } else { sp.combo[o.combo_ix % sp.combo.len()] } }
+
+    /// Slider track colour: SliderTrackOverride (beatmap, then skin) when set, else the combo colour.
+    fn track(&self, o: &Obj, sp: &Sprites) -> [u8; 3] { let c = self.bm_track.or(sp.track).unwrap_or_else(|| self.col(o, sp)); [c.0, c.1, c.2] }
+
+    /// SliderBorder: the beatmap's, else the skin's.
+    fn border(&self, sp: &Sprites) -> [u8; 3] { let c = self.bm_border.unwrap_or(sp.border); [c.0, c.1, c.2] }
+
     fn draw_cursor(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32)) {
         draw_cursor_inputs(cv, sp, &self.judged.inputs, t, ratio, at)
     }
@@ -558,16 +582,16 @@ impl Scene {
         let fade_from = cv.cmds.len();
         // follow points (depth 0 in the playfield, added at load: under the lighting and the objects)
         if let Some(fp) = &sp.followpoint {
-            for (x, y, ang, a, sc) in self.follow_points(t) { let (px, py) = at(x, y); sprite(&mut cv, fp, px, py, ratio, 0.625 * sc, ang, (255, 255, 255), a, false) }
+            for (x, y, ang, a, sc) in self.follow_points(t, sp.default_skin) { let (px, py) = at(x, y); sprite(&mut cv, fp, px, py, ratio, 0.625 * sc, ang, (255, 255, 255), a, false) }
         }
         // hit lighting (depth 0 in the playfield: under the objects), on every non-miss circle / slider-end / spinner result, combo colour, additive;
         // spin ticks/bonuses (4096/8192/16384) skip the judgement handler that spawns it, so they get none
         if let Some(l) = &sp.lighting {
             for e in self.judged.events.iter().filter(|e| (256..=1028).contains(&e.code) && matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin)) {
                 if !(0..1400).contains(&(t - e.t)) { continue }
-                let (a, sc) = hit_lighting_frame(t - e.t, self.kiai_at(e.t));
+                let (a, sc) = hit_lighting_frame(t - e.t, self.kiai_at(e.t), sp.new_style());
                 let (lx, ly) = at(e.pos.0, e.pos.1);
-                sprite(&mut cv, l, lx, ly, ratio, 0.625 * sc, 0.0, self.objs[e.obj].colour, a, true);
+                sprite(&mut cv, l, lx, ly, ratio, 0.625 * sc, 0.0, self.col(&self.objs[e.obj], sp), a, true);
             }
         }
         // judgement particles (std, no Cinema, depth 0 like the lighting), white, additive
@@ -592,7 +616,7 @@ impl Scene {
                 if let Some(l) = &sp.lighting {
                     let a = if t < b + 50 { lerp(0.0, 0.5, b, b + 50) } else { lerp(0.5, 0.0, b + 50, b + 2 * n) };
                     let (lx, ly) = at(o.x, o.y);
-                    sprite(&mut cv, l, lx, ly, ratio, 0.625 * 1.2, 0.0, o.colour, a, true);
+                    sprite(&mut cv, l, lx, ly, ratio, 0.625 * 1.2, 0.0, self.col(o, sp), a, true);
                 }
                 if t < b + n { flashes.push((oi, b, n)) }
             }
@@ -628,7 +652,7 @@ impl Scene {
             if let Some(sl) = &o.slider {
                 let off = o.x - sl.path[0].0; // stack offset
                 let path: Vec<(f32, f32)> = self.body_path(o.start, sl, t).iter().map(|&(x, y)| at(x + off, y + off)).collect();
-                let tex = slider_body::gradient([o.colour.0, o.colour.1, o.colour.2], [255, 255, 255], rad);
+                let tex = slider_body::gradient(self.track(o, sp), self.border(sp), rad);
                 // the tail circle stays at the path's real end while the body snakes
                 let e = { let &(x, y) = sl.path.last().unwrap(); at(x + off, y + off) };
                 cv.cmds.push(Cmd::Body { path, radius: rad, tex, alpha: body_a, tint: [1.0; 3], additive: false });
@@ -641,7 +665,7 @@ impl Scene {
                     let (h0, h1) = (o.start - (self.preempt as f64 * 0.6) as i32, o.start - (self.preempt as f64 * 0.3) as i32);
                     lerp(0.0, 1.0, a0, h0) * lerp(1.0, 0.0, h0, h1)
                 } else { lerp(0.0, 1.0, a0, (a0 + 400).min(sl.start + span as i32)) } * out.max(0.0);
-                blit(&mut cv, &sp.circle, e.0, e.1, unit, 1.0, o.colour, tail_a);
+                blit(&mut cv, &sp.circle, e.0, e.1, unit, 1.0, self.col(o, sp), tail_a);
                 blit(&mut cv, &sp.overlay, e.0, e.1, unit, 1.0, (255, 255, 255), tail_a);
                 let pass_of = |p: i32| (((p - sl.start) as f32 / span) as i32).min(sl.slides - 1);
                 for (i, &p) in sl.score_points.iter().enumerate() {
@@ -670,7 +694,7 @@ impl Scene {
             if show_head {
                 let (hcs, hns) = if o.slider.is_some() { let e = ease_out(hh); (1.0 + 0.4 * e, 0.8 + 0.32 * e) } else { (cs, ns) };
                 let ha = if o.slider.is_some() { f.body_alpha * (1.0 - hh) * unhit } else { alpha };
-                blit(&mut cv, &sp.circle, cx, cy, unit, hcs, o.colour, ha);
+                blit(&mut cv, &sp.circle, cx, cy, unit, hcs, self.col(o, sp), ha);
                 blit(&mut cv, &sp.overlay, cx, cy, unit, hcs, (255, 255, 255), ha);
                 if o.end == o.start || o.slider.is_some() { number(&mut cv, sp, cx, cy, unit, o.combo_no, ha, hns) }
             }
@@ -681,7 +705,7 @@ impl Scene {
                     let off = o.x - sl.path[0].0;
                     let p = sl.ball_at(tb.max(o.start));
                     let (bx, by) = at(p.0 + off, p.1 + off);
-                    // nd (near-black, behind) + ball tinted with the SliderBall default (2,170,255) + additive spec; frames cycle like stable (`ball_frame`)
+                    // nd (near-black, behind) + ball tinted with the skin's SliderBall + additive spec (built-in ball only); frames cycle like stable (`ball_frame`)
                     if let Some(nd) = &sp.ball_nd { blit(&mut cv, nd, bx, by, unit, 1.0, (5, 5, 5), 1.0) }
                     // the ball rotates to face its travel direction (atan2 of the Movement segment; -π on odd slides); nd/spec stay upright
                     let tb = tb.max(o.start);
@@ -689,7 +713,7 @@ impl Scene {
                     let p0 = sl.position_at((tb - 8).max(o.start));
                     let odd = ((tb - o.start) as f64 / ((o.end - o.start) as f64 / sl.slides as f64).max(1.0)) as i32 % 2 == 1;
                     let ang = (q.1 - p0.1).atan2(q.0 - p0.0) - if odd { std::f32::consts::PI } else { 0.0 };
-                    blit_rot(&mut cv, &sp.ball[ball_frame(sl, sp.ball.len(), t)], bx, by, unit, 1.0, ang, (2, 170, 255), 1.0);
+                    blit_rot(&mut cv, &sp.ball[ball_frame(sl, sp.ball.len(), t)], bx, by, unit, 1.0, ang, sp.ball_tint, 1.0);
                     if let Some(spec) = &sp.ball_spec { blit_mode(&mut cv, spec, bx, by, unit, 1.0, (255, 255, 255), 1.0, true) }
                 }
             }
@@ -703,12 +727,13 @@ impl Scene {
                     }
                 }
             }
-            if t < o.start && hit_t.is_none() && (o.end == o.start || o.slider.is_some()) && (!hidden || oi == 0) { approaches.push((cx, cy, o.colour, f)) }
+            if t < o.start && hit_t.is_none() && (o.end == o.start || o.slider.is_some()) && (!hidden || oi == 0) { approaches.push((cx, cy, self.col(o, sp), f)) }
         }
         for (oi, b, n) in flashes {
             let o = &self.objs[oi];
-            let k = (300 - o.colour.0 as i32 - o.colour.1 as i32 - o.colour.2 as i32).max(25);
-            let tint = [o.colour.0, o.colour.1, o.colour.2].map(|v| (v as i32 + k).min(255) as u8);
+            let c = self.col(o, sp);
+            let k = (300 - c.0 as i32 - c.1 as i32 - c.2 as i32).max(25);
+            let tint = [c.0, c.1, c.2].map(|v| (v as i32 + k).min(255) as u8);
             let fb = hitcircle::circle_frame(o.start, self.preempt, false, b).body_alpha;
             let a = lerp(1.0, 0.0, b, b + n) * 0.3;
             if let Some(sl) = &o.slider {
@@ -716,7 +741,7 @@ impl Scene {
                 let a0 = if hidden { fb * (1.0 - ease_out((b - t1) as f32 / (o.end - t1).max(1) as f32)) } else { fb };
                 let off = o.x - sl.path[0].0;
                 let path: Vec<(f32, f32)> = self.body_path(o.start, sl, t).iter().map(|&(x, y)| at(x + off, y + off)).collect();
-                let tex = slider_body::gradient([o.colour.0, o.colour.1, o.colour.2], [255, 255, 255], rad);
+                let tex = slider_body::gradient(self.track(o, sp), self.border(sp), rad);
                 cv.cmds.push(Cmd::Body { path, radius: rad, tex, alpha: a0 * a, tint: tint.map(|v| v as f32 / 255.0), additive: true });
             } else {
                 let (cx, cy) = at(o.x, o.y);
@@ -734,7 +759,7 @@ impl Scene {
             if e.code < 0 {
                 let (a, sc, rot) = miss_frame(dt, miss_rot(e.t));
                 // new-style skins: the X drops from y-5 to y+40 (ease in) over [0, 1100]
-                let (jx, jy) = if NEW_STYLE_SKIN { at(e.pos.0, e.pos.1 - 5.0 + 45.0 * (dt as f32 / 1100.0).powi(2)) } else { (jx, jy) };
+                let (jx, jy) = if sp.new_style() { at(e.pos.0, e.pos.1 - 5.0 + 45.0 * (dt as f32 / 1100.0).powi(2)) } else { (jx, jy) };
                 blit_rot(&mut cv, j, jx, jy, ratio, sc * 0.625, rot, (255, 255, 255), a);
             } else if sp.particles.iter().any(|(n, _)| *n == judgement_score(e.code)) {
                 // with particles: an additive glow copy (not for spinners, `flag3`), then the judgement itself
@@ -748,7 +773,7 @@ impl Scene {
         }
         let playfield_end = cv.cmds.len();
         // accuracy row y: below the score text's height (first glyph, x 0.625 x 0.96), +3 for new-style skins
-        let acc_y = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| (g.img.h / g.scale) as f32) * 0.625 * 0.96 + if NEW_STYLE_SKIN { 3.0 } else { 0.0 };
+        let acc_y = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| (g.img.h / g.scale) as f32) * 0.625 * 0.96 + if sp.new_style() { 3.0 } else { 0.0 };
         // health bar: ctor, marker-skin path: bg at (0,0), colour at (7.5,7.8) cropped to HP/200 of its width, marker centred at x=(7.5+cropW/1.6), y=10.625; sprites at 1/1.6
         if let Some((bg, col, mk)) = &sp.bar {
             let k = 0.625 * ratio;
@@ -773,7 +798,7 @@ impl Scene {
         if let Some(pie) = &sp.pie {
             let vw = w as f32 / ratio;
             let acc_mult = 0.96 * 0.6 * 0.625;
-            let aw = text_layout(sp, "00.00%", true, 0.0).1 * acc_mult;
+            let aw = text_layout(&sp.font, "00.00%", true, sp.ini.overlap("ScoreOverlap") as f32).1 * acc_mult;
             let ah = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32) * acc_mult;
             let (pcx, pcy) = ((vw - 6.0 - aw - 24.0) * ratio, (acc_y + ah / 2.0) * ratio);
             blit(&mut cv, pie, pcx, pcy, ratio, 0.625, (255, 255, 255), 1.0);
@@ -853,7 +878,7 @@ impl Scene {
         // constant spacing on, FontScoreOverlap (0 by default)
         let score = self.score_at(t);
         let vw = w as f32 / ratio;
-        let fixed = |s: &str| text_layout(sp, s, true, 0.0);
+        let fixed = |s: &str| text_layout(&sp.font, s, true, sp.ini.overlap("ScoreOverlap") as f32);
         hud_text_l(&mut cv, &fixed(&format!("{score:08}")), (vw - 6.0) * ratio, 0.0, ratio, 0.96 * 0.625, true, (255, 255, 255), 1.0);
         hud_text_l(&mut cv, &fixed(&format!("{:05.2}%", self.accuracy_at(t))), (vw - 6.0) * ratio, acc_y * ratio, ratio, 0.96 * 0.6 * 0.625, true, (255, 255, 255), 1.0);
         // combo counter: "Nx" at x=2 virtual, bottom at y=478.7 (measured; stable's origin maths gave 9 px above 472, which was too high), scale 1.28 (pops 1.28->1.4->1.28 over 100 ms on +1);
@@ -862,11 +887,11 @@ impl Scene {
         if combo > 0 {
             let dt = (t - since) as f32;
             let txt = format!("{combo}x");
-            let gh = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32);
+            let gh = sp.combo_font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32);
             let pop = if dt < 50.0 { 1.28 + 0.12 * dt / 50.0 } else if dt < 100.0 { 1.4 - 0.12 * (dt - 50.0) / 50.0 } else { 1.28 };
             // both sprites scale about their custom origin at (2, 472); measured on osu-screenshots/gameplay1.png: at scale 1.28 the glyph box bottom is 6.7 below it (478.7)
             let y = |sc: f32| (472.0 + 6.7 * sc / 1.28 - gh * 0.625 * sc) * ratio;
-            hud_text_l(&mut cv, &text_layout(sp, &txt, false, 0.0), 2.0 * ratio, y(pop), ratio, 0.625 * pop, false, (255, 255, 255), 1.0);
+            hud_text_l(&mut cv, &text_layout(&sp.combo_font, &txt, false, sp.ini.overlap("ComboOverlap") as f32), 2.0 * ratio, y(pop), ratio, 0.625 * pop, false, (255, 255, 255), 1.0);
             if dt < 300.0 {
                 let sc = 2.0 - 0.72 * dt / 300.0;
                 hud_text_add(&mut cv, sp, &txt, (2.0 - 3.0 * 0.625 * sc) * ratio, y(sc), ratio, 0.625 * sc, 0.6 * (1.0 - dt / 300.0));
@@ -885,7 +910,7 @@ impl Scene {
         for (s, e, g) in self.break_ranks().into_iter().filter(|b| (b.0..=b.1).contains(&t)) {
             let Some((_, r)) = sp.ranks.iter().find(|r| r.0 == g) else { continue };
             let acc_mult = 0.96 * 0.6 * 0.625;
-            let aw = text_layout(sp, "00.00%", true, 0.0).1 * acc_mult;
+            let aw = text_layout(&sp.font, "00.00%", true, sp.ini.overlap("ScoreOverlap") as f32).1 * acc_mult;
             let ah = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32) * acc_mult;
             let (x, y) = ((vw - 6.0 - aw - 24.0 - 28.0) * ratio, (acc_y + ah / 2.0) * ratio);
             let (a, ga, gs) = break_rank_frame(t - s, e - s);
@@ -906,7 +931,7 @@ impl Scene {
 /// Skin-font text (`score-*` sprites, stable's FontScore). `mult` is the sprite scale (0.625 * element scale). `right`: x is the text's right edge, else left.
 /// Old spacing rule (advance = width - 2) kept for the callers not checked against the source (spinner).
 fn hud_text_a(cv: &mut Canvas, sp: &Sprites, text: &str, x: f32, y: f32, ratio: f32, mult: f32, right: bool, tint: (u8, u8, u8), alpha: f32) {
-    hud_text_l(cv, &text_layout(sp, text, false, 2.0), x, y, ratio, mult, right, tint, alpha)
+    hud_text_l(cv, &text_layout(&sp.font, text, false, 2.0), x, y, ratio, mult, right, tint, alpha)
 }
 
 /// Draws a `text_layout` result.
@@ -921,13 +946,13 @@ fn hud_text_l(cv: &mut Canvas, l: &(Vec<(&Sp, f32)>, f32), x: f32, y: f32, ratio
 /// pSpriteText layout, in 1x texture units: glyph x offsets and total width. `overlap` = skin font overlap
 /// (FontScoreOverlap/FontComboOverlap, 0 by default). `fixed` (constant spacing): digits take the width of `5`, centred by
 /// max(0, (w5 - w) / 2) (integer); other glyphs keep their own width.
-fn text_layout<'a>(sp: &'a Sprites, text: &str, fixed: bool, overlap: f32) -> (Vec<(&'a Sp, f32)>, f32) {
+fn text_layout<'a>(font: &'a [(char, Sp)], text: &str, fixed: bool, overlap: f32) -> (Vec<(&'a Sp, f32)>, f32) {
     let w = |g: &Sp| (g.img.w / g.scale as u32) as i32;
-    let w5 = sp.font.iter().find(|(c, _)| *c == '5').map_or(40, |(_, g)| w(g));
+    let w5 = font.iter().find(|(c, _)| *c == '5').map_or(40, |(_, g)| w(g));
     let mut x = 0.0;
     let mut out = Vec::new();
     for c in text.chars() {
-        let Some((_, g)) = sp.font.iter().find(|(f, _)| *f == c) else { continue };
+        let Some((_, g)) = font.iter().find(|(f, _)| *f == c) else { continue };
         let (off, adv) = if fixed && c.is_ascii_digit() { (0.max((w5 - w(g)) / 2), w5) } else { (0, w(g)) };
         out.push((g, x + off as f32));
         x += adv as f32 - overlap;
@@ -938,28 +963,27 @@ fn text_layout<'a>(sp: &'a Sprites, text: &str, fixed: bool, overlap: f32) -> (V
 
 /// Width in virtual px of `hud_text` output (same advance rule).
 fn hud_width(sp: &Sprites, text: &str, mult: f32) -> f32 {
-    text_layout(sp, text, false, 2.0).1 * mult
+    text_layout(&sp.font, text, false, 2.0).1 * mult
 }
 
-/// Combo number: `default-N` sprites at 0.8 text scale, advance = width - overlap (overlap -2 default per SkinOsu; unverified).
+/// Combo number: `<HitCirclePrefix>-N` sprites at 0.8 text scale, advance = width - HitCircleOverlap (−2 by default).
 /// `hud_text` variant: additive, fixed alpha, left aligned.
 fn hud_text_add(cv: &mut Canvas, sp: &Sprites, text: &str, x: f32, y: f32, ratio: f32, mult: f32, alpha: f32) {
-    let mut cx = x;
-    for g in text.chars().filter_map(|c| sp.font.iter().find(|(f, _)| *f == c).map(|(_, g)| g)) {
+    for (g, gx) in text_layout(&sp.combo_font, text, false, sp.ini.overlap("ComboOverlap") as f32).0 {
         let (gw, gh) = (g.img.w as f32 / g.scale as f32 * mult * ratio, g.img.h as f32 / g.scale as f32 * mult * ratio);
-        blit_mode(cv, g, cx + gw / 2.0, y + gh / 2.0, ratio, mult, (255, 255, 255), alpha, true);
-        cx += gw; // FontComboOverlap: 0 by default
+        blit_mode(cv, g, x + gx * mult * ratio + gw / 2.0, y + gh / 2.0, ratio, mult, (255, 255, 255), alpha, true);
     }
 }
 
 fn number(cv: &mut Canvas, sp: &Sprites, cx: f32, cy: f32, unit: f32, n: i32, alpha: f32, ts: f32) {
     let ds: Vec<&Sp> = n.to_string().bytes().map(|b| &sp.digits[(b - b'0') as usize]).collect();
     let lw = |d: &Sp| d.img.w as f32 / d.scale as f32 * ts; // logical px at text scale
-    let total: f32 = ds.iter().map(|d| lw(d)).sum::<f32>() + 2.0 * ts * (ds.len() as f32 - 1.0);
+    let gap = -sp.ini.overlap("HitCircleOverlap") as f32 * ts;
+    let total: f32 = ds.iter().map(|d| lw(d)).sum::<f32>() + gap * (ds.len() as f32 - 1.0);
     let mut x = -total / 2.0;
     for d in ds {
         blit(cv, d, cx + (x + lw(d) / 2.0) * unit, cy, unit, ts, (255, 255, 255), alpha);
-        x += lw(d) + 2.0 * ts;
+        x += lw(d) + gap;
     }
 }
 
@@ -999,11 +1023,25 @@ pub fn draw_cursor_inputs(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
                 1.0 + (from - 1.0) * (1.0 - ease(t - inp[i].t))
             }
         });
-        blit_rot(cv, &c.cursor, pos.0, pos.1, ratio, 0.625 * scale, (t.rem_euclid(10000) as f32 / 10000.0) * std::f32::consts::TAU, (255, 255, 255), 1.0);
-        blit(cv, mid, pos.0, pos.1, ratio, 0.625, (255, 255, 255), 1.0);
+        let scale = if sp.ini.bool("CursorExpand", true) { scale } else { 1.0 };
+        cursor_sprite(cv, sp, &c.cursor, pos, ratio, scale, cursor_angle(sp, t));
+        cursor_sprite(cv, sp, mid, pos, ratio, 1.0, 0.0);
     } else {
-        blit_rot(cv, &c.cursor, pos.0, pos.1, ratio, 0.625, (t.rem_euclid(10000) as f32 / 10000.0) * std::f32::consts::TAU, (255, 255, 255), 1.0);
+        cursor_sprite(cv, sp, &c.cursor, pos, ratio, 1.0, cursor_angle(sp, t));
     }
+}
+
+/// skin.ini CursorRotate (default on): one turn per 10 s.
+fn cursor_angle(sp: &Sprites, t: i32) -> f32 { if sp.ini.bool("CursorRotate", true) { (t.rem_euclid(10000) as f32 / 10000.0) * std::f32::consts::TAU } else { 0.0 } }
+
+/// Cursor sprite at `pos`: origin Centre, or TopLeft when skin.ini CursorCentre is off.
+fn cursor_sprite(cv: &mut Canvas, sp: &Sprites, s: &Sp, pos: (f32, f32), ratio: f32, scale: f32, ang: f32) {
+    let (mut x, mut y) = pos;
+    if !sp.ini.bool("CursorCentre", true) {
+        let (hw, hh) = (s.img.w as f32 / s.scale as f32 * 0.625 * ratio * scale / 2.0, s.img.h as f32 / s.scale as f32 * 0.625 * ratio * scale / 2.0);
+        (x, y) = (x + hw * ang.cos() - hh * ang.sin(), y + hw * ang.sin() + hh * ang.cos());
+    }
+    blit_rot(cv, s, x, y, ratio, 0.625 * scale, ang, (255, 255, 255), 1.0);
 }
 
 #[cfg(test)]
@@ -1013,10 +1051,10 @@ mod judgement_tests {
     #[test]
     fn hit_lighting_and_stars() {
         // new-style skin branch: fade in 200, out over [400, 1400]; scale 0.8 -> 1.2 over 600, kiai-independent
-        assert_eq!(hit_lighting_frame(0, false), (0.0, 0.8));
-        assert_eq!(hit_lighting_frame(300, true), (1.0, hit_lighting_frame(300, false).1));
-        assert_eq!(hit_lighting_frame(600, false), (0.8, 1.2));
-        assert_eq!(hit_lighting_frame(1400, true), (0.0, 1.2));
+        assert_eq!(hit_lighting_frame(0, false, true), (0.0, 0.8));
+        assert_eq!(hit_lighting_frame(300, true, true), (1.0, hit_lighting_frame(300, false, true).1));
+        assert_eq!(hit_lighting_frame(600, false, true), (0.8, 1.2));
+        assert_eq!(hit_lighting_frame(1400, true, true), (0.0, 1.2));
         // star 3 starts 30 ms after the kiai start at its corner, then rises
         assert!(star_frame(1000, false, 3, 853.0, 1029).is_none());
         let (x, y, sc, a, _) = star_frame(1000, false, 3, 853.0, 1030).unwrap();

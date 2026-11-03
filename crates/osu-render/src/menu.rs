@@ -313,6 +313,9 @@ pub fn beat(bm: &Beatmap, song_ms: f64) -> Option<(f32, i64, f64, i32)> {
 }
 
 impl Menu {
+    /// Another skin's sprites (Options > Skin), keeping the menu's state.
+    pub fn reskin(&mut self, sp: MenuSprites) { self.music.np_sprite = sp.np.clone(); self.sp = sp }
+
     pub fn new(sp: MenuSprites, now: f64) -> Self {
         let btn = sp.buttons.iter().map(|_| Btn { vis: false, since: now, fade_in: 0.0, slide: 0.0, from_dx: 0.0 }).collect();
         let hover = vec![Hover::default(); sp.buttons.len()];

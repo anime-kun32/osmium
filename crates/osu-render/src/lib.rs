@@ -31,10 +31,11 @@ pub mod volume;
 use osu_beatmap::{difficulty, judge::{self, Input, Judged, Part}, slider::SliderInfo, stacking, Beatmap, Kind};
 
 const BG: u32 = 0x00_10_10_18;
-// shortcut: stable's default combo colours not extracted; these are placeholders until read from the skin defaults.
+// stable's default skin combo colours (`SkinOsu`); skinned drawing uses the skin's (`Sprites::combo`)
 const DEFAULT_COLOURS: [(u8, u8, u8); 4] = [(255, 192, 0), (0, 202, 0), (18, 124, 255), (242, 24, 57)];
 
-struct Obj { x: f32, y: f32, start: i32, end: i32, colour: (u8, u8, u8), combo_no: i32, new_combo: bool, slider: Option<SliderInfo>, spinner: bool, /// rotations required to clear
+/// `colour`: the beatmap's combo colour (stable's defaults when it has none); `combo_ix`: index into the skin's combo colours
+struct Obj { x: f32, y: f32, start: i32, end: i32, colour: (u8, u8, u8), combo_ix: usize, combo_no: i32, new_combo: bool, slider: Option<SliderInfo>, spinner: bool, /// rotations required to clear
     req: i32 }
 
 pub struct Scene { objs: Vec<Obj>, judged: Judged,
@@ -56,7 +57,9 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     /// when a spinner holds combo bursts (`judge::spinner_spans`)
     spinner_spans: Vec<(i32, i32)>,
     /// `[Events]` breaks (section pass / fail; none on the tutorial)
-    breaks: Vec<(i32, i32)> }
+    breaks: Vec<(i32, i32)>,
+    /// the beatmap has its own combo colours (they win over the skin's); its SliderBorder / SliderTrackOverride (also win)
+    bm_colours: bool, bm_border: Option<(u8, u8, u8)>, bm_track: Option<(u8, u8, u8)> }
 
 /// Kiai sections and the kiai beat events. A beat event fires when `floor((t - tp.time) / beatLength)` changes,
 /// i.e. on every beat of the uninherited point in effect and when a new one starts.
@@ -113,19 +116,21 @@ impl Scene {
         let df = difficulty::compute(d("CircleSize", 5.0), d("OverallDifficulty", 5.0), bm.difficulty.get("ApproachRate").copied().unwrap_or(d("OverallDifficulty", 5.0)), d("SliderMultiplier", 1.4), d("SliderTickRate", 1.0), mods);
         let stacks = stacking::stack_heights(bm, mods);
         let colours: Vec<(u8, u8, u8)> = (1..=8).filter_map(|i| bm.colours.get(&format!("Combo{i}")).copied()).collect();
+        let bm_colours = !colours.is_empty();
         let colours = if colours.is_empty() { DEFAULT_COLOURS.to_vec() } else { colours };
         let (mut ci, mut n) = (0usize, 0);
         let objs: Vec<Obj> = bm.hit_objects.iter().enumerate().map(|(i, h)| {
-            if h.new_combo || i == 0 { ci = (ci + 1 + h.combo_skip as usize) % colours.len(); n = 1 } else { n += 1 }
+            if h.new_combo || i == 0 { ci += 1 + h.combo_skip as usize; n = 1 } else { n += 1 }
             let off = stacks[i] as f32 * (df.circle_radius as f32 / 10.0);
             let slider = SliderInfo::new(bm, i);
             let end = match &h.kind { Kind::Slider { .. } => slider.as_ref().map_or(h.time, |s| s.end_time), Kind::Spinner { end_time } | Kind::Hold { end_time } => *end_time, Kind::Circle => h.time };
-            Obj { x: h.x as f32 - off, y: h.y as f32 - off, start: h.time, end, colour: colours[(ci + colours.len() - 1) % colours.len()], combo_no: n, new_combo: h.new_combo || i == 0, slider, spinner: matches!(h.kind, Kind::Spinner { .. }), req: if matches!(h.kind, Kind::Spinner { .. }) { (((end - h.time) as f32 / 1000.0) as f64 * df.spinner_ratio) as i32 } else { 0 } }
+            Obj { x: h.x as f32 - off, y: h.y as f32 - off, start: h.time, end, colour: colours[(ci - 1) % colours.len()], combo_ix: ci - 1, combo_no: n, new_combo: h.new_combo || i == 0, slider, spinner: matches!(h.kind, Kind::Spinner { .. }), req: if matches!(h.kind, Kind::Spinner { .. }) { (((end - h.time) as f32 / 1000.0) as f64 * df.spinner_ratio) as i32 } else { 0 } }
         }).collect();
         let (results, head_hit, spins) = derive(objs.len(), &judged);
         let span = (objs.first().map_or(0, |o| o.start), objs.iter().map(|o| o.end).max().unwrap_or(0));
         let (kiai, kiai_beats) = kiai_timeline(bm, mods, span.1);
-        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() } }
+        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours,
+            bm_border: bm.colours.get("SliderBorder").copied(), bm_track: bm.colours.get("SliderTrackOverride").copied() }
     }
 
     pub fn kiai_at(&self, t: i32) -> bool { self.kiai.iter().any(|k| (k.0..k.1).contains(&t)) }
@@ -300,11 +305,11 @@ mod tests {
         let bm = osu_beatmap::parse("osu file format v14\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n100,100,1000,1,0,0:0:0:0:\n300,100,2000,1,0,0:0:0:0:\n100,300,3000,5,0,0:0:0:0:\n");
         let s = Scene::new(&bm, 0);
         // d = 48 -> T = 1240: fully in at 1000 (eased into place), half out at 1440
-        let at = |t| s.follow_points(t).into_iter().find(|p| (p.0 - 148.0).abs() < 0.01).unwrap();
-        assert_eq!(s.follow_points(1000).len(), 4);
+        let at = |t| s.follow_points(t, true).into_iter().find(|p| (p.0 - 148.0).abs() < 0.01).unwrap();
+        assert_eq!(s.follow_points(1000, true).len(), 4);
         assert_eq!((at(1000).3, at(1000).4), (1.0, 1.0));
         assert!((at(1440).3 - 0.5).abs() < 1e-3);
-        assert!(s.follow_points(2500).is_empty(), "no points into a new combo");
+        assert!(s.follow_points(2500, true).is_empty(), "no points into a new combo");
     }
 
     #[test]

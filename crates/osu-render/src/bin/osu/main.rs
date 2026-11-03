@@ -16,7 +16,8 @@ use osu_render::{menu, notification::{self, Notifications}, options::{self, Opti
 use std::{cell::RefCell, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
 
 /// `vol`: the volume overlay, on the `t0` clock (shared by every screen so its timers survive screen changes)
-struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: Arc<osu_render::skinned::Sprites>,
+/// `skin_dir`: the cfg's `Skin` folder (`None` = Default); `sample_dir`: the same when `SkinSamples` is on; both change with `reskin`
+struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: RefCell<Arc<osu_render::skinned::Sprites>>, skin_dir: RefCell<Option<PathBuf>>, sample_dir: RefCell<Option<PathBuf>>,
     /// ModManager's mods: OSU_MODS at start, then the mod selection's
     mods: std::cell::Cell<i32>, vol: RefCell<Volume>, t0: Instant,
     /// centre message box (e.g. for the DisableMouseButtons toggle, F10)
@@ -116,7 +117,21 @@ impl Ctx<'_> {
     fn faded(&self) -> bool { self.fade.get().1 == Fade::Done }
     fn fading_out(&self) -> bool { matches!(self.fade.get().1, Fade::Out | Fade::Done) }
 
-    fn skin(&self) -> SkinLookup<'_> { SkinLookup { beatmap_dir: None, skin_dir: None, builtin: self.builtin, hires: true } }
+    fn skin(&self) -> SkinLookup<'_> { SkinLookup { beatmap_dir: None, skin_dir: self.skin_dir.borrow().clone(), builtin: self.builtin, hires: true } }
+    fn sprites(&self) -> Arc<osu_render::skinned::Sprites> { self.sprites.borrow().clone() }
+
+    /// Options > Skin / "Use skin's sound samples" changed (reloads the skin in place): reload the gameplay sprites, the
+    /// cursor and the UI sounds. True when the skin itself changed, so the screen reloads its own sprites too.
+    /// shortcut: the overlays (volume, notifications, dialogs, key bindings, mod selection, options back button) keep the startup skin until a restart.
+    fn reskin(&self) -> bool {
+        let (dir, samples) = { let o = self.opts.borrow(); (skin_dir(self.inst, &o.cfg), o.cfg.bool("SkinSamples", true)) };
+        let sample_dir = dir.clone().filter(|_| samples);
+        if *self.sample_dir.borrow() != sample_dir { self.bank.set_skin_dir(sample_dir.as_deref()); *self.sample_dir.borrow_mut() = sample_dir }
+        if *self.skin_dir.borrow() == dir { return false }
+        *self.skin_dir.borrow_mut() = dir;
+        if let Some(sp) = osu_render::skinned::Sprites::load(&self.skin()) { *self.sprites.borrow_mut() = Arc::new(sp) }
+        true
+    }
 
     /// Feed this frame's input to the open dialog (`InputTargetPriority.Dialog`: it takes everything while open), the options panel
     /// (`InputTargetPriority.Options`), then the volume overlay; plays their sounds on `sfx` and returns what they took. A clicked dialog
@@ -276,7 +291,10 @@ fn main() {
     let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).expect("open dll")).collect();
     let builtin: Vec<&Resources> = res.iter().collect();
     let mods: i32 = std::env::var("OSU_MODS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-    let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &builtin, hires: true };
+    let cfg = options::Cfg::load(inst);
+    let skin_dir = skin_dir(inst, &cfg);
+    let sample_dir = skin_dir.clone().filter(|_| cfg.bool("SkinSamples", true));
+    let skin = SkinLookup { beatmap_dir: None, skin_dir: skin_dir.clone(), builtin: &builtin, hires: true };
     let vol = Volume::new(&skin, &builtin);
     let opts = Options::new(inst, &skin, &builtin);
     let opts_sort = opts.cfg.str("TreeSortMode2").unwrap_or("Title").to_string();
@@ -285,8 +303,8 @@ fn main() {
     let cfg_size = |k: &str| opts.cfg.str(k).and_then(|v| v.parse::<usize>().ok()).filter(|&v| v < 9999);
     let fullscreen = nums.is_empty() && opts.cfg.bool("Fullscreen", true);
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
-    let ctx = Ctx { inst, builtin: &builtin, sprites: Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites")), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), ui_sfx: osu_audio::Engine::start(None, 0.0), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), opts: RefCell::new(opts),
-        dialogs: RefCell::new(osu_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osu_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osu_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), bank: osu_audio::Bank::new(None, None, &builtin),
+    let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osu_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), ui_sfx: osu_audio::Engine::start(None, 0.0), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), opts: RefCell::new(opts),
+        dialogs: RefCell::new(osu_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osu_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osu_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN),
         sets: Default::default(), outro: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_tip: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osu_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
@@ -304,6 +322,11 @@ fn main() {
     }
     let saved = ctx.opts.borrow().save();
     if let Err(e) = saved { eprintln!("saving the cfg: {e}") }
+}
+
+/// The cfg's `Skin` folder under `Skins/`; "Default" or a missing folder = the built-in skin.
+fn skin_dir(inst: &Path, cfg: &options::Cfg) -> Option<PathBuf> {
+    cfg.str("Skin").filter(|n| *n != "Default" && !n.is_empty()).map(|n| inst.join("Skins").join(n)).filter(|d| d.is_dir())
 }
 
 /// 2 idle, 1 fading in, 0 fading out, 3 faded out (screen change due)
@@ -333,7 +356,8 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     win.set_title("osu!");
     let maps = menu::scan_maps(&ctx.inst.join("Songs"));
     let skin = ctx.skin();
-    let sprites = menu::MenuSprites::load(&skin, ctx.builtin, 1 + (rng() % 7) as u32).expect("menu sprites");
+    let bg_index = 1 + (rng() % 7) as u32;
+    let sprites = menu::MenuSprites::load(&skin, ctx.builtin, bg_index).expect("menu sprites");
     let bank = &ctx.bank;
     let t0 = Instant::now();
     let mut m = menu::Menu::new(sprites, 0.0);
@@ -499,7 +523,8 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             win.set_opacity((3.0 - 3.0 * p as f64).min(1.0));
             if p >= 1.0 { return None }
         }
-        ctx.present(win, m.draw(now, (w, h), &ctx.sprites));
+        if ctx.reskin() { if let Some(sp) = menu::MenuSprites::load(&ctx.skin(), ctx.builtin, bg_index) { m.reskin(sp) } }
+        ctx.present(win, m.draw(now, (w, h), &ctx.sprites()));
         std::thread::sleep(Duration::from_millis(2));
     }
 }
@@ -588,7 +613,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
         }
         ctx.music_level(engine.as_ref());
         lap.push(("audio", f0.elapsed()));
-        let cv = sel.draw(now, (w, h), &ctx.sprites);
+        if ctx.reskin() { sel.reskin(&ctx.skin(), ctx.builtin) }
+        let cv = sel.draw(now, (w, h), &ctx.sprites());
         lap.push(("draw", f0.elapsed()));
         ctx.present(win, cv);
         lap.push(("present", f0.elapsed()));
@@ -676,7 +702,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let folder = map_path.parent().unwrap().to_path_buf();
     let vs = ctx.visual.borrow().get(&folder).copied().unwrap_or_else(|| osu_render::visual::Settings::from_cfg(&ctx.opts.borrow().cfg));
     win.set_title(&format!("osu! - {} - {}", bm.metadata.get("Title").map_or("", |s| s.as_str()), bm.metadata.get("Version").map_or("", |s| s.as_str())));
-    let mut bank = osu_audio::Bank::new(map_path.parent().filter(|_| !vs.hitsounds_off), None, ctx.builtin);
+    let mut bank = osu_audio::Bank::new(map_path.parent().filter(|_| !vs.hitsounds_off), ctx.sample_dir.borrow().as_deref(), ctx.builtin);
 
     let mut session = Session::new(&bm, mods, Opts::default());
     let first = bm.hit_objects.first().map_or(0, |o| o.time);
@@ -701,7 +727,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let size_r = size.clone();
     let (slot_r, quit) = (slot.clone(), Arc::new(AtomicBool::new(false)));
     let quit_r = quit.clone();
-    let sprites = ctx.sprites.clone();
+    let sprites = ctx.sprites();
     let bg_path = bm.background.as_ref().map(|f| map_path.parent().unwrap().join(f));
     let (no_fun, breaks) = (ctx.opts.borrow().cfg.bool("IHateHavingFun", false), bm.breaks.clone());
     // the dim level (f64 bits), changed live by the Visual Settings slider
@@ -824,7 +850,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                     // Before the start the map reloads with them, after it a notice. shortcut: the port has no beatmap skins
                     // or video, so only the hitsounds reload (the bank)
                     Change::Skin | Change::Video | Change::Hitsounds if started => { let s = ctx.opts.borrow().l("FunSpoiler_Restart"); ctx.notice.borrow_mut().show(&s, 1000.0, now, h as f32) }
-                    Change::Hitsounds => bank = osu_audio::Bank::new(map_path.parent().filter(|_| !v.s.hitsounds_off), None, ctx.builtin),
+                    Change::Hitsounds => bank = osu_audio::Bank::new(map_path.parent().filter(|_| !v.s.hitsounds_off), ctx.sample_dir.borrow().as_deref(), ctx.builtin),
                     _ => {}
                 }
             }
@@ -884,7 +910,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 let from = cv.cmds.len();
                 pause.draw(&mut cv, now);
                 if let Some(v) = visual.as_mut() { osu_render::draw::fade_from(&mut cv, from, v.pause_alpha(now)); v.draw(&mut cv, now) }
-                osu_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
+                osu_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites(), &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
                 ctx.present(win, cv);
             }
             let mut sl = slot.lock().unwrap();
@@ -1000,7 +1026,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // after the fail / the end the playfield stops taking input, but stable's cursor still follows the mouse: swap in the live one (keeping the bloom pass)
             if let (Some(c), true) = (cv.cursor, done || !started) {
                 let tail = cv.cmds.split_off(c);
-                osu_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
+                osu_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites(), &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
                 cv.cmds.extend(tail.into_iter().filter(|c| matches!(c, osu_render::draw::Cmd::Bloom { .. })));
             }
             if let Some(s) = &skip { s.draw(&mut cv, now) }
@@ -1009,7 +1035,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if let Some((o, o_t0)) = outro.as_mut() {
                 let now = o_t0.elapsed().as_secs_f64() * 1000.0;
                 if o.outro_done(now) { outro = None } else {
-                    let under = o.draw(now, (cv.w, cv.h), &ctx.sprites).cmds;
+                    let under = o.draw(now, (cv.w, cv.h), &ctx.sprites()).cmds;
                     if let Some(c) = cv.cursor.as_mut() { *c += under.len() }
                     let at = cv.under;
                     cv.cmds.splice(at..at, under);
@@ -1116,7 +1142,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osu_beatmap::Beatmap, map_path:
         let (mx, my) = win.get_mouse_pos();
         hist.push(Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } });
         hist.retain(|i| i.t >= now as i32 - 600);
-        osu_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
+        osu_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites(), &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
         ctx.present(win, cv);
         std::thread::sleep(Duration::from_millis(2));
     };

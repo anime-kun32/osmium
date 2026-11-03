@@ -86,7 +86,7 @@ pub fn decode_ffmpeg(b: &[u8]) -> Option<Sample> {
 pub fn decode(b: &[u8]) -> Option<Sample> { decode_wav(b).or_else(|| decode_ffmpeg(b)) }
 
 /// Sample lookup: beatmap folder (custom index >= 1 only) -> skin folder -> built-in resources.
-pub struct Bank<'a> { beatmap_dir: HashMap<String, PathBuf>, skin_dir: HashMap<String, PathBuf>, builtin: &'a [&'a Resources], cache: RefCell<HashMap<String, Option<Arc<Sample>>>> }
+pub struct Bank<'a> { beatmap_dir: HashMap<String, PathBuf>, skin_dir: RefCell<HashMap<String, PathBuf>>, builtin: &'a [&'a Resources], cache: RefCell<HashMap<String, Option<Arc<Sample>>>> }
 
 fn index(dir: Option<&Path>) -> HashMap<String, PathBuf> {
     dir.and_then(|d| std::fs::read_dir(d).ok()).map(|rd| rd.flatten().map(|e| (e.file_name().to_string_lossy().to_lowercase(), e.path())).collect()).unwrap_or_default()
@@ -94,8 +94,10 @@ fn index(dir: Option<&Path>) -> HashMap<String, PathBuf> {
 
 impl<'a> Bank<'a> {
     pub fn new(beatmap_dir: Option<&Path>, skin_dir: Option<&Path>, builtin: &'a [&'a Resources]) -> Self {
-        Self { beatmap_dir: index(beatmap_dir), skin_dir: index(skin_dir), builtin, cache: Default::default() }
+        Self { beatmap_dir: index(beatmap_dir), skin_dir: RefCell::new(index(skin_dir)), builtin, cache: Default::default() }
     }
+    /// Switch skins (Options > Skin): the skin folder changes and every cached sample is looked up again.
+    pub fn set_skin_dir(&self, skin_dir: Option<&Path>) { *self.skin_dir.borrow_mut() = index(skin_dir); self.cache.borrow_mut().clear() }
     fn file(dir: &HashMap<String, PathBuf>, stem: &str) -> Option<Arc<Sample>> {
         ["wav", "mp3", "ogg"].iter().find_map(|e| dir.get(&format!("{stem}.{e}")))
             .and_then(|p| std::fs::read(p).ok()).and_then(|b| decode(&b)).map(Arc::new)
@@ -114,7 +116,7 @@ impl<'a> Bank<'a> {
     pub fn named(&self, name: &str) -> Option<Arc<Sample>> {
         let key = format!("={name}");
         if let Some(c) = self.cache.borrow().get(&key) { return c.clone() }
-        let found = Self::load_named(&self.skin_dir, self.builtin, name);
+        let found = Self::load_named(&self.skin_dir.borrow(), self.builtin, name);
         self.cache.borrow_mut().insert(key, found.clone());
         found
     }
@@ -123,7 +125,8 @@ impl<'a> Bank<'a> {
     }
     /// Decode `names` in parallel into the `named` cache: a first-use decode spawns ffmpeg (~50 ms) on the caller's thread.
     pub fn preload(&self, names: &[&str]) {
-        let (skin_dir, builtin) = (&self.skin_dir, self.builtin);
+        let skin_dir = self.skin_dir.borrow();
+        let (skin_dir, builtin) = (&*skin_dir, self.builtin);
         let found: Vec<_> = std::thread::scope(|sc| {
             let hs: Vec<_> = names.iter().map(|&n| sc.spawn(move || (n, Self::load_named(skin_dir, builtin, n)))).collect();
             hs.into_iter().filter_map(|h| h.join().ok()).collect()

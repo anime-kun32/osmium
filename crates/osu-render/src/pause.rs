@@ -34,6 +34,8 @@ pub struct Pause {
     state: State, failed: bool,
     /// ms the state began; black quad alpha when it did (fades start from the current value)
     since: f64, bg_from: f32,
+    /// black quad target: 0.8, 0.95 for old (Version 1) skins
+    dim: f32,
     /// per button: (hovered, since)
     hover: [(bool, f64); 3],
     /// keyboard selection: (button, previous y, change time); arrows appeared at `arrows_at`
@@ -52,7 +54,8 @@ impl Pause {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let arrow = get("arrow-pause").map(|s| (s, [1.0; 3])).or_else(|| get("play-warningarrow").map(|s| (s, [0.0, 114.0 / 255.0, 1.0])));
         Self { overlay: get("pause-overlay"), fail_bg: get("fail-background"), failed: false, buttons: [get("pause-continue"), get("pause-retry"), get("pause-back")], arrow, cursor: get("cursor"), unpause: get("unpause"),
-            state: State::Hidden, since: f64::MIN, bg_from: 0.0, hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN) }
+            state: State::Hidden, since: f64::MIN, bg_from: 0.0, dim: if osu_assets::skin::SkinIni::load(skin.skin_dir.as_deref()).new_style() { 0.8 } else { 0.95 },
+            hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN) }
     }
 
     /// The game is frozen (paused or waiting for the resume click).
@@ -63,7 +66,7 @@ impl Pause {
     fn bg_alpha(&self, now: f64) -> f32 {
         match self.state {
             State::Hidden => 0.0,
-            State::Paused => self.bg_from + (0.8 - self.bg_from) * prog(now, self.since, 300.0),
+            State::Paused => self.bg_from + (self.dim - self.bg_from) * prog(now, self.since, 300.0),
             State::Resuming => self.bg_from * (1.0 - prog(now, self.since, 800.0)),
         }
     }
@@ -228,7 +231,7 @@ mod tests {
     use super::*;
 
     fn bare() -> Pause {
-        Pause { overlay: None, fail_bg: None, failed: false, buttons: [None, None, None], arrow: None, cursor: None, unpause: None, state: State::Hidden, since: f64::MIN, bg_from: 0.0,
+        Pause { overlay: None, fail_bg: None, failed: false, buttons: [None, None, None], arrow: None, cursor: None, unpause: None, state: State::Hidden, since: f64::MIN, bg_from: 0.0, dim: 0.8,
             hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN) }
     }
 

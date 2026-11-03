@@ -232,16 +232,7 @@ impl SongSelect {
         let fonts = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
             .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
         let menu_bg = Arc::new(res.iter().find_map(|r| r.image_any("menu-background"))?);
-        let tex = Tex {
-            panel: get("menu-button-background")?, star: get("star"), top: get("songselect-top"), bottom: get("songselect-bottom"),
-            buttons: ["mode", "mods", "random", "options"].iter().filter_map(|n| Some((get(&format!("selection-{n}"))?, get(&format!("selection-{n}-over"))))).collect(),
-            cookie: get("menu-osu"),
-            status: ["selection-ranked", "selection-approved", "selection-loved", "selection-question"].map(get),
-            ranks: [(0, "XH"), (1, "SH"), (2, "X"), (3, "S"), (4, "A"), (5, "B"), (6, "C"), (7, "D")].iter().filter_map(|&(g, n)| Some((g, get(&format!("ranking-{n}-small"))?))).collect(),
-            modes: ["osu", "taiko", "fruits", "mania"].map(|m| get(&format!("mode-{m}-small"))),
-            tab: get("selection-tab"), mode_big: get("mode-osu"), star2: get("star2"), norecords: get("selection-norecords"), forum: get("rank-forum"),
-            top_builtin: skin.find("songselect-top").is_some_and(|f| matches!(f.source, osu_assets::Source::Builtin)),
-        };
+        let tex = Self::tex(skin)?;
         let sel = (start.min(sets.len().saturating_sub(1)), 0);
         Some(Self { sets, sel, thumbs: true, parallax: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.0, f64::NAN), text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), hovered: None, hover_btn: [None; 6], cursor: None,
@@ -250,6 +241,28 @@ impl SongSelect {
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel,
             // the user panel sits right of the options button (x after the buttons + 96, y 429)
             user: crate::menu::UserPanel::new(skin, res, (0.0, 429.0)), started: None, mods: 0, mods_img: None })
+    }
+
+    fn tex(skin: &SkinLookup) -> Option<Tex> {
+        let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        Some(Tex {
+            panel: get("menu-button-background")?, star: get("star"), top: get("songselect-top"), bottom: get("songselect-bottom"),
+            buttons: ["mode", "mods", "random", "options"].iter().filter_map(|n| Some((get(&format!("selection-{n}"))?, get(&format!("selection-{n}-over"))))).collect(),
+            cookie: get("menu-osu"),
+            status: ["selection-ranked", "selection-approved", "selection-loved", "selection-question"].map(get),
+            ranks: [(0, "XH"), (1, "SH"), (2, "X"), (3, "S"), (4, "A"), (5, "B"), (6, "C"), (7, "D")].iter().filter_map(|&(g, n)| Some((g, get(&format!("ranking-{n}-small"))?))).collect(),
+            modes: ["osu", "taiko", "fruits", "mania"].map(|m| get(&format!("mode-{m}-small"))),
+            tab: get("selection-tab"), mode_big: get("mode-osu"), star2: get("star2"), norecords: get("selection-norecords"), forum: get("rank-forum"),
+            top_builtin: skin.find("songselect-top").is_some_and(|f| matches!(f.source, osu_assets::Source::Builtin)),
+        })
+    }
+
+    /// Another skin's sprites (Options > Skin), keeping the screen's state.
+    pub fn reskin(&mut self, skin: &SkinLookup, res: &[&Resources]) {
+        if let Some(t) = Self::tex(skin) { self.tex = t }
+        self.back = crate::back::BackButton::new(skin, res);
+        let pos = self.user.pos;
+        self.user = crate::menu::UserPanel::new(skin, res, pos);
     }
 
     /// Starting the map: stable switches to Play at once (`ChangeMode(Play, false, 1000)`, no black

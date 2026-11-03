@@ -2,6 +2,7 @@
 //! They live as a .NET `.resources` blob embedded in `osu!ui.dll` / `osu!gameplay.dll` / `osu!seasonal.dll`; nothing is copied or shipped.
 pub mod loc;
 pub mod osz2;
+pub mod skin;
 use std::{collections::HashMap, fs, io, path::{Path, PathBuf}};
 
 const MAGIC: [u8; 4] = [0xCE, 0xCA, 0xEF, 0xBE];
@@ -167,10 +168,10 @@ impl SkinLookup<'_> {
             if hires {
                 if let Some(i) = f.rfind('.') {
                     let p = dir.join(format!("{}@2x{}", &f[..i], &f[i..]));
-                    if let Some(img) = fs::read(p).ok().and_then(|b| decode_png(&b)) { return Some((img, 2)); }
+                    if let Some(img) = read_ci(&p).and_then(|b| decode_png(&b)) { return Some((img, 2)); }
                 }
             }
-            fs::read(dir.join(f)).ok().and_then(|b| decode_png(&b)).map(|i| (i, 1))
+            read_ci(&dir.join(f)).and_then(|b| decode_png(&b)).map(|i| (i, 1))
         };
         if let Some((img, scale)) = self.beatmap_dir.as_deref().and_then(|d| file(d, false)) { return Some(Found { img, scale, source: Source::Beatmap }); }
         if let Some((img, scale)) = self.skin_dir.as_deref().and_then(|d| file(d, self.hires)) { return Some(Found { img, scale, source: Source::Skin }); }
@@ -180,6 +181,15 @@ impl SkinLookup<'_> {
         }
         None
     }
+}
+
+/// Read a file, matching its name case-insensitively when the exact name is missing (skins are made on Windows, e.g. `HitCircle.png`).
+fn read_ci(p: &Path) -> Option<Vec<u8>> {
+    fs::read(p).ok().or_else(|| {
+        let name = p.file_name()?.to_str()?;
+        let e = fs::read_dir(p.parent()?).ok()?.flatten().find(|e| e.file_name().to_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))?;
+        fs::read(e.path()).ok()
+    })
 }
 
 #[cfg(test)]
