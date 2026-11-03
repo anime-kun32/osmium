@@ -21,7 +21,7 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glo
     #[cfg(target_os = "linux")]
     x11: Option<X11Opacity> }
 
-/// Window opacity as `_NET_WM_WINDOW_OPACITY` (what compositors use for X11 windows; winit has no opacity). Wayland has no equivalent: no-op there.
+/// X11 window properties winit cannot set: opacity as `_NET_WM_WINDOW_OPACITY` (what compositors use; Wayland has no equivalent: no-op there), pre-map fullscreen.
 #[cfg(target_os = "linux")]
 struct X11Opacity { conn: x11rb::rust_connection::RustConnection, win: u32, atom: u32 }
 
@@ -41,6 +41,15 @@ impl X11Opacity {
         let _ = if a >= 1.0 { self.conn.delete_property(self.win, self.atom).map(drop) } else { self.conn.change_property32(PropMode::REPLACE, self.win, self.atom, AtomEnum::CARDINAL, &[(a.max(0.0) * u32::MAX as f64) as u32]).map(drop) };
         let _ = self.conn.flush();
     }
+    /// Pre-map `_NET_WM_STATE_FULLSCREEN`: the window is created hidden (for the fade), and WMs ignore winit's fullscreen request to unmapped windows.
+    fn fullscreen(&self) {
+        use x11rb::{connection::Connection, protocol::xproto::{AtomEnum, ConnectionExt, PropMode}, wrapper::ConnectionExt as _};
+        let atom = |n: &[u8]| self.conn.intern_atom(false, n).ok()?.reply().ok().map(|r| r.atom);
+        if let (Some(state), Some(fs)) = (atom(b"_NET_WM_STATE"), atom(b"_NET_WM_STATE_FULLSCREEN")) {
+            let _ = self.conn.change_property32(PropMode::REPLACE, self.win, state, AtomEnum::ATOM, &[fs]);
+            let _ = self.conn.flush();
+        }
+    }
 }
 
 impl State {
@@ -59,7 +68,7 @@ impl State {
         window.set_cursor_visible(false);
         // stable's game form starts at Opacity 0; mapped only after that so it never flashes opaque
         #[cfg(target_os = "linux")]
-        { self.x11 = X11Opacity::new(&window); if let Some(x) = &self.x11 { x.set(0.0) } }
+        { self.x11 = X11Opacity::new(&window); if let Some(x) = &self.x11 { x.set(0.0); if window.fullscreen().is_some() { x.fullscreen() } } }
         window.set_visible(true); // mapping is async: the cursor is confined on `Focused`
         self.gl = Some(Gl { window, surface, ctx });
         Ok(())
@@ -107,15 +116,15 @@ pub struct Window { gpu: Gpu, st: State, el: EventLoop<()>,
     fade_in: Option<(f64, Instant)> }
 
 impl Window {
-    /// `res`: the resource DLLs with stable's shaders.
-    pub fn new(title: &str, w: usize, h: usize, res: &[&Resources]) -> Result<Self, String> {
+    /// `res`: the resource DLLs with stable's shaders. `fullscreen`: borderless on the current monitor (stable's exclusive mode change is not ported).
+    pub fn new(title: &str, w: usize, h: usize, fullscreen: bool, res: &[&Resources]) -> Result<Self, String> {
         let mut b = EventLoop::builder();
         // XWayland by default: winit 0.30 has no Wayland tablet support and KWin's pointer emulation does not reach it, so pens only work
         // through X11 (XInput2 core pointer). OSU_WAYLAND=1 opts back into native Wayland.
         #[cfg(target_os = "linux")]
         if std::env::var_os("DISPLAY").is_some() && std::env::var_os("OSU_WAYLAND").is_none() { winit::platform::x11::EventLoopBuilderExtX11::with_x11(&mut b); }
         let mut el = b.build().map_err(|e| e.to_string())?;
-        let mut st = State { attrs: Some(WindowAttributes::default().with_visible(false).with_title(title).with_inner_size(winit::dpi::PhysicalSize::new(w as u32, h as u32))), ..State::default() };
+        let mut st = State { attrs: Some(WindowAttributes::default().with_visible(false).with_title(title).with_inner_size(winit::dpi::PhysicalSize::new(w as u32, h as u32)).with_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)))), ..State::default() };
         while st.gl.is_none() && st.err.is_none() {
             if let PumpStatus::Exit(c) = el.pump_app_events(Some(Duration::from_millis(10)), &mut st) { return Err(format!("event loop exited ({c})")) }
         }

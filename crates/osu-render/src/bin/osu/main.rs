@@ -2,7 +2,7 @@
 //!        osu --frame|--skinned|--menu|--video ...   (headless frame / video dumps, see `view.rs`)
 //! Without a map: title screen + menu; Play > Solo opens song select (↑↓ difficulty, ←→ set, Enter / click the selected panel plays, Esc back),
 //! which comes back after each play. The first menu plays stable's intro ("welcome to osu!"); Exit plays the outro ("see ya", fade to black). With a map: straight into that map.
-//! The window is resizable (frames are re-rendered at the new size). Z / X (or the mouse buttons) hit, Esc leaves. OSU_MODS=<bitmask> sets mods,
+//! Fullscreen (borderless) when the cfg says `Fullscreen = 1` (default) and no [w h] is given; F11 toggles. The window is resizable (frames are re-rendered at the new size). Z / X (or the mouse buttons) hit, Esc leaves. OSU_MODS=<bitmask> sets mods,
 //! OSU_AUDIO_LATENCY=<ms> the assumed output latency (default 100).
 //! Linux: runs through XWayland when available (drawing tablets need it); OSU_WAYLAND=1 uses native Wayland.
 //! Gameplay: input is polled every ~1 ms and judged live (`judge::Session`); a render thread records the draw list of the latest snapshot, the main thread submits it to the GPU (`osu_render::window`, GLES2); audio goes through `osu_audio::Engine`.
@@ -124,7 +124,6 @@ fn main() {
     if a.is_empty() { return eprintln!("usage: osu <install-dir> [map.osu] [w h]\n       osu --frame|--skinned|--menu|--video ... (see src/bin/osu/view.rs)") }
     let map = a.get(1).filter(|s| s.ends_with(".osu")).cloned();
     let nums: Vec<usize> = a.iter().skip(1).filter_map(|s| s.parse().ok()).collect();
-    let (w, h) = (nums.first().copied().unwrap_or(1280), nums.get(1).copied().unwrap_or(720));
     let inst = Path::new(&a[0]);
     let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).expect("open dll")).collect();
     let builtin: Vec<&Resources> = res.iter().collect();
@@ -133,11 +132,15 @@ fn main() {
     let vol = Volume::new(&skin, &builtin);
     let opts = Options::new(inst, &skin, &builtin);
     load_volumes(&opts.cfg);
+    // cfg `Fullscreen` (stable's default: on) unless a size is given on the command line; windowed size = cfg Width/Height (9999 = unset)
+    let cfg_size = |k: &str| opts.cfg.str(k).and_then(|v| v.parse::<usize>().ok()).filter(|&v| v < 9999);
+    let fullscreen = nums.is_empty() && opts.cfg.bool("Fullscreen", true);
+    let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
     let ctx = Ctx { inst, builtin: &builtin, sprites: Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites")), mods, vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts: RefCell::new(opts), opts_took: Default::default(), ui_last: std::cell::Cell::new(f64::MIN), bank: osu_audio::Bank::new(None, None, &builtin) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(&["welcome", "seeya", "menuhit", "menuclick", "menuback", "heartbeat", "menu-play-click", "menu-edit-click", "menu-freeplay-click",
         "menu-multiplayer-click", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar"]);
-    let mut win = Window::new("osu!", w, h, &builtin).expect("window");
+    let mut win = Window::new("osu!", w, h, fullscreen, &builtin).expect("window");
     if let Some(m) = map { game(&mut win, &ctx, Path::new(&m)); return }
     let (mut last, mut intro) = (None, true);
     while let Some(m) = run_menu(&mut win, &ctx, last.take(), std::mem::take(&mut intro)) {

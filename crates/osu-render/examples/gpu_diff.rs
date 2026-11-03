@@ -12,7 +12,7 @@ fn main() {
     let sprites = Sprites::load(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &builtin, hires: true }).expect("sprites");
     let bm = osu_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(&a[1]).expect("read map")));
     let cv = Scene::new(&bm, 0).draw_skinned(a[2].parse().expect("t_ms"), w, h, &sprites);
-    let mut win = Window::new("gpu_diff", w, h, &builtin).expect("window");
+    let mut win = Window::new("gpu_diff", w, h, false, &builtin).expect("window");
     let (gw, gh) = win.get_size();
     assert_eq!((gw, gh), (w, h), "window size differs from the request (HiDPI scaling?)");
     let (gpu, cpu) = (win.capture(&cv), cv.raster());
