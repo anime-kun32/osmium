@@ -11,7 +11,11 @@ fn main() {
     let builtin: Vec<&Resources> = res.iter().collect();
     let sprites = Sprites::load(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &builtin, hires: true }).expect("sprites");
     let bm = osu_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(&a[1]).expect("read map")));
-    let cv = Scene::new(&bm, 0).draw_skinned(a[2].parse().expect("t_ms"), w, h, &sprites);
+    let mut cv = Scene::new(&bm, 0).draw_skinned(a[2].parse().expect("t_ms"), w, h, &sprites);
+    // OSU_BLOOM=<mag>,<redtint>: append the bloom pass
+    if let Some((m, r)) = std::env::var("OSU_BLOOM").ok().and_then(|v| { let (m, r) = v.split_once(',')?; Some((m.parse().ok()?, r.parse().ok()?)) }) {
+        cv.cmds.push(osu_render::draw::Cmd::Bloom { mag: m, alpha: 1.0, redtint: r });
+    }
     let mut win = Window::new("gpu_diff", w, h, false, &builtin).expect("window");
     let (gw, gh) = win.get_size();
     assert_eq!((gw, gh), (w, h), "window size differs from the request (HiDPI scaling?)");

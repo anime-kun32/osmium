@@ -13,7 +13,14 @@ pub enum Cmd {
     Tris { pts: Vec<(f32, f32)>, rgb: [f32; 3], alpha: f32, additive: bool },
     /// Slider body: path + radius in screen px, the 128x1 gradient, composited at `alpha` with colour `tint` (0..1); `additive` for the kiai flash copy.
     Body { path: Vec<(f32, f32)>, radius: f32, tex: [Rgba; TEX_W], alpha: f32, tint: [f32; 3], additive: bool },
+    /// Everything drawn so far, re-drawn through stable's `sh_Bloom_fs`: 13 taps `mag` (texture units) apart averaged in
+    /// squared space, alpha `alpha` (SrcAlpha / OneMinusSrcAlpha over the original), red channel + `redtint`.
+    Bloom { mag: f32, alpha: f32, redtint: f32 },
 }
+
+/// `sh_Bloom_fs`'s tap offsets (the centre tap comes first).
+pub const BLOOM_TAPS: [(f32, f32); 13] = [(0.0, 0.0), (-0.326212, -0.405805), (-0.840144, -0.073580), (-0.695914, 0.457137), (-0.203345, 0.620716), (0.962340, -0.194983),
+    (0.473434, -0.480026), (0.519456, 0.767022), (0.185461, -0.893124), (0.507431, 0.064425), (0.896420, 0.412458), (-0.321940, -0.932615), (-0.791559, -0.597705)];
 
 pub struct Canvas { pub w: usize, pub h: usize, /// 0x00RRGGBB
     pub clear: u32, pub cmds: Vec<Cmd>,
@@ -69,6 +76,25 @@ impl Canvas {
                                 let d = &mut buf[y * w + x];
                                 *d = if *additive { add(*d, *rgb, *alpha) } else { over(*d, *rgb, 1.0, *alpha) };
                             }
+                        }
+                    }
+                }
+                Cmd::Bloom { mag, alpha, redtint } => {
+                    // shortcut: nearest-texel taps (GL filters linearly); CPU only renders dev shots
+                    let src = buf.clone();
+                    let ch = |p: u32, sh: u32| ((p >> sh) & 255) as f32 / 255.0;
+                    for y in 0..h {
+                        for x in 0..w {
+                            let mut sum = [0f32; 3];
+                            for (dx, dy) in BLOOM_TAPS {
+                                let sx = (x as f32 + dx * mag * w as f32).round().clamp(0.0, w as f32 - 1.0) as usize;
+                                let sy = (y as f32 + dy * mag * h as f32).round().clamp(0.0, h as f32 - 1.0) as usize;
+                                let p = src[sy * w + sx];
+                                for (c, sh) in [16, 8, 0].into_iter().enumerate() { sum[c] += ch(p, sh).powi(2) }
+                            }
+                            let mut rgb = sum.map(|v| (v / 13.0).sqrt() * 255.0);
+                            rgb[0] += redtint * 255.0;
+                            buf[y * w + x] = over(src[y * w + x], rgb.map(|v| v.min(255.0)), 1.0, *alpha);
                         }
                     }
                 }

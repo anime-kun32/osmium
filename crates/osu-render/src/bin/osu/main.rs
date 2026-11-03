@@ -572,11 +572,14 @@ fn beatmap_option(ctx: &Ctx, sel: &mut osu_render::select::SongSelect, id: &str,
 /// stable's fail animation clock: each 60 Hz tick while the BASS frequency is above 101 it is applied to the music
 /// and lowered by 300 (pitch and speed drop together); then the fail menu opens. `rate` = music speed since the tick at wall ms `last`, when the
 /// song time was `song`. shortcut: starts from 44.1 kHz (our decode rate); stable starts from the file's own frequency (48 kHz files fail ~9 % slower).
-struct Fail { freq: f64, rate: f64, ticks: u32, last: f64, song: f64 }
+struct Fail { freq: f64, rate: f64, ticks: u32, last: f64, song: f64, /// wall ms of the fail
+    t0: f64 }
 
 impl Fail {
     const TICK: f64 = 1000.0 / 60.0;
     fn song_at(&self, now: f64) -> f64 { self.song + (now - self.last).max(0.0) * self.rate }
+    /// Animation ticks at `now`, fractional (drawn smoothly), stopping where the ticks stopped.
+    fn anim(&self, now: f64) -> f32 { ((now - self.t0) / Self::TICK).clamp(0.0, self.ticks as f64) as f32 }
     /// Runs the ticks due by `now`; true once the menu should open.
     fn advance(&mut self, now: f64, engine: &osu_audio::Engine) -> bool {
         while now >= self.last + Self::TICK || self.ticks == 0 {
@@ -608,8 +611,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
     let scene = Scene::from_judged(&bm, mods, session.snapshot(&bm, true));
 
     // render thread: always draws the latest snapshot it was handed
-    // (results, song time, fail-animation ticks)
-    let slot: Arc<Mutex<Option<(osu_beatmap::judge::Judged, i32, u32)>>> = Arc::default();
+    // (results, song time, fail-animation ticks, low-HP bloom allowed)
+    let slot: Arc<Mutex<Option<(osu_beatmap::judge::Judged, i32, f32, bool)>>> = Arc::default();
     let (tx, rx) = mpsc::channel::<osu_render::draw::Canvas>();
     // current window size, read by the render thread (resizing re-renders at the new size instead of stretching)
     let size = Arc::new((AtomicUsize::new(w), AtomicUsize::new(h)));
@@ -620,12 +623,20 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
     let renderer = std::thread::spawn(move || {
         let mut scene = scene;
         while !quit_r.load(Relaxed) {
-            let Some((j, t, fail)) = slot_r.lock().unwrap().take() else { std::thread::sleep(Duration::from_millis(1)); continue };
+            let Some((j, t, fail, bloom)) = slot_r.lock().unwrap().take() else { std::thread::sleep(Duration::from_millis(1)); continue };
             scene.update(j);
             let (w, h) = (size_r.0.load(Relaxed), size_r.1.load(Relaxed));
             if w == 0 || h == 0 { continue }
             // the draw list is recorded here; the main thread (which owns the GL context) only submits it
-            if tx.send(scene.draw_skinned_failing(t, w, h, &sprites, fail)).is_err() { break }
+            let mut cv = scene.draw_skinned_failing(t, w, h, &sprites, fail);
+            // low HP: real HP < 40 re-draws the frame through the bloom shader, red + (40 − shown HP) / 160;
+            // while failing the blur widens with the dropping frequency (0.006 · (44100 − freq) / 44100). shortcut: alpha 1 (stable's static starts
+            // at 0.2 and is set to 1 by the first low-HP frame, so a fail straight from HP ≥ 40 in the first play of a session fades its blur in)
+            if bloom && scene.hp_at(t) < 40.0 {
+                let mag = if fail > 0.0 { 0.006 * 300.0 * fail / 44100.0 } else { 0.0001 };
+                cv.cmds.push(osu_render::draw::Cmd::Bloom { mag, alpha: 1.0, redtint: ((40.0 - scene.judged().hp_display_at(t)) / 160.0).max(0.0) as f32 });
+            }
+            if tx.send(cv).is_err() { break }
         }
     });
 
@@ -653,7 +664,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
         iters += 1;
         let wall = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         let t = paused_at.or_else(|| fail.as_ref().map(|f| f.song_at(wall))).unwrap_or_else(|| engine.song_time().max(floor)).floor() as i32;
-        let fail_ticks = fail.as_ref().map_or(0, |f| f.ticks);
+        let fail_ticks = fail.as_ref().map_or(0.0, |f| f.anim(wall));
+        // cfg Shaders (the bloom renderer), off while paused, never with NoFail / Relax / Autopilot
+        let bloom = paused_at.is_none() && mods & (1 | 128 | 8192) == 0 && ctx.opts.borrow().cfg.bool("Shaders", false);
         let (nw, nh) = win.get_size();
         if (nw, nh) != (w, h) {
             (w, h) = (nw, nh);
@@ -716,7 +729,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
                 ctx.present(win, cv);
             }
             let mut sl = slot.lock().unwrap();
-            if sl.is_none() { *sl = Some((session.snapshot(&bm, true), t, fail_ticks)) }
+            if sl.is_none() { *sl = Some((session.snapshot(&bm, true), t, fail_ticks, false)) }
             drop(sl);
             std::thread::sleep(Duration::from_millis(1));
             continue;
@@ -749,7 +762,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
             }
             // Slider / spinner loops stop, `failsound` (on the sfx stream so the menu's music stop does not cut it)
             if session.failed().is_some() && fail.is_none() {
-                fail = Some(Fail { freq: 44100.0, rate: 1.0, ticks: 0, last: now, song: engine.song_time().max(floor) });
+                fail = Some(Fail { freq: 44100.0, rate: 1.0, ticks: 0, last: now, song: engine.song_time().max(floor), t0: now });
                 engine.loops(vec![]);
                 if let Some(s) = bank.named("failsound") { sfx.hits(vec![osu_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
@@ -768,7 +781,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
         // a new frame as soon as the render thread took the last one (uncapped like stable's "Unlimited" limiter; a snapshot + draw list is ~0.2 ms)
         if !(done && shown) || fail.is_some() {
             let mut sl = slot.lock().unwrap();
-            if sl.is_none() { *sl = Some((session.snapshot(&bm, true), t, fail_ticks)); shown = done }
+            if sl.is_none() { *sl = Some((session.snapshot(&bm, true), t, fail_ticks, bloom)); shown = done }
         }
         if let Some(cv) = rx.try_iter().last() { ctx.present(win, cv); frames += 1 }
         if verbose && stat.elapsed() >= Duration::from_secs(2) {

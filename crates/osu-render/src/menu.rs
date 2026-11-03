@@ -874,7 +874,7 @@ fn line_add(cv: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, rgb: (u8, u8, u
 
 /// Multiply the alpha of everything drawn since command `from` (a sprite layer's alpha).
 fn fade_from(cv: &mut Canvas, from: usize, a: f32) {
-    for c in &mut cv.cmds[from..] { match c { Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } => *alpha *= a } }
+    for c in &mut cv.cmds[from..] { if let Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= a } }
 }
 
 /// Black overlay with alpha over rows `y0..y1`.

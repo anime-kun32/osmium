@@ -139,29 +139,33 @@ fn miss_rot(t: i32) -> f32 { ((t as u32).wrapping_mul(2654435761) >> 8) as f32 /
 
 /// stable's fail animation, `n` 60 Hz ticks in. Each tick: the playfield alpha drops 0.007 (`fade` ranges), and every
 /// hit-object sprite (`fall` ranges) loses its Movement transforms, its gamefield y goes ×1.01 (×0.6 above the field) and its rotation
-/// starts at random(-0.02, 0.02) then grows 0.01 rad away from 0. Sprite identity for the random = image + position before the fall.
+/// starts at random(-0.02, 0.02) then grows 0.01 rad away from 0. Sprite identity for the random = image + object index (image + position for
+/// spinners / approach circles).
 /// shortcut: every sprite counts from tick 1 (stable's sprites that appear mid-animation start at their own first tick); slider bodies are
 /// moved with their head and not rotated (stable rotates the body texture sprite).
-fn fail_fx(cmds: &mut [Cmd], n: u32, fall: &[std::ops::Range<usize>], fade: &[std::ops::Range<usize>], oy: f32, ratio: f32) {
-    let a = (1.0 - 0.007 * n as f32).max(0.0);
-    let drop = |y: f32| { let fy = (y - oy) / ratio; oy + fy * if fy < 0.0 { 0.6f32 } else { 1.01f32 }.powi(n as i32) * ratio };
-    for r in fall {
+/// `n` is fractional (the per-tick steps evaluated continuously, so the fall stays smooth above 60 fps; equal to stable's at whole ticks).
+fn fail_fx(cmds: &mut [Cmd], n: f32, fall: &[(std::ops::Range<usize>, Option<u32>)], fade: &[std::ops::Range<usize>], oy: f32, ratio: f32) {
+    let a = (1.0 - 0.007 * n).max(0.0);
+    let drop = |y: f32| { let fy = (y - oy) / ratio; oy + fy * if fy < 0.0 { 0.6f32 } else { 1.01f32 }.powf(n) * ratio };
+    for (r, seed) in fall {
         for c in &mut cmds[r.clone()] {
             match c {
                 Cmd::Sprite { img, cx, cy, ang, .. } => {
-                    let h = (Arc::as_ptr(img) as usize as u32 ^ (cx.round() as i32 as u32).wrapping_mul(73856093) ^ (cy.round() as i32 as u32).wrapping_mul(19349663)).wrapping_mul(2654435761);
+                    let id = seed.map_or((cx.round() as i32 as u32).wrapping_mul(73856093) ^ (cy.round() as i32 as u32).wrapping_mul(19349663), |s| s.wrapping_mul(0x9E3779B9));
+                    let h = (Arc::as_ptr(img) as usize as u32 ^ id).wrapping_mul(2654435761);
                     let r0 = (h >> 8) as f32 / (1u32 << 24) as f32 * 0.04 - 0.02;
-                    *ang += r0 + r0.signum() * 0.01 * (n - 1) as f32;
+                    *ang += r0 * n.min(1.0) + r0.signum() * 0.01 * (n - 1.0).max(0.0);
                     *cy = drop(*cy);
                 }
                 Cmd::Body { path, .. } => if let Some(&(_, y0)) = path.first() { let d = drop(y0) - y0; path.iter_mut().for_each(|p| p.1 += d) }
                 Cmd::Tris { pts, .. } => pts.iter_mut().for_each(|p| p.1 = drop(p.1)),
+                Cmd::Bloom { .. } => {}
             }
         }
     }
     for r in fade {
         for c in &mut cmds[r.clone()] {
-            match c { Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } => *alpha *= a }
+            if let Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= a }
         }
     }
 }
@@ -379,10 +383,10 @@ impl Scene {
     pub fn render_skinned(&self, t: i32, w: usize, h: usize, sp: &Sprites) -> Vec<u32> { self.draw_skinned(t, w, h, sp).raster() }
 
     /// Draw list for the frame at song time `t` (execute with `Canvas::raster` or the GPU backend).
-    pub fn draw_skinned(&self, t: i32, w: usize, h: usize, sp: &Sprites) -> Canvas { self.draw_skinned_failing(t, w, h, sp, 0) }
+    pub fn draw_skinned(&self, t: i32, w: usize, h: usize, sp: &Sprites) -> Canvas { self.draw_skinned_failing(t, w, h, sp, 0.0) }
 
-    /// `draw_skinned` `fail` 60 Hz ticks into the fail animation (0: not failing), see `fail_fx`.
-    pub fn draw_skinned_failing(&self, t: i32, w: usize, h: usize, sp: &Sprites, fail: u32) -> Canvas {
+    /// `draw_skinned` `fail` 60 Hz ticks (fractional) into the fail animation (0: not failing), see `fail_fx`.
+    pub fn draw_skinned_failing(&self, t: i32, w: usize, h: usize, sp: &Sprites, fail: f32) -> Canvas {
         let mut cv = Canvas::new(w, h, BG);
         let ratio = h as f32 / 480.0;
         let (ox, oy) = ((w as f32 - 512.0 * ratio) / 2.0, (h as f32 - 384.0 * ratio) / 4.0 * 3.0 - 16.0 * ratio);
@@ -391,7 +395,8 @@ impl Scene {
         let at = |x: f32, y: f32| (ox + x * ratio, oy + y * ratio);
         self.draw_spinners(&mut cv, sp, t, ratio);
         // draw-list ranges for the fail animation: hit-object sprites fall + fade, other playfield sprites only fade
-        let mut fall = vec![0..cv.cmds.len()];
+        // (range, spin seed: the object index, None = from the sprite's position, for sprites that never move)
+        let mut fall: Vec<(std::ops::Range<usize>, Option<u32>)> = vec![(0..cv.cmds.len(), None)];
         let stars = cv.cmds.len();
         let hidden = self.mods & 8 != 0;
         let lerp = |a: f32, b: f32, t0: i32, t1: i32| a + (b - a) * ((t - t0) as f32 / (t1 - t0).max(1) as f32).clamp(0.0, 1.0);
@@ -444,9 +449,10 @@ impl Scene {
             }
         }
         let mut approaches = Vec::new();
-        let objs_from = cv.cmds.len();
         for (oi, o) in self.objs.iter().enumerate().rev() {
             if o.spinner { continue }
+            if let Some(l) = fall.last_mut().filter(|l| l.1.is_some()) { l.0.end = cv.cmds.len() }
+            fall.push((cv.cmds.len()..cv.cmds.len(), Some(oi as u32)));
             let plain = o.slider.is_none() && o.end == o.start;
             // stable hit anim: 240 ms, circle+overlay scale 1->1.4 (ease out), number 0.8->1.12, all fade 1->0. Assumes every circle is hit on time.
             let fade_out = if plain { 240 } else { 200 };
@@ -555,7 +561,7 @@ impl Scene {
                 blit_mode(&mut cv, &sp.circle, cx, cy, unit, 1.0, (tint[0], tint[1], tint[2]), hitcircle::circle_frame(o.start, self.preempt, hidden, b).body_alpha * a, true);
             }
         }
-        fall.push(objs_from..cv.cmds.len());
+        if let Some(l) = fall.last_mut().filter(|l| l.1.is_some()) { l.0.end = cv.cmds.len() }
         // judgement popups, one per circle / slider-final / spinner result and per missed slider head
         for e in self.judged.events.iter().filter(|e| matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin) || (e.part == judge::Part::Head && e.code == judge::MISS)) {
             let dt = t - e.t;
@@ -702,8 +708,8 @@ impl Scene {
         self.draw_hit_error(&mut cv, sp, t, ratio, vw);
         let approaches_from = cv.cmds.len();
         for (cx, cy, c, f) in approaches { blit(&mut cv, &sp.approach, cx, cy, unit, f.approach_scale, c, f.approach_alpha) }
-        fall.push(approaches_from..cv.cmds.len());
-        if fail > 0 {
+        fall.push((approaches_from..cv.cmds.len(), None));
+        if fail > 0.0 {
             let fade = [0..stars, fade_from..playfield_end, approaches_from..cv.cmds.len()];
             fail_fx(&mut cv.cmds, fail, &fall, &fade, oy, ratio);
         }
@@ -849,6 +855,19 @@ mod judgement_tests {
 #[cfg(test)]
 mod slider_anim_tests {
     use super::*;
+
+    #[test]
+    fn fail_fx_is_continuous_and_spin_follows_the_object() {
+        let img = Arc::new(Image { w: 1, h: 1, rgba: vec![255; 4] });
+        let sp = |cx: f32| Cmd::Sprite { img: img.clone(), cx, cy: 200.0, w: 1.0, h: 1.0, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false };
+        let run = |cx: f32, n: f32| { let mut c = [sp(cx)]; fail_fx(&mut c, n, &[(0..1, Some(7))], &[0..1], 100.0, 1.0); match &c[0] { Cmd::Sprite { cy, ang, alpha, .. } => (*cy, *ang, *alpha), _ => unreachable!() } };
+        assert_eq!(run(10.0, 0.0), (200.0, 0.0, 1.0));
+        // a moving sprite of the same object keeps its spin; between ticks the values lie between the ticks' values
+        assert_eq!(run(10.0, 3.0).1, run(300.0, 3.0).1);
+        let (a, b, m) = (run(10.0, 3.0), run(10.0, 4.0), run(10.0, 3.5));
+        assert!(a.0 < m.0 && m.0 < b.0 && a.1.abs() < m.1.abs() && m.1.abs() < b.1.abs() && b.2 < m.2 && m.2 < a.2);
+        assert!((b.0 - (100.0 + 100.0 * 1.01f32.powi(4))).abs() < 1e-3);
+    }
 
     fn slider() -> osu_beatmap::slider::SliderInfo {
         let bm = osu_beatmap::parse("osu file format v14\n[Difficulty]\nCircleSize:4\nSliderMultiplier:1\nSliderTickRate:1\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n100,100,1000,2,0,L|300:100,2,200\n");

@@ -14,6 +14,8 @@ pub struct Gpu {
     pub gl: glow::Context,
     p2: Prog,
     p3: Prog,
+    /// `sh_Texture2D_vs` + `sh_Bloom_fs`, its `mag` / `alpha` / `redtint` / `hirange` uniforms, and the frame copy it samples (with its size)
+    bloom: (Prog, [Option<glow::UniformLocation>; 4]), frame: Option<(glow::Texture, usize, usize)>,
     vbo: glow::Buffer,
     /// uploaded images keyed by `Arc` address; the entry holds a clone so the address cannot be reused while cached
     tex: HashMap<usize, (Arc<Image>, glow::Texture)>,
@@ -71,11 +73,13 @@ impl Gpu {
             let fs = src("Texture_fs")?;
             let p2 = program(&gl, &src("Texture2D_vs")?, &fs)?;
             let p3 = program(&gl, &src("Texture3D_vs")?, &fs)?;
+            let bp = program(&gl, &src("Texture2D_vs")?, &src("Bloom_fs")?)?;
+            let bu = ["mag", "alpha", "redtint", "hirange"].map(|n| gl.get_uniform_location(bp.id, n));
             let white = texture(&gl, 1, 1, Some(&[255; 4]));
             let grad = texture(&gl, TEX_W as u32, 1, None);
             let vbo = gl.create_buffer()?;
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-            Ok(Self { gl, p2, p3, vbo, tex: HashMap::new(), white, grad, body: None })
+            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, tex: HashMap::new(), white, grad, body: None })
         }
     }
 
@@ -89,7 +93,7 @@ impl Gpu {
             let c = |sh: u32| ((cv.clear >> sh) & 255) as f32 / 255.0;
             gl.clear_color(c(16), c(8), c(0), 1.0);
             gl.clear(glow::COLOR_BUFFER_BIT);
-            for p in [&self.p2, &self.p3] { gl.use_program(Some(p.id)); gl.uniform_matrix_4_f32_slice(Some(&p.proj), false, &proj) }
+            for p in [&self.p2, &self.p3, &self.bloom.0] { gl.use_program(Some(p.id)); gl.uniform_matrix_4_f32_slice(Some(&p.proj), false, &proj) }
             gl.enable(glow::BLEND);
             gl.disable(glow::CULL_FACE);
         }
@@ -110,6 +114,7 @@ impl Gpu {
                     self.tris2(self.white, &v, *additive);
                 }
                 Cmd::Body { path, radius, tex, alpha, tint, additive } => self.body(w, h, path, *radius, tex, *alpha, *tint, *additive),
+                Cmd::Bloom { mag, alpha, redtint } => self.bloom(w, h, *mag, *alpha, *redtint),
             }
         }
         // drop textures nobody but the cache references any more (per-frame images, unloaded sprite sets)
@@ -146,6 +151,34 @@ impl Gpu {
             gl.enable_vertex_attrib_array(i as u32);
             gl.vertex_attrib_pointer_f32(i as u32, n, glow::FLOAT, false, stride * 4, off * 4);
             off += n;
+        }
+    }
+
+    /// stable renders the frame into a target and draws it back through the bloom shader; here the finished part of the frame is copied out.
+    fn bloom(&mut self, w: usize, h: usize, mag: f32, alpha: f32, redtint: f32) {
+        unsafe {
+            let gl = &self.gl;
+            if !matches!(self.frame, Some((_, fw, fh)) if (fw, fh) == (w, h)) {
+                if let Some((t, ..)) = self.frame.take() { gl.delete_texture(t) }
+                // RGB: ES 2.0 cannot copy an RGB window buffer into an RGBA texture (the shader sets alpha itself)
+                let t = texture(gl, 1, 1, None);
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGB as i32, w as i32, h as i32, 0, glow::RGB, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(None));
+                self.frame = Some((t, w, h));
+            }
+            let (t, ..) = self.frame.unwrap();
+            gl.bind_texture(glow::TEXTURE_2D, Some(t));
+            gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 0, 0, w as i32, h as i32);
+            let (p, u) = &self.bloom;
+            gl.use_program(Some(p.id));
+            for (l, v) in u.iter().zip([mag, alpha, redtint]) { gl.uniform_1_f32(l.as_ref(), v) }
+            gl.uniform_1_i32(u[3].as_ref(), 0);
+            gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ZERO, glow::ONE);
+            // the copy's row 0 is the bottom of the screen: flip v
+            let q = |x: f32, y: f32, u: f32, v: f32| [x, y, 1.0, 1.0, 1.0, 1.0, u, v];
+            let (fw, fh) = (w as f32, h as f32);
+            let (a, b, c, d) = (q(0.0, 0.0, 0.0, 1.0), q(fw, 0.0, 1.0, 1.0), q(fw, fh, 1.0, 0.0), q(0.0, fh, 0.0, 0.0));
+            self.upload(&[a, b, c, a, c, d].concat(), &[2, 4, 2]);
+            gl.draw_arrays(glow::TRIANGLES, 0, 6);
         }
     }
 
