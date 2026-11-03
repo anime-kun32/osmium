@@ -2,7 +2,7 @@
 //!        osu --frame|--skinned|--menu|--video ...   (headless frame / video dumps, see `view.rs`)
 //! Without a map: title screen + menu; Play > Solo opens song select (↑↓ difficulty, ←→ set, Enter / click the selected panel plays, Esc back),
 //! which comes back after each play. The first menu plays stable's intro ("welcome to osu!"); Exit plays the outro ("see ya", fade to black). With a map: straight into that map.
-//! Fullscreen (borderless) when the cfg says `Fullscreen = 1` (default) and no [w h] is given; F11 toggles. The window is resizable (frames are re-rendered at the new size). Z / X (the osu! click bindings, or the mouse buttons) hit, Esc leaves. OSU_MODS=<bitmask> sets mods,
+//! Fullscreen (borderless) when the cfg says `Fullscreen = 1` (default) and no [w h] is given; F11 toggles. The window is resizable (frames are re-rendered at the new size). Z / X (the osu! click bindings, or the mouse buttons) hit, Esc leaves. OSU_MODS=<bitmask> sets the starting mods (song select's mod selection changes them),
 //! OSU_AUDIO_LATENCY=<ms> the assumed output latency (default 100).
 //! Linux: runs through XWayland when available (drawing tablets need it); OSU_WAYLAND=1 uses native Wayland.
 //! Gameplay: input is polled every ~1 ms and judged live (`judge::Session`); a render thread records the draw list of the latest snapshot, the main thread submits it to the GPU (`osu_render::window`, GLES2); audio goes through `osu_audio::Engine`.
@@ -16,7 +16,9 @@ use osu_render::{menu, notification::{self, Notifications}, options::{self, Opti
 use std::{cell::RefCell, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
 
 /// `vol`: the volume overlay, on the `t0` clock (shared by every screen so its timers survive screen changes)
-struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: Arc<osu_render::skinned::Sprites>, mods: i32, vol: RefCell<Volume>, t0: Instant,
+struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: Arc<osu_render::skinned::Sprites>,
+    /// ModManager's mods: OSU_MODS at start, then the mod selection's
+    mods: std::cell::Cell<i32>, vol: RefCell<Volume>, t0: Instant,
     /// centre message box (e.g. for the DisableMouseButtons toggle, F10)
     notice: RefCell<osu_render::notice::Notice>,
     /// one-shot UI sounds that must outlive the screen playing them (pause menu Retry / Back clicks: the play ends at the fade's end)
@@ -31,7 +33,9 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: Arc<osu_
     /// from `dialog_pick` after `volume`; `dialog_buttons`: last frame's mouse buttons (click edges)
     dialogs: RefCell<osu_render::dialog::Dialogs>,
     /// Options > Input > Key Bindings (a dialog of its own: takes all input while open)
-    keybinds: RefCell<osu_render::keybinds::KeyBindings>, dialog_pick: std::cell::Cell<Option<&'static str>>, dialog_buttons: std::cell::Cell<i32>,
+    keybinds: RefCell<osu_render::keybinds::KeyBindings>,
+    /// song select's mod selection (a dialog of its own, like the key bindings)
+    mod_select: RefCell<osu_render::modselect::ModSelect>, dialog_pick: std::cell::Cell<Option<&'static str>>, dialog_buttons: std::cell::Cell<i32>,
     /// the panel took this frame's input (screens then ignore their keys too)
     opts_took: std::cell::Cell<bool>,
     /// cfg `Fullscreen` as last applied to the window (a change from the options panel applies at once; F11 and a command-line size stay independent)
@@ -125,7 +129,17 @@ impl Ctx<'_> {
             let ki = osu_render::keybinds::In { mouse: win.get_mouse_pos(), left: buttons & 1 != 0, wheel: win.wheel(), key: win.first_xna_pressed() };
             for n in kb.update(now, &ki, win.get_size(), &mut o) { pitched(n, 1.0) }
         }
-        let dialog = was_open || self.dialogs.borrow().active() || kb_open;
+        let mut ms = self.mod_select.borrow_mut();
+        let ms_open = ms.active();
+        if ms_open {
+            let shift = win.is_key_down(Key::ShiftLeft) || win.is_key_down(Key::ShiftRight);
+            let mi = osu_render::modselect::In { mouse: win.get_mouse_pos(), buttons, key: win.first_xna_pressed(), shift };
+            let mut m = self.mods.get();
+            // all of its sounds go through the UI sound throttle except the option click
+            for n in ms.update(now, &mi, win.get_size(), &o.binds, &mut m) { if n == "click-short-confirm" || self.ui_sound() { pitched(n, 1.0) } }
+            self.mods.set(m);
+        }
+        let dialog = was_open || self.dialogs.borrow().active() || kb_open || ms_open;
         // Ctrl+O opens the panel outside gameplay
         let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
         let ctrl_o = ctrl && win.is_key_pressed(Key::KeyO) && mode != volume::Mode::Play && !dialog;
@@ -139,7 +153,8 @@ impl Ctx<'_> {
         if o.take_clicked().as_deref() == Some("options_input_keybindings") { o.set_open(false, now); kb.show(now) }
         drop(kb);
         let took = took || dialog;
-        self.tip.borrow_mut().set(o.tooltip().as_deref(), now);
+        self.tip.borrow_mut().set(o.tooltip().or_else(|| ms.tooltip(o.strings())).as_deref(), now);
+        drop(ms);
         // notifications: blocked in play only with PopupDuringGameplay off (shortcut: stable blocks from the first object on, not the whole play)
         let playing = mode == volume::Mode::Play;
         let (act, on_note) = self.notes.borrow_mut().update(now, win.get_mouse_pos(), !dialog && buttons & 1 != 0, win.get_size(), playing && !o.cfg.bool("PopupDuringGameplay", true), playing);
@@ -190,6 +205,7 @@ impl Ctx<'_> {
         if self.fullscreen.replace(fs) != fs { win.set_fullscreen(fs) }
         o.draw(&mut cv, now);
         self.keybinds.borrow_mut().draw(&mut cv, now, &o);
+        self.mod_select.borrow_mut().draw(&mut cv, now, o.strings(), self.mods.get());
         drop(o);
         self.dialogs.borrow_mut().draw(&mut cv, now);
         self.notes.borrow_mut().draw(&mut cv, now);
@@ -250,8 +266,8 @@ fn main() {
     let cfg_size = |k: &str| opts.cfg.str(k).and_then(|v| v.parse::<usize>().ok()).filter(|&v| v < 9999);
     let fullscreen = nums.is_empty() && opts.cfg.bool("Fullscreen", true);
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
-    let ctx = Ctx { inst, builtin: &builtin, sprites: Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites")), mods, vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), ui_sfx: osu_audio::Engine::start(None, 0.0), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), opts: RefCell::new(opts),
-        dialogs: RefCell::new(osu_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osu_render::keybinds::KeyBindings::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), bank: osu_audio::Bank::new(None, None, &builtin),
+    let ctx = Ctx { inst, builtin: &builtin, sprites: Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites")), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), ui_sfx: osu_audio::Engine::start(None, 0.0), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), opts: RefCell::new(opts),
+        dialogs: RefCell::new(osu_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osu_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osu_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), bank: osu_audio::Bank::new(None, None, &builtin),
         sets: Default::default(), outro: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osu_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
@@ -498,10 +514,11 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
         let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
         if !ctx.opts_took.get() && !ctrl && leaving.is_none() { sel.search_input(now, win.typed(), win.is_key_pressed(Key::Backspace) || win.key_repeats(Key::Backspace) > 0) }
         let mut keys = vec![];
-        for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd'), (Key::ArrowLeft, 'l'), (Key::ArrowRight, 'r'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Escape, '\x1b'), (Key::F3, '\u{F003}')] { if win.is_key_pressed(k) { keys.push(c) } }
+        for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd'), (Key::ArrowLeft, 'l'), (Key::ArrowRight, 'r'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Escape, '\x1b'), (Key::F1, '\u{F001}'), (Key::F3, '\u{F003}')] { if win.is_key_pressed(k) { keys.push(c) } }
         // arrows the volume overlay used are not song-select navigation
         if taken.keys { keys.retain(|c| !"udlr".contains(*c)) }
         if ctx.opts_took.get() || leaving.is_some() { keys.clear() }
+        sel.mods = ctx.mods.get();
         let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel || leaving.is_some() { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse || leaving.is_some());
         lap.push(("update", f0.elapsed()));
         if action == Action::Preview {
@@ -519,6 +536,11 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
         if let Some(id) = ctx.dialog_pick.take() { beatmap_option(ctx, &mut sel, id, h as f32) }
         match action {
             Action::Options => if let Some(d) = sel.selected() { ctx.dialogs.borrow_mut().show(beatmap_options(ctx, d)) }
+            Action::Mods => {
+                let mut m = ctx.mods.get();
+                ctx.mod_select.borrow_mut().show(now, &mut m, win.mouse_buttons(), ctx.opts.borrow().l("ModSelection_Title"));
+                ctx.mods.set(m);
+            }
             // no fade: the player starts at once over the song select's outro (`ChangeMode(Play, false, 1000)`)
             Action::Play => if let Some(p) = sel.selected().map(|d| d.path.clone()) { sel.start_play(now); break Some(p) }
             Action::Back => { leaving = Some(None); ctx.fade_out(false) }
@@ -613,7 +635,7 @@ impl Fail {
 /// Plays `map_path` (`replay`: watches these recorded inputs instead); true = play it again (pause / fail menu or ranking Retry).
 fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>) -> bool {
     let (mut w, mut h) = win.get_size();
-    let mods = ctx.mods;
+    let mods = ctx.mods.get();
     let bm = osu_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(map_path).expect("read map")));
     win.set_title(&format!("osu! - {} - {}", bm.metadata.get("Title").map_or("", |s| s.as_str()), bm.metadata.get("Version").map_or("", |s| s.as_str())));
     let bank = osu_audio::Bank::new(map_path.parent(), None, ctx.builtin);
@@ -687,7 +709,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut sched = osu_audio::Scheduler::new(&bm);
     // OSU_PLAY_AUTO=1: perfect-play inputs instead of the mouse (smoke test / demo); a replay's recorded inputs likewise
     let replaying = replay.is_some();
-    let generated = replay.is_none() && std::env::var_os("OSU_PLAY_AUTO").is_some();
+    // the Auto mod plays the same inputs
+    let generated = replay.is_none() && (std::env::var_os("OSU_PLAY_AUTO").is_some() || mods & osu_render::modselect::AUTO != 0);
     let auto = replay.filter(|r| !r.is_empty()).or_else(|| generated.then(|| osu_beatmap::judge::auto_inputs(&bm, mods)));
     let (mut last_in, mut last_loops) = ((f32::NAN, f32::NAN, 0, i32::MIN), Instant::now());
     let (mut done, mut fail): (bool, Option<Fail>) = (false, None);
@@ -893,7 +916,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
 /// The ranking screen after a completed play (`replaying`: of a watched replay). Returns how it was left.
 fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osu_beatmap::Beatmap, map_path: &Path, j: &osu_beatmap::judge::Judged, replaying: bool, music: &osu_audio::Engine) -> osu_render::ranking::Action {
     use osu_render::ranking::{self, Action, Ranking, Score};
-    let mods = ctx.mods;
+    let mods = ctx.mods.get();
     let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str()).to_string();
     let (artist, title, version) = (m("Artist"), m("Title"), m("Version"));
     let mut s = Score::from_judged(j, ranking::map_max_combo(bm, mods), mods);

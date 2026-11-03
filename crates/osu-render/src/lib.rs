@@ -12,6 +12,7 @@ pub mod window;
 pub mod hitcircle;
 pub mod keybinds;
 pub mod menu;
+pub mod modselect;
 pub mod music;
 pub mod notice;
 pub mod notification;

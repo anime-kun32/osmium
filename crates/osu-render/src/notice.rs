@@ -17,7 +17,7 @@ pub struct Notice { light: Option<fontdue::Font>, regular: Option<fontdue::Font>
 
 /// Text effect 2: the string at (±d, ±d) in (20,20,20) alpha 160, then the white text over it.
 /// shortcut: d = 1 px; stable uses clamp(pt / 14, 0.5, 1), which is below 1 only for windows under ~600 px tall.
-fn bordered(t: &Image) -> Image {
+pub(crate) fn bordered(t: &Image) -> Image {
     let (w, h) = (t.w as usize + 2, t.h as usize + 2);
     // premultiplied accumulation, 0..1
     let mut acc = vec![[0f32; 4]; w * h];

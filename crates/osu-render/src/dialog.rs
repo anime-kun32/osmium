@@ -45,12 +45,12 @@ struct Shown { d: Dialog, at: f64,
 pub struct Dialogs { queue: VecDeque<Dialog>, cur: Option<Shown>, fading: Vec<Shown>, caps: Option<(Sp, Sp, Sp)>, light: Option<fontdue::Font>, regular: Option<fontdue::Font> }
 
 /// Easing 33: OutBounce.
-fn out_bounce(x: f32) -> f32 {
+pub(crate) fn out_bounce(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     if x < 1.0 / 2.75 { 7.5625 * x * x } else if x < 2.0 / 2.75 { let x = x - 1.5 / 2.75; 7.5625 * x * x + 0.75 }
     else if x < 2.5 / 2.75 { let x = x - 2.25 / 2.75; 7.5625 * x * x + 0.9375 } else { let x = x - 2.625 / 2.75; 7.5625 * x * x + 0.984375 }
 }
-fn prog(now: f64, t0: f64, ms: f64) -> f32 { ((now - t0) / ms).clamp(0.0, 1.0) as f32 }
+pub(crate) fn prog(now: f64, t0: f64, ms: f64) -> f32 { ((now - t0) / ms).clamp(0.0, 1.0) as f32 }
 
 /// Text effect 1: the string at (−d, +d) and (+d, +d) in (0,0,0,100), then the text; d = 1 (clamp(pt/14, 0.5, 1)).
 pub(crate) fn shadowed(t: &Image) -> Image {
@@ -62,6 +62,37 @@ pub(crate) fn shadowed(t: &Image) -> Image {
     for y in 0..t.h as usize { for x in 0..t.w as usize { over(x + 1, y + 1, 1.0, cov(x, y)) } }
     let rgba = acc.iter().flat_map(|p| { let a = p[3]; let c = |v: f32| if a > 0.0 { (v / a * 255.0).round() as u8 } else { 0 }; [c(p[0]), c(p[1]), c(p[2]), (a * 255.0).round() as u8] }).collect();
     Image { w: w as u32, h: h as u32, rgba }
+}
+
+/// A button's tint: colour − 20, to the colour over 50 ms while hovered (`hover` = (on, since)), flashing white from `flash` over 400 ms.
+pub(crate) fn button_tint(colour: [u8; 3], (hov, t): (bool, f64), flash: f64, now: f64) -> [f32; 3] {
+    let c = colour.map(|v| v as f32 / 255.0);
+    let dim = colour.map(|v| v.saturating_sub(20) as f32 / 255.0);
+    let k = prog(now, t, 50.0);
+    let k = if t == f64::MIN { 0.0 } else if hov { k } else { 1.0 - k };
+    let tint: [f32; 3] = std::array::from_fn(|j| dim[j] + (c[j] - dim[j]) * k);
+    if flash != f64::MIN { let p = prog(now, flash, 400.0); tint.map(|v| 1.0 + (v - 1.0) * p) } else { tint }
+}
+
+/// The 460×40 pButton at virtual (x, y): `caps` (left, middle, right) scaled to 40 high (scale = size.Y / (h · 0.625)), the middle
+/// stretched between them.
+pub(crate) fn draw_button(cv: &mut Canvas, (left, mid, right): &(Sp, Sp, Sp), x: f32, y: f32, tint: [f32; 3], a: f32, r: f32) {
+    let quad = |cv: &mut Canvas, img: &Arc<Image>, x: f32, y: f32, qw: f32, qh: f32| {
+        if a > 0.0 { cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: x + qw / 2.0, cy: y + qh / 2.0, w: qw, h: qh, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: a, additive: false }) }
+    };
+    let sc = |s: &Sp| 40.0 / (s.img.h as f32 / s.scale as f32 * 0.625);
+    let k = sc(left);
+    let cw = left.img.w as f32 / left.scale as f32 * 0.625 * k;
+    let mh = mid.img.h as f32 / mid.scale as f32 * 0.625 * sc(right);
+    quad(cv, &left.img, x * r, y * r, cw * r, 40.0 * r);
+    quad(cv, &mid.img, (x + cw) * r, y * r, (460.0 - 2.0 * cw) * r, mh * r);
+    quad(cv, &right.img, (x + 460.0 - cw) * r, y * r, cw * r, right.img.h as f32 / right.scale as f32 * 0.625 * sc(right) * r);
+}
+
+/// `button-left` / `-middle` / `-right`
+pub(crate) fn button_caps(skin: &SkinLookup) -> Option<(Sp, Sp, Sp)> {
+    let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+    Some((get("button-left")?, get("button-middle")?, get("button-right")?))
 }
 
 impl Shown {
@@ -82,9 +113,8 @@ impl Shown {
 
 impl Dialogs {
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
-        let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
-        Self { queue: VecDeque::new(), cur: None, fading: vec![], caps: (|| Some((get("button-left")?, get("button-middle")?, get("button-right")?)))(), light: font("Aller_Lt"), regular: font("Aller") }
+        Self { queue: VecDeque::new(), cur: None, fading: vec![], caps: button_caps(skin), light: font("Aller_Lt"), regular: font("Aller") }
     }
 
     /// `ShowDialog`: queued, shown once no other dialog is open.
@@ -172,23 +202,8 @@ impl Dialogs {
                 let a = s.entry_alpha(i, now) * s.close_k(Some(i), now);
                 if a <= 0.0 { continue }
                 let (x, y) = (vw / 2.0 - 230.0 + s.dx(i, now), top + 50.0 * i as f32);
-                let c = o.colour.map(|v| v as f32 / 255.0);
-                let dim = o.colour.map(|v| v.saturating_sub(20) as f32 / 255.0);
-                let (hov, t) = s.hover[i];
-                let k = prog(now, t, 50.0);
-                let k = if t == f64::MIN { 0.0 } else if hov { k } else { 1.0 - k };
-                let mut tint: [f32; 3] = std::array::from_fn(|j| dim[j] + (c[j] - dim[j]) * k);
-                if s.flash[i] != f64::MIN { let p = prog(now, s.flash[i], 400.0); tint = tint.map(|v| 1.0 + (v - 1.0) * p) }
-                if let Some((left, mid, right)) = &self.caps {
-                    // caps scaled to 40 high (scale = size.Y / (h · 0.625)), the middle stretched between them
-                    let sc = |s: &Sp| 40.0 / (s.img.h as f32 / s.scale as f32 * 0.625);
-                    let k = sc(left);
-                    let cw = left.img.w as f32 / left.scale as f32 * 0.625 * k;
-                    let mh = mid.img.h as f32 / mid.scale as f32 * 0.625 * sc(right);
-                    quad(cv, &left.img, x * r, y * r, cw * r, 40.0 * r, tint, a);
-                    quad(cv, &mid.img, (x + cw) * r, y * r, (460.0 - 2.0 * cw) * r, mh * r, tint, a);
-                    quad(cv, &right.img, (x + 460.0 - cw) * r, y * r, cw * r, right.img.h as f32 / right.scale as f32 * 0.625 * sc(right) * r, tint, a);
-                }
+                let tint = button_tint(o.colour, s.hover[i], s.flash[i], now);
+                if let Some(caps) = &self.caps { draw_button(cv, caps, x, y, tint, a, r) }
                 if let Some(Some(l)) = labels.get(i) {
                     let (lw, lh) = (l.w as f32, l.h as f32);
                     quad(cv, l, ((x + 230.0) * r - lw / 2.0).round(), ((y + 20.0) * r - lh / 2.0).round(), lw, lh, [1.0; 3], a);

@@ -1,4 +1,4 @@
-// dev aid: render song select headless. usage: sel_shot <install> <w> <h> <out.ppm> [set index] [ms]
+// dev aid: render song select headless. usage: sel_shot <install> <w> <h> <out.ppm> [set index] [ms] [search] [next at] (OSU_MODS: mods shown)
 use osu_assets::{Resources, SkinLookup};
 use osu_render::{select::{scan, SongSelect}, skinned::Sprites};
 fn main() {
@@ -12,6 +12,7 @@ fn main() {
     let start = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(0);
     let ms: f64 = a.get(5).and_then(|s| s.parse().ok()).unwrap_or(3000.0);
     let mut s = SongSelect::new(scan(inst, "Title"), &skin, &b, start).unwrap();
+    s.mods = std::env::var("OSU_MODS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     s.loc = osu_assets::loc::english(&inst.join("osu!.exe")).unwrap_or_default().into_iter().collect();
     // optional search text typed at 500 ms
     let search = a.get(6).cloned().unwrap_or_default();

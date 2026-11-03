@@ -7,7 +7,7 @@
 //! Also the search box (type to filter), Group / Sort / ranking dropdown headers and grouping tabs (hover only), scrollbar,
 //! mode icons, star bursts, the cookie's beat pulse, the forum button, the offline leaderboard ("no records") and the user panel.
 //! shortcuts: grouping, sorting and ranking can't be changed in the screen (no dropdown lists, tabs don't group); no local score rows, mode
-//! menu or mod select (those buttons only hover; options / F3 open the beatmap options dialog, `dialog.rs`); search `key<op>value` filters are plain text; Random picks a set without
+//! menu (that button only hovers; options / F3 open the beatmap options dialog, `dialog.rs`, mods / F1 the mod selection, `modselect.rs`); search `key<op>value` filters are plain text; Random picks a set without
 //! stable's spin; panels scrolled into view start at their target (stable stacks them off-screen from their neighbours); the
 //! background is the beatmap's own image, cover-scaled and undimmed (not traced).
 use crate::draw::{Canvas, Cmd};
@@ -22,7 +22,9 @@ pub struct Diff {
     /// background image and `Data/bt/<set>l.jpg` thumbnail, if present
     pub bg: Option<PathBuf>, pub thumb: Option<PathBuf>,
     /// nomod star rating from osu!.db (None for maps the database doesn't know)
-    pub stars: Option<f64>, pub played: bool, pub status: u8, pub grade: u8, pub mode: i32,
+    pub stars: Option<f64>,
+    /// osu!.db's star ratings of the map's mode by mods
+    pub mod_stars: Vec<(i32, f64)>, pub played: bool, pub status: u8, pub grade: u8, pub mode: i32,
     pub circles: usize, pub sliders: usize, pub spinners: usize, pub length_ms: f64,
     /// BPM (min, max, most common)
     pub bpm: (f64, f64, f64),
@@ -106,6 +108,7 @@ pub fn scan(inst: &Path, sort: &str) -> Vec<Vec<Diff>> {
                 title: m("Title"), artist: m("Artist"), creator: m("Creator"), version: m("Version"),
                 bg: bm.background.as_ref().map(|b| d.join(b)), thumb,
                 stars: e.and_then(|e| e.star_ratings.get(mode as usize)?.iter().find(|s| s.0 == 0).map(|s| s.1)),
+                mod_stars: e.and_then(|e| e.star_ratings.get(mode as usize).cloned()).unwrap_or_default(),
                 played: e.is_some_and(|e| !e.unplayed), status: e.map_or(0, |e| e.ranked_status), grade: e.map_or(9, |e| e.grades.get(mode as usize).copied().unwrap_or(9)), mode,
                 circles: count(|k| matches!(k, osu_beatmap::Kind::Circle)), sliders: count(|k| matches!(k, osu_beatmap::Kind::Slider { .. })),
                 spinners: count(|k| matches!(k, osu_beatmap::Kind::Spinner { .. })), length_ms, bpm: bpm_range(&bm.timing_points, length_ms),
@@ -124,7 +127,9 @@ pub fn scan(inst: &Path, sort: &str) -> Vec<Vec<Diff>> {
 pub enum Action { None, Play, Back, /// the selected set changed: start its preview
     Preview,
     /// beatmap options dialog: F3 or the options button
-    Options }
+    Options,
+    /// mod selection: F1 or the mods button
+    Mods }
 
 /// A carousel row: a collapsed set (`None`) or one difficulty of the expanded set.
 type Key = (usize, Option<usize>);
@@ -217,6 +222,8 @@ pub struct SongSelect {
     user: crate::menu::UserPanel,
     /// Play started: wall ms and the big mode icon's alpha then; the screen only draws its outro from here
     started: Option<(f64, f32)>,
+    /// ModManager's mods, set by the caller each frame; the mods text image (text, window height)
+    pub mods: i32, mods_img: Option<(String, usize, Option<Arc<Image>>)>,
 }
 
 impl SongSelect {
@@ -242,7 +249,7 @@ impl SongSelect {
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel,
             // the user panel sits right of the options button (x after the buttons + 96, y 429)
-            user: crate::menu::UserPanel::new(skin, res, (0.0, 429.0)), started: None })
+            user: crate::menu::UserPanel::new(skin, res, (0.0, 429.0)), started: None, mods: 0, mods_img: None })
     }
 
     /// Starting the map: stable switches to Play at once (`ChangeMode(Play, false, 1000)`, no black
@@ -437,6 +444,7 @@ impl SongSelect {
                 '\x1b' if self.search_on.0 => { self.reset_search(now); None }
                 '\x1b' => { sounds.push("menuback"); action = Action::Back; None }
                 '\u{F003}' => { action = Action::Options; None }
+                '\u{F001}' => { sounds.push("click-short-confirm"); action = Action::Mods; None }
                 _ => None,
             };
             if let Some(to) = to { self.select(to, &mut sounds, &mut action) }
@@ -480,6 +488,7 @@ impl SongSelect {
             if back_click { action = Action::Back }
             else if cookie_hov { sounds.push("menuhit"); action = Action::Play }
             else if rects.get(3).is_some_and(|r| inside(*r)) { sounds.push("click-short-confirm"); action = Action::Options }
+            else if rects.get(1).is_some_and(|r| inside(*r)) { sounds.push("click-short-confirm"); action = Action::Mods }
             else if rects.get(2).is_some_and(|r| inside(*r)) && !order.is_empty() {
                 let mut seed = now.to_bits() ^ 0x9E37_79B9_7F4A_7C15;
                 seed ^= seed >> 33;
@@ -735,6 +744,7 @@ impl SongSelect {
         let lb = ((now - self.lb_at) / 400.0).clamp(0.0, 1.0) as f32;
         if let Some(n) = self.tex.norecords.clone() { put(&mut cv, &n, 118.0, 170.0 + 30.0 * crate::skinned::ease_out(lb), (0.5, 0.5), 1.0, WHITE, lb * fade500, r) }
         let chrome = cv.cmds.len();
+        self.draw_mods(&mut cv);
         // the screen's sprites, by depth: black strip behind the top bar (built-in top only, depth 0), search backdrop (0.69), bars (0.7)
         if self.tex.top_builtin { cv.rect(0.0, 0.0, w as f32, 60.625 * r - 10.0 * r, [0.0; 3], 1.0, false) }
         self.draw_search_bg(&mut cv, now, vw);
@@ -903,27 +913,58 @@ impl SongSelect {
         }
     }
 
-    /// Top-left beatmap info and the ranked-status icon (12,12).
+    /// The mods text: ModManager's long mod names, size 30 at (60, 397), white α128, border effect 2,
+    /// depth 0.3 (under the bars).
+    fn draw_mods(&mut self, cv: &mut Canvas) {
+        let s = crate::modselect::mod_string(self.mods);
+        if self.mods_img.as_ref().is_none_or(|m| m.0 != s || m.1 != cv.h) {
+            let px = 30.0 * cv.h as f32 / 768.0 * 4.0 / 3.0;
+            let img = if s.is_empty() { None } else { self.fonts.get(&Face::Light).and_then(|f| text_image(f, &s, px)).map(|i| Arc::new(crate::notice::bordered(&i))) };
+            self.mods_img = Some((s, cv.h, img));
+        }
+        let Some(Some(img)) = self.mods_img.as_ref().map(|m| m.2.clone()) else { return };
+        let r = cv.h as f32 / 480.0;
+        let (iw, ih) = (img.w as f32, img.h as f32);
+        cv.cmds.push(Cmd::Sprite { img, cx: (60.0 * r).round() + iw / 2.0, cy: (397.0 * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 128.0 / 255.0, additive: false });
+    }
+
+    /// Top-left beatmap info and the ranked-status icon (12,12). Mods:
+    /// DT / HT scale the BPM ×1.5 / ×0.75 and the length ÷ the same and colour that line (246,154,161) / LightBlue; EZ / HR adjust CS
+    /// (ratio 1.3) and AR / OD / HP (1.4), colour the last line the same way, and DT / HT mark AR, OD and HP with ▴ / ▾. The star rating is
+    /// osu!.db's for the map's difficulty mods.
+    /// shortcut: a mod combination osu!.db has no rating for shows the nomod one (stable computes it).
     fn draw_info(&mut self, cv: &mut Canvas, _now: f64) {
+        use crate::modselect::{DT, EZ, HR, HT};
+        let mods = self.mods;
+        let rate = if mods & DT != 0 { 1.5 } else if mods & HT != 0 { 0.75 } else { 1.0 };
+        let pink = [246.0, 154.0, 161.0];
+        let blue = [173.0, 216.0, 230.0];
+        let speed_col = if mods & DT != 0 { pink } else if mods & HT != 0 { blue } else { WHITE };
+        let diff_col = if mods & HR != 0 { pink } else if mods & EZ != 0 { blue } else { WHITE };
+        let arrow = if mods & DT != 0 { "▴" } else if mods & HT != 0 { "▾" } else { "" };
+        let adj = |v: f64, ratio: f64| osu_beatmap::difficulty::adjust(v, ratio, mods);
         let r = cv.h as f32 / 480.0;
         let Some(d) = self.selected() else { return self.text(cv, "No beatmaps in Songs/", 18.0, false, 21.0, -3.0, (0.0, 0.0), WHITE, 1.0) };
         let head = format!("{} - {}{}", d.artist, d.title, if d.version.is_empty() { String::new() } else { format!(" [{}]", d.version) });
         let by = format!("Mapped by {}", d.creator);
-        let (min, sec) = ((d.length_ms / 60000.0) as i64, ((d.length_ms % 60000.0) / 1000.0) as i64);
-        let bpm = if d.bpm.0 == d.bpm.1 { format!("{}", d.bpm.0) } else { format!("{}-{} ({})", d.bpm.0, d.bpm.1, d.bpm.2) };
+        let len = d.length_ms / rate;
+        let (min, sec) = ((len / 60000.0) as i64, ((len % 60000.0) / 1000.0) as i64);
+        let b = |v: f64| (v * rate).round();
+        let bpm = if d.bpm.0 == d.bpm.1 { format!("{}", b(d.bpm.0)) } else { format!("{}-{} ({})", b(d.bpm.0), b(d.bpm.1), b(d.bpm.2)) };
         let l3 = format!("Length: {min:02}:{sec:02} BPM: {bpm} Objects: {}", d.circles + d.sliders + d.spinners);
         let l4 = format!("Circles: {} Sliders: {} Spinners: {}", d.circles, d.sliders, d.spinners);
         let f = |v: f64| { let s = format!("{:.2}", (v * 100.0).round() / 100.0); s.trim_end_matches('0').trim_end_matches('.').to_string() };
-        let mut l5 = if d.mode == 3 { format!("Keys:{} ", d.cs.round()) } else if d.mode == 1 { String::new() } else { format!("CS:{} AR:{} ", f(d.cs), f(d.ar)) };
-        l5 += &format!("OD:{} HP:{} ", f(d.od), f(d.hp));
-        if let Some(s) = d.stars { l5 += &format!("Star Rating: {}★", f(s)) }
+        let mut l5 = if d.mode == 3 { format!("Keys:{} ", d.cs.round()) } else if d.mode == 1 { String::new() } else { format!("CS:{} AR:{}{arrow} ", f(adj(d.cs, 1.3)), f(adj(d.ar, 1.4))) };
+        l5 += &format!("OD:{}{arrow} HP:{}{arrow} ", f(adj(d.od, 1.4)), f(adj(d.hp, 1.4)));
+        let dm = mods & (EZ | HR | DT | HT);
+        if let Some(s) = d.mod_stars.iter().find(|s| s.0 == dm).map(|s| s.1).or(d.stars) { l5 += &format!("Star Rating: {}★", f(s)) }
         let status = match d.status { 4 => 0, 5 | 6 => 1, 7 => 2, _ => 3 };
         if let Some(sp) = self.tex.status[status].clone() { put(cv, &sp, 12.0, 12.0, (0.5, 0.5), 1.0, WHITE, 1.0, r) }
         self.text(cv, &head, 18.0, false, 21.0, -3.0, (0.0, 0.0), WHITE, 1.0);
         self.text(cv, &by, 12.0, false, 23.0, 12.0, (0.0, 0.0), WHITE, 1.0);
-        self.text(cv, &l3, 12.0, true, 1.0, 24.0, (0.0, 0.0), WHITE, 1.0);
+        self.text(cv, &l3, 12.0, true, 1.0, 24.0, (0.0, 0.0), speed_col, 1.0);
         self.text(cv, &l4, 12.0, false, 1.0, 36.0, (0.0, 0.0), WHITE, 1.0);
-        self.text(cv, &l5, 8.0, false, 1.0, 48.0, (0.0, 0.0), WHITE, 1.0);
+        self.text(cv, &l5, 8.0, false, 1.0, 48.0, (0.0, 0.0), diff_col, 1.0);
     }
 
 }
@@ -1115,7 +1156,7 @@ mod tests {
         assert_eq!(terms("artist=\"a b\" x"), ["artist=a b", "x"]);
         assert_eq!(terms("\"a b\""), ["\"a", "b\""]);
         let d = |search: &str, ids: [i32; 3]| Diff { path: PathBuf::new(), title: String::new(), artist: String::new(), creator: String::new(), version: String::new(),
-            bg: None, thumb: None, stars: None, played: false, status: 0, grade: 9, mode: 0, circles: 0, sliders: 0, spinners: 0, length_ms: 0.0,
+            bg: None, thumb: None, stars: None, mod_stars: vec![], played: false, status: 0, grade: 9, mode: 0, circles: 0, sliders: 0, spinners: 0, length_ms: 0.0,
             bpm: (0.0, 0.0, 0.0), cs: 0.0, ar: 0.0, od: 0.0, hp: 0.0, search: search.into(), ids, title_font: String::new() };
         let m = d("xi - freedom dive [four dimensions]\nnakagawa-kanon\ntags\n\n\n", [39804, 39804, 0]);
         assert!(matches(&m, &terms("freedom four")));

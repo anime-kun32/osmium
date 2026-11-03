@@ -91,7 +91,7 @@ pub fn map_max_combo(bm: &osu_beatmap::Beatmap, mods: i32) -> i32 {
 }
 
 /// `Enum.GetValues(typeof(Mods))` order (by value, composites included), lowercased for `selection-mod-<name>`.
-const MODS: [(i32, &str); 34] = [(1, "nofail"), (2, "easy"), (4, "touchdevice"), (8, "hidden"), (16, "hardrock"), (32, "suddendeath"), (64, "doubletime"),
+pub(crate) const MODS: [(i32, &str); 34] = [(1, "nofail"), (2, "easy"), (4, "touchdevice"), (8, "hidden"), (16, "hardrock"), (32, "suddendeath"), (64, "doubletime"),
     (128, "relax"), (256, "halftime"), (512, "nightcore"), (1024, "flashlight"), (2048, "autoplay"), (4096, "spunout"), (8192, "relax2"), (16384, "perfect"),
     (0x8000, "key4"), (0x10000, "key5"), (0x20000, "key6"), (0x40000, "key7"), (0x80000, "key8"), (0x100000, "fadein"), (0x100458, "scoreincreasemods"),
     (0x200000, "random"), (0x400000, "cinema"), (0x800000, "target"), (0x1000000, "key9"), (0x2000000, "keycoop"), (0x4000000, "key1"), (0x8000000, "key3"),
