@@ -360,6 +360,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
     let start = pick.map(|p| p.0).or_else(|| cur.as_ref().and_then(|c| sets.iter().position(|s| s.first().is_some_and(|d| d.path.parent() == c.parent())))).unwrap_or(0);
     let Some(mut sel) = SongSelect::new(std::mem::take(sets), &ctx.skin(), ctx.builtin, start) else { return None };
     sel.thumbs = ctx.opts.borrow().cfg.bool("SongSelectThumbnails", true);
+    sel.sort = ctx.opts.borrow().cfg.str("TreeSortMode2").unwrap_or("Title").to_string();
+    sel.loc = ctx.opts.borrow().strings().clone();
     if let Some(p) = pick {
         sel.sel = p;
         if let Some(mut e) = engine.take() { e.stop() }
@@ -378,7 +380,11 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
         let mut lap = vec![("input", f0.elapsed())];
         let beat = music_beat(track.as_ref(), engine.as_ref());
         (ctx.opts.borrow_mut().beat, sel.beat) = (beat, beat);
+        sel.clock = track.as_ref().zip(engine.as_ref()).and_then(|(t, e)| { let st = e.song_time(); menu::beat(&t.bm, st).map(|(p, i, l, _)| (st, st - (i as f64 + p as f64) * l, l)) });
         let taken = ctx.volume(win, volume::Mode::Select, sfx, bank);
+        // typing goes to the search box (not with Ctrl held: Ctrl+O and friends)
+        let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
+        if !ctx.opts_took.get() && !ctrl { sel.search_input(now, win.typed(), win.is_key_pressed(Key::Backspace) || win.key_repeats(Key::Backspace) > 0) }
         let mut keys = vec![];
         for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd'), (Key::ArrowLeft, 'l'), (Key::ArrowRight, 'r'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Escape, '\x1b')] { if win.is_key_pressed(k) { keys.push(c) } }
         // arrows the volume overlay used are not song-select navigation

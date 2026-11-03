@@ -106,7 +106,7 @@ impl BackButton {
 fn lerp_c(a: [f32; 3], b: [f32; 3], f: f32) -> [f32; 3] { std::array::from_fn(|i| a[i] + (b[i] - a[i]) * f) }
 
 /// easing 25 (OutElastic, period 0.3)
-fn out_elastic(x: f32) -> f32 { let x = x.clamp(0.0, 1.0); if x >= 1.0 { 1.0 } else { 2f32.powf(-10.0 * x) * ((x - 0.075) * std::f32::consts::TAU / 0.3).sin() + 1.0 } }
+pub(crate) fn out_elastic(x: f32) -> f32 { let x = x.clamp(0.0, 1.0); if x >= 1.0 { 1.0 } else { 2f32.powf(-10.0 * x) * ((x - 0.075) * std::f32::consts::TAU / 0.3).sin() + 1.0 } }
 
 #[cfg(test)]
 mod tests {

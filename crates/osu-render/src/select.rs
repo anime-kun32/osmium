@@ -4,9 +4,12 @@
 //! title/artist/version, 10 stars, rank and mode icons), and the screen (info text, `songselect-top`/`-bottom`, mode / mods /
 //! random / options buttons, back button, osu! cookie). Sets come from Songs/ with star rating, set id and played flag
 //! from osu!.db. Units: 640×480 virtual, ratio = h / 480.
-//! shortcuts: no leaderboard, group/sort tabs, search, mode menu, mod select or beatmap options (the buttons only hover); Random picks a
-//! set without stable's spin; panels for newly visible rows start at their target (stable stacks them off-screen from their neighbours);
-//! no beat pulse on the cookie; the background is the beatmap's own image, cover-scaled and undimmed (not traced).
+//! Also the search box (type to filter), Group / Sort / ranking dropdown headers and grouping tabs (hover only), scrollbar,
+//! mode icons, star bursts, the cookie's beat pulse, the forum button, the offline leaderboard ("no records") and the user panel.
+//! shortcuts: grouping, sorting and ranking can't be changed in the screen (no dropdown lists, tabs don't group); no local score rows, mode
+//! menu, mod select or beatmap options (the buttons only hover); search `key<op>value` filters are plain text; Random picks a set without
+//! stable's spin; panels for newly visible rows start at their target (stable stacks them off-screen from their neighbours); the
+//! background is the beatmap's own image, cover-scaled and undimmed (not traced).
 use crate::draw::{Canvas, Cmd};
 use crate::skinned::{draw_cursor_inputs, Sp, Sprites};
 use osu_assets::{Image, Resources, SkinLookup};
@@ -23,6 +26,11 @@ pub struct Diff {
     /// BPM (min, max, most common)
     pub bpm: (f64, f64, f64),
     pub cs: f64, pub ar: f64, pub od: f64, pub hp: f64,
+    /// what a search term is matched against, lowercased: "Artist - Title [Version]", creator, tags, source, unicode
+    /// artist and title, one per line
+    pub search: String,
+    /// beatmap, set and forum thread id (a numeric search term also matches these)
+    pub ids: [i32; 3],
 }
 
 /// Walk the timing points backwards; each uninherited span (and the first point) counts its beat length for
@@ -45,6 +53,27 @@ fn bpm_range(tps: &[osu_beatmap::TimingPoint], total: f64) -> (f64, f64, f64) {
     ((60000.0 / hi).round(), (60000.0 / lo).round(), (60000.0 / common).round())
 }
 
+/// Search terms: split at spaces; a quote right after '=' (or closing one) groups spaces, only while an even number
+/// of quotes is left to pair up; other quotes are kept as text.
+fn terms(s: &str) -> Vec<String> {
+    let total = s.matches('"').count() & !1;
+    let (mut out, mut cur, mut used, mut quoted, mut prev) = (vec![], String::new(), 0, false, ' ');
+    for c in s.chars() {
+        if c != ' ' || quoted {
+            if c == '"' && used < total && (quoted || prev == '=') { quoted = !quoted; used += 1 } else { cur.push(c) }
+        } else if !cur.is_empty() { out.push(std::mem::take(&mut cur)) }
+        prev = c;
+    }
+    if !cur.is_empty() { out.push(cur) }
+    out
+}
+
+/// Every term must match: a number equal to the beatmap / set / thread id, or text contained in `Diff::search`.
+/// shortcut: `key<op>value` filters (stars>5, ar=9, artist=…) are matched as plain text; upgrade if anyone uses them.
+fn matches(d: &Diff, terms: &[String]) -> bool {
+    terms.iter().all(|t| t.parse::<i32>().is_ok_and(|n| d.ids.contains(&n)) || d.search.contains(t.as_str()))
+}
+
 /// Every .osu in `<inst>/Songs`, with osu!.db's star ratings / played flag / ranked status when the map is in it. Sets sorted by `sort`
 /// (the cfg's `TreeSortMode2`: Title, Artist or Creator), difficulties by mode then star rating (object count without one).
 pub fn scan(inst: &Path, sort: &str) -> Vec<Vec<Diff>> {
@@ -65,7 +94,12 @@ pub fn scan(inst: &Path, sort: &str) -> Vec<Vec<Diff>> {
             let length_ms = e.map(|e| e.total_time as f64).unwrap_or_else(|| bm.hit_objects.last().map_or(0.0, |o| o.time as f64));
             let dif = |k: &str, d: f64| bm.difficulty.get(k).copied().unwrap_or(d);
             let od = dif("OverallDifficulty", 5.0);
-            Some(Diff {
+            // "Artist - Title [Version]" (just the title without an artist)
+            let name = format!("{}{}", if m("Artist").is_empty() { m("Title") } else { format!("{} - {}", m("Artist"), m("Title")) },
+                if m("Version").is_empty() { String::new() } else { format!(" [{}]", m("Version")) });
+            let search = [name, m("Creator"), m("Tags"), m("Source"), m("ArtistUnicode"), m("TitleUnicode")].join("\n").to_lowercase();
+            let ids = [e.map_or_else(|| m("BeatmapID").parse().unwrap_or(0), |e| e.beatmap_id), set_id, e.map_or(0, |e| e.thread_id)];
+            Some(Diff { search, ids,
                 title: m("Title"), artist: m("Artist"), creator: m("Creator"), version: m("Version"),
                 bg: bm.background.as_ref().map(|b| d.join(b)), thumb,
                 stars: e.and_then(|e| e.star_ratings.get(mode as usize)?.iter().find(|s| s.0 == 0).map(|s| s.1)),
@@ -108,7 +142,16 @@ fn out_back(x: f32) -> f32 { let (s, x) = (1.70158, x.clamp(0.0, 1.0) - 1.0); x 
 enum Face { Light, Regular, Bold, Awesome }
 
 struct Tex { panel: Sp, star: Option<Sp>, top: Option<Sp>, bottom: Option<Sp>, buttons: Vec<(Sp, Option<Sp>)>, cookie: Option<Sp>,
-    status: [Option<Sp>; 4], ranks: HashMap<u8, Sp>, modes: [Option<Sp>; 4] }
+    status: [Option<Sp>; 4], ranks: HashMap<u8, Sp>, modes: [Option<Sp>; 4], tab: Option<Sp>, mode_big: Option<Sp>, norecords: Option<Sp>,
+    forum: Option<Sp>, star2: Option<Sp>, /// `songselect-top` came from the built-in skin (then a black strip covers the top)
+    top_builtin: bool }
+
+/// Grouping tabs (the in-game branch): No Grouping, By Difficulty, By Artist, Recently Played, Collections
+/// (only when the virtual width is over 720).
+const TABS: [&str; 5] = ["SongSelection_NoGrouping", "SongSelection_ByDifficulty", "SongSelection_ByArtist", "SongSelection_RecentlyPlayed", "SongSelection_Collections"];
+const GROUP_BLUE: [f32; 3] = [146.0, 195.0, 230.0];
+const SORT_GREEN: [f32; 3] = [174.0, 210.0, 139.0];
+const CRIMSON: [f32; 3] = [220.0, 20.0, 60.0];
 
 pub struct SongSelect {
     pub sets: Vec<Vec<Diff>>,
@@ -134,6 +177,25 @@ pub struct SongSelect {
     prev_buttons: i32,
     entered: f64, prev_t: f64,
     inputs: Vec<Input>,
+    /// English `OsuString` table (the options panel's); a missing key shows the key
+    pub loc: HashMap<String, String>,
+    /// the cfg's sort (`TreeSortMode2`) `scan` sorted by
+    pub sort: String,
+    /// music clock, set by the caller each frame: (song ms, current timing point's offset, beat length); drives the big mode icon's and
+    /// the cookie's beat pulse and the star bursts
+    pub clock: Option<(f64, f64, f64)>,
+    /// star bursts (born, screen y, distance, rotation from → to); song time at the last update; xorshift state
+    stars: Vec<(f64, f32, f32, f32, f32)>, prev_song: f64, rng: u64,
+    /// search text; when the filter runs (300 ms after the last change); search mode on/off since;
+    /// matches of the last filter (None while "Searching...")
+    search: String, search_due: Option<f64>, search_on: (bool, f64), found: Option<usize>,
+    /// difficulties the search left visible, per set (empty: all)
+    vis: Vec<Vec<bool>>,
+    /// hover (on, since) of the tabs then the Group / Sort / ranking dropdown headers
+    ui_hov: [(bool, f64); 8],
+    /// leaderboard refresh: the selected difficulty changed at `lb_at`
+    lb_at: f64, lb_for: (usize, usize),
+    user: crate::menu::UserPanel,
 }
 
 impl SongSelect {
@@ -149,19 +211,61 @@ impl SongSelect {
             status: ["selection-ranked", "selection-approved", "selection-loved", "selection-question"].map(get),
             ranks: [(0, "XH"), (1, "SH"), (2, "X"), (3, "S"), (4, "A"), (5, "B"), (6, "C"), (7, "D")].iter().filter_map(|&(g, n)| Some((g, get(&format!("ranking-{n}-small"))?))).collect(),
             modes: ["osu", "taiko", "fruits", "mania"].map(|m| get(&format!("mode-{m}-small"))),
+            tab: get("selection-tab"), mode_big: get("mode-osu"), star2: get("star2"), norecords: get("selection-norecords"), forum: get("rank-forum"),
+            top_builtin: skin.find("songselect-top").is_some_and(|f| matches!(f.source, osu_assets::Source::Builtin)),
         };
         let sel = (start.min(sets.len().saturating_sub(1)), 0);
         Some(Self { sets, sel, thumbs: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), hovered: None, hover_btn: [None; 6],
-            back: crate::back::BackButton::new(skin, res), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![] })
+            back: crate::back::BackButton::new(skin, res), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![],
+            loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
+            vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel,
+            // the user panel sits right of the options button (x after the buttons + 96, y 429)
+            user: crate::menu::UserPanel::new(skin, res, (0.0, 429.0)) })
     }
 
     pub fn selected(&self) -> Option<&Diff> { self.sets.get(self.sel.0)?.get(self.sel.1) }
 
-    /// Rows top to bottom: a collapsed set is one row, the selected set one row per difficulty.
+    /// Rows top to bottom: a collapsed set is one row, the selected set one row per difficulty; sets / difficulties the search hid are left out.
     fn rows(&self) -> Vec<Key> {
-        self.sets.iter().enumerate().flat_map(|(i, s)| if i == self.sel.0 { (0..s.len()).map(|d| (i, Some(d))).collect() } else { vec![(i, None)] }).collect()
+        self.sets.iter().enumerate().flat_map(|(i, s)| {
+            let ds: Vec<usize> = (0..s.len()).filter(|&d| self.shown(i, d)).collect();
+            if ds.is_empty() { vec![] } else if i == self.sel.0 { ds.into_iter().map(|d| (i, Some(d))).collect() } else { vec![(i, None)] }
+        }).collect()
     }
+
+    fn shown(&self, s: usize, d: usize) -> bool { self.vis.get(s).is_none_or(|v| v[d]) }
+    fn first_shown(&self, s: usize) -> usize { (0..self.sets[s].len()).find(|&d| self.shown(s, d)).unwrap_or(0) }
+    /// every visible (set, difficulty) in list order
+    fn order(&self) -> Vec<(usize, usize)> {
+        self.sets.iter().enumerate().flat_map(|(s, v)| (0..v.len()).map(move |d| (s, d))).filter(|&(s, d)| self.shown(s, d)).collect()
+    }
+
+    /// Typed text for the search box (stable's hidden text box): the filter runs 300 ms after the last change, meanwhile
+    /// "Searching..."; emptying the box resets the search.
+    pub fn search_input(&mut self, now: f64, typed: &str, backspace: bool) {
+        let old = self.search.clone();
+        if backspace { self.search.pop(); }
+        self.search.push_str(typed);
+        if self.search == old { return }
+        if self.search.is_empty() { return self.reset_search(now) }
+        self.search_due = Some(now + 300.0);
+        self.found = None;
+        // search mode on: the backdrop darkens and drops, the results line fades in
+        if !self.search_on.0 { self.search_on = (true, now) }
+    }
+
+    /// Everything visible again, the backdrop and results line go back.
+    fn reset_search(&mut self, now: f64) {
+        self.search.clear();
+        self.vis.clear();
+        self.search_due = None;
+        self.follow = true;
+        if self.search_on.0 { self.search_on = (false, now) }
+    }
+
+    /// English text of an `OsuString` key
+    fn l(&self, k: &str) -> String { self.loc.get(k).cloned().unwrap_or_else(|| k.to_string()) }
 
     /// Row y (content units) and the scroll range. +10 before, between and after the expanded difficulties.
     fn row_ys(rows: &[Key]) -> (Vec<f64>, f64) {
@@ -204,6 +308,21 @@ impl SongSelect {
         }).collect()
     }
 
+    /// Tab sprites (index, rect): tab i at (vw − 55 − 74·i, 41) with its origin at texel (70, 12) of the 1× texture
+    /// (right to left, built in the ctor).
+    fn tab_rects(&self, vw: f32) -> Vec<(usize, [f32; 4])> {
+        let Some(t) = &self.tex.tab else { return vec![] };
+        let (tw, th) = (t.img.w as f32 / t.scale as f32 * 0.625, t.img.h as f32 / t.scale as f32 * 0.625);
+        (0..if vw > 720.0 { 5 } else { 4 }).map(|i| { let x = vw - 55.0 - 74.0 * i as f32 - 70.0 * 0.625; (i, [x, 41.0 - 7.5, x + tw, 41.0 - 7.5 + th]) }).collect()
+    }
+
+    /// Group, Sort and ranking dropdown headers (x, y, width); a header box is (width + 2) × 15. Group sits left of the
+    /// "Sort" label: vw − 258 − its width; ranking at (5, 73.5), 190 wide.
+    fn drop_boxes(&mut self, vw: f32, h: f32) -> [(f32, f32, f32); 3] {
+        let sort_w = self.text_w(&self.l("SongSelection_Sort"), 22.0, false, h);
+        [(vw - 258.0 - sort_w, 18.0, 118.0), (vw - 130.0, 18.0, 118.0), (5.0, 73.5, 190.0)]
+    }
+
     fn cookie_rect(&self, vw: f32, scale: f32) -> [f32; 4] {
         let d = self.tex.cookie.as_ref().map_or(0.0, |c| c.img.w as f32 / c.scale as f32 * 0.625 * scale) / 2.0;
         [vw - 40.0 - d, 450.0 - d, vw - 40.0 + d, 450.0 + d]
@@ -229,15 +348,32 @@ impl SongSelect {
         if self.sets.is_empty() { return (sounds, if keys.contains(&'\x1b') { Action::Back } else { Action::None }) }
         let (pressed, released) = (buttons & !self.prev_buttons, self.prev_buttons & !buttons);
         self.prev_buttons = buttons;
-        let n = self.sets.len();
+        // the search filter, once typing paused for 300 ms
+        if self.search_due.is_some_and(|t| now >= t) {
+            self.search_due = None;
+            let t = terms(&self.search.to_lowercase());
+            self.vis = self.sets.iter().map(|s| s.iter().map(|d| matches(d, &t)).collect()).collect();
+            let order = self.order();
+            self.found = Some(order.len());
+            // all matches in one set: select its first match unless the selection is a visible difficulty of that set (`flag3`; never the
+            // list's very first map, `num2 > 0`)
+            if let Some(&f) = order.first().filter(|f| order.iter().all(|o| o.0 == f.0)) {
+                if f != (0, 0) && (!self.shown(self.sel.0, self.sel.1) || self.sel.0 != f.0) { self.select(f, &mut sounds, &mut action) }
+            }
+            self.follow = true;
+        }
+        let order = self.order();
         for &k in keys {
-            let (s, d) = self.sel;
+            let sel = self.sel;
             let to = match k {
-                'd' => Some(if d + 1 < self.sets[s].len() { (s, d + 1) } else { ((s + 1) % n, 0) }),
-                'u' => Some(if d > 0 { (s, d - 1) } else { let p = (s + n - 1) % n; (p, self.sets[p].len() - 1) }),
-                'r' => Some(((s + 1) % n, 0)),
-                'l' => Some(((s + n - 1) % n, 0)),
+                'd' | 'u' | 'r' | 'l' if order.is_empty() => None,
+                'd' => Some(*order.iter().find(|&&o| o > sel).unwrap_or(&order[0])),
+                'u' => order.iter().rev().find(|&&o| o < sel).or(order.last()).copied(),
+                'r' => Some(*order.iter().find(|o| o.0 > sel.0).unwrap_or(&order[0])),
+                'l' => { let p = order.iter().rev().find(|o| o.0 < sel.0).or(order.last()).map_or(0, |o| o.0); order.iter().find(|o| o.0 == p).copied() }
                 '\n' => { sounds.push("menuhit"); action = Action::Play; None }
+                // Esc ends a search first (`Keys.Escape`)
+                '\x1b' if self.search_on.0 => { self.reset_search(now); None }
                 '\x1b' => { sounds.push("menuback"); action = Action::Back; None }
                 _ => None,
             };
@@ -265,14 +401,27 @@ impl SongSelect {
         let cookie_hov = inside(self.cookie_rect(vw, 0.55));
         if cookie_hov != self.hover_btn[5].is_some() { self.hover_btn[5] = cookie_hov.then_some(now) }
         chrome |= cookie_hov;
+        // tabs and dropdown headers: hover sound and colour only (shortcut: grouping, sorting and ranking type can't be changed here; the
+        // sets are sorted by the cfg's TreeSortMode2 when scanned)
+        let mut ui: Vec<(usize, [f32; 4])> = self.tab_rects(vw);
+        ui.extend(self.drop_boxes(vw, h as f32).iter().enumerate().map(|(j, &(x, y, bw))| (5 + j, [x, y, x + bw + 2.0, y + 15.0])));
+        let over_ui = ui.iter().filter(|e| inside(e.1)).map(|e| e.0).min();
+        for k in 0..self.ui_hov.len() {
+            let on = over_ui == Some(k);
+            if on != self.ui_hov[k].0 { self.ui_hov[k] = (on, now); if on { sounds.push("click-short") } }
+        }
+        chrome |= over_ui.is_some();
+        self.user.pos.0 = if vw > 640.0 { 140.0 } else { 120.0 } + 57.6 + 48.0 * 4.0;
+        chrome |= self.user.update(now, m, pressed & 1 != 0, &mut sounds);
+        if self.sel != self.lb_for || self.lb_at.is_nan() { (self.lb_for, self.lb_at) = (self.sel, now) }
         if pressed & 1 != 0 {
             if back_click { action = Action::Back }
             else if cookie_hov { sounds.push("menuhit"); action = Action::Play }
-            else if rects.get(2).is_some_and(|r| inside(*r)) {
+            else if rects.get(2).is_some_and(|r| inside(*r)) && !order.is_empty() {
                 let mut seed = now.to_bits() ^ 0x9E37_79B9_7F4A_7C15;
                 seed ^= seed >> 33;
-                let to = (seed.wrapping_mul(0xff51afd7ed558ccd) >> 33) as usize % n;
-                self.select((to, 0), &mut sounds, &mut action);
+                let to = order[(seed.wrapping_mul(0xff51afd7ed558ccd) >> 33) as usize % order.len()].0;
+                self.select((to, self.first_shown(to)), &mut sounds, &mut action);
             }
         }
         // left drag scrolls: the content follows the mouse; on release the velocity is damped if the mouse rested > 66 ms
@@ -298,7 +447,7 @@ impl SongSelect {
                 // a click (no drag) on a panel: select it, or play the selected difficulty
                 if released & 1 != 0 && !moved {
                     if let Some(k) = self.hovered {
-                        let to = (k.0, k.1.unwrap_or(0));
+                        let to = (k.0, k.1.unwrap_or_else(|| self.first_shown(k.0)));
                         if k.1.is_some() && to == self.sel { sounds.push("menuhit"); action = Action::Play } else { self.select(to, &mut sounds, &mut action) }
                     }
                 }
@@ -357,6 +506,20 @@ impl SongSelect {
         }
         // panels whose row disappeared (collapsed set) are dropped; they start from scratch when shown again
         self.panels.retain(|k, _| rows.contains(k));
+        // star bursts: every frame the song time moved and sits within min(100, beat / 10) ms after a beat 300 ms
+        // ahead (beats over 150 ms), 5 `star2` start at the selected panel's height ± 20 off the right edge
+        if let Some((t, off, bl)) = self.clock {
+            let y = self.panels.get(&(self.sel.0, Some(self.sel.1))).map(|p| p.y - self.scroll as f32);
+            if let Some(y) = y.filter(|_| t != self.prev_song && bl > 150.0 && (t + 300.0 - off).abs() % bl < (bl / 10.0).min(100.0)) {
+                for _ in 0..5 {
+                    let mut f = || { self.rng ^= self.rng << 13; self.rng ^= self.rng >> 7; self.rng ^= self.rng << 17; (self.rng >> 11) as f32 / (1u64 << 53) as f32 };
+                    let (dy, dx, r0, r1) = (f() * 40.0 - 20.0, 140.0 + f() * 760.0, f() * 4.0 - 2.0, f() * 4.0 - 2.0);
+                    self.stars.push((now, y + dy, dx, r0, r1));
+                }
+            }
+            self.prev_song = t;
+        }
+        self.stars.retain(|s| now - s.0 < 1000.0);
         (sounds, action)
     }
 
@@ -369,13 +532,25 @@ impl SongSelect {
         Some(img)
     }
 
-    /// pSpriteText of stable `size` at virtual (x, y), origin (ax, ay) of its box; Aller Light from 20 pt, Aller below.
+    /// Aller Light from 20 pt, Aller below, Aller Bold when bold
+    fn face(bold: bool, size: f32, h: f32) -> Face { if bold { Face::Bold } else if size * h / 768.0 >= 20.0 { Face::Light } else { Face::Regular } }
+
+    /// width (virtual) of `s` drawn by `text`
+    fn text_w(&mut self, s: &str, size: f32, bold: bool, h: f32) -> f32 {
+        self.text_img(Self::face(bold, size, h), s, size * h / 768.0 * 4.0 / 3.0).map_or(0.0, |i| i.w as f32 * 480.0 / h)
+    }
+
+    /// pSpriteText of stable `size` at virtual (x, y), origin (ax, ay) of its box.
     #[allow(clippy::too_many_arguments)]
-    fn text(&mut self, cv: &mut Canvas, s: &str, size: f32, bold: bool, x: f32, y: f32, (ax, ay): (f32, f32), rgb: [f32; 3], alpha: f32) {
+    fn text(&mut self, cv: &mut Canvas, s: &str, size: f32, bold: bool, x: f32, y: f32, anchor: (f32, f32), rgb: [f32; 3], alpha: f32) {
+        self.text_in(cv, Self::face(bold, size, cv.h as f32), s, size, x, y, anchor, rgb, alpha)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text_in(&mut self, cv: &mut Canvas, face: Face, s: &str, size: f32, x: f32, y: f32, (ax, ay): (f32, f32), rgb: [f32; 3], alpha: f32) {
         if s.is_empty() || alpha <= 0.0 { return }
         let h = cv.h as f32;
         let pt = size * h / 768.0;
-        let face = if bold { Face::Bold } else if pt >= 20.0 { Face::Light } else { Face::Regular };
         let Some(img) = self.text_img(face, s, pt * 4.0 / 3.0) else { return };
         let (iw, ih, r) = (img.w as f32, img.h as f32, h / 480.0);
         cv.cmds.push(Cmd::Sprite { img, cx: (x * r - iw * ax).round() + iw / 2.0, cy: (y * r - ih * ay).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: rgb.map(|v| v / 255.0), alpha, additive: false });
@@ -410,8 +585,23 @@ impl SongSelect {
         let bg = self.background();
         let s = (w as f32 / bg.w as f32).max(h as f32 / bg.h as f32);
         cv.cmds.push(Cmd::Sprite { img: bg.clone(), cx: w as f32 / 2.0, cy: h as f32 / 2.0, w: bg.w as f32 * s, h: bg.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
+        // the play mode's big icon in the middle (depth 0.12, additive): alpha (80 − 30·beat phase)/255 every frame
+        let (num, len) = match self.clock { Some((t, off, bl)) if t - off > 0.0 && bl > 0.0 => ((t - off) % bl, bl), _ => (now.rem_euclid(1000.0), 1000.0) };
+        let beat = (num / len) as f32;
+        if let Some(m) = self.tex.mode_big.clone() { put_add(&mut cv, &m, vw / 2.0, 240.0, (0.5, 0.5), 1.0, WHITE, (80.0 - 30.0 * beat) / 255.0, r) }
+        // stars (same layer, depth 0.111, additive): field 8 from x −100 to −100 + distance (so leftwards from off the right edge), scale 0.8 · 1 → 2,
+        // alpha 1 → 0, rotation, all over 1000 ms easing out
+        if let Some(st) = self.tex.star2.clone() {
+            for &(born, y, dx, r0, r1) in &self.stars {
+                let e = crate::skinned::ease_out(((now - born) / 1000.0) as f32);
+                let k = 0.625 * 0.8 * (1.0 + e) / st.scale as f32 * r;
+                let (sw, sh) = (st.img.w as f32 * k, st.img.h as f32 * k);
+                cv.cmds.push(Cmd::Sprite { img: st.img.clone(), cx: (vw + 100.0 - dx * e) * r, cy: y * r, w: sw, h: sh, ang: r0 + (r1 - r0) * e, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0 - e, additive: true });
+            }
+        }
         let scroll = self.scroll as f32;
         let rows = self.rows();
+        let range = Self::row_ys(&rows).1;
         for k in rows {
             let Some(p) = self.panels.get(&k) else { continue };
             let (x, y) = (p.x, p.y - scroll);
@@ -450,6 +640,14 @@ impl SongSelect {
                 if let Some(star) = self.tex.star.clone() { draw_stars(&mut cv, &star, x + shift + num2, y + 18.0, stars.unwrap_or(0.0), now - stars_at, tc, fade, r) }
             }
         }
+        // leaderboard: offline, stable forces Local Ranking (false); with no local scores it shows
+        // `selection-norecords` at (118, 170), fading in and moving 30 down over 400 ms.
+        // shortcut: local scores from scores.db are not listed (the port writes none); upgrade with the score rows.
+        let lb = ((now - self.lb_at) / 400.0).clamp(0.0, 1.0) as f32;
+        if let Some(n) = self.tex.norecords.clone() { put(&mut cv, &n, 118.0, 170.0 + 30.0 * crate::skinned::ease_out(lb), (0.5, 0.5), 1.0, WHITE, lb, r) }
+        // the screen's sprites, by depth: black strip behind the top bar (built-in top only, depth 0), search backdrop (0.69), bars (0.7)
+        if self.tex.top_builtin { cv.rect(0.0, 0.0, w as f32, 60.625 * r - 10.0 * r, [0.0; 3], 1.0, false) }
+        self.draw_search_bg(&mut cv, now, vw);
         // top / bottom bars: top TopLeft at (0,0) (its right part stretched past 1365 px wide), bottom stretched to the width
         if let Some(t) = self.tex.top.clone() { put(&mut cv, &t, 0.0, 0.0, (0.0, 0.0), 1.0, WHITE, 1.0, r) }
         if let Some(b) = self.tex.bottom.clone() {
@@ -457,6 +655,20 @@ impl SongSelect {
             cv.cmds.push(Cmd::Sprite { img: b.img.clone(), cx: w as f32 / 2.0, cy: (480.0 - bh / 2.0) * r, w: w as f32, h: bh * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
         }
         self.draw_info(&mut cv, now);
+        self.draw_search_text(&mut cv, now, vw);
+        self.draw_tabs(&mut cv, now, vw);
+        // scrollbar (moved): 3 wide at the right edge, track y 73..403 black α128, thumb 20 high at 73 + 310·progress
+        let f = if range > 0.0 { (self.scroll / range).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        cv.rect((vw - 3.0) * r, 73.0 * r, w as f32, 403.0 * r, [0.0; 3], 128.0 / 255.0, false);
+        cv.rect((vw - 3.0) * r, (73.0 + 310.0 * f) * r, w as f32, (93.0 + 310.0 * f) * r, [255.0; 3], 1.0, false);
+        // osu! cookie, field 8 (40, 450) from the right, pulsing over each beat (OutQuad; 1000 ms cycles without a beat): one
+        // shrinks 0.45 → 0.4, a copy grows 0.45 → 0.49 fading 0.7 → 0; the hover one at 0.55 (fade 0.01 → 1, 100 ms)
+        if let Some(c) = self.tex.cookie.clone() {
+            let q = |a: f32, b: f32| a + (b - a) * crate::skinned::ease_out(beat);
+            put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), q(0.45, 0.4), WHITE, 1.0, r);
+            put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), q(0.45, 0.49), WHITE, q(0.7, 0.0), r);
+            if let Some(t) = self.hover_btn[5] { put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), 0.55, WHITE, ((now - t) / 100.0).clamp(0.01, 1.0) as f32, r) }
+        }
         // bottom buttons with their hover sprites (fade 0.01 → 1 over 100 ms)
         let rects = self.button_rects(vw);
         for (i, rc) in rects.iter().enumerate() {
@@ -464,14 +676,91 @@ impl SongSelect {
             put(&mut cv, &b, rc[0], 480.0, (0.0, 1.0), 1.0, WHITE, 1.0, r);
             if let (Some(o), Some(t)) = (over, self.hover_btn[i]) { put(&mut cv, &o, rc[0], 480.0, (0.0, 1.0), 1.0, WHITE, ((now - t) / 100.0).clamp(0.01, 1.0) as f32, r) }
         }
-        self.back.draw(&mut cv, now, 1.0);
-        // osu! cookie: two at scale 0.4, the hover one at 0.55 (fade 0.01 → 1, 100 ms), field 8 (40, 450) from the right
-        if let Some(c) = self.tex.cookie.clone() {
-            put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), 0.4, WHITE, 1.0, r);
-            if let Some(t) = self.hover_btn[5] { put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), 0.55, WHITE, ((now - t) / 100.0).clamp(0.01, 1.0) as f32, r) }
+        // forum button (`rank-forum`, Centre (214, 81)): fades in over 300 ms when the map has a beatmap id
+        if let (Some(fb), Some(d)) = (self.tex.forum.clone(), self.selected()) {
+            if d.ids[0] != 0 { put(&mut cv, &fb, 214.0, 81.0, (0.5, 0.5), 1.0, WHITE, ((now - self.lb_at) / 300.0).clamp(0.0, 1.0) as f32, r) }
         }
+        // the play mode's small icon on the Mode button (field 12, Centre (button x + 28.8, 35) from the bottom), ScaleTo 0 → 1 over 1000 ms OutElastic
+        if let (Some(m), Some(b)) = (self.tex.modes[0].clone(), rects.first()) {
+            put_add(&mut cv, &m, b[0] + 28.8, 445.0, (0.5, 0.5), crate::back::out_elastic(((now - self.entered) / 1000.0) as f32), WHITE, 1.0, r)
+        }
+        self.draw_drops(&mut cv, now, vw);
+        self.user.draw(&mut cv, now, r);
+        self.back.draw(&mut cv, now, 1.0);
         draw_cursor_inputs(&mut cv, sprites, &self.inputs, now as i32, r, |x, y| (x, y));
         cv
+    }
+
+    /// Search mode animation: (backdrop alpha, backdrop y, results line alpha). On: alpha 0.4 → 0.95 over 300 ms,
+    /// y 46 → 54 over 200 ms (out), results fade in over 300; off: back over 200 ms.
+    fn search_anim(&self, now: f64) -> (f32, f32, f32) {
+        let (on, t) = self.search_on;
+        let p = |d: f64| ((now - t) / d).clamp(0.0, 1.0) as f32;
+        let e = crate::skinned::ease_out(p(200.0));
+        if on { (0.4 + 0.55 * p(300.0), 46.0 + 8.0 * e, p(300.0)) } else { (0.95 - 0.55 * p(200.0), 54.0 - 8.0 * e, 1.0 - p(200.0)) }
+    }
+
+    /// Search backdrop: `menu-button-background`, field 8 (top right) Centre at (14, y), black.
+    fn draw_search_bg(&mut self, cv: &mut Canvas, now: f64, vw: f32) {
+        let (a, y, _) = self.search_anim(now);
+        let p = self.tex.panel.clone();
+        put(cv, &p, vw - 14.0, y, (0.5, 0.5), 1.0, [0.0; 3], a, cv.h as f32 / 480.0);
+    }
+
+    /// "Search:" GreenYellow 13 pt bold at field 8 (220, 54), the text box (bold 13, placeholder "Type to search!") right after it, the
+    /// results line 11 pt bold at (220, 66).
+    fn draw_search_text(&mut self, cv: &mut Canvas, now: f64, vw: f32) {
+        let lab = self.l("SongSelection_Search");
+        self.text(cv, &lab, 13.0, true, vw - 220.0, 54.0, (0.0, 0.0), [173.0, 255.0, 47.0], 1.0);
+        let lw = self.text_w(&lab, 13.0, true, cv.h as f32);
+        let txt = if self.search.is_empty() { self.l("SongSelection_TypeToBegin") } else { self.search.clone() };
+        self.text(cv, &txt, 13.0, true, vw - 220.0 + lw, 54.0, (0.0, 0.0), WHITE, 1.0);
+        let res = match self.found {
+            None => self.l("SongSelection_Searching"),
+            Some(0) => self.l("SongSelection_Reset"),
+            Some(1) => self.l("SongSelection_MatchFound").replace("{0}", "1"),
+            Some(n) => self.l("SongSelection_MatchesFound").replace("{0}", &n.to_string()),
+        };
+        let a = self.search_anim(now).2;
+        self.text(cv, &res, 11.0, true, vw - 220.0, 66.0, (0.0, 0.0), WHITE, a);
+    }
+
+    /// Tabs: `selection-tab` in Crimson (hover: +20/+50/+50 over 80 ms), the selected one (No Grouping) white with black
+    /// text; labels 9.6 pt bold (12 × the control's 0.8) centred on the tab position, cut at 16 characters + "..". Tab 0 is on top (depth
+    /// falls with the index), so they are drawn from the left.
+    fn draw_tabs(&mut self, cv: &mut Canvas, now: f64, vw: f32) {
+        let Some(t) = self.tex.tab.clone() else { return };
+        let r = cv.h as f32 / 480.0;
+        for (i, rc) in self.tab_rects(vw).into_iter().rev() {
+            let (on, at) = self.ui_hov[i];
+            let p = ((now - at) / 80.0).clamp(0.0, 1.0) as f32;
+            let col = if i == 0 { WHITE } else { lerp_c(CRIMSON, [240.0, 70.0, 110.0], if on { p } else { 1.0 - p }) };
+            put(cv, &t, rc[0], rc[1], (0.0, 0.0), 1.0, col, 1.0, r);
+            let mut label = self.l(TABS[i]);
+            if label.chars().count() > 16 { label = label.chars().take(16).collect::<String>() + ".." }
+            self.text(cv, &label, 9.6, true, vw - 55.0 - 74.0 * i as f32, 41.0, (0.5, 0.5), if i == 0 { [0.0; 3] } else { WHITE }, 1.0);
+        }
+    }
+
+    /// Dropdown headers: (0,0,0,128) box with corners rounded 5 (× H/768 px) and a 1 px border (Group / Sort: their
+    /// label colour / 1.2, ranking (31,184,255,180)), 13 pt text (ranking 14), FontAwesome chevron_down 14 centred
+    /// at (width − 8, 8); hovered, the box takes the hover colour (Group / Sort: the label colour, ranking (187,17,119)). Labels "Group" /
+    /// "Sort" 22 pt BottomRight at (box x, 40). The ranking shows Local Ranking: offline stable forces it.
+    fn draw_drops(&mut self, cv: &mut Canvas, _now: f64, vw: f32) {
+        let r = cv.h as f32 / 480.0;
+        let boxes = self.drop_boxes(vw, cv.h as f32);
+        let sort = match self.sort.as_str() { "Artist" => "SongSelection_ByArtist", "Creator" => "SongSelection_ByCreator", _ => "SongSelection_ByTitle" };
+        let items = [("SongSelection_Group", GROUP_BLUE, "SongSelection_NoGrouping", 13.0, GROUP_BLUE.map(|c| c / 1.2), 1.0),
+            ("SongSelection_Sort", SORT_GREEN, sort, 13.0, SORT_GREEN.map(|c| c / 1.2), 1.0),
+            ("", [187.0, 17.0, 119.0], "SongSelection_Rank_Local", 14.0, [31.0, 184.0, 255.0], 180.0 / 255.0)];
+        for (j, ((x, y, bw), (label, col, text, size, border, ba))) in boxes.into_iter().zip(items).enumerate() {
+            if !label.is_empty() { self.text(cv, &self.l(label), 22.0, false, x, 40.0, (1.0, 1.0), col, 1.0) }
+            let (bg, a) = if self.ui_hov[5 + j].0 { (col, 1.0) } else { ([0.0; 3], 128.0 / 255.0) };
+            crate::options::rrect(cv, x, y, x + bw + 2.0, y + 15.0, [crate::options::RAD; 4], bg.map(|c| c as u8), a, r);
+            crate::options::rrect_line(cv, x, y, x + bw + 2.0, y + 15.0, [crate::options::RAD; 4], 1.0, border.map(|c| c as u8), ba, r);
+            self.text(cv, &self.l(text), size, false, x + 2.0, y, (0.0, 0.0), WHITE, 1.0);
+            self.text_in(cv, Face::Awesome, "\u{f078}", 14.0, x + bw - 8.0, y + 8.0, (0.5, 0.5), WHITE, 1.0);
+        }
     }
 
     /// Top-left beatmap info and the ranked-status icon (12,12).
@@ -519,6 +808,14 @@ fn put(cv: &mut Canvas, sp: &Sp, x: f32, y: f32, (ax, ay): (f32, f32), scale: f3
     let k = 0.625 * scale / sp.scale as f32 * r;
     let (w, h) = (sp.img.w as f32 * k, sp.img.h as f32 * k);
     cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: x * r - w * ax + w / 2.0, cy: y * r - h * ay + h / 2.0, w, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: rgb.map(|v| v / 255.0), alpha, additive: false });
+}
+
+/// `put` blended additively (pSprite: the sprite manager switches to blend mode 2).
+#[allow(clippy::too_many_arguments)]
+fn put_add(cv: &mut Canvas, sp: &Sp, x: f32, y: f32, anchor: (f32, f32), scale: f32, rgb: [f32; 3], alpha: f32, r: f32) {
+    let n = cv.cmds.len();
+    put(cv, sp, x, y, anchor, scale, rgb, alpha, r);
+    if let Some(Cmd::Sprite { additive, .. }) = cv.cmds.get_mut(n) { *additive = true }
 }
 
 /// Difficulty stars: 10 background stars (white α30, scale 0.35·0.6, fade in 300) and 10 foreground ones
@@ -627,6 +924,52 @@ mod tests {
         step(&mut s, at, 0, -3.0);
         for _ in 0..30 { step(&mut s, at, 0, 0.0); }
         assert!(s.scroll > before, "{} !> {before}", s.scroll);
+    }
+
+    #[test]
+    fn search_terms_and_matching() {
+        // spaces split terms; quotes group only after '=' (stable's splitter), an unpaired quote stays text
+        assert_eq!(terms("  freedom  dive "), ["freedom", "dive"]);
+        assert_eq!(terms("artist=\"a b\" x"), ["artist=a b", "x"]);
+        assert_eq!(terms("\"a b\""), ["\"a", "b\""]);
+        let d = |search: &str, ids: [i32; 3]| Diff { path: PathBuf::new(), title: String::new(), artist: String::new(), creator: String::new(), version: String::new(),
+            bg: None, thumb: None, stars: None, played: false, status: 0, grade: 9, mode: 0, circles: 0, sliders: 0, spinners: 0, length_ms: 0.0,
+            bpm: (0.0, 0.0, 0.0), cs: 0.0, ar: 0.0, od: 0.0, hp: 0.0, search: search.into(), ids };
+        let m = d("xi - freedom dive [four dimensions]\nnakagawa-kanon\ntags\n\n\n", [39804, 39804, 0]);
+        assert!(matches(&m, &terms("freedom four")));
+        assert!(!matches(&m, &terms("freedom five")));
+        assert!(matches(&m, &terms("39804")));
+        assert!(matches(&m, &[]));
+    }
+
+    #[test]
+    fn search_filters_rows_and_esc_resets() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let sets = scan(&inst, "Title");
+        let n = sets.len();
+        let target = sets.iter().position(|s| s.len() > 1).unwrap();
+        let word = sets[target][0].title.to_lowercase();
+        let mut s = SongSelect::new(sets, &skin, &b, 0).unwrap();
+        let size = (1280, 720);
+        s.update(0.0, (0.0, 0.0), 0, 0.0, &[], size, false);
+        s.search_input(10.0, &word, false);
+        // nothing filtered until 300 ms after the last keystroke
+        s.update(200.0, (0.0, 0.0), 0, 0.0, &[], size, false);
+        let all = n - 1 + s.sets[s.sel.0].len();
+        assert_eq!(s.rows().len(), all);
+        s.update(320.0, (0.0, 0.0), 0, 0.0, &[], size, false);
+        let rows = s.rows();
+        assert!(rows.len() < n && rows.iter().any(|r| r.0 == target), "{} rows", rows.len());
+        assert!(rows.iter().all(|r| s.sets[r.0].iter().any(|d| d.search.contains(&word))));
+        // Esc ends the search (all rows back) instead of leaving song select
+        let (_, act) = s.update(340.0, (0.0, 0.0), 0, 0.0, &['\x1b'], size, false);
+        assert_eq!(act, Action::None);
+        assert_eq!(s.rows().len(), n - 1 + s.sets[s.sel.0].len());
+        assert_eq!(s.update(360.0, (0.0, 0.0), 0, 0.0, &['\x1b'], size, false).1, Action::Back);
     }
 
     #[test]

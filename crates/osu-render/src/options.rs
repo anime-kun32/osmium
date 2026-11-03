@@ -423,6 +423,9 @@ impl Options {
 
     /// Tooltip of the hovered row (the panel puts the row's tooltip on its background sprite). Sliders show their value as stable
     /// formats it ("0" for int settings, else "0.##") plus the suffix.
+    /// the whole English `OsuString` table
+    pub fn strings(&self) -> &HashMap<String, String> { &self.loc }
+
     /// English string `key` from osu!.exe (`OsuString` name)
     pub fn loc(&self, key: &str) -> Option<&str> { self.loc.get(key).map(String::as_str) }
 
@@ -1032,26 +1035,41 @@ fn drop_row_motion(k: usize, n: usize, age: f64, closed: Option<f64>) -> Option<
 }
 
 /// GDI rounded-rect radius of the dropdown boxes: 5 × H/768 px, in virtual units
-const RAD: f32 = 5.0 * 480.0 / 768.0;
+pub(crate) const RAD: f32 = 5.0 * 480.0 / 768.0;
 
 /// Filled rect (virtual units) with corner radii [top-left, top-right, bottom-right, bottom-left] (path: W = TR, X = BR, Y = BL, Z = TL).
 #[allow(clippy::too_many_arguments)]
-fn rrect(cv: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, rad: [f32; 4], col: [u8; 3], alpha: f32, r: f32) {
+pub(crate) fn rrect(cv: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, rad: [f32; 4], col: [u8; 3], alpha: f32, r: f32) {
+    if alpha <= 0.0 { return }
+    let ring = ring(x0 * r, y0 * r, x1 * r, y1 * r, rad.map(|v| v * r));
+    let c = ((x0 + x1) * r / 2.0, (y0 + y1) * r / 2.0);
+    let pts = (0..ring.len()).flat_map(|i| [c, ring[i], ring[(i + 1) % ring.len()]]).collect();
+    cv.cmds.push(Cmd::Tris { pts, rgb: col.map(f32::from), alpha, additive: false });
+}
+
+/// `rrect`'s outline, `px` screen pixels wide (inside the rect).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rrect_line(cv: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, rad: [f32; 4], px: f32, col: [u8; 3], alpha: f32, r: f32) {
     if alpha <= 0.0 { return }
     let (x0, y0, x1, y1) = (x0 * r, y0 * r, x1 * r, y1 * r);
+    let (o, i) = (ring(x0, y0, x1, y1, rad.map(|v| v * r)), ring(x0 + px, y0 + px, x1 - px, y1 - px, rad.map(|v| (v * r - px).max(0.0))));
+    let n = o.len();
+    let pts = (0..n).flat_map(|k| { let j = (k + 1) % n; [o[k], o[j], i[k], i[k], o[j], i[j]] }).collect();
+    cv.cmds.push(Cmd::Tris { pts, rgb: col.map(f32::from), alpha, additive: false });
+}
+
+/// Rounded-rect outline points (screen px), clockwise from the top-left corner, 7 per corner.
+fn ring(x0: f32, y0: f32, x1: f32, y1: f32, rad: [f32; 4]) -> Vec<(f32, f32)> {
     let m = ((x1 - x0) / 2.0).min((y1 - y0) / 2.0).max(0.0);
     // corner centres and start angles, clockwise from the top-left
     let corners = [(x0, y0, 1.0, 1.0, 180.0f32), (x1, y0, -1.0, 1.0, 270.0), (x1, y1, -1.0, -1.0, 0.0), (x0, y1, 1.0, -1.0, 90.0)];
     let mut ring = vec![];
     for (i, &(cx, cy, sx, sy, a0)) in corners.iter().enumerate() {
-        let rr = (rad[i] * r).min(m);
-        if rr <= 0.0 { ring.push((cx, cy)); continue }
+        let rr = rad[i].min(m).max(0.0);
         let (ox, oy) = (cx + sx * rr, cy + sy * rr);
         for s in 0..=6 { let t = (a0 + 90.0 * s as f32 / 6.0).to_radians(); ring.push((ox + rr * t.cos(), oy + rr * t.sin())) }
     }
-    let c = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-    let pts = (0..ring.len()).flat_map(|i| [c, ring[i], ring[(i + 1) % ring.len()]]).collect();
-    cv.cmds.push(Cmd::Tris { pts, rgb: col.map(f32::from), alpha, additive: false });
+    ring
 }
 
 fn clip(cmds: &mut [Cmd], x0: f32, x1: f32) {

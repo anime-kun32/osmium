@@ -74,9 +74,7 @@ impl MenuSprites {
             buttons: [btn("play", Tier::Main, -125.0), btn("edit", Tier::Main, -60.0), btn("options", Tier::Main, 5.0), btn("exit", Tier::Main, 70.0),
                 btn("freeplay", Tier::Play, -92.5), btn("multiplayer", Tier::Play, -27.5), btn("back", Tier::Play, 37.5)].into_iter().collect::<Option<Vec<_>>>()?,
             bg: Arc::new(bg),
-            user: UserPanel { bg: get("user-bg"), levelbar_bg: get("levelbar-bg"),
-                font: res.iter().find_map(|r| r.bytes("Aller")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
-                text: Default::default(), hover: (false, f64::MIN) },
+            user: UserPanel::new(skin, res, (0.0, 0.0)),
             awesome: res.iter().find_map(|r| r.bytes("FontAwesome")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
             np: get("menu-np"),
             fonts: ["Aller", "Aller_Lt"].map(|n| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())),
@@ -89,18 +87,26 @@ impl MenuSprites {
 /// (-120, -62) and an empty `levelbar` (level 0). A guest has no avatar (null URL) and no rank text; `user-border` is not drawn in this
 /// layout (skips its draw). Hover: bg colour +40 per channel over 200 ms and "click-short"; click: "click-short-confirm".
 /// shortcut: no login, the click only plays the sound; upgrade when there is an online side.
-pub struct UserPanel { bg: Option<Sp>, levelbar_bg: Option<Sp>, font: Option<fontdue::Font>,
+pub struct UserPanel { bg: Option<Sp>, levelbar_bg: Option<Sp>, font: Option<fontdue::Font>, /// panel position (virtual): menu (0, 0), song select (x, 429)
+    pub(crate) pos: (f32, f32),
     /// rendered texts for a window height: (h, name, status)
     text: std::cell::RefCell<Option<(usize, Option<Arc<Image>>, Option<Arc<Image>>)>>,
     /// (hovered, since)
     hover: (bool, f64) }
 
 impl UserPanel {
+    pub(crate) fn new(skin: &SkinLookup, res: &[&Resources], pos: (f32, f32)) -> Self {
+        let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        UserPanel { bg: get("user-bg"), levelbar_bg: get("levelbar-bg"), pos,
+            font: res.iter().find_map(|r| r.bytes("Aller")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
+            text: Default::default(), hover: (false, f64::MIN) }
+    }
+
     /// `user-bg` box in virtual units
-    fn bounds(&self) -> Option<(f32, f32, f32, f32)> { let b = self.bg.as_ref()?; Some((-4.0, -4.0, b.img.w as f32 / b.scale as f32 * 0.625, b.img.h as f32 / b.scale as f32 * 0.625)) }
+    fn bounds(&self) -> Option<(f32, f32, f32, f32)> { let b = self.bg.as_ref()?; Some((self.pos.0 - 4.0, self.pos.1 - 4.0, b.img.w as f32 / b.scale as f32 * 0.625, b.img.h as f32 / b.scale as f32 * 0.625)) }
 
     /// Hover + click for the mouse at virtual (x, y).
-    fn update(&mut self, now: f64, (x, y): (f32, f32), pressed: bool, sounds: &mut Vec<&'static str>) -> bool {
+    pub(crate) fn update(&mut self, now: f64, (x, y): (f32, f32), pressed: bool, sounds: &mut Vec<&'static str>) -> bool {
         let inside = self.bounds().is_some_and(|(bx, by, bw, bh)| x >= bx && x < bx + bw && y >= by && y < by + bh);
         if inside != self.hover.0 {
             if inside { sounds.push("click-short") }
@@ -110,8 +116,10 @@ impl UserPanel {
         inside
     }
 
-    fn draw(&self, cv: &mut Canvas, now: f64, ratio: f32) {
+    pub(crate) fn draw(&self, cv: &mut Canvas, now: f64, ratio: f32) {
+        let (px, py) = self.pos;
         let put = |cv: &mut Canvas, sp: &Sp, x: f32, y: f32, rgb: f32, a: f32, additive: bool| {
+            let (x, y) = (x + px, y + py);
             let k = 0.625 * ratio / sp.scale as f32;
             let (w, h) = (sp.img.w as f32 * k, sp.img.h as f32 * k);
             cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: x * ratio + w / 2.0, cy: y * ratio + h / 2.0, w, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [rgb; 3], alpha: a, additive });
@@ -134,7 +142,7 @@ impl UserPanel {
         for (t, y) in [(name, -2.0), (status, 12.0)] {
             if let Some(t) = t {
                 let (iw, ih) = (t.w as f32, t.h as f32);
-                cv.cmds.push(Cmd::Sprite { img: t.clone(), cx: (48.0 * ratio).round() + iw / 2.0, cy: (y * ratio).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
+                cv.cmds.push(Cmd::Sprite { img: t.clone(), cx: ((px + 48.0) * ratio).round() + iw / 2.0, cy: ((py + y) * ratio).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
             }
         }
     }
