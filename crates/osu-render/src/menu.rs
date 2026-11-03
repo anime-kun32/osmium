@@ -217,7 +217,7 @@ pub struct Menu {
     shocks: Vec<(f64, f32)>,
     flashes: [(f64, f32, f64); 2],
     prev_mouse: (f32, f32),
-    prev_down: bool,
+    prev_buttons: i32,
     prev_t: f64,
     hover_logo: bool,
     inputs: Vec<Input>,
@@ -313,7 +313,7 @@ impl Menu {
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, last_input: now, ui_a: 1.0, tip: None, tip_lines: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
             music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, avg: 0.0, beat: i64::MIN,
-            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_down: false, prev_t: now, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now }
+            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
@@ -440,7 +440,8 @@ impl Menu {
         // activity: the mouse moved more than 5 px per frame or something was clicked
         let gate = covered || self.exit_at.is_some();
         let (buttons, keys) = if gate { (0, &[][..]) } else { (if taken { 0 } else { buttons }, keys) };
-        let down = buttons & 1 != 0;
+        // either button clicks: stable queues the same OnClick for a new left or right press
+        let buttons = buttons & 3;
         if mouse != self.prev_mouse || raw != 0 || !keys.is_empty() { self.last_input = now }
         // the cursor is hidden while covered, in Exit mode, and in the menu after 5 s without input;
         // linear fades from the current alpha
@@ -452,7 +453,7 @@ impl Menu {
         // bars layer + music controls: +0.08 per frame up to 1 while the mouse moves or within 6 s of activity,
         // else −0.001 per frame down to 0.01 (moving the mouse lights them up even while the menu stays idle)
         self.ui_a = if moved || now - self.last_active < 6000.0 { (self.ui_a + 0.08 * dtf).min(1.0) } else { (self.ui_a - 0.001 * dtf).max(0.01) };
-        let pressed = down && !self.prev_down;
+        let pressed = buttons & !self.prev_buttons != 0;
         if self.last_active > 0.0 { self.set_idle(now - self.last_active > IDLE_MS, now) }
         let par = self.parallax(now, mouse, (w, h));
         let (cx, cy) = (w as f32 / 2.0 - par.0, h as f32 / 2.0 - par.1);
@@ -533,7 +534,7 @@ impl Menu {
             if on != self.ppy.0 { self.ppy = (on, now, self.ppy_look(now).0) }
         }
         self.prev_mouse = mouse;
-        self.prev_down = down;
+        self.prev_buttons = buttons;
 
         // --- audio reactive part ---
         // music not running (paused / stopped): the logo beats every 1000 ms of game time, and the level reads as
@@ -942,8 +943,12 @@ mod tests {
         for i in 0..40 { m.update(1032.0 + i as f64 * 16.0, (565.0, 210.0), 0, &[], size, &audio, false); }
         assert_eq!(m.tier, Tier::Main);
         assert!(m.hover.iter().all(|h| !h.on), "button hovered through the logo");
-        let (sounds, _) = m.update(1700.0, (565.0, 210.0), 1, &[], size, &audio, false);
+        // right button clicks too
+        let (sounds, _) = m.update(1700.0, (565.0, 210.0), 2, &[], size, &audio, false);
         assert_eq!((m.tier, sounds), (Tier::Play, vec!["menu-play-click"]));
+        // a new press of the other button while one is held is another click
+        let (sounds, _) = m.update(1716.0, (565.0, 210.0), 3, &[], size, &audio, false);
+        assert!(!sounds.is_empty(), "no click");
     }
 
     #[test]
