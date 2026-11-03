@@ -366,12 +366,16 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
         loader.request(&sel.sets[p.0][p.1].path, true);
         *paused = false;
     } else if let Some(d) = cur.as_ref().and_then(|c| sel.sets[start].iter().position(|d| &d.path == c)) { sel.sel.1 = d }
+    // OSU_PROFILE=1: print the frames slower than 25 ms with where the time went (stderr)
+    let profile = std::env::var_os("OSU_PROFILE").is_some();
     let result = loop {
+        let f0 = Instant::now();
         win.update();
         if !win.is_open() { break None }
         let now = t0.elapsed().as_secs_f64() * 1000.0;
         let (w, h) = win.get_size();
         if w == 0 || h == 0 { std::thread::sleep(Duration::from_millis(16)); continue }
+        let mut lap = vec![("input", f0.elapsed())];
         let beat = music_beat(track.as_ref(), engine.as_ref());
         (ctx.opts.borrow_mut().beat, sel.beat) = (beat, beat);
         let taken = ctx.volume(win, volume::Mode::Select, sfx, bank);
@@ -381,6 +385,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
         if taken.keys { keys.retain(|c| !"udlr".contains(*c)) }
         if ctx.opts_took.get() { keys.clear() }
         let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse);
+        lap.push(("update", f0.elapsed()));
         if action == Action::Preview {
             if let Some(mut e) = engine.take() { e.stop() }
             if let Some(d) = sel.selected() { loader.request(&d.path, true) }
@@ -402,7 +407,16 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
         if let (Some(e), Some(t)) = (engine.as_mut(), track.as_ref()) {
             if e.song_time() > t.music.len_ms() - 200.0 { e.stop(); *engine = Some(osu_audio::Engine::start(Some(t.music.clone()), t.preview_ms)) }
         }
-        ctx.present(win, sel.draw(now, (w, h), &ctx.sprites));
+        lap.push(("audio", f0.elapsed()));
+        let cv = sel.draw(now, (w, h), &ctx.sprites);
+        lap.push(("draw", f0.elapsed()));
+        ctx.present(win, cv);
+        lap.push(("present", f0.elapsed()));
+        if profile && f0.elapsed() > Duration::from_millis(25) {
+            let mut prev = Duration::ZERO;
+            eprintln!("slow frame {:.1} ms ({action:?}): {}", f0.elapsed().as_secs_f64() * 1e3,
+                lap.iter().map(|(n, t)| { let d = *t - prev; prev = *t; format!("{n} {:.1}", d.as_secs_f64() * 1e3) }).collect::<Vec<_>>().join(", "));
+        }
         std::thread::sleep(Duration::from_millis(2));
     };
     *sets = std::mem::take(&mut sel.sets);
