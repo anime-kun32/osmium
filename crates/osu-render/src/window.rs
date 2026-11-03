@@ -176,6 +176,8 @@ impl Window {
     pub fn wheel(&self) -> f32 { self.st.wheel }
     pub fn typed(&self) -> &str { &self.st.typed }
     pub fn set_title(&self, t: &str) { if let Some(g) = &self.st.gl { g.window.set_title(t) } }
+    /// Borderless fullscreen on the current monitor, or windowed.
+    pub fn set_fullscreen(&self, on: bool) { if let Some(g) = &self.st.gl { g.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None))) } }
 
     /// Draw the list and read the frame back (0x00RRGGBB rows, top first) without presenting it; for comparing against `Canvas::raster`.
     pub fn capture(&mut self, cv: &Canvas) -> Vec<u32> {
