@@ -11,7 +11,7 @@ mod view;
 use osu_render::window::{KeyCode as Key, Window};
 use osu_assets::{Resources, SkinLookup};
 use osu_beatmap::judge::{Input, Opts, Session};
-use osu_render::bindings::{DISABLE_MOUSE, OSU_LEFT, OSU_RIGHT, PAUSE, VOLUME_DOWN, VOLUME_UP};
+use osu_render::bindings::{DISABLE_MOUSE, OSU_LEFT, OSU_RIGHT, PAUSE, SKIP, VOLUME_DOWN, VOLUME_UP};
 use osu_render::{menu, notification::{self, Notifications}, options::{self, Options}, volume::{self, Volume}, Scene};
 use std::{cell::RefCell, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
 
@@ -610,7 +610,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
 
     let mut session = Session::new(&bm, mods, Opts::default());
     let first = bm.hit_objects.first().map_or(0, |o| o.time);
-    let song_start = (first - 2000) as f64;
+    // the play starts at −lead-in; a long intro gets a skip button instead of being cut
+    let preempt = first - session.t_start - 1;
+    let song_start = osu_render::skip::song_start(&bm, preempt);
+    let mut skip = osu_render::skip::target(&bm, song_start, preempt).map(|tg| osu_render::skip::Skip::new(&ctx.skin(), tg, ctx.t0.elapsed().as_secs_f64() * 1000.0));
+    let song_start = song_start as f64;
     let music = bm.general.get("AudioFilename").and_then(|f| osu_audio::Music::open(&map_path.parent().unwrap().join(f)));
     if music.is_none() { eprintln!("warning: no music decoded (ffmpeg / AudioFilename)") }
     ctx.play_warnings(win, music.is_none());
@@ -745,6 +749,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
             if let Some(mut cv) = rx.try_iter().last() {
                 // the playfield's cursor stays where it was; the live one goes over the pause screen
                 if let Some(c) = cv.cursor { cv.cmds.truncate(c) }
+                if let Some(s) = &skip { s.draw(&mut cv, now) }
                 pause.draw(&mut cv, now);
                 osu_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
                 ctx.present(win, cv);
@@ -754,6 +759,19 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
             drop(sl);
             std::thread::sleep(Duration::from_millis(1));
             continue;
+        }
+        if let Some(s) = skip.as_mut().filter(|_| fail.is_none() && !ctx.fading_out()) {
+            let buttons = if taken.mouse { 0 } else { win.mouse_buttons() };
+            let click = buttons & !prev_buttons != 0 || win.is_xna_pressed(left) || win.is_xna_pressed(right);
+            prev_buttons = buttons;
+            let key = !taken.keys && win.is_xna_pressed(ctx.opts.borrow().binds.key(SKIP));
+            if s.update(now, t, (mx, my), click, key, (w, h), (rng() % 301) as f64) {
+                // Menuhit, seek to the skip point + rand(−80, 90)
+                play_ui(&["menuhit"]);
+                let to = (s.target + (rng() % 171) as i32 - 80) as f64;
+                engine = osu_audio::Engine::start(music.clone(), to + osu_audio::engine::PRE_MS);
+                floor = to;
+            }
         }
         let (x, y) = Scene::screen_to_field(mx, my, w, h);
         let keys = if ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) { 0 } else { win.mouse_buttons() } | (win.is_xna_down(left) as i32) * 5 | (win.is_xna_down(right) as i32) * 10;
@@ -813,6 +831,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
                 osu_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
                 cv.cmds.extend(tail.into_iter().filter(|c| matches!(c, osu_render::draw::Cmd::Bloom { .. })));
             }
+            if let Some(s) = &skip { s.draw(&mut cv, now) }
             ctx.present(win, cv);
             frames += 1
         }

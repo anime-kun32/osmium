@@ -30,6 +30,7 @@ pub const OSU_LEFT: usize = 2;
 pub const OSU_RIGHT: usize = 3;
 const TAIKO: [usize; 4] = [6, 7, 8, 9];
 pub const PAUSE: usize = 18;
+pub const SKIP: usize = 19;
 pub const VOLUME_UP: usize = 29;
 pub const VOLUME_DOWN: usize = 30;
 pub const DISABLE_MOUSE: usize = 31;

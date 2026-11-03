@@ -20,6 +20,7 @@ pub mod pause;
 pub mod playbg;
 pub mod select;
 pub mod skinned;
+pub mod skip;
 pub mod slider_body;
 pub mod title;
 pub mod tooltip;
