@@ -57,6 +57,7 @@ impl PlayBg {
         }
         if let Some(title) = &self.title { under.extend(title.cmds(t, w, h, self.dark)) }
         if let Some(c) = cv.cursor.as_mut() { *c += under.len() }
+        cv.under = under.len();
         cv.cmds.splice(0..0, under);
     }
 }

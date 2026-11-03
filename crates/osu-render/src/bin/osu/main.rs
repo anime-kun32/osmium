@@ -46,7 +46,9 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: Arc<osu_
     ui_last: std::cell::Cell<f64>, /// menu / song-select sounds, decoded once (`Bank::preload`)
     bank: osu_audio::Bank<'a>,
     /// song select's beatmap list: scanned on a thread from startup (stable reads osu!.db at boot, not when song select opens), kept across plays
-    sets: RefCell<Vec<Vec<osu_render::select::Diff>>>, scan: std::cell::Cell<Option<std::thread::JoinHandle<Vec<Vec<osu_render::select::Diff>>>>> }
+    sets: RefCell<Vec<Vec<osu_render::select::Diff>>>,
+    /// song select after Play and its clock's origin, drawn under the player for its 1000 ms outro (`select::SongSelect::start_play`)
+    outro: RefCell<Option<(osu_render::select::SongSelect, Instant)>>, scan: std::cell::Cell<Option<std::thread::JoinHandle<Vec<Vec<osu_render::select::Diff>>>>> }
 
 /// Track switches off the game thread. Stable opens the audio as a BASS stream (`BASS_StreamCreateFileUser`, decode on
 /// demand), a few ms on the game thread; `menu::load_track` decodes the whole song with ffmpeg (50-200 ms), so it runs here. The newest
@@ -250,7 +252,7 @@ fn main() {
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
     let ctx = Ctx { inst, builtin: &builtin, sprites: Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites")), mods, vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), ui_sfx: osu_audio::Engine::start(None, 0.0), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), opts: RefCell::new(opts),
         dialogs: RefCell::new(osu_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osu_render::keybinds::KeyBindings::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), bank: osu_audio::Bank::new(None, None, &builtin),
-        sets: Default::default(),
+        sets: Default::default(), outro: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osu_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(&["welcome", "seeya", "menuhit", "menuclick", "menuback", "heartbeat", "menu-play-click", "menu-edit-click", "menu-freeplay-click",
@@ -516,7 +518,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
         if let Some(id) = ctx.dialog_pick.take() { beatmap_option(ctx, &mut sel, id, h as f32) }
         match action {
             Action::Options => if let Some(d) = sel.selected() { ctx.dialogs.borrow_mut().show(beatmap_options(ctx, d)) }
-            Action::Play => { leaving = Some(sel.selected().map(|d| d.path.clone())); ctx.fade_out(false) }
+            // no fade: the player starts at once over the song select's outro (`ChangeMode(Play, false, 1000)`)
+            Action::Play => if let Some(p) = sel.selected().map(|d| d.path.clone()) { sel.start_play(now); break Some(p) }
             Action::Back => { leaving = Some(None); ctx.fade_out(false) }
             _ => {}
         }
@@ -538,7 +541,10 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
         }
         std::thread::sleep(Duration::from_millis(2));
     };
-    *sets = std::mem::take(&mut sel.sets);
+    if result.is_some() {
+        *sets = sel.sets.clone();
+        *ctx.outro.borrow_mut() = Some((sel, t0));
+    } else { *sets = std::mem::take(&mut sel.sets) }
     result
 }
 
@@ -690,6 +696,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let verbose = std::env::var_os("OSU_PLAY_STATS").is_some();
     let quit_at: i32 = std::env::var("OSU_PLAY_QUIT_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(i32::MAX); // test hook: leave at this song time
     ctx.fade_in();
+    let mut outro = ctx.outro.borrow_mut().take();
     // Esc pauses (leaves once failed / finished / auto, or with the quit hook); the play ends once the screen is black
     while win.is_open() && !ctx.faded() {
         win.update();
@@ -845,6 +852,16 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 cv.cmds.extend(tail.into_iter().filter(|c| matches!(c, osu_render::draw::Cmd::Bloom { .. })));
             }
             if let Some(s) = &skip { s.draw(&mut cv, now) }
+            // song select's outro goes between the background and the playfield (stable draws the old screen before the new one)
+            if let Some((o, o_t0)) = outro.as_mut() {
+                let now = o_t0.elapsed().as_secs_f64() * 1000.0;
+                if o.outro_done(now) { outro = None } else {
+                    let under = o.draw(now, (cv.w, cv.h), &ctx.sprites).cmds;
+                    if let Some(c) = cv.cursor.as_mut() { *c += under.len() }
+                    let at = cv.under;
+                    cv.cmds.splice(at..at, under);
+                }
+            }
             ctx.present(win, cv);
             frames += 1
         }

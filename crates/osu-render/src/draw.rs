@@ -25,10 +25,12 @@ pub const BLOOM_TAPS: [(f32, f32); 13] = [(0.0, 0.0), (-0.326212, -0.405805), (-
 pub struct Canvas { pub w: usize, pub h: usize, /// 0x00RRGGBB
     pub clear: u32, pub cmds: Vec<Cmd>,
     /// index of the first cursor command, so overlays drawn later can go underneath it
-    pub cursor: Option<usize> }
+    pub cursor: Option<usize>,
+    /// commands below this index are the background layer (`playbg`); a screen fading out on top of it goes right after
+    pub under: usize }
 
 impl Canvas {
-    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![], cursor: None } }
+    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![], cursor: None, under: 0 } }
 
     /// Axis-aligned rectangle (top-left x0, y0) of flat colour.
     pub fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, rgb: [f32; 3], alpha: f32, additive: bool) {

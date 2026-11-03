@@ -16,6 +16,7 @@ use osu_assets::{Image, Resources, SkinLookup};
 use osu_beatmap::judge::Input;
 use std::{collections::HashMap, path::{Path, PathBuf}, sync::{mpsc, Arc}};
 
+#[derive(Clone)]
 pub struct Diff {
     pub path: PathBuf, pub title: String, pub artist: String, pub creator: String, pub version: String,
     /// background image and `Data/bt/<set>l.jpg` thumbnail, if present
@@ -214,6 +215,8 @@ pub struct SongSelect {
     /// leaderboard refresh: the selected difficulty changed at `lb_at`
     lb_at: f64, lb_for: (usize, usize),
     user: crate::menu::UserPanel,
+    /// Play started: wall ms and the big mode icon's alpha then; the screen only draws its outro from here
+    started: Option<(f64, f32)>,
 }
 
 impl SongSelect {
@@ -239,8 +242,22 @@ impl SongSelect {
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel,
             // the user panel sits right of the options button (x after the buttons + 96, y 429)
-            user: crate::menu::UserPanel::new(skin, res, (0.0, 429.0)) })
+            user: crate::menu::UserPanel::new(skin, res, (0.0, 429.0)), started: None })
     }
+
+    /// Starting the map: stable switches to Play at once (`ChangeMode(Play, false, 1000)`, no black
+    /// fade) and keeps drawing this screen under the player for 1000 ms while its outro runs (`draw` after this call).
+    pub fn start_play(&mut self, now: f64) { self.started = Some((now, self.mode_alpha(now))) }
+    /// The outro is over (stable disposes the screen 1000 ms after the switch).
+    pub fn outro_done(&self, now: f64) -> bool { self.started.is_some_and(|(s, _)| now - s >= 1000.0) }
+
+    /// beat phase 0..1 of the music clock (1000 ms cycles without one)
+    fn beat_phase(&self, now: f64) -> f32 {
+        let (num, len) = match self.clock { Some((t, off, bl)) if t - off > 0.0 && bl > 0.0 => ((t - off) % bl, bl), _ => (now.rem_euclid(1000.0), 1000.0) };
+        (num / len) as f32
+    }
+    /// the big mode icon's alpha, set every frame until Play: (80 − 30·beat phase)/255
+    fn mode_alpha(&self, now: f64) -> f32 { (80.0 - 30.0 * self.beat_phase(now)) / 255.0 }
 
     pub fn selected(&self) -> Option<&Diff> { self.sets.get(self.sel.0)?.get(self.sel.1) }
 
@@ -660,12 +677,30 @@ impl SongSelect {
             let s = (w as f32 / img.w as f32).max(h as f32 / img.h as f32);
             cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w as f32 / 2.0, cy: h as f32 / 2.0, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha, additive: false });
         };
-        cover(&mut cv, &bg, if self.bg_old.is_some() { (age / 50.0).clamp(0.0, 1.0) as f32 } else { 1.0 });
-        if let Some(o) = &self.bg_old { cover(&mut cv, o, 1.0 - (age / 250.0) as f32) }
-        // the play mode's big icon in the middle (depth 0.12, additive): alpha (80 − 30·beat phase)/255 every frame
-        let (num, len) = match self.clock { Some((t, off, bl)) if t - off > 0.0 && bl > 0.0 => ((t - off) % bl, bl), _ => (now.rem_euclid(1000.0), 1000.0) };
-        let beat = (num / len) as f32;
-        if let Some(m) = self.tex.mode_big.clone() { put_add(&mut cv, &m, vw / 2.0, 240.0, (0.5, 0.5), 1.0, WHITE, (80.0 - 30.0 * beat) / 255.0, r) }
+        // the background is global in stable: during the outro the player's own one is underneath
+        let out = self.started.map(|(s, a0)| ((now - s).max(0.0), a0));
+        if out.is_none() {
+            cover(&mut cv, &bg, if self.bg_old.is_some() { (age / 50.0).clamp(0.0, 1.0) as f32 } else { 1.0 });
+            if let Some(o) = &self.bg_old { cover(&mut cv, o, 1.0 - (age / 250.0) as f32) }
+        }
+        // the play mode's big icon in the middle (depth 0.12, additive, colour (255,255,255,70)): alpha (80 − 30·beat phase)/255
+        // every frame, × the colour's alpha 70/255 (pSprite multiplies it when 0 < A < 255).
+        // On Play: FadeColour → SkyBlue over 1000 ms (A 70 → 255 too, so it brightens while fading), FadeOut 1000,
+        // Scale 1 → 2 (out) and Rotation 0 → 1 rad (in) over 4000.
+        let beat = self.beat_phase(now);
+        if let Some(m) = self.tex.mode_big.clone() {
+            let (rgb, alpha, scale, ang) = match out {
+                None => (WHITE, self.mode_alpha(now) * 70.0 / 255.0, 1.0, 0.0),
+                Some((dt, a0)) => {
+                    let (p, q) = ((dt / 1000.0).min(1.0) as f32, (dt / 4000.0).min(1.0) as f32);
+                    let a = 70.0 + 185.0 * p;
+                    (lerp_c(WHITE, [135.0, 206.0, 235.0], p), a0 * (1.0 - p) * if a < 255.0 { a / 255.0 } else { 1.0 }, 1.0 + crate::skinned::ease_out(q), q * q)
+                }
+            };
+            let n = cv.cmds.len();
+            put_add(&mut cv, &m, vw / 2.0, 240.0, (0.5, 0.5), scale, rgb, alpha, r);
+            if let Some(Cmd::Sprite { ang: a, .. }) = cv.cmds.get_mut(n) { *a = ang }
+        }
         // stars (same layer, depth 0.111, additive): field 8 from x −100 to −100 + distance (so leftwards from off the right edge), scale 0.8 · 1 → 2,
         // alpha 1 → 0, rotation, all over 1000 ms easing out
         if let Some(st) = self.tex.star2.clone() {
@@ -676,6 +711,8 @@ impl SongSelect {
                 cv.cmds.push(Cmd::Sprite { img: st.img.clone(), cx: (vw + 100.0 - dx * e) * r, cy: y * r, w: sw, h: sh, ang: r0 + (r1 - r0) * e, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0 - e, additive: true });
             }
         }
+        // outro: carousel and leaderboard FadeOut(500)
+        let fade500 = out.map_or(1.0, |(dt, _)| 1.0 - (dt / 500.0).min(1.0) as f32);
         let scroll = self.scroll as f32;
         let rows = self.rows();
         let range = Self::row_ys(&rows).1;
@@ -683,14 +720,15 @@ impl SongSelect {
             let pk = self.pk(k);
             let Some(mut p) = self.panels.get(&pk).copied() else { continue };
             let sel = k.1.is_some_and(|d| (k.0, d) == self.sel);
-            self.draw_panel(&mut cv, now, k, &mut p, scroll, 1.0, sel, vw, true);
+            self.draw_panel(&mut cv, now, k, &mut p, scroll, fade500, sel, vw, true);
             if let Some(q) = self.panels.get_mut(&pk) { q.thumb = p.thumb }
         }
         // leaderboard: offline, stable forces Local Ranking (false); with no local scores it shows
         // `selection-norecords` at (118, 170), fading in and moving 30 down over 400 ms.
         // shortcut: local scores from scores.db are not listed (the port writes none); upgrade with the score rows.
         let lb = ((now - self.lb_at) / 400.0).clamp(0.0, 1.0) as f32;
-        if let Some(n) = self.tex.norecords.clone() { put(&mut cv, &n, 118.0, 170.0 + 30.0 * crate::skinned::ease_out(lb), (0.5, 0.5), 1.0, WHITE, lb, r) }
+        if let Some(n) = self.tex.norecords.clone() { put(&mut cv, &n, 118.0, 170.0 + 30.0 * crate::skinned::ease_out(lb), (0.5, 0.5), 1.0, WHITE, lb * fade500, r) }
+        let chrome = cv.cmds.len();
         // the screen's sprites, by depth: black strip behind the top bar (built-in top only, depth 0), search backdrop (0.69), bars (0.7)
         if self.tex.top_builtin { cv.rect(0.0, 0.0, w as f32, 60.625 * r - 10.0 * r, [0.0; 3], 1.0, false) }
         self.draw_search_bg(&mut cv, now, vw);
@@ -705,8 +743,10 @@ impl SongSelect {
         self.draw_tabs(&mut cv, now, vw);
         // scrollbar (moved): 3 wide at the right edge, track y 73..403 black α128, thumb 20 high at 73 + 310·progress
         let f = if range > 0.0 { (self.scroll / range).clamp(0.0, 1.0) as f32 } else { 0.0 };
-        cv.rect((vw - 3.0) * r, 73.0 * r, w as f32, 403.0 * r, [0.0; 3], 128.0 / 255.0, false);
-        cv.rect((vw - 3.0) * r, (73.0 + 310.0 * f) * r, w as f32, (93.0 + 310.0 * f) * r, [255.0; 3], 1.0, false);
+        // (outro: FadeOut(100))
+        let fade100 = out.map_or(1.0, |(dt, _)| 1.0 - (dt / 100.0).min(1.0) as f32);
+        cv.rect((vw - 3.0) * r, 73.0 * r, w as f32, 403.0 * r, [0.0; 3], 128.0 / 255.0 * fade100, false);
+        cv.rect((vw - 3.0) * r, (73.0 + 310.0 * f) * r, w as f32, (93.0 + 310.0 * f) * r, [255.0; 3], fade100, false);
         // osu! cookie, field 8 (40, 450) from the right, pulsing over each beat (OutQuad; 1000 ms cycles without a beat): one
         // shrinks 0.45 → 0.4, a copy grows 0.45 → 0.49 fading 0.7 → 0; the hover one at 0.55 (fade 0.01 → 1, 100 ms)
         if let Some(c) = self.tex.cookie.clone() {
@@ -733,6 +773,13 @@ impl SongSelect {
         self.draw_drops(&mut cv, now, vw);
         self.user.draw(&mut cv, now, r);
         self.back.draw(&mut cv, now, 1.0);
+        if let Some((dt, _)) = out {
+            // the main sprite manager's sprites: MoveToRelative (0, ±110) over 800 ms, easing out, up when
+            // above y 240, down below. Those are the bars, buttons, texts, cookie, back button and user panel.
+            // shortcut: decided per draw command by its centre, stable uses each sprite's position
+            slide(&mut cv.cmds[chrome..], 110.0 * crate::skinned::ease_out((dt / 800.0) as f32) * r, 240.0 * r);
+            return cv // the player draws its own cursor
+        }
         draw_cursor_inputs(&mut cv, sprites, &self.inputs, now as i32, r, |x, y| (x, y));
         cv
     }
@@ -881,6 +928,20 @@ fn decode_file(p: &Path) -> Option<Arc<Image>> {
 }
 
 
+/// Moves draw commands centred above `mid` up by `d` px, the others down.
+fn slide(cmds: &mut [Cmd], d: f32, mid: f32) {
+    for c in cmds {
+        match c {
+            Cmd::Sprite { cy, .. } => *cy += if *cy > mid { d } else { -d },
+            Cmd::Tris { pts, .. } if !pts.is_empty() => {
+                let dy = if pts.iter().map(|p| p.1).sum::<f32>() / pts.len() as f32 > mid { d } else { -d };
+                pts.iter_mut().for_each(|p| p.1 += dy);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn col_at(c: &([f32; 3], [f32; 3], f64, f64), now: f64) -> [f32; 3] {
     let f = if c.3 <= 0.0 { 1.0 } else { ((now - c.2) / c.3).clamp(0.0, 1.0) as f32 };
     lerp_c(c.0, c.1, f)
@@ -968,6 +1029,16 @@ pub(crate) fn wrapped_text(font: &fontdue::Font, s: &str, px: f32, max: Option<f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outro_slides_top_up_bottom_down() {
+        let img = Arc::new(Image { w: 1, h: 1, rgba: vec![255; 4] });
+        let sp = |cy| Cmd::Sprite { img: img.clone(), cx: 0.0, cy, w: 1.0, h: 1.0, ang: 0.0, uv: [0.0; 4], tint: [1.0; 3], alpha: 1.0, additive: false };
+        let mut c = vec![sp(10.0), sp(400.0), Cmd::Tris { pts: vec![(0.0, 300.0), (1.0, 300.0), (0.0, 310.0)], rgb: [0.0; 3], alpha: 1.0, additive: false }];
+        slide(&mut c, 110.0, 240.0);
+        let ys: Vec<f32> = c.iter().map(|c| match c { Cmd::Sprite { cy, .. } => *cy, Cmd::Tris { pts, .. } => pts[0].1, _ => 0.0 }).collect();
+        assert_eq!(ys, [-100.0, 510.0, 410.0]);
+    }
 
     #[test]
     fn row_layout_matches_stable() {
