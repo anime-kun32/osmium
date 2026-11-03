@@ -974,8 +974,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             }
             if fail.is_some() || t > session.t_end { done = true }
         }
-        // once the play is over (failed or finished) the session takes no input, but the cursor still follows the mouse
-        if done && paused_at.is_none() {
+        // once the play is over (failed or finished) the session takes no input, but the cursor still follows the mouse; same before the
+        // start (Visual Settings open), where song time stands still and the playfield's trail would never fade
+        if (done || !started) && paused_at.is_none() {
             hist.push(Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } | win.is_xna_down(left) as i32 * 5 | win.is_xna_down(right) as i32 * 10 });
             hist.retain(|i| i.t >= now as i32 - 600);
         }
@@ -997,7 +998,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         }
         if let Some(mut cv) = rx.try_iter().last() {
             // after the fail / the end the playfield stops taking input, but stable's cursor still follows the mouse: swap in the live one (keeping the bloom pass)
-            if let (Some(c), true) = (cv.cursor, done) {
+            if let (Some(c), true) = (cv.cursor, done || !started) {
                 let tail = cv.cmds.split_off(c);
                 osu_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
                 cv.cmds.extend(tail.into_iter().filter(|c| matches!(c, osu_render::draw::Cmd::Bloom { .. })));
