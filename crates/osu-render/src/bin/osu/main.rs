@@ -622,8 +622,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
     let (slot_r, quit) = (slot.clone(), Arc::new(AtomicBool::new(false)));
     let quit_r = quit.clone();
     let sprites = ctx.sprites.clone();
+    let bg_path = bm.background.as_ref().map(|f| map_path.parent().unwrap().join(f));
+    let (dim_level, no_fun, breaks) = (ctx.opts.borrow().cfg.num("DimLevel", 80.0), ctx.opts.borrow().cfg.bool("IHateHavingFun", false), bm.breaks.clone());
+    let t0 = ctx.t0;
     let renderer = std::thread::spawn(move || {
         let mut scene = scene;
+        // decoded here, off the input thread (the screen is still fading in)
+        let img = bg_path.and_then(|p| std::fs::read(p).ok()).and_then(|b| osu_assets::decode_png(&b).or_else(|| osu_assets::decode_jpeg(&b))).map(Arc::new);
+        let mut bg = osu_render::playbg::PlayBg::new(img, &scene, breaks, dim_level, no_fun);
         while !quit_r.load(Relaxed) {
             let Some((j, t, fail, bloom)) = slot_r.lock().unwrap().take() else { std::thread::sleep(Duration::from_millis(1)); continue };
             scene.update(j);
@@ -631,6 +637,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
             if w == 0 || h == 0 { continue }
             // the draw list is recorded here; the main thread (which owns the GL context) only submits it
             let mut cv = scene.draw_skinned_failing(t, w, h, &sprites, fail);
+            bg.draw(&mut cv, t, t0.elapsed().as_secs_f64() * 1000.0);
             // low HP: real HP < 40 re-draws the frame through the bloom shader, red + (40 − shown HP) / 160;
             // while failing the blur widens with the dropping frequency (0.006 · (44100 − freq) / 44100). shortcut: alpha 1 (stable's static starts
             // at 0.2 and is set to 1 by the first low-HP frame, so a fail straight from HP ≥ 40 in the first play of a session fades its blur in)

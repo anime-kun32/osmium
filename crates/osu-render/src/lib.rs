@@ -17,6 +17,7 @@ pub mod notice;
 pub mod notification;
 pub mod options;
 pub mod pause;
+pub mod playbg;
 pub mod select;
 pub mod skinned;
 pub mod slider_body;

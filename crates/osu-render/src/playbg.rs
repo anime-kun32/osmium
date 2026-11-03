@@ -1,0 +1,79 @@
+//! The beatmap background during play and its dim. Stable's storyboard update eases a
+//! dim percentage each frame by 1/15 of the gap toward `DimLevel` (cfg, default 80), or toward `DimLevel − 30` (min 0; plain `DimLevel`
+//! with cfg IHateHavingFun) while "breaking": before first object − preempt, after last object end + the 50 window, inside a `[Events]`
+//! break. Kiai start drops it to the break level at once (a flash), eased back.
+//! The background manager's brightness = 1 − dim/100; its darkness eases to 1 − brightness by Δ·min(1, frame ratio)·0.1 a frame
+//! (0.1 while playing), starting from song select's 0.4, and the sprite is drawn at colour·(1 − darkness),
+//! not at all from 0.99. Cover-scaled like song select's.
+//! Not ported: video (its alpha scales the brightness), storyboards, break letterbox bars, combo-burst / pass-fail-layer lightening, Cinema's dim 0.
+use crate::draw::{Canvas, Cmd};
+use crate::Scene;
+use osu_assets::Image;
+use std::sync::Arc;
+
+pub struct PlayBg {
+    img: Option<Arc<Image>>,
+    level: f32,
+    break_level: f32,
+    /// breaking before this / after `outro`; `[Events]` breaks
+    intro: i32, outro: i32, breaks: Vec<(i32, i32)>,
+    kiai_starts: Vec<i32>,
+    /// storyboard dim (percent), background darkness, last song time / wall ms
+    dim: f32, dark: f32, last: Option<(i32, f64)>,
+}
+
+impl PlayBg {
+    pub fn new(img: Option<Arc<Image>>, scene: &Scene, breaks: Vec<(i32, i32)>, dim_level: f64, i_hate_fun: bool) -> Self {
+        let level = dim_level.clamp(0.0, 100.0) as f32;
+        let has_objs = !scene.objs.is_empty();
+        Self { img, level, break_level: if i_hate_fun { level } else { (level - 30.0).max(0.0) },
+            intro: if has_objs { scene.span.0 - scene.preempt } else { i32::MAX }, outro: if has_objs { scene.span.1 + scene.windows.2 } else { i32::MAX },
+            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None }
+    }
+
+    fn breaking(&self, t: i32) -> bool { t <= self.intro || t > self.outro || self.breaks.iter().any(|b| (b.0..=b.1).contains(&t)) }
+
+    /// One frame at song time `t`, wall ms `now`: steps the dim and puts the background under everything already in `cv`.
+    pub fn draw(&mut self, cv: &mut Canvas, t: i32, now: f64) {
+        let (lt, lnow) = self.last.unwrap_or((t, now));
+        if self.kiai_starts.iter().any(|&k| lt < k && k <= t) { self.dim -= (self.dim - self.break_level).ceil() }
+        let brk = self.breaking(t);
+        // shortcut: above the dim level stable eases toward it even in a break; only reachable by changing DimLevel mid-play (not possible here)
+        let target = if brk { self.break_level } else { self.level };
+        self.dim += (target - self.dim) / 15.0;
+        let want = self.dim / 100.0;
+        let d = want - self.dark;
+        self.dark = if d.abs() > 0.001 { self.dark + d * ((now - lnow) / (1000.0 / 60.0)).clamp(0.0, 1.0) as f32 * 0.1 } else { want };
+        self.last = Some((t, now));
+        let Some(img) = self.img.clone().filter(|_| self.dark < 0.99) else { return };
+        let (w, h) = (cv.w as f32, cv.h as f32);
+        let s = (w / img.w as f32).max(h / img.h as f32);
+        cv.cmds.insert(0, Cmd::Sprite { cx: w / 2.0, cy: h / 2.0, w: img.w as f32 * s, h: img.h as f32 * s, img, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.dark; 3], alpha: 1.0, additive: false });
+        if let Some(c) = cv.cursor.as_mut() { *c += 1 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dim_follows_breaks_and_kiai() {
+        let bm = osu_beatmap::parse("[Difficulty]\nApproachRate:5\nOverallDifficulty:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n5000,-100,4,1,0,100,0,1\n[HitObjects]\n256,192,3000,1,0\n256,192,20000,1,0\n");
+        let scene = Scene::new(&bm, 0);
+        let img = Arc::new(Image { w: 2, h: 2, rgba: vec![255; 16] });
+        let mut bg = PlayBg::new(Some(img), &scene, vec![(8000, 12000)], 80.0, false);
+        let run = |bg: &mut PlayBg, t0: i32, t1: i32| { for t in (t0..t1).step_by(16) { bg.draw(&mut Canvas::new(4, 4, 0), t, t as f64) } };
+        run(&mut bg, 0, 1500);
+        assert!((bg.dim - 50.0).abs() < 0.5, "intro eases to the break level, got {}", bg.dim);
+        run(&mut bg, 1500, 4900);
+        assert!((bg.dim - 80.0).abs() < 0.5 && (bg.dark - 0.8).abs() < 0.01, "play: dim level, got {} / {}", bg.dim, bg.dark);
+        run(&mut bg, 4900, 5030);
+        assert!(bg.dim < 70.0, "kiai start flashes toward the break level, got {}", bg.dim);
+        run(&mut bg, 5030, 10000);
+        assert!((bg.dim - 50.0).abs() < 0.5, "break, got {}", bg.dim);
+        let mut cv = Canvas::new(4, 4, 0);
+        bg.draw(&mut cv, 10000, 10000.0);
+        assert!(matches!(&cv.cmds[0], Cmd::Sprite { tint, .. } if (tint[0] - 0.5).abs() < 0.01));
+    }
+}
