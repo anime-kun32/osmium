@@ -1,6 +1,6 @@
 //! Title screen / main menu (main menu, logo visualiser and music controls).
 //! Field 10 coordinates are 640x480 units with the origin at the window centre (`x * ratio`, ratio = h / 480); sprites use the usual 0.625 scale.
-//! Nothing of the online side (profile panel, osu!direct, tips, news) is ported.
+//! Nothing of the online side (osu!direct, tips, news) is ported; the user panel is a signed-out placeholder (`UserPanel`).
 use crate::draw::{Canvas, Cmd};
 use crate::skinned::{blit, blit_mode, blit_rot, draw_cursor_inputs, ease_out, Sp, Sprites};
 use osu_assets::{Image, Resources, SkinLookup};
@@ -59,7 +59,7 @@ pub fn intro_track(res: &[&Resources]) -> Option<Track> {
 /// Everything the menu reads from the audio side each frame.
 pub struct Audio<'a> { pub track: Option<&'a Track>, pub song_ms: f64, pub playing: bool }
 
-pub struct MenuSprites { logo: Sp, shock: Sp, flash: Option<Sp>, star: Option<Sp>, copyright: Option<Sp>, welcome: Option<Sp>, vis: Option<Sp>, buttons: Vec<(&'static str, Tier, f32, Sp, Sp)>, bg: Arc<Image> }
+pub struct MenuSprites { logo: Sp, shock: Sp, flash: Option<Sp>, star: Option<Sp>, copyright: Option<Sp>, welcome: Option<Sp>, vis: Option<Sp>, buttons: Vec<(&'static str, Tier, f32, Sp, Sp)>, bg: Arc<Image>, user: UserPanel }
 
 impl MenuSprites {
     /// `bg_index` 1..=7: the `menu-background-N` JPEG used behind everything.
@@ -72,7 +72,66 @@ impl MenuSprites {
             buttons: [btn("play", Tier::Main, -125.0), btn("edit", Tier::Main, -60.0), btn("options", Tier::Main, 5.0), btn("exit", Tier::Main, 70.0),
                 btn("freeplay", Tier::Play, -92.5), btn("multiplayer", Tier::Play, -27.5), btn("back", Tier::Play, 37.5)].into_iter().collect::<Option<Vec<_>>>()?,
             bg: Arc::new(bg),
+            user: UserPanel { bg: get("user-bg"), levelbar_bg: get("levelbar-bg"),
+                font: res.iter().find_map(|r| r.bytes("Aller")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
+                text: Default::default(), hover: (false, f64::MIN) },
         })
+    }
+}
+
+/// The user panel, signed out (called by the menu at (0, 0), large layout): `user-bg` at
+/// (-4, -4) coloured (1, 1, 1) α 200, "Guest" 14 pt at (48, -2), "Click to sign in!" 10 pt at (48, 12), `levelbar-bg` α 0.4 with origin
+/// (-120, -62) and an empty `levelbar` (level 0). A guest has no avatar (null URL) and no rank text; `user-border` is not drawn in this
+/// layout (skips its draw). Hover: bg colour +40 per channel over 200 ms and "click-short"; click: "click-short-confirm".
+/// shortcut: no login, the click only plays the sound; upgrade when there is an online side.
+pub struct UserPanel { bg: Option<Sp>, levelbar_bg: Option<Sp>, font: Option<fontdue::Font>,
+    /// rendered texts for a window height: (h, name, status)
+    text: std::cell::RefCell<Option<(usize, Option<Arc<Image>>, Option<Arc<Image>>)>>,
+    /// (hovered, since)
+    hover: (bool, f64) }
+
+impl UserPanel {
+    /// `user-bg` box in virtual units
+    fn bounds(&self) -> Option<(f32, f32, f32, f32)> { let b = self.bg.as_ref()?; Some((-4.0, -4.0, b.img.w as f32 / b.scale as f32 * 0.625, b.img.h as f32 / b.scale as f32 * 0.625)) }
+
+    /// Hover + click for the mouse at virtual (x, y).
+    fn update(&mut self, now: f64, (x, y): (f32, f32), pressed: bool, sounds: &mut Vec<&'static str>) -> bool {
+        let inside = self.bounds().is_some_and(|(bx, by, bw, bh)| x >= bx && x < bx + bw && y >= by && y < by + bh);
+        if inside != self.hover.0 {
+            if inside { sounds.push("click-short") }
+            self.hover = (inside, now);
+        }
+        if inside && pressed { sounds.push("click-short-confirm") }
+        inside
+    }
+
+    fn draw(&self, cv: &mut Canvas, now: f64, ratio: f32) {
+        let put = |cv: &mut Canvas, sp: &Sp, x: f32, y: f32, rgb: f32, a: f32, additive: bool| {
+            let k = 0.625 * ratio / sp.scale as f32;
+            let (w, h) = (sp.img.w as f32 * k, sp.img.h as f32 * k);
+            cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: x * ratio + w / 2.0, cy: y * ratio + h / 2.0, w, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [rgb; 3], alpha: a, additive });
+        };
+        if let Some(b) = &self.bg {
+            let p = ((now - self.hover.1) / 200.0).clamp(0.0, 1.0) as f32;
+            let c = if self.hover.0 { 1.0 + 40.0 * p } else { 41.0 - 40.0 * p };
+            // additive: invisible at rest, a grey box on hover (titlescreen.png shows no dark box; blend mode not found in the code)
+            put(cv, b, -4.0, -4.0, c / 255.0, 200.0 / 255.0, true);
+        }
+        // origin (-120, -62) texture px: the top-left sits at +(120, 62) · 0.625
+        if let Some(l) = &self.levelbar_bg { put(cv, l, 120.0 * 0.625, 62.0 * 0.625, 1.0, 0.4, false) }
+        let Some(font) = &self.font else { return };
+        let h = cv.h;
+        let mut cache = self.text.borrow_mut();
+        // pSpriteText pt → px as in select.rs: size · h / 768 pt, Aller regular below 20 pt
+        let img = |s: &str, size: f32| crate::select::text_image(font, s, size * h as f32 / 768.0 * 4.0 / 3.0).map(Arc::new);
+        if cache.as_ref().is_none_or(|c| c.0 != h) { *cache = Some((h, img("Guest", 14.0), img("Click to sign in!", 10.0))) }
+        let (_, name, status) = cache.as_ref().unwrap();
+        for (t, y) in [(name, -2.0), (status, 12.0)] {
+            if let Some(t) = t {
+                let (iw, ih) = (t.w as f32, t.h as f32);
+                cv.cmds.push(Cmd::Sprite { img: t.clone(), cx: (48.0 * ratio).round() + iw / 2.0, cy: (y * ratio).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
+            }
+        }
     }
 }
 
@@ -403,7 +462,9 @@ impl Menu {
             if on && !self.hover[i].on { sounds.push("menuclick") }
             self.hover[i].set(on, now);
         }
-        let logo_hit = self.hover_logo && pressed && clicked_btn.is_none();
+        // the user panel (top-left, clear of the logo and buttons)
+        let on_user = !gate && self.sp.user.update(now, (mouse.0 / ratio, mouse.1 / ratio), pressed, &mut sounds);
+        let logo_hit = self.hover_logo && pressed && clicked_btn.is_none() && !on_user;
         if let Some(i) = clicked_btn { let n = self.sp.buttons[i].0; activate(self, n, now, &mut sounds, &mut action) }
         else if logo_hit {
             self.pop -= 0.08;
@@ -610,6 +671,7 @@ impl Menu {
         // music controls
         let vw = w as f32 / ratio;
         for (k, kind) in [(136.0, 0), (116.0, 1), (96.0, 2), (76.0, 3), (56.0, 4)] { icon(&mut cv, kind, (vw - k) * ratio, 11.0 * ratio, 7.0 * ratio) }
+        self.sp.user.draw(&mut cv, now, ratio);
         // the cursor is hidden once exiting
         if self.cursor_a > 0.0 {
             let n = cv.cmds.len();
