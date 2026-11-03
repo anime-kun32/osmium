@@ -222,6 +222,8 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let mut track = circles;
     if track.is_none() { match &back_to { Some(p) => loader.request(p, true), None => if let Some(p) = maps.get(idx) { loader.request(p, false) } } }
     let mut open_select = back_to.is_some();
+    // reopened after a play: song select stays on the map just played; opened from the menu: a random map
+    let mut after_play = back_to.is_some();
     let mut engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.music.clone()), 0.0));
     // the intro runs on the music clock (stable starts circles! with the intro; the visualiser fades in/out with its build-up and the menu
     // appears on the drop at 2558 ms): intro time 0 = song time 0, which the engine reaches after its start-up latency (and after decoding)
@@ -329,7 +331,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         }
         if std::mem::take(&mut open_select) {
             if let Some(h) = ctx.scan.take() { *ctx.sets.borrow_mut() = h.join().unwrap_or_default() }
-            if let Some(p) = run_select(win, ctx, &mut ctx.sets.borrow_mut(), &play, &sfx, bank, t0, &mut track, &mut engine, &mut paused, &mut loader) { return Some(p) }
+            if let Some(p) = run_select(win, ctx, &mut ctx.sets.borrow_mut(), &play, &sfx, bank, t0, &mut track, &mut engine, &mut paused, &mut loader, !std::mem::take(&mut after_play)) { return Some(p) }
             if !win.is_open() { return None }
             m.reenter(t0.elapsed().as_secs_f64() * 1000.0);
             m.set_tip(menu_tip(ctx), t0.elapsed().as_secs_f64() * 1000.0);
@@ -350,13 +352,20 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
 
 /// Song select over the menu's music. `Some(map)` = play it; `None` = back (or the window closed).
 #[allow(clippy::too_many_arguments)]
-fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select::Diff>>, play: &dyn Fn(&[&str]), sfx: &osu_audio::Engine, bank: &osu_audio::Bank, t0: Instant, track: &mut Option<menu::Track>, engine: &mut Option<osu_audio::Engine>, paused: &mut bool, loader: &mut Loader) -> Option<PathBuf> {
+fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select::Diff>>, play: &dyn Fn(&[&str]), sfx: &osu_audio::Engine, bank: &osu_audio::Bank, t0: Instant, track: &mut Option<menu::Track>, engine: &mut Option<osu_audio::Engine>, paused: &mut bool, loader: &mut Loader, random: bool) -> Option<PathBuf> {
     use osu_render::select::{Action, SongSelect};
     let cur = loader.want.clone().or_else(|| track.as_ref().map(|t| t.path.clone()));
-    let start = cur.as_ref().and_then(|c| sets.iter().position(|s| s.first().is_some_and(|d| d.path.parent() == c.parent()))).unwrap_or(0);
+    // random: any set, any of its difficulties; its preview replaces the menu music
+    let pick = (random && !sets.is_empty()).then(|| { let r = rng(); let s = r % sets.len(); (s, (r / sets.len()) % sets[s].len()) });
+    let start = pick.map(|p| p.0).or_else(|| cur.as_ref().and_then(|c| sets.iter().position(|s| s.first().is_some_and(|d| d.path.parent() == c.parent())))).unwrap_or(0);
     let Some(mut sel) = SongSelect::new(std::mem::take(sets), &ctx.skin(), ctx.builtin, start) else { return None };
     sel.thumbs = ctx.opts.borrow().cfg.bool("SongSelectThumbnails", true);
-    if let Some(d) = cur.as_ref().and_then(|c| sel.sets[start].iter().position(|d| &d.path == c)) { sel.sel.1 = d }
+    if let Some(p) = pick {
+        sel.sel = p;
+        if let Some(mut e) = engine.take() { e.stop() }
+        loader.request(&sel.sets[p.0][p.1].path, true);
+        *paused = false;
+    } else if let Some(d) = cur.as_ref().and_then(|c| sel.sets[start].iter().position(|d| &d.path == c)) { sel.sel.1 = d }
     let result = loop {
         win.update();
         if !win.is_open() { break None }
