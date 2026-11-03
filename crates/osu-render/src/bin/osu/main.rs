@@ -28,6 +28,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: Arc<osu_
     opts_took: std::cell::Cell<bool>,
     /// screen transition: black overlay level 0..140 (100 = opaque), state, ms of the last `present`
     fade: std::cell::Cell<(f64, Fade, f64)>,
+    /// music level 10..100: dips while fading out, recovers after; the fade-out leaves gameplay
+    music_k: std::cell::Cell<f64>, leaving_play: std::cell::Cell<bool>,
     /// last UI sound let through `ui_sound` (ms of `t0`)
     ui_last: std::cell::Cell<f64>, /// menu / song-select sounds, decoded once (`Bank::preload`)
     bank: osu_audio::Bank<'a>,
@@ -76,7 +78,9 @@ impl Ctx<'_> {
         self.fade.set((if st != Fade::Idle { 140.0 } else { v }, Fade::In, t));
     }
     /// Leaving the screen: the overlay rises from where it is; the caller keeps running the old screen until `faded`.
-    fn fade_out(&self) { let (v, _, t) = self.fade.get(); self.fade.set((v, Fade::Out, t)) }
+    fn fade_out(&self, from_play: bool) { let (v, _, t) = self.fade.get(); self.fade.set((v, Fade::Out, t)); self.leaving_play.set(from_play) }
+    /// The music engine's volume for the transition level (call every frame; the level only moves in `present`).
+    fn music_level(&self, e: Option<&osu_audio::Engine>) { if let Some(e) = e { e.music_volume((self.music_k.get() / 100.0) as f32) } }
     fn faded(&self) -> bool { self.fade.get().1 == Fade::Done }
     fn fading_out(&self) -> bool { matches!(self.fade.get().1, Fade::Out | Fade::Done) }
 
@@ -152,6 +156,15 @@ impl Ctx<'_> {
         // drawn black at alpha level/100 over everything
         let (mut v, mut st, last) = self.fade.get();
         let f = if last.is_nan() { 0.0 } else { (now - last).clamp(0.0, 100.0) / (1000.0 / 60.0) };
+        // music level: fading out −5 per frame down to 10 (leaving gameplay −1 while over 50); fading in / idle +2 per frame
+        // up to 100
+        let k = self.music_k.get();
+        self.music_k.set(match st {
+            Fade::Out if self.leaving_play.get() => if k > 50.0 { (k - f).max(50.0) } else { k },
+            Fade::Out => (k - 5.0 * f).max(10.0),
+            Fade::In | Fade::Idle => (k + 2.0 * f).min(100.0),
+            Fade::Done => k,
+        });
         match st {
             Fade::In => { v = (v - 4.0 * f).max(-1.0); if v <= 0.0 { st = Fade::Idle } }
             Fade::Out => { v = (v + 10.0 * f).min(100.0); if v >= 100.0 { st = Fade::Done } }
@@ -189,7 +202,7 @@ fn main() {
     let cfg_size = |k: &str| opts.cfg.str(k).and_then(|v| v.parse::<usize>().ok()).filter(|&v| v < 9999);
     let fullscreen = nums.is_empty() && opts.cfg.bool("Fullscreen", true);
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
-    let ctx = Ctx { inst, builtin: &builtin, sprites: Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites")), mods, vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts: RefCell::new(opts), opts_took: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), ui_last: std::cell::Cell::new(f64::MIN), bank: osu_audio::Bank::new(None, None, &builtin),
+    let ctx = Ctx { inst, builtin: &builtin, sprites: Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites")), mods, vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts: RefCell::new(opts), opts_took: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), ui_last: std::cell::Cell::new(f64::MIN), bank: osu_audio::Bank::new(None, None, &builtin),
         sets: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osu_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
@@ -299,7 +312,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         use osu_render::music::Music;
         match action {
             // Solo: song select once the screen faded to black
-            menu::Action::Solo => ctx.fade_out(),
+            menu::Action::Solo => ctx.fade_out(false),
             menu::Action::Exit => {}
             // the Options action only opens; the panel runs on the ctx clock, not the menu's
             menu::Action::Options => ctx.opts.borrow_mut().set_open(true, ctx.t0.elapsed().as_secs_f64() * 1000.0),
@@ -372,6 +385,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             // Back: the menu continues with whatever the song select left playing
             if let Some(t) = &track { idx = maps.iter().position(|p| p.parent() == t.path.parent()).unwrap_or(idx) }
         }
+        ctx.music_level(engine.as_ref());
         // outro: music volume follows (1 - p)^3, window opacity min(1, 3 - 3p)
         if let Some(p) = m.exit_progress(now) {
             if let Some(e) = &engine { e.music_volume((1.0 - p).powi(3)) }
@@ -441,8 +455,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
         }
         play(&sounds);
         match action {
-            Action::Play => { leaving = Some(sel.selected().map(|d| d.path.clone())); ctx.fade_out() }
-            Action::Back => { leaving = Some(None); ctx.fade_out() }
+            Action::Play => { leaving = Some(sel.selected().map(|d| d.path.clone())); ctx.fade_out(false) }
+            Action::Back => { leaving = Some(None); ctx.fade_out(false) }
             _ => {}
         }
         if ctx.faded() { if let Some(r) = leaving.take() { break r } }
@@ -450,6 +464,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
         if let (Some(e), Some(t)) = (engine.as_mut(), track.as_ref()) {
             if e.song_time() > t.music.len_ms() - 200.0 { e.stop(); *engine = Some(osu_audio::Engine::start(Some(t.music.clone()), t.preview_ms)) }
         }
+        ctx.music_level(engine.as_ref());
         lap.push(("audio", f0.elapsed()));
         let cv = sel.draw(now, (w, h), &ctx.sprites);
         lap.push(("draw", f0.elapsed()));
@@ -514,7 +529,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) {
     ctx.fade_in();
     // Esc (or the quit hook) fades out; the play ends once the screen is black
     while win.is_open() && !ctx.faded() {
-        if win.is_key_down(Key::Escape) || engine.song_time() >= quit_at as f64 { if !ctx.fading_out() { ctx.fade_out() } }
+        if win.is_key_down(Key::Escape) || engine.song_time() >= quit_at as f64 { if !ctx.fading_out() { ctx.fade_out(true) } }
         win.update();
         iters += 1;
         let t = engine.song_time().floor() as i32;
@@ -525,6 +540,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) {
             size.1.store(h, Relaxed);
         }
         ctx.volume(win, volume::Mode::Play, &engine, &bank);
+        ctx.music_level(Some(&engine));
         let (mx, my) = win.get_mouse_pos();
         let (x, y) = Scene::screen_to_field(mx, my, w, h);
         let keys = if ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) { 0 } else { win.mouse_buttons() } | (win.is_key_down(Key::KeyZ) as i32) * 5 | (win.is_key_down(Key::KeyX) as i32) * 10;
