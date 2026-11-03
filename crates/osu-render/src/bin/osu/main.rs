@@ -493,6 +493,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
         (ctx.opts.borrow_mut().beat, sel.beat) = (beat, beat);
         sel.clock = track.as_ref().zip(engine.as_ref()).and_then(|(t, e)| { let st = e.song_time(); menu::beat(&t.bm, st).map(|(p, i, l, _)| (st, st - (i as f64 + p as f64) * l, l)) });
         let taken = ctx.volume(win, volume::Mode::Select, sfx, bank);
+        sel.parallax = ctx.opts.borrow().cfg.bool("MenuParallax", true);
         // typing goes to the search box (not with Ctrl held: Ctrl+O and friends)
         let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
         if !ctx.opts_took.get() && !ctrl && leaving.is_none() { sel.search_input(now, win.typed(), win.is_key_pressed(Key::Backspace) || win.key_repeats(Key::Backspace) > 0) }

@@ -170,8 +170,8 @@ pub struct SongSelect {
     pub sets: Vec<Vec<Diff>>,
     /// (set, difficulty)
     pub sel: (usize, usize),
-    /// `SongSelectThumbnails`
-    pub thumbs: bool,
+    /// `SongSelectThumbnails`; `MenuParallax` (set by the caller each frame, the cfg can change while open)
+    pub thumbs: bool, pub parallax: bool,
     tex: Tex, menu_bg: Arc<Image>,
     fonts: HashMap<Face, fontdue::Font>,
     text: HashMap<(Face, String, u32), Arc<Image>>,
@@ -236,7 +236,7 @@ impl SongSelect {
             top_builtin: skin.find("songselect-top").is_some_and(|f| matches!(f.source, osu_assets::Source::Builtin)),
         };
         let sel = (start.min(sets.len().saturating_sub(1)), 0);
-        Some(Self { sets, sel, thumbs: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.0, f64::NAN), text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
+        Some(Self { sets, sel, thumbs: true, parallax: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.0, f64::NAN), text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), hovered: None, hover_btn: [None; 6], cursor: None,
             back: crate::back::BackButton::new(skin, res), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![],
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
@@ -673,9 +673,15 @@ impl SongSelect {
         *d = if diff.abs() > 0.001 { *d + diff * ((now - *last) / (1000.0 / 60.0)).max(0.0).min(1.0) as f32 * 0.04 } else { 0.4 };
         *last = now;
         let tint = [1.0 - *d; 3];
+        // parallax of the global background manager (on again after every mode change, only the player
+        // turns it off): offset (mouse − centre) / ratio / 180 field units, drawn at pos − offset, and VectorScale 1.01 to keep the edges covered
+        let (px, py, ps) = match self.inputs.last() {
+            Some(i) if self.parallax => ((i.x - w as f32 / 2.0) / 180.0, (i.y - h as f32 / 2.0) / 180.0, 1.01),
+            _ => (0.0, 0.0, 1.0),
+        };
         let cover = |cv: &mut Canvas, img: &Arc<Image>, alpha: f32| {
-            let s = (w as f32 / img.w as f32).max(h as f32 / img.h as f32);
-            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w as f32 / 2.0, cy: h as f32 / 2.0, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha, additive: false });
+            let s = (w as f32 / img.w as f32).max(h as f32 / img.h as f32) * ps;
+            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w as f32 / 2.0 - px, cy: h as f32 / 2.0 - py, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha, additive: false });
         };
         // the background is global in stable: during the outro the player's own one is underneath
         let out = self.started.map(|(s, a0)| ((now - s).max(0.0), a0));
@@ -1038,6 +1044,25 @@ mod tests {
         slide(&mut c, 110.0, 240.0);
         let ys: Vec<f32> = c.iter().map(|c| match c { Cmd::Sprite { cy, .. } => *cy, Cmd::Tris { pts, .. } => pts[0].1, _ => 0.0 }).collect();
         assert_eq!(ys, [-100.0, 510.0, 410.0]);
+    }
+
+    #[test]
+    fn background_parallax_follows_the_mouse() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let sp = crate::skinned::Sprites::load(&skin).unwrap();
+        let mut s = SongSelect::new(vec![], &skin, &b, 0).unwrap();
+        let mut bg_at = |s: &mut SongSelect, m: (f32, f32), t: f64| {
+            s.update(t, m, 0, 0.0, &[], (1280, 720), false);
+            match &s.draw(t, (1280, 720), &sp).cmds[0] { Cmd::Sprite { cx, cy, .. } => (*cx, *cy), _ => panic!() }
+        };
+        assert_eq!(bg_at(&mut s, (640.0, 360.0), 16.0), (640.0, 360.0));
+        assert_eq!(bg_at(&mut s, (1000.0, 0.0), 32.0), (640.0 - 2.0, 362.0));
+        s.parallax = false;
+        assert_eq!(bg_at(&mut s, (1000.0, 0.0), 48.0), (640.0, 360.0));
     }
 
     #[test]
