@@ -48,7 +48,9 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     /// kiai sections [on, off) from the effective timing point (effect bit 1)
     kiai: Vec<(i32, i32)>,
     /// beat events inside kiai: (time, flash length `beatLength * 0.75 * 100 / rate`),
-    kiai_beats: Vec<(i32, i32)> }
+    kiai_beats: Vec<(i32, i32)>,
+    /// "SnakingSliders" option: bodies grow from the head over the first third of the preempt
+    pub snaking: bool }
 
 /// Kiai sections and the kiai beat events. A beat event fires when `floor((t - tp.time) / beatLength)` changes,
 /// i.e. on every beat of the uninherited point in effect and when a new one starts.
@@ -117,7 +119,7 @@ impl Scene {
         let (results, head_hit, spins) = derive(objs.len(), &judged);
         let span = (objs.first().map_or(0, |o| o.start), objs.iter().map(|o| o.end).max().unwrap_or(0));
         let (kiai, kiai_beats) = kiai_timeline(bm, mods, span.1);
-        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats }
+        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true }
     }
 
     pub fn kiai_at(&self, t: i32) -> bool { self.kiai.iter().any(|k| (k.0..k.1).contains(&t)) }

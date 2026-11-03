@@ -1,7 +1,7 @@
 //! Skin-sprite renderer: draws the playfield with the real stable layout/sizes and the user's own skin art (or the
 //! built-in defaults read from their install at runtime). Nothing from the game's assets is stored in this repo.
 //! Layout: field = 512x384 * ratio, X centred, Y = (H - fieldH)/4*3 - 16*ratio (see NOTES "Playfield transform").
-//! shortcuts: no snaking-in, no ticks/reverse arrows, no combo-burst/judgements, circles vanish at their time (no hit
+//! shortcuts: no ticks/reverse arrows, no combo-burst/judgements, circles vanish at their time (no hit
 //! fade-out), digit spacing/slider-ball frames/follow-circle scale unverified, per-pixel slider distance is O(path) slow.
 use super::*;
 use crate::{draw::{Canvas, Cmd}, hitcircle, slider_body};
@@ -310,6 +310,12 @@ impl Scene {
     }
 
     /// Spinners (new-style art): all sprites sit at the screen centre x, y = 248 (virtual; `29 + 219`, std play), 0.625 sprite scale.
+    /// The drawn part of a slider's path at `t`: snaking grows it over [start - preempt, start - preempt*2/3]
+    fn body_path<'a>(&self, start: i32, sl: &'a osu_beatmap::slider::SliderInfo, t: i32) -> std::borrow::Cow<'a, [(f32, f32)]> {
+        let k = if self.snaking { ((t - (start - self.preempt)) as f32 / (self.preempt as f32 / 3.0)).min(1.0) } else { 1.0 };
+        if k >= 1.0 { sl.path.as_slice().into() } else { slider_body::snake(&sl.path, k.max(0.0) * sl.length as f32).into() }
+    }
+
     fn draw_spinners(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32) {
         let w = cv.w;
         let Some(s) = &sp.spinner else { return };
@@ -531,9 +537,10 @@ impl Scene {
             let (cx, cy) = at(o.x, o.y);
             if let Some(sl) = &o.slider {
                 let off = o.x - sl.path[0].0; // stack offset
-                let path: Vec<(f32, f32)> = sl.path.iter().map(|&(x, y)| at(x + off, y + off)).collect();
+                let path: Vec<(f32, f32)> = self.body_path(o.start, sl, t).iter().map(|&(x, y)| at(x + off, y + off)).collect();
                 let tex = slider_body::gradient([o.colour.0, o.colour.1, o.colour.2], [255, 255, 255], rad);
-                let e = *path.last().unwrap();
+                // the tail circle stays at the path's real end while the body snakes
+                let e = { let &(x, y) = sl.path.last().unwrap(); at(x + off, y + off) };
                 cv.cmds.push(Cmd::Body { path, radius: rad, tex, alpha: body_a, tint: [1.0; 3], additive: false });
                 blit(&mut cv, &sp.circle, e.0, e.1, unit, 1.0, o.colour, body_a);
                 blit(&mut cv, &sp.overlay, e.0, e.1, unit, 1.0, (255, 255, 255), body_a);
@@ -610,7 +617,7 @@ impl Scene {
                 let t1 = o.start - self.preempt + 400;
                 let a0 = if hidden { fb * (1.0 - ease_out((b - t1) as f32 / (o.end - t1).max(1) as f32)) } else { fb };
                 let off = o.x - sl.path[0].0;
-                let path: Vec<(f32, f32)> = sl.path.iter().map(|&(x, y)| at(x + off, y + off)).collect();
+                let path: Vec<(f32, f32)> = self.body_path(o.start, sl, t).iter().map(|&(x, y)| at(x + off, y + off)).collect();
                 let tex = slider_body::gradient([o.colour.0, o.colour.1, o.colour.2], [255, 255, 255], rad);
                 cv.cmds.push(Cmd::Body { path, radius: rad, tex, alpha: a0 * a, tint: tint.map(|v| v as f32 / 255.0), additive: true });
             } else {

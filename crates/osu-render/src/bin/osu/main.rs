@@ -659,7 +659,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let music = bm.general.get("AudioFilename").and_then(|f| osu_audio::Music::open(&map_path.parent().unwrap().join(f)));
     if music.is_none() { eprintln!("warning: no music decoded (ffmpeg / AudioFilename)") }
     ctx.play_warnings(win, music.is_none());
-    let scene = Scene::from_judged(&bm, mods, session.snapshot(&bm, true));
+    let mut scene = Scene::from_judged(&bm, mods, session.snapshot(&bm, true));
+    scene.snaking = ctx.opts.borrow().cfg.bool("SnakingSliders", true);
 
     // render thread: always draws the latest snapshot it was handed
     // (results, song time, fail-animation ticks, low-HP bloom allowed)

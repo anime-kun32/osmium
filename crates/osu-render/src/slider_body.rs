@@ -67,9 +67,34 @@ pub fn body_pixel(tex: &[Rgba; TEX_W], path: &[(f32, f32)], radius: f32, p: (f32
     (d <= radius).then(|| sample(tex, 1.0 - d / radius))
 }
 
+/// Snaking in: the path cut `len` along its length, the last segment shortened to end exactly there.
+pub fn snake(path: &[(f32, f32)], len: f32) -> Vec<(f32, f32)> {
+    let mut out = vec![path[0]];
+    let mut left = len;
+    for w in path.windows(2) {
+        let d = ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt();
+        if d >= left {
+            let k = if d > 0.0 { left / d } else { 0.0 };
+            out.push((w[0].0 + (w[1].0 - w[0].0) * k, w[0].1 + (w[1].1 - w[0].1) * k));
+            return out;
+        }
+        out.push(w[1]);
+        left -= d;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snake_cuts_at_length() {
+        let p = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)];
+        assert_eq!(snake(&p, 15.0), vec![(0.0, 0.0), (10.0, 0.0), (10.0, 5.0)]);
+        assert_eq!(snake(&p, 50.0), p.to_vec());
+        assert_eq!(snake(&p, 0.0), vec![(0.0, 0.0), (0.0, 0.0)]);
+    }
 
     #[test]
     fn profile() {
