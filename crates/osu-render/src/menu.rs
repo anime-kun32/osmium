@@ -462,7 +462,9 @@ impl Menu {
         // hover pop of the logo
         // circular hit test with the logo's current scale (radius = scale · 300 · ratio / 2)
         let logo_scale = 0.625 * (1.05 + self.pop - 0.05 * ease_out(self.v));
-        let (dx, dy) = (mouse.0 - (cx + lx * ratio), mouse.1 - cy);
+        // an overlay over the menu (options panel, volume knob, ...) has the mouse: nothing here gets hover (stable's input priority)
+        let hm = if taken { (-1e4, -1e4) } else { mouse };
+        let (dx, dy) = (hm.0 - (cx + lx * ratio), hm.1 - cy);
         // no hover while the cursor is hidden (welcome sequence, exiting): sprites only get hover with a visible cursor
         self.hover_logo = !gate && (dx * dx + dy * dy).sqrt() < logo_scale / 0.625 * 150.0 * ratio;
         // exiting: the logo shrinks, turns and fades
@@ -494,7 +496,7 @@ impl Menu {
             let on = self.btn[i].vis && *tier == self.tier && a > 0.3;
             let x0 = cx + (-100.0 + ox + self.hover[i].dx(now)) * ratio;
             let (bw, bh) = (s.img.w as f32 / s.scale as f32 * 0.625 * ratio, s.img.h as f32 / s.scale as f32 * 0.625 * ratio);
-            let inside = on && !self.hover_logo && hovered.is_none() && mouse.0 >= x0 && mouse.0 < x0 + bw && mouse.1 >= cy + y * ratio && mouse.1 < cy + y * ratio + bh;
+            let inside = on && !self.hover_logo && hovered.is_none() && hm.0 >= x0 && hm.0 < x0 + bw && hm.1 >= cy + y * ratio && hm.1 < cy + y * ratio + bh;
             if inside { hovered = Some(i) }
             if inside && pressed { clicked_btn = Some(i) }
         }
@@ -505,7 +507,7 @@ impl Menu {
             self.hover[i].set(on, now);
         }
         // the user panel (top-left, clear of the logo and buttons)
-        let on_user = !gate && self.sp.user.update(now, (mouse.0 / ratio, mouse.1 / ratio), pressed, &mut sounds);
+        let on_user = !gate && self.sp.user.update(now, (hm.0 / ratio, hm.1 / ratio), pressed, &mut sounds);
         let logo_hit = self.hover_logo && pressed && clicked_btn.is_none() && !on_user;
         if let Some(i) = clicked_btn { let n = self.sp.buttons[i].0; activate(self, n, now, &mut sounds, &mut action) }
         else if logo_hit {
@@ -521,7 +523,7 @@ impl Menu {
             } else { match k { 'p' => activate(self, "freeplay", now, &mut sounds, &mut action), '\x1b' => activate(self, "back", now, &mut sounds, &mut action), _ => {} } }
         }
         // top-right music controls (hidden by the intro cover; their manager is visible whenever the bars layer is)
-        let (m, _) = self.music.update(now, (w as f32 / ratio, h), (mouse.0 / ratio, mouse.1 / ratio), pressed && !taken, keys, !gate, &mut sounds);
+        let (m, _) = self.music.update(now, (w as f32 / ratio, h), (hm.0 / ratio, hm.1 / ratio), pressed && !taken, keys, !gate, &mut sounds);
         if m != crate::music::Music::None { action = Action::Music(m) }
         let len = audio.track.map_or(0.0, |t| t.music.len_ms());
         self.progress = (len > 0.0).then(|| (audio.song_ms / len) as f32);
@@ -530,7 +532,7 @@ impl Menu {
         if let Some(c) = &self.sp.copyright {
             let s = self.ppy_look(now).1;
             let (cw, ch) = (c.img.w as f32 / c.scale as f32 * 0.625 * s, c.img.h as f32 / c.scale as f32 * 0.625 * s);
-            let (vx, vy) = (mouse.0 / ratio, mouse.1 / ratio);
+            let (vx, vy) = (hm.0 / ratio, hm.1 / ratio);
             let on = !gate && vx >= 2.0 && vx < 2.0 + cw && vy <= 478.0 && vy > 478.0 - ch;
             if on != self.ppy.0 { self.ppy = (on, now, self.ppy_look(now).0) }
         }

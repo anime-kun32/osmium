@@ -389,7 +389,8 @@ impl SongSelect {
         let buttons = if taken { 0 } else { buttons };
         let r = h as f32 / 480.0;
         let vw = w as f32 / r;
-        let m = (mouse.0 / r, mouse.1 / r);
+        // `m` is for hover / hit tests: an overlay that has the mouse (volume knob, options panel, ...) leaves nothing here hovered
+        let m = if taken { (1e9, 1e9) } else { (mouse.0 / r, mouse.1 / r) };
         if self.prev_t.is_nan() { self.prev_t = now; self.entered = now }
         let dt = (now - self.prev_t).clamp(0.0, 100.0);
         self.prev_t = now;
@@ -531,7 +532,7 @@ impl SongSelect {
         if right {
             let f = ((mouse.1 - 70.0 * r) / (h as f32 - 150.0 * r)).clamp(0.0, 1.0) as f64;
             aim(self, f, 0.992);
-        } else if self.drag.is_none() && (self.follow || m.0 < 200.0) {
+        } else if self.drag.is_none() && (self.follow || mouse.0 / r < 200.0) {
             // follow the selection to 220 from the top
             if let Some(i) = rows.iter().position(|&k| Some(k) == self.cursor.or(Some((self.sel.0, Some(self.sel.1))))) {
                 let target = if range > 0.0 { (ys[i] - 220.0).max(0.0) / range } else { 0.0 };
@@ -1104,6 +1105,24 @@ mod tests {
         assert_eq!(bg_at(&mut s, (1000.0, 0.0), 32.0), (640.0 - 2.0, 362.0));
         s.parallax = false;
         assert_eq!(bg_at(&mut s, (1000.0, 0.0), 48.0), (640.0, 360.0));
+    }
+
+    /// An overlay that has the mouse (volume knob, options panel) hides it from the screen: the cookie under it gets no hover.
+    #[test]
+    fn overlay_taking_the_mouse_blocks_hover() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut s = SongSelect::new(scan(&inst, "Title"), &skin, &b, 0).unwrap();
+        let r = 720.0 / 480.0;
+        let c = s.cookie_rect(1280.0 / r, 0.55);
+        let at = ((c[0] + c[2]) / 2.0 * r, (c[1] + c[3]) / 2.0 * r);
+        s.update(16.0, at, 0, 0.0, &[], (1280, 720), true);
+        assert!(s.hover_btn[5].is_none());
+        s.update(32.0, at, 0, 0.0, &[], (1280, 720), false);
+        assert!(s.hover_btn[5].is_some());
     }
 
     #[test]

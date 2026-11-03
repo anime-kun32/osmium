@@ -806,7 +806,7 @@ impl Options {
             let d = (i.right_key as i32 - i.left_key as i32) as f64 * if int { 1.0 } else { 0.01 };
             if d != 0.0 { let v = self.value(j) + d; self.set_slider(j, v, true, true, &mut sounds) }
         } }
-        (sounds, inside || (was_open && (i.escape || !i.typed.is_empty() || i.backspace)))
+        (sounds, inside || back_hov || (was_open && (i.escape || !i.typed.is_empty() || i.backspace)))
     }
 
     /// text sprite with its top at `y` and `ax` (0 left, 0.5 centre, 1 right) of its width at `x` (virtual units)
