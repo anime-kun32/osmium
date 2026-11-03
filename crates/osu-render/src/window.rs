@@ -93,11 +93,7 @@ impl ApplicationHandler for State {
             WindowEvent::KeyboardInput { event, .. } => if let PhysicalKey::Code(k) = event.physical_key {
                 if event.state == ElementState::Pressed {
                     if let Some(t) = &event.text { self.typed.extend(t.chars().filter(|c| !c.is_control())) }
-                    if event.repeat { self.repeated.push(k) } else {
-                        self.pressed.push(k);
-                        // F11 toggles borderless fullscreen
-                        if k == KeyCode::F11 { if let Some(g) = &self.gl { g.window.set_fullscreen(if g.window.fullscreen().is_some() { None } else { Some(Fullscreen::Borderless(None)) }) } }
-                    }
+                    if event.repeat { self.repeated.push(k) } else { self.pressed.push(k) }
                     self.keys.insert(k);
                 } else { self.keys.remove(&k); }
             },

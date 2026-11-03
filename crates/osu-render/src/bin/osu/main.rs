@@ -2,7 +2,7 @@
 //!        osu --frame|--skinned|--menu|--video ...   (headless frame / video dumps, see `view.rs`)
 //! Without a map: title screen + menu; Play > Solo opens song select (↑↓ difficulty, ←→ set, Enter / click the selected panel plays, Esc back),
 //! which comes back after each play. The first menu plays stable's intro ("welcome to osu!"); Exit plays the outro ("see ya", fade to black). With a map: straight into that map.
-//! Fullscreen (borderless) when the cfg says `Fullscreen = 1` (default) and no [w h] is given; F11 toggles. The window is resizable (frames are re-rendered at the new size). Z / X (the osu! click bindings, or the mouse buttons) hit, Esc leaves. OSU_MODS=<bitmask> sets the starting mods (song select's mod selection changes them),
+//! Fullscreen (borderless) when the cfg says `Fullscreen = 1` (default) and no [w h] is given; Alt+Enter (menu / song select) toggles. The window is resizable (frames are re-rendered at the new size). Z / X (the osu! click bindings, or the mouse buttons) hit, Esc leaves. OSU_MODS=<bitmask> sets the starting mods (song select's mod selection changes them),
 //! OSU_AUDIO_LATENCY=<ms> the assumed output latency (default 100).
 //! Linux: runs through XWayland when available (drawing tablets need it); OSU_WAYLAND=1 uses native Wayland.
 //! Gameplay: input is polled every ~1 ms and judged live (`judge::Session`); a render thread records the draw list of the latest snapshot, the main thread submits it to the GPU (`osu_render::window`, GLES2); audio goes through `osu_audio::Engine`.
@@ -38,8 +38,9 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: Arc<osu_
     mod_select: RefCell<osu_render::modselect::ModSelect>, dialog_pick: std::cell::Cell<Option<&'static str>>, dialog_buttons: std::cell::Cell<i32>,
     /// the panel took this frame's input (screens then ignore their keys too)
     opts_took: std::cell::Cell<bool>,
-    /// cfg `Fullscreen` as last applied to the window (a change from the options panel applies at once; F11 and a command-line size stay independent)
-    fullscreen: std::cell::Cell<bool>,
+    /// cfg `Fullscreen` as last applied to the window (a command-line size stays independent: only a cfg *change* applies); `resizing`: the
+    /// transition `present` runs to apply a change is in progress
+    fullscreen: std::cell::Cell<bool>, resizing: std::cell::Cell<bool>,
     /// screen transition: black overlay level 0..140 (100 = opaque), state, ms of the last `present`
     fade: std::cell::Cell<(f64, Fade, f64)>,
     /// music level 10..100: dips while fading out, recovers after; the fade-out leaves gameplay
@@ -103,6 +104,15 @@ impl Ctx<'_> {
     fn fade_out(&self, from_play: bool) { let (v, _, t) = self.fade.get(); self.fade.set((v, Fade::Out, t)); self.leaving_play.set(from_play) }
     /// The music engine's volume for the transition level (call every frame; the level only moves in `present`).
     fn music_level(&self, e: Option<&osu_audio::Engine>) { if let Some(e) = e { e.music_volume((self.music_k.get() / 100.0) as f32) } }
+    /// Alt+Enter (Menu / SelectPlay only) toggles cfg `Fullscreen`; `present` applies it. True: the Enter was taken.
+    fn alt_enter(&self, win: &Window) -> bool {
+        let alt = win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight);
+        if !alt || !(win.is_key_pressed(Key::Enter) || win.is_key_pressed(Key::NumpadEnter)) { return false }
+        let mut o = self.opts.borrow_mut();
+        let fs = !o.cfg.bool("Fullscreen", true);
+        o.cfg.set("Fullscreen", if fs { "1" } else { "0" }.into());
+        true
+    }
     fn faded(&self) -> bool { self.fade.get().1 == Fade::Done }
     fn fading_out(&self) -> bool { matches!(self.fade.get().1, Fade::Out | Fade::Done) }
 
@@ -205,8 +215,6 @@ impl Ctx<'_> {
             o.cfg.set("MouseDisableButtons", if off { "1" } else { "0" }.into());
             self.notice.borrow_mut().show(&format!("Mouse buttons are {}.", if off { "disabled" } else { "enabled" }), 1000.0, now, cv.h as f32);
         }
-        let fs = o.cfg.bool("Fullscreen", true);
-        if self.fullscreen.replace(fs) != fs { win.set_fullscreen(fs) }
         o.draw(&mut cv, now);
         self.keybinds.borrow_mut().draw(&mut cv, now, &o);
         self.mod_select.borrow_mut().draw(&mut cv, now, o.strings(), self.mods.get());
@@ -220,6 +228,11 @@ impl Ctx<'_> {
         // transition overlay: per 60 fps frame, out +10 up to 100 (then the screen changes), in −4 down to 0;
         // drawn black at alpha level/100 over everything
         let (mut v, mut st, last) = self.fade.get();
+        // a `Fullscreen` change is deferred: `ChangeMode(current mode)` fades out, the
+        // resize runs at the switch, then the screen fades back in. Here the screen is kept instead of re-created. During a screen's own
+        // fade-out the resize waits for its end.
+        let fs = self.opts.borrow().cfg.bool("Fullscreen", true);
+        if fs != self.fullscreen.get() && matches!(st, Fade::Idle | Fade::In) { st = Fade::Out; self.leaving_play.set(false); self.resizing.set(true) }
         let f = if last.is_nan() { 0.0 } else { (now - last).clamp(0.0, 100.0) / (1000.0 / 60.0) };
         // music level: fading out −5 per *update* down to 10 (leaving gameplay −1 per update while over 50, not scaled by frame
         // time); fading in / idle +2 per 60 fps tick up to 100. Update rate with the default "Optimal"
@@ -238,6 +251,8 @@ impl Ctx<'_> {
             Fade::Out => { v = (v + 10.0 * f).min(100.0); if v >= 100.0 { st = Fade::Done } }
             _ => {}
         }
+        if st == Fade::Done && self.fullscreen.get() != fs { self.fullscreen.set(fs); win.set_fullscreen(fs) }
+        if st == Fade::Done && self.resizing.replace(false) { (v, st) = (140.0, Fade::In) }
         self.fade.set((v, st, now));
         if v > 0.0 { cv.rect(0.0, 0.0, cv.w as f32, cv.h as f32, [0.0; 3], (v.min(100.0) / 100.0) as f32, false) }
         win.present(&cv);
@@ -270,7 +285,7 @@ fn main() {
     let cfg_size = |k: &str| opts.cfg.str(k).and_then(|v| v.parse::<usize>().ok()).filter(|&v| v < 9999);
     let fullscreen = nums.is_empty() && opts.cfg.bool("Fullscreen", true);
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
-    let ctx = Ctx { inst, builtin: &builtin, sprites: Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites")), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), ui_sfx: osu_audio::Engine::start(None, 0.0), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), opts: RefCell::new(opts),
+    let ctx = Ctx { inst, builtin: &builtin, sprites: Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites")), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), ui_sfx: osu_audio::Engine::start(None, 0.0), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osu_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osu_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osu_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), bank: osu_audio::Bank::new(None, None, &builtin),
         sets: Default::default(), outro: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_tip: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osu_render::select::scan(&i, &sort)) })) };
@@ -373,6 +388,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         for (k, c) in [(Key::KeyP, 'p'), (Key::KeyE, 'e'), (Key::KeyO, 'o'), (Key::KeyQ, 'q'), (Key::Escape, '\x1b'), (Key::KeyZ, 'z'), (Key::KeyX, 'x'), (Key::KeyC, 'c'),
             (Key::KeyV, 'v'), (Key::KeyR, 'r'), (Key::KeyJ, 'j'), (Key::ArrowLeft, '\u{2190}'), (Key::ArrowRight, '\u{2192}'), (Key::F1, '\u{F001}'), (Key::F2, '\u{F002}'),
             (Key::F3, '\u{F003}'), (Key::F4, '\u{F004}'), (Key::F5, '\u{F005}'), (Key::F6, '\u{F006}')] { if win.is_key_pressed(k) { keys.push(c) } }
+        ctx.alt_enter(win);
         // arrows the volume overlay used are not track changes
         if taken.keys { keys.retain(|c| !"\u{2190}\u{2192}".contains(*c)) }
         if ctx.opts_took.get() { keys.clear() }
@@ -530,6 +546,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
         for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd'), (Key::ArrowLeft, 'l'), (Key::ArrowRight, 'r'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Escape, '\x1b'), (Key::F1, '\u{F001}'), (Key::F3, '\u{F003}')] { if win.is_key_pressed(k) { keys.push(c) } }
         // arrows the volume overlay used are not song-select navigation
         if taken.keys { keys.retain(|c| !"udlr".contains(*c)) }
+        if ctx.alt_enter(win) { keys.retain(|&c| c != '\n') }
         if ctx.opts_took.get() || leaving.is_some() { keys.clear() }
         sel.mods = ctx.mods.get();
         let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel || leaving.is_some() { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse || leaving.is_some());
