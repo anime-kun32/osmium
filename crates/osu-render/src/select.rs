@@ -133,9 +133,6 @@ struct Panel { x: f32, y: f32, born: f64, col: ([f32; 3], [f32; 3], f64, f64), e
 
 impl Panel { fn at(x: f32, y: f32) -> Self { Panel { x, y, born: f64::NAN, col: ([0.0; 3], [0.0; 3], f64::MIN, 0.0), exp: f64::NAN, thumb: [f64::NAN, 0.0, f64::NAN] } } }
 
-/// A panel that was hidden: it fades out over 200 ms where it was on screen. (row as it was, panel, hidden at,
-/// scroll then)
-struct Ghost { k: Key, p: Panel, at: f64, scroll: f32 }
 
 const PINK: [f32; 3] = [235.0, 73.0, 153.0];
 const ORANGE: [f32; 3] = [233.0, 104.0, 0.0];
@@ -178,7 +175,7 @@ pub struct SongSelect {
     bg: Arc<Image>, bg_load: Option<(PathBuf, mpsc::Receiver<Option<Arc<Image>>>)>,
     /// the background replaced at `.1` (fading out under the new one); NaN = no swap yet
     bg_old: Option<Arc<Image>>, bg_at: f64,
-    panels: HashMap<(usize, usize), Panel>, ghosts: Vec<Ghost>,
+    panels: HashMap<(usize, usize), Panel>,
     /// scroll position (virtual units), velocity (units/ms), decay per ms; follow the selection (keyboard / click),
     scroll: f64, vel: f64, decay: f64, follow: bool,
     /// left-drag scrolling: (mouse y at the last move in px, ms since, moved > 80 px from the press point); press point
@@ -230,7 +227,7 @@ impl SongSelect {
             top_builtin: skin.find("songselect-top").is_some_and(|f| matches!(f.source, osu_assets::Source::Builtin)),
         };
         let sel = (start.min(sets.len().saturating_sub(1)), 0);
-        Some(Self { sets, sel, thumbs: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(), ghosts: vec![],
+        Some(Self { sets, sel, thumbs: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), hovered: None, hover_btn: [None; 6], cursor: None,
             back: crate::back::BackButton::new(skin, res), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![],
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
@@ -549,15 +546,11 @@ impl SongSelect {
             // the cursor's brightening comes and goes over 50 ms
             if p.col.1 != c { let d = if c != base || p.col.1 == bright(base) { 50.0 } else { 300.0 }; let cur = col_at(&p.col, now); p.col = (cur, c, now, d) }
         }
-        // panels whose row disappeared (the other difficulties of a collapsed set, search) fade out where they are and start from scratch
-        // when shown again
+        // panels whose row disappeared (the other difficulties of a collapsed set, search) vanish at once: stable starts a FadeOut(200) on
+        // them, but the carousel rebuilds its sprite list every frame from the visible panels only (cleared,
+        // then refilled per visible panel), so it never shows; the panels below slide up into their place
         let keep: std::collections::HashSet<(usize, usize)> = rows.iter().map(|&k| self.pk(k)).collect();
-        let gone: Vec<(usize, usize)> = self.panels.keys().filter(|k| !keep.contains(k)).copied().collect();
-        for pk in gone {
-            let p = self.panels.remove(&pk).unwrap();
-            if !p.born.is_nan() && !p.x.is_nan() { self.ghosts.push(Ghost { k: (pk.0, if p.exp.is_nan() { None } else { Some(pk.1) }), p, at: now, scroll: self.scroll as f32 }) }
-        }
-        self.ghosts.retain(|g| now - g.at < 200.0);
+        self.panels.retain(|k, _| keep.contains(k));
         // star bursts: every frame the song time moved and sits within min(100, beat / 10) ms after a beat 300 ms
         // ahead (beats over 150 ms), 5 `star2` start at the selected panel's height ± 20 off the right edge
         if let Some((t, off, bl)) = self.clock {
@@ -669,12 +662,6 @@ impl SongSelect {
         let scroll = self.scroll as f32;
         let rows = self.rows();
         let range = Self::row_ys(&rows).1;
-        // hidden panels fading out under the live ones
-        for i in 0..self.ghosts.len() {
-            let Ghost { k, mut p, at, scroll: gs } = self.ghosts[i];
-            let sel = p.col.1 == WHITE;
-            self.draw_panel(&mut cv, now, k, &mut p, gs, 1.0 - ((now - at) / 200.0) as f32, sel, vw, false);
-        }
         for k in rows {
             let pk = self.pk(k);
             let Some(mut p) = self.panels.get(&pk).copied() else { continue };
@@ -1105,11 +1092,9 @@ mod tests {
         assert_eq!(h2.born, head.born);
         assert!((h2.y - head.y).abs() < 40.0, "{} vs {}", h2.y, head.y);
         assert!((d1.y - h2.y).abs() < 40.0, "{} vs {}", d1.y, h2.y);
-        // the old set's other difficulties fade out instead of vanishing; its head stays
-        assert!(s.ghosts.iter().any(|g| g.k.0 == start && g.k.1.is_some_and(|d| d > 0)));
+        // the old set's other difficulties are gone at once (stable rebuilds the sprite list from visible panels); its head stays
+        assert!(!s.panels.contains_key(&(start, 1)));
         assert!(s.panels.contains_key(&(start, 0)));
-        for _ in 0..20 { step(&mut s, &[]); }
-        assert!(s.ghosts.is_empty());
     }
 
     #[test]
