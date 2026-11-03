@@ -19,6 +19,8 @@ use std::{cell::RefCell, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Atom
 struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: Arc<osu_render::skinned::Sprites>, mods: i32, vol: RefCell<Volume>, t0: Instant,
     /// centre message box (e.g. for the DisableMouseButtons toggle, F10)
     notice: RefCell<osu_render::notice::Notice>,
+    /// one-shot UI sounds that must outlive the screen playing them (pause menu Retry / Back clicks: the play ends at the fade's end)
+    ui_sfx: osu_audio::Engine,
     /// global tooltip, fed from the options panel's hovered row (the only tooltip source ported)
     tip: RefCell<osu_render::tooltip::Tooltip>,
     /// bottom-right notifications; `warned_mouse`: the DisableMouseButtons reminder was shown (once per run, like stable)
@@ -239,7 +241,7 @@ fn main() {
     let cfg_size = |k: &str| opts.cfg.str(k).and_then(|v| v.parse::<usize>().ok()).filter(|&v| v < 9999);
     let fullscreen = nums.is_empty() && opts.cfg.bool("Fullscreen", true);
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
-    let ctx = Ctx { inst, builtin: &builtin, sprites: Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites")), mods, vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts: RefCell::new(opts), opts_took: Default::default(),
+    let ctx = Ctx { inst, builtin: &builtin, sprites: Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites")), mods, vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), ui_sfx: osu_audio::Engine::start(None, 0.0), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts: RefCell::new(opts), opts_took: Default::default(),
         dialogs: RefCell::new(osu_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osu_render::keybinds::KeyBindings::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), ui_last: std::cell::Cell::new(f64::MIN), bank: osu_audio::Bank::new(None, None, &builtin),
         sets: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osu_render::select::scan(&i, &sort)) })) };
@@ -644,7 +646,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
     // pause menu: its sounds and `pause-loop` go through their own stream (the music engine is stopped while paused)
     let mut pause = osu_render::pause::Pause::new(&ctx.skin());
     let sfx = osu_audio::Engine::start(None, 0.0);
-    let play_ui = |alts: &[&str]| if let Some(s) = alts.iter().find_map(|n| ctx.bank.named(n)) { sfx.hits(vec![osu_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) };
+    let play_ui = |alts: &[&str]| if let Some(s) = alts.iter().find_map(|n| ctx.bank.named(n)) { ctx.ui_sfx.hits(vec![osu_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) };
     // song time frozen at the pause; after a resume the clock never goes below it; song time of the last pause; retry chosen
     let (mut paused_at, mut floor, mut last_pause, mut retry): (Option<f64>, f64, Option<f64>, bool) = (None, f64::MIN, None, false);
     // live cursor while paused (window px, wall ms), last frame's buttons for click edges
