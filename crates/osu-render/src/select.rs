@@ -7,7 +7,7 @@
 //! Also the search box (type to filter), Group / Sort / ranking dropdown headers and grouping tabs (hover only), scrollbar,
 //! mode icons, star bursts, the cookie's beat pulse, the forum button, the offline leaderboard ("no records") and the user panel.
 //! shortcuts: grouping, sorting and ranking can't be changed in the screen (no dropdown lists, tabs don't group); no local score rows, mode
-//! menu, mod select or beatmap options (the buttons only hover); search `key<op>value` filters are plain text; Random picks a set without
+//! menu or mod select (those buttons only hover; options / F3 open the beatmap options dialog, `dialog.rs`); search `key<op>value` filters are plain text; Random picks a set without
 //! stable's spin; panels scrolled into view start at their target (stable stacks them off-screen from their neighbours); the
 //! background is the beatmap's own image, cover-scaled and undimmed (not traced).
 use crate::draw::{Canvas, Cmd};
@@ -119,7 +119,9 @@ pub fn scan(inst: &Path, sort: &str) -> Vec<Vec<Diff>> {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action { None, Play, Back, /// the selected set changed: start its preview
-    Preview }
+    Preview,
+    /// beatmap options dialog: F3 or the options button
+    Options }
 
 /// A carousel row: a collapsed set (`None`) or one difficulty of the expanded set.
 type Key = (usize, Option<usize>);
@@ -413,6 +415,7 @@ impl SongSelect {
                 // Esc ends a search first (`Keys.Escape`)
                 '\x1b' if self.search_on.0 => { self.reset_search(now); None }
                 '\x1b' => { sounds.push("menuback"); action = Action::Back; None }
+                '\u{F003}' => { action = Action::Options; None }
                 _ => None,
             };
             if let Some(to) = to { self.select(to, &mut sounds, &mut action) }
@@ -455,6 +458,7 @@ impl SongSelect {
         if pressed & 1 != 0 {
             if back_click { action = Action::Back }
             else if cookie_hov { sounds.push("menuhit"); action = Action::Play }
+            else if rects.get(3).is_some_and(|r| inside(*r)) { sounds.push("click-short-confirm"); action = Action::Options }
             else if rects.get(2).is_some_and(|r| inside(*r)) && !order.is_empty() {
                 let mut seed = now.to_bits() ^ 0x9E37_79B9_7F4A_7C15;
                 seed ^= seed >> 33;
