@@ -329,7 +329,14 @@ impl Scene {
             let a = fin * lerp(1.0, 0.0, end, end + 240);
             let frames = &self.spins[oi];
             let cur = frames.partition_point(|f| f.t <= t).checked_sub(1).map(|i| frames[i]);
-            let angle = cur.map_or(0.0, |f| f.angle) as f32;
+            // samples are 60 Hz judge updates: interpolate to the next one (live play: extrapolate by the velocity, at most one frame) so the spin stays smooth at any fps
+            let i = frames.partition_point(|f| f.t <= t);
+            let angle = match (cur, frames.get(i)) {
+                (Some(a), Some(b)) => a.angle + (b.angle - a.angle) * (t - a.t) as f64 / (b.t - a.t).max(1) as f64,
+                (Some(a), None) if t < end => a.angle + a.vel * (t - a.t).min(17) as f64 / if self.mods & 0x240 != 0 { 1.5 } else if self.mods & 0x100 != 0 { 0.75 } else { 1.0 },
+                (Some(a), None) => a.angle,
+                (None, _) => 0.0,
+            } as f32;
             let state_t = |st: u8| frames.iter().find(|f| f.state >= st).map(|f| f.t);
             // progress visuals only update until the spinner is cleared (state 2), then stay frozen
             let vis = match state_t(2) { Some(t2) if t2 <= t => frames.iter().rfind(|f| f.t < t2).copied(), _ => cur };
