@@ -423,6 +423,9 @@ impl Options {
 
     /// Tooltip of the hovered row (the panel puts the row's tooltip on its background sprite). Sliders show their value as stable
     /// formats it ("0" for int settings, else "0.##") plus the suffix.
+    /// English string `key` from osu!.exe (`OsuString` name)
+    pub fn loc(&self, key: &str) -> Option<&str> { self.loc.get(key).map(String::as_str) }
+
     pub fn tooltip(&self) -> Option<String> {
         let j = self.hover.filter(|_| self.open)?;
         let tip = &self.items[j].tip;

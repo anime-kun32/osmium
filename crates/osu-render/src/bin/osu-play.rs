@@ -146,6 +146,16 @@ fn main() {
 fn rng() -> usize { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize ^ d.as_secs() as usize * 2654435761) }
 
 /// Title screen + menu. `Some(map)` = the map picked in song select; `None` = exit. `back_to`: the map just played, reopens song select on it.
+/// Next menu tip: with ShowMenuTips (default on), `MenuTip_{n+1}` for n = cfg MenuTip mod 30, and MenuTip
+/// advances. shortcut: the counter only advances in memory (cfg is never written back), so each launch starts from the saved tip.
+fn menu_tip(ctx: &Ctx) -> Option<String> {
+    let mut o = ctx.opts.borrow_mut();
+    if !o.cfg.bool("ShowMenuTips", true) { return None }
+    let n = (o.cfg.num("MenuTip", 0.0) as i64).rem_euclid(30);
+    o.cfg.set("MenuTip", ((n + 1) % 30).to_string());
+    o.loc(&format!("MenuTip_{}", n + 1)).map(str::to_string)
+}
+
 /// (beat index, beat length) of the playing track at its current song time, for the back chevron's heartbeat
 fn music_beat(track: Option<&menu::Track>, engine: Option<&osu_audio::Engine>) -> Option<(i64, f64)> {
     menu::beat(&track?.bm, engine?.song_time()).map(|(_, i, l, _)| (i, l))
@@ -160,6 +170,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let bank = &ctx.bank;
     let t0 = Instant::now();
     let mut m = menu::Menu::new(sprites, 0.0);
+    m.set_tip(menu_tip(ctx), 0.0);
     // menu sounds go through their own stream so they play while the music is paused / stopped
     let sfx = osu_audio::Engine::start(None, 0.0);
     // the menu / song-select clicks go through the UI sound call; the carousel's select-expand etc. do not
@@ -234,6 +245,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             if let Some(p) = run_select(win, ctx, sets, &play, &sfx, bank, t0, &mut track, &mut engine, &mut paused) { return Some(p) }
             if !win.is_open() { return None }
             m.reenter(t0.elapsed().as_secs_f64() * 1000.0);
+            m.set_tip(menu_tip(ctx), t0.elapsed().as_secs_f64() * 1000.0);
             // Back: the menu continues with whatever the song select left playing
             if let Some(t) = &track { idx = maps.iter().position(|p| p.parent() == t.path.parent()).unwrap_or(idx) }
         }

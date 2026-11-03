@@ -59,7 +59,8 @@ pub fn intro_track(res: &[&Resources]) -> Option<Track> {
 /// Everything the menu reads from the audio side each frame.
 pub struct Audio<'a> { pub track: Option<&'a Track>, pub song_ms: f64, pub playing: bool }
 
-pub struct MenuSprites { logo: Sp, shock: Sp, flash: Option<Sp>, star: Option<Sp>, copyright: Option<Sp>, welcome: Option<Sp>, vis: Option<Sp>, buttons: Vec<(&'static str, Tier, f32, Sp, Sp)>, bg: Arc<Image>, user: UserPanel }
+pub struct MenuSprites { logo: Sp, shock: Sp, flash: Option<Sp>, star: Option<Sp>, copyright: Option<Sp>, welcome: Option<Sp>, vis: Option<Sp>, buttons: Vec<(&'static str, Tier, f32, Sp, Sp)>, bg: Arc<Image>, user: UserPanel, /// Aller, Aller Light (tips)
+    fonts: [Option<fontdue::Font>; 2] }
 
 impl MenuSprites {
     /// `bg_index` 1..=7: the `menu-background-N` JPEG used behind everything.
@@ -75,6 +76,7 @@ impl MenuSprites {
             user: UserPanel { bg: get("user-bg"), levelbar_bg: get("levelbar-bg"),
                 font: res.iter().find_map(|r| r.bytes("Aller")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
                 text: Default::default(), hover: (false, f64::MIN) },
+            fonts: ["Aller", "Aller_Lt"].map(|n| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())),
         })
     }
 }
@@ -183,6 +185,9 @@ pub struct Menu {
     cursor_a: f32,
     /// last raw input (any mouse move, button, key), for hiding the cursor
     last_input: f64,
+    /// menu tip: text, when the menu loaded, rendered lines for a window size
+    tip: Option<(String, f64)>,
+    tip_lines: std::cell::RefCell<Option<((usize, usize), Vec<Arc<Image>>)>>,
     /// alpha of the bars layer (bars, copyright, user panel) and the music controls, faded on inactivity
     ui_a: f32,
     bars: Vec<f32>,
@@ -286,7 +291,7 @@ impl Menu {
     pub fn new(sp: MenuSprites, now: f64) -> Self {
         let btn = sp.buttons.iter().map(|_| Btn { vis: false, since: now, fade_in: 0.0, slide: 0.0, from_dx: 0.0 }).collect();
         let hover = vec![Hover::default(); sp.buttons.len()];
-        Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, last_input: now, ui_a: 1.0, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, avg: 0.0, beat: i64::MIN,
+        Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, last_input: now, ui_a: 1.0, tip: None, tip_lines: Default::default(), bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, avg: 0.0, beat: i64::MIN,
             shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_down: false, prev_t: now, hover_logo: false, inputs: vec![], exit_at: None, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now }
     }
 
@@ -305,6 +310,9 @@ impl Menu {
     }
 
     /// Coming back to the menu (stable builds a new, idle menu each time): main tier, logo centred, no buttons.
+    /// Show a tip as the menu (re)loads at `now` (stable picks a new one each time the menu screen is created).
+    pub fn set_tip(&mut self, tip: Option<String>, now: f64) { self.tip = tip.map(|t| (t, now)); *self.tip_lines.borrow_mut() = None }
+
     pub fn reenter(&mut self, now: f64) {
         (self.collapse, self.idle, self.tier, self.last_active, self.logo_x) = (None, true, Tier::Main, 0.0, (0.0, 0.0, now, 1.0));
         self.hover.fill(Hover::default());
@@ -678,6 +686,7 @@ impl Menu {
             let (cw, ch) = (c.img.w as f32 / c.scale as f32 * 0.625 * ratio, c.img.h as f32 / c.scale as f32 * 0.625 * ratio);
             blit(&mut cv, c, 2.0 * ratio + cw / 2.0, h as f32 - 2.0 * ratio - ch / 2.0, ratio, 0.625, (255, 255, 255), 1.0);
         }
+        self.draw_tip(&mut cv, now, (w, h), ratio);
         fade_from(&mut cv, layer, self.ui_a);
         if it.is_some_and(|t| t < COVER_OFF) { return cv }
         let layer = cv.cmds.len();
@@ -694,6 +703,37 @@ impl Menu {
         }
         if exit_fade > 0.0 { shade(&mut cv, 0, h, exit_fade) }
         cv
+    }
+
+    /// Menu tip: pSpriteText 16, field 13 (bottom centre) at (0, 52), TopCentre, centred in a box the screen's
+    /// width wide, white, in the bars layer. Fade 0 → 1 over [load + 2558, +1000], 1 → 0 over [load + 14558, +500] (= 2558
+    /// whether or not the intro plays).
+    fn draw_tip(&self, cv: &mut Canvas, now: f64, (w, h): (usize, usize), ratio: f32) {
+        let Some((text, at)) = &self.tip else { return };
+        let t = now - at - INTRO_MS;
+        let a = ((t / 1000.0).clamp(0.0, 1.0) - ((t - 12000.0) / 500.0).clamp(0.0, 1.0)) as f32;
+        if a <= 0.0 { return }
+        let mut cache = self.tip_lines.borrow_mut();
+        if cache.as_ref().is_none_or(|c| c.0 != (w, h)) {
+            // pSpriteText: pt = size · H/768, px = pt · 4/3; Aller Light from 20 pt; word-wrapped to the screen width
+            let pt = 16.0 * h as f32 / 768.0;
+            let lines = self.sp.fonts[(pt >= 20.0) as usize].as_ref().map_or(vec![], |f| {
+                let px = pt * 4.0 / 3.0;
+                let wid = |s: &str| s.chars().map(|c| f.metrics(c, px).advance_width).sum::<f32>();
+                let mut out: Vec<String> = vec![];
+                for word in text.split(' ') {
+                    match out.last_mut() { Some(l) if wid(&format!("{l} {word}")) <= w as f32 => { l.push(' '); l.push_str(word) } _ => out.push(word.to_string()) }
+                }
+                out.iter().filter_map(|l| crate::select::text_image(f, l, px).map(Arc::new)).collect()
+            });
+            *cache = Some(((w, h), lines));
+        }
+        let mut y = h as f32 - 52.0 * ratio;
+        for img in &cache.as_ref().unwrap().1 {
+            let (iw, ih) = (img.w as f32, img.h as f32);
+            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: ((w as f32 - iw) / 2.0).round() + iw / 2.0, cy: y.round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
+            y += ih;
+        }
     }
 
     /// Spectrum bars: 1024 `menu-vis` sprites, CentreLeft at the logo edge, rotated outwards, vector scale (level, 0.5), additive, (0,114,255) fading to (128,128,160).
