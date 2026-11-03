@@ -320,6 +320,15 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let t0 = Instant::now();
     let mut m = menu::Menu::new(sprites, 0.0);
     m.set_tip(menu_tip(ctx), 0.0);
+    {
+        // stable counts difficulties; online text whenever a username is configured, signed in or not
+        let o = ctx.opts.borrow();
+        let maps = std::fs::read_dir(ctx.inst.join("Songs")).into_iter().flatten().flatten().filter_map(|d| std::fs::read_dir(d.path()).ok())
+            .map(|f| f.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "osu")).count()).sum();
+        let online = o.cfg.str("Username").is_some_and(|u| !u.is_empty());
+        let fmt = o.l(if online { "Menu_GeneralInformation" } else { "Menu_GeneralInformation_Offline" });
+        m.set_info(fmt, online.then(|| o.l("Menu_RunningSeconds")), maps, -(ctx.t0.elapsed().as_secs_f64() * 1000.0));
+    }
     // menu sounds go through their own stream so they play while the music is paused / stopped
     let sfx = osu_audio::Engine::start(None, 0.0);
     // the menu / song-select clicks go through the UI sound call; the carousel's select-expand etc. do not

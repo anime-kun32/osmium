@@ -207,6 +207,11 @@ pub struct Menu {
     /// menu tip: text, when the menu loaded, rendered lines for a window size
     tip: Option<(String, f64)>,
     tip_lines: std::cell::RefCell<Option<((usize, usize), Vec<Arc<Image>>)>>,
+    /// general information: format, "{0} seconds" (None = signed out), beatmap count, game start (menu ms); see `info_text`
+    info: Option<(String, Option<String>, usize, f64)>,
+    /// info text fade (shown, since, alpha at the change) and its rendered image for (text, window height)
+    info_vis: (bool, f64, f32),
+    info_img: std::cell::RefCell<Option<(String, usize, Option<Arc<Image>>)>>,
     /// alpha of the bars layer (bars, copyright, user panel) and the music controls, faded on inactivity
     ui_a: f32,
     bars: Vec<f32>,
@@ -312,7 +317,7 @@ impl Menu {
         let btn = sp.buttons.iter().map(|_| Btn { vis: false, since: now, fade_in: 0.0, slide: 0.0, from_dx: 0.0 }).collect();
         let hover = vec![Hover::default(); sp.buttons.len()];
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
-        Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, last_input: now, ui_a: 1.0, tip: None, tip_lines: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
+        Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, last_input: now, ui_a: 1.0, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
             music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, avg: 0.0, beat: i64::MIN,
             shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now }
     }
@@ -335,7 +340,37 @@ impl Menu {
     /// Show a tip as the menu (re)loads at `now` (stable picks a new one each time the menu screen is created).
     pub fn set_tip(&mut self, tip: Option<String>, now: f64) { self.tip = tip.map(|t| (t, now)); *self.tip_lines.borrow_mut() = None }
 
+    /// The general information text: `fmt` = `Menu_GeneralInformation` (online: `secs` = `Menu_RunningSeconds`) or `..._Offline` (`secs` None),
+    /// `maps` = beatmaps (difficulties) available, `start` = when the game started, in menu ms.
+    pub fn set_info(&mut self, fmt: String, secs: Option<String>, maps: usize, start: f64) { self.info = Some((fmt, secs, maps, start)) }
+
+    /// Uptime "{h:00}:{m:00}:{s:00}", "{m:00}:{s:00}" or "{s} seconds"; clock = `DateTime.Now.ToShortTimeString()`.
+    /// Stable refreshes it every second; building it per frame shows the same.
+    fn info_text(&self, now: f64) -> Option<String> {
+        let (fmt, secs, maps, start) = self.info.as_ref()?;
+        let mut s = fmt.replace("{0}", &maps.to_string());
+        if let Some(secs) = secs {
+            let ms = (now - start).max(0.0) as i64;
+            let (h, m, sec) = (ms / 3_600_000, ms % 3_600_000 / 60_000, ms % 60_000 / 1000);
+            let up = if h > 0 { format!("{h:02}:{m:02}:{sec:02}") } else if m > 0 { format!("{m:02}:{sec:02}") } else { secs.replace("{0}", &sec.to_string()) };
+            // en-US short time "h:mm tt" from the general "M/d/yyyy h:mm:ss tt"
+            let full = crate::ranking::date_string(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64));
+            let clock = full.split(' ').skip(1).collect::<Vec<_>>();
+            let clock = format!("{} {}", clock[0].rsplit_once(':').map_or(clock[0], |c| c.0), clock[1]);
+            s = s.replace("{1}", &up).replace("{2}", &clock);
+        }
+        Some(s)
+    }
+
+    /// The info text is in the list that FadeIn(500)s when the logo is clicked and FadeOut(500)s when the menu goes idle.
+    fn info_alpha(&self, now: f64) -> f32 {
+        let (on, since, a0) = self.info_vis;
+        let f = ((now - since) / 500.0).clamp(0.0, 1.0) as f32;
+        if on { a0 + (1.0 - a0) * f } else { a0 * (1.0 - f) }
+    }
+
     pub fn reenter(&mut self, now: f64) {
+        self.info_vis = (false, now, 0.0);
         (self.collapse, self.idle, self.tier, self.last_active, self.logo_x) = (None, true, Tier::Main, 0.0, (0.0, 0.0, now, 1.0));
         self.hover.fill(Hover::default());
         for b in &mut self.btn { *b = Btn { vis: false, since: now, fade_in: 0.0, slide: 0.0, from_dx: 0.0 } }
@@ -378,6 +413,7 @@ impl Menu {
     fn set_idle(&mut self, idle: bool, now: f64) {
         if self.idle == idle { return }
         self.idle = idle;
+        self.info_vis = (!idle, now, self.info_alpha(now));
         let x = self.logo_x_at(now);
         if idle {
             self.logo_x = (x, 0.0, now, 2000.0);
@@ -757,6 +793,7 @@ impl Menu {
             cv.cmds.push(Cmd::Sprite { img: c.img.clone(), cx: 2.0 * ratio + cw / 2.0, cy: h as f32 - 2.0 * ratio - ch / 2.0, w: cw, h: ch, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: tint.map(|v| v / 255.0), alpha: 1.0, additive: false });
         }
         self.draw_tip(&mut cv, now, (w, h), ratio);
+        self.draw_info(&mut cv, now, ratio);
         fade_from(&mut cv, layer, self.ui_a);
         if it.is_some_and(|t| t < COVER_OFF) { return cv }
         let layer = cv.cmds.len();
@@ -771,6 +808,22 @@ impl Menu {
         }
         if exit_fade > 0.0 { shade(&mut cv, 0, h, exit_fade) }
         cv
+    }
+
+    /// General information: pSpriteText 14 pt at (210, 0) TopLeft, white, in the bars layer.
+    fn draw_info(&self, cv: &mut Canvas, now: f64, ratio: f32) {
+        let a = self.info_alpha(now);
+        if a <= 0.0 { return }
+        let (Some(text), Some(font)) = (self.info_text(now), self.sp.fonts[0].as_ref()) else { return };
+        let mut cache = self.info_img.borrow_mut();
+        if cache.as_ref().is_none_or(|c| c.0 != text || c.1 != cv.h) {
+            // pt = size · H/768, px = pt · 4/3 (as `UserPanel`)
+            let img = crate::select::wrapped_text(font, &text, 14.0 * cv.h as f32 / 768.0 * 4.0 / 3.0, None).map(Arc::new);
+            *cache = Some((text, cv.h, img));
+        }
+        let Some(img) = &cache.as_ref().unwrap().2 else { return };
+        let (iw, ih) = (img.w as f32, img.h as f32);
+        cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (210.0 * ratio).round() + iw / 2.0, cy: ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
     }
 
     /// Menu tip: pSpriteText 16, field 13 (bottom centre) at (0, 52), TopCentre, centred in a box the screen's
@@ -883,6 +936,28 @@ fn shade(cv: &mut Canvas, y0: usize, y1: usize, a: f32) { let w = cv.w as f32; c
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn info_text_formats_and_fades_with_the_logo() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        m.set_info("You have {0} beatmaps available!\nosu! has been running for {1}.\nIt is currently {2}.".into(), Some("{0} seconds".into()), 139, -1000.0);
+        let t = m.info_text(29_500.0).unwrap();
+        assert!(t.starts_with("You have 139 beatmaps available!\nosu! has been running for 30 seconds.\nIt is currently "), "{t}");
+        assert!(t.ends_with(" AM.") || t.ends_with(" PM."), "{t}");
+        assert!(m.info_text(3_600_000.0).unwrap().contains("for 01:00:01."));
+        assert!(m.info_text(61_000.0).unwrap().contains("for 01:02."));
+        // hidden while idle, FadeIn(500) on the logo click, FadeOut(500) when it goes idle again
+        assert_eq!(m.info_alpha(100.0), 0.0);
+        m.set_idle(false, 1000.0);
+        assert_eq!((m.info_alpha(1250.0), m.info_alpha(1500.0)), (0.5, 1.0));
+        m.set_idle(true, 2000.0);
+        assert_eq!((m.info_alpha(2250.0), m.info_alpha(2500.0)), (0.5, 0.0));
+    }
 
     #[test]
     fn cursor_and_bars_hide_on_inactivity_and_a_held_press_stays_expanded() {
