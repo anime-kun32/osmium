@@ -750,6 +750,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let (mut done, mut fail): (bool, Option<Fail>) = (false, None);
     // combo-burst sounds: events scanned, bursts played, next `comboburst-N`
     let mut burst = (0usize, 0usize, 0u32);
+    let spinner_spans = osu_beatmap::judge::spinner_spans(&bm);
     // the play was completed and the ranking screen is due (3000 ms after the last object's end)
     let mut to_rank = false;
     let (mut frames, mut iters, mut stat) = (0u32, 0u32, Instant::now());
@@ -901,7 +902,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // shortcut: skin.ini ComboSoundBursts (sounds at listed combos instead) is not read
             if session.events().len() != burst.0 {
                 burst.0 = session.events().len();
-                let n = if mods & osu_render::modselect::CINEMA != 0 { 0 } else { osu_beatmap::judge::combo_bursts(session.events().iter().map(|e| (e.t, e.combo))).len() };
+                let n = if mods & osu_render::modselect::CINEMA != 0 { 0 } else { osu_beatmap::judge::combo_bursts(session.events().iter().map(|e| (e.t, e.combo)), &spinner_spans).len() };
                 for _ in burst.1..n {
                     let s = ctx.bank.named(&format!("comboburst-{}", burst.2)).map(|s| { burst.2 += 1; s })
                         .or_else(|| if burst.2 > 0 { burst.2 = 1; ctx.bank.named("comboburst-0") } else { ctx.bank.named("comboburst") });

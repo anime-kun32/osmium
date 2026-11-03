@@ -58,20 +58,36 @@ pub struct Judged {
 /// real-time frame length of the eased HP display (stable's = frame ms / 16.667)
 const FRAME: f64 = 1000.0 / 60.0;
 
-/// Combo bursts from (time, combo) after each event: (time, combo) whenever the combo reaches a milestone (30, 60,
-/// then every multiple of 50 from 100) above the last burst, which a combo break resets.
-/// shortcut: fires at the event; stable holds it while a spinner is the current object and checks once per update frame.
-pub fn combo_bursts(combos: impl IntoIterator<Item = (i32, i32)>) -> Vec<(i32, i32)> {
-    let (mut last, mut out) = (0, vec![]);
-    for (t, c) in combos {
+/// Combo bursts from (time, combo) after each event: (time, combo at the burst). A milestone (combo 30, 60, then every
+/// multiple of 50 from 100) above the last burst's combo (reset to 0 by a combo break) sets Player's pending flag;
+/// fires it on the first frame no spinner is the current object and the combo is ≥ 29, and records that
+/// frame's combo as the last burst's. `spinners`: [from, to) spans in which a spinner is the current object (`spinner_spans`).
+/// shortcut: checked at event times, not once per update frame.
+pub fn combo_bursts(combos: impl IntoIterator<Item = (i32, i32)>, spinners: &[(i32, i32)]) -> Vec<(i32, i32)> {
+    let free = |mut t: i32| { while let Some(s) = spinners.iter().find(|s| (s.0..s.1).contains(&t)) { t = s.1 } t };
+    let (mut last, mut combo, mut pending, mut out) = (0, 0, None::<i32>, vec![]);
+    // a sentinel event flushes a burst still pending after the last one
+    for (t, c) in combos.into_iter().chain([(i32::MAX, -1)]) {
+        if let Some(p) = pending {
+            let f = free(p);
+            if f < t { if combo >= 29 { out.push((f, combo)); last = combo; pending = None } else { pending = Some(t) } }
+        }
+        if c < 0 { break }
+        combo = c;
         if c == 0 { last = 0 }
-        if (c == 30 || c == 60 || c > 99 && c % 50 == 0) && last < c { out.push((t, c)); last = c }
+        if (c == 30 || c == 60 || c > 99 && c % 50 == 0) && last < c && pending.is_none() { pending = Some(t) }
     }
     out
 }
 
+/// When a spinner is Player's current object (the first slider / spinner with start ≤ now and now ≤ end
+/// or not judged yet): [start, end + 1), spinners being judged at their end. shortcut: ignores an earlier slider that would be found first.
+pub fn spinner_spans(bm: &Beatmap) -> Vec<(i32, i32)> {
+    bm.hit_objects.iter().filter_map(|h| match h.kind { Kind::Spinner { end_time } if end_time != h.time => Some((h.time, end_time + 1)), _ => None }).collect()
+}
+
 impl Judged {
-    pub fn combo_bursts(&self) -> Vec<(i32, i32)> { combo_bursts(self.events.iter().map(|e| (e.t, e.combo))) }
+    pub fn combo_bursts(&self, spinners: &[(i32, i32)]) -> Vec<(i32, i32)> { combo_bursts(self.events.iter().map(|e| (e.t, e.combo)), spinners) }
     fn last(&self, t: i32) -> Option<&Event> { self.events.partition_point(|e| e.t <= t).checked_sub(1).map(|i| &self.events[i]) }
     pub fn score_at(&self, t: i32) -> i32 { self.last(t).map_or(0, |e| e.score) }
     /// (combo, time of the last event)
@@ -788,10 +804,16 @@ mod tests {
 
     #[test]
     fn combo_burst_milestones() {
-        let run = |cs: &[i32]| combo_bursts(cs.iter().enumerate().map(|(i, &c)| (i as i32, c))).into_iter().map(|b| b.1).collect::<Vec<_>>();
+        let run = |cs: &[i32]| combo_bursts(cs.iter().enumerate().map(|(i, &c)| (i as i32, c)), &[]).into_iter().map(|b| b.1).collect::<Vec<_>>();
         assert_eq!(run(&(0..=210).collect::<Vec<_>>()), [30, 60, 100, 150, 200]);
         // a break resets it; a combo that stays at 30 (e.g. a miss-free tick-less stretch) bursts once
         assert_eq!(run(&[29, 30, 30, 0, 30]), [30, 30]);
+        // reached during a spinner [3, 6): held to its end, with the combo of then; held again while the combo is under 29
+        let ev = [(0, 28), (2, 29), (4, 30), (5, 31), (8, 32)];
+        assert_eq!(combo_bursts(ev, &[(3, 6)]), [(6, 31)]);
+        assert_eq!(combo_bursts([(0, 29), (4, 30), (5, 0), (7, 29)], &[(3, 6)]), [(7, 29)]);
+        // still pending after the last event: fires at the spinner's end
+        assert_eq!(combo_bursts([(0, 29), (4, 30)], &[(3, 6)]), [(6, 30)]);
     }
 
     fn map(objs: &str, extra: &str) -> Beatmap {

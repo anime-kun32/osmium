@@ -52,7 +52,9 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     /// "SnakingSliders" option: bodies grow from the head over the first third of the preempt
     pub snaking: bool,
     /// "ComboBurst" option: the `comboburst` sprite slides in at each burst (the stars, flash and sound come regardless)
-    pub combo_burst: bool }
+    pub combo_burst: bool,
+    /// when a spinner holds combo bursts (`judge::spinner_spans`)
+    spinner_spans: Vec<(i32, i32)> }
 
 /// Kiai sections and the kiai beat events. A beat event fires when `floor((t - tp.time) / beatLength)` changes,
 /// i.e. on every beat of the uninherited point in effect and when a new one starts.
@@ -121,7 +123,7 @@ impl Scene {
         let (results, head_hit, spins) = derive(objs.len(), &judged);
         let span = (objs.first().map_or(0, |o| o.start), objs.iter().map(|o| o.end).max().unwrap_or(0));
         let (kiai, kiai_beats) = kiai_timeline(bm, mods, span.1);
-        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false }
+        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, spinner_spans: judge::spinner_spans(bm) }
     }
 
     pub fn kiai_at(&self, t: i32) -> bool { self.kiai.iter().any(|k| (k.0..k.1).contains(&t)) }
@@ -148,7 +150,7 @@ impl Scene {
     pub fn combo_at(&self, t: i32) -> (i32, i32) { self.judged.combo_at(t) }
 
     /// (time, combo) of each combo burst; none with Cinema
-    pub fn combo_bursts(&self) -> Vec<(i32, i32)> { if self.mods & modselect::CINEMA != 0 { vec![] } else { self.judged.combo_bursts() } }
+    pub fn combo_bursts(&self) -> Vec<(i32, i32)> { if self.mods & modselect::CINEMA != 0 { vec![] } else { self.judged.combo_bursts(&self.spinner_spans) } }
 
     pub fn accuracy_at(&self, t: i32) -> f64 { self.judged.accuracy_at(t) }
 
