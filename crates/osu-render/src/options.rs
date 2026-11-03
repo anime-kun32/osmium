@@ -71,6 +71,9 @@ enum Kind {
     Button { colour: [u8; 3] },
     Label { colour: [u8; 3] },
     Field,
+    /// the build line at the very end: a top-level element 20 high, its text 12 pt centred in 244 at (0, 10);
+    /// clicking opens osu.ppy.sh/home/changelog/<version> (shortcut: not opened, no browser hand-off yet)
+    Version,
 }
 
 struct Item {
@@ -177,7 +180,7 @@ struct Tree<'a> { loc: &'a HashMap<String, String>, next: &'a HashMap<String, St
 impl Tree<'_> {
     fn l(&self, k: &str) -> String { self.loc.get(k).cloned().unwrap_or_else(|| k.to_string()) }
     fn push(&mut self, kind: Kind, label: String, terms: Vec<String>) -> usize {
-        let parent = match kind { Kind::Section { .. } => None, Kind::Sub => self.sec, _ => self.sub };
+        let parent = match kind { Kind::Section { .. } | Kind::Version => None, Kind::Sub => self.sec, _ => self.sub };
         let terms = terms.into_iter().chain([label.clone()]).map(|t| t.to_lowercase()).collect();
         self.items.push(Item { kind, label, terms, parent, hidden: false, tip: String::new(), x: 0.0, y: 0.0, h: 0.0, t_click: f64::MIN, t_hover: None, nub: (f32::NAN, 0.0), pending: None });
         self.items.len() - 1
@@ -347,6 +350,8 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
     adv.push(t.items.len() - 1);
     t.sub("Options_General", &[], false);
     for b in ["Options_DeleteAllUnrankedMaps", "Options_ForceFolderPermissions", "Options_MarkMapsPlayed", "Options_RunUpdater"] { t.button(b, BLUE) }
+    // the version string = "b" + the build in this osu!.exe + stream suffix (empty for Stable40)
+    t.push(Kind::Version, "b20260924.1".into(), vec!["version".into()]);
     let _ = adv; // advanced items only dim outside "expanded" mode, and the panel always opens expanded here (menu button / Ctrl+O)
     t.items
 }
@@ -474,7 +479,7 @@ impl Options {
         let mut bottom = 0.0f32;
         for i in 0..n {
             if !show[i] { self.items[i].h = -1.0; continue }
-            let header = matches!(self.items[i].kind, Kind::Section { .. } | Kind::Sub);
+            let header = matches!(self.items[i].kind, Kind::Section { .. } | Kind::Sub | Kind::Version);
             if matches!(self.items[i].kind, Kind::Sub) { y += 20.0 }
             let label = self.items[i].label.clone();
             let lh = self.tsize(Face::Light, &label, 12.0, h, None).1;
@@ -486,6 +491,7 @@ impl Options {
                 Kind::Button { .. } => 20.0,
                 Kind::Label { .. } => self.tsize(Face::Light, &label, 12.0, h, Some(ELEM)).1,
                 Kind::Field => lh + 5.0 + lh,
+                Kind::Version => 20.0,
             };
             let it = &mut self.items[i];
             (it.x, it.y, it.h) = (if header { 10.0 } else { 20.0 }, y, ih);
@@ -715,8 +721,9 @@ impl Options {
             if let Some(&s) = secs.iter().enumerate().find(|(k, _)| (top + *k as f32 * 40.0..top + *k as f32 * 40.0 + 40.0).contains(&my)).map(|(_, s)| s) {
                 sounds.push(("select-expand", 1.0));
                 if self.items[s].h < 0.0 { self.search.clear(); self.layout(h) }
-                let to = self.items[s].y - 70.0;
-                self.scroll.go(to, 0.0);
+                // The section's top (y − 70) less H/10, clamped to the scroll range, decay −0.99
+                let to = (self.items[s].y - 70.0 - 48.0).clamp(0.0, self.scroll.max);
+                self.scroll.go(to, -0.99);
             }
             return (sounds, true);
         }
@@ -892,6 +899,7 @@ impl Options {
                 if let Some(img) = self.text(Face::Light, &label, 12.0, h, None) { self.put(cv, img, x, y, 0.0, WHITE, a, r) }
                 Self::rect(cv, x, y + lh + 5.0, x + 239.0, y + ih, [50; 3], 80.0 / 255.0 * a, r);
             }
+            Kind::Version => { if let Some(img) = self.text(Face::Light, &label, 12.0, h, None) { self.put(cv, img, x + 122.0, y + 10.0, 0.5, WHITE, a, r) } }
         }
     }
 
@@ -1055,6 +1063,32 @@ fn clip(cmds: &mut [Cmd], x0: f32, x1: f32) {
 mod tests {
     use super::{drop_row_motion, In, Kind, Options, Scroll};
     use osu_assets::{Resources, SkinLookup};
+
+    /// Clicking a sidebar button makes that section the active one once the scroll settles, including the last (Maintenance).
+    #[test]
+    fn every_sidebar_section_becomes_active_when_clicked() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut o = Options::new(&inst, &skin, &b);
+        let (size, r) = ((1280, 720), 720.0 / 480.0);
+        let mut t = 0.0;
+        let mut step = |o: &mut Options, mouse: (f32, f32), left: bool| { t += 16.0; o.update(t, &In { mouse, left, wheel: 0.0, typed: "", backspace: false, escape: false, left_key: false, right_key: false }, size); };
+        o.set_open(true, 0.0);
+        for _ in 0..100 { step(&mut o, (600.0, 300.0), false) }
+        let secs = o.sections();
+        let top = 240.0 - secs.len() as f32 * 20.0;
+        for (k, &s) in secs.iter().enumerate() {
+            let at = (20.0 * r, (top + k as f32 * 40.0 + 20.0) * r);
+            step(&mut o, at, false);
+            step(&mut o, at, true);
+            step(&mut o, at, false);
+            for _ in 0..200 { step(&mut o, (600.0, 300.0), false) }
+            assert_eq!(o.active, Some(s), "clicked {} (scroll {} of {})", o.items[s].label, o.scroll.pos, o.scroll.max);
+        }
+    }
 
     /// Drag-scrolling from a control must not use it; a tap (release within 10 units) does.
     #[test]
