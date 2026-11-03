@@ -14,7 +14,8 @@ pub enum Mode { Menu, Select, Play }
 
 /// What the overlay took this frame, so the screen underneath ignores it.
 #[derive(Default, Debug, PartialEq)]
-pub struct Taken { pub keys: bool, pub mouse: bool }
+pub struct Taken { pub keys: bool, pub mouse: bool, /// the wheel changed the volume (stable's handler consumes it)
+    pub wheel: bool }
 
 /// One frame of input. `mouse` in window px, `buttons` bit 0 = left; `wheel` in notches (+ = up);
 /// keys: (pressed this frame, auto-repeats) for Up, Down, Left, Right.
@@ -174,6 +175,7 @@ impl Volume {
         let (mut ticks, mut taken) = (vec![], Taken::default());
         // wheel: one ±5 step per notch
         self.wheel_acc += i.wheel;
+        taken.wheel = i.wheel != 0.0 && self.allowed(mode, i.alt);
         while self.wheel_acc.abs() >= 1.0 {
             let d = self.wheel_acc.signum();
             self.wheel_acc -= d;

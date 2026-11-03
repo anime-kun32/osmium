@@ -60,7 +60,7 @@ impl Ctx<'_> {
             keys: [k(Key::ArrowUp), k(Key::ArrowDown), k(Key::ArrowLeft), k(Key::ArrowRight)], size: win.get_size() };
         let (ticks, taken) = vol.update(now, mode, &i);
         if let Some(&p) = ticks.last() { pitched("sliderbar", p) }
-        volume::Taken { keys: taken.keys || took, mouse: taken.mouse || took }
+        volume::Taken { keys: taken.keys || took, mouse: taken.mouse || took, wheel: taken.wheel || took }
     }
 
     /// Player load: audio failure, the DisableMouseButtons reminder (once), music or master volume at 0.
@@ -212,7 +212,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             paused = false;
         }
         if std::mem::take(&mut open_select) {
-            let sets = sets.get_or_insert_with(|| osu_render::select::scan(&ctx.inst.join("Songs")));
+            let sets = sets.get_or_insert_with(|| osu_render::select::scan(ctx.inst, ctx.opts.borrow().cfg.str("TreeSortMode2").unwrap_or("Title")));
             if let Some(p) = run_select(win, ctx, sets, &play, &sfx, bank, t0, &mut track, &mut engine, &mut paused) { return Some(p) }
             if !win.is_open() { return None }
             m.reenter(t0.elapsed().as_secs_f64() * 1000.0);
@@ -236,6 +236,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
     let cur = track.as_ref().map(|t| t.path.clone());
     let start = cur.as_ref().and_then(|c| sets.iter().position(|s| s.first().is_some_and(|d| d.path.parent() == c.parent()))).unwrap_or(0);
     let Some(mut sel) = SongSelect::new(std::mem::take(sets), &ctx.skin(), ctx.builtin, start) else { return None };
+    sel.thumbs = ctx.opts.borrow().cfg.bool("SongSelectThumbnails", true);
     if let Some(d) = cur.as_ref().and_then(|c| sel.sets[start].iter().position(|d| &d.path == c)) { sel.sel.1 = d }
     let result = loop {
         win.update();
@@ -249,7 +250,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
         // arrows the volume overlay used are not song-select navigation
         if taken.keys { keys.retain(|c| !"udlr".contains(*c)) }
         if ctx.opts_took.get() { keys.clear() }
-        let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), &keys, (w, h), taken.mouse);
+        let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse);
         if action == Action::Preview {
             if let Some(mut e) = engine.take() { e.stop() }
             *track = sel.selected().and_then(|d| menu::load_track(&d.path));
