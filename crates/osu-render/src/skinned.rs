@@ -289,6 +289,17 @@ pub fn follow_frame(sl: &osu_beatmap::slider::SliderInfo, from: i32, to: i32, t:
 }
 
 /// Premultiplied bilinear sample of a straight-alpha RGBA image at texel coords (u, v).
+/// x offset (playfield px) of a circle shaken by a blocked click at `s`: linear Movement keyframes every 20 ms,
+/// +8, -8, +8, -8, then +8 -> -8 again and back to rest by `s + 120`. A newer shake replaces the older one (it removes the tag-123 moves).
+pub fn shake_x(shakes: &[(usize, i32)], oi: usize, t: i32) -> f32 {
+    let Some(s) = shakes.iter().filter(|&&(o, s)| o == oi && s <= t).map(|&(_, s)| s).max() else { return 0.0 };
+    const K: [(f32, f32); 6] = [(0.0, 8.0), (8.0, -8.0), (-8.0, 8.0), (8.0, -8.0), (8.0, -8.0), (8.0, 0.0)];
+    let d = t - s;
+    if d >= 120 { return 0.0 }
+    let (a, b) = K[(d / 20) as usize];
+    a + (b - a) * (d % 20) as f32 / 20.0
+}
+
 pub(crate) fn texel(img: &Image, u: f32, v: f32) -> [f32; 4] {
     let (x, y) = ((u - 0.5).clamp(0.0, img.w as f32 - 1.0), (v - 0.5).clamp(0.0, img.h as f32 - 1.0));
     let (x0, y0) = (x as usize, y as usize);
@@ -613,7 +624,7 @@ impl Scene {
                 1.0 - ease_out((t - t1) as f32 / (o.end - t1).max(1) as f32)
             } else { 1.0 } * out.max(0.0);
             let body_a = fb.body_alpha * rest;
-            let (cx, cy) = at(o.x, o.y);
+            let (cx, cy) = at(o.x + if plain { shake_x(&self.judged.shakes, oi, t) } else { 0.0 }, o.y);
             if let Some(sl) = &o.slider {
                 let off = o.x - sl.path[0].0; // stack offset
                 let path: Vec<(f32, f32)> = self.body_path(o.start, sl, t).iter().map(|&(x, y)| at(x + off, y + off)).collect();
@@ -1092,6 +1103,13 @@ mod slider_anim_tests {
     fn slider() -> osu_beatmap::slider::SliderInfo {
         let bm = osu_beatmap::parse("osu file format v14\n[Difficulty]\nCircleSize:4\nSliderMultiplier:1\nSliderTickRate:1\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n100,100,1000,2,0,L|300:100,2,200\n");
         osu_beatmap::slider::SliderInfo::new(&bm, 0).unwrap()
+    }
+
+    #[test]
+    fn shake_keyframes() {
+        let sh = [(1, 1000), (2, 1000), (2, 1010)];
+        assert_eq!([999, 1000, 1010, 1020, 1030, 1050, 1080, 1110, 1120].map(|t| shake_x(&sh, 1, t)), [0.0, 0.0, 4.0, 8.0, 0.0, 0.0, 8.0, 4.0, 0.0]);
+        assert_eq!(shake_x(&sh, 2, 1015), 2.0); // the 1010 shake replaced the 1000 one
     }
 
     #[test]

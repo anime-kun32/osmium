@@ -51,6 +51,8 @@ pub struct Judged {
     pub follow: Vec<(usize, i32, i32)>,
     /// per-frame spinner state, ordered by time
     pub spins: Vec<SpinSample>,
+    /// (obj, time) of each blocked click on a circle (notelock / too early): stable shakes the circle
+    pub shakes: Vec<(usize, i32)>,
     disp: Vec<f32>,
     disp_t0: i32,
 }
@@ -215,7 +217,7 @@ struct Run {
     mods: i32, old_spinner: bool, hpdr: f64, dm: i32, mm: f64, mul: f64, mulb: f64, rate: f64, time_rate: f64,
     objs: Vec<Obj>, drain: Vec<(i32, i32, f64)>,
     hp: f64, hp_t: i32, score: i32, combo: i32, n: [i32; 4], c100: i32, c50miss: i32,
-    events: Vec<Event>, fail: Option<i32>, follow: Vec<(usize, i32, i32)>, spins: Vec<SpinSample>,
+    events: Vec<Event>, fail: Option<i32>, follow: Vec<(usize, i32, i32)>, spins: Vec<SpinSample>, shakes: Vec<(usize, i32)>,
     w: [i32; 3], radius: f32, preempt: i32,
     /// buttons pressed on the previous step (1 = left M1|K1, 2 = right M2|K2)
     prev_btn: i32,
@@ -318,8 +320,11 @@ impl Run {
             let p = &self.objs[i - 1];
             if p.stack > 0 && !p.judged && t >= p.start - self.preempt && t <= p.end + 240 { return; }
         }
-        if (0..i).any(|j| !self.objs[j].judged && self.objs[j].end + 3 < self.objs[i].start) { return; }
-        if (self.objs[i].start - t).abs() >= 400 - gate { return; }
+        if (0..i).any(|j| !self.objs[j].judged && self.objs[j].end + 3 < self.objs[i].start) || (self.objs[i].start - t).abs() >= 400 - gate {
+            // blocked: circles shake, sliders/spinners override the shake with nothing
+            if self.objs[i].slider.is_none() { self.shakes.push((i, t)) }
+            return;
+        }
         let code = self.window((t - self.objs[i].start).abs());
         if self.objs[i].slider.is_some() {
             if self.objs[i].head_judged { return; }
@@ -692,7 +697,7 @@ impl Session {
         let rate = if mods & score::Mods::HALF_TIME != 0 { rate * 0.75 } else { rate };
         let time_rate = if mods & score::Mods::DOUBLE_TIME != 0 { 1.5 } else if mods & score::Mods::HALF_TIME != 0 { 0.75 } else { 1.0 };
         let (t_end, t_start) = (s.objs.iter().map(|o| o.end).max().unwrap_or(0) + 500, s.objs.first().map_or(0, |o| o.start) - s.preempt - 1);
-        let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false };
+        let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false };
         Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, replay: false, t: t_start, t_start, t_end }
     }
 
@@ -760,7 +765,7 @@ impl Session {
         let leadin: i32 = bm.general.get("AudioLeadIn").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
         let mut follow = self.r.follow.clone();
         if live { follow.extend(self.r.objs.iter().enumerate().filter(|(_, o)| o.slider.is_some() && o.tracking).map(|(i, o)| (i, o.track_since, self.t))) }
-        let mut j = Judged { events: self.r.events.clone(), inputs: self.inputs.clone(), drain_rate: self.rate, drain: self.drain.clone(), fail: self.r.fail, follow, spins: self.r.spins.clone(), disp: vec![], disp_t0: 0 };
+        let mut j = Judged { events: self.r.events.clone(), inputs: self.inputs.clone(), drain_rate: self.rate, drain: self.drain.clone(), fail: self.r.fail, follow, spins: self.r.spins.clone(), shakes: self.r.shakes.clone(), disp: vec![], disp_t0: 0 };
         j.build_display(bm, leadin, self.mods, if live { self.t } else { self.t_end });
         j
     }
@@ -839,6 +844,7 @@ mod tests {
         let inputs = [Input { t: 2100, x: 300.0, y: 100.0, keys: 1 }, Input { t: 2110, x: 300.0, y: 100.0, keys: 0 }];
         let j = judge(&bm, 0, &inputs);
         assert_eq!(j.events.iter().map(|e| (e.obj, e.code)).collect::<Vec<_>>(), vec![(0, MISS), (1, MISS)]);
+        assert_eq!(j.shakes, vec![(1, 2100)]);
         assert_eq!(j.combo_at(i32::MAX).0, 0);
         assert!(j.hp_at(3000) < 200.0 - 20.0);
     }
