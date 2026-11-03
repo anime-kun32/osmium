@@ -159,7 +159,8 @@ pub struct Options {
     scroll: Scroll,
     /// sidebar width 40..140 and its timer
     side: f32, side_t: f32,
-    search: String, search_shake: f64,
+    /// search text; when nothing last matched, and the random tilt (rad) then given to the text and the icon
+    search: String, search_shake: f64, search_tilt: [f32; 2],
     /// hovered row; highlight bar (y, h) animating from → to since t; bar fade (start, fading in)
     hover: Option<usize>, bar: ([f32; 2], [f32; 2], f64), bar_fade: (f64, bool),
     active: Option<usize>, active_t: Vec<f64>,
@@ -381,7 +382,7 @@ impl Options {
         let n = items.len();
         let loc = loc.into_iter().map(|(k, v)| (k, v.replace("\\n", "\n"))).collect();
         Self { items, binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc, tex, fonts, text: HashMap::new(), title, open: false, first: true, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
-            side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
+            side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, search_tilt: [0.0; 2], hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
             active: None, active_t: vec![f64::MIN; n], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: None, back: crate::back::BackButton::new(skin, res), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0) }
     }
 
@@ -489,7 +490,12 @@ impl Options {
             if matches!(self.items[i].kind, Kind::Section { .. } | Kind::Sub) { for j in i + 1..n { if self.ancestor(j, i) && !self.items[j].hidden { show[j] = true } } }
         }
         // nothing matches: stable shakes the box and drops the last character
-        if !q.is_empty() && !show.iter().any(|&s| s) { self.search.pop(); self.search_shake = self.last_t; return self.layout(h) }
+        if !q.is_empty() && !show.iter().any(|&s| s) {
+            // each sprite gets rotation rand(−0.5, 0.5) and turns back to 0 over 500 ms; shortcut: xorshift of the time, not .NET Random
+            let mut s = self.last_t.to_bits() | 1;
+            self.search_tilt = [0, 1].map(|_| { s ^= s << 13; s ^= s >> 7; s ^= s << 17; (s >> 40) as f32 / (1u64 << 24) as f32 - 0.5 });
+            self.search.pop(); self.search_shake = self.last_t; return self.layout(h)
+        }
         let mut y = 140.0;
         let mut bottom = 0.0f32;
         for i in 0..n {
@@ -804,10 +810,18 @@ impl Options {
     }
 
     /// text sprite with its top at `y` and `ax` (0 left, 0.5 centre, 1 right) of its width at `x` (virtual units)
-    fn put(&self, cv: &mut Canvas, img: Arc<Image>, x: f32, y: f32, ax: f32, col: [u8; 3], alpha: f32, r: f32) {
+    fn put(&self, cv: &mut Canvas, img: Arc<Image>, x: f32, y: f32, ax: f32, col: [u8; 3], alpha: f32, r: f32) { self.put_rot(cv, img, x, y, ax, col, alpha, r, 0.0) }
+
+    /// `put`, rotated by `ang` (rad, clockwise) about the anchor point on the top edge
+    #[allow(clippy::too_many_arguments)]
+    fn put_rot(&self, cv: &mut Canvas, img: Arc<Image>, x: f32, y: f32, ax: f32, col: [u8; 3], alpha: f32, r: f32, ang: f32) {
         if alpha <= 0.0 { return }
         let (iw, ih) = (img.w as f32, img.h as f32);
-        cv.cmds.push(Cmd::Sprite { img, cx: (x * r - iw * ax).round() + iw / 2.0, cy: (y * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: col.map(|c| c as f32 / 255.0), alpha, additive: false });
+        let (px, py) = ((x * r - iw * ax).round() + iw * ax, (y * r).round());
+        // centre = pivot + R(ang) · (centre − pivot)
+        let (dx, dy) = (iw * (0.5 - ax), ih / 2.0);
+        let (sn, cs) = ang.sin_cos();
+        cv.cmds.push(Cmd::Sprite { img, cx: px + dx * cs - dy * sn, cy: py + dx * sn + dy * cs, w: iw, h: ih, ang, uv: [0.0, 0.0, 1.0, 1.0], tint: col.map(|c| c as f32 / 255.0), alpha, additive: false });
     }
 
     /// textured sprite centred at (x, y) virtual, `scale` × its 0.625-per-texel size; `w` overrides the width (virtual)
@@ -977,10 +991,11 @@ impl Options {
         let (q, placeholder) = if self.search.is_empty() { (t2, true) } else { (self.search.clone(), false) };
         let k = 1.0 - ((now - self.search_shake) / 500.0).clamp(0.0, 1.0) as f32;
         let qcol = [0, 1, 2].map(|c| (255.0 + (PINK[c] as f32 - 255.0) * k) as u8);
+        let [ta, ia] = self.search_tilt.map(|t| t * k);
         if let Some(t) = self.text(Face::Light, &q, 18.0, h, None) {
             let tw = t.w as f32 / r;
-            self.put(cv, t, cx + 9.0, 100.0 - stick, 0.5, qcol, a * if placeholder { 0.6 } else { 1.0 }, r);
-            if let Some(ic) = self.text(Face::Awesome, "\u{f002}", 20.0, h, None) { self.put(cv, ic, cx - tw / 2.0, 101.8 - stick, 0.5, WHITE, a, r) }
+            self.put_rot(cv, t, cx + 9.0, 100.0 - stick, 0.5, qcol, a * if placeholder { 0.6 } else { 1.0 }, r, ta);
+            if let Some(ic) = self.text(Face::Awesome, "\u{f002}", 20.0, h, None) { self.put_rot(cv, ic, cx - tw / 2.0, 101.8 - stick, 0.5, qcol, a, r, ia) }
         }
         if let Some(d) = self.drop.map(|o| o.0).or(self.drop_close.map(|c| c.0)) { self.draw_drop_list(cv, d, now, sy, a, h) }
         // scrollbar: 6 wide, 8 from the column's right edge, white α0.5 (shown while the column scrolls)
@@ -1098,7 +1113,8 @@ fn clip(cmds: &mut [Cmd], x0: f32, x1: f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{drop_row_motion, In, Kind, Options, Scroll};
+    use super::{drop_row_motion, Canvas, Cmd, Image, In, Kind, Options, Scroll, WHITE};
+    use std::sync::Arc;
     use osu_assets::{Resources, SkinLookup};
 
     /// Clicking a sidebar button makes that section the active one once the scroll settles, including the last (Maintenance).
@@ -1125,6 +1141,32 @@ mod tests {
             for _ in 0..200 { step(&mut o, (600.0, 300.0), false) }
             assert_eq!(o.active, Some(s), "clicked {} (scroll {} of {})", o.items[s].label, o.scroll.pos, o.scroll.max);
         }
+    }
+
+    /// A search with no results drops the typed character and tilts the box (±0.5 rad) about each sprite's top centre.
+    #[test]
+    fn search_without_results_tilts_the_box() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut o = Options::new(&inst, &skin, &b);
+        let mut step = |o: &mut Options, t: f64, typed: &str| o.update(t, &In { mouse: (600.0, 300.0), left: false, wheel: 0.0, typed, backspace: false, escape: false, left_key: false, right_key: false }, (1280, 720));
+        o.set_open(true, 0.0);
+        step(&mut o, 16.0, "");
+        step(&mut o, 32.0, "q");
+        step(&mut o, 48.0, "q");
+        step(&mut o, 64.0, "");
+        assert_eq!(o.search, "q");
+        assert!(o.search_shake > 0.0 && o.search_tilt.iter().all(|t| t.abs() <= 0.5) && o.search_tilt != [0.0; 2], "{:?}", o.search_tilt);
+        // the pivot (x, y) stays put: rotated top-centre corner of the drawn quad == (x, y) · r
+        let img = Arc::new(Image { w: 40, h: 20, rgba: vec![0; 40 * 20 * 4] });
+        let mut cv = Canvas::new(640, 480, 0);
+        o.put_rot(&mut cv, img, 100.0, 50.0, 0.5, WHITE, 1.0, 1.0, 0.3);
+        let Cmd::Sprite { cx, cy, h, ang, .. } = cv.cmds[0] else { panic!() };
+        let (sn, cs) = ang.sin_cos();
+        assert!(((cx + h / 2.0 * sn) - 100.0).abs() < 1e-3 && ((cy - h / 2.0 * cs) - 50.0).abs() < 1e-3);
     }
 
     /// Drag-scrolling from a control must not use it; a tap (release within 10 units) does.
