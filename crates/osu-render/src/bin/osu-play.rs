@@ -294,9 +294,10 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             // Back: the menu continues with whatever the song select left playing
             if let Some(t) = &track { idx = maps.iter().position(|p| p.parent() == t.path.parent()).unwrap_or(idx) }
         }
-        // outro: music volume follows (1 - p)^3
+        // outro: music volume follows (1 - p)^3, window opacity min(1, 3 - 3p)
         if let Some(p) = m.exit_progress(now) {
             if let Some(e) = &engine { e.music_volume((1.0 - p).powi(3)) }
+            win.set_opacity((3.0 - 3.0 * p as f64).min(1.0));
             if p >= 1.0 { return None }
         }
         ctx.present(win, m.draw(now, (w, h), &ctx.sprites));

@@ -5,7 +5,7 @@ use glutin::{config::ConfigTemplateBuilder, context::{ContextApi, ContextAttribu
 use glutin_winit::{DisplayBuilder, GlWindow};
 use osu_assets::Resources;
 use glow::HasContext;
-use std::{collections::HashSet, num::NonZeroU32, time::Duration};
+use std::{collections::HashSet, num::NonZeroU32, time::{Duration, Instant}};
 use winit::{application::ApplicationHandler, event::{ElementState, MouseScrollDelta, WindowEvent}, event_loop::{ActiveEventLoop, EventLoop}, keyboard::PhysicalKey, platform::pump_events::{EventLoopExtPumpEvents, PumpStatus}, raw_window_handle::HasWindowHandle, window::{CursorGrabMode, Fullscreen, WindowAttributes, WindowId}};
 pub use winit::{event::MouseButton, keyboard::KeyCode};
 
@@ -17,7 +17,31 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glo
     /// auto-repeat presses (held keys), and wheel notches (+ = up) seen by the last `update`
     repeated: Vec<KeyCode>, wheel: f32,
     /// text typed this frame (key presses and repeats with printable text)
-    typed: String }
+    typed: String,
+    #[cfg(target_os = "linux")]
+    x11: Option<X11Opacity> }
+
+/// Window opacity as `_NET_WM_WINDOW_OPACITY` (what compositors use for X11 windows; winit has no opacity). Wayland has no equivalent: no-op there.
+#[cfg(target_os = "linux")]
+struct X11Opacity { conn: x11rb::rust_connection::RustConnection, win: u32, atom: u32 }
+
+#[cfg(target_os = "linux")]
+impl X11Opacity {
+    fn new(w: &winit::window::Window) -> Option<Self> {
+        use winit::raw_window_handle::RawWindowHandle;
+        use x11rb::protocol::xproto::ConnectionExt;
+        let win = match w.window_handle().ok()?.as_raw() { RawWindowHandle::Xlib(h) => h.window as u32, RawWindowHandle::Xcb(h) => h.window.get(), _ => return None };
+        let (conn, _) = x11rb::connect(None).ok()?;
+        let atom = conn.intern_atom(false, b"_NET_WM_WINDOW_OPACITY").ok()?.reply().ok()?.atom;
+        Some(Self { conn, win, atom })
+    }
+    fn set(&self, a: f64) {
+        use x11rb::{connection::Connection, protocol::xproto::{AtomEnum, ConnectionExt, PropMode}, wrapper::ConnectionExt as _};
+        // fully opaque = no property, so the compositor can unredirect fullscreen again
+        let _ = if a >= 1.0 { self.conn.delete_property(self.win, self.atom).map(drop) } else { self.conn.change_property32(PropMode::REPLACE, self.win, self.atom, AtomEnum::CARDINAL, &[(a.max(0.0) * u32::MAX as f64) as u32]).map(drop) };
+        let _ = self.conn.flush();
+    }
+}
 
 impl State {
     fn create(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
@@ -33,7 +57,10 @@ impl State {
         let _ = surface.set_swap_interval(&ctx, SwapInterval::DontWait);
         self.glow = Some(unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) });
         window.set_cursor_visible(false);
-        confine(&window);
+        // stable's game form starts at Opacity 0; mapped only after that so it never flashes opaque
+        #[cfg(target_os = "linux")]
+        { self.x11 = X11Opacity::new(&window); if let Some(x) = &self.x11 { x.set(0.0) } }
+        window.set_visible(true); // mapping is async: the cursor is confined on `Focused`
         self.gl = Some(Gl { window, surface, ctx });
         Ok(())
     }
@@ -75,7 +102,9 @@ impl ApplicationHandler for State {
 fn confine(w: &winit::window::Window) { if let Err(e) = w.set_cursor_grab(CursorGrabMode::Confined) { eprintln!("cursor confine: {e}") } }
 
 // drop order: GL objects, window/context, then the event loop (display connection)
-pub struct Window { gpu: Gpu, st: State, el: EventLoop<()> }
+pub struct Window { gpu: Gpu, st: State, el: EventLoop<()>,
+    /// stable's open fade: opacity and the time of its last 10 ms timer tick, until it reaches 1
+    fade_in: Option<(f64, Instant)> }
 
 impl Window {
     /// `res`: the resource DLLs with stable's shaders.
@@ -86,13 +115,13 @@ impl Window {
         #[cfg(target_os = "linux")]
         if std::env::var_os("DISPLAY").is_some() && std::env::var_os("OSU_WAYLAND").is_none() { winit::platform::x11::EventLoopBuilderExtX11::with_x11(&mut b); }
         let mut el = b.build().map_err(|e| e.to_string())?;
-        let mut st = State { attrs: Some(WindowAttributes::default().with_title(title).with_inner_size(winit::dpi::PhysicalSize::new(w as u32, h as u32))), ..State::default() };
+        let mut st = State { attrs: Some(WindowAttributes::default().with_visible(false).with_title(title).with_inner_size(winit::dpi::PhysicalSize::new(w as u32, h as u32))), ..State::default() };
         while st.gl.is_none() && st.err.is_none() {
             if let PumpStatus::Exit(c) = el.pump_app_events(Some(Duration::from_millis(10)), &mut st) { return Err(format!("event loop exited ({c})")) }
         }
         if let Some(e) = st.err.take() { return Err(e) }
         let gpu = Gpu::new(st.glow.take().unwrap(), res)?;
-        Ok(Self { gpu, st, el })
+        Ok(Self { gpu, st, el, fade_in: Some((0.0, Instant::now())) })
     }
 
     /// Process pending events (non-blocking); `is_key_pressed` reports presses seen by this call.
@@ -102,6 +131,25 @@ impl Window {
         self.st.typed.clear();
         self.st.wheel = 0.0;
         if let PumpStatus::Exit(_) = self.el.pump_app_events(Some(Duration::ZERO), &mut self.st) { self.st.closed = true }
+        // A 10 ms WinForms timer adds max(0.01, (1 - opacity) * 0.1) per tick (~320 ms to opaque)
+        if let Some((a, last)) = &mut self.fade_in {
+            let a0 = *a;
+            // missed ticks coalesce into one, like WinForms timers (the startup load does not skip the fade)
+            if last.elapsed() >= Duration::from_millis(10) { *last = Instant::now(); *a = (*a + f64::max(0.01, (1.0 - *a) * 0.1)).min(1.0) }
+            let a = *a;
+            if a >= 1.0 { self.fade_in = None }
+            if a != a0 { self.apply_opacity(a) }
+        }
+    }
+
+    /// Window opacity (0..1, X11 only); stops the opening fade.
+    pub fn set_opacity(&mut self, a: f64) { self.fade_in = None; self.apply_opacity(a) }
+
+    fn apply_opacity(&self, a: f64) {
+        #[cfg(target_os = "linux")]
+        if let Some(x) = &self.st.x11 { x.set(a) }
+        #[cfg(not(target_os = "linux"))]
+        let _ = a;
     }
 
     pub fn is_open(&self) -> bool { !self.st.closed }
