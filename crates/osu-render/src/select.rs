@@ -133,6 +133,8 @@ const ORANGE: [f32; 3] = [233.0, 104.0, 0.0];
 const BLUE: [f32; 3] = [0.0, 150.0, 236.0];
 const WHITE: [f32; 3] = [255.0; 3];
 
+fn bright(c: [f32; 3]) -> [f32; 3] { c.map(|v| (v * 1.4).min(255.0)) }
+
 /// Lighten a colour by `f`.
 fn lighten(c: [f32; 3], f: f32) -> [f32; 3] { let f = f * 0.5; c.map(|v| (v * (1.0 + 0.5 * f) + 255.0 * f).min(255.0)) }
 /// easing 30 (OutBack) and 25 (OutElastic)
@@ -171,6 +173,8 @@ pub struct SongSelect {
     /// left-drag scrolling: (mouse y at the last move in px, ms since, moved > 80 px from the press point); press point
     drag: Option<(f32, f64, bool)>, press: (f32, f32),
     hovered: Option<Key>, hover_btn: [Option<f64>; 6],
+    /// keyboard cursor: a panel of another set that Up/Down moved to; Enter or ←/→ selects it
+    cursor: Option<Key>,
     back: crate::back::BackButton,
     /// (beat index, beat length) of the music, set by the caller each frame: drives the back chevron's heartbeat
     pub beat: Option<(i64, f64)>,
@@ -216,7 +220,7 @@ impl SongSelect {
         };
         let sel = (start.min(sets.len().saturating_sub(1)), 0);
         Some(Self { sets, sel, thumbs: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
-            scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), hovered: None, hover_btn: [None; 6],
+            scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), hovered: None, hover_btn: [None; 6], cursor: None,
             back: crate::back::BackButton::new(skin, res), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![],
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel,
@@ -259,6 +263,7 @@ impl SongSelect {
     fn reset_search(&mut self, now: f64) {
         self.search.clear();
         self.vis.clear();
+        self.cursor = None;
         self.search_due = None;
         self.follow = true;
         if self.search_on.0 { self.search_on = (false, now) }
@@ -280,14 +285,21 @@ impl SongSelect {
         (ys, range)
     }
 
-    fn colour(&self, k: Key) -> [f32; 3] {
+    fn base_colour(&self, k: Key) -> [f32; 3] {
         match k.1 { Some(d) if (k.0, d) == self.sel => WHITE, Some(_) => BLUE, None => if self.sets[k.0][0].played { ORANGE } else { PINK } }
+    }
+
+    /// the keyboard cursor's panel is brightened ×1.4
+    fn colour(&self, k: Key) -> [f32; 3] {
+        let c = self.base_colour(k);
+        if self.cursor == Some(k) { bright(c) } else { c }
     }
 
     /// panel background size (virtual)
     fn panel_size(&self) -> (f32, f32) { let p = &self.tex.panel; (p.img.w as f32 / p.scale as f32 * 0.625, p.img.h as f32 / p.scale as f32 * 0.625) }
 
     fn select(&mut self, to: (usize, usize), sounds: &mut Vec<&'static str>, action: &mut Action) {
+        self.cursor = None;
         if to == self.sel { return }
         if to.0 != self.sel.0 { sounds.push("select-expand"); *action = Action::Preview } else { sounds.push("select-difficulty") }
         // stable: a panel that becomes visible starts where the selected panel is
@@ -353,6 +365,7 @@ impl SongSelect {
             self.search_due = None;
             let t = terms(&self.search.to_lowercase());
             self.vis = self.sets.iter().map(|s| s.iter().map(|d| matches(d, &t)).collect()).collect();
+            self.cursor = None;
             let order = self.order();
             self.found = Some(order.len());
             // all matches in one set: select its first match unless the selection is a visible difficulty of that set (`flag3`; never the
@@ -365,12 +378,26 @@ impl SongSelect {
         let order = self.order();
         for &k in keys {
             let sel = self.sel;
+            // with the cursor on a panel, Enter / ← / → select it (expanding its set) instead of playing / changing set
+            let pick = self.cursor.map(|c| (c.0, c.1.unwrap_or_else(|| self.first_shown(c.0))));
             let to = match k {
                 'd' | 'u' | 'r' | 'l' if order.is_empty() => None,
-                'd' => Some(*order.iter().find(|&&o| o > sel).unwrap_or(&order[0])),
-                'u' => order.iter().rev().find(|&&o| o < sel).or(order.last()).copied(),
+                // Up / Down: one visible row from the cursor (else the selection), wrapping; a
+                // difficulty of the selected set is selected, a panel of another set only gets the cursor ("menuclick")
+                'd' | 'u' => {
+                    let rows = self.rows();
+                    let cur = self.cursor.or(Some((sel.0, Some(sel.1)))).and_then(|c| rows.iter().position(|&r| r == c));
+                    let n = rows.len();
+                    let i = match cur { Some(i) => if k == 'd' { (i + 1) % n } else { (i + n - 1) % n }, None => if k == 'd' { 0 } else { n - 1 } };
+                    match rows[i] {
+                        (s, Some(d)) => Some((s, d)),
+                        r => { self.cursor = Some(r); self.follow = true; sounds.push("menuclick"); None }
+                    }
+                }
+                'r' | 'l' if pick.is_some() => pick,
                 'r' => Some(*order.iter().find(|o| o.0 > sel.0).unwrap_or(&order[0])),
                 'l' => { let p = order.iter().rev().find(|o| o.0 < sel.0).or(order.last()).map_or(0, |o| o.0); order.iter().find(|o| o.0 == p).copied() }
+                '\n' if pick.is_some() => pick,
                 '\n' => { sounds.push("menuhit"); action = Action::Play; None }
                 // Esc ends a search first (`Keys.Escape`)
                 '\x1b' if self.search_on.0 => { self.reset_search(now); None }
@@ -461,7 +488,7 @@ impl SongSelect {
             aim(self, f, 0.992);
         } else if self.drag.is_none() && (self.follow || m.0 < 200.0) {
             // follow the selection to 220 from the top
-            if let Some(i) = rows.iter().position(|&k| k == (self.sel.0, Some(self.sel.1))) {
+            if let Some(i) = rows.iter().position(|&k| Some(k) == self.cursor.or(Some((self.sel.0, Some(self.sel.1))))) {
                 let target = if range > 0.0 { (ys[i] - 220.0).max(0.0) / range } else { 0.0 };
                 // on entry the scroll is placed directly
                 if now - self.entered < 1.0 { self.scroll = target * range; self.vel = 0.0 } else { aim(self, target, 0.992) }
@@ -492,7 +519,7 @@ impl SongSelect {
         let entering = now - self.entered < 1.0;
         for (i, &k) in rows.iter().enumerate() {
             let ty = ys[i] as f32 + match hov_i { Some(hi) if hi < i => 10.0, Some(hi) if hi > i => -10.0, _ => 0.0 };
-            let c = self.colour(k);
+            let (c, base) = (self.colour(k), self.base_colour(k));
             let p = self.panels.entry(k).or_insert_with(|| Panel { x: f32::NAN, y: ty, born: f64::NAN, col: (c, c, f64::MIN, 0.0), stars_at: f64::NAN, thumb: [f64::NAN, 0.0, f64::NAN] });
             if p.born.is_nan() { p.born = now; p.col = (c, c, f64::MIN, 0.0); if k.1.is_some() { p.stars_at = now } }
             let sy = p.y - self.scroll as f32 + rest as f32;
@@ -502,7 +529,8 @@ impl SongSelect {
             p.x = tx - (tx - p.x) * 0.95f32.powf(frames);
             p.y = ty - (ty - p.y) * 0.875f32.powf(frames);
             // colour changes fade over 300 ms
-            if p.col.1 != c { let cur = col_at(&p.col, now); p.col = (cur, c, now, 300.0) }
+            // the cursor's brightening comes and goes over 50 ms
+            if p.col.1 != c { let d = if c != base || p.col.1 == bright(base) { 50.0 } else { 300.0 }; let cur = col_at(&p.col, now); p.col = (cur, c, now, d) }
         }
         // panels whose row disappeared (collapsed set) are dropped; they start from scratch when shown again
         self.panels.retain(|k, _| rows.contains(k));
@@ -970,6 +998,37 @@ mod tests {
         assert_eq!(act, Action::None);
         assert_eq!(s.rows().len(), n - 1 + s.sets[s.sel.0].len());
         assert_eq!(s.update(360.0, (0.0, 0.0), 0, 0.0, &['\x1b'], size, false).1, Action::Back);
+    }
+
+    #[test]
+    fn arrows_move_a_cursor_and_enter_expands() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let sets = scan(&inst, "Title");
+        let start = (1..sets.len()).find(|&i| sets[i].len() > 1).unwrap();
+        let mut s = SongSelect::new(sets, &skin, &b, start).unwrap();
+        let size = (1280, 720);
+        let mut t = 0.0;
+        let mut step = |s: &mut SongSelect, keys: &[char]| { t += 16.0; s.update(t, (0.0, 0.0), 0, 0.0, keys, size, false) };
+        step(&mut s, &[]);
+        // Down within the expanded set selects the next difficulty
+        step(&mut s, &['d']);
+        assert_eq!(s.sel, (start, 1));
+        step(&mut s, &['u']);
+        assert_eq!(s.sel, (start, 0));
+        // Up from the first difficulty only puts the cursor on the set above: nothing expands
+        let (snd, act) = step(&mut s, &['u']);
+        assert_eq!((s.sel, s.cursor, act), ((start, 0), Some((start - 1, None)), Action::None));
+        assert!(snd.contains(&"menuclick"));
+        for _ in 0..10 { step(&mut s, &[]); }
+        assert_eq!(col_at(&s.panels[&(start - 1, None)].col, s.prev_t), bright(s.base_colour((start - 1, None))));
+        // Enter selects (expands) it instead of playing
+        let (_, act) = step(&mut s, &['\n']);
+        assert_eq!((s.sel, s.cursor, act), ((start - 1, 0), None, Action::Preview));
+        assert_eq!(step(&mut s, &['\n']).1, Action::Play);
     }
 
     #[test]
