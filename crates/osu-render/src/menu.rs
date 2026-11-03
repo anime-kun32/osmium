@@ -74,7 +74,8 @@ impl MenuSprites {
             buttons: [btn("play", Tier::Main, -125.0), btn("edit", Tier::Main, -60.0), btn("options", Tier::Main, 5.0), btn("exit", Tier::Main, 70.0),
                 btn("freeplay", Tier::Play, -92.5), btn("multiplayer", Tier::Play, -27.5), btn("back", Tier::Play, 37.5)].into_iter().collect::<Option<Vec<_>>>()?,
             bg: Arc::new(bg),
-            user: UserPanel::new(skin, res, (0.0, 0.0)),
+            // stable passes (0, 0), but there the 54-high `user-bg` box (at -4, -4) pokes out of the top bar; +4 y fills the bar exactly, +8 x pads the left
+            user: UserPanel::new(skin, res, (8.0, 4.0)),
             awesome: res.iter().find_map(|r| r.bytes("FontAwesome")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
             np: get("menu-np"),
             fonts: ["Aller", "Aller_Lt"].map(|n| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())),
@@ -87,7 +88,7 @@ impl MenuSprites {
 /// (-120, -62) and an empty `levelbar` (level 0). A guest has no avatar (null URL) and no rank text; `user-border` is not drawn in this
 /// layout (skips its draw). Hover: bg colour +40 per channel over 200 ms and "click-short"; click: "click-short-confirm".
 /// shortcut: no login, the click only plays the sound; upgrade when there is an online side.
-pub struct UserPanel { bg: Option<Sp>, levelbar_bg: Option<Sp>, font: Option<fontdue::Font>, /// panel position (virtual): menu (0, 0), song select (x, 429)
+pub struct UserPanel { bg: Option<Sp>, levelbar_bg: Option<Sp>, font: Option<fontdue::Font>, /// panel position (virtual): menu (8, 4), song select (x, 429)
     pub(crate) pos: (f32, f32),
     /// rendered texts for a window height: (h, name, status)
     text: std::cell::RefCell<Option<(usize, Option<Arc<Image>>, Option<Arc<Image>>)>>,
