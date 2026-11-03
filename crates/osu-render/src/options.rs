@@ -121,6 +121,10 @@ impl Scroll {
     }
 }
 
+/// Drag-scroll state: mouse y at the press, scroll position the drag started from,
+/// last mouse y, ms since the velocity was last updated, dragging yet.
+struct Pan { y0: f32, from: f32, last: f32, idle: f32, on: bool }
+
 /// One frame of input (window px; `wheel` in notches, + = up).
 pub struct In<'a> { pub mouse: (f32, f32), pub left: bool, pub wheel: f32, pub typed: &'a str, pub backspace: bool, pub escape: bool, pub left_key: bool, pub right_key: bool }
 
@@ -150,6 +154,8 @@ pub struct Options {
     drag: Option<(usize, (f32, f32), bool)>,
     /// open dropdown and when it opened
     drop: Option<(usize, f64)>,
+    /// mouse held on the column: drag-scrolls it
+    pan: Option<Pan>,
     prev_left: bool, last_t: f64, last_input: f64, last_move: f64, prev_mouse: (f32, f32),
 }
 
@@ -352,7 +358,7 @@ impl Options {
         let loc = loc.into_iter().map(|(k, v)| (k, v.replace("\\n", "\n"))).collect();
         Self { items, cfg, loc, tex, fonts, text: HashMap::new(), title, open: false, first: true, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
-            active: None, active_t: vec![f64::MIN; n], drag: None, drop: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0) }
+            active: None, active_t: vec![f64::MIN; n], drag: None, drop: None, pan: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0) }
     }
 
     pub fn is_open(&self) -> bool { self.open }
@@ -363,7 +369,7 @@ impl Options {
         self.open = open;
         self.last_input = now;
         if open && std::mem::take(&mut self.first) { self.scroll.go(-100.0, 0.5) }
-        if !open { self.drop = None; self.drag = None }
+        if !open { self.drop = None; self.drag = None; self.pan = None }
     }
 
     /// Rendered text (white coverage) for `face` at stable text size `size` (pt = size·H/768, px = pt·4/3; Aller Light below 20 pt falls back to Aller),
@@ -545,6 +551,8 @@ impl Options {
         if self.open && now - self.last_input > 30000.0 { self.set_open(false, now) }
         let (mx, my) = (i.mouse.0 / r, i.mouse.1 / r);
         let inside = self.open && mx < 40.0 + self.w;
+        // the Esc that closes the panel is still the panel's (else the menu behind sees it and exits)
+        let was_open = self.open;
         // search box: typing goes there; Esc clears it first, then closes
         if self.open {
             self.search.push_str(i.typed);
@@ -564,7 +572,33 @@ impl Options {
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);
         }
-        self.scroll.step(dt);
+        // drag-scroll: the content follows the mouse (overscroll at half strength); the velocity is a smoothed mouse speed, kept on release
+        // (minus 0.95^ms beyond 66 ms of standing still), then the normal decay runs
+        let panning = if let Some(p) = &mut self.pan {
+            let sc = &mut self.scroll;
+            if !i.left {
+                if p.on { sc.vel *= 0.95f32.powf((p.idle - 66.0).max(0.0)) }
+                self.pan = None;
+                false
+            } else {
+                if !p.on && my != p.y0 { p.on = true; p.last = p.y0; p.idle = 0.0 }
+                if p.on {
+                    sc.decay = if sc.vel == 0.0 { 0.5 } else { -(0.996 - 0.002 / sc.vel.abs()).max(0.5) };
+                    p.idle += dt;
+                    let v = if p.idle > 0.0 { (p.last - my) / p.idle } else { 0.0 };
+                    if v != 0.0 {
+                        let k = if v.signum() == -sc.vel.signum() || v.abs() > sc.vel.abs() { 0.9f32 } else { 0.95 }.powf(p.idle);
+                        sc.vel = sc.vel * k + (1.0 - k) * v;
+                        p.idle = 0.0;
+                    }
+                    p.last = my;
+                    let t = p.from + (p.y0 - my);
+                    sc.pos = t.clamp(0.0, sc.max) * 0.5 + t * 0.5;
+                }
+                p.on
+            }
+        } else { false };
+        if !panning { self.scroll.step(dt) }
         let sy = self.scroll.pos;
         // active section: the last one whose (y − 70) − H/4 is above the scroll position
         let mut act = None;
@@ -596,6 +630,7 @@ impl Options {
             self.drop = None;
             return (sounds, inside);
         }
+        if panning { return (sounds, true) }
         // slider press: a drag starts after 2.5 px sideways (cancelled by 5 px vertically); mouse up sets the value and commits
         if let Some((d, p0, dragging)) = self.drag {
             let (dx, dy) = (mx - p0.0, my - p0.1);
@@ -626,6 +661,11 @@ impl Options {
             if let Some(j) = hov { if let Kind::Button { .. } = self.items[j].kind { self.items[j].t_hover = Some(now); sounds.push(("click-short", 1.0)) } }
             self.hover = hov;
         }
+        // a press anywhere on the column may become a drag-scroll (the start compensates a current overscroll)
+        if press && self.open && mx >= self.side && mx < 40.0 + self.w {
+            let p = self.scroll.pos;
+            self.pan = Some(Pan { y0: my, from: p + (p - p.clamp(0.0, self.scroll.max)), last: my, idle: 0.0, on: false });
+        }
         if let (Some(j), true) = (hov, press) {
             let x = 40.0 + self.items[j].x;
             if mx < x && !self.is_default(j) { self.reset(j); return (sounds, true) }
@@ -636,8 +676,8 @@ impl Options {
                     self.items[j].t_click = now;
                     sounds.push((if v { "check-on" } else { "check-off" }, 1.0));
                 }
-                Kind::Slider { .. } => { let (bx, bw) = self.bar_geom(j, h); if mx >= bx && mx <= bx + bw { self.drag = Some((j, (mx, my), false)) } }
-                Kind::Drop { opts, .. } if !opts.is_empty() => { self.drop = Some((j, now)); sounds.push(("select-expand", 1.0)) }
+                Kind::Slider { .. } => { let (bx, bw) = self.bar_geom(j, h); if mx >= bx && mx <= bx + bw { self.drag = Some((j, (mx, my), false)); self.pan = None } }
+                Kind::Drop { opts, .. } if !opts.is_empty() => { self.drop = Some((j, now)); self.pan = None; sounds.push(("select-expand", 1.0)) }
                 Kind::Button { .. } => { self.items[j].t_click = now; sounds.push(("click-short-confirm", 1.0)) }
                 _ => {}
             }
@@ -647,7 +687,7 @@ impl Options {
             let d = (i.right_key as i32 - i.left_key as i32) as f64 * if int { 1.0 } else { 0.01 };
             if d != 0.0 { let v = self.value(j) + d; self.set_slider(j, v, true, true, &mut sounds) }
         } }
-        (sounds, inside || (self.open && (i.escape || !i.typed.is_empty() || i.backspace)))
+        (sounds, inside || (was_open && (i.escape || !i.typed.is_empty() || i.backspace)))
     }
 
     /// text sprite with its top at `y` and `ax` (0 left, 0.5 centre, 1 right) of its width at `x` (virtual units)
