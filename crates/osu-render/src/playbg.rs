@@ -5,6 +5,7 @@
 //! The background manager's brightness = 1 − dim/100; its darkness eases to 1 − brightness by Δ·min(1, frame ratio)·0.1 a frame
 //! (0.1 while playing), starting from song select's 0.4, and the sprite is drawn at colour·(1 − darkness),
 //! not at all from 0.99. Cover-scaled like song select's.
+//! Also draws `crate::title` right above the background, with the same darkness (stable's layer).
 //! Not ported: video (its alpha scales the brightness), storyboards, break letterbox bars, combo-burst / pass-fail-layer lightening, Cinema's dim 0.
 use crate::draw::{Canvas, Cmd};
 use crate::Scene;
@@ -20,6 +21,8 @@ pub struct PlayBg {
     kiai_starts: Vec<i32>,
     /// storyboard dim (percent), background darkness, last song time / wall ms
     dim: f32, dark: f32, last: Option<(i32, f64)>,
+    /// the start-of-play song title (`crate::title`), drawn in a layer sharing this darkness
+    pub title: Option<crate::title::SongTitle>,
 }
 
 impl PlayBg {
@@ -28,7 +31,7 @@ impl PlayBg {
         let has_objs = !scene.objs.is_empty();
         Self { img, level, break_level: if i_hate_fun { level } else { (level - 30.0).max(0.0) },
             intro: if has_objs { scene.span.0 - scene.preempt } else { i32::MAX }, outro: if has_objs { scene.span.1 + scene.windows.2 } else { i32::MAX },
-            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None }
+            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None, title: None }
     }
 
     fn breaking(&self, t: i32) -> bool { t <= self.intro || t > self.outro || self.breaks.iter().any(|b| (b.0..=b.1).contains(&t)) }
@@ -45,11 +48,16 @@ impl PlayBg {
         let d = want - self.dark;
         self.dark = if d.abs() > 0.001 { self.dark + d * ((now - lnow) / (1000.0 / 60.0)).clamp(0.0, 1.0) as f32 * 0.1 } else { want };
         self.last = Some((t, now));
-        let Some(img) = self.img.clone().filter(|_| self.dark < 0.99) else { return };
+        if self.dark >= 0.99 { return }
         let (w, h) = (cv.w as f32, cv.h as f32);
-        let s = (w / img.w as f32).max(h / img.h as f32);
-        cv.cmds.insert(0, Cmd::Sprite { cx: w / 2.0, cy: h / 2.0, w: img.w as f32 * s, h: img.h as f32 * s, img, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.dark; 3], alpha: 1.0, additive: false });
-        if let Some(c) = cv.cursor.as_mut() { *c += 1 }
+        let mut under = vec![];
+        if let Some(img) = self.img.clone() {
+            let s = (w / img.w as f32).max(h / img.h as f32);
+            under.push(Cmd::Sprite { cx: w / 2.0, cy: h / 2.0, w: img.w as f32 * s, h: img.h as f32 * s, img, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.dark; 3], alpha: 1.0, additive: false });
+        }
+        if let Some(title) = &self.title { under.extend(title.cmds(t, w, h, self.dark)) }
+        if let Some(c) = cv.cursor.as_mut() { *c += under.len() }
+        cv.cmds.splice(0..0, under);
     }
 }
 

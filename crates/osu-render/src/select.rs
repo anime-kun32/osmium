@@ -31,6 +31,8 @@ pub struct Diff {
     pub search: String,
     /// beatmap, set and forum thread id (a numeric search term also matches these)
     pub ids: [i32; 3],
+    /// osu!.db's online title-font string (`crate::title`), empty if the server never sent one
+    pub title_font: String,
 }
 
 /// Walk the timing points backwards; each uninherited span (and the first point) counts its beat length for
@@ -99,7 +101,7 @@ pub fn scan(inst: &Path, sort: &str) -> Vec<Vec<Diff>> {
                 if m("Version").is_empty() { String::new() } else { format!(" [{}]", m("Version")) });
             let search = [name, m("Creator"), m("Tags"), m("Source"), m("ArtistUnicode"), m("TitleUnicode")].join("\n").to_lowercase();
             let ids = [e.map_or_else(|| m("BeatmapID").parse().unwrap_or(0), |e| e.beatmap_id), set_id, e.map_or(0, |e| e.thread_id)];
-            Some(Diff { search, ids,
+            Some(Diff { search, ids, title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(),
                 title: m("Title"), artist: m("Artist"), creator: m("Creator"), version: m("Version"),
                 bg: bm.background.as_ref().map(|b| d.join(b)), thumb,
                 stars: e.and_then(|e| e.star_ratings.get(mode as usize)?.iter().find(|s| s.0 == 0).map(|s| s.1)),
@@ -1018,7 +1020,7 @@ mod tests {
         assert_eq!(terms("\"a b\""), ["\"a", "b\""]);
         let d = |search: &str, ids: [i32; 3]| Diff { path: PathBuf::new(), title: String::new(), artist: String::new(), creator: String::new(), version: String::new(),
             bg: None, thumb: None, stars: None, played: false, status: 0, grade: 9, mode: 0, circles: 0, sliders: 0, spinners: 0, length_ms: 0.0,
-            bpm: (0.0, 0.0, 0.0), cs: 0.0, ar: 0.0, od: 0.0, hp: 0.0, search: search.into(), ids };
+            bpm: (0.0, 0.0, 0.0), cs: 0.0, ar: 0.0, od: 0.0, hp: 0.0, search: search.into(), ids, title_font: String::new() };
         let m = d("xi - freedom dive [four dimensions]\nnakagawa-kanon\ntags\n\n\n", [39804, 39804, 0]);
         assert!(matches(&m, &terms("freedom four")));
         assert!(!matches(&m, &terms("freedom five")));

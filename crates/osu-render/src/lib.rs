@@ -21,6 +21,7 @@ pub mod playbg;
 pub mod select;
 pub mod skinned;
 pub mod slider_body;
+pub mod title;
 pub mod tooltip;
 pub mod volume;
 use osu_beatmap::{difficulty, judge::{self, Input, Judged, Part}, slider::SliderInfo, stacking, Beatmap, Kind};

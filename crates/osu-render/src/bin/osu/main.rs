@@ -624,12 +624,20 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
     let sprites = ctx.sprites.clone();
     let bg_path = bm.background.as_ref().map(|f| map_path.parent().unwrap().join(f));
     let (dim_level, no_fun, breaks) = (ctx.opts.borrow().cfg.num("DimLevel", 80.0), ctx.opts.borrow().cfg.bool("IHateHavingFun", false), bm.breaks.clone());
+    // shortcut: maps without the server's title-font string (all of them offline) get the submission default, where stable would show nothing
+    // not in taiko, nor on the "osu! tutorial" map
+    let title = (bm.general.get("Mode").map_or(true, |m| m.trim() != "1") && bm.metadata.get("Title").map(String::as_str) != Some("osu! tutorial")).then(|| {
+        let font = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map(|d| d.title_font.clone()).filter(|f| !f.is_empty());
+        let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str());
+        osu_render::title::SongTitle::new(&font.unwrap_or_else(|| osu_render::title::server_default(m("Artist"), m("Title"))), ctx.builtin, h as f32)
+    });
     let t0 = ctx.t0;
     let renderer = std::thread::spawn(move || {
         let mut scene = scene;
         // decoded here, off the input thread (the screen is still fading in)
         let img = bg_path.and_then(|p| std::fs::read(p).ok()).and_then(|b| osu_assets::decode_png(&b).or_else(|| osu_assets::decode_jpeg(&b))).map(Arc::new);
         let mut bg = osu_render::playbg::PlayBg::new(img, &scene, breaks, dim_level, no_fun);
+        bg.title = title;
         while !quit_r.load(Relaxed) {
             let Some((j, t, fail, bloom)) = slot_r.lock().unwrap().take() else { std::thread::sleep(Duration::from_millis(1)); continue };
             scene.update(j);
