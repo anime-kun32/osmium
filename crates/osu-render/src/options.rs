@@ -125,6 +125,10 @@ impl Scroll {
 /// last mouse y, ms since the velocity was last updated, dragging yet.
 struct Pan { y0: f32, from: f32, last: f32, idle: f32, on: bool }
 
+/// A pressed control: a row (its control, or the reset strip left of it) or an option of the open dropdown.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Press { Row(usize), Option(usize) }
+
 /// One frame of input (window px; `wheel` in notches, + = up).
 pub struct In<'a> { pub mouse: (f32, f32), pub left: bool, pub wheel: f32, pub typed: &'a str, pub backspace: bool, pub escape: bool, pub left_key: bool, pub right_key: bool }
 
@@ -154,6 +158,8 @@ pub struct Options {
     drag: Option<(usize, (f32, f32), bool)>,
     /// open dropdown and when it opened; the hovered option
     drop: Option<(usize, f64)>, drop_hov: Option<usize>,
+    /// press waiting for its release (every control here clicks on release): what was pressed and where (virtual)
+    pressed: Option<(Press, (f32, f32))>,
     /// closing dropdown: (item, closed at, open age at the close)
     drop_close: Option<(usize, f64, f64)>,
     /// mouse held on the column: drag-scrolls it
@@ -360,7 +366,7 @@ impl Options {
         let loc = loc.into_iter().map(|(k, v)| (k, v.replace("\\n", "\n"))).collect();
         Self { items, cfg, loc, tex, fonts, text: HashMap::new(), title, open: false, first: true, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
-            active: None, active_t: vec![f64::MIN; n], drag: None, drop: None, drop_hov: None, drop_close: None, pan: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0) }
+            active: None, active_t: vec![f64::MIN; n], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0) }
     }
 
     pub fn is_open(&self) -> bool { self.open }
@@ -371,7 +377,7 @@ impl Options {
         self.open = open;
         self.last_input = now;
         if open && std::mem::take(&mut self.first) { self.scroll.go(-100.0, 0.5) }
-        if !open { self.close_drop(now); self.drag = None; self.pan = None }
+        if !open { self.close_drop(now); self.drag = None; self.pan = None; self.pressed = None }
     }
 
     /// Rendered text (white coverage) for `face` at stable text size `size` (pt = size·H/768, px = pt·4/3; Aller Light below 20 pt falls back to Aller),
@@ -522,6 +528,37 @@ impl Options {
         (0..n).rev().find(|&k| self.drop_row(d, k, n, now).is_some_and(|(oy, _)| { let ry = y0 - self.scroll.pos + oy; my >= ry && my < ry + 17.0 }))
     }
 
+    /// A press released within 10 units: what the pressed control does. `p0` = the press position (virtual).
+    fn click(&mut self, p: Press, (mx, _): (f32, f32), now: f64, sounds: &mut Vec<(&'static str, f32)>) {
+        let j = match p {
+            Press::Option(k) => {
+                if let Some((d, _)) = self.drop {
+                    if let Kind::Drop { key, opts, .. } = &self.items[d].kind {
+                        if !key.is_empty() { let (k2, v) = (*key, opts[k].1.clone()); self.cfg.set(k2, v) }
+                    }
+                    sounds.push(("click-short-confirm", 1.0));
+                    self.close_drop(now);
+                }
+                return;
+            }
+            Press::Row(j) => j,
+        };
+        if mx < 40.0 + self.items[j].x { if !self.is_default(j) { self.reset(j) } return }
+        match &self.items[j].kind {
+            Kind::Check { key, def } => {
+                let (k, v) = (*key, !self.cfg.bool(key, *def));
+                self.cfg.set(k, if v { "1".into() } else { "0".into() });
+                self.items[j].t_click = now;
+                sounds.push((if v { "check-on" } else { "check-off" }, 1.0));
+            }
+            // the header toggles the list
+            Kind::Drop { .. } if self.drop.is_some_and(|(d, _)| d == j) => self.close_drop(now),
+            Kind::Drop { opts, .. } if !opts.is_empty() => { self.close_drop(now); self.drop = Some((j, now)); self.drop_close = None; sounds.push(("select-expand", 1.0)) }
+            Kind::Button { .. } => { self.items[j].t_click = now; sounds.push(("click-short-confirm", 1.0)) }
+            _ => {}
+        }
+    }
+
     fn close_drop(&mut self, now: f64) {
         if let Some((d, t)) = self.drop.take() { self.drop_close = Some((d, now, now - t)) }
         self.drop_hov = None;
@@ -601,6 +638,27 @@ impl Options {
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);
         }
+        // slider press (runs before the scroll at Highest priority): sliding starts once the mouse is > 2.5 sideways
+        // while still < 5 vertically from the press; 5 vertically first makes it a scroll for good (press y = −∞). Release: sliding, or still
+        // within 5 vertically → set the value and commit.
+        if let Some((d, p0, sliding)) = self.drag {
+            let (dx, dy) = (mx - p0.0, my - p0.1);
+            if !sliding && dy.abs() >= 5.0 { self.drag = None }
+            else {
+                let sliding = sliding || dx.abs() > 2.5;
+                if sliding {
+                    self.pan = None;
+                    self.pressed = None;
+                    if let Some(v) = self.slider_at(d, mx, h) { self.set_slider(d, v, false, true, &mut sounds) }
+                }
+                if release {
+                    if let Some(v) = self.slider_at(d, mx, h) { self.set_slider(d, v, true, false, &mut sounds) }
+                    self.drag = None;
+                    self.pressed = None;
+                } else { self.drag = Some((d, p0, sliding)) }
+                if sliding { return (sounds, true) }
+            }
+        }
         // drag-scroll: the content follows the mouse (overscroll at half strength); the velocity is a smoothed mouse speed, kept on release
         // (minus 0.95^ms beyond 66 ms of standing still), then the normal decay runs
         let panning = if let Some(p) = &mut self.pan {
@@ -654,28 +712,25 @@ impl Options {
         if let Some((d, _)) = self.drop {
             let k = self.drop_option_at(d, mx, my, now, h);
             if k != self.drop_hov { if k.is_some() { sounds.push(("click-short", 1.0)) } self.drop_hov = k }
+            // a press off the list and off its header closes it and is consumed (Highest input priority); on an option or the header it waits
+            // for the release like any other control (and may become a drag-scroll)
             if press {
-                if let (Some(k), Kind::Drop { key, opts, .. }) = (k, &self.items[d].kind) {
-                    if !key.is_empty() { let (k2, v) = (*key, opts[k].1.clone()); self.cfg.set(k2, v) }
-                    sounds.push(("click-short-confirm", 1.0));
+                let (x0, y0, lw) = self.drop_geom(d, h);
+                let on_header = mx >= x0 && mx <= x0 + lw + 2.0 && my >= y0 - sy && my < y0 - sy + 15.0;
+                match k {
+                    Some(k) => self.pressed = Some((Press::Option(k), (mx, my))),
+                    None if on_header => self.pressed = Some((Press::Row(d), (mx, my))),
+                    None => { self.close_drop(now); return (sounds, true) }
                 }
-                self.close_drop(now);
-                // the click is the dropdown's even outside the panel (Highest input priority)
-                return (sounds, true);
+            }
+        }
+        // release: the pressed control clicks if the mouse moved < 10 units since the press
+        if release {
+            if let Some((p, p0)) = self.pressed.take() {
+                if (mx - p0.0).hypot(my - p0.1) < 10.0 { self.click(p, p0, now, &mut sounds) }
             }
         }
         if panning { return (sounds, true) }
-        // slider press: a drag starts after 2.5 px sideways (cancelled by 5 px vertically); mouse up sets the value and commits
-        if let Some((d, p0, dragging)) = self.drag {
-            let (dx, dy) = (mx - p0.0, my - p0.1);
-            let dragging = dragging || (dx.abs() > 2.5 && dy.abs() < 5.0);
-            if dragging { if let Some(v) = self.slider_at(d, mx, h) { self.set_slider(d, v, false, true, &mut sounds) } }
-            if release {
-                if dragging || dy.abs() < 5.0 { if let Some(v) = self.slider_at(d, mx, h) { self.set_slider(d, v, true, false, &mut sounds) } }
-                self.drag = None;
-            } else { self.drag = Some((d, p0, dragging)) }
-            return (sounds, true);
-        }
         // hover highlight: rows of non-header items from the sidebar edge; click on a row = click on its control
         let mut hov = None;
         if self.open && mx >= self.side && mx < 40.0 + self.w {
@@ -700,21 +755,10 @@ impl Options {
             let p = self.scroll.pos;
             self.pan = Some(Pan { y0: my, from: p + (p - p.clamp(0.0, self.scroll.max)), last: my, idle: 0.0, on: false });
         }
-        if let (Some(j), true) = (hov, press) {
-            let x = 40.0 + self.items[j].x;
-            if mx < x && !self.is_default(j) { self.reset(j); return (sounds, true) }
-            match &self.items[j].kind {
-                Kind::Check { key, def } => {
-                    let (k, v) = (*key, !self.cfg.bool(key, *def));
-                    self.cfg.set(k, if v { "1".into() } else { "0".into() });
-                    self.items[j].t_click = now;
-                    sounds.push((if v { "check-on" } else { "check-off" }, 1.0));
-                }
-                Kind::Slider { .. } => { let (bx, bw) = self.bar_geom(j, h); if mx >= bx && mx <= bx + bw { self.drag = Some((j, (mx, my), false)); self.pan = None } }
-                Kind::Drop { opts, .. } if !opts.is_empty() => { self.drop = Some((j, now)); self.drop_close = None; self.pan = None; sounds.push(("select-expand", 1.0)) }
-                Kind::Button { .. } => { self.items[j].t_click = now; sounds.push(("click-short-confirm", 1.0)) }
-                _ => {}
-            }
+        // a press on a row: the control acts on release (`click`); a slider bar also arms its slide
+        if let (Some(j), true, None) = (hov, press, self.pressed) {
+            self.pressed = Some((Press::Row(j), (mx, my)));
+            if let Kind::Slider { .. } = self.items[j].kind { let (bx, bw) = self.bar_geom(j, h); if mx >= 40.0 + self.items[j].x && mx >= bx && mx <= bx + bw { self.drag = Some((j, (mx, my), false)) } }
         }
         // arrow keys step the hovered slider (1 for int settings, else 0.01)
         if let Some(j) = self.hover { if let Kind::Slider { int, .. } = self.items[j].kind {
@@ -995,7 +1039,58 @@ fn clip(cmds: &mut [Cmd], x0: f32, x1: f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{drop_row_motion, Scroll};
+    use super::{drop_row_motion, In, Kind, Options, Scroll};
+    use osu_assets::{Resources, SkinLookup};
+
+    /// Drag-scrolling from a control must not use it; a tap (release within 10 units) does.
+    #[test]
+    fn controls_click_on_release_and_a_drag_scrolls_instead() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut o = Options::new(&inst, &skin, &b);
+        let size = (1280, 720);
+        let r = 720.0 / 480.0;
+        let mut t = 0.0;
+        let mut step = |o: &mut Options, mouse: (f32, f32), left: bool| { t += 16.0; o.update(t, &In { mouse, left, wheel: 0.0, typed: "", backspace: false, escape: false, left_key: false, right_key: false }, size); };
+        o.set_open(true, 0.0);
+        for _ in 0..200 { step(&mut o, (300.0, 700.0), false) }
+        // a checkbox and a slider in view
+        let on_screen = |o: &Options, j: usize| { let y = o.items[j].y - o.scroll.pos; y > 150.0 && y < 400.0 };
+        let check = (0..o.items.len()).find(|&j| matches!(o.items[j].kind, Kind::Check { .. }) && on_screen(&o, j)).unwrap();
+        let Kind::Check { key, def } = o.items[check].kind else { unreachable!() };
+        let at = |o: &Options, j: usize| ((40.0 + o.items[j].x + 8.0) * r, (o.items[j].y - o.scroll.pos + 8.0) * r);
+        // drag from the checkbox: scrolls, no toggle
+        let (p, before, sy) = (at(&o, check), o.cfg.bool(key, def), o.scroll.pos);
+        step(&mut o, p, true);
+        for k in 1..=10 { step(&mut o, (p.0, p.1 - k as f32 * 10.0 * r), true) }
+        step(&mut o, (p.0, p.1 - 100.0 * r), false);
+        assert_eq!(o.cfg.bool(key, def), before, "drag toggled the checkbox");
+        assert!(o.scroll.pos > sy + 50.0, "drag did not scroll: {} -> {}", sy, o.scroll.pos);
+        for _ in 0..200 { step(&mut o, (300.0, 700.0), false) }
+        // tap: toggles on release, not on press
+        let check = (0..o.items.len()).find(|&j| matches!(o.items[j].kind, Kind::Check { .. }) && on_screen(&o, j)).unwrap();
+        let Kind::Check { key, def } = o.items[check].kind else { unreachable!() };
+        let (p, before) = (at(&o, check), o.cfg.bool(key, def));
+        step(&mut o, p, true);
+        assert_eq!(o.cfg.bool(key, def), before, "toggled on press");
+        step(&mut o, (p.0 + 3.0, p.1), false);
+        assert_ne!(o.cfg.bool(key, def), before, "tap did not toggle");
+        // drag-scroll starting on a slider bar leaves its value alone
+        let slider = (0..o.items.len()).find(|&j| matches!(o.items[j].kind, Kind::Slider { .. }) && o.items[j].y > o.scroll.pos + 150.0).unwrap();
+        o.scroll.pos = o.items[slider].y - 200.0;
+        o.scroll.vel = 0.0;
+        for _ in 0..5 { step(&mut o, (300.0, 700.0), false) }
+        let (bx, bw) = o.bar_geom(slider, 720.0);
+        let p = ((bx + bw * 0.3) * r, (o.items[slider].y - o.scroll.pos + 8.0) * r);
+        let v0 = o.value(slider);
+        step(&mut o, p, true);
+        for k in 1..=10 { step(&mut o, (p.0 + k as f32 * 0.2, p.1 - k as f32 * 10.0 * r), true) }
+        step(&mut o, (p.0 + 2.0, p.1 - 100.0 * r), false);
+        assert_eq!(o.value(slider), v0, "drag-scroll changed the slider");
+    }
     #[test]
     fn dropdown_rows_open_below_the_header_and_close_back() {
         // open: row k ends 16.5·(k+1) below the header, fully faded in
