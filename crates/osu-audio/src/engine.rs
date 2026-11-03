@@ -77,7 +77,6 @@ pub struct Engine {
     t0: Instant,
     song_start: f64,
     latency_ms: f64,
-    join: Option<thread::JoinHandle<()>>,
 }
 
 fn spawn_sink() -> Option<Child> {
@@ -95,7 +94,7 @@ impl Engine {
         let (tx, rx) = mpsc::channel::<Cmd>();
         let t0 = Instant::now();
         let latency_ms = std::env::var("OSU_AUDIO_LATENCY").ok().and_then(|v| v.parse().ok()).unwrap_or(100.0);
-        let join = thread::spawn(move || {
+        thread::spawn(move || {
             let mut child = spawn_sink();
             let mut sink = child.as_mut().and_then(|c| c.stdin.take());
             let mut mixer = Mixer::new(music, song_start - PRE_MS);
@@ -121,7 +120,7 @@ impl Engine {
             drop(sink);
             if let Some(mut c) = child { let _ = c.wait(); }
         });
-        Self { tx, t0, song_start, latency_ms, join: Some(join) }
+        Self { tx, t0, song_start, latency_ms }
     }
 
     /// Song time (ms) matching what is audible right now (can be below the start time during the initial silence).
@@ -133,7 +132,9 @@ impl Engine {
     pub fn music_volume(&self, v: f32) { let _ = self.tx.send(Cmd::MusicVolume(v)); }
     /// Silence the music (failing).
     pub fn drop_music(&self) { let _ = self.tx.send(Cmd::DropMusic); }
-    pub fn stop(&mut self) { let _ = self.tx.send(Cmd::Stop); if let Some(j) = self.join.take() { let _ = j.join(); } }
+    /// Silences the engine at once. Does not wait for the mixer thread: it then waits for the output process to drain and exit (~50 ms),
+    /// which stalled song select on every preview change.
+    pub fn stop(&mut self) { let _ = self.tx.send(Cmd::Stop); }
 }
 
 impl Drop for Engine { fn drop(&mut self) { self.stop() } }
