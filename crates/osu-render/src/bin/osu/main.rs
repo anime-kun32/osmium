@@ -683,7 +683,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let generated = replay.is_none() && std::env::var_os("OSU_PLAY_AUTO").is_some();
     let auto = replay.filter(|r| !r.is_empty()).or_else(|| generated.then(|| osu_beatmap::judge::auto_inputs(&bm, mods)));
     let (mut last_in, mut last_loops) = ((f32::NAN, f32::NAN, 0, i32::MIN), Instant::now());
-    let (mut done, mut fail, mut shown): (bool, Option<Fail>, bool) = (false, None, false);
+    let (mut done, mut fail): (bool, Option<Fail>) = (false, None);
     // the play was completed and the ranking screen is due (3000 ms after the last object's end)
     let mut to_rank = false;
     let (mut frames, mut iters, mut stat) = (0u32, 0u32, Instant::now());
@@ -816,9 +816,12 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             }
             if fail.is_some() || t > session.t_end { done = true }
         }
-        if let Some(f) = fail.as_mut().filter(|_| paused_at.is_none()) {
+        // once the play is over (failed or finished) the session takes no input, but the cursor still follows the mouse
+        if done && paused_at.is_none() {
             hist.push(Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } | win.is_xna_down(left) as i32 * 5 | win.is_xna_down(right) as i32 * 10 });
             hist.retain(|i| i.t >= now as i32 - 600);
+        }
+        if let Some(f) = fail.as_mut().filter(|_| paused_at.is_none()) {
             if f.advance(now, &engine) {
                 // the fail menu: music paused, `pause-loop`
                 paused_at = Some(f.song_at(now));
@@ -828,14 +831,15 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 prev_buttons = win.mouse_buttons();
             }
         }
-        // a new frame as soon as the render thread took the last one (uncapped like stable's "Unlimited" limiter; a snapshot + draw list is ~0.2 ms)
-        if !(done && shown) || fail.is_some() {
+        // a new frame as soon as the render thread took the last one (uncapped like stable's "Unlimited" limiter; a snapshot + draw list is ~0.2 ms).
+        // Also after the end: the screen fade only advances in `present`, so stopping here froze the fade-out to the ranking screen.
+        {
             let mut sl = slot.lock().unwrap();
-            if sl.is_none() { *sl = Some((session.snapshot(&bm, true), t, fail_ticks, bloom)); shown = done }
+            if sl.is_none() { *sl = Some((session.snapshot(&bm, true), t, fail_ticks, bloom)) }
         }
         if let Some(mut cv) = rx.try_iter().last() {
-            // during the fail animation the playfield stops taking input, but stable's cursor still follows the mouse: swap in the live one (keeping the bloom pass)
-            if let (Some(c), true) = (cv.cursor, fail.is_some()) {
+            // after the fail / the end the playfield stops taking input, but stable's cursor still follows the mouse: swap in the live one (keeping the bloom pass)
+            if let (Some(c), true) = (cv.cursor, done) {
                 let tail = cv.cmds.split_off(c);
                 osu_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
                 cv.cmds.extend(tail.into_iter().filter(|c| matches!(c, osu_render::draw::Cmd::Bloom { .. })));
