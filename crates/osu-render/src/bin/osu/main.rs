@@ -403,8 +403,10 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
     use osu_render::select::{Action, SongSelect};
     let cur = loader.want.clone().or_else(|| track.as_ref().map(|t| t.path.clone()));
     // random: any set, any of its difficulties; its preview replaces the menu music
-    let pick = (random && !sets.is_empty()).then(|| { let r = rng(); let s = r % sets.len(); (s, (r / sets.len()) % sets[s].len()) });
-    let start = pick.map(|p| p.0).or_else(|| cur.as_ref().and_then(|c| sets.iter().position(|s| s.first().is_some_and(|d| d.path.parent() == c.parent())))).unwrap_or(0);
+    // stable keeps the playing beatmap and picks at random only when it isn't a Songs/ map (circles! after the intro)
+    let playing = cur.as_ref().and_then(|c| sets.iter().position(|s| s.first().is_some_and(|d| d.path.parent() == c.parent())));
+    let pick = (random && playing.is_none() && !sets.is_empty()).then(|| { let r = rng(); let s = r % sets.len(); (s, (r / sets.len()) % sets[s].len()) });
+    let start = pick.map(|p| p.0).or(playing).unwrap_or(0);
     let Some(mut sel) = SongSelect::new(std::mem::take(sets), &ctx.skin(), ctx.builtin, start) else { return None };
     sel.thumbs = ctx.opts.borrow().cfg.bool("SongSelectThumbnails", true);
     sel.sort = ctx.opts.borrow().cfg.str("TreeSortMode2").unwrap_or("Title").to_string();
