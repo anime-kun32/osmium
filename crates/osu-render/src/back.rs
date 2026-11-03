@@ -52,14 +52,10 @@ impl BackButton {
         let clicked = hov && pressed;
         if clicked { sounds.push("menuback"); self.state = (true, now, true) }
         // heartbeat (the chevron's per-frame hook): when the beat index changes the chevron jumps
-        // to 0.9 (1.5 while hovered) and ScaleTo(1, 3 beats, easing 25) starts a quarter beat early. skips the new tween when the
-        // sprite's only transform is the same running tween, so at rest it beats every third beat; during a hover slide on every beat.
+        // to 0.9 (1.5 while hovered) and ScaleTo(1, 3 beats, easing 25) starts a quarter beat early, on every beat: its
+        // "same tween already running" skip never matches here (finished transforms stay on the sprite, and the tween spans 3 beats + a frame).
         if let Some((idx, len)) = beat.filter(|b| b.1 > 0.0) {
-            if self.beat.is_some_and(|b| b != idx) {
-                let slide_end = self.state.1 + if self.state.2 { 400.0 } else { 600.0 };
-                let busy = self.pulse.is_some_and(|(t0, _, l)| now < t0 + 3.0 * l && l == len) && now >= slide_end;
-                if !busy { self.pulse = Some((now - len / 4.0, if self.state.0 && !self.state.2 { 1.5 } else { 0.9 }, len)) }
-            }
+            if self.beat.is_some_and(|b| b != idx) { self.pulse = Some((now - len / 4.0, if self.state.0 && !self.state.2 { 1.5 } else { 0.9 }, len)) }
             self.beat = Some(idx);
         } else { self.beat = None }
         (hov, clicked)
@@ -119,7 +115,7 @@ mod tests {
     fn button() -> BackButton { BackButton { layer: None, font: None, awesome: None, text: RefCell::new(None), state: (false, f64::MIN, false), beat: None, pulse: None } }
 
     #[test]
-    fn heartbeat_every_third_beat_at_rest() {
+    fn heartbeat_on_every_beat() {
         let mut b = button();
         let mut s = vec![];
         let mut pulses = vec![];
@@ -129,8 +125,7 @@ mod tests {
             b.update(now, (500.0, 100.0), false, Some(((now / 300.0).floor() as i64, 300.0)), &mut s);
             if b.pulse != before { pulses.push(now) }
         }
-        // beats at 300, 600, ...; the 3-beat tween (started 75 early) still runs at the next two beats
-        assert_eq!(pulses, vec![300.0, 1200.0, 2100.0]);
+        assert_eq!(pulses, (1..10).map(|k| k as f64 * 300.0).collect::<Vec<_>>());
         // a quarter beat in it is mid-pulse, and it settles at 1
         assert!(b.chevron_scale(2100.0) != 1.0 && (b.chevron_scale(5000.0) - 1.0).abs() < 1e-6);
     }
