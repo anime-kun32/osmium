@@ -6,7 +6,8 @@
 //! (0.1 while playing), starting from song select's 0.4, and the sprite is drawn at colour·(1 − darkness),
 //! not at all from 0.99. Cover-scaled like song select's.
 //! Also draws `crate::title` right above the background, with the same darkness (stable's layer).
-//! Not ported: video (its alpha scales the brightness), storyboards, break letterbox bars, combo-burst / pass-fail-layer lightening, Cinema's dim 0.
+//! A combo burst with a dim level below 100 drops it by ceil((dim − break level)·k), k = 0.8 with the ComboBurst option, else 0.4.
+//! Not ported: video (its alpha scales the brightness), storyboards, break letterbox bars, pass-fail-layer lightening, Cinema's dim 0.
 use crate::draw::{Canvas, Cmd};
 use crate::Scene;
 use osu_assets::Image;
@@ -23,6 +24,8 @@ pub struct PlayBg {
     dim: f32, dark: f32, last: Option<(i32, f64)>,
     /// the start-of-play song title (`crate::title`), drawn in a layer sharing this darkness
     pub title: Option<crate::title::SongTitle>,
+    /// combo-burst kick factor (0.8 with the ComboBurst option, else 0.4)
+    pub burst_k: f32,
 }
 
 impl PlayBg {
@@ -30,7 +33,7 @@ impl PlayBg {
         let has_objs = !scene.objs.is_empty();
         let mut bg = Self { img, level: 0.0, break_level: 0.0,
             intro: if has_objs { scene.span.0 - scene.preempt } else { i32::MAX }, outro: if has_objs { scene.span.1 + scene.windows.2 } else { i32::MAX },
-            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None, title: None };
+            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None, title: None, burst_k: 0.4 };
         bg.set_level(dim_level, i_hate_fun);
         bg
     }
@@ -43,10 +46,11 @@ impl PlayBg {
 
     fn breaking(&self, t: i32) -> bool { t <= self.intro || t > self.outro || self.breaks.iter().any(|b| (b.0..=b.1).contains(&t)) }
 
-    /// One frame at song time `t`, wall ms `now`: steps the dim and puts the background under everything already in `cv`.
-    pub fn draw(&mut self, cv: &mut Canvas, t: i32, now: f64) {
+    /// One frame at song time `t`, wall ms `now`: steps the dim and puts the background under everything already in `cv`. `bursts`: combo-burst times.
+    pub fn draw(&mut self, cv: &mut Canvas, t: i32, now: f64, bursts: &[i32]) {
         let (lt, lnow) = self.last.unwrap_or((t, now));
         if self.kiai_starts.iter().any(|&k| lt < k && k <= t) { self.dim -= (self.dim - self.break_level).ceil() }
+        if self.level != 100.0 && bursts.iter().any(|&b| lt < b && b <= t) { self.dim -= ((self.dim - self.break_level) * self.burst_k).ceil() }
         let brk = self.breaking(t);
         // above the dim level it eases down to it even in a break
         let target = if brk && self.dim <= self.level + f32::EPSILON { self.break_level } else { self.level };
@@ -79,7 +83,7 @@ mod tests {
         let scene = Scene::new(&bm, 0);
         let img = Arc::new(Image { w: 2, h: 2, rgba: vec![255; 16] });
         let mut bg = PlayBg::new(Some(img), &scene, vec![(8000, 12000)], 80.0, false);
-        let run = |bg: &mut PlayBg, t0: i32, t1: i32| { for t in (t0..t1).step_by(16) { bg.draw(&mut Canvas::new(4, 4, 0), t, t as f64) } };
+        let run = |bg: &mut PlayBg, t0: i32, t1: i32| { for t in (t0..t1).step_by(16) { bg.draw(&mut Canvas::new(4, 4, 0), t, t as f64, &[]) } };
         run(&mut bg, 0, 1500);
         assert!((bg.dim - 50.0).abs() < 0.5, "intro eases to the break level, got {}", bg.dim);
         run(&mut bg, 1500, 4900);
@@ -89,7 +93,12 @@ mod tests {
         run(&mut bg, 5030, 10000);
         assert!((bg.dim - 50.0).abs() < 0.5, "break, got {}", bg.dim);
         let mut cv = Canvas::new(4, 4, 0);
-        bg.draw(&mut cv, 10000, 10000.0);
+        bg.draw(&mut cv, 10000, 10000.0, &[]);
+        // a combo burst kicks the dim toward the break level by 0.4 of the gap
+        run(&mut bg, 12100, 14000);
+        let before = bg.dim;
+        bg.draw(&mut Canvas::new(4, 4, 0), 14001, 14001.0, &[14001]);
+        assert!((bg.dim - (before - ((before - 50.0) * 0.4).ceil() + (80.0 - (before - ((before - 50.0) * 0.4).ceil())) / 15.0)).abs() < 0.01, "burst kick, got {}", bg.dim);
         assert!(matches!(&cv.cmds[0], Cmd::Sprite { tint, .. } if (tint[0] - 0.5).abs() < 0.01));
     }
 }

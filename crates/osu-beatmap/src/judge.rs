@@ -58,7 +58,20 @@ pub struct Judged {
 /// real-time frame length of the eased HP display (stable's = frame ms / 16.667)
 const FRAME: f64 = 1000.0 / 60.0;
 
+/// Combo bursts from (time, combo) after each event: (time, combo) whenever the combo reaches a milestone (30, 60,
+/// then every multiple of 50 from 100) above the last burst, which a combo break resets.
+/// shortcut: fires at the event; stable holds it while a spinner is the current object and checks once per update frame.
+pub fn combo_bursts(combos: impl IntoIterator<Item = (i32, i32)>) -> Vec<(i32, i32)> {
+    let (mut last, mut out) = (0, vec![]);
+    for (t, c) in combos {
+        if c == 0 { last = 0 }
+        if (c == 30 || c == 60 || c > 99 && c % 50 == 0) && last < c { out.push((t, c)); last = c }
+    }
+    out
+}
+
 impl Judged {
+    pub fn combo_bursts(&self) -> Vec<(i32, i32)> { combo_bursts(self.events.iter().map(|e| (e.t, e.combo))) }
     fn last(&self, t: i32) -> Option<&Event> { self.events.partition_point(|e| e.t <= t).checked_sub(1).map(|i| &self.events[i]) }
     pub fn score_at(&self, t: i32) -> i32 { self.last(t).map_or(0, |e| e.score) }
     /// (combo, time of the last event)
@@ -772,6 +785,14 @@ impl Judged {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combo_burst_milestones() {
+        let run = |cs: &[i32]| combo_bursts(cs.iter().enumerate().map(|(i, &c)| (i as i32, c))).into_iter().map(|b| b.1).collect::<Vec<_>>();
+        assert_eq!(run(&(0..=210).collect::<Vec<_>>()), [30, 60, 100, 150, 200]);
+        // a break resets it; a combo that stays at 30 (e.g. a miss-free tick-less stretch) bursts once
+        assert_eq!(run(&[29, 30, 30, 0, 30]), [30, 30]);
+    }
 
     fn map(objs: &str, extra: &str) -> Beatmap {
         crate::parse(&format!("osu file format v14\n[General]\nStackLeniency: 0.7\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:9\nSliderMultiplier:1\nSliderTickRate:1\n[Events]\n{extra}\n[TimingPoints]\n0,1000,4,1,0,100,1,0\n[HitObjects]\n{objs}\n"))

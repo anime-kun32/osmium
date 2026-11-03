@@ -14,7 +14,7 @@ fn main() {
     let mut cv = Scene::new(&bm, 0).draw_skinned(a[2].parse().expect("t_ms"), w, h, &sprites);
     // OSU_BLOOM=<mag>,<redtint>: append the bloom pass
     if let Some((m, r)) = std::env::var("OSU_BLOOM").ok().and_then(|v| { let (m, r) = v.split_once(',')?; Some((m.parse().ok()?, r.parse().ok()?)) }) {
-        cv.cmds.push(osu_render::draw::Cmd::Bloom { mag: m, alpha: 1.0, redtint: r });
+        cv.cmds.push(osu_render::draw::Cmd::Bloom { mag: m, alpha: 1.0, redtint: r, additive: false });
     }
     let mut win = Window::new("gpu_diff", w, h, false, &builtin).expect("window");
     let (gw, gh) = win.get_size();

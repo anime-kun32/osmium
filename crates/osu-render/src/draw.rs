@@ -14,8 +14,8 @@ pub enum Cmd {
     /// Slider body: path + radius in screen px, the 128x1 gradient, composited at `alpha` with colour `tint` (0..1); `additive` for the kiai flash copy.
     Body { path: Vec<(f32, f32)>, radius: f32, tex: [Rgba; TEX_W], alpha: f32, tint: [f32; 3], additive: bool },
     /// Everything drawn so far, re-drawn through stable's `sh_Bloom_fs`: 13 taps `mag` (texture units) apart averaged in
-    /// squared space, alpha `alpha` (SrcAlpha / OneMinusSrcAlpha over the original), red channel + `redtint`.
-    Bloom { mag: f32, alpha: f32, redtint: f32 },
+    /// squared space, alpha `alpha` (SrcAlpha / OneMinusSrcAlpha over the original, SrcAlpha / One when `additive`), red channel + `redtint`.
+    Bloom { mag: f32, alpha: f32, redtint: f32, additive: bool },
 }
 
 /// Multiply the alpha of everything drawn since command `from` (a sprite layer's alpha).
@@ -86,7 +86,7 @@ impl Canvas {
                         }
                     }
                 }
-                Cmd::Bloom { mag, alpha, redtint } => {
+                Cmd::Bloom { mag, alpha, redtint, additive } => {
                     // shortcut: nearest-texel taps (GL filters linearly); CPU only renders dev shots
                     let src = buf.clone();
                     let ch = |p: u32, sh: u32| ((p >> sh) & 255) as f32 / 255.0;
@@ -101,7 +101,8 @@ impl Canvas {
                             }
                             let mut rgb = sum.map(|v| (v / 13.0).sqrt() * 255.0);
                             rgb[0] += redtint * 255.0;
-                            buf[y * w + x] = over(src[y * w + x], rgb.map(|v| v.min(255.0)), 1.0, *alpha);
+                            let rgb = rgb.map(|v| v.min(255.0));
+                            buf[y * w + x] = if *additive { add(src[y * w + x], rgb, *alpha) } else { over(src[y * w + x], rgb, 1.0, *alpha) };
                         }
                     }
                 }

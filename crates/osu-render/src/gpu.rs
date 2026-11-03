@@ -114,7 +114,7 @@ impl Gpu {
                     self.tris2(self.white, &v, *additive);
                 }
                 Cmd::Body { path, radius, tex, alpha, tint, additive } => self.body(w, h, path, *radius, tex, *alpha, *tint, *additive),
-                Cmd::Bloom { mag, alpha, redtint } => self.bloom(w, h, *mag, *alpha, *redtint),
+                Cmd::Bloom { mag, alpha, redtint, additive } => self.bloom(w, h, *mag, *alpha, *redtint, *additive),
             }
         }
         // drop textures nobody but the cache references any more (per-frame images, unloaded sprite sets)
@@ -155,7 +155,7 @@ impl Gpu {
     }
 
     /// stable renders the frame into a target and draws it back through the bloom shader; here the finished part of the frame is copied out.
-    fn bloom(&mut self, w: usize, h: usize, mag: f32, alpha: f32, redtint: f32) {
+    fn bloom(&mut self, w: usize, h: usize, mag: f32, alpha: f32, redtint: f32, additive: bool) {
         unsafe {
             let gl = &self.gl;
             if !matches!(self.frame, Some((_, fw, fh)) if (fw, fh) == (w, h)) {
@@ -172,7 +172,7 @@ impl Gpu {
             gl.use_program(Some(p.id));
             for (l, v) in u.iter().zip([mag, alpha, redtint]) { gl.uniform_1_f32(l.as_ref(), v) }
             gl.uniform_1_i32(u[3].as_ref(), 0);
-            gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ZERO, glow::ONE);
+            gl.blend_func_separate(glow::SRC_ALPHA, if additive { glow::ONE } else { glow::ONE_MINUS_SRC_ALPHA }, glow::ZERO, glow::ONE);
             // the copy's row 0 is the bottom of the screen: flip v
             let q = |x: f32, y: f32, u: f32, v: f32| [x, y, 1.0, 1.0, 1.0, 1.0, u, v];
             let (fw, fh) = (w as f32, h as f32);

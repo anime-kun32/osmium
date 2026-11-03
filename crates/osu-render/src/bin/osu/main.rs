@@ -661,9 +661,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     ctx.play_warnings(win, music.is_none());
     let mut scene = Scene::from_judged(&bm, mods, session.snapshot(&bm, true));
     scene.snaking = ctx.opts.borrow().cfg.bool("SnakingSliders", true);
+    scene.combo_burst = ctx.opts.borrow().cfg.bool("ComboBurst", false);
 
     // render thread: always draws the latest snapshot it was handed
-    // (results, song time, fail-animation ticks, low-HP bloom allowed)
+    // (results, song time, fail-animation ticks, bloom renderer on)
     let slot: Arc<Mutex<Option<(osu_beatmap::judge::Judged, i32, f32, bool)>>> = Arc::default();
     let (tx, rx) = mpsc::channel::<osu_render::draw::Canvas>();
     // current window size, read by the render thread (resizing re-renders at the new size instead of stretching)
@@ -691,6 +692,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let img = bg_path.and_then(|p| std::fs::read(p).ok()).and_then(|b| osu_assets::decode_png(&b).or_else(|| osu_assets::decode_jpeg(&b))).map(Arc::new);
         let mut bg = osu_render::playbg::PlayBg::new(img, &scene, breaks, vs.dim, no_fun);
         bg.title = title;
+        bg.burst_k = if scene.combo_burst { 0.8 } else { 0.4 };
         while !quit_r.load(Relaxed) {
             let Some((j, t, fail, bloom)) = slot_r.lock().unwrap().take() else { std::thread::sleep(Duration::from_millis(1)); continue };
             scene.update(j);
@@ -699,13 +701,19 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if w == 0 || h == 0 { continue }
             // the draw list is recorded here; the main thread (which owns the GL context) only submits it
             let mut cv = scene.draw_skinned_failing(t, w, h, &sprites, fail);
-            bg.draw(&mut cv, t, t0.elapsed().as_secs_f64() * 1000.0);
+            let bursts: Vec<i32> = scene.combo_bursts().iter().map(|b| b.0).collect();
+            bg.draw(&mut cv, t, t0.elapsed().as_secs_f64() * 1000.0, &bursts);
+            // combo-burst flash (below the low-HP and spinner cases): 1 at the burst (dim level < 100), −0.05 per 60 Hz frame; additive bloom at 0.2 of it
+            let flash = bursts.iter().rev().find(|&&b| b <= t).map_or(0.0, |&b| 1.0 - (t - b) as f32 * 0.003) * (f64::from_bits(dim_r.load(Relaxed)) < 100.0) as u8 as f32;
             // low HP: real HP < 40 re-draws the frame through the bloom shader, red + (40 − shown HP) / 160;
             // while failing the blur widens with the dropping frequency (0.006 · (44100 − freq) / 44100). shortcut: alpha 1 (stable's static starts
             // at 0.2 and is set to 1 by the first low-HP frame, so a fail straight from HP ≥ 40 in the first play of a session fades its blur in)
-            if bloom && scene.hp_at(t) < 40.0 {
+            // never with NoFail / Relax / Autopilot
+            if bloom && scene.hp_at(t) < 40.0 && mods & (1 | 128 | 8192) == 0 {
                 let mag = if fail > 0.0 { 0.006 * 300.0 * fail / 44100.0 } else { 0.0001 };
-                cv.cmds.push(osu_render::draw::Cmd::Bloom { mag, alpha: 1.0, redtint: ((40.0 - scene.judged().hp_display_at(t)) / 160.0).max(0.0) as f32 });
+                cv.cmds.push(osu_render::draw::Cmd::Bloom { mag, alpha: 1.0, redtint: ((40.0 - scene.judged().hp_display_at(t)) / 160.0).max(0.0) as f32, additive: false });
+            } else if bloom && flash > 0.0 {
+                cv.cmds.push(osu_render::draw::Cmd::Bloom { mag: 0.0001, alpha: flash * 0.2, redtint: 0.0, additive: true });
             }
             if tx.send(cv).is_err() { break }
         }
@@ -740,6 +748,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let auto = replay.filter(|r| !r.is_empty()).or_else(|| generated.then(|| osu_beatmap::judge::auto_inputs(&bm, mods)));
     let (mut last_in, mut last_loops) = ((f32::NAN, f32::NAN, 0, i32::MIN), Instant::now());
     let (mut done, mut fail): (bool, Option<Fail>) = (false, None);
+    // combo-burst sounds: events scanned, bursts played, next `comboburst-N`
+    let mut burst = (0usize, 0usize, 0u32);
     // the play was completed and the ranking screen is due (3000 ms after the last object's end)
     let mut to_rank = false;
     let (mut frames, mut iters, mut stat) = (0u32, 0u32, Instant::now());
@@ -754,8 +764,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let wall = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         let t = paused_at.or_else(|| fail.as_ref().map(|f| f.song_at(wall))).unwrap_or_else(|| if started { engine.song_time().max(floor) } else { song_start - osu_audio::engine::PRE_MS }).floor() as i32;
         let fail_ticks = fail.as_ref().map_or(0.0, |f| f.anim(wall));
-        // cfg Shaders (the bloom renderer), off while paused, never with NoFail / Relax / Autopilot
-        let bloom = paused_at.is_none() && mods & (1 | 128 | 8192) == 0 && ctx.opts.borrow().cfg.bool("Shaders", false);
+        // cfg Shaders (the bloom renderer), off while paused
+        let bloom = paused_at.is_none() && ctx.opts.borrow().cfg.bool("Shaders", false);
         let (nw, nh) = win.get_size();
         if (nw, nh) != (w, h) {
             (w, h) = (nw, nh);
@@ -887,6 +897,18 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if !done && t >= session.t_start {
             session.advance_to(t + 1);
             engine.hits(sched.poll(&bm, &bank, session.events()));
+            // combo-burst sound (Player, skins without ComboSoundBursts): `comboburst-N` cycling from 0, else `comboburst`.
+            // shortcut: skin.ini ComboSoundBursts (sounds at listed combos instead) is not read
+            if session.events().len() != burst.0 {
+                burst.0 = session.events().len();
+                let n = if mods & osu_render::modselect::CINEMA != 0 { 0 } else { osu_beatmap::judge::combo_bursts(session.events().iter().map(|e| (e.t, e.combo))).len() };
+                for _ in burst.1..n {
+                    let s = ctx.bank.named(&format!("comboburst-{}", burst.2)).map(|s| { burst.2 += 1; s })
+                        .or_else(|| if burst.2 > 0 { burst.2 = 1; ctx.bank.named("comboburst-0") } else { ctx.bank.named("comboburst") });
+                    if let Some(s) = s { sfx.hits(vec![osu_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                }
+                burst.1 = n;
+            }
             if last_loops.elapsed() >= Duration::from_millis(8) {
                 engine.loops(osu_audio::live_loops(&bm, &bank, &session.open_follow(), session.last_spin(), t));
                 last_loops = Instant::now();

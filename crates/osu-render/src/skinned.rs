@@ -1,7 +1,7 @@
 //! Skin-sprite renderer: draws the playfield with the real stable layout/sizes and the user's own skin art (or the
 //! built-in defaults read from their install at runtime). Nothing from the game's assets is stored in this repo.
 //! Layout: field = 512x384 * ratio, X centred, Y = (H - fieldH)/4*3 - 16*ratio (see NOTES "Playfield transform").
-//! shortcuts: no ticks/reverse arrows, no combo-burst/judgements, circles vanish at their time (no hit
+//! shortcuts: no ticks/reverse arrows, no judgements, circles vanish at their time (no hit
 //! fade-out), digit spacing/slider-ball frames/follow-circle scale unverified, per-pixel slider distance is O(path) slow.
 use super::*;
 use crate::{draw::{Canvas, Cmd}, hitcircle, slider_body};
@@ -19,7 +19,9 @@ struct CursorSprites { cursor: Sp, middle: Option<Sp>, trail: Sp }
 
 pub struct Sprites { cursor: Option<CursorSprites>, spinner: Option<SpinnerSprites>, circle: Sp, overlay: Sp, approach: Sp, ball: Vec<Sp>, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, followpoint: Option<Sp>, tick: Sp, arrow: Sp, digits: Vec<Sp>, hits: Vec<(&'static str, Sp)>, entry: Vec<(char, Sp)>, label_font: Option<fontdue::Font>, font: Vec<(char, Sp)>, bar: Option<(Sp, Sp, Sp)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, rate_arrow: Option<Sp>, mod_icons: Vec<(i32, Sp)>, lighting: Option<Sp>, star2: Option<Sp>,
     /// `particle50/100/300`, only when found in the same source as `hit<N>` (loads it from the judgement texture's source)
-    particles: Vec<(i32, Sp)> }
+    particles: Vec<(i32, Sp)>,
+    /// `comboburst-N` frames, else `comboburst` (std ruleset)
+    bursts: Vec<Sp> }
 #[derive(Clone)]
 pub(crate) struct Sp { pub(crate) img: Arc<Image>, pub(crate) scale: u32 }
 
@@ -38,6 +40,7 @@ impl Sprites {
             // key-overlay labels are drawn with the built-in Aller Light TTF (stable's default UI font; the exact font/size of text is a guess)
             label_font: skin.builtin.iter().find_map(|r| r.bytes("Aller_Lt")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
             lighting: get("lighting"), star2: get("star2"),
+            bursts: { let v: Vec<Sp> = (0..).map(|i| get(&format!("comboburst-{i}"))).take_while(Option::is_some).flatten().collect(); if v.is_empty() { get("comboburst").into_iter().collect() } else { v } },
             particles: [50, 100, 300].into_iter().filter_map(|n| { let (h, p) = (skin.find(&format!("hit{n}"))?, skin.find(&format!("particle{n}"))?); (h.source == p.source).then(|| (n, Sp { img: Arc::new(p.img), scale: p.scale })) }).collect(),
             pie: get("circularmetre"), key: get("inputoverlay-key"), key_bg: get("inputoverlay-background"), rate_arrow: get("editor-rate-arrow"),
             mod_icons: [(1, "nofail"), (2, "easy"), (8, "hidden"), (0x10, "hardrock"), (0x20, "suddendeath"), (0x40, "doubletime"), (0x80, "relax"), (0x100, "halftime"), (0x200, "nightcore"), (0x400, "flashlight"), (0x800, "autoplay"), (0x1000, "spunout"), (0x2000, "relax2"), (0x4000, "perfect")]
@@ -129,6 +132,40 @@ pub fn star_frame(s: i32, right: bool, i: i32, vw: f32, t: i32) -> Option<(f32, 
     let vy = -800.0 + (r(2) * 100.0).floor();
     let (r0, r1) = (r(4) * 4.0 - 2.0, r(5) * 4.0 - 2.0);
     Some((x0 + vx * tau, 490.0 + vy * tau + 384.0 * tau * tau, 1.0 + r(3) * 1.8 * e, 1.0 - e, r0 + (r1 - r0) * e))
+}
+
+/// Combo-burst sprite `dt` ms after the burst at `s`, `bw` its width (virtual): BottomLeft at y 480, from
+/// a coin flip either sliding in from the left edge (−bw → 0) or, flipped, from the right (vw → vw − bw), over 700 ms ease out; fade 1 -> 0 over
+/// [200, 1200] ease in. Returns (left x, alpha, flipped), None after its life.
+pub fn burst_frame(s: i32, dt: i32, bw: f32, vw: f32) -> Option<(f32, f32, bool)> {
+    if !(0..1200).contains(&dt) { return None }
+    let right = rnd(s as u32 ^ 0x5bd1_e995) > 0.5;
+    let e = ease_out(dt as f32 / 700.0);
+    let x = if right { vw - bw * e } else { -bw * (1.0 - e) };
+    let f = ((dt - 200) as f32 / 1000.0).clamp(0.0, 1.0);
+    Some((x, 1.0 - f * f, right))
+}
+
+/// The burst's `star2` particles: min(16, combo / 6) stars; from a coin flip (both from combo 100) they start
+/// at (−10, rand(0,480)) moving (rand(100,500), rand(−120,0)) px/s, scale 1 -> rand(1,3), and/or at (vw+10, rand(0,480)) moving (rand(−500,−100),
+/// rand(−120,0)), scale 1 -> rand(1,2.5); life rand(300,1000), fade 1 -> 0, rotation rand(−2,2) -> rand(−2,2), all ease out; field 6, depth 0.05.
+/// Physics without gravity: vy += 8 px/s per 60 Hz frame = 480 px/s². (x, y, scale, alpha, rotation) in virtual units.
+pub fn burst_stars(s: i32, combo: i32, vw: f32, t: i32) -> impl Iterator<Item = (f32, f32, f32, f32, f32)> {
+    let left = rnd(s as u32 ^ 0x2545_f491) > 0.5 || combo >= 100;
+    let right = rnd(s as u32 ^ 0x2545_f491) <= 0.5 || combo >= 100;
+    (0..combo.min(96) / 6).flat_map(move |i| [(false, left), (true, right)].into_iter().filter(|p| p.1).filter_map(move |(r, _)| {
+        let rr = |k: u32| rnd((s as u32) ^ ((r as u32) << 30 | (i as u32) << 8 | k).wrapping_mul(0xC2B2_AE35));
+        // one life per iteration, shared by both sides
+        let life = 300 + (rnd((s as u32) ^ ((i as u32) << 8).wrapping_mul(0xC2B2_AE35)) * 700.0) as i32;
+        let dt = t - s;
+        if !(0..life).contains(&dt) { return None }
+        let e = ease_out(dt as f32 / life as f32);
+        let tau = dt as f32 / 1000.0;
+        let (x0, vx, smax) = if r { (vw + 10.0, -500.0 + (rr(1) * 400.0).floor(), 1.0 + rr(3) * 1.5) } else { (-10.0, 100.0 + (rr(1) * 400.0).floor(), 1.0 + rr(3) * 2.0) };
+        let (y0, vy) = ((rr(2) * 480.0).floor(), -120.0 + (rr(4) * 120.0).floor());
+        let (r0, r1) = (rr(5) * 4.0 - 2.0, rr(6) * 4.0 - 2.0);
+        Some((x0 + vx * tau, y0 + vy * tau + 240.0 * tau * tau, 1.0 + (smax - 1.0) * e, 1.0 - e, r0 + (r1 - r0) * e))
+    }))
 }
 
 /// 50 / 100 / 300 for a hit result code (the `particle<N>` number).
@@ -464,6 +501,18 @@ impl Scene {
                         if let Some((x, y, sc, a, rot)) = star_frame(s, right, i, vw, t) { sprite(&mut cv, star, x * ratio, y * ratio, ratio, 0.625 * sc, rot, (255, 255, 255), a, false) }
                     }
                 }
+            }
+        }
+        // combo bursts: the stars (with the kiai stars) and, with the ComboBurst option, the `comboburst` sprite (Player's layer, depth 1, drawn here
+        // under the objects: the layer order was not traced). shortcut: frames cycle in order (skin.ini ComboBurstRandom is not read)
+        let vw = w as f32 / ratio;
+        for (n, &(s, combo)) in self.combo_bursts().iter().enumerate().filter(|(_, b)| (b.0..b.0 + 1200).contains(&t)) {
+            if let Some(star) = &sp.star2 { for (x, y, sc, a, rot) in burst_stars(s, combo, vw, t) { sprite(&mut cv, star, x * ratio, y * ratio, ratio, 0.625 * sc, rot, (255, 255, 255), a, false) } }
+            let Some(b) = sp.bursts.get(n % sp.bursts.len().max(1)).filter(|_| self.combo_burst) else { continue };
+            let (bw, bh) = (b.img.w as f32 / b.scale as f32 * 0.625, b.img.h as f32 / b.scale as f32 * 0.625);
+            if let Some((x, a, flip)) = burst_frame(s, t - s, bw, vw) {
+                cv.cmds.push(Cmd::Sprite { img: b.img.clone(), cx: (x + bw / 2.0) * ratio, cy: (480.0 - bh / 2.0) * ratio, w: bw * ratio, h: bh * ratio, ang: 0.0,
+                    uv: if flip { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] }, tint: [1.0; 3], alpha: a, additive: false });
             }
         }
         let fade_from = cv.cmds.len();
