@@ -655,7 +655,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
                 prev_buttons = win.mouse_buttons();
             }
         } else if pause.active() {
-            let buttons = if ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) || taken.mouse { 0 } else { win.mouse_buttons() };
+            // DisableMouseButtons only applies while playing (stable tests the Player's active-play window, false when paused)
+            let buttons = if taken.mouse { 0 } else { win.mouse_buttons() };
             let click = buttons & !prev_buttons != 0 || win.is_xna_pressed(left) || win.is_xna_pressed(right);
             prev_buttons = buttons;
             let mut keys = vec![];
