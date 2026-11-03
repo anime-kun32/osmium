@@ -1050,6 +1050,49 @@ pub(crate) fn text_image(font: &fontdue::Font, s: &str, px: f32) -> Option<Image
     Some(Image { w: iw as u32, h: ih as u32, rgba })
 }
 
+/// Stable's GDI+ text runs ~2.9 % wider than the font's advance widths, at the same glyph height (fitted on two 1440p screenshots, 35 and 45 px:
+/// the menu info text and the centre message; whole-px, hinted (FreeType v35) and whole-point-size advances all fit worse). Cause not found.
+const GDI_ADVANCE: f32 = 1.029;
+
+/// GDI+-like pSpriteText bitmap (AntiAliasGridFit, default StringFormat) for '\n'-separated lines: em/6 padding left
+/// and right, line pitch = round(hhea ascent + descent + gap) px, glyph advances = the font's × `GDI_ADVANCE` (fractional; each glyph is placed on
+/// the nearest whole px). `shadow`: effect 1, the text
+/// drawn first at (±d, +d), d = clamp(pt/14, 0.5, 1) px (here 1 px from 14 pt), in (0,0,0,100).
+/// Checked against a stable 1440p screenshot of the menu info text; other texts still use `text_image`.
+pub(crate) fn gdi_text(font: &fontdue::Font, s: &str, px: f32, shadow: bool) -> Option<Image> {
+    let lm = font.horizontal_line_metrics(px)?;
+    let (asc, pitch) = (lm.ascent.round() as i32, lm.new_line_size.round() as i32);
+    let pad = px / 6.0;
+    let adv = |c: char| font.metrics(c, px).advance_width * GDI_ADVANCE;
+    let lines: Vec<&str> = s.split('\n').collect();
+    let iw = (lines.iter().map(|l| l.chars().map(adv).sum::<f32>()).fold(0.0, f32::max) + 2.0 * pad + 1.0) as usize + 1;
+    let ih = (pitch * lines.len() as i32 + 1) as usize + 1;
+    // coverage of the text and of the shadow, composited at the end (white over black α100·shadow)
+    let (mut text, mut sh) = (vec![0u8; iw * ih], vec![0u8; iw * ih]);
+    let mut put = |buf: &mut Vec<u8>, x: i32, y: i32, v: u8| if x >= 0 && y >= 0 && (x as usize) < iw && (y as usize) < ih { let a = &mut buf[y as usize * iw + x as usize]; *a = (*a).max(v) };
+    for (i, l) in lines.iter().enumerate() {
+        let mut x = pad;
+        for c in l.chars() {
+            let (m, bmp) = font.rasterize(c, px);
+            let (gx, gy) = (x.round() as i32 + m.xmin, i as i32 * pitch + asc - m.ymin - m.height as i32);
+            for yy in 0..m.height { for xx in 0..m.width {
+                let v = bmp[yy * m.width + xx];
+                let (tx, ty) = (gx + xx as i32, gy + yy as i32);
+                put(&mut text, tx, ty, v);
+                if shadow { put(&mut sh, tx - 1, ty + 1, v); put(&mut sh, tx + 1, ty + 1, v) }
+            } }
+            x += adv(c);
+        }
+    }
+    let mut rgba = vec![0u8; iw * ih * 4];
+    for (i, p) in rgba.chunks_mut(4).enumerate() {
+        let (t, s) = (text[i] as f32 / 255.0, sh[i] as f32 / 255.0 * 100.0 / 255.0);
+        let a = t + s * (1.0 - t);
+        if a > 0.0 { let c = (255.0 * t / a).round() as u8; p.copy_from_slice(&[c, c, c, (a * 255.0).round() as u8]) }
+    }
+    Some(Image { w: iw as u32, h: ih as u32, rgba })
+}
+
 /// `text_image` lines split at '\n' and word-wrapped to `max` px, stacked top to bottom.
 pub(crate) fn wrapped_text(font: &fontdue::Font, s: &str, px: f32, max: Option<f32>) -> Option<Image> {
     let mut lines = vec![];
@@ -1077,6 +1120,23 @@ pub(crate) fn wrapped_text(font: &fontdue::Font, s: &str, px: f32, max: Option<f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gdi_text_matches_stable_info_text_layout() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res = osu_assets::Resources::open(inst.join("osu!ui.dll")).unwrap();
+        let font = fontdue::Font::from_bytes(res.bytes("Aller_Lt").unwrap(), fontdue::FontSettings::default()).unwrap();
+        // the 1440p menu info text: 14 pt -> 35 px; stable: line ink tops at 7, 49, 91, ink from x 7 to 555 in the bitmap (637..1185 on screen, bitmap at 630)
+        let img = gdi_text(&font, "You have 139 beatmaps available!\nosu! has been running for 30 seconds.\nIt is currently 8:59 PM.", 35.0, false).unwrap();
+        let ink = |x: u32, y0: u32, y1: u32| (y0..y1).any(|y| img.rgba[((y * img.w + x) * 4 + 3) as usize] > 200);
+        let cols: Vec<u32> = (0..img.w).filter(|&x| ink(x, 0, 42)).collect();
+        assert!((cols[0] as i32 - 7).abs() <= 1 && (*cols.last().unwrap() as i32 - 555).abs() <= 1, "{:?}", (cols[0], cols.last()));
+        // first ink row of each line (after a blank row)
+        let row = |y: u32| (0..img.w).any(|x| img.rgba[((y * img.w + x) * 4 + 3) as usize] > 200);
+        let tops: Vec<u32> = (0..img.h).filter(|&y| row(y) && (y == 0 || !row(y - 1))).collect();
+        assert!(tops.len() == 3 && tops.iter().zip([7, 49, 91]).all(|(&t, s)| (t as i32 - s).abs() <= 1), "{tops:?}"); // stable's, on screen
+    }
 
     #[test]
     fn outro_slides_top_up_bottom_down() {

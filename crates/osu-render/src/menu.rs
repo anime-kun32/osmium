@@ -814,11 +814,14 @@ impl Menu {
     fn draw_info(&self, cv: &mut Canvas, now: f64, ratio: f32) {
         let a = self.info_alpha(now);
         if a <= 0.0 { return }
-        let (Some(text), Some(font)) = (self.info_text(now), self.sp.fonts[0].as_ref()) else { return };
+        // pt = size · H/768, px = pt · 4/3; Aller Light from 20 pt
+        let pt = 14.0 * cv.h as f32 / 768.0;
+        let light = (pt >= 20.0) as usize;
+        let (Some(text), Some(font)) = (self.info_text(now), self.sp.fonts[light].as_ref()) else { return };
         let mut cache = self.info_img.borrow_mut();
         if cache.as_ref().is_none_or(|c| c.0 != text || c.1 != cv.h) {
-            // pt = size · H/768, px = pt · 4/3 (as `UserPanel`)
-            let img = crate::select::wrapped_text(font, &text, 14.0 * cv.h as f32 / 768.0 * 4.0 / 3.0, None).map(Arc::new);
+            // white text: shadow effect
+            let img = crate::select::gdi_text(font, &text, pt * 4.0 / 3.0, true).map(Arc::new);
             *cache = Some((text, cv.h, img));
         }
         let Some(img) = &cache.as_ref().unwrap().2 else { return };
