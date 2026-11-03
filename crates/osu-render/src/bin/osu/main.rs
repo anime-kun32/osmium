@@ -304,7 +304,8 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let mut open_select = back_to.is_some();
     // reopened after a play: song select stays on the map just played; opened from the menu: a random map
     let mut after_play = back_to.is_some();
-    let mut engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.music.clone()), 0.0));
+    // song_start = PRE_MS skips the engine's 500 ms lead-in silence: stable starts circles! (and so the intro) at once
+    let mut engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.music.clone()), if intro_start { osu_audio::engine::PRE_MS } else { 0.0 }));
     // the intro runs on the music clock (stable starts circles! with the intro; the visualiser fades in/out with its build-up and the menu
     // appears on the drop at 2558 ms): intro time 0 = song time 0, which the engine reaches after its start-up latency (and after decoding)
     if intro {
