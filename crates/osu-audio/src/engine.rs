@@ -6,7 +6,8 @@ use std::{collections::HashMap, io::{BufRead, Read}, path::Path, process::{Comma
 
 /// mixer frames rendered at a time: a hit sound starts after what is already rendered, so this bounds its extra delay (1.5 ms)
 const CHUNK: usize = 64;
-const PRE_MS: f64 = 500.0;
+/// silence the mixer starts with before `song_start` (the clock starts this far behind it)
+pub const PRE_MS: f64 = 500.0;
 
 struct Voice { s: Arc<Sample>, pos: usize, gl: f32, gr: f32 }
 struct LoopVoice { s: Arc<Sample>, vol: f32, rate: f32, phase: f64 }

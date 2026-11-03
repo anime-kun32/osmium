@@ -713,7 +713,7 @@ fn number(cv: &mut Canvas, sp: &Sprites, cx: f32, cy: f32, unit: f32, n: i32, al
     }
 }
 
-pub(crate) fn draw_cursor_inputs(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t: i32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32)) {
+pub fn draw_cursor_inputs(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t: i32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32)) {
     cv.cursor = Some(cv.cmds.len());
     let Some(c) = &sp.cursor else { return };
     if inp.is_empty() { return }

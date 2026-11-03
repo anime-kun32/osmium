@@ -209,12 +209,13 @@ fn main() {
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osu_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(&["welcome", "seeya", "menuhit", "menuclick", "menuback", "heartbeat", "menu-play-click", "menu-edit-click", "menu-freeplay-click",
-        "menu-multiplayer-click", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar"]);
+        "menu-multiplayer-click", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar",
+        "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click"]);
     let mut win = Window::new("osu!", w, h, fullscreen, &builtin).expect("window");
-    if let Some(m) = map { game(&mut win, &ctx, Path::new(&m)); return }
+    if let Some(m) = map { while game(&mut win, &ctx, Path::new(&m)) {} return }
     let (mut last, mut intro) = (None, true);
     while let Some(m) = run_menu(&mut win, &ctx, last.take(), std::mem::take(&mut intro)) {
-        game(&mut win, &ctx, &m);
+        while game(&mut win, &ctx, &m) {}
         last = Some(m);
         while win.is_open() && win.is_key_down(Key::Escape) { win.update(); std::thread::sleep(Duration::from_millis(5)) }
     }
@@ -485,7 +486,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
     result
 }
 
-fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) {
+/// Plays `map_path`; true = Retry was picked in the pause menu (play it again).
+fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
     let (mut w, mut h) = win.get_size();
     let mods = ctx.mods;
     let bm = osu_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(map_path).expect("read map")));
@@ -521,7 +523,15 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) {
         }
     });
 
-    let engine = osu_audio::Engine::start(music, song_start);
+    let mut engine = osu_audio::Engine::start(music.clone(), song_start);
+    // pause menu: its sounds and `pause-loop` go through their own stream (the music engine is stopped while paused)
+    let mut pause = osu_render::pause::Pause::new(&ctx.skin());
+    let sfx = osu_audio::Engine::start(None, 0.0);
+    let play_ui = |alts: &[&str]| if let Some(s) = alts.iter().find_map(|n| ctx.bank.named(n)) { sfx.hits(vec![osu_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) };
+    // song time frozen at the pause; after a resume the clock never goes below it; song time of the last pause; retry chosen
+    let (mut paused_at, mut floor, mut last_pause, mut retry): (Option<f64>, f64, Option<f64>, bool) = (None, f64::MIN, None, false);
+    // live cursor while paused (window px, wall ms), last frame's buttons for click edges
+    let (mut hist, mut prev_buttons): (Vec<Input>, i32) = (vec![], 0);
     let mut sched = osu_audio::Scheduler::new(&bm);
     // OSU_PLAY_AUTO=1: perfect-play inputs instead of the mouse (smoke test / demo)
     let auto = std::env::var_os("OSU_PLAY_AUTO").map(|_| osu_beatmap::judge::auto_inputs(&bm, mods));
@@ -531,21 +541,73 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) {
     let verbose = std::env::var_os("OSU_PLAY_STATS").is_some();
     let quit_at: i32 = std::env::var("OSU_PLAY_QUIT_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(i32::MAX); // test hook: leave at this song time
     ctx.fade_in();
-    // Esc (or the quit hook) fades out; the play ends once the screen is black
+    // Esc pauses (leaves once failed / finished / auto, or with the quit hook); the play ends once the screen is black
     while win.is_open() && !ctx.faded() {
-        if win.is_key_down(Key::Escape) || engine.song_time() >= quit_at as f64 { if !ctx.fading_out() { ctx.fade_out(true) } }
         win.update();
         iters += 1;
-        let t = engine.song_time().floor() as i32;
+        let t = paused_at.unwrap_or_else(|| engine.song_time().max(floor)).floor() as i32;
         let (nw, nh) = win.get_size();
         if (nw, nh) != (w, h) {
             (w, h) = (nw, nh);
             size.0.store(w, Relaxed);
             size.1.store(h, Relaxed);
         }
-        ctx.volume(win, volume::Mode::Play, &engine, &bank);
+        let taken = ctx.volume(win, volume::Mode::Play, &engine, &bank);
         ctx.music_level(Some(&engine));
+        let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         let (mx, my) = win.get_mouse_pos();
+        let esc = win.is_key_pressed(Key::Escape);
+        if !pause.active() && !ctx.fading_out() {
+            if paused_at.is_none() && engine.song_time() >= quit_at as f64 || esc && (done || auto.is_some()) { ctx.fade_out(true) }
+            else if esc && last_pause.is_some_and(|p| (t as f64) - p < 1000.0) {
+                let s = ctx.opts.borrow().l("Player_WaitBeforePausing");
+                ctx.notice.borrow_mut().show(&s, 100.0 * s.len() as f64, now, h as f32);
+            } else if esc {
+                // Music stops, `pause-loop` starts
+                paused_at = Some(engine.song_time().max(floor));
+                last_pause = paused_at;
+                engine.stop();
+                if let Some(s) = ctx.bank.named("pause-loop") { sfx.loops(vec![osu_audio::LoopSpec { key: (usize::MAX, 0), s, vol: 1.0, rate: 1.0 }]) }
+                pause.pause(now, (mx, my), (w, h));
+                prev_buttons = win.mouse_buttons();
+            }
+        } else if pause.active() {
+            let buttons = if ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) || taken.mouse { 0 } else { win.mouse_buttons() };
+            let click = buttons & !prev_buttons != 0 || win.is_key_pressed(Key::KeyZ) || win.is_key_pressed(Key::KeyX);
+            prev_buttons = buttons;
+            let mut keys = vec![];
+            for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Space, '\n'), (Key::Escape, '\x1b')] { if win.is_key_pressed(k) { keys.push(c) } }
+            if taken.keys { keys.retain(|c| !"ud".contains(*c)) }
+            let (sounds, act) = pause.update(now, (mx, my), click, &keys, (w, h), !ctx.fading_out());
+            for s in sounds { play_ui(s) }
+            use osu_render::pause::Action;
+            match act {
+                Action::Continue => sfx.loops(vec![]),
+                Action::Pause => if let Some(s) = ctx.bank.named("pause-loop") { sfx.loops(vec![osu_audio::LoopSpec { key: (usize::MAX, 0), s, vol: 1.0, rate: 1.0 }]) }
+                // shortcut: the restarted stream re-measures its output lag, so the first ~100 ms can drift a few ms; stable just unpauses BASS
+                Action::Resume => if let Some(p) = paused_at.take() { engine = osu_audio::Engine::start(music.clone(), p + osu_audio::engine::PRE_MS); floor = p }
+                Action::Retry => { retry = true; ctx.fade_out(true) }
+                Action::Back => ctx.fade_out(true),
+                Action::None => {}
+            }
+            if pause.resume_hovered() { ctx.tip.borrow_mut().set(Some(&ctx.opts.borrow().l("Player_ClickToResume")), now) }
+            hist.push(Input { t: now as i32, x: mx, y: my, keys: buttons });
+            hist.retain(|i| i.t >= now as i32 - 600);
+        }
+        if paused_at.is_some() {
+            if let Some(mut cv) = rx.try_iter().last() {
+                // the playfield's cursor stays where it was; the live one goes over the pause screen
+                if let Some(c) = cv.cursor { cv.cmds.truncate(c) }
+                pause.draw(&mut cv, now);
+                osu_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
+                ctx.present(win, cv);
+            }
+            let mut sl = slot.lock().unwrap();
+            if sl.is_none() { *sl = Some((session.snapshot(&bm, true), t)) }
+            drop(sl);
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        }
         let (x, y) = Scene::screen_to_field(mx, my, w, h);
         let keys = if ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) { 0 } else { win.mouse_buttons() } | (win.is_key_down(Key::KeyZ) as i32) * 5 | (win.is_key_down(Key::KeyX) as i32) * 10;
         let (x, y, keys) = if let Some(au) = &auto {
@@ -598,4 +660,5 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) {
     if let Some(e) = j.events.last() {
         println!("{} score {} | combo {} | accuracy {:.2}% | 300:{} 100:{} 50:{} miss:{}", if failed { "FAILED" } else { "finished" }, e.score, e.combo, j.accuracy_at(i32::MAX), e.n300, e.n100, e.n50, e.miss);
     }
+    retry && win.is_open()
 }
