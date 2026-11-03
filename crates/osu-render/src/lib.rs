@@ -9,6 +9,7 @@ pub mod gpu;
 pub mod window;
 pub mod hitcircle;
 pub mod menu;
+pub mod music;
 pub mod notice;
 pub mod notification;
 pub mod options;

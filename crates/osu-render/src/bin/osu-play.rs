@@ -192,8 +192,12 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         m.start_intro(now - if intro_start { engine.as_ref().map_or(0.0, |e| e.song_time()) } else { 0.0 });
     }
     let (mut paused, mut resume_at) = (false, 0.0f64);
-    let mut last_click = 0.0;
-    let _ = &mut last_click;
+    // The user stopped / paused the music, so its end does not start another track; track history: back / forward
+    let mut user_stopped = false;
+    let (mut back, mut fwd): (Vec<usize>, Vec<usize>) = (vec![], vec![]);
+    m.set_permanent_info(ctx.opts.borrow().cfg.bool("PermanentSongInfo", false));
+    let np = |t: &menu::Track| { let g = |k: &str| t.bm.metadata.get(k).cloned().unwrap_or_default(); format!("{} - {}", g("Artist"), g("Title")) };
+    if let Some(t) = &track { m.now_playing(np(t), t0.elapsed().as_secs_f64() * 1000.0) }
     loop {
         win.update();
         if !win.is_open() { return None }
@@ -205,40 +209,80 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         let taken = ctx.volume(win, volume::Mode::Menu, &sfx, bank);
         let down = win.mouse_buttons();
         let mut keys = vec![];
-        for (k, c) in [(Key::KeyP, 'p'), (Key::KeyE, 'e'), (Key::KeyO, 'o'), (Key::KeyQ, 'q'), (Key::Escape, '\x1b')] { if win.is_key_pressed(k) { keys.push(c) } }
+        for (k, c) in [(Key::KeyP, 'p'), (Key::KeyE, 'e'), (Key::KeyO, 'o'), (Key::KeyQ, 'q'), (Key::Escape, '\x1b'), (Key::KeyZ, 'z'), (Key::KeyX, 'x'), (Key::KeyC, 'c'),
+            (Key::KeyV, 'v'), (Key::KeyR, 'r'), (Key::KeyJ, 'j'), (Key::ArrowLeft, '\u{2190}'), (Key::ArrowRight, '\u{2192}'), (Key::F1, '\u{F001}'), (Key::F2, '\u{F002}'),
+            (Key::F3, '\u{F003}'), (Key::F4, '\u{F004}'), (Key::F5, '\u{F005}'), (Key::F6, '\u{F006}')] { if win.is_key_pressed(k) { keys.push(c) } }
+        // arrows the volume overlay used are not track changes
+        if taken.keys { keys.retain(|c| !"\u{2190}\u{2192}".contains(*c)) }
         if ctx.opts_took.get() { keys.clear() }
         let song_ms = engine.as_ref().map_or(resume_at, |e| e.song_time());
         let len_ms = track.as_ref().map_or(0.0, |t| t.pcm.len() as f64 / 2.0 / 44.1);
         let audio = menu::Audio { track: track.as_ref(), song_ms, playing: engine.is_some() && !paused };
         let (sounds, action) = m.update(now, mouse, down, &keys, (w, h), &audio, taken.mouse);
         play(&sounds);
+        let cnow = ctx.t0.elapsed().as_secs_f64() * 1000.0;
+        if let Some(t) = m.tooltip() { ctx.tip.borrow_mut().set(Some(t), cnow) }
+        let notice = |s: &str| ctx.notice.borrow_mut().show(s, 1000.0, cnow, h as f32);
+        // random track other than the current set (up to 100 tries)
+        let random = |cur: usize| { let n = maps.len().max(1); let mut r = rng() % n; for _ in 0..100 { if n < 2 || maps.get(r).map(|p| p.parent()) != maps.get(cur).map(|p| p.parent()) { break } r = rng() % n } r };
         let mut next_track = None;
+        use osu_render::music::Music;
         match action {
             menu::Action::Solo => open_select = true,
             menu::Action::Exit => {}
             // the Options action only opens; the panel runs on the ctx clock, not the menu's
             menu::Action::Options => ctx.opts.borrow_mut().set_open(true, ctx.t0.elapsed().as_secs_f64() * 1000.0),
-            menu::Action::Next => next_track = Some(idx + 1),
-            menu::Action::Prev => next_track = Some(idx + maps.len().max(1) - 1),
-            menu::Action::TogglePause | menu::Action::Stop => {
-                if let Some(e) = engine.as_mut() {
-                    if action == menu::Action::Stop { e.stop(); engine = None; resume_at = 0.0; paused = true }
-                    else { resume_at = song_ms; e.stop(); engine = None; paused = true }
-                } else if let Some(t) = &track {
-                    engine = Some(osu_audio::Engine::start(Some(t.pcm.clone()), resume_at));
-                    paused = false;
-                }
+            // the music control handlers
+            menu::Action::Music(Music::Next) => {
+                notice(">> Next");
+                back.push(idx);
+                next_track = Some(fwd.pop().unwrap_or_else(|| random(idx)));
             }
+            menu::Action::Music(Music::Random) => { back.push(idx); next_track = Some(random(idx)) }
+            menu::Action::Music(Music::Prev) => {
+                notice("<< Prev");
+                next_track = Some(match back.pop() { Some(b) => { fwd.push(idx); b } None => idx });
+            }
+            // Play: unpause, else restart the track
+            menu::Action::Music(Music::Play) => {
+                notice("Play");
+                if let Some(mut e) = engine.take() { e.stop() }
+                let from = if paused && !user_stopped { resume_at } else { 0.0 };
+                engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.pcm.clone()), from));
+                (paused, user_stopped) = (false, false);
+            }
+            menu::Action::Music(Music::Pause) => {
+                notice(if paused { "Unpause" } else { "Pause" });
+                if let Some(mut e) = engine.take() { resume_at = song_ms; e.stop(); paused = true }
+                else if let Some(t) = &track { engine = Some(osu_audio::Engine::start(Some(t.pcm.clone()), resume_at)); paused = false }
+                user_stopped = paused;
+            }
+            menu::Action::Music(Music::Stop) => {
+                notice("Stop Playing");
+                if let Some(mut e) = engine.take() { e.stop() }
+                (resume_at, paused, user_stopped) = (0.0, true, true);
+            }
+            menu::Action::Music(Music::Seek(f)) => {
+                let to = f as f64 * len_ms;
+                if let Some(mut e) = engine.take() { e.stop(); engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.pcm.clone()), to)) } else { resume_at = to }
+            }
+            menu::Action::Music(Music::Info { permanent }) => {
+                notice(&format!("Song Info will be {}", if permanent { "permanently displayed." } else { "temporarily displayed." }));
+                ctx.opts.borrow_mut().cfg.set("PermanentSongInfo", if permanent { "1".into() } else { "0".into() });
+                if let Some(t) = &track { m.now_playing(np(t), now) }
+            }
+            menu::Action::Music(Music::None) => {}
             menu::Action::None => {}
         }
-        // the track ended: next one
-        if engine.is_some() && len_ms > 0.0 && song_ms > len_ms - 200.0 { next_track = Some(idx + 1) }
+        // the track ended (not after a user stop): a random one
+        if engine.is_some() && !user_stopped && len_ms > 0.0 && song_ms > len_ms - 200.0 { back.push(idx); next_track = Some(random(idx)) }
         if let Some(n) = next_track {
             idx = n % maps.len().max(1);
             if let Some(mut e) = engine.take() { e.stop() }
             track = pick(idx);
             engine = track.as_ref().map(|t| osu_audio::Engine::start(Some(t.pcm.clone()), 0.0));
-            paused = false;
+            (paused, user_stopped) = (false, false);
+            if let Some(t) = &track { m.now_playing(np(t), now) }
         }
         if std::mem::take(&mut open_select) {
             let sets = sets.get_or_insert_with(|| osu_render::select::scan(ctx.inst, ctx.opts.borrow().cfg.str("TreeSortMode2").unwrap_or("Title")));
@@ -246,6 +290,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             if !win.is_open() { return None }
             m.reenter(t0.elapsed().as_secs_f64() * 1000.0);
             m.set_tip(menu_tip(ctx), t0.elapsed().as_secs_f64() * 1000.0);
+            if let Some(t) = &track { m.now_playing(np(t), t0.elapsed().as_secs_f64() * 1000.0) }
             // Back: the menu continues with whatever the song select left playing
             if let Some(t) = &track { idx = maps.iter().position(|p| p.parent() == t.path.parent()).unwrap_or(idx) }
         }

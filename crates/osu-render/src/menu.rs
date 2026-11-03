@@ -22,7 +22,8 @@ pub enum Tier { Main, Play }
 
 /// What the menu wants the caller to do.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { None, Solo, Exit, Prev, Next, TogglePause, Stop, /// the Options button: toggle the options panel
+pub enum Action { None, Solo, Exit, /// a music control (top right) or its key
+    Music(crate::music::Music), /// the Options button: toggle the options panel
     Options }
 
 /// The track playing behind the menu.
@@ -60,7 +61,7 @@ pub fn intro_track(res: &[&Resources]) -> Option<Track> {
 pub struct Audio<'a> { pub track: Option<&'a Track>, pub song_ms: f64, pub playing: bool }
 
 pub struct MenuSprites { logo: Sp, shock: Sp, flash: Option<Sp>, star: Option<Sp>, copyright: Option<Sp>, welcome: Option<Sp>, vis: Option<Sp>, buttons: Vec<(&'static str, Tier, f32, Sp, Sp)>, bg: Arc<Image>, user: UserPanel, /// Aller, Aller Light (tips)
-    fonts: [Option<fontdue::Font>; 2] }
+    fonts: [Option<fontdue::Font>; 2], awesome: Option<fontdue::Font>, np: Option<Sp> }
 
 impl MenuSprites {
     /// `bg_index` 1..=7: the `menu-background-N` JPEG used behind everything.
@@ -76,6 +77,8 @@ impl MenuSprites {
             user: UserPanel { bg: get("user-bg"), levelbar_bg: get("levelbar-bg"),
                 font: res.iter().find_map(|r| r.bytes("Aller")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
                 text: Default::default(), hover: (false, f64::MIN) },
+            awesome: res.iter().find_map(|r| r.bytes("FontAwesome")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
+            np: get("menu-np"),
             fonts: ["Aller", "Aller_Lt"].map(|n| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())),
         })
     }
@@ -185,6 +188,10 @@ pub struct Menu {
     cursor_a: f32,
     /// last raw input (any mouse move, button, key), for hiding the cursor
     last_input: f64,
+    /// music controls and now-playing banner; song position / length for the seek bar
+    music: crate::music::MusicControls, progress: Option<f32>,
+    /// ppy logo hover (`menu-copyright`): (hovered, since, tint at the change)
+    ppy: (bool, f64, [f32; 3]),
     /// menu tip: text, when the menu loaded, rendered lines for a window size
     tip: Option<(String, f64)>,
     tip_lines: std::cell::RefCell<Option<((usize, usize), Vec<Arc<Image>>)>>,
@@ -291,7 +298,9 @@ impl Menu {
     pub fn new(sp: MenuSprites, now: f64) -> Self {
         let btn = sp.buttons.iter().map(|_| Btn { vis: false, since: now, fade_in: 0.0, slide: 0.0, from_dx: 0.0 }).collect();
         let hover = vec![Hover::default(); sp.buttons.len()];
-        Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, last_input: now, ui_a: 1.0, tip: None, tip_lines: Default::default(), bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, avg: 0.0, beat: i64::MIN,
+        let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
+        Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, last_input: now, ui_a: 1.0, tip: None, tip_lines: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
+            music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, avg: 0.0, beat: i64::MIN,
             shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_down: false, prev_t: now, hover_logo: false, inputs: vec![], exit_at: None, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now }
     }
 
@@ -496,13 +505,19 @@ impl Menu {
                 match k { 'p' => activate(self, "play", now, &mut sounds, &mut action), 'e' => activate(self, "edit", now, &mut sounds, &mut action), 'o' => activate(self, "options", now, &mut sounds, &mut action), 'q' | '\x1b' => activate(self, "exit", now, &mut sounds, &mut action), _ => {} }
             } else { match k { 'p' => activate(self, "freeplay", now, &mut sounds, &mut action), '\x1b' => activate(self, "back", now, &mut sounds, &mut action), _ => {} } }
         }
-        // top-right music controls: prev, play, pause, stop, next
-        if pressed {
-            let vw = w as f32 / ratio;
-            for (k, act) in [(136.0, Action::Prev), (116.0, Action::TogglePause), (96.0, Action::TogglePause), (76.0, Action::Stop), (56.0, Action::Next)] {
-                let (ix, iy) = ((vw - k) * ratio, 11.0 * ratio);
-                if (mouse.0 - ix).abs() < 9.0 * ratio && (mouse.1 - iy).abs() < 9.0 * ratio { sounds.push("click-short-confirm"); action = act }
-            }
+        // top-right music controls (hidden by the intro cover; their manager is visible whenever the bars layer is)
+        let (m, _) = self.music.update(now, (w as f32 / ratio, h), (mouse.0 / ratio, mouse.1 / ratio), pressed && !taken, keys, !gate, &mut sounds);
+        if m != crate::music::Music::None { action = Action::Music(m) }
+        let len = audio.track.map_or(0.0, |t| t.pcm.len() as f64 / 2.0 / 44.1);
+        self.progress = (len > 0.0).then(|| (audio.song_ms / len) as f32);
+        // ppy logo (`menu-copyright`): BottomLeft at (2, 2) from the bottom left, hover = tint and a springy scale (see `ppy_look`);
+        // click (on release) opens osu.ppy.sh. shortcut: the website is not opened.
+        if let Some(c) = &self.sp.copyright {
+            let s = self.ppy_look(now).1;
+            let (cw, ch) = (c.img.w as f32 / c.scale as f32 * 0.625 * s, c.img.h as f32 / c.scale as f32 * 0.625 * s);
+            let (vx, vy) = (mouse.0 / ratio, mouse.1 / ratio);
+            let on = !gate && vx >= 2.0 && vx < 2.0 + cw && vy <= 478.0 && vy > 478.0 - ch;
+            if on != self.ppy.0 { self.ppy = (on, now, self.ppy_look(now).0) }
         }
         self.prev_mouse = mouse;
         self.prev_down = down;
@@ -597,6 +612,35 @@ impl Menu {
     }
 
     /// Fade-out progress once Exit was chosen (0..1).
+    /// ppy logo tint and scale. Hover: tint → (255,179,59) over 100 ms from the current one; scale keyframes
+    /// 1 → 1.15 (0–180, out) → 1.05 (–360, in) → 1.1 (–540, out) → 1.07 (–720, in) → 1.085 (–900, out). Leave:
+    /// tint → white over 400, scale 1.085 → 1 over 600 (out).
+    fn ppy_look(&self, now: f64) -> ([f32; 3], f32) {
+        let (on, since, from) = self.ppy;
+        if since == f64::MIN { return ([255.0; 3], 1.0) }
+        let t = now - since;
+        let lerp = |a: [f32; 3], b: [f32; 3], k: f32| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * k.clamp(0.0, 1.0));
+        if !on { return (lerp(from, [255.0; 3], (t / 400.0) as f32), 1.085 - 0.085 * ease_out((t / 600.0) as f32)) }
+        let tint = lerp(from, [255.0, 179.0, 59.0], (t / 100.0) as f32);
+        let keys = [1.0, 1.15, 1.05, 1.1, 1.07, 1.085];
+        let seg = ((t / 180.0) as usize).min(4);
+        let k = (((t - seg as f64 * 180.0) / 180.0).clamp(0.0, 1.0)) as f32;
+        let e = if seg % 2 == 0 { ease_out(k) } else { k * k };
+        (tint, if t >= 900.0 { 1.085 } else { keys[seg] + (keys[seg + 1] - keys[seg]) * e })
+    }
+
+    /// tooltip of the hovered music control
+    pub fn tooltip(&self) -> Option<&'static str> { self.music.tooltip() }
+
+    /// Show the now-playing banner for `text` (a new track); during the intro it waits for the cover to lift.
+    pub fn now_playing(&mut self, text: String, now: f64) {
+        let at = self.intro.map_or(now, |i| now.max(i + COVER_OFF));
+        self.music.now_playing(text, at);
+    }
+
+    /// PermanentSongInfo from the config
+    pub fn set_permanent_info(&mut self, on: bool) { self.music.permanent = on }
+
     pub fn exit_progress(&self, now: f64) -> Option<f32> { self.exit_at.map(|t| ((now - t) / OUTRO_MS).clamp(0.0, 1.0) as f32) }
 
     pub fn render(&self, now: f64, size: (usize, usize), sprites: &Sprites) -> Vec<u32> { self.draw(now, size, sprites).raster() }
@@ -683,16 +727,15 @@ impl Menu {
         shade(&mut cv, h.saturating_sub((54.0 * ratio) as usize), h, bar_a);
         // the ppy logo (`menu-copyright`) lives in the bars layer, drawn after the black cover, so it shows during the welcome sequence too
         if let Some(c) = &self.sp.copyright {
-            let (cw, ch) = (c.img.w as f32 / c.scale as f32 * 0.625 * ratio, c.img.h as f32 / c.scale as f32 * 0.625 * ratio);
-            blit(&mut cv, c, 2.0 * ratio + cw / 2.0, h as f32 - 2.0 * ratio - ch / 2.0, ratio, 0.625, (255, 255, 255), 1.0);
+            let (tint, s) = self.ppy_look(now);
+            let (cw, ch) = (c.img.w as f32 / c.scale as f32 * 0.625 * ratio * s, c.img.h as f32 / c.scale as f32 * 0.625 * ratio * s);
+            cv.cmds.push(Cmd::Sprite { img: c.img.clone(), cx: 2.0 * ratio + cw / 2.0, cy: h as f32 - 2.0 * ratio - ch / 2.0, w: cw, h: ch, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: tint.map(|v| v / 255.0), alpha: 1.0, additive: false });
         }
         self.draw_tip(&mut cv, now, (w, h), ratio);
         fade_from(&mut cv, layer, self.ui_a);
         if it.is_some_and(|t| t < COVER_OFF) { return cv }
         let layer = cv.cmds.len();
-        // music controls
-        let vw = w as f32 / ratio;
-        for (k, kind) in [(136.0, 0), (116.0, 1), (96.0, 2), (76.0, 3), (56.0, 4)] { icon(&mut cv, kind, (vw - k) * ratio, 11.0 * ratio, 7.0 * ratio) }
+        self.music.draw(&mut cv, now, ratio, self.progress);
         self.sp.user.draw(&mut cv, now, ratio);
         fade_from(&mut cv, layer, self.ui_a);
         // the cursor is hidden once exiting
@@ -815,22 +858,6 @@ fn fade_from(cv: &mut Canvas, from: usize, a: f32) {
 /// Black overlay with alpha over rows `y0..y1`.
 fn shade(cv: &mut Canvas, y0: usize, y1: usize, a: f32) { let w = cv.w as f32; cv.rect(0.0, y0 as f32, w, y1 as f32, [0.0; 3], a, false) }
 
-/// Tiny white glyphs for the music controls: 0 prev, 1 play, 2 pause, 3 stop, 4 next.
-fn icon(cv: &mut Canvas, kind: i32, cx: f32, cy: f32, r: f32) {
-    // shapes in -1..1 units: right/left-pointing triangles 1.5 wide, bars
-    let p = |u: f32, v: f32| (cx + u * r, cy + v * r);
-    let tri_r = |x0: f32| [p(x0, -1.0), p(x0 + 1.5, 0.0), p(x0, 1.0)];
-    let tri_l = |x1: f32| [p(x1, -1.0), p(x1 - 1.5, 0.0), p(x1, 1.0)];
-    let rect = |u0: f32, v0: f32, u1: f32, v1: f32| [p(u0, v0), p(u1, v0), p(u1, v1), p(u0, v0), p(u1, v1), p(u0, v1)];
-    let pts: Vec<(f32, f32)> = match kind {
-        0 => [&tri_l(0.9)[..], &rect(-1.0, -1.0, -0.7, 1.0)].concat(),
-        1 => tri_r(-0.6).to_vec(),
-        2 => [rect(-0.7, -0.9, -0.2, 0.9), rect(0.2, -0.9, 0.7, 0.9)].concat(),
-        3 => rect(-0.8, -0.8, 0.8, 0.8).to_vec(),
-        _ => [&tri_r(-0.9)[..], &rect(0.7, -1.0, 1.0, 1.0)].concat(),
-    };
-    cv.cmds.push(Cmd::Tris { pts, rgb: [255.0; 3], alpha: 1.0, additive: false });
-}
 
 #[cfg(test)]
 mod tests {
