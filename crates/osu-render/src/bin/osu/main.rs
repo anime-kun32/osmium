@@ -538,7 +538,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
             Action::Options => if let Some(d) = sel.selected() { ctx.dialogs.borrow_mut().show(beatmap_options(ctx, d)) }
             Action::Mods => {
                 let mut m = ctx.mods.get();
-                ctx.mod_select.borrow_mut().show(now, &mut m, win.mouse_buttons(), ctx.opts.borrow().l("ModSelection_Title"));
+                // on the clock it is updated and drawn with (`ctx.t0`, not the menu's `t0`), or its fade-in is already over
+                ctx.mod_select.borrow_mut().show(ctx.t0.elapsed().as_secs_f64() * 1000.0, &mut m, win.mouse_buttons(), ctx.opts.borrow().l("ModSelection_Title"));
                 ctx.mods.set(m);
             }
             // no fade: the player starts at once over the song select's outro (`ChangeMode(Play, false, 1000)`)
