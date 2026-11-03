@@ -23,7 +23,9 @@ pub struct Sprites { cursor: Option<CursorSprites>, spinner: Option<SpinnerSprit
     /// `comboburst-N` frames, else `comboburst` (std ruleset)
     bursts: Vec<Sp>,
     /// `section-pass`, `section-fail`
-    sections: Option<(Sp, Sp)> }
+    sections: Option<(Sp, Sp)>,
+    /// `ranking-<grade>-small` (break rank letter)
+    ranks: Vec<(osu_beatmap::score::Grade, Sp)> }
 #[derive(Clone)]
 pub(crate) struct Sp { pub(crate) img: Arc<Image>, pub(crate) scale: u32 }
 
@@ -42,6 +44,7 @@ impl Sprites {
             // key-overlay labels are drawn with the built-in Aller Light TTF (stable's default UI font; the exact font/size of text is a guess)
             label_font: skin.builtin.iter().find_map(|r| r.bytes("Aller_Lt")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
             lighting: get("lighting"), star2: get("star2"), sections: get("section-pass").zip(get("section-fail")),
+            ranks: { use osu_beatmap::score::Grade::*; [XH, SH, X, S, A, B, C, D].into_iter().filter_map(|g| get(&format!("ranking-{g:?}-small")).map(|s| (g, s))).collect() },
             bursts: { let v: Vec<Sp> = (0..).map(|i| get(&format!("comboburst-{i}"))).take_while(Option::is_some).flatten().collect(); if v.is_empty() { get("comboburst").into_iter().collect() } else { v } },
             particles: [50, 100, 300].into_iter().filter_map(|n| { let (h, p) = (skin.find(&format!("hit{n}"))?, skin.find(&format!("particle{n}"))?); (h.source == p.source).then(|| (n, Sp { img: Arc::new(p.img), scale: p.scale })) }).collect(),
             pie: get("circularmetre"), key: get("inputoverlay-key"), key_bg: get("inputoverlay-background"), rate_arrow: get("editor-rate-arrow"),
@@ -183,6 +186,15 @@ pub fn section_alpha(pass: bool, dt: i32) -> f32 {
     if dt >= 1280 { return (1.0 - (dt - 1280) as f32 / 200.0).max(0.0) }
     let steps: &[(i32, f32)] = if pass { &[(20, 1.0), (100, 0.0), (160, 1.0), (230, 0.0), (280, 1.0)] } else { &[(130, 1.0), (230, 0.0), (280, 1.0)] };
     steps.iter().rev().find(|s| dt >= s.0).map_or(0.0, |s| s.1)
+}
+
+/// Break rank letter `dt` ms after the break start (ending at `len`): (alpha, glow alpha, glow scale). The letter (scale 0.8) fades in over
+/// [400, 700] ease out and out over [len − 1000, len − 700] ease in; the additive copy (with ShowInterface) goes 0.8 -> 1.3 while fading 1 -> 0
+/// over [400, 1600] ease out, invisible before (TransparentWhite).
+pub fn break_rank_frame(dt: i32, len: i32) -> (f32, f32, f32) {
+    let a = if dt < len - 1000 { ease_out((dt - 400) as f32 / 300.0) } else { 1.0 - ((dt - len + 1000) as f32 / 300.0).clamp(0.0, 1.0).powi(2) };
+    let g = ease_out((dt - 400) as f32 / 1200.0);
+    (a, if dt < 400 { 0.0 } else { 1.0 - g }, 0.8 + 0.5 * g)
 }
 
 /// 50 / 100 / 300 for a hit result code (the `particle<N>` number).
@@ -857,6 +869,18 @@ impl Scene {
             let fade = [0..stars, fade_from..playfield_end, approaches_from..cv.cmds.len()];
             fail_fx(&mut cv.cmds, fail, &fall, &fade, oy, ratio);
         }
+        // break rank letter: field 8 (x from the right edge) at the progress pie + (28, 0), Centre, depth 0.9 (shortcut: always at the pie; stable uses the
+        // accuracy position when cfg ProgressBarType is not Pie); the glow copy goes in the ruleset layer, the letter in the HUD layer
+        for (s, e, g) in self.break_ranks().into_iter().filter(|b| (b.0..=b.1).contains(&t)) {
+            let Some((_, r)) = sp.ranks.iter().find(|r| r.0 == g) else { continue };
+            let acc_mult = 0.96 * 0.6 * 0.625;
+            let aw = text_layout(sp, "00.00%", true, 0.0).1 * acc_mult;
+            let ah = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32) * acc_mult;
+            let (x, y) = ((vw - 6.0 - aw - 24.0 - 28.0) * ratio, (acc_y + ah / 2.0) * ratio);
+            let (a, ga, gs) = break_rank_frame(t - s, e - s);
+            sprite(&mut cv, r, x, y, ratio, 0.625 * gs, 0.0, (255, 255, 255), ga, true);
+            blit(&mut cv, r, x, y, ratio, 0.625 * 0.8, (255, 255, 255), a);
+        }
         // section pass / fail: Centre of the 640x480 space (field 10), depth 1 in Player's layer, scale 1
         if let Some((ps, fs)) = &sp.sections {
             for (at, pass) in self.sections().into_iter().filter(|s| (s.0..s.0 + 1480).contains(&t)) {
@@ -988,6 +1012,16 @@ mod judgement_tests {
         assert_eq!((x, y, sc, a), (30.0, 490.0, 1.0, 1.0));
         let (x, y, ..) = star_frame(1000, true, 3, 853.0, 1230).unwrap();
         assert!(x < 823.0 && y < 400.0);
+    }
+
+    #[test]
+    fn break_rank_timing() {
+        use super::break_rank_frame;
+        assert_eq!(break_rank_frame(0, 8000), (0.0, 0.0, 0.8));
+        assert_eq!(break_rank_frame(700, 8000).0, 1.0);
+        assert!((break_rank_frame(1600, 8000).2 - 1.3).abs() < 1e-6 && break_rank_frame(1600, 8000).1 == 0.0);
+        assert_eq!(break_rank_frame(7000, 8000).0, 1.0);
+        assert_eq!(break_rank_frame(7300, 8000).0, 0.0);
     }
 
     #[test]

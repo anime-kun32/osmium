@@ -904,10 +904,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // shortcut: skin.ini ComboSoundBursts (sounds at listed combos instead) is not read
             if session.events().len() != burst.0 {
                 // combo break: a result that breaks a combo above 20 plays `combobreak` (volume 100), not with Relax / Autopilot.
-                // shortcut: stable's red flash of the overlay that goes with it is not ported
+                // (each break plays its own; stable's red flash with it is the tournament client's player-name text only, = -spectateclient)
                 let ev = session.events();
-                if mods & (128 | 8192) == 0 && ev[burst.0.saturating_sub(1)..].windows(2).any(|w| w[0].combo > 20 && w[1].combo == 0) {
-                    if let Some(s) = ctx.bank.named("combobreak") { sfx.hits(vec![osu_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                let breaks = ev[burst.0.saturating_sub(1)..].windows(2).filter(|w| w[0].combo > 20 && w[1].combo == 0).count();
+                if let Some(s) = ctx.bank.named("combobreak").filter(|_| mods & (128 | 8192) == 0) {
+                    sfx.hits((0..breaks).map(|_| osu_audio::Hit { t: 0.0, s: s.clone(), vol: 1.0, pan: 0.0 }).collect())
                 }
                 burst.0 = ev.len();
                 let n = if mods & osu_render::modselect::CINEMA != 0 { 0 } else { osu_beatmap::judge::combo_bursts(session.events().iter().map(|e| (e.t, e.combo)), &spinner_spans).len() };

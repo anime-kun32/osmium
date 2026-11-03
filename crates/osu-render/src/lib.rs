@@ -158,6 +158,18 @@ impl Scene {
             .filter_map(|&(s, e)| skinned::section_time(s, e).map(|at| (at, self.judged.hp_at(s) >= 100.0))).collect()
     }
 
+    /// Break rank letters: (break start, end, grade) for breaks over 5000 ms starting past the
+    /// first object, not failed, with more than 5 results judged; the grade as of the break start by the normal rule (never F there). None with
+    /// Cinema or on the tutorial.
+    pub fn break_ranks(&self) -> Vec<(i32, i32, osu_beatmap::score::Grade)> {
+        if self.mods & modselect::CINEMA != 0 { return vec![] }
+        self.breaks.iter().filter(|b| b.1 - b.0 > 5000 && b.0 > self.span.0 && !self.judged.fail.is_some_and(|f| f <= b.0)).filter_map(|&(s, e)| {
+            let ev = &self.judged.events;
+            let last = ev[..ev.partition_point(|x| x.t <= s)].last()?;
+            (last.n300 + last.n100 + last.n50 + last.miss > 5).then(|| (s, e, osu_beatmap::score::grade(last.n300, last.n100, last.n50, last.miss, self.mods)))
+        }).collect()
+    }
+
     /// (time, combo) of each combo burst; none with Cinema
     pub fn combo_bursts(&self) -> Vec<(i32, i32)> { if self.mods & modselect::CINEMA != 0 { vec![] } else { self.judged.combo_bursts(&self.spinner_spans) } }
 
