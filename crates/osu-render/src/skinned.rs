@@ -137,6 +137,35 @@ fn judgement_score(code: i32) -> i32 { match code { 256 | 257 => 50, 512..=514 =
 /// Pseudo-random in [-0.15, 0.15] from an event time.
 fn miss_rot(t: i32) -> f32 { ((t as u32).wrapping_mul(2654435761) >> 8) as f32 / (1u32 << 24) as f32 * 0.3 - 0.15 }
 
+/// stable's fail animation, `n` 60 Hz ticks in. Each tick: the playfield alpha drops 0.007 (`fade` ranges), and every
+/// hit-object sprite (`fall` ranges) loses its Movement transforms, its gamefield y goes ×1.01 (×0.6 above the field) and its rotation
+/// starts at random(-0.02, 0.02) then grows 0.01 rad away from 0. Sprite identity for the random = image + position before the fall.
+/// shortcut: every sprite counts from tick 1 (stable's sprites that appear mid-animation start at their own first tick); slider bodies are
+/// moved with their head and not rotated (stable rotates the body texture sprite).
+fn fail_fx(cmds: &mut [Cmd], n: u32, fall: &[std::ops::Range<usize>], fade: &[std::ops::Range<usize>], oy: f32, ratio: f32) {
+    let a = (1.0 - 0.007 * n as f32).max(0.0);
+    let drop = |y: f32| { let fy = (y - oy) / ratio; oy + fy * if fy < 0.0 { 0.6f32 } else { 1.01f32 }.powi(n as i32) * ratio };
+    for r in fall {
+        for c in &mut cmds[r.clone()] {
+            match c {
+                Cmd::Sprite { img, cx, cy, ang, .. } => {
+                    let h = (Arc::as_ptr(img) as usize as u32 ^ (cx.round() as i32 as u32).wrapping_mul(73856093) ^ (cy.round() as i32 as u32).wrapping_mul(19349663)).wrapping_mul(2654435761);
+                    let r0 = (h >> 8) as f32 / (1u32 << 24) as f32 * 0.04 - 0.02;
+                    *ang += r0 + r0.signum() * 0.01 * (n - 1) as f32;
+                    *cy = drop(*cy);
+                }
+                Cmd::Body { path, .. } => if let Some(&(_, y0)) = path.first() { let d = drop(y0) - y0; path.iter_mut().for_each(|p| p.1 += d) }
+                Cmd::Tris { pts, .. } => pts.iter_mut().for_each(|p| p.1 = drop(p.1)),
+            }
+        }
+    }
+    for r in fade {
+        for c in &mut cmds[r.clone()] {
+            match c { Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } => *alpha *= a }
+        }
+    }
+}
+
 /// Slider ball frame (`sliderb0..N`): the animation clock starts at the slider start with `max(150 / velocity * 16.67, 16.67)` ms per frame
 /// and its direction flips on every pass boundary (which keeps the shown frame continuous), so on
 /// odd passes the frames run backwards.
@@ -350,7 +379,10 @@ impl Scene {
     pub fn render_skinned(&self, t: i32, w: usize, h: usize, sp: &Sprites) -> Vec<u32> { self.draw_skinned(t, w, h, sp).raster() }
 
     /// Draw list for the frame at song time `t` (execute with `Canvas::raster` or the GPU backend).
-    pub fn draw_skinned(&self, t: i32, w: usize, h: usize, sp: &Sprites) -> Canvas {
+    pub fn draw_skinned(&self, t: i32, w: usize, h: usize, sp: &Sprites) -> Canvas { self.draw_skinned_failing(t, w, h, sp, 0) }
+
+    /// `draw_skinned` `fail` 60 Hz ticks into the fail animation (0: not failing), see `fail_fx`.
+    pub fn draw_skinned_failing(&self, t: i32, w: usize, h: usize, sp: &Sprites, fail: u32) -> Canvas {
         let mut cv = Canvas::new(w, h, BG);
         let ratio = h as f32 / 480.0;
         let (ox, oy) = ((w as f32 - 512.0 * ratio) / 2.0, (h as f32 - 384.0 * ratio) / 4.0 * 3.0 - 16.0 * ratio);
@@ -358,6 +390,9 @@ impl Scene {
         let unit = rad * 2.0 / 128.0;
         let at = |x: f32, y: f32| (ox + x * ratio, oy + y * ratio);
         self.draw_spinners(&mut cv, sp, t, ratio);
+        // draw-list ranges for the fail animation: hit-object sprites fall + fade, other playfield sprites only fade
+        let mut fall = vec![0..cv.cmds.len()];
+        let stars = cv.cmds.len();
         let hidden = self.mods & 8 != 0;
         let lerp = |a: f32, b: f32, t0: i32, t1: i32| a + (b - a) * ((t - t0) as f32 / (t1 - t0).max(1) as f32).clamp(0.0, 1.0);
         // kiai start: two `star2` fountains (field 6, depth 0.05: under the objects; 0.625 sprite scale assumed like the HUD)
@@ -371,6 +406,7 @@ impl Scene {
                 }
             }
         }
+        let fade_from = cv.cmds.len();
         // hit lighting (depth 0 in the playfield: under the objects), on every non-miss circle / slider-end / spinner result, combo colour, additive
         if let Some(l) = &sp.lighting {
             for e in self.judged.events.iter().filter(|e| e.code > 0 && matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin)) {
@@ -408,6 +444,7 @@ impl Scene {
             }
         }
         let mut approaches = Vec::new();
+        let objs_from = cv.cmds.len();
         for (oi, o) in self.objs.iter().enumerate().rev() {
             if o.spinner { continue }
             let plain = o.slider.is_none() && o.end == o.start;
@@ -518,6 +555,7 @@ impl Scene {
                 blit_mode(&mut cv, &sp.circle, cx, cy, unit, 1.0, (tint[0], tint[1], tint[2]), hitcircle::circle_frame(o.start, self.preempt, hidden, b).body_alpha * a, true);
             }
         }
+        fall.push(objs_from..cv.cmds.len());
         // judgement popups, one per circle / slider-final / spinner result and per missed slider head
         for e in self.judged.events.iter().filter(|e| matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin) || (e.part == judge::Part::Head && e.code == judge::MISS)) {
             let dt = t - e.t;
@@ -540,6 +578,7 @@ impl Scene {
                 blit(&mut cv, j, jx, jy, ratio, sc * 0.625, (255, 255, 255), a);
             }
         }
+        let playfield_end = cv.cmds.len();
         // health bar: ctor, marker-skin path: bg at (0,0), colour at (7.5,7.8) cropped to HP/200 of its width, marker centred at x=(7.5+cropW/1.6), y=10.625; sprites at 1/1.6
         if let Some((bg, col, mk)) = &sp.bar {
             let k = 0.625 * ratio;
@@ -661,7 +700,13 @@ impl Scene {
             }
         }
         self.draw_hit_error(&mut cv, sp, t, ratio, vw);
+        let approaches_from = cv.cmds.len();
         for (cx, cy, c, f) in approaches { blit(&mut cv, &sp.approach, cx, cy, unit, f.approach_scale, c, f.approach_alpha) }
+        fall.push(approaches_from..cv.cmds.len());
+        if fail > 0 {
+            let fade = [0..stars, fade_from..playfield_end, approaches_from..cv.cmds.len()];
+            fail_fx(&mut cv.cmds, fail, &fall, &fade, oy, ratio);
+        }
         self.draw_cursor(&mut cv, sp, t, ratio, at);
         cv
     }

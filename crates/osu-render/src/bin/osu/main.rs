@@ -568,6 +568,29 @@ fn beatmap_option(ctx: &Ctx, sel: &mut osu_render::select::SongSelect, id: &str,
     }
 }
 
+/// stable's fail animation clock: each 60 Hz tick while the BASS frequency is above 101 it is applied to the music
+/// and lowered by 300 (pitch and speed drop together); then the fail menu opens. `rate` = music speed since the tick at wall ms `last`, when the
+/// song time was `song`. shortcut: starts from 44.1 kHz (our decode rate); stable starts from the file's own frequency (48 kHz files fail ~9 % slower).
+struct Fail { freq: f64, rate: f64, ticks: u32, last: f64, song: f64 }
+
+impl Fail {
+    const TICK: f64 = 1000.0 / 60.0;
+    fn song_at(&self, now: f64) -> f64 { self.song + (now - self.last).max(0.0) * self.rate }
+    /// Runs the ticks due by `now`; true once the menu should open.
+    fn advance(&mut self, now: f64, engine: &osu_audio::Engine) -> bool {
+        while now >= self.last + Self::TICK || self.ticks == 0 {
+            let at = if self.ticks == 0 { now } else { self.last + Self::TICK };
+            if self.freq <= 101.0 { return true }
+            (self.song, self.last) = (self.song_at(at), at);
+            self.rate = self.freq / 44100.0;
+            engine.music_rate(self.rate);
+            self.freq -= 300.0;
+            self.ticks += 1;
+        }
+        false
+    }
+}
+
 fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
     let (mut w, mut h) = win.get_size();
     let mods = ctx.mods;
@@ -584,7 +607,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
     let scene = Scene::from_judged(&bm, mods, session.snapshot(&bm, true));
 
     // render thread: always draws the latest snapshot it was handed
-    let slot: Arc<Mutex<Option<(osu_beatmap::judge::Judged, i32)>>> = Arc::default();
+    // (results, song time, fail-animation ticks)
+    let slot: Arc<Mutex<Option<(osu_beatmap::judge::Judged, i32, u32)>>> = Arc::default();
     let (tx, rx) = mpsc::channel::<osu_render::draw::Canvas>();
     // current window size, read by the render thread (resizing re-renders at the new size instead of stretching)
     let size = Arc::new((AtomicUsize::new(w), AtomicUsize::new(h)));
@@ -595,12 +619,12 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
     let renderer = std::thread::spawn(move || {
         let mut scene = scene;
         while !quit_r.load(Relaxed) {
-            let Some((j, t)) = slot_r.lock().unwrap().take() else { std::thread::sleep(Duration::from_millis(1)); continue };
+            let Some((j, t, fail)) = slot_r.lock().unwrap().take() else { std::thread::sleep(Duration::from_millis(1)); continue };
             scene.update(j);
             let (w, h) = (size_r.0.load(Relaxed), size_r.1.load(Relaxed));
             if w == 0 || h == 0 { continue }
             // the draw list is recorded here; the main thread (which owns the GL context) only submits it
-            if tx.send(scene.draw_skinned(t, w, h, &sprites)).is_err() { break }
+            if tx.send(scene.draw_skinned_failing(t, w, h, &sprites, fail)).is_err() { break }
         }
     });
 
@@ -617,7 +641,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
     // OSU_PLAY_AUTO=1: perfect-play inputs instead of the mouse (smoke test / demo)
     let auto = std::env::var_os("OSU_PLAY_AUTO").map(|_| osu_beatmap::judge::auto_inputs(&bm, mods));
     let (mut last_in, mut last_loops) = ((f32::NAN, f32::NAN, 0, i32::MIN), Instant::now());
-    let (mut done, mut failed, mut shown) = (false, false, false);
+    let (mut done, mut fail, mut shown): (bool, Option<Fail>, bool) = (false, None, false);
     let (mut frames, mut iters, mut stat) = (0u32, 0u32, Instant::now());
     let verbose = std::env::var_os("OSU_PLAY_STATS").is_some();
     let quit_at: i32 = std::env::var("OSU_PLAY_QUIT_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(i32::MAX); // test hook: leave at this song time
@@ -626,7 +650,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
     while win.is_open() && !ctx.faded() {
         win.update();
         iters += 1;
-        let t = paused_at.unwrap_or_else(|| engine.song_time().max(floor)).floor() as i32;
+        let wall = ctx.t0.elapsed().as_secs_f64() * 1000.0;
+        let t = paused_at.or_else(|| fail.as_ref().map(|f| f.song_at(wall))).unwrap_or_else(|| engine.song_time().max(floor)).floor() as i32;
+        let fail_ticks = fail.as_ref().map_or(0, |f| f.ticks);
         let (nw, nh) = win.get_size();
         if (nw, nh) != (w, h) {
             (w, h) = (nw, nh);
@@ -641,7 +667,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
         let (left, right, pause_key) = { let b = &ctx.opts.borrow().binds; (b.key(OSU_LEFT), b.key(OSU_RIGHT), b.key(PAUSE)) };
         let esc = win.is_key_pressed(Key::Escape) || win.is_xna_pressed(pause_key);
         if !pause.active() && !ctx.fading_out() {
-            if paused_at.is_none() && engine.song_time() >= quit_at as f64 || esc && (done || auto.is_some()) { ctx.fade_out(true) }
+            // Esc while failing: frequency 300, so the menu opens two ticks later
+            if let Some(f) = fail.as_mut().filter(|_| esc) { f.freq = 300.0 }
+            else if paused_at.is_none() && engine.song_time() >= quit_at as f64 || esc && (done || auto.is_some()) { ctx.fade_out(true) }
             else if esc && last_pause.is_some_and(|p| (t as f64) - p < 1000.0) {
                 let s = ctx.opts.borrow().l("Player_WaitBeforePausing");
                 ctx.notice.borrow_mut().show(&s, 100.0 * s.len() as f64, now, h as f32);
@@ -687,7 +715,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
                 ctx.present(win, cv);
             }
             let mut sl = slot.lock().unwrap();
-            if sl.is_none() { *sl = Some((session.snapshot(&bm, true), t)) }
+            if sl.is_none() { *sl = Some((session.snapshot(&bm, true), t, fail_ticks)) }
             drop(sl);
             std::thread::sleep(Duration::from_millis(1));
             continue;
@@ -718,18 +746,28 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
                 engine.loops(osu_audio::live_loops(&bm, &bank, &session.open_follow(), session.last_spin(), t));
                 last_loops = Instant::now();
             }
-            if session.failed().is_some() && !failed {
-                failed = true;
-                engine.drop_music();
+            // Slider / spinner loops stop, `failsound` (on the sfx stream so the menu's music stop does not cut it)
+            if session.failed().is_some() && fail.is_none() {
+                fail = Some(Fail { freq: 44100.0, rate: 1.0, ticks: 0, last: now, song: engine.song_time().max(floor) });
                 engine.loops(vec![]);
-                if let Some(s) = bank.named("failsound") { engine.hits(vec![osu_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                if let Some(s) = bank.named("failsound") { sfx.hits(vec![osu_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
-            if failed || t > session.t_end { done = true }
+            if fail.is_some() || t > session.t_end { done = true }
+        }
+        if let Some(f) = fail.as_mut().filter(|_| paused_at.is_none()) {
+            if f.advance(now, &engine) {
+                // the fail menu: music paused, `pause-loop`
+                paused_at = Some(f.song_at(now));
+                engine.stop();
+                if let Some(s) = ctx.bank.named("pause-loop") { sfx.loops(vec![osu_audio::LoopSpec { key: (usize::MAX, 0), s, vol: 1.0, rate: 1.0 }]) }
+                pause.fail(now);
+                prev_buttons = win.mouse_buttons();
+            }
         }
         // a new frame as soon as the render thread took the last one (uncapped like stable's "Unlimited" limiter; a snapshot + draw list is ~0.2 ms)
-        if !(done && shown) {
+        if !(done && shown) || fail.is_some() {
             let mut sl = slot.lock().unwrap();
-            if sl.is_none() { *sl = Some((session.snapshot(&bm, true), t)); shown = done }
+            if sl.is_none() { *sl = Some((session.snapshot(&bm, true), t, fail_ticks)); shown = done }
         }
         if let Some(cv) = rx.try_iter().last() { ctx.present(win, cv); frames += 1 }
         if verbose && stat.elapsed() >= Duration::from_secs(2) {
@@ -742,7 +780,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
     let _ = renderer.join();
     let j = session.snapshot(&bm, false);
     if let Some(e) = j.events.last() {
-        println!("{} score {} | combo {} | accuracy {:.2}% | 300:{} 100:{} 50:{} miss:{}", if failed { "FAILED" } else { "finished" }, e.score, e.combo, j.accuracy_at(i32::MAX), e.n300, e.n100, e.n50, e.miss);
+        println!("{} score {} | combo {} | accuracy {:.2}% | 300:{} 100:{} 50:{} miss:{}", if fail.is_some() { "FAILED" } else { "finished" }, e.score, e.combo, j.accuracy_at(i32::MAX), e.n300, e.n100, e.n50, e.miss);
     }
     retry && win.is_open()
 }

@@ -16,15 +16,14 @@ struct LoopVoice { s: Arc<Sample>, vol: f32, rate: f32, phase: f64 }
 pub struct Mixer {
     music: Option<Arc<Music>>,
     pub music_vol: f32,
-    /// song time (ms) of the first output frame
-    song_ms0: f64,
-    frame: u64,
+    /// music frame (fractional) of the next output frame, and music frames per output frame (BASS's channel frequency / 44.1 kHz)
+    mpos: f64, rate: f64,
     voices: Vec<Voice>,
     loops: HashMap<(usize, u8), LoopVoice>,
 }
 
 impl Mixer {
-    pub fn new(music: Option<Arc<Music>>, song_ms0: f64) -> Self { Self { music, music_vol: 1.0, song_ms0, frame: 0, voices: vec![], loops: HashMap::new() } }
+    pub fn new(music: Option<Arc<Music>>, song_ms0: f64) -> Self { Self { music, music_vol: 1.0, mpos: (song_ms0 * RATE as f64 / 1000.0).floor(), rate: 1.0, voices: vec![], loops: HashMap::new() } }
 
     /// Starts at the next rendered frame.
     pub fn play(&mut self, h: &Hit) {
@@ -47,7 +46,17 @@ impl Mixer {
         let n = out.len() / 2;
         let (mg, eg) = (self.music_vol * gain(MUSIC), gain(EFFECT));
         if let Some(m) = &self.music {
-            m.read((self.song_ms0 * RATE as f64 / 1000.0).floor() as i64 + self.frame as i64, out);
+            if self.rate == 1.0 && self.mpos.fract() == 0.0 { m.read(self.mpos as i64, out) } else {
+                // linear interpolation between the music frames around each output frame
+                let i0 = self.mpos.floor();
+                let mut src = vec![0.0; ((n as f64 * self.rate).ceil() as usize + 2) * 2];
+                m.read(i0 as i64, &mut src);
+                for i in 0..n {
+                    let p = self.mpos - i0 + i as f64 * self.rate;
+                    let (a, f) = (p as usize, p.fract() as f32);
+                    for c in 0..2 { out[i * 2 + c] = src[a * 2 + c] * (1.0 - f) + src[a * 2 + 2 + c] * f }
+                }
+            }
             out.iter_mut().for_each(|v| *v *= mg);
         }
         for v in &mut self.voices {
@@ -67,11 +76,11 @@ impl Mixer {
                 l.phase += l.rate as f64;
             }
         }
-        self.frame += n as u64;
+        self.mpos += n as f64 * self.rate;
     }
 }
 
-enum Cmd { Hits(Vec<Hit>), Loops(Vec<LoopSpec>), DropMusic, MusicVolume(f32), Stop }
+enum Cmd { Hits(Vec<Hit>), Loops(Vec<LoopSpec>), DropMusic, MusicVolume(f32), MusicRate(f64), Stop }
 
 pub struct Engine {
     tx: mpsc::Sender<Cmd>,
@@ -99,7 +108,7 @@ impl Feed {
     fn fill(&mut self, out: &mut [f32]) {
         while let Ok(c) = self.rx.try_recv() {
             let m = &mut self.mixer;
-            match c { Cmd::Hits(h) => h.iter().for_each(|h| m.play(h)), Cmd::Loops(l) => m.set_loops(l), Cmd::DropMusic => m.music = None, Cmd::MusicVolume(v) => m.music_vol = v, Cmd::Stop => self.stopped = true }
+            match c { Cmd::Hits(h) => h.iter().for_each(|h| m.play(h)), Cmd::Loops(l) => m.set_loops(l), Cmd::DropMusic => m.music = None, Cmd::MusicVolume(v) => m.music_vol = v, Cmd::MusicRate(r) => m.rate = r, Cmd::Stop => self.stopped = true }
         }
         if self.stopped { out.fill(0.0); return }
         for o in out.chunks_exact_mut(self.channels) {
@@ -169,8 +178,10 @@ impl Engine {
     pub fn loops(&self, l: Vec<LoopSpec>) { let _ = self.tx.send(Cmd::Loops(l)); }
     /// Music gain 0..1 (hit sounds keep theirs).
     pub fn music_volume(&self, v: f32) { let _ = self.tx.send(Cmd::MusicVolume(v)); }
-    /// Silence the music (failing).
+    /// Silence the music.
     pub fn drop_music(&self) { let _ = self.tx.send(Cmd::DropMusic); }
+    /// Music playback speed (and pitch), like setting BASS's channel frequency; `song_time` does not follow it (the caller keeps its own clock).
+    pub fn music_rate(&self, r: f64) { let _ = self.tx.send(Cmd::MusicRate(r)); }
     /// Silences the engine at once and closes the stream on its own thread (closing can block for a while, which stalled song select).
     pub fn stop(&mut self) { let _ = self.tx.send(Cmd::Stop); self.keep = None }
 }
@@ -272,6 +283,19 @@ mod tests {
         assert_eq!(out[440 * 2], 0.0);
         assert_eq!((out[441 * 2], out[441 * 2 + 1]), (0.5 * mg, -0.5 * mg));
         assert_eq!(m.voices.len(), 0);
+    }
+
+    #[test]
+    fn music_rate_interpolates_and_advances_slower() {
+        // left channel ramps 0, 1, 2, ...: at half speed the output steps by 0.5
+        let music = Arc::new(Music::from_pcm((0..200).flat_map(|i| [i as f32, 0.0]).collect()));
+        let mut m = Mixer::new(Some(music), 0.0);
+        m.rate = 0.5;
+        let mut out = vec![0f32; 8 * 2];
+        m.render(&mut out);
+        let mg = gain(MUSIC);
+        assert!(out.chunks(2).enumerate().all(|(i, f)| (f[0] - i as f32 * 0.5 * mg).abs() < 1e-5));
+        assert_eq!(m.mpos, 4.0);
     }
 
     #[test]

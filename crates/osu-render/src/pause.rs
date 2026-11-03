@@ -9,6 +9,10 @@
 //! Continue: black + overlay FadeOut(800), buttons FadeOut(300); then the orange `cursor` (scale 1.2, at the mouse position of the pause) has to
 //! be clicked (radius 1.2·20/2 units, only once the black quad's fade ended) to resume, with a copy pulsing Scale 1.2→3 / Fade 1→0 over 1000 ms
 //! (additive, looping) and the `unpause` banner at the centre. Hover tints the cursor Orange→White over 200 ms.
+//! Fail menu (with the failed flag): same black quad and Retry / Back, no overlay and no Continue; `fail-background`
+//! (depth 0.985, between the quad and the buttons) scaled to the full height (768 / its height) fades in over 600 ms. ↓ first selects Retry and the
+//! arrows only toggle Retry / Back; Enter without a selection does nothing; Esc goes back to song select (no click sound).
+//! shortcut: the "Press F1 to view replay / Press F2 to save replay" text (pText 16 at (10, 10)) is not drawn, neither key is ported.
 use crate::draw::{Canvas, Cmd};
 use crate::skinned::{ease_out, Sp};
 use osu_assets::SkinLookup;
@@ -26,8 +30,8 @@ pub enum Action { None, Continue, Retry, Back, Resume,
 enum State { Hidden, Paused, Resuming }
 
 pub struct Pause {
-    overlay: Option<Sp>, buttons: [Option<Sp>; 3], arrow: Option<(Sp, [f32; 3])>, cursor: Option<Sp>, unpause: Option<Sp>,
-    state: State,
+    overlay: Option<Sp>, fail_bg: Option<Sp>, buttons: [Option<Sp>; 3], arrow: Option<(Sp, [f32; 3])>, cursor: Option<Sp>, unpause: Option<Sp>,
+    state: State, failed: bool,
     /// ms the state began; black quad alpha when it did (fades start from the current value)
     since: f64, bg_from: f32,
     /// per button: (hovered, since)
@@ -47,7 +51,7 @@ impl Pause {
     pub fn new(skin: &SkinLookup) -> Self {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let arrow = get("arrow-pause").map(|s| (s, [1.0; 3])).or_else(|| get("play-warningarrow").map(|s| (s, [0.0, 114.0 / 255.0, 1.0])));
-        Self { overlay: get("pause-overlay"), buttons: [get("pause-continue"), get("pause-retry"), get("pause-back")], arrow, cursor: get("cursor"), unpause: get("unpause"),
+        Self { overlay: get("pause-overlay"), fail_bg: get("fail-background"), failed: false, buttons: [get("pause-continue"), get("pause-retry"), get("pause-back")], arrow, cursor: get("cursor"), unpause: get("unpause"),
             state: State::Hidden, since: f64::MIN, bg_from: 0.0, hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN) }
     }
 
@@ -67,6 +71,14 @@ impl Pause {
     /// Pause at `now`; `mouse`: window px, clamped into the window, where the resume cursor will be.
     pub fn pause(&mut self, now: f64, mouse: (f32, f32), (w, h): (usize, usize)) {
         if self.state == State::Hidden { self.at = (mouse.0.clamp(1.0, w as f32 - 1.0), mouse.1.clamp(1.0, h as f32 - 1.0)) }
+        self.bg_from = self.bg_alpha(now);
+        (self.state, self.since, self.sel) = (State::Paused, now, None);
+        self.hover = [(false, f64::MIN); 3];
+    }
+
+    /// The fail menu at `now` (once the fail animation ended).
+    pub fn fail(&mut self, now: f64) {
+        self.failed = true;
         self.bg_from = self.bg_alpha(now);
         (self.state, self.since, self.sel) = (State::Paused, now, None);
         self.hover = [(false, f64::MIN); 3];
@@ -108,7 +120,7 @@ impl Pause {
         match self.state {
             State::Hidden => (sounds, Action::None),
             State::Paused => {
-                for i in 0..3 {
+                for i in self.failed as usize..3 {
                     let hov = input && self.button_rect(i, size, self.button_scale(i, now)).is_some_and(|(x, y, bw, bh)| (mouse.0 - x).abs() < bw / 2.0 && (mouse.1 - y).abs() < bh / 2.0);
                     if hov != self.hover[i].0 {
                         // rebased so the scale continues from where it is
@@ -123,16 +135,19 @@ impl Pause {
                 if click { if let Some(i) = (0..3).find(|&i| self.hover[i].0) { let a = self.activate(i, now, &mut sounds); return (sounds, a) } }
                 for &k in keys {
                     match k {
+                        '\x1b' if self.failed => return (sounds, Action::Back),
                         '\x1b' => { self.resume(now); return (sounds, Action::Continue) }
-                        '\n' => return match self.sel { Some((i, ..)) => { let a = self.activate(i, now, &mut sounds); (sounds, a) } None => { self.resume(now); (sounds, Action::Continue) } },
+                        '\n' => return match self.sel { Some((i, ..)) => { let a = self.activate(i, now, &mut sounds); (sounds, a) } None if self.failed => (sounds, Action::None),
+                            None => { self.resume(now); (sounds, Action::Continue) } },
                         'u' | 'd' => {
                             let d = if k == 'u' { -1 } else { 1 };
                             match self.sel {
-                                None => { self.sel = Some((if d < 0 { 2 } else { 0 }, f32::NAN, now)); self.arrows_at = now }
+                                None => { self.sel = Some((if d < 0 { 2 } else { self.failed as usize }, f32::NAN, now)); self.arrows_at = now }
                                 Some((i, ..)) => {
                                     sounds.push(&["pause-hover"]);
                                     let y = self.arrow_y(now);
-                                    self.sel = Some(((i as i32 + d + 3) as usize % 3, y, now));
+                                    let i = i as i32;
+                                    self.sel = Some((if self.failed { (i + d + 1) % 2 + 1 } else { (i + d + 3) % 3 } as usize, y, now));
                                 }
                             }
                         }
@@ -172,8 +187,10 @@ impl Pause {
             State::Paused => { let a = prog(now, self.since, 300.0); (a, a) }
             _ => (1.0 - prog(now, self.since, 800.0), 1.0 - prog(now, self.since, 300.0)),
         };
-        if let Some(o) = &self.overlay { quad(cv, o, w / 2.0, h / 2.0, 1.0, [1.0; 3], ov, false, false) }
-        for i in 0..3 {
+        if self.failed {
+            if let Some(b) = &self.fail_bg { quad(cv, b, w / 2.0, h / 2.0, 768.0 * b.scale as f32 / b.img.h as f32, [1.0; 3], prog(now, self.since, 600.0), false, false) }
+        } else if let Some(o) = &self.overlay { quad(cv, o, w / 2.0, h / 2.0, 1.0, [1.0; 3], ov, false, false) }
+        for i in self.failed as usize..3 {
             let Some(b) = &self.buttons[i] else { continue };
             quad(cv, b, w / 2.0, h / 2.0 + BUTTON_Y[i] * r, self.button_scale(i, now), [1.0; 3], ba, false, false);
         }
@@ -211,7 +228,7 @@ mod tests {
     use super::*;
 
     fn bare() -> Pause {
-        Pause { overlay: None, buttons: [None, None, None], arrow: None, cursor: None, unpause: None, state: State::Hidden, since: f64::MIN, bg_from: 0.0,
+        Pause { overlay: None, fail_bg: None, failed: false, buttons: [None, None, None], arrow: None, cursor: None, unpause: None, state: State::Hidden, since: f64::MIN, bg_from: 0.0,
             hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN) }
     }
 
@@ -230,5 +247,21 @@ mod tests {
         assert_eq!(p.update(900.0, (300.0, 300.0), true, &[], size, true).1, Action::None);
         assert_eq!(p.update(900.0, (105.0, 100.0), true, &[], size, true).1, Action::Resume);
         assert!(!p.active());
+    }
+
+    #[test]
+    fn fail_menu_has_no_continue() {
+        let (mut p, size) = (bare(), (640, 480));
+        p.fail(0.0);
+        // Enter without a selection does nothing; ↓ selects Retry, ↓ / ↑ toggle Retry and Back
+        assert_eq!(p.update(10.0, (0.0, 0.0), false, &['\n'], size, true).1, Action::None);
+        p.update(20.0, (0.0, 0.0), false, &['d'], size, true);
+        assert_eq!(p.sel.unwrap().0, 1);
+        p.update(30.0, (0.0, 0.0), false, &['d'], size, true);
+        assert_eq!(p.sel.unwrap().0, 2);
+        p.update(40.0, (0.0, 0.0), false, &['u'], size, true);
+        assert_eq!(p.sel.unwrap().0, 1);
+        assert_eq!(p.update(50.0, (0.0, 0.0), false, &['\n'], size, true).1, Action::Retry);
+        assert_eq!(p.update(60.0, (0.0, 0.0), false, &['\x1b'], size, true).1, Action::Back);
     }
 }
