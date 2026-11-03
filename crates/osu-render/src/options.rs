@@ -164,6 +164,10 @@ pub struct Options {
     drop_close: Option<(usize, f64, f64)>,
     /// mouse held on the column: drag-scrolls it
     pan: Option<Pan>,
+    /// the panel's back button (layer style, in the manager whose alpha is the panel's slide alpha); closes the panel
+    back: crate::back::BackButton,
+    /// (beat index, beat length) of the music, set by the caller each frame: the back chevron's heartbeat
+    pub beat: Option<(i64, f64)>,
     prev_left: bool, last_t: f64, last_input: f64, last_move: f64, prev_mouse: (f32, f32),
 }
 
@@ -366,7 +370,7 @@ impl Options {
         let loc = loc.into_iter().map(|(k, v)| (k, v.replace("\\n", "\n"))).collect();
         Self { items, cfg, loc, tex, fonts, text: HashMap::new(), title, open: false, first: true, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
-            active: None, active_t: vec![f64::MIN; n], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0) }
+            active: None, active_t: vec![f64::MIN; n], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: None, back: crate::back::BackButton::new(skin, res), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0) }
     }
 
     pub fn is_open(&self) -> bool { self.open }
@@ -608,6 +612,15 @@ impl Options {
         }
         let press = i.left && !self.prev_left;
         let release = !i.left && self.prev_left;
+        // the back button is above the panel: it takes hover and clicks first
+        let (back_hov, back_click) = if self.open {
+            let mut bs = vec![];
+            let hc = self.back.update(now, (i.mouse.0 / r, i.mouse.1 / r), press, self.beat, &mut bs);
+            sounds.extend(bs.into_iter().map(|n| (n, 1.0)));
+            hc
+        } else { (false, false) };
+        if back_click { self.set_open(false, now); return (sounds, true) }
+        let press = press && !back_hov;
         self.prev_left = i.left;
         if !self.open && self.w == 0.0 { return (sounds, false) }
         if i.mouse != self.prev_mouse { self.last_move = now }
@@ -734,7 +747,7 @@ impl Options {
         // hover highlight: rows of non-header items from the sidebar edge; click on a row = click on its control
         let mut hov = None;
         if self.open && mx >= self.side && mx < 40.0 + self.w {
-            hov = (0..self.items.len()).find(|&j| { let it = &self.items[j]; it.h >= 0.0 && !matches!(it.kind, Kind::Section { .. } | Kind::Sub) && my >= it.y - sy - 5.0 && my < it.y - sy + it.h + 5.0 });
+            if !back_hov { hov = (0..self.items.len()).find(|&j| { let it = &self.items[j]; it.h >= 0.0 && !matches!(it.kind, Kind::Section { .. } | Kind::Sub) && my >= it.y - sy - 5.0 && my < it.y - sy + it.h + 5.0 }) }
         }
         if hov != self.hover {
             match hov {
@@ -977,6 +990,7 @@ impl Options {
             if let Some(g) = self.text(Face::Light, &label, 14.0, h, None) { let gh = g.h as f32 / r; self.put(cv, g, 45.0, y + 20.0 - gh / 2.0, 0.0, WHITE, side_a * dim, r) }
         }
         clip(&mut cv.cmds[side_from..], 0.0, self.side * r);
+        self.back.draw(cv, now, a);
         cv.cursor = Some(cv.cmds.len());
         cv.cmds.extend(cursor);
     }

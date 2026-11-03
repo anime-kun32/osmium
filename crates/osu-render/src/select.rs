@@ -6,7 +6,7 @@
 //! from osu!.db. Units: 640×480 virtual, ratio = h / 480.
 //! shortcuts: no leaderboard, group/sort tabs, search, mode menu, mod select or beatmap options (the buttons only hover); Random picks a
 //! set without stable's spin; panels for newly visible rows start at their target (stable stacks them off-screen from their neighbours);
-//! no beat pulse on the back chevron / cookie; the background is the beatmap's own image, cover-scaled and undimmed (not traced).
+//! no beat pulse on the cookie; the background is the beatmap's own image, cover-scaled and undimmed (not traced).
 use crate::draw::{Canvas, Cmd};
 use crate::skinned::{draw_cursor_inputs, Sp, Sprites};
 use osu_assets::{Image, Resources, SkinLookup};
@@ -102,12 +102,11 @@ const WHITE: [f32; 3] = [255.0; 3];
 fn lighten(c: [f32; 3], f: f32) -> [f32; 3] { let f = f * 0.5; c.map(|v| (v * (1.0 + 0.5 * f) + 255.0 * f).min(255.0)) }
 /// easing 30 (OutBack) and 25 (OutElastic)
 fn out_back(x: f32) -> f32 { let (s, x) = (1.70158, x.clamp(0.0, 1.0) - 1.0); x * x * ((s + 1.0) * x + s) + 1.0 }
-fn out_elastic(x: f32) -> f32 { let x = x.clamp(0.0, 1.0); if x >= 1.0 { 1.0 } else { 2f32.powf(-10.0 * x) * ((x - 0.075) * std::f32::consts::TAU / 0.3).sin() + 1.0 } }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Face { Light, Regular, Bold, Awesome }
 
-struct Tex { panel: Sp, star: Option<Sp>, top: Option<Sp>, bottom: Option<Sp>, buttons: Vec<(Sp, Option<Sp>)>, back: Option<Sp>, cookie: Option<Sp>,
+struct Tex { panel: Sp, star: Option<Sp>, top: Option<Sp>, bottom: Option<Sp>, buttons: Vec<(Sp, Option<Sp>)>, cookie: Option<Sp>,
     status: [Option<Sp>; 4], ranks: HashMap<u8, Sp>, modes: [Option<Sp>; 4] }
 
 pub struct SongSelect {
@@ -126,8 +125,9 @@ pub struct SongSelect {
     /// left-drag scrolling: (mouse y at the last move in px, ms since, moved > 80 px from the press point); press point
     drag: Option<(f32, f64, bool)>, press: (f32, f32),
     hovered: Option<Key>, hover_btn: [Option<f64>; 6],
-    /// back button hover state since (hovered, t, click)
-    back: (bool, f64, bool),
+    back: crate::back::BackButton,
+    /// (beat index, beat length) of the music, set by the caller each frame: drives the back chevron's heartbeat
+    pub beat: Option<(i64, f64)>,
     prev_buttons: i32,
     entered: f64, prev_t: f64,
     inputs: Vec<Input>,
@@ -142,7 +142,7 @@ impl SongSelect {
         let tex = Tex {
             panel: get("menu-button-background")?, star: get("star"), top: get("songselect-top"), bottom: get("songselect-bottom"),
             buttons: ["mode", "mods", "random", "options"].iter().filter_map(|n| Some((get(&format!("selection-{n}"))?, get(&format!("selection-{n}-over"))))).collect(),
-            back: get("back-button-layer"), cookie: get("menu-osu"),
+            cookie: get("menu-osu"),
             status: ["selection-ranked", "selection-approved", "selection-loved", "selection-question"].map(get),
             ranks: [(0, "XH"), (1, "SH"), (2, "X"), (3, "S"), (4, "A"), (5, "B"), (6, "C"), (7, "D")].iter().filter_map(|&(g, n)| Some((g, get(&format!("ranking-{n}-small"))?))).collect(),
             modes: ["osu", "taiko", "fruits", "mania"].map(|m| get(&format!("mode-{m}-small"))),
@@ -150,7 +150,7 @@ impl SongSelect {
         let sel = (start.min(sets.len().saturating_sub(1)), 0);
         Some(Self { sets, sel, thumbs: true, tex, menu_bg, fonts, text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), hovered: None, hover_btn: [None; 6],
-            back: (false, f64::MIN, false), prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![] })
+            back: crate::back::BackButton::new(skin, res), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![] })
     }
 
     pub fn selected(&self) -> Option<&Diff> { self.sets.get(self.sel.0)?.get(self.sel.1) }
@@ -206,13 +206,6 @@ impl SongSelect {
         [vw - 40.0 - d, 450.0 - d, vw - 40.0 + d, 450.0 + d]
     }
 
-    /// back button: hit area = the lower layer (BottomRight at x 60, 86 hovered)
-    fn back_rect(&self) -> [f32; 4] {
-        let (w, h) = self.tex.back.as_ref().map_or((100.0, 36.25), |b| (b.img.w as f32 / b.scale as f32 * 0.625, b.img.h as f32 / b.scale as f32 * 0.625));
-        let x = if self.back.0 { 86.0 } else { 60.0 };
-        [x - w, 480.0 - h, x, 480.0]
-    }
-
     /// `keys`: ↑ ↓ (difficulty, crossing sets), ← → (set), `\n` play, `\x1b` back. `buttons`: raw held mouse buttons (the cursor expands on any;
     /// bit 0 left, bit 1 right); `taken`: an overlay took the mouse, so no clicks here; `wheel` in notches (+ = up).
     #[allow(clippy::too_many_arguments)]
@@ -258,8 +251,7 @@ impl SongSelect {
         let (pw, ph) = self.panel_size();
         // chrome: back button, bottom buttons, cookie (hover sounds / fades; clicks)
         let inside = |r: [f32; 4]| m.0 >= r[0] && m.0 < r[2] && m.1 >= r[1] && m.1 < r[3];
-        let back_hov = inside(self.back_rect());
-        if back_hov != self.back.0 { self.back = (back_hov, now, false); if back_hov { sounds.push("menuclick") } }
+        let (back_hov, back_click) = self.back.update(now, m, pressed & 1 != 0, self.beat, &mut sounds);
         let mut chrome = back_hov;
         let rects = self.button_rects(vw);
         for (i, rc) in rects.iter().enumerate() {
@@ -271,7 +263,7 @@ impl SongSelect {
         if cookie_hov != self.hover_btn[5].is_some() { self.hover_btn[5] = cookie_hov.then_some(now) }
         chrome |= cookie_hov;
         if pressed & 1 != 0 {
-            if back_hov { sounds.push("menuback"); action = Action::Back; self.back = (true, now, true) }
+            if back_click { action = Action::Back }
             else if cookie_hov { sounds.push("menuhit"); action = Action::Play }
             else if rects.get(2).is_some_and(|r| inside(*r)) {
                 let mut seed = now.to_bits() ^ 0x9E37_79B9_7F4A_7C15;
@@ -386,12 +378,6 @@ impl SongSelect {
         cv.cmds.push(Cmd::Sprite { img, cx: (x * r - iw * ax).round() + iw / 2.0, cy: (y * r - ih * ay).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: rgb.map(|v| v / 255.0), alpha, additive: false });
     }
 
-    fn icon(&mut self, cv: &mut Canvas, c: char, size: f32, x: f32, y: f32, scale: f32, alpha: f32) {
-        let h = cv.h as f32;
-        let Some(img) = self.text_img(Face::Awesome, &c.to_string(), size * h / 576.0 * scale) else { return };
-        let (iw, ih, r) = (img.w as f32, img.h as f32, h / 480.0);
-        cv.cmds.push(Cmd::Sprite { img, cx: x * r, cy: y * r, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha, additive: false });
-    }
 
     fn image(&mut self, p: &Path) -> Option<Arc<Image>> {
         self.images.entry(p.to_path_buf()).or_insert_with(|| {
@@ -457,7 +443,7 @@ impl SongSelect {
             put(&mut cv, &b, rc[0], 480.0, (0.0, 1.0), 1.0, WHITE, 1.0, r);
             if let (Some(o), Some(t)) = (over, self.hover_btn[i]) { put(&mut cv, &o, rc[0], 480.0, (0.0, 1.0), 1.0, WHITE, ((now - t) / 100.0).clamp(0.01, 1.0) as f32, r) }
         }
-        self.draw_back(&mut cv, now);
+        self.back.draw(&mut cv, now, 1.0);
         // osu! cookie: two at scale 0.4, the hover one at 0.55 (fade 0.01 → 1, 100 ms), field 8 (40, 450) from the right
         if let Some(c) = self.tex.cookie.clone() {
             put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), 0.4, WHITE, 1.0, r);
@@ -490,26 +476,6 @@ impl SongSelect {
         self.text(cv, &l5, 8.0, false, 1.0, 48.0, (0.0, 0.0), WHITE, 1.0);
     }
 
-    /// Back button without a skin `menu-back`: two `back-button-layer`s (BottomRight, (238,51,153); the upper one turns
-    /// (187,17,119) on hover), FontAwesome chevron_circle_left 18 and "back" 15; hover slides them out over 600 ms (OutElastic), a click
-    /// slides back over 400 (InOutBack, approximated by the same curve).
-    fn draw_back(&mut self, cv: &mut Canvas, now: f64) {
-        let r = cv.h as f32 / 480.0;
-        let Some(b) = self.tex.back.clone() else { return };
-        let (hov, t, click) = self.back;
-        let k = out_elastic(((now - t) / if click { 400.0 } else { 600.0 }) as f32);
-        let lerp = |a: f32, bb: f32| { let (from, to) = if hov && !click { (a, bb) } else { (bb, a) }; if t == f64::MIN { to } else { from + (to - from) * k } };
-        let pink = [238.0, 51.0, 153.0];
-        let top_col = if hov && !click { lerp_c(pink, [187.0, 17.0, 119.0], k) } else if t == f64::MIN { pink } else { lerp_c([187.0, 17.0, 119.0], pink, k) };
-        let text_w = self.fonts.get(&Face::Regular).map_or(0.0, |f| "back".chars().map(|c| f.metrics(c, 15.0 * cv.h as f32 / 576.0).advance_width).sum::<f32>() / r);
-        let extra = (text_w - 38.0).max(0.0);
-        put(cv, &b, lerp(60.0, 86.0) + extra, 480.0, (1.0, 1.0), 1.0, pink, 1.0, r);
-        put(cv, &b, lerp(22.0, 40.0), 480.0, (1.0, 1.0), 1.0, top_col, 1.0, r);
-        let lx = lerp(60.0, 86.0) + extra;
-        let l0 = lerp(22.0, 40.0);
-        self.icon(cv, '\u{f137}', 18.0, lerp(9.166_666, 16.666_666), 480.0 - 21.0, 1.0, 1.0);
-        self.text(cv, "back", 15.0, false, (lx - l0) / 2.4 + l0, 480.0 - 21.0, (0.5, 0.5), WHITE, 1.0);
-    }
 }
 
 fn p_born(panels: &HashMap<Key, Panel>, k: Key) -> f64 { panels.get(&k).map_or(f64::MIN, |p| p.born) }

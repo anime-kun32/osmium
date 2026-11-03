@@ -146,6 +146,11 @@ fn main() {
 fn rng() -> usize { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize ^ d.as_secs() as usize * 2654435761) }
 
 /// Title screen + menu. `Some(map)` = the map picked in song select; `None` = exit. `back_to`: the map just played, reopens song select on it.
+/// (beat index, beat length) of the playing track at its current song time, for the back chevron's heartbeat
+fn music_beat(track: Option<&menu::Track>, engine: Option<&osu_audio::Engine>) -> Option<(i64, f64)> {
+    menu::beat(&track?.bm, engine?.song_time()).map(|(_, i, l, _)| (i, l))
+}
+
 /// `intro`: play the startup intro first.
 fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) -> Option<PathBuf> {
     win.set_title("osu!");
@@ -185,6 +190,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         let (w, h) = win.get_size();
         if w == 0 || h == 0 { std::thread::sleep(Duration::from_millis(16)); continue }
         let mouse = win.get_mouse_pos();
+        ctx.opts.borrow_mut().beat = music_beat(track.as_ref(), engine.as_ref());
         let taken = ctx.volume(win, volume::Mode::Menu, &sfx, bank);
         let down = win.mouse_buttons();
         let mut keys = vec![];
@@ -256,6 +262,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
         let now = t0.elapsed().as_secs_f64() * 1000.0;
         let (w, h) = win.get_size();
         if w == 0 || h == 0 { std::thread::sleep(Duration::from_millis(16)); continue }
+        let beat = music_beat(track.as_ref(), engine.as_ref());
+        (ctx.opts.borrow_mut().beat, sel.beat) = (beat, beat);
         let taken = ctx.volume(win, volume::Mode::Select, sfx, bank);
         let mut keys = vec![];
         for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd'), (Key::ArrowLeft, 'l'), (Key::ArrowRight, 'r'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Escape, '\x1b')] { if win.is_key_pressed(k) { keys.push(c) } }

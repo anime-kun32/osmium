@@ -1,6 +1,7 @@
 //! Playfield renderer: beatmap + song time -> a `draw::Canvas` draw list, executed on the CPU (`Canvas::raster`, headless/testable) or on
 //! OpenGL ES 2.0 (`gpu`, `window`; feature `window`).
 //! Visual rules (approach circle 4x -> 1x over preempt, fade in over fade_in) follow stable's behaviour only loosely: this is a skeleton, not a port.
+pub mod back;
 pub mod draw;
 #[cfg(feature = "window")]
 pub mod gpu;
