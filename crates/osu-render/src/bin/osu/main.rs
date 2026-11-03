@@ -156,12 +156,14 @@ impl Ctx<'_> {
         // drawn black at alpha level/100 over everything
         let (mut v, mut st, last) = self.fade.get();
         let f = if last.is_nan() { 0.0 } else { (now - last).clamp(0.0, 100.0) / (1000.0 / 60.0) };
-        // music level: fading out −5 per frame down to 10 (leaving gameplay −1 while over 50); fading in / idle +2 per frame
-        // up to 100
+        // music level: fading out −5 per *update* down to 10 (leaving gameplay −1 per update while over 50, not scaled by frame
+        // time); fading in / idle +2 per 60 fps tick up to 100. Update rate with the default "Optimal"
+        // limiter: min(960, 8·refresh) in play, max(that / 4, 2·refresh) elsewhere, i.e.
+        // 480 / 120 per second at 60 Hz. shortcut: assumes a 60 Hz display and the Optimal limiter; upgrade by reading the monitor rate.
         let k = self.music_k.get();
         self.music_k.set(match st {
-            Fade::Out if self.leaving_play.get() => if k > 50.0 { (k - f).max(50.0) } else { k },
-            Fade::Out => (k - 5.0 * f).max(10.0),
+            Fade::Out if self.leaving_play.get() => if k > 50.0 { (k - 8.0 * f).max(50.0) } else { k },
+            Fade::Out => (k - 5.0 * 2.0 * f).max(10.0),
             Fade::In | Fade::Idle => (k + 2.0 * f).min(100.0),
             Fade::Done => k,
         });
