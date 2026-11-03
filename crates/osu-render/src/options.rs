@@ -16,7 +16,7 @@ const BLUE: [u8; 3] = [34, 153, 187];
 const YELLOW: [u8; 3] = [255, 198, 23];
 const WHITE: [u8; 3] = [255, 255, 255];
 /// every panel background is (8,8,8)
-const DARK: [f32; 3] = [8.0 / 255.0; 3];
+const DARK: [f32; 3] = [8.0; 3];
 /// content column width / element width
 const COL: f32 = 274.0;
 const ELEM: f32 = 244.0;
@@ -152,8 +152,10 @@ pub struct Options {
     active: Option<usize>, active_t: Vec<f64>,
     /// slider being pressed: (item, mouse at press (virtual), dragging)
     drag: Option<(usize, (f32, f32), bool)>,
-    /// open dropdown and when it opened
-    drop: Option<(usize, f64)>,
+    /// open dropdown and when it opened; the hovered option
+    drop: Option<(usize, f64)>, drop_hov: Option<usize>,
+    /// closing dropdown: (item, closed at, open age at the close)
+    drop_close: Option<(usize, f64, f64)>,
     /// mouse held on the column: drag-scrolls it
     pan: Option<Pan>,
     prev_left: bool, last_t: f64, last_input: f64, last_move: f64, prev_mouse: (f32, f32),
@@ -358,7 +360,7 @@ impl Options {
         let loc = loc.into_iter().map(|(k, v)| (k, v.replace("\\n", "\n"))).collect();
         Self { items, cfg, loc, tex, fonts, text: HashMap::new(), title, open: false, first: true, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
-            active: None, active_t: vec![f64::MIN; n], drag: None, drop: None, pan: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0) }
+            active: None, active_t: vec![f64::MIN; n], drag: None, drop: None, drop_hov: None, drop_close: None, pan: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0) }
     }
 
     pub fn is_open(&self) -> bool { self.open }
@@ -369,7 +371,7 @@ impl Options {
         self.open = open;
         self.last_input = now;
         if open && std::mem::take(&mut self.first) { self.scroll.go(-100.0, 0.5) }
-        if !open { self.drop = None; self.drag = None; self.pan = None }
+        if !open { self.close_drop(now); self.drag = None; self.pan = None }
     }
 
     /// Rendered text (white coverage) for `face` at stable text size `size` (pt = size·H/768, px = pt·4/3; Aller Light below 20 pt falls back to Aller),
@@ -478,7 +480,7 @@ impl Options {
             let it = &mut self.items[i];
             (it.x, it.y, it.h) = (if header { 10.0 } else { 20.0 }, y, ih);
             // an open list only extends the scrollable height, it overlaps the rows below
-            if let (Kind::Drop { opts, .. }, Some((d, _))) = (&it.kind, self.drop) { if d == i { bottom = bottom.max(y + ih * (opts.len() as f32 + 1.0)) } }
+            if let (Kind::Drop { opts, .. }, Some((d, _))) = (&it.kind, self.drop) { if d == i { bottom = bottom.max(y + 16.5 * (opts.len() as f32 + 1.0)) } }
             y += ih + 10.0;
         }
         self.scroll.max = (y.max(bottom) + 100.0 - 480.0).max(0.0);
@@ -491,11 +493,38 @@ impl Options {
         (40.0 + self.items[j].x + lw + 5.0, ELEM - lw - 5.0)
     }
 
-    /// dropdown box x, top (content coordinates), width, row height
-    fn drop_geom(&mut self, j: usize, h: f32) -> (f32, f32, f32, f32) {
+    /// dropdown box x, top (content coordinates), width
+    fn drop_geom(&mut self, j: usize, h: f32) -> (f32, f32, f32) {
         let label = self.items[j].label.clone();
-        let (lw, lh) = self.tsize(Face::Light, &label, 12.0, h, None);
-        (40.0 + self.items[j].x + lw + 5.0, self.items[j].y, ELEM - lw - 5.0, lh)
+        let lw = self.tsize(Face::Light, &label, 12.0, h, None).0;
+        (40.0 + self.items[j].x + lw + 5.0, self.items[j].y, ELEM - lw - 5.0)
+    }
+
+    /// Option `k` of `n` of the dropdown `d` at `now`: (offset below the header top, alpha), or None when not shown.
+    /// Opening: every row starts on the header and moves to 16.5·(k+1) (rows 17 high overlap by 0.5) over (k > 0 ? 200 : 0) + k·stagger,
+    /// easing 22 (OutCirc), stagger = clamp(round(100/n), 1, 10); fade 0 → 1 from k·stagger over 200 (easing 1).
+    /// Closing: back to the header over 200 + 10k, easing 2 (in), FadeOut over 100 + 10k from the current alpha.
+    fn drop_row(&self, d: usize, k: usize, n: usize, now: f64) -> Option<(f32, f32)> {
+        match (self.drop, self.drop_close) {
+            (Some((o, t)), _) if o == d => drop_row_motion(k, n, now - t, None),
+            (_, Some((o, t, age))) if o == d => drop_row_motion(k, n, age, Some(now - t)),
+            _ => None,
+        }
+    }
+
+    /// option under virtual (mx, my) of the open dropdown
+    fn drop_option_at(&mut self, d: usize, mx: f32, my: f32, now: f64, h: f32) -> Option<usize> {
+        let (x0, y0, lw) = self.drop_geom(d, h);
+        let Kind::Drop { opts, .. } = &self.items[d].kind else { return None };
+        let n = opts.len();
+        if mx < x0 || mx > x0 + lw + 2.0 { return None }
+        // the later row (drawn on top) wins the 0.5 overlap
+        (0..n).rev().find(|&k| self.drop_row(d, k, n, now).is_some_and(|(oy, _)| { let ry = y0 - self.scroll.pos + oy; my >= ry && my < ry + 17.0 }))
+    }
+
+    fn close_drop(&mut self, now: f64) {
+        if let Some((d, t)) = self.drop.take() { self.drop_close = Some((d, now, now - t)) }
+        self.drop_hov = None;
     }
 
     fn slider_at(&mut self, j: usize, mx: f32, h: f32) -> Option<f64> {
@@ -567,7 +596,7 @@ impl Options {
         if self.side != goal { self.side = (goal + (self.side - goal) * 0.8f32.powf(fr)).max(40.0) }
         if (self.side - target).abs() < 1.0 { self.side_t = 300.0 }
         // wheel: 100 per notch from where the scroll would come to rest
-        if inside && i.wheel != 0.0 && self.drop.is_none() {
+        if inside && i.wheel != 0.0 {
             if self.scroll.vel < 0.0 && i.wheel < 0.0 { self.scroll.vel = 0.0 }
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);
@@ -621,14 +650,19 @@ impl Options {
             return (sounds, true);
         }
         // an open dropdown takes the next click: an option, or anywhere else to close it
-        if let (Some((d, _)), true) = (self.drop, press) {
-            let (x0, y0, lw, ih) = self.drop_geom(d, h);
-            let k = ((my + sy - (y0 + ih)) / (ih - 0.5)).floor();
-            if let Kind::Drop { key, opts, .. } = &self.items[d].kind {
-                if mx >= x0 && mx <= x0 + lw && k >= 0.0 && (k as usize) < opts.len() && !key.is_empty() { let (k2, v) = (*key, opts[k as usize].1.clone()); self.cfg.set(k2, v) }
+        // hovering an option: (187,17,119) and "click-short"; picking one: "click-short-confirm"
+        if let Some((d, _)) = self.drop {
+            let k = self.drop_option_at(d, mx, my, now, h);
+            if k != self.drop_hov { if k.is_some() { sounds.push(("click-short", 1.0)) } self.drop_hov = k }
+            if press {
+                if let (Some(k), Kind::Drop { key, opts, .. }) = (k, &self.items[d].kind) {
+                    if !key.is_empty() { let (k2, v) = (*key, opts[k].1.clone()); self.cfg.set(k2, v) }
+                    sounds.push(("click-short-confirm", 1.0));
+                }
+                self.close_drop(now);
+                // the click is the dropdown's even outside the panel (Highest input priority)
+                return (sounds, true);
             }
-            self.drop = None;
-            return (sounds, inside);
         }
         if panning { return (sounds, true) }
         // slider press: a drag starts after 2.5 px sideways (cancelled by 5 px vertically); mouse up sets the value and commits
@@ -677,7 +711,7 @@ impl Options {
                     sounds.push((if v { "check-on" } else { "check-off" }, 1.0));
                 }
                 Kind::Slider { .. } => { let (bx, bw) = self.bar_geom(j, h); if mx >= bx && mx <= bx + bw { self.drag = Some((j, (mx, my), false)); self.pan = None } }
-                Kind::Drop { opts, .. } if !opts.is_empty() => { self.drop = Some((j, now)); self.pan = None; sounds.push(("select-expand", 1.0)) }
+                Kind::Drop { opts, .. } if !opts.is_empty() => { self.drop = Some((j, now)); self.drop_close = None; self.pan = None; sounds.push(("select-expand", 1.0)) }
                 Kind::Button { .. } => { self.items[j].t_click = now; sounds.push(("click-short-confirm", 1.0)) }
                 _ => {}
             }
@@ -707,7 +741,8 @@ impl Options {
     }
 
     fn rect(cv: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, col: [u8; 3], alpha: f32, r: f32) {
-        if alpha > 0.0 { cv.rect(x0 * r, y0 * r, x1 * r, y1 * r, col.map(|c| c as f32 / 255.0), alpha, false) }
+        // `Cmd::Tris` colours are 0..255
+        if alpha > 0.0 { cv.rect(x0 * r, y0 * r, x1 * r, y1 * r, col.map(f32::from), alpha, false) }
     }
 
     fn draw_item(&mut self, cv: &mut Canvas, j: usize, now: f64, sy: f32, a: f32, h: f32) {
@@ -767,11 +802,11 @@ impl Options {
                     opts.iter().find(|o| o.1 == v).map_or(v, |o| o.0.clone())
                 };
                 if let Some(img) = self.text(Face::Light, &label, 12.0, h, None) { self.put(cv, img, x, y, 0.0, WHITE, a, r) }
-                let (x0, _, lw, _) = self.drop_geom(j, h);
-                // header: (0,0,0,128) box 15 high, (187,17,119) while hovered; 13 pt text; chevron at the right
+                let (x0, _, lw) = self.drop_geom(j, h);
+                // header: (0,0,0,128) box 15 high, corners rounded 5 (× H/768 px), (187,17,119) while hovered; 13 pt text; chevron at the right
                 let hovered = self.hover == Some(j);
                 let (bg, ba) = if hovered { ([187, 17, 119], 1.0) } else { ([0, 0, 0], 128.0 / 255.0) };
-                Self::rect(cv, x0, y, x0 + lw + 2.0, y + 15.0, bg, ba * a, r);
+                rrect(cv, x0, y, x0 + lw + 2.0, y + 15.0, [RAD; 4], bg, ba * a, r);
                 if let Some(img) = self.text(Face::Light, &cur, 13.0, h, Some(lw)) { self.put(cv, img, x0 + 2.0, y, 0.0, WHITE, a, r) }
                 if let Some(img) = self.text(Face::Awesome, "\u{f078}", 14.0, h, None) { let (iw, ih2) = (img.w as f32 / r, img.h as f32 / r); self.put(cv, img, x0 + lw - 8.0 - iw / 2.0, y + 8.0 - ih2 / 2.0, 0.0, WHITE, a, r) }
             }
@@ -803,25 +838,27 @@ impl Options {
         }
     }
 
-    /// open list: rows (0,0,0,240) slide down from the header (OutCirc, 200 ms + k·stagger) and fade in, hovered row (187,17,119)
-    fn draw_drop_list(&mut self, cv: &mut Canvas, d: usize, age: f64, sy: f32, a: f32, h: f32) {
+    /// Option list: rows `lw + 2` × 17, bg (0,0,0,240), (187,17,119) while hovered; 12 pt text (header − 1), white,
+    /// **bold** for the current value, padded (12, 3) × H/768 px; the first row has its top corners rounded, the last its bottom ones.
+    /// Each row carries a FontAwesome chevron_right (10 pt at (6, 9)) coloured TransparentBlack: alpha byte 0 is ignored, so it is black,
+    /// only visible on the hover colour. Positions/alpha: `drop_row`.
+    fn draw_drop_list(&mut self, cv: &mut Canvas, d: usize, now: f64, sy: f32, a: f32, h: f32) {
         let r = h / 480.0;
-        let (x0, y0, lw, ih) = self.drop_geom(d, h);
+        let (x0, y0, lw) = self.drop_geom(d, h);
         let Kind::Drop { key, def, opts, .. } = &self.items[d].kind else { return };
         let (opts, cur) = (opts.clone(), self.cfg.str(key).unwrap_or(def).to_string());
-        let stagger = (100.0 / opts.len() as f64).round().clamp(1.0, 10.0);
-        let (mx, my) = (self.prev_mouse.0 / r, self.prev_mouse.1 / r);
+        let n = opts.len();
+        let hov = if self.drop.is_some_and(|(o, _)| o == d) { self.drop_hov } else { None };
+        let pad = (12.0 * 480.0 / 768.0, 3.0 * 480.0 / 768.0);
         for (k, (text, val)) in opts.iter().enumerate() {
-            let t0 = k as f64 * stagger;
-            let dur = if k > 0 { 200.0 } else { 0.0 } + t0;
-            let p = if dur <= 0.0 { 1.0 } else { let x = (age / dur).clamp(0.0, 1.0) - 1.0; (1.0 - x * x).sqrt() } as f32;
-            let fa = ease_out(((age - t0) / 200.0) as f32);
-            let ry = y0 - sy + (ih - 0.5) * (k as f32 + 1.0) * p;
-            let hov = mx >= x0 && mx <= x0 + lw && my >= ry && my < ry + ih - 0.5;
-            let (bg, ba) = if hov { ([187, 17, 119], 1.0) } else { ([0, 0, 0], 240.0 / 255.0) };
-            Self::rect(cv, x0, ry, x0 + lw + 2.0, ry + ih - 0.5, bg, ba * fa * a, r);
-            let col = if *val == cur { PINK } else { WHITE };
-            if let Some(img) = self.text(Face::Light, text, 13.0, h, Some(lw)) { self.put(cv, img, x0 + 2.0, ry, 0.0, col, fa * a, r) }
+            let Some((oy, fa)) = self.drop_row(d, k, n, now) else { continue };
+            let ry = y0 - sy + oy;
+            let (bg, ba) = if hov == Some(k) { ([187, 17, 119], 1.0) } else { ([0, 0, 0], 240.0 / 255.0) };
+            let rad = [if k == 0 { RAD } else { 0.0 }, if k == 0 { RAD } else { 0.0 }, if k + 1 == n { RAD } else { 0.0 }, if k + 1 == n { RAD } else { 0.0 }];
+            rrect(cv, x0, ry, x0 + lw + 2.0, ry + 17.0, rad, bg, ba * fa * a, r);
+            let face = if *val == cur { Face::Bold } else { Face::Regular };
+            if let Some(img) = self.text(face, text, 12.0, h, Some(lw - pad.0)) { self.put(cv, img, x0 + pad.0, ry + pad.1, 0.0, WHITE, fa * a, r) }
+            if let Some(img) = self.text(Face::Awesome, "\u{f054}", 10.0, h, None) { let (iw, ih) = (img.w as f32 / r, img.h as f32 / r); self.put(cv, img, x0 + 6.0 - iw / 2.0, ry + 9.0 - ih / 2.0, 0.0, [0; 3], fa * a, r) }
         }
     }
 
@@ -858,7 +895,7 @@ impl Options {
             self.put(cv, t, cx + 9.0, 100.0 - stick, 0.5, qcol, a * if placeholder { 0.6 } else { 1.0 }, r);
             if let Some(ic) = self.text(Face::Awesome, "\u{f002}", 20.0, h, None) { self.put(cv, ic, cx - tw / 2.0, 101.8 - stick, 0.5, WHITE, a, r) }
         }
-        if let Some((d, t)) = self.drop { self.draw_drop_list(cv, d, now - t, sy, a, h) }
+        if let Some(d) = self.drop.map(|o| o.0).or(self.drop_close.map(|c| c.0)) { self.draw_drop_list(cv, d, now, sy, a, h) }
         // scrollbar: 6 wide, 8 from the column's right edge, white α0.5 (shown while the column scrolls)
         if self.scroll.max > 0.0 {
             let bh = (480.0 / (self.scroll.max + 480.0) * 480.0 - 4.0).max(14.0);
@@ -902,6 +939,43 @@ impl Options {
 }
 
 /// Trim axis-aligned quads / rectangles to x ∈ [x0, x1] (stable clips the column and the sidebar to their containers).
+/// `drop_row` for option `k` of `n`: opened `age` ms ago (frozen at the close), closed `closed` ms ago.
+fn drop_row_motion(k: usize, n: usize, age: f64, closed: Option<f64>) -> Option<(f32, f32)> {
+    let stagger = (100.0 / n as f64).round().clamp(1.0, 10.0);
+    let t0 = k as f64 * stagger;
+    let dur = if k > 0 { 200.0 } else { 0.0 } + t0;
+    let p = if dur <= 0.0 { 1.0 } else { let x = (age / dur).clamp(0.0, 1.0) - 1.0; (1.0 - x * x).sqrt() } as f32;
+    let (y, a) = (16.5 * (k as f32 + 1.0) * p, ease_out(((age - t0) / 200.0) as f32));
+    let Some(dt) = closed else { return Some((y, a)) };
+    let k = k as f64;
+    let pm = ((dt / (200.0 + 10.0 * k)).clamp(0.0, 1.0) as f32).powi(2);
+    let pa = (dt / (100.0 + 10.0 * k)).clamp(0.0, 1.0) as f32;
+    (pa < 1.0).then_some((y * (1.0 - pm), a * (1.0 - pa)))
+}
+
+/// GDI rounded-rect radius of the dropdown boxes: 5 × H/768 px, in virtual units
+const RAD: f32 = 5.0 * 480.0 / 768.0;
+
+/// Filled rect (virtual units) with corner radii [top-left, top-right, bottom-right, bottom-left] (path: W = TR, X = BR, Y = BL, Z = TL).
+#[allow(clippy::too_many_arguments)]
+fn rrect(cv: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, rad: [f32; 4], col: [u8; 3], alpha: f32, r: f32) {
+    if alpha <= 0.0 { return }
+    let (x0, y0, x1, y1) = (x0 * r, y0 * r, x1 * r, y1 * r);
+    let m = ((x1 - x0) / 2.0).min((y1 - y0) / 2.0).max(0.0);
+    // corner centres and start angles, clockwise from the top-left
+    let corners = [(x0, y0, 1.0, 1.0, 180.0f32), (x1, y0, -1.0, 1.0, 270.0), (x1, y1, -1.0, -1.0, 0.0), (x0, y1, 1.0, -1.0, 90.0)];
+    let mut ring = vec![];
+    for (i, &(cx, cy, sx, sy, a0)) in corners.iter().enumerate() {
+        let rr = (rad[i] * r).min(m);
+        if rr <= 0.0 { ring.push((cx, cy)); continue }
+        let (ox, oy) = (cx + sx * rr, cy + sy * rr);
+        for s in 0..=6 { let t = (a0 + 90.0 * s as f32 / 6.0).to_radians(); ring.push((ox + rr * t.cos(), oy + rr * t.sin())) }
+    }
+    let c = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let pts = (0..ring.len()).flat_map(|i| [c, ring[i], ring[(i + 1) % ring.len()]]).collect();
+    cv.cmds.push(Cmd::Tris { pts, rgb: col.map(f32::from), alpha, additive: false });
+}
+
 fn clip(cmds: &mut [Cmd], x0: f32, x1: f32) {
     for c in cmds.iter_mut() {
         match c {
@@ -921,7 +995,19 @@ fn clip(cmds: &mut [Cmd], x0: f32, x1: f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::Scroll;
+    use super::{drop_row_motion, Scroll};
+    #[test]
+    fn dropdown_rows_open_below_the_header_and_close_back() {
+        // open: row k ends 16.5·(k+1) below the header, fully faded in
+        let (y, a) = drop_row_motion(2, 4, 1000.0, None).unwrap();
+        assert!((y - 49.5).abs() < 1e-3 && a > 0.99, "{y} {a}");
+        // row 0 is placed at once but fades in
+        assert_eq!(drop_row_motion(0, 4, 0.0, None).unwrap(), (16.5, 0.0));
+        // closing: moves back up and fades; gone after 100 + 10k ms
+        let (y, a) = drop_row_motion(2, 4, 1000.0, Some(60.0)).unwrap();
+        assert!(y < 49.5 && y > 0.0 && a < 1.0 && a > 0.0, "{y} {a}");
+        assert!(drop_row_motion(2, 4, 1000.0, Some(120.0)).is_none());
+    }
     #[test]
     fn wheel_scroll_comes_to_rest_at_its_target() {
         let mut s = Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 1000.0 };
