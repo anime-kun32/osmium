@@ -139,7 +139,8 @@ fn miss_rot(t: i32) -> f32 { ((t as u32).wrapping_mul(2654435761) >> 8) as f32 /
 
 /// stable's fail animation, `n` 60 Hz ticks in. Each tick: the playfield alpha drops 0.007 (`fade` ranges), and every
 /// hit-object sprite (`fall` ranges) loses its Movement transforms, its gamefield y goes ×1.01 (×0.6 above the field) and its rotation
-/// starts at random(-0.02, 0.02) then grows 0.01 rad away from 0. Sprite identity for the random = image + object index (image + position for
+/// starts at random(-0.02, 0.02) then grows 0.01 rad away from 0 (an already rotated sprite, e.g. a reverse arrow or the slider ball, gets no
+/// random and turns 0.01 further its own way). Sprite identity for the random = image + object index (image + position for
 /// spinners / approach circles).
 /// shortcut: every sprite counts from tick 1 (stable's sprites that appear mid-animation start at their own first tick); slider bodies are
 /// moved with their head and not rotated (stable rotates the body texture sprite).
@@ -154,7 +155,7 @@ fn fail_fx(cmds: &mut [Cmd], n: f32, fall: &[(std::ops::Range<usize>, Option<u32
                     let id = seed.map_or((cx.round() as i32 as u32).wrapping_mul(73856093) ^ (cy.round() as i32 as u32).wrapping_mul(19349663), |s| s.wrapping_mul(0x9E3779B9));
                     let h = (Arc::as_ptr(img) as usize as u32 ^ id).wrapping_mul(2654435761);
                     let r0 = (h >> 8) as f32 / (1u32 << 24) as f32 * 0.04 - 0.02;
-                    *ang += r0 * n.min(1.0) + r0.signum() * 0.01 * (n - 1.0).max(0.0);
+                    *ang += if *ang != 0.0 { ang.signum() * 0.01 * n } else { r0 * n.min(1.0) + r0.signum() * 0.01 * (n - 1.0).max(0.0) };
                     *cy = drop(*cy);
                 }
                 Cmd::Body { path, .. } => if let Some(&(_, y0)) = path.first() { let d = drop(y0) - y0; path.iter_mut().for_each(|p| p.1 += d) }
@@ -516,17 +517,20 @@ impl Scene {
                 blit(&mut cv, &sp.overlay, cx, cy, unit, hcs, (255, 255, 255), ha);
                 if o.end == o.start || o.slider.is_some() { number(&mut cv, sp, cx, cy, unit, o.combo_no, ha, hns) }
             }
+            // the fail strips Movement transforms, so ball + follow circle stay where they were at the fail
+            let tb = if fail > 0.0 { self.judged.fail.map_or(t, |f| t.min(f)) } else { t };
             if let Some(sl) = &o.slider {
                 if t >= o.start && t <= o.end {
                     let off = o.x - sl.path[0].0;
-                    let p = sl.ball_at(t);
+                    let p = sl.ball_at(tb.max(o.start));
                     let (bx, by) = at(p.0 + off, p.1 + off);
                     // nd (near-black, behind) + ball tinted with the SliderBall default (2,170,255) + additive spec; frames cycle like stable (`ball_frame`)
                     if let Some(nd) = &sp.ball_nd { blit(&mut cv, nd, bx, by, unit, 1.0, (5, 5, 5), 1.0) }
                     // the ball rotates to face its travel direction (atan2 of the Movement segment; -π on odd slides); nd/spec stay upright
-                    let q = sl.position_at((t + 8).min(sl.end_time));
-                    let p0 = sl.position_at((t - 8).max(o.start));
-                    let odd = ((t - o.start) as f64 / ((o.end - o.start) as f64 / sl.slides as f64).max(1.0)) as i32 % 2 == 1;
+                    let tb = tb.max(o.start);
+                    let q = sl.position_at((tb + 8).min(sl.end_time));
+                    let p0 = sl.position_at((tb - 8).max(o.start));
+                    let odd = ((tb - o.start) as f64 / ((o.end - o.start) as f64 / sl.slides as f64).max(1.0)) as i32 % 2 == 1;
                     let ang = (q.1 - p0.1).atan2(q.0 - p0.0) - if odd { std::f32::consts::PI } else { 0.0 };
                     blit_rot(&mut cv, &sp.ball[ball_frame(sl, sp.ball.len(), t)], bx, by, unit, 1.0, ang, (2, 170, 255), 1.0);
                     if let Some(spec) = &sp.ball_spec { blit_mode(&mut cv, spec, bx, by, unit, 1.0, (255, 255, 255), 1.0, true) }
@@ -536,7 +540,7 @@ impl Scene {
                 let off = o.x - sl.path[0].0;
                 for &(_, from, to) in self.judged.follow.iter().filter(|f| f.0 == oi) {
                     if let Some((a, sc)) = follow_frame(sl, from, to, t) {
-                        let p = sl.ball_at(t.min(sl.end_time));
+                        let p = sl.ball_at(tb.min(sl.end_time));
                         let (fx, fy) = at(p.0 + off, p.1 + off);
                         blit(&mut cv, &sp.follow, fx, fy, unit, sc, (255, 255, 255), a);
                     }
@@ -868,6 +872,11 @@ mod slider_anim_tests {
         let (a, b, m) = (run(10.0, 3.0), run(10.0, 4.0), run(10.0, 3.5));
         assert!(a.0 < m.0 && m.0 < b.0 && a.1.abs() < m.1.abs() && m.1.abs() < b.1.abs() && b.2 < m.2 && m.2 < a.2);
         assert!((b.0 - (100.0 + 100.0 * 1.01f32.powi(4))).abs() < 1e-3);
+        // an already rotated sprite: no random, 0.01 per tick away from 0
+        let mut c = [sp(10.0)];
+        if let Cmd::Sprite { ang, .. } = &mut c[0] { *ang = -1.0 }
+        fail_fx(&mut c, 3.0, &[(0..1, Some(7))], &[], 100.0, 1.0);
+        assert!(matches!(c[0], Cmd::Sprite { ang, .. } if (ang + 1.03).abs() < 1e-6));
     }
 
     fn slider() -> osu_beatmap::slider::SliderInfo {
