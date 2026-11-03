@@ -1,8 +1,8 @@
 //! Options panel, ported from stable (see NOTES "Options panel"): a 40 px icon sidebar and a 274 px scrolling column
 //! (virtual units, 480 high) sliding in from the left. Labels are the English `OsuString` table read from the user's osu!.exe (`osu_assets::loc`),
 //! settings are the `osu!.cfg` / `osu!.<user>.cfg` keys with stable's defaults.
-//! shortcuts: no skin preview widget, no version footer, text fields display only (no login / editing), no key-binding / offset
-//! wizard / mania layout dialogs (their buttons only flash), changes are kept in memory (not written back to the cfg files).
+//! shortcuts: no skin preview widget, no version footer, text fields display only (no login / editing), no offset wizard / mania layout
+//! dialogs (their buttons only flash; Key Bindings is reported by `take_clicked`, see `keybinds`), changes are kept in memory (not written back to the cfg files).
 use crate::draw::{Canvas, Cmd};
 use crate::notice::out_back;
 use crate::select::wrapped_text;
@@ -25,6 +25,7 @@ const ELEM: f32 = 244.0;
 fn lighten(c: [u8; 3], f: f32) -> [u8; 3] { let f = f * 0.5; c.map(|v| (v as f32 * (1.0 + 0.5 * f) + 255.0 * f).min(255.0) as u8) }
 
 /// The settings as stable stores them (`Key = Value` lines, bools as 0/1, enums by name).
+#[derive(Default)]
 pub struct Cfg { vals: HashMap<String, String> }
 
 impl Cfg {
@@ -90,16 +91,16 @@ struct Item {
 }
 
 /// Scroll container physics (elasticity 2): position, velocity (px/ms) and decay.
-struct Scroll { pos: f32, vel: f32, decay: f32, max: f32 }
+pub(crate) struct Scroll { pub(crate) pos: f32, pub(crate) vel: f32, pub(crate) decay: f32, pub(crate) max: f32 }
 
 impl Scroll {
-    fn target(&self) -> f32 { if self.decay < 0.0 { self.pos + (self.vel.signum() * 0.01 - self.vel) / (-self.decay).ln() } else if self.decay > 0.0 { self.pos + self.vel / self.decay * (self.vel / 2.0) * self.vel.signum() } else { self.pos } }
-    fn go(&mut self, to: f32, decay: f32) {
+    pub(crate) fn target(&self) -> f32 { if self.decay < 0.0 { self.pos + (self.vel.signum() * 0.01 - self.vel) / (-self.decay).ln() } else if self.decay > 0.0 { self.pos + self.vel / self.decay * (self.vel / 2.0) * self.vel.signum() } else { self.pos } }
+    pub(crate) fn go(&mut self, to: f32, decay: f32) {
         self.decay = if decay == 0.0 { -0.98 } else { decay };
         let n = to - self.pos;
         self.vel = if self.decay < 0.0 { n.signum() * 0.01 - n * (-self.decay).ln() } else { n.signum() * (n * self.decay * 2.0).abs().sqrt() };
     }
-    fn step(&mut self, dt: f32) {
+    pub(crate) fn step(&mut self, dt: f32) {
         if dt <= 0.0 || (self.vel.abs() <= 0.01 && self.pos == self.pos.clamp(0.0, self.max)) { return }
         let fr = dt / (1000.0 / 60.0);
         let mut num = self.vel;
@@ -141,6 +142,10 @@ struct Tex { full: Sp, empty: Sp, b_left: Sp, b_mid: Sp, b_right: Sp }
 pub struct Options {
     items: Vec<Item>,
     pub cfg: Cfg,
+    /// key bindings (`keyXxx` in the cfg; `save` them back after a change)
+    pub binds: crate::bindings::Bindings,
+    /// label key of the button clicked this frame (`take_clicked`)
+    clicked: Option<String>,
     /// English `OsuString` table (key → text, `\n` as newlines)
     loc: HashMap<String, String>,
     tex: Option<Tex>,
@@ -375,12 +380,14 @@ impl Options {
             .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
         let n = items.len();
         let loc = loc.into_iter().map(|(k, v)| (k, v.replace("\\n", "\n"))).collect();
-        Self { items, cfg, loc, tex, fonts, text: HashMap::new(), title, open: false, first: true, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
+        Self { items, binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc, tex, fonts, text: HashMap::new(), title, open: false, first: true, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
             active: None, active_t: vec![f64::MIN; n], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: None, back: crate::back::BackButton::new(skin, res), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0) }
     }
 
     pub fn is_open(&self) -> bool { self.open }
+    /// The button clicked since the last call, by its label key lowercased (e.g. `options_input_keybindings`).
+    pub fn take_clicked(&mut self) -> Option<String> { self.clicked.take() }
 
     /// Open or close; the first open scrolls in from −100 (decay 0.5).
     pub fn set_open(&mut self, open: bool, now: f64) {
@@ -572,7 +579,7 @@ impl Options {
             // the header toggles the list
             Kind::Drop { .. } if self.drop.is_some_and(|(d, _)| d == j) => self.close_drop(now),
             Kind::Drop { opts, .. } if !opts.is_empty() => { self.close_drop(now); self.drop = Some((j, now)); self.drop_close = None; sounds.push(("select-expand", 1.0)) }
-            Kind::Button { .. } => { self.items[j].t_click = now; sounds.push(("click-short-confirm", 1.0)) }
+            Kind::Button { .. } => { self.items[j].t_click = now; self.clicked = self.items[j].terms.first().cloned(); sounds.push(("click-short-confirm", 1.0)) }
             _ => {}
         }
     }

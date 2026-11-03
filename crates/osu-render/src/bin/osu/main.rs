@@ -2,7 +2,7 @@
 //!        osu --frame|--skinned|--menu|--video ...   (headless frame / video dumps, see `view.rs`)
 //! Without a map: title screen + menu; Play > Solo opens song select (↑↓ difficulty, ←→ set, Enter / click the selected panel plays, Esc back),
 //! which comes back after each play. The first menu plays stable's intro ("welcome to osu!"); Exit plays the outro ("see ya", fade to black). With a map: straight into that map.
-//! Fullscreen (borderless) when the cfg says `Fullscreen = 1` (default) and no [w h] is given; F11 toggles. The window is resizable (frames are re-rendered at the new size). Z / X (or the mouse buttons) hit, Esc leaves. OSU_MODS=<bitmask> sets mods,
+//! Fullscreen (borderless) when the cfg says `Fullscreen = 1` (default) and no [w h] is given; F11 toggles. The window is resizable (frames are re-rendered at the new size). Z / X (the osu! click bindings, or the mouse buttons) hit, Esc leaves. OSU_MODS=<bitmask> sets mods,
 //! OSU_AUDIO_LATENCY=<ms> the assumed output latency (default 100).
 //! Linux: runs through XWayland when available (drawing tablets need it); OSU_WAYLAND=1 uses native Wayland.
 //! Gameplay: input is polled every ~1 ms and judged live (`judge::Session`); a render thread records the draw list of the latest snapshot, the main thread submits it to the GPU (`osu_render::window`, GLES2); audio goes through `osu_audio::Engine`.
@@ -11,6 +11,7 @@ mod view;
 use osu_render::window::{KeyCode as Key, Window};
 use osu_assets::{Resources, SkinLookup};
 use osu_beatmap::judge::{Input, Opts, Session};
+use osu_render::bindings::{DISABLE_MOUSE, OSU_LEFT, OSU_RIGHT, PAUSE, VOLUME_DOWN, VOLUME_UP};
 use osu_render::{menu, notification::{self, Notifications}, options::{self, Options}, volume::{self, Volume}, Scene};
 use std::{cell::RefCell, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
 
@@ -26,7 +27,9 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: Arc<osu_
     opts: RefCell<Options>,
     /// global dialogs (`GameBase.ShowDialog`): any screen queues one with `dialogs.borrow_mut().show(..)` and reads the clicked option's id
     /// from `dialog_pick` after `volume`; `dialog_buttons`: last frame's mouse buttons (click edges)
-    dialogs: RefCell<osu_render::dialog::Dialogs>, dialog_pick: std::cell::Cell<Option<&'static str>>, dialog_buttons: std::cell::Cell<i32>,
+    dialogs: RefCell<osu_render::dialog::Dialogs>,
+    /// Options > Input > Key Bindings (a dialog of its own: takes all input while open)
+    keybinds: RefCell<osu_render::keybinds::KeyBindings>, dialog_pick: std::cell::Cell<Option<&'static str>>, dialog_buttons: std::cell::Cell<i32>,
     /// the panel took this frame's input (screens then ignore their keys too)
     opts_took: std::cell::Cell<bool>,
     /// screen transition: black overlay level 0..140 (100 = opaque), state, ms of the last `present`
@@ -106,9 +109,15 @@ impl Ctx<'_> {
         self.dialog_pick.set(pick);
         // hovers go through the UI sound throttle, the confirm click does not
         for n in dsounds { if n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
-        let dialog = was_open || dlg.active();
         drop(dlg);
         let mut o = self.opts.borrow_mut();
+        let mut kb = self.keybinds.borrow_mut();
+        let kb_open = kb.active();
+        if kb_open {
+            let ki = osu_render::keybinds::In { mouse: win.get_mouse_pos(), left: buttons & 1 != 0, wheel: win.wheel(), key: win.first_xna_pressed() };
+            for n in kb.update(now, &ki, win.get_size(), &mut o) { pitched(n, 1.0) }
+        }
+        let dialog = was_open || self.dialogs.borrow().active() || kb_open;
         // Ctrl+O opens the panel outside gameplay
         let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
         let ctrl_o = ctrl && win.is_key_pressed(Key::KeyO) && mode != volume::Mode::Play && !dialog;
@@ -118,6 +127,9 @@ impl Ctx<'_> {
             options::In { mouse: win.get_mouse_pos(), left: buttons & 1 != 0, wheel: win.wheel(), typed: if ctrl { "" } else { win.typed() },
             backspace: hit(Key::Backspace), escape: win.is_key_pressed(Key::Escape), left_key: hit(Key::ArrowLeft), right_key: hit(Key::ArrowRight) } };
         let (sounds, took) = o.update(now, &oi, win.get_size());
+        // The button closes the panel and shows the dialog
+        if o.take_clicked().as_deref() == Some("options_input_keybindings") { o.set_open(false, now); kb.show(now) }
+        drop(kb);
         let took = took || dialog;
         self.tip.borrow_mut().set(o.tooltip().as_deref(), now);
         // notifications: blocked in play only with PopupDuringGameplay off (shortcut: stable blocks from the first object on, not the whole play)
@@ -134,8 +146,9 @@ impl Ctx<'_> {
         let mut vol = self.vol.borrow_mut();
         vol.wheel_disabled = o.cfg.bool("MouseDisableWheel", false);
         let k = |c| if took { (false, 0) } else { (win.is_key_pressed(c), win.key_repeats(c)) };
+        let kx = |n| if took { (false, 0) } else { win.xna_hits(n) };
         let i = volume::In { mouse: win.get_mouse_pos(), buttons: if took { 0 } else { win.mouse_buttons() }, wheel: if took { 0.0 } else { win.wheel() }, alt: win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight),
-            keys: [k(Key::ArrowUp), k(Key::ArrowDown), k(Key::ArrowLeft), k(Key::ArrowRight)], size: win.get_size() };
+            keys: [kx(o.binds.key(VOLUME_UP)), kx(o.binds.key(VOLUME_DOWN)), k(Key::ArrowLeft), k(Key::ArrowRight)], size: win.get_size() };
         let (ticks, taken) = vol.update(now, mode, &i);
         if let Some(&p) = ticks.last() { pitched("sliderbar", p) }
         volume::Taken { keys: taken.keys || took, mouse: taken.mouse || took, wheel: taken.wheel || took }
@@ -159,13 +172,15 @@ impl Ctx<'_> {
     fn present(&self, win: &mut Window, mut cv: osu_render::draw::Canvas) {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         // global binding: DisableMouseButtons, F10 by default
-        if win.is_key_pressed(Key::F10) {
-            let mut o = self.opts.borrow_mut();
+        let mut o = self.opts.borrow_mut();
+        if !self.keybinds.borrow().active() && win.is_xna_pressed(o.binds.key(DISABLE_MOUSE)) {
             let off = !o.cfg.bool("MouseDisableButtons", false);
             o.cfg.set("MouseDisableButtons", if off { "1" } else { "0" }.into());
             self.notice.borrow_mut().show(&format!("Mouse buttons are {}.", if off { "disabled" } else { "enabled" }), 1000.0, now, cv.h as f32);
         }
-        self.opts.borrow_mut().draw(&mut cv, now);
+        o.draw(&mut cv, now);
+        self.keybinds.borrow_mut().draw(&mut cv, now, &o);
+        drop(o);
         self.dialogs.borrow_mut().draw(&mut cv, now);
         self.notes.borrow_mut().draw(&mut cv, now);
         self.notice.borrow_mut().draw(&mut cv, now);
@@ -225,7 +240,7 @@ fn main() {
     let fullscreen = nums.is_empty() && opts.cfg.bool("Fullscreen", true);
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
     let ctx = Ctx { inst, builtin: &builtin, sprites: Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites")), mods, vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts: RefCell::new(opts), opts_took: Default::default(),
-        dialogs: RefCell::new(osu_render::dialog::Dialogs::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), ui_last: std::cell::Cell::new(f64::MIN), bank: osu_audio::Bank::new(None, None, &builtin),
+        dialogs: RefCell::new(osu_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osu_render::keybinds::KeyBindings::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), ui_last: std::cell::Cell::new(f64::MIN), bank: osu_audio::Bank::new(None, None, &builtin),
         sets: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osu_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
@@ -622,7 +637,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
         ctx.music_level(Some(&engine));
         let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         let (mx, my) = win.get_mouse_pos();
-        let esc = win.is_key_pressed(Key::Escape);
+        // The Pause binding or Esc
+        let (left, right, pause_key) = { let b = &ctx.opts.borrow().binds; (b.key(OSU_LEFT), b.key(OSU_RIGHT), b.key(PAUSE)) };
+        let esc = win.is_key_pressed(Key::Escape) || win.is_xna_pressed(pause_key);
         if !pause.active() && !ctx.fading_out() {
             if paused_at.is_none() && engine.song_time() >= quit_at as f64 || esc && (done || auto.is_some()) { ctx.fade_out(true) }
             else if esc && last_pause.is_some_and(|p| (t as f64) - p < 1000.0) {
@@ -639,7 +656,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
             }
         } else if pause.active() {
             let buttons = if ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) || taken.mouse { 0 } else { win.mouse_buttons() };
-            let click = buttons & !prev_buttons != 0 || win.is_key_pressed(Key::KeyZ) || win.is_key_pressed(Key::KeyX);
+            let click = buttons & !prev_buttons != 0 || win.is_xna_pressed(left) || win.is_xna_pressed(right);
             prev_buttons = buttons;
             let mut keys = vec![];
             for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Space, '\n'), (Key::Escape, '\x1b')] { if win.is_key_pressed(k) { keys.push(c) } }
@@ -675,7 +692,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
             continue;
         }
         let (x, y) = Scene::screen_to_field(mx, my, w, h);
-        let keys = if ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) { 0 } else { win.mouse_buttons() } | (win.is_key_down(Key::KeyZ) as i32) * 5 | (win.is_key_down(Key::KeyX) as i32) * 10;
+        let keys = if ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) { 0 } else { win.mouse_buttons() } | (win.is_xna_down(left) as i32) * 5 | (win.is_xna_down(right) as i32) * 10;
         let (x, y, keys) = if let Some(au) = &auto {
             let i = au.partition_point(|f| f.t <= t);
             let r = if i == 0 { (au[0].x, au[0].y, 0) } else if i == au.len() { (au[i - 1].x, au[i - 1].y, au[i - 1].keys) } else {

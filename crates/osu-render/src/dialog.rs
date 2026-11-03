@@ -53,7 +53,7 @@ fn out_bounce(x: f32) -> f32 {
 fn prog(now: f64, t0: f64, ms: f64) -> f32 { ((now - t0) / ms).clamp(0.0, 1.0) as f32 }
 
 /// Text effect 1: the string at (−d, +d) and (+d, +d) in (0,0,0,100), then the text; d = 1 (clamp(pt/14, 0.5, 1)).
-fn shadowed(t: &Image) -> Image {
+pub(crate) fn shadowed(t: &Image) -> Image {
     let (w, h) = (t.w as usize + 2, t.h as usize + 2);
     let mut acc = vec![[0f32; 4]; w * h];
     let cov = |x: usize, y: usize| t.rgba[(y * t.w as usize + x) * 4 + 3] as f32 / 255.0;

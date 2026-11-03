@@ -194,3 +194,41 @@ impl Window {
         if let Err(e) = g.surface.swap_buffers(&g.ctx) { eprintln!("swap: {e}") }
     }
 }
+
+/// XNA `Keys` name (`bindings::KEYS`) ↔ physical key.
+const XNA: &[(&str, KeyCode)] = {
+    use KeyCode::*;
+    &[("A", KeyA), ("B", KeyB), ("C", KeyC), ("D", KeyD), ("E", KeyE), ("F", KeyF), ("G", KeyG), ("H", KeyH), ("I", KeyI), ("J", KeyJ), ("K", KeyK), ("L", KeyL), ("M", KeyM),
+    ("N", KeyN), ("O", KeyO), ("P", KeyP), ("Q", KeyQ), ("R", KeyR), ("S", KeyS), ("T", KeyT), ("U", KeyU), ("V", KeyV), ("W", KeyW), ("X", KeyX), ("Y", KeyY), ("Z", KeyZ),
+    ("D0", Digit0), ("D1", Digit1), ("D2", Digit2), ("D3", Digit3), ("D4", Digit4), ("D5", Digit5), ("D6", Digit6), ("D7", Digit7), ("D8", Digit8), ("D9", Digit9),
+    ("NumPad0", Numpad0), ("NumPad1", Numpad1), ("NumPad2", Numpad2), ("NumPad3", Numpad3), ("NumPad4", Numpad4), ("NumPad5", Numpad5), ("NumPad6", Numpad6),
+    ("NumPad7", Numpad7), ("NumPad8", Numpad8), ("NumPad9", Numpad9),
+    ("F1", F1), ("F2", F2), ("F3", F3), ("F4", F4), ("F5", F5), ("F6", F6), ("F7", F7), ("F8", F8), ("F9", F9), ("F10", F10), ("F11", F11), ("F12", F12), ("F13", F13), ("F14", F14),
+    ("F15", F15), ("F16", F16), ("F17", F17), ("F18", F18), ("F19", F19), ("F20", F20), ("F21", F21), ("F22", F22), ("F23", F23), ("F24", F24),
+    ("Escape", Escape), ("Space", Space), ("Enter", Enter), ("Enter", NumpadEnter), ("Tab", Tab), ("Back", Backspace), ("Left", ArrowLeft), ("Right", ArrowRight), ("Up", ArrowUp), ("Down", ArrowDown),
+    ("Insert", Insert), ("Delete", Delete), ("Home", Home), ("End", End), ("PageUp", PageUp), ("PageDown", PageDown), ("CapsLock", CapsLock), ("NumLock", NumLock), ("Scroll", ScrollLock),
+    ("PrintScreen", PrintScreen), ("Pause", Pause), ("LeftShift", ShiftLeft), ("RightShift", ShiftRight), ("LeftControl", ControlLeft), ("RightControl", ControlRight),
+    ("LeftAlt", AltLeft), ("RightAlt", AltRight), ("LeftWindows", SuperLeft), ("RightWindows", SuperRight), ("Apps", ContextMenu),
+    ("OemTilde", Backquote), ("OemMinus", Minus), ("OemPlus", Equal), ("OemOpenBrackets", BracketLeft), ("OemCloseBrackets", BracketRight), ("OemPipe", Backslash),
+    ("OemSemicolon", Semicolon), ("OemQuotes", Quote), ("OemComma", Comma), ("OemPeriod", Period), ("OemQuestion", Slash), ("OemBackslash", IntlBackslash),
+    ("Multiply", NumpadMultiply), ("Add", NumpadAdd), ("Subtract", NumpadSubtract), ("Decimal", NumpadDecimal), ("Divide", NumpadDivide)]
+};
+
+/// The XNA name of a physical key (US-layout positions, like XNA's virtual keys on a US layout).
+pub fn xna_name(k: KeyCode) -> Option<&'static str> { XNA.iter().find(|x| x.1 == k).map(|x| x.0) }
+
+impl Window {
+    /// A binding's key is held (`bindings::Bindings::key`; "" = unbound).
+    pub fn is_xna_down(&self, name: &str) -> bool { XNA.iter().any(|&(n, k)| n == name && self.is_key_down(k)) }
+    pub fn is_xna_pressed(&self, name: &str) -> bool { XNA.iter().any(|&(n, k)| n == name && self.is_key_pressed(k)) }
+    /// Presses + auto-repeats of a binding's key this `update`.
+    pub fn xna_hits(&self, name: &str) -> (bool, usize) { XNA.iter().filter(|x| x.0 == name).fold((false, 0), |(p, r), &(_, k)| (p || self.is_key_pressed(k), r + self.key_repeats(k))) }
+    /// First key pressed (not repeated) by the last `update`, as its XNA name.
+    pub fn first_xna_pressed(&self) -> Option<&'static str> { self.st.pressed.iter().find_map(|&k| xna_name(k)) }
+}
+
+#[test]
+fn xna_table_covers_bindings() {
+    for k in crate::bindings::KEYS { assert!(XNA.iter().any(|x| x.0 == *k), "{k}") }
+    for (_, _, d) in crate::bindings::LIST { assert!(d.is_empty() || crate::bindings::KEYS.contains(&d), "{d}") }
+}
