@@ -177,6 +177,8 @@ pub struct SongSelect {
     bg: Arc<Image>, bg_load: Option<(PathBuf, mpsc::Receiver<Option<Arc<Image>>>)>,
     /// the background replaced at `.1` (fading out under the new one); NaN = no swap yet
     bg_old: Option<Arc<Image>>, bg_at: f64,
+    /// background darkness and the last draw's time
+    bg_dim: (f32, f64),
     panels: HashMap<(usize, usize), Panel>,
     /// scroll position (virtual units), velocity (units/ms), decay per ms; follow the selection (keyboard / click),
     scroll: f64, vel: f64, decay: f64, follow: bool,
@@ -229,7 +231,7 @@ impl SongSelect {
             top_builtin: skin.find("songselect-top").is_some_and(|f| matches!(f.source, osu_assets::Source::Builtin)),
         };
         let sel = (start.min(sets.len().saturating_sub(1)), 0);
-        Some(Self { sets, sel, thumbs: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
+        Some(Self { sets, sel, thumbs: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.0, f64::NAN), text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), hovered: None, hover_btn: [None; 6], cursor: None,
             back: crate::back::BackButton::new(skin, res), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![],
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
@@ -644,9 +646,17 @@ impl SongSelect {
         let bg = self.background(now);
         let age = now - self.bg_at;
         if age >= 250.0 { self.bg_old = None }
+        // darkness eases to 1 − brightness (0.6, reset on every mode change) by Δ·min(1, frame ratio)·0.04 a frame,
+        // snapping within 0.001; sprites draw as colour·(1 − darkness)
+        // shortcut: starts from the menu's 0, entering from gameplay would start at the player's dim
+        let (d, last) = &mut self.bg_dim;
+        let diff = 0.4 - *d;
+        *d = if diff.abs() > 0.001 { *d + diff * ((now - *last) / (1000.0 / 60.0)).max(0.0).min(1.0) as f32 * 0.04 } else { 0.4 };
+        *last = now;
+        let tint = [1.0 - *d; 3];
         let cover = |cv: &mut Canvas, img: &Arc<Image>, alpha: f32| {
             let s = (w as f32 / img.w as f32).max(h as f32 / img.h as f32);
-            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w as f32 / 2.0, cy: h as f32 / 2.0, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha, additive: false });
+            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w as f32 / 2.0, cy: h as f32 / 2.0, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha, additive: false });
         };
         cover(&mut cv, &bg, if self.bg_old.is_some() { (age / 50.0).clamp(0.0, 1.0) as f32 } else { 1.0 });
         if let Some(o) = &self.bg_old { cover(&mut cv, o, 1.0 - (age / 250.0) as f32) }
