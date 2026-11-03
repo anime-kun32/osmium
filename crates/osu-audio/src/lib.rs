@@ -12,9 +12,26 @@ pub use engine::{decode_music, Engine, Mixer};
 
 pub const RATE: usize = 44100;
 
+/// stable's VolumeUniversal / VolumeEffect / VolumeMusic (0..100, defaults 100 / 80 / 80); every `Mixer` applies them live.
+pub static VOLUME: [std::sync::atomic::AtomicI32; 3] = [std::sync::atomic::AtomicI32::new(100), std::sync::atomic::AtomicI32::new(80), std::sync::atomic::AtomicI32::new(80)];
+pub const MASTER: usize = 0;
+pub const EFFECT: usize = 1;
+pub const MUSIC: usize = 2;
+
+/// Linear gain of channel `EFFECT` or `MUSIC`: channel × master / 100 as a 0..1 BASS volume.
+pub fn gain(ch: usize) -> f32 { use std::sync::atomic::Ordering::Relaxed; (VOLUME[ch].load(Relaxed) * VOLUME[MASTER].load(Relaxed)) as f32 / 10000.0 }
+
 /// Stereo PCM at 44.1 kHz.
 pub struct Sample { pub l: Vec<f32>, pub r: Vec<f32>, /// sample rate of the source file (spinner frequency modulation is relative to it)
     pub native_rate: u32 }
+
+impl Sample {
+    /// Played back `k` times faster (BASS frequency × k; pitch and length change together).
+    pub fn pitched(&self, k: f32) -> Sample {
+        let (l, r) = resample(vec![self.l.clone(), self.r.clone()], (RATE as f32 * k) as u32);
+        Sample { l, r, native_rate: self.native_rate }
+    }
+}
 
 fn resample(ch: Vec<Vec<f32>>, rate: u32) -> (Vec<f32>, Vec<f32>) {
     let (l, r) = (ch[0].clone(), ch.get(1).unwrap_or(&ch[0]).clone());
@@ -97,9 +114,21 @@ impl<'a> Bank<'a> {
     pub fn named(&self, name: &str) -> Option<Arc<Sample>> {
         let key = format!("={name}");
         if let Some(c) = self.cache.borrow().get(&key) { return c.clone() }
-        let found = Self::file(&self.skin_dir, name).or_else(|| self.builtin.iter().find_map(|r| r.bytes(name)).and_then(decode).map(Arc::new));
+        let found = Self::load_named(&self.skin_dir, self.builtin, name);
         self.cache.borrow_mut().insert(key, found.clone());
         found
+    }
+    fn load_named(skin_dir: &HashMap<String, PathBuf>, builtin: &[&Resources], name: &str) -> Option<Arc<Sample>> {
+        Self::file(skin_dir, name).or_else(|| builtin.iter().find_map(|r| r.bytes(name)).and_then(decode).map(Arc::new))
+    }
+    /// Decode `names` in parallel into the `named` cache: a first-use decode spawns ffmpeg (~50 ms) on the caller's thread.
+    pub fn preload(&self, names: &[&str]) {
+        let (skin_dir, builtin) = (&self.skin_dir, self.builtin);
+        let found: Vec<_> = std::thread::scope(|sc| {
+            let hs: Vec<_> = names.iter().map(|&n| sc.spawn(move || (n, Self::load_named(skin_dir, builtin, n)))).collect();
+            hs.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+        for (n, f) in found { self.cache.borrow_mut().insert(format!("={n}"), f); }
     }
 }
 
@@ -349,5 +378,25 @@ mod tests {
     #[test]
     fn set_names_follow_stable_table() {
         assert_eq!((set_name(0), set_name(1), set_name(2), set_name(3)), ("soft", "normal", "soft", "drum"));
+    }
+}
+
+#[cfg(test)]
+mod preload_tests {
+    use super::*;
+
+    #[test]
+    fn preload_fills_the_cache() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)/osu!ui.dll");
+        if !p.exists() { return eprintln!("skip: no install") }
+        let ui = Resources::open(p).unwrap();
+        let res = [&ui];
+        let bank = Bank::new(None, None, &res);
+        let t = std::time::Instant::now();
+        bank.preload(&["seeya", "menuhit", "menuclick", "heartbeat"]);
+        eprintln!("preload: {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        assert!(bank.named("seeya").is_some() && bank.named("menuhit").is_some());
+        assert!(t.elapsed().as_millis() < 5, "lookup after preload decoded again");
     }
 }

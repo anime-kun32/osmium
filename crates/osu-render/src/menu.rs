@@ -2,20 +2,28 @@
 //! Field 10 coordinates are 640x480 units with the origin at the window centre (`x * ratio`, ratio = h / 480); sprites use the usual 0.625 scale.
 //! Nothing of the online side (profile panel, osu!direct, tips, news) is ported.
 use crate::draw::{Canvas, Cmd};
-use crate::skinned::{blit, blit_mode, draw_cursor_inputs, ease_out, Sp, Sprites};
+use crate::skinned::{blit, blit_mode, blit_rot, draw_cursor_inputs, ease_out, Sp, Sprites};
 use osu_assets::{Image, Resources, SkinLookup};
 use osu_beatmap::{judge::Input, Beatmap};
 use std::{path::{Path, PathBuf}, sync::Arc};
 
 pub const BARS: usize = 1024;
 const IDLE_MS: f64 = 6000.0;
+/// Intro length; the cover lifts 120 ms before it
+const INTRO_MS: f64 = 2558.0;
+const COVER_OFF: f64 = INTRO_MS - 120.0;
+/// the intro stage (< 100) ends ~20 frames (+5 each) after the cover lifts
+const INTRO_END: f64 = COVER_OFF + 20.0 * 1000.0 / 60.0;
+/// outro: the mode transition fades to black at 0.6 per frame = 2778 ms
+const OUTRO_MS: f64 = 100.0 / 0.6 * 1000.0 / 60.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tier { Main, Play }
 
 /// What the menu wants the caller to do.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { None, Solo, Exit, Prev, Next, TogglePause, Stop }
+pub enum Action { None, Solo, Exit, Prev, Next, TogglePause, Stop, /// the Options button: toggle the options panel
+    Options }
 
 /// The track playing behind the menu.
 pub struct Track { pub path: PathBuf, pub bm: Beatmap, pub pcm: Arc<Vec<f32>>, pub preview_ms: f64 }
@@ -35,10 +43,23 @@ pub fn load_track(path: &Path) -> Option<Track> {
     Some(Track { path: path.to_path_buf(), bm, pcm, preview_ms })
 }
 
+/// "nekodex - circles!", the intro track stable plays first: the `bgm_welcome_circles` resource is an osz2 package
+/// with `circles.ogg` + its .osu (first timing point at 2558.8 ms = the intro length). `path` is not a real file.
+pub fn intro_track(res: &[&Resources]) -> Option<Track> {
+    let files = osu_assets::osz2::read(res.iter().find_map(|r| r.bytes("bgm_welcome_circles"))?)?;
+    let file = |ext: &str| files.iter().find(|(n, _)| n.ends_with(ext));
+    let (name, osu) = file(".osu")?;
+    let bm = osu_beatmap::parse(&String::from_utf8_lossy(osu));
+    let s = osu_audio::decode_ffmpeg(&file(bm.general.get("AudioFilename").map_or(".ogg", |f| f.as_str()))?.1)?;
+    let pcm = Arc::new(s.l.iter().zip(&s.r).flat_map(|(l, r)| [*l, *r]).collect());
+    let preview_ms = bm.general.get("PreviewTime").and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
+    Some(Track { path: PathBuf::from(name), bm, pcm, preview_ms })
+}
+
 /// Everything the menu reads from the audio side each frame.
 pub struct Audio<'a> { pub track: Option<&'a Track>, pub song_ms: f64, pub playing: bool }
 
-pub struct MenuSprites { logo: Sp, shock: Sp, flash: Option<Sp>, copyright: Option<Sp>, buttons: Vec<(&'static str, Tier, f32, Sp, Sp)>, bg: Arc<Image> }
+pub struct MenuSprites { logo: Sp, shock: Sp, flash: Option<Sp>, star: Option<Sp>, copyright: Option<Sp>, welcome: Option<Sp>, vis: Option<Sp>, buttons: Vec<(&'static str, Tier, f32, Sp, Sp)>, bg: Arc<Image> }
 
 impl MenuSprites {
     /// `bg_index` 1..=7: the `menu-background-N` JPEG used behind everything.
@@ -47,7 +68,7 @@ impl MenuSprites {
         let btn = |n: &'static str, t: Tier, y: f32| Some((n, t, y, get(&format!("menu-button-{n}"))?, get(&format!("menu-button-{n}-over"))?));
         let bg = res.iter().find_map(|r| r.image_any(&format!("menu-background-{bg_index}")).or_else(|| r.image_any("menu-background")))?;
         Some(Self {
-            logo: get("menu-osu")?, shock: get("menu-osu-shockwave")?, flash: get("menu-flash"), copyright: get("menu-copyright"),
+            logo: get("menu-osu")?, shock: get("menu-osu-shockwave")?, flash: get("menu-flash"), star: get("star2"), copyright: get("menu-copyright"), welcome: get("welcome_text"), vis: get("menu-vis"),
             buttons: [btn("play", Tier::Main, -125.0), btn("edit", Tier::Main, -60.0), btn("options", Tier::Main, 5.0), btn("exit", Tier::Main, 70.0),
                 btn("freeplay", Tier::Play, -92.5), btn("multiplayer", Tier::Play, -27.5), btn("back", Tier::Play, 37.5)].into_iter().collect::<Option<Vec<_>>>()?,
             bg: Arc::new(bg),
@@ -55,7 +76,36 @@ impl MenuSprites {
     }
 }
 
-struct Btn { vis: bool, since: f64, fade_in: f64, slide: f64, from_dx: f32, hover: f32 }
+/// Visible: fade in over `fade_in`, slide from `from_dx` to 0 over `slide`. Hidden: fade out over `fade_in`, slide from 0 to `from_dx` over `slide`.
+struct Btn { vis: bool, since: f64, fade_in: f64, slide: f64, from_dx: f32 }
+
+/// Button hover: HoverEffect = move to +20 x over 580 ms (OutElastic), HoverLost = back over 400 ms (OutCubic);
+/// both start from the current position (pSprite). The `-over` sprite copies those moves, FadeIn(30) on hover, FadeOut(500) on leave.
+#[derive(Clone, Copy, Default)]
+struct Hover { on: bool, since: f64, x0: f32, a0: f32, /// (x offset, over alpha) held after the collapse cleared the transforms
+    frozen: Option<(f32, f32)> }
+
+impl Hover {
+    fn dx(&self, now: f64) -> f32 {
+        if let Some(f) = self.frozen { return f.0 }
+        let t = (now - self.since) as f32;
+        if self.on { self.x0 + (20.0 - self.x0) * out_elastic(t / 580.0) } else { self.x0 * (1.0 - out_cubic(t / 400.0)) }
+    }
+    fn over_a(&self, now: f64) -> f32 {
+        if let Some(f) = self.frozen { return f.1 }
+        let t = (now - self.since) as f32;
+        if self.on { self.a0 + (1.0 - self.a0) * (t / 30.0).clamp(0.0, 1.0) } else { self.a0 * (1.0 - (t / 500.0).clamp(0.0, 1.0)) }
+    }
+    fn set(&mut self, on: bool, now: f64) { if on != self.on && self.frozen.is_none() { *self = Hover { on, since: now, x0: self.dx(now), a0: self.over_a(now), frozen: None } } }
+}
+
+/// Easing 7 (OutCubic) and 25 (OutElastic, period 0.3), t in 0..1.
+fn out_cubic(t: f32) -> f32 { let t = t.clamp(0.0, 1.0) - 1.0; t * t * t + 1.0 }
+fn out_elastic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t >= 1.0 { return 1.0 }
+    2f32.powf(-10.0 * t) * ((t - 0.075) * std::f32::consts::TAU / 0.3).sin() + 1.0
+}
 
 pub struct Menu {
     sp: MenuSprites,
@@ -65,6 +115,13 @@ pub struct Menu {
     logo_x: (f32, f32, f64, f64), // from, to, start ms, duration
     pop: f32,
     btn: Vec<Btn>,
+    hover: Vec<Hover>,
+    /// leave-menu collapse: (start, button kept)
+    collapse: Option<(f64, Option<usize>)>,
+    /// click flashes: (button, start, x offset at the click)
+    clicks: Vec<(usize, f64, f32)>,
+    /// game cursor alpha: FadeIn(100) when shown, FadeOut(300) when hidden
+    cursor_a: f32,
     bars: Vec<f32>,
     fft_off: usize,
     off_acc: f64,
@@ -81,6 +138,23 @@ pub struct Menu {
     exit_at: Option<f64>,
     /// last played music level (0..1), for the kiai-less glow
     level_smooth: f32,
+    /// `level_smooth` latched while the music plays (ghost logo alpha factor)
+    ghost_level: f32,
+    /// kiai time of the playing track (and not paused)
+    kiai: bool,
+    /// raw kiai flag of the timing point in effect last frame and the last star fountain
+    kiai_prev: bool,
+    fountain_at: f64,
+    stars: Vec<Star>,
+    rng: u64,
+    /// intro start (wall ms), see `start_intro`
+    intro: Option<f64>,
+    welcomed: bool,
+    /// exit animation of the logo: rotation (rad), alpha
+    rot: f32,
+    logo_a: f32,
+    /// when the bars start fading from blue to grey (200 ms)
+    vis_grey_at: f64,
 }
 
 fn tw(from: f32, to: f32, t0: f64, dur: f64, now: f64) -> f32 { from + (to - from) * ease_out(((now - t0) / dur.max(1.0)) as f32) }
@@ -129,17 +203,72 @@ pub fn levels(pcm: &[f32], song_ms: f64) -> (f32, f32) {
 }
 
 /// (phase 0..1 within the beat, beat index, beat length ms) from the map's uninherited timing points.
-pub fn beat(bm: &Beatmap, song_ms: f64) -> Option<(f32, i64, f64)> {
-    let tp = bm.timing_points.iter().filter(|p| p.uninherited && p.beat_length > 0.0).rev().find(|p| p.time <= song_ms).or_else(|| bm.timing_points.iter().find(|p| p.uninherited && p.beat_length > 0.0))?;
+/// Kiai at `song_ms`: effect bit 1 of the timing point in effect.
+/// One `star2` of the kiai fountain, in field units of the back layer: Scale 1 → `s1`, Fade 1 → 0 and
+/// Rotation `r0` → `r1` over `t0..t1` (all OutQuad), moved by the physics list while its transforms run:
+/// vy += 8·(1 + 80/100) per 60 fps frame, position += v·dt/1000, x velocity flips at the screen sides.
+struct Star { t0: f64, t1: f64, x: f32, y: f32, vx: f32, vy: f32, s1: f32, r0: f32, r1: f32 }
+
+pub fn kiai(bm: &Beatmap, song_ms: f64) -> bool { bm.timing_points.iter().rev().find(|p| p.time <= song_ms).is_some_and(|p| p.effects & 1 != 0) }
+
+/// (phase 0..1 within the beat, beat index, beat length ms, meter)
+pub fn beat(bm: &Beatmap, song_ms: f64) -> Option<(f32, i64, f64, i32)> {
+    // before the first timing point there is no beat
+    let tp = bm.timing_points.iter().filter(|p| p.uninherited && p.beat_length > 0.0).rev().find(|p| p.time < song_ms)?;
     let b = (song_ms - tp.time) / tp.beat_length;
-    Some(((b - b.floor()) as f32, b.floor() as i64, tp.beat_length))
+    Some(((b - b.floor()) as f32, b.floor() as i64, tp.beat_length, tp.meter.max(1)))
 }
 
 impl Menu {
     pub fn new(sp: MenuSprites, now: f64) -> Self {
-        let btn = sp.buttons.iter().map(|_| Btn { vis: false, since: now, fade_in: 0.0, slide: 0.0, from_dx: 0.0, hover: 0.0 }).collect();
-        Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, avg: 0.0, beat: i64::MIN,
-            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_down: false, prev_t: now, hover_logo: false, inputs: vec![], exit_at: None, level_smooth: 0.0 }
+        let btn = sp.buttons.iter().map(|_| Btn { vis: false, since: now, fade_in: 0.0, slide: 0.0, from_dx: 0.0 }).collect();
+        let hover = vec![Hover::default(); sp.buttons.len()];
+        Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, avg: 0.0, beat: i64::MIN,
+            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_down: false, prev_t: now, hover_logo: false, inputs: vec![], exit_at: None, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now }
+    }
+
+    /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
+    /// the menu appears at 2438 ms. Input is ignored until then.
+    pub fn start_intro(&mut self, now: f64) { self.intro = Some(now); self.welcomed = false; self.cursor_a = 0.0; self.vis_grey_at = now + COVER_OFF }
+
+    /// ms since the intro started, while it runs.
+    fn intro_t(&self, now: f64) -> Option<f64> { self.intro.map(|t| now - t).filter(|&t| t < INTRO_END + 500.0) }
+
+    /// Parallax ("MenuParallax", on by default) in screen px: the logo/button layer and the flash/shockwave layer are drawn at pos - (mouse - centre) / ratio / 60
+    /// field units (sprite managers draw at `pos - offset`); off during the intro stage.
+    fn parallax(&self, now: f64, mouse: (f32, f32), (w, h): (usize, usize)) -> (f32, f32) {
+        if self.intro.is_some_and(|t| now - t < INTRO_END) || !mouse.0.is_finite() { return (0.0, 0.0) }
+        ((mouse.0 - w as f32 / 2.0) / 60.0, (mouse.1 - h as f32 / 2.0) / 60.0)
+    }
+
+    /// Coming back to the menu (stable builds a new, idle menu each time): main tier, logo centred, no buttons.
+    pub fn reenter(&mut self, now: f64) {
+        (self.collapse, self.idle, self.tier, self.last_active, self.logo_x) = (None, true, Tier::Main, 0.0, (0.0, 0.0, now, 1.0));
+        self.hover.fill(Hover::default());
+        for b in &mut self.btn { *b = Btn { vis: false, since: now, fade_in: 0.0, slide: 0.0, from_dx: 0.0 } }
+    }
+
+    /// Uniform in [a, b) (System.Random-like).
+    fn rand(&mut self, a: f32, b: f32) -> f32 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        a + (b - a) * (self.rng >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    /// 100 star pairs from (100, 490) and (vw − 100, 490), the i-th starting i·10 ms from now; both stars of a pair share the transforms.
+    fn fountain(&mut self, now: f64, vw: f32) {
+        let dir = self.rand(-1.0, 2.0).floor(); // -1, 0 or 1
+        for i in 0..100 {
+            let t0 = now + i as f64 * 10.0;
+            let t1 = t0 + self.rand(300.0, 1300.0).floor() as f64;
+            let (s1, r0, r1) = (self.rand(1.0, 2.8), self.rand(-2.0, 2.0), self.rand(-2.0, 2.0));
+            for (x, sgn) in [(100.0, 1.0), (vw - 100.0, -1.0)] {
+                let vx = sgn * dir * (i as f32 - 50.0) / 50.0 * 450.0 + self.rand(-50.0, 50.0).floor();
+                let vy = self.rand(-800.0, -700.0).floor();
+                self.stars.push(Star { t0, t1, x, y: 490.0, vx, vy, s1, r0, r1 });
+            }
+        }
     }
 
     fn logo_x_at(&self, now: f64) -> f32 { tw(self.logo_x.0, self.logo_x.1, self.logo_x.2, self.logo_x.3, now) }
@@ -148,8 +277,8 @@ impl Menu {
         let tier = self.tier;
         for (i, b) in self.btn.iter_mut().enumerate() {
             let on = self.sp.buttons[i].1 == tier;
-            if on && !self.idle { *b = Btn { vis: true, since: now, fade_in: 80.0, slide: 200.0, from_dx: if forward { 15.0 } else { -30.0 }, hover: 0.0 } }
-            else if b.vis { *b = Btn { vis: false, since: now, fade_in: if instant { 0.0 } else { 160.0 }, slide: 0.0, from_dx: 0.0, hover: 0.0 } }
+            if on && !self.idle { *b = Btn { vis: true, since: now, fade_in: 80.0, slide: 200.0, from_dx: if forward { 15.0 } else { -30.0 } } }
+            else if b.vis { *b = Btn { vis: false, since: now, fade_in: if instant { 0.0 } else { 160.0 }, slide: 0.0, from_dx: 0.0 } }
         }
     }
 
@@ -159,12 +288,13 @@ impl Menu {
         let x = self.logo_x_at(now);
         if idle {
             self.logo_x = (x, 0.0, now, 2000.0);
-            for b in self.btn.iter_mut().filter(|b| b.vis) { *b = Btn { vis: false, since: now, fade_in: 500.0, slide: 0.0, from_dx: 0.0, hover: 0.0 } }
+            // FadeOut(500) and move 100 left over 2000 ms (OutQuad), into the logo returning to the centre
+            for b in self.btn.iter_mut().filter(|b| b.vis) { *b = Btn { vis: false, since: now, fade_in: 500.0, slide: 2000.0, from_dx: -100.0 } }
         } else {
             self.logo_x = (x, -120.0, now, 400.0);
             let tier = self.tier;
             for (i, b) in self.btn.iter_mut().enumerate() {
-                if self.sp.buttons[i].1 == tier { *b = Btn { vis: true, since: now, fade_in: 350.0, slide: 400.0, from_dx: -100.0, hover: 0.0 } }
+                if self.sp.buttons[i].1 == tier { *b = Btn { vis: true, since: now, fade_in: 350.0, slide: 400.0, from_dx: -100.0 } }
             }
         }
     }
@@ -181,55 +311,95 @@ impl Menu {
         let b = &self.btn[i];
         let t = now - b.since;
         if b.vis { ((t / b.fade_in.max(1.0)).clamp(0.0, 1.0) as f32, b.from_dx * (1.0 - ease_out((t / b.slide.max(1.0)) as f32))) }
-        else { (1.0 - (t / b.fade_in.max(1.0)).clamp(0.0, 1.0) as f32, 0.0) }
+        else { (1.0 - (t / b.fade_in.max(1.0)).clamp(0.0, 1.0) as f32, b.from_dx * ease_out((t / b.slide.max(1.0)) as f32)) }
     }
 
-    /// Advance the menu to `now` (ms of wall time). `mouse` in window pixels, `down` = left button, `keys` = characters pressed this frame (p, e, o, q, `\x1b` for escape).
+    /// The collapse first clears every affected sprite's transforms (`item2.…Clear()`), so a running hover move/fade stops where it is
+    /// (seen in a recording of stable: the hovered Exit keeps its +20 offset while sliding).
+    fn start_collapse(&mut self, now: f64, keep: Option<usize>) {
+        self.collapse = Some((now, keep));
+        for (i, h) in self.hover.iter_mut().enumerate() { if keep != Some(i) { h.frozen = Some((h.dx(now), h.over_a(now))) } }
+    }
+
+    /// `btn_vis` plus the leave-menu collapse: every button but the clicked one moves 50 left
+    /// (MoveToRelative, linear) and fades out, both over 100 ms; Exit runs it on all of them (hooked to the exit event).
+    fn btn_state(&self, i: usize, now: f64) -> (f32, f32) {
+        let (a, dx) = self.btn_vis(i, now);
+        match self.collapse {
+            Some((t0, keep)) if keep != Some(i) => { let f = ((now - t0) / 100.0).clamp(0.0, 1.0) as f32; (a * (1.0 - f), dx - 50.0 * f) }
+            _ => (a, dx),
+        }
+    }
+
+    /// Advance the menu to `now` (ms of wall time). `mouse` in window pixels, `buttons` = held mouse buttons (bit 0 left: clicks; any bit expands the cursor), `keys` = characters pressed this frame (p, e, o, q, `\x1b` for escape).
     /// Returns the sounds to play and the requested action.
-    pub fn update(&mut self, now: f64, mouse: (f32, f32), down: bool, keys: &[char], (w, h): (usize, usize), audio: &Audio) -> (Vec<&'static str>, Action) {
+    pub fn update(&mut self, now: f64, mouse: (f32, f32), buttons: i32, keys: &[char], (w, h): (usize, usize), audio: &Audio) -> (Vec<&'static str>, Action) {
         let ratio = h as f32 / 480.0;
         let dt = (now - self.prev_t).clamp(0.0, 100.0);
         let dtf = (dt / (1000.0 / 60.0)) as f32;
         self.prev_t = now;
         let mut sounds = vec![];
         let mut action = Action::None;
+        let it = self.intro_t(now);
+        if let Some(t) = it { if t >= 100.0 && !self.welcomed { self.welcomed = true; sounds.push("welcome") } }
+        let covered = it.is_some_and(|t| t < COVER_OFF);
         // activity: the mouse moved more than 5 px per frame or something was clicked
-        let moved = self.prev_mouse.0.is_finite() && ((mouse.0 - self.prev_mouse.0).powi(2) + (mouse.1 - self.prev_mouse.1).powi(2)).sqrt() > 5.0 * dtf.max(0.2);
-        if moved { self.last_active = now }
+        let gate = covered || self.exit_at.is_some();
+        let (buttons, keys) = if gate { (0, &[][..]) } else { (buttons, keys) };
+        let down = buttons & 1 != 0;
+        // the cursor is hidden while covered and in Exit mode; linear fades from the current alpha
+        self.cursor_a = if gate { (self.cursor_a - dt as f32 / 300.0).max(0.0) } else { (self.cursor_a + dt as f32 / 100.0).min(1.0) };
+        let moved = !gate && self.prev_mouse.0.is_finite() && ((mouse.0 - self.prev_mouse.0).powi(2) + (mouse.1 - self.prev_mouse.1).powi(2)).sqrt() > 5.0 * dtf.max(0.2);
+        // only refreshes the timer while awake: when idle, nothing but the logo (or P/E/O) brings the buttons back
+        if moved && !self.idle { self.last_active = now }
         let pressed = down && !self.prev_down;
-        if pressed { self.last_active = now }
         if self.last_active > 0.0 { self.set_idle(now - self.last_active > IDLE_MS, now) }
-        let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+        let par = self.parallax(now, mouse, (w, h));
+        let (cx, cy) = (w as f32 / 2.0 - par.0, h as f32 / 2.0 - par.1);
         let lx = self.logo_x_at(now);
         // hover pop of the logo
-        let logo_scale = 0.625 * (1.05 + self.pop);
+        // circular hit test with the logo's current scale (radius = scale · 300 · ratio / 2)
+        let logo_scale = 0.625 * (1.05 + self.pop - 0.05 * ease_out(self.v));
         let (dx, dy) = (mouse.0 - (cx + lx * ratio), mouse.1 - cy);
-        self.hover_logo = (dx * dx + dy * dy).sqrt() < logo_scale / 0.625 * 150.0 * ratio;
-        self.pop = if self.hover_logo || self.pop < 0.0 { (self.pop + 0.012 * dtf).min(0.1) } else { (self.pop - 0.012 * dtf).max(0.0) };
-        if self.exit_at.is_some() { self.pop -= 0.003 * dtf * 16.0 }
+        // no hover while the cursor is hidden (welcome sequence, exiting): sprites only get hover with a visible cursor
+        self.hover_logo = !gate && (dx * dx + dy * dy).sqrt() < logo_scale / 0.625 * 150.0 * ratio;
+        // exiting: the logo shrinks, turns and fades
+        if self.exit_at.is_some() { self.pop -= 0.003 * dtf; self.rot += 0.001 * dtf; self.logo_a -= 0.002 * dtf }
+        else { self.pop = if self.hover_logo || self.pop < 0.0 { (self.pop + 0.012 * dtf).min(0.1) } else { (self.pop - 0.012 * dtf).max(0.0) } }
         let click_btn = |n: &str| -> &'static str { match n { "play" => "menu-play-click", "edit" => "menu-edit-click", "freeplay" => "menu-freeplay-click", "multiplayer" => "menu-multiplayer-click", "back" => "menuback", _ => "menuhit" } };
         let activate = |this: &mut Self, name: &str, now: f64, sounds: &mut Vec<&'static str>, action: &mut Action| {
             sounds.push(click_btn(name));
+            let idx = this.sp.buttons.iter().position(|b| b.0 == name && b.1 == this.tier);
+            // click flash: buttons other than play/back leave a copy, additive (0,78,165), alpha 0.6, FadeOut(500), under the logo
+            if let Some(i) = idx.filter(|_| name != "play" && name != "back") { let dx = this.btn_state(i, now).1 + this.hover[i].dx(now); this.clicks.push((i, now, dx)) }
             match name {
                 "play" => this.goto(Tier::Play, now),
                 "back" => this.goto(Tier::Main, now),
-                "freeplay" => *action = Action::Solo,
-                "exit" => { this.exit_at = Some(now); *action = Action::Exit }
-                _ => {} // edit / options / multiplayer: not available
+                "freeplay" => { *action = Action::Solo; this.start_collapse(now, idx) }
+                "exit" => if this.exit_at.is_none() { this.exit_at = Some(now); this.start_collapse(now, None); sounds.push("seeya"); *action = Action::Exit },
+                // Opens the options panel (expanded)
+                "options" => *action = Action::Options,
+                _ => {} // edit / multiplayer: not available
             }
         };
-        // buttons: hover + click (front-most first)
+        // buttons: hover + click (front-most first). The logo (depth 0.98) is above the buttons (0.8), so it takes the mouse first.
         let mut clicked_btn = None;
+        let mut hovered = None;
         for i in (0..self.btn.len()).rev() {
-            let (a, ox) = self.btn_vis(i, now);
+            let (a, ox) = self.btn_state(i, now);
             let (_, tier, y, s, _) = &self.sp.buttons[i];
             let on = self.btn[i].vis && *tier == self.tier && a > 0.3;
-            let x0 = cx + (-100.0 + ox + self.btn[i].hover * 20.0) * ratio;
+            let x0 = cx + (-100.0 + ox + self.hover[i].dx(now)) * ratio;
             let (bw, bh) = (s.img.w as f32 / s.scale as f32 * 0.625 * ratio, s.img.h as f32 / s.scale as f32 * 0.625 * ratio);
-            let inside = on && mouse.0 >= x0 && mouse.0 < x0 + bw && mouse.1 >= cy + y * ratio && mouse.1 < cy + y * ratio + bh;
-            let target = if inside { 1.0 } else { 0.0 };
-            self.btn[i].hover += (target - self.btn[i].hover) * (1.0 - 0.5f32.powf(dtf * 2.0)).clamp(0.0, 1.0);
-            if inside && pressed && clicked_btn.is_none() { clicked_btn = Some(i) }
+            let inside = on && !self.hover_logo && hovered.is_none() && mouse.0 >= x0 && mouse.0 < x0 + bw && mouse.1 >= cy + y * ratio && mouse.1 < cy + y * ratio + bh;
+            if inside { hovered = Some(i) }
+            if inside && pressed { clicked_btn = Some(i) }
+        }
+        for i in 0..self.hover.len() {
+            let on = hovered == Some(i);
+            // OnHover sound: `menu-<name>-hover` (skin only), else "menuclick"
+            if on && !self.hover[i].on { sounds.push("menuclick") }
+            self.hover[i].set(on, now);
         }
         let logo_hit = self.hover_logo && pressed && clicked_btn.is_none();
         if let Some(i) = clicked_btn { let n = self.sp.buttons[i].0; activate(self, n, now, &mut sounds, &mut action) }
@@ -239,6 +409,8 @@ impl Menu {
             else { let n = if self.tier == Tier::Main { "play" } else { "freeplay" }; activate(self, n, now, &mut sounds, &mut action) }
         }
         for k in keys {
+            // idle: a button shortcut only wakes the menu (with "menuhit") and is consumed
+            if self.idle && matches!(k, 'p' | 'e' | 'o') { sounds.push("menuhit"); self.last_active = now; self.set_idle(false, now); continue }
             if self.tier == Tier::Main {
                 match k { 'p' => activate(self, "play", now, &mut sounds, &mut action), 'e' => activate(self, "edit", now, &mut sounds, &mut action), 'o' => activate(self, "options", now, &mut sounds, &mut action), 'q' | '\x1b' => activate(self, "exit", now, &mut sounds, &mut action), _ => {} }
             } else { match k { 'p' => activate(self, "freeplay", now, &mut sounds, &mut action), '\x1b' => activate(self, "back", now, &mut sounds, &mut action), _ => {} } }
@@ -255,13 +427,23 @@ impl Menu {
         self.prev_down = down;
 
         // --- audio reactive part ---
-        let (mut phase, mut bidx, mut blen, mut lvl, mut lr) = (0.5f32, 0i64, 500.0f64, 0.0f32, (0.0f32, 0.0f32));
+        // music not running (paused / stopped): the logo beats every 1000 ms of game time, and the level reads as
+        // num4 = 32768
+        let running = audio.playing && audio.track.is_some();
+        let (mut phase, mut bidx, mut blen, mut lvl, mut lr) = if running { (0.5f32, 0i64, 500.0f64, 0.0f32, (0.0f32, 0.0f32)) }
+            else { (((now % 1000.0) / 1000.0) as f32, (now / 1000.0) as i64, 1000.0, 0.5 * 0.8, (0.5, 0.5)) };
+        // index of the timing point in effect, for the heartbeat condition
+        let (mut tp_idx, mut meter) = (0, 4);
         if let (Some(tr), true) = (audio.track, audio.playing) {
-            if let Some((p, i, l)) = beat(&tr.bm, audio.song_ms) { (phase, bidx, blen) = (p, i, l) }
+            tp_idx = tr.bm.timing_points.iter().filter(|p| p.time <= audio.song_ms).count().saturating_sub(1);
+            if let Some((p, i, l, me)) = beat(&tr.bm, audio.song_ms) { (phase, bidx, blen, meter) = (p, i, l, me) }
             lr = levels(&tr.pcm, audio.song_ms);
+            self.kiai = kiai(&tr.bm, audio.song_ms);
             lvl = (lr.0 + lr.1) * 0.5 * 0.8;
             // spectrum bars: rotate the read offset by 50 bins every 10 ms, bars rise instantly and decay by 0.95 per frame
-            let fft = spectrum(&tr.pcm, audio.song_ms);
+            // FFT scaled: 2 during the intro, 1.6 after
+            let gain = if covered { 2.0 } else { 1.6 };
+            let fft: Vec<f32> = spectrum(&tr.pcm, audio.song_ms).into_iter().map(|v| v * gain).collect();
             self.off_acc += dt;
             let steps = (self.off_acc / 10.0) as usize;
             self.off_acc -= steps as f64 * 10.0;
@@ -278,24 +460,63 @@ impl Menu {
         let k = 0.5f32.powf(dtf);
         self.v = self.v * k + target * (1.0 - k);
         self.avg = self.avg * 0.9 + 0.1 * lvl;
-        self.level_smooth = self.level_smooth * 0.8 + 0.2 * (0.6 + ((lr.0 + lr.1) * 0.5 - 0.46).clamp(0.0, 1.0) * 0.4);
-        if audio.playing && audio.track.is_some() && bidx != self.beat {
-            if self.beat != i64::MIN { self.shocks.push((now, self.level_smooth)) }
-            let side = (bidx.rem_euclid(2)) as usize;
-            let l = if side == 0 { lr.0 } else { lr.1 };
-            self.flashes[side] = (now, ((2.0 * l * 32768.0 - 20000.0) / 45536.0).clamp(0.0, 1.0) / 2.0, blen.max(300.0));
+        // num4 = left + right peak level in 0..32768 each; 1 in kiai
+        if !(audio.playing && audio.track.is_some()) { self.kiai = false }
+        let num11 = if self.kiai { 1.0 } else { 0.6 + (((lr.0 + lr.1) * 32768.0 - 30000.0) / 35536.0).clamp(0.0, 1.0) * 0.4 };
+        self.level_smooth = self.level_smooth * 0.8 + 0.2 * num11;
+        // shortcut: stable fades the flashes out over 50 ms when the music stops; cut instantly
+        if !running { self.flashes = [(f64::MIN, 0.0, 300.0); 2] }
+        // kiai start: a star fountain, unless one fired < 500 ms ago or the song is > 500 ms past the timing point that starts it
+        let raw_kiai = audio.track.is_some_and(|tr| kiai(&tr.bm, audio.song_ms));
+        if raw_kiai != self.kiai_prev {
+            self.kiai_prev = raw_kiai;
+            let tp_time = audio.track.and_then(|tr| tr.bm.timing_points.iter().rev().find(|p| p.time <= audio.song_ms)).map_or(f64::MIN, |p| p.time);
+            if raw_kiai && now - self.fountain_at > 500.0 && (audio.song_ms - tp_time).abs() < 500.0 {
+                self.fountain(now, w as f32 / ratio);
+                self.fountain_at = now;
+            }
+        }
+        let vw = w as f32 / ratio;
+        for st in self.stars.iter_mut().filter(|st| now >= st.t0 && now <= st.t1) {
+            st.vy += 8.0 * dtf * 1.8;
+            st.x += st.vx * dt as f32 / 1000.0;
+            st.y += st.vy * dt as f32 / 1000.0;
+            if (st.x < 0.0 && st.vx < 0.0) || (st.x > vw && st.vx > 0.0) { st.vx = -st.vx }
+        }
+        self.stars.retain(|st| now <= st.t1);
+        // every change of the beat index: shockwave, and "heartbeat" while the cookie is hovered, once past the first timing point
+        // or 16 beats in
+        if bidx != self.beat {
+            if self.beat != i64::MIN {
+                self.shocks.push((now, self.level_smooth));
+                if self.hover_logo && (tp_idx > 0 || bidx >= 16) { sounds.push("heartbeat") }
+            }
+            if running {
+                // the ghost level only latches on audio beats
+                self.ghost_level = self.level_smooth;
+                // edge flashes: in kiai every beat, alternating left (even) / right (odd); otherwise both sides on each bar's first beat.
+                // Fade to the side's level over 64 ms, then out (InQuad) until max(300, beat length).
+                if self.kiai || (bidx % meter as i64 == 0 && bidx > 0) {
+                    for side in 0..2 {
+                        if self.kiai && bidx.rem_euclid(2) as usize != side { continue }
+                        let l = if side == 0 { lr.0 } else { lr.1 };
+                        self.flashes[side] = (now, ((2.0 * l * 32768.0 - 20000.0) / 45536.0).clamp(0.0, 1.0) / 2.0, blen.max(300.0));
+                    }
+                }
+            }
             self.beat = bidx;
         }
         self.shocks.retain(|s| now - s.0 < 1000.0);
+        self.clicks.retain(|c| now - c.1 < 500.0);
         // cursor history
-        self.inputs.push(Input { t: now as i32, x: mouse.0, y: mouse.1, keys: down as i32 });
+        self.inputs.push(Input { t: now as i32, x: mouse.0, y: mouse.1, keys: buttons });
         let cut = self.inputs.partition_point(|i| (i.t as f64) < now - 700.0);
         self.inputs.drain(..cut.saturating_sub(1));
         (sounds, action)
     }
 
     /// Fade-out progress once Exit was chosen (0..1).
-    pub fn exit_progress(&self, now: f64) -> Option<f32> { self.exit_at.map(|t| ((now - t) / 800.0).clamp(0.0, 1.0) as f32) }
+    pub fn exit_progress(&self, now: f64) -> Option<f32> { self.exit_at.map(|t| ((now - t) / OUTRO_MS).clamp(0.0, 1.0) as f32) }
 
     pub fn render(&self, now: f64, size: (usize, usize), sprites: &Sprites) -> Vec<u32> { self.draw(now, size, sprites).raster() }
 
@@ -307,70 +528,150 @@ impl Menu {
         // background: cover-fit the JPEG
         let bg = &self.sp.bg;
         let s = (w as f32 / bg.w as f32).max(h as f32 / bg.h as f32);
-        stretch(&mut cv, bg, cx, cy, bg.w as f32 * s, bg.h as f32 * s, false, 1.0, false);
+        // background parallax: a third of the menu's (/180), scaled 1.01 so the edges stay covered
+        let par = self.parallax(now, self.prev_mouse, (w, h));
+        let bs = if par != (0.0, 0.0) { 1.01 } else { 1.0 };
+        stretch(&mut cv, bg, cx - par.0 / 3.0, cy - par.1 / 3.0, bg.w as f32 * s * bs, bg.h as f32 * s * bs, false, 1.0, false);
+        let (cx, cy) = (cx - par.0, cy - par.1);
         let lx = self.logo_x_at(now);
         let (lcx, lcy) = (cx + lx * ratio, cy);
         let pop = self.pop;
-        let logo_s = 1.05 + pop - 0.05 * self.v;
+        // Scale = OutQuad(v) from 1.05 + pop to 1 + pop (= easing 4, quad out)
+        let logo_s = 1.05 + pop - 0.05 * ease_out(self.v);
         // edge flashes
         if let Some(f) = &self.sp.flash {
             for (side, &(t0, lvl, dur)) in self.flashes.iter().enumerate() {
                 let t = now - t0;
-                let a = if t < 64.0 { lvl * (t / 64.0) as f32 } else { lvl * (1.0 - ((t - 64.0) / (dur - 64.0)).clamp(0.0, 1.0) as f32).powi(2) };
+                let a = if t < 64.0 { lvl * (t / 64.0) as f32 } else { { let f = ((t - 64.0) / (dur - 64.0)).clamp(0.0, 1.0) as f32; lvl * (1.0 - f * f) } }; // fade out: easing 2 (InQuad)
                 if a <= 0.001 { continue }
                 let fw = f.img.w as f32 / f.scale as f32 * 0.625 * ratio;
+                // the flashes ignore the layer's parallax offset
                 let (px, flip) = if side == 0 { (fw / 2.0, true) } else { (w as f32 - fw / 2.0, false) };
                 // Y scale 4 so the 192 px tall image covers the screen height
-                stretch(&mut cv, &f.img, px, cy, fw, h as f32, flip, a, true);
+                stretch(&mut cv, &f.img, px, h as f32 / 2.0, fw, h as f32, flip, a, true);
             }
         }
-        // visualiser bars around the logo
-        let base_a = (1.0 - lx / -120.0 * 0.7) * 0.7;
-        let radius = (1.05 + 0.03 * (1.0 - self.v) + pop) * 150.0 * ratio;
+        // beat shockwaves: back layer at depth 0.2, i.e. under the visualiser, buttons and logo
+        for &(t0, lvl) in &self.shocks {
+            let f = ((now - t0) / 1000.0) as f32;
+            let sc = logo_s * (1.0 + 0.4 * ease_out(f));
+            blit_mode(&mut cv, &self.sp.shock, lcx, lcy, ratio, 0.625 * sc, (255, 255, 255), 0.1 * lvl * (1.0 - f), true);
+        }
+        // kiai stars (depth 1, above the other back-layer sprites), additive, parallax like the rest of the layer
+        if let Some(star) = &self.sp.star {
+            for st in self.stars.iter().filter(|st| now >= st.t0) {
+                let e = ease_out(((now - st.t0) / (st.t1 - st.t0)) as f32);
+                let (sc, rot) = (1.0 + (st.s1 - 1.0) * e, st.r0 + (st.r1 - st.r0) * e);
+                crate::skinned::sprite(&mut cv, star, st.x * ratio - par.0, st.y * ratio - par.1, ratio, 0.625 * sc, rot, (255, 255, 255), 1.0 - e, true);
+            }
+        }
+        for &(i, t0, dx) in &self.clicks {
+            let s = &self.sp.buttons[i].3;
+            let (bw, bh) = (s.img.w as f32 / s.scale as f32 * 0.625 * ratio, s.img.h as f32 / s.scale as f32 * 0.625 * ratio);
+            let (px, py) = (cx + (-100.0 + dx) * ratio + bw / 2.0, cy + self.sp.buttons[i].2 * ratio + bh / 2.0);
+            blit_mode(&mut cv, s, px, py, ratio, 0.625, (0, 78, 165), 0.6 * (1.0 - ((now - t0) / 500.0).clamp(0.0, 1.0) as f32), true);
+        }
+        let it = self.intro_t(now);
+        // draw order: during the intro the logo layer, then the black cover + welcome text, then the visualiser (above the cover);
+        // afterwards the visualiser, then the logo layer
+        let early = it.is_some_and(|t| t < INTRO_END);
+        if !early { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now) }
+        self.draw_logo_layer(&mut cv, now, cx, cy, lcx, lcy, ratio, logo_s);
+        if let Some(t) = it {
+            // cover: FadeOut(240) and welcome_text FadeOut(120) from 2438 ms
+            let fade = |d: f64| (1.0 - ((t - COVER_OFF) / d).clamp(0.0, 1.0)) as f32;
+            if fade(240.0) > 0.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], fade(240.0), false) }
+            if let Some(wt) = &self.sp.welcome {
+                // scale 0.9 + 0.0008 per frame, vector scale Y 0 -> 1 (ease out) over 200..600 ms, alpha 0 -> 1 over 1800 ms
+                // (a FadeIn from zero, linear)
+                let sc = 0.9 + 0.0008 * (t / (1000.0 / 60.0)) as f32;
+                let sy = ease_out(((t - 200.0) / 400.0) as f32);
+                let k = ratio * 0.625 * sc / wt.scale as f32;
+                let a = (t / 1800.0).clamp(0.0, 1.0) as f32 * fade(120.0);
+                if sy > 0.0 && a > 0.0 {
+                    cv.cmds.push(Cmd::Sprite { img: wt.img.clone(), cx, cy, w: wt.img.w as f32 * k, h: wt.img.h as f32 * k * sy, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
+                }
+            }
+        }
+        if early { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now) }
+        let exit_fade = self.exit_progress(now).unwrap_or(0.0);
+        // top / bottom bars: alpha 0 during the intro, FadeTo(0.4, 500) when the menu appears
+        let bar_a = it.map_or(0.4, |t| 0.4 * ((t - COVER_OFF) / 500.0).clamp(0.0, 1.0) as f32);
+        shade(&mut cv, 0, (54.0 * ratio) as usize, bar_a);
+        shade(&mut cv, h.saturating_sub((54.0 * ratio) as usize), h, bar_a);
+        // the ppy logo (`menu-copyright`) lives in the bars layer, drawn after the black cover, so it shows during the welcome sequence too
+        if let Some(c) = &self.sp.copyright {
+            let (cw, ch) = (c.img.w as f32 / c.scale as f32 * 0.625 * ratio, c.img.h as f32 / c.scale as f32 * 0.625 * ratio);
+            blit(&mut cv, c, 2.0 * ratio + cw / 2.0, h as f32 - 2.0 * ratio - ch / 2.0, ratio, 0.625, (255, 255, 255), 1.0);
+        }
+        if it.is_some_and(|t| t < COVER_OFF) { return cv }
+        // music controls
+        let vw = w as f32 / ratio;
+        for (k, kind) in [(136.0, 0), (116.0, 1), (96.0, 2), (76.0, 3), (56.0, 4)] { icon(&mut cv, kind, (vw - k) * ratio, 11.0 * ratio, 7.0 * ratio) }
+        // the cursor is hidden once exiting
+        if self.cursor_a > 0.0 {
+            let n = cv.cmds.len();
+            draw_cursor_inputs(&mut cv, sprites, &self.inputs, now as i32, ratio, |x, y| (x, y));
+            for c in &mut cv.cmds[n..] { match c { Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } => *alpha *= self.cursor_a } }
+        }
+        if exit_fade > 0.0 { shade(&mut cv, 0, h, exit_fade) }
+        cv
+    }
+
+    /// Spectrum bars: 1024 `menu-vis` sprites, CentreLeft at the logo edge, rotated outwards, vector scale (level, 0.5), additive, (0,114,255) fading to (128,128,160).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_bars(&self, cv: &mut Canvas, lcx: f32, lcy: f32, ratio: f32, lx: f32, pop: f32, it: Option<f64>, now: f64) {
+        // bars are created (0,114,255); the menu fades them to (128,128,160) over 200 ms when it loads, or on the intro's cover lift
+        let g = ((now - self.vis_grey_at) / 200.0).clamp(0.0, 1.0) as f32;
+        let rgb = [128.0 * g, 114.0 + 14.0 * g, 255.0 - 95.0 * g].map(|c| c / 255.0);
+        // alpha 0.2 * t / 2558 during the intro stage, (1 - x / -120 * 0.7) * 0.7 after (kiai-less); radius +8 while covered
+        let base_a = match it { Some(t) if t < INTRO_END => 0.2 * (t / INTRO_MS) as f32, _ => (1.0 - lx / -120.0 * 0.7) * if self.kiai { 1.0 } else { 0.7 } };
+        // InQuad(1 - v) from 1.05 + pop to 1.08 + pop (= easing 3)
+        let radius = ((1.05 + 0.03 * (1.0 - self.v).powi(2) + pop) * 150.0 + if it.is_some_and(|t| t < COVER_OFF) { 8.0 } else { 0.0 }) * ratio;
+        let vis = self.sp.vis.as_ref();
         for (i, &lv) in self.bars.iter().enumerate() {
             if lv < 0.01 { continue }
             let a = (base_a * 0.4 * ((lv - 0.04) / 0.08).clamp(0.0, 1.0)).max(0.0);
             if a <= 0.0 { continue }
             let ang = std::f32::consts::TAU * (0.4 + i as f32 / BARS as f32 * 4.0);
             let (c, s) = (ang.cos(), ang.sin());
-            let len = lv * 115.0 * 0.625 * ratio;
             let (x0, y0) = (lcx + c * radius, lcy + s * radius);
-            line_add(&mut cv, x0, y0, x0 + c * len, y0 + s * len, (128, 128, 160), a);
+            match vis {
+                Some(v) => {
+                    let k = ratio * 0.625 / v.scale as f32;
+                    let (bw, bh) = (v.img.w as f32 * k * lv, v.img.h as f32 * k * 0.5);
+                    cv.cmds.push(Cmd::Sprite { img: v.img.clone(), cx: x0 + c * bw / 2.0, cy: y0 + s * bw / 2.0, w: bw, h: bh, ang, uv: [0.0, 0.0, 1.0, 1.0], tint: rgb, alpha: a, additive: true });
+                }
+                None => { let len = lv * 115.0 * 0.625 * ratio; line_add(cv, x0, y0, x0 + c * len, y0 + s * len, rgb.map(|c| (c * 255.0).round() as u8).into(), a) }
+            }
         }
+    }
+
+    /// Buttons, shockwaves and the logo.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_logo_layer(&self, cv: &mut Canvas, now: f64, cx: f32, cy: f32, lcx: f32, lcy: f32, ratio: f32, logo_s: f32) {
         // buttons (behind the logo)
         for i in 0..self.btn.len() {
-            let (a, ox) = self.btn_vis(i, now);
+            let (a, ox) = self.btn_state(i, now);
             if a <= 0.0 { continue }
             let (_, _, y, s, over) = &self.sp.buttons[i];
-            let hov = self.btn[i].hover;
+            let hov = &self.hover[i];
             let (bw, bh) = (s.img.w as f32 / s.scale as f32 * 0.625 * ratio, s.img.h as f32 / s.scale as f32 * 0.625 * ratio);
-            let x0 = cx + (-100.0 + ox + hov * 20.0) * ratio;
+            let x0 = cx + (-100.0 + ox + hov.dx(now)) * ratio;
             let (px, py) = (x0 + bw / 2.0, cy + y * ratio + bh / 2.0);
-            blit(&mut cv, s, px, py, ratio, 0.625, (255, 255, 255), a * (1.0 - hov));
-            blit(&mut cv, over, px, py, ratio, 0.625, (255, 255, 255), a * hov);
+            // the `-over` sprite (depth 0.81) is drawn over the normal one, which stays at full alpha
+            blit(cv, s, px, py, ratio, 0.625, (255, 255, 255), a);
+            blit(cv, over, px, py, ratio, 0.625, (255, 255, 255), a * hov.over_a(now));
         }
-        // shockwaves + logo
-        for &(t0, lvl) in &self.shocks {
-            let f = ((now - t0) / 1000.0) as f32;
-            let sc = logo_s * (1.0 + 0.4 * ease_out(f));
-            blit_mode(&mut cv, &self.sp.shock, lcx, lcy, ratio, 0.625 * sc, (255, 255, 255), 0.1 * lvl * (1.0 - f), true);
-        }
-        let exit_fade = self.exit_progress(now).unwrap_or(0.0);
-        blit(&mut cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * logo_s, (255, 255, 255), 1.0 - exit_fade);
-        // top / bottom bars (black, alpha 0.4) + footer logo
-        shade(&mut cv, 0, (54.0 * ratio) as usize, 0.4);
-        shade(&mut cv, h.saturating_sub((54.0 * ratio) as usize), h, 0.4);
-        if let Some(c) = &self.sp.copyright {
-            let (cw, ch) = (c.img.w as f32 / c.scale as f32 * 0.625 * ratio, c.img.h as f32 / c.scale as f32 * 0.625 * ratio);
-            blit(&mut cv, c, 2.0 * ratio + cw / 2.0, h as f32 - 2.0 * ratio - ch / 2.0, ratio, 0.625, (255, 255, 255), 1.0);
-        }
-        // music controls
-        let vw = w as f32 / ratio;
-        for (k, kind) in [(136.0, 0), (116.0, 1), (96.0, 2), (76.0, 3), (56.0, 4)] { icon(&mut cv, kind, (vw - k) * ratio, 11.0 * ratio, 7.0 * ratio) }
-        // cursor
-        draw_cursor_inputs(&mut cv, sprites, &self.inputs, now as i32, ratio, |x, y| (x, y));
-        if exit_fade > 0.0 { shade(&mut cv, 0, h, exit_fade) }
-        cv
+        // logo (the shockwaves are in the back layer, see `draw`)
+        blit_rot(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * logo_s, self.rot, (255, 255, 255), self.logo_a.max(0.0));
+        // ghost logo (second `menu-osu`, depth 0.981 above the logo): fades out and grows as the beat value v rises,
+        // alpha OutQuad(v) from 0.4 (0.1 in kiai) to 0 times the smoothed level, scale OutQuad(v) from 1.05 + pop to 1.08 + pop, additive in kiai.
+        // Its alpha is set absolutely every frame, so the exit fade does not apply (the rotation does).
+        let e = ease_out(self.v);
+        let ga = if self.kiai { 0.1 } else { 0.4 } * (1.0 - e) * self.ghost_level;
+        let gs = 1.05 + self.pop + 0.03 * e;
+        crate::skinned::sprite(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * gs, self.rot, (255, 255, 255), ga, self.kiai);
     }
 }
 
@@ -406,4 +707,132 @@ fn icon(cv: &mut Canvas, kind: i32, cx: f32, cy: f32, r: f32) {
         _ => [&tri_r(-0.9)[..], &rect(0.7, -1.0, 1.0, 1.0)].concat(),
     };
     cv.cmds.push(Cmd::Tris { pts, rgb: [255.0; 3], alpha: 1.0, additive: false });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_menu_wakes_only_on_logo_click() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        let audio = Audio { track: None, song_ms: 0.0, playing: false };
+        let size = (1280, 720);
+        // sweep the mouse and click away from the logo: still idle
+        for i in 0..60 { m.update(i as f64 * 16.0, (50.0 + i as f32 * 20.0, 700.0), (i % 10 == 5) as i32, &[], size, &audio); }
+        assert!(m.idle);
+        m.update(1000.0, (640.0, 360.0), 0, &[], size, &audio);
+        let (sounds, action) = m.update(1016.0, (640.0, 360.0), 1, &[], size, &audio);
+        assert!(!m.idle);
+        assert_eq!((sounds, action), (vec!["menuhit"], Action::None));
+        // after the logo moved left, a click where it overlaps the Play button hits the logo (Play tier), not the button underneath
+        for i in 0..40 { m.update(1032.0 + i as f64 * 16.0, (565.0, 210.0), 0, &[], size, &audio); }
+        assert_eq!(m.tier, Tier::Main);
+        assert!(m.hover.iter().all(|h| !h.on), "button hovered through the logo");
+        let (sounds, _) = m.update(1700.0, (565.0, 210.0), 1, &[], size, &audio);
+        assert_eq!((m.tier, sounds), (Tier::Play, vec!["menu-play-click"]));
+    }
+
+    #[test]
+    fn exit_collapses_buttons() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        let audio = Audio { track: None, song_ms: 0.0, playing: false };
+        let size = (1280, 720);
+        m.update(0.0, (640.0, 360.0), 0, &[], size, &audio);
+        m.update(16.0, (640.0, 360.0), 1, &[], size, &audio); // wake
+        for i in 0..40 { m.update(32.0 + i as f64 * 16.0, (640.0, 700.0), 0, &[], size, &audio); }
+        let exit = m.sp.buttons.iter().position(|b| b.0 == "exit").unwrap();
+        assert!(m.btn_state(exit, 700.0).0 > 0.99);
+        let (_, action) = m.update(700.0, (640.0, 700.0), 0, &['q'], size, &audio);
+        assert_eq!(action, Action::Exit);
+        assert_eq!(m.clicks.len(), 1);
+        // the cursor fades out over 300 ms; a hovered button's offset stays where the collapse froze it
+        assert!(m.hover.iter().all(|h| h.frozen.is_some()));
+        m.hover[exit].frozen = Some((20.0, 1.0));
+        for i in 1..=9 { m.update(700.0 + i as f64 * 16.0, (640.0, 700.0), 0, &[], size, &audio); }
+        assert!((m.cursor_a - 0.52).abs() < 0.03, "{}", m.cursor_a); // 144 ms in
+        for i in 10..=20 { m.update(700.0 + i as f64 * 16.0, (640.0, 700.0), 0, &[], size, &audio); }
+        assert_eq!(m.cursor_a, 0.0);
+        assert_eq!(m.hover[exit].dx(1000.0), 20.0);
+        for i in 0..m.btn.len() {
+            let (a, dx) = m.btn_state(i, 800.0);
+            assert!(a == 0.0 && (dx - -50.0).abs() < 1e-3 || m.sp.buttons[i].1 != Tier::Main, "button {i}: {a} {dx}");
+        }
+    }
+
+    #[test]
+    fn paused_pulse_heartbeat_and_no_intro_hover() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        m.start_intro(0.0);
+        let paused = Audio { track: None, song_ms: 0.0, playing: false };
+        let size = (1280, 720);
+        // hovering the cookie under the welcome cover: no hover, no pop
+        for i in 0..60 { m.update(i as f64 * 16.0, (640.0, 360.0), 0, &[], size, &paused); }
+        assert!(!m.hover_logo && m.pop == 0.0);
+        // after the intro, music paused, cursor on the cookie: a shockwave and a heartbeat every second once 16 s in
+        let (mut shocks, mut beats) = (0, 0);
+        let mut t = 3000.0;
+        while t < 20000.0 {
+            let before = m.beat;
+            let (sounds, _) = m.update(t, (640.0, 360.0), 0, &[], size, &paused);
+            if m.beat != before { shocks += 1; assert!(m.shocks.last().is_some_and(|s| s.0 == t)) }
+            beats += sounds.iter().filter(|s| **s == "heartbeat").count();
+            t += 16.0;
+        }
+        assert!(m.hover_logo);
+        assert_eq!(shocks, 17);
+        assert_eq!(beats, 4); // beats 16..=19
+    }
+
+    #[test]
+    fn kiai_fountain_and_flashes() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let Some(track) = intro_track(&b) else { return eprintln!("skip: no ffmpeg") };
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        // circles!: BPM 184 from 2558.8 ms, kiai from 12993 ms
+        let (mut left, mut right, mut both, mut spawned) = (0, 0, 0, 0);
+        let mut t = 0.0;
+        while t < 4000.0 {
+            let song = 10500.0 + t;
+            let f0 = m.flashes.map(|f| f.0);
+            let n = m.stars.len();
+            m.update(t, (640.0, 700.0), 0, &[], (1280, 720), &Audio { track: Some(&track), song_ms: song, playing: true });
+            spawned += m.stars.len().saturating_sub(n);
+            let (l, r) = (m.flashes[0].0 != f0[0], m.flashes[1].0 != f0[1]);
+            if song < 12993.0 { if l || r { assert!(l && r, "outside kiai both sides flash together"); both += 1 } }
+            else { assert!(!(l && r), "kiai alternates"); left += l as i32; right += r as i32 }
+            t += 16.0;
+        }
+        assert_eq!(spawned, 200);
+        assert!(both >= 1 && left >= 2 && right >= 2 && (left - right).abs() <= 1, "{both} {left} {right}");
+    }
+
+    #[test]
+    fn hover_easing_ends() {
+        let mut h = Hover::default();
+        h.set(true, 0.0);
+        assert!((h.dx(580.0) - 20.0).abs() < 1e-4 && h.dx(100.0) > 20.0, "elastic overshoot");
+        h.set(false, 1000.0);
+        assert!((h.dx(1000.0) - 20.0).abs() < 1e-4 && h.dx(1400.0).abs() < 1e-4);
+        assert!((h.over_a(1000.0) - 1.0).abs() < 1e-4 && h.over_a(1500.0) == 0.0);
+    }
 }

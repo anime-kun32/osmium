@@ -8,8 +8,12 @@ pub mod gpu;
 pub mod window;
 pub mod hitcircle;
 pub mod menu;
+pub mod notice;
+pub mod options;
+pub mod select;
 pub mod skinned;
 pub mod slider_body;
+pub mod volume;
 use osu_beatmap::{difficulty, judge::{self, Input, Judged, Part}, slider::SliderInfo, stacking, Beatmap, Kind};
 
 const BG: u32 = 0x00_10_10_18;
@@ -26,7 +30,37 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     results: Vec<Option<(i32, i32)>>,
     /// per slider: time its head was hit
     head_hit: Vec<Option<i32>>,
-    mods: i32, span: (i32, i32), preempt: i32, fade_in: i32, radius: f32, stack_offset: f32, windows: (i32, i32, i32) }
+    mods: i32, span: (i32, i32), preempt: i32, fade_in: i32, radius: f32, stack_offset: f32, windows: (i32, i32, i32),
+    /// kiai sections [on, off) from the effective timing point (effect bit 1)
+    kiai: Vec<(i32, i32)>,
+    /// beat events inside kiai: (time, flash length `beatLength * 0.75 * 100 / rate`),
+    kiai_beats: Vec<(i32, i32)> }
+
+/// Kiai sections and the kiai beat events. A beat event fires when `floor((t - tp.time) / beatLength)` changes,
+/// i.e. on every beat of the uninherited point in effect and when a new one starts.
+fn kiai_timeline(bm: &Beatmap, mods: i32, last: i32) -> (Vec<(i32, i32)>, Vec<(i32, i32)>) {
+    let mut kiai: Vec<(i32, i32)> = vec![];
+    for p in &bm.timing_points {
+        let on = p.effects & 1 != 0;
+        match kiai.last_mut() {
+            Some(k) if k.1 == i32::MAX => if !on { k.1 = p.time as i32 },
+            _ => if on { kiai.push((p.time as i32, i32::MAX)) },
+        }
+    }
+    let rate = if mods & 0x240 != 0 { 150.0 } else if mods & 0x100 != 0 { 75.0 } else { 100.0 };
+    let red: Vec<_> = bm.timing_points.iter().filter(|p| p.uninherited && p.beat_length > 0.0).collect();
+    let mut beats = vec![];
+    for (i, p) in red.iter().enumerate() {
+        let end = red.get(i + 1).map_or(last as f64 + 1000.0, |n| n.time);
+        let mut bt = p.time;
+        while bt < end {
+            let t = bt.ceil() as i32;
+            if kiai.iter().any(|k| (k.0..k.1).contains(&t)) { beats.push((t, (p.beat_length * 0.75 * 100.0 / rate) as i32)) }
+            bt += p.beat_length;
+        }
+    }
+    (kiai, beats)
+}
 
 type Derived = (Vec<Option<(i32, i32)>>, Vec<Option<i32>>, Vec<Vec<judge::SpinSample>>);
 
@@ -68,8 +102,11 @@ impl Scene {
         }).collect();
         let (results, head_hit, spins) = derive(objs.len(), &judged);
         let span = (objs.first().map_or(0, |o| o.start), objs.iter().map(|o| o.end).max().unwrap_or(0));
-        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50) }
+        let (kiai, kiai_beats) = kiai_timeline(bm, mods, span.1);
+        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats }
     }
+
+    pub fn kiai_at(&self, t: i32) -> bool { self.kiai.iter().any(|k| (k.0..k.1).contains(&t)) }
 
     /// Replace the judging result (live play: a new snapshot every frame).
     pub fn update(&mut self, judged: Judged) {
@@ -182,6 +219,16 @@ mod tests {
 
     fn bm() -> Beatmap {
         osu_beatmap::parse("osu file format v14\n[General]\nStackLeniency: 0.7\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\nApproachRate:9\nSliderMultiplier:1\nSliderTickRate:1\n[TimingPoints]\n0,1000,4,1,0,100,1,0\n[HitObjects]\n256,192,2000,1,0,0:0:0:0:\n100,100,3000,2,0,L|200:100,1,100\n")
+    }
+
+    #[test]
+    fn kiai_sections_and_beats() {
+        // kiai on at 1000 (red line), off at 2500 (green line); 500 ms beats
+        let bm = osu_beatmap::parse("osu file format v14\n[TimingPoints]\n0,500,4,1,0,100,1,0\n1000,500,4,1,0,100,1,1\n2500,-100,4,1,0,100,0,0\n[HitObjects]\n256,192,3000,1,0,0:0:0:0:\n");
+        let (k, b) = kiai_timeline(&bm, 0, 3000);
+        assert_eq!(k, vec![(1000, 2500)]);
+        assert_eq!(b, vec![(1000, 375), (1500, 375), (2000, 375)]);
+        assert_eq!(kiai_timeline(&bm, 0x40, 3000).1[0], (1000, 250), "DT shortens the flash");
     }
 
     #[test]

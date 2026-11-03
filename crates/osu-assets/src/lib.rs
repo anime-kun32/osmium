@@ -1,5 +1,7 @@
 //! Reads stable's built-in assets (default skin, samples, fonts, GLSL) from the user's own install at runtime.
 //! They live as a .NET `.resources` blob embedded in `osu!ui.dll` / `osu!gameplay.dll` / `osu!seasonal.dll`; nothing is copied or shipped.
+pub mod loc;
+pub mod osz2;
 use std::{collections::HashMap, fs, io, path::{Path, PathBuf}};
 
 const MAGIC: [u8; 4] = [0xCE, 0xCA, 0xEF, 0xBE];
@@ -28,15 +30,27 @@ impl Resources {
     /// Open a DLL/EXE and parse the first embedded `.resources` blob (ResourceReader v2 layout).
     /// shortcut: finds the blob by scanning for its 0xBEEFCACE magic instead of walking the CLI manifest-resource table; fine for stable's DLLs (one blob each).
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
-        let data = std::fs::read(path)?;
-        let bad = || io::Error::new(io::ErrorKind::InvalidData, "no valid .resources blob");
+        Self::all(std::fs::read(path)?).into_iter().next().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no valid .resources blob"))
+    }
+
+    /// Every valid `.resources` blob in a PE image (found by their magic).
+    pub fn all(data: Vec<u8>) -> Vec<Self> {
+        let mut found = vec![];
         let mut from = 0;
         while let Some(i) = data[from..].windows(4).position(|w| w == MAGIC) {
             let base = from + i;
-            if let Some(entries) = Self::parse(&data, base) { return Ok(Self { data, entries }) }
+            if let Some(entries) = Self::parse(&data, base) { found.push(entries) }
             from = base + 1;
         }
-        Err(bad())
+        found.into_iter().map(|entries| Self { data: data.clone(), entries }).collect()
+    }
+
+    /// A string entry (type code 1: 7-bit length + UTF-8).
+    pub fn string(&self, name: &str) -> Option<String> {
+        let &(s, _) = self.entries.get(name)?;
+        let mut c = Cur { b: &self.data, p: s };
+        let n = c.v7()?;
+        String::from_utf8(self.data.get(c.p..c.p + n)?.to_vec()).ok()
     }
 
     fn parse(d: &[u8], base: usize) -> Option<HashMap<String, (usize, usize)>> {

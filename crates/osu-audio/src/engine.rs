@@ -1,7 +1,7 @@
 //! Real-time output: a mixer thread streams 44.1 kHz stereo f32 to `pw-cat` (or `paplay` / `aplay`), paced by the wall clock.
 //! The game clock is derived from the same wall clock minus the assumed output latency (`OSU_AUDIO_LATENCY` ms, default 100), so what is seen matches what is heard.
 //! shortcut: no access to the device's real playback position (no cpal: alsa headers are not installed), so a constant latency is assumed.
-use crate::{Hit, LoopSpec, Sample, RATE};
+use crate::{gain, Hit, LoopSpec, Sample, EFFECT, MUSIC, RATE};
 use std::{collections::HashMap, io::Write, process::{Child, Command, Stdio}, sync::{mpsc, Arc}, thread, time::{Duration, Instant}};
 
 const CHUNK: usize = 256;
@@ -14,6 +14,7 @@ struct LoopVoice { s: Arc<Sample>, vol: f32, rate: f32, phase: f64 }
 /// Sums the music and the active hit sounds / loops into interleaved stereo.
 pub struct Mixer {
     music: Option<Arc<Vec<f32>>>,
+    pub music_vol: f32,
     /// song time (ms) of the first output frame
     song_ms0: f64,
     frame: u64,
@@ -22,7 +23,7 @@ pub struct Mixer {
 }
 
 impl Mixer {
-    pub fn new(music: Option<Arc<Vec<f32>>>, song_ms0: f64) -> Self { Self { music, song_ms0, frame: 0, voices: vec![], loops: HashMap::new() } }
+    pub fn new(music: Option<Arc<Vec<f32>>>, song_ms0: f64) -> Self { Self { music, music_vol: 1.0, song_ms0, frame: 0, voices: vec![], loops: HashMap::new() } }
 
     /// Starts at the next rendered frame.
     pub fn play(&mut self, h: &Hit) {
@@ -43,15 +44,16 @@ impl Mixer {
     pub fn render(&mut self, out: &mut [f32]) {
         out.fill(0.0);
         let n = out.len() / 2;
+        let (mg, eg) = (self.music_vol * gain(MUSIC), gain(EFFECT));
         if let Some(m) = &self.music {
             for i in 0..n {
                 let idx = ((self.song_ms0 + (self.frame + i as u64) as f64 * 1000.0 / RATE as f64) * RATE as f64 / 1000.0).floor();
-                if idx >= 0.0 && (idx as usize) * 2 + 1 < m.len() { out[i * 2] = m[idx as usize * 2]; out[i * 2 + 1] = m[idx as usize * 2 + 1] }
+                if idx >= 0.0 && (idx as usize) * 2 + 1 < m.len() { out[i * 2] = m[idx as usize * 2] * mg; out[i * 2 + 1] = m[idx as usize * 2 + 1] * mg }
             }
         }
         for v in &mut self.voices {
             let k = (v.s.l.len() - v.pos).min(n);
-            for i in 0..k { out[i * 2] += v.s.l[v.pos + i] * v.gl; out[i * 2 + 1] += v.s.r[v.pos + i] * v.gr }
+            for i in 0..k { out[i * 2] += v.s.l[v.pos + i] * v.gl * eg; out[i * 2 + 1] += v.s.r[v.pos + i] * v.gr * eg }
             v.pos += k;
         }
         self.voices.retain(|v| v.pos < v.s.l.len());
@@ -61,8 +63,8 @@ impl Mixer {
             for i in 0..n {
                 let (a, f) = (l.phase as usize % len, (l.phase - l.phase.floor()) as f32);
                 let b = (a + 1) % len;
-                out[i * 2] += (l.s.l[a] * (1.0 - f) + l.s.l[b] * f) * l.vol;
-                out[i * 2 + 1] += (l.s.r[a] * (1.0 - f) + l.s.r[b] * f) * l.vol;
+                out[i * 2] += (l.s.l[a] * (1.0 - f) + l.s.l[b] * f) * l.vol * eg;
+                out[i * 2 + 1] += (l.s.r[a] * (1.0 - f) + l.s.r[b] * f) * l.vol * eg;
                 l.phase += l.rate as f64;
             }
         }
@@ -70,7 +72,7 @@ impl Mixer {
     }
 }
 
-enum Cmd { Hits(Vec<Hit>), Loops(Vec<LoopSpec>), DropMusic, Stop }
+enum Cmd { Hits(Vec<Hit>), Loops(Vec<LoopSpec>), DropMusic, MusicVolume(f32), Stop }
 
 pub struct Engine {
     tx: mpsc::Sender<Cmd>,
@@ -104,7 +106,7 @@ impl Engine {
                 let target = ((t0.elapsed().as_secs_f64() * 1000.0 + LEAD_MS) * RATE as f64 / 1000.0) as u64;
                 while produced + CHUNK as u64 <= target {
                     while let Ok(c) = rx.try_recv() {
-                        match c { Cmd::Hits(h) => h.iter().for_each(|h| mixer.play(h)), Cmd::Loops(l) => mixer.set_loops(l), Cmd::DropMusic => mixer.music = None, Cmd::Stop => break 'run }
+                        match c { Cmd::Hits(h) => h.iter().for_each(|h| mixer.play(h)), Cmd::Loops(l) => mixer.set_loops(l), Cmd::DropMusic => mixer.music = None, Cmd::MusicVolume(v) => mixer.music_vol = v, Cmd::Stop => break 'run }
                     }
                     mixer.render(&mut buf);
                     produced += CHUNK as u64;
@@ -115,7 +117,7 @@ impl Engine {
                 }
                 thread::sleep(Duration::from_millis(1));
                 while let Ok(c) = rx.try_recv() {
-                    match c { Cmd::Hits(h) => h.iter().for_each(|h| mixer.play(h)), Cmd::Loops(l) => mixer.set_loops(l), Cmd::DropMusic => mixer.music = None, Cmd::Stop => break 'run }
+                    match c { Cmd::Hits(h) => h.iter().for_each(|h| mixer.play(h)), Cmd::Loops(l) => mixer.set_loops(l), Cmd::DropMusic => mixer.music = None, Cmd::MusicVolume(v) => mixer.music_vol = v, Cmd::Stop => break 'run }
                 }
             }
             drop(sink);
@@ -129,6 +131,8 @@ impl Engine {
 
     pub fn hits(&self, h: Vec<Hit>) { if !h.is_empty() { let _ = self.tx.send(Cmd::Hits(h)); } }
     pub fn loops(&self, l: Vec<LoopSpec>) { let _ = self.tx.send(Cmd::Loops(l)); }
+    /// Music gain 0..1 (hit sounds keep theirs).
+    pub fn music_volume(&self, v: f32) { let _ = self.tx.send(Cmd::MusicVolume(v)); }
     /// Silence the music (failing).
     pub fn drop_music(&self) { let _ = self.tx.send(Cmd::DropMusic); }
     pub fn stop(&mut self) { let _ = self.tx.send(Cmd::Stop); if let Some(j) = self.join.take() { let _ = j.join(); } }
@@ -156,9 +160,11 @@ mod tests {
         m.play(&hit);
         let mut out = vec![0f32; 1000 * 2];
         m.render(&mut out);
-        assert_eq!((out[0], out[1]), (0.25, 0.25)); // hit over silence
+        // levels scaled by the default user volumes (effect / music 80 %)
+        let (eg, mg) = (gain(EFFECT), gain(MUSIC));
+        assert_eq!((out[0], out[1]), (0.25 * eg, 0.25 * eg)); // hit over silence
         assert_eq!(out[440 * 2], 0.0);
-        assert_eq!((out[441 * 2], out[441 * 2 + 1]), (0.5, -0.5));
+        assert_eq!((out[441 * 2], out[441 * 2 + 1]), (0.5 * mg, -0.5 * mg));
         assert_eq!(m.voices.len(), 0);
     }
 
@@ -169,7 +175,7 @@ mod tests {
         m.set_loops(vec![LoopSpec { key: (3, 0), s: s.clone(), vol: 0.5, rate: 1.0 }]);
         let mut out = vec![0f32; 4 * 2];
         m.render(&mut out);
-        assert_eq!(&out[..4], &[0.5, 0.5, 0.0, 0.0]);
+        assert_eq!(&out[..4], &[0.5 * gain(EFFECT), 0.5 * gain(EFFECT), 0.0, 0.0]);
         m.set_loops(vec![]);
         m.render(&mut out);
         assert!(out.iter().all(|v| *v == 0.0));

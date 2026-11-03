@@ -11,15 +11,17 @@ pub enum Cmd {
     Sprite { img: Arc<Image>, cx: f32, cy: f32, w: f32, h: f32, ang: f32, uv: [f32; 4], tint: [f32; 3], alpha: f32, additive: bool },
     /// Flat-colour triangles in screen px (3 points each), colour 0..255.
     Tris { pts: Vec<(f32, f32)>, rgb: [f32; 3], alpha: f32, additive: bool },
-    /// Slider body: path + radius in screen px, the 128x1 gradient, composited at `alpha`.
-    Body { path: Vec<(f32, f32)>, radius: f32, tex: [Rgba; TEX_W], alpha: f32 },
+    /// Slider body: path + radius in screen px, the 128x1 gradient, composited at `alpha` with colour `tint` (0..1); `additive` for the kiai flash copy.
+    Body { path: Vec<(f32, f32)>, radius: f32, tex: [Rgba; TEX_W], alpha: f32, tint: [f32; 3], additive: bool },
 }
 
 pub struct Canvas { pub w: usize, pub h: usize, /// 0x00RRGGBB
-    pub clear: u32, pub cmds: Vec<Cmd> }
+    pub clear: u32, pub cmds: Vec<Cmd>,
+    /// index of the first cursor command, so overlays drawn later can go underneath it
+    pub cursor: Option<usize> }
 
 impl Canvas {
-    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![] } }
+    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![], cursor: None } }
 
     /// Axis-aligned rectangle (top-left x0, y0) of flat colour.
     pub fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, rgb: [f32; 3], alpha: f32, additive: bool) {
@@ -70,7 +72,7 @@ impl Canvas {
                         }
                     }
                 }
-                Cmd::Body { path, radius: rad, tex, alpha } => {
+                Cmd::Body { path, radius: rad, tex, alpha, tint, additive } => {
                     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
                     for p in path { x0 = x0.min(p.0); y0 = y0.min(p.1); x1 = x1.max(p.0); y1 = y1.max(p.1) }
                     for y in ((y0 - rad).floor().max(0.0) as usize)..((y1 + rad).ceil().min(h as f32) as usize) {
@@ -78,7 +80,8 @@ impl Canvas {
                             if let Some(c) = slider_body::body_pixel(tex, path, *rad, (x as f32 + 0.5, y as f32 + 0.5)) {
                                 // body texels are straight alpha (the target is drawn with SrcAlpha/OneMinusSrcAlpha), `over` wants premultiplied colour
                                 let k = c[3] / 255.0;
-                                buf[y * w + x] = over(buf[y * w + x], [c[0] * k, c[1] * k, c[2] * k], k, *alpha);
+                                let rgb = [c[0] * k * tint[0], c[1] * k * tint[1], c[2] * k * tint[2]];
+                                buf[y * w + x] = if *additive { add(buf[y * w + x], rgb, *alpha) } else { over(buf[y * w + x], rgb, k, *alpha) };
                             }
                         }
                     }

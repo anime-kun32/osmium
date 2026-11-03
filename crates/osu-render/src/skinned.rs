@@ -17,7 +17,9 @@ struct SpinnerSprites { top: Sp, bottom: Sp, middle: Sp, middle2: Option<Sp>, gl
 /// `cursor`, `cursormiddle` (optional) and `cursortrail`
 struct CursorSprites { cursor: Sp, middle: Option<Sp>, trail: Sp }
 
-pub struct Sprites { cursor: Option<CursorSprites>, spinner: Option<SpinnerSprites>, circle: Sp, overlay: Sp, approach: Sp, ball: Vec<Sp>, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, tick: Sp, arrow: Sp, digits: Vec<Sp>, hits: Vec<(&'static str, Sp)>, entry: Vec<(char, Sp)>, label_font: Option<fontdue::Font>, font: Vec<(char, Sp)>, bar: Option<(Sp, Sp, Sp)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, mod_icons: Vec<(i32, Sp)> }
+pub struct Sprites { cursor: Option<CursorSprites>, spinner: Option<SpinnerSprites>, circle: Sp, overlay: Sp, approach: Sp, ball: Vec<Sp>, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, tick: Sp, arrow: Sp, digits: Vec<Sp>, hits: Vec<(&'static str, Sp)>, entry: Vec<(char, Sp)>, label_font: Option<fontdue::Font>, font: Vec<(char, Sp)>, bar: Option<(Sp, Sp, Sp)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, rate_arrow: Option<Sp>, mod_icons: Vec<(i32, Sp)>, lighting: Option<Sp>, star2: Option<Sp>,
+    /// `particle50/100/300`, only when found in the same source as `hit<N>` (loads it from the judgement texture's source)
+    particles: Vec<(i32, Sp)> }
 #[derive(Clone)]
 pub(crate) struct Sp { pub(crate) img: Arc<Image>, pub(crate) scale: u32 }
 
@@ -35,7 +37,9 @@ impl Sprites {
             entry: ('0'..='9').filter_map(|c| get(&format!("scoreentry-{c}")).map(|s| (c, s))).collect(),
             // key-overlay labels are drawn with the built-in Aller Light TTF (stable's default UI font; the exact font/size of text is a guess)
             label_font: skin.builtin.iter().find_map(|r| r.bytes("Aller_Lt")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
-            pie: get("circularmetre"), key: get("inputoverlay-key"), key_bg: get("inputoverlay-background"),
+            lighting: get("lighting"), star2: get("star2"),
+            particles: [50, 100, 300].into_iter().filter_map(|n| { let (h, p) = (skin.find(&format!("hit{n}"))?, skin.find(&format!("particle{n}"))?); (h.source == p.source).then(|| (n, Sp { img: Arc::new(p.img), scale: p.scale })) }).collect(),
+            pie: get("circularmetre"), key: get("inputoverlay-key"), key_bg: get("inputoverlay-background"), rate_arrow: get("editor-rate-arrow"),
             mod_icons: [(1, "nofail"), (2, "easy"), (8, "hidden"), (0x10, "hardrock"), (0x20, "suddendeath"), (0x40, "doubletime"), (0x80, "relax"), (0x100, "halftime"), (0x200, "nightcore"), (0x400, "flashlight"), (0x800, "autoplay"), (0x1000, "spunout"), (0x2000, "relax2"), (0x4000, "perfect")]
                 .iter().filter_map(|&(b, n)| get(&format!("selection-mod-{n}")).map(|s| (b, s))).collect(),
             bar: get("scorebar-bg").zip(get("scorebar-colour")).zip(get("scorebar-marker")).map(|((a, b), c)| (a, b, c)),
@@ -54,6 +58,36 @@ pub fn judgement_frame(dt: i32) -> (f32, f32) {
     (alpha, scale)
 }
 
+/// True when the install has osu!gameplay.dll + osu!ui.dll and the skin is Default, "User" or has Version > 1.
+/// shortcut: no skin.ini parsing yet, so always true (exact for the default skin); old (Version 1) user skins need skin.ini's Version.
+pub const NEW_STYLE_SKIN: bool = true;
+
+/// Judgement popup when the skin has `particle<N>` (particle flag): fade in over 80, scale 0.9 -> 1.05 over [0, 1100], fade out over [500, 1100].
+pub fn particle_judgement_frame(dt: i32) -> (f32, f32) {
+    (if dt < 500 { (dt as f32 / 80.0).min(1.0) } else { (1.0 - (dt - 500) as f32 / 600.0).max(0.0) }, 0.9 + 0.15 * (dt as f32 / 1100.0).clamp(0.0, 1.0))
+}
+
+/// Additive copy of the judgement drawn with particles: (alpha, scale), gone after 340 ms. Scale 0.6 -> 1.1 over [0, 96], then the
+/// [0, 1100] 0.9 -> 1.05 transform wins (first active in start order; the [120, 144] one starts later); fade 0 -> 0.5 (ease out) over [-16, 40], 0.5 -> 0 to 340.
+pub fn judgement_glow_frame(dt: i32) -> (f32, f32) {
+    let scale = if dt < 96 { 0.6 + 0.5 * dt as f32 / 96.0 } else { 0.9 + 0.15 * (dt as f32 / 1100.0).min(1.0) };
+    (if dt < 40 { 0.5 * ease_out((dt + 16) as f32 / 56.0) } else { (0.5 * (1.0 - (dt - 40) as f32 / 300.0)).max(0.0) }, scale)
+}
+
+/// Judgement particle burst (with count 150, distance 70, gravity 0; `sh_Particle_vs`) `age` ms after the hit: per particle
+/// (dx, dy, alpha) in texels of the particle sprite. Particle i lives T = rand[400, 1200) ms and moves rand(0, 70) texels in a random direction:
+/// offset = dir * clamp((age + 100) / (T + 100)), alpha = 1 - clamp(age / T). Stable's RNG is replaced by a hash of the hit time.
+pub fn particle_burst(seed: u32, age: i32) -> impl Iterator<Item = (f32, f32, f32)> {
+    (0..150u32).filter_map(move |i| {
+        let r = |k: u32| rnd(seed ^ (i * 3 + k).wrapping_mul(0x85EB_CA6B));
+        let life = 400.0 + (r(0) * 800.0).floor();
+        let (ang, d) = (r(1) * std::f32::consts::TAU, r(2) * 70.0);
+        let a = 1.0 - (age as f32 / life).clamp(0.0, 1.0);
+        let f = ((age as f32 + 100.0) / (life + 100.0)).clamp(0.0, 1.0);
+        (a > 0.0).then(|| (ang.cos() * d * f, ang.sin() * d * f, a))
+    })
+}
+
 /// Ease-out quad (stable easing type 1) and ease-in quad (type 2).
 pub(crate) fn ease_out(x: f32) -> f32 { 1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(2) }
 
@@ -65,6 +99,40 @@ pub fn miss_frame(dt: i32, r: f32) -> (f32, f32, f32) {
     let rot = if dt < 120 { lerp(0.0, r, 0, 120) } else { r + r * ((dt - 120) as f32 / 980.0).clamp(0.0, 1.0).powi(2) };
     (alpha, lerp(2.0, 1.0, 0, 120), rot)
 }
+
+/// Pseudo-random in [0, 1) from a seed (stands in for stable's RNG so frames stay a pure function of time).
+fn rnd(seed: u32) -> f32 { let x = seed.wrapping_mul(0x9E37_79B9) ^ (seed >> 15); (x.wrapping_mul(2654435761) >> 8) as f32 / (1u32 << 24) as f32 }
+
+/// Hit lighting (`lighting`, HitLighting option, default on) `dt` ms after a hit: (alpha, scale).
+/// Scale 0.8 -> peak (ease out) over d, then -> 2.2 until 1400; fade 1 -> 0 over 1400. In kiai (and not "MyPcSucks") d = 300, peak 2.0, else 600 / 1.85.
+/// New-style skins (`NEW_STYLE_SKIN`) take the other branch: scale 0.8 -> 1.2 (ease out) over 600, fade in over 200, out over [400, 1400].
+pub fn hit_lighting_frame(dt: i32, kiai: bool) -> (f32, f32) {
+    if NEW_STYLE_SKIN { return (if dt < 400 { (dt as f32 / 200.0).min(1.0) } else { 1.0 - (dt - 400) as f32 / 1000.0 }, 0.8 + 0.4 * ease_out(dt as f32 / 600.0)) }
+    let (d, peak) = if kiai { (300, 2.0) } else { (600, 1.85) };
+    let scale = if dt < d { 0.8 + (peak - 0.8) * ease_out(dt as f32 / d as f32) } else { peak + (2.2 - peak) * (dt - d) as f32 / (1400 - d) as f32 };
+    (1.0 - dt as f32 / 1400.0, scale)
+}
+
+/// One kiai-start fountain star: star `i` (0..50) of side `right` starts at `s + 10i`, lives
+/// rand(300,1000) ms; scale 1 -> rand(1, 2.8), fade 1 -> 0, rotation rand(-2,2) -> rand(-2,2), all ease out. Launched from (30, 490) / (W-30, 490)
+/// (virtual) at (±rand(300,450), rand(-800,-700)) px/s; physics (gravity 60) adds 8·(1+60/100) px/s per 16.67 ms frame = 768 px/s².
+/// Returns (x, y, scale, alpha, rotation) in virtual units at `t`, None outside its life.
+pub fn star_frame(s: i32, right: bool, i: i32, vw: f32, t: i32) -> Option<(f32, f32, f32, f32, f32)> {
+    let st = s + i * 10;
+    let r = |k: u32| rnd((s as u32) ^ ((right as u32) << 30 | (i as u32) << 8 | k).wrapping_mul(0x85EB_CA6B));
+    let en = st + 300 + (r(0) * 700.0) as i32;
+    if t < st || t >= en { return None }
+    let e = ease_out((t - st) as f32 / (en - st) as f32);
+    let tau = (t - st) as f32 / 1000.0;
+    let vx = 300.0 + (r(1) * 150.0).floor();
+    let (x0, vx) = if right { (vw - 30.0, -vx) } else { (30.0, vx) };
+    let vy = -800.0 + (r(2) * 100.0).floor();
+    let (r0, r1) = (r(4) * 4.0 - 2.0, r(5) * 4.0 - 2.0);
+    Some((x0 + vx * tau, 490.0 + vy * tau + 384.0 * tau * tau, 1.0 + r(3) * 1.8 * e, 1.0 - e, r0 + (r1 - r0) * e))
+}
+
+/// 50 / 100 / 300 for a hit result code (the `particle<N>` number).
+fn judgement_score(code: i32) -> i32 { match code { 256 | 257 => 50, 512..=514 => 100, _ => 300 } }
 
 /// Pseudo-random in [-0.15, 0.15] from an event time.
 fn miss_rot(t: i32) -> f32 { ((t as u32).wrapping_mul(2654435761) >> 8) as f32 / (1u32 << 24) as f32 * 0.3 - 0.15 }
@@ -146,7 +214,7 @@ pub(crate) fn blit_rot(cv: &mut Canvas, sp: &Sp, cx: f32, cy: f32, unit: f32, mu
     sprite(cv, sp, cx, cy, unit, mult, ang, tint, alpha, false)
 }
 
-fn sprite(cv: &mut Canvas, sp: &Sp, cx: f32, cy: f32, unit: f32, mult: f32, ang: f32, tint: (u8, u8, u8), alpha: f32, additive: bool) {
+pub(crate) fn sprite(cv: &mut Canvas, sp: &Sp, cx: f32, cy: f32, unit: f32, mult: f32, ang: f32, tint: (u8, u8, u8), alpha: f32, additive: bool) {
     if alpha <= 0.0 { return }
     let k = unit * mult / sp.scale as f32; // dest px per texel
     cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx, cy, w: sp.img.w as f32 * k, h: sp.img.h as f32 * k, ang, uv: [0.0, 0.0, 1.0, 1.0], tint: [tint.0, tint.1, tint.2].map(|v| v as f32 / 255.0), alpha, additive });
@@ -240,6 +308,41 @@ impl Scene {
     /// Cursor (rotation, expand, trail): `cursor` rotates once per 10 s and expands 1 -> 1.3 over 100 ms (ease out)
     /// on a key press, back over 100 ms on release; `cursormiddle` stays put; the trail (used when `cursormiddle` exists) is additive quads every `trail_w * 0.625 * ratio / 2.5` px
     /// along the path, each fading linearly over 500 ms. Sprites are `w * 0.625 * ratio` px wide like the HUD.
+    /// Bottom hit-error bar ("score meter", std), scale `ScoreMeterScale` = 1. Layout in virtual px, centred at (vw/2, 480 - 6):
+    /// black strip 0.6 alpha (50-window wide, 12 high), 50/100/300 bands (3 high; 1 virtual px per 2 ms), white 1.5 px centre line, per-hit 1.875 px tick (alpha 0.4), arrow smoothed
+    /// `s = 0.8 s + 0.2 err` toward each hit over 800 ms. Container shows at the first hit, fades 0.04/frame after 4 s without hits.
+    /// shortcut: tick fade (10000 ms linear) and the arrow easing (ease-out) are read off argument values, not confirmed; errors are `hit time - object time` of circles / slider heads.
+    fn draw_hit_error(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, vw: f32) {
+        let hits: Vec<(i32, f32)> = self.judged.events.iter().take_while(|e| e.t <= t)
+            .filter(|e| matches!(e.part, Part::Circle | Part::Head) && e.code > 0)
+            .map(|e| (e.t, (e.t - self.objs[e.obj].start) as f32)).collect();
+        let Some(&(last, _)) = hits.last() else { return };
+        let alpha = (1.0 - 0.04 * ((t - last - 4000).max(0) as f32 / (1000.0 / 60.0))).max(0.0);
+        if alpha <= 0.0 { return }
+        let (w300, w100, w50) = (self.windows.0 as f32, self.windows.1 as f32, self.windows.2 as f32);
+        let (cx, cy) = (vw / 2.0, 474.0);
+        let rect = |cv: &mut Canvas, x: f32, wd: f32, ht: f32, c: (u8, u8, u8), a: f32| {
+            cv.rect((x - wd / 2.0) * ratio, (cy - ht / 2.0) * ratio, (x + wd / 2.0) * ratio, (cy + ht / 2.0) * ratio, [c.0 as f32, c.1 as f32, c.2 as f32], a * alpha, false)
+        };
+        let band = |e: f32| if e < w300 { (50, 188, 231) } else if e < w100 { (87, 227, 19) } else { (218, 174, 70) };
+        rect(cv, cx, w50, 12.0, (0, 0, 0), 0.6);
+        rect(cv, cx, w50, 3.0, band(w50), 1.0);
+        rect(cv, cx, w100, 3.0, band(w100 - 1.0), 1.0);
+        rect(cv, cx, w300, 3.0, band(0.0), 1.0);
+        rect(cv, cx, 1.5, 12.0, (255, 255, 255), 1.0);
+        let off = |e: f32| e.clamp(-w50, w50) / w50 * (w50 / 2.0);
+        let (mut prev, mut cur, mut since) = (0.0f32, 0.0f32, i32::MIN / 2);
+        for &(ht, e) in &hits {
+            (prev, cur, since) = (cur, cur * 0.8 + off(e) * 0.2, ht);
+            if t - ht < 10000 { rect(cv, cx + off(e), 1.875, 12.0, band(e.abs().min(w50)), 0.4 * (1.0 - (t - ht) as f32 / 10000.0)) }
+        }
+        if let Some(a) = &sp.rate_arrow {
+            let x = prev + (cur - prev) * ease_out((t - since) as f32 / 800.0);
+            let (m, ah) = (0.6 * 0.625, a.img.h as f32 / a.scale as f32 * 0.6 * 0.625);
+            blit(cv, a, (cx + x) * ratio, (cy - 3.0 - ah / 2.0) * ratio, ratio, m, (255, 255, 255), alpha);
+        }
+    }
+
     fn draw_cursor(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32)) {
         draw_cursor_inputs(cv, sp, &self.judged.inputs, t, ratio, at)
     }
@@ -255,8 +358,56 @@ impl Scene {
         let unit = rad * 2.0 / 128.0;
         let at = |x: f32, y: f32| (ox + x * ratio, oy + y * ratio);
         self.draw_spinners(&mut cv, sp, t, ratio);
-        let mut approaches = Vec::new();
         let hidden = self.mods & 8 != 0;
+        let lerp = |a: f32, b: f32, t0: i32, t1: i32| a + (b - a) * ((t - t0) as f32 / (t1 - t0).max(1) as f32).clamp(0.0, 1.0);
+        // kiai start: two `star2` fountains (field 6, depth 0.05: under the objects; 0.625 sprite scale assumed like the HUD)
+        if let Some(star) = &sp.star2 {
+            let vw = w as f32 / ratio;
+            for &(s, _) in self.kiai.iter().filter(|k| (k.0..k.0 + 1500).contains(&t)) {
+                for i in 0..50 {
+                    for right in [false, true] {
+                        if let Some((x, y, sc, a, rot)) = star_frame(s, right, i, vw, t) { sprite(&mut cv, star, x * ratio, y * ratio, ratio, 0.625 * sc, rot, (255, 255, 255), a, false) }
+                    }
+                }
+            }
+        }
+        // hit lighting (depth 0 in the playfield: under the objects), on every non-miss circle / slider-end / spinner result, combo colour, additive
+        if let Some(l) = &sp.lighting {
+            for e in self.judged.events.iter().filter(|e| e.code > 0 && matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin)) {
+                if !(0..1400).contains(&(t - e.t)) { continue }
+                let (a, sc) = hit_lighting_frame(t - e.t, self.kiai_at(e.t));
+                let (lx, ly) = at(e.pos.0, e.pos.1);
+                sprite(&mut cv, l, lx, ly, ratio, 0.625 * sc, 0.0, self.objs[e.obj].colour, a, true);
+            }
+        }
+        // judgement particles (std, no Cinema, depth 0 like the lighting), white, additive
+        for e in self.judged.events.iter().filter(|e| (256..=1028).contains(&e.code) && matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin)) {
+            let age = t - e.t;
+            if !(0..1200).contains(&age) { continue }
+            let Some(p) = sp.particles.iter().find(|(n, _)| *n == judgement_score(e.code)).map(|(_, s)| s) else { continue };
+            let (px, py) = at(e.pos.0, e.pos.1);
+            let k = ratio * 0.625 / p.scale as f32;
+            for (dx, dy, a) in particle_burst(e.t as u32 ^ e.obj as u32, age) { sprite(&mut cv, p, px + dx * k, py + dy * k, ratio, 0.625, 0.0, (255, 255, 255), a, true) }
+        }
+        // kiai beat flash (on each beat event while in kiai): for every visible, not yet judged object a `lighting` (scale 1.2,
+        // combo colour, additive, depth 0) fading 0 -> 0.5 over 50 ms then -> 0 at 2n, and an additive copy of its first sprite (circle / slider body; depth
+        // +0.1: over the objects, drawn below) tinted combo colour + max(25, 300-R-G-B) fading 0.3·alpha -> 0 over n; n = min(0.75 beat / rate, time to the end).
+        // shortcut: spinners skipped (no first sprite in stable; their lighting is not drawn either)
+        let mut flashes = vec![];
+        for &(b, len) in self.kiai_beats.iter().filter(|&&(b, len)| t >= b && t < b + 2 * len.max(25)) {
+            for (oi, o) in self.objs.iter().enumerate() {
+                if o.spinner || b < o.start - self.preempt || self.results[oi].is_some_and(|r| r.0 <= b) { continue }
+                let n = len.min(o.end - b);
+                if n < 0 { continue }
+                if let Some(l) = &sp.lighting {
+                    let a = if t < b + 50 { lerp(0.0, 0.5, b, b + 50) } else { lerp(0.5, 0.0, b + 50, b + 2 * n) };
+                    let (lx, ly) = at(o.x, o.y);
+                    sprite(&mut cv, l, lx, ly, ratio, 0.625 * 1.2, 0.0, o.colour, a, true);
+                }
+                if t < b + n { flashes.push((oi, b, n)) }
+            }
+        }
+        let mut approaches = Vec::new();
         for (oi, o) in self.objs.iter().enumerate().rev() {
             if o.spinner { continue }
             let plain = o.slider.is_none() && o.end == o.start;
@@ -286,7 +437,7 @@ impl Scene {
                 let path: Vec<(f32, f32)> = sl.path.iter().map(|&(x, y)| at(x + off, y + off)).collect();
                 let tex = slider_body::gradient([o.colour.0, o.colour.1, o.colour.2], [255, 255, 255], rad);
                 let e = *path.last().unwrap();
-                cv.cmds.push(Cmd::Body { path, radius: rad, tex, alpha: body_a });
+                cv.cmds.push(Cmd::Body { path, radius: rad, tex, alpha: body_a, tint: [1.0; 3], additive: false });
                 blit(&mut cv, &sp.circle, e.0, e.1, unit, 1.0, o.colour, body_a);
                 blit(&mut cv, &sp.overlay, e.0, e.1, unit, 1.0, (255, 255, 255), body_a);
                 let span = (sl.end_time - sl.start) as f32 / sl.slides as f32;
@@ -349,6 +500,24 @@ impl Scene {
             }
             if t < o.start && hit_t.is_none() && (o.end == o.start || o.slider.is_some()) && (!hidden || oi == 0) { approaches.push((cx, cy, o.colour, f)) }
         }
+        for (oi, b, n) in flashes {
+            let o = &self.objs[oi];
+            let k = (300 - o.colour.0 as i32 - o.colour.1 as i32 - o.colour.2 as i32).max(25);
+            let tint = [o.colour.0, o.colour.1, o.colour.2].map(|v| (v as i32 + k).min(255) as u8);
+            let fb = hitcircle::circle_frame(o.start, self.preempt, false, b).body_alpha;
+            let a = lerp(1.0, 0.0, b, b + n) * 0.3;
+            if let Some(sl) = &o.slider {
+                let t1 = o.start - self.preempt + 400;
+                let a0 = if hidden { fb * (1.0 - ease_out((b - t1) as f32 / (o.end - t1).max(1) as f32)) } else { fb };
+                let off = o.x - sl.path[0].0;
+                let path: Vec<(f32, f32)> = sl.path.iter().map(|&(x, y)| at(x + off, y + off)).collect();
+                let tex = slider_body::gradient([o.colour.0, o.colour.1, o.colour.2], [255, 255, 255], rad);
+                cv.cmds.push(Cmd::Body { path, radius: rad, tex, alpha: a0 * a, tint: tint.map(|v| v as f32 / 255.0), additive: true });
+            } else {
+                let (cx, cy) = at(o.x, o.y);
+                blit_mode(&mut cv, &sp.circle, cx, cy, unit, 1.0, (tint[0], tint[1], tint[2]), hitcircle::circle_frame(o.start, self.preempt, hidden, b).body_alpha * a, true);
+            }
+        }
         // judgement popups, one per circle / slider-final / spinner result and per missed slider head
         for e in self.judged.events.iter().filter(|e| matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin) || (e.part == judge::Part::Head && e.code == judge::MISS)) {
             let dt = t - e.t;
@@ -358,7 +527,14 @@ impl Scene {
             let (jx, jy) = at(e.pos.0, e.pos.1);
             if e.code < 0 {
                 let (a, sc, rot) = miss_frame(dt, miss_rot(e.t));
+                // new-style skins: the X drops from y-5 to y+40 (ease in) over [0, 1100]
+                let (jx, jy) = if NEW_STYLE_SKIN { at(e.pos.0, e.pos.1 - 5.0 + 45.0 * (dt as f32 / 1100.0).powi(2)) } else { (jx, jy) };
                 blit_rot(&mut cv, j, jx, jy, ratio, sc * 0.625, rot, (255, 255, 255), a);
+            } else if sp.particles.iter().any(|(n, _)| *n == judgement_score(e.code)) {
+                // with particles: an additive glow copy (not for spinners, `flag3`), then the judgement itself
+                if e.part != judge::Part::Spin && dt < 340 { let (a, sc) = judgement_glow_frame(dt); sprite(&mut cv, j, jx, jy, ratio, sc * 0.625, 0.0, (255, 255, 255), a, true) }
+                let (a, sc) = particle_judgement_frame(dt);
+                blit(&mut cv, j, jx, jy, ratio, sc * 0.625, (255, 255, 255), a);
             } else {
                 let (a, sc) = judgement_frame(dt);
                 blit(&mut cv, j, jx, jy, ratio, sc * 0.625, (255, 255, 255), a);
@@ -484,6 +660,7 @@ impl Scene {
                 hud_text_add(&mut cv, sp, &txt, 5.0 * ratio, y(sc), ratio, 0.625 * sc, 0.6 * (1.0 - dt / 300.0));
             }
         }
+        self.draw_hit_error(&mut cv, sp, t, ratio, vw);
         for (cx, cy, c, f) in approaches { blit(&mut cv, &sp.approach, cx, cy, unit, f.approach_scale, c, f.approach_alpha) }
         self.draw_cursor(&mut cv, sp, t, ratio, at);
         cv
@@ -537,6 +714,7 @@ fn number(cv: &mut Canvas, sp: &Sprites, cx: f32, cy: f32, unit: f32, n: i32, al
 }
 
 pub(crate) fn draw_cursor_inputs(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t: i32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32)) {
+    cv.cursor = Some(cv.cmds.len());
     let Some(c) = &sp.cursor else { return };
     if inp.is_empty() { return }
     let screen = |i: &judge::Input| at(i.x, i.y);
@@ -579,7 +757,37 @@ pub(crate) fn draw_cursor_inputs(cv: &mut Canvas, sp: &Sprites, inp: &[judge::In
 
 #[cfg(test)]
 mod judgement_tests {
+    use super::{hit_lighting_frame, star_frame};
     use super::judgement_frame;
+    #[test]
+    fn hit_lighting_and_stars() {
+        // new-style skin branch: fade in 200, out over [400, 1400]; scale 0.8 -> 1.2 over 600, kiai-independent
+        assert_eq!(hit_lighting_frame(0, false), (0.0, 0.8));
+        assert_eq!(hit_lighting_frame(300, true), (1.0, hit_lighting_frame(300, false).1));
+        assert_eq!(hit_lighting_frame(600, false), (0.8, 1.2));
+        assert_eq!(hit_lighting_frame(1400, true), (0.0, 1.2));
+        // star 3 starts 30 ms after the kiai start at its corner, then rises
+        assert!(star_frame(1000, false, 3, 853.0, 1029).is_none());
+        let (x, y, sc, a, _) = star_frame(1000, false, 3, 853.0, 1030).unwrap();
+        assert_eq!((x, y, sc, a), (30.0, 490.0, 1.0, 1.0));
+        let (x, y, ..) = star_frame(1000, true, 3, 853.0, 1230).unwrap();
+        assert!(x < 823.0 && y < 400.0);
+    }
+
+    #[test]
+    fn particle_frames() {
+        use super::{judgement_glow_frame, particle_burst, particle_judgement_frame};
+        assert_eq!(particle_judgement_frame(0), (0.0, 0.9));
+        assert_eq!(particle_judgement_frame(80).0, 1.0);
+        assert_eq!(particle_judgement_frame(1100), (0.0, 1.05));
+        assert!((judgement_glow_frame(40).0 - 0.5).abs() < 1e-6 && judgement_glow_frame(340).0 == 0.0);
+        let start: Vec<_> = particle_burst(1234, 0).collect();
+        assert_eq!(start.len(), 150);
+        // every particle stays within 70 texels, and all have faded by 1200 ms
+        assert!(particle_burst(1234, 600).all(|(x, y, a)| x.hypot(y) <= 70.0 && a < 1.0));
+        assert_eq!(particle_burst(1234, 1200).count(), 0);
+    }
+
     #[test]
     fn judgement_timeline() {
         assert_eq!(judgement_frame(0), (0.0, 0.6));

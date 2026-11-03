@@ -1,0 +1,890 @@
+//! Options panel, ported from stable (see NOTES "Options panel"): a 40 px icon sidebar and a 274 px scrolling column
+//! (virtual units, 480 high) sliding in from the left. Labels are the English `OsuString` table read from the user's osu!.exe (`osu_assets::loc`),
+//! settings are the `osu!.cfg` / `osu!.<user>.cfg` keys with stable's defaults.
+//! shortcuts: no tooltips (so slider values and their suffixes are not shown), no skin preview widget, no version footer, text fields display only (no login / editing), no key-binding / offset
+//! wizard / mania layout dialogs (their buttons only flash), changes are kept in memory (not written back to the cfg files).
+use crate::draw::{Canvas, Cmd};
+use crate::notice::out_back;
+use crate::select::text_image;
+use crate::skinned::{ease_out, Sp};
+use osu_assets::{Image, Resources, SkinLookup};
+use osu_audio::{EFFECT, MASTER, MUSIC, VOLUME};
+use std::{collections::HashMap, path::Path, sync::{atomic::Ordering::Relaxed, Arc}};
+
+const PINK: [u8; 3] = [236, 117, 140];
+const BLUE: [u8; 3] = [34, 153, 187];
+const YELLOW: [u8; 3] = [255, 198, 23];
+const WHITE: [u8; 3] = [255, 255, 255];
+/// every panel background is (8,8,8)
+const DARK: [f32; 3] = [8.0 / 255.0; 3];
+/// content column width / element width
+const COL: f32 = 274.0;
+const ELEM: f32 = 244.0;
+
+/// Lighten a colour by `f`.
+fn lighten(c: [u8; 3], f: f32) -> [u8; 3] { let f = f * 0.5; c.map(|v| (v as f32 * (1.0 + 0.5 * f) + 255.0 * f).min(255.0) as u8) }
+
+/// The settings as stable stores them (`Key = Value` lines, bools as 0/1, enums by name).
+pub struct Cfg { vals: HashMap<String, String> }
+
+impl Cfg {
+    /// `osu!.cfg`, then `osu!.<user>.cfg` over it.
+    pub fn load(inst: &Path) -> Self {
+        let mut vals = HashMap::new();
+        let mut files: Vec<_> = std::fs::read_dir(inst).into_iter().flatten().flatten().map(|e| e.path())
+            .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("osu!.") && n.ends_with(".cfg"))).collect();
+        files.sort_by_key(|p| p.file_name().is_some_and(|n| n != "osu!.cfg"));
+        for f in files {
+            for line in std::fs::read_to_string(f).unwrap_or_default().lines() {
+                if let Some((k, v)) = line.split_once('=') { vals.insert(k.trim().to_string(), v.trim().to_string()); }
+            }
+        }
+        Self { vals }
+    }
+    fn volume(key: &str) -> Option<usize> { match key { "VolumeUniversal" => Some(MASTER), "VolumeEffect" => Some(EFFECT), "VolumeMusic" => Some(MUSIC), _ => None } }
+    pub fn str(&self, key: &str) -> Option<&str> { self.vals.get(key).map(String::as_str) }
+    pub fn bool(&self, key: &str, def: bool) -> bool { self.str(key).map_or(def, |v| v == "1" || v.eq_ignore_ascii_case("true")) }
+    /// the three volumes are the live `osu_audio::VOLUME` values (the overlay and this panel share them, like stable's bindables)
+    pub fn num(&self, key: &str, def: f64) -> f64 {
+        if let Some(i) = Self::volume(key) { return VOLUME[i].load(Relaxed) as f64 }
+        self.str(key).and_then(|v| v.parse().ok()).unwrap_or(def)
+    }
+    pub fn set(&mut self, key: &str, v: String) {
+        if let (Some(i), Ok(n)) = (Self::volume(key), v.parse::<f64>()) { VOLUME[i].store(n.round() as i32, Relaxed) }
+        self.vals.insert(key.to_string(), v);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Face { Light, Regular, Bold, Awesome }
+
+enum Kind {
+    /// tab section with its FontAwesome icon
+    Section { icon: char },
+    /// group header
+    Sub,
+    Check { key: &'static str, def: bool },
+    /// `live`: applied while dragging
+    Slider { key: &'static str, def: f64, min: f64, max: f64, int: bool, live: bool },
+    /// `reset`: false for the language list (never "changed")
+    Drop { key: &'static str, def: String, opts: Vec<(String, String)>, reset: bool },
+    Button { colour: [u8; 3] },
+    Label { colour: [u8; 3] },
+    Field,
+}
+
+struct Item {
+    kind: Kind, label: String, terms: Vec<String>, parent: Option<usize>, hidden: bool,
+    /// layout of this frame (virtual units, content coordinates before scrolling)
+    x: f32, y: f32, h: f32,
+    /// last click / toggle (checkbox pop, button flash), hover start (buttons)
+    t_click: f64, t_hover: Option<f64>,
+    /// slider nub animation: (from fraction, start); value shown while a non-live slider is dragged
+    nub: (f32, f64), pending: Option<f64>,
+}
+
+/// Scroll container physics (elasticity 2): position, velocity (px/ms) and decay.
+struct Scroll { pos: f32, vel: f32, decay: f32, max: f32 }
+
+impl Scroll {
+    fn target(&self) -> f32 { if self.decay < 0.0 { self.pos + (self.vel.signum() * 0.01 - self.vel) / (-self.decay).ln() } else if self.decay > 0.0 { self.pos + self.vel / self.decay * (self.vel / 2.0) * self.vel.signum() } else { self.pos } }
+    fn go(&mut self, to: f32, decay: f32) {
+        self.decay = if decay == 0.0 { -0.98 } else { decay };
+        let n = to - self.pos;
+        self.vel = if self.decay < 0.0 { n.signum() * 0.01 - n * (-self.decay).ln() } else { n.signum() * (n * self.decay * 2.0).abs().sqrt() };
+    }
+    fn step(&mut self, dt: f32) {
+        if dt <= 0.0 || (self.vel.abs() <= 0.01 && self.pos == self.pos.clamp(0.0, self.max)) { return }
+        let fr = dt / (1000.0 / 60.0);
+        let mut num = self.vel;
+        let off = self.pos.clamp(0.0, self.max) - self.pos;
+        if off != 0.0 {
+            let k = 0.6f32;
+            if self.vel.signum() != off.signum() { self.vel *= k.powf(fr) }
+            num = if self.vel != num { (self.vel - num) / (fr * k.ln()) } else { self.vel };
+        } else if self.decay < 0.0 {
+            let d = -self.decay;
+            let t = if self.vel.abs() <= 0.01 { 0.0 } else { ((0.01 / self.vel.abs()).ln() / d.ln()).min(dt) };
+            self.vel *= d.powf(t);
+            num = if t > 0.0 && self.vel != num { (self.vel - num) / (t * d.ln()) } else { self.vel };
+            num *= t / dt;
+        } else if self.decay > 0.0 {
+            let stop = self.vel.abs() / self.decay;
+            self.vel = if self.vel > 0.0 { (self.vel - self.decay * dt).max(0.0) } else { (self.vel + self.decay * dt).min(0.0) };
+            num = (num + self.vel) * (stop / dt).min(1.0) / 2.0;
+        }
+        if num.abs() <= 0.01 && self.vel.abs() <= 0.01 && off.abs() < 0.5 { self.pos = self.pos.clamp(0.0, self.max); self.vel = 0.0; self.decay = -0.98; return }
+        num += (off - off * 0.99f32.powf(dt)) / dt;
+        self.pos += num * dt;
+    }
+}
+
+/// One frame of input (window px; `wheel` in notches, + = up).
+pub struct In<'a> { pub mouse: (f32, f32), pub left: bool, pub wheel: f32, pub typed: &'a str, pub backspace: bool, pub escape: bool, pub left_key: bool, pub right_key: bool }
+
+struct Tex { full: Sp, empty: Sp, b_left: Sp, b_mid: Sp, b_right: Sp }
+
+pub struct Options {
+    items: Vec<Item>,
+    pub cfg: Cfg,
+    tex: Option<Tex>,
+    fonts: HashMap<Face, fontdue::Font>,
+    text: HashMap<(Face, String, u32, u32), Arc<Image>>,
+    /// "Options", "Change the way osu! behaves", "Type to search!"
+    title: [String; 3],
+    open: bool, first: bool,
+    /// open width (0..275) and alpha
+    w: f32, a: f32,
+    scroll: Scroll,
+    /// sidebar width 40..140 and its timer
+    side: f32, side_t: f32,
+    search: String, search_shake: f64,
+    /// hovered row; highlight bar (y, h) animating from → to since t; bar fade (start, fading in)
+    hover: Option<usize>, bar: ([f32; 2], [f32; 2], f64), bar_fade: (f64, bool),
+    active: Option<usize>, active_t: Vec<f64>,
+    /// slider being pressed: (item, mouse at press (virtual), dragging)
+    drag: Option<(usize, (f32, f32), bool)>,
+    /// open dropdown and when it opened
+    drop: Option<(usize, f64)>,
+    prev_left: bool, last_t: f64, last_input: f64, last_move: f64, prev_mouse: (f32, f32),
+}
+
+/// Builds the tree in stable's order.
+struct Tree<'a> { loc: &'a HashMap<String, String>, next: &'a HashMap<String, String>, items: Vec<Item>, sec: Option<usize>, sub: Option<usize>, adv: bool }
+
+impl Tree<'_> {
+    fn l(&self, k: &str) -> String { self.loc.get(k).cloned().unwrap_or_else(|| k.to_string()) }
+    fn push(&mut self, kind: Kind, label: String, terms: Vec<String>) -> usize {
+        let parent = match kind { Kind::Section { .. } => None, Kind::Sub => self.sec, _ => self.sub };
+        let terms = terms.into_iter().chain([label.clone()]).map(|t| t.to_lowercase()).collect();
+        self.items.push(Item { kind, label, terms, parent, hidden: false, x: 0.0, y: 0.0, h: 0.0, t_click: f64::MIN, t_hover: None, nub: (f32::NAN, 0.0), pending: None });
+        self.items.len() - 1
+    }
+    fn section(&mut self, key: &str, icon: u32) { let l = self.l(key); let i = self.push(Kind::Section { icon: char::from_u32(icon).unwrap_or(' ') }, l, vec![key.into()]); self.sec = Some(i); self.adv = false }
+    fn sub(&mut self, key: &str, extra: &[&str], adv: bool) { let l = self.l(key); let i = self.push(Kind::Sub, l, std::iter::once(key.to_string()).chain(extra.iter().map(|s| s.to_string())).collect()); self.sub = Some(i); self.adv = adv }
+    /// checkbox labelled by an `OsuString`; its tooltip (search term) is the next table entry
+    fn check(&mut self, label: &str, key: &'static str, def: bool) { let (l, tip) = (self.l(label), self.next.get(label).cloned().unwrap_or_default()); self.push(Kind::Check { key, def }, l, vec![label.into(), tip]); }
+    fn check_lit(&mut self, label: &str, tip: &str, key: &'static str, def: bool) { self.push(Kind::Check { key, def }, label.into(), vec![tip.into()]); }
+    #[allow(clippy::too_many_arguments)]
+    fn slider(&mut self, label: &str, key: &'static str, def: f64, min: f64, max: f64, int: bool, live: bool) { let l = self.l(label); self.push(Kind::Slider { key, def, min, max, int, live }, l, vec![label.into()]); }
+    fn drop(&mut self, label: &str, key: &'static str, def: &str, opts: Vec<(String, String)>) {
+        let l = self.l(label);
+        let terms = std::iter::once(label.to_string()).chain(opts.iter().map(|o| o.0.clone())).collect();
+        self.push(Kind::Drop { key, def: def.into(), opts, reset: true }, l, terms);
+    }
+    /// options whose text is an `OsuString`
+    fn opts(&self, o: &[(&str, &str)]) -> Vec<(String, String)> { o.iter().map(|&(t, v)| (self.l(t), v.to_string())).collect() }
+    fn button(&mut self, label: &str, colour: [u8; 3]) { let l = self.l(label); self.push(Kind::Button { colour }, l, vec![label.into()]); }
+    fn label(&mut self, text: String, colour: [u8; 3], hidden: bool) { let i = self.push(Kind::Label { colour }, text, vec![]); self.items[i].hidden = hidden }
+    fn field(&mut self, label: &str) { let l = self.l(label); self.push(Kind::Field, l, vec![label.into()]); }
+}
+
+fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
+    let map: HashMap<String, String> = loc.iter().map(|(k, v)| (k.clone(), v.replace("\\n", "\n"))).collect();
+    let next: HashMap<String, String> = loc.windows(2).map(|w| (w[0].0.clone(), w[1].1.replace("\\n", "\n"))).collect();
+    let mut t = Tree { loc: &map, next: &next, items: vec![], sec: None, sub: None, adv: false };
+    let mut adv = vec![];
+    macro_rules! adv_sub { ($($a:tt)*) => {{ t.sub($($a)*, true); adv.push(t.sub.unwrap()); }} }
+    t.section("Options_General", 0xf013);
+    t.sub("General_Login", &[], false);
+    t.field("Options_Username");
+    t.field("Options_Password");
+    let (ru, rp) = (t.l("Options_RememberUsername"), t.l("Options_RememberPassword"));
+    t.check_lit(&ru, "", "SaveUsername", true);
+    t.check_lit(&rp, "", "SavePassword", false);
+    t.button("General_Login", BLUE);
+    t.button("Options_CreateAnAccount", BLUE);
+    adv_sub!("Options_Graphics_Language", &[]);
+    let langs = [("English", "en"), ("中文(简体)", "zh-CHS"), ("中文(繁體)", "zh-CHT"), ("日本語", "ja"), ("한국어", "ko"), ("Česky", "cs"), ("Dansk", "da"), ("Deutsch", "de"), ("Esperanto", "eo"), ("Español", "es"),
+        ("Français", "fr"), ("Български", "bg"), ("Ελληνικά", "el"), ("Suomi", "fi"), ("עברית", "he"), ("Hrvatski", "hr"), ("Bahasa Indonesia", "id"), ("Italiano", "it"), ("Magyar", "hu"), ("Mongɣol kele", "mn"),
+        ("Bahasa Malaysia", "ms-MY"), ("Nederlands", "nl"), ("Norsk", "no"), ("latviešu valoda", "lv"), ("Polski", "pl"), ("Português (Brasil)", "br"), ("Português (Portugal)", "pt"), ("Română (Romanian)", "ro"),
+        ("Русский", "ru"), ("Slovenčina", "sk"), ("Slovenščina", "sl"), ("Svenska", "sv"), ("ภาษาไทย", "th"), ("Türkçe", "tr"), ("Tiếng Việt", "vi-VN"), ("Українська", "uk-UA")];
+    t.drop("Options_Graphics_SelectLanguage", "Language", "en", langs.iter().map(|&(a, b)| (a.into(), b.into())).collect());
+    if let Some(Kind::Drop { reset, .. }) = t.items.last_mut().map(|i| &mut i.kind) { *reset = false }
+    t.check("Option_Graphics_ShowUnicode", "ShowUnicode", false);
+    t.check("Options_Language_Font_Override", "AlternativeChatFont", false);
+    t.sub("Options_Updates", &[], false);
+    t.label(t.l("CommonUpdater_Updated"), WHITE, false);
+    let o = t.opts(&[("Options_ReleaseStrategy_Stable", "Stable40"), ("Options_ReleaseStrategy_CuttingEdge", "CuttingEdge")]);
+    t.drop("Options_ReleaseStream", "_ReleaseStream", "Stable40", o);
+    t.button("Options_OpenOsuFolder", BLUE);
+
+    t.section("Options_TabGraphics", 0xf108);
+    t.sub("Options_Graphics_Renderer", &[], false);
+    let o = vec![(t.l("Options_Graphics_FrameLimiter_VSync"), "VSync".into()), ("Power Saving".into(), "PowerSaving".into()), ("Optimal".into(), "Optimal".into()), (t.l("Options_Graphics_FrameLimiter_UnlimGreen"), "Unlimited".into())];
+    t.drop("Options_Graphics_FrameLimiter", "FrameSync", "Optimal", o);
+    t.label("Using unlimited frame limiter can lead to stutters. \"Optimal\" is recommended.".into(), YELLOW, cfg.str("FrameSync") != Some("Unlimited"));
+    t.check("Options_Graphics_FpsCounter", "FpsCounter", false);
+    t.check("Options_CompatibilityMode", "CompatibilityContext", false);
+    t.label(t.l("Options_CompatibilityModeWarning"), YELLOW, true);
+    t.check("Options_ReduceDroppedFrames", "ForceFrameFlush", false);
+    t.check("Options_DetectPerformanceIssues", "DetectPerformanceIssues", true);
+    adv_sub!("Options_Graphics_ScreenResolution", &[]);
+    t.drop("Options_Graphics_SelectResolution", "", "", vec![]);
+    t.check("Options_Graphics_Fullscreen", "Fullscreen", true);
+    t.label(t.l("Options_FullscreenLatencyWarning"), YELLOW, true);
+    t.check_lit("Minimise on alt-tab during fullscreen", "", "MinimiseOnAltTabFullscreen", true);
+    let tip = t.l("Options_Graphics_Letterboxing_Tooltip");
+    t.check_lit("Render at native resolution", &tip, "Letterboxing", true);
+    let letterbox = cfg.bool("Letterboxing", cfg.bool("Fullscreen", true));
+    for (l, k) in [("Options_Graphics_LetterboxPositionX", "LetterboxPositionX"), ("Options_Graphics_LetterboxPositionY", "LetterboxPositionY")] {
+        t.slider(l, k, 0.0, -100.0, 100.0, true, false);
+        let it = t.items.last_mut().unwrap();
+        it.hidden = !letterbox;
+        it.terms.extend(["letterboxing".into(), "offset".into()]);
+    }
+    t.sub("Options_Graphics_Detail", &[], false);
+    for (l, k, d) in [("Options_Graphics_Snaking", "SnakingSliders", true), ("Options_Graphics_Video", "Video", true), ("Options_Graphics_Storyboards", "ShowStoryboard", true), ("Options_Graphics_Combo", "ComboBurst", false),
+        ("Options_Graphics_HitLighting", "HitLighting", true), ("Options_Graphics_Shader", "Bloom", false), ("Options_Graphics_Softening", "BloomSoftening", false)] { t.check(l, k, d) }
+    let o = t.opts(&[("Options_Graphics_Screenshot1", "Png"), ("Options_Graphics_Screenshot2", "Jpg")]);
+    t.drop("Options_Graphics_Screenshot", "ScreenshotFormat", "Jpg", o);
+    t.sub("Options_Graphics_Menu", &[], false);
+    for (l, k, d) in [("Options_Menu_Snow", "MenuSnow", false), ("Options_Menu_Parallax", "MenuParallax", true), ("Options_Menu_ShowTips", "ShowMenuTips", true), ("Options_Menu_Voice", "MenuVoice", true), ("Options_Menu_Music", "MenuMusic", true)] { t.check(l, k, d) }
+    let o = t.opts(&[("Options_Seasonal1", "Sometimes"), ("Options_Seasonal2", "Never"), ("Options_Seasonal3", "Always")]);
+    t.drop("Options_SeasonalMenuBackgrounds", "SeasonalBackgrounds", "Sometimes", o);
+    t.sub("Options_SongSelect", &[], false);
+    t.check("Options_SongSelect_Thumbnails", "SongSelectThumbnails", true);
+
+    t.section("Options_TabGameplay", 0xf10c);
+    t.sub("Options_General", &[], false);
+    t.slider("FunSpoiler_BackgroundDim", "DimLevel", 80.0, 0.0, 100.0, true, true);
+    t.check("Options_HateFun", "IHateHavingFun", false);
+    t.check_lit("Show leaderboard during gameplay", "Affects both solo and multiplayer.", "ScoreboardVisible", true);
+    let o = t.opts(&[("Options_Graphics_Progress1", "Pie"), ("Options_Graphics_Progress2", "TopRight"), ("Options_Graphics_Progress3", "BottomRight"), ("Options_Graphics_Progress4", "Bottom")]);
+    t.drop("Options_Graphics_Progress", "ProgressBarType", "Pie", o);
+    let o = t.opts(&[("Options_Graphics_Meter0", "None"), ("General_Colour", "Colour"), ("Options_Graphics_Meter2", "Error")]);
+    t.drop("Options_TabSkin_ScoreMeter", "ScoreMeter", "Error", o);
+    t.slider("Options_ScoreMeterScale", "ScoreMeterScale", 1.0, 0.5, 5.0, false, true);
+    for (l, k, d) in [("Options_KeyOverlay", "KeyOverlay", false), ("Options_Gameplay_Hidden_Approach", "HiddenShowFirstApproach", true), ("Options_ScaleManiaSpeedWithBPM", "ManiaSpeedBPMScale", false), ("Options_UsePerBeatmapManiaSpeed", "UsePerBeatmapManiaSpeed", false)] { t.check(l, k, d) }
+    t.sub("Options_SongSelect", &["difficulty"], false);
+    t.slider("Options_Gameplay_MinimumStars", "DisplayStarsMinimum", 0.0, 0.0, 10.0, false, false);
+    t.slider("Options_Gameplay_MaximumStars", "DisplayStarsMaximum", 10.0, 0.0, 10.0, false, false);
+
+    t.section("Options_TabAudio", 0xf026);
+    t.sub("Options_Audio_Device", &[], false);
+    t.drop("Options_Audio_AudioDevice", "AudioDevice", "", vec![(t.l("General_Default"), String::new())]);
+    t.check_lit("Audio compatibility mode", "Use legacy audio engine (higher latency but more compatible)", "AudioCompatibility", false);
+    t.sub("Options_Audio_Volume", &[], false);
+    t.slider("Options_Audio_Master", "VolumeUniversal", 100.0, 0.0, 100.0, true, true);
+    t.slider("Options_Audio_Music", "VolumeMusic", 80.0, 0.0, 100.0, true, true);
+    t.slider("Options_Audio_Effect", "VolumeEffect", 80.0, 0.0, 100.0, true, true);
+    t.check("FunSpoiler_Hitsounds", "IgnoreBeatmapSamples", false);
+    adv_sub!("Options_Audio_Offset", &[]);
+    t.slider("OptionsOffsetWizard_UniversalOffset", "Offset", 0.0, -300.0, 300.0, true, true);
+    t.button("Options_Audio_OffsetWizard", BLUE);
+
+    t.section("Options_TabSkin", 0xf1fc);
+    t.sub("Options_Skin", &[], false);
+    t.drop("Options_SkinSelect", "Skin", "Default", skins.into_iter().map(|s| (s.clone(), s)).collect());
+    t.button("Options_SkinPreview", PINK);
+    t.button("Options_OpenSkinFolder", BLUE);
+    t.button("OptionsSkin_ExportAsOsk", BLUE);
+    let n = t.items.len();
+    for i in n - 3..n { adv.push(i) }
+    for (l, k, d) in [("Options_TabSkin_IgnoreBeatmapSkins", "IgnoreBeatmapSkins", false), ("Options_UseSkinSamples", "SkinSamples", true), ("Options_UseTaikoSkin", "UseTaikoSkin", false), ("Options_UseSkinCursor", "UseSkinCursor", false)] { t.check(l, k, d) }
+    t.slider("Options_CursorSize", "CursorSize", 1.0, 0.1, 2.0, false, true);
+    t.check("Options_AutomaticCursorSizing", "AutomaticCursorSizing", false);
+    t.check("Options_ComboColourSliderBall", "ComboColourSliderBall", true);
+
+    t.section("Options_TabInput", 0xf11b);
+    t.sub("Options_Input_Mouse", &[], false);
+    t.slider("Options_Input_MouseSensitivity", "MouseSpeed", 1.0, 0.1, 6.0, false, false);
+    t.check("Options_Input_RawInput", "RawInput", false);
+    t.check("Options_Input_AbsoluteToOsuWindow", "AbsoluteToOsuWindow", cfg.bool("RawInput", false));
+    let o = t.opts(&[("General_Never", "Never"), ("Options_Input_ConfineMouse_Fullscreen", "Fullscreen"), ("General_Always", "Always")]);
+    t.drop("Options_Input_ConfineMouse", "ConfineMouse", "Fullscreen", o);
+    for (l, k) in [("Options_Input_DisableWheel", "MouseDisableWheel"), ("Options_Input_DisableButtons", "MouseDisableButtons"), ("Options_Input_CursorRipples", "CursorRipple")] { t.check(l, k, false) }
+    t.sub("Options_Input_Keyboard", &[], false);
+    t.button("Options_Input_KeyBindings", BLUE);
+    t.button("Options_OsuManiaLayout", BLUE);
+    t.sub("Options_Input_Other", &[], false);
+    t.check("Options_Input_Tablet", "Tablet", false);
+    t.check("Options_Input_Wii", "Wiimote", false);
+
+    t.section("Options_Editor", 0xf040);
+    t.sub("Options_General", &[], false);
+    for (l, k, d) in [("Options_Editor_Video", "EditorVideo", true), ("Options_Editor_DefaultSkin", "EditorDefaultSkin", false), ("Options_Editor_Snaking_Sliders", "EditorSnakingSliders", true),
+        ("Options_Editor_Hit_Animations", "EditorHitAnimations", false), ("Options_Editor_Follow_Points", "EditorFollowPoints", true), ("Options_Editor_Stacking", "EditorStacking", true)] { t.check(l, k, d) }
+
+    t.section("Options_TabOnline", 0xf0ac);
+    t.sub("Options_Online_AlertsPrivacy", &[], false);
+    for (l, k, d) in [("Options_Online_ShowChatTicker", "Ticker", false), ("Options_Online_HideChat", "AutoChatHide", true), ("Options_Online_ChatHighlight", "ChatHighlightName", true),
+        ("Options_ShowChatMessageNotifications", "ChatMessageNotification", true), ("Options_Online_ChatAudibleHighlight", "ChatAudibleHighlight", true), ("Options_Online_DisplayCityLocation", "DisplayCityLocation", false),
+        ("Options_Online_ShowSpectators", "ShowSpectators", true), ("Options_Online_AutoNP", "AutoSendNowPlaying", true), ("Options_Online_PopupDuringGameplay", "PopupDuringGameplay", true),
+        ("Options_Online_NotifyFriends", "NotifyFriends", true), ("Options_Online_AllowPublicInvites", "AllowPublicInvites", true)] { t.check(l, k, d) }
+    t.sub("Options_Online_Integration", &[], false);
+    t.check_lit("Discord Rich Presence", "Whether to provide rich presence to discord", "DiscordRichPresence", true);
+    for (l, k, d) in [("Options_Online_YahooIntegration", "YahooIntegration", false), ("Options_Online_MsnIntegration", "MsnIntegration", false), ("Options_Online_AutomaticDownload", "AutomaticDownload", true), ("Options_Online_AutomaticDownloadNoVideo", "AutomaticDownloadNoVideo", false)] { t.check(l, k, d) }
+    t.sub("Options_Online_InGameChat", &[], false);
+    for (l, k) in [("Options_Online_ChatFilter", "ChatFilter"), ("Options_Online_ChatRemoveForeign", "ChatRemoveForeign"), ("Options_Online_LogPrivateMessages", "LogPrivateMessages"), ("Options_Online_BlockNonFriendPM", "BlockNonFriendPM")] { t.check(l, k, false) }
+    t.field("Options_Online_ChatIgnoreList");
+    t.field("Options_Online_ChatHighlights");
+
+    t.section("Options_TabMaintenance", 0xf0ad);
+    adv.push(t.items.len() - 1);
+    t.sub("Options_General", &[], false);
+    for b in ["Options_DeleteAllUnrankedMaps", "Options_ForceFolderPermissions", "Options_MarkMapsPlayed", "Options_RunUpdater"] { t.button(b, BLUE) }
+    let _ = adv; // advanced items only dim outside "expanded" mode, and the panel always opens expanded here (menu button / Ctrl+O)
+    t.items
+}
+
+impl Options {
+    /// `inst` = the install (cfg files, osu!.exe for the English labels, Skins/), `skin` = texture lookup, `res` = built-in resources (fonts).
+    pub fn new(inst: &Path, skin: &SkinLookup, res: &[&Resources]) -> Self {
+        let cfg = Cfg::load(inst);
+        let loc = osu_assets::loc::english(&inst.join("osu!.exe")).unwrap_or_default();
+        let l = |k: &str| loc.iter().find(|e| e.0 == k).map_or_else(|| k.to_string(), |e| e.1.clone());
+        let title = [l("Options_Options"), l("Options_HeaderBlurb"), l("SongSelection_TypeToBegin")];
+        let mut skins: Vec<String> = std::fs::read_dir(inst.join("Skins")).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().into_string().ok()).collect();
+        skins.sort_by_key(|s| s.to_lowercase());
+        skins.insert(0, "Default".into());
+        let items = tree(&loc, &cfg, skins);
+        let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        let tex = (|| Some(Tex { full: get("circle-full")?, empty: get("circle-empty")?, b_left: get("button-left")?, b_mid: get("button-middle")?, b_right: get("button-right")? }))();
+        let fonts = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
+            .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
+        let n = items.len();
+        Self { items, cfg, tex, fonts, text: HashMap::new(), title, open: false, first: true, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
+            side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
+            active: None, active_t: vec![f64::MIN; n], drag: None, drop: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0) }
+    }
+
+    pub fn is_open(&self) -> bool { self.open }
+
+    /// Open or close; the first open scrolls in from −100 (decay 0.5).
+    pub fn set_open(&mut self, open: bool, now: f64) {
+        if open == self.open { return }
+        self.open = open;
+        self.last_input = now;
+        if open && std::mem::take(&mut self.first) { self.scroll.go(-100.0, 0.5) }
+        if !open { self.drop = None; self.drag = None }
+    }
+
+    /// Rendered text (white coverage) for `face` at stable text size `size` (pt = size·H/768, px = pt·4/3; Aller Light below 20 pt falls back to Aller),
+    /// word-wrapped to `wrap` virtual units.
+    fn text(&mut self, face: Face, s: &str, size: f32, h: f32, wrap: Option<f32>) -> Option<Arc<Image>> {
+        let pt = size * h / 768.0;
+        let face = if face == Face::Light && pt < 20.0 { Face::Regular } else { face };
+        let key = (face, s.to_string(), (pt * 16.0) as u32, wrap.map_or(0, |w| w as u32));
+        if let Some(i) = self.text.get(&key) { return Some(i.clone()) }
+        let font = self.fonts.get(&face)?;
+        let px = pt * 4.0 / 3.0;
+        let max = wrap.map(|w| w * h / 480.0);
+        let mut lines = vec![];
+        for para in s.split('\n') {
+            let mut cur = String::new();
+            for word in para.split(' ') {
+                let cand = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+                let wpx: f32 = cand.chars().map(|c| font.metrics(c, px).advance_width).sum();
+                if max.is_some_and(|m| wpx > m) && !cur.is_empty() { lines.push(std::mem::replace(&mut cur, word.to_string())) } else { cur = cand }
+            }
+            lines.push(cur);
+        }
+        let imgs: Vec<Image> = lines.iter().filter_map(|l| text_image(font, if l.is_empty() { " " } else { l }, px)).collect();
+        let (w, hh) = (imgs.iter().map(|i| i.w).max()?, imgs.iter().map(|i| i.h).sum::<u32>());
+        let mut rgba = vec![255u8; (w * hh * 4) as usize];
+        for p in rgba.chunks_mut(4) { p[3] = 0 }
+        let mut y0 = 0;
+        for im in &imgs {
+            for y in 0..im.h { let d = ((y0 + y) * w * 4) as usize; let s = (y * im.w * 4) as usize; rgba[d..d + (im.w * 4) as usize].copy_from_slice(&im.rgba[s..s + (im.w * 4) as usize]) }
+            y0 += im.h;
+        }
+        let img = Arc::new(Image { w, h: hh, rgba });
+        self.text.insert(key, img.clone());
+        Some(img)
+    }
+
+    /// size of a text in virtual units
+    fn tsize(&mut self, face: Face, s: &str, size: f32, h: f32, wrap: Option<f32>) -> (f32, f32) {
+        let r = h / 480.0;
+        self.text(face, s, size, h, wrap).map_or((0.0, size * 1.1), |i| (i.w as f32 / r, i.h as f32 / r))
+    }
+
+    /// slider value shown (the pending drag value of a non-live slider, else the setting)
+    fn value(&self, i: usize) -> f64 {
+        match &self.items[i].kind {
+            Kind::Slider { key, def, min, max, .. } => self.items[i].pending.unwrap_or_else(|| self.cfg.num(key, *def)).clamp(*min, *max),
+            _ => 0.0,
+        }
+    }
+
+    fn is_default(&self, i: usize) -> bool {
+        match &self.items[i].kind {
+            Kind::Check { key, def } => self.cfg.bool(key, *def) == *def,
+            Kind::Slider { key, def, .. } => (self.cfg.num(key, *def) - def).abs() < 1e-9,
+            Kind::Drop { key, def, reset, .. } => !reset || key.is_empty() || self.cfg.str(key).unwrap_or(def) == def,
+            _ => true,
+        }
+    }
+
+    /// click on the orange strip: back to the default
+    fn reset(&mut self, i: usize) {
+        let v = match &self.items[i].kind {
+            Kind::Check { key, def } => Some((*key, if *def { "1".to_string() } else { "0".to_string() })),
+            Kind::Slider { key, def, .. } => Some((*key, def.to_string())),
+            Kind::Drop { key, def, .. } if !key.is_empty() => Some((*key, def.clone())),
+            _ => None,
+        };
+        if let Some((k, v)) = v { self.cfg.set(k, v) }
+    }
+
+    fn ancestor(&self, mut j: usize, i: usize) -> bool { while let Some(p) = self.items[j].parent { if p == i { return true } j = p } false }
+
+    /// Search filter and positions. y starts at 140; headers at x 10, the rest at 20; sub-sections add 20 before; each item adds h + 10.
+    fn layout(&mut self, h: f32) {
+        let q = self.search.to_lowercase();
+        let n = self.items.len();
+        let matches: Vec<bool> = (0..n).map(|i| !self.items[i].hidden && (q.is_empty() || self.items[i].terms.iter().any(|t| t.contains(&q)))).collect();
+        let mut show = vec![false; n];
+        for i in 0..n {
+            if !matches[i] { continue }
+            show[i] = true;
+            let mut p = self.items[i].parent;
+            while let Some(j) = p { show[j] = true; p = self.items[j].parent }
+            // a matching header brings its whole subtree
+            if matches!(self.items[i].kind, Kind::Section { .. } | Kind::Sub) { for j in i + 1..n { if self.ancestor(j, i) && !self.items[j].hidden { show[j] = true } } }
+        }
+        // nothing matches: stable shakes the box and drops the last character
+        if !q.is_empty() && !show.iter().any(|&s| s) { self.search.pop(); self.search_shake = self.last_t; return self.layout(h) }
+        let mut y = 140.0;
+        let mut bottom = 0.0f32;
+        for i in 0..n {
+            if !show[i] { self.items[i].h = -1.0; continue }
+            let header = matches!(self.items[i].kind, Kind::Section { .. } | Kind::Sub);
+            if matches!(self.items[i].kind, Kind::Sub) { y += 20.0 }
+            let label = self.items[i].label.clone();
+            let lh = self.tsize(Face::Light, &label, 12.0, h, None).1;
+            let ih = match &self.items[i].kind {
+                Kind::Section { .. } => 10.0,
+                Kind::Sub => 14.0,
+                Kind::Check { .. } => self.tsize(Face::Light, &label, 12.0, h, Some(ELEM - 16.0)).1,
+                Kind::Slider { .. } | Kind::Drop { .. } => lh,
+                Kind::Button { .. } => 20.0,
+                Kind::Label { .. } => self.tsize(Face::Light, &label, 12.0, h, Some(ELEM)).1,
+                Kind::Field => lh + 5.0 + lh,
+            };
+            let it = &mut self.items[i];
+            (it.x, it.y, it.h) = (if header { 10.0 } else { 20.0 }, y, ih);
+            // an open list only extends the scrollable height, it overlaps the rows below
+            if let (Kind::Drop { opts, .. }, Some((d, _))) = (&it.kind, self.drop) { if d == i { bottom = bottom.max(y + ih * (opts.len() as f32 + 1.0)) } }
+            y += ih + 10.0;
+        }
+        self.scroll.max = (y.max(bottom) + 100.0 - 480.0).max(0.0);
+    }
+
+    /// slider bar start x and width (virtual)
+    fn bar_geom(&mut self, j: usize, h: f32) -> (f32, f32) {
+        let label = self.items[j].label.clone();
+        let lw = self.tsize(Face::Light, &label, 12.0, h, None).0;
+        (40.0 + self.items[j].x + lw + 5.0, ELEM - lw - 5.0)
+    }
+
+    /// dropdown box x, top (content coordinates), width, row height
+    fn drop_geom(&mut self, j: usize, h: f32) -> (f32, f32, f32, f32) {
+        let label = self.items[j].label.clone();
+        let (lw, lh) = self.tsize(Face::Light, &label, 12.0, h, None);
+        (40.0 + self.items[j].x + lw + 5.0, self.items[j].y, ELEM - lw - 5.0, lh)
+    }
+
+    fn slider_at(&mut self, j: usize, mx: f32, h: f32) -> Option<f64> {
+        let (bx, bw) = self.bar_geom(j, h);
+        let Kind::Slider { min, max, .. } = self.items[j].kind else { return None };
+        Some(min + ((mx - bx) / bw).clamp(0.0, 1.0) as f64 * (max - min))
+    }
+
+    /// Clamp, round int settings; `sliderbar` at 1 + 0.2·fraction when dragging / stepping;
+    /// live sliders store at once, the others on `commit` (mouse up / arrow keys)
+    fn set_slider(&mut self, j: usize, v: f64, commit: bool, sound: bool, sounds: &mut Vec<(&'static str, f32)>) {
+        let Kind::Slider { key, min, max, int, live, .. } = &self.items[j].kind else { return };
+        let (key, min, max, int, live) = (*key, *min, *max, *int, *live);
+        let v = if int { v.round() } else { (v * 100.0).round() / 100.0 }.clamp(min, max);
+        let old = self.value(j);
+        if v != old {
+            if sound { sounds.push(("sliderbar", 1.0 + ((v - min) / (max - min)) as f32 * 0.2)) }
+            self.items[j].nub = (((old - min) / (max - min)) as f32, self.last_t);
+        }
+        if live || commit { self.cfg.set(key, if int { (v as i64).to_string() } else { v.to_string() }); self.items[j].pending = None } else { self.items[j].pending = Some(v) }
+    }
+
+    fn bar_at(&self, now: f64) -> [f32; 2] {
+        let e = out_back((now - self.bar.2) / 140.0) as f32;
+        [0, 1].map(|k| self.bar.0[k] + (self.bar.1[k] - self.bar.0[k]) * e)
+    }
+
+    fn sections(&self) -> Vec<usize> { (0..self.items.len()).filter(|&j| matches!(self.items[j].kind, Kind::Section { .. })).collect() }
+
+    /// Advance to `now` (ms). Returns sounds (name, pitch) and whether the panel took the input.
+    pub fn update(&mut self, now: f64, i: &In, (_, sh): (usize, usize)) -> (Vec<(&'static str, f32)>, bool) {
+        let dt = (now - self.last_t).clamp(0.0, 100.0) as f32;
+        self.last_t = now;
+        let fr = dt / (1000.0 / 60.0);
+        let mut sounds = vec![];
+        let h = sh as f32;
+        let r = h / 480.0;
+        // open / close slide: w → 275, alpha → 1, at 0.1 per 60 Hz frame
+        let (tw, ta) = if self.open { (COL + 1.0, 1.0) } else { (0.0, 0.0) };
+        if fr < 4.0 && (self.w > 0.0 || self.w != tw) {
+            self.w -= (self.w - tw) * 0.1 * fr;
+            self.a -= (self.a - ta) * 0.1 * fr;
+            if self.w < 1.0 { (self.w, self.a) = (0.0, 0.0) }
+        }
+        let press = i.left && !self.prev_left;
+        let release = !i.left && self.prev_left;
+        self.prev_left = i.left;
+        if !self.open && self.w == 0.0 { return (sounds, false) }
+        if i.mouse != self.prev_mouse { self.last_move = now }
+        if i.mouse != self.prev_mouse || i.left || i.wheel != 0.0 || !i.typed.is_empty() { self.last_input = now }
+        self.prev_mouse = i.mouse;
+        // closes after 30 s without input
+        if self.open && now - self.last_input > 30000.0 { self.set_open(false, now) }
+        let (mx, my) = (i.mouse.0 / r, i.mouse.1 / r);
+        let inside = self.open && mx < 40.0 + self.w;
+        // search box: typing goes there; Esc clears it first, then closes
+        if self.open {
+            self.search.push_str(i.typed);
+            if i.backspace { self.search.pop(); }
+            if i.escape { if self.search.is_empty() { self.set_open(false, now) } else { self.search.clear() } }
+        }
+        self.layout(h);
+        // sidebar width: 140 while hovered, after a 300 ms timer (which only runs once the mouse rested 200 ms); smoothed by 0.8^frames
+        let target = if self.open && mx < self.side { 140.0 } else { 40.0 };
+        let mut goal = self.side;
+        if self.side_t > 0.0 { if target != self.side && (target == 40.0 || now - self.last_move > 200.0) { self.side_t -= dt } } else { goal = target }
+        if self.side != goal { self.side = (goal + (self.side - goal) * 0.8f32.powf(fr)).max(40.0) }
+        if (self.side - target).abs() < 1.0 { self.side_t = 300.0 }
+        // wheel: 100 per notch from where the scroll would come to rest
+        if inside && i.wheel != 0.0 && self.drop.is_none() {
+            if self.scroll.vel < 0.0 && i.wheel < 0.0 { self.scroll.vel = 0.0 }
+            let to = self.scroll.target() - 100.0 * i.wheel;
+            self.scroll.go(to, 0.0);
+        }
+        self.scroll.step(dt);
+        let sy = self.scroll.pos;
+        // active section: the last one whose (y − 70) − H/4 is above the scroll position
+        let mut act = None;
+        for j in 0..self.items.len() {
+            if self.items[j].h < 0.0 { continue }
+            if self.items[j].y - 70.0 - 120.0 > sy { break }
+            if matches!(self.items[j].kind, Kind::Section { .. }) { act = Some(j) }
+        }
+        if act != self.active { for a in [self.active, act].into_iter().flatten() { self.active_t[a] = now } self.active = act }
+        // sidebar buttons: click scrolls to the section (clears a search that hides it)
+        if self.open && press && mx < self.side {
+            let secs = self.sections();
+            let top = 240.0 - secs.len() as f32 * 20.0;
+            if let Some(&s) = secs.iter().enumerate().find(|(k, _)| (top + *k as f32 * 40.0..top + *k as f32 * 40.0 + 40.0).contains(&my)).map(|(_, s)| s) {
+                sounds.push(("select-expand", 1.0));
+                if self.items[s].h < 0.0 { self.search.clear(); self.layout(h) }
+                let to = self.items[s].y - 70.0;
+                self.scroll.go(to, 0.0);
+            }
+            return (sounds, true);
+        }
+        // an open dropdown takes the next click: an option, or anywhere else to close it
+        if let (Some((d, _)), true) = (self.drop, press) {
+            let (x0, y0, lw, ih) = self.drop_geom(d, h);
+            let k = ((my + sy - (y0 + ih)) / (ih - 0.5)).floor();
+            if let Kind::Drop { key, opts, .. } = &self.items[d].kind {
+                if mx >= x0 && mx <= x0 + lw && k >= 0.0 && (k as usize) < opts.len() && !key.is_empty() { let (k2, v) = (*key, opts[k as usize].1.clone()); self.cfg.set(k2, v) }
+            }
+            self.drop = None;
+            return (sounds, inside);
+        }
+        // slider press: a drag starts after 2.5 px sideways (cancelled by 5 px vertically); mouse up sets the value and commits
+        if let Some((d, p0, dragging)) = self.drag {
+            let (dx, dy) = (mx - p0.0, my - p0.1);
+            let dragging = dragging || (dx.abs() > 2.5 && dy.abs() < 5.0);
+            if dragging { if let Some(v) = self.slider_at(d, mx, h) { self.set_slider(d, v, false, true, &mut sounds) } }
+            if release {
+                if dragging || dy.abs() < 5.0 { if let Some(v) = self.slider_at(d, mx, h) { self.set_slider(d, v, true, false, &mut sounds) } }
+                self.drag = None;
+            } else { self.drag = Some((d, p0, dragging)) }
+            return (sounds, true);
+        }
+        // hover highlight: rows of non-header items from the sidebar edge; click on a row = click on its control
+        let mut hov = None;
+        if self.open && mx >= self.side && mx < 40.0 + self.w {
+            hov = (0..self.items.len()).find(|&j| { let it = &self.items[j]; it.h >= 0.0 && !matches!(it.kind, Kind::Section { .. } | Kind::Sub) && my >= it.y - sy - 5.0 && my < it.y - sy + it.h + 5.0 });
+        }
+        if hov != self.hover {
+            match hov {
+                Some(j) => {
+                    sounds.push(("click-short", 1.0));
+                    let to = [self.items[j].y - 5.0, self.items[j].h + 10.0];
+                    self.bar = (if self.bar_fade.1 { self.bar_at(now) } else { to }, to, now);
+                    if !self.bar_fade.1 { self.bar_fade = (now, true) }
+                }
+                None => self.bar_fade = (now, false),
+            }
+            if let Some(o) = self.hover { self.items[o].t_hover = None }
+            if let Some(j) = hov { if let Kind::Button { .. } = self.items[j].kind { self.items[j].t_hover = Some(now); sounds.push(("click-short", 1.0)) } }
+            self.hover = hov;
+        }
+        if let (Some(j), true) = (hov, press) {
+            let x = 40.0 + self.items[j].x;
+            if mx < x && !self.is_default(j) { self.reset(j); return (sounds, true) }
+            match &self.items[j].kind {
+                Kind::Check { key, def } => {
+                    let (k, v) = (*key, !self.cfg.bool(key, *def));
+                    self.cfg.set(k, if v { "1".into() } else { "0".into() });
+                    self.items[j].t_click = now;
+                    sounds.push((if v { "check-on" } else { "check-off" }, 1.0));
+                }
+                Kind::Slider { .. } => { let (bx, bw) = self.bar_geom(j, h); if mx >= bx && mx <= bx + bw { self.drag = Some((j, (mx, my), false)) } }
+                Kind::Drop { opts, .. } if !opts.is_empty() => { self.drop = Some((j, now)); sounds.push(("select-expand", 1.0)) }
+                Kind::Button { .. } => { self.items[j].t_click = now; sounds.push(("click-short-confirm", 1.0)) }
+                _ => {}
+            }
+        }
+        // arrow keys step the hovered slider (1 for int settings, else 0.01)
+        if let Some(j) = self.hover { if let Kind::Slider { int, .. } = self.items[j].kind {
+            let d = (i.right_key as i32 - i.left_key as i32) as f64 * if int { 1.0 } else { 0.01 };
+            if d != 0.0 { let v = self.value(j) + d; self.set_slider(j, v, true, true, &mut sounds) }
+        } }
+        (sounds, inside || (self.open && (i.escape || !i.typed.is_empty() || i.backspace)))
+    }
+
+    /// text sprite with its top at `y` and `ax` (0 left, 0.5 centre, 1 right) of its width at `x` (virtual units)
+    fn put(&self, cv: &mut Canvas, img: Arc<Image>, x: f32, y: f32, ax: f32, col: [u8; 3], alpha: f32, r: f32) {
+        if alpha <= 0.0 { return }
+        let (iw, ih) = (img.w as f32, img.h as f32);
+        cv.cmds.push(Cmd::Sprite { img, cx: (x * r - iw * ax).round() + iw / 2.0, cy: (y * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: col.map(|c| c as f32 / 255.0), alpha, additive: false });
+    }
+
+    /// textured sprite centred at (x, y) virtual, `scale` × its 0.625-per-texel size; `w` overrides the width (virtual)
+    #[allow(clippy::too_many_arguments)]
+    fn tex(cv: &mut Canvas, sp: &Sp, x: f32, y: f32, scale: f32, w: Option<f32>, col: [u8; 3], alpha: f32, r: f32) {
+        if alpha <= 0.0 { return }
+        let k = 0.625 * scale / sp.scale as f32;
+        let (tw, th) = (w.unwrap_or(sp.img.w as f32 * k), sp.img.h as f32 * k);
+        cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: x * r, cy: y * r, w: tw * r, h: th * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: col.map(|c| c as f32 / 255.0), alpha, additive: false });
+    }
+
+    fn rect(cv: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, col: [u8; 3], alpha: f32, r: f32) {
+        if alpha > 0.0 { cv.rect(x0 * r, y0 * r, x1 * r, y1 * r, col.map(|c| c as f32 / 255.0), alpha, false) }
+    }
+
+    fn draw_item(&mut self, cv: &mut Canvas, j: usize, now: f64, sy: f32, a: f32, h: f32) {
+        let r = h / 480.0;
+        let (x, y, ih) = (40.0 + self.items[j].x, self.items[j].y - sy, self.items[j].h);
+        if y > 480.0 || y + ih + 10.0 < 0.0 { return }
+        let label = self.items[j].label.clone();
+        // reset strip: 6×1 gradient (255,186,0) alpha 255→5 stretched to 12 × (h+10) at (−5, −5), additive
+        if !self.is_default(j) {
+            let alphas = [255u8, 160, 120, 80, 40, 5];
+            let img = Arc::new(Image { w: 6, h: 1, rgba: alphas.iter().flat_map(|&al| [255, 186, 0, al]).collect() });
+            cv.cmds.push(Cmd::Sprite { img, cx: (x - 5.0 + 6.0) * r, cy: (y - 5.0 + (ih + 10.0) / 2.0) * r, w: 12.0 * r, h: (ih + 10.0) * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: true });
+        }
+        match &self.items[j].kind {
+            Kind::Section { .. } => {
+                // uppercase 24 pt, right-aligned 10 from the column's right edge; blue α0.4, the active one α1 and lightened (100 ms)
+                let on = self.active == Some(j);
+                let t = ((now - self.active_t[j]) / 100.0).clamp(0.0, 1.0) as f32;
+                let k = if on { t } else { 1.0 - t * (self.active_t[j] > f64::MIN) as i32 as f32 };
+                let lit = lighten(BLUE, 0.4);
+                let col = [0, 1, 2].map(|c| (BLUE[c] as f32 + (lit[c] as f32 - BLUE[c] as f32) * k) as u8);
+                if let Some(img) = self.text(Face::Light, &label.to_uppercase(), 24.0, h, None) { self.put(cv, img, 40.0 + self.w - 10.0, y, 1.0, col, (0.4 + 0.6 * k) * a, r) }
+            }
+            Kind::Sub => {
+                // uppercase 12 pt bold at +10; a 2 px white α40 line at +5 down the group
+                if let Some(img) = self.text(Face::Bold, &label.to_uppercase(), 12.0, h, None) { self.put(cv, img, x + 10.0, y, 0.0, WHITE, a, r) }
+                let mut len = ih + 5.0;
+                for c in 0..self.items.len() { if self.items[c].parent == Some(j) && self.items[c].h >= 0.0 { len += self.items[c].h + 10.0 } }
+                Self::rect(cv, x + 5.0, y, x + 7.0, y + len, WHITE, 40.0 / 255.0 * a, r);
+            }
+            Kind::Check { key, def } => {
+                let on = self.cfg.bool(key, *def);
+                // circle-full / circle-empty, pink, 0.8; toggling pops from ×1.2 (on) / ×0.8 (off) over 350 ms (ease out)
+                let e = ease_out(((now - self.items[j].t_click) / 350.0) as f32);
+                let pop = if self.items[j].t_click == f64::MIN { 1.0 } else if on { 1.2 - 0.2 * e } else { 0.8 + 0.2 * e };
+                if let Some(t) = &self.tex { Self::tex(cv, if on { &t.full } else { &t.empty }, x + 8.0, y + ih / 2.0, 0.8 * pop, None, PINK, a, r) }
+                if let Some(img) = self.text(Face::Light, &label, 12.0, h, Some(ELEM - 16.0)) { let th = img.h as f32 / r; self.put(cv, img, x + 16.0, y + ih / 2.0 - th / 2.0, 0.0, WHITE, a, r) }
+            }
+            Kind::Slider { min, max, .. } => {
+                let (min, max) = (*min, *max);
+                if let Some(img) = self.text(Face::Light, &label, 12.0, h, None) { self.put(cv, img, x, y, 0.0, WHITE, a, r) }
+                let (bx, bw) = self.bar_geom(j, h);
+                let frac = ((self.value(j) - min) / (max - min)) as f32;
+                // the nub moves over 100 ms (ease out)
+                let (from, t0) = self.items[j].nub;
+                let f = if from.is_nan() { frac } else { from + (frac - from) * ease_out(((now - t0) / 100.0) as f32) };
+                let cy = y + ih / 2.0;
+                let nx = bx + bw * f;
+                let nw = self.tex.as_ref().map_or(10.0, |t| t.empty.img.w as f32 * 0.625 / t.empty.scale as f32);
+                Self::rect(cv, bx, cy, (nx - nw / 2.0).max(bx), cy + 0.94, PINK, a, r);
+                Self::rect(cv, (nx + nw / 2.0).min(bx + bw), cy, bx + bw, cy + 0.94, PINK, 0.5 * a, r);
+                if let Some(t) = &self.tex { Self::tex(cv, &t.empty, nx, cy, 1.0, None, PINK, a, r) }
+            }
+            Kind::Drop { key, def, opts, .. } => {
+                let cur = if key.is_empty() { format!("{}x{}", cv.w, cv.h) } else {
+                    let v = self.cfg.str(key).unwrap_or(def).to_string();
+                    opts.iter().find(|o| o.1 == v).map_or(v, |o| o.0.clone())
+                };
+                if let Some(img) = self.text(Face::Light, &label, 12.0, h, None) { self.put(cv, img, x, y, 0.0, WHITE, a, r) }
+                let (x0, _, lw, _) = self.drop_geom(j, h);
+                // header: (0,0,0,128) box 15 high, (187,17,119) while hovered; 13 pt text; chevron at the right
+                let hovered = self.hover == Some(j);
+                let (bg, ba) = if hovered { ([187, 17, 119], 1.0) } else { ([0, 0, 0], 128.0 / 255.0) };
+                Self::rect(cv, x0, y, x0 + lw + 2.0, y + 15.0, bg, ba * a, r);
+                if let Some(img) = self.text(Face::Light, &cur, 13.0, h, Some(lw)) { self.put(cv, img, x0 + 2.0, y, 0.0, WHITE, a, r) }
+                if let Some(img) = self.text(Face::Awesome, "\u{f078}", 14.0, h, None) { let (iw, ih2) = (img.w as f32 / r, img.h as f32 / r); self.put(cv, img, x0 + lw - 8.0 - iw / 2.0, y + 8.0 - ih2 / 2.0, 0.0, WHITE, a, r) }
+            }
+            Kind::Button { colour } => {
+                // button-left / -middle / -right at 20 high; colour − 20 (hover: the colour, 50 ms); click flashes white over 400 ms
+                let base = colour.map(|c| c.saturating_sub(20));
+                let hk = self.items[j].t_hover.map_or(0.0, |t| ((now - t) / 50.0).clamp(0.0, 1.0) as f32);
+                let mut col = [0, 1, 2].map(|c| (base[c] as f32 + (colour[c] as f32 - base[c] as f32) * hk) as u8);
+                let fl = ((now - self.items[j].t_click) / 400.0).clamp(0.0, 1.0) as f32;
+                if fl < 1.0 { col = [0, 1, 2].map(|c| (255.0 + (col[c] as f32 - 255.0) * fl) as u8) }
+                if let Some(t) = &self.tex {
+                    let s = |sp: &Sp| 20.0 / (sp.img.h as f32 * 0.625 / sp.scale as f32);
+                    let (sl, sr) = (s(&t.b_left), s(&t.b_right));
+                    let lw = t.b_left.img.w as f32 * 0.625 / t.b_left.scale as f32 * sl;
+                    let rw = t.b_right.img.w as f32 * 0.625 / t.b_right.scale as f32 * sr;
+                    Self::tex(cv, &t.b_left, x + lw / 2.0, y + 10.0, sl, None, col, a, r);
+                    Self::tex(cv, &t.b_mid, x + ELEM / 2.0, y + 10.0, s(&t.b_mid), Some(ELEM - lw - rw), col, a, r);
+                    Self::tex(cv, &t.b_right, x + ELEM - rw / 2.0, y + 10.0, sr, None, col, a, r);
+                }
+                if let Some(img) = self.text(Face::Regular, &label, 12.0, h, None) { let th = img.h as f32 / r; self.put(cv, img, x + ELEM / 2.0, y + 10.0 - th / 2.0, 0.5, WHITE, a, r) }
+            }
+            Kind::Label { colour } => { let c = *colour; if let Some(img) = self.text(Face::Light, &label, 12.0, h, Some(ELEM)) { self.put(cv, img, x, y, 0.0, c, a, r) } }
+            Kind::Field => {
+                // label, then a 239-wide box (50,50,50,80) 5 below it
+                let lh = ih / 2.0 - 2.5;
+                if let Some(img) = self.text(Face::Light, &label, 12.0, h, None) { self.put(cv, img, x, y, 0.0, WHITE, a, r) }
+                Self::rect(cv, x, y + lh + 5.0, x + 239.0, y + ih, [50; 3], 80.0 / 255.0 * a, r);
+            }
+        }
+    }
+
+    /// open list: rows (0,0,0,240) slide down from the header (OutCirc, 200 ms + k·stagger) and fade in, hovered row (187,17,119)
+    fn draw_drop_list(&mut self, cv: &mut Canvas, d: usize, age: f64, sy: f32, a: f32, h: f32) {
+        let r = h / 480.0;
+        let (x0, y0, lw, ih) = self.drop_geom(d, h);
+        let Kind::Drop { key, def, opts, .. } = &self.items[d].kind else { return };
+        let (opts, cur) = (opts.clone(), self.cfg.str(key).unwrap_or(def).to_string());
+        let stagger = (100.0 / opts.len() as f64).round().clamp(1.0, 10.0);
+        let (mx, my) = (self.prev_mouse.0 / r, self.prev_mouse.1 / r);
+        for (k, (text, val)) in opts.iter().enumerate() {
+            let t0 = k as f64 * stagger;
+            let dur = if k > 0 { 200.0 } else { 0.0 } + t0;
+            let p = if dur <= 0.0 { 1.0 } else { let x = (age / dur).clamp(0.0, 1.0) - 1.0; (1.0 - x * x).sqrt() } as f32;
+            let fa = ease_out(((age - t0) / 200.0) as f32);
+            let ry = y0 - sy + (ih - 0.5) * (k as f32 + 1.0) * p;
+            let hov = mx >= x0 && mx <= x0 + lw && my >= ry && my < ry + ih - 0.5;
+            let (bg, ba) = if hov { ([187, 17, 119], 1.0) } else { ([0, 0, 0], 240.0 / 255.0) };
+            Self::rect(cv, x0, ry, x0 + lw + 2.0, ry + ih - 0.5, bg, ba * fa * a, r);
+            let col = if *val == cur { PINK } else { WHITE };
+            if let Some(img) = self.text(Face::Light, text, 13.0, h, Some(lw)) { self.put(cv, img, x0 + 2.0, ry, 0.0, col, fa * a, r) }
+        }
+    }
+
+    pub fn draw(&mut self, cv: &mut Canvas, now: f64) {
+        if self.w <= 0.0 { return }
+        let h = cv.h as f32;
+        let r = h / 480.0;
+        let cursor = cv.cmds.split_off(cv.cursor.unwrap_or(cv.cmds.len()));
+        let (w, a) = (self.w, self.a);
+        let sy = self.scroll.pos;
+        let bg_a = (a * 4.0).min(1.0);
+        // background: (8,8,8) α0.7, 314 wide, clipped to 40 + w
+        cv.rect(0.0, 0.0, (40.0 + w).min(314.0) * r, h, DARK, 0.7 * bg_a, false);
+        let clip_from = cv.cmds.len();
+        // hover highlight bar: (8,8,8) α0.7, 274 × (h + 10), OutBack 140 ms to the row; fades in 100 / out 500
+        let bar = self.bar_at(now);
+        let fade = ((now - self.bar_fade.0) / if self.bar_fade.1 { 100.0 } else { 500.0 }).clamp(0.0, 1.0) as f32;
+        let ba = if self.bar_fade.1 { fade } else { 1.0 - fade };
+        if self.bar_fade.0 > f64::MIN { cv.rect(40.0 * r, (bar[0] - sy) * r, (40.0 + COL) * r, (bar[0] + bar[1] - sy) * r, DARK, 0.7 * ba * a, false) }
+        for j in 0..self.items.len() { if self.items[j].h >= 0.0 { self.draw_item(cv, j, now, sy, a, h) } }
+        // sticky header: scrolls up to 90 then stays; the bar under it darkens with the scroll (α min(0.5, scroll/90))
+        let stick = sy.clamp(0.0, 90.0);
+        let cx = 40.0 + w / 2.0;
+        cv.rect(40.0 * r, 0.0, (40.0 + COL) * r, (130.0 - stick) * r, DARK, (sy / 90.0).clamp(0.0, 0.5) * a, false);
+        let [t0, t1, t2] = self.title.clone();
+        if let Some(t) = self.text(Face::Light, &t0, 20.0, h, None) { self.put(cv, t, cx, 40.0 - stick, 0.5, WHITE, a, r) }
+        if let Some(t) = self.text(Face::Light, &t1, 14.0, h, None) { self.put(cv, t, cx, 60.0 - stick, 0.5, PINK, a, r) }
+        // search box: centred text (placeholder when empty) with the search icon left of it; flashes pink when nothing matched
+        let (q, placeholder) = if self.search.is_empty() { (t2, true) } else { (self.search.clone(), false) };
+        let k = 1.0 - ((now - self.search_shake) / 500.0).clamp(0.0, 1.0) as f32;
+        let qcol = [0, 1, 2].map(|c| (255.0 + (PINK[c] as f32 - 255.0) * k) as u8);
+        if let Some(t) = self.text(Face::Light, &q, 18.0, h, None) {
+            let tw = t.w as f32 / r;
+            self.put(cv, t, cx + 9.0, 100.0 - stick, 0.5, qcol, a * if placeholder { 0.6 } else { 1.0 }, r);
+            if let Some(ic) = self.text(Face::Awesome, "\u{f002}", 20.0, h, None) { self.put(cv, ic, cx - tw / 2.0, 101.8 - stick, 0.5, WHITE, a, r) }
+        }
+        if let Some((d, t)) = self.drop { self.draw_drop_list(cv, d, now - t, sy, a, h) }
+        // scrollbar: 6 wide, 8 from the column's right edge, white α0.5 (shown while the column scrolls)
+        if self.scroll.max > 0.0 {
+            let bh = (480.0 / (self.scroll.max + 480.0) * 480.0 - 4.0).max(14.0);
+            let by = 2.0 + (sy.clamp(0.0, self.scroll.max) / self.scroll.max) * (480.0 - bh - 4.0);
+            Self::rect(cv, 40.0 + w - 8.0, by, 40.0 + w - 2.0, by + bh, WHITE, 0.5 * a, r);
+        }
+        // the column is clipped to x ∈ [40, 40 + w]
+        clip(&mut cv.cmds[clip_from..], 40.0 * r, (40.0 + w) * r);
+        // sidebar: opaque (8,8,8) clipped to its width; one 40-high button per section, centred vertically
+        let side_from = cv.cmds.len();
+        cv.rect(0.0, 0.0, 140.0 * r, h, DARK, a, false);
+        let side_a = (a * 4.0).min(1.0);
+        let secs = self.sections();
+        let top = 240.0 - secs.len() as f32 * 20.0;
+        let (mx, my) = (self.prev_mouse.0 / r, self.prev_mouse.1 / r);
+        for (k, &s) in secs.iter().enumerate() {
+            let y = top + k as f32 * 40.0;
+            let on = self.active == Some(s);
+            let ever = self.active_t[s] > f64::MIN;
+            let t = ((now - self.active_t[s]) / if on { 100.0 } else { 300.0 }).clamp(0.0, 1.0) as f32;
+            let bg = if on { 0.01 + 0.99 * t } else if ever { 1.0 - 0.99 * t } else { 0.01 };
+            Self::rect(cv, 0.0, y, 140.0, y + 40.0, [8; 3], bg * 191.0 / 255.0 * side_a, r);
+            // pink bar on the sidebar's right edge (OutCubic 300)
+            let t7 = 1.0 - (1.0 - ((now - self.active_t[s]) / 300.0).clamp(0.0, 1.0) as f32).powi(3);
+            let pa = if on { t7 } else if ever { 1.0 - t7 } else { 0.0 };
+            Self::rect(cv, self.side - 4.0, y, self.side, y + 40.0, PINK, pa * side_a, r);
+            let hovered = self.open && mx < self.side && (y..y + 40.0).contains(&my);
+            let dim = if self.items[s].h < 0.0 { 0.2 } else { 1.0 };
+            let Kind::Section { icon } = self.items[s].kind else { continue };
+            if let Some(g) = self.text(Face::Awesome, &icon.to_string(), 18.0, h, None) {
+                let (gw, gh) = (g.w as f32 / r, g.h as f32 / r);
+                self.put(cv, g, 20.0 - gw / 2.0, y + 20.0 - gh / 2.0, 0.0, if on || hovered { WHITE } else { [153; 3] }, side_a * dim, r)
+            }
+            let label = self.items[s].label.clone();
+            if let Some(g) = self.text(Face::Light, &label, 14.0, h, None) { let gh = g.h as f32 / r; self.put(cv, g, 45.0, y + 20.0 - gh / 2.0, 0.0, WHITE, side_a * dim, r) }
+        }
+        clip(&mut cv.cmds[side_from..], 0.0, self.side * r);
+        cv.cursor = Some(cv.cmds.len());
+        cv.cmds.extend(cursor);
+    }
+}
+
+/// Trim axis-aligned quads / rectangles to x ∈ [x0, x1] (stable clips the column and the sidebar to their containers).
+fn clip(cmds: &mut [Cmd], x0: f32, x1: f32) {
+    for c in cmds.iter_mut() {
+        match c {
+            Cmd::Sprite { cx, w, uv, alpha, ang, .. } if *ang == 0.0 => {
+                let (l, rr) = (*cx - *w / 2.0, *cx + *w / 2.0);
+                let (nl, nr) = (l.max(x0), rr.min(x1));
+                if nr <= nl { *alpha = 0.0; continue }
+                let du = uv[2] - uv[0];
+                (uv[0], uv[2]) = (uv[0] + du * (nl - l) / *w, uv[0] + du * (nr - l) / *w);
+                (*cx, *w) = ((nl + nr) / 2.0, nr - nl);
+            }
+            Cmd::Tris { pts, .. } => for p in pts.iter_mut() { p.0 = p.0.clamp(x0, x1) },
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Scroll;
+    #[test]
+    fn wheel_scroll_comes_to_rest_at_its_target() {
+        let mut s = Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 1000.0 };
+        s.go(100.0, 0.0);
+        for _ in 0..600 { s.step(1000.0 / 60.0) }
+        assert!((s.pos - 100.0).abs() < 1.0, "{}", s.pos);
+        // past the end: pulled back elastically
+        let mut s = Scroll { pos: -100.0, vel: 0.0, decay: -0.98, max: 1000.0 };
+        for _ in 0..600 { s.step(1000.0 / 60.0) }
+        assert!(s.pos.abs() < 0.5, "{}", s.pos);
+    }
+}

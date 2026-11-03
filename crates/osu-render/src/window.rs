@@ -6,14 +6,18 @@ use glutin_winit::{DisplayBuilder, GlWindow};
 use osu_assets::Resources;
 use glow::HasContext;
 use std::{collections::HashSet, num::NonZeroU32, time::Duration};
-use winit::{application::ApplicationHandler, event::{ElementState, WindowEvent}, event_loop::{ActiveEventLoop, EventLoop}, keyboard::PhysicalKey, platform::pump_events::{EventLoopExtPumpEvents, PumpStatus}, raw_window_handle::HasWindowHandle, window::{WindowAttributes, WindowId}};
+use winit::{application::ApplicationHandler, event::{ElementState, MouseScrollDelta, WindowEvent}, event_loop::{ActiveEventLoop, EventLoop}, keyboard::PhysicalKey, platform::pump_events::{EventLoopExtPumpEvents, PumpStatus}, raw_window_handle::HasWindowHandle, window::{CursorGrabMode, Fullscreen, WindowAttributes, WindowId}};
 pub use winit::{event::MouseButton, keyboard::KeyCode};
 
 // field order = drop order: context, surface, then the window they belong to
 struct Gl { ctx: PossiblyCurrentContext, surface: Surface<WindowSurface>, window: winit::window::Window }
 
 #[derive(Default)]
-struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glow::Context>, err: Option<String>, closed: bool, mouse: (f32, f32), buttons: HashSet<MouseButton>, keys: HashSet<KeyCode>, pressed: Vec<KeyCode> }
+struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glow::Context>, err: Option<String>, closed: bool, mouse: (f32, f32), buttons: HashSet<MouseButton>, keys: HashSet<KeyCode>, pressed: Vec<KeyCode>,
+    /// auto-repeat presses (held keys), and wheel notches (+ = up) seen by the last `update`
+    repeated: Vec<KeyCode>, wheel: f32,
+    /// text typed this frame (key presses and repeats with printable text)
+    typed: String }
 
 impl State {
     fn create(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
@@ -29,6 +33,7 @@ impl State {
         let _ = surface.set_swap_interval(&ctx, SwapInterval::DontWait);
         self.glow = Some(unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) });
         window.set_cursor_visible(false);
+        confine(&window);
         self.gl = Some(Gl { window, surface, ctx });
         Ok(())
     }
@@ -42,16 +47,32 @@ impl ApplicationHandler for State {
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
         match ev {
             WindowEvent::CloseRequested => self.closed = true,
+            // the OS drops the grab when focus leaves; take it back on return (Wayland also needs pointer focus first)
+            WindowEvent::Focused(true) | WindowEvent::CursorEntered { .. } => if let Some(g) = &self.gl { confine(&g.window) },
             WindowEvent::Resized(s) => if let (Some(gl), Some(w), Some(h)) = (&self.gl, NonZeroU32::new(s.width), NonZeroU32::new(s.height)) { gl.surface.resize(&gl.ctx, w, h) },
             WindowEvent::CursorMoved { position, .. } => self.mouse = (position.x as f32, position.y as f32),
+            // touchpads report pixels: ~one notch per 50 px
+            WindowEvent::MouseWheel { delta, .. } => self.wheel += match delta { MouseScrollDelta::LineDelta(_, y) => y, MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0 },
             WindowEvent::MouseInput { state, button, .. } => { if state == ElementState::Pressed { self.buttons.insert(button); } else { self.buttons.remove(&button); } }
             WindowEvent::KeyboardInput { event, .. } => if let PhysicalKey::Code(k) = event.physical_key {
-                if event.state == ElementState::Pressed { if !event.repeat { self.pressed.push(k) } self.keys.insert(k); } else { self.keys.remove(&k); }
+                if event.state == ElementState::Pressed {
+                    if let Some(t) = &event.text { self.typed.extend(t.chars().filter(|c| !c.is_control())) }
+                    if event.repeat { self.repeated.push(k) } else {
+                        self.pressed.push(k);
+                        // F11 toggles borderless fullscreen
+                        if k == KeyCode::F11 { if let Some(g) = &self.gl { g.window.set_fullscreen(if g.window.fullscreen().is_some() { None } else { Some(Fullscreen::Borderless(None)) }) } }
+                    }
+                    self.keys.insert(k);
+                } else { self.keys.remove(&k); }
             },
             _ => {}
         }
     }
 }
+
+/// Keep the cursor inside the window, like stable's "Confine mouse cursor" (stable defaults to fullscreen-only; here always).
+/// shortcut: platforms without `Confined` (macOS) stay unconfined; `Locked` would freeze the reported position.
+fn confine(w: &winit::window::Window) { if let Err(e) = w.set_cursor_grab(CursorGrabMode::Confined) { eprintln!("cursor confine: {e}") } }
 
 // drop order: GL objects, window/context, then the event loop (display connection)
 pub struct Window { gpu: Gpu, st: State, el: EventLoop<()> }
@@ -59,7 +80,12 @@ pub struct Window { gpu: Gpu, st: State, el: EventLoop<()> }
 impl Window {
     /// `res`: the resource DLLs with stable's shaders.
     pub fn new(title: &str, w: usize, h: usize, res: &[&Resources]) -> Result<Self, String> {
-        let mut el = EventLoop::new().map_err(|e| e.to_string())?;
+        let mut b = EventLoop::builder();
+        // XWayland by default: winit 0.30 has no Wayland tablet support and KWin's pointer emulation does not reach it, so pens only work
+        // through X11 (XInput2 core pointer). OSU_WAYLAND=1 opts back into native Wayland.
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("DISPLAY").is_some() && std::env::var_os("OSU_WAYLAND").is_none() { winit::platform::x11::EventLoopBuilderExtX11::with_x11(&mut b); }
+        let mut el = b.build().map_err(|e| e.to_string())?;
         let mut st = State { attrs: Some(WindowAttributes::default().with_title(title).with_inner_size(winit::dpi::PhysicalSize::new(w as u32, h as u32))), ..State::default() };
         while st.gl.is_none() && st.err.is_none() {
             if let PumpStatus::Exit(c) = el.pump_app_events(Some(Duration::from_millis(10)), &mut st) { return Err(format!("event loop exited ({c})")) }
@@ -72,6 +98,9 @@ impl Window {
     /// Process pending events (non-blocking); `is_key_pressed` reports presses seen by this call.
     pub fn update(&mut self) {
         self.st.pressed.clear();
+        self.st.repeated.clear();
+        self.st.typed.clear();
+        self.st.wheel = 0.0;
         if let PumpStatus::Exit(_) = self.el.pump_app_events(Some(Duration::ZERO), &mut self.st) { self.st.closed = true }
     }
 
@@ -80,8 +109,15 @@ impl Window {
     /// Cursor position in window pixels.
     pub fn get_mouse_pos(&self) -> (f32, f32) { self.st.mouse }
     pub fn get_mouse_down(&self, b: MouseButton) -> bool { self.st.buttons.contains(&b) }
+    /// Held mouse buttons as stable's input bits: 1 = left, 2 = right.
+    pub fn mouse_buttons(&self) -> i32 { self.get_mouse_down(MouseButton::Left) as i32 | (self.get_mouse_down(MouseButton::Right) as i32) << 1 }
     pub fn is_key_down(&self, k: KeyCode) -> bool { self.st.keys.contains(&k) }
     pub fn is_key_pressed(&self, k: KeyCode) -> bool { self.st.pressed.contains(&k) }
+    /// Auto-repeat events of `k` seen by the last `update`.
+    pub fn key_repeats(&self, k: KeyCode) -> usize { self.st.repeated.iter().filter(|&&r| r == k).count() }
+    /// Wheel movement since the last `update`, in notches (+ = away from the user).
+    pub fn wheel(&self) -> f32 { self.st.wheel }
+    pub fn typed(&self) -> &str { &self.st.typed }
     pub fn set_title(&self, t: &str) { if let Some(g) = &self.st.gl { g.window.set_title(t) } }
 
     /// Draw the list and read the frame back (0x00RRGGBB rows, top first) without presenting it; for comparing against `Canvas::raster`.

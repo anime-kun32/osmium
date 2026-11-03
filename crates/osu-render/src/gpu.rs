@@ -109,7 +109,7 @@ impl Gpu {
                     let v: Vec<f32> = pts.iter().flat_map(|p| [p.0, p.1, rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, *alpha, 0.5, 0.5]).collect();
                     self.tris2(self.white, &v, *additive);
                 }
-                Cmd::Body { path, radius, tex, alpha } => self.body(w, h, path, *radius, tex, *alpha),
+                Cmd::Body { path, radius, tex, alpha, tint, additive } => self.body(w, h, path, *radius, tex, *alpha, *tint, *additive),
             }
         }
         // drop textures nobody but the cache references any more (per-frame images, unloaded sprite sets)
@@ -149,7 +149,7 @@ impl Gpu {
         }
     }
 
-    fn body(&mut self, w: usize, h: usize, path: &[(f32, f32)], r: f32, grad: &[Rgba; TEX_W], alpha: f32) {
+    fn body(&mut self, w: usize, h: usize, path: &[(f32, f32)], r: f32, grad: &[Rgba; TEX_W], alpha: f32, tint: [f32; 3], additive: bool) {
         if path.is_empty() || alpha <= 0.0 { return }
         let target;
         unsafe {
@@ -188,10 +188,10 @@ impl Gpu {
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
         // the target's row 0 is the bottom of the screen: flip v when compositing
-        let q = |x: f32, y: f32, u: f32, v: f32| [x, y, 1.0, 1.0, 1.0, alpha, u, v];
+        let q = |x: f32, y: f32, u: f32, v: f32| [x, y, tint[0], tint[1], tint[2], alpha, u, v];
         let (fw, fh) = (w as f32, h as f32);
         let (a, b, c, d) = (q(0.0, 0.0, 0.0, 1.0), q(fw, 0.0, 1.0, 1.0), q(fw, fh, 1.0, 0.0), q(0.0, fh, 0.0, 0.0));
-        self.tris2(target, &[a, b, c, a, c, d].concat(), false);
+        self.tris2(target, &[a, b, c, a, c, d].concat(), additive);
     }
 }
 
