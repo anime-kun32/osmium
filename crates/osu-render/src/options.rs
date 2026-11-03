@@ -71,8 +71,9 @@ enum Kind {
     Button { colour: [u8; 3] },
     Label { colour: [u8; 3] },
     Field,
-    /// the build line at the very end: a top-level element 20 high, its text 12 pt centred in 244 at (0, 10);
-    /// clicking opens osu.ppy.sh/home/changelog/<version> (shortcut: not opened, no browser hand-off yet)
+    /// the version block at the very end, in place of stable's build line (20 high, 12 pt centred in 244):
+    /// "ferrite!" 12 pt over the game build (label) 9 pt, centred horizontally and vertically, 10 units of padding.
+    /// Stable's click (changelog URL) is not wired.
     Version,
 }
 
@@ -350,8 +351,9 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
     adv.push(t.items.len() - 1);
     t.sub("Options_General", &[], false);
     for b in ["Options_DeleteAllUnrankedMaps", "Options_ForceFolderPermissions", "Options_MarkMapsPlayed", "Options_RunUpdater"] { t.button(b, BLUE) }
-    // the version string = "b" + the build in this osu!.exe + stream suffix (empty for Stable40)
-    t.push(Kind::Version, "b20260924.1".into(), vec!["version".into()]);
+    // stable shows its build here; the port shows its name, with the game build the install last ran below it
+    let ver = cfg.str("LastVersion").unwrap_or("b20260924.1").to_string();
+    t.push(Kind::Version, ver, vec!["version".into(), "ferrite".into()]);
     let _ = adv; // advanced items only dim outside "expanded" mode, and the panel always opens expanded here (menu button / Ctrl+O)
     t.items
 }
@@ -491,7 +493,7 @@ impl Options {
                 Kind::Button { .. } => 20.0,
                 Kind::Label { .. } => self.tsize(Face::Light, &label, 12.0, h, Some(ELEM)).1,
                 Kind::Field => lh + 5.0 + lh,
-                Kind::Version => 20.0,
+                Kind::Version => lh + self.tsize(Face::Light, &label, 9.0, h, None).1 + 10.0,
             };
             let it = &mut self.items[i];
             (it.x, it.y, it.h) = (if header { 10.0 } else { 20.0 }, y, ih);
@@ -899,7 +901,14 @@ impl Options {
                 if let Some(img) = self.text(Face::Light, &label, 12.0, h, None) { self.put(cv, img, x, y, 0.0, WHITE, a, r) }
                 Self::rect(cv, x, y + lh + 5.0, x + 239.0, y + ih, [50; 3], 80.0 / 255.0 * a, r);
             }
-            Kind::Version => { if let Some(img) = self.text(Face::Light, &label, 12.0, h, None) { self.put(cv, img, x + 122.0, y + 10.0, 0.5, WHITE, a, r) } }
+            Kind::Version => {
+                let (t1, t2) = (self.text(Face::Light, "ferrite!", 12.0, h, None), self.text(Face::Light, &label, 9.0, h, None));
+                let hh = |t: &Option<Arc<Image>>| t.as_ref().map_or(0.0, |i| i.h as f32 / r);
+                let top = y + (ih - hh(&t1) - hh(&t2)) / 2.0;
+                let y2 = top + hh(&t1);
+                if let Some(img) = t1 { self.put(cv, img, x + 122.0, top, 0.5, WHITE, a, r) }
+                if let Some(img) = t2 { self.put(cv, img, x + 122.0, y2, 0.5, WHITE, a, r) }
+            }
         }
     }
 
