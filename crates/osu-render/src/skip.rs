@@ -45,6 +45,9 @@ impl Skip {
         Some((w as f32 - sw, h as f32 - sh, sw, sh))
     }
 
+    /// The mouse is on the button.
+    pub fn hovered(&self) -> bool { self.active && self.hovered }
+
     fn tween(&mut self, to: f32, ms: f64, now: f64) { self.fade = (at(self.fade, now), to, now, ms) }
 
     /// One frame at song time `t`. `click`: a button went down; `key`: the Skip binding; `delay`: the random 0..300 ms for a new request.

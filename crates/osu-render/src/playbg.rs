@@ -27,11 +27,18 @@ pub struct PlayBg {
 
 impl PlayBg {
     pub fn new(img: Option<Arc<Image>>, scene: &Scene, breaks: Vec<(i32, i32)>, dim_level: f64, i_hate_fun: bool) -> Self {
-        let level = dim_level.clamp(0.0, 100.0) as f32;
         let has_objs = !scene.objs.is_empty();
-        Self { img, level, break_level: if i_hate_fun { level } else { (level - 30.0).max(0.0) },
+        let mut bg = Self { img, level: 0.0, break_level: 0.0,
             intro: if has_objs { scene.span.0 - scene.preempt } else { i32::MAX }, outro: if has_objs { scene.span.1 + scene.windows.2 } else { i32::MAX },
-            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None, title: None }
+            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None, title: None };
+        bg.set_level(dim_level, i_hate_fun);
+        bg
+    }
+
+    /// The dim level (percent; stable's int), also live from the Visual Settings slider.
+    pub fn set_level(&mut self, dim_level: f64, i_hate_fun: bool) {
+        self.level = dim_level.clamp(0.0, 100.0).trunc() as f32;
+        self.break_level = if i_hate_fun { self.level } else { (self.level - 30.0).max(0.0) };
     }
 
     fn breaking(&self, t: i32) -> bool { t <= self.intro || t > self.outro || self.breaks.iter().any(|b| (b.0..=b.1).contains(&t)) }
@@ -41,8 +48,8 @@ impl PlayBg {
         let (lt, lnow) = self.last.unwrap_or((t, now));
         if self.kiai_starts.iter().any(|&k| lt < k && k <= t) { self.dim -= (self.dim - self.break_level).ceil() }
         let brk = self.breaking(t);
-        // shortcut: above the dim level stable eases toward it even in a break; only reachable by changing DimLevel mid-play (not possible here)
-        let target = if brk { self.break_level } else { self.level };
+        // above the dim level it eases down to it even in a break
+        let target = if brk && self.dim <= self.level + f32::EPSILON { self.break_level } else { self.level };
         self.dim += (target - self.dim) / 15.0;
         let want = self.dim / 100.0;
         let d = want - self.dark;

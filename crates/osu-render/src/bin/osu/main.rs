@@ -52,7 +52,11 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: Arc<osu_
     /// song select's beatmap list: scanned on a thread from startup (stable reads osu!.db at boot, not when song select opens), kept across plays
     sets: RefCell<Vec<Vec<osu_render::select::Diff>>>,
     /// song select after Play and its clock's origin, drawn under the player for its 1000 ms outro (`select::SongSelect::start_play`)
-    outro: RefCell<Option<(osu_render::select::SongSelect, Instant)>>, scan: std::cell::Cell<Option<std::thread::JoinHandle<Vec<Vec<osu_render::select::Diff>>>>> }
+    outro: RefCell<Option<(osu_render::select::SongSelect, Instant)>>,
+    /// Visual Settings per beatmap folder (stable keeps them on the set's beatmap entries; shortcut: in memory, not written to osu!.db);
+    /// the last play was left by the pause / fail menu's Retry (the drawer then opens without sliding); a tooltip from the play screen
+    visual: RefCell<std::collections::HashMap<PathBuf, osu_render::visual::Settings>>, retry_from_play: std::cell::Cell<bool>, play_tip: RefCell<Option<String>>,
+    scan: std::cell::Cell<Option<std::thread::JoinHandle<Vec<Vec<osu_render::select::Diff>>>>> }
 
 /// Track switches off the game thread. Stable opens the audio as a BASS stream (`BASS_StreamCreateFileUser`, decode on
 /// demand), a few ms on the game thread; `menu::load_track` decodes the whole song with ffmpeg (50-200 ms), so it runs here. The newest
@@ -153,7 +157,7 @@ impl Ctx<'_> {
         if o.take_clicked().as_deref() == Some("options_input_keybindings") { o.set_open(false, now); kb.show(now) }
         drop(kb);
         let took = took || dialog;
-        self.tip.borrow_mut().set(o.tooltip().or_else(|| ms.tooltip(o.strings())).as_deref(), now);
+        self.tip.borrow_mut().set(o.tooltip().or_else(|| ms.tooltip(o.strings())).or_else(|| self.play_tip.borrow_mut().take()).as_deref(), now);
         drop(ms);
         // notifications: blocked in play only with PopupDuringGameplay off (shortcut: stable blocks from the first object on, not the whole play)
         let playing = mode == volume::Mode::Play;
@@ -268,7 +272,7 @@ fn main() {
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
     let ctx = Ctx { inst, builtin: &builtin, sprites: Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites")), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), ui_sfx: osu_audio::Engine::start(None, 0.0), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), opts: RefCell::new(opts),
         dialogs: RefCell::new(osu_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osu_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osu_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), bank: osu_audio::Bank::new(None, None, &builtin),
-        sets: Default::default(), outro: Default::default(),
+        sets: Default::default(), outro: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_tip: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osu_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(&["welcome", "seeya", "menuhit", "menuclick", "menuback", "heartbeat", "menu-play-click", "menu-edit-click", "menu-freeplay-click",
@@ -638,9 +642,12 @@ impl Fail {
 fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>) -> bool {
     let (mut w, mut h) = win.get_size();
     let mods = ctx.mods.get();
-    let bm = osu_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(map_path).expect("read map")));
+    let src = String::from_utf8_lossy(&std::fs::read(map_path).expect("read map")).into_owned();
+    let bm = osu_beatmap::parse(&src);
+    let folder = map_path.parent().unwrap().to_path_buf();
+    let vs = ctx.visual.borrow().get(&folder).copied().unwrap_or_else(|| osu_render::visual::Settings::from_cfg(&ctx.opts.borrow().cfg));
     win.set_title(&format!("osu! - {} - {}", bm.metadata.get("Title").map_or("", |s| s.as_str()), bm.metadata.get("Version").map_or("", |s| s.as_str())));
-    let bank = osu_audio::Bank::new(map_path.parent(), None, ctx.builtin);
+    let mut bank = osu_audio::Bank::new(map_path.parent().filter(|_| !vs.hitsounds_off), None, ctx.builtin);
 
     let mut session = Session::new(&bm, mods, Opts::default());
     let first = bm.hit_objects.first().map_or(0, |o| o.time);
@@ -665,7 +672,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let quit_r = quit.clone();
     let sprites = ctx.sprites.clone();
     let bg_path = bm.background.as_ref().map(|f| map_path.parent().unwrap().join(f));
-    let (dim_level, no_fun, breaks) = (ctx.opts.borrow().cfg.num("DimLevel", 80.0), ctx.opts.borrow().cfg.bool("IHateHavingFun", false), bm.breaks.clone());
+    let (no_fun, breaks) = (ctx.opts.borrow().cfg.bool("IHateHavingFun", false), bm.breaks.clone());
+    // the dim level (f64 bits), changed live by the Visual Settings slider
+    let dim = Arc::new(std::sync::atomic::AtomicU64::new(vs.dim.to_bits()));
+    let dim_r = dim.clone();
     // shortcut: maps without the server's title-font string (all of them offline) get the submission default, where stable would show nothing
     // not in taiko, nor on the "osu! tutorial" map
     let title = (bm.general.get("Mode").map_or(true, |m| m.trim() != "1") && bm.metadata.get("Title").map(String::as_str) != Some("osu! tutorial")).then(|| {
@@ -678,11 +688,12 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let mut scene = scene;
         // decoded here, off the input thread (the screen is still fading in)
         let img = bg_path.and_then(|p| std::fs::read(p).ok()).and_then(|b| osu_assets::decode_png(&b).or_else(|| osu_assets::decode_jpeg(&b))).map(Arc::new);
-        let mut bg = osu_render::playbg::PlayBg::new(img, &scene, breaks, dim_level, no_fun);
+        let mut bg = osu_render::playbg::PlayBg::new(img, &scene, breaks, vs.dim, no_fun);
         bg.title = title;
         while !quit_r.load(Relaxed) {
             let Some((j, t, fail, bloom)) = slot_r.lock().unwrap().take() else { std::thread::sleep(Duration::from_millis(1)); continue };
             scene.update(j);
+            bg.set_level(f64::from_bits(dim_r.load(Relaxed)), no_fun);
             let (w, h) = (size_r.0.load(Relaxed), size_r.1.load(Relaxed));
             if w == 0 || h == 0 { continue }
             // the draw list is recorded here; the main thread (which owns the GL context) only submits it
@@ -699,7 +710,22 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         }
     });
 
-    let mut engine = osu_audio::Engine::start(music.clone(), song_start);
+    let replaying = replay.is_some();
+    // the Auto mod plays the same inputs
+    let generated = replay.is_none() && (std::env::var_os("OSU_PLAY_AUTO").is_some() || mods & osu_render::modselect::AUTO != 0);
+    // Visual Settings (not with Cinema); it opens at load unless watching, and the song waits while it is open
+    let now0 = ctx.t0.elapsed().as_secs_f64() * 1000.0;
+    let instant = ctx.retry_from_play.replace(false);
+    let mut visual = (mods & osu_render::modselect::CINEMA == 0).then(|| {
+        let o = ctx.opts.borrow();
+        let mut v = osu_render::visual::Visual::new(&ctx.skin(), ctx.builtin, o.strings(), vs, has_storyboard(&src, &folder), has_video(&src), o.cfg.bool("Video", true),
+            replaying || generated, win.get_mouse_pos(), h, now0);
+        if !replaying && !generated { v.show(true, instant, now0) }
+        v
+    });
+    let mut started = visual.as_ref().map_or(true, |v| !v.is_open());
+    // shortcut: stable starts the clock after a further random 0..600 ms; here at once
+    let mut engine = osu_audio::Engine::start(if started { music.clone() } else { None }, song_start);
     // pause menu: its sounds and `pause-loop` go through their own stream (the music engine is stopped while paused)
     let mut pause = osu_render::pause::Pause::new(&ctx.skin());
     let sfx = osu_audio::Engine::start(None, 0.0);
@@ -710,9 +736,6 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let (mut hist, mut prev_buttons): (Vec<Input>, i32) = (vec![], 0);
     let mut sched = osu_audio::Scheduler::new(&bm);
     // OSU_PLAY_AUTO=1: perfect-play inputs instead of the mouse (smoke test / demo); a replay's recorded inputs likewise
-    let replaying = replay.is_some();
-    // the Auto mod plays the same inputs
-    let generated = replay.is_none() && (std::env::var_os("OSU_PLAY_AUTO").is_some() || mods & osu_render::modselect::AUTO != 0);
     let auto = replay.filter(|r| !r.is_empty()).or_else(|| generated.then(|| osu_beatmap::judge::auto_inputs(&bm, mods)));
     let (mut last_in, mut last_loops) = ((f32::NAN, f32::NAN, 0, i32::MIN), Instant::now());
     let (mut done, mut fail): (bool, Option<Fail>) = (false, None);
@@ -728,7 +751,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         win.update();
         iters += 1;
         let wall = ctx.t0.elapsed().as_secs_f64() * 1000.0;
-        let t = paused_at.or_else(|| fail.as_ref().map(|f| f.song_at(wall))).unwrap_or_else(|| engine.song_time().max(floor)).floor() as i32;
+        let t = paused_at.or_else(|| fail.as_ref().map(|f| f.song_at(wall))).unwrap_or_else(|| if started { engine.song_time().max(floor) } else { song_start - osu_audio::engine::PRE_MS }).floor() as i32;
         let fail_ticks = fail.as_ref().map_or(0.0, |f| f.anim(wall));
         // cfg Shaders (the bloom renderer), off while paused, never with NoFail / Relax / Autopilot
         let bloom = paused_at.is_none() && mods & (1 | 128 | 8192) == 0 && ctx.opts.borrow().cfg.bool("Shaders", false);
@@ -745,6 +768,28 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // The Pause binding or Esc
         let (left, right, pause_key) = { let b = &ctx.opts.borrow().binds; (b.key(OSU_LEFT), b.key(OSU_RIGHT), b.key(PAUSE)) };
         let esc = win.is_key_pressed(Key::Escape) || win.is_xna_pressed(pause_key);
+        if let Some(v) = visual.as_mut() {
+            let vi = osu_render::visual::In { mouse: (mx, my), left: !taken.mouse && win.mouse_buttons() & 1 != 0, size: (w, h), started, paused: pause.active(),
+                replay: replaying || generated, skip_hovered: skip.as_ref().is_some_and(|s| s.hovered()) };
+            let (sounds, changes) = v.update(now, &vi);
+            // the slider's sound goes through the UI sound throttle, the checkbox's does not
+            for (n, p) in sounds { if let Some(s) = ctx.bank.named(n).filter(|_| n != "sliderbar" || ctx.ui_sound()) { ctx.ui_sfx.hits(vec![osu_audio::Hit { t: 0.0, s: Arc::new(s.pitched(p)), vol: 1.0, pan: 0.0 }]) } }
+            use osu_render::visual::Change;
+            for c in &changes {
+                match c {
+                    Change::Dim => dim.store(v.s.dim.to_bits(), Relaxed),
+                    // Before the start the map reloads with them, after it a notice. shortcut: the port has no beatmap skins
+                    // or video, so only the hitsounds reload (the bank)
+                    Change::Skin | Change::Video | Change::Hitsounds if started => { let s = ctx.opts.borrow().l("FunSpoiler_Restart"); ctx.notice.borrow_mut().show(&s, 1000.0, now, h as f32) }
+                    Change::Hitsounds => bank = osu_audio::Bank::new(map_path.parent().filter(|_| !v.s.hitsounds_off), None, ctx.builtin),
+                    _ => {}
+                }
+            }
+            if !changes.is_empty() { ctx.visual.borrow_mut().insert(folder.clone(), v.s); }
+            *ctx.play_tip.borrow_mut() = v.tooltip();
+            if !started && !v.is_open() { started = true; engine = osu_audio::Engine::start(music.clone(), song_start) }
+        }
+        let drawer_open = visual.as_ref().is_some_and(|v| v.is_open());
         if !pause.active() && !ctx.fading_out() {
             // Esc while failing: frequency 300, so the menu opens two ticks later
             if let Some(f) = fail.as_mut().filter(|_| esc) { f.freq = 300.0 }
@@ -754,7 +799,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             else if esc && last_pause.is_some_and(|p| (t as f64) - p < 1000.0) {
                 let s = ctx.opts.borrow().l("Player_WaitBeforePausing");
                 ctx.notice.borrow_mut().show(&s, 100.0 * s.len() as f64, now, h as f32);
-            } else if esc {
+            } else if esc && started {
                 // Music stops, `pause-loop` starts
                 paused_at = Some(engine.song_time().max(floor));
                 last_pause = paused_at;
@@ -771,7 +816,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             let mut keys = vec![];
             for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Space, '\n'), (Key::Escape, '\x1b')] { if win.is_key_pressed(k) { keys.push(c) } }
             if taken.keys { keys.retain(|c| !"ud".contains(*c)) }
-            let (sounds, act) = pause.update(now, (mx, my), click, &keys, (w, h), !ctx.fading_out());
+            // the pause menu takes no input under the open drawer
+            let (sounds, act) = pause.update(now, (mx, my), click, &keys, (w, h), !ctx.fading_out() && !drawer_open);
             for s in sounds { play_ui(s) }
             use osu_render::pause::Action;
             match act {
@@ -790,9 +836,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if paused_at.is_some() {
             if let Some(mut cv) = rx.try_iter().last() {
                 // the playfield's cursor stays where it was; the live one goes over the pause screen
-                if let Some(c) = cv.cursor { cv.cmds.truncate(c) }
+                if let Some(c) = cv.cursor.take() { cv.cmds.truncate(c) }
                 if let Some(s) = &skip { s.draw(&mut cv, now) }
+                let from = cv.cmds.len();
                 pause.draw(&mut cv, now);
+                if let Some(v) = visual.as_mut() { osu_render::draw::fade_from(&mut cv, from, v.pause_alpha(now)); v.draw(&mut cv, now) }
                 osu_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
                 ctx.present(win, cv);
             }
@@ -802,8 +850,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             std::thread::sleep(Duration::from_millis(1));
             continue;
         }
-        if let Some(s) = skip.as_mut().filter(|_| fail.is_none() && !ctx.fading_out()) {
-            let buttons = if taken.mouse { 0 } else { win.mouse_buttons() };
+        if let Some(s) = skip.as_mut().filter(|_| fail.is_none() && !ctx.fading_out() && started) {
+            // no skip-button clicks under the open drawer
+            let buttons = if taken.mouse || drawer_open { 0 } else { win.mouse_buttons() };
             let click = buttons & !prev_buttons != 0 || win.is_xna_pressed(left) || win.is_xna_pressed(right);
             prev_buttons = buttons;
             let key = !taken.keys && win.is_xna_pressed(ctx.opts.borrow().binds.key(SKIP));
@@ -878,6 +927,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 cv.cmds.extend(tail.into_iter().filter(|c| matches!(c, osu_render::draw::Cmd::Bloom { .. })));
             }
             if let Some(s) = &skip { s.draw(&mut cv, now) }
+            if let Some(v) = visual.as_mut() { v.draw(&mut cv, now) }
             // song select's outro goes between the background and the playfield (stable draws the old screen before the new one)
             if let Some((o, o_t0)) = outro.as_mut() {
                 let now = o_t0.elapsed().as_secs_f64() * 1000.0;
@@ -912,8 +962,18 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             _ => return false,
         }
     }
+    ctx.retry_from_play.set(retry);
     retry && win.is_open()
 }
+
+/// The map has storyboard sprites (`[Events]` Sprite / Animation in the .osu, or a .osb in its folder), for the drawer's checkbox.
+fn has_storyboard(src: &str, dir: &Path) -> bool {
+    src.lines().any(|l| l.starts_with("Sprite,") || l.starts_with("Animation,") || l.starts_with("4,") || l.starts_with("6,"))
+        || std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("osb")))
+}
+
+/// A `Video` event (`Video,` or `1,`).
+fn has_video(src: &str) -> bool { src.lines().any(|l| l.starts_with("Video,") || l.starts_with("1,")) }
 
 /// The ranking screen after a completed play (`replaying`: of a watched replay). Returns how it was left.
 fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osu_beatmap::Beatmap, map_path: &Path, j: &osu_beatmap::judge::Judged, replaying: bool, music: &osu_audio::Engine) -> osu_render::ranking::Action {

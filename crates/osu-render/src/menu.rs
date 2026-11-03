@@ -1,7 +1,7 @@
 //! Title screen / main menu (main menu, logo visualiser and music controls).
 //! Field 10 coordinates are 640x480 units with the origin at the window centre (`x * ratio`, ratio = h / 480); sprites use the usual 0.625 scale.
 //! Nothing of the online side (osu!direct, tips, news) is ported; the user panel is a signed-out placeholder (`UserPanel`).
-use crate::draw::{Canvas, Cmd};
+use crate::draw::{fade_from, Canvas, Cmd};
 use crate::skinned::{blit, blit_mode, blit_rot, draw_cursor_inputs, ease_out, Sp, Sprites};
 use osu_assets::{Image, Resources, SkinLookup};
 use osu_beatmap::{judge::Input, Beatmap};
@@ -872,10 +872,6 @@ fn line_add(cv: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, rgb: (u8, u8, u
     cv.cmds.push(Cmd::Tris { pts: vec![p, q, r, p, r, s], rgb: [rgb.0, rgb.1, rgb.2].map(f32::from), alpha: a, additive: true });
 }
 
-/// Multiply the alpha of everything drawn since command `from` (a sprite layer's alpha).
-fn fade_from(cv: &mut Canvas, from: usize, a: f32) {
-    for c in &mut cv.cmds[from..] { if let Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= a } }
-}
 
 /// Black overlay with alpha over rows `y0..y1`.
 fn shade(cv: &mut Canvas, y0: usize, y1: usize, a: f32) { let w = cv.w as f32; cv.rect(0.0, y0 as f32, w, y1 as f32, [0.0; 3], a, false) }
