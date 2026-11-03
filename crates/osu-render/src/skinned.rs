@@ -17,7 +17,7 @@ struct SpinnerSprites { top: Sp, bottom: Sp, middle: Sp, middle2: Option<Sp>, gl
 /// `cursor`, `cursormiddle` (optional) and `cursortrail`
 struct CursorSprites { cursor: Sp, middle: Option<Sp>, trail: Sp }
 
-pub struct Sprites { cursor: Option<CursorSprites>, spinner: Option<SpinnerSprites>, circle: Sp, overlay: Sp, approach: Sp, ball: Vec<Sp>, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, tick: Sp, arrow: Sp, digits: Vec<Sp>, hits: Vec<(&'static str, Sp)>, entry: Vec<(char, Sp)>, label_font: Option<fontdue::Font>, font: Vec<(char, Sp)>, bar: Option<(Sp, Sp, Sp)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, rate_arrow: Option<Sp>, mod_icons: Vec<(i32, Sp)>, lighting: Option<Sp>, star2: Option<Sp>,
+pub struct Sprites { cursor: Option<CursorSprites>, spinner: Option<SpinnerSprites>, circle: Sp, overlay: Sp, approach: Sp, ball: Vec<Sp>, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, followpoint: Option<Sp>, tick: Sp, arrow: Sp, digits: Vec<Sp>, hits: Vec<(&'static str, Sp)>, entry: Vec<(char, Sp)>, label_font: Option<fontdue::Font>, font: Vec<(char, Sp)>, bar: Option<(Sp, Sp, Sp)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, rate_arrow: Option<Sp>, mod_icons: Vec<(i32, Sp)>, lighting: Option<Sp>, star2: Option<Sp>,
     /// `particle50/100/300`, only when found in the same source as `hit<N>` (loads it from the judgement texture's source)
     particles: Vec<(i32, Sp)> }
 #[derive(Clone)]
@@ -32,7 +32,7 @@ impl Sprites {
             cursor,
             spinner,
             circle: get("hitcircle")?, overlay: get("hitcircleoverlay")?, approach: get("approachcircle")?,
-            ball: { let v: Vec<Sp> = (0..).map(|i| get(&format!("sliderb{i}"))).take_while(Option::is_some).flatten().collect(); if v.is_empty() { vec![get("sliderb")?] } else { v } }, ball_spec: get("sliderb-spec"), ball_nd: get("sliderb-nd"), follow: get("sliderfollowcircle")?, tick: get("sliderscorepoint")?, arrow: get("reversearrow")?,
+            ball: { let v: Vec<Sp> = (0..).map(|i| get(&format!("sliderb{i}"))).take_while(Option::is_some).flatten().collect(); if v.is_empty() { vec![get("sliderb")?] } else { v } }, ball_spec: get("sliderb-spec"), ball_nd: get("sliderb-nd"), follow: get("sliderfollowcircle")?, followpoint: get("followpoint-0").or_else(|| get("followpoint")), tick: get("sliderscorepoint")?, arrow: get("reversearrow")?,
             hits: ["hit0", "hit50", "hit100", "hit100k", "hit300", "hit300k", "hit300g"].iter().filter_map(|&n| get(n).map(|s| (n, s))).collect(),
             entry: ('0'..='9').filter_map(|c| get(&format!("scoreentry-{c}")).map(|s| (c, s))).collect(),
             // key-overlay labels are drawn with the built-in Aller Light TTF (stable's default UI font; the exact font/size of text is a guess)
@@ -277,6 +277,38 @@ pub fn tick_anim(first_pass: bool, start: i32, pass_start: i32, tick: i32, preem
 }
 
 impl Scene {
+    /// Follow points at `t`: between each object and the previous one unless it starts a new combo or either is a spinner,
+    /// a dot every 32 osu!px from 48 px after the previous end to 32 px before the next start, at fraction f = d / dist with time
+    /// T = prevEnd + f·(nextStart − prevEnd): fade in over [T − 800, T − 400], out over [T, T + 400], rotated along the line. Default skin
+    /// with both asset DLLs present also scales 1.5 → 1 and moves from the point at f − 0.1 to f, ease out, over the fade-in.
+    /// Returns (x, y, rotation, alpha, scale) in osu!px. shortcut: animated `followpoint-N` skins show frame 0 only; user skins still get the default-skin
+    /// scale/move (skin source not tracked here), fix when skins carry their source.
+    pub(crate) fn follow_points(&self, t: i32) -> Vec<(f32, f32, f32, f32, f32)> {
+        let mut out = vec![];
+        for w in self.objs.windows(2) {
+            let (p, o) = (&w[0], &w[1]);
+            if o.new_combo || p.spinner || o.spinner || t < p.end - 800 || t > o.start + 400 { continue }
+            let a = p.slider.as_ref().map_or((p.x, p.y), |sl| { let off = p.x - sl.path[0].0; let e = sl.position_at(sl.end_time); (e.0 + off, e.1 + off) });
+            let (dx, dy) = (o.x - a.0, o.y - a.1);
+            let dist = dx.hypot(dy) as i32;
+            let ang = dy.atan2(dx);
+            let mut d = 48;
+            while d < dist - 32 {
+                let f = d as f32 / dist as f32;
+                let t1 = (p.end as f32 + f * (o.start - p.end) as f32) as i32;
+                let t0 = t1 - 800;
+                let alpha = if t < t1 { ((t - t0) as f32 / 400.0).clamp(0.0, 1.0) } else { 1.0 - ((t - t1) as f32 / 400.0).clamp(0.0, 1.0) };
+                if alpha > 0.0 {
+                    let e = ease_out((t - t0) as f32 / 400.0);
+                    let g = f - 0.1 + 0.1 * e;
+                    out.push((a.0 + g * dx, a.1 + g * dy, ang, alpha, 1.5 - 0.5 * e));
+                }
+                d += 32;
+            }
+        }
+        out
+    }
+
     /// Spinners (new-style art): all sprites sit at the screen centre x, y = 248 (virtual; `29 + 219`, std play), 0.625 sprite scale.
     fn draw_spinners(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32) {
         let w = cv.w;
@@ -422,6 +454,10 @@ impl Scene {
             }
         }
         let fade_from = cv.cmds.len();
+        // follow points (depth 0 in the playfield, added at load: under the lighting and the objects)
+        if let Some(fp) = &sp.followpoint {
+            for (x, y, ang, a, sc) in self.follow_points(t) { let (px, py) = at(x, y); sprite(&mut cv, fp, px, py, ratio, 0.625 * sc, ang, (255, 255, 255), a, false) }
+        }
         // hit lighting (depth 0 in the playfield: under the objects), on every non-miss circle / slider-end / spinner result, combo colour, additive;
         // spin ticks/bonuses (4096/8192/16384) skip the judgement handler that spawns it, so they get none
         if let Some(l) = &sp.lighting {

@@ -34,7 +34,7 @@ const BG: u32 = 0x00_10_10_18;
 // shortcut: stable's default combo colours not extracted; these are placeholders until read from the skin defaults.
 const DEFAULT_COLOURS: [(u8, u8, u8); 4] = [(255, 192, 0), (0, 202, 0), (18, 124, 255), (242, 24, 57)];
 
-struct Obj { x: f32, y: f32, start: i32, end: i32, colour: (u8, u8, u8), combo_no: i32, slider: Option<SliderInfo>, spinner: bool, /// rotations required to clear
+struct Obj { x: f32, y: f32, start: i32, end: i32, colour: (u8, u8, u8), combo_no: i32, new_combo: bool, slider: Option<SliderInfo>, spinner: bool, /// rotations required to clear
     req: i32 }
 
 pub struct Scene { objs: Vec<Obj>, judged: Judged,
@@ -112,7 +112,7 @@ impl Scene {
             let off = stacks[i] as f32 * (df.circle_radius as f32 / 10.0);
             let slider = SliderInfo::new(bm, i);
             let end = match &h.kind { Kind::Slider { .. } => slider.as_ref().map_or(h.time, |s| s.end_time), Kind::Spinner { end_time } | Kind::Hold { end_time } => *end_time, Kind::Circle => h.time };
-            Obj { x: h.x as f32 - off, y: h.y as f32 - off, start: h.time, end, colour: colours[(ci + colours.len() - 1) % colours.len()], combo_no: n, slider, spinner: matches!(h.kind, Kind::Spinner { .. }), req: if matches!(h.kind, Kind::Spinner { .. }) { (((end - h.time) as f32 / 1000.0) as f64 * df.spinner_ratio) as i32 } else { 0 } }
+            Obj { x: h.x as f32 - off, y: h.y as f32 - off, start: h.time, end, colour: colours[(ci + colours.len() - 1) % colours.len()], combo_no: n, new_combo: h.new_combo || i == 0, slider, spinner: matches!(h.kind, Kind::Spinner { .. }), req: if matches!(h.kind, Kind::Spinner { .. }) { (((end - h.time) as f32 / 1000.0) as f64 * df.spinner_ratio) as i32 } else { 0 } }
         }).collect();
         let (results, head_hit, spins) = derive(objs.len(), &judged);
         let span = (objs.first().map_or(0, |o| o.start), objs.iter().map(|o| o.end).max().unwrap_or(0));
@@ -262,6 +262,19 @@ mod tests {
         let f = s.render(3500, w, h); // mid-slide: path (100,100)->(200,100); playfield offset (64,48)
         assert_ne!(f[(48 + 100) * w + 64 + 150], BG);
         assert!(s.render(500, w, h).iter().all(|&p| p == BG), "nothing before the first preempt");
+    }
+
+    #[test]
+    fn follow_points_between_circles() {
+        // circles 200 px apart, 1000 ms apart: dots at d = 48, 80, ..., 144 (< 200 - 32); the third circle starts a new combo
+        let bm = osu_beatmap::parse("osu file format v14\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n100,100,1000,1,0,0:0:0:0:\n300,100,2000,1,0,0:0:0:0:\n100,300,3000,5,0,0:0:0:0:\n");
+        let s = Scene::new(&bm, 0);
+        // d = 48 -> T = 1240: fully in at 1000 (eased into place), half out at 1440
+        let at = |t| s.follow_points(t).into_iter().find(|p| (p.0 - 148.0).abs() < 0.01).unwrap();
+        assert_eq!(s.follow_points(1000).len(), 4);
+        assert_eq!((at(1000).3, at(1000).4), (1.0, 1.0));
+        assert!((at(1440).3 - 0.5).abs() < 1e-3);
+        assert!(s.follow_points(2500).is_empty(), "no points into a new combo");
     }
 
     #[test]
