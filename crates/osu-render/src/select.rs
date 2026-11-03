@@ -638,8 +638,9 @@ impl SongSelect {
         let r = h as f32 / 480.0;
         let vw = w as f32 / r;
         let mut cv = Canvas::new(w, h, 0);
-        // background swap: once the new one is loaded it goes on top fading in over 50 ms,
-        // the old one fades out over 250 ms underneath and is then dropped
+        // background swap: once the new one is loaded it fades in over 50 ms
+        // *underneath* (depth 0.8 − time/1e7 shrinks with time), the old one fades out over 250 ms on top
+        // and is then dropped
         let bg = self.background(now);
         let age = now - self.bg_at;
         if age >= 250.0 { self.bg_old = None }
@@ -647,8 +648,8 @@ impl SongSelect {
             let s = (w as f32 / img.w as f32).max(h as f32 / img.h as f32);
             cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w as f32 / 2.0, cy: h as f32 / 2.0, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha, additive: false });
         };
-        if let Some(o) = &self.bg_old { cover(&mut cv, o, 1.0 - (age / 250.0) as f32) }
         cover(&mut cv, &bg, if self.bg_old.is_some() { (age / 50.0).clamp(0.0, 1.0) as f32 } else { 1.0 });
+        if let Some(o) = &self.bg_old { cover(&mut cv, o, 1.0 - (age / 250.0) as f32) }
         // the play mode's big icon in the middle (depth 0.12, additive): alpha (80 − 30·beat phase)/255 every frame
         let (num, len) = match self.clock { Some((t, off, bl)) if t - off > 0.0 && bl > 0.0 => ((t - off) % bl, bl), _ => (now.rem_euclid(1000.0), 1000.0) };
         let beat = (num / len) as f32;
