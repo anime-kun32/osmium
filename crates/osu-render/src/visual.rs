@@ -10,7 +10,8 @@
 //! hidden (and not on the skip button) keeps it open, else it closes once the open time ran out: to 45 (peek) or 0 (hidden),
 //! 400 ms ease in when that moves it up, 600 ms OutBounce when down. While open the pause menu fades (alpha
 //! 1 − (offset − 75) / 75) and takes no input.
-//! shortcuts: the slider's arrow keys and its 100 ms nub glide (only while the nub itself is hovered) are not ported; the chat-overlay and
+//! stable's dim slider takes no arrow keys (its key flag stays off, see NOTES).
+//! shortcuts: the slider's 100 ms nub glide (only while the nub itself is hovered) are not ported; the chat-overlay and
 //! window-focus conditions of the hover test are not checked.
 use crate::dialog::{out_bounce, shadowed};
 use crate::draw::{Canvas, Cmd};
