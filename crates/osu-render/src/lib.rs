@@ -18,6 +18,7 @@ pub mod notification;
 pub mod options;
 pub mod pause;
 pub mod playbg;
+pub mod ranking;
 pub mod select;
 pub mod skinned;
 pub mod skip;

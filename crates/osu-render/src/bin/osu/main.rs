@@ -40,6 +40,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: Arc<osu_
     fade: std::cell::Cell<(f64, Fade, f64)>,
     /// music level 10..100: dips while fading out, recovers after; the fade-out leaves gameplay
     music_k: std::cell::Cell<f64>, leaving_play: std::cell::Cell<bool>,
+    /// the level only recovers while below this (100; the ranking screen: 50)
+    music_cap: std::cell::Cell<f64>,
     /// last UI sound let through `ui_sound` (ms of `t0`)
     ui_last: std::cell::Cell<f64>, /// menu / song-select sounds, decoded once (`Bank::preload`)
     bank: osu_audio::Bank<'a>,
@@ -205,7 +207,8 @@ impl Ctx<'_> {
         self.music_k.set(match st {
             Fade::Out if self.leaving_play.get() => if k > 50.0 { (k - 8.0 * f).max(50.0) } else { k },
             Fade::Out => (k - 5.0 * 2.0 * f).max(10.0),
-            Fade::In | Fade::Idle => (k + 2.0 * f).min(100.0),
+            Fade::In | Fade::Idle if k < self.music_cap.get() => (k + 2.0 * f).min(100.0),
+            Fade::In | Fade::Idle => k,
             Fade::Done => k,
         });
         match st {
@@ -246,18 +249,18 @@ fn main() {
     let fullscreen = nums.is_empty() && opts.cfg.bool("Fullscreen", true);
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
     let ctx = Ctx { inst, builtin: &builtin, sprites: Arc::new(osu_render::skinned::Sprites::load(&skin).expect("default sprites")), mods, vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osu_render::notice::Notice::new(&builtin)), ui_sfx: osu_audio::Engine::start(None, 0.0), tip: RefCell::new(osu_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), opts: RefCell::new(opts),
-        dialogs: RefCell::new(osu_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osu_render::keybinds::KeyBindings::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), ui_last: std::cell::Cell::new(f64::MIN), bank: osu_audio::Bank::new(None, None, &builtin),
+        dialogs: RefCell::new(osu_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osu_render::keybinds::KeyBindings::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), bank: osu_audio::Bank::new(None, None, &builtin),
         sets: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osu_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(&["welcome", "seeya", "menuhit", "menuclick", "menuback", "heartbeat", "menu-play-click", "menu-edit-click", "menu-freeplay-click",
         "menu-multiplayer-click", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar",
-        "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click"]);
+        "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause"]);
     let mut win = Window::new("osu!", w, h, fullscreen, &builtin).expect("window");
-    if let Some(m) = map { while game(&mut win, &ctx, Path::new(&m)) {} return }
+    if let Some(m) = map { while game(&mut win, &ctx, Path::new(&m), None) {} return }
     let (mut last, mut intro) = (None, true);
     while let Some(m) = run_menu(&mut win, &ctx, last.take(), std::mem::take(&mut intro)) {
-        while game(&mut win, &ctx, &m) {}
+        while game(&mut win, &ctx, &m, None) {}
         last = Some(m);
         while win.is_open() && win.is_key_down(Key::Escape) { win.update(); std::thread::sleep(Duration::from_millis(5)) }
     }
@@ -539,7 +542,6 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osu_render::select
     result
 }
 
-/// Plays `map_path`; true = Retry was picked in the pause menu (play it again).
 /// "Artist - Title [Version]"
 fn display_name(d: &osu_render::select::Diff) -> String { format!("{} - {} [{}]", d.artist, d.title, d.version) }
 
@@ -601,7 +603,8 @@ impl Fail {
     }
 }
 
-fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
+/// Plays `map_path` (`replay`: watches these recorded inputs instead); true = play it again (pause / fail menu or ranking Retry).
+fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>) -> bool {
     let (mut w, mut h) = win.get_size();
     let mods = ctx.mods;
     let bm = osu_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(map_path).expect("read map")));
@@ -675,10 +678,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
     // live cursor while paused (window px, wall ms), last frame's buttons for click edges
     let (mut hist, mut prev_buttons): (Vec<Input>, i32) = (vec![], 0);
     let mut sched = osu_audio::Scheduler::new(&bm);
-    // OSU_PLAY_AUTO=1: perfect-play inputs instead of the mouse (smoke test / demo)
-    let auto = std::env::var_os("OSU_PLAY_AUTO").map(|_| osu_beatmap::judge::auto_inputs(&bm, mods));
+    // OSU_PLAY_AUTO=1: perfect-play inputs instead of the mouse (smoke test / demo); a replay's recorded inputs likewise
+    let replaying = replay.is_some();
+    let generated = replay.is_none() && std::env::var_os("OSU_PLAY_AUTO").is_some();
+    let auto = replay.filter(|r| !r.is_empty()).or_else(|| generated.then(|| osu_beatmap::judge::auto_inputs(&bm, mods)));
     let (mut last_in, mut last_loops) = ((f32::NAN, f32::NAN, 0, i32::MIN), Instant::now());
     let (mut done, mut fail, mut shown): (bool, Option<Fail>, bool) = (false, None, false);
+    // the play was completed and the ranking screen is due (3000 ms after the last object's end)
+    let mut to_rank = false;
     let (mut frames, mut iters, mut stat) = (0u32, 0u32, Instant::now());
     let verbose = std::env::var_os("OSU_PLAY_STATS").is_some();
     let quit_at: i32 = std::env::var("OSU_PLAY_QUIT_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(i32::MAX); // test hook: leave at this song time
@@ -709,6 +716,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
             // Esc while failing: frequency 300, so the menu opens two ticks later
             if let Some(f) = fail.as_mut().filter(|_| esc) { f.freq = 300.0 }
             else if paused_at.is_none() && engine.song_time() >= quit_at as f64 || esc && (done || auto.is_some()) { ctx.fade_out(true) }
+            // shortcut: no storyboard, so stable's "storyboard ended" half of the condition always holds
+            else if done && fail.is_none() && t >= session.t_end - 500 + 3000 { to_rank = true; ctx.fade_out(true) }
             else if esc && last_pause.is_some_and(|p| (t as f64) - p < 1000.0) {
                 let s = ctx.opts.borrow().l("Player_WaitBeforePausing");
                 ctx.notice.borrow_mut().show(&s, 100.0 * s.len() as f64, now, h as f32);
@@ -783,7 +792,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
                 (p.x + (q.x - p.x) * f, p.y + (q.y - p.y) * f, p.keys)
             };
             // the generated taps last 1 ms: hold any key that was down in the last 25 ms so the ~5 ms input poll cannot miss it
-            let held = au[au.partition_point(|f| f.t < t - 25)..i].iter().fold(0, |k, f| k | f.keys);
+            let held = if generated { au[au.partition_point(|f| f.t < t - 25)..i].iter().fold(0, |k, f| k | f.keys) } else { 0 };
             (r.0, r.1, r.2 | held)
         } else { (x, y, keys) };
         // input is recorded from the song's start (the cursor is drawn from it), judging only from `t_start`
@@ -847,5 +856,76 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path) -> bool {
     if let Some(e) = j.events.last() {
         println!("{} score {} | combo {} | accuracy {:.2}% | 300:{} 100:{} 50:{} miss:{}", if fail.is_some() { "FAILED" } else { "finished" }, e.score, e.combo, j.accuracy_at(i32::MAX), e.n300, e.n100, e.n50, e.miss);
     }
+    if to_rank && win.is_open() {
+        // the music plays on under the ranking screen
+        use osu_render::ranking::Action;
+        match run_ranking(win, ctx, &bm, map_path, &j, replaying, &engine) {
+            Action::Retry => return true,
+            Action::Replay => { let inputs = j.inputs.clone(); drop(engine); return game(win, ctx, map_path, Some(inputs)) }
+            _ => return false,
+        }
+    }
     retry && win.is_open()
+}
+
+/// The ranking screen after a completed play (`replaying`: of a watched replay). Returns how it was left.
+fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osu_beatmap::Beatmap, map_path: &Path, j: &osu_beatmap::judge::Judged, replaying: bool, music: &osu_audio::Engine) -> osu_render::ranking::Action {
+    use osu_render::ranking::{self, Action, Ranking, Score};
+    let mods = ctx.mods;
+    let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str()).to_string();
+    let (artist, title, version) = (m("Artist"), m("Title"), m("Version"));
+    let mut s = Score::from_judged(j, ranking::map_max_combo(bm, mods), mods);
+    // "Artist - Title [Version]"
+    s.title = format!("{}{}", if artist.is_empty() { title } else { format!("{artist} - {title}") }, if version.is_empty() { String::new() } else { format!(" [{version}]") });
+    s.creator = m("Creator");
+    let o = ctx.opts.borrow();
+    // shortcut: offline name = cfg Username, else "Guest" (stable takes the logged-in user's)
+    s.player = o.cfg.str("Username").filter(|u| !u.trim().is_empty()).unwrap_or("Guest").to_string();
+    s.date = ranking::date_string(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64));
+    // background darkness from the end of play: the outro counts as a break (PlayBg's break level)
+    let level = o.cfg.num("DimLevel", 80.0).clamp(0.0, 100.0);
+    let dark = (if o.cfg.bool("IHateHavingFun", false) { level } else { (level - 30.0).max(0.0) } / 100.0) as f32;
+    drop(o);
+    let bg = bm.background.as_ref().and_then(|f| std::fs::read(map_path.parent()?.join(f)).ok()).and_then(|b| osu_assets::decode_png(&b).or_else(|| osu_assets::decode_jpeg(&b))).map(Arc::new);
+    // applause when more sections passed (HP ≥ 100) than failed. shortcut: one sample per break start, then the end
+    let last = j.events.last().map_or(0, |e| e.t);
+    let passes: Vec<bool> = bm.breaks.iter().filter(|b| b.0 < last).map(|b| j.hp_at(b.0) >= 100.0).chain([j.hp_at(i32::MAX) >= 100.0]).collect();
+    let applause = passes.iter().filter(|&&p| p).count() > passes.iter().filter(|&&p| !p).count();
+    let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
+    let mut rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, replaying, !j.inputs.is_empty(), bg, dark);
+    // its sounds stop when the screen goes (applause + every sample)
+    let sfx = osu_audio::Engine::start(None, 0.0);
+    let play = |n: &str| if let Some(s) = ctx.bank.named(n) { sfx.hits(vec![osu_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) };
+    if replaying { rk.skip(now) } else if applause { play("applause") }
+    ctx.fade_in();
+    ctx.music_cap.set(50.0);
+    let (mut hist, mut leaving): (Vec<Input>, Option<Action>) = (vec![], None);
+    let act = loop {
+        win.update();
+        if !win.is_open() { break Action::Back }
+        let (w, h) = win.get_size();
+        if w == 0 || h == 0 { std::thread::sleep(Duration::from_millis(16)); continue }
+        let taken = ctx.volume(win, volume::Mode::Menu, &sfx, &ctx.bank);
+        let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
+        let mut keys = vec![];
+        for (k, c) in [(Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Space, '\n'), (Key::Escape, '\x1b')] { if win.is_key_pressed(k) { keys.push(c) } }
+        if ctx.opts_took.get() { keys.clear() }
+        rk.beat = osu_render::menu::beat(bm, music.song_time()).map(|(_, i, l, _)| (i, l));
+        if leaving.is_none() {
+            let (sounds, a) = rk.update(now, win.get_mouse_pos(), win.mouse_buttons(), &keys, (w, h), taken.mouse);
+            for n in sounds { play(n) }
+            if a != Action::None { leaving = Some(a); ctx.fade_out(false) }
+        }
+        if ctx.faded() { break leaving.unwrap_or(Action::Back) }
+        ctx.music_level(Some(music));
+        let mut cv = rk.draw(now, (w, h));
+        let (mx, my) = win.get_mouse_pos();
+        hist.push(Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } });
+        hist.retain(|i| i.t >= now as i32 - 600);
+        osu_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
+        ctx.present(win, cv);
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    ctx.music_cap.set(100.0);
+    act
 }

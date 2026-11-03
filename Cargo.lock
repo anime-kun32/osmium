@@ -1487,6 +1487,7 @@ dependencies = [
  "glow",
  "glutin",
  "glutin-winit",
+ "libc",
  "osu-assets",
  "osu-audio",
  "osu-beatmap",
