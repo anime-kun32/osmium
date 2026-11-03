@@ -142,8 +142,9 @@ fn miss_rot(t: i32) -> f32 { ((t as u32).wrapping_mul(2654435761) >> 8) as f32 /
 /// starts at random(-0.02, 0.02) then grows 0.01 rad away from 0 (an already rotated sprite, e.g. a reverse arrow or the slider ball, gets no
 /// random and turns 0.01 further its own way). Sprite identity for the random = image + object index (image + position for
 /// spinners / approach circles).
-/// shortcut: every sprite counts from tick 1 (stable's sprites that appear mid-animation start at their own first tick); slider bodies are
-/// moved with their head and not rotated (stable rotates the body texture sprite).
+/// Slider bodies are a screen-pixel TopLeft sprite: y ×1.01 from the window top and the spin turns the body around its
+/// texture's top-left corner, which is what swings them sideways.
+/// shortcut: every sprite counts from tick 1 (stable's sprites that appear mid-animation start at their own first tick).
 /// `n` is fractional (the per-tick steps evaluated continuously, so the fall stays smooth above 60 fps; equal to stable's at whole ticks).
 fn fail_fx(cmds: &mut [Cmd], n: f32, fall: &[(std::ops::Range<usize>, Option<u32>)], fade: &[std::ops::Range<usize>], oy: f32, ratio: f32) {
     let a = (1.0 - 0.007 * n).max(0.0);
@@ -158,7 +159,15 @@ fn fail_fx(cmds: &mut [Cmd], n: f32, fall: &[(std::ops::Range<usize>, Option<u32
                     *ang += if *ang != 0.0 { ang.signum() * 0.01 * n } else { r0 * n.min(1.0) + r0.signum() * 0.01 * (n - 1.0).max(0.0) };
                     *cy = drop(*cy);
                 }
-                Cmd::Body { path, .. } => if let Some(&(_, y0)) = path.first() { let d = drop(y0) - y0; path.iter_mut().for_each(|p| p.1 += d) }
+                Cmd::Body { path, radius, .. } => {
+                    let (x0, y0) = path.iter().fold((f32::MAX, f32::MAX), |m, p| (m.0.min(p.0), m.1.min(p.1)));
+                    let (x0, y0) = (x0 - *radius, y0 - *radius);
+                    let h = (seed.unwrap_or(0) ^ 0xB0D1).wrapping_mul(2654435761);
+                    let r0 = (h >> 8) as f32 / (1u32 << 24) as f32 * 0.04 - 0.02;
+                    let (s, c) = (r0 * n.min(1.0) + r0.signum() * 0.01 * (n - 1.0).max(0.0)).sin_cos();
+                    let ny = y0 * 1.01f32.powf(n);
+                    path.iter_mut().for_each(|p| { let (dx, dy) = (p.0 - x0, p.1 - y0); *p = (x0 + dx * c - dy * s, ny + dx * s + dy * c) });
+                }
                 Cmd::Tris { pts, .. } => pts.iter_mut().for_each(|p| p.1 = drop(p.1)),
                 Cmd::Bloom { .. } => {}
             }
@@ -872,6 +881,13 @@ mod slider_anim_tests {
         let (a, b, m) = (run(10.0, 3.0), run(10.0, 4.0), run(10.0, 3.5));
         assert!(a.0 < m.0 && m.0 < b.0 && a.1.abs() < m.1.abs() && m.1.abs() < b.1.abs() && b.2 < m.2 && m.2 < a.2);
         assert!((b.0 - (100.0 + 100.0 * 1.01f32.powi(4))).abs() < 1e-3);
+        // a slider body turns rigidly around its texture's top-left corner, which falls from the window top
+        let mut b = [Cmd::Body { path: vec![(110.0, 110.0), (310.0, 110.0)], radius: 10.0, tex: [[1.0; 4]; 128], alpha: 1.0, tint: [1.0; 3], additive: false }];
+        fail_fx(&mut b, 100.0, &[(0..1, Some(3))], &[], 100.0, 1.0);
+        if let Cmd::Body { path, .. } = &b[0] {
+            let (d, len) = ((path[0].0 - 100.0).hypot(path[0].1 - 100.0 * 1.01f32.powi(100)), (path[1].0 - path[0].0).hypot(path[1].1 - path[0].1));
+            assert!((d - 200f32.sqrt()).abs() < 1e-2 && (len - 200.0).abs() < 1e-2 && (path[1].1 - path[0].1).abs() > 150.0);
+        }
         // an already rotated sprite: no random, 0.01 per tick away from 0
         let mut c = [sp(10.0)];
         if let Cmd::Sprite { ang, .. } = &mut c[0] { *ang = -1.0 }
