@@ -302,7 +302,7 @@ fn main() {
     let map = a.get(1).filter(|s| s.ends_with(".osu")).cloned();
     let nums: Vec<usize> = a.iter().skip(1).filter_map(|s| s.parse().ok()).collect();
     let inst = Path::new(&a[0]);
-    let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).expect("open dll")).collect();
+    let res: Vec<Resources> = osm_assets::builtin();
     let builtin: Vec<&Resources> = res.iter().collect();
     let mods: i32 = std::env::var("OSM_MODS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let cfg = options::Cfg::load(inst);

@@ -1,6 +1,12 @@
-//! Reads stable's built-in assets (default skin, samples, fonts, GLSL) from the user's own install at runtime.
-//! They live as a .NET `.resources` blob embedded in `osu!ui.dll` / `osu!gameplay.dll` / `osu!seasonal.dll`; nothing is copied or shipped.
+//! Reads stable's built-in assets (default skin, samples, fonts, GLSL). They live as a .NET `.resources` blob embedded in `osu!ui.dll` /
+//! `osu!gameplay.dll` / `osu!seasonal.dll`; `build.rs` bakes the first two (from `OSU_INSTALL`) into the binary, see `embedded`.
 pub mod loc;
+
+/// The built-in resources of the install the binary was built from: `[osu!gameplay, osu!ui]` (stable's lookup order).
+pub fn builtin() -> Vec<Resources> {
+    vec![Resources::embedded(include_bytes!(env!("OSM_GAMEPLAY_DLL"))), Resources::embedded(include_bytes!(env!("OSM_UI_DLL")))]
+}
+
 pub mod osz2;
 pub mod skin;
 use std::{collections::HashMap, fs, io, path::{Path, PathBuf}};
@@ -9,7 +15,7 @@ const MAGIC: [u8; 4] = [0xCE, 0xCA, 0xEF, 0xBE];
 const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
 pub struct Resources {
-    data: Vec<u8>,
+    data: std::borrow::Cow<'static, [u8]>,
     /// name -> (start, end) byte range of the entry payload (type code already skipped)
     entries: HashMap<String, (usize, usize)>,
 }
@@ -43,7 +49,13 @@ impl Resources {
             if let Some(entries) = Self::parse(&data, base) { found.push(entries) }
             from = base + 1;
         }
-        found.into_iter().map(|entries| Self { data: data.clone(), entries }).collect()
+        found.into_iter().map(|entries| Self { data: data.clone().into(), entries }).collect()
+    }
+
+    /// The first `.resources` blob of a PE image baked into the binary (no copy).
+    pub fn embedded(data: &'static [u8]) -> Self {
+        let base = data.windows(4).position(|w| w == MAGIC).expect("no .resources blob");
+        Self { data: data.into(), entries: Self::parse(data, base).expect("bad .resources blob") }
     }
 
     /// A string entry (type code 1: 7-bit length + UTF-8).
@@ -226,10 +238,7 @@ pub(crate) fn read_ci(p: &Path) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
-    fn dll(n: &str) -> Option<Resources> {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)").join(n);
-        p.exists().then(|| Resources::open(p).expect("parse"))
-    }
+    fn dll(n: &str) -> Option<Resources> { Some(builtin().swap_remove(if n == "osu!gameplay.dll" { 0 } else { 1 })) }
 
     #[test]
     fn real_install() {
@@ -243,7 +252,6 @@ mod tests {
         let ui = dll("osu!ui.dll").unwrap();
         assert_eq!(ui.names().count(), 727);
         assert!(std::str::from_utf8(ui.bytes("sh_Texture_fs").unwrap()).unwrap().contains("texture2D(m_Sampler"));
-        assert_eq!(dll("osu!seasonal.dll").unwrap().names().count(), 5);
     }
 
     #[test]

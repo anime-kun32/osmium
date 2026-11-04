@@ -5,7 +5,7 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let inst = std::path::Path::new(&a[0]);
     let (w, h): (usize, usize) = (a[1].parse().unwrap(), a[2].parse().unwrap());
-    let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+    let res: Vec<Resources> = osm_assets::builtin();
     let b: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
     let sprites = Sprites::load(&skin).unwrap();
@@ -13,7 +13,7 @@ fn main() {
     let ms: f64 = a.get(5).and_then(|s| s.parse().ok()).unwrap_or(3000.0);
     let mut s = SongSelect::new(scan(inst, "Title"), &skin, &b, start).unwrap();
     s.mods = std::env::var("OSM_MODS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-    s.loc = osm_assets::loc::english(&inst.join("osu!.exe")).unwrap_or_default().into_iter().collect();
+    s.loc = osm_assets::loc::english().into_iter().collect();
     // optional search text typed at 500 ms
     let search = a.get(6).cloned().unwrap_or_default();
     // optional: press → (next set) at this ms (OSM_SEL_KEY=F2: Random instead)

@@ -2,7 +2,7 @@
 use osm_assets::Resources;
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(std::path::Path::new(&a[0]).join(d)).expect("dll")).collect();
+    let res: Vec<Resources> = osm_assets::builtin();
     let builtin: Vec<&Resources> = res.iter().collect();
     let bm = osm_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(&a[1]).unwrap()));
     let scene = osm_render::Scene::new(&bm, 0);

@@ -1,12 +1,11 @@
-// dev aid: the ranking screen, headless. usage: ranking_shot <install> <map.osu> <ms after open> <out.ppm> [w h] [miss every n-th press]
+// dev aid: the ranking screen, headless. usage: ranking_shot <install (unused: assets are built in)> <map.osu> <ms after open> <out.ppm> [w h] [miss every n-th press]
 // OSM_SCROLL=<notches>: wheel down that many notches at 500 ms
 // (a perfect play with every n-th key press dropped, default 7, so the counts / graph / grade are not all trivial)
 use osm_assets::{Resources, SkinLookup};
 use osm_render::ranking::{self, Ranking, Score};
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let inst = std::path::Path::new(&a[0]);
-    let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+    let res: Vec<Resources> = osm_assets::builtin();
     let b: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
     let path = std::path::Path::new(&a[1]);
@@ -24,7 +23,7 @@ fn main() {
     s.date = ranking::date_string(1_700_000_000);
     let bg = bm.background.as_ref().and_then(|f| std::fs::read(path.parent().unwrap().join(f)).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(std::sync::Arc::new);
     eprintln!("{} 300 {} 100 {} 50 {} miss, combo {} / perfect {}, grade {}", s.n300, s.n100, s.n50, s.miss, s.max_combo, s.perfect, s.grade());
-    let loc: std::collections::HashMap<String, String> = osm_assets::loc::english(&inst.join("osu!.exe")).unwrap_or_default().into_iter().map(|(k, v)| (k, v.replace("\\n", "\n"))).collect();
+    let loc: std::collections::HashMap<String, String> = osm_assets::loc::english().into_iter().map(|(k, v)| (k, v.replace("\\n", "\n"))).collect();
     let mut rk = Ranking::new(s, &skin, &b, 0.0, false, true, bg, 0.5, ranking::DialogText { local_rank: 1, name: "", loc: &loc });
     let notches: f32 = std::env::var("OSM_SCROLL").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
     // frames up to `t` so the background darkness eases like on screen

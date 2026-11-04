@@ -408,7 +408,7 @@ impl Options {
     /// `inst` = the install (cfg files, osu!.exe for the English labels, Skins/), `skin` = texture lookup, `res` = built-in resources (fonts).
     pub fn new(inst: &Path, skin: &SkinLookup, res: &[&Resources]) -> Self {
         let cfg = Cfg::load(inst);
-        let english = osm_assets::loc::english(&inst.join("osu!.exe")).unwrap_or_default();
+        let english = osm_assets::loc::english();
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let tex = (|| Some(Tex { full: get("circle-full")?, empty: get("circle-empty")?, b_left: get("button-left")?, b_mid: get("button-middle")?, b_right: get("button-right")? }))();
         let fonts = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
@@ -1223,7 +1223,7 @@ mod tests {
     fn every_sidebar_section_becomes_active_when_clicked() {
         let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
         if !inst.exists() { return eprintln!("skip: no install") }
-        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let res: Vec<Resources> = osm_assets::builtin();
         let b: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let mut o = Options::new(&inst, &skin, &b);
@@ -1249,7 +1249,7 @@ mod tests {
     fn search_without_results_tilts_the_box() {
         let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
         if !inst.exists() { return eprintln!("skip: no install") }
-        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let res: Vec<Resources> = osm_assets::builtin();
         let b: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let mut o = Options::new(&inst, &skin, &b);
@@ -1275,7 +1275,7 @@ mod tests {
     fn controls_click_on_release_and_a_drag_scrolls_instead() {
         let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
         if !inst.exists() { return eprintln!("skip: no install") }
-        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let res: Vec<Resources> = osm_assets::builtin();
         let b: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let mut o = Options::new(&inst, &skin, &b);

@@ -990,7 +990,7 @@ mod tests {
         let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
         let jpg = inst.join("Songs/1015169 Thaehan - Insert Coin/alien-arcade-background-1670977.jpg");
         if !jpg.exists() { return eprintln!("skip: no install") }
-        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let res: Vec<Resources> = osm_assets::builtin();
         let b: Vec<&Resources> = res.iter().collect();
         let dir = std::env::temp_dir().join(format!("osm-skin-bg-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1008,7 +1008,7 @@ mod tests {
     fn info_text_formats_and_fades_with_the_logo() {
         let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
         if !inst.exists() { return eprintln!("skip: no install") }
-        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let res: Vec<Resources> = osm_assets::builtin();
         let b: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
@@ -1030,7 +1030,7 @@ mod tests {
     fn cursor_and_bars_hide_on_inactivity_and_a_held_press_stays_expanded() {
         let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
         if !inst.exists() { return eprintln!("skip: no install") }
-        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let res: Vec<Resources> = osm_assets::builtin();
         let b: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let sprites = Sprites::load(&skin).unwrap();
@@ -1063,7 +1063,7 @@ mod tests {
     fn idle_menu_wakes_only_on_logo_click() {
         let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
         if !inst.exists() { return eprintln!("skip: no install") }
-        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let res: Vec<Resources> = osm_assets::builtin();
         let b: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
@@ -1098,7 +1098,7 @@ mod tests {
     fn exit_collapses_buttons() {
         let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
         if !inst.exists() { return eprintln!("skip: no install") }
-        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let res: Vec<Resources> = osm_assets::builtin();
         let b: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
@@ -1132,7 +1132,7 @@ mod tests {
     fn level_average_runs_on_60hz_ticks() {
         let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
         if !inst.exists() { return eprintln!("skip: no install") }
-        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let res: Vec<Resources> = osm_assets::builtin();
         let b: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let audio = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
@@ -1145,7 +1145,7 @@ mod tests {
     fn paused_pulse_heartbeat_and_no_intro_hover() {
         let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
         if !inst.exists() { return eprintln!("skip: no install") }
-        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let res: Vec<Resources> = osm_assets::builtin();
         let b: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
@@ -1180,7 +1180,7 @@ mod tests {
     fn kiai_fountain_and_flashes() {
         let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
         if !inst.exists() { return eprintln!("skip: no install") }
-        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let res: Vec<Resources> = osm_assets::builtin();
         let b: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let Some(track) = intro_track(&b) else { return eprintln!("skip: no ffmpeg") };

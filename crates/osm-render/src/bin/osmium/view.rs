@@ -11,7 +11,7 @@ fn video(a: &[String]) {
     use osm_assets::{Resources, SkinLookup};
     use std::io::Write;
     let inst = std::path::Path::new(&a[1]);
-    let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).expect("open dll")).collect();
+    let res: Vec<Resources> = osm_assets::builtin();
     let builtin: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &builtin, hires: true };
     let sprites = osm_render::skinned::Sprites::load(&skin).expect("default sprites");
@@ -61,7 +61,7 @@ pub fn run(a: &[String]) {
         use osm_assets::{Resources, SkinLookup};
         use osm_render::menu::{self, Menu, MenuSprites};
         let inst = std::path::Path::new(&a[1]);
-        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).expect("open dll")).collect();
+        let res: Vec<Resources> = osm_assets::builtin();
         let builtin: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &builtin, hires: true };
         let sprites = osm_render::skinned::Sprites::load(&skin).expect("sprites");
@@ -84,7 +84,7 @@ pub fn run(a: &[String]) {
     if a.first().map(String::as_str) == Some("--skinned") {
         use osm_assets::{Resources, SkinLookup};
         let inst = std::path::Path::new(&a[1]);
-        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).expect("open dll")).collect();
+        let res: Vec<Resources> = osm_assets::builtin();
         let builtin: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &builtin, hires: true };
         let sprites = osm_render::skinned::Sprites::load(&skin).expect("default sprites");

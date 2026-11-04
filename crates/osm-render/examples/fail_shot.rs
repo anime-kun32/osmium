@@ -1,12 +1,11 @@
-// dev aid: a frame of the fail animation, headless. usage: fail_shot <install> <map.osu> <song ms> <ticks> <out.ppm> [w h] [menu]
+// dev aid: a frame of the fail animation, headless. usage: fail_shot <install (unused: assets are built in)> <map.osu> <song ms> <ticks> <out.ppm> [w h] [menu]
 // (perfect-play results; `ticks` 60 Hz fail ticks into the animation (0: no fail); `menu`: the fail menu 1 s after it opened, ↓ pressed;
 // OSM_BLOOM=<display hp>: the Shaders low-HP pass as at that shown HP; OSM_COMBO_BURST: the ComboBurst option on, burst times printed)
 use osm_assets::{Resources, SkinLookup};
 use osm_render::{pause::Pause, Scene};
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let inst = std::path::Path::new(&a[0]);
-    let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+    let res: Vec<Resources> = osm_assets::builtin();
     let b: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
     let sprites = osm_render::skinned::Sprites::load(&skin).unwrap();

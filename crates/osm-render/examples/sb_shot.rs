@@ -1,11 +1,10 @@
-// sb_shot <install> <map.osu> <w> <h> <out-prefix> <t_ms>... : gameplay frames (perfect play) with the background, storyboard and video,
+// sb_shot <install (unused: assets are built in)> <map.osu> <w> <h> <out-prefix> <t_ms>... : gameplay frames (perfect play) with the background, storyboard and video,
 // stepped from the song start at 60 fps so loops / triggers / the dim are in their real state; writes <out-prefix>-<t>.ppm.
 use osm_assets::{Resources, SkinLookup};
 use std::sync::Arc;
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let inst = std::path::Path::new(&a[1]);
-    let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+    let res: Vec<Resources> = osm_assets::builtin();
     let builtin: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &builtin, hires: true };
     let sprites = osm_render::skinned::Sprites::load(&skin).unwrap();

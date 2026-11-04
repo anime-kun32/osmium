@@ -1,10 +1,9 @@
-//! Per-frame cost of `draw_skinned` over a whole map with live-play-like input (1 ms samples): `frame_prof <install> <map.osu> [skin_dir]`
+//! Per-frame cost of `draw_skinned` over a whole map with live-play-like input (1 ms samples): `frame_prof <install (unused: assets are built in)> <map.osu> [skin_dir]`
 use osm_assets::{Resources, SkinLookup};
 use std::time::Instant;
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let inst = std::path::Path::new(&a[0]);
-    let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+    let res: Vec<Resources> = osm_assets::builtin();
     let b: Vec<&Resources> = res.iter().collect();
     let sp = osm_render::skinned::Sprites::load(&SkinLookup { beatmap_dir: None, skin_dir: a.get(2).map(Into::into), builtin: &b, hires: true }).unwrap();
     let bm = osm_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(&a[1]).unwrap()));

@@ -162,9 +162,7 @@ mod tests {
 
     #[test]
     fn reads_builtin_circles() {
-        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)/osu!ui.dll");
-        if !p.exists() { return eprintln!("skip: no install") }
-        let r = crate::Resources::open(p).unwrap();
+        let r = crate::builtin().pop().unwrap();
         let files = read(r.bytes("bgm_welcome_circles").unwrap()).expect("osz2");
         let names: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
         assert_eq!(names, ["circles.ogg", "nekodex - circles! (peppy).osu"]);

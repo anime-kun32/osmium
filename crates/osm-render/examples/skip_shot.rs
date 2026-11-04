@@ -1,11 +1,10 @@
-// dev aid: render the skip button headless over a grey field, 1 s after the play started. usage: skip_shot <install> <w> <h> <out.ppm>
+// dev aid: render the skip button headless over a grey field, 1 s after the play started. usage: skip_shot <install (unused: assets are built in)> <w> <h> <out.ppm>
 use osm_assets::{Resources, SkinLookup};
 use osm_render::{draw::Canvas, skip::Skip};
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let inst = std::path::Path::new(&a[0]);
     let (w, h): (usize, usize) = (a[1].parse().unwrap(), a[2].parse().unwrap());
-    let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+    let res: Vec<Resources> = osm_assets::builtin();
     let b: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
     let s = Skip::new(&skin, 10000, 0.0);

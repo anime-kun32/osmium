@@ -419,9 +419,7 @@ mod preload_tests {
 
     #[test]
     fn preload_fills_the_cache() {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)/osu!ui.dll");
-        if !p.exists() { return eprintln!("skip: no install") }
-        let ui = Resources::open(p).unwrap();
+        let ui = osm_assets::builtin().pop().unwrap();
         let res = [&ui];
         let bank = Bank::new(None, None, &res);
         let t = std::time::Instant::now();
@@ -434,9 +432,7 @@ mod preload_tests {
 
     #[test]
     fn alternatives_prefer_any_skin_sample_over_builtin() {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)/osu!ui.dll");
-        if !p.exists() { return eprintln!("skip: no install") }
-        let ui = Resources::open(p).unwrap();
+        let ui = osm_assets::builtin().pop().unwrap();
         let res = [&ui];
         // skin has only menuhit (a 3-frame 16-bit mono wav); built-ins have menu-play-click
         let d = std::env::temp_dir().join("osm_alt_test");
@@ -454,9 +450,7 @@ mod preload_tests {
 
     #[test]
     fn preload_map_covers_every_hitsound() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
-        if !root.join("osu!gameplay.dll").exists() { return eprintln!("skip: no install") }
-        let g = Resources::open(root.join("osu!gameplay.dll")).unwrap();
+        let g = osm_assets::builtin().swap_remove(0);
         let res = [&g];
         // a skin folder with an .ogg sample (decoded by ffmpeg, ~50 ms) and a map using custom index 2
         let d = std::env::temp_dir().join("osm_preload_map_test");

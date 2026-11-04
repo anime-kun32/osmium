@@ -7,7 +7,7 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let (w, h) = (a.get(4).and_then(|s| s.parse().ok()).unwrap_or(1280), a.get(5).and_then(|s| s.parse().ok()).unwrap_or(720));
     let inst = std::path::Path::new(&a[0]);
-    let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).expect("open dll")).collect();
+    let res: Vec<Resources> = osm_assets::builtin();
     let builtin: Vec<&Resources> = res.iter().collect();
     let sprites = Sprites::load(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &builtin, hires: true }).expect("sprites");
     let bm = osm_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(&a[1]).expect("read map")));

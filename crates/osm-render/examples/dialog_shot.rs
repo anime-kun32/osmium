@@ -1,12 +1,11 @@
-// dev aid: render a beatmap-options style dialog headless. usage: dialog_shot <install> <w> <h> <out.ppm> [ms since shown, default 2000]
+// dev aid: render a beatmap-options style dialog headless. usage: dialog_shot <install (unused: assets are built in)> <w> <h> <out.ppm> [ms since shown, default 2000]
 use osm_assets::{Resources, SkinLookup};
 use osm_render::{dialog::*, draw::Canvas};
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let inst = std::path::Path::new(&a[0]);
     let (w, h): (usize, usize) = (a[1].parse().unwrap(), a[2].parse().unwrap());
     let ms: f64 = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(2000.0);
-    let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+    let res: Vec<Resources> = osm_assets::builtin();
     let b: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
     let mut d = Dialogs::new(&skin, &b);

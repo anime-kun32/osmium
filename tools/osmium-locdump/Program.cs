@@ -5,7 +5,7 @@ using System.Resources;
 using System.Runtime.CompilerServices;
 
 // osmium-locdump <osu!.exe> <out.txt>: let the game's own startup code read its English table (osu.Properties.Resources "en")
-// and write it out. Run by osmium (crates/osm-assets/src/loc.rs) instead of hardcoding the per-build RC4 key.
+// and write it out. Run at build time by crates/osm-assets/build.rs, which bakes the result into osmium.
 var pe = File.ReadAllBytes(args[0]);
 // osu!.exe is 32-bit only (CorFlags 32BITREQUIRED); clear the flag so a 64-bit runtime loads it. CLI header = data directory 14.
 int opt = BitConverter.ToInt32(pe, 0x3c) + 24;
