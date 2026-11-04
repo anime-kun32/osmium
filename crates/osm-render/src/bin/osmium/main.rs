@@ -1089,8 +1089,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             (r.0, r.1, r.2 | held)
         } else { (x, y, keys) };
         // input is recorded from the song's start (the cursor is drawn from it), judging only from `t_start`
-        // an input frame whenever the mouse / keys changed, plus a heartbeat so the cursor lerp never runs far ahead of a stale frame
-        if !done && ((x, y, keys) != (last_in.0, last_in.1, last_in.2) || t - last_in.3 >= 8) {
+        // an input frame whenever the mouse / keys changed, plus a heartbeat so the cursor lerp never runs far ahead of a stale frame.
+        // Not before the start: song time stands still there, so the frames would pile up at one time and pop out as one trail when the clock moves
+        if started && !done && ((x, y, keys) != (last_in.0, last_in.1, last_in.2) || t - last_in.3 >= 8) {
             session.push(Input { t: t.max(last_in.3), x, y, keys });
             last_in = (x, y, keys, t.max(last_in.3));
         }
