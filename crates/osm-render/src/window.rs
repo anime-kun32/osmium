@@ -13,7 +13,7 @@ pub use winit::{event::MouseButton, keyboard::KeyCode};
 struct Gl { ctx: PossiblyCurrentContext, surface: Surface<WindowSurface>, window: winit::window::Window }
 
 #[derive(Default)]
-struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glow::Context>, err: Option<String>, closed: bool, mouse: (f32, f32), buttons: HashSet<MouseButton>, keys: HashSet<KeyCode>, pressed: Vec<KeyCode>,
+struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glow::Context>, err: Option<String>, closed: bool, mouse: (f32, f32), buttons: HashSet<MouseButton>, clicked: Vec<MouseButton>, keys: HashSet<KeyCode>, pressed: Vec<KeyCode>,
     /// auto-repeat presses (held keys), and wheel notches (+ = up) seen by the last `update`
     repeated: Vec<KeyCode>, wheel: f32,
     /// touchpad scroll (pixels) not yet worth a whole notch; kept across frames
@@ -107,7 +107,7 @@ impl ApplicationHandler for State {
                     self.wheel_px -= n * 50.0;
                 }
             },
-            WindowEvent::MouseInput { state, button, .. } => { if state == ElementState::Pressed { self.buttons.insert(button); } else { self.buttons.remove(&button); } }
+            WindowEvent::MouseInput { state, button, .. } => { if state == ElementState::Pressed { self.buttons.insert(button); self.clicked.push(button); } else { self.buttons.remove(&button); } }
             WindowEvent::KeyboardInput { event, .. } => if let PhysicalKey::Code(k) = event.physical_key {
                 if event.state == ElementState::Pressed {
                     if let Some(t) = &event.text { self.typed.extend(t.chars().filter(|c| !c.is_control())) }
@@ -150,6 +150,7 @@ impl Window {
     /// Process pending events (non-blocking); `is_key_pressed` reports presses seen by this call.
     pub fn update(&mut self) {
         self.st.pressed.clear();
+        self.st.clicked.clear();
         self.st.repeated.clear();
         self.st.typed.clear();
         self.st.wheel = 0.0;
@@ -189,6 +190,8 @@ impl Window {
     /// Held mouse buttons as stable's input bits: 1 = left, 2 = right.
     pub fn mouse_buttons(&self) -> i32 { self.get_mouse_down(MouseButton::Left) as i32 | (self.get_mouse_down(MouseButton::Right) as i32) << 1 }
     pub fn is_key_down(&self, k: KeyCode) -> bool { self.st.keys.contains(&k) }
+    /// Mouse button pressed during the last `update`.
+    pub fn is_mouse_pressed(&self, b: MouseButton) -> bool { self.st.clicked.contains(&b) }
     pub fn is_key_pressed(&self, k: KeyCode) -> bool { self.st.pressed.contains(&k) }
     /// Auto-repeat events of `k` seen by the last `update`.
     pub fn key_repeats(&self, k: KeyCode) -> usize { self.st.repeated.iter().filter(|&&r| r == k).count() }

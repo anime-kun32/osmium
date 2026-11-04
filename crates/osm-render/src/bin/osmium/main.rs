@@ -8,7 +8,7 @@
 //! Gameplay: input is polled every ~1 ms and judged live (`judge::Session`); a render thread records the draw list of the latest snapshot, the main thread submits it to the GPU (`osm_render::window`, GLES2); audio goes through `osm_audio::Engine`.
 mod view;
 
-use osm_render::window::{KeyCode as Key, Window};
+use osm_render::window::{KeyCode as Key, MouseButton, Window};
 use osm_assets::{Resources, SkinLookup};
 use osm_beatmap::judge::{Input, Opts, Session};
 use osm_render::bindings::{DISABLE_MOUSE, OSM_LEFT, OSM_RIGHT, PAUSE, QUICK_RETRY, SKIP, VOLUME_DOWN, VOLUME_UP};
@@ -990,7 +990,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         ctx.ripple_play.set((!active && idle.0 > 1000.0 && paused_at.is_none() && visual.as_ref().is_none_or(|v| v.hidden()) && !ctx.dialogs.borrow().open(), replaying || generated));
         // The Pause binding or Esc
         let (left, right, pause_key) = { let b = &ctx.opts.borrow().binds; (b.key(OSM_LEFT), b.key(OSM_RIGHT), b.key(PAUSE)) };
-        let esc = win.is_key_pressed(Key::Escape) || win.is_xna_pressed(pause_key);
+        let esc = win.is_key_pressed(Key::Escape) || win.is_xna_pressed(pause_key)
+            // not in stable: a middle click pauses too, but never quits a play that would not open the menu
+            || win.is_mouse_pressed(MouseButton::Middle) && started && !done && auto.is_none() && !pause.active();
         if let Some(v) = visual.as_mut() {
             let vi = osm_render::visual::In { mouse: (mx, my), left: !taken.mouse && win.mouse_buttons() & 3 != 0, size: (w, h), started, paused: pause.menu(),
                 replay: replaying || generated, skip_hovered: skip.as_ref().is_some_and(|s| s.hovered()) };
