@@ -251,7 +251,8 @@ impl SongSelect {
             cookie: get("menu-osu"),
             status: ["selection-ranked", "selection-approved", "selection-loved", "selection-question"].map(get),
             ranks: [(0, "XH"), (1, "SH"), (2, "X"), (3, "S"), (4, "A"), (5, "B"), (6, "C"), (7, "D")].iter().filter_map(|&(g, n)| Some((g, get(&format!("ranking-{n}-small"))?))).collect(),
-            modes: ["osu", "taiko", "fruits", "mania"].map(|m| get(&format!("mode-{m}-small"))),
+            // built-in only (source flag 1): a skin's mode-*-small is never used here
+            modes: ["osu", "taiko", "fruits", "mania"].map(|m| skin.find_in(&format!("mode-{m}-small"), osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale })),
             tab: get("selection-tab"), mode_big: get("mode-osu"), star2: get("star2"), norecords: get("selection-norecords"), forum: get("rank-forum"),
             top_builtin: skin.find("songselect-top").is_some_and(|f| matches!(f.source, osm_assets::Source::Builtin)),
         })
