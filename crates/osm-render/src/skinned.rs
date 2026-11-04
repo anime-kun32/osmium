@@ -1237,13 +1237,13 @@ pub fn draw_cursor_inputs(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
                 let ts = ((last - k as f64) * STEP) as i32;
                 let a = 1.0 - (t - ts) as f32 / 150.0;
                 if a <= 0.0 || ts < inp[0].t { continue }
-                let ang = if sp.ini.bool("CursorTrailRotate", false) { cursor_angle(sp, ts) } else { 0.0 };
+                let ang = if sp.ini.bool("CursorTrailRotate", false) { cursor_angle(sp, ts, t - ts) } else { 0.0 };
                 cursor_sprite(cv, sp, &c.trail, pos_at(ts), ratio, scale_at(ts), ang, a);
             }
         }
     }
     let pos = pos_at(t);
-    cursor_sprite(cv, sp, &c.cursor, pos, ratio, scale_at(t), cursor_angle(sp, t), 1.0);
+    cursor_sprite(cv, sp, &c.cursor, pos, ratio, scale_at(t), cursor_angle(sp, t, 0), 1.0);
     if let Some(mid) = &c.middle { cursor_sprite(cv, sp, mid, pos, ratio, 1.0, 0.0, 1.0) }
 }
 
@@ -1265,8 +1265,16 @@ fn expand_at(inp: &[judge::Input], t: i32) -> f32 {
     })
 }
 
-/// skin.ini CursorRotate (default on): one turn per 10 s.
-fn cursor_angle(sp: &Sprites, t: i32) -> f32 { if sp.ini.bool("CursorRotate", true) { (t.rem_euclid(10000) as f32 / 10000.0) * std::f32::consts::TAU } else { 0.0 } }
+static GAME_CLOCK: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+/// Spin the cursor on one process-wide clock from now on (the game): stable's cursor is a single global sprite whose rotation loop runs on
+/// the game clock (sprite clock 0), so it never jumps between screens / song time / pause. Without it (offline renders) it follows `t`.
+pub fn use_game_clock() { GAME_CLOCK.get_or_init(std::time::Instant::now); }
+
+/// skin.ini CursorRotate (default on): one turn per 10 s; `age`: ms before the frame (trail copies).
+fn cursor_angle(sp: &Sprites, t: i32, age: i32) -> f32 {
+    let at = GAME_CLOCK.get().map_or(t, |c| c.elapsed().as_millis() as i32 - age);
+    if sp.ini.bool("CursorRotate", true) { (at.rem_euclid(10000) as f32 / 10000.0) * std::f32::consts::TAU } else { 0.0 }
+}
 
 /// Cursor sprite at `pos`: origin Centre, or TopLeft when skin.ini CursorCentre is off.
 fn cursor_sprite(cv: &mut Canvas, sp: &Sprites, s: &Sp, pos: (f32, f32), ratio: f32, scale: f32, ang: f32, alpha: f32) {

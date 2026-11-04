@@ -299,6 +299,7 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.first().is_some_and(|f| ["--frame", "--skinned", "--menu", "--video"].contains(&f.as_str())) { return view::run(&a) }
     if a.is_empty() { return eprintln!("usage: osmium <install-dir> [map.osu] [w h]\n       osmium --frame|--skinned|--menu|--video ... (see src/bin/osmium/view.rs)") }
+    osm_render::skinned::use_game_clock();
     let map = a.get(1).filter(|s| s.ends_with(".osu")).cloned();
     let nums: Vec<usize> = a.iter().skip(1).filter_map(|s| s.parse().ok()).collect();
     let inst = Path::new(&a[0]);
