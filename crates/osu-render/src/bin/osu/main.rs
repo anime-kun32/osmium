@@ -11,7 +11,7 @@ mod view;
 use osu_render::window::{KeyCode as Key, Window};
 use osu_assets::{Resources, SkinLookup};
 use osu_beatmap::judge::{Input, Opts, Session};
-use osu_render::bindings::{DISABLE_MOUSE, OSU_LEFT, OSU_RIGHT, PAUSE, SKIP, VOLUME_DOWN, VOLUME_UP};
+use osu_render::bindings::{DISABLE_MOUSE, OSU_LEFT, OSU_RIGHT, PAUSE, QUICK_RETRY, SKIP, VOLUME_DOWN, VOLUME_UP};
 use osu_render::{menu, notification::{self, Notifications}, options::{self, Options}, volume::{self, Volume}, Scene};
 use std::{cell::RefCell, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
 
@@ -832,6 +832,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let play_ui = |alts: &[&str]| if let Some(s) = alts.iter().find_map(|n| ctx.bank.named(n)) { ctx.ui_sfx.hits(vec![osu_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) };
     // song time frozen at the pause; after a resume the clock never goes below it; song time of the last pause; retry chosen
     let (mut paused_at, mut floor, mut last_pause, mut retry): (Option<f64>, f64, Option<f64>, bool) = (None, f64::MIN, None, false);
+    // ms of the last quick-retry step
+    let mut retry_last = f64::NAN;
     // live cursor while paused (window px, wall ms), last frame's buttons for click edges
     let (mut hist, mut prev_buttons): (Vec<Input>, i32) = (vec![], 0);
     let mut sched = osu_audio::Scheduler::new(&bm);
@@ -938,6 +940,19 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             hist.push(Input { t: now as i32, x: mx, y: my, keys: buttons | win.is_xna_down(left) as i32 * 5 | win.is_xna_down(right) as i32 * 10 });
             hist.retain(|i| i.t >= now as i32 - 600);
         }
+        // quick retry (also while paused / failed): holding QuickRetry (or Ctrl+R) raises the transition overlay
+        // +10 per 60 fps frame, releasing lowers it −3; at 100: `pause-retry-click` and the map restarts. Not with Cinema, nor
+        // while a screen transition runs (== 2)
+        let (v, st, ft) = ctx.fade.get();
+        if mods & osu_render::modselect::CINEMA == 0 && st == Fade::Idle {
+            let f = if retry_last.is_nan() { 0.0 } else { (now - retry_last).clamp(0.0, 100.0) / (1000.0 / 60.0) };
+            let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
+            if win.is_xna_down(ctx.opts.borrow().binds.key(QUICK_RETRY)) || ctrl && win.is_key_down(Key::KeyR) {
+                let v = (v.max(0.0) + 10.0 * f).min(100.0);
+                if v >= 100.0 { play_ui(&["pause-retry-click"]); retry = true; ctx.fade.set((100.0, Fade::Done, ft)) } else { ctx.fade.set((v, st, ft)) }
+            } else if v > 0.0 { ctx.fade.set(((v - 3.0 * f).max(0.0), st, ft)) }
+        }
+        retry_last = now;
         if paused_at.is_some() {
             if let Some(mut cv) = rx.try_iter().last() {
                 // the playfield's cursor stays where it was; the live one goes over the pause screen
