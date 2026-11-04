@@ -212,6 +212,13 @@ pub struct Options {
     /// (beat index, beat length) of the music, set by the caller each frame: the back chevron's heartbeat
     pub beat: Option<(i64, f64)>,
     prev_left: bool, last_t: f64, last_input: f64, last_move: f64, prev_mouse: (f32, f32),
+    inst: PathBuf,
+    /// the English table (osu!.exe) every language is laid over
+    english: Vec<(String, String)>,
+    /// language of `loc`, and a missing language file being downloaded (name, thread)
+    lang: String, lang_job: Option<(String, std::thread::JoinHandle<bool>)>,
+    /// bumped whenever `loc` changes language, for screens that keep a copy of `strings()` (stable reloads the current mode)
+    pub lang_gen: u32,
 }
 
 /// Builds the tree in stable's order.
@@ -401,22 +408,59 @@ impl Options {
     /// `inst` = the install (cfg files, osu!.exe for the English labels, Skins/), `skin` = texture lookup, `res` = built-in resources (fonts).
     pub fn new(inst: &Path, skin: &SkinLookup, res: &[&Resources]) -> Self {
         let cfg = Cfg::load(inst);
-        let loc = osm_assets::loc::english(&inst.join("osu!.exe")).unwrap_or_default();
-        let l = |k: &str| loc.iter().find(|e| e.0 == k).map_or_else(|| k.to_string(), |e| e.1.clone());
-        let title = [l("Options_Options"), l("Options_HeaderBlurb"), l("SongSelection_TypeToBegin")];
-        let mut skins: Vec<String> = std::fs::read_dir(inst.join("Skins")).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().into_string().ok()).collect();
-        skins.sort_by_key(|s| s.to_lowercase());
-        skins.insert(0, "Default".into());
-        let items = tree(&loc, &cfg, skins);
+        let english = osm_assets::loc::english(&inst.join("osu!.exe")).unwrap_or_default();
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let tex = (|| Some(Tex { full: get("circle-full")?, empty: get("circle-empty")?, b_left: get("button-left")?, b_mid: get("button-middle")?, b_right: get("button-right")? }))();
         let fonts = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
             .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
-        let n = items.len();
-        let loc = loc.into_iter().map(|(k, v)| (k, v.replace("\\n", "\n"))).collect();
-        Self { items, binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc, tex, fonts, text: HashMap::new(), title, open: false, first: true, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
+        let mut o = Self { items: vec![], binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc: HashMap::new(), tex, fonts, text: HashMap::new(), title: Default::default(), open: false, first: true, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, search_tilt: [0.0; 2], hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
-            active: None, active_t: vec![f64::MIN; n], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: None, back: crate::back::BackButton::new(skin, res, false), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0) }
+            active: None, active_t: vec![], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: None, back: crate::back::BackButton::new(skin, res, false), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0),
+            inst: inst.to_path_buf(), english, lang: String::new(), lang_job: None, lang_gen: 0 };
+        o.apply_language("en");
+        o.poll_language();
+        o
+    }
+
+    /// Follow the `Language` setting (run at startup and when the setting changes): empty / "unknown" = the system
+    /// language (written back to the setting); a language whose `Localisation/<lang>.txt` is missing is downloaded first (English meanwhile).
+    /// shortcut: stable also re-downloads when the game version changed since the last download, and retries with the system language when
+    /// a download fails; here a failed download just stays English.
+    fn poll_language(&mut self) {
+        let want = match self.cfg.str("Language") {
+            Some(l) if !l.is_empty() && l != "unknown" => l.to_string(),
+            _ => { let l = osm_assets::loc::system_language(); self.cfg.set("Language", l.clone()); l }
+        };
+        if let Some((_, job)) = &self.lang_job {
+            if !job.is_finished() { return }
+            let (l, job) = self.lang_job.take().unwrap();
+            let _ = job.join();
+            if l == want { return self.apply_language(&l) }
+        }
+        if want == self.lang { return }
+        if want != "en" && !osm_assets::loc::file(&self.inst, &want).exists() {
+            let (inst, l) = (self.inst.clone(), want.clone());
+            self.lang_job = Some((want, std::thread::spawn(move || osm_assets::loc::download(&inst, &l))));
+            return;
+        }
+        self.apply_language(&want)
+    }
+
+    /// Switch the labels to `lang` (English when its file is missing) and rebuild the tree.
+    fn apply_language(&mut self, lang: &str) {
+        let table = osm_assets::loc::localised(&self.english, &self.inst, lang).unwrap_or_else(|| self.english.clone());
+        let l = |k: &str| table.iter().find(|e| e.0 == k).map_or_else(|| k.to_string(), |e| e.1.clone());
+        self.title = [l("Options_Options"), l("Options_HeaderBlurb"), l("SongSelection_TypeToBegin")];
+        let mut skins: Vec<String> = std::fs::read_dir(self.inst.join("Skins")).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().into_string().ok()).collect();
+        skins.sort_by_key(|s| s.to_lowercase());
+        skins.insert(0, "Default".into());
+        self.items = tree(&table, &self.cfg, skins);
+        self.active_t = vec![f64::MIN; self.items.len()];
+        (self.hover, self.drop, self.drop_hov, self.drop_close, self.drag, self.pressed) = (None, None, None, None, None, None);
+        self.loc = table.into_iter().map(|(k, v)| (k, v.replace("\\n", "\n"))).collect();
+        self.lang = lang.to_string();
+        *crate::select::LANGUAGE.write().unwrap() = self.lang.clone();
+        self.lang_gen += 1;
     }
 
     pub fn is_open(&self) -> bool { self.open }
@@ -661,6 +705,7 @@ impl Options {
 
     /// Advance to `now` (ms). Returns sounds (name, pitch) and whether the panel took the input.
     pub fn update(&mut self, now: f64, i: &In, (_, sh): (usize, usize)) -> (Vec<(&'static str, f32)>, bool) {
+        self.poll_language();
         let dt = (now - self.last_t).clamp(0.0, 100.0) as f32;
         self.last_t = now;
         let fr = dt / (1000.0 / 60.0);

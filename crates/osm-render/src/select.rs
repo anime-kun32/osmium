@@ -1089,7 +1089,60 @@ fn draw_stars(cv: &mut Canvas, star: &Sp, x0: f32, y: f32, stars: f64, age: f64,
 pub(crate) fn text_image(font: &fontdue::Font, s: &str, px: f32) -> Option<Image> { gdi_text(font, s, px, false) }
 
 /// Width of `s` as `gdi_text` lays it out, without the em/6 side padding.
-pub(crate) fn gdi_width(font: &fontdue::Font, s: &str, px: f32) -> f32 { s.chars().map(|c| font.metrics(c, px).advance_width * GDI_ADVANCE).sum() }
+pub(crate) fn gdi_width(font: &fontdue::Font, s: &str, px: f32) -> f32 { width(script_font(s).unwrap_or(font), s, px) }
+fn width(font: &fontdue::Font, s: &str, px: f32) -> f32 { s.chars().map(|c| glyph_font(font, c).metrics(c, px).advance_width * GDI_ADVANCE).sum() }
+
+/// UI language (set by `Options`): picks the font for CJK ideographs like stable.
+pub(crate) static LANGUAGE: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+/// Stable's font switch for non-Latin text (it applies to the Aller faces, i.e. all GUI text):
+/// the first kana → Meiryo, Hangul → Malgun Gothic, Cyrillic → Tahoma; else any CJK ideograph → Microsoft Yahei / JhengHei / Meiryo /
+/// Malgun Gothic for zh-CHS / zh-CHT / ja / ko, Segoe UI otherwise. Those are Windows fonts, so fontconfig picks the closest installed one
+/// that has the character. shortcut: always the regular weight (stable keeps bold), add `:weight=bold` if bold CJK labels matter.
+fn script_font(s: &str) -> Option<&'static fontdue::Font> {
+    let c = |c: char, r: &[(char, char)]| r.iter().any(|&(a, b)| (a..=b).contains(&c));
+    let (mut han, mut q) = (None, None);
+    for ch in s.chars() {
+        // ranges as in stable's helpers (UTF-16 code units, so nothing past U+FFFF)
+        if c(ch, &[('\u{3040}', '\u{309f}'), ('\u{30a0}', '\u{30ff}')]) { q = Some(("Meiryo:lang=ja", ch)); break }
+        if c(ch, &[('\u{ac00}', '\u{d7af}'), ('\u{1100}', '\u{11ff}'), ('\u{3130}', '\u{318f}'), ('\u{3200}', '\u{32ff}'), ('\u{a960}', '\u{a97f}'), ('\u{d7b0}', '\u{d7ff}')]) { q = Some(("Malgun Gothic:lang=ko", ch)); break }
+        if c(ch, &[('\u{400}', '\u{4ff}'), ('\u{500}', '\u{52f}'), ('\u{2de0}', '\u{2dff}'), ('\u{a640}', '\u{a69f}')]) { q = Some(("Tahoma", ch)); break }
+        if han.is_none() && c(ch, &[('\u{4e00}', '\u{9fff}'), ('\u{3400}', '\u{4dff}'), ('\u{f900}', '\u{faff}')]) { han = Some(ch) }
+    }
+    let (family, ch) = q.or_else(|| han.map(|ch| (match LANGUAGE.read().unwrap().as_str() {
+        "zh-CHS" => "Microsoft Yahei:lang=zh-cn", "zh-CHT" => "Microsoft JhengHei:lang=zh-tw", "ja" => "Meiryo:lang=ja", "ko" => "Malgun Gothic:lang=ko", _ => "Segoe UI",
+    }, ch)))?;
+    system_font(&format!("{family}:charset={:x}", ch as u32), ch)
+}
+
+/// `font`, or for a character it lacks an installed font that has it (GDI+ falls back to other fonts on its own).
+fn glyph_font(font: &fontdue::Font, ch: char) -> &fontdue::Font {
+    if font.lookup_glyph_index(ch) != 0 || ch.is_control() { return font }
+    static MISSING: std::sync::Mutex<Option<HashMap<char, Option<&'static fontdue::Font>>>> = std::sync::Mutex::new(None);
+    let f = *MISSING.lock().unwrap().get_or_insert_with(HashMap::new).entry(ch).or_insert_with(|| system_font(&format!("sans-serif:charset={:x}", ch as u32), ch));
+    f.unwrap_or(font)
+}
+
+/// The first installed font in fontconfig's order for `pattern` (`fc-match -s`) that can draw `ch` (fontdue has no CFF2, so e.g. the
+/// Noto CJK variable fonts are skipped), loaded once per file and kept for the whole run.
+fn system_font(pattern: &str, ch: char) -> Option<&'static fontdue::Font> {
+    static FONTS: std::sync::Mutex<Option<HashMap<String, Option<&'static fontdue::Font>>>> = std::sync::Mutex::new(None);
+    let mut fonts = FONTS.lock().unwrap();
+    let fonts = fonts.get_or_insert_with(HashMap::new);
+    if let Some(&f) = fonts.get(pattern) { return f }
+    let out = std::process::Command::new("fc-match").args(["-s", "-f", "%{file}|%{index}\n", pattern]).output().ok().filter(|o| o.status.success());
+    let list = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let f = list.lines().take(30).find_map(|file| {
+        let f = *fonts.entry(file.to_string()).or_insert_with(|| file.split_once('|').and_then(|(path, i)| {
+            // fontconfig puts the named instance of a variable font in the high 16 bits
+            let settings = fontdue::FontSettings { collection_index: i.parse::<u32>().ok()? & 0xffff, ..Default::default() };
+            fontdue::Font::from_bytes(std::fs::read(path).ok()?, settings).ok()
+        }).map(|f| &*Box::leak(Box::new(f))));
+        f.filter(|f| f.lookup_glyph_index(ch) != 0 && f.metrics(ch, 32.0).width > 0)
+    });
+    fonts.insert(pattern.to_string(), f);
+    f
+}
 
 /// Stable's GDI+ text runs ~2.9 % wider than the font's advance widths, at the same glyph height (fitted on two 1440p screenshots, 35 and 45 px:
 /// the menu info text and the centre message; whole-px, hinted (FreeType v35) and whole-point-size advances all fit worse). Cause not found.
@@ -1101,10 +1154,11 @@ const GDI_ADVANCE: f32 = 1.029;
 /// drawn first at (±d, +d), d = clamp(pt/14, 0.5, 1) px (here 1 px from 14 pt), in (0,0,0,100).
 /// Checked against a stable 1440p screenshot of the menu info text. All GUI text goes through here (`text_image`, `wrapped_text`).
 pub(crate) fn gdi_text(font: &fontdue::Font, s: &str, px: f32, shadow: bool) -> Option<Image> {
+    let font = script_font(s).unwrap_or(font);
     let lm = font.horizontal_line_metrics(px)?;
     let (asc, pitch) = (lm.ascent.round() as i32, lm.new_line_size.round() as i32);
     let pad = px / 6.0;
-    let adv = |c: char| font.metrics(c, px).advance_width * GDI_ADVANCE;
+    let adv = |c: char| glyph_font(font, c).metrics(c, px).advance_width * GDI_ADVANCE;
     let lines: Vec<&str> = s.split('\n').collect();
     let iw = (lines.iter().map(|l| l.chars().map(adv).sum::<f32>()).fold(0.0, f32::max) + 2.0 * pad + 1.0) as usize + 1;
     let ih = (pitch * lines.len() as i32 + 1) as usize + 1;
@@ -1114,7 +1168,7 @@ pub(crate) fn gdi_text(font: &fontdue::Font, s: &str, px: f32, shadow: bool) -> 
     for (i, l) in lines.iter().enumerate() {
         let mut x = pad;
         for c in l.chars() {
-            let (m, bmp) = font.rasterize(c, px);
+            let (m, bmp) = glyph_font(font, c).rasterize(c, px);
             let (gx, gy) = (x.round() as i32 + m.xmin, i as i32 * pitch + asc - m.ymin - m.height as i32);
             for yy in 0..m.height { for xx in 0..m.width {
                 let v = bmp[yy * m.width + xx];
@@ -1136,13 +1190,25 @@ pub(crate) fn gdi_text(font: &fontdue::Font, s: &str, px: f32, shadow: bool) -> 
 
 /// `gdi_text` lines split at '\n' and word-wrapped like GDI+ in a `max` px wide layout box (the text inside its em/6 side padding).
 pub(crate) fn wrapped_text(font: &fontdue::Font, s: &str, px: f32, max: Option<f32>) -> Option<Image> {
+    let font = script_font(s).unwrap_or(font);
     let room = max.map(|m| m - px / 3.0);
     let mut lines = vec![];
     for para in s.split('\n') {
         let mut cur = String::new();
-        for word in para.split(' ') {
-            let cand = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
-            if room.is_some_and(|m| gdi_width(font, &cand, px) > m) && !cur.is_empty() { lines.push(std::mem::replace(&mut cur, word.to_string())) } else { cur = cand }
+        // breaks at spaces, and before / after each CJK character (they need no spaces)
+        // shortcut: no kinsoku (GDI+ keeps e.g. 。 off a line start), add it if wrapped CJK text looks wrong
+        let cjk = |c: char| ('\u{2e80}'..='\u{9fff}').contains(&c) || ('\u{f900}'..='\u{faff}').contains(&c) || ('\u{ff00}'..='\u{ffef}').contains(&c);
+        for (k, word) in para.split(' ').enumerate() {
+            let mut pieces: Vec<String> = vec![];
+            for c in word.chars() {
+                match pieces.last_mut() { Some(p) if !cjk(c) && !p.ends_with(cjk) => p.push(c), _ => pieces.push(c.into()) }
+            }
+            if pieces.is_empty() { pieces.push(String::new()) }
+            for (n, piece) in pieces.into_iter().enumerate() {
+                let sep = if k > 0 && n == 0 { " " } else { "" };
+                let cand = format!("{cur}{}{piece}", if cur.is_empty() { "" } else { sep });
+                if room.is_some_and(|m| width(font, &cand, px) > m) && !cur.is_empty() { lines.push(std::mem::replace(&mut cur, piece)) } else { cur = cand }
+            }
         }
         lines.push(cur);
     }
@@ -1152,6 +1218,19 @@ pub(crate) fn wrapped_text(font: &fontdue::Font, s: &str, px: f32, max: Option<f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cjk_text_wraps_between_characters() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res = osm_assets::Resources::open(inst.join("osu!ui.dll")).unwrap();
+        let font = fontdue::Font::from_bytes(res.bytes("Aller").unwrap(), fontdue::FontSettings::default()).unwrap();
+        if script_font("あ").is_none() { return eprintln!("skip: no Japanese font installed") }
+        let one = wrapped_text(&font, "あいうえお", 20.0, None).unwrap();
+        let wrapped = wrapped_text(&font, "あいうえおあいうえお", 20.0, Some(70.0)).unwrap();
+        assert!(one.w > 60 && one.rgba.chunks(4).any(|p| p[3] > 200), "kana drawn");
+        assert!(wrapped.h >= 2 * one.h - 2 && wrapped.w <= 72, "{}x{} vs {}x{}", wrapped.w, wrapped.h, one.w, one.h);
+    }
 
     #[test]
     fn gdi_text_matches_stable_info_text_layout() {

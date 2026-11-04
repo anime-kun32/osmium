@@ -379,15 +379,17 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let t0 = Instant::now();
     let mut m = menu::Menu::new(sprites, 0.0);
     m.set_tip(menu_tip(ctx), 0.0);
-    {
-        // stable counts difficulties; online text whenever a username is configured, signed in or not
+    // stable counts difficulties; online text whenever a username is configured, signed in or not
+    let n_maps = std::fs::read_dir(ctx.inst.join("Songs")).into_iter().flatten().flatten().filter_map(|d| std::fs::read_dir(d.path()).ok())
+        .map(|f| f.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "osu")).count()).sum();
+    let set_info = |m: &mut menu::Menu| {
         let o = ctx.opts.borrow();
-        let maps = std::fs::read_dir(ctx.inst.join("Songs")).into_iter().flatten().flatten().filter_map(|d| std::fs::read_dir(d.path()).ok())
-            .map(|f| f.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "osu")).count()).sum();
         let online = o.cfg.str("Username").is_some_and(|u| !u.is_empty());
         let fmt = o.l(if online { "Menu_GeneralInformation" } else { "Menu_GeneralInformation_Offline" });
-        m.set_info(fmt, online.then(|| o.l("Menu_RunningSeconds")), maps, -(ctx.t0.elapsed().as_secs_f64() * 1000.0));
-    }
+        m.set_info(fmt, online.then(|| o.l("Menu_RunningSeconds")), n_maps, -(ctx.t0.elapsed().as_secs_f64() * 1000.0));
+    };
+    set_info(&mut m);
+    let mut lang_gen = ctx.opts.borrow().lang_gen;
     // menu sounds go through their own stream so they play while the music is paused / stopped
     let sfx = osm_audio::Engine::start(None, 0.0);
     // the menu / song-select clicks go through the UI sound call; the carousel's select-expand etc. do not
@@ -428,6 +430,8 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         let mouse = win.get_mouse_pos();
         ctx.opts.borrow_mut().beat = music_beat(track.as_ref(), engine.as_ref());
         let taken = ctx.volume(win, volume::Mode::Menu, &sfx, bank);
+        // the language changed (stable reloads the menu): its texts
+        if std::mem::replace(&mut lang_gen, ctx.opts.borrow().lang_gen) != lang_gen { set_info(&mut m); m.set_tip(menu_tip(ctx), now) }
         let down = win.mouse_buttons();
         let mut keys = vec![];
         for (k, c) in [(Key::KeyP, 'p'), (Key::KeyE, 'e'), (Key::KeyO, 'o'), (Key::KeyQ, 'q'), (Key::Escape, '\x1b'), (Key::KeyZ, 'z'), (Key::KeyX, 'x'), (Key::KeyC, 'c'),
@@ -561,6 +565,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     sel.thumbs = ctx.opts.borrow().cfg.bool("SongSelectThumbnails", true);
     sel.sort = ctx.opts.borrow().cfg.str("TreeSortMode2").unwrap_or("Title").to_string();
     sel.loc = ctx.opts.borrow().strings().clone();
+    let mut lang_gen = ctx.opts.borrow().lang_gen;
     if let Some(p) = pick {
         sel.sel = p;
         if let Some(mut e) = engine.take() { e.stop() }
@@ -588,6 +593,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         (ctx.opts.borrow_mut().beat, sel.beat) = (beat, beat);
         sel.clock = track.as_ref().zip(engine.as_ref()).and_then(|(t, e)| { let st = e.song_time(); menu::beat(&t.bm, st).map(|(p, i, l, _)| (st, st - (i as f64 + p as f64) * l, l)) });
         let taken = ctx.volume(win, volume::Mode::Select, sfx, bank);
+        if std::mem::replace(&mut lang_gen, ctx.opts.borrow().lang_gen) != lang_gen { sel.loc = ctx.opts.borrow().strings().clone() }
         sel.parallax = ctx.opts.borrow().cfg.bool("MenuParallax", true);
         // typing goes to the search box (not with Ctrl held: Ctrl+O and friends)
         let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);

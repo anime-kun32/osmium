@@ -1,0 +1,26 @@
+// dev aid: render the options panel headless in a language (downloads `Localisation/<lang>.txt` into the install if missing), 1 s after it opened.
+// usage: options_shot <install> <w> <h> <out.ppm> [lang]
+use osm_assets::{Resources, SkinLookup};
+use osm_render::{draw::Canvas, options::{In, Options}};
+fn main() {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    let inst = std::path::Path::new(&a[0]);
+    let (w, h): (usize, usize) = (a[1].parse().unwrap(), a[2].parse().unwrap());
+    let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+    let b: Vec<&Resources> = res.iter().collect();
+    let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+    let mut o = Options::new(inst, &skin, &b);
+    o.cfg.set("Language", a.get(4).cloned().unwrap_or("en".into()));
+    let i = In { mouse: (-1e4, -1e4), left: false, wheel: 0.0, typed: "", backspace: false, escape: false, left_key: false, right_key: false };
+    // wait for a download
+    let gen = o.lang_gen;
+    for _ in 0..300 { o.update(0.0, &i, (w, h)); if o.lang_gen != gen { break } std::thread::sleep(std::time::Duration::from_millis(100)) }
+    o.set_open(true, 0.0);
+    let mut t = 0.0;
+    while t <= 1000.0 { o.update(t, &i, (w, h)); t += 16.0 }
+    let mut cv = Canvas::new(w, h, 0x406080);
+    o.draw(&mut cv, t);
+    let mut out = format!("P6 {w} {h} 255\n").into_bytes();
+    for px in cv.raster() { out.extend([(px >> 16) as u8, (px >> 8) as u8, px as u8]) }
+    std::fs::write(&a[3], out).unwrap();
+}
