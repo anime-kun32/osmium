@@ -924,15 +924,15 @@ impl Scene {
                 cv.cmds.push(Cmd::Tris { pts: (0..n).flat_map(|i| [(pcx, pcy), pt(i), pt(i + 1)]).collect(), rgb: [255.0; 3], alpha: 0.6, additive: false });
             }
         }
-        // key overlay: background rotated 90° at (W, H/2-40) scale (1.05,1); keys K1,K2,M1,M2 at x=W-15, y = H/2-40+19+29.5*i. Key labels/counters need a text font (not ported); keys drawn idle
-        if let (Some(bg), Some(key)) = (&sp.key_bg, &sp.key) {
+        // key overlay: background rotated 90° at (W, H/2-40) scale (1.05,1); keys K1,K2,M1,M2 at x=W-15, y = H/2-40+19+29.5*i
+        if let (true, Some(bg), Some(key)) = (self.key_overlay, &sp.key_bg, &sp.key) {
             let vw = w as f32 / ratio;
             let top = 240.0 - 40.0;
             let (bw, bh) = (bg.img.w as f32 / bg.scale as f32 * 0.625, bg.img.h as f32 / bg.scale as f32 * 0.625);
             blit_rot(&mut cv, bg, (vw - bh / 2.0) * ratio, (top + bw * 1.05 / 2.0) * ratio, ratio, 0.625 * 1.025, std::f32::consts::FRAC_PI_2, (255, 255, 255), 1.0);
             // lamps K1, K2, M1, M2: press -> tint (255,222,0) keys / (248,0,158) mice instantly + scale 1->0.8 over 160 ms (ease-out);
             // release -> tint back to white over 100 ms + scale back to 1 over 160 ms. The label ("K1"…) fades out over 100 ms on the first press and the press counter
-            // (scoreentry digits) fades in; shortcut: label font/size is a guess (Aller Light, 12 px)
+            // (scoreentry digits) fades in. The scale transforms go to every sprite of the key (key, label, counter), so the text shrinks with it; shortcut: label font/size is a guess (Aller Light, 12 px)
             let spans = self.judged.key_spans();
             for (i, on) in [(255u8, 222u8, 0u8), (255, 222, 0), (248, 0, 158), (248, 0, 158)].into_iter().enumerate() {
                 let last = spans[i].iter().rev().find(|s| s.0 <= t);
@@ -958,16 +958,16 @@ impl Scene {
                         if let (Some(img), Some(lm)) = (crate::select::text_image(font, name, px), font.horizontal_line_metrics(px)) {
                             let (iw, ih) = (img.w as f32, img.h as f32);
                             let top = ((ky + px * 0.35) as i32 - lm.ascent.round() as i32) as f32;
-                            cv.cmds.push(Cmd::Sprite { img: Arc::new(img), cx: (kx - iw / 2.0).round() + iw / 2.0, cy: top + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [0.0; 3], alpha: 1.0, additive: false });
+                            cv.cmds.push(Cmd::Sprite { img: Arc::new(img), cx: (kx - iw / 2.0).round() + iw / 2.0, cy: top + ih / 2.0, w: iw * sc, h: ih * sc, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [0.0; 3], alpha: 1.0, additive: false });
                         }
                     }
                 } else {
                     let a = (pressed_ago as f32 / 100.0).clamp(0.0, 1.0);
                     let txt = count.to_string();
-                    let gw = |c: char| sp.entry.iter().find(|(f, _)| *f == c).map_or(0.0, |(_, g)| g.img.w as f32 / g.scale as f32 * 0.625 * ratio);
+                    let gw = |c: char| sp.entry.iter().find(|(f, _)| *f == c).map_or(0.0, |(_, g)| g.img.w as f32 / g.scale as f32 * 0.625 * sc * ratio);
                     let mut x = kx - txt.chars().map(gw).sum::<f32>() / 2.0;
                     for c in txt.chars() {
-                        if let Some((_, g)) = sp.entry.iter().find(|(f, _)| *f == c) { blit(&mut cv, g, x + gw(c) / 2.0, ky, ratio, 0.625, (0, 0, 0), a) }
+                        if let Some((_, g)) = sp.entry.iter().find(|(f, _)| *f == c) { blit(&mut cv, g, x + gw(c) / 2.0, ky, ratio, 0.625 * sc, (0, 0, 0), a) }
                         x += gw(c);
                     }
                 }
