@@ -231,7 +231,7 @@ pub struct SongSelect {
 
 impl SongSelect {
     pub fn new(sets: Vec<Vec<Diff>>, skin: &SkinLookup, res: &[&Resources], start: usize) -> Option<Self> {
-        let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        let _get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let fonts = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
             .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
         let menu_bg = Arc::new(res.iter().find_map(|r| r.image_any("menu-background"))?);
@@ -1164,7 +1164,7 @@ pub(crate) fn gdi_text(font: &fontdue::Font, s: &str, px: f32, shadow: bool) -> 
     let ih = (pitch * lines.len() as i32 + 1) as usize + 1;
     // coverage of the text and of the shadow, composited at the end (white over black α100·shadow)
     let (mut text, mut sh) = (vec![0u8; iw * ih], vec![0u8; iw * ih]);
-    let mut put = |buf: &mut Vec<u8>, x: i32, y: i32, v: u8| if x >= 0 && y >= 0 && (x as usize) < iw && (y as usize) < ih { let a = &mut buf[y as usize * iw + x as usize]; *a = (*a).max(v) };
+    let put = |buf: &mut Vec<u8>, x: i32, y: i32, v: u8| if x >= 0 && y >= 0 && (x as usize) < iw && (y as usize) < ih { let a = &mut buf[y as usize * iw + x as usize]; *a = (*a).max(v) };
     for (i, l) in lines.iter().enumerate() {
         let mut x = pad;
         for c in l.chars() {

@@ -10,7 +10,7 @@ fn load(p: &str) -> osm_beatmap::Beatmap { osm_beatmap::parse(&String::from_utf8
 fn video(a: &[String]) {
     use osm_assets::{Resources, SkinLookup};
     use std::io::Write;
-    let inst = std::path::Path::new(&a[1]);
+    let _inst = std::path::Path::new(&a[1]);
     let res: Vec<Resources> = osm_assets::builtin();
     let builtin: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &builtin, hires: true };
@@ -83,7 +83,7 @@ pub fn run(a: &[String]) {
     }
     if a.first().map(String::as_str) == Some("--skinned") {
         use osm_assets::{Resources, SkinLookup};
-        let inst = std::path::Path::new(&a[1]);
+        let _inst = std::path::Path::new(&a[1]);
         let res: Vec<Resources> = osm_assets::builtin();
         let builtin: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &builtin, hires: true };
