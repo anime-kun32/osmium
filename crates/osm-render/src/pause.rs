@@ -186,6 +186,8 @@ impl Pause {
             let k = r * 0.625 / s.scale as f32 * sc;
             cv.cmds.push(Cmd::Sprite { img: s.img.clone(), cx, cy, w: s.img.w as f32 * k, h: s.img.h as f32 * k, ang: 0.0, uv: if flip { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] }, tint, alpha, additive });
         };
+        // `unpause` is at depth 0.9, under the black quad (0.98) and the fading buttons
+        if self.state == State::Resuming { if let Some(u) = &self.unpause { quad(cv, u, w / 2.0, h / 2.0, 1.0, [1.0; 3], 1.0, false, false) } }
         cv.rect(0.0, 0.0, w, h, [0.0; 3], self.bg_alpha(now), false);
         let (ov, ba) = match self.state {
             State::Paused => { let a = prog(now, self.since, 300.0); (a, a) }
@@ -215,7 +217,6 @@ impl Pause {
             quad(cv, a, w / 2.0 + (170.0 + off) * r, y, 0.8, *tint, al, false, true);
         }
         if self.state == State::Resuming {
-            if let Some(u) = &self.unpause { quad(cv, u, w / 2.0, h / 2.0, 1.0, [1.0; 3], 1.0, false, false) }
             if let Some(c) = &self.cursor {
                 let p = (((now - self.since) % 1000.0) / 1000.0) as f32;
                 quad(cv, c, self.at.0, self.at.1, 1.2 + 1.8 * p, ORANGE, 1.0 - ease_out(p), true, false);
