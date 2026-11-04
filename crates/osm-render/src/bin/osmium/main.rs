@@ -236,6 +236,8 @@ impl Ctx<'_> {
             o.cfg.set("MouseDisableButtons", if off { "1" } else { "0" }.into());
             self.notice.borrow_mut().show(&format!("Mouse buttons are {}.", if off { "disabled" } else { "enabled" }), 1000.0, now, cv.h as f32);
         }
+        // shortcut: also drawn while the cursor is hidden for being idle; upgrade when cursor hiding is ported
+        osm_render::skinned::CURSOR_RIPPLES.store(o.cfg.bool("CursorRipple", false) && !(self.mode.get() == volume::Mode::Play && self.mods.get() & 0x400000 != 0), Relaxed);
         o.draw(&mut cv, now);
         self.keybinds.borrow_mut().draw(&mut cv, now, &o);
         self.mod_select.borrow_mut().draw(&mut cv, now, o.strings(), self.mods.get());
@@ -1033,7 +1035,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             }
             if pause.resume_hovered(now) { ctx.tip.borrow_mut().set(Some(&ctx.opts.borrow().l("Player_ClickToResume")), now) }
             hist.push(Input { t: now as i32, x: mx, y: my, keys: buttons | win.is_xna_down(left) as i32 * 5 | win.is_xna_down(right) as i32 * 10 });
-            hist.retain(|i| i.t >= now as i32 - 600);
+            hist.retain(|i| i.t >= now as i32 - 700);
         }
         // quick retry (also while paused / failed): holding QuickRetry (or Ctrl+R) raises the transition overlay
         // +10 per 60 fps frame, releasing lowers it −3; at 100: `pause-retry-click` and the map restarts. Not with Cinema, nor
@@ -1168,7 +1170,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // start (Visual Settings open), where song time stands still and the playfield's trail would never fade
         if (done || !started) && paused_at.is_none() {
             hist.push(Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } | win.is_xna_down(left) as i32 * 5 | win.is_xna_down(right) as i32 * 10 });
-            hist.retain(|i| i.t >= now as i32 - 600);
+            hist.retain(|i| i.t >= now as i32 - 700);
         }
         if let Some(f) = fail.as_mut().filter(|_| paused_at.is_none()) {
             if f.advance(now, &engine) {
@@ -1306,7 +1308,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
         let mut cv = rk.draw(now, (w, h));
         let (mx, my) = win.get_mouse_pos();
         hist.push(Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } });
-        hist.retain(|i| i.t >= now as i32 - 600);
+        hist.retain(|i| i.t >= now as i32 - 700);
         osm_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites(), &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
         ctx.present(win, cv);
         std::thread::sleep(Duration::from_millis(2));

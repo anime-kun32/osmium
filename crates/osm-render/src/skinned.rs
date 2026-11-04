@@ -21,7 +21,8 @@ struct OldSpinner { bg: Option<Sp>, circle: Sp, metre: Option<Sp> }
 /// `cursor`, `cursormiddle` (optional) and `cursortrail`
 struct CursorSprites { cursor: Sp, middle: Option<Sp>, trail: Sp }
 
-pub struct Sprites { cursor: Option<CursorSprites>, spinner: Option<SpinnerSprites>, circle: Sp, overlay: Sp, approach: Sp, ball: Vec<Sp>, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, /// `followpoint-N` frames (else `followpoint`)
+pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any source), else the built-in `menu-osu-shockwave`
+    ripple: Option<Sp>, spinner: Option<SpinnerSprites>, circle: Sp, overlay: Sp, approach: Sp, ball: Vec<Sp>, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, /// `followpoint-N` frames (else `followpoint`)
     followpoint: Vec<Sp>, tick: Sp, arrow: Sp, digits: Vec<Sp>, /// judgement frames (`hit300-N`, else `hit300`)
     hits: Vec<(&'static str, Vec<Sp>)>, entry: Vec<(char, Sp)>, label_font: Option<fontdue::Font>, font: Vec<(char, Sp)>, /// health bar: bg, colour, [normal, HP < 100, HP < 40] knob, marker layout (else the old `scorebar-ki` one)
     bar: Option<(Sp, Vec<Sp>, [Option<Sp>; 3], bool)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, rate_arrow: Option<Sp>, mod_icons: Vec<(i32, Sp)>, lighting: Option<Sp>, star2: Option<Sp>,
@@ -70,6 +71,7 @@ impl Sprites {
         let cursor = get("cursor").zip(get("cursortrail")).map(|(cursor, trail)| CursorSprites { cursor, middle, trail });
         Some(Self {
             cursor,
+            ripple: get("cursor-ripple").or_else(|| skin.find_in("menu-osu-shockwave", osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale })),
             spinner,
             circle: get("hitcircle")?, overlay: get("hitcircleoverlay")?, approach: get("approachcircle")?,
             ball: { let v = frames("sliderb", false); if v.is_empty() { return None } v }, ball_spec: get("sliderb-spec").filter(|_| ball_builtin), ball_nd: get("sliderb-nd").filter(|_| ball_builtin), follow: get("sliderfollowcircle")?, followpoint: frames("followpoint", true), tick: get("sliderscorepoint")?, arrow: get("reversearrow")?,
@@ -1198,10 +1200,16 @@ fn number(cv: &mut Canvas, sp: &Sprites, cx: f32, cy: f32, unit: f32, n: i32, al
     }
 }
 
+/// cfg `CursorRipple`, off in Play with Cinema; set by the game loop
+pub static CURSOR_RIPPLES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn draw_cursor_inputs(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t: i32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32)) {
     cv.cursor = Some(cv.cmds.len());
-    let Some(c) = &sp.cursor else { return };
     if inp.is_empty() { return }
+    if let Some(r) = sp.ripple.as_ref().filter(|_| CURSOR_RIPPLES.load(std::sync::atomic::Ordering::Relaxed)) {
+        for (pos, age) in ripples(inp, t) { let (a, sc) = ripple_frame(age); let (x, y) = at(pos.0, pos.1); sprite(cv, r, x, y, 1.0, sc, 0.0, (255, 255, 255), a, true) }
+    }
+    let Some(c) = &sp.cursor else { return };
     let screen = |i: &judge::Input| at(i.x, i.y);
     let pos_at = |t: i32| {
         let n = inp.partition_point(|i| i.t <= t);
@@ -1247,6 +1255,17 @@ pub fn draw_cursor_inputs(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
     if let Some(mid) = &c.middle { cursor_sprite(cv, sp, mid, pos, ratio, 1.0, 0.0, 1.0) }
 }
 
+/// Cursor ripples: one per new left (M1/K1) and per new right (M2/K2) press, at the press position: (position, age ms) of those under 700 ms old.
+fn ripples(inp: &[judge::Input], t: i32) -> impl Iterator<Item = ((f32, f32), i32)> + '_ {
+    let from = inp.partition_point(|i| i.t < t - 700).max(1);
+    let n = inp.partition_point(|i| i.t <= t);
+    (from..n.max(from)).flat_map(move |i| [5, 10].map(|m| (inp[i].keys & m != 0 && inp[i - 1].keys & m == 0).then_some(((inp[i].x, inp[i].y), t - inp[i].t)))).flatten()
+}
+
+/// Ripple sprite `age` ms after the press: field 5 (window pixels, no ratio), additive, alpha 0.2 -> 0 linear and
+/// scale 0.05 -> 0.5 ease out over 700 ms: (alpha, scale).
+fn ripple_frame(age: i32) -> (f32, f32) { let f = age as f32 / 700.0; (0.2 * (1.0 - f), 0.05 + 0.45 * ease_out(f)) }
+
 /// Cursor expand (skin.ini CursorExpand): 1 -> 1.3 over 100 ms (ease out) on a press, back to 1 over 100 ms on
 /// release; the latest press / release edge decides the phase.
 fn expand_at(inp: &[judge::Input], t: i32) -> f32 {
@@ -1290,6 +1309,18 @@ fn cursor_sprite(cv: &mut Canvas, sp: &Sprites, s: &Sp, pos: (f32, f32), ratio: 
 mod judgement_tests {
     use super::{hit_lighting_frame, star_frame};
     use super::judgement_frame;
+
+    #[test]
+    fn ripples_on_new_presses() {
+        let i = |t, keys| osm_beatmap::judge::Input { t, x: t as f32, y: 0.0, keys };
+        // K1 down at 10 (bits 1|4), M2 joins at 20, both held, K1 again after a release at 40; the press at 10 is gone by 750
+        let inp = [i(0, 0), i(10, 5), i(20, 7), i(30, 7), i(35, 0), i(40, 4)];
+        let at = |t| super::ripples(&inp, t).map(|(p, age)| (p.0 as i32, age)).collect::<Vec<_>>();
+        assert_eq!(at(100), [(10, 90), (20, 80), (40, 60)]);
+        assert_eq!(at(715), [(20, 695), (40, 675)]);
+        assert_eq!(super::ripple_frame(0), (0.2, 0.05));
+        assert_eq!(super::ripple_frame(700), (0.0, 0.5));
+    }
 
     #[test]
     fn hud_break_tween() {
