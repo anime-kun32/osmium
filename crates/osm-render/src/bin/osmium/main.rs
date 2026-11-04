@@ -833,8 +833,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             let mut cv = scene.draw_skinned_failing(t, w, h, &sprites, fail);
             let bursts: Vec<i32> = scene.combo_bursts().iter().map(|b| b.0).collect();
             bg.draw(&mut cv, t, t0.elapsed().as_secs_f64() * 1000.0, &bursts);
-            // combo-burst flash (below the low-HP and spinner cases): 1 at the burst (dim level < 100), −0.05 per 60 Hz frame; additive bloom at 0.2 of it
-            let flash = bursts.iter().rev().find(|&&b| b <= t).map_or(0.0, |&b| 1.0 - (t - b) as f32 * 0.003) * (f64::from_bits(dim_r.load(Relaxed)) < 100.0) as u8 as f32;
+            // Player flash (below the low-HP and spinner cases): 1 at a combo burst (dim level < 100) or a kiai start (any dim),
+            // −0.05 per 60 Hz frame; additive bloom at 0.2 of it, over the whole (dimmed) frame
+            let burst = bursts.iter().copied().filter(|&b| b <= t && f64::from_bits(dim_r.load(Relaxed)) < 100.0).max();
+            let flash = burst.into_iter().chain(scene.kiai_starts().filter(|&k| k <= t)).max().map_or(0.0, |s| 1.0 - (t - s) as f32 * 0.003);
             // low HP: real HP < 40 re-draws the frame through the bloom shader, red + (40 − shown HP) / 160;
             // while failing the blur widens with the dropping frequency (0.006 · (44100 − freq) / 44100). shortcut: alpha 1 (stable's static starts
             // at 0.2 and is set to 1 by the first low-HP frame, so a fail straight from HP ≥ 40 in the first play of a session fades its blur in)
