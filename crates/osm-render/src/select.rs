@@ -7,7 +7,7 @@
 //! Also the search box (type to filter), Group / Sort / ranking dropdown headers and grouping tabs (hover only), scrollbar,
 //! mode icons, star bursts, the cookie's beat pulse, the forum button, the offline leaderboard ("no records") and the user panel.
 //! shortcuts: grouping, sorting and ranking can't be changed in the screen (no dropdown lists, tabs don't group); no local score rows, mode
-//! menu (that button only hovers; options / F3 open the beatmap options dialog, `dialog.rs`, mods / F1 the mod selection, `modselect.rs`); search `key<op>value` filters are plain text; panels scrolled into view start at their target (stable stacks them off-screen from their neighbours); the
+//! menu (that button only hovers; options / F3 / a right click on a panel open the beatmap options dialog, `dialog.rs`, mods / F1 the mod selection, `modselect.rs`); search `key<op>value` filters are plain text; panels scrolled into view start at their target (stable stacks them off-screen from their neighbours); the
 //! background is the beatmap's own image, cover-scaled and undimmed (not traced).
 use crate::draw::{Canvas, Cmd};
 use crate::skinned::{draw_cursor_inputs, Sp, Sprites};
@@ -199,6 +199,8 @@ pub struct SongSelect {
     scroll: f64, vel: f64, decay: f64, follow: bool,
     /// left-drag scrolling: (mouse y at the last move in px, ms since, moved > 80 px from the press point); press point
     drag: Option<(f32, f64, bool)>, press: (f32, f32),
+    /// right button: pressed over a panel at this mouse position (clicks on release), or pressed elsewhere (scrolls while held)
+    rpress: Option<(f32, f32)>, rscroll: bool,
     hovered: Option<Key>, hover_btn: [Option<f64>; 6],
     /// keyboard cursor: a panel of another set that Up/Down moved to; Enter or ←/→ selects it
     cursor: Option<Key>,
@@ -245,7 +247,7 @@ impl SongSelect {
         let tex = Self::tex(skin)?;
         let sel = (start.min(sets.len().saturating_sub(1)), 0);
         Some(Self { sets, sel, thumbs: true, parallax: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
-            scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), hovered: None, hover_btn: [None; 6], cursor: None,
+            scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), rpress: None, rscroll: false, hovered: None, hover_btn: [None; 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![],
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, roll: None, history: vec![], shift: false, click_at: f64::MIN,
@@ -651,12 +653,21 @@ impl SongSelect {
                 }
             }
         }
+        // right button: pressed over a panel it clicks on release like the left one, except that it never
+        // plays, and opens the beatmap options; pressed elsewhere it scrolls to the mouse until released
+        if pressed & 2 != 0 && !chrome { if self.hovered.is_some() { self.rpress = Some(mouse) } else { self.rscroll = true } }
+        if buttons & 2 == 0 { self.rscroll = false }
+        let rclick = if released & 2 != 0 { self.rpress.take().filter(|p| (mouse.0 - p.0).hypot(mouse.1 - p.1) <= 80.0) } else { None };
+        if let (Some(_), Some(k)) = (rclick, self.hovered) {
+            self.select((k.0, k.1.unwrap_or_else(|| self.first_shown(k.0))), &mut sounds, &mut action);
+            action = Action::Options;
+        }
         // rows after this frame's clicks, so a set selected now expands this frame (its new panels survive the cleanup below and the scroll
         // follows it at once)
         let rows = self.rows();
         let (ys, range) = Self::row_ys(&rows);
         // right button: absolute scroll to the mouse height
-        let right = buttons & 2 != 0 && !chrome;
+        let right = self.rscroll && buttons & 1 == 0;
         let aim = |s: &mut Self, frac: f64, d: f64| { s.decay = d; s.vel = -((frac * range) - s.scroll) * d.ln() };
         if right {
             let f = ((mouse.1 - 70.0 * r) / (h as f32 - 150.0 * r)).clamp(0.0, 1.0) as f64;
@@ -1529,6 +1540,31 @@ mod tests {
         assert_eq!(s.sel, (k, 0));
         let head = s.panels[&(k, 0)].y;
         for d in 1..s.sets[k].len() { assert!(s.panels.get(&(k, d)).is_some_and(|p| (p.y - head).abs() < 40.0), "difficulty {d} not on the head") }
+    }
+
+    #[test]
+    fn right_click_selects_and_opens_options() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let sets = scan(&inst, "Title");
+        let start = sets.iter().position(|s| s.len() > 1).unwrap();
+        let mut s = SongSelect::new(sets, &skin, &b, start).unwrap();
+        let mut t = 0.0;
+        let mut step = |s: &mut SongSelect, m: (f32, f32), btn: i32| { t += 16.0; s.update(t, m, btn, 0.0, &[], (1280, 720), false) };
+        for _ in 0..200 { step(&mut s, (900.0, 10.0), 0); }
+        let p = &s.panels[&(start, 1)];
+        let at = ((p.x + 100.0) * 1.5, (p.y - s.scroll as f32) * 1.5);
+        step(&mut s, at, 0);
+        assert_eq!(step(&mut s, at, 2).1, Action::None);
+        // the release selects the panel and opens the options; on the selected panel again: options, never play
+        assert_eq!(step(&mut s, at, 0).1, Action::Options);
+        assert_eq!(s.sel, (start, 1));
+        assert!(!s.rscroll);
+        step(&mut s, at, 2);
+        assert_eq!(step(&mut s, at, 0).1, Action::Options);
     }
 
     #[test]

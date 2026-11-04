@@ -643,7 +643,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         lap.push(("update", f0.elapsed()));
         let dt = if last_now.is_nan() { 0.0 } else { now - last_now };
         last_now = now;
-        if action == Action::Preview { switch = sel.selected().map(|d| d.path.clone()) }
+        // (a right click selects a set and opens its options in one frame)
+        if action == Action::Preview || action == Action::Options && sel.sel.0 != last_sel.0 { switch = sel.selected().map(|d| d.path.clone()) }
         // (not for the roll's silent selections: no preview call, is in the skipped change block)
         else if sel.sel != last_sel && sel.sel.0 == last_sel.0 && !sel.rolling() {
             // same set, other difficulty: the same audio continues and cuts the level to a third (before 98 % of the track)
