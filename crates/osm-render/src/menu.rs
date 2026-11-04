@@ -71,7 +71,9 @@ impl MenuSprites {
     pub fn load(skin: &SkinLookup, res: &[&Resources], bg_index: u32) -> Option<Self> {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let btn = |n: &'static str, t: Tier, y: f32| Some((n, t, y, get(&format!("menu-button-{n}"))?, get(&format!("menu-button-{n}-over"))?));
-        let bg = res.iter().find_map(|r| r.image_any(&format!("menu-background-{bg_index}")).or_else(|| r.image_any("menu-background")))?;
+        // a non-Default skin's `menu-background.jpg` (skin folder only) comes first (stable also needs supporter, assumed here)
+        let custom = skin.skin_dir.clone().and_then(|d| SkinLookup { beatmap_dir: None, skin_dir: Some(d), builtin: &[], hires: skin.hires }.find("menu-background.jpg"));
+        let bg = custom.map(|f| f.img).or_else(|| res.iter().find_map(|r| r.image_any(&format!("menu-background-{bg_index}")).or_else(|| r.image_any("menu-background"))))?;
         Some(Self {
             logo: get("menu-osu")?, shock: get("menu-osu-shockwave")?, flash: get("menu-flash"), star: get("star2"), copyright: get("menu-copyright"), welcome: get("welcome_text"), vis: get("menu-vis"),
             buttons: [btn("play", Tier::Main, -125.0), btn("edit", Tier::Main, -60.0), btn("options", Tier::Main, 5.0), btn("exit", Tier::Main, 70.0),
@@ -968,6 +970,25 @@ fn shade(cv: &mut Canvas, y0: usize, y1: usize, a: f32) { let w = cv.w as f32; c
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skin_menu_background_replaces_the_builtin_one() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        let jpg = inst.join("Songs/1015169 Thaehan - Insert Coin/alien-arcade-background-1670977.jpg");
+        if !jpg.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let dir = std::env::temp_dir().join(format!("osm-skin-bg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(&jpg, dir.join("Menu-Background.jpg")).unwrap();
+        let want = osm_assets::decode_jpeg(&std::fs::read(&jpg).unwrap()).unwrap();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: Some(dir.clone()), builtin: &b, hires: true };
+        assert_eq!((MenuSprites::load(&skin, &b, 1).unwrap().bg.w, MenuSprites::load(&skin, &b, 1).unwrap().bg.h), (want.w, want.h));
+        std::fs::remove_dir_all(&dir).unwrap();
+        // no file in the skin: the built-in background
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: Some(dir), builtin: &b, hires: true };
+        assert_ne!(MenuSprites::load(&skin, &b, 1).unwrap().bg.w, want.w);
+    }
 
     #[test]
     fn info_text_formats_and_fades_with_the_logo() {

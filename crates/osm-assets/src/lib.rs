@@ -138,6 +138,8 @@ pub fn decode_png(bytes: &[u8]) -> Option<Image> {
     Some(Image { w: info.width, h: info.height, rgba })
 }
 
+fn decode_any(b: &[u8]) -> Option<Image> { decode_png(b).or_else(|| decode_jpeg(b)) }
+
 pub fn decode_jpeg(bytes: &[u8]) -> Option<Image> {
     let mut d = jpeg_decoder::Decoder::new(bytes);
     let px = d.decode().ok()?;
@@ -157,8 +159,8 @@ pub enum Source { Beatmap, Skin, Builtin }
 
 /// Texture lookup like stable's: beatmap folder (flag 4) -> user skin folder (flag 2)
 /// -> built-in resources (flag 1). On disk each source tries `<name>@2x.png` first when `hires` (skin folder only, as in
-/// stable), then `<name>.png`; names that already contain a '.' are used as-is.
-/// shortcut: PNG only (stable also tries .jpg), built-in `@2x` preference assumed, no caching; add both when needed.
+/// stable), then `<name>.png`; names that already contain a '.' are used as-is (on disk PNG or JPEG data, e.g. a skin's `menu-background.jpg`).
+/// shortcut: no .jpg fallback for extensionless names (stable also tries .jpg), built-in `@2x` preference assumed, no caching; add both when needed.
 pub struct SkinLookup<'a> { pub beatmap_dir: Option<PathBuf>, pub skin_dir: Option<PathBuf>, pub builtin: &'a [&'a Resources], pub hires: bool }
 
 impl SkinLookup<'_> {
@@ -196,10 +198,10 @@ impl SkinLookup<'_> {
             if hires {
                 if let Some(i) = f.rfind('.') {
                     let p = dir.join(format!("{}@2x{}", &f[..i], &f[i..]));
-                    if let Some(img) = read_ci(&p).and_then(|b| decode_png(&b)) { return Some((img, 2)); }
+                    if let Some(img) = read_ci(&p).and_then(|b| decode_any(&b)) { return Some((img, 2)); }
                 }
             }
-            read_ci(&dir.join(f)).and_then(|b| decode_png(&b)).map(|i| (i, 1))
+            read_ci(&dir.join(f)).and_then(|b| decode_any(&b)).map(|i| (i, 1))
         };
         if let Some((img, scale)) = self.beatmap_dir.as_deref().and_then(|d| file(d, false)) { return Some(Found { img, scale, source: Source::Beatmap }); }
         if let Some((img, scale)) = self.skin_dir.as_deref().and_then(|d| file(d, self.hires)) { return Some(Found { img, scale, source: Source::Skin }); }
