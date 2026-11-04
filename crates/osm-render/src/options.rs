@@ -405,7 +405,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
 }
 
 impl Options {
-    /// `inst` = the install (cfg files, osu!.exe for the English labels, Skins/), `skin` = texture lookup, `res` = built-in resources (fonts).
+    /// `inst` = the install (cfg files, Localisation/, Skins/; the English labels are built in), `skin` = texture lookup, `res` = built-in resources (fonts).
     pub fn new(inst: &Path, skin: &SkinLookup, res: &[&Resources]) -> Self {
         let cfg = Cfg::load(inst);
         let english = osm_assets::loc::english();
