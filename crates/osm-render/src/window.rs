@@ -13,7 +13,7 @@ pub use winit::{event::MouseButton, keyboard::KeyCode};
 struct Gl { ctx: PossiblyCurrentContext, surface: Surface<WindowSurface>, window: winit::window::Window }
 
 #[derive(Default)]
-struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glow::Context>, err: Option<String>, closed: bool, mouse: (f32, f32), buttons: HashSet<MouseButton>, clicked: Vec<MouseButton>, keys: HashSet<KeyCode>, pressed: Vec<KeyCode>,
+struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glow::Context>, err: Option<String>, closed: bool, close_req: bool, mouse: (f32, f32), buttons: HashSet<MouseButton>, clicked: Vec<MouseButton>, keys: HashSet<KeyCode>, pressed: Vec<KeyCode>,
     /// auto-repeat presses (held keys), and wheel notches (+ = up) seen by the last `update`
     repeated: Vec<KeyCode>, wheel: f32,
     /// touchpad scroll (pixels) not yet worth a whole notch; kept across frames
@@ -86,7 +86,7 @@ impl ApplicationHandler for State {
 
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
         match ev {
-            WindowEvent::CloseRequested => self.closed = true,
+            WindowEvent::CloseRequested => (self.closed, self.close_req) = (true, true),
             // the OS drops the grab when focus leaves; take it back on return (Wayland also needs pointer focus first)
             WindowEvent::Focused(true) | WindowEvent::CursorEntered { .. } => {
                 if matches!(ev, WindowEvent::Focused(_)) { self.focused = true } else { self.inside = true }
@@ -159,7 +159,9 @@ impl Window {
         if let Some((a, last)) = &mut self.fade_in {
             let a0 = *a;
             // missed ticks coalesce into one, like WinForms timers (the startup load does not skip the fade)
-            if last.elapsed() >= Duration::from_millis(10) { *last = Instant::now(); *a = (*a + f64::max(0.01, (1.0 - *a) * 0.1)).min(1.0) }
+            // the timer keeps its own 10 ms schedule (restarting it from the frame that saw the tick slowed the fade to the frame rate)
+            let due = last.elapsed().as_millis() / 10;
+            if due > 0 { *last += Duration::from_millis(due as u64 * 10); *a = (*a + f64::max(0.01, (1.0 - *a) * 0.1)).min(1.0) }
             let a = *a;
             if a >= 1.0 { self.fade_in = None }
             if a != a0 { self.apply_opacity(a) }
@@ -177,6 +179,9 @@ impl Window {
     }
 
     pub fn is_open(&self) -> bool { !self.st.closed }
+    /// A close request (X / Alt+F4) not taken yet: clears it and reopens the window, for callers that run stable's exit sequence instead
+    /// (stable's close handler cancels FormClosing outside Exit mode).
+    pub fn take_close_request(&mut self) -> bool { std::mem::take(&mut self.st.close_req) && { self.st.closed = false; true } }
     pub fn get_size(&self) -> (usize, usize) { self.st.gl.as_ref().map_or((0, 0), |g| { let s = g.window.inner_size(); (s.width as usize, s.height as usize) }) }
     /// Cursor position in window pixels.
     pub fn get_mouse_pos(&self) -> (f32, f32) { self.st.mouse }

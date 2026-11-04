@@ -451,8 +451,11 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     m.set_permanent_info(ctx.opts.borrow().cfg.bool("PermanentSongInfo", false));
     let np = |t: &menu::Track| { let g = |k: &str| t.bm.metadata.get(k).cloned().unwrap_or_default(); format!("{} - {}", g("Artist"), g("Title")) };
     if let Some(t) = &track { m.now_playing(np(t), t0.elapsed().as_secs_f64() * 1000.0) }
+    let mut close = false;
     loop {
         win.update();
+        // closing the window starts the Exit sequence (outro + window fade) instead, unless it already runs
+        close |= m.exit_progress(t0.elapsed().as_secs_f64() * 1000.0).is_none() && win.take_close_request();
         if !win.is_open() { return None }
         let now = t0.elapsed().as_secs_f64() * 1000.0;
         let (w, h) = win.get_size();
@@ -478,8 +481,9 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         // while fading out to song select the menu runs on without input
         if ctx.fading_out() { keys.clear() }
         m.confirm_exit = ctx.opts.borrow().cfg.bool("ConfirmExit", false);
-        let (sounds, action) = m.update(now, mouse, down, &keys, (w, h), &audio, taken.mouse || ctx.fading_out());
+        let (sounds, mut action) = m.update(now, mouse, down, &keys, (w, h), &audio, taken.mouse || ctx.fading_out());
         play(&sounds);
+        if std::mem::take(&mut close) { if m.confirm_exit { action = menu::Action::ConfirmExit } else { play(&m.exit(now)) } }
         if ctx.dialog_pick.take() == Some("exit") { play(&m.exit(now)) }
         let cnow = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         if let Some(t) = m.tooltip() { ctx.tip.borrow_mut().set(Some(t), cnow) }
@@ -561,6 +565,8 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if std::mem::take(&mut open_select) {
             if let Some(h) = ctx.scan.take() { *ctx.sets.borrow_mut() = h.join().unwrap_or_default() }
             if let Some(p) = run_select(win, ctx, &mut ctx.sets.borrow_mut(), &play, &sfx, bank, t0, &mut track, &mut engine, &mut paused, &mut loader, !std::mem::take(&mut after_play)) { return Some(p) }
+            // song select ends on a close request: the menu runs the exit sequence
+            close |= win.take_close_request();
             if !win.is_open() { return None }
             close_options(ctx);
             m.reenter(t0.elapsed().as_secs_f64() * 1000.0);
