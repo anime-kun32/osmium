@@ -127,9 +127,15 @@ impl Judged {
         let (t0, hp) = self.last(t).map_or((i32::MIN, 200.0), |e| (e.t, e.hp));
         (hp - self.drain_rate * drain_ms(&self.drain, t0, t)).max(0.0)
     }
-    /// the health bar's eased display HP (0..200): intro fill, then drops |d|/6 and refills |d|/4 per 60 fps frame
+    /// the health bar's eased display HP (0..200): intro fill, then drops |d|/6 and refills |d|/4 per 60 fps frame.
+    /// Stable steps it every drawn frame (scaled by the frame time), so lerp the 60 fps samples instead of holding them.
     pub fn hp_display_at(&self, t: i32) -> f64 {
-        self.disp.partition_point(|d| d.0 <= t).checked_sub(1).map_or(0.0, |i| self.disp[i].1 as f64)
+        let i = self.disp.partition_point(|d| d.0 <= t);
+        let Some(&(t0, a)) = i.checked_sub(1).map(|i| &self.disp[i]) else { return 0.0 };
+        match self.disp.get(i) {
+            Some(&(t1, b)) if t1 > t0 => a as f64 + (b - a) as f64 * (t - t0) as f64 / (t1 - t0) as f64,
+            _ => a as f64,
+        }
     }
     /// Key-overlay lamps K1, K2, M1, M2: K1 = M1+K1 bits, M1 = M1 without K1; same for the right side.
     pub fn lamps(keys: i32) -> [bool; 4] { [keys & 1 != 0 && keys & 4 != 0, keys & 2 != 0 && keys & 8 != 0, keys & 1 != 0 && keys & 4 == 0, keys & 2 != 0 && keys & 8 == 0] }
@@ -847,7 +853,7 @@ mod tests {
         let s = Session::new(&bm, 0, Opts::default());
         let j = s.snapshot(&bm, false);
         // first object > 10 s: 0.02 per ms from 6000
-        assert_eq!(j.hp_display_at(5990), 0.0);
+        assert!(j.hp_display_at(5980) == 0.0 && j.hp_display_at(5990) < 0.5); // lerp toward the first fill frame
         assert!((j.hp_display_at(14000) - 160.0).abs() < 1.0, "{}", j.hp_display_at(14000));
         // one pulse per 150 ms (+ a frame) of filling, the first at the fill start
         let p = &j.fill_pulses;
