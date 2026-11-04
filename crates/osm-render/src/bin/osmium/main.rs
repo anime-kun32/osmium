@@ -900,7 +900,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if !pause.active() && !ctx.fading_out() {
             // Esc while failing: frequency 300, so the menu opens two ticks later
             if let Some(f) = fail.as_mut().filter(|_| esc) { f.freq = 300.0 }
-            else if paused_at.is_none() && engine.song_time() >= quit_at as f64 || esc && (done || auto.is_some()) { ctx.fade_out(true) }
+            // While the Player is still loading (here: the song has not started) Esc goes straight to song select
+            else if paused_at.is_none() && engine.song_time() >= quit_at as f64 || esc && (done || auto.is_some() || !started) { ctx.fade_out(true) }
             // shortcut: no storyboard, so stable's "storyboard ended" half of the condition always holds
             else if done && fail.is_none() && t >= session.t_end - 500 + 3000 { to_rank = true; ctx.fade_out(true) }
             else if esc && last_pause.is_some_and(|p| (t as f64) - p < 1000.0) {
