@@ -904,6 +904,9 @@ impl Scene {
         // 0.8, until the next HP gain). The bump ghost (gains only) also gets a 50 ms fade-out there, not ported (no gains in a break).
         let hb = self.hud_break(t);
         let bar_h = hud_tween(hb, t, 500.0, linear, linear);
+        // scorebar layer (bar + pie, Player): alpha 0 at load, then +0.07 per 60 fps real frame from the play start
+        // shortcut: timed from song time −lead_in, so a skip inside the first ~240 ms jumps it to 1; track real time if that matters
+        let layer_a = (osm_beatmap::score::from_rate((t + self.lead_in).max(0) as f64, self.mods) * 0.07 * 60.0 / 1000.0).min(1.0) as f32;
         if let Some((bg, cols, knobs, marker)) = &sp.bar {
             let col = &cols[((t.max(0) as f64 / anim_delay(sp, cols.len())) as usize) % cols.len()];
             let k = 0.625 * ratio;
@@ -913,7 +916,7 @@ impl Scene {
             let tc = if hp < 40.0 { lerp([0.0; 3], [1.0, 0.0, 0.0], (40.0 - hp) / 40.0) } else if hp < 100.0 { lerp([1.0; 3], [0.0; 3], (100.0 - hp) / 100.0) } else { [255; 3] };
             let tc = if *marker { (tc[0], tc[1], tc[2]) } else { (255, 255, 255) };
             let (bx, by, ky) = if *marker { (7.5, 7.8, 10.625) } else { (3.0, 10.0, 10.0) };
-            let (by, bar_a) = (by - 20.0 * bar_h, 1.0 - bar_h);
+            let (by, bar_a) = (by - 20.0 * bar_h, (1.0 - bar_h) * layer_a);
             let tl = |cv: &mut Canvas, s: &Sp, x: f32, y: f32, tint: (u8, u8, u8)| blit(cv, s, x * ratio + s.img.w as f32 / s.scale as f32 * k / 2.0, y * ratio + s.img.h as f32 / s.scale as f32 * k / 2.0, ratio, 0.625, tint, bar_a);
             tl(&mut cv, bg, 0.0, -20.0 * bar_h, (255, 255, 255));
             // crop the colour bar to HP/200 of its width (integer texel width)
@@ -952,7 +955,7 @@ impl Scene {
             let aw = text_layout(&sp.font, "00.00%", true, sp.ini.overlap("ScoreOverlap") as f32).1 * acc_mult;
             let ah = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32) * acc_mult;
             let (pcx, pcy) = ((vw - 6.0 - aw - 24.0) * ratio, (acc_y + ah / 2.0) * ratio);
-            blit(&mut cv, pie, pcx, pcy, ratio, 0.625, (255, 255, 255), 1.0);
+            blit(&mut cv, pie, pcx, pcy, ratio, 0.625, (255, 255, 255), layer_a);
             // Player: −1 → 0 over the lead-in (drawn counter-clockwise, green (199, 255, 47)), then 0 → 1 to the end
             let p = if t <= self.span.0 { -1.0 + (t + self.lead_in) as f32 / (self.lead_in + self.span.0).max(1) as f32 }
                 else { (t - self.span.0) as f32 / (self.span.1 - self.span.0).max(1) as f32 }.clamp(-2.0, 1.0);
@@ -961,7 +964,7 @@ impl Scene {
                 // triangle fan from 12 o'clock, clockwise on screen
                 let n = (p.abs() * 64.0).ceil() as usize;
                 let pt = |i: usize| { let a = -std::f32::consts::FRAC_PI_2 + p * std::f32::consts::TAU * i as f32 / n as f32; (pcx + r * a.cos(), pcy + r * a.sin()) };
-                cv.cmds.push(Cmd::Tris { pts: (0..n).flat_map(|i| [(pcx, pcy), pt(i), pt(i + 1)]).collect(), rgb: if p < 0.0 { [199.0, 255.0, 47.0] } else { [255.0; 3] }, alpha: 0.6, additive: false });
+                cv.cmds.push(Cmd::Tris { pts: (0..n).flat_map(|i| [(pcx, pcy), pt(i), pt(i + 1)]).collect(), rgb: if p < 0.0 { [199.0, 255.0, 47.0] } else { [255.0; 3] }, alpha: 0.6 * layer_a, additive: false });
             }
         }
         // key overlay: background rotated 90° at (W, H/2-40) scale (1.05,1); keys K1,K2,M1,M2 at x=W-15, y = H/2-40+19+29.5*i
