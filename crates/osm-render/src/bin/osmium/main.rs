@@ -769,6 +769,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut scene = Scene::from_judged(&bm, mods, session.snapshot(&bm, true));
     scene.snaking = ctx.opts.borrow().cfg.bool("SnakingSliders", true);
     scene.combo_burst = ctx.opts.borrow().cfg.bool("ComboBurst", false);
+    scene.lead_in = -(song_start as i32);
     scene.combo_ball = ctx.opts.borrow().cfg.bool("ComboColourSliderBall", true);
     scene.key_overlay = ctx.opts.borrow().cfg.bool("KeyOverlay", false) || replay.is_some() || mods & (0x800 | 0x400000) != 0;
 

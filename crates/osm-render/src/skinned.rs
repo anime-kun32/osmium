@@ -953,13 +953,15 @@ impl Scene {
             let ah = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32) * acc_mult;
             let (pcx, pcy) = ((vw - 6.0 - aw - 24.0) * ratio, (acc_y + ah / 2.0) * ratio);
             blit(&mut cv, pie, pcx, pcy, ratio, 0.625, (255, 255, 255), 1.0);
-            let p = ((t - self.span.0) as f32 / (self.span.1 - self.span.0).max(1) as f32).clamp(0.0, 1.0);
-            if p > 0.0 {
+            // Player: −1 → 0 over the lead-in (drawn counter-clockwise, green (199, 255, 47)), then 0 → 1 to the end
+            let p = if t <= self.span.0 { -1.0 + (t + self.lead_in) as f32 / (self.lead_in + self.span.0).max(1) as f32 }
+                else { (t - self.span.0) as f32 / (self.span.1 - self.span.0).max(1) as f32 }.clamp(-2.0, 1.0);
+            if p != 0.0 {
                 let r = 10.0 * ratio;
                 // triangle fan from 12 o'clock, clockwise on screen
-                let n = (p * 64.0).ceil() as usize;
+                let n = (p.abs() * 64.0).ceil() as usize;
                 let pt = |i: usize| { let a = -std::f32::consts::FRAC_PI_2 + p * std::f32::consts::TAU * i as f32 / n as f32; (pcx + r * a.cos(), pcy + r * a.sin()) };
-                cv.cmds.push(Cmd::Tris { pts: (0..n).flat_map(|i| [(pcx, pcy), pt(i), pt(i + 1)]).collect(), rgb: [255.0; 3], alpha: 0.6, additive: false });
+                cv.cmds.push(Cmd::Tris { pts: (0..n).flat_map(|i| [(pcx, pcy), pt(i), pt(i + 1)]).collect(), rgb: if p < 0.0 { [199.0, 255.0, 47.0] } else { [255.0; 3] }, alpha: 0.6, additive: false });
             }
         }
         // key overlay: background rotated 90° at (W, H/2-40) scale (1.05,1); keys K1,K2,M1,M2 at x=W-15, y = H/2-40+19+29.5*i
