@@ -143,10 +143,11 @@ type Key = (usize, Option<usize>);
 /// One per difficulty, like stable: a collapsed set is drawn by its first visible difficulty's panel (the head), which stays
 /// the same panel when the set expands. `exp`: when its set expanded (stars, lit thumbnail), NaN while collapsed.
 #[derive(Clone, Copy)]
-struct Panel { x: f32, y: f32, born: f64, col: ([f32; 3], [f32; 3], f64, f64), exp: f64, /// thumbnail: (last drawn, ms drawn in a row, loaded at)
+struct Panel { x: f32, y: f32, /// the target `update` eases x / y to
+    to: (f32, f32), born: f64, col: ([f32; 3], [f32; 3], f64, f64), exp: f64, /// thumbnail: (last drawn, ms drawn in a row, loaded at)
     thumb: [f64; 3] }
 
-impl Panel { fn at(x: f32, y: f32) -> Self { Panel { x, y, born: f64::NAN, col: ([0.0; 3], [0.0; 3], f64::MIN, 0.0), exp: f64::NAN, thumb: [f64::NAN, 0.0, f64::NAN] } } }
+impl Panel { fn at(x: f32, y: f32) -> Self { Panel { x, y, to: (x, y), born: f64::NAN, col: ([0.0; 3], [0.0; 3], f64::MIN, 0.0), exp: f64::NAN, thumb: [f64::NAN, 0.0, f64::NAN] } } }
 
 
 const PINK: [f32; 3] = [235.0, 73.0, 153.0];
@@ -717,6 +718,7 @@ impl SongSelect {
             let tx = vw - 340.0 + ((sy / 480.0 - 0.5).abs() * 75.0).min(200.0) - if k.1.is_some() { 50.0 } else { 0.0 } - if Some(i) == hov_i { 45.0 } else { 0.0 };
             // entering song select: panels start 500 to the right on the screen's centre line
             if p.x.is_nan() { if entering { p.x = tx + 500.0; p.y = 240.0 + self.scroll as f32 } else { p.x = tx; p.y = ty } }
+            p.to = (tx, ty);
             p.x = tx - (tx - p.x) * 0.95f32.powf(frames);
             p.y = ty - (ty - p.y) * 0.875f32.powf(frames);
             // colour changes fade over 300 ms
@@ -870,9 +872,18 @@ impl SongSelect {
             }
         }
         // outro: leaderboard FadeOut(500); the carousel (own sprite manager, not faded) slides right: its x offset
-        // jumps to 500 and the panels ease there at 0.95^frames like any target change
+        // jumps to 500 and stable keeps updating the old screen until it is disposed, so every panel goes on easing from where
+        // it is to its last target + 500 (x 0.95^frames, y 0.875^frames). The port runs no `update` then: ease here.
         let fade500 = out.map_or(1.0, |(dt, _)| 1.0 - (dt / 500.0).min(1.0) as f32);
-        let carousel_dx = out.map_or(0.0, |(dt, _)| 500.0 * (1.0 - 0.95f32.powf((dt / (1000.0 / 60.0)) as f32)));
+        if out.is_some() {
+            let frames = ((now - self.prev_t).clamp(0.0, 100.0) / (1000.0 / 60.0)) as f32;
+            self.prev_t = self.prev_t.max(now);
+            for p in self.panels.values_mut() {
+                let (tx, ty) = (p.to.0 + 500.0, p.to.1);
+                p.x = tx - (tx - p.x) * 0.95f32.powf(frames);
+                p.y = ty - (ty - p.y) * 0.875f32.powf(frames);
+            }
+        }
         let scroll = self.scroll as f32;
         let rows = self.rows();
         let range = Self::row_ys(&rows).1;
@@ -880,7 +891,6 @@ impl SongSelect {
             let pk = self.pk(k);
             let Some(mut p) = self.panels.get(&pk).copied() else { continue };
             let sel = k.1.is_some_and(|d| (k.0, d) == self.sel);
-            p.x += carousel_dx;
             self.draw_panel(&mut cv, now, k, &mut p, scroll, 1.0, sel, vw, true);
             if let Some(q) = self.panels.get_mut(&pk) { q.thumb = p.thumb }
         }
@@ -1377,6 +1387,26 @@ mod tests {
         let tex = SongSelect::tex(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true }).unwrap();
         assert_eq!(tex.text, ([0.0; 3], WHITE));
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn play_outro_slides_the_carousel_right() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let sp = crate::skinned::Sprites::load(&skin).unwrap();
+        let mut s = SongSelect::new(scan(&inst, "Title"), &skin, &b, 0).unwrap();
+        let mut t = 0.0;
+        for _ in 0..300 { t += 16.0; s.update(t, (10.0, 10.0), 0, 0.0, &[], (1280, 720), false); }
+        let p0 = s.panels[&s.sel];
+        s.start_play(t);
+        // 1 s of outro frames (no `update`): the panel moves x 0.95^60 of the way to its target + 500, y stays put
+        for _ in 0..60 { t += 1000.0 / 60.0; s.draw(t, (1280, 720), &sp); }
+        let p = s.panels[&s.sel];
+        let want = p0.to.0 + 500.0 - (p0.to.0 + 500.0 - p0.x) * 0.95f32.powi(60);
+        assert!((p.x - want).abs() < 0.5 && (p.y - p0.y).abs() < 0.5, "{} vs {want}", p.x);
     }
 
     #[test]
