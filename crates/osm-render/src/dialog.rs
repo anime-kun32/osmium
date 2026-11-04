@@ -1,0 +1,245 @@
+//! Global dialogs (pDialog, buttons pButton), the one structure stable uses for
+//! beatmap options, exit / delete confirmations, score / collection menus... `GameBase.ShowDialog`
+//! queues; each update shows the first queued dialog when none is open and not in active gameplay; a closed dialog
+//! leaves the queue and its sprites fade out on their own.
+//! Look (all 640x480 virtual units, field 6 = top-left, width = window width / ratio): (0,0,0,240) full-screen quad, FadeIn 300; title pText
+//! size 24 at (2,2), wrapped to the width − 2, white with shadow, FadeIn 300; option n is "n. text", a 460×40 button at (vw/2 − 230, y) with
+//! y = title height + 52 + 50·i: `button-left` / `-right` caps scaled to 40 high, `button-middle` stretched between, tinted colour − 20
+//! (hover: colour over 50 ms + "click-short"), text size 14·40/18 centred, white with shadow. Entry per option i: delay 60·i, Movement from
+//! x ± 40 (alternating, + first) over 800 ms OutBounce (easing 33) and Fade 0→1 over 800 (ease out).
+//! Click: "click-short-confirm", the button flashes white (back to its colour over 400 ms), the dialog closes: everything FadeOut 120, the
+//! clicked button's sprites 600. Keys (InputTargetPriority.Dialog, the dialog eats all input while open): 1-9 click that option, Enter and
+//! Esc close (Esc = the cancel path, no option picked).
+use crate::draw::{Canvas, Cmd};
+use crate::select::wrapped_text;
+use crate::skinned::{ease_out, Sp};
+use osm_assets::{Image, Resources, SkinLookup};
+use std::{collections::VecDeque, sync::Arc};
+
+/// One option: label, colour, and the id `Dialogs::update` reports when it is clicked (`None`: it only closes the dialog, like Cancel).
+pub struct Opt { pub text: String, pub colour: [u8; 3], pub id: Option<&'static str> }
+
+pub struct Dialog { pub title: String, pub opts: Vec<Opt> }
+
+impl Dialog {
+    pub fn new(title: impl Into<String>) -> Self { Self { title: title.into(), opts: vec![] } }
+    /// `AddOption`
+    pub fn opt(mut self, text: impl Into<String>, colour: [u8; 3], id: Option<&'static str>) -> Self { self.opts.push(Opt { text: text.into(), colour, id }); self }
+}
+
+/// XNA colours stable's dialogs use
+pub const YELLOW_GREEN: [u8; 3] = [154, 205, 50];
+pub const ORANGE_RED: [u8; 3] = [255, 69, 0];
+pub const GRAY: [u8; 3] = [128, 128, 128];
+pub const RED: [u8; 3] = [255, 0, 0];
+
+/// An open (or closing) dialog.
+struct Shown { d: Dialog, at: f64,
+    /// per option: (hovered, since), flash start
+    hover: Vec<(bool, f64)>, flash: Vec<f64>,
+    /// (time, clicked option)
+    closed: Option<(f64, Option<usize>)>,
+    /// text images for a window size: (size, title, labels)
+    text: Option<((usize, usize), Option<Arc<Image>>, Vec<Option<Arc<Image>>>)> }
+
+pub struct Dialogs { queue: VecDeque<Dialog>, cur: Option<Shown>, fading: Vec<Shown>, caps: Option<(Sp, Sp, Sp)>, light: Option<fontdue::Font>, regular: Option<fontdue::Font> }
+
+/// Easing 33: OutBounce.
+pub(crate) fn out_bounce(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    if x < 1.0 / 2.75 { 7.5625 * x * x } else if x < 2.0 / 2.75 { let x = x - 1.5 / 2.75; 7.5625 * x * x + 0.75 }
+    else if x < 2.5 / 2.75 { let x = x - 2.25 / 2.75; 7.5625 * x * x + 0.9375 } else { let x = x - 2.625 / 2.75; 7.5625 * x * x + 0.984375 }
+}
+pub(crate) fn prog(now: f64, t0: f64, ms: f64) -> f32 { ((now - t0) / ms).clamp(0.0, 1.0) as f32 }
+
+/// Text effect 1: the string at (−d, +d) and (+d, +d) in (0,0,0,100), then the text; d = 1 (clamp(pt/14, 0.5, 1)).
+pub(crate) fn shadowed(t: &Image) -> Image {
+    let (w, h) = (t.w as usize + 2, t.h as usize + 2);
+    let mut acc = vec![[0f32; 4]; w * h];
+    let cov = |x: usize, y: usize| t.rgba[(y * t.w as usize + x) * 4 + 3] as f32 / 255.0;
+    let mut over = |x: usize, y: usize, rgb: f32, a: f32| { let p = &mut acc[y * w + x]; for c in 0..3 { p[c] = rgb * a + p[c] * (1.0 - a) } p[3] = a + p[3] * (1.0 - a) };
+    for ox in [0, 2] { for y in 0..t.h as usize { for x in 0..t.w as usize { over(x + ox, y + 2, 0.0, cov(x, y) * 100.0 / 255.0) } } }
+    for y in 0..t.h as usize { for x in 0..t.w as usize { over(x + 1, y + 1, 1.0, cov(x, y)) } }
+    let rgba = acc.iter().flat_map(|p| { let a = p[3]; let c = |v: f32| if a > 0.0 { (v / a * 255.0).round() as u8 } else { 0 }; [c(p[0]), c(p[1]), c(p[2]), (a * 255.0).round() as u8] }).collect();
+    Image { w: w as u32, h: h as u32, rgba }
+}
+
+/// A button's tint: colour − 20, to the colour over 50 ms while hovered (`hover` = (on, since)), flashing white from `flash` over 400 ms.
+pub(crate) fn button_tint(colour: [u8; 3], (hov, t): (bool, f64), flash: f64, now: f64) -> [f32; 3] {
+    let c = colour.map(|v| v as f32 / 255.0);
+    let dim = colour.map(|v| v.saturating_sub(20) as f32 / 255.0);
+    let k = prog(now, t, 50.0);
+    let k = if t == f64::MIN { 0.0 } else if hov { k } else { 1.0 - k };
+    let tint: [f32; 3] = std::array::from_fn(|j| dim[j] + (c[j] - dim[j]) * k);
+    if flash != f64::MIN { let p = prog(now, flash, 400.0); tint.map(|v| 1.0 + (v - 1.0) * p) } else { tint }
+}
+
+/// The 460×40 pButton at virtual (x, y): `caps` (left, middle, right) scaled to 40 high (scale = size.Y / (h · 0.625)), the middle
+/// stretched between them.
+pub(crate) fn draw_button(cv: &mut Canvas, (left, mid, right): &(Sp, Sp, Sp), x: f32, y: f32, tint: [f32; 3], a: f32, r: f32) {
+    let quad = |cv: &mut Canvas, img: &Arc<Image>, x: f32, y: f32, qw: f32, qh: f32| {
+        if a > 0.0 { cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: x + qw / 2.0, cy: y + qh / 2.0, w: qw, h: qh, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: a, additive: false }) }
+    };
+    let sc = |s: &Sp| 40.0 / (s.img.h as f32 / s.scale as f32 * 0.625);
+    let k = sc(left);
+    let cw = left.img.w as f32 / left.scale as f32 * 0.625 * k;
+    let mh = mid.img.h as f32 / mid.scale as f32 * 0.625 * sc(right);
+    quad(cv, &left.img, x * r, y * r, cw * r, 40.0 * r);
+    quad(cv, &mid.img, (x + cw) * r, y * r, (460.0 - 2.0 * cw) * r, mh * r);
+    quad(cv, &right.img, (x + 460.0 - cw) * r, y * r, cw * r, right.img.h as f32 / right.scale as f32 * 0.625 * sc(right) * r);
+}
+
+/// `button-left` / `-middle` / `-right`
+pub(crate) fn button_caps(skin: &SkinLookup) -> Option<(Sp, Sp, Sp)> {
+    let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+    Some((get("button-left")?, get("button-middle")?, get("button-right")?))
+}
+
+impl Shown {
+    /// Title height in virtual units (0 without a title).
+    fn title_h(&self, r: f32) -> f32 { self.text.as_ref().and_then(|t| t.1.as_ref()).map_or(0.0, |i| i.h as f32 / r) }
+    /// First button's y (title bottom + 50; 0 without a title).
+    fn top(&self, r: f32) -> f32 { if self.d.title.is_empty() { 0.0 } else { self.title_h(r) + 2.0 + 50.0 } }
+    /// x offset of option `i` (entry movement)
+    fn dx(&self, i: usize, now: f64) -> f32 { let s = if i % 2 == 0 { 40.0 } else { -40.0 }; s * (1.0 - out_bounce(prog(now, self.at + 60.0 * i as f64, 800.0))) }
+    fn entry_alpha(&self, i: usize, now: f64) -> f32 { ease_out(prog(now, self.at + 60.0 * i as f64, 800.0)) }
+    /// alpha factor of the close fade-out for option `i` (`None`: the backdrop / title)
+    fn close_k(&self, i: Option<usize>, now: f64) -> f32 {
+        let Some((t, clicked)) = self.closed else { return 1.0 };
+        1.0 - prog(now, t, if i.is_some() && i == clicked { 600.0 } else { 120.0 })
+    }
+    fn done(&self, now: f64) -> bool { self.closed.is_some_and(|(t, _)| now - t >= 600.0) }
+}
+
+impl Dialogs {
+    pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
+        let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
+        Self { queue: VecDeque::new(), cur: None, fading: vec![], caps: button_caps(skin), light: font("Aller_Lt"), regular: font("Aller") }
+    }
+
+    /// `ShowDialog`: queued, shown once no other dialog is open.
+    pub fn show(&mut self, d: Dialog) { self.queue.push_back(d) }
+    /// A dialog is open or waiting.
+    pub fn active(&self) -> bool { self.cur.is_some() || !self.queue.is_empty() }
+
+    fn close(&mut self, now: f64, clicked: Option<usize>) {
+        if let Some(mut s) = self.cur.take() { s.closed = Some((now, clicked)); self.fading.push(s) }
+    }
+
+    /// One frame. `mouse` in window px, `click` = left press, `keys` = '1'..'9', '\n' (Enter), '\x1b' (Esc); `gameplay`: active play, where no
+    /// dialog opens. Returns the sounds to play (the first through stable's UI-sound throttle, `click-short` hovers) and the picked option id.
+    pub fn update(&mut self, now: f64, mouse: (f32, f32), click: bool, keys: &[char], (w, h): (usize, usize), gameplay: bool) -> (Vec<&'static str>, Option<&'static str>) {
+        let mut sounds = vec![];
+        self.fading.retain(|s| !s.done(now));
+        if self.cur.is_none() && !gameplay {
+            if let Some(d) = self.queue.pop_front() {
+                let n = d.opts.len();
+                self.cur = Some(Shown { d, at: now, hover: vec![(false, f64::MIN); n], flash: vec![f64::MIN; n], closed: None, text: None });
+            }
+        }
+        let r = h as f32 / 480.0;
+        self.layout((w, h));
+        let Some(s) = &mut self.cur else { return (sounds, None) };
+        let (vw, m) = (w as f32 / r, (mouse.0 / r, mouse.1 / r));
+        let top = s.top(r);
+        let mut hit = None;
+        for i in 0..s.d.opts.len() {
+            let (x, y) = (vw / 2.0 - 230.0 + s.dx(i, now), top + 50.0 * i as f32);
+            let hov = m.0 >= x && m.0 < x + 460.0 && m.1 >= y && m.1 < y + 40.0;
+            if hov != s.hover[i].0 { s.hover[i] = (hov, now); if hov { sounds.push("click-short") } }
+            if hov { hit = Some(i) }
+        }
+        let pick = if click { hit } else { None }.or_else(|| keys.iter().filter_map(|k| k.to_digit(10)).map(|d| d as usize).find(|&d| d >= 1 && d <= s.d.opts.len()).map(|d| d - 1));
+        if let Some(i) = pick {
+            sounds.push("click-short-confirm");
+            s.flash[i] = now;
+            let id = s.d.opts[i].id;
+            self.close(now, Some(i));
+            return (sounds, id);
+        }
+        if keys.iter().any(|&k| k == '\n' || k == '\x1b') { self.close(now, None) }
+        (sounds, None)
+    }
+
+    /// Text images for a window size (pSpriteText: pt = size·H/768, px = pt·4/3, Aller Light from 20 pt); the title wraps at the width − 2 units.
+    fn layout(&mut self, (w, h): (usize, usize)) {
+        let (light, regular) = (&self.light, &self.regular);
+        let img = |s: &str, size: f32, max: Option<f32>| {
+            let pt = size * h as f32 / 768.0;
+            let f = if pt < 20.0 { regular } else { light };
+            f.as_ref().and_then(|f| wrapped_text(f, s, pt * 4.0 / 3.0, max)).map(|i| Arc::new(shadowed(&i)))
+        };
+        for s in self.cur.iter_mut().chain(self.fading.iter_mut()) {
+            if s.text.as_ref().is_some_and(|t| t.0 == (w, h)) { continue }
+            let title = if s.d.title.is_empty() { None } else { img(&s.d.title, 24.0, Some(w as f32 - 4.0 * h as f32 / 480.0)) };
+            let labels = s.d.opts.iter().enumerate().map(|(i, o)| {
+                let t = format!("{}. {}", i + 1, o.text);
+                let size = 14.0 * 40.0 / 18.0 / if t.find('\n').is_some_and(|p| p > 0) { 2.0 } else { 1.0 };
+                img(&t, size, None)
+            }).collect();
+            s.text = Some(((w, h), title, labels));
+        }
+    }
+
+    pub fn draw(&mut self, cv: &mut Canvas, now: f64) {
+        if self.cur.is_none() && self.fading.is_empty() { return }
+        self.layout((cv.w, cv.h));
+        let (w, h) = (cv.w as f32, cv.h as f32);
+        let r = h / 480.0;
+        let vw = w / r;
+        // under the cursor
+        let cursor = cv.cmds.split_off(cv.cursor.unwrap_or(cv.cmds.len()));
+        let quad = |cv: &mut Canvas, img: &Arc<Image>, x: f32, y: f32, qw: f32, qh: f32, tint: [f32; 3], alpha: f32| {
+            if alpha > 0.0 { cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: x + qw / 2.0, cy: y + qh / 2.0, w: qw, h: qh, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha, additive: false }) }
+        };
+        for s in self.fading.iter().chain(self.cur.iter()) {
+            let base = prog(now, s.at, 300.0) * s.close_k(None, now);
+            cv.rect(0.0, 0.0, w, h, [0.0; 3], 240.0 / 255.0 * base, false);
+            let Some((_, title, labels)) = &s.text else { continue };
+            if let Some(t) = title { quad(cv, t, (2.0 * r).round(), (2.0 * r).round(), t.w as f32, t.h as f32, [1.0; 3], base) }
+            let top = s.top(r);
+            for (i, o) in s.d.opts.iter().enumerate() {
+                let a = s.entry_alpha(i, now) * s.close_k(Some(i), now);
+                if a <= 0.0 { continue }
+                let (x, y) = (vw / 2.0 - 230.0 + s.dx(i, now), top + 50.0 * i as f32);
+                let tint = button_tint(o.colour, s.hover[i], s.flash[i], now);
+                if let Some(caps) = &self.caps { draw_button(cv, caps, x, y, tint, a, r) }
+                if let Some(Some(l)) = labels.get(i) {
+                    let (lw, lh) = (l.w as f32, l.h as f32);
+                    quad(cv, l, ((x + 230.0) * r - lw / 2.0).round(), ((y + 20.0) * r - lh / 2.0).round(), lw, lh, [1.0; 3], a);
+                }
+            }
+        }
+        cv.cursor = Some(cv.cmds.len());
+        cv.cmds.extend(cursor);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bare() -> Dialogs { Dialogs { queue: VecDeque::new(), cur: None, fading: vec![], caps: None, light: None, regular: None } }
+
+    #[test]
+    fn queue_keys_and_clicks() {
+        let mut d = bare();
+        let size = (640, 480);
+        d.show(Dialog::new("").opt("a", GRAY, Some("a")).opt("b", GRAY, None));
+        d.show(Dialog::new("").opt("c", GRAY, Some("c")));
+        // not during gameplay
+        assert_eq!(d.update(0.0, (0.0, 0.0), false, &[], size, true).1, None);
+        assert!(d.cur.is_none() && d.active());
+        d.update(0.0, (0.0, 0.0), false, &[], size, false);
+        // option 1 is at y 0..40, centred 460 wide; the entry slide is over after 800 ms
+        assert_eq!(d.update(1000.0, (320.0, 20.0), true, &[], size, false).1, Some("a"));
+        // the next one opens on the next update; Esc closes it without a pick
+        d.update(1001.0, (0.0, 0.0), false, &[], size, false);
+        assert_eq!(d.update(1002.0, (0.0, 0.0), false, &['\x1b'], size, false).1, None);
+        assert!(!d.active());
+        d.show(Dialog::new("").opt("x", GRAY, None).opt("y", GRAY, Some("y")));
+        d.update(2000.0, (0.0, 0.0), false, &[], size, false);
+        assert_eq!(d.update(2001.0, (0.0, 0.0), false, &['2'], size, false).1, Some("y"));
+        assert_eq!(out_bounce(1.0), 1.0);
+    }
+}

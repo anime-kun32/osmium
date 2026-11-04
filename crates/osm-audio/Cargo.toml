@@ -1,0 +1,12 @@
+[package]
+name = "osm-audio"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+osm-beatmap = { path = "../osm-beatmap" }
+osm-assets = { path = "../osm-assets" }
+cpal = "0.18.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18.2", features = ["pipewire"] }

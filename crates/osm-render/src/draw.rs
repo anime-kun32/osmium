@@ -1,0 +1,158 @@
+//! Draw list: the renderers record what stable would submit to GL (textured quads, flat triangles, slider bodies) and a backend executes it:
+//! `Canvas::raster` on the CPU (headless frames, video, tests) or `gpu::Gpu` on OpenGL ES 2.0 (feature `window`).
+//! Blending follows stable's two modes: normal = SrcAlpha/OneMinusSrcAlpha, additive = SrcAlpha/One, straight-alpha textures.
+use crate::skinned::{over, texel};
+use crate::slider_body::{self, Rgba, TEX_W};
+use osm_assets::Image;
+use std::sync::Arc;
+
+pub enum Cmd {
+    /// `img` as a `w` x `h` px quad centred at (cx, cy), rotated `ang` rad (clockwise on screen), showing the image region `uv` = [u0, v0, u1, v1] (0..1; u1 < u0 mirrors).
+    Sprite { img: Arc<Image>, cx: f32, cy: f32, w: f32, h: f32, ang: f32, uv: [f32; 4], tint: [f32; 3], alpha: f32, additive: bool },
+    /// Flat-colour triangles in screen px (3 points each), colour 0..255.
+    Tris { pts: Vec<(f32, f32)>, rgb: [f32; 3], alpha: f32, additive: bool },
+    /// Slider body: path + radius in screen px, the 128x1 gradient, composited at `alpha` with colour `tint` (0..1); `additive` for the kiai flash copy.
+    Body { path: Vec<(f32, f32)>, radius: f32, tex: [Rgba; TEX_W], alpha: f32, tint: [f32; 3], additive: bool },
+    /// Everything drawn so far, re-drawn through stable's `sh_Bloom_fs`: 13 taps `mag` (texture units) apart averaged in
+    /// squared space, alpha `alpha` (SrcAlpha / OneMinusSrcAlpha over the original, SrcAlpha / One when `additive`), red channel + `redtint`.
+    Bloom { mag: f32, alpha: f32, redtint: f32, additive: bool },
+}
+
+/// Multiply the alpha of everything drawn since command `from` (a sprite layer's alpha).
+pub fn fade_from(cv: &mut Canvas, from: usize, a: f32) {
+    for c in &mut cv.cmds[from..] { if let Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= a } }
+}
+
+/// `sh_Bloom_fs`'s tap offsets (the centre tap comes first).
+pub const BLOOM_TAPS: [(f32, f32); 13] = [(0.0, 0.0), (-0.326212, -0.405805), (-0.840144, -0.073580), (-0.695914, 0.457137), (-0.203345, 0.620716), (0.962340, -0.194983),
+    (0.473434, -0.480026), (0.519456, 0.767022), (0.185461, -0.893124), (0.507431, 0.064425), (0.896420, 0.412458), (-0.321940, -0.932615), (-0.791559, -0.597705)];
+
+pub struct Canvas { pub w: usize, pub h: usize, /// 0x00RRGGBB
+    pub clear: u32, pub cmds: Vec<Cmd>,
+    /// index of the first cursor command, so overlays drawn later can go underneath it
+    pub cursor: Option<usize>,
+    /// commands below this index are the background layer (`playbg`); a screen fading out on top of it goes right after
+    pub under: usize }
+
+impl Canvas {
+    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![], cursor: None, under: 0 } }
+
+    /// Axis-aligned rectangle (top-left x0, y0) of flat colour.
+    pub fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, rgb: [f32; 3], alpha: f32, additive: bool) {
+        self.cmds.push(Cmd::Tris { pts: vec![(x0, y0), (x1, y0), (x1, y1), (x0, y0), (x1, y1), (x0, y1)], rgb, alpha, additive })
+    }
+
+    /// Execute the draw list on the CPU.
+    pub fn raster(&self) -> Vec<u32> {
+        let (w, h) = (self.w, self.h);
+        let mut buf = vec![self.clear; w * h];
+        for c in &self.cmds {
+            match c {
+                Cmd::Sprite { img, cx, cy, w: qw, h: qh, ang, uv, tint, alpha, additive } => {
+                    if *alpha <= 0.0 || *qw == 0.0 || *qh == 0.0 { continue }
+                    let r = qw.hypot(*qh) / 2.0;
+                    let (sn, cs) = ang.sin_cos();
+                    for y in ((cy - r).floor().max(0.0) as usize)..((cy + r).ceil().min(h as f32) as usize) {
+                        for x in ((cx - r).floor().max(0.0) as usize)..((cx + r).ceil().min(w as f32) as usize) {
+                            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+                            let (s, t) = ((dx * cs + dy * sn) / qw + 0.5, (-dx * sn + dy * cs) / qh + 0.5);
+                            if !(0.0..1.0).contains(&s) || !(0.0..1.0).contains(&t) { continue }
+                            let (u, v) = ((uv[0] + (uv[2] - uv[0]) * s) * img.w as f32, (uv[1] + (uv[3] - uv[1]) * t) * img.h as f32);
+                            let p = texel(img, u, v);
+                            if p[3] <= 0.0 { continue }
+                            let rgb = [p[0] * tint[0], p[1] * tint[1], p[2] * tint[2]];
+                            let d = &mut buf[y * w + x];
+                            // shortcut: CPU additive multiplies the (already premultiplied) texel by its alpha once more (kept from the old blitter; GL does SrcAlpha/One once)
+                            *d = if *additive { add(*d, rgb, alpha * p[3] / 255.0) } else { over(*d, rgb, p[3] / 255.0, *alpha) };
+                        }
+                    }
+                }
+                Cmd::Tris { pts, rgb, alpha, additive } => {
+                    for t in pts.chunks_exact(3) {
+                        let (a, b, cc) = (t[0], t[1], t[2]);
+                        let e = |p: (f32, f32), q: (f32, f32), x: f32, y: f32| (q.0 - p.0) * (y - p.1) - (q.1 - p.1) * (x - p.0);
+                        let area = e(a, b, cc.0, cc.1);
+                        if area == 0.0 { continue }
+                        let (x0, x1) = (a.0.min(b.0).min(cc.0).floor().max(0.0) as usize, a.0.max(b.0).max(cc.0).ceil().min(w as f32) as usize);
+                        let (y0, y1) = (a.1.min(b.1).min(cc.1).floor().max(0.0) as usize, a.1.max(b.1).max(cc.1).ceil().min(h as f32) as usize);
+                        for y in y0..y1 {
+                            for x in x0..x1 {
+                                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                                let ws = [e(b, cc, px, py), e(cc, a, px, py), e(a, b, px, py)];
+                                if !ws.iter().all(|&v| v * area >= 0.0) { continue }
+                                let d = &mut buf[y * w + x];
+                                *d = if *additive { add(*d, *rgb, *alpha) } else { over(*d, *rgb, 1.0, *alpha) };
+                            }
+                        }
+                    }
+                }
+                Cmd::Bloom { mag, alpha, redtint, additive } => {
+                    // shortcut: nearest-texel taps (GL filters linearly); CPU only renders dev shots
+                    let src = buf.clone();
+                    let ch = |p: u32, sh: u32| ((p >> sh) & 255) as f32 / 255.0;
+                    for y in 0..h {
+                        for x in 0..w {
+                            let mut sum = [0f32; 3];
+                            for (dx, dy) in BLOOM_TAPS {
+                                let sx = (x as f32 + dx * mag * w as f32).round().clamp(0.0, w as f32 - 1.0) as usize;
+                                let sy = (y as f32 + dy * mag * h as f32).round().clamp(0.0, h as f32 - 1.0) as usize;
+                                let p = src[sy * w + sx];
+                                for (c, sh) in [16, 8, 0].into_iter().enumerate() { sum[c] += ch(p, sh).powi(2) }
+                            }
+                            let mut rgb = sum.map(|v| (v / 13.0).sqrt() * 255.0);
+                            rgb[0] += redtint * 255.0;
+                            let rgb = rgb.map(|v| v.min(255.0));
+                            buf[y * w + x] = if *additive { add(src[y * w + x], rgb, *alpha) } else { over(src[y * w + x], rgb, 1.0, *alpha) };
+                        }
+                    }
+                }
+                Cmd::Body { path, radius: rad, tex, alpha, tint, additive } => {
+                    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                    for p in path { x0 = x0.min(p.0); y0 = y0.min(p.1); x1 = x1.max(p.0); y1 = y1.max(p.1) }
+                    for y in ((y0 - rad).floor().max(0.0) as usize)..((y1 + rad).ceil().min(h as f32) as usize) {
+                        for x in ((x0 - rad).floor().max(0.0) as usize)..((x1 + rad).ceil().min(w as f32) as usize) {
+                            if let Some(c) = slider_body::body_pixel(tex, path, *rad, (x as f32 + 0.5, y as f32 + 0.5)) {
+                                // body texels are straight alpha (the target is drawn with SrcAlpha/OneMinusSrcAlpha), `over` wants premultiplied colour
+                                let k = c[3] / 255.0;
+                                let rgb = [c[0] * k * tint[0], c[1] * k * tint[1], c[2] * k * tint[2]];
+                                buf[y * w + x] = if *additive { add(buf[y * w + x], rgb, *alpha) } else { over(buf[y * w + x], rgb, k, *alpha) };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        buf
+    }
+}
+
+/// dst += rgb * k
+fn add(d: u32, rgb: [f32; 3], k: f32) -> u32 {
+    let m = |sh: u32, v: f32| (((d >> sh) & 255) as f32 + v * k).round().clamp(0.0, 255.0) as u32;
+    m(16, rgb[0]) << 16 | m(8, rgb[1]) << 8 | m(0, rgb[2])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tris_fill_either_winding_and_blend() {
+        let mut c = Canvas::new(4, 4, 0);
+        c.rect(1.0, 1.0, 3.0, 3.0, [255.0, 0.0, 0.0], 1.0, false);
+        c.cmds.push(Cmd::Tris { pts: vec![(0.0, 0.0), (0.0, 1.0), (1.0, 0.0)], rgb: [0.0, 0.0, 255.0], alpha: 0.5, additive: true });
+        let b = c.raster();
+        assert_eq!(b[5], 0xFF0000);
+        assert_eq!(b[10], 0xFF0000);
+        assert_eq!(b[0], 0x000080);
+        assert_eq!(b[15], 0);
+    }
+
+    #[test]
+    fn sprite_uv_mirror() {
+        let img = Arc::new(Image { w: 2, h: 1, rgba: vec![255, 0, 0, 255, 0, 255, 0, 255] });
+        let mut c = Canvas::new(2, 1, 0);
+        c.cmds.push(Cmd::Sprite { img, cx: 1.0, cy: 0.5, w: 2.0, h: 1.0, ang: 0.0, uv: [1.0, 0.0, 0.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
+        assert_eq!(c.raster(), vec![0x00FF00, 0xFF0000]);
+    }
+}

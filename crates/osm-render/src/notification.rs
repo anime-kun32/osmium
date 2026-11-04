@@ -1,0 +1,210 @@
+//! Bottom-right notifications (one box), see NOTES "Notifications".
+//! A box is the `notification` texture in three slices (13 / stretched 13 / 30 texels high, field 8 = x from the right edge, TopRight at x 0)
+//! tinted with the message colour, plus bold white text wrapped to 0.9 of the texture width. Boxes sit 28 units above the bottom; a new one
+//! slides in from 100 units right (800 ms, OutElasticHalf) and pushes the others up by its height (800 ms, OutElasticQuarter). Fade in 200 ms,
+//! out over the last 500 ms of 200 + duration (InQuad); hovering turns the box white (60 ms) and holds it, a click dismisses it (fade 100) and
+//! runs its action. While popups are blocked (gameplay with `PopupDuringGameplay` off) new messages queue and come out one per 500 ms.
+//! shortcuts: the top-of-screen position mode (mode 0) is not ported; GDI's em/6 text padding is assumed as in
+//! `tooltip.rs`; colour fades assume the previous one had finished.
+use crate::draw::{Canvas, Cmd};
+use crate::select::wrapped_text;
+use crate::skinned::Sp;
+use osm_assets::{Image, Resources, SkinLookup};
+use std::{collections::VecDeque, sync::Arc};
+
+/// XNA colours used by stable's callers
+pub const RED: [u8; 3] = [255, 0, 0];
+pub const DARK_RED: [u8; 3] = [139, 0, 0];
+pub const BEIGE: [u8; 3] = [245, 245, 220];
+
+struct Box_ {
+    id: usize, text: String, img: Arc<Image>, colour: [u8; 3], dur: f64, action: Option<&'static str>,
+    /// virtual heights: whole box, stretched middle slice
+    h: f32, mid: f32, start: f64,
+    /// fade-out reference (creation, reset on hover changes)
+    base: f64, hovered: bool,
+    /// colour fade: (from, to, start)
+    col: ([u8; 3], [u8; 3], f64),
+    /// Movement (offset from the resting place, field-8 units): from, to, start, easing
+    mv: ([f32; 2], [f32; 2], f64, u8),
+    /// dismissed: (time, alpha then)
+    gone: Option<(f64, f32)>,
+}
+
+type Msg = (String, [u8; 3], f64, Option<&'static str>);
+
+pub struct Notifications {
+    font: Option<fontdue::Font>, tex: Option<Sp>, boxes: Vec<Box_>, next_id: usize,
+    /// the last box shown, for the duplicate check
+    last: Option<usize>,
+    queue: VecDeque<Msg>, last_dequeue: f64, blocked: bool, prev_left: bool,
+}
+
+/// Easings 26 / 27: OutElastic with the phase scaled by `k` (0.5 / 0.25), period 0.3.
+fn out_elastic_k(x: f64, k: f64) -> f64 { if x >= 1.0 { 1.0 } else { 2f64.powf(-10.0 * x) * ((k * x - 0.075) * std::f64::consts::TAU / 0.3).sin() + 1.0 } }
+
+impl Box_ {
+    fn offset(&self, now: f64) -> [f32; 2] {
+        let (a, b, t0, e) = self.mv;
+        let x = ((now - t0) / 800.0).clamp(0.0, 1.0);
+        let f = out_elastic_k(x, if e == 26 { 0.5 } else { 0.25 }) as f32;
+        [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]
+    }
+    fn alpha(&self, now: f64) -> f32 {
+        if let Some((g, a)) = self.gone { return a * (1.0 - ((now - g) / 100.0).clamp(0.0, 1.0) as f32) }
+        let fin = ((now - self.start) / 200.0).clamp(0.0, 1.0) as f32;
+        let end = self.base + 200.0 + self.dur + if self.hovered { 60000.0 } else { 0.0 };
+        let x = ((now - (end - 500.0)) / 500.0).clamp(0.0, 1.0) as f32;
+        fin.min(1.0 - x * x)
+    }
+    fn colour(&self, now: f64) -> [f32; 3] {
+        let (a, b, t) = self.col;
+        let f = ((now - t) / 60.0).clamp(0.0, 1.0) as f32;
+        std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * f) / 255.0)
+    }
+}
+
+impl Notifications {
+    pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
+        let font = res.iter().find_map(|r| r.bytes("Aller_Bd")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
+        let tex = skin.find("notification").map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        Self { font, tex, boxes: vec![], next_id: 0, last: None, queue: VecDeque::new(), last_dequeue: 0.0, blocked: false, prev_left: false }
+    }
+
+    /// `ShowMessage(text)`: dark red, 100 ms per character.
+    pub fn show_default(&mut self, text: &str, now: f64, h: f32) { self.show(text, DARK_RED, text.chars().count() as f64 * 100.0, None, now, h) }
+
+    /// `ShowMessage(text, colour, ms, action)`; `h` = window height in pixels. A click returns `action` from `update`.
+    pub fn show(&mut self, text: &str, colour: [u8; 3], ms: f64, action: Option<&'static str>, now: f64, h: f32) {
+        if let Some(l) = self.last.and_then(|id| self.boxes.iter().find(|b| b.id == id)) {
+            if l.text == text && l.base + l.dur > now { return }
+        }
+        if self.blocked { self.queue.push_back((text.into(), colour, ms, action)); return }
+        let (Some(font), Some(tex)) = (&self.font, &self.tex) else { return };
+        let r = h / 480.0;
+        let w = tex.img.w as f32 / tex.scale as f32 * 0.625;
+        let (inner, margin) = (w * 0.9, w * 0.05);
+        let px = (9.0 - (h - 1024.0) / 256.0).max(7.0) * h / 768.0 * 4.0 / 3.0;
+        let pad = px / 6.0;
+        let Some(img) = wrapped_text(font, text, px, Some(inner * r - 2.0 * pad)) else { return };
+        let th = (img.h + 1) as f32 / r;
+        let mid = (th - (26.875 - margin * 2.0)).max(0.0);
+        let bh = 8.125 + mid + 18.75;
+        // the others move up by the new box's height, from where their current movement ends
+        for b in &mut self.boxes { let to = b.mv.1; b.mv = (to, [to[0], to[1] - bh], now, 27) }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.boxes.push(Box_ { id, text: text.into(), img: Arc::new(img), colour, dur: ms, action, h: bh, mid, start: now, base: now, hovered: false,
+            col: (colour, colour, f64::MIN), mv: ([-100.0, 0.0], [0.0, 0.0], now, 26), gone: None });
+        self.last = Some(id);
+    }
+
+    /// Box rectangles in pixels: (x0, y0, x1, y1) of the background.
+    fn rect(&self, b: &Box_, now: f64, (w, h): (f32, f32)) -> [f32; 4] {
+        let (r, o) = (h / 480.0, b.offset(now));
+        let tw = self.tex.as_ref().map_or(152.5, |t| t.img.w as f32 / t.scale as f32 * 0.625);
+        let right = w - o[0] * r;
+        let top = (480.0 - b.h - 28.0 + o[1]) * r;
+        [right - tw * r, top, right, top + b.h * r]
+    }
+
+    /// Hover / click (left button) and the queue. `blocked`: in gameplay with popups off; `playing`: clicks dismiss but run no action.
+    /// Returns the clicked box's action and whether a click landed on a box.
+    pub fn update(&mut self, now: f64, mouse: (f32, f32), left: bool, size: (usize, usize), blocked: bool, playing: bool) -> (Option<&'static str>, bool) {
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        if blocked && !self.blocked && self.last_dequeue > 0.0 {
+            self.last_dequeue = 0.0;
+            for b in &mut self.boxes { let a = b.alpha(now); b.gone.get_or_insert((now, a)); }
+        }
+        self.blocked = blocked;
+        if !blocked && now > self.last_dequeue + 500.0 {
+            if let Some((t, c, ms, a)) = self.queue.pop_front() { self.last_dequeue = now; self.show(&t, c, ms, a, now, h) }
+        }
+        self.boxes.retain(|b| b.alpha(now) > 0.0 || now < b.start + 200.0);
+        let click = left && !self.prev_left;
+        self.prev_left = left;
+        let (mut action, mut took) = (None, false);
+        let rects: Vec<[f32; 4]> = self.boxes.iter().map(|b| self.rect(b, now, (w, h))).collect();
+        // the newest box is drawn on top, so it gets the mouse
+        let over = (0..self.boxes.len()).rev().find(|&i| { let [x0, y0, x1, y1] = rects[i]; (x0..x1).contains(&mouse.0) && (y0..y1).contains(&mouse.1) && self.boxes[i].alpha(now) > 0.0 });
+        for (i, b) in self.boxes.iter_mut().enumerate() {
+            if b.gone.is_some() { continue }
+            let hov = over == Some(i);
+            if hov != b.hovered {
+                // hover: colour → white, fade-out pushed 60 s away; hover lost: back to the colour, fade-out restarts from now
+                let cur = b.colour(now).map(|c| (c * 255.0).round() as u8);
+                b.col = (cur, if hov { [255; 3] } else { b.colour }, now);
+                b.hovered = hov;
+                b.base = now;
+            }
+            if hov && click {
+                b.gone = Some((now, b.alpha(now)));
+                took = true;
+                if !playing { action = b.action }
+            }
+        }
+        (action, took)
+    }
+
+    /// Under the cursor, like the other overlays.
+    pub fn draw(&mut self, cv: &mut Canvas, now: f64) {
+        let Some(tex) = self.tex.clone() else { return };
+        let (w, h) = (cv.w as f32, cv.h as f32);
+        let r = h / 480.0;
+        let cursor = cv.cmds.split_off(cv.cursor.unwrap_or(cv.cmds.len()));
+        let th = tex.img.h as f32 / tex.scale as f32;
+        let tw = tex.img.w as f32 / tex.scale as f32 * 0.625;
+        for b in &self.boxes {
+            let a = b.alpha(now);
+            if a <= 0.0 { continue }
+            let [x0, y0, x1, _] = self.rect(b, now, (w, h));
+            let tint = b.colour(now);
+            // slices: (texel rows, virtual height)
+            let mut y = y0;
+            for (t0, t1, vh) in [(0.0, 13.0, 8.125), (13.0, 26.0, b.mid), (26.0, 56.0, 18.75)] {
+                if vh <= 0.0 { continue }
+                cv.cmds.push(Cmd::Sprite { img: tex.img.clone(), cx: (x0 + x1) / 2.0, cy: y + vh * r / 2.0, w: x1 - x0, h: vh * r, ang: 0.0, uv: [0.0, t0 / th, 1.0, t1 / th], tint, alpha: a, additive: false });
+                y += vh * r;
+            }
+            // text TopLeft at 3 + margin + inner from the right edge, margin below the top
+            let px = (9.0 - (h - 1024.0) / 256.0).max(7.0) * h / 768.0 * 4.0 / 3.0;
+            let (iw, ih) = (b.img.w as f32, b.img.h as f32);
+            let tx = (x1 - (3.0 + tw * 0.95) * r + px / 6.0).round();
+            cv.cmds.push(Cmd::Sprite { img: b.img.clone(), cx: tx + iw / 2.0, cy: (y0 + tw * 0.05 * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
+        }
+        cv.cursor = Some(cv.cmds.len());
+        cv.cmds.extend(cursor);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn boxed(n: &mut Notifications, id: usize, h: f32, now: f64) {
+        for b in &mut n.boxes { let to = b.mv.1; b.mv = (to, [to[0], to[1] - h], now, 27) }
+        n.boxes.push(Box_ { id, text: format!("{id}"), img: Arc::new(Image { w: 1, h: 1, rgba: vec![0; 4] }), colour: RED, dur: 1000.0, action: Some("a"), h, mid: 0.0,
+            start: now, base: now, hovered: false, col: (RED, RED, f64::MIN), mv: ([-100.0, 0.0], [0.0, 0.0], now, 26), gone: None });
+    }
+
+    #[test]
+    fn stacking_fade_hover() {
+        let mut n = Notifications { font: None, tex: None, boxes: vec![], next_id: 0, last: None, queue: VecDeque::new(), last_dequeue: 0.0, blocked: false, prev_left: false };
+        boxed(&mut n, 0, 30.0, 0.0);
+        boxed(&mut n, 1, 40.0, 100.0);
+        assert_eq!(n.boxes[0].offset(900.0), [0.0, -40.0]);
+        assert_eq!(n.boxes[1].offset(50.0)[0] < 0.0, true);
+        // fade: in over 200, out over [700, 1200]
+        let b = &n.boxes[0];
+        assert_eq!(b.alpha(100.0), 0.5);
+        assert_eq!(b.alpha(500.0), 1.0);
+        assert!((b.alpha(950.0) - 0.75).abs() < 1e-6);
+        // hovering box 1 (resting at 480 − 40 − 28 = 412..452, right edge) holds it and a click returns its action
+        let (w, h) = (640usize, 480usize);
+        n.update(1000.0, (630.0, 430.0), false, (w, h), false, false);
+        assert!(n.boxes[1].hovered && n.boxes[1].alpha(5000.0) == 1.0);
+        let (a, took) = n.update(1010.0, (630.0, 430.0), true, (w, h), false, false);
+        assert_eq!((a, took), (Some("a"), true));
+        assert!(n.boxes[1].alpha(1200.0) == 0.0);
+    }
+}

@@ -1,0 +1,133 @@
+//! Intro skip (Player): lead-in, skip button, the skip itself and hiding the button.
+//! `play-skip` field 8, BottomRight at (0, 480) = the bottom-right corner, colour alpha 153 (multiplies the fade). Fades in over 400 ms;
+//! hover Fade current → 1, unhover current → 0.6 (300 ms each, so after the first unhover it draws at 0.36); fades out over 200 ms once the
+//! song reaches the skip point. A click (or the Skip binding) skips after a random 0..300 ms delay: `menuhit`, the button
+//! vanishes and the song seeks to the skip point + rand(−80, 90).
+//! shortcut: single-frame `play-skip` (stable also takes `play-skip-{n}` animations), the outro skip (storyboard after the last object) and the
+//! "still before the audio start → seek to 0" branch are not ported.
+use crate::draw::{Canvas, Cmd};
+use crate::skinned::Sp;
+use osm_beatmap::Beatmap;
+
+/// Song time the play starts at: −max(AudioLeadIn, max(1800, preempt) − first object) (mania: 1800, not the preempt).
+/// shortcut: stable also leads in to the storyboard's earliest event, not ported.
+pub fn song_start(bm: &Beatmap, preempt: i32) -> i32 {
+    let lead_in = bm.general.get("AudioLeadIn").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+    let pre = if bm.general.get("Mode").is_some_and(|m| m.trim() == "3") { 1800 } else { preempt.max(1800) };
+    -lead_in.max(pre - bm.hit_objects.first().map_or(0, |o| o.time))
+}
+
+/// Skip point, if the intro is long enough to offer one: first object − 8 beats (beat < 500 ms) or 4 beats of the first timing point
+/// (first object − 2000 if it has no positive beat length), shown when it lies more than 1200 + preempt after min(0, start).
+pub fn target(bm: &Beatmap, start: i32, preempt: i32) -> Option<i32> {
+    let first = bm.hit_objects.first()?.time;
+    let bl = bm.timing_points.first().map_or(0.0, |p| p.beat_length);
+    let t = if bl > 0.0 { (first as f64 - bl * if bl < 500.0 { 8.0 } else { 4.0 }) as i32 } else { first - 2000 };
+    (t - start.min(0) > 1200 + preempt).then_some(t)
+}
+
+/// Linear fade: (from, to, start, ms).
+type Tween = (f32, f32, f64, f64);
+fn at((a, b, t0, d): Tween, now: f64) -> f32 { a + (b - a) * ((now - t0) / d).clamp(0.0, 1.0) as f32 }
+
+pub struct Skip { sp: Option<Sp>, pub target: i32, fade: Tween, hovered: bool, active: bool, pending: Option<f64> }
+
+impl Skip {
+    pub fn new(skin: &osm_assets::SkinLookup, target: i32, now: f64) -> Self {
+        Self::with(skin.find("play-skip").map(|f| Sp { img: std::sync::Arc::new(f.img), scale: f.scale }), target, now)
+    }
+    fn with(sp: Option<Sp>, target: i32, now: f64) -> Self { Self { sp, target, fade: (0.0, 1.0, now, 400.0), hovered: false, active: true, pending: None } }
+
+    fn rect(&self, (w, h): (usize, usize)) -> Option<(f32, f32, f32, f32)> {
+        let s = self.sp.as_ref()?;
+        let k = h as f32 / 480.0 * 0.625 / s.scale as f32;
+        let (sw, sh) = (s.img.w as f32 * k, s.img.h as f32 * k);
+        Some((w as f32 - sw, h as f32 - sh, sw, sh))
+    }
+
+    /// The mouse is on the button.
+    pub fn hovered(&self) -> bool { self.active && self.hovered }
+
+    fn tween(&mut self, to: f32, ms: f64, now: f64) { self.fade = (at(self.fade, now), to, now, ms) }
+
+    /// One frame at song time `t`. `click`: a button went down; `key`: the Skip binding; `delay`: the random 0..300 ms for a new request.
+    /// True = skip now (the caller seeks to `target` + jitter and plays `menuhit`).
+    pub fn update(&mut self, now: f64, t: i32, mouse: (f32, f32), click: bool, key: bool, size: (usize, usize), delay: f64) -> bool {
+        if !self.active { return false }
+        let hov = self.rect(size).is_some_and(|(x, y, w, h)| mouse.0 >= x && mouse.0 < x + w && mouse.1 >= y && mouse.1 < y + h);
+        if hov != self.hovered { self.hovered = hov; self.tween(if hov { 1.0 } else { 0.6 }, 300.0, now) }
+        if (click && hov || key) && self.pending.is_none() { self.pending = Some(now + delay) }
+        if t >= self.target { self.active = false; self.tween(0.0, 200.0, now); return false }
+        if self.pending.is_some_and(|p| now >= p) {
+            (self.active, self.fade) = (false, (0.0, 0.0, now, 1.0));
+            return true
+        }
+        false
+    }
+
+    /// Inserted before the cursor (`cv.cursor`), as the button sits in the play sprite manager.
+    pub fn draw(&self, cv: &mut Canvas, now: f64) {
+        let (Some(s), Some((x, y, w, h))) = (&self.sp, self.rect((cv.w, cv.h))) else { return };
+        let alpha = at(self.fade, now) * 153.0 / 255.0;
+        if alpha <= 0.0 { return }
+        let at = cv.cursor.unwrap_or(cv.cmds.len());
+        cv.cmds.insert(at, Cmd::Sprite { img: s.img.clone(), cx: x + w / 2.0, cy: y + h / 2.0, w, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha, additive: false });
+        if let Some(c) = cv.cursor.as_mut() { *c += 1 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(lead_in: &str, first: i32, bl: f64) -> Beatmap {
+        osm_beatmap::parse(&format!("osu file format v14\n[General]\nAudioLeadIn: {lead_in}\n[TimingPoints]\n0,{bl},4,1,0,100,1,0\n[HitObjects]\n256,192,{first},1,0\n"))
+    }
+
+    #[test]
+    fn start_and_target() {
+        // short intro: no skip, start at first − 1800
+        let m = map("0", 1000, 400.0);
+        assert_eq!(song_start(&m, 1200), -800);
+        assert_eq!(target(&m, -800, 1200), None);
+        // 20 s intro, beat 400 ms: 8 beats before the first object
+        let m = map("0", 20000, 400.0);
+        assert_eq!(song_start(&m, 1200), 0);
+        assert_eq!(target(&m, 0, 1200), Some(16800));
+        // beat ≥ 500: 4 beats; 1000 ms after the start is too short, but a 2000 ms lead-in makes it long enough
+        assert_eq!(target(&map("0", 3000, 500.0), 0, 1200), None);
+        let m = map("2000", 3000, 500.0);
+        assert_eq!(song_start(&m, 1200), -2000);
+        assert_eq!(target(&m, -2000, 1200), Some(1000));
+    }
+
+    #[test]
+    fn click_delays_then_skips_once() {
+        let mut s = Skip::with(None, 5000, 0.0);
+        assert!(!s.update(10.0, 0, (0.0, 0.0), false, true, (640, 480), 200.0));
+        assert!(!s.update(100.0, 100, (0.0, 0.0), false, true, (640, 480), 0.0));
+        assert!(s.update(210.0, 210, (0.0, 0.0), false, false, (640, 480), 0.0));
+        assert!(!s.update(220.0, 220, (0.0, 0.0), false, true, (640, 480), 0.0));
+        // reaching the skip point hides it without skipping
+        let mut s = Skip::with(None, 5000, 0.0);
+        assert!(!s.update(10.0, 5000, (0.0, 0.0), false, true, (640, 480), 0.0));
+        assert!(!s.update(20.0, 100, (0.0, 0.0), false, false, (640, 480), 0.0));
+    }
+
+    #[test]
+    fn installed_maps() {
+        let songs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)/Songs");
+        if !songs.exists() { return eprintln!("skip: no install") }
+        let mut n = 0;
+        for d in std::fs::read_dir(songs).unwrap().flatten() {
+            for f in std::fs::read_dir(d.path()).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "osu")) {
+                let bm = osm_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(f.path()).unwrap()));
+                let Some(first) = bm.hit_objects.first().map(|o| o.time) else { continue };
+                let pre = first - osm_beatmap::judge::Session::new(&bm, 0, Default::default()).t_start - 1;
+                let st = song_start(&bm, pre);
+                if let Some(t) = target(&bm, st, pre) { n += 1; eprintln!("{:>6} {:>6} {:>6} {}", st, t, first, f.file_name().to_string_lossy()) }
+            }
+        }
+        assert!(n > 0);
+    }
+}

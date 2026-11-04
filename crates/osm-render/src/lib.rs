@@ -1,0 +1,322 @@
+//! Playfield renderer: beatmap + song time -> a `draw::Canvas` draw list, executed on the CPU (`Canvas::raster`, headless/testable) or on
+//! OpenGL ES 2.0 (`gpu`, `window`; feature `window`).
+//! Visual rules (approach circle 4x -> 1x over preempt, fade in over fade_in) follow stable's behaviour only loosely: this is a skeleton, not a port.
+pub mod back;
+pub mod bindings;
+pub mod dialog;
+pub mod draw;
+pub mod fps;
+#[cfg(feature = "window")]
+pub mod gpu;
+#[cfg(feature = "window")]
+pub mod window;
+pub mod hitcircle;
+pub mod keybinds;
+pub mod menu;
+pub mod modselect;
+pub mod music;
+pub mod notice;
+pub mod notification;
+pub mod options;
+pub mod pause;
+pub mod playbg;
+pub mod ranking;
+pub mod select;
+pub mod skinned;
+pub mod skip;
+pub mod slider_body;
+pub mod title;
+pub mod tooltip;
+pub mod visual;
+pub mod volume;
+use osm_beatmap::{difficulty, judge::{self, Input, Judged, Part}, slider::SliderInfo, stacking, Beatmap, Kind};
+
+const BG: u32 = 0x00_10_10_18;
+// stable's default skin combo colours (`SkinOsu`); skinned drawing uses the skin's (`Sprites::combo`)
+const DEFAULT_COLOURS: [(u8, u8, u8); 4] = [(255, 192, 0), (0, 202, 0), (18, 124, 255), (242, 24, 57)];
+
+/// `colour`: the beatmap's combo colour (stable's defaults when it has none); `combo_ix`: index into the skin's combo colours
+struct Obj { x: f32, y: f32, start: i32, end: i32, colour: (u8, u8, u8), combo_ix: usize, combo_no: i32, new_combo: bool, slider: Option<SliderInfo>, spinner: bool, /// rotations required to clear
+    req: i32 }
+
+pub struct Scene { objs: Vec<Obj>, judged: Judged,
+    /// per object: spinner frames (empty for non-spinners)
+    spins: Vec<Vec<judge::SpinSample>>,
+    /// per object: (time, code) of its circle / slider-final / spinner result
+    results: Vec<Option<(i32, i32)>>,
+    /// per slider: time its head was hit
+    head_hit: Vec<Option<i32>>,
+    mods: i32, span: (i32, i32), preempt: i32, fade_in: i32, radius: f32, stack_offset: f32, windows: (i32, i32, i32),
+    /// kiai sections [on, off) from the effective timing point (effect bit 1)
+    kiai: Vec<(i32, i32)>,
+    /// beat events inside kiai: (time, flash length `beatLength * 0.75 * 100 / rate`),
+    kiai_beats: Vec<(i32, i32)>,
+    /// "SnakingSliders" option: bodies grow from the head over the first third of the preempt
+    pub snaking: bool,
+    /// "ComboBurst" option: the `comboburst` sprite slides in at each burst (the stars, flash and sound come regardless)
+    pub combo_burst: bool,
+    /// "ComboColourSliderBall" option (default on): the slider ball takes the combo colour (built-in ball or skin AllowSliderBallTint)
+    pub combo_ball: bool,
+    /// when a spinner holds combo bursts (`judge::spinner_spans`)
+    spinner_spans: Vec<(i32, i32)>,
+    /// `[Events]` breaks (section pass / fail; none on the tutorial)
+    breaks: Vec<(i32, i32)>,
+    /// the beatmap has its own combo colours (they win over the skin's); its SliderBorder / SliderTrackOverride (also win)
+    bm_colours: bool, bm_border: Option<(u8, u8, u8)>, bm_track: Option<(u8, u8, u8)> }
+
+/// Kiai sections and the kiai beat events. A beat event fires when `floor((t - tp.time) / beatLength)` changes,
+/// i.e. on every beat of the uninherited point in effect and when a new one starts.
+fn kiai_timeline(bm: &Beatmap, mods: i32, last: i32) -> (Vec<(i32, i32)>, Vec<(i32, i32)>) {
+    let mut kiai: Vec<(i32, i32)> = vec![];
+    for p in &bm.timing_points {
+        let on = p.effects & 1 != 0;
+        match kiai.last_mut() {
+            Some(k) if k.1 == i32::MAX => if !on { k.1 = p.time as i32 },
+            _ => if on { kiai.push((p.time as i32, i32::MAX)) },
+        }
+    }
+    let rate = if mods & 0x240 != 0 { 150.0 } else if mods & 0x100 != 0 { 75.0 } else { 100.0 };
+    let red: Vec<_> = bm.timing_points.iter().filter(|p| p.uninherited && p.beat_length > 0.0).collect();
+    let mut beats = vec![];
+    for (i, p) in red.iter().enumerate() {
+        let end = red.get(i + 1).map_or(last as f64 + 1000.0, |n| n.time);
+        let mut bt = p.time;
+        while bt < end {
+            let t = bt.ceil() as i32;
+            if kiai.iter().any(|k| (k.0..k.1).contains(&t)) { beats.push((t, (p.beat_length * 0.75 * 100.0 / rate) as i32)) }
+            bt += p.beat_length;
+        }
+    }
+    (kiai, beats)
+}
+
+type Derived = (Vec<Option<(i32, i32)>>, Vec<Option<i32>>, Vec<Vec<judge::SpinSample>>);
+
+fn derive(n: usize, judged: &Judged) -> Derived {
+    let mut results = vec![None; n];
+    let mut head_hit = vec![None; n];
+    for e in &judged.events {
+        if matches!(e.part, Part::Circle | Part::Final | Part::Spin) { results[e.obj] = Some((e.t, e.code)) }
+        if e.part == Part::Head && e.code > 0 { head_hit[e.obj] = Some(e.t) }
+    }
+    let mut spins = vec![vec![]; n];
+    for x in &judged.spins { spins[x.obj].push(*x) }
+    (results, head_hit, spins)
+}
+
+impl Scene {
+    /// Perfect play (auto-generated inputs).
+    pub fn new(bm: &Beatmap, mods: i32) -> Self { Self::with_inputs(bm, mods, &judge::auto_inputs(bm, mods)) }
+
+    /// Play driven by recorded inputs (replay frames in absolute song ms).
+    pub fn with_inputs(bm: &Beatmap, mods: i32, inputs: &[Input]) -> Self { Self::with_replay(bm, mods, inputs, judge::Opts::default()) }
+
+    pub fn with_replay(bm: &Beatmap, mods: i32, inputs: &[Input], opts: judge::Opts) -> Self { Self::from_judged(bm, mods, judge::judge_with(bm, mods, inputs, opts)) }
+
+    /// Scene around an existing judging result (e.g. a live `Session` snapshot; refresh it with `update`).
+    pub fn from_judged(bm: &Beatmap, mods: i32, judged: Judged) -> Self {
+        let d = |k: &str, def: f64| bm.difficulty.get(k).copied().unwrap_or(def);
+        let df = difficulty::compute(d("CircleSize", 5.0), d("OverallDifficulty", 5.0), bm.difficulty.get("ApproachRate").copied().unwrap_or(d("OverallDifficulty", 5.0)), d("SliderMultiplier", 1.4), d("SliderTickRate", 1.0), mods);
+        let stacks = stacking::stack_heights(bm, mods);
+        let colours: Vec<(u8, u8, u8)> = (1..=8).filter_map(|i| bm.colours.get(&format!("Combo{i}")).copied()).collect();
+        let bm_colours = !colours.is_empty();
+        let colours = if colours.is_empty() { DEFAULT_COLOURS.to_vec() } else { colours };
+        let (mut ci, mut n) = (0usize, 0);
+        let objs: Vec<Obj> = bm.hit_objects.iter().enumerate().map(|(i, h)| {
+            if h.new_combo || i == 0 { ci += 1 + h.combo_skip as usize; n = 1 } else { n += 1 }
+            let off = stacks[i] as f32 * (df.circle_radius as f32 / 10.0);
+            let slider = SliderInfo::new(bm, i);
+            let end = match &h.kind { Kind::Slider { .. } => slider.as_ref().map_or(h.time, |s| s.end_time), Kind::Spinner { end_time } | Kind::Hold { end_time } => *end_time, Kind::Circle => h.time };
+            Obj { x: h.x as f32 - off, y: h.y as f32 - off, start: h.time, end, colour: colours[(ci - 1) % colours.len()], combo_ix: ci - 1, combo_no: n, new_combo: h.new_combo || i == 0, slider, spinner: matches!(h.kind, Kind::Spinner { .. }), req: if matches!(h.kind, Kind::Spinner { .. }) { (((end - h.time) as f32 / 1000.0) as f64 * df.spinner_ratio) as i32 } else { 0 } }
+        }).collect();
+        let (results, head_hit, spins) = derive(objs.len(), &judged);
+        let span = (objs.first().map_or(0, |o| o.start), objs.iter().map(|o| o.end).max().unwrap_or(0));
+        let (kiai, kiai_beats) = kiai_timeline(bm, mods, span.1);
+        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours,
+            bm_border: bm.colours.get("SliderBorder").copied(), bm_track: bm.colours.get("SliderTrackOverride").copied() }
+    }
+
+    pub fn kiai_at(&self, t: i32) -> bool { self.kiai.iter().any(|k| (k.0..k.1).contains(&t)) }
+
+    /// Replace the judging result (live play: a new snapshot every frame).
+    pub fn update(&mut self, judged: Judged) {
+        (self.results, self.head_hit, self.spins) = derive(self.objs.len(), &judged);
+        self.judged = judged;
+    }
+
+    /// Window pixel -> playfield coordinates for a `w` x `h` frame (inverse of the renderer's playfield transform).
+    pub fn screen_to_field(x: f32, y: f32, w: usize, h: usize) -> (f32, f32) {
+        let ratio = h as f32 / 480.0;
+        let (ox, oy) = ((w as f32 - 512.0 * ratio) / 2.0, (h as f32 - 384.0 * ratio) / 4.0 * 3.0 - 16.0 * ratio);
+        ((x - ox) / ratio, (y - oy) / ratio)
+    }
+
+    /// What the judge made of the play (events, spinner frames, follow spans); used for audio.
+    pub fn judged(&self) -> &Judged { &self.judged }
+
+    pub fn score_at(&self, t: i32) -> i32 { self.judged.score_at(t) }
+
+    /// (combo, time of the last change)
+    pub fn combo_at(&self, t: i32) -> (i32, i32) { self.judged.combo_at(t) }
+
+    /// Section pass / fail per break: (shown at, pass). Judged at the break's start (Player: song time past the first object, not
+    /// failed): pass = real HP ≥ 100 (base ruleset). None on the "osu! tutorial" map.
+    pub fn sections(&self) -> Vec<(i32, bool)> {
+        self.breaks.iter().filter(|b| b.0 > self.span.0 && !self.judged.fail.is_some_and(|f| f <= b.0))
+            .filter_map(|&(s, e)| skinned::section_time(s, e).map(|at| (at, self.judged.hp_at(s) >= 100.0))).collect()
+    }
+
+    /// Break rank letters: (break start, end, grade) for breaks over 5000 ms starting past the
+    /// first object, not failed, with more than 5 results judged; the grade as of the break start by the normal rule (never F there). None with
+    /// Cinema or on the tutorial.
+    pub fn break_ranks(&self) -> Vec<(i32, i32, osm_beatmap::score::Grade)> {
+        if self.mods & modselect::CINEMA != 0 { return vec![] }
+        self.breaks.iter().filter(|b| b.1 - b.0 > 5000 && b.0 > self.span.0 && !self.judged.fail.is_some_and(|f| f <= b.0)).filter_map(|&(s, e)| {
+            let ev = &self.judged.events;
+            let last = ev[..ev.partition_point(|x| x.t <= s)].last()?;
+            (last.n300 + last.n100 + last.n50 + last.miss > 5).then(|| (s, e, osm_beatmap::score::grade(last.n300, last.n100, last.n50, last.miss, self.mods)))
+        }).collect()
+    }
+
+    /// (time, combo) of each combo burst; none with Cinema
+    pub fn combo_bursts(&self) -> Vec<(i32, i32)> { if self.mods & modselect::CINEMA != 0 { vec![] } else { self.judged.combo_bursts(&self.spinner_spans) } }
+
+    pub fn accuracy_at(&self, t: i32) -> f64 { self.judged.accuracy_at(t) }
+
+    /// real HP 0..200
+    pub fn hp_at(&self, t: i32) -> f64 { self.judged.hp_at(t) }
+
+    /// replay key bits (M1=1 M2=2 K1=4 K2=8)
+    pub fn keys_at(&self, t: i32) -> i32 { self.judged.keys_at(t) }
+
+    /// Render the playfield at song time `t` (ms) into a `w*h` buffer.
+    pub fn render(&self, t: i32, w: usize, h: usize) -> Vec<u32> {
+        let mut buf = vec![BG; w * h];
+        let s = (w as f32 / 640.0).min(h as f32 / 480.0);
+        let (ox, oy) = ((w as f32 - 512.0 * s) / 2.0, (h as f32 - 384.0 * s) / 2.0);
+        let r = self.radius * s;
+        let _ = self.stack_offset;
+        for o in self.objs.iter().rev() {
+            let fade_out = if o.slider.is_some() || o.end > o.start { 200 } else { 150 };
+            if t < o.start - self.preempt || t > o.end + fade_out { continue; }
+            let a_in = ((t - (o.start - self.preempt)) as f32 / self.fade_in.max(1) as f32).clamp(0.0, 1.0);
+            let a_out = if t > o.end { 1.0 - (t - o.end) as f32 / fade_out as f32 } else { 1.0 };
+            let alpha = a_in * a_out;
+            let c = rgb(o.colour);
+            if let Some(sl) = &o.slider {
+                // body: stamp discs along the polyline
+                for seg in sl.path.windows(2) {
+                    let (a, b) = (seg[0], seg[1]);
+                    let n = (((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt() * s).ceil().max(1.0) as i32;
+                    for i in 0..=n {
+                        let f = i as f32 / n as f32;
+                        disc(&mut buf, w, h, ox + (a.0 + (b.0 - a.0) * f) * s, oy + (a.1 + (b.1 - a.1) * f) * s, r * 0.9, 0x00_30_30_40, alpha * 0.8);
+                    }
+                }
+                if t >= o.start && t <= o.end {
+                    let p = sl.position_at(t);
+                    disc(&mut buf, w, h, ox + p.0 * s, oy + p.1 * s, r, 0x00_ff_ff_ff, 0.5);
+                }
+            }
+            let (cx, cy) = (ox + o.x * s, oy + o.y * s);
+            if o.end == o.start || o.slider.is_some() {
+                disc(&mut buf, w, h, cx, cy, r, c, alpha);
+                ring(&mut buf, w, h, cx, cy, r, (r * 0.08).max(1.0), 0x00_ff_ff_ff, alpha);
+            }
+            if t < o.start {
+                let k = 1.0 + 3.0 * (o.start - t) as f32 / self.preempt as f32;
+                ring(&mut buf, w, h, cx, cy, r * k, (r * 0.06).max(1.0), c, alpha);
+            }
+            let _ = o.combo_no; // shortcut: combo numbers need a font; not drawn yet
+        }
+        buf
+    }
+}
+
+fn rgb(c: (u8, u8, u8)) -> u32 { (c.0 as u32) << 16 | (c.1 as u32) << 8 | c.2 as u32 }
+
+fn blend(dst: u32, src: u32, a: f32) -> u32 {
+    let m = |sh: u32| { let d = ((dst >> sh) & 255) as f32; let s = ((src >> sh) & 255) as f32; (d + (s - d) * a) as u32 & 255 };
+    m(16) << 16 | m(8) << 8 | m(0)
+}
+
+fn disc(buf: &mut [u32], w: usize, h: usize, cx: f32, cy: f32, r: f32, c: u32, a: f32) {
+    for y in ((cy - r).floor().max(0.0) as usize)..=((cy + r).ceil().min(h as f32 - 1.0) as usize) {
+        for x in ((cx - r).floor().max(0.0) as usize)..=((cx + r).ceil().min(w as f32 - 1.0) as usize) {
+            if (x as f32 - cx).powi(2) + (y as f32 - cy).powi(2) <= r * r { buf[y * w + x] = blend(buf[y * w + x], c, a) }
+        }
+    }
+}
+
+fn ring(buf: &mut [u32], w: usize, h: usize, cx: f32, cy: f32, r: f32, th: f32, c: u32, a: f32) {
+    let ro = r + th / 2.0;
+    for y in ((cy - ro).floor().max(0.0) as usize)..=((cy + ro).ceil().min(h as f32 - 1.0) as usize) {
+        for x in ((cx - ro).floor().max(0.0) as usize)..=((cx + ro).ceil().min(w as f32 - 1.0) as usize) {
+            let d = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
+            if (d - r).abs() <= th / 2.0 { buf[y * w + x] = blend(buf[y * w + x], c, a) }
+        }
+    }
+}
+
+/// Binary PPM (P6) bytes, for viewing/diffing frames without a window.
+pub fn to_ppm(buf: &[u32], w: usize, h: usize) -> Vec<u8> {
+    let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+    for p in buf { out.extend([(p >> 16) as u8, (p >> 8) as u8, *p as u8]) }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bm() -> Beatmap {
+        osm_beatmap::parse("osu file format v14\n[General]\nStackLeniency: 0.7\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\nApproachRate:9\nSliderMultiplier:1\nSliderTickRate:1\n[TimingPoints]\n0,1000,4,1,0,100,1,0\n[HitObjects]\n256,192,2000,1,0,0:0:0:0:\n100,100,3000,2,0,L|200:100,1,100\n")
+    }
+
+    #[test]
+    fn kiai_sections_and_beats() {
+        // kiai on at 1000 (red line), off at 2500 (green line); 500 ms beats
+        let bm = osm_beatmap::parse("osu file format v14\n[TimingPoints]\n0,500,4,1,0,100,1,0\n1000,500,4,1,0,100,1,1\n2500,-100,4,1,0,100,0,0\n[HitObjects]\n256,192,3000,1,0,0:0:0:0:\n");
+        let (k, b) = kiai_timeline(&bm, 0, 3000);
+        assert_eq!(k, vec![(1000, 2500)]);
+        assert_eq!(b, vec![(1000, 375), (1500, 375), (2000, 375)]);
+        assert_eq!(kiai_timeline(&bm, 0x40, 3000).1[0], (1000, 250), "DT shortens the flash");
+    }
+
+    #[test]
+    fn circle_visible_only_in_window() {
+        let s = Scene::new(&bm(), 0);
+        let (w, h) = (640, 480);
+        let centre = 240 * w + 320; // playfield centre = (256,192) at scale 1
+        assert_eq!(s.render(0, w, h)[centre], BG, "before preempt");
+        assert_ne!(s.render(1800, w, h)[centre], BG, "visible");
+        assert_eq!(s.render(2500, w, h)[centre], BG, "after fade out");
+    }
+
+    #[test]
+    fn slider_body_and_ball_drawn() {
+        let s = Scene::new(&bm(), 0);
+        let (w, h) = (640, 480);
+        let f = s.render(3500, w, h); // mid-slide: path (100,100)->(200,100); playfield offset (64,48)
+        assert_ne!(f[(48 + 100) * w + 64 + 150], BG);
+        assert!(s.render(500, w, h).iter().all(|&p| p == BG), "nothing before the first preempt");
+    }
+
+    #[test]
+    fn follow_points_between_circles() {
+        // circles 200 px apart, 1000 ms apart: dots at d = 48, 80, ..., 144 (< 200 - 32); the third circle starts a new combo
+        let bm = osm_beatmap::parse("osu file format v14\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n100,100,1000,1,0,0:0:0:0:\n300,100,2000,1,0,0:0:0:0:\n100,300,3000,5,0,0:0:0:0:\n");
+        let s = Scene::new(&bm, 0);
+        // d = 48 -> T = 1240: fully in at 1000 (eased into place), half out at 1440
+        let at = |t| s.follow_points(t, true).into_iter().find(|p| (p.0 - 148.0).abs() < 0.01).unwrap();
+        assert_eq!(s.follow_points(1000, true).len(), 4);
+        assert_eq!((at(1000).3, at(1000).4), (1.0, 1.0));
+        assert!((at(1440).3 - 0.5).abs() < 1e-3);
+        assert!(s.follow_points(2500, true).is_empty(), "no points into a new combo");
+    }
+
+    #[test]
+    fn ppm_header() {
+        assert!(to_ppm(&[0; 6], 3, 2).starts_with(b"P6\n3 2\n255\n"));
+    }
+}

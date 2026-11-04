@@ -1,7 +1,0 @@
-[package]
-name = "osu-db"
-version = "0.1.0"
-edition = "2021"
-
-[dependencies]
-lzma-rs = "0.3"

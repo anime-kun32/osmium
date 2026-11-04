@@ -1,0 +1,345 @@
+//! Real-time output through cpal (WASAPI / CoreAudio / PipeWire, else ALSA): the device's callback pulls the mixer's 44.1 kHz stereo, resampled to the
+//! device format when needed. The game clock is the wall clock minus the measured output lag (the callback's playback timestamp, smoothed),
+//! so what is seen matches what is heard; `OSM_AUDIO_LATENCY` (ms) forces a fixed lag instead.
+use crate::{gain, Hit, LoopSpec, Sample, EFFECT, MUSIC, RATE};
+use std::{collections::HashMap, io::{BufRead, Read}, path::Path, process::{Command, Stdio}, sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}, mpsc, Arc, RwLock, Weak}, thread, time::Instant};
+
+/// mixer frames rendered at a time: a hit sound starts after what is already rendered, so this bounds its extra delay (1.5 ms)
+const CHUNK: usize = 64;
+/// silence the mixer starts with before `song_start` (the clock starts this far behind it)
+pub const PRE_MS: f64 = 500.0;
+
+struct Voice { s: Arc<Sample>, pos: usize, gl: f32, gr: f32 }
+struct LoopVoice { s: Arc<Sample>, vol: f32, rate: f32, phase: f64 }
+
+/// Sums the music and the active hit sounds / loops into interleaved stereo.
+pub struct Mixer {
+    music: Option<Arc<Music>>,
+    pub music_vol: f32,
+    /// music frame (fractional) of the next output frame, and music frames per output frame (BASS's channel frequency / 44.1 kHz)
+    mpos: f64, rate: f64,
+    voices: Vec<Voice>,
+    loops: HashMap<(usize, u8), LoopVoice>,
+}
+
+impl Mixer {
+    pub fn new(music: Option<Arc<Music>>, song_ms0: f64) -> Self { Self { music, music_vol: 1.0, mpos: (song_ms0 * RATE as f64 / 1000.0).floor(), rate: 1.0, voices: vec![], loops: HashMap::new() } }
+
+    /// Starts at the next rendered frame.
+    pub fn play(&mut self, h: &Hit) {
+        let (gl, gr) = (h.vol * if h.pan > 0.0 { 1.0 - h.pan } else { 1.0 }, h.vol * if h.pan < 0.0 { 1.0 + h.pan } else { 1.0 });
+        self.voices.push(Voice { s: h.s.clone(), pos: 0, gl, gr });
+    }
+
+    /// Replace the wanted loop set: new keys start from the beginning, missing keys stop, kept keys follow the new rate/volume.
+    pub fn set_loops(&mut self, specs: Vec<LoopSpec>) {
+        self.loops.retain(|k, _| specs.iter().any(|s| s.key == *k));
+        for s in specs {
+            let e = self.loops.entry(s.key).or_insert_with(|| LoopVoice { s: s.s.clone(), vol: s.vol, rate: s.rate, phase: 0.0 });
+            e.vol = s.vol;
+            e.rate = s.rate;
+        }
+    }
+
+    pub fn render(&mut self, out: &mut [f32]) {
+        out.fill(0.0);
+        let n = out.len() / 2;
+        let (mg, eg) = (self.music_vol * gain(MUSIC), gain(EFFECT));
+        if let Some(m) = &self.music {
+            if self.rate == 1.0 && self.mpos.fract() == 0.0 { m.read(self.mpos as i64, out) } else {
+                // linear interpolation between the music frames around each output frame
+                let i0 = self.mpos.floor();
+                let mut src = vec![0.0; ((n as f64 * self.rate).ceil() as usize + 2) * 2];
+                m.read(i0 as i64, &mut src);
+                for i in 0..n {
+                    let p = self.mpos - i0 + i as f64 * self.rate;
+                    let (a, f) = (p as usize, p.fract() as f32);
+                    for c in 0..2 { out[i * 2 + c] = src[a * 2 + c] * (1.0 - f) + src[a * 2 + 2 + c] * f }
+                }
+            }
+            out.iter_mut().for_each(|v| *v *= mg);
+        }
+        for v in &mut self.voices {
+            let k = (v.s.l.len() - v.pos).min(n);
+            for i in 0..k { out[i * 2] += v.s.l[v.pos + i] * v.gl * eg; out[i * 2 + 1] += v.s.r[v.pos + i] * v.gr * eg }
+            v.pos += k;
+        }
+        self.voices.retain(|v| v.pos < v.s.l.len());
+        for l in self.loops.values_mut() {
+            let len = l.s.l.len();
+            if len == 0 { continue }
+            for i in 0..n {
+                let (a, f) = (l.phase as usize % len, (l.phase - l.phase.floor()) as f32);
+                let b = (a + 1) % len;
+                out[i * 2] += (l.s.l[a] * (1.0 - f) + l.s.l[b] * f) * l.vol * eg;
+                out[i * 2 + 1] += (l.s.r[a] * (1.0 - f) + l.s.r[b] * f) * l.vol * eg;
+                l.phase += l.rate as f64;
+            }
+        }
+        self.mpos += n as f64 * self.rate;
+    }
+}
+
+enum Cmd { Hits(Vec<Hit>), Loops(Vec<LoopSpec>), DropMusic, MusicVolume(f32), MusicRate(f64), Stop }
+
+pub struct Engine {
+    tx: mpsc::Sender<Cmd>,
+    /// dropping it ends the thread that owns the output stream
+    keep: Option<mpsc::Sender<()>>,
+    t0: Instant,
+    song_start: f64,
+    /// f64 bits: ms the audible output trails the wall clock (set by the device callback)
+    lag_ms: Arc<AtomicU64>,
+}
+
+/// The device side of the mixer: pulls 44.1 kHz frames and resamples them linearly to the device's rate and channel count.
+struct Feed { mixer: Mixer, rx: mpsc::Receiver<Cmd>, stopped: bool, /// rendered stereo frames not yet consumed
+    src: Vec<f32>, /// mixer frame of `src[0]`
+    base: u64, /// read position in `src` (frames)
+    pos: f64, /// mixer frames per device frame
+    step: f64, channels: usize }
+
+impl Feed {
+    fn new(mixer: Mixer, rx: mpsc::Receiver<Cmd>, rate: u32, channels: usize) -> Self { Self { mixer, rx, stopped: false, src: vec![], base: 0, pos: 0.0, step: RATE as f64 / rate as f64, channels } }
+
+    /// Mixer frame (fractional) of the next device frame.
+    fn at(&self) -> f64 { self.base as f64 + self.pos }
+
+    fn fill(&mut self, out: &mut [f32]) {
+        while let Ok(c) = self.rx.try_recv() {
+            let m = &mut self.mixer;
+            match c { Cmd::Hits(h) => h.iter().for_each(|h| m.play(h)), Cmd::Loops(l) => m.set_loops(l), Cmd::DropMusic => m.music = None, Cmd::MusicVolume(v) => m.music_vol = v, Cmd::MusicRate(r) => m.rate = r, Cmd::Stop => self.stopped = true }
+        }
+        if self.stopped { out.fill(0.0); return }
+        for o in out.chunks_exact_mut(self.channels) {
+            let i = self.pos as usize;
+            while self.src.len() < (i + 2) * 2 { let n = self.src.len(); self.src.resize(n + CHUNK * 2, 0.0); self.mixer.render(&mut self.src[n..]) }
+            let (f, s) = ((self.pos - i as f64) as f32, &self.src[i * 2..i * 2 + 4]);
+            let (l, r) = ((s[0] * (1.0 - f) + s[2] * f).clamp(-1.0, 1.0), (s[1] * (1.0 - f) + s[3] * f).clamp(-1.0, 1.0));
+            if self.channels == 1 { o[0] = (l + r) / 2.0 } else { o[0] = l; o[1] = r; o[2..].fill(0.0) }
+            self.pos += self.step;
+        }
+        let k = self.pos as usize;
+        self.src.drain(..k * 2);
+        (self.base, self.pos) = (self.base + k as u64, self.pos - k as f64);
+    }
+}
+
+/// Opens the default output device: 44.1 kHz stereo f32 when it takes it, else its default f32 format (resampled); ~10 ms buffers.
+/// `lag`: where to publish the measured lag (None: fixed). shortcut: f32 devices only (every WASAPI shared / CoreAudio / PipeWire one); add i16 when one shows up.
+fn open_stream(mixer: Mixer, rx: mpsc::Receiver<Cmd>, t0: Instant, lag: Option<Arc<AtomicU64>>) -> Option<cpal::Stream> {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    // Linux: PipeWire's own API when it runs (its ALSA plugin adds ~25 ms of buffering), else the platform default
+    #[cfg(target_os = "linux")]
+    let dev = cpal::host_from_id(cpal::HostId::PipeWire).ok().and_then(|h| h.default_output_device()).or_else(|| cpal::default_host().default_output_device())?;
+    #[cfg(not(target_os = "linux"))]
+    let dev = cpal::default_host().default_output_device()?;
+    let f32_ = cpal::SampleFormat::F32;
+    let sup = dev.supported_output_configs().ok()?.find(|c| c.sample_format() == f32_ && c.channels() == 2 && (c.min_sample_rate()..=c.max_sample_rate()).contains(&(RATE as u32)))
+        .map(|c| c.with_sample_rate(RATE as u32)).or_else(|| dev.default_output_config().ok().filter(|c| c.sample_format() == f32_))?;
+    let mut cfg = sup.config();
+    if let cpal::SupportedBufferSize::Range { min, max } = sup.buffer_size() { cfg.buffer_size = cpal::BufferSize::Fixed((cfg.sample_rate / 100).clamp(*min, *max)) }
+    let mut feed = Feed::new(mixer, rx, cfg.sample_rate, cfg.channels as usize);
+    let mut smooth = None::<f64>;
+    let stream = dev.build_output_stream(cfg, move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+        if let Some(lag) = &lag {
+            // the first frame of `data` is heard `delay` from now: lag = now + delay - its mixer time, smoothed against jitter
+            let ts = info.timestamp();
+            let delay = ts.playback.duration_since(ts.callback).as_secs_f64() * 1000.0;
+            let m = t0.elapsed().as_secs_f64() * 1000.0 + delay - feed.at() * 1000.0 / RATE as f64;
+            let v = smooth.map_or(m, |l| l + (m - l) * 0.02);
+            smooth = Some(v);
+            lag.store(v.to_bits(), Ordering::Relaxed);
+        }
+        feed.fill(data);
+    }, |e| eprintln!("audio: {e}"), None).ok()?;
+    stream.play().ok()?;
+    Some(stream)
+}
+
+impl Engine {
+    /// `song_start`: song time (ms) the game begins at (may be negative: silence until the music's 0). Without an output device it runs silent.
+    pub fn start(music: Option<Arc<Music>>, song_start: f64) -> Self {
+        let (tx, rx) = mpsc::channel::<Cmd>();
+        let (keep, keep_rx) = mpsc::channel::<()>();
+        let t0 = Instant::now();
+        let fixed: Option<f64> = std::env::var("OSM_AUDIO_LATENCY").ok().and_then(|v| v.parse().ok());
+        let lag_ms = Arc::new(AtomicU64::new(fixed.unwrap_or(0.0).to_bits()));
+        let lag = fixed.is_none().then(|| lag_ms.clone());
+        // the stream lives on its own thread (not every backend's stream is Send) until the engine is dropped
+        thread::spawn(move || if let Some(s) = open_stream(Mixer::new(music, song_start - PRE_MS), rx, t0, lag) { let _ = keep_rx.recv(); drop(s) });
+        Self { tx, keep: Some(keep), t0, song_start, lag_ms }
+    }
+
+    /// Song time (ms) matching what is audible right now (can be below the start time during the initial silence).
+    pub fn song_time(&self) -> f64 { self.song_start + self.t0.elapsed().as_secs_f64() * 1000.0 - PRE_MS - f64::from_bits(self.lag_ms.load(Ordering::Relaxed)) }
+
+    pub fn hits(&self, h: Vec<Hit>) { if !h.is_empty() { let _ = self.tx.send(Cmd::Hits(h)); } }
+    pub fn loops(&self, l: Vec<LoopSpec>) { let _ = self.tx.send(Cmd::Loops(l)); }
+    /// Music gain 0..1 (hit sounds keep theirs).
+    pub fn music_volume(&self, v: f32) { let _ = self.tx.send(Cmd::MusicVolume(v)); }
+    /// Silence the music.
+    pub fn drop_music(&self) { let _ = self.tx.send(Cmd::DropMusic); }
+    /// Music playback speed (and pitch), like setting BASS's channel frequency; `song_time` does not follow it (the caller keeps its own clock).
+    pub fn music_rate(&self, r: f64) { let _ = self.tx.send(Cmd::MusicRate(r)); }
+    /// Silences the engine at once and closes the stream on its own thread (closing can block for a while, which stalled song select).
+    pub fn stop(&mut self) { let _ = self.tx.send(Cmd::Stop); self.keep = None }
+}
+
+impl Drop for Engine { fn drop(&mut self) { self.stop() } }
+
+/// floats per `Music` block (~0.74 s)
+const BLOCK: usize = 1 << 16;
+
+/// A song decoded while it plays, like stable's BASS stream (`BASS_StreamCreateFileUser`, DECODE | PRESCAN): ffmpeg's
+/// 44.1 kHz stereo f32 output is appended in fixed blocks by a reader thread (pushing a block never copies the decoded audio, so the
+/// mixer never waits on a long lock). Decoding runs far faster than playback, so the 500 ms pre-roll covers a start at PreviewTime.
+pub struct Music { blocks: RwLock<Vec<Box<[f32]>>>, /// stereo frames decoded so far
+    frames: AtomicUsize, done: AtomicBool, /// length from ffmpeg's `Duration:` header, used until the decode is done
+    header_ms: f64 }
+
+impl Music {
+    pub fn from_pcm(pcm: Vec<f32>) -> Self {
+        let frames = pcm.len() / 2;
+        Self { blocks: RwLock::new(pcm.chunks(BLOCK).map(Box::from).collect()), frames: frames.into(), done: true.into(), header_ms: 0.0 }
+    }
+
+    /// Starts decoding `path`; returns once ffmpeg's header gave the length. Without one (unreadable file, odd format) it decodes the
+    /// whole file first. `None`: nothing decodable. The decode stops when the `Music` is dropped.
+    pub fn open(path: &Path) -> Option<Arc<Self>> {
+        let mut child = Command::new("ffmpeg").args(["-hide_banner", "-nostats", "-i"]).arg(path).args(["-f", "f32le", "-ar", "44100", "-ac", "2", "pipe:1"])
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+        let (mut out, err) = (child.stdout.take()?, child.stderr.take()?);
+        // stderr is drained to its end so ffmpeg never blocks on it
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+            if let Some(ms) = line.trim().strip_prefix("Duration: ").and_then(parse_duration) { let _ = tx.send(ms); }
+        });
+        let Ok(header_ms) = rx.recv() else {
+            let mut b = vec![];
+            let _ = out.read_to_end(&mut b);
+            let _ = child.wait();
+            let v: Vec<f32> = b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+            return (!v.is_empty()).then(|| Arc::new(Self::from_pcm(v)));
+        };
+        let m = Arc::new(Self { blocks: RwLock::default(), frames: 0.into(), done: false.into(), header_ms });
+        let weak: Weak<Self> = Arc::downgrade(&m);
+        thread::spawn(move || {
+            let mut buf = vec![0u8; BLOCK * 4];
+            loop {
+                let mut n = 0;
+                while n < buf.len() { match out.read(&mut buf[n..]) { Ok(0) | Err(_) => break, Ok(k) => n += k } }
+                let Some(m) = weak.upgrade() else { let _ = child.kill(); break };
+                let block: Box<[f32]> = buf[..n - n % 4].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+                let k = block.len() / 2;
+                if k > 0 { m.blocks.write().unwrap().push(block); m.frames.fetch_add(k, Ordering::Release); }
+                if n < buf.len() { m.done.store(true, Ordering::Release); break }
+            }
+            let _ = child.wait();
+        });
+        Some(m)
+    }
+
+    /// Length (ms): exact once decoded, the header's until then.
+    pub fn len_ms(&self) -> f64 {
+        let f = self.frames.load(Ordering::Acquire) as f64 * 1000.0 / RATE as f64;
+        if self.done.load(Ordering::Acquire) { f } else { self.header_ms.max(f) }
+    }
+
+    /// Interleaved stereo of the frames from `first` on into `out`: silence before 0 and past what is decoded.
+    pub fn read(&self, first: i64, out: &mut [f32]) {
+        let b = self.blocks.read().unwrap();
+        for (i, o) in out.chunks_exact_mut(2).enumerate() {
+            let f = first + i as i64;
+            let at = (f >= 0).then(|| f as usize * 2).and_then(|x| b.get(x / BLOCK).and_then(|bl| bl.get(x % BLOCK..x % BLOCK + 2)));
+            o.copy_from_slice(at.unwrap_or(&[0.0, 0.0]));
+        }
+    }
+}
+
+/// "00:02:31.12, start: …" → ms
+fn parse_duration(s: &str) -> Option<f64> {
+    let mut p = s.split(',').next()?.split(':');
+    let (h, m, sec): (f64, f64, f64) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()?.parse().ok()?);
+    Some(((h * 60.0 + m) * 60.0 + sec) * 1000.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixer_plays_music_at_song_time_and_hits_from_next_frame() {
+        let music = Arc::new(Music::from_pcm((0..44100 * 2).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect()));
+        // output starts 10 ms before song time 0: first 441 frames silent, then the music
+        let mut m = Mixer::new(Some(music), -10.0);
+        let hit = Hit { t: 0.0, s: Arc::new(Sample { l: vec![0.25; 4], r: vec![0.25; 4], native_rate: RATE as u32 }), vol: 1.0, pan: 0.0 };
+        m.play(&hit);
+        let mut out = vec![0f32; 1000 * 2];
+        m.render(&mut out);
+        // levels scaled by the default user volumes (effect / music 80 %)
+        let (eg, mg) = (gain(EFFECT), gain(MUSIC));
+        assert_eq!((out[0], out[1]), (0.25 * eg, 0.25 * eg)); // hit over silence
+        assert_eq!(out[440 * 2], 0.0);
+        assert_eq!((out[441 * 2], out[441 * 2 + 1]), (0.5 * mg, -0.5 * mg));
+        assert_eq!(m.voices.len(), 0);
+    }
+
+    #[test]
+    fn music_rate_interpolates_and_advances_slower() {
+        // left channel ramps 0, 1, 2, ...: at half speed the output steps by 0.5
+        let music = Arc::new(Music::from_pcm((0..200).flat_map(|i| [i as f32, 0.0]).collect()));
+        let mut m = Mixer::new(Some(music), 0.0);
+        m.rate = 0.5;
+        let mut out = vec![0f32; 8 * 2];
+        m.render(&mut out);
+        let mg = gain(MUSIC);
+        assert!(out.chunks(2).enumerate().all(|(i, f)| (f[0] - i as f32 * 0.5 * mg).abs() < 1e-5));
+        assert_eq!(m.mpos, 4.0);
+    }
+
+    #[test]
+    fn music_reads_across_blocks_and_parses_header() {
+        let m = Music::from_pcm((0..BLOCK as i32 + 10).map(|i| i as f32).collect());
+        let mut out = [9.0; 6];
+        m.read(BLOCK as i64 / 2 - 1, &mut out); // last frame of block 0, first of block 1, then past the end
+        assert_eq!(out, [(BLOCK - 2) as f32, (BLOCK - 1) as f32, BLOCK as f32, BLOCK as f32 + 1.0, BLOCK as f32 + 2.0, BLOCK as f32 + 3.0]);
+        m.read(-1, &mut out);
+        assert_eq!(&out[..4], &[0.0, 0.0, 0.0, 1.0]);
+        m.read(BLOCK as i64 / 2 + 5, &mut out);
+        assert_eq!(out, [0.0; 6]);
+        assert_eq!(parse_duration("00:02:31.12, start: 0.025057, bitrate: 192 kb/s"), Some(151120.0));
+    }
+
+    #[test]
+    fn feed_resamples_to_device_rate_and_channels() {
+        // music ramp at 44.1 kHz: frame k has value k/8 (left) / -k/8 (right); gain undone so samples pass through unscaled
+        let music = Arc::new(Music::from_pcm((0..16).map(|i| if i % 2 == 0 { (i / 2) as f32 / 8.0 } else { -((i / 2) as f32) / 8.0 }).collect()));
+        let mut m = Mixer::new(Some(music), 0.0);
+        m.music_vol = 1.0 / gain(MUSIC);
+        let (_tx, rx) = mpsc::channel();
+        // 88.2 kHz, 3 channels: every other frame interpolated halfway, the extra channel silent
+        let mut f = Feed::new(m, rx, (RATE * 2) as u32, 3);
+        let mut out = vec![9.0f32; 4 * 3];
+        f.fill(&mut out);
+        let got: Vec<f32> = out.iter().map(|v| (v * 16.0).round() + 0.0).collect();
+        assert_eq!(got, [0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 2.0, -2.0, 0.0, 3.0, -3.0, 0.0]);
+        assert_eq!(f.at(), 2.0);
+        // consumed frames are dropped and the position carries over
+        f.fill(&mut out);
+        assert_eq!((f.at(), (out[0] * 8.0).round()), (4.0, 2.0));
+    }
+
+    #[test]
+    fn loops_start_stop_with_keys() {
+        let s = Arc::new(Sample { l: vec![1.0, 0.0], r: vec![1.0, 0.0], native_rate: RATE as u32 });
+        let mut m = Mixer::new(None, 0.0);
+        m.set_loops(vec![LoopSpec { key: (3, 0), s: s.clone(), vol: 0.5, rate: 1.0 }]);
+        let mut out = vec![0f32; 4 * 2];
+        m.render(&mut out);
+        assert_eq!(&out[..4], &[0.5 * gain(EFFECT), 0.5 * gain(EFFECT), 0.0, 0.0]);
+        m.set_loops(vec![]);
+        m.render(&mut out);
+        assert!(out.iter().all(|v| *v == 0.0));
+    }
+}

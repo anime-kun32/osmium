@@ -1,0 +1,1365 @@
+//! Song select, ported from stable (see NOTES "Song select"): the carousel (rows 48 apart from y 200, +10 around the
+//! expanded set; x = vw − 340 + min(200, |y/480 − 0.5|·75) − 50 expanded − 45 hovered; panels ease 0.95/0.875 per frame; scroll velocity
+//! with per-ms decay, following the selection to 220 from the top), the panel (`menu-button-background`, thumbnail,
+//! title/artist/version, 10 stars, rank and mode icons), and the screen (info text, `songselect-top`/`-bottom`, mode / mods /
+//! random / options buttons, back button, osmium! cookie). Sets come from Songs/ with star rating, set id and played flag
+//! from osu!.db. Units: 640×480 virtual, ratio = h / 480.
+//! Also the search box (type to filter), Group / Sort / ranking dropdown headers and grouping tabs (hover only), scrollbar,
+//! mode icons, star bursts, the cookie's beat pulse, the forum button, the offline leaderboard ("no records") and the user panel.
+//! shortcuts: grouping, sorting and ranking can't be changed in the screen (no dropdown lists, tabs don't group); no local score rows, mode
+//! menu (that button only hovers; options / F3 open the beatmap options dialog, `dialog.rs`, mods / F1 the mod selection, `modselect.rs`); search `key<op>value` filters are plain text; Random picks a set without
+//! stable's spin; panels scrolled into view start at their target (stable stacks them off-screen from their neighbours); the
+//! background is the beatmap's own image, cover-scaled and undimmed (not traced).
+use crate::draw::{Canvas, Cmd};
+use crate::skinned::{draw_cursor_inputs, Sp, Sprites};
+use osm_assets::{Image, Resources, SkinLookup};
+use osm_beatmap::judge::Input;
+use std::{collections::HashMap, path::{Path, PathBuf}, sync::{mpsc, Arc}};
+
+#[derive(Clone)]
+pub struct Diff {
+    pub path: PathBuf, pub title: String, pub artist: String, pub creator: String, pub version: String,
+    /// background image and `Data/bt/<set>l.jpg` thumbnail, if present
+    pub bg: Option<PathBuf>, pub thumb: Option<PathBuf>,
+    /// nomod star rating from osu!.db (None for maps the database doesn't know)
+    pub stars: Option<f64>,
+    /// osu!.db's star ratings of the map's mode by mods
+    pub mod_stars: Vec<(i32, f64)>, pub played: bool, pub status: u8, pub grade: u8, pub mode: i32,
+    pub circles: usize, pub sliders: usize, pub spinners: usize, pub length_ms: f64,
+    /// BPM (min, max, most common)
+    pub bpm: (f64, f64, f64),
+    pub cs: f64, pub ar: f64, pub od: f64, pub hp: f64,
+    /// what a search term is matched against, lowercased: "Artist - Title [Version]", creator, tags, source, unicode
+    /// artist and title, one per line
+    pub search: String,
+    /// beatmap, set and forum thread id (a numeric search term also matches these)
+    pub ids: [i32; 3],
+    /// osu!.db's online title-font string (`crate::title`), empty if the server never sent one
+    pub title_font: String,
+}
+
+/// Walk the timing points backwards; each uninherited span (and the first point) counts its beat length for
+/// its duration up to `total` ms. Returns rounded (min, max, most common) BPM.
+fn bpm_range(tps: &[osm_beatmap::TimingPoint], total: f64) -> (f64, f64, f64) {
+    let (mut lo, mut hi, mut end, mut bl) = (f64::MAX, f64::MIN, total, 0.0);
+    let mut dur: Vec<(f64, i64)> = vec![];
+    for (i, tp) in tps.iter().enumerate().rev() {
+        if tp.uninherited { bl = tp.beat_length }
+        if bl != 0.0 && tp.time <= end && (tp.uninherited || i == 0) {
+            lo = lo.min(bl);
+            hi = hi.max(bl);
+            let d = (end - if i == 0 { 0.0 } else { tp.time }) as i64;
+            match dur.iter_mut().find(|e| e.0 == bl) { Some(e) => e.1 += d, None => dur.push((bl, d)) }
+            end = tp.time;
+        }
+    }
+    if dur.is_empty() { return (0.0, 0.0, 0.0) }
+    let common = dur.iter().fold((0.0, 0i64), |a, e| if e.1 > a.1 { *e } else { a }).0;
+    ((60000.0 / hi).round(), (60000.0 / lo).round(), (60000.0 / common).round())
+}
+
+/// Search terms: split at spaces; a quote right after '=' (or closing one) groups spaces, only while an even number
+/// of quotes is left to pair up; other quotes are kept as text.
+fn terms(s: &str) -> Vec<String> {
+    let total = s.matches('"').count() & !1;
+    let (mut out, mut cur, mut used, mut quoted, mut prev) = (vec![], String::new(), 0, false, ' ');
+    for c in s.chars() {
+        if c != ' ' || quoted {
+            if c == '"' && used < total && (quoted || prev == '=') { quoted = !quoted; used += 1 } else { cur.push(c) }
+        } else if !cur.is_empty() { out.push(std::mem::take(&mut cur)) }
+        prev = c;
+    }
+    if !cur.is_empty() { out.push(cur) }
+    out
+}
+
+/// Every term must match: a number equal to the beatmap / set / thread id, or text contained in `Diff::search`.
+/// shortcut: `key<op>value` filters (stars>5, ar=9, artist=…) are matched as plain text; upgrade if anyone uses them.
+fn matches(d: &Diff, terms: &[String]) -> bool {
+    terms.iter().all(|t| t.parse::<i32>().is_ok_and(|n| d.ids.contains(&n)) || d.search.contains(t.as_str()))
+}
+
+/// Every .osu in `<inst>/Songs`, with osu!.db's star ratings / played flag / ranked status when the map is in it. Sets sorted by `sort`
+/// (the cfg's `TreeSortMode2`: Title, Artist or Creator), difficulties by mode then star rating (object count without one).
+pub fn scan(inst: &Path, sort: &str) -> Vec<Vec<Diff>> {
+    let db = std::fs::read(inst.join("osu!.db")).ok().and_then(|b| osm_db::parse_osu_db(&b).ok());
+    let entries: HashMap<(String, String), &osm_db::BeatmapEntry> = db.iter().flat_map(|d| &d.beatmaps).map(|e| ((e.folder.to_lowercase(), e.osu_file.to_lowercase()), e)).collect();
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(inst.join("Songs")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    dirs.sort();
+    let mut sets: Vec<Vec<Diff>> = dirs.iter().filter_map(|d| {
+        let folder = d.file_name()?.to_string_lossy().to_lowercase();
+        let mut v: Vec<Diff> = std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "osu")).filter_map(|path| {
+            let bm = osm_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(&path).ok()?));
+            let e = entries.get(&(folder.clone(), path.file_name()?.to_string_lossy().to_lowercase())).copied();
+            let m = |k: &str| bm.metadata.get(k).cloned().unwrap_or_default();
+            let mode = bm.general.get("Mode").and_then(|s| s.parse().ok()).unwrap_or(0);
+            let set_id = e.map(|e| e.set_id).filter(|&s| s > 0).or_else(|| m("BeatmapSetID").parse().ok()).unwrap_or(-1);
+            let thumb = Some(inst.join("Data").join("bt").join(format!("{set_id}l.jpg"))).filter(|p| set_id > 0 && p.exists());
+            let count = |f: fn(&osm_beatmap::Kind) -> bool| bm.hit_objects.iter().filter(|o| f(&o.kind)).count();
+            let length_ms = e.map(|e| e.total_time as f64).unwrap_or_else(|| bm.hit_objects.last().map_or(0.0, |o| o.time as f64));
+            let dif = |k: &str, d: f64| bm.difficulty.get(k).copied().unwrap_or(d);
+            let od = dif("OverallDifficulty", 5.0);
+            // "Artist - Title [Version]" (just the title without an artist)
+            let name = format!("{}{}", if m("Artist").is_empty() { m("Title") } else { format!("{} - {}", m("Artist"), m("Title")) },
+                if m("Version").is_empty() { String::new() } else { format!(" [{}]", m("Version")) });
+            let search = [name, m("Creator"), m("Tags"), m("Source"), m("ArtistUnicode"), m("TitleUnicode")].join("\n").to_lowercase();
+            let ids = [e.map_or_else(|| m("BeatmapID").parse().unwrap_or(0), |e| e.beatmap_id), set_id, e.map_or(0, |e| e.thread_id)];
+            Some(Diff { search, ids, title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(),
+                title: m("Title"), artist: m("Artist"), creator: m("Creator"), version: m("Version"),
+                bg: bm.background.as_ref().map(|b| d.join(b)), thumb,
+                stars: e.and_then(|e| e.star_ratings.get(mode as usize)?.iter().find(|s| s.0 == 0).map(|s| s.1)),
+                mod_stars: e.and_then(|e| e.star_ratings.get(mode as usize).cloned()).unwrap_or_default(),
+                played: e.is_some_and(|e| !e.unplayed), status: e.map_or(0, |e| e.ranked_status), grade: e.map_or(9, |e| e.grades.get(mode as usize).copied().unwrap_or(9)), mode,
+                circles: count(|k| matches!(k, osm_beatmap::Kind::Circle)), sliders: count(|k| matches!(k, osm_beatmap::Kind::Slider { .. })),
+                spinners: count(|k| matches!(k, osm_beatmap::Kind::Spinner { .. })), length_ms, bpm: bpm_range(&bm.timing_points, length_ms),
+                cs: dif("CircleSize", 5.0), ar: dif("ApproachRate", od), od, hp: dif("HPDrainRate", 5.0), path,
+            })
+        }).collect();
+        v.sort_by(|a, b| a.mode.cmp(&b.mode).then(a.stars.unwrap_or(0.0).total_cmp(&b.stars.unwrap_or(0.0))).then((a.circles + a.sliders + a.spinners).cmp(&(b.circles + b.sliders + b.spinners))));
+        (!v.is_empty()).then_some(v)
+    }).collect();
+    let key = |s: &Vec<Diff>| match sort { "Artist" => s[0].artist.to_lowercase(), "Creator" => s[0].creator.to_lowercase(), _ => s[0].title.to_lowercase() };
+    sets.sort_by_key(key);
+    sets
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Action { None, Play, Back, /// the selected set changed: start its preview
+    Preview,
+    /// beatmap options dialog: F3 or the options button
+    Options,
+    /// mod selection: F1 or the mods button
+    Mods }
+
+/// A carousel row: a collapsed set (`None`) or one difficulty of the expanded set.
+type Key = (usize, Option<usize>);
+
+/// Per-panel animation state (positions in virtual units, content coordinates).
+/// One per difficulty, like stable: a collapsed set is drawn by its first visible difficulty's panel (the head), which stays
+/// the same panel when the set expands. `exp`: when its set expanded (stars, lit thumbnail), NaN while collapsed.
+#[derive(Clone, Copy)]
+struct Panel { x: f32, y: f32, born: f64, col: ([f32; 3], [f32; 3], f64, f64), exp: f64, /// thumbnail: (last drawn, ms drawn in a row, loaded at)
+    thumb: [f64; 3] }
+
+impl Panel { fn at(x: f32, y: f32) -> Self { Panel { x, y, born: f64::NAN, col: ([0.0; 3], [0.0; 3], f64::MIN, 0.0), exp: f64::NAN, thumb: [f64::NAN, 0.0, f64::NAN] } } }
+
+
+const PINK: [f32; 3] = [235.0, 73.0, 153.0];
+const ORANGE: [f32; 3] = [233.0, 104.0, 0.0];
+const BLUE: [f32; 3] = [0.0, 150.0, 236.0];
+const WHITE: [f32; 3] = [255.0; 3];
+
+fn bright(c: [f32; 3]) -> [f32; 3] { c.map(|v| (v * 1.4).min(255.0)) }
+
+/// Lighten a colour by `f`.
+fn lighten(c: [f32; 3], f: f32) -> [f32; 3] { let f = f * 0.5; c.map(|v| (v * (1.0 + 0.5 * f) + 255.0 * f).min(255.0)) }
+/// easing 30 (OutBack) and 25 (OutElastic)
+fn out_back(x: f32) -> f32 { let (s, x) = (1.70158, x.clamp(0.0, 1.0) - 1.0); x * x * ((s + 1.0) * x + s) + 1.0 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Face { Light, Regular, Bold, Awesome }
+
+struct Tex { panel: Sp, star: Option<Sp>, top: Option<Sp>, bottom: Option<Sp>, buttons: Vec<(Sp, Option<Sp>)>, cookie: Option<Sp>,
+    status: [Option<Sp>; 4], ranks: HashMap<u8, Sp>, modes: [Option<Sp>; 4], tab: Option<Sp>, mode_big: Option<Sp>, norecords: Option<Sp>,
+    forum: Option<Sp>, star2: Option<Sp>, /// `songselect-top` came from the built-in skin (then a black strip covers the top)
+    top_builtin: bool }
+
+/// Grouping tabs (the in-game branch): No Grouping, By Difficulty, By Artist, Recently Played, Collections
+/// (only when the virtual width is over 720).
+const TABS: [&str; 5] = ["SongSelection_NoGrouping", "SongSelection_ByDifficulty", "SongSelection_ByArtist", "SongSelection_RecentlyPlayed", "SongSelection_Collections"];
+const GROUP_BLUE: [f32; 3] = [146.0, 195.0, 230.0];
+const SORT_GREEN: [f32; 3] = [174.0, 210.0, 139.0];
+const CRIMSON: [f32; 3] = [220.0, 20.0, 60.0];
+
+pub struct SongSelect {
+    pub sets: Vec<Vec<Diff>>,
+    /// (set, difficulty)
+    pub sel: (usize, usize),
+    /// `SongSelectThumbnails`; `MenuParallax` (set by the caller each frame, the cfg can change while open)
+    pub thumbs: bool, pub parallax: bool,
+    tex: Tex, menu_bg: Arc<Image>,
+    fonts: HashMap<Face, fontdue::Font>,
+    text: HashMap<(Face, String, u32), Arc<Image>>,
+    images: HashMap<PathBuf, Option<Arc<Image>>>,
+    /// background shown (kept until the next one is decoded); the one being decoded off the game thread
+    bg: Arc<Image>, bg_load: Option<(PathBuf, mpsc::Receiver<Option<Arc<Image>>>)>,
+    /// the background replaced at `.1` (fading out under the new one); NaN = no swap yet
+    bg_old: Option<Arc<Image>>, bg_at: f64,
+    /// background darkness and the last draw's time
+    bg_dim: (f32, f64),
+    panels: HashMap<(usize, usize), Panel>,
+    /// scroll position (virtual units), velocity (units/ms), decay per ms; follow the selection (keyboard / click),
+    scroll: f64, vel: f64, decay: f64, follow: bool,
+    /// left-drag scrolling: (mouse y at the last move in px, ms since, moved > 80 px from the press point); press point
+    drag: Option<(f32, f64, bool)>, press: (f32, f32),
+    hovered: Option<Key>, hover_btn: [Option<f64>; 6],
+    /// keyboard cursor: a panel of another set that Up/Down moved to; Enter or ←/→ selects it
+    cursor: Option<Key>,
+    back: crate::back::BackButton,
+    /// (beat index, beat length) of the music, set by the caller each frame: drives the back chevron's heartbeat
+    pub beat: Option<(i64, f64)>,
+    prev_buttons: i32,
+    entered: f64, prev_t: f64,
+    inputs: Vec<Input>,
+    /// English `OsuString` table (the options panel's); a missing key shows the key
+    pub loc: HashMap<String, String>,
+    /// the cfg's sort (`TreeSortMode2`) `scan` sorted by
+    pub sort: String,
+    /// music clock, set by the caller each frame: (song ms, current timing point's offset, beat length); drives the big mode icon's and
+    /// the cookie's beat pulse and the star bursts
+    pub clock: Option<(f64, f64, f64)>,
+    /// star bursts (born, screen y, distance, rotation from → to); song time at the last update; xorshift state
+    stars: Vec<(f64, f32, f32, f32, f32)>, prev_song: f64, rng: u64,
+    /// search text; when the filter runs (300 ms after the last change); search mode on/off since;
+    /// matches of the last filter (None while "Searching...")
+    search: String, search_due: Option<f64>, search_on: (bool, f64), found: Option<usize>,
+    /// difficulties the search left visible, per set (empty: all)
+    vis: Vec<Vec<bool>>,
+    /// hover (on, since) of the tabs then the Group / Sort / ranking dropdown headers
+    ui_hov: [(bool, f64); 8],
+    /// leaderboard refresh: the selected difficulty changed at `lb_at`
+    lb_at: f64, lb_for: (usize, usize),
+    user: crate::menu::UserPanel,
+    /// Play started: wall ms and the big mode icon's alpha then; the screen only draws its outro from here
+    started: Option<(f64, f32)>,
+    /// ModManager's mods, set by the caller each frame; the mods text image (text, window height)
+    pub mods: i32, mods_img: Option<(String, usize, Option<Arc<Image>>)>,
+}
+
+impl SongSelect {
+    pub fn new(sets: Vec<Vec<Diff>>, skin: &SkinLookup, res: &[&Resources], start: usize) -> Option<Self> {
+        let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        let fonts = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
+            .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
+        let menu_bg = Arc::new(res.iter().find_map(|r| r.image_any("menu-background"))?);
+        let tex = Self::tex(skin)?;
+        let sel = (start.min(sets.len().saturating_sub(1)), 0);
+        Some(Self { sets, sel, thumbs: true, parallax: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.0, f64::NAN), text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
+            scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), hovered: None, hover_btn: [None; 6], cursor: None,
+            back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![],
+            loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
+            vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel,
+            // the user panel sits right of the options button (x after the buttons + 96, y 429)
+            user: crate::menu::UserPanel::new(skin, res, (0.0, 429.0)), started: None, mods: 0, mods_img: None })
+    }
+
+    fn tex(skin: &SkinLookup) -> Option<Tex> {
+        let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        Some(Tex {
+            panel: get("menu-button-background")?, star: get("star"), top: get("songselect-top"), bottom: get("songselect-bottom"),
+            buttons: ["mode", "mods", "random", "options"].iter().filter_map(|n| Some((get(&format!("selection-{n}"))?, get(&format!("selection-{n}-over"))))).collect(),
+            cookie: get("menu-osu"),
+            status: ["selection-ranked", "selection-approved", "selection-loved", "selection-question"].map(get),
+            ranks: [(0, "XH"), (1, "SH"), (2, "X"), (3, "S"), (4, "A"), (5, "B"), (6, "C"), (7, "D")].iter().filter_map(|&(g, n)| Some((g, get(&format!("ranking-{n}-small"))?))).collect(),
+            modes: ["osu", "taiko", "fruits", "mania"].map(|m| get(&format!("mode-{m}-small"))),
+            tab: get("selection-tab"), mode_big: get("mode-osu"), star2: get("star2"), norecords: get("selection-norecords"), forum: get("rank-forum"),
+            top_builtin: skin.find("songselect-top").is_some_and(|f| matches!(f.source, osm_assets::Source::Builtin)),
+        })
+    }
+
+    /// Another skin's sprites (Options > Skin), keeping the screen's state.
+    pub fn reskin(&mut self, skin: &SkinLookup, res: &[&Resources]) {
+        if let Some(t) = Self::tex(skin) { self.tex = t }
+        self.back = crate::back::BackButton::new(skin, res, true);
+        let pos = self.user.pos;
+        self.user = crate::menu::UserPanel::new(skin, res, pos);
+    }
+
+    /// Starting the map: stable switches to Play at once (`ChangeMode(Play, false, 1000)`, no black
+    /// fade) and keeps drawing this screen under the player for 1000 ms while its outro runs (`draw` after this call).
+    pub fn start_play(&mut self, now: f64) { self.started = Some((now, self.mode_alpha(now))) }
+    /// The outro is over (stable disposes the screen 1000 ms after the switch).
+    pub fn outro_done(&self, now: f64) -> bool { self.started.is_some_and(|(s, _)| now - s >= 1000.0) }
+
+    /// beat phase 0..1 of the music clock (1000 ms cycles without one)
+    fn beat_phase(&self, now: f64) -> f32 {
+        let (num, len) = match self.clock { Some((t, off, bl)) if t - off > 0.0 && bl > 0.0 => ((t - off) % bl, bl), _ => (now.rem_euclid(1000.0), 1000.0) };
+        (num / len) as f32
+    }
+    /// the big mode icon's alpha, set every frame until Play: (80 − 30·beat phase)/255
+    fn mode_alpha(&self, now: f64) -> f32 { (80.0 - 30.0 * self.beat_phase(now)) / 255.0 }
+
+    pub fn selected(&self) -> Option<&Diff> { self.sets.get(self.sel.0)?.get(self.sel.1) }
+
+    /// Rows top to bottom: a collapsed set is one row, the selected set one row per difficulty; sets / difficulties the search hid are left out.
+    fn rows(&self) -> Vec<Key> {
+        self.sets.iter().enumerate().flat_map(|(i, s)| {
+            let ds: Vec<usize> = (0..s.len()).filter(|&d| self.shown(i, d)).collect();
+            if ds.is_empty() { vec![] } else if i == self.sel.0 { ds.into_iter().map(|d| (i, Some(d))).collect() } else { vec![(i, None)] }
+        }).collect()
+    }
+
+    /// the panel showing row `k`: the difficulty, or the set's head when collapsed
+    fn pk(&self, k: Key) -> (usize, usize) { (k.0, k.1.unwrap_or_else(|| self.first_shown(k.0))) }
+
+    fn shown(&self, s: usize, d: usize) -> bool { self.vis.get(s).is_none_or(|v| v[d]) }
+    fn first_shown(&self, s: usize) -> usize { (0..self.sets[s].len()).find(|&d| self.shown(s, d)).unwrap_or(0) }
+    /// every visible (set, difficulty) in list order
+    fn order(&self) -> Vec<(usize, usize)> {
+        self.sets.iter().enumerate().flat_map(|(s, v)| (0..v.len()).map(move |d| (s, d))).filter(|&(s, d)| self.shown(s, d)).collect()
+    }
+
+    /// Typed text for the search box (stable's hidden text box): the filter runs 300 ms after the last change, meanwhile
+    /// "Searching..."; emptying the box resets the search.
+    pub fn search_input(&mut self, now: f64, typed: &str, backspace: bool) {
+        let old = self.search.clone();
+        if backspace { self.search.pop(); }
+        self.search.push_str(typed);
+        if self.search == old { return }
+        if self.search.is_empty() { return self.reset_search(now) }
+        self.search_due = Some(now + 300.0);
+        self.found = None;
+        // search mode on: the backdrop darkens and drops, the results line fades in
+        if !self.search_on.0 { self.search_on = (true, now) }
+    }
+
+    /// Everything visible again, the backdrop and results line go back.
+    fn reset_search(&mut self, now: f64) {
+        self.search.clear();
+        self.vis.clear();
+        self.cursor = None;
+        self.search_due = None;
+        self.follow = true;
+        if self.search_on.0 { self.search_on = (false, now) }
+    }
+
+    /// English text of an `OsuString` key
+    fn l(&self, k: &str) -> String { self.loc.get(k).cloned().unwrap_or_else(|| k.to_string()) }
+
+    /// Row y (content units) and the scroll range. +10 before, between and after the expanded difficulties.
+    fn row_ys(rows: &[Key]) -> (Vec<f64>, f64) {
+        let (mut gap, mut prev_exp, mut ys) = (0.0, None::<bool>, vec![]);
+        for (k, r) in rows.iter().enumerate() {
+            let exp = r.1.is_some();
+            if let Some(p) = prev_exp { if p || exp { gap += 10.0 } }
+            prev_exp = Some(exp);
+            ys.push(200.0 + gap + k as f64 * 48.0);
+        }
+        let range = gap + (rows.len().max(1) - 1) as f64 * 48.0;
+        (ys, range)
+    }
+
+    fn base_colour(&self, k: Key) -> [f32; 3] {
+        match k.1 { Some(d) if (k.0, d) == self.sel => WHITE, Some(_) => BLUE, None => if self.sets[k.0][0].played { ORANGE } else { PINK } }
+    }
+
+    /// the keyboard cursor's panel is brightened ×1.4
+    fn colour(&self, k: Key) -> [f32; 3] {
+        let c = self.base_colour(k);
+        if self.cursor == Some(k) { bright(c) } else { c }
+    }
+
+    /// panel background size (virtual)
+    fn panel_size(&self) -> (f32, f32) { let p = &self.tex.panel; (p.img.w as f32 / p.scale as f32 * 0.625, p.img.h as f32 / p.scale as f32 * 0.625) }
+
+    fn select(&mut self, to: (usize, usize), sounds: &mut Vec<&'static str>, action: &mut Action) {
+        self.cursor = None;
+        if to == self.sel { return }
+        if to.0 != self.sel.0 { sounds.push("select-expand"); *action = Action::Preview } else { sounds.push("select-difficulty") }
+        // stable: a difficulty that becomes visible starts where its set's head panel is (then eases to its row, fading in)
+        let from = self.panels.get(&(to.0, self.first_shown(to.0))).map(|p| (p.x, p.y));
+        self.sel = to;
+        if let Some((x, y)) = from { for d in 0..self.sets[to.0].len() { self.panels.entry((to.0, d)).or_insert(Panel::at(x, y)); } }
+        self.follow = true;
+    }
+
+    /// Bottom buttons (virtual rect, BottomLeft at (x, 480)): mode, mods, random, options (widescreen x 140).
+    fn button_rects(&self, vw: f32) -> Vec<[f32; 4]> {
+        let mut x = if vw > 640.0 { 140.0 } else { 120.0 };
+        self.tex.buttons.iter().enumerate().map(|(i, (b, _))| {
+            let (w, h) = (b.img.w as f32 / b.scale as f32 * 0.625, b.img.h as f32 / b.scale as f32 * 0.625);
+            let r = [x, 480.0 - h, x + w, 480.0];
+            x += if i == 0 { 57.6 } else { 48.0 };
+            r
+        }).collect()
+    }
+
+    /// Tab sprites (index, rect): tab i at (vw − 55 − 74·i, 41) with its origin at texel (70, 12) of the 1× texture
+    /// (right to left, built in the ctor).
+    fn tab_rects(&self, vw: f32) -> Vec<(usize, [f32; 4])> {
+        let Some(t) = &self.tex.tab else { return vec![] };
+        let (tw, th) = (t.img.w as f32 / t.scale as f32 * 0.625, t.img.h as f32 / t.scale as f32 * 0.625);
+        (0..if vw > 720.0 { 5 } else { 4 }).map(|i| { let x = vw - 55.0 - 74.0 * i as f32 - 70.0 * 0.625; (i, [x, 41.0 - 7.5, x + tw, 41.0 - 7.5 + th]) }).collect()
+    }
+
+    /// Group, Sort and ranking dropdown headers (x, y, width); a header box is (width + 2) × 15. Group sits left of the
+    /// "Sort" label: vw − 258 − its width; ranking at (5, 73.5), 190 wide.
+    fn drop_boxes(&mut self, vw: f32, h: f32) -> [(f32, f32, f32); 3] {
+        let sort_w = self.text_w(&self.l("SongSelection_Sort"), 22.0, false, h);
+        [(vw - 258.0 - sort_w, 18.0, 118.0), (vw - 130.0, 18.0, 118.0), (5.0, 73.5, 190.0)]
+    }
+
+    fn cookie_rect(&self, vw: f32, scale: f32) -> [f32; 4] {
+        let d = self.tex.cookie.as_ref().map_or(0.0, |c| c.img.w as f32 / c.scale as f32 * 0.625 * scale) / 2.0;
+        [vw - 40.0 - d, 450.0 - d, vw - 40.0 + d, 450.0 + d]
+    }
+
+    /// `keys`: ↑ ↓ (difficulty, crossing sets), ← → (set), `\n` play, `\x1b` back. `buttons`: raw held mouse buttons (the cursor expands on any;
+    /// bit 0 left, bit 1 right); `taken`: an overlay took the mouse, so no clicks here; `wheel` in notches (+ = up).
+    #[allow(clippy::too_many_arguments)]
+    pub fn update(&mut self, now: f64, mouse: (f32, f32), buttons: i32, wheel: f32, keys: &[char], (w, h): (usize, usize), taken: bool) -> (Vec<&'static str>, Action) {
+        let raw = buttons;
+        let buttons = if taken { 0 } else { buttons };
+        let r = h as f32 / 480.0;
+        let vw = w as f32 / r;
+        // `m` is for hover / hit tests: an overlay that has the mouse (volume knob, options panel, ...) leaves nothing here hovered
+        let m = if taken { (1e9, 1e9) } else { (mouse.0 / r, mouse.1 / r) };
+        if self.prev_t.is_nan() { self.prev_t = now; self.entered = now }
+        let dt = (now - self.prev_t).clamp(0.0, 100.0);
+        self.prev_t = now;
+        let frames = (dt / (1000.0 / 60.0)) as f32;
+        let (mut sounds, mut action) = (vec![], Action::None);
+        self.inputs.push(Input { t: now as i32, x: mouse.0, y: mouse.1, keys: raw });
+        let cut = self.inputs.partition_point(|i| (i.t as f64) < now - 700.0);
+        self.inputs.drain(..cut.saturating_sub(1));
+        if self.sets.is_empty() { return (sounds, if keys.contains(&'\x1b') { Action::Back } else { Action::None }) }
+        let (pressed, released) = (buttons & !self.prev_buttons, self.prev_buttons & !buttons);
+        self.prev_buttons = buttons;
+        // the search filter, once typing paused for 300 ms
+        if self.search_due.is_some_and(|t| now >= t) {
+            self.search_due = None;
+            let t = terms(&self.search.to_lowercase());
+            self.vis = self.sets.iter().map(|s| s.iter().map(|d| matches(d, &t)).collect()).collect();
+            self.cursor = None;
+            let order = self.order();
+            self.found = Some(order.len());
+            // all matches in one set: select its first match unless the selection is a visible difficulty of that set (`flag3`; never the
+            // list's very first map, `num2 > 0`)
+            if let Some(&f) = order.first().filter(|f| order.iter().all(|o| o.0 == f.0)) {
+                if f != (0, 0) && (!self.shown(self.sel.0, self.sel.1) || self.sel.0 != f.0) { self.select(f, &mut sounds, &mut action) }
+            }
+            self.follow = true;
+        }
+        let order = self.order();
+        for &k in keys {
+            let sel = self.sel;
+            // with the cursor on a panel, Enter / ← / → select it (expanding its set) instead of playing / changing set
+            let pick = self.cursor.map(|c| (c.0, c.1.unwrap_or_else(|| self.first_shown(c.0))));
+            let to = match k {
+                'd' | 'u' | 'r' | 'l' if order.is_empty() => None,
+                // Up / Down: one visible row from the cursor (else the selection), wrapping; a
+                // difficulty of the selected set is selected, a panel of another set only gets the cursor ("menuclick")
+                'd' | 'u' => {
+                    let rows = self.rows();
+                    let cur = self.cursor.or(Some((sel.0, Some(sel.1)))).and_then(|c| rows.iter().position(|&r| r == c));
+                    let n = rows.len();
+                    let i = match cur { Some(i) => if k == 'd' { (i + 1) % n } else { (i + n - 1) % n }, None => if k == 'd' { 0 } else { n - 1 } };
+                    match rows[i] {
+                        (s, Some(d)) => Some((s, d)),
+                        r => { self.cursor = Some(r); self.follow = true; sounds.push("menuclick"); None }
+                    }
+                }
+                'r' | 'l' if pick.is_some() => pick,
+                'r' => Some(*order.iter().find(|o| o.0 > sel.0).unwrap_or(&order[0])),
+                'l' => { let p = order.iter().rev().find(|o| o.0 < sel.0).or(order.last()).map_or(0, |o| o.0); order.iter().find(|o| o.0 == p).copied() }
+                '\n' if pick.is_some() => pick,
+                '\n' => { sounds.push("menuhit"); action = Action::Play; None }
+                // Esc ends a search first (`Keys.Escape`)
+                '\x1b' if self.search_on.0 => { self.reset_search(now); None }
+                '\x1b' => { sounds.push("menuback"); action = Action::Back; None }
+                '\u{F003}' => { action = Action::Options; None }
+                '\u{F001}' => { sounds.push("click-short-confirm"); action = Action::Mods; None }
+                _ => None,
+            };
+            if let Some(to) = to { self.select(to, &mut sounds, &mut action) }
+        }
+        // wheel: ±0.4·(1 + min(|v|/2, 5)) per notch, decay 0.994, stops following
+        if wheel != 0.0 && !taken {
+            for _ in 0..wheel.abs().round().max(1.0) as i32 { self.vel -= wheel.signum() as f64 * 0.4 * (1.0 + (self.vel.abs() / 2.0).min(5.0)) }
+            self.decay = 0.994;
+            self.follow = false;
+        }
+        let rows = self.rows();
+        let (ys, range) = Self::row_ys(&rows);
+        let (pw, ph) = self.panel_size();
+        // chrome: back button, bottom buttons, cookie (hover sounds / fades; clicks)
+        let inside = |r: [f32; 4]| m.0 >= r[0] && m.0 < r[2] && m.1 >= r[1] && m.1 < r[3];
+        let (back_hov, back_click) = self.back.update(now, m, pressed & 1 != 0, self.beat, &mut sounds);
+        let mut chrome = back_hov;
+        let rects = self.button_rects(vw);
+        for (i, rc) in rects.iter().enumerate() {
+            let hov = inside(*rc);
+            chrome |= hov;
+            if hov != self.hover_btn[i].is_some() { self.hover_btn[i] = hov.then_some(now); if hov { sounds.push("click-short") } }
+        }
+        let cookie_hov = inside(self.cookie_rect(vw, 0.55));
+        if cookie_hov != self.hover_btn[5].is_some() { self.hover_btn[5] = cookie_hov.then_some(now) }
+        chrome |= cookie_hov;
+        // tabs and dropdown headers: hover sound and colour only (shortcut: grouping, sorting and ranking type can't be changed here; the
+        // sets are sorted by the cfg's TreeSortMode2 when scanned)
+        let mut ui: Vec<(usize, [f32; 4])> = self.tab_rects(vw);
+        ui.extend(self.drop_boxes(vw, h as f32).iter().enumerate().map(|(j, &(x, y, bw))| (5 + j, [x, y, x + bw + 2.0, y + 15.0])));
+        let over_ui = ui.iter().filter(|e| inside(e.1)).map(|e| e.0).min();
+        for k in 0..self.ui_hov.len() {
+            let on = over_ui == Some(k);
+            if on != self.ui_hov[k].0 { self.ui_hov[k] = (on, now); if on { sounds.push("click-short") } }
+        }
+        chrome |= over_ui.is_some();
+        self.user.pos.0 = if vw > 640.0 { 140.0 } else { 120.0 } + 57.6 + 48.0 * 4.0;
+        chrome |= self.user.update(now, m, pressed & 1 != 0, &mut sounds);
+        if self.sel != self.lb_for || self.lb_at.is_nan() { (self.lb_for, self.lb_at) = (self.sel, now) }
+        if pressed & 1 != 0 {
+            if back_click { action = Action::Back }
+            else if cookie_hov { sounds.push("menuhit"); action = Action::Play }
+            else if rects.get(3).is_some_and(|r| inside(*r)) { sounds.push("click-short-confirm"); action = Action::Options }
+            else if rects.get(1).is_some_and(|r| inside(*r)) { sounds.push("click-short-confirm"); action = Action::Mods }
+            else if rects.get(2).is_some_and(|r| inside(*r)) && !order.is_empty() {
+                let mut seed = now.to_bits() ^ 0x9E37_79B9_7F4A_7C15;
+                seed ^= seed >> 33;
+                let to = order[(seed.wrapping_mul(0xff51afd7ed558ccd) >> 33) as usize % order.len()].0;
+                self.select((to, self.first_shown(to)), &mut sounds, &mut action);
+            }
+        }
+        // left drag scrolls: the content follows the mouse; on release the velocity is damped if the mouse rested > 66 ms
+        if pressed & 1 != 0 && !chrome { self.drag = Some((mouse.1, 0.0, false)); self.press = mouse; self.follow = false }
+        if let Some((py, acc, moved)) = &mut self.drag {
+            if buttons & 1 != 0 {
+                *acc += dt;
+                *moved |= (mouse.0 - self.press.0).hypot(mouse.1 - self.press.1) > 80.0;
+                let d = ((*py - mouse.1) / r) as f64;
+                if dt > 0.0 && d != 0.0 {
+                    let v = d / *acc;
+                    let k = if v.signum() == -self.vel.signum() || v.abs() > self.vel.abs() { 0.9f64 } else { 0.95 }.powf(*acc);
+                    self.vel = self.vel * k + (1.0 - k) * v;
+                    self.decay = if self.vel == 0.0 { 0.5 } else { (0.996 - 0.002 / self.vel.abs()).max(0.5) };
+                    self.scroll += d;
+                    *acc = 0.0;
+                }
+                *py = mouse.1;
+            } else {
+                self.vel *= 0.95f64.powf((*acc - 66.0).max(0.0));
+                let moved = *moved;
+                self.drag = None;
+                // a click (no drag) on a panel: select it, or play the selected difficulty
+                if released & 1 != 0 && !moved {
+                    if let Some(k) = self.hovered {
+                        let to = (k.0, k.1.unwrap_or_else(|| self.first_shown(k.0)));
+                        if k.1.is_some() && to == self.sel { sounds.push("menuhit"); action = Action::Play } else { self.select(to, &mut sounds, &mut action) }
+                    }
+                }
+            }
+        }
+        // right button: absolute scroll to the mouse height
+        let right = buttons & 2 != 0 && !chrome;
+        let aim = |s: &mut Self, frac: f64, d: f64| { s.decay = d; s.vel = -((frac * range) - s.scroll) * d.ln() };
+        if right {
+            let f = ((mouse.1 - 70.0 * r) / (h as f32 - 150.0 * r)).clamp(0.0, 1.0) as f64;
+            aim(self, f, 0.992);
+        } else if self.drag.is_none() && (self.follow || mouse.0 / r < 200.0) {
+            // follow the selection to 220 from the top
+            if let Some(i) = rows.iter().position(|&k| Some(k) == self.cursor.or(Some((self.sel.0, Some(self.sel.1))))) {
+                let target = if range > 0.0 { (ys[i] - 220.0).max(0.0) / range } else { 0.0 };
+                // on entry the scroll is placed directly
+                if now - self.entered < 1.0 { self.scroll = target * range; self.vel = 0.0 } else { aim(self, target, 0.992) }
+            }
+        }
+        if self.drag.is_none() {
+            let v0 = self.vel;
+            self.vel *= self.decay.powf(dt);
+            if v0 != self.vel { self.scroll += (self.vel - v0) / self.decay.ln() }
+            if self.vel.abs() < 0.01 { self.vel = 0.0; self.decay = 0.996 }
+        }
+        self.scroll = self.scroll.clamp(0.0, range);
+        let rest = if self.vel != 0.0 { -self.vel / self.decay.ln() } else { 0.0 };
+        // hover: the top-most panel under the mouse; not while scrolling by drag
+        let over = if self.drag.is_some_and(|d| d.2) || right || chrome { None } else {
+            rows.iter().rev().copied().find(|k| self.panels.get(&self.pk(*k)).is_some_and(|p| m.0 >= p.x && m.0 < p.x + pw && (m.1 - (p.y - self.scroll as f32)).abs() < ph / 2.0))
+        };
+        if over != self.hovered {
+            if let Some(k) = over {
+                sounds.push("menuclick");
+                let c = self.colour(k);
+                let pk = self.pk(k);
+                if let Some(p) = self.panels.get_mut(&pk) { p.col = (lighten(c, 0.3), c, now, 1000.0) }
+            }
+            self.hovered = over;
+        }
+        let hov_i = over.and_then(|k| rows.iter().position(|&r| r == k));
+        // panel targets and easing: x 0.95^frames, y 0.875^frames
+        let entering = now - self.entered < 1.0;
+        for (i, &k) in rows.iter().enumerate() {
+            let ty = ys[i] as f32 + match hov_i { Some(hi) if hi < i => 10.0, Some(hi) if hi > i => -10.0, _ => 0.0 };
+            let (c, base) = (self.colour(k), self.base_colour(k));
+            let pk = self.pk(k);
+            let p = self.panels.entry(pk).or_insert_with(|| Panel::at(f32::NAN, ty));
+            if p.born.is_nan() { p.born = now; p.col = (c, c, f64::MIN, 0.0) }
+            if k.1.is_some() { if p.exp.is_nan() { p.exp = now } } else { p.exp = f64::NAN }
+            let sy = p.y - self.scroll as f32 + rest as f32;
+            let tx = vw - 340.0 + ((sy / 480.0 - 0.5).abs() * 75.0).min(200.0) - if k.1.is_some() { 50.0 } else { 0.0 } - if Some(i) == hov_i { 45.0 } else { 0.0 };
+            // entering song select: panels start 500 to the right on the screen's centre line
+            if p.x.is_nan() { if entering { p.x = tx + 500.0; p.y = 240.0 + self.scroll as f32 } else { p.x = tx; p.y = ty } }
+            p.x = tx - (tx - p.x) * 0.95f32.powf(frames);
+            p.y = ty - (ty - p.y) * 0.875f32.powf(frames);
+            // colour changes fade over 300 ms
+            // the cursor's brightening comes and goes over 50 ms
+            if p.col.1 != c { let d = if c != base || p.col.1 == bright(base) { 50.0 } else { 300.0 }; let cur = col_at(&p.col, now); p.col = (cur, c, now, d) }
+        }
+        // panels whose row disappeared (the other difficulties of a collapsed set, search) vanish at once: stable starts a FadeOut(200) on
+        // them, but the carousel rebuilds its sprite list every frame from the visible panels only (cleared,
+        // then refilled per visible panel), so it never shows; the panels below slide up into their place
+        let keep: std::collections::HashSet<(usize, usize)> = rows.iter().map(|&k| self.pk(k)).collect();
+        self.panels.retain(|k, _| keep.contains(k));
+        // star bursts: every frame the song time moved and sits within min(100, beat / 10) ms after a beat 300 ms
+        // ahead (beats over 150 ms), 5 `star2` start at the selected panel's height ± 20 off the right edge
+        if let Some((t, off, bl)) = self.clock {
+            let y = self.panels.get(&self.sel).map(|p| p.y - self.scroll as f32);
+            if let Some(y) = y.filter(|_| t != self.prev_song && bl > 150.0 && (t + 300.0 - off).abs() % bl < (bl / 10.0).min(100.0)) {
+                for _ in 0..5 {
+                    let mut f = || { self.rng ^= self.rng << 13; self.rng ^= self.rng >> 7; self.rng ^= self.rng << 17; (self.rng >> 11) as f32 / (1u64 << 53) as f32 };
+                    let (dy, dx, r0, r1) = (f() * 40.0 - 20.0, 140.0 + f() * 760.0, f() * 4.0 - 2.0, f() * 4.0 - 2.0);
+                    self.stars.push((now, y + dy, dx, r0, r1));
+                }
+            }
+            self.prev_song = t;
+        }
+        self.stars.retain(|s| now - s.0 < 1000.0);
+        (sounds, action)
+    }
+
+    /// `s` rendered once at `px`, cached.
+    fn text_img(&mut self, face: Face, s: &str, px: f32) -> Option<Arc<Image>> {
+        let key = (face, s.to_string(), (px * 4.0) as u32);
+        if let Some(i) = self.text.get(&key) { return Some(i.clone()) }
+        let img = Arc::new(text_image(self.fonts.get(&face)?, s, px)?);
+        self.text.insert(key, img.clone());
+        Some(img)
+    }
+
+    /// Aller Light from 20 pt, Aller below, Aller Bold when bold
+    fn face(bold: bool, size: f32, h: f32) -> Face { if bold { Face::Bold } else if size * h / 768.0 >= 20.0 { Face::Light } else { Face::Regular } }
+
+    /// width (virtual) of `s` drawn by `text`
+    fn text_w(&mut self, s: &str, size: f32, bold: bool, h: f32) -> f32 {
+        self.text_img(Self::face(bold, size, h), s, size * h / 768.0 * 4.0 / 3.0).map_or(0.0, |i| i.w as f32 * 480.0 / h)
+    }
+
+    /// pSpriteText of stable `size` at virtual (x, y), origin (ax, ay) of its box.
+    #[allow(clippy::too_many_arguments)]
+    fn text(&mut self, cv: &mut Canvas, s: &str, size: f32, bold: bool, x: f32, y: f32, anchor: (f32, f32), rgb: [f32; 3], alpha: f32) {
+        self.text_in(cv, Self::face(bold, size, cv.h as f32), s, size, x, y, anchor, rgb, alpha)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text_in(&mut self, cv: &mut Canvas, face: Face, s: &str, size: f32, x: f32, y: f32, (ax, ay): (f32, f32), rgb: [f32; 3], alpha: f32) {
+        if s.is_empty() || alpha <= 0.0 { return }
+        let h = cv.h as f32;
+        let pt = size * h / 768.0;
+        let Some(img) = self.text_img(face, s, pt * 4.0 / 3.0) else { return };
+        let (iw, ih, r) = (img.w as f32, img.h as f32, h / 480.0);
+        cv.cmds.push(Cmd::Sprite { img, cx: (x * r - iw * ax).round() + iw / 2.0, cy: (y * r - ih * ay).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: rgb.map(|v| v / 255.0), alpha, additive: false });
+    }
+
+
+    fn image(&mut self, p: &Path) -> Option<Arc<Image>> { self.images.entry(p.to_path_buf()).or_insert_with(|| decode_file(p)).clone() }
+
+    /// The selected map's background, decoded on a background thread like stable's loader (the load runs
+    /// off the game thread, a newer request makes older results stale, the old background stays up until the new one is in).
+    fn background(&mut self, now: f64) -> Arc<Image> {
+        let old = self.bg.clone();
+        let new = self.background_inner();
+        if !Arc::ptr_eq(&old, &new) { (self.bg_old, self.bg_at) = (Some(old), now) }
+        new
+    }
+
+    fn background_inner(&mut self) -> Arc<Image> {
+        let Some(want) = self.selected().and_then(|d| d.bg.clone()) else { self.bg = self.menu_bg.clone(); return self.bg.clone() };
+        if !self.images.contains_key(&want) {
+            if self.bg_load.as_ref().is_none_or(|l| l.0 != want) {
+                let (tx, rx) = mpsc::channel();
+                let p = want.clone();
+                std::thread::spawn(move || { let _ = tx.send(decode_file(&p)); });
+                self.bg_load = Some((want.clone(), rx));
+            }
+            let Some(img) = self.bg_load.as_ref().and_then(|l| l.1.try_recv().ok()) else { return self.bg.clone() };
+            self.images.insert(want.clone(), img);
+            self.bg_load = None;
+        }
+        self.bg = self.images[&want].clone().unwrap_or_else(|| self.menu_bg.clone());
+        self.bg.clone()
+    }
+
+    pub fn draw(&mut self, now: f64, (w, h): (usize, usize), sprites: &Sprites) -> Canvas {
+        let r = h as f32 / 480.0;
+        let vw = w as f32 / r;
+        let mut cv = Canvas::new(w, h, 0);
+        // background swap: once the new one is loaded it fades in over 50 ms
+        // *underneath* (depth 0.8 − time/1e7 shrinks with time), the old one fades out over 250 ms on top
+        // and is then dropped
+        let bg = self.background(now);
+        let age = now - self.bg_at;
+        if age >= 250.0 { self.bg_old = None }
+        // darkness eases to 1 − brightness (0.6, reset on every mode change) by Δ·min(1, frame ratio)·0.04 a frame,
+        // snapping within 0.001; sprites draw as colour·(1 − darkness)
+        // shortcut: starts from the menu's 0, entering from gameplay would start at the player's dim
+        let (d, last) = &mut self.bg_dim;
+        let diff = 0.4 - *d;
+        *d = if diff.abs() > 0.001 { *d + diff * ((now - *last) / (1000.0 / 60.0)).max(0.0).min(1.0) as f32 * 0.04 } else { 0.4 };
+        *last = now;
+        let tint = [1.0 - *d; 3];
+        // parallax of the global background manager (on again after every mode change, only the player
+        // turns it off): offset (mouse − centre) / ratio / 180 field units, drawn at pos − offset, and VectorScale 1.01 to keep the edges covered
+        let (px, py, ps) = match self.inputs.last() {
+            Some(i) if self.parallax => ((i.x - w as f32 / 2.0) / 180.0, (i.y - h as f32 / 2.0) / 180.0, 1.01),
+            _ => (0.0, 0.0, 1.0),
+        };
+        let cover = |cv: &mut Canvas, img: &Arc<Image>, alpha: f32| {
+            let s = (w as f32 / img.w as f32).max(h as f32 / img.h as f32) * ps;
+            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: w as f32 / 2.0 - px, cy: h as f32 / 2.0 - py, w: img.w as f32 * s, h: img.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha, additive: false });
+        };
+        // the background is global in stable: during the outro the player's own one is underneath
+        let out = self.started.map(|(s, a0)| ((now - s).max(0.0), a0));
+        if out.is_none() {
+            cover(&mut cv, &bg, if self.bg_old.is_some() { (age / 50.0).clamp(0.0, 1.0) as f32 } else { 1.0 });
+            if let Some(o) = &self.bg_old { cover(&mut cv, o, 1.0 - (age / 250.0) as f32) }
+        }
+        // the play mode's big icon in the middle (depth 0.12, additive, colour (255,255,255,70)): alpha (80 − 30·beat phase)/255
+        // every frame, × the colour's alpha 70/255 (pSprite multiplies it when 0 < A < 255).
+        // On Play: FadeColour → SkyBlue over 1000 ms (A 70 → 255 too, so it brightens while fading), FadeOut 1000,
+        // Scale 1 → 2 (out) and Rotation 0 → 1 rad (in) over 4000.
+        let beat = self.beat_phase(now);
+        if let Some(m) = self.tex.mode_big.clone() {
+            let (rgb, alpha, scale, ang) = match out {
+                None => (WHITE, self.mode_alpha(now) * 70.0 / 255.0, 1.0, 0.0),
+                Some((dt, a0)) => {
+                    let (p, q) = ((dt / 1000.0).min(1.0) as f32, (dt / 4000.0).min(1.0) as f32);
+                    let a = 70.0 + 185.0 * p;
+                    (lerp_c(WHITE, [135.0, 206.0, 235.0], p), a0 * (1.0 - p) * if a < 255.0 { a / 255.0 } else { 1.0 }, 1.0 + crate::skinned::ease_out(q), q * q)
+                }
+            };
+            let n = cv.cmds.len();
+            put_add(&mut cv, &m, vw / 2.0, 240.0, (0.5, 0.5), scale, rgb, alpha, r);
+            if let Some(Cmd::Sprite { ang: a, .. }) = cv.cmds.get_mut(n) { *a = ang }
+        }
+        // stars (same layer, depth 0.111, additive): field 8 from x −100 to −100 + distance (so leftwards from off the right edge), scale 0.8 · 1 → 2,
+        // alpha 1 → 0, rotation, all over 1000 ms easing out
+        if let Some(st) = self.tex.star2.clone() {
+            for &(born, y, dx, r0, r1) in &self.stars {
+                let e = crate::skinned::ease_out(((now - born) / 1000.0) as f32);
+                let k = 0.625 * 0.8 * (1.0 + e) / st.scale as f32 * r;
+                let (sw, sh) = (st.img.w as f32 * k, st.img.h as f32 * k);
+                cv.cmds.push(Cmd::Sprite { img: st.img.clone(), cx: (vw + 100.0 - dx * e) * r, cy: y * r, w: sw, h: sh, ang: r0 + (r1 - r0) * e, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0 - e, additive: true });
+            }
+        }
+        // outro: carousel and leaderboard FadeOut(500)
+        let fade500 = out.map_or(1.0, |(dt, _)| 1.0 - (dt / 500.0).min(1.0) as f32);
+        let scroll = self.scroll as f32;
+        let rows = self.rows();
+        let range = Self::row_ys(&rows).1;
+        for k in rows {
+            let pk = self.pk(k);
+            let Some(mut p) = self.panels.get(&pk).copied() else { continue };
+            let sel = k.1.is_some_and(|d| (k.0, d) == self.sel);
+            self.draw_panel(&mut cv, now, k, &mut p, scroll, fade500, sel, vw, true);
+            if let Some(q) = self.panels.get_mut(&pk) { q.thumb = p.thumb }
+        }
+        // leaderboard: offline, stable forces Local Ranking (false); with no local scores it shows
+        // `selection-norecords` at (118, 170), fading in and moving 30 down over 400 ms.
+        // shortcut: local scores from scores.db are not listed (the port writes none); upgrade with the score rows.
+        let lb = ((now - self.lb_at) / 400.0).clamp(0.0, 1.0) as f32;
+        if let Some(n) = self.tex.norecords.clone() { put(&mut cv, &n, 118.0, 170.0 + 30.0 * crate::skinned::ease_out(lb), (0.5, 0.5), 1.0, WHITE, lb * fade500, r) }
+        let chrome = cv.cmds.len();
+        self.draw_mods(&mut cv);
+        // the screen's sprites, by depth: black strip behind the top bar (built-in top only, depth 0), search backdrop (0.69), bars (0.7)
+        if self.tex.top_builtin { cv.rect(0.0, 0.0, w as f32, 60.625 * r - 10.0 * r, [0.0; 3], 1.0, false) }
+        self.draw_search_bg(&mut cv, now, vw);
+        // top / bottom bars: top TopLeft at (0,0) (its right part stretched past 1365 px wide), bottom stretched to the width
+        if let Some(t) = self.tex.top.clone() { put(&mut cv, &t, 0.0, 0.0, (0.0, 0.0), 1.0, WHITE, 1.0, r) }
+        if let Some(b) = self.tex.bottom.clone() {
+            let bh = b.img.h as f32 / b.scale as f32 * 0.625;
+            cv.cmds.push(Cmd::Sprite { img: b.img.clone(), cx: w as f32 / 2.0, cy: (480.0 - bh / 2.0) * r, w: w as f32, h: bh * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
+        }
+        self.draw_info(&mut cv, now);
+        self.draw_search_text(&mut cv, now, vw);
+        self.draw_tabs(&mut cv, now, vw);
+        // scrollbar (moved): 3 wide at the right edge, track y 73..403 black α128, thumb 20 high at 73 + 310·progress
+        let f = if range > 0.0 { (self.scroll / range).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        // (outro: FadeOut(100))
+        let fade100 = out.map_or(1.0, |(dt, _)| 1.0 - (dt / 100.0).min(1.0) as f32);
+        cv.rect((vw - 3.0) * r, 73.0 * r, w as f32, 403.0 * r, [0.0; 3], 128.0 / 255.0 * fade100, false);
+        cv.rect((vw - 3.0) * r, (73.0 + 310.0 * f) * r, w as f32, (93.0 + 310.0 * f) * r, [255.0; 3], fade100, false);
+        // osmium! cookie, field 8 (40, 450) from the right, pulsing over each beat (OutQuad; 1000 ms cycles without a beat): one
+        // shrinks 0.45 → 0.4, a copy grows 0.45 → 0.49 fading 0.7 → 0; the hover one at 0.55 (fade 0.01 → 1, 100 ms)
+        if let Some(c) = self.tex.cookie.clone() {
+            let q = |a: f32, b: f32| a + (b - a) * crate::skinned::ease_out(beat);
+            put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), q(0.45, 0.4), WHITE, 1.0, r);
+            put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), q(0.45, 0.49), WHITE, q(0.7, 0.0), r);
+            if let Some(t) = self.hover_btn[5] { put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), 0.55, WHITE, ((now - t) / 100.0).clamp(0.01, 1.0) as f32, r) }
+        }
+        // bottom buttons with their hover sprites (fade 0.01 → 1 over 100 ms)
+        let rects = self.button_rects(vw);
+        for (i, rc) in rects.iter().enumerate() {
+            let (b, over) = self.tex.buttons[i].clone();
+            put(&mut cv, &b, rc[0], 480.0, (0.0, 1.0), 1.0, WHITE, 1.0, r);
+            if let (Some(o), Some(t)) = (over, self.hover_btn[i]) { put(&mut cv, &o, rc[0], 480.0, (0.0, 1.0), 1.0, WHITE, ((now - t) / 100.0).clamp(0.01, 1.0) as f32, r) }
+        }
+        // forum button (`rank-forum`, Centre (214, 81)): fades in over 300 ms when the map has a beatmap id
+        if let (Some(fb), Some(d)) = (self.tex.forum.clone(), self.selected()) {
+            if d.ids[0] != 0 { put(&mut cv, &fb, 214.0, 81.0, (0.5, 0.5), 1.0, WHITE, ((now - self.lb_at) / 300.0).clamp(0.0, 1.0) as f32, r) }
+        }
+        // the play mode's small icon on the Mode button (field 12, Centre (button x + 28.8, 35) from the bottom), ScaleTo 0 → 1 over 1000 ms OutElastic
+        if let (Some(m), Some(b)) = (self.tex.modes[0].clone(), rects.first()) {
+            put_add(&mut cv, &m, b[0] + 28.8, 445.0, (0.5, 0.5), crate::back::out_elastic(((now - self.entered) / 1000.0) as f32), WHITE, 1.0, r)
+        }
+        self.draw_drops(&mut cv, now, vw);
+        self.user.draw(&mut cv, now, r);
+        self.back.draw(&mut cv, now, 1.0);
+        if let Some((dt, _)) = out {
+            // the main sprite manager's sprites: MoveToRelative (0, ±110) over 800 ms, easing out, up when
+            // above y 240, down below. Those are the bars, buttons, texts, cookie, back button and user panel.
+            // shortcut: decided per draw command by its centre, stable uses each sprite's position
+            slide(&mut cv.cmds[chrome..], 110.0 * crate::skinned::ease_out((dt / 800.0) as f32) * r, 240.0 * r);
+            return cv // the player draws its own cursor
+        }
+        draw_cursor_inputs(&mut cv, sprites, &self.inputs, now as i32, r, |x, y| (x, y));
+        cv
+    }
+
+    /// One carousel panel for row `k` at `scroll`, alpha × `mul`; `live`: on screen (advances its thumbnail timer).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_panel(&mut self, cv: &mut Canvas, now: f64, k: Key, p: &mut Panel, scroll: f32, mul: f32, selected: bool, vw: f32, live: bool) {
+        let r = cv.h as f32 / 480.0;
+        let (x, y) = (p.x, p.y - scroll);
+        if !(-40.0..520.0).contains(&y) || x > vw || mul <= 0.0 { return }
+        let (fade, col, stars_at) = (((now - p.born) / 200.0).clamp(0.0, 1.0) as f32 * mul, col_at(&p.col, now), p.exp);
+        let a = if selected { 220.0 } else { 240.0 } / 255.0;
+        put(cv, &self.tex.panel, x, y, (0.0, 0.5), 1.0, col, a * fade, r);
+        let d = &self.sets[k.0][k.1.unwrap_or_else(|| self.first_shown(k.0))];
+        let (thumb, title, by, version, stars, grade, mode) = (d.thumb.clone(), d.title.clone(), format!("{} // {}", d.artist, d.creator), d.version.clone(), d.stars, d.grade, d.mode);
+        let num2 = if self.thumbs && thumb.is_some() { 75.0 } else { 5.0 };
+        // thumbnail = stable's web sprite (its texture getter): loaded only once drawn for 500 ms (draws < 200 ms apart add
+        // up, a longer gap restarts), so scrolling past panels loads nothing; it fades in over 400 ms (the panel's load callback)
+        let loaded = if self.thumbs && thumb.is_some() { let t = &mut p.thumb; if live { let gap = now - t[0];
+            t[1] = if gap < 200.0 { t[1] + gap } else { 0.0 }; t[0] = now; if t[1] >= 500.0 && t[2].is_nan() { t[2] = now } } t[2] } else { f64::NAN };
+        if !loaded.is_nan() { if let Some(img) = thumb.and_then(|t| self.image(&t)) {
+            // thumbnail: CentreLeft (5.2, 0.25), 1.425 × 0.5 for the large one; additive (50,50,50) until its set is
+            // expanded, then normal blending fading to white (300 ms),
+            let lit = if k.1.is_some() { ((now - p.exp) / 300.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            let g = 50.0 + 205.0 * lit;
+            let sz = 0.625 * 1.425 * 0.5;
+            let (tw, th) = (img.w as f32 * sz * r, img.h as f32 * sz * r);
+            cv.cmds.push(Cmd::Sprite { img, cx: (x + 5.2) * r + tw / 2.0, cy: (y + 0.25) * r, w: tw, h: th, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [g / 255.0; 3], alpha: fade * ((now - loaded) / 400.0).clamp(0.0, 1.0) as f32, additive: k.1.is_none() });
+        } }
+        // icons: rank (grade) and mode (non-osmium! maps) on expanded difficulties; they push the text right
+        let mode_icon = k.1.is_some() && mode != 0;
+        let rank = if k.1.is_some() { self.tex.ranks.get(&grade).cloned() } else { None };
+        let shift = 5.0 + if mode_icon || rank.is_some() { 20.0 } else { 3.0 };
+        if mode_icon { if let Some(sp) = self.tex.modes.get(mode as usize).cloned().flatten() { put(cv, &sp, x + 5.0 + num2 + 1.0, y - 13.0, (0.0, 0.5), 0.8, WHITE, fade, r) } }
+        if let Some(sp) = rank { put(cv, &sp, x + 5.0 + num2 - 1.0, y + if mode_icon { 14.0 } else { 0.0 }, (0.0, 0.5), 1.0, WHITE, fade, r) }
+        // text: inactive white; on expanded, unselected difficulties title and artist are at alpha 50; the selected panel is black
+        let (tc, faded) = if selected { ([0.0; 3], 1.0) } else if k.1.is_some() { (WHITE, 50.0 / 255.0) } else { (WHITE, 1.0) };
+        self.text(cv, &title, 16.0, false, x + num2 + shift, y - 16.0, (0.0, 0.5), tc, fade * faded);
+        self.text(cv, &by, 12.0, false, x + num2 + 1.0 + shift, y - 4.0, (0.0, 0.5), tc, fade * faded);
+        if k.1.is_some() {
+            self.text(cv, &version, 12.0, true, x + num2 + 1.0 + shift, y + 7.0, (0.0, 0.5), tc, fade);
+            if let Some(star) = self.tex.star.clone() { draw_stars(cv, &star, x + shift + num2, y + 18.0, stars.unwrap_or(0.0), now - stars_at, tc, fade, r) }
+        }
+    }
+
+    /// Search mode animation: (backdrop alpha, backdrop y, results line alpha). On: alpha 0.4 → 0.95 over 300 ms,
+    /// y 46 → 54 over 200 ms (out), results fade in over 300; off: back over 200 ms.
+    fn search_anim(&self, now: f64) -> (f32, f32, f32) {
+        let (on, t) = self.search_on;
+        let p = |d: f64| ((now - t) / d).clamp(0.0, 1.0) as f32;
+        let e = crate::skinned::ease_out(p(200.0));
+        if on { (0.4 + 0.55 * p(300.0), 46.0 + 8.0 * e, p(300.0)) } else { (0.95 - 0.55 * p(200.0), 54.0 - 8.0 * e, 1.0 - p(200.0)) }
+    }
+
+    /// Search backdrop: `menu-button-background`, field 8 (top right) Centre at (14, y), black.
+    fn draw_search_bg(&mut self, cv: &mut Canvas, now: f64, vw: f32) {
+        let (a, y, _) = self.search_anim(now);
+        let p = self.tex.panel.clone();
+        put(cv, &p, vw - 14.0, y, (0.5, 0.5), 1.0, [0.0; 3], a, cv.h as f32 / 480.0);
+    }
+
+    /// "Search:" GreenYellow 13 pt bold at field 8 (220, 54), the text box (bold 13, placeholder "Type to search!") right after it, the
+    /// results line 11 pt bold at (220, 66).
+    fn draw_search_text(&mut self, cv: &mut Canvas, now: f64, vw: f32) {
+        let lab = self.l("SongSelection_Search");
+        self.text(cv, &lab, 13.0, true, vw - 220.0, 54.0, (0.0, 0.0), [173.0, 255.0, 47.0], 1.0);
+        let lw = self.text_w(&lab, 13.0, true, cv.h as f32);
+        let txt = if self.search.is_empty() { self.l("SongSelection_TypeToBegin") } else { self.search.clone() };
+        self.text(cv, &txt, 13.0, true, vw - 220.0 + lw, 54.0, (0.0, 0.0), WHITE, 1.0);
+        let res = match self.found {
+            None => self.l("SongSelection_Searching"),
+            Some(0) => self.l("SongSelection_Reset"),
+            Some(1) => self.l("SongSelection_MatchFound").replace("{0}", "1"),
+            Some(n) => self.l("SongSelection_MatchesFound").replace("{0}", &n.to_string()),
+        };
+        let a = self.search_anim(now).2;
+        self.text(cv, &res, 11.0, true, vw - 220.0, 66.0, (0.0, 0.0), WHITE, a);
+    }
+
+    /// Tabs: `selection-tab` in Crimson (hover: +20/+50/+50 over 80 ms), the selected one (No Grouping) white with black
+    /// text; labels 9.6 pt bold (12 × the control's 0.8) centred on the tab position, cut at 16 characters + "..". Tab 0 is on top (depth
+    /// falls with the index), so they are drawn from the left.
+    fn draw_tabs(&mut self, cv: &mut Canvas, now: f64, vw: f32) {
+        let Some(t) = self.tex.tab.clone() else { return };
+        let r = cv.h as f32 / 480.0;
+        for (i, rc) in self.tab_rects(vw).into_iter().rev() {
+            let (on, at) = self.ui_hov[i];
+            let p = ((now - at) / 80.0).clamp(0.0, 1.0) as f32;
+            let col = if i == 0 { WHITE } else { lerp_c(CRIMSON, [240.0, 70.0, 110.0], if on { p } else { 1.0 - p }) };
+            put(cv, &t, rc[0], rc[1], (0.0, 0.0), 1.0, col, 1.0, r);
+            let mut label = self.l(TABS[i]);
+            if label.chars().count() > 16 { label = label.chars().take(16).collect::<String>() + ".." }
+            self.text(cv, &label, 9.6, true, vw - 55.0 - 74.0 * i as f32, 41.0, (0.5, 0.5), if i == 0 { [0.0; 3] } else { WHITE }, 1.0);
+        }
+    }
+
+    /// Dropdown headers: (0,0,0,128) box with corners rounded 5 (× H/768 px) and a 1 px border (Group / Sort: their
+    /// label colour / 1.2, ranking (31,184,255,180)), 13 pt text (ranking 14), FontAwesome chevron_down 14 centred
+    /// at (width − 8, 8); hovered, the box takes the hover colour (Group / Sort: the label colour, ranking (187,17,119)). Labels "Group" /
+    /// "Sort" 22 pt BottomRight at (box x, 40). The ranking shows Local Ranking: offline stable forces it.
+    fn draw_drops(&mut self, cv: &mut Canvas, _now: f64, vw: f32) {
+        let r = cv.h as f32 / 480.0;
+        let boxes = self.drop_boxes(vw, cv.h as f32);
+        let sort = match self.sort.as_str() { "Artist" => "SongSelection_ByArtist", "Creator" => "SongSelection_ByCreator", _ => "SongSelection_ByTitle" };
+        let items = [("SongSelection_Group", GROUP_BLUE, "SongSelection_NoGrouping", 13.0, GROUP_BLUE.map(|c| c / 1.2), 1.0),
+            ("SongSelection_Sort", SORT_GREEN, sort, 13.0, SORT_GREEN.map(|c| c / 1.2), 1.0),
+            ("", [187.0, 17.0, 119.0], "SongSelection_Rank_Local", 14.0, [31.0, 184.0, 255.0], 180.0 / 255.0)];
+        for (j, ((x, y, bw), (label, col, text, size, border, ba))) in boxes.into_iter().zip(items).enumerate() {
+            if !label.is_empty() { self.text(cv, &self.l(label), 22.0, false, x, 40.0, (1.0, 1.0), col, 1.0) }
+            let (bg, a) = if self.ui_hov[5 + j].0 { (col, 1.0) } else { ([0.0; 3], 128.0 / 255.0) };
+            crate::options::rrect(cv, x, y, x + bw + 2.0, y + 15.0, [crate::options::RAD; 4], bg.map(|c| c as u8), a, r);
+            crate::options::rrect_line(cv, x, y, x + bw + 2.0, y + 15.0, [crate::options::RAD; 4], 1.0, border.map(|c| c as u8), ba, r);
+            self.text(cv, &self.l(text), size, false, x + 2.0, y, (0.0, 0.0), WHITE, 1.0);
+            self.text_in(cv, Face::Awesome, "\u{f078}", 14.0, x + bw - 8.0, y + 8.0, (0.5, 0.5), WHITE, 1.0);
+        }
+    }
+
+    /// The mods text: ModManager's long mod names, size 30 at (60, 397), white α128, border effect 2,
+    /// depth 0.3 (under the bars).
+    fn draw_mods(&mut self, cv: &mut Canvas) {
+        let s = crate::modselect::mod_string(self.mods);
+        if self.mods_img.as_ref().is_none_or(|m| m.0 != s || m.1 != cv.h) {
+            let px = 30.0 * cv.h as f32 / 768.0 * 4.0 / 3.0;
+            let img = if s.is_empty() { None } else { self.fonts.get(&Face::Light).and_then(|f| text_image(f, &s, px)).map(|i| Arc::new(crate::notice::bordered(&i))) };
+            self.mods_img = Some((s, cv.h, img));
+        }
+        let Some(Some(img)) = self.mods_img.as_ref().map(|m| m.2.clone()) else { return };
+        let r = cv.h as f32 / 480.0;
+        let (iw, ih) = (img.w as f32, img.h as f32);
+        cv.cmds.push(Cmd::Sprite { img, cx: (60.0 * r).round() + iw / 2.0, cy: (397.0 * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 128.0 / 255.0, additive: false });
+    }
+
+    /// Top-left beatmap info and the ranked-status icon (12,12). Mods:
+    /// DT / HT scale the BPM ×1.5 / ×0.75 and the length ÷ the same and colour that line (246,154,161) / LightBlue; EZ / HR adjust CS
+    /// (ratio 1.3) and AR / OD / HP (1.4), colour the last line the same way, and DT / HT mark AR, OD and HP with ▴ / ▾. The star rating is
+    /// osu!.db's for the map's difficulty mods.
+    /// shortcut: a mod combination osu!.db has no rating for shows the nomod one (stable computes it).
+    fn draw_info(&mut self, cv: &mut Canvas, _now: f64) {
+        use crate::modselect::{DT, EZ, HR, HT};
+        let mods = self.mods;
+        let rate = if mods & DT != 0 { 1.5 } else if mods & HT != 0 { 0.75 } else { 1.0 };
+        let pink = [246.0, 154.0, 161.0];
+        let blue = [173.0, 216.0, 230.0];
+        let speed_col = if mods & DT != 0 { pink } else if mods & HT != 0 { blue } else { WHITE };
+        let diff_col = if mods & HR != 0 { pink } else if mods & EZ != 0 { blue } else { WHITE };
+        let arrow = if mods & DT != 0 { "▴" } else if mods & HT != 0 { "▾" } else { "" };
+        let adj = |v: f64, ratio: f64| osm_beatmap::difficulty::adjust(v, ratio, mods);
+        let r = cv.h as f32 / 480.0;
+        let Some(d) = self.selected() else { return self.text(cv, "No beatmaps in Songs/", 18.0, false, 21.0, -3.0, (0.0, 0.0), WHITE, 1.0) };
+        let head = format!("{} - {}{}", d.artist, d.title, if d.version.is_empty() { String::new() } else { format!(" [{}]", d.version) });
+        let by = format!("Mapped by {}", d.creator);
+        let len = d.length_ms / rate;
+        let (min, sec) = ((len / 60000.0) as i64, ((len % 60000.0) / 1000.0) as i64);
+        let b = |v: f64| (v * rate).round();
+        let bpm = if d.bpm.0 == d.bpm.1 { format!("{}", b(d.bpm.0)) } else { format!("{}-{} ({})", b(d.bpm.0), b(d.bpm.1), b(d.bpm.2)) };
+        let l3 = format!("Length: {min:02}:{sec:02} BPM: {bpm} Objects: {}", d.circles + d.sliders + d.spinners);
+        let l4 = format!("Circles: {} Sliders: {} Spinners: {}", d.circles, d.sliders, d.spinners);
+        let f = |v: f64| { let s = format!("{:.2}", (v * 100.0).round() / 100.0); s.trim_end_matches('0').trim_end_matches('.').to_string() };
+        let mut l5 = if d.mode == 3 { format!("Keys:{} ", d.cs.round()) } else if d.mode == 1 { String::new() } else { format!("CS:{} AR:{}{arrow} ", f(adj(d.cs, 1.3)), f(adj(d.ar, 1.4))) };
+        l5 += &format!("OD:{}{arrow} HP:{}{arrow} ", f(adj(d.od, 1.4)), f(adj(d.hp, 1.4)));
+        let dm = mods & (EZ | HR | DT | HT);
+        if let Some(s) = d.mod_stars.iter().find(|s| s.0 == dm).map(|s| s.1).or(d.stars) { l5 += &format!("Star Rating: {}★", f(s)) }
+        let status = match d.status { 4 => 0, 5 | 6 => 1, 7 => 2, _ => 3 };
+        if let Some(sp) = self.tex.status[status].clone() { put(cv, &sp, 12.0, 12.0, (0.5, 0.5), 1.0, WHITE, 1.0, r) }
+        self.text(cv, &head, 18.0, false, 21.0, -3.0, (0.0, 0.0), WHITE, 1.0);
+        self.text(cv, &by, 12.0, false, 23.0, 12.0, (0.0, 0.0), WHITE, 1.0);
+        self.text(cv, &l3, 12.0, true, 1.0, 24.0, (0.0, 0.0), speed_col, 1.0);
+        self.text(cv, &l4, 12.0, false, 1.0, 36.0, (0.0, 0.0), WHITE, 1.0);
+        self.text(cv, &l5, 8.0, false, 1.0, 48.0, (0.0, 0.0), diff_col, 1.0);
+    }
+
+}
+
+fn decode_file(p: &Path) -> Option<Arc<Image>> {
+    let b = std::fs::read(p).ok()?;
+    osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b)).map(Arc::new)
+}
+
+
+/// Moves draw commands centred above `mid` up by `d` px, the others down.
+fn slide(cmds: &mut [Cmd], d: f32, mid: f32) {
+    for c in cmds {
+        match c {
+            Cmd::Sprite { cy, .. } => *cy += if *cy > mid { d } else { -d },
+            Cmd::Tris { pts, .. } if !pts.is_empty() => {
+                let dy = if pts.iter().map(|p| p.1).sum::<f32>() / pts.len() as f32 > mid { d } else { -d };
+                pts.iter_mut().for_each(|p| p.1 += dy);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn col_at(c: &([f32; 3], [f32; 3], f64, f64), now: f64) -> [f32; 3] {
+    let f = if c.3 <= 0.0 { 1.0 } else { ((now - c.2) / c.3).clamp(0.0, 1.0) as f32 };
+    lerp_c(c.0, c.1, f)
+}
+fn lerp_c(a: [f32; 3], b: [f32; 3], f: f32) -> [f32; 3] { std::array::from_fn(|i| a[i] + (b[i] - a[i]) * f) }
+
+/// Texture `sp` at virtual (x, y) with origin (ax, ay) of its size, `scale` × its 0.625-per-texel size.
+#[allow(clippy::too_many_arguments)]
+fn put(cv: &mut Canvas, sp: &Sp, x: f32, y: f32, (ax, ay): (f32, f32), scale: f32, rgb: [f32; 3], alpha: f32, r: f32) {
+    if alpha <= 0.0 { return }
+    let k = 0.625 * scale / sp.scale as f32 * r;
+    let (w, h) = (sp.img.w as f32 * k, sp.img.h as f32 * k);
+    cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: x * r - w * ax + w / 2.0, cy: y * r - h * ay + h / 2.0, w, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: rgb.map(|v| v / 255.0), alpha, additive: false });
+}
+
+/// `put` blended additively (pSprite: the sprite manager switches to blend mode 2).
+#[allow(clippy::too_many_arguments)]
+fn put_add(cv: &mut Canvas, sp: &Sp, x: f32, y: f32, anchor: (f32, f32), scale: f32, rgb: [f32; 3], alpha: f32, r: f32) {
+    let n = cv.cmds.len();
+    put(cv, sp, x, y, anchor, scale, rgb, alpha, r);
+    if let Some(Cmd::Sprite { additive, .. }) = cv.cmds.get_mut(n) { *additive = true }
+}
+
+/// Difficulty stars: 10 background stars (white α30, scale 0.35·0.6, fade in 300) and 10 foreground ones
+/// (scale 0.6 · max(0.5, min(1, stars − j) + 0.04·j) · 0.6, 0 past the rating) popping in with OutBack over 500 ms, star j starting
+/// (j + 1)·80 + 50 ms after the panel appeared; spaced by the star's width × 0.6, centred on y + 18.
+#[allow(clippy::too_many_arguments)]
+fn draw_stars(cv: &mut Canvas, star: &Sp, x0: f32, y: f32, stars: f64, age: f64, rgb: [f32; 3], fade: f32, r: f32) {
+    let sw = star.img.w as f32 / star.scale as f32 * 0.625 * 0.6;
+    let num = stars.min(10.0);
+    for j in 0..10 {
+        let x = x0 + (j as f32 + 0.5) * sw;
+        put(cv, star, x, y, (0.5, 0.5), 0.35 * 0.6, WHITE, 30.0 / 255.0 * fade * (age / 300.0).clamp(0.0, 1.0) as f32, r);
+        let rem = num - j as f64;
+        if rem <= 0.0 { continue }
+        let target = 0.6 * ((rem.min(1.0) + j as f64 * 0.04) as f32).max(0.5);
+        let t0 = (j + 1) as f64 * 80.0 + 50.0;
+        let s = target * out_back(((age - t0) / 500.0) as f32);
+        put(cv, star, x, y, (0.5, 0.5), s * 0.6, rgb, fade * (age / 600.0).clamp(0.0, 1.0) as f32, r);
+    }
+}
+pub(crate) fn text_image(font: &fontdue::Font, s: &str, px: f32) -> Option<Image> {
+    let lm = font.horizontal_line_metrics(px)?;
+    let (asc, ih) = (lm.ascent.ceil() as i32, (lm.ascent - lm.descent).ceil() as usize + 1);
+    let iw = s.chars().map(|c| font.metrics(c, px).advance_width).sum::<f32>().ceil() as usize + 2;
+    let mut rgba = vec![0u8; iw * ih * 4];
+    for p in rgba.chunks_mut(4) { p[..3].fill(255) }
+    let mut x = 0.0f32;
+    for c in s.chars() {
+        let (m, bmp) = font.rasterize(c, px);
+        let (gx, gy) = (x as i32 + m.xmin, asc - m.ymin - m.height as i32);
+        for yy in 0..m.height { for xx in 0..m.width {
+            let (tx, ty) = (gx + xx as i32, gy + yy as i32);
+            if tx >= 0 && ty >= 0 && (tx as usize) < iw && (ty as usize) < ih { let a = &mut rgba[(ty as usize * iw + tx as usize) * 4 + 3]; *a = (*a).max(bmp[yy * m.width + xx]) }
+        } }
+        x += m.advance_width;
+    }
+    Some(Image { w: iw as u32, h: ih as u32, rgba })
+}
+
+/// Stable's GDI+ text runs ~2.9 % wider than the font's advance widths, at the same glyph height (fitted on two 1440p screenshots, 35 and 45 px:
+/// the menu info text and the centre message; whole-px, hinted (FreeType v35) and whole-point-size advances all fit worse). Cause not found.
+const GDI_ADVANCE: f32 = 1.029;
+
+/// GDI+-like pSpriteText bitmap (AntiAliasGridFit, default StringFormat) for '\n'-separated lines: em/6 padding left
+/// and right, line pitch = round(hhea ascent + descent + gap) px, glyph advances = the font's × `GDI_ADVANCE` (fractional; each glyph is placed on
+/// the nearest whole px). `shadow`: effect 1, the text
+/// drawn first at (±d, +d), d = clamp(pt/14, 0.5, 1) px (here 1 px from 14 pt), in (0,0,0,100).
+/// Checked against a stable 1440p screenshot of the menu info text; other texts still use `text_image`.
+pub(crate) fn gdi_text(font: &fontdue::Font, s: &str, px: f32, shadow: bool) -> Option<Image> {
+    let lm = font.horizontal_line_metrics(px)?;
+    let (asc, pitch) = (lm.ascent.round() as i32, lm.new_line_size.round() as i32);
+    let pad = px / 6.0;
+    let adv = |c: char| font.metrics(c, px).advance_width * GDI_ADVANCE;
+    let lines: Vec<&str> = s.split('\n').collect();
+    let iw = (lines.iter().map(|l| l.chars().map(adv).sum::<f32>()).fold(0.0, f32::max) + 2.0 * pad + 1.0) as usize + 1;
+    let ih = (pitch * lines.len() as i32 + 1) as usize + 1;
+    // coverage of the text and of the shadow, composited at the end (white over black α100·shadow)
+    let (mut text, mut sh) = (vec![0u8; iw * ih], vec![0u8; iw * ih]);
+    let mut put = |buf: &mut Vec<u8>, x: i32, y: i32, v: u8| if x >= 0 && y >= 0 && (x as usize) < iw && (y as usize) < ih { let a = &mut buf[y as usize * iw + x as usize]; *a = (*a).max(v) };
+    for (i, l) in lines.iter().enumerate() {
+        let mut x = pad;
+        for c in l.chars() {
+            let (m, bmp) = font.rasterize(c, px);
+            let (gx, gy) = (x.round() as i32 + m.xmin, i as i32 * pitch + asc - m.ymin - m.height as i32);
+            for yy in 0..m.height { for xx in 0..m.width {
+                let v = bmp[yy * m.width + xx];
+                let (tx, ty) = (gx + xx as i32, gy + yy as i32);
+                put(&mut text, tx, ty, v);
+                if shadow { put(&mut sh, tx - 1, ty + 1, v); put(&mut sh, tx + 1, ty + 1, v) }
+            } }
+            x += adv(c);
+        }
+    }
+    let mut rgba = vec![0u8; iw * ih * 4];
+    for (i, p) in rgba.chunks_mut(4).enumerate() {
+        let (t, s) = (text[i] as f32 / 255.0, sh[i] as f32 / 255.0 * 100.0 / 255.0);
+        let a = t + s * (1.0 - t);
+        if a > 0.0 { let c = (255.0 * t / a).round() as u8; p.copy_from_slice(&[c, c, c, (a * 255.0).round() as u8]) }
+    }
+    Some(Image { w: iw as u32, h: ih as u32, rgba })
+}
+
+/// `text_image` lines split at '\n' and word-wrapped to `max` px, stacked top to bottom.
+pub(crate) fn wrapped_text(font: &fontdue::Font, s: &str, px: f32, max: Option<f32>) -> Option<Image> {
+    let mut lines = vec![];
+    for para in s.split('\n') {
+        let mut cur = String::new();
+        for word in para.split(' ') {
+            let cand = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+            let wpx: f32 = cand.chars().map(|c| font.metrics(c, px).advance_width).sum();
+            if max.is_some_and(|m| wpx > m) && !cur.is_empty() { lines.push(std::mem::replace(&mut cur, word.to_string())) } else { cur = cand }
+        }
+        lines.push(cur);
+    }
+    let imgs: Vec<Image> = lines.iter().filter_map(|l| text_image(font, if l.is_empty() { " " } else { l }, px)).collect();
+    let (w, hh) = (imgs.iter().map(|i| i.w).max()?, imgs.iter().map(|i| i.h).sum::<u32>());
+    let mut rgba = vec![255u8; (w * hh * 4) as usize];
+    for p in rgba.chunks_mut(4) { p[3] = 0 }
+    let mut y0 = 0;
+    for im in &imgs {
+        for y in 0..im.h { let d = ((y0 + y) * w * 4) as usize; let s = (y * im.w * 4) as usize; rgba[d..d + (im.w * 4) as usize].copy_from_slice(&im.rgba[s..s + (im.w * 4) as usize]) }
+        y0 += im.h;
+    }
+    Some(Image { w, h: hh, rgba })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gdi_text_matches_stable_info_text_layout() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res = osm_assets::Resources::open(inst.join("osu!ui.dll")).unwrap();
+        let font = fontdue::Font::from_bytes(res.bytes("Aller_Lt").unwrap(), fontdue::FontSettings::default()).unwrap();
+        // the 1440p menu info text: 14 pt -> 35 px; stable: line ink tops at 7, 49, 91, ink from x 7 to 555 in the bitmap (637..1185 on screen, bitmap at 630)
+        let img = gdi_text(&font, "You have 139 beatmaps available!\nosmium! has been running for 30 seconds.\nIt is currently 8:59 PM.", 35.0, false).unwrap();
+        let ink = |x: u32, y0: u32, y1: u32| (y0..y1).any(|y| img.rgba[((y * img.w + x) * 4 + 3) as usize] > 200);
+        let cols: Vec<u32> = (0..img.w).filter(|&x| ink(x, 0, 42)).collect();
+        assert!((cols[0] as i32 - 7).abs() <= 1 && (*cols.last().unwrap() as i32 - 555).abs() <= 1, "{:?}", (cols[0], cols.last()));
+        // first ink row of each line (after a blank row)
+        let row = |y: u32| (0..img.w).any(|x| img.rgba[((y * img.w + x) * 4 + 3) as usize] > 200);
+        let tops: Vec<u32> = (0..img.h).filter(|&y| row(y) && (y == 0 || !row(y - 1))).collect();
+        assert!(tops.len() == 3 && tops.iter().zip([7, 49, 91]).all(|(&t, s)| (t as i32 - s).abs() <= 1), "{tops:?}"); // stable's, on screen
+    }
+
+    #[test]
+    fn outro_slides_top_up_bottom_down() {
+        let img = Arc::new(Image { w: 1, h: 1, rgba: vec![255; 4] });
+        let sp = |cy| Cmd::Sprite { img: img.clone(), cx: 0.0, cy, w: 1.0, h: 1.0, ang: 0.0, uv: [0.0; 4], tint: [1.0; 3], alpha: 1.0, additive: false };
+        let mut c = vec![sp(10.0), sp(400.0), Cmd::Tris { pts: vec![(0.0, 300.0), (1.0, 300.0), (0.0, 310.0)], rgb: [0.0; 3], alpha: 1.0, additive: false }];
+        slide(&mut c, 110.0, 240.0);
+        let ys: Vec<f32> = c.iter().map(|c| match c { Cmd::Sprite { cy, .. } => *cy, Cmd::Tris { pts, .. } => pts[0].1, _ => 0.0 }).collect();
+        assert_eq!(ys, [-100.0, 510.0, 410.0]);
+    }
+
+    #[test]
+    fn background_parallax_follows_the_mouse() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let sp = crate::skinned::Sprites::load(&skin).unwrap();
+        let mut s = SongSelect::new(vec![], &skin, &b, 0).unwrap();
+        let mut bg_at = |s: &mut SongSelect, m: (f32, f32), t: f64| {
+            s.update(t, m, 0, 0.0, &[], (1280, 720), false);
+            match &s.draw(t, (1280, 720), &sp).cmds[0] { Cmd::Sprite { cx, cy, .. } => (*cx, *cy), _ => panic!() }
+        };
+        assert_eq!(bg_at(&mut s, (640.0, 360.0), 16.0), (640.0, 360.0));
+        assert_eq!(bg_at(&mut s, (1000.0, 0.0), 32.0), (640.0 - 2.0, 362.0));
+        s.parallax = false;
+        assert_eq!(bg_at(&mut s, (1000.0, 0.0), 48.0), (640.0, 360.0));
+    }
+
+    /// An overlay that has the mouse (volume knob, options panel) hides it from the screen: the cookie under it gets no hover.
+    #[test]
+    fn overlay_taking_the_mouse_blocks_hover() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut s = SongSelect::new(scan(&inst, "Title"), &skin, &b, 0).unwrap();
+        let r = 720.0 / 480.0;
+        let c = s.cookie_rect(1280.0 / r, 0.55);
+        let at = ((c[0] + c[2]) / 2.0 * r, (c[1] + c[3]) / 2.0 * r);
+        s.update(16.0, at, 0, 0.0, &[], (1280, 720), true);
+        assert!(s.hover_btn[5].is_none());
+        s.update(32.0, at, 0, 0.0, &[], (1280, 720), false);
+        assert!(s.hover_btn[5].is_some());
+    }
+
+    #[test]
+    fn row_layout_matches_stable() {
+        // collapsed, expanded ×3, collapsed: 48 apart, +10 entering, between and leaving the expanded set
+        let rows: Vec<Key> = vec![(0, None), (1, Some(0)), (1, Some(1)), (1, Some(2)), (2, None)];
+        let (ys, range) = SongSelect::row_ys(&rows);
+        assert_eq!(ys, vec![200.0, 258.0, 316.0, 374.0, 432.0]);
+        assert_eq!(range, 232.0);
+    }
+
+    #[test]
+    fn click_selects_and_wheel_scrolls() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let sets = scan(&inst, "Title");
+        let start = sets.iter().position(|s| s.len() > 1).unwrap();
+        let mut s = SongSelect::new(sets, &skin, &b, start).unwrap();
+        let size = (1280, 720);
+        let mut t = 0.0;
+        let mut step = |s: &mut SongSelect, m: (f32, f32), btn: i32, wheel: f32| { t += 16.0; s.update(t, m, btn, wheel, &[], size, false) };
+        for _ in 0..200 { step(&mut s, (900.0, 10.0), 0, 0.0); }
+        // the panel of the second difficulty, clicked (press + release without moving): selected, then clicking it again plays
+        let p = &s.panels[&(start, 1)];
+        let at = ((p.x + 100.0) * 1.5, (p.y - s.scroll as f32) * 1.5);
+        step(&mut s, at, 0, 0.0);
+        step(&mut s, at, 1, 0.0);
+        let (snd, _) = step(&mut s, at, 0, 0.0);
+        assert_eq!(s.sel, (start, 1));
+        assert!(snd.contains(&"select-difficulty"));
+        for _ in 0..60 { step(&mut s, at, 0, 0.0); }
+        let p = &s.panels[&(start, 1)];
+        let at = ((p.x + 100.0) * 1.5, (p.y - s.scroll as f32) * 1.5);
+        step(&mut s, at, 1, 0.0);
+        assert_eq!(step(&mut s, at, 0, 0.0).1, Action::Play);
+        // wheel down scrolls further down the list
+        let before = s.scroll;
+        step(&mut s, at, 0, -3.0);
+        for _ in 0..30 { step(&mut s, at, 0, 0.0); }
+        assert!(s.scroll > before, "{} !> {before}", s.scroll);
+    }
+
+    #[test]
+    fn search_terms_and_matching() {
+        // spaces split terms; quotes group only after '=' (stable's splitter), an unpaired quote stays text
+        assert_eq!(terms("  freedom  dive "), ["freedom", "dive"]);
+        assert_eq!(terms("artist=\"a b\" x"), ["artist=a b", "x"]);
+        assert_eq!(terms("\"a b\""), ["\"a", "b\""]);
+        let d = |search: &str, ids: [i32; 3]| Diff { path: PathBuf::new(), title: String::new(), artist: String::new(), creator: String::new(), version: String::new(),
+            bg: None, thumb: None, stars: None, mod_stars: vec![], played: false, status: 0, grade: 9, mode: 0, circles: 0, sliders: 0, spinners: 0, length_ms: 0.0,
+            bpm: (0.0, 0.0, 0.0), cs: 0.0, ar: 0.0, od: 0.0, hp: 0.0, search: search.into(), ids, title_font: String::new() };
+        let m = d("xi - freedom dive [four dimensions]\nnakagawa-kanon\ntags\n\n\n", [39804, 39804, 0]);
+        assert!(matches(&m, &terms("freedom four")));
+        assert!(!matches(&m, &terms("freedom five")));
+        assert!(matches(&m, &terms("39804")));
+        assert!(matches(&m, &[]));
+    }
+
+    #[test]
+    fn search_filters_rows_and_esc_resets() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let sets = scan(&inst, "Title");
+        let n = sets.len();
+        let target = sets.iter().position(|s| s.len() > 1).unwrap();
+        let word = sets[target][0].title.to_lowercase();
+        let mut s = SongSelect::new(sets, &skin, &b, 0).unwrap();
+        let size = (1280, 720);
+        s.update(0.0, (0.0, 0.0), 0, 0.0, &[], size, false);
+        s.search_input(10.0, &word, false);
+        // nothing filtered until 300 ms after the last keystroke
+        s.update(200.0, (0.0, 0.0), 0, 0.0, &[], size, false);
+        let all = n - 1 + s.sets[s.sel.0].len();
+        assert_eq!(s.rows().len(), all);
+        s.update(320.0, (0.0, 0.0), 0, 0.0, &[], size, false);
+        let rows = s.rows();
+        assert!(rows.len() < n && rows.iter().any(|r| r.0 == target), "{} rows", rows.len());
+        assert!(rows.iter().all(|r| s.sets[r.0].iter().any(|d| d.search.contains(&word))));
+        // Esc ends the search (all rows back) instead of leaving song select
+        let (_, act) = s.update(340.0, (0.0, 0.0), 0, 0.0, &['\x1b'], size, false);
+        assert_eq!(act, Action::None);
+        assert_eq!(s.rows().len(), n - 1 + s.sets[s.sel.0].len());
+        assert_eq!(s.update(360.0, (0.0, 0.0), 0, 0.0, &['\x1b'], size, false).1, Action::Back);
+    }
+
+    #[test]
+    fn arrows_move_a_cursor_and_enter_expands() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let sets = scan(&inst, "Title");
+        let start = (1..sets.len()).find(|&i| sets[i].len() > 1).unwrap();
+        let mut s = SongSelect::new(sets, &skin, &b, start).unwrap();
+        let size = (1280, 720);
+        let mut t = 0.0;
+        let mut step = |s: &mut SongSelect, keys: &[char]| { t += 16.0; s.update(t, (0.0, 0.0), 0, 0.0, keys, size, false) };
+        step(&mut s, &[]);
+        // Down within the expanded set selects the next difficulty
+        step(&mut s, &['d']);
+        assert_eq!(s.sel, (start, 1));
+        step(&mut s, &['u']);
+        assert_eq!(s.sel, (start, 0));
+        // Up from the first difficulty only puts the cursor on the set above: nothing expands
+        let (snd, act) = step(&mut s, &['u']);
+        assert_eq!((s.sel, s.cursor, act), ((start, 0), Some((start - 1, None)), Action::None));
+        assert!(snd.contains(&"menuclick"));
+        for _ in 0..10 { step(&mut s, &[]); }
+        assert_eq!(col_at(&s.panels[&(start - 1, 0)].col, s.prev_t), bright(s.base_colour((start - 1, None))));
+        // Enter selects (expands) it instead of playing
+        let (_, act) = step(&mut s, &['\n']);
+        assert_eq!((s.sel, s.cursor, act), ((start - 1, 0), None, Action::Preview));
+        assert_eq!(step(&mut s, &['\n']).1, Action::Play);
+    }
+
+    #[test]
+    fn changing_set_animates_panels() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let sets = scan(&inst, "Title");
+        let start = (0..sets.len() - 1).find(|&i| sets[i].len() > 1 && sets[i + 1].len() > 1).unwrap();
+        let mut s = SongSelect::new(sets, &skin, &b, start).unwrap();
+        let size = (1280, 720);
+        let mut t = 0.0;
+        let mut step = |s: &mut SongSelect, keys: &[char]| { t += 16.0; s.update(t, (0.0, 0.0), 0, 0.0, keys, size, false) };
+        for _ in 0..120 { step(&mut s, &[]); }
+        let head = s.panels[&(start + 1, 0)];
+        step(&mut s, &['r']);
+        // the next set's head panel is the same panel (it keeps its position and age); its other difficulties start on it
+        let (h2, d1) = (s.panels[&(start + 1, 0)], s.panels[&(start + 1, 1)]);
+        assert_eq!(h2.born, head.born);
+        assert!((h2.y - head.y).abs() < 40.0, "{} vs {}", h2.y, head.y);
+        assert!((d1.y - h2.y).abs() < 40.0, "{} vs {}", d1.y, h2.y);
+        // the old set's other difficulties are gone at once (stable rebuilds the sprite list from visible panels); its head stays
+        assert!(!s.panels.contains_key(&(start, 1)));
+        assert!(s.panels.contains_key(&(start, 0)));
+    }
+
+    #[test]
+    fn bpm_min_max_common() {
+        let tp = |time: f64, bl: f64, un: bool| osm_beatmap::TimingPoint { time, beat_length: bl, meter: 4, sample_set: 0, sample_index: 0, volume: 100, uninherited: un, effects: 0 };
+        // 120 BPM for 10 s, an inherited point, then 150 BPM for 30 s
+        let tps = [tp(0.0, 500.0, true), tp(5000.0, -100.0, false), tp(10000.0, 400.0, true)];
+        assert_eq!(bpm_range(&tps, 40000.0), (120.0, 150.0, 150.0));
+        assert_eq!(bpm_range(&tps[..1], 40000.0), (120.0, 120.0, 120.0));
+    }
+
+    #[test]
+    fn star_pop_scale() {
+        // 2.5 stars: two full stars and a half one (min 0.5 + 0.08), rest empty; star 0 pops 130 ms after the panel appears
+        let s = |j: usize, stars: f64| { let rem = stars.min(10.0) - j as f64; if rem <= 0.0 { 0.0 } else { 0.6 * ((rem.min(1.0) + j as f64 * 0.04) as f32).max(0.5) } };
+        assert_eq!(s(0, 2.5), 0.6);
+        assert!((s(2, 2.5) - 0.6 * 0.58).abs() < 1e-6);
+        assert_eq!(s(3, 2.5), 0.0);
+        assert_eq!(out_back(0.0), 0.0);
+    }
+}

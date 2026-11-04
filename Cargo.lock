@@ -1452,7 +1452,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "osu-assets"
+name = "osm-assets"
 version = "0.1.0"
 dependencies = [
  "jpeg-decoder",
@@ -1460,27 +1460,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "osu-audio"
+name = "osm-audio"
 version = "0.1.0"
 dependencies = [
  "cpal",
- "osu-assets",
- "osu-beatmap",
+ "osm-assets",
+ "osm-beatmap",
 ]
 
 [[package]]
-name = "osu-beatmap"
+name = "osm-beatmap"
 version = "0.1.0"
 
 [[package]]
-name = "osu-db"
+name = "osm-db"
 version = "0.1.0"
 dependencies = [
  "lzma-rs",
 ]
 
 [[package]]
-name = "osu-render"
+name = "osm-render"
 version = "0.1.0"
 dependencies = [
  "fontdue",
@@ -1488,10 +1488,10 @@ dependencies = [
  "glutin",
  "glutin-winit",
  "libc",
- "osu-assets",
- "osu-audio",
- "osu-beatmap",
- "osu-db",
+ "osm-assets",
+ "osm-audio",
+ "osm-beatmap",
+ "osm-db",
  "winit",
  "x11rb",
 ]
