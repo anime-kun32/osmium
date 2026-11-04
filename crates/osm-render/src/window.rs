@@ -16,6 +16,8 @@ struct Gl { ctx: PossiblyCurrentContext, surface: Surface<WindowSurface>, window
 struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glow::Context>, err: Option<String>, closed: bool, mouse: (f32, f32), buttons: HashSet<MouseButton>, keys: HashSet<KeyCode>, pressed: Vec<KeyCode>,
     /// auto-repeat presses (held keys), and wheel notches (+ = up) seen by the last `update`
     repeated: Vec<KeyCode>, wheel: f32,
+    /// touchpad scroll (pixels) not yet worth a whole notch; kept across frames
+    wheel_px: f32,
     /// text typed this frame (key presses and repeats with printable text)
     typed: String,
     #[cfg(target_os = "linux")]
@@ -88,7 +90,16 @@ impl ApplicationHandler for State {
             WindowEvent::Resized(s) => if let (Some(gl), Some(w), Some(h)) = (&self.gl, NonZeroU32::new(s.width), NonZeroU32::new(s.height)) { gl.surface.resize(&gl.ctx, w, h) },
             WindowEvent::CursorMoved { position, .. } => self.mouse = (position.x as f32, position.y as f32),
             // touchpads report pixels: ~one notch per 50 px
-            WindowEvent::MouseWheel { delta, .. } => self.wheel += match delta { MouseScrollDelta::LineDelta(_, y) => y, MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0 },
+            WindowEvent::MouseWheel { delta, .. } => match delta {
+                MouseScrollDelta::LineDelta(_, y) => self.wheel += y,
+                // touchpads send many small pixel deltas; only whole notches reach the game (song select counts any nonzero wheel as one)
+                MouseScrollDelta::PixelDelta(p) => {
+                    self.wheel_px += p.y as f32;
+                    let n = (self.wheel_px / 50.0).trunc();
+                    self.wheel += n;
+                    self.wheel_px -= n * 50.0;
+                }
+            },
             WindowEvent::MouseInput { state, button, .. } => { if state == ElementState::Pressed { self.buttons.insert(button); } else { self.buttons.remove(&button); } }
             WindowEvent::KeyboardInput { event, .. } => if let PhysicalKey::Code(k) = event.physical_key {
                 if event.state == ElementState::Pressed {
