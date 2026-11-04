@@ -869,8 +869,10 @@ impl SongSelect {
                 cv.cmds.push(Cmd::Sprite { img: st.img.clone(), cx: (vw + 100.0 - dx * e) * r, cy: y * r, w: sw, h: sh, ang: r0 + (r1 - r0) * e, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0 - e, additive: true });
             }
         }
-        // outro: carousel and leaderboard FadeOut(500)
+        // outro: leaderboard FadeOut(500); the carousel (own sprite manager, not faded) slides right: its x offset
+        // jumps to 500 and the panels ease there at 0.95^frames like any target change
         let fade500 = out.map_or(1.0, |(dt, _)| 1.0 - (dt / 500.0).min(1.0) as f32);
+        let carousel_dx = out.map_or(0.0, |(dt, _)| 500.0 * (1.0 - 0.95f32.powf((dt / (1000.0 / 60.0)) as f32)));
         let scroll = self.scroll as f32;
         let rows = self.rows();
         let range = Self::row_ys(&rows).1;
@@ -878,7 +880,8 @@ impl SongSelect {
             let pk = self.pk(k);
             let Some(mut p) = self.panels.get(&pk).copied() else { continue };
             let sel = k.1.is_some_and(|d| (k.0, d) == self.sel);
-            self.draw_panel(&mut cv, now, k, &mut p, scroll, fade500, sel, vw, true);
+            p.x += carousel_dx;
+            self.draw_panel(&mut cv, now, k, &mut p, scroll, 1.0, sel, vw, true);
             if let Some(q) = self.panels.get_mut(&pk) { q.thumb = p.thumb }
         }
         // leaderboard: offline, stable forces Local Ranking (false); with no local scores it shows
