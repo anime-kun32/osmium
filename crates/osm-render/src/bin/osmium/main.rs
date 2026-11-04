@@ -991,8 +991,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // The Pause binding or Esc
         let (left, right, pause_key) = { let b = &ctx.opts.borrow().binds; (b.key(OSM_LEFT), b.key(OSM_RIGHT), b.key(PAUSE)) };
         let esc = win.is_key_pressed(Key::Escape) || win.is_xna_pressed(pause_key)
-            // not in stable: a middle click pauses too, but never quits a play that would not open the menu
-            || win.is_mouse_pressed(MouseButton::Middle) && started && !done && auto.is_none() && !pause.active();
+            // middle click: only a pause request, not in replays, with MouseDisableWheel off (and mouse buttons enabled)
+            || win.is_mouse_pressed(MouseButton::Middle) && !taken.mouse && started && !done && auto.is_none() && !pause.active()
+                && { let c = &ctx.opts.borrow().cfg; !c.bool("MouseDisableWheel", false) && !c.bool("MouseDisableButtons", false) };
         if let Some(v) = visual.as_mut() {
             let vi = osm_render::visual::In { mouse: (mx, my), left: !taken.mouse && win.mouse_buttons() & 3 != 0, size: (w, h), started, paused: pause.menu(),
                 replay: replaying || generated, skip_hovered: skip.as_ref().is_some_and(|s| s.hovered()) };
