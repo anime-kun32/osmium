@@ -26,8 +26,8 @@ pub struct PlayBg {
     /// breaking before this / after `outro`; `[Events]` breaks
     intro: i32, outro: i32, breaks: Vec<(i32, i32)>,
     kiai_starts: Vec<i32>,
-    /// storyboard dim (percent), background darkness, last song time / wall ms
-    dim: f32, dark: f32, last: Option<(i32, f64)>,
+    /// storyboard dim (percent), background darkness, last song time / wall ms, wall ms of the last 60 Hz tick
+    dim: f32, dark: f32, last: Option<(i32, f64)>, tick: f64,
     /// the start-of-play song title (`crate::title`), drawn in a layer sharing this darkness
     pub title: Option<crate::title::SongTitle>,
     /// combo-burst kick factor (0.8 with the ComboBurst option, else 0.4)
@@ -42,7 +42,7 @@ impl PlayBg {
         let has_objs = !scene.objs.is_empty();
         let mut bg = Self { img, level: 0.0, break_level: 0.0,
             intro: if has_objs { scene.span.0 - scene.preempt } else { i32::MAX }, outro: if has_objs { scene.span.1 + scene.windows.2 } else { i32::MAX },
-            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None, title: None, burst_k: 0.4, sb: None, scale_mode: 1 };
+            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None, tick: f64::NAN, title: None, burst_k: 0.4, sb: None, scale_mode: 1 };
         bg.set_level(dim_level, i_hate_fun);
         bg
     }
@@ -70,9 +70,15 @@ impl PlayBg {
         if self.kiai_starts.iter().any(|&k| lt < k && k <= t) { self.kick(1.0) }
         if bursts.iter().any(|&b| lt < b && b <= t) { self.kick(self.burst_k) }
         let brk = self.breaking(t);
-        // above the dim level it eases down to it even in a break
-        let target = if brk && self.dim <= self.level + f32::EPSILON { self.break_level } else { self.level };
-        self.dim += (target - self.dim) / 15.0;
+        // the dim steps only on stable's 60 Hz ticks (gate); per drawn frame the kicks vanished in a few ms
+        if self.tick.is_nan() { self.tick = now - 1000.0 / 60.0 }
+        let ticks = ((now - self.tick) / (1000.0 / 60.0)).floor().max(0.0);
+        self.tick += ticks * 1000.0 / 60.0;
+        for _ in 0..(ticks as u32).min(60) {
+            // above the dim level it eases down to it even in a break
+            let target = if brk && self.dim <= self.level + f32::EPSILON { self.break_level } else { self.level };
+            self.dim += (target - self.dim) / 15.0;
+        }
         let sb_dark = self.dim / 100.0;
         let video_a = self.sb.as_ref().filter(|b| b.video_on).and_then(|b| b.video.as_ref()).map_or(0.0, |v| v.alpha(t));
         let want = 1.0 - (1.0 - sb_dark) * (1.0 - video_a);
@@ -138,5 +144,16 @@ mod tests {
         bg.draw(&mut Canvas::new(4, 4, 0), 14001, 14001.0, &[14001]);
         assert!((bg.dim - (before - ((before - 50.0) * 0.4).ceil() + (80.0 - (before - ((before - 50.0) * 0.4).ceil())) / 15.0)).abs() < 0.01, "burst kick, got {}", bg.dim);
         assert!(matches!(&cv.cmds[0], Cmd::Sprite { tint, .. } if (tint[0] - 0.5).abs() < 0.01));
+    }
+
+    #[test]
+    fn dim_eases_per_60hz_tick_not_per_frame() {
+        let bm = osm_beatmap::parse("[Difficulty]\nApproachRate:5\nOverallDifficulty:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,3000,1,0\n256,192,20000,1,0\n");
+        let scene = Scene::new(&bm, 0);
+        let mut bg = PlayBg::new(None, &scene, vec![], 80.0, false);
+        // 1000 fps: the burst kick (80 -> 68) must still be there 50 ms later (3 ticks: 80 - 12·(14/15)³ ≈ 70.2)
+        for t in 0..10000 { bg.draw(&mut Canvas::new(4, 4, 0), t, t as f64, &[]) }
+        for t in 10000..10050 { bg.draw(&mut Canvas::new(4, 4, 0), t, t as f64, &[10000]) }
+        assert!((69.0..72.0).contains(&bg.dim), "got {}", bg.dim);
     }
 }
