@@ -1090,7 +1090,16 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         } else { (x, y, keys) };
         // input is recorded from the song's start (the cursor is drawn from it), judging only from `t_start`
         // an input frame whenever the mouse / keys changed, plus a heartbeat so the cursor lerp never runs far ahead of a stale frame.
-        // Not before the start: song time stands still there, so the frames would pile up at one time and pop out as one trail when the clock moves
+        // Not before the start: song time stands still there, so the frames would pile up at one time and pop out as one trail when the clock moves.
+        // Instead the first frame carries the pre-start trail over (wall-time `hist`, back-dated from now in song time; keys dropped, so no presses)
+        if started && last_in.3 == i32::MIN && auto.is_none() {
+            for i in &hist {
+                let (hx, hy) = Scene::screen_to_field(i.x, i.y, w, h);
+                let it = t + osm_beatmap::score::to_rate((i.t as f64 - now).min(0.0), mods) as i32;
+                session.push(Input { t: it, x: hx, y: hy, keys: 0 });
+                last_in = (hx, hy, 0, it);
+            }
+        }
         if started && !done && ((x, y, keys) != (last_in.0, last_in.1, last_in.2) || t - last_in.3 >= 8) {
             session.push(Input { t: t.max(last_in.3), x, y, keys });
             last_in = (x, y, keys, t.max(last_in.3));
