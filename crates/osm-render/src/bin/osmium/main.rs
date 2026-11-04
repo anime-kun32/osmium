@@ -1262,7 +1262,8 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
         if leaving.is_none() {
             let (sounds, a) = rk.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse);
             // the hover sound goes through stable's 50 ms UI throttle
-            for n in sounds { if n != "click-short" || ctx.ui_sound() { play(n) } }
+            // the leaving sound ("menuback"/"menuhit") goes on the engine that outlives screens: `sfx` stops when this screen goes
+            for n in sounds { if a != Action::None { if let Some(s) = ctx.bank.named(n) { ctx.ui_sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) } } else if n != "click-short" || ctx.ui_sound() { play(n) } }
             if a != Action::None { leaving = Some(a); ctx.fade_out(false) }
         }
         if ctx.faded() { break leaving.unwrap_or(Action::Back) }
