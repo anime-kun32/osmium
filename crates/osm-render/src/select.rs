@@ -276,6 +276,9 @@ impl SongSelect {
     pub fn start_play(&mut self, now: f64) { self.started = Some((now, self.mode_alpha(now))) }
     /// The outro is over (stable disposes the screen 1000 ms after the switch).
     pub fn outro_done(&self, now: f64) -> bool { self.started.is_some_and(|(s, _)| now - s >= 1000.0) }
+    /// Beatmap-change flash: a full-screen additive white pixel, Fade 0.1 → 0 over
+    /// 500 ms each time the selected difficulty changes (and on entry: starts true). Its alpha also drives the bloom pass.
+    pub fn flash(&self, now: f64) -> f32 { if self.lb_at.is_nan() { 0.0 } else { 0.1 * (1.0 - ((now - self.lb_at) / 500.0).clamp(0.0, 1.0) as f32) } }
 
     /// beat phase 0..1 of the music clock (1000 ms cycles without one)
     fn beat_phase(&self, now: f64) -> f32 {
@@ -810,6 +813,9 @@ impl SongSelect {
         self.draw_drops(&mut cv, now, vw);
         self.user.draw(&mut cv, now, r);
         self.back.draw(&mut cv, now, 1.0);
+        // the flash is the main manager's top sprite (depth 1), and that manager draws after the carousel and leaderboard
+        let a = self.flash(now);
+        if a > 0.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [255.0; 3], a, true) }
         if let Some((dt, _)) = out {
             // the main sprite manager's sprites: MoveToRelative (0, ±110) over 800 ms, easing out, up when
             // above y 240, down below. Those are the bars, buttons, texts, cookie, back button and user panel.
@@ -1202,6 +1208,25 @@ mod tests {
         assert_eq!(bg_at(&mut s, (1000.0, 0.0), 32.0), (640.0 - 2.0, 362.0));
         s.parallax = false;
         assert_eq!(bg_at(&mut s, (1000.0, 0.0), 48.0), (640.0, 360.0));
+    }
+
+    /// Every beatmap change (and the entry) flashes the screen: 0.1 → 0 over 500 ms.
+    #[test]
+    fn beatmap_change_flashes() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut s = SongSelect::new(scan(&inst, "Title"), &skin, &b, 0).unwrap();
+        s.update(16.0, (0.0, 0.0), 0, 0.0, &[], (1280, 720), false);
+        assert!((s.flash(16.0) - 0.1).abs() < 1e-6);
+        s.update(600.0, (0.0, 0.0), 0, 0.0, &[], (1280, 720), false);
+        assert_eq!(s.flash(600.0), 0.0);
+        let before = s.sel;
+        s.update(616.0, (0.0, 0.0), 0, 0.0, &['r'], (1280, 720), false);
+        assert_ne!(s.sel, before);
+        assert!((s.flash(866.0) - 0.05).abs() < 1e-6);
     }
 
     /// An overlay that has the mouse (volume knob, options panel) hides it from the screen: the cookie under it gets no hover.
