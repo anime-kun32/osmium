@@ -947,7 +947,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let (left, right, pause_key) = { let b = &ctx.opts.borrow().binds; (b.key(OSM_LEFT), b.key(OSM_RIGHT), b.key(PAUSE)) };
         let esc = win.is_key_pressed(Key::Escape) || win.is_xna_pressed(pause_key);
         if let Some(v) = visual.as_mut() {
-            let vi = osm_render::visual::In { mouse: (mx, my), left: !taken.mouse && win.mouse_buttons() & 1 != 0, size: (w, h), started, paused: pause.active(),
+            let vi = osm_render::visual::In { mouse: (mx, my), left: !taken.mouse && win.mouse_buttons() & 1 != 0, size: (w, h), started, paused: pause.menu(),
                 replay: replaying || generated, skip_hovered: skip.as_ref().is_some_and(|s| s.hovered()) };
             let (sounds, changes) = v.update(now, &vi);
             // the slider's sound goes through the UI sound throttle, the checkbox's does not
