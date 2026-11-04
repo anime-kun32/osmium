@@ -338,6 +338,8 @@ impl Menu {
     pub fn cursor_warp(&mut self, now: f64, (w, h): (usize, usize)) -> Option<(f32, f32)> {
         if !self.warp_due || self.intro_t(now).is_none_or(|t| t < COVER_OFF) { return None }
         self.warp_due = false;
+        // the warp also resets the previous cursor position: no trail from the old spot
+        self.inputs.clear();
         Some(((w / 2) as f32, (h / 2) as f32 + (60.0 * h as f32 / 480.0).trunc()))
     }
 
@@ -1104,7 +1106,9 @@ mod tests {
         let size = (1280, 720);
         // the cursor warp below the logo fires once, at the cover lift
         assert_eq!(m.cursor_warp(COVER_OFF - 1.0, size), None);
+        m.inputs.push(Input { t: 0, x: 0.0, y: 0.0, keys: 0 });
         assert_eq!(m.cursor_warp(COVER_OFF, size), Some((640.0, 450.0)));
+        assert!(m.inputs.is_empty());
         assert_eq!(m.cursor_warp(COVER_OFF + 16.0, size), None);
         // hovering the cookie under the welcome cover: no hover, no pop
         for i in 0..60 { m.update(i as f64 * 16.0, (640.0, 360.0), 0, &[], size, &paused, false); }
