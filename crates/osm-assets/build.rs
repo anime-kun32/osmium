@@ -1,4 +1,4 @@
-//! Bakes the game's assets into the build: an osu!stable install (`OSU_INSTALL` if set, else `install()` scans the usual places) gives `osu!gameplay.dll` / `osu!ui.dll`
+//! Bakes the game's assets into the build: an osu!(stable) install (`OSU_INSTALL` if set, else `install()` scans the usual places) gives `osu!gameplay.dll` / `osu!ui.dll`
 //! (included as-is by `embedded`) and the English table, which the game's own code reads out of `osu!.exe` via the .NET helper
 //! `tools/osmium-locdump` (needs a .NET 8+ SDK: `DOTNET`, else the repo's `tools/dotnet/dotnet`, else `dotnet`).
 use std::{env, path::{Path, PathBuf}, process::Command};
@@ -41,7 +41,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=WINEPREFIX");
     let inst = match env::var_os("OSU_INSTALL") {
         Some(p) => PathBuf::from(p),
-        None => { let c = candidates(); c.iter().find(|p| is_install(p)).cloned().unwrap_or_else(|| panic!("no osu!stable install found; set OSU_INSTALL to the folder with osu!.exe. Looked in:\n{}", c.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"))) }
+        None => { let c = candidates(); c.iter().find(|p| is_install(p)).cloned().unwrap_or_else(|| panic!("no osu!(stable) install found; set OSU_INSTALL to the folder with osu!.exe. Looked in:\n{}", c.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"))) }
     };
     let inst = inst.canonicalize().unwrap_or_else(|e| panic!("osu! install {}: {e}", inst.display()));
     println!("cargo:warning=baking osu! assets from {}", inst.display());

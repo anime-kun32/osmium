@@ -1,5 +1,5 @@
 //! usage: replay_check <replay.osr> <map.osu> [-v]
-//! Runs a replay recorded by the real osu!stable through the port's judge and compares with the result stable stored in the .osr header.
+//! Runs a replay recorded by the real osu!(stable) through the port's judge and compares with the result stable stored in the .osr header.
 //! `-v`: print every judged event (time, object, part, code, combo, score). `-hp`: stable's HP graph vs the port.
 //! If the `.osg` next to the replay exists (stable's score-frame list, written with local replays),
 //! every frame of it is compared with the port's state at the same time and the first differences are listed.
