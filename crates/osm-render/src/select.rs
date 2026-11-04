@@ -159,7 +159,7 @@ fn out_back(x: f32) -> f32 { let (s, x) = (1.70158, x.clamp(0.0, 1.0) - 1.0); x 
 enum Face { Light, Regular, Bold, Awesome }
 
 struct Tex { panel: Sp, star: Option<Sp>, top: Option<Sp>, bottom: Option<Sp>, buttons: Vec<(Sp, Option<Sp>)>, cookie: Option<Sp>,
-    status: [Option<Sp>; 4], ranks: HashMap<u8, Sp>, modes: [Option<Sp>; 4], tab: Option<Sp>, mode_big: Option<Sp>, norecords: Option<Sp>,
+    status: [Option<Sp>; 4], ranks: HashMap<u8, Sp>, modes: [Option<Sp>; 4], mode_btn: Option<Sp>, tab: Option<Sp>, mode_big: Option<Sp>, norecords: Option<Sp>,
     forum: Option<Sp>, star2: Option<Sp>, /// `songselect-top` came from the built-in skin (then a black strip covers the top)
     top_builtin: bool,
     /// skin.ini `SongSelectActiveText` / `SongSelectInactiveText`: selected panel / the rest
@@ -256,6 +256,8 @@ impl SongSelect {
             ranks: [(0, "XH"), (1, "SH"), (2, "X"), (3, "S"), (4, "A"), (5, "B"), (6, "C"), (7, "D")].iter().filter_map(|&(g, n)| Some((g, get(&format!("ranking-{n}-small"))?))).collect(),
             // built-in only (source flag 1): a skin's mode-*-small is never used here
             modes: ["osu", "taiko", "fruits", "mania"].map(|m| skin.find_in(&format!("mode-{m}-small"), osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale })),
+            // the Mode button's icon is a normal lookup (source 7), so a skin can blank it
+            mode_btn: get("mode-osu-small"),
             tab: get("selection-tab"), mode_big: get("mode-osu"), star2: get("star2"), norecords: get("selection-norecords"), forum: get("rank-forum"),
             text: { let ini = osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref());
                 let c = |k: &str, d: [f32; 3]| ini.colour(k).map_or(d, |(r, g, b)| [r as f32, g as f32, b as f32]);
@@ -826,7 +828,7 @@ impl SongSelect {
             if d.ids[0] != 0 { put(&mut cv, &fb, 214.0, 81.0, (0.5, 0.5), 1.0, WHITE, ((now - self.lb_at) / 300.0).clamp(0.0, 1.0) as f32, r) }
         }
         // the play mode's small icon on the Mode button (field 12, Centre (button x + 28.8, 35) from the bottom), ScaleTo 0 → 1 over 1000 ms OutElastic
-        if let (Some(m), Some(b)) = (self.tex.modes[0].clone(), rects.first()) {
+        if let (Some(m), Some(b)) = (self.tex.mode_btn.clone(), rects.first()) {
             put_add(&mut cv, &m, b[0] + 28.8, 445.0, (0.5, 0.5), crate::back::out_elastic(((now - self.entered) / 1000.0) as f32), WHITE, 1.0, r)
         }
         self.draw_drops(&mut cv, now, vw);
