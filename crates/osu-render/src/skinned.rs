@@ -997,7 +997,8 @@ impl Scene {
         // a second additive copy (origin x 3, i.e. shifted left) shrinks 2->1.28 while fading 0.6->0 over 300 ms
         let (combo, combo_a, since) = combo_display(&self.judged.events, |e| (e.t, e.combo), t);
         if combo_a > 0.0 {
-            let dt = (t - since) as f32;
+            // `since` is i32::MIN while counting down / fading out (no pop): t − i32::MIN wrapped to a huge additive ghost (a white screen)
+            let dt = t.saturating_sub(since) as f32;
             let txt = format!("{combo}x");
             let gh = sp.combo_font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32);
             let pop = if dt < 50.0 { 1.28 + 0.12 * dt / 50.0 } else if dt < 100.0 { 1.4 - 0.12 * (dt - 50.0) / 50.0 } else { 1.28 };
