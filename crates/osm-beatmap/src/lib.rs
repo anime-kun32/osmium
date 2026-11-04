@@ -5,6 +5,7 @@ pub mod judge;
 pub mod score;
 pub mod slider;
 pub mod stacking;
+pub mod storyboard;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq)]

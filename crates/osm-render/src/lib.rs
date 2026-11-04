@@ -25,8 +25,10 @@ pub mod select;
 pub mod skinned;
 pub mod skip;
 pub mod slider_body;
+pub mod storyboard;
 pub mod title;
 pub mod tooltip;
+pub mod video;
 pub mod visual;
 pub mod volume;
 use osm_beatmap::{difficulty, judge::{self, Input, Judged, Part}, slider::SliderInfo, stacking, Beatmap, Kind};
@@ -164,6 +166,12 @@ impl Scene {
     pub fn sections(&self) -> Vec<(i32, bool)> {
         self.breaks.iter().filter(|b| b.0 > self.span.0 && !self.judged.fail.is_some_and(|f| f <= b.0))
             .filter_map(|&(s, e)| skinned::section_time(s, e).map(|at| (at, self.judged.hp_at(s) >= 100.0))).collect()
+    }
+
+    /// Player's pass state at `t`: true at the start, set to real HP ≥ 100 as each break past the first object starts
+    /// before a fail.
+    pub fn passing_at(&self, t: i32) -> bool {
+        self.breaks.iter().filter(|b| b.0 > self.span.0 && b.0 <= t && !self.judged.fail.is_some_and(|f| f <= b.0)).last().map_or(true, |b| self.judged.hp_at(b.0) >= 100.0)
     }
 
     /// Break rank letters: (break start, end, grade) for breaks over 5000 ms starting past the

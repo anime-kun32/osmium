@@ -575,7 +575,7 @@ fn shift(c: &mut Cmd, dy: f32) {
         Cmd::Sprite { cy, .. } => *cy += dy,
         Cmd::Tris { pts, .. } => for p in pts { p.1 += dy },
         Cmd::Body { path, .. } => for p in path { p.1 += dy },
-        Cmd::Bloom { .. } => {}
+        Cmd::Bloom { .. } | Cmd::Clip(_) => {}
     }
 }
 

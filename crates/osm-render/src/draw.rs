@@ -16,6 +16,8 @@ pub enum Cmd {
     /// Everything drawn so far, re-drawn through stable's `sh_Bloom_fs`: 13 taps `mag` (texture units) apart averaged in
     /// squared space, alpha `alpha` (SrcAlpha / OneMinusSrcAlpha over the original, SrcAlpha / One when `additive`), red channel + `redtint`.
     Bloom { mag: f32, alpha: f32, redtint: f32, additive: bool },
+    /// Scissor the commands that follow to [x0, y0, x1, y1] screen px (`None`: no clip), like stable's 4:3 storyboard managers.
+    Clip(Option<[f32; 4]>),
 }
 
 /// Multiply the alpha of everything drawn since command `from` (a sprite layer's alpha).
@@ -29,13 +31,15 @@ pub const BLOOM_TAPS: [(f32, f32); 13] = [(0.0, 0.0), (-0.326212, -0.405805), (-
 
 pub struct Canvas { pub w: usize, pub h: usize, /// 0x00RRGGBB
     pub clear: u32, pub cmds: Vec<Cmd>,
+    /// end of the playfield's commands: the storyboard Overlay layer goes here (above the hit objects, under the HUD)
+    pub overlay: usize,
     /// index of the first cursor command, so overlays drawn later can go underneath it
     pub cursor: Option<usize>,
     /// commands below this index are the background layer (`playbg`); a screen fading out on top of it goes right after
     pub under: usize }
 
 impl Canvas {
-    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![], cursor: None, under: 0 } }
+    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![], overlay: 0, cursor: None, under: 0 } }
 
     /// Axis-aligned rectangle (top-left x0, y0) of flat colour.
     pub fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, rgb: [f32; 3], alpha: f32, additive: bool) {
@@ -46,14 +50,17 @@ impl Canvas {
     pub fn raster(&self) -> Vec<u32> {
         let (w, h) = (self.w, self.h);
         let mut buf = vec![self.clear; w * h];
+        // clip rect (sprites / triangles only: storyboards clip nothing else)
+        let mut clip = [0.0, 0.0, w as f32, h as f32];
         for c in &self.cmds {
             match c {
+                Cmd::Clip(r) => clip = r.unwrap_or([0.0, 0.0, w as f32, h as f32]),
                 Cmd::Sprite { img, cx, cy, w: qw, h: qh, ang, uv, tint, alpha, additive } => {
                     if *alpha <= 0.0 || *qw == 0.0 || *qh == 0.0 { continue }
                     let r = qw.hypot(*qh) / 2.0;
                     let (sn, cs) = ang.sin_cos();
-                    for y in ((cy - r).floor().max(0.0) as usize)..((cy + r).ceil().min(h as f32) as usize) {
-                        for x in ((cx - r).floor().max(0.0) as usize)..((cx + r).ceil().min(w as f32) as usize) {
+                    for y in ((cy - r).floor().max(clip[1].max(0.0)) as usize)..((cy + r).ceil().min(clip[3].min(h as f32)) as usize) {
+                        for x in ((cx - r).floor().max(clip[0].max(0.0)) as usize)..((cx + r).ceil().min(clip[2].min(w as f32)) as usize) {
                             let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
                             let (s, t) = ((dx * cs + dy * sn) / qw + 0.5, (-dx * sn + dy * cs) / qh + 0.5);
                             if !(0.0..1.0).contains(&s) || !(0.0..1.0).contains(&t) { continue }
@@ -73,8 +80,8 @@ impl Canvas {
                         let e = |p: (f32, f32), q: (f32, f32), x: f32, y: f32| (q.0 - p.0) * (y - p.1) - (q.1 - p.1) * (x - p.0);
                         let area = e(a, b, cc.0, cc.1);
                         if area == 0.0 { continue }
-                        let (x0, x1) = (a.0.min(b.0).min(cc.0).floor().max(0.0) as usize, a.0.max(b.0).max(cc.0).ceil().min(w as f32) as usize);
-                        let (y0, y1) = (a.1.min(b.1).min(cc.1).floor().max(0.0) as usize, a.1.max(b.1).max(cc.1).ceil().min(h as f32) as usize);
+                        let (x0, x1) = (a.0.min(b.0).min(cc.0).floor().max(clip[0].max(0.0)) as usize, a.0.max(b.0).max(cc.0).ceil().min(clip[2].min(w as f32)) as usize);
+                        let (y0, y1) = (a.1.min(b.1).min(cc.1).floor().max(clip[1].max(0.0)) as usize, a.1.max(b.1).max(cc.1).ceil().min(clip[3].min(h as f32)) as usize);
                         for y in y0..y1 {
                             for x in x0..x1 {
                                 let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);

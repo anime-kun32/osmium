@@ -164,7 +164,9 @@ pub struct Hit { pub t: f64, pub s: Arc<Sample>, pub vol: f32, pub pan: f32 }
 /// A looped sample played over `segs` (start ms, end ms, playback-rate factor); the read position carries over between segments.
 pub struct Loop { pub s: Arc<Sample>, pub vol: f32, pub segs: Vec<(f64, f64, f32)> }
 #[derive(Default)]
-pub struct Mix { pub hits: Vec<Hit>, pub loops: Vec<Loop> }
+pub struct Mix { pub hits: Vec<Hit>, pub loops: Vec<Loop>,
+    /// every layered hit sound played as (time, sound flags, set, addition set, custom index): what storyboard HitSound triggers match
+    pub sounds: Vec<(f64, i32, i32, i32, i32)> }
 
 /// stable (`Desc::create`): None or layered hit sounds force the Normal sample on (LayeredHitSounds defaults to on).
 #[derive(Clone, Copy)]
@@ -178,6 +180,7 @@ fn pan_of(x: f32) -> f32 { (x / 512.0 - 0.5) * 0.8 }
 
 /// Normal x0.8 (set), finish x1, whistle/clap x0.85 (addition set); volume at least 8 (`boost`).
 fn play(bank: &Bank, mix: &mut Mix, d: Desc, t: f64, pan: f32, boost: bool) {
+    mix.sounds.push((t, d.sound, d.set, d.add, d.custom));
     let num = if boost { d.vol.max(8) } else { d.vol };
     let add = if d.add == 0 { d.set } else { d.add };
     let mut push = |set: i32, base: &str, v: i32| if let Some(s) = bank.find(set, base, d.custom) { mix.hits.push(Hit { t, s, vol: v as f32 / 100.0, pan }) };
@@ -239,7 +242,10 @@ impl Scheduler {
     }
 
     /// Hit sounds for the events not seen by an earlier call (`events` only ever grows).
-    pub fn poll(&mut self, bm: &Beatmap, bank: &Bank, events: &[Event]) -> Vec<Hit> {
+    pub fn poll(&mut self, bm: &Beatmap, bank: &Bank, events: &[Event]) -> Vec<Hit> { self.poll_mix(bm, bank, events).hits }
+
+    /// `poll` with the hit-sound descriptions (`Mix::sounds`) too.
+    pub fn poll_mix(&mut self, bm: &Beatmap, bank: &Bank, events: &[Event]) -> Mix {
         let mut mix = Mix::default();
         for e in &events[self.next.min(events.len())..] {
             let (h, t) = (&bm.hit_objects[e.obj], e.t as f64);
@@ -268,7 +274,7 @@ impl Scheduler {
             }
         }
         self.next = events.len();
-        mix.hits
+        mix
     }
 }
 
@@ -294,7 +300,7 @@ fn spin_rate(s: &Sample, f: &judge::SpinSample) -> f32 {
 }
 
 pub fn schedule(bm: &Beatmap, j: &Judged, bank: &Bank) -> Mix {
-    let mut mix = Mix { hits: Scheduler::new(bm).poll(bm, bank, &j.events), loops: vec![] };
+    let mut mix = Scheduler::new(bm).poll_mix(bm, bank, &j.events);
     for &(oi, from, to) in &j.follow {
         for (s, vol, _) in slider_loops(bm, bank, oi, from) { mix.loops.push(Loop { s, vol, segs: vec![(from as f64, to as f64, 1.0)] }) }
     }
@@ -393,7 +399,7 @@ mod tests {
     #[test]
     fn hit_lands_at_its_time_with_pan() {
         let s = Arc::new(Sample { l: vec![1.0], r: vec![1.0], native_rate: RATE as u32 });
-        let mix = Mix { hits: vec![Hit { t: 10.0, s, vol: 0.5, pan: 0.5 }], loops: vec![] };
+        let mix = Mix { hits: vec![Hit { t: 10.0, s, vol: 0.5, pan: 0.5 }], ..Default::default() };
         let out = render(&mix, 0.0, 20.0);
         let i = (0.010 * RATE as f64).round() as usize * 2;
         assert_eq!((out[i], out[i + 1]), (0.25, 0.5)); // pan right halves the left channel

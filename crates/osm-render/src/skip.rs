@@ -9,10 +9,10 @@ use crate::draw::{Canvas, Cmd};
 use crate::skinned::Sp;
 use osm_beatmap::Beatmap;
 
-/// Song time the play starts at: −max(AudioLeadIn, max(1800, preempt) − first object) (mania: 1800, not the preempt).
-/// shortcut: stable also leads in to the storyboard's earliest event, not ported.
-pub fn song_start(bm: &Beatmap, preempt: i32) -> i32 {
-    let lead_in = bm.general.get("AudioLeadIn").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+/// Song time the play starts at: −max(AudioLeadIn, −storyboard earliest command (≤ 0), max(1800, preempt) − first object)
+/// (mania: 1800, not the preempt).
+pub fn song_start(bm: &Beatmap, preempt: i32, sb_earliest: i32) -> i32 {
+    let lead_in = bm.general.get("AudioLeadIn").and_then(|v| v.trim().parse().ok()).unwrap_or(0).max(-sb_earliest);
     let pre = if bm.general.get("Mode").is_some_and(|m| m.trim() == "3") { 1800 } else { preempt.max(1800) };
     -lead_in.max(pre - bm.hit_objects.first().map_or(0, |o| o.time))
 }
@@ -88,16 +88,17 @@ mod tests {
     fn start_and_target() {
         // short intro: no skip, start at first − 1800
         let m = map("0", 1000, 400.0);
-        assert_eq!(song_start(&m, 1200), -800);
+        assert_eq!(song_start(&m, 1200, 0), -800);
         assert_eq!(target(&m, -800, 1200), None);
         // 20 s intro, beat 400 ms: 8 beats before the first object
         let m = map("0", 20000, 400.0);
-        assert_eq!(song_start(&m, 1200), 0);
+        assert_eq!(song_start(&m, 1200, 0), 0);
         assert_eq!(target(&m, 0, 1200), Some(16800));
         // beat ≥ 500: 4 beats; 1000 ms after the start is too short, but a 2000 ms lead-in makes it long enough
         assert_eq!(target(&map("0", 3000, 500.0), 0, 1200), None);
         let m = map("2000", 3000, 500.0);
-        assert_eq!(song_start(&m, 1200), -2000);
+        assert_eq!(song_start(&m, 1200, 0), -2000);
+        assert_eq!(song_start(&m, 1200, -4500), -4500, "a storyboard starting earlier leads in to it");
         assert_eq!(target(&m, -2000, 1200), Some(1000));
     }
 
@@ -124,7 +125,7 @@ mod tests {
                 let bm = osm_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(f.path()).unwrap()));
                 let Some(first) = bm.hit_objects.first().map(|o| o.time) else { continue };
                 let pre = first - osm_beatmap::judge::Session::new(&bm, 0, Default::default()).t_start - 1;
-                let st = song_start(&bm, pre);
+                let st = song_start(&bm, pre, 0);
                 if let Some(t) = target(&bm, st, pre) { n += 1; eprintln!("{:>6} {:>6} {:>6} {}", st, t, first, f.file_name().to_string_lossy()) }
             }
         }

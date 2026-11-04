@@ -96,6 +96,7 @@ impl Gpu {
             for p in [&self.p2, &self.p3, &self.bloom.0] { gl.use_program(Some(p.id)); gl.uniform_matrix_4_f32_slice(Some(&p.proj), false, &proj) }
             gl.enable(glow::BLEND);
             gl.disable(glow::CULL_FACE);
+            gl.disable(glow::SCISSOR_TEST);
         }
         for cmd in &cv.cmds {
             match cmd {
@@ -115,8 +116,16 @@ impl Gpu {
                 }
                 Cmd::Body { path, radius, tex, alpha, tint, additive } => self.body(w, h, path, *radius, tex, *alpha, *tint, *additive),
                 Cmd::Bloom { mag, alpha, redtint, additive } => self.bloom(w, h, *mag, *alpha, *redtint, *additive),
+                Cmd::Clip(r) => unsafe {
+                    match r {
+                        // GL's scissor box is from the bottom-left
+                        Some([x0, y0, x1, y1]) => { self.gl.enable(glow::SCISSOR_TEST); self.gl.scissor(*x0 as i32, (h as f32 - y1) as i32, (x1 - x0) as i32, (y1 - y0) as i32) }
+                        None => self.gl.disable(glow::SCISSOR_TEST),
+                    }
+                },
             }
         }
+        unsafe { self.gl.disable(glow::SCISSOR_TEST) }
         // drop textures nobody but the cache references any more (per-frame images, unloaded sprite sets)
         let gl = &self.gl;
         self.tex.retain(|_, (img, t)| { let keep = Arc::strong_count(img) > 1; if !keep { unsafe { gl.delete_texture(*t) } } keep });

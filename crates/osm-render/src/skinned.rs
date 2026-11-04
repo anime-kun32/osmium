@@ -284,7 +284,7 @@ fn fail_fx(cmds: &mut [Cmd], n: f32, fall: &[(std::ops::Range<usize>, Option<u32
                     path.iter_mut().for_each(|p| { let (dx, dy) = (p.0 - x0, p.1 - y0); *p = (x0 + dx * c - dy * s, ny + dx * s + dy * c) });
                 }
                 Cmd::Tris { pts, .. } => pts.iter_mut().for_each(|p| p.1 = drop(p.1)),
-                Cmd::Bloom { .. } => {}
+                Cmd::Bloom { .. } | Cmd::Clip(_) => {}
             }
         }
     }
@@ -866,6 +866,7 @@ impl Scene {
             }
         }
         let playfield_end = cv.cmds.len();
+        cv.overlay = playfield_end;
         // accuracy row y: below the score text's height (first glyph, x 0.625 x 0.96), +3 for new-style skins
         let acc_y = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| (g.img.h / g.scale) as f32) * 0.625 * 0.96 + if sp.new_style() { 3.0 } else { 0.0 };
         // health bar: bg at (0,0), colour cropped to HP/200 of its width at (7.5,7.8), knob centred at x=(7.5+cropW/1.6), y=10.625

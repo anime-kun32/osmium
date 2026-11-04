@@ -741,9 +741,16 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
 
     let mut session = Session::new(&bm, mods, Opts::default());
     let first = bm.hit_objects.first().map_or(0, |o| o.time);
+    // storyboard: the .osu's [Events] then "Artist - Title (Creator).osb"
+    let osb = {
+        let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str());
+        let name = osm_beatmap::storyboard::osb_name(m("Artist"), m("Title"), m("Creator"), &map_path.file_stem().unwrap_or_default().to_string_lossy());
+        osm_render::storyboard::find_ci(&folder, &name).and_then(|p| std::fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned())
+    };
+    let sb = osm_beatmap::storyboard::parse(&src, osb.as_deref());
     // the play starts at −lead-in; a long intro gets a skip button instead of being cut
     let preempt = first - session.t_start - 1;
-    let song_start = osm_render::skip::song_start(&bm, preempt);
+    let song_start = osm_render::skip::song_start(&bm, preempt, sb.earliest);
     let mut skip = osm_render::skip::target(&bm, song_start, preempt).map(|tg| osm_render::skip::Skip::new(&ctx.skin(), tg, ctx.t0.elapsed().as_secs_f64() * 1000.0));
     let song_start = song_start as f64;
     let music = bm.general.get("AudioFilename").and_then(|f| osm_audio::Music::open(&map_path.parent().unwrap().join(f)));
@@ -777,6 +784,12 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         osm_render::title::SongTitle::new(&font.unwrap_or_else(|| osm_render::title::server_default(m("Artist"), m("Title"))), ctx.builtin, h as f32)
     });
     let t0 = ctx.t0;
+    // Visual Settings' Storyboard toggle (live) and Video toggle (only before the start: afterwards stable needs a restart)
+    let sb_on = Arc::new(AtomicBool::new(!vs.storyboard_off));
+    let video_on = Arc::new(AtomicBool::new(!vs.video_off && ctx.opts.borrow().cfg.bool("Video", true)));
+    let (sb_on_r, video_on_r) = (sb_on.clone(), video_on.clone());
+    let (sb_r, bm_r, folder_r, skin_dir_r, border) = (sb.clone(), bm.clone(), folder.clone(), ctx.skin_dir.borrow().clone(), ctx.skin().find("masking-border"));
+    let scale_mode = match ctx.opts.borrow().cfg.str("ScaleMode") { Some("Letterbox" | "0") => 0, Some("WidescreenAlways" | "2") => 2, _ => 1 };
     let renderer = std::thread::spawn(move || {
         let mut scene = scene;
         // decoded here, off the input thread (the screen is still fading in)
@@ -784,10 +797,18 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let mut bg = osm_render::playbg::PlayBg::new(img, &scene, breaks, vs.dim, no_fun);
         bg.title = title;
         bg.burst_k = if scene.combo_burst { 0.8 } else { 0.4 };
+        bg.scale_mode = scale_mode;
+        bg.sb = (sb_r.has_sprites() || !sb_r.videos.is_empty()).then(|| osm_render::storyboard::Board::new(sb_r, &bm_r, &folder_r, skin_dir_r, border, true));
         while !quit_r.load(Relaxed) {
             let Some((j, t, fail, bloom)) = slot_r.lock().unwrap().take() else { std::thread::sleep(Duration::from_millis(1)); continue };
             scene.update(j);
             bg.set_level(f64::from_bits(dim_r.load(Relaxed)), no_fun);
+            if let Some(b) = bg.sb.as_mut() {
+                b.enabled = sb_on_r.load(Relaxed);
+                b.video_on = video_on_r.load(Relaxed);
+                b.step(t0.elapsed().as_secs_f64() * 1000.0, &bm_r, &scene.judged().events);
+            }
+            bg.set_passing(scene.passing_at(t), t);
             let (w, h) = (size_r.0.load(Relaxed), size_r.1.load(Relaxed));
             if w == 0 || h == 0 { continue }
             // the draw list is recorded here; the main thread (which owns the GL context) only submits it
@@ -818,7 +839,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let instant = ctx.retry_from_play.replace(false);
     let mut visual = (mods & osm_render::modselect::CINEMA == 0).then(|| {
         let o = ctx.opts.borrow();
-        let mut v = osm_render::visual::Visual::new(&ctx.skin(), ctx.builtin, o.strings(), vs, has_storyboard(&src, &folder), has_video(&src), o.cfg.bool("Video", true),
+        let mut v = osm_render::visual::Visual::new(&ctx.skin(), ctx.builtin, o.strings(), vs, sb.has_sprites(), !sb.videos.is_empty(), o.cfg.bool("Video", true),
             replaying || generated, win.get_mouse_pos(), h, now0);
         if !replaying && !generated { v.show(true, instant, now0) }
         v
@@ -846,6 +867,12 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let spinner_spans = osm_beatmap::judge::spinner_spans(&bm);
     // section pass / fail sound: next break to judge, (song time due, pass) of the pending one
     let mut section: (usize, Option<(i32, bool)>) = (0, None);
+    // Player's pass state, song time storyboard samples were played up to, their decoded files
+    let (mut passing, mut sb_last) = (true, i32::MIN);
+    let mut sb_samples: std::collections::HashMap<String, Option<Arc<osm_audio::Sample>>> = Default::default();
+    for x in &sb.samples {
+        sb_samples.entry(x.path.clone()).or_insert_with(|| osm_render::storyboard::find_ci(&folder, &x.path).and_then(|p| std::fs::read(p).ok()).and_then(|b| osm_audio::decode(&b)).map(Arc::new));
+    }
     // the play was completed and the ranking screen is due (3000 ms after the last object's end)
     let mut to_rank = false;
     let (mut frames, mut iters, mut stat) = (0u32, 0u32, Instant::now());
@@ -885,8 +912,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             for c in &changes {
                 match c {
                     Change::Dim => dim.store(v.s.dim.to_bits(), Relaxed),
-                    // Before the start the map reloads with them, after it a notice. shortcut: the port has no beatmap skins
-                    // or video, so only the hitsounds reload (the bank)
+                    Change::Storyboard => sb_on.store(!v.s.storyboard_off, Relaxed),
+                    Change::Video if !started => video_on.store(!v.s.video_off && ctx.opts.borrow().cfg.bool("Video", true), Relaxed),
+                    // Before the start the map reloads with them, after it a notice. shortcut: the port has no beatmap skins,
+                    // so only the hitsounds reload (the bank) and the video is shown / hidden
                     Change::Skin | Change::Video | Change::Hitsounds if started => { let s = ctx.opts.borrow().l("FunSpoiler_Restart"); ctx.notice.borrow_mut().show(&s, 1000.0, now, h as f32) }
                     Change::Hitsounds => { bank = osm_audio::Bank::new(map_path.parent().filter(|_| !v.s.hitsounds_off), ctx.sample_dir.borrow().as_deref(), ctx.builtin); bank.preload_map(&bm) }
                     _ => {}
@@ -902,8 +931,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if let Some(f) = fail.as_mut().filter(|_| esc) { f.freq = 300.0 }
             // While the Player is still loading (here: the song has not started) Esc goes straight to song select
             else if paused_at.is_none() && engine.song_time() >= quit_at as f64 || esc && (done || auto.is_some() || !started) { ctx.fade_out(true) }
-            // shortcut: no storyboard, so stable's "storyboard ended" half of the condition always holds
-            else if done && fail.is_none() && t >= session.t_end - 500 + 3000 { to_rank = true; ctx.fade_out(true) }
+            // and the storyboard ended (its last command time − 500)
+            else if done && fail.is_none() && t >= session.t_end - 500 + 3000 && t >= sb.end - 500 { to_rank = true; ctx.fade_out(true) }
             else if esc && last_pause.is_some_and(|p| (t as f64) - p < 1000.0) {
                 let s = ctx.opts.borrow().l("Player_WaitBeforePausing");
                 ctx.notice.borrow_mut().show(&s, 100.0 * s.len() as f64, now, h as f32);
@@ -1031,11 +1060,17 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             while let Some(&(s, e)) = bm.breaks.get(section.0).filter(|b| t >= b.0 && bm.metadata.get("Title").map(String::as_str) != Some("osu! tutorial")) {
                 section.0 += 1;
                 if s <= first || session.failed().is_some() { continue }
-                if let Some(at) = osm_render::skinned::section_time(s, e) {
-                    let pass = session.snapshot(&bm, true).hp_at(s) >= 100.0;
-                    section.1 = Some((at + osm_render::skinned::section_sound(pass), pass));
-                }
+                let pass = session.snapshot(&bm, true).hp_at(s) >= 100.0;
+                passing = pass;
+                if let Some(at) = osm_render::skinned::section_time(s, e) { section.1 = Some((at + osm_render::skinned::section_sound(pass), pass)) }
             }
+            // storyboard samples crossed this frame (not after a seek); Fail-layer ones only while failing, Pass-layer ones while passing
+            if t > sb_last {
+                let due = sb.samples.iter().filter(|x| sb_last < x.time && x.time <= t && t - x.time < 1000 && match x.layer {
+                    osm_beatmap::storyboard::Layer::Fail => !passing, osm_beatmap::storyboard::Layer::Pass => passing, _ => true });
+                engine.hits(due.filter_map(|x| Some(osm_audio::Hit { t: 0.0, s: sb_samples.get(&x.path)?.clone()?, vol: x.volume as f32 / 100.0, pan: 0.0 })).collect());
+            }
+            sb_last = t;
             if let Some((at, pass)) = section.1.filter(|d| t >= d.0) {
                 section.1 = None;
                 if let Some(s) = ctx.bank.named(if pass { "sectionpass" } else { "sectionfail" }).filter(|_| t < at + 500) { sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
@@ -1120,15 +1155,6 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     ctx.retry_from_play.set(retry);
     retry && win.is_open()
 }
-
-/// The map has storyboard sprites (`[Events]` Sprite / Animation in the .osu, or a .osb in its folder), for the drawer's checkbox.
-fn has_storyboard(src: &str, dir: &Path) -> bool {
-    src.lines().any(|l| l.starts_with("Sprite,") || l.starts_with("Animation,") || l.starts_with("4,") || l.starts_with("6,"))
-        || std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("osb")))
-}
-
-/// A `Video` event (`Video,` or `1,`).
-fn has_video(src: &str) -> bool { src.lines().any(|l| l.starts_with("Video,") || l.starts_with("1,")) }
 
 /// The ranking screen after a completed play (`replaying`: of a watched replay). Returns how it was left.
 fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path: &Path, j: &osm_beatmap::judge::Judged, replaying: bool, music: &osm_audio::Engine) -> osm_render::ranking::Action {

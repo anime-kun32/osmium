@@ -7,7 +7,13 @@
 //! not at all from 0.99. Cover-scaled like song select's.
 //! Also draws `crate::title` right above the background, with the same darkness (stable's layer).
 //! A combo burst with a dim level below 100 drops it by ceil((dim − break level)·k), k = 0.8 with the ComboBurst option, else 0.4.
-//! Not ported: video (its alpha scales the brightness), storyboards, break letterbox bars, pass-fail-layer lightening, Cinema's dim 0.
+//! The storyboard (`PlayBg::sb`, `crate::storyboard`) draws in the same pass (`Player`): when the storyboard dim is under 99%
+//! the video and the Background layer over the background image, then (StoryFireInFront) the Foreground group; the Overlay layer goes at
+//! `Canvas::overlay`. The background's brightness is also × (1 − video alpha), and it is not drawn at all when a storyboard
+//! sprite uses its file. A pass-state change kicks the dim by 0.2 for storyboards with Pass / Fail layers.
+//! Background scaling (cfg ScaleMode): images wider than 1.34 cover the screen; narrower ones fit the height with
+//! Letterbox, or with WidescreenConservative (default) while a 4:3 storyboard is shown, else cover.
+//! Not ported: break letterbox bars, Cinema's dim 0, StoryFireInFront off (the foreground would go above the combo bursts).
 use crate::draw::{Canvas, Cmd};
 use crate::Scene;
 use osm_assets::Image;
@@ -26,6 +32,9 @@ pub struct PlayBg {
     pub title: Option<crate::title::SongTitle>,
     /// combo-burst kick factor (0.8 with the ComboBurst option, else 0.4)
     pub burst_k: f32,
+    pub sb: Option<crate::storyboard::Board>,
+    /// cfg ScaleMode: 0 Letterbox, 1 WidescreenConservative, 2 WidescreenAlways
+    pub scale_mode: u8,
 }
 
 impl PlayBg {
@@ -33,7 +42,7 @@ impl PlayBg {
         let has_objs = !scene.objs.is_empty();
         let mut bg = Self { img, level: 0.0, break_level: 0.0,
             intro: if has_objs { scene.span.0 - scene.preempt } else { i32::MAX }, outro: if has_objs { scene.span.1 + scene.windows.2 } else { i32::MAX },
-            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None, title: None, burst_k: 0.4 };
+            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None, title: None, burst_k: 0.4, sb: None, scale_mode: 1 };
         bg.set_level(dim_level, i_hate_fun);
         bg
     }
@@ -44,29 +53,58 @@ impl PlayBg {
         self.break_level = if i_hate_fun { self.level } else { (self.level - 30.0).max(0.0) };
     }
 
+    /// Player's pass state at `t` (true at the start); a change fires the storyboard's Passing / Failing triggers and kicks the dim.
+    pub fn set_passing(&mut self, passing: bool, t: i32) {
+        let Some(b) = self.sb.as_mut().filter(|b| b.passing != passing) else { return };
+        b.set_passing(passing, t);
+        if b.sb.pass_fail && b.enabled { self.kick(0.2) }
+    }
+
+    fn kick(&mut self, k: f32) { if self.level != 100.0 { self.dim -= ((self.dim - self.break_level) * k.min(1.0)).ceil() } }
+
     fn breaking(&self, t: i32) -> bool { t <= self.intro || t > self.outro || self.breaks.iter().any(|b| (b.0..=b.1).contains(&t)) }
 
     /// One frame at song time `t`, wall ms `now`: steps the dim and puts the background under everything already in `cv`. `bursts`: combo-burst times.
     pub fn draw(&mut self, cv: &mut Canvas, t: i32, now: f64, bursts: &[i32]) {
         let (lt, lnow) = self.last.unwrap_or((t, now));
-        if self.kiai_starts.iter().any(|&k| lt < k && k <= t) { self.dim -= (self.dim - self.break_level).ceil() }
-        if self.level != 100.0 && bursts.iter().any(|&b| lt < b && b <= t) { self.dim -= ((self.dim - self.break_level) * self.burst_k).ceil() }
+        if self.kiai_starts.iter().any(|&k| lt < k && k <= t) { self.kick(1.0) }
+        if bursts.iter().any(|&b| lt < b && b <= t) { self.kick(self.burst_k) }
         let brk = self.breaking(t);
         // above the dim level it eases down to it even in a break
         let target = if brk && self.dim <= self.level + f32::EPSILON { self.break_level } else { self.level };
         self.dim += (target - self.dim) / 15.0;
-        let want = self.dim / 100.0;
+        let sb_dark = self.dim / 100.0;
+        let video_a = self.sb.as_ref().filter(|b| b.video_on).and_then(|b| b.video.as_ref()).map_or(0.0, |v| v.alpha(t));
+        let want = 1.0 - (1.0 - sb_dark) * (1.0 - video_a);
         let d = want - self.dark;
         self.dark = if d.abs() > 0.001 { self.dark + d * ((now - lnow) / (1000.0 / 60.0)).clamp(0.0, 1.0) as f32 * 0.1 } else { want };
         self.last = Some((t, now));
-        if self.dark >= 0.99 { return }
         let (w, h) = (cv.w as f32, cv.h as f32);
+        if let Some(b) = self.sb.as_mut() {
+            let over = b.layer(2, t, w, h, sb_dark);
+            let at = cv.overlay.min(cv.cmds.len());
+            if let Some(c) = cv.cursor.as_mut().filter(|c| **c >= at) { *c += over.len() }
+            cv.cmds.splice(at..at, over);
+        }
         let mut under = vec![];
-        if let Some(img) = self.img.clone() {
-            let s = (w / img.w as f32).max(h / img.h as f32);
+        let shown = self.sb.as_ref().is_some_and(|b| b.shown());
+        let hidden = self.sb.as_ref().is_some_and(|b| b.enabled && b.sb.replaces_bg);
+        if let Some(img) = self.img.clone().filter(|_| self.dark < 0.99 && !hidden) {
+            let (sw, sh) = (w / img.w as f32, h / img.h as f32);
+            let narrow = img.w as f32 / img.h as f32 <= 1.34;
+            let fit = narrow && (self.scale_mode == 0 || self.scale_mode == 1 && shown && !self.sb.as_ref().is_some_and(|b| b.sb.widescreen));
+            let s = if fit { sh } else { sw.max(sh) };
             under.push(Cmd::Sprite { cx: w / 2.0, cy: h / 2.0, w: img.w as f32 * s, h: img.h as f32 * s, img, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.dark; 3], alpha: 1.0, additive: false });
         }
-        if let Some(title) = &self.title { under.extend(title.cmds(t, w, h, self.dark)) }
+        if let Some(b) = self.sb.as_mut() {
+            // the storyboard's background manager (video + Background layer) only below 99% dim
+            if sb_dark < 0.99 {
+                under.extend(b.video(t, w, h, sb_dark).0);
+                under.extend(b.layer(0, t, w, h, sb_dark));
+            }
+            under.extend(b.layer(1, t, w, h, sb_dark));
+        }
+        if let Some(title) = self.title.as_ref().filter(|_| self.dark < 0.99) { under.extend(title.cmds(t, w, h, self.dark)) }
         if let Some(c) = cv.cursor.as_mut() { *c += under.len() }
         cv.under = under.len();
         cv.cmds.splice(0..0, under);
