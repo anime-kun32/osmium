@@ -28,7 +28,7 @@ pub struct KeyBindings {
     /// binding waiting for a key, since
     waiting: Option<(usize, f64)>,
     scroll: Scroll,
-    hover: Option<usize>, pressed: Option<usize>, prev_left: bool, last_t: f64,
+    hover: Option<usize>, pressed: Option<(usize, (f32, f32))>, prev_left: bool, last_t: f64,
     back: BackButton,
     regular: Option<fontdue::Font>, light: Option<fontdue::Font>,
     text: HashMap<(String, u32), Arc<Image>>,
@@ -101,9 +101,10 @@ impl KeyBindings {
             opts.binds = Bindings::defaults();
             opts.binds.save(&mut opts.cfg);
             self.scroll.go(0.0, -0.99);
-        } else if press { self.pressed = self.hover }
+        } else if press { self.pressed = self.hover.map(|b| (b, m)) }
         if release {
-            if let Some(b) = self.pressed.take().filter(|&b| Some(b) == self.hover && b != RESET) { self.waiting = Some((b, now)) }
+            // click on release: the pressed row, if the mouse moved < 10 units, wherever it is now
+            if let Some((b, _)) = self.pressed.take().filter(|&(b, p)| b != RESET && (p.0 - m.0).hypot(p.1 - m.1) < 10.0) { self.waiting = Some((b, now)) }
         }
         sounds
     }

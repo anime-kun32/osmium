@@ -125,6 +125,8 @@ pub struct ModSelect {
     /// per option: (hovered, since), flash start
     hover: [(bool, f64); 2], flash: [f64; 2],
     hover_slot: Option<usize>, prev_buttons: i32,
+    /// option under a press waiting for its release, and the press point (virtual)
+    pressed: Option<(usize, (f32, f32))>,
     regular: Option<fontdue::Font>, light: Option<fontdue::Font>,
     text: HashMap<(String, u32), Arc<Image>>,
     /// title text; (window size, its image) for the last size drawn
@@ -138,13 +140,13 @@ impl ModSelect {
         let slots = SLOTS.iter().map(|&(row, col, ms)| Slot { row, col, state: 0, light: Tw::at(0.0), icons: ms.iter().map(|&m| Icon { m,
             sp: crate::ranking::MODS.iter().find(|x| x.0 == m).and_then(|x| get(&format!("selection-mod-{}", x.1))), alpha: Tw::at(0.0), scale: Tw::at(1.0), rot: Tw::at(0.0) }).collect() }).collect();
         Self { open: None, closed: None, slots, lighting: get("lighting"), caps: button_caps(skin), mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
-            hover_slot: None, prev_buttons: 0, regular: font("Aller"), light: font("Aller_Lt"), text: HashMap::new(), title: String::new(), title_img: None }
+            hover_slot: None, prev_buttons: 0, pressed: None, regular: font("Aller"), light: font("Aller_Lt"), text: HashMap::new(), title: String::new(), title_img: None }
     }
 
     /// Open (`ShowDialog`; then shows the current mods). `title`: `ModSelection_Title`; `buttons`: the mouse buttons held now.
     pub fn show(&mut self, now: f64, mods: &mut i32, buttons: i32, title: String) {
         if title != self.title { (self.title, self.title_img) = (title, None) }
-        (self.open, self.closed, self.hover, self.flash, self.hover_slot, self.prev_buttons) = (Some(now), None, [(false, f64::MIN); 2], [f64::MIN; 2], None, buttons);
+        (self.open, self.closed, self.hover, self.flash, self.hover_slot, self.prev_buttons, self.pressed) = (Some(now), None, [(false, f64::MIN); 2], [f64::MIN; 2], None, buttons, None);
         for s in &mut self.slots { s.state = 0; s.light = Tw::at(0.0); for i in &mut s.icons { (i.alpha, i.scale, i.rot) = (Tw::at(0.0), Tw::at(1.0), Tw::at(0.0)) } }
         self.mult = [Tw::at(1.0); 3];
         self.refresh(now, mods);
@@ -211,7 +213,7 @@ impl ModSelect {
     pub fn update(&mut self, now: f64, i: &In, (w, h): (usize, usize), binds: &Bindings, mods: &mut i32) -> Vec<&'static str> {
         let mut sounds = vec![];
         if self.closed.is_some_and(|(t, _)| now - t >= 600.0) { self.open = None; self.closed = None }
-        let press = i.buttons & !self.prev_buttons;
+        let (press, release) = (i.buttons & !self.prev_buttons, self.prev_buttons & !i.buttons);
         self.prev_buttons = i.buttons;
         if !self.active() { return sounds }
         let r = h as f32 / 480.0;
@@ -230,7 +232,10 @@ impl ModSelect {
         let slot = self.slot_at(now, m, y0);
         if slot != self.hover_slot { self.hover_slot = slot; if slot.is_some() { sounds.push("click-short") } }
         let digit = match i.key { Some("D1") => Some(0), Some("D2") => Some(1), _ => None };
-        let pick = if press & 1 != 0 { hit } else { None }.or(digit);
+        // the options are pDialog pButtons: click on release within 10 units of the press
+        if press & 3 != 0 { self.pressed = hit.map(|k| (k, m)) }
+        let released = if release & 3 != 0 { self.pressed.take().filter(|&(_, p)| (p.0 - m.0).hypot(p.1 - m.1) < 10.0).map(|(k, _)| k) } else { None };
+        let pick = released.or(digit);
         if let Some(k) = pick {
             sounds.push("click-short-confirm");
             self.flash[k] = now;
@@ -353,7 +358,7 @@ mod tests {
         let slots = SLOTS.iter().map(|&(row, col, ms)| Slot { row, col, state: 0, light: Tw::at(0.0),
             icons: ms.iter().map(|&m| Icon { m, sp: None, alpha: Tw::at(0.0), scale: Tw::at(1.0), rot: Tw::at(0.0) }).collect() }).collect();
         ModSelect { open: None, closed: None, slots, lighting: None, caps: None, mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
-            hover_slot: None, prev_buttons: 0, regular: None, light: None, text: HashMap::new(), title: String::new(), title_img: None }
+            hover_slot: None, prev_buttons: 0, pressed: None, regular: None, light: None, text: HashMap::new(), title: String::new(), title_img: None }
     }
 
     #[test]

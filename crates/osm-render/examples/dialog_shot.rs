@@ -15,7 +15,7 @@ fn main() {
     // mouse over option 2
     let hover = (w as f32 / 2.0, 0.0);
     let mut t = 0.0;
-    while t <= ms { d.update(t, hover, false, &[], (w, h), false); t += 16.0 }
+    while t <= ms { d.update(t, hover, (false, false), &[], (w, h), false); t += 16.0 }
     let mut cv = Canvas::new(w, h, 0x406080);
     cv.rect(0.0, 0.0, w as f32 / 2.0, h as f32, [200.0; 3], 1.0, false);
     d.draw(&mut cv, t);

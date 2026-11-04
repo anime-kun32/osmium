@@ -147,11 +147,12 @@ impl Ctx<'_> {
         let mut dlg = self.dialogs.borrow_mut();
         let was_open = dlg.active();
         let buttons = win.mouse_buttons();
-        let click = buttons & !self.dialog_buttons.replace(buttons) & 1 != 0;
+        let prev = self.dialog_buttons.replace(buttons);
+        let (press, release) = (buttons & !prev & 3 != 0, prev & !buttons & 3 != 0);
         let mut dkeys = vec![];
         for (k, c) in [(Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Escape, '\x1b'), (Key::Digit1, '1'), (Key::Digit2, '2'), (Key::Digit3, '3'), (Key::Digit4, '4'),
             (Key::Digit5, '5'), (Key::Digit6, '6'), (Key::Digit7, '7'), (Key::Digit8, '8'), (Key::Digit9, '9')] { if win.is_key_pressed(k) { dkeys.push(c) } }
-        let (dsounds, pick) = dlg.update(now, win.get_mouse_pos(), click && was_open, if was_open { &dkeys } else { &[] }, win.get_size(), mode == volume::Mode::Play);
+        let (dsounds, pick) = dlg.update(now, win.get_mouse_pos(), (press && was_open, release), if was_open { &dkeys } else { &[] }, win.get_size(), mode == volume::Mode::Play);
         self.dialog_pick.set(pick);
         // hovers go through the UI sound throttle, the confirm click does not
         for n in dsounds { if n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }

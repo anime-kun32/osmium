@@ -37,6 +37,8 @@ pub const RED: [u8; 3] = [255, 0, 0];
 struct Shown { d: Dialog, at: f64,
     /// per option: (hovered, since), flash start
     hover: Vec<(bool, f64)>, flash: Vec<f64>,
+    /// option under a press waiting for its release, and the press point (virtual)
+    pressed: Option<(usize, (f32, f32))>,
     /// (time, clicked option)
     closed: Option<(f64, Option<usize>)>,
     /// text images for a window size: (size, title, labels)
@@ -126,15 +128,15 @@ impl Dialogs {
         if let Some(mut s) = self.cur.take() { s.closed = Some((now, clicked)); self.fading.push(s) }
     }
 
-    /// One frame. `mouse` in window px, `click` = left press, `keys` = '1'..'9', '\n' (Enter), '\x1b' (Esc); `gameplay`: active play, where no
+    /// One frame. `mouse` in window px, `(press, release)` = a left/right button went down / up this frame, `keys` = '1'..'9', '\n' (Enter), '\x1b' (Esc); `gameplay`: active play, where no
     /// dialog opens. Returns the sounds to play (the first through stable's UI-sound throttle, `click-short` hovers) and the picked option id.
-    pub fn update(&mut self, now: f64, mouse: (f32, f32), click: bool, keys: &[char], (w, h): (usize, usize), gameplay: bool) -> (Vec<&'static str>, Option<&'static str>) {
+    pub fn update(&mut self, now: f64, mouse: (f32, f32), (press, release): (bool, bool), keys: &[char], (w, h): (usize, usize), gameplay: bool) -> (Vec<&'static str>, Option<&'static str>) {
         let mut sounds = vec![];
         self.fading.retain(|s| !s.done(now));
         if self.cur.is_none() && !gameplay {
             if let Some(d) = self.queue.pop_front() {
                 let n = d.opts.len();
-                self.cur = Some(Shown { d, at: now, hover: vec![(false, f64::MIN); n], flash: vec![f64::MIN; n], closed: None, text: None });
+                self.cur = Some(Shown { d, at: now, hover: vec![(false, f64::MIN); n], flash: vec![f64::MIN; n], pressed: None, closed: None, text: None });
             }
         }
         let r = h as f32 / 480.0;
@@ -149,7 +151,10 @@ impl Dialogs {
             if hov != s.hover[i].0 { s.hover[i] = (hov, now); if hov { sounds.push("click-short") } }
             if hov { hit = Some(i) }
         }
-        let pick = if click { hit } else { None }.or_else(|| keys.iter().filter_map(|k| k.to_digit(10)).map(|d| d as usize).find(|&d| d >= 1 && d <= s.d.opts.len()).map(|d| d - 1));
+        // pButtons click on release: the option pressed, if the mouse moved < 10 units since
+        if press { s.pressed = hit.map(|i| (i, m)) }
+        let released = if release { s.pressed.take().filter(|&(_, p)| (p.0 - m.0).hypot(p.1 - m.1) < 10.0).map(|(i, _)| i) } else { None };
+        let pick = released.or_else(|| keys.iter().filter_map(|k| k.to_digit(10)).map(|d| d as usize).find(|&d| d >= 1 && d <= s.d.opts.len()).map(|d| d - 1));
         if let Some(i) = pick {
             sounds.push("click-short-confirm");
             s.flash[i] = now;
@@ -229,18 +234,20 @@ mod tests {
         d.show(Dialog::new("").opt("a", GRAY, Some("a")).opt("b", GRAY, None));
         d.show(Dialog::new("").opt("c", GRAY, Some("c")));
         // not during gameplay
-        assert_eq!(d.update(0.0, (0.0, 0.0), false, &[], size, true).1, None);
+        assert_eq!(d.update(0.0, (0.0, 0.0), (false, false), &[], size, true).1, None);
         assert!(d.cur.is_none() && d.active());
-        d.update(0.0, (0.0, 0.0), false, &[], size, false);
+        d.update(0.0, (0.0, 0.0), (false, false), &[], size, false);
         // option 1 is at y 0..40, centred 460 wide; the entry slide is over after 800 ms
-        assert_eq!(d.update(1000.0, (320.0, 20.0), true, &[], size, false).1, Some("a"));
+        // clicks on the release, within 10 units of the press
+        assert_eq!(d.update(1000.0, (320.0, 20.0), (true, false), &[], size, false).1, None);
+        assert_eq!(d.update(1001.0, (325.0, 25.0), (false, true), &[], size, false).1, Some("a"));
         // the next one opens on the next update; Esc closes it without a pick
-        d.update(1001.0, (0.0, 0.0), false, &[], size, false);
-        assert_eq!(d.update(1002.0, (0.0, 0.0), false, &['\x1b'], size, false).1, None);
+        d.update(1002.0, (0.0, 0.0), (false, false), &[], size, false);
+        assert_eq!(d.update(1003.0, (0.0, 0.0), (false, false), &['\x1b'], size, false).1, None);
         assert!(!d.active());
         d.show(Dialog::new("").opt("x", GRAY, None).opt("y", GRAY, Some("y")));
-        d.update(2000.0, (0.0, 0.0), false, &[], size, false);
-        assert_eq!(d.update(2001.0, (0.0, 0.0), false, &['2'], size, false).1, Some("y"));
+        d.update(2000.0, (0.0, 0.0), (false, false), &[], size, false);
+        assert_eq!(d.update(2001.0, (0.0, 0.0), (false, false), &['2'], size, false).1, Some("y"));
         assert_eq!(out_bounce(1.0), 1.0);
     }
 }
