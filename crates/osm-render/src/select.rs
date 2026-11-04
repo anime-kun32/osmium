@@ -585,8 +585,6 @@ impl SongSelect {
             self.decay = 0.994;
             self.follow = false;
         }
-        let rows = self.rows();
-        let (ys, range) = Self::row_ys(&rows);
         let (pw, ph) = self.panel_size();
         // chrome: back button, bottom buttons, cookie (hover sounds / fades; clicks)
         let inside = |r: [f32; 4]| m.0 >= r[0] && m.0 < r[2] && m.1 >= r[1] && m.1 < r[3];
@@ -653,6 +651,10 @@ impl SongSelect {
                 }
             }
         }
+        // rows after this frame's clicks, so a set selected now expands this frame (its new panels survive the cleanup below and the scroll
+        // follows it at once)
+        let rows = self.rows();
+        let (ys, range) = Self::row_ys(&rows);
         // right button: absolute scroll to the mouse height
         let right = buttons & 2 != 0 && !chrome;
         let aim = |s: &mut Self, frac: f64, d: f64| { s.decay = d; s.vel = -((frac * range) - s.scroll) * d.ln() };
@@ -1515,6 +1517,18 @@ mod tests {
         step(&mut s, at, 0, -3.0);
         for _ in 0..30 { step(&mut s, at, 0, 0.0); }
         assert!(s.scroll > before, "{} !> {before}", s.scroll);
+        // clicking a collapsed set expands it on the click's frame: its difficulties start on its head (they used to be dropped that
+        // frame and recreated at their final rows the next, which looked off while scrolling)
+        let onscreen = |s: &SongSelect, k: usize| s.panels.get(&(k, 0)).is_some_and(|p| (100.0..400.0).contains(&(p.y - s.scroll as f32)));
+        let k = (0..s.sets.len()).find(|&k| k != s.sel.0 && s.sets[k].len() > 1 && onscreen(&s, k)).expect("a collapsed set on screen");
+        let p = &s.panels[&(k, 0)];
+        let at = ((p.x + 100.0) * 1.5, (p.y - s.scroll as f32) * 1.5);
+        step(&mut s, at, 0, 0.0);
+        step(&mut s, at, 1, 0.0);
+        step(&mut s, at, 0, 0.0);
+        assert_eq!(s.sel, (k, 0));
+        let head = s.panels[&(k, 0)].y;
+        for d in 1..s.sets[k].len() { assert!(s.panels.get(&(k, d)).is_some_and(|p| (p.y - head).abs() < 40.0), "difficulty {d} not on the head") }
     }
 
     #[test]
