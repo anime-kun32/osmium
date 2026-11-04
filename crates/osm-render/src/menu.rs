@@ -214,6 +214,8 @@ pub struct Menu {
     info_img: std::cell::RefCell<Option<(String, usize, Option<Arc<Image>>)>>,
     /// alpha of the bars layer (bars, copyright, user panel) and the music controls, faded on inactivity
     ui_a: f32,
+    /// background darkness (of the background manager), kept across `reenter` like stable's global background
+    bg_dark: f32,
     bars: Vec<f32>,
     fft_off: usize,
     off_acc: f64,
@@ -320,7 +322,7 @@ impl Menu {
         let btn = sp.buttons.iter().map(|_| Btn { vis: false, since: now, fade_in: 0.0, slide: 0.0, from_dx: 0.0 }).collect();
         let hover = vec![Hover::default(); sp.buttons.len()];
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
-        Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, last_input: now, ui_a: 1.0, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
+        Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, last_input: now, ui_a: 1.0, bg_dark: 0.0, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
             music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, avg: 0.0, beat: i64::MIN,
             shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now }
     }
@@ -495,6 +497,11 @@ impl Menu {
         self.ui_a = if moved || now - self.last_active < 6000.0 { (self.ui_a + 0.08 * dtf).min(1.0) } else { (self.ui_a - 0.001 * dtf).max(0.01) };
         let pressed = buttons & !self.prev_buttons != 0;
         if self.last_active > 0.0 { self.set_idle(now - self.last_active > IDLE_MS, now) }
+        // background brightness 1 while idle, 0.4 while awake; the darkness eases to 1 − brightness by
+        // Δ·min(1, frame ratio)·0.04 a frame, snapping within 0.001
+        let target = if self.idle { 0.0 } else { 0.6 };
+        let diff = target - self.bg_dark;
+        self.bg_dark = if diff.abs() > 0.001 { self.bg_dark + diff * dtf.min(1.0) * 0.04 } else { target };
         let par = self.parallax(now, mouse, (w, h));
         let (cx, cy) = (w as f32 / 2.0 - par.0, h as f32 / 2.0 - par.1);
         let lx = self.logo_x_at(now);
@@ -720,7 +727,10 @@ impl Menu {
         // background parallax: a third of the menu's (/180), scaled 1.01 so the edges stay covered
         let par = self.parallax(now, self.prev_mouse, (w, h));
         let bs = if par != (0.0, 0.0) { 1.01 } else { 1.0 };
-        stretch(&mut cv, bg, cx - par.0 / 3.0, cy - par.1 / 3.0, bg.w as f32 * s * bs, bg.h as f32 * s * bs, false, 1.0, false);
+        // sprites draw as colour·(1 − darkness), not at all at ≥ 0.99
+        if self.bg_dark < 0.99 {
+            cv.cmds.push(Cmd::Sprite { img: bg.clone(), cx: cx - par.0 / 3.0, cy: cy - par.1 / 3.0, w: bg.w as f32 * s * bs, h: bg.h as f32 * s * bs, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.bg_dark; 3], alpha: 1.0, additive: false });
+        }
         let (cx, cy) = (cx - par.0, cy - par.1);
         let lx = self.logo_x_at(now);
         let (lcx, lcy) = (cx + lx * ratio, cy);
@@ -1010,7 +1020,7 @@ mod tests {
         let size = (1280, 720);
         // sweep the mouse and click away from the logo: still idle
         for i in 0..60 { m.update(i as f64 * 16.0, (50.0 + i as f32 * 20.0, 700.0), (i % 10 == 5) as i32, &[], size, &audio, false); }
-        assert!(m.idle);
+        assert!(m.idle && m.bg_dark == 0.0);
         // a press an overlay took: no click on the logo, but the cursor still sees it (it expands)
         m.update(984.0, (640.0, 360.0), 0, &[], size, &audio, false);
         let (sounds, _) = m.update(992.0, (640.0, 360.0), 1, &[], size, &audio, true);
@@ -1022,6 +1032,8 @@ mod tests {
         // after the logo moved left, a click where it overlaps the Play button hits the logo (Play tier), not the button underneath
         for i in 0..40 { m.update(1032.0 + i as f64 * 16.0, (565.0, 210.0), 0, &[], size, &audio, false); }
         assert_eq!(m.tier, Tier::Main);
+        // awake: the background eases toward 0.6 darkness (40 frames at 0.04: 0.6·(1 − 0.96^40) ≈ 0.48)
+        assert!(m.bg_dark > 0.45 && m.bg_dark < 0.5, "{}", m.bg_dark);
         assert!(m.hover.iter().all(|h| !h.on), "button hovered through the logo");
         // right button clicks too
         let (sounds, _) = m.update(1700.0, (565.0, 210.0), 2, &[], size, &audio, false);

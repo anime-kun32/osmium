@@ -234,7 +234,7 @@ impl SongSelect {
         let menu_bg = Arc::new(res.iter().find_map(|r| r.image_any("menu-background"))?);
         let tex = Self::tex(skin)?;
         let sel = (start.min(sets.len().saturating_sub(1)), 0);
-        Some(Self { sets, sel, thumbs: true, parallax: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.0, f64::NAN), text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
+        Some(Self { sets, sel, thumbs: true, parallax: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), hovered: None, hover_btn: [None; 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![],
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
@@ -690,7 +690,7 @@ impl SongSelect {
         if age >= 250.0 { self.bg_old = None }
         // darkness eases to 1 − brightness (0.6, reset on every mode change) by Δ·min(1, frame ratio)·0.04 a frame,
         // snapping within 0.001; sprites draw as colour·(1 − darkness)
-        // shortcut: starts from the menu's 0, entering from gameplay would start at the player's dim
+        // shortcut: starts from the awake menu's 0.6, entering from gameplay would start at the player's dim
         let (d, last) = &mut self.bg_dim;
         let diff = 0.4 - *d;
         *d = if diff.abs() > 0.001 { *d + diff * ((now - *last) / (1000.0 / 60.0)).max(0.0).min(1.0) as f32 * 0.04 } else { 0.4 };
