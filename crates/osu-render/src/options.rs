@@ -106,7 +106,7 @@ enum Kind {
     Label { colour: [u8; 3] },
     Field,
     /// the version block at the very end, in place of stable's build line (20 high, 12 pt centred in 244):
-    /// "ferrite!" 12 pt over the game build (label) 9 pt, centred horizontally and vertically, 10 units of padding.
+    /// "osmium!" 12 pt over the game build (label) 9 pt, centred horizontally and vertically, 10 units of padding.
     /// Stable's click (changelog URL) is not wired.
     Version,
 }
@@ -392,7 +392,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
     for b in ["Options_DeleteAllUnrankedMaps", "Options_ForceFolderPermissions", "Options_MarkMapsPlayed", "Options_RunUpdater"] { t.button(b, BLUE) }
     // stable shows its build here; the port shows its name, with the game build the install last ran below it
     let ver = cfg.str("LastVersion").unwrap_or("b20260924.1").to_string();
-    t.push(Kind::Version, ver, vec!["version".into(), "ferrite".into()]);
+    t.push(Kind::Version, ver, vec!["version".into(), "osmium!".into()]);
     let _ = adv; // advanced items only dim outside "expanded" mode, and the panel always opens expanded here (menu button / Ctrl+O)
     t.items
 }
@@ -966,7 +966,7 @@ impl Options {
                 Self::rect(cv, x, y + lh + 5.0, x + 239.0, y + ih, [50; 3], 80.0 / 255.0 * a, r);
             }
             Kind::Version => {
-                let (t1, t2) = (self.text(Face::Light, "ferrite!", 12.0, h, None), self.text(Face::Light, &label, 9.0, h, None));
+                let (t1, t2) = (self.text(Face::Light, "osmium!", 12.0, h, None), self.text(Face::Light, &label, 9.0, h, None));
                 let hh = |t: &Option<Arc<Image>>| t.as_ref().map_or(0.0, |i| i.h as f32 / r);
                 let top = y + (ih - hh(&t1) - hh(&t2)) / 2.0;
                 let y2 = top + hh(&t1);
