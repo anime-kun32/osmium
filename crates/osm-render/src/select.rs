@@ -162,7 +162,9 @@ enum Face { Light, Regular, Bold, Awesome }
 struct Tex { panel: Sp, star: Option<Sp>, top: Option<Sp>, bottom: Option<Sp>, buttons: Vec<(Sp, Option<Sp>)>, cookie: Option<Sp>,
     status: [Option<Sp>; 4], ranks: HashMap<u8, Sp>, modes: [Option<Sp>; 4], tab: Option<Sp>, mode_big: Option<Sp>, norecords: Option<Sp>,
     forum: Option<Sp>, star2: Option<Sp>, /// `songselect-top` came from the built-in skin (then a black strip covers the top)
-    top_builtin: bool }
+    top_builtin: bool,
+    /// skin.ini `SongSelectActiveText` / `SongSelectInactiveText`: selected panel / the rest
+    text: ([f32; 3], [f32; 3]) }
 
 /// Grouping tabs (the in-game branch): No Grouping, By Difficulty, By Artist, Recently Played, Collections
 /// (only when the virtual width is over 720).
@@ -254,6 +256,9 @@ impl SongSelect {
             // built-in only (source flag 1): a skin's mode-*-small is never used here
             modes: ["osu", "taiko", "fruits", "mania"].map(|m| skin.find_in(&format!("mode-{m}-small"), osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale })),
             tab: get("selection-tab"), mode_big: get("mode-osu"), star2: get("star2"), norecords: get("selection-norecords"), forum: get("rank-forum"),
+            text: { let ini = osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref());
+                let c = |k: &str, d: [f32; 3]| ini.colour(k).map_or(d, |(r, g, b)| [r as f32, g as f32, b as f32]);
+                (c("SongSelectActiveText", [0.0; 3]), c("SongSelectInactiveText", WHITE)) },
             top_builtin: skin.find("songselect-top").is_some_and(|f| matches!(f.source, osm_assets::Source::Builtin)),
         })
     }
@@ -847,8 +852,9 @@ impl SongSelect {
         let shift = 5.0 + if mode_icon || rank.is_some() { 20.0 } else { 3.0 };
         if mode_icon { if let Some(sp) = self.tex.modes.get(mode as usize).cloned().flatten() { put(cv, &sp, x + 5.0 + num2 + 1.0, y - 13.0, (0.0, 0.5), 0.8, WHITE, fade, r) } }
         if let Some(sp) = rank { put(cv, &sp, x + 5.0 + num2 - 1.0, y + if mode_icon { 14.0 } else { 0.0 }, (0.0, 0.5), 1.0, WHITE, fade, r) }
-        // text: inactive white; on expanded, unselected difficulties title and artist are at alpha 50; the selected panel is black
-        let (tc, faded) = if selected { ([0.0; 3], 1.0) } else if k.1.is_some() { (WHITE, 50.0 / 255.0) } else { (WHITE, 1.0) };
+        // text: skin.ini colours, no contrast check; on expanded, unselected difficulties title and artist are at alpha 50
+        let (active, inactive) = self.tex.text;
+        let (tc, faded) = if selected { (active, 1.0) } else if k.1.is_some() { (inactive, 50.0 / 255.0) } else { (inactive, 1.0) };
         self.text(cv, &title, 16.0, false, x + num2 + shift, y - 16.0, (0.0, 0.5), tc, fade * faded);
         self.text(cv, &by, 12.0, false, x + num2 + 1.0 + shift, y - 4.0, (0.0, 0.5), tc, fade * faded);
         if k.1.is_some() {
@@ -1161,6 +1167,22 @@ mod tests {
         slide(&mut c, 110.0, 240.0);
         let ys: Vec<f32> = c.iter().map(|c| match c { Cmd::Sprite { cy, .. } => *cy, Cmd::Tris { pts, .. } => pts[0].1, _ => 0.0 }).collect();
         assert_eq!(ys, [-100.0, 510.0, 410.0]);
+    }
+
+    #[test]
+    fn panel_text_uses_skin_ini_colours() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let d = std::env::temp_dir().join("osm_select_text_colours");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("skin.ini"), "[Colours]\nSongSelectActiveText: 255,255,255\n").unwrap();
+        let tex = SongSelect::tex(&SkinLookup { beatmap_dir: None, skin_dir: Some(d.clone()), builtin: &b, hires: true }).unwrap();
+        assert_eq!(tex.text, (WHITE, WHITE));
+        let tex = SongSelect::tex(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true }).unwrap();
+        assert_eq!(tex.text, ([0.0; 3], WHITE));
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
