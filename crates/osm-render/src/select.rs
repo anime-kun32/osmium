@@ -414,7 +414,8 @@ impl SongSelect {
         self.inputs.drain(..cut.saturating_sub(1));
         if self.sets.is_empty() { return (sounds, if keys.contains(&'\x1b') { Action::Back } else { Action::None }) }
         let (pressed, released) = (buttons & !self.prev_buttons, self.prev_buttons & !buttons);
-        self.prev_buttons = buttons;
+        // raw: a press an overlay took (options back button) is not a new press here once the overlay lets go
+        self.prev_buttons = raw;
         // the search filter, once typing paused for 300 ms
         if self.search_due.is_some_and(|t| now >= t) {
             self.search_due = None;

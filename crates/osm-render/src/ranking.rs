@@ -263,9 +263,11 @@ impl Ranking {
         let r = h as f32 / 480.0;
         let vw = w as f32 / r;
         let m = (mouse.0 / r, mouse.1 / r);
+        let raw = buttons;
         let buttons = if taken { 0 } else { buttons };
         let press = buttons & !self.prev_buttons != 0;
-        self.prev_buttons = buttons;
+        // raw: a press an overlay took is not a new press here once the overlay lets go
+        self.prev_buttons = raw;
         let mut sounds = vec![];
         // wheel (input types 0 / 1): ±100 from where the scroll would come to rest, dropping velocity the other way
         if wheel != 0.0 && self.scroll.max > 0.0 {

@@ -583,7 +583,8 @@ impl Menu {
             if on != self.ppy.0 { self.ppy = (on, now, self.ppy_look(now).0) }
         }
         self.prev_mouse = mouse;
-        self.prev_buttons = buttons;
+        // raw: a press an overlay took is not a new press here once the overlay lets go
+        self.prev_buttons = raw & 3;
 
         // --- audio reactive part ---
         // music not running (paused / stopped): the logo beats every 1000 ms of game time, and the level reads as
