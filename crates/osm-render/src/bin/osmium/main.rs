@@ -334,8 +334,8 @@ fn main() {
 }
 
 /// UI / gameplay-effect sounds kept decoded in `Ctx::bank` (decoded again after a skin switch)
-const UI_SOUNDS: &[&str] = &["welcome", "seeya", "menuhit", "menuclick", "menuback", "heartbeat", "menu-play-click", "menu-edit-click", "menu-freeplay-click",
-    "menu-multiplayer-click", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar",
+const UI_SOUNDS: &[&str] = &["welcome", "seeya", "menuhit", "menuclick", "menuback", "heartbeat", "menu-play-click|menuhit", "menu-edit-click|menuhit", "menu-freeplay-click|menuhit", "menu-options-click|menuhit", "menu-exit-click|menuhit", "menu-back-click|menuback",
+    "menu-multiplayer-click|menuhit", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar",
     "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak", "sectionpass", "sectionfail"];
 
 /// The cfg's `Skin` folder under `Skins/`; "Default" or a missing folder = the built-in skin.

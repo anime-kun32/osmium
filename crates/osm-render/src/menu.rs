@@ -516,7 +516,9 @@ impl Menu {
         // exiting: the logo shrinks, turns and fades
         if self.exit_at.is_some() { self.pop -= 0.003 * dtf; self.rot += 0.001 * dtf; self.logo_a -= 0.002 * dtf }
         else { self.pop = if self.hover_logo || self.pop < 0.0 { (self.pop + 0.012 * dtf).min(0.1) } else { (self.pop - 0.012 * dtf).max(0.0) } }
-        let click_btn = |n: &str| -> &'static str { match n { "play" => "menu-play-click", "edit" => "menu-edit-click", "freeplay" => "menu-freeplay-click", "multiplayer" => "menu-multiplayer-click", "back" => "menuback", _ => "menuhit" } };
+        // stable plays ["menu-<name>-click", back ? "menuback" : "menuhit"]: a skin's menuhit beats the built-in menu-<name>-click
+        let click_btn = |n: &str| -> &'static str { match n { "play" => "menu-play-click|menuhit", "edit" => "menu-edit-click|menuhit", "options" => "menu-options-click|menuhit", "exit" => "menu-exit-click|menuhit",
+            "freeplay" => "menu-freeplay-click|menuhit", "multiplayer" => "menu-multiplayer-click|menuhit", "back" => "menu-back-click|menuback", _ => "menuhit" } };
         let activate = |this: &mut Self, name: &str, now: f64, sounds: &mut Vec<&'static str>, action: &mut Action| {
             sounds.push(click_btn(name));
             let idx = this.sp.buttons.iter().position(|b| b.0 == name && b.1 == this.tier);
@@ -549,7 +551,8 @@ impl Menu {
         for i in 0..self.hover.len() {
             let on = hovered == Some(i);
             // OnHover sound: `menu-<name>-hover` (skin only), else "menuclick"
-            if on && !self.hover[i].on { sounds.push("menuclick") }
+            if on && !self.hover[i].on { sounds.push(match self.sp.buttons[i].0 { "play" => "menu-play-hover|menuclick", "edit" => "menu-edit-hover|menuclick", "options" => "menu-options-hover|menuclick",
+                "exit" => "menu-exit-hover|menuclick", "freeplay" => "menu-freeplay-hover|menuclick", "multiplayer" => "menu-multiplayer-hover|menuclick", "back" => "menu-back-hover|menuclick", _ => "menuclick" }) }
             self.hover[i].set(on, now);
         }
         // the user panel (top-left, clear of the logo and buttons)
@@ -1038,7 +1041,7 @@ mod tests {
         assert!(m.hover.iter().all(|h| !h.on), "button hovered through the logo");
         // right button clicks too
         let (sounds, _) = m.update(1700.0, (565.0, 210.0), 2, &[], size, &audio, false);
-        assert_eq!((m.tier, sounds), (Tier::Play, vec!["menu-play-click"]));
+        assert_eq!((m.tier, sounds), (Tier::Play, vec!["menu-play-click|menuhit"]));
         // a new press of the other button while one is held is another click
         let (sounds, _) = m.update(1716.0, (565.0, 210.0), 3, &[], size, &audio, false);
         assert!(!sounds.is_empty(), "no click");

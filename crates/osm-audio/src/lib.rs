@@ -112,7 +112,7 @@ impl<'a> Bank<'a> {
         self.cache.borrow_mut().insert(key, found.clone());
         found
     }
-    /// skin folder, then built-in (`spinnerspin`, `spinnerbonus`, ...)
+    /// skin folder, then built-in (`spinnerspin`, `spinnerbonus`, ...). `a|b` = stable's `string[]` play: every name in the skin, then every name built in.
     pub fn named(&self, name: &str) -> Option<Arc<Sample>> {
         let key = format!("={name}");
         if let Some(c) = self.cache.borrow().get(&key) { return c.clone() }
@@ -121,7 +121,8 @@ impl<'a> Bank<'a> {
         found
     }
     fn load_named(skin_dir: &HashMap<String, PathBuf>, builtin: &[&Resources], name: &str) -> Option<Arc<Sample>> {
-        Self::file(skin_dir, name).or_else(|| builtin.iter().find_map(|r| r.bytes(name)).and_then(decode).map(Arc::new))
+        name.split('|').find_map(|n| Self::file(skin_dir, n))
+            .or_else(|| name.split('|').find_map(|n| builtin.iter().find_map(|r| r.bytes(n))).and_then(decode).map(Arc::new))
     }
     /// Decode `names` in parallel into the `named` cache: a first-use decode spawns ffmpeg (~50 ms) on the caller's thread.
     pub fn preload(&self, names: &[&str]) {
@@ -429,6 +430,26 @@ mod preload_tests {
         let t = std::time::Instant::now();
         assert!(bank.named("seeya").is_some() && bank.named("menuhit").is_some());
         assert!(t.elapsed().as_millis() < 5, "lookup after preload decoded again");
+    }
+
+    #[test]
+    fn alternatives_prefer_any_skin_sample_over_builtin() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)/osu!ui.dll");
+        if !p.exists() { return eprintln!("skip: no install") }
+        let ui = Resources::open(p).unwrap();
+        let res = [&ui];
+        // skin has only menuhit (a 3-frame 16-bit mono wav); built-ins have menu-play-click
+        let d = std::env::temp_dir().join("osm_alt_test");
+        std::fs::create_dir_all(&d).unwrap();
+        let mut w = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x44\xac\0\0\x88\x58\x01\0\x02\0\x10\0data\x06\0\0\0".to_vec();
+        w.extend([0, 0x40, 0, 0x40, 0, 0x40]);
+        std::fs::write(d.join("menuhit.wav"), w).unwrap();
+        let bank = Bank::new(None, Some(&d), &res);
+        let s = bank.named("menu-play-click|menuhit").unwrap();
+        assert!(s.l.len() < 10, "got the built-in mp3, not the skin wav"); // 3 frames
+        bank.set_skin_dir(None);
+        assert!(bank.named("menu-play-click|menuhit").is_some());
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
