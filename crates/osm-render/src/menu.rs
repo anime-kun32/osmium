@@ -61,7 +61,8 @@ pub fn intro_track(res: &[&Resources]) -> Option<Track> {
 }
 
 /// Everything the menu reads from the audio side each frame.
-pub struct Audio<'a> { pub track: Option<&'a Track>, pub song_ms: f64, pub playing: bool }
+/// `level`: the music level 0..1 (/ 100, the screen-fade volume, not the volume setting)
+pub struct Audio<'a> { pub track: Option<&'a Track>, pub song_ms: f64, pub playing: bool, pub level: f32 }
 
 pub struct MenuSprites { logo: Sp, shock: Sp, flash: Option<Sp>, star: Option<Sp>, copyright: Option<Sp>, welcome: Option<Sp>, vis: Option<Sp>, buttons: Vec<(&'static str, Tier, f32, Sp, Sp)>, bg: Arc<Image>, user: UserPanel, /// Aller, Aller Light (tips)
     fonts: [Option<fontdue::Font>; 2], awesome: Option<fontdue::Font>, np: Option<Sp> }
@@ -222,9 +223,13 @@ pub struct Menu {
     fft_off: usize,
     off_acc: f64,
     v: f32,
+    /// (music level, updated on 60 Hz ticks), its running average, and the 60 Hz tick phase (ms)
+    lvl: f32,
     avg: f32,
+    tick_acc: f64,
     beat: i64,
-    shocks: Vec<(f64, f32)>,
+    /// (start, alpha, logo scale, logo x) at the beat
+    shocks: Vec<(f64, f32, f32, f32)>,
     flashes: [(f64, f32, f64); 2],
     prev_mouse: (f32, f32),
     prev_buttons: i32,
@@ -327,7 +332,7 @@ impl Menu {
         let hover = vec![Hover::default(); sp.buttons.len()];
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, last_input: now, ui_a: 1.0, bg_dark: 0.0, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
-            music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, avg: 0.0, beat: i64::MIN,
+            music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: i64::MIN,
             shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now }
     }
 
@@ -607,16 +612,16 @@ impl Menu {
         // music not running (paused / stopped): the logo beats every 1000 ms of game time, and the level reads as
         // num4 = 32768
         let running = audio.playing && audio.track.is_some();
-        let (mut phase, mut bidx, mut blen, mut lvl, mut lr) = if running { (0.5f32, 0i64, 500.0f64, 0.0f32, (0.0f32, 0.0f32)) }
-            else { (((now % 1000.0) / 1000.0) as f32, (now / 1000.0) as i64, 1000.0, 0.5 * 0.8, (0.5, 0.5)) };
+        let (mut phase, mut bidx, mut blen, mut lr) = if running { (0.5f32, 0i64, 500.0f64, (0.0f32, 0.0f32)) }
+            else { (((now % 1000.0) / 1000.0) as f32, (now / 1000.0) as i64, 1000.0, (0.5, 0.5)) };
         // index of the timing point in effect, for the heartbeat condition
         let (mut tp_idx, mut meter) = (0, 4);
         if let (Some(tr), true) = (audio.track, audio.playing) {
             tp_idx = tr.bm.timing_points.iter().filter(|p| p.time <= audio.song_ms).count().saturating_sub(1);
-            if let Some((p, i, l, me)) = beat(&tr.bm, audio.song_ms) { (phase, bidx, blen, meter) = (p, i, l, me) }
+            // the beat is read one frame ahead (song time + frame ratio · 16.67)
+            if let Some((p, i, l, me)) = beat(&tr.bm, audio.song_ms + dt) { (phase, bidx, blen, meter) = (p, i, l, me) }
             lr = levels(&tr.music, audio.song_ms);
             self.kiai = kiai(&tr.bm, audio.song_ms);
-            lvl = (lr.0 + lr.1) * 0.5 * 0.8;
             // spectrum bars: rotate the read offset by 50 bins every 10 ms, bars rise instantly and decay by 0.95 per frame
             // FFT scaled: 2 during the intro, 1.6 after
             let gain = if covered { 2.0 } else { 1.6 };
@@ -631,16 +636,25 @@ impl Menu {
             let d = 0.95f64.powf(dt / (1000.0 / 60.0)) as f32;
             for b in self.bars.iter_mut() { *b *= d }
         }
-        // logo beat value (`num13`): beat phase mixed with how far the current level is above its running average
-        let num15 = 1.0 - (lvl - self.avg) / 0.5;
+        if !(audio.playing && audio.track.is_some()) { self.kiai = false }
+        // , only on stable's 60 Hz ticks (a late frame leaves at most one
+        // tick pending): level = num4 / 65536 · music level, num4 = left + right peak in 0..32768 each (32768 when the music is not running);
+        // eases to 1 in kiai, else 0.6 + 0.4 · how far num4 is above 30000
+        self.tick_acc += dt;
+        if self.tick_acc >= 1000.0 / 60.0 {
+            self.tick_acc = (self.tick_acc - 1000.0 / 60.0).min(1000.0 / 60.0);
+            self.lvl = (lr.0 + lr.1) * 0.5 * audio.level;
+            self.avg = self.avg * 0.9 + 0.1 * self.lvl;
+            let num11 = if self.kiai { 1.0 } else { 0.6 + (((lr.0 + lr.1) * 32768.0 - 30000.0) / 35536.0).clamp(0.0, 1.0) * 0.4 };
+            self.level_smooth = self.level_smooth * 0.8 + 0.2 * num11;
+        }
+        // the logo scale before this frame's beat value, for a shockwave spawned below
+        let logo_s_prev = 1.05 + self.pop - 0.05 * ease_out(self.v);
+        // logo beat value (`num13`): beat phase mixed with how far the level is above its running average
+        let num15 = 1.0 - (self.lvl - self.avg) / 0.5;
         let target = (1.0 - (phase * 0.5 + num15 * 0.5)).clamp(0.0, 1.0);
         let k = 0.5f32.powf(dtf);
         self.v = self.v * k + target * (1.0 - k);
-        self.avg = self.avg * 0.9 + 0.1 * lvl;
-        // num4 = left + right peak level in 0..32768 each; 1 in kiai
-        if !(audio.playing && audio.track.is_some()) { self.kiai = false }
-        let num11 = if self.kiai { 1.0 } else { 0.6 + (((lr.0 + lr.1) * 32768.0 - 30000.0) / 35536.0).clamp(0.0, 1.0) * 0.4 };
-        self.level_smooth = self.level_smooth * 0.8 + 0.2 * num11;
         // shortcut: stable fades the flashes out over 50 ms when the music stops; cut instantly
         if !running { self.flashes = [(f64::MIN, 0.0, 300.0); 2] }
         // kiai start: a star fountain, unless one fired < 500 ms ago or the song is > 500 ms past the timing point that starts it
@@ -665,7 +679,7 @@ impl Menu {
         // or 16 beats in
         if bidx != self.beat {
             if self.beat != i64::MIN {
-                self.shocks.push((now, self.level_smooth));
+                self.shocks.push((now, 0.1 * self.level_smooth, logo_s_prev, self.logo_x_at(now)));
                 if self.hover_logo && (tp_idx > 0 || bidx >= 16) { sounds.push("heartbeat") }
             }
             if running {
@@ -769,10 +783,10 @@ impl Menu {
             }
         }
         // beat shockwaves: back layer at depth 0.2, i.e. under the visualiser, buttons and logo
-        for &(t0, lvl) in &self.shocks {
+        // alpha 0.1 · level, FadeOut(1000); Scale from the logo's scale at the beat to 1.4× over 1000 ms (easing 1), at the logo's position then
+        for &(t0, a, s, slx) in &self.shocks {
             let f = ((now - t0) / 1000.0) as f32;
-            let sc = logo_s * (1.0 + 0.4 * ease_out(f));
-            blit_mode(&mut cv, &self.sp.shock, lcx, lcy, ratio, 0.625 * sc, (255, 255, 255), 0.1 * lvl * (1.0 - f), true);
+            blit_mode(&mut cv, &self.sp.shock, cx + slx * ratio, cy, ratio, 0.625 * s * (1.0 + 0.4 * ease_out(f)), (255, 255, 255), a * (1.0 - f), true);
         }
         // kiai stars (depth 1, above the other back-layer sprites), additive, parallax like the rest of the layer
         if let Some(star) = &self.sp.star {
@@ -1021,7 +1035,7 @@ mod tests {
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let sprites = Sprites::load(&skin).unwrap();
         let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
-        let audio = Audio { track: None, song_ms: 0.0, playing: false };
+        let audio = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
         let size = (1280, 720);
         let mut t = 0.0;
         let mut run = |m: &mut Menu, ms: f64, mouse: (f32, f32), btn: i32| { let end = t + ms; while t < end { t += 16.0; m.update(t, mouse, btn, &[], size, &audio, false); } t };
@@ -1053,7 +1067,7 @@ mod tests {
         let b: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
-        let audio = Audio { track: None, song_ms: 0.0, playing: false };
+        let audio = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
         let size = (1280, 720);
         // sweep the mouse and click away from the logo: still idle
         for i in 0..60 { m.update(i as f64 * 16.0, (50.0 + i as f32 * 20.0, 700.0), (i % 10 == 5) as i32, &[], size, &audio, false); }
@@ -1088,7 +1102,7 @@ mod tests {
         let b: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
-        let audio = Audio { track: None, song_ms: 0.0, playing: false };
+        let audio = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
         let size = (1280, 720);
         m.update(0.0, (640.0, 360.0), 0, &[], size, &audio, false);
         m.update(16.0, (640.0, 360.0), 1, &[], size, &audio, false); // wake
@@ -1115,6 +1129,19 @@ mod tests {
     }
 
     #[test]
+    fn level_average_runs_on_60hz_ticks() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = ["osu!gameplay.dll", "osu!ui.dll"].iter().map(|d| Resources::open(inst.join(d)).unwrap()).collect();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let audio = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
+        // music stopped: level 0.5; after 100 ms (6 ticks) the average is 0.5·(1 − 0.9^6) ≈ 0.234 at any frame rate
+        let avg = |step: f64| { let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0); let mut t = 0.0; while t < 100.0 { t += step; m.update(t, (0.0, 0.0), 0, &[], (1280, 720), &audio, false); } m.avg };
+        for step in [2.0, 7.0, 16.0] { assert!((avg(step) - 0.234).abs() < 0.03, "{step} ms: {}", avg(step)) }
+    }
+
+    #[test]
     fn paused_pulse_heartbeat_and_no_intro_hover() {
         let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
         if !inst.exists() { return eprintln!("skip: no install") }
@@ -1123,7 +1150,7 @@ mod tests {
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
         m.start_intro(0.0);
-        let paused = Audio { track: None, song_ms: 0.0, playing: false };
+        let paused = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
         let size = (1280, 720);
         // the cursor warp below the logo fires once, at the cover lift
         assert_eq!(m.cursor_warp(COVER_OFF - 1.0, size), None);
@@ -1165,7 +1192,7 @@ mod tests {
             let song = 10500.0 + t;
             let f0 = m.flashes.map(|f| f.0);
             let n = m.stars.len();
-            m.update(t, (640.0, 700.0), 0, &[], (1280, 720), &Audio { track: Some(&track), song_ms: song, playing: true }, false);
+            m.update(t, (640.0, 700.0), 0, &[], (1280, 720), &Audio { track: Some(&track), song_ms: song, playing: true, level: 1.0 }, false);
             spawned += m.stars.len().saturating_sub(n);
             let (l, r) = (m.flashes[0].0 != f0[0], m.flashes[1].0 != f0[1]);
             if song < 12993.0 { if l || r { assert!(l && r, "outside kiai both sides flash together"); both += 1 } }

@@ -439,7 +439,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if ctx.opts_took.get() { keys.clear() }
         let song_ms = engine.as_ref().map_or(resume_at, |e| e.song_time());
         let len_ms = track.as_ref().map_or(0.0, |t| t.music.len_ms());
-        let audio = menu::Audio { track: track.as_ref(), song_ms, playing: engine.is_some() && !paused };
+        let audio = menu::Audio { track: track.as_ref(), song_ms, playing: engine.is_some() && !paused, level: (ctx.music_k.get() / 100.0) as f32 };
         // while fading out to song select the menu runs on without input
         if ctx.fading_out() { keys.clear() }
         m.confirm_exit = ctx.opts.borrow().cfg.bool("ConfirmExit", false);
