@@ -53,8 +53,10 @@ pub struct Judged {
     pub spins: Vec<SpinSample>,
     /// (obj, time) of each blocked click on a circle (notelock / too early): stable shakes the circle
     pub shakes: Vec<(usize, i32)>,
-    disp: Vec<f32>,
-    disp_t0: i32,
+    /// eased display HP per update frame: (song time, value)
+    disp: Vec<(i32, f32)>,
+    /// knob bumps of the intro fill: (start, end) song times of each 1.2 -> 0.8 scale tween
+    pub fill_pulses: Vec<(i32, i32)>,
 }
 
 /// real-time frame length of the eased HP display (stable's = frame ms / 16.667)
@@ -127,9 +129,7 @@ impl Judged {
     }
     /// the health bar's eased display HP (0..200): intro fill, then drops |d|/6 and refills |d|/4 per 60 fps frame
     pub fn hp_display_at(&self, t: i32) -> f64 {
-        let i = ((t - self.disp_t0) as f64 / FRAME).floor();
-        if i < 0.0 || self.disp.is_empty() { return 0.0; }
-        self.disp[(i as usize).min(self.disp.len() - 1)] as f64
+        self.disp.partition_point(|d| d.0 <= t).checked_sub(1).map_or(0.0, |i| self.disp[i].1 as f64)
     }
     /// Key-overlay lamps K1, K2, M1, M2: K1 = M1+K1 bits, M1 = M1 without K1; same for the right side.
     pub fn lamps(keys: i32) -> [bool; 4] { [keys & 1 != 0 && keys & 4 != 0, keys & 2 != 0 && keys & 8 != 0, keys & 1 != 0 && keys & 4 == 0, keys & 2 != 0 && keys & 8 == 0] }
@@ -705,6 +705,8 @@ pub struct Session {
     pub t_start: i32,
     /// end of the map (+500 ms)
     pub t_end: i32,
+    /// intro skips (from, to): the song time jumped
+    skips: Vec<(i32, i32)>,
 }
 
 impl Session {
@@ -716,13 +718,15 @@ impl Session {
         let time_rate = if mods & score::Mods::DOUBLE_TIME != 0 { 1.5 } else if mods & score::Mods::HALF_TIME != 0 { 0.75 } else { 1.0 };
         let (t_end, t_start) = (s.objs.iter().map(|o| o.end).max().unwrap_or(0) + 500, s.objs.first().map_or(0, |o| o.start) - s.preempt - 1);
         let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false };
-        Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, replay: false, t: t_start, t_start, t_end }
+        Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, replay: false, t: t_start, t_start, t_end, skips: vec![] }
     }
 
     /// Time of the next step (everything before it is judged).
     pub fn now(&self) -> i32 { self.t }
     pub fn failed(&self) -> Option<i32> { self.r.fail }
     pub fn push(&mut self, i: Input) { self.inputs.push(i) }
+    /// The song was seeked from `from` to `to` (intro skip): the HP display's intro fill takes the whole jump in one frame.
+    pub fn skip(&mut self, from: i32, to: i32) { self.skips.push((from, to)) }
     pub fn events(&self) -> &[Event] { &self.r.events }
     /// sliders whose ball is tracked right now: (object, tracking since)
     pub fn open_follow(&self) -> Vec<(usize, i32)> { self.r.objs.iter().enumerate().filter(|(_, o)| o.slider.is_some() && o.tracking).map(|(i, o)| (i, o.track_since)).collect() }
@@ -783,41 +787,53 @@ impl Session {
         let leadin: i32 = bm.general.get("AudioLeadIn").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
         let mut follow = self.r.follow.clone();
         if live { follow.extend(self.r.objs.iter().enumerate().filter(|(_, o)| o.slider.is_some() && o.tracking).map(|(i, o)| (i, o.track_since, self.t))) }
-        let mut j = Judged { events: self.r.events.clone(), inputs: self.inputs.clone(), drain_rate: self.rate, drain: self.drain.clone(), fail: self.r.fail, follow, spins: self.r.spins.clone(), shakes: self.r.shakes.clone(), disp: vec![], disp_t0: 0 };
-        j.build_display(bm, leadin, self.mods, if live { self.t } else { self.t_end });
+        let mut j = Judged { events: self.r.events.clone(), inputs: self.inputs.clone(), drain_rate: self.rate, drain: self.drain.clone(), fail: self.r.fail, follow, spins: self.r.spins.clone(), shakes: self.r.shakes.clone(), disp: vec![], fill_pulses: vec![] };
+        j.build_display(bm, leadin, self.mods, if live { self.t } else { self.t_end }, &self.skips);
         j
     }
 }
 
 impl Judged {
     /// stable's health-bar display easing (+ intro fill), frames of 1/60 real s.
-    fn build_display(&mut self, bm: &Beatmap, leadin: i32, mods: i32, t_end: i32) {
+    /// The intro fill adds rate × the audio time since the last frame, so a skip (`skips`) lands as one big step (a full bar).
+    fn build_display(&mut self, bm: &Beatmap, leadin: i32, mods: i32, t_end: i32, skips: &[(i32, i32)]) {
         let first = bm.hit_objects.first().map_or(0, |o| o.time) as f64;
         let (mut fill, mut fill_from) = (0.02f64, if leadin > 0 { -(leadin as f64) } else { 0.0 });
         if first * 0.02 < 200.0 { fill = 200.0 / (first + leadin.max(0) as f64) } else if first > 10000.0 { fill_from = first - 10000.0 }
         let tr = if mods & score::Mods::DOUBLE_TIME != 0 { 1.5 } else if mods & score::Mods::HALF_TIME != 0 { 0.75 } else { 1.0 };
         if mods & score::Mods::DOUBLE_TIME != 0 { fill *= 1.5 }
-        let t0 = -(leadin.max(0));
+        let t0 = -(leadin.max(0)) as f64;
         let (drain_from, first_event) = (self.drain.first().map_or(i32::MAX, |d| d.0), self.events.first().map_or(i32::MAX, |e| e.t));
         let (mut disp, mut fill_on) = (0.0f64, true);
-        let n = ((t_end - t0) as f64 / (FRAME * tr)).ceil() as usize + 1;
-        let mut out = Vec::with_capacity(n);
-        for f in 0..n {
-            let t = t0 + (f as f64 * FRAME * tr) as i32;
+        let (mut out, mut pulses) = (vec![], vec![]);
+        // knob bump: added while filling when the previous one (150 ms of game time) has ended
+        let mut pulse_end = f64::MIN;
+        let (mut t, mut prev, mut real) = (t0, t0, 0.0f64);
+        while t <= t_end as f64 {
+            let ti = t as i32;
             // the first drain tick / hit result cancels the intro fill
-            if t >= drain_from.min(first_event) { fill_on = false }
-            let real = self.hp_at(t);
-            if disp < real {
-                if fill_on { if fill_from < t as f64 { disp = (disp + fill * FRAME * tr).min(200.0) } }
-                else { disp = (disp + (real - disp) / 4.0).min(200.0) }
-            } else if disp > real {
+            if ti >= drain_from.min(first_event) { fill_on = false }
+            let real_hp = self.hp_at(ti);
+            if disp < real_hp {
+                if fill_on {
+                    if fill_from < t {
+                        disp = (disp + fill * (t - prev)).min(200.0);
+                        if real >= pulse_end { pulses.push((ti, (t + 150.0 * tr) as i32)); pulse_end = real + 150.0 }
+                    }
+                }
+                else { disp = (disp + (real_hp - disp) / 4.0).min(200.0) }
+            } else if disp > real_hp {
                 fill_on = false;
-                disp = (disp - (disp - real) / 6.0).max(0.0);
+                disp = (disp - (disp - real_hp) / 6.0).max(0.0);
             }
-            out.push(disp as f32);
+            out.push((ti, disp as f32));
+            prev = t;
+            t += FRAME * tr;
+            real += FRAME;
+            if let Some(&(_, to)) = skips.iter().find(|s| prev < s.0 as f64 && t >= s.0 as f64) { t = to as f64 }
         }
+        self.fill_pulses = pulses;
         self.disp = out;
-        self.disp_t0 = t0;
     }
 }
 
@@ -826,9 +842,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn intro_fill_skip_and_pulses() {
+        let bm = crate::parse("osu file format v14\n[General]\nAudioLeadIn: 0\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,16000,1,0\n256,192,17000,1,0\n");
+        let s = Session::new(&bm, 0, Opts::default());
+        let j = s.snapshot(&bm, false);
+        // first object > 10 s: 0.02 per ms from 6000
+        assert_eq!(j.hp_display_at(5990), 0.0);
+        assert!((j.hp_display_at(14000) - 160.0).abs() < 1.0, "{}", j.hp_display_at(14000));
+        // one pulse per 150 ms (+ a frame) of filling, the first at the fill start
+        let p = &j.fill_pulses;
+        assert!(p[0].0 >= 6000 && p[0].0 < 6020 && p[0].1 - p[0].0 == 150, "{:?}", &p[..2]);
+        assert!(p.len() > 40 && p.windows(2).all(|w| (150..=170).contains(&(w[1].0 - w[0].0))));
+        // a skip from 1000 to 14000 is one 13 s audio step: full at once
+        let mut s = Session::new(&bm, 0, Opts::default());
+        s.skip(1000, 14000);
+        assert_eq!(s.snapshot(&bm, false).hp_display_at(14000), 200.0);
+    }
+
+    #[test]
     fn hud_score_eases() {
         let ev = |t, score, n300, miss| Event { t, obj: 0, part: Part::Circle, code: 0, pos: (0.0, 0.0), score, combo: 0, hp: 200.0, n300, n100: 0, n50: 0, miss };
-        let j = Judged { events: vec![ev(0, 300, 1, 0), ev(1000, 300, 1, 1)], inputs: vec![], drain_rate: 0.0, drain: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], disp: vec![], disp_t0: 0 };
+        let j = Judged { events: vec![ev(0, 300, 1, 0), ev(1000, 300, 1, 1)], inputs: vec![], drain_rate: 0.0, drain: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], disp: vec![], fill_pulses: vec![] };
         // one 60 fps frame after the hit: 300 − 300·0.75
         assert!((j.score_display_at(17) - 300.0 * 0.25).abs() < 2.0);
         assert_eq!(j.score_display_at(999), 300.0);

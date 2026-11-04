@@ -1054,6 +1054,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 let to = (s.target + (rng() % 171) as i32 - 80) as f64;
                 engine = osm_audio::Engine::start(music.clone(), to + osm_audio::engine::PRE_MS);
                 floor = to;
+                session.skip(t, to as i32);
             }
         }
         let (x, y) = Scene::screen_to_field(mx, my, w, h);

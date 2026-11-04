@@ -898,7 +898,7 @@ impl Scene {
         // `-kidanger2` below HP 40, `-kidanger` below 100; sprites at 1/1.6. Knob: scale 1.2 -> 0.8 over 150 ms on every HP gain,
         // staying at 0.8 afterwards; a gain to over 180 spawns a copy of the normal knob (120 ms, ease out): additive 0.5 -> 0 / scale 1 -> 2
         // when the knob is additive (marker layout at HP >= 100), else 1 -> 0 / 1 -> 1.6.
-        // shortcut: the bumps of the refill at the start (every 150 ms while it fills) and the low-HP pulse are not ported
+        // shortcut: the low-HP pulse is not ported
         // break (both layouts): bg + colour fade out and rise 20 px over 500 ms (linear), the knob fades out and
         // scales 1 -> 1.6 in place (its x follows the colour bar, its y is fixed); back again after the break, the knob 1.6 -> 1 (it stays at 1, not
         // 0.8, until the next HP gain). The bump ghost (gains only) also gets a 50 ms fade-out there, not ported (no gains in a break).
@@ -925,8 +925,12 @@ impl Scene {
             let cw = nw as f32 / col.scale as f32 * 0.625;
             let (kx, ky) = ((bx + cw) * ratio, ky * ratio);
             let gains = self.hp_gains(t);
-            let ks = match (gains.last(), hb) {
-                (Some(&(g, _)), hb) if hb.map_or(true, |b| g >= b.0) => if t - g < 150 { 1.2 - 0.4 * (t - g) as f32 / 150.0 } else { 0.8 },
+            // latest 1.2 -> 0.8 bump: an HP gain (150 ms) or an intro-fill pulse (`judge::Judged::fill_pulses`, both layouts)
+            let pulses = &self.judged.fill_pulses;
+            let pulse = pulses[..pulses.partition_point(|p| p.0 <= t)].last().copied();
+            let bump = match (gains.last().map(|&(g, _)| (g, g + 150)), pulse) { (Some(g), Some(p)) => Some(if g.0 >= p.0 { g } else { p }), (g, p) => g.or(p) };
+            let ks = match (bump, hb) {
+                (Some((g, e)), hb) if hb.map_or(true, |b| g >= b.0) => if t < e { 1.2 - 0.4 * (t - g) as f32 / (e - g) as f32 } else { 0.8 },
                 (_, Some(_)) => 1.0 + 0.6 * bar_h,
                 _ => 1.0,
             };
