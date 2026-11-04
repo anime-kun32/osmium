@@ -188,8 +188,18 @@ impl Pause {
             let k = r * 0.625 / s.scale as f32 * sc;
             cv.cmds.push(Cmd::Sprite { img: s.img.clone(), cx, cy, w: s.img.w as f32 * k, h: s.img.h as f32 * k, ang: 0.0, uv: if flip { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] }, tint, alpha, additive });
         };
-        // `unpause` is at depth 0.9, under the black quad (0.98) and the fading buttons
-        if self.state == State::Resuming { if let Some(u) = &self.unpause { quad(cv, u, w / 2.0, h / 2.0, 1.0, [1.0; 3], 1.0, false, false) } }
+        // `unpause` (depth 0.9), the cursor (0.99) and its pulse (1) are in the playfield-layer sprite manager,
+        // drawn under the whole pause screen: they show through as the black quad and buttons fade
+        if self.state == State::Resuming {
+            if let Some(u) = &self.unpause { quad(cv, u, w / 2.0, h / 2.0, 1.0, [1.0; 3], 1.0, false, false) }
+            if let Some(c) = &self.cursor {
+                let k = prog(now, self.cur_hover.1, 200.0);
+                let k = if self.cur_hover.0 { k } else if self.cur_hover.1 == f64::MIN { 0.0 } else { 1.0 - k };
+                quad(cv, c, self.at.0, self.at.1, 1.2, std::array::from_fn(|i| ORANGE[i] + (1.0 - ORANGE[i]) * k), 1.0, false, false);
+                let p = (((now - self.since) % 1000.0) / 1000.0) as f32;
+                quad(cv, c, self.at.0, self.at.1, 1.2 + 1.8 * p, ORANGE, 1.0 - ease_out(p), true, false);
+            }
+        }
         cv.rect(0.0, 0.0, w, h, [0.0; 3], self.bg_alpha(now), false);
         let (ov, ba) = match self.state {
             State::Paused => { let a = prog(now, self.since, 300.0); (a, a) }
@@ -217,15 +227,6 @@ impl Pause {
             let (y, al) = (h / 2.0 + self.arrow_y(now) * r, prog(now, self.arrows_at, 300.0));
             quad(cv, a, w / 2.0 + (-170.0 - off) * r, y, 0.8, *tint, al, false, false);
             quad(cv, a, w / 2.0 + (170.0 + off) * r, y, 0.8, *tint, al, false, true);
-        }
-        if self.state == State::Resuming {
-            if let Some(c) = &self.cursor {
-                let p = (((now - self.since) % 1000.0) / 1000.0) as f32;
-                quad(cv, c, self.at.0, self.at.1, 1.2 + 1.8 * p, ORANGE, 1.0 - ease_out(p), true, false);
-                let k = prog(now, self.cur_hover.1, 200.0);
-                let k = if self.cur_hover.0 { k } else if self.cur_hover.1 == f64::MIN { 0.0 } else { 1.0 - k };
-                quad(cv, c, self.at.0, self.at.1, 1.2, std::array::from_fn(|i| ORANGE[i] + (1.0 - ORANGE[i]) * k), 1.0, false, false);
-            }
         }
     }
 }
