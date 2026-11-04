@@ -644,7 +644,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         let dt = if last_now.is_nan() { 0.0 } else { now - last_now };
         last_now = now;
         if action == Action::Preview { switch = sel.selected().map(|d| d.path.clone()) }
-        else if sel.sel != last_sel && sel.sel.0 == last_sel.0 {
+        // (not for the roll's silent selections: no preview call, is in the skipped change block)
+        else if sel.sel != last_sel && sel.sel.0 == last_sel.0 && !sel.rolling() {
             // same set, other difficulty: the same audio continues and cuts the level to a third (before 98 % of the track)
             if let (Some(e), Some(t)) = (engine.as_ref(), track.as_ref()) { if !*paused && e.song_time() / t.music.len_ms() < 0.98 { ctx.music_k.set((ctx.music_k.get() / 3.0).floor().max(10.0)) } }
         }
