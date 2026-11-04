@@ -2,7 +2,7 @@
 //! Every frame it gets the tooltip string of the hovered input sprite. Text: Aller, size 9 − (H − 1024)/256,
 //! white, on a GDI rounded rectangle (radius 4·H/768) filled (10,10,10,230) with a (80,80,80) border round(H/768) px wide; wraps at 400 units
 //! when wider. Placed TopLeft at cursor + 10 px, pushed back inside the window. Fades in (200 ms) once text has been set for 120 ms, out over 200.
-//! shortcut: GDI's MeasureString/DrawString em/6 side padding is assumed, not measured against a stable screenshot; the
+//! Text via `select::gdi_text` (em/6 side padding included). shortcut: the
 //! "cursor shown" condition is taken as always true.
 use crate::draw::{Canvas, Cmd};
 use crate::select::wrapped_text;
@@ -73,12 +73,11 @@ impl Tooltip {
 fn render(font: &fontdue::Font, s: &str, h: f32) -> Option<Image> {
     let k = h / 768.0;
     let px = (9.0 - (h - 1024.0) / 256.0) * k * 4.0 / 3.0;
-    let pad = px / 6.0;
     let mut t = wrapped_text(font, s, px, None)?;
     // wider than 400 units: wrap to a box exactly 400 wide (a (400,0) box; the width is kept because the background is opaque)
     let wrap = 400.0 * h / 480.0;
-    let bw = if t.w as f32 > wrap { t = wrapped_text(font, s, px, Some(wrap - 2.0 * pad))?; wrap as usize } else { (t.w as f32 + 2.0 * pad + 1.0) as usize };
-    let bh = t.h as usize + 1;
+    let bw = if t.w as f32 > wrap { t = wrapped_text(font, s, px, Some(wrap))?; wrap as usize } else { t.w as usize };
+    let bh = t.h as usize;
     let (rad, b) = (4.0 * k, (k.round() as f32).max(0.0));
     let c = (b / 2.0).ceil();
     // signed distance to a rounded rectangle [0,x1]×[0,y1] (GDI: pixel centres on integer coordinates)
@@ -93,8 +92,8 @@ fn render(font: &fontdue::Font, s: &str, h: f32) -> Option<Image> {
         let mut over = |rgb: f32, al: f32| { for ch in 0..3 { px_[ch] = rgb * al + px_[ch] * (1.0 - al) } px_[3] = al + px_[3] * (1.0 - al) };
         over(10.0 / 255.0, (0.5 - sd(fx, fy, bw as f32, bh as f32)).clamp(0.0, 1.0) * 230.0 / 255.0);
         if b > 0.0 { over(80.0 / 255.0, (b / 2.0 + 0.5 - sd(fx, fy, bw as f32 - c, bh as f32 - c).abs()).clamp(0.0, 1.0)) }
-        let tx = x as i64 - pad.round() as i64;
-        if tx >= 0 && (tx as u32) < t.w && (y as u32) < t.h { over(1.0, t.rgba[(y * t.w as usize + tx as usize) * 4 + 3] as f32 / 255.0) }
+        let tx = x as i64;
+        if (tx as u32) < t.w && (y as u32) < t.h { over(1.0, t.rgba[(y * t.w as usize + tx as usize) * 4 + 3] as f32 / 255.0) }
         let o = (y * bw + x) * 4;
         let un = |v: f32| if px_[3] > 0.0 { (v / px_[3] * 255.0).round() as u8 } else { 0 };
         rgba[o..o + 4].copy_from_slice(&[un(px_[0]), un(px_[1]), un(px_[2]), (px_[3] * 255.0).round() as u8]);

@@ -15,7 +15,7 @@
 //! window-focus conditions of the hover test are not checked.
 use crate::dialog::{out_bounce, shadowed};
 use crate::draw::{Canvas, Cmd};
-use crate::select::{gdi_text, wrapped_text};
+use crate::select::wrapped_text;
 use crate::skinned::{ease_out, Sp};
 use osm_assets::{Image, Resources, SkinLookup};
 use std::{collections::HashMap, sync::Arc};
@@ -195,14 +195,13 @@ impl Visual {
     /// The slider's tooltip ("{0}% dimmed") while it is hovered.
     pub fn tooltip(&self) -> Option<String> { self.slider_hover.then(|| self.labels[6].replace("{0}", &(self.s.dim as i32).to_string()).replace("{1}", "100")) }
 
-    /// Rendered text (size in stable units, shadowed like every non-black pSpriteText); Aller Light from 20 pt. `gdi`: `select::gdi_text`'s
-    /// GDI+ layout (em/6 padding, GDI advances) instead of `wrapped_text`.
-    fn text(&mut self, s: &str, size: f32, bold: bool, h: f32, gdi: bool) -> Option<Arc<Image>> {
+    /// Rendered text (size in stable units, shadowed like every non-black pSpriteText); Aller Light from 20 pt.
+    fn text(&mut self, s: &str, size: f32, bold: bool, h: f32) -> Option<Arc<Image>> {
         let pt = size * h / 768.0;
         let key = (s.to_string(), (pt * 16.0) as u32, bold);
         if let Some(i) = self.text.get(&key) { return Some(i.clone()) }
         let font = self.fonts[if bold { 2 } else if pt >= 20.0 { 1 } else { 0 }].as_ref()?;
-        let img = Arc::new(if gdi { gdi_text(font, s, pt * 4.0 / 3.0, true)? } else { shadowed(&wrapped_text(font, s, pt * 4.0 / 3.0, None)?) });
+        let img = Arc::new(shadowed(&wrapped_text(font, s, pt * 4.0 / 3.0, None)?));
         self.text.insert(key, img.clone());
         Some(img)
     }
@@ -243,12 +242,12 @@ impl Visual {
             let pop = if self.pop[k] == f64::MIN { 1.0 } else if flags[k] { 1.2 - 0.2 * e } else { 0.8 + 0.2 * e };
             if let Some((full, empty)) = &self.circle { tex(cv, if flags[k] { full } else { empty }, x + 8.0, y + 8.0, 0.8 * pop, c) }
             let label = self.labels[2 + k].clone();
-            if let Some(img) = self.text(&label, 12.0, false, h, false) { let ih = img.h as f32 / r; self.label_w[k] = img.w as f32 / r; put(cv, img, x + 16.0, y + 8.0 - ih / 2.0, if self.enabled[k] { WHITE } else { GRAY }) }
+            if let Some(img) = self.text(&label, 12.0, false, h) { let ih = img.h as f32 / r; self.label_w[k] = img.w as f32 / r; put(cv, img, x + 16.0, y + 8.0 - ih / 2.0, if self.enabled[k] { WHITE } else { GRAY }) }
         }
         let (dim_l, tog_l) = (self.labels[0].clone(), self.labels[1].clone());
-        for (s, size, bold, x, y, c, gdi) in [("Visual", 24.0, true, 0.0, 3.0, [173, 216, 230], true), ("Settings", 22.0, true, 50.0, 18.0, WHITE, true),
-            (dim_l.as_str(), 10.0, false, 20.0, 48.0, WHITE, false), (tog_l.as_str(), 10.0, false, 260.0, 48.0, WHITE, false)] {
-            if let Some(img) = self.text(s, size, bold, h, gdi) { put(cv, img, x, base + y, c) }
+        for (s, size, bold, x, y, c) in [("Visual", 24.0, true, 0.0, 3.0, [173, 216, 230]), ("Settings", 22.0, true, 50.0, 18.0, WHITE),
+            (dim_l.as_str(), 10.0, false, 20.0, 48.0, WHITE), (tog_l.as_str(), 10.0, false, 260.0, 48.0, WHITE)] {
+            if let Some(img) = self.text(s, size, bold, h) { put(cv, img, x, base + y, c) }
         }
         let n = cv.cmds.len() - n0;
         cv.cmds[at..].rotate_right(n);

@@ -163,7 +163,7 @@ impl MusicControls {
                 let pt = 14.0 * h as f32 / 768.0;
                 let img = self.text_fonts[(pt >= 20.0) as usize].as_ref().and_then(|f| {
                     let px = pt * 4.0 / 3.0;
-                    let wid = |s: &str| s.chars().map(|ch| f.metrics(ch, px).advance_width).sum::<f32>() / ratio;
+                    let wid = |s: &str| crate::select::gdi_width(f, s, px) / ratio;
                     let mut s = np.text.clone();
                     let cut = wid(&s) > 350.0;
                     while wid(&s) > 350.0 && !s.is_empty() { s.pop(); }

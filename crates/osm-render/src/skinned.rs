@@ -955,17 +955,10 @@ impl Scene {
                     if let Some(font) = &sp.label_font {
                         let name = ["K1", "K2", "M1", "M2"][i];
                         let px = 12.0 * ratio * 0.625 * 1.6;
-                        let width: f32 = name.chars().map(|c| font.metrics(c, px).advance_width).sum();
-                        let mut x = kx - width / 2.0;
-                        for c in name.chars() {
-                            let (m, bmp) = font.rasterize(c, px);
-                            if m.width > 0 && m.height > 0 {
-                                // glyph coverage as a pixel-aligned black sprite
-                                let (gx, gy) = ((x as i32 + m.xmin) as f32, ((ky + px * 0.35) as i32 - m.ymin - m.height as i32) as f32);
-                                let img = Arc::new(Image { w: m.width as u32, h: m.height as u32, rgba: bmp.iter().flat_map(|&v| [255, 255, 255, v]).collect() });
-                                cv.cmds.push(Cmd::Sprite { img, cx: gx + m.width as f32 / 2.0, cy: gy + m.height as f32 / 2.0, w: m.width as f32, h: m.height as f32, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [0.0; 3], alpha: 1.0, additive: false });
-                            }
-                            x += m.advance_width;
+                        if let (Some(img), Some(lm)) = (crate::select::text_image(font, name, px), font.horizontal_line_metrics(px)) {
+                            let (iw, ih) = (img.w as f32, img.h as f32);
+                            let top = ((ky + px * 0.35) as i32 - lm.ascent.round() as i32) as f32;
+                            cv.cmds.push(Cmd::Sprite { img: Arc::new(img), cx: (kx - iw / 2.0).round() + iw / 2.0, cy: top + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [0.0; 3], alpha: 1.0, additive: false });
                         }
                     }
                 } else {

@@ -43,7 +43,7 @@ impl BackButton {
 
     /// width of "back" past 38 units widens the lower layer
     fn extra(&self) -> f32 {
-        let w = self.font.as_ref().map_or(0.0, |f| "back".chars().map(|c| f.metrics(c, 15.0 * 480.0 / 576.0).advance_width).sum::<f32>());
+        let w = self.font.as_ref().map_or(0.0, |f| crate::select::gdi_width(f, "back", 15.0 * 480.0 / 576.0));
         (w - 38.0).max(0.0)
     }
 

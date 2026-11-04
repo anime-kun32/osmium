@@ -1081,24 +1081,11 @@ fn draw_stars(cv: &mut Canvas, star: &Sp, x0: f32, y: f32, stars: f64, age: f64,
         put(cv, star, x, y, (0.5, 0.5), s * 0.6, rgb, fade * (age / 600.0).clamp(0.0, 1.0) as f32, r);
     }
 }
-pub(crate) fn text_image(font: &fontdue::Font, s: &str, px: f32) -> Option<Image> {
-    let lm = font.horizontal_line_metrics(px)?;
-    let (asc, ih) = (lm.ascent.ceil() as i32, (lm.ascent - lm.descent).ceil() as usize + 1);
-    let iw = s.chars().map(|c| font.metrics(c, px).advance_width).sum::<f32>().ceil() as usize + 2;
-    let mut rgba = vec![0u8; iw * ih * 4];
-    for p in rgba.chunks_mut(4) { p[..3].fill(255) }
-    let mut x = 0.0f32;
-    for c in s.chars() {
-        let (m, bmp) = font.rasterize(c, px);
-        let (gx, gy) = (x as i32 + m.xmin, asc - m.ymin - m.height as i32);
-        for yy in 0..m.height { for xx in 0..m.width {
-            let (tx, ty) = (gx + xx as i32, gy + yy as i32);
-            if tx >= 0 && ty >= 0 && (tx as usize) < iw && (ty as usize) < ih { let a = &mut rgba[(ty as usize * iw + tx as usize) * 4 + 3]; *a = (*a).max(bmp[yy * m.width + xx]) }
-        } }
-        x += m.advance_width;
-    }
-    Some(Image { w: iw as u32, h: ih as u32, rgba })
-}
+/// One line of GUI text (no shadow), GDI+ layout: see `gdi_text`.
+pub(crate) fn text_image(font: &fontdue::Font, s: &str, px: f32) -> Option<Image> { gdi_text(font, s, px, false) }
+
+/// Width of `s` as `gdi_text` lays it out, without the em/6 side padding.
+pub(crate) fn gdi_width(font: &fontdue::Font, s: &str, px: f32) -> f32 { s.chars().map(|c| font.metrics(c, px).advance_width * GDI_ADVANCE).sum() }
 
 /// Stable's GDI+ text runs ~2.9 % wider than the font's advance widths, at the same glyph height (fitted on two 1440p screenshots, 35 and 45 px:
 /// the menu info text and the centre message; whole-px, hinted (FreeType v35) and whole-point-size advances all fit worse). Cause not found.
@@ -1108,7 +1095,7 @@ const GDI_ADVANCE: f32 = 1.029;
 /// and right, line pitch = round(hhea ascent + descent + gap) px, glyph advances = the font's × `GDI_ADVANCE` (fractional; each glyph is placed on
 /// the nearest whole px). `shadow`: effect 1, the text
 /// drawn first at (±d, +d), d = clamp(pt/14, 0.5, 1) px (here 1 px from 14 pt), in (0,0,0,100).
-/// Checked against a stable 1440p screenshot of the menu info text; other texts still use `text_image`.
+/// Checked against a stable 1440p screenshot of the menu info text. All GUI text goes through here (`text_image`, `wrapped_text`).
 pub(crate) fn gdi_text(font: &fontdue::Font, s: &str, px: f32, shadow: bool) -> Option<Image> {
     let lm = font.horizontal_line_metrics(px)?;
     let (asc, pitch) = (lm.ascent.round() as i32, lm.new_line_size.round() as i32);
@@ -1143,28 +1130,19 @@ pub(crate) fn gdi_text(font: &fontdue::Font, s: &str, px: f32, shadow: bool) -> 
     Some(Image { w: iw as u32, h: ih as u32, rgba })
 }
 
-/// `text_image` lines split at '\n' and word-wrapped to `max` px, stacked top to bottom.
+/// `gdi_text` lines split at '\n' and word-wrapped like GDI+ in a `max` px wide layout box (the text inside its em/6 side padding).
 pub(crate) fn wrapped_text(font: &fontdue::Font, s: &str, px: f32, max: Option<f32>) -> Option<Image> {
+    let room = max.map(|m| m - px / 3.0);
     let mut lines = vec![];
     for para in s.split('\n') {
         let mut cur = String::new();
         for word in para.split(' ') {
             let cand = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
-            let wpx: f32 = cand.chars().map(|c| font.metrics(c, px).advance_width).sum();
-            if max.is_some_and(|m| wpx > m) && !cur.is_empty() { lines.push(std::mem::replace(&mut cur, word.to_string())) } else { cur = cand }
+            if room.is_some_and(|m| gdi_width(font, &cand, px) > m) && !cur.is_empty() { lines.push(std::mem::replace(&mut cur, word.to_string())) } else { cur = cand }
         }
         lines.push(cur);
     }
-    let imgs: Vec<Image> = lines.iter().filter_map(|l| text_image(font, if l.is_empty() { " " } else { l }, px)).collect();
-    let (w, hh) = (imgs.iter().map(|i| i.w).max()?, imgs.iter().map(|i| i.h).sum::<u32>());
-    let mut rgba = vec![255u8; (w * hh * 4) as usize];
-    for p in rgba.chunks_mut(4) { p[3] = 0 }
-    let mut y0 = 0;
-    for im in &imgs {
-        for y in 0..im.h { let d = ((y0 + y) * w * 4) as usize; let s = (y * im.w * 4) as usize; rgba[d..d + (im.w * 4) as usize].copy_from_slice(&im.rgba[s..s + (im.w * 4) as usize]) }
-        y0 += im.h;
-    }
-    Some(Image { w, h: hh, rgba })
+    gdi_text(font, &lines.join("\n"), px, false)
 }
 
 #[cfg(test)]

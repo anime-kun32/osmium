@@ -4,8 +4,7 @@
 //! slides in from 100 units right (800 ms, OutElasticHalf) and pushes the others up by its height (800 ms, OutElasticQuarter). Fade in 200 ms,
 //! out over the last 500 ms of 200 + duration (InQuad); hovering turns the box white (60 ms) and holds it, a click dismisses it (fade 100) and
 //! runs its action. While popups are blocked (gameplay with `PopupDuringGameplay` off) new messages queue and come out one per 500 ms.
-//! shortcuts: the top-of-screen position mode (mode 0) is not ported; GDI's em/6 text padding is assumed as in
-//! `tooltip.rs`; colour fades assume the previous one had finished.
+//! shortcuts: the top-of-screen position mode (mode 0) is not ported; colour fades assume the previous one had finished.
 use crate::draw::{Canvas, Cmd};
 use crate::select::wrapped_text;
 use crate::skinned::Sp;
@@ -85,8 +84,7 @@ impl Notifications {
         let w = tex.img.w as f32 / tex.scale as f32 * 0.625;
         let (inner, margin) = (w * 0.9, w * 0.05);
         let px = (9.0 - (h - 1024.0) / 256.0).max(7.0) * h / 768.0 * 4.0 / 3.0;
-        let pad = px / 6.0;
-        let Some(img) = wrapped_text(font, text, px, Some(inner * r - 2.0 * pad)) else { return };
+        let Some(img) = wrapped_text(font, text, px, Some(inner * r)) else { return };
         let th = (img.h + 1) as f32 / r;
         let mid = (th - (26.875 - margin * 2.0)).max(0.0);
         let bh = 8.125 + mid + 18.75;
@@ -167,9 +165,8 @@ impl Notifications {
                 y += vh * r;
             }
             // text TopLeft at 3 + margin + inner from the right edge, margin below the top
-            let px = (9.0 - (h - 1024.0) / 256.0).max(7.0) * h / 768.0 * 4.0 / 3.0;
             let (iw, ih) = (b.img.w as f32, b.img.h as f32);
-            let tx = (x1 - (3.0 + tw * 0.95) * r + px / 6.0).round();
+            let tx = (x1 - (3.0 + tw * 0.95) * r).round();
             cv.cmds.push(Cmd::Sprite { img: b.img.clone(), cx: tx + iw / 2.0, cy: (y0 + tw * 0.05 * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
         }
         cv.cursor = Some(cv.cmds.len());

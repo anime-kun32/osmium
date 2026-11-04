@@ -860,7 +860,7 @@ impl Menu {
             let pt = 16.0 * h as f32 / 768.0;
             let lines = self.sp.fonts[(pt >= 20.0) as usize].as_ref().map_or(vec![], |f| {
                 let px = pt * 4.0 / 3.0;
-                let wid = |s: &str| s.chars().map(|c| f.metrics(c, px).advance_width).sum::<f32>();
+                let wid = |s: &str| crate::select::gdi_width(f, s, px);
                 let mut out: Vec<String> = vec![];
                 for word in text.split(' ') {
                     match out.last_mut() { Some(l) if wid(&format!("{l} {word}")) <= w as f32 => { l.push(' '); l.push_str(word) } _ => out.push(word.to_string()) }
