@@ -612,11 +612,12 @@ impl Ranking {
             let (cx, cy) = ((x + bw / 2.0) * r, (y + bh / 2.0) * r);
             cv.cmds.push(Cmd::Sprite { img: t, cx: (cx - iw / 2.0).round() + iw / 2.0, cy: (cy - ih / 2.0).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
             // "▼ Online Ranking ▼": Aller has no ▼ (stable's GDI text falls back to another font), so the arrows are triangles a space away.
-            // shortcut: arrow size / spacing eyeballed (0.5 em wide, 0.35 em gap)
+            // Size = Arial's ▼ (Liberation Sans metrics): 0.585 em wide and tall, sitting 0.06 em below the cap-height centre.
+            // shortcut: the fallback font (Arial) is assumed, gap eyeballed (0.35 em), check against a stable screenshot
             let em = size * h / 768.0 * 4.0 / 3.0;
-            let (sw, gap) = (0.5 * em, 0.35 * em);
+            let (sw, gap, mid) = (0.585 * em, 0.35 * em, cy + 0.03 * em);
             for x0 in [cx - iw / 2.0 - gap - sw, cx + iw / 2.0 + gap] {
-                cv.cmds.push(Cmd::Tris { pts: vec![(x0, cy - sw * 0.4), (x0 + sw, cy - sw * 0.4), (x0 + sw / 2.0, cy + sw * 0.45)], rgb: [255.0; 3], alpha: a, additive: false });
+                cv.cmds.push(Cmd::Tris { pts: vec![(x0, mid - sw / 2.0), (x0 + sw, mid - sw / 2.0), (x0 + sw / 2.0, mid + sw / 2.0)], rgb: [255.0; 3], alpha: a, additive: false });
             }
         }
     }
