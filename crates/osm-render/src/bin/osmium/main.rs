@@ -753,9 +753,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let song_start = osm_render::skip::song_start(&bm, preempt, sb.earliest);
     let mut skip = osm_render::skip::target(&bm, song_start, preempt).map(|tg| osm_render::skip::Skip::new(&ctx.skin(), tg, ctx.t0.elapsed().as_secs_f64() * 1000.0));
     let song_start = song_start as f64;
-    let music = bm.general.get("AudioFilename").and_then(|f| osm_audio::Music::open(&map_path.parent().unwrap().join(f)));
-    if music.is_none() { eprintln!("warning: no music decoded (ffmpeg / AudioFilename)") }
-    ctx.play_warnings(win, music.is_none());
+    // the Player loads in the background while song select's outro plays: music, storyboard samples and textures on threads,
+    // the song waits for all three. Opening them here froze the first frame 70-370 ms and ate the outro.
+    let mut music_load = Some({ let p = bm.general.get("AudioFilename").map(|f| folder.join(f)); std::thread::spawn(move || p.and_then(|p| osm_audio::Music::open(&p))) });
+    let mut music = None;
     let mut scene = Scene::from_judged(&bm, mods, session.snapshot(&bm, true));
     scene.snaking = ctx.opts.borrow().cfg.bool("SnakingSliders", true);
     scene.combo_burst = ctx.opts.borrow().cfg.bool("ComboBurst", false);
@@ -788,6 +789,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let sb_on = Arc::new(AtomicBool::new(!vs.storyboard_off));
     let video_on = Arc::new(AtomicBool::new(!vs.video_off && ctx.opts.borrow().cfg.bool("Video", true)));
     let (sb_on_r, video_on_r) = (sb_on.clone(), video_on.clone());
+    let board_ready = Arc::new(AtomicBool::new(false));
+    let board_ready_r = board_ready.clone();
     let (sb_r, bm_r, folder_r, skin_dir_r, border) = (sb.clone(), bm.clone(), folder.clone(), ctx.skin_dir.borrow().clone(), ctx.skin().find("masking-border"));
     let scale_mode = match ctx.opts.borrow().cfg.str("ScaleMode") { Some("Letterbox" | "0") => 0, Some("WidescreenAlways" | "2") => 2, _ => 1 };
     let renderer = std::thread::spawn(move || {
@@ -798,8 +801,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         bg.title = title;
         bg.burst_k = if scene.combo_burst { 0.8 } else { 0.4 };
         bg.scale_mode = scale_mode;
-        bg.sb = (sb_r.has_sprites() || !sb_r.videos.is_empty()).then(|| osm_render::storyboard::Board::new(sb_r, &bm_r, &folder_r, skin_dir_r, border, true));
+        let bm_r = Arc::new(bm_r);
+        let mut board_load = (sb_r.has_sprites() || !sb_r.videos.is_empty()).then(|| {
+            let bm_r = bm_r.clone();
+            std::thread::spawn(move || osm_render::storyboard::Board::new(sb_r, &bm_r, &folder_r, skin_dir_r, border, true))
+        });
+        if board_load.is_none() { board_ready_r.store(true, Relaxed) }
         while !quit_r.load(Relaxed) {
+            if board_load.as_ref().is_some_and(|h| h.is_finished()) { bg.sb = board_load.take().unwrap().join().ok(); board_ready_r.store(true, Relaxed) }
             let Some((j, t, fail, bloom)) = slot_r.lock().unwrap().take() else { std::thread::sleep(Duration::from_millis(1)); continue };
             scene.update(j);
             bg.set_level(f64::from_bits(dim_r.load(Relaxed)), no_fun);
@@ -844,9 +853,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if !replaying && !generated { v.show(true, instant, now0) }
         v
     });
-    let mut started = visual.as_ref().map_or(true, |v| !v.is_open());
-    // shortcut: stable starts the clock after a further random 0..600 ms; here at once
-    let mut engine = osm_audio::Engine::start(if started { music.clone() } else { None }, song_start);
+    // shortcut: stable starts the clock after a further random 0..600 ms; here once loaded
+    let mut started = false;
+    let mut engine = osm_audio::Engine::start(None, song_start);
     // pause menu: its sounds and `pause-loop` go through their own stream (the music engine is stopped while paused)
     let mut pause = osm_render::pause::Pause::new(&ctx.skin());
     let sfx = osm_audio::Engine::start(None, 0.0);
@@ -870,9 +879,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // Player's pass state, song time storyboard samples were played up to, their decoded files
     let (mut passing, mut sb_last) = (true, i32::MIN);
     let mut sb_samples: std::collections::HashMap<String, Option<Arc<osm_audio::Sample>>> = Default::default();
-    for x in &sb.samples {
-        sb_samples.entry(x.path.clone()).or_insert_with(|| osm_render::storyboard::find_ci(&folder, &x.path).and_then(|p| std::fs::read(p).ok()).and_then(|b| osm_audio::decode(&b)).map(Arc::new));
-    }
+    let mut samples_load = Some({
+        let (paths, folder) = (sb.samples.iter().map(|x| x.path.clone()).collect::<Vec<_>>(), folder.clone());
+        std::thread::spawn(move || {
+            let mut m: std::collections::HashMap<String, Option<Arc<osm_audio::Sample>>> = Default::default();
+            for p in paths { m.entry(p).or_insert_with_key(|p| osm_render::storyboard::find_ci(&folder, p).and_then(|p| std::fs::read(p).ok()).and_then(|b| osm_audio::decode(&b)).map(Arc::new)); }
+            m
+        })
+    });
     // the play was completed and the ranking screen is due (3000 ms after the last object's end)
     let mut to_rank = false;
     let (mut frames, mut iters, mut stat) = (0u32, 0u32, Instant::now());
@@ -923,7 +937,16 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             }
             if !changes.is_empty() { ctx.visual.borrow_mut().insert(folder.clone(), v.s); }
             *ctx.play_tip.borrow_mut() = v.tooltip();
-            if !started && !v.is_open() { started = true; engine = osm_audio::Engine::start(music.clone(), song_start) }
+        }
+        if music_load.as_ref().is_some_and(|h| h.is_finished()) {
+            music = music_load.take().unwrap().join().ok().flatten();
+            if music.is_none() { eprintln!("warning: no music decoded (ffmpeg / AudioFilename)") }
+            ctx.play_warnings(win, music.is_none());
+        }
+        if samples_load.as_ref().is_some_and(|h| h.is_finished()) { sb_samples = samples_load.take().unwrap().join().unwrap_or_default() }
+        if !started && music_load.is_none() && samples_load.is_none() && board_ready.load(Relaxed) && !visual.as_ref().is_some_and(|v| v.is_open()) {
+            started = true;
+            engine = osm_audio::Engine::start(music.clone(), song_start);
         }
         let drawer_open = visual.as_ref().is_some_and(|v| v.is_open());
         if !pause.active() && !ctx.fading_out() {
