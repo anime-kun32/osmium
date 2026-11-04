@@ -53,7 +53,9 @@ impl Pause {
     pub fn new(skin: &SkinLookup) -> Self {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let arrow = get("arrow-pause").map(|s| (s, [1.0; 3])).or_else(|| get("play-warningarrow").map(|s| (s, [0.0, 114.0 / 255.0, 1.0])));
-        Self { overlay: get("pause-overlay"), fail_bg: get("fail-background"), failed: false, buttons: [get("pause-continue"), get("pause-retry"), get("pause-back")], arrow, cursor: get("cursor"), unpause: get("unpause"),
+        // the resume cursor is always the built-in one (flag 1 = built-in resources), never the skin's
+        let cursor = skin.find_in("cursor", osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        Self { overlay: get("pause-overlay"), fail_bg: get("fail-background"), failed: false, buttons: [get("pause-continue"), get("pause-retry"), get("pause-back")], arrow, cursor, unpause: get("unpause"),
             state: State::Hidden, since: f64::MIN, bg_from: 0.0, dim: if osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref()).new_style() { 0.8 } else { 0.95 },
             hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN) }
     }
