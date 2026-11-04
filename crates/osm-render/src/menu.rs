@@ -350,9 +350,6 @@ impl Menu {
         Some(((w / 2) as f32, (h / 2) as f32 + (60.0 * h as f32 / 480.0).trunc()))
     }
 
-    /// The welcome sequence (black cover + intro stage) is still running.
-    pub fn in_intro(&self, now: f64) -> bool { self.intro.is_some_and(|t| now - t < INTRO_END) }
-
     /// ms since the intro started, while it runs.
     fn intro_t(&self, now: f64) -> Option<f64> { self.intro.map(|t| now - t).filter(|&t| t < INTRO_END + 500.0) }
 

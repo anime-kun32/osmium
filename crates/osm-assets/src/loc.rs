@@ -65,19 +65,7 @@ pub fn english(exe: &Path) -> Option<Vec<(String, String)>> {
         if !d.starts_with(b"MZ") { return None }
         crate::Resources::all(d).into_iter().find_map(|r| r.string("en"))
     })?;
-    Some(table(&text))
-}
-
-/// `Key=Value` lines → table (branded, see `english`).
-fn table(text: &str) -> Vec<(String, String)> {
-    text.trim_start_matches('\u{feff}').lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| !k.is_empty()).map(|(k, v)| (k.to_string(), v.trim_end_matches('\r').replace("osu!", "osmium!"))).collect()
-}
-
-/// When `english` fails (e.g. a newer, rebuilt osu!.exe): `Localisation/en.txt`, downloaded first if missing. This is what stable
-/// reads when its built-in text is empty, but ppy's copy dates from 2016 (11 newer keys missing, some old wording).
-pub fn stale_english(inst: &Path) -> Option<Vec<(String, String)>> {
-    if !file(inst, "en").exists() && !download(inst, "en") { return None }
-    Some(table(&String::from_utf8(std::fs::read(file(inst, "en")).ok()?).ok()?))
+    Some(text.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| !k.is_empty()).map(|(k, v)| (k.to_string(), v.trim_end_matches('\r').replace("osu!", "osmium!"))).collect())
 }
 
 /// `Localisation/<lang>.txt` of the install (stable keeps downloaded language files there).
@@ -127,15 +115,6 @@ mod tests {
         let ru = super::localised(&en, &d, "ru").unwrap();
         assert_eq!(ru, [("Options_Options".into(), "Опции".into()), ("Options_HeaderBlurb".into(), "Настройка osmium!".into()), ("General_Cancel".into(), "Cancel".into())]);
         assert!(super::localised(&en, &d, "ja").is_none());
-        std::fs::remove_dir_all(d).unwrap();
-    }
-
-    #[test]
-    fn stale_english_reads_the_file() {
-        let d = std::env::temp_dir().join("osm_loc_stale");
-        std::fs::create_dir_all(d.join("Localisation")).unwrap();
-        std::fs::write(d.join("Localisation/en.txt"), "Options_Options=Options\r\nOptions_HeaderBlurb=Change the way osu! behaves\r\n").unwrap();
-        assert_eq!(super::stale_english(&d).unwrap(), [("Options_Options".into(), "Options".into()), ("Options_HeaderBlurb".into(), "Change the way osmium! behaves".into())]);
         std::fs::remove_dir_all(d).unwrap();
     }
 
