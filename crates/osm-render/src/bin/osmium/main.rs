@@ -48,6 +48,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: RefCell<
     fade: std::cell::Cell<(f64, Fade, f64)>,
     /// music level 10..100: dips while fading out, recovers after; the fade-out leaves gameplay
     music_k: std::cell::Cell<f64>, leaving_play: std::cell::Cell<bool>,
+    /// the Exit transition runs over a screen other than the menu (`start_exit`)
+    exiting: std::cell::Cell<bool>,
     /// the level only recovers while below this (100; the ranking screen: 50)
     music_cap: std::cell::Cell<f64>,
     /// last UI sound let through `ui_sound` (ms of `t0`)
@@ -110,6 +112,15 @@ impl Ctx<'_> {
     }
     /// Leaving the screen: the overlay rises from where it is; the caller keeps running the old screen until `faded`.
     fn fade_out(&self, from_play: bool) { let (v, _, t) = self.fade.get(); self.fade.set((v, Fade::Out, t)); self.leaving_play.set(from_play) }
+    /// The Exit transition over the current screen: the overlay rises 0.6 per 60 fps frame, music volume
+    /// (1 − v)³, window opacity min(1, 3 − 3v) (in `present`); the caller plays "seeya" and quits once `faded`.
+    fn start_exit(&self) { self.exiting.set(true); self.fade_out(false) }
+    /// The exit prompt (cfg ConfirmExit); "exit" comes back through `dialog_pick`. The text is hard-coded English in stable.
+    fn exit_prompt(&self) {
+        use osm_render::dialog::*;
+        let o = self.opts.borrow();
+        self.dialogs.borrow_mut().show(Dialog::new("Are you sure you want to exit osmium!?").opt(o.l("General_Confirm"), YELLOW_GREEN, Some("exit")).opt(o.l("General_Cancel"), ORANGE_RED, None));
+    }
     /// The music engine's volume for the transition level (call every frame; the level only moves in `present`).
     fn music_level(&self, e: Option<&osm_audio::Engine>) { if let Some(e) = e { e.music_volume((self.music_k.get() / 100.0) as f32) } }
     /// Alt+Enter (Menu / SelectPlay only) toggles cfg `Fullscreen`; `present` applies it. True: the Enter was taken.
@@ -302,8 +313,12 @@ impl Ctx<'_> {
         });
         match st {
             Fade::In => { v = (v - 4.0 * f).max(-1.0); if v <= 0.0 { st = Fade::Idle } }
-            Fade::Out => { v = (v + 10.0 * f).min(100.0); if v >= 100.0 { st = Fade::Done } }
+            Fade::Out => { v = (v + if self.exiting.get() { 0.6 } else { 10.0 } * f).min(100.0); if v >= 100.0 { st = Fade::Done } }
             _ => {}
+        }
+        if self.exiting.get() {
+            self.music_k.set(100.0 * (1.0 - v.clamp(0.0, 100.0) / 100.0).powi(3));
+            win.set_opacity((3.0 - 3.0 * v / 100.0).min(1.0));
         }
         if st == Fade::Done && self.fullscreen.get() != fs { self.fullscreen.set(fs); win.set_fullscreen(fs) }
         if st == Fade::Done && self.resizing.replace(false) { (v, st) = (140.0, Fade::In) }
@@ -345,7 +360,7 @@ fn main() {
     let fullscreen = nums.is_empty() && opts.cfg.bool("Fullscreen", true);
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), opts: RefCell::new(opts),
-        dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN),
+        dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN),
         sets: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
@@ -497,11 +512,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             menu::Action::Solo => ctx.fade_out(false),
             menu::Action::Exit => {}
             // One prompt at a time; the text is hard-coded English in stable
-            menu::Action::ConfirmExit => if !ctx.dialogs.borrow().active() && m.exit_progress(now).is_none() {
-                use osm_render::dialog::*;
-                let o = ctx.opts.borrow();
-                ctx.dialogs.borrow_mut().show(Dialog::new("Are you sure you want to exit osmium!?").opt(o.l("General_Confirm"), YELLOW_GREEN, Some("exit")).opt(o.l("General_Cancel"), ORANGE_RED, None));
-            }
+            menu::Action::ConfirmExit => if !ctx.dialogs.borrow().active() && m.exit_progress(now).is_none() { ctx.exit_prompt() }
             // the Options action only opens; the panel runs on the ctx clock, not the menu's
             menu::Action::Options => ctx.opts.borrow_mut().set_open(true, ctx.t0.elapsed().as_secs_f64() * 1000.0),
             // the music control handlers
@@ -565,9 +576,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if std::mem::take(&mut open_select) {
             if let Some(h) = ctx.scan.take() { *ctx.sets.borrow_mut() = h.join().unwrap_or_default() }
             if let Some(p) = run_select(win, ctx, &mut ctx.sets.borrow_mut(), &play, &sfx, bank, t0, &mut track, &mut engine, &mut paused, &mut loader, !std::mem::take(&mut after_play)) { return Some(p) }
-            // song select ends on a close request: the menu runs the exit sequence
-            close |= win.take_close_request();
-            if !win.is_open() { return None }
+            if ctx.exiting.get() || !win.is_open() { return None }
             close_options(ctx);
             m.reenter(t0.elapsed().as_secs_f64() * 1000.0);
             ctx.fade_in();
@@ -623,6 +632,10 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     let result = loop {
         let f0 = Instant::now();
         win.update();
+        // closing the window runs the Exit transition over song select, then quits; a close during it goes through
+        if !ctx.exiting.get() && win.take_close_request() {
+            if ctx.opts.borrow().cfg.bool("ConfirmExit", false) { if !ctx.dialogs.borrow().active() { ctx.exit_prompt() } } else { play(&["seeya"]); ctx.start_exit() }
+        }
         if !win.is_open() { break None }
         let now = t0.elapsed().as_secs_f64() * 1000.0;
         let (w, h) = win.get_size();
@@ -678,7 +691,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         if let (Some(at), Some(e)) = (fade_in_at, engine.as_ref()) { if e.song_time() < at { ctx.music_k.set(0.0) } else { fade_in_at = None } }
         // starting the map ("menuhit") leaves this screen, whose `sfx` stops when dropped: play it on the engine that outlives screens
         if action == Action::Play { ctx.ui_sfx.hits(sounds.iter().filter_map(|s| bank.named(s)).map(|s| osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }).collect()) } else { play(&sounds) }
-        if let Some(id) = ctx.dialog_pick.take() { beatmap_option(ctx, &mut sel, id, h as f32) }
+        match ctx.dialog_pick.take() { Some("exit") => { play(&["seeya"]); ctx.start_exit() } Some(id) => beatmap_option(ctx, &mut sel, id, h as f32), None => {} }
         match action {
             Action::Options => if let Some(d) = sel.selected() { ctx.dialogs.borrow_mut().show(beatmap_options(ctx, d)) }
             Action::Mods => {
@@ -692,7 +705,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
             Action::Back => { leaving = Some(None); ctx.fade_out(false) }
             _ => {}
         }
-        if ctx.faded() { if let Some(r) = leaving.take() { break r } }
+        if ctx.faded() { if let Some(r) = leaving.take() { break r } if ctx.exiting.get() { break None } }
         // the preview loops from its preview point
         if let (Some(e), Some(t)) = (engine.as_mut(), track.as_ref()) {
             if e.song_time() > t.music.len_ms() - 200.0 { e.stop(); *engine = Some(osm_audio::Engine::start(Some(t.music.clone()), t.preview_ms)) }
