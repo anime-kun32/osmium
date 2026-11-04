@@ -972,6 +972,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // Esc pauses (leaves once failed / finished / auto, or with the quit hook); the play ends once the screen is black
     while win.is_open() && !ctx.faded() {
         win.update();
+        // closing the window leaves to song select (Play case)
+        if win.take_close_request() { (retry, to_rank) = (false, false); ctx.fade_out(true) }
         iters += 1;
         let wall = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         let t = paused_at.or_else(|| fail.as_ref().map(|f| f.song_at(wall))).unwrap_or_else(|| if started { engine.song_time().max(floor) } else { song_start }).floor() as i32;
@@ -1338,6 +1340,8 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     let (mut hist, mut leaving): (Vec<Input>, Option<Action>) = (vec![], None);
     let act = loop {
         win.update();
+        // closing the window leaves to song select (Rank case), whatever the screen was leaving to
+        if win.take_close_request() { leaving = Some(Action::Back); ctx.fade_out(false) }
         if !win.is_open() { break Action::Back }
         let (w, h) = win.get_size();
         if w == 0 || h == 0 { std::thread::sleep(Duration::from_millis(16)); continue }
