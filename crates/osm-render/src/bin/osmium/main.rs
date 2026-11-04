@@ -62,7 +62,10 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: RefCell<
     /// Visual Settings per beatmap folder (stable keeps them on the set's beatmap entries; shortcut: in memory, not written to osu!.db);
     /// the last play was left by the pause / fail menu's Retry (the drawer then opens without sliding); a tooltip from the play screen
     visual: RefCell<std::collections::HashMap<PathBuf, osm_render::visual::Settings>>, retry_from_play: std::cell::Cell<bool>, play_tip: RefCell<Option<String>>,
-    scan: std::cell::Cell<Option<std::thread::JoinHandle<Vec<Vec<osm_render::select::Diff>>>>> }
+    scan: std::cell::Cell<Option<std::thread::JoinHandle<Vec<Vec<osm_render::select::Diff>>>>>,
+    /// cursor ripples (spawn ms of `t0`, window px); the drawn cursor history's clock last frame; set by the play loop each frame:
+    /// (the Player's idle-cursor state, watching a replay / Auto)
+    ripples: RefCell<Vec<(f64, (f32, f32))>>, ripple_clock: std::cell::Cell<Option<i32>>, ripple_play: std::cell::Cell<(bool, bool)> }
 
 /// Track switches off the game thread. Stable opens the audio as a BASS stream (`BASS_StreamCreateFileUser`, decode on
 /// demand), a few ms on the game thread; `menu::load_track` decodes the whole song with ffmpeg (50-200 ms), so it runs here. The newest
@@ -236,8 +239,28 @@ impl Ctx<'_> {
             o.cfg.set("MouseDisableButtons", if off { "1" } else { "0" }.into());
             self.notice.borrow_mut().show(&format!("Mouse buttons are {}.", if off { "disabled" } else { "enabled" }), 1000.0, now, cv.h as f32);
         }
-        // shortcut: also drawn while the cursor is hidden for being idle; upgrade when cursor hiding is ported
-        osm_render::skinned::CURSOR_RIPPLES.store(o.cfg.bool("CursorRipple", false) && !(self.mode.get() == volume::Mode::Play && self.mods.get() & 0x400000 != 0), Relaxed);
+        // cursor ripples: one per new press of the drawn cursor since the last frame, on the game clock.
+        // Off in Play with Cinema or while the Player's cursor is idle.
+        let play = self.mode.get() == volume::Mode::Play;
+        let (idle, watching) = if play { self.ripple_play.get() } else { (false, false) };
+        let on = o.cfg.bool("CursorRipple", false) && !(play && (idle || self.mods.get() & osm_render::modselect::CINEMA != 0));
+        if let Some((t, presses)) = cv.presses.take() {
+            // a clock that jumped (another screen, a pause's live cursor, a seek) spawns nothing this frame
+            if let Some(p) = self.ripple_clock.replace(Some(t)).filter(|&p| on && (0..=250).contains(&(t - p))) {
+                self.ripples.borrow_mut().extend(presses.into_iter().filter(|x| x.0 > p).map(|x| (now, x.1)));
+            }
+        }
+        let mut rs = self.ripples.borrow_mut();
+        rs.retain(|r| now - r.0 < 700.0);
+        if !rs.is_empty() {
+            // GameBase layer: over the screen, under the overlays drawn below, and under the
+            // cursor, except while watching in Play, where the cursor layers come first
+            let cursor = if play && watching { vec![] } else { cv.cmds.split_off(cv.cursor.unwrap_or(cv.cmds.len())) };
+            osm_render::skinned::draw_ripples(&mut cv, &self.sprites(), &rs, now);
+            cv.cursor = Some(cv.cmds.len());
+            cv.cmds.extend(cursor);
+        }
+        drop(rs);
         o.draw(&mut cv, now);
         self.keybinds.borrow_mut().draw(&mut cv, now, &o);
         self.mod_select.borrow_mut().draw(&mut cv, now, o.strings(), self.mods.get());
@@ -323,7 +346,7 @@ fn main() {
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN),
-        sets: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_tip: Default::default(),
+        sets: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(UI_SOUNDS);
@@ -932,6 +955,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let quit_at: i32 = std::env::var("OSM_PLAY_QUIT_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(i32::MAX); // test hook: leave at this song time
     ctx.fade_in();
     let mut outro = ctx.outro.borrow_mut().take();
+    // idle cursor: ms still, last mouse position, last update (wall ms)
+    let mut idle = (0.0, (f32::NAN, f32::NAN), ctx.t0.elapsed().as_secs_f64() * 1000.0);
     // Esc pauses (leaves once failed / finished / auto, or with the quit hook); the play ends once the screen is black
     while win.is_open() && !ctx.faded() {
         win.update();
@@ -951,6 +976,16 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         ctx.music_level(Some(&engine));
         let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         let (mx, my) = win.get_mouse_pos();
+        // idle cursor (Player, ruleset): outside active play the time the mouse moved
+        // < 10 px per update adds up; idle after 1000 ms, while not paused, the Visual Settings drawer retracted (or absent) and no dialog open
+        let span = session.active_span();
+        let active = loaded_at.is_some() && paused_at.is_none() && fail.is_none() && !(replaying || generated) && (span.0..=span.1).contains(&t);
+        if !active {
+            idle.0 = if (mx - idle.1.0).hypot(my - idle.1.1) < 10.0 { idle.0 + (now - idle.2) } else { 0.0 };
+            idle.1 = (mx, my);
+        }
+        idle.2 = now;
+        ctx.ripple_play.set((!active && idle.0 > 1000.0 && paused_at.is_none() && visual.as_ref().is_none_or(|v| v.hidden()) && !ctx.dialogs.borrow().open(), replaying || generated));
         // The Pause binding or Esc
         let (left, right, pause_key) = { let b = &ctx.opts.borrow().binds; (b.key(OSM_LEFT), b.key(OSM_RIGHT), b.key(PAUSE)) };
         let esc = win.is_key_pressed(Key::Escape) || win.is_xna_pressed(pause_key);

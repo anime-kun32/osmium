@@ -36,10 +36,12 @@ pub struct Canvas { pub w: usize, pub h: usize, /// 0x00RRGGBB
     /// index of the first cursor command, so overlays drawn later can go underneath it
     pub cursor: Option<usize>,
     /// commands below this index are the background layer (`playbg`); a screen fading out on top of it goes right after
-    pub under: usize }
+    pub under: usize,
+    /// the drawn cursor's history clock and its new button presses (press time, window px), for the game loop's cursor ripples
+    pub presses: Option<(i32, Vec<(i32, (f32, f32))>)> }
 
 impl Canvas {
-    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![], overlay: 0, cursor: None, under: 0 } }
+    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![], overlay: 0, cursor: None, under: 0, presses: None } }
 
     /// Axis-aligned rectangle (top-left x0, y0) of flat colour.
     pub fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, rgb: [f32; 3], alpha: f32, additive: bool) {

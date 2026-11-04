@@ -727,6 +727,9 @@ impl Session {
         Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, replay: false, t: t_start, t_start, t_end, skips: vec![] }
     }
 
+    /// Player's active-play window: first object − preempt to last object end + the 50 window.
+    pub fn active_span(&self) -> (i32, i32) { (self.t_start + 1, self.t_end - 500 + self.r.w[2]) }
+
     /// Time of the next step (everything before it is judged).
     pub fn now(&self) -> i32 { self.t }
     pub fn failed(&self) -> Option<i32> { self.r.fail }

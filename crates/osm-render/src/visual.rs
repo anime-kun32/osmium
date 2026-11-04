@@ -96,6 +96,8 @@ impl Visual {
     }
 
     pub fn is_open(&self) -> bool { self.open }
+    /// retracted all the way
+    pub fn hidden(&self) -> bool { self.hidden }
 
     fn off_at(&self, now: f64) -> f32 {
         let (a, b, t0, ms, e) = self.off;

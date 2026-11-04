@@ -123,6 +123,8 @@ impl Dialogs {
     pub fn show(&mut self, d: Dialog) { self.queue.push_back(d) }
     /// A dialog is open or waiting.
     pub fn active(&self) -> bool { self.cur.is_some() || !self.queue.is_empty() }
+    /// a dialog is on screen (GameBase)
+    pub fn open(&self) -> bool { self.cur.is_some() }
 
     fn close(&mut self, now: f64, clicked: Option<usize>) {
         if let Some(mut s) = self.cur.take() { s.closed = Some((now, clicked)); self.fading.push(s) }

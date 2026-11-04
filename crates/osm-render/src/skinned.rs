@@ -1200,15 +1200,10 @@ fn number(cv: &mut Canvas, sp: &Sprites, cx: f32, cy: f32, unit: f32, n: i32, al
     }
 }
 
-/// cfg `CursorRipple`, off in Play with Cinema; set by the game loop
-pub static CURSOR_RIPPLES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 pub fn draw_cursor_inputs(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t: i32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32)) {
     cv.cursor = Some(cv.cmds.len());
     if inp.is_empty() { return }
-    if let Some(r) = sp.ripple.as_ref().filter(|_| CURSOR_RIPPLES.load(std::sync::atomic::Ordering::Relaxed)) {
-        for (pos, age) in ripples(inp, t) { let (a, sc) = ripple_frame(age); let (x, y) = at(pos.0, pos.1); sprite(cv, r, x, y, 1.0, sc, 0.0, (255, 255, 255), a, true) }
-    }
+    cv.presses = Some((t, presses(inp, t).map(|(pt, p)| (pt, at(p.0, p.1))).collect()));
     let Some(c) = &sp.cursor else { return };
     let screen = |i: &judge::Input| at(i.x, i.y);
     let pos_at = |t: i32| {
@@ -1255,16 +1250,23 @@ pub fn draw_cursor_inputs(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
     if let Some(mid) = &c.middle { cursor_sprite(cv, sp, mid, pos, ratio, 1.0, 0.0, 1.0) }
 }
 
-/// Cursor ripples: one per new left (M1/K1) and per new right (M2/K2) press, at the press position: (position, age ms) of those under 700 ms old.
-fn ripples(inp: &[judge::Input], t: i32) -> impl Iterator<Item = ((f32, f32), i32)> + '_ {
-    let from = inp.partition_point(|i| i.t < t - 700).max(1);
+/// New presses in the last 250 ms of the history (the game loop takes the ones after its previous frame): one per new left (M1/K1) and one
+/// per new right (M2/K2) press, the same edges as the cursor expand: (press time, position).
+fn presses(inp: &[judge::Input], t: i32) -> impl Iterator<Item = (i32, (f32, f32))> + '_ {
+    let from = inp.partition_point(|i| i.t <= t - 250).max(1);
     let n = inp.partition_point(|i| i.t <= t);
-    (from..n.max(from)).flat_map(move |i| [5, 10].map(|m| (inp[i].keys & m != 0 && inp[i - 1].keys & m == 0).then_some(((inp[i].x, inp[i].y), t - inp[i].t)))).flatten()
+    (from..n.max(from)).flat_map(move |i| [5, 10].map(|m| (inp[i].keys & m != 0 && inp[i - 1].keys & m == 0).then_some((inp[i].t, (inp[i].x, inp[i].y))))).flatten()
 }
 
 /// Ripple sprite `age` ms after the press: field 5 (window pixels, no ratio), additive, alpha 0.2 -> 0 linear and
 /// scale 0.05 -> 0.5 ease out over 700 ms: (alpha, scale).
-fn ripple_frame(age: i32) -> (f32, f32) { let f = age as f32 / 700.0; (0.2 * (1.0 - f), 0.05 + 0.45 * ease_out(f)) }
+fn ripple_frame(age: f64) -> (f32, f32) { let f = (age / 700.0).clamp(0.0, 1.0) as f32; (0.2 * (1.0 - f), 0.05 + 0.45 * ease_out(f)) }
+
+/// The cursor ripples (spawn wall ms, window px) at wall ms `now`, Centre at the press position.
+pub fn draw_ripples(cv: &mut Canvas, sp: &Sprites, ripples: &[(f64, (f32, f32))], now: f64) {
+    let Some(r) = &sp.ripple else { return };
+    for &(t0, (x, y)) in ripples { let (a, sc) = ripple_frame(now - t0); sprite(cv, r, x, y, 1.0, sc, 0.0, (255, 255, 255), a, true) }
+}
 
 /// Cursor expand (skin.ini CursorExpand): 1 -> 1.3 over 100 ms (ease out) on a press, back to 1 over 100 ms on
 /// release; the latest press / release edge decides the phase.
@@ -1313,13 +1315,13 @@ mod judgement_tests {
     #[test]
     fn ripples_on_new_presses() {
         let i = |t, keys| osm_beatmap::judge::Input { t, x: t as f32, y: 0.0, keys };
-        // K1 down at 10 (bits 1|4), M2 joins at 20, both held, K1 again after a release at 40; the press at 10 is gone by 750
+        // K1 down at 10 (bits 1|4), M2 joins at 20, both held, K1 again after a release at 40; the press at 10 is out of the 250 ms window at 265
         let inp = [i(0, 0), i(10, 5), i(20, 7), i(30, 7), i(35, 0), i(40, 4)];
-        let at = |t| super::ripples(&inp, t).map(|(p, age)| (p.0 as i32, age)).collect::<Vec<_>>();
-        assert_eq!(at(100), [(10, 90), (20, 80), (40, 60)]);
-        assert_eq!(at(715), [(20, 695), (40, 675)]);
-        assert_eq!(super::ripple_frame(0), (0.2, 0.05));
-        assert_eq!(super::ripple_frame(700), (0.0, 0.5));
+        let at = |t| super::presses(&inp, t).map(|(pt, p)| (pt, p.0 as i32)).collect::<Vec<_>>();
+        assert_eq!(at(100), [(10, 10), (20, 20), (40, 40)]);
+        assert_eq!(at(265), [(20, 20), (40, 40)]);
+        assert_eq!(super::ripple_frame(0.0), (0.2, 0.05));
+        assert_eq!(super::ripple_frame(800.0), (0.0, 0.5));
     }
 
     #[test]
