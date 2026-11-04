@@ -242,8 +242,10 @@ impl SongSelect {
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![],
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, history: vec![], shift: false,
-            // the user panel sits right of the options button (x after the buttons + 96, y 429)
-            user: crate::menu::UserPanel::new(skin, res, (0.0, 429.0)), started: None, mods: 0, mods_img: None })
+            // the user panel sits right of the options button (x after the buttons + 96, y 429). The panel was built by the
+            // title screen, and moving it puts `user-bg` (not the (−4, −4)-offset origin) at the new spot, so
+            // everything sits 4 units right/down of a fresh panel: the box reaches the bottom edge
+            user: crate::menu::UserPanel::new(skin, res, (0.0, 433.0)), started: None, mods: 0, mods_img: None })
     }
 
     fn tex(skin: &SkinLookup) -> Option<Tex> {
@@ -531,7 +533,7 @@ impl SongSelect {
             if on != self.ui_hov[k].0 { self.ui_hov[k] = (on, now); if on { sounds.push("click-short") } }
         }
         chrome |= over_ui.is_some();
-        self.user.pos.0 = if vw > 640.0 { 140.0 } else { 120.0 } + 57.6 + 48.0 * 4.0;
+        self.user.pos.0 = if vw > 640.0 { 140.0 } else { 120.0 } + 57.6 + 48.0 * 4.0 + 4.0;
         chrome |= self.user.update(now, m, pressed & 1 != 0, &mut sounds);
         if self.sel != self.lb_for || self.lb_at.is_nan() { (self.lb_for, self.lb_at) = (self.sel, now) }
         if pressed & 1 != 0 {
