@@ -180,6 +180,12 @@ impl Scene {
         self.breaks.iter().filter(|b| b.0 > self.span.0 && b.0 <= t && !self.judged.fail.is_some_and(|f| f <= b.0)).last().map_or(true, |b| self.judged.hp_at(b.0) >= 100.0)
     }
 
+    /// HUD hide / show around the latest break started by `t`: hidden on the first frame of a break
+    /// ([start, end], storyboard) past the first object, shown again on the first frame after it: (start, end + 1).
+    pub fn hud_break(&self, t: i32) -> Option<(i32, i32)> {
+        self.breaks.iter().filter(|b| b.0 > self.span.0 && b.0 <= t && !self.judged.fail.is_some_and(|f| f <= b.0)).last().map(|b| (b.0, b.1 + 1))
+    }
+
     /// Break rank letters: (break start, end, grade) for breaks over 5000 ms starting past the
     /// first object, not failed, with more than 5 results judged; the grade as of the break start by the normal rule (never F there). None with
     /// Cinema or on the tutorial.

@@ -150,6 +150,16 @@ pub fn particle_burst(seed: u32, age: i32) -> impl Iterator<Item = (f32, f32, f3
 
 /// Ease-out quad (stable easing type 1) and ease-in quad (type 2).
 pub(crate) fn ease_out(x: f32) -> f32 { 1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(2) }
+fn ease_in(x: f32) -> f32 { x.clamp(0.0, 1.0).powi(2) }
+fn linear(x: f32) -> f32 { x.clamp(0.0, 1.0) }
+
+/// 0 (shown) .. 1 (hidden) for a HUD element's break tween (`Scene::hud_break`): `hide` over `dur` ms from the break start, then `show` back
+/// from wherever that got to (stable's MoveTo / FadeIn start from the current value)
+fn hud_tween(hb: Option<(i32, i32)>, t: i32, dur: f32, hide: fn(f32) -> f32, show: fn(f32) -> f32) -> f32 {
+    let Some((h, s)) = hb else { return 0.0 };
+    let p = |a: i32, b: i32| (b - a) as f32 / dur;
+    if t < s { hide(p(h, t)) } else { hide(p(h, s)) * (1.0 - show(p(s, t))) }
+}
 
 /// Miss popup (`hit0`, single frame) `dt` ms after the miss: (alpha, scale, rotation): fade in 120, scale 2->1 over 120,
 /// rotation 0->r over 120 then r->2r (ease-in) until 1100, fade out [500,1100]. `r` is rand(-0.15, 0.15) in stable; here a deterministic hash of the miss time.
@@ -889,6 +899,11 @@ impl Scene {
         // staying at 0.8 afterwards; a gain to over 180 spawns a copy of the normal knob (120 ms, ease out): additive 0.5 -> 0 / scale 1 -> 2
         // when the knob is additive (marker layout at HP >= 100), else 1 -> 0 / 1 -> 1.6.
         // shortcut: the bumps of the refill at the start (every 150 ms while it fills) and the low-HP pulse are not ported
+        // break (both layouts): bg + colour fade out and rise 20 px over 500 ms (linear), the knob fades out and
+        // scales 1 -> 1.6 in place (its x follows the colour bar, its y is fixed); back again after the break, the knob 1.6 -> 1 (it stays at 1, not
+        // 0.8, until the next HP gain). The bump ghost (gains only) also gets a 50 ms fade-out there, not ported (no gains in a break).
+        let hb = self.hud_break(t);
+        let bar_h = hud_tween(hb, t, 500.0, linear, linear);
         if let Some((bg, cols, knobs, marker)) = &sp.bar {
             let col = &cols[((t.max(0) as f64 / anim_delay(sp, cols.len())) as usize) % cols.len()];
             let k = 0.625 * ratio;
@@ -898,20 +913,25 @@ impl Scene {
             let tc = if hp < 40.0 { lerp([0.0; 3], [1.0, 0.0, 0.0], (40.0 - hp) / 40.0) } else if hp < 100.0 { lerp([1.0; 3], [0.0; 3], (100.0 - hp) / 100.0) } else { [255; 3] };
             let tc = if *marker { (tc[0], tc[1], tc[2]) } else { (255, 255, 255) };
             let (bx, by, ky) = if *marker { (7.5, 7.8, 10.625) } else { (3.0, 10.0, 10.0) };
-            let tl = |cv: &mut Canvas, s: &Sp, x: f32, y: f32, tint: (u8, u8, u8)| blit(cv, s, x * ratio + s.img.w as f32 / s.scale as f32 * k / 2.0, y * ratio + s.img.h as f32 / s.scale as f32 * k / 2.0, ratio, 0.625, tint, 1.0);
-            tl(&mut cv, bg, 0.0, 0.0, (255, 255, 255));
+            let (by, bar_a) = (by - 20.0 * bar_h, 1.0 - bar_h);
+            let tl = |cv: &mut Canvas, s: &Sp, x: f32, y: f32, tint: (u8, u8, u8)| blit(cv, s, x * ratio + s.img.w as f32 / s.scale as f32 * k / 2.0, y * ratio + s.img.h as f32 / s.scale as f32 * k / 2.0, ratio, 0.625, tint, bar_a);
+            tl(&mut cv, bg, 0.0, -20.0 * bar_h, (255, 255, 255));
             // crop the colour bar to HP/200 of its width (integer texel width)
             let nw = ((col.img.w as f64 * hp / 200.0) as u32).min(col.img.w);
             if nw > 0 {
                 let (qw, qh) = (nw as f32 / col.scale as f32 * k, col.img.h as f32 / col.scale as f32 * k);
-                cv.cmds.push(Cmd::Sprite { img: col.img.clone(), cx: bx * ratio + qw / 2.0, cy: by * ratio + qh / 2.0, w: qw, h: qh, ang: 0.0, uv: [0.0, 0.0, nw as f32 / col.img.w as f32, 1.0], tint: [tc.0, tc.1, tc.2].map(|v| v as f32 / 255.0), alpha: 1.0, additive: false });
+                cv.cmds.push(Cmd::Sprite { img: col.img.clone(), cx: bx * ratio + qw / 2.0, cy: by * ratio + qh / 2.0, w: qw, h: qh, ang: 0.0, uv: [0.0, 0.0, nw as f32 / col.img.w as f32, 1.0], tint: [tc.0, tc.1, tc.2].map(|v| v as f32 / 255.0), alpha: bar_a, additive: false });
             }
             let cw = nw as f32 / col.scale as f32 * 0.625;
             let (kx, ky) = ((bx + cw) * ratio, ky * ratio);
             let gains = self.hp_gains(t);
-            let ks = gains.last().map_or(1.0, |&(g, _)| if t - g < 150 { 1.2 - 0.4 * (t - g) as f32 / 150.0 } else { 0.8 });
+            let ks = match (gains.last(), hb) {
+                (Some(&(g, _)), hb) if hb.map_or(true, |b| g >= b.0) => if t - g < 150 { 1.2 - 0.4 * (t - g) as f32 / 150.0 } else { 0.8 },
+                (_, Some(_)) => 1.0 + 0.6 * bar_h,
+                _ => 1.0,
+            };
             let add = *marker && hp >= 100.0;
-            if let Some(mk) = &knobs[if hp < 40.0 { 2 } else if hp < 100.0 { 1 } else { 0 }] { sprite(&mut cv, mk, kx, ky, ratio, 0.625 * ks, 0.0, tc, 1.0, add) }
+            if let Some(mk) = &knobs[if hp < 40.0 { 2 } else if hp < 100.0 { 1 } else { 0 }] { sprite(&mut cv, mk, kx, ky, ratio, 0.625 * ks, 0.0, tc, bar_a, add) }
             if let Some(mk) = &knobs[0] {
                 for &(g, _) in gains.iter().rev().take_while(|&&(g, _)| t - g < 120).filter(|&&(_, hp)| hp > 180.0) {
                     let e = ease_out((t - g) as f32 / 120.0);
@@ -1003,7 +1023,18 @@ impl Scene {
         hud_text_l(&mut cv, &fixed(&format!("{:05.2}%", self.judged.accuracy_display_at(t))), (vw - 6.0) * ratio, acc_y * ratio, ratio, 0.96 * 0.6 * 0.625, true, (255, 255, 255), 1.0);
         // combo counter: "Nx" at x=2 virtual, bottom at y=478.7 (measured; stable's origin maths gave 9 px above 472, which was too high), scale 1.28 (pops 1.28->1.4->1.28 over 100 ms on +1);
         // a second additive copy (origin x 3, i.e. shifted left) shrinks 2->1.28 while fading 0.6->0 over 300 ms
-        let (combo, combo_a, since) = combo_display(&self.judged.events, |e| (e.t, e.combo), t);
+        let (combo, mut combo_a, since) = combo_display(&self.judged.events, |e| (e.t, e.combo), t);
+        // break: the main text fades out over 1000 ms sliding 80 px left (ease in), then fades back in
+        // sliding back (ease out); its own 120 ms fades don't run in a break. A counter already at 0 when hidden (flag
+        // off) is faded in too, so "0x" shows after the break until the combo rises.
+        let combo_dx = -80.0 * hud_tween(hb, t, 1000.0, ease_in, ease_out);
+        if let Some((h, s)) = hb {
+            let (c_h, a_h, _) = combo_display(&self.judged.events, |e| (e.t, e.combo), h);
+            let p = |a: i32, b: i32| ((b - a) as f32 / 1000.0).clamp(0.0, 1.0);
+            let v0 = a_h * (1.0 - p(h, s));
+            let zero = c_h == 0 && !self.judged.events.iter().any(|e| e.t > h && e.t <= t && e.combo > 0);
+            combo_a = if t < s { a_h * (1.0 - p(h, t)) } else { let a = v0 + (1.0 - v0) * p(s, t); if zero { a } else { combo_a.min(a) } };
+        }
         if combo_a > 0.0 {
             // `since` is i32::MIN while counting down / fading out (no pop): t − i32::MIN wrapped to a huge additive ghost (a white screen)
             let dt = t.saturating_sub(since) as f32;
@@ -1012,7 +1043,7 @@ impl Scene {
             let pop = if dt < 50.0 { 1.28 + 0.12 * dt / 50.0 } else if dt < 100.0 { 1.4 - 0.12 * (dt - 50.0) / 50.0 } else { 1.28 };
             // both sprites scale about their custom origin at (2, 472); measured on osu-screenshots/gameplay1.png: at scale 1.28 the glyph box bottom is 6.7 below it (478.7)
             let y = |sc: f32| (472.0 + 6.7 * sc / 1.28 - gh * 0.625 * sc) * ratio;
-            hud_text_l(&mut cv, &text_layout(&sp.combo_font, &txt, false, sp.ini.overlap("ComboOverlap") as f32), 2.0 * ratio, y(pop), ratio, 0.625 * pop, false, (255, 255, 255), combo_a);
+            hud_text_l(&mut cv, &text_layout(&sp.combo_font, &txt, false, sp.ini.overlap("ComboOverlap") as f32), (2.0 + combo_dx) * ratio, y(pop), ratio, 0.625 * pop, false, (255, 255, 255), combo_a);
             if dt < 300.0 {
                 let sc = 2.0 - 0.72 * dt / 300.0;
                 hud_text_add(&mut cv, sp, &txt, (2.0 - 3.0 * 0.625 * sc) * ratio, y(sc), ratio, 0.625 * sc, 0.6 * (1.0 - dt / 300.0));
@@ -1229,6 +1260,18 @@ fn cursor_sprite(cv: &mut Canvas, sp: &Sprites, s: &Sp, pos: (f32, f32), ratio: 
 mod judgement_tests {
     use super::{hit_lighting_frame, star_frame};
     use super::judgement_frame;
+
+    #[test]
+    fn hud_break_tween() {
+        let hb = Some((1000, 5001));
+        assert_eq!(super::hud_tween(None, 3000, 500.0, super::linear, super::linear), 0.0);
+        assert_eq!(super::hud_tween(hb, 1250, 500.0, super::linear, super::linear), 0.5);
+        assert_eq!(super::hud_tween(hb, 5000, 500.0, super::linear, super::linear), 1.0);
+        assert_eq!(super::hud_tween(hb, 5251, 500.0, super::linear, super::linear), 0.5);
+        assert_eq!(super::hud_tween(hb, 9000, 1000.0, super::ease_in, super::ease_out), 0.0);
+        // a show starting mid-hide eases back from where the hide got to
+        assert_eq!(super::hud_tween(Some((0, 250)), 250, 500.0, super::linear, super::linear), 0.5);
+    }
     #[test]
     fn hit_lighting_and_stars() {
         // new-style skin branch: fade in 200, out over [400, 1400]; scale 0.8 -> 1.2 over 600, kiai-independent
