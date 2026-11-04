@@ -331,12 +331,21 @@ impl SongSelect {
     }
 
     /// Random / F2: with Shift, stop a roll and go back to the map before the last random;
-    /// else stop a running roll or start one; then "click-short-confirm" (forced).
-    fn random(&mut self, now: f64, sounds: &mut Vec<&'static str>, action: &mut Action) {
+    /// else stop a running roll, or start one (`roll`: the Random button) / select a random difficulty at once (F2, per the user);
+    /// then "click-short-confirm" (forced).
+    fn random(&mut self, now: f64, sounds: &mut Vec<&'static str>, action: &mut Action, roll: bool) {
         if self.shift {
             self.stop_roll(now, sounds, action);
             if let Some(h) = self.history.pop() { self.select(h, sounds, action) }
-        } else if self.roll.is_some() { self.stop_roll(now, sounds, action) } else { self.start_roll(now, sounds) }
+        } else if self.roll.is_some() { self.stop_roll(now, sounds, action) } else if roll { self.start_roll(now, sounds) } else {
+            let order = self.order();
+            if order.len() >= 2 {
+                self.history.push(self.sel);
+                if self.history.len() > 20 { self.history.remove(0); }
+                let to = order[(self.rand() * order.len() as f64) as usize % order.len()];
+                self.select(to, sounds, action);
+            }
+        }
         self.click(now, "click-short-confirm", true, sounds);
     }
 
@@ -582,7 +591,7 @@ impl SongSelect {
                 '\x1b' => { sounds.push("menuback"); action = Action::Back; None }
                 '\u{F003}' if self.roll.is_some() => None,
                 '\u{F003}' => { action = Action::Options; None }
-                '\u{F002}' => { self.random(now, &mut sounds, &mut action); None }
+                '\u{F002}' => { self.random(now, &mut sounds, &mut action, false); None }
                 '\u{F001}' => { sounds.push("click-short-confirm"); action = Action::Mods; None }
                 _ => None,
             };
@@ -631,7 +640,7 @@ impl SongSelect {
             else if cookie_hov && self.roll.is_none() { sounds.push("menuhit"); action = Action::Play }
             else if rects.get(3).is_some_and(|r| inside(*r)) { sounds.push("click-short-confirm"); action = Action::Options }
             else if rects.get(1).is_some_and(|r| inside(*r)) { sounds.push("click-short-confirm"); action = Action::Mods }
-            else if rects.get(2).is_some_and(|r| inside(*r)) && !order.is_empty() { self.random(now, &mut sounds, &mut action) }
+            else if rects.get(2).is_some_and(|r| inside(*r)) && !order.is_empty() { self.random(now, &mut sounds, &mut action, true) }
         }
         // left drag scrolls: the content follows the mouse; on release the velocity is damped if the mouse rested > 66 ms
         if pressed & 1 != 0 && !chrome { self.drag = Some((mouse.1, 0.0, false)); self.press = mouse; self.follow = false }
@@ -1410,7 +1419,7 @@ mod tests {
         assert!((s.flash(866.0) - 0.05).abs() < 1e-6);
     }
 
-    /// F2 rolls: the cursor steps through the panels with slowing menuclicks, no flash meanwhile; at the stop the cursor's map is
+    /// The Random button rolls (F2 picks at once): the cursor steps through the panels with slowing menuclicks, no flash meanwhile; at the stop the cursor's map is
     /// selected as a change (select-expand, preview, flash).
     #[test]
     fn random_roll_steps_then_selects() {
@@ -1423,8 +1432,15 @@ mod tests {
         let mut t = 0.0;
         let mut step = |s: &mut SongSelect, k: &[char]| { t += 16.0; let r = s.update(t, (0.0, 0.0), 0, 0.0, k, (1280, 720), false); (t, r) };
         for _ in 0..40 { step(&mut s, &[]); }
+        // F2: a random map at once, no roll
         let before = s.sel;
         step(&mut s, &['\u{F002}']);
+        assert!(s.roll.is_none() && s.sel != before);
+        // let its flash end, then the button rolls
+        for _ in 0..40 { step(&mut s, &[]); }
+        let (t1, _) = step(&mut s, &[]);
+        let before = s.sel;
+        s.random(t1, &mut vec![], &mut Action::None, true);
         assert!(s.roll.is_some());
         let (mut clicks, mut end, mut opened, mut last_at) = (0, None, std::collections::HashSet::new(), None);
         for _ in 0..400 {
@@ -1444,7 +1460,7 @@ mod tests {
         assert!((s.flash(t) - 0.1).abs() < 1e-6);
         // Esc stops a roll instead of leaving
         let rolled = s.sel;
-        step(&mut s, &['\u{F002}']);
+        s.random(t, &mut vec![], &mut Action::None, true);
         let (_, (_, act)) = step(&mut s, &['\x1b']);
         assert!(s.roll.is_none() && act == Action::Preview);
         // Shift+F2 goes back through the maps the rolls started from
