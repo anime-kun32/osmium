@@ -6,9 +6,6 @@ use std::{collections::HashMap, io::{BufRead, Read}, path::Path, process::{Comma
 
 /// mixer frames rendered at a time: a hit sound starts after what is already rendered, so this bounds its extra delay (1.5 ms)
 const CHUNK: usize = 64;
-/// silence the mixer starts with before `song_start` (the clock starts this far behind it)
-pub const PRE_MS: f64 = 500.0;
-
 struct Voice { s: Arc<Sample>, pos: usize, gl: f32, gr: f32 }
 struct LoopVoice { s: Arc<Sample>, vol: f32, rate: f32, phase: f64 }
 
@@ -167,12 +164,12 @@ impl Engine {
         let lag_ms = Arc::new(AtomicU64::new(fixed.unwrap_or(0.0).to_bits()));
         let lag = fixed.is_none().then(|| lag_ms.clone());
         // the stream lives on its own thread (not every backend's stream is Send) until the engine is dropped
-        thread::spawn(move || if let Some(s) = open_stream(Mixer::new(music, song_start - PRE_MS), rx, t0, lag) { let _ = keep_rx.recv(); drop(s) });
+        thread::spawn(move || if let Some(s) = open_stream(Mixer::new(music, song_start), rx, t0, lag) { let _ = keep_rx.recv(); drop(s) });
         Self { tx, keep: Some(keep), t0, song_start, lag_ms }
     }
 
-    /// Song time (ms) matching what is audible right now (can be below the start time during the initial silence).
-    pub fn song_time(&self) -> f64 { self.song_start + self.t0.elapsed().as_secs_f64() * 1000.0 - PRE_MS - f64::from_bits(self.lag_ms.load(Ordering::Relaxed)) }
+    /// Song time (ms) matching what is audible right now (starts the output lag below `song_start`).
+    pub fn song_time(&self) -> f64 { self.song_start + self.t0.elapsed().as_secs_f64() * 1000.0 - f64::from_bits(self.lag_ms.load(Ordering::Relaxed)) }
 
     pub fn hits(&self, h: Vec<Hit>) { if !h.is_empty() { let _ = self.tx.send(Cmd::Hits(h)); } }
     pub fn loops(&self, l: Vec<LoopSpec>) { let _ = self.tx.send(Cmd::Loops(l)); }
@@ -193,7 +190,7 @@ const BLOCK: usize = 1 << 16;
 
 /// A song decoded while it plays, like stable's BASS stream (`BASS_StreamCreateFileUser`, DECODE | PRESCAN): ffmpeg's
 /// 44.1 kHz stereo f32 output is appended in fixed blocks by a reader thread (pushing a block never copies the decoded audio, so the
-/// mixer never waits on a long lock). Decoding runs far faster than playback, so the 500 ms pre-roll covers a start at PreviewTime.
+/// mixer never waits on a long lock). Decoding runs far faster than playback (PreviewTime is reached < 50 ms after `open`; frames not decoded yet read as silence).
 pub struct Music { blocks: RwLock<Vec<Box<[f32]>>>, /// stereo frames decoded so far
     frames: AtomicUsize, done: AtomicBool, /// length from ffmpeg's `Duration:` header, used until the decode is done
     header_ms: f64 }

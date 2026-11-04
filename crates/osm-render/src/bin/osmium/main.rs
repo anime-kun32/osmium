@@ -409,8 +409,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let mut open_select = back_to.is_some();
     // reopened after a play: song select stays on the map just played; opened from the menu: a random map
     let mut after_play = back_to.is_some();
-    // song_start = PRE_MS skips the engine's 500 ms lead-in silence: stable starts circles! (and so the intro) at once
-    let mut engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), if intro_start { osm_audio::engine::PRE_MS } else { 0.0 }));
+    let mut engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), 0.0));
     // the intro runs on the music clock (stable starts circles! with the intro; the visualiser fades in/out with its build-up and the menu
     // appears on the drop at 2558 ms): intro time 0 = song time 0, which the engine reaches after its start-up latency (and after decoding)
     if intro {
@@ -585,7 +584,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     let mut leaving: Option<Option<PathBuf>> = None;
     // preview switch (state = 0): another set's map fades the music out by 8 per update
     // (120/s here) down to 10 before its preview loads; a loaded preview starts at level 0 and the engine's restore
-    // (`present`) fades it in, held at 0 through the engine's pre-roll. `fade_in_at`: song time the loaded preview starts at.
+    // (`present`) fades it in, held at 0 until the engine's clock reaches it (the output lag). `fade_in_at`: song time the loaded preview starts at.
     let (mut switch, mut fade_in_at, mut last_now, mut last_sel): (Option<PathBuf>, Option<f64>, f64, _) = (None, None, f64::NAN, sel.sel);
     let result = loop {
         let f0 = Instant::now();
@@ -878,8 +877,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if !replaying && !generated { v.show(true, instant, now0) }
         v
     });
-    // shortcut: stable starts the clock after a further random 0..600 ms; here once loaded
-    let mut started = false;
+    // once loaded, stable holds the clock at −lead_in (`Play(-lead_in)`) and starts it after a random 0..600 ms (
+    // 0 in replay mode: replays, Auto). `loaded_at`: wall ms the clock starts at
+    let (mut started, mut loaded_at): (bool, Option<f64>) = (false, None);
     // Player layer alphas (playfield, scorebar), both 0 at load, and the wall ms they were last stepped at
     let (mut layers, mut layers_t) = ((0.0f32, 0.0f32), now0);
     // The previous track's volume drops 0.02 per 60 Hz frame (to 0.4 until loaded) and the song waits for it to reach 0
@@ -893,8 +893,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut pause = osm_render::pause::Pause::new(&ctx.skin());
     let sfx = osm_audio::Engine::start(None, 0.0);
     let play_ui = |alts: &[&str]| if let Some(s) = alts.iter().find_map(|n| ctx.bank.named(n)) { ctx.ui_sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) };
-    // song time frozen at the pause; after a resume the clock never goes below it; song time of the last pause; retry chosen
-    let (mut paused_at, mut floor, mut last_pause, mut retry): (Option<f64>, f64, Option<f64>, bool) = (None, f64::MIN, None, false);
+    // song time frozen at the pause; the clock never goes below the start (stable `Play(-lead_in)`) or, after a resume, the pause; song time of the last pause; retry chosen
+    let (mut paused_at, mut floor, mut last_pause, mut retry): (Option<f64>, f64, Option<f64>, bool) = (None, song_start, None, false);
     // ms of the last quick-retry step
     let mut retry_last = f64::NAN;
     // live cursor while paused (window px, wall ms), last frame's buttons for click edges
@@ -932,7 +932,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         win.update();
         iters += 1;
         let wall = ctx.t0.elapsed().as_secs_f64() * 1000.0;
-        let t = paused_at.or_else(|| fail.as_ref().map(|f| f.song_at(wall))).unwrap_or_else(|| if started { engine.song_time().max(floor) } else { song_start - osm_audio::engine::PRE_MS }).floor() as i32;
+        let t = paused_at.or_else(|| fail.as_ref().map(|f| f.song_at(wall))).unwrap_or_else(|| if started { engine.song_time().max(floor) } else { song_start }).floor() as i32;
         let fail_ticks = fail.as_ref().map_or(0.0, |f| f.anim(wall));
         // cfg Shaders (the bloom renderer), off while paused
         let bloom = paused_at.is_none() && ctx.opts.borrow().cfg.bool("Shaders", false);
@@ -980,7 +980,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let loaded = music_load.is_none() && samples_load.is_none() && board_ready.load(Relaxed) && now >= load_min;
         if prev_vol > if loaded { 0.0 } else { 0.4 } { prev_vol -= 0.02 * (now - prev_t) * 60.0 / 1000.0 }
         prev_t = now;
-        if !started && loaded && prev_vol <= 0.0 && !visual.as_ref().is_some_and(|v| v.is_open()) {
+        if loaded_at.is_none() && loaded && prev_vol <= 0.0 && !visual.as_ref().is_some_and(|v| v.is_open()) {
+            loaded_at = Some(now + if replaying || generated { 0.0 } else { (rng() % 600) as f64 });
+        }
+        if !started && loaded_at.is_some_and(|at| now >= at) {
             started = true;
             engine = osm_audio::Engine::start(music.clone(), song_start);
         }
@@ -1020,7 +1023,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 Action::Continue => sfx.loops(vec![]),
                 Action::Pause => if let Some(s) = ctx.bank.named("pause-loop") { sfx.loops(vec![osm_audio::LoopSpec { key: (usize::MAX, 0), s, vol: 1.0, rate: 1.0 }]) }
                 // shortcut: the restarted stream re-measures its output lag, so the first ~100 ms can drift a few ms; stable just unpauses BASS
-                Action::Resume => if let Some(p) = paused_at.take() { engine = osm_audio::Engine::start(music.clone(), p + osm_audio::engine::PRE_MS); floor = p }
+                Action::Resume => if let Some(p) = paused_at.take() { engine = osm_audio::Engine::start(music.clone(), p); floor = p }
                 Action::Retry => { retry = true; ctx.fade_out(true) }
                 Action::Back => ctx.fade_out(true),
                 Action::None => {}
@@ -1070,7 +1073,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 // Menuhit, seek to the skip point + rand(−80, 90)
                 play_ui(&["menuhit"]);
                 let to = (s.target + (rng() % 171) as i32 - 80) as f64;
-                engine = osm_audio::Engine::start(music.clone(), to + osm_audio::engine::PRE_MS);
+                engine = osm_audio::Engine::start(music.clone(), to);
                 floor = to;
                 session.skip(t, to as i32);
             }
@@ -1178,7 +1181,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // Also after the end: the screen fade only advances in `present`, so stopping here froze the fade-out to the ranking screen.
         // Player layer fades, real time from the load (Player skips its update until then): the scorebar toward ShowInterface (always on
         // here), the playfield toward `playfield_target`. Held after a fail (the fail animation drives the playfield, `fail_fx`) and while paused.
-        if started && fail.is_none() {
+        if loaded_at.is_some() && fail.is_none() {
             let dt = now - layers_t;
             layers = (osm_render::skinned::step_layer(layers.0, osm_render::skinned::playfield_target(t, first), dt), osm_render::skinned::step_layer(layers.1, 1.0, dt));
         }

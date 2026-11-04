@@ -964,8 +964,6 @@ impl Scene {
             let (pcx, pcy) = ((vw - 6.0 - aw - 24.0) * ratio, (acc_y + ah / 2.0) * ratio);
             blit(&mut cv, pie, pcx, pcy, ratio, 0.625, (255, 255, 255), layer_a);
             // Player: −1 → 0 over the lead-in (drawn counter-clockwise, green (199, 255, 47)), then 0 → 1 to the end
-            // t floors at -lead_in: our engine's PRE_MS pre-roll runs before stable's clock start and would sweep the wedge past a full turn
-            let t = t.max(-self.lead_in);
             let p = if t <= self.span.0 { -1.0 + (t + self.lead_in) as f32 / (self.lead_in + self.span.0).max(1) as f32 }
                 else { (t - self.span.0) as f32 / (self.span.1 - self.span.0).max(1) as f32 }.clamp(-2.0, 1.0);
             if p != 0.0 {
