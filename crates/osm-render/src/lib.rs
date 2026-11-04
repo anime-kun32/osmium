@@ -65,6 +65,8 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     spinner_spans: Vec<(i32, i32)>,
     /// `[Events]` breaks (section pass / fail; none on the tutorial)
     breaks: Vec<(i32, i32)>,
+    /// warning arrow flashes (start, blinks), `skinned::warning_flashes`
+    warnings: Vec<(i32, i32)>,
     /// the beatmap has its own combo colours (they win over the skin's); its SliderBorder / SliderTrackOverride (also win)
     bm_colours: bool, bm_border: Option<(u8, u8, u8)>, bm_track: Option<(u8, u8, u8)> }
 
@@ -137,6 +139,8 @@ impl Scene {
         let span = (objs.first().map_or(0, |o| o.start), objs.iter().map(|o| o.end).max().unwrap_or(0));
         let (kiai, kiai_beats) = kiai_timeline(bm, mods, span.1);
         Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours,
+            // countdown on when the key is missing (stable's default)
+            warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, bm.general.get("Countdown").map_or(true, |c| c.trim() != "0")),
             bm_border: bm.colours.get("SliderBorder").copied(), bm_track: bm.colours.get("SliderTrackOverride").copied() }
     }
 
@@ -179,6 +183,9 @@ impl Scene {
     /// Break rank letters: (break start, end, grade) for breaks over 5000 ms starting past the
     /// first object, not failed, with more than 5 results judged; the grade as of the break start by the normal rule (never F there). None with
     /// Cinema or on the tutorial.
+    /// Warning arrows shown at `t` (100 ms on / 100 off per blink).
+    pub fn warning_on(&self, t: i32) -> bool { self.warnings.iter().any(|&(s, n)| t >= s && (t - s) / 200 < n && (t - s) % 200 < 100) }
+
     pub fn break_ranks(&self) -> Vec<(i32, i32, osm_beatmap::score::Grade)> {
         if self.mods & modselect::CINEMA != 0 { return vec![] }
         self.breaks.iter().filter(|b| b.1 - b.0 > 5000 && b.0 > self.span.0 && !self.judged.fail.is_some_and(|f| f <= b.0)).filter_map(|&(s, e)| {

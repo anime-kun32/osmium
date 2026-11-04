@@ -31,6 +31,8 @@ pub struct Sprites { cursor: Option<CursorSprites>, spinner: Option<SpinnerSprit
     bursts: Vec<Sp>,
     /// `section-pass`, `section-fail`
     sections: Option<(Sp, Sp)>,
+    /// `arrow-warning` else `play-warningarrow` (true: the `play-` one)
+    warn: Option<(Sp, bool)>,
     /// `ranking-<grade>-small` (break rank letter)
     ranks: Vec<(osm_beatmap::score::Grade, Sp)>,
     /// the skin's skin.ini (defaults for the Default skin); `default_skin`: no user skin folder
@@ -76,6 +78,7 @@ impl Sprites {
             // key-overlay labels are drawn with the built-in Aller Light TTF (stable's default UI font; the exact font/size of text is a guess)
             label_font: skin.builtin.iter().find_map(|r| r.bytes("Aller_Lt")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
             lighting: get("lighting"), star2: get("star2"), sections: get("section-pass").zip(get("section-fail")),
+            warn: get("arrow-warning").map(|s| (s, false)).or_else(|| get("play-warningarrow").map(|s| (s, true))),
             ranks: { use osm_beatmap::score::Grade::*; [XH, SH, X, S, A, B, C, D].into_iter().filter_map(|g| get(&format!("ranking-{g:?}-small")).map(|s| (g, s))).collect() },
             bursts: { let v: Vec<Sp> = (0..).map(|i| get(&format!("comboburst-{i}"))).take_while(Option::is_some).flatten().collect(); if v.is_empty() { get("comboburst").into_iter().collect() } else { v } },
             particles: [50, 100, 300].into_iter().filter_map(|n| { let h = skin.frames(&format!("hit{n}"), true).into_iter().next()?; let p = skin.find_in(&format!("particle{n}"), h.source)?; Some((n, Sp { img: Arc::new(p.img), scale: p.scale })) }).collect(),
@@ -225,6 +228,17 @@ pub fn burst_stars(s: i32, combo: i32, vw: f32, t: i32) -> impl Iterator<Item = 
 /// When a break [s, e] shows its section pass / fail: breaks over 2880 ms only, at
 /// the middle if half of it is over 2880 ms, else 2880 ms before its end.
 pub fn section_time(s: i32, e: i32) -> Option<i32> { let n = e - s; (n > 2880).then(|| if n / 2 > 2880 { s + n / 2 } else { e - 2880 }) }
+
+/// Warning arrow blinks (start, count): Player loops Fade 1 over [s, s+100] / 0 over [s+100, s+200] `count` times.
+/// Per break: extra = min(2, preempt/200), count = min(5, (len+200)/200) + extra, from end − 200·(count − extra). Before a first
+/// object past 6000 ms when no countdown plays: count 5 + extra from first − preempt − 900.
+/// shortcut: `countdown` = the map's Countdown setting; stable also skips the countdown (so shows the arrows) when the lead-in is under 4 beats.
+pub fn warning_flashes(breaks: &[(i32, i32)], first: i32, preempt: i32, countdown: bool) -> Vec<(i32, i32)> {
+    let extra = (preempt / 200).min(2);
+    let mut v: Vec<(i32, i32)> = breaks.iter().map(|&(s, e)| { let n = ((e - s + 200) / 200).min(5) + extra; (e - 200 * (n - extra), n) }).collect();
+    if first > 6000 && !countdown { v.push((first - preempt - 900, 5 + extra)) }
+    v
+}
 
 /// Ms after `section_time` its sample plays: `sectionpass` at +20, `sectionfail` at +130 (volume 100).
 pub fn section_sound(pass: bool) -> i32 { if pass { 20 } else { 130 } }
@@ -1024,6 +1038,16 @@ impl Scene {
             sprite(&mut cv, r, x, y, ratio, 0.625 * gs, 0.0, (255, 255, 255), ga, true);
             blit(&mut cv, r, x, y, ratio, 0.625 * 0.8, (255, 255, 255), a);
         }
+        // warning arrows: fields 6 / 12 / 8 / 14 (each screen corner) at (80, 100) in, Centre, scale 1, the right pair
+        // flipped; `play-warningarrow` is tinted red on new-style skins
+        if let Some((a, play)) = sp.warn.as_ref().filter(|_| self.warning_on(t)) {
+            let tint = if *play && sp.new_style() { [1.0, 0.0, 0.0] } else { [1.0; 3] };
+            let (aw, ah) = (a.img.w as f32 / a.scale as f32 * 0.625 * ratio, a.img.h as f32 / a.scale as f32 * 0.625 * ratio);
+            for (x, y, flip) in [(80.0, 100.0, false), (80.0, 380.0, false), (vw - 80.0, 100.0, true), (vw - 80.0, 380.0, true)] {
+                cv.cmds.push(Cmd::Sprite { img: a.img.clone(), cx: x * ratio, cy: y * ratio, w: aw, h: ah, ang: 0.0,
+                    uv: if flip { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] }, tint, alpha: 1.0, additive: false });
+            }
+        }
         // section pass / fail: Centre of the 640x480 space (field 10), depth 1 in Player's layer, scale 1
         if let Some((ps, fs)) = &sp.sections {
             for (at, pass) in self.sections().into_iter().filter(|s| (s.0..s.0 + 1480).contains(&t)) {
@@ -1228,6 +1252,13 @@ mod judgement_tests {
         assert!((break_rank_frame(1600, 8000).2 - 1.3).abs() < 1e-6 && break_rank_frame(1600, 8000).1 == 0.0);
         assert_eq!(break_rank_frame(7000, 8000).0, 1.0);
         assert_eq!(break_rank_frame(7300, 8000).0, 0.0);
+    }
+
+    #[test]
+    fn warning_flash_timing() {
+        // preempt 1200 → extra 2; 3000 ms break: 5 + 2 blinks from end − 1000; 300 ms break: 2 + 2 from end − 400
+        assert_eq!(super::warning_flashes(&[(1000, 4000), (5000, 5300)], 7000, 1200, false), [(3000, 7), (4900, 4), (4900, 7)]);
+        assert_eq!(super::warning_flashes(&[], 7000, 450, true), []);
     }
 
     #[test]
