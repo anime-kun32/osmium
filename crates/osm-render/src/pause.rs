@@ -209,8 +209,8 @@ impl Pause {
         }
         if let (Some((a, tint)), Some(_)) = (&self.arrow, self.sel.filter(|_| self.state == State::Paused)) {
             let dt = now - self.arrows_at;
-            // slide in over 300, then 45 out (ease out) and back (ease in), 300 ms each
-            let off = if dt < 300.0 { -170.0 * (1.0 - ease_in(prog(now, self.arrows_at, 300.0))) } else {
+            // slide in from 170 further out (∓340) over 300, then 45 out (ease out) and back (ease in), 300 ms each
+            let off = if dt < 300.0 { 170.0 * (1.0 - ease_in(prog(now, self.arrows_at, 300.0))) } else {
                 let c = (dt - 300.0) % 600.0;
                 45.0 * if c < 300.0 { ease_out((c / 300.0) as f32) } else { 1.0 - ease_in(((c - 300.0) / 300.0) as f32) }
             };
