@@ -863,6 +863,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     });
     // shortcut: stable starts the clock after a further random 0..600 ms; here once loaded
     let mut started = false;
+    // The previous track's volume drops 0.02 per 60 Hz frame (to 0.4 until loaded) and the song waits for it to reach 0
+    // (~833 ms), so the drawer's title peeks after it closes. shortcut: volume assumed 1 and not audible (the port cuts the preview at Play)
+    let (mut prev_vol, mut prev_t) = (1.0f64, now0);
     let mut engine = osm_audio::Engine::start(None, song_start);
     // pause menu: its sounds and `pause-loop` go through their own stream (the music engine is stopped while paused)
     let mut pause = osm_render::pause::Pause::new(&ctx.skin());
@@ -952,7 +955,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             ctx.play_warnings(win, music.is_none());
         }
         if samples_load.as_ref().is_some_and(|h| h.is_finished()) { sb_samples = samples_load.take().unwrap().join().unwrap_or_default() }
-        if !started && music_load.is_none() && samples_load.is_none() && board_ready.load(Relaxed) && !visual.as_ref().is_some_and(|v| v.is_open()) {
+        let loaded = music_load.is_none() && samples_load.is_none() && board_ready.load(Relaxed);
+        if prev_vol > if loaded { 0.0 } else { 0.4 } { prev_vol -= 0.02 * (now - prev_t) * 60.0 / 1000.0 }
+        prev_t = now;
+        if !started && loaded && prev_vol <= 0.0 && !visual.as_ref().is_some_and(|v| v.is_open()) {
             started = true;
             engine = osm_audio::Engine::start(music.clone(), song_start);
         }
