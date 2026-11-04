@@ -5,7 +5,7 @@
 //! (50, +18); "Background dim:" / "Toggles" 10 at (20, +48) / (260, +48); dim slider (0..100, 200 wide) at (20, +68); checkboxes (scale 0.8)
 //! Disable storyboard (260, +68), Disable video (520, +68), Ignore beatmap skin (260, +88), Ignore beatmap hitsounds (260, +108).
 //! The Player opens it at load (stays at least 500 ms; a retry from the play jumps open, else 400 ms ease out) and
-//! does not start the song while it is open, nor before the previous track faded out (~833 ms), so the title peeks until then. Each update: hovered = mouse y in (480 − (open ? 150 : 45), 500), x on screen,
+//! does not start the song while it is open, nor before the previous track faded out (held at 0.4 until the loader's 1000 ms minimum, so ~1333 ms): the title peeks until then. Each update: hovered = mouse y in (480 − (open ? 150 : 45), 500), x on screen,
 //! and the mouse moved > 30 since the drawer was made; hide = (playing: started and not paused) or (replay: not hovered); hovered and not
 //! hidden (and not on the skip button) keeps it open, else it closes once the open time ran out: to 45 (peek) or 0 (hidden),
 //! 400 ms ease in when that moves it up, 600 ms OutBounce when down. While open the pause menu fades (alpha
