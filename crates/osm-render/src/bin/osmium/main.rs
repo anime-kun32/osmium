@@ -164,7 +164,7 @@ impl Ctx<'_> {
         let mut kb = self.keybinds.borrow_mut();
         let kb_open = kb.active();
         if kb_open {
-            let ki = osm_render::keybinds::In { mouse: win.get_mouse_pos(), left: buttons & 1 != 0, wheel: win.wheel(), key: win.first_xna_pressed() };
+            let ki = osm_render::keybinds::In { mouse: win.get_mouse_pos(), left: buttons & 3 != 0, wheel: win.wheel(), key: win.first_xna_pressed() };
             for n in kb.update(now, &ki, win.get_size(), &mut o) { pitched(n, 1.0) }
         }
         let mut ms = self.mod_select.borrow_mut();
@@ -184,7 +184,7 @@ impl Ctx<'_> {
         if ctrl_o { o.set_open(true, now) }
         let hit = |c| !dialog && (win.is_key_pressed(c) || win.key_repeats(c) > 0);
         let oi = if dialog { options::In { mouse: (-1e4, -1e4), left: false, wheel: 0.0, typed: "", backspace: false, escape: false, left_key: false, right_key: false } } else {
-            options::In { mouse: win.get_mouse_pos(), left: buttons & 1 != 0, wheel: win.wheel(), typed: if ctrl { "" } else { win.typed() },
+            options::In { mouse: win.get_mouse_pos(), left: buttons & 3 != 0, wheel: win.wheel(), typed: if ctrl { "" } else { win.typed() },
             backspace: hit(Key::Backspace), escape: win.is_key_pressed(Key::Escape), left_key: hit(Key::ArrowLeft), right_key: hit(Key::ArrowRight) } };
         let (sounds, took) = o.update(now, &oi, win.get_size());
         // The button closes the panel and shows the dialog
@@ -195,7 +195,7 @@ impl Ctx<'_> {
         drop(ms);
         // notifications: blocked in play only with PopupDuringGameplay off (shortcut: stable blocks from the first object on, not the whole play)
         let playing = mode == volume::Mode::Play;
-        let (act, on_note) = self.notes.borrow_mut().update(now, win.get_mouse_pos(), !dialog && buttons & 1 != 0, win.get_size(), playing && !o.cfg.bool("PopupDuringGameplay", true), playing);
+        let (act, on_note) = self.notes.borrow_mut().update(now, win.get_mouse_pos(), !dialog && buttons & 3 != 0, win.get_size(), playing && !o.cfg.bool("PopupDuringGameplay", true), playing);
         // Music / master back to their defaults if 0
         if act == Some("restore-volume") { for (i, d) in [(osm_audio::MUSIC, 80), (osm_audio::MASTER, 100)] { if osm_audio::VOLUME[i].load(Relaxed) == 0 { osm_audio::VOLUME[i].store(d, Relaxed) } } }
         let took = took || (on_note && !playing);
@@ -991,7 +991,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let (left, right, pause_key) = { let b = &ctx.opts.borrow().binds; (b.key(OSM_LEFT), b.key(OSM_RIGHT), b.key(PAUSE)) };
         let esc = win.is_key_pressed(Key::Escape) || win.is_xna_pressed(pause_key);
         if let Some(v) = visual.as_mut() {
-            let vi = osm_render::visual::In { mouse: (mx, my), left: !taken.mouse && win.mouse_buttons() & 1 != 0, size: (w, h), started, paused: pause.menu(),
+            let vi = osm_render::visual::In { mouse: (mx, my), left: !taken.mouse && win.mouse_buttons() & 3 != 0, size: (w, h), started, paused: pause.menu(),
                 replay: replaying || generated, skip_hovered: skip.as_ref().is_some_and(|s| s.hovered()) };
             let (sounds, changes) = v.update(now, &vi);
             // the slider's sound goes through the UI sound throttle, the checkbox's does not

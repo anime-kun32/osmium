@@ -18,7 +18,7 @@ pub enum Mode { Menu, Select, Play }
 pub struct Taken { pub keys: bool, pub mouse: bool, /// the wheel changed the volume (stable's handler consumes it)
     pub wheel: bool }
 
-/// One frame of input. `mouse` in window px, `buttons` bit 0 = left; `wheel` in notches (+ = up);
+/// One frame of input. `mouse` in window px, `buttons` bit 0 = left, bit 1 = right (either clicks); `wheel` in notches (+ = up);
 /// keys: (pressed this frame, auto-repeats) for Up, Down, Left, Right.
 #[derive(Default)]
 pub struct In { pub mouse: (f32, f32), pub buttons: i32, pub wheel: f32, pub alt: bool, pub keys: [(bool, usize); 4], pub size: (usize, usize) }
@@ -200,7 +200,7 @@ impl Volume {
             }
         }
         // mouse (the bg sprites take input outside of play): hover selects, a click starts a vertical drag of that knob
-        let left = i.buttons & 1 != 0;
+        let left = i.buttons & 3 != 0;
         if let Some(sp) = self.sp.as_ref().filter(|_| mode != Mode::Play) {
             let over = (0..3).find(|&k| { let ((cx, cy), r) = self.knobs[k].rect(i.size, &sp.bg, now); self.knobs[k].shown && (i.mouse.0 - cx).abs() <= r && (i.mouse.1 - cy).abs() <= r });
             if over.is_some() && over != self.hover { self.select(over.unwrap(), now) }

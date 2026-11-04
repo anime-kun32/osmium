@@ -588,7 +588,7 @@ impl SongSelect {
         let (pw, ph) = self.panel_size();
         // chrome: back button, bottom buttons, cookie (hover sounds / fades; clicks)
         let inside = |r: [f32; 4]| m.0 >= r[0] && m.0 < r[2] && m.1 >= r[1] && m.1 < r[3];
-        let (back_hov, back_click) = self.back.update(now, m, pressed & 1 != 0, self.beat, &mut sounds);
+        let (back_hov, back_click) = self.back.update(now, m, pressed & 3 != 0, self.beat, &mut sounds);
         let mut chrome = back_hov;
         let rects = self.button_rects(vw);
         for (i, rc) in rects.iter().enumerate() {
@@ -610,11 +610,11 @@ impl SongSelect {
         }
         chrome |= over_ui.is_some();
         self.user.pos.0 = if vw > 640.0 { 140.0 } else { 120.0 } + 57.6 + 48.0 * 4.0 + 4.0;
-        chrome |= self.user.update(now, m, pressed & 1 != 0, &mut sounds);
+        chrome |= self.user.update(now, m, pressed & 3 != 0, &mut sounds);
         self.roll_tick(now, &mut sounds, &mut action);
         // (not while rolling: the beatmap is cleared, the info text and the change block are skipped)
         if self.roll.is_none() && (self.sel != self.lb_for || self.lb_at.is_nan()) { (self.lb_for, self.lb_at) = (self.sel, now) }
-        if pressed & 1 != 0 {
+        if pressed & 3 != 0 {
             if back_click { action = Action::Back }
             // (the cookie takes no input while rolling)
             else if cookie_hov && self.roll.is_none() { sounds.push("menuhit"); action = Action::Play }

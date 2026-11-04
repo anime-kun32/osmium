@@ -277,7 +277,7 @@ impl Ranking {
         }
         let dt = (now - self.last_t).clamp(0.0, 100.0) as f32;
         self.last_t = now;
-        let left = buttons & 1 != 0;
+        let left = buttons & 3 != 0;
         // drag-scroll (runs on mouse moves while held): the content follows the mouse with half-strength overscroll
         // (pos = clamp(t)·0.5 + t·0.5), the thumb maps its travel onto the range (clamped); velocity = smoothed mouse speed, weight 0.9^ms when
         // reversing / speeding up else 0.95^ms, decay −max(0.5, 0.996 − 0.002/|v|); release: v ·= 0.95^max(0, ms idle − 66).
