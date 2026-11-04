@@ -153,6 +153,15 @@ pub(crate) fn ease_out(x: f32) -> f32 { 1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(2) 
 fn ease_in(x: f32) -> f32 { x.clamp(0.0, 1.0).powi(2) }
 fn linear(x: f32) -> f32 { x.clamp(0.0, 1.0) }
 
+/// Player's per-update layer fade: ±0.07 × FrameRatio (real ms / 16.67) toward `target`, clamped to [0, 1].
+/// Overshoot clamps at the bound rather than the target, like stable (targets are only ever 0 or 1).
+pub fn step_layer(a: f32, target: f32, dt_ms: f64) -> f32 {
+    if a == target { a } else { (a + if target < a { -0.07 } else { 0.07 } * (dt_ms / (1000.0 / 60.0)) as f32).clamp(0.0, 1.0) }
+}
+
+/// Player's playfield-layer target (`num2`): hidden while song time < −1000 and the first object is past 6000 ms.
+pub fn playfield_target(t: i32, first: i32) -> f32 { if t < -1000 && first > 6000 { 0.0 } else { 1.0 } }
+
 /// 0 (shown) .. 1 (hidden) for a HUD element's break tween (`Scene::hud_break`): `hide` over `dur` ms from the break start, then `show` back
 /// from wherever that got to (stable's MoveTo / FadeIn start from the current value)
 fn hud_tween(hb: Option<(i32, i32)>, t: i32, dur: f32, hide: fn(f32) -> f32, show: fn(f32) -> f32) -> f32 {
@@ -904,9 +913,7 @@ impl Scene {
         // 0.8, until the next HP gain). The bump ghost (gains only) also gets a 50 ms fade-out there, not ported (no gains in a break).
         let hb = self.hud_break(t);
         let bar_h = hud_tween(hb, t, 500.0, linear, linear);
-        // scorebar layer (bar + pie, Player): alpha 0 at load, then +0.07 per 60 fps real frame from the play start
-        // shortcut: timed from song time −lead_in, so a skip inside the first ~240 ms jumps it to 1; track real time if that matters
-        let layer_a = (osm_beatmap::score::from_rate((t + self.lead_in).max(0) as f64, self.mods) * 0.07 * 60.0 / 1000.0).min(1.0) as f32;
+        let layer_a = self.layers.1;
         if let Some((bg, cols, knobs, marker)) = &sp.bar {
             let col = &cols[((t.max(0) as f64 / anim_delay(sp, cols.len())) as usize) % cols.len()];
             let k = 0.625 * ratio;
@@ -1065,6 +1072,12 @@ impl Scene {
         if fail > 0.0 {
             let fade = [0..stars, fade_from..playfield_end, approaches_from..cv.cmds.len()];
             fail_fx(&mut cv.cmds, fail, &fall, &fade, oy, ratio);
+        }
+        // playfield layer alpha (Player, pushed to the hit-object manager): the fail animation's fade ranges are that layer
+        if self.layers.0 < 1.0 {
+            for r in [0..stars, fade_from..playfield_end, approaches_from..cv.cmds.len()] {
+                for c in &mut cv.cmds[r] { if let Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= self.layers.0 } }
+            }
         }
         // break rank letter: field 8 (x from the right edge) at the progress pie + (28, 0), Centre, depth 0.9 (shortcut: always at the pie; stable uses the
         // accuracy position when cfg ProgressBarType is not Pie); the glow copy goes in the ruleset layer, the letter in the HUD layer
@@ -1367,6 +1380,15 @@ mod slider_anim_tests {
         assert!((at((end + 60.0) as i32).1 - 0.5).abs() < 0.02, "0x fading out");
         assert_eq!(at(2500).1, 0.0);
         assert_eq!(at(3060), (1, 0.5, 3000));
+    }
+
+    #[test]
+    fn layer_fade_is_frame_rate_independent() {
+        // 0 -> 1 in 1/0.07 = 14.3 frames of 60 Hz, the same at 240 Hz
+        let run = |hz: f64| { let (mut a, mut n) = (0.0f32, 0); while a < 1.0 { a = step_layer(a, 1.0, 1000.0 / hz); n += 1 } n as f64 / hz };
+        assert!((run(60.0) - 15.0 / 60.0).abs() < 1e-9 && (run(240.0) - 0.2417).abs() < 0.005, "{} {}", run(60.0), run(240.0));
+        assert_eq!(step_layer(0.05, 0.0, 16.67), 0.0);
+        assert_eq!((playfield_target(-1001, 6001), playfield_target(-1000, 6001), playfield_target(-5000, 6000)), (0.0, 1.0, 1.0));
     }
 
     #[test]
