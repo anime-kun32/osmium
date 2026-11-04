@@ -229,8 +229,6 @@ pub struct SongSelect {
     /// Random's roll, while it runs; the maps selected before each roll (last 20); Shift held (set by
     /// the caller); the last sound (they are dropped within 50 ms of the previous one)
     roll: Option<Roll>, history: Vec<(usize, usize)>, pub shift: bool, click_at: f64,
-    /// place every panel at its target on the next update instead of easing; set when a roll stops
-    snap: bool,
     user: crate::menu::UserPanel,
     /// Play started: wall ms and the big mode icon's alpha then; the screen only draws its outro from here
     started: Option<(f64, f32)>,
@@ -250,7 +248,7 @@ impl SongSelect {
             scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), hovered: None, hover_btn: [None; 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![],
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
-            vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, roll: None, history: vec![], shift: false, click_at: f64::MIN, snap: false,
+            vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, roll: None, history: vec![], shift: false, click_at: f64::MIN,
             // the user panel sits right of the options button (x after the buttons + 96, y 429)
             user: crate::menu::UserPanel::new(skin, res, (0.0, 429.0)), started: None, mods: 0, mods_img: None })
     }
@@ -393,9 +391,6 @@ impl SongSelect {
             (s, (0..self.sets[s].len()).filter(|&d| self.shown(s, d)).min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(d))
         };
         self.lb_at = f64::NAN;
-        // the picked set is shown already expanded (user report from stable), not sliding out of its head like a click
-        // shortcut: done as stable's search-result snap (all panels placed at once); the code path that makes stable's set appear expanded was not traced
-        self.snap = true;
         if to.0 == self.sel.0 { self.sel = to; self.follow = true; sounds.push("select-expand"); *action = Action::Preview } else { self.select(to, sounds, action) }
     }
     /// every visible (set, difficulty) in list order
@@ -579,8 +574,6 @@ impl SongSelect {
         }
         let rows = self.rows();
         let (ys, range) = Self::row_ys(&rows);
-        // a snap waits for rows laid out with the new selection (a roll stopping below changes it after this point)
-        let snap = self.snap && self.lb_for == self.sel && !self.lb_at.is_nan();
         let (pw, ph) = self.panel_size();
         // chrome: back button, bottom buttons, cookie (hover sounds / fades; clicks)
         let inside = |r: [f32; 4]| m.0 >= r[0] && m.0 < r[2] && m.1 >= r[1] && m.1 < r[3];
@@ -698,14 +691,12 @@ impl SongSelect {
             let tx = vw - 340.0 + ((sy / 480.0 - 0.5).abs() * 75.0).min(200.0) - if k.1.is_some() { 50.0 } else { 0.0 } - if Some(i) == hov_i { 45.0 } else { 0.0 };
             // entering song select: panels start 500 to the right on the screen's centre line
             if p.x.is_nan() { if entering { p.x = tx + 500.0; p.y = 240.0 + self.scroll as f32 } else { p.x = tx; p.y = ty } }
-            if snap { (p.x, p.y) = (tx, ty) }
             p.x = tx - (tx - p.x) * 0.95f32.powf(frames);
             p.y = ty - (ty - p.y) * 0.875f32.powf(frames);
             // colour changes fade over 300 ms
             // the cursor's brightening comes and goes over 50 ms
             if p.col.1 != c { let d = if c != base || p.col.1 == bright(base) { 50.0 } else { 300.0 }; let cur = col_at(&p.col, now); p.col = (cur, c, now, d) }
         }
-        self.snap &= !snap;
         // panels whose row disappeared (the other difficulties of a collapsed set, search) vanish at once: stable starts a FadeOut(200) on
         // them, but the carousel rebuilds its sprite list every frame from the visible panels only (cleared,
         // then refilled per visible panel), so it never shows; the panels below slide up into their place
@@ -1366,11 +1357,6 @@ mod tests {
         // ~110 updates of steps, the clicks throttled to one per 50 ms
         assert!((5..=25).contains(&clicks), "{clicks} clicks");
         assert!(snd.contains(&"select-expand") && act == Action::Preview && s.cursor.is_none());
-        // the picked set is laid out expanded at once (the next update): its difficulties sit on their rows, not at the head
-        step(&mut s, &[]);
-        let rows = s.rows();
-        let (ys, _) = SongSelect::row_ys(&rows);
-        for (i, k) in rows.iter().enumerate().filter(|(_, k)| k.0 == s.sel.0) { assert!((s.panels[&s.pk(*k)].y - ys[i] as f32).abs() < 1.0, "{k:?}") }
         assert!((s.flash(t) - 0.1).abs() < 1e-6);
         // Esc stops a roll instead of leaving
         let rolled = s.sel;
