@@ -7,8 +7,7 @@
 //! Also the search box (type to filter), Group / Sort / ranking dropdown headers and grouping tabs (hover only), scrollbar,
 //! mode icons, star bursts, the cookie's beat pulse, the forum button, the offline leaderboard ("no records") and the user panel.
 //! shortcuts: grouping, sorting and ranking can't be changed in the screen (no dropdown lists, tabs don't group); no local score rows, mode
-//! menu (that button only hovers; options / F3 open the beatmap options dialog, `dialog.rs`, mods / F1 the mod selection, `modselect.rs`); search `key<op>value` filters are plain text; Random's history
-//! (Shift+Random) is missing; panels scrolled into view start at their target (stable stacks them off-screen from their neighbours); the
+//! menu (that button only hovers; options / F3 open the beatmap options dialog, `dialog.rs`, mods / F1 the mod selection, `modselect.rs`); search `key<op>value` filters are plain text; panels scrolled into view start at their target (stable stacks them off-screen from their neighbours); the
 //! background is the beatmap's own image, cover-scaled and undimmed (not traced).
 use crate::draw::{Canvas, Cmd};
 use crate::skinned::{draw_cursor_inputs, Sp, Sprites};
@@ -124,8 +123,10 @@ pub fn scan(inst: &Path, sort: &str) -> Vec<Vec<Diff>> {
 }
 
 /// Random's roll: updates to wait before the next step, updates
-/// counted since the last step, the 120/s update clock, the star rating selected before the roll
-struct Roll { speed: f32, count: u32, clock: f64, stars: Option<f64> }
+/// counted since the last step, the 120/s update clock, the star rating selected before the roll, its start, the difficulty it
+/// is on (stable's panel index: every visible difficulty, also the hidden ones of collapsed sets), the map whose info stays up, and whether
+/// the beatmap is still cleared (default background) or a difficulty of the expanded set got selected on the way
+struct Roll { speed: f32, count: u32, clock: f64, stars: Option<f64>, t0: f64, at: (usize, usize), info: (usize, usize), cleared: bool }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action { None, Play, Back, /// the selected set changed: start its preview
@@ -225,8 +226,9 @@ pub struct SongSelect {
     ui_hov: [(bool, f64); 8],
     /// leaderboard refresh: the selected difficulty changed at `lb_at`
     lb_at: f64, lb_for: (usize, usize),
-    /// Random's roll, while it runs
-    roll: Option<Roll>,
+    /// Random's roll, while it runs; the maps selected before each roll (last 20); Shift held (set by
+    /// the caller); the last sound (they are dropped within 50 ms of the previous one)
+    roll: Option<Roll>, history: Vec<(usize, usize)>, pub shift: bool, click_at: f64,
     user: crate::menu::UserPanel,
     /// Play started: wall ms and the big mode icon's alpha then; the screen only draws its outro from here
     started: Option<(f64, f32)>,
@@ -246,7 +248,7 @@ impl SongSelect {
             scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), hovered: None, hover_btn: [None; 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![],
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
-            vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, roll: None,
+            vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, roll: None, history: vec![], shift: false, click_at: f64::MIN,
             // the user panel sits right of the options button (x after the buttons + 96, y 429)
             user: crate::menu::UserPanel::new(skin, res, (0.0, 429.0)), started: None, mods: 0, mods_img: None })
     }
@@ -313,27 +315,51 @@ impl SongSelect {
     /// xorshift, 0..1 (not .NET's Random)
     fn rand(&mut self) -> f64 { self.rng ^= self.rng << 13; self.rng ^= self.rng >> 7; self.rng ^= self.rng << 17; (self.rng >> 11) as f64 / (1u64 << 53) as f64 }
 
-    /// Random / F2: stops a running roll, else starts one (needs 2+ panels and 2+ sets): the beatmap is
-    /// cleared (no info, default background, no leaderboard) and the keyboard cursor jumps to a random panel.
-    /// shortcut: Shift+Random (back through the random history) not ported
-    fn toggle_roll(&mut self, now: f64, sounds: &mut Vec<&'static str>, action: &mut Action) {
-        sounds.push("click-short-confirm");
-        if self.roll.is_some() { return self.stop_roll(sounds, action) }
-        let rows = self.rows();
-        if rows.len() < 2 || rows.iter().all(|r| r.0 == rows[0].0) { return }
-        let stars = self.selected().and_then(|d| d.stars);
-        self.roll = Some(Roll { speed: 0.0001, count: 0, clock: now, stars });
-        let i = (self.rand() * rows.len() as f64) as usize % rows.len();
-        self.roll_to(rows[i], sounds);
+    /// Random's roll is running (no beatmap-change effects meanwhile).
+    pub fn rolling(&self) -> bool { self.roll.is_some() }
+
+    /// A UI sound, dropped within 50 ms of the previous one unless `force`d (its volume argument is ignored).
+    fn click(&mut self, now: f64, name: &'static str, force: bool, sounds: &mut Vec<&'static str>) {
+        if force || now - self.click_at > 50.0 { self.click_at = now; sounds.push(name) }
     }
 
-    /// The cursor goes to `k` with a "menuclick".
-    /// shortcut: stable selects a difficulty of the expanded set directly here (still without info / flash while rolling); the cursor only
-    fn roll_to(&mut self, k: Key, sounds: &mut Vec<&'static str>) { self.cursor = Some(k); self.follow = true; sounds.push("menuclick") }
+    /// Random / F2: with Shift, stop a roll and go back to the map before the last random;
+    /// else stop a running roll or start one; then "click-short-confirm" (forced).
+    fn random(&mut self, now: f64, sounds: &mut Vec<&'static str>, action: &mut Action) {
+        if self.shift {
+            self.stop_roll(now, sounds, action);
+            if let Some(h) = self.history.pop() { self.select(h, sounds, action) }
+        } else if self.roll.is_some() { self.stop_roll(now, sounds, action) } else { self.start_roll(now, sounds) }
+        self.click(now, "click-short-confirm", true, sounds);
+    }
 
-    /// Every song-select update (120/s at 60 Hz, NOTES "Mode change"): once more updates than `speed` passed, the cursor steps to
-    /// the next panel (wrapping) with a "menuclick" and `speed` × 1.6; the roll stops once `speed` > rand(20, 50).
-    /// shortcut: the step's menuclick volume ramp (min(50, speed + 20)/50) is not modelled: sounds play at full volume
+    /// Random roll start (needs 2+ difficulties and 2+ sets): the map is pushed to the history, the beatmap cleared (default
+    /// background, leaderboard / forum button fade out, cookie unclickable; the info text stays) and the roll jumps to a random difficulty.
+    fn start_roll(&mut self, now: f64, sounds: &mut Vec<&'static str>) {
+        let order = self.order();
+        if order.len() < 2 || order.iter().all(|o| o.0 == order[0].0) { return }
+        self.history.push(self.sel);
+        if self.history.len() > 20 { self.history.remove(0); }
+        let stars = self.selected().and_then(|d| d.stars);
+        self.roll = Some(Roll { speed: 0.0001, count: 0, clock: now, stars, t0: now, at: self.sel, info: self.sel, cleared: true });
+        let i = (self.rand() * order.len() as f64) as usize % order.len();
+        self.roll_to(now, order[i], sounds);
+    }
+
+    /// A difficulty of the expanded set is selected outright (silent while rolling, its background
+    /// loads); any other one gets the keyboard cursor with a "menuclick" (a collapsed set's hidden difficulties: nothing lights up and the list
+    /// stays on that set).
+    fn roll_to(&mut self, now: f64, to: (usize, usize), sounds: &mut Vec<&'static str>) {
+        self.follow = true;
+        let expanded = to.0 == self.sel.0;
+        if let Some(r) = self.roll.as_mut() { r.at = to; r.cleared &= !expanded }
+        if expanded { self.cursor = None; self.sel = to; return }
+        self.cursor = Some((to.0, (to.1 != self.first_shown(to.0)).then_some(to.1)));
+        self.click(now, "menuclick", false, sounds);
+    }
+
+    /// Every song-select update (120/s at 60 Hz, NOTES "Mode change"): once more updates than `speed` passed, a "menuclick",
+    /// `speed` × 1.6 and the roll moves to the next difficulty (wrapping); it stops instead once `speed` > rand(20, 50).
     fn roll_tick(&mut self, now: f64, sounds: &mut Vec<&'static str>, action: &mut Action) {
         const TICK: f64 = 1000.0 / 120.0;
         while let Some(r) = self.roll.as_mut().filter(|r| now - r.clock >= TICK) {
@@ -343,24 +369,27 @@ impl SongSelect {
             if c as f32 <= r.speed { continue }
             r.count = 0;
             r.speed *= 1.6;
-            let speed = r.speed;
-            let rows = self.rows();
-            let cur = self.cursor.and_then(|c| rows.iter().position(|&k| k == c)).unwrap_or(0);
-            if rows.len() < 2 || speed > (20 + (self.rand() * 30.0) as i32) as f32 { sounds.push("menuclick"); return self.stop_roll(sounds, action) }
-            self.roll_to(rows[(cur + 1) % rows.len()], sounds);
+            let (speed, at) = (r.speed, r.at);
+            let order = self.order();
+            if order.iter().all(|o| o.0 == order[0].0) { return self.stop_roll(now, sounds, action) }
+            let next = order.iter().position(|&o| o == at).map_or(0, |i| (i + 1) % order.len());
+            self.click(now, "menuclick", false, sounds);
+            if speed > (20 + (self.rand() * 30.0) as i32) as f32 { return self.stop_roll(now, sounds, action) }
+            self.roll_to(now, order[next], sounds);
         }
     }
 
-    /// (also Esc): the cursor's panel is selected; a set head picks its difficulty nearest the star rating before the roll.
-    /// The beatmap was cleared, so this always counts as a change: select-expand, preview, flash, info fades.
-    fn stop_roll(&mut self, sounds: &mut Vec<&'static str>, action: &mut Action) {
+    /// The roll stops (also Esc while rolling): the roll's difficulty is selected; a hidden one of a collapsed set picks the
+    /// set's difficulty nearest the star rating before the roll instead. The beatmap was cleared, so this always counts as a change
+    /// (select-expand, preview, flash, info fades).
+    fn stop_roll(&mut self, _now: f64, sounds: &mut Vec<&'static str>, action: &mut Action) {
         let Some(r) = self.roll.take() else { return };
-        let Some(c) = self.cursor.take() else { return };
-        let to = c.1.map_or_else(|| {
-            let ds = (0..self.sets[c.0].len()).filter(|&d| self.shown(c.0, d));
-            let far = |d: &usize| r.stars.zip(self.sets[c.0][*d].stars).map_or(0.0, |(a, b)| (a - b).abs());
-            (c.0, ds.min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(0))
-        }, |d| (c.0, d));
+        self.cursor = None;
+        let (s, d) = r.at;
+        let to = if s == self.sel.0 || d == self.first_shown(s) { r.at } else {
+            let far = |d: &usize| r.stars.zip(self.sets[s][*d].stars).map_or(0.0, |(a, b)| (a - b).abs());
+            (s, (0..self.sets[s].len()).filter(|&d| self.shown(s, d)).min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(d))
+        };
         self.lb_at = f64::NAN;
         if to.0 == self.sel.0 { self.sel = to; self.follow = true; sounds.push("select-expand"); *action = Action::Preview } else { self.select(to, sounds, action) }
     }
@@ -526,12 +555,12 @@ impl SongSelect {
                 '\n' if pick.is_some() => pick,
                 '\n' => { sounds.push("menuhit"); action = Action::Play; None }
                 // Esc ends a search first (`Keys.Escape`)
-                '\x1b' if self.roll.is_some() => { self.stop_roll(&mut sounds, &mut action); None }
+                '\x1b' if self.roll.is_some() => { self.stop_roll(now, &mut sounds, &mut action); None }
                 '\x1b' if self.search_on.0 => { self.reset_search(now); None }
                 '\x1b' => { sounds.push("menuback"); action = Action::Back; None }
                 '\u{F003}' if self.roll.is_some() => None,
                 '\u{F003}' => { action = Action::Options; None }
-                '\u{F002}' => { self.toggle_roll(now, &mut sounds, &mut action); None }
+                '\u{F002}' => { self.random(now, &mut sounds, &mut action); None }
                 '\u{F001}' => { sounds.push("click-short-confirm"); action = Action::Mods; None }
                 _ => None,
             };
@@ -576,10 +605,11 @@ impl SongSelect {
         if self.roll.is_none() && (self.sel != self.lb_for || self.lb_at.is_nan()) { (self.lb_for, self.lb_at) = (self.sel, now) }
         if pressed & 1 != 0 {
             if back_click { action = Action::Back }
-            else if cookie_hov { sounds.push("menuhit"); action = Action::Play }
+            // (the cookie takes no input while rolling)
+            else if cookie_hov && self.roll.is_none() { sounds.push("menuhit"); action = Action::Play }
             else if rects.get(3).is_some_and(|r| inside(*r)) { sounds.push("click-short-confirm"); action = Action::Options }
             else if rects.get(1).is_some_and(|r| inside(*r)) { sounds.push("click-short-confirm"); action = Action::Mods }
-            else if rects.get(2).is_some_and(|r| inside(*r)) && !order.is_empty() { self.toggle_roll(now, &mut sounds, &mut action) }
+            else if rects.get(2).is_some_and(|r| inside(*r)) && !order.is_empty() { self.random(now, &mut sounds, &mut action) }
         }
         // left drag scrolls: the content follows the mouse; on release the velocity is damped if the mouse rested > 66 ms
         if pressed & 1 != 0 && !chrome { self.drag = Some((mouse.1, 0.0, false)); self.press = mouse; self.follow = false }
@@ -618,7 +648,9 @@ impl SongSelect {
             aim(self, f, 0.992);
         } else if self.drag.is_none() && (self.follow || mouse.0 / r < 200.0) {
             // follow the selection to 220 from the top
-            if let Some(i) = rows.iter().position(|&k| Some(k) == self.cursor.or(Some((self.sel.0, Some(self.sel.1))))) {
+            // a hidden difficulty of a collapsed set (the roll's cursor) is followed through its set's head
+            let want = self.cursor.map(|c| if rows.contains(&c) { c } else { (c.0, None) }).unwrap_or((self.sel.0, Some(self.sel.1)));
+            if let Some(i) = rows.iter().position(|&k| k == want) {
                 let target = if range > 0.0 { (ys[i] - 220.0).max(0.0) / range } else { 0.0 };
                 // on entry the scroll is placed directly
                 if now - self.entered < 1.0 { self.scroll = target * range; self.vel = 0.0 } else { aim(self, target, 0.992) }
@@ -733,7 +765,7 @@ impl SongSelect {
     }
 
     fn background_inner(&mut self) -> Arc<Image> {
-        let Some(want) = self.selected().filter(|_| self.roll.is_none()).and_then(|d| d.bg.clone()) else { self.bg = self.menu_bg.clone(); return self.bg.clone() };
+        let Some(want) = self.selected().filter(|_| !self.roll.as_ref().is_some_and(|r| r.cleared)).and_then(|d| d.bg.clone()) else { self.bg = self.menu_bg.clone(); return self.bg.clone() };
         if !self.images.contains_key(&want) {
             if self.bg_load.as_ref().is_none_or(|l| l.0 != want) {
                 let (tx, rx) = mpsc::channel();
@@ -827,7 +859,10 @@ impl SongSelect {
         // `selection-norecords` at (118, 170), fading in and moving 30 down over 400 ms.
         // shortcut: local scores from scores.db are not listed (the port writes none); upgrade with the score rows.
         let lb = ((now - self.lb_at) / 400.0).clamp(0.0, 1.0) as f32;
-        if let Some(n) = self.tex.norecords.clone().filter(|_| self.roll.is_none()) { put(&mut cv, &n, 118.0, 170.0 + 30.0 * crate::skinned::ease_out(lb), (0.5, 0.5), 1.0, WHITE, lb * fade500, r) }
+        // rolling: the leaderboard reload with no beatmap fades it out over 200 ms, the forum button over 300 ms
+        let gone = |ms: f64| self.roll.as_ref().map_or(1.0, |o| 1.0 - ((now - o.t0) / ms).clamp(0.0, 1.0) as f32);
+        let (lb_gone, forum_gone) = (gone(200.0), gone(300.0));
+        if let Some(n) = self.tex.norecords.clone() { put(&mut cv, &n, 118.0, 170.0 + 30.0 * crate::skinned::ease_out(lb), (0.5, 0.5), 1.0, WHITE, lb * fade500 * lb_gone, r) }
         let chrome = cv.cmds.len();
         self.draw_mods(&mut cv);
         // the screen's sprites, by depth: black strip behind the top bar (built-in top only, depth 0), search backdrop (0.69), bars (0.7)
@@ -864,8 +899,8 @@ impl SongSelect {
             if let (Some(o), Some(t)) = (over, self.hover_btn[i]) { put(&mut cv, &o, rc[0], 480.0, (0.0, 1.0), 1.0, WHITE, ((now - t) / 100.0).clamp(0.01, 1.0) as f32, r) }
         }
         // forum button (`rank-forum`, Centre (214, 81)): fades in over 300 ms when the map has a beatmap id
-        if let (Some(fb), Some(d)) = (self.tex.forum.clone(), self.selected().filter(|_| self.roll.is_none())) {
-            if d.ids[0] != 0 { put(&mut cv, &fb, 214.0, 81.0, (0.5, 0.5), 1.0, WHITE, ((now - self.lb_at) / 300.0).clamp(0.0, 1.0) as f32, r) }
+        if let (Some(fb), Some(d)) = (self.tex.forum.clone(), self.selected()) {
+            if d.ids[0] != 0 { put(&mut cv, &fb, 214.0, 81.0, (0.5, 0.5), 1.0, WHITE, ((now - self.lb_at) / 300.0).clamp(0.0, 1.0) as f32 * forum_gone, r) }
         }
         // the play mode's small icon on the Mode button (field 12, Centre (button x + 28.8, 35) from the bottom), ScaleTo 0 → 1 over 1000 ms OutElastic
         if let (Some(m), Some(b)) = (self.tex.modes[0].clone(), rects.first()) {
@@ -1026,7 +1061,6 @@ impl SongSelect {
     /// object counts [200, 700], difficulty line(s) [300, 800] ms after `lb_at`.
     fn draw_info(&mut self, cv: &mut Canvas, now: f64) {
         use crate::modselect::{DT, EZ, HR, HT};
-        if self.roll.is_some() { return }
         let fade = |a: f64, b: f64| ((now - self.lb_at - a) / (b - a)).max(0.0).min(1.0) as f32;
         let mods = self.mods;
         let rate = if mods & DT != 0 { 1.5 } else if mods & HT != 0 { 0.75 } else { 1.0 };
@@ -1037,7 +1071,9 @@ impl SongSelect {
         let arrow = if mods & DT != 0 { "▴" } else if mods & HT != 0 { "▾" } else { "" };
         let adj = |v: f64, ratio: f64| osm_beatmap::difficulty::adjust(v, ratio, mods);
         let r = cv.h as f32 / 480.0;
-        let Some(d) = self.selected() else { return self.text(cv, "No beatmaps in Songs/", 18.0, false, 21.0, -3.0, (0.0, 0.0), WHITE, 1.0) };
+        // while rolling the text isn't updated (returns): the map from before the roll
+        let shown = self.roll.as_ref().map(|r| r.info).and_then(|(s, d)| self.sets.get(s)?.get(d));
+        let Some(d) = shown.or(self.selected()) else { return self.text(cv, "No beatmaps in Songs/", 18.0, false, 21.0, -3.0, (0.0, 0.0), WHITE, 1.0) };
         let head = format!("{} - {}{}", d.artist, d.title, if d.version.is_empty() { String::new() } else { format!(" [{}]", d.version) });
         let by = format!("Mapped by {}", d.creator);
         let len = d.length_ms / rate;
@@ -1308,8 +1344,9 @@ mod tests {
         let mut t = 0.0;
         let mut step = |s: &mut SongSelect, k: &[char]| { t += 16.0; let r = s.update(t, (0.0, 0.0), 0, 0.0, k, (1280, 720), false); (t, r) };
         for _ in 0..40 { step(&mut s, &[]); }
+        let before = s.sel;
         step(&mut s, &['\u{F002}']);
-        assert!(s.roll.is_some() && s.cursor.is_some());
+        assert!(s.roll.is_some());
         let (mut clicks, mut end) = (0, None);
         for _ in 0..400 {
             let (t, (snd, act)) = step(&mut s, &[]);
@@ -1317,13 +1354,21 @@ mod tests {
             if s.roll.is_some() { assert_eq!(s.flash(t), 0.0) } else { end = Some((t, snd, act)); break }
         }
         let (t, snd, act) = end.expect("the roll stops");
-        assert!(clicks > 10, "{clicks} steps");
+        // ~110 updates of steps, the clicks throttled to one per 50 ms
+        assert!((5..=25).contains(&clicks), "{clicks} clicks");
         assert!(snd.contains(&"select-expand") && act == Action::Preview && s.cursor.is_none());
         assert!((s.flash(t) - 0.1).abs() < 1e-6);
         // Esc stops a roll instead of leaving
+        let rolled = s.sel;
         step(&mut s, &['\u{F002}']);
         let (_, (_, act)) = step(&mut s, &['\x1b']);
         assert!(s.roll.is_none() && act == Action::Preview);
+        // Shift+F2 goes back through the maps the rolls started from
+        s.shift = true;
+        step(&mut s, &['\u{F002}']);
+        assert_eq!(s.sel, rolled);
+        step(&mut s, &['\u{F002}']);
+        assert_eq!(s.sel, before);
     }
 
     /// An overlay that has the mouse (volume knob, options panel) hides it from the screen: the cookie under it gets no hover.

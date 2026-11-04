@@ -598,12 +598,14 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         if ctx.alt_enter(win) { keys.retain(|&c| c != '\n') }
         if ctx.opts_took.get() || leaving.is_some() { keys.clear() }
         sel.mods = ctx.mods.get();
+        sel.shift = win.is_key_down(Key::ShiftLeft) || win.is_key_down(Key::ShiftRight);
         let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel || leaving.is_some() { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse || leaving.is_some());
         lap.push(("update", f0.elapsed()));
         let dt = if last_now.is_nan() { 0.0 } else { now - last_now };
         last_now = now;
         if action == Action::Preview { switch = sel.selected().map(|d| d.path.clone()) }
-        else if sel.sel != last_sel && sel.sel.0 == last_sel.0 {
+        // (not for the roll's silent selections: no preview call, is in the skipped change block)
+        else if sel.sel != last_sel && sel.sel.0 == last_sel.0 && !sel.rolling() {
             // same set, other difficulty: the same audio continues and cuts the level to a third (before 98 % of the track)
             if let (Some(e), Some(t)) = (engine.as_ref(), track.as_ref()) { if !*paused && e.song_time() / t.music.len_ms() < 0.98 { ctx.music_k.set((ctx.music_k.get() / 3.0).floor().max(10.0)) } }
         }
