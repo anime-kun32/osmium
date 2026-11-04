@@ -994,13 +994,13 @@ impl Scene {
             blit(&mut cv, icon, (w as f32 / ratio - mx) * ratio, 94.0 * ratio, ratio, 0.625, (255, 255, 255), 1.0);
             mx -= 50.0;
         }
-        // HUD score + accuracy (perfect-play assumption): ctor — right-aligned at field right - 6, y 0, scale 0.96 * 0.625; accuracy below at 0.6x
+        // HUD score + accuracy, eased toward the real values (`score_display_at`): ctor — right-aligned at field right - 6, y 0, scale 0.96 * 0.625; accuracy below at 0.6x
         // constant spacing on, FontScoreOverlap (0 by default)
-        let score = self.score_at(t);
+        let score = self.judged.score_display_at(t).round() as i64;
         let vw = w as f32 / ratio;
         let fixed = |s: &str| text_layout(&sp.font, s, true, sp.ini.overlap("ScoreOverlap") as f32);
         hud_text_l(&mut cv, &fixed(&format!("{score:08}")), (vw - 6.0) * ratio, 0.0, ratio, 0.96 * 0.625, true, (255, 255, 255), 1.0);
-        hud_text_l(&mut cv, &fixed(&format!("{:05.2}%", self.accuracy_at(t))), (vw - 6.0) * ratio, acc_y * ratio, ratio, 0.96 * 0.6 * 0.625, true, (255, 255, 255), 1.0);
+        hud_text_l(&mut cv, &fixed(&format!("{:05.2}%", self.judged.accuracy_display_at(t))), (vw - 6.0) * ratio, acc_y * ratio, ratio, 0.96 * 0.6 * 0.625, true, (255, 255, 255), 1.0);
         // combo counter: "Nx" at x=2 virtual, bottom at y=478.7 (measured; stable's origin maths gave 9 px above 472, which was too high), scale 1.28 (pops 1.28->1.4->1.28 over 100 ms on +1);
         // a second additive copy (origin x 3, i.e. shifted left) shrinks 2->1.28 while fading 0.6->0 over 300 ms
         let (combo, combo_a, since) = combo_display(&self.judged.events, |e| (e.t, e.combo), t);

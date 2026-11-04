@@ -101,6 +101,24 @@ impl Judged {
             if total == 0 { 100.0 } else { score::accuracy(e.n300, e.n100, e.n50, e.miss) as f64 * 100.0 }
         })
     }
+    /// HUD score / accuracy as stable shows them: each frame the shown value moves to
+    /// target + (shown − target)·r^(dt / 16.67 ms), r = 0.75 (score, snap < 0.5) / 0.5 (accuracy rounded to 2 dp, snap < 0.005).
+    /// Closed form over the steps of the target, so it's seekable.
+    pub fn score_display_at(&self, t: i32) -> f64 { self.eased(t, 0.75, 0.5, |e| e.map_or(0.0, |e| e.score as f64)) }
+    pub fn accuracy_display_at(&self, t: i32) -> f64 {
+        self.eased(t, 0.5, 0.005, |e| (self.accuracy_at(e.map_or(i32::MIN, |e| e.t)) * 100.0).round() / 100.0)
+    }
+    fn eased(&self, t: i32, r: f64, snap: f64, val: impl Fn(Option<&Event>) -> f64) -> f64 {
+        let n = self.events.partition_point(|e| e.t <= t);
+        let target = val(n.checked_sub(1).map(|i| &self.events[i]));
+        let mut shown = target;
+        for k in (0..n).rev() {
+            let w = r.powf((t - self.events[k].t) as f64 / FRAME);
+            if w < 1e-9 { break }
+            shown -= (val(Some(&self.events[k])) - val(k.checked_sub(1).map(|i| &self.events[i]))) * w;
+        }
+        if (shown - target).abs() < snap { target } else { shown }
+    }
     /// real HP 0..200 at `t`: HP after the last event minus the drain since.
     pub fn hp_at(&self, t: i32) -> f64 {
         if self.fail.is_some_and(|f| t >= f) { return 0.0; }
@@ -806,6 +824,18 @@ impl Judged {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hud_score_eases() {
+        let ev = |t, score, n300, miss| Event { t, obj: 0, part: Part::Circle, code: 0, pos: (0.0, 0.0), score, combo: 0, hp: 200.0, n300, n100: 0, n50: 0, miss };
+        let j = Judged { events: vec![ev(0, 300, 1, 0), ev(1000, 300, 1, 1)], inputs: vec![], drain_rate: 0.0, drain: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], disp: vec![], disp_t0: 0 };
+        // one 60 fps frame after the hit: 300 − 300·0.75
+        assert!((j.score_display_at(17) - 300.0 * 0.25).abs() < 2.0);
+        assert_eq!(j.score_display_at(999), 300.0);
+        // the miss halves accuracy 100 → 50: one frame later 75
+        assert!((j.accuracy_display_at(1017) - 75.0).abs() < 1.0);
+        assert_eq!(j.accuracy_display_at(2000), 50.0);
+    }
 
     #[test]
     fn combo_burst_milestones() {
