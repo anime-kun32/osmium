@@ -9,8 +9,9 @@
 //! A combo burst with a dim level below 100 drops it by ceil((dim − break level)·k), k = 0.8 with the ComboBurst option, else 0.4.
 //! The storyboard (`PlayBg::sb`, `crate::storyboard`) draws in the same pass (`Player`): when the storyboard dim is under 99%
 //! the video and the Background layer over the background image, then (StoryFireInFront) the Foreground group; the Overlay layer goes at
-//! `Canvas::overlay`. The background's brightness is also × (1 − video alpha), and it is not drawn at all when a storyboard
-//! sprite uses its file. A pass-state change kicks the dim by 0.2 for storyboards with Pass / Fail layers.
+//! `Canvas::overlay`. The background's brightness is also × (1 − video alpha), and when a storyboard sprite uses its file
+//! it fades out linearly over 250 ms of wall time once loaded, and back
+//! in over 50 ms if the storyboard is toggled off (a new sprite). A pass-state change kicks the dim by 0.2 for storyboards with Pass / Fail layers.
 //! Background scaling (cfg ScaleMode): images wider than 1.34 cover the screen; narrower ones fit the height with
 //! Letterbox, or with WidescreenConservative (default) while a 4:3 storyboard is shown, else cover.
 //! Not ported: break letterbox bars, Cinema's dim 0, StoryFireInFront off (the foreground would go above the combo bursts).
@@ -28,6 +29,8 @@ pub struct PlayBg {
     kiai_starts: Vec<i32>,
     /// storyboard dim (percent), background darkness, last song time / wall ms, wall ms of the last 60 Hz tick
     dim: f32, dark: f32, last: Option<(i32, f64)>, tick: f64,
+    /// background sprite alpha (fades out while a storyboard replaces it)
+    bg_alpha: f32,
     /// the start-of-play song title (`crate::title`), drawn in a layer sharing this darkness
     pub title: Option<crate::title::SongTitle>,
     /// combo-burst kick factor (0.8 with the ComboBurst option, else 0.4)
@@ -42,7 +45,7 @@ impl PlayBg {
         let has_objs = !scene.objs.is_empty();
         let mut bg = Self { img, level: 0.0, break_level: 0.0,
             intro: if has_objs { scene.span.0 - scene.preempt } else { i32::MAX }, outro: if has_objs { scene.span.1 + scene.windows.2 } else { i32::MAX },
-            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None, tick: f64::NAN, title: None, burst_k: 0.4, sb: None, scale_mode: 1 };
+            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None, tick: f64::NAN, bg_alpha: 1.0, title: None, burst_k: 0.4, sb: None, scale_mode: 1 };
         bg.set_level(dim_level, i_hate_fun);
         bg
     }
@@ -95,12 +98,14 @@ impl PlayBg {
         let mut under = vec![];
         let shown = self.sb.as_ref().is_some_and(|b| b.shown());
         let hidden = self.sb.as_ref().is_some_and(|b| b.enabled && b.sb.replaces_bg);
-        if let Some(img) = self.img.clone().filter(|_| self.dark < 0.99 && !hidden) {
+        let dt = (now - lnow).max(0.0) as f32;
+        self.bg_alpha = if hidden { self.bg_alpha - dt / 250.0 } else { self.bg_alpha + dt / 50.0 }.clamp(0.0, 1.0);
+        if let Some(img) = self.img.clone().filter(|_| self.dark < 0.99 && self.bg_alpha > 0.0) {
             let (sw, sh) = (w / img.w as f32, h / img.h as f32);
             let narrow = img.w as f32 / img.h as f32 <= 1.34;
             let fit = narrow && (self.scale_mode == 0 || self.scale_mode == 1 && shown && !self.sb.as_ref().is_some_and(|b| b.sb.widescreen));
             let s = if fit { sh } else { sw.max(sh) };
-            under.push(Cmd::Sprite { cx: w / 2.0, cy: h / 2.0, w: img.w as f32 * s, h: img.h as f32 * s, img, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.dark; 3], alpha: 1.0, additive: false });
+            under.push(Cmd::Sprite { cx: w / 2.0, cy: h / 2.0, w: img.w as f32 * s, h: img.h as f32 * s, img, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.dark; 3], alpha: self.bg_alpha, additive: false });
         }
         if let Some(b) = self.sb.as_mut() {
             // the storyboard's background manager (video + Background layer) only below 99% dim
@@ -155,5 +160,25 @@ mod tests {
         for t in 0..10000 { bg.draw(&mut Canvas::new(4, 4, 0), t, t as f64, &[]) }
         for t in 10000..10050 { bg.draw(&mut Canvas::new(4, 4, 0), t, t as f64, &[10000]) }
         assert!((69.0..72.0).contains(&bg.dim), "got {}", bg.dim);
+    }
+
+    #[test]
+    fn storyboard_background_fades_out_over_250ms() {
+        let osu = "[Events]\n0,0,\"bg.jpg\",0,0\nSprite,Background,Centre,\"bg.jpg\",320,240\n F,0,0,10000,1\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,3000,1,0\n";
+        let bm = osm_beatmap::parse(osu);
+        let sb = osm_beatmap::storyboard::parse(osu, None);
+        assert!(sb.replaces_bg);
+        let scene = Scene::new(&bm, 0);
+        let img = Arc::new(Image { w: 2, h: 2, rgba: vec![255; 16] });
+        let mut bg = PlayBg::new(Some(img), &scene, vec![], 0.0, false);
+        bg.sb = Some(crate::storyboard::Board::new(sb, &bm, std::path::Path::new("."), None, None, false));
+        let alpha = |cv: &Canvas| cv.cmds.iter().find_map(|c| match c { Cmd::Sprite { alpha, w, .. } if *w > 2.0 => Some(*alpha), _ => None });
+        bg.draw(&mut Canvas::new(4, 4, 0), 0, 0.0, &[]);
+        let mut cv = Canvas::new(4, 4, 0);
+        bg.draw(&mut cv, 125, 125.0, &[]);
+        assert!((alpha(&cv).unwrap() - 0.5).abs() < 0.01);
+        let mut cv = Canvas::new(4, 4, 0);
+        bg.draw(&mut cv, 250, 250.0, &[]);
+        assert_eq!(alpha(&cv), None);
     }
 }
