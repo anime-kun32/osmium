@@ -592,7 +592,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
         if !ctx.opts_took.get() && !ctrl && leaving.is_none() { sel.search_input(now, win.typed(), win.is_key_pressed(Key::Backspace) || win.key_repeats(Key::Backspace) > 0) }
         let mut keys = vec![];
-        for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd'), (Key::ArrowLeft, 'l'), (Key::ArrowRight, 'r'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Escape, '\x1b'), (Key::F1, '\u{F001}'), (Key::F3, '\u{F003}')] { if win.is_key_pressed(k) { keys.push(c) } }
+        for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd'), (Key::ArrowLeft, 'l'), (Key::ArrowRight, 'r'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Escape, '\x1b'), (Key::F1, '\u{F001}'), (Key::F2, '\u{F002}'), (Key::F3, '\u{F003}')] { if win.is_key_pressed(k) { keys.push(c) } }
         // arrows the volume overlay used are not song-select navigation
         if taken.keys { keys.retain(|c| !"udlr".contains(*c)) }
         if ctx.alt_enter(win) { keys.retain(|&c| c != '\n') }
