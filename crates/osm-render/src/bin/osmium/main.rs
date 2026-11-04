@@ -369,7 +369,11 @@ fn music_beat(track: Option<&menu::Track>, engine: Option<&osm_audio::Engine>) -
 }
 
 /// `intro`: play the startup intro first.
+/// Every mode change closes the options panel (when the new mode differs).
+fn close_options(ctx: &Ctx) { ctx.opts.borrow_mut().set_open(false, ctx.t0.elapsed().as_secs_f64() * 1000.0) }
+
 fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) -> Option<PathBuf> {
+    close_options(ctx);
     win.set_title("osmium!");
     let maps = menu::scan_maps(&ctx.inst.join("Songs"));
     let skin = ctx.skin();
@@ -531,6 +535,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             if let Some(h) = ctx.scan.take() { *ctx.sets.borrow_mut() = h.join().unwrap_or_default() }
             if let Some(p) = run_select(win, ctx, &mut ctx.sets.borrow_mut(), &play, &sfx, bank, t0, &mut track, &mut engine, &mut paused, &mut loader, !std::mem::take(&mut after_play)) { return Some(p) }
             if !win.is_open() { return None }
+            close_options(ctx);
             m.reenter(t0.elapsed().as_secs_f64() * 1000.0);
             ctx.fade_in();
             m.set_tip(menu_tip(ctx), t0.elapsed().as_secs_f64() * 1000.0);
@@ -554,6 +559,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
 /// Song select over the menu's music. `Some(map)` = play it; `None` = back (or the window closed).
 #[allow(clippy::too_many_arguments)]
 fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select::Diff>>, play: &dyn Fn(&[&str]), sfx: &osm_audio::Engine, bank: &osm_audio::Bank, t0: Instant, track: &mut Option<menu::Track>, engine: &mut Option<osm_audio::Engine>, paused: &mut bool, loader: &mut Loader, random: bool) -> Option<PathBuf> {
+    close_options(ctx);
     use osm_render::select::{Action, SongSelect};
     let cur = loader.want.clone().or_else(|| track.as_ref().map(|t| t.path.clone()));
     // random: any set, any of its difficulties; its preview replaces the menu music
@@ -744,6 +750,7 @@ impl Fail {
 
 /// Plays `map_path` (`replay`: watches these recorded inputs instead); true = play it again (pause / fail menu or ranking Retry).
 fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>) -> bool {
+    close_options(ctx);
     let (mut w, mut h) = win.get_size();
     let mods = ctx.mods.get();
     let src = String::from_utf8_lossy(&std::fs::read(map_path).expect("read map")).into_owned();
@@ -1208,6 +1215,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
 
 /// The ranking screen after a completed play (`replaying`: of a watched replay). Returns how it was left.
 fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path: &Path, j: &osm_beatmap::judge::Judged, replaying: bool, music: &osm_audio::Engine) -> osm_render::ranking::Action {
+    close_options(ctx);
     use osm_render::ranking::{self, Action, Ranking, Score};
     let mods = ctx.mods.get();
     let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str()).to_string();
