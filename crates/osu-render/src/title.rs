@@ -1,6 +1,6 @@
 //! Song title at the start of play. The text is NOT built from the metadata: it is the
 //! beatmap's online "title font" string (osu!.db field after the online offset, filled from the score server's reply, line 3
-//! with '|' → '\n'). osu! sets `[bold:0,size:20]Artist|Title` on submission (forum t/14513), so the artist is small and
+//! with '|' → '\n'). osmium! sets `[bold:0,size:20]Artist|Title` on submission (forum t/14513), so the artist is small and
 //! the title uses the defaults. Each '\n' line may start with `[k:v,…]`: size (default
 //! 40), bold (default on), colour r.g.b, wait (default 500), time, hold. Per line: a pText (depth 0.87) and an additive copy at twice the size
 //! (0.86), both Centre in field 10 (centre of 640×480), shadowed, audio clock. Text fades 0 → 1 over [s, s+500], back over [e, e+500]; the
@@ -13,7 +13,7 @@ use crate::select::text_image;
 use osu_assets::{Image, Resources};
 use std::sync::Arc;
 
-/// The title-font string osu! sets on submission (stable shows nothing when it is empty, e.g. offline).
+/// The title-font string osmium! sets on submission (stable shows nothing when it is empty, e.g. offline).
 pub fn server_default(artist: &str, title: &str) -> String { format!("[bold:0,size:20]{artist}\n{title}") }
 
 #[derive(Debug, PartialEq)]

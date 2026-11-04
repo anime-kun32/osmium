@@ -56,6 +56,7 @@ fn manifest_blobs(pe: &[u8]) -> Option<Vec<&[u8]>> {
 }
 
 /// English strings from `osu!.exe` in table order (= `OsuString` enum order), or None if it isn't the expected build.
+/// The port's branding replaces "osu!" with "osmium!" in the text (the exe is only read).
 pub fn english(exe: &Path) -> Option<Vec<(String, String)>> {
     let pe = std::fs::read(exe).ok()?;
     let text = manifest_blobs(&pe)?.into_iter().find_map(|b| {
@@ -64,7 +65,7 @@ pub fn english(exe: &Path) -> Option<Vec<(String, String)>> {
         if !d.starts_with(b"MZ") { return None }
         crate::Resources::all(d).into_iter().find_map(|r| r.string("en"))
     })?;
-    Some(text.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| !k.is_empty()).map(|(k, v)| (k.to_string(), v.trim_end_matches('\r').to_string())).collect())
+    Some(text.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| !k.is_empty()).map(|(k, v)| (k.to_string(), v.trim_end_matches('\r').replace("osu!", "osmium!"))).collect())
 }
 
 #[cfg(test)]
@@ -75,7 +76,7 @@ mod tests {
         if !p.exists() { return }
         let en: std::collections::HashMap<_, _> = super::english(&p).expect("en table").into_iter().collect();
         assert_eq!(en["Options_Options"], "Options");
-        assert_eq!(en["Options_HeaderBlurb"], "Change the way osu! behaves");
+        assert_eq!(en["Options_HeaderBlurb"], "Change the way osmium! behaves");
         assert!(en.len() > 1200);
     }
 }

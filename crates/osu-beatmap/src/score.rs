@@ -1,4 +1,4 @@
-//! ScoreV1 maths for osu!standard, ported from stable:
+//! ScoreV1 maths for osmium!standard, ported from stable:
 //! difficulty multiplier,
 //! mod multipliers (osu/taiko, ScoreV2),
 //! per-hit score (std default case).
@@ -34,7 +34,7 @@ pub fn drain_seconds(bm: &Beatmap) -> i32 {
     }
 }
 
-/// osu!/taiko ScoreV1 mod multiplier (relax = 0). With `score_v2` stable instead uses HR 1.1 / DT 1.2 and drops NF.
+/// osmium!/taiko ScoreV1 mod multiplier (relax = 0). With `score_v2` stable instead uses HR 1.1 / DT 1.2 and drops NF.
 pub fn mod_multiplier(mods: i32, score_v2: bool) -> f64 {
     let has = |m: i32| mods & m != 0;
     if score_v2 {

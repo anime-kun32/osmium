@@ -11,7 +11,7 @@
 //! Input (the dialog takes all of it): an icon click cycles its slot (right button: backwards), "check-on" / "check-off" when it changed,
 //! hover "click-short" and the mod's `ModSelection_Mod_<Mod>` tooltip. Keys: the ModSelect bindings (Shift: Perfect, Nightcore, Cinema),
 //! F1 / Enter / Esc close, 1 / 2 click the options.
-//! shortcut: osu! mode only (stable's taiko / catch / mania rows, key mods and their tooltips are not ported).
+//! shortcut: osmium! mode only (stable's taiko / catch / mania rows, key mods and their tooltips are not ported).
 use crate::{back::out_elastic, bindings::{Bindings, LIST}, dialog::{button_caps, button_tint, draw_button, out_bounce, prog, shadowed},
     draw::{Canvas, Cmd}, select::wrapped_text, skinned::{ease_out, Sp}};
 use osu_assets::{Image, Resources, SkinLookup};
@@ -23,7 +23,7 @@ pub const SO: i32 = 4096; pub const AP: i32 = 8192; pub const PF: i32 = 16384; p
 pub const CINEMA: i32 = 0x400000; pub const TARGET: i32 = 0x800000; pub const KEY_MOD: i32 = 0x1F0F8000 | 0x2000000; pub const SCORE_V2: i32 = 0x20000000;
 pub const MIRROR: i32 = 0x40000000;
 
-/// in osu! mode: drop the mania mods, then resolve the conflicts of `changed` (0: of every mod from NoFail to Mirror).
+/// in osmium! mode: drop the mania mods, then resolve the conflicts of `changed` (0: of every mod from NoFail to Mirror).
 pub fn normalize(mut m: i32, changed: i32) -> i32 {
     m &= !(KEY_MOD | FI | RANDOM | MIRROR);
     let bits: Vec<i32> = if changed != 0 { vec![changed] } else { (0..31).map(|i| 1 << i).collect() };
@@ -48,7 +48,7 @@ pub fn normalize(mut m: i32, changed: i32) -> i32 {
     m
 }
 
-/// in osu! mode: the long names joined by ',' ("" for none); song select shows it.
+/// in osmium! mode: the long names joined by ',' ("" for none); song select shows it.
 pub fn mod_string(m: i32) -> String {
     let has = |b: i32| m & b != 0;
     let names = [(has(SCORE_V2), "ScoreV2"), (has(CINEMA), "Cinema"), (has(AUTO) && !has(CINEMA), "Auto"), (has(TARGET), "TargetPractice"),
@@ -58,7 +58,7 @@ pub fn mod_string(m: i32) -> String {
     names.iter().filter(|n| n.0).map(|n| n.1).collect::<Vec<_>>().join(",")
 }
 
-/// (osu! mode): the ModSelect binding of `key`, Shift picking the slot's second mod.
+/// (osmium! mode): the ModSelect binding of `key`, Shift picking the slot's second mod.
 fn key_mod(binds: &Bindings, key: &str, shift: bool) -> i32 {
     let bound = |name: &str| LIST.iter().position(|l| l.0 == name).is_some_and(|i| binds.key(i) == key);
     let table = [("Easy", EZ, EZ), ("NoFail", NF, NF), ("HalfTime", HT, HT), ("HardRock", HR, HR), ("SuddenDeath", SD, PF), ("DoubleTime", DT, NC),
@@ -66,7 +66,7 @@ fn key_mod(binds: &Bindings, key: &str, shift: bool) -> i32 {
     table.iter().find(|t| bound(t.0)).map_or(0, |t| if shift { t.2 } else { t.1 })
 }
 
-/// Slots in osu! mode: (row, col, mods cycled through).
+/// Slots in osmium! mode: (row, col, mods cycled through).
 const SLOTS: [(u8, u8, &[i32]); 13] = [(0, 0, &[EZ]), (0, 1, &[NF]), (0, 2, &[HT]), (1, 0, &[HR]), (1, 1, &[SD, PF]), (1, 2, &[DT, NC]), (1, 3, &[HD]),
     (1, 4, &[FL]), (2, 0, &[RX]), (2, 1, &[AP]), (2, 2, &[SO]), (2, 3, &[AUTO, CINEMA]), (2, 4, &[SCORE_V2])];
 
@@ -166,7 +166,7 @@ impl ModSelect {
         for (t, c) in self.mult.iter_mut().zip(c) { t.go(now, c / 255.0, 400.0, false) }
     }
 
-    /// in osu! mode (ScoreV2 uses its own table)
+    /// in osmium! mode (ScoreV2 uses its own table)
     pub fn multiplier(mods: i32) -> f64 { osu_beatmap::score::mod_multiplier(mods, mods & SCORE_V2 != 0) }
 
     /// Slot `k` changed, write it into the mods.

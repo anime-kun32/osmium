@@ -1,4 +1,4 @@
-//! Replay-driven osu!standard judging: hit-test, results, combo, ScoreV1, HP (incl. drain calibration), ported from stable
+//! Replay-driven osmium!standard judging: hit-test, results, combo, ScoreV1, HP (incl. drain calibration), ported from stable
 //! (NOTES.md "Standard hit-test / judging" + "HP change per hit result" + "Standard-mode HP drain"):
 //! click routing, gating, circle windows, result handler,
 //! slider tracking, spinner, drain.

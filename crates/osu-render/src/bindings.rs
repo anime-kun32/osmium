@@ -5,11 +5,11 @@ use crate::options::Cfg;
 
 /// `Bindings` enum name, the dialog label (`_` = section header), stable's default key.
 pub const LIST: [(&str, &str, &str); 70] = [
-    ("None", "None", ""), ("_Standard", "_osu!", ""), ("OsuLeft", "Left Click", "Z"), ("OsuRight", "Right Click", "X"), ("OsuSmoke", "Smoke", "C"),
-    ("_TaikoMod", "_osu!taiko", ""), ("TaikoInnerLeft", "Drum Centre (Left)", "X"), ("TaikoInnerRight", "Drum Centre (Right)", "C"),
+    ("None", "None", ""), ("_Standard", "_osmium!", ""), ("OsuLeft", "Left Click", "Z"), ("OsuRight", "Right Click", "X"), ("OsuSmoke", "Smoke", "C"),
+    ("_TaikoMod", "_osmium!taiko", ""), ("TaikoInnerLeft", "Drum Centre (Left)", "X"), ("TaikoInnerRight", "Drum Centre (Right)", "C"),
     ("TaikoOuterLeft", "Drum Rim (Left)", "Z"), ("TaikoOuterRight", "Drum Rim (Right)", "V"),
-    ("_CatchTheBeatMod", "_osu!catch", ""), ("FruitsLeft", "Move Left", "Left"), ("FruitsRight", "Move Right", "Right"), ("FruitsDash", "Dash! (2x movement speed)", "LeftShift"),
-    ("_ManiaMod", "_osu!mania", ""), ("IncreaseSpeed", "Increase Speed", "F4"), ("DecreaseSpeed", "Decrease Speed", "F3"),
+    ("_CatchTheBeatMod", "_osmium!catch", ""), ("FruitsLeft", "Move Left", "Left"), ("FruitsRight", "Move Right", "Right"), ("FruitsDash", "Dash! (2x movement speed)", "LeftShift"),
+    ("_ManiaMod", "_osmium!mania", ""), ("IncreaseSpeed", "Increase Speed", "F4"), ("DecreaseSpeed", "Decrease Speed", "F3"),
     ("_InGame", "_In-Game", ""), ("Pause", "Game Pause", "Escape"), ("Skip", "Skip Cutscene", "Space"), ("ToggleScoreboard", "Toggle Scoreboard", "Tab"),
     ("IncreaseAudioOffset", "Increase Local Song Offset", "OemPlus"), ("DecreaseAudioOffset", "Decrease Local Song Offset", "OemMinus"), ("QuickRetry", "Quick Retry (hold briefly)", "OemTilde"),
     ("_General", "_Universal", ""), ("ToggleFrameLimiter", "Toggle Framerate Limit", "F7"), ("ToggleChat", "Toggle Chat", "F8"), ("ToggleExtendedChat", "Toggle Extended Chat", "F9"),
