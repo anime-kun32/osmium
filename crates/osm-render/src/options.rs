@@ -215,6 +215,8 @@ pub struct Options {
     inst: PathBuf,
     /// the English table (osu!.exe) every language is laid over
     english: Vec<(String, String)>,
+    /// osu!.exe's English couldn't be read: Some(true) = using ppy's old `Localisation/en.txt`, Some(false) = no English at all
+    pub english_fallback: Option<bool>,
     /// language of `loc`, and a missing language file being downloaded (name, thread)
     lang: String, lang_job: Option<(String, std::thread::JoinHandle<bool>)>,
     /// bumped whenever `loc` changes language, for screens that keep a copy of `strings()` (stable reloads the current mode)
@@ -408,7 +410,10 @@ impl Options {
     /// `inst` = the install (cfg files, osu!.exe for the English labels, Skins/), `skin` = texture lookup, `res` = built-in resources (fonts).
     pub fn new(inst: &Path, skin: &SkinLookup, res: &[&Resources]) -> Self {
         let cfg = Cfg::load(inst);
-        let english = osm_assets::loc::english(&inst.join("osu!.exe")).unwrap_or_default();
+        let (english, english_fallback) = match osm_assets::loc::english(&inst.join("osu!.exe")) {
+            Some(t) => (t, None),
+            None => osm_assets::loc::stale_english(inst).map_or((vec![], Some(false)), |t| (t, Some(true))),
+        };
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let tex = (|| Some(Tex { full: get("circle-full")?, empty: get("circle-empty")?, b_left: get("button-left")?, b_mid: get("button-middle")?, b_right: get("button-right")? }))();
         let fonts = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
@@ -416,7 +421,7 @@ impl Options {
         let mut o = Self { items: vec![], binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc: HashMap::new(), tex, fonts, text: HashMap::new(), title: Default::default(), open: false, first: true, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, search_tilt: [0.0; 2], hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
             active: None, active_t: vec![], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: None, back: crate::back::BackButton::new(skin, res, false), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0),
-            inst: inst.to_path_buf(), english, lang: String::new(), lang_job: None, lang_gen: 0 };
+            inst: inst.to_path_buf(), english, english_fallback, lang: String::new(), lang_job: None, lang_gen: 0 };
         o.apply_language("en");
         o.poll_language();
         o
