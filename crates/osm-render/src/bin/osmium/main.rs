@@ -1252,7 +1252,8 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
         if !win.is_open() { break Action::Back }
         let (w, h) = win.get_size();
         if w == 0 || h == 0 { std::thread::sleep(Duration::from_millis(16)); continue }
-        let taken = ctx.volume(win, volume::Mode::Menu, &sfx, &ctx.bank);
+        // stable's Rank mode: the wheel only changes the volume with Alt or the overlay shown, so it scrolls
+        let taken = ctx.volume(win, volume::Mode::Select, &sfx, &ctx.bank);
         let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         let mut keys = vec![];
         for (k, c) in [(Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Space, '\n'), (Key::Escape, '\x1b')] { if win.is_key_pressed(k) { keys.push(c) } }

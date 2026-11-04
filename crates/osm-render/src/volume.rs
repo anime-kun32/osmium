@@ -9,6 +9,7 @@ use osm_assets::{Image, Resources, SkinLookup};
 use osm_audio::{EFFECT, MASTER, MUSIC, VOLUME};
 use std::{collections::HashMap, sync::{atomic::Ordering::Relaxed, Arc}};
 
+/// stable's OsuModes as far as the overlay cares: `Select` stands for every mode that is neither Menu nor Play (ranking too).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode { Menu, Select, Play }
 
