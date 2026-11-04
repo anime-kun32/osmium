@@ -161,21 +161,22 @@ impl Dialogs {
         (sounds, None)
     }
 
-    /// Text images for a window size (pSpriteText: pt = size·H/768, px = pt·4/3, Aller Light from 20 pt); the title wraps at the width − 2 units.
+    /// Text images for a window size (pSpriteText: pt = size·H/768, px = pt·4/3, Aller Light from 20 pt; the option buttons are pButtons, whose
+    /// text is always Aller, face 1); the title wraps at the width − 2 units.
     fn layout(&mut self, (w, h): (usize, usize)) {
         let (light, regular) = (&self.light, &self.regular);
-        let img = |s: &str, size: f32, max: Option<f32>| {
+        let img = |s: &str, size: f32, max: Option<f32>, button: bool| {
             let pt = size * h as f32 / 768.0;
-            let f = if pt < 20.0 { regular } else { light };
+            let f = if pt < 20.0 || button { regular } else { light };
             f.as_ref().and_then(|f| wrapped_text(f, s, pt * 4.0 / 3.0, max)).map(|i| Arc::new(shadowed(&i)))
         };
         for s in self.cur.iter_mut().chain(self.fading.iter_mut()) {
             if s.text.as_ref().is_some_and(|t| t.0 == (w, h)) { continue }
-            let title = if s.d.title.is_empty() { None } else { img(&s.d.title, 24.0, Some(w as f32 - 4.0 * h as f32 / 480.0)) };
+            let title = if s.d.title.is_empty() { None } else { img(&s.d.title, 24.0, Some(w as f32 - 4.0 * h as f32 / 480.0), false) };
             let labels = s.d.opts.iter().enumerate().map(|(i, o)| {
                 let t = format!("{}. {}", i + 1, o.text);
                 let size = 14.0 * 40.0 / 18.0 / if t.find('\n').is_some_and(|p| p > 0) { 2.0 } else { 1.0 };
-                img(&t, size, None)
+                img(&t, size, None, true)
             }).collect();
             s.text = Some(((w, h), title, labels));
         }

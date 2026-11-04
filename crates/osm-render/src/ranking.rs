@@ -115,7 +115,7 @@ pub struct Ranking {
     panel: Option<Sp>, graph: Option<Sp>, title_sp: Option<Sp>, overlay: Option<Sp>, grade: Option<Sp>, retry: Option<Sp>, replay: Option<Sp>,
     mods: Vec<Option<Sp>>, glyphs: Vec<(char, Sp)>,
     items: Vec<Item>,
-    fonts: [Option<fontdue::Font>; 2], text: HashMap<(String, u32), Arc<Image>>,
+    fonts: [Option<fontdue::Font>; 2], text: HashMap<(String, u32, bool), Arc<Image>>,
     /// screen start, T0, grade start (T0 + N); skipped and the score digits' clock (T0, or skip time − 7000)
     created: f64, t0: f64, grade_at: f64, skipped: bool, digits_t0: f64,
     /// Retry / Replay hover: (hovered, since, alpha then)
@@ -329,7 +329,8 @@ impl Ranking {
             // the button hides once scrolled past 20 and only takes input while shown
             let show = sy <= 20.0;
             if show != d.vis.0 { d.vis = (show, now, d.button_alpha(now)) }
-            let tw = self.text_w(&d_online(&self.dialog), 14.0 * 30.0 / 18.0, h as f32) + 1.7 * 14.0 * 30.0 / 18.0 * 4.0 / 3.0 * 480.0 / 768.0;
+            let tw = self.face_img(&d_online(&self.dialog), 14.0 * 30.0 / 18.0, h as f32, false).map_or(0.0, |i| i.w as f32 * 480.0 / h as f32)
+                + 1.7 * 14.0 * 30.0 / 18.0 * 4.0 / 3.0 * 480.0 / 768.0;
             let d = self.dialog.as_mut().unwrap();
             let (bx, by, bw, bh) = d.button_rect(vw, tw);
             let hov = show && !taken && m.0 >= bx && m.0 < bx + bw && m.1 >= by && m.1 < by + bh;
@@ -398,11 +399,16 @@ impl Ranking {
     fn tf(&self, now: f64, start: f64, ms: f64) -> f32 { if self.skipped { 1.0 } else { prog(now, start, ms) } }
 
     fn text_img(&mut self, s: &str, size: f32, h: f32) -> Option<Arc<Image>> {
-        // pSpriteText: Aller Light from 20 px, Aller below
+        // pSpriteText's default face: Aller Light from 20 pt, Aller below
+        self.face_img(s, size, h, size * h / 768.0 >= 20.0)
+    }
+
+    /// `text_img` in Aller Light (`light`) or Aller (face 1, e.g. pButton labels).
+    fn face_img(&mut self, s: &str, size: f32, h: f32, light: bool) -> Option<Arc<Image>> {
         let pt = size * h / 768.0;
-        let key = (s.to_string(), (pt * 4.0) as u32);
+        let key = (s.to_string(), (pt * 4.0) as u32, light);
         if let Some(i) = self.text.get(&key) { return Some(i.clone()) }
-        let font = self.fonts[(pt >= 20.0) as usize].as_ref().or(self.fonts[0].as_ref())?;
+        let font = self.fonts[light as usize].as_ref().or(self.fonts[0].as_ref())?;
         let img = Arc::new(crate::select::text_image(font, s, pt * 4.0 / 3.0)?);
         self.text.insert(key, img.clone());
         Some(img)
@@ -584,13 +590,14 @@ fn shift(c: &mut Cmd, dy: f32) {
 fn d_online(d: &Option<RankDialog>) -> String { d.as_ref().map_or_else(String::new, |d| d.online.clone()) }
 
 impl Ranking {
-    /// button: caps scaled to its height, middle stretched; tint colour − 20, hover → colour over 50 ms; text 14·h/18, shadowed.
+    /// button: caps scaled to its height, middle stretched; tint colour − 20, hover → colour over 50 ms; text 14·h/18 in Aller (face 1), shadowed.
     fn draw_online_button(&mut self, cv: &mut Canvas, now: f64, vw: f32, r: f32) {
         let h = cv.h as f32;
         let text = d_online(&self.dialog);
         let size = 14.0 * 30.0 / 18.0;
-        let tw = self.text_w(&text, size, h) + 1.7 * size * 4.0 / 3.0 * 480.0 / 768.0;
-        let img = self.text_img(&text, size, h).map(|i| Arc::new(crate::dialog::shadowed(&i)));
+        let img = self.face_img(&text, size, h, false);
+        let tw = img.as_ref().map_or(0.0, |i| i.w as f32 * 480.0 / h) + 1.7 * size * 4.0 / 3.0 * 480.0 / 768.0;
+        let img = img.map(|i| Arc::new(crate::dialog::shadowed(&i)));
         let Some(d) = self.dialog.as_ref() else { return };
         let a = d.button_alpha(now);
         if a <= 0.0 { return }
@@ -610,11 +617,13 @@ impl Ranking {
         if let Some(t) = img {
             let (iw, ih) = (t.w as f32, t.h as f32);
             let (cx, cy) = ((x + bw / 2.0) * r, (y + bh / 2.0) * r);
-            cv.cmds.push(Cmd::Sprite { img: t, cx: (cx - iw / 2.0).round() + iw / 2.0, cy: (cy - ih / 2.0).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
+            // shortcut: 1 unit higher than the Centre origin gives, fitted to the 1440p screenshot (like the back button's text; cause unknown)
+            let ty = cy - r;
+            cv.cmds.push(Cmd::Sprite { img: t, cx: (cx - iw / 2.0).round() + iw / 2.0, cy: (ty - ih / 2.0).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
             // "▼ Online Ranking ▼": Aller has no ▼ (stable's GDI text falls back to another font), so the arrows are triangles a space away.
-            // Measured on a stable (osu-wine) screenshot at 1440p: 0.92 em square, 0.22 em from the text bitmap, bottom 0.33 em below its centre.
+            // Measured on a stable (osu-wine) screenshot at 1440p: 0.92 em square, 0.17 em from the text bitmap, bottom 0.33 em below the button's centre.
             let em = size * h / 768.0 * 4.0 / 3.0;
-            let (sw, gap, bot) = (0.92 * em, 0.22 * em, cy + 0.33 * em);
+            let (sw, gap, bot) = (0.92 * em, 0.17 * em, cy + 0.33 * em);
             for x0 in [cx - iw / 2.0 - gap - sw, cx + iw / 2.0 + gap] {
                 cv.cmds.push(Cmd::Tris { pts: vec![(x0, bot - sw), (x0 + sw, bot - sw), (x0 + sw / 2.0, bot)], rgb: [255.0; 3], alpha: a, additive: false });
             }
