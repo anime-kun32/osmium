@@ -844,6 +844,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let (sb_on_r, video_on_r) = (sb_on.clone(), video_on.clone());
     let board_ready = Arc::new(AtomicBool::new(false));
     let board_ready_r = board_ready.clone();
+    let load_done = Arc::new(AtomicBool::new(false));
+    let load_done_r = load_done.clone();
     let (sb_r, bm_r, folder_r, skin_dir_r, border) = (sb.clone(), bm.clone(), folder.clone(), ctx.skin_dir.borrow().clone(), ctx.skin().find("masking-border"));
     let scale_mode = match ctx.opts.borrow().cfg.str("ScaleMode") { Some("Letterbox" | "0") => 0, Some("WidescreenAlways" | "2") => 2, _ => 1 };
     let renderer = std::thread::spawn(move || {
@@ -854,6 +856,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         bg.title = title;
         bg.burst_k = if scene.combo_burst { 0.8 } else { 0.4 };
         bg.scale_mode = scale_mode;
+        bg.loaded = false;
         let bm_r = Arc::new(bm_r);
         let mut board_load = (sb_r.has_sprites() || !sb_r.videos.is_empty()).then(|| {
             let bm_r = bm_r.clone();
@@ -866,6 +869,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             scene.update(j);
             scene.layers = layers;
             bg.set_level(f64::from_bits(dim_r.load(Relaxed)), no_fun);
+            bg.loaded = load_done_r.load(Relaxed);
             if let Some(b) = bg.sb.as_mut() {
                 b.enabled = sb_on_r.load(Relaxed);
                 b.video_on = video_on_r.load(Relaxed);
@@ -1027,6 +1031,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         prev_t = now;
         if loaded_at.is_none() && loaded && prev_vol <= 0.0 && !visual.as_ref().is_some_and(|v| v.is_open()) {
             loaded_at = Some(now + if replaying || generated { 0.0 } else { (rng() % 600) as f64 });
+            // stable's load completion: the storyboard takes over the background here, before the start jitter
+            load_done.store(true, Relaxed);
         }
         if !started && loaded_at.is_some_and(|at| now >= at) {
             started = true;
