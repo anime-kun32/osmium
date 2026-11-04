@@ -424,6 +424,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         let now = t0.elapsed().as_secs_f64() * 1000.0;
         let (w, h) = win.get_size();
         if w == 0 || h == 0 { std::thread::sleep(Duration::from_millis(16)); continue }
+        if let Some(p) = m.cursor_warp(now, (w, h)) { win.set_mouse_pos(p) }
         let mouse = win.get_mouse_pos();
         ctx.opts.borrow_mut().beat = music_beat(track.as_ref(), engine.as_ref());
         let taken = ctx.volume(win, volume::Mode::Menu, &sfx, bank);

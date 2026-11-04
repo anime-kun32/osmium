@@ -20,6 +20,8 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glo
     wheel_px: f32,
     /// text typed this frame (key presses and repeats with printable text)
     typed: String,
+    /// window focus and pointer inside, for `set_mouse_pos`
+    focused: bool, inside: bool,
     #[cfg(target_os = "linux")]
     x11: Option<X11Opacity> }
 
@@ -86,7 +88,12 @@ impl ApplicationHandler for State {
         match ev {
             WindowEvent::CloseRequested => self.closed = true,
             // the OS drops the grab when focus leaves; take it back on return (Wayland also needs pointer focus first)
-            WindowEvent::Focused(true) | WindowEvent::CursorEntered { .. } => if let Some(g) = &self.gl { confine(&g.window) },
+            WindowEvent::Focused(true) | WindowEvent::CursorEntered { .. } => {
+                if matches!(ev, WindowEvent::Focused(_)) { self.focused = true } else { self.inside = true }
+                if let Some(g) = &self.gl { confine(&g.window) }
+            }
+            WindowEvent::Focused(false) => self.focused = false,
+            WindowEvent::CursorLeft { .. } => self.inside = false,
             WindowEvent::Resized(s) => if let (Some(gl), Some(w), Some(h)) = (&self.gl, NonZeroU32::new(s.width), NonZeroU32::new(s.height)) { gl.surface.resize(&gl.ctx, w, h) },
             WindowEvent::CursorMoved { position, .. } => self.mouse = (position.x as f32, position.y as f32),
             // touchpads report pixels: ~one notch per 50 px
@@ -172,6 +179,12 @@ impl Window {
     pub fn get_size(&self) -> (usize, usize) { self.st.gl.as_ref().map_or((0, 0), |g| { let s = g.window.inner_size(); (s.width as usize, s.height as usize) }) }
     /// Cursor position in window pixels.
     pub fn get_mouse_pos(&self) -> (f32, f32) { self.st.mouse }
+    /// Move the OS cursor, only while the window is focused and the pointer inside it.
+    /// Wayland refuses to warp the pointer: no-op there.
+    pub fn set_mouse_pos(&mut self, p: (f32, f32)) {
+        let Some(g) = self.st.gl.as_ref().filter(|_| self.st.focused && self.st.inside) else { return };
+        if g.window.set_cursor_position(winit::dpi::PhysicalPosition::new(p.0.round() as f64, p.1.round() as f64)).is_ok() { self.st.mouse = p }
+    }
     pub fn get_mouse_down(&self, b: MouseButton) -> bool { self.st.buttons.contains(&b) }
     /// Held mouse buttons as stable's input bits: 1 = left, 2 = right.
     pub fn mouse_buttons(&self) -> i32 { self.get_mouse_down(MouseButton::Left) as i32 | (self.get_mouse_down(MouseButton::Right) as i32) << 1 }

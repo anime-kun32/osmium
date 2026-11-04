@@ -246,6 +246,8 @@ pub struct Menu {
     /// intro start (wall ms), see `start_intro`
     intro: Option<f64>,
     welcomed: bool,
+    /// the cursor warp at the cover lift is still due (`cursor_warp`)
+    warp_due: bool,
     /// exit animation of the logo: rotation (rad), alpha
     rot: f32,
     logo_a: f32,
@@ -324,12 +326,20 @@ impl Menu {
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, last_input: now, ui_a: 1.0, bg_dark: 0.0, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
             music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, avg: 0.0, beat: i64::MIN,
-            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now }
+            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
     /// the menu appears at 2438 ms. Input is ignored until then.
-    pub fn start_intro(&mut self, now: f64) { self.intro = Some(now); self.welcomed = false; self.cursor_a = 0.0; self.vis_grey_at = now + COVER_OFF }
+    pub fn start_intro(&mut self, now: f64) { self.intro = Some(now); self.welcomed = false; self.warp_due = true; self.cursor_a = 0.0; self.vis_grey_at = now + COVER_OFF }
+
+    /// Where to move the OS cursor, once, as the intro cover lifts: (w/2, h/2 + (int)(60·ratio)) just below the logo (only with the
+    /// window active and cursor inside it). This is why stable's parallax doesn't jump when the intro stage ends.
+    pub fn cursor_warp(&mut self, now: f64, (w, h): (usize, usize)) -> Option<(f32, f32)> {
+        if !self.warp_due || self.intro_t(now).is_none_or(|t| t < COVER_OFF) { return None }
+        self.warp_due = false;
+        Some(((w / 2) as f32, (h / 2) as f32 + (60.0 * h as f32 / 480.0).trunc()))
+    }
 
     /// ms since the intro started, while it runs.
     fn intro_t(&self, now: f64) -> Option<f64> { self.intro.map(|t| now - t).filter(|&t| t < INTRO_END + 500.0) }
@@ -1092,6 +1102,10 @@ mod tests {
         m.start_intro(0.0);
         let paused = Audio { track: None, song_ms: 0.0, playing: false };
         let size = (1280, 720);
+        // the cursor warp below the logo fires once, at the cover lift
+        assert_eq!(m.cursor_warp(COVER_OFF - 1.0, size), None);
+        assert_eq!(m.cursor_warp(COVER_OFF, size), Some((640.0, 450.0)));
+        assert_eq!(m.cursor_warp(COVER_OFF + 16.0, size), None);
         // hovering the cookie under the welcome cover: no hover, no pop
         for i in 0..60 { m.update(i as f64 * 16.0, (640.0, 360.0), 0, &[], size, &paused, false); }
         assert!(!m.hover_logo && m.pop == 0.0);
