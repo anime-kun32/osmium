@@ -125,8 +125,9 @@ pub fn scan(inst: &Path, sort: &str) -> Vec<Vec<Diff>> {
 /// Random's roll: updates to wait before the next step, updates
 /// counted since the last step, the 120/s update clock, the star rating selected before the roll, its start, the difficulty it
 /// is on (stable's panel index: every visible difficulty, also the hidden ones of collapsed sets), the map whose info stays up, and whether
-/// the beatmap is still cleared (default background) or a difficulty of the expanded set got selected on the way
-struct Roll { speed: f32, count: u32, clock: f64, stars: Option<f64>, t0: f64, at: (usize, usize), info: (usize, usize), cleared: bool }
+/// the beatmap is still cleared (default background) or a difficulty of the expanded set got selected on the way, steps left and the set it
+/// ends in
+struct Roll { speed: f32, count: u32, clock: f64, stars: Option<f64>, t0: f64, at: (usize, usize), info: (usize, usize), cleared: bool, left: u32, last: usize }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action { None, Play, Back, /// the selected set changed: start its preview
@@ -229,6 +230,8 @@ pub struct SongSelect {
     /// Random's roll, while it runs; the maps selected before each roll (last 20); Shift held (set by
     /// the caller); the last sound (they are dropped within 50 ms of the previous one)
     roll: Option<Roll>, history: Vec<(usize, usize)>, pub shift: bool, click_at: f64,
+    /// the roll's final set, opened when the roll reaches it (shown expanded without being selected)
+    open: Option<usize>,
     user: crate::menu::UserPanel,
     /// Play started: wall ms and the big mode icon's alpha then; the screen only draws its outro from here
     started: Option<(f64, f32)>,
@@ -248,7 +251,7 @@ impl SongSelect {
             scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), hovered: None, hover_btn: [None; 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![],
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
-            vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, roll: None, history: vec![], shift: false, click_at: f64::MIN,
+            vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, roll: None, history: vec![], shift: false, click_at: f64::MIN, open: None,
             // the user panel sits right of the options button (x after the buttons + 96, y 429)
             user: crate::menu::UserPanel::new(skin, res, (0.0, 429.0)), started: None, mods: 0, mods_img: None })
     }
@@ -302,7 +305,7 @@ impl SongSelect {
     fn rows(&self) -> Vec<Key> {
         self.sets.iter().enumerate().flat_map(|(i, s)| {
             let ds: Vec<usize> = (0..s.len()).filter(|&d| self.shown(i, d)).collect();
-            if ds.is_empty() { vec![] } else if i == self.sel.0 { ds.into_iter().map(|d| (i, Some(d))).collect() } else { vec![(i, None)] }
+            if ds.is_empty() { vec![] } else if i == self.sel.0 || Some(i) == self.open { ds.into_iter().map(|d| (i, Some(d))).collect() } else { vec![(i, None)] }
         }).collect()
     }
 
@@ -341,8 +344,13 @@ impl SongSelect {
         self.history.push(self.sel);
         if self.history.len() > 20 { self.history.remove(0); }
         let stars = self.selected().and_then(|d| d.stars);
-        self.roll = Some(Roll { speed: 0.0001, count: 0, clock: now, stars, t0: now, at: self.sel, info: self.sel, cleared: true });
         let i = (self.rand() * order.len() as f64) as usize % order.len();
+        // the stop rule (speed × 1.6 per step, stop once it passes rand(20, 50)) drawn up front, so the final set is known and
+        // can open as the roll reaches it (user report from stable: only the final set opens, and the roll lands on its difficulty)
+        let (mut sp, mut left) = (0.0001f32, 0u32);
+        loop { sp *= 1.6; if sp > (20 + (self.rand() * 30.0) as i32) as f32 { break } left += 1 }
+        let last = order[(i + left as usize) % order.len()].0;
+        self.roll = Some(Roll { speed: 0.0001, count: 0, clock: now, stars, t0: now, at: self.sel, info: self.sel, cleared: true, left, last });
         self.roll_to(now, order[i], sounds);
     }
 
@@ -352,14 +360,22 @@ impl SongSelect {
     fn roll_to(&mut self, now: f64, to: (usize, usize), sounds: &mut Vec<&'static str>) {
         self.follow = true;
         let expanded = to.0 == self.sel.0;
+        // reaching the final set opens it (its difficulties slide out of the head as on a selection)
+        if self.roll.as_ref().is_some_and(|r| r.last == to.0) && !expanded && self.open != Some(to.0) {
+            let from = self.panels.get(&(to.0, self.first_shown(to.0))).map(|p| (p.x, p.y));
+            if let Some((x, y)) = from { for d in 0..self.sets[to.0].len() { self.panels.entry((to.0, d)).or_insert(Panel::at(x, y)); } }
+            self.open = Some(to.0);
+        }
         if let Some(r) = self.roll.as_mut() { r.at = to; r.cleared &= !expanded }
         if expanded { self.cursor = None; self.sel = to; return }
-        self.cursor = Some((to.0, (to.1 != self.first_shown(to.0)).then_some(to.1)));
+        // a collapsed set's head row is (set, None); difficulties of the opened set and hidden ones are (set, Some(d))
+        let head = self.open != Some(to.0) && to.1 == self.first_shown(to.0);
+        self.cursor = Some((to.0, (!head).then_some(to.1)));
         self.click(now, "menuclick", false, sounds);
     }
 
     /// Every song-select update (120/s at 60 Hz, NOTES "Mode change"): once more updates than `speed` passed, a "menuclick",
-    /// `speed` × 1.6 and the roll moves to the next difficulty (wrapping); it stops instead once `speed` > rand(20, 50).
+    /// `speed` × 1.6 and the roll moves to the next difficulty (wrapping); it stops instead after the steps drawn in `start_roll`.
     fn roll_tick(&mut self, now: f64, sounds: &mut Vec<&'static str>, action: &mut Action) {
         const TICK: f64 = 1000.0 / 120.0;
         while let Some(r) = self.roll.as_mut().filter(|r| now - r.clock >= TICK) {
@@ -369,12 +385,13 @@ impl SongSelect {
             if c as f32 <= r.speed { continue }
             r.count = 0;
             r.speed *= 1.6;
-            let (speed, at) = (r.speed, r.at);
+            let (stop, at) = (r.left == 0, r.at);
+            r.left = r.left.saturating_sub(1);
             let order = self.order();
             if order.iter().all(|o| o.0 == order[0].0) { return self.stop_roll(now, sounds, action) }
             let next = order.iter().position(|&o| o == at).map_or(0, |i| (i + 1) % order.len());
             self.click(now, "menuclick", false, sounds);
-            if speed > (20 + (self.rand() * 30.0) as i32) as f32 { return self.stop_roll(now, sounds, action) }
+            if stop { return self.stop_roll(now, sounds, action) }
             self.roll_to(now, order[next], sounds);
         }
     }
@@ -386,7 +403,8 @@ impl SongSelect {
         let Some(r) = self.roll.take() else { return };
         self.cursor = None;
         let (s, d) = r.at;
-        let to = if s == self.sel.0 || d == self.first_shown(s) { r.at } else {
+        let opened = self.open.take() == Some(s);
+        let to = if opened || s == self.sel.0 || d == self.first_shown(s) { r.at } else {
             let far = |d: &usize| r.stars.zip(self.sets[s][*d].stars).map_or(0.0, |(a, b)| (a - b).abs());
             (s, (0..self.sets[s].len()).filter(|&d| self.shown(s, d)).min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(d))
         };
@@ -1347,13 +1365,18 @@ mod tests {
         let before = s.sel;
         step(&mut s, &['\u{F002}']);
         assert!(s.roll.is_some());
-        let (mut clicks, mut end) = (0, None);
+        let (mut clicks, mut end, mut opened, mut last_at) = (0, None, std::collections::HashSet::new(), None);
         for _ in 0..400 {
             let (t, (snd, act)) = step(&mut s, &[]);
             clicks += snd.iter().filter(|n| **n == "menuclick").count();
+            opened.extend(s.open);
+            if let Some(r) = &s.roll { last_at = Some(r.at) }
             if s.roll.is_some() { assert_eq!(s.flash(t), 0.0) } else { end = Some((t, snd, act)); break }
         }
         let (t, snd, act) = end.expect("the roll stops");
+        // only the final set opened, and the stop selects the difficulty the roll was on
+        assert!(opened.len() <= 1 && opened.iter().all(|&o| o == s.sel.0), "{opened:?} {:?}", s.sel);
+        if !opened.is_empty() { assert_eq!(Some(s.sel), last_at) }
         // ~110 updates of steps, the clicks throttled to one per 50 ms
         assert!((5..=25).contains(&clicks), "{clicks} clicks");
         assert!(snd.contains(&"select-expand") && act == Action::Preview && s.cursor.is_none());
