@@ -369,7 +369,7 @@ impl Menu {
         let hover = vec![Hover::default(); sp.buttons.len()];
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
-            music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: i64::MIN,
+            music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0,
             shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now }
     }
 
@@ -434,6 +434,9 @@ impl Menu {
         self.info_vis = (false, now, 0.0);
         (self.collapse, self.idle, self.tier, self.last_active, self.logo_x) = (None, true, Tier::Main, 0.0, (0.0, 0.0, now, 1.0));
         self.hover.fill(Hover::default());
+        // stable builds a new menu: the cookie's beat/level state starts over too
+        (self.v, self.lvl, self.avg, self.level_smooth, self.ghost_level, self.beat, self.pop) = (0.0, 0.0, 0.0, 0.5, 0.0, 0, 0.0);
+        self.shocks.clear();
         for b in &mut self.btn { *b = Btn { vis: false, since: now, fade_in: 0.0, slide: 0.0, from_dx: 0.0 } }
     }
 
@@ -647,17 +650,19 @@ impl Menu {
         self.prev_buttons = raw & 3;
 
         // --- audio reactive part ---
-        // music not running (paused / stopped): the logo beats every 1000 ms of game time, and the level reads as
-        // num4 = 32768
+        // music not running (paused / stopped): the logo beats every 1000 ms of (integer) game time. The level reads 32768 without
+        // a track, but 0xFFFF per channel with a paused one (BASS's level query fails with -1 on a channel that isn't playing)
         let running = audio.playing && audio.track.is_some();
+        let idle_lr = if audio.track.is_some() { (65535.0 / 32768.0, 65535.0 / 32768.0) } else { (0.5, 0.5) };
         let (mut phase, mut bidx, mut blen, mut lr) = if running { (0.5f32, 0i64, 500.0f64, (0.0f32, 0.0f32)) }
-            else { (((now % 1000.0) / 1000.0) as f32, (now / 1000.0) as i64, 1000.0, (0.5, 0.5)) };
+            else { ((now.floor() % 1000.0 / 1000.0) as f32, (now / 1000.0) as i64, 1000.0, idle_lr) };
         // index of the timing point in effect, for the heartbeat condition
         let (mut tp_idx, mut meter) = (0, 4);
         if let (Some(tr), true) = (audio.track, audio.playing) {
             tp_idx = tr.bm.timing_points.iter().filter(|p| p.time <= audio.song_ms).count().saturating_sub(1);
             // the beat is read one frame ahead (song time + frame ratio · 16.67)
-            if let Some((p, i, l, me)) = beat(&tr.bm, audio.song_ms + dt) { (phase, bidx, blen, meter) = (p, i, l, me) }
+            // stable truncates both the time into the beat and the beat length to whole ms
+            if let Some((p, i, l, me)) = beat(&tr.bm, audio.song_ms + dt) { (phase, bidx, blen, meter) = (((p as f64 * l).trunc() / l.trunc()) as f32, i, l, me) }
             lr = levels(&tr.music, audio.song_ms);
             self.kiai = kiai(&tr.bm, audio.song_ms);
             // spectrum bars: rotate the read offset by 50 bins every 10 ms, bars rise instantly and decay by 0.95 per frame
@@ -716,10 +721,8 @@ impl Menu {
         // every change of the beat index: shockwave, and "heartbeat" while the cookie is hovered, once past the first timing point
         // or 16 beats in
         if bidx != self.beat {
-            if self.beat != i64::MIN {
-                self.shocks.push((now, 0.1 * self.level_smooth, logo_s_prev, self.logo_x_at(now)));
-                if self.hover_logo && (tp_idx > 0 || bidx >= 16) { sounds.push("heartbeat") }
-            }
+            self.shocks.push((now, 0.1 * self.level_smooth, logo_s_prev, self.logo_x_at(now)));
+            if self.hover_logo && (tp_idx > 0 || bidx >= 16) { sounds.push("heartbeat") }
             if running {
                 // the ghost level only latches on audio beats
                 self.ghost_level = self.level_smooth;
