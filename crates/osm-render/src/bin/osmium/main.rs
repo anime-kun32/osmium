@@ -558,7 +558,7 @@ fn main() {
 const UI_SOUNDS: &[&str] = &["welcome", "seeya", "menuhit", "menuclick", "menuback", "heartbeat", "menu-play-click|menuhit", "menu-edit-click|menuhit", "menu-freeplay-click|menuhit", "menu-options-click|menuhit", "menu-exit-click|menuhit", "menu-back-click|menuback",
     "menu-multiplayer-click|menuhit", "menu-play-hover|menuclick", "menu-edit-hover|menuclick", "menu-options-hover|menuclick", "menu-exit-hover|menuclick",
     "menu-freeplay-hover|menuclick", "menu-multiplayer-hover|menuclick", "menu-back-hover|menuclick", "pause-continue-hover", "pause-retry-hover", "pause-back-hover", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar",
-    "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak", "sectionpass", "sectionfail", "readys", "count3s", "count2s", "count1s", "gos", "count"];
+    "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak", "sectionpass", "sectionfail", "readys", "count3s", "count2s", "count1s", "gos", "count", "match-confirm"];
 
 /// The cfg's `Skin` folder under `Skins/`; "Default" or a missing folder = the built-in skin.
 /// No install given: the per-user data folder (Linux `$XDG_DATA_HOME/osmium` or `~/.local/share/osmium`, Windows `%LOCALAPPDATA%\osmium` (stable: `%LOCALAPPDATA%\osu!`),
@@ -1537,6 +1537,13 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut burst = (0usize, 0usize, 0u32);
     // skin.ini CustomComboBurstSounds and the combo it last checked
     let mut custom_burst = (ctx.sprites().ini.int_list("CustomComboBurstSounds"), -1);
+    // the combo-burst sounds decoded now, not at their first burst: `comboburst`, `comboburst-N` up to the first missing one and every custom index
+    ctx.bank.preload(&["comboburst"]);
+    for from in (0..).step_by(8) {
+        let names: Vec<String> = (from..from + 8).map(|i| format!("comboburst-{i}")).collect();
+        ctx.bank.preload(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        if from + 8 >= custom_burst.0.len() && names.iter().any(|n| ctx.bank.named(n).is_none()) { break }
+    }
     let mut spinner_spans = osm_beatmap::judge::spinner_spans(&bm);
     // section pass / fail sound: next break to judge, (song time due, pass) of the pending one
     let mut section: (usize, Option<(i32, bool)>) = (0, None);

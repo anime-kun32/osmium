@@ -85,8 +85,10 @@ pub struct Engine {
     keep: Option<mpsc::Sender<()>>,
     t0: Instant,
     song_start: f64,
-    /// f64 bits: ms the audible output trails the wall clock (set by the device callback)
+    /// f64 bits: ms the audible output trails the wall clock (set by the device callback; NaN until its first measurement)
     lag_ms: Arc<AtomicU64>,
+    /// f64 bits: the last `song_time` handed out (it never goes back)
+    last: AtomicU64,
 }
 
 /// The device side of the mixer: pulls 44.1 kHz frames and resamples them linearly to the device's rate and channel count.
@@ -177,15 +179,27 @@ impl Engine {
         let (keep, keep_rx) = mpsc::channel::<()>();
         let t0 = Instant::now();
         let fixed: Option<f64> = std::env::var("OSM_AUDIO_LATENCY").ok().and_then(|v| v.parse().ok());
-        let lag_ms = Arc::new(AtomicU64::new(fixed.unwrap_or(0.0).to_bits()));
+        let lag_ms = Arc::new(AtomicU64::new(fixed.unwrap_or(f64::NAN).to_bits()));
         let lag = (lag_ms.clone(), fixed.is_none());
         // the stream lives on its own thread (not every backend's stream is Send) until the engine is dropped
-        thread::spawn(move || if let Some(s) = open_stream(Mixer::new(music, song_start), rx, t0, lag) { let _ = keep_rx.recv(); drop(s) });
-        Self { tx, keep: Some(keep), t0, song_start, lag_ms }
+        thread::spawn(move || match open_stream(Mixer::new(music, song_start), rx, t0, lag.clone()) {
+            Some(s) => { let _ = keep_rx.recv(); drop(s) }
+            // no device: the wall clock alone
+            None => { let _ = lag.0.compare_exchange(f64::NAN.to_bits(), 0f64.to_bits(), Ordering::Relaxed, Ordering::Relaxed); }
+        });
+        Self { tx, keep: Some(keep), t0, song_start, lag_ms, last: AtomicU64::new(f64::NEG_INFINITY.to_bits()) }
     }
 
     /// Song time (ms) matching what is audible right now (starts the output lag below `song_start`).
-    pub fn song_time(&self) -> f64 { self.song_start + self.t0.elapsed().as_secs_f64() * 1000.0 - f64::from_bits(self.lag_ms.load(Ordering::Relaxed)) }
+    /// Held at `song_start` until the first callback measured the lag (the stream opens ~10 ms after `start`, and its first measurement lands
+    /// below the wall clock by the output delay), and never going back, so a (re)start holds the clock instead of rewinding it.
+    pub fn song_time(&self) -> f64 {
+        let lag = f64::from_bits(self.lag_ms.load(Ordering::Relaxed));
+        let raw = if lag.is_nan() { self.song_start } else { self.song_start + self.t0.elapsed().as_secs_f64() * 1000.0 - lag };
+        let t = raw.max(f64::from_bits(self.last.load(Ordering::Relaxed)));
+        self.last.store(t.to_bits(), Ordering::Relaxed);
+        t
+    }
 
     pub fn hits(&self, h: Vec<Hit>) { if !h.is_empty() { let _ = self.tx.send(Cmd::Hits(h)); } }
     pub fn loops(&self, l: Vec<LoopSpec>) { let _ = self.tx.send(Cmd::Loops(l)); }
@@ -289,6 +303,19 @@ fn parse_duration(s: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn song_time_starts_at_the_start_and_never_goes_back() {
+        let e = Engine::start(None, 1000.0);
+        let mut prev = e.song_time();
+        assert_eq!(prev, 1000.0);
+        let t0 = Instant::now();
+        while t0.elapsed() < std::time::Duration::from_millis(150) {
+            let t = e.song_time();
+            assert!(t >= prev, "{t} < {prev}");
+            prev = t;
+        }
+    }
 
     #[test]
     fn paused_feed_is_silent_and_holds_its_place() {

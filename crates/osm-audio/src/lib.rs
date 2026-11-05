@@ -128,19 +128,20 @@ impl<'a> Bank<'a> {
     pub fn preload(&self, names: &[&str]) {
         let skin_dir = self.skin_dir.borrow();
         let (skin_dir, builtin) = (&*skin_dir, self.builtin);
+        let names: Vec<&str> = names.iter().copied().filter(|n| !self.cache.borrow().contains_key(&format!("={n}"))).collect();
         let found: Vec<_> = std::thread::scope(|sc| {
             let hs: Vec<_> = names.iter().map(|&n| sc.spawn(move || (n, Self::load_named(skin_dir, builtin, n)))).collect();
             hs.into_iter().filter_map(|h| h.join().ok()).collect()
         });
         for (n, f) in found { self.cache.borrow_mut().insert(format!("={n}"), f); }
     }
-    /// Decode everything `bm` can play, in parallel, before the play starts: the skin / built-in `{set}-{base}` samples, the spinner sounds,
+    /// Decode everything `bm` can play, in parallel, before the play starts: the skin / built-in `{set}-{base}` samples, the spinner sounds, `failsound`,
     /// and the beatmap folder's custom-index files. A first use during play would decode on the game thread (ffmpeg for .ogg / .mp3, ~50 ms).
     pub fn preload_map(&self, bm: &Beatmap) {
         const BASES: [&str; 7] = ["hitnormal", "hitwhistle", "hitfinish", "hitclap", "slidertick", "sliderslide", "sliderwhistle"];
         let stems: Vec<String> = ["normal", "soft", "drum"].iter().flat_map(|s| BASES.iter().map(move |b| format!("{s}-{b}"))).collect();
         let mut names: Vec<&str> = stems.iter().map(String::as_str).collect();
-        names.extend(["spinnerspin", "spinnerbonus"]);
+        names.extend(["spinnerspin", "spinnerbonus", "failsound"]);
         self.preload(&names);
         let mut customs: Vec<i32> = bm.timing_points.iter().map(|p| p.sample_index).chain(bm.hit_objects.iter().map(|h| h.sample.custom_index)).filter(|&c| c >= 1).collect();
         customs.sort_unstable();
@@ -430,6 +431,9 @@ mod preload_tests {
         let t = std::time::Instant::now();
         assert!(bank.named("seeya").is_some() && bank.named("menuhit").is_some());
         assert!(t.elapsed().as_millis() < 5, "lookup after preload decoded again");
+        let t = std::time::Instant::now();
+        bank.preload(&["seeya", "menuhit", "menuclick", "heartbeat"]);
+        assert!(t.elapsed().as_millis() < 5, "preload decoded cached sounds again");
     }
 
     #[test]
@@ -464,6 +468,7 @@ mod preload_tests {
         bank.preload_map(&bm);
         let t = std::time::Instant::now();
         for set in 1..=3 { for b in ["hitnormal", "hitwhistle", "hitfinish", "hitclap", "slidertick", "sliderslide", "sliderwhistle"] { bank.find(set, b, 0); bank.find(set, b, 2); } }
+        bank.named("failsound");
         assert!(bank.find(2, "hitclap", 0).is_some());
         assert!(t.elapsed().as_millis() < 5, "a lookup decoded during play: {:?}", t.elapsed());
         std::fs::remove_dir_all(d).unwrap();
