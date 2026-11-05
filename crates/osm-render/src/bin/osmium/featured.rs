@@ -1,37 +1,20 @@
 //! First-run beatmaps: on the first menu load, with no beatmaps and fewer than 6
-//! entries in Songs/, stable queues two fixed sets and a weekly pick from four lists as osu!direct downloads
-//! `<host>/d/{id}?u=&h=&vv=2` into Downloads/, then moved into Songs/ where the watcher imports them.
-//! The queue runs at most two at a time, in order.
-// shortcut: no download progress panels and no cancel dialog, add them with osu!direct; no login, so u/h are empty.
-use std::{collections::VecDeque, fs, path::{Path, PathBuf}, sync::{atomic::{AtomicUsize, Ordering::Relaxed}, mpsc::{channel, Receiver, Sender}, Arc, Mutex}};
+//! entries in Songs/, stable queues two fixed sets and a weekly pick from four lists as osu!direct downloads (`downloads::Downloads`).
+use std::{fs, path::Path};
 
-pub enum Done { Ok, NotAvailable, Failed, NotWriteable }
-
-/// The running downloads: one `Done` per finished download (none for a silent failure); `left`: queued + running (stable's queue count)
-pub struct Featured { pub rx: Receiver<Done>, left: Arc<AtomicUsize> }
-
-impl Featured {
-    pub fn active(&self) -> bool { self.left.load(Relaxed) > 0 }
-}
-
-/// Starts the downloads when stable would.
-pub fn start(inst: &Path, have_maps: bool) -> Option<Featured> {
+/// What to queue when stable would: (set id, file name, title) — the title is the name without ".osz" from its first '-', trimmed.
+pub fn start(inst: &Path, have_maps: bool) -> Vec<(u32, String, String)> {
     let entries = fs::read_dir(inst.join("Songs")).map_or(0, |d| d.count());
-    if have_maps || entries >= 6 { return None }
+    if have_maps || entries >= 6 { return vec![] }
     let seed = week_seed();
-    let mut q: VecDeque<&'static str> = VecDeque::new();
+    let mut q = vec![];
     for (l, n) in [(&FIXED[..], usize::MAX), (&LIST_A[..], 8), (&LIST_B[..], 3), (&LIST_C[..], 3), (&LIST_D[..], 3)] { q.extend(pick(l, n, seed)) }
-    let left = Arc::new(AtomicUsize::new(q.len()));
-    let (q, (tx, rx)) = (Arc::new(Mutex::new(q)), channel());
-    for _ in 0..2 {
-        let (q, tx, inst, left): (_, Sender<Done>, PathBuf, _) = (q.clone(), tx.clone(), inst.to_path_buf(), left.clone());
-        std::thread::spawn(move || while let Some(item) = q.lock().ok().and_then(|mut q| q.pop_front()) {
-            let d = fetch(&inst, item);
-            left.fetch_sub(1, Relaxed);
-            if let Some(d) = d { if tx.send(d).is_err() { return } }
-        });
-    }
-    Some(Featured { rx, left })
+    q.into_iter().filter_map(|item| {
+        let id = item.split(' ').next()?.parse().ok()?;
+        let title = item.replace(".osz", "");
+        let title = title.find('-').map_or(title.as_str(), |i| &title[i..]).trim().to_string();
+        Some((id, item.to_string(), title))
+    }).collect()
 }
 
 /// `FastRandom(UtcNow.Year * 1000 + DayOfYear / 7)` per list, `OrderBy(NextDouble).Take(n)`
@@ -54,35 +37,6 @@ fn year_day(mut days: i64) -> (i64, i64) {
     let mut y = 1970;
     while days >= if leap(y) { 366 } else { 365 } { days -= if leap(y) { 366 } else { 365 }; y += 1 }
     (y, days + 1)
-}
-
-/// One download, as the completion handler: a network error fails silently; a tiny file is an error page.
-fn fetch(inst: &Path, item: &str) -> Option<Done> {
-    let id: u32 = item.split(' ').next()?.parse().ok()?;
-    // Path.GetInvalidFileNameChars (Windows set) become '_'
-    let name: String = item.chars().map(|c| if c < ' ' || "\"<>|:*?\\/".contains(c) { '_' } else { c }).collect();
-    let dl = inst.join("Downloads").join(&name);
-    fs::create_dir_all(inst.join("Downloads")).ok()?;
-    if dl.exists() && fs::remove_file(&dl).is_err() { return None }
-    let got = (|| {
-        let mut r = ureq::get(&format!("https://osu.ppy.sh/d/{id}?u=&h=&vv=2")).call().ok()?;
-        std::io::copy(&mut r.body_mut().with_config().reader(), &mut fs::File::create(&dl).ok()?).ok()
-    })();
-    let songs = inst.join("Songs");
-    let dest = songs.join(&name);
-    if dest.exists() && fs::remove_file(&dest).is_err() { let _ = fs::remove_file(&dl); return Some(Done::NotWriteable) }
-    let len = fs::metadata(&dl).ok().filter(|_| got.is_some())?.len();
-    if len <= 100 {
-        let text = fs::read_to_string(&dl).unwrap_or_default();
-        let _ = fs::remove_file(&dl);
-        if let Some(e) = text.strip_prefix("ERROR:") { return (e.trim() == "DOWNLOAD_NOT_AVAILABLE").then_some(Done::NotAvailable) }
-        return Some(Done::Failed)
-    }
-    // stable's 248-char path cap (it trims the name it shows, the file keeps its own name)
-    let full = fs::canonicalize(&songs).unwrap_or(songs).to_string_lossy().chars().count() as i64;
-    let over = full + name.chars().count() as i64 - 248;
-    if over > 0 && over >= name.chars().count() as i64 - 5 { let _ = fs::remove_file(&dl); return Some(Done::Failed) }
-    fs::rename(&dl, &dest).ok().map(|_| Done::Ok)
 }
 
 /// `osu_common.Helpers.FastRandom` (xorshift128), NextDouble only
@@ -109,12 +63,13 @@ fn seed_and_rng() {
 }
 
 #[test]
-#[ignore = "network: downloads one map from osu.ppy.sh"]
-fn download_one() {
+fn titles() {
     let d = std::env::temp_dir().join(format!("osm-featured-{}", std::process::id()));
     fs::create_dir_all(d.join("Songs")).unwrap();
-    assert!(matches!(fetch(&d, FIXED[0]), Some(Done::Ok)));
-    assert!(fs::metadata(d.join("Songs").join(FIXED[0])).unwrap().len() > 100);
+    let q = start(&d, false);
+    assert_eq!(q[..2].iter().map(|x| x.0).filter(|&i| i == 1011011 || i == 1388906).count() + q.iter().skip(2).filter(|x| x.0 == 1011011 || x.0 == 1388906).count(), 2);
+    let nb = q.iter().find(|x| x.0 == 1011011).unwrap();
+    assert_eq!((nb.1.as_str(), nb.2.as_str()), ("1011011 nekodex - new beginnings.osz", "- new beginnings"));
     let _ = fs::remove_dir_all(&d);
 }
 

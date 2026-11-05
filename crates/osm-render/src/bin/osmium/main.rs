@@ -6,6 +6,7 @@
 //! OSM_AUDIO_LATENCY=<ms> the assumed output latency (default 100).
 //! Linux: runs through XWayland when available (drawing tablets need it); OSM_WAYLAND=1 uses native Wayland.
 //! Gameplay: input is polled every ~1 ms and judged live (`judge::Session`); a render thread records the draw list of the latest snapshot, the main thread submits it to the GPU (`osm_render::window`, GLES2); audio goes through `osm_audio::Engine`.
+mod downloads;
 mod featured;
 mod seasonal;
 mod view;
@@ -88,7 +89,9 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// the running import (`start_import`)
     import_job: RefCell<Option<ImportJob>>,
     /// first-run beatmap downloads, decided on the first menu load (`featured::start`)
-    featured: std::cell::OnceCell<Option<featured::Featured>>,
+    featured: std::cell::OnceCell<()>,
+    /// osu!direct downloads, the right-edge panel listing them, the download a cancel prompt is about; `in_direct`: osu!direct is up
+    downloads: RefCell<downloads::Downloads>, dl_panel: RefCell<osm_render::downloads::Panel>, dl_abort: std::cell::Cell<Option<u64>>, in_direct: std::cell::Cell<bool>,
     /// cursor ripples (spawn ms of `t0`, window px); the drawn cursor history's clock last frame; set by the play loop each frame:
     /// (the Player's idle-cursor state, watching a replay / Auto)
     ripples: RefCell<Vec<(f64, (f32, f32))>>, ripple_clock: std::cell::Cell<Option<i32>>, ripple_play: std::cell::Cell<(bool, bool)> }
@@ -151,7 +154,7 @@ impl Ctx<'_> {
         self.dialogs.borrow_mut().show(Dialog::new(text).opt(o.l("General_Confirm"), YELLOW_GREEN, Some("exit")).opt(o.l("General_Cancel"), ORANGE_RED, None));
     }
     /// osu!direct downloads queued or running: exiting asks first, whatever ConfirmExit says
-    fn downloading(&self) -> bool { self.featured.get().and_then(Option::as_ref).is_some_and(featured::Featured::active) }
+    fn downloading(&self) -> bool { self.downloads.borrow().active() }
     /// The music engine's volume for the transition level (call every frame; the level only moves in `present`).
     fn music_level(&self, e: Option<&osm_audio::Engine>) { if let Some(e) = e { e.music_volume((self.music_k.get() / 100.0) as f32) } }
     /// Alt+Enter (Menu / SelectPlay only) toggles cfg `Fullscreen`; `present` applies it. True: the Enter was taken.
@@ -204,6 +207,7 @@ impl Ctx<'_> {
             (Key::Digit5, '5'), (Key::Digit6, '6'), (Key::Digit7, '7'), (Key::Digit8, '8'), (Key::Digit9, '9')] { if win.is_key_pressed(k) { dkeys.push(c) } }
         let (dsounds, pick) = dlg.update(now, mouse, (press && was_open, release), if was_open { &dkeys } else { &[] }, win.get_size(), mode == volume::Mode::Play);
         self.dialog_pick.set(pick);
+        if pick == Some("dl-abort") { self.dialog_pick.set(None); if let Some(id) = self.dl_abort.take() { self.downloads.borrow_mut().abort(id) } }
         // hovers go through the UI sound throttle, the confirm click does not
         for n in dsounds { if n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
         drop(dlg);
@@ -254,8 +258,21 @@ impl Ctx<'_> {
         let playing = mode == volume::Mode::Play;
         let (act, on_note) = self.notes.borrow_mut().update(now, mouse, !dialog && buttons & 3 != 0, win.get_size(), playing && self.playing.get() && !o.cfg.bool("PopupDuringGameplay", true), playing);
         // Music / master back to their defaults if 0
-        if act == Some("restore-volume") { for (i, d) in [(osm_audio::MUSIC, 80), (osm_audio::MASTER, 100)] { if osm_audio::VOLUME[i].load(Relaxed) == 0 { osm_audio::VOLUME[i].store(d, Relaxed) } } }
+        if let Some(u) = act.as_deref().and_then(|a| a.strip_prefix("url:")) { open_url(u) }
+        if act.as_deref() == Some("restore-volume") { for (i, d) in [(osm_audio::MUSIC, 80), (osm_audio::MASTER, 100)] { if osm_audio::VOLUME[i].load(Relaxed) == 0 { osm_audio::VOLUME[i].store(d, Relaxed) } } }
         let took = took || (on_note && !playing);
+        // the osu!direct panel (over the screen, under the dialogs): a clicked row asks to cancel its download
+        let items = self.downloads.borrow().items();
+        let pi = osm_render::downloads::In { items: &items, mouse, pressed: !took && press, wheel: if took { 0.0 } else { win.wheel() }, size: win.get_size(),
+            in_direct: self.in_direct.get(), responding: false, playing: self.playing.get(), quiet: self.playing.get() && !o.cfg.bool("PopupDuringGameplay", true) };
+        let mut panel = self.dl_panel.borrow_mut();
+        if let Some(id) = panel.update(now, &pi) {
+            self.dl_abort.set(Some(id));
+            self.dialogs.borrow_mut().show(osm_render::dialog::Dialog::new("Would you like to cancel the download?")
+                .opt("Yes, cancel this download.", osm_render::dialog::ORANGE_RED, Some("dl-abort")).opt("No, keep downloading.", osm_render::dialog::YELLOW_GREEN, None));
+        }
+        let took = took || panel.over(now, mouse, win.get_size());
+        drop(panel);
         // Ctrl+O is the panel's: the menu must not also see its O key
         let took = took || ctrl_o;
         self.opts_took.set(took);
@@ -296,16 +313,20 @@ impl Ctx<'_> {
     /// shows `BeatmapManager_NewBeatmapDetected` for 2000 ms in song select.
     fn watch_songs(&self, win: &Window, in_select: bool) {
         use osm_assets::import::Change;
-        // a finished first-run download: the sound on success, the notifications on failure
-        // shortcut: stable skips match-confirm while a map is being played unless a config bool is on; played always here
-        for d in self.featured.get().and_then(Option::as_ref).into_iter().flat_map(|f| f.rx.try_iter()) {
+        // a finished download: match-confirm on success (not while playing with popups off), the notifications on failure
+        let finished = self.downloads.borrow_mut().update(self.inst);
+        for (_set, _title, d) in finished {
             let (now, h) = (self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
             let mut n = self.notes.borrow_mut();
             match d {
-                featured::Done::Ok => if let Some(s) = self.bank.named("match-confirm") { self.ui_sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) },
-                featured::Done::NotAvailable => n.show(&self.opts.borrow().l("OsuDirect_DownloadNotAvailable"), [139, 0, 0], 4000.0, None, now, h),
-                featured::Done::Failed => n.show_default("osu!direct download failed. Please check your connection and try again!", now, h),
-                featured::Done::NotWriteable => n.show_default("osu!Direct download failed because the file already exists in your songs folder and is not writeable.", now, h),
+                Some(downloads::Done::Ok) => if !(self.playing.get() && !self.opts.borrow().cfg.bool("PopupDuringGameplay", true)) {
+                    if let Some(s) = self.bank.named("match-confirm") { self.ui_sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                },
+                // clicking it opens the set's download page
+                Some(downloads::Done::NotAvailable(set)) => n.show(&self.opts.borrow().l("OsuDirect_DownloadNotAvailable"), [139, 0, 0], 4000.0, Some(format!("url:https://osu.ppy.sh/d/{set}")), now, h),
+                Some(downloads::Done::Failed) => n.show_default("osu!direct download failed. Please check your connection and try again!", now, h),
+                Some(downloads::Done::NotWriteable) => n.show_default("osu!Direct download failed because the file already exists in your songs folder and is not writeable.", now, h),
+                None => {}
             }
         }
         let songs = self.inst.join("Songs");
@@ -390,7 +411,7 @@ impl Ctx<'_> {
             n.show(&o.l("InputManager_MouseButtonsDisabledWarning").replace("{0}", "F10"), notification::BEIGE, 10000.0, None, now, h);
         }
         if osm_audio::VOLUME[osm_audio::MUSIC].load(Relaxed) == 0 || osm_audio::VOLUME[osm_audio::MASTER].load(Relaxed) == 0 {
-            n.show(&o.l("Player_MusicVolumeWarning"), notification::RED, 5000.0, Some("restore-volume"), now, h);
+            n.show(&o.l("Player_MusicVolumeWarning"), notification::RED, 5000.0, Some("restore-volume".into()), now, h);
         }
     }
 
@@ -457,6 +478,11 @@ impl Ctx<'_> {
         // watching in Play (replay / Auto): stable draws the trail and cursor right after the screen, under every overlay below
         if play && watching { cv.cursor = None }
         o.draw(&mut cv, now);
+        {
+            let cursor = cv.cursor.map(|c| cv.cmds.split_off(c));
+            self.dl_panel.borrow_mut().draw(&mut cv, now, self.playing.get(), false);
+            if let Some(c) = cursor { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(c) }
+        }
         self.keybinds.borrow_mut().draw(&mut cv, now, &o);
         self.mod_select.borrow_mut().draw(&mut cv, now, o.strings(), self.mods.get());
         drop(o);
@@ -562,6 +588,7 @@ fn main() {
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(),
+        downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(UI_SOUNDS);
@@ -868,7 +895,9 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if goto == Goto::Select && !ctx.fading_out() { ctx.fade_out(false) }
         // first-run downloads, decided once: only when the menu is the session's first mode; a start-up file
         // whose mode replaces it (song select here; it arrives as a drop on the first frame) means no downloads
-        ctx.featured.get_or_init(|| if goto == Goto::Select { None } else { featured::start(ctx.inst, had_maps) });
+        ctx.featured.get_or_init(|| if goto != Goto::Select {
+            for (id, name, title) in featured::start(ctx.inst, had_maps) { ctx.downloads.borrow_mut().add(id, &name, &title, false, 0); }
+        });
         let mouse = win.get_mouse_pos();
         ctx.opts.borrow_mut().beat = music_beat(track.as_ref(), engine.as_ref());
         let taken = ctx.volume(win, volume::Mode::Menu, &sfx, bank);
@@ -1029,6 +1058,7 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
     let t0 = Instant::now();
     let mut d = Direct::new(&ctx.skin(), ctx.builtin, |k| ctx.opts.borrow().l(k), Some(bg), 0.0);
     ctx.fade_in();
+    ctx.in_direct.set(true);
     let mut leaving = false;
     while win.is_open() {
         win.update();
@@ -1051,6 +1081,7 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
         ctx.present(win, d.draw(now, (w, h), &ctx.sprites()));
         ctx.limit(win);
     }
+    ctx.in_direct.set(false);
 }
 
 /// Song select over the menu's music. `Some(map)` = play it; `None` = back (or the window closed).

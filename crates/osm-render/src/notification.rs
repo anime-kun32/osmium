@@ -17,7 +17,7 @@ pub const DARK_RED: [u8; 3] = [139, 0, 0];
 pub const BEIGE: [u8; 3] = [245, 245, 220];
 
 struct Box_ {
-    id: usize, text: String, img: Arc<Image>, colour: [u8; 3], dur: f64, action: Option<&'static str>,
+    id: usize, text: String, img: Arc<Image>, colour: [u8; 3], dur: f64, action: Option<String>,
     /// virtual heights: whole box, stretched middle slice
     h: f32, mid: f32, start: f64,
     /// fade-out reference (creation, reset on hover changes)
@@ -30,7 +30,7 @@ struct Box_ {
     gone: Option<(f64, f32)>,
 }
 
-type Msg = (String, [u8; 3], f64, Option<&'static str>);
+type Msg = (String, [u8; 3], f64, Option<String>);
 
 pub struct Notifications {
     font: Option<fontdue::Font>, tex: Option<Sp>, boxes: Vec<Box_>, next_id: usize,
@@ -74,7 +74,7 @@ impl Notifications {
     pub fn show_default(&mut self, text: &str, now: f64, h: f32) { self.show(text, DARK_RED, text.chars().count() as f64 * 100.0, None, now, h) }
 
     /// `ShowMessage(text, colour, ms, action)`; `h` = window height in pixels. A click returns `action` from `update`.
-    pub fn show(&mut self, text: &str, colour: [u8; 3], ms: f64, action: Option<&'static str>, now: f64, h: f32) {
+    pub fn show(&mut self, text: &str, colour: [u8; 3], ms: f64, action: Option<String>, now: f64, h: f32) {
         if let Some(l) = self.last.and_then(|id| self.boxes.iter().find(|b| b.id == id)) {
             if l.text == text && l.base + l.dur > now { return }
         }
@@ -108,7 +108,7 @@ impl Notifications {
 
     /// Hover / click (left button) and the queue. `blocked`: in gameplay with popups off; `playing`: clicks dismiss but run no action.
     /// Returns the clicked box's action and whether a click landed on a box.
-    pub fn update(&mut self, now: f64, mouse: (f32, f32), left: bool, size: (usize, usize), blocked: bool, playing: bool) -> (Option<&'static str>, bool) {
+    pub fn update(&mut self, now: f64, mouse: (f32, f32), left: bool, size: (usize, usize), blocked: bool, playing: bool) -> (Option<String>, bool) {
         let (w, h) = (size.0 as f32, size.1 as f32);
         if blocked && !self.blocked && self.last_dequeue > 0.0 {
             self.last_dequeue = 0.0;
@@ -138,7 +138,7 @@ impl Notifications {
             if hov && click {
                 b.gone = Some((now, b.alpha(now)));
                 took = true;
-                if !playing { action = b.action }
+                if !playing { action = b.action.clone() }
             }
         }
         (action, took)
@@ -180,7 +180,7 @@ mod tests {
 
     fn boxed(n: &mut Notifications, id: usize, h: f32, now: f64) {
         for b in &mut n.boxes { let to = b.mv.1; b.mv = (to, [to[0], to[1] - h], now, 27) }
-        n.boxes.push(Box_ { id, text: format!("{id}"), img: Arc::new(Image { w: 1, h: 1, rgba: vec![0; 4] }), colour: RED, dur: 1000.0, action: Some("a"), h, mid: 0.0,
+        n.boxes.push(Box_ { id, text: format!("{id}"), img: Arc::new(Image { w: 1, h: 1, rgba: vec![0; 4] }), colour: RED, dur: 1000.0, action: Some("a".into()), h, mid: 0.0,
             start: now, base: now, hovered: false, col: (RED, RED, f64::MIN), mv: ([-100.0, 0.0], [0.0, 0.0], now, 26), gone: None });
     }
 
@@ -201,7 +201,7 @@ mod tests {
         n.update(1000.0, (630.0, 430.0), false, (w, h), false, false);
         assert!(n.boxes[1].hovered && n.boxes[1].alpha(5000.0) == 1.0);
         let (a, took) = n.update(1010.0, (630.0, 430.0), true, (w, h), false, false);
-        assert_eq!((a, took), (Some("a"), true));
+        assert_eq!((a.as_deref(), took), (Some("a"), true));
         assert!(n.boxes[1].alpha(1200.0) == 0.0);
     }
 }

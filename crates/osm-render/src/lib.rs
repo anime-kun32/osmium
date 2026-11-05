@@ -7,6 +7,7 @@ pub mod bindings;
 pub mod countdown;
 pub mod dialog;
 pub mod direct;
+pub mod downloads;
 pub mod draw;
 pub mod fps;
 #[cfg(feature = "window")]
