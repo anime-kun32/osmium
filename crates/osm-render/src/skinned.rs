@@ -23,7 +23,8 @@ struct CursorSprites { cursor: Sp, middle: Option<Sp>, trail: Sp }
 
 pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any source), else the built-in `menu-osu-shockwave`
     ripple: Option<Sp>, spinner: Option<SpinnerSprites>, circle: Sp, overlay: Sp, approach: Sp, ball: Vec<Sp>, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, /// `followpoint-N` frames (else `followpoint`)
-    followpoint: Vec<Sp>, tick: Sp, arrow: Sp, digits: Vec<Sp>, /// judgement frames (`hit300-N`, else `hit300`)
+    followpoint: Vec<Sp>, tick: Sp, arrow: Sp, /// `reversearrow` is the built-in one (turns black on bright combo colours)
+    arrow_builtin: bool, digits: Vec<Sp>, /// judgement frames (`hit300-N`, else `hit300`)
     hits: Vec<(&'static str, Vec<Sp>)>, entry: Vec<(char, Sp)>, label_font: Option<fontdue::Font>, font: Vec<(char, Sp)>, /// health bar: bg, colour, [normal, HP < 100, HP < 40] knob, marker layout (else the old `scorebar-ki` one)
     bar: Option<(Sp, Vec<Sp>, [Option<Sp>; 3], bool)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, rate_arrow: Option<Sp>, mod_icons: Vec<(i32, Sp)>, lighting: Option<Sp>, star2: Option<Sp>,
     /// `particle50/100/300`, only when found in the same source as `hit<N>` (loads it from the judgement texture's source)
@@ -75,6 +76,7 @@ impl Sprites {
             spinner,
             circle: get("hitcircle")?, overlay: get("hitcircleoverlay")?, approach: get("approachcircle")?,
             ball: { let v = frames("sliderb", false); if v.is_empty() { return None } v }, ball_spec: get("sliderb-spec").filter(|_| ball_builtin), ball_nd: get("sliderb-nd").filter(|_| ball_builtin), follow: get("sliderfollowcircle")?, followpoint: frames("followpoint", true), tick: get("sliderscorepoint")?, arrow: get("reversearrow")?,
+            arrow_builtin: skin.find("reversearrow").is_some_and(|f| f.source == osm_assets::Source::Builtin),
             hits: ["hit0", "hit50", "hit100", "hit100k", "hit300", "hit300k", "hit300g"].iter().map(|&n| (n, frames(n, true))).filter(|h| !h.1.is_empty()).collect(),
             entry: ('0'..='9').filter_map(|c| get(&format!("scoreentry-{c}")).map(|s| (c, s))).collect(),
             // key-overlay labels are drawn with the built-in Aller Light TTF (stable's default UI font; the exact font/size of text is a guess)
@@ -349,6 +351,22 @@ pub fn ball_frame(sl: &osm_beatmap::slider::SliderInfo, n: usize, t: i32) -> usi
     let mut p: f64 = (0..k).map(|j| if j % 2 == 0 { pass } else { -pass } / delay).sum();
     p += if k % 2 == 0 { 1.0 } else { -1.0 } * (el - k as f64 * pass) / delay;
     p.rem_euclid(n as f64) as usize
+}
+
+/// Reverse-arrow pulse progress at `t`: a 1.3 -> 1 scale cycle every 300 ms from `appear` until the repeat time
+/// `e`, the last cycle shortened to end at `e`; 0 before `appear`, 1 from `e` on.
+pub(crate) fn arrow_phase(appear: i32, e: i32, t: i32) -> f32 {
+    if t >= e { return 1.0 }
+    let i = appear + (t - appear).max(0) / 300 * 300;
+    (t - i).max(0) as f32 / 300.min(e - i).max(1) as f32
+}
+
+/// When the end / repeat circle (and arrow) of a pass ending at `e` stops being drawn: tracked at `e` (a follow span
+/// `(from, to)` covering it) -> after the 240 ms hit animation, cut when tracking stops before the slider `end` (re-applies
+/// the instant fade at `e`); untracked, and always under Hidden (return), at `e`.
+pub(crate) fn end_gone(e: i32, end: i32, follow: impl Iterator<Item = (i32, i32)>, hidden: bool) -> i32 {
+    if hidden { return e }
+    follow.filter(|&(from, to)| from <= e && (to > e || to >= end)).map(|(_, to)| if to >= end { e + 240 } else { (e + 240).min(to) }).max().unwrap_or(e)
 }
 
 /// Follow circle at `t` for one tracked span: appear (fade 0->1 over 60, scale 0.5->1 over 180 ease-out), a 1.1->k pulse at every
@@ -751,7 +769,7 @@ impl Scene {
             if t < o.start - self.preempt { continue; }
             // a slider's head circle plays the circle hit animation from the time it was hit
             let head_t = self.head_hit[oi].filter(|&h| h <= t);
-            if plain { if hit_t.map_or(t > o.start + self.windows.2 + 60, |rt| t > rt + fade_out) { continue; } } else if t > o.end + fade_out { continue; }
+            if plain { if hit_t.map_or(t > o.start + self.windows.2 + 60, |rt| t > rt + fade_out) { continue; } } else if t > o.end + 240 { continue; }
             let fb = hitcircle::circle_frame(o.start, self.preempt, false, t);
             let f = hitcircle::circle_frame(o.start, self.preempt, hidden, t);
             let hp = match (plain, hit_t) { (true, Some(rt)) => (t - rt).max(0) as f32 / fade_out as f32, (true, None) => 0.0, _ => if t > o.end { (t - o.end) as f32 / fade_out as f32 } else { 0.0 } };
@@ -770,20 +788,14 @@ impl Scene {
                 let off = o.x - sl.path[0].0; // stack offset
                 let path: Vec<(f32, f32)> = self.body_path(o.start, sl, t).iter().map(|&(x, y)| at(x + off, y + off)).collect();
                 let tex = slider_body::gradient(self.track(o, sp), self.border(sp), rad);
-                // the tail circle stays at the path's real end while the body snakes
-                let e = { let &(x, y) = sl.path.last().unwrap(); at(x + off, y + off) };
                 cv.cmds.push(Cmd::Body { path, radius: rad, tex, alpha: body_a, tint: [1.0; 3], additive: false });
                 let span = (sl.end_time - sl.start) as f32 / sl.slides as f32;
-                // end/repeat circle of pass r (created): the first appears once the
+                // end/repeat circle of pass r (it stays at the path's real end while the
+                // body snakes): the first appears once the
                 // snake is done (start - preempt*2/3; start - preempt without snaking), later ones one span before their pass
                 let appear = |r: i32| if r == 0 { o.start - if self.snaking { self.preempt * 2 / 3 } else { self.preempt } } else { sl.start + (span * (r - 1) as f32) as i32 };
-                let a0 = appear(0);
-                let tail_a = if hidden {
-                    let (h0, h1) = (o.start - (self.preempt as f64 * 0.6) as i32, o.start - (self.preempt as f64 * 0.3) as i32);
-                    lerp(0.0, 1.0, a0, h0) * lerp(1.0, 0.0, h0, h1)
-                } else { lerp(0.0, 1.0, a0, (a0 + 400).min(sl.start + span as i32)) } * out.max(0.0);
-                blit(&mut cv, &sp.tail.0, e.0, e.1, unit, 1.0, self.col(o, sp), tail_a);
-                if let Some(ov) = &sp.tail.1 { blit(&mut cv, ov, e.0, e.1, unit, 1.0, (255, 255, 255), tail_a) }
+                // repeat / end times of each pass (`num26`); the last is the slider end
+                let pass_end = |r: i32| if r == sl.slides - 1 { o.end } else { sl.start + (span * (r + 1) as f32) as i32 };
                 let pass_of = |p: i32| (((p - sl.start) as f32 / span) as i32).min(sl.slides - 1);
                 for (i, &p) in sl.score_points.iter().enumerate() {
                     // the last score point of each pass is the repeat / end, not a tick
@@ -796,16 +808,40 @@ impl Scene {
                     let hd = if hidden { 1.0 - ((t - (p - 1000).max(0)) as f32 / 1000.0).clamp(0.0, 1.0) } else { 1.0 };
                     blit(&mut cv, &sp.tick, tx, ty, unit, sc, (255, 255, 255), a * out * hd);
                 }
-                // reverse arrows: one at each end that still has a repeat ahead; pulse 1.3 -> 1 every 300 ms from the arrow's appear time
-                // ease out on new-style skins, else linear with the rotation swinging angle ± π/32
-                let k = if t <= sl.start { 0 } else { pass_of(t) };
-                for r in k..(sl.slides - 1).min(k + 2) {
-                    let (end_pt, prev_pt) = if r % 2 == 0 { (sl.path[sl.path.len() - 1], sl.path[sl.path.len().saturating_sub(2)]) } else { (sl.path[0], sl.path[1.min(sl.path.len() - 1)]) };
-                    let (ax, ay) = at(end_pt.0 + off, end_pt.1 + off);
+                // one end circle per pass (+ a reverse arrow on all but the last), later passes behind: the arrow (depth pass start - 1) is over its
+                // circle, a circle over the arrow of two passes later at the same end
+                let c = self.col(o, sp);
+                for r in (0..sl.slides).rev() {
+                    let (ap, e) = (appear(r), pass_end(r));
+                    let gone = end_gone(e, o.end, self.judged.follow.iter().filter(|f| f.0 == oi).map(|f| (f.1, f.2)), hidden);
+                    if t < ap || t >= gone { continue }
+                    // hit animation: scale 1 -> 1.4 (ease out) + fade 1 -> 0 over 240 ms from `e`
+                    let h = ((t - e) as f32 / 240.0).clamp(0.0, 1.0);
+                    let (hs, ha) = (1.0 + 0.4 * ease_out(h), 1.0 - h);
+                    // the pass end (`vector9`): path end on even passes, path start on odd ones; `vector10` = the other end of its last segment
+                    let n = sl.path.len();
+                    let (end_pt, prev_pt) = if r % 2 == 0 { (sl.path[n - 1], sl.path[n.saturating_sub(2)]) } else { (sl.path[0], sl.path[1.min(n - 1)]) };
+                    let (ex, ey) = at(end_pt.0 + off, end_pt.1 + off);
+                    // circle fade-in [appear, min(e, appear + 400)]; Hidden: the first fades out over [start - 0.6p, start - 0.3p], later ones are removed
+                    let ca = if hidden {
+                        let (h0, h1) = (o.start - (self.preempt as f64 * 0.6) as i32, o.start - (self.preempt as f64 * 0.3) as i32);
+                        if r == 0 { lerp(0.0, 1.0, ap, h0) * lerp(1.0, 0.0, h0, h1) } else { 0.0 }
+                    } else { lerp(0.0, 1.0, ap, (ap + 400).min(e)) } * ha;
+                    if ca > 0.0 {
+                        blit(&mut cv, &sp.tail.0, ex, ey, unit, hs, c, ca);
+                        if let Some(ov) = &sp.tail.1 { blit(&mut cv, ov, ex, ey, unit, hs, (255, 255, 255), ca) }
+                    }
+                    if r == sl.slides - 1 { continue }
+                    // reverse arrow: fade in over 150 ms (no Hidden fade), pulse 1.3 -> 1 per `arrow_phase`, ease out on
+                    // new-style skins, else linear with the rotation swinging angle + π/32 -> angle - π/32
                     let ang = (prev_pt.1 - end_pt.1).atan2(prev_pt.0 - end_pt.0);
-                    let ph = ((t - appear(r)).max(0) % 300) as f32 / 300.0;
+                    let ph = arrow_phase(ap, e, t);
                     let (pulse, ang) = if sp.new_style() { (1.3 - 0.3 * ease_out(ph), ang) } else { (1.3 - 0.3 * ph, ang + std::f32::consts::PI / 32.0 * (1.0 - 2.0 * ph)) };
-                    blit_rot(&mut cv, &sp.arrow, ax, ay, unit, pulse, ang, (255, 255, 255), lerp(0.0, 1.0, appear(r), appear(r) + 150) * rest);
+                    // built-in arrow on a combo colour with R+G+B > 600: black; else the first one is in the object's dim list: grey 195 until
+                    // it brightens to white over [start - 400, start - 300] (re-applied by the slider)
+                    let tint = if sp.arrow_builtin && c.0 as u32 + c.1 as u32 + c.2 as u32 > 600 { (0, 0, 0) }
+                        else if r == 0 { let v = lerp(195.0, 255.0, o.start - 400, o.start - 300) as u8; (v, v, v) } else { (255, 255, 255) };
+                    blit_rot(&mut cv, &sp.arrow, ex, ey, unit, if t >= e { hs } else { pulse }, ang, tint, lerp(0.0, 1.0, ap, ap + 150) * ha);
                 }
             }
             // head: plain circles use the result-driven values above; a slider head is visible until `start`, or plays the hit animation from its hit time
@@ -1311,6 +1347,23 @@ fn cursor_sprite(cv: &mut Canvas, sp: &Sprites, s: &Sp, pos: (f32, f32), ratio: 
 mod judgement_tests {
     use super::{hit_lighting_frame, star_frame};
     use super::judgement_frame;
+
+    #[test]
+    fn reverse_arrow_pulse_and_end() {
+        use super::{arrow_phase, end_gone};
+        // cycles from the appear time 100; the last one (700..850) is cut to 150 ms
+        assert_eq!(arrow_phase(100, 850, 50), 0.0);
+        assert_eq!(arrow_phase(100, 850, 250), 0.5);
+        assert_eq!(arrow_phase(100, 850, 775), 0.5);
+        assert_eq!(arrow_phase(100, 850, 900), 1.0);
+        // repeat at 1000, slider end 2000: tracked through it -> 240 ms hit animation; released at 1100 -> cut; untracked / Hidden -> gone at 1000
+        assert_eq!(end_gone(1000, 2000, [(500, 1500)].into_iter(), false), 1240);
+        assert_eq!(end_gone(1000, 2000, [(500, 1100)].into_iter(), false), 1100);
+        assert_eq!(end_gone(1000, 2000, [(500, 900), (1050, 2000)].into_iter(), false), 1000);
+        assert_eq!(end_gone(1000, 2000, [(500, 1500)].into_iter(), true), 1000);
+        // the end itself: the span closes when the slider is judged
+        assert_eq!(end_gone(2000, 2000, [(500, 2000)].into_iter(), false), 2240);
+    }
 
     #[test]
     fn ripples_on_new_presses() {
