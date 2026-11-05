@@ -4,7 +4,7 @@
 //! slider tracking, spinner, drain.
 //! Stepping is 1 ms of song time. Replay playback follows: clicks on a rising edge of any of the 4 key bits at
 //! the frame's time and position, the cursor lerps between frames. shortcuts: spinners run on a 60 fps (real time) virtual frame grid;
-//! old (<v8) break length, mania/taiko/catch, and the Auto mod's generated cursor are not modelled (Auto replays carry frames).
+//! old (<v8) break length and mania/taiko/catch are not modelled. Replay frames sharing a ms each get their own step.
 use crate::{difficulty::{self, difficulty_range as range}, score, slider::SliderInfo, stacking, Beatmap, Kind};
 
 pub const MISS: i32 = -131072;
@@ -639,52 +639,133 @@ fn calibrate(bm: &Beatmap, s: &Setup, mods: i32) -> (f64, f64, f64) {
     }
 }
 
-/// Perfect play (every circle on time, sliders followed, spinners spun) as replay input frames.
+/// stable's Auto replay (the std ruleset's frame generator), frame for frame: M1/M2 (bits 1/2) alternating on
+/// streams, eased moves at 16.67 ms (x rate) steps, sliders through the ball's Movement transforms, spinners on a radius-50 circle.
+/// Frames with equal times keep their insertion order (a circle's press and release share its start time).
+/// shortcut: stable skips objects ending before the replay's start time (0 for a fresh play, only later when Auto is turned on mid-play).
 pub fn auto_inputs(bm: &Beatmap, mods: i32) -> Vec<Input> {
     let s = setup(bm, mods);
-    let mut v: Vec<Input> = vec![];
-    for o in &s.objs {
-        let at = |t: i32| o.slider.as_ref().map_or(o.pos, |sl| { let p = sl.position_at(t); let off = o.stack as f32 * s.radius / 10.0; (p.0 - off, p.1 - off) });
-        if o.spinner {
-            // stable's Auto: enter at the tangent point of the radius-50 circle around (256,192) seen from the previous
-            // cursor position, then one frame per 16.67 ms (x rate) at angle -elapsed/20 (0.05 rad/ms real time, the spinner's velocity cap), M1 held;
-            // the cursor stays at the end position.
-            let rate = if mods & score::Mods::DOUBLE_TIME != 0 { 1.5 } else if mods & score::Mods::HALF_TIME != 0 { 0.75 } else { 1.0 };
-            let c = (256.0f32, 192.0f32);
-            let prev = v.last().map_or(c, |i| (i.x, i.y));
-            let (mut dx, mut dy) = (c.0 - prev.0, c.1 - prev.1);
-            let d = dx.hypot(dy);
-            let p0 = if d <= 50.0 {
-                if d > 0.0 { (c.0 - dx * 50.0 / d, c.1 - dy * 50.0 / d) } else { (c.0, c.1 - 50.0) }
-            } else {
-                let a = (50.0 / d).asin();
-                dx = dx * a.cos() - dy * a.sin();
-                dy = dx * a.sin() + dy * a.cos(); // uses the already-rotated x, as stable does
-                let (n, k) = (dx.hypot(dy), (d * d - 2500.0).sqrt());
-                (prev.0 + dx / n * k, prev.1 + dy / n * k)
-            };
-            let a0 = if p0 == c { 0.0 } else { (p0.1 - c.1).atan2(p0.0 - c.0) };
-            let at = |t: f32| { let a = -((t - o.start as f32) / rate) / 20.0 + a0; (c.0 + 50.0 * a.cos(), c.1 + 50.0 * a.sin()) };
-            v.push(Input { t: o.start - 12, x: p0.0, y: p0.1, keys: 0 });
-            v.push(Input { t: o.start, x: p0.0, y: p0.1, keys: 1 });
-            let step = (1000.0 / 60.0) * rate;
-            let mut t = o.start as f32 + step;
-            while t < o.end as f32 { let p = at(t); v.push(Input { t: t as i32, x: p.0, y: p.1, keys: 1 }); t += step }
-            let p = at(o.end as f32);
-            v.push(Input { t: o.end, x: p.0, y: p.1, keys: 1 });
-            v.push(Input { t: o.end + 1, x: p.0, y: p.1, keys: 0 });
-            continue;
+    if s.objs.is_empty() { return vec![] }
+    // (song ms per real ms) and (real ms per song ms)
+    let to_song = |x: f64| if mods & score::Mods::DOUBLE_TIME != 0 { x * 1.5 } else if mods & score::Mods::HALF_TIME != 0 { x * 0.75 } else { x };
+    let to_real = |x: f64| if mods & score::Mods::DOUBLE_TIME != 0 { x / 1.5 } else if mods & score::Mods::HALF_TIME != 0 { x / 0.75 } else { x };
+    // (Vector2): times narrowed to float
+    let interp = |a: (f32, f32), b: (f32, f32), t: f64, t0: f64, t1: f32, e: i32| {
+        let (n, d) = ((t - t0) as f32, (t1 as f64 - t0) as f32);
+        if d == 0.0 || n == 0.0 { return a }
+        let f = |a: f32, b: f32| crate::storyboard::ease(e, n as f64, a as f64, (b - a) as f64, d as f64) as f32;
+        (f(a.0, b.0), f(a.1, b.1))
+    };
+    // List.Insert at the end of the run of equal times
+    let insert = |l: &mut Vec<Input>, f: Input| { let i = l.partition_point(|x| x.t <= f.t); l.insert(i, f) };
+    let len = |v: (f32, f32)| (v.0 * v.0 + v.1 * v.1).sqrt();
+    let frame = |t: i32, p: (f32, f32), keys: i32| Input { t, x: p.0, y: p.1, keys };
+    // Autopilot generates the cursor with delayed moves and InOutCubic
+    let delayed = mods & score::Mods::RELAX2 != 0;
+    let easing = if delayed { 8 } else { 1 };
+    let first = s.objs[0].start;
+    let mut l = vec![];
+    insert(&mut l, frame(-100000, (256.0, 500.0), 0));
+    insert(&mut l, frame(first - 1500, (256.0, 500.0), 0));
+    insert(&mut l, frame(first - 1000, (256.0, 192.0), 0));
+    let step = to_song(1000.0 / 60.0) as f32;
+    let centre = (256.0f32, 192.0f32);
+    let wait = to_song(100.0) as i32;
+    let [_, w100, w50] = s.w;
+    let mut alt = 0;
+    for (i, o) in s.objs.iter().enumerate() {
+        if o.end < 0 { continue }
+        let off = o.stack as f32 * s.radius / 10.0;
+        let moves: Vec<_> = o.slider.as_ref().map_or(vec![], |sl| sl.movements().map(|(a, b, t0, t1)| ((a.0 - off, a.1 - off), (b.0 - off, b.1 - off), t0, t1)).collect());
+        let end_pos = moves.last().map_or(o.pos, |m| m.1);
+        if delayed && i > 0 {
+            let p = &s.objs[i - 1];
+            let p_off = p.stack as f32 * s.radius / 10.0;
+            let p_end = p.slider.as_ref().and_then(|sl| sl.movements().last()).map_or(p.pos, |m| (m.1 .0 - p_off, m.1 .1 - p_off));
+            // (lead before this object, wait after the previous one)
+            if let Some((w, h)) = [(400, w50), (w50, w50), (w100, w100)].into_iter().find(|&(w, h)| o.start - w > p.end + h + 50) {
+                if !p.spinner && o.start - p.end < 1000 { insert(&mut l, frame(p.end + h, p_end, 0)) }
+                if !o.spinner { insert(&mut l, frame(o.start - w, o.pos, 0)) }
+            }
         }
-        v.push(Input { t: o.start - 12, x: o.pos.0, y: o.pos.1, keys: 0 });
-        v.push(Input { t: o.start, x: o.pos.0, y: o.pos.1, keys: 1 });
-        let mut t = o.start;
-        while t < o.end { t = (t + 8).min(o.end); let p = at(t); v.push(Input { t, x: p.0, y: p.1, keys: 1 }); }
-        let p = at(o.end);
-        v.push(Input { t: o.end + 1, x: p.0, y: p.1, keys: 0 });
+        let mut target = o.pos;
+        let mut ease = easing;
+        let mut dir = -1.0f32;
+        if o.spinner {
+            let last = *l.last().unwrap();
+            target = (last.x, last.y);
+            let mut v = (centre.0 - target.0, centre.1 - target.1);
+            let d = len(v);
+            let k = ((d * d - 2500.0) as f64).sqrt() as f32;
+            if !(d > 50.0) {
+                target = if d > 0.0 { let f = 50.0 / d; (centre.0 - v.0 * f, centre.1 - v.1 * f) } else { (centre.0, centre.1 - 50.0) };
+            } else {
+                let a = (50.0 / d).asin() as f32;
+                dir = if !(a > 0.0) { 1.0 } else { -1.0 };
+                let (c, sn) = ((a as f64).cos() as f32, (a as f64).sin() as f32);
+                v.0 = v.0 * c - v.1 * sn;
+                v.1 = v.0 * sn + v.1 * c; // uses the already-rotated x, as stable does
+                let n = 1.0 / len(v);
+                v = (v.0 * n * k, v.1 * n * k);
+                target = (target.0 + v.0, target.1 + v.1);
+                ease = 2;
+            }
+        }
+        {
+            let mut from = *l.last().unwrap();
+            let at = o.start - (s.preempt - wait).max(0);
+            if at > from.t { from = Input { t: at, ..from }; insert(&mut l, from) }
+            let p0 = (from.x, from.y);
+            let real = to_real((o.start - from.t) as f64);
+            if real > 0.0 && (len((p0.0 - target.0, p0.1 - target.1)) as f64 > s.radius as f64 * (1.5 + 100.0 / real) || real >= 266.0) {
+                let mut t = from.t as f32 + step;
+                while t < o.start as f32 { insert(&mut l, frame(t as i32, interp(p0, target, t as f64, from.t as f64, o.start as f32, ease), from.keys)); t += step }
+                alt = 0;
+            } else {
+                alt += 1;
+            }
+        }
+        let mut btn = if alt % 2 == 0 { 1 } else { 2 };
+        let mut press = frame(o.start, target, btn);
+        let mut release = frame(o.end + o.spinner as i32, end_pos, 0);
+        // still holding through an earlier slider / spinner: press the other button, drop the earlier object's frames this one covers
+        if let Some(k) = l.partition_point(|x| x.t <= press.t).checked_sub(1) {
+            let held = l[k].keys;
+            if held != 0 {
+                if held == btn { btn = 3 & !btn; press.keys = btn }
+                let k2 = l.partition_point(|x| x.t <= release.t);
+                if k + 1 < l.len() { l.drain(k + 1..k + 1 + k2.saturating_sub(k + 1)); }
+                let n = l.len();
+                for j in k + 1..n { if j < n - 1 || l[j].keys == held { l[j].keys = btn } }
+            }
+        }
+        insert(&mut l, press);
+        if o.spinner {
+            let v = (target.0 - centre.0, target.1 - centre.1);
+            let a0 = if len(v) == 0.0 { 0.0 } else { (v.1 as f64).atan2(v.0 as f64) as f32 };
+            let at = |el: f64| { let a = (to_real(el) as f32 * dir / 20.0 + a0) as f64; (centre.0 + (a.cos() * 50.0) as f32, centre.1 + (a.sin() * 50.0) as f32) };
+            let mut t = o.start as f32 + step;
+            while t < o.end as f32 { insert(&mut l, frame(t as i32, at((t - o.start as f32) as f64), btn)); t += step }
+            let p = at((o.end - o.start) as f64);
+            insert(&mut l, frame(o.end, p, btn));
+            (release.x, release.y) = p;
+        } else if o.slider.is_some() {
+            let mut last = 0;
+            for &(a, b, t0, t1) in &moves {
+                if last != 0 && ((t1 - last) as f32) < step { continue }
+                if (t1 - t0) as f32 > step * 2.0 {
+                    let mut t = t0 as f32 + step;
+                    while t < t1 as f32 { insert(&mut l, frame(t as i32, interp(a, b, t as f64, t0 as f64, t1 as f32, 0), btn)); t += step }
+                } else {
+                    insert(&mut l, frame(t0, a, btn));
+                    last = t0;
+                }
+            }
+            insert(&mut l, frame(o.end, end_pos, btn));
+        }
+        if l.last().unwrap().t <= release.t { insert(&mut l, release) }
     }
-    v.sort_by_key(|i| i.t);
-    v.dedup_by(|b, a| a.t == b.t && { *a = *b; true });
-    v
+    l
 }
 
 /// Judge a play. `inputs` must be sorted by time (song ms). Key bits as in .osr: M1=1 M2=2 K1=4 K2=8.
@@ -705,7 +786,7 @@ pub struct Session {
     r: Run, drain: Vec<(i32, i32, f64)>, rate: f64, mods: i32,
     inputs: Vec<Input>, k: usize, prev_keys: i32,
     /// inputs are a recorded replay (frames only where stable recorded them) rather than live polling
-    replay: bool,
+    pub replay: bool,
     /// next step to run
     t: i32,
     pub t_start: i32,
@@ -748,17 +829,22 @@ impl Session {
         let inputs = &self.inputs;
         while self.t < t_to && r.fail.is_none() {
             let t = self.t;
-            self.t += 1;
             let mut pressed = false;
             let prev_keys = self.prev_keys;
             let mut frame_pos = None;
+            // replay frames sharing this ms each get their own update: playback takes one frame per update and sets the clock to its time,
+            // e.g. Auto's press + release at a circle's start, hold + release at a slider's end
+            let mut split = false;
             while self.k < inputs.len() && inputs[self.k].t <= t {
                 // rising edge of any of the four key bits is a click (each of M1/K1/M2/K2 is edge-detected)
                 if inputs[self.k].keys & !self.prev_keys & 15 != 0 { pressed = true }
                 self.prev_keys = inputs[self.k].keys;
                 frame_pos = Some((inputs[self.k].x, inputs[self.k].y));
                 self.k += 1;
+                split = self.replay && inputs[self.k - 1].t == t && inputs.get(self.k).is_some_and(|i| i.t == t);
+                if split { break }
             }
+            if !split { self.t += 1 }
             let k = self.k;
             let clamp = |v: (f32, f32)| (v.0.clamp(-500.0, 1000.0), v.1.clamp(-500.0, 1000.0));
             let cur = clamp(if let (true, Some(p)) = (pressed, frame_pos) { p } else if k == 0 { inputs.first().map_or((0.0, 0.0), |i| (i.x, i.y)) } else if k >= inputs.len() { let i = inputs[k - 1]; (i.x, i.y) } else {
@@ -908,6 +994,18 @@ mod tests {
         assert!(j.events.iter().all(|e| e.code >= 0), "{:?}", j.events);
         assert_eq!(j.combo_at(i32::MAX).0, 2 + 1 + 1 + 1); // circle, circle, slider head, slider end point, spinner (the slider's final 300 does not add combo)
         assert!(j.hp_at(7000) > 150.0);
+    }
+
+    #[test]
+    fn auto_frames_as_stable() {
+        let bm = map("100,100,2000,5,0,0:0:0:0:\n110,100,2100,1,0,0:0:0:0:", "");
+        let f = auto_inputs(&bm, 0);
+        let i = |t, x, y, keys| Input { t, x, y, keys };
+        assert_eq!(f[..4], [i(-100000, 256.0, 500.0, 0), i(500, 256.0, 500.0, 0), i(1000, 256.0, 192.0, 0), i(1500, 256.0, 192.0, 0)]);
+        // eased move in 16.67 ms steps, press + release at the same ms; the close follow-up alternates to M2 without moving frames
+        assert_eq!(f[5].t, 1533);
+        assert_eq!(f[f.len() - 4..], [i(2000, 100.0, 100.0, 1), i(2000, 100.0, 100.0, 0), i(2100, 110.0, 100.0, 2), i(2100, 110.0, 100.0, 0)]);
+        assert_eq!(judge(&bm, 0, &f).events.iter().filter(|e| e.code & H300 != 0).count(), 2);
     }
 
     #[test]

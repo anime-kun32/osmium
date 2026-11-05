@@ -1011,6 +1011,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut sched = osm_audio::Scheduler::new(&bm);
     // OSM_PLAY_AUTO=1: perfect-play inputs instead of the mouse (smoke test / demo); a replay's recorded inputs likewise
     let auto = replay.filter(|r| !r.is_empty()).or_else(|| generated.then(|| osm_beatmap::judge::auto_inputs(&bm, mods)));
+    // played back frame by frame like stable's replay playback (the judge takes each frame at its time)
+    if let Some(au) = &auto { session.replay = true; for &f in au { session.push(f) } }
     let (mut last_in, mut last_loops) = ((f32::NAN, f32::NAN, 0, i32::MIN), Instant::now());
     let (mut done, mut fail): (bool, Option<Fail>) = (false, None);
     // combo-burst / combo-break sounds: events scanned, bursts played, next `comboburst-N`
@@ -1210,17 +1212,6 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let (x, y) = Scene::screen_to_field(mx, my, w, h);
         let keys = if ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) { 0 } else { win.mouse_buttons() } | (win.is_xna_down(left) as i32) * 5 | (win.is_xna_down(right) as i32) * 10
             | (win.is_xna_down(smoke) as i32) * 16; // replay frame bit 16 = Smoke
-        let (x, y, keys) = if let Some(au) = &auto {
-            let i = au.partition_point(|f| f.t <= t);
-            let r = if i == 0 { (au[0].x, au[0].y, 0) } else if i == au.len() { (au[i - 1].x, au[i - 1].y, au[i - 1].keys) } else {
-                let (p, q) = (au[i - 1], au[i]);
-                let f = (t - p.t) as f32 / (q.t - p.t).max(1) as f32;
-                (p.x + (q.x - p.x) * f, p.y + (q.y - p.y) * f, p.keys)
-            };
-            // the generated taps last 1 ms: hold any key that was down in the last 25 ms so the ~5 ms input poll cannot miss it
-            let held = if generated { au[au.partition_point(|f| f.t < t - 25)..i].iter().fold(0, |k, f| k | f.keys) } else { 0 };
-            (r.0, r.1, r.2 | held)
-        } else { (x, y, keys) };
         // input is recorded from the song's start (the cursor is drawn from it), judging only from `t_start`
         // an input frame whenever the mouse / keys changed, plus a heartbeat so the cursor lerp never runs far ahead of a stale frame.
         // Not before the start: song time stands still there, so the frames would pile up at one time and pop out as one trail when the clock moves.
@@ -1234,7 +1225,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             }
         }
         // still recorded after a fail (judging stopped there) so the key overlay follows the keys like stable's, which polls the live input
-        if started && (!done || fail.is_some()) && ((x, y, keys) != (last_in.0, last_in.1, last_in.2) || t - last_in.3 >= 8) {
+        if started && auto.is_none() && (!done || fail.is_some()) && ((x, y, keys) != (last_in.0, last_in.1, last_in.2) || t - last_in.3 >= 8) {
             session.push(Input { t: t.max(last_in.3), x, y, keys });
             last_in = (x, y, keys, t.max(last_in.3));
         }
