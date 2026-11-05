@@ -1716,8 +1716,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // (Cinema goes back to song select)
             else if done && fail.is_none() && t >= session.t_end - 500 + 3000 && t >= sb.end - 500 { to_rank = !cinema; ctx.fade_out(true) }
             else if esc && last_pause.is_some_and(|p| (t as f64) - p < 1000.0) {
+                // a bottom-right notification (dark red, 100 ms per character)
                 let s = ctx.opts.borrow().l("Player_WaitBeforePausing");
-                ctx.notice.borrow_mut().show(&s, 100.0 * s.len() as f64, now, h as f32);
+                ctx.notes.borrow_mut().show_default(&s, now, h as f32);
             } else if esc && started {
                 // the music channel pauses, `pause-loop` starts
                 paused_at = Some(music_time(&engine).max(floor));
