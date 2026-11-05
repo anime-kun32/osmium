@@ -1351,6 +1351,8 @@ impl SongSelect {
         }
         self.draw_info(&mut cv, now);
         self.draw_search_text(&mut cv, now, vw);
+        // the "Group" / "Sort" labels (depth 0.86) are under the tabs (0.87)
+        self.draw_drop_labels(&mut cv, vw);
         self.draw_tabs(&mut cv, now, vw);
         // scrollbar (moved): 3 wide at the right edge, track y 73..403 black α128, thumb 20 high at 73 + 310·progress
         let f = if range > 0.0 { (self.scroll / range).clamp(0.0, 1.0) as f32 } else { 0.0 };
@@ -1507,8 +1509,8 @@ impl SongSelect {
 
     /// Dropdown headers: (0,0,0,128) box with corners rounded 5 (× H/768 px) and a 1 px border (Group / Sort: their
     /// label colour / 1.2, ranking (31,184,255,180)), 13 pt text (ranking 14), FontAwesome chevron_down 14 centred
-    /// at (width − 8, 8); hovered, the box takes the hover colour (Group / Sort: the label colour, ranking (187,17,119)). Labels "Group" /
-    /// "Sort" 22 pt BottomRight at (box x, 40). The ranking shows `rank` (Local again after every leaderboard load offline).
+    /// at (width − 8, 8); hovered, the box takes the hover colour (Group / Sort: the label colour, ranking (187,17,119)).
+    /// The ranking shows `rank` (Local again after every leaderboard load offline).
     fn draw_drops(&mut self, cv: &mut Canvas, _now: f64, vw: f32) {
         let r = cv.h as f32 / 480.0;
         let boxes = self.drop_boxes(vw, cv.h as f32);
@@ -1517,13 +1519,20 @@ impl SongSelect {
         let items = [("SongSelection_Group", GROUP_BLUE, group, 13.0, GROUP_BLUE.map(|c| c / 1.2), 1.0),
             ("SongSelection_Sort", SORT_GREEN, sort, 13.0, SORT_GREEN.map(|c| c / 1.2), 1.0),
             ("", [187.0, 17.0, 119.0], rank, 14.0, [31.0, 184.0, 255.0], 180.0 / 255.0)];
-        for (j, ((x, y, bw), (label, col, text, size, border, ba))) in boxes.into_iter().zip(items).enumerate() {
-            if !label.is_empty() { self.text(cv, &self.l(label), 22.0, false, x, 40.0, (1.0, 1.0), col, 1.0) }
+        for (j, ((x, y, bw), (_, col, text, size, border, ba))) in boxes.into_iter().zip(items).enumerate() {
             let (bg, a) = if self.ui_hov[5 + j].0 { (col, 1.0) } else { ([0.0; 3], 128.0 / 255.0) };
             crate::options::rrect(cv, x, y, x + bw + 2.0, y + 15.0, [crate::options::RAD; 4], bg.map(|c| c as u8), a, r);
             crate::options::rrect_line(cv, x, y, x + bw + 2.0, y + 15.0, [crate::options::RAD; 4], 1.0, border.map(|c| c as u8), ba, r);
             self.text(cv, &self.l(text), size, false, x + 2.0, y, (0.0, 0.0), WHITE, 1.0);
             self.text_in(cv, Face::Awesome, "\u{f078}", 14.0, x + bw - 8.0, y + 8.0, (0.5, 0.5), WHITE, 1.0);
+        }
+    }
+
+    /// Labels "Group" / "Sort" 22 pt BottomRight at (their dropdown's x, 40).
+    fn draw_drop_labels(&mut self, cv: &mut Canvas, vw: f32) {
+        let boxes = self.drop_boxes(vw, cv.h as f32);
+        for ((x, _, _), (label, col)) in boxes.into_iter().zip([("SongSelection_Group", GROUP_BLUE), ("SongSelection_Sort", SORT_GREEN)]) {
+            self.text(cv, &self.l(label), 22.0, false, x, 40.0, (1.0, 1.0), col, 1.0)
         }
     }
 
