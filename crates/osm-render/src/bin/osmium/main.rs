@@ -1700,7 +1700,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     if to_rank && win.is_open() {
         // the music plays on under the ranking screen
         use osm_render::ranking::Action;
-        match run_ranking(win, ctx, &bm, map_path, &j, replaying, &engine) {
+        // Auto plays as a replay in stable (replay mode on, score by "osu!"), so its result shows as a watched replay's
+        match run_ranking(win, ctx, &bm, map_path, &j, replaying || generated, generated, &engine) {
             Action::Retry => return true,
             Action::Replay => { let inputs = j.inputs.clone(); drop(engine); return game(win, ctx, map_path, Some(inputs)) }
             _ => return false,
@@ -1710,8 +1711,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     retry && win.is_open()
 }
 
-/// The ranking screen after a completed play (`replaying`: of a watched replay). Returns how it was left.
-fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path: &Path, j: &osm_beatmap::judge::Judged, replaying: bool, music: &osm_audio::Engine) -> osm_render::ranking::Action {
+/// The ranking screen after a completed play (`replaying`: of a watched replay; `auto`: an Auto play). Returns how it was left.
+fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path: &Path, j: &osm_beatmap::judge::Judged, replaying: bool, auto: bool, music: &osm_audio::Engine) -> osm_render::ranking::Action {
     close_options(ctx);
     use osm_render::ranking::{self, Action, Ranking, Score};
     let mods = ctx.mods.get();
@@ -1723,7 +1724,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     s.creator = m("Creator");
     let o = ctx.opts.borrow();
     // shortcut: offline name = cfg Username, else "Guest" (stable takes the logged-in user's)
-    s.player = o.cfg.str("Username").filter(|u| !u.trim().is_empty()).unwrap_or("Guest").to_string();
+    s.player = if auto { "osu!".to_string() } else { o.cfg.str("Username").filter(|u| !u.trim().is_empty()).unwrap_or("Guest").to_string() };
     s.date = ranking::date_string(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64));
     // background darkness from the end of play: the outro counts as a break (PlayBg's break level)
     let level = o.cfg.num("DimLevel", 80.0).clamp(0.0, 100.0);
