@@ -1036,8 +1036,13 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     result
 }
 
-/// "Artist - Title [Version]"
-fn display_name(d: &osm_render::select::Diff) -> String { format!("{} - {} [{}]", d.artist, d.title, d.version) }
+/// The beatmapset's name: "Artist - Title", just the title without an artist, the .osu file
+/// name without either. No difficulty: "… [Version]" is built separately.
+fn display_name(d: &osm_render::select::Diff) -> String {
+    if !d.artist.is_empty() { format!("{} - {}", d.artist, d.title) }
+    else if !d.title.is_empty() { d.title.clone() }
+    else { d.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned()) }
+}
 
 /// Beatmap options. shortcut: always the full list (stable drops the last three when its flag is off,
 /// not traced; true in plain song select).
@@ -1699,4 +1704,17 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     };
     ctx.music_cap.set(100.0);
     act
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn display_name_is_the_set() {
+        let mut d = osm_render::select::Diff { artist: "A".into(), title: "T".into(), version: "Hard".into(), path: "x/y [Hard].osu".into(), ..Default::default() };
+        assert_eq!(super::display_name(&d), "A - T");
+        d.artist.clear();
+        assert_eq!(super::display_name(&d), "T");
+        d.title.clear();
+        assert_eq!(super::display_name(&d), "y [Hard].osu");
+    }
 }
