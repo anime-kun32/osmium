@@ -81,6 +81,12 @@ impl X11 {
         if rawlog() { eprintln!("rawlog: XI2 raw motion selected: {raw}") }
         Some(Self { conn, win, atom, raw, devs: HashMap::new(), last: (0.5, 0.5) })
     }
+    /// The pointer relative to the window (X's last known position; may be outside it).
+    fn pointer(&self) -> Option<(f32, f32)> {
+        use x11rb::protocol::xproto::ConnectionExt;
+        let r = self.conn.query_pointer(self.win).ok()?.reply().ok()?;
+        r.same_screen.then_some((r.win_x as f32, r.win_y as f32))
+    }
     fn select_raw(conn: &x11rb::rust_connection::RustConnection, win: u32) -> Option<()> {
         use x11rb::protocol::{xinput::{ConnectionExt as _, Device, EventMask, XIEventMask}, xproto::ConnectionExt as _};
         // 2.1+: raw events keep coming while a pointer grab (our confine) is active; 2.0 clients lose them
@@ -173,6 +179,9 @@ impl State {
         // stable's game form starts at Opacity 0; mapped only after that so it never flashes opaque
         #[cfg(target_os = "linux")]
         { self.x11 = X11::new(&window); if let Some(x) = &self.x11 { x.set(0.0); if window.fullscreen().is_some() { x.fullscreen() } } }
+        // stable always knows the cursor (it polls the OS position); winit only reports it on motion, so start from the X pointer
+        #[cfg(target_os = "linux")]
+        if let Some(p) = self.x11.as_ref().and_then(X11::pointer) { (self.mouse, self.os) = (p, p) }
         window.set_visible(true); // mapping is async: the cursor is confined on `Focused`
         self.gl = Some(Gl { window, surface, ctx });
         Ok(())
@@ -361,10 +370,15 @@ impl Window {
     pub fn get_size(&self) -> (usize, usize) { self.st.gl.as_ref().map_or((0, 0), |g| { let s = g.window.inner_size(); (s.width as usize, s.height as usize) }) }
     /// Cursor position in window pixels.
     pub fn get_mouse_pos(&self) -> (f32, f32) { self.st.mouse }
-    /// Move the OS cursor, only while the window is focused and the pointer inside it.
+    /// Move the OS cursor, only while the window is focused and the cursor inside it.
     /// Wayland refuses to warp the pointer: no-op there.
     pub fn set_mouse_pos(&mut self, p: (f32, f32)) {
-        let Some(g) = self.st.gl.as_ref().filter(|_| self.st.focused && self.st.inside) else { return };
+        // "inside" is stable's client-rect test of the cursor position, not enter/leave events: a pointer resting on the
+        // window as it maps may get no `CursorEntered` until it moves, and the warp was skipped
+        let (w, h) = self.st.size();
+        let inside = (0.0..w).contains(&self.st.mouse.0) && (0.0..h).contains(&self.st.mouse.1);
+        if rawlog() { eprintln!("rawlog: warp to {p:?} focused {} inside {inside} (game cursor {:?})", self.st.focused, self.st.mouse) }
+        let Some(g) = self.st.gl.as_ref().filter(|_| self.st.focused && inside) else { return };
         if g.window.set_cursor_position(winit::dpi::PhysicalPosition::new(p.0.round() as f64, p.1.round() as f64)).is_ok() { (self.st.mouse, self.st.warp) = (p, Some(p)) }
     }
     pub fn get_mouse_down(&self, b: MouseButton) -> bool { self.st.buttons.contains(&b) }
