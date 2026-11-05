@@ -888,8 +888,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     scene.key_overlay = ctx.opts.borrow().cfg.bool("KeyOverlay", false) || replay.is_some() || mods & (0x800 | 0x400000) != 0;
 
     // render thread: always draws the latest snapshot it was handed
-    // (results, song time, fail-animation ticks, bloom renderer on)
-    let slot: Arc<Mutex<Option<(osm_beatmap::judge::Judged, i32, f32, bool, (f32, f32))>>> = Arc::default();
+    // (results, song time, fail-animation ticks, bloom renderer on, layer alphas, game clock + wall ms)
+    let slot: Arc<Mutex<Option<(osm_beatmap::judge::Judged, i32, f32, bool, (f32, f32), (osm_render::skinned::GameClock, f64))>>> = Arc::default();
     let (tx, rx) = mpsc::channel::<osm_render::draw::Canvas>();
     // current window size, read by the render thread (resizing re-renders at the new size instead of stretching)
     let size = Arc::new((AtomicUsize::new(w), AtomicUsize::new(h)));
@@ -937,9 +937,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if board_load.is_none() { board_ready_r.store(true, Relaxed) }
         while !quit_r.load(Relaxed) {
             if board_load.as_ref().is_some_and(|h| h.is_finished()) { bg.sb = board_load.take().unwrap().join().ok(); board_ready_r.store(true, Relaxed) }
-            let Some((j, t, fail, bloom, layers)) = slot_r.lock().unwrap().take() else { std::thread::sleep(Duration::from_millis(1)); continue };
+            let Some((j, t, fail, bloom, layers, clock)) = slot_r.lock().unwrap().take() else { std::thread::sleep(Duration::from_millis(1)); continue };
             scene.update(j);
             scene.layers = layers;
+            scene.clock = Some(clock);
             bg.set_level(f64::from_bits(dim_r.load(Relaxed)), no_fun);
             bg.loaded = load_done_r.load(Relaxed);
             if let Some(b) = bg.sb.as_mut() {
@@ -988,6 +989,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let (mut started, mut loaded_at): (bool, Option<f64>) = (false, None);
     // Player layer alphas (playfield, scorebar), both 0 at load, and the wall ms they were last stepped at
     let (mut layers, mut layers_t) = ((0.0f32, 0.0f32), now0);
+    // song time -> wall ms since the start (stable's game clock runs the smoke through pauses and at real speed under DT/HT)
+    let mut gclock = osm_render::skinned::GameClock::default();
     // The previous track's volume drops 0.02 per 60 Hz frame (to 0.4 until loaded) and the song waits for it to reach 0
     // (~833 ms), so the drawer's title peeks after it closes. shortcut: volume assumed 1 and not audible (the port cuts the preview at Play)
     let (mut prev_vol, mut prev_t) = (1.0f64, now0);
@@ -1182,7 +1185,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 ctx.present(win, cv);
             }
             let mut sl = slot.lock().unwrap();
-            if sl.is_none() { *sl = Some((session.snapshot(&bm, true), t, fail_ticks, false, layers)) }
+            gclock.step(t, now, mods);
+            if sl.is_none() { *sl = Some((session.snapshot(&bm, true), t, fail_ticks, false, layers, (gclock.clone(), now))) }
             drop(sl);
             layers_t = now; // paused: the fades hold
             std::thread::sleep(Duration::from_millis(1));
@@ -1315,7 +1319,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         layers_t = now;
         {
             let mut sl = slot.lock().unwrap();
-            if sl.is_none() { *sl = Some((session.snapshot(&bm, true), t, fail_ticks, bloom, layers)) }
+            if started { gclock.step(t, now, mods) }
+            if sl.is_none() { *sl = Some((session.snapshot(&bm, true), t, fail_ticks, bloom, layers, (gclock.clone(), now))) }
         }
         if let Some(mut cv) = rx.try_iter().last() {
             // after the fail / the end the playfield stops taking input, but stable's cursor still follows the mouse: swap in the live one (keeping the bloom pass)

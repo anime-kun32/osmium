@@ -710,9 +710,13 @@ impl Scene {
         // under the objects: the layer order was not traced). shortcut: frames cycle in order (skin.ini ComboBurstRandom is not read)
         let vw = w as f32 / ratio;
         // cursor smoke: same layer, depth 0 (under the burst's 1); window px, scale 0.5 at the 0.625 sprite rule
+        let smoke_from = cv.cmds.len();
         if let Some(s) = &sp.smoke {
-            for (x, y, rot, a) in smoke(&self.judged.inputs, t, (s.img.w / s.scale as u32) as f32, ratio, at) { sprite(&mut cv, s, x, y, ratio, 0.625 * 0.5, rot, (255, 255, 255), a, true) }
+            let fallback;
+            let (clock, now) = match &self.clock { Some((c, now)) => (c, *now), None => { fallback = GameClock::song_rate(self.mods); (&fallback, fallback.game_at(t)) } };
+            for (x, y, rot, a) in smoke(&self.judged.inputs, clock, now, (s.img.w / s.scale as u32) as f32, ratio, at) { sprite(&mut cv, s, x, y, ratio, 0.625 * 0.5, rot, (255, 255, 255), a, true) }
         }
+        let smoke_end = cv.cmds.len();
         for (n, &(s, combo)) in self.combo_bursts().iter().enumerate().filter(|(_, b)| (b.0..b.0 + 1200).contains(&t)) {
             if let Some(star) = &sp.star2 { for (x, y, sc, a, rot) in burst_stars(s, combo, vw, t) { sprite(&mut cv, star, x * ratio, y * ratio, ratio, 0.625 * sc, rot, (255, 255, 255), a, false) } }
             let Some(b) = sp.bursts.get(n % sp.bursts.len().max(1)).filter(|_| self.combo_burst) else { continue };
@@ -1126,12 +1130,12 @@ impl Scene {
         for (cx, cy, c, f) in approaches { blit(&mut cv, &sp.approach, cx, cy, unit, f.approach_scale, c, f.approach_alpha) }
         fall.push((approaches_from..cv.cmds.len(), None));
         if fail > 0.0 {
-            let fade = [0..stars, fade_from..playfield_end, approaches_from..cv.cmds.len()];
+            let fade = [0..stars, smoke_from..smoke_end, fade_from..playfield_end, approaches_from..cv.cmds.len()];
             fail_fx(&mut cv.cmds, fail, &fall, &fade, oy, ratio);
         }
         // playfield layer alpha (Player, pushed to the hit-object manager): the fail animation's fade ranges are that layer
         if self.layers.0 < 1.0 {
-            for r in [0..stars, fade_from..playfield_end, approaches_from..cv.cmds.len()] {
+            for r in [0..stars, smoke_from..smoke_end, fade_from..playfield_end, approaches_from..cv.cmds.len()] {
                 for c in &mut cv.cmds[r] { if let Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= self.layers.0 } }
             }
         }
@@ -1304,32 +1308,70 @@ pub fn draw_cursor_inputs(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
     if let Some(mid) = &c.middle { cursor_sprite(cv, sp, mid, pos, ratio, 1.0, 0.0, 1.0) }
 }
 
-/// Cursor smoke (std ruleset), replayed from the input history on stable's 60 Hz update ticks. While the smoke bit (16)
-/// is held, each tick lays quads from the last one toward the cursor, `max(2, w * 0.625 * ratio / 4)` window px apart (none while the cursor stands still): alpha
-/// 0.6 -> 0 linear over 4 s, random rotation in [0, 10) turning by ±0.25 over 500 ms (ease out). Release, or a closed loop (> 50 quads, the last within 10 px of the
-/// first), re-fades every still-visible quad 1 -> 0 over 8 s (ease in), each 2 ms after the previous. Returns (window x, y, rotation, alpha), oldest first.
-/// shortcut: ticks run on song time (stable's on the game clock, so DT/HT change the fade speed here), and the walk starts ≤ 20 s back (strokes re-fading more
-/// than 6000 quads at once lose their tail); fine unless that shows.
-fn smoke(inp: &[judge::Input], t: i32, tex_w: f32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32)) -> Vec<(f32, f32, f32, f32)> {
-    struct Puff { x: f32, y: f32, s: i32, rot: f32, turn: f32, refade: Option<i32> }
+/// Song time -> game-clock ms (stable's sprite clock 0, which keeps running through pauses and ignores the mod rate; osmium's wall clock):
+/// segments (song ms, game ms, song ms per game ms) — the mod rate while the song plays, 0 while it stands still.
+#[derive(Clone, Debug, Default)]
+pub struct GameClock { segs: Vec<(i32, f64, f64)>, prev: i32 }
+
+impl GameClock {
+    /// The song clock at the mod rate, game time 0 at song time 0 (offline renders).
+    pub fn song_rate(mods: i32) -> Self { Self { segs: vec![(0, 0.0, osm_beatmap::score::to_rate(1.0, mods))], prev: 0 } }
+
+    /// One play-loop frame at song `t`, wall `now`: a new segment when the frame is more than 2 ms off the current one (pause, resume, skip,
+    /// the fail slow-down), standing still when the song did not move since the previous frame.
+    pub fn step(&mut self, t: i32, now: f64, mods: i32) {
+        if self.segs.last().is_none_or(|&(s0, g0, k)| (s0 as f64 + k * (now - g0) - t as f64).abs() > 2.0) {
+            self.segs.push((t, now, if !self.segs.is_empty() && t == self.prev { 0.0 } else { osm_beatmap::score::to_rate(1.0, mods) }));
+        }
+        self.prev = t;
+    }
+
+    /// Song ms at game ms `g` (the first segment's start before it).
+    pub fn song_at(&self, g: f64) -> i32 {
+        let Some(i) = self.segs.partition_point(|s| s.1 <= g).checked_sub(1) else { return self.segs.first().map_or(0, |s| s.0) };
+        let (s0, g0, k) = self.segs[i];
+        (s0 as f64 + k * (g - g0)).floor() as i32
+    }
+
+    /// Game ms at song ms `s` (the first moment the song was there).
+    pub fn game_at(&self, s: i32) -> f64 {
+        let Some(i) = self.segs.partition_point(|x| x.0 <= s).checked_sub(1) else { return self.segs.first().map_or(0.0, |x| x.1) };
+        // a segment that never reached `s` (cut short by the next one) ends where the next starts
+        let (s0, g0, k) = self.segs[i];
+        let g = if k == 0.0 { g0 } else { g0 + (s - s0) as f64 / k };
+        self.segs.get(i + 1).map_or(g, |n| g.min(n.1))
+    }
+}
+
+/// Cursor smoke (std ruleset), replayed from the input history on stable's 60 Hz update ticks of the game clock
+/// (`clock`, the frame at game ms `now`). While the smoke bit (16) is held, each tick lays quads from the last one toward the cursor,
+/// `max(2, w * 0.625 * ratio / 4)` window px apart (none while the cursor stands still): alpha 0.6 -> 0 linear over 4 s, random rotation in [0, 10)
+/// turning by ±0.25 over 500 ms (ease out). Release, or a closed loop (> 50 quads, the last within 10 px of the first), rewrites the fade of every
+/// still-visible quad to 1 -> 0 over 8 s (ease in) starting 2 ms after the previous one's; until its start a quad keeps the alpha it had (stable's update
+/// skips transforms that have not begun), so the re-lighting runs along the stroke from its oldest end. Returns (window x, y, rotation, alpha), oldest first.
+/// shortcut: the walk starts ≤ 20 s back (strokes re-fading more than 6000 quads at once lose their tail); fine unless that shows.
+fn smoke(inp: &[judge::Input], clock: &GameClock, now: f64, tex_w: f32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32)) -> Vec<(f32, f32, f32, f32)> {
+    struct Puff { x: f32, y: f32, s: f64, rot: f32, turn: f32, refade: Option<(f64, f32)> }
     const TICK: f64 = 1000.0 / 60.0;
     if inp.is_empty() { return vec![] }
     let held = |i: &judge::Input| i.keys & 16 != 0;
+    let fade = |p: &Puff, g: f64| 0.6 * (1.0 - linear(((g - p.s) / 4000.0) as f32));
     // start at an unheld frame so the stroke state (last quad, loop count) is right
-    let mut from = inp.partition_point(|i| i.t <= t - 20000);
+    let mut from = inp.partition_point(|i| i.t <= clock.song_at(now - 20000.0));
     while from > 0 && held(&inp[from - 1]) { from -= 1 }
     let (mut done, mut stroke, mut last) = (Vec::<Puff>::new(), Vec::<Puff>::new(), None::<(f32, f32)>);
-    let clear = |stroke: &mut Vec<Puff>, done: &mut Vec<Puff>, now: i32| {
-        let mut k = 0;
-        for mut p in stroke.drain(..).filter(|p| now < p.s + 4000) { p.refade = Some(now + k); k += 2; done.push(p) }
+    let clear = |stroke: &mut Vec<Puff>, done: &mut Vec<Puff>, g: f64| {
+        let mut k = 0.0;
+        for mut p in stroke.drain(..).filter(|p| g < p.s + 4000.0) { p.refade = Some((g + k, fade(&p, g))); k += 2.0; done.push(p) }
     };
     let mut j = from.saturating_sub(1);
-    for tick in (inp[j].t as f64 / TICK).ceil() as i64..=(t as f64 / TICK).floor() as i64 {
-        let now = (tick as f64 * TICK) as i32;
-        while j + 1 < inp.len() && inp[j + 1].t <= now { j += 1 }
-        if !held(&inp[j]) || inp[j].t > now { clear(&mut stroke, &mut done, now); last = None; continue }
+    for tick in (clock.game_at(inp[j].t) / TICK).ceil() as i64..=(now / TICK).floor() as i64 {
+        let g = tick as f64 * TICK;
+        let st = clock.song_at(g);
+        while j + 1 < inp.len() && inp[j + 1].t <= st { j += 1 }
+        if !held(&inp[j]) || inp[j].t > st { clear(&mut stroke, &mut done, g); last = None; continue }
         let cur = match inp.get(j + 1) {
-            Some(b) => { let a = &inp[j]; let f = (now - a.t) as f32 / (b.t - a.t).max(1) as f32; at(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f) }
+            Some(b) => { let a = &inp[j]; let f = (st - a.t) as f32 / (b.t - a.t).max(1) as f32; at(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f) }
             None => at(inp[j].x, inp[j].y),
         };
         let d = last.map_or(0.0, |l| ((cur.0 - l.0).powi(2) + (cur.1 - l.1).powi(2)).sqrt());
@@ -1340,17 +1382,17 @@ fn smoke(inp: &[judge::Input], t: i32, tex_w: f32, ratio: f32, at: impl Fn(f32, 
             for i in 0..n {
                 let f = i as f32 / n as f32;
                 let seed = (tick as u32).wrapping_mul(977) ^ (i as u32) << 20;
-                let p = Puff { x: from.0 + (cur.0 - from.0) * f, y: from.1 + (cur.1 - from.1) * f, s: now, rot: rnd(seed) * 10.0, turn: rnd(seed ^ 0x5bd1_e995) * 0.5 - 0.25, refade: None };
+                let p = Puff { x: from.0 + (cur.0 - from.0) * f, y: from.1 + (cur.1 - from.1) * f, s: g, rot: rnd(seed) * 10.0, turn: rnd(seed ^ 0x5bd1_e995) * 0.5 - 0.25, refade: None };
                 last = Some((p.x, p.y));
                 stroke.push(p);
             }
         }
-        if stroke.len() > 50 && last.is_some_and(|l| ((l.0 - stroke[0].x).powi(2) + (l.1 - stroke[0].y).powi(2)).sqrt() < 10.0) { clear(&mut stroke, &mut done, now) }
-        done.retain(|p| p.refade.is_some_and(|r| now < r + 8000));
+        if stroke.len() > 50 && last.is_some_and(|l| ((l.0 - stroke[0].x).powi(2) + (l.1 - stroke[0].y).powi(2)).sqrt() < 10.0) { clear(&mut stroke, &mut done, g) }
+        done.retain(|p| p.refade.is_some_and(|r| g < r.0 + 8000.0));
     }
     done.iter().chain(&stroke).filter_map(|p| {
-        let a = match p.refade { Some(r) => 1.0 - ease_in((t - r) as f32 / 8000.0), None => 0.6 * (1.0 - linear((t - p.s) as f32 / 4000.0)) };
-        (a > 0.0).then(|| (p.x, p.y, p.rot + p.turn * ease_out((t - p.s) as f32 / 500.0), a))
+        let a = match p.refade { Some((r, a0)) => if now < r { a0 } else { 1.0 - ease_in(((now - r) / 8000.0) as f32) }, None => fade(p, now) };
+        (a > 0.0).then(|| (p.x, p.y, p.rot + p.turn * ease_out(((now - p.s) / 500.0) as f32), a))
     }).collect()
 }
 
@@ -1445,22 +1487,40 @@ mod judgement_tests {
 
     #[test]
     fn smoke_strokes() {
+        use super::GameClock;
         let i = |t, x, keys| osm_beatmap::judge::Input { t, x, y: 0.0, keys };
         let id = |x: f32, y: f32| (x, y);
+        let c = GameClock::song_rate(0);
+        let smoke = |inp: &[osm_beatmap::judge::Input], t: i32| super::smoke(inp, &c, t as f64, 12.8, 2.0, id);
         // held 0..1000 moving 0 -> 100 px (1.67 px per tick, under the 4 px step of a 12.8 px texture at ratio 2): one quad per tick on the cursor
         let inp = [i(0, 0.0, 16), i(1000, 100.0, 16), i(1001, 100.0, 0)];
-        let held = super::smoke(&inp, 500, 12.8, 2.0, id);
+        let held = smoke(&inp, 500);
         assert!(held.len() == 30 && held.iter().all(|p| p.3 <= 0.6 && p.3 > 0.5));
         assert!(held.windows(2).all(|w| (w[1].0 - w[0].0 - 100.0 / 60.0).abs() < 0.1));
         // a 40 px jump in one tick: first quad at last + 4, then n = 40 / 4 quads lerped from there toward the cursor (4 + 3.6 i)
-        let jump = super::smoke(&[i(0, 0.0, 16), i(16, 0.0, 16), i(17, 40.0, 16)], 40, 12.8, 2.0, id);
+        let jump = smoke(&[i(0, 0.0, 16), i(16, 0.0, 16), i(17, 40.0, 16)], 40);
         assert_eq!(jump.iter().map(|p| p.0.round() as i32).collect::<Vec<_>>(), [0, 4, 8, 11, 15, 18, 22, 26, 29, 33, 36]);
-        // released at ~1000: re-fade from 1 (ease in over 8 s), all gone by 1000 + 8000 + 2 per quad
-        let after = super::smoke(&inp, 1020, 12.8, 2.0, id);
-        assert!(after.iter().all(|p| p.3 > 0.99));
-        assert!(super::smoke(&inp, 10000, 12.8, 2.0, id).is_empty());
+        // released at the 1016.7 tick: quad k keeps its alpha until 1016 + 2k, then 1 -> 0 (ease in) over 8 s; so 20 ms after the release the
+        // first 10 have re-lit and the rest still hold their 4 s fade value
+        let after = smoke(&inp, 1036);
+        assert!(after[..10].iter().all(|p| p.3 > 0.99) && after[10..].iter().all(|p| p.3 < 0.6), "{:?}", after.iter().map(|p| p.3).collect::<Vec<_>>());
+        assert!(smoke(&inp, 10000).is_empty());
         // never held: nothing
-        assert!(super::smoke(&[i(0, 0.0, 1), i(500, 50.0, 1)], 400, 12.8, 2.0, id).is_empty());
+        assert!(smoke(&[i(0, 0.0, 1), i(500, 50.0, 1)], 400).is_empty());
+    }
+
+    #[test]
+    fn game_clock_through_pause_and_rate() {
+        use super::GameClock;
+        let mut c = GameClock::default();
+        // DT (1.5 song ms per wall ms) from song 0 at wall 100; paused at song 1500 (wall 1100) until wall 3100, then playing again
+        for g in (100..=1100).step_by(5) { c.step((g - 100) * 3 / 2, g as f64, 64) }
+        for g in (1105..3100).step_by(5) { c.step(1500, g as f64, 64) }
+        for g in (3100..4000).step_by(5) { c.step(1500 + (g - 3100) * 3 / 2, g as f64, 64) }
+        // segments start where the drift passes 2 ms, so a few ms of slack after each change
+        assert_eq!((c.song_at(600.0), c.song_at(2000.0)), (750, 1500));
+        assert!((c.song_at(3600.0) - 2250).abs() <= 3);
+        assert!((c.game_at(750) - 600.0).abs() < 1.0 && (c.game_at(2250) - 3600.0).abs() < 4.0, "{c:?}");
     }
 
     #[test]

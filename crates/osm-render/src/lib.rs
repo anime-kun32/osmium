@@ -67,6 +67,8 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     /// Player layer alphas (playfield -> hit objects, scorebar -> health bar + pie), stepped in real time by
     /// `skinned::step_layer` (osmium); 1 for still renders
     pub layers: (f32, f32),
+    /// the game clock and its time this frame (osmium: wall ms), for the sprites stable runs on it (cursor smoke); None: song time / mod rate
+    pub clock: Option<(skinned::GameClock, f64)>,
     /// when a spinner holds combo bursts (`judge::spinner_spans`)
     spinner_spans: Vec<(i32, i32)>,
     /// `[Events]` breaks (section pass / fail; none on the tutorial)
@@ -144,7 +146,7 @@ impl Scene {
         let (results, head_hit, spins) = derive(objs.len(), &judged);
         let span = (objs.first().map_or(0, |o| o.start), objs.iter().map(|o| o.end).max().unwrap_or(0));
         let (kiai, kiai_beats) = kiai_timeline(bm, mods, span.1);
-        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, lead_in: -skip::song_start(bm, df.preempt, 0), layers: (1.0, 1.0), spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours,
+        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, lead_in: -skip::song_start(bm, df.preempt, 0), layers: (1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours,
             // countdown on when the key is missing (stable's default)
             warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, bm.general.get("Countdown").map_or(true, |c| c.trim() != "0")),
             bm_border: bm.colours.get("SliderBorder").copied(), bm_track: bm.colours.get("SliderTrackOverride").copied() }
