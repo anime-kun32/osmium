@@ -733,7 +733,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     close_options(ctx);
     win.set_title("osu!");
     let mut maps = menu::scan_maps(&ctx.inst.join("Songs"));
-    ctx.featured.get_or_init(|| featured::start(ctx.inst, !maps.is_empty()));
+    let had_maps = !maps.is_empty();
     let skin = ctx.skin();
     if ctx.menu_bg.get() == 0 { ctx.menu_bg.set(1 + (rng() % 7) as u32) }
     // a track change (after 5 s of game time), entering the menu again (the mode-change hook) or the
@@ -820,7 +820,11 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         // the background import finished: its new maps can play here (stable's menu picks from the live list)
         if ctx.poll_import(win, None) { maps = menu::scan_maps(&ctx.inst.join("Songs")) }
         let dropped = win.take_dropped();
-        if ctx.open_files(win, &dropped, Screen::Menu) == Goto::Select && !ctx.fading_out() { ctx.fade_out(false) }
+        let goto = ctx.open_files(win, &dropped, Screen::Menu);
+        if goto == Goto::Select && !ctx.fading_out() { ctx.fade_out(false) }
+        // first-run downloads, decided once: only when the menu is the session's first mode; a start-up file
+        // whose mode replaces it (song select here; it arrives as a drop on the first frame) means no downloads
+        ctx.featured.get_or_init(|| if goto == Goto::Select { None } else { featured::start(ctx.inst, had_maps) });
         let mouse = win.get_mouse_pos();
         ctx.opts.borrow_mut().beat = music_beat(track.as_ref(), engine.as_ref());
         let taken = ctx.volume(win, volume::Mode::Menu, &sfx, bank);
