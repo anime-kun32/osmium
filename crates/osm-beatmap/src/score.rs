@@ -26,13 +26,8 @@ pub fn difficulty_multiplier(hp: f32, od: f32, cs: f32, objects: i32, drain_secs
     v.round_ties_even() as i32
 }
 
-/// shortcut: drain time here = last object start - first object start (stable subtracts breaks, not parsed yet).
-pub fn drain_seconds(bm: &Beatmap) -> i32 {
-    match (bm.hit_objects.first(), bm.hit_objects.last()) {
-        (Some(a), Some(b)) => (b.time - a.time) / 1000,
-        _ => 0,
-    }
-}
+/// Stable's drain length: first object to last object minus the listed breaks, in whole seconds.
+pub fn drain_seconds(bm: &Beatmap) -> i32 { bm.drain_length }
 
 /// osu!/taiko ScoreV1 mod multiplier (relax = 0). With `score_v2` stable instead uses HR 1.1 / DT 1.2 and drops NF.
 pub fn mod_multiplier(mods: i32, score_v2: bool) -> f64 {
@@ -74,6 +69,7 @@ pub enum Grade { F, D, C, B, A, S, SH, X, XH }
 /// std accuracy as stable computes it: (50*n50 + 100*n100 + 300*n300) / (300 * (n300+n100+n50+miss)), f32.
 pub fn accuracy(n300: i32, n100: i32, n50: i32, miss: i32) -> f32 {
     let total = n300 + n100 + n50 + miss;
+    if total <= 0 { return 1.0; }
     (n50 * 50 + n100 * 100 + n300 * 300) as f32 / (total * 300) as f32
 }
 
@@ -116,6 +112,7 @@ mod tests {
     #[test]
     fn accuracy_grade_rate() {
         assert_eq!(accuracy(10, 0, 0, 0), 1.0);
+        assert_eq!(accuracy(0, 0, 0, 0), 1.0);
         assert!((accuracy(8, 1, 0, 1) - 2500.0 / 3000.0).abs() < 1e-6);
         assert_eq!(grade(10, 0, 0, 0, 0), Grade::X);
         assert_eq!(grade(10, 0, 0, 0, Mods::HIDDEN), Grade::XH);

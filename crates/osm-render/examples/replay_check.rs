@@ -8,8 +8,8 @@ use osm_beatmap::judge::{judge_with, Input, Opts};
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let r = osm_db::replay::parse_replay(&std::fs::read(&a[0]).expect("read replay")).expect("parse replay");
-    let bm = osm_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(&a[1]).expect("read map")));
     let s = &r.score;
+    let bm = osm_beatmap::parse_mods(&String::from_utf8_lossy(&std::fs::read(&a[1]).expect("read map")), s.mods & 0x10 != 0);
     // REPLAY_SHIFT=<ms>: shift every frame (experiment: which judging clock does stable use?)
     let shift: i64 = std::env::var("REPLAY_SHIFT").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let mut t = shift;

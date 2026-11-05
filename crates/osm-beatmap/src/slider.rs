@@ -24,9 +24,11 @@ fn sv_factor(tp: &TimingPoint) -> f64 {
 #[derive(Debug, Clone)]
 pub struct SliderInfo {
     pub start: i32,
+    /// Sum of the ball's per-segment, per-pass durations (float lengths, double running time), truncated: stable's end time.
     pub end_time: i32,
+    /// pass count, at least 1
     pub slides: i32,
-    /// pixel length from the .osu file
+    /// pixel length from the .osu file, or the curve's own length when the file says 0
     pub length: f64,
     /// px per second
     pub velocity: f64,
@@ -43,11 +45,11 @@ impl SliderInfo {
         let Kind::Slider { curve_type, points, slides, length, .. } = &o.kind else { return None };
         let (sm, tr) = (bm.difficulty.get("SliderMultiplier").copied().unwrap_or(1.4), bm.difficulty.get("SliderTickRate").copied().unwrap_or(1.0));
         let start = o.time;
+        let slides = (*slides).max(1);
         let bl = beat_length_at(&bm.timing_points, start as f64, true);
         let scoring = 100.0 * sm / tr;
         let velocity = if bl > 0.0 { scoring * tr * (1000.0 / bl) } else { scoring * tr };
-        let end_time = (length * bl * *slides as f64 * 0.01 / sm + start as f64).floor() as i32;
-        let path = curve::slider_path(*curve_type, (o.x, o.y), points, *length, bm.format_version);
+        let (path, length) = curve::slider_path_len(*curve_type, (o.x, o.y), points, *length, bm.format_version);
 
         let mut cum = Vec::with_capacity(path.len());
         let mut acc = 0.0;
@@ -57,19 +59,22 @@ impl SliderInfo {
         }
         let plen = acc;
 
-        // shortcut: sv factor taken from the last timing point at/before start; stable's lookup helper not read.
+        // the tick spacing takes the SV of the last control point (of either kind) at or before the start
         let sv = bm.timing_points.iter().rev().find(|t| t.time <= start as f64).or(bm.timing_points.first()).map_or(1.0, sv_factor);
         let mut tick_distance = if bm.format_version < 8 { scoring } else { scoring / sv };
-        if tick_distance > *length && *length > 0.0 { tick_distance = *length; }
+        if plen > 0.0 && tick_distance > length { tick_distance = length; }
 
-        let mut s = Self { start, end_time, slides: *slides, length: *length, velocity, tick_distance, path, cum, score_points: vec![] };
-        if plen > 0.0 { s.score_points = scoring_points(plen, *slides, tick_distance, velocity, start); }
+        let mut s = Self { start, end_time: start, slides, length, velocity, tick_distance, path, cum, score_points: vec![] };
+        if let Some(last) = s.movements().last() {
+            s.end_time = last.3;
+            s.score_points = scoring_points(plen, slides, tick_distance, velocity, start, s.end_time);
+        }
         Some(s)
     }
 
-    /// Position at song time `t` (clamped to the slider's span). Stable moves the ball along the polyline at `velocity`
-    /// with passes chained back to back (segment durations = 1000*len/velocity), so a pass lasts
-    /// polyline_length/velocity, not (end-start)/slides; the ball rests at the end of the last pass.
+    /// Position at song time `t` (clamped to the slider's span): the polyline walked at `velocity` with passes chained
+    /// back to back, so a pass lasts polyline_length/velocity. Stable has no such time lookup for osu! sliders (its
+    /// ball follows the per-segment transforms, see `ball_at`); this is a smooth helper for drawing and event positions.
     pub fn position_at(&self, t: i32) -> (f32, f32) {
         let plen = self.cum.last().copied().unwrap_or(0.0);
         let t = t.clamp(self.start, self.end_time);
@@ -122,14 +127,16 @@ impl SliderInfo {
         let i = self.cum.partition_point(|&c| c < d as f64);
         let (a, b) = (self.path[i], self.path[i + 1]);
         let lo = if i == 0 { 0.0 } else { self.cum[i - 1] };
+        if self.cum[i] == lo { return a; }
         let k = ((d as f64 - lo) / (self.cum[i] - lo)) as f32;
         (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k)
     }
 }
 
 /// Mirrors stable's accumulation loop: ticks sit at fixed path offsets, mirrored on odd passes; a tick within
-/// 10 ms of travel of the pass end is dropped (it is the repeat/end point).
-fn scoring_points(plen: f64, slides: i32, d: f64, vel: f64, start: i32) -> Vec<i32> {
+/// 10 ms of travel of the pass end is dropped (it is the repeat/end point). The last point (the end) is pulled
+/// 36 ms early but never before the slider's midpoint.
+fn scoring_points(plen: f64, slides: i32, d: f64, vel: f64, start: i32, end_time: i32) -> Vec<i32> {
     let (mut out, mut dist, mut acc) = (vec![], 0.0f64, 0.0f64);
     let time = |x: f64| (start as f64 + (x as f32) as f64 / vel * 1000.0) as i32;
     for _ in 0..slides {
@@ -145,7 +152,7 @@ fn scoring_points(plen: f64, slides: i32, d: f64, vel: f64, start: i32) -> Vec<i
         out.push(time(dist));
         if dropped { acc = 0.0 } else { dist -= d - acc; acc = d - acc }
     }
-    if let Some(l) = out.last_mut() { *l = (*l - 36).max(start + (time(dist) - start) / 2); }
+    if let Some(l) = out.last_mut() { *l = (*l - 36).max(start + (end_time - start) / 2); }
     out
 }
 
@@ -171,6 +178,14 @@ mod tests {
     #[test]
     fn no_tick_at_end() {
         assert_eq!(SliderInfo::new(&bm(1, 1.0), 0).unwrap().score_points, vec![964]);
+    }
+
+    #[test]
+    fn zero_length_and_zero_repeats_take_the_curve() {
+        // length 0 = the curve's own length; 0 repeats = one pass
+        let b = crate::parse("osu file format v14\n[Difficulty]\nSliderMultiplier:1\nSliderTickRate:1\n[TimingPoints]\n0,1000,4,1,0,100,1,0\n[HitObjects]\n0,0,0,2,0,L|100:0,0,0\n");
+        let s = SliderInfo::new(&b, 0).unwrap();
+        assert_eq!((s.length, s.slides, s.end_time, s.score_points.clone()), (100.0, 1, 1000, vec![964]));
     }
 
     #[test]

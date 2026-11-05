@@ -122,7 +122,7 @@ fn perfect(pts: &[V]) -> Option<Vec<(V, V)>> {
     );
     let r = centre.dist(a);
     let ang = |p: V| ((p.1 - centre.1) as f64).atan2((p.0 - centre.0) as f64);
-    let tau = std::f64::consts::TAU;
+    let tau = 6.2831854820251465; // stable's full turn is the single-precision 2*pi widened to double
     let start = ang(a);
     let mut mid = ang(b);
     let mut end = ang(c);
@@ -147,6 +147,12 @@ fn perfect(pts: &[V]) -> Option<Vec<(V, V)>> {
 /// type token (stable inserts the head at index 0 when absent). `length` is the .osu pixel
 /// length; the path is cut/extended at the end to match it exactly (0 = keep natural length).
 pub fn slider_path(curve_type: char, head: (i32, i32), points: &[(i32, i32)], length: f64, version: i32) -> Vec<(f32, f32)> {
+    slider_path_len(curve_type, head, points, length, version).0
+}
+
+/// `slider_path` plus the length the slider ends up with: `length`, or the curve's own length when the file says 0
+/// (stable adopts it as the slider's length before trimming).
+pub fn slider_path_len(curve_type: char, head: (i32, i32), points: &[(i32, i32)], length: f64, version: i32) -> (Vec<(f32, f32)>, f64) {
     let head = V(head.0 as f32, head.1 as f32);
     let mut pts: Vec<V> = points.iter().map(|p| V(p.0 as f32, p.1 as f32)).collect();
     if pts.first() != Some(&head) { pts.insert(0, head); }
@@ -169,15 +175,18 @@ pub fn slider_path(curve_type: char, head: (i32, i32), points: &[(i32, i32)], le
         _ => segs(&pts, &mut s),
     }
     let total: f64 = s.iter().map(|(a, b)| a.dist(*b) as f64).sum();
-    if total > 0.0 && length != 0.0 {
+    let length = if length == 0.0 { total } else { length };
+    if total > 0.0 {
         let mut excess = total - length; // negative = extend the last segment
         while let Some(&(a, b)) = s.last() {
             let d = a.dist(b) as f64;
             if d > excess + 0.0001 {
                 if a != b {
-                    let dir = (b - a) / b.dist(a);
+                    // XNA normalises by multiplying with the reciprocal length, and the new length is a float difference
+                    let inv = 1.0 / (b - a).len();
+                    let dir = V((b.0 - a.0) * inv, (b.1 - a.1) * inv);
                     let last = s.len() - 1;
-                    s[last].1 = a + dir * ((d - excess) as f32);
+                    s[last].1 = a + dir * (d as f32 - excess as f32);
                 }
                 break;
             }
@@ -187,7 +196,7 @@ pub fn slider_path(curve_type: char, head: (i32, i32), points: &[(i32, i32)], le
     }
     let mut path: Vec<(f32, f32)> = s.iter().map(|(a, _)| (a.0, a.1)).collect();
     if let Some((_, e)) = s.last() { path.push((e.0, e.1)); }
-    path
+    (path, length)
 }
 
 #[cfg(test)]

@@ -1241,7 +1241,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mods = ctx.mods.get();
     let cinema = mods & osm_render::modselect::CINEMA != 0;
     let src = String::from_utf8_lossy(&std::fs::read(map_path).expect("read map")).into_owned();
-    let bm = osm_beatmap::parse(&src);
+    // Hard Rock mirrors the playfield while the map is read, like stable
+    let bm = osm_beatmap::parse_mods(&src, mods & osm_render::modselect::HR != 0);
     let folder = map_path.parent().unwrap().to_path_buf();
     let vs = ctx.visual.borrow().get(&folder).copied().unwrap_or_else(|| osm_render::visual::Settings::from_cfg(&ctx.opts.borrow().cfg));
     // Cinema: dim 0, storyboard + video on, beatmap skin and hitsounds not ignored, for this play only

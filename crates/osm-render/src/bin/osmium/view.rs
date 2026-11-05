@@ -90,7 +90,7 @@ pub fn run(a: &[String]) {
         let sprites = osm_render::skinned::Sprites::load(&skin).expect("default sprites");
         let (w, h) = (a.get(5).and_then(|s| s.parse().ok()).unwrap_or(1280), a.get(6).and_then(|s| s.parse().ok()).unwrap_or(720));
         let mods: i32 = std::env::var("OSM_MODS").ok().and_then(|v| v.parse().ok()).unwrap_or(0); // mod bitmask, e.g. 2048 = Auto
-        let bm = load(&a[2]);
+        let bm = osm_beatmap::parse_mods(&String::from_utf8_lossy(&std::fs::read(&a[2]).expect("read map")), mods & 0x10 != 0);
         // OSM_REPLAY=<file.osr>: play that replay (its mods win unless OSM_MODS is set); otherwise perfect play
         let scene = match std::env::var("OSM_REPLAY") {
             Ok(p) => {

@@ -6,7 +6,9 @@ use crate::{difficulty, slider::SliderInfo, Beatmap, Kind};
 #[derive(Clone, Copy, PartialEq)]
 enum T { Circle, Slider, Spinner }
 
-struct O { t: T, pos: (f32, f32), end_pos: (f32, f32), start: i32, end: i32 }
+/// `end_pos` is where the ball stops (the curve start after an even pass count); `path_end` the curve's last point,
+/// which is what the old algorithm compares against.
+struct O { t: T, pos: (f32, f32), end_pos: (f32, f32), path_end: (f32, f32), start: i32, end: i32 }
 
 fn dist(a: (f32, f32), b: (f32, f32)) -> f32 { (((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)) as f32).sqrt() }
 
@@ -23,7 +25,7 @@ fn run(o: &[O], threshold: f32, version: i32) -> Vec<i32> {
                 let mut j = i + 1;
                 while j < n && (o[j].start as f32 - threshold) <= end as f32 {
                     if dist(o[j].pos, o[i].pos) < 3.0 { st[i] += 1; end = o[j].end; }
-                    else if dist(o[j].pos, o[i].end_pos) < 3.0 { k += 1; st[j] -= k; end = o[j].end; }
+                    else if dist(o[j].pos, o[i].path_end) < 3.0 { k += 1; st[j] -= k; end = o[j].end; }
                     j += 1;
                 }
             }
@@ -96,18 +98,19 @@ pub fn stack_heights(bm: &Beatmap, mods: i32) -> Vec<i32> {
     let d = |k: &str, def: f64| bm.difficulty.get(k).copied().unwrap_or(def);
     let ar = bm.difficulty.get("ApproachRate").copied().unwrap_or(d("OverallDifficulty", 5.0));
     let df = difficulty::compute(d("CircleSize", 5.0), d("OverallDifficulty", 5.0), ar, d("SliderMultiplier", 1.4), d("SliderTickRate", 1.0), mods);
-    let leniency: f32 = bm.general.get("StackLeniency").and_then(|s| s.parse().ok()).unwrap_or(0.7);
+    let leniency: f32 = bm.general.get("StackLeniency").and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.7).clamp(0.0, 1.0);
     let threshold = df.preempt as f32 * leniency;
     let objs: Vec<O> = bm.hit_objects.iter().enumerate().filter_map(|(i, h)| {
         let pos = (h.x as f32, h.y as f32);
         Some(match &h.kind {
-            Kind::Circle => O { t: T::Circle, pos, end_pos: pos, start: h.time, end: h.time },
-            Kind::Slider { slides, .. } => {
+            Kind::Circle => O { t: T::Circle, pos, end_pos: pos, path_end: pos, start: h.time, end: h.time },
+            Kind::Slider { .. } => {
                 let s = SliderInfo::new(bm, i)?;
-                let end_pos = if slides % 2 == 1 { *s.path.last()? } else { s.path[0] };
-                O { t: T::Slider, pos, end_pos, start: h.time, end: s.end_time }
+                let path_end = *s.path.last()?;
+                let end_pos = if s.slides % 2 == 1 { path_end } else { s.path[0] };
+                O { t: T::Slider, pos, end_pos, path_end, start: h.time, end: s.end_time }
             }
-            Kind::Spinner { end_time } => O { t: T::Spinner, pos, end_pos: pos, start: h.time, end: *end_time },
+            Kind::Spinner { end_time } => O { t: T::Spinner, pos, end_pos: pos, path_end: pos, start: h.time, end: *end_time },
             Kind::Hold { .. } => return None,
         })
     }).collect();
@@ -120,7 +123,7 @@ mod tests {
     use super::*;
 
     fn circles(v: i32, pts: &[(f32, i32)]) -> Vec<i32> {
-        let o: Vec<O> = pts.iter().map(|&(x, t)| O { t: T::Circle, pos: (x, 0.0), end_pos: (x, 0.0), start: t, end: t }).collect();
+        let o: Vec<O> = pts.iter().map(|&(x, t)| O { t: T::Circle, pos: (x, 0.0), end_pos: (x, 0.0), path_end: (x, 0.0), start: t, end: t }).collect();
         run(&o, 400.0, v)
     }
 
