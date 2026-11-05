@@ -64,21 +64,25 @@ pub struct Judged {
 /// real-time frame length of the eased HP display (stable's = frame ms / 16.667)
 const FRAME: f64 = 1000.0 / 60.0;
 
-/// Combo bursts from (time, combo) after each event: (time, combo at the burst). A milestone (combo 30, 60, then every
-/// multiple of 50 from 100) above the last burst's combo (reset to 0 by a combo break) sets Player's pending flag;
-/// fires it on the first frame no spinner is the current object and the combo is ≥ 29, and records that
-/// frame's combo as the last burst's. `spinners`: [from, to) spans in which a spinner is the current object (`spinner_spans`).
-/// shortcut: checked at event times, not once per update frame.
-pub fn combo_bursts(combos: impl IntoIterator<Item = (i32, i32)>, spinners: &[(i32, i32)]) -> Vec<(i32, i32)> {
+/// Combo bursts from the combo after each game update (`update_combos`): (time, combo at the burst). Player's draw checks once per
+/// frame: a milestone combo (30, 60, then every multiple of 50 from 100) above the last burst's combo (reset to 0 while the combo
+/// is 0) sets the pending flag; it fires on the first frame no spinner is the current object and the combo counter shows ≥ 29,
+/// recording the combo as the last burst's. The counter shows the combo, except after a break: it counts down from the old combo
+/// one per 60 Hz frame (`time_rate` song ms per real ms). `spinners`: [from, to) spans in which a spinner is the current object.
+pub fn combo_bursts(combos: impl IntoIterator<Item = (i32, i32)>, spinners: &[(i32, i32)], time_rate: f64) -> Vec<(i32, i32)> {
     let free = |mut t: i32| { while let Some(s) = spinners.iter().find(|s| (s.0..s.1).contains(&t)) { t = s.1 } t };
     let (mut last, mut combo, mut pending, mut out) = (0, 0, None::<i32>, vec![]);
-    // a sentinel event flushes a burst still pending after the last one
+    // where the shown counter started counting down after a break: (time, value)
+    let mut countdown = (0, 0);
+    let shown = |combo: i32, f: i32, (t0, from): (i32, i32)| if combo > 0 { combo } else { (from - ((f - t0) as f64 / (FRAME * time_rate)).floor() as i32).max(0) };
+    // a sentinel flushes a burst still pending after the last update
     for (t, c) in combos.into_iter().chain([(i32::MAX, -1)]) {
         if let Some(p) = pending {
             let f = free(p);
-            if f < t { if combo >= 29 { out.push((f, combo)); last = combo; pending = None } else { pending = Some(t) } }
+            if f < t { if shown(combo, f, countdown) >= 29 { out.push((f, combo)); last = combo; pending = None } else { pending = Some(t) } }
         }
         if c < 0 { break }
+        if c == 0 && combo > 0 { countdown = (t, combo) }
         combo = c;
         if c == 0 { last = 0 }
         if (c == 30 || c == 60 || c > 99 && c % 50 == 0) && last < c && pending.is_none() { pending = Some(t) }
@@ -86,14 +90,37 @@ pub fn combo_bursts(combos: impl IntoIterator<Item = (i32, i32)>, spinners: &[(i
     out
 }
 
-/// When a spinner is Player's current object (the first slider / spinner with start ≤ now and now ≤ end
-/// or not judged yet): [start, end + 1), spinners being judged at their end. shortcut: ignores an earlier slider that would be found first.
+/// The combo after each game update (stable's draw sees only that): the last event of each update.
+pub fn update_combos(events: &[Event]) -> impl Iterator<Item = (i32, i32)> + '_ {
+    events.iter().enumerate().filter(|(i, e)| events.get(i + 1).map_or(true, |n| n.update != e.update)).map(|(_, e)| (e.t, e.combo))
+}
+
+/// When a spinner is Player's current object, [from, to): the current object is the first slider / spinner (in start order)
+/// that has started and is not judged yet. A slider is judged at its end, a spinner one ms after, so a spinner is current from its
+/// start (or once every earlier slider / spinner is done) through end + 1.
 pub fn spinner_spans(bm: &Beatmap) -> Vec<(i32, i32)> {
-    bm.hit_objects.iter().filter_map(|h| match h.kind { Kind::Spinner { end_time } if end_time != h.time => Some((h.time, end_time + 1)), _ => None }).collect()
+    let mut busy = i32::MIN;
+    let mut out = vec![];
+    for (i, h) in bm.hit_objects.iter().enumerate() {
+        let last = match h.kind {
+            Kind::Circle => continue,
+            Kind::Slider { .. } => match crate::slider::SliderInfo::new(bm, i) { Some(s) => s.end_time, None => continue },
+            Kind::Spinner { end_time } => end_time + 1,
+            Kind::Hold { end_time } => end_time,
+        };
+        // objects with no length are never the current object
+        if last == h.time || matches!(h.kind, Kind::Spinner { end_time } if end_time == h.time) { continue }
+        if matches!(h.kind, Kind::Spinner { .. }) {
+            let from = h.time.max(busy.saturating_add(1));
+            if from <= last { out.push((from, last + 1)) }
+        }
+        busy = busy.max(last);
+    }
+    out
 }
 
 impl Judged {
-    pub fn combo_bursts(&self, spinners: &[(i32, i32)]) -> Vec<(i32, i32)> { combo_bursts(self.events.iter().map(|e| (e.t, e.combo)), spinners) }
+    pub fn combo_bursts(&self, spinners: &[(i32, i32)], time_rate: f64) -> Vec<(i32, i32)> { combo_bursts(update_combos(&self.events), spinners, time_rate) }
     fn last(&self, t: i32) -> Option<&Event> { self.events.partition_point(|e| e.t <= t).checked_sub(1).map(|i| &self.events[i]) }
     pub fn score_at(&self, t: i32) -> i32 { self.last(t).map_or(0, |e| e.score) }
     /// (combo, time of the last event)
@@ -309,7 +336,12 @@ impl Run {
             }
         }
         let o = &self.objs[oi];
-        let pos = match part { Part::Circle | Part::Head | Part::Spin => o.pos, _ => o.slider.as_ref().map_or(o.pos, |s| self.slider_pos(oi, s.position_at(t.min(o.end)))) };
+        // a slider's result sits at its end position; its ticks/repeats/end at the ball sprite (stable pans their sounds by the ball's x)
+        let pos = match part {
+            Part::Circle | Part::Head | Part::Spin => o.pos,
+            Part::Final => o.slider.as_ref().map_or(o.pos, |s| self.slider_pos(oi, s.position_at(o.end))),
+            _ => o.slider.as_ref().map_or(o.pos, |s| self.slider_pos(oi, s.ball_at(t))),
+        };
         self.events.push(Event { t, obj: oi, part, code, pos, score: self.score, combo: self.combo, hp: self.hp, n300: self.n[0], n100: self.n[1], n50: self.n[2], miss: self.n[3], update: self.update });
     }
 
@@ -683,7 +715,8 @@ fn calibrate(bm: &Beatmap, s: &Setup, mods: i32) -> (f64, f64, f64) {
 /// stable's Auto replay (the std ruleset's frame generator), frame for frame: M1/M2 (bits 1/2) alternating on
 /// streams, eased moves at 16.67 ms (x rate) steps, sliders through the ball's Movement transforms, spinners on a radius-50 circle.
 /// Frames with equal times keep their insertion order (a circle's press and release share its start time).
-/// shortcut: stable skips objects ending before the replay's start time (0 for a fresh play, only later when Auto is turned on mid-play).
+/// Objects ending before the replay's start time are skipped (and never judged, `Session::new`); the start is 0 for a fresh play
+/// (stable can also turn Auto on mid-play, which osmium has no control for).
 pub fn auto_inputs(bm: &Beatmap, mods: i32) -> Vec<Input> {
     let s = setup(bm, mods, Opts::default().window_height);
     if s.objs.is_empty() { return vec![] }
@@ -876,6 +909,9 @@ impl Session {
         let rate = if mods & score::Mods::HALF_TIME != 0 { rate * 0.75 } else { rate };
         let time_rate = if mods & score::Mods::DOUBLE_TIME != 0 { 1.5 } else if mods & score::Mods::HALF_TIME != 0 { 0.75 } else { 1.0 };
         let (t_end, t_start) = (s.objs.iter().map(|o| o.end).max().unwrap_or(0) + 500, s.objs.first().map_or(0, |o| o.start) - s.preempt - 1);
+        let mut s = s;
+        // Auto marks objects that end before the play's start (0) as hit: they are never judged
+        if mods & 0x800 != 0 { for o in s.objs.iter_mut().filter(|o| o.end < 0) { (o.judged, o.head_judged) = (true, true) } }
         let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0 };
         Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, replay: false, t: t_start, t_start, t_end, skips: vec![], grid: SixtyGrid::default() }
     }
@@ -1044,16 +1080,28 @@ mod tests {
 
     #[test]
     fn combo_burst_milestones() {
-        let run = |cs: &[i32]| combo_bursts(cs.iter().enumerate().map(|(i, &c)| (i as i32, c)), &[]).into_iter().map(|b| b.1).collect::<Vec<_>>();
+        let run = |cs: &[i32]| combo_bursts(cs.iter().enumerate().map(|(i, &c)| (i as i32, c)), &[], 1.0).into_iter().map(|b| b.1).collect::<Vec<_>>();
         assert_eq!(run(&(0..=210).collect::<Vec<_>>()), [30, 60, 100, 150, 200]);
         // a break resets it; a combo that stays at 30 (e.g. a miss-free tick-less stretch) bursts once
         assert_eq!(run(&[29, 30, 30, 0, 30]), [30, 30]);
-        // reached during a spinner [3, 6): held to its end, with the combo of then; held again while the combo is under 29
+        // reached during a spinner [3, 6): held to its end, with the combo of then
         let ev = [(0, 28), (2, 29), (4, 30), (5, 31), (8, 32)];
-        assert_eq!(combo_bursts(ev, &[(3, 6)]), [(6, 31)]);
-        assert_eq!(combo_bursts([(0, 29), (4, 30), (5, 0), (7, 29)], &[(3, 6)]), [(7, 29)]);
+        assert_eq!(combo_bursts(ev, &[(3, 6)], 1.0), [(6, 31)]);
+        // broken while held: the counter is still counting down from 30 at the spinner's end, so it fires (combo 0)
+        assert_eq!(combo_bursts([(0, 29), (4, 30), (5, 0), (7, 29)], &[(3, 6)], 1.0), [(6, 0)]);
+        // ... unless the counter got under 29 by then (two 60 Hz frames later), then it waits for a combo of 29
+        assert_eq!(combo_bursts([(0, 29), (4, 30), (5, 0), (100, 29)], &[(3, 60)], 1.0), [(100, 29)]);
         // still pending after the last event: fires at the spinner's end
-        assert_eq!(combo_bursts([(0, 29), (4, 30)], &[(3, 6)]), [(6, 30)]);
+        assert_eq!(combo_bursts([(0, 29), (4, 30)], &[(3, 6)], 1.0), [(6, 30)]);
+    }
+
+    #[test]
+    fn spinner_is_current_after_earlier_objects() {
+        // a slider running into the spinner keeps it from being current until the slider ends; the spinner stays one ms past its end
+        let bm = map("0,0,900,2,0,L|100:0,1,100\n256,192,1500,12,0,3000\n0,0,3200,1,0,0:0:0:0:", "");
+        assert_eq!(spinner_spans(&bm), [(1901, 3002)]);
+        let bm = map("256,192,1000,12,0,3000\n0,0,3200,1,0,0:0:0:0:", "");
+        assert_eq!(spinner_spans(&bm), [(1000, 3002)]);
     }
 
     fn map(objs: &str, extra: &str) -> Beatmap {

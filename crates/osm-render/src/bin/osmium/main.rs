@@ -1681,7 +1681,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                     sfx.hits((0..breaks).map(|_| osm_audio::Hit { t: 0.0, s: s.clone(), vol: 1.0, pan: 0.0 }).collect())
                 }
                 burst.0 = ev.len();
-                let n = if mods & osm_render::modselect::CINEMA != 0 { 0 } else { osm_beatmap::judge::combo_bursts(session.events().iter().map(|e| (e.t, e.combo)), &spinner_spans).len() };
+                let n = if mods & osm_render::modselect::CINEMA != 0 { 0 } else { osm_beatmap::judge::combo_bursts(osm_beatmap::judge::update_combos(session.events()), &spinner_spans, osm_beatmap::score::to_rate(1.0, mods)).len() };
                 for _ in burst.1..n {
                     let s = ctx.bank.named(&format!("comboburst-{}", burst.2)).map(|s| { burst.2 += 1; s })
                         .or_else(|| if burst.2 > 0 { burst.2 = 1; ctx.bank.named("comboburst-0") } else { ctx.bank.named("comboburst") });

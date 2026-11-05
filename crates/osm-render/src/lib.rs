@@ -228,7 +228,7 @@ impl Scene {
     }
 
     /// (time, combo) of each combo burst; none with Cinema
-    pub fn combo_bursts(&self) -> Vec<(i32, i32)> { if self.mods & modselect::CINEMA != 0 { vec![] } else { self.judged.combo_bursts(&self.spinner_spans) } }
+    pub fn combo_bursts(&self) -> Vec<(i32, i32)> { if self.mods & modselect::CINEMA != 0 { vec![] } else { self.judged.combo_bursts(&self.spinner_spans, osm_beatmap::score::to_rate(1.0, self.mods)) } }
 
     pub fn accuracy_at(&self, t: i32) -> f64 { self.judged.accuracy_at(t) }
 
