@@ -132,6 +132,25 @@ pub fn parse_collections(b: &[u8]) -> R<(i32, Vec<(String, Vec<String>)>)> {
     Ok((version, out))
 }
 
+/// collection.db as stable writes it: version, count, then per collection its name,
+/// map count and MD5s (strings as 0x0b + ULEB128 length + UTF-8).
+pub fn write_collections(version: i32, cs: &[(String, Vec<String>)]) -> Vec<u8> {
+    fn s(b: &mut Vec<u8>, x: &str) {
+        b.push(0x0b);
+        let mut n = x.len();
+        loop { let byte = (n & 0x7f) as u8; n >>= 7; if n == 0 { b.push(byte); break } b.push(byte | 0x80) }
+        b.extend(x.as_bytes());
+    }
+    let mut b = version.to_le_bytes().to_vec();
+    b.extend((cs.len() as i32).to_le_bytes());
+    for (name, maps) in cs {
+        s(&mut b, name);
+        b.extend((maps.len() as i32).to_le_bytes());
+        for m in maps { s(&mut b, m) }
+    }
+    b
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Score {
     pub mode: u8, pub version: i32, pub beatmap_md5: String, pub player: String, pub replay_md5: String,
@@ -223,6 +242,10 @@ mod tests {
         let mut b = 20260924i32.to_le_bytes().to_vec();
         b.extend(1i32.to_le_bytes()); b.extend(s("fav")); b.extend(2i32.to_le_bytes()); b.extend(s("aa")); b.extend(s("bb"));
         assert_eq!(parse_collections(&b).unwrap().1, vec![("fav".into(), vec!["aa".into(), "bb".into()])]);
+        assert_eq!(write_collections(20260924, &parse_collections(&b).unwrap().1), b);
+        // a 200-byte name needs a two-byte length
+        let long = vec![("x".repeat(200), vec![])];
+        assert_eq!(parse_collections(&write_collections(1, &long)).unwrap(), (1, long));
     }
 
     #[test]

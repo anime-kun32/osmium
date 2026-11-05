@@ -139,20 +139,62 @@ const GROUPS: [(&str, &str); 15] = [("Show_All", "SongSelection_NoGrouping"), ("
     ("Collection", "SongSelection_Collections"), ("Online_Favourites", "SongSelection_Favourites"), ("My_Maps", "SongSelection_MyMaps"),
     ("RankedStatus", "SongSelection_RankedStatus"), ("Last_Played", "SongSelection_RecentlyPlayed")];
 /// Sort modes (cfg `TreeSortMode2`), the Sort list.
+/// Ranking types (cfg `RankType`) in the ranking list's order, and whether the option needs supporter
+/// (Country, Selected Mods, Friends: (30,30,30) rows without a hover effect when not a supporter, which offline always holds)
+const RANKS: [(&str, &str, bool); 5] = [("Local", "SongSelection_Rank_Local", false), ("Country", "SongSelection_Rank_Country", true),
+    ("Top", "SongSelection_Rank_Top", false), ("SelectedMod", "SongSelection_Rank_Mod", true), ("Friends", "SongSelection_Rank_Friends", true)];
 const SORTS: [(&str, &str); 8] = [("Artist", "SongSelection_ByArtist"), ("BPM", "SongSelection_ByBPM"), ("Creator", "SongSelection_ByCreator"),
     ("Date", "SongSelection_ByDateAdded"), ("Difficulty", "SongSelection_ByDifficulty"), ("Length", "SongSelection_ByLength"),
     ("Rank", "SongSelection_ByRankAchieved"), ("Title", "SongSelection_ByTitle")];
 
-/// `String.CompareTo` (current culture).
-/// shortcut: compared case-insensitively; .NET's culture weights (punctuation, accents) are not reproduced, upgrade if a list sorts differently.
-fn cmp_text(a: &str, b: &str) -> std::cmp::Ordering { a.to_lowercase().cmp(&b.to_lowercase()) }
+/// `String.CompareTo` on .NET Framework: Windows' NLS `CompareString` for en-US, "word sort". Levels: primary (whitespace, then
+/// punctuation / symbols in NLS order, then digits one by one, then letters with accents and case folded, other scripts by code
+/// point), then accents, then case (lowercase first) / kana type / width; '-' and '\'' weigh nothing until everything else ties.
+/// shortcut: accents folded for Latin-1 and Latin Extended-A only (other scripts compare by code point, kana types merged), no
+/// contractions; extend `fold` if a title sorts differently from stable.
+fn cmp_text(a: &str, b: &str) -> std::cmp::Ordering {
+    let (ka, kb) = (nls_key(a), nls_key(b));
+    ka.0.cmp(&kb.0).then_with(|| ka.1.cmp(&kb.1)).then_with(|| ka.2.cmp(&kb.2)).then_with(|| ka.3.cmp(&kb.3))
+}
+
+/// NLS sort order of the ASCII symbols (after whitespace, before digits); '-' and '\'' are the word-sort specials
+const NLS_SYMBOLS: &str = "_,;:!?.\"()[]{}@*/\\&#%`^+<=>|~$";
+
+/// Base letter(s) of a Latin-1 / Latin Extended-A letter (lowercase input), if it has an accent or is a ligature.
+fn fold(c: char) -> Option<&'static str> {
+    const FROM: &str = "àáâãäåçèéêëìíîïñòóôõöøùúûüýÿāăąćĉċčďđēĕėęěĝğġģĥħĩīĭįıĵķĺļľłńņňōŏőŕŗřśŝşšţťŧũūŭůűųŵŷźżž";
+    const TO: &str = "aaaaaaceeeeiiiinoooooouuuuyyaaaccccddeeeeegggghhiiiiijkllllnnnooorrrsssstttuuuuuuwyzzz";
+    match c { 'ß' => Some("ss"), 'æ' => Some("ae"), 'œ' => Some("oe"), 'þ' => Some("th"),
+        _ => FROM.chars().position(|f| f == c).map(|i| &TO[i..i + 1]) }
+}
+
+/// (primary, accent, case/kana/width, word-sort specials) weights of `s`
+fn nls_key(s: &str) -> (Vec<u32>, Vec<u32>, Vec<u8>, Vec<(usize, char)>) {
+    let (mut p, mut sec, mut ter, mut sp) = (vec![], vec![], vec![], vec![]);
+    for (i, c) in s.chars().enumerate() {
+        if c == '-' || c == '\'' { sp.push((i, c)); continue }
+        // fullwidth ASCII is its narrow form at the third level; katakana its hiragana
+        let (c, mut t3) = match c as u32 { 0xFF01..=0xFF5E => (char::from_u32(c as u32 - 0xFEE0).unwrap(), 2), 0x30A1..=0x30F6 => (char::from_u32(c as u32 - 0x60).unwrap(), 1), _ => (c, 0) };
+        let low = c.to_lowercase().next().unwrap_or(c);
+        if low != c { t3 |= 4 }
+        let push = |p: &mut Vec<u32>, sec: &mut Vec<u32>, ter: &mut Vec<u8>, w: u32, acc: u32| { p.push(w); sec.push(acc); ter.push(t3) };
+        if c.is_whitespace() { push(&mut p, &mut sec, &mut ter, 0x100 + c as u32, 0) }
+        else if let Some(k) = NLS_SYMBOLS.find(c) { push(&mut p, &mut sec, &mut ter, 0x1000 + k as u32, 0) }
+        else if c.is_ascii_digit() { push(&mut p, &mut sec, &mut ter, 0x10_0000 + c as u32, 0) }
+        else if let Some(base) = fold(low) { for b in base.chars() { push(&mut p, &mut sec, &mut ter, 0x20_0000 + b as u32, low as u32) } }
+        else if low.is_alphanumeric() { push(&mut p, &mut sec, &mut ter, 0x20_0000 + low as u32, 0) }
+        // other symbols (★, ♪, CJK brackets …) sort with the punctuation
+        else { push(&mut p, &mut sec, &mut ter, 0x2000 + c as u32, 0) }
+    }
+    (p, sec, ter, sp)
+}
 fn name_of(p: Option<&Path>) -> &str { p.and_then(|p| p.file_name()).and_then(|f| f.to_str()).unwrap_or("") }
 /// the map's folder: what makes adjacent maps one set
 fn folder(d: &Diff) -> &str { name_of(d.path.parent()) }
 
 /// The carousel's comparator: the sort key, then folder, mode, star rating, .osu file name.
-fn cmp_maps(a: &Diff, b: &Diff, sort: &str) -> std::cmp::Ordering {
-    let stars = |d: &Diff| d.stars.unwrap_or(0.0);
+fn cmp_maps(a: &Diff, b: &Diff, sort: &str, mods: i32) -> std::cmp::Ordering {
+    let stars = |d: &Diff| mod_stars(d, mods);
     let key = match sort {
         "Artist" => cmp_text(&a.artist, &b.artist).then_with(|| cmp_text(&a.title, &b.title)),
         "BPM" => a.top_bpm.total_cmp(&b.top_bpm),
@@ -169,6 +211,31 @@ fn cmp_maps(a: &Diff, b: &Diff, sort: &str) -> std::cmp::Ordering {
         .then_with(|| cmp_text(name_of(Some(&a.path)), name_of(Some(&b.path))))
 }
 
+/// Difficulty-affecting mods for a map of `mode`: osu! EZ HD HR DT HT FL; taiko, catch, mania EZ HR DT HT.
+/// shortcut: mania's key mods are dropped (they can only be picked in mania mode, which the port can't switch to; NOTES "Deferred").
+pub(crate) fn diff_mods(mods: i32, mode: i32) -> i32 {
+    use crate::modselect::{DT, EZ, FL, HD, HR, HT};
+    mods & if mode == 0 { EZ | HD | HR | DT | HT | FL } else { EZ | HR | DT | HT }
+}
+
+/// |star rating| of the map with the current mods (its own mode's table in osu!.db).
+/// shortcut: a combination osu!.db lacks falls back to nomod (stable gets 0 and rates it in the background).
+fn mod_stars(d: &Diff, mods: i32) -> f64 {
+    let m = diff_mods(mods, d.mode);
+    d.mod_stars.iter().find(|s| s.0 == m).map(|s| s.1.abs()).or(d.stars).unwrap_or(0.0)
+}
+
+/// `DateTime.Now.Ticks`: local wall-clock time (stable compares it with the UTC dates osu!.db holds, so groups shift by the UTC offset).
+fn now_ticks() -> i64 {
+    let utc = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64 * 10);
+    #[cfg(unix)]
+    let off = unsafe { let (t, mut tm) = (libc::time(std::ptr::null_mut()), std::mem::zeroed::<libc::tm>()); libc::localtime_r(&t, &mut tm); tm.tm_gmtoff as i64 };
+    // shortcut: UTC off unix; use GetTimeZoneInformation when there is a Windows build
+    #[cfg(not(unix))]
+    let off = 0i64;
+    utc + off * 10_000_000 + TICKS_UNIX
+}
+
 /// .NET ticks of 1999-01-01 and of the Unix epoch
 const TICKS_1999: i64 = 630_507_456_000_000_000;
 const TICKS_UNIX: i64 = 621_355_968_000_000_000;
@@ -176,10 +243,11 @@ const TICKS_UNIX: i64 = 621_355_968_000_000_000;
 /// What stable puts in the carousel for group `mode`: (header, maps); one `None` entry = no headers
 /// (No Grouping, Favourites, My Maps). Empty groups are left out. `every`: all maps (collections look maps up by MD5 in
 /// the whole library, `list` is star-filtered); `now`: .NET ticks.
-/// shortcut: Favourites is empty (online only); stable compares the dates with local time, the port with UTC.
-fn group_maps<'a>(mode: &str, list: Vec<&'a Diff>, every: &[&'a Diff], l: &dyn Fn(&str) -> String, collections: &[(String, Vec<String>)], user: &str, now: i64) -> Vec<(Option<String>, Vec<&'a Diff>)> {
+/// `mods`: the current mods (star ratings; stable regroups only on a rebuild, not when the mods change).
+/// Favourites is empty: online only (NOTES "Deferred").
+fn group_maps<'a>(mode: &str, list: Vec<&'a Diff>, every: &[&'a Diff], l: &dyn Fn(&str) -> String, collections: &[(String, Vec<String>)], user: &str, now: i64, mods: i32) -> Vec<(Option<String>, Vec<&'a Diff>)> {
     let pick = |f: &dyn Fn(&Diff) -> bool| list.iter().copied().filter(|d| f(d)).collect::<Vec<_>>();
-    let stars = |d: &Diff| d.stars.unwrap_or(0.0);
+    let stars = |d: &Diff| mod_stars(d, mods);
     let fmt = |k: &str, n: i64| l(k).replace("{0}", &n.to_string());
     let mut g: Vec<(String, Vec<&'a Diff>)> = vec![];
     match mode {
@@ -321,8 +389,13 @@ pub struct SongSelect {
     /// cfg `TreeSortMode` ("Show_All" = No Grouping); collection.db's (name, MD5s), cfg Username and DisplayStarsMinimum / Maximum:
     /// set by the caller, used by `regroup`
     pub group: String, pub collections: Vec<(String, Vec<String>)>, pub username: String, pub stars_range: (f64, f64),
-    /// the Group / Sort list open (index, since); the one closing (index, closed at, open age then); hovered option
-    drop: Option<(usize, f64)>, drop_close: Option<(usize, f64, f64)>, drop_hov: Option<usize>,
+    /// the Group / Sort / ranking list open (index, since); the one closing (index, closed at, open age then); hovered option; the
+    /// option pressed (it clicks on release) and where
+    drop: Option<(usize, f64)>, drop_close: Option<(usize, f64, f64)>, drop_hov: Option<usize>, drop_press: Option<(usize, (f32, f32))>,
+    /// cfg `RankType` (offline stable forces Local on every leaderboard load); the leaderboard reloaded by a ranking pick
+    pub rank: String, lb_reload: f64,
+    /// for the caller: a centre message to show (5000 ms), the collection whose menu a header right-click opened
+    pub notice: Option<String>, pub collection_menu: Option<String>,
     /// last rebuild (the scroll is placed directly) and grouping change / entry (new panels slide in from the right)
     built: f64, slide: f64,
     /// (set, difficulty)
@@ -393,7 +466,8 @@ impl SongSelect {
         let start = sets.get(start).and_then(|s| s.first()).map(|d| d.path.clone());
         let sel = (0, 0);
         let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
-            username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, built: f64::NAN, slide: f64::NAN, sel, thumbs: true, parallax: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
+            username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
+            rank: "Local".into(), lb_reload: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: f64::NAN, sel, thumbs: true, parallax: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), rpress: None, rscroll: false, hovered: None, hover_btn: [None; 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![],
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
@@ -444,10 +518,10 @@ impl SongSelect {
             let every: Vec<&Diff> = self.all.iter().flatten().collect();
             let list = every.iter().copied().filter(|d| d.stars.is_none_or(|s| (s > 10.0 && max == 10.0) || (min..=max).contains(&s))).collect();
             let l = |k: &str| self.l(k);
-            let ticks = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64 * 10) + TICKS_UNIX;
+            let ticks = now_ticks();
             let (mut sets, mut heads): (Vec<Vec<Diff>>, Vec<(String, std::ops::Range<usize>)>) = (vec![], vec![]);
-            for (name, mut maps) in group_maps(&self.group, list, &every, &l, &self.collections, &self.username, ticks) {
-                maps.sort_by(|a, b| cmp_maps(a, b, &self.sort));
+            for (name, mut maps) in group_maps(&self.group, list, &every, &l, &self.collections, &self.username, ticks, self.mods) {
+                maps.sort_by(|a, b| cmp_maps(a, b, &self.sort, self.mods));
                 let first = sets.len();
                 for d in maps {
                     if sets.len() > first && folder(&sets[sets.len() - 1][0]) == folder(d) { sets.last_mut().unwrap().push(d.clone()) } else { sets.push(vec![d.clone()]) }
@@ -914,7 +988,7 @@ impl SongSelect {
         chrome |= cookie_hov;
         // an open Group / Sort list is on top: its hovered option takes the dropdown's colour with a "click-short"
         let opt = self.drop.and_then(|(j, _)| self.drop_option_at(j, m, now, vw, h as f32));
-        if self.drop.is_some() && opt != self.drop_hov { if opt.is_some() { sounds.push("click-short") } self.drop_hov = opt }
+        if self.drop.is_some() && opt != self.drop_hov { if opt.is_some_and(|k| !self.drop_off(self.drop.unwrap().0, k)) { sounds.push("click-short") } self.drop_hov = opt }
         // tabs and dropdown headers: hover sound and colour
         let mut ui: Vec<(usize, [f32; 4])> = self.tab_rects(vw);
         ui.extend(self.drop_boxes(vw, h as f32).iter().enumerate().map(|(j, &(x, y, bw))| (5 + j, [x, y, x + bw + 2.0, y + 15.0])));
@@ -924,24 +998,33 @@ impl SongSelect {
             if on != self.ui_hov[k].0 { self.ui_hov[k] = (on, now); if on { sounds.push("click-short") } }
         }
         chrome |= over_ui.is_some() || opt.is_some();
-        // a press with a list open picks the option under it ("click-short-confirm") or just closes the list; a tab sets the grouping,
-        // the Group / Sort header opens its list ("select-expand").
-        // shortcut: the ranking dropdown has no list (offline stable forces Local Ranking anyway).
-        let took = pressed & 3 != 0 && (self.drop.is_some() || over_ui.is_some_and(|k| k < 7));
+        // with a list open, a press on an option waits for its release over the same option within 10 units,
+        // then picks it ("click-short-confirm"); a press anywhere else closes the list and is swallowed. A tab
+        // sets the grouping, a dropdown header opens its list ("select-expand").
+        let took = pressed & 3 != 0 && (self.drop.is_some() || over_ui.is_some());
         if took {
-            if let Some((j, _)) = self.drop {
-                if let Some(k) = opt { sounds.push("click-short-confirm"); if j == 0 { self.set_group(now, k) } else { self.set_sort(now, k) } }
-                self.close_drop(now);
+            if self.drop.is_some() {
+                if let Some(k) = opt { self.drop_press = Some((k, m)) } else { self.close_drop(now) }
             } else if let Some(k) = over_ui {
                 if k < 5 { sounds.push("click-short-confirm"); self.set_group(now, TABS[k]) } else { (self.drop, self.drop_close) = (Some((k - 5, now)), None); sounds.push("select-expand") }
             }
         }
-        chrome |= took;
+        if released & 3 != 0 {
+            if let (Some((k, p)), Some((j, _))) = (self.drop_press.take(), self.drop) {
+                if opt == Some(k) && (m.0 - p.0).hypot(m.1 - p.1) < 10.0 {
+                    sounds.push("click-short-confirm");
+                    self.close_drop(now);
+                    match j { 0 => self.set_group(now, k), 1 => self.set_sort(now, k), _ => self.set_rank(now, k) }
+                }
+            }
+        }
+        chrome |= took || self.drop_press.is_some();
         self.user.pos.0 = if vw > 640.0 { 140.0 } else { 120.0 } + 57.6 + 48.0 * 4.0 + 4.0;
         chrome |= self.user.update(now, m, pressed & 3 != 0, &mut sounds);
         self.roll_tick(now, &mut sounds, &mut action);
         // (not while rolling: the beatmap is cleared, the info text and the change block are skipped)
-        if self.roll.is_none() && (self.sel != self.lb_for || self.lb_at.is_nan()) { (self.lb_for, self.lb_at) = (self.sel, now) }
+        // (each load forces Local Ranking offline)
+        if self.roll.is_none() && (self.sel != self.lb_for || self.lb_at.is_nan()) { (self.lb_for, self.lb_at, self.rank) = (self.sel, now, "Local".into()) }
         if pressed & 3 != 0 && !took {
             if back_click { action = Action::Back }
             // (the cookie takes no input while rolling)
@@ -985,9 +1068,12 @@ impl SongSelect {
         if pressed & 2 != 0 && !chrome { if self.hovered.is_some() { self.rpress = Some(mouse) } else { self.rscroll = true } }
         if buttons & 2 == 0 { self.rscroll = false }
         let rclick = if released & 2 != 0 { self.rpress.take().filter(|p| (mouse.0 - p.0).hypot(mouse.1 - p.1) <= 80.0) } else { None };
-        // (a header toggles; stable opens the collection menu instead in Collections grouping, not ported)
+        // (a header toggles; in Collections grouping its collection's menu opens too)
         if let (Some(_), Some(k)) = (rclick, self.hovered) {
-            if k.0 >= HEAD { self.toggle_group(k.0 - HEAD, &mut sounds) } else {
+            if k.0 >= HEAD {
+                self.toggle_group(k.0 - HEAD, &mut sounds);
+                if self.group == "Collection" { self.collection_menu = Some(self.groups[k.0 - HEAD].0.clone()) }
+            } else {
                 self.select((k.0, k.1.unwrap_or_else(|| self.first_shown(k.0))), &mut sounds, &mut action);
                 action = Action::Options;
             }
@@ -1228,7 +1314,7 @@ impl SongSelect {
         // leaderboard: offline, stable forces Local Ranking (false); with no local scores it shows
         // `selection-norecords` at (118, 170), fading in and moving 30 down over 400 ms.
         // shortcut: local scores from scores.db are not listed (the port writes none); upgrade with the score rows.
-        let lb = ((now - self.lb_at) / 400.0).clamp(0.0, 1.0) as f32;
+        let lb = ((now - self.lb_at.max(self.lb_reload)) / 400.0).clamp(0.0, 1.0) as f32;
         // rolling: the leaderboard reload with no beatmap fades it out over 200 ms, the forum button over 300 ms
         let gone = |ms: f64| self.roll.as_ref().map_or(1.0, |o| 1.0 - ((now - o.t0) / ms).clamp(0.0, 1.0) as f32);
         let (lb_gone, forum_gone) = (gone(200.0), gone(300.0));
@@ -1401,15 +1487,15 @@ impl SongSelect {
     /// Dropdown headers: (0,0,0,128) box with corners rounded 5 (× H/768 px) and a 1 px border (Group / Sort: their
     /// label colour / 1.2, ranking (31,184,255,180)), 13 pt text (ranking 14), FontAwesome chevron_down 14 centred
     /// at (width − 8, 8); hovered, the box takes the hover colour (Group / Sort: the label colour, ranking (187,17,119)). Labels "Group" /
-    /// "Sort" 22 pt BottomRight at (box x, 40). The ranking shows Local Ranking: offline stable forces it.
+    /// "Sort" 22 pt BottomRight at (box x, 40). The ranking shows `rank` (Local again after every leaderboard load offline).
     fn draw_drops(&mut self, cv: &mut Canvas, _now: f64, vw: f32) {
         let r = cv.h as f32 / 480.0;
         let boxes = self.drop_boxes(vw, cv.h as f32);
         let name = |list: &[(&str, &'static str)], v: &str| list.iter().find(|e| e.0 == v).map_or(list[0].1, |e| e.1);
-        let (group, sort) = (name(&GROUPS, &self.group), name(&SORTS, &self.sort));
+        let (group, sort, rank) = (name(&GROUPS, &self.group), name(&SORTS, &self.sort), name(&RANKS.map(|r| (r.0, r.1)), &self.rank));
         let items = [("SongSelection_Group", GROUP_BLUE, group, 13.0, GROUP_BLUE.map(|c| c / 1.2), 1.0),
             ("SongSelection_Sort", SORT_GREEN, sort, 13.0, SORT_GREEN.map(|c| c / 1.2), 1.0),
-            ("", [187.0, 17.0, 119.0], "SongSelection_Rank_Local", 14.0, [31.0, 184.0, 255.0], 180.0 / 255.0)];
+            ("", [187.0, 17.0, 119.0], rank, 14.0, [31.0, 184.0, 255.0], 180.0 / 255.0)];
         for (j, ((x, y, bw), (label, col, text, size, border, ba))) in boxes.into_iter().zip(items).enumerate() {
             if !label.is_empty() { self.text(cv, &self.l(label), 22.0, false, x, 40.0, (1.0, 1.0), col, 1.0) }
             let (bg, a) = if self.ui_hov[5 + j].0 { (col, 1.0) } else { ([0.0; 3], 128.0 / 255.0) };
@@ -1429,7 +1515,31 @@ impl SongSelect {
         }
     }
 
-    fn drop_items(j: usize) -> &'static [(&'static str, &'static str)] { if j == 0 { &GROUPS } else { &SORTS } }
+    /// (value, label) of list `j`: 0 Group, 1 Sort, 2 ranking
+    fn drop_items(j: usize) -> Vec<(&'static str, &'static str)> {
+        match j { 0 => GROUPS.to_vec(), 1 => SORTS.to_vec(), _ => RANKS.iter().map(|r| (r.0, r.1)).collect() }
+    }
+    /// a supporter-only ranking row: no hover effect (400)
+    fn drop_off(&self, j: usize, k: usize) -> bool { j == 2 && RANKS[k].2 }
+
+    /// Ranking picked: the supporter-only ones say so and show Global Ranking without loading it; Global
+    /// Ranking offline says you need to log in and goes back to Local; Local reloads the leaderboard.
+    fn set_rank(&mut self, now: f64, k: usize) {
+        match RANKS[k] {
+            (_, _, true) => { self.notice = Some(self.l("SongSelection_NeedSupporter")); self.rank = "Top".into() }
+            ("Top", ..) => { self.notice = Some(self.l("SongSelection_NoNetworkConnection")); (self.rank, self.lb_reload) = ("Local".into(), now) }
+            (v, ..) => { (self.rank, self.lb_reload) = (v.into(), now) }
+        }
+    }
+
+    /// Collection `name` deleted (its menu's Delete): the carousel is rebuilt as on a grouping change. The caller
+    /// saves `collections`.
+    pub fn delete_collection(&mut self, now: f64, name: &str) {
+        self.collections.retain(|c| c.0 != name);
+        self.rebuild(now);
+        self.set_open(None, false);
+        (self.panels, self.slide) = (HashMap::new(), now);
+    }
 
     /// the option of list `j` under virtual `m` (the later row wins the 0.5 overlap)
     fn drop_option_at(&mut self, j: usize, m: (f32, f32), now: f64, vw: f32, h: f32) -> Option<usize> {
@@ -1451,18 +1561,20 @@ impl SongSelect {
         let Some(j) = self.drop.map(|d| d.0).or(self.drop_close.map(|c| c.0)) else { return };
         let r = cv.h as f32 / 480.0;
         let (x0, y0, bw) = self.drop_boxes(vw, cv.h as f32)[j];
-        let (items, col) = (Self::drop_items(j), if j == 0 { GROUP_BLUE } else { SORT_GREEN });
-        let cur = if j == 0 { self.group.clone() } else { self.sort.clone() };
+        let items = Self::drop_items(j);
+        let col = [GROUP_BLUE, SORT_GREEN, [187.0, 17.0, 119.0]][j];
+        let cur = [&self.group, &self.sort, &self.rank][j].clone();
         let hov = if self.drop.is_some() { self.drop_hov } else { None };
         let (n, pad) = (items.len(), (12.0 * 480.0 / 768.0, 3.0 * 480.0 / 768.0));
         for (k, (val, key)) in items.iter().enumerate() {
             let Some((oy, fa)) = self.drop_row(j, k, n, now) else { continue };
             let ry = y0 + oy;
-            let (bg, ba) = if hov == Some(k) { (col, 1.0) } else { ([0.0; 3], 240.0 / 255.0) };
+            let (bg, ba) = if self.drop_off(j, k) { ([30.0; 3], 1.0) } else if hov == Some(k) { (col, 1.0) } else { ([0.0; 3], 240.0 / 255.0) };
             let (top, bottom) = (if k == 0 { crate::options::RAD } else { 0.0 }, if k + 1 == n { crate::options::RAD } else { 0.0 });
             crate::options::rrect(cv, x0, ry, x0 + bw + 2.0, ry + 17.0, [top, top, bottom, bottom], bg.map(|c| c as u8), ba * fa, r);
             let text = self.l(key);
-            self.text_in(cv, if *val == cur { Face::Bold } else { Face::Regular }, &text, 12.0, x0 + pad.0, ry + pad.1, (0.0, 0.0), WHITE, fa);
+            // (one point under the header's text: 12, ranking 13)
+            self.text_in(cv, if *val == cur { Face::Bold } else { Face::Regular }, &text, if j == 2 { 13.0 } else { 12.0 }, x0 + pad.0, ry + pad.1, (0.0, 0.0), WHITE, fa);
             self.text_in(cv, Face::Awesome, "\u{f054}", 10.0, x0 + 6.0, ry + 9.0, (0.5, 0.5), [0.0; 3], fa);
         }
     }
@@ -1515,7 +1627,7 @@ impl SongSelect {
         let f = |v: f64| { let s = format!("{:.2}", (v * 100.0).round() / 100.0); s.trim_end_matches('0').trim_end_matches('.').to_string() };
         let mut l5 = if d.mode == 3 { format!("Keys:{} ", d.cs.round()) } else if d.mode == 1 { String::new() } else { format!("CS:{} AR:{}{arrow} ", f(adj(d.cs, 1.3)), f(adj(d.ar, 1.4))) };
         l5 += &format!("OD:{}{arrow} HP:{}{arrow} ", f(adj(d.od, 1.4)), f(adj(d.hp, 1.4)));
-        let dm = mods & (EZ | HR | DT | HT);
+        let dm = diff_mods(mods, d.mode);
         if let Some(s) = d.mod_stars.iter().find(|s| s.0 == dm).map(|s| s.1).or(d.stars) { l5 += &format!("Star Rating: {}★", f(s)) }
         let status = match d.status { 4 => 0, 5 | 6 => 1, 7 => 2, _ => 3 };
         if let Some(sp) = self.tex.status[status].clone() { put(cv, &sp, 12.0, 12.0, (0.5, 0.5), 1.0, WHITE, 1.0, r) }
@@ -2124,28 +2236,88 @@ mod tests {
         let ms = [map("a", "1", "xi", "t1", 0.5), map("b", "1", "4", "t2", 1.0), map("c", "1", "ß", "t3", 2.5), map("d", "1", "", "t4", 10.5), map("e", "1", "Zed", "t5", 11.0)];
         let all: Vec<&Diff> = ms.iter().collect();
         // first letter: digits → 0-9, A-Z, anything else (ß, empty) → Other; empty groups dropped
-        assert_eq!(names(group_maps("Artist", all.clone(), &all, &l, &[], "", 0)), [("0-9".into(), vec!["t2".into()]), ("X".into(), vec!["t1".into()]),
+        assert_eq!(names(group_maps("Artist", all.clone(), &all, &l, &[], "", 0, 0)), [("0-9".into(), vec!["t2".into()]), ("X".into(), vec!["t1".into()]),
             ("Z".into(), vec!["t5".into()]), ("BeatmapTreeManager_Other".into(), vec!["t3".into(), "t4".into()])]);
         // stars: [n, n + 1) per group, 10.5 is "10 Stars", 11+ above
-        let g = names(group_maps("Difficulty", all.clone(), &all, &l, &[], "", 0));
+        let g = names(group_maps("Difficulty", all.clone(), &all, &l, &[], "", 0, 0));
         assert_eq!(g.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["Below 1 star", "1 Star", "2 Stars", "10 Stars", "Above 10 stars"]);
         // dates: 3 days → Last Week, 40 days → 2 months, before 1999 → Never
         let now = TICKS_1999 + 1000 * 864_000_000_000;
         let mut dated = [map("a", "1", "", "recent", 1.0), map("b", "1", "", "old", 1.0), map("c", "1", "", "never", 1.0)];
         (dated[0].date, dated[1].date) = (now - 3 * 864_000_000_000, now - 40 * 864_000_000_000);
         let d: Vec<&Diff> = dated.iter().collect();
-        assert_eq!(names(group_maps("Date", d.clone(), &d, &l, &[], "", now)).into_iter().map(|e| e.0).collect::<Vec<_>>(), ["BeatmapTreeManager_LastWeek", "2 month(s) ago", "BeatmapTreeManager_Never"]);
+        assert_eq!(names(group_maps("Date", d.clone(), &d, &l, &[], "", now, 0)).into_iter().map(|e| e.0).collect::<Vec<_>>(), ["BeatmapTreeManager_LastWeek", "2 month(s) ago", "BeatmapTreeManager_Never"]);
         // collections look maps up by MD5 in their own order
         let mut c = [map("a", "1", "", "one", 1.0), map("b", "1", "", "two", 1.0)];
         (c[0].md5, c[1].md5) = ("m1".into(), "m2".into());
         let cv: Vec<&Diff> = c.iter().collect();
         let cols = [("z".to_string(), vec!["m2".to_string(), "m1".into(), "gone".into()]), ("a".into(), vec![])];
-        assert_eq!(names(group_maps("Collection", vec![], &cv, &l, &cols, "", 0)), [("z".into(), vec!["two".into(), "one".into()])]);
+        assert_eq!(names(group_maps("Collection", vec![], &cv, &l, &cols, "", 0, 0)), [("z".into(), vec!["two".into(), "one".into()])]);
         // rank: unplayed (N) before XH; ties by folder then file name
         let (mut x, n) = (map("b", "1", "", "", 1.0), map("a", "1", "", "", 1.0));
         x.grade = 0;
-        assert_eq!(cmp_maps(&n, &x, "Rank"), std::cmp::Ordering::Less);
-        assert_eq!(cmp_maps(&map("a", "2", "", "t", 1.0), &map("a", "10", "", "t", 1.0), "Title"), std::cmp::Ordering::Greater);
+        assert_eq!(cmp_maps(&n, &x, "Rank", 0), std::cmp::Ordering::Less);
+        assert_eq!(cmp_maps(&map("a", "2", "", "t", 1.0), &map("a", "10", "", "t", 1.0), "Title", 0), std::cmp::Ordering::Greater);
+    }
+
+    #[test]
+    fn culture_compare_follows_nls() {
+        use std::cmp::Ordering::*;
+        let lt = |a: &str, b: &str| assert_eq!(cmp_text(a, b), Less, "{a:?} < {b:?}");
+        // symbols before digits before letters; digits are not numbers
+        lt("~x", "0"); lt("_a", "!a"); lt("10", "9"); lt("9", "a"); lt("★", "a");
+        // case and accents only break ties, lowercase and plain first
+        lt("apple", "Zebra"); lt("a", "A"); lt("resume", "résumé"); lt("résumé", "resumf"); lt("École", "ecolf");
+        // hyphen / apostrophe weigh nothing until the rest ties
+        lt("coop", "co-op"); lt("co-op", "copa"); lt("dont", "don't");
+        // ligatures expand, fullwidth is its narrow letter
+        lt("strasse", "straße");
+        lt("strasse", "strasz"); lt("straße", "strasz"); lt("Ａ", "b");
+        assert_eq!(cmp_text("same", "same"), Equal);
+    }
+
+    #[test]
+    fn dropdown_picks_on_release_and_ranking_rules() {
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut s = SongSelect::new(vec![vec![map("a", "1", "", "Alpha", 2.0)]], &skin, &b, 0).unwrap();
+        let (w, h) = (1280usize, 720usize);
+        let r = h as f32 / 480.0;
+        let mut t = 0.0;
+        let mut step = |s: &mut SongSelect, at: (f32, f32), btn: i32| { t += 16.0; s.update(t, (at.0 * r, at.1 * r), btn, 0.0, &[], (w, h), false) };
+        step(&mut s, (0.0, 0.0), 0);
+        assert_eq!(s.rank, "Local");
+        // open the Sort list, wait for the rows, press "By Artist" (row 0): nothing until the release
+        let (x, y, _) = s.drop_boxes(w as f32 / r, h as f32)[1];
+        step(&mut s, (x + 5.0, y + 5.0), 1);
+        step(&mut s, (x + 5.0, y + 5.0), 0);
+        for _ in 0..30 { step(&mut s, (0.0, 0.0), 0); }
+        let row = (x + 20.0, y + 16.5 + 8.0);
+        step(&mut s, row, 1);
+        assert_eq!((s.sort.as_str(), s.drop.is_some()), ("Title", true));
+        let (snd, _) = step(&mut s, row, 0);
+        assert_eq!((s.sort.as_str(), s.drop.is_some()), ("Artist", false));
+        assert!(snd.contains(&"click-short-confirm"));
+        // ranking: supporter-only → message, shows Global; Global offline → log-in message, back to Local
+        s.set_rank(0.0, 4);
+        assert_eq!((s.rank.as_str(), s.notice.take().as_deref()), ("Top", Some("SongSelection_NeedSupporter")));
+        s.set_rank(0.0, 2);
+        assert_eq!((s.rank.as_str(), s.notice.take().as_deref()), ("Local", Some("SongSelection_NoNetworkConnection")));
+        // a right click on a collection header asks for its menu
+        s.collections = vec![("faves".into(), vec!["m".into()])];
+        s.edit_selected(|d| d.md5 = "m".into());
+        s.all[0][0].md5 = "m".into();
+        s.set_group(s.prev_t, 10);
+        for _ in 0..60 { step(&mut s, (0.0, 0.0), 0); }
+        let p = s.panels[&(HEAD, 0)];
+        let at = (p.x + 30.0, p.y - s.scroll as f32);
+        step(&mut s, at, 0);
+        step(&mut s, at, 2);
+        step(&mut s, at, 0);
+        assert_eq!(s.collection_menu.take().as_deref(), Some("faves"));
+        s.delete_collection(s.prev_t, "faves");
+        assert!(s.groups.is_empty() && s.sets.is_empty());
     }
 
     #[test]

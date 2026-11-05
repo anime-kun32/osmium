@@ -617,9 +617,15 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         (sel.group, sel.sort) = (o.cfg.str("TreeSortMode").unwrap_or("Show_All").to_string(), o.cfg.str("TreeSortMode2").unwrap_or("Title").to_string());
         sel.username = o.cfg.str("Username").unwrap_or("").to_string();
         sel.stars_range = (o.cfg.num("DisplayStarsMinimum", 0.0), o.cfg.num("DisplayStarsMaximum", 10.0));
+        sel.rank = o.cfg.str("RankType").unwrap_or("Top").to_string();
         sel.loc = o.strings().clone();
     }
-    sel.collections = std::fs::read(ctx.inst.join("collection.db")).ok().and_then(|b| osm_db::parse_collections(&b).ok()).map(|c| c.1).unwrap_or_default();
+    let coll_db = std::fs::read(ctx.inst.join("collection.db")).ok().and_then(|b| osm_db::parse_collections(&b).ok());
+    let coll_version = coll_db.as_ref().map_or(20260924, |c| c.0);
+    sel.collections = coll_db.map(|c| c.1).unwrap_or_default();
+    // the collection whose menu is open
+    let mut menu_collection: Option<String> = None;
+    sel.mods = ctx.mods.get();
     sel.enter(t0.elapsed().as_secs_f64() * 1000.0, want.as_deref());
     let mut lang_gen = ctx.opts.borrow().lang_gen;
     if pick.is_some() {
@@ -670,7 +676,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         let dt = if last_now.is_nan() { 0.0 } else { now - last_now };
         last_now = now;
         // grouping / sort picked in the screen: into the cfg
-        for (k, v) in [("TreeSortMode", &sel.group), ("TreeSortMode2", &sel.sort)] { if ctx.opts.borrow().cfg.str(k) != Some(v.as_str()) { ctx.opts.borrow_mut().cfg.set(k, v.clone()) } }
+        for (k, v) in [("TreeSortMode", &sel.group), ("TreeSortMode2", &sel.sort), ("RankType", &sel.rank)] { if ctx.opts.borrow().cfg.str(k) != Some(v.as_str()) { ctx.opts.borrow_mut().cfg.set(k, v.clone()) } }
         // (a right click selects a set and opens its options in one frame; sets are folders, a regroup moves them around)
         let now_sel = sel.selected().map(|d| d.path.clone());
         let same_set = now_sel.as_ref().zip(last_sel.as_ref()).is_some_and(|(a, b)| a.parent() == b.parent());
@@ -702,7 +708,27 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         if let (Some(at), Some(e)) = (fade_in_at, engine.as_ref()) { if e.song_time() < at { ctx.music_k.set(0.0) } else { fade_in_at = None } }
         // starting the map ("menuhit") leaves this screen, whose `sfx` stops when dropped: play it on the engine that outlives screens
         if action == Action::Play { ctx.ui_sfx.hits(sounds.iter().filter_map(|s| bank.named(s)).map(|s| osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }).collect()) } else { play(&sounds) }
-        match ctx.dialog_pick.take() { Some("exit") => { play(&["seeya"]); ctx.start_exit() } Some(id) => beatmap_option(ctx, &mut sel, id, h as f32), None => {} }
+        if let Some(s) = sel.notice.take() { ctx.notice.borrow_mut().show(&s, 5000.0, now, h as f32) }
+        // a collection header's menu: "{name}\nWhat do you want to do with this collection?", Delete / Cancel
+        if let Some(name) = sel.collection_menu.take() {
+            let o = ctx.opts.borrow();
+            use osm_render::dialog::{Dialog, GRAY, ORANGE_RED};
+            ctx.dialogs.borrow_mut().show(Dialog::new(o.l("SongSelection_ThisCollection").replace("{0}", &name)).opt(o.l("SongSelection_Delete"), ORANGE_RED, Some("delete-collection")).opt(o.l("General_Cancel"), GRAY, None));
+            menu_collection = Some(name);
+        }
+        match ctx.dialog_pick.take() {
+            Some("exit") => { play(&["seeya"]); ctx.start_exit() }
+            // stable marks collection.db dirty and saves it later; written at once here (via a temp file) so it can't be lost
+            Some("delete-collection") => if let Some(name) = menu_collection.take() {
+                sel.delete_collection(now, &name);
+                let tmp = ctx.inst.join("collection.db.tmp");
+                if std::fs::write(&tmp, osm_db::write_collections(coll_version, &sel.collections)).and_then(|_| std::fs::rename(&tmp, ctx.inst.join("collection.db"))).is_err() {
+                    ctx.notes.borrow_mut().show_default("Couldn't save collection.db.", now, h as f32)
+                }
+            }
+            Some(id) => beatmap_option(ctx, &mut sel, id, h as f32),
+            None => {}
+        }
         match action {
             Action::Options => if let Some(d) = sel.selected() { ctx.dialogs.borrow_mut().show(beatmap_options(ctx, d)) }
             Action::Mods => {
