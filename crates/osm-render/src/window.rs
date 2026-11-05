@@ -54,11 +54,16 @@ fn abs_screen(p: (f32, f32), sens: f32, size: (f32, f32)) -> (f32, f32) {
 /// Also XInput2 raw motion with its source device: winit's raw events carry only the master pointer, so mice and tablets look alike there.
 #[cfg(target_os = "linux")]
 struct X11 { conn: x11rb::rust_connection::RustConnection, win: u32, atom: u32,
-    /// raw motion selected; per source device the X/Y ranges if absolute (None = relative); last absolute position (0..1)
-    raw: bool, devs: HashMap<u16, Option<[(f64, f64); 2]>>, last: (f64, f64) }
+    /// raw motion selected; per source device its kind; last absolute position (0..1)
+    raw: bool, devs: HashMap<u16, Dev>, last: (f64, f64) }
 
 #[cfg(target_os = "linux")]
 enum Motion { Rel(f64, f64), Abs(f64, f64) }
+
+/// A raw motion source: relative, absolute with its X/Y ranges, or ignored.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+enum Dev { Rel, Abs([(f64, f64); 2]), Skip }
 
 #[cfg(target_os = "linux")]
 impl X11 {
@@ -93,21 +98,26 @@ impl X11 {
             if xy == [None; 2] { continue }
             // shortcut: cached per device id; a replug reusing the id with another kind of device keeps the old mode until restart
             let conn = &self.conn;
-            let range = *self.devs.entry(e.sourceid).or_insert_with(|| {
-                let r = conn.xinput_xi_query_device(e.sourceid).ok()?.reply().ok()?;
+            let dev = *self.devs.entry(e.sourceid).or_insert_with(|| {
+                let Some(r) = conn.xinput_xi_query_device(e.sourceid).ok().and_then(|c| c.reply().ok()) else { return Dev::Rel };
+                // XWayland's `xwayland-pointer` is the compositor's (absolute) pointer position echoed back; the mouse's deltas come raw-only
+                // from `xwayland-relative-pointer`, tablets from `xwayland-tablet *`.
+                // shortcut: compositors without relative-pointer support give no raw mouse motion at all; upgrade by falling back to CursorMoved
+                if r.infos.iter().any(|i| i.name.starts_with(b"xwayland-pointer")) { return Dev::Skip }
                 let mut a = [None; 2];
                 for c in r.infos.iter().flat_map(|i| &i.classes) {
                     if let DeviceClassData::Valuator(v) = &c.data { if v.number < 2 && v.mode == ValuatorMode::ABSOLUTE && fp(&v.max) > fp(&v.min) { a[v.number as usize] = Some((fp(&v.min), fp(&v.max))) } }
                 }
-                Some([a[0]?, a[1]?])
+                match a { [Some(x), Some(y)] => Dev::Abs([x, y]), _ => Dev::Rel }
             });
-            out.push(match range {
-                Some(r) => {
+            out.push(match dev {
+                Dev::Skip => continue,
+                Dev::Abs(r) => {
                     let u = |i: usize, last| xy[i].map_or(last, |v: f64| (v - r[i].0) / (r[i].1 - r[i].0));
                     self.last = (u(0, self.last.0), u(1, self.last.1));
                     Motion::Abs(self.last.0, self.last.1)
                 }
-                None => Motion::Rel(xy[0].unwrap_or(0.0), xy[1].unwrap_or(0.0)),
+                Dev::Rel => Motion::Rel(xy[0].unwrap_or(0.0), xy[1].unwrap_or(0.0)),
             });
         }
         out
