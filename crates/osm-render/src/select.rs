@@ -986,6 +986,10 @@ impl SongSelect {
         let cookie_hov = inside(self.cookie_rect(vw, 0.55));
         if cookie_hov != self.hover_btn[5].is_some() { self.hover_btn[5] = cookie_hov.then_some(now) }
         chrome |= cookie_hov;
+        // the top / bottom bars take input, so panels under them are neither hovered nor clicked
+        let size = |s: &Sp| (s.img.w as f32 / s.scale as f32 * 0.625, s.img.h as f32 / s.scale as f32 * 0.625);
+        chrome |= self.tex.top.as_ref().is_some_and(|t| { let (tw, th) = size(t); inside([0.0, 0.0, if w > 1366 { vw } else { tw }, th]) });
+        chrome |= self.tex.bottom.as_ref().is_some_and(|b| inside([0.0, 480.0 - size(b).1, vw, 480.0]));
         // an open Group / Sort list is on top: its hovered option takes the dropdown's colour with a "click-short"
         let opt = self.drop.and_then(|(j, _)| self.drop_option_at(j, m, now, vw, h as f32));
         if self.drop.is_some() && opt != self.drop_hov { if opt.is_some_and(|k| !self.drop_off(self.drop.unwrap().0, k)) { sounds.push("click-short") } self.drop_hov = opt }
