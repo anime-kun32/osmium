@@ -35,6 +35,8 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
     smoke: Option<Sp>,
     /// `section-pass`, `section-fail`
     sections: Option<(Sp, Sp)>,
+    /// `ready`, `count3`, `count2`, `count1`, `go`
+    countdown: [Option<Sp>; 5],
     /// `arrow-warning` else `play-warningarrow` (true: the `play-` one)
     warn: Option<(Sp, bool)>,
     /// `ranking-<grade>-small` (break rank letter)
@@ -84,6 +86,7 @@ impl Sprites {
             // key-overlay labels are drawn with the built-in Aller Light TTF (stable's default UI font; the exact font/size of text is a guess)
             label_font: skin.builtin.iter().find_map(|r| r.bytes("Aller_Lt")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
             lighting: get("lighting"), star2: get("star2"), smoke: get("cursor-smoke"), sections: get("section-pass").zip(get("section-fail")),
+            countdown: ["ready", "count3", "count2", "count1", "go"].map(|n| get(n)),
             warn: get("arrow-warning").map(|s| (s, false)).or_else(|| get("play-warningarrow").map(|s| (s, true))),
             ranks: { use osm_beatmap::score::Grade::*; [XH, SH, X, S, A, B, C, D].into_iter().filter_map(|g| get(&format!("ranking-{g:?}-small")).map(|s| (g, s))).collect() },
             bursts: { let v: Vec<Sp> = (0..).map(|i| get(&format!("comboburst-{i}"))).take_while(Option::is_some).flatten().collect(); if v.is_empty() { get("comboburst").into_iter().collect() } else { v } },
@@ -257,7 +260,7 @@ pub fn section_time(s: i32, e: i32) -> Option<i32> { let n = e - s; (n > 2880).t
 /// Warning arrow blinks (start, count): Player loops Fade 1 over [s, s+100] / 0 over [s+100, s+200] `count` times.
 /// Per break: extra = min(2, preempt/200), count = min(5, (len+200)/200) + extra, from end − 200·(count − extra). Before a first
 /// object past 6000 ms when no countdown plays: count 5 + extra from first − preempt − 900.
-/// shortcut: `countdown` = the map's Countdown setting; stable also skips the countdown (so shows the arrows) when the lead-in is under 4 beats.
+/// `countdown`: a countdown plays (`countdown::Countdown`).
 pub fn warning_flashes(breaks: &[(i32, i32)], first: i32, preempt: i32, countdown: bool) -> Vec<(i32, i32)> {
     let extra = (preempt / 200).min(2);
     let mut v: Vec<(i32, i32)> = breaks.iter().map(|&(s, e)| { let n = ((e - s + 200) / 200).min(5) + extra; (e - 200 * (n - extra), n) }).collect();
@@ -732,6 +735,8 @@ impl Scene {
                     uv: if flip { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] }, tint: [1.0; 3], alpha: a, additive: false });
             }
         }
+        // the countdown (field 10, the Player's below-hit-objects layer)
+        if let Some(c) = &self.countdown { c.draw(&mut cv, &sp.countdown, sp.new_style(), t) }
         let fade_from = cv.cmds.len();
         // follow points (depth 0 in the playfield, added at load: under the lighting and the objects)
         if !sp.followpoint.is_empty() {

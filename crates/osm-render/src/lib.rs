@@ -4,6 +4,7 @@
 pub mod back;
 pub mod beatmap_import;
 pub mod bindings;
+pub mod countdown;
 pub mod dialog;
 pub mod draw;
 pub mod fps;
@@ -77,6 +78,8 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     breaks: Vec<(i32, i32)>,
     /// warning arrow flashes (start, blinks), `skinned::warning_flashes`
     warnings: Vec<(i32, i32)>,
+    /// the countdown before the first object, if the map plays one
+    pub countdown: Option<countdown::Countdown>,
     /// beatmap skin elements are used (not IgnoreBeatmapSkins / the Visual Settings toggle): its colours and colour skips
     pub beatmap_skin: bool,
     /// the beatmap has a `[Colours]` section (its Combo1-8, possibly none, replace the skin's); those colours; its SliderBorder / SliderTrackOverride
@@ -166,7 +169,7 @@ impl Scene {
         let (kiai, kiai_beats) = kiai_timeline(bm, mods, span.1);
         Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, lead_in: -skip::song_start(bm, df.preempt, 0), layers: (1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
             // countdown on when the key is missing (stable's default)
-            warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, bm.general.get("Countdown").map_or(true, |c| c.trim() != "0")),
+            warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm),
             bm_combo, beatmap_skin: true, bm_border: bm.colours.get("SliderBorder").copied(), bm_track: bm.colours.get("SliderTrackOverride").copied() }
     }
 

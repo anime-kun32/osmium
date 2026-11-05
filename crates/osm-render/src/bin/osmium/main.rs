@@ -543,7 +543,7 @@ fn main() {
 const UI_SOUNDS: &[&str] = &["welcome", "seeya", "menuhit", "menuclick", "menuback", "heartbeat", "menu-play-click|menuhit", "menu-edit-click|menuhit", "menu-freeplay-click|menuhit", "menu-options-click|menuhit", "menu-exit-click|menuhit", "menu-back-click|menuback",
     "menu-multiplayer-click|menuhit", "menu-play-hover|menuclick", "menu-edit-hover|menuclick", "menu-options-hover|menuclick", "menu-exit-hover|menuclick",
     "menu-freeplay-hover|menuclick", "menu-multiplayer-hover|menuclick", "menu-back-hover|menuclick", "pause-continue-hover", "pause-retry-hover", "pause-back-hover", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar",
-    "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak", "sectionpass", "sectionfail"];
+    "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak", "sectionpass", "sectionfail", "readys", "count3s", "count2s", "count1s", "gos", "count"];
 
 /// The cfg's `Skin` folder under `Skins/`; "Default" or a missing folder = the built-in skin.
 /// No install given: the per-user data folder (Linux `$XDG_DATA_HOME/osmium` or `~/.local/share/osmium`, Windows `%LOCALAPPDATA%\osmium` (stable: `%LOCALAPPDATA%\osu!`),
@@ -1437,6 +1437,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut spinner_spans = osm_beatmap::judge::spinner_spans(&bm);
     // section pass / fail sound: next break to judge, (song time due, pass) of the pending one
     let mut section: (usize, Option<(i32, bool)>) = (0, None);
+    // countdown sounds still to play (time, sample, fallback), played within 400 ms of their time like stable's sample events
+    let mut countdown_sounds: Vec<(i32, &str, Option<&str>)> = osm_render::countdown::Countdown::new(&bm).map_or(vec![], |c| c.sounds().to_vec());
+    let countdown_fallback = ctx.bank.named("count3s").is_none();
     // Player's pass state, song time storyboard samples were played up to, their decoded files
     let (mut passing, mut sb_last) = (true, i32::MIN);
     let mut sb_samples: std::collections::HashMap<String, Option<Arc<osm_audio::Sample>>> = Default::default();
@@ -1666,6 +1669,13 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if started && auto.is_none() && (!done || fail.is_some()) && ((x, y, keys) != (last_in.0, last_in.1, last_in.2) || t - last_in.3 >= 8) {
             session.push(Input { t: t.max(last_in.3), x, y, keys });
             last_in = (x, y, keys, t.max(last_in.3));
+        }
+        if started && paused_at.is_none() {
+            while let Some(&(at, name, fallback)) = countdown_sounds.first().filter(|c| c.0 <= t) {
+                countdown_sounds.remove(0);
+                let name = if countdown_fallback { fallback.unwrap_or(name) } else { name };
+                if let Some(s) = ctx.bank.named(name).filter(|_| t - at < 400) { sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+            }
         }
         if !done && t >= session.t_start {
             session.advance_to(t + 1);

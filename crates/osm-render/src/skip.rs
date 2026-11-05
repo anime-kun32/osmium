@@ -3,6 +3,7 @@
 //! hover Fade current → 1, unhover current → 0.6 (300 ms each, so after the first unhover it draws at 0.36); fades out over 200 ms once the
 //! song reaches the skip point. A click (or the Skip binding) skips after a random 0..300 ms delay: `menuhit`, the button
 //! vanishes and the song seeks to the skip point + rand(−80, 90).
+//! With a countdown the skip ends 6 countdown beats before its "go" (`countdown`).
 //! shortcut: single-frame `play-skip` (stable also takes `play-skip-{n}` animations), the outro skip (storyboard after the last object) and the
 //! "still before the audio start → seek to 0" branch are not ported.
 use crate::draw::{Canvas, Cmd};
@@ -17,12 +18,14 @@ pub fn song_start(bm: &Beatmap, preempt: i32, sb_earliest: i32) -> i32 {
     -lead_in.max(pre - bm.hit_objects.first().map_or(0, |o| o.time))
 }
 
-/// Skip point, if the intro is long enough to offer one: first object − 8 beats (beat < 500 ms) or 4 beats of the first timing point
-/// (first object − 2000 if it has no positive beat length), shown when it lies more than 1200 + preempt after min(0, start).
+/// Skip point, if the intro is long enough to offer one: 6 countdown beats before "go" when a countdown plays, else first object − 8 beats
+/// (beat < 500 ms) or 4 beats of the first timing point (first object − 2000 if it has no positive beat length), shown when it lies more
+/// than 1200 + preempt after min(0, start).
 pub fn target(bm: &Beatmap, start: i32, preempt: i32) -> Option<i32> {
     let first = bm.hit_objects.first()?.time;
     let bl = bm.timing_points.first().map_or(0.0, |p| p.beat_length);
-    let t = if bl > 0.0 { (first as f64 - bl * if bl < 500.0 { 8.0 } else { 4.0 }) as i32 } else { first - 2000 };
+    let t = if let Some(c) = crate::countdown::Countdown::new(bm) { c.skip_boundary() }
+        else if bl > 0.0 { (first as f64 - bl * if bl < 500.0 { 8.0 } else { 4.0 }) as i32 } else { first - 2000 };
     (t - start.min(0) > 1200 + preempt).then_some(t)
 }
 
@@ -81,7 +84,7 @@ mod tests {
     use super::*;
 
     fn map(lead_in: &str, first: i32, bl: f64) -> Beatmap {
-        osm_beatmap::parse(&format!("osu file format v14\n[General]\nAudioLeadIn: {lead_in}\n[TimingPoints]\n0,{bl},4,1,0,100,1,0\n[HitObjects]\n256,192,{first},1,0\n"))
+        osm_beatmap::parse(&format!("osu file format v14\n[General]\nAudioLeadIn: {lead_in}\nCountdown: 0\n[TimingPoints]\n0,{bl},4,1,0,100,1,0\n[HitObjects]\n256,192,{first},1,0\n"))
     }
 
     #[test]
@@ -100,6 +103,9 @@ mod tests {
         assert_eq!(song_start(&m, 1200, 0), -2000);
         assert_eq!(song_start(&m, 1200, -4500), -4500, "a storyboard starting earlier leads in to it");
         assert_eq!(target(&m, -2000, 1200), Some(1000));
+        // with the default countdown the skip ends 6 countdown beats before "go"
+        let m = osm_beatmap::parse("osu file format v14\n[TimingPoints]\n0,400,4,1,0,100,1,0\n[HitObjects]\n256,192,20000,1,0\n");
+        assert_eq!(target(&m, 0, 1200), Some(crate::countdown::Countdown::new(&m).unwrap().skip_boundary()));
     }
 
     #[test]
