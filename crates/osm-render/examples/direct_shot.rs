@@ -16,10 +16,15 @@ fn main() {
     let r = h as f32 / 480.0;
     let mut t = 0.0;
     while t < end {
-        let typed = if (100.0..116.6).contains(&t) { a[3].as_str() } else { "" };
+        let typed = if (100.0..116.6).contains(&t) && !a[3].starts_with('@') { a[3].as_str() } else { "" };
         let buttons = if open && (300.0..316.6).contains(&t) { 1 } else { 0 };
         let mouse = if open { (60.0 * r, 60.0 * r + 30.0 * r * (t > 400.0) as i32 as f32) } else { (w as f32 * 0.7, h as f32 * 0.6) };
-        d.update(t, &In { mouse, buttons, typed, backspace: 0, enter: false, escape: false, taken: false }, (w, h));
+        // "@rows": a sample response at 200 ms
+        if a[3] == "@rows" && (200.0..216.6).contains(&t) {
+            let l = |set: u32, st: u8, r: f32, art: &str, ti: &str| format!("{set} x.osz|{art}|{ti}|mapper{set}|{st}|{r}|2024-05-0{} 13:04:05|{set}|1|0|0|1000||Easy@0,Normal@0,Hard@1,Insane@3", set % 9 + 1);
+            d.response(t, Some(&format!("3\n{}\n{}\n{}", l(1011011, 1, 9.4, "nekodex", "new beginnings"), l(1388906, 4, 8.5, "Raphlesia & BilliumMoto", "My Love"), l(5, 0, 0.0, "", "Pending map"))));
+        }
+        d.update(t, &In { mouse, buttons, wheel: 0.0, typed, backspace: 0, enter: false, escape: false, taken: false }, (w, h));
         t += 16.6;
     }
     let cv = d.draw(t, (w, h), &sprites);

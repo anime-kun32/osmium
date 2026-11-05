@@ -1053,10 +1053,14 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
 
 /// osu!direct (stable's OnlineSelection mode) over the menu background; returns when Back / Esc / a window close faded it out.
 fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_audio::Engine, bank: &osm_audio::Bank, bg: (Arc<osm_assets::Image>, f32)) {
-    use osm_render::direct::{Action, Direct, In};
+    use osm_render::direct::{Action, Direct, Event, In};
     close_options(ctx);
     let t0 = Instant::now();
     let mut d = Direct::new(&ctx.skin(), ctx.builtin, |k| ctx.opts.borrow().l(k), Some(bg), 0.0);
+    d.set_library(ctx.sets.borrow().iter().flatten().map(|m| m.ids[1] as u32).filter(|&s| s > 0).collect());
+    // answers from the request threads: the search body, a row thumbnail
+    enum Got { Search(Option<String>), Thumb(u32, Option<osm_assets::Image>) }
+    let (tx, rx) = mpsc::channel::<Got>();
     ctx.fade_in();
     ctx.in_direct.set(true);
     let mut leaving = false;
@@ -1071,11 +1075,35 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
         ctx.alt_enter(win);
         let keys = !taken.keys && !ctx.opts_took.get() && !leaving;
         let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
-        let i = In { mouse: win.get_mouse_pos(), buttons: win.mouse_buttons(), typed: if keys && !ctrl { win.typed() } else { "" },
+        let i = In { mouse: win.get_mouse_pos(), buttons: win.mouse_buttons(), wheel: if taken.wheel { 0.0 } else { win.wheel() }, typed: if keys && !ctrl { win.typed() } else { "" },
             backspace: if keys { win.is_key_pressed(Key::Backspace) as usize + win.key_repeats(Key::Backspace) } else { 0 },
             enter: keys && (win.is_key_pressed(Key::Enter) || win.is_key_pressed(Key::NumpadEnter)), escape: keys && win.is_key_pressed(Key::Escape), taken: taken.mouse || leaving };
         let (sounds, act) = d.update(now, &i, (w, h));
         play(&sounds);
+        for g in rx.try_iter() { match g { Got::Search(b) => d.response(now, b.as_deref()), Got::Thumb(s, img) => d.thumb(now, s, img) } }
+        {
+            let dl = ctx.downloads.borrow();
+            d.set_downloads(now, |set| dl.progress(set));
+        }
+        for e in d.take_events() {
+            let tx = tx.clone();
+            match e {
+                Event::Search(url) => { std::thread::spawn(move || { let _ = tx.send(Got::Search(http_get(&url).and_then(|b| String::from_utf8(b).ok()))); }); }
+                // cached as Data/bt/<set>.jpg
+                Event::Thumb(set) => {
+                    let path = ctx.inst.join("Data").join("bt").join(format!("{set}.jpg"));
+                    std::thread::spawn(move || {
+                        let bytes = std::fs::read(&path).ok().or_else(|| {
+                            let b = http_get(&format!("https://b.ppy.sh/thumb/{set}.jpg"))?;
+                            let _ = std::fs::create_dir_all(path.parent()?).and_then(|_| std::fs::write(&path, &b));
+                            Some(b)
+                        });
+                        let _ = tx.send(Got::Thumb(set, bytes.and_then(|b| osm_assets::decode_jpeg(&b))));
+                    });
+                }
+                Event::Respond(_) | Event::Download(_) => {}
+            }
+        }
         if act == Action::Back && !leaving { leaving = true; ctx.fade_out(false) }
         if leaving && ctx.faded() { break }
         ctx.present(win, d.draw(now, (w, h), &ctx.sprites()));
@@ -1083,6 +1111,9 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
     }
     ctx.in_direct.set(false);
 }
+
+/// A GET's body (`None`: any failure), up to 64 MB.
+fn http_get(url: &str) -> Option<Vec<u8>> { ureq::get(url).call().ok()?.body_mut().with_config().limit(64 << 20).read_to_vec().ok() }
 
 /// Song select over the menu's music. `Some(map)` = play it; `None` = back (or the window closed).
 #[allow(clippy::too_many_arguments)]

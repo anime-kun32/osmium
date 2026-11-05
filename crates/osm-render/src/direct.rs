@@ -8,13 +8,15 @@
 //! - "Status:" 11 bold at (5, 55) + dropdown (50, 54) 118 wide; "Mode:" (180, 55) + dropdown (220, 54) 85 wide; checkbox 0.88
 //!   "Show already downloaded maps" at (320, 54).
 //! - `searching` centred at (320, 240) of the 4:3 field, FadeIn(200) when a search starts, FadeOut(200) when it ends; the back button.
-//! Searches run like stable's (on load "Newest", typing waits 600 ms, Enter at once, the buttons / dropdowns / checkbox restart it).
-//! shortcut: no login and no network, so every search fails at once like stable's on a failed request (the spinner fades back out,
-//! the info line stays on "Searching...", no results); upgrade with the osu-search request + result rows once login exists.
+//! Searches run like stable's (on load "Newest", typing waits 600 ms, Enter at once, the buttons / dropdowns / checkbox restart it):
+//! `web/osu-search.php?u=&h=&r=<status>&q=<text>&m=<mode>&p=<page>` (no login: u/h empty, and the server answers with an empty body,
+//! which stable's parser drops silently: the spinner fades out, the info line stays on "Searching...").
+//! Results (`OnlineMap`, one `|`-separated line each after the count line) fill a scroll area at (0, 82), (W − 124) × 350, rows
+//! 30 apart at x 10 (`Row`); scrolling to the end loads the next page (more than 100 results, at most 40 pages).
 use crate::back::BackButton;
 use crate::dialog::{button_caps, button_tint, draw_button_sized, prog, shadowed};
 use crate::draw::{Canvas, Cmd};
-use crate::options::{drop_row_motion, rrect, rrect_line, RAD};
+use crate::options::{drop_row_motion, rrect, rrect_line, Scroll, RAD};
 use crate::select::wrapped_text;
 use crate::skinned::{ease_out, Sp, Sprites};
 use osm_assets::{Image, Resources, SkinLookup};
@@ -38,8 +40,68 @@ const CHECK: (f32, f32, f32) = (320.0, 54.0, 0.88);
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action { None, Back }
 
+/// What the screen asks its host for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// GET this url, answer with `response`
+    Search(String),
+    /// the row thumbnail `b.ppy.sh/thumb/<set>.jpg` (cached as Data/bt/<set>.jpg), answer with `thumb`
+    Thumb(u32),
+    /// a row was clicked: show its beatmap dialog (`Panel::respond`)
+    Respond(OnlineMap),
+    /// a row was clicked while its dialog is up: download it
+    Download(OnlineMap),
+}
+
+/// One search result (the server's line: file|artist|title|creator|status|rating|updated|set|thread|video|storyboard|size|size
+/// without video|difficulties "name@mode,…").
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnlineMap {
+    pub server_file: String, pub artist: String, pub title: String, pub creator: String,
+    /// stable's SubmissionStatus: 4 ranked, 5 approved, 6 qualified, 7 loved, 2 pending / anything else
+    pub status: u8, pub rating: f32, pub updated: String, pub set_id: u32, pub thread_id: u32, pub post_id: u32,
+    pub has_video: bool, pub has_storyboard: bool, pub size: u64, pub size_no_video: u64, pub diffs: Vec<String>,
+}
+
+impl OnlineMap {
+    /// `None` where stable's parser throws (a bad number), which ends the list there.
+    pub fn parse(line: &str) -> Option<Self> {
+        let a: Vec<&str> = line.split('|').collect();
+        let g = |i: usize| a.get(i).copied();
+        let status = match g(4)? { "1" => 4, "2" => 5, "3" => 6, "4" => 7, _ => 2 };
+        let has_video = g(9)? == "1";
+        let size_no_video = if has_video && g(12).is_some_and(|v| !v.is_empty()) { g(12)?.parse().ok()? } else { 0 };
+        Some(Self { server_file: g(0)?.into(), artist: g(1)?.into(), title: g(2)?.into(), creator: g(3)?.into(), status,
+            rating: g(5)?.trim().parse().unwrap_or(0.0), updated: g(6).map_or_else(String::new, us_date),
+            set_id: g(7)?.parse().ok()?, thread_id: g(8)?.parse().ok()?, post_id: 0, has_video, has_storyboard: g(10)? == "1", size: g(11)?.parse().ok()?,
+            size_no_video, diffs: g(13).map_or(vec![], |d| d.split(',').map(String::from).collect()) })
+    }
+
+    /// "<set> <artist> - <title>.osz" (".osz2" for osz2 files), Windows-invalid characters removed
+    pub fn filename(&self) -> String {
+        let ext = if self.server_file.contains(".osz2") { "osz2" } else { "osz" };
+        format!("{} {} - {}.{ext}", self.set_id, self.artist, self.title).chars().filter(|&c| c >= ' ' && !"\"<>|:*?\\/".contains(c)).collect()
+    }
+}
+
+/// The server's date as .NET's default en-US `DateTime.ToString()` ("M/d/yyyy h:mm:ss AM"); unparseable: kept as sent.
+/// shortcut: stable falls back to the current time for an unparseable date and converts a zoned one to local time.
+fn us_date(s: &str) -> String {
+    let n: Vec<u32> = s.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).filter_map(|p| p.parse().ok()).collect();
+    if n.len() < 6 || n[0] < 1000 { return s.to_string() }
+    let (h12, ap) = (if n[3] % 12 == 0 { 12 } else { n[3] % 12 }, if n[3] < 12 { "AM" } else { "PM" });
+    format!("{}/{}/{} {h12}:{:02}:{:02} {ap}", n[1], n[2], n[0], n[4], n[5])
+}
+
+/// A result row: slot y (from, to, start, duration ease out), shown at, leaving (start, dim = 1000 ms fade / dispose = 300 ms fade
+/// + 50 right), hover (on, since, bg alpha then), the thumbnail (arrived at), download progress, the green flash of a download start
+struct Row {
+    map: OnlineMap, exists: bool, y: (f32, f32, f64, f64), born: f64, leaving: Option<(f64, bool)>, hov: (bool, f64, f32),
+    thumb: Option<(Arc<Image>, f64)>, thumb_asked: bool, progress: Option<f64>, dl_at: Option<f64>,
+}
+
 /// One frame's input: mouse in window px, held buttons, typed text, Backspace / Enter / Esc presses; `taken`: an overlay has the mouse.
-pub struct In<'a> { pub mouse: (f32, f32), pub buttons: i32, pub typed: &'a str, pub backspace: usize, pub enter: bool, pub escape: bool, pub taken: bool }
+pub struct In<'a> { pub mouse: (f32, f32), pub buttons: i32, pub wheel: f32, pub typed: &'a str, pub backspace: usize, pub enter: bool, pub escape: bool, pub taken: bool }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Face { Regular, Bold, Awesome }
@@ -57,6 +119,11 @@ pub struct Direct {
     text: HashMap<(String, u32, Face, bool), Arc<Image>>,
     l: HashMap<&'static str, String>,
     caps: Option<(Sp, Sp, Sp)>, full: Option<Sp>, empty: Option<Sp>, spinner: Option<Sp>,
+    /// `selection-ranked/approved/loved/question`, `mode-osu/taiko/fruits/mania-small`, `levelbar`
+    status_icons: [Option<Sp>; 4], mode_icons: [Option<Sp>; 4], levelbar: Option<Sp>,
+    rows: Vec<Row>, gone_rows: Vec<Row>, scroll: Scroll, page: u32, more: bool, info_text: Option<String>, events: Vec<Event>,
+    /// library set ids (rows of maps you have are blue, no hover)
+    have: std::collections::HashSet<u32>, responding: Option<u32>, release_on: Option<usize>,
     back: BackButton,
     bg: Option<Arc<Image>>, dark: f32,
     query: String, last_search: Option<String>, next_search: f64, searching: bool, failed: bool, info: &'static str, spinner_a: Fade,
@@ -65,7 +132,7 @@ pub struct Direct {
     drop: Option<(usize, f64)>, drop_close: Option<(usize, f64, f64)>, drop_hov: Option<usize>, head_hov: [(bool, f64); 2], drop_press: Option<(usize, (f32, f32))>,
     /// button hovers (on, since), white flashes, pressed control (index: 0..3 buttons, 3 checkbox) and where
     btn_hov: [(bool, f64); 3], flash: [f64; 3], press: Option<(usize, (f32, f32))>,
-    since: f64, prev_t: f64, prev_buttons: i32, inputs: Vec<Input>,
+    since: f64, prev_t: f64, prev_buttons: i32, inputs: Vec<Input>, vw: f32,
 }
 
 impl Direct {
@@ -74,29 +141,93 @@ impl Direct {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         let fonts = [(Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter().filter_map(|(f, n)| Some((f, font(n)?))).collect();
         let get = |n: &str| skin.find_in(n, osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        let status_icons = ["selection-ranked", "selection-approved", "selection-loved", "selection-question"].map(get);
+        let mode_icons = ["mode-osu-small", "mode-taiko-small", "mode-fruits-small", "mode-mania-small"].map(get);
         let keys = ["SongSelection_TypeToBegin", "General_Searching", "General_Loading", "OnlineSelection_Status", "OnlineSelection_Mode",
-            "OnlineSelection_ShowAlreadyDownloadedMaps"].into_iter().chain(BUTTONS.iter().map(|b| b.0)).chain(STATUS.iter().map(|s| s.0));
+            "OnlineSelection_ShowAlreadyDownloadedMaps", "SongSelection_MatchesFound", "SongSelection_MatchFound"].into_iter().chain(BUTTONS.iter().map(|b| b.0)).chain(STATUS.iter().map(|s| s.0));
         let l = keys.map(|k| (k, l(k))).collect();
         let (bg, dark) = bg.map_or((None, 0.4), |(b, d)| (Some(b), d));
         Self { fonts, text: HashMap::new(), l, caps: button_caps(skin), full: get("circle-full"), empty: get("circle-empty"), spinner: get("searching"),
-            back: BackButton::new(skin, res, true), bg, dark,
+            back: BackButton::new(skin, res, true), bg, dark, status_icons, mode_icons, levelbar: get("levelbar"),
+            rows: vec![], gone_rows: vec![], scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, page: 0, more: false, info_text: None, events: vec![],
+            have: Default::default(), responding: None, release_on: None,
             query: String::new(), last_search: None, next_search: -1.0, searching: false, failed: false, info: "SongSelection_TypeToBegin",
             spinner_a: Fade { from: 0.0, to: 0.0, t0: now, dur: 0.0 },
             // the status list starts on All, then the screen's start selects Ranked (searching)
             status: 1, mode: 0, show_dl: false, check_at: f64::MIN,
             drop: None, drop_close: None, drop_hov: None, head_hov: [(false, f64::MIN); 2], drop_press: None,
-            btn_hov: [(false, f64::MIN); 3], flash: [f64::MIN; 3], press: None, since: now, prev_t: now, prev_buttons: 0, inputs: vec![] }
+            btn_hov: [(false, f64::MIN); 3], flash: [f64::MIN; 3], press: None, since: now, prev_t: now, prev_buttons: 0, inputs: vec![], vw: 640.0 }
     }
 
-    /// A search: "Searching..." (a new one: the spinner fades in); none while one runs.
+    /// A search: "Searching..." (a new one: page 0, the spinner fades in, the rows dim); none while one runs.
     fn search(&mut self, now: f64, new: bool) {
         if self.searching { return }
+        if new { (self.page, self.more) = (0, false) }
         self.searching = true;
         self.info = if new { "General_Searching" } else { "General_Loading" };
-        if new { self.spinner_a.go(1.0, 200.0, now) }
-        // shortcut: the request is not sent; it fails at once (handled on the next update, like an async response)
+        self.info_text = None;
+        if new {
+            self.spinner_a.go(1.0, 200.0, now);
+            for r in &mut self.rows { if r.leaving.is_none() { r.leaving = Some((now, true)) } }
+        }
+        let q: String = self.last_search.clone().unwrap_or_default().bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        self.events.push(Event::Search(format!("https://osu.ppy.sh/web/osu-search.php?u=&h=&r={}&q={q}&m={}&p={}", STATUS[self.status].1, self.mode as i32 - 1, self.page)));
+    }
+
+    /// The search response (`None`: the request failed). Page 0 replaces the rows; "count\nrow…" (count < 0: "Error: " + line 1);
+    /// anything unparseable is dropped silently, keeping the rows read before it.
+    pub fn response(&mut self, now: f64, body: Option<&str>) {
+        if self.page == 0 {
+            for mut r in self.rows.drain(..) { r.leaving = Some((now, false)); self.gone_rows.push(r) }
+            self.scroll = Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 };
+        }
+        let lines: Vec<&str> = body.unwrap_or("").split('\n').collect();
+        if let Ok(count) = lines[0].trim().parse::<i64>() {
+            if count < 0 { self.info_text = Some(format!("Error: {}", lines.get(1).unwrap_or(&""))) } else {
+                for l in lines[1..].iter().filter(|l| !l.is_empty()) {
+                    let Some(map) = OnlineMap::parse(l) else { break };
+                    let exists = self.have.contains(&map.set_id);
+                    if self.show_dl || !exists {
+                        self.rows.push(Row { map, exists, y: (f32::NAN, f32::NAN, now, 0.0), born: now, leaving: None, hov: (false, f64::MIN, 0.0),
+                            thumb: None, thumb_asked: false, progress: None, dl_at: None })
+                    }
+                }
+                self.more = count > 100 && self.page != 39;
+                let total = self.page as i64 * 100 + count.min(100);
+                let key = if self.more || total != 1 { "SongSelection_MatchesFound" } else { "SongSelection_MatchFound" };
+                let n = if self.more { format!("{total}+") } else { total.to_string() };
+                self.info_text = Some(self.l.get(key).cloned().unwrap_or_else(|| key.into()).replace("{0}", &n));
+            }
+        }
         self.failed = true;
     }
+
+    /// A row thumbnail arrived (or failed: `None`).
+    pub fn thumb(&mut self, now: f64, set: u32, img: Option<Image>) {
+        let img = img.map(Arc::new);
+        for r in self.rows.iter_mut().filter(|r| r.map.set_id == set) { if let Some(i) = &img { r.thumb = Some((i.clone(), now)) } }
+    }
+
+    /// The library's set ids, for the rows' "you have this" look.
+    pub fn set_library(&mut self, have: std::collections::HashSet<u32>) { self.have = have }
+    /// Download progress per set from the download list (`None`: not listed); a row's download that ended successfully removes the row.
+    pub fn set_downloads(&mut self, now: f64, progress: impl Fn(u32) -> Option<f64>) {
+        for r in &mut self.rows { r.progress = progress(r.map.set_id); if r.progress.is_none() { r.dl_at = None } }
+        let _ = now;
+    }
+    /// A row's download finished: success removes the row (300 ms fade + 50 right), failure resets it.
+    pub fn download_done(&mut self, now: f64, set: u32, ok: bool) {
+        if ok { if let Some(i) = self.rows.iter().position(|r| r.map.set_id == set) { let mut r = self.rows.remove(i); r.leaving = Some((now, false)); self.gone_rows.push(r); self.failed = true } }
+        else { for r in self.rows.iter_mut().filter(|r| r.map.set_id == set) { (r.progress, r.dl_at) = (None, None) } }
+    }
+    /// The beatmap dialog shows this set (a second click on its row downloads it).
+    pub fn set_responding(&mut self, set: Option<u32>) { self.responding = set }
+    /// A download of this set started from a row or its dialog: the row flashes green and says "[Downloading]".
+    pub fn download_started(&mut self, now: f64, set: u32) { for r in self.rows.iter_mut().filter(|r| r.map.set_id == set) { r.dl_at = Some(now) } }
+
+    pub fn take_events(&mut self) -> Vec<Event> { std::mem::take(&mut self.events) }
+
+    fn row_w(vw: f32) -> f32 { vw - 150.0 }
 
     /// A New / Top Rated / Most Played button: that search, the box back to its default (empty), the status list to Ranked (searches).
     fn preset(&mut self, now: f64, s: &str) {
@@ -130,9 +261,10 @@ impl Direct {
     }
 
     /// One frame; returns the sounds to play and the action.
-    pub fn update(&mut self, now: f64, i: &In, (_, h): (usize, usize)) -> (Vec<&'static str>, Action) {
+    pub fn update(&mut self, now: f64, i: &In, (w, h): (usize, usize)) -> (Vec<&'static str>, Action) {
         let mut sounds = vec![];
         let r = h as f32 / 480.0;
+        self.vw = w as f32 / r;
         let dtf = ((now - self.prev_t).clamp(0.0, 100.0) / (1000.0 / 60.0)) as f32;
         self.prev_t = now;
         // toward BackgroundAlpha 0.6 (blackness 0.4)
@@ -144,8 +276,17 @@ impl Direct {
         let m = if i.taken { (-1e4, -1e4) } else { (i.mouse.0 / r, i.mouse.1 / r) };
         let inside = |b: [f32; 4]| m.0 >= b[0] && m.0 < b[2] && m.1 >= b[1] && m.1 < b[3];
         let mut action = Action::None;
-        // the failed request's response
-        if std::mem::take(&mut self.failed) { self.spinner_a.go(0.0, 200.0, now); self.searching = false }
+        // new results: the spinner fades out, the rows take their slots (moving over the row width in ms, ease out)
+        if std::mem::take(&mut self.failed) {
+            self.spinner_a.go(0.0, 200.0, now);
+            let vw = self.vw;
+            for (k, r) in self.rows.iter_mut().enumerate() {
+                let slot = k as f32 * 30.0;
+                if r.y.1.is_nan() { r.y = (slot, slot, now, 0.0) } else if r.y.1 != slot { r.y = (row_y(r, now), slot, now, Self::row_w(vw) as f64) }
+            }
+            self.scroll.max = (self.rows.len() as f32 * 30.0 + 30.0 - 350.0).max(0.0);
+            self.searching = false;
+        }
         // typing (the box keeps focus); a change searches 600 ms later, Enter at once
         let before = self.query.clone();
         for _ in 0..i.backspace { self.query.pop(); }
@@ -181,6 +322,27 @@ impl Direct {
             if on != self.btn_hov[b].0 { self.btn_hov[b] = (on, now); if on { sounds.push("click-short") } }
         }
         let check = self.check_rect(h as f32);
+        // results: the wheel scrolls (100 per notch, from the scroll's target), the end of the list loads the next page; a row of a map
+        // you don't have lights up (bg alpha 25 → 50 over 100 ms, "click-short"); a click (on release over it) opens its dialog
+        let dt = (dtf * 1000.0 / 60.0).max(0.0);
+        let pane = [0.0, 82.0, self.vw - 124.0, 432.0];
+        let in_pane = self.drop.is_none() && inside(pane);
+        if in_pane && i.wheel != 0.0 {
+            if self.scroll.vel < 0.0 && i.wheel < 0.0 { self.scroll.vel = 0.0 }
+            let to = self.scroll.target() - 100.0 * i.wheel;
+            self.scroll.go(to, 0.0);
+        }
+        self.scroll.step(dt);
+        if self.more && !self.searching && self.scroll.pos >= self.scroll.max && !self.rows.is_empty() { self.page += 1; self.search(now, false) }
+        let rw = Self::row_w(self.vw);
+        let over_row = if in_pane { self.rows.iter().position(|r| { let y = 82.0 + row_y(r, now) - self.scroll.pos; m.0 >= 10.0 && m.0 < 10.0 + rw && m.1 >= y && m.1 < y + 28.0 }) } else { None };
+        for (k, row) in self.rows.iter_mut().enumerate() {
+            let on = over_row == Some(k);
+            if on != row.hov.0 && !row.exists {
+                if on { sounds.push("click-short") }
+                if on || row.progress.is_none() { row.hov = (on, now, row_alpha(row, now)) }
+            }
+        }
         let (back_hov, back_click) = self.back.update(now, m, pressed != 0 && self.drop.is_none(), None, &mut sounds);
         if back_click { action = Action::Back }
         // presses: a list's row waits for its release within 10 units; anywhere else closes the list. A header opens its list;
@@ -193,6 +355,7 @@ impl Direct {
                 sounds.push("select-expand");
             } else if let Some(b) = (0..3).find(|&b| self.btn_hov[b].0) { self.press = Some((b, m)) }
             else if inside(check) { self.press = Some((3, m)) }
+            else if let Some(k) = over_row { self.release_on = Some(k) }
         }
         if released != 0 {
             if let (Some((k, p)), Some((j, _))) = (self.drop_press.take(), self.drop) {
@@ -202,6 +365,13 @@ impl Direct {
                     if j == 0 { self.status = k } else { self.mode = k }
                     if self.last_search.as_deref().is_none_or(str::is_empty) { self.last_search = Some("Newest".into()) }
                     self.search(now, true);
+                }
+            }
+            if let (Some(k), true) = (self.release_on.take(), over_row.is_some()) {
+                if over_row == Some(k) {
+                    sounds.push("click-short-confirm");
+                    let map = self.rows[k].map.clone();
+                    self.events.push(if self.responding == Some(map.set_id) { Event::Download(map) } else { Event::Respond(map) });
                 }
             }
             if let Some((c, _)) = self.press.take() {
@@ -253,6 +423,73 @@ impl Direct {
         cv.cmds.push(Cmd::Sprite { img: s.img.clone(), cx, cy, w: s.img.w as f32 * k, h: s.img.h as f32 * k, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: rgb.map(|v| v as f32 / 255.0), alpha, additive: false });
     }
 
+    /// The result rows in their scroll area (clipped), leaving rows included.
+    fn draw_rows(&mut self, cv: &mut Canvas, now: f64) {
+        let r = cv.h as f32 / 480.0;
+        let (vw, rw) = (self.vw, Self::row_w(self.vw));
+        cv.cmds.push(Cmd::Clip(Some([0.0, 82.0 * r, (vw - 124.0) * r, 432.0 * r])));
+        self.gone_rows.retain(|g| g.leaving.is_some_and(|(t, dim)| now - t < if dim { 1000.0 } else { 300.0 }));
+        let rows: Vec<(usize, bool)> = (0..self.rows.len()).map(|k| (k, false)).chain((0..self.gone_rows.len()).map(|k| (k, true))).collect();
+        for (k, gone) in rows {
+            let row = if gone { &self.gone_rows[k] } else { &self.rows[k] };
+            // fade in over 300 ms; leaving: out over 1000 (dimmed) / 300 (+ 50 right)
+            let (mut a, mut dx) = (prog(now, row.born, 300.0), 0.0);
+            if let Some((t, dim)) = row.leaving { let k = prog(now, t, if dim { 1000.0 } else { 300.0 }); a *= 1.0 - k; if !dim { dx = 50.0 * k } }
+            if a <= 0.0 { continue }
+            let (x, y) = (10.0 + dx, 82.0 + row_y(row, now) - self.scroll.pos);
+            if y > 432.0 || y + 30.0 < 82.0 { continue }
+            let map = row.map.clone();
+            let (bgc, bga) = row_colour(row, now, rw);
+            let (progress, thumb, born, downloading) = (row.progress, row.thumb.clone(), row.born, row.dl_at.is_some() || row.progress.is_some());
+            let rect = |cv: &mut Canvas, x0: f32, y0: f32, w: f32, h: f32, c: [u8; 3], al: f32| if al > 0.0 && w > 0.0 { cv.rect(x0 * r, y0 * r, (x0 + w) * r, (y0 + h) * r, c.map(f32::from), al, false) };
+            rect(cv, x, y, rw, 28.0, bgc, bga * a);
+            if let Some(p) = progress { rect(cv, x, y, p as f32 * rw, 28.0, [163, 236, 85], 200.0 / 255.0 * a) }
+            // thumbnail (1x JPEG at 0.65), fading in over 400 ms when it arrives
+            if let Some((img, t)) = thumb {
+                let (tw, th) = (img.w as f32 * 0.65 * 0.625, img.h as f32 * 0.65 * 0.625);
+                cv.cmds.push(Cmd::Sprite { img, cx: (x + tw / 2.0) * r, cy: (y + th / 2.0) * r, w: tw * r, h: th * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a * prog(now, t, 400.0), additive: false });
+            }
+            let icon = match map.status { 4 => 0, 5 | 6 => 1, 7 => 2, _ => 3 };
+            if let Some(s) = self.status_icons[icon].clone() { Self::sprite(cv, &s, ((x + rw - 12.0) * r, (y + 19.0) * r), 0.8, WHITE, a) }
+            let mut title = if map.artist.is_empty() { map.title.clone() } else { format!("{} - {}", map.artist, map.title) };
+            if downloading { title += " [Downloading]" }
+            self.text(cv, &title, 12.0, Face::Bold, (x + 32.0, y), (0.0, 0.0), WHITE, a, false);
+            self.text(cv, &map.creator, 12.0, Face::Bold, (x + rw, y), (1.0, 0.0), WHITE, a, false);
+            let ranked_order = ![2, 5, 4].contains(&STATUS[self.status].1);
+            self.text(cv, &format!("{}{}", if ranked_order { "Ranked: " } else { "Last Updated: " }, map.updated), 10.0, Face::Regular, (x + 32.0, y + 11.0), (0.0, 0.0), WHITE, a, false);
+            // difficulty icons from the right (Width − 60, 20 apart, at most 13): the mode after '@' (none: taiko's, as stable starts it)
+            let mut ix = rw - 60.0;
+            let mut mode = 1;
+            for d in map.diffs.iter().rev() {
+                if let Some(p) = d.rfind('@').filter(|&p| p > 0 && p < d.len() - 1) { mode = match &d[p + 1..] { "1" => 1, "2" => 2, "3" => 3, _ => 0 } }
+                if let Some(s) = self.mode_icons[mode].clone() {
+                    let k = 0.625 / s.scale as f32 * 0.78;
+                    let (iw, ih) = (s.img.w as f32 * k, s.img.h as f32 * k);
+                    cv.cmds.push(Cmd::Sprite { img: s.img.clone(), cx: (x + ix + iw / 2.0) * r, cy: (y + 19.0) * r, w: iw * r, h: ih * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
+                }
+                ix -= 20.0;
+                if ix < rw - 70.0 - 240.0 { break }
+            }
+            // rating bar (ranked / approved / loved): `levelbar` mirrored, black 180 wide, the rating's colour 180·(rating − 4)/6 wide growing
+            // over rating·100 ms (ease out)
+            if let (Some(lb), true) = (self.levelbar.clone(), [4, 5, 7].contains(&map.status)) {
+                let col = if map.rating > 9.0 { [250, 83, 38] } else if map.rating > 8.0 { [250, 218, 38] } else if map.rating > 7.0 { [38, 123, 250] } else { [178, 207, 222] };
+                let tw = lb.img.w as f32 / lb.scale as f32;
+                let bar = |cv: &mut Canvas, dw: f32, sx: f32, c: [u8; 3]| {
+                    let dw = dw.clamp(0.0, tw);
+                    if dw <= 0.0 || sx <= 0.0 { return }
+                    let (bw, bh) = (dw * 0.625 * sx, lb.img.h as f32 / lb.scale as f32 * 0.625);
+                    cv.cmds.push(Cmd::Sprite { img: lb.img.clone(), cx: (x + bw / 2.0) * r, cy: (y + 23.0 + bh / 2.0) * r, w: bw * r, h: bh * r, ang: 0.0, uv: [dw / tw, 0.0, 0.0, 1.0], tint: c.map(|v| v as f32 / 255.0), alpha: a, additive: false });
+                };
+                bar(cv, 180.0, 1.0, [0; 3]);
+                bar(cv, 180.0 * (map.rating - 4.0) / 6.0, ease_out(prog(now, born, map.rating as f64 * 100.0)), col);
+            }
+            // a thumbnail is asked for 500 ms after the row appears
+            if !gone && !self.rows[k].thumb_asked && now - self.rows[k].born >= 500.0 { self.rows[k].thumb_asked = true; self.events.push(Event::Thumb(map.set_id)) }
+        }
+        cv.cmds.push(Cmd::Clip(None));
+    }
+
     pub fn draw(&mut self, now: f64, (w, h): (usize, usize), sprites: &Sprites) -> Canvas {
         let mut cv = Canvas::new(w, h, 0);
         let (wf, hf, r) = (w as f32, h as f32, h as f32 / 480.0);
@@ -267,7 +504,9 @@ impl Direct {
         let labels = self.l.clone();
         let l = |k: &str| labels.get(k).cloned().unwrap_or_default();
         let (info, status_l, mode_l, check_l) = (l(self.info), l("OnlineSelection_Status"), l("OnlineSelection_Mode"), l("OnlineSelection_ShowAlreadyDownloadedMaps"));
+        let info = self.info_text.clone().unwrap_or(info);
         self.text(&mut cv, &info, 11.0, Face::Bold, (20.0, 40.0), (0.0, 0.0), [154, 205, 50], 1.0, false);
+        self.draw_rows(&mut cv, now);
         // buttons
         if let Some(caps) = self.caps.clone() {
             for (b, &(key, x, col, _)) in BUTTONS.iter().enumerate() {
@@ -324,6 +563,27 @@ impl Direct {
     }
 }
 
+fn row_y(r: &Row, now: f64) -> f32 { let (a, b, t0, d) = r.y; a + (b - a) * ease_out(if d <= 0.0 { 1.0 } else { prog(now, t0, d) }) }
+
+/// bg alpha (of 255) of a row you don't have: 25, hovered 50, 100 ms from the value at the change
+fn row_alpha(r: &Row, now: f64) -> f32 {
+    let (on, t, from) = r.hov;
+    if t == f64::MIN { return 25.0 }
+    from + (if on { 50.0 } else { 25.0 } - from) * prog(now, t, 100.0)
+}
+
+/// (colour, alpha 0..1) of a row's background: maps you have (134,180,255,100); others white at `row_alpha`. A download start fades
+/// it to YellowGreen over the row width in ms, then to YellowGreen α25 over 800 ms.
+fn row_colour(r: &Row, now: f64, rw: f32) -> ([u8; 3], f32) {
+    if r.exists { return ([134, 180, 255], 100.0 / 255.0) }
+    let a = row_alpha(r, now) / 255.0;
+    let Some(t) = r.dl_at else { return ([255; 3], a) };
+    let lerp = |a: [f32; 4], b: [f32; 4], k: f32| -> [f32; 4] { std::array::from_fn(|i| a[i] + (b[i] - a[i]) * k) };
+    let (white, green, green25) = ([255.0, 255.0, 255.0, a * 255.0], [154.0, 205.0, 50.0, 255.0], [154.0, 205.0, 50.0, 25.0]);
+    let c = if now - t < rw as f64 { lerp(white, green, prog(now, t, rw as f64)) } else { lerp(green, green25, prog(now, t + rw as f64, 800.0)) };
+    ([c[0] as u8, c[1] as u8, c[2] as u8], c[3] / 255.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,14 +592,17 @@ mod tests {
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true };
         Direct::new(&skin, &[], |k| k.to_string(), None, 0.0)
     }
-    fn frame<'a>(typed: &'a str, enter: bool) -> In<'a> { In { mouse: (0.0, 0.0), buttons: 0, typed, backspace: 0, enter, escape: false, taken: false } }
+    fn frame<'a>(typed: &'a str, enter: bool) -> In<'a> { In { mouse: (0.0, 0.0), buttons: 0, wheel: 0.0, typed, backspace: 0, enter, escape: false, taken: false } }
 
     #[test]
     fn searches_on_load_then_after_typing() {
         let mut d = direct();
         d.update(0.0, &frame("", false), (640, 480));
         assert_eq!((d.last_search.as_deref(), d.info, d.searching), (Some("Newest"), "General_Searching", true));
-        // the request fails on the next update: the spinner fades back out, the info line stays
+        // Ranked (the start's pick), all modes, page 0
+        assert_eq!(d.take_events(), [Event::Search("https://osu.ppy.sh/web/osu-search.php?u=&h=&r=0&q=Newest&m=-1&p=0".into())]);
+        // no login: an empty body; dropped silently: the spinner fades back out, the info line stays
+        d.response(10.0, Some(""));
         d.update(16.0, &frame("", false), (640, 480));
         assert!(!d.searching && d.spinner_a.to == 0.0 && d.info == "General_Searching");
         // typing waits 600 ms, then searches for the text
@@ -348,6 +611,7 @@ mod tests {
         assert_eq!(d.last_search.as_deref(), Some("Newest"));
         d.update(640.0, &frame("", false), (640, 480));
         assert_eq!((d.last_search.as_deref(), d.searching), (Some("abc"), true));
+        assert!(matches!(&d.take_events()[..], [Event::Search(u)] if u.contains("&q=abc&")));
         // Esc leaves
         let mut esc = frame("", false);
         esc.escape = true;
@@ -357,7 +621,7 @@ mod tests {
     #[test]
     fn header_click_opens_its_list_and_a_row_picks() {
         let mut d = direct();
-        let at = |x: f32, y: f32, b: i32| In { mouse: (x, y), buttons: b, typed: "", backspace: 0, enter: false, escape: false, taken: false };
+        let at = |x: f32, y: f32, b: i32| In { mouse: (x, y), buttons: b, wheel: 0.0, typed: "", backspace: 0, enter: false, escape: false, taken: false };
         d.update(0.0, &at(60.0, 60.0, 0), (640, 480));
         d.update(16.0, &at(60.0, 60.0, 1), (640, 480));
         assert_eq!(d.drop.map(|x| x.0), Some(0));
@@ -367,5 +631,36 @@ mod tests {
         d.update(516.0, &at(60.0, y, 1), (640, 480));
         d.update(532.0, &at(60.0, y, 0), (640, 480));
         assert_eq!((d.status, d.drop.is_none()), (6, true));
+    }
+
+    const LINE: &str = "123 A - B.osz|Artist|Title|mapper|1|9.31|2024-05-01 13:04:05|123|456|1|0|1000|800|Easy@0,Hard@0";
+
+    #[test]
+    fn parses_result_lines() {
+        let m = OnlineMap::parse(LINE).unwrap();
+        assert_eq!((m.status, m.set_id, m.thread_id, m.has_video, m.size, m.size_no_video), (4, 123, 456, true, 1000, 800));
+        assert_eq!((m.updated.as_str(), m.diffs.len(), m.filename().as_str()), ("5/1/2024 1:04:05 PM", 2, "123 Artist - Title.osz"));
+        assert!((m.rating - 9.31).abs() < 1e-6);
+        // a bad number is where stable's parser throws
+        assert!(OnlineMap::parse("x|a|t|c|1|0|d|notanumber|1|0|0|0").is_none());
+        assert_eq!(us_date("2024-12-31T00:00:00"), "12/31/2024 12:00:00 AM");
+    }
+
+    #[test]
+    fn response_fills_rows_and_counts() {
+        let mut d = direct();
+        d.update(0.0, &frame("", false), (640, 480));
+        d.response(10.0, Some(&format!("2\n{LINE}\n{}\n", LINE.replace("|123|", "|124|"))));
+        d.update(16.0, &frame("", false), (640, 480));
+        assert_eq!((d.rows.len(), d.info_text.as_deref(), d.searching), (2, Some("SongSelection_MatchesFound"), false));
+        assert_eq!(d.rows[1].y.1, 30.0);
+        // you have set 124: hidden unless "Show already downloaded maps"
+        d.set_library([124].into());
+        d.search(20.0, true);
+        d.response(30.0, Some(&format!("2\n{LINE}\n{}", LINE.replace("|123|", "|124|"))));
+        assert_eq!(d.rows.len(), 1);
+        d.search(40.0, true);
+        d.response(50.0, Some("-1\nbad"));
+        assert_eq!(d.info_text.as_deref(), Some("Error: bad"));
     }
 }
