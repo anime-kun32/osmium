@@ -1,4 +1,5 @@
-// dev aid: render song select headless. usage: sel_shot <install> <w> <h> <out.ppm> [set index] [ms] [search] [next at] (OSM_MODS: mods shown)
+// dev aid: render song select headless. usage: sel_shot <install> <w> <h> <out.ppm> [set index] [ms] [search] [next at] (OSM_MODS: mods shown;
+// OSM_GROUP: cfg TreeSortMode; OSM_SEL_KEY: F2 = Random, SE = Shift+Enter (toggle the selected map's group), click = press at OSM_MOUSE=x,y)
 use osm_assets::{Resources, SkinLookup};
 use osm_render::{select::{scan, SongSelect}, skinned::Sprites};
 fn main() {
@@ -14,14 +15,17 @@ fn main() {
     let mut s = SongSelect::new(scan(inst, "Title"), &skin, &b, start).unwrap();
     s.mods = std::env::var("OSM_MODS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     s.loc = osm_assets::loc::english().into_iter().collect();
+    if let Ok(g) = std::env::var("OSM_GROUP") { s.group = g; s.enter(0.0, None) }
+    let mouse = std::env::var("OSM_MOUSE").ok().and_then(|m| { let (x, y) = m.split_once(',')?; Some((x.parse().ok()?, y.parse().ok()?)) }).unwrap_or((w as f32 / 2.0, h as f32 / 2.0));
+    let click = std::env::var("OSM_SEL_KEY").as_deref() == Ok("click");
     // optional search text typed at 500 ms
     let search = a.get(6).cloned().unwrap_or_default();
     // optional: press → (next set) at this ms (OSM_SEL_KEY=F2: Random instead)
     let next_at: f64 = a.get(7).and_then(|s| s.parse().ok()).unwrap_or(-1.0);
-    let key = if std::env::var("OSM_SEL_KEY").as_deref() == Ok("F2") { '\u{F002}' } else { 'r' };
+    let key = match std::env::var("OSM_SEL_KEY").as_deref() { Ok("F2") => '\u{F002}', Ok("SE") => { s.shift = true; '\n' } _ => 'r' };
     let mut t = 0.0;
     // draw every frame: thumbnails load after 500 ms on screen; the background decodes on a thread, so give it time before the shot
-    while t < ms { if t == 496.0 { s.search_input(t, &search, false) } s.update(t, (w as f32 / 2.0, h as f32 / 2.0), 0, 0.0, if t == next_at { std::slice::from_ref(&key) } else { &[] }, (w, h), false); s.draw(t, (w, h), &sprites); t += 16.0 }
+    while t < ms { if t == 496.0 { s.search_input(t, &search, false) } s.update(t, mouse, if click && t == next_at { 1 } else { 0 }, 0.0, if t == next_at && !click { std::slice::from_ref(&key) } else { &[] }, (w, h), false); s.draw(t, (w, h), &sprites); t += 16.0 }
     std::thread::sleep(std::time::Duration::from_millis(500));
     s.draw(t, (w, h), &sprites);
     let cv = s.draw(t, (w, h), &sprites);

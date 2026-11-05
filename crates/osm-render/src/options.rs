@@ -1125,7 +1125,7 @@ impl Options {
 
 /// Trim axis-aligned quads / rectangles to x ∈ [x0, x1] (stable clips the column and the sidebar to their containers).
 /// `drop_row` for option `k` of `n`: opened `age` ms ago (frozen at the close), closed `closed` ms ago.
-fn drop_row_motion(k: usize, n: usize, age: f64, closed: Option<f64>) -> Option<(f32, f32)> {
+pub(crate) fn drop_row_motion(k: usize, n: usize, age: f64, closed: Option<f64>) -> Option<(f32, f32)> {
     let stagger = (100.0 / n as f64).round().clamp(1.0, 10.0);
     let t0 = k as f64 * stagger;
     let dur = if k > 0 { 200.0 } else { 0.0 } + t0;

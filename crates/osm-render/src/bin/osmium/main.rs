@@ -609,17 +609,24 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     let playing = cur.as_ref().and_then(|c| sets.iter().position(|s| s.first().is_some_and(|d| d.path.parent() == c.parent())));
     let pick = (random && playing.is_none() && !sets.is_empty()).then(|| { let r = rng(); let s = r % sets.len(); (s, (r / sets.len()) % sets[s].len()) });
     let start = pick.map(|p| p.0).or(playing).unwrap_or(0);
+    let want = pick.map(|p| sets[p.0][p.1].path.clone()).or(cur);
     let Some(mut sel) = SongSelect::new(std::mem::take(sets), &ctx.skin(), ctx.builtin, start) else { return None };
-    sel.thumbs = ctx.opts.borrow().cfg.bool("SongSelectThumbnails", true);
-    sel.sort = ctx.opts.borrow().cfg.str("TreeSortMode2").unwrap_or("Title").to_string();
-    sel.loc = ctx.opts.borrow().strings().clone();
+    {
+        let o = ctx.opts.borrow();
+        sel.thumbs = o.cfg.bool("SongSelectThumbnails", true);
+        (sel.group, sel.sort) = (o.cfg.str("TreeSortMode").unwrap_or("Show_All").to_string(), o.cfg.str("TreeSortMode2").unwrap_or("Title").to_string());
+        sel.username = o.cfg.str("Username").unwrap_or("").to_string();
+        sel.stars_range = (o.cfg.num("DisplayStarsMinimum", 0.0), o.cfg.num("DisplayStarsMaximum", 10.0));
+        sel.loc = o.strings().clone();
+    }
+    sel.collections = std::fs::read(ctx.inst.join("collection.db")).ok().and_then(|b| osm_db::parse_collections(&b).ok()).map(|c| c.1).unwrap_or_default();
+    sel.enter(t0.elapsed().as_secs_f64() * 1000.0, want.as_deref());
     let mut lang_gen = ctx.opts.borrow().lang_gen;
-    if let Some(p) = pick {
-        sel.sel = p;
+    if pick.is_some() {
         if let Some(mut e) = engine.take() { e.stop() }
-        loader.request(&sel.sets[p.0][p.1].path, true);
+        if let Some(d) = sel.selected() { loader.request(&d.path, true) }
         *paused = false;
-    } else if let Some(d) = cur.as_ref().and_then(|c| sel.sets[start].iter().position(|d| &d.path == c)) { sel.sel.1 = d }
+    }
     // OSM_PROFILE=1: print the frames slower than 25 ms with where the time went (stderr)
     let profile = std::env::var_os("OSM_PROFILE").is_some();
     ctx.fade_in();
@@ -628,7 +635,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     // preview switch (state = 0): another set's map fades the music out by 8 per update
     // (120/s here) down to 10 before its preview loads; a loaded preview starts at level 0 and the engine's restore
     // (`present`) fades it in, held at 0 until the engine's clock reaches it (the output lag). `fade_in_at`: song time the loaded preview starts at.
-    let (mut switch, mut fade_in_at, mut last_now, mut last_sel): (Option<PathBuf>, Option<f64>, f64, _) = (None, None, f64::NAN, sel.sel);
+    let (mut switch, mut fade_in_at, mut last_now, mut last_sel): (Option<PathBuf>, Option<f64>, f64, _) = (None, None, f64::NAN, sel.selected().map(|d| d.path.clone()));
     let result = loop {
         let f0 = Instant::now();
         win.update();
@@ -662,14 +669,18 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         lap.push(("update", f0.elapsed()));
         let dt = if last_now.is_nan() { 0.0 } else { now - last_now };
         last_now = now;
-        // (a right click selects a set and opens its options in one frame)
-        if action == Action::Preview || action == Action::Options && sel.sel.0 != last_sel.0 { switch = sel.selected().map(|d| d.path.clone()) }
+        // grouping / sort picked in the screen: into the cfg
+        for (k, v) in [("TreeSortMode", &sel.group), ("TreeSortMode2", &sel.sort)] { if ctx.opts.borrow().cfg.str(k) != Some(v.as_str()) { ctx.opts.borrow_mut().cfg.set(k, v.clone()) } }
+        // (a right click selects a set and opens its options in one frame; sets are folders, a regroup moves them around)
+        let now_sel = sel.selected().map(|d| d.path.clone());
+        let same_set = now_sel.as_ref().zip(last_sel.as_ref()).is_some_and(|(a, b)| a.parent() == b.parent());
+        if action == Action::Preview || action == Action::Options && !same_set { switch = now_sel.clone() }
         // (not for the roll's silent selections: no preview call, is in the skipped change block)
-        else if sel.sel != last_sel && sel.sel.0 == last_sel.0 && !sel.rolling() {
+        else if now_sel != last_sel && same_set && !sel.rolling() {
             // same set, other difficulty: the same audio continues and cuts the level to a third (before 98 % of the track)
             if let (Some(e), Some(t)) = (engine.as_ref(), track.as_ref()) { if !*paused && e.song_time() / t.music.len_ms() < 0.98 { ctx.music_k.set((ctx.music_k.get() / 3.0).floor().max(10.0)) } }
         }
-        last_sel = sel.sel;
+        last_sel = now_sel;
         if let Some(p) = switch.clone() {
             let k = (ctx.music_k.get() - 8.0 * 0.12 * dt).max(10.0);
             ctx.music_k.set(k);
@@ -729,9 +740,9 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         std::thread::sleep(Duration::from_millis(2));
     };
     if result.is_some() {
-        *sets = sel.sets.clone();
+        *sets = sel.all.clone();
         *ctx.outro.borrow_mut() = Some((sel, t0));
-    } else { *sets = std::mem::take(&mut sel.sets) }
+    } else { *sets = std::mem::take(&mut sel.all) }
     result
 }
 
@@ -759,12 +770,11 @@ fn beatmap_option(ctx: &Ctx, sel: &mut osm_render::select::SongSelect, id: &str,
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     let o = ctx.opts.borrow();
     let mut n = ctx.notes.borrow_mut();
-    let (s, d) = sel.sel;
-    let Some(diff) = sel.sets.get_mut(s).and_then(|set| set.get_mut(d)) else { return };
+    let Some(name) = sel.selected().map(display_name) else { return };
     match id {
         "unplayed" => {
-            diff.played = true;
-            n.show(&o.l("SongSelection_RemovedFromUnplayedSongs").replace("{0}", &display_name(diff)), [135, 206, 235], 3000.0, None, now, h);
+            sel.edit_selected(|d| d.played = true);
+            n.show(&o.l("SongSelection_RemovedFromUnplayedSongs").replace("{0}", &name), [135, 206, 235], 3000.0, None, now, h);
         }
         _ => n.show_default("Not available in this port yet.", now, h),
     }

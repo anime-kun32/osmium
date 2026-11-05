@@ -4,9 +4,10 @@
 //! title/artist/version, 10 stars, rank and mode icons), and the screen (info text, `songselect-top`/`-bottom`, mode / mods /
 //! random / options buttons, back button, osmium! cookie). Sets come from Songs/ with star rating, set id and played flag
 //! from osu!.db. Units: 640×480 virtual, ratio = h / 480.
-//! Also the search box (type to filter), Group / Sort / ranking dropdown headers and grouping tabs (hover only), scrollbar,
+//! Also the search box (type to filter), grouping / sorting (Group and Sort lists, grouping tabs, group headers; NOTES
+//! "Song select grouping / sorting"), the ranking dropdown header, scrollbar,
 //! mode icons, star bursts, the cookie's beat pulse, the forum button, the offline leaderboard ("no records") and the user panel.
-//! shortcuts: grouping, sorting and ranking can't be changed in the screen (no dropdown lists, tabs don't group); no local score rows, mode
+//! shortcuts: the ranking type can't be changed (no list); no local score rows, mode
 //! menu (that button only hovers; options / F3 / a right click on a panel open the beatmap options dialog, `dialog.rs`, mods / F1 the mod selection, `modselect.rs`); search `key<op>value` filters are plain text; panels scrolled into view start at their target (stable stacks them off-screen from their neighbours); the
 //! background is the beatmap's own image, cover-scaled and undimmed (not traced).
 use crate::draw::{Canvas, Cmd};
@@ -15,7 +16,7 @@ use osm_assets::{Image, Resources, SkinLookup};
 use osm_beatmap::judge::Input;
 use std::{collections::HashMap, path::{Path, PathBuf}, sync::{mpsc, Arc}};
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Diff {
     pub path: PathBuf, pub title: String, pub artist: String, pub creator: String, pub version: String,
     /// background image and `Data/bt/<set>l.jpg` thumbnail, if present
@@ -35,6 +36,11 @@ pub struct Diff {
     pub ids: [i32; 3],
     /// osu!.db's online title-font string (`crate::title`), empty if the server never sent one
     pub title_font: String,
+    /// osu!.db's MD5 (collections list maps by it), modification and last-played dates (.NET ticks, 0 = unknown) and osz2 flag
+    pub md5: String, pub date: i64, pub last_played: i64, pub osz2: bool,
+    /// 60000 / the shortest uninherited beat length (capped at 5000 ms), 0 without timing points; the BPM
+    /// sort and group key
+    pub top_bpm: f64,
 }
 
 /// Walk the timing points backwards; each uninherited span (and the first point) counts its beat length for
@@ -103,7 +109,10 @@ pub fn scan(inst: &Path, sort: &str) -> Vec<Vec<Diff>> {
                 if m("Version").is_empty() { String::new() } else { format!(" [{}]", m("Version")) });
             let search = [name, m("Creator"), m("Tags"), m("Source"), m("ArtistUnicode"), m("TitleUnicode")].join("\n").to_lowercase();
             let ids = [e.map_or_else(|| m("BeatmapID").parse().unwrap_or(0), |e| e.beatmap_id), set_id, e.map_or(0, |e| e.thread_id)];
+            let top = bm.timing_points.iter().filter(|t| t.uninherited).map(|t| t.beat_length).fold(5000.0, f64::min);
             Some(Diff { search, ids, title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(),
+                md5: e.map(|e| e.md5.clone()).unwrap_or_default(), date: e.map_or(0, |e| e.last_modified), last_played: e.map_or(0, |e| e.last_played), osz2: e.is_some_and(|e| e.osz2),
+                top_bpm: if bm.timing_points.is_empty() || top == 0.0 { 0.0 } else { 60000.0 / top },
                 title: m("Title"), artist: m("Artist"), creator: m("Creator"), version: m("Version"),
                 bg: bm.background.as_ref().map(|b| d.join(b)), thumb,
                 stars: e.and_then(|e| e.star_ratings.get(mode as usize)?.iter().find(|s| s.0 == 0).map(|s| s.1)),
@@ -122,6 +131,119 @@ pub fn scan(inst: &Path, sort: &str) -> Vec<Vec<Diff>> {
     sets
 }
 
+/// Group modes (cfg `TreeSortMode`) in the Group list's order (By Key Count is only offered in
+/// osu!mania, which the port can't switch to). Stable writes No Grouping (`Search`) as "Show_All".
+const GROUPS: [(&str, &str); 15] = [("Show_All", "SongSelection_NoGrouping"), ("Artist", "SongSelection_ByArtist"), ("BPM", "SongSelection_ByBPM"),
+    ("Creator", "SongSelection_ByCreator"), ("Date", "SongSelection_ByDateAdded"), ("Difficulty", "SongSelection_ByDifficulty"),
+    ("Length", "SongSelection_ByLength"), ("Mode", "SongSelection_ByMode"), ("Rank", "SongSelection_ByRankAchieved"), ("Title", "SongSelection_ByTitle"),
+    ("Collection", "SongSelection_Collections"), ("Online_Favourites", "SongSelection_Favourites"), ("My_Maps", "SongSelection_MyMaps"),
+    ("RankedStatus", "SongSelection_RankedStatus"), ("Last_Played", "SongSelection_RecentlyPlayed")];
+/// Sort modes (cfg `TreeSortMode2`), the Sort list.
+const SORTS: [(&str, &str); 8] = [("Artist", "SongSelection_ByArtist"), ("BPM", "SongSelection_ByBPM"), ("Creator", "SongSelection_ByCreator"),
+    ("Date", "SongSelection_ByDateAdded"), ("Difficulty", "SongSelection_ByDifficulty"), ("Length", "SongSelection_ByLength"),
+    ("Rank", "SongSelection_ByRankAchieved"), ("Title", "SongSelection_ByTitle")];
+
+/// `String.CompareTo` (current culture).
+/// shortcut: compared case-insensitively; .NET's culture weights (punctuation, accents) are not reproduced, upgrade if a list sorts differently.
+fn cmp_text(a: &str, b: &str) -> std::cmp::Ordering { a.to_lowercase().cmp(&b.to_lowercase()) }
+fn name_of(p: Option<&Path>) -> &str { p.and_then(|p| p.file_name()).and_then(|f| f.to_str()).unwrap_or("") }
+/// the map's folder: what makes adjacent maps one set
+fn folder(d: &Diff) -> &str { name_of(d.path.parent()) }
+
+/// The carousel's comparator: the sort key, then folder, mode, star rating, .osu file name.
+fn cmp_maps(a: &Diff, b: &Diff, sort: &str) -> std::cmp::Ordering {
+    let stars = |d: &Diff| d.stars.unwrap_or(0.0);
+    let key = match sort {
+        "Artist" => cmp_text(&a.artist, &b.artist).then_with(|| cmp_text(&a.title, &b.title)),
+        "BPM" => a.top_bpm.total_cmp(&b.top_bpm),
+        "Creator" => cmp_text(&a.creator, &b.creator),
+        // one folder's maps written within 10 s of each other tie (unless both are osz2)
+        "Date" => if folder(a) != folder(b) || (a.osz2 && b.osz2) || (a.date - b.date).abs() > 100_000_000 { a.date.cmp(&b.date) } else { std::cmp::Ordering::Equal },
+        "Difficulty" => stars(a).total_cmp(&stars(b)),
+        "Length" => (a.length_ms as i64 / 1000).cmp(&(b.length_ms as i64 / 1000)),
+        // the grade enum runs XH, SH, X, S … D, F, N: unplayed first
+        "Rank" => b.grade.cmp(&a.grade),
+        _ => cmp_text(&a.title, &b.title),
+    };
+    key.then_with(|| cmp_text(folder(a), folder(b))).then(a.mode.cmp(&b.mode)).then_with(|| stars(a).total_cmp(&stars(b)))
+        .then_with(|| cmp_text(name_of(Some(&a.path)), name_of(Some(&b.path))))
+}
+
+/// .NET ticks of 1999-01-01 and of the Unix epoch
+const TICKS_1999: i64 = 630_507_456_000_000_000;
+const TICKS_UNIX: i64 = 621_355_968_000_000_000;
+
+/// What stable puts in the carousel for group `mode`: (header, maps); one `None` entry = no headers
+/// (No Grouping, Favourites, My Maps). Empty groups are left out. `every`: all maps (collections look maps up by MD5 in
+/// the whole library, `list` is star-filtered); `now`: .NET ticks.
+/// shortcut: Favourites is empty (online only); stable compares the dates with local time, the port with UTC.
+fn group_maps<'a>(mode: &str, list: Vec<&'a Diff>, every: &[&'a Diff], l: &dyn Fn(&str) -> String, collections: &[(String, Vec<String>)], user: &str, now: i64) -> Vec<(Option<String>, Vec<&'a Diff>)> {
+    let pick = |f: &dyn Fn(&Diff) -> bool| list.iter().copied().filter(|d| f(d)).collect::<Vec<_>>();
+    let stars = |d: &Diff| d.stars.unwrap_or(0.0);
+    let fmt = |k: &str, n: i64| l(k).replace("{0}", &n.to_string());
+    let mut g: Vec<(String, Vec<&'a Diff>)> = vec![];
+    match mode {
+        // First character: a digit → "0-9", A-Z, anything else (or empty) → Other
+        "Artist" | "Title" | "Creator" => {
+            g = std::iter::once("0-9".to_string()).chain(('A'..='Z').map(String::from)).chain([l("BeatmapTreeManager_Other")]).map(|n| (n, vec![])).collect();
+            for &d in &list {
+                let key = match mode { "Artist" => &d.artist, "Title" => &d.title, _ => &d.creator };
+                let i = match key.chars().next() { Some(c) if c.is_numeric() => 0, Some(c) if c.to_ascii_uppercase().is_ascii_uppercase() => 1 + (c.to_ascii_uppercase() as usize - 'A' as usize), _ => 27 };
+                g[i].1.push(d);
+            }
+        }
+        "Rank" => {
+            g.push((l("BeatmapTreeManager_SilverSS"), pick(&|d| d.grade == 0)));
+            g.push((l("BeatmapTreeManager_SilverS"), pick(&|d| d.grade == 1)));
+            for (n, k) in [("SS", 2), ("S", 3), ("A", 4), ("B", 5), ("C", 6), ("D", 7)] { g.push((n.into(), pick(&|d| d.grade == k))) }
+            g.push((l("BeatmapTreeManager_NoRankAchieved"), pick(&|d| d.grade >= 8)));
+        }
+        "Difficulty" => {
+            g.push(("Below 1 star".into(), pick(&|d| stars(d) < 1.0)));
+            for n in 1..=10 { g.push((format!("{n} Star{}", if n != 1 { "s" } else { "" }), pick(&|d| (n as f64..n as f64 + 1.0).contains(&stars(d))))) }
+            g.push(("Above 10 stars".into(), pick(&|d| stars(d) >= 11.0)));
+        }
+        "Length" => {
+            let ms = |d: &Diff| d.length_ms as i64;
+            for n in 1..6 { g.push((fmt("BeatmapTreeManager_MinutesOrLess", n), pick(&|d| ((n - 1) * 60000..n * 60000).contains(&ms(d))))) }
+            g.push((fmt("BeatmapTreeManager_MinutesOrLess", 10), pick(&|d| (300000..600000).contains(&ms(d)))));
+            g.push((fmt("BeatmapTreeManager_OverMinutes", 10), pick(&|d| ms(d) >= 600000)));
+        }
+        "BPM" => {
+            for n in 1..6 { g.push((fmt("BeatmapTreeManager_UnderBPM", n * 60), pick(&|d| ((n - 1) as f64 * 60.0..n as f64 * 60.0).contains(&d.top_bpm)))) }
+            g.push((fmt("BeatmapTreeManager_OverBPM", 300), pick(&|d| d.top_bpm > 300.0)));
+        }
+        // Today (< 24 h), Yesterday (< 2 d), Last Week (< 7 d), 1 month(s) ago (< 30 d), 2-5 months ago (30-day steps),
+        // Over 5 months ago, Never (before 1999)
+        "Date" | "Last_Played" => {
+            let day = 864_000_000_000i64;
+            g = [l("BeatmapTreeManager_Today"), l("BeatmapTreeManager_Yesterday"), l("BeatmapTreeManager_LastWeek")].into_iter()
+                .chain((1..=5).map(|n| fmt("BeatmapTreeManager_MonthsAgo", n))).chain([fmt("BeatmapTreeManager_OverMonthsAgo", 5), l("BeatmapTreeManager_Never")]).map(|n| (n, vec![])).collect();
+            for &d in &list {
+                let t = if mode == "Date" { d.date } else { d.last_played };
+                let age = now - t;
+                let i = if t < TICKS_1999 { 9 } else if age >= 150 * day { 8 } else if let Some(m) = (2..=5).rev().find(|&m| age >= 30 * (m - 1) * day) { 2 + m as usize }
+                    else if age >= 7 * day { 3 } else if age >= 2 * day { 2 } else if age >= day { 1 } else { 0 };
+                g[i].1.push(d);
+            }
+        }
+        "RankedStatus" => for (k, f) in [("MapStatus_Ranked", &[4u8, 5][..]), ("MapStatus_Qualified", &[6]), ("MapStatus_Pending", &[2]), ("MapStatus_NotSubmitted", &[1]),
+            ("MapStatus_Unknown", &[0]), ("MapStatus_Loved", &[7])] { g.push((l(k), pick(&|d| f.contains(&d.status)))) },
+        "Mode" => for (m, n) in ["osmium!", "osmium!taiko", "osmium!catch", "osmium!mania"].into_iter().enumerate() { g.push((n.into(), pick(&|d| d.mode == m as i32))) },
+        // collection.db order (stable keeps them in a SortedDictionary); a collection's maps in its own order, missing ones skipped
+        "Collection" => {
+            let by_md5: HashMap<&str, &'a Diff> = every.iter().rev().map(|d| (d.md5.as_str(), *d)).collect();
+            let mut cs: Vec<&(String, Vec<String>)> = collections.iter().collect();
+            cs.sort_by(|a, b| cmp_text(&a.0, &b.0));
+            for (name, md5s) in cs { g.push((name.clone(), md5s.iter().filter_map(|m| by_md5.get(m.as_str()).copied()).collect())) }
+        }
+        "Online_Favourites" => return vec![(None, vec![])],
+        "My_Maps" => return vec![(None, pick(&|d| d.creator.to_lowercase() == user.to_lowercase()))],
+        _ => return vec![(None, list)],
+    }
+    g.into_iter().filter(|e| !e.1.is_empty()).map(|(n, v)| (Some(n), v)).collect()
+}
+
 /// Random's roll: updates to wait before the next step, updates
 /// counted since the last step, the 120/s update clock, its start, the set it is on
 /// (as its first visible difficulty; per the user the roll steps through sets, not difficulties), the map whose info stays up, whether
@@ -136,8 +258,17 @@ pub enum Action { None, Play, Back, /// the selected set changed: start its prev
     /// mod selection: F1 or the mods button
     Mods }
 
-/// A carousel row: a collapsed set (`None`) or one difficulty of the expanded set.
+/// A carousel row: a collapsed set (`None`) or one difficulty of the expanded set; group header g is `(HEAD + g, None)` (its panel `(HEAD + g, 0)`).
 type Key = (usize, Option<usize>);
+const HEAD: usize = usize::MAX / 2;
+
+/// Group header colours: closed, holding the selected map, open
+const HEAD_BLUE: [f32; 3] = [35.0, 50.0, 143.0];
+const HEAD_SEL: [f32; 3] = [35.0, 90.0, 193.0];
+const HEAD_OPEN: [f32; 3] = [163.0, 240.0, 44.0];
+
+/// The group left open when song select was left (stable's static): reopened on the next entry.
+static LAST_OPEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// Per-panel animation state (positions in virtual units, content coordinates).
 /// One per difficulty, like stable: a collapsed set is drawn by its first visible difficulty's panel (the head), which stays
@@ -172,15 +303,28 @@ struct Tex { panel: Sp, star: Option<Sp>, top: Option<Sp>, bottom: Option<Sp>, b
     /// skin.ini `SongSelectActiveText` / `SongSelectInactiveText`: selected panel / the rest
     text: ([f32; 3], [f32; 3]) }
 
-/// Grouping tabs (the in-game branch): No Grouping, By Difficulty, By Artist, Recently Played, Collections
-/// (only when the virtual width is over 720).
-const TABS: [&str; 5] = ["SongSelection_NoGrouping", "SongSelection_ByDifficulty", "SongSelection_ByArtist", "SongSelection_RecentlyPlayed", "SongSelection_Collections"];
+/// Grouping tabs (the in-game branch), as `GROUPS` indices: No Grouping, By Difficulty, By Artist, Recently
+/// Played, Collections (only when the virtual width is over 720).
+const TABS: [usize; 5] = [0, 5, 1, 14, 10];
 const GROUP_BLUE: [f32; 3] = [146.0, 195.0, 230.0];
 const SORT_GREEN: [f32; 3] = [174.0, 210.0, 139.0];
 const CRIMSON: [f32; 3] = [220.0, 20.0, 60.0];
 
 pub struct SongSelect {
+    /// the carousel: runs of adjacent difficulties of one folder (heads), built from `all` by `regroup`
     pub sets: Vec<Vec<Diff>>,
+    /// every map as scanned, per folder
+    pub all: Vec<Vec<Diff>>,
+    /// group headers: name and their runs in `sets` (none without grouping); the last toggled one and
+    /// whether it is open
+    groups: Vec<(String, std::ops::Range<usize>)>, group_at: Option<usize>, group_open: bool,
+    /// cfg `TreeSortMode` ("Show_All" = No Grouping); collection.db's (name, MD5s), cfg Username and DisplayStarsMinimum / Maximum:
+    /// set by the caller, used by `regroup`
+    pub group: String, pub collections: Vec<(String, Vec<String>)>, pub username: String, pub stars_range: (f64, f64),
+    /// the Group / Sort list open (index, since); the one closing (index, closed at, open age then); hovered option
+    drop: Option<(usize, f64)>, drop_close: Option<(usize, f64, f64)>, drop_hov: Option<usize>,
+    /// last rebuild (the scroll is placed directly) and grouping change / entry (new panels slide in from the right)
+    built: f64, slide: f64,
     /// (set, difficulty)
     pub sel: (usize, usize),
     /// `SongSelectThumbnails`; `MenuParallax` (set by the caller each frame, the cfg can change while open)
@@ -246,8 +390,10 @@ impl SongSelect {
             .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
         let menu_bg = Arc::new(res.iter().find_map(|r| r.image_any("menu-background"))?);
         let tex = Self::tex(skin)?;
-        let sel = (start.min(sets.len().saturating_sub(1)), 0);
-        Some(Self { sets, sel, thumbs: true, parallax: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
+        let start = sets.get(start).and_then(|s| s.first()).map(|d| d.path.clone());
+        let sel = (0, 0);
+        let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
+            username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, built: f64::NAN, slide: f64::NAN, sel, thumbs: true, parallax: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), rpress: None, rscroll: false, hovered: None, hover_btn: [None; 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![],
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
@@ -255,7 +401,143 @@ impl SongSelect {
             // the user panel sits right of the options button (x after the buttons + 96, y 429). The panel was built by the
             // title screen, and moving it puts `user-bg` (not the (−4, −4)-offset origin) at the new spot, so
             // everything sits 4 units right/down of a fresh panel: the box reaches the bottom edge
-            user: crate::menu::UserPanel::new(skin, res, (0.0, 433.0)), started: None, mods: 0, mods_img: None })
+            user: crate::menu::UserPanel::new(skin, res, (0.0, 433.0)), started: None, mods: 0, mods_img: None };
+        s.rebuild(f64::NAN);
+        if let Some(at) = start.and_then(|p| s.locate(&p, None)) { s.sel = at }
+        s.lb_for = s.sel;
+        Some(s)
+    }
+
+    /// Song select entered: the carousel is rebuilt with the
+    /// caller's settings and `want` selected. If a group was open when the screen was last left, the selected map's group opens
+    /// (that same group if the map is in it).
+    pub fn enter(&mut self, now: f64, want: Option<&Path>) {
+        if self.group == "Search" { self.group = "Show_All".into() }
+        self.rebuild(now);
+        if let Some(at) = want.and_then(|p| self.locate(p, None)) { self.sel = at }
+        let last = LAST_OPEN.lock().unwrap().clone();
+        if let (Some(name), Some(p)) = (last, self.selected().map(|d| d.path.clone())) {
+            let g = self.groups.iter().position(|g| g.0 == name);
+            if let Some(at) = g.and_then(|g| self.locate(&p, Some(g))).or_else(|| self.locate(&p, None)) {
+                self.sel = at;
+                if let Some(g) = self.group_of(at.0) { self.set_open(Some(g), true) }
+            }
+        }
+        (self.lb_for, self.slide) = (self.sel, now);
+    }
+
+    /// The carousel from `all` (then each group sorted): maps outside the star range
+    /// (DisplayStarsMinimum / Maximum, uncalculated ones stay, over 10 stars stay when the maximum is 10) are left out, the
+    /// rest grouped by `group`, sorted by `sort` within each group and cut into runs of one folder. The selected map stays selected
+    /// (its first panel; else the first map), groups start closed, a roll stops, the keyboard cursor goes and a search filters the new
+    /// list. Panels of maps still in the same group keep their place and ease to their new rows.
+    fn rebuild(&mut self, now: f64) {
+        let keep = self.selected().map(|d| d.path.clone());
+        let hist: Vec<PathBuf> = self.history.iter().filter_map(|&(s, d)| Some(self.sets.get(s)?.get(d)?.path.clone())).collect();
+        let gname = |s: &Self, i: usize| s.group_of(i).map_or(String::new(), |g| s.groups[g].0.clone());
+        let old: HashMap<(String, PathBuf), Panel> = self.panels.drain().collect::<Vec<_>>().into_iter().filter_map(|(k, p)| {
+            if k.0 >= HEAD { return Some(((self.groups.get(k.0 - HEAD)?.0.clone(), PathBuf::new()), p)) }
+            Some(((gname(self, k.0), self.sets.get(k.0)?.get(k.1)?.path.clone()), p))
+        }).collect();
+        let (sets, heads) = {
+            let (min, max) = self.stars_range;
+            let every: Vec<&Diff> = self.all.iter().flatten().collect();
+            let list = every.iter().copied().filter(|d| d.stars.is_none_or(|s| (s > 10.0 && max == 10.0) || (min..=max).contains(&s))).collect();
+            let l = |k: &str| self.l(k);
+            let ticks = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64 * 10) + TICKS_UNIX;
+            let (mut sets, mut heads): (Vec<Vec<Diff>>, Vec<(String, std::ops::Range<usize>)>) = (vec![], vec![]);
+            for (name, mut maps) in group_maps(&self.group, list, &every, &l, &self.collections, &self.username, ticks) {
+                maps.sort_by(|a, b| cmp_maps(a, b, &self.sort));
+                let first = sets.len();
+                for d in maps {
+                    if sets.len() > first && folder(&sets[sets.len() - 1][0]) == folder(d) { sets.last_mut().unwrap().push(d.clone()) } else { sets.push(vec![d.clone()]) }
+                }
+                if let Some(n) = name { heads.push((n, first..sets.len())) }
+            }
+            (sets, heads)
+        };
+        (self.sets, self.groups, self.group_at, self.group_open) = (sets, heads, None, false);
+        (self.roll, self.cursor, self.hovered) = (None, None, None);
+        self.sel = keep.as_ref().and_then(|p| self.locate(p, None)).unwrap_or((0, 0));
+        if keep.is_some() && keep == self.selected().map(|d| d.path.clone()) { self.lb_for = self.sel }
+        self.history = hist.iter().filter_map(|p| self.locate(p, None)).collect();
+        for i in 0..self.sets.len() {
+            for d in 0..self.sets[i].len() { if let Some(p) = old.get(&(gname(self, i), self.sets[i][d].path.clone())) { self.panels.insert((i, d), *p); } }
+        }
+        for g in 0..self.groups.len() { if let Some(p) = old.get(&(self.groups[g].0.clone(), PathBuf::new())) { self.panels.insert((HEAD + g, 0), *p); } }
+        self.vis.clear();
+        if !self.search.is_empty() && self.search_due.is_none() { self.filter(&mut vec![], &mut Action::None) }
+        (self.follow, self.built) = (true, now);
+    }
+
+    /// Group / tab picked: grouping by artist, creator, date, difficulty, length or title sorts by it too;
+    /// the carousel is rebuilt with every group closed and its panels slide in anew.
+    fn set_group(&mut self, now: f64, i: usize) {
+        let g = GROUPS[i].0;
+        if self.group == g { return }
+        self.group = g.into();
+        if matches!(g, "Artist" | "Creator" | "Date" | "Difficulty" | "Length" | "Title") { self.sort = g.into() }
+        self.rebuild(now);
+        self.set_open(None, false);
+        (self.panels, self.slide) = (HashMap::new(), now);
+    }
+
+    /// Sort picked: the same groups re-sorted, the open one stays open.
+    fn set_sort(&mut self, now: f64, i: usize) {
+        if self.sort == SORTS[i].0 { return }
+        self.sort = SORTS[i].0.into();
+        let at = self.group_at.map(|g| (self.groups[g].0.clone(), self.group_open));
+        self.rebuild(now);
+        if let Some((name, open)) = at { self.set_open(self.groups.iter().position(|g| g.0 == name), open) }
+    }
+
+    /// the group holding run `i`
+    fn group_of(&self, i: usize) -> Option<usize> { self.groups.iter().position(|g| g.1.contains(&i)) }
+    fn is_open(&self, g: usize) -> bool { self.group_open && self.group_at == Some(g) }
+    fn set_open(&mut self, g: Option<usize>, open: bool) {
+        (self.group_at, self.group_open) = (g, open && g.is_some());
+        *LAST_OPEN.lock().unwrap() = g.filter(|_| open).map(|g| self.groups[g].0.clone());
+    }
+    /// maps of group `g` the search left (its header shows the count; none hides it)
+    fn group_count(&self, g: usize) -> usize { self.groups[g].1.clone().map(|i| (0..self.sets[i].len()).filter(|&d| self.shown(i, d)).count()).sum() }
+
+    /// A header clicked (on a header, then "select-expand"): it opens (closing the open one) or closes. Opening,
+    /// its maps start at the header, each set 48 below the last.
+    fn toggle_group(&mut self, g: usize, sounds: &mut Vec<&'static str>) {
+        let open = !self.is_open(g);
+        self.set_open(Some(g), open);
+        sounds.push("select-expand");
+        if let Some(h) = self.panels.get(&(HEAD + g, 0)).copied().filter(|_| open) {
+            for (k, i) in self.groups[g].1.clone().enumerate() {
+                for d in 0..self.sets[i].len() { self.panels.entry((i, d)).or_insert(Panel::at(h.x, h.y + 48.0 * k as f32)); }
+            }
+        }
+        self.follow = true;
+    }
+
+    /// Shift+←/→ (`step` ±1) and Shift+Enter (0): from the last toggled group (else the selected map's),
+    /// toggle the group `step` visible headers away, wrapping.
+    fn step_group(&mut self, step: i32, sounds: &mut Vec<&'static str>) {
+        let Some(start) = self.group_at.or_else(|| self.group_of(self.sel.0)) else { return };
+        let (n, mut g) = (self.groups.len() as i32, start);
+        if step != 0 { loop { g = (g as i32 + step).rem_euclid(n) as usize; if g == start || self.group_count(g) > 0 { break } } }
+        self.cursor = None;
+        self.toggle_group(g, sounds);
+    }
+
+    /// The first panel of map `p` (in group `g` if given).
+    fn locate(&self, p: &Path, g: Option<usize>) -> Option<(usize, usize)> {
+        let runs = g.map_or(0..self.sets.len(), |g| self.groups[g].1.clone());
+        runs.into_iter().find_map(|i| self.sets[i].iter().position(|d| d.path == p).map(|d| (i, d)))
+    }
+
+    /// Runs of the selected map's folder are expanded (every one: a sort can split a folder, state 3).
+    fn expanded(&self, i: usize) -> bool { self.sets.get(self.sel.0).is_some_and(|s| folder(&s[0]) == folder(&self.sets[i][0])) }
+
+    /// `f` applied to the selected map, in the carousel and in `all`.
+    pub fn edit_selected(&mut self, f: impl Fn(&mut Diff)) {
+        let Some(p) = self.selected().map(|d| d.path.clone()) else { return };
+        self.sets.iter_mut().chain(self.all.iter_mut()).flatten().filter(|d| d.path == p).for_each(f);
     }
 
     fn tex(skin: &SkinLookup) -> Option<Tex> {
@@ -305,16 +587,25 @@ impl SongSelect {
 
     pub fn selected(&self) -> Option<&Diff> { self.sets.get(self.sel.0)?.get(self.sel.1) }
 
-    /// Rows top to bottom: a collapsed set is one row, the selected set one row per difficulty; sets / difficulties the search hid are left out.
+    /// Rows top to bottom: a collapsed set is one row, the selected set one row per difficulty; sets / difficulties the search hid are left
+    /// out. Grouped, each group is a header (hidden when the search left none of its maps) followed by its sets only while open.
     fn rows(&self) -> Vec<Key> {
-        self.sets.iter().enumerate().flat_map(|(i, s)| {
-            let ds: Vec<usize> = (0..s.len()).filter(|&d| self.shown(i, d)).collect();
-            if ds.is_empty() { vec![] } else if i == self.sel.0 { ds.into_iter().map(|d| (i, Some(d))).collect() } else { vec![(i, None)] }
-        }).collect()
+        let set = |i: usize| -> Vec<Key> {
+            let ds: Vec<usize> = (0..self.sets[i].len()).filter(|&d| self.shown(i, d)).collect();
+            if ds.is_empty() { vec![] } else if self.expanded(i) { ds.into_iter().map(|d| (i, Some(d))).collect() } else { vec![(i, None)] }
+        };
+        if self.groups.is_empty() { return (0..self.sets.len()).flat_map(set).collect() }
+        let mut out = vec![];
+        for (g, (_, runs)) in self.groups.iter().enumerate() {
+            if self.group_count(g) == 0 { continue }
+            out.push((HEAD + g, None));
+            if self.is_open(g) { out.extend(runs.clone().flat_map(set)) }
+        }
+        out
     }
 
     /// the panel showing row `k`: the difficulty, or the set's head when collapsed
-    fn pk(&self, k: Key) -> (usize, usize) { (k.0, k.1.unwrap_or_else(|| self.first_shown(k.0))) }
+    fn pk(&self, k: Key) -> (usize, usize) { (k.0, k.1.unwrap_or_else(|| if k.0 >= HEAD { 0 } else { self.first_shown(k.0) })) }
 
     fn shown(&self, s: usize, d: usize) -> bool { self.vis.get(s).is_none_or(|v| v[d]) }
     fn first_shown(&self, s: usize) -> usize { (0..self.sets[s].len()).find(|&d| self.shown(s, d)).unwrap_or(0) }
@@ -428,6 +719,21 @@ impl SongSelect {
         if !self.search_on.0 { self.search_on = (true, now) }
     }
 
+    /// The search filter over the carousel.
+    fn filter(&mut self, sounds: &mut Vec<&'static str>, action: &mut Action) {
+        let t = terms(&self.search.to_lowercase());
+        self.vis = self.sets.iter().map(|s| s.iter().map(|d| matches(d, &t)).collect()).collect();
+        self.cursor = None;
+        let order = self.order();
+        self.found = Some(order.len());
+        // all matches in one set: select its first match unless the selection is a visible difficulty of that set (`flag3`; never the
+        // list's very first map, `num2 > 0`)
+        if let Some(&f) = order.first().filter(|f| order.iter().all(|o| o.0 == f.0)) {
+            if f != (0, 0) && (!self.shown(self.sel.0, self.sel.1) || self.sel.0 != f.0) { self.select(f, sounds, action) }
+        }
+        self.follow = true;
+    }
+
     /// Everything visible again, the backdrop and results line go back.
     fn reset_search(&mut self, now: f64) {
         self.search.clear();
@@ -441,13 +747,15 @@ impl SongSelect {
     /// English text of an `OsuString` key
     fn l(&self, k: &str) -> String { self.loc.get(k).cloned().unwrap_or_else(|| k.to_string()) }
 
-    /// Row y (content units) and the scroll range. +10 before, between and after the expanded difficulties.
-    fn row_ys(rows: &[Key]) -> (Vec<f64>, f64) {
-        let (mut gap, mut prev_exp, mut ys) = (0.0, None::<bool>, vec![]);
+    /// Row y (content units) and the scroll range. +10 before, between and after the expanded difficulties and after an
+    /// open header; a header gets +10 after a panel that is no header.
+    fn row_ys(rows: &[Key], open: Option<usize>) -> (Vec<f64>, f64) {
+        let (mut gap, mut prev, mut ys) = (0.0, None::<(bool, bool)>, vec![]);
         for (k, r) in rows.iter().enumerate() {
-            let exp = r.1.is_some();
-            if let Some(p) = prev_exp { if p || exp { gap += 10.0 } }
-            prev_exp = Some(exp);
+            let head = r.0 >= HEAD;
+            let exp = if head { open == Some(r.0 - HEAD) } else { r.1.is_some() };
+            if let Some((ph, pe)) = prev { if if head { !ph } else { pe || exp } { gap += 10.0 } }
+            prev = Some((head, exp));
             ys.push(200.0 + gap + k as f64 * 48.0);
         }
         let range = gap + (rows.len().max(1) - 1) as f64 * 48.0;
@@ -455,6 +763,12 @@ impl SongSelect {
     }
 
     fn base_colour(&self, k: Key) -> [f32; 3] {
+        if k.0 >= HEAD {
+            // Open, else holding the selected map, else plain
+            let (g, cur) = (k.0 - HEAD, self.selected().map(|d| &d.path));
+            let has = self.groups[g].1.clone().any(|i| self.sets[i].iter().enumerate().any(|(d, m)| self.shown(i, d) && Some(&m.path) == cur));
+            return if self.is_open(g) { HEAD_OPEN } else if has { HEAD_SEL } else { HEAD_BLUE };
+        }
         match k.1 { Some(d) if (k.0, d) == self.sel => WHITE, Some(_) => BLUE, None => if self.sets[k.0][0].played { ORANGE } else { PINK } }
     }
 
@@ -469,8 +783,10 @@ impl SongSelect {
 
     fn select(&mut self, to: (usize, usize), sounds: &mut Vec<&'static str>, action: &mut Action) {
         self.cursor = None;
+        // a map in a closed group opens it (on to the header)
+        if let Some(g) = self.group_of(to.0).filter(|&g| !self.is_open(g)) { self.toggle_group(g, sounds) }
         if to == self.sel { return }
-        if to.0 != self.sel.0 { sounds.push("select-expand"); *action = Action::Preview } else { sounds.push("select-difficulty") }
+        if self.sets.get(self.sel.0).is_none_or(|s| folder(&s[0]) != folder(&self.sets[to.0][0])) { sounds.push("select-expand"); *action = Action::Preview } else { sounds.push("select-difficulty") }
         // stable: a difficulty that becomes visible starts where its set's head panel is (then eases to its row, fading in)
         let from = self.panels.get(&(to.0, self.first_shown(to.0))).map(|p| (p.x, p.y));
         self.sel = to;
@@ -520,6 +836,8 @@ impl SongSelect {
         // `m` is for hover / hit tests: an overlay that has the mouse (volume knob, options panel, ...) leaves nothing here hovered
         let m = if taken { (1e9, 1e9) } else { (mouse.0 / r, mouse.1 / r) };
         if self.prev_t.is_nan() { self.prev_t = now; self.entered = now }
+        if self.built.is_nan() { self.built = now }
+        if self.slide.is_nan() { self.slide = now }
         let dt = (now - self.prev_t).clamp(0.0, 100.0);
         self.prev_t = now;
         let frames = (dt / (1000.0 / 60.0)) as f32;
@@ -527,31 +845,23 @@ impl SongSelect {
         self.inputs.push(Input { t: now as i32, x: mouse.0, y: mouse.1, keys: raw });
         let cut = self.inputs.partition_point(|i| (i.t as f64) < now - 700.0);
         self.inputs.drain(..cut.saturating_sub(1));
-        if self.sets.is_empty() { return (sounds, if keys.contains(&'\x1b') { Action::Back } else { Action::None }) }
+        if self.all.is_empty() { return (sounds, if keys.contains(&'\x1b') { Action::Back } else { Action::None }) }
         let (pressed, released) = (buttons & !self.prev_buttons, self.prev_buttons & !buttons);
         // raw: a press an overlay took (options back button) is not a new press here once the overlay lets go
         self.prev_buttons = raw;
         // the search filter, once typing paused for 300 ms
-        if self.search_due.is_some_and(|t| now >= t) {
-            self.search_due = None;
-            let t = terms(&self.search.to_lowercase());
-            self.vis = self.sets.iter().map(|s| s.iter().map(|d| matches(d, &t)).collect()).collect();
-            self.cursor = None;
-            let order = self.order();
-            self.found = Some(order.len());
-            // all matches in one set: select its first match unless the selection is a visible difficulty of that set (`flag3`; never the
-            // list's very first map, `num2 > 0`)
-            if let Some(&f) = order.first().filter(|f| order.iter().all(|o| o.0 == f.0)) {
-                if f != (0, 0) && (!self.shown(self.sel.0, self.sel.1) || self.sel.0 != f.0) { self.select(f, &mut sounds, &mut action) }
-            }
-            self.follow = true;
-        }
+        if self.search_due.is_some_and(|t| now >= t) { self.search_due = None; self.filter(&mut sounds, &mut action) }
         let order = self.order();
         for &k in keys {
             let sel = self.sel;
-            // with the cursor on a panel, Enter / ← / → select it (expanding its set) instead of playing / changing set
-            let pick = self.cursor.map(|c| (c.0, c.1.unwrap_or_else(|| self.first_shown(c.0))));
+            // with the cursor on a panel, Enter / ← / → select it (expanding its set) instead of playing / changing set; on a header they
+            // toggle its group
+            let head = self.cursor.filter(|c| c.0 >= HEAD).map(|c| c.0 - HEAD);
+            let pick = self.cursor.filter(|_| head.is_none()).map(|c| (c.0, c.1.unwrap_or_else(|| self.first_shown(c.0))));
             let to = match k {
+                'r' | 'l' if self.shift && !self.groups.is_empty() => { self.step_group(if k == 'r' { 1 } else { -1 }, &mut sounds); None }
+                '\n' if self.shift && !self.groups.is_empty() => { self.step_group(0, &mut sounds); None }
+                'r' | 'l' | '\n' if head.is_some() => { self.toggle_group(head.unwrap(), &mut sounds); None }
                 'd' | 'u' | 'r' | 'l' if order.is_empty() => None,
                 // Up / Down: one visible row from the cursor (else the selection), wrapping; a
                 // difficulty of the selected set is selected, a panel of another set only gets the cursor ("menuclick")
@@ -602,22 +912,37 @@ impl SongSelect {
         let cookie_hov = inside(self.cookie_rect(vw, 0.55));
         if cookie_hov != self.hover_btn[5].is_some() { self.hover_btn[5] = cookie_hov.then_some(now) }
         chrome |= cookie_hov;
-        // tabs and dropdown headers: hover sound and colour only (shortcut: grouping, sorting and ranking type can't be changed here; the
-        // sets are sorted by the cfg's TreeSortMode2 when scanned)
+        // an open Group / Sort list is on top: its hovered option takes the dropdown's colour with a "click-short"
+        let opt = self.drop.and_then(|(j, _)| self.drop_option_at(j, m, now, vw, h as f32));
+        if self.drop.is_some() && opt != self.drop_hov { if opt.is_some() { sounds.push("click-short") } self.drop_hov = opt }
+        // tabs and dropdown headers: hover sound and colour
         let mut ui: Vec<(usize, [f32; 4])> = self.tab_rects(vw);
         ui.extend(self.drop_boxes(vw, h as f32).iter().enumerate().map(|(j, &(x, y, bw))| (5 + j, [x, y, x + bw + 2.0, y + 15.0])));
-        let over_ui = ui.iter().filter(|e| inside(e.1)).map(|e| e.0).min();
+        let over_ui = ui.iter().filter(|e| opt.is_none() && inside(e.1)).map(|e| e.0).min();
         for k in 0..self.ui_hov.len() {
             let on = over_ui == Some(k);
             if on != self.ui_hov[k].0 { self.ui_hov[k] = (on, now); if on { sounds.push("click-short") } }
         }
-        chrome |= over_ui.is_some();
+        chrome |= over_ui.is_some() || opt.is_some();
+        // a press with a list open picks the option under it ("click-short-confirm") or just closes the list; a tab sets the grouping,
+        // the Group / Sort header opens its list ("select-expand").
+        // shortcut: the ranking dropdown has no list (offline stable forces Local Ranking anyway).
+        let took = pressed & 3 != 0 && (self.drop.is_some() || over_ui.is_some_and(|k| k < 7));
+        if took {
+            if let Some((j, _)) = self.drop {
+                if let Some(k) = opt { sounds.push("click-short-confirm"); if j == 0 { self.set_group(now, k) } else { self.set_sort(now, k) } }
+                self.close_drop(now);
+            } else if let Some(k) = over_ui {
+                if k < 5 { sounds.push("click-short-confirm"); self.set_group(now, TABS[k]) } else { (self.drop, self.drop_close) = (Some((k - 5, now)), None); sounds.push("select-expand") }
+            }
+        }
+        chrome |= took;
         self.user.pos.0 = if vw > 640.0 { 140.0 } else { 120.0 } + 57.6 + 48.0 * 4.0 + 4.0;
         chrome |= self.user.update(now, m, pressed & 3 != 0, &mut sounds);
         self.roll_tick(now, &mut sounds, &mut action);
         // (not while rolling: the beatmap is cleared, the info text and the change block are skipped)
         if self.roll.is_none() && (self.sel != self.lb_for || self.lb_at.is_nan()) { (self.lb_for, self.lb_at) = (self.sel, now) }
-        if pressed & 3 != 0 {
+        if pressed & 3 != 0 && !took {
             if back_click { action = Action::Back }
             // (the cookie takes no input while rolling)
             else if cookie_hov && self.roll.is_none() { sounds.push("menuhit"); action = Action::Play }
@@ -647,7 +972,8 @@ impl SongSelect {
                 self.drag = None;
                 // a click (no drag) on a panel: select it, or play the selected difficulty
                 if released & 1 != 0 && !moved {
-                    if let Some(k) = self.hovered {
+                    if let Some(k) = self.hovered.filter(|k| k.0 >= HEAD) { self.toggle_group(k.0 - HEAD, &mut sounds) }
+                    else if let Some(k) = self.hovered {
                         let to = (k.0, k.1.unwrap_or_else(|| self.first_shown(k.0)));
                         if k.1.is_some() && to == self.sel { sounds.push("menuhit"); action = Action::Play } else { self.select(to, &mut sounds, &mut action) }
                     }
@@ -659,14 +985,17 @@ impl SongSelect {
         if pressed & 2 != 0 && !chrome { if self.hovered.is_some() { self.rpress = Some(mouse) } else { self.rscroll = true } }
         if buttons & 2 == 0 { self.rscroll = false }
         let rclick = if released & 2 != 0 { self.rpress.take().filter(|p| (mouse.0 - p.0).hypot(mouse.1 - p.1) <= 80.0) } else { None };
+        // (a header toggles; stable opens the collection menu instead in Collections grouping, not ported)
         if let (Some(_), Some(k)) = (rclick, self.hovered) {
-            self.select((k.0, k.1.unwrap_or_else(|| self.first_shown(k.0))), &mut sounds, &mut action);
-            action = Action::Options;
+            if k.0 >= HEAD { self.toggle_group(k.0 - HEAD, &mut sounds) } else {
+                self.select((k.0, k.1.unwrap_or_else(|| self.first_shown(k.0))), &mut sounds, &mut action);
+                action = Action::Options;
+            }
         }
         // rows after this frame's clicks, so a set selected now expands this frame (its new panels survive the cleanup below and the scroll
         // follows it at once)
         let rows = self.rows();
-        let (ys, range) = Self::row_ys(&rows);
+        let (ys, range) = Self::row_ys(&rows, self.group_at.filter(|_| self.group_open));
         // right button: absolute scroll to the mouse height
         let right = self.rscroll && buttons & 1 == 0;
         let aim = |s: &mut Self, frac: f64, d: f64| { s.decay = d; s.vel = -((frac * range) - s.scroll) * d.ln() };
@@ -676,11 +1005,13 @@ impl SongSelect {
         } else if self.drag.is_none() && (self.follow || mouse.0 / r < 200.0) {
             // follow the selection to 220 from the top
             // a hidden difficulty of a collapsed set (the roll's cursor) is followed through its set's head
-            let want = self.cursor.map(|c| if rows.contains(&c) { c } else { (c.0, None) }).unwrap_or((self.sel.0, Some(self.sel.1)));
+            // a map in a closed group: the last toggled header instead
+            let mut want = self.cursor.map(|c| if rows.contains(&c) { c } else { (c.0, None) }).unwrap_or((self.sel.0, Some(self.sel.1)));
+            if let Some(g) = self.group_at.filter(|_| !rows.contains(&want)) { want = (HEAD + g, None) }
             if let Some(i) = rows.iter().position(|&k| k == want) {
                 let target = if range > 0.0 { (ys[i] - 220.0).max(0.0) / range } else { 0.0 };
-                // on entry the scroll is placed directly
-                if now - self.entered < 1.0 { self.scroll = target * range; self.vel = 0.0 } else { aim(self, target, 0.992) }
+                // on entry and after a rebuild the scroll is placed directly
+                if now - self.built < 1.0 { self.scroll = target * range; self.vel = 0.0 } else { aim(self, target, 0.992) }
             }
         }
         if self.drag.is_none() {
@@ -706,7 +1037,7 @@ impl SongSelect {
         }
         let hov_i = over.and_then(|k| rows.iter().position(|&r| r == k));
         // panel targets and easing: x 0.95^frames, y 0.875^frames
-        let entering = now - self.entered < 1.0;
+        let entering = now - self.slide < 1.0;
         for (i, &k) in rows.iter().enumerate() {
             let ty = ys[i] as f32 + match hov_i { Some(hi) if hi < i => 10.0, Some(hi) if hi > i => -10.0, _ => 0.0 };
             let (c, base) = (self.colour(k), self.base_colour(k));
@@ -715,8 +1046,8 @@ impl SongSelect {
             if p.born.is_nan() { p.born = now; p.col = (c, c, f64::MIN, 0.0) }
             if k.1.is_some() { if p.exp.is_nan() { p.exp = now } } else { p.exp = f64::NAN }
             let sy = p.y - self.scroll as f32 + rest as f32;
-            let tx = vw - 340.0 + ((sy / 480.0 - 0.5).abs() * 75.0).min(200.0) - if k.1.is_some() { 50.0 } else { 0.0 } - if Some(i) == hov_i { 45.0 } else { 0.0 };
-            // entering song select: panels start 500 to the right on the screen's centre line
+            let tx = vw - 340.0 + ((sy / 480.0 - 0.5).abs() * 75.0).min(200.0) - if k.1.is_some() || k.0 >= HEAD { 50.0 } else { 0.0 } - if Some(i) == hov_i { 45.0 } else { 0.0 };
+            // entering song select or regrouping: panels start 500 to the right on the screen's centre line
             if p.x.is_nan() { if entering { p.x = tx + 500.0; p.y = 240.0 + self.scroll as f32 } else { p.x = tx; p.y = ty } }
             p.to = (tx, ty);
             p.x = tx - (tx - p.x) * 0.95f32.powf(frames);
@@ -886,7 +1217,7 @@ impl SongSelect {
         }
         let scroll = self.scroll as f32;
         let rows = self.rows();
-        let range = Self::row_ys(&rows).1;
+        let range = Self::row_ys(&rows, self.group_at.filter(|_| self.group_open)).1;
         for k in rows {
             let pk = self.pk(k);
             let Some(mut p) = self.panels.get(&pk).copied() else { continue };
@@ -946,6 +1277,7 @@ impl SongSelect {
             put_add(&mut cv, &m, b[0] + 28.8, 445.0, (0.5, 0.5), crate::back::out_elastic(((now - self.entered) / 1000.0) as f32), WHITE, 1.0, r)
         }
         self.draw_drops(&mut cv, now, vw);
+        self.draw_drop_list(&mut cv, now, vw);
         self.user.draw(&mut cv, now, r);
         self.back.draw(&mut cv, now, 1.0);
         // the flash is the main manager's top sprite (depth 1), and that manager draws after the carousel and leaderboard
@@ -969,6 +1301,16 @@ impl SongSelect {
         let (x, y) = (p.x, p.y - scroll);
         if !(-40.0..520.0).contains(&y) || x > vw || mul <= 0.0 { return }
         let (fade, col, stars_at) = (((now - p.born) / 200.0).clamp(0.0, 1.0) as f32 * mul, col_at(&p.col, now), p.exp);
+        // group header: the panel background (opaque colours) and "name (n maps)" 24 pt CentreLeft 15 in,
+        // SongSelectActiveText while open
+        if k.0 >= HEAD {
+            let g = k.0 - HEAD;
+            put(cv, &self.tex.panel, x, y, (0.0, 0.5), 1.0, col, fade, r);
+            let n = self.group_count(g);
+            let label = format!("{} ({n} map{})", self.groups[g].0, if n != 1 { "s" } else { "" });
+            let tc = if self.is_open(g) { self.tex.text.0 } else { self.tex.text.1 };
+            return self.text(cv, &label, 24.0, false, x + 15.0, y, (0.0, 0.5), tc, fade);
+        }
         let a = if selected { 220.0 } else { 240.0 } / 255.0;
         put(cv, &self.tex.panel, x, y, (0.0, 0.5), 1.0, col, a * fade, r);
         let d = &self.sets[k.0][k.1.unwrap_or_else(|| self.first_shown(k.0))];
@@ -1038,8 +1380,8 @@ impl SongSelect {
         self.text(cv, &res, 11.0, true, vw - 220.0, 66.0, (0.0, 0.0), WHITE, a);
     }
 
-    /// Tabs: `selection-tab` in Crimson (hover: +20/+50/+50 over 80 ms), the selected one (No Grouping) white with black
-    /// text; labels 9.6 pt bold (12 × the control's 0.8) centred on the tab position, cut at 16 characters + "..". Tab 0 is on top (depth
+    /// Tabs: `selection-tab` in Crimson (hover: +20/+50/+50 over 80 ms), the current grouping's one (if it has a tab)
+    /// white with black text; labels 9.6 pt bold (12 × the control's 0.8) centred on the tab position, cut at 16 characters + "..". Tab 0 is on top (depth
     /// falls with the index), so they are drawn from the left.
     fn draw_tabs(&mut self, cv: &mut Canvas, now: f64, vw: f32) {
         let Some(t) = self.tex.tab.clone() else { return };
@@ -1047,11 +1389,12 @@ impl SongSelect {
         for (i, rc) in self.tab_rects(vw).into_iter().rev() {
             let (on, at) = self.ui_hov[i];
             let p = ((now - at) / 80.0).clamp(0.0, 1.0) as f32;
-            let col = if i == 0 { WHITE } else { lerp_c(CRIMSON, [240.0, 70.0, 110.0], if on { p } else { 1.0 - p }) };
+            let cur = GROUPS[TABS[i]].0 == self.group;
+            let col = if cur { WHITE } else { lerp_c(CRIMSON, [240.0, 70.0, 110.0], if on { p } else { 1.0 - p }) };
             put(cv, &t, rc[0], rc[1], (0.0, 0.0), 1.0, col, 1.0, r);
-            let mut label = self.l(TABS[i]);
+            let mut label = self.l(GROUPS[TABS[i]].1);
             if label.chars().count() > 16 { label = label.chars().take(16).collect::<String>() + ".." }
-            self.text(cv, &label, 9.6, true, vw - 55.0 - 74.0 * i as f32, 41.0, (0.5, 0.5), if i == 0 { [0.0; 3] } else { WHITE }, 1.0);
+            self.text(cv, &label, 9.6, true, vw - 55.0 - 74.0 * i as f32, 41.0, (0.5, 0.5), if cur { [0.0; 3] } else { WHITE }, 1.0);
         }
     }
 
@@ -1062,8 +1405,9 @@ impl SongSelect {
     fn draw_drops(&mut self, cv: &mut Canvas, _now: f64, vw: f32) {
         let r = cv.h as f32 / 480.0;
         let boxes = self.drop_boxes(vw, cv.h as f32);
-        let sort = match self.sort.as_str() { "Artist" => "SongSelection_ByArtist", "Creator" => "SongSelection_ByCreator", _ => "SongSelection_ByTitle" };
-        let items = [("SongSelection_Group", GROUP_BLUE, "SongSelection_NoGrouping", 13.0, GROUP_BLUE.map(|c| c / 1.2), 1.0),
+        let name = |list: &[(&str, &'static str)], v: &str| list.iter().find(|e| e.0 == v).map_or(list[0].1, |e| e.1);
+        let (group, sort) = (name(&GROUPS, &self.group), name(&SORTS, &self.sort));
+        let items = [("SongSelection_Group", GROUP_BLUE, group, 13.0, GROUP_BLUE.map(|c| c / 1.2), 1.0),
             ("SongSelection_Sort", SORT_GREEN, sort, 13.0, SORT_GREEN.map(|c| c / 1.2), 1.0),
             ("", [187.0, 17.0, 119.0], "SongSelection_Rank_Local", 14.0, [31.0, 184.0, 255.0], 180.0 / 255.0)];
         for (j, ((x, y, bw), (label, col, text, size, border, ba))) in boxes.into_iter().zip(items).enumerate() {
@@ -1073,6 +1417,53 @@ impl SongSelect {
             crate::options::rrect_line(cv, x, y, x + bw + 2.0, y + 15.0, [crate::options::RAD; 4], 1.0, border.map(|c| c as u8), ba, r);
             self.text(cv, &self.l(text), size, false, x + 2.0, y, (0.0, 0.0), WHITE, 1.0);
             self.text_in(cv, Face::Awesome, "\u{f078}", 14.0, x + bw - 8.0, y + 8.0, (0.5, 0.5), WHITE, 1.0);
+        }
+    }
+
+    /// Option `k` of `n` of list `j` (0 Group, 1 Sort): (offset below the header top, alpha), as the options panel's dropdowns.
+    fn drop_row(&self, j: usize, k: usize, n: usize, now: f64) -> Option<(f32, f32)> {
+        match (self.drop, self.drop_close) {
+            (Some((o, t)), _) if o == j => crate::options::drop_row_motion(k, n, now - t, None),
+            (_, Some((o, t, age))) if o == j => crate::options::drop_row_motion(k, n, age, Some(now - t)),
+            _ => None,
+        }
+    }
+
+    fn drop_items(j: usize) -> &'static [(&'static str, &'static str)] { if j == 0 { &GROUPS } else { &SORTS } }
+
+    /// the option of list `j` under virtual `m` (the later row wins the 0.5 overlap)
+    fn drop_option_at(&mut self, j: usize, m: (f32, f32), now: f64, vw: f32, h: f32) -> Option<usize> {
+        let (x0, y0, bw) = self.drop_boxes(vw, h)[j];
+        let n = Self::drop_items(j).len();
+        if m.0 < x0 || m.0 > x0 + bw + 2.0 { return None }
+        (0..n).rev().find(|&k| self.drop_row(j, k, n, now).is_some_and(|(oy, _)| m.1 >= y0 + oy && m.1 < y0 + oy + 17.0))
+    }
+
+    fn close_drop(&mut self, now: f64) {
+        if let Some((j, t)) = self.drop.take() { self.drop_close = Some((j, now, now - t)) }
+        self.drop_hov = None;
+    }
+
+    /// The open Group / Sort list (like the options panel's): rows (width + 2) × 17 under the header, (0,0,0,240),
+    /// the dropdown's colour while hovered, 12 pt text padded (12, 3) × H/768 px, bold for the current value, a
+    /// black FontAwesome chevron_right (10 pt at (6, 9)); the first row has its top corners rounded, the last its bottom ones.
+    fn draw_drop_list(&mut self, cv: &mut Canvas, now: f64, vw: f32) {
+        let Some(j) = self.drop.map(|d| d.0).or(self.drop_close.map(|c| c.0)) else { return };
+        let r = cv.h as f32 / 480.0;
+        let (x0, y0, bw) = self.drop_boxes(vw, cv.h as f32)[j];
+        let (items, col) = (Self::drop_items(j), if j == 0 { GROUP_BLUE } else { SORT_GREEN });
+        let cur = if j == 0 { self.group.clone() } else { self.sort.clone() };
+        let hov = if self.drop.is_some() { self.drop_hov } else { None };
+        let (n, pad) = (items.len(), (12.0 * 480.0 / 768.0, 3.0 * 480.0 / 768.0));
+        for (k, (val, key)) in items.iter().enumerate() {
+            let Some((oy, fa)) = self.drop_row(j, k, n, now) else { continue };
+            let ry = y0 + oy;
+            let (bg, ba) = if hov == Some(k) { (col, 1.0) } else { ([0.0; 3], 240.0 / 255.0) };
+            let (top, bottom) = (if k == 0 { crate::options::RAD } else { 0.0 }, if k + 1 == n { crate::options::RAD } else { 0.0 });
+            crate::options::rrect(cv, x0, ry, x0 + bw + 2.0, ry + 17.0, [top, top, bottom, bottom], bg.map(|c| c as u8), ba * fa, r);
+            let text = self.l(key);
+            self.text_in(cv, if *val == cur { Face::Bold } else { Face::Regular }, &text, 12.0, x0 + pad.0, ry + pad.1, (0.0, 0.0), WHITE, fa);
+            self.text_in(cv, Face::Awesome, "\u{f054}", 10.0, x0 + 6.0, ry + 9.0, (0.5, 0.5), [0.0; 3], fa);
         }
     }
 
@@ -1524,7 +1915,7 @@ mod tests {
     fn row_layout_matches_stable() {
         // collapsed, expanded ×3, collapsed: 48 apart, +10 entering, between and leaving the expanded set
         let rows: Vec<Key> = vec![(0, None), (1, Some(0)), (1, Some(1)), (1, Some(2)), (2, None)];
-        let (ys, range) = SongSelect::row_ys(&rows);
+        let (ys, range) = SongSelect::row_ys(&rows, None);
         assert_eq!(ys, vec![200.0, 258.0, 316.0, 374.0, 432.0]);
         assert_eq!(range, 232.0);
     }
@@ -1608,7 +1999,7 @@ mod tests {
         assert_eq!(terms("\"a b\""), ["\"a", "b\""]);
         let d = |search: &str, ids: [i32; 3]| Diff { path: PathBuf::new(), title: String::new(), artist: String::new(), creator: String::new(), version: String::new(),
             bg: None, thumb: None, stars: None, mod_stars: vec![], played: false, status: 0, grade: 9, mode: 0, circles: 0, sliders: 0, spinners: 0, length_ms: 0.0,
-            bpm: (0.0, 0.0, 0.0), cs: 0.0, ar: 0.0, od: 0.0, hp: 0.0, search: search.into(), ids, title_font: String::new() };
+            bpm: (0.0, 0.0, 0.0), cs: 0.0, ar: 0.0, od: 0.0, hp: 0.0, search: search.into(), ids, ..Default::default() };
         let m = d("xi - freedom dive [four dimensions]\nnakagawa-kanon\ntags\n\n\n", [39804, 39804, 0]);
         assert!(matches(&m, &terms("freedom four")));
         assert!(!matches(&m, &terms("freedom five")));
@@ -1720,5 +2111,79 @@ mod tests {
         assert!((s(2, 2.5) - 0.6 * 0.58).abs() < 1e-6);
         assert_eq!(s(3, 2.5), 0.0);
         assert_eq!(out_back(0.0), 0.0);
+    }
+
+    fn map(folder: &str, file: &str, artist: &str, title: &str, stars: f64) -> Diff {
+        Diff { path: PathBuf::from(format!("/s/{folder}/{file}.osu")), artist: artist.into(), title: title.into(), stars: Some(stars), grade: 9, ..Default::default() }
+    }
+
+    #[test]
+    fn grouping_and_sorting_follow_stable() {
+        let l = |k: &str| if k == "BeatmapTreeManager_MonthsAgo" { "{0} month(s) ago".to_string() } else { k.to_string() };
+        let names = |g: Vec<(Option<String>, Vec<&Diff>)>| g.into_iter().map(|(n, v)| (n.unwrap_or_default(), v.iter().map(|d| d.title.clone()).collect::<Vec<_>>())).collect::<Vec<_>>();
+        let ms = [map("a", "1", "xi", "t1", 0.5), map("b", "1", "4", "t2", 1.0), map("c", "1", "ß", "t3", 2.5), map("d", "1", "", "t4", 10.5), map("e", "1", "Zed", "t5", 11.0)];
+        let all: Vec<&Diff> = ms.iter().collect();
+        // first letter: digits → 0-9, A-Z, anything else (ß, empty) → Other; empty groups dropped
+        assert_eq!(names(group_maps("Artist", all.clone(), &all, &l, &[], "", 0)), [("0-9".into(), vec!["t2".into()]), ("X".into(), vec!["t1".into()]),
+            ("Z".into(), vec!["t5".into()]), ("BeatmapTreeManager_Other".into(), vec!["t3".into(), "t4".into()])]);
+        // stars: [n, n + 1) per group, 10.5 is "10 Stars", 11+ above
+        let g = names(group_maps("Difficulty", all.clone(), &all, &l, &[], "", 0));
+        assert_eq!(g.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["Below 1 star", "1 Star", "2 Stars", "10 Stars", "Above 10 stars"]);
+        // dates: 3 days → Last Week, 40 days → 2 months, before 1999 → Never
+        let now = TICKS_1999 + 1000 * 864_000_000_000;
+        let mut dated = [map("a", "1", "", "recent", 1.0), map("b", "1", "", "old", 1.0), map("c", "1", "", "never", 1.0)];
+        (dated[0].date, dated[1].date) = (now - 3 * 864_000_000_000, now - 40 * 864_000_000_000);
+        let d: Vec<&Diff> = dated.iter().collect();
+        assert_eq!(names(group_maps("Date", d.clone(), &d, &l, &[], "", now)).into_iter().map(|e| e.0).collect::<Vec<_>>(), ["BeatmapTreeManager_LastWeek", "2 month(s) ago", "BeatmapTreeManager_Never"]);
+        // collections look maps up by MD5 in their own order
+        let mut c = [map("a", "1", "", "one", 1.0), map("b", "1", "", "two", 1.0)];
+        (c[0].md5, c[1].md5) = ("m1".into(), "m2".into());
+        let cv: Vec<&Diff> = c.iter().collect();
+        let cols = [("z".to_string(), vec!["m2".to_string(), "m1".into(), "gone".into()]), ("a".into(), vec![])];
+        assert_eq!(names(group_maps("Collection", vec![], &cv, &l, &cols, "", 0)), [("z".into(), vec!["two".into(), "one".into()])]);
+        // rank: unplayed (N) before XH; ties by folder then file name
+        let (mut x, n) = (map("b", "1", "", "", 1.0), map("a", "1", "", "", 1.0));
+        x.grade = 0;
+        assert_eq!(cmp_maps(&n, &x, "Rank"), std::cmp::Ordering::Less);
+        assert_eq!(cmp_maps(&map("a", "2", "", "t", 1.0), &map("a", "10", "", "t", 1.0), "Title"), std::cmp::Ordering::Greater);
+    }
+
+    #[test]
+    fn groups_open_close_and_keep_the_selection() {
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let all = vec![vec![map("a", "easy", "", "Alpha", 2.1), map("a", "hard", "", "Alpha", 5.3)], vec![map("b", "x", "", "Beta", 2.7)]];
+        let mut s = SongSelect::new(all, &skin, &b, 0).unwrap();
+        let mut snd = vec![];
+        // By Difficulty (also sorts by difficulty): "2 Stars" = [a/easy, b/x], "5 Stars" = [a/hard]; all closed, a/easy still selected
+        s.set_group(0.0, 5);
+        assert_eq!((s.sort.as_str(), s.groups.len(), s.rows()), ("Difficulty", 2, vec![(HEAD, None), (HEAD + 1, None)]));
+        assert_eq!(s.selected().unwrap().path, PathBuf::from("/s/a/easy.osu"));
+        assert_eq!(s.base_colour((HEAD, None)), HEAD_SEL);
+        // a header toggles its group open; the selected map's set is expanded, the other collapsed
+        s.toggle_group(0, &mut snd);
+        assert_eq!(s.rows(), [(HEAD, None), (0, Some(0)), (1, None), (HEAD + 1, None)]);
+        assert_eq!((s.base_colour((HEAD, None)), s.group_count(0)), (HEAD_OPEN, 2));
+        // opening another closes it; that group's run of the same folder shows expanded too
+        s.toggle_group(1, &mut snd);
+        assert_eq!(s.rows(), [(HEAD, None), (HEAD + 1, None), (2, Some(0))]);
+        assert_eq!(snd, ["select-expand"; 2]);
+        // selecting a map of a closed group opens it
+        s.select((1, 0), &mut snd, &mut Action::None);
+        assert!(s.is_open(0) && !s.is_open(1));
+        // a sort change keeps the open group and the selection
+        s.set_sort(0.0, 7);
+        assert!(s.is_open(0) && s.selected().unwrap().path == Path::new("/s/b/x.osu"));
+        // Enter on a header (keyboard cursor) toggles it
+        s.cursor = Some((HEAD + 1, None));
+        s.update(16.0, (0.0, 0.0), 0, 0.0, &['\n'], (1280, 720), false);
+        assert!(s.is_open(1));
+        // back to No Grouping (the sort stays Title): no headers
+        s.set_group(32.0, 0);
+        assert_eq!((s.groups.len(), s.rows()), (0, vec![(0, None), (1, Some(0))]));
+        // by difficulty the folder splits into runs a/easy, b/x, a/hard
+        s.set_sort(48.0, 4);
+        assert_eq!(s.rows(), [(0, None), (1, Some(0)), (2, None)]);
     }
 }
