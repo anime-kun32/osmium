@@ -193,6 +193,10 @@ fn out_elastic(t: f32) -> f32 {
     2f32.powf(-10.0 * t) * ((t - 0.075) * std::f32::consts::TAU / 0.3).sin() + 1.0
 }
 
+/// Leave-menu collapse: every button but `keep` has its transforms cleared, so it holds the (alpha, x offset) it had at `t0`,
+/// then moves 50 left over 100 ms from `t0` and fades out over 100 ms from one frame (`frame` ms) before `t0` (pSprite FadeOut).
+struct Collapse { t0: f64, keep: Option<usize>, frame: f64, from: Vec<(f32, f32)> }
+
 pub struct Menu {
     sp: MenuSprites,
     pub tier: Tier,
@@ -202,8 +206,8 @@ pub struct Menu {
     pop: f32,
     btn: Vec<Btn>,
     hover: Vec<Hover>,
-    /// leave-menu collapse: (start, button kept)
-    collapse: Option<(f64, Option<usize>)>,
+    /// leave-menu collapse
+    collapse: Option<Collapse>,
     /// click flashes: (button, start, x offset at the click)
     clicks: Vec<(usize, f64, f32)>,
     /// game cursor alpha: FadeIn(100) when shown, FadeOut(300) when hidden
@@ -248,6 +252,8 @@ pub struct Menu {
     prev_mouse: (f32, f32),
     prev_buttons: i32,
     prev_t: f64,
+    /// the last update's frame time (ms)
+    frame_ms: f64,
     hover_logo: bool,
     inputs: Vec<Input>,
     exit_at: Option<f64>,
@@ -370,7 +376,7 @@ impl Menu {
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
             music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0,
-            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now }
+            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
@@ -507,20 +513,24 @@ impl Menu {
         else { (1.0 - (t / b.fade_in.max(1.0)).clamp(0.0, 1.0) as f32, b.from_dx * ease_out((t / b.slide.max(1.0)) as f32)) }
     }
 
-    /// The collapse first clears every affected sprite's transforms (`item2.…Clear()`), so a running hover move/fade stops where it is
-    /// (seen in a recording of stable: the hovered Exit keeps its +20 offset while sliding).
+    /// The collapse first clears every affected sprite's transforms, so a running tier / idle slide or fade and a hover move/fade
+    /// stop where they are (seen in a recording of stable: the hovered Exit keeps its +20 offset while sliding).
     fn start_collapse(&mut self, now: f64, keep: Option<usize>) {
-        self.collapse = Some((now, keep));
+        let from = (0..self.btn.len()).map(|i| self.btn_vis(i, now)).collect();
+        self.collapse = Some(Collapse { t0: now, keep, frame: self.frame_ms.floor(), from });
         for (i, h) in self.hover.iter_mut().enumerate() { if keep != Some(i) { h.frozen = Some((h.dx(now), h.over_a(now))) } }
     }
 
     /// `btn_vis` plus the leave-menu collapse: every button but the clicked one moves 50 left
-    /// (MoveToRelative, linear) and fades out, both over 100 ms; Exit runs it on all of them (hooked to the exit event).
+    /// (MoveToRelative, linear) and fades out over 100 ms; Exit runs it on all of them (hooked to the exit event).
     fn btn_state(&self, i: usize, now: f64) -> (f32, f32) {
-        let (a, dx) = self.btn_vis(i, now);
-        match self.collapse {
-            Some((t0, keep)) if keep != Some(i) => { let f = ((now - t0) / 100.0).clamp(0.0, 1.0) as f32; (a * (1.0 - f), dx - 50.0 * f) }
-            _ => (a, dx),
+        match &self.collapse {
+            Some(c) if c.keep != Some(i) => {
+                let (a, dx) = c.from[i];
+                let fade = ((now - c.t0 + c.frame) / (100.0 + c.frame)).clamp(0.0, 1.0) as f32;
+                (a * (1.0 - fade), dx - 50.0 * ((now - c.t0) / 100.0).clamp(0.0, 1.0) as f32)
+            }
+            _ => self.btn_vis(i, now),
         }
     }
 
@@ -533,6 +543,7 @@ impl Menu {
         let dt = (now - self.prev_t).clamp(0.0, 100.0);
         let dtf = (dt / (1000.0 / 60.0)) as f32;
         self.prev_t = now;
+        self.frame_ms = dt;
         let mut sounds = vec![];
         let mut action = Action::None;
         let it = self.intro_t(now);
@@ -1155,6 +1166,28 @@ mod tests {
         // a new press of the other button while one is held is another click
         let (sounds, _) = m.update(1716.0, (565.0, 210.0), 3, &[], size, &audio, false);
         assert!(!sounds.is_empty(), "no click");
+    }
+
+    #[test]
+    fn collapse_freezes_a_button_mid_slide() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        let audio = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
+        m.update(0.0, (640.0, 360.0), 0, &[], (1280, 720), &audio, false);
+        m.update(16.0, (640.0, 360.0), 1, &[], (1280, 720), &audio, false); // wake: buttons fade in (350) and slide in (400)
+        let exit = m.sp.buttons.iter().position(|b| b.0 == "exit").unwrap();
+        let (a0, dx0) = m.btn_vis(exit, 116.0);
+        assert!(a0 > 0.0 && a0 < 1.0 && dx0 < 0.0);
+        m.frame_ms = 16.0;
+        m.start_collapse(116.0, None);
+        // from where it was: the slide-in stops, 50 left over 100 ms (linear), the fade starts a frame back
+        let (a, dx) = m.btn_state(exit, 166.0);
+        assert!((dx - (dx0 - 25.0)).abs() < 1e-4 && (a - a0 * (1.0 - 66.0 / 116.0)).abs() < 1e-4);
+        assert_eq!(m.btn_state(exit, 216.0), (0.0, dx0 - 50.0));
     }
 
     #[test]
