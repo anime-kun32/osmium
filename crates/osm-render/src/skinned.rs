@@ -353,6 +353,15 @@ pub fn ball_frame(sl: &osm_beatmap::slider::SliderInfo, n: usize, t: i32) -> usi
     p.rem_euclid(n as f64) as usize
 }
 
+/// Pre-hit dim: a colour transform over [`at` - 400, `at` - 300] on the object's dim list; a circle
+/// (tag 1) goes 0.75 × colour -> colour, the white sprites (overlays, slider body, first reverse arrow) (195,195,195) -> white. Its start
+/// value holds before it (pSprite applies a pending transform's start value), so objects appear dimmed.
+pub(crate) fn dimmed(c: (u8, u8, u8), white: bool, at: i32, t: i32) -> (u8, u8, u8) {
+    let f = ((t - (at - 400)) as f32 / 100.0).clamp(0.0, 1.0);
+    let ch = |v: u8| { let (a, b) = if white { (195.0, 255.0) } else { ((v as f32 * 0.75).floor(), v as f32) }; (a + (b - a) * f).round() as u8 };
+    (ch(c.0), ch(c.1), ch(c.2))
+}
+
 /// Reverse-arrow pulse progress at `t`: a 1.3 -> 1 scale cycle every 300 ms from `appear` until the repeat time
 /// `e`, the last cycle shortened to end at `e`; 0 before `appear`, 1 from `e` on.
 pub(crate) fn arrow_phase(appear: i32, e: i32, t: i32) -> f32 {
@@ -788,7 +797,8 @@ impl Scene {
                 let off = o.x - sl.path[0].0; // stack offset
                 let path: Vec<(f32, f32)> = self.body_path(o.start, sl, t).iter().map(|&(x, y)| at(x + off, y + off)).collect();
                 let tex = slider_body::gradient(self.track(o, sp), self.border(sp), rad);
-                cv.cmds.push(Cmd::Body { path, radius: rad, tex, alpha: body_a, tint: [1.0; 3], additive: false });
+                let g = dimmed((255, 255, 255), true, o.start, t).0 as f32 / 255.0;
+                cv.cmds.push(Cmd::Body { path, radius: rad, tex, alpha: body_a, tint: [g; 3], additive: false });
                 let span = (sl.end_time - sl.start) as f32 / sl.slides as f32;
                 // end/repeat circle of pass r (it stays at the path's real end while the
                 // body snakes): the first appears once the
@@ -827,9 +837,11 @@ impl Scene {
                         let (h0, h1) = (o.start - (self.preempt as f64 * 0.6) as i32, o.start - (self.preempt as f64 * 0.3) as i32);
                         if r == 0 { lerp(0.0, 1.0, ap, h0) * lerp(1.0, 0.0, h0, h1) } else { 0.0 }
                     } else { lerp(0.0, 1.0, ap, (ap + 400).min(e)) } * ha;
+                    // only the first end circle is in the slider's dim list, dimmed with T = slider start
+                    let (cc, wc) = if r == 0 { (dimmed(c, false, o.start, t), dimmed((255, 255, 255), true, o.start, t)) } else { (c, (255, 255, 255)) };
                     if ca > 0.0 {
-                        blit(&mut cv, &sp.tail.0, ex, ey, unit, hs, c, ca);
-                        if let Some(ov) = &sp.tail.1 { blit(&mut cv, ov, ex, ey, unit, hs, (255, 255, 255), ca) }
+                        blit(&mut cv, &sp.tail.0, ex, ey, unit, hs, cc, ca);
+                        if let Some(ov) = &sp.tail.1 { blit(&mut cv, ov, ex, ey, unit, hs, wc, ca) }
                     }
                     if r == sl.slides - 1 { continue }
                     // reverse arrow: fade in over 150 ms (no Hidden fade), pulse 1.3 -> 1 per `arrow_phase`, ease out on
@@ -837,10 +849,8 @@ impl Scene {
                     let ang = (prev_pt.1 - end_pt.1).atan2(prev_pt.0 - end_pt.0);
                     let ph = arrow_phase(ap, e, t);
                     let (pulse, ang) = if sp.new_style() { (1.3 - 0.3 * ease_out(ph), ang) } else { (1.3 - 0.3 * ph, ang + std::f32::consts::PI / 32.0 * (1.0 - 2.0 * ph)) };
-                    // built-in arrow on a combo colour with R+G+B > 600: black; else the first one is in the object's dim list: grey 195 until
-                    // it brightens to white over [start - 400, start - 300] (re-applied by the slider)
-                    let tint = if sp.arrow_builtin && c.0 as u32 + c.1 as u32 + c.2 as u32 > 600 { (0, 0, 0) }
-                        else if r == 0 { let v = lerp(195.0, 255.0, o.start - 400, o.start - 300) as u8; (v, v, v) } else { (255, 255, 255) };
+                    // built-in arrow on a combo colour with R+G+B > 600: black and out of the dim list; else dimmed like the first overlay
+                    let tint = if sp.arrow_builtin && c.0 as u32 + c.1 as u32 + c.2 as u32 > 600 { (0, 0, 0) } else { wc };
                     blit_rot(&mut cv, &sp.arrow, ex, ey, unit, if t >= e { hs } else { pulse }, ang, tint, lerp(0.0, 1.0, ap, ap + 150) * ha);
                 }
             }
@@ -850,8 +860,9 @@ impl Scene {
                 let (hcs, hns) = if o.slider.is_some() { let e = ease_out(hh); (1.0 + 0.4 * e, 0.8 + 0.32 * e) } else { (cs, ns) };
                 let ha = if o.slider.is_some() { f.body_alpha * (1.0 - hh) * unhit } else { alpha };
                 let (body, ov) = if o.slider.is_some() { (&sp.head.0, sp.head.1.as_ref()) } else { (&sp.circle, Some(&sp.overlay)) };
-                blit(&mut cv, body, cx, cy, unit, hcs, self.col(o, sp), ha);
-                if let Some(ov) = ov { blit(&mut cv, ov, cx, cy, unit, hcs, (255, 255, 255), ha) }
+                // circle + overlay are in the dim list, the number is not
+                blit(&mut cv, body, cx, cy, unit, hcs, dimmed(self.col(o, sp), false, o.start, t), ha);
+                if let Some(ov) = ov { blit(&mut cv, ov, cx, cy, unit, hcs, dimmed((255, 255, 255), true, o.start, t), ha) }
                 if o.end == o.start || o.slider.is_some() { number(&mut cv, sp, cx, cy, unit, o.combo_no, ha, hns) }
             }
             // the fail strips Movement transforms, so ball + follow circle stay where they were at the fail
@@ -888,9 +899,10 @@ impl Scene {
         }
         for (oi, b, n) in flashes {
             let o = &self.objs[oi];
-            let c = self.col(o, sp);
-            let k = (300 - c.0 as i32 - c.1 as i32 - c.2 as i32).max(25);
-            let tint = [c.0, c.1, c.2].map(|v| (v as i32 + k).min(255) as u8);
+            // the clone keeps the dim colour transform (only fades are stripped), and transforms beat the combo + max(25, 300-R-G-B) colour
+            // set on it: a circle flashes in its dimmed combo colour, a slider body in grey -> white
+            let c = dimmed(self.col(o, sp), o.slider.is_some(), o.start, t);
+            let tint = [c.0, c.1, c.2];
             let fb = hitcircle::circle_frame(o.start, self.preempt, false, b).body_alpha;
             let a = lerp(1.0, 0.0, b, b + n) * 0.3;
             if let Some(sl) = &o.slider {
@@ -1347,6 +1359,16 @@ fn cursor_sprite(cv: &mut Canvas, sp: &Sprites, s: &Sp, pos: (f32, f32), ratio: 
 mod judgement_tests {
     use super::{hit_lighting_frame, star_frame};
     use super::judgement_frame;
+
+    #[test]
+    fn pre_hit_dim() {
+        use super::dimmed;
+        assert_eq!(dimmed((255, 189, 149), false, 1000, 0), (191, 141, 111));
+        assert_eq!(dimmed((255, 189, 149), false, 1000, 650), (223, 165, 130));
+        assert_eq!(dimmed((255, 189, 149), false, 1000, 700), (255, 189, 149));
+        assert_eq!(dimmed((255, 255, 255), true, 1000, 0), (195, 195, 195));
+        assert_eq!(dimmed((255, 255, 255), true, 1000, 2000), (255, 255, 255));
+    }
 
     #[test]
     fn reverse_arrow_pulse_and_end() {
