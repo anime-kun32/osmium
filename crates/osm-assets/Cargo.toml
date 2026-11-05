@@ -6,3 +6,4 @@ edition = "2021"
 [dependencies]
 png = "0.17"
 jpeg-decoder = "0.3"
+flate2 = "1"

@@ -243,6 +243,23 @@ impl Ctx<'_> {
         volume::Taken { keys: taken.keys || took, mouse: taken.mouse || took, wheel: taken.wheel || took }
     }
 
+    /// `osm_assets::import` failures, as stable's default-overload notifications
+    fn import_notices(&self, win: &Window, failures: Vec<osm_assets::import::Failure>) {
+        use osm_assets::import::Failure;
+        let (now, h) = (self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+        let o = self.opts.borrow();
+        for f in failures {
+            let text = match f {
+                Failure::Corrupt(n) => o.l("BeatmapImport_FileCorrupt").replace("{0}", &n),
+                Failure::InUse(n) => o.l("BeatmapImport_FileInUse").replace("{0}", &n),
+                Failure::PathTooLong(n) => format!("File path is too long. Consider renaming the file or containing directory. \nFile: {n}"),
+                Failure::Extract(names) => names.iter().fold("Error extracting files: \n".to_string(), |s, n| s + n + "\n"),
+                Failure::Skin(n) => format!("Unable to import skin \"{n}\"."),
+            };
+            self.notes.borrow_mut().show_default(&text, now, h);
+        }
+    }
+
     /// Player load: audio failure, the DisableMouseButtons reminder (once), music or master volume at 0.
     fn play_warnings(&self, win: &Window, no_audio: bool) {
         let (now, h) = (self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
@@ -369,6 +386,10 @@ fn main() {
     let map = a.get(1).filter(|s| s.ends_with(".osu")).cloned();
     let nums: Vec<usize> = a.iter().skip(1).filter_map(|s| s.parse().ok()).collect();
     let inst = Path::new(&a[0]);
+    // packed beatmaps / skins in the install, before the cfg's skin and the library scan look at the folders
+    let mut import_failures = Vec::new();
+    osm_assets::import::songs(&inst.join("Songs"), &mut import_failures);
+    osm_assets::import::skins(&inst.join("Skins"), &mut import_failures);
     let res: Vec<Resources> = osm_assets::builtin();
     let builtin: Vec<&Resources> = res.iter().collect();
     let mods: i32 = std::env::var("OSM_MODS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -391,6 +412,7 @@ fn main() {
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(UI_SOUNDS);
     let mut win = Window::new("osu!", w, h, fullscreen, &builtin).expect("window");
+    ctx.import_notices(&win, import_failures);
     if let Some(m) = map { while game(&mut win, &ctx, Path::new(&m), None) {} } else {
         let (mut last, mut intro) = (None, true);
         while let Some(m) = run_menu(&mut win, &ctx, last.take(), std::mem::take(&mut intro)) {

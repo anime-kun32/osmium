@@ -8,6 +8,7 @@ pub fn builtin() -> Vec<Resources> {
     vec![Resources::embedded(include_bytes!(env!("OSM_GAMEPLAY_DLL"))), Resources::embedded(include_bytes!(env!("OSM_UI_DLL")))]
 }
 
+pub mod import;
 pub mod osz2;
 pub mod skin;
 use std::{collections::HashMap, fs, io, path::{Path, PathBuf}};
