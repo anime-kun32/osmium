@@ -77,7 +77,7 @@ impl Mixer {
     }
 }
 
-enum Cmd { Hits(Vec<Hit>), Loops(Vec<LoopSpec>), DropMusic, MusicVolume(f32), MusicRate(f64), Stop }
+enum Cmd { Hits(Vec<Hit>), Loops(Vec<LoopSpec>), DropMusic, MusicVolume(f32), MusicRate(f64), Pause(bool), Stop }
 
 pub struct Engine {
     tx: mpsc::Sender<Cmd>,
@@ -90,23 +90,29 @@ pub struct Engine {
 }
 
 /// The device side of the mixer: pulls 44.1 kHz frames and resamples them linearly to the device's rate and channel count.
-struct Feed { mixer: Mixer, rx: mpsc::Receiver<Cmd>, stopped: bool, /// rendered stereo frames not yet consumed
+struct Feed { mixer: Mixer, rx: mpsc::Receiver<Cmd>, stopped: bool, paused: bool, /// rendered stereo frames not yet consumed
     src: Vec<f32>, /// mixer frame of `src[0]`
     base: u64, /// read position in `src` (frames)
     pos: f64, /// mixer frames per device frame
     step: f64, channels: usize }
 
 impl Feed {
-    fn new(mixer: Mixer, rx: mpsc::Receiver<Cmd>, rate: u32, channels: usize) -> Self { Self { mixer, rx, stopped: false, src: vec![], base: 0, pos: 0.0, step: RATE as f64 / rate as f64, channels } }
+    fn new(mixer: Mixer, rx: mpsc::Receiver<Cmd>, rate: u32, channels: usize) -> Self { Self { mixer, rx, stopped: false, paused: false, src: vec![], base: 0, pos: 0.0, step: RATE as f64 / rate as f64, channels } }
 
     /// Mixer frame (fractional) of the next device frame.
     fn at(&self) -> f64 { self.base as f64 + self.pos }
 
-    fn fill(&mut self, out: &mut [f32]) {
+    /// Applies the commands sent since the last callback.
+    fn commands(&mut self) {
         while let Ok(c) = self.rx.try_recv() {
             let m = &mut self.mixer;
-            match c { Cmd::Hits(h) => h.iter().for_each(|h| m.play(h)), Cmd::Loops(l) => m.set_loops(l), Cmd::DropMusic => m.music = None, Cmd::MusicVolume(v) => m.music_vol = v, Cmd::MusicRate(r) => m.rate = r, Cmd::Stop => self.stopped = true }
+            match c { Cmd::Hits(h) => h.iter().for_each(|h| m.play(h)), Cmd::Loops(l) => m.set_loops(l), Cmd::DropMusic => m.music = None, Cmd::MusicVolume(v) => m.music_vol = v, Cmd::MusicRate(r) => m.rate = r, Cmd::Pause(p) => self.paused = p, Cmd::Stop => self.stopped = true }
         }
+    }
+
+    fn fill(&mut self, out: &mut [f32]) {
+        // paused: silence, and nothing (music, sounds, loops) moves on
+        if self.paused { out.fill(0.0); return }
         if self.stopped { out.fill(0.0); return }
         for o in out.chunks_exact_mut(self.channels) {
             let i = self.pos as usize;
@@ -123,8 +129,9 @@ impl Feed {
 }
 
 /// Opens the default output device: 44.1 kHz stereo f32 when it takes it, else its default f32 format (resampled); ~10 ms buffers.
-/// `lag`: where to publish the measured lag (None: fixed). shortcut: f32 devices only (every WASAPI shared / CoreAudio / PipeWire one); add i16 when one shows up.
-fn open_stream(mixer: Mixer, rx: mpsc::Receiver<Cmd>, t0: Instant, lag: Option<Arc<AtomicU64>>) -> Option<cpal::Stream> {
+/// shortcut: f32 devices only (every WASAPI shared / CoreAudio / PipeWire one); add i16 when one shows up.
+/// `lag`: where to publish the lag, and whether to measure it (else it stays fixed, moved on only by paused time).
+fn open_stream(mixer: Mixer, rx: mpsc::Receiver<Cmd>, t0: Instant, (lag, measure): (Arc<AtomicU64>, bool)) -> Option<cpal::Stream> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     // Linux: PipeWire's own API when it runs (its ALSA plugin adds ~25 ms of buffering), else the platform default
     #[cfg(target_os = "linux")]
@@ -138,8 +145,17 @@ fn open_stream(mixer: Mixer, rx: mpsc::Receiver<Cmd>, t0: Instant, lag: Option<A
     if let cpal::SupportedBufferSize::Range { min, max } = sup.buffer_size() { cfg.buffer_size = cpal::BufferSize::Fixed((cfg.sample_rate / 100).clamp(*min, *max)) }
     let mut feed = Feed::new(mixer, rx, cfg.sample_rate, cfg.channels as usize);
     let mut smooth = None::<f64>;
+    let (rate, channels) = (cfg.sample_rate as f64, cfg.channels as usize);
     let stream = dev.build_output_stream(cfg, move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
-        if let Some(lag) = &lag {
+        feed.commands();
+        // a paused callback plays silence without moving the mixer: the lag grows by its length (so the song time stands still), applied to
+        // the smoothed value at once
+        if feed.paused {
+            let ms = (data.len() / channels) as f64 * 1000.0 / rate;
+            if let Some(s) = smooth.as_mut() { *s += ms }
+            if !measure { lag.store((f64::from_bits(lag.load(Ordering::Relaxed)) + ms).to_bits(), Ordering::Relaxed) }
+        }
+        if measure {
             // the first frame of `data` is heard `delay` from now: lag = now + delay - its mixer time, smoothed against jitter
             let ts = info.timestamp();
             let delay = ts.playback.duration_since(ts.callback).as_secs_f64() * 1000.0;
@@ -162,7 +178,7 @@ impl Engine {
         let t0 = Instant::now();
         let fixed: Option<f64> = std::env::var("OSM_AUDIO_LATENCY").ok().and_then(|v| v.parse().ok());
         let lag_ms = Arc::new(AtomicU64::new(fixed.unwrap_or(0.0).to_bits()));
-        let lag = fixed.is_none().then(|| lag_ms.clone());
+        let lag = (lag_ms.clone(), fixed.is_none());
         // the stream lives on its own thread (not every backend's stream is Send) until the engine is dropped
         thread::spawn(move || if let Some(s) = open_stream(Mixer::new(music, song_start), rx, t0, lag) { let _ = keep_rx.recv(); drop(s) });
         Self { tx, keep: Some(keep), t0, song_start, lag_ms }
@@ -179,6 +195,8 @@ impl Engine {
     pub fn drop_music(&self) { let _ = self.tx.send(Cmd::DropMusic); }
     /// Music playback speed (and pitch), like setting BASS's channel frequency; `song_time` does not follow it (the caller keeps its own clock).
     pub fn music_rate(&self, r: f64) { let _ = self.tx.send(Cmd::MusicRate(r)); }
+    /// Pauses / resumes everything (music, sounds, loops) in place, like pausing the BASS channel: `song_time` stands still meanwhile.
+    pub fn pause(&self, paused: bool) { let _ = self.tx.send(Cmd::Pause(paused)); }
     /// Silences the engine at once and closes the stream on its own thread (closing can block for a while, which stalled song select).
     pub fn stop(&mut self) { let _ = self.tx.send(Cmd::Stop); self.keep = None }
 }
@@ -193,12 +211,13 @@ const BLOCK: usize = 1 << 16;
 /// mixer never waits on a long lock). Decoding runs far faster than playback (PreviewTime is reached < 50 ms after `open`; frames not decoded yet read as silence).
 pub struct Music { blocks: RwLock<Vec<Box<[f32]>>>, /// stereo frames decoded so far
     frames: AtomicUsize, done: AtomicBool, /// length from ffmpeg's `Duration:` header, used until the decode is done
-    header_ms: f64 }
+    header_ms: f64, /// the file's own sample rate (BASS's initial frequency), 44100 when unknown
+    native_hz: u32 }
 
 impl Music {
     pub fn from_pcm(pcm: Vec<f32>) -> Self {
         let frames = pcm.len() / 2;
-        Self { blocks: RwLock::new(pcm.chunks(BLOCK).map(Box::from).collect()), frames: frames.into(), done: true.into(), header_ms: 0.0 }
+        Self { blocks: RwLock::new(pcm.chunks(BLOCK).map(Box::from).collect()), frames: frames.into(), done: true.into(), header_ms: 0.0, native_hz: RATE as u32 }
     }
 
     /// Starts decoding `path`; returns once ffmpeg's header gave the length. Without one (unreadable file, odd format) it decodes the
@@ -209,17 +228,20 @@ impl Music {
         let (mut out, err) = (child.stdout.take()?, child.stderr.take()?);
         // stderr is drained to its end so ffmpeg never blocks on it
         let (tx, rx) = mpsc::channel();
+        // the header: the length, then the first audio stream's sample rate ("Stream #0:0: Audio: mp3, 48000 Hz, …")
         thread::spawn(move || for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
-            if let Some(ms) = line.trim().strip_prefix("Duration: ").and_then(parse_duration) { let _ = tx.send(ms); }
+            if let Some(ms) = line.trim().strip_prefix("Duration: ").and_then(parse_duration) { let _ = tx.send(Ok(ms)); }
+            if let Some(hz) = line.split_once("Audio:").and_then(|(_, a)| a.split(',').find_map(|f| f.trim().strip_suffix(" Hz")?.parse::<u32>().ok())) { let _ = tx.send(Err(hz)); }
         });
-        let Ok(header_ms) = rx.recv() else {
+        let Ok(Ok(header_ms)) = rx.recv() else {
             let mut b = vec![];
             let _ = out.read_to_end(&mut b);
             let _ = child.wait();
             let v: Vec<f32> = b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
             return (!v.is_empty()).then(|| Arc::new(Self::from_pcm(v)));
         };
-        let m = Arc::new(Self { blocks: RwLock::default(), frames: 0.into(), done: false.into(), header_ms });
+        let native_hz = match rx.recv_timeout(std::time::Duration::from_millis(200)) { Ok(Err(hz)) => hz, _ => RATE as u32 };
+        let m = Arc::new(Self { blocks: RwLock::default(), frames: 0.into(), done: false.into(), header_ms, native_hz });
         let weak: Weak<Self> = Arc::downgrade(&m);
         thread::spawn(move || {
             let mut buf = vec![0u8; BLOCK * 4];
@@ -236,6 +258,9 @@ impl Music {
         });
         Some(m)
     }
+
+    /// The file's own sample rate (Hz).
+    pub fn native_hz(&self) -> u32 { self.native_hz }
 
     /// Length (ms): exact once decoded, the header's until then.
     pub fn len_ms(&self) -> f64 {
@@ -264,6 +289,26 @@ fn parse_duration(s: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_feed_is_silent_and_holds_its_place() {
+        let music = Arc::new(Music::from_pcm(vec![0.5; 44100 * 2]));
+        let (tx, rx) = mpsc::channel();
+        let mut f = Feed::new(Mixer::new(Some(music), 0.0), rx, 44100, 2);
+        let mut out = vec![0.0f32; 882];
+        f.commands();
+        f.fill(&mut out);
+        let at = f.at();
+        assert!(out.iter().any(|&v| v != 0.0) && at > 0.0);
+        tx.send(Cmd::Pause(true)).unwrap();
+        f.commands();
+        f.fill(&mut out);
+        assert!(out.iter().all(|&v| v == 0.0) && f.at() == at);
+        tx.send(Cmd::Pause(false)).unwrap();
+        f.commands();
+        f.fill(&mut out);
+        assert!(f.at() > at);
+    }
 
     #[test]
     fn mixer_plays_music_at_song_time_and_hits_from_next_frame() {

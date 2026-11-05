@@ -233,6 +233,13 @@ impl Scene {
     }
 
     /// (time, combo) of each combo burst; none with Cinema
+    /// When a spinner is Player's current object at `t`: its (rotation count, required rotations) as of its last update.
+    pub fn spinning_at(&self, t: i32) -> Option<(i32, i32)> {
+        self.spinner_spans.iter().find(|s| (s.0..s.1).contains(&t))?;
+        let i = self.objs.iter().position(|o| o.spinner && o.start <= t && t <= o.end + 1)?;
+        Some(self.spins[i].iter().rev().find(|s| s.t <= t).map_or((0, self.objs[i].req), |s| (s.rot as i32, s.req)))
+    }
+
     pub fn combo_bursts(&self) -> Vec<(i32, i32)> { if self.mods & modselect::CINEMA != 0 { vec![] } else { self.judged.combo_bursts(&self.spinner_spans, osm_beatmap::score::to_rate(1.0, self.mods)) } }
 
     pub fn accuracy_at(&self, t: i32) -> f64 { self.judged.accuracy_at(t) }
