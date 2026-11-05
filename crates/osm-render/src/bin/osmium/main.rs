@@ -454,6 +454,8 @@ impl Ctx<'_> {
             cv.cmds.extend(cursor);
         }
         drop(rs);
+        // watching in Play (replay / Auto): stable draws the trail and cursor right after the screen, under every overlay below
+        if play && watching { cv.cursor = None }
         o.draw(&mut cv, now);
         self.keybinds.borrow_mut().draw(&mut cv, now, &o);
         self.mod_select.borrow_mut().draw(&mut cv, now, o.strings(), self.mods.get());

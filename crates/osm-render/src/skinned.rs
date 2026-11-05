@@ -1376,7 +1376,12 @@ pub fn draw_cursor_fading(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
                 }
                 if n2 >= 1.0 { last = lerp(last, p, n2.floor() / n2) }
             }
-            for ((x, y), age) in pts { blit_mode(cv, &c.trail, x, y, ratio, 0.625, (255, 255, 255), 1.0 - age / 500.0, true) }
+            // a ring of 2048 quads: older pieces are overwritten. Each quad is the trail's width · H/768 · the cursor's scale (its
+            // expand) when laid down, additive (SrcAlpha/One), alpha 1 − age/500
+            for ((x, y), age) in pts.iter().skip(pts.len().saturating_sub(2048)) {
+                let s = scale_at((t as f32 - age) as i32);
+                blit_mode(cv, &c.trail, *x, *y, ratio, 0.625 * s, (255, 255, 255), 1.0 - age / 500.0, true)
+            }
         } else {
             // legacy trail (no `cursormiddle`): every 16.67 ms a `cursortrail` copy of the cursor (its scale, origin, and rotation
             // with CursorTrailRotate) fading 1 -> 0 over 150 ms, normal blending, just below the cursor; oldest first
