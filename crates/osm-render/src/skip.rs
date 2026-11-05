@@ -122,7 +122,7 @@ mod tests {
         let mut n = 0;
         for d in std::fs::read_dir(songs).unwrap().flatten() {
             for f in std::fs::read_dir(d.path()).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "osu")) {
-                let bm = osm_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(f.path()).unwrap()));
+                let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(f.path()).unwrap()));
                 let Some(first) = bm.hit_objects.first().map(|o| o.time) else { continue };
                 let pre = first - osm_beatmap::judge::Session::new(&bm, 0, Default::default()).t_start - 1;
                 let st = song_start(&bm, pre, 0);

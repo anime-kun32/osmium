@@ -14,7 +14,7 @@ fn parses_installed_maps() {
     let mut files = vec![];
     walk(&root, &mut files);
     for f in &files {
-        let text = String::from_utf8_lossy(&fs::read(f).unwrap()).into_owned();
+        let text = osm_beatmap::decode(&fs::read(f).unwrap());
         let bm = osm_beatmap::parse(&text);
         assert!(bm.metadata.contains_key("Title"), "{f:?}");
         assert!(!bm.timing_points.is_empty(), "{f:?}");
@@ -32,7 +32,7 @@ fn slider_paths_match_declared_length() {
     walk(&root, &mut files);
     let (mut n, mut bad) = (0, 0);
     for f in &files {
-        let bm = osm_beatmap::parse(&String::from_utf8_lossy(&fs::read(f).unwrap()));
+        let bm = osm_beatmap::parse(&osm_beatmap::decode(&fs::read(f).unwrap()));
         for o in &bm.hit_objects {
             if let Kind::Slider { curve_type, points, length, .. } = &o.kind {
                 let p = slider_path(*curve_type, (o.x, o.y), points, *length, bm.format_version);
@@ -55,7 +55,7 @@ fn slider_timing_sane_on_real_maps() {
     walk(&root, &mut files);
     let mut n = 0;
     for f in &files {
-        let bm = osm_beatmap::parse(&String::from_utf8_lossy(&fs::read(f).unwrap()));
+        let bm = osm_beatmap::parse(&osm_beatmap::decode(&fs::read(f).unwrap()));
         for (i, o) in bm.hit_objects.iter().enumerate() {
             if !matches!(o.kind, Kind::Slider { .. }) { continue; }
             let s = SliderInfo::new(&bm, i).unwrap();
@@ -76,7 +76,7 @@ fn stacking_on_real_maps() {
     walk(&root, &mut files);
     let (mut stacked, mut total) = (0, 0);
     for f in &files {
-        let bm = osm_beatmap::parse(&String::from_utf8_lossy(&fs::read(f).unwrap()));
+        let bm = osm_beatmap::parse(&osm_beatmap::decode(&fs::read(f).unwrap()));
         let h = osm_beatmap::stacking::stack_heights(&bm, 0);
         assert_eq!(h.len(), bm.hit_objects.len());
         assert!(h.iter().all(|&s| s.abs() <= 150), "{f:?}");

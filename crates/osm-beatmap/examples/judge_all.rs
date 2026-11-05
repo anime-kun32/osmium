@@ -10,7 +10,7 @@ fn main() {
     let mut v = vec![];
     walk(std::path::Path::new(&std::env::args().nth(1).unwrap()), &mut v);
     for p in v {
-        let bm = osm_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(&p).unwrap()));
+        let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(&p).unwrap()));
         if bm.general.get("Mode").is_some_and(|m| m.trim() != "0") || bm.hit_objects.is_empty() { continue; }
         let j = judge(&bm, 0, &auto_inputs(&bm, 0));
         let l = j.events.last().unwrap();

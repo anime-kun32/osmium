@@ -6,7 +6,7 @@ fn main() {
     let builtin: Vec<&Resources> = res.iter().collect();
     let sprites = osm_render::skinned::Sprites::load(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &builtin, hires: true }).unwrap();
     let p = std::path::Path::new(&a[2]);
-    let bm = osm_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(p).unwrap()));
+    let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(p).unwrap()));
     let scene = osm_render::Scene::new(&bm, 0);
     let img = bm.background.as_ref().and_then(|f| std::fs::read(p.parent().unwrap().join(f)).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(std::sync::Arc::new);
     let mut bg = osm_render::playbg::PlayBg::new(img, &scene, bm.breaks.clone(), 80.0, false);

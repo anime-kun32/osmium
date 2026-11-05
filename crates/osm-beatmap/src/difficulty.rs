@@ -30,7 +30,7 @@ pub struct Difficulty {
     pub hit50: i32,
     /// rotations-per-second style ratio used for spinner clearing
     pub spinner_ratio: f64,
-    /// circle radius in osu!px (512x384 playfield)
+    /// circle radius in osu!px (512x384 playfield), at a 480 px tall window (`hit_object_radius`)
     pub circle_radius: f64,
     /// px between slider score points: 100 * SliderMultiplier / SliderTickRate
     pub scoring_distance: f64,
@@ -38,9 +38,7 @@ pub struct Difficulty {
 
 pub fn compute(cs: f64, od: f64, ar: f64, slider_multiplier: f64, tick_rate: f64, mods: i32) -> Difficulty {
     let preempt = difficulty_range(ar, 1800.0, 1200.0, 450.0, mods) as i32;
-    // stable: (gamefield width 640 / 8) * (1 - 0.7*scale) is the 640-space diameter = 64 in 512-space;
-    // radius = 32 * (1 - 0.7*scale) * 1.00041 (stable: D/2/ratio*1.00041f; D = playfieldWidth/8*(1-0.7*scale), width = 512*ratio so it cancels). ~54.4 - 4.48*CS.
-    let scale = (adjust(cs, 1.3, mods) - 5.0) / 5.0;
+    let scale = cs_scale(cs, mods);
     Difficulty {
         preempt,
         fade_in: (preempt as f32 * 2.0 / 3.0) as i32,
@@ -48,9 +46,22 @@ pub fn compute(cs: f64, od: f64, ar: f64, slider_multiplier: f64, tick_rate: f64
         hit100: difficulty_range(od, 140.0, 100.0, 60.0, mods) as i32,
         hit50: difficulty_range(od, 200.0, 150.0, 100.0, mods) as i32,
         spinner_ratio: difficulty_range(od, 3.0, 5.0, 7.5, mods),
-        circle_radius: 32.0 * (1.0 - 0.7 * scale) * 1.00041_f32 as f64,
+        circle_radius: hit_object_radius(scale, 480) as f64,
         scoring_distance: 100.0 * slider_multiplier / tick_rate,
     }
+}
+
+/// Circle size as stable's size factor: (CS after Easy / Hard Rock ×1.3 − 5) / 5.
+pub fn cs_scale(cs: f64, mods: i32) -> f64 { (adjust(cs, 1.3, mods) - 5.0) / 5.0 }
+
+/// Stable's hit-object radius (osu!px) for a window `window_height` px tall: the playfield's display width / 8 × (1 − 0.7·scale)
+/// is the circle's display size, halved, back to playfield units and × 1.00041, in single precision (0.7 is the float 0.7
+/// widened). ~54.4 − 4.48·CS; the window size only moves the last bits.
+pub fn hit_object_radius(cs_scale: f64, window_height: u32) -> f32 {
+    let ratio = window_height as f32 / 480.0;
+    let (width, height) = (512.0f32 * ratio, 384.0f32 * ratio);
+    let display = ((width / 8.0) as f64 * (1.0 - 0.699999988079071 * cs_scale)) as f32;
+    display / 2.0 / (height / 384.0) * 1.00041
 }
 
 /// osu!mania hit windows in ms.

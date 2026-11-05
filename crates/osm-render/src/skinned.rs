@@ -663,13 +663,19 @@ impl Scene {
     }
 
     /// Combo colour: the beatmap's when it has `[Colours]` combos, else the skin's (as in the Beatmap class).
-    fn col(&self, o: &Obj, sp: &Sprites) -> (u8, u8, u8) { if self.bm_colours || sp.combo.is_empty() { o.colour } else { sp.combo[o.combo_ix % sp.combo.len()] } }
+    /// stable's combo colour: the beatmap's Combo1-8 when it has a `[Colours]` section and beatmap skins are used, else the
+    /// skin's; colour skips only with beatmap skins; no colours at all leaves the circles white
+    fn col(&self, o: &Obj, sp: &Sprites) -> (u8, u8, u8) {
+        let ix = if self.beatmap_skin { o.combo_ix } else { o.combo_ix_plain };
+        let list: &[(u8, u8, u8)] = if self.beatmap_skin && self.bm_colours { &self.bm_combo } else if sp.combo.is_empty() { &crate::DEFAULT_COLOURS } else { &sp.combo };
+        if list.is_empty() { (255, 255, 255) } else { list[ix % list.len()] }
+    }
 
     /// Slider track colour: SliderTrackOverride (beatmap, then skin) when set, else the combo colour.
-    fn track(&self, o: &Obj, sp: &Sprites) -> [u8; 3] { let c = self.bm_track.or(sp.track).unwrap_or_else(|| self.col(o, sp)); [c.0, c.1, c.2] }
+    fn track(&self, o: &Obj, sp: &Sprites) -> [u8; 3] { let c = self.bm_track.filter(|_| self.beatmap_skin).or(sp.track).unwrap_or_else(|| self.col(o, sp)); [c.0, c.1, c.2] }
 
     /// SliderBorder: the beatmap's, else the skin's.
-    fn border(&self, sp: &Sprites) -> [u8; 3] { let c = self.bm_border.unwrap_or(sp.border); [c.0, c.1, c.2] }
+    fn border(&self, sp: &Sprites) -> [u8; 3] { let c = self.bm_border.filter(|_| self.beatmap_skin).unwrap_or(sp.border); [c.0, c.1, c.2] }
 
     fn draw_cursor(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32)) {
         draw_cursor_inputs(cv, sp, &self.judged.inputs, t, ratio, at)

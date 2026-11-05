@@ -10,7 +10,7 @@ fn main() {
     let res: Vec<Resources> = osm_assets::builtin();
     let builtin: Vec<&Resources> = res.iter().collect();
     let sprites = Sprites::load(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &builtin, hires: true }).expect("sprites");
-    let bm = osm_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(&a[1]).expect("read map")));
+    let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(&a[1]).expect("read map")));
     let mut cv = Scene::new(&bm, 0).draw_skinned(a[2].parse().expect("t_ms"), w, h, &sprites);
     // OSM_BLOOM=<mag>,<redtint>: append the bloom pass
     if let Some((m, r)) = std::env::var("OSM_BLOOM").ok().and_then(|v| { let (m, r) = v.split_once(',')?; Some((m.parse().ok()?, r.parse().ok()?)) }) {

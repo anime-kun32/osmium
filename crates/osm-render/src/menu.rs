@@ -41,7 +41,7 @@ pub fn scan_maps(songs: &Path) -> Vec<PathBuf> {
 }
 
 pub fn load_track(path: &Path) -> Option<Track> {
-    let bm = osm_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(path).ok()?));
+    let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(path).ok()?));
     let music = osm_audio::Music::open(&path.parent()?.join(bm.general.get("AudioFilename")?))?;
     let preview_ms = bm.general.get("PreviewTime").and_then(|v| v.trim().parse::<f64>().ok()).filter(|&p| p > 0.0).unwrap_or(music.len_ms() * 0.4);
     Some(Track { path: path.to_path_buf(), bm, music, preview_ms })
@@ -53,7 +53,7 @@ pub fn intro_track(res: &[&Resources]) -> Option<Track> {
     let files = osm_assets::osz2::read(res.iter().find_map(|r| r.bytes("bgm_welcome_circles"))?)?;
     let file = |ext: &str| files.iter().find(|(n, _)| n.ends_with(ext));
     let (name, osu) = file(".osu")?;
-    let bm = osm_beatmap::parse(&String::from_utf8_lossy(osu));
+    let bm = osm_beatmap::parse(&osm_beatmap::decode(osu));
     let s = osm_audio::decode_ffmpeg(&file(bm.general.get("AudioFilename").map_or(".ogg", |f| f.as_str()))?.1)?;
     let music = Arc::new(osm_audio::Music::from_pcm(s.l.iter().zip(&s.r).flat_map(|(l, r)| [*l, *r]).collect()));
     let preview_ms = bm.general.get("PreviewTime").and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);

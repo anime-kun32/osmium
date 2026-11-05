@@ -111,7 +111,8 @@ pub fn stack_heights(bm: &Beatmap, mods: i32) -> Vec<i32> {
                 O { t: T::Slider, pos, end_pos, path_end, start: h.time, end: s.end_time }
             }
             Kind::Spinner { end_time } => O { t: T::Spinner, pos, end_pos: pos, path_end: pos, start: h.time, end: *end_time },
-            Kind::Hold { .. } => return None,
+            // osu!'s hold circle stacks like a circle that ends at its end time
+            Kind::Hold { end_time } => O { t: T::Circle, pos, end_pos: pos, path_end: pos, start: h.time, end: *end_time },
         })
     }).collect();
     if objs.len() != bm.hit_objects.len() { return vec![0; bm.hit_objects.len()]; }

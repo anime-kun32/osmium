@@ -5,7 +5,7 @@
 //!   osmium --video <install-dir> <map.osu> <out.mp4> [w h fps]   (perfect play + map audio + hitsounds via ffmpeg)
 use osm_render::{to_ppm, Scene};
 
-fn load(p: &str) -> osm_beatmap::Beatmap { osm_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(p).expect("read map"))) }
+fn load(p: &str) -> osm_beatmap::Beatmap { osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(p).expect("read map"))) }
 
 fn video(a: &[String]) {
     use osm_assets::{Resources, SkinLookup};
@@ -90,7 +90,7 @@ pub fn run(a: &[String]) {
         let sprites = osm_render::skinned::Sprites::load(&skin).expect("default sprites");
         let (w, h) = (a.get(5).and_then(|s| s.parse().ok()).unwrap_or(1280), a.get(6).and_then(|s| s.parse().ok()).unwrap_or(720));
         let mods: i32 = std::env::var("OSM_MODS").ok().and_then(|v| v.parse().ok()).unwrap_or(0); // mod bitmask, e.g. 2048 = Auto
-        let bm = osm_beatmap::parse_mods(&String::from_utf8_lossy(&std::fs::read(&a[2]).expect("read map")), mods & 0x10 != 0);
+        let bm = osm_beatmap::parse_mods(&osm_beatmap::decode(&std::fs::read(&a[2]).expect("read map")), mods & 0x10 != 0);
         // OSM_REPLAY=<file.osr>: play that replay (its mods win unless OSM_MODS is set); otherwise perfect play
         let scene = match std::env::var("OSM_REPLAY") {
             Ok(p) => {
@@ -98,7 +98,7 @@ pub fn run(a: &[String]) {
                 let mods = if std::env::var("OSM_MODS").is_ok() { mods } else { r.score.mods };
                 let mut t = 0i64;
                 let inputs: Vec<_> = r.frames.iter().map(|f| { t += f.dt; osm_beatmap::judge::Input { t: t as i32, x: f.x, y: f.y, keys: f.keys & 15 } }).collect();
-                Scene::with_replay(&bm, mods, &inputs, osm_beatmap::judge::Opts { version: r.score.version })
+                Scene::with_replay(&bm, mods, &inputs, osm_beatmap::judge::Opts { version: r.score.version, ..Default::default() })
             }
             Err(_) => Scene::new(&bm, mods),
         };

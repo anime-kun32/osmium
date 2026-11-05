@@ -235,8 +235,10 @@ pub struct SpinSample {
 pub struct Opts {
     /// replay/score version (yyyymmdd); older than 20190510 uses the old spinner clear rule
     pub version: i32,
+    /// game window height in px: stable's hit radius (and the stack offset) is computed from the window's playfield size
+    pub window_height: u32,
 }
-impl Default for Opts { fn default() -> Self { Self { version: 20260101 } } }
+impl Default for Opts { fn default() -> Self { Self { version: 20260101, window_height: 480 } } }
 
 #[derive(Clone)]
 struct Run {
@@ -573,12 +575,12 @@ impl Run {
 /// Everything derived from the map + mods that does not depend on the replay.
 struct Setup { objs: Vec<Obj>, radius: f32, preempt: i32, w: [i32; 3], dm: i32, mm: f64, hpdr: f64 }
 
-fn setup(bm: &Beatmap, mods: i32) -> Setup {
+fn setup(bm: &Beatmap, mods: i32, window_height: u32) -> Setup {
     let d = |k: &str, def: f64| bm.difficulty.get(k).copied().unwrap_or(def);
     let ar = d("ApproachRate", d("OverallDifficulty", 5.0));
     let df = difficulty::compute(d("CircleSize", 5.0), d("OverallDifficulty", 5.0), ar, d("SliderMultiplier", 1.4), d("SliderTickRate", 1.0), mods);
     let stacks = stacking::stack_heights(bm, mods);
-    let radius = df.circle_radius as f32;
+    let radius = difficulty::hit_object_radius(difficulty::cs_scale(d("CircleSize", 5.0), mods), window_height);
     let n = bm.hit_objects.len();
     let objs = bm.hit_objects.iter().enumerate().map(|(i, h)| {
         let slider = SliderInfo::new(bm, i).map(std::rc::Rc::new);
@@ -588,7 +590,7 @@ fn setup(bm: &Beatmap, mods: i32) -> Setup {
         Obj { start: h.time, end, pos: (h.x as f32 - off, h.y as f32 - off), stack: stacks[i], last_of_combo: i + 1 == n || bm.hit_objects[i + 1].new_combo, slider, spinner, judged: false, head_judged: false, head_hit: false, hit_pts: 0, miss_pts: 0, tracking: false, track_since: 0, latch: 0, sp: Spin { req, ft: FRAME, ..Default::default() } }
     }).collect();
     Setup { objs, radius, preempt: df.preempt, w: [df.hit300, df.hit100, df.hit50],
-        dm: score::difficulty_multiplier(d("HPDrainRate", 5.0) as f32, d("OverallDifficulty", 5.0) as f32, d("CircleSize", 5.0) as f32, n as i32, score::drain_seconds(bm)),
+        dm: score::difficulty_multiplier(d("HPDrainRate", 5.0) as f32, d("OverallDifficulty", 5.0) as f32, d("CircleSize", 5.0) as f32, bm.object_count, score::drain_seconds(bm)),
         mm: score::mod_multiplier(mods, false), hpdr: d("HPDrainRate", 5.0) }
 }
 
@@ -683,7 +685,7 @@ fn calibrate(bm: &Beatmap, s: &Setup, mods: i32) -> (f64, f64, f64) {
 /// Frames with equal times keep their insertion order (a circle's press and release share its start time).
 /// shortcut: stable skips objects ending before the replay's start time (0 for a fresh play, only later when Auto is turned on mid-play).
 pub fn auto_inputs(bm: &Beatmap, mods: i32) -> Vec<Input> {
-    let s = setup(bm, mods);
+    let s = setup(bm, mods, Opts::default().window_height);
     if s.objs.is_empty() { return vec![] }
     // (song ms per real ms) and (real ms per song ms)
     let to_song = |x: f64| if mods & score::Mods::DOUBLE_TIME != 0 { x * 1.5 } else if mods & score::Mods::HALF_TIME != 0 { x * 0.75 } else { x };
@@ -868,7 +870,7 @@ impl SixtyGrid {
 
 impl Session {
     pub fn new(bm: &Beatmap, mods: i32, opts: Opts) -> Self {
-        let s = setup(bm, mods);
+        let s = setup(bm, mods, opts.window_height);
         let (rate, mul, mulb) = calibrate(bm, &s, mods);
         let drain = drain_intervals(bm, &s.objs, s.preempt);
         let rate = if mods & score::Mods::HALF_TIME != 0 { rate * 0.75 } else { rate };

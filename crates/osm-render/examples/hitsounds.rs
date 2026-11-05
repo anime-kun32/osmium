@@ -4,7 +4,7 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let res: Vec<Resources> = osm_assets::builtin();
     let builtin: Vec<&Resources> = res.iter().collect();
-    let bm = osm_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(&a[1]).unwrap()));
+    let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(&a[1]).unwrap()));
     let scene = osm_render::Scene::new(&bm, 0);
     let bank = osm_audio::Bank::new(std::path::Path::new(&a[1]).parent(), None, &builtin);
     let mix = osm_audio::schedule(&bm, scene.judged(), &bank);

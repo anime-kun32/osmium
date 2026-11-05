@@ -9,12 +9,12 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let r = osm_db::replay::parse_replay(&std::fs::read(&a[0]).expect("read replay")).expect("parse replay");
     let s = &r.score;
-    let bm = osm_beatmap::parse_mods(&String::from_utf8_lossy(&std::fs::read(&a[1]).expect("read map")), s.mods & 0x10 != 0);
+    let bm = osm_beatmap::parse_mods(&osm_beatmap::decode(&std::fs::read(&a[1]).expect("read map")), s.mods & 0x10 != 0);
     // REPLAY_SHIFT=<ms>: shift every frame (experiment: which judging clock does stable use?)
     let shift: i64 = std::env::var("REPLAY_SHIFT").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let mut t = shift;
     let inputs: Vec<Input> = r.frames.iter().map(|f| { t += f.dt; Input { t: t as i32, x: f.x, y: f.y, keys: f.keys & 15 } }).collect();
-    let j = judge_with(&bm, s.mods, &inputs, Opts { version: s.version });
+    let j = judge_with(&bm, s.mods, &inputs, Opts { version: s.version, window_height: std::env::var("WINDOW_HEIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(480) });
     if a.iter().any(|x| x == "-v") { for e in &j.events { println!("{:>7} obj {:>4} {:?} {:>8} combo {:>4} score {:>9} hp {:>6.1}", e.t, e.obj, e.part, e.code, e.combo, e.score, e.hp) } }
     // stable's HP graph vs the port's HP at the same times
     if a.iter().any(|x| x == "-hp") {

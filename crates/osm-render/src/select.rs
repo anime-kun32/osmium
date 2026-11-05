@@ -36,6 +36,8 @@ pub struct Diff {
     pub ids: [i32; 3],
     /// osu!.db's online title-font string (`crate::title`), empty if the server never sent one
     pub title_font: String,
+    /// osu!.db's per-map local offset and online offset (ms), both part of the play clock's offset
+    pub offsets: (i32, i32),
     /// osu!.db's MD5 (collections list maps by it), modification and last-played dates (.NET ticks, 0 = unknown) and osz2 flag
     pub md5: String, pub date: i64, pub last_played: i64, pub osz2: bool,
     /// 60000 / the shortest uninherited beat length (capped at 5000 ms), 0 without timing points; the BPM
@@ -101,14 +103,15 @@ pub fn rescan(inst: &Path, sort: &str, old: Vec<Vec<Diff>>, changed: Option<&[Pa
         progress(&d.file_name()?.to_string_lossy());
         let folder = d.file_name()?.to_string_lossy().to_lowercase();
         let mut v: Vec<Diff> = std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "osu")).filter_map(|path| {
-            let bm = osm_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(&path).ok()?));
+            let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(&path).ok()?));
             let e = entries.get(&(folder.clone(), path.file_name()?.to_string_lossy().to_lowercase())).copied();
             let m = |k: &str| bm.metadata.get(k).cloned().unwrap_or_default();
             let mode = bm.general.get("Mode").and_then(|s| s.parse().ok()).unwrap_or(0);
             let set_id = e.map(|e| e.set_id).filter(|&s| s > 0).or_else(|| m("BeatmapSetID").parse().ok()).unwrap_or(-1);
             let thumb = Some(inst.join("Data").join("bt").join(format!("{set_id}l.jpg"))).filter(|p| set_id > 0 && p.exists());
-            let count = |f: fn(&osm_beatmap::Kind) -> bool| bm.hit_objects.iter().filter(|o| f(&o.kind)).count();
-            let length_ms = e.map(|e| e.total_time as f64).unwrap_or_else(|| bm.hit_objects.last().map_or(0.0, |o| o.time as f64));
+            // the header pass's counts (holds count as sliders) and length (the last object's start, a spinner's / hold's end)
+            let count = |k: usize| bm.header_counts[k].max(0) as usize;
+            let length_ms = e.map(|e| e.total_time as f64).unwrap_or(bm.total_length.max(0) as f64);
             let dif = |k: &str, d: f64| bm.difficulty.get(k).copied().unwrap_or(d);
             let od = dif("OverallDifficulty", 5.0);
             // "Artist - Title [Version]" (just the title without an artist)
@@ -117,7 +120,7 @@ pub fn rescan(inst: &Path, sort: &str, old: Vec<Vec<Diff>>, changed: Option<&[Pa
             let search = [name, m("Creator"), m("Tags"), m("Source"), m("ArtistUnicode"), m("TitleUnicode")].join("\n").to_lowercase();
             let ids = [e.map_or_else(|| m("BeatmapID").parse().unwrap_or(0), |e| e.beatmap_id), set_id, e.map_or(0, |e| e.thread_id)];
             let top = bm.timing_points.iter().filter(|t| t.uninherited).map(|t| t.beat_length).fold(5000.0, f64::min);
-            Some(Diff { search, ids, title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(),
+            Some(Diff { search, ids, title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(), offsets: e.map_or((0, 0), |e| (e.local_offset as i32, e.online_offset as i32)),
                 md5: e.map(|e| e.md5.clone()).unwrap_or_default(), date: e.map_or(0, |e| e.last_modified), last_played: e.map_or(0, |e| e.last_played), osz2: e.is_some_and(|e| e.osz2),
                 top_bpm: if bm.timing_points.is_empty() || top == 0.0 { 0.0 } else { 60000.0 / top },
                 title: m("Title"), artist: m("Artist"), creator: m("Creator"), version: m("Version"),
@@ -125,8 +128,7 @@ pub fn rescan(inst: &Path, sort: &str, old: Vec<Vec<Diff>>, changed: Option<&[Pa
                 stars: e.and_then(|e| e.star_ratings.get(mode as usize)?.iter().find(|s| s.0 == 0).map(|s| s.1)),
                 mod_stars: e.and_then(|e| e.star_ratings.get(mode as usize).cloned()).unwrap_or_default(),
                 played: e.is_some_and(|e| !e.unplayed), status: e.map_or(0, |e| e.ranked_status), grade: e.map_or(9, |e| e.grades.get(mode as usize).copied().unwrap_or(9)), mode,
-                circles: count(|k| matches!(k, osm_beatmap::Kind::Circle)), sliders: count(|k| matches!(k, osm_beatmap::Kind::Slider { .. })),
-                spinners: count(|k| matches!(k, osm_beatmap::Kind::Spinner { .. })), length_ms, bpm: bpm_range(&bm.timing_points, length_ms),
+                circles: count(0), sliders: count(1), spinners: count(2), length_ms, bpm: bpm_range(&bm.timing_points, length_ms),
                 cs: dif("CircleSize", 5.0), ar: dif("ApproachRate", od), od, hp: dif("HPDrainRate", 5.0), path,
             })
         }).collect();

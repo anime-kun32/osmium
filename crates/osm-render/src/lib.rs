@@ -38,8 +38,9 @@ const BG: u32 = 0x00_10_10_18;
 // stable's default skin combo colours (`SkinOsu`); skinned drawing uses the skin's (`Sprites::combo`)
 const DEFAULT_COLOURS: [(u8, u8, u8); 4] = [(255, 192, 0), (0, 202, 0), (18, 124, 255), (242, 24, 57)];
 
-/// `colour`: the beatmap's combo colour (stable's defaults when it has none); `combo_ix`: index into the skin's combo colours
-struct Obj { x: f32, y: f32, start: i32, end: i32, colour: (u8, u8, u8), combo_ix: usize, combo_no: i32, new_combo: bool, slider: Option<SliderInfo>, spinner: bool, /// rotations required to clear
+/// `colour`: the combo colour with the beatmap's colours (stable's defaults when it has none), for the plain renderer;
+/// `combo_ix` / `combo_ix_plain`: stable's colour index with / without the beatmap's colour skips (`Scene::col`)
+struct Obj { x: f32, y: f32, start: i32, end: i32, colour: (u8, u8, u8), combo_ix: usize, combo_ix_plain: usize, combo_no: i32, new_combo: bool, slider: Option<SliderInfo>, spinner: bool, /// rotations required to clear
     req: i32 }
 
 pub struct Scene { objs: Vec<Obj>, judged: Judged,
@@ -76,8 +77,10 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     breaks: Vec<(i32, i32)>,
     /// warning arrow flashes (start, blinks), `skinned::warning_flashes`
     warnings: Vec<(i32, i32)>,
-    /// the beatmap has its own combo colours (they win over the skin's); its SliderBorder / SliderTrackOverride (also win)
-    bm_colours: bool, bm_border: Option<(u8, u8, u8)>, bm_track: Option<(u8, u8, u8)> }
+    /// beatmap skin elements are used (not IgnoreBeatmapSkins / the Visual Settings toggle): its colours and colour skips
+    pub beatmap_skin: bool,
+    /// the beatmap has a `[Colours]` section (its Combo1-8, possibly none, replace the skin's); those colours; its SliderBorder / SliderTrackOverride
+    bm_colours: bool, bm_combo: Vec<(u8, u8, u8)>, bm_border: Option<(u8, u8, u8)>, bm_track: Option<(u8, u8, u8)> }
 
 /// Kiai sections and the kiai beat events. A beat event fires when `floor((t - tp.time) / beatLength)` changes,
 /// i.e. on every beat of the uninherited point in effect and when a new one starts.
@@ -126,6 +129,13 @@ impl Scene {
     /// Play driven by recorded inputs (replay frames in absolute song ms).
     pub fn with_inputs(bm: &Beatmap, mods: i32, inputs: &[Input]) -> Self { Self::with_replay(bm, mods, inputs, judge::Opts::default()) }
 
+    /// Rebuilds the map-derived state from `bm` (e.g. after the loader clamped spinner ends), keeping the settings and the result.
+    pub fn reload_map(&mut self, bm: &Beatmap) {
+        let mut s = Self::from_judged(bm, self.mods, self.judged.clone());
+        (s.snaking, s.combo_burst, s.combo_ball, s.key_overlay, s.lead_in, s.layers, s.clock, s.beatmap_skin) = (self.snaking, self.combo_burst, self.combo_ball, self.key_overlay, self.lead_in, self.layers, self.clock.take(), self.beatmap_skin);
+        *self = s;
+    }
+
     pub fn with_replay(bm: &Beatmap, mods: i32, inputs: &[Input], opts: judge::Opts) -> Self { Self::from_judged(bm, mods, judge::judge_with(bm, mods, inputs, opts)) }
 
     /// Scene around an existing judging result (e.g. a live `Session` snapshot; refresh it with `update`).
@@ -133,24 +143,31 @@ impl Scene {
         let d = |k: &str, def: f64| bm.difficulty.get(k).copied().unwrap_or(def);
         let df = difficulty::compute(d("CircleSize", 5.0), d("OverallDifficulty", 5.0), bm.difficulty.get("ApproachRate").copied().unwrap_or(d("OverallDifficulty", 5.0)), d("SliderMultiplier", 1.4), d("SliderTickRate", 1.0), mods);
         let stacks = stacking::stack_heights(bm, mods);
-        let colours: Vec<(u8, u8, u8)> = (1..=8).filter_map(|i| bm.colours.get(&format!("Combo{i}")).copied()).collect();
-        let bm_colours = !colours.is_empty();
-        let colours = if colours.is_empty() { DEFAULT_COLOURS.to_vec() } else { colours };
-        let (mut ci, mut n) = (0usize, 0);
+        let bm_combo: Vec<(u8, u8, u8)> = (1..=8).filter_map(|i| bm.colours.get(&format!("Combo{i}")).copied()).collect();
+        let colours = if bm.has_colours { bm_combo.clone() } else { DEFAULT_COLOURS.to_vec() };
+        // stable's combo numbering and colour index: the object after each break starts a combo; a spinner never advances the
+        // index (before v9 it makes the next object start a combo); the first object's index is 1 + its skip
+        let (mut ci, mut ci_plain, mut n, mut pending, mut brk) = (0usize, 0usize, 0, false, 0usize);
         let objs: Vec<Obj> = bm.hit_objects.iter().enumerate().map(|(i, h)| {
-            if h.new_combo || i == 0 { ci += 1 + h.combo_skip as usize; n = 1 } else { n += 1 }
+            let mut new_combo = h.new_combo;
+            while brk < bm.breaks.len() && bm.breaks[brk].1 < h.time { brk += 1; new_combo = true }
+            if matches!(h.kind, Kind::Spinner { .. }) {
+                if bm.format_version <= 8 { pending = true } else if new_combo { ci += h.combo_skip as usize; pending = true }
+            } else if pending || new_combo || i == 0 {
+                (ci, ci_plain, n, pending) = (ci + 1 + h.combo_skip as usize, ci_plain + 1, 1, false);
+            } else { n += 1 }
             let off = stacks[i] as f32 * (df.circle_radius as f32 / 10.0);
             let slider = SliderInfo::new(bm, i);
             let end = match &h.kind { Kind::Slider { .. } => slider.as_ref().map_or(h.time, |s| s.end_time), Kind::Spinner { end_time } | Kind::Hold { end_time } => *end_time, Kind::Circle => h.time };
-            Obj { x: h.x as f32 - off, y: h.y as f32 - off, start: h.time, end, colour: colours[(ci - 1) % colours.len()], combo_ix: ci - 1, combo_no: n, new_combo: h.new_combo || i == 0, slider, spinner: matches!(h.kind, Kind::Spinner { .. }), req: if matches!(h.kind, Kind::Spinner { .. }) { (((end - h.time) as f32 / 1000.0) as f64 * df.spinner_ratio) as i32 } else { 0 } }
+            Obj { x: h.x as f32 - off, y: h.y as f32 - off, start: h.time, end, colour: if colours.is_empty() { (255, 255, 255) } else { colours[ci % colours.len()] }, combo_ix: ci, combo_ix_plain: ci_plain, combo_no: n, new_combo: new_combo || i == 0, slider, spinner: matches!(h.kind, Kind::Spinner { .. }), req: if matches!(h.kind, Kind::Spinner { .. }) { (((end - h.time) as f32 / 1000.0) as f64 * df.spinner_ratio) as i32 } else { 0 } }
         }).collect();
         let (results, head_hit, spins) = derive(objs.len(), &judged);
         let span = (objs.first().map_or(0, |o| o.start), objs.iter().map(|o| o.end).max().unwrap_or(0));
         let (kiai, kiai_beats) = kiai_timeline(bm, mods, span.1);
-        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, lead_in: -skip::song_start(bm, df.preempt, 0), layers: (1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours,
+        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, lead_in: -skip::song_start(bm, df.preempt, 0), layers: (1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
             // countdown on when the key is missing (stable's default)
             warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, bm.general.get("Countdown").map_or(true, |c| c.trim() != "0")),
-            bm_border: bm.colours.get("SliderBorder").copied(), bm_track: bm.colours.get("SliderTrackOverride").copied() }
+            bm_combo, beatmap_skin: true, bm_border: bm.colours.get("SliderBorder").copied(), bm_track: bm.colours.get("SliderTrackOverride").copied() }
     }
 
     pub fn kiai_at(&self, t: i32) -> bool { self.kiai.iter().any(|k| (k.0..k.1).contains(&t)) }

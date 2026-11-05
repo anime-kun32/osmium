@@ -3,8 +3,11 @@
 //! Beatmap timing helpers (SV factor).
 use crate::{curve, Beatmap, Kind, TimingPoint};
 
-/// Beat length at `t` (ms), optionally scaled by the inherited-point SV factor.
-pub fn beat_length_at(tps: &[TimingPoint], t: f64, with_sv: bool) -> f64 {
+/// Beat length at `t` (ms), optionally scaled by the inherited-point SV factor (osu!/catch range; `beat_length_at_mode` for the others).
+pub fn beat_length_at(tps: &[TimingPoint], t: f64, with_sv: bool) -> f64 { beat_length_at_mode(tps, t, with_sv, 0) }
+
+/// `beat_length_at` for a play mode: taiko (1) and mania (3) allow SV down to 0.01x.
+pub fn beat_length_at_mode(tps: &[TimingPoint], t: f64, with_sv: bool, mode: i32) -> f64 {
     let (mut red, mut green) = (0usize, 0usize);
     for (i, tp) in tps.iter().enumerate() {
         if tp.time as i64 as f64 <= t {
@@ -12,13 +15,14 @@ pub fn beat_length_at(tps: &[TimingPoint], t: f64, with_sv: bool) -> f64 {
         }
     }
     let Some(base) = tps.get(red) else { return 0.0 };
-    let f = if with_sv && green > red && tps[green].beat_length < 0.0 { sv_factor(&tps[green]) } else { 1.0 };
+    let f = if with_sv && green > red && tps[green].beat_length < 0.0 { sv_factor(&tps[green], mode) } else { 1.0 };
     base.beat_length * f
 }
 
-/// -beatLength clamped to 10..1000, /100 (so 0.1..10; it is 1/SV).
-fn sv_factor(tp: &TimingPoint) -> f64 {
-    if tp.beat_length >= 0.0 { 1.0 } else { (-tp.beat_length as f32).clamp(10.0, 1000.0) as f64 / 100.0 }
+/// -beatLength clamped to 10..1000 (taiko / mania: 10..10000), /100 in single precision (it is 1/SV).
+fn sv_factor(tp: &TimingPoint, mode: i32) -> f64 {
+    let max = if mode == 1 || mode == 3 { 10000.0 } else { 1000.0 };
+    if tp.beat_length >= 0.0 { 1.0 } else { ((-tp.beat_length as f32).clamp(10.0, max) / 100.0) as f64 }
 }
 
 #[derive(Debug, Clone)]
@@ -46,7 +50,8 @@ impl SliderInfo {
         let (sm, tr) = (bm.difficulty.get("SliderMultiplier").copied().unwrap_or(1.4), bm.difficulty.get("SliderTickRate").copied().unwrap_or(1.0));
         let start = o.time;
         let slides = (*slides).max(1);
-        let bl = beat_length_at(&bm.timing_points, start as f64, true);
+        let mode = bm.general.get("Mode").and_then(|m| m.trim().parse().ok()).unwrap_or(0);
+        let bl = beat_length_at_mode(&bm.timing_points, start as f64, true, mode);
         let scoring = 100.0 * sm / tr;
         let velocity = if bl > 0.0 { scoring * tr * (1000.0 / bl) } else { scoring * tr };
         let (path, length) = curve::slider_path_len(*curve_type, (o.x, o.y), points, *length, bm.format_version);
@@ -60,7 +65,7 @@ impl SliderInfo {
         let plen = acc;
 
         // the tick spacing takes the SV of the last control point (of either kind) at or before the start
-        let sv = bm.timing_points.iter().rev().find(|t| t.time <= start as f64).or(bm.timing_points.first()).map_or(1.0, sv_factor);
+        let sv = bm.timing_points.iter().rev().find(|t| t.time <= start as f64).or(bm.timing_points.first()).map_or(1.0, |t| sv_factor(t, mode));
         let mut tick_distance = if bm.format_version < 8 { scoring } else { scoring / sv };
         if plen > 0.0 && tick_distance > length { tick_distance = length; }
 

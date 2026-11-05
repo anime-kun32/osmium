@@ -9,7 +9,7 @@ fn main() {
     let b: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
     let sprites = osm_render::skinned::Sprites::load(&skin).unwrap();
-    let bm = osm_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(&a[1]).unwrap()));
+    let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(&a[1]).unwrap()));
     let (t, ticks): (i32, f32) = (a[2].parse().unwrap(), a[3].parse().unwrap());
     let (w, h): (usize, usize) = (a.get(5).map_or(1280, |v| v.parse().unwrap()), a.get(6).map_or(720, |v| v.parse().unwrap()));
     let mut scene = Scene::new(&bm, 0);

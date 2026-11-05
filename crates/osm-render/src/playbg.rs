@@ -41,6 +41,8 @@ pub struct PlayBg {
     pub sb: Option<crate::storyboard::Board>,
     /// cfg ScaleMode: 0 Letterbox, 1 WidescreenConservative, 2 WidescreenAlways
     pub scale_mode: u8,
+    /// the background event's offset from the screen centre (640x480 units)
+    pub offset: (f32, f32),
     cinema: bool,
 }
 
@@ -49,7 +51,7 @@ impl PlayBg {
         let has_objs = !scene.objs.is_empty();
         let mut bg = Self { img, level: 0.0, break_level: 0.0,
             intro: if has_objs { scene.span.0 - scene.preempt } else { i32::MAX }, outro: if has_objs { scene.span.1 + scene.windows.2 } else { i32::MAX },
-            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None, tick: f64::NAN, bg_alpha: 1.0, loaded: true, armed: false, last_on: None, title: None, burst_k: 0.4, sb: None, scale_mode: 1, cinema: scene.mods & crate::modselect::CINEMA != 0 };
+            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None, tick: f64::NAN, bg_alpha: 1.0, loaded: true, armed: false, last_on: None, title: None, burst_k: 0.4, sb: None, scale_mode: 1, offset: (0.0, 0.0), cinema: scene.mods & crate::modselect::CINEMA != 0 };
         bg.set_level(dim_level, i_hate_fun);
         bg
     }
@@ -113,7 +115,7 @@ impl PlayBg {
             let narrow = img.w as f32 / img.h as f32 <= 1.34;
             let fit = narrow && (self.scale_mode == 0 || self.scale_mode == 1 && shown && !self.sb.as_ref().is_some_and(|b| b.sb.widescreen));
             let s = if fit { sh } else { sw.max(sh) };
-            under.push(Cmd::Sprite { cx: w / 2.0, cy: h / 2.0, w: img.w as f32 * s, h: img.h as f32 * s, img, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.dark; 3], alpha: self.bg_alpha, additive: false });
+            under.push(Cmd::Sprite { cx: w / 2.0 + self.offset.0 * h / 480.0, cy: h / 2.0 + self.offset.1 * h / 480.0, w: img.w as f32 * s, h: img.h as f32 * s, img, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.dark; 3], alpha: self.bg_alpha, additive: false });
         }
         if let Some(b) = self.sb.as_mut() {
             // the storyboard's background manager (video + Background layer) only below 99% dim

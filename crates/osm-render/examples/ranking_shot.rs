@@ -9,7 +9,7 @@ fn main() {
     let b: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
     let path = std::path::Path::new(&a[1]);
-    let bm = osm_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(path).unwrap()));
+    let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(path).unwrap()));
     let (t, w, h): (f64, usize, usize) = (a[2].parse().unwrap(), a.get(4).map_or(1280, |v| v.parse().unwrap()), a.get(5).map_or(720, |v| v.parse().unwrap()));
     let every: usize = a.get(6).map_or(7, |v| v.parse().unwrap());
     let mut presses = 0;

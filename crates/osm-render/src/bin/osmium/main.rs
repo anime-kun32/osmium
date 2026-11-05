@@ -368,12 +368,10 @@ impl Ctx<'_> {
     }
 
     /// Player load: audio failure, the DisableMouseButtons reminder (once), music or master volume at 0.
-    fn play_warnings(&self, win: &Window, no_audio: bool) {
+    fn play_warnings(&self, win: &Window) {
         let (now, h) = (self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
         let o = self.opts.borrow();
         let mut n = self.notes.borrow_mut();
-        // shortcut: stable returns to song select here; the port plays on without music
-        if no_audio { n.show_default(&o.l("Player_CantLoadAudio"), now, h) }
         if o.cfg.bool("MouseDisableButtons", false) && !self.warned_mouse.replace(true) {
             n.show(&o.l("InputManager_MouseButtonsDisabledWarning").replace("{0}", "F10"), notification::BEIGE, 10000.0, None, now, h);
         }
@@ -1240,25 +1238,36 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     if replay.is_some() && ctx.mods.get() & osm_render::modselect::CINEMA != 0 { ctx.mods.set(ctx.mods.get() & !(osm_render::modselect::AUTO | osm_render::modselect::CINEMA)) }
     let mods = ctx.mods.get();
     let cinema = mods & osm_render::modselect::CINEMA != 0;
-    let src = String::from_utf8_lossy(&std::fs::read(map_path).expect("read map")).into_owned();
-    // Hard Rock mirrors the playfield while the map is read, like stable
-    let bm = osm_beatmap::parse_mods(&src, mods & osm_render::modselect::HR != 0);
+    let src = osm_beatmap::decode(&std::fs::read(map_path).expect("read map"));
     let folder = map_path.parent().unwrap().to_path_buf();
+    // storyboard: the .osu's [Events] then "Artist - Title (Creator).osb", named from the map's headers
+    let osb = {
+        let head = osm_beatmap::parse(&src);
+        let m = |k: &str| head.metadata.get(k).map_or("", |s| s.as_str());
+        let name = osm_beatmap::storyboard::osb_name(m("Artist"), m("Title"), m("Creator"), &map_path.file_stem().unwrap_or_default().to_string_lossy());
+        osm_render::storyboard::find_ci(&folder, &name).and_then(|p| std::fs::read(p).ok()).map(|b| osm_beatmap::decode(&b))
+    };
+    // Hard Rock mirrors the playfield while the map is read, like stable; the loader reads the .osb's events too
+    let mut bm = osm_beatmap::parse_with(&src, &osm_beatmap::Load { hard_rock: mods & osm_render::modselect::HR != 0, storyboard: osb.as_deref() });
     let vs = ctx.visual.borrow().get(&folder).copied().unwrap_or_else(|| osm_render::visual::Settings::from_cfg(&ctx.opts.borrow().cfg));
     // Cinema: dim 0, storyboard + video on, beatmap skin and hitsounds not ignored, for this play only
     let vs = if cinema { osm_render::visual::Settings { dim: 0.0, storyboard_off: false, video_off: false, skin_off: false, hitsounds_off: false } } else { vs };
+    // stable's Player leaves at once ("can't load beatmap") when the loader threw, when a colour it reads (beatmap skin on) is
+    // unreadable, when a background/video that loads has an unreadable offset, or with no objects / no timing points
+    let file_loads = |f: &str| osm_render::storyboard::find_ci(&folder, f).is_some();
+    let bad_offset = bm.event_images.iter().any(|e| e.offset.is_none() && file_loads(&e.file));
+    if bm.load_error.is_some() || (bm.colour_error && !vs.skin_off) || bad_offset || bm.hit_objects.is_empty() || bm.timing_points.is_empty() {
+        if let Some(e) = &bm.load_error { eprintln!("map not loaded: {e}") }
+        let (now, h) = (ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+        ctx.notes.borrow_mut().show_default(&ctx.opts.borrow().l("Player_CantLoadBeatmap"), now, h);
+        return false;
+    }
     win.set_title(&format!("osu! - {} - {}", bm.metadata.get("Title").map_or("", |s| s.as_str()), bm.metadata.get("Version").map_or("", |s| s.as_str())));
     let mut bank = osm_audio::Bank::new(map_path.parent().filter(|_| !vs.hitsounds_off), ctx.sample_dir.borrow().as_deref(), ctx.builtin);
     bank.preload_map(&bm);
 
-    let mut session = Session::new(&bm, mods, Opts::default());
+    let mut session = Session::new(&bm, mods, Opts { window_height: h as u32, ..Opts::default() });
     let first = bm.hit_objects.first().map_or(0, |o| o.time);
-    // storyboard: the .osu's [Events] then "Artist - Title (Creator).osb"
-    let osb = {
-        let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str());
-        let name = osm_beatmap::storyboard::osb_name(m("Artist"), m("Title"), m("Creator"), &map_path.file_stem().unwrap_or_default().to_string_lossy());
-        osm_render::storyboard::find_ci(&folder, &name).and_then(|p| std::fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned())
-    };
     let sb = osm_beatmap::storyboard::parse(&src, osb.as_deref());
     // the play starts at −lead-in; a long intro gets a skip button instead of being cut
     let preempt = first - session.t_start - 1;
@@ -1271,6 +1280,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut music = None;
     let mut scene = Scene::from_judged(&bm, mods, session.snapshot(&bm, true));
     scene.snaking = ctx.opts.borrow().cfg.bool("SnakingSliders", true);
+    scene.beatmap_skin = !vs.skin_off;
     scene.combo_burst = ctx.opts.borrow().cfg.bool("ComboBurst", false);
     scene.lead_in = -(song_start as i32);
     scene.combo_ball = ctx.opts.borrow().cfg.bool("ComboColourSliderBall", true);
@@ -1286,7 +1296,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let (slot_r, quit) = (slot.clone(), Arc::new(AtomicBool::new(false)));
     let quit_r = quit.clone();
     let sprites = ctx.sprites();
-    let bg_path = bm.background.as_ref().map(|f| map_path.parent().unwrap().join(f));
+    // stable draws every background event; the last one that loads is on top, at its offset from the centre ((1, 1) = none)
+    let (bg_path, bg_offset) = bm.event_images.iter().rev().filter(|e| !e.video).find_map(|e| Some((osm_render::storyboard::find_ci(&folder, &e.file)?, e.offset?)))
+        .map_or((None, (0, 0)), |(p, o)| (Some(p), if o == (1, 1) { (0, 0) } else { o }));
     let (no_fun, breaks) = (ctx.opts.borrow().cfg.bool("IHateHavingFun", false), bm.breaks.clone());
     // the dim level (f64 bits), changed live by the Visual Settings slider
     let dim = Arc::new(std::sync::atomic::AtomicU64::new(vs.dim.to_bits()));
@@ -1309,11 +1321,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let load_done_r = load_done.clone();
     let (sb_r, bm_r, folder_r, skin_dir_r, border) = (sb.clone(), bm.clone(), folder.clone(), ctx.skin_dir.borrow().clone(), ctx.skin().find("masking-border"));
     let scale_mode = match ctx.opts.borrow().cfg.str("ScaleMode") { Some("Letterbox" | "0") => 0, Some("WidescreenAlways" | "2") => 2, _ => 1 };
+    // the map once the loader clamped its spinners to the track (sent before the song starts)
+    let (reload_tx, reload_rx) = mpsc::channel::<osm_beatmap::Beatmap>();
     let renderer = std::thread::spawn(move || {
         let mut scene = scene;
         // decoded here, off the input thread (the screen is still fading in)
         let img = bg_path.and_then(|p| std::fs::read(p).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(Arc::new);
         let mut bg = osm_render::playbg::PlayBg::new(img, &scene, breaks, vs.dim, no_fun);
+        bg.offset = (bg_offset.0 as f32, bg_offset.1 as f32);
         bg.title = title;
         bg.burst_k = if scene.combo_burst { 0.8 } else { 0.4 };
         bg.scale_mode = scale_mode;
@@ -1327,6 +1342,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         while !quit_r.load(Relaxed) {
             if board_load.as_ref().is_some_and(|h| h.is_finished()) { bg.sb = board_load.take().unwrap().join().ok(); board_ready_r.store(true, Relaxed) }
             let Some((j, t, fail, bloom, layers, clock)) = slot_r.lock().unwrap().take() else { std::thread::sleep(Duration::from_millis(1)); continue };
+            if let Ok(nb) = reload_rx.try_recv() { scene.reload_map(&nb) }
             scene.update(j);
             scene.layers = layers;
             scene.clock = Some(clock);
@@ -1386,7 +1402,18 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // With the drawer opened at load (not a retry from the play) the loader thread sleeps until 1000 ms after it began, so the volume
     // holds at 0.4 until then and the song starts ~1333 ms in. shortcut: the 5000 ms case (spectator Player, map == 6) not ported
     let load_min = if visual.as_ref().is_some_and(|v| v.is_open()) && !instant { now0 + 1000.0 } else { now0 };
-    let mut engine = osm_audio::Engine::start(None, song_start);
+    // stable's play clock = the rounded music position minus an offset: 24 ms for maps older than format v5, the map's local and
+    // online offsets, minus the universal offset scaled by the playback rate (DT 150 %, HT 75 %), truncated to whole ms
+    let clock_offset = {
+        let (local, online) = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or((0, 0), |d| d.offsets);
+        let rate = if mods & 0x40 != 0 { 1.5 } else if mods & 0x100 != 0 { 0.75 } else { 1.0 };
+        let v4 = if bm.format_version < 5 { 24.0 } else { 0.0 };
+        (v4 + (local + online) as f64 - ctx.opts.borrow().cfg.num("Offset", 0.0) * rate).trunc()
+    };
+    // music engine started at song time `at` / its song time now
+    let start_music = |m: Option<Arc<osm_audio::Music>>, at: f64| osm_audio::Engine::start(m, at + clock_offset);
+    let music_time = |e: &osm_audio::Engine| e.song_time().round_ties_even() - clock_offset;
+    let mut engine = start_music(None, song_start);
     // pause menu: its sounds and `pause-loop` go through their own stream (the music engine is stopped while paused)
     let mut pause = osm_render::pause::Pause::new(&ctx.skin());
     let sfx = osm_audio::Engine::start(None, 0.0);
@@ -1407,7 +1434,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let (mut done, mut fail): (bool, Option<Fail>) = (false, None);
     // combo-burst / combo-break sounds: events scanned, bursts played, next `comboburst-N`
     let mut burst = (0usize, 0usize, 0u32);
-    let spinner_spans = osm_beatmap::judge::spinner_spans(&bm);
+    let mut spinner_spans = osm_beatmap::judge::spinner_spans(&bm);
     // section pass / fail sound: next break to judge, (song time due, pass) of the pending one
     let mut section: (usize, Option<(i32, bool)>) = (0, None);
     // Player's pass state, song time storyboard samples were played up to, their decoded files
@@ -1442,7 +1469,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if ctx.open_files(win, &dropped, Screen::Play) == Goto::Menu { (retry, to_rank) = (false, false); ctx.to_menu.set(true); ctx.fade_out(true) }
         iters += 1;
         let wall = ctx.t0.elapsed().as_secs_f64() * 1000.0;
-        let t = paused_at.or_else(|| fail.as_ref().map(|f| f.song_at(wall))).unwrap_or_else(|| if started { engine.song_time().max(floor) } else { song_start }).floor() as i32;
+        let t = paused_at.or_else(|| fail.as_ref().map(|f| f.song_at(wall))).unwrap_or_else(|| if started { music_time(&engine).max(floor) } else { song_start }).floor() as i32;
         let fail_ticks = fail.as_ref().map_or(0.0, |f| f.anim(wall));
         // cfg Shaders (the bloom renderer), off while paused
         let bloom = paused_at.is_none() && ctx.opts.borrow().cfg.bool("Shaders", false);
@@ -1497,7 +1524,22 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if music_load.as_ref().is_some_and(|h| h.is_finished()) {
             music = music_load.take().unwrap().join().ok().flatten();
             if music.is_none() { eprintln!("warning: no music decoded (ffmpeg / AudioFilename)") }
-            ctx.play_warnings(win, music.is_none());
+            // stable's loader ends spinners 50 ms before the track's end; the song has not started, so judging restarts on the clamped map
+            if music.as_ref().is_some_and(|m| bm.clamp_spinner_ends(m.len_ms() as i32)) && session.events().is_empty() {
+                session = Session::new(&bm, mods, Opts { window_height: h as u32, ..Opts::default() });
+                if let Some(au) = &auto { session.replay = true; for &f in au { session.push(f) } }
+                sched = osm_audio::Scheduler::new(&bm);
+                sched.cinema = cinema;
+                spinner_spans = osm_beatmap::judge::spinner_spans(&bm);
+                let _ = reload_tx.send(bm.clone());
+            }
+            // without its audio stable's Player leaves for song select ("can't load audio")
+            if music.is_none() {
+                let (now, h) = (ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+                ctx.notes.borrow_mut().show_default(&ctx.opts.borrow().l("Player_CantLoadAudio"), now, h);
+                (retry, to_rank) = (false, false);
+                ctx.fade_out(true);
+            } else { ctx.play_warnings(win) }
         }
         if samples_load.as_ref().is_some_and(|h| h.is_finished()) { sb_samples = samples_load.take().unwrap().join().unwrap_or_default() }
         let loaded = music_load.is_none() && samples_load.is_none() && board_ready.load(Relaxed) && now >= load_min;
@@ -1510,14 +1552,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         }
         if !started && loaded_at.is_some_and(|at| now >= at) {
             started = true;
-            engine = osm_audio::Engine::start(music.clone(), song_start);
+            engine = start_music(music.clone(), song_start);
         }
         let drawer_open = visual.as_ref().is_some_and(|v| v.is_open());
         if !pause.active() && !ctx.fading_out() {
             // Esc while failing: frequency 300, so the menu opens two ticks later
             if let Some(f) = fail.as_mut().filter(|_| esc) { f.freq = 300.0 }
             // While the Player is still loading (here: the song has not started) Esc goes straight to song select
-            else if paused_at.is_none() && engine.song_time() >= quit_at as f64 || esc && (done || auto.is_some() || !started) { ctx.fade_out(true) }
+            else if paused_at.is_none() && music_time(&engine) >= quit_at as f64 || esc && (done || auto.is_some() || !started) { ctx.fade_out(true) }
             // and the storyboard ended (its last command time − 500)
             // (Cinema goes back to song select)
             else if done && fail.is_none() && t >= session.t_end - 500 + 3000 && t >= sb.end - 500 { to_rank = !cinema; ctx.fade_out(true) }
@@ -1526,7 +1568,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 ctx.notice.borrow_mut().show(&s, 100.0 * s.len() as f64, now, h as f32);
             } else if esc && started {
                 // Music stops, `pause-loop` starts
-                paused_at = Some(engine.song_time().max(floor));
+                paused_at = Some(music_time(&engine).max(floor));
                 last_pause = paused_at;
                 engine.stop();
                 if let Some(s) = ctx.bank.named("pause-loop") { sfx.loops(vec![osm_audio::LoopSpec { key: (usize::MAX, 0), s, vol: 1.0, rate: 1.0 }]) }
@@ -1549,7 +1591,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 Action::Continue => sfx.loops(vec![]),
                 Action::Pause => if let Some(s) = ctx.bank.named("pause-loop") { sfx.loops(vec![osm_audio::LoopSpec { key: (usize::MAX, 0), s, vol: 1.0, rate: 1.0 }]) }
                 // shortcut: the restarted stream re-measures its output lag, so the first ~100 ms can drift a few ms; stable just unpauses BASS
-                Action::Resume => if let Some(p) = paused_at.take() { engine = osm_audio::Engine::start(music.clone(), p); floor = p }
+                Action::Resume => if let Some(p) = paused_at.take() { engine = start_music(music.clone(), p); floor = p }
                 Action::Retry => { retry = true; ctx.fade_out(true) }
                 Action::Back => ctx.fade_out(true),
                 Action::None => {}
@@ -1600,7 +1642,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 // Menuhit, seek to the skip point + rand(−80, 90)
                 play_ui(&["menuhit"]);
                 let to = (s.target + (rng() % 171) as i32 - 80) as f64;
-                engine = osm_audio::Engine::start(music.clone(), to);
+                engine = start_music(music.clone(), to);
                 floor = to;
                 session.skip(t, to as i32);
             }
@@ -1673,7 +1715,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             }
             // Slider / spinner loops stop, `failsound` (on the sfx stream so the menu's music stop does not cut it)
             if session.failed().is_some() && fail.is_none() {
-                fail = Some(Fail { freq: 44100.0, rate: 1.0, ticks: 0, last: now, song: engine.song_time().max(floor), t0: now });
+                fail = Some(Fail { freq: 44100.0, rate: 1.0, ticks: 0, last: now, song: music_time(&engine).max(floor), t0: now });
                 engine.loops(vec![]);
                 if let Some(s) = bank.named("failsound") { sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
