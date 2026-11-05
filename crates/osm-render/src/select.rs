@@ -428,7 +428,10 @@ pub struct SongSelect {
     drag: Option<(f32, f64, bool)>, press: (f32, f32),
     /// right button: pressed over a panel at this mouse position (clicks on release), or pressed elsewhere (scrolls while held)
     rpress: Option<(f32, f32)>, rscroll: bool,
-    hovered: Option<Key>, hover_btn: [Option<f64>; 6],
+    hovered: Option<Key>,
+    /// the bottom buttons' and the cookie's `-over` sprites: (hovered, since, alpha then); they fade from the current alpha to
+    /// 1 (hover) / 0.01 (leave) over 100 ms
+    hover_btn: [(bool, f64, f32); 6],
     /// keyboard cursor: a panel of another set that Up/Down moved to; Enter or ←/→ selects it
     cursor: Option<Key>,
     back: crate::back::BackButton,
@@ -479,7 +482,7 @@ impl SongSelect {
         let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
             rank: "Local".into(), lb_reload: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: f64::NAN, sel, thumbs: true, parallax: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
-            scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), rpress: None, rscroll: false, hovered: None, hover_btn: [None; 6], cursor: None,
+            scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, roll: None, history: vec![], shift: false, click_at: f64::MIN,
@@ -992,10 +995,10 @@ impl SongSelect {
         for (i, rc) in rects.iter().enumerate() {
             let hov = inside(*rc);
             chrome |= hov;
-            if hov != self.hover_btn[i].is_some() { self.hover_btn[i] = hov.then_some(now); if hov { sounds.push("click-short") } }
+            if hov != self.hover_btn[i].0 { self.hover_btn[i] = (hov, now, self.over_alpha(i, now)); if hov { sounds.push("click-short") } }
         }
         let cookie_hov = inside(self.cookie_rect(vw, 0.55));
-        if cookie_hov != self.hover_btn[5].is_some() { self.hover_btn[5] = cookie_hov.then_some(now) }
+        if cookie_hov != self.hover_btn[5].0 { self.hover_btn[5] = (cookie_hov, now, self.over_alpha(5, now)) }
         chrome |= cookie_hov;
         // the top / bottom bars take input, so panels under them are neither hovered nor clicked; the top one only where
         // it is drawn: panels stay reachable through its transparent part, behind the search box (its last column stretches past 1366 px)
@@ -1366,14 +1369,14 @@ impl SongSelect {
             let q = |a: f32, b: f32| a + (b - a) * crate::skinned::ease_out(beat);
             put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), q(0.45, 0.4), WHITE, 1.0, r);
             put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), q(0.45, 0.49), WHITE, q(0.7, 0.0), r);
-            if let Some(t) = self.hover_btn[5] { put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), 0.55, WHITE, ((now - t) / 100.0).clamp(0.01, 1.0) as f32, r) }
+            put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), 0.55, WHITE, self.over_alpha(5, now), r);
         }
         // bottom buttons with their hover sprites (fade 0.01 → 1 over 100 ms)
         let rects = self.button_rects(vw);
         for (i, rc) in rects.iter().enumerate() {
             let (b, over) = self.tex.buttons[i].clone();
             put(&mut cv, &b, rc[0], 480.0, (0.0, 1.0), 1.0, WHITE, 1.0, r);
-            if let (Some(o), Some(t)) = (over, self.hover_btn[i]) { put(&mut cv, &o, rc[0], 480.0, (0.0, 1.0), 1.0, WHITE, ((now - t) / 100.0).clamp(0.01, 1.0) as f32, r) }
+            if let Some(o) = over { put(&mut cv, &o, rc[0], 480.0, (0.0, 1.0), 1.0, WHITE, self.over_alpha(i, now), r) }
         }
         // forum button (`rank-forum`, Centre (214, 81)): fades in over 300 ms when the map has a beatmap id
         if let (Some(fb), Some(d)) = (self.tex.forum.clone(), self.selected()) {
@@ -1492,6 +1495,13 @@ impl SongSelect {
     /// Tabs: `selection-tab` in Crimson (hover: +20/+50/+50 over 80 ms), the current grouping's one (if it has a tab)
     /// white with black text; labels 9.6 pt bold (12 × the control's 0.8) centred on the tab position, cut at 16 characters + "..". Tab 0 is on top (depth
     /// falls with the index), so they are drawn from the left.
+    /// alpha of `-over` sprite `i` (linear fade, see `hover_btn`)
+    fn over_alpha(&self, i: usize, now: f64) -> f32 {
+        let (on, since, from) = self.hover_btn[i];
+        let to = if on { 1.0 } else { 0.01 };
+        from + (to - from) * ((now - since) / 100.0).clamp(0.0, 1.0) as f32
+    }
+
     fn draw_tabs(&mut self, cv: &mut Canvas, now: f64, vw: f32) {
         let Some(t) = self.tex.tab.clone() else { return };
         let r = cv.h as f32 / 480.0;
@@ -2048,9 +2058,12 @@ mod tests {
         let c = s.cookie_rect(1280.0 / r, 0.55);
         let at = ((c[0] + c[2]) / 2.0 * r, (c[1] + c[3]) / 2.0 * r);
         s.update(16.0, at, 0, 0.0, &[], (1280, 720), true);
-        assert!(s.hover_btn[5].is_none());
+        assert!(!s.hover_btn[5].0);
         s.update(32.0, at, 0, 0.0, &[], (1280, 720), false);
-        assert!(s.hover_btn[5].is_some());
+        assert!(s.hover_btn[5].0);
+        // leaving fades back to 0.01 from where it was
+        s.update(82.0, (0.0, 0.0), 0, 0.0, &[], (1280, 720), false);
+        assert!((s.over_alpha(5, 82.0) - 0.505).abs() < 1e-3 && (s.over_alpha(5, 132.0) - 0.2575).abs() < 1e-3 && (s.over_alpha(5, 182.0) - 0.01).abs() < 1e-6);
     }
 
     #[test]
