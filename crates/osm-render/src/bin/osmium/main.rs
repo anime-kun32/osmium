@@ -65,6 +65,9 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: RefCell<
     sets: RefCell<Vec<Vec<osm_render::select::Diff>>>,
     /// song select's preview music when Play was chosen: it keeps playing into the Player, fading out while the map loads
     preview: RefCell<Option<osm_audio::Engine>>,
+    /// stable's `Player.Playing`: inside the active play window (first object − preempt to last end + the 50 window), not in a break,
+    /// not paused / failed / passed, not watching; set by `game` every frame
+    playing: std::cell::Cell<bool>,
     /// song select after Play and its clock's origin, drawn under the player for its 1000 ms outro (`select::SongSelect::start_play`)
     outro: RefCell<Option<(osm_render::select::SongSelect, Instant)>>,
     /// a screen's bloom pass for this frame, drawn by `present` over everything (stable's runs after the whole frame)
@@ -240,9 +243,9 @@ impl Ctx<'_> {
         }
         self.tip.borrow_mut().set(o.tooltip().or_else(|| ms.tooltip(o.strings())).or_else(|| self.play_tip.borrow_mut().take()).as_deref(), now);
         drop(ms);
-        // notifications: blocked in play only with PopupDuringGameplay off (shortcut: stable blocks from the first object on, not the whole play)
+        // notifications: blocked while actually playing (`playing`) with PopupDuringGameplay off
         let playing = mode == volume::Mode::Play;
-        let (act, on_note) = self.notes.borrow_mut().update(now, win.get_mouse_pos(), !dialog && buttons & 3 != 0, win.get_size(), playing && !o.cfg.bool("PopupDuringGameplay", true), playing);
+        let (act, on_note) = self.notes.borrow_mut().update(now, win.get_mouse_pos(), !dialog && buttons & 3 != 0, win.get_size(), playing && self.playing.get() && !o.cfg.bool("PopupDuringGameplay", true), playing);
         // Music / master back to their defaults if 0
         if act == Some("restore-volume") { for (i, d) in [(osm_audio::MUSIC, 80), (osm_audio::MASTER, 100)] { if osm_audio::VOLUME[i].load(Relaxed) == 0 { osm_audio::VOLUME[i].store(d, Relaxed) } } }
         let took = took || (on_note && !playing);
@@ -526,7 +529,7 @@ fn main() {
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN),
-        sets: Default::default(), preview: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(),
+        sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
@@ -1512,6 +1515,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     if let Some(au) = &auto { session.replay = true; for &f in au { session.push(f) } }
     let (mut last_in, mut last_loops) = ((f32::NAN, f32::NAN, 0, i32::MIN), Instant::now());
     let (mut done, mut fail): (bool, Option<Fail>) = (false, None);
+    let mut watch_failed = false;
     // combo-burst / combo-break sounds: events scanned, bursts played, next `comboburst-N`
     let mut burst = (0usize, 0usize, 0u32);
     // skin.ini CustomComboBurstSounds and the combo it last checked
@@ -1556,6 +1560,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let wall = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         let t = paused_at.or_else(|| fail.as_ref().map(|f| f.song_at(wall))).unwrap_or_else(|| if started { music_time(&engine).max(floor) } else { song_start }).floor() as i32;
         let fail_ticks = fail.as_ref().map_or(0.0, |f| f.anim(wall));
+        let (span_from, span_to) = session.active_span();
+        ctx.playing.set(started && (span_from..=span_to).contains(&t) && fail.is_none() && paused_at.is_none() && !done && t <= session.t_end - 300
+            && !bm.breaks.iter().any(|b| (b.0..=b.1).contains(&t)) && !(replaying || generated));
         // cfg Shaders (the bloom renderer), off while paused
         let bloom = paused_at.is_none() && ctx.opts.borrow().cfg.bool("Shaders", false);
         let (nw, nh) = win.get_size();
@@ -1683,6 +1690,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 Action::None => {}
             }
             if pause.resume_hovered(now) { ctx.tip.borrow_mut().set(Some(&ctx.opts.borrow().l("Player_ClickToResume")), now) }
+            // F1 on the fail menu (not when watching): the failed play again as a replay, at once
+            if pause.failed_menu() && !(replaying || generated) && !taken.keys && win.is_key_pressed(Key::F1) { watch_failed = true; break }
             hist.push(Input { t: now as i32, x: mx, y: my, keys: buttons | win.is_xna_down(left) as i32 * 5 | win.is_xna_down(right) as i32 * 10 });
             hist.retain(|i| i.t >= now as i32 - 700);
         }
@@ -1862,7 +1871,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 paused_at = Some(f.song_at(now));
                 engine.stop();
                 if let Some(s) = ctx.bank.named("pause-loop") { sfx.loops(vec![osm_audio::LoopSpec { key: (usize::MAX, 0), s, vol: 1.0, rate: 1.0 }]) }
-                pause.fail(now);
+                pause.fail(now, &ctx.opts.borrow().l("Player_PressToViewReplay"), ctx.builtin);
                 prev_buttons = win.mouse_buttons();
             }
         }
@@ -1916,6 +1925,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     if let Some(e) = j.events.last() {
         println!("{} score {} | combo {} | accuracy {:.2}% | 300:{} 100:{} 50:{} miss:{}", if fail.is_some() { "FAILED" } else { "finished" }, e.score, e.combo, j.accuracy_at(i32::MAX), e.n300, e.n100, e.n50, e.miss);
     }
+    if watch_failed && win.is_open() { let inputs = j.inputs.clone(); drop(engine); return game(win, ctx, map_path, Some(inputs)) }
     if to_rank && win.is_open() {
         // the music plays on under the ranking screen
         use osm_render::ranking::Action;
@@ -1950,9 +1960,10 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     let dark = (if o.cfg.bool("IHateHavingFun", false) { level } else { (level - 30.0).max(0.0) } / 100.0) as f32;
     drop(o);
     let bg = bm.background.as_ref().and_then(|f| std::fs::read(map_path.parent()?.join(f)).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(Arc::new);
-    // applause when more sections passed (HP ≥ 100) than failed. shortcut: one sample per break start, then the end
-    let last = j.events.last().map_or(0, |e| e.t);
-    let passes: Vec<bool> = bm.breaks.iter().filter(|b| b.0 < last).map(|b| j.hp_at(b.0) >= 100.0).chain([j.hp_at(i32::MAX) >= 100.0]).collect();
+    // applause when more sections passed (HP ≥ 100) than failed: one result per break over 2880 ms that starts after the first object
+    // and before the pass, and one at the pass
+    let (first, last) = (bm.hit_objects.first().map_or(0, |o| o.time), j.events.last().map_or(0, |e| e.t));
+    let passes: Vec<bool> = bm.breaks.iter().filter(|b| b.0 > first && b.0 < last && b.1 - b.0 > 2880).map(|b| j.hp_at(b.0) >= 100.0).chain([j.hp_at(i32::MAX) >= 100.0]).collect();
     let applause = passes.iter().filter(|&&p| p).count() > passes.iter().filter(|&&p| !p).count();
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     // local rank (dry run): 1 + local scores of this map (same mode) scoring at least as much; −1 from 250 on.

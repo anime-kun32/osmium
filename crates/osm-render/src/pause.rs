@@ -12,7 +12,8 @@
 //! Fail menu (with the failed flag): same black quad and Retry / Back, no overlay and no Continue; `fail-background`
 //! (depth 0.985, between the quad and the buttons) scaled to the full height (768 / its height) fades in over 600 ms. ↓ first selects Retry and the
 //! arrows only toggle Retry / Back; Enter without a selection does nothing; Esc goes back to song select (no click sound).
-//! shortcut: the "Press F1 to view replay / Press F2 to save replay" text (pText 16 at (10, 10)) is not drawn, neither key is ported.
+//! The fail menu also shows "Press F1 to view replay\nPress F2 to save replay" (text 16, bold, shadowed, white, at (10, 10)); F1 watches the
+//! failed play as a replay (osmium `game`). shortcut: F2 (export the .osr to Replays/) is not ported: there is no .osr writer yet.
 use crate::draw::{Canvas, Cmd};
 use crate::skinned::{ease_out, Sp};
 use osm_assets::SkinLookup;
@@ -44,6 +45,8 @@ pub struct Pause {
     flashes: Vec<(usize, f32, f64)>,
     /// resume cursor in window px, its hover (hovered, since)
     at: (f32, f32), cur_hover: (bool, f64),
+    /// the fail menu's replay hint (text, bold font) and its lines rendered for a window height
+    hint: Option<(String, fontdue::Font)>, hint_lines: std::cell::RefCell<Option<(usize, Vec<Arc<osm_assets::Image>>, f32)>>,
 }
 
 fn ease_in(x: f32) -> f32 { x.clamp(0.0, 1.0).powi(2) }
@@ -57,7 +60,7 @@ impl Pause {
         let cursor = skin.find_in("cursor", osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         Self { overlay: get("pause-overlay"), fail_bg: get("fail-background"), failed: false, buttons: [get("pause-continue"), get("pause-retry"), get("pause-back")], arrow, cursor, unpause: get("unpause"),
             state: State::Hidden, since: f64::MIN, bg_from: 0.0, dim: if osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref()).new_style() { 0.8 } else { 0.95 },
-            hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN) }
+            hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN), hint: None, hint_lines: Default::default() }
     }
 
     /// The game is frozen (paused or waiting for the resume click).
@@ -84,9 +87,12 @@ impl Pause {
         self.hover = [(false, f64::MIN); 3];
     }
 
-    /// The fail menu at `now` (once the fail animation ended).
-    pub fn fail(&mut self, now: f64) {
+    /// The fail menu at `now` (once the fail animation ended). `view_replay`: the localised "Press F1 to view replay";
+    /// `builtin`: where the bold text face comes from.
+    pub fn fail(&mut self, now: f64, view_replay: &str, builtin: &[&osm_assets::Resources]) {
         self.failed = true;
+        self.hint = builtin.iter().find_map(|r| r.bytes("Aller_Bd")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())
+            .map(|f| (format!("{view_replay}\nPress F2 to save replay"), f));
         self.bg_from = self.bg_alpha(now);
         (self.state, self.since, self.sel) = (State::Paused, now, None);
         self.hover = [(false, f64::MIN); 3];
@@ -230,7 +236,29 @@ impl Pause {
             quad(cv, a, w / 2.0 + (-170.0 - off) * r, y, 0.8, *tint, al, false, false);
             quad(cv, a, w / 2.0 + (170.0 + off) * r, y, 0.8, *tint, al, false, true);
         }
+        // the replay hint: 16 pt text (× H/768 pt, ×96/72 px), its shadow two black copies at alpha 100/255 offset (∓d, +d), d = clamp(pt/14, 0.5, 1)
+        if let Some((text, font)) = self.hint.as_ref().filter(|_| self.failed && self.state == State::Paused) {
+            let pt = 16.0 * h / 768.0;
+            let px = pt * 96.0 / 72.0;
+            let mut cache = self.hint_lines.borrow_mut();
+            if cache.as_ref().map_or(true, |c| c.0 != cv.h) {
+                let lines = text.split('\n').filter_map(|l| crate::select::text_image(font, l, px).map(Arc::new)).collect();
+                *cache = Some((cv.h, lines, font.horizontal_line_metrics(px).map_or(px * 1.2, |m| m.new_line_size)));
+            }
+            let (_, lines, step) = cache.as_ref().unwrap();
+            let d = (pt / 14.0).clamp(0.5, 1.0);
+            for (i, img) in lines.iter().enumerate() {
+                let (x, y) = (10.0 * r, 10.0 * r + i as f32 * step);
+                let (iw, ih) = (img.w as f32, img.h as f32);
+                for (dx, dy, tint, a) in [(-d, d, [0.0; 3], 100.0 / 255.0), (d, d, [0.0; 3], 100.0 / 255.0), (0.0, 0.0, [1.0; 3], 1.0)] {
+                    cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: x + dx + iw / 2.0, cy: y + dy + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: a, additive: false });
+                }
+            }
+        }
     }
+
+    /// The fail menu is up (F1 views the replay).
+    pub fn failed_menu(&self) -> bool { self.failed && self.state == State::Paused }
 }
 
 #[cfg(test)]
@@ -239,7 +267,7 @@ mod tests {
 
     fn bare() -> Pause {
         Pause { overlay: None, fail_bg: None, failed: false, buttons: [None, None, None], arrow: None, cursor: None, unpause: None, state: State::Hidden, since: f64::MIN, bg_from: 0.0, dim: 0.8,
-            hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN) }
+            hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN), hint: None, hint_lines: Default::default() }
     }
 
     #[test]
@@ -262,7 +290,7 @@ mod tests {
     #[test]
     fn fail_menu_has_no_continue() {
         let (mut p, size) = (bare(), (640, 480));
-        p.fail(0.0);
+        p.fail(0.0, "Press F1 to view replay", &[]);
         // Enter without a selection does nothing; ↓ selects Retry, ↓ / ↑ toggle Retry and Back
         assert_eq!(p.update(10.0, (0.0, 0.0), false, &['\n'], size, true).1, Action::None);
         p.update(20.0, (0.0, 0.0), false, &['d'], size, true);
