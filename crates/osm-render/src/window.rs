@@ -16,6 +16,8 @@ struct Gl { ctx: PossiblyCurrentContext, surface: Surface<WindowSurface>, window
 struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glow::Context>, err: Option<String>, closed: bool, close_req: bool, mouse: (f32, f32), buttons: HashSet<MouseButton>, clicked: Vec<MouseButton>, keys: HashSet<KeyCode>, pressed: Vec<KeyCode>,
     /// auto-repeat presses (held keys), and wheel notches (+ = up) seen by the last `update`
     repeated: Vec<KeyCode>, wheel: f32,
+    /// files dropped on the window, until taken (`take_dropped`)
+    dropped: Vec<std::path::PathBuf>,
     /// touchpad scroll (pixels) not yet worth a whole notch; kept across frames
     wheel_px: f32,
     /// text typed this frame (key presses and repeats with printable text)
@@ -235,6 +237,7 @@ impl ApplicationHandler for State {
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
         match ev {
             WindowEvent::CloseRequested => (self.closed, self.close_req) = (true, true),
+            WindowEvent::DroppedFile(p) => self.dropped.push(p),
             // the OS drops the grab when focus leaves; take it back on return (Wayland also needs pointer focus first). The raw cursor
             // restarts from the OS pointer (stable's handler is re-seeded from it).
             WindowEvent::Focused(true) | WindowEvent::CursorEntered { .. } => {
@@ -349,6 +352,9 @@ impl Window {
     }
 
     pub fn is_open(&self) -> bool { !self.st.closed }
+    /// Files dropped on the window (stable's `DragDrop` handler) since the last call; `push_dropped` queues more.
+    pub fn take_dropped(&mut self) -> Vec<std::path::PathBuf> { std::mem::take(&mut self.st.dropped) }
+    pub fn push_dropped(&mut self, p: std::path::PathBuf) { self.st.dropped.push(p) }
     /// A close request (X / Alt+F4) not taken yet: clears it and reopens the window, for callers that run stable's exit sequence instead
     /// (stable's close handler cancels FormClosing outside Exit mode).
     pub fn take_close_request(&mut self) -> bool { std::mem::take(&mut self.st.close_req) && { self.st.closed = false; true } }

@@ -69,6 +69,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: RefCell<
     /// the last play was left by the pause / fail menu's Retry (the drawer then opens without sliding); a tooltip from the play screen
     visual: RefCell<std::collections::HashMap<PathBuf, osm_render::visual::Settings>>, retry_from_play: std::cell::Cell<bool>, play_tip: RefCell<Option<String>>,
     scan: std::cell::Cell<Option<std::thread::JoinHandle<Vec<Vec<osm_render::select::Diff>>>>>,
+    /// the Songs/ watcher; song select imports before it opens; leave song select to reopen it (F5, a drop)
+    watch: osm_assets::import::Watch, import_pending: std::cell::Cell<bool>, reimport: std::cell::Cell<bool>,
     /// cursor ripples (spawn ms of `t0`, window px); the drawn cursor history's clock last frame; set by the play loop each frame:
     /// (the Player's idle-cursor state, watching a replay / Auto)
     ripples: RefCell<Vec<(f64, (f32, f32))>>, ripple_clock: std::cell::Cell<Option<i32>>, ripple_play: std::cell::Cell<(bool, bool)> }
@@ -255,9 +257,86 @@ impl Ctx<'_> {
                 Failure::PathTooLong(n) => format!("File path is too long. Consider renaming the file or containing directory. \nFile: {n}"),
                 Failure::Extract(names) => names.iter().fold("Error extracting files: \n".to_string(), |s, n| s + n + "\n"),
                 Failure::Skin(n) => format!("Unable to import skin \"{n}\"."),
+                Failure::MoveTooLong(n) => { self.notes.borrow_mut().show(&format!("Error moving {n}. Path is too long."), notification::RED, 1000.0, None, now, h); continue }
+                Failure::Move(n) => format!("Error moving file {n}"),
             };
             self.notes.borrow_mut().show_default(&text, now, h);
         }
+    }
+
+    /// Song select opens with an import pending (stable's BeatmapImport mode): the loose files in Songs/
+    /// are imported, then the library is read again.
+    // shortcut: no "Checking for new files..." / "Importing {0}" screen and no full-process confirmation over 1000 maps (F5); the frame waits
+    fn import_songs(&self, win: &Window) {
+        let mut failures = Vec::new();
+        osm_assets::import::songs(&self.inst.join("Songs"), &mut failures);
+        self.watch.rebase();
+        self.import_notices(win, failures);
+        if let Some(h) = self.scan.take() { let _ = h.join(); }
+        let sort = self.opts.borrow().cfg.str("TreeSortMode2").unwrap_or("Title").to_string();
+        *self.sets.borrow_mut() = osm_render::select::scan(self.inst, &sort);
+    }
+
+    /// A change in Songs/: the next song select imports; in song select the centre box
+    /// says so for 2000 ms.
+    fn watch_songs(&self, win: &Window, in_select: bool) {
+        if !self.watch.changed() { return }
+        self.import_pending.set(true);
+        if in_select {
+            let s = self.opts.borrow().l("BeatmapManager_NewBeatmapDetected");
+            self.notice.borrow_mut().show(&s, 2000.0, self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+        }
+    }
+
+    /// Files opened / dropped, all taken as the first one's type. Beatmap packages move into Songs/ and song
+    /// select (re)opens to import them; the first skin that imports is selected and the options open at its section, in the menu.
+    // shortcut: replays (.osr) and audio files (→ a new map in the editor) are ignored: no replay loading from files, no editor
+    fn open_files(&self, win: &Window, files: &[PathBuf]) -> Goto {
+        use osm_assets::import::{self, Failure};
+        let Some(first) = files.first() else { return Goto::Stay };
+        let (now, h) = (self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+        let ext = first.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let mut failures = vec![];
+        let to = match ext.as_str() {
+            "osz" | "osz2" | "zip" => {
+                let mut to = Goto::Select;
+                for f in files {
+                    match import::take_package(&self.inst.join("Songs"), f, ext == "osz2") {
+                        Ok(()) => self.import_pending.set(true),
+                        // a failed move ends it (a message box in stable)
+                        Err(e) => { let stop = matches!(e, Failure::Move(_)); failures.push(e); if stop { to = Goto::Stay; break } }
+                    }
+                }
+                to
+            }
+            "osk" => {
+                let mut to = Goto::Stay;
+                for f in files {
+                    match import::osk(&self.inst.join("Skins"), f) {
+                        Ok(name) => {
+                            let mut o = self.opts.borrow_mut();
+                            o.refresh_skins();
+                            o.cfg.set("Skin", name);
+                            // (the screens' per-frame `reskin` loads it)
+                            o.show_skin_section(now);
+                            to = Goto::Menu;
+                            break;
+                        }
+                        Err(e) => failures.push(e),
+                    }
+                }
+                to
+            }
+            "osr" | "mp3" | "ogg" => Goto::Stay,
+            "png" | "jpg" | "jpeg" | "avi" | "flv" | "mp4" | "m4v" | "mpg" | "wmv" => { self.notes.borrow_mut().show_default(&self.opts.borrow().l("General_File_EnterEditor"), now, h); Goto::Stay }
+            _ => {
+                let p = first.to_string_lossy();
+                if !p.starts_with('-') && p.contains('.') { self.notes.borrow_mut().show_default(&format!("{} ({p})", self.opts.borrow().l("General_File_UnknownType")), now, h) }
+                Goto::Stay
+            }
+        };
+        self.import_notices(win, failures);
+        to
     }
 
     /// Player load: audio failure, the DisableMouseButtons reminder (once), music or master volume at 0.
@@ -384,6 +463,8 @@ fn main() {
     if a.is_empty() { return eprintln!("usage: osmium <install-dir> [map.osu] [w h]\n       osmium --frame|--skinned|--menu|--video ... (see src/bin/osmium/view.rs)") }
     osm_render::skinned::use_game_clock();
     let map = a.get(1).filter(|s| s.ends_with(".osu")).cloned();
+    // any other file goes through the open-file handler, as a drop on the menu (stable: on the start-up argument, its mode replaces the intro)
+    let open = a.get(1).filter(|s| !s.ends_with(".osu") && s.parse::<usize>().is_err()).map(PathBuf::from);
     let nums: Vec<usize> = a.iter().skip(1).filter_map(|s| s.parse().ok()).collect();
     let inst = Path::new(&a[0]);
     // packed beatmaps / skins in the install, before the cfg's skin and the library scan look at the folders
@@ -408,13 +489,15 @@ fn main() {
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN),
         sets: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(),
+        watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: Default::default(), reimport: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(UI_SOUNDS);
     let mut win = Window::new("osu!", w, h, fullscreen, &builtin).expect("window");
     ctx.import_notices(&win, import_failures);
+    if let Some(p) = &open { win.push_dropped(p.clone()) }
     if let Some(m) = map { while game(&mut win, &ctx, Path::new(&m), None) {} } else {
-        let (mut last, mut intro) = (None, true);
+        let (mut last, mut intro) = (None, open.is_none());
         while let Some(m) = run_menu(&mut win, &ctx, last.take(), std::mem::take(&mut intro)) {
             while game(&mut win, &ctx, &m, None) {}
             last = Some(m);
@@ -435,6 +518,10 @@ const UI_SOUNDS: &[&str] = &["welcome", "seeya", "menuhit", "menuclick", "menuba
 fn skin_dir(inst: &Path, cfg: &options::Cfg) -> Option<PathBuf> {
     cfg.str("Skin").filter(|n| *n != "Default" && !n.is_empty()).map(|n| inst.join("Skins").join(n)).filter(|d| d.is_dir())
 }
+
+/// Where a screen goes after `Ctx::open_files` (stable's returned `OsuModes`): nowhere, song select (re-entered when open), the menu.
+#[derive(PartialEq)]
+enum Goto { Stay, Select, Menu }
 
 /// 2 idle, 1 fading in, 0 fading out, 3 faded out (screen change due)
 #[derive(Clone, Copy, PartialEq)]
@@ -523,6 +610,9 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         let (w, h) = win.get_size();
         if w == 0 || h == 0 { std::thread::sleep(Duration::from_millis(16)); continue }
         if let Some(p) = m.cursor_warp(now, (w, h)) { win.set_mouse_pos(p) }
+        ctx.watch_songs(win, false);
+        let dropped = win.take_dropped();
+        if ctx.open_files(win, &dropped) == Goto::Select && !ctx.fading_out() { ctx.fade_out(false) }
         let mouse = win.get_mouse_pos();
         ctx.opts.borrow_mut().beat = music_beat(track.as_ref(), engine.as_ref());
         let taken = ctx.volume(win, volume::Mode::Menu, &sfx, bank);
@@ -622,8 +712,12 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         }
         if ctx.faded() { open_select = true }
         if std::mem::take(&mut open_select) {
-            if let Some(h) = ctx.scan.take() { *ctx.sets.borrow_mut() = h.join().unwrap_or_default() }
-            if let Some(p) = run_select(win, ctx, &mut ctx.sets.borrow_mut(), &play, &sfx, bank, t0, &mut track, &mut engine, &mut paused, &mut loader, !std::mem::take(&mut after_play)) { return Some(p) }
+            loop {
+                if let Some(h) = ctx.scan.take() { *ctx.sets.borrow_mut() = h.join().unwrap_or_default() }
+                if ctx.import_pending.take() { ctx.import_songs(win) }
+                if let Some(p) = run_select(win, ctx, &mut ctx.sets.borrow_mut(), &play, &sfx, bank, t0, &mut track, &mut engine, &mut paused, &mut loader, !std::mem::take(&mut after_play)) { return Some(p) }
+                if !ctx.reimport.take() || ctx.exiting.get() || !win.is_open() { break }
+            }
             if ctx.exiting.get() || !win.is_open() { return None }
             close_options(ctx);
             m.reenter(t0.elapsed().as_secs_f64() * 1000.0);
@@ -711,6 +805,11 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         // typing goes to the search box (not with Ctrl held: Ctrl+O and friends)
         let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
         if !ctx.opts_took.get() && !ctrl && leaving.is_none() { sel.search_input(now, win.typed(), win.is_key_pressed(Key::Backspace) || win.key_repeats(Key::Backspace) > 0) }
+        ctx.watch_songs(win, true);
+        // F5 and dropped beatmaps re-enter song select through the import; a dropped skin goes to the menu
+        let dropped = win.take_dropped();
+        let goto = if leaving.is_none() && !ctx.opts_took.get() && win.is_key_pressed(Key::F5) { ctx.import_pending.set(true); Goto::Select } else { ctx.open_files(win, &dropped) };
+        if goto != Goto::Stay && leaving.is_none() { ctx.reimport.set(goto == Goto::Select); leaving = Some(None); ctx.fade_out(false) }
         let mut keys = vec![];
         for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd'), (Key::ArrowLeft, 'l'), (Key::ArrowRight, 'r'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Escape, '\x1b'), (Key::F1, '\u{F001}'), (Key::F2, '\u{F002}'), (Key::F3, '\u{F003}')] { if win.is_key_pressed(k) { keys.push(c) } }
         // arrows the volume overlay used are not song-select navigation

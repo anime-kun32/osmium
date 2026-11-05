@@ -5,6 +5,8 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 
 /// A failure stable reports as a notification (default overload).
 #[derive(Debug, PartialEq)]
@@ -19,6 +21,10 @@ pub enum Failure {
     Extract(Vec<String>),
     /// "Unable to import skin \"{0}\"."
     Skin(String),
+    /// a dropped package: "Error moving {0}. Path is too long." (Red, 1000 ms)
+    MoveTooLong(String),
+    /// a dropped package: "Error moving file {0}" (a message box in stable)
+    Move(String),
 }
 
 /// Handles every loose file in the Songs folder. Returns whether anything was imported.
@@ -108,38 +114,88 @@ fn sanitise(s: &str) -> String {
     s.chars().filter(|&c| !matches!(c, '"' | '<' | '>' | '|' | ':' | '*' | '?' | '\\' | '/' | '.' | '\0'..='\x1f')).collect()
 }
 
-/// The `.osk` handler: extract to the temp folder, merge into Skins/<name>, delete the archive, then lift a nested
-/// folder up while the skin folder has no files (at most 5 times).
+/// Every `.osk` in Skins/ through the `.osk` handler (`osk`).
 pub fn skins(skins: &Path, out: &mut Vec<Failure>) -> bool {
     let Ok(rd) = fs::read_dir(skins) else { return false };
     let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("osk"))).collect();
     files.sort();
-    for osk in &files {
-        let name = osk.file_stem().unwrap().to_string_lossy().into_owned();
-        let tmp = std::env::temp_dir().join("osu!").join(&name);
-        let dest = skins.join(&name);
-        let r = (|| -> io::Result<()> {
-            fs::create_dir_all(&tmp)?;
-            let mut bad = Vec::new();
-            unzip(osk, &tmp, &mut bad)?;
-            // FastZip without failure handlers throws on the first bad entry
-            if !bad.is_empty() { return Err(io::ErrorKind::InvalidData.into()) }
-            move_dir(&tmp, &dest)?;
-            fs::remove_file(osk)?;
-            for _ in 0..5 {
-                if fs::read_dir(&dest)?.flatten().any(|e| e.path().is_file()) { break }
-                let mut sub: Vec<PathBuf> = fs::read_dir(&dest)?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-                sub.sort();
-                move_dir(sub.first().ok_or(io::ErrorKind::NotFound)?, &dest)?;
-            }
-            Ok(())
-        })();
-        if r.is_err() {
-            let _ = fs::remove_dir_all(&tmp);
-            out.push(Failure::Skin(osk.file_name().unwrap().to_string_lossy().into_owned()));
-        }
-    }
+    for f in &files { if let Err(e) = osk(skins, f) { out.push(e) } }
     !files.is_empty()
+}
+
+/// The `.osk` handler (type 10): move it into Skins/, extract to the temp folder, merge into Skins/<name>, delete the archive,
+/// then lift a nested folder up while the skin folder has no files (at most 5 times). Returns the skin's folder name.
+pub fn osk(skins: &Path, file: &Path) -> Result<String, Failure> {
+    let file_name = file.file_name().unwrap().to_string_lossy().into_owned();
+    let name = file.file_stem().unwrap().to_string_lossy().into_owned();
+    let tmp = std::env::temp_dir().join("osu!").join(&name);
+    let (dest, osk) = (skins.join(&name), skins.join(&file_name));
+    let r = (|| -> io::Result<()> {
+        move_file(file, &osk);
+        fs::create_dir_all(&tmp)?;
+        let mut bad = Vec::new();
+        unzip(&osk, &tmp, &mut bad)?;
+        // FastZip without failure handlers throws on the first bad entry
+        if !bad.is_empty() { return Err(io::ErrorKind::InvalidData.into()) }
+        move_dir(&tmp, &dest)?;
+        fs::remove_file(&osk)?;
+        for _ in 0..5 {
+            if fs::read_dir(&dest)?.flatten().any(|e| e.path().is_file()) { break }
+            let mut sub: Vec<PathBuf> = fs::read_dir(&dest)?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            sub.sort();
+            move_dir(sub.first().ok_or(io::ErrorKind::NotFound)?, &dest)?;
+        }
+        Ok(())
+    })();
+    r.map(|_| name).map_err(|_| { let _ = fs::remove_dir_all(&tmp); Failure::Skin(file_name) })
+}
+
+/// The `.osz` / `.osz2` / `.zip` drop (types 1, 2, 4): moves the file into Songs/ for the next import; a name that would
+/// pass stable's 248-character budget is cut (keeping the extension), or refused when that leaves ≤ 4 (osz2: 5) characters.
+pub fn take_package(songs: &Path, file: &Path, osz2: bool) -> Result<(), Failure> {
+    let name = file.file_name().unwrap().to_string_lossy().into_owned();
+    let base = std::path::absolute(songs).unwrap_or(songs.to_path_buf()).to_string_lossy().encode_utf16().count();
+    let len = name.encode_utf16().count();
+    let mut to = name.clone();
+    if base + len > 248 {
+        let keep = len - (base + len - 248);
+        if keep <= if osz2 { 5 } else { 4 } { return Err(Failure::MoveTooLong(name)) }
+        let ext = file.extension().map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
+        to = String::from_utf16_lossy(&name.encode_utf16().take(keep).collect::<Vec<_>>()) + &ext;
+    }
+    if move_file(file, &songs.join(&to)) { Ok(()) } else { Err(Failure::Move(to)) }
+}
+
+/// Stable's Songs `FileSystemWatcher` (created / deleted / renamed, subfolders included), polled once a second on a
+/// thread: a file appearing or going away bumps its folder's mtime, so the snapshot is the mtimes of Songs/ and its folders ("_tmp" ignored).
+// shortcut: one folder level deep (stable watches the whole tree), deeper changes go unnoticed; upgrade with OS notifications if needed
+pub struct Watch { songs: PathBuf, changed: Arc<AtomicBool>, base: Arc<Mutex<Snapshot>> }
+
+type Snapshot = Vec<(PathBuf, Option<std::time::SystemTime>)>;
+
+fn snapshot(songs: &Path) -> Snapshot {
+    let mut v: Snapshot = std::iter::once(songs.to_path_buf()).chain(fs::read_dir(songs).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()))
+        .filter(|p| !p.to_string_lossy().contains("_tmp")).map(|p| { let t = fs::metadata(&p).and_then(|m| m.modified()).ok(); (p, t) }).collect();
+    v.sort();
+    v
+}
+
+impl Watch {
+    pub fn start(songs: PathBuf) -> Self {
+        let (changed, base) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(snapshot(&songs))));
+        let (c, b, dir) = (changed.clone(), base.clone(), songs.clone());
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let now = snapshot(&dir);
+            let mut base = b.lock().unwrap();
+            if now != *base { c.store(true, Relaxed); *base = now }
+        });
+        Self { songs, changed, base }
+    }
+    /// Something in Songs/ changed since the last call.
+    pub fn changed(&self) -> bool { self.changed.swap(false, Relaxed) }
+    /// After an import: the current state is the baseline (stable turns the watcher off while it imports).
+    pub fn rebase(&self) { *self.base.lock().unwrap() = snapshot(&self.songs); self.changed.store(false, Relaxed) }
 }
 
 fn move_file(src: &Path, dst: &Path) -> bool {
@@ -161,7 +217,7 @@ fn move_dir(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 /// FastZip `ExtractZip(file, dir, ".*")`: an unreadable archive is an error; a bad entry is pushed to `bad` and skipped.
-// shortcut: no zip64 / encryption, names without the UTF-8 flag are read as UTF-8 (stable: the system code page); upgrade if such archives turn up
+/// Names without the UTF-8 flag are code page 437 (SharpZipLib's default: the OEM code page, 437 on English Windows).
 fn unzip(zip: &Path, dest: &Path, bad: &mut Vec<String>) -> io::Result<()> {
     let mut f = File::open(zip)?;
     let len = f.seek(SeekFrom::End(0))?;
@@ -170,19 +226,41 @@ fn unzip(zip: &Path, dest: &Path, bad: &mut Vec<String>) -> io::Result<()> {
     let mut tail = vec![0; tail_len as usize];
     f.read_exact(&mut tail)?;
     let eocd = (0..tail.len().saturating_sub(21)).rev().find(|&i| tail[i..i + 4] == [0x50, 0x4b, 5, 6]).ok_or(io::ErrorKind::InvalidData)?;
-    let (u16_at, u32_at) = (|b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as usize, |b: &[u8], i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) as u64);
-    let (count, cd_size, cd_off) = (u16_at(&tail, eocd + 10), u32_at(&tail, eocd + 12), u32_at(&tail, eocd + 16));
+    let (u16_at, u32_at, u64_at) = (|b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as usize, |b: &[u8], i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) as u64,
+        |b: &[u8], i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap()));
+    let (mut count, mut cd_size, mut cd_off) = (u16_at(&tail, eocd + 10) as u64, u32_at(&tail, eocd + 12), u32_at(&tail, eocd + 16));
+    // zip64: the locator just before the end record points at the zip64 end record
+    if eocd >= 20 && tail[eocd - 20..eocd - 16] == [0x50, 0x4b, 6, 7] {
+        let mut z = [0; 56];
+        f.seek(SeekFrom::Start(u64_at(&tail, eocd - 12)))?;
+        f.read_exact(&mut z)?;
+        if z[..4] != [0x50, 0x4b, 6, 6] { return Err(io::ErrorKind::InvalidData.into()) }
+        (count, cd_size, cd_off) = (u64_at(&z, 32), u64_at(&z, 40), u64_at(&z, 48));
+    }
     f.seek(SeekFrom::Start(cd_off))?;
-    let mut cd = vec![0; cd_size as usize];
+    let mut cd = vec![0; usize::try_from(cd_size).map_err(|_| io::ErrorKind::InvalidData)?];
     f.read_exact(&mut cd)?;
     fs::create_dir_all(dest)?;
     let mut i = 0;
     for _ in 0..count {
         if cd.len() < i + 46 || cd[i..i + 4] != [0x50, 0x4b, 1, 2] { return Err(io::ErrorKind::InvalidData.into()) }
-        let (flags, method, crc, csize, name_len) = (u16_at(&cd, i + 8), u16_at(&cd, i + 10), u32_at(&cd, i + 16) as u32, u32_at(&cd, i + 20), u16_at(&cd, i + 28));
-        let local = u32_at(&cd, i + 42);
-        let name = String::from_utf8_lossy(cd.get(i + 46..i + 46 + name_len).ok_or(io::ErrorKind::InvalidData)?).replace('\\', "/");
-        i += 46 + name_len + u16_at(&cd, i + 30) + u16_at(&cd, i + 32);
+        let (flags, method, crc, mut csize, name_len, extra_len) = (u16_at(&cd, i + 8), u16_at(&cd, i + 10), u32_at(&cd, i + 16) as u32, u32_at(&cd, i + 20), u16_at(&cd, i + 28), u16_at(&cd, i + 30));
+        let (usize_32, mut local) = (u32_at(&cd, i + 24), u32_at(&cd, i + 42));
+        let raw_name = cd.get(i + 46..i + 46 + name_len).ok_or(io::ErrorKind::InvalidData)?;
+        let name = if flags & 0x800 != 0 { String::from_utf8_lossy(raw_name).into_owned() } else { raw_name.iter().map(|&b| cp437(b)).collect() }.replace('\\', "/");
+        // zip64 extra field (0x0001): the 64-bit values of the fields saturated at 0xFFFFFFFF, in order
+        let mut extra = cd.get(i + 46 + name_len..i + 46 + name_len + extra_len).ok_or(io::ErrorKind::InvalidData)?;
+        while extra.len() >= 4 {
+            let (id, n) = (u16_at(extra, 0), u16_at(extra, 2).min(extra.len() - 4));
+            if id == 1 {
+                let mut v = extra[4..4 + n].chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap()));
+                if usize_32 == 0xFFFF_FFFF { v.next(); }
+                if csize == 0xFFFF_FFFF { csize = v.next().unwrap_or(csize) }
+                if local == 0xFFFF_FFFF { local = v.next().unwrap_or(local) }
+            }
+            extra = &extra[4 + n..];
+        }
+        i += 46 + name_len + extra_len + u16_at(&cd, i + 32);
         // never write outside `dest`
         let parts: Vec<&str> = name.split('/').filter(|s| !s.is_empty() && *s != ".").collect();
         if parts.iter().any(|s| *s == ".." || s.contains(':')) { bad.push(name); continue }
@@ -212,12 +290,21 @@ fn unzip(zip: &Path, dest: &Path, bad: &mut Vec<String>) -> io::Result<()> {
     Ok(())
 }
 
+/// IBM code page 437
+fn cp437(b: u8) -> char {
+    const HIGH: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
+    if b < 0x80 { b as char } else { HIGH.chars().nth(b as usize - 0x80).unwrap() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// a stored + a deflated entry, built by hand
-    fn zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
+    fn zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> { build(entries, false) }
+
+    /// `z64`: every central size / offset saturated with a zip64 extra field, and the zip64 end records
+    fn build(entries: &[(&str, &[u8], bool)], z64: bool) -> Vec<u8> {
         use std::io::Write;
         let (mut out, mut cd) = (Vec::new(), Vec::new());
         for &(name, data, deflate) in entries {
@@ -226,15 +313,40 @@ mod tests {
             c.update(data);
             let method: u16 = if deflate { 8 } else { 0 };
             let off = out.len() as u32;
-            let common = |v: &mut Vec<u8>| { v.extend(method.to_le_bytes()); v.extend([0; 4]); v.extend(c.sum().to_le_bytes()); v.extend((body.len() as u32).to_le_bytes()); v.extend((data.len() as u32).to_le_bytes()); v.extend((name.len() as u16).to_le_bytes()); v.extend([0; 2]); };
-            out.extend([0x50, 0x4b, 3, 4, 20, 0, 0, 0]); common(&mut out); out.extend(name.as_bytes()); out.extend(&body);
-            cd.extend([0x50, 0x4b, 1, 2, 20, 0, 20, 0, 0, 0]); common(&mut cd); cd.extend([0; 10]); cd.extend(off.to_le_bytes()); cd.extend(name.as_bytes());
+            let sat = |v: u32| if z64 { u32::MAX } else { v };
+            let common = |v: &mut Vec<u8>, central: bool, extra: u16| { v.extend(method.to_le_bytes()); v.extend([0; 4]); v.extend(c.sum().to_le_bytes());
+                for x in [body.len() as u32, data.len() as u32] { v.extend((if central { sat(x) } else { x }).to_le_bytes()) } v.extend((name.len() as u16).to_le_bytes()); v.extend(extra.to_le_bytes()); };
+            out.extend([0x50, 0x4b, 3, 4, 20, 0, 0, 0]); common(&mut out, false, 0); out.extend(name.as_bytes()); out.extend(&body);
+            cd.extend([0x50, 0x4b, 1, 2, 20, 0, 20, 0, 0, 0]); common(&mut cd, true, if z64 { 28 } else { 0 }); cd.extend([0; 10]); cd.extend(sat(off).to_le_bytes()); cd.extend(name.as_bytes());
+            if z64 { cd.extend([1, 0, 24, 0]); for x in [data.len(), body.len(), off as usize] { cd.extend((x as u64).to_le_bytes()) } }
         }
-        let (off, n) = (out.len() as u32, entries.len() as u16);
+        let (off, n) = (out.len() as u64, entries.len() as u64);
         out.extend(&cd);
-        out.extend([0x50, 0x4b, 5, 6, 0, 0, 0, 0]); out.extend(n.to_le_bytes()); out.extend(n.to_le_bytes());
-        out.extend((cd.len() as u32).to_le_bytes()); out.extend(off.to_le_bytes()); out.extend([0; 2]);
+        if z64 {
+            let at = out.len() as u64;
+            out.extend([0x50, 0x4b, 6, 6]); out.extend(44u64.to_le_bytes()); out.extend([45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            for x in [n, n, cd.len() as u64, off] { out.extend(x.to_le_bytes()) }
+            out.extend([0x50, 0x4b, 6, 7, 0, 0, 0, 0]); out.extend(at.to_le_bytes()); out.extend(1u32.to_le_bytes());
+        }
+        let (n16, sat32) = (if z64 { u16::MAX } else { n as u16 }, |v: u64| if z64 { u32::MAX } else { v as u32 });
+        out.extend([0x50, 0x4b, 5, 6, 0, 0, 0, 0]); out.extend(n16.to_le_bytes()); out.extend(n16.to_le_bytes());
+        out.extend(sat32(cd.len() as u64).to_le_bytes()); out.extend(sat32(off).to_le_bytes()); out.extend([0; 2]);
         out
+    }
+
+    #[test]
+    fn zip64_and_cp437() {
+        let dir = std::env::temp_dir().join(format!("osm-zip64-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.zip"), build(&[("x.osu", b"hello hello hello", true), ("caf\u{e9}.mp3", b"m", false)], true)).unwrap();
+        let mut bad = vec![];
+        unzip(&dir.join("a.zip"), &dir.join("out"), &mut bad).unwrap();
+        assert!(bad.is_empty());
+        assert_eq!(fs::read(dir.join("out/x.osu")).unwrap(), b"hello hello hello");
+        // no UTF-8 flag: the name's bytes are code page 437 (é = 0x82), here they were written as UTF-8 (C3 A9 = ├⌐)
+        assert!(dir.join("out/caf\u{251c}\u{2310}.mp3").is_file());
+        assert_eq!(cp437(0x82), 'é');
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -254,6 +366,25 @@ mod tests {
         assert!(sd.join("Failed/bad.osz").is_file());
         assert_eq!(out[..2], [Failure::Extract(vec!["../evil".into()]), Failure::Corrupt("bad.osz".into())]);
         assert!(kd.join("My Skin/skin.ini").is_file() && !kd.join("My Skin.osk").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn watch_and_take_package() {
+        let root = std::env::temp_dir().join(format!("osm-watch-test-{}", std::process::id()));
+        let songs = root.join("Songs");
+        fs::create_dir_all(&songs).unwrap();
+        let w = Watch::start(songs.clone());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        fs::write(root.join("x.osz"), b"z").unwrap();
+        take_package(&songs, &root.join("x.osz"), false).unwrap();
+        assert!(songs.join("x.osz").is_file() && !root.join("x.osz").exists());
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert!(w.changed() && !w.changed());
+        w.rebase();
+        fs::create_dir(songs.join("new")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert!(w.changed());
         fs::remove_dir_all(&root).unwrap();
     }
 }
