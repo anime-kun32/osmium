@@ -130,6 +130,8 @@ impl Ctx<'_> {
     }
     /// Leaving the screen: the overlay rises from where it is; the caller keeps running the old screen until `faded`.
     fn fade_out(&self, from_play: bool) { let (v, _, t) = self.fade.get(); self.fade.set((v, Fade::Out, t)); self.leaving_play.set(from_play) }
+    /// The screen darkens to `level` (percent) at once and fades back in (the intro skip's flash).
+    fn flash(&self, level: f64) { let (_, _, t) = self.fade.get(); self.fade.set((level, Fade::In, t)) }
     /// The Exit transition over the current screen: the overlay rises 0.6 per 60 fps frame, music volume
     /// (1 − v)³, window opacity min(1, 3 − 3v) (in `present`); the caller plays "seeya" and quits once `faded`.
     fn start_exit(&self) { self.exiting.set(true); self.mark_exit(); self.fade_out(false) }
@@ -473,6 +475,13 @@ impl Ctx<'_> {
         if st == Fade::Done && self.resizing.replace(false) { (v, st) = (140.0, Fade::In) }
         self.fade.set((v, st, now));
         if v > 0.0 { cv.rect(0.0, 0.0, cv.w as f32, cv.h as f32, [0.0; 3], (v.min(100.0) / 100.0) as f32, false) }
+        // with Shaders, a fade in progress also blurs the frame (the bloom renderer at 0.004, alpha = the level; it takes over the
+        // renderer's settings for that frame)
+        if (st != Fade::Idle || v > 0.0) && self.opts.borrow().cfg.bool("Shaders", false) {
+            cv.cmds.retain(|c| !matches!(c, osm_render::draw::Cmd::Bloom { .. }));
+            self.bloom.take();
+            cv.cmds.push(osm_render::draw::Cmd::Bloom { mag: 0.004, alpha: (v.clamp(0.0, 100.0) / 100.0) as f32, redtint: 0.0, additive: false });
+        }
         if let Some((mag, alpha)) = self.bloom.take() { cv.cmds.push(osm_render::draw::Cmd::Bloom { mag, alpha, redtint: 0.0, additive: true }) }
         win.present(&cv);
     }
@@ -1235,6 +1244,29 @@ impl Fail {
     }
 }
 
+/// The epilepsy warning (`EpilepsyWarning: 1`, not on a retry): the built-in `epilepsy` sprite at the screen centre in the Player's
+/// metadata layer, fading in over 200 ms as the Player starts and out over [3000, 3400]; an intro skip fades it out over 200 ms from
+/// where it is.
+struct Epilepsy { img: Arc<osm_assets::Image>, scale: u32, start: f64, out: Option<(f64, f32)> }
+
+impl Epilepsy {
+    fn alpha(&self, now: f64) -> f32 {
+        let a = ((now - self.start) / 200.0).clamp(0.0, 1.0).min(1.0 - ((now - self.start - 3000.0) / 400.0).clamp(0.0, 1.0)) as f32;
+        self.out.map_or(a, |(t, a0)| a0 * (1.0 - ((now - t) / 200.0).clamp(0.0, 1.0) as f32))
+    }
+    fn skip(&mut self, now: f64) { if self.out.is_none() { self.out = Some((now, self.alpha(now))) } }
+    /// Inserted under the cursor, like the skip button.
+    fn draw(&self, cv: &mut osm_render::draw::Canvas, now: f64) {
+        let a = self.alpha(now);
+        if a <= 0.0 { return }
+        let k = cv.h as f32 / 480.0 * 0.625 / self.scale as f32;
+        let at = cv.cursor.unwrap_or(cv.cmds.len());
+        cv.cmds.insert(at, osm_render::draw::Cmd::Sprite { img: self.img.clone(), cx: cv.w as f32 / 2.0, cy: cv.h as f32 / 2.0, w: self.img.w as f32 * k, h: self.img.h as f32 * k,
+            ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
+        if let Some(c) = cv.cursor.as_mut() { *c += 1 }
+    }
+}
+
 /// stable's bloom renderer alpha: a static (0.2 at start-up) every bloom effect sets, so a fail fades its blur in from what the last
 /// effect left (`game`'s render thread).
 static BLOOM_ALPHA: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3E4CCCCD);
@@ -1291,7 +1323,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // the play starts at −lead-in; a long intro gets a skip button instead of being cut
     let preempt = first - session.t_start - 1;
     let song_start = osm_render::skip::song_start(&bm, preempt, sb.earliest);
-    let mut skip = osm_render::skip::target(&bm, song_start, preempt).map(|tg| osm_render::skip::Skip::new(&ctx.skin(), tg, ctx.t0.elapsed().as_secs_f64() * 1000.0));
+    let framerate = ctx.sprites().ini.get("General", "AnimationFramerate").and_then(|v| v.trim().parse().ok());
+    let mut skip = osm_render::skip::target(&bm, song_start, preempt).map(|tg| osm_render::skip::Skip::new(&ctx.skin(), framerate, tg, ctx.t0.elapsed().as_secs_f64() * 1000.0));
+    // outro skip: offered, used
+    let mut outro_skip = (false, false);
     let song_start = song_start as f64;
     // the Player loads in the background while song select's outro plays: music, storyboard samples and textures on threads,
     // the song waits for all three. Opening them here froze the first frame 70-370 ms and ate the outro.
@@ -1423,6 +1458,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // Visual Settings (not with Cinema); it opens at load unless watching, and the song waits while it is open
     let now0 = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     let instant = ctx.retry_from_play.replace(false);
+    let mut epilepsy = (bm.general.get("EpilepsyWarning").is_some_and(|v| v.starts_with('1')) && !instant)
+        .then(|| ctx.skin().find_in("epilepsy", osm_assets::Source::Builtin)).flatten()
+        .map(|f| Epilepsy { img: Arc::new(f.img), scale: f.scale, start: now0, out: None });
     let mut visual = (mods & osm_render::modselect::CINEMA == 0).then(|| {
         let o = ctx.opts.borrow();
         let mut v = osm_render::visual::Visual::new(&ctx.skin(), ctx.builtin, o.strings(), vs, sb.has_sprites(), !sb.videos.is_empty(), o.cfg.bool("Video", true),
@@ -1666,6 +1704,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 // the playfield's cursor stays where it was; the live one goes over the pause screen
                 if let Some(c) = cv.cursor.take() { cv.cmds.truncate(c) }
                 if let Some(s) = skip.as_ref().filter(|_| !cinema) { s.draw(&mut cv, now) } // Cinema: its layer is at alpha 0
+            if let Some(e) = &epilepsy { e.draw(&mut cv, now) }
                 let from = cv.cmds.len();
                 pause.draw(&mut cv, now);
                 if let Some(v) = visual.as_mut() { osm_render::draw::fade_from(&mut cv, from, v.pause_alpha(now)); v.draw(&mut cv, now) }
@@ -1680,16 +1719,40 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             std::thread::sleep(Duration::from_millis(1));
             continue;
         }
-        if let Some(s) = skip.as_mut().filter(|_| fail.is_none() && !ctx.fading_out() && started) {
-            // no skip-button clicks under the open drawer
-            let buttons = if taken.mouse || drawer_open { 0 } else { win.mouse_buttons() };
-            let click = buttons & !prev_buttons != 0 || win.is_xna_pressed(left) || win.is_xna_pressed(right);
-            prev_buttons = buttons;
-            let key = !taken.keys && win.is_xna_pressed(ctx.opts.borrow().binds.key(SKIP));
-            if s.update(now, t, (mx, my), click, key, (w, h), (rng() % 301) as f64) {
-                // Menuhit, seek to the skip point + rand(−80, 90)
-                play_ui(&["menuhit"]);
-                let to = (s.target + (rng() % 171) as i32 - 80) as f64;
+        // outro skip: once passed (200 ms after the last object's end) with more than 3 s of storyboard left, the button comes back (only
+        // the Skip key without an intro skip button, whose sprite never got a layer)
+        if fail.is_none() && !outro_skip.0 && t > session.t_end - 300 && sb.end - t > 3000 {
+            outro_skip.0 = true;
+            if let Some(s) = skip.as_mut() { s.reopen(now) }
+        }
+        let skip_key = !taken.keys && win.is_xna_pressed(ctx.opts.borrow().binds.key(SKIP));
+        let outro_now = outro_skip.0 && !outro_skip.1;
+        let skipped = match skip.as_mut().filter(|_| fail.is_none() && !ctx.fading_out() && started) {
+            Some(s) => {
+                // no skip-button clicks under the open drawer
+                let buttons = if taken.mouse || drawer_open { 0 } else { win.mouse_buttons() };
+                let click = buttons & !prev_buttons != 0 || win.is_xna_pressed(left) || win.is_xna_pressed(right);
+                prev_buttons = buttons;
+                // still before the audio start (lead-ins under 10 s) with a skip point past 6 s: the first skip only goes to 0, the button stays
+                let double = !outro_now && t < if song_start > -10000.0 { 0 } else { -(song_start as i32) } - if replaying || generated { 50 } else { 0 } && s.target > 6000;
+                s.update(now, t, (mx, my), click, skip_key, (w, h), (rng() % 301) as f64, double).then_some(double)
+            }
+            None => (outro_now && skip_key && fail.is_none() && !ctx.fading_out()).then_some(false),
+        };
+        if let Some(double) = skipped {
+            play_ui(&["menuhit"]);
+            if outro_now {
+                // to the results at once
+                outro_skip.1 = true;
+                to_rank = !cinema;
+                ctx.fade_out(true);
+            } else {
+                // the screen flashes 80 % dark, the epilepsy warning and queued sample events (the countdown) stop, seek to the
+                // skip point + rand(−80, 90) (or 0)
+                ctx.flash(80.0);
+                countdown_sounds.clear();
+                if let Some(e) = epilepsy.as_mut() { e.skip(now) }
+                let to = if double { 0.0 } else { (skip.as_ref().map_or(0, |s| s.target) + (rng() % 171) as i32 - 80) as f64 };
                 engine = start_music(music.clone(), to);
                 floor = to;
                 session.skip(t, to as i32);
@@ -1826,6 +1889,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 cv.cmds.extend(tail.into_iter().filter(|c| matches!(c, osm_render::draw::Cmd::Bloom { .. })));
             }
             if let Some(s) = skip.as_ref().filter(|_| !cinema) { s.draw(&mut cv, now) } // Cinema: its layer is at alpha 0
+            if let Some(e) = &epilepsy { e.draw(&mut cv, now) }
             if let Some(v) = visual.as_mut() { v.draw(&mut cv, now) }
             // song select's outro goes between the background and the playfield (stable draws the old screen before the new one)
             if let Some((o, o_t0)) = outro.as_mut() {
