@@ -498,6 +498,13 @@ impl Ctx<'_> {
     /// The play's 1 ms input loop: whether a new frame is due (frames paced like `limit`, input polled in between).
     fn frame_due(&self, win: &Window, now: f64) -> bool { let p = self.frame_period(win); self.limiter.borrow_mut().due(now, p) }
 
+    /// The play loop's poll sleep: 1 ms, cut short when the next frame is due sooner (a fixed 1 ms sleep capped play at ~800 fps).
+    fn poll_sleep(&self, win: &Window) {
+        let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+        let wait = self.limiter.borrow().until_due(now, self.frame_period(win)).clamp(0.0, 1.0);
+        if wait > 0.0 { std::thread::sleep(Duration::from_secs_f64(wait / 1000.0)) }
+    }
+
     fn present(&self, win: &mut Window, mut cv: osm_render::draw::Canvas) {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         // global binding: DisableMouseButtons, F10 by default
@@ -1662,7 +1669,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if board_load.as_ref().is_some_and(|h| h.is_finished()) { bg.sb = board_load.take().unwrap().join().ok(); board_ready_r.store(true, Relaxed); upload = true }
             if let Ok(sp) = sprites_rx.try_recv() { sprites = sp }
             scene.beatmap_skin = skin_on_r.load(Relaxed);
-            let Some((j, t, fail, bloom, layers, clock)) = slot_r.lock().unwrap().take() else { std::thread::sleep(Duration::from_millis(1)); continue };
+            let Some((j, t, fail, bloom, layers, clock)) = slot_r.lock().unwrap().take() else { std::thread::park_timeout(Duration::from_millis(1)); continue };
             if let Ok(nb) = reload_rx.try_recv() { scene.reload_map(&nb) }
             scene.update(j);
             scene.layers = layers;
@@ -2002,10 +2009,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             }
             let mut sl = slot.lock().unwrap();
             gclock.step(t, now, mods);
-            if sl.is_none() && ctx.frame_due(win, now) { *sl = Some((session.snapshot(&bm, true), t, fail_ticks, false, layers, (gclock.clone(), now))) }
+            if sl.is_none() && ctx.frame_due(win, now) { *sl = Some((session.snapshot(&bm, true), t, fail_ticks, false, layers, (gclock.clone(), now))); renderer.thread().unpark() }
             drop(sl);
             layers_t = now; // paused: the fades hold
-            std::thread::sleep(Duration::from_millis(1));
+            ctx.poll_sleep(win);
             continue;
         }
         // outro skip: once passed (200 ms after the last object's end) with more than 3 s of storyboard left, the button comes back (only
@@ -2167,7 +2174,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         {
             let mut sl = slot.lock().unwrap();
             if started { gclock.step(t, now, mods) }
-            if sl.is_none() && ctx.frame_due(win, now) { *sl = Some((session.snapshot(&bm, true), t, fail_ticks, bloom, layers, (gclock.clone(), now))) }
+            if sl.is_none() && ctx.frame_due(win, now) { *sl = Some((session.snapshot(&bm, true), t, fail_ticks, bloom, layers, (gclock.clone(), now))); renderer.thread().unpark() }
         }
         if let Some(mut cv) = rx.try_iter().reduce(|mut a, mut b| { b.upload.append(&mut a.upload); b }) {
             // after the fail / the end the playfield stops taking input, but stable's cursor still follows the mouse: swap in the live one (keeping the bloom pass).
@@ -2197,7 +2204,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             eprintln!("song {:>7} ms | {:.1} fps | {:.0} input polls/s | judged to {} | events {}", t, frames as f32 / stat.elapsed().as_secs_f32(), iters as f32 / stat.elapsed().as_secs_f32(), session.now(), session.events().len());
             (frames, iters, stat) = (0, 0, Instant::now());
         }
-        std::thread::sleep(Duration::from_millis(1));
+        ctx.poll_sleep(win);
     }
     ctx.paused.set(false);
     quit.store(true, Relaxed);
@@ -2344,6 +2351,9 @@ impl Limiter {
         }
         self.last = now;
     }
+
+    /// ms until `due` turns true (≤ 0: due now; 0 when unlimited).
+    fn until_due(&self, now: f64, period: f64) -> f64 { if period > 0.0 && period.is_finite() { self.last + period - self.err - now } else { 0.0 } }
 
     /// `wait` for a loop that can't sleep a whole frame: due once the period (less the carried error) has passed since the last frame.
     fn due(&mut self, now: f64, period: f64) -> bool {
