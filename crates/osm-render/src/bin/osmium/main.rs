@@ -118,7 +118,9 @@ impl Ctx<'_> {
     fn fade_out(&self, from_play: bool) { let (v, _, t) = self.fade.get(); self.fade.set((v, Fade::Out, t)); self.leaving_play.set(from_play) }
     /// The Exit transition over the current screen: the overlay rises 0.6 per 60 fps frame, music volume
     /// (1 − v)³, window opacity min(1, 3 − 3v) (in `present`); the caller plays "seeya" and quits once `faded`.
-    fn start_exit(&self) { self.exiting.set(true); self.exit_at.set(self.t0.elapsed().as_secs_f64() * 1000.0); self.fade_out(false) }
+    fn start_exit(&self) { self.exiting.set(true); self.mark_exit(); self.fade_out(false) }
+    /// The Exit sequence began (also the menu's own outro): `present` shows the OS pointer and drops raw input from here on.
+    fn mark_exit(&self) { if self.exit_at.get().is_nan() { self.exit_at.set(self.t0.elapsed().as_secs_f64() * 1000.0) } }
     /// The exit prompt (cfg ConfirmExit); "exit" comes back through `dialog_pick`. The text is hard-coded English in stable.
     fn exit_prompt(&self) {
         use osm_render::dialog::*;
@@ -263,10 +265,8 @@ impl Ctx<'_> {
         // ConfineMouse falls back to the legacy ConfineMouseToFullscreen (default on = Fullscreen)
         let confine = match c.str("ConfineMouse") { Some("Always") => true, Some("Never") => false, Some(_) => self.fullscreen.get(), None => c.bool("ConfineMouseToFullscreen", true) && self.fullscreen.get() };
         // watching in Play (replay / Auto): the OS pointer shows and raw input is off until the play ends. Exit:
-        // input handling stops, the OS pointer shows (`Cursor.Show()`, next mode Exit) and the game cursor fades out over 300 ms
-        // shortcut: fades the whole cursor range incl. the trail (stable fades only the cursor sprite), fine unless trail parity on exit matters
-        let exiting = self.exiting.get();
-        if let Some(at) = cv.cursor.filter(|_| exiting) { osm_render::draw::fade_from(&mut cv, at, (1.0 - (now - self.exit_at.get()) / 300.0).clamp(0.0, 1.0) as f32) }
+        // input handling stops and the OS pointer shows (`Cursor.Show()`, next mode Exit); the screens fade the game cursor
+        let exiting = !self.exit_at.get().is_nan();
         let play = self.mode.get() == volume::Mode::Play;
         let (idle, watching) = if play { self.ripple_play.get() } else { (false, false) };
         let raw = c.bool("RawInput", false) && !watching && !exiting;
@@ -384,7 +384,7 @@ fn main() {
     let fullscreen = nums.is_empty() && opts.cfg.bool("Fullscreen", true);
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), opts: RefCell::new(opts),
-        dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN),
+        dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN),
         sets: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
@@ -524,6 +524,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         play(&sounds);
         if std::mem::take(&mut close) { if m.confirm_exit { action = menu::Action::ConfirmExit } else { play(&m.exit(now)) } }
         if ctx.dialog_pick.take() == Some("exit") { play(&m.exit(now)) }
+        if m.exit_progress(now).is_some() { ctx.mark_exit() }
         let cnow = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         if let Some(t) = m.tooltip() { ctx.tip.borrow_mut().set(Some(t), cnow) }
         let notice = |s: &str| ctx.notice.borrow_mut().show(s, 1000.0, cnow, h as f32);
@@ -774,6 +775,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         ctx.music_level(engine.as_ref());
         lap.push(("audio", f0.elapsed()));
         if ctx.reskin() { sel.reskin(&ctx.skin(), ctx.builtin) }
+        // ctx.t0 clock -> this screen's t0 clock (NaN stays NaN)
+        sel.exit_at = ctx.exit_at.get() - t0.duration_since(ctx.t0).as_secs_f64() * 1000.0;
         let cv = sel.draw(now, (w, h), &ctx.sprites());
         // while the beatmap-change flash shows and no transition runs, song select forces the bloom renderer on, whatever the Shaders
         // option: mag 0.004, additive, alpha = flash / 1.18

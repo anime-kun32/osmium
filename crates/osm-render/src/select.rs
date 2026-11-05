@@ -11,7 +11,7 @@
 //! menu (that button only hovers; options / F3 / a right click on a panel open the beatmap options dialog, `dialog.rs`, mods / F1 the mod selection, `modselect.rs`); search `key<op>value` filters are plain text; panels scrolled into view start at their target (stable stacks them off-screen from their neighbours); the
 //! background is the beatmap's own image, cover-scaled and undimmed (not traced).
 use crate::draw::{Canvas, Cmd};
-use crate::skinned::{draw_cursor_inputs, Sp, Sprites};
+use crate::skinned::{draw_cursor_fading, Sp, Sprites};
 use osm_assets::{Image, Resources, SkinLookup};
 use osm_beatmap::judge::Input;
 use std::{collections::HashMap, path::{Path, PathBuf}, sync::{mpsc, Arc}};
@@ -428,6 +428,8 @@ pub struct SongSelect {
     prev_buttons: i32,
     entered: f64, prev_t: f64,
     inputs: Vec<Input>,
+    /// wall ms the Exit transition started (NaN: not exiting): the cursor fades out over 300 ms
+    pub exit_at: f64,
     /// English `OsuString` table (the options panel's); a missing key shows the key
     pub loc: HashMap<String, String>,
     /// the cfg's sort (`TreeSortMode2`) `scan` sorted by
@@ -469,7 +471,7 @@ impl SongSelect {
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
             rank: "Local".into(), lb_reload: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: f64::NAN, sel, thumbs: true, parallax: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), rpress: None, rscroll: false, hovered: None, hover_btn: [None; 6], cursor: None,
-            back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![],
+            back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, roll: None, history: vec![], shift: false, click_at: f64::MIN,
             // the user panel sits right of the options button (x after the buttons + 96, y 429). The panel was built by the
@@ -1380,7 +1382,9 @@ impl SongSelect {
             slide(&mut cv.cmds[chrome..], 110.0 * crate::skinned::ease_out((dt / 800.0) as f32) * r, 240.0 * r);
             return cv // the player draws its own cursor
         }
-        draw_cursor_inputs(&mut cv, sprites, &self.inputs, now as i32, r, |x, y| (x, y));
+        // linear FadeOut 300 from 1; invisible (no trail) from alpha 0.001
+        let (a, until) = if self.exit_at.is_nan() { (1.0, f64::INFINITY) } else { ((1.0 - (now - self.exit_at) / 300.0).clamp(0.0, 1.0) as f32, self.exit_at + 300.0 * 0.999) };
+        draw_cursor_fading(&mut cv, sprites, &self.inputs, now as i32, r, |x, y| (x, y), a, until);
         cv
     }
 

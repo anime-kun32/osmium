@@ -2,7 +2,7 @@
 //! Field 10 coordinates are 640x480 units with the origin at the window centre (`x * ratio`, ratio = h / 480); sprites use the usual 0.625 scale.
 //! Nothing of the online side (osu!direct, tips, news) is ported; the user panel is a signed-out placeholder (`UserPanel`).
 use crate::draw::{fade_from, Canvas, Cmd};
-use crate::skinned::{blit, blit_mode, blit_rot, draw_cursor_inputs, ease_out, Sp, Sprites};
+use crate::skinned::{blit, blit_mode, blit_rot, draw_cursor_fading, ease_out, Sp, Sprites};
 use osm_assets::{Image, Resources, SkinLookup};
 use osm_beatmap::{judge::Input, Beatmap};
 use std::{path::{Path, PathBuf}, sync::Arc};
@@ -201,6 +201,8 @@ pub struct Menu {
     clicks: Vec<(usize, f64, f32)>,
     /// game cursor alpha: FadeIn(100) when shown, FadeOut(300) when hidden
     cursor_a: f32,
+    /// update ms the cursor last went invisible (trail spawning stops), ∞ while visible
+    cursor_gone: f64,
     /// last raw input (any mouse move, button, key), for hiding the cursor
     last_input: f64,
     /// music controls and now-playing banner; song position / length for the seek bar
@@ -331,14 +333,14 @@ impl Menu {
         let btn = sp.buttons.iter().map(|_| Btn { vis: false, since: now, fade_in: 0.0, slide: 0.0, from_dx: 0.0 }).collect();
         let hover = vec![Hover::default(); sp.buttons.len()];
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
-        Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, last_input: now, ui_a: 1.0, bg_dark: 0.0, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
+        Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
             music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: i64::MIN,
             shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
     /// the menu appears at 2438 ms. Input is ignored until then.
-    pub fn start_intro(&mut self, now: f64) { self.intro = Some(now); self.welcomed = false; self.warp_due = true; self.cursor_a = 0.0; self.vis_grey_at = now + COVER_OFF }
+    pub fn start_intro(&mut self, now: f64) { self.intro = Some(now); self.welcomed = false; self.warp_due = true; self.cursor_a = 0.0; self.cursor_gone = now; self.vis_grey_at = now + COVER_OFF }
 
     /// Where to move the OS cursor, once, as the intro cover lifts: (w/2, h/2 + (int)(60·ratio)) just below the logo (only with the
     /// window active and cursor inside it). This is why stable's parallax doesn't jump when the intro stage ends.
@@ -508,6 +510,7 @@ impl Menu {
         // linear fades from the current alpha
         let show_cursor = !gate && now - self.last_input < 5000.0;
         self.cursor_a = if show_cursor { (self.cursor_a + dt as f32 / 100.0).min(1.0) } else { (self.cursor_a - dt as f32 / 300.0).max(0.0) };
+        self.cursor_gone = if self.cursor_a > 0.001 { f64::INFINITY } else { self.cursor_gone.min(now) };
         let moved = !gate && self.prev_mouse.0.is_finite() && ((mouse.0 - self.prev_mouse.0).powi(2) + (mouse.1 - self.prev_mouse.1).powi(2)).sqrt() > 5.0 * dtf.max(0.2);
         // only refreshes the timer while awake: when idle, nothing but the logo (or P/E/O) brings the buttons back
         if moved && !self.idle { self.last_active = now }
@@ -846,11 +849,7 @@ impl Menu {
         self.sp.user.draw(&mut cv, now, ratio);
         fade_from(&mut cv, layer, self.ui_a);
         // the cursor is hidden once exiting
-        if self.cursor_a > 0.0 {
-            let n = cv.cmds.len();
-            draw_cursor_inputs(&mut cv, sprites, &self.inputs, now as i32, ratio, |x, y| (x, y));
-            fade_from(&mut cv, n, self.cursor_a);
-        }
+        draw_cursor_fading(&mut cv, sprites, &self.inputs, now as i32, ratio, |x, y| (x, y), self.cursor_a, self.cursor_gone);
         if exit_fade > 0.0 { shade(&mut cv, 0, h, exit_fade) }
         cv
     }

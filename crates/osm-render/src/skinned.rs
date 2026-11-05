@@ -1273,6 +1273,12 @@ fn number(cv: &mut Canvas, sp: &Sprites, cx: f32, cy: f32, unit: f32, n: i32, al
 }
 
 pub fn draw_cursor_inputs(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t: i32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32)) {
+    draw_cursor_fading(cv, sp, inp, t, ratio, at, 1.0, f64::INFINITY)
+}
+
+/// `draw_cursor_inputs` with the cursor sprite at alpha `a` (`cursormiddle` copies it); trail pieces spawn only while
+/// the cursor is visible (alpha > 0.001), so none from `trail_until` on, and they keep their own fades.
+pub fn draw_cursor_fading(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t: i32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32), a: f32, trail_until: f64) {
     cv.cursor = Some(cv.cmds.len());
     if inp.is_empty() { return }
     cv.presses = Some((t, presses(inp, t).map(|(pt, p)| (pt, at(p.0, p.1))).collect()));
@@ -1295,7 +1301,7 @@ pub fn draw_cursor_inputs(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
             let spacing = trail_w * 0.625 * ratio / 2.5;
             let mut last = screen(&inp[inp.partition_point(|i| i.t < t - 500).saturating_sub(1)]);
             let mut pts = vec![];
-            for b in inp.iter().filter(|i| i.t >= t - 500 && i.t <= t) {
+            for b in inp.iter().filter(|i| i.t >= t - 500 && i.t <= t && (i.t as f64) < trail_until) {
                 let p = screen(b);
                 let d = ((p.0 - last.0).powi(2) + (p.1 - last.1).powi(2)).sqrt();
                 let n2 = d / spacing;
@@ -1311,15 +1317,16 @@ pub fn draw_cursor_inputs(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
             for k in (0..10).rev() {
                 let ts = ((last - k as f64) * STEP) as i32;
                 let a = 1.0 - (t - ts) as f32 / 150.0;
-                if a <= 0.0 || ts < inp[0].t { continue }
+                if a <= 0.0 || ts < inp[0].t || ts as f64 >= trail_until { continue }
                 let ang = if sp.ini.bool("CursorTrailRotate", false) { cursor_angle(sp, ts, t - ts) } else { 0.0 };
                 cursor_sprite(cv, sp, &c.trail, pos_at(ts), ratio, scale_at(ts), ang, a);
             }
         }
     }
     let pos = pos_at(t);
-    cursor_sprite(cv, sp, &c.cursor, pos, ratio, scale_at(t), cursor_angle(sp, t, 0), 1.0);
-    if let Some(mid) = &c.middle { cursor_sprite(cv, sp, mid, pos, ratio, 1.0, 0.0, 1.0) }
+    if a <= 0.001 { return }
+    cursor_sprite(cv, sp, &c.cursor, pos, ratio, scale_at(t), cursor_angle(sp, t, 0), a);
+    if let Some(mid) = &c.middle { cursor_sprite(cv, sp, mid, pos, ratio, 1.0, 0.0, a) }
 }
 
 /// Song time -> game-clock ms (stable's sprite clock 0, which keeps running through pauses and ignores the mod rate; osmium's wall clock):
@@ -1738,5 +1745,28 @@ mod cinema_tests {
         assert!(cur > 0 && cv.cmds[..cur].iter().filter_map(alpha).all(|a| a <= 0.01), "objects at 0.01");
         assert!(cv.cmds.len() - cur == plain.cmds.len() - plain.cursor.unwrap(), "same cursor");
         assert!(cur < plain.cursor.unwrap(), "HUD dropped");
+    }
+
+    #[test]
+    fn fading_cursor_keeps_its_trail_and_stops_spawning() {
+        let res = osm_assets::builtin();
+        let b: Vec<&osm_assets::Resources> = res.iter().collect();
+        let sp = super::Sprites::load(&osm_assets::SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true }).unwrap();
+        let inp: Vec<osm_beatmap::judge::Input> = (0..=100).map(|t| osm_beatmap::judge::Input { t, x: t as f32 * 3.0, y: 100.0, keys: 0 }).collect();
+        let alphas = |cv: &crate::draw::Canvas| cv.cmds.iter().filter_map(|c| if let Cmd::Sprite { alpha, .. } = c { Some(*alpha) } else { None }).collect::<Vec<_>>();
+        let mut full = crate::draw::Canvas::new(640, 480, 0);
+        super::draw_cursor_inputs(&mut full, &sp, &inp, 100, 1.0, |x, y| (x, y));
+        let mut half = crate::draw::Canvas::new(640, 480, 0);
+        super::draw_cursor_fading(&mut half, &sp, &inp, 100, 1.0, |x, y| (x, y), 0.5, f64::INFINITY);
+        let (f, h) = (alphas(&full), alphas(&half));
+        // same trail, only the cursor sprite(s) at the end at 0.5
+        assert_eq!(f.len(), h.len());
+        assert_eq!(h.last(), Some(&0.5));
+        let n_cursor = f.iter().rev().take_while(|&&a| a == 1.0).count().max(1);
+        assert_eq!(f[..f.len() - n_cursor], h[..h.len() - n_cursor]);
+        // invisible: no cursor, and no trail spawned from `trail_until` on
+        let mut gone = crate::draw::Canvas::new(640, 480, 0);
+        super::draw_cursor_fading(&mut gone, &sp, &inp, 100, 1.0, |x, y| (x, y), 0.0, 50.0);
+        assert!(alphas(&gone).len() < f.len() - n_cursor);
     }
 }
