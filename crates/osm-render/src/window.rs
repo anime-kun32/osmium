@@ -106,6 +106,14 @@ impl X11 {
                 // from `xwayland-relative-pointer`, tablets from `xwayland-tablet *`.
                 // shortcut: compositors without relative-pointer support give no raw mouse motion at all; upgrade by falling back to CursorMoved
                 if r.infos.iter().any(|i| i.name.starts_with(b"xwayland-pointer")) { if rawlog() { eprintln!("rawlog: device {} skipped (xwayland-pointer)", e.sourceid) } return Dev::Skip }
+                // XWayland tablets post desktop pixels (`tablet_tool_motion`: surface position + window origin, POINTER_DESKTOP) whatever range
+                // they advertise (0..262143), so they are normalized over the desktop like stable's MOUSE_VIRTUAL_DESKTOP.
+                // shortcut: the root size is the one at connect time; a later monitor layout change needs a restart
+                if r.infos.iter().any(|i| i.name.starts_with(b"xwayland-tablet")) {
+                    use x11rb::connection::Connection;
+                    let root = &conn.setup().roots[0];
+                    return Dev::Abs([(0.0, root.width_in_pixels as f64), (0.0, root.height_in_pixels as f64)]);
+                }
                 let mut a = [None; 2];
                 for c in r.infos.iter().flat_map(|i| &i.classes) {
                     if let DeviceClassData::Valuator(v) = &c.data { if v.number < 2 && v.mode == ValuatorMode::ABSOLUTE && fp(&v.max) > fp(&v.min) { a[v.number as usize] = Some((fp(&v.min), fp(&v.max))) } }
