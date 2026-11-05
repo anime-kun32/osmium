@@ -1,7 +1,7 @@
 //! Options panel, ported from stable (see NOTES "Options panel"): a 40 px icon sidebar and a 274 px scrolling column
 //! (virtual units, 480 high) sliding in from the left. Labels are the English `OsuString` table read from the user's osu!.exe (`osm_assets::loc`),
 //! settings are the `osu!.cfg` / `osu!.<user>.cfg` keys with stable's defaults.
-//! shortcuts: no skin preview widget, no version footer, text fields display only (no login / editing), no offset wizard / mania layout
+//! shortcuts: no version footer, text fields display only (no login / editing), no offset wizard / mania layout
 //! dialogs (their buttons only flash; Key Bindings is reported by `take_clicked`, see `keybinds`). Changes are written back on exit (`Options::save`).
 use crate::draw::{Canvas, Cmd};
 use crate::notice::out_back;
@@ -109,6 +109,8 @@ enum Kind {
     /// "osmium!" 12 pt over "based on <game build>" (label) 9 pt, centred horizontally and vertically, 10 units of padding.
     /// Stable's click (changelog URL) is not wired.
     Version,
+    /// skin preview above the skin dropdown (244 × 80); a click shows the next sprite set (`Options::preview`)
+    SkinPreview,
 }
 
 struct Item {
@@ -172,6 +174,62 @@ pub struct In<'a> { pub mouse: (f32, f32), pub left: bool, pub wheel: f32, pub t
 
 struct Tex { full: Sp, empty: Sp, b_left: Sp, b_mid: Sp, b_right: Sp }
 
+const PREVIEW_H: f32 = 80.0;
+/// One cell per entry, `|`-separated layers sharing the cell's scale, `(r,g,b)` = tint; `{default}` / `{score}` = the skin's
+/// HitCirclePrefix / ScorePrefix
+const PREVIEW_SETS: [&[&str]; 4] = [
+    &["hitcircle(0,78,155)|hitcircleoverlay|{default}-1", "hit50", "hit100", "hit300"],
+    &["hit0", "hit100k", "hit300g"],
+    &["{default}-0", "{default}-1", "{default}-2", "{default}-3", "{default}-4", "{default}-5"],
+    &["{score}-0", "{score}-1", "{score}-2", "{score}-3", "{score}-4", "{score}-5"],
+];
+
+/// A preview layer: x in the 244-wide element (centred at y 40), scale, tint.
+#[derive(Clone)]
+struct PvSprite { sp: Sp, x: f32, scale: f32, col: [u8; 3] }
+
+/// Every set laid out for the current skin, the one shown, and what is on screen: (sprites, shown at, replaced at).
+struct Preview { sets: Vec<Vec<PvSprite>>, set: usize, shown: Vec<(Vec<PvSprite>, f64, Option<f64>)> }
+
+impl Preview {
+    fn new(skin: &SkinLookup) -> Self { let mut p = Self { sets: vec![], set: 0, shown: vec![] }; p.load(skin); p.shown.push((p.sets[0].clone(), f64::MIN, None)); p }
+
+    /// layout for every set. Cell i of n is centred at x (i+1)·244/(n+1) (integer maths) and its layers share
+    /// scale min(1, (244/(n+1)) / (w/1.6), 80 / (h/1.6)), w/h = texture size / DPI scale (integer). Missing textures draw nothing.
+    fn load(&mut self, skin: &SkinLookup) {
+        let ini = osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref());
+        let (hit, score) = (ini.font("HitCirclePrefix"), ini.font("ScorePrefix"));
+        self.sets = PREVIEW_SETS.iter().map(|cells| {
+            let n = cells.len() as i32;
+            let mut out = vec![];
+            for (i, cell) in cells.iter().enumerate() {
+                let x = ((i as i32 + 1) * 244 / (n + 1)) as f32;
+                let mut scale = 1.0f32;
+                let mut layers = vec![];
+                for layer in cell.split('|') {
+                    let (name, col) = match layer.split_once('(') {
+                        Some((nm, c)) => { let v: Vec<u8> = c.trim_end_matches(')').split(',').filter_map(|p| p.parse().ok()).collect(); (nm, [v[0], v[1], v[2]]) }
+                        None => (layer, WHITE),
+                    };
+                    let Some(f) = skin.find(&name.replace("{default}", &hit).replace("{score}", &score)) else { continue };
+                    let (w, h) = ((f.img.w / f.scale) as f32, (f.img.h / f.scale) as f32);
+                    scale = scale.min(((244 / (n + 1)) as f32 / (w / 1.6)).min(PREVIEW_H / (h / 1.6)));
+                    layers.push(PvSprite { sp: Sp { img: Arc::new(f.img), scale: f.scale }, x, scale: 1.0, col });
+                }
+                out.extend(layers.into_iter().map(|p| PvSprite { scale, ..p }));
+            }
+            out
+        }).collect();
+    }
+
+    /// Replace what is on screen with the current set (the old sprites fade out).
+    fn show(&mut self, now: f64) {
+        self.shown.retain(|s| s.2.is_none_or(|d| now - d < 100.0));
+        for s in &mut self.shown { s.2.get_or_insert(now); }
+        self.shown.push((self.sets[self.set].clone(), now, None));
+    }
+}
+
 pub struct Options {
     items: Vec<Item>,
     pub cfg: Cfg,
@@ -182,6 +240,7 @@ pub struct Options {
     /// English `OsuString` table (key → text, `\n` as newlines)
     loc: HashMap<String, String>,
     tex: Option<Tex>,
+    preview: Preview,
     fonts: HashMap<Face, fontdue::Font>,
     text: HashMap<(Face, String, u32, u32), Arc<Image>>,
     /// "Options", "Change the way osu! behaves", "Type to search!"
@@ -348,6 +407,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
 
     t.section("Options_TabSkin", 0xf1fc);
     t.sub("Options_Skin", &[], false);
+    t.push(Kind::SkinPreview, String::new(), vec![]);
     t.drop("Options_SkinSelect", "Skin", "Default", skins.into_iter().map(|s| (s.clone(), s)).collect());
     t.button("Options_SkinPreview", PINK);
     t.button("Options_OpenSkinFolder", BLUE);
@@ -413,7 +473,7 @@ impl Options {
         let tex = (|| Some(Tex { full: get("circle-full")?, empty: get("circle-empty")?, b_left: get("button-left")?, b_mid: get("button-middle")?, b_right: get("button-right")? }))();
         let fonts = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
             .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
-        let mut o = Self { items: vec![], binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc: HashMap::new(), tex, fonts, text: HashMap::new(), title: Default::default(), open: false, first: true, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
+        let mut o = Self { items: vec![], binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc: HashMap::new(), tex, preview: Preview::new(skin), fonts, text: HashMap::new(), title: Default::default(), open: false, first: true, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, search_tilt: [0.0; 2], hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
             active: None, active_t: vec![], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: None, back: crate::back::BackButton::new(skin, res, false), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0),
             inst: inst.to_path_buf(), english, lang: String::new(), lang_job: None, lang_gen: 0 };
@@ -464,6 +524,9 @@ impl Options {
     }
 
     pub fn is_open(&self) -> bool { self.open }
+
+    /// The skin changed (stable's skin-changed event): the preview shows the new skin's sprites.
+    pub fn reskin(&mut self, skin: &SkinLookup) { self.preview.load(skin); self.preview.show(self.last_t) }
     /// The button clicked since the last call, by its label key lowercased (e.g. `options_input_keybindings`).
     pub fn take_clicked(&mut self) -> Option<String> { self.clicked.take() }
 
@@ -594,6 +657,7 @@ impl Options {
                 Kind::Label { .. } => self.tsize(Face::Light, &label, 12.0, h, Some(ELEM)).1,
                 Kind::Field => lh + 5.0 + lh,
                 Kind::Version => lh + self.tsize(Face::Light, &label, 9.0, h, None).1 + 10.0,
+                Kind::SkinPreview => PREVIEW_H,
             };
             let it = &mut self.items[i];
             (it.x, it.y, it.h) = (if header { 10.0 } else { 20.0 }, y, ih);
@@ -667,6 +731,8 @@ impl Options {
             Kind::Drop { .. } if self.drop.is_some_and(|(d, _)| d == j) => self.close_drop(now),
             Kind::Drop { opts, .. } if !opts.is_empty() => { self.close_drop(now); self.drop = Some((j, now)); self.drop_close = None; sounds.push(("select-expand", 1.0)) }
             Kind::Button { .. } => { self.items[j].t_click = now; self.clicked = self.items[j].terms.first().cloned(); sounds.push(("click-short-confirm", 1.0)) }
+            // The next set
+            Kind::SkinPreview => { self.preview.set = (self.preview.set + 1) % PREVIEW_SETS.len(); self.preview.show(now) }
             _ => {}
         }
     }
@@ -1012,6 +1078,14 @@ impl Options {
                 if let Some(img) = self.text(Face::Light, &label, 12.0, h, None) { self.put(cv, img, x, y, 0.0, WHITE, a, r) }
                 Self::rect(cv, x, y + lh + 5.0, x + 239.0, y + ih, [50; 3], 80.0 / 255.0 * a, r);
             }
+            Kind::SkinPreview => {
+                for (sprites, born, dying) in &self.preview.shown {
+                    // new sprites fade in over 50 ms; replaced ones fade out over 100 ms from where they were
+                    let fin = |t: f64| ((t - born) / 50.0).clamp(0.0, 1.0) as f32;
+                    let fa = dying.map_or(fin(now), |d| fin(d) * (1.0 - ((now - d) / 100.0).clamp(0.0, 1.0) as f32));
+                    for p in sprites { Self::tex(cv, &p.sp, x + p.x, y + PREVIEW_H / 2.0, p.scale, None, p.col, fa * a, r) }
+                }
+            }
             Kind::Version => {
                 let (t1, t2) = (self.text(Face::Light, "osmium!", 12.0, h, None), self.text(Face::Light, &label, 9.0, h, None));
                 let hh = |t: &Option<Arc<Image>>| t.as_ref().map_or(0.0, |i| i.h as f32 / r);
@@ -1244,6 +1318,29 @@ mod tests {
             for _ in 0..200 { step(&mut o, (600.0, 300.0), false) }
             assert_eq!(o.active, Some(s), "clicked {} (scroll {} of {})", o.items[s].label, o.scroll.pos, o.scroll.max);
         }
+    }
+
+    /// Default skin preview: set 0 is the tinted hitcircle + overlay + number in cell 1, then hit50/100/300, cells at (i+1)·244/5;
+    /// a click on its row shows the next set.
+    #[test]
+    fn skin_preview_layout_and_cycle() {
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let p = super::Preview::new(&skin);
+        let xs: Vec<f32> = p.sets[0].iter().map(|s| s.x).collect();
+        assert_eq!(xs, [48.0, 48.0, 48.0, 97.0, 146.0, 195.0]);
+        assert_eq!(p.sets[0][0].col, [0, 78, 155]);
+        assert!(p.sets[0].iter().all(|s| s.scale > 0.0 && s.scale <= 1.0));
+        assert_eq!(p.sets[2].len(), 6);
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let mut o = Options::new(&inst, &skin, &b);
+        let j = o.items.iter().position(|it| matches!(it.kind, Kind::SkinPreview)).unwrap();
+        assert!(matches!(o.items[j + 1].kind, Kind::Drop { key: "Skin", .. }));
+        o.click(super::Press::Row(j), (200.0, 0.0), 10.0, &mut vec![]);
+        assert_eq!(o.preview.set, 1);
+        assert_eq!(o.preview.shown.len(), 2);
     }
 
     /// The open list is on top: hovering one of its options keeps the hover (highlight, tooltip) on the dropdown, not the row behind.

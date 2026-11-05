@@ -154,6 +154,7 @@ impl Ctx<'_> {
         if *self.skin_dir.borrow() == dir { return false }
         *self.skin_dir.borrow_mut() = dir;
         if let Some(sp) = osm_render::skinned::Sprites::load(&self.skin()) { *self.sprites.borrow_mut() = Arc::new(sp) }
+        self.opts.borrow_mut().reskin(&self.skin());
         true
     }
 
