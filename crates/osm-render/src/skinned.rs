@@ -1341,17 +1341,42 @@ pub fn draw_cursor_fading(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
     // No trail when `cursortrail` is narrower than 5 px
     if trail_w >= 5.0 {
         if c.middle.is_some() {
-            let spacing = trail_w * 0.625 * ratio / 2.5;
-            let mut last = screen(&inp[inp.partition_point(|i| i.t < t - 500).saturating_sub(1)]);
+            // stable lays pieces every frame along the drawn (interpolated) cursor path, up to where the cursor is now: each at the
+            // last piece, a spacing of trail width · 0.625 · cursor scale / 2.5 behind the cursor, stamped with the time the cursor
+            // got a spacing past it. A position more than 100 px outside the window restarts the trail there (replay movement; a
+            // live mouse never gets that far out).
+            let (cw, ch) = (cv.w as f32, cv.h as f32);
+            let inside = |p: (f32, f32)| (-100.0..cw + 100.0).contains(&p.0.round()) && (-100.0..ch + 100.0).contains(&p.1.round());
+            let mut path: Vec<(f64, (f32, f32))> = inp[inp.partition_point(|i| i.t < t - 500).saturating_sub(1)..].iter()
+                .take_while(|i| i.t <= t).map(|i| (i.t as f64, screen(i))).collect();
+            if path.last().is_some_and(|p| p.0 < t as f64) { path.push((t as f64, pos_at(t))) }
+            path.retain(|p| p.0 < trail_until);
+            let lerp = |a: (f32, f32), b: (f32, f32), f: f32| (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
             let mut pts = vec![];
-            for b in inp.iter().filter(|i| i.t >= t - 500 && i.t <= t && (i.t as f64) < trail_until) {
-                let p = screen(b);
-                let d = ((p.0 - last.0).powi(2) + (p.1 - last.1).powi(2)).sqrt();
-                let n2 = d / spacing;
-                for i in 0..n2 as i32 { let f = i as f32 / n2; pts.push((last.0 + (p.0 - last.0) * f, last.1 + (p.1 - last.1) * f, (t - b.t) as f32)) }
-                if n2 >= 1.0 { let f = n2.floor() / n2; last = (last.0 + (p.0 - last.0) * f, last.1 + (p.1 - last.1) * f) }
+            let mut last = path.first().map_or((0.0, 0.0), |p| p.1);
+            for w in path.windows(2) {
+                let ((ta, a), (tb, p)) = (w[0], w[1]);
+                if !inside(p) { last = p; continue }
+                if !inside(last) {
+                    // the cursor comes in from outside: the trail starts where it crosses into the lenient window
+                    // (rounded coordinates: x ≥ −100.5 and x < size + 99.5)
+                    let enter = |a: f32, b: f32, hi: f32| if a < -100.5 { (-100.5 - a) / (b - a) } else if a >= hi + 99.5 { (a - hi - 99.5) / (a - b) } else { 0.0 };
+                    last = lerp(a, p, enter(a.0, p.0, cw).max(enter(a.1, p.1, ch)));
+                }
+                let spacing = trail_w * 0.625 * ratio * scale_at(tb as i32) / 2.5;
+                let n2 = ((p.0 - last.0).powi(2) + (p.1 - last.1).powi(2)).sqrt() / spacing;
+                let seg = ((p.0 - a.0).powi(2) + (p.1 - a.1).powi(2)).max(1e-6);
+                for i in 0..n2 as i32 {
+                    // when the cursor passed the next piece's spot (projected onto this segment)
+                    let q = lerp(last, p, (i + 1) as f32 / n2);
+                    let g = (((q.0 - a.0) * (p.0 - a.0) + (q.1 - a.1) * (p.1 - a.1)) / seg).clamp(0.0, 1.0) as f64;
+                    // shortcut: aged in the caller's clock (song time in play); stable fades by game time, so DT/HT fade 1.5x/0.75x too fast/slow here
+                    let age = (t as f64 - (ta + (tb - ta) * g)) as f32;
+                    if age < 500.0 { pts.push((lerp(last, p, i as f32 / n2), age)) }
+                }
+                if n2 >= 1.0 { last = lerp(last, p, n2.floor() / n2) }
             }
-            for (x, y, age) in pts { blit_mode(cv, &c.trail, x, y, ratio, 0.625, (255, 255, 255), 1.0 - age / 500.0, true) }
+            for ((x, y), age) in pts { blit_mode(cv, &c.trail, x, y, ratio, 0.625, (255, 255, 255), 1.0 - age / 500.0, true) }
         } else {
             // legacy trail (no `cursormiddle`): every 16.67 ms a `cursortrail` copy of the cursor (its scale, origin, and rotation
             // with CursorTrailRotate) fading 1 -> 0 over 150 ms, normal blending, just below the cursor; oldest first
@@ -1811,5 +1836,21 @@ mod cinema_tests {
         let mut gone = crate::draw::Canvas::new(640, 480, 0);
         super::draw_cursor_fading(&mut gone, &sp, &inp, 100, 1.0, |x, y| (x, y), 0.0, 50.0);
         assert!(alphas(&gone).len() < f.len() - n_cursor);
+    }
+
+    #[test]
+    fn trail_follows_a_glide_between_far_apart_frames() {
+        let res = osm_assets::builtin();
+        let b: Vec<&osm_assets::Resources> = res.iter().collect();
+        let sp = super::Sprites::load(&osm_assets::SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true }).unwrap();
+        // Auto's opening: from below the screen (y 900) up to the centre over 500 ms, no frames in between
+        let inp = [(-100000, 900.0), (0, 900.0), (500, 240.0)].map(|(t, y)| osm_beatmap::judge::Input { t, x: 320.0, y, keys: 0 });
+        let mut cv = crate::draw::Canvas::new(640, 480, 0);
+        super::draw_cursor_inputs(&mut cv, &sp, &inp, 400, 1.0, |x, y| (x, y));
+        let pieces: Vec<(f32, f32)> = cv.cmds.iter().filter_map(|c| if let Cmd::Sprite { cy, alpha, additive: true, .. } = c { Some((*cy, *alpha)) } else { None }).collect();
+        assert!(pieces.len() > 10, "trail drawn mid-glide");
+        // starts where the cursor came within 100 px of the window, older pieces lower and fainter
+        assert!(pieces.iter().all(|p| p.0 < 580.0) && pieces.iter().any(|p| p.0 > 560.0));
+        assert!(pieces.windows(2).all(|w| w[0].0 > w[1].0 && w[0].1 <= w[1].1));
     }
 }
