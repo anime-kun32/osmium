@@ -1083,12 +1083,13 @@ impl Scene {
                 }
             }
         }
-        // mod icons (replay path): `selection-mod-<name>` centred at (30 + 10*i from the right edge, 94), depth-ordered; persistent in replays
+        // mod icons (replay path): `selection-mod-<name>` centred at (num3 from the right edge, 94), num3 = 30 then += 50 per icon
+        // (leftward); DT hidden under NC, SD hidden under PF; depth-ordered; persistent in replays
         let mut mx = 30.0;
         for (bit, icon) in &sp.mod_icons {
-            if self.mods & bit == 0 || (*bit == 0x40 && self.mods & 0x200 != 0) { continue }
+            if self.mods & bit == 0 || (*bit == 0x40 && self.mods & 0x200 != 0) || (*bit == 0x20 && self.mods & 0x4000 != 0) { continue }
             blit(&mut cv, icon, (w as f32 / ratio - mx) * ratio, 94.0 * ratio, ratio, 0.625, (255, 255, 255), 1.0);
-            mx -= 50.0;
+            mx += 50.0;
         }
         // HUD score + accuracy, eased toward the real values (`score_display_at`): ctor — right-aligned at field right - 6, y 0, scale 0.96 * 0.625; accuracy below at 0.6x
         // constant spacing on, FontScoreOverlap (0 by default)
