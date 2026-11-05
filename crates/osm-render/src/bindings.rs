@@ -28,6 +28,7 @@ pub const LIST: [(&str, &str, &str); 70] = [
 
 pub const OSM_LEFT: usize = 2;
 pub const OSM_RIGHT: usize = 3;
+pub const OSM_SMOKE: usize = 4;
 const TAIKO: [usize; 4] = [6, 7, 8, 9];
 pub const PAUSE: usize = 18;
 pub const SKIP: usize = 19;

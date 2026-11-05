@@ -31,6 +31,8 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
     particles: Vec<(i32, Sp)>,
     /// `comboburst-N` frames, else `comboburst` (std ruleset)
     bursts: Vec<Sp>,
+    /// `cursor-smoke`
+    smoke: Option<Sp>,
     /// `section-pass`, `section-fail`
     sections: Option<(Sp, Sp)>,
     /// `arrow-warning` else `play-warningarrow` (true: the `play-` one)
@@ -81,7 +83,7 @@ impl Sprites {
             entry: ('0'..='9').filter_map(|c| get(&format!("scoreentry-{c}")).map(|s| (c, s))).collect(),
             // key-overlay labels are drawn with the built-in Aller Light TTF (stable's default UI font; the exact font/size of text is a guess)
             label_font: skin.builtin.iter().find_map(|r| r.bytes("Aller_Lt")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
-            lighting: get("lighting"), star2: get("star2"), sections: get("section-pass").zip(get("section-fail")),
+            lighting: get("lighting"), star2: get("star2"), smoke: get("cursor-smoke"), sections: get("section-pass").zip(get("section-fail")),
             warn: get("arrow-warning").map(|s| (s, false)).or_else(|| get("play-warningarrow").map(|s| (s, true))),
             ranks: { use osm_beatmap::score::Grade::*; [XH, SH, X, S, A, B, C, D].into_iter().filter_map(|g| get(&format!("ranking-{g:?}-small")).map(|s| (g, s))).collect() },
             bursts: { let v: Vec<Sp> = (0..).map(|i| get(&format!("comboburst-{i}"))).take_while(Option::is_some).flatten().collect(); if v.is_empty() { get("comboburst").into_iter().collect() } else { v } },
@@ -707,6 +709,10 @@ impl Scene {
         // combo bursts: the stars (with the kiai stars) and, with the ComboBurst option, the `comboburst` sprite (Player's layer, depth 1, drawn here
         // under the objects: the layer order was not traced). shortcut: frames cycle in order (skin.ini ComboBurstRandom is not read)
         let vw = w as f32 / ratio;
+        // cursor smoke: same layer, depth 0 (under the burst's 1); window px, scale 0.5 at the 0.625 sprite rule
+        if let Some(s) = &sp.smoke {
+            for (x, y, rot, a) in smoke(&self.judged.inputs, t, (s.img.w / s.scale as u32) as f32, ratio, at) { sprite(&mut cv, s, x, y, ratio, 0.625 * 0.5, rot, (255, 255, 255), a, true) }
+        }
         for (n, &(s, combo)) in self.combo_bursts().iter().enumerate().filter(|(_, b)| (b.0..b.0 + 1200).contains(&t)) {
             if let Some(star) = &sp.star2 { for (x, y, sc, a, rot) in burst_stars(s, combo, vw, t) { sprite(&mut cv, star, x * ratio, y * ratio, ratio, 0.625 * sc, rot, (255, 255, 255), a, false) } }
             let Some(b) = sp.bursts.get(n % sp.bursts.len().max(1)).filter(|_| self.combo_burst) else { continue };
@@ -1298,6 +1304,56 @@ pub fn draw_cursor_inputs(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
     if let Some(mid) = &c.middle { cursor_sprite(cv, sp, mid, pos, ratio, 1.0, 0.0, 1.0) }
 }
 
+/// Cursor smoke (std ruleset), replayed from the input history on stable's 60 Hz update ticks. While the smoke bit (16)
+/// is held, each tick lays quads from the last one toward the cursor, `max(2, w * 0.625 * ratio / 4)` window px apart (none while the cursor stands still): alpha
+/// 0.6 -> 0 linear over 4 s, random rotation in [0, 10) turning by ±0.25 over 500 ms (ease out). Release, or a closed loop (> 50 quads, the last within 10 px of the
+/// first), re-fades every still-visible quad 1 -> 0 over 8 s (ease in), each 2 ms after the previous. Returns (window x, y, rotation, alpha), oldest first.
+/// shortcut: ticks run on song time (stable's on the game clock, so DT/HT change the fade speed here), and the walk starts ≤ 20 s back (strokes re-fading more
+/// than 6000 quads at once lose their tail); fine unless that shows.
+fn smoke(inp: &[judge::Input], t: i32, tex_w: f32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32)) -> Vec<(f32, f32, f32, f32)> {
+    struct Puff { x: f32, y: f32, s: i32, rot: f32, turn: f32, refade: Option<i32> }
+    const TICK: f64 = 1000.0 / 60.0;
+    if inp.is_empty() { return vec![] }
+    let held = |i: &judge::Input| i.keys & 16 != 0;
+    // start at an unheld frame so the stroke state (last quad, loop count) is right
+    let mut from = inp.partition_point(|i| i.t <= t - 20000);
+    while from > 0 && held(&inp[from - 1]) { from -= 1 }
+    let (mut done, mut stroke, mut last) = (Vec::<Puff>::new(), Vec::<Puff>::new(), None::<(f32, f32)>);
+    let clear = |stroke: &mut Vec<Puff>, done: &mut Vec<Puff>, now: i32| {
+        let mut k = 0;
+        for mut p in stroke.drain(..).filter(|p| now < p.s + 4000) { p.refade = Some(now + k); k += 2; done.push(p) }
+    };
+    let mut j = from.saturating_sub(1);
+    for tick in (inp[j].t as f64 / TICK).ceil() as i64..=(t as f64 / TICK).floor() as i64 {
+        let now = (tick as f64 * TICK) as i32;
+        while j + 1 < inp.len() && inp[j + 1].t <= now { j += 1 }
+        if !held(&inp[j]) || inp[j].t > now { clear(&mut stroke, &mut done, now); last = None; continue }
+        let cur = match inp.get(j + 1) {
+            Some(b) => { let a = &inp[j]; let f = (now - a.t) as f32 / (b.t - a.t).max(1) as f32; at(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f) }
+            None => at(inp[j].x, inp[j].y),
+        };
+        let d = last.map_or(0.0, |l| ((cur.0 - l.0).powi(2) + (cur.1 - l.1).powi(2)).sqrt());
+        let step = if last.is_some() { (tex_w * 0.625 * ratio / 4.0).max(2.0) } else { 2.0 };
+        let n = ((d / step) as i32).max(1);
+        if last != Some(cur) {
+            let from = last.map_or(cur, |l| { let k = d.min(step) / d; (l.0 + (cur.0 - l.0) * k, l.1 + (cur.1 - l.1) * k) });
+            for i in 0..n {
+                let f = i as f32 / n as f32;
+                let seed = (tick as u32).wrapping_mul(977) ^ (i as u32) << 20;
+                let p = Puff { x: from.0 + (cur.0 - from.0) * f, y: from.1 + (cur.1 - from.1) * f, s: now, rot: rnd(seed) * 10.0, turn: rnd(seed ^ 0x5bd1_e995) * 0.5 - 0.25, refade: None };
+                last = Some((p.x, p.y));
+                stroke.push(p);
+            }
+        }
+        if stroke.len() > 50 && last.is_some_and(|l| ((l.0 - stroke[0].x).powi(2) + (l.1 - stroke[0].y).powi(2)).sqrt() < 10.0) { clear(&mut stroke, &mut done, now) }
+        done.retain(|p| p.refade.is_some_and(|r| now < r + 8000));
+    }
+    done.iter().chain(&stroke).filter_map(|p| {
+        let a = match p.refade { Some(r) => 1.0 - ease_in((t - r) as f32 / 8000.0), None => 0.6 * (1.0 - linear((t - p.s) as f32 / 4000.0)) };
+        (a > 0.0).then(|| (p.x, p.y, p.rot + p.turn * ease_out((t - p.s) as f32 / 500.0), a))
+    }).collect()
+}
+
 /// New presses in the last 250 ms of the history (the game loop takes the ones after its previous frame): one per new left (M1/K1) and one
 /// per new right (M2/K2) press, the same edges as the cursor expand: (press time, position).
 fn presses(inp: &[judge::Input], t: i32) -> impl Iterator<Item = (i32, (f32, f32))> + '_ {
@@ -1385,6 +1441,26 @@ mod judgement_tests {
         assert_eq!(end_gone(1000, 2000, [(500, 1500)].into_iter(), true), 1000);
         // the end itself: the span closes when the slider is judged
         assert_eq!(end_gone(2000, 2000, [(500, 2000)].into_iter(), false), 2240);
+    }
+
+    #[test]
+    fn smoke_strokes() {
+        let i = |t, x, keys| osm_beatmap::judge::Input { t, x, y: 0.0, keys };
+        let id = |x: f32, y: f32| (x, y);
+        // held 0..1000 moving 0 -> 100 px (1.67 px per tick, under the 4 px step of a 12.8 px texture at ratio 2): one quad per tick on the cursor
+        let inp = [i(0, 0.0, 16), i(1000, 100.0, 16), i(1001, 100.0, 0)];
+        let held = super::smoke(&inp, 500, 12.8, 2.0, id);
+        assert!(held.len() == 30 && held.iter().all(|p| p.3 <= 0.6 && p.3 > 0.5));
+        assert!(held.windows(2).all(|w| (w[1].0 - w[0].0 - 100.0 / 60.0).abs() < 0.1));
+        // a 40 px jump in one tick: first quad at last + 4, then n = 40 / 4 quads lerped from there toward the cursor (4 + 3.6 i)
+        let jump = super::smoke(&[i(0, 0.0, 16), i(16, 0.0, 16), i(17, 40.0, 16)], 40, 12.8, 2.0, id);
+        assert_eq!(jump.iter().map(|p| p.0.round() as i32).collect::<Vec<_>>(), [0, 4, 8, 11, 15, 18, 22, 26, 29, 33, 36]);
+        // released at ~1000: re-fade from 1 (ease in over 8 s), all gone by 1000 + 8000 + 2 per quad
+        let after = super::smoke(&inp, 1020, 12.8, 2.0, id);
+        assert!(after.iter().all(|p| p.3 > 0.99));
+        assert!(super::smoke(&inp, 10000, 12.8, 2.0, id).is_empty());
+        // never held: nothing
+        assert!(super::smoke(&[i(0, 0.0, 1), i(500, 50.0, 1)], 400, 12.8, 2.0, id).is_empty());
     }
 
     #[test]

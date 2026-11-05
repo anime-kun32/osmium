@@ -11,7 +11,7 @@ mod view;
 use osm_render::window::{KeyCode as Key, MouseButton, Window};
 use osm_assets::{Resources, SkinLookup};
 use osm_beatmap::judge::{Input, Opts, Session};
-use osm_render::bindings::{DISABLE_MOUSE, OSM_LEFT, OSM_RIGHT, PAUSE, QUICK_RETRY, SKIP, VOLUME_DOWN, VOLUME_UP};
+use osm_render::bindings::{DISABLE_MOUSE, OSM_LEFT, OSM_RIGHT, OSM_SMOKE, PAUSE, QUICK_RETRY, SKIP, VOLUME_DOWN, VOLUME_UP};
 use osm_render::{menu, notification::{self, Notifications}, options::{self, Options}, volume::{self, Volume}, Scene};
 use std::{cell::RefCell, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
 
@@ -1067,7 +1067,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         idle.2 = now;
         ctx.ripple_play.set((!active && idle.0 > 1000.0 && paused_at.is_none() && visual.as_ref().is_none_or(|v| v.hidden()) && !ctx.dialogs.borrow().open(), replaying || generated));
         // The Pause binding or Esc
-        let (left, right, pause_key) = { let b = &ctx.opts.borrow().binds; (b.key(OSM_LEFT), b.key(OSM_RIGHT), b.key(PAUSE)) };
+        let (left, right, smoke, pause_key) = { let b = &ctx.opts.borrow().binds; (b.key(OSM_LEFT), b.key(OSM_RIGHT), b.key(OSM_SMOKE), b.key(PAUSE)) };
         let esc = win.is_key_pressed(Key::Escape) || win.is_xna_pressed(pause_key)
             // middle click: only a pause request, not in replays, with MouseDisableWheel off (and mouse buttons enabled)
             || win.is_mouse_pressed(MouseButton::Middle) && !taken.mouse && started && !done && auto.is_none() && !pause.active()
@@ -1204,7 +1204,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             }
         }
         let (x, y) = Scene::screen_to_field(mx, my, w, h);
-        let keys = if ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) { 0 } else { win.mouse_buttons() } | (win.is_xna_down(left) as i32) * 5 | (win.is_xna_down(right) as i32) * 10;
+        let keys = if ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) { 0 } else { win.mouse_buttons() } | (win.is_xna_down(left) as i32) * 5 | (win.is_xna_down(right) as i32) * 10
+            | (win.is_xna_down(smoke) as i32) * 16; // replay frame bit 16 = Smoke
         let (x, y, keys) = if let Some(au) = &auto {
             let i = au.partition_point(|f| f.t <= t);
             let r = if i == 0 { (au[0].x, au[0].y, 0) } else if i == au.len() { (au[i - 1].x, au[i - 1].y, au[i - 1].keys) } else {
