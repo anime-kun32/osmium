@@ -1,4 +1,4 @@
-//! usage: osmium <install-dir> [map.osu] [w h]      (needs `--features window`)
+//! usage: osmium [install-dir] [map.osu] [w h]      (needs `--features window`; no install = the per-user data folder, see `default_install`)
 //!        osmium --frame|--skinned|--menu|--video ...   (headless frame / video dumps, see `view.rs`)
 //! Without a map: title screen + menu; Play > Solo opens song select (↑↓ difficulty, ←→ set, Enter / click the selected panel plays, Esc back),
 //! which comes back after each play. The first menu plays stable's intro ("welcome to osu!"); Exit plays the outro ("see ya", fade to black). With a map: straight into that map.
@@ -466,7 +466,9 @@ fn load_volumes(cfg: &options::Cfg) {
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.first().is_some_and(|f| ["--frame", "--skinned", "--menu", "--video"].contains(&f.as_str())) { return view::run(&a) }
-    if a.is_empty() { return eprintln!("usage: osmium <install-dir> [map.osu] [w h]\n       osmium --frame|--skinned|--menu|--video ... (see src/bin/osmium/view.rs)") }
+    let a = if a.is_empty() {
+        match default_install() { Ok(d) => vec![d.to_string_lossy().into_owned()], Err(e) => return eprintln!("osmium: can't create the data folder: {e}\nusage: osmium [install-dir] [map.osu] [w h]") }
+    } else { a };
     osm_render::skinned::use_game_clock();
     let map = a.get(1).filter(|s| s.ends_with(".osu")).cloned();
     // any other file goes through the open-file handler, as a drop on the menu (stable: on the start-up argument, its mode replaces the intro)
@@ -521,6 +523,17 @@ const UI_SOUNDS: &[&str] = &["welcome", "seeya", "menuhit", "menuclick", "menuba
     "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak", "sectionpass", "sectionfail"];
 
 /// The cfg's `Skin` folder under `Skins/`; "Default" or a missing folder = the built-in skin.
+/// No install given: the per-user data folder (Linux `$XDG_DATA_HOME/osmium` or `~/.local/share/osmium`, Windows `%APPDATA%\osmium`,
+/// macOS `~/Library/Application Support/osmium`) with the folders stable makes at start-up (`Data`, `Data/r`, `Data/a`) and the ones its install ships.
+fn default_install() -> std::io::Result<PathBuf> {
+    let env = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let home = || env("HOME").map(|h| h.join(if cfg!(target_os = "macos") { "Library/Application Support" } else { ".local/share" }));
+    let base = if cfg!(windows) { env("APPDATA") } else if cfg!(target_os = "macos") { home() } else { env("XDG_DATA_HOME").or_else(home) };
+    let dir = base.ok_or_else(|| std::io::Error::other("no home folder"))?.join("osmium");
+    for d in ["Songs", "Skins", "Data/r", "Data/a", "Downloads", "Logs"] { std::fs::create_dir_all(dir.join(d))? }
+    Ok(dir)
+}
+
 fn skin_dir(inst: &Path, cfg: &options::Cfg) -> Option<PathBuf> {
     cfg.str("Skin").filter(|n| *n != "Default" && !n.is_empty()).map(|n| inst.join("Skins").join(n)).filter(|d| d.is_dir())
 }
