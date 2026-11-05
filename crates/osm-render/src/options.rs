@@ -857,7 +857,9 @@ impl Options {
         // hover highlight: rows of non-header items from the sidebar edge; click on a row = click on its control
         let mut hov = None;
         if self.open && mx >= self.side && mx < 40.0 + self.w {
-            if !back_hov { hov = (0..self.items.len()).find(|&j| { let it = &self.items[j]; it.h >= 0.0 && !matches!(it.kind, Kind::Section { .. } | Kind::Sub) && my >= it.y - sy - 5.0 && my < it.y - sy + it.h + 5.0 }) }
+            // the open list is on top: over one of its options the dropdown keeps the hover, not the row under it
+            if let (Some((d, _)), Some(_)) = (self.drop, self.drop_hov) { hov = Some(d) }
+            else if !back_hov { hov = (0..self.items.len()).find(|&j| { let it = &self.items[j]; it.h >= 0.0 && !matches!(it.kind, Kind::Section { .. } | Kind::Sub) && my >= it.y - sy - 5.0 && my < it.y - sy + it.h + 5.0 }) }
         }
         if hov != self.hover {
             match hov {
@@ -1242,6 +1244,32 @@ mod tests {
             for _ in 0..200 { step(&mut o, (600.0, 300.0), false) }
             assert_eq!(o.active, Some(s), "clicked {} (scroll {} of {})", o.items[s].label, o.scroll.pos, o.scroll.max);
         }
+    }
+
+    /// The open list is on top: hovering one of its options keeps the hover (highlight, tooltip) on the dropdown, not the row behind.
+    #[test]
+    fn open_dropdown_hides_the_rows_behind_it() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut o = Options::new(&inst, &skin, &b);
+        let (size, r, h) = ((1280, 720), 720.0 / 480.0, 720.0);
+        let mut t = 0.0;
+        let mut step = |o: &mut Options, mouse: (f32, f32), left: bool| { t += 16.0; o.update(t, &In { mouse, left, wheel: 0.0, typed: "", backspace: false, escape: false, left_key: false, right_key: false }, size); t };
+        o.set_open(true, 0.0);
+        for _ in 0..100 { step(&mut o, (600.0, 300.0), false); }
+        let d = (0..o.items.len()).find(|&j| matches!(&o.items[j].kind, Kind::Drop { opts, .. } if opts.len() >= 4) && o.items[j].h >= 0.0).unwrap();
+        o.drop = Some((d, 0.0));
+        let (x0, y0, lw) = o.drop_geom(d, h);
+        let n = match &o.items[d].kind { Kind::Drop { opts, .. } => opts.len(), _ => unreachable!() };
+        let now = step(&mut o, (600.0, 300.0), false);
+        let (oy, _) = o.drop_row(d, 3, n, now).unwrap();
+        let at = ((x0 + lw / 2.0) * r, (y0 - o.scroll.pos + oy + 8.0) * r);
+        step(&mut o, at, false);
+        assert!(o.drop_hov.is_some());
+        assert_eq!(o.hover, Some(d));
     }
 
     /// A search with no results drops the typed character and tilts the box (±0.5 rad) about each sprite's top centre.
