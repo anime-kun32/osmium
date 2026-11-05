@@ -80,7 +80,7 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: RefCell<
     /// the running import (`start_import`)
     import_job: RefCell<Option<ImportJob>>,
     /// first-run beatmap downloads, decided on the first menu load (`featured::start`)
-    featured: std::cell::OnceCell<Option<std::sync::mpsc::Receiver<featured::Done>>>,
+    featured: std::cell::OnceCell<Option<featured::Featured>>,
     /// cursor ripples (spawn ms of `t0`, window px); the drawn cursor history's clock last frame; set by the play loop each frame:
     /// (the Player's idle-cursor state, watching a replay / Auto)
     ripples: RefCell<Vec<(f64, (f32, f32))>>, ripple_clock: std::cell::Cell<Option<i32>>, ripple_play: std::cell::Cell<(bool, bool)> }
@@ -133,12 +133,15 @@ impl Ctx<'_> {
     fn start_exit(&self) { self.exiting.set(true); self.mark_exit(); self.fade_out(false) }
     /// The Exit sequence began (also the menu's own outro): `present` shows the OS pointer and drops raw input from here on.
     fn mark_exit(&self) { if self.exit_at.get().is_nan() { self.exit_at.set(self.t0.elapsed().as_secs_f64() * 1000.0) } }
-    /// The exit prompt (cfg ConfirmExit); "exit" comes back through `dialog_pick`. The text is hard-coded English in stable.
+    /// The exit prompt (cfg ConfirmExit, or downloads running); "exit" comes back through `dialog_pick`. The text is hard-coded English in stable.
     fn exit_prompt(&self) {
         use osm_render::dialog::*;
         let o = self.opts.borrow();
-        self.dialogs.borrow_mut().show(Dialog::new("Are you sure you want to exit osu!?").opt(o.l("General_Confirm"), YELLOW_GREEN, Some("exit")).opt(o.l("General_Cancel"), ORANGE_RED, None));
+        let text = if self.downloading() { "Exiting will cancel all active downloads!\nAre you sure you want to exit osu!?" } else { "Are you sure you want to exit osu!?" };
+        self.dialogs.borrow_mut().show(Dialog::new(text).opt(o.l("General_Confirm"), YELLOW_GREEN, Some("exit")).opt(o.l("General_Cancel"), ORANGE_RED, None));
     }
+    /// osu!direct downloads queued or running: exiting asks first, whatever ConfirmExit says
+    fn downloading(&self) -> bool { self.featured.get().and_then(Option::as_ref).is_some_and(featured::Featured::active) }
     /// The music engine's volume for the transition level (call every frame; the level only moves in `present`).
     fn music_level(&self, e: Option<&osm_audio::Engine>) { if let Some(e) = e { e.music_volume((self.music_k.get() / 100.0) as f32) } }
     /// Alt+Enter (Menu / SelectPlay only) toggles cfg `Fullscreen`; `present` applies it. True: the Enter was taken.
@@ -281,7 +284,7 @@ impl Ctx<'_> {
         use osm_assets::import::Change;
         // a finished first-run download: the sound on success, the notifications on failure
         // shortcut: stable skips match-confirm while a map is being played unless a config bool is on; played always here
-        for d in self.featured.get().and_then(Option::as_ref).into_iter().flat_map(|rx| rx.try_iter()) {
+        for d in self.featured.get().and_then(Option::as_ref).into_iter().flat_map(|f| f.rx.try_iter()) {
             let (now, h) = (self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
             let mut n = self.notes.borrow_mut();
             match d {
@@ -837,7 +840,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         let audio = menu::Audio { track: track.as_ref(), song_ms, playing: engine.is_some() && !paused, level: (ctx.music_k.get() / 100.0) as f32 };
         // while fading out to song select the menu runs on without input
         if ctx.fading_out() { keys.clear() }
-        m.confirm_exit = ctx.opts.borrow().cfg.bool("ConfirmExit", false);
+        m.confirm_exit = ctx.opts.borrow().cfg.bool("ConfirmExit", false) || ctx.downloading();
         let (sounds, mut action) = m.update(now, mouse, down, &keys, (w, h), &audio, taken.mouse || ctx.fading_out());
         play(&sounds);
         if std::mem::take(&mut close) { if m.confirm_exit { action = menu::Action::ConfirmExit } else { play(&m.exit(now)) } }
@@ -929,7 +932,8 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if ctx.faded() { open_select = true }
         if std::mem::take(&mut open_select) {
             loop {
-                if ctx.import_pending.get() || ctx.import_job.borrow().is_some() { run_import(win, ctx, &sfx); if !win.is_open() { return None } }
+                // An empty library also goes through the import (it picks up finished downloads)
+                if ctx.import_pending.get() || ctx.import_job.borrow().is_some() || ctx.sets.borrow().iter().all(Vec::is_empty) { run_import(win, ctx, &sfx); if !win.is_open() { return None } }
                 if let Some(p) = run_select(win, ctx, &mut ctx.sets.borrow_mut(), &play, &sfx, bank, t0, &mut track, &mut engine, &mut paused, &mut loader, !std::mem::take(&mut after_play)) { return Some(p) }
                 if !ctx.reimport.take() || ctx.exiting.get() || !win.is_open() { break }
             }
@@ -969,6 +973,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     let pick = (random && playing.is_none() && !sets.is_empty()).then(|| { let r = rng(); let s = r % sets.len(); (s, (r / sets.len()) % sets[s].len()) });
     let start = pick.map(|p| p.0).or(playing).unwrap_or(0);
     let want = pick.map(|p| sets[p.0][p.1].path.clone()).or(cur);
+    let empty = sets.iter().all(Vec::is_empty);
     let Some(mut sel) = SongSelect::new(std::mem::take(sets), &ctx.skin(), ctx.builtin, start) else { return None };
     {
         let o = ctx.opts.borrow();
@@ -986,6 +991,13 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     let mut menu_collection: Option<String> = None;
     sel.mods = ctx.mods.get();
     sel.enter(t0.elapsed().as_secs_f64() * 1000.0, want.as_deref());
+    // song select's ctor: no beatmaps = `SongSelection_NoBeatmaps` (centre, 5000 ms), the beatmap listing in the browser at
+    // 2500 ms, the menu at 5000 ms. shortcut: supporters go to osu!direct instead; no login yet, so never.
+    let mut no_maps = empty.then(|| {
+        let now = t0.elapsed().as_secs_f64() * 1000.0;
+        ctx.notice.borrow_mut().show(&ctx.opts.borrow().l("SongSelection_NoBeatmaps"), 5000.0, now, win.get_size().1 as f32);
+        (now, false)
+    });
     let mut lang_gen = ctx.opts.borrow().lang_gen;
     if pick.is_some() {
         if let Some(mut e) = engine.take() { e.stop() }
@@ -1006,7 +1018,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         win.update();
         // closing the window runs the Exit transition over song select, then quits; a close during it goes through
         if !ctx.exiting.get() && win.take_close_request() {
-            if ctx.opts.borrow().cfg.bool("ConfirmExit", false) { if !ctx.dialogs.borrow().active() { ctx.exit_prompt() } } else { play(&["seeya"]); ctx.start_exit() }
+            if ctx.opts.borrow().cfg.bool("ConfirmExit", false) || ctx.downloading() { if !ctx.dialogs.borrow().active() { ctx.exit_prompt() } } else { play(&["seeya"]); ctx.start_exit() }
         }
         if !win.is_open() { break None }
         let now = t0.elapsed().as_secs_f64() * 1000.0;
@@ -1106,6 +1118,10 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
             Action::Back => { leaving = Some(None); ctx.fade_out(false) }
             _ => {}
         }
+        if let Some((t, opened)) = no_maps.as_mut() {
+            if now - *t >= 2500.0 && !std::mem::replace(opened, true) { open_url("https://osu.ppy.sh/?p=beatmaplist") }
+            if now - *t >= 5000.0 && leaving.is_none() { leaving = Some(None); ctx.fade_out(false) }
+        }
         if ctx.faded() { if let Some(r) = leaving.take() { break r } if ctx.exiting.get() { break None } }
         // the preview loops from its preview point
         if let (Some(e), Some(t)) = (engine.as_mut(), track.as_ref()) {
@@ -1140,6 +1156,14 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
 
 /// The beatmapset's name: "Artist - Title", just the title without an artist, the .osu file
 /// name without either. No difficulty: "… [Version]" is built separately.
+/// An http(s) URL opens in the default browser
+fn open_url(url: &str) {
+    let (cmd, args): (&str, &[&str]) = if cfg!(windows) { ("cmd", &["/C", "start", ""]) } else if cfg!(target_os = "macos") { ("open", &[]) } else { ("xdg-open", &[]) };
+    let mut c = std::process::Command::new(cmd);
+    c.args(args).arg(url);
+    std::thread::spawn(move || { let _ = c.status(); });
+}
+
 fn display_name(d: &osm_render::select::Diff) -> String {
     if !d.artist.is_empty() { format!("{} - {}", d.artist, d.title) }
     else if !d.title.is_empty() { d.title.clone() }

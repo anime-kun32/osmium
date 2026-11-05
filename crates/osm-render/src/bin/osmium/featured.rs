@@ -3,25 +3,35 @@
 //! `<host>/d/{id}?u=&h=&vv=2` into Downloads/, then moved into Songs/ where the watcher imports them.
 //! The queue runs at most two at a time, in order.
 // shortcut: no download progress panels and no cancel dialog, add them with osu!direct; no login, so u/h are empty.
-use std::{collections::VecDeque, fs, path::{Path, PathBuf}, sync::{mpsc::{channel, Receiver, Sender}, Arc, Mutex}};
+use std::{collections::VecDeque, fs, path::{Path, PathBuf}, sync::{atomic::{AtomicUsize, Ordering::Relaxed}, mpsc::{channel, Receiver, Sender}, Arc, Mutex}};
 
 pub enum Done { Ok, NotAvailable, Failed, NotWriteable }
 
-/// Starts the downloads when stable would; the receiver gets one `Done` per finished download (none for a silent failure).
-pub fn start(inst: &Path, have_maps: bool) -> Option<Receiver<Done>> {
+/// The running downloads: one `Done` per finished download (none for a silent failure); `left`: queued + running (stable's queue count)
+pub struct Featured { pub rx: Receiver<Done>, left: Arc<AtomicUsize> }
+
+impl Featured {
+    pub fn active(&self) -> bool { self.left.load(Relaxed) > 0 }
+}
+
+/// Starts the downloads when stable would.
+pub fn start(inst: &Path, have_maps: bool) -> Option<Featured> {
     let entries = fs::read_dir(inst.join("Songs")).map_or(0, |d| d.count());
     if have_maps || entries >= 6 { return None }
     let seed = week_seed();
     let mut q: VecDeque<&'static str> = VecDeque::new();
     for (l, n) in [(&FIXED[..], usize::MAX), (&LIST_A[..], 8), (&LIST_B[..], 3), (&LIST_C[..], 3), (&LIST_D[..], 3)] { q.extend(pick(l, n, seed)) }
+    let left = Arc::new(AtomicUsize::new(q.len()));
     let (q, (tx, rx)) = (Arc::new(Mutex::new(q)), channel());
     for _ in 0..2 {
-        let (q, tx, inst): (_, Sender<Done>, PathBuf) = (q.clone(), tx.clone(), inst.to_path_buf());
+        let (q, tx, inst, left): (_, Sender<Done>, PathBuf, _) = (q.clone(), tx.clone(), inst.to_path_buf(), left.clone());
         std::thread::spawn(move || while let Some(item) = q.lock().ok().and_then(|mut q| q.pop_front()) {
-            if let Some(d) = fetch(&inst, item) { if tx.send(d).is_err() { return } }
+            let d = fetch(&inst, item);
+            left.fetch_sub(1, Relaxed);
+            if let Some(d) = d { if tx.send(d).is_err() { return } }
         });
     }
-    Some(rx)
+    Some(Featured { rx, left })
 }
 
 /// `FastRandom(UtcNow.Year * 1000 + DayOfYear / 7)` per list, `OrderBy(NextDouble).Take(n)`
