@@ -1230,6 +1230,16 @@ impl Fail {
     }
 }
 
+/// .NET's `List.BinarySearch` (the list need not be sorted; that changes what it finds, like stable).
+fn net_binary_search(v: &[i32], x: i32) -> Option<usize> {
+    let (mut lo, mut hi) = (0i32, v.len() as i32 - 1);
+    while lo <= hi {
+        let mid = lo + ((hi - lo) >> 1);
+        match v[mid as usize].cmp(&x) { std::cmp::Ordering::Equal => return Some(mid as usize), std::cmp::Ordering::Less => lo = mid + 1, _ => hi = mid - 1 }
+    }
+    None
+}
+
 /// Plays `map_path` (`replay`: watches these recorded inputs instead); true = play it again (pause / fail menu or ranking Retry).
 fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>) -> bool {
     close_options(ctx);
@@ -1281,6 +1291,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut scene = Scene::from_judged(&bm, mods, session.snapshot(&bm, true));
     scene.snaking = ctx.opts.borrow().cfg.bool("SnakingSliders", true);
     scene.beatmap_skin = !vs.skin_off;
+    scene.progress_bar = match ctx.opts.borrow().cfg.str("ProgressBarType") { Some("Off" | "0") => 0, Some("TopRight" | "2") => 2, Some("BottomRight" | "3") => 3, Some("Bottom" | "4") => 4, _ => 1 };
     scene.combo_burst = ctx.opts.borrow().cfg.bool("ComboBurst", false);
     scene.lead_in = -(song_start as i32);
     scene.combo_ball = ctx.opts.borrow().cfg.bool("ComboColourSliderBall", true);
@@ -1434,6 +1445,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let (mut done, mut fail): (bool, Option<Fail>) = (false, None);
     // combo-burst / combo-break sounds: events scanned, bursts played, next `comboburst-N`
     let mut burst = (0usize, 0usize, 0u32);
+    // skin.ini CustomComboBurstSounds and the combo it last checked
+    let mut custom_burst = (ctx.sprites().ini.int_list("CustomComboBurstSounds"), -1);
     let mut spinner_spans = osm_beatmap::judge::spinner_spans(&bm);
     // section pass / fail sound: next break to judge, (song time due, pass) of the pending one
     let mut section: (usize, Option<(i32, bool)>) = (0, None);
@@ -1680,9 +1693,18 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if !done && t >= session.t_start {
             session.advance_to(t + 1);
             engine.hits(sched.poll(&bm, &bank, session.events()));
-            // combo-burst sound (Player, skins without ComboSoundBursts): `comboburst-N` cycling from 0, else `comboburst`.
-            // shortcut: skin.ini ComboSoundBursts (sounds at listed combos instead) is not read
+            // combo-burst sound (Player, skins without CustomComboBurstSounds): `comboburst-N` cycling from 0, else `comboburst`. With the list,
+            // every combo-raising hit whose new combo the list's binary search finds plays `comboburst-<index>` instead (ruleset).
             if session.events().len() != burst.0 {
+                let ev = session.events();
+                for k in burst.0..ev.len() {
+                    let (prev, combo) = (if k == 0 { 0 } else { ev[k - 1].combo }, ev[k].combo);
+                    if combo <= prev || combo == custom_burst.1 { continue }
+                    custom_burst.1 = combo;
+                    if let Some(i) = net_binary_search(&custom_burst.0, combo) {
+                        if let Some(s) = ctx.bank.named(&format!("comboburst-{i}")) { sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                    }
+                }
                 // combo break: a result that breaks a combo above 20 plays `combobreak` (volume 100), not with Relax / Autopilot.
                 // (each break plays its own; stable's red flash with it is the tournament client's player-name text only, = -spectateclient)
                 let ev = session.events();
@@ -1693,6 +1715,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 burst.0 = ev.len();
                 let n = if mods & osm_render::modselect::CINEMA != 0 { 0 } else { osm_beatmap::judge::combo_bursts(osm_beatmap::judge::update_combos(session.events()), &spinner_spans, osm_beatmap::score::to_rate(1.0, mods)).len() };
                 for _ in burst.1..n {
+                    if !custom_burst.0.is_empty() { continue }
                     let s = ctx.bank.named(&format!("comboburst-{}", burst.2)).map(|s| { burst.2 += 1; s })
                         .or_else(|| if burst.2 > 0 { burst.2 = 1; ctx.bank.named("comboburst-0") } else { ctx.bank.named("comboburst") });
                     if let Some(s) = s { sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }

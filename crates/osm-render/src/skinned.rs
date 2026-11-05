@@ -1,8 +1,7 @@
 //! Skin-sprite renderer: draws the playfield with the real stable layout/sizes and the user's own skin art (or the
 //! built-in defaults read from their install at runtime). Nothing from the game's assets is stored in this repo.
 //! Layout: field = 512x384 * ratio, X centred, Y = (H - fieldH)/4*3 - 16*ratio (see NOTES "Playfield transform").
-//! shortcuts: no ticks/reverse arrows, no judgements, circles vanish at their time (no hit
-//! fade-out), digit spacing/slider-ball frames/follow-circle scale unverified, per-pixel slider distance is O(path) slow.
+//! Unverified against stable screenshots: combo digit spacing, slider-ball frames, follow-circle scale.
 use super::*;
 use crate::{draw::{Canvas, Cmd}, hitcircle, slider_body};
 use std::sync::Arc;
@@ -83,8 +82,8 @@ impl Sprites {
             arrow_builtin: skin.find("reversearrow").is_some_and(|f| f.source == osm_assets::Source::Builtin),
             hits: ["hit0", "hit50", "hit100", "hit100k", "hit300", "hit300k", "hit300g"].iter().map(|&n| (n, frames(n, true))).filter(|h| !h.1.is_empty()).collect(),
             entry: ('0'..='9').filter_map(|c| get(&format!("scoreentry-{c}")).map(|s| (c, s))).collect(),
-            // key-overlay labels are drawn with the built-in Aller Light TTF (stable's default UI font; the exact font/size of text is a guess)
-            label_font: skin.builtin.iter().find_map(|r| r.bytes("Aller_Lt")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
+            // key-overlay labels: the built-in Aller TTF (stable's text face, regular below 20 pt)
+            label_font: skin.builtin.iter().find_map(|r| r.bytes("Aller")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
             lighting: get("lighting"), star2: get("star2"), smoke: get("cursor-smoke"), sections: get("section-pass").zip(get("section-fail")),
             countdown: ["ready", "count3", "count2", "count1", "go"].map(|n| get(n)),
             warn: get("arrow-warning").map(|s| (s, false)).or_else(|| get("play-warningarrow").map(|s| (s, true))),
@@ -480,7 +479,7 @@ impl Scene {
     /// a dot every 32 osu!px from 48 px after the previous end to 32 px before the next start, at fraction f = d / dist with time
     /// T = prevEnd + f·(nextStart − prevEnd): fade in over [T − 800, T − 400], out over [T, T + 400], rotated along the line. Default skin
     /// with both asset DLLs present also scales 1.5 → 1 and moves from the point at f − 0.1 to f, ease out, over the fade-in.
-    /// Returns (x, y, rotation, alpha, scale) in osu!px; `default_skin` adds the scale/move. shortcut: animated `followpoint-N` skins show frame 0 only.
+    /// Returns (x, y, rotation, alpha, scale) in osu!px; `default_skin` adds the scale/move. Animated `followpoint-N` frames run from the fade-in start (the first transform).
     /// Also returns the fade-in start (animation clock).
     pub(crate) fn follow_points(&self, t: i32, default_skin: bool) -> Vec<(f32, f32, f32, f32, f32, i32)> {
         let mut out = vec![];
@@ -624,7 +623,7 @@ impl Scene {
     /// Bottom hit-error bar ("score meter", std), scale `ScoreMeterScale` = 1. Layout in virtual px, centred at (vw/2, 480 - 6):
     /// black strip 0.6 alpha (50-window wide, 12 high), 50/100/300 bands (3 high; 1 virtual px per 2 ms), white 1.5 px centre line, per-hit 1.875 px tick (alpha 0.4), arrow smoothed
     /// `s = 0.8 s + 0.2 err` toward each hit over 800 ms. Container shows at the first hit, fades 0.04/frame after 4 s without hits.
-    /// shortcut: tick fade (10000 ms linear) and the arrow easing (ease-out) are read off argument values, not confirmed; errors are `hit time - object time` of circles / slider heads.
+    /// Ticks fade out linearly over 10000 ms, the arrow moves over 800 ms (ease out); errors are `hit time - object time` of hit circles / slider heads.
     fn draw_hit_error(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, vw: f32) {
         let hits: Vec<(i32, f32)> = self.judged.events.iter().take_while(|e| e.t <= t)
             .filter(|e| matches!(e.part, Part::Circle | Part::Head) && e.code > 0)
@@ -716,7 +715,8 @@ impl Scene {
             }
         }
         // combo bursts: the stars (with the kiai stars) and, with the ComboBurst option, the `comboburst` sprite (Player's layer, depth 1, drawn here
-        // under the objects: the layer order was not traced). shortcut: frames cycle in order (skin.ini ComboBurstRandom is not read)
+        // under the objects: the layer order was not traced). Frames cycle in order, or with skin.ini ComboBurstRandom a random one each time
+        // (stable's RNG; here a hash of the burst)
         let vw = w as f32 / ratio;
         // cursor smoke: same layer, depth 0 (under the burst's 1); window px, scale 0.5 at the 0.625 sprite rule
         let smoke_from = cv.cmds.len();
@@ -728,7 +728,9 @@ impl Scene {
         let smoke_end = cv.cmds.len();
         for (n, &(s, combo)) in self.combo_bursts().iter().enumerate().filter(|(_, b)| (b.0..b.0 + 1200).contains(&t)) {
             if let Some(star) = &sp.star2 { for (x, y, sc, a, rot) in burst_stars(s, combo, vw, t) { sprite(&mut cv, star, x * ratio, y * ratio, ratio, 0.625 * sc, rot, (255, 255, 255), a, false) } }
-            let Some(b) = sp.bursts.get(n % sp.bursts.len().max(1)).filter(|_| self.combo_burst) else { continue };
+            let len = sp.bursts.len().max(1);
+            let pick = if sp.ini.bool("ComboBurstRandom", false) { ((s as u32 ^ (n as u32).rotate_left(16)).wrapping_mul(2654435761) >> 7) as usize % len } else { n % len };
+            let Some(b) = sp.bursts.get(pick).filter(|_| self.combo_burst) else { continue };
             let (bw, bh) = (b.img.w as f32 / b.scale as f32 * 0.625, b.img.h as f32 / b.scale as f32 * 0.625);
             if let Some((x, a, flip)) = burst_frame(s, t - s, bw, vw) {
                 cv.cmds.push(Cmd::Sprite { img: b.img.clone(), cx: (x + bw / 2.0) * ratio, cy: (480.0 - bh / 2.0) * ratio, w: bw * ratio, h: bh * ratio, ang: 0.0,
@@ -771,7 +773,7 @@ impl Scene {
         // kiai beat flash (on each beat event while in kiai): for every visible, not yet judged object a `lighting` (scale 1.2,
         // combo colour, additive, depth 0) fading 0 -> 0.5 over 50 ms then -> 0 at 2n, and an additive copy of its first sprite (circle / slider body; depth
         // +0.1: over the objects, drawn below) tinted combo colour + max(25, 300-R-G-B) fading 0.3·alpha -> 0 over n; n = min(0.75 beat / rate, time to the end).
-        // shortcut: spinners skipped (no first sprite in stable; their lighting is not drawn either)
+        // Spinners get none (stable's spinner has no first sprite and draws no lighting for it).
         let mut flashes = vec![];
         for &(b, len) in self.kiai_beats.iter().filter(|&&(b, len)| t >= b && t < b + 2 * len.max(25)) {
             for (oi, o) in self.objs.iter().enumerate() {
@@ -978,7 +980,7 @@ impl Scene {
         // `-kidanger2` below HP 40, `-kidanger` below 100; sprites at 1/1.6. Knob: scale 1.2 -> 0.8 over 150 ms on every HP gain,
         // staying at 0.8 afterwards; a gain to over 180 spawns a copy of the normal knob (120 ms, ease out): additive 0.5 -> 0 / scale 1 -> 2
         // when the knob is additive (marker layout at HP >= 100), else 1 -> 0 / 1 -> 1.6.
-        // shortcut: the low-HP pulse is not ported
+        // Below 40 displayed HP the marker layout (std) bypasses the knob: the sprite manager skips it, so it is not drawn.
         // break (both layouts): bg + colour fade out and rise 20 px over 500 ms (linear), the knob fades out and
         // scales 1 -> 1.6 in place (its x follows the colour bar, its y is fixed); back again after the break, the knob 1.6 -> 1 (it stays at 1, not
         // 0.8, until the next HP gain). The bump ghost (gains only) also gets a 50 ms fade-out there, not ported (no gains in a break).
@@ -988,7 +990,7 @@ impl Scene {
         if let Some((bg, cols, knobs, marker)) = &sp.bar {
             let col = &cols[((t.max(0) as f64 / anim_delay(sp, cols.len())) as usize) % cols.len()];
             let k = 0.625 * ratio;
-            // low-HP tint of colour bar + marker (std only): HP<40 Black->Red by (40-hp)/40, HP<100 White->Black by (100-hp)/100; pulse not ported
+            // low-HP tint of colour bar + marker (std only): HP<40 Black->Red by (40-hp)/40, HP<100 White->Black by (100-hp)/100
             let hp = self.judged.hp_display_at(t);
             let lerp = |a: [f64; 3], b: [f64; 3], f: f64| [0, 1, 2].map(|i| ((a[i] + (b[i] - a[i]) * f) * 255.0).round() as u8);
             let tc = if hp < 40.0 { lerp([0.0; 3], [1.0, 0.0, 0.0], (40.0 - hp) / 40.0) } else if hp < 100.0 { lerp([1.0; 3], [0.0; 3], (100.0 - hp) / 100.0) } else { [255; 3] };
@@ -1016,7 +1018,8 @@ impl Scene {
                 _ => 1.0,
             };
             let add = *marker && hp >= 100.0;
-            if let Some(mk) = &knobs[if hp < 40.0 { 2 } else if hp < 100.0 { 1 } else { 0 }] { sprite(&mut cv, mk, kx, ky, ratio, 0.625 * ks, 0.0, tc, bar_a, add) }
+            let bypass = *marker && hp < 40.0;
+            if let Some(mk) = knobs[if hp < 40.0 { 2 } else if hp < 100.0 { 1 } else { 0 }].as_ref().filter(|_| !bypass) { sprite(&mut cv, mk, kx, ky, ratio, 0.625 * ks, 0.0, tc, bar_a, add) }
             if let Some(mk) = &knobs[0] {
                 for &(g, _) in gains.iter().rev().take_while(|&&(g, _)| t - g < 120).filter(|&&(_, hp)| hp > 180.0) {
                     let e = ease_out((t - g) as f32 / 120.0);
@@ -1025,18 +1028,34 @@ impl Scene {
                 }
             }
         }
+        // Player's song progress, −1 → 0 over the lead-in, then 0 → 1 to the last object's end
+        let progress = if t <= self.span.0 { -1.0 + (t + self.lead_in) as f32 / (self.lead_in + self.span.0).max(1) as f32 }
+            else { (t - self.span.0) as f32 / (self.span.1 - self.span.0).max(1) as f32 }.clamp(-2.0, 1.0);
+        // the bar styles: two additive white-pixel strips 3 high (scale 1.6 at the 0.625 rule = virtual units), a background at colour alpha
+        // 20 and the played part (255, 255, 128) at 128; TopRight (178, score height − 2) 170 long and BottomRight (118, 460) 118 long from the
+        // right edge, Bottom (0, 477) across the screen
+        if self.progress_bar >= 2 {
+            let vw = w as f32 / ratio;
+            let score_h = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| (g.img.h / g.scale) as f32) * 0.625 * 0.96;
+            let (x, y, len) = match self.progress_bar { 2 => (vw - 178.0, score_h - 2.0, 170.0), 3 => (vw - 118.0, 460.0, 118.0), _ => (0.0, 477.0, vw) };
+            let rect = |cv: &mut Canvas, l: f32, rgb: [f32; 3], a: f32| if l > 0.0 {
+                let (x0, y0, x1, y1) = (x * ratio, y * ratio, (x + l) * ratio, (y + 3.0) * ratio);
+                cv.cmds.push(Cmd::Tris { pts: vec![(x0, y0), (x1, y0), (x1, y1), (x0, y0), (x1, y1), (x0, y1)], rgb, alpha: a * layer_a, additive: true });
+            };
+            rect(&mut cv, len, [255.0; 3], 20.0 / 255.0);
+            rect(&mut cv, progress.clamp(0.0, 1.0) * len, [255.0, 255.0, 128.0], 128.0 / 255.0);
+        }
         // song-progress pie: `circularmetre` ring (full alpha) centred at accuracy pos + (width*0.625*scale + 24, height/2),
         // measured once on the ctor's "00.00%" text; wedge radius 10 virtual from 12 o'clock, white alpha 0.6
-        if let Some(pie) = &sp.pie {
+        if let Some(pie) = sp.pie.as_ref().filter(|_| self.progress_bar == 1) {
             let vw = w as f32 / ratio;
             let acc_mult = 0.96 * 0.6 * 0.625;
             let aw = text_layout(&sp.font, "00.00%", true, sp.ini.overlap("ScoreOverlap") as f32).1 * acc_mult;
             let ah = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32) * acc_mult;
             let (pcx, pcy) = ((vw - 6.0 - aw - 24.0) * ratio, (acc_y + ah / 2.0) * ratio);
             blit(&mut cv, pie, pcx, pcy, ratio, 0.625, (255, 255, 255), layer_a);
-            // Player: −1 → 0 over the lead-in (drawn counter-clockwise, green (199, 255, 47)), then 0 → 1 to the end
-            let p = if t <= self.span.0 { -1.0 + (t + self.lead_in) as f32 / (self.lead_in + self.span.0).max(1) as f32 }
-                else { (t - self.span.0) as f32 / (self.span.1 - self.span.0).max(1) as f32 }.clamp(-2.0, 1.0);
+            // the lead-in part is drawn counter-clockwise, green (199, 255, 47)
+            let p = progress;
             if p != 0.0 {
                 let r = 10.0 * ratio;
                 // triangle fan from 12 o'clock, clockwise on screen
@@ -1053,7 +1072,7 @@ impl Scene {
             blit_rot(&mut cv, bg, (vw - bh / 2.0) * ratio, (top + bw * 1.05 / 2.0) * ratio, ratio, 0.625 * 1.025, std::f32::consts::FRAC_PI_2, (255, 255, 255), 1.0);
             // lamps K1, K2, M1, M2: press -> tint (255,222,0) keys / (248,0,158) mice instantly + scale 1->0.8 over 160 ms (ease-out);
             // release -> tint back to white over 100 ms + scale back to 1 over 160 ms. The label ("K1"…) fades out over 100 ms on the first press and the press counter
-            // (scoreentry digits) fades in. The scale transforms go to every sprite of the key (key, label, counter), so the text shrinks with it; shortcut: label font/size is a guess (Aller Light, 12 px)
+            // (scoreentry digits) fades in. The scale transforms go to every sprite of the key (key, label, counter), so the text shrinks with it. Labels are 12 pt text: stable's text renderer draws size × H/768 pt (× 96/72 px) in Aller, Light only from 20 pt
             let spans = self.judged.key_spans();
             for (i, on) in [(255u8, 222u8, 0u8), (255, 222, 0), (248, 0, 158), (248, 0, 158)].into_iter().enumerate() {
                 let last = spans[i].iter().rev().find(|s| s.0 <= t);
@@ -1075,7 +1094,7 @@ impl Scene {
                 if pressed_ago < 0 {
                     if let Some(font) = &sp.label_font {
                         let name = ["K1", "K2", "M1", "M2"][i];
-                        let px = 12.0 * ratio * 0.625 * 1.6;
+                        let px = 12.0 * cv.h as f32 / 576.0;
                         if let (Some(img), Some(lm)) = (crate::select::text_image(font, name, px), font.horizontal_line_metrics(px)) {
                             let (iw, ih) = (img.w as f32, img.h as f32);
                             let top = ((ky + px * 0.35) as i32 - lm.ascent.round() as i32) as f32;
@@ -1164,14 +1183,14 @@ impl Scene {
             self.draw_cursor(&mut cv, sp, t, ratio, at);
             return cv;
         }
-        // break rank letter: field 8 (x from the right edge) at the progress pie + (28, 0), Centre, depth 0.9 (shortcut: always at the pie; stable uses the
-        // accuracy position when cfg ProgressBarType is not Pie); the glow copy goes in the ruleset layer, the letter in the HUD layer
+        // break rank letter: field 8 (x from the right edge) at the progress pie + (28, 0) (with the other progress styles: at the pie's spot,
+        // right of the accuracy), Centre, depth 0.9; the glow copy goes in the ruleset layer, the letter in the HUD layer
         for (s, e, g) in self.break_ranks().into_iter().filter(|b| (b.0..=b.1).contains(&t)) {
             let Some((_, r)) = sp.ranks.iter().find(|r| r.0 == g) else { continue };
             let acc_mult = 0.96 * 0.6 * 0.625;
             let aw = text_layout(&sp.font, "00.00%", true, sp.ini.overlap("ScoreOverlap") as f32).1 * acc_mult;
             let ah = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32) * acc_mult;
-            let (x, y) = ((vw - 6.0 - aw - 24.0 - 28.0) * ratio, (acc_y + ah / 2.0) * ratio);
+            let (x, y) = ((vw - 6.0 - aw - 24.0 - if self.progress_bar == 1 { 28.0 } else { 0.0 }) * ratio, (acc_y + ah / 2.0) * ratio);
             let (a, ga, gs) = break_rank_frame(t - s, e - s);
             sprite(&mut cv, r, x, y, ratio, 0.625 * gs, 0.0, (255, 255, 255), ga, true);
             blit(&mut cv, r, x, y, ratio, 0.625 * 0.8, (255, 255, 255), a);
@@ -1201,7 +1220,8 @@ impl Scene {
 /// sequence: (number shown, alpha, time of the last event while the combo is up, for the pop). After a break the shown number counts down
 /// one per update (480/s: play's rate with the default "Optimal" limiter at 60 Hz) to 0, then "0x" fades out over 120 ms; the first hit after
 /// a zero combo fades it back in over 120 ms (from 0 at the map's start).
-/// shortcut: alpha held at 1 during the countdown (stable flips FadeIn / FadeOut every update there, which dims it slightly).
+/// The alpha stays at 1 during the count-down: stable re-adds a FadeIn / FadeOut every update there, each from the current alpha and drawn
+/// at its own start, so nothing moves.
 fn combo_display<E>(ev: &[E], key: impl Fn(&E) -> (i32, i32), t: i32) -> (i32, f32, i32) {
     const UPDATES_PER_MS: f64 = 0.48;
     let n = ev.partition_point(|e| key(e).0 <= t);

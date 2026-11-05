@@ -80,6 +80,8 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     warnings: Vec<(i32, i32)>,
     /// the countdown before the first object, if the map plays one
     pub countdown: Option<countdown::Countdown>,
+    /// cfg ProgressBarType: 0 Off, 1 Pie (default), 2 TopRight, 3 BottomRight, 4 Bottom
+    pub progress_bar: u8,
     /// beatmap skin elements are used (not IgnoreBeatmapSkins / the Visual Settings toggle): its colours and colour skips
     pub beatmap_skin: bool,
     /// the beatmap has a `[Colours]` section (its Combo1-8, possibly none, replace the skin's); those colours; its SliderBorder / SliderTrackOverride
@@ -135,7 +137,7 @@ impl Scene {
     /// Rebuilds the map-derived state from `bm` (e.g. after the loader clamped spinner ends), keeping the settings and the result.
     pub fn reload_map(&mut self, bm: &Beatmap) {
         let mut s = Self::from_judged(bm, self.mods, self.judged.clone());
-        (s.snaking, s.combo_burst, s.combo_ball, s.key_overlay, s.lead_in, s.layers, s.clock, s.beatmap_skin) = (self.snaking, self.combo_burst, self.combo_ball, self.key_overlay, self.lead_in, self.layers, self.clock.take(), self.beatmap_skin);
+        (s.snaking, s.combo_burst, s.combo_ball, s.key_overlay, s.lead_in, s.layers, s.clock, s.beatmap_skin, s.progress_bar) = (self.snaking, self.combo_burst, self.combo_ball, self.key_overlay, self.lead_in, self.layers, self.clock.take(), self.beatmap_skin, self.progress_bar);
         *self = s;
     }
 
@@ -169,7 +171,7 @@ impl Scene {
         let (kiai, kiai_beats) = kiai_timeline(bm, mods, span.1);
         Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, lead_in: -skip::song_start(bm, df.preempt, 0), layers: (1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
             // countdown on when the key is missing (stable's default)
-            warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm),
+            warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1,
             bm_combo, beatmap_skin: true, bm_border: bm.colours.get("SliderBorder").copied(), bm_track: bm.colours.get("SliderTrackOverride").copied() }
     }
 

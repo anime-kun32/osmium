@@ -48,6 +48,11 @@ impl SkinIni {
 
     pub fn get(&self, section: &str, key: &str) -> Option<&str> { self.sections.get(section)?.get(key).map(String::as_str).filter(|v| !v.is_empty()) }
 
+    /// `[General]` comma-separated integers (e.g. `CustomComboBurstSounds`); an unreadable entry ends the list.
+    pub fn int_list(&self, key: &str) -> Vec<i32> {
+        self.get("General", key).map_or(vec![], |v| v.split(',').map_while(|n| n.trim().parse().ok()).collect())
+    }
+
     /// `[General]` bool: "true"/"false" (any case) or an integer.
     pub fn bool(&self, key: &str, def: bool) -> bool {
         self.get("General", key).and_then(|v| v.to_ascii_lowercase().parse().ok().or_else(|| v.parse::<i32>().ok().map(|n| n != 0))).unwrap_or(def)
