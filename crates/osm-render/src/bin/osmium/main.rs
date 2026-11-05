@@ -30,6 +30,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: RefCell<
     tip: RefCell<osm_render::tooltip::Tooltip>,
     /// bottom-right notifications; `warned_mouse`: the DisableMouseButtons reminder was shown (once per run, like stable)
     notes: RefCell<Notifications>, warned_mouse: std::cell::Cell<bool>,
+    /// RawInput / MouseSpeed as of the last frame, for stable's change hooks (starts as (off, 1) so the load-time check runs once)
+    raw_cfg: std::cell::Cell<(bool, f64)>,
     /// options panel; its `cfg` holds every setting (osu!.cfg + osu!.<user>.cfg)
     opts: RefCell<Options>,
     /// global dialogs (`GameBase.ShowDialog`): any screen queues one with `dialogs.borrow_mut().show(..)` and reads the clicked option's id
@@ -202,6 +204,16 @@ impl Ctx<'_> {
         if o.take_clicked().as_deref() == Some("options_input_keybindings") { o.set_open(false, now); kb.show(now) }
         drop(kb);
         let took = took || dialog;
+        // stable targets Windows 8.1+, where only raw input applies a sensitivity: turning RawInput off resets MouseSpeed;
+        // a MouseSpeed other than 1 without it (changed, or at load) turns RawInput on
+        let (raw, sens) = (o.cfg.bool("RawInput", false), o.cfg.num("MouseSpeed", 1.0));
+        let (raw0, sens0) = self.raw_cfg.replace((raw, sens));
+        if raw0 && !raw { o.cfg.set("MouseSpeed", "1".into()); self.raw_cfg.set((false, 1.0)) }
+        else if !raw && sens != 1.0 && sens != sens0 {
+            o.cfg.set("RawInput", "1".into());
+            self.raw_cfg.set((true, sens));
+            self.notes.borrow_mut().show(&o.l("Options_Input_RawInputRequired"), [255, 69, 0], 10000.0, None, now, win.get_size().1 as f32);
+        }
         self.tip.borrow_mut().set(o.tooltip().or_else(|| ms.tooltip(o.strings())).or_else(|| self.play_tip.borrow_mut().take()).as_deref(), now);
         drop(ms);
         // notifications: blocked in play only with PopupDuringGameplay off (shortcut: stable blocks from the first object on, not the whole play)
@@ -245,6 +257,11 @@ impl Ctx<'_> {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         // global binding: DisableMouseButtons, F10 by default
         let mut o = self.opts.borrow_mut();
+        let c = &o.cfg;
+        // ConfineMouse falls back to the legacy ConfineMouseToFullscreen (default on = Fullscreen)
+        let confine = match c.str("ConfineMouse") { Some("Always") => true, Some("Never") => false, Some(_) => self.fullscreen.get(), None => c.bool("ConfineMouseToFullscreen", true) && self.fullscreen.get() };
+        let raw = c.bool("RawInput", false);
+        win.set_input(osm_render::window::Input { raw, sens: c.num("MouseSpeed", 1.0) as f32, abs_to_window: c.bool("AbsoluteToOsuWindow", raw), confine });
         if !self.keybinds.borrow().active() && win.is_xna_pressed(o.binds.key(DISABLE_MOUSE)) {
             let off = !o.cfg.bool("MouseDisableButtons", false);
             o.cfg.set("MouseDisableButtons", if off { "1" } else { "0" }.into());
@@ -359,7 +376,7 @@ fn main() {
     let cfg_size = |k: &str| opts.cfg.str(k).and_then(|v| v.parse::<usize>().ok()).filter(|&v| v < 9999);
     let fullscreen = nums.is_empty() && opts.cfg.bool("Fullscreen", true);
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
-    let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), opts: RefCell::new(opts),
+    let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN),
         sets: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };

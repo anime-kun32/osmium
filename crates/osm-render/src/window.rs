@@ -5,8 +5,8 @@ use glutin::{config::ConfigTemplateBuilder, context::{ContextApi, ContextAttribu
 use glutin_winit::{DisplayBuilder, GlWindow};
 use osm_assets::Resources;
 use glow::HasContext;
-use std::{collections::HashSet, num::NonZeroU32, time::{Duration, Instant}};
-use winit::{application::ApplicationHandler, event::{ElementState, MouseScrollDelta, WindowEvent}, event_loop::{ActiveEventLoop, EventLoop}, keyboard::PhysicalKey, platform::pump_events::{EventLoopExtPumpEvents, PumpStatus}, raw_window_handle::HasWindowHandle, window::{CursorGrabMode, Fullscreen, WindowAttributes, WindowId}};
+use std::{collections::{HashMap, HashSet}, num::NonZeroU32, time::{Duration, Instant}};
+use winit::{application::ApplicationHandler, event::{DeviceEvent, DeviceId, ElementState, MouseScrollDelta, WindowEvent}, event_loop::{ActiveEventLoop, EventLoop}, keyboard::PhysicalKey, platform::pump_events::{EventLoopExtPumpEvents, PumpStatus}, raw_window_handle::HasWindowHandle, window::{CursorGrabMode, Fullscreen, WindowAttributes, WindowId}};
 pub use winit::{event::MouseButton, keyboard::KeyCode};
 
 // field order = drop order: context, surface, then the window they belong to
@@ -22,22 +22,95 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glo
     typed: String,
     /// window focus and pointer inside, for `set_mouse_pos`
     focused: bool, inside: bool,
+    /// mouse settings; `mouse` is the game cursor, `os` the OS pointer (they differ with raw input)
+    input: Input, os: (f32, f32),
+    /// last raw motion came from an absolute device; `abs_raw`: it set `mouse` itself (AbsoluteToOsuWindow)
+    abs: bool, abs_raw: bool,
+    /// a relative delta since the last `CursorMoved` (non-X11 absolute detection), our own warp target, take the next OS position as is
+    rel_seen: bool, warp: Option<(f32, f32)>, resync: bool,
+    /// cursor grab as last applied (None: re-apply, the OS drops it on focus loss)
+    grab: Option<bool>,
     #[cfg(target_os = "linux")]
-    x11: Option<X11Opacity> }
+    x11: Option<X11> }
+
+/// Stable's mouse options, set each frame through `Window::set_input`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Input {
+    /// RawInput, MouseSpeed, AbsoluteToOsuWindow
+    pub raw: bool, pub sens: f32, pub abs_to_window: bool,
+    /// ConfineMouse resolved: Always, or Fullscreen while fullscreen
+    pub confine: bool }
+impl Default for Input { fn default() -> Self { Self { raw: false, sens: 1.0, abs_to_window: false, confine: true } } }
+
+/// Raw handler maths. Absolute devices: `u` = position on the device (0..1) mapped onto the window, or `p` =
+/// the OS (screen-mapped) position in window px, both scaled about the window centre by `sens`.
+fn abs_to_window(u: (f32, f32), sens: f32, size: (f32, f32)) -> (f32, f32) { (((u.0 - 0.5) * sens + 0.5) * size.0, ((u.1 - 0.5) * sens + 0.5) * size.1) }
+fn abs_screen(p: (f32, f32), sens: f32, size: (f32, f32)) -> (f32, f32) {
+    let c = ((size.0 as i32 / 2) as f32, (size.1 as i32 / 2) as f32);
+    ((p.0 - c.0) * sens + c.0, (p.1 - c.1) * sens + c.1)
+}
 
 /// X11 window properties winit cannot set: opacity as `_NET_WM_WINDOW_OPACITY` (what compositors use; Wayland has no equivalent: no-op there), pre-map fullscreen.
+/// Also XInput2 raw motion with its source device: winit's raw events carry only the master pointer, so mice and tablets look alike there.
 #[cfg(target_os = "linux")]
-struct X11Opacity { conn: x11rb::rust_connection::RustConnection, win: u32, atom: u32 }
+struct X11 { conn: x11rb::rust_connection::RustConnection, win: u32, atom: u32,
+    /// raw motion selected; per source device the X/Y ranges if absolute (None = relative); last absolute position (0..1)
+    raw: bool, devs: HashMap<u16, Option<[(f64, f64); 2]>>, last: (f64, f64) }
 
 #[cfg(target_os = "linux")]
-impl X11Opacity {
+enum Motion { Rel(f64, f64), Abs(f64, f64) }
+
+#[cfg(target_os = "linux")]
+impl X11 {
     fn new(w: &winit::window::Window) -> Option<Self> {
         use winit::raw_window_handle::RawWindowHandle;
         use x11rb::protocol::xproto::ConnectionExt;
         let win = match w.window_handle().ok()?.as_raw() { RawWindowHandle::Xlib(h) => h.window as u32, RawWindowHandle::Xcb(h) => h.window.get(), _ => return None };
         let (conn, _) = x11rb::connect(None).ok()?;
         let atom = conn.intern_atom(false, b"_NET_WM_WINDOW_OPACITY").ok()?.reply().ok()?.atom;
-        Some(Self { conn, win, atom })
+        let raw = Self::select_raw(&conn, win).is_some();
+        Some(Self { conn, win, atom, raw, devs: HashMap::new(), last: (0.5, 0.5) })
+    }
+    fn select_raw(conn: &x11rb::rust_connection::RustConnection, win: u32) -> Option<()> {
+        use x11rb::protocol::{xinput::{ConnectionExt as _, Device, EventMask, XIEventMask}, xproto::ConnectionExt as _};
+        conn.xinput_xi_query_version(2, 0).ok()?.reply().ok()?;
+        let root = conn.get_geometry(win).ok()?.reply().ok()?.root;
+        conn.xinput_xi_select_events(root, &[EventMask { deviceid: Device::ALL_MASTER.into(), mask: vec![XIEventMask::RAW_MOTION] }]).ok()?.check().ok()
+    }
+    /// Pending raw pointer motion, oldest first.
+    fn motion(&mut self) -> Vec<Motion> {
+        use x11rb::{connection::Connection, protocol::{Event, xinput::{ConnectionExt as _, DeviceClassData, Fp3232, ValuatorMode}}};
+        let fp = |v: &Fp3232| v.integral as f64 + v.frac as f64 / 4294967296.0;
+        let mut out = vec![];
+        while let Ok(Some(e)) = self.conn.poll_for_event() {
+            let Event::XinputRawMotion(e) = e else { continue };
+            // values come in mask-bit order; only axes 0 (x) and 1 (y) matter
+            let (mut xy, mut n) = ([None; 2], 0);
+            for bit in (0..e.valuator_mask.len() * 32).filter(|b| e.valuator_mask[b / 32] >> (b % 32) & 1 != 0) {
+                if bit < 2 { xy[bit] = e.axisvalues_raw.get(n).map(fp) }
+                n += 1;
+            }
+            if xy == [None; 2] { continue }
+            // shortcut: cached per device id; a replug reusing the id with another kind of device keeps the old mode until restart
+            let conn = &self.conn;
+            let range = *self.devs.entry(e.sourceid).or_insert_with(|| {
+                let r = conn.xinput_xi_query_device(e.sourceid).ok()?.reply().ok()?;
+                let mut a = [None; 2];
+                for c in r.infos.iter().flat_map(|i| &i.classes) {
+                    if let DeviceClassData::Valuator(v) = &c.data { if v.number < 2 && v.mode == ValuatorMode::ABSOLUTE && fp(&v.max) > fp(&v.min) { a[v.number as usize] = Some((fp(&v.min), fp(&v.max))) } }
+                }
+                Some([a[0]?, a[1]?])
+            });
+            out.push(match range {
+                Some(r) => {
+                    let u = |i: usize, last| xy[i].map_or(last, |v: f64| (v - r[i].0) / (r[i].1 - r[i].0));
+                    self.last = (u(0, self.last.0), u(1, self.last.1));
+                    Motion::Abs(self.last.0, self.last.1)
+                }
+                None => Motion::Rel(xy[0].unwrap_or(0.0), xy[1].unwrap_or(0.0)),
+            });
+        }
+        out
     }
     fn set(&self, a: f64) {
         use x11rb::{connection::Connection, protocol::xproto::{AtomEnum, ConnectionExt, PropMode}, wrapper::ConnectionExt as _};
@@ -72,14 +145,63 @@ impl State {
         window.set_cursor_visible(false);
         // stable's game form starts at Opacity 0; mapped only after that so it never flashes opaque
         #[cfg(target_os = "linux")]
-        { self.x11 = X11Opacity::new(&window); if let Some(x) = &self.x11 { x.set(0.0); if window.fullscreen().is_some() { x.fullscreen() } } }
+        { self.x11 = X11::new(&window); if let Some(x) = &self.x11 { x.set(0.0); if window.fullscreen().is_some() { x.fullscreen() } } }
         window.set_visible(true); // mapping is async: the cursor is confined on `Focused`
         self.gl = Some(Gl { window, surface, ctx });
         Ok(())
     }
 }
 
+impl State {
+    fn size(&self) -> (f32, f32) { self.gl.as_ref().map_or((0.0, 0.0), |g| { let s = g.window.inner_size(); (s.width as f32, s.height as f32) }) }
+    #[cfg(target_os = "linux")]
+    fn x11_raw(&self) -> bool { self.x11.as_ref().is_some_and(|x| x.raw) }
+    #[cfg(not(target_os = "linux"))]
+    fn x11_raw(&self) -> bool { false }
+    /// Clip while active, if raw relative input drives a cursor inside the window, or per ConfineMouse.
+    /// shortcut: the editor exception (`!= OsuModes.Edit`) and the mode-specific gameplay clip (false in osu!) are not ported.
+    fn confined(&self) -> bool { self.focused && (self.input.raw && !self.abs && self.inside || self.input.confine) }
+    /// stable clamps the raw cursor to the window only while it clips the OS cursor
+    fn clamp(&mut self) {
+        let (w, h) = self.size();
+        if self.confined() { self.mouse = (self.mouse.0.clamp(0.0, (w - 1.0).max(0.0)), self.mouse.1.clamp(0.0, (h - 1.0).max(0.0))) }
+    }
+    /// A relative raw delta: moves the game cursor by delta × sensitivity while the window is active and the pointer inside.
+    fn rel(&mut self, d: (f64, f64)) {
+        self.rel_seen = true;
+        if !self.input.raw { return }
+        (self.abs, self.abs_raw) = (false, false);
+        if !self.focused || !self.inside { return }
+        self.mouse = (self.mouse.0 + d.0 as f32 * self.input.sens, self.mouse.1 + d.1 as f32 * self.input.sens);
+        self.clamp();
+    }
+    /// An absolute raw position (0..1 on the device). Without AbsoluteToOsuWindow the screen-mapped OS position (`CursorMoved`) is used instead.
+    #[cfg(target_os = "linux")]
+    fn abs(&mut self, u: (f64, f64)) {
+        if !self.input.raw { return }
+        (self.abs, self.abs_raw) = (true, self.input.abs_to_window);
+        if !self.focused || !self.input.abs_to_window { return }
+        self.mouse = abs_to_window((u.0 as f32, u.1 as f32), self.input.sens, self.size());
+        self.clamp();
+    }
+    fn cursor_moved(&mut self, p: (f32, f32)) {
+        self.os = p;
+        let warped = self.warp.take().is_some_and(|w| (w.0 - p.0).abs() < 1.0 && (w.1 - p.1).abs() < 1.0);
+        let rel = std::mem::take(&mut self.rel_seen);
+        if !self.input.raw || std::mem::take(&mut self.resync) { self.mouse = p; return }
+        if warped { return }
+        // shortcut: without the X11 source device, a move with no raw delta before it is taken as an absolute device (winit reports only relative motion)
+        if !self.x11_raw() && !rel { (self.abs, self.abs_raw) = (true, false) }
+        if self.abs { if !self.abs_raw { self.mouse = abs_screen(p, self.input.sens, self.size()); self.clamp() } }
+        else if !(self.focused && self.inside) { self.mouse = p }
+    }
+}
+
 impl ApplicationHandler for State {
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, ev: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta } = ev { if !self.x11_raw() { self.rel(delta) } }
+    }
+
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.gl.is_none() && self.err.is_none() { if let Err(e) = self.create(el) { self.err = Some(e) } }
     }
@@ -87,15 +209,16 @@ impl ApplicationHandler for State {
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
         match ev {
             WindowEvent::CloseRequested => (self.closed, self.close_req) = (true, true),
-            // the OS drops the grab when focus leaves; take it back on return (Wayland also needs pointer focus first)
+            // the OS drops the grab when focus leaves; take it back on return (Wayland also needs pointer focus first). The raw cursor
+            // restarts from the OS pointer (stable's handler is re-seeded from it).
             WindowEvent::Focused(true) | WindowEvent::CursorEntered { .. } => {
                 if matches!(ev, WindowEvent::Focused(_)) { self.focused = true } else { self.inside = true }
-                if let Some(g) = &self.gl { confine(&g.window) }
+                (self.grab, self.resync) = (None, true);
             }
             WindowEvent::Focused(false) => self.focused = false,
             WindowEvent::CursorLeft { .. } => self.inside = false,
             WindowEvent::Resized(s) => if let (Some(gl), Some(w), Some(h)) = (&self.gl, NonZeroU32::new(s.width), NonZeroU32::new(s.height)) { gl.surface.resize(&gl.ctx, w, h) },
-            WindowEvent::CursorMoved { position, .. } => self.mouse = (position.x as f32, position.y as f32),
+            WindowEvent::CursorMoved { position, .. } => self.cursor_moved((position.x as f32, position.y as f32)),
             // touchpads report pixels: ~one notch per 50 px
             WindowEvent::MouseWheel { delta, .. } => match delta {
                 MouseScrollDelta::LineDelta(_, y) => self.wheel += y,
@@ -120,9 +243,11 @@ impl ApplicationHandler for State {
     }
 }
 
-/// Keep the cursor inside the window, like stable's "Confine mouse cursor" (stable defaults to fullscreen-only; here always).
+/// Keep the cursor inside the window or let it go ("Confine mouse cursor").
 /// shortcut: platforms without `Confined` (macOS) stay unconfined; `Locked` would freeze the reported position.
-fn confine(w: &winit::window::Window) { if let Err(e) = w.set_cursor_grab(CursorGrabMode::Confined) { eprintln!("cursor confine: {e}") } }
+fn confine(w: &winit::window::Window, on: bool) {
+    if let Err(e) = w.set_cursor_grab(if on { CursorGrabMode::Confined } else { CursorGrabMode::None }) { eprintln!("cursor confine: {e}") }
+}
 
 // drop order: GL objects, window/context, then the event loop (display connection)
 pub struct Window { gpu: Gpu, st: State, el: EventLoop<()>,
@@ -154,7 +279,12 @@ impl Window {
         self.st.repeated.clear();
         self.st.typed.clear();
         self.st.wheel = 0.0;
+        // raw motion before the window events, so a device switch is known before its `CursorMoved`
+        #[cfg(target_os = "linux")]
+        for m in self.st.x11.as_mut().map(X11::motion).unwrap_or_default() { match m { Motion::Rel(x, y) => self.st.rel((x, y)), Motion::Abs(u, v) => self.st.abs((u, v)) } }
         if let PumpStatus::Exit(_) = self.el.pump_app_events(Some(Duration::ZERO), &mut self.st) { self.st.closed = true }
+        let want = self.st.confined();
+        if self.st.grab != Some(want) { if let Some(g) = &self.st.gl { confine(&g.window, want) } self.st.grab = Some(want) }
         // A 10 ms WinForms timer adds max(0.01, (1 - opacity) * 0.1) per tick (~320 ms to opaque)
         if let Some((a, last)) = &mut self.fade_in {
             let a0 = *a;
@@ -166,6 +296,12 @@ impl Window {
             if a >= 1.0 { self.fade_in = None }
             if a != a0 { self.apply_opacity(a) }
         }
+    }
+
+    /// Mouse options for the next `update`s. Leaving raw input puts the game cursor back on the OS pointer.
+    pub fn set_input(&mut self, i: Input) {
+        if self.st.input.raw && !i.raw { self.st.mouse = self.st.os }
+        self.st.input = i;
     }
 
     /// Window opacity (0..1, X11 only); stops the opening fade.
@@ -189,7 +325,7 @@ impl Window {
     /// Wayland refuses to warp the pointer: no-op there.
     pub fn set_mouse_pos(&mut self, p: (f32, f32)) {
         let Some(g) = self.st.gl.as_ref().filter(|_| self.st.focused && self.st.inside) else { return };
-        if g.window.set_cursor_position(winit::dpi::PhysicalPosition::new(p.0.round() as f64, p.1.round() as f64)).is_ok() { self.st.mouse = p }
+        if g.window.set_cursor_position(winit::dpi::PhysicalPosition::new(p.0.round() as f64, p.1.round() as f64)).is_ok() { (self.st.mouse, self.st.warp) = (p, Some(p)) }
     }
     pub fn get_mouse_down(&self, b: MouseButton) -> bool { self.st.buttons.contains(&b) }
     /// Held mouse buttons as stable's input bits: 1 = left, 2 = right.
@@ -255,6 +391,15 @@ impl Window {
     pub fn xna_hits(&self, name: &str) -> (bool, usize) { XNA.iter().filter(|x| x.0 == name).fold((false, 0), |(p, r), &(_, k)| (p || self.is_key_pressed(k), r + self.key_repeats(k))) }
     /// First key pressed (not repeated) by the last `update`, as its XNA name.
     pub fn first_xna_pressed(&self) -> Option<&'static str> { self.st.pressed.iter().find_map(|&k| xna_name(k)) }
+}
+
+#[test]
+fn raw_absolute_maps() {
+    // sens 1: device corners = window corners, screen positions unchanged; sens 2 doubles the distance from the centre
+    assert_eq!(abs_to_window((0.0, 1.0), 1.0, (800.0, 600.0)), (0.0, 600.0));
+    assert_eq!(abs_to_window((0.75, 0.5), 2.0, (800.0, 600.0)), (800.0, 300.0));
+    assert_eq!(abs_screen((10.0, 20.0), 1.0, (801.0, 600.0)), (10.0, 20.0));
+    assert_eq!(abs_screen((500.0, 300.0), 2.0, (800.0, 600.0)), (600.0, 300.0));
 }
 
 #[test]
