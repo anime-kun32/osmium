@@ -74,11 +74,13 @@ impl X11 {
         let (conn, _) = x11rb::connect(None).ok()?;
         let atom = conn.intern_atom(false, b"_NET_WM_WINDOW_OPACITY").ok()?.reply().ok()?.atom;
         let raw = Self::select_raw(&conn, win).is_some();
+        if rawlog() { eprintln!("rawlog: XI2 raw motion selected: {raw}") }
         Some(Self { conn, win, atom, raw, devs: HashMap::new(), last: (0.5, 0.5) })
     }
     fn select_raw(conn: &x11rb::rust_connection::RustConnection, win: u32) -> Option<()> {
         use x11rb::protocol::{xinput::{ConnectionExt as _, Device, EventMask, XIEventMask}, xproto::ConnectionExt as _};
-        conn.xinput_xi_query_version(2, 0).ok()?.reply().ok()?;
+        // 2.1+: raw events keep coming while a pointer grab (our confine) is active; 2.0 clients lose them
+        conn.xinput_xi_query_version(2, 2).ok()?.reply().ok()?;
         let root = conn.get_geometry(win).ok()?.reply().ok()?.root;
         conn.xinput_xi_select_events(root, &[EventMask { deviceid: Device::ALL_MASTER.into(), mask: vec![XIEventMask::RAW_MOTION] }]).ok()?.check().ok()
     }
@@ -103,13 +105,16 @@ impl X11 {
                 // XWayland's `xwayland-pointer` is the compositor's (absolute) pointer position echoed back; the mouse's deltas come raw-only
                 // from `xwayland-relative-pointer`, tablets from `xwayland-tablet *`.
                 // shortcut: compositors without relative-pointer support give no raw mouse motion at all; upgrade by falling back to CursorMoved
-                if r.infos.iter().any(|i| i.name.starts_with(b"xwayland-pointer")) { return Dev::Skip }
+                if r.infos.iter().any(|i| i.name.starts_with(b"xwayland-pointer")) { if rawlog() { eprintln!("rawlog: device {} skipped (xwayland-pointer)", e.sourceid) } return Dev::Skip }
                 let mut a = [None; 2];
                 for c in r.infos.iter().flat_map(|i| &i.classes) {
                     if let DeviceClassData::Valuator(v) = &c.data { if v.number < 2 && v.mode == ValuatorMode::ABSOLUTE && fp(&v.max) > fp(&v.min) { a[v.number as usize] = Some((fp(&v.min), fp(&v.max))) } }
                 }
-                match a { [Some(x), Some(y)] => Dev::Abs([x, y]), _ => Dev::Rel }
+                let d = match a { [Some(x), Some(y)] => Dev::Abs([x, y]), _ => Dev::Rel };
+                if rawlog() { eprintln!("rawlog: device {} {:?} = {}", e.sourceid, r.infos.first().map(|i| String::from_utf8_lossy(&i.name).into_owned()), match d { Dev::Abs(_) => "absolute", _ => "relative" }) }
+                d
             });
+            if rawlog() { eprintln!("rawlog: raw src {} {:?}", e.sourceid, xy) }
             out.push(match dev {
                 Dev::Skip => continue,
                 Dev::Abs(r) => {
@@ -195,6 +200,7 @@ impl State {
         self.clamp();
     }
     fn cursor_moved(&mut self, p: (f32, f32)) {
+        if rawlog() { eprintln!("rawlog: CursorMoved {p:?} game {:?} raw {} abs {} focused {} inside {}", self.mouse, self.input.raw, self.abs, self.focused, self.inside) }
         self.os = p;
         let warped = self.warp.take().is_some_and(|w| (w.0 - p.0).abs() < 1.0 && (w.1 - p.1).abs() < 1.0);
         let rel = std::mem::take(&mut self.rel_seen);
@@ -209,7 +215,7 @@ impl State {
 
 impl ApplicationHandler for State {
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, ev: DeviceEvent) {
-        if let DeviceEvent::MouseMotion { delta } = ev { if !self.x11_raw() { self.rel(delta) } }
+        if let DeviceEvent::MouseMotion { delta } = ev { if rawlog() { eprintln!("rawlog: winit MouseMotion {delta:?} (used: {})", !self.x11_raw()) } if !self.x11_raw() { self.rel(delta) } }
     }
 
     fn resumed(&mut self, el: &ActiveEventLoop) {
@@ -253,6 +259,9 @@ impl ApplicationHandler for State {
     }
 }
 
+/// `OSM_RAWLOG=1`: log raw input (devices, events, cursor moves, confine changes) to stderr.
+fn rawlog() -> bool { static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *ON.get_or_init(|| std::env::var_os("OSM_RAWLOG").is_some()) }
+
 /// Keep the cursor inside the window or let it go ("Confine mouse cursor").
 /// shortcut: platforms without `Confined` (macOS) stay unconfined; `Locked` would freeze the reported position.
 fn confine(w: &winit::window::Window, on: bool) {
@@ -294,7 +303,11 @@ impl Window {
         for m in self.st.x11.as_mut().map(X11::motion).unwrap_or_default() { match m { Motion::Rel(x, y) => self.st.rel((x, y)), Motion::Abs(u, v) => self.st.abs((u, v)) } }
         if let PumpStatus::Exit(_) = self.el.pump_app_events(Some(Duration::ZERO), &mut self.st) { self.st.closed = true }
         let want = self.st.confined();
-        if self.st.grab != Some(want) { if let Some(g) = &self.st.gl { confine(&g.window, want) } self.st.grab = Some(want) }
+        if self.st.grab != Some(want) {
+            if rawlog() { eprintln!("rawlog: confine {want}") }
+            if let Some(g) = &self.st.gl { confine(&g.window, want) }
+            self.st.grab = Some(want)
+        }
         // A 10 ms WinForms timer adds max(0.01, (1 - opacity) * 0.1) per tick (~320 ms to opaque)
         if let Some((a, last)) = &mut self.fade_in {
             let a0 = *a;
