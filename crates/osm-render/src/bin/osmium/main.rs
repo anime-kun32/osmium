@@ -6,6 +6,7 @@
 //! OSM_AUDIO_LATENCY=<ms> the assumed output latency (default 100).
 //! Linux: runs through XWayland when available (drawing tablets need it); OSM_WAYLAND=1 uses native Wayland.
 //! Gameplay: input is polled every ~1 ms and judged live (`judge::Session`); a render thread records the draw list of the latest snapshot, the main thread submits it to the GPU (`osm_render::window`, GLES2); audio goes through `osm_audio::Engine`.
+mod featured;
 mod seasonal;
 mod view;
 
@@ -78,6 +79,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: RefCell<
     menu_bg: std::cell::Cell<u32>, seasonal: RefCell<seasonal::Seasonal>, to_menu: std::cell::Cell<bool>,
     /// the running import (`start_import`)
     import_job: RefCell<Option<ImportJob>>,
+    /// first-run beatmap downloads, decided on the first menu load (`featured::start`)
+    featured: std::cell::OnceCell<Option<std::sync::mpsc::Receiver<featured::Done>>>,
     /// cursor ripples (spawn ms of `t0`, window px); the drawn cursor history's clock last frame; set by the play loop each frame:
     /// (the Player's idle-cursor state, watching a replay / Auto)
     ripples: RefCell<Vec<(f64, (f32, f32))>>, ripple_clock: std::cell::Cell<Option<i32>>, ripple_play: std::cell::Cell<(bool, bool)> }
@@ -276,6 +279,18 @@ impl Ctx<'_> {
     /// shows `BeatmapManager_NewBeatmapDetected` for 2000 ms in song select.
     fn watch_songs(&self, win: &Window, in_select: bool) {
         use osm_assets::import::Change;
+        // a finished first-run download: the sound on success, the notifications on failure
+        // shortcut: stable skips match-confirm while a map is being played unless a config bool is on; played always here
+        for d in self.featured.get().and_then(Option::as_ref).into_iter().flat_map(|rx| rx.try_iter()) {
+            let (now, h) = (self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+            let mut n = self.notes.borrow_mut();
+            match d {
+                featured::Done::Ok => if let Some(s) = self.bank.named("match-confirm") { self.ui_sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) },
+                featured::Done::NotAvailable => n.show(&self.opts.borrow().l("OsuDirect_DownloadNotAvailable"), [139, 0, 0], 4000.0, None, now, h),
+                featured::Done::Failed => n.show_default("osu!direct download failed. Please check your connection and try again!", now, h),
+                featured::Done::NotWriteable => n.show_default("osu!Direct download failed because the file already exists in your songs folder and is not writeable.", now, h),
+            }
+        }
         let songs = self.inst.join("Songs");
         for c in self.watch.poll() {
             let flagged = match c {
@@ -501,7 +516,7 @@ fn main() {
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN),
         sets: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
-        full_import: Default::default(), changed: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(),
+        full_import: Default::default(), changed: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(UI_SOUNDS);
@@ -715,6 +730,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     close_options(ctx);
     win.set_title("osu!");
     let mut maps = menu::scan_maps(&ctx.inst.join("Songs"));
+    ctx.featured.get_or_init(|| featured::start(ctx.inst, !maps.is_empty()));
     let skin = ctx.skin();
     if ctx.menu_bg.get() == 0 { ctx.menu_bg.set(1 + (rng() % 7) as u32) }
     // a track change (after 5 s of game time), entering the menu again (the mode-change hook) or the
