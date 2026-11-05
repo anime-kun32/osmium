@@ -226,6 +226,7 @@ pub fn parse_osr(b: &[u8]) -> io::Result<Replay> {
 mod tests {
     use super::*;
 
+    // test data uses version 99999999: any number past the format thresholds, not a game build
     fn s(x: &str) -> Vec<u8> { let mut v = vec![0x0b, x.len() as u8]; v.extend(x.as_bytes()); v }
 
     #[test]
@@ -239,10 +240,10 @@ mod tests {
 
     #[test]
     fn collections_roundtrip() {
-        let mut b = 20260924i32.to_le_bytes().to_vec();
+        let mut b = 99999999i32.to_le_bytes().to_vec();
         b.extend(1i32.to_le_bytes()); b.extend(s("fav")); b.extend(2i32.to_le_bytes()); b.extend(s("aa")); b.extend(s("bb"));
         assert_eq!(parse_collections(&b).unwrap().1, vec![("fav".into(), vec!["aa".into(), "bb".into()])]);
-        assert_eq!(write_collections(20260924, &parse_collections(&b).unwrap().1), b);
+        assert_eq!(write_collections(99999999, &parse_collections(&b).unwrap().1), b);
         // a 200-byte name needs a two-byte length
         let long = vec![("x".repeat(200), vec![])];
         assert_eq!(parse_collections(&write_collections(1, &long)).unwrap(), (1, long));
@@ -250,9 +251,9 @@ mod tests {
 
     #[test]
     fn scores_roundtrip() {
-        let mut b = 20260924i32.to_le_bytes().to_vec();
+        let mut b = 99999999i32.to_le_bytes().to_vec();
         b.extend(1i32.to_le_bytes()); b.extend(s("md5")); b.extend(1i32.to_le_bytes());
-        b.push(0); b.extend(20260924i32.to_le_bytes()); b.extend(s("md5")); b.extend(s("me")); b.extend(s("rep"));
+        b.push(0); b.extend(99999999i32.to_le_bytes()); b.extend(s("md5")); b.extend(s("me")); b.extend(s("rep"));
         for x in [300i16, 10, 5, 20, 8, 1] { b.extend(x.to_le_bytes()); }
         b.extend(123456i32.to_le_bytes()); b.extend(400i16.to_le_bytes()); b.push(0);
         b.extend((1i32 << 23).to_le_bytes()); b.push(0);

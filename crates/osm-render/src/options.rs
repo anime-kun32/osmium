@@ -398,7 +398,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
     t.sub("Options_General", &[], false);
     for b in ["Options_DeleteAllUnrankedMaps", "Options_ForceFolderPermissions", "Options_MarkMapsPlayed", "Options_RunUpdater"] { t.button(b, BLUE) }
     // stable shows its build here; the port shows its name, with the game build the install last ran below it
-    let ver = cfg.str("LastVersion").unwrap_or("b20260924.1").to_string();
+    let ver = cfg.str("LastVersion").map_or_else(|| format!("b{}", osm_assets::GAME_VERSION), str::to_string);
     t.push(Kind::Version, ver, vec!["version".into(), "osmium!".into()]);
     let _ = adv; // advanced items only dim outside "expanded" mode, and the panel always opens expanded here (menu button / Ctrl+O)
     t.items

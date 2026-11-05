@@ -66,7 +66,7 @@ mod tests {
         let mut z = Vec::new();
         lzma_rs::lzma_compress(&mut &b"0|1|2|1,5|3|4|0,-12345|0|0|42,"[..], &mut z).unwrap();
         let mut b = vec![0u8];
-        b.extend(20260924i32.to_le_bytes()); b.extend(s("md5")); b.extend(s("me")); b.extend(s("rep"));
+        b.extend(99999999i32.to_le_bytes()); b.extend(s("md5")); b.extend(s("me")); b.extend(s("rep"));
         for x in [10i16, 2, 1, 0, 0, 3] { b.extend(x.to_le_bytes()); }
         b.extend(5000i32.to_le_bytes()); b.extend(12i16.to_le_bytes()); b.push(1);
         b.extend(0i32.to_le_bytes()); b.push(0); b.extend(9i64.to_le_bytes());

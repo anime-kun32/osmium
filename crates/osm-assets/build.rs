@@ -1,6 +1,7 @@
 //! Bakes the game's assets into the build: an osu!(stable) install (`OSU_INSTALL` if set, else `install()` scans the usual places) gives `osu!gameplay.dll` / `osu!ui.dll`
 //! (included as-is by `embedded`) and the English table, which the game's own code reads out of `osu!.exe` via the .NET helper
-//! `tools/osmium-locdump` (needs a .NET 8+ SDK: `DOTNET`, else the repo's `tools/dotnet/dotnet`, else `dotnet`).
+//! `tools/osmium-locdump` (needs a .NET 8+ SDK: `DOTNET`, else the repo's `tools/dotnet/dotnet`, else `dotnet`), which also reads the
+//! game's build version (`version.rs`: `GAME_VERSION`, `GAME_BUILD`), so nothing in the code names a game version.
 use std::{env, path::{Path, PathBuf}, process::Command};
 
 fn is_install(p: &Path) -> bool { ["osu!.exe", "osu!ui.dll", "osu!gameplay.dll"].iter().all(|f| p.join(f).is_file()) }
@@ -58,5 +59,9 @@ fn main() {
     let dotnet = env::var_os("DOTNET").unwrap_or(if repo_sdk.is_file() { repo_sdk.into() } else { "dotnet".into() });
     let ok = |c: &mut Command| c.status().is_ok_and(|s| s.success());
     assert!(ok(Command::new(&dotnet).args(["build", "-c", "Release", "--nologo", "-v", "q", "-o"]).arg(out.join("locdump")).arg(&proj)), "building tools/osmium-locdump failed (needs a .NET 8+ SDK)");
-    assert!(ok(Command::new(&dotnet).arg(out.join("locdump/osmium-locdump.dll")).arg(inst.join("osu!.exe")).arg(out.join("en.txt"))), "osmium-locdump couldn't read the English table from osu!.exe");
+    assert!(ok(Command::new(&dotnet).arg(out.join("locdump/osmium-locdump.dll")).arg(inst.join("osu!.exe")).arg(out.join("en.txt")).arg(out.join("version.txt"))), "osmium-locdump couldn't read the English table / build version from osu!.exe");
+    let ver = std::fs::read_to_string(out.join("version.txt")).unwrap();
+    let (version, build) = ver.split_once('\n').expect("version.txt: version, build");
+    let build: i32 = build.trim().parse().expect("version.txt: build number");
+    std::fs::write(out.join("version.rs"), format!("/// The baked install's build as stable shows it after \"b\"\npub const GAME_VERSION: &str = {version:?};\n/// Its build number: the version stable writes into its databases\npub const GAME_BUILD: i32 = {build};\n")).unwrap();
 }

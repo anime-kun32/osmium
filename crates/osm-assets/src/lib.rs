@@ -1,5 +1,6 @@
 //! Reads stable's built-in assets (default skin, samples, fonts, GLSL). They live as a .NET `.resources` blob embedded in `osu!ui.dll` /
 //! `osu!gameplay.dll` / `osu!seasonal.dll`; `build.rs` bakes the first two (from `OSU_INSTALL`) into the binary, see `embedded`.
+include!(concat!(env!("OUT_DIR"), "/version.rs"));
 pub mod loc;
 
 /// The built-in resources of the install the binary was built from: `[osu!gameplay, osu!ui]` (stable's lookup order).

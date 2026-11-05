@@ -4,8 +4,9 @@ using System.Reflection;
 using System.Resources;
 using System.Runtime.CompilerServices;
 
-// osmium-locdump <osu!.exe> <out.txt>: let the game's own startup code read its English table (osu.Properties.Resources "en")
-// and write it out. Run at build time by crates/osm-assets/build.rs, which bakes the result into osmium.
+// osmium-locdump <osu!.exe> <out.txt> <version.txt>: let the game's own startup code read its English table (osu.Properties.Resources
+// "en") and write it out, and write the game's build ("<yyyymmdd>.<n>", then its int build number) found by reflection. Run at
+// build time by crates/osm-assets/build.rs, which bakes the results into osmium.
 var pe = File.ReadAllBytes(args[0]);
 // osu!.exe is 32-bit only (CorFlags 32BITREQUIRED); clear the flag so a 64-bit runtime loads it. CLI header = data directory 14.
 int opt = BitConverter.ToInt32(pe, 0x3c) + 24;
@@ -15,6 +16,35 @@ pe[cli + 16] &= unchecked((byte)~0x02);
 var asm = Assembly.Load(pe);
 RuntimeHelpers.RunModuleConstructor(asm.ManifestModule.ModuleHandle);
 File.WriteAllText(args[1], new ResourceManager("osu.Properties.Resources", asm).GetString("en"));
+File.WriteAllText(args[2], FindVersion(asm));
+
+// The static class holding the build: a static string "<yyyymmdd>.<n>" (what shows after "b") next to
+// a static int equal to its date part (the db / client version). Names change every build, so it is found by that shape.
+static string FindVersion(Assembly asm)
+{
+    const BindingFlags F = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly;
+    Type[] types;
+    try { types = asm.GetTypes(); } catch (ReflectionTypeLoadException e) { types = Array.FindAll(e.Types, t => t != null)!; }
+    foreach (var t in types)
+    {
+        if (!(t.IsAbstract && t.IsSealed) || t.IsGenericTypeDefinition) continue;
+        var fs = t.GetFields(F);
+        if (!Array.Exists(fs, f => f.FieldType == typeof(int)) || !Array.Exists(fs, f => f.FieldType == typeof(string))) continue;
+        try
+        {
+            foreach (var f in fs)
+            {
+                if (f.FieldType != typeof(string) || f.GetValue(null) is not string v) continue;
+                var m = System.Text.RegularExpressions.Regex.Match(v, @"^(\d{8})\.\d+$");
+                if (!m.Success) continue;
+                int build = int.Parse(m.Groups[1].Value);
+                if (Array.Exists(fs, g => g.FieldType == typeof(int) && (int)g.GetValue(null)! == build)) return v + "\n" + build;
+            }
+        }
+        catch (Exception) { }
+    }
+    throw new InvalidOperationException("game build version not found in osu!.exe");
+}
 
 static int RvaToOffset(byte[] pe, int rva)
 {

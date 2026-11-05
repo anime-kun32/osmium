@@ -621,7 +621,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         sel.loc = o.strings().clone();
     }
     let coll_db = std::fs::read(ctx.inst.join("collection.db")).ok().and_then(|b| osm_db::parse_collections(&b).ok());
-    let coll_version = coll_db.as_ref().map_or(20260924, |c| c.0);
+    let coll_version = coll_db.as_ref().map_or(osm_assets::GAME_BUILD, |c| c.0);
     sel.collections = coll_db.map(|c| c.1).unwrap_or_default();
     // the collection whose menu is open
     let mut menu_collection: Option<String> = None;
