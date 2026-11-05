@@ -6,6 +6,7 @@
 //! OSM_AUDIO_LATENCY=<ms> the assumed output latency (default 100).
 //! Linux: runs through XWayland when available (drawing tablets need it); OSM_WAYLAND=1 uses native Wayland.
 //! Gameplay: input is polled every ~1 ms and judged live (`judge::Session`); a render thread records the draw list of the latest snapshot, the main thread submits it to the GPU (`osm_render::window`, GLES2); audio goes through `osm_audio::Engine`.
+mod seasonal;
 mod view;
 
 use osm_render::window::{KeyCode as Key, MouseButton, Window};
@@ -74,7 +75,7 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: RefCell<
     /// F5's full process; the changed folders to read again; bumped when the library
     /// changed (the menu reloads its track list and count); a dropped skin leaves gameplay / ranking for the menu
     full_import: std::cell::Cell<bool>, changed: RefCell<Vec<PathBuf>>, library_gen: std::cell::Cell<u32>, /// `menu-background-N` index, 0 = not picked yet (stable keeps it for the session)
-    menu_bg: std::cell::Cell<u32>, to_menu: std::cell::Cell<bool>,
+    menu_bg: std::cell::Cell<u32>, seasonal: RefCell<seasonal::Seasonal>, to_menu: std::cell::Cell<bool>,
     /// cursor ripples (spawn ms of `t0`, window px); the drawn cursor history's clock last frame; set by the play loop each frame:
     /// (the Player's idle-cursor state, watching a replay / Auto)
     ripples: RefCell<Vec<(f64, (f32, f32))>>, ripple_clock: std::cell::Cell<Option<i32>>, ripple_play: std::cell::Cell<(bool, bool)> }
@@ -498,7 +499,7 @@ fn main() {
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN),
         sets: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
-        full_import: Default::default(), changed: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), to_menu: Default::default(),
+        full_import: Default::default(), changed: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(UI_SOUNDS);
@@ -681,12 +682,29 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let mut maps = menu::scan_maps(&ctx.inst.join("Songs"));
     let skin = ctx.skin();
     if ctx.menu_bg.get() == 0 { ctx.menu_bg.set(1 + (rng() % 7) as u32) }
-    // a track change (after 5 s of game time) or entering the menu again (the mode-change hook) picks the
-    // next built-in `menu-background-N`, 1..=7 in turn; a skin's own background stays
-    let next_bg = |m: &mut menu::Menu, now: f64| if !m.custom_bg() {
-        ctx.menu_bg.set(((ctx.menu_bg.get() + 1) % 8).max(1));
-        if let Some(img) = menu::MenuSprites::builtin_bg(ctx.builtin, ctx.menu_bg.get()) { m.set_bg(std::sync::Arc::new(img), now) }
+    // a track change (after 5 s of game time), entering the menu again (the mode-change hook) or the
+    // seasonal option changing re-picks the background: a seasonal one once the list is in, else the skin's
+    // `menu-background.jpg`, else the next built-in `menu-background-N` (1..=7 in turn)
+    let bg_dir = ctx.inst.join("Data").join("bg");
+    let seasonal_mode = || ctx.opts.borrow().cfg.str("SeasonalBackgrounds").unwrap_or("Sometimes").to_string();
+    let next_bg = |m: &mut menu::Menu, now: f64| {
+        let mut s = ctx.seasonal.borrow_mut();
+        if s.enabled(&seasonal_mode()) && s.ready() {
+            let (handled, img) = s.show(&bg_dir, m.online_bg_pending(now));
+            if let Some(i) = img { m.set_bg(Arc::new(i), true, now) }
+            if handled { return }
+        }
+        match m.skin_bg() {
+            Some(b) => m.set_bg(b, false, now),
+            None => {
+                ctx.menu_bg.set(((ctx.menu_bg.get() + 1) % 8).max(1));
+                if let Some(img) = menu::MenuSprites::builtin_bg(ctx.builtin, ctx.menu_bg.get()) { m.set_bg(Arc::new(img), false, now) }
+            }
+        }
     };
+    // the first menu starts the list request (the startup mode change); the background shows once it is in
+    if ctx.seasonal.borrow().enabled(&seasonal_mode()) { ctx.seasonal.borrow_mut().ready(); }
+    let mut last_seasonal = seasonal_mode();
     let sprites = menu::MenuSprites::load(&skin, ctx.builtin, ctx.menu_bg.get()).expect("menu sprites");
     let bank = &ctx.bank;
     let t0 = Instant::now();
@@ -845,6 +863,16 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             if let Some(t) = &track { m.now_playing(np(t), now) }
             if ctx.t0.elapsed().as_secs_f64() > 5.0 { next_bg(&mut m, now) }
         }
+        // list in: shows the first seasonal background; a downloaded image fades in, an unusable one re-picks
+        let ev = ctx.seasonal.borrow_mut().poll();
+        match ev {
+            seasonal::Event::ListIn => { let (_, img) = ctx.seasonal.borrow_mut().show(&bg_dir, m.online_bg_pending(now)); if let Some(i) = img { m.set_bg(Arc::new(i), true, now) } }
+            seasonal::Event::Loaded(Some(i)) => m.set_bg(Arc::new(i), true, now),
+            seasonal::Event::Loaded(None) => next_bg(&mut m, now),
+            seasonal::Event::None => {}
+        }
+        // the options dropdown re-picks
+        if seasonal_mode() != last_seasonal { last_seasonal = seasonal_mode(); next_bg(&mut m, now) }
         if ctx.faded() { open_select = true }
         if std::mem::take(&mut open_select) {
             loop {

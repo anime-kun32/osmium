@@ -152,7 +152,7 @@ pub fn decode_png(bytes: &[u8]) -> Option<Image> {
     Some(Image { w: info.width, h: info.height, rgba })
 }
 
-fn decode_any(b: &[u8]) -> Option<Image> { decode_png(b).or_else(|| decode_jpeg(b)) }
+pub fn decode_any(b: &[u8]) -> Option<Image> { decode_png(b).or_else(|| decode_jpeg(b)) }
 
 pub fn decode_jpeg(bytes: &[u8]) -> Option<Image> {
     let mut d = jpeg_decoder::Decoder::new(bytes);

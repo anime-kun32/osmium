@@ -64,8 +64,8 @@ pub fn intro_track(res: &[&Resources]) -> Option<Track> {
 /// `level`: the music level 0..1 (/ 100, the screen-fade volume, not the volume setting)
 pub struct Audio<'a> { pub track: Option<&'a Track>, pub song_ms: f64, pub playing: bool, pub level: f32 }
 
-pub struct MenuSprites { logo: Sp, shock: Sp, flash: Option<Sp>, star: Option<Sp>, copyright: Option<Sp>, welcome: Option<Sp>, vis: Option<Sp>, buttons: Vec<(&'static str, Tier, f32, Sp, Sp)>, bg: Arc<Image>, /// the skin's `menu-background.jpg`: no per-track cycling
-    pub custom_bg: bool, user: UserPanel, /// Aller, Aller Light (tips)
+pub struct MenuSprites { logo: Sp, shock: Sp, flash: Option<Sp>, star: Option<Sp>, copyright: Option<Sp>, welcome: Option<Sp>, vis: Option<Sp>, buttons: Vec<(&'static str, Tier, f32, Sp, Sp)>, bg: Arc<Image>, /// the skin's `menu-background.jpg` (no per-track cycling)
+    pub skin_bg: Option<Arc<Image>>, user: UserPanel, /// Aller, Aller Light (tips)
     fonts: [Option<fontdue::Font>; 2], awesome: Option<fontdue::Font>, np: Option<Sp> }
 
 impl MenuSprites {
@@ -75,13 +75,13 @@ impl MenuSprites {
         let btn = |n: &'static str, t: Tier, y: f32| Some((n, t, y, get(&format!("menu-button-{n}"))?, get(&format!("menu-button-{n}-over"))?));
         // a non-Default skin's `menu-background.jpg` (skin folder only) comes first (stable also needs supporter, assumed here)
         let custom = skin.skin_dir.clone().and_then(|d| SkinLookup { beatmap_dir: None, skin_dir: Some(d), builtin: &[], hires: skin.hires }.find("menu-background.jpg"));
-        let custom_bg = custom.is_some();
-        let bg = custom.map(|f| f.img).or_else(|| Self::builtin_bg(res, bg_index))?;
+        let skin_bg = custom.map(|f| Arc::new(f.img));
+        let bg = skin_bg.clone().or_else(|| Self::builtin_bg(res, bg_index).map(Arc::new))?;
         Some(Self {
             logo: get("menu-osu")?, shock: get("menu-osu-shockwave")?, flash: get("menu-flash"), star: get("star2"), copyright: get("menu-copyright"), welcome: get("welcome_text"), vis: get("menu-vis"),
             buttons: [btn("play", Tier::Main, -125.0), btn("edit", Tier::Main, -60.0), btn("options", Tier::Main, 5.0), btn("exit", Tier::Main, 70.0),
                 btn("freeplay", Tier::Play, -92.5), btn("multiplayer", Tier::Play, -27.5), btn("back", Tier::Play, 37.5)].into_iter().collect::<Option<Vec<_>>>()?,
-            bg: Arc::new(bg), custom_bg,
+            bg, skin_bg,
             // stable passes (0, 0), but there the 54-high `user-bg` box (at -4, -4) pokes out of the top bar; +4 y fills the bar exactly, +4 x pads the left (the texture has ~3 units of transparent margin)
             user: UserPanel::new(skin, res, (4.0, 4.0)),
             awesome: res.iter().find_map(|r| r.bytes("FontAwesome")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
@@ -231,6 +231,8 @@ pub struct Menu {
     /// fade-in start of the current background (FadeInFromZero 50) and the replaced ones fading out (image, start, alpha then; FadeOut 250)
     bg_in: f64,
     bg_out: Vec<(Arc<Image>, f64, f32)>,
+    /// the background is a seasonal (online) one
+    bg_online: bool,
     bars: Vec<f32>,
     fft_off: usize,
     off_acc: f64,
@@ -337,11 +339,17 @@ pub fn beat(bm: &Beatmap, song_ms: f64) -> Option<(f32, i64, f64, i32)> {
 
 impl Menu {
     /// Another skin's sprites (Options > Skin), keeping the menu's state.
-    pub fn reskin(&mut self, sp: MenuSprites) { self.music.np_sprite = sp.np.clone(); self.sp = sp }
+    pub fn reskin(&mut self, mut sp: MenuSprites) {
+        if self.bg_online { sp.bg = self.sp.bg.clone() }
+        self.music.np_sprite = sp.np.clone();
+        self.sp = sp
+    }
 
     /// Swap the background: the new one fades in from 0 over 50 ms behind the old one, which
     /// fades out over 250 ms.
-    pub fn set_bg(&mut self, img: Arc<Image>, now: f64) {
+    pub fn set_bg(&mut self, img: Arc<Image>, online: bool, now: f64) {
+        if Arc::ptr_eq(&img, &self.sp.bg) { return }
+        self.bg_online = online;
         let old = std::mem::replace(&mut self.sp.bg, img);
         let a = self.bg_alpha(now);
         self.bg_out.retain(|o| now - o.1 < 250.0);
@@ -349,15 +357,18 @@ impl Menu {
         self.bg_in = now;
     }
 
-    pub fn custom_bg(&self) -> bool { self.sp.custom_bg }
+    pub fn skin_bg(&self) -> Option<Arc<Image>> { self.sp.skin_bg.clone() }
 
-    fn bg_alpha(&self, now: f64) -> f32 { ((now - self.bg_in) / 50.0).clamp(0.0, 1.0) as f32 }
+    /// the current background is a seasonal one that has not started fading in
+    pub fn online_bg_pending(&self, now: f64) -> bool { self.bg_online && self.bg_alpha(now) <= 0.0 }
+
+    pub(crate) fn bg_alpha(&self, now: f64) -> f32 { ((now - self.bg_in) / 50.0).clamp(0.0, 1.0) as f32 }
 
     pub fn new(sp: MenuSprites, now: f64) -> Self {
         let btn = sp.buttons.iter().map(|_| Btn { vis: false, since: now, fade_in: 0.0, slide: 0.0, from_dx: 0.0 }).collect();
         let hover = vec![Hover::default(); sp.buttons.len()];
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
-        Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_out: vec![], tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
+        Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
             music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: i64::MIN,
             shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now }
     }
@@ -1040,14 +1051,15 @@ mod tests {
         let b: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
-        assert!(!m.custom_bg());
-        m.set_bg(Arc::new(MenuSprites::builtin_bg(&b, 2).unwrap()), 1000.0);
+        assert!(m.skin_bg().is_none());
+        m.set_bg(Arc::new(MenuSprites::builtin_bg(&b, 2).unwrap()), false, 1000.0);
         // new one fades in from 0 over 50 ms, the old one out over 250 ms
         assert_eq!(m.bg_alpha(1000.0), 0.0);
         assert_eq!(m.bg_alpha(1025.0), 0.5);
         assert_eq!(m.bg_alpha(1050.0), 1.0);
         assert_eq!((m.bg_out.len(), m.bg_out[0].2), (1, 1.0));
-        m.set_bg(Arc::new(MenuSprites::builtin_bg(&b, 3).unwrap()), 1300.0);
+        m.set_bg(Arc::new(MenuSprites::builtin_bg(&b, 3).unwrap()), true, 1300.0);
+        assert!(!m.online_bg_pending(1301.0) && m.online_bg_pending(1300.0));
         assert_eq!(m.bg_out.len(), 1);
     }
 
