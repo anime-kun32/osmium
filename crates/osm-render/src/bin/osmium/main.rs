@@ -264,6 +264,7 @@ impl Ctx<'_> {
         let confine = match c.str("ConfineMouse") { Some("Always") => true, Some("Never") => false, Some(_) => self.fullscreen.get(), None => c.bool("ConfineMouseToFullscreen", true) && self.fullscreen.get() };
         // watching in Play (replay / Auto): the OS pointer shows and raw input is off until the play ends. Exit:
         // input handling stops, the OS pointer shows (`Cursor.Show()`, next mode Exit) and the game cursor fades out over 300 ms
+        // shortcut: fades the whole cursor range incl. the trail (stable fades only the cursor sprite), fine unless trail parity on exit matters
         let exiting = self.exiting.get();
         if let Some(at) = cv.cursor.filter(|_| exiting) { osm_render::draw::fade_from(&mut cv, at, (1.0 - (now - self.exit_at.get()) / 300.0).clamp(0.0, 1.0) as f32) }
         let play = self.mode.get() == volume::Mode::Play;
