@@ -71,6 +71,9 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: RefCell<
     scan: std::cell::Cell<Option<std::thread::JoinHandle<Vec<Vec<osm_render::select::Diff>>>>>,
     /// the Songs/ watcher; song select imports before it opens; leave song select to reopen it (F5, a drop)
     watch: osm_assets::import::Watch, import_pending: std::cell::Cell<bool>, reimport: std::cell::Cell<bool>,
+    /// F5's full process; the changed folders to read again; bumped when the library
+    /// changed (the menu reloads its track list and count); a dropped skin leaves gameplay / ranking for the menu
+    full_import: std::cell::Cell<bool>, changed: RefCell<Vec<PathBuf>>, library_gen: std::cell::Cell<u32>, to_menu: std::cell::Cell<bool>,
     /// cursor ripples (spawn ms of `t0`, window px); the drawn cursor history's clock last frame; set by the play loop each frame:
     /// (the Player's idle-cursor state, watching a replay / Auto)
     ripples: RefCell<Vec<(f64, (f32, f32))>>, ripple_clock: std::cell::Cell<Option<i32>>, ripple_play: std::cell::Cell<(bool, bool)> }
@@ -264,34 +267,32 @@ impl Ctx<'_> {
         }
     }
 
-    /// Song select opens with an import pending (stable's BeatmapImport mode): the loose files in Songs/
-    /// are imported, then the library is read again.
-    // shortcut: no "Checking for new files..." / "Importing {0}" screen and no full-process confirmation over 1000 maps (F5); the frame waits
-    fn import_songs(&self, win: &Window) {
-        let mut failures = Vec::new();
-        osm_assets::import::songs(&self.inst.join("Songs"), &mut failures);
-        self.watch.rebase();
-        self.import_notices(win, failures);
-        if let Some(h) = self.scan.take() { let _ = h.join(); }
-        let sort = self.opts.borrow().cfg.str("TreeSortMode2").unwrap_or("Title").to_string();
-        *self.sets.borrow_mut() = osm_render::select::scan(self.inst, &sort);
-    }
-
-    /// A change in Songs/: the next song select imports; in song select the centre box
-    /// says so for 2000 ms.
+    /// Songs/ watcher events: a change at the root sets the import flag unless already set;
+    /// a change in a folder adds it to the changed list (folders are read whole: the one directly under Songs/) and sets the flag. Each
+    /// shows `BeatmapManager_NewBeatmapDetected` for 2000 ms in song select.
     fn watch_songs(&self, win: &Window, in_select: bool) {
-        if !self.watch.changed() { return }
-        self.import_pending.set(true);
-        if in_select {
-            let s = self.opts.borrow().l("BeatmapManager_NewBeatmapDetected");
-            self.notice.borrow_mut().show(&s, 2000.0, self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+        use osm_assets::import::Change;
+        let songs = self.inst.join("Songs");
+        for c in self.watch.poll() {
+            let flagged = match c {
+                Change::Root => !self.import_pending.replace(true),
+                Change::Folder(d) => {
+                    let Some(top) = d.strip_prefix(&songs).ok().and_then(|r| r.components().next()).map(|c| songs.join(c)) else { continue };
+                    let mut ch = self.changed.borrow_mut();
+                    if ch.contains(&top) { false } else { ch.push(top); self.import_pending.set(true); true }
+                }
+            };
+            if flagged && in_select {
+                let s = self.opts.borrow().l("BeatmapManager_NewBeatmapDetected");
+                self.notice.borrow_mut().show(&s, 2000.0, self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+            }
         }
     }
 
     /// Files opened / dropped, all taken as the first one's type. Beatmap packages move into Songs/ and song
     /// select (re)opens to import them; the first skin that imports is selected and the options open at its section, in the menu.
     // shortcut: replays (.osr) and audio files (→ a new map in the editor) are ignored: no replay loading from files, no editor
-    fn open_files(&self, win: &Window, files: &[PathBuf]) -> Goto {
+    fn open_files(&self, win: &Window, files: &[PathBuf], screen: Screen) -> Goto {
         use osm_assets::import::{self, Failure};
         let Some(first) = files.first() else { return Goto::Stay };
         let (now, h) = (self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
@@ -306,6 +307,11 @@ impl Ctx<'_> {
                         // a failed move ends it (a message box in stable)
                         Err(e) => { let stop = matches!(e, Failure::Move(_)); failures.push(e); if stop { to = Goto::Stay; break } }
                     }
+                }
+                // in Play (and Edit) only a centre box; song select is re-entered, any other screen goes to it
+                if to == Goto::Select && screen == Screen::Play {
+                    self.notice.borrow_mut().show("New beatmap available - visit song select to finish importing!", 1000.0, now, h);
+                    to = Goto::Stay;
                 }
                 to
             }
@@ -467,9 +473,8 @@ fn main() {
     let open = a.get(1).filter(|s| !s.ends_with(".osu") && s.parse::<usize>().is_err()).map(PathBuf::from);
     let nums: Vec<usize> = a.iter().skip(1).filter_map(|s| s.parse().ok()).collect();
     let inst = Path::new(&a[0]);
-    // packed beatmaps / skins in the install, before the cfg's skin and the library scan look at the folders
+    // packed skins in Skins/, before the cfg's skin is looked up (beatmaps: stable's import flag starts set, so the first song select imports)
     let mut import_failures = Vec::new();
-    osm_assets::import::songs(&inst.join("Songs"), &mut import_failures);
     osm_assets::import::skins(&inst.join("Skins"), &mut import_failures);
     let res: Vec<Resources> = osm_assets::builtin();
     let builtin: Vec<&Resources> = res.iter().collect();
@@ -489,7 +494,8 @@ fn main() {
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN),
         sets: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(),
-        watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: Default::default(), reimport: Default::default(),
+        watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
+        full_import: Default::default(), changed: Default::default(), library_gen: Default::default(), to_menu: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(UI_SOUNDS);
@@ -500,7 +506,7 @@ fn main() {
         let (mut last, mut intro) = (None, open.is_none());
         while let Some(m) = run_menu(&mut win, &ctx, last.take(), std::mem::take(&mut intro)) {
             while game(&mut win, &ctx, &m, None) {}
-            last = Some(m);
+            last = if ctx.to_menu.take() { None } else { Some(m) };
             while win.is_open() && win.is_key_down(Key::Escape) { win.update(); std::thread::sleep(Duration::from_millis(5)) }
         }
     }
@@ -522,6 +528,112 @@ fn skin_dir(inst: &Path, cfg: &options::Cfg) -> Option<PathBuf> {
 /// Where a screen goes after `Ctx::open_files` (stable's returned `OsuModes`): nowhere, song select (re-entered when open), the menu.
 #[derive(PartialEq)]
 enum Goto { Stay, Select, Menu }
+
+/// The screen `Ctx::open_files` runs in
+#[derive(PartialEq)]
+enum Screen { Menu, Select, Play, Rank }
+
+/// BeatmapImport mode, entered instead of song select while an import is pending. It shows at once
+/// (no fade-in); the work runs on a thread posting status lines, then song select follows
+/// (fade-out). The worker: import the loose files in Songs/; anything imported or changed cancels a full process; a full
+/// process over 1000 maps asks first (`BeatmapImport_FullProcess`, Confirm / Cancel; no = straight to song select); then:
+/// changed folders are read again ("Loading new files only..."), a full process (or an empty library) reads every folder ("Reloading
+/// database...", "Removed {0} beatmaps...", "Loaded {0} maps."). The watcher is off meanwhile (`EnableRaisingEvents = false`).
+// shortcut: the folder-count check against osu!.db ("A change was detected in your beatmaps folder while osu! was closed") is not ported:
+// the port never writes osu!.db, so its count would always be stale
+fn run_import(win: &mut Window, ctx: &Ctx, sfx: &osm_audio::Engine) {
+    use osm_assets::import::{self, Failure};
+    use osm_render::select::{rescan, Diff};
+    enum Msg { Line(String), Ask, Failures(Vec<Failure>), Done(Vec<Vec<Diff>>) }
+    close_options(ctx);
+    if let Some(h) = ctx.scan.take() { *ctx.sets.borrow_mut() = h.join().unwrap_or_default() }
+    let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
+    let mut screen = osm_render::beatmap_import::ImportScreen::new(&ctx.skin(), ctx.builtin, now);
+    let loc = ctx.opts.borrow().strings().clone();
+    let l = move |k: &str| loc.get(k).cloned().unwrap_or_else(|| k.to_string());
+    screen.post(&l("BeatmapImport_CheckingForNewFiles"), now, win.get_size().1 as f32);
+    let (_, _, ft) = ctx.fade.get();
+    ctx.fade.set((0.0, Fade::Idle, ft));
+    ctx.watch.mute();
+    let old = std::mem::take(&mut *ctx.sets.borrow_mut());
+    let (full, mut changed) = (ctx.full_import.take(), std::mem::take(&mut *ctx.changed.borrow_mut()));
+    let sort = ctx.opts.borrow().cfg.str("TreeSortMode2").unwrap_or("Title").to_string();
+    let (tx, rx) = mpsc::channel();
+    let (ans_tx, ans_rx) = mpsc::channel::<bool>();
+    let (inst, ll) = (ctx.inst.to_path_buf(), l.clone());
+    let worker = std::thread::spawn(move || {
+        let songs = inst.join("Songs");
+        let line = |s: String| { let _ = tx.send(Msg::Line(s)); };
+        let mut failures = vec![];
+        // "Importing {0}", names over 50 characters cut with "..."
+        let imported = import::songs(&songs, &mut failures, &mut |n| {
+            let u: Vec<u16> = n.encode_utf16().collect();
+            line(ll("BeatmapImport_Importing").replace("{0}", &if u.len() > 50 { String::from_utf16_lossy(&u[..50]) + "..." } else { n.to_string() }))
+        });
+        if !failures.is_empty() { let _ = tx.send(Msg::Failures(failures)); }
+        let full = full && imported.is_none() && changed.is_empty();
+        for d in imported.into_iter().flatten() { if !changed.contains(&d) { changed.push(d) } }
+        if full && old.iter().map(Vec::len).sum::<usize>() > 1000 {
+            let _ = tx.send(Msg::Ask);
+            if !ans_rx.recv().unwrap_or(false) { let _ = tx.send(Msg::Done(old)); return }
+        }
+        let mut sets = old;
+        if !changed.is_empty() {
+            line(ll("BeatmapManager_LoadingNewFilesOnly"));
+            sets = rescan(&inst, &sort, sets, Some(&changed), &mut |f| line(f.to_string()));
+        }
+        if (changed.is_empty() && full) || sets.is_empty() {
+            line(ll("BeatmapManager_ReloadingDatabase"));
+            let removed = sets.iter().flatten().filter(|d| !d.path.exists()).count();
+            sets = rescan(&inst, &sort, vec![], None, &mut |f| line(f.to_string()));
+            if removed > 0 { line(ll("BeatmapManager_RemoveMissingMaps").replace("{0}", &removed.to_string())) }
+            line(ll("BeatmapManager_LoadedMaps").replace("{0}", &sets.iter().map(Vec::len).sum::<usize>().to_string()));
+        }
+        let _ = tx.send(Msg::Done(sets));
+    });
+    let (mut asked, mut done, mut hist): (bool, Option<Vec<Vec<Diff>>>, Vec<Input>) = (false, None, vec![]);
+    let mut ans_tx = Some(ans_tx);
+    while win.is_open() {
+        win.update();
+        let (w, h) = win.get_size();
+        if w == 0 || h == 0 { std::thread::sleep(Duration::from_millis(16)); continue }
+        let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
+        let taken = ctx.volume(win, volume::Mode::Menu, sfx, &ctx.bank);
+        for m in rx.try_iter() {
+            match m {
+                Msg::Line(s) => screen.post(&s, now, h as f32),
+                Msg::Failures(f) => ctx.import_notices(win, f),
+                Msg::Ask => {
+                    use osm_render::dialog::{Dialog, ORANGE_RED, YELLOW_GREEN};
+                    ctx.dialogs.borrow_mut().show(Dialog::new(l("BeatmapImport_FullProcess")).opt(l("General_Confirm"), YELLOW_GREEN, Some("full-process")).opt(l("General_Cancel"), ORANGE_RED, None));
+                    asked = true;
+                }
+                Msg::Done(sets) => { done = Some(sets); ctx.fade_out(false) }
+            }
+        }
+        // the dialog closing any other way than Confirm is a no
+        if asked && (ctx.dialog_pick.get() == Some("full-process") || !ctx.dialogs.borrow().active()) {
+            asked = false;
+            if let Some(t) = ans_tx.take() { let _ = t.send(ctx.dialog_pick.take() == Some("full-process")); }
+        }
+        if done.is_some() && ctx.faded() { break }
+        let mut cv = osm_render::draw::Canvas::new(w, h, 0);
+        screen.draw(&mut cv, now);
+        let (mx, my) = win.get_mouse_pos();
+        hist.push(Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } });
+        hist.retain(|i| i.t >= now as i32 - 700);
+        osm_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites(), &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
+        ctx.present(win, cv);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // the window closed: the worker still has to finish its moves (a pending question is a no)
+    drop(ans_tx);
+    let _ = worker.join();
+    if done.is_none() { done = rx.try_iter().find_map(|m| if let Msg::Done(s) = m { Some(s) } else { None }) }
+    ctx.watch.unmute();
+    *ctx.sets.borrow_mut() = done.unwrap_or_default();
+    ctx.library_gen.set(ctx.library_gen.get() + 1);
+}
 
 /// 2 idle, 1 fading in, 0 fading out, 3 faded out (screen change due)
 #[derive(Clone, Copy, PartialEq)]
@@ -552,7 +664,7 @@ fn close_options(ctx: &Ctx) { ctx.opts.borrow_mut().set_open(false, ctx.t0.elaps
 fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) -> Option<PathBuf> {
     close_options(ctx);
     win.set_title("osu!");
-    let maps = menu::scan_maps(&ctx.inst.join("Songs"));
+    let mut maps = menu::scan_maps(&ctx.inst.join("Songs"));
     let skin = ctx.skin();
     let bg_index = 1 + (rng() % 7) as u32;
     let sprites = menu::MenuSprites::load(&skin, ctx.builtin, bg_index).expect("menu sprites");
@@ -561,13 +673,15 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let mut m = menu::Menu::new(sprites, 0.0);
     m.set_tip(menu_tip(ctx), 0.0);
     // stable counts difficulties; online text whenever a username is configured, signed in or not
-    let n_maps = std::fs::read_dir(ctx.inst.join("Songs")).into_iter().flatten().flatten().filter_map(|d| std::fs::read_dir(d.path()).ok())
-        .map(|f| f.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "osu")).count()).sum();
+    let count_maps = || std::fs::read_dir(ctx.inst.join("Songs")).into_iter().flatten().flatten().filter_map(|d| std::fs::read_dir(d.path()).ok())
+        .map(|f| f.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "osu")).count()).sum::<usize>();
+    // the library as of this count / track list (a new menu reads both again in stable; here: after song select imported)
+    let (n_maps, mut lib_gen) = (std::cell::Cell::new(count_maps()), ctx.library_gen.get());
     let set_info = |m: &mut menu::Menu| {
         let o = ctx.opts.borrow();
         let online = o.cfg.str("Username").is_some_and(|u| !u.is_empty());
         let fmt = o.l(if online { "Menu_GeneralInformation" } else { "Menu_GeneralInformation_Offline" });
-        m.set_info(fmt, online.then(|| o.l("Menu_RunningSeconds")), n_maps, -(ctx.t0.elapsed().as_secs_f64() * 1000.0));
+        m.set_info(fmt, online.then(|| o.l("Menu_RunningSeconds")), n_maps.get(), -(ctx.t0.elapsed().as_secs_f64() * 1000.0));
     };
     set_info(&mut m);
     let mut lang_gen = ctx.opts.borrow().lang_gen;
@@ -612,7 +726,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if let Some(p) = m.cursor_warp(now, (w, h)) { win.set_mouse_pos(p) }
         ctx.watch_songs(win, false);
         let dropped = win.take_dropped();
-        if ctx.open_files(win, &dropped) == Goto::Select && !ctx.fading_out() { ctx.fade_out(false) }
+        if ctx.open_files(win, &dropped, Screen::Menu) == Goto::Select && !ctx.fading_out() { ctx.fade_out(false) }
         let mouse = win.get_mouse_pos();
         ctx.opts.borrow_mut().beat = music_beat(track.as_ref(), engine.as_ref());
         let taken = ctx.volume(win, volume::Mode::Menu, &sfx, bank);
@@ -714,12 +828,13 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if std::mem::take(&mut open_select) {
             loop {
                 if let Some(h) = ctx.scan.take() { *ctx.sets.borrow_mut() = h.join().unwrap_or_default() }
-                if ctx.import_pending.take() { ctx.import_songs(win) }
+                if ctx.import_pending.take() { run_import(win, ctx, &sfx); if !win.is_open() { return None } }
                 if let Some(p) = run_select(win, ctx, &mut ctx.sets.borrow_mut(), &play, &sfx, bank, t0, &mut track, &mut engine, &mut paused, &mut loader, !std::mem::take(&mut after_play)) { return Some(p) }
                 if !ctx.reimport.take() || ctx.exiting.get() || !win.is_open() { break }
             }
             if ctx.exiting.get() || !win.is_open() { return None }
             close_options(ctx);
+            if lib_gen != ctx.library_gen.get() { lib_gen = ctx.library_gen.get(); maps = menu::scan_maps(&ctx.inst.join("Songs")); n_maps.set(count_maps()); set_info(&mut m) }
             m.reenter(t0.elapsed().as_secs_f64() * 1000.0);
             ctx.fade_in();
             m.set_tip(menu_tip(ctx), t0.elapsed().as_secs_f64() * 1000.0);
@@ -808,7 +923,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         ctx.watch_songs(win, true);
         // F5 and dropped beatmaps re-enter song select through the import; a dropped skin goes to the menu
         let dropped = win.take_dropped();
-        let goto = if leaving.is_none() && !ctx.opts_took.get() && win.is_key_pressed(Key::F5) { ctx.import_pending.set(true); Goto::Select } else { ctx.open_files(win, &dropped) };
+        let goto = if leaving.is_none() && !ctx.opts_took.get() && win.is_key_pressed(Key::F5) { ctx.import_pending.set(true); ctx.full_import.set(true); Goto::Select } else { ctx.open_files(win, &dropped, Screen::Select) };
         if goto != Goto::Stay && leaving.is_none() { ctx.reimport.set(goto == Goto::Select); leaving = Some(None); ctx.fade_out(false) }
         let mut keys = vec![];
         for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd'), (Key::ArrowLeft, 'l'), (Key::ArrowRight, 'r'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Escape, '\x1b'), (Key::F1, '\u{F001}'), (Key::F2, '\u{F002}'), (Key::F3, '\u{F003}')] { if win.is_key_pressed(k) { keys.push(c) } }
@@ -1183,6 +1298,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         win.update();
         // closing the window leaves to song select (Play case)
         if win.take_close_request() { (retry, to_rank) = (false, false); ctx.fade_out(true) }
+        // a dropped skin leaves for the menu (→ Menu); packages only show a centre box here
+        ctx.watch_songs(win, false);
+        let dropped = win.take_dropped();
+        if ctx.open_files(win, &dropped, Screen::Play) == Goto::Menu { (retry, to_rank) = (false, false); ctx.to_menu.set(true); ctx.fade_out(true) }
         iters += 1;
         let wall = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         let t = paused_at.or_else(|| fail.as_ref().map(|f| f.song_at(wall))).unwrap_or_else(|| if started { engine.song_time().max(floor) } else { song_start }).floor() as i32;
@@ -1546,6 +1665,12 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
         // closing the window leaves to song select (Rank case), whatever the screen was leaving to
         if win.take_close_request() { leaving = Some(Action::Back); ctx.fade_out(false) }
         if !win.is_open() { break Action::Back }
+        ctx.watch_songs(win, false);
+        let dropped = win.take_dropped();
+        match ctx.open_files(win, &dropped, Screen::Rank) {
+            Goto::Stay => {}
+            g => { ctx.to_menu.set(g == Goto::Menu); if leaving.is_none() { leaving = Some(Action::Back); ctx.fade_out(false) } }
+        }
         let (w, h) = win.get_size();
         if w == 0 || h == 0 { std::thread::sleep(Duration::from_millis(16)); continue }
         // stable's Rank mode: the wheel only changes the volume with Alt or the overlay shown, so it scrolls

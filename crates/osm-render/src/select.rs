@@ -86,12 +86,19 @@ fn matches(d: &Diff, terms: &[String]) -> bool {
 
 /// Every .osu in `<inst>/Songs`, with osu!.db's star ratings / played flag / ranked status when the map is in it. Sets sorted by `sort`
 /// (the cfg's `TreeSortMode2`: Title, Artist or Creator), difficulties by mode then star rating (object count without one).
-pub fn scan(inst: &Path, sort: &str) -> Vec<Vec<Diff>> {
+pub fn scan(inst: &Path, sort: &str) -> Vec<Vec<Diff>> { rescan(inst, sort, vec![], None, &mut |_| {}) }
+
+/// `scan` keeping the sets of `old` whose folders are not in `changed` (`None`: every folder is read again). `progress` gets each folder
+/// read, relative to Songs/ (stable's processing reports them to the import screen).
+pub fn rescan(inst: &Path, sort: &str, old: Vec<Vec<Diff>>, changed: Option<&[PathBuf]>, progress: &mut dyn FnMut(&str)) -> Vec<Vec<Diff>> {
     let db = std::fs::read(inst.join("osu!.db")).ok().and_then(|b| osm_db::parse_osu_db(&b).ok());
     let entries: HashMap<(String, String), &osm_db::BeatmapEntry> = db.iter().flat_map(|d| &d.beatmaps).map(|e| ((e.folder.to_lowercase(), e.osu_file.to_lowercase()), e)).collect();
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(inst.join("Songs")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
     dirs.sort();
+    let mut old: HashMap<PathBuf, Vec<Diff>> = old.into_iter().filter_map(|s| Some((s.first()?.path.parent()?.to_path_buf(), s))).collect();
     let mut sets: Vec<Vec<Diff>> = dirs.iter().filter_map(|d| {
+        if let Some(keep) = changed.filter(|c| !c.contains(d)).and_then(|_| old.remove(d)) { return Some(keep) }
+        progress(&d.file_name()?.to_string_lossy());
         let folder = d.file_name()?.to_string_lossy().to_lowercase();
         let mut v: Vec<Diff> = std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "osu")).filter_map(|path| {
             let bm = osm_beatmap::parse(&String::from_utf8_lossy(&std::fs::read(&path).ok()?));

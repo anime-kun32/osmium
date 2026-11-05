@@ -5,8 +5,8 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Instant;
 
 /// A failure stable reports as a notification (default overload).
 #[derive(Debug, PartialEq)]
@@ -27,10 +27,11 @@ pub enum Failure {
     Move(String),
 }
 
-/// Handles every loose file in the Songs folder. Returns whether anything was imported.
-pub fn songs(songs: &Path, out: &mut Vec<Failure>) -> bool {
-    let mut imported = false;
-    let Ok(rd) = fs::read_dir(songs) else { return false };
+/// Handles every loose file in the Songs folder; `importing` gets each file's name before it is imported. Returns the
+/// folders it created or filled (stable's changed-folder list), `None` when nothing was imported.
+pub fn songs(songs: &Path, out: &mut Vec<Failure>, importing: &mut dyn FnMut(&str)) -> Option<Vec<PathBuf>> {
+    let (mut imported, mut changed) = (false, vec![]);
+    let Ok(rd) = fs::read_dir(songs) else { return None };
     let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
     files.sort();
     for file in files {
@@ -41,24 +42,26 @@ pub fn songs(songs: &Path, out: &mut Vec<Failure>) -> bool {
             "db" => { let _ = fs::remove_file(&file); }
             // a loose .osu / audio file gets a folder of its own
             "osu" | "mp3" | "ogg" => {
+                importing(&name);
                 let dir = songs.join(&stem);
-                if fs::create_dir_all(&dir).is_err() { failed(songs, &file, false, out) }
+                if !dir.is_dir() && fs::create_dir_all(&dir).is_ok() { changed.push(dir.clone()) }
+                if !dir.is_dir() { failed(songs, &file, false, out) }
                 else if !move_file(&file, &dir.join(&name)) && fs::copy(&file, dir.join(&name)).is_err() { out.push(Failure::InUse(name)) }
                 imported = true;
             }
-            "osz" | "zip" => { osz(songs, &file, out); imported = true }
+            "osz" | "zip" => { importing(&name); if let Some(d) = osz(songs, &file, out) { if !changed.contains(&d) { changed.push(d) } } imported = true }
             _ => {}
         }
     }
-    imported
+    imported.then_some(changed)
 }
 
-fn osz(songs: &Path, file: &Path, out: &mut Vec<Failure>) {
+fn osz(songs: &Path, file: &Path, out: &mut Vec<Failure>) -> Option<PathBuf> {
     let mut name = sanitise(&file.file_stem().unwrap().to_string_lossy().replace("-novid", ""));
     let tmp = std::env::temp_dir().join("osu!").join("_beatmaps");
     let _ = fs::remove_dir_all(&tmp);
     let mut bad = Vec::new();
-    let r = (|| -> Result<(), bool> {
+    let r = (|| -> Result<PathBuf, bool> {
         unzip(file, &tmp, &mut bad).map_err(|_| false)?;
         if !bad.is_empty() {
             out.push(Failure::Extract(std::mem::take(&mut bad)));
@@ -75,13 +78,13 @@ fn osz(songs: &Path, file: &Path, out: &mut Vec<Failure>) {
         }
         move_dir(&tmp, &songs.join(&name)).map_err(|_| false)?;
         let _ = fs::remove_file(file);
-        Ok(())
+        Ok(songs.join(&name))
     })();
-    if let Err(too_long) = r {
+    r.map_err(|too_long| {
         if !too_long && !bad.is_empty() { out.push(Failure::Extract(bad)) }
         failed(songs, file, too_long, out);
         let _ = fs::remove_dir_all(&tmp);
-    }
+    }).ok()
 }
 
 /// Reports the file and moves it to Songs/Failed
@@ -166,36 +169,45 @@ pub fn take_package(songs: &Path, file: &Path, osz2: bool) -> Result<(), Failure
     if move_file(file, &songs.join(&to)) { Ok(()) } else { Err(Failure::Move(to)) }
 }
 
-/// Stable's Songs `FileSystemWatcher` (created / deleted / renamed, subfolders included), polled once a second on a
-/// thread: a file appearing or going away bumps its folder's mtime, so the snapshot is the mtimes of Songs/ and its folders ("_tmp" ignored).
-// shortcut: one folder level deep (stable watches the whole tree), deeper changes go unnoticed; upgrade with OS notifications if needed
-pub struct Watch { songs: PathBuf, changed: Arc<AtomicBool>, base: Arc<Mutex<Snapshot>> }
+/// Stable's Songs `FileSystemWatcher` (created / deleted / renamed, subfolders included) on the OS's change
+/// notifications. Events are reduced: an existing folder stands for itself, anything else for its folder; paths
+/// containing "_tmp" are ignored.
+pub struct Watch { songs: PathBuf, rx: Mutex<mpsc::Receiver<PathBuf>>, quiet: Arc<Mutex<Option<Instant>>>, _w: Option<notify::RecommendedWatcher> }
 
-type Snapshot = Vec<(PathBuf, Option<std::time::SystemTime>)>;
-
-fn snapshot(songs: &Path) -> Snapshot {
-    let mut v: Snapshot = std::iter::once(songs.to_path_buf()).chain(fs::read_dir(songs).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()))
-        .filter(|p| !p.to_string_lossy().contains("_tmp")).map(|p| { let t = fs::metadata(&p).and_then(|m| m.modified()).ok(); (p, t) }).collect();
-    v.sort();
-    v
-}
+#[derive(Debug, PartialEq)]
+pub enum Change { Root, Folder(PathBuf) }
 
 impl Watch {
     pub fn start(songs: PathBuf) -> Self {
-        let (changed, base) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(snapshot(&songs))));
-        let (c, b, dir) = (changed.clone(), base.clone(), songs.clone());
-        std::thread::spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            let now = snapshot(&dir);
-            let mut base = b.lock().unwrap();
-            if now != *base { c.store(true, Relaxed); *base = now }
-        });
-        Self { songs, changed, base }
+        use notify::{event::ModifyKind, event::RenameMode, EventKind, Watcher};
+        let (tx, rx) = mpsc::channel();
+        let quiet: Arc<Mutex<Option<Instant>>> = Default::default();
+        let q = quiet.clone();
+        let w = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
+            let Ok(e) = e else { return };
+            if q.lock().unwrap().is_some_and(|t| Instant::now() < t) { return }
+            // a rename reports its new name (FileSystemEventArgs.FullPath)
+            let path = match e.kind {
+                EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(RenameMode::To | RenameMode::Any)) => e.paths.first(),
+                EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => e.paths.last(),
+                _ => None,
+            };
+            if let Some(p) = path { let _ = tx.send(p.clone()); }
+        }).and_then(|mut w| w.watch(&songs, notify::RecursiveMode::Recursive).map(|_| w));
+        if let Err(e) = &w { eprintln!("watching {}: {e}", songs.display()) }
+        Self { songs, rx: Mutex::new(rx), quiet, _w: w.ok() }
     }
-    /// Something in Songs/ changed since the last call.
-    pub fn changed(&self) -> bool { self.changed.swap(false, Relaxed) }
-    /// After an import: the current state is the baseline (stable turns the watcher off while it imports).
-    pub fn rebase(&self) { *self.base.lock().unwrap() = snapshot(&self.songs); self.changed.store(false, Relaxed) }
+
+    /// The changes since the last call.
+    pub fn poll(&self) -> Vec<Change> {
+        self.rx.lock().unwrap().try_iter().filter(|p| !p.to_string_lossy().contains("_tmp"))
+            .filter_map(|p| { let dir = if p.is_dir() { p } else { p.parent()?.to_path_buf() }; Some(if dir == self.songs { Change::Root } else { Change::Folder(dir) }) }).collect()
+    }
+
+    /// Stop reporting (stable sets `EnableRaisingEvents = false` while it imports / processes).
+    pub fn mute(&self) { *self.quiet.lock().unwrap() = Some(Instant::now() + std::time::Duration::from_secs(86400)) }
+    /// Report again, after the notifications of our own changes still in flight (200 ms).
+    pub fn unmute(&self) { *self.quiet.lock().unwrap() = Some(Instant::now() + std::time::Duration::from_millis(200)); self.rx.lock().unwrap().try_iter().for_each(drop) }
 }
 
 fn move_file(src: &Path, dst: &Path) -> bool {
@@ -359,7 +371,9 @@ mod tests {
         fs::write(sd.join("bad.osz"), b"not a zip").unwrap();
         fs::write(kd.join("My Skin.osk"), zip(&[("My Skin/skin.ini", b"[General]", true)])).unwrap();
         let mut out = Vec::new();
-        assert!(songs(&sd, &mut out));
+        let mut names = vec![];
+        assert_eq!(songs(&sd, &mut out, &mut |n| names.push(n.to_string())), Some(vec![sd.join("123 A - B")]));
+        assert_eq!(names, ["123 A - B.osz", "bad.osz"]);
         assert!(skins(&kd, &mut out));
         assert_eq!(fs::read(sd.join("123 A - B/a.osu")).unwrap(), b"osu file format v14");
         assert!(sd.join("123 A - B/audio.mp3").is_file() && !sd.join("123 A - B.osz").exists() && !root.join("evil").exists());
@@ -373,18 +387,27 @@ mod tests {
     fn watch_and_take_package() {
         let root = std::env::temp_dir().join(format!("osm-watch-test-{}", std::process::id()));
         let songs = root.join("Songs");
-        fs::create_dir_all(&songs).unwrap();
+        fs::create_dir_all(songs.join("A")).unwrap();
         let w = Watch::start(songs.clone());
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        let settle = || std::thread::sleep(std::time::Duration::from_millis(300));
         fs::write(root.join("x.osz"), b"z").unwrap();
         take_package(&songs, &root.join("x.osz"), false).unwrap();
         assert!(songs.join("x.osz").is_file() && !root.join("x.osz").exists());
-        std::thread::sleep(std::time::Duration::from_millis(1500));
-        assert!(w.changed() && !w.changed());
-        w.rebase();
-        fs::create_dir(songs.join("new")).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(1100));
-        assert!(w.changed());
+        fs::write(songs.join("A/new.osu"), b"").unwrap();
+        fs::create_dir(songs.join("B")).unwrap();
+        fs::create_dir(songs.join("B_tmp")).unwrap();
+        settle();
+        let c = w.poll();
+        assert_eq!(c, [Change::Root, Change::Folder(songs.join("A")), Change::Folder(songs.join("B"))]);
+        w.mute();
+        fs::write(songs.join("A/other.osu"), b"").unwrap();
+        settle();
+        w.unmute();
+        assert!(w.poll().is_empty());
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        fs::remove_file(songs.join("A/other.osu")).unwrap();
+        settle();
+        assert_eq!(w.poll(), [Change::Folder(songs.join("A"))]);
         fs::remove_dir_all(&root).unwrap();
     }
 }
