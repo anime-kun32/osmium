@@ -184,7 +184,7 @@ pub struct Options {
     tex: Option<Tex>,
     fonts: HashMap<Face, fontdue::Font>,
     text: HashMap<(Face, String, u32, u32), Arc<Image>>,
-    /// "Options", "Change the way osmium! behaves", "Type to search!"
+    /// "Options", "Change the way osu! behaves", "Type to search!"
     title: [String; 3],
     open: bool, first: bool,
     /// open width (0..275) and alpha
@@ -1204,7 +1204,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let user = format!("osu!.{}.cfg", super::user_name());
         std::fs::write(dir.join("osu!.cfg"), "h_osu!.exe = abc\r\n_ReleaseStream = Stable40\r\n").unwrap();
-        std::fs::write(dir.join(&user), "# osmium! configuration for x\r\n\r\nFullscreen = 0\r\nWidth = 2560\r\n").unwrap();
+        std::fs::write(dir.join(&user), "# osu! configuration for x\r\n\r\nFullscreen = 0\r\nWidth = 2560\r\n").unwrap();
         let mut c = super::Cfg::load(&dir);
         c.set("Fullscreen", "1".into());
         c.set("NewKey", "v".into());

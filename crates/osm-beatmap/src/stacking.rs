@@ -1,4 +1,4 @@
-//! Note stacking for osmium!standard, ported from stable's HitObjectManager
+//! Note stacking for osu!standard, ported from stable's HitObjectManager
 //! (new algorithm for format v>5, old algorithm for v<=5).
 //! Returns each object's stack count; the drawn position is `pos - count * (offset, offset)`, offset = radius / 10.
 use crate::{difficulty, slider::SliderInfo, Beatmap, Kind};
@@ -89,7 +89,7 @@ fn run(o: &[O], threshold: f32, version: i32) -> Vec<i32> {
     st
 }
 
-/// Stack count per hit object (osmium!standard only; other modes return zeros).
+/// Stack count per hit object (osu!standard only; other modes return zeros).
 pub fn stack_heights(bm: &Beatmap, mods: i32) -> Vec<i32> {
     // stable returns early unless PlayModes.Osu
     if bm.general.get("Mode").is_some_and(|m| m.trim() != "0") { return vec![0; bm.hit_objects.len()]; }

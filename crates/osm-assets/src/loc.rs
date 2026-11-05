@@ -4,10 +4,9 @@
 use std::path::Path;
 
 /// English strings in table order (= `OsuString` enum order), from the osu!.exe the build was made with.
-/// The port's branding replaces "osu!" with "osmium!" in the text.
 pub fn english() -> Vec<(String, String)> {
     include_str!(concat!(env!("OUT_DIR"), "/en.txt")).lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| !k.is_empty())
-        .map(|(k, v)| (k.to_string(), v.trim_end_matches('\r').replace("osu!", "osmium!"))).collect()
+        .map(|(k, v)| (k.to_string(), v.trim_end_matches('\r').to_string())).collect()
 }
 
 /// `Localisation/<lang>.txt` of the install (stable keeps downloaded language files there).
@@ -19,7 +18,7 @@ pub fn localised(english: &[(String, String)], inst: &Path, lang: &str) -> Optio
     if lang == "en" { return Some(english.to_vec()) }
     let text = String::from_utf8(std::fs::read(file(inst, lang)).ok()?).ok()?;
     let over: std::collections::HashMap<&str, &str> = text.trim_start_matches('\u{feff}').lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| !k.is_empty()).collect();
-    Some(english.iter().map(|(k, v)| (k.clone(), over.get(k.as_str()).map_or_else(|| v.clone(), |o| o.trim_end_matches('\r').replace("osu!", "osmium!")))).collect())
+    Some(english.iter().map(|(k, v)| (k.clone(), over.get(k.as_str()).map_or_else(|| v.clone(), |o| o.trim_end_matches('\r').to_string()))).collect())
 }
 
 /// Download `Localisation/<lang>.txt` from stable's release server (`https://m1.ppy.sh/release/Localisation/<lang>.txt?<date>`,
@@ -55,7 +54,7 @@ mod tests {
         std::fs::write(d.join("Localisation/ru.txt"), "\u{feff}Options_Options=Опции\r\nNotAKey=x\r\n=y\r\nOptions_HeaderBlurb=Настройка osu!\r\n").unwrap();
         let en = vec![("Options_Options".to_string(), "Options".to_string()), ("Options_HeaderBlurb".into(), "b".into()), ("General_Cancel".into(), "Cancel".into())];
         let ru = super::localised(&en, &d, "ru").unwrap();
-        assert_eq!(ru, [("Options_Options".into(), "Опции".into()), ("Options_HeaderBlurb".into(), "Настройка osmium!".into()), ("General_Cancel".into(), "Cancel".into())]);
+        assert_eq!(ru, [("Options_Options".into(), "Опции".into()), ("Options_HeaderBlurb".into(), "Настройка osu!".into()), ("General_Cancel".into(), "Cancel".into())]);
         assert!(super::localised(&en, &d, "ja").is_none());
         std::fs::remove_dir_all(d).unwrap();
     }
@@ -64,7 +63,7 @@ mod tests {
     fn embedded_english() {
         let en: std::collections::HashMap<_, _> = super::english().into_iter().collect();
         assert_eq!(en["Options_Options"], "Options");
-        assert_eq!(en["Options_HeaderBlurb"], "Change the way osmium! behaves");
+        assert_eq!(en["Options_HeaderBlurb"], "Change the way osu! behaves");
         assert!(en.len() > 1200);
     }
 }

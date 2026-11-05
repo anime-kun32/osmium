@@ -1,6 +1,6 @@
 //! Title screen / main menu (main menu, logo visualiser and music controls).
 //! Field 10 coordinates are 640x480 units with the origin at the window centre (`x * ratio`, ratio = h / 480); sprites use the usual 0.625 scale.
-//! Nothing of the online side (osmium!direct, tips, news) is ported; the user panel is a signed-out placeholder (`UserPanel`).
+//! Nothing of the online side (osu!direct, tips, news) is ported; the user panel is a signed-out placeholder (`UserPanel`).
 use crate::draw::{fade_from, Canvas, Cmd};
 use crate::skinned::{blit, blit_mode, blit_rot, draw_cursor_inputs, ease_out, Sp, Sprites};
 use osm_assets::{Image, Resources, SkinLookup};
@@ -1012,9 +1012,9 @@ mod tests {
         let b: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
-        m.set_info("You have {0} beatmaps available!\nosmium! has been running for {1}.\nIt is currently {2}.".into(), Some("{0} seconds".into()), 139, -1000.0);
+        m.set_info("You have {0} beatmaps available!\nosu! has been running for {1}.\nIt is currently {2}.".into(), Some("{0} seconds".into()), 139, -1000.0);
         let t = m.info_text(29_500.0).unwrap();
-        assert!(t.starts_with("You have 139 beatmaps available!\nosmium! has been running for 30 seconds.\nIt is currently "), "{t}");
+        assert!(t.starts_with("You have 139 beatmaps available!\nosu! has been running for 30 seconds.\nIt is currently "), "{t}");
         assert!(t.ends_with(" AM.") || t.ends_with(" PM."), "{t}");
         assert!(m.info_text(3_600_000.0).unwrap().contains("for 01:00:01."));
         assert!(m.info_text(61_000.0).unwrap().contains("for 01:02."));

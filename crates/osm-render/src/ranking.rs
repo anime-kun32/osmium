@@ -1,4 +1,4 @@
-//! Ranking (results) screen, solo osmium! mode: (layout, timings, input), count items, HP graph,
+//! Ranking (results) screen, solo osu! mode: layout, timings, input, count items, HP graph and
 //! grade. Positions are stable's 640x480 space: field 6 = from the left, field 8 = x from
 //! the right edge; every texture at 0.625 / its skin scale. T0 = screen start + 300 ms.
 //! - Background: the beatmap's, darkness easing to 0.4 (brightness 0.6 on every mode change) by Δ·0.04 a frame.
@@ -39,7 +39,7 @@ use osm_assets::{Image, Resources, SkinLookup};
 use osm_beatmap::judge::Judged;
 use std::{collections::HashMap, sync::Arc};
 
-/// stable's score object, osmium! mode.
+/// stable's score object, osu! mode.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Score {
     pub n300: i32, pub n100: i32, pub n50: i32, pub geki: i32, pub katu: i32, pub miss: i32,
@@ -194,7 +194,7 @@ impl Ranking {
             items.push(Item { sp, pos, origin, scale, depth, at: t0 + num + delay, text: text.map(|(s, p)| (s, p, t0 + num + 200.0)) });
             k += 1.0;
         };
-        // shortcut: osmium! mode only; taiko / catch / mania use their own judgement sprites and counts
+        // shortcut: osu! mode only; taiko / catch / mania use their own judgement sprites and counts
         for (n, pos, v) in [("hit300", (40.0, 160.0), s.n300), ("hit100", (40.0, 220.0), s.n100), ("hit50", (40.0, 280.0), s.n50),
             ("hit300g", (240.0, 160.0), s.geki), ("hit100k", (240.0, 220.0), s.katu), ("hit0", (240.0, 280.0), s.miss)] {
             // new-style skins put the text 16 up (25 for old ones)

@@ -268,7 +268,7 @@ mod tests {
         let text = "0|256|-500|0,16|100.5|200|1,17|101|201|0,-12345|0|0|31337,";
         let mut lz = vec![];
         lzma_rs::lzma_compress(&mut io::Cursor::new(text.as_bytes()), &mut lz).unwrap();
-        let mut b = vec![0u8]; // osmium!standard
+        let mut b = vec![0u8]; // osu!standard
         b.extend(20240101i32.to_le_bytes()); b.extend(s("md5")); b.extend(s("me")); b.extend(s("rep"));
         for x in [10i16, 2, 1, 0, 0, 0] { b.extend(x.to_le_bytes()); }
         b.extend(5000i32.to_le_bytes()); b.extend(12i16.to_le_bytes()); b.push(0); b.extend(72i32.to_le_bytes()); b.push(0);

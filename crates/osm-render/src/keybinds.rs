@@ -5,7 +5,7 @@
 //! their key at x 300 (100×15, size 12, gold on (0,0,0,160), centred), and "Reset all bindings" last (white on black, red while hovered).
 //! A binding row clicks on release and waits for a key: (0,0,0,220) over the screen, its name size 40 orange at y 120, "Press a key…" size 40
 //! white at y 240 and the conflicts notice size 30 light yellow at y 360 (both fading in over 200 ms). Esc cancels the wait, any other key
-//! binds it (refused when it is the other osmium! click key); Esc / Enter otherwise close the dialog.
+//! binds it (refused when it is the other osu! click key); Esc / Enter otherwise close the dialog.
 //! Box borders are 2·H/768 px inside the box, coloured LightGray × the text colour; texts sit at the top of their box (checked against a
 //! 2559×1439 stable screenshot).
 //! shortcut: the scroll area does not drag-scroll.

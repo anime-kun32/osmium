@@ -2,7 +2,7 @@
 //! expanded set; x = vw − 340 + min(200, |y/480 − 0.5|·75) − 50 expanded − 45 hovered; panels ease 0.95/0.875 per frame; scroll velocity
 //! with per-ms decay, following the selection to 220 from the top), the panel (`menu-button-background`, thumbnail,
 //! title/artist/version, 10 stars, rank and mode icons), and the screen (info text, `songselect-top`/`-bottom`, mode / mods /
-//! random / options buttons, back button, osmium! cookie). Sets come from Songs/ with star rating, set id and played flag
+//! random / options buttons, back button, osu! cookie). Sets come from Songs/ with star rating, set id and played flag
 //! from osu!.db. Units: 640×480 virtual, ratio = h / 480.
 //! Also the search box (type to filter), grouping / sorting (Group and Sort lists, grouping tabs, group headers; NOTES
 //! "Song select grouping / sorting"), the ranking dropdown header, scrollbar,
@@ -297,7 +297,7 @@ fn group_maps<'a>(mode: &str, list: Vec<&'a Diff>, every: &[&'a Diff], l: &dyn F
         }
         "RankedStatus" => for (k, f) in [("MapStatus_Ranked", &[4u8, 5][..]), ("MapStatus_Qualified", &[6]), ("MapStatus_Pending", &[2]), ("MapStatus_NotSubmitted", &[1]),
             ("MapStatus_Unknown", &[0]), ("MapStatus_Loved", &[7])] { g.push((l(k), pick(&|d| f.contains(&d.status)))) },
-        "Mode" => for (m, n) in ["osmium!", "osmium!taiko", "osmium!catch", "osmium!mania"].into_iter().enumerate() { g.push((n.into(), pick(&|d| d.mode == m as i32))) },
+        "Mode" => for (m, n) in ["osu!", "osu!taiko", "osu!catch", "osu!mania"].into_iter().enumerate() { g.push((n.into(), pick(&|d| d.mode == m as i32))) },
         // collection.db order (stable keeps them in a SortedDictionary); a collection's maps in its own order, missing ones skipped
         "Collection" => {
             let by_md5: HashMap<&str, &'a Diff> = every.iter().rev().map(|d| (d.md5.as_str(), *d)).collect();
@@ -1339,7 +1339,7 @@ impl SongSelect {
         let fade100 = out.map_or(1.0, |(dt, _)| 1.0 - (dt / 100.0).min(1.0) as f32);
         cv.rect((vw - 3.0) * r, 73.0 * r, w as f32, 403.0 * r, [0.0; 3], 128.0 / 255.0 * fade100, false);
         cv.rect((vw - 3.0) * r, (73.0 + 310.0 * f) * r, w as f32, (93.0 + 310.0 * f) * r, [255.0; 3], fade100, false);
-        // osmium! cookie, field 8 (40, 450) from the right, pulsing over each beat (OutQuad; 1000 ms cycles without a beat): one
+        // osu! cookie, field 8 (40, 450) from the right, pulsing over each beat (OutQuad; 1000 ms cycles without a beat): one
         // shrinks 0.45 → 0.4, a copy grows 0.45 → 0.49 fading 0.7 → 0; the hover one at 0.55 (fade 0.01 → 1, 100 ms)
         if let Some(c) = self.tex.cookie.clone() {
             let q = |a: f32, b: f32| a + (b - a) * crate::skinned::ease_out(beat);
@@ -1415,7 +1415,7 @@ impl SongSelect {
             let (tw, th) = (img.w as f32 * sz * r, img.h as f32 * sz * r);
             cv.cmds.push(Cmd::Sprite { img, cx: (x + 5.2) * r + tw / 2.0, cy: (y + 0.25) * r, w: tw, h: th, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [g / 255.0; 3], alpha: fade * ((now - loaded) / 400.0).clamp(0.0, 1.0) as f32, additive: k.1.is_none() });
         } }
-        // icons: rank (grade) and mode (non-osmium! maps) on expanded difficulties; they push the text right
+        // icons: rank (grade) and mode (non-osu! maps) on expanded difficulties; they push the text right
         let mode_icon = k.1.is_some() && mode != 0;
         let rank = if k.1.is_some() { self.tex.ranks.get(&grade).cloned() } else { None };
         let shift = 5.0 + if mode_icon || rank.is_some() { 20.0 } else { 3.0 };
@@ -1856,7 +1856,7 @@ mod tests {
         let res = osm_assets::builtin().pop().unwrap();
         let font = fontdue::Font::from_bytes(res.bytes("Aller_Lt").unwrap(), fontdue::FontSettings::default()).unwrap();
         // the 1440p menu info text: 14 pt -> 35 px; stable: line ink tops at 7, 49, 91, ink from x 7 to 555 in the bitmap (637..1185 on screen, bitmap at 630)
-        let img = gdi_text(&font, "You have 139 beatmaps available!\nosmium! has been running for 30 seconds.\nIt is currently 8:59 PM.", 35.0, false).unwrap();
+        let img = gdi_text(&font, "You have 139 beatmaps available!\nosu! has been running for 30 seconds.\nIt is currently 8:59 PM.", 35.0, false).unwrap();
         let ink = |x: u32, y0: u32, y1: u32| (y0..y1).any(|y| img.rgba[((y * img.w + x) * 4 + 3) as usize] > 200);
         let cols: Vec<u32> = (0..img.w).filter(|&x| ink(x, 0, 42)).collect();
         assert!((cols[0] as i32 - 7).abs() <= 1 && (*cols.last().unwrap() as i32 - 555).abs() <= 1, "{:?}", (cols[0], cols.last()));

@@ -1,4 +1,4 @@
-//! Derived difficulty values for osmium!standard, ported from stable's HitObjectManager difficulty setup
+//! Derived difficulty values for osu!standard, ported from stable's HitObjectManager difficulty setup
 //! (mod adjust,
 //! range fn, CS scale).
 
@@ -30,7 +30,7 @@ pub struct Difficulty {
     pub hit50: i32,
     /// rotations-per-second style ratio used for spinner clearing
     pub spinner_ratio: f64,
-    /// circle radius in osmium!px (512x384 playfield)
+    /// circle radius in osu!px (512x384 playfield)
     pub circle_radius: f64,
     /// px between slider score points: 100 * SliderMultiplier / SliderTickRate
     pub scoring_distance: f64,
@@ -53,7 +53,7 @@ pub fn compute(cs: f64, od: f64, ar: f64, slider_multiplier: f64, tick_rate: f64
     }
 }
 
-/// osmium!mania hit windows in ms.
+/// osu!mania hit windows in ms.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ManiaWindows { pub w320: i32, pub w300: i32, pub w200: i32, pub w100: i32, pub w50: i32, pub miss: i32 }
 
@@ -73,7 +73,7 @@ pub fn mania_windows(od: f32, mods: i32, v2: bool) -> ManiaWindows {
     ManiaWindows { w320: adj(16.0), w300: adj(34.0 + 3.0 * n), w200: adj(67.0 + 3.0 * n), w100: adj(97.0 + 3.0 * n), w50: adj(121.0 + 3.0 * n), miss: adj(158.0 + 3.0 * n) }
 }
 
-/// osmium!taiko hit windows (ms): (300/great, 100/good, 50-window=miss edge).
+/// osu!taiko hit windows (ms): (300/great, 100/good, 50-window=miss edge).
 /// shortcut: plain OD range, no mod adjust and no DT/HT scaling (taiko class may override the range fn; not traced).
 pub fn taiko_windows(od: f64) -> (i32, i32, i32) {
     let r = |a, b, c| difficulty_range(od, a, b, c, 0) as i32;

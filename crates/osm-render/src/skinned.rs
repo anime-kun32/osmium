@@ -445,10 +445,10 @@ pub fn tick_anim(first_pass: bool, start: i32, pass_start: i32, tick: i32, preem
 
 impl Scene {
     /// Follow points at `t`: between each object and the previous one unless it starts a new combo or either is a spinner,
-    /// a dot every 32 osmium!px from 48 px after the previous end to 32 px before the next start, at fraction f = d / dist with time
+    /// a dot every 32 osu!px from 48 px after the previous end to 32 px before the next start, at fraction f = d / dist with time
     /// T = prevEnd + f·(nextStart − prevEnd): fade in over [T − 800, T − 400], out over [T, T + 400], rotated along the line. Default skin
     /// with both asset DLLs present also scales 1.5 → 1 and moves from the point at f − 0.1 to f, ease out, over the fade-in.
-    /// Returns (x, y, rotation, alpha, scale) in osmium!px; `default_skin` adds the scale/move. shortcut: animated `followpoint-N` skins show frame 0 only.
+    /// Returns (x, y, rotation, alpha, scale) in osu!px; `default_skin` adds the scale/move. shortcut: animated `followpoint-N` skins show frame 0 only.
     /// Also returns the fade-in start (animation clock).
     pub(crate) fn follow_points(&self, t: i32, default_skin: bool) -> Vec<(f32, f32, f32, f32, f32, i32)> {
         let mut out = vec![];

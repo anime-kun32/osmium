@@ -1,8 +1,8 @@
 //! usage: osmium <install-dir> [map.osu] [w h]      (needs `--features window`)
 //!        osmium --frame|--skinned|--menu|--video ...   (headless frame / video dumps, see `view.rs`)
 //! Without a map: title screen + menu; Play > Solo opens song select (↑↓ difficulty, ←→ set, Enter / click the selected panel plays, Esc back),
-//! which comes back after each play. The first menu plays stable's intro ("welcome to osmium!"); Exit plays the outro ("see ya", fade to black). With a map: straight into that map.
-//! Fullscreen (borderless) when the cfg says `Fullscreen = 1` (default) and no [w h] is given; Alt+Enter (menu / song select) toggles. The window is resizable (frames are re-rendered at the new size). Z / X (the osmium! click bindings, or the mouse buttons) hit, Esc leaves. OSM_MODS=<bitmask> sets the starting mods (song select's mod selection changes them),
+//! which comes back after each play. The first menu plays stable's intro ("welcome to osu!"); Exit plays the outro ("see ya", fade to black). With a map: straight into that map.
+//! Fullscreen (borderless) when the cfg says `Fullscreen = 1` (default) and no [w h] is given; Alt+Enter (menu / song select) toggles. The window is resizable (frames are re-rendered at the new size). Z / X (the osu! click bindings, or the mouse buttons) hit, Esc leaves. OSM_MODS=<bitmask> sets the starting mods (song select's mod selection changes them),
 //! OSM_AUDIO_LATENCY=<ms> the assumed output latency (default 100).
 //! Linux: runs through XWayland when available (drawing tablets need it); OSM_WAYLAND=1 uses native Wayland.
 //! Gameplay: input is polled every ~1 ms and judged live (`judge::Session`); a render thread records the draw list of the latest snapshot, the main thread submits it to the GPU (`osm_render::window`, GLES2); audio goes through `osm_audio::Engine`.
@@ -119,7 +119,7 @@ impl Ctx<'_> {
     fn exit_prompt(&self) {
         use osm_render::dialog::*;
         let o = self.opts.borrow();
-        self.dialogs.borrow_mut().show(Dialog::new("Are you sure you want to exit osmium!?").opt(o.l("General_Confirm"), YELLOW_GREEN, Some("exit")).opt(o.l("General_Cancel"), ORANGE_RED, None));
+        self.dialogs.borrow_mut().show(Dialog::new("Are you sure you want to exit osu!?").opt(o.l("General_Confirm"), YELLOW_GREEN, Some("exit")).opt(o.l("General_Cancel"), ORANGE_RED, None));
     }
     /// The music engine's volume for the transition level (call every frame; the level only moves in `present`).
     fn music_level(&self, e: Option<&osm_audio::Engine>) { if let Some(e) = e { e.music_volume((self.music_k.get() / 100.0) as f32) } }
@@ -365,7 +365,7 @@ fn main() {
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(UI_SOUNDS);
-    let mut win = Window::new("osmium!", w, h, fullscreen, &builtin).expect("window");
+    let mut win = Window::new("osu!", w, h, fullscreen, &builtin).expect("window");
     if let Some(m) = map { while game(&mut win, &ctx, Path::new(&m), None) {} } else {
         let (mut last, mut intro) = (None, true);
         while let Some(m) = run_menu(&mut win, &ctx, last.take(), std::mem::take(&mut intro)) {
@@ -417,7 +417,7 @@ fn close_options(ctx: &Ctx) { ctx.opts.borrow_mut().set_open(false, ctx.t0.elaps
 
 fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) -> Option<PathBuf> {
     close_options(ctx);
-    win.set_title("osmium!");
+    win.set_title("osu!");
     let maps = menu::scan_maps(&ctx.inst.join("Songs"));
     let skin = ctx.skin();
     let bg_index = 1 + (rng() % 7) as u32;
@@ -841,7 +841,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let bm = osm_beatmap::parse(&src);
     let folder = map_path.parent().unwrap().to_path_buf();
     let vs = ctx.visual.borrow().get(&folder).copied().unwrap_or_else(|| osm_render::visual::Settings::from_cfg(&ctx.opts.borrow().cfg));
-    win.set_title(&format!("osmium! - {} - {}", bm.metadata.get("Title").map_or("", |s| s.as_str()), bm.metadata.get("Version").map_or("", |s| s.as_str())));
+    win.set_title(&format!("osu! - {} - {}", bm.metadata.get("Title").map_or("", |s| s.as_str()), bm.metadata.get("Version").map_or("", |s| s.as_str())));
     let mut bank = osm_audio::Bank::new(map_path.parent().filter(|_| !vs.hitsounds_off), ctx.sample_dir.borrow().as_deref(), ctx.builtin);
     bank.preload_map(&bm);
 
