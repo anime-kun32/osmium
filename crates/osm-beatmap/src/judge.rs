@@ -37,6 +37,8 @@ pub struct Event {
     pub combo: i32,
     pub hp: f64,
     pub n300: i32, pub n100: i32, pub n50: i32, pub miss: i32,
+    /// index of the game update that produced it (several updates can share a millisecond)
+    pub update: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -205,8 +207,8 @@ struct Obj {
 }
 
 #[derive(Default, Clone)]
-struct Spin { req: i32, count: i32, rot: f64, vel: f64, target: f64, prev_angle: Option<f64>, still: i32, floor: i32, angle: f64, rpm: f64, state: u8,
-    /// time of the previous update, smoothed update length (real ms)
+struct Spin { req: i32, count: i32, rot: f32, vel: f64, target: f64, prev_angle: Option<f64>, still: i32, floor: i32, angle: f64, rpm: f64, state: u8,
+    /// time of the previous integration step, smoothed scoring-update length (song ms)
     last_t: Option<i32>, ft: f64 }
 
 /// Spinner visual state after one 60 fps update: what the renderer needs to draw the spinner.
@@ -256,6 +258,12 @@ struct Run {
     /// judging a recorded replay / this step consumed a replay frame
     replay: bool,
     frame: bool,
+    /// song time of the previous scoring (60 Hz / replay) frame, 0 before the first
+    last_scorable: i32,
+    /// this step's replay frame was one of the recorder's 60 Hz frames (not one written only for a button/combo change)
+    sixty: bool,
+    /// game updates run so far
+    update: u32,
 
 }
 
@@ -300,7 +308,7 @@ impl Run {
         }
         let o = &self.objs[oi];
         let pos = match part { Part::Circle | Part::Head | Part::Spin => o.pos, _ => o.slider.as_ref().map_or(o.pos, |s| self.slider_pos(oi, s.position_at(t.min(o.end)))) };
-        self.events.push(Event { t, obj: oi, part, code, pos, score: self.score, combo: self.combo, hp: self.hp, n300: self.n[0], n100: self.n[1], n50: self.n[2], miss: self.n[3] });
+        self.events.push(Event { t, obj: oi, part, code, pos, score: self.score, combo: self.combo, hp: self.hp, n300: self.n[0], n100: self.n[1], n50: self.n[2], miss: self.n[3], update: self.update });
     }
 
     fn slider_pos(&self, oi: usize, p: (f32, f32)) -> (f32, f32) {
@@ -463,9 +471,22 @@ impl Run {
         }
     }
 
+    /// One millisecond of a spinner. Stable runs many updates per audio millisecond: the first one integrates (velocity eased
+    /// toward the target, rotation advanced by the elapsed song time), and the 60 Hz scoring pass (mouse angle -> target
+    /// velocity, a new half-turn -> spin result) falls on a later update of the same millisecond, so it sees this
+    /// millisecond's rotation. The end check runs on the first update after the end time, after its scoring pass.
     fn spinner(&mut self, i: usize, t: i32, cur: (f32, f32), held: bool) {
         let (start, end) = (self.objs[i].start, self.objs[i].end);
-        if t >= end {
+        if t < start { return; }
+        self.spin_integrate(i, t);
+        // scoring frames: the recorder's 60 Hz frames in a replay, stable's 60 Hz flag in live play (a grid in song time from the spinner start)
+        let scorable = if self.replay { self.frame && self.sixty } else { (t - start) as f64 % (FRAME * self.time_rate) < 1.0 };
+        if scorable {
+            let code = self.spin_score(i, t, cur, held);
+            if code != 0 { self.handler(code, i, Part::Spin, t, false) }
+            if self.fail.is_some() { return; }
+        }
+        if t > end {
             let (req, c) = (self.objs[i].sp.req, self.objs[i].sp.count);
             let code = if self.old_spinner {
                 if c < req { MISS } else if c > req + 1 { H300 } else if c > req { H100 } else { H50 }
@@ -473,61 +494,79 @@ impl Run {
             self.manager(i, code, t, false);
             return;
         }
-        if t < start { return; }
-        // stable updates spinners on the 60 Hz flag (live) or on every replay frame (playback, a flag set per processed frame);
-        // live play here uses a 60 fps grid in song time (scales with DT/HT)
-        let frame = FRAME * self.time_rate;
-        if if self.replay { !self.frame } else { (t - start) as f64 % frame >= 1.0 } { return; }
-        let dur = (end - start) as f64;
-        let accel = 8e-5 + ((5000.0 - dur) / 1000.0 / 2000.0).max(0.0);
+        if scorable {
+            let s = &self.objs[i].sp;
+            let sample = SpinSample { obj: i, t, angle: s.angle, rot: s.rot as f64, count: s.count, req: s.req, rpm: s.rpm, vel: s.vel, state: s.state };
+            self.spins.push(sample);
+        }
+    }
+
+    /// The spinner's per-update step for a new millisecond `t` (nothing moves within a millisecond).
+    fn spin_integrate(&mut self, i: usize, t: i32) {
+        let (start, end) = (self.objs[i].start, self.objs[i].end);
+        let accel = 8e-5 + ((5000.0 - (end - start) as f64) / 1000.0 / 2000.0).max(0.0);
         let auto_spin = self.mods & (score::Mods::SPUN_OUT | score::Mods::RELAX2) != 0;
-        let (relax, tr, old) = (self.relax(), self.time_rate, self.old_spinner);
-        let centre = self.objs[i].pos;
+        let (relax, old, tr) = (self.relax(), self.old_spinner, self.time_rate);
         let s = &mut self.objs[i].sp;
-        // song ms since the previous update (16.67 real ms before the first); smooths it with 0.999^el
-        let el = s.last_t.map_or(FRAME * tr, |l| (t - l) as f64);
+        let el = s.last_t.map_or(0, |l| t - l);
+        if el <= 0 && s.last_t.is_some() { return; }
         s.last_t = Some(t);
-        let k = 0.999f64.powf(el);
-        s.ft = k * s.ft + (1.0 - k) * el;
-        let ang = ((cur.1 - centre.1) as f64).atan2((cur.0 - centre.0) as f64);
-        let prev = *s.prev_angle.get_or_insert(ang);
+        let k = 0.9f64.powf(el as f64 / FRAME);
+        s.rpm = s.rpm * k + (1.0 - k) * s.vel.abs() * 1000.0 / (2.0 * std::f64::consts::PI) * 60.0;
+        if t > start && t < end && el > 0 {
+            let el = el as f64;
+            if auto_spin { s.vel = 0.03 } else {
+                let a = accel * el / tr;
+                let slow = |sign: f64| if relax && s.vel * sign > 0.0 { a / 4.0 } else { a };
+                s.vel += if s.target > s.vel { (s.target - s.vel).min(slow(-1.0)) } else { (s.target - s.vel).max(-slow(1.0)) };
+            }
+            s.vel = s.vel.clamp(-0.05, 0.05);
+            // single precision like stable: the step angle and the rotation counter
+            let step = (s.vel * el) as f32;
+            // the sprite angle advances in real time, the rotation count in song time
+            s.angle += step as f64 / tr;
+            s.rot += ((step as f64 / std::f64::consts::PI) as f32).abs().min(1.0);
+        }
+        // hint/clear state machine
+        let (hint, clear) = if old { (s.req, s.req + 1) } else { ((s.req / 4).max(0), s.req) };
+        if s.state == 0 && s.count >= hint { s.state = 1 } else if s.state == 1 && s.count >= clear { s.state = 2 }
+    }
+
+    /// The scoring pass; returns the spin result code (0 = none).
+    fn spin_score(&mut self, i: usize, t: i32, cur: (f32, f32), held: bool) -> i32 {
+        let (old, tr, start, end) = (self.old_spinner, self.time_rate, self.objs[i].start, self.objs[i].end);
+        // song ms since the previous 60 Hz tick (stable ticks the whole time, so in live play that is the previous grid point)
+        let el = if self.replay {
+            if self.last_scorable > 0 { (t - self.last_scorable) as f64 } else { FRAME }
+        } else {
+            let step = FRAME * tr;
+            let k = ((t - start) as f64 / step).floor();
+            (t - start - ((k - 1.0) * step).ceil() as i32) as f64
+        };
+        if el < 0.0 { return 0; }
+        let s = &mut self.objs[i].sp;
+        // the angle is measured around the spinner sprite, which sits at the screen centre (the playfield's 256,192)
+        let ang = ((cur.1 - 192.0) as f64).atan2((cur.0 - 256.0) as f64);
+        let prev = *s.prev_angle.get_or_insert(if old { 0.0 } else { ang });
         let mut d = ang - prev;
         if d < -std::f64::consts::PI { d += 2.0 * std::f64::consts::PI } else if -d < -std::f64::consts::PI { d -= 2.0 * std::f64::consts::PI }
+        let k = 0.999f64.powf(el);
+        s.ft = k * s.ft + (1.0 - k) * el;
         if d == 0.0 {
             s.target = if s.still < 1 { s.target / 3.0 } else { 0.0 };
             s.still += 1;
         } else {
             s.still = 0;
-            if !held { d = 0.0 }
-            // per real ms: over the real update length when updates are slow (smoothed > 17.33 ms), else per nominal 60 Hz frame
+            if !held || t > end { d = 0.0 }
+            // per song ms over the real update length when updates are slow (smoothed > 17.33 real ms), else per nominal 60 Hz frame
             s.target = if d.abs() >= std::f64::consts::PI { 0.0 } else if s.ft / tr > 17.333332697550457 { if el > 0.0 { d / (el / tr) } else { 0.0 } } else { d / FRAME };
         }
         s.prev_angle = Some(ang);
-        // rotation count change -> spin result (checked against the rotation of the previous frame, like stable)
         let f = s.rot as i32;
-        let mut code = 0;
-        if f != s.floor {
-            s.count += 1;
-            code = if s.count > s.req + 3 && (s.count - (s.req + 3)) % 2 == 0 { 16384 } else if s.count > 1 && s.count % 2 == 0 { 8192 } else if s.count > 1 { 4096 } else { 0 };
-        }
+        if f == s.floor { return 0; }
         s.floor = f;
-        if auto_spin { s.vel = 0.03 } else {
-            let a = accel * el / tr;
-            let slow = |sign: f64| if relax && s.vel * sign > 0.0 { a / 4.0 } else { a };
-            s.vel += if s.target > s.vel { (s.target - s.vel).min(slow(-1.0)) } else { (s.target - s.vel).max(-slow(1.0)) };
-        }
-        s.vel = s.vel.clamp(-0.05, 0.05);
-        // sprite angle advances in real time, the rotation count in song time
-        s.angle += s.vel * el / tr;
-        s.rot += (s.vel * el / std::f64::consts::PI).abs().min(1.0);
-        let k = 0.9f64.powf(el / FRAME);
-        s.rpm = s.rpm * k + (1.0 - k) * s.vel.abs() * 1000.0 / (2.0 * std::f64::consts::PI) * 60.0;
-        // hint/clear state machine, one step per frame
-        let (hint, clear) = if old { (s.req, s.req + 1) } else { ((s.req / 4).max(0), s.req) };
-        if s.state == 0 && s.count >= hint { s.state = 1 } else if s.state == 1 && s.count >= clear { s.state = 2 }
-        let sample = SpinSample { obj: i, t, angle: s.angle, rot: s.rot, count: s.count, req: s.req, rpm: s.rpm, vel: s.vel, state: s.state };
-        self.spins.push(sample);
-        if code != 0 { self.handler(code, i, Part::Spin, t, false) }
+        s.count += 1;
+        if s.count > s.req + 3 && (s.count - (s.req + 3)) % 2 == 0 { 16384 } else if s.count > 1 && s.count % 2 == 0 { 8192 } else if s.count > 1 { 4096 } else { 0 }
     }
 }
 
@@ -546,7 +585,7 @@ fn setup(bm: &Beatmap, mods: i32) -> Setup {
         let (end, spinner) = match &h.kind { Kind::Slider { .. } => (slider.as_ref().map_or(h.time, |s| s.end_time), false), Kind::Spinner { end_time } | Kind::Hold { end_time } => (*end_time, matches!(h.kind, Kind::Spinner { .. })), Kind::Circle => (h.time, false) };
         let off = stacks[i] as f32 * radius / 10.0;
         let req = if spinner { ((end - h.time) as f32 / 1000.0) as f64 * df.spinner_ratio } else { 0.0 } as i32;
-        Obj { start: h.time, end, pos: (h.x as f32 - off, h.y as f32 - off), stack: stacks[i], last_of_combo: i + 1 == n || bm.hit_objects[i + 1].new_combo, slider, spinner, judged: false, head_judged: false, head_hit: false, hit_pts: 0, miss_pts: 0, tracking: false, track_since: 0, latch: 0, sp: Spin { req, ..Default::default() } }
+        Obj { start: h.time, end, pos: (h.x as f32 - off, h.y as f32 - off), stack: stacks[i], last_of_combo: i + 1 == n || bm.hit_objects[i + 1].new_combo, slider, spinner, judged: false, head_judged: false, head_hit: false, hit_pts: 0, miss_pts: 0, tracking: false, track_since: 0, latch: 0, sp: Spin { req, ft: FRAME, ..Default::default() } }
     }).collect();
     Setup { objs, radius, preempt: df.preempt, w: [df.hit300, df.hit100, df.hit50],
         dm: score::difficulty_multiplier(d("HPDrainRate", 5.0) as f32, d("OverallDifficulty", 5.0) as f32, d("CircleSize", 5.0) as f32, n as i32, score::drain_seconds(bm)),
@@ -794,6 +833,37 @@ pub struct Session {
     pub t_end: i32,
     /// intro skips (from, to): the song time jumped
     skips: Vec<(i32, i32)>,
+    grid: SixtyGrid,
+}
+
+/// Recovers which recorded frames were the recorder's 60 Hz frames. Stable records a frame on every 60 Hz tick plus on
+/// any tick with an important change (buttons, combo, slider tracking); only the 60 Hz ticks ran the scoring pass. The
+/// ticks sit on a phase-locked 16.67 ms grid: the grid phase is the one that fits most of the last 40 frames (extra frames
+/// are spread evenly and get outvoted), and a frame within 3 ms of it, at least half a period after the previous 60 Hz
+/// frame, is a 60 Hz frame.
+#[derive(Default, Clone)]
+struct SixtyGrid { recent: std::collections::VecDeque<i32>, last: Option<i32> }
+
+impl SixtyGrid {
+    fn classify(&mut self, t: i32) -> bool {
+        let wrap = |x: f64| (x + FRAME / 2.0).rem_euclid(FRAME) - FRAME / 2.0;
+        if self.recent.len() == 40 { self.recent.pop_front(); }
+        self.recent.push_back(t);
+        // frame times folded onto one period (twice, so a window can wrap); the best phase is the centre of the 4 ms window
+        // holding the most of them, and such a window can always start at one of them
+        let mut buf = [0f64; 40];
+        let res = &mut buf[..self.recent.len()];
+        for (r, &f) in res.iter_mut().zip(&self.recent) { *r = (f as f64).rem_euclid(FRAME) }
+        res.sort_unstable_by(f64::total_cmp);
+        let mut best = (0, t as f64);
+        for (k, &r) in res.iter().enumerate() {
+            let n = res.partition_point(|&x| x <= r + 4.0) - k + res.partition_point(|&x| x <= r + 4.0 - FRAME);
+            if n > best.0 { best = (n, r + 2.0) }
+        }
+        let sixty = wrap(t as f64 - best.1).abs() <= 3.0 && self.last.map_or(true, |l| (t - l) as f64 >= FRAME / 2.0);
+        if sixty { self.last = Some(t) }
+        sixty
+    }
 }
 
 impl Session {
@@ -804,8 +874,8 @@ impl Session {
         let rate = if mods & score::Mods::HALF_TIME != 0 { rate * 0.75 } else { rate };
         let time_rate = if mods & score::Mods::DOUBLE_TIME != 0 { 1.5 } else if mods & score::Mods::HALF_TIME != 0 { 0.75 } else { 1.0 };
         let (t_end, t_start) = (s.objs.iter().map(|o| o.end).max().unwrap_or(0) + 500, s.objs.first().map_or(0, |o| o.start) - s.preempt - 1);
-        let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false };
-        Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, replay: false, t: t_start, t_start, t_end, skips: vec![] }
+        let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0 };
+        Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, replay: false, t: t_start, t_start, t_end, skips: vec![], grid: SixtyGrid::default() }
     }
 
     /// Player's active-play window: first object − preempt to last object end + the 50 window.
@@ -835,11 +905,13 @@ impl Session {
             // replay frames sharing this ms each get their own update: playback takes one frame per update and sets the clock to its time,
             // e.g. Auto's press + release at a circle's start, hold + release at a slider's end
             let mut split = false;
+            let mut sixty = false;
             while self.k < inputs.len() && inputs[self.k].t <= t {
                 // rising edge of any of the four key bits is a click (each of M1/K1/M2/K2 is edge-detected)
                 if inputs[self.k].keys & !self.prev_keys & 15 != 0 { pressed = true }
                 self.prev_keys = inputs[self.k].keys;
                 frame_pos = Some((inputs[self.k].x, inputs[self.k].y));
+                sixty |= self.grid.classify(inputs[self.k].t);
                 self.k += 1;
                 split = self.replay && inputs[self.k - 1].t == t && inputs.get(self.k).is_some_and(|i| i.t == t);
                 if split { break }
@@ -858,11 +930,13 @@ impl Session {
             (r.lnew, r.rnew) = if pressed { let e = self.prev_keys & !prev_keys; (e & 5 != 0, e & 10 != 0) } else { (false, false) };
             if r.lnew || r.rnew { r.held = true } else if btn == 0 { r.held = false }
             r.prev_btn = btn;
-            (r.replay, r.frame) = (self.replay, frame_pos.is_some());
+            (r.replay, r.frame, r.sixty) = (self.replay, frame_pos.is_some(), sixty);
+            r.update += 1;
             if !self.replay || frame_pos.is_some() {
                 // one click per side that went down (enqueues the handler for a new left and a new right press), then the Player update
                 for _ in 0..(r.lnew as u8 + r.rnew as u8) { r.click(t, cur) }
                 r.step_objects(t, cur, btn, new_press, true);
+                if self.replay && r.sixty { r.last_scorable = t }
             } else if r.due(t) {
                 // Between two recorded frames. Live stable ticked here too, but it records a frame on every tick with a visible change (button, hit,
                 // combo change, tracking change), so a tick here can only have had silent outcomes (misses that leave the combo
@@ -956,7 +1030,7 @@ mod tests {
 
     #[test]
     fn hud_score_eases() {
-        let ev = |t, score, n300, miss| Event { t, obj: 0, part: Part::Circle, code: 0, pos: (0.0, 0.0), score, combo: 0, hp: 200.0, n300, n100: 0, n50: 0, miss };
+        let ev = |t, score, n300, miss| Event { t, obj: 0, part: Part::Circle, code: 0, pos: (0.0, 0.0), score, combo: 0, hp: 200.0, n300, n100: 0, n50: 0, miss, update: 0 };
         let j = Judged { events: vec![ev(0, 300, 1, 0), ev(1000, 300, 1, 1)], inputs: vec![], drain_rate: 0.0, drain: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], disp: vec![], fill_pulses: vec![] };
         // one 60 fps frame after the hit: 300 − 300·0.75
         assert!((j.score_display_at(17) - 300.0 * 0.25).abs() < 2.0);
@@ -1090,8 +1164,23 @@ mod tests {
     }
 
     #[test]
+    fn sixty_hz_frames_are_told_from_extra_frames() {
+        // a jittered 60 Hz grid (phase 5 ms) with extra frames in between, after a synthetic frame at 0
+        let mut g = SixtyGrid::default();
+        let mut got = vec![];
+        for k in 0..120 {
+            let t = 5 + (k as f64 * FRAME).round() as i32 + [0, 1, -1, 2][k % 4];
+            if k > 1 { got.push((t, g.classify(t))) }
+            if k % 7 == 3 { got.push((t + 6, g.classify(t + 6))) }
+        }
+        // after the window fills, every grid frame is a 60 Hz frame and every extra one is not
+        let late: Vec<_> = got.iter().filter(|(t, _)| *t > 1000).collect();
+        assert!(late.iter().all(|&&(t, sixty)| sixty == (((t - 5) as f64 / FRAME - ((t - 5) as f64 / FRAME).round()).abs() < 0.2)));
+    }
+
+    #[test]
     fn live_session_matches_batch_judging() {
-        // no spinner: replays update spinners per frame (stable's playback), so 1 ms frames would spin differently from live play's 60 Hz updates
+        // no spinner: a replay's spinner scores on the recorder's 60 Hz frames, recovered from the frame times, which 1 ms frames don't have
         let bm = map("100,100,2000,5,0,0:0:0:0:\n300,100,2500,1,0,0:0:0:0:\n100,200,3500,6,0,L|200:200,1,100", "");
         // dense (1 ms) replay frames so that "no future frame" in live play changes nothing
         let sparse = auto_inputs(&bm, 0);

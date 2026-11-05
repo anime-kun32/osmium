@@ -28,16 +28,22 @@ fn main() {
         let (mut bad, mut bad_hp, mut n) = (0, 0, 0);
         for f in osg(&b) {
             n += 1;
-            let k = j.events.partition_point(|e| e.t <= f.t);
+            // stable appends a score frame only when the time moved on, so two updates in the same ms leave the first one's state
+            let k = j.events.partition_point(|e| e.t < f.t);
+            let k = match j.events.get(k) { Some(e) if e.t == f.t => k + j.events[k..].iter().take_while(|x| x.update == e.update).count(), _ => k };
             let (p300, p100, p50, pmiss, pscore, pcombo, php) = k.checked_sub(1).map_or((0, 0, 0, 0, 0, 0, 200.0), |i| { let e = &j.events[i]; (e.n300, e.n100, e.n50, e.miss, e.score, e.combo, e.hp) });
             let port = (p300, p100, p50, pmiss, pscore, pcombo);
             let st = (f.n300, f.n100, f.n50, f.miss, f.score, f.combo);
             let show = |what: &str| println!("osg t {:>7} {what}: stable 300/100/50/x {}/{}/{}/{} score {} combo {} hp {} | port {}/{}/{}/{} score {} combo {} hp {:.1}", f.t, st.0, st.1, st.2, st.3, st.4, st.5, f.hp, port.0, port.1, port.2, port.3, port.4, port.5, php);
+            if let Some((a, b)) = std::env::var("OSG_RANGE").ok().and_then(|v| { let (a, b) = v.split_once('-')?; Some((a.parse::<i32>().ok()?, b.parse::<i32>().ok()?)) }) { if f.t >= a && f.t <= b { show("RANGE") } }
             if port != st { bad += 1; if bad <= std::env::var("OSG_SHOW").ok().and_then(|v| v.parse().ok()).unwrap_or(5) { show("JUDGE") } }
             // HP: stable stores the clamped real HP truncated to a byte
             else if (php as i32 - f.hp).abs() > std::env::var("HP_TOL").ok().and_then(|v| v.parse().ok()).unwrap_or(1) { bad_hp += 1; if bad_hp <= std::env::var("OSG_SHOW").ok().and_then(|v| v.parse().ok()).unwrap_or(5) { show("HP") } }
         }
         println!("osg: {n} stable score frames | judgement fields differ in {bad} | (judgement equal but) HP off by >1 in {bad_hp}");
+    }
+    if let Some((a, b)) = std::env::var("SPIN_RANGE").ok().and_then(|v| { let (a, b) = v.split_once('-')?; Some((a.parse::<i32>().ok()?, b.parse::<i32>().ok()?)) }) {
+        for x in j.spins.iter().filter(|x| x.t >= a && x.t <= b) { println!("spin {} rot {:.4} count {} vel {:.5}", x.t, x.rot, x.count, x.vel) }
     }
     let l = j.events.last().expect("no events");
     let max_combo = j.events.iter().map(|e| e.combo).max().unwrap_or(0);
