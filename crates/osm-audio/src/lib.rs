@@ -235,11 +235,12 @@ fn tick_sound(bm: &Beatmap, bank: &Bank, mix: &mut Mix, oi: usize, t: f64, pan: 
 }
 
 /// Turns judge events into hit sounds, once each; keeps the per-slider score-point ordinals.
-pub struct Scheduler { infos: Vec<Option<SliderInfo>>, ord: Vec<i32>, next: usize }
+/// `cinema`: no `spinnerbonus`.
+pub struct Scheduler { infos: Vec<Option<SliderInfo>>, ord: Vec<i32>, next: usize, pub cinema: bool }
 
 impl Scheduler {
     pub fn new(bm: &Beatmap) -> Self {
-        Self { infos: (0..bm.hit_objects.len()).map(|i| SliderInfo::new(bm, i)).collect(), ord: vec![0; bm.hit_objects.len()], next: 0 }
+        Self { infos: (0..bm.hit_objects.len()).map(|i| SliderInfo::new(bm, i)).collect(), ord: vec![0; bm.hit_objects.len()], next: 0, cinema: false }
     }
 
     /// Hit sounds for the events not seen by an earlier call (`events` only ever grows).
@@ -268,6 +269,7 @@ impl Scheduler {
                 }
                 (Part::Spin, Kind::Spinner { .. }) => {
                     if e.code == 16384 {
+                        if self.cinema { continue }
                         if let Some(s) = bank.named("spinnerbonus") { mix.hits.push(Hit { t, s, vol: tp_at(bm, t).map_or(100, |p| p.volume).max(8) as f32 / 100.0, pan: 0.0 }) }
                     } else if e.code > 0 && e.code & (4096 | 8192 | 16384) == 0 { object_sound(bm, bank, &mut mix, e.obj, t, 0.0) }
                 }

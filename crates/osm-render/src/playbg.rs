@@ -15,7 +15,7 @@
 //! in over 50 ms if the storyboard is toggled off (a new sprite). A pass-state change kicks the dim by 0.2 for storyboards with Pass / Fail layers.
 //! Background scaling (cfg ScaleMode): images wider than 1.34 cover the screen; narrower ones fit the height with
 //! Letterbox, or with WidescreenConservative (default) while a 4:3 storyboard is shown, else cover.
-//! Not ported: break letterbox bars, Cinema's dim 0, StoryFireInFront off (the foreground would go above the combo bursts).
+//! Cinema: no Overlay layer. Not ported: break letterbox bars, StoryFireInFront off (the foreground would go above the combo bursts).
 use crate::draw::{Canvas, Cmd};
 use crate::Scene;
 use osm_assets::Image;
@@ -41,6 +41,7 @@ pub struct PlayBg {
     pub sb: Option<crate::storyboard::Board>,
     /// cfg ScaleMode: 0 Letterbox, 1 WidescreenConservative, 2 WidescreenAlways
     pub scale_mode: u8,
+    cinema: bool,
 }
 
 impl PlayBg {
@@ -48,7 +49,7 @@ impl PlayBg {
         let has_objs = !scene.objs.is_empty();
         let mut bg = Self { img, level: 0.0, break_level: 0.0,
             intro: if has_objs { scene.span.0 - scene.preempt } else { i32::MAX }, outro: if has_objs { scene.span.1 + scene.windows.2 } else { i32::MAX },
-            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None, tick: f64::NAN, bg_alpha: 1.0, loaded: true, armed: false, last_on: None, title: None, burst_k: 0.4, sb: None, scale_mode: 1 };
+            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None, tick: f64::NAN, bg_alpha: 1.0, loaded: true, armed: false, last_on: None, title: None, burst_k: 0.4, sb: None, scale_mode: 1, cinema: scene.mods & crate::modselect::CINEMA != 0 };
         bg.set_level(dim_level, i_hate_fun);
         bg
     }
@@ -92,7 +93,8 @@ impl PlayBg {
         self.dark = if d.abs() > 0.001 { self.dark + d * ((now - lnow) / (1000.0 / 60.0)).clamp(0.0, 1.0) as f32 * 0.1 } else { want };
         self.last = Some((t, now));
         let (w, h) = (cv.w as f32, cv.h as f32);
-        if let Some(b) = self.sb.as_mut() {
+        // Cinema skips the Overlay layer (its draw override drops it)
+        if let Some(b) = self.sb.as_mut().filter(|_| !self.cinema) {
             let over = b.layer(2, t, w, h, sb_dark);
             let at = cv.overlay.min(cv.cmds.len());
             if let Some(c) = cv.cursor.as_mut().filter(|c| **c >= at) { *c += over.len() }

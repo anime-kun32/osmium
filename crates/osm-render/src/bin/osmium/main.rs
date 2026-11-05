@@ -853,11 +853,16 @@ impl Fail {
 fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>) -> bool {
     close_options(ctx);
     let (mut w, mut h) = win.get_size();
+    // watching a replay drops Cinema (and Auto with it) from the selected mods
+    if replay.is_some() && ctx.mods.get() & osm_render::modselect::CINEMA != 0 { ctx.mods.set(ctx.mods.get() & !(osm_render::modselect::AUTO | osm_render::modselect::CINEMA)) }
     let mods = ctx.mods.get();
+    let cinema = mods & osm_render::modselect::CINEMA != 0;
     let src = String::from_utf8_lossy(&std::fs::read(map_path).expect("read map")).into_owned();
     let bm = osm_beatmap::parse(&src);
     let folder = map_path.parent().unwrap().to_path_buf();
     let vs = ctx.visual.borrow().get(&folder).copied().unwrap_or_else(|| osm_render::visual::Settings::from_cfg(&ctx.opts.borrow().cfg));
+    // Cinema: dim 0, storyboard + video on, beatmap skin and hitsounds not ignored, for this play only
+    let vs = if cinema { osm_render::visual::Settings { dim: 0.0, storyboard_off: false, video_off: false, skin_off: false, hitsounds_off: false } } else { vs };
     win.set_title(&format!("osu! - {} - {}", bm.metadata.get("Title").map_or("", |s| s.as_str()), bm.metadata.get("Version").map_or("", |s| s.as_str())));
     let mut bank = osm_audio::Bank::new(map_path.parent().filter(|_| !vs.hitsounds_off), ctx.sample_dir.borrow().as_deref(), ctx.builtin);
     bank.preload_map(&bm);
@@ -885,7 +890,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     scene.combo_burst = ctx.opts.borrow().cfg.bool("ComboBurst", false);
     scene.lead_in = -(song_start as i32);
     scene.combo_ball = ctx.opts.borrow().cfg.bool("ComboColourSliderBall", true);
-    scene.key_overlay = ctx.opts.borrow().cfg.bool("KeyOverlay", false) || replay.is_some() || mods & (0x800 | 0x400000) != 0;
+    scene.key_overlay = (ctx.opts.borrow().cfg.bool("KeyOverlay", false) || replay.is_some() || mods & 0x800 != 0) && !cinema; // Cinema disposes it
 
     // render thread: always draws the latest snapshot it was handed
     // (results, song time, fail-animation ticks, bloom renderer on, layer alphas, game clock + wall ms)
@@ -1009,6 +1014,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // live cursor while paused (window px, wall ms), last frame's buttons for click edges
     let (mut hist, mut prev_buttons): (Vec<Input>, i32) = (vec![], 0);
     let mut sched = osm_audio::Scheduler::new(&bm);
+    sched.cinema = cinema;
     // OSM_PLAY_AUTO=1: perfect-play inputs instead of the mouse (smoke test / demo); a replay's recorded inputs likewise
     let auto = replay.filter(|r| !r.is_empty()).or_else(|| generated.then(|| osm_beatmap::judge::auto_inputs(&bm, mods)));
     // played back frame by frame like stable's replay playback (the judge takes each frame at its time)
@@ -1124,7 +1130,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // While the Player is still loading (here: the song has not started) Esc goes straight to song select
             else if paused_at.is_none() && engine.song_time() >= quit_at as f64 || esc && (done || auto.is_some() || !started) { ctx.fade_out(true) }
             // and the storyboard ended (its last command time − 500)
-            else if done && fail.is_none() && t >= session.t_end - 500 + 3000 && t >= sb.end - 500 { to_rank = true; ctx.fade_out(true) }
+            // (Cinema goes back to song select)
+            else if done && fail.is_none() && t >= session.t_end - 500 + 3000 && t >= sb.end - 500 { to_rank = !cinema; ctx.fade_out(true) }
             else if esc && last_pause.is_some_and(|p| (t as f64) - p < 1000.0) {
                 let s = ctx.opts.borrow().l("Player_WaitBeforePausing");
                 ctx.notice.borrow_mut().show(&s, 100.0 * s.len() as f64, now, h as f32);
@@ -1179,7 +1186,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if let Some(mut cv) = rx.try_iter().last() {
                 // the playfield's cursor stays where it was; the live one goes over the pause screen
                 if let Some(c) = cv.cursor.take() { cv.cmds.truncate(c) }
-                if let Some(s) = &skip { s.draw(&mut cv, now) }
+                if let Some(s) = skip.as_ref().filter(|_| !cinema) { s.draw(&mut cv, now) } // Cinema: its layer is at alpha 0
                 let from = cv.cmds.len();
                 pause.draw(&mut cv, now);
                 if let Some(v) = visual.as_mut() { osm_render::draw::fade_from(&mut cv, from, v.pause_alpha(now)); v.draw(&mut cv, now) }
@@ -1320,7 +1327,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 osm_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites(), &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
                 cv.cmds.extend(tail.into_iter().filter(|c| matches!(c, osm_render::draw::Cmd::Bloom { .. })));
             }
-            if let Some(s) = &skip { s.draw(&mut cv, now) }
+            if let Some(s) = skip.as_ref().filter(|_| !cinema) { s.draw(&mut cv, now) } // Cinema: its layer is at alpha 0
             if let Some(v) = visual.as_mut() { v.draw(&mut cv, now) }
             // song select's outro goes between the background and the playfield (stable draws the old screen before the new one)
             if let Some((o, o_t0)) = outro.as_mut() {

@@ -1134,11 +1134,24 @@ impl Scene {
             let fade = [0..stars, smoke_from..smoke_end, fade_from..playfield_end, approaches_from..cv.cmds.len()];
             fail_fx(&mut cv.cmds, fail, &fall, &fade, oy, ratio);
         }
-        // playfield layer alpha (Player, pushed to the hit-object manager): the fail animation's fade ranges are that layer
-        if self.layers.0 < 1.0 {
+        // playfield layer alpha (Player, pushed to the hit-object manager): the fail animation's fade ranges are that layer.
+        // Cinema: set to 0.01 every frame instead
+        let cinema = self.mods & crate::modselect::CINEMA != 0;
+        let pf = if cinema { 0.01 } else { self.layers.0 };
+        if pf < 1.0 {
             for r in [0..stars, smoke_from..smoke_end, fade_from..playfield_end, approaches_from..cv.cmds.len()] {
-                for c in &mut cv.cmds[r] { if let Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= self.layers.0 } }
+                for c in &mut cv.cmds[r] { if let Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= pf } }
             }
+        }
+        // Cinema draws only the hit-object manager (override: no ruleset = kiai stars, smoke, flashlight, hit error) and puts
+        // the Player's HUD layers at alpha 0 (score, combo, HP bar, mod icons, sections, key overlay disposed); the cursor is GameBase's, kept
+        if cinema {
+            let keep = [0..stars, fade_from..playfield_end, approaches_from..cv.cmds.len()];
+            let cmds = std::mem::take(&mut cv.cmds);
+            cv.cmds = cmds.into_iter().enumerate().filter(|(i, _)| keep.iter().any(|r| r.contains(i))).map(|(_, c)| c).collect();
+            cv.overlay = cv.cmds.len();
+            self.draw_cursor(&mut cv, sp, t, ratio, at);
+            return cv;
         }
         // break rank letter: field 8 (x from the right edge) at the progress pie + (28, 0), Centre, depth 0.9 (shortcut: always at the pie; stable uses the
         // accuracy position when cfg ProgressBarType is not Pie); the glow copy goes in the ruleset layer, the letter in the HUD layer
@@ -1705,5 +1718,25 @@ mod slider_anim_tests {
         // once tracking stopped (to < t) the fade/grow towards the next point applies
         let (a2, s2) = follow_frame(&sl, sl.start, sl.score_points[0], t).unwrap();
         assert!(a2 < 1.0 && s2 > 1.0);
+    }
+}
+
+#[cfg(test)]
+mod cinema_tests {
+    use crate::{draw::Cmd, Scene};
+
+    #[test]
+    fn cinema_draws_only_faint_objects_and_the_cursor() {
+        let res = osm_assets::builtin();
+        let b: Vec<&osm_assets::Resources> = res.iter().collect();
+        let sp = super::Sprites::load(&osm_assets::SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true }).unwrap();
+        let bm = osm_beatmap::parse("[Difficulty]\nApproachRate:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,1000,1,0\n");
+        let alpha = |c: &Cmd| match c { Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } => Some(*alpha), _ => None };
+        let plain = Scene::new(&bm, 0x800).draw_skinned(900, 640, 480, &sp);
+        let cv = Scene::new(&bm, 0x800 | crate::modselect::CINEMA).draw_skinned(900, 640, 480, &sp);
+        let cur = cv.cursor.unwrap();
+        assert!(cur > 0 && cv.cmds[..cur].iter().filter_map(alpha).all(|a| a <= 0.01), "objects at 0.01");
+        assert!(cv.cmds.len() - cur == plain.cmds.len() - plain.cursor.unwrap(), "same cursor");
+        assert!(cur < plain.cursor.unwrap(), "HUD dropped");
     }
 }
