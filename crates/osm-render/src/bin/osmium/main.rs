@@ -260,8 +260,11 @@ impl Ctx<'_> {
         let c = &o.cfg;
         // ConfineMouse falls back to the legacy ConfineMouseToFullscreen (default on = Fullscreen)
         let confine = match c.str("ConfineMouse") { Some("Always") => true, Some("Never") => false, Some(_) => self.fullscreen.get(), None => c.bool("ConfineMouseToFullscreen", true) && self.fullscreen.get() };
-        let raw = c.bool("RawInput", false);
-        win.set_input(osm_render::window::Input { raw, sens: c.num("MouseSpeed", 1.0) as f32, abs_to_window: c.bool("AbsoluteToOsuWindow", raw), confine });
+        // watching in Play (replay / Auto): the OS pointer shows and raw input is off until the play ends
+        let play = self.mode.get() == volume::Mode::Play;
+        let (idle, watching) = if play { self.ripple_play.get() } else { (false, false) };
+        let raw = c.bool("RawInput", false) && !watching;
+        win.set_input(osm_render::window::Input { raw, sens: c.num("MouseSpeed", 1.0) as f32, abs_to_window: c.bool("AbsoluteToOsuWindow", raw), confine, os_cursor: watching });
         if !self.keybinds.borrow().active() && win.is_xna_pressed(o.binds.key(DISABLE_MOUSE)) {
             let off = !o.cfg.bool("MouseDisableButtons", false);
             o.cfg.set("MouseDisableButtons", if off { "1" } else { "0" }.into());
@@ -269,8 +272,6 @@ impl Ctx<'_> {
         }
         // cursor ripples: one per new press of the drawn cursor since the last frame, on the game clock.
         // Off in Play with Cinema or while the Player's cursor is idle.
-        let play = self.mode.get() == volume::Mode::Play;
-        let (idle, watching) = if play { self.ripple_play.get() } else { (false, false) };
         let on = o.cfg.bool("CursorRipple", false) && !(play && (idle || self.mods.get() & osm_render::modselect::CINEMA != 0));
         if let Some((t, presses)) = cv.presses.take() {
             // a clock that jumped (another screen, a pause's live cursor, a seek) spawns nothing this frame

@@ -39,8 +39,10 @@ pub struct Input {
     /// RawInput, MouseSpeed, AbsoluteToOsuWindow
     pub raw: bool, pub sens: f32, pub abs_to_window: bool,
     /// ConfineMouse resolved: Always, or Fullscreen while fullscreen
-    pub confine: bool }
-impl Default for Input { fn default() -> Self { Self { raw: false, sens: 1.0, abs_to_window: false, confine: true } } }
+    pub confine: bool,
+    /// show the OS pointer over the window (hidden by default: the game draws its own cursor)
+    pub os_cursor: bool }
+impl Default for Input { fn default() -> Self { Self { raw: false, sens: 1.0, abs_to_window: false, confine: true, os_cursor: false } } }
 
 /// Raw handler maths. Absolute devices: `u` = position on the device (0..1) mapped onto the window, or `p` =
 /// the OS (screen-mapped) position in window px, both scaled about the window centre by `sens`.
@@ -332,6 +334,7 @@ impl Window {
     /// Mouse options for the next `update`s. Leaving raw input puts the game cursor back on the OS pointer.
     pub fn set_input(&mut self, i: Input) {
         if self.st.input.raw && !i.raw { self.st.mouse = self.st.os }
+        if self.st.input.os_cursor != i.os_cursor { if let Some(g) = &self.st.gl { g.window.set_cursor_visible(i.os_cursor) } }
         self.st.input = i;
     }
 
