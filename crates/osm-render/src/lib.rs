@@ -6,6 +6,7 @@ pub mod beatmap_import;
 pub mod bindings;
 pub mod countdown;
 pub mod dialog;
+pub mod direct;
 pub mod draw;
 pub mod fps;
 #[cfg(feature = "window")]

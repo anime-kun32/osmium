@@ -23,7 +23,8 @@ pub enum Tier { Main, Play }
 
 /// What the menu wants the caller to do.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { None, Solo, Exit, /// a music control (top right) or its key
+pub enum Action { None, Solo, Exit, /// the osu!direct tab or D: open osu!direct
+    Direct, /// a music control (top right) or its key
     Music(crate::music::Music), /// the Options button: toggle the options panel
     Options,
     /// Esc / Q on the main tier, or Exit with `confirm_exit`: ask first, then call `exit` if confirmed
@@ -66,7 +67,9 @@ pub struct Audio<'a> { pub track: Option<&'a Track>, pub song_ms: f64, pub playi
 
 pub struct MenuSprites { logo: Sp, shock: Sp, flash: Option<Sp>, star: Option<Sp>, copyright: Option<Sp>, welcome: Option<Sp>, vis: Option<Sp>, buttons: Vec<(&'static str, Tier, f32, Sp, Sp)>, bg: Arc<Image>, /// the skin's `menu-background.jpg` (no per-track cycling)
     pub skin_bg: Option<Arc<Image>>, user: UserPanel, /// Aller, Aller Light (tips)
-    fonts: [Option<fontdue::Font>; 2], awesome: Option<fontdue::Font>, np: Option<Sp> }
+    fonts: [Option<fontdue::Font>; 2], awesome: Option<fontdue::Font>, np: Option<Sp>,
+    /// the osu!direct tab: `menu-osudirect` and its `-over` (built-in only)
+    direct: Option<(Sp, Sp)> }
 
 impl MenuSprites {
     /// `bg_index` 1..=7: the `menu-background-N` JPEG used behind everything.
@@ -86,6 +89,7 @@ impl MenuSprites {
             user: UserPanel::new(skin, res, (4.0, 4.0)),
             awesome: res.iter().find_map(|r| r.bytes("FontAwesome")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
             np: get("menu-np"),
+            direct: (|| { let b = |n: &str| skin.find_in(n, osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale }); Some((b("menu-osudirect")?, b("menu-osudirect-over")?)) })(),
             fonts: ["Aller", "Aller_Lt"].map(|n| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())),
         })
     }
@@ -230,6 +234,8 @@ pub struct Menu {
     info_img: std::cell::RefCell<Option<(String, usize, Option<Arc<Image>>)>>,
     /// alpha of the bars layer (bars, copyright, user panel) and the music controls, faded on inactivity
     ui_a: f32,
+    /// osu!direct tab: fade-in start (the menu's start, or the intro cover lifting) and the `-over` sprite's hover (on, since, alpha then)
+    direct_at: f64, direct_hov: (bool, f64, f32),
     /// background darkness (of the background manager), kept across `reenter` like stable's global background
     bg_dark: f32,
     /// fade-in start of the current background (FadeInFromZero 50) and the replaced ones fading out (image, start, alpha then; FadeOut 250)
@@ -364,6 +370,16 @@ impl Menu {
     }
 
     pub fn skin_bg(&self) -> Option<Arc<Image>> { self.sp.skin_bg.clone() }
+    /// The background shown and its darkness (another screen keeps showing it, e.g. osu!direct).
+    pub fn bg(&self) -> (Arc<Image>, f32) { (self.sp.bg.clone(), self.bg_dark) }
+
+    /// The osu!direct tab: `menu-osudirect` CentreRight at the right edge's middle, FadeIn(200) once the menu shows (stable: for
+    /// supporters; shortcut: shown without login), its `-over` copy at 0.01 that fades from its alpha to 1 over 140 ms on hover (back on leave).
+    fn direct_alpha(&self, now: f64) -> (f32, f32) {
+        let (on, t, a0) = self.direct_hov;
+        let over = if t == f64::MIN { 0.01 } else { a0 + (if on { 1.0 } else { 0.01 } - a0) * ((now - t) / 140.0).clamp(0.0, 1.0) as f32 };
+        (((now - self.direct_at) / 200.0).clamp(0.0, 1.0) as f32, over)
+    }
 
     /// the current background is a seasonal one that has not started fading in
     pub fn online_bg_pending(&self, now: f64) -> bool { self.bg_online && self.bg_alpha(now) <= 0.0 }
@@ -376,12 +392,12 @@ impl Menu {
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
             music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0,
-            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now }
+            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
     /// the menu appears at 2438 ms. Input is ignored until then.
-    pub fn start_intro(&mut self, now: f64) { self.intro = Some(now); self.welcomed = false; self.warp_due = true; self.cursor_a = 0.0; self.cursor_gone = now; self.vis_grey_at = now + COVER_OFF }
+    pub fn start_intro(&mut self, now: f64) { self.intro = Some(now); self.welcomed = false; self.warp_due = true; self.cursor_a = 0.0; self.cursor_gone = now; self.vis_grey_at = now + COVER_OFF; self.direct_at = now + COVER_OFF }
 
     /// Where to move the OS cursor, once, as the intro cover lifts: (w/2, h/2 + (int)(60·ratio)) just below the logo (only with the
     /// window active and cursor inside it). This is why stable's parallax doesn't jump when the intro stage ends.
@@ -438,6 +454,7 @@ impl Menu {
 
     pub fn reenter(&mut self, now: f64) {
         self.info_vis = (false, now, 0.0);
+        (self.direct_at, self.direct_hov) = (now, (false, f64::MIN, 0.01));
         (self.collapse, self.idle, self.tier, self.last_active, self.logo_x) = (None, true, Tier::Main, 0.0, (0.0, 0.0, now, 1.0));
         self.hover.fill(Hover::default());
         // stable builds a new menu: the cookie's beat/level state starts over too
@@ -656,6 +673,14 @@ impl Menu {
             let on = !gate && vx >= 2.0 && vx < 2.0 + cw && vy <= 478.0 && vy > 478.0 - ch;
             if on != self.ppy.0 { self.ppy = (on, now, self.ppy_look(now).0) }
         }
+        // osu!direct tab (window px: right edge, vertically centred); a press opens osu!direct ("menu-direct-click", else "menuhit")
+        if let Some((_, over)) = &self.sp.direct {
+            let (tw, th) = (over.img.w as f32 / over.scale as f32 * 0.625 * ratio, over.img.h as f32 / over.scale as f32 * 0.625 * ratio);
+            let on = !gate && hm.0 >= w as f32 - tw && hm.0 < w as f32 && (hm.1 - h as f32 / 2.0).abs() < th / 2.0;
+            if on != self.direct_hov.0 { self.direct_hov = (on, now, self.direct_alpha(now).1); if on { sounds.push("menu-direct-hover|menuclick") } }
+            if on && pressed { sounds.push("menu-direct-click|menuhit"); action = Action::Direct }
+        }
+        if self.tier == Tier::Main && keys.contains(&'d') { sounds.push("menu-direct-click|menuhit"); action = Action::Direct }
         self.prev_mouse = mouse;
         // raw: a press an overlay took is not a new press here once the overlay lets go
         self.prev_buttons = raw & 3;
@@ -894,6 +919,13 @@ impl Menu {
             let (tint, s) = self.ppy_look(now);
             let (cw, ch) = (c.img.w as f32 / c.scale as f32 * 0.625 * ratio * s, c.img.h as f32 / c.scale as f32 * 0.625 * ratio * s);
             cv.cmds.push(Cmd::Sprite { img: c.img.clone(), cx: 2.0 * ratio + cw / 2.0, cy: h as f32 - 2.0 * ratio - ch / 2.0, w: cw, h: ch, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: tint.map(|v| v / 255.0), alpha: 1.0, additive: false });
+        }
+        if let Some((bg, over)) = &self.sp.direct {
+            let (a, oa) = self.direct_alpha(now);
+            for (s, a) in [(bg, a), (over, oa)] {
+                let (tw, th) = (s.img.w as f32 / s.scale as f32 * 0.625 * ratio, s.img.h as f32 / s.scale as f32 * 0.625 * ratio);
+                if a > 0.0 { cv.cmds.push(Cmd::Sprite { img: s.img.clone(), cx: w as f32 - tw / 2.0, cy: h as f32 / 2.0, w: tw, h: th, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false }) }
+            }
         }
         self.draw_tip(&mut cv, now, (w, h), ratio);
         self.draw_info(&mut cv, now, ratio);

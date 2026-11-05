@@ -76,19 +76,23 @@ pub(crate) fn button_tint(colour: [u8; 3], (hov, t): (bool, f64), flash: f64, no
     if flash != f64::MIN { let p = prog(now, flash, 400.0); tint.map(|v| 1.0 + (v - 1.0) * p) } else { tint }
 }
 
-/// The 460×40 pButton at virtual (x, y): `caps` (left, middle, right) scaled to 40 high (scale = size.Y / (h · 0.625)), the middle
+/// The 460×40 pButton at virtual (x, y).
+pub(crate) fn draw_button(cv: &mut Canvas, caps: &(Sp, Sp, Sp), x: f32, y: f32, tint: [f32; 3], a: f32, r: f32) { draw_button_sized(cv, caps, x, y, 460.0, 40.0, tint, a, r) }
+
+/// A `bw`×`bh` pButton at virtual (x, y): `caps` (left, middle, right) scaled to `bh` high (scale = size.Y / (h · 0.625)), the middle
 /// stretched between them.
-pub(crate) fn draw_button(cv: &mut Canvas, (left, mid, right): &(Sp, Sp, Sp), x: f32, y: f32, tint: [f32; 3], a: f32, r: f32) {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_button_sized(cv: &mut Canvas, (left, mid, right): &(Sp, Sp, Sp), x: f32, y: f32, bw: f32, bh: f32, tint: [f32; 3], a: f32, r: f32) {
     let quad = |cv: &mut Canvas, img: &Arc<Image>, x: f32, y: f32, qw: f32, qh: f32| {
         if a > 0.0 { cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: x + qw / 2.0, cy: y + qh / 2.0, w: qw, h: qh, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: a, additive: false }) }
     };
-    let sc = |s: &Sp| 40.0 / (s.img.h as f32 / s.scale as f32 * 0.625);
+    let sc = |s: &Sp| bh / (s.img.h as f32 / s.scale as f32 * 0.625);
     let k = sc(left);
     let cw = left.img.w as f32 / left.scale as f32 * 0.625 * k;
     let mh = mid.img.h as f32 / mid.scale as f32 * 0.625 * sc(right);
-    quad(cv, &left.img, x * r, y * r, cw * r, 40.0 * r);
-    quad(cv, &mid.img, (x + cw) * r, y * r, (460.0 - 2.0 * cw) * r, mh * r);
-    quad(cv, &right.img, (x + 460.0 - cw) * r, y * r, cw * r, right.img.h as f32 / right.scale as f32 * 0.625 * sc(right) * r);
+    quad(cv, &left.img, x * r, y * r, cw * r, bh * r);
+    quad(cv, &mid.img, (x + cw) * r, y * r, (bw - 2.0 * cw) * r, mh * r);
+    quad(cv, &right.img, (x + bw - cw) * r, y * r, cw * r, right.img.h as f32 / right.scale as f32 * 0.625 * sc(right) * r);
 }
 
 /// `button-left` / `-middle` / `-right`

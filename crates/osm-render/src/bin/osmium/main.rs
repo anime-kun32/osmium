@@ -586,7 +586,7 @@ fn main() {
 /// UI / gameplay-effect sounds kept decoded in `Ctx::bank` (decoded again after a skin switch)
 const UI_SOUNDS: &[&str] = &["welcome", "seeya", "menuhit", "menuclick", "menuback", "heartbeat", "menu-play-click|menuhit", "menu-edit-click|menuhit", "menu-freeplay-click|menuhit", "menu-options-click|menuhit", "menu-exit-click|menuhit", "menu-back-click|menuback",
     "menu-multiplayer-click|menuhit", "menu-play-hover|menuclick", "menu-edit-hover|menuclick", "menu-options-hover|menuclick", "menu-exit-hover|menuclick",
-    "menu-freeplay-hover|menuclick", "menu-multiplayer-hover|menuclick", "menu-back-hover|menuclick", "pause-continue-hover", "pause-retry-hover", "pause-back-hover", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar",
+    "menu-freeplay-hover|menuclick", "menu-multiplayer-hover|menuclick", "menu-back-hover|menuclick", "menu-direct-click|menuhit", "menu-direct-hover|menuclick", "pause-continue-hover", "pause-retry-hover", "pause-back-hover", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar",
     "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak", "sectionpass", "sectionfail", "readys", "count3s", "count2s", "count1s", "gos", "count", "match-confirm"];
 
 /// The cfg's `Skin` folder under `Skins/`; "Default" or a missing folder = the built-in skin.
@@ -832,6 +832,8 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let mut track = circles;
     if track.is_none() { match &back_to { Some(p) => loader.request(p, true), None => if let Some(p) = maps.get(idx) { loader.request(p, false) } } }
     let mut open_select = back_to.is_some();
+    // osu!direct chosen: opens instead of song select once the menu faded out
+    let (mut direct_next, mut open_direct) = (false, false);
     // reopened after a play: song select stays on the map just played; opened from the menu: a random map
     let mut after_play = back_to.is_some();
     let mut engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), 0.0));
@@ -875,7 +877,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         let down = win.mouse_buttons();
         let mut keys = vec![];
         for (k, c) in [(Key::KeyP, 'p'), (Key::KeyE, 'e'), (Key::KeyO, 'o'), (Key::KeyQ, 'q'), (Key::Escape, '\x1b'), (Key::KeyZ, 'z'), (Key::KeyX, 'x'), (Key::KeyC, 'c'),
-            (Key::KeyV, 'v'), (Key::KeyR, 'r'), (Key::KeyJ, 'j'), (Key::ArrowLeft, '\u{2190}'), (Key::ArrowRight, '\u{2192}'), (Key::F1, '\u{F001}'), (Key::F2, '\u{F002}'),
+            (Key::KeyV, 'v'), (Key::KeyR, 'r'), (Key::KeyJ, 'j'), (Key::KeyD, 'd'), (Key::ArrowLeft, '\u{2190}'), (Key::ArrowRight, '\u{2192}'), (Key::F1, '\u{F001}'), (Key::F2, '\u{F002}'),
             (Key::F3, '\u{F003}'), (Key::F4, '\u{F004}'), (Key::F5, '\u{F005}'), (Key::F6, '\u{F006}')] { if win.is_key_pressed(k) { keys.push(c) } }
         ctx.alt_enter(win);
         // arrows the volume overlay used are not track changes
@@ -902,6 +904,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         match action {
             // Solo: song select once the screen faded to black
             menu::Action::Solo => ctx.fade_out(false),
+            menu::Action::Direct => if !ctx.fading_out() { direct_next = true; ctx.fade_out(false) }
             menu::Action::Exit => {}
             // One prompt at a time; the text is hard-coded English in stable
             menu::Action::ConfirmExit => if !ctx.dialogs.borrow().active() && m.exit_progress(now).is_none() { ctx.exit_prompt() }
@@ -975,8 +978,14 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         }
         // the options dropdown re-picks
         if seasonal_mode() != last_seasonal { last_seasonal = seasonal_mode(); next_bg(&mut m, now) }
-        if ctx.faded() { open_select = true }
-        if std::mem::take(&mut open_select) {
+        if ctx.faded() { if std::mem::take(&mut direct_next) { open_direct = true } else { open_select = true } }
+        let back_here = if std::mem::take(&mut open_direct) {
+            // the music pauses while osu!direct is open and resumes on the way back
+            let resume = engine.take().map(|mut e| { let t = e.song_time(); e.stop(); t });
+            run_direct(win, ctx, &play, &sfx, bank, m.bg());
+            if let (Some(t), Some(tr)) = (resume, &track) { engine = Some(osm_audio::Engine::start(Some(tr.music.clone()), t)) }
+            true
+        } else if std::mem::take(&mut open_select) {
             loop {
                 // An empty library also goes through the import (it picks up finished downloads)
                 if ctx.import_pending.get() || ctx.import_job.borrow().is_some() || ctx.sets.borrow().iter().all(Vec::is_empty) { run_import(win, ctx, &sfx); if !win.is_open() { return None } }
@@ -986,6 +995,9 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
                 }
                 if !ctx.reimport.take() || ctx.exiting.get() || !win.is_open() { break }
             }
+            true
+        } else { false };
+        if back_here {
             if ctx.exiting.get() || !win.is_open() { return None }
             close_options(ctx);
             if lib_gen != ctx.library_gen.get() { lib_gen = ctx.library_gen.get(); maps = menu::scan_maps(&ctx.inst.join("Songs")); n_maps.set(count_maps()); set_info(&mut m) }
@@ -1006,6 +1018,37 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         }
         if ctx.reskin() { if let Some(sp) = menu::MenuSprites::load(&ctx.skin(), ctx.builtin, ctx.menu_bg.get()) { m.reskin(sp) } }
         ctx.present(win, m.draw(now, (w, h), &ctx.sprites()));
+        ctx.limit(win);
+    }
+}
+
+/// osu!direct (stable's OnlineSelection mode) over the menu background; returns when Back / Esc / a window close faded it out.
+fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_audio::Engine, bank: &osm_audio::Bank, bg: (Arc<osm_assets::Image>, f32)) {
+    use osm_render::direct::{Action, Direct, In};
+    close_options(ctx);
+    let t0 = Instant::now();
+    let mut d = Direct::new(&ctx.skin(), ctx.builtin, |k| ctx.opts.borrow().l(k), Some(bg), 0.0);
+    ctx.fade_in();
+    let mut leaving = false;
+    while win.is_open() {
+        win.update();
+        let (w, h) = win.get_size();
+        if w == 0 || h == 0 { std::thread::sleep(Duration::from_millis(16)); continue }
+        let now = t0.elapsed().as_secs_f64() * 1000.0;
+        // closing the window goes back to the menu
+        if win.take_close_request() && !leaving { leaving = true; ctx.fade_out(false) }
+        let taken = ctx.volume(win, volume::Mode::Menu, sfx, bank);
+        ctx.alt_enter(win);
+        let keys = !taken.keys && !ctx.opts_took.get() && !leaving;
+        let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
+        let i = In { mouse: win.get_mouse_pos(), buttons: win.mouse_buttons(), typed: if keys && !ctrl { win.typed() } else { "" },
+            backspace: if keys { win.is_key_pressed(Key::Backspace) as usize + win.key_repeats(Key::Backspace) } else { 0 },
+            enter: keys && (win.is_key_pressed(Key::Enter) || win.is_key_pressed(Key::NumpadEnter)), escape: keys && win.is_key_pressed(Key::Escape), taken: taken.mouse || leaving };
+        let (sounds, act) = d.update(now, &i, (w, h));
+        play(&sounds);
+        if act == Action::Back && !leaving { leaving = true; ctx.fade_out(false) }
+        if leaving && ctx.faded() { break }
+        ctx.present(win, d.draw(now, (w, h), &ctx.sprites()));
         ctx.limit(win);
     }
 }
