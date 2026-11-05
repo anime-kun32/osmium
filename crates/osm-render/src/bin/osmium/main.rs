@@ -92,6 +92,10 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     featured: std::cell::OnceCell<()>,
     /// osu!direct downloads, the right-edge panel listing them, the download a cancel prompt is about; `in_direct`: osu!direct is up
     downloads: RefCell<downloads::Downloads>, dl_panel: RefCell<osm_render::downloads::Panel>, dl_abort: std::cell::Cell<Option<u64>>, in_direct: std::cell::Cell<bool>,
+    /// osu!direct row downloads: their sets (for the start / finish messages), started / finished ones for the open screen, the map a
+    /// re-download prompt is about, "Go to map" picked, the dialog's preview (set, engine, length)
+    row_dls: RefCell<std::collections::HashSet<u32>>, dl_events: RefCell<Vec<(u32, Option<bool>)>>, redownload: RefCell<Option<(osm_render::direct::OnlineMap, bool)>>,
+    goto_set: std::cell::Cell<Option<u32>>, preview_audio: RefCell<Option<(u32, osm_audio::Engine, f64)>>,
     /// cursor ripples (spawn ms of `t0`, window px); the drawn cursor history's clock last frame; set by the play loop each frame:
     /// (the Player's idle-cursor state, watching a replay / Auto)
     ripples: RefCell<Vec<(f64, (f32, f32))>>, ripple_clock: std::cell::Cell<Option<i32>>, ripple_play: std::cell::Cell<(bool, bool)> }
@@ -208,6 +212,8 @@ impl Ctx<'_> {
         let (dsounds, pick) = dlg.update(now, mouse, (press && was_open, release), if was_open { &dkeys } else { &[] }, win.get_size(), mode == volume::Mode::Play);
         self.dialog_pick.set(pick);
         if pick == Some("dl-abort") { self.dialog_pick.set(None); if let Some(id) = self.dl_abort.take() { self.downloads.borrow_mut().abort(id) } }
+        if pick == Some("dl-redownload") { self.dialog_pick.set(None); if let Some((m, nv)) = self.redownload.borrow_mut().take() { self.start_row_download(win, m, nv, true) } }
+        self.poll_downloads(win);
         // hovers go through the UI sound throttle, the confirm click does not
         for n in dsounds { if n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
         drop(dlg);
@@ -263,16 +269,32 @@ impl Ctx<'_> {
         let took = took || (on_note && !playing);
         // the osu!direct panel (over the screen, under the dialogs): a clicked row asks to cancel its download
         let items = self.downloads.borrow().items();
-        let pi = osm_render::downloads::In { items: &items, mouse, pressed: !took && press, wheel: if took { 0.0 } else { win.wheel() }, size: win.get_size(),
-            in_direct: self.in_direct.get(), responding: false, playing: self.playing.get(), quiet: self.playing.get() && !o.cfg.bool("PopupDuringGameplay", true) };
         let mut panel = self.dl_panel.borrow_mut();
-        if let Some(id) = panel.update(now, &pi) {
-            self.dl_abort.set(Some(id));
-            self.dialogs.borrow_mut().show(osm_render::dialog::Dialog::new("Would you like to cancel the download?")
-                .opt("Yes, cancel this download.", osm_render::dialog::ORANGE_RED, Some("dl-abort")).opt("No, keep downloading.", osm_render::dialog::YELLOW_GREEN, None));
-        }
+        // (playing unpaused, not watching: the beatmap dialog closes)
+        if mode == volume::Mode::Play && !self.paused.get() && !self.ripple_play.get().1 { panel.hide_response(now, true) }
+        let pi = osm_render::downloads::In { items: &items, mouse, pressed: !took && press, released: release, wheel: if took { 0.0 } else { win.wheel() }, size: win.get_size(),
+            in_direct: self.in_direct.get(), responding: panel.responding().is_some(), playing: self.playing.get(), quiet: self.playing.get() && !o.cfg.bool("PopupDuringGameplay", true) };
+        panel.update(now, &pi);
+        // (hovers through the UI sound throttle)
+        for n in panel.take_sounds() { if n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
         let took = took || panel.over(now, mouse, win.get_size());
+        let events = panel.take_events();
         drop(panel);
+        drop(o);
+        for e in events {
+            use osm_render::downloads::Event;
+            match e {
+                Event::Abort(id) => self.ask_abort(id),
+                Event::GoTo(set) => self.goto_set.set(Some(set)),
+                Event::Download(m, nv) => self.start_row_download(win, m, nv, false),
+                Event::Url(u) => open_url(&u),
+                Event::Closed => if let Some((_, mut e, _)) = self.preview_audio.borrow_mut().take() { e.stop() },
+            }
+        }
+        // the preview stops at its end
+        let ended = self.preview_audio.borrow().as_ref().is_some_and(|p| p.1.song_time() >= p.2);
+        if ended { if let Some((_, mut e, _)) = self.preview_audio.borrow_mut().take() { e.stop() } }
+        let o = self.opts.borrow_mut();
         // Ctrl+O is the panel's: the menu must not also see its O key
         let took = took || ctrl_o;
         self.opts_took.set(took);
@@ -311,13 +333,22 @@ impl Ctx<'_> {
     /// Songs/ watcher events: a change at the root sets the import flag unless already set;
     /// a change in a folder adds it to the changed list (folders are read whole: the one directly under Songs/) and sets the flag. Each
     /// shows `BeatmapManager_NewBeatmapDetected` for 2000 ms in song select.
-    fn watch_songs(&self, win: &Window, in_select: bool) {
-        use osm_assets::import::Change;
+    /// Per frame (from `volume`): the download queue; messages for what started / finished.
+    fn poll_downloads(&self, win: &Window) {
         // a finished download: match-confirm on success (not while playing with popups off), the notifications on failure
-        let finished = self.downloads.borrow_mut().update(self.inst);
-        for (_set, _title, d) in finished {
-            let (now, h) = (self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+        let (started, finished) = self.downloads.borrow_mut().update(self.inst);
+        let (now, h) = (self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+        // a row's download: "Downloading <title>" (centre, 1000 ms, not in play) when it starts, "Finished downloading <title>" (white, 3 s)
+        for (set, title) in started {
+            if self.row_dls.borrow().contains(&set) && self.mode.get() != volume::Mode::Play { self.notice.borrow_mut().show(&format!("Downloading {title}"), 1000.0, now, h) }
+        }
+        for (set, title, d) in finished {
             let mut n = self.notes.borrow_mut();
+            if self.row_dls.borrow_mut().remove(&set) {
+                let ok = matches!(d, Some(downloads::Done::Ok));
+                if ok { n.show(&format!("Finished downloading {title}"), [255; 3], 3000.0, None, now, h) }
+                self.dl_events.borrow_mut().push((set, Some(ok)));
+            }
             match d {
                 Some(downloads::Done::Ok) => if !(self.playing.get() && !self.opts.borrow().cfg.bool("PopupDuringGameplay", true)) {
                     if let Some(s) = self.bank.named("match-confirm") { self.ui_sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
@@ -329,6 +360,38 @@ impl Ctx<'_> {
                 None => {}
             }
         }
+    }
+
+    /// A result row / the beatmap dialog's Download: an own download in progress asks to cancel it; a map you have asks first; else queued.
+    fn start_row_download(&self, win: &Window, map: osm_render::direct::OnlineMap, no_video: bool, confirmed: bool) {
+        use osm_render::dialog::*;
+        let (now, h) = (self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+        let exists = self.sets.borrow().iter().flatten().any(|d| d.ids[1] as u32 == map.set_id);
+        if self.row_dls.borrow().contains(&map.set_id) {
+            if let Some(id) = self.downloads.borrow().id_of(map.set_id) { self.ask_abort(id) }
+        } else if map.server_file.is_empty() { self.notice.borrow_mut().show("Can't download this file (please report this)", 2000.0, now, h) }
+        else if exists && !confirmed {
+            *self.redownload.borrow_mut() = Some((map, no_video));
+            self.dialogs.borrow_mut().show(Dialog::new("You already have a copy of this beatmap!  Are you sure you want to download it again?")
+                .opt("Yes, redownload this map!", YELLOW_GREEN, Some("dl-redownload")).opt("No, forget it.", ORANGE_RED, None));
+        } else if !self.downloads.borrow_mut().add(map.set_id, &map.filename(), &map.title, no_video, if no_video { map.size_no_video } else { map.size }) {
+            self.notice.borrow_mut().show("This beatmap is already being downloaded!", 2000.0, now, h)
+        } else {
+            self.row_dls.borrow_mut().insert(map.set_id);
+            self.dl_events.borrow_mut().push((map.set_id, None));
+            if self.dl_panel.borrow().responding() == Some(map.set_id) { self.dl_panel.borrow_mut().hide_response(now, true) }
+        }
+    }
+
+    fn ask_abort(&self, id: u64) {
+        use osm_render::dialog::*;
+        self.dl_abort.set(Some(id));
+        self.dialogs.borrow_mut().show(Dialog::new("Would you like to cancel the download?")
+            .opt("Yes, cancel this download.", ORANGE_RED, Some("dl-abort")).opt("No, keep downloading.", YELLOW_GREEN, None));
+    }
+
+    fn watch_songs(&self, win: &Window, in_select: bool) {
+        use osm_assets::import::Change;
         let songs = self.inst.join("Songs");
         for c in self.watch.poll() {
             let flagged = match c {
@@ -588,7 +651,8 @@ fn main() {
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(),
-        downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&builtin)), dl_abort: Default::default(), in_direct: Default::default(),
+        downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, &builtin)), dl_abort: Default::default(), in_direct: Default::default(),
+        row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(UI_SOUNDS);
@@ -1007,12 +1071,22 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         }
         // the options dropdown re-picks
         if seasonal_mode() != last_seasonal { last_seasonal = seasonal_mode(); next_bg(&mut m, now) }
+        // the beatmap dialog's "Go to map" (the dialog outlives osu!direct): song select with that map
+        if ctx.goto_set.get().is_some() && !ctx.fading_out() && !direct_next { ctx.fade_out(false) }
         if ctx.faded() { if std::mem::take(&mut direct_next) { open_direct = true } else { open_select = true } }
+        if open_select {
+            if let Some(set) = ctx.goto_set.take() {
+                let path = ctx.sets.borrow().iter().flatten().find(|d| d.ids[1] as u32 == set).map(|d| d.path.clone());
+                if let Some(p) = path { loader.request(&p, true); after_play = true }
+            }
+        }
         let back_here = if std::mem::take(&mut open_direct) {
             // the music pauses while osu!direct is open and resumes on the way back
             let resume = engine.take().map(|mut e| { let t = e.song_time(); e.stop(); t });
             run_direct(win, ctx, &play, &sfx, bank, m.bg());
             if let (Some(t), Some(tr)) = (resume, &track) { engine = Some(osm_audio::Engine::start(Some(tr.music.clone()), t)) }
+            // "Go to map" left osu!direct: on to song select
+            if ctx.goto_set.get().is_some() && win.is_open() { open_select = true; continue }
             true
         } else if std::mem::take(&mut open_select) {
             loop {
@@ -1059,7 +1133,7 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
     let mut d = Direct::new(&ctx.skin(), ctx.builtin, |k| ctx.opts.borrow().l(k), Some(bg), 0.0);
     d.set_library(ctx.sets.borrow().iter().flatten().map(|m| m.ids[1] as u32).filter(|&s| s > 0).collect());
     // answers from the request threads: the search body, a row thumbnail
-    enum Got { Search(Option<String>), Thumb(u32, Option<osm_assets::Image>) }
+    enum Got { Search(Option<String>), Thumb(u32, Option<osm_assets::Image>), BigThumb(u32, Option<osm_assets::Image>), Preview(u32, Option<PathBuf>) }
     let (tx, rx) = mpsc::channel::<Got>();
     ctx.fade_in();
     ctx.in_direct.set(true);
@@ -1080,11 +1154,31 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
             enter: keys && (win.is_key_pressed(Key::Enter) || win.is_key_pressed(Key::NumpadEnter)), escape: keys && win.is_key_pressed(Key::Escape), taken: taken.mouse || leaving };
         let (sounds, act) = d.update(now, &i, (w, h));
         play(&sounds);
-        for g in rx.try_iter() { match g { Got::Search(b) => d.response(now, b.as_deref()), Got::Thumb(s, img) => d.thumb(now, s, img) } }
+        let cnow = ctx.t0.elapsed().as_secs_f64() * 1000.0;
+        for g in rx.try_iter() {
+            match g {
+                Got::Search(b) => d.response(now, b.as_deref()),
+                Got::Thumb(s, img) => d.thumb(now, s, img),
+                Got::BigThumb(s, img) => { let pv = ctx.preview_audio.borrow().as_ref().is_some_and(|p| p.0 == s); ctx.dl_panel.borrow_mut().response_thumb(cnow, s, img, pv) }
+                // the preview plays while its dialog is still up
+                Got::Preview(s, Some(path)) => if ctx.dl_panel.borrow().responding() == Some(s) {
+                    if let Some(m) = osm_audio::Music::open(&path) {
+                        let len = m.len_ms();
+                        if let Some((_, mut e, _)) = ctx.preview_audio.borrow_mut().replace((s, osm_audio::Engine::start(Some(m), 0.0), len)) { e.stop() }
+                        ctx.dl_panel.borrow_mut().preview_started(cnow, s);
+                    }
+                },
+                Got::Preview(_, None) => {}
+            }
+        }
         {
             let dl = ctx.downloads.borrow();
             d.set_downloads(now, |set| dl.progress(set));
         }
+        for (set, ev) in ctx.dl_events.borrow_mut().drain(..) { match ev { None => d.download_started(now, set), Some(ok) => d.download_done(now, set, ok) } }
+        d.set_responding(ctx.dl_panel.borrow().responding());
+        // "Go to map": song select with that map
+        if ctx.goto_set.get().is_some() && !leaving { leaving = true; ctx.fade_out(false) }
         for e in d.take_events() {
             let tx = tx.clone();
             match e {
@@ -1101,7 +1195,20 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
                         let _ = tx.send(Got::Thumb(set, bytes.and_then(|b| osm_assets::decode_jpeg(&b))));
                     });
                 }
-                Event::Respond(_) | Event::Download(_) => {}
+                // the beatmap dialog, its large thumbnail and preview
+                Event::Respond(m) => {
+                    let set = m.set_id;
+                    let exists = ctx.sets.borrow().iter().flatten().any(|x| x.ids[1] as u32 == set);
+                    if let Some((_, mut e, _)) = ctx.preview_audio.borrow_mut().take() { e.stop() }
+                    ctx.dl_panel.borrow_mut().respond(cnow, m, exists, ctx.row_dls.borrow().contains(&set));
+                    let tx2 = tx.clone();
+                    std::thread::spawn(move || { let _ = tx2.send(Got::BigThumb(set, http_get(&format!("https://b.ppy.sh/thumb/{set}l.jpg")).and_then(|b| osm_assets::decode_jpeg(&b)))); });
+                    std::thread::spawn(move || {
+                        let path = http_get(&format!("https://b.ppy.sh/preview/{set}.mp3")).and_then(|b| { let p = std::env::temp_dir().join(format!("osmium-preview-{set}.mp3")); std::fs::write(&p, b).ok().map(|_| p) });
+                        let _ = tx.send(Got::Preview(set, path));
+                    });
+                }
+                Event::Download(m) => ctx.start_row_download(win, m, false, false),
             }
         }
         if act == Action::Back && !leaving { leaving = true; ctx.fade_out(false) }

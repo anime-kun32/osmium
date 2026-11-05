@@ -11,11 +11,20 @@
 //!   (5, 8) (with progress: at the bar's end, max 88, 2 up), the title 9 at (5, 0).
 //! - A finished download fades out (300 ms) in place while the panel is open, else its row flies in from the right edge
 //!   (every sprite at x 2 → 120 over 800 ms out, y + 70) fading out over 2500 ms.
-use crate::dialog::{prog, shadowed};
+//! - The beatmap dialog (`respond`, from a result row): the background flashes grey (500 ms); at the panel's x, from y 74: artist 12 bold
+//!   Orchid, title 12 bold, "by <creator>" 12, the large thumbnail (`thumb/<set>l.jpg`, 0.7, centred 60 in at y 160, alpha 0 until it
+//!   loads), then 120-wide pButtons 2 apart: Go to map (SkyBlue, maps you have), Download / Cancel DL (Bisque), DL NoVideo (BlueViolet,
+//!   with video and not downloading), Cancel (Gray), View Thread (YellowGreen), View Listing (OrangeRed); 25 high (not owned and
+//!   downloading or no video), 16.25 (owned, video, not downloading), else 20. Everything fades in over 100 ms; the list hides meanwhile.
+//!   The preview (`preview/<set>.mp3`) plays while it is up; the thumbnail then fades to 1 over 400 ms and pops to ×1.2 (600 ms elastic),
+//!   without a preview to 0.6 over 5 s and ×1.2 over 20 s.
+use crate::dialog::{button_caps, button_tint, draw_button_sized, prog, shadowed};
+use crate::direct::OnlineMap;
+use crate::skinned::Sp;
 use crate::draw::{Canvas, Cmd};
 use crate::select::wrapped_text;
 use crate::skinned::ease_out;
-use osm_assets::{Image, Resources};
+use osm_assets::{Image, Resources, SkinLookup};
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -27,7 +36,7 @@ pub struct Item { pub id: u64, pub title: String, pub status: Status, pub progre
 
 /// One frame's input. `mouse` window px; `in_direct`: the osu!direct screen is up; `responding`: its beatmap dialog is up;
 /// `playing`: stable's active play; `quiet`: playing with popups during gameplay off.
-pub struct In<'a> { pub items: &'a [Item], pub mouse: (f32, f32), pub pressed: bool, pub wheel: f32, pub size: (usize, usize),
+pub struct In<'a> { pub items: &'a [Item], pub mouse: (f32, f32), pub pressed: bool, pub released: bool, pub wheel: f32, pub size: (usize, usize),
     pub in_direct: bool, pub responding: bool, pub playing: bool, pub quiet: bool }
 
 /// A row: its item, slot y in the list (from, to, move start), hover (on, since, bg colour then, bar alpha then)
@@ -39,6 +48,28 @@ struct Gone { item: Item, y: f32, t0: f64, fly: bool, bg: [f32; 4], bar_a: f32 }
 const BG: [f32; 4] = [40.0, 40.0, 40.0, 150.0];
 const BG_HOVER: [f32; 4] = [60.0, 60.0, 60.0, 180.0];
 
+/// What the panel asks its host to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// a download's row was clicked: ask to cancel it
+    Abort(u64),
+    /// the dialog's buttons
+    GoTo(u32), Download(OnlineMap, bool), Url(String),
+    /// the dialog closed: stop its preview
+    Closed,
+}
+
+/// A dialog button: label, colour, y, height, what it does
+#[derive(Clone)]
+enum Do { GoTo, Download(bool), Cancel, Url(String) }
+
+/// The beatmap dialog: its map, x and buttons (+ hover / flash / pressed), thumbnail (image, alpha (from, to, start, ms), scale
+/// (from, to, start, ms, elastic)), shown at
+struct Response {
+    map: OnlineMap, x: f32, at: f64, buttons: Vec<(String, [u8; 3], f32, f32, Do)>, hov: Vec<(bool, f64)>, flash: Vec<f64>, press: Option<usize>,
+    thumb: Option<Arc<Image>>, ta: (f32, f32, f64, f64), ts: (f32, f32, f64, f64, bool),
+}
+
 pub struct Panel {
     fonts: [Option<fontdue::Font>; 2],
     text: HashMap<(String, u32, bool), Arc<Image>>,
@@ -46,13 +77,59 @@ pub struct Panel {
     x: (f32, f32, f64, f64),
     visible: bool, last_show: f64, delay_close: bool, must_hide: bool, always: bool, list_h: f32,
     rows: Vec<Row>, gone: Vec<Gone>, scroll: f32,
+    caps: Option<(Sp, Sp, Sp)>, response: Option<Response>, gone_response: Option<(Response, f64)>, flash_at: f64, events: Vec<Event>, sounds: Vec<&'static str>,
 }
 
 impl Panel {
-    pub fn new(res: &[&Resources]) -> Self {
+    pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         Self { fonts: [font("Aller"), font("Aller_Bd")], text: HashMap::new(), x: (2.0, 2.0, 0.0, 0.0), visible: false, last_show: f64::MIN, delay_close: false,
-            must_hide: true, always: false, list_h: 250.0, rows: vec![], gone: vec![], scroll: 0.0 }
+            must_hide: true, always: false, list_h: 250.0, rows: vec![], gone: vec![], scroll: 0.0,
+            caps: button_caps(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: skin.builtin, hires: skin.hires }), response: None, gone_response: None, flash_at: f64::MIN, events: vec![], sounds: vec![] }
+    }
+
+    /// The set the dialog shows.
+    pub fn responding(&self) -> Option<u32> { self.response.as_ref().map(|r| r.map.set_id) }
+    pub fn take_events(&mut self) -> Vec<Event> { std::mem::take(&mut self.events) }
+    /// the dialog buttons' sounds: hover "click-short", click "click-short-confirm"
+    pub fn take_sounds(&mut self) -> Vec<&'static str> { std::mem::take(&mut self.sounds) }
+
+    /// `ShowResponseDialog`: `exists` = in the library, `attached` = being downloaded.
+    pub fn respond(&mut self, now: f64, map: OnlineMap, exists: bool, attached: bool) {
+        self.hide_response(now, false);
+        self.flash_at = now;
+        // at the background's current x
+        let x = self.x_at(now);
+        let h = if exists && !attached && map.has_video { 16.25 } else if !exists && (attached || !map.has_video) { 25.0 } else { 20.0 };
+        let mut list: Vec<(String, [u8; 3], Do)> = vec![];
+        if exists { list.push(("Go to map".into(), [135, 206, 235], Do::GoTo)) }
+        list.push((if attached { "Cancel DL" } else { "Download" }.into(), [255, 228, 196], Do::Download(false)));
+        if !attached && map.has_video { list.push(("DL NoVideo".into(), [138, 43, 226], Do::Download(true))) }
+        list.push(("Cancel".into(), [128, 128, 128], Do::Cancel));
+        let thread = if map.post_id > 0 { ("View Post", format!("https://osu.ppy.sh/community/forums/posts/{}", map.post_id)) }
+            else if map.set_id >= 709149 { ("View Thread", format!("https://osu.ppy.sh/beatmapsets/{}/discussion/", map.set_id)) }
+            else { ("View Thread", format!("https://osu.ppy.sh/community/forums/topics/{}", map.thread_id)) };
+        list.push((thread.0.into(), [154, 205, 50], Do::Url(thread.1)));
+        list.push(("View Listing".into(), [255, 69, 0], Do::Url(format!("https://osu.ppy.sh/beatmapsets/{}", map.set_id))));
+        let mut y = 50.0 + 24.0 + 12.0 + 12.0 + 14.0 + 100.0;
+        let buttons = list.into_iter().map(|(l, c, d)| { let b = (l, c, y, h, d); y += h + 2.0; b }).collect::<Vec<_>>();
+        let n = buttons.len();
+        self.response = Some(Response { map, x, at: now, buttons, hov: vec![(false, f64::MIN); n], flash: vec![f64::MIN; n], press: None,
+            thumb: None, ta: (0.0, 0.0, now, 0.0), ts: (0.7, 0.7, now, 0.0, false) });
+    }
+
+    /// The dialog's thumbnail arrived; `preview`: its preview is playing.
+    pub fn response_thumb(&mut self, now: f64, set: u32, img: Option<Image>, preview: bool) {
+        let Some(r) = self.response.as_mut().filter(|r| r.map.set_id == set) else { return };
+        if let Some(i) = img { r.thumb = Some(Arc::new(i)) }
+        r.fade_thumb(now, preview);
+    }
+    /// The dialog's preview started playing.
+    pub fn preview_started(&mut self, now: f64, set: u32) { if let Some(r) = self.response.as_mut().filter(|r| r.map.set_id == set) { r.fade_thumb(now, true) } }
+
+    /// `HideResponseDialog`: its sprites fade out over 100 ms, the preview stops.
+    pub fn hide_response(&mut self, now: f64, report: bool) {
+        if let Some(r) = self.response.take() { self.gone_response = Some((r, now)); if report { self.events.push(Event::Closed) } }
     }
 
     fn x_at(&self, now: f64) -> f32 { let (a, b, t0, d) = self.x; a + (b - a) * ease_out(if d <= 0.0 { 1.0 } else { prog(now, t0, d) }) }
@@ -79,8 +156,8 @@ impl Panel {
 
     fn bg_rect(&self, now: f64, vw: f32) -> [f32; 4] { let x = vw - self.x_at(now); [x, 50.0, x + 120.0, 50.0 + self.list_h + 20.0] }
 
-    /// One frame; returns a download to ask about cancelling (its row was clicked).
-    pub fn update(&mut self, now: f64, i: &In) -> Option<u64> {
+    /// One frame; see `take_events`.
+    pub fn update(&mut self, now: f64, i: &In) {
         let r = i.size.1 as f32 / 480.0;
         let vw = i.size.0 as f32 / r;
         let m = (i.mouse.0 / r, i.mouse.1 / r);
@@ -123,15 +200,38 @@ impl Panel {
         let in_pane = self.visible && !i.responding && m.0 >= px && m.0 < px + 120.0 && m.1 >= top && m.1 < top + self.list_h;
         let max = (n as f32 * 20.0 + 40.0 - self.list_h).max(0.0);
         if in_pane { self.scroll = (self.scroll - i.wheel * 40.0).clamp(0.0, max) } else { self.scroll = self.scroll.min(max) }
-        let mut abort = None;
         for row in &mut self.rows {
             let y = top + row_y(row, now) - self.scroll;
             let on = in_pane && m.0 < px + 120.0 && m.1 >= y && m.1 < y + 18.0;
             if on != row.hov.0 { row.hov = (on, now, row_bg(row, now), bar_alpha(row, now)) }
-            if on && i.pressed { abort = Some(row.item.id) }
+            if on && i.pressed { self.events.push(Event::Abort(row.item.id)) }
         }
-        abort
+        // the dialog's buttons (hover "click-short" is the host's; click on release over the pressed one: "click-short-confirm" + white flash)
+        if let Some(mut r) = self.response.take() {
+            let left = vw - r.x;
+            let over = r.buttons.iter().position(|b| m.0 >= left && m.0 < left + 120.0 && m.1 >= b.2 && m.1 < b.2 + b.3);
+            for k in 0..r.buttons.len() { let on = over == Some(k); if on != r.hov[k].0 { r.hov[k] = (on, now); if on { self.sounds.push("click-short") } } }
+            if i.pressed { r.press = over }
+            let mut close = false;
+            if i.released {
+                if let (Some(k), true) = (r.press.take(), true) {
+                    if over == Some(k) {
+                        r.flash[k] = now;
+                        self.sounds.push("click-short-confirm");
+                        match r.buttons[k].4.clone() {
+                            Do::GoTo => { self.events.push(Event::GoTo(r.map.set_id)); close = true }
+                            Do::Download(nv) => { self.events.push(Event::Download(r.map.clone(), nv)); close = true }
+                            Do::Cancel => close = true,
+                            Do::Url(u) => self.events.push(Event::Url(u)),
+                        }
+                    }
+                }
+            }
+            self.response = Some(r);
+            if close { self.hide_response(now, true) }
+        }
     }
+
 
     fn text_img(&mut self, s: &str, size: f32, bold: bool, h: f32) -> Option<Arc<Image>> {
         let px = size * h / 768.0 * 4.0 / 3.0;
@@ -189,15 +289,62 @@ impl Panel {
         }
         let x = self.x_at(now);
         if playing || (self.must_hide && x == 2.0) { return }
-        cv.rect((w - x * r).floor(), 50.0 * r, w - x * r + 120.0 * r, (50.0 + self.list_h + 20.0) * r, [0.0; 3], 180.0 / 255.0, false);
+        // FlashColour(Gray, 500): from grey back to black
+        let g = if self.flash_at == f64::MIN { 0.0 } else { 128.0 * (1.0 - prog(now, self.flash_at, 500.0)) };
+        cv.rect((w - x * r).floor(), 50.0 * r, w - x * r + 120.0 * r, (50.0 + self.list_h + 20.0) * r, [g; 3], 180.0 / 255.0, false);
         self.text(cv, "osu!direct", 14.0, true, (vw - x, 50.0), [154, 205, 50], 1.0);
         self.text(cv, "panel", 12.0, true, (vw - (x - 40.0), 58.0), [255; 3], 1.0);
+        if let Some((g, t0)) = self.gone_response.take() {
+            let a = 1.0 - prog(now, t0, 100.0);
+            if a > 0.0 { self.draw_response(cv, &g, now, a); self.gone_response = Some((g, t0)) }
+        }
+        if let Some(rsp) = self.response.take() { self.draw_response(cv, &rsp, now, prog(now, rsp.at, 100.0)); self.response = Some(rsp) }
         if responding { return }
         let px = (vw - x + 1.0).ceil();
         cv.cmds.push(Cmd::Clip(Some([px * r, 70.0 * r, (px + 120.0) * r, (70.0 + self.list_h) * r])));
         let rows: Vec<_> = self.rows.iter().map(|row| (row.item.clone(), row_y(row, now), row_bg(row, now), bar_alpha(row, now))).collect();
         for (it, y, bg, ba) in rows { self.draw_row(cv, &it, (px, 70.0 + y - self.scroll), bg, ba, 1.0, false) }
         cv.cmds.push(Cmd::Clip(None));
+    }
+}
+
+impl Response {
+    /// `fadeInThumbnail` (only with the thumbnail loaded)
+    fn fade_thumb(&mut self, now: f64, preview: bool) {
+        if self.thumb.is_none() { return }
+        let (a, s) = (self.alpha(now), self.scale(now));
+        if preview { (self.ta, self.ts) = ((a, 1.0, now, 400.0), (s, 1.2, now, 600.0, true)) } else { (self.ta, self.ts) = ((a, 0.6, now, 5000.0), (s, 1.2, now, 20000.0, false)) }
+    }
+    fn alpha(&self, now: f64) -> f32 { let (a, b, t, d) = self.ta; a + (b - a) * ease_out(if d <= 0.0 { 1.0 } else { prog(now, t, d) }) }
+    fn scale(&self, now: f64) -> f32 {
+        let (a, b, t, d, el) = self.ts;
+        let k = if d <= 0.0 { 1.0 } else { prog(now, t, d) };
+        a + (b - a) * if el { crate::back::out_elastic(k) } else { ease_out(k) }
+    }
+}
+
+impl Panel {
+    fn draw_response(&mut self, cv: &mut Canvas, rsp: &Response, now: f64, a: f32) {
+        let r = cv.h as f32 / 480.0;
+        let left = cv.w as f32 / r - rsp.x;
+        let m = &rsp.map;
+        self.text(cv, &m.artist.clone(), 12.0, true, (left, 74.0), [218, 112, 214], a);
+        self.text(cv, &m.title.clone(), 12.0, true, (left, 86.0), [255; 3], a);
+        self.text(cv, &format!("by {}", m.creator), 12.0, false, (left, 98.0), [255; 3], a);
+        if let Some(img) = &rsp.thumb {
+            let s = rsp.scale(now) * 0.625;
+            let (tw, th) = (img.w as f32 * s, img.h as f32 * s);
+            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (left + 60.0) * r, cy: 160.0 * r, w: tw * r, h: th * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: rsp.alpha(now) * a, additive: false });
+        }
+        let Some(caps) = self.caps.clone() else { return };
+        for (k, (label, col, y, h, _)) in rsp.buttons.iter().enumerate() {
+            draw_button_sized(cv, &caps, left, *y, 120.0, *h, button_tint(*col, rsp.hov[k], rsp.flash[k], now), a, r);
+            let size = 14.0 * h / 18.0;
+            let (hh, label) = (cv.h as f32, label.clone());
+            let Some(img) = self.text_img(&label, size, false, hh) else { continue };
+            let (iw, ih) = (img.w as f32, img.h as f32);
+            cv.cmds.push(Cmd::Sprite { img, cx: ((left + 60.0) * r - iw / 2.0).round() + iw / 2.0, cy: ((y + h / 2.0) * r - ih / 2.0).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
+        }
     }
 }
 
@@ -222,12 +369,13 @@ fn bar_alpha(row: &Row, now: f64) -> f32 {
 mod tests {
     use super::*;
 
-    fn frame(items: &[Item], mouse: (f32, f32)) -> In<'_> { In { items, mouse, pressed: false, wheel: 0.0, size: (640, 480), in_direct: false, responding: false, playing: false, quiet: false } }
+    fn frame(items: &[Item], mouse: (f32, f32)) -> In<'_> { In { items, mouse, pressed: false, released: false, wheel: 0.0, size: (640, 480), in_direct: false, responding: false, playing: false, quiet: false } }
 
     #[test]
     fn shows_for_new_downloads_then_hides_and_flies_finished_rows_out() {
-        let mut p = Panel::new(&[]);
-        assert!(p.update(0.0, &frame(&[], (0.0, 0.0))).is_none() && !p.visible);
+        let mut p = Panel::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[]);
+        p.update(0.0, &frame(&[], (0.0, 0.0)));
+        assert!(p.take_events().is_empty() && !p.visible);
         let it = Item { id: 1, title: "- new beginnings".into(), status: Status::Waiting, progress: None };
         p.update(100.0, &frame(std::slice::from_ref(&it), (0.0, 0.0)));
         assert!(p.visible && p.x.1 == 120.0);
@@ -244,5 +392,28 @@ mod tests {
         assert!(!p.visible);
         p.update(4200.0, &frame(std::slice::from_ref(&it), (639.5, 100.0)));
         assert!(p.visible);
+    }
+
+    #[test]
+    fn dialog_buttons_and_clicks() {
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true };
+        let mut p = Panel::new(&skin, &[]);
+        let map = OnlineMap::parse("1 x.osz|a|t|c|1|9|2024-05-01 13:04:05|1011011|5|1|0|1000|800").unwrap();
+        let mut i = frame(&[], (0.0, 0.0));
+        (i.in_direct, i.responding) = (true, false);
+        p.update(0.0, &i);
+        p.update(500.0, &i);
+        // owned, with video, not downloading: Go to map first, 16.25 high
+        p.respond(500.0, map.clone(), true, false);
+        let r = p.response.as_ref().unwrap();
+        assert_eq!(r.buttons.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["Go to map", "Download", "DL NoVideo", "Cancel", "View Thread", "View Listing"]);
+        assert_eq!((r.buttons[0].2, r.buttons[0].3), (212.0, 16.25));
+        // press + release on Download (y 212 + 18.25) asks for it and closes the dialog
+        let (x, y) = (640.0 - 120.0 + 10.0, 212.0 + 18.25 + 5.0);
+        let mut at = |p: &mut Panel, t: f64, pressed: bool, released: bool| { let mut i = frame(&[], (x, y)); (i.in_direct, i.responding, i.pressed, i.released) = (true, true, pressed, released); p.update(t, &i) };
+        at(&mut p, 516.0, true, false);
+        at(&mut p, 532.0, false, true);
+        assert_eq!(p.take_events(), [Event::Download(map, false), Event::Closed]);
+        assert!(p.responding().is_none() && p.take_sounds().contains(&"click-short-confirm"));
     }
 }
