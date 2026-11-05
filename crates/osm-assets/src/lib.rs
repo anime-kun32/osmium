@@ -199,6 +199,13 @@ impl SkinLookup<'_> {
         }
     }
 
+    /// `find` among the sources in stable's flag mask (1 built-in, 2 skin, 4 beatmap).
+    pub fn find_flags(&self, name: &str, flags: u8) -> Option<Found> {
+        let only = SkinLookup { beatmap_dir: self.beatmap_dir.clone().filter(|_| flags & 4 != 0), skin_dir: self.skin_dir.clone().filter(|_| flags & 2 != 0),
+            builtin: if flags & 1 != 0 { self.builtin } else { &[] }, hires: self.hires };
+        only.find(name)
+    }
+
     /// `find` restricted to one source.
     pub fn find_in(&self, name: &str, src: Source) -> Option<Found> {
         let only = SkinLookup { beatmap_dir: self.beatmap_dir.clone().filter(|_| src == Source::Beatmap), skin_dir: self.skin_dir.clone().filter(|_| src == Source::Skin),
@@ -271,6 +278,10 @@ mod tests {
         l.beatmap_dir = Some(d.clone());
         assert_eq!(l.find("hitcircle").unwrap().source, Source::Beatmap);
         assert!(l.find("no-such-sprite").is_none());
+        // stable's source masks: 3 skips the beatmap folder, 1 is built-in only
+        assert_eq!(l.find_flags("hitcircle", 3).unwrap().source, Source::Skin);
+        assert_eq!(l.find_flags("hitcircle", 1).unwrap().source, Source::Builtin);
+        assert_eq!(l.find_flags("hitcircle", 7).unwrap().source, Source::Beatmap);
         // frames stay in frame 0's source: a skin `sliderb0` alone does not pull built-in `sliderb1..9`
         l.beatmap_dir = None;
         std::fs::write(d.join("sliderb0.png"), hc).unwrap();

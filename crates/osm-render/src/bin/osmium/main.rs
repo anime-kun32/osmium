@@ -19,7 +19,7 @@ use std::{cell::RefCell, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Atom
 
 /// `vol`: the volume overlay, on the `t0` clock (shared by every screen so its timers survive screen changes)
 /// `skin_dir`: the cfg's `Skin` folder (`None` = Default); `sample_dir`: the same when `SkinSamples` is on; both change with `reskin`
-struct Ctx<'a> { inst: &'a Path, builtin: &'a [&'a Resources], sprites: RefCell<Arc<osm_render::skinned::Sprites>>, skin_dir: RefCell<Option<PathBuf>>, sample_dir: RefCell<Option<PathBuf>>,
+struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites: RefCell<Arc<osm_render::skinned::Sprites>>, skin_dir: RefCell<Option<PathBuf>>, sample_dir: RefCell<Option<PathBuf>>,
     /// ModManager's mods: OSM_MODS at start, then the mod selection's
     mods: std::cell::Cell<i32>, vol: RefCell<Volume>, t0: Instant,
     /// centre message box (e.g. for the DisableMouseButtons toggle, F10)
@@ -512,8 +512,9 @@ fn main() {
     // packed skins in Skins/, before the cfg's skin is looked up (beatmaps: stable's import flag starts set, so the first song select imports)
     let mut import_failures = Vec::new();
     osm_assets::import::skins(&inst.join("Skins"), &mut import_failures);
-    let res: Vec<Resources> = osm_assets::builtin();
-    let builtin: Vec<&Resources> = res.iter().collect();
+    // the built-in resources live as long as the program (threads, e.g. the gameplay sprite loader, look things up in them)
+    let res: &'static [Resources] = Box::leak(osm_assets::builtin().into_boxed_slice());
+    let builtin: &'static [&'static Resources] = Box::leak(res.iter().collect::<Vec<_>>().into_boxed_slice());
     let mods: i32 = std::env::var("OSM_MODS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let cfg = options::Cfg::load(inst);
     let skin_dir = skin_dir(inst, &cfg);
@@ -1354,6 +1355,19 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let (slot_r, quit) = (slot.clone(), Arc::new(AtomicBool::new(false)));
     let quit_r = quit.clone();
     let sprites = ctx.sprites();
+    // beatmap skin: images in the map folder replace the skin's for the elements stable lets a beatmap replace; loaded on a thread
+    // during the Player's load (the song waits for it), then swapped in on both threads
+    let map_has_images = std::fs::read_dir(&folder).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("png")));
+    let load_map_sprites = || {
+        let (skin_dir, builtin, folder, skin_cursor) = (ctx.skin_dir.borrow().clone(), ctx.builtin, folder.clone(), ctx.opts.borrow().cfg.bool("UseSkinCursor", false));
+        std::thread::spawn(move || osm_render::skinned::Sprites::load_with(&SkinLookup { beatmap_dir: Some(folder), skin_dir, builtin, hires: true }, skin_cursor).map(Arc::new))
+    };
+    let mut map_sprites_load = (!vs.skin_off && map_has_images).then(load_map_sprites);
+    // beatmap skin elements in use (Visual Settings can flip it before the start), read by the render thread
+    let skin_on = Arc::new(AtomicBool::new(!vs.skin_off));
+    let skin_on_r = skin_on.clone();
+    let (sprites_tx, sprites_rx) = mpsc::channel::<Arc<osm_render::skinned::Sprites>>();
+    let mut play_sprites = sprites.clone();
     // stable draws every background event; the last one that loads is on top, at its offset from the centre ((1, 1) = none)
     let (bg_path, bg_offset) = bm.event_images.iter().rev().filter(|e| !e.video).find_map(|e| Some((osm_render::storyboard::find_ci(&folder, &e.file)?, e.offset?)))
         .map_or((None, (0, 0)), |(p, o)| (Some(p), if o == (1, 1) { (0, 0) } else { o }));
@@ -1384,6 +1398,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let music_hz_r = music_hz.clone();
     let renderer = std::thread::spawn(move || {
         let mut scene = scene;
+        let mut sprites = sprites;
         // the bloom pass ran last frame; the shared alpha when failing started
         let (mut bloom_extra, mut fail_alpha_from) = (false, None::<f32>);
         // decoded here, off the input thread (the screen is still fading in)
@@ -1402,6 +1417,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if board_load.is_none() { board_ready_r.store(true, Relaxed) }
         while !quit_r.load(Relaxed) {
             if board_load.as_ref().is_some_and(|h| h.is_finished()) { bg.sb = board_load.take().unwrap().join().ok(); board_ready_r.store(true, Relaxed) }
+            if let Ok(sp) = sprites_rx.try_recv() { sprites = sp }
+            scene.beatmap_skin = skin_on_r.load(Relaxed);
             let Some((j, t, fail, bloom, layers, clock)) = slot_r.lock().unwrap().take() else { std::thread::sleep(Duration::from_millis(1)); continue };
             if let Ok(nb) = reload_rx.try_recv() { scene.reload_map(&nb) }
             scene.update(j);
@@ -1603,9 +1620,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                     Change::Dim => dim.store(v.s.dim.to_bits(), Relaxed),
                     Change::Storyboard => sb_on.store(!v.s.storyboard_off, Relaxed),
                     Change::Video if !started => video_on.store(!v.s.video_off && ctx.opts.borrow().cfg.bool("Video", true), Relaxed),
-                    // Before the start the map reloads with them, after it a notice. shortcut: the port has no beatmap skins,
-                    // so only the hitsounds reload (the bank) and the video is shown / hidden
+                    // Before the start the map reloads with them (sprites, colours, hitsounds, video), after it a notice
                     Change::Skin | Change::Video | Change::Hitsounds if started => { let s = ctx.opts.borrow().l("FunSpoiler_Restart"); ctx.notice.borrow_mut().show(&s, 1000.0, now, h as f32) }
+                    Change::Skin => {
+                        skin_on.store(!v.s.skin_off, Relaxed);
+                        map_sprites_load = None;
+                        if v.s.skin_off { play_sprites = ctx.sprites(); let _ = sprites_tx.send(play_sprites.clone()); }
+                        else if map_has_images { map_sprites_load = Some(load_map_sprites()) }
+                    }
                     Change::Hitsounds => { bank = osm_audio::Bank::new(map_path.parent().filter(|_| !v.s.hitsounds_off), ctx.sample_dir.borrow().as_deref(), ctx.builtin); bank.preload_map(&bm) }
                     _ => {}
                 }
@@ -1635,7 +1657,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             } else { ctx.play_warnings(win) }
         }
         if samples_load.as_ref().is_some_and(|h| h.is_finished()) { sb_samples = samples_load.take().unwrap().join().unwrap_or_default() }
-        let loaded = music_load.is_none() && samples_load.is_none() && board_ready.load(Relaxed) && now >= load_min;
+        if map_sprites_load.as_ref().is_some_and(|h| h.is_finished()) {
+            if let Some(sp) = map_sprites_load.take().unwrap().join().ok().flatten() { play_sprites = sp.clone(); let _ = sprites_tx.send(sp); }
+        }
+        let loaded = music_load.is_none() && samples_load.is_none() && map_sprites_load.is_none() && board_ready.load(Relaxed) && now >= load_min;
         if prev_vol > if loaded { 0.0 } else { 0.4 } { prev_vol -= 0.02 * (now - prev_t) * 60.0 / 1000.0 }
         prev_t = now;
         if let Some(e) = &mut preview { if prev_vol <= 0.0 { e.stop(); preview = None } else { e.music_volume(prev_vol as f32) } }
@@ -1717,7 +1742,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 let from = cv.cmds.len();
                 pause.draw(&mut cv, now);
                 if let Some(v) = visual.as_mut() { osm_render::draw::fade_from(&mut cv, from, v.pause_alpha(now)); v.draw(&mut cv, now) }
-                osm_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites(), &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
+                osm_render::skinned::draw_cursor_inputs(&mut cv, &play_sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
                 ctx.present(win, cv);
             }
             let mut sl = slot.lock().unwrap();
@@ -1894,7 +1919,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // Not when watching / Auto: replay mode drives the cursor from the frames the whole time (Auto's start at (256, 500) from −100000)
             if let (Some(c), true) = (cv.cursor, (done || !started) && auto.is_none()) {
                 let tail = cv.cmds.split_off(c);
-                osm_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites(), &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
+                osm_render::skinned::draw_cursor_inputs(&mut cv, &play_sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
                 cv.cmds.extend(tail.into_iter().filter(|c| matches!(c, osm_render::draw::Cmd::Bloom { .. })));
             }
             if let Some(s) = skip.as_ref().filter(|_| !cinema) { s.draw(&mut cv, now) } // Cinema: its layer is at alpha 0

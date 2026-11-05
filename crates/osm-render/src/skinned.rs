@@ -56,8 +56,15 @@ pub(crate) struct Sp { pub(crate) img: Arc<Image>, pub(crate) scale: u32 }
 
 impl Sprites {
     /// Sprites + skin.ini of `skin` (skin.ini is read from `skin.skin_dir`).
-    pub fn load(skin: &SkinLookup) -> Option<Self> {
+    pub fn load(skin: &SkinLookup) -> Option<Self> { Self::load_with(skin, true) }
+
+    /// The gameplay sprites from `skin`, whose beatmap folder (if set) comes first for the elements stable lets a beatmap replace
+    /// (almost all; not the warning arrows, nor the cursor with `skin_cursor` = cfg UseSkinCursor; `circularmetre` and
+    /// `editor-rate-arrow` are always the built-in ones).
+    pub fn load_with(skin: &SkinLookup, skin_cursor: bool) -> Option<Self> {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        let get_flags = |n: &str, flags: u8| skin.find_flags(n, flags).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        let cursor_flags = if skin_cursor { 3 } else { 7 };
         let ini = osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref());
         let circle_pair = |n: &str| { let (name, c) = [n, "hitcircle"].into_iter().find_map(|k| get(k).map(|c| (k, c)))?; Some((c, get(&format!("{name}overlay")))) };
         let glyphs = |prefix: &str| -> Vec<(char, Sp)> { ('0'..='9').map(|c| (c, format!("{prefix}-{c}"))).chain([('.', format!("{prefix}-dot")), ('%', format!("{prefix}-percent")), (',', format!("{prefix}-comma")), ('x', format!("{prefix}-x"))]).filter_map(|(c, n)| get(&n).map(|s| (c, s))).collect() };
@@ -65,14 +72,16 @@ impl Sprites {
         let ball_builtin = skin.frames("sliderb", false).first().is_some_and(|f| f.source == osm_assets::Source::Builtin);
         let frames = |n: &str, hyphen: bool| -> Vec<Sp> { skin.frames(n, hyphen).into_iter().map(|f| Sp { img: Arc::new(f.img), scale: f.scale }).collect() };
         // old-style spinner: unless the skin is new-style and has no skin-folder `spinner-background`
-        let old_spinner = !ini.new_style() || skin.find("spinner-background").is_some_and(|f| f.source == osm_assets::Source::Skin);
+        // (or a beatmap-folder `spinner-circle`)
+        let old_spinner = !ini.new_style() || skin.find("spinner-background").is_some_and(|f| f.source == osm_assets::Source::Skin)
+            || skin.find_in("spinner-circle", osm_assets::Source::Beatmap).is_some();
         let old = if old_spinner { get("spinner-circle").map(|circle| OldSpinner { bg: get("spinner-background"), circle, metre: get("spinner-metre") }) } else { None };
         let shown_src = if old.is_some() { "spinner-circle" } else { "spinner-top" };
         let spinner = (|| Some(SpinnerSprites { old: old.clone(), top: get("spinner-top")?, bottom: get("spinner-bottom")?, middle: get("spinner-middle")?, middle2: get("spinner-middle2"), glow: get("spinner-glow")?, approach: get("spinner-approachcircle")?, spin: get("spinner-spin")?, clear: get("spinner-clear")?, rpm: get("spinner-rpm")?, approach_shown: skin.find(shown_src)?.source != osm_assets::Source::Builtin }))();
         // `cursormiddle` is looked up in the cursor's own source only
-        let cursor_src = skin.find("cursor").map(|f| f.source);
-        let middle = skin.find("cursormiddle").filter(|f| Some(f.source) == cursor_src).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
-        let cursor = get("cursor").zip(get("cursortrail")).map(|(cursor, trail)| CursorSprites { cursor, middle, trail });
+        let cursor_src = skin.find_flags("cursor", cursor_flags).map(|f| f.source);
+        let middle = cursor_src.and_then(|s| skin.find_in("cursormiddle", s)).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        let cursor = get_flags("cursor", cursor_flags).zip(get_flags("cursortrail", cursor_flags)).map(|(cursor, trail)| CursorSprites { cursor, middle, trail });
         Some(Self {
             cursor,
             ripple: get("cursor-ripple").or_else(|| skin.find_in("menu-osu-shockwave", osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale })),
@@ -86,11 +95,11 @@ impl Sprites {
             label_font: skin.builtin.iter().find_map(|r| r.bytes("Aller")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
             lighting: get("lighting"), star2: get("star2"), smoke: get("cursor-smoke"), sections: get("section-pass").zip(get("section-fail")),
             countdown: ["ready", "count3", "count2", "count1", "go"].map(|n| get(n)),
-            warn: get("arrow-warning").map(|s| (s, false)).or_else(|| get("play-warningarrow").map(|s| (s, true))),
+            warn: get_flags("arrow-warning", 3).map(|s| (s, false)).or_else(|| get_flags("play-warningarrow", 3).map(|s| (s, true))),
             ranks: { use osm_beatmap::score::Grade::*; [XH, SH, X, S, A, B, C, D].into_iter().filter_map(|g| get(&format!("ranking-{g:?}-small")).map(|s| (g, s))).collect() },
             bursts: { let v: Vec<Sp> = (0..).map(|i| get(&format!("comboburst-{i}"))).take_while(Option::is_some).flatten().collect(); if v.is_empty() { get("comboburst").into_iter().collect() } else { v } },
             particles: [50, 100, 300].into_iter().filter_map(|n| { let h = skin.frames(&format!("hit{n}"), true).into_iter().next()?; let p = skin.find_in(&format!("particle{n}"), h.source)?; Some((n, Sp { img: Arc::new(p.img), scale: p.scale })) }).collect(),
-            pie: get("circularmetre"), key: get("inputoverlay-key"), key_bg: get("inputoverlay-background"), rate_arrow: get("editor-rate-arrow"),
+            pie: get_flags("circularmetre", 1), key: get("inputoverlay-key"), key_bg: get("inputoverlay-background"), rate_arrow: get_flags("editor-rate-arrow", 1),
             mod_icons: [(1, "nofail"), (2, "easy"), (8, "hidden"), (0x10, "hardrock"), (0x20, "suddendeath"), (0x40, "doubletime"), (0x80, "relax"), (0x100, "halftime"), (0x200, "nightcore"), (0x400, "flashlight"), (0x800, "autoplay"), (0x1000, "spunout"), (0x2000, "relax2"), (0x4000, "perfect")]
                 .iter().filter_map(|&(b, n)| get(&format!("selection-mod-{n}")).map(|s| (b, s))).collect(),
             // ctor: the marker layout when `scorebar-colour` is built-in or `scorebar-marker` comes from the skin folder;
