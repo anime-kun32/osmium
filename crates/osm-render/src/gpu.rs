@@ -87,6 +87,7 @@ impl Gpu {
     pub fn draw(&mut self, cv: &Canvas) {
         let (w, h) = (cv.w, cv.h);
         let proj = ortho(w, h);
+        for img in &cv.upload { self.texture_of(img); }
         unsafe {
             let gl = &self.gl;
             gl.viewport(0, 0, w as i32, h as i32);

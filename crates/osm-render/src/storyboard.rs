@@ -122,6 +122,9 @@ impl Board {
         }
     }
 
+    /// Every texture the board can draw (sprites, animation frames, the masking border).
+    pub fn images(&self) -> impl Iterator<Item = &Arc<Image>> { self.tex.iter().flatten().flatten().chain(self.border.as_ref().map(|b| &b.0)) }
+
     /// Any sprite to draw, with the storyboard on.
     pub fn shown(&self) -> bool { self.enabled && self.sb.has_sprites() }
 
@@ -200,6 +203,7 @@ mod tests {
         let mut b = Board::new(sb, &osm_beatmap::Beatmap::default(), Path::new("/nonexistent"), None, None, false);
         b.tex = vec![vec![Some(Arc::new(Image { w: 10, h: 20, rgba: vec![255; 800] }))]; 2];
         b.alpha = 1.0;
+        assert_eq!(b.images().count(), 2, "every sprite's texture is uploaded at load");
         let cmds = b.layer(1, 500, 1280.0, 720.0, 0.5);
         // 4:3 storyboard: scissored to the centre 960x720; the Fail sprite is hidden while passing
         assert!(matches!(cmds.first(), Some(Cmd::Clip(Some([160.0, 0.0, 1120.0, 720.0])))) && matches!(cmds.last(), Some(Cmd::Clip(None))));

@@ -65,7 +65,7 @@ impl Notice {
             let y = m.text.h as f32 / r;
             let e = out_back((now - m.start) / 300.0) as f32;
             let (top, bh) = (240.0 - 0.75 * y * e + dy, 1.5 * y * e);
-            cv.cmds.push(Cmd::Sprite { img: Arc::new(Image { w: 1, h: 1, rgba: vec![255; 4] }), cx: w / 2.0, cy: (top + bh / 2.0) * r, w, h: bh * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [0.0; 3], alpha: a * 180.0 / 255.0, additive: false });
+            cv.rect(0.0, top * r, w, (top + bh) * r, [0.0; 3], a * 180.0 / 255.0, false);
             let (iw, ih) = (m.text.w as f32, m.text.h as f32);
             cv.cmds.push(Cmd::Sprite { img: m.text.clone(), cx: (w / 2.0 - iw / 2.0).round() + iw / 2.0, cy: ((240.0 - y / 2.0 + dy) * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
         }

@@ -24,7 +24,8 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
     ripple: Option<Sp>, spinner: Option<SpinnerSprites>, circle: Sp, overlay: Sp, approach: Sp, ball: Vec<Sp>, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, /// `followpoint-N` frames (else `followpoint`)
     followpoint: Vec<Sp>, tick: Sp, arrow: Sp, /// `reversearrow` is the built-in one (turns black on bright combo colours)
     arrow_builtin: bool, digits: Vec<Sp>, /// judgement frames (`hit300-N`, else `hit300`)
-    hits: Vec<(&'static str, Vec<Sp>)>, entry: Vec<(char, Sp)>, label_font: Option<fontdue::Font>, font: Vec<(char, Sp)>, /// health bar: bg, colour, [normal, HP < 100, HP < 40] knob, marker layout (else the old `scorebar-ki` one)
+    hits: Vec<(&'static str, Vec<Sp>)>, entry: Vec<(char, Sp)>, label_font: Option<fontdue::Font>, /// rendered key-overlay labels by (key, px bits)
+    labels: std::sync::Mutex<std::collections::HashMap<(usize, u32), Option<Arc<Image>>>>, font: Vec<(char, Sp)>, /// health bar: bg, colour, [normal, HP < 100, HP < 40] knob, marker layout (else the old `scorebar-ki` one)
     bar: Option<(Sp, Vec<Sp>, [Option<Sp>; 3], bool)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, rate_arrow: Option<Sp>, mod_icons: Vec<(i32, Sp)>, lighting: Option<Sp>, star2: Option<Sp>,
     /// `particle50/100/300`, only when found in the same source as `hit<N>` (loads it from the judgement texture's source)
     particles: Vec<(i32, Sp)>,
@@ -93,6 +94,7 @@ impl Sprites {
             entry: ('0'..='9').filter_map(|c| get(&format!("scoreentry-{c}")).map(|s| (c, s))).collect(),
             // key-overlay labels: the built-in Aller TTF (stable's text face, regular below 20 pt)
             label_font: skin.builtin.iter().find_map(|r| r.bytes("Aller")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
+            labels: Default::default(),
             lighting: get("lighting"), star2: get("star2"), smoke: get("cursor-smoke"), sections: get("section-pass").zip(get("section-fail")),
             countdown: ["ready", "count3", "count2", "count1", "go"].map(|n| get(n)),
             warn: get_flags("arrow-warning", 3).map(|s| (s, false)).or_else(|| get_flags("play-warningarrow", 3).map(|s| (s, true))),
@@ -1104,10 +1106,11 @@ impl Scene {
                     if let Some(font) = &sp.label_font {
                         let name = ["K1", "K2", "M1", "M2"][i];
                         let px = 12.0 * cv.h as f32 / 576.0;
-                        if let (Some(img), Some(lm)) = (crate::select::text_image(font, name, px), font.horizontal_line_metrics(px)) {
+                        let img = sp.labels.lock().unwrap().entry((i, px.to_bits())).or_insert_with(|| crate::select::text_image(font, name, px).map(Arc::new)).clone();
+                        if let (Some(img), Some(lm)) = (img, font.horizontal_line_metrics(px)) {
                             let (iw, ih) = (img.w as f32, img.h as f32);
                             let top = ((ky + px * 0.35) as i32 - lm.ascent.round() as i32) as f32;
-                            cv.cmds.push(Cmd::Sprite { img: Arc::new(img), cx: (kx - iw / 2.0).round() + iw / 2.0, cy: top + ih / 2.0, w: iw * sc, h: ih * sc, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [0.0; 3], alpha: 1.0, additive: false });
+                            cv.cmds.push(Cmd::Sprite { img, cx: (kx - iw / 2.0).round() + iw / 2.0, cy: top + ih / 2.0, w: iw * sc, h: ih * sc, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [0.0; 3], alpha: 1.0, additive: false });
                         }
                     }
                 } else {

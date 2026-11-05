@@ -125,6 +125,8 @@ struct VolSprites { bg: Sp, max: Sp, grad: Sp }
 
 pub struct Volume { knobs: [Knob; 3], cur: usize, rep: usize, wheel_acc: f32, drag: Option<(usize, f32)>, hover: Option<usize>, prev_left: bool, last_t: f64, last_tick: f64,
     sp: Option<VolSprites>, font: Option<fontdue::Font>, text: HashMap<(String, u32), Arc<Image>>,
+    /// per knob: the last ring rasterised (its radii and value), redrawn only when they change
+    rings: [Option<([u32; 4], Arc<Image>)>; 3],
     /// stable's MouseDisableWheel: no wheel volume during play
     pub wheel_disabled: bool }
 
@@ -138,7 +140,7 @@ impl Volume {
         let sp = (|| Some(VolSprites { bg: get("volume-circle-bg")?, max: get("volume-circle-bg-max")?, grad: get("volume-background-gradient")? }))();
         let font = res.iter().find_map(|r| r.bytes("Aller")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         Self { knobs: [Knob::new(EFFECT, "effect", (115.0, 75.0), (0.0, 0.0), 0.5, false), Knob::new(MASTER, "master", (57.0, 57.0), (5.0, 20.0), 1.0, true), Knob::new(MUSIC, "music", (87.5, 110.0), (0.0, 0.0), 0.5, false)],
-            cur: MAS, rep: 0, wheel_acc: 0.0, drag: None, hover: None, prev_left: false, last_t: 0.0, last_tick: f64::MIN, sp, font, text: HashMap::new(), wheel_disabled: false }
+            cur: MAS, rep: 0, wheel_acc: 0.0, drag: None, hover: None, prev_left: false, last_t: 0.0, last_tick: f64::MIN, sp, font, text: HashMap::new(), rings: Default::default(), wheel_disabled: false }
     }
 
     fn visible(&self) -> bool { self.knobs.iter().any(|k| k.shown) }
@@ -250,9 +252,12 @@ impl Volume {
             if !kn.max_bypass { sprite(cv, &sp.max, cx, cy, r, 0.625 * s, 0.0, (255, 255, 255), kn.max_a.at(now), false) }
             let ra = a.powi(8);
             if ra > 0.0 {
-                let ring = ring_image(50.0 * s * h / 768.0, 8.0 * s * h / 768.0, 10.0 * s * h / 768.0, kn.prog, ra);
+                let (ro, th, gw) = (50.0 * s * h / 768.0, 8.0 * s * h / 768.0, 10.0 * s * h / 768.0);
+                let key = [ro.to_bits(), th.to_bits(), gw.to_bits(), kn.prog.to_bits()];
+                // the alpha goes in the tint (additive, opaque texture: the same as baking it in), so a resting ring is drawn once
+                let ring = match &self.rings[i] { Some((k, img)) if *k == key => img.clone(), _ => { let img = Arc::new(ring_image(ro, th, gw, kn.prog, 1.0)); self.rings[i] = Some((key, img.clone())); img } };
                 let (iw, ih) = (ring.w as f32, ring.h as f32);
-                cv.cmds.push(Cmd::Sprite { img: Arc::new(ring), cx: cx.round(), cy: cy.round(), w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: true });
+                cv.cmds.push(Cmd::Sprite { img: ring, cx: cx.round(), cy: cy.round(), w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [ra; 3], alpha: 1.0, additive: true });
             }
             let (text, ta, ts, la) = (kn.text.clone(), kn.txt_a.at(now), kn.txt_s.at(now), kn.lab_a.at(now));
             let (name, lx, ly) = (kn.name, w - (kn.pos.0 + 36.0 * kn.scale - kn.off.0) * r, h - (kn.pos.1 - kn.off.1) * r);

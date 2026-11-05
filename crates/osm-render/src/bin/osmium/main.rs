@@ -1401,6 +1401,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let mut sprites = sprites;
         // the bloom pass ran last frame; the shared alpha when failing started
         let (mut bloom_extra, mut fail_alpha_from) = (false, None::<f32>);
+        // the storyboard's textures go up with the next frame, while the Player still loads (the clock starts only once it is ready)
+        let mut upload = false;
         // decoded here, off the input thread (the screen is still fading in)
         let img = bg_path.and_then(|p| std::fs::read(p).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(Arc::new);
         let mut bg = osm_render::playbg::PlayBg::new(img, &scene, breaks, vs.dim, no_fun);
@@ -1416,7 +1418,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         });
         if board_load.is_none() { board_ready_r.store(true, Relaxed) }
         while !quit_r.load(Relaxed) {
-            if board_load.as_ref().is_some_and(|h| h.is_finished()) { bg.sb = board_load.take().unwrap().join().ok(); board_ready_r.store(true, Relaxed) }
+            if board_load.as_ref().is_some_and(|h| h.is_finished()) { bg.sb = board_load.take().unwrap().join().ok(); board_ready_r.store(true, Relaxed); upload = true }
             if let Ok(sp) = sprites_rx.try_recv() { sprites = sp }
             scene.beatmap_skin = skin_on_r.load(Relaxed);
             let Some((j, t, fail, bloom, layers, clock)) = slot_r.lock().unwrap().take() else { std::thread::sleep(Duration::from_millis(1)); continue };
@@ -1436,6 +1438,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if w == 0 || h == 0 { continue }
             // the draw list is recorded here; the main thread (which owns the GL context) only submits it
             let mut cv = scene.draw_skinned_failing(t, w, h, &sprites, fail);
+            if std::mem::take(&mut upload) { cv.upload = bg.sb.iter().flat_map(|b| b.images()).cloned().collect() }
             let bursts: Vec<i32> = scene.combo_bursts().iter().map(|b| b.0).collect();
             bg.draw(&mut cv, t, t0.elapsed().as_secs_f64() * 1000.0, &bursts);
             // combo-burst flash (below the low-HP and spinner cases): 1 at the burst (dim level < 100), −0.05 per 60 Hz frame; additive bloom at 0.2 of it
@@ -1741,7 +1744,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         }
         retry_last = now;
         if paused_at.is_some() {
-            if let Some(mut cv) = rx.try_iter().last() {
+            if let Some(mut cv) = rx.try_iter().reduce(|mut a, mut b| { b.upload.append(&mut a.upload); b }) {
                 // the playfield's cursor stays where it was; the live one goes over the pause screen
                 if let Some(c) = cv.cursor.take() { cv.cmds.truncate(c) }
                 if let Some(s) = skip.as_ref().filter(|_| !cinema) { s.draw(&mut cv, now) } // Cinema: its layer is at alpha 0
@@ -1921,7 +1924,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if started { gclock.step(t, now, mods) }
             if sl.is_none() { *sl = Some((session.snapshot(&bm, true), t, fail_ticks, bloom, layers, (gclock.clone(), now))) }
         }
-        if let Some(mut cv) = rx.try_iter().last() {
+        if let Some(mut cv) = rx.try_iter().reduce(|mut a, mut b| { b.upload.append(&mut a.upload); b }) {
             // after the fail / the end the playfield stops taking input, but stable's cursor still follows the mouse: swap in the live one (keeping the bloom pass).
             // Not when watching / Auto: replay mode drives the cursor from the frames the whole time (Auto's start at (256, 500) from −100000)
             if let (Some(c), true) = (cv.cursor, (done || !started) && auto.is_none()) {
