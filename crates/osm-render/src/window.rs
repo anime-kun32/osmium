@@ -32,6 +32,8 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glo
     rel_seen: bool, warp: Option<(f32, f32)>, resync: bool,
     /// cursor grab as last applied (None: re-apply, the OS drops it on focus loss)
     grab: Option<bool>,
+    /// buttons, keys, wheel and typed text are dropped (`block_input`); the cursor still moves
+    blocked: bool,
     #[cfg(target_os = "linux")]
     x11: Option<X11> }
 
@@ -324,6 +326,11 @@ impl Window {
         #[cfg(target_os = "linux")]
         for m in self.st.x11.as_mut().map(X11::motion).unwrap_or_default() { match m { Motion::Rel(x, y) => self.st.rel((x, y)), Motion::Abs(u, v) => self.st.abs((u, v)) } }
         if let PumpStatus::Exit(_) = self.el.pump_app_events(Some(Duration::ZERO), &mut self.st) { self.st.closed = true }
+        if self.st.blocked {
+            let st = &mut self.st;
+            (st.pressed.clear(), st.clicked.clear(), st.repeated.clear(), st.typed.clear(), st.buttons.clear(), st.keys.clear());
+            st.wheel = 0.0;
+        }
         let want = self.st.confined();
         if self.st.grab != Some(want) {
             if rawlog() { eprintln!("rawlog: confine {want}") }
@@ -342,6 +349,9 @@ impl Window {
             if a != a0 { self.apply_opacity(a) }
         }
     }
+
+    /// Drop every button / key / wheel / text event from the next `update` on (stable's input handling off); the cursor keeps moving.
+    pub fn block_input(&mut self, on: bool) { self.st.blocked = on }
 
     /// Mouse options for the next `update`s. Leaving raw input puts the game cursor back on the OS pointer.
     pub fn set_input(&mut self, i: Input) {

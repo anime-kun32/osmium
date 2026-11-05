@@ -189,6 +189,10 @@ impl Ctx<'_> {
     fn volume(&self, win: &Window, mode: volume::Mode, sfx: &osm_audio::Engine, bank: &osm_audio::Bank) -> volume::Taken {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         self.mode.set(mode);
+        // the Exit sequence turns input handling off: nothing is hovered or clicked (the window drops the buttons and keys; the
+        // cursor still moves, for the menu's parallax)
+        let exiting = !self.exit_at.get().is_nan();
+        let mouse = if exiting { (-1e4, -1e4) } else { win.get_mouse_pos() };
         let pitched = |n: &str, p: f32| if let Some(s) = bank.named(n) { sfx.hits(vec![osm_audio::Hit { t: 0.0, s: Arc::new(s.pitched(p)), vol: 1.0, pan: 0.0 }]) };
         let mut dlg = self.dialogs.borrow_mut();
         let was_open = dlg.active();
@@ -198,7 +202,7 @@ impl Ctx<'_> {
         let mut dkeys = vec![];
         for (k, c) in [(Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Escape, '\x1b'), (Key::Digit1, '1'), (Key::Digit2, '2'), (Key::Digit3, '3'), (Key::Digit4, '4'),
             (Key::Digit5, '5'), (Key::Digit6, '6'), (Key::Digit7, '7'), (Key::Digit8, '8'), (Key::Digit9, '9')] { if win.is_key_pressed(k) { dkeys.push(c) } }
-        let (dsounds, pick) = dlg.update(now, win.get_mouse_pos(), (press && was_open, release), if was_open { &dkeys } else { &[] }, win.get_size(), mode == volume::Mode::Play);
+        let (dsounds, pick) = dlg.update(now, mouse, (press && was_open, release), if was_open { &dkeys } else { &[] }, win.get_size(), mode == volume::Mode::Play);
         self.dialog_pick.set(pick);
         // hovers go through the UI sound throttle, the confirm click does not
         for n in dsounds { if n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
@@ -207,14 +211,14 @@ impl Ctx<'_> {
         let mut kb = self.keybinds.borrow_mut();
         let kb_open = kb.active();
         if kb_open {
-            let ki = osm_render::keybinds::In { mouse: win.get_mouse_pos(), left: buttons & 3 != 0, wheel: win.wheel(), key: win.first_xna_pressed() };
+            let ki = osm_render::keybinds::In { mouse: mouse, left: buttons & 3 != 0, wheel: win.wheel(), key: win.first_xna_pressed() };
             for n in kb.update(now, &ki, win.get_size(), &mut o) { pitched(n, 1.0) }
         }
         let mut ms = self.mod_select.borrow_mut();
         let ms_open = ms.active();
         if ms_open {
             let shift = win.is_key_down(Key::ShiftLeft) || win.is_key_down(Key::ShiftRight);
-            let mi = osm_render::modselect::In { mouse: win.get_mouse_pos(), buttons, key: win.first_xna_pressed(), shift };
+            let mi = osm_render::modselect::In { mouse: mouse, buttons, key: win.first_xna_pressed(), shift };
             let mut m = self.mods.get();
             // all of its sounds go through the UI sound throttle except the option click
             for n in ms.update(now, &mi, win.get_size(), &o.binds, &mut m) { if n == "click-short-confirm" || self.ui_sound() { pitched(n, 1.0) } }
@@ -227,7 +231,7 @@ impl Ctx<'_> {
         if ctrl_o { o.set_open(true, now) }
         let hit = |c| !dialog && (win.is_key_pressed(c) || win.key_repeats(c) > 0);
         let oi = if dialog { options::In { mouse: (-1e4, -1e4), left: false, wheel: 0.0, typed: "", backspace: false, escape: false, left_key: false, right_key: false } } else {
-            options::In { mouse: win.get_mouse_pos(), left: buttons & 3 != 0, wheel: win.wheel(), typed: if ctrl { "" } else { win.typed() },
+            options::In { mouse: mouse, left: buttons & 3 != 0, wheel: win.wheel(), typed: if ctrl { "" } else { win.typed() },
             backspace: hit(Key::Backspace), escape: win.is_key_pressed(Key::Escape), left_key: hit(Key::ArrowLeft), right_key: hit(Key::ArrowRight) } };
         let (sounds, took) = o.update(now, &oi, win.get_size());
         // The button closes the panel and shows the dialog
@@ -248,7 +252,7 @@ impl Ctx<'_> {
         drop(ms);
         // notifications: blocked while actually playing (`playing`) with PopupDuringGameplay off
         let playing = mode == volume::Mode::Play;
-        let (act, on_note) = self.notes.borrow_mut().update(now, win.get_mouse_pos(), !dialog && buttons & 3 != 0, win.get_size(), playing && self.playing.get() && !o.cfg.bool("PopupDuringGameplay", true), playing);
+        let (act, on_note) = self.notes.borrow_mut().update(now, mouse, !dialog && buttons & 3 != 0, win.get_size(), playing && self.playing.get() && !o.cfg.bool("PopupDuringGameplay", true), playing);
         // Music / master back to their defaults if 0
         if act == Some("restore-volume") { for (i, d) in [(osm_audio::MUSIC, 80), (osm_audio::MASTER, 100)] { if osm_audio::VOLUME[i].load(Relaxed) == 0 { osm_audio::VOLUME[i].store(d, Relaxed) } } }
         let took = took || (on_note && !playing);
@@ -261,11 +265,11 @@ impl Ctx<'_> {
         vol.wheel_disabled = o.cfg.bool("MouseDisableWheel", false);
         let k = |c| if took { (false, 0) } else { (win.is_key_pressed(c), win.key_repeats(c)) };
         let kx = |n| if took { (false, 0) } else { win.xna_hits(n) };
-        let i = volume::In { mouse: win.get_mouse_pos(), buttons: if took { 0 } else { win.mouse_buttons() }, wheel: if took { 0.0 } else { win.wheel() }, alt: win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight),
+        let i = volume::In { mouse: mouse, buttons: if took { 0 } else { win.mouse_buttons() }, wheel: if took { 0.0 } else { win.wheel() }, alt: win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight),
             keys: [kx(o.binds.key(VOLUME_UP)), kx(o.binds.key(VOLUME_DOWN)), k(Key::ArrowLeft), k(Key::ArrowRight)], size: win.get_size() };
         let (ticks, taken) = vol.update(now, mode, &i);
         if let Some(&p) = ticks.last() { pitched("sliderbar", p) }
-        volume::Taken { keys: taken.keys || took, mouse: taken.mouse || took, wheel: taken.wheel || took }
+        volume::Taken { keys: taken.keys || took || exiting, mouse: taken.mouse || took || exiting, wheel: taken.wheel || took || exiting }
     }
 
     /// `osm_assets::import` failures, as stable's default-overload notifications
@@ -420,6 +424,7 @@ impl Ctx<'_> {
         // watching in Play (replay / Auto): the OS pointer shows and raw input is off until the play ends. Exit:
         // input handling stops and the OS pointer shows (`Cursor.Show()`, next mode Exit); the screens fade the game cursor
         let exiting = !self.exit_at.get().is_nan();
+        win.block_input(exiting);
         let play = self.mode.get() == volume::Mode::Play;
         let (idle, watching) = if play { self.ripple_play.get() } else { (false, false) };
         let raw = c.bool("RawInput", false) && !watching && !exiting;
