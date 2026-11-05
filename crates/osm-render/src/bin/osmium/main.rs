@@ -1611,7 +1611,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let t = paused_at.or_else(|| fail.as_ref().map(|f| f.song_at(wall))).unwrap_or_else(|| if started { music_time(&engine).max(floor) } else { song_start }).floor() as i32;
         let fail_ticks = fail.as_ref().map_or(0.0, |f| f.anim(wall));
         let (span_from, span_to) = session.active_span();
-        ctx.playing.set(started && (span_from..=span_to).contains(&t) && fail.is_none() && paused_at.is_none() && !done && t <= session.t_end - 300
+        ctx.playing.set(started && (span_from..=span_to).contains(&t) && fail.is_none() && (paused_at.is_none() || !pause.menu()) && !done && t <= session.t_end - 300
             && !bm.breaks.iter().any(|b| (b.0..=b.1).contains(&t)) && !(replaying || generated));
         // cfg Shaders (the bloom renderer), off while paused
         let bloom = paused_at.is_none() && ctx.opts.borrow().cfg.bool("Shaders", false);
@@ -1729,8 +1729,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 prev_buttons = win.mouse_buttons();
             }
         } else if pause.active() {
-            // DisableMouseButtons only applies while playing (stable tests the Player's active-play window, false when paused)
-            let buttons = if taken.mouse { 0 } else { win.mouse_buttons() };
+            // DisableMouseButtons only applies while playing (stable's active-play window): not on the pause menu, but again while
+            // waiting for the resume click (stable has cleared Paused then), so only the game keys click the resume cursor
+            let disabled = ctx.playing.get() && ctx.opts.borrow().cfg.bool("MouseDisableButtons", false);
+            let buttons = if taken.mouse || disabled { 0 } else { win.mouse_buttons() };
             let click = buttons & !prev_buttons != 0 || win.is_xna_pressed(left) || win.is_xna_pressed(right);
             prev_buttons = buttons;
             let mut keys = vec![];
