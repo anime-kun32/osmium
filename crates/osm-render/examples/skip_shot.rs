@@ -7,7 +7,7 @@ fn main() {
     let res: Vec<Resources> = osm_assets::builtin();
     let b: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
-    let s = Skip::new(&skin, 10000, 0.0);
+    let s = Skip::new(&skin, None, 10000, 0.0);
     let mut cv = Canvas::new(w, h, 0x406080);
     cv.rect(0.0, 0.0, w as f32 / 2.0, h as f32, [200.0; 3], 1.0, false);
     s.draw(&mut cv, 1000.0);
