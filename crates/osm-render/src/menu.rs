@@ -722,6 +722,7 @@ impl Menu {
         // or 16 beats in
         if bidx != self.beat {
             self.shocks.push((now, 0.1 * self.level_smooth, logo_s_prev, self.logo_x_at(now)));
+            // shortcut: stable also requires the window to have focus, wire it once the menu gets a focus input
             if self.hover_logo && (tp_idx > 0 || bidx >= 16) { sounds.push("heartbeat") }
             if running {
                 // the ghost level only latches on audio beats
