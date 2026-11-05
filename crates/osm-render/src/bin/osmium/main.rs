@@ -26,6 +26,9 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     notice: RefCell<osm_render::notice::Notice>,
     /// FPS counter (cfg `FpsCounter`), fed once per presented frame; `mode`: the screen running (set by `volume`, for the counter's target rate)
     fps: RefCell<osm_render::fps::Fps>, mode: std::cell::Cell<volume::Mode>,
+    /// the frame limiter (pacing every screen's frames to the counter's target rate); `paused`: the play is paused / on the fail menu
+    /// (stable then runs at the menu rate)
+    limiter: RefCell<Limiter>, paused: std::cell::Cell<bool>,
     /// one-shot UI sounds that must outlive the screen playing them (pause menu Retry / Back clicks: the play ends at the fade's end)
     ui_sfx: osm_audio::Engine,
     /// global tooltip, fed from the options panel's hovered row (the only tooltip source ported)
@@ -387,6 +390,26 @@ impl Ctx<'_> {
         }
     }
 
+    /// (stable's capped update rate, display refresh): the play's rate only while playing unpaused
+    fn frame_rate(&self, win: &Window) -> (f64, f64) {
+        let o = self.opts.borrow();
+        let refresh = win.refresh_rate();
+        let play = self.mode.get() == volume::Mode::Play && !self.paused.get();
+        (osm_render::fps::update_rate(o.cfg.str("FrameSync"), o.cfg.str("CustomFrameLimit").and_then(|v| v.parse().ok()), play, refresh), refresh)
+    }
+
+    /// ms per frame for the limiter. shortcut: VSync paces at the refresh rate here (the port presents without vsync), upgrade with a swap interval
+    fn frame_period(&self, win: &Window) -> f64 {
+        let (rate, refresh) = self.frame_rate(win);
+        1000.0 / if rate.is_finite() { rate } else if self.opts.borrow().cfg.str("FrameSync") == Some("VSync") { refresh } else { f64::INFINITY }
+    }
+
+    /// End of a screen's frame: sleep out the rest of the frame period.
+    fn limit(&self, win: &Window) { let p = self.frame_period(win); self.limiter.borrow_mut().wait(self.t0, p) }
+
+    /// The play's 1 ms input loop: whether a new frame is due (frames paced like `limit`, input polled in between).
+    fn frame_due(&self, win: &Window, now: f64) -> bool { let p = self.frame_period(win); self.limiter.borrow_mut().due(now, p) }
+
     fn present(&self, win: &mut Window, mut cv: osm_render::draw::Canvas) {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         // global binding: DisableMouseButtons, F10 by default
@@ -433,12 +456,11 @@ impl Ctx<'_> {
         self.dialogs.borrow_mut().draw(&mut cv, now);
         self.notes.borrow_mut().draw(&mut cv, now);
         self.notice.borrow_mut().draw(&mut cv, now);
-        // drawn right after the notice overlay. shortcut: 60 Hz display assumed (as below)
+        // drawn right after the notice overlay
         {
-            let o = self.opts.borrow();
-            let rate = osm_render::fps::update_rate(o.cfg.str("FrameSync"), o.cfg.str("CustomFrameLimit").and_then(|v| v.parse().ok()), self.mode.get() == volume::Mode::Play, 60.0);
+            let (rate, refresh) = self.frame_rate(win);
             let mut fps = self.fps.borrow_mut();
-            fps.frame(now, rate, 60.0, o.cfg.bool("FpsCounter", false));
+            fps.frame(now, rate, refresh, self.opts.borrow().cfg.bool("FpsCounter", false));
             fps.draw(&mut cv, now);
         }
         self.vol.borrow_mut().draw(&mut cv, now);
@@ -528,7 +550,7 @@ fn main() {
     let cfg_size = |k: &str| opts.cfg.str(k).and_then(|v| v.parse::<usize>().ok()).filter(|&v| v < 9999);
     let fullscreen = nums.is_empty() && opts.cfg.bool("Fullscreen", true);
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
-    let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), opts: RefCell::new(opts),
+    let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
@@ -712,7 +734,7 @@ fn run_import(win: &mut Window, ctx: &Ctx, sfx: &osm_audio::Engine) {
         hist.retain(|i| i.t >= now as i32 - 700);
         osm_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites(), &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
         ctx.present(win, cv);
-        std::thread::sleep(Duration::from_millis(2));
+        ctx.limit(win);
     }
 }
 
@@ -977,7 +999,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         }
         if ctx.reskin() { if let Some(sp) = menu::MenuSprites::load(&ctx.skin(), ctx.builtin, ctx.menu_bg.get()) { m.reskin(sp) } }
         ctx.present(win, m.draw(now, (w, h), &ctx.sprites()));
-        std::thread::sleep(Duration::from_millis(2));
+        ctx.limit(win);
     }
 }
 
@@ -1166,7 +1188,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
             eprintln!("slow frame {:.1} ms ({action:?}): {}", f0.elapsed().as_secs_f64() * 1e3,
                 lap.iter().map(|(n, t)| { let d = *t - prev; prev = *t; format!("{n} {:.1}", d.as_secs_f64() * 1e3) }).collect::<Vec<_>>().join(", "));
         }
-        std::thread::sleep(Duration::from_millis(2));
+        ctx.limit(win);
     };
     if result.is_some() {
         *sets = sel.all.clone();
@@ -1575,6 +1597,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut idle = (0.0, (f32::NAN, f32::NAN), ctx.t0.elapsed().as_secs_f64() * 1000.0);
     // Esc pauses (leaves once failed / finished / auto, or with the quit hook); the play ends once the screen is black
     while win.is_open() && !ctx.faded() {
+        ctx.paused.set(paused_at.is_some());
         win.update();
         // closing the window leaves to song select (Play case)
         if win.take_close_request() { (retry, to_rank) = (false, false); ctx.fade_out(true) }
@@ -1757,7 +1780,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             }
             let mut sl = slot.lock().unwrap();
             gclock.step(t, now, mods);
-            if sl.is_none() { *sl = Some((session.snapshot(&bm, true), t, fail_ticks, false, layers, (gclock.clone(), now))) }
+            if sl.is_none() && ctx.frame_due(win, now) { *sl = Some((session.snapshot(&bm, true), t, fail_ticks, false, layers, (gclock.clone(), now))) }
             drop(sl);
             layers_t = now; // paused: the fades hold
             std::thread::sleep(Duration::from_millis(1));
@@ -1922,7 +1945,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         {
             let mut sl = slot.lock().unwrap();
             if started { gclock.step(t, now, mods) }
-            if sl.is_none() { *sl = Some((session.snapshot(&bm, true), t, fail_ticks, bloom, layers, (gclock.clone(), now))) }
+            if sl.is_none() && ctx.frame_due(win, now) { *sl = Some((session.snapshot(&bm, true), t, fail_ticks, bloom, layers, (gclock.clone(), now))) }
         }
         if let Some(mut cv) = rx.try_iter().reduce(|mut a, mut b| { b.upload.append(&mut a.upload); b }) {
             // after the fail / the end the playfield stops taking input, but stable's cursor still follows the mouse: swap in the live one (keeping the bloom pass).
@@ -1954,6 +1977,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         }
         std::thread::sleep(Duration::from_millis(1));
     }
+    ctx.paused.set(false);
     quit.store(true, Relaxed);
     let _ = renderer.join();
     let j = session.snapshot(&bm, false);
@@ -2054,7 +2078,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
         hist.retain(|i| i.t >= now as i32 - 700);
         osm_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites(), &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
         ctx.present(win, cv);
-        std::thread::sleep(Duration::from_millis(2));
+        ctx.limit(win);
     };
     ctx.music_cap.set(100.0);
     act
@@ -2070,5 +2094,58 @@ mod tests {
         assert_eq!(super::display_name(&d), "T");
         d.title.clear();
         assert_eq!(super::display_name(&d), "y [Hard].osu");
+    }
+}
+
+/// stable's frame limiter: each frame sleeps whole ms up to the frame period, carrying the sub-ms remainder and the
+/// oversleep into the next frame's sleep; a late frame starts the next period from its overshoot.
+#[derive(Default)]
+struct Limiter { last: f64, err: f64 }
+
+impl Limiter {
+    fn wait(&mut self, t0: Instant, period: f64) {
+        let ms = || t0.elapsed().as_secs_f64() * 1000.0;
+        let mut now = ms();
+        if period > 0.0 && period.is_finite() {
+            if now - self.last < period {
+                let rest = period - (now - self.last);
+                let mut sleep = rest.floor();
+                self.err += rest - sleep;
+                let carry = self.err.round().max(-sleep);
+                self.err -= carry;
+                sleep += carry;
+                if sleep > 0.0 { std::thread::sleep(Duration::from_millis(sleep as u64)) }
+                let after = ms();
+                self.err += sleep - (after - now);
+                now = after;
+            } else { self.err = -(now - self.last - period) }
+        }
+        self.last = now;
+    }
+
+    /// `wait` for a loop that can't sleep a whole frame: due once the period (less the carried error) has passed since the last frame.
+    fn due(&mut self, now: f64, period: f64) -> bool {
+        if !(period > 0.0 && period.is_finite()) { self.last = now; return true }
+        let late = now - self.last - (period - self.err);
+        if late < 0.0 { return false }
+        // the overshoot shortens the next period, but never by more than one
+        self.err = late.min(period);
+        self.last = now;
+        true
+    }
+}
+
+#[cfg(test)]
+mod limiter_tests {
+    use super::Limiter;
+
+    #[test]
+    fn due_paces_at_the_period_on_a_1ms_loop() {
+        let mut l = Limiter::default();
+        let frames = (0..10_000).filter(|&t| l.due(t as f64, 1000.0 / 480.0)).count();
+        // 10 s at 480 frames/s
+        assert!((4790..=4810).contains(&frames), "{frames}");
+        let mut l = Limiter::default();
+        assert!((119..=120).contains(&(0..=1000).filter(|&t| l.due(t as f64, 1000.0 / 120.0)).count()));
     }
 }
