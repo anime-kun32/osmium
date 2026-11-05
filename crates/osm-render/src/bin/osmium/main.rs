@@ -523,12 +523,12 @@ const UI_SOUNDS: &[&str] = &["welcome", "seeya", "menuhit", "menuclick", "menuba
     "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak", "sectionpass", "sectionfail"];
 
 /// The cfg's `Skin` folder under `Skins/`; "Default" or a missing folder = the built-in skin.
-/// No install given: the per-user data folder (Linux `$XDG_DATA_HOME/osmium` or `~/.local/share/osmium`, Windows `%APPDATA%\osmium`,
+/// No install given: the per-user data folder (Linux `$XDG_DATA_HOME/osmium` or `~/.local/share/osmium`, Windows `%LOCALAPPDATA%\osmium` (stable: `%LOCALAPPDATA%\osu!`),
 /// macOS `~/Library/Application Support/osmium`) with the folders stable makes at start-up (`Data`, `Data/r`, `Data/a`) and the ones its install ships.
 fn default_install() -> std::io::Result<PathBuf> {
     let env = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let home = || env("HOME").map(|h| h.join(if cfg!(target_os = "macos") { "Library/Application Support" } else { ".local/share" }));
-    let base = if cfg!(windows) { env("APPDATA") } else if cfg!(target_os = "macos") { home() } else { env("XDG_DATA_HOME").or_else(home) };
+    let base = if cfg!(windows) { env("LOCALAPPDATA") } else if cfg!(target_os = "macos") { home() } else { env("XDG_DATA_HOME").or_else(home) };
     let dir = base.ok_or_else(|| std::io::Error::other("no home folder"))?.join("osmium");
     for d in ["Songs", "Skins", "Data/r", "Data/a", "Downloads", "Logs"] { std::fs::create_dir_all(dir.join(d))? }
     Ok(dir)
