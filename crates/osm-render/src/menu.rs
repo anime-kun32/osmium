@@ -339,8 +339,8 @@ impl Menu {
     /// Another skin's sprites (Options > Skin), keeping the menu's state.
     pub fn reskin(&mut self, sp: MenuSprites) { self.music.np_sprite = sp.np.clone(); self.sp = sp }
 
-    /// Swap the background: the old one fades out over 250 ms, the new one fades in from 0 over
-    /// 50 ms on top of it.
+    /// Swap the background: the new one fades in from 0 over 50 ms behind the old one, which
+    /// fades out over 250 ms.
     pub fn set_bg(&mut self, img: Arc<Image>, now: f64) {
         let old = std::mem::replace(&mut self.sp.bg, img);
         let a = self.bg_alpha(now);
@@ -788,7 +788,9 @@ impl Menu {
         // sprites draw as colour·(1 − darkness), not at all at ≥ 0.99
         if self.bg_dark < 0.99 {
             let out = self.bg_out.iter().map(|(img, t, a0)| (img, a0 * (1.0 - ((now - t) / 250.0).clamp(0.0, 1.0) as f32)));
-            for (bg, alpha) in out.chain([(bg, self.bg_alpha(now))]).filter(|b| b.1 > 0.0) {
+            // depth 0.8 − time/1e7, drawn in ascending depth order: the newest background is at the back, so the
+            // visible crossfade is the old one fading out over it
+            for (bg, alpha) in [(bg, self.bg_alpha(now))].into_iter().chain(out.rev()).filter(|b| b.1 > 0.0) {
                 let s = (w as f32 / bg.w as f32).max(h as f32 / bg.h as f32);
                 cv.cmds.push(Cmd::Sprite { img: bg.clone(), cx: cx - par.0 / 3.0, cy: cy - par.1 / 3.0, w: bg.w as f32 * s * bs, h: bg.h as f32 * s * bs, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.bg_dark; 3], alpha, additive: false });
             }
