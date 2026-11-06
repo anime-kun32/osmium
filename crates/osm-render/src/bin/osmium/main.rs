@@ -649,10 +649,10 @@ fn main() {
             Err(e) => eprintln!("osmium: couldn't copy itself to the default folder ({e}); running from here"),
         }
     }
-    // the data folder (Songs, Skins, cfg, dbs): `OSU_INSTALL` when set (e.g. a stable install), else osmium's own
-    let inst = match std::env::var_os("OSU_INSTALL").filter(|v| !v.is_empty()).map(PathBuf::from).map_or_else(default_install, Ok) {
+    // the data folder (Songs, Skins, cfg, dbs): `OSU_PATH` when set (e.g. a stable install), else osmium's own
+    let inst = match std::env::var_os("OSU_PATH").filter(|v| !v.is_empty()).map(PathBuf::from).map_or_else(default_install, Ok) {
         Ok(d) => d,
-        Err(e) => return eprintln!("osmium: can't create the data folder: {e}\nusage: [OSU_INSTALL=<osu! folder>] osmium [--no-copy] [--regen] [map.osu | file] [w h]"),
+        Err(e) => return eprintln!("osmium: can't create the data folder: {e}\nusage: [OSU_PATH=<osu! folder>] osmium [--no-copy] [--regen] [map.osu | file] [w h]"),
     };
     let inst = inst.as_path();
     if let Err(e) = osm_assets::local::prepare() { return eprintln!("osmium: {e}") }

@@ -42,13 +42,13 @@ fn candidates() -> Vec<PathBuf> {
     c
 }
 
-/// `OSU_INSTALL` if set, else the first install among `candidates`.
+/// `OSU_PATH` if set, else the first install among `candidates`.
 pub fn find_install() -> Result<PathBuf, String> {
-    if let Some(p) = env::var_os("OSU_INSTALL").filter(|v| !v.is_empty()).map(PathBuf::from) {
-        return if is_install(&p) { Ok(p) } else { Err(format!("OSU_INSTALL={} has no {}", p.display(), FILES.join(" / "))) }
+    if let Some(p) = env::var_os("OSU_PATH").filter(|v| !v.is_empty()).map(PathBuf::from) {
+        return if is_install(&p) { Ok(p) } else { Err(format!("OSU_PATH={} has no {}", p.display(), FILES.join(" / "))) }
     }
     let c = candidates();
-    c.iter().find(|p| is_install(p)).cloned().ok_or_else(|| format!("no osu!(stable) install found; set OSU_INSTALL to the folder with osu!.exe. Looked in:\n{}",
+    c.iter().find(|p| is_install(p)).cloned().ok_or_else(|| format!("no osu!(stable) install found; set OSU_PATH to the folder with osu!.exe. Looked in:\n{}",
         c.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n")))
 }
 
