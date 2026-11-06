@@ -26,7 +26,8 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
     tick_builtin: bool, /// the built-in `flashlightv2` overlay (Flashlight mod)
     flashlight: Option<Sp>, arrow: Sp, /// `reversearrow` is the built-in one (turns black on bright combo colours)
     arrow_builtin: bool, digits: Vec<Sp>, /// judgement frames (`hit300-N`, else `hit300`)
-    hits: Vec<(&'static str, Vec<Sp>)>, entry: Vec<(char, Sp)>, label_font: Option<fontdue::Font>, /// rendered key-overlay labels by (key, px bits)
+    hits: Vec<(&'static str, Vec<Sp>)>, entry: Vec<(char, Sp)>, /// key-overlay label faces: Aller, Aller Light
+    label_font: [Option<fontdue::Font>; 2], /// rendered key-overlay labels by (key, px bits)
     labels: std::sync::Mutex<std::collections::HashMap<(usize, u32), Option<Arc<Image>>>>, font: Vec<(char, Sp)>, /// health bar: bg, colour, [normal, HP < 100, HP < 40] knob, marker layout (else the old `scorebar-ki` one)
     bar: Option<(Sp, Vec<Sp>, [Option<Sp>; 3], bool)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, rate_arrow: Option<Sp>, mod_icons: Vec<(i32, Sp)>, lighting: Option<Sp>, star2: Option<Sp>,
     /// `particle50/100/300`, only when found in the same source as `hit<N>` (loads it from the judgement texture's source)
@@ -96,8 +97,8 @@ impl Sprites {
             arrow_builtin: skin.find("reversearrow").is_some_and(|f| f.source == osm_assets::Source::Builtin),
             hits: ["hit0", "hit50", "hit100", "hit100k", "hit300", "hit300k", "hit300g"].iter().map(|&n| (n, frames(n, true))).filter(|h| !h.1.is_empty()).collect(),
             entry: ('0'..='9').filter_map(|c| get(&format!("scoreentry-{c}")).map(|s| (c, s))).collect(),
-            // key-overlay labels: the built-in Aller TTF (stable's text face, regular below 20 pt)
-            label_font: skin.builtin.iter().find_map(|r| r.bytes("Aller")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
+            // key-overlay labels: the built-in Aller TTFs (stable's default text face: Light from 20 pt, regular below)
+            label_font: ["Aller", "Aller_Lt"].map(|n| skin.builtin.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())),
             labels: Default::default(),
             lighting: get("lighting"), star2: get("star2"), smoke: get("cursor-smoke"), sections: get("section-pass").zip(get("section-fail")),
             countdown: ["ready", "count3", "count2", "count1", "go"].map(|n| get(n)),
@@ -1101,11 +1102,14 @@ impl Scene {
             let vw = w as f32 / ratio;
             let top = 240.0 - 40.0;
             let (bw, bh) = (bg.img.w as f32 / bg.scale as f32 * 0.625, bg.img.h as f32 / bg.scale as f32 * 0.625);
-            blit_rot(&mut cv, bg, (vw - bh / 2.0) * ratio, (top + bw * 1.05 / 2.0) * ratio, ratio, 0.625 * 1.025, std::f32::consts::FRAC_PI_2, (255, 255, 255), 1.0);
+            // TopLeft at (W, top) turned 90° clockwise about that corner, vector scale (1.05, 1): it hangs left of the edge, 1.05× long
+            cv.cmds.push(Cmd::Sprite { img: bg.img.clone(), cx: (vw - bh / 2.0) * ratio, cy: (top + bw * 1.05 / 2.0) * ratio, w: bw * 1.05 * ratio, h: bh * ratio,
+                ang: std::f32::consts::FRAC_PI_2, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
             // lamps K1, K2, M1, M2: press -> tint (255,222,0) keys / (248,0,158) mice instantly + scale 1->0.8 over 160 ms (ease-out);
             // release -> tint back to white over 100 ms + scale back to 1 over 160 ms. The label ("K1"…) fades out over 100 ms on the first press and the press counter
             // (scoreentry digits) fades in. The scale transforms go to every sprite of the key (key, label, counter), so the text shrinks with it. Labels are 12 pt text: stable's text renderer draws size × H/768 pt (× 96/72 px) in Aller, Light only from 20 pt
             let spans = self.judged.key_spans();
+            let text_col = sp.ini.colour("InputOverlayText").unwrap_or((0, 0, 0));
             for (i, on) in [(255u8, 222u8, 0u8), (255, 222, 0), (248, 0, 158), (248, 0, 158)].into_iter().enumerate() {
                 let last = spans[i].iter().rev().find(|s| s.0 <= t);
                 let (tint, sc) = match last {
@@ -1124,24 +1128,29 @@ impl Scene {
                 let pressed_ago = first.map_or(-1, |f| t - f);
                 let count = self.judged.key_count(i, t);
                 if pressed_ago < 0 {
-                    if let Some(font) = &sp.label_font {
+                    // 12 pt default-face text (Aller Light from 20 pt, i.e. H >= 1280), white, tinted with the skin's InputOverlayText,
+                    // the GDI bitmap centred on the key (origin Centre)
+                    let px = 12.0 * cv.h as f32 / 576.0;
+                    if let Some(font) = &sp.label_font[(px * 0.75 >= 20.0) as usize] {
                         let name = ["K1", "K2", "M1", "M2"][i];
-                        let px = 12.0 * cv.h as f32 / 576.0;
                         let img = sp.labels.lock().unwrap().entry((i, px.to_bits())).or_insert_with(|| crate::select::text_image(font, name, px).map(Arc::new)).clone();
-                        if let (Some(img), Some(lm)) = (img, font.horizontal_line_metrics(px)) {
+                        if let Some(img) = img {
                             let (iw, ih) = (img.w as f32, img.h as f32);
-                            let top = ((ky + px * 0.35) as i32 - lm.ascent.round() as i32) as f32;
-                            cv.cmds.push(Cmd::Sprite { img, cx: (kx - iw / 2.0).round() + iw / 2.0, cy: top + ih / 2.0, w: iw * sc, h: ih * sc, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [0.0; 3], alpha: 1.0, additive: false });
+                            let tint = [text_col.0, text_col.1, text_col.2].map(|v| v as f32 / 255.0);
+                            cv.cmds.push(Cmd::Sprite { img, cx: (kx - iw / 2.0).round() + iw / 2.0, cy: (ky - ih / 2.0).round() + ih / 2.0, w: iw * sc, h: ih * sc, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: 1.0, additive: false });
                         }
                     }
                 } else {
                     let a = (pressed_ago as f32 / 100.0).clamp(0.0, 1.0);
                     let txt = count.to_string();
-                    let gw = |c: char| sp.entry.iter().find(|(f, _)| *f == c).map_or(0.0, |(_, g)| g.img.w as f32 / g.scale as f32 * 0.625 * sc * ratio);
-                    let mut x = kx - txt.chars().map(gw).sum::<f32>() / 2.0;
+                    // `scoreentry` digits, each placed 1 unit (spacing overlap) into the previous one
+                    let unit_px = 0.625 * sc * ratio;
+                    let gw = |c: char| sp.entry.iter().find(|(f, _)| *f == c).map_or(0.0, |(_, g)| g.img.w as f32 / g.scale as f32 * unit_px);
+                    let total = txt.chars().map(gw).sum::<f32>() - (txt.chars().count() as f32 - 1.0).max(0.0) * unit_px;
+                    let mut x = kx - total / 2.0;
                     for c in txt.chars() {
-                        if let Some((_, g)) = sp.entry.iter().find(|(f, _)| *f == c) { blit(&mut cv, g, x + gw(c) / 2.0, ky, ratio, 0.625 * sc, (0, 0, 0), a) }
-                        x += gw(c);
+                        if let Some((_, g)) = sp.entry.iter().find(|(f, _)| *f == c) { blit(&mut cv, g, x + gw(c) / 2.0, ky, ratio, 0.625 * sc, text_col, a) }
+                        x += gw(c) - unit_px;
                     }
                 }
             }
