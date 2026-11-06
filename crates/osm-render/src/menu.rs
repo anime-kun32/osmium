@@ -137,9 +137,9 @@ impl MenuSprites {
         let skin_bg = custom.map(|f| Arc::new(f.img));
         let bg = skin_bg.clone().or_else(|| Self::builtin_bg(res, bg_index).map(Arc::new))?;
         Some(Self {
-            // built-in only (source flag 1): skins never replace the cookie, its shockwave and flash, the fountain stars, the copyright, the visualiser
-            // or (without supporter) the intro's welcome text
-            logo: builtin("menu-osu")?, shock: builtin("menu-osu-shockwave")?, flash: builtin("menu-flash"), star: builtin("star2"), copyright: builtin("menu-copyright"), welcome: builtin("welcome_text"), vis: builtin("menu-vis"),
+            // built-in only (source flag 1): skins never replace the cookie, its shockwave and flash, the fountain stars, the copyright, the visualiser.
+            // The intro's welcome text is the skin's for supporters (source 7, the beatmap folder masked out in the menu); supporter assumed
+            logo: builtin("menu-osu")?, shock: builtin("menu-osu-shockwave")?, flash: builtin("menu-flash"), star: builtin("star2"), copyright: builtin("menu-copyright"), welcome: get("welcome_text"), vis: builtin("menu-vis"),
             buttons: [btn("play", Tier::Main, -125.0), btn("edit", Tier::Main, -60.0), btn("options", Tier::Main, 5.0), btn("exit", Tier::Main, 70.0),
                 btn("freeplay", Tier::Play, -92.5), btn("multiplayer", Tier::Play, -27.5), btn("back", Tier::Play, 37.5)].into_iter().collect::<Option<Vec<_>>>()?,
             bg, skin_bg,
@@ -1295,6 +1295,20 @@ mod tests {
         assert_eq!((m.info_alpha(1250.0), m.info_alpha(1500.0)), (0.5, 1.0));
         m.set_idle(true, 2000.0);
         assert_eq!((m.info_alpha(2250.0), m.info_alpha(2500.0)), (0.5, 0.0));
+    }
+
+    #[test]
+    fn a_skins_welcome_text_replaces_the_built_in_one() {
+        let res = osm_assets::builtin();
+        let b: Vec<&osm_assets::Resources> = res.iter().collect();
+        if b.is_empty() { return eprintln!("skip: no assets") }
+        let dir = std::env::temp_dir().join(format!("osm-skin-welcome-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("welcome_text.png"), crate::screenshot::encode(&[255, 0, 0, 0, 255, 0], 2, 1, false).unwrap()).unwrap();
+        let w = |skin_dir| MenuSprites::load(&SkinLookup { beatmap_dir: None, skin_dir, builtin: &b, hires: true }, &b, 1).unwrap().welcome.map(|s| (s.img.w, s.scale));
+        assert_eq!(w(Some(dir.clone())), Some((2, 1)), "the skin's");
+        assert_ne!(w(None), Some((2, 1)), "the built-in one without a skin file");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

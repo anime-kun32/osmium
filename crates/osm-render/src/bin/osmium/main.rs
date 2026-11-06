@@ -1107,11 +1107,11 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     // menu sounds go through their own stream so they play while the music is paused / stopped
     let sfx = osm_audio::Engine::start(None, 0.0);
     // the menu / song-select clicks go through the UI sound call; the carousel's select-expand etc. do not
-    // the welcome / farewell voices: only with MenuVoice, and always the built-in ones (stable's source 1 without supporter)
+    // the welcome / farewell voices: only with MenuVoice; the skin's first (stable's source 3 for supporters, assumed — no login)
     let voice = |s: &str| matches!(s, "welcome" | "seeya");
     let play = |s: &[&str]| sfx.hits(s.iter().map(|s| ctx.ui_voice(s)).filter(|(s, _)| !s.starts_with("click-short") || ctx.ui_sound())
         .filter(|(s, _)| !voice(s) || ctx.opts.borrow().cfg.bool("MenuVoice", true))
-        .filter_map(|(s, pan)| Some((if voice(s) { bank.builtin(s) } else { bank.named(s) }?, pan))).map(|(s, pan)| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan }).collect());
+        .filter_map(|(s, pan)| Some((bank.named(s)?, pan))).map(|(s, pan)| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan }).collect());
     // random track; the title screen plays songs from their start (only song select uses the preview point)
     let mut idx = random_song(maps.len(), |r| !maps[r].audio);
     let mut loader = Loader::new();
