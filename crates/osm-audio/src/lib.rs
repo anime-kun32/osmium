@@ -188,7 +188,11 @@ fn desc(sound: i32, set: i32, custom: i32, vol: i32, add: i32) -> Desc { Desc { 
 /// Last timing point at or before `t`, else the first (for the sample set / custom index / volume that apply there).
 fn tp_at(bm: &Beatmap, t: f64) -> Option<&TimingPoint> { bm.timing_points.iter().rev().find(|p| p.time <= t).or(bm.timing_points.first()) }
 
+/// stable's hit-sound balance for an object at osu!px x
 fn pan_of(x: f32) -> f32 { (x / 512.0 - 0.5) * 0.8 }
+
+/// BASS's balance law: the far channel drops linearly, the near one stays
+pub(crate) fn pan_gains(vol: f32, pan: f32) -> (f32, f32) { (vol * if pan > 0.0 { 1.0 - pan } else { 1.0 }, vol * if pan < 0.0 { 1.0 + pan } else { 1.0 }) }
 
 /// Normal x0.8 (set), finish x1, whistle/clap x0.85 (addition set); volume at least 8 (`boost`).
 fn play(bank: &Bank, mix: &mut Mix, d: Desc, t: f64, pan: f32, boost: bool) {
@@ -341,18 +345,20 @@ pub fn schedule(bm: &Beatmap, j: &Judged, bank: &Bank) -> Mix {
 }
 
 /// A loop that should be playing right now (live play); `key` identifies it across polls.
-pub struct LoopSpec { pub key: (usize, u8), pub s: Arc<Sample>, pub vol: f32, pub rate: f32 }
+pub struct LoopSpec { pub key: (usize, u8), pub s: Arc<Sample>, pub vol: f32, pub rate: f32, pub pan: f32 }
 
-/// The loops wanted at the current instant: tracked sliders (`open_follow`) and a spinning spinner (`spin`: its latest frame).
-pub fn live_loops(bm: &Beatmap, bank: &Bank, open_follow: &[(usize, i32)], spin: Option<judge::SpinSample>, now: i32) -> Vec<LoopSpec> {
+/// The loops wanted at the current instant: tracked sliders (`open_follow`, with their ball's x now) and a spinning spinner (`spin`: its
+/// latest frame). The slider loops pan with the ball, at 0.4 of a hit sound's pan (stable re-sets it every update while sliding); the
+/// spinner's stays centred.
+pub fn live_loops(bm: &Beatmap, bank: &Bank, open_follow: &[(usize, i32, f32)], spin: Option<judge::SpinSample>, now: i32) -> Vec<LoopSpec> {
     let mut v = vec![];
-    for &(oi, from) in open_follow {
-        for (s, vol, kind) in slider_loops(bm, bank, oi, from) { v.push(LoopSpec { key: (oi, kind), s, vol, rate: 1.0 }) }
+    for &(oi, from, x) in open_follow {
+        for (s, vol, kind) in slider_loops(bm, bank, oi, from) { v.push(LoopSpec { key: (oi, kind), s, vol, rate: 1.0, pan: pan_of(x) * 0.4 }) }
     }
     if let Some(f) = spin.filter(|f| f.vel != 0.0 && f.t >= now - 40) {
         if let Some(s) = bank.named("spinnerspin") {
             let (rate, vol) = (spin_rate(&s, &f), tp_at(bm, f.t as f64).map_or(100, |p| p.volume).max(8) as f32 / 100.0);
-            v.push(LoopSpec { key: (f.obj, 2), s, vol, rate });
+            v.push(LoopSpec { key: (f.obj, 2), s, vol, rate, pan: 0.0 });
         }
     }
     v
@@ -387,7 +393,7 @@ impl NightcoreBeat {
 pub fn render(mix: &Mix, from_ms: f64, to_ms: f64) -> Vec<f32> {
     let n = ((to_ms - from_ms).max(0.0) / 1000.0 * RATE as f64) as usize;
     let mut out = vec![0f32; n * 2];
-    let gains = |vol: f32, pan: f32| (vol * if pan > 0.0 { 1.0 - pan } else { 1.0 }, vol * if pan < 0.0 { 1.0 + pan } else { 1.0 });
+    let gains = pan_gains;
     let frame = |ms: f64| ((ms - from_ms) / 1000.0 * RATE as f64).round() as i64;
     for h in &mix.hits {
         let (gl, gr) = gains(h.vol, h.pan);

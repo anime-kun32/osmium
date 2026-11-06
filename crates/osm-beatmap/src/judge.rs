@@ -401,9 +401,10 @@ impl Run {
         if let Some(v) = self.v2.as_mut() { v.add(code, flag3) }
         let score = self.v2.as_ref().map_or(self.score, |v| v.total(self.n));
         let o = &self.objs[oi];
-        // a slider's result sits at its end position; its ticks/repeats/end at the ball sprite (stable pans their sounds by the ball's x)
+        // a slider's result sits at its end position; its head / ticks / repeats / end at the ball sprite (stable pans their sounds by the
+        // ball's x: at its start until the slider starts, so a late head hit pans by where the ball already is)
         let pos = match part {
-            Part::Circle | Part::Head | Part::Spin => o.pos,
+            Part::Circle | Part::Spin => o.pos,
             Part::Final => o.slider.as_ref().map_or(o.pos, |s| self.slider_pos(oi, s.position_at(o.end))),
             _ => o.slider.as_ref().map_or(o.pos, |s| self.slider_pos(oi, s.ball_at(t))),
         };
@@ -1005,6 +1006,8 @@ impl Session {
     pub fn open_follow(&self) -> Vec<(usize, i32)> { self.r.objs.iter().enumerate().filter(|(_, o)| o.slider.is_some() && o.tracking).map(|(i, o)| (i, o.track_since)).collect() }
     /// most recent spinner frame
     pub fn last_spin(&self) -> Option<SpinSample> { self.r.spins.last().copied() }
+    /// A slider's ball (stacked osu!px) at song time `t`.
+    pub fn ball(&self, oi: usize, t: i32) -> Option<(f32, f32)> { self.r.objs.get(oi)?.slider.as_ref().map(|s| self.r.slider_pos(oi, s.ball_at(t))) }
 
     /// Judge every millisecond up to and including `t_to - 1`.
     pub fn advance_to(&mut self, t_to: i32) {

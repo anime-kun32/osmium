@@ -2116,7 +2116,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 paused_at = Some(music_time(&engine).max(floor));
                 last_pause = paused_at;
                 engine.pause(true);
-                if let Some(s) = ctx.bank.named("pause-loop") { sfx.loops(vec![osm_audio::LoopSpec { key: (usize::MAX, 0), s, vol: 1.0, rate: 1.0 }]) }
+                if let Some(s) = ctx.bank.named("pause-loop") { sfx.loops(vec![osm_audio::LoopSpec { key: (usize::MAX, 0), s, vol: 1.0, rate: 1.0, pan: 0.0 }]) }
                 pause.pause(now, (mx, my), (w, h));
                 prev_buttons = win.mouse_buttons();
             }
@@ -2136,7 +2136,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             use osm_render::pause::Action;
             match act {
                 Action::Continue => sfx.loops(vec![]),
-                Action::Pause => if let Some(s) = ctx.bank.named("pause-loop") { sfx.loops(vec![osm_audio::LoopSpec { key: (usize::MAX, 0), s, vol: 1.0, rate: 1.0 }]) }
+                Action::Pause => if let Some(s) = ctx.bank.named("pause-loop") { sfx.loops(vec![osm_audio::LoopSpec { key: (usize::MAX, 0), s, vol: 1.0, rate: 1.0, pan: 0.0 }]) }
                 // the music stays paused while Easy's recovery is still refilling
                 Action::Resume => if let Some(p) = paused_at.take() { if recovery.0.is_none() { engine.pause(false) } floor = p }
                 Action::Retry => { retry = true; ctx.fade_out(true) }
@@ -2320,7 +2320,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 if let Some(s) = ctx.bank.named(if pass { "sectionpass" } else { "sectionfail" }).filter(|_| t < at + 500) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
             if last_loops.elapsed() >= Duration::from_millis(8) {
-                engine.loops(osm_audio::live_loops(&bm, &bank, &session.open_follow(), session.last_spin(), t));
+                let follow: Vec<_> = session.open_follow().into_iter().map(|(oi, from)| (oi, from, session.ball(oi, t).map_or(256.0, |p| p.0))).collect();
+                engine.loops(osm_audio::live_loops(&bm, &bank, &follow, session.last_spin(), t));
                 last_loops = Instant::now();
             }
             // Slider / spinner loops stop, `failsound` (on the sfx stream so the menu's music stop does not cut it)
@@ -2349,7 +2350,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 // the fail menu: music paused, `pause-loop`
                 paused_at = Some(f.song_at(now));
                 engine.stop();
-                if let Some(s) = ctx.bank.named("pause-loop") { sfx.loops(vec![osm_audio::LoopSpec { key: (usize::MAX, 0), s, vol: 1.0, rate: 1.0 }]) }
+                if let Some(s) = ctx.bank.named("pause-loop") { sfx.loops(vec![osm_audio::LoopSpec { key: (usize::MAX, 0), s, vol: 1.0, rate: 1.0, pan: 0.0 }]) }
                 pause.fail(now, &ctx.opts.borrow().l("Player_PressToViewReplay"), ctx.builtin);
                 prev_buttons = win.mouse_buttons();
             }

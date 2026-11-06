@@ -8,7 +8,7 @@ use std::{collections::HashMap, io::{BufRead, Read}, path::Path, process::{Comma
 const CHUNK: usize = 64;
 /// a playing hit sound: read position (fractional when `rate` != 1), gains, playback rate
 struct Voice { s: Arc<Sample>, pos: f64, gl: f32, gr: f32, rate: f64 }
-struct LoopVoice { s: Arc<Sample>, vol: f32, rate: f32, phase: f64 }
+struct LoopVoice { s: Arc<Sample>, vol: f32, rate: f32, pan: f32, phase: f64 }
 
 /// Sums the music and the active hit sounds / loops into interleaved stereo.
 pub struct Mixer {
@@ -35,7 +35,7 @@ impl Mixer {
 
     /// Starts at the next rendered frame.
     pub fn play(&mut self, h: &Hit) {
-        let (gl, gr) = (h.vol * if h.pan > 0.0 { 1.0 - h.pan } else { 1.0 }, h.vol * if h.pan < 0.0 { 1.0 + h.pan } else { 1.0 });
+        let (gl, gr) = crate::pan_gains(h.vol, h.pan);
         self.voices.push(Voice { s: h.s.clone(), pos: 0.0, gl, gr, rate: h.rate as f64 });
     }
 
@@ -43,9 +43,8 @@ impl Mixer {
     pub fn set_loops(&mut self, specs: Vec<LoopSpec>) {
         self.loops.retain(|k, _| specs.iter().any(|s| s.key == *k));
         for s in specs {
-            let e = self.loops.entry(s.key).or_insert_with(|| LoopVoice { s: s.s.clone(), vol: s.vol, rate: s.rate, phase: 0.0 });
-            e.vol = s.vol;
-            e.rate = s.rate;
+            let e = self.loops.entry(s.key).or_insert_with(|| LoopVoice { s: s.s.clone(), vol: s.vol, rate: s.rate, pan: s.pan, phase: 0.0 });
+            (e.vol, e.rate, e.pan) = (s.vol, s.rate, s.pan);
         }
     }
 
@@ -92,11 +91,12 @@ impl Mixer {
         for l in self.loops.values_mut() {
             let len = l.s.l.len();
             if len == 0 { continue }
+            let (gl, gr) = crate::pan_gains(l.vol, l.pan);
             for i in 0..n {
                 let (a, f) = (l.phase as usize % len, (l.phase - l.phase.floor()) as f32);
                 let b = (a + 1) % len;
-                out[i * 2] += (l.s.l[a] * (1.0 - f) + l.s.l[b] * f) * l.vol * eg;
-                out[i * 2 + 1] += (l.s.r[a] * (1.0 - f) + l.s.r[b] * f) * l.vol * eg;
+                out[i * 2] += (l.s.l[a] * (1.0 - f) + l.s.l[b] * f) * gl * eg;
+                out[i * 2 + 1] += (l.s.r[a] * (1.0 - f) + l.s.r[b] * f) * gr * eg;
                 l.phase += l.rate as f64;
             }
         }
@@ -436,12 +436,19 @@ mod tests {
     fn loops_start_stop_with_keys() {
         let s = Arc::new(Sample { l: vec![1.0, 0.0], r: vec![1.0, 0.0], native_rate: RATE as u32 });
         let mut m = Mixer::new(None, 0.0);
-        m.set_loops(vec![LoopSpec { key: (3, 0), s: s.clone(), vol: 0.5, rate: 1.0 }]);
+        m.set_loops(vec![LoopSpec { key: (3, 0), s: s.clone(), vol: 0.5, rate: 1.0, pan: 0.0 }]);
         let mut out = vec![0f32; 4 * 2];
         m.render(&mut out);
         assert_eq!(&out[..4], &[0.5 * gain(EFFECT), 0.5 * gain(EFFECT), 0.0, 0.0]);
         m.set_loops(vec![]);
         m.render(&mut out);
         assert!(out.iter().all(|v| *v == 0.0));
+        // a loop panned right keeps the right channel and drops the left by the pan; the pan follows each new spec
+        m.set_loops(vec![LoopSpec { key: (3, 0), s: s.clone(), vol: 1.0, rate: 1.0, pan: 0.25 }]);
+        m.render(&mut out);
+        assert_eq!(&out[..2], &[0.75 * gain(EFFECT), gain(EFFECT)]);
+        m.set_loops(vec![LoopSpec { key: (3, 0), s, vol: 1.0, rate: 1.0, pan: -0.5 }]);
+        m.render(&mut out);
+        assert_eq!(&out[..2], &[gain(EFFECT), 0.5 * gain(EFFECT)]);
     }
 }
