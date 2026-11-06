@@ -439,6 +439,20 @@ impl Window {
         self.st.gl.as_ref().and_then(|g| g.window.current_monitor()?.refresh_rate_millihertz()).map_or(60.0, |m| (m as f64 / 1000.0).round())
     }
 
+    /// Draw the list, read the frame back as RGB rows (top first), then swap.
+    pub fn present_captured(&mut self, cv: &Canvas) -> Vec<u8> {
+        let mut px = vec![0u8; cv.w * cv.h * 4];
+        if let Some(g) = &self.st.gl {
+            self.gpu.draw(cv);
+            unsafe { self.gpu.gl.read_pixels(0, 0, cv.w as i32, cv.h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px))) }
+            if let Err(e) = g.surface.swap_buffers(&g.ctx) { eprintln!("swap: {e}") }
+        }
+        (0..cv.h).rev().flat_map(|y| px[y * cv.w * 4..][..cv.w * 4].chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect::<Vec<_>>()).collect()
+    }
+
+    /// Minimize the window.
+    pub fn minimize(&self) { if let Some(g) = &self.st.gl { g.window.set_minimized(true) } }
+
     /// Draw the list on the GPU and swap.
     pub fn present(&mut self, cv: &Canvas) {
         let Some(g) = &self.st.gl else { return };

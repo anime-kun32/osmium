@@ -14,7 +14,7 @@ mod view;
 use osm_render::window::{KeyCode as Key, MouseButton, Window};
 use osm_assets::{Resources, SkinLookup};
 use osm_beatmap::judge::{Input, Opts, Session};
-use osm_render::bindings::{DISABLE_MOUSE, OSM_LEFT, OSM_RIGHT, OSM_SMOKE, PAUSE, QUICK_RETRY, SKIP, VOLUME_DOWN, VOLUME_UP};
+use osm_render::bindings::{BOSS_KEY, DISABLE_MOUSE, FRAME_LIMITER, SCREENSHOT, OSM_LEFT, OSM_RIGHT, OSM_SMOKE, PAUSE, QUICK_RETRY, SKIP, VOLUME_DOWN, VOLUME_UP};
 use osm_render::{menu, notification::{self, Notifications}, options::{self, Options}, volume::{self, Volume}, Scene};
 use std::{cell::RefCell, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
 
@@ -60,6 +60,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     exiting: std::cell::Cell<bool>,
     /// wall ms the Exit transition started
     exit_at: std::cell::Cell<f64>,
+    /// Boss key: the master volume to restore and whether the window has been away since; `boss_pause`: the play should pause
+    boss: std::cell::Cell<Option<(i32, bool)>>, boss_pause: std::cell::Cell<bool>,
     /// the level only recovers while below this (100; the ranking screen: 50)
     music_cap: std::cell::Cell<f64>,
     /// last UI sound let through `ui_sound` (ms of `t0`)
@@ -286,6 +288,8 @@ impl Ctx<'_> {
         let (act, on_note) = self.notes.borrow_mut().update(now, mouse, !dialog && buttons & 3 != 0, win.get_size(), playing && self.playing.get() && !o.cfg.bool("PopupDuringGameplay", true), playing);
         // Music / master back to their defaults if 0
         if let Some(u) = act.as_deref().and_then(|a| a.strip_prefix("url:")) { open_url(u) }
+        // shortcut: opens the file's folder (stable on Windows also selects the file in Explorer)
+        if let Some(f) = act.as_deref().and_then(|a| a.strip_prefix("file:")) { if let Some(d) = Path::new(f).parent() { open_url(&d.to_string_lossy()) } }
         if act.as_deref() == Some("restore-volume") { for (i, d) in [(osm_audio::MUSIC, 80), (osm_audio::MASTER, 100)] { if osm_audio::VOLUME[i].load(Relaxed) == 0 { osm_audio::VOLUME[i].store(d, Relaxed) } } }
         let took = took || (on_note && !playing);
         // the osu!direct panel (over the screen, under the dialogs): a clicked row asks to cancel its download
@@ -553,10 +557,39 @@ impl Ctx<'_> {
         let (idle, watching) = if play { self.ripple_play.get() } else { (false, false) };
         let raw = c.bool("RawInput", false) && !watching && !exiting;
         win.set_input(osm_render::window::Input { raw, sens: c.num("MouseSpeed", 1.0) as f32, abs_to_window: c.bool("AbsoluteToOsuWindow", raw), confine, os_cursor: watching || exiting });
-        if !self.keybinds.borrow().active() && win.is_xna_pressed(o.binds.key(DISABLE_MOUSE)) {
+        // stable's global keys (before any screen or overlay; not while a screen fades out)
+        let global = !self.keybinds.borrow().active() && !self.fading_out();
+        if global && win.is_xna_pressed(o.binds.key(DISABLE_MOUSE)) {
             let off = !o.cfg.bool("MouseDisableButtons", false);
             o.cfg.set("MouseDisableButtons", if off { "1" } else { "0" }.into());
             self.notice.borrow_mut().show(&format!("Mouse buttons are {}.", if off { "disabled" } else { "enabled" }), 1000.0, now, cv.h as f32);
+        }
+        // ToggleFrameLimiter: VSync / Power Saving → Optimal → Unlimited → Power Saving
+        if global && win.is_xna_pressed(o.binds.key(FRAME_LIMITER)) {
+            let refresh = win.refresh_rate();
+            let (to, text) = match o.cfg.str("FrameSync") {
+                Some("VSync" | "PowerSaving") => ("Optimal", format!("Optimal ({}fps)", (refresh * 8.0).min(960.0))),
+                Some("Unlimited" | "Custom") => ("PowerSaving", format!("Power Saving ({}fps)", refresh * 2.0)),
+                _ => ("Unlimited", o.l("Options_Graphics_FrameLimiter_UnlimGreen")),
+            };
+            o.cfg.set("FrameSync", to.into());
+            let s = format!("{} {text}", o.l("Options_Graphics_FrameLimiter"));
+            self.notice.borrow_mut().show(&s, 1000.0, now, cv.h as f32);
+        }
+        // Screenshot (Shift: upload): taken from this frame once it is drawn
+        let shift = win.is_key_down(Key::ShiftLeft) || win.is_key_down(Key::ShiftRight);
+        let shot = (global && win.is_xna_pressed(o.binds.key(SCREENSHOT))).then_some(shift);
+        if global && win.is_xna_pressed(o.binds.key(BOSS_KEY)) && self.boss.get().is_none() {
+            // an unpaused play (not watched) pauses, the master volume goes to 0 until the window is back
+            if play && !self.paused.get() && !self.ripple_play.get().1 { self.boss_pause.set(true) }
+            self.boss.set(Some((osm_audio::VOLUME[osm_audio::MASTER].load(Relaxed), false)));
+            osm_audio::VOLUME[osm_audio::MASTER].store(0, Relaxed);
+            // shortcut: minimizes instead of hiding to a tray icon (no first-use balloon either); restored by bringing the window back
+            win.minimize();
+        }
+        if let Some((v, away)) = self.boss.get() {
+            let back = win.focused() && !win.minimized();
+            if away && back { osm_audio::VOLUME[osm_audio::MASTER].store(v, Relaxed); self.boss.set(None) } else if !back { self.boss.set(Some((v, true))) }
         }
         // cursor ripples: one per new press of the drawn cursor since the last frame, on the game clock.
         // Off in Play with Cinema or while the Player's cursor is idle.
@@ -645,7 +678,40 @@ impl Ctx<'_> {
             cv.cmds.push(osm_render::draw::Cmd::Bloom { mag: 0.004, alpha: (v.clamp(0.0, 100.0) / 100.0) as f32, redtint: 0.0, additive: false });
         }
         if let Some((mag, alpha)) = self.bloom.take() { cv.cmds.push(osm_render::draw::Cmd::Bloom { mag, alpha, redtint: 0.0, additive: true }) }
-        win.present(&cv);
+        match shot {
+            Some(upload) => { let rgb = win.present_captured(&cv); self.save_screenshot(&rgb, cv.w, cv.h, upload, now) }
+            None => win.present(&cv),
+        }
+    }
+
+    /// The shutter, then `Screenshots/screenshotNNN.<format>`, a notification (clicking it opens the folder) and cfg `ScreenshotId`.
+    /// Uploading (Shift) needs a login: it only says so, after writing the .jpg copy a PNG upload sends.
+    fn save_screenshot(&self, rgb: &[u8], w: usize, h: usize, upload: bool, now: f64) {
+        let (n, pan) = self.ui_voice("!shutter");
+        if let Some(s) = self.bank.named(n) { self.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan }]) }
+        let mut o = self.opts.borrow_mut();
+        let format = match o.cfg.str("ScreenshotFormat").map(str::to_lowercase).as_deref() { Some("png") => "Png", Some("bmp") => "Bmp", _ => "Jpg" };
+        let last = o.cfg.str("ScreenshotId").and_then(|v| v.parse().ok()).unwrap_or(0);
+        let dir = self.inst.join("Screenshots");
+        let saved = (|| {
+            std::fs::create_dir_all(&dir).ok()?;
+            let (path, id) = osm_render::screenshot::next_path(&dir, last, format);
+            std::fs::write(&path, osm_render::screenshot::encode(rgb, w, h, format == "Jpg")?).ok()?;
+            if upload {
+                if format != "Jpg" { std::fs::write(path.with_extension("jpg"), osm_render::screenshot::encode(rgb, w, h, true)?).ok()?; }
+                self.notes.borrow_mut().show_default(&o.l("Screenshot_LoginRequired"), now, h as f32);
+            }
+            Some((path, id))
+        })();
+        let mut notes = self.notes.borrow_mut();
+        match saved {
+            Some((path, id)) => {
+                o.cfg.set("ScreenshotId", id.to_string());
+                let p = path.display().to_string();
+                notes.show(&format!("Saved screenshot to {p}"), [138, 43, 226], 6000.0, Some(format!("file:{p}")), now, h as f32);
+            }
+            None => notes.show("Screnshot capture failed!", [255, 0, 0], 3000.0, None, now, h as f32),
+        }
     }
 }
 
@@ -702,7 +768,7 @@ fn main() {
     let fullscreen = nums.is_empty() && opts.cfg.bool("Fullscreen", true);
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), opts: RefCell::new(opts),
-        dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN),
+        dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(),
@@ -735,7 +801,7 @@ fn main() {
 const UI_SOUNDS: &[&str] = &["welcome", "seeya", "menuhit", "menuclick", "menuback", "heartbeat", "menu-play-click|menuhit", "menu-edit-click|menuhit", "menu-freeplay-click|menuhit", "menu-options-click|menuhit", "menu-exit-click|menuhit", "menu-back-click|menuback", "back-button-hover|menuclick", "back-button-click|menuback",
     "menu-multiplayer-click|menuhit", "menu-play-hover|menuclick", "menu-edit-hover|menuclick", "menu-options-hover|menuclick", "menu-exit-hover|menuclick",
     "menu-freeplay-hover|menuclick", "menu-multiplayer-hover|menuclick", "menu-back-hover|menuclick", "menu-direct-click|menuhit", "menu-direct-hover|menuclick", "pause-continue-hover", "pause-retry-hover", "pause-back-hover", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar",
-    "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak", "sectionpass", "sectionfail", "readys", "count3s", "count2s", "count1s", "gos", "count", "match-confirm"];
+    "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak", "sectionpass", "sectionfail", "readys", "count3s", "count2s", "count1s", "gos", "count", "match-confirm", "shutter"];
 
 /// The cfg's `Skin` folder under `Skins/`; "Default" or a missing folder = the built-in skin.
 /// No install given: the per-user data folder (Linux `$XDG_DATA_HOME/osmium` or `~/.local/share/osmium`, Windows `%LOCALAPPDATA%\osmium` (stable: `%LOCALAPPDATA%\osu!`),
@@ -2181,6 +2247,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let drawer_open = visual.as_ref().is_some_and(|v| v.is_open());
         // stable's break mode (also before the first object's approach and after the last object), and the lead-in before the audio
         let no_pause_wait = break_mode || t < 0 || replaying || generated;
+        // the boss key's pause request: the pause toggle without Esc's other uses (dropped before the audio starts, as in stable)
+        let boss = ctx.boss_pause.take() && started && !done && fail.is_none() && paused_at.is_none();
         if !pause.active() && !ctx.fading_out() {
             // Esc while failing: frequency 300, so the menu opens two ticks later
             if let Some(f) = fail.as_mut().filter(|_| esc) { f.freq = 300.0 }
@@ -2190,11 +2258,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // and the storyboard ended (its last command time − 500)
             // (Cinema goes back to song select)
             else if done && fail.is_none() && t >= session.t_end - 500 + 3000 && t >= sb.end - 500 { to_rank = !cinema; ctx.fade_out(true) }
-            else if esc && !no_pause_wait && last_pause.is_some_and(|p| (t as f64) - p < 1000.0) {
+            else if (esc || boss) && !no_pause_wait && last_pause.is_some_and(|p| (t as f64) - p < 1000.0) {
                 // a bottom-right notification (dark red, 100 ms per character)
                 let s = ctx.opts.borrow().l("Player_WaitBeforePausing");
                 ctx.notes.borrow_mut().show_default(&s, now, h as f32);
-            } else if esc && started {
+            } else if (esc || boss) && started {
                 // the music channel pauses (already paused during Easy's recovery), `pause-loop` starts
                 paused_at = Some(music_time(&engine).max(floor));
                 last_pause = paused_at;
