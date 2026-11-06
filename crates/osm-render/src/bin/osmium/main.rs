@@ -194,6 +194,8 @@ impl Ctx<'_> {
     fn faded(&self) -> bool { self.fade.get().1 == Fade::Done }
     fn fading_out(&self) -> bool { matches!(self.fade.get().1, Fade::Out | Fade::Done) }
 
+    // shortcut: always the `@2x` sprites; stable uses them only for windows >= 800 px high (or cfg HighResolution, not LowResolution) and
+    // reloads the skin when that flips — needs a sprite reload on resize, do that with the next resize work
     fn skin(&self) -> SkinLookup<'_> { SkinLookup { beatmap_dir: None, skin_dir: self.skin_dir.borrow().clone(), builtin: self.builtin, hires: true } }
     fn sprites(&self) -> Arc<osm_render::skinned::Sprites> { self.sprites.borrow().clone() }
 
