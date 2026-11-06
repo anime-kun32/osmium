@@ -2305,8 +2305,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 last_in = (hx, hy, 0, it);
             }
         }
-        // still recorded after a fail (judging stopped there) so the key overlay follows the keys like stable's, which polls the live input
-        if started && auto.is_none() && (!done || fail.is_some()) && ((x, y, keys) != (last_in.0, last_in.1, last_in.2) || t - last_in.3 >= 8) {
+        // still recorded after a fail or the end (judging stopped there) so the key overlay follows the keys like stable's, which polls the live input
+        if started && auto.is_none() && ((x, y, keys) != (last_in.0, last_in.1, last_in.2) || t - last_in.3 >= 8) {
             session.push(Input { t: t.max(last_in.3), x, y, keys });
             last_in = (x, y, keys, t.max(last_in.3));
         }
