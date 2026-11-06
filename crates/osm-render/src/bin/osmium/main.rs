@@ -1848,6 +1848,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     scene.key_overlay = (ctx.opts.borrow().cfg.bool("KeyOverlay", false) || replay.is_some() || mods & 0x800 != 0) && !cinema; // Cinema disposes it
     // Cinema hides the game cursor for the whole play (paused too): it fades out from here
     if cinema { scene.cursor_out = Some(ctx.t0.elapsed().as_secs_f64() * 1000.0) }
+    // replay mode (a replay or Auto) keeps the mod icons on screen
+    scene.mod_icons_stay = replay.is_some() || std::env::var_os("OSM_PLAY_AUTO").is_some() || mods & osm_render::modselect::AUTO != 0;
 
     // render thread: always draws the latest snapshot it was handed
     // (results, song time, fail-animation ticks, bloom renderer on, layer alphas, game clock + wall ms)
@@ -1896,6 +1898,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let board_ready_r = board_ready.clone();
     let load_done = Arc::new(AtomicBool::new(false));
     let load_done_r = load_done.clone();
+    // game-clock ms of the load completion (f64 bits, NaN until then): the mod icons start from it
+    let load_time = Arc::new(std::sync::atomic::AtomicU64::new(f64::NAN.to_bits()));
+    let load_time_r = load_time.clone();
     let sb_skin = osm_render::storyboard::SkinSprites { skin_dir: ctx.skin_dir.borrow().clone(), builtin: ctx.builtin, game_dir: ctx.inst.to_path_buf(), beatmap_skin_off: vs.skin_off };
     let (sb_r, bm_r, folder_r, skin_dir_r, border) = (sb.clone(), bm.clone(), folder.clone(), Some(sb_skin), ctx.skin().find("masking-border"));
     let scale_mode = match ctx.opts.borrow().cfg.str("ScaleMode") { Some("Letterbox" | "0") => 0, Some("WidescreenAlways" | "2") => 2, _ => 1 };
@@ -1948,6 +1953,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             scene.knob_scale = knob;
             bg.set_level(f64::from_bits(dim_r.load(Relaxed)), no_fun);
             bg.loaded = load_done_r.load(Relaxed);
+            scene.mod_icons_at = Some(f64::from_bits(load_time_r.load(Relaxed))).filter(|t| !t.is_nan()).or(Some(f64::INFINITY));
             if let Some(b) = bg.sb.as_mut() {
                 b.enabled = sb_on_r.load(Relaxed);
                 b.video_on = video_on_r.load(Relaxed);
@@ -2273,6 +2279,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             loaded_at = Some(now + if replaying || generated { 0.0 } else { rng().next_range(0, 600) as f64 });
             // stable's load completion: the storyboard takes over the background here, before the start jitter
             load_done.store(true, Relaxed);
+            load_time.store(now.to_bits(), Relaxed);
         }
         if !started && loaded_at.is_some_and(|at| now >= at) {
             started = true;

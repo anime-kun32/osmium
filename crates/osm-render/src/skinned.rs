@@ -204,6 +204,16 @@ fn hud_tween(hb: Option<(i32, i32)>, t: i32, dur: f32, hide: fn(f32) -> f32, sho
     if t < s { hide(p(h, t)) } else { hide(p(h, s)) * (1.0 - show(p(s, t))) }
 }
 
+/// Mod icon `dt` game-clock ms after its appearance (icon k appears k·500 ms after the load): (alpha, scale). Fade 0 -> 1 and scale
+/// 2 -> 1 (ease out) over 400 ms; outside replay mode a 1 -> 0 fade over 5000 ms from the same start takes over once the first ends
+/// (the first active fade wins), then the icon is gone.
+pub fn mod_icon_frame(dt: f64, stay: bool) -> Option<(f32, f32)> {
+    let x = (dt / 400.0).clamp(0.0, 1.0) as f32;
+    let scale = 2.0 - x * (2.0 - x);
+    if dt <= 400.0 { return Some((x, scale)) }
+    if stay { Some((1.0, 1.0)) } else if dt <= 5000.0 { Some((1.0 - (dt / 5000.0) as f32, 1.0)) } else { None }
+}
+
 /// Miss popup (`hit0`, single frame) `dt` ms after the miss: (alpha, scale, rotation): fade in 120, scale 2->1 over 120,
 /// rotation 0->r over 120 then r->2r (ease-in) until 1100, fade out [500,1100]. `r` is `NextSingle(-0.15, 0.15)` drawn at the miss.
 pub fn miss_frame(dt: i32, r: f32) -> (f32, f32, f32) {
@@ -1214,12 +1224,13 @@ impl Scene {
                 }
             }
         }
-        // mod icons (replay path): `selection-mod-<name>` centred at (num3 from the right edge, 94), num3 = 30 then += 50 per icon
-        // (leftward); DT hidden under NC, SD hidden under PF; depth-ordered; persistent in replays
+        // mod icons: `selection-mod-<name>` centred at (num3 from the right edge, 94), num3 = 30 then += 50 per icon
+        // (leftward); DT hidden under NC, SD hidden under PF; depth-ordered; animated by `mod_icon_frame` from the load
         let mut mx = 30.0;
-        for (bit, icon) in &sp.mod_icons {
-            if self.mods & bit == 0 || (*bit == 0x40 && self.mods & 0x200 != 0) || (*bit == 0x20 && self.mods & 0x4000 != 0) { continue }
-            blit(&mut cv, icon, (w as f32 / ratio - mx) * ratio, 94.0 * ratio, ratio, 0.625, (255, 255, 255), 1.0);
+        let icons_dt = self.mod_icons_at.zip(self.clock.as_ref()).map(|(at, c)| c.1 - at);
+        for (k, (_, icon)) in sp.mod_icons.iter().filter(|(bit, _)| !(self.mods & bit == 0 || (*bit == 0x40 && self.mods & 0x200 != 0) || (*bit == 0x20 && self.mods & 0x4000 != 0))).enumerate() {
+            let (a, sc) = match icons_dt { Some(dt) => mod_icon_frame(dt - 500.0 * k as f64, self.mod_icons_stay).unwrap_or((0.0, 1.0)), None => (1.0, 1.0) };
+            if a > 0.0 { blit(&mut cv, icon, (w as f32 / ratio - mx) * ratio, 94.0 * ratio, ratio, 0.625 * sc, (255, 255, 255), a * layer_a) }
             mx += 50.0;
         }
         // HUD score + accuracy, eased toward the real values (`score_display_at`): ctor — right-aligned at field right - 6, y 0, scale 0.96 * 0.625; accuracy below at 0.6x
@@ -1227,8 +1238,10 @@ impl Scene {
         let score = self.judged.score_display_at(t).round() as i64;
         let vw = w as f32 / ratio;
         let fixed = |s: &str| text_layout(&sp.font, s, true, sp.ini.overlap("ScoreOverlap") as f32);
-        hud_text_l(&mut cv, &fixed(&format!("{score:08}")), (vw - 6.0) * ratio, 0.0, ratio, 0.96 * 0.625, true, (255, 255, 255), 1.0);
-        hud_text_l(&mut cv, &fixed(&format!("{:05.2}%", self.judged.accuracy_display_at(t))), (vw - 6.0) * ratio, acc_y * ratio, ratio, 0.96 * 0.6 * 0.625, true, (255, 255, 255), 1.0);
+        // score, accuracy, combo, mod icons, the bar / pie and the break rank letter are in the Player's interface layer, which fades
+        // in from 0 at the start (`layer_a`)
+        hud_text_l(&mut cv, &fixed(&format!("{score:08}")), (vw - 6.0) * ratio, 0.0, ratio, 0.96 * 0.625, true, (255, 255, 255), layer_a);
+        hud_text_l(&mut cv, &fixed(&format!("{:05.2}%", self.judged.accuracy_display_at(t))), (vw - 6.0) * ratio, acc_y * ratio, ratio, 0.96 * 0.6 * 0.625, true, (255, 255, 255), layer_a);
         // combo counter: "Nx" at x=2 virtual, bottom at y=478.7 (measured; stable's origin maths gave 9 px above 472, which was too high), scale 1.28 (pops 1.28->1.4->1.28 over 100 ms on +1);
         // a second additive copy (origin x 3, i.e. shifted left) shrinks 2->1.28 while fading 0.6->0 over 300 ms
         let (combo, mut combo_a, since) = combo_display(&self.judged.events, |e| (e.t, e.combo), t);
@@ -1251,10 +1264,10 @@ impl Scene {
             let pop = if dt < 50.0 { 1.28 + 0.12 * dt / 50.0 } else if dt < 100.0 { 1.4 - 0.12 * (dt - 50.0) / 50.0 } else { 1.28 };
             // both sprites scale about their custom origin at (2, 472); measured on osu-screenshots/gameplay1.png: at scale 1.28 the glyph box bottom is 6.7 below it (478.7)
             let y = |sc: f32| (472.0 + 6.7 * sc / 1.28 - gh * 0.625 * sc) * ratio;
-            hud_text_l(&mut cv, &text_layout(&sp.combo_font, &txt, false, sp.ini.overlap("ComboOverlap") as f32), (2.0 + combo_dx) * ratio, y(pop), ratio, 0.625 * pop, false, (255, 255, 255), combo_a);
+            hud_text_l(&mut cv, &text_layout(&sp.combo_font, &txt, false, sp.ini.overlap("ComboOverlap") as f32), (2.0 + combo_dx) * ratio, y(pop), ratio, 0.625 * pop, false, (255, 255, 255), combo_a * layer_a);
             if dt < 300.0 {
                 let sc = 2.0 - 0.72 * dt / 300.0;
-                hud_text_add(&mut cv, sp, &txt, (2.0 - 3.0 * 0.625 * sc) * ratio, y(sc), ratio, 0.625 * sc, 0.6 * (1.0 - dt / 300.0));
+                hud_text_add(&mut cv, sp, &txt, (2.0 - 3.0 * 0.625 * sc) * ratio, y(sc), ratio, 0.625 * sc, 0.6 * (1.0 - dt / 300.0) * layer_a);
             }
         }
         self.draw_hit_error(&mut cv, sp, t, ratio, vw);
@@ -1295,7 +1308,7 @@ impl Scene {
             let (x, y) = ((vw - 6.0 - aw - 24.0 - if self.progress_bar == 1 { 28.0 } else { 0.0 }) * ratio, (acc_y + ah / 2.0) * ratio);
             let (a, ga, gs) = break_rank_frame(t - s, e - s);
             sprite(&mut cv, r, x, y, ratio, 0.625 * gs, 0.0, (255, 255, 255), ga, true);
-            blit(&mut cv, r, x, y, ratio, 0.625 * 0.8, (255, 255, 255), a);
+            blit(&mut cv, r, x, y, ratio, 0.625 * 0.8, (255, 255, 255), a * layer_a);
         }
         // warning arrows: fields 6 / 12 / 8 / 14 (each screen corner) at (80, 100) in, Centre, scale 1, the right pair
         // flipped; `play-warningarrow` is tinted red on new-style skins
@@ -1933,6 +1946,35 @@ mod cinema_tests {
         scene.clock = Some((super::GameClock::song_rate(0), 300.0));
         let cv = scene.draw_skinned(900, 640, 480, &sp);
         assert!(cv.cmds[cv.cursor.unwrap()..].iter().filter_map(alpha).all(|a| a == 0.0), "cursor hidden");
+    }
+
+    #[test]
+    fn mod_icons_pop_in_then_fade_out_outside_replays() {
+        use super::mod_icon_frame as f;
+        assert_eq!(f(-1.0, false), Some((0.0, 2.0)));
+        assert_eq!(f(200.0, false), Some((0.5, 1.25)));
+        assert_eq!(f(400.0, false), Some((1.0, 1.0)));
+        // the 5 s fade-out takes over: 1 − 401/5000
+        assert!((f(401.0, false).unwrap().0 - (1.0 - 401.0 / 5000.0)).abs() < 1e-6);
+        assert_eq!(f(5001.0, false), None);
+        assert_eq!(f(60000.0, true), Some((1.0, 1.0)), "replay mode keeps them");
+    }
+
+    #[test]
+    fn hud_follows_the_interface_layer_alpha() {
+        let res = osm_assets::builtin();
+        let b: Vec<&osm_assets::Resources> = res.iter().collect();
+        let sp = super::Sprites::load(&osm_assets::SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true }).unwrap();
+        let bm = osm_beatmap::parse("[Difficulty]\nApproachRate:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,1000,1,0\n");
+        // score / accuracy (top right) and combo (bottom left) at the start of the play
+        let visible = |hud: f32| {
+            let mut scene = Scene::new(&bm, 0x40);
+            scene.layers = (1.0, hud);
+            scene.draw_skinned(0, 640, 480, &sp).cmds.iter().filter(|c| matches!(c, Cmd::Sprite { cx, cy, alpha, .. }
+                if *alpha > 0.0 && ((*cx > 440.0 && *cy < 60.0) || (*cx < 200.0 && *cy > 420.0)))).count()
+        };
+        assert!(visible(1.0) > 0);
+        assert_eq!(visible(0.0), 0, "nothing of the HUD before the interface layer fades in");
     }
 
     #[test]
