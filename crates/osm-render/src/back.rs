@@ -2,7 +2,8 @@
 //! (field 12, BottomRight, (238,51,153); the upper one turns (187,17,119) on hover), FontAwesome chevron_circle_left 18 and "back" 15 (Aller Light from 20 pt, i.e. H ≥ 1024).
 //! Hover slides them out over 600 ms (OutElastic), leaving slides back over 600, a click over 400 (InOutBack); every slide and colour
 //! fade starts from where the sprites are at that moment, one frame in the past (stable's MoveTo/FadeColour).
-//! Hover sound `back-button-hover` else "menuclick", click `back-button-click` else "menuback" (no skin samples here: the fallbacks).
+//! Hover sound `back-button-hover` else "menuclick", click `back-button-click` else "menuback": the user skin's first of the two, else
+//! the first built-in one.
 //! With a skin `menu-back` (animation frames `menu-back-N`, skin or built-in; not for the options panel / key bindings) it is that animation
 //! instead: BottomLeft at (0, 480) of the 640 field, plus an additive copy on top (alpha 0.01 at first) that fades from its current
 //! alpha to 0.4 over 250 ms on hover (to 1/255 on leave); both loop one pass per second (or skin.ini AnimationFramerate) from the button's creation.
@@ -105,13 +106,14 @@ impl BackButton {
         let hov = x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
         if hov != self.hovered {
             self.hovered = hov;
-            if hov { sounds.push("menuclick") }
+            // shortcut: stable only plays it while the window is focused; needs the focus passed to every screen hosting the button
+            if hov { sounds.push("back-button-hover|menuclick") }
             self.set_expanded(hov, now, 600.0, Ease::OutElastic);
             self.glow.retarget(now, if hov { 0.4 } else { 1.0 / 255.0 }, now, now + 250.0, Ease::Linear);
         }
         let clicked = hov && pressed;
         if clicked {
-            sounds.push("menuback");
+            sounds.push("back-button-click|menuback");
             if self.anim.is_empty() { self.set_expanded(false, now, 400.0, Ease::InOutBack) }
         }
         // heartbeat (the chevron's per-frame hook): when the beat index changes the chevron jumps
