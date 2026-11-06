@@ -1016,7 +1016,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         .filter(|(s, _)| !voice(s) || ctx.opts.borrow().cfg.bool("MenuVoice", true))
         .filter_map(|(s, pan)| Some((if voice(s) { bank.builtin(s) } else { bank.named(s) }?, pan))).map(|(s, pan)| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan }).collect());
     // random track; the title screen plays songs from their start (only song select uses the preview point)
-    let mut idx = random_song(maps.len(), |_| false);
+    let mut idx = random_song(maps.len(), |r| !maps[r].audio);
     let mut loader = Loader::new();
     // the intro plays circles! from its start; the menu moves on to Songs/ when it ends
     // (MenuMusic off: no circles!, and no music at all until the cover lifts, when a random song starts)
@@ -1027,7 +1027,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let mut welcome = intro_start;
     let mut track = circles;
     let mut first_track_at = (intro && back_to.is_none() && !menu_music).then_some(f64::INFINITY);
-    if track.is_none() && first_track_at.is_none() { match &back_to { Some(p) => loader.request(p, true), None => if let Some(p) = maps.get(idx) { loader.request(p, false) } } }
+    if track.is_none() && first_track_at.is_none() { match &back_to { Some(p) => loader.request(p, true), None => if let Some(e) = maps.get(idx) { loader.request(&e.path, false) } } }
     let mut open_select = back_to.is_some();
     // osu!direct chosen: opens instead of song select once the menu faded out
     let (mut direct_next, mut open_direct) = (false, false);
@@ -1106,8 +1106,10 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         let cnow = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         if let Some(t) = m.tooltip() { ctx.tip.borrow_mut().set(Some(t), cnow) }
         let notice = |s: &str| ctx.notice.borrow_mut().show(s, 1000.0, cnow, h as f32);
-        // random track other than the current set (up to 100 tries)
-        let random = |cur: usize| random_song(maps.len(), |r| maps.len() >= 2 && maps.get(r).map(|p| p.parent()) == maps.get(cur).map(|p| p.parent()));
+        // random track: not the playing song's title, with its audio file (up to 100 re-rolls)
+        let cur_title = track.as_ref().map(|t| { let m = |k: &str| t.bm.metadata.get(k).cloned().unwrap_or_default();
+            menu::sort_title(&m("Artist"), &m("Title"), &t.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned())) });
+        let random = |_cur: usize| random_song(maps.len(), |r| cur_title.as_ref() == Some(&maps[r].sort_title) || !maps[r].audio);
         let mut next_track = None;
         use osm_render::music::Music;
         match action {
@@ -1170,7 +1172,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if let Some(n) = next_track {
             idx = n % maps.len().max(1);
             if let Some(mut e) = engine.take() { e.stop() }
-            if let Some(p) = maps.get(idx) { loader.request(p, false) }
+            if let Some(e) = maps.get(idx) { loader.request(&e.path, false) }
             (paused, user_stopped) = (false, false);
         }
         if let Some((t, at)) = loader.poll() {
@@ -1231,7 +1233,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             m.set_tip(menu_tip(ctx), t0.elapsed().as_secs_f64() * 1000.0);
             if let Some(t) = &track { m.now_playing(np(t), t0.elapsed().as_secs_f64() * 1000.0) }
             // Back: the menu continues with whatever the song select left playing
-            if let Some(t) = &track { idx = maps.iter().position(|p| p.parent() == t.path.parent()).unwrap_or(idx) }
+            if let Some(t) = &track { idx = maps.iter().position(|e| e.path == t.path).unwrap_or(idx) }
         }
         ctx.music_level(engine.as_ref());
         // outro: music volume follows (1 - p)^3, window opacity min(1, 3 - 3p)

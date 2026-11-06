@@ -37,12 +37,59 @@ pub enum Action { None, Solo, Exit, /// the osu!direct tab or D: open osu!direct
 /// The track playing behind the menu.
 pub struct Track { pub path: PathBuf, pub bm: Beatmap, pub music: Arc<osm_audio::Music>, pub preview_ms: f64 }
 
-/// One .osu per beatmap set folder.
-pub fn scan_maps(songs: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(songs).into_iter().flatten().flatten().filter(|e| e.path().is_dir())
-        .filter_map(|d| { let mut f: Vec<PathBuf> = std::fs::read_dir(d.path()).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "osu")).collect(); f.sort(); f.into_iter().next() }).collect();
-    v.sort();
+/// One difficulty of stable's beatmap list (`BeatmapManager.Beatmaps`), as the music player picks from it.
+pub struct SongEntry { pub path: PathBuf, pub sort_title: String, pub audio: bool }
+
+/// stable's `SortTitle`: "Artist - Title", else the title, else the .osu file name.
+pub fn sort_title(artist: &str, title: &str, file: &str) -> String {
+    if !artist.is_empty() { format!("{artist} - {title}") } else if !title.is_empty() { title.to_string() } else { file.to_string() }
+}
+
+/// Stable's beatmap list: every difficulty in osu!.db order (those whose .osu still exists), then the .osu files the db doesn't know,
+/// each inserted where `List.BinarySearch` by file name puts it (the list isn't sorted, so this is the search's own spot).
+pub fn scan_maps(songs: &Path) -> Vec<SongEntry> {
+    let db = songs.parent().and_then(|i| std::fs::read(i.join("osu!.db")).ok()).and_then(|b| osm_db::parse_osu_db(&b).ok());
+    let mut known = std::collections::HashSet::new();
+    let mut v: Vec<SongEntry> = db.iter().flat_map(|d| &d.beatmaps).filter_map(|e| {
+        let dir = songs.join(&e.folder);
+        let path = dir.join(&e.osu_file);
+        if !path.is_file() { return None }
+        known.insert((e.folder.to_lowercase(), e.osu_file.to_lowercase()));
+        Some(SongEntry { sort_title: sort_title(&e.artist, &e.title, &e.osu_file), audio: dir.join(&e.audio_file).is_file(), path })
+    }).collect();
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(songs).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    dirs.sort();
+    for d in dirs {
+        let folder = d.file_name().map_or(String::new(), |f| f.to_string_lossy().to_lowercase());
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "osu")).collect();
+        files.sort();
+        for path in files {
+            let file = path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned());
+            if known.contains(&(folder.clone(), file.to_lowercase())) { continue }
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let bm = osm_beatmap::parse(&osm_beatmap::decode(&bytes));
+            let m = |k: &str| bm.metadata.get(k).cloned().unwrap_or_default();
+            let audio = bm.general.get("AudioFilename").is_some_and(|a| d.join(a.trim()).is_file());
+            let at = binary_search_spot(&v, &file);
+            v.insert(at, SongEntry { sort_title: sort_title(&m("Artist"), &m("Title"), &file), audio, path });
+        }
+    }
     v
+}
+
+/// .NET `List.BinarySearch` insertion point (`~result`) by file name with the culture string compare; an equal name inserts at its match.
+fn binary_search_spot(v: &[SongEntry], file: &str) -> usize {
+    let name = |e: &SongEntry| e.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned());
+    let (mut lo, mut hi) = (0i64, v.len() as i64 - 1);
+    while lo <= hi {
+        let i = lo + ((hi - lo) >> 1);
+        match crate::select::cmp_text(&name(&v[i as usize]), file) {
+            std::cmp::Ordering::Equal => return i as usize,
+            std::cmp::Ordering::Less => lo = i + 1,
+            std::cmp::Ordering::Greater => hi = i - 1,
+        }
+    }
+    lo as usize
 }
 
 pub fn load_track(path: &Path) -> Option<Track> {
@@ -1116,6 +1163,23 @@ fn shade(cv: &mut Canvas, y0: usize, y1: usize, a: f32) { let w = cv.w as f32; c
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn music_list_is_every_difficulty_in_db_order() {
+        let e = |n: &str| SongEntry { path: PathBuf::from(n), sort_title: String::new(), audio: true };
+        // the search's own spot in an unsorted list: probes "m" (< n), "b" (< n), "y" (> n) → before "y"
+        let v = [e("z"), e("a"), e("m"), e("b"), e("y")];
+        assert_eq!(binary_search_spot(&v, "n"), 4);
+        assert_eq!(binary_search_spot(&v, "m"), 2);
+        assert_eq!(binary_search_spot(&[], "x"), 0);
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        let Some(db) = std::fs::read(inst.join("osu!.db")).ok().and_then(|b| osm_db::parse_osu_db(&b).ok()) else { return eprintln!("skip: no install") };
+        let maps = scan_maps(&inst.join("Songs"));
+        let in_db: Vec<PathBuf> = db.beatmaps.iter().map(|b| inst.join("Songs").join(&b.folder).join(&b.osu_file)).filter(|p| p.is_file()).collect();
+        // the db's maps keep their order; more than one per set
+        assert_eq!(maps.iter().map(|m| m.path.clone()).filter(|p| in_db.contains(p)).collect::<Vec<_>>(), in_db);
+        assert!(maps.len() > maps.iter().map(|m| m.path.parent()).collect::<std::collections::HashSet<_>>().len());
+    }
 
     #[test]
     fn skin_menu_background_replaces_the_builtin_one() {
