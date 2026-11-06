@@ -2150,6 +2150,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             engine = start_music(music.clone(), song_start);
         }
         let drawer_open = visual.as_ref().is_some_and(|v| v.is_open());
+        // stable's break mode (also before the first object's approach and after the last object), and the lead-in before the audio
+        let break_mode = !(span_from..=span_to).contains(&t) || bm.breaks.iter().any(|b| (b.0..=b.1).contains(&t));
+        let no_pause_wait = break_mode || t < 0 || replaying || generated;
         if !pause.active() && !ctx.fading_out() {
             // Esc while failing: frequency 300, so the menu opens two ticks later
             if let Some(f) = fail.as_mut().filter(|_| esc) { f.freq = 300.0 }
@@ -2158,7 +2161,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // and the storyboard ended (its last command time − 500)
             // (Cinema goes back to song select)
             else if done && fail.is_none() && t >= session.t_end - 500 + 3000 && t >= sb.end - 500 { to_rank = !cinema; ctx.fade_out(true) }
-            else if esc && last_pause.is_some_and(|p| (t as f64) - p < 1000.0) {
+            else if esc && !no_pause_wait && last_pause.is_some_and(|p| (t as f64) - p < 1000.0) {
                 // a bottom-right notification (dark red, 100 ms per character)
                 let s = ctx.opts.borrow().l("Player_WaitBeforePausing");
                 ctx.notes.borrow_mut().show_default(&s, now, h as f32);
@@ -2182,7 +2185,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Space, '\n'), (Key::Escape, '\x1b')] { if win.is_key_pressed(k) { keys.push(c) } }
             if taken.keys { keys.retain(|c| !"ud".contains(*c)) }
             // the pause menu takes no input under the open drawer
-            let (sounds, act) = pause.update(now, (mx, my), click, &keys, (w, h), !ctx.fading_out() && !drawer_open);
+            let instant = no_pause_wait || mods & (128 | 8192) != 0;
+            let (sounds, act) = pause.update(now, (mx, my), click, &keys, (w, h), !ctx.fading_out() && !drawer_open, instant);
             for s in sounds { play_ui(s) }
             use osm_render::pause::Action;
             match act {

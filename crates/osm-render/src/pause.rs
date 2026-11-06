@@ -8,7 +8,8 @@
 //! Enter / Space activates the selection (Continue without one), Esc continues.
 //! Continue: black + overlay FadeOut(800), buttons FadeOut(300); then the orange `cursor` (scale 1.2, at the mouse position of the pause) has to
 //! be clicked (radius 1.2·20/2 units, only once the black quad's fade ended) to resume, with a copy pulsing Scale 1.2→3 / Fade 1→0 over 1000 ms
-//! (additive, looping) and the `unpause` banner at the centre. Hover tints the cursor Orange→White over 200 ms.
+//! (additive, looping) and the `unpause` banner at the centre. Hover tints the cursor Orange→White over 200 ms. No cursor (play resumes when
+//! the fade ends) during a break or outside the gameplay span, in the lead-in, in replays and with Relax / Autopilot.
 //! Fail menu (with the failed flag): same black quad and Retry / Back, no overlay and no Continue; `fail-background`
 //! (depth 0.985, between the quad and the buttons) scaled to the full height (768 / its height) fades in over 600 ms. ↓ first selects Retry and the
 //! arrows only toggle Retry / Back; Enter without a selection does nothing; Esc goes back to song select (no click sound).
@@ -45,6 +46,8 @@ pub struct Pause {
     flashes: Vec<(usize, f32, f64)>,
     /// resume cursor in window px, its hover (hovered, since)
     at: (f32, f32), cur_hover: (bool, f64),
+    /// resume without the cursor click (break / before gameplay, lead-in, replays, Relax / Autopilot)
+    instant: bool,
     /// the fail menu's replay hint (text, bold font) and its lines rendered for a window height
     hint: Option<(String, fontdue::Font)>, hint_lines: std::cell::RefCell<Option<(usize, Vec<Arc<osm_assets::Image>>, f32)>>,
 }
@@ -60,7 +63,7 @@ impl Pause {
         let cursor = skin.find_in("cursor", osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         Self { overlay: get("pause-overlay"), fail_bg: get("fail-background"), failed: false, buttons: [get("pause-continue"), get("pause-retry"), get("pause-back")], arrow, cursor, unpause: get("unpause"),
             state: State::Hidden, since: f64::MIN, bg_from: 0.0, dim: if osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref()).new_style() { 0.8 } else { 0.95 },
-            hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN), hint: None, hint_lines: Default::default() }
+            hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN), instant: false, hint: None, hint_lines: Default::default() }
     }
 
     /// The game is frozen (paused or waiting for the resume click).
@@ -69,7 +72,7 @@ impl Pause {
     pub fn menu(&self) -> bool { self.state == State::Paused }
     /// Hovering the resume cursor (stable's tooltip: Player_ClickToResume), once the pause screen's 800 ms fade-out is over: like the click
     /// so the tooltip never shows over the fading menu.
-    pub fn resume_hovered(&self, now: f64) -> bool { self.state == State::Resuming && self.cur_hover.0 && now - self.since >= 800.0 }
+    pub fn resume_hovered(&self, now: f64) -> bool { self.state == State::Resuming && !self.instant && self.cur_hover.0 && now - self.since >= 800.0 }
 
     /// the black quad's alpha (0 when hidden)
     pub fn bg_alpha(&self, now: f64) -> f32 {
@@ -128,9 +131,11 @@ impl Pause {
     }
 
     /// One frame. `click`: a mouse button / game key went down this frame; `keys`: 'u' 'd' (arrows), '\n' (Enter / Space), '\x1b' (Esc).
-    /// `input`: false while the screen fades out after Retry / Back. Sounds: each entry plays its first sample found.
-    pub fn update(&mut self, now: f64, mouse: (f32, f32), click: bool, keys: &[char], size: (usize, usize), input: bool) -> (Vec<&'static [&'static str]>, Action) {
+    /// `input`: false while the screen fades out after Retry / Back. `instant` (read while paused): Continue needs no cursor click (it still
+    /// waits for the 800 ms fade-out). Sounds: each entry plays its first sample found.
+    pub fn update(&mut self, now: f64, mouse: (f32, f32), click: bool, keys: &[char], size: (usize, usize), input: bool, instant: bool) -> (Vec<&'static [&'static str]>, Action) {
         let mut sounds = vec![];
+        if self.state == State::Paused { self.instant = instant }
         self.flashes.retain(|f| now - f.2 < 400.0);
         match self.state {
             State::Hidden => (sounds, Action::None),
@@ -176,7 +181,7 @@ impl Pause {
                 let hov = (mouse.0 - self.at.0).powi(2) + (mouse.1 - self.at.1).powi(2) < r * r;
                 if hov != self.cur_hover.0 { self.cur_hover = (hov, now) }
                 if keys.contains(&'\x1b') { self.pause(now, mouse, size); return (sounds, Action::Pause) }
-                if input && hov && click && now - self.since >= 800.0 { self.state = State::Hidden; return (sounds, Action::Resume) }
+                if (self.instant || input && hov && click) && now - self.since >= 800.0 { self.state = State::Hidden; return (sounds, Action::Resume) }
                 (sounds, Action::None)
             }
         }
@@ -199,7 +204,7 @@ impl Pause {
         };
         // `unpause` (depth 0.9), the cursor (0.99) and its pulse (1) are in the playfield-layer sprite manager,
         // drawn under the whole pause screen: they show through as the black quad and buttons fade
-        if self.state == State::Resuming {
+        if self.state == State::Resuming && !self.instant {
             if let Some(u) = &self.unpause { quad(cv, u, w / 2.0, h / 2.0, 1.0, [1.0; 3], 1.0, false, false) }
             if let Some(c) = &self.cursor {
                 let k = prog(now, self.cur_hover.1, 200.0);
@@ -268,7 +273,7 @@ mod tests {
 
     fn bare() -> Pause {
         Pause { overlay: None, fail_bg: None, failed: false, buttons: [None, None, None], arrow: None, cursor: None, unpause: None, state: State::Hidden, since: f64::MIN, bg_from: 0.0, dim: 0.8,
-            hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN), hint: None, hint_lines: Default::default() }
+            hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN), instant: false, hint: None, hint_lines: Default::default() }
     }
 
     #[test]
@@ -276,16 +281,26 @@ mod tests {
         let (mut p, size) = (bare(), (640, 480));
         p.pause(0.0, (100.0, 100.0), size);
         // first ↑ selects Back (no sound), then ↓ wraps to Continue, ↓ Retry; Enter activates it
-        assert!(p.update(10.0, (0.0, 0.0), false, &['u'], size, true).0.is_empty());
-        p.update(20.0, (0.0, 0.0), false, &['d'], size, true);
-        p.update(30.0, (0.0, 0.0), false, &['d'], size, true);
-        assert_eq!(p.update(40.0, (0.0, 0.0), false, &['\n'], size, true).1, Action::Retry);
+        assert!(p.update(10.0, (0.0, 0.0), false, &['u'], size, true, false).0.is_empty());
+        p.update(20.0, (0.0, 0.0), false, &['d'], size, true, false);
+        p.update(30.0, (0.0, 0.0), false, &['d'], size, true, false);
+        assert_eq!(p.update(40.0, (0.0, 0.0), false, &['\n'], size, true, false).1, Action::Retry);
         // Esc continues; the resume click needs the cursor and the 800 ms fade
-        assert_eq!(p.update(50.0, (0.0, 0.0), false, &['\x1b'], size, true).1, Action::Continue);
-        assert_eq!(p.update(100.0, (100.0, 100.0), true, &[], size, true).1, Action::None);
-        assert_eq!(p.update(900.0, (300.0, 300.0), true, &[], size, true).1, Action::None);
-        assert_eq!(p.update(900.0, (105.0, 100.0), true, &[], size, true).1, Action::Resume);
+        assert_eq!(p.update(50.0, (0.0, 0.0), false, &['\x1b'], size, true, false).1, Action::Continue);
+        assert_eq!(p.update(100.0, (100.0, 100.0), true, &[], size, true, false).1, Action::None);
+        assert_eq!(p.update(900.0, (300.0, 300.0), true, &[], size, true, false).1, Action::None);
+        assert_eq!(p.update(900.0, (105.0, 100.0), true, &[], size, true, false).1, Action::Resume);
         assert!(!p.active());
+    }
+
+    #[test]
+    fn instant_resume_skips_the_cursor() {
+        let (mut p, size) = (bare(), (640, 480));
+        p.pause(0.0, (100.0, 100.0), size);
+        assert_eq!(p.update(10.0, (0.0, 0.0), false, &['\x1b'], size, true, true).1, Action::Continue);
+        assert_eq!(p.update(500.0, (0.0, 0.0), false, &[], size, true, false).1, Action::None);
+        assert!(!p.resume_hovered(500.0));
+        assert_eq!(p.update(810.0, (0.0, 0.0), false, &[], size, true, false).1, Action::Resume);
     }
 
     #[test]
@@ -293,14 +308,14 @@ mod tests {
         let (mut p, size) = (bare(), (640, 480));
         p.fail(0.0, "Press F1 to view replay", &[]);
         // Enter without a selection does nothing; ↓ selects Retry, ↓ / ↑ toggle Retry and Back
-        assert_eq!(p.update(10.0, (0.0, 0.0), false, &['\n'], size, true).1, Action::None);
-        p.update(20.0, (0.0, 0.0), false, &['d'], size, true);
+        assert_eq!(p.update(10.0, (0.0, 0.0), false, &['\n'], size, true, false).1, Action::None);
+        p.update(20.0, (0.0, 0.0), false, &['d'], size, true, false);
         assert_eq!(p.sel.unwrap().0, 1);
-        p.update(30.0, (0.0, 0.0), false, &['d'], size, true);
+        p.update(30.0, (0.0, 0.0), false, &['d'], size, true, false);
         assert_eq!(p.sel.unwrap().0, 2);
-        p.update(40.0, (0.0, 0.0), false, &['u'], size, true);
+        p.update(40.0, (0.0, 0.0), false, &['u'], size, true, false);
         assert_eq!(p.sel.unwrap().0, 1);
-        assert_eq!(p.update(50.0, (0.0, 0.0), false, &['\n'], size, true).1, Action::Retry);
-        assert_eq!(p.update(60.0, (0.0, 0.0), false, &['\x1b'], size, true).1, Action::Back);
+        assert_eq!(p.update(50.0, (0.0, 0.0), false, &['\n'], size, true, false).1, Action::Retry);
+        assert_eq!(p.update(60.0, (0.0, 0.0), false, &['\x1b'], size, true, false).1, Action::Back);
     }
 }
