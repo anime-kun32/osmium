@@ -1684,11 +1684,12 @@ impl SongSelect {
         let mode_icon = k.1.is_some() && mode != 0;
         let rank = if k.1.is_some() { self.tex.ranks.get(&grade).cloned() } else { None };
         let shift = 5.0 + if mode_icon || rank.is_some() { 20.0 } else { 3.0 };
-        if mode_icon { if let Some(sp) = self.tex.modes.get(mode as usize).cloned().flatten() { put(cv, &sp, x + 5.0 + num2 + 1.0, y - 13.0, (0.0, 0.5), 0.8, WHITE, fade, r) } }
-        if let Some(sp) = rank { put(cv, &sp, x + 5.0 + num2 - 1.0, y + if mode_icon { 14.0 } else { 0.0 }, (0.0, 0.5), 1.0, WHITE, fade, r) }
         // text: skin.ini colours, no contrast check; on expanded, unselected difficulties title and artist are at alpha 50
         let (active, inactive) = self.tex.text;
         let (tc, faded) = if selected { (active, 1.0) } else if k.1.is_some() { (inactive, 50.0 / 255.0) } else { (inactive, 1.0) };
+        // the mode icon is tinted with the text colour like the difficulty name (never faded)
+        if mode_icon { if let Some(sp) = self.tex.modes.get(mode as usize).cloned().flatten() { put(cv, &sp, x + 5.0 + num2 + 1.0, y - 13.0, (0.0, 0.5), 0.8, tc, fade, r) } }
+        if let Some(sp) = rank { put(cv, &sp, x + 5.0 + num2 - 1.0, y + if mode_icon { 14.0 } else { 0.0 }, (0.0, 0.5), 1.0, WHITE, fade, r) }
         self.text(cv, &title, 16.0, false, x + num2 + shift, y - 16.0, (0.0, 0.5), tc, fade * faded);
         self.text(cv, &by, 12.0, false, x + num2 + 1.0 + shift, y - 4.0, (0.0, 0.5), tc, fade * faded);
         if k.1.is_some() {
