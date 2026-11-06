@@ -19,9 +19,20 @@ pub struct Seasonal {
 
 pub enum Event { None, ListIn, Loaded(Option<Image>) }
 
+/// The cfg's `SeasonalBackgrounds` read like stable's lenient enum setting: a number is the enum value (0 Sometimes, 1 Never,
+/// 2 Always, anything else neither), else a name in any case, else the default Sometimes. True for Sometimes / Always.
+pub fn shows(mode: &str) -> bool {
+    let m = mode.trim();
+    match m.parse::<i32>() {
+        Ok(n) => n == 0 || n == 2,
+        Err(_) => !m.eq_ignore_ascii_case("never"),
+    }
+}
+
 impl Seasonal {
-    /// "Sometimes" and "Always" behave the same in the client (the server picks what to serve)
-    pub fn enabled(&self, mode: &str) -> bool { !self.failed && mode != "Never" }
+    /// stable's `ShowSeasonal`: "Sometimes" and "Always" behave the same in the client (the server picks what to serve); off once the
+    /// list request failed this session
+    pub fn enabled(&self, mode: &str) -> bool { !self.failed && shows(mode) }
 
     /// The list is in; otherwise starts the request unless one runs.
     pub fn ready(&mut self) -> bool {
@@ -114,6 +125,9 @@ mod tests {
         assert!(parse_list("<html>").is_none());
         // md5("") = d41d8cd9…
         assert_eq!(cache_path(Path::new("bg"), ""), Path::new("bg/online_background_d41d8cd98f00b204e9800998ecf8427e.jpg"));
+        // stable's lenient enum read: numbers, any case, unknown names = Sometimes
+        assert!(shows("Sometimes") && shows("ALWAYS") && shows("2") && shows("0") && shows("bogus") && shows(""));
+        assert!(!shows("Never") && !shows("never") && !shows("1") && !shows("5"));
     }
 
     /// network: `cargo test -p osm-render --features window --bin osmium -- --ignored seasonal_live`

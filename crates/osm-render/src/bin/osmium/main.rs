@@ -724,6 +724,8 @@ fn main() {
         }
     }
     ctx.finish_import();
+    // stable's exit: without seasonal backgrounds (Never, or the list failed this session) their cache folder is deleted
+    if !ctx.seasonal.borrow().enabled(ctx.opts.borrow().cfg.str("SeasonalBackgrounds").unwrap_or("Sometimes")) { let _ = std::fs::remove_dir_all(ctx.inst.join("Data").join("bg")); }
     let saved = ctx.opts.borrow().save();
     if let Err(e) = saved { eprintln!("saving the cfg: {e}") }
 }
