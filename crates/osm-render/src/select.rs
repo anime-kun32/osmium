@@ -508,8 +508,10 @@ pub struct SongSelect {
     /// leaderboard refresh: the selected difficulty changed at `lb_at`
     lb_at: f64, lb_for: (usize, usize),
     /// Random's roll, while it runs; the maps selected before each roll (last 20); Shift held (set by
-    /// the caller); the last sound (they are dropped within 50 ms of the previous one)
-    roll: Option<Roll>, history: Vec<(usize, usize)>, pub shift: bool, click_at: f64,
+    /// the caller). The carousel's "menuclick"s (hover, keyboard cursor, roll) are stable's UI sound call: the caller plays them through
+    /// its shared gate (dropped within 50 ms of the last UI sound, or while the window is inactive)
+    roll: Option<Roll>, history: Vec<(usize, usize)>, pub shift: bool, /// the panel the hover sound last played for
+    hover_ix: Option<Key>,
     user: crate::menu::UserPanel,
     /// Play started: wall ms and the big mode icon's alpha then; the screen only draws its outro from here
     started: Option<(f64, f32)>,
@@ -592,7 +594,7 @@ impl SongSelect {
             scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
-            vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, roll: None, history: vec![], shift: false, click_at: f64::MIN,
+            vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, roll: None, history: vec![], shift: false, hover_ix: None,
             // the user panel sits right of the options button (x after the buttons + 96, y 429). The panel was built by the
             // title screen, and moving it puts `user-bg` (not the (−4, −4)-offset origin) at the new spot, so
             // everything sits 4 units right/down of a fresh panel: the box reaches the bottom edge
@@ -669,7 +671,7 @@ impl SongSelect {
             (sets, heads)
         };
         (self.sets, self.groups, self.group_at, self.group_open) = (sets, heads, None, false);
-        (self.roll, self.cursor, self.hovered) = (None, None, None);
+        (self.roll, self.cursor, self.hovered, self.hover_ix) = (None, None, None, None);
         self.sel = keep.as_ref().and_then(|p| self.locate(p, None)).unwrap_or((0, 0));
         if keep.is_some() && keep == self.selected().map(|d| d.path.clone()) { self.lb_for = self.sel }
         self.history = hist.iter().filter_map(|p| self.locate(p, None)).collect();
@@ -842,11 +844,6 @@ impl SongSelect {
     /// Random's roll is running (no beatmap-change effects meanwhile).
     pub fn rolling(&self) -> bool { self.roll.is_some() }
 
-    /// A UI sound, dropped within 50 ms of the previous one unless `force`d (its volume argument is ignored).
-    fn click(&mut self, now: f64, name: &'static str, force: bool, sounds: &mut Vec<&'static str>) {
-        if force || now - self.click_at > 50.0 { self.click_at = now; sounds.push(name) }
-    }
-
     /// Random / F2: with Shift, stop a roll and go back to the map before the last random;
     /// else stop a running roll, or start one (`roll`: the Random button) / select a random difficulty at once (F2, per the user);
     /// then "click-short-confirm" (forced).
@@ -863,7 +860,7 @@ impl SongSelect {
                 self.select(to, sounds, action);
             }
         }
-        self.click(now, "click-short-confirm", true, sounds);
+        sounds.push("click-short-confirm");
     }
 
     /// Random roll start (needs 2+ difficulties and 2+ sets): the map is pushed to the history, the beatmap cleared (default
@@ -879,19 +876,19 @@ impl SongSelect {
         let (mut sp, mut left) = (0.0001f32, 0u32);
         loop { sp *= 1.6; if sp > osm_beatmap::random::shared().next_range(20, 50) as f32 { break } left += 1 }
         self.roll = Some(Roll { speed: 0.0001, count: 0, clock: now, t0: now, at: self.sel, info: self.sel, cleared: true, left });
-        self.roll_to(now, (start, self.first_shown(start)), sounds);
+        self.roll_to((start, self.first_shown(start)), sounds);
     }
 
     /// The roll reaches set `to.0` (`to` = its first visible difficulty). In the expanded set that difficulty is
     /// selected outright (silent while rolling, its background loads); a collapsed set's head gets the keyboard cursor with a
     /// "menuclick". Nothing opens until the roll stops.
-    fn roll_to(&mut self, now: f64, to: (usize, usize), sounds: &mut Vec<&'static str>) {
+    fn roll_to(&mut self, to: (usize, usize), sounds: &mut Vec<&'static str>) {
         self.follow = true;
         let expanded = to.0 == self.sel.0;
         if let Some(r) = self.roll.as_mut() { r.at = to; r.cleared &= !expanded }
         if expanded { self.cursor = None; self.sel = to; return }
         self.cursor = Some((to.0, None));
-        self.click(now, "menuclick", false, sounds);
+        sounds.push("menuclick");
     }
 
     /// Every song-select update (120/s at 60 Hz, NOTES "Mode change"): once more updates than `speed` passed, a "menuclick",
@@ -910,9 +907,9 @@ impl SongSelect {
             let order = self.order();
             if order.iter().all(|o| o.0 == order[0].0) { return self.stop_roll(now, sounds, action) }
             let next = order.iter().position(|&o| o.0 > at.0).map_or(order[0].0, |i| order[i].0);
-            self.click(now, "menuclick", false, sounds);
+            sounds.push("menuclick");
             if stop { return self.stop_roll(now, sounds, action) }
-            self.roll_to(now, (next, self.first_shown(next)), sounds);
+            self.roll_to((next, self.first_shown(next)), sounds);
         }
     }
 
@@ -1304,15 +1301,18 @@ impl SongSelect {
         let over = if self.drag.is_some_and(|d| d.2) || right || chrome { None } else {
             rows.iter().rev().copied().find(|k| self.panels.get(&self.pk(*k)).is_some_and(|p| m.0 >= p.x && m.0 < p.x + pw && (m.1 - (p.y - self.scroll as f32)).abs() < ph / 2.0))
         };
-        if over != self.hovered {
-            if let Some(k) = over {
-                sounds.push("menuclick");
-                let c = self.colour(k);
-                let pk = self.pk(k);
-                if let Some(p) = self.panels.get_mut(&pk) { p.col = (lighten(c, 0.3), c, now, 1000.0) }
-            }
-            self.hovered = over;
+        // stable's hover index (sound + flash) only moves to a panel that has fully faded in (a still-appearing one plays its sound
+        // once it has); nothing hovered resets it, except while drag-scrolling
+        let ready = over.filter(|k| self.panels.get(&self.pk(*k)).is_some_and(|p| now - p.born >= 200.0));
+        if let Some(k) = ready.filter(|k| Some(*k) != self.hover_ix) {
+            sounds.push("menuclick");
+            let c = self.colour(k);
+            let pk = self.pk(k);
+            if let Some(p) = self.panels.get_mut(&pk) { p.col = (lighten(c, 0.3), c, now, 1000.0) }
+            self.hover_ix = Some(k);
         }
+        if over.is_none() && !(self.drag.is_some_and(|d| d.2) || right) { self.hover_ix = None }
+        self.hovered = over;
         if press_down { self.down = over }
         let hov_i = over.and_then(|k| rows.iter().position(|&r| r == k));
         // panel targets and easing: x 0.95^frames, y 0.875^frames
@@ -2242,8 +2242,8 @@ mod tests {
         // the stop selects (and so expands) the first difficulty of the set the roll was on
         assert_eq!(Some(s.sel), last_at);
         assert_eq!(s.sel.1, s.first_shown(s.sel.0));
-        // ~110 updates of steps, the clicks throttled to one per 50 ms
-        assert!((5..=25).contains(&clicks), "{clicks} clicks");
+        // ~110 updates of steps, one click each (the shared UI-sound gate drops those within 50 ms of the last when played)
+        assert!((20..=200).contains(&clicks), "{clicks} clicks");
         assert!(snd.contains(&"!select-expand") && act == Action::Preview && s.cursor.is_none());
         assert!((s.flash(t) - 0.1).abs() < 1e-6);
         // Esc stops a roll instead of leaving
@@ -2460,6 +2460,32 @@ mod tests {
         s.leaving = true;
         for i in 3..10 { assert_eq!(s.update(i as f64 * 16.0, on, i & 1, 0.0, &[], size, false).1, Action::None) }
         assert!(s.back.hovered && s.back.slide_ms() > 400.0);
+    }
+
+    #[test]
+    fn hover_sound_waits_for_the_panel_to_appear_and_plays_once() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut s = SongSelect::new(scan(&inst, "Title"), &skin, &b, 0).unwrap();
+        let size = (1280, 720);
+        let mut t = 0.0;
+        // settle the carousel away from the mouse, then find a panel's spot
+        for _ in 0..120 { t += 16.0; s.update(t, (0.0, 0.0), 0, 0.0, &[], size, false); }
+        let k = s.sel;
+        let pk = s.pk((k.0, Some(k.1)));
+        // panel coordinates are virtual (480 high): window px = × 720 / 480
+        let (px, py) = { let p = &s.panels[&pk]; ((p.x + 40.0) * 1.5, (p.y - s.scroll as f32) * 1.5) };
+        let clicks = |snd: &[&str]| snd.iter().filter(|n| **n == "menuclick").count();
+        // freshly (re)appeared: no sound yet
+        s.panels.get_mut(&pk).unwrap().born = t;
+        t += 16.0;
+        assert_eq!(clicks(&s.update(t, (px, py), 0, 0.0, &[], size, false).0), 0, "still fading in");
+        let mut n = 0;
+        for _ in 0..30 { t += 16.0; n += clicks(&s.update(t, (px, py), 0, 0.0, &[], size, false).0) }
+        assert_eq!(n, 1, "once it has appeared, once");
     }
 
     #[test]

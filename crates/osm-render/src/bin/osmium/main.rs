@@ -1556,6 +1556,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         sel.shift = win.is_key_down(Key::ShiftLeft) || win.is_key_down(Key::ShiftRight);
         sel.leaving = leaving.is_some();
         let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel || leaving.is_some() { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse);
+        // the carousel's menuclicks (hover, keyboard cursor, roll) are stable's UI sound call: one shared 50 ms gate, none while inactive
+        let sounds: Vec<&str> = sounds.into_iter().filter(|s| *s != "menuclick" || ctx.ui_sound()).collect();
         lap.push(("update", f0.elapsed()));
         let dt = if last_now.is_nan() { 0.0 } else { now - last_now };
         last_now = now;
