@@ -135,7 +135,9 @@ impl Board {
         let mut groups: [Vec<usize>; 3] = Default::default();
         for (i, s) in sb.sprites.iter().enumerate() { groups[match s.layer { Layer::Background => 0, Layer::Overlay => 2, _ => 1 }].push(i) }
         for g in &mut groups { g.sort_by(|&a, &b| sb.sprites[a].depth.total_cmp(&sb.sprites[b].depth)) }
-        let video = sb.videos.first().filter(|_| video).and_then(|v| Some(VideoSprite { video: Video::open(&find_ci(dir, &v.path)?)?, start: v.start, offset: v.offset }));
+        let mut video = sb.videos.first().filter(|_| video).and_then(|v| Some(VideoSprite { video: Video::open(&find_ci(dir, &v.path)?)?, start: v.start, offset: v.offset }));
+        // the first frame now (on the loading thread), so a skip into the video shows it while the decoder seeks
+        if let Some(v) = video.as_mut() { v.video.prime(2000) }
         let border = border.map(|f| { let s = f.scale as f32; (Arc::new(f.img), s) });
         Self { sb, tex, groups, video, border, alpha: 0.0, last: None, enabled: true, video_on: true, passing: true, pass_seen: false, seen: 0, sched: osm_audio::Scheduler::new(bm), nobank: osm_audio::Bank::new(None, None, &[]) }
     }

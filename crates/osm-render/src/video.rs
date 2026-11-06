@@ -1,6 +1,7 @@
 //! Beatmap video decoding. Stable decodes with its own ffmpeg wrapper and re-seeks when the decoder
 //! drifts more than 250 ms × playback rate from the song. Here an `ffmpeg` child pipes raw RGBA frames
-//! from a seek point; a thread keeps a few decoded frames ahead and a seek respawns the child.
+//! from a seek point; a thread keeps a few decoded frames ahead and a seek respawns the child. Like stable's texture, the last frame
+//! stays on screen until a seek's first frame arrives, and the first frame is decoded at load (stable's decoder runs from the start).
 use osm_assets::Image;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -14,8 +15,10 @@ pub struct Video {
     pub rate: f64,
     /// decoder, its frames, ms of its first frame, frames taken
     dec: Option<(Child, mpsc::Receiver<Arc<Image>>, f64, u64)>,
-    /// the frame on screen and its video time
+    /// the decoder's current frame and its video time
     cur: Option<(f64, Arc<Image>)>,
+    /// the frame on screen: the last one decoded, kept across seeks
+    shown: Option<Arc<Image>>,
 }
 
 /// Width / height / frame rate / duration (ms) of the first video stream, via `ffprobe`.
@@ -32,7 +35,7 @@ fn probe(path: &Path) -> Option<(u32, u32, f64, f64)> {
 impl Video {
     pub fn open(path: &Path) -> Option<Self> {
         let (w, h, fps, duration) = probe(path)?;
-        Some(Self { path: path.to_path_buf(), w, h, fps, duration, rate: 1.0, dec: None, cur: None })
+        Some(Self { path: path.to_path_buf(), w, h, fps, duration, rate: 1.0, dec: None, cur: None, shown: None })
     }
 
     fn spawn(&mut self, at_ms: f64) {
@@ -65,10 +68,36 @@ impl Video {
             self.cur = Some((next(d), img));
             d.3 += 1;
         }
-        self.cur.as_ref().map(|c| c.1.clone())
+        if let Some(c) = &self.cur { self.shown = Some(c.1.clone()) }
+        self.shown.clone()
+    }
+
+    /// Decodes the first frame now (waiting up to `wait_ms`), so a jump into the video (an intro skip) has a frame to show while the
+    /// decoder seeks.
+    pub fn prime(&mut self, wait_ms: u64) {
+        self.spawn(0.0);
+        let Some(d) = self.dec.as_mut() else { return };
+        if let Ok(img) = d.1.recv_timeout(std::time::Duration::from_millis(wait_ms)) {
+            self.cur = Some((d.2, img.clone()));
+            d.3 += 1;
+            self.shown = Some(img);
+        }
     }
 }
 
 impl Drop for Video {
     fn drop(&mut self) { if let Some((mut c, ..)) = self.dec.take() { let _ = c.kill(); let _ = c.wait(); } }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_jump_keeps_a_frame_on_screen_while_seeking() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)/Songs/1388906 Raphlesia & BilliumMoto - My Love");
+        let Some(p) = std::fs::read_dir(&dir).ok().and_then(|r| r.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "mp4"))) else { return eprintln!("skip: no video") };
+        let Some(mut v) = super::Video::open(&p) else { return eprintln!("skip: no ffprobe") };
+        v.prime(5000);
+        // a skip 60 s in: the decoder respawns there, the first frame stays up meanwhile
+        assert!(v.frame(60000.0).is_some());
+    }
 }
