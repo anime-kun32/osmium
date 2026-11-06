@@ -88,7 +88,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     watch: osm_assets::import::Watch, import_pending: std::cell::Cell<bool>, reimport: std::cell::Cell<bool>,
     /// F5's full process; the changed folders to read again; bumped when the library
     /// changed (the menu reloads its track list and count); a dropped skin leaves gameplay / ranking for the menu
-    full_import: std::cell::Cell<bool>, changed: RefCell<Vec<PathBuf>>, library_gen: std::cell::Cell<u32>, /// `menu-background-N` index, 0 = not picked yet (stable keeps it for the session)
+    full_import: std::cell::Cell<bool>, changed: RefCell<Vec<PathBuf>>, /// the last map an import added, selected when song select opens next
+    last_added: RefCell<Option<PathBuf>>, library_gen: std::cell::Cell<u32>, /// `menu-background-N` index, 0 = not picked yet (stable keeps it for the session)
     menu_bg: std::cell::Cell<u32>, seasonal: RefCell<seasonal::Seasonal>, to_menu: std::cell::Cell<bool>,
     /// the running import (`start_import`)
     import_job: RefCell<Option<ImportJob>>,
@@ -771,7 +772,7 @@ fn main() {
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
-        full_import: Default::default(), changed: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(),
+        full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, &builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
@@ -859,7 +860,8 @@ enum Goto { Stay, Select, Menu }
 enum Screen { Menu, Select, Play, Rank }
 
 /// A running import (on its thread): status lines, the full-process question, failures, the new library.
-enum ImportMsg { Line(String), Ask, Failures(Vec<osm_assets::import::Failure>), Done(Vec<Vec<osm_render::select::Diff>>) }
+enum ImportMsg { Line(String), Ask, Failures(Vec<osm_assets::import::Failure>), /// the new library and its last-added map
+    Done(Vec<Vec<osm_render::select::Diff>>, Option<PathBuf>) }
 struct ImportJob { rx: mpsc::Receiver<ImportMsg>, ans: Option<mpsc::Sender<bool>>, asked: bool, worker: std::thread::JoinHandle<()> }
 
 impl Ctx<'_> {
@@ -900,8 +902,9 @@ impl Ctx<'_> {
             for d in imported.into_iter().flatten() { if !changed.contains(&d) { changed.push(d) } }
             if full && old.iter().map(Vec::len).sum::<usize>() > 1000 {
                 let _ = tx.send(ImportMsg::Ask);
-                if !ans_rx.recv().unwrap_or(false) { let _ = tx.send(ImportMsg::Done(old)); return }
+                if !ans_rx.recv().unwrap_or(false) { let _ = tx.send(ImportMsg::Done(old, None)); return }
             }
+            let before: std::collections::HashSet<PathBuf> = old.iter().flatten().map(|d| d.path.clone()).collect();
             let mut sets = old;
             if !changed.is_empty() {
                 line(l("BeatmapManager_LoadingNewFilesOnly"));
@@ -914,7 +917,8 @@ impl Ctx<'_> {
                 if removed > 0 { line(l("BeatmapManager_RemoveMissingMaps").replace("{0}", &removed.to_string())) }
                 line(l("BeatmapManager_LoadedMaps").replace("{0}", &sets.iter().map(Vec::len).sum::<usize>().to_string()));
             }
-            let _ = tx.send(ImportMsg::Done(sets));
+            let last = osm_render::select::last_added(&before, &sets, &changed);
+            let _ = tx.send(ImportMsg::Done(sets, last));
         });
         *self.import_job.borrow_mut() = Some(ImportJob { rx, ans: Some(ans_tx), asked: false, worker });
     }
@@ -936,7 +940,7 @@ impl Ctx<'_> {
                     self.dialogs.borrow_mut().show(Dialog::new(o.l("BeatmapImport_FullProcess")).opt(o.l("General_Confirm"), YELLOW_GREEN, Some("full-process")).opt(o.l("General_Cancel"), ORANGE_RED, None));
                     j.asked = true;
                 }
-                ImportMsg::Done(sets) => done = Some(sets),
+                ImportMsg::Done(sets, last) => { if last.is_some() { *self.last_added.borrow_mut() = last } done = Some(sets) }
             }
         }
         // the dialog closing any other way than Confirm is a no
@@ -1453,8 +1457,11 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         let s = sets.iter().position(|d| if k < d.len() { true } else { k -= d.len(); false }).unwrap_or(0);
         (s, k.min(sets[s].len().saturating_sub(1)))
     });
+    // a map the last import added takes over (stable's song select ctor, consumed there)
+    let added = ctx.last_added.take().filter(|p| sets.iter().flatten().any(|d| &d.path == p));
+    let pick = if added.is_some() { None } else { pick };
     let start = pick.map(|p| p.0).or(playing).unwrap_or(0);
-    let want = pick.map(|p| sets[p.0][p.1].path.clone()).or(cur);
+    let want = added.clone().or_else(|| pick.map(|p| sets[p.0][p.1].path.clone())).or(cur.clone());
     let empty = sets.iter().all(Vec::is_empty);
     let Some(mut sel) = SongSelect::new(std::mem::take(sets), &ctx.skin(), ctx.builtin, start) else { return None };
     {
@@ -1477,7 +1484,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     // the collection whose menu is open
     let mut menu_collection: Option<String> = None;
     sel.mods = ctx.mods.get();
-    sel.enter(t0.elapsed().as_secs_f64() * 1000.0, want.as_deref());
+    sel.enter(t0.elapsed().as_secs_f64() * 1000.0, want.as_deref(), added.is_some());
     // song select's ctor: no beatmaps = `SongSelection_NoBeatmaps` (centre, 5000 ms), the beatmap listing in the browser at
     // 2500 ms, the menu at 5000 ms. shortcut: supporters go to osu!direct instead (no login yet, so never); the check ignores the
     // half (a beatmap-manager flag count not ported), port it with that count.
@@ -1487,7 +1494,9 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         (now, false)
     });
     let mut lang_gen = ctx.opts.borrow().lang_gen;
-    if pick.is_some() {
+    // a new selection's music: the random pick, or an imported map from another folder than the playing one
+    let other = added.as_ref().is_some_and(|a| cur.as_ref().is_none_or(|c| c.parent() != a.parent()));
+    if pick.is_some() || other {
         if let Some(mut e) = engine.take() { e.stop() }
         if let Some(d) = sel.selected() { loader.request(&d.path, true) }
         *paused = false;

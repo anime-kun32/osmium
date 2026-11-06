@@ -15,7 +15,7 @@ fn main() {
     let mut s = SongSelect::new(scan(inst, "Title"), &skin, &b, start).unwrap();
     s.mods = std::env::var("OSM_MODS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     s.loc = osm_assets::loc::english().into_iter().collect();
-    if let Ok(g) = std::env::var("OSM_GROUP") { s.group = g; s.enter(0.0, None) }
+    if let Ok(g) = std::env::var("OSM_GROUP") { s.group = g; s.enter(0.0, None, false) }
     let mouse = std::env::var("OSM_MOUSE").ok().and_then(|m| { let (x, y) = m.split_once(',')?; Some((x.parse().ok()?, y.parse().ok()?)) }).unwrap_or((w as f32 / 2.0, h as f32 / 2.0));
     let click = std::env::var("OSM_SEL_KEY").as_deref() == Ok("click");
     // optional search text typed at 500 ms

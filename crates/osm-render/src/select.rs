@@ -253,6 +253,16 @@ pub(crate) fn diff_mods(mods: i32, mode: i32) -> i32 {
 
 /// |star rating| of the map with the current mods (its own mode's table in osu!.db).
 /// shortcut: a combination osu!.db lacks falls back to nomod (stable gets 0 and rates it in the background).
+/// Stable's last-added map after an import (`BeatmapManager.LastAddedMap`): of the difficulties not in `before`, the last one processed —
+/// the changed folders in `order`'s order (a full process: every folder by name), each folder's .osu files by name.
+pub fn last_added(before: &std::collections::HashSet<PathBuf>, sets: &[Vec<Diff>], order: &[PathBuf]) -> Option<PathBuf> {
+    let up = |p: Option<&std::ffi::OsStr>| p.map_or(String::new(), |s| s.to_string_lossy().to_uppercase());
+    sets.iter().flatten().filter(|d| !before.contains(&d.path)).max_by_key(|d| {
+        let dir = d.path.parent();
+        (dir.and_then(|f| order.iter().position(|o| o == f)).unwrap_or(usize::MAX), up(dir.and_then(Path::file_name)), up(d.path.file_name()))
+    }).map(|d| d.path.clone())
+}
+
 fn mod_stars(d: &Diff, mods: i32) -> f64 {
     let m = diff_mods(mods, d.app_mode);
     d.mod_stars.iter().find(|s| s.0 == m).map(|s| s.1.abs()).or(d.stars).unwrap_or(0.0)
@@ -597,12 +607,26 @@ impl SongSelect {
     /// Song select entered: the carousel is rebuilt with the
     /// caller's settings and `want` selected. If a group was open when the screen was last left, the selected map's group opens
     /// (that same group if the map is in it).
-    pub fn enter(&mut self, now: f64, want: Option<&Path>) {
+    /// `recommended`: `want` is a newly imported map — its set opens on the difficulty `SelectRecommendedDifficulty` picks (the one of
+    /// the current play mode nearest the user's recommended stars, which is 0 when signed out; unrated ones count as 0; the first on a
+    /// tie; the set's first when none is of that mode).
+    pub fn enter(&mut self, now: f64, want: Option<&Path>, recommended: bool) {
         if self.group == "Search" { self.group = "Show_All".into() }
         let m = self.play_mode;
         self.all.iter_mut().flatten().for_each(|d| d.set_play_mode(m));
         self.rebuild(now);
-        if let Some(at) = want.and_then(|p| self.locate(p, None)) { self.sel = at }
+        if let Some(at) = want.and_then(|p| self.locate(p, None)) {
+            self.sel = at;
+            if recommended {
+                let (s, mods) = (at.0, self.mods);
+                let mut best = (f64::INFINITY, (s, 0));
+                for (d, x) in self.sets[s].iter().enumerate().filter(|&(d, _)| self.shown(s, d)) {
+                    if x.app_mode == m && mod_stars(x, mods) < best.0 { best = (mod_stars(x, mods), (s, d)) }
+                }
+                self.sel = best.1;
+                if let Some(g) = self.group_of(s) { self.set_open(Some(g), true) }
+            }
+        }
         let last = LAST_OPEN.lock().unwrap().clone();
         if let (Some(name), Some(p)) = (last, self.selected().map(|d| d.path.clone())) {
             let g = self.groups.iter().position(|g| g.0 == name);
@@ -2436,6 +2460,38 @@ mod tests {
         s.leaving = true;
         for i in 3..10 { assert_eq!(s.update(i as f64 * 16.0, on, i & 1, 0.0, &[], size, false).1, Action::None) }
         assert!(s.back.hovered && s.back.slide_ms() > 400.0);
+    }
+
+    #[test]
+    fn last_added_is_the_last_processed_new_map() {
+        let d = |p: &str| Diff { path: PathBuf::from(p), ..Default::default() };
+        let sets = vec![vec![d("/S/a/x.osu")], vec![d("/S/b/y.osu"), d("/S/b/z.osu")], vec![d("/S/c/w.osu")]];
+        let before: std::collections::HashSet<PathBuf> = [PathBuf::from("/S/a/x.osu")].into();
+        // changed folders in their order (c then b): b's last file by name
+        assert_eq!(last_added(&before, &sets, &[PathBuf::from("/S/c"), PathBuf::from("/S/b")]), Some(PathBuf::from("/S/b/z.osu")));
+        // a full process: folders by name
+        assert_eq!(last_added(&before, &sets, &[]), Some(PathBuf::from("/S/c/w.osu")));
+        assert_eq!(last_added(&sets.iter().flatten().map(|d| d.path.clone()).collect(), &sets, &[]), None);
+    }
+
+    #[test]
+    fn an_imported_map_opens_on_its_recommended_difficulty() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut sets = scan(&inst, "Title");
+        let (s, n) = sets.iter().enumerate().find(|(_, v)| v.len() > 2).map(|(i, v)| (i, v.len())).unwrap();
+        // the easiest (by stars) is somewhere in the middle; the others are rated higher
+        for (k, d) in sets[s].iter_mut().enumerate() { d.stars_by = [Some(if k == 1 { 1.0 } else { 5.0 + k as f64 }), None, None, None]; d.mod_stars_by = Default::default() }
+        let want = sets[s][n - 1].path.clone();
+        let easiest = sets[s][1].path.clone();
+        let mut sel = SongSelect::new(sets, &skin, &b, 0).unwrap();
+        sel.enter(0.0, Some(&want), true);
+        assert_eq!(sel.selected().map(|d| d.path.clone()), Some(easiest), "guest: nearest 0 stars");
+        sel.enter(0.0, Some(&want), false);
+        assert_eq!(sel.selected().map(|d| d.path.clone()), Some(want), "otherwise the map itself");
     }
 
     #[test]

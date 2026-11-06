@@ -11,7 +11,7 @@ fn main() {
     let skin = osm_assets::SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
     let sprites = osm_render::skinned::Sprites::load(&skin).unwrap();
     let mut s = SongSelect::new(scan(&inst, "Title"), &skin, &b, 0).unwrap();
-    s.enter(0.0, None);
+    s.enter(0.0, None, false);
     let r = h as f32 / 480.0;
     let vx = if w as f32 / r > 640.0 { 140.0 } else { 120.0 };
     let (btn, row) = (((vx + 20.0) * r, 465.0 * r), ((vx + 140.0) * r, 304.0 * r));
