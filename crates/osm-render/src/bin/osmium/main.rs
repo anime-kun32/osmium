@@ -1125,6 +1125,8 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     };
     if let (false, Some(t)) = (intro, &track) { m.now_playing(np(t), t0.elapsed().as_secs_f64() * 1000.0) }
     let mut close = false;
+    // the current track's local + online offsets (looked up when the track changes)
+    let mut track_offsets: Option<(PathBuf, i32)> = None;
     loop {
         win.update();
         // closing the window starts the Exit sequence (outro + window fade) instead, unless it already runs
@@ -1163,6 +1165,15 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if taken.keys { keys.retain(|c| !"\u{2190}\u{2192}".contains(*c)) }
         if ctx.opts_took.get() { keys.clear() }
         let song_ms = engine.as_ref().map_or(resume_at, |e| e.song_time());
+        // stable's audio clock offset for the menu track (the universal offset can change in the options at any time)
+        if let Some(t) = track.as_mut() {
+            if track_offsets.as_ref().is_none_or(|o| o.0 != t.path) {
+                let lo = ctx.sets.borrow().iter().flatten().find(|d| d.path == t.path).map_or(0, |d| d.offsets.0 + d.offsets.1);
+                track_offsets = Some((t.path.clone(), lo));
+            }
+            let v4 = if t.bm.format_version < 5 { 24.0 } else { 0.0 };
+            t.offset = (v4 + track_offsets.as_ref().map_or(0, |o| o.1) as f64 - ctx.opts.borrow().cfg.num("Offset", 0.0)).trunc();
+        }
         let len_ms = track.as_ref().map_or(0.0, |t| t.music.len_ms());
         let audio = menu::Audio { track: track.as_ref(), song_ms, playing: engine.is_some() && !paused, level: (ctx.music_k.get() / 100.0) as f32 };
         // while fading out to song select the menu runs on without input

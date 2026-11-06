@@ -35,7 +35,9 @@ pub enum Action { None, Solo, Exit, /// the osu!direct tab or D: open osu!direct
     NotImplemented }
 
 /// The track playing behind the menu.
-pub struct Track { pub path: PathBuf, pub bm: Beatmap, pub music: Arc<osm_audio::Music>, pub preview_ms: f64 }
+/// `offset`: stable's audio clock offset for this track (24 ms for maps older than format v5, + the map's local and online offsets,
+/// − the universal offset); the beat runs on the rounded music position minus it. Starts with the format part; the caller adds the rest.
+pub struct Track { pub path: PathBuf, pub bm: Beatmap, pub music: Arc<osm_audio::Music>, pub preview_ms: f64, pub offset: f64 }
 
 /// One difficulty of stable's beatmap list (`BeatmapManager.Beatmaps`), as the music player picks from it.
 pub struct SongEntry { pub path: PathBuf, pub sort_title: String, pub audio: bool }
@@ -96,7 +98,8 @@ pub fn load_track(path: &Path) -> Option<Track> {
     let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(path).ok()?));
     let music = osm_audio::Music::open(&path.parent()?.join(bm.general.get("AudioFilename")?))?;
     let preview_ms = bm.general.get("PreviewTime").and_then(|v| v.trim().parse::<f64>().ok()).filter(|&p| p > 0.0).unwrap_or(music.len_ms() * 0.4);
-    Some(Track { path: path.to_path_buf(), bm, music, preview_ms })
+    let offset = if bm.format_version < 5 { 24.0 } else { 0.0 };
+    Some(Track { path: path.to_path_buf(), bm, music, preview_ms, offset })
 }
 
 /// "nekodex - circles!", the intro track stable plays first: the `bgm_welcome_circles` resource is an osz2 package
@@ -109,7 +112,8 @@ pub fn intro_track(res: &[&Resources]) -> Option<Track> {
     let s = osm_audio::decode_ffmpeg(&file(bm.general.get("AudioFilename").map_or(".ogg", |f| f.as_str()))?.1)?;
     let music = Arc::new(osm_audio::Music::from_pcm(s.l.iter().zip(&s.r).flat_map(|(l, r)| [*l, *r]).collect()));
     let preview_ms = bm.general.get("PreviewTime").and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
-    Some(Track { path: PathBuf::from(name), bm, music, preview_ms })
+    let offset = if bm.format_version < 5 { 24.0 } else { 0.0 };
+    Some(Track { path: PathBuf::from(name), bm, music, preview_ms, offset })
 }
 
 /// Everything the menu reads from the audio side each frame.
@@ -314,6 +318,8 @@ pub struct Menu {
     avg: f32,
     tick_acc: f64,
     beat: i64,
+    /// stable's sync beat (no look-ahead; edge flashes and the ghost level latch on its changes)
+    sync_beat: i64,
     /// (start, alpha, logo scale, logo x) at the beat
     shocks: Vec<(f64, f32, f32, f32)>,
     flashes: [(f64, f32, f64); 2],
@@ -418,6 +424,15 @@ pub fn beat(bm: &Beatmap, song_ms: f64) -> Option<(f32, i64, f64, i32)> {
     Some(((b - b.floor()) as f32, b.floor() as i64, tp.beat_length, tp.meter.max(1)))
 }
 
+/// stable's active points at audio time `time` (looked up 5 ms ahead): the timing point's index among all points (the first point
+/// when none has started yet) and the latest point of any kind (kiai), the first one before any.
+fn active_points(bm: &Beatmap, time: f64) -> Option<(usize, usize)> {
+    let tps = &bm.timing_points;
+    if tps.is_empty() { return None }
+    let at = time + 5.0;
+    Some((tps.iter().rposition(|p| p.uninherited && p.time <= at).unwrap_or(0), tps.iter().rposition(|p| p.time <= at).unwrap_or(0)))
+}
+
 impl Menu {
     /// Another skin's sprites (Options > Skin), keeping the menu's state.
     pub fn reskin(&mut self, mut sp: MenuSprites) {
@@ -464,7 +479,7 @@ impl Menu {
         let hover = vec![Hover::default(); sp.buttons.len()];
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
-            music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0,
+            music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0, sync_beat: 0,
             shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
     }
 
@@ -794,21 +809,35 @@ impl Menu {
         self.prev_buttons = raw & 3;
 
         // --- audio reactive part ---
-        // music not running (paused / stopped): the logo beats every 1000 ms of (integer) game time. The level reads 32768 without
+        // music not running (paused / stopped): the logo beats every 1000 ms of (integer) game time (`GameBase.Time`, not this menu's clock). The level reads 32768 without
         // a track, but 0xFFFF per channel with a paused one (BASS's level query fails with -1 on a channel that isn't playing)
         let running = audio.playing && audio.track.is_some();
         let idle_lr = if audio.track.is_some() { (65535.0 / 32768.0, 65535.0 / 32768.0) } else { (0.5, 0.5) };
         let (mut phase, mut bidx, mut blen, mut lr) = if running { (0.5f32, 0i64, 500.0f64, (0.0f32, 0.0f32)) }
-            else { ((now.floor() % 1000.0 / 1000.0) as f32, (now / 1000.0) as i64, 1000.0, idle_lr) };
-        // index of the timing point in effect, for the heartbeat condition
-        let (mut tp_idx, mut meter) = (0, 4);
+            else { let g = (now - self.game_start).floor(); ((g % 1000.0 / 1000.0) as f32, (g / 1000.0) as i64, 1000.0, idle_lr) };
+        // index of the timing point in effect (among all points), for the heartbeat condition; the sync beat (None: no beat length)
+        let (mut tp_idx, mut meter, mut sync) = (0, 4, None);
+        // stable's audio clock: the rounded music position minus the track's offset (the levels / spectrum read the channel itself)
+        let atime = audio.track.map_or(audio.song_ms, |tr| audio.song_ms.round() - tr.offset);
+        let mut kiai_point = None;
         if let (Some(tr), true) = (audio.track, audio.playing) {
-            tp_idx = tr.bm.timing_points.iter().filter(|p| p.time <= audio.song_ms).count().saturating_sub(1);
-            // the beat is read one frame ahead (song time + frame ratio · 16.67)
-            // stable truncates both the time into the beat and the beat length to whole ms
-            if let Some((p, i, l, me)) = beat(&tr.bm, audio.song_ms + dt) { (phase, bidx, blen, meter) = (((p as f64 * l).trunc() / l.trunc()) as f32, i, l, me) }
+            if let Some((ti, ki)) = active_points(&tr.bm, atime) {
+                let tp = &tr.bm.timing_points[ti];
+                (tp_idx, meter, kiai_point) = (ti, tp.meter.max(1), Some(&tr.bm.timing_points[ki]));
+                let bl = tp.beat_length;
+                if bl > 0.0 {
+                    blen = bl;
+                    // past the timing point: the beat is read one frame ahead (time + frame ratio · 16.67), the time into the beat and
+                    // the beat length truncated to whole ms, the index truncated toward zero
+                    if atime - tp.time > 0.0 {
+                        let x = atime + dt - tp.time;
+                        (phase, bidx) = (((x % bl).trunc() / bl.trunc()) as f32, (x / bl).trunc() as i64);
+                    }
+                    sync = Some(((atime - tp.time) / bl).trunc() as i64 - (atime < tp.time) as i64);
+                }
+            }
             lr = levels(&tr.music, audio.song_ms);
-            self.kiai = kiai(&tr.bm, audio.song_ms);
+            self.kiai = kiai_point.is_some_and(|p| p.effects & 1 != 0);
             // spectrum bars: rotate the read offset by 50 bins every 10 ms, bars rise instantly and decay by 0.95 per frame
             // FFT scaled: 2 during the intro, 1.6 after
             let gain = if covered { 2.0 } else { 1.6 };
@@ -845,11 +874,11 @@ impl Menu {
         // shortcut: stable fades the flashes out over 50 ms when the music stops; cut instantly
         if !running { self.flashes = [(f64::MIN, 0.0, 300.0); 2] }
         // kiai start: a star fountain, unless one fired < 500 ms ago or the song is > 500 ms past the timing point that starts it
-        let raw_kiai = audio.track.is_some_and(|tr| kiai(&tr.bm, audio.song_ms));
+        let raw_kiai = audio.track.and_then(|tr| active_points(&tr.bm, atime).map(|(_, k)| tr.bm.timing_points[k].effects & 1 != 0)).unwrap_or(false);
         if raw_kiai != self.kiai_prev {
             self.kiai_prev = raw_kiai;
-            let tp_time = audio.track.and_then(|tr| tr.bm.timing_points.iter().rev().find(|p| p.time <= audio.song_ms)).map_or(f64::MIN, |p| p.time);
-            if raw_kiai && now - self.fountain_at > 500.0 && (audio.song_ms - tp_time).abs() < 500.0 {
+            let tp_time = audio.track.and_then(|tr| active_points(&tr.bm, atime).map(|(_, k)| tr.bm.timing_points[k].time)).unwrap_or(f64::MIN);
+            if raw_kiai && now - self.fountain_at > 500.0 && (atime - tp_time).abs() < 500.0 {
                 self.fountain(now, w as f32 / ratio);
                 self.fountain_at = now;
             }
@@ -868,20 +897,21 @@ impl Menu {
             self.shocks.push((now, 0.1 * self.level_smooth, logo_s_prev, self.logo_x_at(now)));
             // shortcut: stable also requires the window to have focus, wire it once the menu gets a focus input
             if self.hover_logo && (tp_idx > 0 || bidx >= 16) { sounds.push("!heartbeat") }
-            if running {
-                // the ghost level only latches on audio beats
-                self.ghost_level = self.level_smooth;
-                // edge flashes: in kiai every beat, alternating left (even) / right (odd); otherwise both sides on each bar's first beat.
-                // Fade to the side's level over 64 ms, then out (InQuad) until max(300, beat length).
-                if self.kiai || (bidx % meter as i64 == 0 && bidx > 0) {
-                    for side in 0..2 {
-                        if self.kiai && bidx.rem_euclid(2) as usize != side { continue }
-                        let l = if side == 0 { lr.0 } else { lr.1 };
-                        self.flashes[side] = (now, ((2.0 * l * 32768.0 - 20000.0) / 45536.0).clamp(0.0, 1.0) / 2.0, blen.max(300.0));
-                    }
+            self.beat = bidx;
+        }
+        // a new sync beat (the music playing): the ghost level latches, and the edge flashes: in kiai every beat, alternating left
+        // (even) / right (odd), C#'s sign-keeping remainder, so none on negative beats; otherwise both sides on each bar's first beat.
+        // Fade to the side's level over 64 ms, then out (InQuad) until max(300, beat length).
+        if let Some(sb) = sync.filter(|&sb| running && sb != self.sync_beat) {
+            self.ghost_level = self.level_smooth;
+            if self.kiai || (sb % meter as i64 == 0 && sb > 0) {
+                for side in 0..2 {
+                    if self.kiai && sb % 2 != side as i64 { continue }
+                    let l = if side == 0 { lr.0 } else { lr.1 };
+                    self.flashes[side] = (now, ((2.0 * l * 32768.0 - 20000.0) / 45536.0).clamp(0.0, 1.0) / 2.0, blen.max(300.0));
                 }
             }
-            self.beat = bidx;
+            self.sync_beat = sb;
         }
         self.shocks.retain(|s| now - s.0 < 1000.0);
         self.clicks.retain(|c| now - c.1 < 500.0);
@@ -1554,6 +1584,37 @@ mod tests {
         }
         assert_eq!(spawned, 200);
         assert!(both >= 1 && left >= 2 && right >= 2 && (left - right).abs() <= 1, "{both} {left} {right}");
+    }
+
+    #[test]
+    fn beat_runs_on_stables_audio_clock() {
+        // timing point at 1000 (500 ms beats), an inherited kiai point at 1200, a second timing point at 3000 (400 ms)
+        let osu = "osu file format v14\n[TimingPoints]\n1000,500,4,1,0,100,1,0\n1200,-100,4,1,0,100,0,1\n3000,400,4,1,0,100,1,0\n[HitObjects]\n256,192,1000,1,0\n";
+        let bm = osm_beatmap::parse(osu);
+        // looked up 5 ms ahead; the inherited point counts for kiai, not as the timing point
+        assert_eq!(active_points(&bm, 1194.0), Some((0, 0)));
+        assert_eq!(active_points(&bm, 1196.0), Some((0, 1)));
+        assert_eq!(active_points(&bm, 2996.0), Some((2, 2)));
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let music = Arc::new(osm_audio::Music::from_pcm(vec![0.0; 44100 * 2 * 5]));
+        let mut track = Track { path: PathBuf::from("x.osu"), bm, music, preview_ms: 0.0, offset: 0.0 };
+        let mut beat_at = |offset: f64, song: f64| {
+            track.offset = offset;
+            let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+            m.update(0.0, (0.0, 0.0), 0, &[], (1280, 720), &Audio { track: Some(&track), song_ms: song - 16.0, playing: true, level: 1.0 }, false);
+            m.update(16.0, (0.0, 0.0), 0, &[], (1280, 720), &Audio { track: Some(&track), song_ms: song, playing: true, level: 1.0 }, false);
+            (m.beat, m.sync_beat)
+        };
+        // the beat index looks a frame (16 ms) ahead, the sync beat doesn't: at 1990 the beat is 2 (1006 ms in), the sync beat 1
+        assert_eq!(beat_at(0.0, 1970.0), (1, 1));
+        assert_eq!(beat_at(0.0, 1990.0), (2, 1));
+        assert_eq!(beat_at(0.0, 2040.0), (2, 2));
+        // a +50 ms offset (e.g. the universal offset at −50) moves the clock back by 50
+        assert_eq!(beat_at(50.0, 2040.0), (2, 1));
     }
 
     #[test]
