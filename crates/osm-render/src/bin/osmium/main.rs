@@ -207,7 +207,7 @@ impl Ctx<'_> {
         // cursor still moves, for the menu's parallax)
         let exiting = !self.exit_at.get().is_nan();
         let mouse = if exiting { (-1e4, -1e4) } else { win.get_mouse_pos() };
-        let pitched = |n: &str, p: f32| if let Some(s) = bank.named(n) { sfx.hits(vec![osm_audio::Hit { t: 0.0, s: Arc::new(s.pitched(p)), vol: 1.0, pan: 0.0 }]) };
+        let pitched = |n: &str, p: f32| if let Some(s) = bank.named(n) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s: Arc::new(s.pitched(p)), vol: 1.0, pan: 0.0 }]) };
         let mut dlg = self.dialogs.borrow_mut();
         let was_open = dlg.active();
         let buttons = win.mouse_buttons();
@@ -359,7 +359,7 @@ impl Ctx<'_> {
             }
             match d {
                 Some(downloads::Done::Ok) => if !(self.playing.get() && !self.opts.borrow().cfg.bool("PopupDuringGameplay", true)) {
-                    if let Some(s) = self.bank.named("match-confirm") { self.ui_sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                    if let Some(s) = self.bank.named("match-confirm") { self.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
                 },
                 // clicking it opens the set's download page
                 Some(downloads::Done::NotAvailable(set)) => n.show(&self.opts.borrow().l("OsuDirect_DownloadNotAvailable"), [139, 0, 0], 4000.0, Some(format!("url:https://osu.ppy.sh/d/{set}")), now, h),
@@ -930,7 +930,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     // menu sounds go through their own stream so they play while the music is paused / stopped
     let sfx = osm_audio::Engine::start(None, 0.0);
     // the menu / song-select clicks go through the UI sound call; the carousel's select-expand etc. do not
-    let play = |s: &[&str]| sfx.hits(s.iter().filter(|s| !s.starts_with("click-short") || ctx.ui_sound()).filter_map(|s| bank.named(s)).map(|s| osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }).collect());
+    let play = |s: &[&str]| sfx.hits(s.iter().filter(|s| !s.starts_with("click-short") || ctx.ui_sound()).filter_map(|s| bank.named(s)).map(|s| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }).collect());
     // random track; the title screen plays songs from their start (only song select uses the preview point)
     let mut idx = if maps.is_empty() { 0 } else { rng() % maps.len() };
     let mut loader = Loader::new();
@@ -1362,7 +1362,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         }
         if let (Some(at), Some(e)) = (fade_in_at, engine.as_ref()) { if e.song_time() < at { ctx.music_k.set(0.0) } else { fade_in_at = None } }
         // starting the map ("menuhit") leaves this screen, whose `sfx` stops when dropped: play it on the engine that outlives screens
-        if action == Action::Play { ctx.ui_sfx.hits(sounds.iter().filter_map(|s| bank.named(s)).map(|s| osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }).collect()) } else { play(&sounds) }
+        if action == Action::Play { ctx.ui_sfx.hits(sounds.iter().filter_map(|s| bank.named(s)).map(|s| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }).collect()) } else { play(&sounds) }
         if let Some(s) = sel.notice.take() { ctx.notice.borrow_mut().show(&s, 5000.0, now, h as f32) }
         // a collection header's menu: "{name}\nWhat do you want to do with this collection?", Delete / Cancel
         if let Some(name) = sel.collection_menu.take() {
@@ -1801,7 +1801,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // pause menu: its sounds and `pause-loop` go through their own stream (the music engine is stopped while paused)
     let mut pause = osm_render::pause::Pause::new(&ctx.skin());
     let sfx = osm_audio::Engine::start(None, 0.0);
-    let play_ui = |alts: &[&str]| if let Some(s) = alts.iter().find_map(|n| ctx.bank.named(n)) { ctx.ui_sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) };
+    let play_ui = |alts: &[&str]| if let Some(s) = alts.iter().find_map(|n| ctx.bank.named(n)) { ctx.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) };
     // song time frozen at the pause; the clock never goes below the start (stable `Play(-lead_in)`) or, after a resume, the pause; song time of the last pause; retry chosen
     let (mut paused_at, mut floor, mut last_pause, mut retry): (Option<f64>, f64, Option<f64>, bool) = (None, song_start, None, false);
     // ms of the last quick-retry step
@@ -1820,6 +1820,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let knob = |r: &Option<(f32, f64, f64)>, now: f64| r.map(|(_, _, p)| 1.2 - 0.4 * ((now - p) / 150.0).clamp(0.0, 1.0) as f32);
     let mut sched = osm_audio::Scheduler::new(&bm);
     sched.cinema = cinema;
+    sched.sample_rate = osm_audio::samples_rate(&bm, mods);
     // OSM_PLAY_AUTO=1: perfect-play inputs instead of the mouse (smoke test / demo); a replay's recorded inputs likewise
     let auto = replay.filter(|r| !r.is_empty()).or_else(|| generated.then(|| osm_beatmap::judge::auto_inputs(&bm, mods)));
     // played back frame by frame like stable's replay playback (the judge takes each frame at its time)
@@ -1939,7 +1940,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 replay: replaying || generated, skip_hovered: skip.as_ref().is_some_and(|s| s.hovered()) };
             let (sounds, changes) = v.update(now, &vi);
             // the slider's sound goes through the UI sound throttle, the checkbox's does not
-            for (n, p) in sounds { if let Some(s) = ctx.bank.named(n).filter(|_| n != "sliderbar" || ctx.ui_sound()) { ctx.ui_sfx.hits(vec![osm_audio::Hit { t: 0.0, s: Arc::new(s.pitched(p)), vol: 1.0, pan: 0.0 }]) } }
+            for (n, p) in sounds { if let Some(s) = ctx.bank.named(n).filter(|_| n != "sliderbar" || ctx.ui_sound()) { ctx.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s: Arc::new(s.pitched(p)), vol: 1.0, pan: 0.0 }]) } }
             use osm_render::visual::Change;
             for c in &changes {
                 match c {
@@ -1971,6 +1972,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 if let Some(au) = &auto { session.replay = true; for &f in au { session.push(f) } }
                 sched = osm_audio::Scheduler::new(&bm);
                 sched.cinema = cinema;
+                sched.sample_rate = osm_audio::samples_rate(&bm, mods);
                 spinner_spans = osm_beatmap::judge::spinner_spans(&bm);
                 let _ = reload_tx.send(bm.clone());
             }
@@ -2153,11 +2155,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             while let Some(&(at, name, fallback)) = countdown_sounds.first().filter(|c| c.0 <= t) {
                 countdown_sounds.remove(0);
                 let name = if countdown_fallback { fallback.unwrap_or(name) } else { name };
-                if let Some(s) = ctx.bank.named(name).filter(|_| t - at < 400) { sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                if let Some(s) = ctx.bank.named(name).filter(|_| t - at < 400) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
         }
         if let Some(nc) = nightcore.as_mut().filter(|_| started) {
-            engine.hits(nc.update(&bm, t).iter().filter_map(|n| bank.named(n)).map(|s| osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }).collect());
+            engine.hits(nc.update(&bm, t).iter().filter_map(|n| bank.named(n)).map(|s| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }).collect());
         }
         if !done && t >= session.t_start {
             session.advance_to(t + 1);
@@ -2166,7 +2168,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if session.recoveries() > recovery.1 {
                 recovery = (Some((session.snapshot(&bm, true).hp_display_at(t) as f32, now, now)), session.recoveries());
                 engine.pause(true);
-                if let Some(s) = ctx.bank.named("readys") { sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                if let Some(s) = ctx.bank.named("readys") { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
             // a replay (or Auto) reached its last frame: stable's replay-to-end flag, kept for the session
             if auto.as_ref().and_then(|a| a.last()).is_some_and(|l| l.t <= t) { ctx.replay_to_end.set(true) }
@@ -2179,7 +2181,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                     if combo <= prev || combo == custom_burst.1 { continue }
                     custom_burst.1 = combo;
                     if let Some(i) = net_binary_search(&custom_burst.0, combo) {
-                        if let Some(s) = ctx.bank.named(&format!("comboburst-{i}")) { sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                        if let Some(s) = ctx.bank.named(&format!("comboburst-{i}")) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
                     }
                 }
                 // combo break: a result that breaks a combo above 20 plays `combobreak` (volume 100), not with Relax / Autopilot.
@@ -2187,7 +2189,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 let ev = session.events();
                 let breaks = ev[burst.0.saturating_sub(1)..].windows(2).filter(|w| w[0].combo > 20 && w[1].combo == 0).count();
                 if let Some(s) = ctx.bank.named("combobreak").filter(|_| mods & (128 | 8192) == 0) {
-                    sfx.hits((0..breaks).map(|_| osm_audio::Hit { t: 0.0, s: s.clone(), vol: 1.0, pan: 0.0 }).collect())
+                    sfx.hits((0..breaks).map(|_| osm_audio::Hit { rate: 1.0, t: 0.0, s: s.clone(), vol: 1.0, pan: 0.0 }).collect())
                 }
                 burst.0 = ev.len();
                 let n = if mods & osm_render::modselect::CINEMA != 0 { 0 } else { osm_beatmap::judge::combo_bursts(osm_beatmap::judge::update_combos(session.events()), &spinner_spans, osm_beatmap::score::to_rate(1.0, mods)).len() };
@@ -2195,7 +2197,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                     if !custom_burst.0.is_empty() { continue }
                     let s = ctx.bank.named(&format!("comboburst-{}", burst.2)).map(|s| { burst.2 += 1; s })
                         .or_else(|| if burst.2 > 0 { burst.2 = 1; ctx.bank.named("comboburst-0") } else { ctx.bank.named("comboburst") });
-                    if let Some(s) = s { sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                    if let Some(s) = s { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
                 }
                 burst.1 = n;
             }
@@ -2212,12 +2214,12 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if t > sb_last {
                 let due = sb.samples.iter().filter(|x| sb_last < x.time && x.time <= t && t - x.time < 1000 && match x.layer {
                     osm_beatmap::storyboard::Layer::Fail => !passing, osm_beatmap::storyboard::Layer::Pass => passing, _ => true });
-                engine.hits(due.filter_map(|x| Some(osm_audio::Hit { t: 0.0, s: sb_samples.get(&x.path)?.clone()?, vol: x.volume as f32 / 100.0, pan: 0.0 })).collect());
+                engine.hits(due.filter_map(|x| Some(osm_audio::Hit { rate: osm_audio::samples_rate(&bm, mods), t: 0.0, s: sb_samples.get(&x.path)?.clone()?, vol: x.volume as f32 / 100.0, pan: 0.0 })).collect());
             }
             sb_last = t;
             if let Some((at, pass)) = section.1.filter(|d| t >= d.0) {
                 section.1 = None;
-                if let Some(s) = ctx.bank.named(if pass { "sectionpass" } else { "sectionfail" }).filter(|_| t < at + 500) { sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                if let Some(s) = ctx.bank.named(if pass { "sectionpass" } else { "sectionfail" }).filter(|_| t < at + 500) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
             if last_loops.elapsed() >= Duration::from_millis(8) {
                 engine.loops(osm_audio::live_loops(&bm, &bank, &session.open_follow(), session.last_spin(), t));
@@ -2234,7 +2236,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 let hz = music.as_ref().map_or(44100.0, |m| m.native_hz() as f64);
                 fail = Some(Fail { freq: hz, initial: hz, tempo, rate: tempo * freq, ticks: 0, last: now, song: music_time(&engine).max(floor), t0: now });
                 engine.loops(vec![]);
-                if let Some(s) = bank.named("failsound") { sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                if let Some(s) = bank.named("failsound") { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
             if fail.is_some() || t > session.t_end { done = true }
         }
@@ -2272,7 +2274,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 recovery.0 = Some((d, now, if now - pulse >= 150.0 { now } else { pulse }));
                 if d as f64 > session.hp() - 5.0 {
                     recovery.0 = None;
-                    if let Some(s) = ctx.bank.named("gos") { sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                    if let Some(s) = ctx.bank.named("gos") { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
                     engine.pause(false);
                 }
             }
@@ -2373,7 +2375,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     let mut rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, replaying, !j.inputs.is_empty(), bg, dark, ranking::DialogText { local_rank, name: &name, loc: &loc });
     // its sounds stop when the screen goes (applause + every sample)
     let sfx = osm_audio::Engine::start(None, 0.0);
-    let play = |n: &str| if let Some(s) = ctx.bank.named(n) { sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) };
+    let play = |n: &str| if let Some(s) = ctx.bank.named(n) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) };
     if replaying { rk.skip(now) } else if applause { play("applause") }
     ctx.fade_in();
     ctx.music_cap.set(50.0);
@@ -2403,7 +2405,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
             let (sounds, a) = rk.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse);
             // the hover sound goes through stable's 50 ms UI throttle
             // the leaving sound ("menuback"/"menuhit") goes on the engine that outlives screens: `sfx` stops when this screen goes
-            for n in sounds { if a != Action::None { if let Some(s) = ctx.bank.named(n) { ctx.ui_sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) } } else if n != "click-short" || ctx.ui_sound() { play(n) } }
+            for n in sounds { if a != Action::None { if let Some(s) = ctx.bank.named(n) { ctx.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) } } else if n != "click-short" || ctx.ui_sound() { play(n) } }
             if a != Action::None { leaving = Some(a); ctx.fade_out(false) }
         }
         if ctx.faded() { break leaving.unwrap_or(Action::Back) }

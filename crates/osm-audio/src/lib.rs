@@ -163,7 +163,8 @@ impl<'a> Bank<'a> {
 /// Set None and Soft -> soft, Drum -> drum, everything else normal.
 fn set_name(set: i32) -> &'static str { match set { 0 | 2 => "soft", 3 => "drum", _ => "normal" } }
 
-pub struct Hit { pub t: f64, pub s: Arc<Sample>, pub vol: f32, pub pan: f32 }
+/// `rate`: playback speed and pitch (BASS frequency factor), 1 = as recorded.
+pub struct Hit { pub t: f64, pub s: Arc<Sample>, pub vol: f32, pub pan: f32, pub rate: f32 }
 /// A looped sample played over `segs` (start ms, end ms, playback-rate factor); the read position carries over between segments.
 pub struct Loop { pub s: Arc<Sample>, pub vol: f32, pub segs: Vec<(f64, f64, f32)> }
 #[derive(Default)]
@@ -186,7 +187,7 @@ fn play(bank: &Bank, mix: &mut Mix, d: Desc, t: f64, pan: f32, boost: bool) {
     mix.sounds.push((t, d.sound, d.set, d.add, d.custom));
     let num = if boost { d.vol.max(8) } else { d.vol };
     let add = if d.add == 0 { d.set } else { d.add };
-    let mut push = |set: i32, base: &str, v: i32| if let Some(s) = bank.find(set, base, d.custom) { mix.hits.push(Hit { t, s, vol: v as f32 / 100.0, pan }) };
+    let mut push = |set: i32, base: &str, v: i32| if let Some(s) = bank.find(set, base, d.custom) { mix.hits.push(Hit { rate: 1.0, t, s, vol: v as f32 / 100.0, pan }) };
     if d.sound & 1 != 0 { push(d.set, "hitnormal", (num as f64 * 0.8) as i32) }
     if d.sound & 4 != 0 { push(add, "hitfinish", num) }
     if d.sound & 2 != 0 { push(add, "hitwhistle", (num as f64 * 0.85) as i32) }
@@ -203,7 +204,7 @@ fn object_sound(bm: &Beatmap, bank: &Bank, mix: &mut Mix, oi: usize, t: f64, pan
     // an explicit sample file (beatmap folder) replaces the whole layered sound
     if !h.sample.filename.is_empty() {
         let stem = h.sample.filename.rsplit_once('.').map_or(h.sample.filename.as_str(), |(a, _)| a);
-        if let Some(s) = Bank::file(&bank.beatmap_dir, &stem.to_lowercase()) { return mix.hits.push(Hit { t, s, vol: vol as f32 / 100.0, pan }) }
+        if let Some(s) = Bank::file(&bank.beatmap_dir, &stem.to_lowercase()) { return mix.hits.push(Hit { rate: 1.0, t, s, vol: vol as f32 / 100.0, pan }) }
     }
     play(bank, mix, desc(h.hitsound, set, custom, vol, h.sample.addition_set), t, pan, true);
 }
@@ -233,16 +234,23 @@ fn tick_sound(bm: &Beatmap, bank: &Bank, mix: &mut Mix, oi: usize, t: f64, pan: 
     let tp = tp_at(bm, t + 2.0);
     let set = if h.sample.normal_set == 0 { tp.map_or(1, |p| p.sample_set) } else { h.sample.normal_set };
     let custom = tp.map_or(0, |p| p.sample_index);
-    if let Some(s) = bank.find(set, "slidertick", custom) { mix.hits.push(Hit { t, s, vol: tp.map_or(100, |p| p.volume) as f32 / 100.0, pan }) }
+    if let Some(s) = bank.find(set, "slidertick", custom) { mix.hits.push(Hit { rate: 1.0, t, s, vol: tp.map_or(100, |p| p.volume) as f32 / 100.0, pan }) }
 }
 
 /// Turns judge events into hit sounds, once each; keeps the per-slider score-point ordinals.
-/// `cinema`: no `spinnerbonus`.
-pub struct Scheduler { infos: Vec<Option<SliderInfo>>, ord: Vec<i32>, next: usize, pub cinema: bool }
+/// `cinema`: no `spinnerbonus`. `sample_rate`: playback rate of the hit sounds and ticks (`samples_rate`; not the spinner bonus).
+pub struct Scheduler { infos: Vec<Option<SliderInfo>>, ord: Vec<i32>, next: usize, pub cinema: bool, pub sample_rate: f32 }
+
+/// Stable plays hit sounds, slider ticks, per-object sample files and storyboard samples at the music's playback rate (DT/NC 1.5,
+/// HT 0.75, pitch included) only when the map sets `SamplesMatchPlaybackRate: 1`.
+pub fn samples_rate(bm: &Beatmap, mods: i32) -> f32 {
+    let on = bm.general.get("SamplesMatchPlaybackRate").is_some_and(|v| v.trim_start().starts_with('1'));
+    if !on { 1.0 } else if mods & 0x240 != 0 { 1.5 } else if mods & 0x100 != 0 { 0.75 } else { 1.0 }
+}
 
 impl Scheduler {
     pub fn new(bm: &Beatmap) -> Self {
-        Self { infos: (0..bm.hit_objects.len()).map(|i| SliderInfo::new(bm, i)).collect(), ord: vec![0; bm.hit_objects.len()], next: 0, cinema: false }
+        Self { infos: (0..bm.hit_objects.len()).map(|i| SliderInfo::new(bm, i)).collect(), ord: vec![0; bm.hit_objects.len()], next: 0, cinema: false, sample_rate: 1.0 }
     }
 
     /// Hit sounds for the events not seen by an earlier call (`events` only ever grows).
@@ -252,6 +260,7 @@ impl Scheduler {
     pub fn poll_mix(&mut self, bm: &Beatmap, bank: &Bank, events: &[Event]) -> Mix {
         let mut mix = Mix::default();
         for e in &events[self.next.min(events.len())..] {
+            let n0 = mix.hits.len();
             let (h, t) = (&bm.hit_objects[e.obj], e.t as f64);
             let pan = pan_of(e.pos.0);
             match (e.part, &h.kind) {
@@ -272,11 +281,12 @@ impl Scheduler {
                 (Part::Spin, Kind::Spinner { .. }) => {
                     if e.code == 16384 {
                         if self.cinema { continue }
-                        if let Some(s) = bank.named("spinnerbonus") { mix.hits.push(Hit { t, s, vol: tp_at(bm, t).map_or(100, |p| p.volume).max(8) as f32 / 100.0, pan: 0.0 }) }
+                        if let Some(s) = bank.named("spinnerbonus") { mix.hits.push(Hit { rate: 1.0, t, s, vol: tp_at(bm, t).map_or(100, |p| p.volume).max(8) as f32 / 100.0, pan: 0.0 }) }
                     } else if e.code > 0 && e.code & (4096 | 8192 | 16384) == 0 { object_sound(bm, bank, &mut mix, e.obj, t, 0.0) }
                 }
                 _ => {}
             }
+            if e.code != 16384 { for h in &mut mix.hits[n0..] { h.rate = self.sample_rate } }
         }
         self.next = events.len();
         mix
@@ -374,12 +384,16 @@ pub fn render(mix: &Mix, from_ms: f64, to_ms: f64) -> Vec<f32> {
     for h in &mix.hits {
         let (gl, gr) = gains(h.vol, h.pan);
         let s0 = frame(h.t);
-        for (i, (l, r)) in h.s.l.iter().zip(&h.s.r).enumerate() {
+        let len = h.s.l.len();
+        for i in 0..((len as f64 / h.rate as f64) as usize) {
             let o = s0 + i as i64;
             if o < 0 { continue }
             if o as usize >= n { break }
-            out[o as usize * 2] += l * gl;
-            out[o as usize * 2 + 1] += r * gr;
+            let p = i as f64 * h.rate as f64;
+            let (a, f) = (p as usize, p.fract() as f32);
+            let b = (a + 1).min(len - 1);
+            out[o as usize * 2] += (h.s.l[a] * (1.0 - f) + h.s.l[b] * f) * gl;
+            out[o as usize * 2 + 1] += (h.s.r[a] * (1.0 - f) + h.s.r[b] * f) * gr;
         }
     }
     for lp in &mix.loops {
@@ -406,6 +420,19 @@ pub fn write_f32le(path: impl AsRef<Path>, pcm: &[f32]) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn samples_follow_the_music_rate_only_when_the_map_asks() {
+        let on = osm_beatmap::parse("osu file format v14\n[General]\nSamplesMatchPlaybackRate: 1\n");
+        let off = osm_beatmap::parse("osu file format v14\n[General]\nAudioFilename: a.mp3\n");
+        assert_eq!((samples_rate(&on, 0x40), samples_rate(&on, 0x240), samples_rate(&on, 0x100), samples_rate(&on, 0)), (1.5, 1.5, 0.75, 1.0));
+        assert_eq!(samples_rate(&off, 0x40), 1.0);
+        // a hit at rate 2 lasts half as long
+        let s = Arc::new(Sample { l: vec![1.0; 100], r: vec![1.0; 100], native_rate: RATE as u32 });
+        let mix = Mix { hits: vec![Hit { t: 0.0, s, vol: 1.0, pan: 0.0, rate: 2.0 }], ..Default::default() };
+        let out = render(&mix, 0.0, 10.0);
+        assert!(out[49 * 2] > 0.0 && out[51 * 2] == 0.0);
+    }
+
     #[test]
     fn nightcore_beat_pattern() {
         let bm = osm_beatmap::parse("osu file format v14\n[Difficulty]\nSliderTickRate:2\n[TimingPoints]\n1000,500,4,1,0,100,1,0\n");
@@ -443,7 +470,7 @@ mod tests {
     #[test]
     fn hit_lands_at_its_time_with_pan() {
         let s = Arc::new(Sample { l: vec![1.0], r: vec![1.0], native_rate: RATE as u32 });
-        let mix = Mix { hits: vec![Hit { t: 10.0, s, vol: 0.5, pan: 0.5 }], ..Default::default() };
+        let mix = Mix { hits: vec![Hit { rate: 1.0, t: 10.0, s, vol: 0.5, pan: 0.5 }], ..Default::default() };
         let out = render(&mix, 0.0, 20.0);
         let i = (0.010 * RATE as f64).round() as usize * 2;
         assert_eq!((out[i], out[i + 1]), (0.25, 0.5)); // pan right halves the left channel

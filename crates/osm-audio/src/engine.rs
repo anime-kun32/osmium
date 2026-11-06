@@ -6,7 +6,8 @@ use std::{collections::HashMap, io::{BufRead, Read}, path::Path, process::{Comma
 
 /// mixer frames rendered at a time: a hit sound starts after what is already rendered, so this bounds its extra delay (1.5 ms)
 const CHUNK: usize = 64;
-struct Voice { s: Arc<Sample>, pos: usize, gl: f32, gr: f32 }
+/// a playing hit sound: read position (fractional when `rate` != 1), gains, playback rate
+struct Voice { s: Arc<Sample>, pos: f64, gl: f32, gr: f32, rate: f64 }
 struct LoopVoice { s: Arc<Sample>, vol: f32, rate: f32, phase: f64 }
 
 /// Sums the music and the active hit sounds / loops into interleaved stereo.
@@ -35,7 +36,7 @@ impl Mixer {
     /// Starts at the next rendered frame.
     pub fn play(&mut self, h: &Hit) {
         let (gl, gr) = (h.vol * if h.pan > 0.0 { 1.0 - h.pan } else { 1.0 }, h.vol * if h.pan < 0.0 { 1.0 + h.pan } else { 1.0 });
-        self.voices.push(Voice { s: h.s.clone(), pos: 0, gl, gr });
+        self.voices.push(Voice { s: h.s.clone(), pos: 0.0, gl, gr, rate: h.rate as f64 });
     }
 
     /// Replace the wanted loop set: new keys start from the beginning, missing keys stop, kept keys follow the new rate/volume.
@@ -69,11 +70,25 @@ impl Mixer {
             out.iter_mut().for_each(|v| *v *= mg);
         }
         for v in &mut self.voices {
-            let k = (v.s.l.len() - v.pos).min(n);
-            for i in 0..k { out[i * 2] += v.s.l[v.pos + i] * v.gl * eg; out[i * 2 + 1] += v.s.r[v.pos + i] * v.gr * eg }
-            v.pos += k;
+            let len = v.s.l.len();
+            if v.rate == 1.0 {
+                let p = v.pos as usize;
+                let k = (len - p).min(n);
+                for i in 0..k { out[i * 2] += v.s.l[p + i] * v.gl * eg; out[i * 2 + 1] += v.s.r[p + i] * v.gr * eg }
+                v.pos += k as f64;
+            } else {
+                // linear interpolation at the sample's sped-up / slowed-down rate (pitch follows, like a BASS frequency change)
+                for i in 0..n {
+                    if v.pos >= len as f64 { break }
+                    let (a, f) = (v.pos as usize, v.pos.fract() as f32);
+                    let b = (a + 1).min(len - 1);
+                    out[i * 2] += (v.s.l[a] * (1.0 - f) + v.s.l[b] * f) * v.gl * eg;
+                    out[i * 2 + 1] += (v.s.r[a] * (1.0 - f) + v.s.r[b] * f) * v.gr * eg;
+                    v.pos += v.rate;
+                }
+            }
         }
-        self.voices.retain(|v| v.pos < v.s.l.len());
+        self.voices.retain(|v| v.pos < v.s.l.len() as f64);
         for l in self.loops.values_mut() {
             let len = l.s.l.len();
             if len == 0 { continue }
@@ -360,7 +375,7 @@ mod tests {
         let music = Arc::new(Music::from_pcm((0..44100 * 2).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect()));
         // output starts 10 ms before song time 0: first 441 frames silent, then the music
         let mut m = Mixer::new(Some(music), -10.0);
-        let hit = Hit { t: 0.0, s: Arc::new(Sample { l: vec![0.25; 4], r: vec![0.25; 4], native_rate: RATE as u32 }), vol: 1.0, pan: 0.0 };
+        let hit = Hit { rate: 1.0, t: 0.0, s: Arc::new(Sample { l: vec![0.25; 4], r: vec![0.25; 4], native_rate: RATE as u32 }), vol: 1.0, pan: 0.0 };
         m.play(&hit);
         let mut out = vec![0f32; 1000 * 2];
         m.render(&mut out);
