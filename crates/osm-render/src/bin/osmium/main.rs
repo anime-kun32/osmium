@@ -534,7 +534,8 @@ impl Ctx<'_> {
     }
 
     /// A feature this port doesn't have yet (editor, multiplayer, sign-in, ...).
-    fn not_implemented(&self, h: f32) { self.notes.borrow_mut().show_default("Not implemented", self.t0.elapsed().as_secs_f64() * 1000.0, h) }
+    /// port-only: a centre message for features the port lacks (1000 ms, stable's most common centre-message time)
+    fn not_implemented(&self, h: f32) { self.notice.borrow_mut().show("Not implemented", 1000.0, self.t0.elapsed().as_secs_f64() * 1000.0, h) }
 
     fn present(&self, win: &mut Window, mut cv: osm_render::draw::Canvas) {
         self.frames.set(self.frames.get() + 1);
