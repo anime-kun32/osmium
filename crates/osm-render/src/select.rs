@@ -1812,20 +1812,24 @@ const GDI_ADVANCE: f32 = 1.029;
 /// the nearest whole px). `shadow`: effect 1, the text
 /// drawn first at (±d, +d), d = clamp(pt/14, 0.5, 1) px (here 1 px from 14 pt), in (0,0,0,100).
 /// Checked against a stable 1440p screenshot of the menu info text. All GUI text goes through here (`text_image`, `wrapped_text`).
-pub(crate) fn gdi_text(font: &fontdue::Font, s: &str, px: f32, shadow: bool) -> Option<Image> {
+pub(crate) fn gdi_text(font: &fontdue::Font, s: &str, px: f32, shadow: bool) -> Option<Image> { gdi_text_aligned(font, s, px, shadow, false) }
+
+/// `gdi_text` with each line centred in the bitmap (StringFormat centre alignment) when `centre`.
+pub(crate) fn gdi_text_aligned(font: &fontdue::Font, s: &str, px: f32, shadow: bool, centre: bool) -> Option<Image> {
     let font = script_font(s).unwrap_or(font);
     let lm = font.horizontal_line_metrics(px)?;
     let (asc, pitch) = (lm.ascent.round() as i32, lm.new_line_size.round() as i32);
     let pad = px / 6.0;
     let adv = |c: char| glyph_font(font, c).metrics(c, px).advance_width * GDI_ADVANCE;
     let lines: Vec<&str> = s.split('\n').collect();
-    let iw = (lines.iter().map(|l| l.chars().map(adv).sum::<f32>()).fold(0.0, f32::max) + 2.0 * pad + 1.0) as usize + 1;
+    let widest = lines.iter().map(|l| l.chars().map(adv).sum::<f32>()).fold(0.0, f32::max);
+    let iw = (widest + 2.0 * pad + 1.0) as usize + 1;
     let ih = (pitch * lines.len() as i32 + 1) as usize + 1;
     // coverage of the text and of the shadow, composited at the end (white over black α100·shadow)
     let (mut text, mut sh) = (vec![0u8; iw * ih], vec![0u8; iw * ih]);
     let put = |buf: &mut Vec<u8>, x: i32, y: i32, v: u8| if x >= 0 && y >= 0 && (x as usize) < iw && (y as usize) < ih { let a = &mut buf[y as usize * iw + x as usize]; *a = (*a).max(v) };
     for (i, l) in lines.iter().enumerate() {
-        let mut x = pad;
+        let mut x = pad + if centre { (widest - l.chars().map(adv).sum::<f32>()) / 2.0 } else { 0.0 };
         for c in l.chars() {
             let (m, bmp) = glyph_font(font, c).rasterize(c, px);
             let (gx, gy) = (x.round() as i32 + m.xmin, i as i32 * pitch + asc - m.ymin - m.height as i32);

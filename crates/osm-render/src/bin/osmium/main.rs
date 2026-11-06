@@ -1742,6 +1742,12 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // Visual Settings (not with Cinema); it opens at load unless watching, and the song waits while it is open
     let now0 = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     let instant = ctx.retry_from_play.replace(false);
+    // Qualified / Loved maps: a warning (not on a retry) that no pp is awarded and the scores may go
+    let status = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(0, |d| d.status);
+    if let (false, Some(key)) = (instant, match status { 6 => Some("Player_QualifiedWarning"), 7 => Some("Player_LovedWarning"), _ => None }) {
+        let s = ctx.opts.borrow().l(key);
+        ctx.notice.borrow_mut().show_kind(&s, 5000.0, now0, h as f32, osm_render::notice::Kind::Warning);
+    }
     let mut epilepsy = (bm.general.get("EpilepsyWarning").is_some_and(|v| v.starts_with('1')) && !instant)
         .then(|| ctx.skin().find_in("epilepsy", osm_assets::Source::Builtin)).flatten()
         .map(|f| Epilepsy { img: Arc::new(f.img), scale: f.scale, start: now0, out: None });
