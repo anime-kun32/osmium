@@ -1795,7 +1795,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         .then(|| ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map(|d| d.title_font.clone()).filter(|f| !f.is_empty())).flatten()
         .map(|font| osm_render::title::SongTitle::new(&font, ctx.builtin, h as f32));
     let t0 = ctx.t0;
-    // Visual Settings' Storyboard toggle (live) and Video toggle (only before the start: afterwards stable needs a restart)
+    // Visual Settings' Storyboard and Video toggles (both live)
     let sb_on = Arc::new(AtomicBool::new(!vs.storyboard_off));
     let video_on = Arc::new(AtomicBool::new(!vs.video_off && ctx.opts.borrow().cfg.bool("Video", true)));
     let (sb_on_r, video_on_r) = (sb_on.clone(), video_on.clone());
@@ -2120,9 +2120,13 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 match c {
                     Change::Dim => dim.store(v.s.dim.to_bits(), Relaxed),
                     Change::Storyboard => sb_on.store(!v.s.storyboard_off, Relaxed),
-                    Change::Video if !started => video_on.store(!v.s.video_off && ctx.opts.borrow().cfg.bool("Video", true), Relaxed),
-                    // Before the start the map reloads with them (sprites, colours, hitsounds, video), after it a notice
-                    Change::Skin | Change::Video | Change::Hitsounds if started => { let s = ctx.opts.borrow().l("FunSpoiler_Restart"); ctx.notice.borrow_mut().show(&s, 1000.0, now, h as f32) }
+                    // the video shows / hides at once (stable bypasses its sprite), after the start with the restart notice as well
+                    Change::Video => {
+                        video_on.store(!v.s.video_off && ctx.opts.borrow().cfg.bool("Video", true), Relaxed);
+                        if started { let s = ctx.opts.borrow().l("FunSpoiler_Restart"); ctx.notice.borrow_mut().show(&s, 1000.0, now, h as f32) }
+                    }
+                    // Before the start the map reloads with them (sprites, colours, hitsounds), after it a notice
+                    Change::Skin | Change::Hitsounds if started => { let s = ctx.opts.borrow().l("FunSpoiler_Restart"); ctx.notice.borrow_mut().show(&s, 1000.0, now, h as f32) }
                     Change::Skin => {
                         skin_on.store(!v.s.skin_off, Relaxed);
                         map_sprites_load = None;
@@ -2130,7 +2134,6 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                         else if map_has_images { map_sprites_load = Some(load_map_sprites()) }
                     }
                     Change::Hitsounds => { bank = osm_audio::Bank::new(map_path.parent().filter(|_| !v.s.hitsounds_off), ctx.sample_dir.borrow().as_deref(), ctx.builtin); bank.preload_map(&bm) }
-                    _ => {}
                 }
             }
             if !changes.is_empty() { ctx.visual.borrow_mut().insert(folder.clone(), v.s); }

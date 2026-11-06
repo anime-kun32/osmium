@@ -197,4 +197,31 @@ mod tests {
         bg.draw(&mut cv, 250, 250.0, &[]);
         assert_eq!(alpha(&cv), None);
     }
+
+    #[test]
+    fn storyboard_toggle_fades_its_layers_out_and_back() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)/Songs/1011011 nekodex - new beginnings");
+        if !dir.exists() { return eprintln!("skip: no install") }
+        let osu = "[Events]\nSprite,Foreground,Centre,\"black.png\",320,240\n F,0,0,100000,1\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,3000,1,0\n";
+        let bm = osm_beatmap::parse(osu);
+        let scene = Scene::new(&bm, 0);
+        let mut bg = PlayBg::new(None, &scene, vec![], 0.0, false);
+        bg.sb = Some(crate::storyboard::Board::new(osm_beatmap::storyboard::parse(osu, None), &bm, &dir, None, None, false));
+        let sprites = |bg: &mut PlayBg, t: i32| {
+            let b = bg.sb.as_mut().unwrap();
+            b.step(t as f64, &bm, &[]);
+            let mut cv = Canvas::new(64, 48, 0);
+            bg.draw(&mut cv, t, t as f64, &[]);
+            cv.cmds.iter().filter(|c| matches!(c, Cmd::Sprite { .. })).count()
+        };
+        for t in (0..500).step_by(16) { sprites(&mut bg, t); }
+        assert!(sprites(&mut bg, 500) > 0);
+        // 0.07 per 60 Hz frame: gone within 15 frames of disabling, back once re-enabled
+        bg.sb.as_mut().unwrap().enabled = false;
+        for t in (516..800).step_by(16) { sprites(&mut bg, t); }
+        assert_eq!(sprites(&mut bg, 800), 0);
+        bg.sb.as_mut().unwrap().enabled = true;
+        for t in (816..1100).step_by(16) { sprites(&mut bg, t); }
+        assert!(sprites(&mut bg, 1100) > 0);
+    }
 }
