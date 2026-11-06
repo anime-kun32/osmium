@@ -1357,6 +1357,9 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         sel.username = o.cfg.str("Username").unwrap_or("").to_string();
         sel.stars_range = (o.cfg.num("DisplayStarsMinimum", 0.0), o.cfg.num("DisplayStarsMaximum", 10.0));
         sel.rank = o.cfg.str("RankType").unwrap_or("Top").to_string();
+        // the play mode song select restores (`LastPlayMode`: enum name, or its number)
+        let lpm = o.cfg.str("LastPlayMode").unwrap_or("Osu");
+        sel.play_mode = osm_render::select::MODE_CFG.iter().position(|m| m.eq_ignore_ascii_case(lpm.trim())).map(|i| i as i32).or_else(|| lpm.trim().parse().ok().filter(|m| (0..4).contains(m))).unwrap_or(0);
         sel.loc = o.strings().clone();
     }
     let coll_db = std::fs::read(ctx.inst.join("collection.db")).ok().and_then(|b| osm_db::parse_collections(&b).ok());
@@ -1484,6 +1487,13 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         match action {
             Action::Options => if let Some(d) = sel.selected() { ctx.dialogs.borrow_mut().show(beatmap_options(ctx, d)) }
             Action::NotImplemented => ctx.not_implemented(h as f32),
+            // the new mode is kept for next time, and mods it doesn't allow are dropped (taiko / catch: SpunOut, Autopilot;
+            // mania: also Relax)
+            Action::ModeChanged => {
+                ctx.opts.borrow_mut().cfg.set("LastPlayMode", osm_render::select::MODE_CFG[sel.play_mode as usize].into());
+                let strip = match sel.play_mode { 1 | 2 => 4096 | 8192, 3 => 128 | 4096 | 8192, _ => 0 };
+                ctx.mods.set(ctx.mods.get() & !strip);
+            }
             Action::Mods => {
                 let mut m = ctx.mods.get();
                 // on the clock it is updated and drawn with (`ctx.t0`, not the menu's `t0`), or its fade-in is already over
@@ -1491,6 +1501,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
                 ctx.mods.set(m);
             }
             // no fade: the player starts at once over the song select's outro (`ChangeMode(Play, false, 1000)`)
+            // only the osu! ruleset is ported: taiko / catch / mania maps, and osu! maps converted to another mode, can't be played yet
+            Action::Play if sel.selected().is_some_and(|d| d.app_mode != 0) => ctx.not_implemented(h as f32),
             Action::Play => if let Some(p) = sel.selected().map(|d| d.path.clone()) { sel.start_play(now); break Some(p) }
             Action::Back => { leaving = Some(None); ctx.fade_out(false) }
             _ => {}

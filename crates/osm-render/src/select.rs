@@ -21,10 +21,16 @@ pub struct Diff {
     pub path: PathBuf, pub title: String, pub artist: String, pub creator: String, pub version: String,
     /// background image and `Data/bt/<set>l.jpg` thumbnail (any map with a set id; downloaded when first shown if missing)
     pub bg: Option<PathBuf>, pub thumb: Option<PathBuf>,
-    /// nomod star rating from osu!.db (None for maps the database doesn't know)
+    /// nomod star rating from osu!.db in `app_mode` (None for maps the database doesn't know)
     pub stars: Option<f64>,
-    /// osu!.db's star ratings of the map's mode by mods
-    pub mod_stars: Vec<(i32, f64)>, pub played: bool, pub status: u8, pub grade: u8, pub mode: i32,
+    /// osu!.db's star ratings in `app_mode` by mods
+    pub mod_stars: Vec<(i32, f64)>, pub played: bool, pub status: u8,
+    /// grade in the selected play mode (9: none); the map's own mode
+    pub grade: u8, pub mode: i32,
+    /// the mode the map plays in: its own, or the selected play mode for osu! maps (converts)
+    pub app_mode: i32,
+    /// osu!.db's nomod stars, stars by mods and grades for each play mode
+    pub stars_by: [Option<f64>; 4], pub mod_stars_by: [Vec<(i32, f64)>; 4], pub grades: [u8; 4],
     pub circles: usize, pub sliders: usize, pub spinners: usize, pub length_ms: f64,
     /// BPM (min, max, most common)
     pub bpm: (f64, f64, f64),
@@ -125,14 +131,16 @@ pub fn rescan(inst: &Path, sort: &str, old: Vec<Vec<Diff>>, changed: Option<&[Pa
                 top_bpm: if bm.timing_points.is_empty() || top == 0.0 { 0.0 } else { 60000.0 / top },
                 title: m("Title"), artist: m("Artist"), creator: m("Creator"), version: m("Version"),
                 bg: bm.background.as_ref().map(|b| d.join(b)), thumb,
-                stars: e.and_then(|e| e.star_ratings.get(mode as usize)?.iter().find(|s| s.0 == 0).map(|s| s.1)),
-                mod_stars: e.and_then(|e| e.star_ratings.get(mode as usize).cloned()).unwrap_or_default(),
-                played: e.is_some_and(|e| !e.unplayed), status: e.map_or(0, |e| e.ranked_status), grade: e.map_or(9, |e| e.grades.get(mode as usize).copied().unwrap_or(9)), mode,
+                stars: None, mod_stars: vec![], grade: 9, app_mode: 0,
+                stars_by: std::array::from_fn(|m| e.and_then(|e| e.star_ratings[m].iter().find(|s| s.0 == 0).map(|s| s.1))),
+                mod_stars_by: std::array::from_fn(|m| e.map(|e| e.star_ratings[m].clone()).unwrap_or_default()),
+                grades: e.map_or([9; 4], |e| e.grades),
+                played: e.is_some_and(|e| !e.unplayed), status: e.map_or(0, |e| e.ranked_status), mode,
                 circles: count(0), sliders: count(1), spinners: count(2), length_ms, bpm: bpm_range(&bm.timing_points, length_ms),
                 cs: dif("CircleSize", 5.0), ar: dif("ApproachRate", od), od, hp: dif("HPDrainRate", 5.0), path,
             })
-        }).collect();
-        v.sort_by(|a, b| a.mode.cmp(&b.mode).then(a.stars.unwrap_or(0.0).total_cmp(&b.stars.unwrap_or(0.0))).then((a.circles + a.sliders + a.spinners).cmp(&(b.circles + b.sliders + b.spinners))));
+        }).map(|mut d: Diff| { d.set_play_mode(0); d }).collect();
+        v.sort_by(|a, b| a.app_mode.cmp(&b.app_mode).then(a.stars.unwrap_or(0.0).total_cmp(&b.stars.unwrap_or(0.0))).then((a.circles + a.sliders + a.spinners).cmp(&(b.circles + b.sliders + b.spinners))));
         (!v.is_empty()).then_some(v)
     }).collect();
     let key = |s: &Vec<Diff>| match sort { "Artist" => s[0].artist.to_lowercase(), "Creator" => s[0].creator.to_lowercase(), _ => s[0].title.to_lowercase() };
@@ -216,8 +224,24 @@ fn cmp_maps(a: &Diff, b: &Diff, sort: &str, mods: i32) -> std::cmp::Ordering {
         "Rank" => b.grade.cmp(&a.grade),
         _ => cmp_text(&a.title, &b.title),
     };
-    key.then_with(|| cmp_text(folder(a), folder(b))).then(a.mode.cmp(&b.mode)).then_with(|| stars(a).total_cmp(&stars(b)))
+    key.then_with(|| cmp_text(folder(a), folder(b))).then(a.app_mode.cmp(&b.app_mode)).then_with(|| stars(a).total_cmp(&stars(b)))
         .then_with(|| cmp_text(name_of(Some(&a.path)), name_of(Some(&b.path))))
+}
+
+/// stable's play modes: osu!, osu!taiko, osu!catch, osu!mania (`OsuCommon.PlayModeString`)
+pub const MODE_NAMES: [&str; 4] = ["osu!", "osu!taiko", "osu!catch", "osu!mania"];
+/// the modes' skin element names (`mode-<name>`, `-small`, `-med`)
+const MODE_FILES: [&str; 4] = ["osu", "taiko", "fruits", "mania"];
+/// the cfg's `LastPlayMode` values (enum names)
+pub const MODE_CFG: [&str; 4] = ["Osu", "Taiko", "CatchTheBeat", "OsuMania"];
+
+impl Diff {
+    /// Values for play mode `m`: stars in the mode the map plays in (its own, or `m` for osu! maps); the grade in `m`.
+    pub fn set_play_mode(&mut self, m: i32) {
+        self.app_mode = if self.mode != 0 { self.mode } else { m };
+        let a = self.app_mode.clamp(0, 3) as usize;
+        (self.stars, self.mod_stars, self.grade) = (self.stars_by[a], self.mod_stars_by[a].clone(), self.grades[m.clamp(0, 3) as usize]);
+    }
 }
 
 /// Difficulty-affecting mods for a map of `mode`: osu! EZ HD HR DT HT FL; taiko, catch, mania EZ HR DT HT.
@@ -230,7 +254,7 @@ pub(crate) fn diff_mods(mods: i32, mode: i32) -> i32 {
 /// |star rating| of the map with the current mods (its own mode's table in osu!.db).
 /// shortcut: a combination osu!.db lacks falls back to nomod (stable gets 0 and rates it in the background).
 fn mod_stars(d: &Diff, mods: i32) -> f64 {
-    let m = diff_mods(mods, d.mode);
+    let m = diff_mods(mods, d.app_mode);
     d.mod_stars.iter().find(|s| s.0 == m).map(|s| s.1.abs()).or(d.stars).unwrap_or(0.0)
 }
 
@@ -334,8 +358,10 @@ pub enum Action { None, Play, Back, /// the selected set changed: start its prev
     Options,
     /// mod selection: F1 or the mods button
     Mods,
-    /// a feature this port doesn't have yet (the mode menu, sign-in): "Not implemented"
-    NotImplemented }
+    /// a feature this port doesn't have yet (sign-in): "Not implemented"
+    NotImplemented,
+    /// the mode menu picked another play mode (`play_mode`)
+    ModeChanged }
 
 /// A carousel row: a collapsed set (`None`) or one difficulty of the expanded set; group header g is `(HEAD + g, None)` (its panel `(HEAD + g, 0)`).
 type Key = (usize, Option<usize>);
@@ -376,7 +402,9 @@ fn out_back(x: f32) -> f32 { let (s, x) = (1.70158, x.clamp(0.0, 1.0) - 1.0); x 
 enum Face { Light, Regular, Bold, Awesome }
 
 struct Tex { panel: Sp, star: Option<Sp>, top: Option<Sp>, bottom: Option<Sp>, buttons: Vec<(Sp, Option<Sp>)>, cookie: Option<Sp>,
-    status: [Option<Sp>; 4], ranks: HashMap<u8, Sp>, modes: [Option<Sp>; 4], mode_btn: Option<Sp>, tab: Option<Sp>, mode_big: Option<Sp>, norecords: Option<Sp>,
+    status: [Option<Sp>; 4], ranks: HashMap<u8, Sp>, modes: [Option<Sp>; 4], mode_btn: [Option<Sp>; 4], tab: Option<Sp>, mode_big: [Option<Sp>; 4], norecords: Option<Sp>,
+    /// the mode menu's icons (`mode-*-med`) and whether each is the built-in one
+    mode_med: [Option<(Sp, bool)>; 4],
     forum: Option<Sp>, star2: Option<Sp>, /// `songselect-top` came from the built-in skin (then a black strip covers the top)
     top_builtin: bool,
     /// skin.ini `SongSelectActiveText` / `SongSelectInactiveText`: selected panel / the rest
@@ -472,6 +500,66 @@ pub struct SongSelect {
     started: Option<(f64, f32)>,
     /// ModManager's mods, set by the caller each frame; the mods text image (text, window height)
     pub mods: i32, mods_img: Option<(String, usize, Option<Arc<Image>>)>,
+    /// the play mode (0 osu!, 1 taiko, 2 catch, 3 mania; set by the caller before `enter`), when it last changed (NaN: on entry),
+    /// the previous big mode icon fading out (mode, since, alpha then)
+    pub play_mode: i32, mode_at: f64, big_old: Option<(usize, f64, f32)>,
+    picker: Picker,
+}
+
+/// The mode menu above the Mode button: four rows from the bottom (osu! first), each 280×80 at (button x, 344 − 80·i).
+/// Row background: white pixel, colour (0,0,0,160) ((165,90,234,230) hovered: 10 ms in, 100 ms back); on open its alpha fades
+/// 0 → 160/255 over 200 ms, row i 20·i ms later, and the colour alpha multiplies it; icon `mode-*-med` Centre (+40, +40) and the
+/// name (24 pt bold, shadow) CentreLeft (+90, +40) fade in over 200 ms. Close: everything FadeOut 100. Hover: "click-short", the
+/// built-in icon scales to 1.1 over 1000 ms (OutElastic), the name moves 10 right over 300 ms (Out); back the same way.
+#[derive(Default)]
+struct Picker { open: bool, at: f64, /// background / sprite alpha per row when it last opened or closed
+    from: [(f32, f32); 4], /// per row: hovered, since, icon scale and name offset then; background colour hover (on, since)
+    hov: [(bool, f64, f32, f32); 4], col: [(bool, f64); 4], labels: HashMap<(usize, u32), Arc<Image>> }
+
+const ROW_BG: [f32; 4] = [0.0, 0.0, 0.0, 160.0];
+const ROW_HI: [f32; 4] = [165.0, 90.0, 234.0, 230.0];
+
+impl Picker {
+    fn rect(x0: f32, i: usize) -> [f32; 4] { let y = 344.0 - 80.0 * i as f32; [x0, y, x0 + 280.0, y + 80.0] }
+    /// (background fade alpha, icon / name alpha) of row `i`
+    fn alpha(&self, i: usize, now: f64) -> (f32, f32) {
+        let (b0, s0) = self.from[i];
+        if self.open {
+            let st = self.at + 20.0 * i as f64;
+            (if now < st { b0 } else { ((now - st) / 200.0).min(1.0) as f32 * 160.0 / 255.0 }, s0 + (1.0 - s0) * ((now - self.at) / 200.0).clamp(0.0, 1.0) as f32)
+        } else {
+            let k = 1.0 - ((now - self.at) / 100.0).clamp(0.0, 1.0) as f32;
+            (b0 * k, s0 * k)
+        }
+    }
+    fn colour(&self, i: usize, now: f64) -> [f32; 4] {
+        let (on, since) = self.col[i];
+        let (a, b, ms) = if on { (ROW_BG, ROW_HI, 10.0) } else { (ROW_HI, ROW_BG, 100.0) };
+        let f = if since == f64::MIN { 1.0 } else { ((now - since) / ms).clamp(0.0, 1.0) as f32 };
+        std::array::from_fn(|c| a[c] + (b[c] - a[c]) * f)
+    }
+    /// icon scale and name offset of row `i`
+    fn hover_anim(&self, i: usize, now: f64) -> (f32, f32) {
+        let (on, since, s0, d0) = self.hov[i];
+        let t = (now - since) as f32;
+        let (s1, d1) = if on { (1.1, 10.0) } else { (1.0, 0.0) };
+        (s0 + (s1 - s0) * crate::back::out_elastic(t / 1000.0), d0 + (d1 - d0) * crate::skinned::ease_out(t / 300.0))
+    }
+    fn set_open(&mut self, now: f64, open: bool) {
+        if open == self.open { return }
+        self.from = std::array::from_fn(|i| self.alpha(i, now));
+        (self.open, self.at) = (open, now);
+        // showing resets the background colour
+        if open { self.col = [(false, f64::MIN); 4] }
+    }
+    /// Hover of row `i` (only while open: hidden rows take no input).
+    fn hover(&mut self, i: usize, on: bool, now: f64, sounds: &mut Vec<&'static str>) {
+        if on == self.hov[i].0 { return }
+        let (s, d) = self.hover_anim(i, now);
+        self.hov[i] = (on, now, s, d);
+        self.col[i] = (on, now);
+        if on { sounds.push("click-short") }
+    }
 }
 
 impl SongSelect {
@@ -493,7 +581,8 @@ impl SongSelect {
             // the user panel sits right of the options button (x after the buttons + 96, y 429). The panel was built by the
             // title screen, and moving it puts `user-bg` (not the (−4, −4)-offset origin) at the new spot, so
             // everything sits 4 units right/down of a fresh panel: the box reaches the bottom edge
-            user: crate::menu::UserPanel::new(skin, res, (0.0, 433.0)), started: None, mods: 0, mods_img: None };
+            user: crate::menu::UserPanel::new(skin, res, (0.0, 433.0)), started: None, mods: 0, mods_img: None,
+            play_mode: 0, mode_at: f64::NAN, big_old: None, picker: Picker { hov: [(false, f64::MIN, 1.0, 0.0); 4], col: [(false, f64::MIN); 4], ..Default::default() } };
         s.rebuild(f64::NAN);
         if let Some(at) = start.and_then(|p| s.locate(&p, None)) { s.sel = at }
         s.lb_for = s.sel;
@@ -505,6 +594,8 @@ impl SongSelect {
     /// (that same group if the map is in it).
     pub fn enter(&mut self, now: f64, want: Option<&Path>) {
         if self.group == "Search" { self.group = "Show_All".into() }
+        let m = self.play_mode;
+        self.all.iter_mut().flatten().for_each(|d| d.set_play_mode(m));
         self.rebuild(now);
         if let Some(at) = want.and_then(|p| self.locate(p, None)) { self.sel = at }
         let last = LAST_OPEN.lock().unwrap().clone();
@@ -632,6 +723,16 @@ impl SongSelect {
         self.sets.iter_mut().chain(self.all.iter_mut()).flatten().filter(|d| d.path == p).for_each(f);
     }
 
+    /// Picks play mode `m` (the mode menu): the big icon cross-fades (the old one FadeOut 300), the Mode button's icon pops in
+    /// again, every map's stars / grade follow the new mode and the carousel is rebuilt (difficulties sort by their mode).
+    fn change_mode(&mut self, now: f64, m: i32) {
+        if m == self.play_mode { return }
+        self.big_old = Some((self.play_mode.clamp(0, 3) as usize, now, self.mode_alpha(now) * 70.0 / 255.0));
+        (self.play_mode, self.mode_at) = (m, now);
+        self.all.iter_mut().flatten().for_each(|d| d.set_play_mode(m));
+        self.rebuild(now);
+    }
+
     fn tex(skin: &SkinLookup) -> Option<Tex> {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let builtin = |n: &str| skin.find_in(n, osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
@@ -645,8 +746,9 @@ impl SongSelect {
             // built-in only (source flag 1): a skin's mode-*-small is never used here
             modes: ["osu", "taiko", "fruits", "mania"].map(|m| builtin(&format!("mode-{m}-small"))),
             // the Mode button's icon is a normal lookup (source 7), so a skin can blank it
-            mode_btn: get("mode-osu-small"),
-            tab: get("selection-tab"), mode_big: get("mode-osu"), star2: get("star2"), norecords: builtin("selection-norecords"), forum: get("rank-forum"),
+            mode_btn: MODE_FILES.map(|m| get(&format!("mode-{m}-small"))),
+            mode_med: MODE_FILES.map(|m| skin.find(&format!("mode-{m}-med")).map(|f| (Sp { img: Arc::new(f.img), scale: f.scale }, matches!(f.source, osm_assets::Source::Builtin)))),
+            tab: get("selection-tab"), mode_big: MODE_FILES.map(|m| get(&format!("mode-{m}"))), star2: get("star2"), norecords: builtin("selection-norecords"), forum: get("rank-forum"),
             text: { let ini = osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref());
                 let c = |k: &str, d: [f32; 3]| ini.colour(k).map_or(d, |(r, g, b)| [r as f32, g as f32, b as f32]);
                 (c("SongSelectActiveText", [0.0; 3]), c("SongSelectInactiveText", WHITE)) },
@@ -1029,7 +1131,20 @@ impl SongSelect {
         // with a list open, a press on an option waits for its release over the same option within 10 units,
         // then picks it ("click-short-confirm"); a press anywhere else closes the list and is swallowed. A tab
         // sets the grouping, a dropdown header opens its list ("select-expand").
-        let took = pressed & 3 != 0 && (self.drop.is_some() || over_ui.is_some());
+        let mut took = pressed & 3 != 0 && (self.drop.is_some() || over_ui.is_some());
+        // the mode menu: rows hover while it is open; a press closes it (taken), on a row after picking that mode
+        // ("click-short-confirm"). A press on the Mode button itself is left to the button, which toggles the menu.
+        let mx0 = self.button_rects(vw).first().map_or(140.0, |r| r[0]);
+        let on_mode_btn = self.button_rects(vw).first().is_some_and(|r| inside(*r));
+        let row = (0..4).find(|&i| self.picker.open && inside(Picker::rect(mx0, i)));
+        for i in 0..4 { self.picker.hover(i, row == Some(i), now, &mut sounds) }
+        chrome |= row.is_some();
+        if pressed & 3 != 0 && !took && self.picker.open && !on_mode_btn {
+            took = true;
+            if let Some(i) = row { sounds.push("click-short-confirm"); if i as i32 != self.play_mode { self.change_mode(now, i as i32); action = Action::ModeChanged } }
+            self.picker.set_open(now, false);
+            for i in 0..4 { self.picker.hover(i, false, now, &mut sounds) }
+        }
         if took {
             if self.drop.is_some() {
                 if let Some(k) = opt { self.drop_press = Some((k, m)) } else { self.close_drop(now) }
@@ -1062,8 +1177,8 @@ impl SongSelect {
             else if rects.get(3).is_some_and(|r| inside(*r)) { sounds.push("click-short-confirm"); action = Action::Options }
             else if rects.get(1).is_some_and(|r| inside(*r)) { sounds.push("click-short-confirm"); action = Action::Mods }
             else if rects.get(2).is_some_and(|r| inside(*r)) && !order.is_empty() { self.random(now, &mut sounds, &mut action, true) }
-            // the mode menu (osu! / Taiko / Catch / Mania): only osu! is ported
-            else if rects.first().is_some_and(|r| inside(*r)) { sounds.push("click-short-confirm"); action = Action::NotImplemented }
+            // the Mode button toggles the mode menu
+            else if rects.first().is_some_and(|r| inside(*r)) { sounds.push("select-expand"); let o = !self.picker.open; self.picker.set_open(now, o) }
         }
         // left drag scrolls: the content follows the mouse; on release the velocity is damped if the mouse rested > 66 ms
         if pressed & 1 != 0 && !chrome { self.drag = Some((mouse.1, 0.0, false)); self.press = mouse; self.follow = false }
@@ -1297,7 +1412,11 @@ impl SongSelect {
         // On Play: FadeColour → SkyBlue over 1000 ms (A 70 → 255 too, so it brightens while fading), FadeOut 1000,
         // Scale 1 → 2 (out) and Rotation 0 → 1 rad (in) over 4000.
         let beat = self.beat_phase(now);
-        if let Some(m) = self.tex.mode_big.clone() {
+        if let Some((i, at, a0)) = self.big_old {
+            let k = 1.0 - ((now - at) / 300.0).clamp(0.0, 1.0) as f32;
+            if k <= 0.0 { self.big_old = None } else if let Some(m) = self.tex.mode_big[i].clone() { put_add(&mut cv, &m, vw / 2.0, 240.0, (0.5, 0.5), 1.0, WHITE, a0 * k, r) }
+        }
+        if let Some(m) = self.tex.mode_big[self.play_mode.clamp(0, 3) as usize].clone() {
             let (rgb, alpha, scale, ang) = match out {
                 None => (WHITE, self.mode_alpha(now) * 70.0 / 255.0, 1.0, 0.0),
                 Some((dt, a0)) => {
@@ -1351,6 +1470,7 @@ impl SongSelect {
         let gone = |ms: f64| self.roll.as_ref().map_or(1.0, |o| 1.0 - ((now - o.t0) / ms).clamp(0.0, 1.0) as f32);
         let (lb_gone, forum_gone) = (gone(200.0), gone(300.0));
         if let Some(n) = self.tex.norecords.clone() { put(&mut cv, &n, 118.0, 170.0 + 30.0 * crate::skinned::ease_out(lb), (0.5, 0.5), 1.0, WHITE, lb * fade500 * lb_gone, r) }
+        self.draw_picker(&mut cv, now, vw);
         let chrome = cv.cmds.len();
         self.draw_mods(&mut cv);
         // the screen's sprites, by depth: black strip behind the top bar (built-in top only, depth 0), search backdrop (0.69), bars (0.7)
@@ -1393,8 +1513,9 @@ impl SongSelect {
             if d.ids[0] != 0 { put(&mut cv, &fb, 214.0, 81.0, (0.5, 0.5), 1.0, WHITE, ((now - self.lb_at) / 300.0).clamp(0.0, 1.0) as f32 * forum_gone, r) }
         }
         // the play mode's small icon on the Mode button (field 12, Centre (button x + 28.8, 35) from the bottom), ScaleTo 0 → 1 over 1000 ms OutElastic
-        if let (Some(m), Some(b)) = (self.tex.mode_btn.clone(), rects.first()) {
-            put_add(&mut cv, &m, b[0] + 28.8, 445.0, (0.5, 0.5), crate::back::out_elastic(((now - self.entered) / 1000.0) as f32), WHITE, 1.0, r)
+        if let (Some(m), Some(b)) = (self.tex.mode_btn[self.play_mode.clamp(0, 3) as usize].clone(), rects.first()) {
+            let since = if self.mode_at.is_nan() { self.entered } else { self.mode_at };
+            put_add(&mut cv, &m, b[0] + 28.8, 445.0, (0.5, 0.5), crate::back::out_elastic(((now - since) / 1000.0) as f32), WHITE, 1.0, r)
         }
         self.draw_drops(&mut cv, now, vw);
         self.draw_drop_list(&mut cv, now, vw);
@@ -1510,6 +1631,32 @@ impl SongSelect {
     /// white with black text; labels 9.6 pt bold (12 × the control's 0.8) centred on the tab position, cut at 16 characters + "..". Tab 0 is on top (depth
     /// falls with the index), so they are drawn from the left.
     /// alpha of `-over` sprite `i` (linear fade, see `hover_btn`)
+    /// The mode menu (its layer draws after the carousel and leaderboard, before the bars and buttons).
+    fn draw_picker(&mut self, cv: &mut Canvas, now: f64, vw: f32) {
+        let r = cv.h as f32 / 480.0;
+        let x0 = self.button_rects(vw).first().map_or(140.0, |b| b[0]);
+        let px = 24.0 * cv.h as f32 / 768.0 * 4.0 / 3.0;
+        for i in 0..4 {
+            let (bg, sa) = self.picker.alpha(i, now);
+            if bg <= 0.0 && sa <= 0.0 { continue }
+            let [x, y, x1, y1] = Picker::rect(x0, i);
+            let c = self.picker.colour(i, now);
+            // the colour's alpha multiplies the sprite alpha when it is strictly between 0 and 255
+            let ca = if c[3] > 0.0 && c[3] < 255.0 { c[3].floor() / 255.0 } else { 1.0 };
+            cv.rect(x * r, y * r, x1 * r, y1 * r, [c[0], c[1], c[2]], bg * ca, false);
+            let (sc, dx) = self.picker.hover_anim(i, now);
+            if let Some((sp, builtin)) = self.tex.mode_med[i].clone() { put(cv, &sp, x + 40.0, y + 40.0, (0.5, 0.5), if builtin { sc } else { 1.0 }, WHITE, sa, r) }
+            let key = (i, px.to_bits());
+            if !self.picker.labels.contains_key(&key) {
+                if let Some(img) = self.fonts.get(&Face::Bold).and_then(|f| gdi_text(f, MODE_NAMES[i], px, true)) { self.picker.labels.insert(key, Arc::new(img)); }
+            }
+            if let Some(img) = self.picker.labels.get(&key).cloned() {
+                let (iw, ih) = (img.w as f32, img.h as f32);
+                cv.cmds.push(Cmd::Sprite { img, cx: ((x + 90.0 + dx) * r).round() + iw / 2.0, cy: ((y + 40.0) * r - ih / 2.0).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: sa, additive: false });
+            }
+        }
+    }
+
     fn over_alpha(&self, i: usize, now: f64) -> f32 {
         let (on, since, from) = self.hover_btn[i];
         let to = if on { 1.0 } else { 0.01 };
@@ -1679,9 +1826,9 @@ impl SongSelect {
         let l3 = format!("Length: {min:02}:{sec:02} BPM: {bpm} Objects: {}", d.circles + d.sliders + d.spinners);
         let l4 = format!("Circles: {} Sliders: {} Spinners: {}", d.circles, d.sliders, d.spinners);
         let f = |v: f64| { let s = format!("{:.2}", (v * 100.0).round() / 100.0); s.trim_end_matches('0').trim_end_matches('.').to_string() };
-        let mut l5 = if d.mode == 3 { format!("Keys:{} ", d.cs.round()) } else if d.mode == 1 { String::new() } else { format!("CS:{} AR:{}{arrow} ", f(adj(d.cs, 1.3)), f(adj(d.ar, 1.4))) };
+        let mut l5 = if d.app_mode == 3 { format!("Keys:{} ", d.cs.round()) } else if d.app_mode == 1 { String::new() } else { format!("CS:{} AR:{}{arrow} ", f(adj(d.cs, 1.3)), f(adj(d.ar, 1.4))) };
         l5 += &format!("OD:{}{arrow} HP:{}{arrow} ", f(adj(d.od, 1.4)), f(adj(d.hp, 1.4)));
-        let dm = diff_mods(mods, d.mode);
+        let dm = diff_mods(mods, d.app_mode);
         if let Some(s) = d.mod_stars.iter().find(|s| s.0 == dm).map(|s| s.1).or(d.stars) { l5 += &format!("Star Rating: {}★", f(s)) }
         let status = match d.status { 4 => 0, 5 | 6 => 1, 7 => 2, _ => 3 };
         if let Some(sp) = self.tex.status[status].clone() { put(cv, &sp, 12.0, 12.0, (0.5, 0.5), 1.0, WHITE, 1.0, r) }
@@ -2284,6 +2431,20 @@ mod tests {
         assert!((s(2, 2.5) - 0.6 * 0.58).abs() < 1e-6);
         assert_eq!(s(3, 2.5), 0.0);
         assert_eq!(out_back(0.0), 0.0);
+    }
+
+    #[test]
+    fn play_mode_picks_stars_and_grade() {
+        let mut d = Diff { stars_by: [Some(5.0), Some(3.0), None, None], grades: [3, 9, 9, 9], ..Default::default() };
+        // an osu! map plays in the selected mode (convert); its grade is the selected mode's
+        d.set_play_mode(1);
+        assert_eq!((d.app_mode, d.stars, d.grade), (1, Some(3.0), 9));
+        d.set_play_mode(0);
+        assert_eq!((d.app_mode, d.stars, d.grade), (0, Some(5.0), 3));
+        // a taiko map stays taiko in osu! mode (stars from its own mode), the grade still follows the selected mode
+        let mut t = Diff { mode: 1, stars_by: [None, Some(4.0), None, None], grades: [9, 2, 9, 9], ..Default::default() };
+        t.set_play_mode(0);
+        assert_eq!((t.app_mode, t.stars, t.grade), (1, Some(4.0), 9));
     }
 
     fn map(folder: &str, file: &str, artist: &str, title: &str, stars: f64) -> Diff {
