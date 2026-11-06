@@ -65,7 +65,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// the level only recovers while below this (100; the ranking screen: 50)
     music_cap: std::cell::Cell<f64>,
     /// last UI sound let through `ui_sound` (ms of `t0`)
-    ui_last: std::cell::Cell<f64>, /// menu / song-select sounds, decoded once (`Bank::preload`)
+    ui_last: std::cell::Cell<f64>, /// the window had focus at the last present (stable's `IsActive`)
+    active: std::cell::Cell<bool>, /// menu / song-select sounds, decoded once (`Bank::preload`)
     bank: osm_audio::Bank<'a>,
     /// song select's beatmap list: scanned on a thread from startup (stable reads osu!.db at boot, not when song select opens), kept across plays
     sets: RefCell<Vec<Vec<osm_render::select::Diff>>>,
@@ -142,6 +143,8 @@ impl Ctx<'_> {
     fn ui_voice<'a>(&self, n: &'a str) -> (&'a str, f32) { match n.strip_prefix('!') { Some(b) => (b, 0.0), None => (n, self.ui_pan.get()) } }
 
     fn ui_sound(&self) -> bool {
+        // nothing while the window is inactive (and the throttle clock isn't touched)
+        if !self.active.get() { return false }
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         if now - self.ui_last.get() <= 50.0 { return false }
         self.ui_last.set(now);
@@ -256,7 +259,7 @@ impl Ctx<'_> {
             let mi = osm_render::modselect::In { mouse: mouse, buttons, key: win.first_xna_pressed(), shift };
             let mut m = self.mods.get();
             // all of its sounds go through the UI sound throttle except the option click
-            for n in ms.update(now, &mi, win.get_size(), &o.binds, &mut m) { if self.ui_voice(n).0 == "click-short-confirm" || self.ui_sound() { pitched(n, 1.0) } }
+            for n in ms.update(now, &mi, win.get_size(), &o.binds, &mut m) { if (self.ui_voice(n).0 == "click-short-confirm" && self.active.get()) || self.ui_sound() { pitched(n, 1.0) } }
             self.mods.set(m);
         }
         let dialog = was_open || self.dialogs.borrow().active() || kb_open || ms_open;
@@ -544,6 +547,7 @@ impl Ctx<'_> {
     fn not_implemented(&self, h: f32) { self.notice.borrow_mut().show("Not implemented", 1000.0, self.t0.elapsed().as_secs_f64() * 1000.0, h) }
 
     fn present(&self, win: &mut Window, mut cv: osm_render::draw::Canvas) {
+        self.active.set(win.focused());
         self.frames.set(self.frames.get() + 1);
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         // global binding: DisableMouseButtons, F10 by default
@@ -770,7 +774,7 @@ fn main() {
     let fullscreen = nums.is_empty() && opts.cfg.bool("Fullscreen", true);
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), opts: RefCell::new(opts),
-        dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN),
+        dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(),
