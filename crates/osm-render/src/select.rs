@@ -458,6 +458,9 @@ pub struct SongSelect {
     scroll: f64, vel: f64, decay: f64, follow: bool,
     /// left-drag scrolling: (mouse y at the last move in px, ms since, moved > 80 px from the press point); press point
     drag: Option<(f32, f64, bool)>, press: (f32, f32),
+    /// the panel the last carousel press landed on (stable's `mouseDownIndex`): a release over it clicks it; it is only cleared by such a
+    /// click, so after a drag or a release elsewhere it stays for a later release (e.g. after a press the mode menu swallowed)
+    down: Option<Key>,
     /// right button: pressed over a panel at this mouse position (clicks on release), or pressed elsewhere (scrolls while held)
     rpress: Option<(f32, f32)>, rscroll: bool,
     hovered: Option<Key>,
@@ -574,7 +577,7 @@ impl SongSelect {
         let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
             rank: "Local".into(), lb_reload: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: f64::NAN, sel, thumbs: true, parallax: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
-            scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None,
+            scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, roll: None, history: vec![], shift: false, click_at: f64::MIN,
@@ -1131,16 +1134,19 @@ impl SongSelect {
         // with a list open, a press on an option waits for its release over the same option within 10 units,
         // then picks it ("click-short-confirm"); a press anywhere else closes the list and is swallowed. A tab
         // sets the grouping, a dropdown header opens its list ("select-expand").
-        let mut took = pressed & 3 != 0 && (self.drop.is_some() || over_ui.is_some());
-        // the mode menu: rows hover while it is open; a press closes it (taken), on a row after picking that mode
-        // ("click-short-confirm"). A press on the Mode button itself is left to the button, which toggles the menu.
+        let took = pressed & 3 != 0 && (self.drop.is_some() || over_ui.is_some());
+        // the mode menu: rows hover while it is open. A press (either button) closes it, on a row after picking that mode
+        // ("click-short-confirm"). Stable runs sprite clicks first and then the click handlers, newest first: the menu's, which
+        // reports the press handled, comes before the carousel's, so the buttons, cookie, back button and tabs still take the press
+        // and drag-scrolling (raw button state) still starts, but the carousel records no panel press (`down`) and no right-button
+        // scroll. A press on the Mode button itself is the opening click's toggle.
         let mx0 = self.button_rects(vw).first().map_or(140.0, |r| r[0]);
         let on_mode_btn = self.button_rects(vw).first().is_some_and(|r| inside(*r));
         let row = (0..4).find(|&i| self.picker.open && inside(Picker::rect(mx0, i)));
         for i in 0..4 { self.picker.hover(i, row == Some(i), now, &mut sounds) }
         chrome |= row.is_some();
-        if pressed & 3 != 0 && !took && self.picker.open && !on_mode_btn {
-            took = true;
+        let swallow = pressed & 3 != 0 && !took && self.picker.open && !on_mode_btn;
+        if swallow {
             if let Some(i) = row { sounds.push("click-short-confirm"); if i as i32 != self.play_mode { self.change_mode(now, i as i32); action = Action::ModeChanged } }
             self.picker.set_open(now, false);
             for i in 0..4 { self.picker.hover(i, false, now, &mut sounds) }
@@ -1180,6 +1186,8 @@ impl SongSelect {
             // the Mode button toggles the mode menu
             else if rects.first().is_some_and(|r| inside(*r)) { sounds.push("select-expand"); let o = !self.picker.open; self.picker.set_open(now, o) }
         }
+        // the carousel's press (recorded below, from this frame's hover like stable's `UpdateHovering` first)
+        let press_down = pressed & 3 != 0 && !took && !swallow;
         // left drag scrolls: the content follows the mouse; on release the velocity is damped if the mouse rested > 66 ms
         if pressed & 1 != 0 && !chrome { self.drag = Some((mouse.1, 0.0, false)); self.press = mouse; self.follow = false }
         if let Some((py, acc, moved)) = &mut self.drag {
@@ -1200,8 +1208,9 @@ impl SongSelect {
                 self.vel *= 0.95f64.powf((*acc - 66.0).max(0.0));
                 let moved = *moved;
                 self.drag = None;
-                // a click (no drag) on a panel: select it, or play the selected difficulty
-                if released & 1 != 0 && !moved {
+                // a click (no drag) released over the pressed panel: select it, or play the selected difficulty
+                if released & 1 != 0 && !moved && self.down.is_some() && self.down == self.hovered {
+                    self.down = None;
                     if let Some(k) = self.hovered.filter(|k| k.0 >= HEAD) { self.toggle_group(k.0 - HEAD, &mut sounds) }
                     else if let Some(k) = self.hovered {
                         let to = (k.0, k.1.unwrap_or_else(|| self.first_shown(k.0)));
@@ -1212,7 +1221,7 @@ impl SongSelect {
         }
         // right button: pressed over a panel it clicks on release like the left one, except that it never
         // plays, and opens the beatmap options; pressed elsewhere it scrolls to the mouse until released
-        if pressed & 2 != 0 && !chrome { if self.hovered.is_some() { self.rpress = Some(mouse) } else { self.rscroll = true } }
+        if pressed & 2 != 0 && !chrome && !swallow { if self.hovered.is_some() { self.rpress = Some(mouse) } else { self.rscroll = true } }
         if buttons & 2 == 0 { self.rscroll = false }
         let rclick = if released & 2 != 0 { self.rpress.take().filter(|p| (mouse.0 - p.0).hypot(mouse.1 - p.1) <= 80.0) } else { None };
         // (a header toggles; in Collections grouping its collection's menu opens too)
@@ -1268,6 +1277,7 @@ impl SongSelect {
             }
             self.hovered = over;
         }
+        if press_down { self.down = over }
         let hov_i = over.and_then(|k| rows.iter().position(|&r| r == k));
         // panel targets and easing: x 0.95^frames, y 0.875^frames
         let entering = now - self.slide < 1.0;
@@ -2238,6 +2248,43 @@ mod tests {
         let (ys, range) = SongSelect::row_ys(&rows, None);
         assert_eq!(ys, vec![200.0, 258.0, 316.0, 374.0, 432.0]);
         assert_eq!(range, 232.0);
+    }
+
+    #[test]
+    fn press_outside_the_mode_menu() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let sets = scan(&inst, "Title");
+        let start = sets.iter().position(|s| s.len() > 1).unwrap();
+        let mut s = SongSelect::new(sets, &skin, &b, start).unwrap();
+        let size = (1280, 720);
+        let mut t = 0.0;
+        let mut step = |s: &mut SongSelect, m: (f32, f32), btn: i32| { t += 16.0; s.update(t, m, btn, 0.0, &[], size, false) };
+        for _ in 0..200 { step(&mut s, (900.0, 10.0), 0); }
+        let mode_btn = (160.0 * 1.5, 465.0 * 1.5);
+        let click = |s: &mut SongSelect, at: (f32, f32), step: &mut dyn FnMut(&mut SongSelect, (f32, f32), i32) -> (Vec<&'static str>, Action)| {
+            step(s, at, 0); let a = step(s, at, 1).1; let b = step(s, at, 0).1; if a != Action::None { a } else { b } };
+        let panel = |s: &SongSelect| { let p = &s.panels[&(start, 1)]; ((p.x + 100.0) * 1.5, (p.y - s.scroll as f32) * 1.5) };
+        // open, then press a panel: the menu closes, the panel is not selected
+        click(&mut s, mode_btn, &mut step);
+        assert!(s.picker.open);
+        let at = panel(&s);
+        click(&mut s, at, &mut step);
+        assert!(!s.picker.open);
+        assert_ne!(s.sel, (start, 1));
+        // open, then press Mods: the button still takes the press
+        click(&mut s, mode_btn, &mut step);
+        let mods = (s.button_rects(1280.0 / 1.5)[1][0] * 1.5 + 20.0, 465.0 * 1.5);
+        assert_eq!(click(&mut s, mods, &mut step), Action::Mods);
+        assert!(!s.picker.open);
+        // closed again: a panel click selects as usual
+        for _ in 0..30 { step(&mut s, (900.0, 10.0), 0); }
+        let at = panel(&s);
+        click(&mut s, at, &mut step);
+        assert_eq!(s.sel, (start, 1));
     }
 
     #[test]
