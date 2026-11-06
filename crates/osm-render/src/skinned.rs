@@ -1537,18 +1537,18 @@ pub fn draw_ripples(cv: &mut Canvas, sp: &Sprites, ripples: &[(f64, (f32, f32))]
 }
 
 /// Cursor expand (skin.ini CursorExpand): 1 -> 1.3 over 100 ms (ease out) on a press, back to 1 over 100 ms on
-/// release; the latest press / release edge decides the phase.
+/// release of both sides; the latest edge decides the phase. A side going down restarts the expand from 1, even while the other is held;
+/// K1 added to a held M1 (same side) is no edge.
 fn expand_at(inp: &[judge::Input], t: i32) -> f32 {
     let n = inp.partition_point(|i| i.t <= t);
-    let held = |k: i32| k & 15 != 0;
-    let edge = (1..n).rev().find(|&i| held(inp[i].keys) != held(inp[i - 1].keys) || (held(inp[i].keys) && inp[i].keys & !inp[i - 1].keys & 15 != 0));
+    let sides = |i: usize| judge::sides(inp[i].keys);
+    let edge = (1..n).rev().find(|&i| sides(i) & !sides(i - 1) != 0 || (sides(i) == 0 && sides(i - 1) != 0));
     // no edge in the kept history: a press held longer than that is fully expanded
-    edge.map_or(if n > 0 && held(inp[n - 1].keys) { 1.3 } else { 1.0 }, |i| {
+    edge.map_or(if n > 0 && sides(n - 1) != 0 { 1.3 } else { 1.0 }, |i| {
         let ease = |ms: i32| ease_out(ms as f32 / 100.0);
-        if held(inp[i].keys) { 1.0 + 0.3 * ease(t - inp[i].t) } else {
-            // value reached when the key came up, then back to 1
-            let press = (0..i).rev().find(|&j| !held(inp[j].keys)).map_or(inp[0].t, |j| inp[j + 1].t);
-            let from = 1.0 + 0.3 * ease(inp[i].t - press);
+        if sides(i) != 0 { 1.0 + 0.3 * ease(t - inp[i].t) } else {
+            // value reached when the keys came up, then back to 1
+            let from = expand_at(&inp[..i], inp[i].t);
             1.0 + (from - 1.0) * (1.0 - ease(t - inp[i].t))
         }
     })
@@ -1643,6 +1643,17 @@ mod judgement_tests {
         assert_eq!((c.song_at(600.0), c.song_at(2000.0)), (750, 1500));
         assert!((c.song_at(3600.0) - 2250).abs() <= 3);
         assert!((c.game_at(750) - 600.0).abs() < 1.0 && (c.game_at(2250) - 3600.0).abs() < 4.0, "{c:?}");
+    }
+
+    #[test]
+    fn cursor_expand_follows_sides() {
+        let i = |t, keys| osm_beatmap::judge::Input { t, x: 0.0, y: 0.0, keys };
+        // M1 at 0, K1 added at 50 (same side): no restart; M2 at 200 restarts from 1; M1 up at 300 with M2 held: no shrink
+        let inp = [i(-10, 0), i(0, 1), i(50, 5), i(200, 7), i(300, 6), i(400, 0)];
+        assert_eq!(super::expand_at(&inp, 100), 1.3);
+        assert!(super::expand_at(&inp, 210) < 1.3);
+        assert_eq!(super::expand_at(&inp, 350), 1.3);
+        assert!(super::expand_at(&inp, 450) < 1.3 && super::expand_at(&inp, 500) == 1.0);
     }
 
     #[test]

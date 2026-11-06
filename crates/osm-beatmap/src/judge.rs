@@ -197,6 +197,9 @@ impl Judged {
     pub fn keys_at(&self, t: i32) -> i32 { self.inputs.partition_point(|i| i.t <= t).checked_sub(1).map_or(0, |i| self.inputs[i].keys) }
 }
 
+/// Held sides from replay key bits: 1 = left (M1|K1), 2 = right (M2|K2). Stable merges each mouse button with its key into one game button.
+pub fn sides(keys: i32) -> i32 { (keys & 5 != 0) as i32 | ((keys & 10 != 0) as i32) << 1 }
+
 fn drain_ms(iv: &[(i32, i32, f64)], a: i32, b: i32) -> f64 {
     iv.iter().map(|&(s, e, w)| (e.min(b) - s.max(a)).max(0) as f64 * w).sum()
 }
@@ -331,7 +334,7 @@ struct Run {
     bst: [i32; 3],
     /// a button went down since everything was last released
     held: bool,
-    /// left / right newly pressed this step (per-key edges, so K1 while M1 is held counts)
+    /// left / right side newly pressed this step (K1 while M1 is held is not a new press)
     lnew: bool,
     rnew: bool,
     /// judging a recorded replay / this step consumed a replay frame
@@ -1015,16 +1018,16 @@ impl Session {
         let inputs = &self.inputs;
         while self.t < t_to && r.fail.is_none() {
             let t = self.t;
-            let mut pressed = false;
-            let prev_keys = self.prev_keys;
+            let (mut lnew, mut rnew) = (false, false);
             let mut frame_pos = None;
             // replay frames sharing this ms each get their own update: playback takes one frame per update and sets the clock to its time,
             // e.g. Auto's press + release at a circle's start, hold + release at a slider's end
             let mut split = false;
             let mut sixty = false;
             while self.k < inputs.len() && inputs[self.k].t <= t {
-                // rising edge of any of the four key bits is a click (each of M1/K1/M2/K2 is edge-detected)
-                if inputs[self.k].keys & !self.prev_keys & 15 != 0 { pressed = true }
+                // a click is a side (M1|K1 or M2|K2) going from released to pressed: K1 added while M1 is held is not one
+                let e = sides(inputs[self.k].keys) & !sides(self.prev_keys);
+                (lnew, rnew) = (lnew || e & 1 != 0, rnew || e & 2 != 0);
                 self.prev_keys = inputs[self.k].keys;
                 frame_pos = Some((inputs[self.k].x, inputs[self.k].y));
                 sixty |= self.grid.classify(inputs[self.k].t);
@@ -1033,6 +1036,7 @@ impl Session {
                 if split { break }
             }
             if !split { self.t += 1 }
+            let pressed = lnew || rnew;
             let k = self.k;
             let clamp = |v: (f32, f32)| (v.0.clamp(-500.0, 1000.0), v.1.clamp(-500.0, 1000.0));
             let cur = clamp(if let (true, Some(p)) = (pressed, frame_pos) { p } else if k == 0 { inputs.first().map_or((0.0, 0.0), |i| (i.x, i.y)) } else if k >= inputs.len() { let i = inputs[k - 1]; (i.x, i.y) } else {
@@ -1040,10 +1044,10 @@ impl Session {
                 let f = if b.t == a.t { 0.0 } else { (t - a.t) as f32 / (b.t - a.t) as f32 };
                 (a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
             });
-            let btn = (self.prev_keys & 5 != 0) as i32 | ((self.prev_keys & 10 != 0) as i32) << 1;
+            let btn = sides(self.prev_keys);
             let new_press = btn & !r.prev_btn != 0;
             if btn != r.prev_btn { r.bst = [btn, r.bst[0], r.bst[1]] }
-            (r.lnew, r.rnew) = if pressed { let e = self.prev_keys & !prev_keys; (e & 5 != 0, e & 10 != 0) } else { (false, false) };
+            (r.lnew, r.rnew) = (lnew, rnew);
             if r.lnew || r.rnew { r.held = true } else if btn == 0 { r.held = false }
             r.prev_btn = btn;
             (r.replay, r.frame, r.sixty) = (self.replay, frame_pos.is_some(), sixty);
@@ -1303,11 +1307,17 @@ mod tests {
     }
 
     #[test]
-    fn key_edge_counts_per_bit() {
-        // M1 held, then K1 added (keys 1 -> 5) is a new click for stable
+    fn same_side_keys_share_one_button() {
         let bm = map("100,100,2000,5,0,0:0:0:0:", "");
+        // M1 held, then K1 added (keys 1 -> 5): the left side stays down, no click, the circle is missed
         let j = judge(&bm, 0, &[Input { t: 1000, x: 0.0, y: 0.0, keys: 1 }, Input { t: 2000, x: 100.0, y: 100.0, keys: 5 }]);
+        assert!(j.events[0].code < 0);
+        // the right side going down while the left is held is a click
+        let j = judge(&bm, 0, &[Input { t: 1000, x: 0.0, y: 0.0, keys: 5 }, Input { t: 2000, x: 100.0, y: 100.0, keys: 7 }]);
         assert_eq!(j.events[0].code & !7, H300);
+        // K1 released while M1 stays held, then K1 again: still no click
+        let j = judge(&bm, 0, &[Input { t: 1000, x: 0.0, y: 0.0, keys: 5 }, Input { t: 1500, x: 0.0, y: 0.0, keys: 1 }, Input { t: 2000, x: 100.0, y: 100.0, keys: 5 }]);
+        assert!(j.events[0].code < 0);
     }
 
     #[test]
