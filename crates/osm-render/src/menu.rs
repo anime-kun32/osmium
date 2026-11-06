@@ -416,16 +416,6 @@ struct Star { t0: f64, t1: f64, x: f32, y: f32, vx: f32, vy: f32, s1: f32, r0: f
 
 pub fn kiai(bm: &Beatmap, song_ms: f64) -> bool { bm.timing_points.iter().rev().find(|p| p.time <= song_ms).is_some_and(|p| p.effects & 1 != 0) }
 
-/// (phase 0..1 within the beat, beat index, beat length ms, meter)
-/// shortcut: on the raw song time (song select, ranking and the back button use it); stable reads its audio clock (rounded position
-/// minus the track offset, see `Track::offset`) and the active timing point 5 ms ahead like the menu's cookie does; move them over
-pub fn beat(bm: &Beatmap, song_ms: f64) -> Option<(f32, i64, f64, i32)> {
-    // before the first timing point there is no beat
-    let tp = bm.timing_points.iter().filter(|p| p.uninherited && p.beat_length > 0.0).rev().find(|p| p.time < song_ms)?;
-    let b = (song_ms - tp.time) / tp.beat_length;
-    Some(((b - b.floor()) as f32, b.floor() as i64, tp.beat_length, tp.meter.max(1)))
-}
-
 /// stable's active points at audio time `time` (looked up 5 ms ahead): the timing point's index among all points (the first point
 /// when none has started yet) and the latest point of any kind (kiai), the first one before any.
 fn active_points(bm: &Beatmap, time: f64) -> Option<(usize, usize)> {
@@ -433,6 +423,19 @@ fn active_points(bm: &Beatmap, time: f64) -> Option<(usize, usize)> {
     if tps.is_empty() { return None }
     let at = time + 5.0;
     Some((tps.iter().rposition(|p| p.uninherited && p.time <= at).unwrap_or(0), tps.iter().rposition(|p| p.time <= at).unwrap_or(0)))
+}
+
+/// stable's audio clock for a beatmap's music: `time` = the rounded song position minus the clock offset (`Track::offset`), the active
+/// timing point's offset and beat length (looked up 5 ms ahead; the first point before any), and the sync beat (`AudioEngine.SyncBeat`:
+/// whole beats since that point, one less before it; no frame look-ahead). None without a positive beat length (no beat sync).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clock { pub time: f64, pub offset: f64, pub beat_len: f64, pub sync_beat: i64 }
+
+pub fn audio_clock(bm: &Beatmap, clock_offset: f64, song_ms: f64) -> Option<Clock> {
+    let time = song_ms.round() - clock_offset;
+    let tp = &bm.timing_points[active_points(bm, time)?.0];
+    let bl = tp.beat_length;
+    (bl > 0.0).then(|| Clock { time, offset: tp.time, beat_len: bl, sync_beat: ((time - tp.time) / bl).trunc() as i64 - (time < tp.time) as i64 })
 }
 
 impl Menu {
@@ -835,7 +838,7 @@ impl Menu {
                         let x = atime + dt - tp.time;
                         (phase, bidx) = (((x % bl).trunc() / bl.trunc()) as f32, (x / bl).trunc() as i64);
                     }
-                    sync = Some(((atime - tp.time) / bl).trunc() as i64 - (atime < tp.time) as i64);
+                    sync = audio_clock(&tr.bm, tr.offset, audio.song_ms).map(|c| c.sync_beat);
                 }
             }
             lr = levels(&tr.music, audio.song_ms);
@@ -1597,6 +1600,10 @@ mod tests {
         assert_eq!(active_points(&bm, 1194.0), Some((0, 0)));
         assert_eq!(active_points(&bm, 1196.0), Some((0, 1)));
         assert_eq!(active_points(&bm, 2996.0), Some((2, 2)));
+        // the sync beat (the back chevron's pulse) also counts before the first timing point: one less, truncated toward zero
+        let sb = |offset: f64, song: f64| audio_clock(&bm, offset, song).map(|c| c.sync_beat);
+        assert_eq!((sb(0.0, 400.0), sb(0.0, 999.0), sb(0.0, 1000.0), sb(0.0, 1499.6), sb(0.0, 1500.0)), (Some(-2), Some(-1), Some(0), Some(1), Some(1)));
+        assert_eq!(audio_clock(&bm, 20.0, 3020.0), Some(Clock { time: 3000.0, offset: 3000.0, beat_len: 400.0, sync_beat: 0 }));
         let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
         if !inst.exists() { return eprintln!("skip: no install") }
         let res: Vec<Resources> = osm_assets::builtin();

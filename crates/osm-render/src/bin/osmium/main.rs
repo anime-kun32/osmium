@@ -1017,9 +1017,25 @@ fn menu_tip(ctx: &Ctx) -> Option<String> {
     o.loc(&format!("MenuTip_{}", n + 1)).map(str::to_string)
 }
 
-/// (beat index, beat length) of the playing track at its current song time, for the back chevron's heartbeat
+/// (sync beat, beat length) of the playing track on stable's audio clock, for the back chevron's heartbeat
 fn music_beat(track: Option<&menu::Track>, engine: Option<&osm_audio::Engine>) -> Option<(i64, f64)> {
-    menu::beat(&track?.bm, engine?.song_time()).map(|(_, i, l, _)| (i, l))
+    let t = track?;
+    menu::audio_clock(&t.bm, t.offset, engine?.song_time()).map(|c| (c.sync_beat, c.beat_len))
+}
+
+/// stable's audio clock offset outside gameplay (playback rate 100 %): 24 ms for maps older than format v5, + the map's local and
+/// online offsets, − the universal offset, truncated
+fn clock_offset(format_version: i32, local_online: i32, cfg: &options::Cfg) -> f64 {
+    ((if format_version < 5 { 24.0 } else { 0.0 }) + local_online as f64 - cfg.num("Offset", 0.0)).trunc()
+}
+
+/// Refresh `track.offset` (its local + online offsets looked up in `sets` when the track changes, kept in `cache`).
+fn refresh_track_offset(track: &mut Option<menu::Track>, sets: &[Vec<osm_render::select::Diff>], cache: &mut Option<(PathBuf, i32)>, cfg: &options::Cfg) {
+    let Some(t) = track.as_mut() else { return };
+    if cache.as_ref().is_none_or(|c| c.0 != t.path) {
+        *cache = Some((t.path.clone(), sets.iter().flatten().find(|d| d.path == t.path).map_or(0, |d| d.offsets.0 + d.offsets.1)));
+    }
+    t.offset = clock_offset(t.bm.format_version, cache.as_ref().map_or(0, |c| c.1), cfg);
 }
 
 /// `intro`: play the startup intro first.
@@ -1166,14 +1182,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if ctx.opts_took.get() { keys.clear() }
         let song_ms = engine.as_ref().map_or(resume_at, |e| e.song_time());
         // stable's audio clock offset for the menu track (the universal offset can change in the options at any time)
-        if let Some(t) = track.as_mut() {
-            if track_offsets.as_ref().is_none_or(|o| o.0 != t.path) {
-                let lo = ctx.sets.borrow().iter().flatten().find(|d| d.path == t.path).map_or(0, |d| d.offsets.0 + d.offsets.1);
-                track_offsets = Some((t.path.clone(), lo));
-            }
-            let v4 = if t.bm.format_version < 5 { 24.0 } else { 0.0 };
-            t.offset = (v4 + track_offsets.as_ref().map_or(0, |o| o.1) as f64 - ctx.opts.borrow().cfg.num("Offset", 0.0)).trunc();
-        }
+        refresh_track_offset(&mut track, &ctx.sets.borrow(), &mut track_offsets, &ctx.opts.borrow().cfg);
         let len_ms = track.as_ref().map_or(0.0, |t| t.music.len_ms());
         let audio = menu::Audio { track: track.as_ref(), song_ms, playing: engine.is_some() && !paused, level: (ctx.music_k.get() / 100.0) as f32 };
         // while fading out to song select the menu runs on without input
@@ -1460,6 +1469,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         sel.play_mode = osm_render::select::MODE_CFG.iter().position(|m| m.eq_ignore_ascii_case(lpm.trim())).map(|i| i as i32).or_else(|| lpm.trim().parse().ok().filter(|m| (0..4).contains(m))).unwrap_or(0);
         sel.loc = o.strings().clone();
     }
+    // the track's local + online offsets (see `refresh_track_offset`)
+    let mut track_offsets: Option<(PathBuf, i32)> = None;
     let coll_db = std::fs::read(ctx.inst.join("collection.db")).ok().and_then(|b| osm_db::parse_collections(&b).ok());
     let coll_version = coll_db.as_ref().map_or(osm_assets::game_build(), |c| c.0);
     sel.collections = coll_db.map(|c| c.1).unwrap_or_default();
@@ -1502,9 +1513,10 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         let (w, h) = win.get_size();
         if w == 0 || h == 0 { std::thread::sleep(Duration::from_millis(16)); continue }
         let mut lap = vec![("input", f0.elapsed())];
+        refresh_track_offset(track, sets, &mut track_offsets, &ctx.opts.borrow().cfg);
         let beat = music_beat(track.as_ref(), engine.as_ref());
         (ctx.opts.borrow_mut().beat, sel.beat) = (beat, beat);
-        sel.clock = track.as_ref().zip(engine.as_ref()).and_then(|(t, e)| { let st = e.song_time(); menu::beat(&t.bm, st).map(|(p, i, l, _)| (st, st - (i as f64 + p as f64) * l, l)) });
+        sel.clock = track.as_ref().zip(engine.as_ref()).and_then(|(t, e)| menu::audio_clock(&t.bm, t.offset, e.song_time())).map(|c| (c.time, c.offset, c.beat_len));
         let taken = ctx.volume(win, volume::Mode::Select, sfx, bank);
         if std::mem::replace(&mut lang_gen, ctx.opts.borrow().lang_gen) != lang_gen { sel.loc = ctx.opts.borrow().strings().clone() }
         sel.parallax = ctx.opts.borrow().cfg.bool("MenuParallax", true);
@@ -2674,6 +2686,8 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
         if better >= 250 { -1 } else { better as i32 + 1 }
     };
     let (name, loc) = { let o = ctx.opts.borrow(); (o.cfg.str("Username").unwrap_or("").to_string(), o.strings().clone()) };
+    // the map's local + online offsets, for the back chevron's beat on stable's audio clock
+    let local_online = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(0, |d| d.offsets.0 + d.offsets.1);
     let mut rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, replaying, !j.inputs.is_empty(), bg, dark, ranking::DialogText { local_rank, name: &name, loc: &loc });
     // its sounds stop when the screen goes (applause + every sample)
     let sfx = osm_audio::Engine::start(None, 0.0);
@@ -2704,7 +2718,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
         // F2 saves the replay in stable: there is no .osr writer yet
         if !taken.keys && win.is_key_pressed(Key::F2) { ctx.not_implemented(h as f32) }
         if ctx.opts_took.get() { keys.clear() }
-        rk.beat = osm_render::menu::beat(bm, music.song_time()).map(|(_, i, l, _)| (i, l));
+        rk.beat = osm_render::menu::audio_clock(bm, clock_offset(bm.format_version, local_online, &ctx.opts.borrow().cfg), music.song_time()).map(|c| (c.sync_beat, c.beat_len));
         // shortcut: stable keeps checking hovers during the fade-out (only clicks stop), so its back button can still lose its hover
         // there; this screen just stops updating. Pass a `leaving` flag like song select if it shows
         if leaving.is_none() {
