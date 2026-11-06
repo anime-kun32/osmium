@@ -205,3 +205,23 @@ mod tests {
         assert!(n.boxes[1].alpha(1200.0) == 0.0);
     }
 }
+
+#[cfg(test)]
+mod play_warnings {
+    #[test]
+    fn two_warnings_stack_and_both_show() {
+        let res = osm_assets::builtin();
+        let b: Vec<&osm_assets::Resources> = res.iter().collect();
+        if b.is_empty() { return eprintln!("skip: no assets") }
+        let skin = osm_assets::SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut n = super::Notifications::new(&skin, &b);
+        // the Player's order: the DisableMouseButtons reminder, then the volume warning
+        n.show("mouse buttons disabled", super::BEIGE, 10000.0, None, 0.0, 1080.0);
+        n.show("volume 0", super::RED, 5000.0, Some("restore-volume".into()), 0.0, 1080.0);
+        n.update(1000.0, (0.0, 0.0), false, (1920, 1080), false, false);
+        let r: Vec<_> = n.boxes.iter().map(|b| (b.alpha(1000.0), n.rect(b, 1000.0, (1920.0, 1080.0)))).collect();
+        assert!(r.len() == 2 && r.iter().all(|x| x.0 == 1.0));
+        // the newer one at the bottom, the older right above it, not overlapping
+        assert!(r[0].1[3] <= r[1].1[1] + 0.5, "{r:?}");
+    }
+}
