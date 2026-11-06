@@ -9,9 +9,9 @@ impl Sub for V { type Output = V; fn sub(self, o: V) -> V { V(self.0 - o.0, self
 impl Mul<f32> for V { type Output = V; fn mul(self, k: f32) -> V { V(self.0 * k, self.1 * k) } }
 impl Div<f32> for V { type Output = V; fn div(self, k: f32) -> V { V(self.0 / k, self.1 / k) } }
 impl V {
-    fn len(self) -> f32 { self.len2().sqrt() }
+    pub(crate) fn len(self) -> f32 { self.len2().sqrt() }
     fn len2(self) -> f32 { self.0 * self.0 + self.1 * self.1 }
-    fn dist(self, o: V) -> f32 { (self - o).len() }
+    pub(crate) fn dist(self, o: V) -> f32 { (self - o).len() }
 }
 
 fn catmull_rom(a: V, b: V, c: V, d: V, t: f32) -> V {

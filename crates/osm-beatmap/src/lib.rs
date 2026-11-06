@@ -8,6 +8,7 @@ pub mod random;
 pub mod score;
 pub mod slider;
 pub mod stacking;
+pub mod stars;
 pub mod storyboard;
 use std::collections::HashMap;
 

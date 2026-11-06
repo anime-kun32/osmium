@@ -1597,6 +1597,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         // starting the map ("menuhit") leaves this screen, whose `sfx` stops when dropped: play it on the engine that outlives screens
         if action == Action::Play { ctx.ui_sfx.hits(sounds.iter().map(|s| ctx.ui_voice(s)).filter_map(|(s, pan)| Some((bank.named(s)?, pan))).map(|(s, pan)| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan }).collect()) } else { play(&sounds) }
         if let Some(s) = sel.notice.take() { ctx.notice.borrow_mut().show(&s, 5000.0, now, h as f32) }
+        for (s, colour, ms) in sel.notify.drain(..) { ctx.notes.borrow_mut().show(&s, colour, ms, None, now, h as f32) }
         // a collection header's menu: "{name}\nWhat do you want to do with this collection?", Delete / Cancel
         if let Some(name) = sel.collection_menu.take() {
             let o = ctx.opts.borrow();

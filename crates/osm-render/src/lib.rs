@@ -31,6 +31,7 @@ pub mod replay_overlay;
 pub mod select;
 pub mod skinned;
 pub mod skip;
+pub mod starcalc;
 pub mod sparkles;
 pub mod slider_body;
 pub mod storyboard;

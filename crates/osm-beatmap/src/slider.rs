@@ -126,7 +126,7 @@ impl SliderInfo {
         })
     }
 
-    fn at_distance(&self, d: f32) -> (f32, f32) {
+    pub(crate) fn at_distance(&self, d: f32) -> (f32, f32) {
         if self.cum.is_empty() || d == 0.0 { return self.path[0]; }
         if d as f64 >= *self.cum.last().unwrap() { return *self.path.last().unwrap(); }
         let i = self.cum.partition_point(|&c| c < d as f64);

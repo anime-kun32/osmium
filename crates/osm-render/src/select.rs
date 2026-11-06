@@ -521,6 +521,9 @@ pub struct SongSelect {
     /// the previous big mode icon fading out (mode, since, alpha then)
     pub play_mode: i32, mode_at: f64, big_old: Option<(usize, f64, f32)>,
     picker: Picker,
+    /// background star ratings: the worker, the next library map to check (one is scheduled per frame), the top-right status text
+    /// (None: hidden), the "running in the background" notification shown; for the caller: notifications (text, colour, ms)
+    calc: crate::starcalc::StarCalc, calc_next: usize, calc_text: Option<String>, calc_noted: bool, pub notify: Vec<(String, [u8; 3], f64)>,
 }
 
 /// The mode menu above the Mode button: four rows from the bottom (osu! first), each 280×80 at (button x, 344 − 80·i).
@@ -599,7 +602,8 @@ impl SongSelect {
             // title screen, and moving it puts `user-bg` (not the (−4, −4)-offset origin) at the new spot, so
             // everything sits 4 units right/down of a fresh panel: the box reaches the bottom edge
             user: crate::menu::UserPanel::new(skin, res, (0.0, 433.0)), started: None, mods: 0, mods_img: None,
-            play_mode: 0, mode_at: f64::NAN, big_old: None, picker: Picker { hov: [(false, f64::MIN, 1.0, 0.0); 4], col: [(false, f64::MIN); 4], ..Default::default() } };
+            play_mode: 0, mode_at: f64::NAN, big_old: None, picker: Picker { hov: [(false, f64::MIN, 1.0, 0.0); 4], col: [(false, f64::MIN); 4], ..Default::default() },
+            calc: crate::starcalc::StarCalc::new(), calc_next: 0, calc_text: None, calc_noted: false, notify: vec![] };
         s.rebuild(f64::NAN);
         if let Some(at) = start.and_then(|p| s.locate(&p, None)) { s.sel = at }
         s.lb_for = s.sel;
@@ -1069,6 +1073,7 @@ impl SongSelect {
         let cut = self.inputs.partition_point(|i| (i.t as f64) < now - 700.0);
         self.inputs.drain(..cut.saturating_sub(1));
         if self.all.is_empty() { return (sounds, if keys.contains(&'\x1b') { Action::Back } else { Action::None }) }
+        self.rate_maps(h as u32);
         let (pressed, released) = (buttons & !self.prev_buttons, self.prev_buttons & !buttons);
         // raw: a press an overlay took (options back button) is not a new press here once the overlay lets go
         self.prev_buttons = raw;
@@ -1360,6 +1365,52 @@ impl SongSelect {
     }
 
     /// `s` rendered once at `px`, cached.
+    /// Stable's background difficulty calculation: ratings that came back go into the maps (and the info text); maps of the selected set
+    /// without a rating are queued first, then one more of the library per frame. A map needs one when its mode's table has no nomod
+    /// entry (or a negative one).
+    fn rate_maps(&mut self, h: u32) {
+        let finished = self.calc.finished();
+        for (path, ratings) in &finished {
+            for d in self.all.iter_mut().chain(self.sets.iter_mut()).flatten().filter(|d| &d.path == path) {
+                d.stars_by[0] = ratings.iter().find(|r| r.0 == 0).map(|r| r.1);
+                d.mod_stars_by[0] = ratings.clone();
+                d.set_play_mode(self.play_mode);
+            }
+        }
+        if !finished.is_empty() {
+            let n = self.calc.waiting.len();
+            self.calc_text = (n > 0).then(|| format!("Difficulty calculation in progress ({n} beatmaps remaining)"));
+        }
+        // shortcut: osu! ratings only, other modes' calculators aren't ported (NOTES "Deferred")
+        let needs = |d: &Diff| d.app_mode == 0 && d.stars.is_none_or(|s| s < 0.0);
+        let selected: Vec<PathBuf> = self.sets.get(self.sel.0).into_iter().flatten().filter(|d| needs(d)).map(|d| d.path.clone()).collect();
+        for p in selected { self.schedule(p, crate::starcalc::HIGH, h) }
+        let total: usize = self.all.iter().map(Vec::len).sum();
+        while self.calc_next < total {
+            let d = self.all.iter().flatten().nth(self.calc_next).unwrap();
+            self.calc_next += 1;
+            if needs(d) {
+                let p = d.path.clone();
+                self.schedule(p, crate::starcalc::LOW, h);
+                if self.calc.waiting.len() > 50 && !self.calc_noted {
+                    // stable's one-argument notification: dark red, 100 ms per character
+                    let t = "Beatmap difficulty calculation is running in the background. Performance at song select may be lower than usual.";
+                    self.notify.push((t.into(), crate::notification::DARK_RED, t.len() as f64 * 100.0));
+                    self.calc_noted = true;
+                }
+                return;
+            }
+        }
+        if self.calc_noted && self.calc.waiting.is_empty() {
+            self.notify.push(("Background difficulty calculation finished.".into(), [154, 205, 50], 4000.0));
+            self.calc_noted = false;
+        }
+    }
+
+    fn schedule(&mut self, map: PathBuf, priority: u8, h: u32) {
+        if self.calc.schedule(map, priority, h) && self.calc_text.is_none() { self.calc_text = Some("Difficulty calculation in progress...".into()) }
+    }
+
     fn text_img(&mut self, face: Face, s: &str, px: f32) -> Option<Arc<Image>> { self.text_img_sh(face, s, px, false) }
 
     /// `text_img`, with pText's shadow (`gdi_text` effect 1) when `shadow`.
@@ -1534,6 +1585,8 @@ impl SongSelect {
             cv.cmds.push(Cmd::Sprite { img: b.img.clone(), cx: w as f32 / 2.0, cy: (480.0 - bh / 2.0) * r, w: w as f32, h: bh * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
         }
         self.draw_info(&mut cv, now);
+        // the background calculation's status: 12 pt white, TopRight at (5, −1) from the top-right corner
+        if let Some(t) = self.calc_text.clone() { self.text(&mut cv, &t, 12.0, false, vw - 5.0, -1.0, (1.0, 0.0), WHITE, 1.0) }
         self.draw_search_text(&mut cv, now, vw);
         // the "Group" / "Sort" labels (depth 0.86) are under the tabs (0.87)
         self.draw_drop_labels(&mut cv, vw);
@@ -2548,6 +2601,32 @@ mod tests {
         assert_eq!(sel.selected().map(|d| d.path.clone()), Some(easiest), "guest: nearest 0 stars");
         sel.enter(0.0, Some(&want), false);
         assert_eq!(sel.selected().map(|d| d.path.clone()), Some(want), "otherwise the map itself");
+    }
+
+    #[test]
+    fn unrated_maps_get_star_ratings_in_the_background() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut sets = scan(&inst, "Title");
+        let s = sets.iter().position(|v| v[0].mode == 0).unwrap();
+        for d in &mut sets[s] { d.stars_by = [None; 4]; d.mod_stars_by = Default::default(); d.set_play_mode(0) }
+        let want = sets[s][0].path.clone();
+        let mut sel = SongSelect::new(sets, &skin, &b, 0).unwrap();
+        sel.enter(0.0, Some(&want), false);
+        let mut t = 0.0;
+        while sel.selected().is_some_and(|d| d.stars.is_none()) {
+            sel.update(t, (0.0, 0.0), 0, 0.0, &[], (1280, 720), false);
+            assert!(t < 60000.0, "no rating came back");
+            assert!(sel.calc_text.is_some());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            t += 16.0;
+        }
+        let d = sel.selected().unwrap();
+        let want = osm_beatmap::stars::osu_from_text(&osm_beatmap::decode(&std::fs::read(&d.path).unwrap()), 0, 720) as f32 as f64;
+        assert_eq!((d.stars, d.mod_stars.len()), (Some(want), 36));
     }
 
     #[test]
