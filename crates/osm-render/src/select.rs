@@ -1360,10 +1360,13 @@ impl SongSelect {
     }
 
     /// `s` rendered once at `px`, cached.
-    fn text_img(&mut self, face: Face, s: &str, px: f32) -> Option<Arc<Image>> {
-        let key = (face, s.to_string(), (px * 4.0) as u32);
+    fn text_img(&mut self, face: Face, s: &str, px: f32) -> Option<Arc<Image>> { self.text_img_sh(face, s, px, false) }
+
+    /// `text_img`, with pText's shadow (`gdi_text` effect 1) when `shadow`.
+    fn text_img_sh(&mut self, face: Face, s: &str, px: f32, shadow: bool) -> Option<Arc<Image>> {
+        let key = (face, s.to_string(), (px * 4.0) as u32 | (shadow as u32) << 31);
         if let Some(i) = self.text.get(&key) { return Some(i.clone()) }
-        let img = Arc::new(text_image(self.fonts.get(&face)?, s, px)?);
+        let img = Arc::new(gdi_text(self.fonts.get(&face)?, s, px, shadow)?);
         self.text.insert(key, img.clone());
         Some(img)
     }
@@ -1714,7 +1717,10 @@ impl SongSelect {
     fn draw_tabs(&mut self, cv: &mut Canvas, now: f64, vw: f32) {
         let Some(t) = self.tex.tab.clone() else { return };
         let r = cv.h as f32 / 480.0;
-        for (i, rc) in self.tab_rects(vw).into_iter().rev() {
+        // from the left (tab 0, the rightmost, is on top), the selected tab raised above them all
+        let mut tabs: Vec<_> = self.tab_rects(vw).into_iter().rev().collect();
+        tabs.sort_by_key(|&(i, _)| GROUPS[TABS[i]].0 == self.group);
+        for (i, rc) in tabs {
             let (on, at) = self.ui_hov[i];
             let p = ((now - at) / 80.0).clamp(0.0, 1.0) as f32;
             let cur = GROUPS[TABS[i]].0 == self.group;
@@ -1722,7 +1728,14 @@ impl SongSelect {
             put(cv, &t, rc[0], rc[1], (0.0, 0.0), 1.0, col, 1.0, r);
             let mut label = self.l(GROUPS[TABS[i]].1);
             if label.chars().count() > 16 { label = label.chars().take(16).collect::<String>() + ".." }
-            self.text(cv, &label, 9.6, true, vw - 55.0 - 74.0 * i as f32, 41.0, (0.5, 0.5), if cur { [0.0; 3] } else { WHITE }, 1.0);
+            // white labels keep pText's shadow; the selected tab's black one has none
+            let h = cv.h as f32;
+            let Some(img) = self.text_img_sh(Face::Bold, &label, 9.6 * h / 768.0 * 4.0 / 3.0, !cur) else { continue };
+            let (iw, ih) = (img.w as f32, img.h as f32);
+            let (x, y) = ((vw - 55.0 - 74.0 * i as f32) * r, 41.0 * r);
+            let rgb = if cur { [0.0; 3] } else { [1.0; 3] };
+            // a shadowed bitmap's own colour is already white over the black shadow, so only the selected (unshadowed) one is tinted
+            cv.cmds.push(Cmd::Sprite { img, cx: (x - iw / 2.0).round() + iw / 2.0, cy: (y - ih / 2.0).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: rgb, alpha: 1.0, additive: false });
         }
     }
 
