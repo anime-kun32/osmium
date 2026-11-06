@@ -36,7 +36,7 @@ impl Downloads {
 
     pub fn abort(&mut self, id: u64) { if let Some(d) = self.list.iter().find(|d| d.id == id) { d.shared.cancel.store(true, Relaxed); if d.status == Status::Waiting { *d.shared.done.lock().unwrap() = Some(None) } } }
 
-    /// Once per frame: finished downloads become `Done` (and leave the list); waiting ones start while fewer than two run.
+    /// Once per frame: finished downloads become `Done` (listed until the next call); waiting ones start while fewer than two run.
     /// Returns (started (set, title), finished (set, title, how)).
     #[allow(clippy::type_complexity)]
     pub fn update(&mut self, inst: &Path) -> (Vec<(u32, String)>, Vec<(u32, String, Option<Done>)>) {
@@ -48,12 +48,13 @@ impl Downloads {
     #[allow(clippy::type_complexity)]
     fn update_with(&mut self, inst: &Path, mut start: impl FnMut(PathBuf, u32, String, bool, u64, Arc<Shared>)) -> (Vec<(u32, String)>, Vec<(u32, String, Option<Done>)>) {
         let (mut out, mut started) = (vec![], vec![]);
+        // last poll's finished ones were shown to the panel with their final progress: now they leave
+        self.list.retain(|d| d.status != Status::Done);
         for d in &mut self.list {
             if let Some(r) = d.shared.done.lock().unwrap().take() { d.status = Status::Done; out.push((d.set_id, d.title.clone(), r)) }
             else if d.status == Status::Starting && d.shared.progress.lock().unwrap().is_some() { d.status = Status::Downloading }
         }
-        self.list.retain(|d| d.status != Status::Done);
-        let mut running = self.list.iter().filter(|d| d.status != Status::Waiting).count();
+        let mut running = self.list.iter().filter(|d| !matches!(d.status, Status::Waiting | Status::Done)).count();
         for d in self.list.iter_mut().filter(|d| d.status == Status::Waiting) {
             if running >= 2 { break }
             running += 1;
@@ -120,7 +121,11 @@ fn queue_runs_two_in_order_and_skips_duplicates() {
     let _ = d.id_of(1);
     // the first finishes: it leaves the list and the third starts
     *d.list[0].shared.done.lock().unwrap() = Some(None);
+    *d.list[0].shared.progress.lock().unwrap() = Some(1.0);
     let (_, done) = d.update_with(Path::new("."), |_, s, _, _, _, _| started.push(s));
     assert_eq!((done.len(), started), (1, vec![1, 2, 3]));
+    // listed once more as Done with its final progress, then gone
+    assert!(d.items().iter().any(|i| i.id == 1 && i.status == Status::Done && i.progress == Some(1.0)));
+    d.update_with(Path::new("."), |_, _, _, _, _, _| ());
     assert_eq!(d.list.iter().map(|x| x.set_id).collect::<Vec<_>>(), [2, 3]);
 }

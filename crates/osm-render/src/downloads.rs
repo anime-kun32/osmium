@@ -172,18 +172,20 @@ impl Panel {
         let mut n = 0;
         let mut rows = std::mem::take(&mut self.rows);
         rows.retain_mut(|row| {
-            let Some(it) = i.items.iter().find(|it| it.id == row.item.id) else {
+            // a finished one arrives once as Done with its final progress (stable's text follows every chunk)
+            let found = i.items.iter().find(|it| it.id == row.item.id);
+            if let Some(it) = found { row.item = it.clone() }
+            if found.is_none_or(|it| it.status == Status::Done) {
                 let fly = !(open || i.quiet);
                 // a fly-out keeps its unscrolled list y
                 let y = row_y(row, now) + if fly { 70.0 } else { 0.0 };
                 self.gone.push(Gone { item: row.item.clone(), y, t0: now, fly, bg: row_bg(row, now) });
                 return false
-            };
-            row.item = it.clone();
+            }
             true
         });
         for it in i.items {
-            if !rows.iter().any(|r| r.item.id == it.id) {
+            if it.status != Status::Done && !rows.iter().any(|r| r.item.id == it.id) {
                 rows.push(Row { item: it.clone(), y: (f32::NAN, f32::NAN, now), hov: (false, f64::MIN, BG) });
                 self.show(now, true);
             }
@@ -390,9 +392,10 @@ mod tests {
         assert!(p.visible);
         p.update(2950.0, &frame(std::slice::from_ref(&it), (0.0, 0.0)));
         assert!(!p.visible && p.x.1 == 2.0 && p.x.3 == 400.0);
-        // finished while hidden: the row flies out
-        p.update(4000.0, &frame(&[], (0.0, 0.0)));
-        assert!(p.rows.is_empty() && p.gone.len() == 1 && p.gone[0].fly);
+        // finished while hidden: the row flies out showing its final progress
+        let done = Item { status: Status::Done, progress: Some(1.0), ..it.clone() };
+        p.update(4000.0, &frame(std::slice::from_ref(&done), (0.0, 0.0)));
+        assert!(p.rows.is_empty() && p.gone.len() == 1 && p.gone[0].fly && p.gone[0].item.progress == Some(1.0));
         // the mouse at the right edge shows it only while something is listed
         p.update(4100.0, &frame(&[], (639.5, 100.0)));
         assert!(!p.visible);
