@@ -857,7 +857,8 @@ impl Options {
             self.scroll.go((self.items[k - 1].y - 70.0 - 48.0).clamp(0.0, self.scroll.max), -0.99);
         } }
         // sidebar width: 140 while hovered, after a 300 ms timer (which only runs once the mouse rested 200 ms); smoothed by 0.8^frames
-        let target = if self.open && mx < self.side { 140.0 } else { 40.0 };
+        // (login-only: the hidden tabs take no hover, so the strip never expands)
+        let target = if self.open && !self.login_only && mx < self.side { 140.0 } else { 40.0 };
         let mut goal = self.side;
         if self.side_t > 0.0 { if target != self.side && (target == 40.0 || now - self.last_move > 200.0) { self.side_t -= dt } } else { goal = target }
         if self.side != goal { self.side = (goal + (self.side - goal) * 0.8f32.powf(fr)).max(40.0) }
@@ -1208,8 +1209,8 @@ impl Options {
         clip(&mut cv.cmds[clip_from..], 40.0 * r, (40.0 + w) * r);
         // sidebar: opaque (8,8,8) clipped to its width; one 40-high button per section, centred vertically
         let side_from = cv.cmds.len();
-        cv.rect(0.0, 0.0, 140.0 * r, h, DARK, a, false);
-        // the section tabs' layer is at alpha 0 in login-only mode
+        // login-only: the tabs' layer is at alpha 0, and their area (this background with it) isn't drawn at all
+        if !self.login_only { cv.rect(0.0, 0.0, 140.0 * r, h, DARK, a, false) }
         let side_a = if self.login_only { 0.0 } else { (a * 4.0).min(1.0) };
         let secs = self.sections();
         let top = 240.0 - secs.len() as f32 * 20.0;
@@ -1377,6 +1378,29 @@ mod tests {
         o.open(32.0);
         step(&mut o, 48.0, "");
         assert!(o.items.iter().filter(|it| it.h >= 0.0).count() > 50);
+    }
+
+    /// Login-only: the tabs' area isn't drawn (no 140-wide (8,8,8) strip) and doesn't expand under the mouse.
+    #[test]
+    fn login_only_has_no_tab_strip() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut o = Options::new(&inst, &skin, &b);
+        let strip = |o: &mut Options, t: f64| {
+            let mut cv = Canvas::new(1280, 720, 0);
+            o.draw(&mut cv, t);
+            cv.cmds.iter().any(|c| matches!(c, Cmd::Tris { pts, rgb, alpha, .. } if *rgb == super::DARK && pts[0].0 == 0.0 && *alpha > 0.9))
+        };
+        o.open_login(0.0);
+        for i in 1..60 { o.update(i as f64 * 16.0, &In { mouse: (10.0, 300.0), left: false, wheel: 0.0, typed: "", backspace: false, escape: false, left_key: false, right_key: false }, (1280, 720)); }
+        assert_eq!(o.side, 40.0);
+        assert!(!strip(&mut o, 960.0));
+        o.open(1000.0);
+        o.update(1016.0, &In { mouse: (600.0, 300.0), left: false, wheel: 0.0, typed: "", backspace: false, escape: false, left_key: false, right_key: false }, (1280, 720));
+        assert!(strip(&mut o, 1016.0));
     }
 
     /// Clicking a sidebar button makes that section the active one once the scroll settles, including the last (Maintenance).
