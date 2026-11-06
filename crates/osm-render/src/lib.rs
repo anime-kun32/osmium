@@ -30,6 +30,7 @@ pub mod replay_overlay;
 pub mod select;
 pub mod skinned;
 pub mod skip;
+pub mod sparkles;
 pub mod slider_body;
 pub mod storyboard;
 pub mod title;
@@ -101,6 +102,28 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     pub beatmap_skin: bool,
     /// the beatmap has a `[Colours]` section (its Combo1-8, possibly none, replace the skin's); those colours; its SliderBorder / SliderTrackOverride
     bm_colours: bool, bm_combo: Vec<(u8, u8, u8)>, bm_border: Option<(u8, u8, u8)>, bm_track: Option<(u8, u8, u8)> }
+
+/// `Scene::object_info`: per object (start, end, slider, spinner) and its colour indices; the beatmap's combo colours.
+#[derive(Clone, Default)]
+pub struct ObjectInfo { spans: Vec<(i32, i32, bool, bool)>, ix: Vec<(usize, usize)>, bm_combo: Vec<(u8, u8, u8)>, bm_colours: bool }
+
+impl ObjectInfo {
+    /// stable's active object (the first slider / spinner whose span holds `t`): (sliding, spinning)
+    pub fn active(&self, t: i32) -> (bool, bool) {
+        self.spans.iter().find(|s| s.0 != s.1 && (s.2 || s.3) && s.0 <= t && t <= s.1).map_or((false, false), |s| (s.2, s.3))
+    }
+    /// An object's combo colour (`Scene::col`'s rule).
+    pub fn colour(&self, obj: usize, beatmap_skin: bool, sp: &skinned::Sprites) -> (u8, u8, u8) {
+        let Some(&(ix, plain)) = self.ix.get(obj) else { return (255, 255, 255) };
+        combo_colour(if beatmap_skin { ix } else { plain }, beatmap_skin && self.bm_colours, &self.bm_combo, sp)
+    }
+}
+
+/// The colour at combo index `ix`: the beatmap's list when it is used, else the skin's (the default colours without any).
+fn combo_colour(ix: usize, beatmap: bool, bm_combo: &[(u8, u8, u8)], sp: &skinned::Sprites) -> (u8, u8, u8) {
+    let list: &[(u8, u8, u8)] = if beatmap { bm_combo } else if sp.combo.is_empty() { &DEFAULT_COLOURS } else { &sp.combo };
+    if list.is_empty() { (255, 255, 255) } else { list[ix % list.len()] }
+}
 
 /// Kiai sections and the kiai beat events. A beat event fires when `floor((t - tp.time) / beatLength)` changes,
 /// i.e. on every beat of the uninherited point in effect and when a new one starts.
@@ -189,6 +212,12 @@ impl Scene {
             warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, hidden_first_approach: true, cursor_out: None, flashlight: None, knob_scale: None,
             overlay_above: match bm.general.get("OverlayPosition").map(|v| v.trim().to_ascii_lowercase()).as_deref() { Some("above" | "2") => Some(true), Some("below" | "1") => Some(false), _ => None },
             bm_combo, beatmap_skin: true, bm_border: bm.colours.get("SliderBorder").copied(), bm_track: bm.colours.get("SliderTrackOverride").copied() }
+    }
+
+    /// The objects' spans and combo colours, for the main thread's cursor sparkles.
+    pub fn object_info(&self) -> ObjectInfo {
+        ObjectInfo { spans: self.objs.iter().map(|o| (o.start, o.end, o.slider.is_some(), o.spinner)).collect(),
+            ix: self.objs.iter().map(|o| (o.combo_ix, o.combo_ix_plain)).collect(), bm_combo: self.bm_combo.clone(), bm_colours: self.bm_colours }
     }
 
     pub fn kiai_at(&self, t: i32) -> bool { self.kiai.iter().any(|k| (k.0..k.1).contains(&t)) }

@@ -29,7 +29,7 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
     hits: Vec<(&'static str, Vec<Sp>)>, entry: Vec<(char, Sp)>, /// key-overlay label faces: Aller, Aller Light
     label_font: [Option<fontdue::Font>; 2], /// rendered key-overlay labels by (key, px bits)
     labels: std::sync::Mutex<std::collections::HashMap<(usize, u32), Option<Arc<Image>>>>, font: Vec<(char, Sp)>, /// health bar: bg, colour, [normal, HP < 100, HP < 40] knob, marker layout (else the old `scorebar-ki` one)
-    bar: Option<(Sp, Vec<Sp>, [Option<Sp>; 3], bool)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, rate_arrow: Option<Sp>, mod_icons: Vec<(i32, Sp)>, lighting: Option<Sp>, star2: Option<Sp>,
+    bar: Option<(Sp, Vec<Sp>, [Option<Sp>; 3], bool)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, rate_arrow: Option<Sp>, mod_icons: Vec<(i32, Sp)>, lighting: Option<Sp>, pub(crate) star2: Option<Sp>,
     /// `particle50/100/300`, only when found in the same source as `hit<N>` (loads it from the judgement texture's source)
     particles: Vec<(i32, Sp)>,
     /// `comboburst-N` frames, else `comboburst` (std ruleset)
@@ -47,7 +47,7 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
     /// the skin's skin.ini (defaults for the Default skin); `default_skin`: no user skin folder
     pub ini: osm_assets::skin::SkinIni, pub default_skin: bool,
     /// skin Combo1..8 (used when the beatmap has none), SliderBorder, SliderTrackOverride, SliderBall
-    combo: Vec<(u8, u8, u8)>, border: (u8, u8, u8), track: Option<(u8, u8, u8)>, ball_tint: (u8, u8, u8),
+    pub(crate) combo: Vec<(u8, u8, u8)>, border: (u8, u8, u8), track: Option<(u8, u8, u8)>, ball_tint: (u8, u8, u8),
     /// the ball may take the combo colour: built-in frames or skin.ini AllowSliderBallTint
     ball_combo: bool,
     /// FontCombo glyphs (`font` is FontScore)
@@ -684,9 +684,7 @@ impl Scene {
     /// stable's combo colour: the beatmap's Combo1-8 when it has a `[Colours]` section and beatmap skins are used, else the
     /// skin's; colour skips only with beatmap skins; no colours at all leaves the circles white
     fn col(&self, o: &Obj, sp: &Sprites) -> (u8, u8, u8) {
-        let ix = if self.beatmap_skin { o.combo_ix } else { o.combo_ix_plain };
-        let list: &[(u8, u8, u8)] = if self.beatmap_skin && self.bm_colours { &self.bm_combo } else if sp.combo.is_empty() { &crate::DEFAULT_COLOURS } else { &sp.combo };
-        if list.is_empty() { (255, 255, 255) } else { list[ix % list.len()] }
+        crate::combo_colour(if self.beatmap_skin { o.combo_ix } else { o.combo_ix_plain }, self.beatmap_skin && self.bm_colours, &self.bm_combo, sp)
     }
 
     /// Slider track colour: SliderTrackOverride (beatmap, then skin) when set, else the combo colour.

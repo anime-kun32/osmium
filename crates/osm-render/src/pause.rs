@@ -71,7 +71,8 @@ impl Pause {
     /// so the tooltip never shows over the fading menu.
     pub fn resume_hovered(&self, now: f64) -> bool { self.state == State::Resuming && self.cur_hover.0 && now - self.since >= 800.0 }
 
-    fn bg_alpha(&self, now: f64) -> f32 {
+    /// the black quad's alpha (0 when hidden)
+    pub fn bg_alpha(&self, now: f64) -> f32 {
         match self.state {
             State::Hidden => 0.0,
             State::Paused => self.bg_from + (self.dim - self.bg_from) * prog(now, self.since, 300.0),

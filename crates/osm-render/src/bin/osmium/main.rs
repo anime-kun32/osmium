@@ -1743,6 +1743,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // the music file's own sample rate (the fail animation's initial frequency), known once the music loaded
     let music_hz = Arc::new(std::sync::atomic::AtomicU32::new(44100f32.to_bits()));
     let music_hz_r = music_hz.clone();
+    // the objects' spans and colours for the cursor sparkles (the scene moves to the render thread)
+    let objects = scene.object_info();
+    let mut sparkles = osm_render::sparkles::Sparkles::new(ctx.t0.elapsed().as_secs_f64() * 1000.0);
+    let mut sparkle_seen = 0;
     let renderer = std::thread::spawn(move || {
         let mut scene = scene;
         let mut sprites = sprites;
@@ -1989,21 +1993,22 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let in_break = bm.breaks.iter().any(|b| (b.0..=b.1).contains(&t));
         if was_break && !in_break && loaded_at.is_some() && !(replaying || generated) { ctx.notice.borrow_mut().clear(now) }
         was_break = in_break;
-        // Flashlight follows the game cursor (the replay's while watching / Auto), every frame from the load
+        // the game cursor (window px; the replay's while watching / Auto) and the replay frame's keys (None: live input)
+        let (cursor, replay_keys) = match auto.as_deref().filter(|a| !a.is_empty()) {
+            Some(a) => {
+                let k = a.partition_point(|i| i.t <= t);
+                let (x, y) = match (k.checked_sub(1).map(|i| a[i]), a.get(k)) {
+                    (Some(p), Some(n)) if n.t > p.t => { let f = (t - p.t) as f32 / (n.t - p.t) as f32; (p.x + (n.x - p.x) * f, p.y + (n.y - p.y) * f) }
+                    (Some(p), _) => (p.x, p.y),
+                    (None, n) => n.map_or((256.0, 192.0), |n| (n.x, n.y)),
+                };
+                let r = h as f32 / 480.0;
+                (((w as f32 - 512.0 * r) / 2.0 + x * r, (h as f32 - 384.0 * r) / 4.0 * 3.0 - 16.0 * r + y * r), Some(k.checked_sub(1).map_or(0, |i| a[i].keys)))
+            }
+            None => ((mx, my), None),
+        };
+        // Flashlight follows the game cursor, every frame from the load
         if let Some(fl) = flashlight.as_mut() {
-            let cursor = match auto.as_deref().filter(|a| !a.is_empty()) {
-                Some(a) => {
-                    let k = a.partition_point(|i| i.t <= t);
-                    let (x, y) = match (k.checked_sub(1).map(|i| a[i]), a.get(k)) {
-                        (Some(p), Some(n)) if n.t > p.t => { let f = (t - p.t) as f32 / (n.t - p.t) as f32; (p.x + (n.x - p.x) * f, p.y + (n.y - p.y) * f) }
-                        (Some(p), _) => (p.x, p.y),
-                        (None, n) => n.map_or((256.0, 192.0), |n| (n.x, n.y)),
-                    };
-                    let r = h as f32 / 480.0;
-                    ((w as f32 - 512.0 * r) / 2.0 + x * r, (h as f32 - 384.0 * r) / 4.0 * 3.0 - 16.0 * r + y * r)
-                }
-                None => (mx, my),
-            };
             let combo = session.events().last().map_or(0, |e| e.combo);
             fl.size = (w as f32, h as f32);
             fl.step(now - fl_t, cursor, combo, in_break, !session.open_follow().is_empty(), paused_at.is_some());
@@ -2161,6 +2166,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 if let Some(c) = cv.cursor.take() { cv.cmds.truncate(c) }
                 if let Some(s) = skip.as_ref().filter(|_| !cinema) { s.draw(&mut cv, now) } // Cinema: its layer is at alpha 0
             if let Some(e) = &epilepsy { e.draw(&mut cv, now) }
+                sparkles.draw(&mut cv, &play_sprites, now, 1.0 - pause.bg_alpha(now));
                 let from = cv.cmds.len();
                 pause.draw(&mut cv, now);
                 if let Some(v) = visual.as_mut() { osm_render::draw::fade_from(&mut cv, from, v.pause_alpha(now)); v.draw(&mut cv, now) }
@@ -2346,6 +2352,21 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 prev_buttons = win.mouse_buttons();
             }
         }
+        // cursor sparkles: Relax / Autopilot hits since the last frame burst in their combo colour
+        {
+            let relax = mods & (osm_render::modselect::RX | osm_render::modselect::AP) != 0;
+            let events = session.events();
+            let hits: Vec<_> = events[sparkle_seen.min(events.len())..].iter()
+                .filter(|e| relax && e.code > 0 && matches!(e.part, osm_beatmap::judge::Part::Circle | osm_beatmap::judge::Part::Head))
+                .map(|e| (objects.colour(e.obj, skin_on.load(Relaxed), &play_sprites), e.part == osm_beatmap::judge::Part::Circle)).collect();
+            sparkle_seen = events.len();
+            let k = replay_keys.unwrap_or(keys);
+            let (sliding, spinning) = if fail.is_some() { (false, false) } else { objects.active(t) };
+            sparkles.update(&osm_render::sparkles::Frame { now, cursor, cursor_alpha: 1.0, ratio: h as f32 / 480.0,
+                can_burst: started && loaded_at.is_some() && paused_at.is_none() && !pause.active() && fail.is_none() && !ctx.ripple_play.get().0 && !cinema,
+                watching: replaying || generated, relax, kiai: osm_render::menu::kiai(&bm, t as f64), in_break, buttons: (k & 1 != 0, k & 2 != 0),
+                sliding, spinning, hits: &hits, my_pc_sucks: ctx.opts.borrow().cfg.bool("MyPcSucks", false) });
+        }
         // a new frame as soon as the render thread took the last one (uncapped like stable's "Unlimited" limiter; a snapshot + draw list is ~0.2 ms).
         // Also after the end: the screen fade only advances in `present`, so stopping here froze the fade-out to the ranking screen.
         // Player layer fades, real time from the load (Player skips its update until then): the scorebar toward ShowInterface (always on
@@ -2383,6 +2404,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 osm_render::skinned::draw_cursor_inputs(&mut cv, &play_sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
                 cv.cmds.extend(tail.into_iter().filter(|c| matches!(c, osm_render::draw::Cmd::Bloom { .. })));
             }
+            sparkles.draw(&mut cv, &play_sprites, now, 1.0);
             if loaded_at.is_some() { replay_overlay.draw(&mut cv, now, layers.1, cinema) }
             if let Some(s) = skip.as_ref().filter(|_| !cinema) { s.draw(&mut cv, now) } // Cinema: its layer is at alpha 0
             if let Some(e) = &epilepsy { e.draw(&mut cv, now) }
