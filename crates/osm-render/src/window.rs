@@ -429,6 +429,11 @@ impl Window {
         (0..cv.h).rev().flat_map(|y| px[y * cv.w * 4..][..cv.w * 4].chunks(4).map(|p| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32).collect::<Vec<_>>()).collect()
     }
 
+    /// The window has focus (stable's `Game.IsActive`).
+    pub fn focused(&self) -> bool { self.st.focused }
+    /// The window is minimized (false where the platform can't tell).
+    pub fn minimized(&self) -> bool { self.st.gl.as_ref().and_then(|g| g.window.is_minimized()).unwrap_or(false) }
+
     /// The window's monitor refresh rate in whole Hz (stable reads an int), 60 when unknown.
     pub fn refresh_rate(&self) -> f64 {
         self.st.gl.as_ref().and_then(|g| g.window.current_monitor()?.refresh_rate_millihertz()).map_or(60.0, |m| (m as f64 / 1000.0).round())

@@ -507,7 +507,11 @@ impl Ctx<'_> {
         let o = self.opts.borrow();
         let refresh = win.refresh_rate();
         let play = self.mode.get() == volume::Mode::Play && !self.paused.get();
-        (osm_render::fps::update_rate(o.cfg.str("FrameSync"), o.cfg.str("CustomFrameLimit").and_then(|v| v.parse().ok()), play, refresh), refresh)
+        let rate = osm_render::fps::update_rate(o.cfg.str("FrameSync"), o.cfg.str("CustomFrameLimit").and_then(|v| v.parse().ok()), play, refresh);
+        // "can run slowly": minimized 15, unfocused 30, except while playing or watching (VSync is never capped)
+        let watching = self.mode.get() == volume::Mode::Play && self.ripple_play.get().1;
+        let slow = (win.minimized() || !win.focused()) && !self.playing.get() && !watching && o.cfg.str("FrameSync") != Some("VSync");
+        (if slow { rate.min(if win.minimized() { 15.0 } else { 30.0 }) } else { rate }, refresh)
     }
 
     /// ms per frame for the limiter. shortcut: VSync paces at the refresh rate here (the port presents without vsync), upgrade with a swap interval
@@ -1006,6 +1010,8 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let menu_music = ctx.opts.borrow().cfg.bool("MenuMusic", true);
     let circles = if intro && back_to.is_none() && menu_music { menu::intro_track(ctx.builtin) } else { None };
     let intro_start = circles.is_some();
+    // circles! is still the track (stable's `welcomeMap` check: only the intro's menu, until another track loads)
+    let mut welcome = intro_start;
     let mut track = circles;
     let mut first_track_at = (intro && back_to.is_none() && !menu_music).then_some(f64::INFINITY);
     if track.is_none() && first_track_at.is_none() { match &back_to { Some(p) => loader.request(p, true), None => if let Some(p) = maps.get(idx) { loader.request(p, false) } } }
@@ -1156,6 +1162,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if let Some((t, at)) = loader.poll() {
             if let Some(mut e) = engine.take() { e.stop() }
             track = t;
+            welcome = false;
             engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), at));
             (paused, user_stopped) = (false, false);
             if let Some(t) = &track { m.now_playing(np(t), now) }
@@ -1221,6 +1228,9 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         }
         if ctx.reskin() { if let Some(sp) = menu::MenuSprites::load(&ctx.skin(), ctx.builtin, ctx.menu_bg.get()) { m.reskin(sp) } }
         ctx.present(win, m.draw(now, (w, h), &ctx.sprites()));
+        // unfocused while circles! plays: the music level drops 5 per update while above 40, after the usual +2 recovery (so it hovers
+        // around 38-40); it may go under the usual floor of 10. Focus back: the recovery brings it up to 100
+        if welcome && !win.focused() && ctx.music_k.get() > 40.0 { ctx.music_k.set((ctx.music_k.get() - 5.0).max(0.0)) }
         ctx.limit(win);
     }
 }
@@ -1911,6 +1921,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // pause menu: its sounds and `pause-loop` go through their own stream (the music engine is stopped while paused)
     let mut pause = osm_render::pause::Pause::new(&ctx.skin());
     let sfx = osm_audio::Engine::start(None, 0.0);
+    // `pause-loop` while paused / failed: (volume, last update ms). It restarts at volume 0 on each pause and fades in by 0.05 per
+    // 60 fps frame while the window is focused, out while it isn't
+    let mut pause_loop: Option<(f32, f64)> = None;
     // the pause screen's keyboard-selection hover and the retry click are stable's only centred play sounds here (the rest are positional)
     let play_ui = |alts: &[&str]| if let Some(s) = alts.iter().find_map(|n| ctx.bank.named(n)) {
         let pan = if matches!(alts.first(), Some(&("pause-hover" | "pause-retry-click"))) { 0.0 } else { ctx.ui_pan.get() };
@@ -2137,7 +2150,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 paused_at = Some(music_time(&engine).max(floor));
                 last_pause = paused_at;
                 engine.pause(true);
-                if let Some(s) = ctx.bank.named("pause-loop") { sfx.loops(vec![osm_audio::LoopSpec { key: (usize::MAX, 0), s, vol: 1.0, rate: 1.0, pan: 0.0 }]) }
+                pause_loop = Some((0.0, now));
                 pause.pause(now, (mx, my), (w, h));
                 prev_buttons = win.mouse_buttons();
             }
@@ -2156,8 +2169,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             for s in sounds { play_ui(s) }
             use osm_render::pause::Action;
             match act {
-                Action::Continue => sfx.loops(vec![]),
-                Action::Pause => if let Some(s) = ctx.bank.named("pause-loop") { sfx.loops(vec![osm_audio::LoopSpec { key: (usize::MAX, 0), s, vol: 1.0, rate: 1.0, pan: 0.0 }]) }
+                Action::Continue => { pause_loop = None; sfx.loops(vec![]) }
+                Action::Pause => pause_loop = Some((0.0, now)),
                 // the music stays paused while Easy's recovery is still refilling
                 Action::Resume => if let Some(p) = paused_at.take() { if recovery.0.is_none() { engine.pause(false) } floor = p }
                 Action::Retry => { retry = true; ctx.fade_out(true) }
@@ -2374,10 +2387,17 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 // the fail menu: music paused, `pause-loop`
                 paused_at = Some(f.song_at(now));
                 engine.stop();
-                if let Some(s) = ctx.bank.named("pause-loop") { sfx.loops(vec![osm_audio::LoopSpec { key: (usize::MAX, 0), s, vol: 1.0, rate: 1.0, pan: 0.0 }]) }
+                pause_loop = Some((0.0, now));
                 pause.fail(now, &ctx.opts.borrow().l("Player_PressToViewReplay"), ctx.builtin);
                 prev_buttons = win.mouse_buttons();
             }
+        }
+        if let Some((v, last)) = pause_loop.as_mut() {
+            let f = ((now - *last) / (1000.0 / 60.0)) as f32;
+            let nv = (*v + (if win.focused() { 0.05 } else { -0.05 }) * f).clamp(0.0, 1.0);
+            // (re)sent only on a change: the first update of a pause starts the loop
+            if nv != *v || f == 0.0 { if let Some(s) = ctx.bank.named("pause-loop") { sfx.loops(vec![osm_audio::LoopSpec { key: (usize::MAX, 0), s, vol: nv, rate: 1.0, pan: 0.0 }]) } }
+            (*v, *last) = (nv, now);
         }
         // cursor sparkles: Relax / Autopilot hits since the last frame burst in their combo colour
         {
