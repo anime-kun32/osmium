@@ -1,5 +1,5 @@
 //! Beatmap video decoding. Stable decodes with its own ffmpeg wrapper and re-seeks when the decoder
-//! drifts more than 250 ms (× playback rate) from the song. Here an `ffmpeg` child pipes raw RGBA frames
+//! drifts more than 250 ms × playback rate from the song. Here an `ffmpeg` child pipes raw RGBA frames
 //! from a seek point; a thread keeps a few decoded frames ahead and a seek respawns the child.
 use osm_assets::Image;
 use std::io::Read;
@@ -10,6 +10,8 @@ use std::sync::{mpsc, Arc};
 pub struct Video {
     path: PathBuf, pub w: u32, pub h: u32, fps: f64, /// ms
     pub duration: f64,
+    /// song playback rate (1.5 DT, 0.75 HT): the drift allowed before a re-seek scales with it
+    pub rate: f64,
     /// decoder, its frames, ms of its first frame, frames taken
     dec: Option<(Child, mpsc::Receiver<Arc<Image>>, f64, u64)>,
     /// the frame on screen and its video time
@@ -30,7 +32,7 @@ fn probe(path: &Path) -> Option<(u32, u32, f64, f64)> {
 impl Video {
     pub fn open(path: &Path) -> Option<Self> {
         let (w, h, fps, duration) = probe(path)?;
-        Some(Self { path: path.to_path_buf(), w, h, fps, duration, dec: None, cur: None })
+        Some(Self { path: path.to_path_buf(), w, h, fps, duration, rate: 1.0, dec: None, cur: None })
     }
 
     fn spawn(&mut self, at_ms: f64) {
@@ -50,12 +52,13 @@ impl Video {
     }
 
     /// The frame for video time `ms` (song time − the event's start), `None` until the first one is decoded. Seeks (respawns the
-    /// decoder) when it is more than 250 ms behind, or the shown frame is more than 250 ms ahead (the song went back).
+    /// decoder) when it is more than 250 ms × rate behind, or the shown frame is more than that ahead (the song went back).
     pub fn frame(&mut self, ms: f64) -> Option<Arc<Image>> {
         let ms = ms.clamp(0.0, self.duration);
         let step = 1000.0 / self.fps;
         let next = |d: &(Child, mpsc::Receiver<Arc<Image>>, f64, u64)| d.2 + d.3 as f64 * step;
-        if self.dec.as_ref().map_or(true, |d| next(d) < ms - 250.0) || self.cur.as_ref().is_some_and(|c| c.0 > ms + 250.0) { self.spawn(ms) }
+        let drift = 250.0 * self.rate;
+        if self.dec.as_ref().map_or(true, |d| next(d) < ms - drift) || self.cur.as_ref().is_some_and(|c| c.0 > ms + drift) { self.spawn(ms) }
         let d = self.dec.as_mut()?;
         while self.cur.is_none() || next(d) <= ms {
             let Ok(img) = d.1.try_recv() else { break };

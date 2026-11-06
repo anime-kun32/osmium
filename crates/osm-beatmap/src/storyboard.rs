@@ -584,15 +584,15 @@ impl Sprite {
         drawn
     }
 
-    /// Animation frame at `t`: counted from the first transform's start when first drawn; LoopOnce holds the last frame.
-    pub fn frame(&mut self, t: i32) -> usize {
+    /// Animation frame at `t` of `count` loaded frames: counted from the first transform's start when first drawn; LoopOnce holds the last frame.
+    pub fn frame(&mut self, t: i32, count: usize) -> usize {
         let Some(a) = &self.anim else { return 0 };
-        if a.frames < 2 || a.delay <= 0.0 { return 0 }
+        if count < 2 || a.delay <= 0.0 { return 0 }
         // re-anchored when the time goes back before the anchor
         if self.anim_t0.is_some_and(|t0| (t as f64) < t0) { self.anim_t0 = None }
         let t0 = *self.anim_t0.get_or_insert(self.cmds.first().map_or(t as f64, |c| c.start as f64));
         let n = ((t as f64 - t0) / a.delay).floor().max(0.0) as i64;
-        let last = a.frames as i64 - 1;
+        let last = count as i64 - 1;
         (if a.once { n.min(last) } else { n % (last + 1) }) as usize
     }
 

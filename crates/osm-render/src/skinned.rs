@@ -808,6 +808,7 @@ impl Scene {
                     uv: if flip { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] }, tint: [1.0; 3], alpha: a, additive: false });
             }
         }
+        cv.bursts = stars..cv.cmds.len();
         // the countdown (field 10, the Player's below-hit-objects layer)
         if let Some(c) = &self.countdown { c.draw(&mut cv, &sp.countdown, sp.new_style(), t) }
         let fade_from = cv.cmds.len();
@@ -1278,6 +1279,7 @@ impl Scene {
             let cmds = std::mem::take(&mut cv.cmds);
             cv.cmds = cmds.into_iter().enumerate().filter(|(i, _)| keep.iter().any(|r| r.contains(i))).map(|(_, c)| c).collect();
             cv.overlay = cv.cmds.len();
+            cv.bursts = 0..0;
             let a = match (self.cursor_out, &self.clock) { (Some(t0), Some((_, now))) => (1.0 - (now - t0) / 300.0).clamp(0.0, 1.0) as f32, (Some(_), None) => 0.0, _ => 1.0 };
             // (no new trail pieces once it is invisible)
             draw_cursor_fading(&mut cv, sp, &self.judged.inputs, t, ratio, at, a, if a > 0.001 { f64::INFINITY } else { f64::NEG_INFINITY });

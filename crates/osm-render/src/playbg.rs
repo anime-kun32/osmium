@@ -15,7 +15,9 @@
 //! in over 50 ms if the storyboard is toggled off (a new sprite). A pass-state change kicks the dim by 0.2 for storyboards with Pass / Fail layers.
 //! Background scaling (cfg ScaleMode): images wider than 1.34 cover the screen; narrower ones fit the height with
 //! Letterbox, or with WidescreenConservative (default) while a 4:3 storyboard is shown, else cover.
-//! Cinema: no Overlay layer. Not ported: break letterbox bars, StoryFireInFront off (the foreground would go above the combo bursts).
+//! Order (Player's draw): background image, then below 99% dim the video, Background layer and (StoryFireInFront, the default) the
+//! foreground layers; the combo-burst layer; the foreground layers when StoryFireInFront is off (at any dim); the song title.
+//! Cinema: no Overlay layer. Not ported: break letterbox bars.
 use crate::draw::{Canvas, Cmd};
 use crate::Scene;
 use osm_assets::Image;
@@ -95,6 +97,12 @@ impl PlayBg {
         self.dark = if d.abs() > 0.001 { self.dark + d * ((now - lnow) / (1000.0 / 60.0)).clamp(0.0, 1.0) as f32 * 0.1 } else { want };
         self.last = Some((t, now));
         let (w, h) = (cv.w as f32, cv.h as f32);
+        // the combo-burst layer comes out of the playfield's list to go between the storyboard layers
+        let bursts: Vec<Cmd> = cv.cmds.drain(cv.bursts.clone()).collect();
+        let shift = |i: &mut usize, r: &std::ops::Range<usize>| if *i >= r.end { *i -= r.len() } else if *i > r.start { *i = r.start };
+        let r = std::mem::replace(&mut cv.bursts, 0..0);
+        shift(&mut cv.overlay, &r);
+        if let Some(c) = cv.cursor.as_mut() { shift(c, &r) }
         // Cinema skips the Overlay layer (its draw override drops it)
         if let Some(b) = self.sb.as_mut().filter(|_| !self.cinema) {
             let over = b.layer(2, t, w, h, sb_dark);
@@ -117,14 +125,17 @@ impl PlayBg {
             let s = if fit { sh } else { sw.max(sh) };
             under.push(Cmd::Sprite { cx: w / 2.0 + self.offset.0 * h / 480.0, cy: h / 2.0 + self.offset.1 * h / 480.0, w: img.w as f32 * s, h: img.h as f32 * s, img, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.dark; 3], alpha: self.bg_alpha, additive: false });
         }
+        let front = self.sb.as_ref().map_or(true, |b| b.sb.fire_in_front);
         if let Some(b) = self.sb.as_mut() {
-            // the storyboard's background manager (video + Background layer) only below 99% dim
+            // the storyboard's background manager (video + Background layer), and the foreground in front of the bursts, only below 99% dim
             if sb_dark < 0.99 {
                 under.extend(b.video(t, w, h, sb_dark).0);
                 under.extend(b.layer(0, t, w, h, sb_dark));
+                if front { under.extend(b.layer(1, t, w, h, sb_dark)) }
             }
-            under.extend(b.layer(1, t, w, h, sb_dark));
         }
+        under.extend(bursts);
+        if let Some(b) = self.sb.as_mut().filter(|_| !front) { under.extend(b.layer(1, t, w, h, sb_dark)) }
         if let Some(title) = self.title.as_ref().filter(|_| self.dark < 0.99) { under.extend(title.cmds(t, w, h, self.dark)) }
         if let Some(c) = cv.cursor.as_mut() { *c += under.len() }
         cv.under = under.len();
@@ -159,6 +170,32 @@ mod tests {
         bg.draw(&mut Canvas::new(4, 4, 0), 14001, 14001.0, &[14001]);
         assert!((bg.dim - (before - ((before - 50.0) * 0.4).ceil() + (80.0 - (before - ((before - 50.0) * 0.4).ceil())) / 15.0)).abs() < 0.01, "burst kick, got {}", bg.dim);
         assert!(matches!(&cv.cmds[0], Cmd::Sprite { tint, .. } if (tint[0] - 0.5).abs() < 0.01));
+    }
+
+    #[test]
+    fn story_fire_in_front_off_puts_the_foreground_above_the_bursts() {
+        let dir = crate::storyboard::tests::png_dir("fire", &["a.png"]);
+        let bm = osm_beatmap::parse("[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,3000,1,0\n");
+        let scene = Scene::new(&bm, 0);
+        let burst = Arc::new(Image { w: 3, h: 3, rgba: vec![255; 36] });
+        let order = |front: &str| {
+            let osu = format!("[General]\nStoryFireInFront: {front}\n[Events]\nSprite,Foreground,TopLeft,\"a.png\",0,0\n F,0,0,10000,1\n");
+            let mut bg = PlayBg::new(None, &scene, vec![], 0.0, false);
+            bg.sb = Some(crate::storyboard::Board::new(osm_beatmap::storyboard::parse(&osu, None), &bm, &dir, None, None, false));
+            let mut cv = Canvas::new(640, 480, 0);
+            // the layer alpha needs a few frames to come up
+            for t in 0..30 {
+                cv = Canvas::new(640, 480, 0);
+                cv.cmds.push(Cmd::Sprite { img: burst.clone(), cx: 0.0, cy: 0.0, w: 3.0, h: 3.0, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
+                cv.bursts = 0..1;
+                bg.sb.as_mut().unwrap().step(t as f64 * 16.7, &bm, &[]);
+                bg.draw(&mut cv, 100 + t, t as f64 * 16.7, &[]);
+            }
+            // the 1x1 storyboard sprite vs the 3x3 burst, in draw order
+            cv.cmds.iter().filter_map(|c| match c { Cmd::Sprite { img, .. } => Some(img.w), _ => None }).collect::<Vec<_>>()
+        };
+        assert_eq!(order("1")[..2], [1, 3]);
+        assert_eq!(order("0")[..2], [3, 1]);
     }
 
     #[test]

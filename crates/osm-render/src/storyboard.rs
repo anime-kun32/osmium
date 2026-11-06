@@ -7,7 +7,7 @@
 //! once loaded. Fail sprites only show while failing, Pass sprites while passing.
 use crate::draw::Cmd;
 use crate::video::Video;
-use osm_assets::{Found, Image, SkinLookup};
+use osm_assets::{Found, Image, Resources, SkinLookup};
 use osm_beatmap::storyboard::{HitSound, Layer, Storyboard, TriggerKind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,6 +29,61 @@ fn load_image(path: &Path) -> Option<Image> {
     osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))
 }
 
+/// What `UseSkinSprites` adds to the beatmap folder: the user skin (None for Default), the built-in skin (a name with a folder
+/// in it is a file under the game's own folder instead), and whether the beatmap skin is off (the beatmap folder then goes last).
+pub struct SkinSprites { pub skin_dir: Option<PathBuf>, pub builtin: &'static [&'static Resources], pub game_dir: PathBuf, pub beatmap_skin_off: bool }
+
+/// A loaded texture: image, its scale (2 = `@2x`, drawn at half size), source flag (4 beatmap, 2 skin, 1 built-in).
+type Tex = (Arc<Image>, f32, u8);
+
+/// Stable's texture lookup for storyboard names, over the sources in `mask`: beatmap folder, then skin folder (`@2x` first), then
+/// built-in. A name without an extension tries .png then .jpg.
+fn lookup(dir: &Path, skin: Option<&SkinSprites>, name: &str, mask: u8) -> Option<Tex> {
+    let names: Vec<String> = if name.contains('.') { vec![name.to_string()] } else { [".png", ".jpg"].iter().map(|e| format!("{name}{e}")).collect() };
+    let file = |root: &Path, f: &str| find_ci(root, f).and_then(|p| load_image(&p)).map(Arc::new);
+    if mask & 4 != 0 { if let Some(i) = names.iter().find_map(|f| file(dir, f)) { return Some((i, 1.0, 4)) } }
+    let skin = skin?;
+    if let Some(sd) = skin.skin_dir.as_deref().filter(|_| mask & 2 != 0) {
+        for f in &names {
+            let hi = f.rfind('.').map(|i| format!("{}@2x{}", &f[..i], &f[i..]));
+            if let Some(i) = hi.and_then(|h| file(sd, &h)) { return Some((i, 2.0, 2)) }
+            if let Some(i) = file(sd, f) { return Some((i, 1.0, 2)) }
+        }
+    }
+    if mask & 1 == 0 { return None }
+    if name.trim_start_matches('/').contains('/') { return file(&skin.game_dir, name).map(|i| (i, 1.0, 1)) }
+    let stem = name.rfind('.').map_or(name, |i| &name[..i]);
+    SkinLookup { beatmap_dir: None, skin_dir: None, builtin: skin.builtin, hires: true }.find(stem).map(|f| (Arc::new(f.img), f.scale as f32, 1))
+}
+
+/// A storyboard sprite's textures (one per animation frame): with `UseSkinSprites` the skin's are tried too, an animation taking
+/// `name0.ext`, `name1.ext`, ... from the source frame 0 came from (or the plain name alone when it comes from a more specific
+/// source); otherwise, or when nothing was found that way, the beatmap folder's `Replace(".", i + ".")` frame names.
+fn sprite_textures(dir: &Path, skin: Option<&SkinSprites>, s: &osm_beatmap::storyboard::Sprite) -> Vec<Option<Tex>> {
+    // the beatmap skin off drops the beatmap folder from the all-sources lookup
+    let all = if skin.is_some_and(|k| k.beatmap_skin_off) { 3 } else { 7 };
+    let beatmap = |n: &str| lookup(dir, skin, n, 4);
+    let Some(a) = &s.anim else {
+        return vec![skin.and_then(|_| lookup(dir, skin, &s.path, all)).or_else(|| beatmap(&s.path))];
+    };
+    if skin.is_some() {
+        let frame = |i: usize| match s.path.rfind('.') { Some(d) => format!("{}{i}{}", &s.path[..d], &s.path[d..]), None => format!("{}{i}", s.path) };
+        let rank = |src: u8| match src { 4 => 3, 2 => 2, _ => 1 };
+        let (first, plain) = (lookup(dir, skin, &frame(0), all), lookup(dir, skin, &s.path, all));
+        match (first, plain) {
+            (Some(f), p) if p.as_ref().map_or(true, |p| rank(f.2) >= rank(p.2)) => {
+                let src = f.2;
+                let mut out = vec![Some(f)];
+                while let Some(n) = lookup(dir, skin, &frame(out.len()), src) { out.push(Some(n)) }
+                return out;
+            }
+            (_, Some(p)) => return vec![Some(p)],
+            _ => {}
+        }
+    }
+    (0..a.frames.max(0)).map(|i| beatmap(&s.path.replace('.', &format!("{i}.")))).collect()
+}
+
 /// The beatmap's video sprite: field 4, Centre, scale 640 / width, fades in over the first second
 /// from its start and out over its last.
 pub struct VideoSprite { pub video: Video, pub start: i32, pub offset: (f32, f32) }
@@ -45,7 +100,7 @@ impl VideoSprite {
 pub struct Board {
     pub sb: Storyboard,
     /// per sprite, per animation frame
-    tex: Vec<Vec<Option<Arc<Image>>>>,
+    tex: Vec<Vec<Option<Tex>>>,
     /// sprite indices of the three managers, by depth
     groups: [Vec<usize>; 3],
     pub video: Option<VideoSprite>,
@@ -61,19 +116,14 @@ pub struct Board {
 }
 
 impl Board {
-    /// Loads every texture up front. `video`: the Video option and Visual Settings allow it. `skin_dir`: the user skin for `UseSkinSprites`
-    /// (shortcut: without the built-in skin behind it); `border`: the skin's `masking-border`.
-    pub fn new(sb: Storyboard, bm: &osm_beatmap::Beatmap, dir: &Path, skin_dir: Option<PathBuf>, border: Option<Found>, video: bool) -> Self {
-        let skin = SkinLookup { beatmap_dir: None, skin_dir, builtin: &[], hires: true };
-        let mut cache: std::collections::HashMap<String, Option<Arc<Image>>> = Default::default();
-        let mut get = |rel: String| cache.entry(rel.clone()).or_insert_with(|| {
-            find_ci(dir, &rel).and_then(|p| load_image(&p)).or_else(|| sb.skin_sprites.then(|| skin.find(rel.rsplit_once('.').map_or(&rel, |r| r.0)).map(|f| f.img)).flatten()).map(Arc::new)
-        }).clone();
-        let tex = sb.sprites.iter().map(|s| match &s.anim {
-            // frame i: every '.' of the path gets the index in front (ctor: Replace(".", i + "."))
-            Some(a) => (0..a.frames.max(0)).map(|i| get(s.path.replace('.', &format!("{i}.")))).collect(),
-            None => vec![get(s.path.clone())],
-        }).collect();
+    /// Loads every texture up front. `video`: the Video option and Visual Settings allow it. `skin`: the other texture sources, used
+    /// when the storyboard sets `UseSkinSprites`; `border`: the skin's `masking-border`.
+    pub fn new(sb: Storyboard, bm: &osm_beatmap::Beatmap, dir: &Path, skin: Option<SkinSprites>, border: Option<Found>, video: bool) -> Self {
+        let skin = skin.filter(|_| sb.skin_sprites);
+        // sprites sharing a file share its textures
+        let mut cache: std::collections::HashMap<(String, Option<(i32, bool)>), Vec<Option<Tex>>> = Default::default();
+        let tex = sb.sprites.iter().map(|s| cache.entry((s.path.clone(), s.anim.as_ref().map(|a| (a.frames, a.once))))
+            .or_insert_with(|| sprite_textures(dir, skin.as_ref(), s)).clone()).collect();
         let mut groups: [Vec<usize>; 3] = Default::default();
         for (i, s) in sb.sprites.iter().enumerate() { groups[match s.layer { Layer::Background => 0, Layer::Overlay => 2, _ => 1 }].push(i) }
         for g in &mut groups { g.sort_by(|&a, &b| sb.sprites[a].depth.total_cmp(&sb.sprites[b].depth)) }
@@ -125,7 +175,7 @@ impl Board {
     }
 
     /// Every texture the board can draw (sprites, animation frames, the masking border).
-    pub fn images(&self) -> impl Iterator<Item = &Arc<Image>> { self.tex.iter().flatten().flatten().chain(self.border.as_ref().map(|b| &b.0)) }
+    pub fn images(&self) -> impl Iterator<Item = &Arc<Image>> { self.tex.iter().flatten().flatten().map(|t| &t.0).chain(self.border.as_ref().map(|b| &b.0)) }
 
     /// Any sprite to draw, with the storyboard on.
     pub fn shown(&self) -> bool { self.enabled && self.sb.has_sprites() }
@@ -136,17 +186,18 @@ impl Board {
     /// Draw list of manager `g` (0 background, 1 foreground, 2 overlay) at song time `t`, `dark` = storyboard dim / 100.
     pub fn layer(&mut self, g: usize, t: i32, w: f32, h: f32, dark: f32) -> Vec<Cmd> {
         let mut out = vec![];
-        if self.alpha <= 0.0 { return out }
+        // a sprite manager below 0.01 alpha draws nothing
+        if self.alpha < 0.01 { return out }
         let r = h / 480.0;
         let ox = (w - 640.0 * r) / 2.0;
         for &i in &self.groups[g] {
             let s = &mut self.sb.sprites[i];
             if s.layer == Layer::Fail && self.passing || s.layer == Layer::Pass && !self.passing { continue }
             if !s.update(t) { continue }
-            let f = s.frame(t);
-            let Some(Some(img)) = self.tex[i].get(f) else { continue };
+            let f = s.frame(t, self.tex[i].len());
+            let Some(Some((img, ts, _))) = self.tex[i].get(f) else { continue };
             let st = s.st;
-            let (sx, sy) = (st.scale.max(0.0) * st.vscale.0.abs() * r, st.scale.max(0.0) * st.vscale.1.abs() * r);
+            let (sx, sy) = (st.scale.max(0.0) * st.vscale.0.abs() * r / ts, st.scale.max(0.0) * st.vscale.1.abs() * r / ts);
             let (qw, qh) = (img.w as f32 * sx, img.h as f32 * sy);
             if qw == 0.0 || qh == 0.0 { continue }
             let (fx, fy) = s.origin.frac();
@@ -197,14 +248,14 @@ impl Board {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
     fn field3_mapping_clip_and_layers() {
         let sb = osm_beatmap::storyboard::parse("[Events]\nSprite,Foreground,TopLeft,\"a.png\",320,240\n F,0,0,1000,1,1\n S,0,0,1000,2,2\nSprite,Fail,Centre,\"a.png\",0,0\n F,0,0,1000,1,1\n", None);
         let mut b = Board::new(sb, &osm_beatmap::Beatmap::default(), Path::new("/nonexistent"), None, None, false);
-        b.tex = vec![vec![Some(Arc::new(Image { w: 10, h: 20, rgba: vec![255; 800] }))]; 2];
+        b.tex = vec![vec![Some((Arc::new(Image { w: 10, h: 20, rgba: vec![255; 800] }), 1.0, 4))]; 2];
         b.alpha = 1.0;
         assert_eq!(b.images().count(), 2, "every sprite's texture is uploaded at load");
         let cmds = b.layer(1, 500, 1280.0, 720.0, 0.5);
@@ -219,11 +270,41 @@ mod tests {
         assert_eq!(b.layer(1, 500, 1280.0, 720.0, 0.0).len(), 4, "failing: the Fail sprite shows");
     }
 
+    /// A temp folder with 1x1 PNGs at the given relative paths.
+    pub(crate) fn png_dir(tag: &str, files: &[&str]) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("osm-sb-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for f in files {
+            let p = d.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, crate::screenshot::encode(&[255, 0, 0], 1, 1, false).unwrap()).unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn use_skin_sprites_lookup() {
+        let map = png_dir("map", &["sb/a.png", "anim.png"]);
+        let skin = png_dir("skin", &["sb/a@2x.png", "b0.png", "b1.png", "anim0.png"]);
+        let sb = osm_beatmap::storyboard::parse("[General]\nUseSkinSprites: 1\n[Events]\nSprite,Foreground,TopLeft,\"sb/a.png\",0,0\nAnimation,Foreground,TopLeft,\"b.png\",0,0,5,100\nAnimation,Foreground,TopLeft,\"anim.png\",0,0,5,100\n", None);
+        let sources = |off| SkinSprites { skin_dir: Some(skin.clone()), builtin: &[], game_dir: map.clone(), beatmap_skin_off: off };
+        let srcs = |b: &Board| b.tex.iter().map(|t| t.iter().map(|x| x.as_ref().map(|x| (x.1, x.2))).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let b = Board::new(sb.clone(), &osm_beatmap::Beatmap::default(), &map, Some(sources(false)), None, false);
+        // the beatmap's file first; the skin's two frames; the beatmap's plain anim.png outranks the skin's frame 0
+        assert_eq!(srcs(&b), vec![vec![Some((1.0, 4))], vec![Some((1.0, 2)); 2], vec![Some((1.0, 4))]]);
+        // beatmap skin off: the beatmap folder goes last, so the skin's @2x file wins
+        let b = Board::new(sb.clone(), &osm_beatmap::Beatmap::default(), &map, Some(sources(true)), None, false);
+        assert_eq!(srcs(&b)[0], vec![Some((2.0, 2))]);
+        // without UseSkinSprites: beatmap folder only, every '.' of the name gets the frame index
+        let plain = osm_beatmap::storyboard::parse("[Events]\nAnimation,Foreground,TopLeft,\"b.png\",0,0,2,100\n", None);
+        assert_eq!(srcs(&Board::new(plain, &osm_beatmap::Beatmap::default(), &map, Some(sources(false)), None, false)), vec![vec![None, None]]);
+    }
+
     #[test]
     fn passing_fires_at_the_start_and_fades_above_one_wrap() {
         let sb = osm_beatmap::storyboard::parse("[Events]\nSprite,Foreground,TopLeft,\"a.png\",0,0\n F,0,0,1000,1.5\n T,Passing\n  S,0,0,100,2\n", None);
         let mut b = Board::new(sb, &osm_beatmap::Beatmap::default(), Path::new("/nonexistent"), None, None, false);
-        b.tex = vec![vec![Some(Arc::new(Image { w: 10, h: 10, rgba: vec![255; 400] }))]];
+        b.tex = vec![vec![Some((Arc::new(Image { w: 10, h: 10, rgba: vec![255; 400] }), 1.0, 4))]];
         b.alpha = 1.0;
         b.set_passing(true, 0);
         assert!(b.sb.sprites[0].cmds.iter().any(|c| c.kind == osm_beatmap::storyboard::SCALE), "the first (passing) state fires Passing");

@@ -1896,7 +1896,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let board_ready_r = board_ready.clone();
     let load_done = Arc::new(AtomicBool::new(false));
     let load_done_r = load_done.clone();
-    let (sb_r, bm_r, folder_r, skin_dir_r, border) = (sb.clone(), bm.clone(), folder.clone(), ctx.skin_dir.borrow().clone(), ctx.skin().find("masking-border"));
+    let sb_skin = osm_render::storyboard::SkinSprites { skin_dir: ctx.skin_dir.borrow().clone(), builtin: ctx.builtin, game_dir: ctx.inst.to_path_buf(), beatmap_skin_off: vs.skin_off };
+    let (sb_r, bm_r, folder_r, skin_dir_r, border) = (sb.clone(), bm.clone(), folder.clone(), Some(sb_skin), ctx.skin().find("masking-border"));
     let scale_mode = match ctx.opts.borrow().cfg.str("ScaleMode") { Some("Letterbox" | "0") => 0, Some("WidescreenAlways" | "2") => 2, _ => 1 };
     // the map once the loader clamped its spinners to the track (sent before the song starts)
     let (reload_tx, reload_rx) = mpsc::channel::<osm_beatmap::Beatmap>();
@@ -1929,7 +1930,12 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         });
         if board_load.is_none() { board_ready_r.store(true, Relaxed) }
         while !quit_r.load(Relaxed) {
-            if board_load.as_ref().is_some_and(|h| h.is_finished()) { bg.sb = board_load.take().unwrap().join().ok(); board_ready_r.store(true, Relaxed); upload = true }
+            if board_load.as_ref().is_some_and(|h| h.is_finished()) {
+                bg.sb = board_load.take().unwrap().join().ok();
+                if let Some(v) = bg.sb.as_mut().and_then(|b| b.video.as_mut()) { v.video.rate = osm_beatmap::score::to_rate(1.0, mods) }
+                board_ready_r.store(true, Relaxed);
+                upload = true
+            }
             if let Ok(sp) = sprites_rx.try_recv() { sprites = sp }
             scene.beatmap_skin = skin_on_r.load(Relaxed);
             scene.mouse_lamps = mouse_lamps_r.load(Relaxed);
