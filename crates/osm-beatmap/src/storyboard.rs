@@ -45,6 +45,25 @@ pub struct Cmd {
 impl Cmd {
     fn looping(&self) -> bool { self.count > 1 }
     fn dur(&self) -> i32 { self.end - self.start }
+    fn key(&self) -> (i32, i32, u16) { (self.start, self.end, self.kind) }
+}
+
+/// Inserts `c` into the (start, end, type)-sorted `list` where stable's binary-search insert puts it (an equal element's
+/// index, else the insertion point), so commands with equal keys end up in stable's order. Returns the index.
+fn add_in_place(list: &mut Vec<Cmd>, c: Cmd) -> usize {
+    let (mut lo, mut hi) = (0isize, list.len() as isize - 1);
+    let mut at = None;
+    while lo <= hi {
+        let mid = lo + ((hi - lo) >> 1);
+        match list[mid as usize].key().cmp(&c.key()) {
+            std::cmp::Ordering::Equal => { at = Some(mid as usize); break }
+            std::cmp::Ordering::Less => lo = mid + 1,
+            std::cmp::Ordering::Greater => hi = mid - 1,
+        }
+    }
+    let i = at.unwrap_or(lo as usize);
+    list.insert(i, c);
+    i
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -143,7 +162,8 @@ fn trigger_kind(s: &str) -> Option<TriggerKind> {
             }
             let mut additions = 0;
             if let Some((v, r)) = prefix(text, &[("Whistle", 2), ("Finish", 4), ("Clap", 8)]) { (additions, text) = (v, r) }
-            let custom = text.parse::<i32>().ok();
+            // the description must read back exactly ("+1" or " 1" don't)
+            let custom = text.parse::<i32>().ok().filter(|c| c.to_string() == text);
             // "HitSoundDrumWhistle": a lone set before an addition is the addition set
             if additions != 0 && has_set && !has_add { (add, set) = (set, -1) }
             // the description must round-trip (stable throws otherwise)
@@ -168,7 +188,12 @@ pub fn parse(osu: &str, osb: Option<&str>) -> Storyboard {
             if j == 0 && line.starts_with("osu file format v") { version = line[17..].trim().parse().unwrap_or(14); continue }
             if line.is_empty() || line.starts_with([' ', '_']) || line.starts_with("//") { continue }
             if section == "Events" { subst(&mut line, &vars) }
-            if line.starts_with('[') { section = line.trim().trim_matches(['[', ']']).to_string(); continue }
+            // an unknown section name leaves the current section in place (stable's failed enum parse)
+            if line.starts_with('[') {
+                let name = line.trim_matches(['[', ']']).trim();
+                if ["General", "Colours", "Editor", "Metadata", "TimingPoints", "Events", "HitObjects", "Difficulty", "Variables"].contains(&name) { section = name.to_string() }
+                continue
+            }
             match section.as_str() {
                 "General" if j == 0 => if let Some((k, v)) = line.split_once(':') {
                     let on = v.trim().starts_with('1');
@@ -177,19 +202,19 @@ pub fn parse(osu: &str, osb: Option<&str>) -> Storyboard {
                 "Variables" => if let [k, v] = line.split('=').collect::<Vec<_>>()[..] { if !vars.iter().any(|p| p.0 == k) { vars.push((k.into(), v.into())) } },
                 "Events" => {
                     let f: Vec<&str> = line.trim().split(',').collect();
-                    let mut sprite = event(&mut sb, &f, version, &mut depth_n);
-                    // the command lines that follow (indented by ' ' or '_'), parsed for sprites / animations
-                    let mut ctx = Ctx::Sprite;
+                    let Some(mut sprite) = event(&mut sb, &f, version, &mut depth_n) else { continue };
+                    // the command lines that follow (indented by ' ' or '_'); commands under events without a sprite still count
+                    // for the storyboard's start / end
+                    let (mut ctx, mut loops) = (Ctx::Sprite, vec![]);
                     while lines.peek().is_some_and(|l| !l.trim().is_empty() && l.starts_with([' ', '_'])) {
                         let mut l = lines.next().unwrap();
                         subst(&mut l, &vars);
-                        let Some(sp) = sprite.as_mut() else { continue };
-                        command(&mut sb, sp, &mut ctx, &l);
+                        command(&mut sb, sprite.as_mut(), &mut ctx, &mut loops, &l);
                     }
-                    close(sprite.as_mut(), &mut ctx);
+                    close(sprite.as_mut(), &mut ctx, &mut loops);
                     if let Some(mut sp) = sprite {
-                        // sorted with the loops unrolled
-                        sp.cmds.sort_by_key(|c| (c.start, c.end, c.kind));
+                        // the loops are unrolled once the event's commands are read, in their order
+                        for l in loops { for c in l { add_in_place(&mut sp.cmds, c); } }
                         sp.fired = vec![vec![]; sp.triggers.len()];
                         sb.sprites.push(sp);
                     }
@@ -207,9 +232,15 @@ fn subst(line: &mut String, vars: &[(String, String)]) {
     for (k, v) in vars { *line = line.replace(k.as_str(), v) }
 }
 
-/// One event line; returns the sprite its commands attach to.
-fn event(sb: &mut Storyboard, f: &[&str], version: i32, depth_n: &mut f32) -> Option<Sprite> {
-    let kind = match f[0].trim() { "Background" | "0" => 0, "Video" | "1" => 1, "Sprite" | "4" => 4, "Sample" | "5" => 5, "Animation" | "6" => 6, _ => return None };
+/// One event line: `None` when stable skips its commands (unknown type, bad sprite / animation line), else the sprite they attach to.
+fn event(sb: &mut Storyboard, f: &[&str], version: i32, depth_n: &mut f32) -> Option<Option<Sprite>> {
+    let kind = match f[0].trim() { "Background" | "0" => 0, "Video" | "1" => 1, "Break" | "2" => 2, "Colour" | "3" => 3, "Sprite" | "4" => 4, "Sample" | "5" => 5, "Animation" | "6" => 6, _ => return None };
+    let sprite = event_sprite(sb, kind, f, version, depth_n);
+    if sprite.is_none() && (kind == 4 || kind == 6) { return None }
+    Some(sprite)
+}
+
+fn event_sprite(sb: &mut Storyboard, kind: i32, f: &[&str], version: i32, depth_n: &mut f32) -> Option<Sprite> {
     let int = |i: usize| f.get(i).and_then(|s| s.trim().parse::<i32>().ok());
     let flt = |i: usize| f.get(i).and_then(|s| s.trim().parse::<f32>().ok());
     match kind {
@@ -223,9 +254,11 @@ fn event(sb: &mut Storyboard, f: &[&str], version: i32, depth_n: &mut f32) -> Op
             }
             None
         }
+        2 | 3 => None,
         5 => {
             let s = Sample { time: int(1)?, layer: layer(f.get(2)?)?, path: clean_path(f.get(3)?), volume: if f.len() > 4 { int(4)?.clamp(0, 100) } else { 100 } };
             if matches!(s.layer, Layer::Fail | Layer::Pass) { sb.pass_fail = true }
+            sb.earliest = sb.earliest.min(s.time);
             sb.samples.push(s);
             None
         }
@@ -247,19 +280,19 @@ fn event(sb: &mut Storyboard, f: &[&str], version: i32, depth_n: &mut f32) -> Op
     }
 }
 
-/// Ends a loop / trigger context: loops are unrolled into the sprite, triggers kept.
-fn close(sp: Option<&mut Sprite>, ctx: &mut Ctx) {
+/// Ends a loop / trigger context: loops are unrolled into `loops` (added to the sprite after the event), triggers kept.
+fn close(sp: Option<&mut Sprite>, ctx: &mut Ctx, loops: &mut Vec<Vec<Cmd>>) {
     match std::mem::replace(ctx, Ctx::Sprite) {
-        Ctx::Loop(start, count, cmds) => if let Some(sp) = sp {
+        Ctx::Loop(start, count, cmds) => if sp.is_some() {
             if cmds.is_empty() { return }
             let lo = cmds.iter().map(|c| c.start).min().unwrap();
             let hi = cmds.iter().map(|c| c.end).max().unwrap();
-            for mut c in cmds {
+            loops.push(cmds.into_iter().map(|mut c| {
                 if count > 1 { c.delay = (hi - lo) - c.dur(); c.count = count }
                 c.start += start;
                 c.end += start;
-                sp.cmds.push(c);
-            }
+                c
+            }).collect());
         },
         Ctx::Trigger(t) => if let Some(sp) = sp {
             // A sprite with triggers is always drawn and starts transparent
@@ -272,20 +305,22 @@ fn close(sp: Option<&mut Sprite>, ctx: &mut Ctx) {
 }
 
 /// One command line (stable's inner loop). Malformed lines are skipped, like stable's per-line catch.
-fn command(sb: &mut Storyboard, sp: &mut Sprite, ctx: &mut Ctx, line: &str) {
+fn command(sb: &mut Storyboard, mut sp: Option<&mut Sprite>, ctx: &mut Ctx, loops: &mut Vec<Vec<Cmd>>, line: &str) {
     let nested = line[1..].starts_with([' ', '_']);
-    if !nested { close(Some(sp), ctx) }
+    if !nested { close(sp.as_deref_mut(), ctx, loops) }
     let f: Vec<&str> = line.trim_matches([' ', '_']).split(',').collect();
     let _ = (|| -> Option<()> {
         let num = |i: usize| f.get(i).and_then(|s| s.trim().parse::<f32>().ok());
         let int = |i: usize| f.get(i).and_then(|s| s.trim().parse::<i32>().ok());
         match f[0] {
-            "L" => { *ctx = Ctx::Loop(int(1)?, int(2)?, vec![]); return Some(()) }
+            // a nested L / T replaces the open one, which stays on the sprite
+            "L" => { let l = Ctx::Loop(int(1)?, int(2)?, vec![]); close(sp.as_deref_mut(), ctx, loops); *ctx = l; return Some(()) }
             "T" => {
                 let kind = trigger_kind(f.get(1)?.trim())?;
                 let (start, end) = if f.len() > 2 { (int(2)?, int(3)?) } else { (0, 0) };
                 let group = if f.len() > 4 { -int(4)? } else { 0 };
                 if group > 0 { return None }
+                close(sp.as_deref_mut(), ctx, loops);
                 *ctx = Ctx::Trigger(Trigger { kind, start, end, group, cmds: vec![] });
                 return Some(())
             }
@@ -309,9 +344,10 @@ fn command(sb: &mut Storyboard, sp: &mut Sprite, ctx: &mut Ctx, line: &str) {
                 if !first { i = i.saturating_sub(3) }
                 let p = f.get(i)?.trim();
                 i += 1;
+                // an unknown parameter still adds a command (type 0: no effect, but it keeps the sprite alive over its span)
                 c.kind = match p { "H" => FLIP_H, "V" => FLIP_V, "A" => ADDITIVE, _ => 0 };
                 // a zero-length P applies from the load on
-                if c.dur() == 0 { match c.kind { FLIP_H => sp.st.vscale.0 = -sp.st.vscale.0.abs(), FLIP_V => sp.st.vscale.1 = -sp.st.vscale.1.abs(), ADDITIVE => sp.st.additive = true, _ => {} } }
+                if let Some(sp) = sp.as_deref_mut().filter(|_| c.dur() == 0) { match c.kind { FLIP_H => sp.st.vscale.0 = -sp.st.vscale.0.abs(), FLIP_V => sp.st.vscale.1 = -sp.st.vscale.1.abs(), ADDITIVE => sp.st.additive = true, _ => {} } }
             } else {
                 if !first { i -= n }
                 let only = i == f.len() - n;
@@ -321,8 +357,10 @@ fn command(sb: &mut Storyboard, sp: &mut Sprite, ctx: &mut Ctx, line: &str) {
                 if only { c.b = c.a } else { for k in 0..n { c.b[k] = if size == 3 { col(i + k)? } else { num(i + k)? } } i += n }
                 c.kind = match f[0] { "F" => FADE, "S" => SCALE, "R" => ROTATE, "MX" => MOVE_X, "MY" => MOVE_Y, "M" => MOVE, "V" => VSCALE, _ => COLOUR };
             }
-            if c.kind != 0 {
-                match ctx { Ctx::Sprite => sp.cmds.push(c), Ctx::Loop(_, _, v) => v.push(c), Ctx::Trigger(t) => t.cmds.push(c) }
+            match ctx {
+                Ctx::Sprite => if let Some(sp) = sp.as_deref_mut() { add_in_place(&mut sp.cmds, c); },
+                Ctx::Loop(_, _, v) => { add_in_place(v, c); }
+                Ctx::Trigger(t) => { add_in_place(&mut t.cmds, c); }
             }
             start += dur;
             end += dur;
@@ -361,10 +399,10 @@ pub fn ease(e: i32, t: f64, b: f64, c: f64, d: f64) -> f64 {
         24..=27 => {
             let t = t / d;
             if t == 1.0 { return b + c }
-            // amplitude = c, s = p / 4 either way (stable's asin(c / c) branch)
+            // amplitude = c; s = p / 4 for a negative change, else p / 2π · asin(1) (2π in single precision, so not quite p / 4)
             let p = d * 0.3;
-            let s = p / 4.0;
             const TAU: f64 = 6.2831854820251465;
+            let s = if c < 0.0 { p / 4.0 } else { p / TAU * 1f64.asin() };
             match e {
                 24 => { let t = t - 1.0; -(c * 2f64.powf(10.0 * t) * ((t * d - s) * TAU / p).sin()) + b }
                 25 => c * 2f64.powf(-10.0 * t) * ((t * d - s) * TAU / p).sin() + c + b,
@@ -376,8 +414,8 @@ pub fn ease(e: i32, t: f64, b: f64, c: f64, d: f64) -> f64 {
             let t = t / (d / 2.0);
             if t == 2.0 { return b + c }
             let p = d * 0.44999999999999996;
-            let s = p / 4.0;
             const TAU: f64 = 6.2831854820251465;
+            let s = if c < 0.0 { p / 4.0 } else { p / TAU * 1f64.asin() };
             let t = t - 1.0;
             if t < 0.0 { -0.5 * (c * 2f64.powf(10.0 * t) * ((t * d - s) * TAU / p).sin()) + b } else { c * 2f64.powf(-10.0 * t) * ((t * d - s) * TAU / p).sin() * 0.5 + c + b }
         }
@@ -477,23 +515,27 @@ impl Sprite {
         }
         // loop iterations that ended move on (play mode only shifts forward), then everything is evaluated again
         if loops && shift {
+            // walked from the end; a moved command is taken out and re-inserted in order
             let mut moved = false;
-            for c in self.cmds.iter_mut().filter(|c| c.looping() && c.end <= t) {
+            let mut i = self.cmds.len() as isize - 1;
+            while i >= 0 {
+                let c = &self.cmds[i as usize];
                 let left = c.count - c.iter - 1;
-                if left < 1 { continue }
                 let period = c.dur() + c.delay;
-                let n = if period != 0 { ((t - c.start) / period).min(left) } else { 0 };
-                if n == 0 { continue }
-                let d = c.dur();
-                c.start += period * n;
-                c.end = c.start + d;
-                c.iter += n;
-                moved = true;
+                let n = if c.looping() && c.end <= t && left >= 1 && period != 0 { ((t - c.start) / period).min(left) } else { 0 };
+                if n != 0 {
+                    let mut c = self.cmds.remove(i as usize);
+                    let d = c.dur();
+                    c.start += period * n;
+                    c.end = c.start + d;
+                    c.iter += n;
+                    // inserted before: the command now at `i` (the one before it) is looked at next
+                    if (add_in_place(&mut self.cmds, c) as isize) < i { i += 1 }
+                    moved = true;
+                }
+                i -= 1;
             }
-            if moved {
-                self.cmds.sort_by_key(|c| (c.start, c.end, c.kind));
-                return self.eval(t, false);
-            }
+            if moved { return self.eval(t, false) }
         }
         if !(future && ended) && !drawn { return false }
         for c in self.cmds.iter().rev().filter(|c| c.end < t) {
@@ -546,6 +588,8 @@ impl Sprite {
     pub fn frame(&mut self, t: i32) -> usize {
         let Some(a) = &self.anim else { return 0 };
         if a.frames < 2 || a.delay <= 0.0 { return 0 }
+        // re-anchored when the time goes back before the anchor
+        if self.anim_t0.is_some_and(|t0| (t as f64) < t0) { self.anim_t0 = None }
         let t0 = *self.anim_t0.get_or_insert(self.cmds.first().map_or(t as f64, |c| c.start as f64));
         let n = ((t as f64 - t0) / a.delay).floor().max(0.0) as i64;
         let last = a.frames as i64 - 1;
@@ -561,8 +605,7 @@ impl Sprite {
         if tr.end != 0 && (now < tr.start || now > tr.end) { return }
         if !clear_first { self.clear(i, tr.group != 0) }
         let cmds: Vec<Cmd> = self.triggers[i].cmds.iter().map(|c| Cmd { start: c.start + now, end: c.end + now, ..c.clone() }).collect();
-        self.cmds.extend(cmds.iter().cloned());
-        self.cmds.sort_by_key(|c| (c.start, c.end, c.kind));
+        for c in &cmds { add_in_place(&mut self.cmds, c.clone()); }
         self.fired[i] = cmds;
     }
 
@@ -672,6 +715,23 @@ mod tests {
         assert!(k.matches(&HitSound { sound: 9, set: 1, add: 1, custom: 0 }) && !k.matches(&HitSound { sound: 3, set: 1, add: 1, custom: 0 }));
         assert_eq!(trigger_kind("HitSoundDrumWhistle"), Some(TriggerKind::HitSound { set: -1, add: 3, additions: 2, custom: None }));
         assert_eq!(trigger_kind("HitSoundSoftNormal2"), Some(TriggerKind::HitSound { set: 2, add: 1, additions: 0, custom: Some(2) }));
+    }
+
+    #[test]
+    fn stable_parse_quirks() {
+        // equal (start, end, type): the binary-search insert puts the later line first, so it wins
+        let mut s = one("Sprite,Background,TopLeft,\"a.png\",0,0\n F,0,1000,2000,0.5\n F,0,1000,2000,1\n");
+        assert!(s.update(1500) && s.st.alpha == 1.0);
+        // a nested L keeps the open loop's commands; a P with an unknown parameter still spans its time
+        let s = one("Sprite,Background,TopLeft,\"a.png\",0,0\n L,0,1\n  F,0,0,100,1\n  L,500,1\n  S,0,0,100,1\n P,0,0,3000,X\n");
+        assert_eq!(s.cmds.iter().map(|c| (c.kind, c.start)).collect::<Vec<_>>(), vec![(FADE, 0), (0, 0), (SCALE, 500)]);
+        // samples count for the earliest time, and so do commands under an event without a sprite
+        let sb = parse("[Events]\nSample,-300,0,\"a.wav\"\nBackground,0,\"bg.jpg\"\n F,0,-700,5000,1\n", None);
+        assert_eq!((sb.earliest, sb.end), (-700, 5000));
+        assert_eq!(parse("[Events]\nSample,-300,0,\"a.wav\"\n", None).earliest, -300);
+        // an unknown section header leaves the current one open
+        assert_eq!(parse("[Events]\n[Storyboard Layer 0]\nSprite,Background,TopLeft,\"a.png\",0,0\n F,0,0,1,1\n", None).sprites.len(), 1);
+        assert_eq!(trigger_kind("HitSound+1"), None);
     }
 
     #[test]

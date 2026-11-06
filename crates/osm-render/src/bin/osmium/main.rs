@@ -2108,6 +2108,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let countdown_fallback = bank.map_file("count3s").or_else(|| ctx.bank.named("count3s")).is_none();
     // Player's pass state, song time storyboard samples were played up to, their decoded files
     let (mut passing, mut sb_last) = (true, i32::MIN);
+    let mut sb_played = vec![false; sb.samples.len()];
     let mut sb_samples: std::collections::HashMap<String, Option<Arc<osm_audio::Sample>>> = Default::default();
     let mut samples_load = Some({
         let (paths, folder) = (sb.samples.iter().map(|x| x.path.clone()).collect::<Vec<_>>(), folder.clone());
@@ -2492,11 +2493,13 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 passing = pass;
                 if let Some(at) = osm_render::skinned::section_time(s, e) { section.1 = Some((at + osm_render::skinned::section_sound(pass), pass)) }
             }
-            // storyboard samples crossed this frame (not after a seek); Fail-layer ones only while failing, Pass-layer ones while passing
+            // storyboard samples: each plays once, when the song time is at or up to 400 ms past it while the song advances (stable's
+            // sample events); Fail-layer ones only while failing, Pass-layer ones while passing
             if t > sb_last {
-                let due = sb.samples.iter().filter(|x| sb_last < x.time && x.time <= t && t - x.time < 1000 && match x.layer {
-                    osm_beatmap::storyboard::Layer::Fail => !passing, osm_beatmap::storyboard::Layer::Pass => passing, _ => true });
-                engine.hits(due.filter_map(|x| Some(osm_audio::Hit { rate: osm_audio::samples_rate(&bm, mods), t: 0.0, s: sb_samples.get(&x.path)?.clone()?, vol: x.volume as f32 / 100.0, pan: 0.0 })).collect());
+                let due: Vec<usize> = (0..sb.samples.len()).filter(|&i| { let x = &sb.samples[i]; !sb_played[i] && x.time <= t && x.time > t - 400 && match x.layer {
+                    osm_beatmap::storyboard::Layer::Fail => !passing, osm_beatmap::storyboard::Layer::Pass => passing, _ => true } }).collect();
+                for &i in &due { sb_played[i] = true }
+                engine.hits(due.iter().filter_map(|&i| { let x = &sb.samples[i]; Some(osm_audio::Hit { rate: osm_audio::samples_rate(&bm, mods), t: 0.0, s: sb_samples.get(&x.path)?.clone()?, vol: x.volume as f32 / 100.0, pan: 0.0 }) }).collect());
             }
             sb_last = t;
             if let Some((at, pass)) = section.1.filter(|d| t >= d.0) {

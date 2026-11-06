@@ -54,8 +54,8 @@ pub struct Board {
     alpha: f32, last: Option<f64>,
     /// Visual Settings' Storyboard toggle (live), Video toggle
     pub enabled: bool, pub video_on: bool,
-    /// Player's pass state (true at the start)
-    pub passing: bool,
+    /// Player's pass state (true at the start); `pass_seen`: the first state was handed over
+    pub passing: bool, pass_seen: bool,
     /// judge events / hit sounds handled for the triggers
     seen: usize, sched: osm_audio::Scheduler, nobank: osm_audio::Bank<'static>,
 }
@@ -79,7 +79,7 @@ impl Board {
         for g in &mut groups { g.sort_by(|&a, &b| sb.sprites[a].depth.total_cmp(&sb.sprites[b].depth)) }
         let video = sb.videos.first().filter(|_| video).and_then(|v| Some(VideoSprite { video: Video::open(&find_ci(dir, &v.path)?)?, start: v.start, offset: v.offset }));
         let border = border.map(|f| { let s = f.scale as f32; (Arc::new(f.img), s) });
-        Self { sb, tex, groups, video, border, alpha: 0.0, last: None, enabled: true, video_on: true, passing: true, seen: 0, sched: osm_audio::Scheduler::new(bm), nobank: osm_audio::Bank::new(None, None, &[]) }
+        Self { sb, tex, groups, video, border, alpha: 0.0, last: None, enabled: true, video_on: true, passing: true, pass_seen: false, seen: 0, sched: osm_audio::Scheduler::new(bm), nobank: osm_audio::Bank::new(None, None, &[]) }
     }
 
     /// Per-frame: the layer alpha (0.07 per 60 Hz frame toward 1 while enabled) and the triggers fired by new judge events
@@ -111,9 +111,11 @@ impl Board {
         }
     }
 
-    /// Pass state change: Passing / Failing triggers fire.
+    /// Pass state change: Passing / Failing triggers fire. Stable's storyboard starts out "not passing", so the first state, passing,
+    /// already counts as a change and fires the Passing triggers.
     pub fn set_passing(&mut self, passing: bool, t: i32) {
-        if passing == self.passing { return }
+        let first = !std::mem::replace(&mut self.pass_seen, true);
+        if passing == self.passing && !(first && passing) { return }
         self.passing = passing;
         for s in &mut self.sb.sprites {
             for i in 0..s.triggers.len() {
@@ -134,7 +136,7 @@ impl Board {
     /// Draw list of manager `g` (0 background, 1 foreground, 2 overlay) at song time `t`, `dark` = storyboard dim / 100.
     pub fn layer(&mut self, g: usize, t: i32, w: f32, h: f32, dark: f32) -> Vec<Cmd> {
         let mut out = vec![];
-        if self.alpha < 0.01 { return out }
+        if self.alpha <= 0.0 { return out }
         let r = h / 480.0;
         let ox = (w - 640.0 * r) / 2.0;
         for &i in &self.groups[g] {
@@ -155,8 +157,9 @@ impl Board {
             let mut uv = [0.0, 0.0, 1.0, 1.0];
             if st.flip_h() { uv.swap(0, 2) }
             if st.flip_v() { uv.swap(1, 3) }
-            // alpha byte (`(byte)(alpha · layer alpha · 255)`), colour darkened toward black by the dim
-            let a = (st.alpha.clamp(0.0, 1.0) * self.alpha * 255.0).floor() / 255.0;
+            // alpha byte: stable's unclamped `(byte)(alpha · layer alpha · 255)` keeps the low 8 bits, so a fade above 1 wraps
+            // (1.5 → 382 → 126); colour darkened toward black by the dim
+            let a = (st.alpha * self.alpha * 255.0) as i32 as u8 as f32 / 255.0;
             out.push(Cmd::Sprite { img: img.clone(), cx: px + dx * cs - dy * sn, cy: py + dx * sn + dy * cs, w: qw, h: qh, ang: st.rot, uv,
                 tint: st.colour.map(|c| (c as f32 * (1.0 - dark)).clamp(0.0, 255.0).floor() / 255.0), alpha: a, additive: st.additive });
         }
@@ -214,5 +217,18 @@ mod tests {
         assert!((tint[0] - 127.0 / 255.0).abs() < 1e-6, "colour × (1 − dim), truncated");
         b.passing = false;
         assert_eq!(b.layer(1, 500, 1280.0, 720.0, 0.0).len(), 4, "failing: the Fail sprite shows");
+    }
+
+    #[test]
+    fn passing_fires_at_the_start_and_fades_above_one_wrap() {
+        let sb = osm_beatmap::storyboard::parse("[Events]\nSprite,Foreground,TopLeft,\"a.png\",0,0\n F,0,0,1000,1.5\n T,Passing\n  S,0,0,100,2\n", None);
+        let mut b = Board::new(sb, &osm_beatmap::Beatmap::default(), Path::new("/nonexistent"), None, None, false);
+        b.tex = vec![vec![Some(Arc::new(Image { w: 10, h: 10, rgba: vec![255; 400] }))]];
+        b.alpha = 1.0;
+        b.set_passing(true, 0);
+        assert!(b.sb.sprites[0].cmds.iter().any(|c| c.kind == osm_beatmap::storyboard::SCALE), "the first (passing) state fires Passing");
+        let cmds = b.layer(1, 500, 640.0, 480.0, 0.0);
+        let Some(Cmd::Sprite { alpha, .. }) = cmds.get(1) else { panic!() };
+        assert_eq!(*alpha, 126.0 / 255.0, "alpha 1.5 → byte 382 & 255");
     }
 }
