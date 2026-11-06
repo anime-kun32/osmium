@@ -746,12 +746,12 @@ impl Options {
                 let (k, v) = (*key, !self.cfg.bool(key, *def));
                 self.cfg.set(k, if v { "1".into() } else { "0".into() });
                 self.items[j].t_click = now;
-                sounds.push((if v { "check-on" } else { "check-off" }, 1.0));
+                sounds.push((if v { "!check-on" } else { "!check-off" }, 1.0));
             }
             // the header toggles the list
             Kind::Drop { .. } if self.drop.is_some_and(|(d, _)| d == j) => self.close_drop(now),
             Kind::Drop { opts, .. } if !opts.is_empty() => { self.close_drop(now); self.drop = Some((j, now)); self.drop_close = None; sounds.push(("select-expand", 1.0)) }
-            Kind::Button { .. } => { self.items[j].t_click = now; self.clicked = self.items[j].terms.first().cloned(); sounds.push(("click-short-confirm", 1.0)) }
+            Kind::Button { .. } => { self.items[j].t_click = now; self.clicked = self.items[j].terms.first().cloned(); sounds.push(("!click-short-confirm", 1.0)) }
             // The next set
             Kind::SkinPreview => { self.preview.set = (self.preview.set + 1) % PREVIEW_SETS.len(); self.preview.show(now) }
             _ => {}

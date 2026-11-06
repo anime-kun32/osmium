@@ -596,7 +596,7 @@ impl SongSelect {
     fn toggle_group(&mut self, g: usize, sounds: &mut Vec<&'static str>) {
         let open = !self.is_open(g);
         self.set_open(Some(g), open);
-        sounds.push("select-expand");
+        sounds.push("!select-expand");
         if let Some(h) = self.panels.get(&(HEAD + g, 0)).copied().filter(|_| open) {
             for (k, i) in self.groups[g].1.clone().enumerate() {
                 for d in 0..self.sets[i].len() { self.panels.entry((i, d)).or_insert(Panel::at(h.x, h.y + 48.0 * k as f32)); }
@@ -790,7 +790,7 @@ impl SongSelect {
         self.cursor = None;
         let to = r.at;
         self.lb_at = f64::NAN;
-        if to.0 == self.sel.0 { self.sel = to; self.follow = true; sounds.push("select-expand"); *action = Action::Preview } else { self.select(to, sounds, action) }
+        if to.0 == self.sel.0 { self.sel = to; self.follow = true; sounds.push("!select-expand"); *action = Action::Preview } else { self.select(to, sounds, action) }
     }
     /// every visible (set, difficulty) in list order
     fn order(&self) -> Vec<(usize, usize)> {
@@ -878,7 +878,7 @@ impl SongSelect {
         // a map in a closed group opens it (on to the header)
         if let Some(g) = self.group_of(to.0).filter(|&g| !self.is_open(g)) { self.toggle_group(g, sounds) }
         if to == self.sel { return }
-        if self.sets.get(self.sel.0).is_none_or(|s| folder(&s[0]) != folder(&self.sets[to.0][0])) { sounds.push("select-expand"); *action = Action::Preview } else { sounds.push("select-difficulty") }
+        if self.sets.get(self.sel.0).is_none_or(|s| folder(&s[0]) != folder(&self.sets[to.0][0])) { sounds.push("!select-expand"); *action = Action::Preview } else { sounds.push("!select-difficulty") }
         // stable: a difficulty that becomes visible starts where its set's head panel is (then eases to its row, fading in)
         let from = self.panels.get(&(to.0, self.first_shown(to.0))).map(|p| (p.x, p.y));
         self.sel = to;
@@ -2042,7 +2042,7 @@ mod tests {
         assert_eq!(s.sel.1, s.first_shown(s.sel.0));
         // ~110 updates of steps, the clicks throttled to one per 50 ms
         assert!((5..=25).contains(&clicks), "{clicks} clicks");
-        assert!(snd.contains(&"select-expand") && act == Action::Preview && s.cursor.is_none());
+        assert!(snd.contains(&"!select-expand") && act == Action::Preview && s.cursor.is_none());
         assert!((s.flash(t) - 0.1).abs() < 1e-6);
         // Esc stops a roll instead of leaving
         let rolled = s.sel;
@@ -2108,7 +2108,7 @@ mod tests {
         step(&mut s, at, 1, 0.0);
         let (snd, _) = step(&mut s, at, 0, 0.0);
         assert_eq!(s.sel, (start, 1));
-        assert!(snd.contains(&"select-difficulty"));
+        assert!(snd.contains(&"!select-difficulty"));
         for _ in 0..60 { step(&mut s, at, 0, 0.0); }
         let p = &s.panels[&(start, 1)];
         let at = ((p.x + 100.0) * 1.5, (p.y - s.scroll as f32) * 1.5);
@@ -2395,7 +2395,7 @@ mod tests {
         // opening another closes it; that group's run of the same folder shows expanded too
         s.toggle_group(1, &mut snd);
         assert_eq!(s.rows(), [(HEAD, None), (HEAD + 1, None), (2, Some(0))]);
-        assert_eq!(snd, ["select-expand"; 2]);
+        assert_eq!(snd, ["!select-expand"; 2]);
         // selecting a map of a closed group opens it
         s.select((1, 0), &mut snd, &mut Action::None);
         assert!(s.is_open(0) && !s.is_open(1));

@@ -180,7 +180,7 @@ impl Visual {
                 if (m.0 - p0.0).hypot(m.1 - p0.1) < 10.0 && self.check_hit(k, m, base) {
                     let f = self.s.flag(k);
                     *f = !*f;
-                    out.0.push((if *f { "check-on" } else { "check-off" }, 1.0));
+                    out.0.push((if *f { "!check-on" } else { "!check-off" }, 1.0));
                     out.1.push([Change::Storyboard, Change::Video, Change::Skin, Change::Hitsounds][k]);
                     self.pop[k] = now;
                 }
@@ -302,7 +302,7 @@ mod tests {
         let cy = 480.0 - OPEN + CHECKS[3].1 + 8.0;
         v.update(40.0, &at((CHECKS[3].0 + 8.0, cy), true, false, false));
         let (snd, ch) = v.update(50.0, &at((CHECKS[3].0 + 8.0, cy), false, false, false));
-        assert!(v.s.hitsounds_off && ch == vec![Change::Hitsounds] && snd[0].0 == "check-on");
+        assert!(v.s.hitsounds_off && ch == vec![Change::Hitsounds] && snd[0].0 == "!check-on");
         // disabled (no storyboard) boxes ignore clicks
         let cy = 480.0 - OPEN + CHECKS[0].1 + 8.0;
         v.update(60.0, &at((CHECKS[0].0 + 8.0, cy), true, false, false));

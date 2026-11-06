@@ -611,7 +611,7 @@ impl Menu {
         let mut sounds = vec![];
         let mut action = Action::None;
         let it = self.intro_t(now);
-        if let Some(t) = it { if t >= 100.0 && !self.welcomed { self.welcomed = true; sounds.push("welcome") } }
+        if let Some(t) = it { if t >= 100.0 && !self.welcomed { self.welcomed = true; sounds.push("!welcome") } }
         let covered = it.is_some_and(|t| t < COVER_OFF);
         // activity: the mouse moved more than 5 px per frame or something was clicked
         let gate = covered || self.exit_at.is_some();
@@ -806,7 +806,7 @@ impl Menu {
         if bidx != self.beat {
             self.shocks.push((now, 0.1 * self.level_smooth, logo_s_prev, self.logo_x_at(now)));
             // shortcut: stable also requires the window to have focus, wire it once the menu gets a focus input
-            if self.hover_logo && (tp_idx > 0 || bidx >= 16) { sounds.push("heartbeat") }
+            if self.hover_logo && (tp_idx > 0 || bidx >= 16) { sounds.push("!heartbeat") }
             if running {
                 // the ghost level only latches on audio beats
                 self.ghost_level = self.level_smooth;
@@ -863,7 +863,7 @@ impl Menu {
 
     /// The exit sequence (mode change to Exit, hooked): buttons collapse, "seeya", the outro starts.
     fn start_exit(&mut self, now: f64, sounds: &mut Vec<&'static str>) {
-        if self.exit_at.is_none() { self.exit_at = Some(now); self.start_collapse(now, None); sounds.push("seeya") }
+        if self.exit_at.is_none() { self.exit_at = Some(now); self.start_collapse(now, None); sounds.push("!seeya") }
     }
 
     /// Exit confirmed (the prompt's "Let's do it!"); returns the sounds to play.
@@ -1291,7 +1291,7 @@ mod tests {
         // Q / Esc only ask (no button click); the confirmed exit starts the sequence
         let (_, action) = m.update(700.0, (640.0, 700.0), 0, &['q'], size, &audio, false);
         assert_eq!((action, m.clicks.len(), m.exit_progress(700.0)), (Action::ConfirmExit, 0, None));
-        assert_eq!(m.exit(700.0), vec!["seeya"]);
+        assert_eq!(m.exit(700.0), vec!["!seeya"]);
         assert!(m.exit(700.0).is_empty());
         // the cursor fades out over 300 ms; a hovered button's offset stays where the collapse froze it
         assert!(m.hover.iter().all(|h| h.frozen.is_some()));
@@ -1365,12 +1365,12 @@ mod tests {
         let audio = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
         let size = (1280, 720);
         // held: no welcome voice however long, the cover stays (no cursor warp, no parallax)
-        for i in 0..20 { assert!(!m.update(i as f64 * 16.0, (640.0, 360.0), 0, &[], size, &audio, false).0.contains(&"welcome")) }
+        for i in 0..20 { assert!(!m.update(i as f64 * 16.0, (640.0, 360.0), 0, &[], size, &audio, false).0.contains(&"!welcome")) }
         assert_eq!(m.cursor_warp(5000.0, size), None);
         // the transition at 400: the voice 100 ms later
         m.start_intro(400.0);
         let mut said = None;
-        for i in 0..20 { if m.update(400.0 + i as f64 * 16.0, (640.0, 360.0), 0, &[], size, &audio, false).0.contains(&"welcome") { said = Some(i) } }
+        for i in 0..20 { if m.update(400.0 + i as f64 * 16.0, (640.0, 360.0), 0, &[], size, &audio, false).0.contains(&"!welcome") { said = Some(i) } }
         assert_eq!(said, Some(7));
     }
 
@@ -1401,7 +1401,7 @@ mod tests {
             let before = m.beat;
             let (sounds, _) = m.update(t, (640.0, 360.0), 0, &[], size, &paused, false);
             if m.beat != before { shocks += 1; assert!(m.shocks.last().is_some_and(|s| s.0 == t)) }
-            beats += sounds.iter().filter(|s| **s == "heartbeat").count();
+            beats += sounds.iter().filter(|s| **s == "!heartbeat").count();
             t += 16.0;
         }
         assert!(m.hover_logo);

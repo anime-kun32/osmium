@@ -335,7 +335,7 @@ impl Ranking {
             let (bx, by, bw, bh) = d.button_rect(vw, tw);
             let hov = show && !taken && m.0 >= bx && m.0 < bx + bw && m.1 >= by && m.1 < by + bh;
             if hov != d.hov.0 { d.hov = (hov, now); if hov { sounds.push("click-short") } }
-            if hov && press { took = true; sounds.push("click-short-confirm"); self.scroll.go(480.0 * 0.875, -0.99) }
+            if hov && press { took = true; sounds.push("!click-short-confirm"); self.scroll.go(480.0 * 0.875, -0.99) }
             // Save replay checkbox (circle at (vw − 152, 18) in the dialog, label to its right): clicks on release, when the
             // release is within 10 units of the press and still on it; the press does not block a drag
             let cy = 480.0 - sy + 18.0;
@@ -345,7 +345,7 @@ impl Ranking {
             if press && on_check { self.check_press = Some(m) }
             if !left {
                 if let Some(p) = self.check_press.take() {
-                    if on_check && (m.0 - p.0).hypot(m.1 - p.1) < 10.0 { d.save = !d.save; sounds.push(if d.save { "check-on" } else { "check-off" }) }
+                    if on_check && (m.0 - p.0).hypot(m.1 - p.1) < 10.0 { d.save = !d.save; sounds.push(if d.save { "!check-on" } else { "!check-off" }) }
                 }
             }
         }

@@ -376,13 +376,13 @@ impl Direct {
             }
             if let Some((c, _)) = self.press.take() {
                 if c < 3 && inside(Self::button_rect(c)) {
-                    sounds.push("click-short-confirm");
+                    sounds.push("!click-short-confirm");
                     self.flash[c] = now;
                     self.preset(now, BUTTONS[c].3);
                 } else if c == 3 && inside(check) {
                     self.show_dl = !self.show_dl;
                     self.check_at = now;
-                    sounds.push(if self.show_dl { "check-on" } else { "check-off" });
+                    sounds.push(if self.show_dl { "!check-on" } else { "!check-off" });
                     self.search(now, true);
                 }
             }

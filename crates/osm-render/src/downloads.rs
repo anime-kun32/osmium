@@ -143,7 +143,7 @@ impl Panel {
 
     fn show(&mut self, now: f64, extended: bool) {
         self.last_show = now + if extended { 2000.0 } else { 0.0 };
-        if !self.visible { self.sounds.push("select-expand"); let x = self.x_at(now); self.x = (x, x + (120.0 - self.x.1), now, 400.0); self.visible = true }
+        if !self.visible { self.sounds.push("!select-expand"); let x = self.x_at(now); self.x = (x, x + (120.0 - self.x.1), now, 400.0); self.visible = true }
     }
 
     fn hide(&mut self, now: f64) {
@@ -224,7 +224,7 @@ impl Panel {
                 if let (Some(k), true) = (r.press.take(), true) {
                     if over == Some(k) {
                         r.flash[k] = now;
-                        self.sounds.push("click-short-confirm");
+                        self.sounds.push("!click-short-confirm");
                         match r.buttons[k].4.clone() {
                             Do::GoTo => { self.events.push(Event::GoTo(r.map.set_id)); close = true }
                             Do::Download(nv) => { self.events.push(Event::Download(r.map.clone(), nv)); close = true }
@@ -449,6 +449,6 @@ mod tests {
         at(&mut p, 516.0, true, false);
         at(&mut p, 532.0, false, true);
         assert_eq!(p.take_events(), [Event::Download(map, false), Event::Closed]);
-        assert!(p.responding().is_none() && p.take_sounds().contains(&"click-short-confirm"));
+        assert!(p.responding().is_none() && p.take_sounds().contains(&"!click-short-confirm"));
     }
 }

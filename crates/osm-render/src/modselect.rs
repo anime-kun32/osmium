@@ -237,7 +237,7 @@ impl ModSelect {
         let released = if release & 3 != 0 { self.pressed.take().filter(|&(_, p)| (p.0 - m.0).hypot(p.1 - m.1) < 10.0).map(|(k, _)| k) } else { None };
         let pick = released.or(digit);
         if let Some(k) = pick {
-            sounds.push("click-short-confirm");
+            sounds.push("!click-short-confirm");
             self.flash[k] = now;
             if k == 0 { *mods = 0; self.refresh(now, mods) } else { self.close(now, Some(k)) }
             return sounds;

@@ -100,7 +100,9 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     goto_set: std::cell::Cell<Option<u32>>, preview_audio: RefCell<Option<(u32, osm_audio::Engine, f64)>>,
     /// cursor ripples (spawn ms of `t0`, window px); the drawn cursor history's clock last frame; set by the play loop each frame:
     /// (the Player's idle-cursor state, watching a replay / Auto)
-    ripples: RefCell<Vec<(f64, (f32, f32))>>, ripple_clock: std::cell::Cell<Option<i32>>, ripple_play: std::cell::Cell<(bool, bool)> }
+    ripples: RefCell<Vec<(f64, (f32, f32))>>, ripple_clock: std::cell::Cell<Option<i32>>, ripple_play: std::cell::Cell<(bool, bool)>,
+    /// this frame's balance for the UI sounds stable plays positionally (`ui_voice`)
+    ui_pan: std::cell::Cell<f32> }
 
 /// Track switches off the game thread. Stable opens the audio as a BASS stream (`BASS_StreamCreateFileUser`, decode on
 /// demand), a few ms on the game thread; `menu::load_track` decodes the whole song with ffmpeg (50-200 ms), so it runs here. The newest
@@ -131,6 +133,10 @@ impl Loader {
 impl Ctx<'_> {
     /// stable's UI sound call drops a sample within 50 ms of the previous one (one timestamp shared by all
     /// of them), so hovering rows while scrolling does not burst. Callers pass only samples stable sends through it.
+    /// A screen's sound name and its balance: stable plays most UI sounds positionally (balance (cursor x / width − 0.5) · 0.4, in play
+    /// the playfield cursor's x / 512); a leading '!' marks one it plays centred (buttons' clicks, checkboxes, the carousel, ...).
+    fn ui_voice<'a>(&self, n: &'a str) -> (&'a str, f32) { match n.strip_prefix('!') { Some(b) => (b, 0.0), None => (n, self.ui_pan.get()) } }
+
     fn ui_sound(&self) -> bool {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         if now - self.ui_last.get() <= 50.0 { return false }
@@ -208,7 +214,13 @@ impl Ctx<'_> {
         // cursor still moves, for the menu's parallax)
         let exiting = !self.exit_at.get().is_nan();
         let mouse = if exiting { (-1e4, -1e4) } else { win.get_mouse_pos() };
-        let pitched = |n: &str, p: f32| if let Some(s) = bank.named(n) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s: Arc::new(s.pitched(p)), vol: 1.0, pan: 0.0 }]) };
+        {
+            let (mx, my) = win.get_mouse_pos();
+            let (w, h) = win.get_size();
+            let x = if mode == volume::Mode::Play { Scene::screen_to_field(mx, my, w, h).0 / 512.0 } else { mx / w.max(1) as f32 };
+            self.ui_pan.set((x - 0.5) * 0.4);
+        }
+        let pitched = |n: &str, p: f32| { let (n, pan) = self.ui_voice(n); if let Some(s) = bank.named(n) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s: Arc::new(s.pitched(p)), vol: 1.0, pan }]) } };
         let mut dlg = self.dialogs.borrow_mut();
         let was_open = dlg.active();
         let buttons = win.mouse_buttons();
@@ -239,7 +251,7 @@ impl Ctx<'_> {
             let mi = osm_render::modselect::In { mouse: mouse, buttons, key: win.first_xna_pressed(), shift };
             let mut m = self.mods.get();
             // all of its sounds go through the UI sound throttle except the option click
-            for n in ms.update(now, &mi, win.get_size(), &o.binds, &mut m) { if n == "click-short-confirm" || self.ui_sound() { pitched(n, 1.0) } }
+            for n in ms.update(now, &mi, win.get_size(), &o.binds, &mut m) { if self.ui_voice(n).0 == "click-short-confirm" || self.ui_sound() { pitched(n, 1.0) } }
             self.mods.set(m);
         }
         let dialog = was_open || self.dialogs.borrow().active() || kb_open || ms_open;
@@ -307,7 +319,7 @@ impl Ctx<'_> {
         let took = took || ctrl_o;
         self.opts_took.set(took);
         for (n, p) in sounds { // all of the panel's sounds go through the UI sound call except the checkbox toggle (played elsewhere, not traced)
-        if n.starts_with("check-") || self.ui_sound() { pitched(n, p) } }
+        if self.ui_voice(n).0.starts_with("check-") || self.ui_sound() { pitched(n, p) } }
         let mut vol = self.vol.borrow_mut();
         vol.wheel_disabled = o.cfg.bool("MouseDisableWheel", false);
         let k = |c| if took { (false, 0) } else { (win.is_key_pressed(c), win.key_repeats(c)) };
@@ -682,7 +694,7 @@ fn main() {
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN),
-        sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(),
+        sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, &builtin)), dl_abort: Default::default(), in_direct: Default::default(),
@@ -982,9 +994,9 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     // the menu / song-select clicks go through the UI sound call; the carousel's select-expand etc. do not
     // the welcome / farewell voices: only with MenuVoice, and always the built-in ones (stable's source 1 without supporter)
     let voice = |s: &str| matches!(s, "welcome" | "seeya");
-    let play = |s: &[&str]| sfx.hits(s.iter().filter(|s| !s.starts_with("click-short") || ctx.ui_sound())
-        .filter(|s| !voice(s) || ctx.opts.borrow().cfg.bool("MenuVoice", true))
-        .filter_map(|s| if voice(s) { bank.builtin(s) } else { bank.named(s) }).map(|s| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }).collect());
+    let play = |s: &[&str]| sfx.hits(s.iter().map(|s| ctx.ui_voice(s)).filter(|(s, _)| !s.starts_with("click-short") || ctx.ui_sound())
+        .filter(|(s, _)| !voice(s) || ctx.opts.borrow().cfg.bool("MenuVoice", true))
+        .filter_map(|(s, pan)| Some((if voice(s) { bank.builtin(s) } else { bank.named(s) }?, pan))).map(|(s, pan)| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan }).collect());
     // random track; the title screen plays songs from their start (only song select uses the preview point)
     let mut idx = if maps.is_empty() { 0 } else { rng() % maps.len() };
     let mut loader = Loader::new();
@@ -1367,7 +1379,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         win.update();
         // closing the window runs the Exit transition over song select, then quits; a close during it goes through
         if !ctx.exiting.get() && win.take_close_request() {
-            if ctx.opts.borrow().cfg.bool("ConfirmExit", false) || ctx.downloading() { if !ctx.dialogs.borrow().active() { ctx.exit_prompt() } } else { play(&["seeya"]); ctx.start_exit() }
+            if ctx.opts.borrow().cfg.bool("ConfirmExit", false) || ctx.downloading() { if !ctx.dialogs.borrow().active() { ctx.exit_prompt() } } else { play(&["!seeya"]); ctx.start_exit() }
         }
         if !win.is_open() { break None }
         let now = t0.elapsed().as_secs_f64() * 1000.0;
@@ -1432,7 +1444,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         }
         if let (Some(at), Some(e)) = (fade_in_at, engine.as_ref()) { if e.song_time() < at { ctx.music_k.set(0.0) } else { fade_in_at = None } }
         // starting the map ("menuhit") leaves this screen, whose `sfx` stops when dropped: play it on the engine that outlives screens
-        if action == Action::Play { ctx.ui_sfx.hits(sounds.iter().filter_map(|s| bank.named(s)).map(|s| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }).collect()) } else { play(&sounds) }
+        if action == Action::Play { ctx.ui_sfx.hits(sounds.iter().map(|s| ctx.ui_voice(s)).filter_map(|(s, pan)| Some((bank.named(s)?, pan))).map(|(s, pan)| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan }).collect()) } else { play(&sounds) }
         if let Some(s) = sel.notice.take() { ctx.notice.borrow_mut().show(&s, 5000.0, now, h as f32) }
         // a collection header's menu: "{name}\nWhat do you want to do with this collection?", Delete / Cancel
         if let Some(name) = sel.collection_menu.take() {
@@ -1442,7 +1454,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
             menu_collection = Some(name);
         }
         match ctx.dialog_pick.take() {
-            Some("exit") => { play(&["seeya"]); ctx.start_exit() }
+            Some("exit") => { play(&["!seeya"]); ctx.start_exit() }
             // stable marks collection.db dirty and saves it later; written at once here (via a temp file) so it can't be lost
             Some("delete-collection") => if let Some(name) = menu_collection.take() {
                 sel.delete_collection(now, &name);
@@ -1894,7 +1906,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // pause menu: its sounds and `pause-loop` go through their own stream (the music engine is stopped while paused)
     let mut pause = osm_render::pause::Pause::new(&ctx.skin());
     let sfx = osm_audio::Engine::start(None, 0.0);
-    let play_ui = |alts: &[&str]| if let Some(s) = alts.iter().find_map(|n| ctx.bank.named(n)) { ctx.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) };
+    // the pause screen's keyboard-selection hover and the retry click are stable's only centred play sounds here (the rest are positional)
+    let play_ui = |alts: &[&str]| if let Some(s) = alts.iter().find_map(|n| ctx.bank.named(n)) {
+        let pan = if matches!(alts.first(), Some(&("pause-hover" | "pause-retry-click"))) { 0.0 } else { ctx.ui_pan.get() };
+        ctx.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan }])
+    };
     // song time frozen at the pause; the clock never goes below the start (stable `Play(-lead_in)`) or, after a resume, the pause; song time of the last pause; retry chosen
     let (mut paused_at, mut floor, mut last_pause, mut retry): (Option<f64>, f64, Option<f64>, bool) = (None, song_start, None, false);
     // ms of the last quick-retry step
@@ -2037,7 +2053,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 replay: replaying || generated, skip_hovered: skip.as_ref().is_some_and(|s| s.hovered()) };
             let (sounds, changes) = v.update(now, &vi);
             // the slider's sound goes through the UI sound throttle, the checkbox's does not
-            for (n, p) in sounds { if let Some(s) = ctx.bank.named(n).filter(|_| n != "sliderbar" || ctx.ui_sound()) { ctx.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s: Arc::new(s.pitched(p)), vol: 1.0, pan: 0.0 }]) } }
+            for (n, p) in sounds { let (n, pan) = ctx.ui_voice(n); if let Some(s) = ctx.bank.named(n).filter(|_| n != "sliderbar" || ctx.ui_sound()) { ctx.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s: Arc::new(s.pitched(p)), vol: 1.0, pan }]) } }
             use osm_render::visual::Change;
             for c in &changes {
                 match c {
@@ -2502,8 +2518,8 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     let mut rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, replaying, !j.inputs.is_empty(), bg, dark, ranking::DialogText { local_rank, name: &name, loc: &loc });
     // its sounds stop when the screen goes (applause + every sample)
     let sfx = osm_audio::Engine::start(None, 0.0);
-    let play = |n: &str| if let Some(s) = ctx.bank.named(n) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) };
-    if replaying { rk.skip(now) } else if applause { play("applause") }
+    let play = |n: &str| { let (n, pan) = ctx.ui_voice(n); if let Some(s) = ctx.bank.named(n) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan }]) } };
+    if replaying { rk.skip(now) } else if applause { play("!applause") }
     ctx.fade_in();
     ctx.music_cap.set(50.0);
     let (mut hist, mut leaving): (Vec<Input>, Option<Action>) = (vec![], None);
@@ -2532,7 +2548,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
             let (sounds, a) = rk.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse);
             // the hover sound goes through stable's 50 ms UI throttle
             // the leaving sound ("menuback"/"menuhit") goes on the engine that outlives screens: `sfx` stops when this screen goes
-            for n in sounds { if a != Action::None { if let Some(s) = ctx.bank.named(n) { ctx.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) } } else if n != "click-short" || ctx.ui_sound() { play(n) } }
+            for n in sounds { if a != Action::None { let (n, pan) = ctx.ui_voice(n); if let Some(s) = ctx.bank.named(n) { ctx.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan }]) } } else if n != "click-short" || ctx.ui_sound() { play(n) } }
             if a != Action::None { leaving = Some(a); ctx.fade_out(false) }
         }
         if ctx.faded() { break leaving.unwrap_or(Action::Back) }
