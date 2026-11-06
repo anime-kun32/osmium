@@ -417,6 +417,8 @@ struct Star { t0: f64, t1: f64, x: f32, y: f32, vx: f32, vy: f32, s1: f32, r0: f
 pub fn kiai(bm: &Beatmap, song_ms: f64) -> bool { bm.timing_points.iter().rev().find(|p| p.time <= song_ms).is_some_and(|p| p.effects & 1 != 0) }
 
 /// (phase 0..1 within the beat, beat index, beat length ms, meter)
+/// shortcut: on the raw song time (song select, ranking and the back button use it); stable reads its audio clock (rounded position
+/// minus the track offset, see `Track::offset`) and the active timing point 5 ms ahead like the menu's cookie does; move them over
 pub fn beat(bm: &Beatmap, song_ms: f64) -> Option<(f32, i64, f64, i32)> {
     // before the first timing point there is no beat
     let tp = bm.timing_points.iter().filter(|p| p.uninherited && p.beat_length > 0.0).rev().find(|p| p.time < song_ms)?;
