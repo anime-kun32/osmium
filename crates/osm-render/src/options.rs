@@ -248,6 +248,9 @@ pub struct Options {
     open: bool, first: bool,
     /// scroll to the Skin subsection on the next update
     jump_skin: bool,
+    /// stable's login-only mode (the panel opened for signing in after the intro): only the General > Sign In section, no section tabs,
+    /// no search; cleared by opening the panel normally (Options button, Ctrl+O)
+    login_only: bool,
     /// open width (0..275) and alpha
     w: f32, a: f32,
     scroll: Scroll,
@@ -475,7 +478,7 @@ impl Options {
         let tex = (|| Some(Tex { full: get("circle-full")?, empty: get("circle-empty")?, b_left: get("button-left")?, b_mid: get("button-middle")?, b_right: get("button-right")? }))();
         let fonts = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
             .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
-        let mut o = Self { items: vec![], binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc: HashMap::new(), tex, preview: Preview::new(skin), fonts, text: HashMap::new(), title: Default::default(), open: false, first: true, jump_skin: false, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
+        let mut o = Self { items: vec![], binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc: HashMap::new(), tex, preview: Preview::new(skin), fonts, text: HashMap::new(), title: Default::default(), open: false, first: true, jump_skin: false, login_only: false, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, search_tilt: [0.0; 2], hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
             active: None, active_t: vec![], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: None, back: crate::back::BackButton::new(skin, res, false), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0),
             inst: inst.to_path_buf(), english, lang: String::new(), lang_job: None, lang_gen: 0 };
@@ -536,6 +539,15 @@ impl Options {
     pub fn reskin(&mut self, skin: &SkinLookup) { self.preview.load(skin); self.preview.show(self.last_t) }
     /// The button clicked since the last call, by its label key lowercased (e.g. `options_input_keybindings`).
     pub fn take_clicked(&mut self) -> Option<String> { self.clicked.take() }
+
+    /// Open the panel as the user does (Options button, Ctrl+O): the full panel.
+    pub fn open(&mut self, now: f64) { self.set_login_only(false); self.set_open(true, now) }
+
+    /// Open it for signing in only (stable's `ShowLogin` after the intro, when signed out); not when it is already open.
+    pub fn open_login(&mut self, now: f64) { if self.open { return } self.set_login_only(true); self.set_open(true, now) }
+
+    /// Switching the mode rebuilds the list from the top.
+    fn set_login_only(&mut self, on: bool) { if self.login_only != on { self.login_only = on; self.search.clear(); self.scroll.pos = 0.0; self.scroll.vel = 0.0 } }
 
     /// Open or close; the first open scrolls in from −100 (decay 0.5).
     pub fn set_open(&mut self, open: bool, now: f64) {
@@ -630,7 +642,9 @@ impl Options {
     fn layout(&mut self, h: f32) {
         let q = self.search.to_lowercase();
         let n = self.items.len();
-        let matches: Vec<bool> = (0..n).map(|i| !self.items[i].hidden && (q.is_empty() || self.items[i].terms.iter().any(|t| t.contains(&q)))).collect();
+        // login-only: the General header and its Sign In subsection (everything up to the "create an account" button)
+        let login_end = self.items.iter().position(|it| matches!(it.kind, Kind::Button { .. }) && it.terms.first().is_some_and(|t| t.eq_ignore_ascii_case("Options_CreateAnAccount"))).unwrap_or(0);
+        let matches: Vec<bool> = (0..n).map(|i| !self.items[i].hidden && (!self.login_only || i <= login_end) && (q.is_empty() || self.items[i].terms.iter().any(|t| t.contains(&q)))).collect();
         let mut show = vec![false; n];
         for i in 0..n {
             if !matches[i] { continue }
@@ -638,7 +652,7 @@ impl Options {
             let mut p = self.items[i].parent;
             while let Some(j) = p { show[j] = true; p = self.items[j].parent }
             // a matching header brings its whole subtree
-            if matches!(self.items[i].kind, Kind::Section { .. } | Kind::Sub) { for j in i + 1..n { if self.ancestor(j, i) && !self.items[j].hidden { show[j] = true } } }
+            if matches!(self.items[i].kind, Kind::Section { .. } | Kind::Sub) { for j in i + 1..n { if self.ancestor(j, i) && !self.items[j].hidden && (!self.login_only || j <= login_end) { show[j] = true } } }
         }
         // nothing matches: stable shakes the box and drops the last character
         if !q.is_empty() && !show.iter().any(|&s| s) {
@@ -816,8 +830,11 @@ impl Options {
         let was_open = self.open;
         // search box: typing goes there; Esc clears it first, then closes
         if self.open {
-            self.search.push_str(i.typed);
-            if i.backspace { self.search.pop(); }
+            // the search box is disabled in login-only mode
+            if !self.login_only {
+                self.search.push_str(i.typed);
+                if i.backspace { self.search.pop(); }
+            }
             if i.escape { if self.search.is_empty() { self.set_open(false, now) } else { self.search.clear() } }
         }
         self.layout(h);
@@ -896,7 +913,7 @@ impl Options {
         }
         if act != self.active { for a in [self.active, act].into_iter().flatten() { self.active_t[a] = now } self.active = act }
         // sidebar buttons: click scrolls to the section (clears a search that hides it)
-        if self.open && press && mx < self.side {
+        if self.open && press && mx < self.side && !self.login_only {
             let secs = self.sections();
             let top = 240.0 - secs.len() as f32 * 20.0;
             if let Some(&s) = secs.iter().enumerate().find(|(k, _)| (top + *k as f32 * 40.0..top + *k as f32 * 40.0 + 40.0).contains(&my)).map(|(_, s)| s) {
@@ -1179,7 +1196,8 @@ impl Options {
         // sidebar: opaque (8,8,8) clipped to its width; one 40-high button per section, centred vertically
         let side_from = cv.cmds.len();
         cv.rect(0.0, 0.0, 140.0 * r, h, DARK, a, false);
-        let side_a = (a * 4.0).min(1.0);
+        // the section tabs' layer is at alpha 0 in login-only mode
+        let side_a = if self.login_only { 0.0 } else { (a * 4.0).min(1.0) };
         let secs = self.sections();
         let top = 240.0 - secs.len() as f32 * 20.0;
         let (mx, my) = (self.prev_mouse.0 / r, self.prev_mouse.1 / r);
@@ -1305,6 +1323,26 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
     use osm_assets::{Resources, SkinLookup};
+
+    /// The sign-in panel after the intro shows only General > Sign In and takes no search typing; a normal open shows everything again.
+    #[test]
+    fn login_only_shows_the_sign_in_section() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut o = Options::new(&inst, &skin, &b);
+        let step = |o: &mut Options, t: f64, typed: &str| { o.update(t, &In { mouse: (600.0, 300.0), left: false, wheel: 0.0, typed, backspace: false, escape: false, left_key: false, right_key: false }, (1280, 720)); };
+        o.open_login(0.0);
+        step(&mut o, 16.0, "x");
+        let shown = o.items.iter().filter(|it| it.h >= 0.0).count();
+        assert!(shown > 3 && shown < 10, "{shown}");
+        assert!(o.search.is_empty() && o.items.iter().any(|it| it.h >= 0.0 && matches!(it.kind, Kind::Field)));
+        o.open(32.0);
+        step(&mut o, 48.0, "");
+        assert!(o.items.iter().filter(|it| it.h >= 0.0).count() > 50);
+    }
 
     /// Clicking a sidebar button makes that section the active one once the scroll settles, including the last (Maintenance).
     #[test]

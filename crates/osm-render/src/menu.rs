@@ -82,8 +82,9 @@ impl MenuSprites {
         let skin_bg = custom.map(|f| Arc::new(f.img));
         let bg = skin_bg.clone().or_else(|| Self::builtin_bg(res, bg_index).map(Arc::new))?;
         Some(Self {
-            // built-in only (source flag 1): skins never replace the cookie, its shockwave and flash, the fountain stars, the copyright or the visualiser
-            logo: builtin("menu-osu")?, shock: builtin("menu-osu-shockwave")?, flash: builtin("menu-flash"), star: builtin("star2"), copyright: builtin("menu-copyright"), welcome: get("welcome_text"), vis: builtin("menu-vis"),
+            // built-in only (source flag 1): skins never replace the cookie, its shockwave and flash, the fountain stars, the copyright, the visualiser
+            // or (without supporter) the intro's welcome text
+            logo: builtin("menu-osu")?, shock: builtin("menu-osu-shockwave")?, flash: builtin("menu-flash"), star: builtin("star2"), copyright: builtin("menu-copyright"), welcome: builtin("welcome_text"), vis: builtin("menu-vis"),
             buttons: [btn("play", Tier::Main, -125.0), btn("edit", Tier::Main, -60.0), btn("options", Tier::Main, 5.0), btn("exit", Tier::Main, 70.0),
                 btn("freeplay", Tier::Play, -92.5), btn("multiplayer", Tier::Play, -27.5), btn("back", Tier::Play, 37.5)].into_iter().collect::<Option<Vec<_>>>()?,
             bg, skin_bg,
@@ -242,6 +243,10 @@ pub struct Menu {
     bg_dark: f32,
     /// fade-in start of the current background (FadeInFromZero 50) and the replaced ones fading out (image, start, alpha then; FadeOut 250)
     bg_in: f64,
+    /// that fade's length: 50 ms, or the 100 ms FadeTo when the intro's cover lifts (backgrounds made during the intro start at alpha 0)
+    bg_fade: f64,
+    /// the sign-in panel is due 800 ms after the intro's cover lifts (stable opens it when signed out)
+    login_due: Option<f64>,
     bg_out: Vec<(Arc<Image>, f64, f32)>,
     /// the background is a seasonal (online) one
     bg_online: bool,
@@ -368,7 +373,8 @@ impl Menu {
         let a = self.bg_alpha(now);
         self.bg_out.retain(|o| now - o.1 < 250.0);
         self.bg_out.push((old, now, a));
-        self.bg_in = now;
+        // during the intro the new one waits at alpha 0 for the cover to lift
+        (self.bg_in, self.bg_fade) = match self.intro.filter(|&i| now < i + COVER_OFF) { Some(i) => (i + COVER_OFF, 100.0), None => (now, 50.0) };
     }
 
     pub fn skin_bg(&self) -> Option<Arc<Image>> { self.sp.skin_bg.clone() }
@@ -386,20 +392,28 @@ impl Menu {
     /// the current background is a seasonal one that has not started fading in
     pub fn online_bg_pending(&self, now: f64) -> bool { self.bg_online && self.bg_alpha(now) <= 0.0 }
 
-    pub(crate) fn bg_alpha(&self, now: f64) -> f32 { ((now - self.bg_in) / 50.0).clamp(0.0, 1.0) as f32 }
+    pub(crate) fn bg_alpha(&self, now: f64) -> f32 { ((now - self.bg_in) / self.bg_fade).clamp(0.0, 1.0) as f32 }
+
+    /// True once, 800 ms after the intro's cover lifted: time for stable's sign-in panel (when signed out and the options aren't open).
+    pub fn take_login_due(&mut self, now: f64) -> bool { if self.login_due.is_some_and(|t| now >= t) { self.login_due = None; true } else { false } }
 
     pub fn new(sp: MenuSprites, now: f64) -> Self {
         let btn = sp.buttons.iter().map(|_| Btn { vis: false, since: now, fade_in: 0.0, slide: 0.0, from_dx: 0.0 }).collect();
         let hover = vec![Hover::default(); sp.buttons.len()];
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
-        Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
+        Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
             music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0,
             shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
     /// the menu appears at 2438 ms. Input is ignored until then.
-    pub fn start_intro(&mut self, now: f64) { self.intro = Some(now); self.welcomed = false; self.warp_due = true; self.cursor_a = 0.0; self.cursor_gone = now; self.vis_grey_at = now + COVER_OFF; self.direct_at = now + COVER_OFF }
+    pub fn start_intro(&mut self, now: f64) {
+        self.intro = Some(now); self.welcomed = false; self.warp_due = true; self.cursor_a = 0.0; self.cursor_gone = now; self.vis_grey_at = now + COVER_OFF; self.direct_at = now + COVER_OFF;
+        // the background is hidden under the cover and fades in over 100 ms as it lifts
+        (self.bg_in, self.bg_fade) = (now + COVER_OFF, 100.0);
+        self.login_due = Some(now + COVER_OFF + 800.0);
+    }
 
     /// Where to move the OS cursor, once, as the intro cover lifts: (w/2, h/2 + (int)(60·ratio)) just below the logo (only with the
     /// window active and cursor inside it). This is why stable's parallax doesn't jump when the intro stage ends.
@@ -900,7 +914,8 @@ impl Menu {
             if let Some(wt) = &self.sp.welcome {
                 // scale 0.9 + 0.0008 per frame, vector scale Y 0 -> 1 (ease out) over 200..600 ms, alpha 0 -> 1 over 1800 ms
                 // (a FadeIn from zero, linear)
-                let sc = 0.9 + 0.0008 * (t / (1000.0 / 60.0)) as f32;
+                // the growth stops when the cover lifts (the intro stage counter is no longer negative)
+                let sc = 0.9 + 0.0008 * (t.min(COVER_OFF) / (1000.0 / 60.0)) as f32;
                 let sy = ease_out(((t - 200.0) / 400.0) as f32);
                 let k = ratio * 0.625 * sc / wt.scale as f32;
                 let a = (t / 1800.0).clamp(0.0, 1.0) as f32 * fade(120.0);

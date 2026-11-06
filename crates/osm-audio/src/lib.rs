@@ -121,6 +121,14 @@ impl<'a> Bank<'a> {
         self.cache.borrow_mut().insert(key, found.clone());
         found
     }
+    /// Built-in only (stable's source 1: the welcome / farewell voices for non-supporters).
+    pub fn builtin(&self, name: &str) -> Option<Arc<Sample>> {
+        let key = format!("!{name}");
+        if let Some(c) = self.cache.borrow().get(&key) { return c.clone() }
+        let found = Self::load_named(&HashMap::new(), self.builtin, name);
+        self.cache.borrow_mut().insert(key, found.clone());
+        found
+    }
     fn load_named(skin_dir: &HashMap<String, PathBuf>, builtin: &[&Resources], name: &str) -> Option<Arc<Sample>> {
         name.split('|').find_map(|n| Self::file(skin_dir, n))
             .or_else(|| name.split('|').find_map(|n| builtin.iter().find_map(|r| r.bytes(n))).and_then(decode).map(Arc::new))

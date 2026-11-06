@@ -245,7 +245,7 @@ impl Ctx<'_> {
         // Ctrl+O opens the panel outside gameplay
         let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
         let ctrl_o = ctrl && win.is_key_pressed(Key::KeyO) && mode != volume::Mode::Play && !dialog;
-        if ctrl_o { o.set_open(true, now) }
+        if ctrl_o { o.open(now) }
         let hit = |c| !dialog && (win.is_key_pressed(c) || win.key_repeats(c) > 0);
         let oi = if dialog { options::In { mouse: (-1e4, -1e4), left: false, wheel: 0.0, typed: "", backspace: false, escape: false, left_key: false, right_key: false } } else {
             options::In { mouse: mouse, left: buttons & 3 != 0, wheel: win.wheel(), typed: if ctrl { "" } else { win.typed() },
@@ -602,7 +602,8 @@ impl Ctx<'_> {
         });
         match st {
             Fade::In => { v = (v - 4.0 * f).max(-1.0); if v <= 0.0 { st = Fade::Idle } }
-            Fade::Out => { v = (v + if self.exiting.get() { 0.6 } else { 10.0 } * f).min(100.0); if v >= 100.0 { st = Fade::Done } }
+            // Exit: 0.6 with the farewell voice (MenuVoice), 5 without
+            Fade::Out => { v = (v + if self.exiting.get() { if self.opts.borrow().cfg.bool("MenuVoice", true) { 0.6 } else { 5.0 } } else { 10.0 } * f).min(100.0); if v >= 100.0 { st = Fade::Done } }
             _ => {}
         }
         if self.exiting.get() {
@@ -930,15 +931,22 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     // menu sounds go through their own stream so they play while the music is paused / stopped
     let sfx = osm_audio::Engine::start(None, 0.0);
     // the menu / song-select clicks go through the UI sound call; the carousel's select-expand etc. do not
-    let play = |s: &[&str]| sfx.hits(s.iter().filter(|s| !s.starts_with("click-short") || ctx.ui_sound()).filter_map(|s| bank.named(s)).map(|s| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }).collect());
+    // the welcome / farewell voices: only with MenuVoice, and always the built-in ones (stable's source 1 without supporter)
+    let voice = |s: &str| matches!(s, "welcome" | "seeya");
+    let play = |s: &[&str]| sfx.hits(s.iter().filter(|s| !s.starts_with("click-short") || ctx.ui_sound())
+        .filter(|s| !voice(s) || ctx.opts.borrow().cfg.bool("MenuVoice", true))
+        .filter_map(|s| if voice(s) { bank.builtin(s) } else { bank.named(s) }).map(|s| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }).collect());
     // random track; the title screen plays songs from their start (only song select uses the preview point)
     let mut idx = if maps.is_empty() { 0 } else { rng() % maps.len() };
     let mut loader = Loader::new();
     // the intro plays circles! from its start; the menu moves on to Songs/ when it ends
-    let circles = if intro && back_to.is_none() { menu::intro_track(ctx.builtin) } else { None };
+    // (MenuMusic off: no circles!, and no music at all until the cover lifts, when a random song starts)
+    let menu_music = ctx.opts.borrow().cfg.bool("MenuMusic", true);
+    let circles = if intro && back_to.is_none() && menu_music { menu::intro_track(ctx.builtin) } else { None };
     let intro_start = circles.is_some();
     let mut track = circles;
-    if track.is_none() { match &back_to { Some(p) => loader.request(p, true), None => if let Some(p) = maps.get(idx) { loader.request(p, false) } } }
+    let mut first_track_at = (intro && back_to.is_none() && !menu_music).then_some(f64::INFINITY);
+    if track.is_none() && first_track_at.is_none() { match &back_to { Some(p) => loader.request(p, true), None => if let Some(p) = maps.get(idx) { loader.request(p, false) } } }
     let mut open_select = back_to.is_some();
     // osu!direct chosen: opens instead of song select once the menu faded out
     let (mut direct_next, mut open_direct) = (false, false);
@@ -949,7 +957,9 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     // appears on the drop at 2558 ms): intro time 0 = song time 0, which the engine reaches after its start-up latency (and after decoding)
     if intro {
         let now = t0.elapsed().as_secs_f64() * 1000.0;
-        m.start_intro(now - if intro_start { engine.as_ref().map_or(0.0, |e| e.song_time()) } else { 0.0 });
+        let start = now - if intro_start { engine.as_ref().map_or(0.0, |e| e.song_time()) } else { 0.0 };
+        m.start_intro(start);
+        if let Some(at) = first_track_at.as_mut() { *at = start + 2558.0 - 120.0 }
     }
     let (mut paused, mut resume_at) = (false, 0.0f64);
     // The user stopped / paused the music, so its end does not start another track; track history: back / forward
@@ -1019,7 +1029,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             // One prompt at a time; the text is hard-coded English in stable
             menu::Action::ConfirmExit => if !ctx.dialogs.borrow().active() && m.exit_progress(now).is_none() { ctx.exit_prompt() }
             // the Options action only opens; the panel runs on the ctx clock, not the menu's
-            menu::Action::Options => ctx.opts.borrow_mut().set_open(true, ctx.t0.elapsed().as_secs_f64() * 1000.0),
+            menu::Action::Options => ctx.opts.borrow_mut().open(ctx.t0.elapsed().as_secs_f64() * 1000.0),
             // the music control handlers
             menu::Action::Music(Music::Next) => {
                 notice(">> Next");
@@ -1064,6 +1074,9 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         }
         // the track ended (not after a user stop): a random one
         if engine.is_some() && !user_stopped && len_ms > 0.0 && song_ms > len_ms - 200.0 { back.push(idx); next_track = Some(random(idx)) }
+        if first_track_at.is_some_and(|at| now >= at) { first_track_at = None; next_track = Some(idx) }
+        // 800 ms after the intro's cover lifted, still in the menu, signed out (always here) and the options closed: the sign-in panel
+        if m.take_login_due(now) && !ctx.opts.borrow().is_open() && !ctx.fading_out() { ctx.opts.borrow_mut().open_login(ctx.t0.elapsed().as_secs_f64() * 1000.0) }
         if let Some(n) = next_track {
             idx = n % maps.len().max(1);
             if let Some(mut e) = engine.take() { e.stop() }
