@@ -23,7 +23,8 @@ pub fn difficulty_range(d: f64, min: f64, mid: f64, max: f64, mods: i32) -> f64 
 pub struct Difficulty {
     /// ms a circle is visible before its hit time (AR)
     pub preempt: i32,
-    pub fade_in: i32,
+    /// two thirds of the preempt: when a snaking slider body is fully drawn (stable's fixed circle fade-in is 400 ms)
+    pub preempt_slider_complete: i32,
     /// hit windows in ms (full width: |error| must be below)
     pub hit300: i32,
     pub hit100: i32,
@@ -41,7 +42,7 @@ pub fn compute(cs: f64, od: f64, ar: f64, slider_multiplier: f64, tick_rate: f64
     let scale = cs_scale(cs, mods);
     Difficulty {
         preempt,
-        fade_in: (preempt as f32 * 2.0 / 3.0) as i32,
+        preempt_slider_complete: (preempt as f32 * 2.0 / 3.0) as i32,
         hit300: difficulty_range(od, 80.0, 50.0, 20.0, mods) as i32,
         hit100: difficulty_range(od, 140.0, 100.0, 60.0, mods) as i32,
         hit50: difficulty_range(od, 200.0, 150.0, 100.0, mods) as i32,
@@ -99,7 +100,7 @@ mod tests {
     fn known_values() {
         let d = compute(4.0, 8.0, 9.0, 1.4, 1.0, 0);
         assert_eq!((d.hit300, d.hit100, d.hit50), (32, 76, 120));
-        assert_eq!((d.preempt, d.fade_in), (600, 400));
+        assert_eq!((d.preempt, d.preempt_slider_complete), (600, 400));
         assert!((d.circle_radius - (54.4 - 4.48 * 4.0) * 1.00041).abs() < 1e-3);
         assert_eq!(d.scoring_distance, 140.0);
     }

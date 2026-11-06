@@ -630,17 +630,19 @@ impl SongSelect {
 
     fn tex(skin: &SkinLookup) -> Option<Tex> {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        let builtin = |n: &str| skin.find_in(n, osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         Some(Tex {
             panel: get("menu-button-background")?, star: get("star"), top: get("songselect-top"), bottom: get("songselect-bottom"),
             buttons: ["mode", "mods", "random", "options"].iter().filter_map(|n| Some((get(&format!("selection-{n}"))?, get(&format!("selection-{n}-over"))))).collect(),
-            cookie: get("menu-osu"),
-            status: ["selection-ranked", "selection-approved", "selection-loved", "selection-question"].map(get),
+            // built-in only (source flag 1), like the mode icons below
+            cookie: builtin("menu-osu"),
+            status: ["selection-ranked", "selection-approved", "selection-loved", "selection-question"].map(builtin),
             ranks: [(0, "XH"), (1, "SH"), (2, "X"), (3, "S"), (4, "A"), (5, "B"), (6, "C"), (7, "D")].iter().filter_map(|&(g, n)| Some((g, get(&format!("ranking-{n}-small"))?))).collect(),
             // built-in only (source flag 1): a skin's mode-*-small is never used here
-            modes: ["osu", "taiko", "fruits", "mania"].map(|m| skin.find_in(&format!("mode-{m}-small"), osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale })),
+            modes: ["osu", "taiko", "fruits", "mania"].map(|m| builtin(&format!("mode-{m}-small"))),
             // the Mode button's icon is a normal lookup (source 7), so a skin can blank it
             mode_btn: get("mode-osu-small"),
-            tab: get("selection-tab"), mode_big: get("mode-osu"), star2: get("star2"), norecords: get("selection-norecords"), forum: get("rank-forum"),
+            tab: get("selection-tab"), mode_big: get("mode-osu"), star2: get("star2"), norecords: builtin("selection-norecords"), forum: get("rank-forum"),
             text: { let ini = osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref());
                 let c = |k: &str, d: [f32; 3]| ini.colour(k).map_or(d, |(r, g, b)| [r as f32, g as f32, b as f32]);
                 (c("SongSelectActiveText", [0.0; 3]), c("SongSelectInactiveText", WHITE)) },

@@ -22,7 +22,8 @@ struct CursorSprites { cursor: Sp, middle: Option<Sp>, trail: Sp }
 
 pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any source), else the built-in `menu-osu-shockwave`
     ripple: Option<Sp>, spinner: Option<SpinnerSprites>, circle: Sp, overlay: Sp, approach: Sp, ball: Vec<Sp>, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, /// `followpoint-N` frames (else `followpoint`)
-    followpoint: Vec<Sp>, tick: Sp, arrow: Sp, /// `reversearrow` is the built-in one (turns black on bright combo colours)
+    followpoint: Vec<Sp>, tick: Sp, /// `sliderscorepoint` is the built-in one (drawn additive)
+    tick_builtin: bool, arrow: Sp, /// `reversearrow` is the built-in one (turns black on bright combo colours)
     arrow_builtin: bool, digits: Vec<Sp>, /// judgement frames (`hit300-N`, else `hit300`)
     hits: Vec<(&'static str, Vec<Sp>)>, entry: Vec<(char, Sp)>, label_font: Option<fontdue::Font>, /// rendered key-overlay labels by (key, px bits)
     labels: std::sync::Mutex<std::collections::HashMap<(usize, u32), Option<Arc<Image>>>>, font: Vec<(char, Sp)>, /// health bar: bg, colour, [normal, HP < 100, HP < 40] knob, marker layout (else the old `scorebar-ki` one)
@@ -89,6 +90,7 @@ impl Sprites {
             spinner,
             circle: get("hitcircle")?, overlay: get("hitcircleoverlay")?, approach: get("approachcircle")?,
             ball: { let v = frames("sliderb", false); if v.is_empty() { return None } v }, ball_spec: get("sliderb-spec").filter(|_| ball_builtin), ball_nd: get("sliderb-nd").filter(|_| ball_builtin), follow: get("sliderfollowcircle")?, followpoint: frames("followpoint", true), tick: get("sliderscorepoint")?, arrow: get("reversearrow")?,
+            tick_builtin: skin.find("sliderscorepoint").is_some_and(|f| f.source == osm_assets::Source::Builtin),
             arrow_builtin: skin.find("reversearrow").is_some_and(|f| f.source == osm_assets::Source::Builtin),
             hits: ["hit0", "hit50", "hit100", "hit100k", "hit300", "hit300k", "hit300g"].iter().map(|&n| (n, frames(n, true))).filter(|h| !h.1.is_empty()).collect(),
             entry: ('0'..='9').filter_map(|c| get(&format!("scoreentry-{c}")).map(|s| (c, s))).collect(),
@@ -847,10 +849,13 @@ impl Scene {
                     let k = pass_of(p);
                     let (a, sc) = tick_anim(k == 0, sl.start, sl.start + (span * k as f32) as i32, p, self.preempt, t);
                     let q = sl.position_at(p);
+                    // ticks within a circle radius of the head or the curve's end still score but get no sprite
+                    let near = |e: (f32, f32)| (q.0 - e.0).powi(2) + (q.1 - e.1).powi(2) < self.radius * self.radius;
+                    if near(sl.path[0]) || near(sl.path[sl.path.len() - 1]) { continue }
                     let (tx, ty) = at(q.0 + off, q.1 + off);
                     // Hidden: ticks fade out over the last second before the tick
                     let hd = if hidden { 1.0 - ((t - (p - 1000).max(0)) as f32 / 1000.0).clamp(0.0, 1.0) } else { 1.0 };
-                    blit(&mut cv, &sp.tick, tx, ty, unit, sc, (255, 255, 255), a * out * hd);
+                    blit_mode(&mut cv, &sp.tick, tx, ty, unit, sc, (255, 255, 255), a * out * hd, sp.tick_builtin);
                 }
                 // one end circle per pass (+ a reverse arrow on all but the last), later passes behind: the arrow (depth pass start - 1) is over its
                 // circle, a circle over the arrow of two passes later at the same end
@@ -894,10 +899,17 @@ impl Scene {
                 let (hcs, hns) = if o.slider.is_some() { let e = ease_out(hh); (1.0 + 0.4 * e, 0.8 + 0.32 * e) } else { (cs, ns) };
                 let ha = if o.slider.is_some() { f.body_alpha * (1.0 - hh) * unhit } else { alpha };
                 let (body, ov) = if o.slider.is_some() { (&sp.head.0, sp.head.1.as_ref()) } else { (&sp.circle, Some(&sp.overlay)) };
-                // circle + overlay are in the dim list, the number is not
+                // new-layout skins fade a hit circle's number out over 60 ms from the hit, unscaled; old ones scale it with the circle
+                let hit_at = if o.slider.is_some() { head_t } else { hit_t };
+                let (na, hns) = match hit_at { Some(h) if sp.new_style() => (f.body_alpha * unhit * (1.0 - (t - h) as f32 / 60.0).clamp(0.0, 1.0), 0.8), _ => (ha, hns) };
+                let with_number = o.end == o.start || o.slider.is_some();
+                // circle + overlay are in the dim list, the number is not; the overlay goes over the number unless the beatmap's
+                // OverlayPosition or the skin's HitCircleOverlayAboveNumber says otherwise
                 blit(&mut cv, body, cx, cy, unit, hcs, dimmed(self.col(o, sp), false, o.start, t), ha);
+                let above = self.overlay_above.unwrap_or_else(|| sp.ini.bool("HitCircleOverlayAboveNumer", sp.ini.bool("HitCircleOverlayAboveNumber", true)));
+                if with_number && above { number(&mut cv, sp, cx, cy, unit, o.combo_no, na, hns) }
                 if let Some(ov) = ov { blit(&mut cv, ov, cx, cy, unit, hcs, dimmed((255, 255, 255), true, o.start, t), ha) }
-                if o.end == o.start || o.slider.is_some() { number(&mut cv, sp, cx, cy, unit, o.combo_no, ha, hns) }
+                if with_number && !above { number(&mut cv, sp, cx, cy, unit, o.combo_no, na, hns) }
             }
             // the fail strips Movement transforms, so ball + follow circle stay where they were at the fail
             let tb = if fail > 0.0 { self.judged.fail.map_or(t, |f| t.min(f)) } else { t };
@@ -929,7 +941,7 @@ impl Scene {
                     }
                 }
             }
-            if t < o.start && hit_t.is_none() && (o.end == o.start || o.slider.is_some()) && (!hidden || oi == 0) { approaches.push((cx, cy, self.col(o, sp), f)) }
+            if t < o.start && hit_t.is_none() && (o.end == o.start || o.slider.is_some()) && (!hidden || (oi == 0 && self.hidden_first_approach)) { approaches.push((cx, cy, self.col(o, sp), f)) }
         }
         for (oi, b, n) in flashes {
             let o = &self.objs[oi];

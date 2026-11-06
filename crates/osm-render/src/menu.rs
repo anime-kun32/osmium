@@ -75,13 +75,15 @@ impl MenuSprites {
     /// `bg_index` 1..=7: the `menu-background-N` JPEG used behind everything.
     pub fn load(skin: &SkinLookup, res: &[&Resources], bg_index: u32) -> Option<Self> {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        let builtin = |n: &str| skin.find_in(n, osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let btn = |n: &'static str, t: Tier, y: f32| Some((n, t, y, get(&format!("menu-button-{n}"))?, get(&format!("menu-button-{n}-over"))?));
         // a non-Default skin's `menu-background.jpg` (skin folder only) comes first (stable also needs supporter, assumed here)
         let custom = skin.skin_dir.clone().and_then(|d| SkinLookup { beatmap_dir: None, skin_dir: Some(d), builtin: &[], hires: skin.hires }.find("menu-background.jpg"));
         let skin_bg = custom.map(|f| Arc::new(f.img));
         let bg = skin_bg.clone().or_else(|| Self::builtin_bg(res, bg_index).map(Arc::new))?;
         Some(Self {
-            logo: get("menu-osu")?, shock: get("menu-osu-shockwave")?, flash: get("menu-flash"), star: get("star2"), copyright: get("menu-copyright"), welcome: get("welcome_text"), vis: get("menu-vis"),
+            // built-in only (source flag 1): skins never replace the cookie, its shockwave and flash, the fountain stars, the copyright or the visualiser
+            logo: builtin("menu-osu")?, shock: builtin("menu-osu-shockwave")?, flash: builtin("menu-flash"), star: builtin("star2"), copyright: builtin("menu-copyright"), welcome: get("welcome_text"), vis: builtin("menu-vis"),
             buttons: [btn("play", Tier::Main, -125.0), btn("edit", Tier::Main, -60.0), btn("options", Tier::Main, 5.0), btn("exit", Tier::Main, 70.0),
                 btn("freeplay", Tier::Play, -92.5), btn("multiplayer", Tier::Play, -27.5), btn("back", Tier::Play, 37.5)].into_iter().collect::<Option<Vec<_>>>()?,
             bg, skin_bg,
@@ -89,7 +91,7 @@ impl MenuSprites {
             user: UserPanel::new(skin, res, (4.0, 4.0)),
             awesome: res.iter().find_map(|r| r.bytes("FontAwesome")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
             np: get("menu-np"),
-            direct: (|| { let b = |n: &str| skin.find_in(n, osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale }); Some((b("menu-osudirect")?, b("menu-osudirect-over")?)) })(),
+            direct: (|| Some((builtin("menu-osudirect")?, builtin("menu-osudirect-over")?)))(),
             fonts: ["Aller", "Aller_Lt"].map(|n| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())),
         })
     }

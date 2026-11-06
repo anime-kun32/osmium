@@ -588,9 +588,10 @@ impl TriggerKind {
     }
 }
 
-/// The `.osb` name stable looks for: "Artist - Title (Creator).osb", invalid file name characters removed.
-pub fn osb_name(artist: &str, title: &str, creator: &str, osu_file_stem: &str) -> String {
-    let base = if !artist.is_empty() { format!("{artist} - {title}") } else { osu_file_stem.to_string() };
+/// The `.osb` name stable looks for: "Artist - Title (Creator).osb" (the audio file's stem instead of "Artist - Title" when Artist is
+/// empty), invalid file name characters removed.
+pub fn osb_name(artist: &str, title: &str, creator: &str, audio_stem: &str) -> String {
+    let base = if !artist.is_empty() { format!("{artist} - {title}") } else { audio_stem.to_string() };
     let name = if creator.is_empty() { format!("{base}.osb") } else { format!("{base} ({creator}).osb") };
     name.chars().filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !c.is_control()).collect()
 }

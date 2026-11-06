@@ -1,6 +1,6 @@
 //! Playfield renderer: beatmap + song time -> a `draw::Canvas` draw list, executed on the CPU (`Canvas::raster`, headless/testable) or on
 //! OpenGL ES 2.0 (`gpu`, `window`; feature `window`).
-//! Visual rules (approach circle 4x -> 1x over preempt, fade in over fade_in) follow stable's behaviour only loosely: this is a skeleton, not a port.
+//! Visual rules (approach circle 4x -> 1x over preempt, fade in over 400 ms) follow stable's behaviour only loosely: this is a skeleton, not a port.
 pub mod back;
 pub mod beatmap_import;
 pub mod bindings;
@@ -53,7 +53,7 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     results: Vec<Option<(i32, i32)>>,
     /// per slider: time its head was hit
     head_hit: Vec<Option<i32>>,
-    mods: i32, span: (i32, i32), preempt: i32, fade_in: i32, radius: f32, stack_offset: f32, windows: (i32, i32, i32),
+    mods: i32, span: (i32, i32), preempt: i32, radius: f32, stack_offset: f32, windows: (i32, i32, i32),
     /// kiai sections [on, off) from the effective timing point (effect bit 1)
     kiai: Vec<(i32, i32)>,
     /// beat events inside kiai: (time, flash length `beatLength * 0.75 * 100 / rate`),
@@ -82,6 +82,10 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     warnings: Vec<(i32, i32)>,
     /// the countdown before the first object, if the map plays one
     pub countdown: Option<countdown::Countdown>,
+    /// cfg HiddenShowFirstApproach (default on): with Hidden, the first object still gets its approach circle
+    pub hidden_first_approach: bool,
+    /// the beatmap's OverlayPosition: Some(true) Above, Some(false) Below, None NoChange (the skin decides)
+    overlay_above: Option<bool>,
     /// cfg ProgressBarType: 0 Off, 1 Pie (default), 2 TopRight, 3 BottomRight, 4 Bottom
     pub progress_bar: u8,
     /// beatmap skin elements are used (not IgnoreBeatmapSkins / the Visual Settings toggle): its colours and colour skips
@@ -139,7 +143,7 @@ impl Scene {
     /// Rebuilds the map-derived state from `bm` (e.g. after the loader clamped spinner ends), keeping the settings and the result.
     pub fn reload_map(&mut self, bm: &Beatmap) {
         let mut s = Self::from_judged(bm, self.mods, self.judged.clone());
-        (s.snaking, s.combo_burst, s.combo_ball, s.key_overlay, s.lead_in, s.layers, s.clock, s.beatmap_skin, s.progress_bar) = (self.snaking, self.combo_burst, self.combo_ball, self.key_overlay, self.lead_in, self.layers, self.clock.take(), self.beatmap_skin, self.progress_bar);
+        (s.snaking, s.combo_burst, s.combo_ball, s.key_overlay, s.lead_in, s.layers, s.clock, s.beatmap_skin, s.progress_bar, s.hidden_first_approach) = (self.snaking, self.combo_burst, self.combo_ball, self.key_overlay, self.lead_in, self.layers, self.clock.take(), self.beatmap_skin, self.progress_bar, self.hidden_first_approach);
         *self = s;
     }
 
@@ -171,9 +175,10 @@ impl Scene {
         let (results, head_hit, spins) = derive(objs.len(), &judged);
         let span = (objs.first().map_or(0, |o| o.start), objs.iter().map(|o| o.end).max().unwrap_or(0));
         let (kiai, kiai_beats) = kiai_timeline(bm, mods, span.1);
-        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, fade_in: df.fade_in, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, lead_in: -skip::song_start(bm, df.preempt, 0), layers: (1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
+        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, lead_in: -skip::song_start(bm, df.preempt, 0), layers: (1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
             // countdown on when the key is missing (stable's default)
-            warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1,
+            warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, hidden_first_approach: true,
+            overlay_above: match bm.general.get("OverlayPosition").map(|v| v.trim().to_ascii_lowercase()).as_deref() { Some("above" | "2") => Some(true), Some("below" | "1") => Some(false), _ => None },
             bm_combo, beatmap_skin: true, bm_border: bm.colours.get("SliderBorder").copied(), bm_track: bm.colours.get("SliderTrackOverride").copied() }
     }
 
@@ -262,7 +267,7 @@ impl Scene {
         for o in self.objs.iter().rev() {
             let fade_out = if o.slider.is_some() || o.end > o.start { 200 } else { 150 };
             if t < o.start - self.preempt || t > o.end + fade_out { continue; }
-            let a_in = ((t - (o.start - self.preempt)) as f32 / self.fade_in.max(1) as f32).clamp(0.0, 1.0);
+            let a_in = ((t - (o.start - self.preempt)) as f32 / 400.0).clamp(0.0, 1.0);
             let a_out = if t > o.end { 1.0 - (t - o.end) as f32 / fade_out as f32 } else { 1.0 };
             let alpha = a_in * a_out;
             let c = rgb(o.colour);

@@ -21,7 +21,8 @@ pub struct Taken { pub keys: bool, pub mouse: bool, /// the wheel changed the vo
 /// One frame of input. `mouse` in window px, `buttons` bit 0 = left, bit 1 = right (either clicks); `wheel` in notches (+ = up);
 /// keys: (pressed this frame, auto-repeats) for Up, Down, Left, Right.
 #[derive(Default)]
-pub struct In { pub mouse: (f32, f32), pub buttons: i32, pub wheel: f32, pub alt: bool, pub keys: [(bool, usize); 4], pub size: (usize, usize) }
+pub struct In { pub mouse: (f32, f32), pub buttons: i32, pub wheel: f32, pub alt: bool, pub keys: [(bool, usize); 4], pub size: (usize, usize), /// the Player is paused
+    pub paused: bool }
 
 /// stable easing ids: 0 none, 1 out (quad), 25 out-elastic (osu!framework's table)
 fn ease(e: u8, x: f32) -> f32 {
@@ -184,9 +185,8 @@ impl Volume {
             self.wheel_acc -= d;
             self.step(5 * d as i32, now, mode, i.alt, &mut ticks);
         }
-        // keys: a press acts at once, auto-repeat after 4 repeat events. shortcut: in play only with Alt (stable's extra
-        // condition is unidentified)
-        if self.allowed(mode, i.alt) && (mode != Mode::Play || i.alt) {
+        // keys: a press acts at once, auto-repeat after 4 repeat events; a paused Player needs Alt (the pause menu takes the arrows)
+        if self.allowed(mode, i.alt) && (mode != Mode::Play || i.alt || !i.paused) {
             for (k, &(pressed, reps)) in i.keys.iter().enumerate() {
                 let mut acts = pressed as usize;
                 if pressed { self.rep = 0 }

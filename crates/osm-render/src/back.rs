@@ -69,7 +69,7 @@ impl BackButton {
         let anim: Vec<Sp> = if use_skin { skin.frames("menu-back", true).into_iter().map(|f| Sp { img: Arc::new(f.img), scale: f.scale }).collect() } else { vec![] };
         let fps = osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref()).get("General", "AnimationFramerate").and_then(|v| v.parse::<i32>().ok()).filter(|&f| f > 0);
         let delay = 1000.0 / fps.map_or(anim.len().max(1) as f64, |f| f as f64);
-        Self { anim, delay, born: f64::NAN, layer: skin.find("back-button-layer").map(|f| Sp { img: Arc::new(f.img), scale: f.scale }), font: font("Aller"), light: font("Aller_Lt"), awesome: font("FontAwesome"),
+        Self { anim, delay, born: f64::NAN, layer: skin.find_in("back-button-layer", osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale }), font: font("Aller"), light: font("Aller_Lt"), awesome: font("FontAwesome"),
             text: RefCell::new(None), hovered: false, expanded: false, slide: Tween::at(0.0), colour: Tween::at(PINK), glow: Tween::at(0.01), prev_t: f64::NAN, beat: None, pulse: None }
     }
 

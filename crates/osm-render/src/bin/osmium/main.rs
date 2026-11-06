@@ -305,7 +305,7 @@ impl Ctx<'_> {
         let k = |c| if took { (false, 0) } else { (win.is_key_pressed(c), win.key_repeats(c)) };
         let kx = |n| if took { (false, 0) } else { win.xna_hits(n) };
         let i = volume::In { mouse: mouse, buttons: if took { 0 } else { win.mouse_buttons() }, wheel: if took { 0.0 } else { win.wheel() }, alt: win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight),
-            keys: [kx(o.binds.key(VOLUME_UP)), kx(o.binds.key(VOLUME_DOWN)), k(Key::ArrowLeft), k(Key::ArrowRight)], size: win.get_size() };
+            keys: [kx(o.binds.key(VOLUME_UP)), kx(o.binds.key(VOLUME_DOWN)), k(Key::ArrowLeft), k(Key::ArrowRight)], size: win.get_size(), paused: self.paused.get() };
         let (ticks, taken) = vol.update(now, mode, &i);
         if let Some(&p) = ticks.last() { pitched("sliderbar", p) }
         volume::Taken { keys: taken.keys || took || exiting, mouse: taken.mouse || took || exiting, wheel: taken.wheel || took || exiting }
@@ -1547,7 +1547,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let osb = {
         let head = osm_beatmap::parse(&src);
         let m = |k: &str| head.metadata.get(k).map_or("", |s| s.as_str());
-        let name = osm_beatmap::storyboard::osb_name(m("Artist"), m("Title"), m("Creator"), &map_path.file_stem().unwrap_or_default().to_string_lossy());
+        let name = osm_beatmap::storyboard::osb_name(m("Artist"), m("Title"), m("Creator"), {
+            // the audio file's name without its folder (either separator) and extension
+            let f = head.general.get("AudioFilename").map_or("", |s| s.as_str()).rsplit(['/', '\\']).next().unwrap_or("");
+            f.rfind('.').map_or(f, |i| &f[..i])
+        });
         osm_render::storyboard::find_ci(&folder, &name).and_then(|p| std::fs::read(p).ok()).map(|b| osm_beatmap::decode(&b))
     };
     // Hard Rock mirrors the playfield while the map is read, like stable; the loader reads the .osb's events too
@@ -1586,6 +1590,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut music = None;
     let mut scene = Scene::from_judged(&bm, mods, session.snapshot(&bm, true));
     scene.snaking = ctx.opts.borrow().cfg.bool("SnakingSliders", true);
+    scene.hidden_first_approach = ctx.opts.borrow().cfg.bool("HiddenShowFirstApproach", true);
     scene.beatmap_skin = !vs.skin_off;
     scene.progress_bar = match ctx.opts.borrow().cfg.str("ProgressBarType") { Some("Off" | "0") => 0, Some("TopRight" | "2") => 2, Some("BottomRight" | "3") => 3, Some("Bottom" | "4") => 4, _ => 1 };
     scene.combo_burst = ctx.opts.borrow().cfg.bool("ComboBurst", false);
