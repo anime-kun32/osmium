@@ -2066,10 +2066,12 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         ctx.music_level(Some(&engine));
         let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         let (mx, my) = win.get_mouse_pos();
-        // a break ending while playing (not watching) clears the centre message
+        // leaving break mode while playing (not watching) clears the centre message: when the first object starts to approach
+        // (so the Loved / Qualified warning goes then) and when a break ends
         let in_break = bm.breaks.iter().any(|b| (b.0..=b.1).contains(&t));
-        if was_break && !in_break && loaded_at.is_some() && !(replaying || generated) { ctx.notice.borrow_mut().clear(now) }
-        was_break = in_break;
+        let break_mode = in_break || !(span_from..=span_to).contains(&t);
+        if was_break && !break_mode && loaded_at.is_some() && !(replaying || generated) { ctx.notice.borrow_mut().clear(now) }
+        was_break = break_mode;
         // the game cursor (window px; the replay's while watching / Auto) and the replay frame's keys (None: live input)
         let (cursor, replay_keys) = match auto.as_deref().filter(|a| !a.is_empty()) {
             Some(a) => {
@@ -2175,7 +2177,6 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         }
         let drawer_open = visual.as_ref().is_some_and(|v| v.is_open());
         // stable's break mode (also before the first object's approach and after the last object), and the lead-in before the audio
-        let break_mode = !(span_from..=span_to).contains(&t) || bm.breaks.iter().any(|b| (b.0..=b.1).contains(&t));
         let no_pause_wait = break_mode || t < 0 || replaying || generated;
         if !pause.active() && !ctx.fading_out() {
             // Esc while failing: frequency 300, so the menu opens two ticks later
