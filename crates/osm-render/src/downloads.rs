@@ -182,7 +182,10 @@ impl Panel {
             if found.is_none_or(|it| it.status == Status::Done) {
                 let fly = !(open || i.quiet);
                 // a fly-out keeps its unscrolled list y
-                let y = row_y(row, now) + if fly { 70.0 } else { 0.0 };
+                let mut y = row_y(row, now) + if fly { 70.0 } else { 0.0 };
+                // shortcut: stable flies each row out at its own place, so rows finishing within the 2.5 s fade overlap; they stack 20
+                // apart here instead (user request), a deviation from stable's code
+                while fly && self.gone.iter().any(|g| g.fly && now - g.t0 < 2500.0 && (g.y - y).abs() < 20.0) { y += 20.0 }
                 self.gone.push(Gone { item: row.item.clone(), y, t0: now, fly, bg: row_bg(row, now) });
                 return false
             }
@@ -407,6 +410,18 @@ mod tests {
         assert!(!p.visible);
         p.update(4200.0, &frame(std::slice::from_ref(&it), (639.5, 100.0)));
         assert!(p.visible);
+    }
+
+    #[test]
+    fn rows_flying_out_together_stack() {
+        let mut p = Panel::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[]);
+        let it = |id, status| Item { id, title: String::new(), status, progress: None };
+        p.update(0.0, &frame(&[it(1, Status::Downloading), it(2, Status::Downloading)], (0.0, 0.0)));
+        // the panel closes, then both finish one after the other (the second has moved up into the first's slot)
+        p.update(5000.0, &frame(&[it(1, Status::Done), it(2, Status::Downloading)], (0.0, 0.0)));
+        p.update(6000.0, &frame(&[it(2, Status::Done)], (0.0, 0.0)));
+        let ys: Vec<f32> = p.gone.iter().filter(|g| g.fly).map(|g| g.y).collect();
+        assert_eq!(ys, vec![70.0, 90.0]);
     }
 
     #[test]
