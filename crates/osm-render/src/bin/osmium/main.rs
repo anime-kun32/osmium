@@ -78,7 +78,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     bloom: std::cell::Cell<Option<(f32, f32)>>,
     /// Visual Settings per beatmap folder (stable keeps them on the set's beatmap entries; shortcut: in memory, not written to osu!.db);
     /// the last play was left by the pause / fail menu's Retry (the drawer then opens without sliding); a tooltip from the play screen
-    visual: RefCell<std::collections::HashMap<PathBuf, osm_render::visual::Settings>>, retry_from_play: std::cell::Cell<bool>, /// stable's "replay to end" flag: a watched replay reached its last frame this session (or a failed play is watched from its menu); replays fail before their end only once it is set
+    visual: RefCell<std::collections::HashMap<PathBuf, osm_render::visual::Settings>>, retry_from_play: std::cell::Cell<bool>, /// frames presented since the start (stable's TotalFramesRendered)
+    frames: std::cell::Cell<u64>, /// stable's "replay to end" flag: a watched replay reached its last frame this session (or a failed play is watched from its menu); replays fail before their end only once it is set
     replay_to_end: std::cell::Cell<bool>, play_tip: RefCell<Option<String>>,
     scan: std::cell::Cell<Option<std::thread::JoinHandle<Vec<Vec<osm_render::select::Diff>>>>>,
     /// the Songs/ watcher; song select imports before it opens; leave song select to reopen it (F5, a drop)
@@ -516,6 +517,7 @@ impl Ctx<'_> {
     }
 
     fn present(&self, win: &mut Window, mut cv: osm_render::draw::Canvas) {
+        self.frames.set(self.frames.get() + 1);
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         // global binding: DisableMouseButtons, F10 by default
         let mut o = self.opts.borrow_mut();
@@ -666,7 +668,7 @@ fn main() {
     let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN),
-        sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(),
+        sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, &builtin)), dl_abort: Default::default(), in_direct: Default::default(),
@@ -952,22 +954,27 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let (mut direct_next, mut open_direct) = (false, false);
     // reopened after a play: song select stays on the map just played; opened from the menu: a random map
     let mut after_play = back_to.is_some();
-    let mut engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), 0.0));
-    // the intro runs on the music clock (stable starts circles! with the intro; the visualiser fades in/out with its build-up and the menu
-    // appears on the drop at 2558 ms): intro time 0 = song time 0, which the engine reaches after its start-up latency (and after decoding)
-    if intro {
-        let now = t0.elapsed().as_secs_f64() * 1000.0;
-        let start = now - if intro_start { engine.as_ref().map_or(0.0, |e| e.song_time()) } else { 0.0 };
-        m.start_intro(start);
-        if let Some(at) = first_track_at.as_mut() { *at = start + 2558.0 - 120.0 }
-    }
+    // the intro's music starts with its transition (below)
+    let mut engine = if intro { None } else { track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), 0.0)) };
+    // stable's transition waits until 5 frames have been rendered (checked at once, then every 50 ms); until then the black cover shows
+    let mut intro_check = intro.then(|| t0.elapsed().as_secs_f64() * 1000.0);
+    if intro { m.hold_intro() }
     let (mut paused, mut resume_at) = (false, 0.0f64);
     // The user stopped / paused the music, so its end does not start another track; track history: back / forward
     let mut user_stopped = false;
     let (mut back, mut fwd): (Vec<usize>, Vec<usize>) = (vec![], vec![]);
     m.set_permanent_info(ctx.opts.borrow().cfg.bool("PermanentSongInfo", false));
     let np = |t: &menu::Track| { let g = |k: &str| t.bm.metadata.get(k).cloned().unwrap_or_default(); format!("{} - {}", g("Artist"), g("Title")) };
-    if let Some(t) = &track { m.now_playing(np(t), t0.elapsed().as_secs_f64() * 1000.0) }
+    // the intro runs on the music clock (stable starts circles! with the intro; the visualiser fades in/out with its build-up and the menu
+    // appears on the drop at 2558 ms): intro time 0 = song time 0, which the engine reaches after its start-up latency (and after decoding)
+    let start_transition = |engine: &mut Option<osm_audio::Engine>, m: &mut menu::Menu, track: &Option<menu::Track>, first_track_at: &mut Option<f64>, now: f64| {
+        *engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), 0.0));
+        let start = now - if intro_start { engine.as_ref().map_or(0.0, |e| e.song_time()) } else { 0.0 };
+        m.start_intro(start);
+        if let Some(at) = first_track_at.as_mut() { *at = start + 2558.0 - 120.0 }
+        if let Some(t) = track { m.now_playing(np(t), now) }
+    };
+    if let (false, Some(t)) = (intro, &track) { m.now_playing(np(t), t0.elapsed().as_secs_f64() * 1000.0) }
     let mut close = false;
     loop {
         win.update();
@@ -975,6 +982,9 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         close |= m.exit_progress(t0.elapsed().as_secs_f64() * 1000.0).is_none() && win.take_close_request();
         if !win.is_open() { return None }
         let now = t0.elapsed().as_secs_f64() * 1000.0;
+        if let Some(at) = intro_check.filter(|&at| now >= at) {
+            if ctx.frames.get() >= 5 { intro_check = None; start_transition(&mut engine, &mut m, &track, &mut first_track_at, now) } else { intro_check = Some(at + 50.0) }
+        }
         let (w, h) = win.get_size();
         if w == 0 || h == 0 { std::thread::sleep(Duration::from_millis(16)); continue }
         if let Some(p) = m.cursor_warp(now, (w, h)) { win.set_mouse_pos(p) }

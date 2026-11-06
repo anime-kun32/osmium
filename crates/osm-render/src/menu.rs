@@ -285,6 +285,8 @@ pub struct Menu {
     rng: u64,
     /// intro start (wall ms), see `start_intro`
     intro: Option<f64>,
+    /// `hold_intro`: the intro waits for its transition
+    intro_held: bool,
     welcomed: bool,
     /// the cursor warp at the cover lift is still due (`cursor_warp`)
     warp_due: bool,
@@ -403,12 +405,17 @@ impl Menu {
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
             music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0,
-            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
+            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, intro_held: false, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
     /// the menu appears at 2438 ms. Input is ignored until then.
+    /// The intro is set up but its transition has not started (stable waits for 5 rendered frames): the black cover with an invisible
+    /// welcome text, no cursor, no background, no sound; `start_intro` begins it.
+    pub fn hold_intro(&mut self) { self.intro = Some(f64::INFINITY); self.intro_held = true; self.cursor_a = 0.0; self.bg_in = f64::INFINITY; self.direct_at = f64::INFINITY }
+
     pub fn start_intro(&mut self, now: f64) {
+        self.intro_held = false;
         self.intro = Some(now); self.welcomed = false; self.warp_due = true; self.cursor_a = 0.0; self.cursor_gone = now; self.vis_grey_at = now + COVER_OFF; self.direct_at = now + COVER_OFF;
         // the background is hidden under the cover and fades in over 100 ms as it lifts
         (self.bg_in, self.bg_fade) = (now + COVER_OFF, 100.0);
@@ -426,7 +433,7 @@ impl Menu {
     }
 
     /// ms since the intro started, while it runs.
-    fn intro_t(&self, now: f64) -> Option<f64> { self.intro.map(|t| now - t).filter(|&t| t < INTRO_END + 500.0) }
+    fn intro_t(&self, now: f64) -> Option<f64> { if self.intro_held { return Some(0.0) } self.intro.map(|t| now - t).filter(|&t| t < INTRO_END + 500.0) }
 
     /// Parallax ("MenuParallax", on by default) in screen px: the logo/button layer and the flash/shockwave layer are drawn at pos - (mouse - centre) / ratio / 60
     /// field units (sprite managers draw at `pos - offset`); off during the intro stage.
@@ -1284,6 +1291,27 @@ mod tests {
         // music stopped: level 0.5; after 100 ms (6 ticks) the average is 0.5·(1 − 0.9^6) ≈ 0.234 at any frame rate
         let avg = |step: f64| { let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0); let mut t = 0.0; while t < 100.0 { t += step; m.update(t, (0.0, 0.0), 0, &[], (1280, 720), &audio, false); } m.avg };
         for step in [2.0, 7.0, 16.0] { assert!((avg(step) - 0.234).abs() < 0.03, "{step} ms: {}", avg(step)) }
+    }
+
+    #[test]
+    fn held_intro_waits_for_its_transition() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        m.hold_intro();
+        let audio = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
+        let size = (1280, 720);
+        // held: no welcome voice however long, the cover stays (no cursor warp, no parallax)
+        for i in 0..20 { assert!(!m.update(i as f64 * 16.0, (640.0, 360.0), 0, &[], size, &audio, false).0.contains(&"welcome")) }
+        assert_eq!(m.cursor_warp(5000.0, size), None);
+        // the transition at 400: the voice 100 ms later
+        m.start_intro(400.0);
+        let mut said = None;
+        for i in 0..20 { if m.update(400.0 + i as f64 * 16.0, (640.0, 360.0), 0, &[], size, &audio, false).0.contains(&"welcome") { said = Some(i) } }
+        assert_eq!(said, Some(7));
     }
 
     #[test]
