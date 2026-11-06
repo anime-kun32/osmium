@@ -143,7 +143,13 @@ impl Ctx<'_> {
         self.fade.set((if st != Fade::Idle { 140.0 } else { v }, Fade::In, t));
     }
     /// Leaving the screen: the overlay rises from where it is; the caller keeps running the old screen until `faded`.
-    fn fade_out(&self, from_play: bool) { let (v, _, t) = self.fade.get(); self.fade.set((v, Fade::Out, t)); self.leaving_play.set(from_play) }
+    /// Also stable's screen change: the centre message is cleared.
+    fn fade_out(&self, from_play: bool) {
+        let (v, _, t) = self.fade.get();
+        self.fade.set((v, Fade::Out, t));
+        self.leaving_play.set(from_play);
+        self.notice.borrow_mut().clear(self.t0.elapsed().as_secs_f64() * 1000.0);
+    }
     /// The screen darkens to `level` (percent) at once and fades back in (the intro skip's flash).
     fn flash(&self, level: f64) { let (_, _, t) = self.fade.get(); self.fade.set((level, Fade::In, t)) }
     /// The Exit transition over the current screen: the overlay rises 0.6 per 60 fps frame, music volume
@@ -1742,6 +1748,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // Visual Settings (not with Cinema); it opens at load unless watching, and the song waits while it is open
     let now0 = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     let instant = ctx.retry_from_play.replace(false);
+    // a quick retry / watching a failed play comes straight here (a screen change in stable): the centre message goes
+    ctx.notice.borrow_mut().clear(now0);
     // Qualified / Loved maps: a warning (not on a retry) that no pp is awarded and the scores may go
     let status = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(0, |d| d.status);
     if let (false, Some(key)) = (instant, match status { 6 => Some("Player_QualifiedWarning"), 7 => Some("Player_LovedWarning"), _ => None }) {
@@ -1800,6 +1808,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut nightcore = (mods & osm_render::modselect::NC != 0).then(|| { bank.preload(&["nightcore-kick", "nightcore-finish", "nightcore-clap", "nightcore-hat"]); osm_audio::NightcoreBeat::new(&bm) });
     // the Flashlight overlay (not with Cinema, which draws no ruleset layers) and the wall ms of its last step
     let (mut flashlight, mut fl_t) = ((mods & osm_render::modselect::FL != 0 && !cinema).then(|| osm_render::flashlight::Flashlight::new((w as f32, h as f32))), now0);
+    // the play was in a break last frame
+    let mut was_break = false;
     // Easy's recovery in progress (display HP, wall ms of its last step, start of the knob's current 150 ms pulse) and the lives seen used
     let mut recovery: (Option<(f32, f64, f64)>, usize) = (None, 0);
     // the knob's scale in that pulse (1.2 -> 0.8, staying at 0.8 between pulses)
@@ -1880,6 +1890,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         ctx.music_level(Some(&engine));
         let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         let (mx, my) = win.get_mouse_pos();
+        // a break ending while playing (not watching) clears the centre message
+        let in_break = bm.breaks.iter().any(|b| (b.0..=b.1).contains(&t));
+        if was_break && !in_break && loaded_at.is_some() && !(replaying || generated) { ctx.notice.borrow_mut().clear(now) }
+        was_break = in_break;
         // Flashlight follows the game cursor (the replay's while watching / Auto), every frame from the load
         if let Some(fl) = flashlight.as_mut() {
             let cursor = match auto.as_deref().filter(|a| !a.is_empty()) {
@@ -1896,7 +1910,6 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 None => (mx, my),
             };
             let combo = session.events().last().map_or(0, |e| e.combo);
-            let in_break = bm.breaks.iter().any(|b| (b.0..=b.1).contains(&t));
             fl.size = (w as f32, h as f32);
             fl.step(now - fl_t, cursor, combo, in_break, !session.open_follow().is_empty(), paused_at.is_some());
         }

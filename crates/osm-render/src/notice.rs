@@ -71,6 +71,12 @@ impl Notice {
         if let Some(img) = font.as_ref().and_then(|f| gdi_text_aligned(f, text, pt * 4.0 / 3.0, false, true)) { self.msgs.push(Msg { text: Arc::new(bordered_with(&img, border)), start: now, dur: ms, kind, gone: None }) }
     }
 
+    /// Clears the shown message (stable on every screen change, and when a break ends in play): it fades out over 300 ms and drops
+    /// 15 px. One shown at this same `now` stays (stable shows messages on the next scheduler pass, after the clear).
+    pub fn clear(&mut self, now: f64) {
+        for m in self.msgs.iter_mut().filter(|m| m.gone.is_none() && m.start < now) { m.gone = Some((now, Self::fade(m, now))) }
+    }
+
     pub fn draw(&mut self, cv: &mut Canvas, now: f64) {
         let (w, h) = (cv.w as f32, cv.h as f32);
         let r = h / 480.0;
@@ -112,5 +118,14 @@ mod tests {
         assert!(out_back(0.0).abs() < 1e-12);
         assert!((out_back(1.0) - 1.0).abs() < 1e-12);
         assert!(out_back(0.6) > 1.0);
+    }
+
+    #[test]
+    fn clear_fades_out_earlier_messages_only() {
+        let mut n = super::Notice::new(&[]);
+        let msg = |t: f64| super::Msg { text: std::sync::Arc::new(osm_assets::Image { w: 1, h: 1, rgba: vec![255; 4] }), start: t, dur: 5000.0, kind: super::Kind::Warning, gone: None };
+        n.msgs = vec![msg(0.0), msg(1000.0)];
+        n.clear(1000.0);
+        assert!(n.msgs[0].gone.is_some_and(|g| g.0 == 1000.0 && g.1 == 1.0) && n.msgs[1].gone.is_none());
     }
 }
