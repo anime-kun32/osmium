@@ -121,6 +121,17 @@ impl<'a> Bank<'a> {
         self.cache.borrow_mut().insert(key, found.clone());
         found
     }
+    /// The beatmap folder's own copy of a universal sample (`.wav`/`.mp3`/`.ogg`), if any: play samples like `sectionpass`, `combobreak`
+    /// or the countdown look there before the skin (a map can replace them, e.g. with silence). Empty when beatmap samples are ignored.
+    pub fn map_file(&self, name: &str) -> Option<Arc<Sample>> {
+        let key = format!("@{name}");
+        if let Some(c) = self.cache.borrow().get(&key) { return c.clone() }
+        let found = Self::file(&self.beatmap_dir, name);
+        self.cache.borrow_mut().insert(key, found.clone());
+        found
+    }
+    /// Beatmap folder, then skin, then built-in.
+    pub fn map_named(&self, name: &str) -> Option<Arc<Sample>> { self.map_file(name).or_else(|| self.named(name)) }
     /// Built-in only (stable's source 1: the welcome / farewell voices for non-supporters).
     pub fn builtin(&self, name: &str) -> Option<Arc<Sample>> {
         let key = format!("!{name}");
@@ -165,6 +176,14 @@ impl<'a> Bank<'a> {
             let f = f.or_else(|| self.named(st));
             self.cache.borrow_mut().insert(key, f);
         }
+        // the map's own copies of the universal play samples (`map_file`)
+        const UNIVERSAL: [&str; 15] = ["sectionpass", "sectionfail", "combobreak", "comboburst", "readys", "count3s", "count2s", "count1s", "count", "gos",
+            "applause", "failsound", "pause-loop", "spinnerspin", "spinnerbonus"];
+        let found: Vec<_> = std::thread::scope(|sc| {
+            let hs: Vec<_> = UNIVERSAL.iter().map(|&n| sc.spawn(move || (n, Self::file(dir, n)))).collect();
+            hs.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+        for (n, f) in found { self.cache.borrow_mut().insert(format!("@{n}"), f); }
     }
 }
 
@@ -293,7 +312,7 @@ impl Scheduler {
                 (Part::Spin, Kind::Spinner { .. }) => {
                     if e.code == 16384 {
                         if self.cinema { continue }
-                        if let Some(s) = bank.named("spinnerbonus") { mix.hits.push(Hit { rate: 1.0, t, s, vol: tp_at(bm, t).map_or(100, |p| p.volume).max(8) as f32 / 100.0, pan: 0.0 }) }
+                        if let Some(s) = bank.map_named("spinnerbonus") { mix.hits.push(Hit { rate: 1.0, t, s, vol: tp_at(bm, t).map_or(100, |p| p.volume).max(8) as f32 / 100.0, pan: 0.0 }) }
                     } else if e.code > 0 && e.code & (4096 | 8192 | 16384) == 0 { object_sound(bm, bank, &mut mix, e.obj, t, 0.0) }
                 }
                 _ => {}
@@ -332,7 +351,7 @@ pub fn schedule(bm: &Beatmap, j: &Judged, bank: &Bank) -> Mix {
         for (s, vol, _) in slider_loops(bm, bank, oi, from) { mix.loops.push(Loop { s, vol, segs: vec![(from as f64, to as f64, 1.0)] }) }
     }
     // spinner loop while the spinner has angular velocity
-    if let Some(s) = bank.named("spinnerspin") {
+    if let Some(s) = bank.map_named("spinnerspin") {
         let mut by_obj: HashMap<usize, Vec<&judge::SpinSample>> = HashMap::new();
         for f in &j.spins { by_obj.entry(f.obj).or_default().push(f) }
         for (_, fr) in by_obj {
@@ -356,7 +375,7 @@ pub fn live_loops(bm: &Beatmap, bank: &Bank, open_follow: &[(usize, i32, f32)], 
         for (s, vol, kind) in slider_loops(bm, bank, oi, from) { v.push(LoopSpec { key: (oi, kind), s, vol, rate: 1.0, pan: pan_of(x) * 0.4 }) }
     }
     if let Some(f) = spin.filter(|f| f.vel != 0.0 && f.t >= now - 40) {
-        if let Some(s) = bank.named("spinnerspin") {
+        if let Some(s) = bank.map_named("spinnerspin") {
             let (rate, vol) = (spin_rate(&s, &f), tp_at(bm, f.t as f64).map_or(100, |p| p.volume).max(8) as f32 / 100.0);
             v.push(LoopSpec { key: (f.obj, 2), s, vol, rate, pan: 0.0 });
         }
@@ -532,6 +551,27 @@ mod preload_tests {
         assert!(s.l.len() < 10, "got the built-in mp3, not the skin wav"); // 3 frames
         bank.set_skin_dir(None);
         assert!(bank.named("menu-play-click|menuhit").is_some());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn map_folder_overrides_universal_play_samples() {
+        let g = osm_assets::builtin().swap_remove(0);
+        let res = [&g];
+        // a map folder with a 3-frame `sectionpass.wav` (maps hide the section pass this way) and a stray `soft-hitnormal.wav`
+        let d = std::env::temp_dir().join("osm_map_universal_test");
+        std::fs::create_dir_all(&d).unwrap();
+        let mut w = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x44\xac\0\0\x88\x58\x01\0\x02\0\x10\0data\x06\0\0\0".to_vec();
+        w.extend([0; 6]);
+        std::fs::write(d.join("sectionpass.wav"), &w).unwrap();
+        std::fs::write(d.join("soft-hitnormal.wav"), &w).unwrap();
+        let bank = Bank::new(Some(&d), None, &res);
+        assert!(bank.map_named("sectionpass").unwrap().l.len() < 10);
+        assert!(bank.map_file("sectionfail").is_none() && bank.map_named("sectionfail").is_some());
+        // the default custom set (index 0) never reads the map folder
+        assert!(bank.find(2, "hitnormal", 0).unwrap().l.len() > 10);
+        // beatmap samples ignored: no map folder
+        assert!(Bank::new(None, None, &res).map_file("sectionpass").is_none());
         std::fs::remove_dir_all(d).unwrap();
     }
 

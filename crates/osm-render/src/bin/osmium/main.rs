@@ -1971,7 +1971,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut section: (usize, Option<(i32, bool)>) = (0, None);
     // countdown sounds still to play (time, sample, fallback), played within 400 ms of their time like stable's sample events
     let mut countdown_sounds: Vec<(i32, &str, Option<&str>)> = osm_render::countdown::Countdown::new(&bm).map_or(vec![], |c| c.sounds().to_vec());
-    let countdown_fallback = ctx.bank.named("count3s").is_none();
+    let countdown_fallback = bank.map_file("count3s").or_else(|| ctx.bank.named("count3s")).is_none();
     // Player's pass state, song time storyboard samples were played up to, their decoded files
     let (mut passing, mut sb_last) = (true, i32::MIN);
     let mut sb_samples: std::collections::HashMap<String, Option<Arc<osm_audio::Sample>>> = Default::default();
@@ -2290,7 +2290,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             while let Some(&(at, name, fallback)) = countdown_sounds.first().filter(|c| c.0 <= t) {
                 countdown_sounds.remove(0);
                 let name = if countdown_fallback { fallback.unwrap_or(name) } else { name };
-                if let Some(s) = ctx.bank.named(name).filter(|_| t - at < 400) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                if let Some(s) = bank.map_file(name).or_else(|| ctx.bank.named(name)).filter(|_| t - at < 400) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
         }
         if let Some(nc) = nightcore.as_mut().filter(|_| started) {
@@ -2303,7 +2303,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if session.recoveries() > recovery.1 {
                 recovery = (Some((session.snapshot(&bm, true).hp_display_at(t) as f32, now, now)), session.recoveries());
                 engine.pause(true);
-                if let Some(s) = ctx.bank.named("readys") { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                if let Some(s) = bank.map_file("readys").or_else(|| ctx.bank.named("readys")) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
             // a replay (or Auto) reached its last frame: stable's replay-to-end flag, kept for the session
             if auto.as_ref().and_then(|a| a.last()).is_some_and(|l| l.t <= t) { ctx.replay_to_end.set(true) }
@@ -2316,22 +2316,22 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                     if combo <= prev || combo == custom_burst.1 { continue }
                     custom_burst.1 = combo;
                     if let Some(i) = net_binary_search(&custom_burst.0, combo) {
-                        if let Some(s) = ctx.bank.named(&format!("comboburst-{i}")) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                        if let Some(s) = bank.map_file(&format!("comboburst-{i}")).or_else(|| ctx.bank.named(&format!("comboburst-{i}"))) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
                     }
                 }
                 // combo break: a result that breaks a combo above 20 plays `combobreak` (volume 100), not with Relax / Autopilot.
                 // (each break plays its own; stable's red flash with it is the tournament client's player-name text only, = -spectateclient)
                 let ev = session.events();
                 let breaks = ev[burst.0.saturating_sub(1)..].windows(2).filter(|w| w[0].combo > 20 && w[1].combo == 0).count();
-                if let Some(s) = ctx.bank.named("combobreak").filter(|_| mods & (128 | 8192) == 0) {
+                if let Some(s) = bank.map_file("combobreak").or_else(|| ctx.bank.named("combobreak")).filter(|_| mods & (128 | 8192) == 0) {
                     sfx.hits((0..breaks).map(|_| osm_audio::Hit { rate: 1.0, t: 0.0, s: s.clone(), vol: 1.0, pan: 0.0 }).collect())
                 }
                 burst.0 = ev.len();
                 let n = if mods & osm_render::modselect::CINEMA != 0 { 0 } else { osm_beatmap::judge::combo_bursts(osm_beatmap::judge::update_combos(session.events()), &spinner_spans, osm_beatmap::score::to_rate(1.0, mods)).len() };
                 for _ in burst.1..n {
                     if !custom_burst.0.is_empty() { continue }
-                    let s = ctx.bank.named(&format!("comboburst-{}", burst.2)).map(|s| { burst.2 += 1; s })
-                        .or_else(|| if burst.2 > 0 { burst.2 = 1; ctx.bank.named("comboburst-0") } else { ctx.bank.named("comboburst") });
+                    let s = bank.map_file(&format!("comboburst-{}", burst.2)).or_else(|| ctx.bank.named(&format!("comboburst-{}", burst.2))).map(|s| { burst.2 += 1; s })
+                        .or_else(|| if burst.2 > 0 { burst.2 = 1; bank.map_file("comboburst-0").or_else(|| ctx.bank.named("comboburst-0")) } else { bank.map_file("comboburst").or_else(|| ctx.bank.named("comboburst")) });
                     if let Some(s) = s { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
                 }
                 burst.1 = n;
@@ -2354,7 +2354,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             sb_last = t;
             if let Some((at, pass)) = section.1.filter(|d| t >= d.0) {
                 section.1 = None;
-                if let Some(s) = ctx.bank.named(if pass { "sectionpass" } else { "sectionfail" }).filter(|_| t < at + 500) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                if let Some(s) = bank.map_file(if pass { "sectionpass" } else { "sectionfail" }).or_else(|| ctx.bank.named(if pass { "sectionpass" } else { "sectionfail" })).filter(|_| t < at + 500) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
             if last_loops.elapsed() >= Duration::from_millis(8) {
                 let follow: Vec<_> = session.open_follow().into_iter().map(|(oi, from)| (oi, from, session.ball(oi, t).map_or(256.0, |p| p.0))).collect();
@@ -2372,7 +2372,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 let hz = music.as_ref().map_or(44100.0, |m| m.native_hz() as f64);
                 fail = Some(Fail { freq: hz, initial: hz, tempo, rate: tempo * freq, ticks: 0, last: now, song: music_time(&engine).max(floor), t0: now });
                 engine.loops(vec![]);
-                if let Some(s) = bank.named("failsound") { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                if let Some(s) = bank.map_named("failsound") { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
             if fail.is_some() || t > session.t_end { done = true }
         }
@@ -2396,7 +2396,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             let f = ((now - *last) / (1000.0 / 60.0)) as f32;
             let nv = (*v + (if win.focused() { 0.05 } else { -0.05 }) * f).clamp(0.0, 1.0);
             // (re)sent only on a change: the first update of a pause starts the loop
-            if nv != *v || f == 0.0 { if let Some(s) = ctx.bank.named("pause-loop") { sfx.loops(vec![osm_audio::LoopSpec { key: (usize::MAX, 0), s, vol: nv, rate: 1.0, pan: 0.0 }]) } }
+            if nv != *v || f == 0.0 { if let Some(s) = bank.map_file("pause-loop").or_else(|| ctx.bank.named("pause-loop")) { sfx.loops(vec![osm_audio::LoopSpec { key: (usize::MAX, 0), s, vol: nv, rate: 1.0, pan: 0.0 }]) } }
             (*v, *last) = (nv, now);
         }
         // cursor sparkles: Relax / Autopilot hits since the last frame burst in their combo colour
@@ -2432,7 +2432,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 recovery.0 = Some((d, now, if now - pulse >= 150.0 { now } else { pulse }));
                 if d as f64 > session.hp() - 5.0 {
                     recovery.0 = None;
-                    if let Some(s) = ctx.bank.named("gos") { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                    if let Some(s) = bank.map_file("gos").or_else(|| ctx.bank.named("gos")) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
                     engine.pause(false);
                 }
             }
