@@ -41,7 +41,8 @@ pub mod visual;
 pub mod volume;
 use osm_beatmap::{difficulty, judge::{self, Input, Judged, Part}, slider::SliderInfo, stacking, Beatmap, Kind};
 
-const BG: u32 = 0x00_10_10_18;
+/// the frame clear colour under the Player: black (stable clears with GL's default)
+const BG: u32 = 0x00_00_00_00;
 // stable's default skin combo colours (`SkinOsu`); skinned drawing uses the skin's (`Sprites::combo`)
 const DEFAULT_COLOURS: [(u8, u8, u8); 4] = [(255, 192, 0), (0, 202, 0), (18, 124, 255), (242, 24, 57)];
 
