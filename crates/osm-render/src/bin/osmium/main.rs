@@ -2622,6 +2622,8 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
         if !taken.keys && win.is_key_pressed(Key::F2) { ctx.not_implemented(h as f32) }
         if ctx.opts_took.get() { keys.clear() }
         rk.beat = osm_render::menu::beat(bm, music.song_time()).map(|(_, i, l, _)| (i, l));
+        // shortcut: stable keeps checking hovers during the fade-out (only clicks stop), so its back button can still lose its hover
+        // there; this screen just stops updating. Pass a `leaving` flag like song select if it shows
         if leaving.is_none() {
             let (sounds, a) = rk.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse);
             // the hover sound goes through stable's 50 ms UI throttle
