@@ -309,7 +309,8 @@ pub struct Menu {
     bg_out: Vec<(Arc<Image>, f64, f32)>,
     /// the background is a seasonal (online) one
     bg_online: bool,
-    bars: Vec<f32>,
+    /// bar lengths (sprite vector scale x), the spectrum they read, its read offset (bins) and the ms into the current 10 ms column
+    bars: Vec<f32>, data: Vec<f32>,
     fft_off: usize,
     off_acc: f64,
     v: f32,
@@ -484,7 +485,7 @@ impl Menu {
         let hover = vec![Hover::default(); sp.buttons.len()];
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
-            music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0, sync_beat: 0,
+            music, bars: vec![0.0; BARS], data: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0, sync_beat: 0,
             shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
     }
 
@@ -843,20 +844,15 @@ impl Menu {
             }
             lr = levels(&tr.music, audio.song_ms);
             self.kiai = kiai_point.is_some_and(|p| p.effects & 1 != 0);
-            // spectrum bars: rotate the read offset by 50 bins every 10 ms, bars rise instantly and decay by 0.95 per frame
-            // FFT scaled: 2 during the intro, 1.6 after
+            // the playing track's spectrum (stable's `Visualisation.data`), × epicness: 2 during the intro, 1.6 after
             let gain = if covered { 2.0 } else { 1.6 };
-            let fft: Vec<f32> = spectrum(&tr.music, audio.song_ms).into_iter().map(|v| v * gain).collect();
-            self.off_acc += dt;
-            let steps = (self.off_acc / 10.0) as usize;
-            self.off_acc -= steps as f64 * 10.0;
-            let d = 0.95f64.powf(dt / (1000.0 / 60.0)) as f32;
-            for i in 0..BARS { let b = BARS - 1 - i; let src = fft[(i + self.fft_off) % BARS] * 3.0; self.bars[b] = (self.bars[b].max(src) * d).min(1.5) }
-            self.fft_off = (self.fft_off + 50 * steps) % BARS;
+            self.data = spectrum(&tr.music, audio.song_ms).into_iter().map(|v| v * gain).collect();
         } else {
-            let d = 0.95f64.powf(dt / (1000.0 / 60.0)) as f32;
-            for b in self.bars.iter_mut() { *b *= d }
+            // no music running: the last spectrum decays by 0.95 per frame (gone below 0.01) and keeps feeding the bars
+            let d = 0.95f32.powf((dt / (1000.0 / 60.0)) as f32);
+            for v in self.data.iter_mut() { *v = if *v < 0.01 { 0.0 } else { *v * d } }
         }
+        self.step_bars(dt);
         if !(audio.playing && audio.track.is_some()) { self.kiai = false }
         // , only on stable's 60 Hz ticks (a late frame leaves at most one
         // tick pending): level = num4 / 65536 · music level, num4 = left + right peak in 0..32768 each (32768 when the music is not running);
@@ -1139,6 +1135,28 @@ impl Menu {
         }
     }
 
+    /// stable's `MenuVisualisation.updateVisualisation` for one frame of `elapsed` ms (none above 1 s): the frame is cut at every 10 ms
+    /// column boundary; each piece raises every bar to 3 × its bin (read 50 bins further on after each boundary) and decays it by
+    /// 0.95 per 16.67 ms; a bar under 0.01 is reset to 0.
+    fn step_bars(&mut self, mut elapsed: f64) {
+        if elapsed > 1000.0 { return }
+        while elapsed > 0.0 {
+            self.off_acc += elapsed;
+            let over = (self.off_acc - 10.0).max(0.0);
+            elapsed -= over;
+            let d = 0.949999988079071f64.powf(elapsed / (1000.0 / 60.0));
+            for i in (0..BARS).rev() {
+                let b = BARS - i - 1;
+                let x = (self.bars[b].max(self.data[(i + self.fft_off) % BARS] * 3.0) as f64 * d) as f32;
+                self.bars[b] = if x < 0.01 { 0.0 } else { x };
+            }
+            if over == 0.0 { break }
+            self.off_acc = 0.0;
+            self.fft_off = (self.fft_off + 50) % BARS;
+            elapsed = over;
+        }
+    }
+
     /// Spectrum bars: 1024 `menu-vis` sprites, CentreLeft at the logo edge, rotated outwards, vector scale (level, 0.5), additive, (0,114,255) fading to `glow`.
     #[allow(clippy::too_many_arguments)]
     fn draw_bars(&self, cv: &mut Canvas, lcx: f32, lcy: f32, ratio: f32, lx: f32, pop: f32, it: Option<f64>, now: f64, glow: (u8, u8, u8)) {
@@ -1256,6 +1274,26 @@ mod tests {
         // no file in the skin: the built-in background
         let skin = SkinLookup { beatmap_dir: None, skin_dir: Some(dir), builtin: &b, hires: true };
         assert_ne!(MenuSprites::load(&skin, &b, 1).unwrap().bg.w, want.w);
+    }
+
+    #[test]
+    fn visualiser_columns_split_frames_at_10ms() {
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        if b.is_empty() { return eprintln!("skip: no assets") }
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        m.data = vec![0.0; BARS];
+        m.data[0] = 1.0;
+        m.step_bars(16.0);
+        let d = |ms: f64| (3.0 * 0.949999988079071f64.powf(ms / (1000.0 / 60.0))) as f32;
+        // bin 0 reaches bar 1023 through offset 0 over the first 10 ms (then decays over the other 6), then bar 49 through offset 50
+        assert!((m.bars[BARS - 1] - d(10.0) * (d(6.0) / 3.0)).abs() < 1e-5, "{}", m.bars[BARS - 1]);
+        assert!((m.bars[49] - d(6.0)).abs() < 1e-5, "{}", m.bars[49]);
+        assert_eq!((m.fft_off, m.off_acc), (50, 6.0));
+        // a frame over a second is skipped
+        m.step_bars(1500.0);
+        assert_eq!(m.fft_off, 50);
     }
 
     #[test]
