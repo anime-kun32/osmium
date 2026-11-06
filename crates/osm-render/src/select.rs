@@ -2010,6 +2010,12 @@ fn system_font(pattern: &str, ch: char) -> Option<&'static fontdue::Font> {
     f
 }
 
+/// Finds and loads the fallback fonts `texts` need (fontconfig queries + font files, ~0.5 s for the language list's scripts) on a
+/// background thread, so the first draw of those texts doesn't stall a frame; the results stay cached for the whole run.
+pub(crate) fn warm_fallback_fonts(font: fontdue::Font, texts: Vec<String>) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || for t in texts { gdi_text(&font, &t, 16.0, false); })
+}
+
 /// Stable's GDI+ text runs ~2.9 % wider than the font's advance widths, at the same glyph height (fitted on two 1440p screenshots, 35 and 45 px:
 /// the menu info text and the centre message; whole-px, hinted (FreeType v35) and whole-point-size advances all fit worse). Cause not found.
 const GDI_ADVANCE: f32 = 1.029;
@@ -2100,6 +2106,17 @@ mod tests {
         let wrapped = wrapped_text(&font, "あいうえおあいうえお", 20.0, Some(70.0)).unwrap();
         assert!(one.w > 60 && one.rgba.chunks(4).any(|p| p[3] > 200), "kana drawn");
         assert!(wrapped.h >= 2 * one.h - 2 && wrapped.w <= 72, "{}x{} vs {}x{}", wrapped.w, wrapped.h, one.w, one.h);
+    }
+
+    #[test]
+    fn fallback_fonts_warmed_off_thread_make_the_first_draw_cheap() {
+        let res = osm_assets::builtin();
+        let Some(f) = res.iter().find_map(|r| r.bytes("Aller")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()) else { return };
+        let names: Vec<String> = ["中文(简体)", "한국어", "ภาษาไทย", "Ελληνικά", "עברית"].iter().map(|s| s.to_string()).collect();
+        super::warm_fallback_fonts(f.clone(), names.clone()).join().unwrap();
+        let t = std::time::Instant::now();
+        for n in &names { super::gdi_text(&f, n, 18.0, false); }
+        assert!(t.elapsed().as_millis() < 50, "{:?}", t.elapsed());
     }
 
     #[test]
@@ -2754,3 +2771,4 @@ mod tests {
         assert_eq!(s.rows(), [(0, None), (1, Some(0)), (2, None)]);
     }
 }
+

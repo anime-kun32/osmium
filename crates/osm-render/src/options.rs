@@ -495,6 +495,9 @@ impl Options {
             inst: inst.to_path_buf(), english, lang: String::new(), lang_job: None, lang_gen: 0 };
         o.apply_language("en");
         o.poll_language();
+        // the language names need fallback fonts (CJK, Thai, Greek, Hebrew ...): found ahead of the dropdown's first opening
+        let names = o.items.iter().find_map(|i| match &i.kind { Kind::Drop { key, opts, .. } if *key == "Language" => Some(opts.iter().map(|(t, _)| t.clone()).collect()), _ => None });
+        if let (Some(names), Some(f)) = (names, o.fonts.get(&Face::Regular)) { crate::select::warm_fallback_fonts(f.clone(), names); }
         o
     }
 
