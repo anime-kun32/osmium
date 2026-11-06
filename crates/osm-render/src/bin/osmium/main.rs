@@ -1712,7 +1712,7 @@ fn beatmap_options(ctx: &Ctx, d: &osm_render::select::Diff) -> osm_render::dialo
 }
 
 /// A beatmap options pick. Remove from Unplayed: clears the flag and notifies in SkyBlue for 3000 ms.
-/// shortcut: in memory only (osu!.db is never written); collections, delete, clear scores and the editor are not ported (notification).
+/// shortcut: in memory only (osu!.db is never written); collections, delete, clear scores and the editor are not ported (the "Not implemented" notice).
 fn beatmap_option(ctx: &Ctx, sel: &mut osm_render::select::SongSelect, id: &str, h: f32) {
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     let o = ctx.opts.borrow();
@@ -1723,7 +1723,7 @@ fn beatmap_option(ctx: &Ctx, sel: &mut osm_render::select::SongSelect, id: &str,
             sel.edit_selected(|d| d.played = true);
             n.show(&o.l("SongSelection_RemovedFromUnplayedSongs").replace("{0}", &name), [135, 206, 235], 3000.0, None, now, h);
         }
-        _ => n.show_default("Not implemented", now, h),
+        _ => ctx.not_implemented(h),
     }
 }
 
