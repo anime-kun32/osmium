@@ -1530,6 +1530,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         if goto != Goto::Stay && leaving.is_none() { ctx.reimport.set(goto == Goto::Select); leaving = Some(None); ctx.fade_out(false) }
         let mut keys = vec![];
         for (k, c) in [(Key::ArrowLeft, 'l'), (Key::ArrowRight, 'r'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Escape, '\x1b'), (Key::F1, '\u{F001}'), (Key::F2, '\u{F002}'), (Key::F3, '\u{F003}')] { if win.is_key_pressed(k) { keys.push(c) } }
+        // Ctrl+1..4: switch play mode (first press only)
+        if ctrl { for (k, c) in [(Key::Digit1, '\u{F011}'), (Key::Digit2, '\u{F012}'), (Key::Digit3, '\u{F013}'), (Key::Digit4, '\u{F014}')] { if win.is_key_pressed(k) { keys.push(c) } } }
         // stable's carousel moves on every OS key repeat of Up/Down and PageUp/PageDown (the other keys act on the first press only)
         for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd'), (Key::PageUp, 'U'), (Key::PageDown, 'D')] { for _ in 0..win.is_key_pressed(k) as usize + win.key_repeats(k) { keys.push(c) } }
         // arrows the volume overlay used are not song-select navigation

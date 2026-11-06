@@ -1096,6 +1096,8 @@ impl SongSelect {
                 '\u{F003}' if self.roll.is_some() => None,
                 '\u{F003}' => { action = Action::Options; None }
                 '\u{F002}' => { self.random(now, &mut sounds, &mut action, false); None }
+                // Ctrl+1..4 (`ChangeMode`, no sound)
+                '\u{F011}'..='\u{F014}' => { let m = k as i32 - 0xF011; if m != self.play_mode { self.change_mode(now, m); action = Action::ModeChanged } None }
                 '\u{F001}' => { sounds.push("click-short-confirm"); action = Action::Mods; None }
                 _ => None,
             };
@@ -2470,6 +2472,11 @@ mod tests {
         let (_, act) = step(&mut s, &['\n']);
         assert_eq!((s.sel, s.cursor, act), ((start - 1, 0), None, Action::Preview));
         assert_eq!(step(&mut s, &['\n']).1, Action::Play);
+        // Ctrl+3 / Ctrl+1: play mode switch, a repeat of the current mode does nothing
+        assert_eq!((step(&mut s, &['\u{F013}']).1, s.play_mode), (Action::ModeChanged, 2));
+        assert_eq!((step(&mut s, &['\u{F013}']).1, s.play_mode), (Action::None, 2));
+        step(&mut s, &['\u{F011}']);
+        assert_eq!(s.play_mode, 0);
     }
 
     #[test]
