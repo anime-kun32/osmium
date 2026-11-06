@@ -1,11 +1,11 @@
 //! English UI strings (`OsuString` key -> text): the string "en" of `osu.Properties.Resources`, parsed as
 //! `Key=Value` lines. It sits in an embedded assembly in osu!.exe that changes with every
-//! build, so `build.rs` lets the game's own code read it (`tools/osmium-locdump`) and the text is baked into the binary.
+//! build, so the game's own code reads it (`tools/osmium-locdump`) into the `assets` folder, see `local`.
 use std::path::Path;
 
-/// English strings in table order (= `OsuString` enum order), from the osu!.exe the build was made with.
+/// English strings in table order (= `OsuString` enum order), from the user's osu!.exe.
 pub fn english() -> Vec<(String, String)> {
-    include_str!(concat!(env!("OUT_DIR"), "/en.txt")).lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| !k.is_empty())
+    String::from_utf8_lossy(&crate::local::read("en.txt")).lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| !k.is_empty())
         .map(|(k, v)| (k.to_string(), v.trim_end_matches('\r').to_string())).collect()
 }
 

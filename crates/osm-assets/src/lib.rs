@@ -1,11 +1,13 @@
 //! Reads stable's built-in assets (default skin, samples, fonts, GLSL). They live as a .NET `.resources` blob embedded in `osu!ui.dll` /
-//! `osu!gameplay.dll` / `osu!seasonal.dll`; `build.rs` bakes the first two (from `OSU_INSTALL`) into the binary, see `embedded`.
-include!(concat!(env!("OUT_DIR"), "/version.rs"));
+//! `osu!gameplay.dll` / `osu!seasonal.dll`; the first two are copied from the user's install into the `assets` folder, see `local`.
 pub mod loc;
+pub mod local;
+pub use local::{game_build, game_version};
 
-/// The built-in resources of the install the binary was built from: `[osu!gameplay, osu!ui]` (stable's lookup order).
+/// The built-in resources from the `assets` folder: `[osu!gameplay, osu!ui]` (stable's lookup order). The files are read once per run.
 pub fn builtin() -> Vec<Resources> {
-    vec![Resources::embedded(include_bytes!(env!("OSM_GAMEPLAY_DLL"))), Resources::embedded(include_bytes!(env!("OSM_UI_DLL")))]
+    static DLLS: std::sync::OnceLock<[&'static [u8]; 2]> = std::sync::OnceLock::new();
+    DLLS.get_or_init(|| ["osu!gameplay.dll", "osu!ui.dll"].map(|f| &*Box::leak(local::read(f).into_boxed_slice()))).iter().map(|d| Resources::embedded(d)).collect()
 }
 
 pub mod import;
@@ -54,7 +56,7 @@ impl Resources {
         found.into_iter().map(|entries| Self { data: data.clone().into(), entries }).collect()
     }
 
-    /// The first `.resources` blob of a PE image baked into the binary (no copy).
+    /// The first `.resources` blob of a PE image kept for the whole run (no copy).
     pub fn embedded(data: &'static [u8]) -> Self {
         let base = data.windows(4).position(|w| w == MAGIC).expect("no .resources blob");
         Self { data: data.into(), entries: Self::parse(data, base).expect("bad .resources blob") }

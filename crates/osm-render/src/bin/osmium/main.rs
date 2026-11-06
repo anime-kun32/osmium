@@ -638,15 +638,18 @@ fn load_volumes(cfg: &options::Cfg) {
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.first().is_some_and(|f| ["--frame", "--skinned", "--menu", "--video"].contains(&f.as_str())) { return view::run(&a) }
-    let a = if a.is_empty() {
-        match default_install() { Ok(d) => vec![d.to_string_lossy().into_owned()], Err(e) => return eprintln!("osmium: can't create the data folder: {e}\nusage: osmium [install-dir] [map.osu] [w h]") }
-    } else { a };
+    // the data folder (Songs, Skins, cfg, dbs): `OSU_INSTALL` when set (e.g. a stable install), else osmium's own
+    let inst = match std::env::var_os("OSU_INSTALL").filter(|v| !v.is_empty()).map(PathBuf::from).map_or_else(default_install, Ok) {
+        Ok(d) => d,
+        Err(e) => return eprintln!("osmium: can't create the data folder: {e}\nusage: [OSU_INSTALL=<osu! folder>] osmium [map.osu | file] [w h]"),
+    };
+    let inst = inst.as_path();
+    if let Err(e) = osm_assets::local::prepare() { return eprintln!("osmium: {e}") }
     osm_render::skinned::use_game_clock();
-    let map = a.get(1).filter(|s| s.ends_with(".osu")).cloned();
+    let map = a.first().filter(|s| s.ends_with(".osu")).cloned();
     // any other file goes through the open-file handler, as a drop on the menu (stable: on the start-up argument, its mode replaces the intro)
-    let open = a.get(1).filter(|s| !s.ends_with(".osu") && s.parse::<usize>().is_err()).map(PathBuf::from);
-    let nums: Vec<usize> = a.iter().skip(1).filter_map(|s| s.parse().ok()).collect();
-    let inst = Path::new(&a[0]);
+    let open = a.first().filter(|s| !s.ends_with(".osu") && s.parse::<usize>().is_err()).map(PathBuf::from);
+    let nums: Vec<usize> = a.iter().filter_map(|s| s.parse().ok()).collect();
     // packed skins in Skins/, before the cfg's skin is looked up (beatmaps: stable's import flag starts set, so the first song select imports)
     let mut import_failures = Vec::new();
     osm_assets::import::skins(&inst.join("Skins"), &mut import_failures);
@@ -1288,7 +1291,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         sel.loc = o.strings().clone();
     }
     let coll_db = std::fs::read(ctx.inst.join("collection.db")).ok().and_then(|b| osm_db::parse_collections(&b).ok());
-    let coll_version = coll_db.as_ref().map_or(osm_assets::GAME_BUILD, |c| c.0);
+    let coll_version = coll_db.as_ref().map_or(osm_assets::game_build(), |c| c.0);
     sel.collections = coll_db.map(|c| c.1).unwrap_or_default();
     // the collection whose menu is open
     let mut menu_collection: Option<String> = None;
