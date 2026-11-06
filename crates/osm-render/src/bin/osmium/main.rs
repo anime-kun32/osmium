@@ -562,7 +562,7 @@ impl Ctx<'_> {
         o.draw(&mut cv, now);
         {
             let cursor = cv.cursor.map(|c| cv.cmds.split_off(c));
-            self.dl_panel.borrow_mut().draw(&mut cv, now, self.playing.get(), false);
+            self.dl_panel.borrow_mut().draw(&mut cv, now, self.playing.get());
             if let Some(c) = cursor { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(c) }
         }
         self.keybinds.borrow_mut().draw(&mut cv, now, &o);

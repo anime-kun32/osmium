@@ -21,7 +21,7 @@ fn main() {
         t += 16.6
     }
     let mut cv = osm_render::draw::Canvas::new(w, h, 0x406080);
-    p.draw(&mut cv, t, false, p.responding().is_some());
+    p.draw(&mut cv, t, false);
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();
     for px in cv.raster() { out.extend([(px >> 16) as u8, (px >> 8) as u8, px as u8]) }
     std::fs::write(&a[2], out).unwrap();

@@ -1,13 +1,13 @@
 //! The osu!direct downloads panel at the right edge (stable's OsuDirect component). Field 8 units: x counts from the right edge
 //! (a TopLeft sprite at x has its left edge at W − x·ratio), y from the top.
 //! - (0,0,0,180) background 120 × (list height + 20) at x 2 (2 units peek in), "osu!direct" 14 bold YellowGreen at (x, 50) and "panel"
-//!   12 bold white at (x − 40, 58). Shown: everything moves +118 (400 ms out) so the panel's left edge is 120 in; hidden: back (400 ms
+//!   12 bold white at (x − 40, 58). Shown ("select-expand"): everything moves +118 (400 ms out) so the panel's left edge is 120 in; hidden: back (400 ms
 //!   out once anything was listed, else at once; never within 800 ms of the last show).
 //! - It only exists while downloads are listed (or in osu!direct / with a beatmap dialog up): then shown while the mouse is over the
 //!   background or past the window's right edge; a new download shows it for 2.8 s. Not drawn while playing.
 //! - List (pScrollableArea at (panel left + 1, 70), 120 × 250; osu!direct: H − 70 high), rows 20 apart moving 500 ms (out):
 //!   (40,40,40,150) 120 × 18 (hover (60,60,60,180) over 10 ms; click asks to cancel), progress (0,0,0,150) and (0,78,192) bars at (5, 10)
-//!   110 × 5 (hover: alpha from the current to 0.7 over 600 ms, back to 0.4 on leave), "waiting..." / "initialising" / "45.3%" 9 at
+//!   110 × 5 (their hover fade never runs: they take no input), "waiting..." / "initialising" / "45.3%" 9 at
 //!   (5, 8) (with progress: at the bar's end, max 88, 2 up), the title 9 at (5, 0).
 //! - A finished download fades out (300 ms) in place while the panel is open, else its row flies in from the right edge
 //!   (every sprite at x 2 → 120 over 800 ms out, y + 70) fading out over 2500 ms.
@@ -39,11 +39,11 @@ pub struct Item { pub id: u64, pub title: String, pub status: Status, pub progre
 pub struct In<'a> { pub items: &'a [Item], pub mouse: (f32, f32), pub pressed: bool, pub released: bool, pub wheel: f32, pub size: (usize, usize),
     pub in_direct: bool, pub responding: bool, pub playing: bool, pub quiet: bool }
 
-/// A row: its item, slot y in the list (from, to, move start), hover (on, since, bg colour then, bar alpha then)
-struct Row { item: Item, y: (f32, f32, f64), hov: (bool, f64, [f32; 4], f32) }
+/// A row: its item, slot y in the list (from, to, move start), hover (on, since, bg colour then)
+struct Row { item: Item, y: (f32, f32, f64), hov: (bool, f64, [f32; 4]) }
 
 /// A finished row's last look: pane y (or screen y for a fly-out), start, fly-out (else fades in place)
-struct Gone { item: Item, y: f32, t0: f64, fly: bool, bg: [f32; 4], bar_a: f32 }
+struct Gone { item: Item, y: f32, t0: f64, fly: bool, bg: [f32; 4] }
 
 const BG: [f32; 4] = [40.0, 40.0, 40.0, 150.0];
 const BG_HOVER: [f32; 4] = [60.0, 60.0, 60.0, 180.0];
@@ -143,7 +143,7 @@ impl Panel {
 
     fn show(&mut self, now: f64, extended: bool) {
         self.last_show = now + if extended { 2000.0 } else { 0.0 };
-        if !self.visible { let x = self.x_at(now); self.x = (x, x + (120.0 - self.x.1), now, 400.0); self.visible = true }
+        if !self.visible { self.sounds.push("select-expand"); let x = self.x_at(now); self.x = (x, x + (120.0 - self.x.1), now, 400.0); self.visible = true }
     }
 
     fn hide(&mut self, now: f64) {
@@ -174,8 +174,9 @@ impl Panel {
         rows.retain_mut(|row| {
             let Some(it) = i.items.iter().find(|it| it.id == row.item.id) else {
                 let fly = !(open || i.quiet);
-                let y = row.y.1 + if fly { 70.0 - self.scroll } else { 0.0 };
-                self.gone.push(Gone { item: row.item.clone(), y, t0: now, fly, bg: row_bg(row, now), bar_a: bar_alpha(row, now) });
+                // a fly-out keeps its unscrolled list y
+                let y = row_y(row, now) + if fly { 70.0 } else { 0.0 };
+                self.gone.push(Gone { item: row.item.clone(), y, t0: now, fly, bg: row_bg(row, now) });
                 return false
             };
             row.item = it.clone();
@@ -183,7 +184,7 @@ impl Panel {
         });
         for it in i.items {
             if !rows.iter().any(|r| r.item.id == it.id) {
-                rows.push(Row { item: it.clone(), y: (f32::NAN, f32::NAN, now), hov: (false, f64::MIN, BG, 1.0) });
+                rows.push(Row { item: it.clone(), y: (f32::NAN, f32::NAN, now), hov: (false, f64::MIN, BG) });
                 self.show(now, true);
             }
         }
@@ -203,7 +204,7 @@ impl Panel {
         for row in &mut self.rows {
             let y = top + row_y(row, now) - self.scroll;
             let on = in_pane && m.0 < px + 120.0 && m.1 >= y && m.1 < y + 18.0;
-            if on != row.hov.0 { row.hov = (on, now, row_bg(row, now), bar_alpha(row, now)) }
+            if on != row.hov.0 { row.hov = (on, now, row_bg(row, now)) }
             if on && i.pressed { self.events.push(Event::Abort(row.item.id)) }
         }
         // the dialog's buttons (hover "click-short" is the host's; click on release over the pressed one: "click-short-confirm" + white flash)
@@ -251,27 +252,27 @@ impl Panel {
         cv.cmds.push(Cmd::Sprite { img, cx: (x * r).round() + iw / 2.0, cy: (y * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: rgb.map(|v| v as f32 / 255.0), alpha, additive: false });
     }
 
-    /// One row's sprites at virtual (x, y) with the bars' alpha and an overall fade.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_row(&mut self, cv: &mut Canvas, it: &Item, (x, y): (f32, f32), bg: [f32; 4], bar_a: f32, a: f32, flat: bool) {
+    /// One row's sprites at virtual (x, y) with an overall fade.
+    fn draw_row(&mut self, cv: &mut Canvas, it: &Item, (x, y): (f32, f32), bg: [f32; 4], a: f32, flat: bool) {
         let r = cv.h as f32 / 480.0;
         let rect = |cv: &mut Canvas, x0: f32, y0: f32, w: f32, h: f32, c: [f32; 4], al: f32| if al > 0.0 && w > 0.0 { cv.rect(x0 * r, y0 * r, (x0 + w) * r, (y0 + h) * r, [c[0], c[1], c[2]], c[3] / 255.0 * al, false) };
         // (a fly-out puts every sprite at the same x)
         let dx = if flat { 0.0 } else { 5.0 };
         let p = it.progress.unwrap_or(0.0) as f32;
         rect(cv, x, y, 120.0, 18.0, bg, a);
-        rect(cv, x + dx, y + 10.0, 110.0, 5.0, [0.0, 0.0, 0.0, 150.0], bar_a * a);
-        rect(cv, x + dx, y + 10.0, p * 110.0, 5.0, [0.0, 78.0, 192.0, 255.0], bar_a * a);
+        rect(cv, x + dx, y + 10.0, 110.0, 5.0, [0.0, 0.0, 0.0, 150.0], a);
+        rect(cv, x + dx, y + 10.0, p * 110.0, 5.0, [0.0, 78.0, 192.0, 255.0], a);
         let (s, tx) = match (it.status, it.progress) {
             (Status::Waiting, _) => ("waiting...".to_string(), dx),
             (_, None) => ("initialising".to_string(), dx),
-            (_, Some(p)) => (format!("{:.1}%", p * 100.0), dx + if flat { 0.0 } else { (p as f32 * 110.0).min(88.0) }),
+            (_, Some(p)) => (percent(p), dx + if flat { 0.0 } else { (p as f32 * 110.0).min(88.0) }),
         };
-        self.text(cv, &s, 9.0, false, (x + tx, y + 8.0), [255; 3], a);
+        // (the progress text is above the title)
         self.text(cv, &it.title.clone(), 9.0, false, (x + dx, y), [255; 3], a);
+        self.text(cv, &s, 9.0, false, (x + tx, y + 8.0), [255; 3], a);
     }
 
-    pub fn draw(&mut self, cv: &mut Canvas, now: f64, playing: bool, responding: bool) {
+    pub fn draw(&mut self, cv: &mut Canvas, now: f64, playing: bool) {
         let (w, h) = (cv.w as f32, cv.h as f32);
         let r = h / 480.0;
         let vw = w / r;
@@ -280,10 +281,10 @@ impl Panel {
             let k = prog(now, g.t0, if g.fly { 2500.0 } else { 300.0 });
             if g.fly {
                 let x = 2.0 + 118.0 * ease_out(prog(now, g.t0, 800.0));
-                self.draw_row(cv, &g.item, (vw - x, g.y), g.bg, g.bar_a, 1.0 - k, true);
+                self.draw_row(cv, &g.item, (vw - x, g.y), g.bg, 1.0 - k, true);
             } else if !playing {
                 let y = 70.0 + g.y - self.scroll;
-                self.draw_row(cv, &g.item, (vw - self.x_at(now) + 1.0, y), g.bg, g.bar_a, 1.0 - k, false);
+                self.draw_row(cv, &g.item, (vw - self.x_at(now) + 1.0, y), g.bg, 1.0 - k, false);
             }
             self.gone.push(g);
         }
@@ -299,11 +300,12 @@ impl Panel {
             if a > 0.0 { self.draw_response(cv, &g, now, a); self.gone_response = Some((g, t0)) }
         }
         if let Some(rsp) = self.response.take() { self.draw_response(cv, &rsp, now, prog(now, rsp.at, 100.0)); self.response = Some(rsp) }
-        if responding { return }
+        // the list is hidden while the dialog is up
+        if self.response.is_some() { return }
         let px = (vw - x + 1.0).ceil();
         cv.cmds.push(Cmd::Clip(Some([px * r, 70.0 * r, (px + 120.0) * r, (70.0 + self.list_h) * r])));
-        let rows: Vec<_> = self.rows.iter().map(|row| (row.item.clone(), row_y(row, now), row_bg(row, now), bar_alpha(row, now))).collect();
-        for (it, y, bg, ba) in rows { self.draw_row(cv, &it, (px, 70.0 + y - self.scroll), bg, ba, 1.0, false) }
+        let rows: Vec<_> = self.rows.iter().map(|row| (row.item.clone(), row_y(row, now), row_bg(row, now))).collect();
+        for (it, y, bg) in rows { self.draw_row(cv, &it, (px, 70.0 + y - self.scroll), bg, 1.0, false) }
         cv.cmds.push(Cmd::Clip(None));
     }
 }
@@ -351,18 +353,22 @@ impl Panel {
 fn row_y(row: &Row, now: f64) -> f32 { let (a, b, t0) = row.y; a + (b - a) * ease_out(prog(now, t0, 500.0)) }
 
 fn row_bg(row: &Row, now: f64) -> [f32; 4] {
-    let (on, t, from, _) = row.hov;
+    let (on, t, from) = row.hov;
     if t == f64::MIN { return BG }
     let to = if on { BG_HOVER } else { BG };
     let k = prog(now, t, 10.0);
     std::array::from_fn(|i| from[i] + (to[i] - from[i]) * k)
 }
 
-fn bar_alpha(row: &Row, now: f64) -> f32 {
-    let (on, t, _, from) = row.hov;
-    if t == f64::MIN { return 1.0 }
-    let to = if on { 0.7 } else { 0.4 };
-    from + (to - from) * prog(now, t, 600.0)
+/// .NET's "0.0%" of a progress: cut to 15 significant digits, then rounded half away from zero.
+fn percent(p: f64) -> String {
+    let e = format!("{:.14e}", p.max(0.0));
+    let (m, x) = e.split_once('e').unwrap();
+    let digits: u64 = m.replace('.', "").parse().unwrap();
+    // digits · 10^(x − 14) · 100, in tenths of a percent
+    let k = 14 - x.parse::<i32>().unwrap() - 3;
+    let tenths = if k <= 0 { digits * 10u64.pow((-k) as u32) } else if k > 18 { 0 } else { (digits + 5 * 10u64.pow(k as u32 - 1)) / 10u64.pow(k as u32) };
+    format!("{}.{}%", tenths / 10, tenths % 10)
 }
 
 #[cfg(test)]
@@ -392,6 +398,11 @@ mod tests {
         assert!(!p.visible);
         p.update(4200.0, &frame(std::slice::from_ref(&it), (639.5, 100.0)));
         assert!(p.visible);
+    }
+
+    #[test]
+    fn percent_rounds_like_dotnet() {
+        assert_eq!([0.0, 0.4535, 0.45349, 0.999999, 1.0, 0.0005].map(percent), ["0.0%", "45.4%", "45.3%", "100.0%", "100.0%", "0.1%"]);
     }
 
     #[test]
