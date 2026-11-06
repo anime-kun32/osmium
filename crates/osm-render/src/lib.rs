@@ -26,6 +26,7 @@ pub mod options;
 pub mod pause;
 pub mod playbg;
 pub mod ranking;
+pub mod replay_overlay;
 pub mod select;
 pub mod skinned;
 pub mod skip;

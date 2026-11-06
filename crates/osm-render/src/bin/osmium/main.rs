@@ -1827,6 +1827,15 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let generated = replay.is_none() && (std::env::var_os("OSM_PLAY_AUTO").is_some() || mods & osm_render::modselect::AUTO != 0);
     // Visual Settings (not with Cinema); it opens at load unless watching, and the song waits while it is open
     let now0 = ctx.t0.elapsed().as_secs_f64() * 1000.0;
+    // replay mode's marquee (the replay's player; Auto's is "osu!") and the unranked mods' sprite
+    let mut replay_overlay = {
+        use osm_render::modselect::{AUTO, TARGET};
+        let name = if mods & AUTO != 0 { "osu!".to_string() } else { ctx.opts.borrow().cfg.str("Username").unwrap_or("").to_string() };
+        let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str());
+        let title = osm_render::replay_overlay::display_title(m("Artist"), m("Title"), m("Version"), &map_path.file_name().unwrap_or_default().to_string_lossy());
+        let skin = SkinLookup { beatmap_dir: (!vs.skin_off).then(|| folder.clone()), ..ctx.skin() };
+        osm_render::replay_overlay::ReplayOverlay::new(&skin, ctx.builtin, (replaying || generated).then_some(name.as_str()), &title, mods & (AUTO | TARGET) != 0, now0)
+    };
     let instant = ctx.retry_from_play.replace(false);
     // a quick retry / watching a failed play comes straight here (a screen change in stable): the centre message goes
     ctx.notice.borrow_mut().clear(now0);
@@ -1970,6 +1979,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             size.1.store(h, Relaxed);
         }
         let taken = ctx.volume(win, volume::Mode::Play, &engine, &bank);
+        if (replaying || generated) && !taken.keys && win.is_key_pressed(Key::KeyH) { replay_overlay.toggle() }
         ctx.music_level(Some(&engine));
         let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         let (mx, my) = win.get_mouse_pos();
@@ -2371,6 +2381,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 osm_render::skinned::draw_cursor_inputs(&mut cv, &play_sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
                 cv.cmds.extend(tail.into_iter().filter(|c| matches!(c, osm_render::draw::Cmd::Bloom { .. })));
             }
+            if loaded_at.is_some() { replay_overlay.draw(&mut cv, now, layers.1, cinema) }
             if let Some(s) = skip.as_ref().filter(|_| !cinema) { s.draw(&mut cv, now) } // Cinema: its layer is at alpha 0
             if let Some(e) = &epilepsy { e.draw(&mut cv, now) }
             if let Some(v) = visual.as_mut() { v.draw(&mut cv, now) }
