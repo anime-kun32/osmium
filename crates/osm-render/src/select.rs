@@ -230,6 +230,9 @@ fn cmp_maps(a: &Diff, b: &Diff, sort: &str, mods: i32) -> std::cmp::Ordering {
 
 /// stable's play modes: osu!, osu!taiko, osu!catch, osu!mania (`OsuCommon.PlayModeString`)
 pub const MODE_NAMES: [&str; 4] = ["osu!", "osu!taiko", "osu!catch", "osu!mania"];
+/// the carousel's resting scroll decay per ms (stable's single-precision 0.996)
+const SCROLL_DECAY: f64 = 0.996f32 as f64;
+
 /// the modes' skin element names (`mode-<name>`, `-small`, `-med`)
 const MODE_FILES: [&str; 4] = ["osu", "taiko", "fruits", "mania"];
 /// the cfg's `LastPlayMode` values (enum names)
@@ -464,8 +467,9 @@ pub struct SongSelect {
     /// background darkness and the last draw's time
     bg_dim: (f32, f64),
     panels: HashMap<(usize, usize), Panel>,
-    /// scroll position (virtual units), velocity (units/ms), decay per ms; follow the selection (keyboard / click),
-    scroll: f64, vel: f64, decay: f64, follow: bool,
+    /// scroll position (virtual units), velocity (units/ms), decay per ms; keep following the selection (keyboard navigation);
+    /// scroll to the selection once with this decay (0 = place directly)
+    scroll: f64, vel: f64, decay: f64, follow: bool, aim: Option<f64>,
     /// left-drag scrolling: (mouse y at the last move in px, ms since, moved > 80 px from the press point); press point
     drag: Option<(f32, f64, bool)>, press: (f32, f32),
     /// the panel the last carousel press landed on (stable's `mouseDownIndex`): a release over it clicks it; it is only cleared by such a
@@ -594,7 +598,7 @@ impl SongSelect {
         let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
             rank: "Local".into(), lb_reload: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: f64::NAN, sel, thumbs: true, parallax: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
-            scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None,
+            scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, roll: None, history: vec![], shift: false, hover_ix: None,
@@ -685,7 +689,7 @@ impl SongSelect {
         for g in 0..self.groups.len() { if let Some(p) = old.get(&(self.groups[g].0.clone(), PathBuf::new())) { self.panels.insert((HEAD + g, 0), *p); } }
         self.vis.clear();
         if !self.search.is_empty() && self.search_due.is_none() { self.filter(&mut vec![], &mut Action::None) }
-        (self.follow, self.built) = (true, now);
+        (self.aim, self.built) = (Some(0.0), now);
     }
 
     /// Group / tab picked: grouping by artist, creator, date, difficulty, length or title sorts by it too;
@@ -730,7 +734,7 @@ impl SongSelect {
                 for d in 0..self.sets[i].len() { self.panels.entry((i, d)).or_insert(Panel::at(h.x, h.y + 48.0 * k as f32)); }
             }
         }
-        self.follow = true;
+        self.aim = Some(0.99);
     }
 
     /// Shift+←/→ (`step` ±1) and Shift+Enter (0): from the last toggled group (else the selected map's),
@@ -925,7 +929,7 @@ impl SongSelect {
         self.cursor = None;
         let to = r.at;
         self.lb_at = f64::NAN;
-        if to.0 == self.sel.0 { self.sel = to; self.follow = true; sounds.push("!select-expand"); *action = Action::Preview } else { self.select(to, sounds, action) }
+        if to.0 == self.sel.0 { self.sel = to; self.aim = Some(0.99); sounds.push("!select-expand"); *action = Action::Preview } else { self.select(to, sounds, action) }
     }
     /// every visible (set, difficulty) in list order
     fn order(&self) -> Vec<(usize, usize)> {
@@ -958,7 +962,7 @@ impl SongSelect {
         if let Some(&f) = order.first().filter(|f| order.iter().all(|o| o.0 == f.0)) {
             if f != (0, 0) && (!self.shown(self.sel.0, self.sel.1) || self.sel.0 != f.0) { self.select(f, sounds, action) }
         }
-        self.follow = true;
+        self.aim = Some(0.0);
     }
 
     /// Everything visible again, the backdrop and results line go back.
@@ -967,7 +971,7 @@ impl SongSelect {
         self.vis.clear();
         self.cursor = None;
         self.search_due = None;
-        self.follow = true;
+        self.aim = Some(0.0);
         if self.search_on.0 { self.search_on = (false, now) }
     }
 
@@ -1018,7 +1022,7 @@ impl SongSelect {
         let from = self.panels.get(&(to.0, self.first_shown(to.0))).map(|p| (p.x, p.y));
         self.sel = to;
         if let Some((x, y)) = from { for d in 0..self.sets[to.0].len() { self.panels.entry((to.0, d)).or_insert(Panel::at(x, y)); } }
-        self.follow = true;
+        self.aim = Some(0.99);
     }
 
     /// Bottom buttons (virtual rect, BottomLeft at (x, 480)): mode, mods, random, options (widescreen x 140).
@@ -1106,7 +1110,7 @@ impl SongSelect {
                         None => if down { (step - 1) % n } else { (n - step % n) % n },
                     };
                     match rows[i] {
-                        (s, Some(d)) => Some((s, d)),
+                        (s, Some(d)) => { self.follow = true; Some((s, d)) }
                         r => { self.cursor = Some(r); self.follow = true; sounds.push("menuclick"); None }
                     }
                 }
@@ -1226,10 +1230,11 @@ impl SongSelect {
         }
         // the carousel's press (recorded below, from this frame's hover like stable's `UpdateHovering` first)
         let press_down = pressed & 3 != 0 && !took && !swallow;
+        if press_down { self.follow = false }
         // left drag scrolls: the content follows the mouse; on release the velocity is damped if the mouse rested > 66 ms
         if pressed & 1 != 0 && !chrome { self.drag = Some((mouse.1, 0.0, false)); self.press = mouse; self.follow = false }
         if let Some((py, acc, moved)) = &mut self.drag {
-            if buttons & 1 != 0 {
+            if buttons & 1 != 0 && pressed & 1 == 0 {
                 *acc += dt;
                 *moved |= (mouse.0 - self.press.0).hypot(mouse.1 - self.press.1) > 80.0;
                 let d = ((*py - mouse.1) / r) as f64;
@@ -1237,12 +1242,12 @@ impl SongSelect {
                     let v = d / *acc;
                     let k = if v.signum() == -self.vel.signum() || v.abs() > self.vel.abs() { 0.9f64 } else { 0.95 }.powf(*acc);
                     self.vel = self.vel * k + (1.0 - k) * v;
-                    self.decay = if self.vel == 0.0 { 0.5 } else { (0.996 - 0.002 / self.vel.abs()).max(0.5) };
+                    self.decay = if self.vel == 0.0 { 0.5 } else { (SCROLL_DECAY - 0.002 / self.vel.abs()).max(0.5) };
                     self.scroll += d;
                     *acc = 0.0;
                 }
                 *py = mouse.1;
-            } else {
+            } else if buttons & 1 == 0 {
                 self.vel *= 0.95f64.powf((*acc - 66.0).max(0.0));
                 let moved = *moved;
                 self.drag = None;
@@ -1277,28 +1282,31 @@ impl SongSelect {
         let rows = self.rows();
         let (ys, range) = Self::row_ys(&rows, self.group_at.filter(|_| self.group_open));
         // right button: absolute scroll to the mouse height
-        let right = self.rscroll && buttons & 1 == 0;
         let aim = |s: &mut Self, frac: f64, d: f64| { s.decay = d; s.vel = -((frac * range) - s.scroll) * d.ln() };
-        if right {
+        // the selection to 220 from the top: once after a selection (clicks, ←/→, Enter, group toggles; placed directly after a
+        // rebuild or search), and every frame while navigating by keyboard or with the mouse left of x 200 (not dragging)
+        // a hidden difficulty of a collapsed set (the roll's cursor) is followed through its set's head
+        // a map in a closed group: the last toggled header instead
+        let mut want = self.cursor.map(|c| if rows.contains(&c) { c } else { (c.0, None) }).unwrap_or((self.sel.0, Some(self.sel.1)));
+        if let Some(g) = self.group_at.filter(|_| !rows.contains(&want)) { want = (HEAD + g, None) }
+        let target = rows.iter().position(|&k| k == want).map(|i| if range > 0.0 { (ys[i] - 220.0).max(0.0) / range } else { 0.0 });
+        let keep_up = self.follow || (self.drag.is_none() && mouse.0 / r < 200.0);
+        let once = self.aim.take();
+        if let Some(t) = target {
+            match once { Some(d) if d == 0.0 => { self.scroll = t * range; self.vel = 0.0 } Some(d) => aim(self, t, d), None => {} }
+            if keep_up { aim(self, t, 0.992) }
+        }
+        // right button (not while following): absolute scroll to the mouse height
+        let right = self.rscroll && buttons & 1 == 0;
+        if right && !keep_up {
             let f = ((mouse.1 - 70.0 * r) / (h as f32 - 150.0 * r)).clamp(0.0, 1.0) as f64;
             aim(self, f, 0.992);
-        } else if self.drag.is_none() && (self.follow || mouse.0 / r < 200.0) {
-            // follow the selection to 220 from the top
-            // a hidden difficulty of a collapsed set (the roll's cursor) is followed through its set's head
-            // a map in a closed group: the last toggled header instead
-            let mut want = self.cursor.map(|c| if rows.contains(&c) { c } else { (c.0, None) }).unwrap_or((self.sel.0, Some(self.sel.1)));
-            if let Some(g) = self.group_at.filter(|_| !rows.contains(&want)) { want = (HEAD + g, None) }
-            if let Some(i) = rows.iter().position(|&k| k == want) {
-                let target = if range > 0.0 { (ys[i] - 220.0).max(0.0) / range } else { 0.0 };
-                // on entry and after a rebuild the scroll is placed directly
-                if now - self.built < 1.0 { self.scroll = target * range; self.vel = 0.0 } else { aim(self, target, 0.992) }
-            }
         }
         if self.drag.is_none() {
             let v0 = self.vel;
             self.vel *= self.decay.powf(dt);
             if v0 != self.vel { self.scroll += (self.vel - v0) / self.decay.ln() }
-            if self.vel.abs() < 0.01 { self.vel = 0.0; self.decay = 0.996 }
+            if self.vel.abs() < 0.01 { self.vel = 0.0; self.decay = SCROLL_DECAY }
         }
         self.scroll = self.scroll.clamp(0.0, range);
         let rest = if self.vel != 0.0 { -self.vel / self.decay.ln() } else { 0.0 };
@@ -2432,6 +2440,8 @@ mod tests {
         let (snd, _) = step(&mut s, at, 0, 0.0);
         assert_eq!(s.sel, (start, 1));
         assert!(snd.contains(&"!select-difficulty"));
+        // a click aims at the selection once (stable keeps following only while navigating by keyboard)
+        assert!(!s.follow);
         for _ in 0..60 { step(&mut s, at, 0, 0.0); }
         let p = &s.panels[&(start, 1)];
         let at = ((p.x + 100.0) * 1.5, (p.y - s.scroll as f32) * 1.5);
@@ -2454,6 +2464,11 @@ mod tests {
         assert_eq!(s.sel, (k, 0));
         let head = s.panels[&(k, 0)].y;
         for d in 1..s.sets[k].len() { assert!(s.panels.get(&(k, d)).is_some_and(|p| (p.y - head).abs() < 40.0), "difficulty {d} not on the head") }
+        // Down keeps the list following the selection until the next click
+        s.update(1e6, at, 0, 0.0, &['d'], size, false);
+        assert!(s.follow);
+        s.update(1e6 + 16.0, at, 1, 0.0, &[], size, false);
+        assert!(!s.follow);
     }
 
     #[test]
