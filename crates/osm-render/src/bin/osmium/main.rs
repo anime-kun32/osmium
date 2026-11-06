@@ -1689,6 +1689,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     scene.lead_in = -(song_start as i32);
     scene.combo_ball = ctx.opts.borrow().cfg.bool("ComboColourSliderBall", true);
     scene.key_overlay = (ctx.opts.borrow().cfg.bool("KeyOverlay", false) || replay.is_some() || mods & 0x800 != 0) && !cinema; // Cinema disposes it
+    // Cinema hides the game cursor for the whole play (paused too): it fades out from here
+    if cinema { scene.cursor_out = Some(ctx.t0.elapsed().as_secs_f64() * 1000.0) }
 
     // render thread: always draws the latest snapshot it was handed
     // (results, song time, fail-animation ticks, bloom renderer on, layer alphas, game clock + wall ms)
@@ -2162,7 +2164,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 let from = cv.cmds.len();
                 pause.draw(&mut cv, now);
                 if let Some(v) = visual.as_mut() { osm_render::draw::fade_from(&mut cv, from, v.pause_alpha(now)); v.draw(&mut cv, now) }
-                osm_render::skinned::draw_cursor_inputs(&mut cv, &play_sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
+                if cinema { cv.cursor = Some(cv.cmds.len()) } else { osm_render::skinned::draw_cursor_inputs(&mut cv, &play_sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y)) }
                 ctx.present(win, cv);
             }
             let mut sl = slot.lock().unwrap();

@@ -1213,13 +1213,16 @@ impl Scene {
             }
         }
         // Cinema draws only the hit-object manager (override: no ruleset = kiai stars, smoke, flashlight, hit error) and puts
-        // the Player's HUD layers at alpha 0 (score, combo, HP bar, mod icons, sections, key overlay disposed); the cursor is GameBase's, kept
+        // the Player's HUD layers at alpha 0 (score, combo, HP bar, mod icons, sections, key overlay disposed). The cursor is GameBase's:
+        // Cinema's player always asks to hide the mouse, so it fades out (300 ms) from the player's start and stays hidden
         if cinema {
             let keep = [0..stars, fade_from..playfield_end];
             let cmds = std::mem::take(&mut cv.cmds);
             cv.cmds = cmds.into_iter().enumerate().filter(|(i, _)| keep.iter().any(|r| r.contains(i))).map(|(_, c)| c).collect();
             cv.overlay = cv.cmds.len();
-            self.draw_cursor(&mut cv, sp, t, ratio, at);
+            let a = match (self.cursor_out, &self.clock) { (Some(t0), Some((_, now))) => (1.0 - (now - t0) / 300.0).clamp(0.0, 1.0) as f32, (Some(_), None) => 0.0, _ => 1.0 };
+            // (no new trail pieces once it is invisible)
+            draw_cursor_fading(&mut cv, sp, &self.judged.inputs, t, ratio, at, a, if a > 0.001 { f64::INFINITY } else { f64::NEG_INFINITY });
             return cv;
         }
         // break rank letter: field 8 (x from the right edge) at the progress pie + (28, 0) (with the other progress styles: at the pie's spot,
@@ -1833,18 +1836,24 @@ mod cinema_tests {
     use crate::{draw::Cmd, Scene};
 
     #[test]
-    fn cinema_draws_only_faint_objects_and_the_cursor() {
+    fn cinema_draws_only_faint_objects_and_hides_the_cursor() {
         let res = osm_assets::builtin();
         let b: Vec<&osm_assets::Resources> = res.iter().collect();
         let sp = super::Sprites::load(&osm_assets::SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true }).unwrap();
         let bm = osm_beatmap::parse("[Difficulty]\nApproachRate:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,1000,1,0\n");
         let alpha = |c: &Cmd| match c { Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } => Some(*alpha), _ => None };
         let plain = Scene::new(&bm, 0x800).draw_skinned(900, 640, 480, &sp);
-        let cv = Scene::new(&bm, 0x800 | crate::modselect::CINEMA).draw_skinned(900, 640, 480, &sp);
+        let mut scene = Scene::new(&bm, 0x800 | crate::modselect::CINEMA);
+        let cv = scene.draw_skinned(900, 640, 480, &sp);
         let cur = cv.cursor.unwrap();
         assert!(cur > 0 && cv.cmds[..cur].iter().filter_map(alpha).all(|a| a <= 0.01), "objects at 0.01");
-        assert!(cv.cmds.len() - cur == plain.cmds.len() - plain.cursor.unwrap(), "same cursor");
+        assert!(cv.cmds.len() - cur == plain.cmds.len() - plain.cursor.unwrap(), "cursor drawn until the player hides it");
         assert!(cur < plain.cursor.unwrap(), "HUD dropped");
+        // the player hid it 300 ms ago: nothing visible from the cursor on
+        scene.cursor_out = Some(0.0);
+        scene.clock = Some((super::GameClock::song_rate(0), 300.0));
+        let cv = scene.draw_skinned(900, 640, 480, &sp);
+        assert!(cv.cmds[cv.cursor.unwrap()..].iter().filter_map(alpha).all(|a| a == 0.0), "cursor hidden");
     }
 
     #[test]
