@@ -624,6 +624,7 @@ impl Menu {
     fn btn_vis(&self, i: usize, now: f64) -> (f32, f32) {
         let b = &self.btn[i];
         let t = now - b.since;
+        // shortcut: stable starts these fades one frame early (like the collapse does), port it if a recording shows the difference
         let to = if b.vis { 1.0 } else { 0.0 };
         (b.a0 + (to - b.a0) * (t / b.fade.max(1.0)).clamp(0.0, 1.0) as f32, tw(b.dx0, b.dx1, b.since, b.slide, now))
     }
