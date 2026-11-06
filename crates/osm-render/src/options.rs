@@ -315,6 +315,9 @@ impl Tree<'_> {
     fn field(&mut self, label: &str) { let l = self.l(label); self.push(Kind::Field, l, vec![label.into()]); }
 }
 
+/// shown only while the frame limiter is Unlimited (re-checked every update)
+const LIMITER_WARNING: &str = "Using unlimited frame limiter can lead to stutters. \"Optimal\" is recommended.";
+
 fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
     let map: HashMap<String, String> = loc.iter().map(|(k, v)| (k.clone(), v.replace("\\n", "\n"))).collect();
     let next: HashMap<String, String> = loc.windows(2).map(|w| (w[0].0.clone(), w[1].1.replace("\\n", "\n"))).collect();
@@ -349,7 +352,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
     t.sub("Options_Graphics_Renderer", &[], false);
     let o = vec![(t.l("Options_Graphics_FrameLimiter_VSync"), "VSync".into()), ("Power Saving".into(), "PowerSaving".into()), ("Optimal".into(), "Optimal".into()), (t.l("Options_Graphics_FrameLimiter_UnlimGreen"), "Unlimited".into())];
     t.drop("Options_Graphics_FrameLimiter", "FrameSync", "Optimal", o);
-    t.label("Using unlimited frame limiter can lead to stutters. \"Optimal\" is recommended.".into(), YELLOW, cfg.str("FrameSync") != Some("Unlimited"));
+    t.label(LIMITER_WARNING.into(), YELLOW, cfg.str("FrameSync") != Some("Unlimited"));
     t.check("Options_Graphics_FpsCounter", "FpsCounter", false);
     t.check("Options_CompatibilityMode", "CompatibilityContext", false);
     t.label(t.l("Options_CompatibilityModeWarning"), YELLOW, true);
@@ -837,6 +840,9 @@ impl Options {
             }
             if i.escape { if self.search.is_empty() { self.set_open(false, now) } else { self.search.clear() } }
         }
+        // stable re-checks the frame limiter warning every update and lays the panel out again when it changes
+        let unlimited = self.cfg.str("FrameSync") == Some("Unlimited");
+        if let Some(it) = self.items.iter_mut().find(|it| it.label == LIMITER_WARNING) { it.hidden = !unlimited }
         self.layout(h);
         // the Skin subsection is the item before the skin preview; same target as a sidebar jump
         if std::mem::take(&mut self.jump_skin) { if let Some(k) = self.items.iter().position(|it| matches!(it.kind, Kind::SkinPreview)) {
@@ -1417,6 +1423,24 @@ mod tests {
         step(&mut o, at, false);
         assert!(o.drop_hov.is_some());
         assert_eq!(o.hover, Some(d));
+    }
+
+    #[test]
+    fn limiter_warning_follows_the_frame_limiter() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut o = Options::new(&inst, &skin, &b);
+        let i = In { mouse: (0.0, 0.0), left: false, wheel: 0.0, typed: "", backspace: false, escape: false, left_key: false, right_key: false };
+        let hidden = |o: &Options| o.items.iter().find(|it| it.label == super::LIMITER_WARNING).unwrap().hidden;
+        o.set_open(true, 0.0);
+        for (v, want) in [("Unlimited", false), ("Optimal", true), ("VSync", true), ("Unlimited", false), ("PowerSaving", true)] {
+            o.cfg.set("FrameSync", v.into());
+            o.update(16.0, &i, (1280, 720));
+            assert_eq!(hidden(&o), want, "{v}");
+        }
     }
 
     /// A search with no results drops the typed character and tilts the box (±0.5 rad) about each sprite's top centre.
