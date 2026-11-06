@@ -1114,11 +1114,11 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let (mut back, mut fwd): (Vec<usize>, Vec<usize>) = (vec![], vec![]);
     m.set_permanent_info(ctx.opts.borrow().cfg.bool("PermanentSongInfo", false));
     let np = |t: &menu::Track| { let g = |k: &str| t.bm.metadata.get(k).cloned().unwrap_or_default(); format!("{} - {}", g("Artist"), g("Title")) };
-    // the intro runs on the music clock (stable starts circles! with the intro; the visualiser fades in/out with its build-up and the menu
-    // appears on the drop at 2558 ms): intro time 0 = song time 0, which the engine reaches after its start-up latency (and after decoding)
+    // the intro runs on wall time from the transition's start, like stable's scheduler (circles! is started at the same moment; any
+    // start-up latency of the music is not waited for)
     let start_transition = |engine: &mut Option<osm_audio::Engine>, m: &mut menu::Menu, track: &Option<menu::Track>, first_track_at: &mut Option<f64>, now: f64| {
         *engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), 0.0));
-        let start = now - if intro_start { engine.as_ref().map_or(0.0, |e| e.song_time()) } else { 0.0 };
+        let start = now;
         m.start_intro(start);
         if let Some(at) = first_track_at.as_mut() { *at = start + 2558.0 - 120.0 }
         if let Some(t) = track { m.now_playing(np(t), now) }
