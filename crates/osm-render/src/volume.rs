@@ -22,7 +22,8 @@ pub struct Taken { pub keys: bool, pub mouse: bool, /// the wheel changed the vo
 /// keys: (pressed this frame, auto-repeats) for Up, Down, Left, Right.
 #[derive(Default)]
 pub struct In { pub mouse: (f32, f32), pub buttons: i32, pub wheel: f32, pub alt: bool, pub keys: [(bool, usize); 4], pub size: (usize, usize), /// the Player is paused
-    pub paused: bool, /// actively playing with Left or Right bound as a play key: the arrows don't switch knobs
+    pub paused: bool, /// stable's Player.Playing: an active play (not paused, failed, in a break, ...); the knobs ignore the mouse then
+    pub playing: bool, /// actively playing with Left or Right bound as a play key: the arrows don't switch knobs
     pub arrows_play: bool }
 
 /// stable easing ids: 0 none, 1 out (quad), 25 out-elastic (osu!framework's table)
@@ -203,9 +204,9 @@ impl Volume {
                 }
             }
         }
-        // mouse (the bg sprites take input outside of play): hover selects, a click starts a vertical drag of that knob
+        // mouse (the bg sprites take input unless actively playing; a paused Player counts as not playing): hover selects, a click starts a vertical drag of that knob
         let left = i.buttons & 3 != 0;
-        if let Some(sp) = self.sp.as_ref().filter(|_| mode != Mode::Play) {
+        if let Some(sp) = self.sp.as_ref().filter(|_| !i.playing || i.paused) {
             let over = (0..3).find(|&k| { let ((cx, cy), r) = self.knobs[k].rect(i.size, &sp.bg, now); self.knobs[k].shown && (i.mouse.0 - cx).abs() <= r && (i.mouse.1 - cy).abs() <= r });
             if over.is_some() && over != self.hover { self.select(over.unwrap(), now) }
             self.hover = over;
