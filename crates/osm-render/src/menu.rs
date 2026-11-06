@@ -221,9 +221,9 @@ impl UserPanel {
 }
 
 /// Fade from `a0` to 1 (visible) or 0 (hidden) over `fade`, slide from `dx0` to `dx1` over `slide`; like pSprite's FadeIn/FadeOut
-/// and MoveTo, both start from wherever the button was when the change happened.
+/// and MoveTo, both start from wherever the button was when the change happened. The fade starts `lead` ms (one frame) early.
 #[derive(Clone, Copy, Default)]
-struct Btn { vis: bool, since: f64, fade: f64, slide: f64, a0: f32, dx0: f32, dx1: f32 }
+struct Btn { vis: bool, since: f64, fade: f64, lead: f64, slide: f64, a0: f32, dx0: f32, dx1: f32 }
 
 /// Button hover: HoverEffect = move to +20 x over 580 ms (OutElastic), HoverLost = back over 400 ms (OutCubic);
 /// both start from the current position (pSprite). The `-over` sprite copies those moves, FadeIn(30) on hover, FadeOut(500) on leave.
@@ -581,12 +581,13 @@ impl Menu {
     fn logo_x_at(&self, now: f64) -> f32 { tw(self.logo_x.0, self.logo_x.1, self.logo_x.2, self.logo_x.3, now) }
 
     fn show_tier(&mut self, now: f64, forward: bool, instant: bool) {
+        let lead = self.frame_ms.floor();
         for i in 0..self.btn.len() {
             let (a0, dx) = self.btn_vis(i, now);
             let on = self.sp.buttons[i].1 == self.tier;
             // the new tier snaps back and slides in; the others stop moving and fade out from where they are
-            if on && !self.idle { self.btn[i] = Btn { vis: true, since: now, fade: 80.0, slide: 200.0, a0, dx0: if forward { 15.0 } else { -30.0 }, dx1: 0.0 } }
-            else if !on { self.btn[i] = Btn { vis: false, since: now, fade: if instant { 0.0 } else { 160.0 }, slide: 0.0, a0, dx0: dx, dx1: dx } }
+            if on && !self.idle { self.btn[i] = Btn { vis: true, since: now, fade: 80.0, lead, slide: 200.0, a0, dx0: if forward { 15.0 } else { -30.0 }, dx1: 0.0 } }
+            else if !on { self.btn[i] = Btn { vis: false, since: now, fade: if instant { 0.0 } else { 160.0 }, lead, slide: 0.0, a0, dx0: dx, dx1: dx } }
         }
     }
 
@@ -601,14 +602,14 @@ impl Menu {
             for i in 0..self.btn.len() {
                 if !self.btn[i].vis { continue }
                 let (a0, dx0) = self.btn_vis(i, now);
-                self.btn[i] = Btn { vis: false, since: now, fade: 500.0, slide: 2000.0, a0, dx0, dx1: -100.0 };
+                self.btn[i] = Btn { vis: false, since: now, fade: 500.0, lead: self.frame_ms.floor(), slide: 2000.0, a0, dx0, dx1: -100.0 };
             }
         } else {
             self.logo_x = (x, -120.0, now, 400.0);
             for i in 0..self.btn.len() {
                 if self.sp.buttons[i].1 != self.tier { continue }
                 let a0 = self.btn_vis(i, now).0;
-                self.btn[i] = Btn { vis: true, since: now, fade: 350.0, slide: 400.0, a0, dx0: -100.0, dx1: 0.0 };
+                self.btn[i] = Btn { vis: true, since: now, fade: 350.0, lead: self.frame_ms.floor(), slide: 400.0, a0, dx0: -100.0, dx1: 0.0 };
             }
         }
     }
@@ -624,9 +625,10 @@ impl Menu {
     fn btn_vis(&self, i: usize, now: f64) -> (f32, f32) {
         let b = &self.btn[i];
         let t = now - b.since;
-        // shortcut: stable starts these fades one frame early (like the collapse does), port it if a recording shows the difference
         let to = if b.vis { 1.0 } else { 0.0 };
-        (b.a0 + (to - b.a0) * (t / b.fade.max(1.0)).clamp(0.0, 1.0) as f32, tw(b.dx0, b.dx1, b.since, b.slide, now))
+        // a zero-length fade sets the alpha at once
+        let p = if b.fade == 0.0 { 1.0 } else { ((t + b.lead) / (b.fade + b.lead)).clamp(0.0, 1.0) as f32 };
+        (b.a0 + (to - b.a0) * p, tw(b.dx0, b.dx1, b.since, b.slide, now))
     }
 
     /// The collapse first clears every affected sprite's transforms, so a running tier / idle slide or fade and a hover move/fade
@@ -1373,9 +1375,10 @@ mod tests {
         let (a0, dx0) = m.btn_vis(play, 100.0);
         assert!(a0 > 0.0 && a0 < 0.5);
         m.goto(Tier::Play, 100.0);
-        // FadeOut(160) starts from the half-faded-in alpha, and the slide-in stops where it was
+        // FadeOut(160) starts from the part-faded-in alpha, and the slide-in stops where it was
         let (a, dx) = m.btn_vis(play, 180.0);
-        assert!((a - a0 * 0.5).abs() < 1e-4 && dx == dx0, "{a} {dx}");
+        // (one 16 ms frame early: 96 of 176 ms)
+        assert!((a - a0 * (1.0 - 96.0 / 176.0)).abs() < 1e-4 && dx == dx0, "{a} {dx}");
     }
 
     #[test]
