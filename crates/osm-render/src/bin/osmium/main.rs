@@ -217,6 +217,7 @@ impl Ctx<'_> {
         {
             let (mx, my) = win.get_mouse_pos();
             let (w, h) = win.get_size();
+            // shortcut: in play stable reads the ruleset's mouse position, which may be the replay cursor while watching; this is the real mouse
             let x = if mode == volume::Mode::Play { Scene::screen_to_field(mx, my, w, h).0 / 512.0 } else { mx / w.max(1) as f32 };
             self.ui_pan.set((x - 0.5) * 0.4);
         }
