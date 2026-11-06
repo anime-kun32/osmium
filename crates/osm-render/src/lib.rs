@@ -53,7 +53,8 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     results: Vec<Option<(i32, i32)>>,
     /// per slider: time its head was hit
     head_hit: Vec<Option<i32>>,
-    mods: i32, span: (i32, i32), preempt: i32, radius: f32, stack_offset: f32, windows: (i32, i32, i32),
+    mods: i32, span: (i32, i32), preempt: i32, radius: f32, /// stable's CS size factor (`difficulty::cs_scale`)
+    cs_scale: f64, stack_offset: f32, windows: (i32, i32, i32),
     /// kiai sections [on, off) from the effective timing point (effect bit 1)
     kiai: Vec<(i32, i32)>,
     /// beat events inside kiai: (time, flash length `beatLength * 0.75 * 100 / rate`),
@@ -175,7 +176,7 @@ impl Scene {
         let (results, head_hit, spins) = derive(objs.len(), &judged);
         let span = (objs.first().map_or(0, |o| o.start), objs.iter().map(|o| o.end).max().unwrap_or(0));
         let (kiai, kiai_beats) = kiai_timeline(bm, mods, span.1);
-        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, radius: df.circle_radius as f32, stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, lead_in: -skip::song_start(bm, df.preempt, 0), layers: (1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
+        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, radius: df.circle_radius as f32, cs_scale: difficulty::cs_scale(d("CircleSize", 5.0), mods), stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, lead_in: -skip::song_start(bm, df.preempt, 0), layers: (1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
             // countdown on when the key is missing (stable's default)
             warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, hidden_first_approach: true,
             overlay_above: match bm.general.get("OverlayPosition").map(|v| v.trim().to_ascii_lowercase()).as_deref() { Some("above" | "2") => Some(true), Some("below" | "1") => Some(false), _ => None },

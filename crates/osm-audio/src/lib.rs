@@ -8,6 +8,7 @@ use osm_beatmap::{judge::{self, Event, Judged, Part}, slider::SliderInfo, Beatma
 use std::{cell::RefCell, collections::HashMap, io::Write, path::{Path, PathBuf}, sync::Arc};
 
 pub mod engine;
+mod stretch;
 pub use engine::{Engine, Mixer, Music};
 
 pub const RATE: usize = 44100;
@@ -339,6 +340,31 @@ pub fn live_loops(bm: &Beatmap, bank: &Bank, open_follow: &[(usize, i32)], spin:
     v
 }
 
+/// Nightcore's drum track over the music: on every half beat of the active timing point a kick (every two beats, with a cymbal
+/// `nightcore-finish` every four bars unless the first bar line is omitted), a clap between them and hats on the other half beats
+/// (only when the slider tick rate is even).
+pub struct NightcoreBeat { last: i32, hats: bool }
+
+impl NightcoreBeat {
+    pub fn new(bm: &Beatmap) -> Self { Self { last: -1, hats: bm.difficulty.get("SliderTickRate").copied().unwrap_or(1.0) % 2.0 == 0.0 } }
+
+    /// The samples due at play time `t` (each frame; nothing while the half beat is unchanged).
+    pub fn update(&mut self, bm: &Beatmap, t: i32) -> &'static [&'static str] {
+        // the active timing point: the last uninherited one up to 5 ms ahead, else the first control point
+        let Some(tp) = bm.timing_points.iter().rev().find(|p| p.uninherited && p.time <= (t + 5) as f64).or(bm.timing_points.first()) else { return &[] };
+        if tp.beat_length <= 0.0 || (t as f64) < tp.time { return &[] }
+        let half = ((t as f64 - tp.time) * 2.0 / tp.beat_length) as i32;
+        if half == self.last { return &[] }
+        self.last = half;
+        let meter = tp.meter;
+        if half % (8 * meter) == 0 {
+            if half > 0 || tp.effects & 8 == 0 { &["nightcore-kick", "nightcore-finish"] } else { &["nightcore-kick"] }
+        } else {
+            match half % meter % 4 { 0 => &["nightcore-kick"], 2 => &["nightcore-clap"], _ if self.hats => &["nightcore-hat"], _ => &[] }
+        }
+    }
+}
+
 /// Interleaved stereo f32 at 44.1 kHz for song time [from_ms, to_ms).
 pub fn render(mix: &Mix, from_ms: f64, to_ms: f64) -> Vec<f32> {
     let n = ((to_ms - from_ms).max(0.0) / 1000.0 * RATE as f64) as usize;
@@ -380,6 +406,20 @@ pub fn write_f32le(path: impl AsRef<Path>, pcm: &[f32]) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nightcore_beat_pattern() {
+        let bm = osm_beatmap::parse("osu file format v14\n[Difficulty]\nSliderTickRate:2\n[TimingPoints]\n1000,500,4,1,0,100,1,0\n");
+        let mut nc = NightcoreBeat::new(&bm);
+        assert!(nc.update(&bm, 999).is_empty());
+        let at = |nc: &mut NightcoreBeat, t| nc.update(&bm, t).to_vec();
+        assert_eq!(at(&mut nc, 1000), ["nightcore-kick", "nightcore-finish"]);
+        assert!(at(&mut nc, 1100).is_empty());
+        assert_eq!(at(&mut nc, 1250), ["nightcore-hat"]);
+        assert_eq!(at(&mut nc, 1500), ["nightcore-clap"]);
+        assert_eq!(at(&mut nc, 2000), ["nightcore-kick"]);
+        assert_eq!(at(&mut nc, 1000 + 16 * 500), ["nightcore-kick", "nightcore-finish"]);
+    }
+
     use super::*;
 
     fn wav(rate: u32, ch: u16, samples: &[i16]) -> Vec<u8> {

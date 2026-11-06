@@ -305,7 +305,8 @@ impl Ctx<'_> {
         let k = |c| if took { (false, 0) } else { (win.is_key_pressed(c), win.key_repeats(c)) };
         let kx = |n| if took { (false, 0) } else { win.xna_hits(n) };
         let i = volume::In { mouse: mouse, buttons: if took { 0 } else { win.mouse_buttons() }, wheel: if took { 0.0 } else { win.wheel() }, alt: win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight),
-            keys: [kx(o.binds.key(VOLUME_UP)), kx(o.binds.key(VOLUME_DOWN)), k(Key::ArrowLeft), k(Key::ArrowRight)], size: win.get_size(), paused: self.paused.get() };
+            keys: [kx(o.binds.key(VOLUME_UP)), kx(o.binds.key(VOLUME_DOWN)), k(Key::ArrowLeft), k(Key::ArrowRight)], size: win.get_size(), paused: self.paused.get(),
+            arrows_play: self.playing.get() && [OSM_LEFT, OSM_RIGHT].iter().any(|&b| matches!(o.binds.key(b), "Left" | "Right")) };
         let (ticks, taken) = vol.update(now, mode, &i);
         if let Some(&p) = ticks.last() { pitched("sliderbar", p) }
         volume::Taken { keys: taken.keys || took || exiting, mouse: taken.mouse || took || exiting, wheel: taken.wheel || took || exiting }
@@ -1473,7 +1474,8 @@ fn beatmap_option(ctx: &Ctx, sel: &mut osm_render::select::SongSelect, id: &str,
 /// stable's fail animation clock: each 60 Hz tick while the BASS frequency is above 101 it is applied to the music
 /// and lowered by 300 (pitch and speed drop together); then the fail menu opens. It starts from the file's own frequency (`initial`),
 /// so 48 kHz files fail ~9 % slower than 44.1 kHz ones. `rate` = music speed since the tick at wall ms `last`, when the song time was `song`.
-struct Fail { freq: f64, initial: f64, rate: f64, ticks: u32, last: f64, song: f64, /// wall ms of the fail
+/// The tempo (DT / HT) stays while the frequency drops; NC's raised frequency is replaced by the file's at the first tick.
+struct Fail { freq: f64, initial: f64, tempo: f64, rate: f64, ticks: u32, last: f64, song: f64, /// wall ms of the fail
     t0: f64 }
 
 impl Fail {
@@ -1487,8 +1489,8 @@ impl Fail {
             let at = if self.ticks == 0 { now } else { self.last + Self::TICK };
             if self.freq <= 101.0 { return true }
             (self.song, self.last) = (self.song_at(at), at);
-            self.rate = self.freq / self.initial;
-            engine.music_rate(self.rate);
+            engine.music_rate(self.freq / self.initial);
+            self.rate = self.tempo * self.freq / self.initial;
             self.freq -= 300.0;
             self.ticks += 1;
         }
@@ -1767,7 +1769,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         (v4 + (local + online) as f64 - ctx.opts.borrow().cfg.num("Offset", 0.0) * rate).trunc()
     };
     // music engine started at song time `at` / its song time now
-    let start_music = |m: Option<Arc<osm_audio::Music>>, at: f64| osm_audio::Engine::start(m, at + clock_offset);
+    // DT / HT change the tempo (pitch kept, stable's BASS_FX tempo stream), NC the channel frequency (pitch up)
+    let (tempo, freq) = if mods & osm_render::modselect::NC != 0 { (1.0, 1.5) } else if mods & osm_render::modselect::DT != 0 { (1.5, 1.0) } else if mods & osm_render::modselect::HT != 0 { (0.75, 1.0) } else { (1.0, 1.0) };
+    let start_music = |m: Option<Arc<osm_audio::Music>>, at: f64| osm_audio::Engine::start_with_speed(m, at + clock_offset, tempo, freq);
     let music_time = |e: &osm_audio::Engine| e.song_time().round_ties_even() - clock_offset;
     let mut engine = start_music(None, song_start);
     // pause menu: its sounds and `pause-loop` go through their own stream (the music engine is stopped while paused)
@@ -1780,6 +1784,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut retry_last = f64::NAN;
     // live cursor while paused (window px, wall ms), last frame's buttons for click edges
     let (mut hist, mut prev_buttons): (Vec<Input>, i32) = (vec![], 0);
+    // Nightcore's drum track (samples decoded now, not at their first beat)
+    let mut nightcore = (mods & osm_render::modselect::NC != 0).then(|| { bank.preload(&["nightcore-kick", "nightcore-finish", "nightcore-clap", "nightcore-hat"]); osm_audio::NightcoreBeat::new(&bm) });
     let mut sched = osm_audio::Scheduler::new(&bm);
     sched.cinema = cinema;
     // OSM_PLAY_AUTO=1: perfect-play inputs instead of the mouse (smoke test / demo); a replay's recorded inputs likewise
@@ -2086,6 +2092,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 if let Some(s) = ctx.bank.named(name).filter(|_| t - at < 400) { sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
         }
+        if let Some(nc) = nightcore.as_mut().filter(|_| started) {
+            engine.hits(nc.update(&bm, t).iter().filter_map(|n| bank.named(n)).map(|s| osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }).collect());
+        }
         if !done && t >= session.t_start {
             session.advance_to(t + 1);
             engine.hits(sched.poll(&bm, &bank, session.events()));
@@ -2145,7 +2154,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // Slider / spinner loops stop, `failsound` (on the sfx stream so the menu's music stop does not cut it)
             if session.failed().is_some() && fail.is_none() {
                 let hz = music.as_ref().map_or(44100.0, |m| m.native_hz() as f64);
-                fail = Some(Fail { freq: hz, initial: hz, rate: 1.0, ticks: 0, last: now, song: music_time(&engine).max(floor), t0: now });
+                fail = Some(Fail { freq: hz, initial: hz, tempo, rate: tempo * freq, ticks: 0, last: now, song: music_time(&engine).max(floor), t0: now });
                 engine.loops(vec![]);
                 if let Some(s) = bank.named("failsound") { sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }

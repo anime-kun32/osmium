@@ -1,7 +1,7 @@
 //! Real-time output through cpal (WASAPI / CoreAudio / PipeWire, else ALSA): the device's callback pulls the mixer's 44.1 kHz stereo, resampled to the
 //! device format when needed. The game clock is the wall clock minus the measured output lag (the callback's playback timestamp, smoothed),
 //! so what is seen matches what is heard; `OSM_AUDIO_LATENCY` (ms) forces a fixed lag instead.
-use crate::{gain, Hit, LoopSpec, Sample, EFFECT, MUSIC, RATE};
+use crate::{gain, stretch::Stretch, Hit, LoopSpec, Sample, EFFECT, MUSIC, RATE};
 use std::{collections::HashMap, io::{BufRead, Read}, path::Path, process::{Command, Stdio}, sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}, mpsc, Arc, RwLock, Weak}, thread, time::Instant};
 
 /// mixer frames rendered at a time: a hit sound starts after what is already rendered, so this bounds its extra delay (1.5 ms)
@@ -13,14 +13,24 @@ struct LoopVoice { s: Arc<Sample>, vol: f32, rate: f32, phase: f64 }
 pub struct Mixer {
     music: Option<Arc<Music>>,
     pub music_vol: f32,
-    /// music frame (fractional) of the next output frame, and music frames per output frame (BASS's channel frequency / 44.1 kHz)
+    /// music frame (fractional) of the next output frame, and music frames per output frame (BASS's channel frequency / 44.1 kHz);
+    /// with a tempo change the frames are the stretched stream's
     mpos: f64, rate: f64,
+    /// the tempo stream (DT / HT) the music is read through
+    stretch: Option<Stretch>,
     voices: Vec<Voice>,
     loops: HashMap<(usize, u8), LoopVoice>,
 }
 
 impl Mixer {
-    pub fn new(music: Option<Arc<Music>>, song_ms0: f64) -> Self { Self { music, music_vol: 1.0, mpos: (song_ms0 * RATE as f64 / 1000.0).floor(), rate: 1.0, voices: vec![], loops: HashMap::new() } }
+    pub fn new(music: Option<Arc<Music>>, song_ms0: f64) -> Self { Self::with_speed(music, song_ms0, 1.0, 1.0) }
+
+    /// `tempo`: speed without pitch change (BASS_FX tempo: DT 1.5, HT 0.75); `freq`: speed with pitch (the channel frequency: NC 1.5).
+    pub fn with_speed(music: Option<Arc<Music>>, song_ms0: f64, tempo: f64, freq: f64) -> Self {
+        let first = (song_ms0 * RATE as f64 / 1000.0).floor();
+        let stretch = (tempo != 1.0).then(|| Stretch::new(tempo, first as i64));
+        Self { music, music_vol: 1.0, mpos: if stretch.is_some() { 0.0 } else { first }, rate: freq, stretch, voices: vec![], loops: HashMap::new() }
+    }
 
     /// Starts at the next rendered frame.
     pub fn play(&mut self, h: &Hit) {
@@ -43,11 +53,13 @@ impl Mixer {
         let n = out.len() / 2;
         let (mg, eg) = (self.music_vol * gain(MUSIC), gain(EFFECT));
         if let Some(m) = &self.music {
-            if self.rate == 1.0 && self.mpos.fract() == 0.0 { m.read(self.mpos as i64, out) } else {
+            let stretch = &mut self.stretch;
+            let mut read = |first: i64, buf: &mut [f32]| match stretch { Some(s) => s.read(m, first, buf), None => m.read(first, buf) };
+            if self.rate == 1.0 && self.mpos.fract() == 0.0 { read(self.mpos as i64, out) } else {
                 // linear interpolation between the music frames around each output frame
                 let i0 = self.mpos.floor();
                 let mut src = vec![0.0; ((n as f64 * self.rate).ceil() as usize + 2) * 2];
-                m.read(i0 as i64, &mut src);
+                read(i0 as i64, &mut src);
                 for i in 0..n {
                     let p = self.mpos - i0 + i as f64 * self.rate;
                     let (a, f) = (p as usize, p.fract() as f32);
@@ -85,6 +97,8 @@ pub struct Engine {
     keep: Option<mpsc::Sender<()>>,
     t0: Instant,
     song_start: f64,
+    /// song ms per output ms (tempo × frequency)
+    speed: f64,
     /// f64 bits: ms the audible output trails the wall clock (set by the device callback; NaN until its first measurement)
     lag_ms: Arc<AtomicU64>,
     /// f64 bits: the last `song_time` handed out (it never goes back)
@@ -174,7 +188,10 @@ fn open_stream(mixer: Mixer, rx: mpsc::Receiver<Cmd>, t0: Instant, (lag, measure
 
 impl Engine {
     /// `song_start`: song time (ms) the game begins at (may be negative: silence until the music's 0). Without an output device it runs silent.
-    pub fn start(music: Option<Arc<Music>>, song_start: f64) -> Self {
+    pub fn start(music: Option<Arc<Music>>, song_start: f64) -> Self { Self::start_with_speed(music, song_start, 1.0, 1.0) }
+
+    /// `start` with the music sped up: `tempo` keeps the pitch (DT / HT), `freq` raises it (NC); `song_time` runs at tempo × freq.
+    pub fn start_with_speed(music: Option<Arc<Music>>, song_start: f64, tempo: f64, freq: f64) -> Self {
         let (tx, rx) = mpsc::channel::<Cmd>();
         let (keep, keep_rx) = mpsc::channel::<()>();
         let t0 = Instant::now();
@@ -182,12 +199,12 @@ impl Engine {
         let lag_ms = Arc::new(AtomicU64::new(fixed.unwrap_or(f64::NAN).to_bits()));
         let lag = (lag_ms.clone(), fixed.is_none());
         // the stream lives on its own thread (not every backend's stream is Send) until the engine is dropped
-        thread::spawn(move || match open_stream(Mixer::new(music, song_start), rx, t0, lag.clone()) {
+        thread::spawn(move || match open_stream(Mixer::with_speed(music, song_start, tempo, freq), rx, t0, lag.clone()) {
             Some(s) => { let _ = keep_rx.recv(); drop(s) }
             // no device: the wall clock alone
             None => { let _ = lag.0.compare_exchange(f64::NAN.to_bits(), 0f64.to_bits(), Ordering::Relaxed, Ordering::Relaxed); }
         });
-        Self { tx, keep: Some(keep), t0, song_start, lag_ms, last: AtomicU64::new(f64::NEG_INFINITY.to_bits()) }
+        Self { tx, keep: Some(keep), t0, song_start, speed: tempo * freq, lag_ms, last: AtomicU64::new(f64::NEG_INFINITY.to_bits()) }
     }
 
     /// Song time (ms) matching what is audible right now (starts the output lag below `song_start`).
@@ -195,7 +212,7 @@ impl Engine {
     /// below the wall clock by the output delay), and never going back, so a (re)start holds the clock instead of rewinding it.
     pub fn song_time(&self) -> f64 {
         let lag = f64::from_bits(self.lag_ms.load(Ordering::Relaxed));
-        let raw = if lag.is_nan() { self.song_start } else { self.song_start + self.t0.elapsed().as_secs_f64() * 1000.0 - lag };
+        let raw = if lag.is_nan() { self.song_start } else { self.song_start + (self.t0.elapsed().as_secs_f64() * 1000.0 - lag) * self.speed };
         let t = raw.max(f64::from_bits(self.last.load(Ordering::Relaxed)));
         self.last.store(t.to_bits(), Ordering::Relaxed);
         t
@@ -207,7 +224,8 @@ impl Engine {
     pub fn music_volume(&self, v: f32) { let _ = self.tx.send(Cmd::MusicVolume(v)); }
     /// Silence the music.
     pub fn drop_music(&self) { let _ = self.tx.send(Cmd::DropMusic); }
-    /// Music playback speed (and pitch), like setting BASS's channel frequency; `song_time` does not follow it (the caller keeps its own clock).
+    /// Music playback speed (and pitch) relative to the file's, like setting BASS's channel frequency (it replaces the start's `freq`, the
+    /// tempo stays); `song_time` does not follow it (the caller keeps its own clock).
     pub fn music_rate(&self, r: f64) { let _ = self.tx.send(Cmd::MusicRate(r)); }
     /// Pauses / resumes everything (music, sounds, loops) in place, like pausing the BASS channel: `song_time` stands still meanwhile.
     pub fn pause(&self, paused: bool) { let _ = self.tx.send(Cmd::Pause(paused)); }

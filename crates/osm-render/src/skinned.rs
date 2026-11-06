@@ -849,8 +849,9 @@ impl Scene {
                     let k = pass_of(p);
                     let (a, sc) = tick_anim(k == 0, sl.start, sl.start + (span * k as f32) as i32, p, self.preempt, t);
                     let q = sl.position_at(p);
-                    // ticks within a circle radius of the head or the curve's end still score but get no sprite
-                    let near = |e: (f32, f32)| (q.0 - e.0).powi(2) + (q.1 - e.1).powi(2) < self.radius * self.radius;
+                    // ticks within a circle radius (stable's, from the window height) of the head or the curve's end still score but get no sprite
+                    let hr = osm_beatmap::difficulty::hit_object_radius(self.cs_scale, h as u32);
+                    let near = |e: (f32, f32)| (q.0 - e.0).powi(2) + (q.1 - e.1).powi(2) < hr * hr;
                     if near(sl.path[0]) || near(sl.path[sl.path.len() - 1]) { continue }
                     let (tx, ty) = at(q.0 + off, q.1 + off);
                     // Hidden: ticks fade out over the last second before the tick

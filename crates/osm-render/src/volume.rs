@@ -22,7 +22,8 @@ pub struct Taken { pub keys: bool, pub mouse: bool, /// the wheel changed the vo
 /// keys: (pressed this frame, auto-repeats) for Up, Down, Left, Right.
 #[derive(Default)]
 pub struct In { pub mouse: (f32, f32), pub buttons: i32, pub wheel: f32, pub alt: bool, pub keys: [(bool, usize); 4], pub size: (usize, usize), /// the Player is paused
-    pub paused: bool }
+    pub paused: bool, /// actively playing with Left or Right bound as a play key: the arrows don't switch knobs
+    pub arrows_play: bool }
 
 /// stable easing ids: 0 none, 1 out (quad), 25 out-elastic (osu!framework's table)
 fn ease(e: u8, x: f32) -> f32 {
@@ -191,10 +192,11 @@ impl Volume {
                 let mut acts = pressed as usize;
                 if pressed { self.rep = 0 }
                 for _ in 0..reps { self.rep += 1; if self.rep >= 4 { acts += 1 } }
-                if pressed || reps > 0 { if k < 2 { taken.keys = true } else if self.knobs[MAS].shown { taken.keys = true } }
+                if pressed || reps > 0 { if k < 2 { taken.keys = true } else if self.knobs[MAS].shown && !i.arrows_play { taken.keys = true } }
                 for _ in 0..acts {
                     match k {
                         0 | 1 => { self.step(if k == 0 { 5 } else { -5 }, now, mode, i.alt, &mut ticks); }
+                        _ if i.arrows_play => {}
                         _ if self.knobs[MAS].shown => { let n = self.knobs.len(); self.select((self.cur + if k == 2 { n - 1 } else { 1 }) % n, now) }
                         _ => {}
                     }
