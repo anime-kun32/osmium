@@ -5,7 +5,7 @@
 use super::*;
 use crate::{draw::{Canvas, Cmd}, hitcircle, slider_body};
 use std::sync::Arc;
-use osm_beatmap::judge;
+use osm_beatmap::{judge, random::Random};
 use osm_assets::{Image, SkinLookup};
 
 /// New-style spinner art: the skin must provide all of it.
@@ -159,17 +159,27 @@ pub fn judgement_glow_frame(dt: i32) -> (f32, f32) {
 }
 
 /// Judgement particle burst (with count 150, distance 70, gravity 0; `sh_Particle_vs`) `age` ms after the hit: per particle
-/// (dx, dy, alpha) in texels of the particle sprite. Particle i lives T = rand[400, 1200) ms and moves rand(0, 70) texels in a random direction:
-/// offset = dir * clamp((age + 100) / (T + 100)), alpha = 1 - clamp(age / T). Stable's RNG is replaced by a hash of the hit time.
-pub fn particle_burst(seed: u32, age: i32) -> impl Iterator<Item = (f32, f32, f32)> {
-    (0..150u32).filter_map(move |i| {
-        let r = |k: u32| rnd(seed ^ (i * 3 + k).wrapping_mul(0x85EB_CA6B));
-        let life = 400.0 + (r(0) * 800.0).floor();
-        let (ang, d) = (r(1) * std::f32::consts::TAU, r(2) * 70.0);
+/// (dx, dy, alpha) in texels of the particle sprite. Particle i lives T ms and moves its distance in its direction (`particle_draws`):
+/// offset = dir * clamp((age + 100) / (T + 100)), alpha = 1 - clamp(age / T).
+pub fn particle_burst(d: &[f32], age: i32) -> impl Iterator<Item = (f32, f32, f32)> + '_ {
+    d.chunks_exact(4).filter_map(move |p| {
+        let (life, cos, sin, dist) = (p[0], p[1], p[2], p[3]);
         let a = 1.0 - (age as f32 / life).clamp(0.0, 1.0);
         let f = ((age as f32 + 100.0) / (life + 100.0)).clamp(0.0, 1.0);
-        (a > 0.0).then(|| (ang.cos() * d * f, ang.sin() * d * f, a))
+        (a > 0.0).then(|| (cos * dist * f, sin * dist * f, a))
     })
+}
+
+/// A burst's draws, stable's order per particle: life `Next(Duration / 3, Duration)` = [400, 1200), angle `NextDouble(2π)`,
+/// distance `NextDouble(70)`. Stored as (life, cos, sin, distance).
+pub fn particle_draws(r: &mut Random) -> Vec<f32> {
+    let mut v = Vec::with_capacity(600);
+    for _ in 0..150 {
+        let life = r.next_range(400, 1200) as f32;
+        let ang = r.next_double() * std::f64::consts::TAU;
+        v.extend([life, ang.cos() as f32, ang.sin() as f32, (r.next_double() * 70.0) as f32]);
+    }
+    v
 }
 
 /// Ease-out quad (stable easing type 1) and ease-in quad (type 2).
@@ -195,7 +205,7 @@ fn hud_tween(hb: Option<(i32, i32)>, t: i32, dur: f32, hide: fn(f32) -> f32, sho
 }
 
 /// Miss popup (`hit0`, single frame) `dt` ms after the miss: (alpha, scale, rotation): fade in 120, scale 2->1 over 120,
-/// rotation 0->r over 120 then r->2r (ease-in) until 1100, fade out [500,1100]. `r` is rand(-0.15, 0.15) in stable; here a deterministic hash of the miss time.
+/// rotation 0->r over 120 then r->2r (ease-in) until 1100, fade out [500,1100]. `r` is `NextSingle(-0.15, 0.15)` drawn at the miss.
 pub fn miss_frame(dt: i32, r: f32) -> (f32, f32, f32) {
     let lerp = |a: f32, b: f32, t0: i32, t1: i32| a + (b - a) * ((dt - t0) as f32 / (t1 - t0) as f32).clamp(0.0, 1.0);
     let alpha = if dt < 500 { lerp(0.0, 1.0, 0, 120) } else { lerp(1.0, 0.0, 500, 1100) };
@@ -203,9 +213,25 @@ pub fn miss_frame(dt: i32, r: f32) -> (f32, f32, f32) {
     (alpha, lerp(2.0, 1.0, 0, 120), rot)
 }
 
-/// Pseudo-random in [0, 1) from a seed (stands in for stable's RNG so frames stay a pure function of time).
-/// shortcut: hashes, not stable's shared generator (`osm_beatmap::random`); switch when these effects keep their draws from spawn time.
-fn rnd(seed: u32) -> f32 { let x = seed.wrapping_mul(0x9E37_79B9) ^ (seed >> 15); (x.wrapping_mul(2654435761) >> 8) as f32 / (1u32 << 24) as f32 }
+/// The play's random effects that stable spawns with RNG draws.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Fx { Particles, Fountain, Smoke, Miss, FailSpin }
+
+/// Stable's RNG draws for each effect instance, taken from the shared generator the first frame the instance shows (≈ when stable
+/// spawns it) and kept for the play, so redrawing a frame repeats it.
+/// (Locked: offline rendering draws frames on several threads.)
+#[derive(Default)]
+pub struct Draws { values: std::sync::Mutex<std::collections::HashMap<(Fx, u64), Arc<[f32]>>>, combos: std::sync::Mutex<std::collections::HashMap<u64, Arc<ComboDraws>>> }
+
+impl Draws {
+    pub fn get(&self, fx: Fx, key: u64, draw: impl FnOnce(&mut Random) -> Vec<f32>) -> Arc<[f32]> {
+        let mut v = self.values.lock().unwrap_or_else(|e| e.into_inner());
+        v.entry((fx, key)).or_insert_with(|| draw(&mut osm_beatmap::random::shared()).into()).clone()
+    }
+    fn combo(&self, key: u64, draw: impl FnOnce() -> ComboDraws) -> Arc<ComboDraws> {
+        self.combos.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert_with(|| Arc::new(draw())).clone()
+    }
+}
 
 /// Hit lighting (`lighting`, HitLighting option, default on) `dt` ms after a hit: (alpha, scale).
 /// Scale 0.8 -> peak (ease out) over d, then -> 2.2 until 1400; fade 1 -> 0 over 1400. In kiai (and not "MyPcSucks") d = 300, peak 2.0, else 600 / 1.85.
@@ -218,55 +244,85 @@ pub fn hit_lighting_frame(dt: i32, kiai: bool, new_style: bool) -> (f32, f32) {
 }
 
 /// One kiai-start fountain star: star `i` (0..50) of side `right` starts at `s + 10i`, lives
-/// rand(300,1000) ms; scale 1 -> rand(1, 2.8), fade 1 -> 0, rotation rand(-2,2) -> rand(-2,2), all ease out. Launched from (30, 490) / (W-30, 490)
-/// (virtual) at (±rand(300,450), rand(-800,-700)) px/s; physics (gravity 60) adds 8·(1+60/100) px/s per 16.67 ms frame = 768 px/s².
+/// its life; scale 1 -> its scale, fade 1 -> 0, rotation r0 -> r1, all ease out (the pair shares these). Launched from (30, 490) / (W-30, 490)
+/// (virtual) at its velocity in px/s; physics (gravity 60) adds 8·(1+60/100) px/s per 16.67 ms frame = 768 px/s². `d`: `fountain_draws`.
 /// Returns (x, y, scale, alpha, rotation) in virtual units at `t`, None outside its life.
-pub fn star_frame(s: i32, right: bool, i: i32, vw: f32, t: i32) -> Option<(f32, f32, f32, f32, f32)> {
+pub fn star_frame(d: &[f32], s: i32, right: bool, i: i32, vw: f32, t: i32) -> Option<(f32, f32, f32, f32, f32)> {
+    let p = &d[i as usize * 8..i as usize * 8 + 8];
     let st = s + i * 10;
-    let r = |k: u32| rnd((s as u32) ^ ((right as u32) << 30 | (i as u32) << 8 | k).wrapping_mul(0x85EB_CA6B));
-    let en = st + 300 + (r(0) * 700.0) as i32;
+    let en = st + p[0] as i32;
     if t < st || t >= en { return None }
     let e = ease_out((t - st) as f32 / (en - st) as f32);
     let tau = (t - st) as f32 / 1000.0;
-    let vx = 300.0 + (r(1) * 150.0).floor();
-    let (x0, vx) = if right { (vw - 30.0, -vx) } else { (30.0, vx) };
-    let vy = -800.0 + (r(2) * 100.0).floor();
-    let (r0, r1) = (r(4) * 4.0 - 2.0, r(5) * 4.0 - 2.0);
-    Some((x0 + vx * tau, 490.0 + vy * tau + 384.0 * tau * tau, 1.0 + r(3) * 1.8 * e, 1.0 - e, r0 + (r1 - r0) * e))
+    let (x0, vx, vy) = if right { (vw - 30.0, p[6], p[7]) } else { (30.0, p[4], p[5]) };
+    Some((x0 + vx * tau, 490.0 + vy * tau + 384.0 * tau * tau, 1.0 + (p[1] - 1.0) * e, 1.0 - e, p[2] + (p[3] - p[2]) * e))
+}
+
+/// The fountain's draws (`Ruleset.KiaiFountain` order), per pair: life `Next(300, 1000)`, scale `NextSingle(1, 2.8)`, rotation
+/// `NextSingle(-2, 2)` ×2, left velocity `Next(300, 450)`, `Next(-800, -700)`, right `Next(-450, -300)`, `Next(-800, -700)`.
+/// shortcut: MyPcSucks (scale up to 2.1) is not wired into the scene; add it with the option.
+pub fn fountain_draws(r: &mut Random) -> Vec<f32> {
+    let mut v = Vec::with_capacity(400);
+    for _ in 0..50 {
+        let life = r.next_range(300, 1000) as f32;
+        let (sc, r0, r1) = (r.next_single(1.0, 2.8), r.next_single(-2.0, 2.0), r.next_single(-2.0, 2.0));
+        let (lx, ly) = (r.next_range(300, 450) as f32, r.next_range(-800, -700) as f32);
+        let (rx, ry) = (r.next_range(-450, -300) as f32, r.next_range(-800, -700) as f32);
+        v.extend([life, sc, r0, r1, lx, ly, rx, ry]);
+    }
+    v
 }
 
 /// Combo-burst sprite `dt` ms after the burst at `s`, `bw` its width (virtual): BottomLeft at y 480, from
 /// a coin flip either sliding in from the left edge (−bw → 0) or, flipped, from the right (vw → vw − bw), over 700 ms ease out; fade 1 -> 0 over
-/// [200, 1200] ease in. Returns (left x, alpha, flipped), None after its life.
-pub fn burst_frame(s: i32, dt: i32, bw: f32, vw: f32) -> Option<(f32, f32, bool)> {
+/// [200, 1200] ease in. `right`: the burst's coin flip (`ComboDraws`). Returns (left x, alpha, flipped), None after its life.
+pub fn burst_frame(right: bool, dt: i32, bw: f32, vw: f32) -> Option<(f32, f32, bool)> {
     if !(0..1200).contains(&dt) { return None }
-    let right = rnd(s as u32 ^ 0x5bd1_e995) > 0.5;
     let e = ease_out(dt as f32 / 700.0);
     let x = if right { vw - bw * e } else { -bw * (1.0 - e) };
     let f = ((dt - 200) as f32 / 1000.0).clamp(0.0, 1.0);
     Some((x, 1.0 - f * f, right))
 }
 
-/// The burst's `star2` particles: min(16, combo / 6) stars; from a coin flip (both from combo 100) they start
-/// at (−10, rand(0,480)) moving (rand(100,500), rand(−120,0)) px/s, scale 1 -> rand(1,3), and/or at (vw+10, rand(0,480)) moving (rand(−500,−100),
-/// rand(−120,0)), scale 1 -> rand(1,2.5); life rand(300,1000), fade 1 -> 0, rotation rand(−2,2) -> rand(−2,2), all ease out; field 6, depth 0.05.
+/// The burst's `star2` particles: min(16, combo / 6) stars; from the stars' coin flip (both from combo 100) they start
+/// at (−10, y) moving (vx ∈ [100, 500), vy ∈ [−120, 0)) px/s, scale 1 -> [1, 3), and/or at (vw+10, y) moving ([−500, −100), [−120, 0)),
+/// scale 1 -> [1, 2.5); life [300, 1000) shared by the pair, fade 1 -> 0, rotation r0 -> r1, all ease out; field 6, depth 0.05.
 /// Physics without gravity: vy += 8 px/s per 60 Hz frame = 480 px/s². (x, y, scale, alpha, rotation) in virtual units.
-pub fn burst_stars(s: i32, combo: i32, vw: f32, t: i32) -> impl Iterator<Item = (f32, f32, f32, f32, f32)> {
-    let left = rnd(s as u32 ^ 0x2545_f491) > 0.5 || combo >= 100;
-    let right = rnd(s as u32 ^ 0x2545_f491) <= 0.5 || combo >= 100;
-    (0..combo.min(96) / 6).flat_map(move |i| [(false, left), (true, right)].into_iter().filter(|p| p.1).filter_map(move |(r, _)| {
-        let rr = |k: u32| rnd((s as u32) ^ ((r as u32) << 30 | (i as u32) << 8 | k).wrapping_mul(0xC2B2_AE35));
-        // one life per iteration, shared by both sides
-        let life = 300 + (rnd((s as u32) ^ ((i as u32) << 8).wrapping_mul(0xC2B2_AE35)) * 700.0) as i32;
+pub fn burst_stars<'a>(d: &'a ComboDraws, vw: f32, t: i32, s: i32) -> impl Iterator<Item = (f32, f32, f32, f32, f32)> + 'a {
+    d.stars.iter().filter_map(move |&(life, right, p)| {
         let dt = t - s;
-        if !(0..life).contains(&dt) { return None }
-        let e = ease_out(dt as f32 / life as f32);
+        if !(0..life as i32).contains(&dt) { return None }
+        let e = ease_out(dt as f32 / life);
+        let [y0, smax, r0, r1, vx, vy] = p;
         let tau = dt as f32 / 1000.0;
-        let (x0, vx, smax) = if r { (vw + 10.0, -500.0 + (rr(1) * 400.0).floor(), 1.0 + rr(3) * 1.5) } else { (-10.0, 100.0 + (rr(1) * 400.0).floor(), 1.0 + rr(3) * 2.0) };
-        let (y0, vy) = ((rr(2) * 480.0).floor(), -120.0 + (rr(4) * 120.0).floor());
-        let (r0, r1) = (rr(5) * 4.0 - 2.0, rr(6) * 4.0 - 2.0);
+        let x0 = if right { vw + 10.0 } else { -10.0 };
         Some((x0 + vx * tau, y0 + vy * tau + 240.0 * tau * tau, 1.0 + (smax - 1.0) * e, 1.0 - e, r0 + (r1 - r0) * e))
-    }))
+    })
+}
+
+/// A combo burst's draws in `Ruleset.ComboBurst` order: the sprite's side `NextDouble() > 0.5`, with skin.ini ComboBurstRandom the sprite
+/// `Next(0, count)`, then `comboBurstStars`: its own side flip, and per star pair a life `Next(300, 1000)`, then for each side shown
+/// y `Next(0, 480)`, scale `NextSingle(1, 3)` (right: 2.5), rotation `NextSingle(-2, 2)` ×2, velocity `Next(100, 500)` (right: −500..−100), `Next(-120, 0)`.
+pub struct ComboDraws { pub right: bool, pub pick: Option<usize>, pub stars: Vec<(f32, bool, [f32; 6])> }
+
+impl ComboDraws {
+    pub fn draw(r: &mut Random, combo: i32, random_sprite: Option<usize>) -> Self {
+        let right = r.next_double() > 0.5;
+        let pick = random_sprite.filter(|&n| n > 0).map(|n| r.next_range(0, n as i32) as usize);
+        let star_side = r.next_double();
+        let (left_on, right_on) = (star_side > 0.5 || combo >= 100, star_side <= 0.5 || combo >= 100);
+        let mut stars = vec![];
+        for _ in 0..(combo / 6).min(16) {
+            let life = r.next_range(300, 1000) as f32;
+            for (side, on, smax, vx) in [(false, left_on, 3.0, (100, 500)), (true, right_on, 2.5, (-500, -100))] {
+                if !on { continue }
+                let y = r.next_range(0, 480) as f32;
+                let (sc, r0, r1) = (r.next_single(1.0, smax), r.next_single(-2.0, 2.0), r.next_single(-2.0, 2.0));
+                stars.push((life, side, [y, sc, r0, r1, r.next_range(vx.0, vx.1) as f32, r.next_range(-120, 0) as f32]));
+            }
+        }
+        Self { right, pick, stars }
+    }
 }
 
 /// When a break [s, e] shows its section pass / fail: breaks over 2880 ms only, at
@@ -307,19 +363,16 @@ pub fn break_rank_frame(dt: i32, len: i32) -> (f32, f32, f32) {
 /// 50 / 100 / 300 for a hit result code (the `particle<N>` number).
 fn judgement_score(code: i32) -> i32 { match code { 256 | 257 => 50, 512..=514 => 100, _ => 300 } }
 
-/// Pseudo-random in [-0.15, 0.15] from an event time.
-fn miss_rot(t: i32) -> f32 { ((t as u32).wrapping_mul(2654435761) >> 8) as f32 / (1u32 << 24) as f32 * 0.3 - 0.15 }
-
 /// stable's fail animation, `n` 60 Hz ticks in. Each tick: the playfield alpha drops 0.007 (`fade` ranges), and every
 /// hit-object sprite (`fall` ranges) loses its Movement transforms, its gamefield y goes ×1.01 (×0.6 above the field) and its rotation
-/// starts at random(-0.02, 0.02) then grows 0.01 rad away from 0 (an already rotated sprite, e.g. a reverse arrow or the slider ball, gets no
-/// random and turns 0.01 further its own way). Sprite identity for the random = image + object index (image + position for
+/// starts at `NextSingle(-0.02, 0.02)` (`spin`, drawn once per sprite key) then grows 0.01 rad away from 0 (an already rotated sprite, e.g. a reverse
+/// arrow or the slider ball, gets no random and turns 0.01 further its own way). Sprite key = image + object index (image + position for
 /// spinners / approach circles).
 /// Slider bodies are a screen-pixel TopLeft sprite: y ×1.01 from the window top and the spin turns the body around its
 /// texture's top-left corner, which is what swings them sideways.
 /// shortcut: every sprite counts from tick 1 (stable's sprites that appear mid-animation start at their own first tick).
 /// `n` is fractional (the per-tick steps evaluated continuously, so the fall stays smooth above 60 fps; equal to stable's at whole ticks).
-fn fail_fx(cmds: &mut [Cmd], n: f32, fall: &[(std::ops::Range<usize>, Option<u32>)], fade: &[std::ops::Range<usize>], oy: f32, ratio: f32) {
+fn fail_fx(cmds: &mut [Cmd], n: f32, fall: &[(std::ops::Range<usize>, Option<u32>)], fade: &[std::ops::Range<usize>], oy: f32, ratio: f32, spin: &dyn Fn(u64) -> f32) {
     let a = (1.0 - 0.007 * n).max(0.0);
     let drop = |y: f32| { let fy = (y - oy) / ratio; oy + fy * if fy < 0.0 { 0.6f32 } else { 1.01f32 }.powf(n) * ratio };
     for (r, seed) in fall {
@@ -327,16 +380,14 @@ fn fail_fx(cmds: &mut [Cmd], n: f32, fall: &[(std::ops::Range<usize>, Option<u32
             match c {
                 Cmd::Sprite { img, cx, cy, ang, .. } => {
                     let id = seed.map_or((cx.round() as i32 as u32).wrapping_mul(73856093) ^ (cy.round() as i32 as u32).wrapping_mul(19349663), |s| s.wrapping_mul(0x9E3779B9));
-                    let h = (Arc::as_ptr(img) as usize as u32 ^ id).wrapping_mul(2654435761);
-                    let r0 = (h >> 8) as f32 / (1u32 << 24) as f32 * 0.04 - 0.02;
+                    let r0 = spin(Arc::as_ptr(img) as usize as u64 ^ (id as u64) << 32);
                     *ang += if *ang != 0.0 { ang.signum() * 0.01 * n } else { r0 * n.min(1.0) + r0.signum() * 0.01 * (n - 1.0).max(0.0) };
                     *cy = drop(*cy);
                 }
                 Cmd::Body { path, radius, .. } => {
                     let (x0, y0) = path.iter().fold((f32::MAX, f32::MAX), |m, p| (m.0.min(p.0), m.1.min(p.1)));
                     let (x0, y0) = (x0 - *radius, y0 - *radius);
-                    let h = (seed.unwrap_or(0) ^ 0xB0D1).wrapping_mul(2654435761);
-                    let r0 = (h >> 8) as f32 / (1u32 << 24) as f32 * 0.04 - 0.02;
+                    let r0 = spin(1 << 63 | seed.unwrap_or(0) as u64);
                     let (s, c) = (r0 * n.min(1.0) + r0.signum() * 0.01 * (n - 1.0).max(0.0)).sin_cos();
                     let ny = y0 * 1.01f32.powf(n);
                     path.iter_mut().for_each(|p| { let (dx, dy) = (p.0 - x0, p.1 - y0); *p = (x0 + dx * c - dy * s, ny + dx * s + dy * c) });
@@ -580,7 +631,8 @@ impl Scene {
                 // metre: 10 bars of 69.2 texels from the bottom; the next bar blinks on with chance (p % 10) / 10 (SpinnerNoBlink: always)
                 if let Some(m) = &old.metre {
                     let p = (prog * 100.0).min(99.0);
-                    let blink = sp.ini.bool("SpinnerNoBlink", false) || rnd((t / 16) as u32 ^ oi as u32) < (p as i32 % 10) as f32 / 10.0;
+                    // a fresh NextBool every frame, like stable's per-update draw
+                    let blink = sp.ini.bool("SpinnerNoBlink", false) || osm_beatmap::random::shared().next_double() < ((p as i32 % 10) as f32 / 10.0) as f64;
                     let n = (p as i32 / 10 + blink as i32) as f32;
                     let (tw, th) = (m.img.w as f32, m.img.h as f32);
                     let (y0, hh) = ((69.2 * (10.0 - n)).floor() * m.scale as f32, (69.2 * n).floor() * m.scale as f32);
@@ -724,7 +776,7 @@ impl Scene {
             for &(s, _) in self.kiai.iter().filter(|k| (k.0..k.0 + 1500).contains(&t)) {
                 for i in 0..50 {
                     for right in [false, true] {
-                        if let Some((x, y, sc, a, rot)) = star_frame(s, right, i, vw, t) { sprite(&mut cv, star, x * ratio, y * ratio, ratio, 0.625 * sc, rot, (255, 255, 255), a, false) }
+                        if let Some((x, y, sc, a, rot)) = star_frame(&self.draws.get(Fx::Fountain, s as u64, fountain_draws), s, right, i, vw, t) { sprite(&mut cv, star, x * ratio, y * ratio, ratio, 0.625 * sc, rot, (255, 255, 255), a, false) }
                     }
                 }
             }
@@ -738,16 +790,20 @@ impl Scene {
         if let Some(s) = &sp.smoke {
             let fallback;
             let (clock, now) = match &self.clock { Some((c, now)) => (c, *now), None => { fallback = GameClock::song_rate(self.mods); (&fallback, fallback.game_at(t)) } };
-            for (x, y, rot, a) in smoke(&self.judged.inputs, clock, now, (s.img.w / s.scale as u32) as f32, ratio, at) { sprite(&mut cv, s, x, y, ratio, 0.625 * 0.5, rot, (255, 255, 255), a, true) }
+            // per quad: rotation NextSingle(10), turn NextSingle(-0.25, 0.25)
+            let turn = |k| { let d = self.draws.get(Fx::Smoke, k, |r| vec![r.next_double() as f32 * 10.0, r.next_single(-0.25, 0.25)]); (d[0], d[1]) };
+            for (x, y, rot, a) in smoke(&self.judged.inputs, clock, now, (s.img.w / s.scale as u32) as f32, ratio, at, &turn) { sprite(&mut cv, s, x, y, ratio, 0.625 * 0.5, rot, (255, 255, 255), a, true) }
         }
         let smoke_end = cv.cmds.len();
         for (n, &(s, combo)) in self.combo_bursts().iter().enumerate().filter(|(_, b)| (b.0..b.0 + 1200).contains(&t)) {
-            if let Some(star) = &sp.star2 { for (x, y, sc, a, rot) in burst_stars(s, combo, vw, t) { sprite(&mut cv, star, x * ratio, y * ratio, ratio, 0.625 * sc, rot, (255, 255, 255), a, false) } }
             let len = sp.bursts.len().max(1);
-            let pick = if sp.ini.bool("ComboBurstRandom", false) { ((s as u32 ^ (n as u32).rotate_left(16)).wrapping_mul(2654435761) >> 7) as usize % len } else { n % len };
+            let random = sp.ini.bool("ComboBurstRandom", false).then_some(sp.bursts.len());
+            let d = self.draws.combo(n as u64, || ComboDraws::draw(&mut osm_beatmap::random::shared(), combo, random));
+            if let Some(star) = &sp.star2 { for (x, y, sc, a, rot) in burst_stars(&d, vw, t, s) { sprite(&mut cv, star, x * ratio, y * ratio, ratio, 0.625 * sc, rot, (255, 255, 255), a, false) } }
+            let pick = d.pick.unwrap_or(n % len);
             let Some(b) = sp.bursts.get(pick).filter(|_| self.combo_burst) else { continue };
             let (bw, bh) = (b.img.w as f32 / b.scale as f32 * 0.625, b.img.h as f32 / b.scale as f32 * 0.625);
-            if let Some((x, a, flip)) = burst_frame(s, t - s, bw, vw) {
+            if let Some((x, a, flip)) = burst_frame(d.right, t - s, bw, vw) {
                 cv.cmds.push(Cmd::Sprite { img: b.img.clone(), cx: (x + bw / 2.0) * ratio, cy: (480.0 - bh / 2.0) * ratio, w: bw * ratio, h: bh * ratio, ang: 0.0,
                     uv: if flip { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] }, tint: [1.0; 3], alpha: a, additive: false });
             }
@@ -783,7 +839,8 @@ impl Scene {
             let Some(p) = sp.particles.iter().find(|(n, _)| *n == judgement_score(e.code)).map(|(_, s)| s) else { continue };
             let (px, py) = at(e.pos.0, e.pos.1);
             let k = ratio * 0.625 / p.scale as f32;
-            for (dx, dy, a) in particle_burst(e.t as u32 ^ e.obj as u32, age) { sprite(&mut cv, p, px + dx * k, py + dy * k, ratio, 0.625, 0.0, (255, 255, 255), a, true) }
+            let d = self.draws.get(Fx::Particles, (e.t as u32 as u64) << 32 | e.obj as u64, particle_draws);
+            for (dx, dy, a) in particle_burst(&d, age) { sprite(&mut cv, p, px + dx * k, py + dy * k, ratio, 0.625, 0.0, (255, 255, 255), a, true) }
         }
         // kiai beat flash (on each beat event while in kiai): for every visible, not yet judged object a `lighting` (scale 1.2,
         // combo colour, additive, depth 0) fading 0 -> 0.5 over 50 ms then -> 0 at 2n, and an additive copy of its first sprite (circle / slider body; depth
@@ -983,7 +1040,8 @@ impl Scene {
                 if particle && e.code > 0 && e.part != judge::Part::Spin && dt < 340 { let (ga, gs) = judgement_glow_frame(dt); sprite(&mut cv, j, jx, jy, ratio, gs * 0.625, 0.0, (255, 255, 255), ga, true) }
                 blit(&mut cv, j, jx, jy, ratio, 0.625, (255, 255, 255), a);
             } else if e.code < 0 {
-                let (a, sc, rot) = miss_frame(dt, miss_rot(e.t));
+                let rot = self.draws.get(Fx::Miss, (e.t as u32 as u64) << 32 | e.obj as u64, |r| vec![r.next_single(-0.15, 0.15)])[0];
+                let (a, sc, rot) = miss_frame(dt, rot);
                 // new-style skins: the X drops from y-5 to y+40 (ease in) over [0, 1100]
                 let (jx, jy) = if sp.new_style() { at(e.pos.0, e.pos.1 - 5.0 + 45.0 * (dt as f32 / 1100.0).powi(2)) } else { (jx, jy) };
                 blit_rot(&mut cv, j, jx, jy, ratio, sc * 0.625, rot, (255, 255, 255), a);
@@ -1201,7 +1259,7 @@ impl Scene {
         self.draw_hit_error(&mut cv, sp, t, ratio, vw);
         if fail > 0.0 {
             let fade = [0..stars, smoke_from..smoke_end, fade_from..playfield_end];
-            fail_fx(&mut cv.cmds, fail, &fall, &fade, oy, ratio);
+            fail_fx(&mut cv.cmds, fail, &fall, &fade, oy, ratio, &|k| self.draws.get(Fx::FailSpin, k, |r| vec![r.next_single(-0.02, 0.02)])[0]);
         }
         // playfield layer alpha (Player, pushed to the hit-object manager): the fail animation's fade ranges are that layer.
         // Cinema: set to 0.01 every frame instead
@@ -1474,7 +1532,7 @@ impl GameClock {
 /// still-visible quad to 1 -> 0 over 8 s (ease in) starting 2 ms after the previous one's; until its start a quad keeps the alpha it had (stable's update
 /// skips transforms that have not begun), so the re-lighting runs along the stroke from its oldest end. Returns (window x, y, rotation, alpha), oldest first.
 /// shortcut: the walk starts ≤ 20 s back (strokes re-fading more than 6000 quads at once lose their tail); fine unless that shows.
-fn smoke(inp: &[judge::Input], clock: &GameClock, now: f64, tex_w: f32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32)) -> Vec<(f32, f32, f32, f32)> {
+fn smoke(inp: &[judge::Input], clock: &GameClock, now: f64, tex_w: f32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32), turn: &dyn Fn(u64) -> (f32, f32)) -> Vec<(f32, f32, f32, f32)> {
     struct Puff { x: f32, y: f32, s: f64, rot: f32, turn: f32, refade: Option<(f64, f32)> }
     const TICK: f64 = 1000.0 / 60.0;
     if inp.is_empty() { return vec![] }
@@ -1506,7 +1564,8 @@ fn smoke(inp: &[judge::Input], clock: &GameClock, now: f64, tex_w: f32, ratio: f
             for i in 0..n {
                 let f = i as f32 / n as f32;
                 let seed = (tick as u32).wrapping_mul(977) ^ (i as u32) << 20;
-                let p = Puff { x: from.0 + (cur.0 - from.0) * f, y: from.1 + (cur.1 - from.1) * f, s: g, rot: rnd(seed) * 10.0, turn: rnd(seed ^ 0x5bd1_e995) * 0.5 - 0.25, refade: None };
+                let (rot, turn) = turn(seed as u64);
+                let p = Puff { x: from.0 + (cur.0 - from.0) * f, y: from.1 + (cur.1 - from.1) * f, s: g, rot, turn, refade: None };
                 last = Some((p.x, p.y));
                 stroke.push(p);
             }
@@ -1615,7 +1674,7 @@ mod judgement_tests {
         let i = |t, x, keys| osm_beatmap::judge::Input { t, x, y: 0.0, keys };
         let id = |x: f32, y: f32| (x, y);
         let c = GameClock::song_rate(0);
-        let smoke = |inp: &[osm_beatmap::judge::Input], t: i32| super::smoke(inp, &c, t as f64, 12.8, 2.0, id);
+        let smoke = |inp: &[osm_beatmap::judge::Input], t: i32| super::smoke(inp, &c, t as f64, 12.8, 2.0, id, &|_| (0.0, 0.1));
         // held 0..1000 moving 0 -> 100 px (1.67 px per tick, under the 4 px step of a 12.8 px texture at ratio 2): one quad per tick on the cursor
         let inp = [i(0, 0.0, 16), i(1000, 100.0, 16), i(1001, 100.0, 0)];
         let held = smoke(&inp, 500);
@@ -1689,11 +1748,15 @@ mod judgement_tests {
         assert_eq!(hit_lighting_frame(600, false, true), (0.8, 1.2));
         assert_eq!(hit_lighting_frame(1400, true, true), (0.0, 1.2));
         // star 3 starts 30 ms after the kiai start at its corner, then rises
-        assert!(star_frame(1000, false, 3, 853.0, 1029).is_none());
-        let (x, y, sc, a, _) = star_frame(1000, false, 3, 853.0, 1030).unwrap();
+        let d = super::fountain_draws(&mut osm_beatmap::random::Random::new(5));
+        assert!(star_frame(&d, 1000, false, 3, 853.0, 1029).is_none());
+        let (x, y, sc, a, _) = star_frame(&d, 1000, false, 3, 853.0, 1030).unwrap();
         assert_eq!((x, y, sc, a), (30.0, 490.0, 1.0, 1.0));
-        let (x, y, ..) = star_frame(1000, true, 3, 853.0, 1230).unwrap();
+        let (x, y, ..) = star_frame(&d, 1000, true, 3, 853.0, 1230).unwrap();
         assert!(x < 823.0 && y < 400.0);
+        // a pair shares its life, scale and rotation; only the velocity differs
+        let (l, r) = (star_frame(&d, 1000, false, 3, 853.0, 1100).unwrap(), star_frame(&d, 1000, true, 3, 853.0, 1100).unwrap());
+        assert!(l.2 == r.2 && l.3 == r.3 && l.4 == r.4 && l.0 != r.0);
     }
 
     #[test]
@@ -1730,11 +1793,12 @@ mod judgement_tests {
         assert_eq!(particle_judgement_frame(80).0, 1.0);
         assert_eq!(particle_judgement_frame(1100), (0.0, 1.05));
         assert!((judgement_glow_frame(40).0 - 0.5).abs() < 1e-6 && judgement_glow_frame(340).0 == 0.0);
-        let start: Vec<_> = particle_burst(1234, 0).collect();
+        let d = super::particle_draws(&mut osm_beatmap::random::Random::new(1234));
+        let start: Vec<_> = particle_burst(&d, 0).collect();
         assert_eq!(start.len(), 150);
         // every particle stays within 70 texels, and all have faded by 1200 ms
-        assert!(particle_burst(1234, 600).all(|(x, y, a)| x.hypot(y) <= 70.0 && a < 1.0));
-        assert_eq!(particle_burst(1234, 1200).count(), 0);
+        assert!(particle_burst(&d, 600).all(|(x, y, a)| x.hypot(y) <= 70.0 && a < 1.0));
+        assert_eq!(particle_burst(&d, 1200).count(), 0);
     }
 
     #[test]
@@ -1780,9 +1844,11 @@ mod slider_anim_tests {
 
     #[test]
     fn fail_fx_is_continuous_and_spin_follows_the_object() {
+        // a fixed draw per sprite key, like `Draws`
+        let spin = |k: u64| if k % 3 == 0 { 0.015 } else { -0.012 };
         let img = Arc::new(Image { w: 1, h: 1, rgba: vec![255; 4] });
         let sp = |cx: f32| Cmd::Sprite { img: img.clone(), cx, cy: 200.0, w: 1.0, h: 1.0, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false };
-        let run = |cx: f32, n: f32| { let mut c = [sp(cx)]; fail_fx(&mut c, n, &[(0..1, Some(7))], &[0..1], 100.0, 1.0); match &c[0] { Cmd::Sprite { cy, ang, alpha, .. } => (*cy, *ang, *alpha), _ => unreachable!() } };
+        let run = |cx: f32, n: f32| { let mut c = [sp(cx)]; fail_fx(&mut c, n, &[(0..1, Some(7))], &[0..1], 100.0, 1.0, &spin); match &c[0] { Cmd::Sprite { cy, ang, alpha, .. } => (*cy, *ang, *alpha), _ => unreachable!() } };
         assert_eq!(run(10.0, 0.0), (200.0, 0.0, 1.0));
         // a moving sprite of the same object keeps its spin; between ticks the values lie between the ticks' values
         assert_eq!(run(10.0, 3.0).1, run(300.0, 3.0).1);
@@ -1791,7 +1857,7 @@ mod slider_anim_tests {
         assert!((b.0 - (100.0 + 100.0 * 1.01f32.powi(4))).abs() < 1e-3);
         // a slider body turns rigidly around its texture's top-left corner, which falls from the window top
         let mut b = [Cmd::Body { path: vec![(110.0, 110.0), (310.0, 110.0)], radius: 10.0, tex: [[1.0; 4]; 128], alpha: 1.0, tint: [1.0; 3], additive: false }];
-        fail_fx(&mut b, 100.0, &[(0..1, Some(3))], &[], 100.0, 1.0);
+        fail_fx(&mut b, 100.0, &[(0..1, Some(3))], &[], 100.0, 1.0, &spin);
         if let Cmd::Body { path, .. } = &b[0] {
             let (d, len) = ((path[0].0 - 100.0).hypot(path[0].1 - 100.0 * 1.01f32.powi(100)), (path[1].0 - path[0].0).hypot(path[1].1 - path[0].1));
             assert!((d - 200f32.sqrt()).abs() < 1e-2 && (len - 200.0).abs() < 1e-2 && (path[1].1 - path[0].1).abs() > 150.0);
@@ -1799,7 +1865,7 @@ mod slider_anim_tests {
         // an already rotated sprite: no random, 0.01 per tick away from 0
         let mut c = [sp(10.0)];
         if let Cmd::Sprite { ang, .. } = &mut c[0] { *ang = -1.0 }
-        fail_fx(&mut c, 3.0, &[(0..1, Some(7))], &[], 100.0, 1.0);
+        fail_fx(&mut c, 3.0, &[(0..1, Some(7))], &[], 100.0, 1.0, &spin);
         assert!(matches!(c[0], Cmd::Sprite { ang, .. } if (ang + 1.03).abs() < 1e-6));
     }
 
