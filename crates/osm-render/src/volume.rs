@@ -146,8 +146,6 @@ impl Volume {
             cur: MAS, rep: 0, wheel_acc: 0.0, drag: None, hover: None, prev_left: false, last_t: 0.0, last_tick: f64::MIN, sp, font, text: HashMap::new(), rings: Default::default(), wheel_disabled: false }
     }
 
-    fn visible(&self) -> bool { self.knobs.iter().any(|k| k.shown) }
-
     /// Show all knobs (selecting master if they were hidden); true if they were already shown.
     fn show_all(&mut self, now: f64) -> bool {
         let was = self.knobs[MAS].shown;
@@ -164,8 +162,9 @@ impl Volume {
         self.show_all(now);
     }
 
-    /// Volume input allowed in this mode.
-    fn allowed(&self, mode: Mode, alt: bool) -> bool { alt || self.visible() || mode == Mode::Menu || (mode == Mode::Play && !self.wheel_disabled) }
+    /// Volume input allowed in this mode (stable's `ValidInCurrentMode`): Alt held or a knob hovered (stable's `Visible` is the hover, not
+    /// the overlay being shown), else only in the menu and in play (MouseDisableWheel off). Elsewhere the screen gets the wheel / arrows.
+    fn allowed(&self, mode: Mode, alt: bool) -> bool { alt || self.hover.is_some() || mode == Mode::Menu || (mode == Mode::Play && !self.wheel_disabled) }
 
     /// The first step only shows the overlay.
     fn step(&mut self, d: i32, now: f64, mode: Mode, alt: bool, ticks: &mut Vec<f32>) -> bool {
@@ -213,7 +212,7 @@ impl Volume {
             // a hovered knob is the top-most input target: the screen under it gets no hover or clicks
             taken.mouse |= over.is_some();
             if left && !self.prev_left { if let Some(k) = over { self.drag = Some((k, i.mouse.1)) } }
-        }
+        } else { self.hover = None }
         if !left { self.drag = None }
         if let Some((k, y0)) = self.drag {
             taken.mouse = true;
@@ -347,6 +346,21 @@ mod tests {
         assert_eq!(px(c + 25, c - 25), 255, "top-right quarter = foreground");
         assert_eq!(px(c - 25, c + 25), 54, "bottom-left = ring background");
         assert_eq!(px(c, c), 0, "hole");
+    }
+
+    #[test]
+    fn released_alt_gives_the_wheel_back_to_song_select() {
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true };
+        let mut v = Volume::new(&skin, &[]);
+        let at = |wheel: f32, alt: bool| In { wheel, alt, size: (640, 480), ..Default::default() };
+        // Alt + wheel: shows the overlay, then steps the volume (taken from the carousel)
+        assert!(v.update(0.0, Mode::Select, &at(1.0, true)).1.wheel);
+        assert!(v.update(16.0, Mode::Select, &at(1.0, true)).1.wheel);
+        assert!(v.knobs[MAS].shown);
+        // Alt released, overlay still up and no knob hovered: the wheel is song select's again
+        assert!(!v.update(32.0, Mode::Select, &at(1.0, false)).1.wheel);
+        // the menu always takes it
+        assert!(v.update(48.0, Mode::Menu, &at(1.0, false)).1.wheel);
     }
 
     #[test]
