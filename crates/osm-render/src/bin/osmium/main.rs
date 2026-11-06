@@ -2156,8 +2156,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if !pause.active() && !ctx.fading_out() {
             // Esc while failing: frequency 300, so the menu opens two ticks later
             if let Some(f) = fail.as_mut().filter(|_| esc) { f.freq = 300.0 }
-            // While the Player is still loading (here: the song has not started) Esc goes straight to song select
-            else if paused_at.is_none() && music_time(&engine) >= quit_at as f64 || esc && (done || auto.is_some() || !started) { ctx.fade_out(true) }
+            // While the Player is still loading Esc goes straight to song select; in the 0..600 ms wait after the load the pause request
+            // is dropped (stable consumes it before its audio setup has run)
+            else if paused_at.is_none() && music_time(&engine) >= quit_at as f64 || esc && (done || auto.is_some() || loaded_at.is_none()) { ctx.fade_out(true) }
             // and the storyboard ended (its last command time − 500)
             // (Cinema goes back to song select)
             else if done && fail.is_none() && t >= session.t_end - 500 + 3000 && t >= sb.end - 500 { to_rank = !cinema; ctx.fade_out(true) }
