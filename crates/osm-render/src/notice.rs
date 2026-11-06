@@ -1,7 +1,9 @@
 //! Centre message box (shown with a text, a duration and a type), e.g.
 //! "Mouse buttons are enabled.": 18 pt white text centred on virtual y = 240 over a full-width (0,0,0,180) bar 1.5× the text height that opens
-//! from the centre line (VectorScale + Movement over 300 ms, easing 30 = OutBack); both fade out over [ms, ms + 150]. A new message replaces a
-//! still-visible one, which fades out over 300 ms and drops 15 px (InQuad, 600 ms).
+//! from the centre line (VectorScale + Movement over 300 ms, easing 30 = OutBack); the text fades in over 100 ms, the bar shows at once; both
+//! fade out over [ms, ms + 150]. The black bar's alpha counts twice (sprite alpha 180/255 × its colour's alpha 180), ≈ 127/255; the coloured
+//! ones are 180/255. A new message replaces a still-visible one: every sprite fades out from its alpha over 300 ms and drops 15 px (InQuad,
+//! 600 ms); that drop replaces the bar's opening move (its height still opens) and freezes the stripes' drift.
 //! Types: 0 black bar; 1 warning (orange bar (255,186,0), text border (146,82,0), two `test-build-overlay` stripes along the bar's edges
 //! drifting 100 units over the message's time); 2 red bar. Lines are centred.
 //! shortcut: no word wrap at the screen width (stable lays the text out in a window-wide box; every message here fits).
@@ -14,9 +16,11 @@ use std::sync::Arc;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind { Normal, Warning, Error }
 
-struct Msg { text: Arc<Image>, start: f64, dur: f64, kind: Kind,
-    /// (time it was replaced, alpha factor then)
-    gone: Option<(f64, f32)> }
+struct Msg { text: Arc<Image>, start: f64, dur: f64, kind: Kind, gone: Option<Gone> }
+
+/// A cleared message: when, and its sprites' state then (text / bar / stripe alpha, bar opening, stripe drift)
+#[derive(Clone, Copy)]
+struct Gone { t: f64, text: f32, bar: f32, stripe: f32, open: f32, drift: f32 }
 
 /// Aller Light and Aller (stable drops " Light" below 20 pt)
 pub struct Notice { light: Option<fontdue::Font>, regular: Option<fontdue::Font>, msgs: Vec<Msg>,
@@ -52,8 +56,20 @@ impl Notice {
         Self { light: font("Aller_Lt"), regular: font("Aller"), msgs: vec![], stripe }
     }
 
-    /// Fade (without the replacement factor) of message `m` at `now`: in over 100 ms, out over [dur, dur + 150].
-    fn fade(m: &Msg, now: f64) -> f32 { let t = now - m.start; (if t < m.dur { t / 100.0 } else { 1.0 - (t - m.dur) / 150.0 }).clamp(0.0, 1.0) as f32 }
+    /// A sprite's alpha before any clear: fades in over `fade_in` ms (that fade wins while it runs), out over [dur, dur + 150], times `top`.
+    fn alpha(m: &Msg, now: f64, fade_in: f64, top: f32) -> f32 {
+        let t = now - m.start;
+        top * (if t < fade_in { t / fade_in } else if t < m.dur { 1.0 } else { 1.0 - (t - m.dur) / 150.0 }).clamp(0.0, 1.0) as f32
+    }
+    fn text_alpha(m: &Msg, now: f64) -> f32 { Self::alpha(m, now, 100.0, 1.0) }
+    fn bar_alpha(m: &Msg, now: f64) -> f32 { Self::alpha(m, now, 0.0, 180.0 / 255.0) }
+    fn stripe_alpha(m: &Msg, now: f64) -> f32 { if m.kind == Kind::Warning { Self::alpha(m, now, 300.0, 1.0) } else { 0.0 } }
+    fn open(m: &Msg, now: f64) -> f32 { out_back((now - m.start) / 300.0) as f32 }
+    fn drift(m: &Msg, now: f64) -> f32 { ((now - m.start) / m.dur).clamp(0.0, 1.0) as f32 }
+    fn visible(m: &Msg, now: f64) -> bool { [Self::text_alpha(m, now), Self::bar_alpha(m, now), Self::stripe_alpha(m, now)].iter().any(|&a| a > 0.01) }
+    fn gone_at(m: &Msg, now: f64) -> Gone {
+        Gone { t: now, text: Self::text_alpha(m, now), bar: Self::bar_alpha(m, now), stripe: Self::stripe_alpha(m, now), open: Self::open(m, now), drift: Self::drift(m, now) }
+    }
 
     /// Show `text` for `ms` at `now` (window height `h` px, for the text size).
     pub fn show(&mut self, text: &str, ms: f64, now: f64, h: f32) { self.show_kind(text, ms, now, h, Kind::Normal) }
@@ -61,8 +77,8 @@ impl Notice {
     /// `show` as a warning / error message.
     pub fn show_kind(&mut self, text: &str, ms: f64, now: f64, h: f32, kind: Kind) {
         // the previous message fades from where it is, only if it is still visible (alpha > 0.01)
-        self.msgs.retain(|m| m.gone.is_some_and(|(g, _)| now - g < 600.0) || (m.gone.is_none() && Self::fade(m, now) > 0.01));
-        for m in self.msgs.iter_mut().filter(|m| m.gone.is_none()) { m.gone = Some((now, Self::fade(m, now))) }
+        self.msgs.retain(|m| m.gone.is_some_and(|g| now - g.t < 600.0) || (m.gone.is_none() && Self::visible(m, now)));
+        for m in self.msgs.iter_mut().filter(|m| m.gone.is_none()) { m.gone = Some(Self::gone_at(m, now)) }
         // pSpriteText size 18 -> 18·H/768 pt -> px at 96/72
         let pt = 18.0 * h / 768.0;
         let font = if pt < 20.0 { &self.regular } else { &self.light };
@@ -74,29 +90,36 @@ impl Notice {
     /// Clears the shown message (stable on every screen change, and when a break ends in play): it fades out over 300 ms and drops
     /// 15 px. One shown at this same `now` stays (stable shows messages on the next scheduler pass, after the clear).
     pub fn clear(&mut self, now: f64) {
-        for m in self.msgs.iter_mut().filter(|m| m.gone.is_none() && m.start < now) { m.gone = Some((now, Self::fade(m, now))) }
+        for m in self.msgs.iter_mut().filter(|m| m.gone.is_none() && m.start < now) { m.gone = Some(Self::gone_at(m, now)) }
     }
 
     pub fn draw(&mut self, cv: &mut Canvas, now: f64) {
         let (w, h) = (cv.w as f32, cv.h as f32);
         let r = h / 480.0;
-        self.msgs.retain(|m| match m.gone { Some((g, _)) => now - g < 600.0, None => now - m.start < m.dur + 150.0 });
+        self.msgs.retain(|m| match m.gone { Some(g) => now - g.t < 600.0, None => now - m.start < m.dur + 150.0 });
         // under the cursor, like the volume overlay
         let cursor = cv.cmds.split_off(cv.cursor.unwrap_or(cv.cmds.len()));
         for m in &self.msgs {
-            let (a, dy) = match m.gone { Some((g, a0)) => (a0 * (1.0 - ((now - g) / 300.0) as f32).max(0.0), 15.0 * (((now - g) / 600.0).min(1.0) as f32).powi(2)), None => (Self::fade(m, now), 0.0) };
-            if a <= 0.0 { continue }
+            // (text, bar, stripe) alpha, drop, bar opening for its position, stripe drift
+            let ((a, bar_a, sa), dy, open, p) = match m.gone {
+                Some(g) => {
+                    let k = (1.0 - ((now - g.t) / 300.0) as f32).max(0.0);
+                    ((g.text * k, g.bar * k, g.stripe * k), 15.0 * (((now - g.t) / 600.0).min(1.0) as f32).powi(2), g.open, g.drift)
+                }
+                None => ((Self::text_alpha(m, now), Self::bar_alpha(m, now), Self::stripe_alpha(m, now)), 0.0, Self::open(m, now), Self::drift(m, now)),
+            };
+            if a <= 0.0 && bar_a <= 0.0 && sa <= 0.0 { continue }
             // text height in virtual units; the bar is 1.5× that, opening from y = 240
             let y = m.text.h as f32 / r;
-            let e = out_back((now - m.start) / 300.0) as f32;
-            let (top, bh) = (240.0 - 0.75 * y * e + dy, 1.5 * y * e);
+            let (top, bh) = (240.0 - 0.75 * y * open + dy, 1.5 * y * Self::open(m, now));
             let bar = match m.kind { Kind::Normal => [0.0; 3], Kind::Warning => [255.0, 186.0, 0.0], Kind::Error => [255.0, 0.0, 0.0] };
-            cv.rect(0.0, top * r, w, (top + bh) * r, bar, a * 180.0 / 255.0, false);
+            // drawn alpha byte: sprite alpha × 255, then × the colour's alpha when that is partial (the black bar's 180)
+            let byte = (bar_a * 255.0).trunc();
+            let bar_draw = if m.kind == Kind::Normal { (byte * 180.0 / 255.0).trunc() } else { byte } / 255.0;
+            cv.rect(0.0, top * r, w, (top + bh) * r, bar, bar_draw, false);
             // warning stripes (×1.5): one sitting on the bar's top edge drifting 0 → −100, one flipped under its bottom edge drifting −100 → 0;
             // fade in over 300 ms, out with the message
             if let (Kind::Warning, Some((img, sc))) = (m.kind, &self.stripe) {
-                let p = ((now - m.start) / m.dur).clamp(0.0, 1.0) as f32;
-                let sa = a.min(((now - m.start) / 300.0).clamp(0.0, 1.0) as f32);
                 let (sw, sh) = (img.w as f32 / sc * 1.5 * 0.625 * r, img.h as f32 / sc * 1.5 * 0.625 * r);
                 for (x, y, flip) in [(-100.0 * p, (240.0 - 0.75 * y + dy) * r - sh, false), (-100.0 + 100.0 * p, (240.0 + 0.75 * y + dy) * r, true)] {
                     cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: x * r + sw / 2.0, cy: y + sh / 2.0, w: sw, h: sh, ang: 0.0, uv: if flip { [0.0, 1.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0, 1.0] }, tint: [1.0; 3], alpha: sa, additive: false });
@@ -126,6 +149,14 @@ mod tests {
         let msg = |t: f64| super::Msg { text: std::sync::Arc::new(osm_assets::Image { w: 1, h: 1, rgba: vec![255; 4] }), start: t, dur: 5000.0, kind: super::Kind::Warning, gone: None };
         n.msgs = vec![msg(0.0), msg(1000.0)];
         n.clear(1000.0);
-        assert!(n.msgs[0].gone.is_some_and(|g| g.0 == 1000.0 && g.1 == 1.0) && n.msgs[1].gone.is_none());
+        assert!(n.msgs[0].gone.is_some_and(|g| g.t == 1000.0 && g.text == 1.0) && n.msgs[1].gone.is_none());
+    }
+
+    #[test]
+    fn bar_shows_at_once_and_counts_as_visible() {
+        let m = super::Msg { text: std::sync::Arc::new(osm_assets::Image { w: 1, h: 1, rgba: vec![255; 4] }), start: 0.0, dur: 1000.0, kind: super::Kind::Normal, gone: None };
+        // the text is still at 0, the bar is not: a message replaced in its first frame still fades out
+        assert!(super::Notice::text_alpha(&m, 0.0) == 0.0 && super::Notice::bar_alpha(&m, 0.0) == 180.0 / 255.0 && super::Notice::visible(&m, 0.0));
+        assert!(!super::Notice::visible(&m, 1150.0));
     }
 }
