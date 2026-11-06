@@ -14,8 +14,10 @@ struct Gl { ctx: PossiblyCurrentContext, surface: Surface<WindowSurface>, window
 
 #[derive(Default)]
 struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glow::Context>, err: Option<String>, closed: bool, close_req: bool, mouse: (f32, f32), buttons: HashSet<MouseButton>, clicked: Vec<MouseButton>, keys: HashSet<KeyCode>, pressed: Vec<KeyCode>,
-    /// auto-repeat presses (held keys), and wheel notches (+ = up) seen by the last `update`
+    /// key repeats (stable's own timer, see `update`), and wheel notches (+ = up) seen by the last `update`
     repeated: Vec<KeyCode>, wheel: f32,
+    /// the repeat timer (ms), the last `update`, the window was focused then
+    repeat_tick: f64, last_update: Option<std::time::Instant>, was_focused: bool,
     /// files dropped on the window, until taken (`take_dropped`)
     dropped: Vec<std::path::PathBuf>,
     /// touchpad scroll (pixels) not yet worth a whole notch; kept across frames
@@ -282,12 +284,29 @@ impl ApplicationHandler for State {
             WindowEvent::KeyboardInput { event, .. } => if let PhysicalKey::Code(k) = event.physical_key {
                 if event.state == ElementState::Pressed {
                     if let Some(t) = &event.text { self.typed.extend(t.chars().filter(|c| !c.is_control())) }
-                    if event.repeat { self.repeated.push(k) } else { self.pressed.push(k) }
+                    // the OS's auto-repeat is ignored (stable repeats keys with its own timer); typed text keeps it
+                    if !event.repeat { self.pressed.push(k) }
                     self.keys.insert(k);
                 } else { self.keys.remove(&k); }
             },
             _ => {}
         }
+    }
+}
+
+impl State {
+    /// Stable's key repeat (its input manager, not the OS): a new press, no keys held or an inactive window put the timer at −120 ms;
+    /// while a non-modifier key is held, each update with the timer at ≥ 100 takes 100 off and repeats every held key once, then the
+    /// update's elapsed ms are added. So the first repeat comes ~220 ms after the press, then one per 100 ms (at most one per update).
+    fn step_repeat(&mut self, now: std::time::Instant) {
+        let dt = self.last_update.replace(now).map_or(0.0, |t| (now - t).as_secs_f64() * 1000.0);
+        let active = std::mem::replace(&mut self.was_focused, self.focused);
+        if !self.pressed.is_empty() || self.keys.is_empty() || !active { self.repeat_tick = -120.0 }
+        use KeyCode::*;
+        if self.keys.iter().any(|k| !matches!(k, ShiftLeft | ShiftRight | ControlLeft | ControlRight | AltLeft | AltRight)) {
+            if self.repeat_tick >= 100.0 { self.repeat_tick -= 100.0; self.repeated.extend(self.keys.iter().copied()) }
+            self.repeat_tick += dt;
+        } else { self.repeat_tick = -120.0 }
     }
 }
 
@@ -339,6 +358,7 @@ impl Window {
             (st.pressed.clear(), st.clicked.clear(), st.repeated.clear(), st.typed.clear(), st.buttons.clear(), st.keys.clear());
             st.wheel = 0.0;
         }
+        self.st.step_repeat(std::time::Instant::now());
         // a relative raw cursor that stopped driving (on the edge pixel) while the OS pointer is in the window: the OS pointer is put on
         // it and drives from there, so leaving the window does not jump
         let st = &self.st;
@@ -506,4 +526,34 @@ fn raw_absolute_maps() {
 fn xna_table_covers_bindings() {
     for k in crate::bindings::KEYS { assert!(XNA.iter().any(|x| x.0 == *k), "{k}") }
     for (_, _, d) in crate::bindings::LIST { assert!(d.is_empty() || crate::bindings::KEYS.contains(&d), "{d}") }
+}
+
+#[cfg(test)]
+mod repeat_tests {
+    use super::*;
+
+    #[test]
+    fn keys_repeat_on_stables_timer() {
+        let mut st = State { focused: true, ..Default::default() };
+        let t0 = std::time::Instant::now();
+        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        st.step_repeat(at(0));
+        // Down pressed at 16 ms and held for a second, 60 updates a second
+        let mut times = vec![];
+        for i in 1..=63u64 {
+            st.repeated.clear();
+            st.pressed.clear();
+            if i == 1 { st.pressed.push(KeyCode::ArrowDown); st.keys.insert(KeyCode::ArrowDown); }
+            st.step_repeat(at(i * 16));
+            if st.repeated.contains(&KeyCode::ArrowDown) { times.push(i * 16) }
+        }
+        // first ~220 ms after the press, then every ~100 ms (on 16 ms updates)
+        assert_eq!(times.first(), Some(&240));
+        assert!(times.windows(2).all(|w| (96..=112).contains(&(w[1] - w[0]))), "{times:?}");
+        assert_eq!(times.len(), 8);
+        // a modifier alone doesn't repeat
+        st.keys.clear();
+        st.keys.insert(KeyCode::ShiftLeft);
+        for i in 64..100u64 { st.repeated.clear(); st.step_repeat(at(i * 16)); assert!(st.repeated.is_empty()) }
+    }
 }
