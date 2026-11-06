@@ -25,7 +25,7 @@ pub struct BackButton {
     awesome: Option<fontdue::Font>,
     /// rendered "back" and chevron for a window height
     text: RefCell<Option<(usize, Option<Arc<Image>>, Option<Arc<Image>>)>>,
-    hovered: bool,
+    pub(crate) hovered: bool,
     /// hover-expanded (a click contracts it while still hovered)
     expanded: bool,
     /// slide: 0 = contracted, 1 = expanded (overshoots with the easing); every sprite's x is linear in it
@@ -81,6 +81,9 @@ impl BackButton {
         self.slide.retarget(now, if on { 1.0 } else { 0.0 }, now - frame.max(1.0), now + dur, ease);
         self.colour.retarget(now, if on { DARK_PINK } else { PINK }, now - frame, now + dur, ease);
     }
+
+    #[cfg(test)]
+    pub(crate) fn slide_ms(&self) -> f64 { self.slide.dur }
 
     /// width of "back" past 38 units widens the lower layer
     fn extra(&self) -> f32 {

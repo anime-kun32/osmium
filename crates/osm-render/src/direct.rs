@@ -100,8 +100,9 @@ struct Row {
     thumb: Option<(Arc<Image>, f64)>, thumb_asked: bool, progress: Option<f64>, dl_at: Option<f64>,
 }
 
-/// One frame's input: mouse in window px, held buttons, typed text, Backspace / Enter / Esc presses; `taken`: an overlay has the mouse.
-pub struct In<'a> { pub mouse: (f32, f32), pub buttons: i32, pub wheel: f32, pub typed: &'a str, pub backspace: usize, pub enter: bool, pub escape: bool, pub taken: bool }
+/// One frame's input: mouse in window px, held buttons, typed text, Backspace / Enter / Esc presses; `taken`: an overlay has the mouse;
+/// `leaving`: fading out to another screen, so clicks are refused but hovers go on (as in stable).
+pub struct In<'a> { pub mouse: (f32, f32), pub buttons: i32, pub wheel: f32, pub typed: &'a str, pub backspace: usize, pub enter: bool, pub escape: bool, pub taken: bool, pub leaving: bool }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Face { Regular, Bold, Awesome }
@@ -270,7 +271,7 @@ impl Direct {
         // toward BackgroundAlpha 0.6 (blackness 0.4)
         let d = 0.4 - self.dark;
         self.dark = if d.abs() > 0.001 { self.dark + d * dtf.min(1.0) * 0.04 } else { 0.4 };
-        let buttons = if i.taken { 0 } else { i.buttons };
+        let buttons = if i.taken || i.leaving { 0 } else { i.buttons };
         let (pressed, released) = (buttons & !self.prev_buttons & 3, self.prev_buttons & !buttons & 3);
         self.prev_buttons = buttons;
         let m = if i.taken { (-1e4, -1e4) } else { (i.mouse.0 / r, i.mouse.1 / r) };
@@ -592,7 +593,7 @@ mod tests {
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true };
         Direct::new(&skin, &[], |k| k.to_string(), None, 0.0)
     }
-    fn frame<'a>(typed: &'a str, enter: bool) -> In<'a> { In { mouse: (0.0, 0.0), buttons: 0, wheel: 0.0, typed, backspace: 0, enter, escape: false, taken: false } }
+    fn frame<'a>(typed: &'a str, enter: bool) -> In<'a> { In { mouse: (0.0, 0.0), buttons: 0, wheel: 0.0, typed, backspace: 0, enter, escape: false, taken: false, leaving: false } }
 
     #[test]
     fn searches_on_load_then_after_typing() {
@@ -621,7 +622,7 @@ mod tests {
     #[test]
     fn header_click_opens_its_list_and_a_row_picks() {
         let mut d = direct();
-        let at = |x: f32, y: f32, b: i32| In { mouse: (x, y), buttons: b, wheel: 0.0, typed: "", backspace: 0, enter: false, escape: false, taken: false };
+        let at = |x: f32, y: f32, b: i32| In { mouse: (x, y), buttons: b, wheel: 0.0, typed: "", backspace: 0, enter: false, escape: false, taken: false, leaving: false };
         d.update(0.0, &at(60.0, 60.0, 0), (640, 480));
         d.update(16.0, &at(60.0, 60.0, 1), (640, 480));
         assert_eq!(d.drop.map(|x| x.0), Some(0));

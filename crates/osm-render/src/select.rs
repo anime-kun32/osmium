@@ -477,6 +477,8 @@ pub struct SongSelect {
     inputs: Vec<Input>,
     /// wall ms the Exit transition started (NaN: not exiting): the cursor fades out over 300 ms
     pub exit_at: f64,
+    /// fading out to another screen: clicks are refused but hovers go on (stable keeps checking hovers during the fade)
+    pub leaving: bool,
     /// English `OsuString` table (the options panel's); a missing key shows the key
     pub loc: HashMap<String, String>,
     /// the cfg's sort (`TreeSortMode2`) `scan` sorted by
@@ -578,7 +580,7 @@ impl SongSelect {
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
             rank: "Local".into(), lb_reload: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: f64::NAN, sel, thumbs: true, parallax: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None,
-            back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN,
+            back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, roll: None, history: vec![], shift: false, click_at: f64::MIN,
             // the user panel sits right of the options button (x after the buttons + 96, y 429). The panel was built by the
@@ -1030,7 +1032,7 @@ impl SongSelect {
     #[allow(clippy::too_many_arguments)]
     pub fn update(&mut self, now: f64, mouse: (f32, f32), buttons: i32, wheel: f32, keys: &[char], (w, h): (usize, usize), taken: bool) -> (Vec<&'static str>, Action) {
         let raw = buttons;
-        let buttons = if taken { 0 } else { buttons };
+        let buttons = if taken || self.leaving { 0 } else { buttons };
         let r = h as f32 / 480.0;
         let vw = w as f32 / r;
         // `m` is for hover / hit tests: an overlay that has the mouse (volume knob, options panel, ...) leaves nothing here hovered
@@ -2406,6 +2408,25 @@ mod tests {
         assert_eq!(act, Action::None);
         assert_eq!(s.rows().len(), n - 1 + s.sets[s.sel.0].len());
         assert_eq!(s.update(360.0, (0.0, 0.0), 0, 0.0, &['\x1b'], size, false).1, Action::Back);
+    }
+
+    #[test]
+    fn back_button_stays_hovered_while_leaving() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut s = SongSelect::new(scan(&inst, "Title"), &skin, &b, 0).unwrap();
+        let (size, on) = ((1280, 720), (15.0, 705.0));
+        s.update(0.0, on, 0, 0.0, &[], size, false);
+        s.update(16.0, on, 0, 0.0, &[], size, false);
+        assert!(s.back.hovered);
+        assert_eq!(s.update(32.0, on, 1, 0.0, &[], size, false).1, Action::Back);
+        // the click's slower contraction runs on while the mouse stays on it, and further clicks are refused
+        s.leaving = true;
+        for i in 3..10 { assert_eq!(s.update(i as f64 * 16.0, on, i & 1, 0.0, &[], size, false).1, Action::None) }
+        assert!(s.back.hovered && s.back.slide_ms() > 400.0);
     }
 
     #[test]

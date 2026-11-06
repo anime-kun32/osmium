@@ -1279,9 +1279,9 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
         ctx.alt_enter(win);
         let keys = !taken.keys && !ctx.opts_took.get() && !leaving;
         let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
-        let i = In { mouse: win.get_mouse_pos(), buttons: win.mouse_buttons(), wheel: if taken.wheel { 0.0 } else { win.wheel() }, typed: if keys && !ctrl { win.typed() } else { "" },
+        let i = In { mouse: win.get_mouse_pos(), buttons: win.mouse_buttons(), wheel: if taken.wheel || leaving { 0.0 } else { win.wheel() }, typed: if keys && !ctrl { win.typed() } else { "" },
             backspace: if keys { win.is_key_pressed(Key::Backspace) as usize + win.key_repeats(Key::Backspace) } else { 0 },
-            enter: keys && (win.is_key_pressed(Key::Enter) || win.is_key_pressed(Key::NumpadEnter)), escape: keys && win.is_key_pressed(Key::Escape), taken: taken.mouse || leaving };
+            enter: keys && (win.is_key_pressed(Key::Enter) || win.is_key_pressed(Key::NumpadEnter)), escape: keys && win.is_key_pressed(Key::Escape), taken: taken.mouse, leaving };
         let (sounds, act) = d.update(now, &i, (w, h));
         play(&sounds);
         let cnow = ctx.t0.elapsed().as_secs_f64() * 1000.0;
@@ -1447,7 +1447,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         if ctx.opts_took.get() || leaving.is_some() { keys.clear() }
         sel.mods = ctx.mods.get();
         sel.shift = win.is_key_down(Key::ShiftLeft) || win.is_key_down(Key::ShiftRight);
-        let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel || leaving.is_some() { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse || leaving.is_some());
+        sel.leaving = leaving.is_some();
+        let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel || leaving.is_some() { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse);
         lap.push(("update", f0.elapsed()));
         let dt = if last_now.is_nan() { 0.0 } else { now - last_now };
         last_now = now;
