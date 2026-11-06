@@ -19,7 +19,7 @@ use std::{collections::HashMap, path::{Path, PathBuf}, sync::{mpsc, Arc}};
 #[derive(Clone, Default)]
 pub struct Diff {
     pub path: PathBuf, pub title: String, pub artist: String, pub creator: String, pub version: String,
-    /// background image and `Data/bt/<set>l.jpg` thumbnail, if present
+    /// background image and `Data/bt/<set>l.jpg` thumbnail (any map with a set id; downloaded when first shown if missing)
     pub bg: Option<PathBuf>, pub thumb: Option<PathBuf>,
     /// nomod star rating from osu!.db (None for maps the database doesn't know)
     pub stars: Option<f64>,
@@ -108,7 +108,7 @@ pub fn rescan(inst: &Path, sort: &str, old: Vec<Vec<Diff>>, changed: Option<&[Pa
             let m = |k: &str| bm.metadata.get(k).cloned().unwrap_or_default();
             let mode = bm.general.get("Mode").and_then(|s| s.parse().ok()).unwrap_or(0);
             let set_id = e.map(|e| e.set_id).filter(|&s| s > 0).or_else(|| m("BeatmapSetID").parse().ok()).unwrap_or(-1);
-            let thumb = Some(inst.join("Data").join("bt").join(format!("{set_id}l.jpg"))).filter(|p| set_id > 0 && p.exists());
+            let thumb = Some(inst.join("Data").join("bt").join(format!("{set_id}l.jpg"))).filter(|_| set_id > 0);
             // the header pass's counts (holds count as sliders) and length (the last object's start, a spinner's / hold's end)
             let count = |k: usize| bm.header_counts[k].max(0) as usize;
             let length_ms = e.map(|e| e.total_time as f64).unwrap_or(bm.total_length.max(0) as f64);
@@ -415,6 +415,8 @@ pub struct SongSelect {
     fonts: HashMap<Face, fontdue::Font>,
     text: HashMap<(Face, String, u32), Arc<Image>>,
     images: HashMap<PathBuf, Option<Arc<Image>>>,
+    /// for the caller: missing thumbnails to download as (set id, cache file); the ones already asked for
+    pub thumb_requests: Vec<(i32, PathBuf)>, thumbs_asked: std::collections::HashSet<PathBuf>,
     /// background shown (kept until the next one is decoded); the one being decoded off the game thread
     bg: Arc<Image>, bg_load: Option<(PathBuf, mpsc::Receiver<Option<Arc<Image>>>)>,
     /// the background replaced at `.1` (fading out under the new one); NaN = no swap yet
@@ -481,7 +483,7 @@ impl SongSelect {
         let sel = (0, 0);
         let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
-            rank: "Local".into(), lb_reload: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: f64::NAN, sel, thumbs: true, parallax: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), panels: HashMap::new(),
+            rank: "Local".into(), lb_reload: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: f64::NAN, sel, thumbs: true, parallax: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
@@ -1428,12 +1430,16 @@ impl SongSelect {
         let a = if selected { 220.0 } else { 240.0 } / 255.0;
         put(cv, &self.tex.panel, x, y, (0.0, 0.5), 1.0, col, a * fade, r);
         let d = &self.sets[k.0][k.1.unwrap_or_else(|| self.first_shown(k.0))];
-        let (thumb, title, by, version, stars, grade, mode) = (d.thumb.clone(), d.title.clone(), format!("{} // {}", d.artist, d.creator), d.version.clone(), d.stars, d.grade, d.mode);
+        let (thumb, title, by, version, stars, grade, mode, set_id) = (d.thumb.clone(), d.title.clone(), format!("{} // {}", d.artist, d.creator), d.version.clone(), d.stars, d.grade, d.mode, d.ids[1]);
         let num2 = if self.thumbs && thumb.is_some() { 75.0 } else { 5.0 };
         // thumbnail = stable's web sprite (its texture getter): loaded only once drawn for 500 ms (draws < 200 ms apart add
-        // up, a longer gap restarts), so scrolling past panels loads nothing; it fades in over 400 ms (the panel's load callback)
-        let loaded = if self.thumbs && thumb.is_some() { let t = &mut p.thumb; if live { let gap = now - t[0];
-            t[1] = if gap < 200.0 { t[1] + gap } else { 0.0 }; t[0] = now; if t[1] >= 500.0 && t[2].is_nan() { t[2] = now } } t[2] } else { f64::NAN };
+        // up, a longer gap restarts), so scrolling past panels loads nothing; a missing file is downloaded first (once) and loaded when
+        // it's there; it fades in over 400 ms (the panel's load callback)
+        let loaded = if let (true, Some(file)) = (self.thumbs, &thumb) { let t = &mut p.thumb; if live { let gap = now - t[0];
+            t[1] = if gap < 200.0 { t[1] + gap } else { 0.0 }; t[0] = now;
+            if t[1] >= 500.0 && t[2].is_nan() {
+                if file.exists() { t[2] = now } else if self.thumbs_asked.insert(file.clone()) { self.thumb_requests.push((set_id, file.clone())) }
+            } } t[2] } else { f64::NAN };
         if !loaded.is_nan() { if let Some(img) = thumb.and_then(|t| self.image(&t)) {
             // thumbnail: CentreLeft (5.2, 0.25), 1.425 × 0.5 for the large one; additive (50,50,50) until its set is
             // expanded, then normal blending fading to white (300 ms),

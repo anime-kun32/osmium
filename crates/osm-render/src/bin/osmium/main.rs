@@ -1482,6 +1482,14 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         // ctx.t0 clock -> this screen's t0 clock (NaN stays NaN)
         sel.exit_at = ctx.exit_at.get() - t0.duration_since(ctx.t0).as_secs_f64() * 1000.0;
         let cv = sel.draw(now, (w, h), &ctx.sprites());
+        // missing panel thumbnails (stable's web sprite: b.ppy.sh/thumb/<set>l.jpg into Data/bt); renamed into place so a partial file is never read
+        for (set, path) in sel.thumb_requests.drain(..) {
+            std::thread::spawn(move || {
+                let b = http_get(&format!("https://b.ppy.sh/thumb/{set}l.jpg"))?;
+                let tmp = path.with_extension("part");
+                std::fs::create_dir_all(path.parent()?).and_then(|_| std::fs::write(&tmp, b)).and_then(|_| std::fs::rename(&tmp, &path)).ok()
+            });
+        }
         // while the beatmap-change flash shows and no transition runs, song select forces the bloom renderer on, whatever the Shaders
         // option: mag 0.004, additive, alpha = flash / 1.18
         let flash = sel.flash(now);
