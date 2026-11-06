@@ -220,8 +220,10 @@ impl UserPanel {
     }
 }
 
-/// Visible: fade in over `fade_in`, slide from `from_dx` to 0 over `slide`. Hidden: fade out over `fade_in`, slide from 0 to `from_dx` over `slide`.
-struct Btn { vis: bool, since: f64, fade_in: f64, slide: f64, from_dx: f32 }
+/// Fade from `a0` to 1 (visible) or 0 (hidden) over `fade`, slide from `dx0` to `dx1` over `slide`; like pSprite's FadeIn/FadeOut
+/// and MoveTo, both start from wherever the button was when the change happened.
+#[derive(Clone, Copy, Default)]
+struct Btn { vis: bool, since: f64, fade: f64, slide: f64, a0: f32, dx0: f32, dx1: f32 }
 
 /// Button hover: HoverEffect = move to +20 x over 580 ms (OutElastic), HoverLost = back over 400 ms (OutCubic);
 /// both start from the current position (pSprite). The `-over` sprite copies those moves, FadeIn(30) on hover, FadeOut(500) on leave.
@@ -455,7 +457,7 @@ impl Menu {
     pub fn take_login_due(&mut self, now: f64) -> bool { if self.login_due.is_some_and(|t| now >= t) { self.login_due = None; true } else { false } }
 
     pub fn new(sp: MenuSprites, now: f64) -> Self {
-        let btn = sp.buttons.iter().map(|_| Btn { vis: false, since: now, fade_in: 0.0, slide: 0.0, from_dx: 0.0 }).collect();
+        let btn = sp.buttons.iter().map(|_| Btn { since: now, ..Btn::default() }).collect();
         let hover = vec![Hover::default(); sp.buttons.len()];
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
@@ -557,7 +559,7 @@ impl Menu {
         // stable builds a new menu: the cookie's beat/level state starts over too
         (self.v, self.lvl, self.avg, self.level_smooth, self.ghost_level, self.beat, self.pop) = (0.0, 0.0, 0.0, 0.5, 0.0, 0, 0.0);
         self.shocks.clear();
-        for b in &mut self.btn { *b = Btn { vis: false, since: now, fade_in: 0.0, slide: 0.0, from_dx: 0.0 } }
+        for b in &mut self.btn { *b = Btn { since: now, ..Btn::default() } }
     }
 
     /// 100 star pairs from (100, 490) and (vw − 100, 490), the i-th starting i·10 ms from now; both stars of a pair share the transforms.
@@ -579,11 +581,12 @@ impl Menu {
     fn logo_x_at(&self, now: f64) -> f32 { tw(self.logo_x.0, self.logo_x.1, self.logo_x.2, self.logo_x.3, now) }
 
     fn show_tier(&mut self, now: f64, forward: bool, instant: bool) {
-        let tier = self.tier;
-        for (i, b) in self.btn.iter_mut().enumerate() {
-            let on = self.sp.buttons[i].1 == tier;
-            if on && !self.idle { *b = Btn { vis: true, since: now, fade_in: 80.0, slide: 200.0, from_dx: if forward { 15.0 } else { -30.0 } } }
-            else if b.vis { *b = Btn { vis: false, since: now, fade_in: if instant { 0.0 } else { 160.0 }, slide: 0.0, from_dx: 0.0 } }
+        for i in 0..self.btn.len() {
+            let (a0, dx) = self.btn_vis(i, now);
+            let on = self.sp.buttons[i].1 == self.tier;
+            // the new tier snaps back and slides in; the others stop moving and fade out from where they are
+            if on && !self.idle { self.btn[i] = Btn { vis: true, since: now, fade: 80.0, slide: 200.0, a0, dx0: if forward { 15.0 } else { -30.0 }, dx1: 0.0 } }
+            else if !on { self.btn[i] = Btn { vis: false, since: now, fade: if instant { 0.0 } else { 160.0 }, slide: 0.0, a0, dx0: dx, dx1: dx } }
         }
     }
 
@@ -595,12 +598,17 @@ impl Menu {
         if idle {
             self.logo_x = (x, 0.0, now, 2000.0);
             // FadeOut(500) and move 100 left over 2000 ms (OutQuad), into the logo returning to the centre
-            for b in self.btn.iter_mut().filter(|b| b.vis) { *b = Btn { vis: false, since: now, fade_in: 500.0, slide: 2000.0, from_dx: -100.0 } }
+            for i in 0..self.btn.len() {
+                if !self.btn[i].vis { continue }
+                let (a0, dx0) = self.btn_vis(i, now);
+                self.btn[i] = Btn { vis: false, since: now, fade: 500.0, slide: 2000.0, a0, dx0, dx1: -100.0 };
+            }
         } else {
             self.logo_x = (x, -120.0, now, 400.0);
-            let tier = self.tier;
-            for (i, b) in self.btn.iter_mut().enumerate() {
-                if self.sp.buttons[i].1 == tier { *b = Btn { vis: true, since: now, fade_in: 350.0, slide: 400.0, from_dx: -100.0 } }
+            for i in 0..self.btn.len() {
+                if self.sp.buttons[i].1 != self.tier { continue }
+                let a0 = self.btn_vis(i, now).0;
+                self.btn[i] = Btn { vis: true, since: now, fade: 350.0, slide: 400.0, a0, dx0: -100.0, dx1: 0.0 };
             }
         }
     }
@@ -616,8 +624,8 @@ impl Menu {
     fn btn_vis(&self, i: usize, now: f64) -> (f32, f32) {
         let b = &self.btn[i];
         let t = now - b.since;
-        if b.vis { ((t / b.fade_in.max(1.0)).clamp(0.0, 1.0) as f32, b.from_dx * (1.0 - ease_out((t / b.slide.max(1.0)) as f32))) }
-        else { (1.0 - (t / b.fade_in.max(1.0)).clamp(0.0, 1.0) as f32, b.from_dx * ease_out((t / b.slide.max(1.0)) as f32)) }
+        let to = if b.vis { 1.0 } else { 0.0 };
+        (b.a0 + (to - b.a0) * (t / b.fade.max(1.0)).clamp(0.0, 1.0) as f32, tw(b.dx0, b.dx1, b.since, b.slide, now))
     }
 
     /// The collapse first clears every affected sprite's transforms, so a running tier / idle slide or fade and a hover move/fade
@@ -1347,6 +1355,26 @@ mod tests {
         let (a, dx) = m.btn_state(exit, 166.0);
         assert!((dx - (dx0 - 25.0)).abs() < 1e-4 && (a - a0 * (1.0 - 66.0 / 116.0)).abs() < 1e-4);
         assert_eq!(m.btn_state(exit, 216.0), (0.0, dx0 - 50.0));
+    }
+
+    #[test]
+    fn tier_change_fades_from_current_alpha() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        let audio = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
+        m.update(0.0, (640.0, 360.0), 0, &[], (1280, 720), &audio, false);
+        m.update(16.0, (640.0, 360.0), 1, &[], (1280, 720), &audio, false); // wake: FadeIn(350)
+        let play = m.sp.buttons.iter().position(|b| b.0 == "play").unwrap();
+        let (a0, dx0) = m.btn_vis(play, 100.0);
+        assert!(a0 > 0.0 && a0 < 0.5);
+        m.goto(Tier::Play, 100.0);
+        // FadeOut(160) starts from the half-faded-in alpha, and the slide-in stops where it was
+        let (a, dx) = m.btn_vis(play, 180.0);
+        assert!((a - a0 * 0.5).abs() < 1e-4 && dx == dx0, "{a} {dx}");
     }
 
     #[test]
