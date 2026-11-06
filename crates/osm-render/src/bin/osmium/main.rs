@@ -479,7 +479,9 @@ impl Ctx<'_> {
         let o = self.opts.borrow();
         let mut n = self.notes.borrow_mut();
         if o.cfg.bool("MouseDisableButtons", false) && !self.warned_mouse.replace(true) {
-            n.show(&o.l("InputManager_MouseButtonsDisabledWarning").replace("{0}", "F10"), notification::BEIGE, 10000.0, None, now, h);
+            // the bound key's name (Keys.None when unbound)
+            let key = Some(o.binds.key(DISABLE_MOUSE)).filter(|k| !k.is_empty()).unwrap_or("None");
+            n.show(&o.l("InputManager_MouseButtonsDisabledWarning").replace("{0}", key), notification::BEIGE, 10000.0, None, now, h);
         }
         if osm_audio::VOLUME[osm_audio::MUSIC].load(Relaxed) == 0 || osm_audio::VOLUME[osm_audio::MASTER].load(Relaxed) == 0 {
             n.show(&o.l("Player_MusicVolumeWarning"), notification::RED, 5000.0, Some("restore-volume".into()), now, h);
@@ -1756,6 +1758,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let s = ctx.opts.borrow().l(key);
         ctx.notice.borrow_mut().show_kind(&s, 5000.0, now0, h as f32, osm_render::notice::Kind::Warning);
     }
+    // then the DisableMouseButtons reminder and the volume warning, still before the audio loads
+    ctx.play_warnings(win);
     let mut epilepsy = (bm.general.get("EpilepsyWarning").is_some_and(|v| v.starts_with('1')) && !instant)
         .then(|| ctx.skin().find_in("epilepsy", osm_assets::Source::Builtin)).flatten()
         .map(|f| Epilepsy { img: Arc::new(f.img), scale: f.scale, start: now0, out: None });
@@ -1976,7 +1980,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 ctx.notes.borrow_mut().show_default(&ctx.opts.borrow().l("Player_CantLoadAudio"), now, h);
                 (retry, to_rank) = (false, false);
                 ctx.fade_out(true);
-            } else { ctx.play_warnings(win) }
+            }
         }
         if samples_load.as_ref().is_some_and(|h| h.is_finished()) { sb_samples = samples_load.take().unwrap().join().unwrap_or_default() }
         if map_sprites_load.as_ref().is_some_and(|h| h.is_finished()) {
