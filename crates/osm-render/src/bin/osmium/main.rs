@@ -1011,6 +1011,8 @@ fn rng() -> std::sync::MutexGuard<'static, osm_beatmap::random::Random> { osm_be
 /// stable's random song pick (`MusicControl.ChooseRandomSong`, no play pool): `Next(0, count − 1)`, so the last map never comes up;
 /// up to 100 re-rolls while `reject` holds.
 fn random_song(count: usize, reject: impl Fn(usize) -> bool) -> usize {
+    // no maps (a fresh data folder): nothing to ask `reject` about
+    if count == 0 { return 0 }
     let top = (count as i32 - 1).max(0);
     let mut r = rng().next_range(0, top) as usize;
     for _ in 0..100 { if !reject(r) { break } r = rng().next_range(0, top) as usize }
