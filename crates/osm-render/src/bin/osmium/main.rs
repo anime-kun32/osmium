@@ -89,6 +89,7 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// F5's full process; the changed folders to read again; bumped when the library
     /// changed (the menu reloads its track list and count); a dropped skin leaves gameplay / ranking for the menu
     full_import: std::cell::Cell<bool>, changed: RefCell<Vec<PathBuf>>, /// the last map an import added, selected when song select opens next
+    // shortcut: only imports set it; stable also sets it for maps the startup scan finds that the database lacks, do that when the scan reports them
     last_added: RefCell<Option<PathBuf>>, library_gen: std::cell::Cell<u32>, /// `menu-background-N` index, 0 = not picked yet (stable keeps it for the session)
     menu_bg: std::cell::Cell<u32>, seasonal: RefCell<seasonal::Seasonal>, to_menu: std::cell::Cell<bool>,
     /// the running import (`start_import`)
