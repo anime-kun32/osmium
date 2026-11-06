@@ -257,6 +257,8 @@ struct Collapse { t0: f64, keep: Option<usize>, frame: f64, from: Vec<(f32, f32)
 
 pub struct Menu {
     sp: MenuSprites,
+    /// "MyPcSucks": no ghost logo, fountain stars grow to 2.1 (not 2.8)
+    pub my_pc_sucks: bool,
     pub tier: Tier,
     idle: bool,
     last_active: f64,
@@ -456,7 +458,7 @@ impl Menu {
         let btn = sp.buttons.iter().map(|_| Btn { vis: false, since: now, fade_in: 0.0, slide: 0.0, from_dx: 0.0 }).collect();
         let hover = vec![Hover::default(); sp.buttons.len()];
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
-        Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
+        Self { sp, my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
             music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0,
             shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, intro_held: false, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
     }
@@ -565,7 +567,7 @@ impl Menu {
         for i in 0..100 {
             let t0 = now + i as f64 * 10.0;
             let t1 = t0 + rng.next_range(300, 1300) as f64;
-            let (s1, r0, r1) = (rng.next_single(1.0, 2.8), rng.next_single(-2.0, 2.0), rng.next_single(-2.0, 2.0));
+            let (s1, r0, r1) = (rng.next_single(1.0, if self.my_pc_sucks { 2.1 } else { 2.8 }), rng.next_single(-2.0, 2.0), rng.next_single(-2.0, 2.0));
             for (x, sgn) in [(100.0, 1.0), (vw - 100.0, -1.0)] {
                 let vx = sgn * dir * (i as f32 - 50.0) / 50.0 * 450.0 + rng.next_range(-50, 50) as f32;
                 let vy = rng.next_range(-800, -700) as f32;
@@ -1137,7 +1139,8 @@ impl Menu {
         let e = ease_out(self.v);
         let ga = if self.kiai { 0.1 } else { 0.4 } * (1.0 - e) * self.ghost_level;
         let gs = 1.05 + self.pop + 0.03 * e;
-        crate::skinned::sprite(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * gs, self.rot, (255, 255, 255), ga, self.kiai);
+        // (MyPcSucks: bypassed)
+        if !self.my_pc_sucks { crate::skinned::sprite(cv, &self.sp.logo, lcx, lcy, ratio, 0.625 * gs, self.rot, (255, 255, 255), ga, self.kiai) }
     }
 }
 

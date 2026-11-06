@@ -993,6 +993,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let bank = &ctx.bank;
     let t0 = Instant::now();
     let mut m = menu::Menu::new(sprites, 0.0);
+    m.my_pc_sucks = ctx.opts.borrow().cfg.bool("MyPcSucks", false);
     // stable's game clock on the menu's: the background parallax and the intro visualiser run on it
     m.game_start = -(t0.duration_since(ctx.t0).as_secs_f64() * 1000.0);
     m.set_tip(menu_tip(ctx), 0.0);
@@ -1745,6 +1746,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     scene.beatmap_skin = !vs.skin_off;
     scene.progress_bar = match ctx.opts.borrow().cfg.str("ProgressBarType") { Some("Off" | "0") => 0, Some("TopRight" | "2") => 2, Some("BottomRight" | "3") => 3, Some("Bottom" | "4") => 4, _ => 1 };
     scene.combo_burst = ctx.opts.borrow().cfg.bool("ComboBurst", false);
+    scene.hit_lighting = ctx.opts.borrow().cfg.bool("HitLighting", true);
+    scene.my_pc_sucks = ctx.opts.borrow().cfg.bool("MyPcSucks", false);
     scene.lead_in = -(song_start as i32);
     scene.combo_ball = ctx.opts.borrow().cfg.bool("ComboColourSliderBall", true);
     scene.key_overlay = (ctx.opts.borrow().cfg.bool("KeyOverlay", false) || replay.is_some() || mods & 0x800 != 0) && !cinema; // Cinema disposes it

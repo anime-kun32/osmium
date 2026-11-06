@@ -234,7 +234,7 @@ impl Draws {
 }
 
 /// Hit lighting (`lighting`, HitLighting option, default on) `dt` ms after a hit: (alpha, scale).
-/// Scale 0.8 -> peak (ease out) over d, then -> 2.2 until 1400; fade 1 -> 0 over 1400. In kiai (and not "MyPcSucks") d = 300, peak 2.0, else 600 / 1.85.
+/// Scale 0.8 -> peak (ease out) over d, then -> 2.2 until 1400; fade 1 -> 0 over 1400. `kiai` (the caller drops it with MyPcSucks): d = 300, peak 2.0, else 600 / 1.85.
 /// New-style skins (`Sprites::new_style`) take the other branch: scale 0.8 -> 1.2 (ease out) over 600, fade in over 200, out over [400, 1400].
 pub fn hit_lighting_frame(dt: i32, kiai: bool, new_style: bool) -> (f32, f32) {
     if new_style { return (if dt < 400 { (dt as f32 / 200.0).min(1.0) } else { 1.0 - (dt - 400) as f32 / 1000.0 }, 0.8 + 0.4 * ease_out(dt as f32 / 600.0)) }
@@ -260,12 +260,12 @@ pub fn star_frame(d: &[f32], s: i32, right: bool, i: i32, vw: f32, t: i32) -> Op
 
 /// The fountain's draws (`Ruleset.KiaiFountain` order), per pair: life `Next(300, 1000)`, scale `NextSingle(1, 2.8)`, rotation
 /// `NextSingle(-2, 2)` ×2, left velocity `Next(300, 450)`, `Next(-800, -700)`, right `Next(-450, -300)`, `Next(-800, -700)`.
-/// shortcut: MyPcSucks (scale up to 2.1) is not wired into the scene; add it with the option.
-pub fn fountain_draws(r: &mut Random) -> Vec<f32> {
+/// With MyPcSucks the scale is `NextSingle(1, 2.1)`.
+pub fn fountain_draws(r: &mut Random, my_pc_sucks: bool) -> Vec<f32> {
     let mut v = Vec::with_capacity(400);
     for _ in 0..50 {
         let life = r.next_range(300, 1000) as f32;
-        let (sc, r0, r1) = (r.next_single(1.0, 2.8), r.next_single(-2.0, 2.0), r.next_single(-2.0, 2.0));
+        let (sc, r0, r1) = (r.next_single(1.0, if my_pc_sucks { 2.1 } else { 2.8 }), r.next_single(-2.0, 2.0), r.next_single(-2.0, 2.0));
         let (lx, ly) = (r.next_range(300, 450) as f32, r.next_range(-800, -700) as f32);
         let (rx, ry) = (r.next_range(-450, -300) as f32, r.next_range(-800, -700) as f32);
         v.extend([life, sc, r0, r1, lx, ly, rx, ry]);
@@ -776,7 +776,7 @@ impl Scene {
             for &(s, _) in self.kiai.iter().filter(|k| (k.0..k.0 + 1500).contains(&t)) {
                 for i in 0..50 {
                     for right in [false, true] {
-                        if let Some((x, y, sc, a, rot)) = star_frame(&self.draws.get(Fx::Fountain, s as u64, fountain_draws), s, right, i, vw, t) { sprite(&mut cv, star, x * ratio, y * ratio, ratio, 0.625 * sc, rot, (255, 255, 255), a, false) }
+                        if let Some((x, y, sc, a, rot)) = star_frame(&self.draws.get(Fx::Fountain, s as u64, |r| fountain_draws(r, self.my_pc_sucks)), s, right, i, vw, t) { sprite(&mut cv, star, x * ratio, y * ratio, ratio, 0.625 * sc, rot, (255, 255, 255), a, false) }
                     }
                 }
             }
@@ -824,10 +824,10 @@ impl Scene {
         }
         // hit lighting (depth 0 in the playfield: under the objects), on every non-miss circle / slider-end / spinner result, combo colour, additive;
         // spin ticks/bonuses (4096/8192/16384) skip the judgement handler that spawns it, so they get none
-        if let Some(l) = &sp.lighting {
+        if let Some(l) = sp.lighting.as_ref().filter(|_| self.hit_lighting) {
             for e in self.judged.events.iter().filter(|e| (256..=1028).contains(&e.code) && matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin)) {
                 if !(0..1400).contains(&(t - e.t)) { continue }
-                let (a, sc) = hit_lighting_frame(t - e.t, self.kiai_at(e.t), sp.new_style());
+                let (a, sc) = hit_lighting_frame(t - e.t, self.kiai_at(e.t) && !self.my_pc_sucks, sp.new_style());
                 let (lx, ly) = at(e.pos.0, e.pos.1);
                 sprite(&mut cv, l, lx, ly, ratio, 0.625 * sc, 0.0, self.col(&self.objs[e.obj], sp), a, true);
             }
@@ -852,7 +852,7 @@ impl Scene {
                 if o.spinner || b < o.start - self.preempt || self.results[oi].is_some_and(|r| r.0 <= b) { continue }
                 let n = len.min(o.end - b);
                 if n < 0 { continue }
-                if let Some(l) = &sp.lighting {
+                if let Some(l) = sp.lighting.as_ref().filter(|_| self.hit_lighting) {
                     let a = if t < b + 50 { lerp(0.0, 0.5, b, b + 50) } else { lerp(0.5, 0.0, b + 50, b + 2 * n) };
                     let (lx, ly) = at(o.x, o.y);
                     sprite(&mut cv, l, lx, ly, ratio, 0.625 * 1.2, 0.0, self.col(o, sp), a, true);
@@ -1748,7 +1748,7 @@ mod judgement_tests {
         assert_eq!(hit_lighting_frame(600, false, true), (0.8, 1.2));
         assert_eq!(hit_lighting_frame(1400, true, true), (0.0, 1.2));
         // star 3 starts 30 ms after the kiai start at its corner, then rises
-        let d = super::fountain_draws(&mut osm_beatmap::random::Random::new(5));
+        let d = super::fountain_draws(&mut osm_beatmap::random::Random::new(5), false);
         assert!(star_frame(&d, 1000, false, 3, 853.0, 1029).is_none());
         let (x, y, sc, a, _) = star_frame(&d, 1000, false, 3, 853.0, 1030).unwrap();
         assert_eq!((x, y, sc, a), (30.0, 490.0, 1.0, 1.0));

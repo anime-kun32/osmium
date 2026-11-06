@@ -26,7 +26,13 @@ fn lighten(c: [u8; 3], f: f32) -> [u8; 3] { let f = f * 0.5; c.map(|v| (v as f32
 
 /// The settings as stable stores them (`Key = Value` lines, bools as 0/1, enums by name), in load / insertion order (stable's dictionary).
 #[derive(Default)]
-pub struct Cfg { vals: HashMap<String, String>, order: Vec<String>, dir: PathBuf }
+pub struct Cfg { vals: HashMap<String, String>, order: Vec<String>, dir: PathBuf,
+    /// session-only values: read and changed here, never saved (MyPcSucks' overrides)
+    session: HashMap<String, String> }
+
+/// The settings MyPcSucks turns off at load. Stable swaps in fresh bindables while the saved ones keep the file's values, so they are
+/// off (and changeable) for the session only.
+const MY_PC_SUCKS_OFF: [&str; 6] = ["ComboFire", "Shaders", "BloomSoftening", "HitLighting", "ComboBurst", "SnakingSliders"];
 
 /// `Environment.UserName` as stable puts it in the file name (invalid file name chars and dots removed).
 fn user_name() -> String {
@@ -53,6 +59,8 @@ impl Cfg {
                 if let Some((k, v)) = line.split_once('=') { c.put(k.trim(), v.trim().to_string()) }
             }
         }
+        // stable reads it as an integer (only 1 is on)
+        if c.str("MyPcSucks").is_some_and(|v| v.trim().parse::<i32>() == Ok(1)) { for k in MY_PC_SUCKS_OFF { c.session.insert(k.into(), "0".into()); } }
         c
     }
     fn put(&mut self, key: &str, v: String) { if self.vals.insert(key.to_string(), v).is_none() { self.order.push(key.to_string()) } }
@@ -76,7 +84,7 @@ impl Cfg {
         Ok(())
     }
     fn volume(key: &str) -> Option<usize> { match key { "VolumeUniversal" => Some(MASTER), "VolumeEffect" => Some(EFFECT), "VolumeMusic" => Some(MUSIC), _ => None } }
-    pub fn str(&self, key: &str) -> Option<&str> { self.vals.get(key).map(String::as_str) }
+    pub fn str(&self, key: &str) -> Option<&str> { self.session.get(key).or_else(|| self.vals.get(key)).map(String::as_str) }
     pub fn bool(&self, key: &str, def: bool) -> bool { self.str(key).map_or(def, |v| v == "1" || v.eq_ignore_ascii_case("true")) }
     /// the three volumes are the live `osm_audio::VOLUME` values (the overlay and this panel share them, like stable's bindables)
     pub fn num(&self, key: &str, def: f64) -> f64 {
@@ -85,7 +93,7 @@ impl Cfg {
     }
     pub fn set(&mut self, key: &str, v: String) {
         if let (Some(i), Ok(n)) = (Self::volume(key), v.parse::<f64>()) { VOLUME[i].store(n.round() as i32, Relaxed) }
-        self.put(key, v);
+        if let Some(s) = self.session.get_mut(key) { *s = v } else { self.put(key, v) }
     }
 }
 
@@ -1308,6 +1316,28 @@ fn clip(cmds: &mut [Cmd], x0: f32, x1: f32) {
 mod tests {
     use super::{drop_row_motion, Canvas, Cmd, Image, In, Kind, Options, Scroll, WHITE};
     use std::sync::Arc;
+
+    #[test]
+    fn my_pc_sucks_turns_settings_off_for_the_session_only() {
+        let d = std::env::temp_dir().join(format!("osm-mpcs-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let user = d.join(format!("osu!.{}.cfg", super::user_name()));
+        std::fs::write(&user, "MyPcSucks = 1\r\nSnakingSliders = 1\r\nHitLighting = 1\r\n").unwrap();
+        let mut c = super::Cfg::load(&d);
+        assert!(!c.bool("SnakingSliders", true) && !c.bool("HitLighting", true) && !c.bool("ComboBurst", true));
+        // the options panel can turn one back on for the session
+        c.set("SnakingSliders", "1".into());
+        assert!(c.bool("SnakingSliders", false));
+        // the file keeps what it had (stable saves the original settings)
+        c.set("HitLighting", "0".into());
+        c.save(Default::default()).unwrap();
+        let saved = std::fs::read_to_string(&user).unwrap();
+        assert!(saved.contains("HitLighting = 1") && saved.contains("SnakingSliders = 1") && !saved.contains("ComboBurst"));
+        // only an integer 1 counts
+        std::fs::write(&user, "MyPcSucks = true\r\n").unwrap();
+        assert!(super::Cfg::load(&d).bool("SnakingSliders", true));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn cfg_round_trip() {

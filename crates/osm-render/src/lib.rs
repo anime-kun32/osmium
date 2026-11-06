@@ -66,6 +66,10 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     pub snaking: bool,
     /// "ComboBurst" option: the `comboburst` sprite slides in at each burst (the stars, flash and sound come regardless)
     pub combo_burst: bool,
+    /// "HitLighting" option: `lighting` on hits and on the kiai beat flash
+    pub hit_lighting: bool,
+    /// "MyPcSucks": the hit lighting's kiai variant is off, kiai fountain stars grow to 2.1 (not 2.8)
+    pub my_pc_sucks: bool,
     /// "ComboColourSliderBall" option (default on): the slider ball takes the combo colour (built-in ball or skin AllowSliderBallTint)
     pub combo_ball: bool,
     /// key overlay shown: "KeyOverlay" option or replay mode (watching a replay / Auto / Cinema),
@@ -180,6 +184,7 @@ impl Scene {
     pub fn reload_map(&mut self, bm: &Beatmap) {
         let mut s = Self::from_judged(bm, self.mods, self.judged.clone());
         s.draws = std::mem::take(&mut self.draws);
+        (s.hit_lighting, s.my_pc_sucks) = (self.hit_lighting, self.my_pc_sucks);
         (s.snaking, s.combo_burst, s.combo_ball, s.key_overlay, s.mouse_lamps, s.lead_in, s.layers, s.clock, s.beatmap_skin, s.progress_bar, s.hidden_first_approach, s.cursor_out) = (self.snaking, self.combo_burst, self.combo_ball, self.key_overlay, self.mouse_lamps, self.lead_in, self.layers, self.clock.take(), self.beatmap_skin, self.progress_bar, self.hidden_first_approach, self.cursor_out);
         *self = s;
     }
@@ -214,7 +219,7 @@ impl Scene {
         let (kiai, kiai_beats) = kiai_timeline(bm, mods, span.1);
         Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, radius: df.circle_radius as f32, cs_scale: difficulty::cs_scale(d("CircleSize", 5.0), mods), stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, mouse_lamps: true, lead_in: -skip::song_start(bm, df.preempt, 0), layers: (1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
             // countdown on when the key is missing (stable's default)
-            warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, hidden_first_approach: true, cursor_out: None, flashlight: None, knob_scale: None, draws: Default::default(),
+            warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, hit_lighting: true, my_pc_sucks: false, hidden_first_approach: true, cursor_out: None, flashlight: None, knob_scale: None, draws: Default::default(),
             overlay_above: match bm.general.get("OverlayPosition").map(|v| v.trim().to_ascii_lowercase()).as_deref() { Some("above" | "2") => Some(true), Some("below" | "1") => Some(false), _ => None },
             bm_combo, beatmap_skin: true, bm_border: bm.colours.get("SliderBorder").copied(), bm_track: bm.colours.get("SliderTrackOverride").copied() }
     }
