@@ -196,9 +196,17 @@ impl State {
     fn x11_raw(&self) -> bool { self.x11.as_ref().is_some_and(|x| x.raw) }
     #[cfg(not(target_os = "linux"))]
     fn x11_raw(&self) -> bool { false }
-    /// Clip while active, if raw relative input drives a cursor inside the window, or per ConfineMouse.
+    /// `p` rounded lies at least `margin` px inside the window (stable's client-rect test).
+    fn in_window(&self, p: (f32, f32), margin: f32) -> bool {
+        let ((w, h), (x, y)) = (self.size(), (p.0.round_ties_even(), p.1.round_ties_even()));
+        x >= margin && x < w - margin && y >= margin && y < h - margin
+    }
+    /// Relative raw input drives the cursor: the game cursor is at least 1 px inside the window. The clamp to [0, size − 1] puts it on the
+    /// edge pixel, which ends this, so the cursor can leave the window at the edge.
+    fn raw_drives(&self) -> bool { self.input.raw && !self.abs && self.focused && self.inside && self.in_window(self.mouse, 1.0) }
+    /// Clip while active, if raw relative input drives the cursor, or per ConfineMouse.
     /// shortcut: the editor exception (`!= OsuModes.Edit`) and the mode-specific gameplay clip (false in osu!) are not ported.
-    fn confined(&self) -> bool { self.focused && (self.input.raw && !self.abs && self.inside || self.input.confine) }
+    fn confined(&self) -> bool { self.focused && (self.raw_drives() || self.input.confine) }
     /// stable clamps the raw cursor to the window only while it clips the OS cursor
     fn clamp(&mut self) {
         let (w, h) = self.size();
@@ -209,7 +217,7 @@ impl State {
         self.rel_seen = true;
         if !self.input.raw { return }
         (self.abs, self.abs_raw) = (false, false);
-        if !self.focused || !self.inside { return }
+        if !self.raw_drives() { return }
         self.mouse = (self.mouse.0 + d.0 as f32 * self.input.sens, self.mouse.1 + d.1 as f32 * self.input.sens);
         self.clamp();
     }
@@ -232,7 +240,7 @@ impl State {
         // shortcut: without the X11 source device, a move with no raw delta before it is taken as an absolute device (winit reports only relative motion)
         if !self.x11_raw() && !rel { (self.abs, self.abs_raw) = (true, false) }
         if self.abs { if !self.abs_raw { self.mouse = abs_screen(p, self.input.sens, self.size()); self.clamp() } }
-        else if !(self.focused && self.inside) { self.mouse = p }
+        else if !self.raw_drives() { self.mouse = p }
     }
 }
 
@@ -331,6 +339,10 @@ impl Window {
             (st.pressed.clear(), st.clicked.clear(), st.repeated.clear(), st.typed.clear(), st.buttons.clear(), st.keys.clear());
             st.wheel = 0.0;
         }
+        // a relative raw cursor that stopped driving (on the edge pixel) while the OS pointer is in the window: the OS pointer is put on
+        // it and drives from there, so leaving the window does not jump
+        let st = &self.st;
+        if st.input.raw && !st.abs && st.focused && st.inside && !st.in_window(st.mouse, 1.0) && st.in_window(st.os, 0.0) && st.os != st.mouse { self.set_mouse_pos(self.st.mouse) }
         let want = self.st.confined();
         if self.st.grab != Some(want) {
             if rawlog() { eprintln!("rawlog: confine {want}") }
