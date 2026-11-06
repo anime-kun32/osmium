@@ -38,7 +38,7 @@ impl Seasonal {
     pub fn show(&mut self, dir: &Path, hold: bool) -> (bool, Option<Image>) {
         let Some(list) = self.list.as_ref().filter(|l| !l.is_empty()) else { return (false, None) };
         if self.dl.is_none() && !hold {
-            self.idx = Some(match self.idx { None => crate::rng() % list.len(), Some(i) => (i + 1) % list.len() });
+            self.idx = Some(match self.idx { None => crate::rng().next_range(0, list.len() as i32) as usize, Some(i) => (i + 1) % list.len() });
         }
         let url = list[self.idx.unwrap_or(0).min(list.len() - 1)].clone();
         if self.dl.is_some() { return (true, None) }

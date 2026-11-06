@@ -925,7 +925,17 @@ fn run_import(win: &mut Window, ctx: &Ctx, sfx: &osm_audio::Engine) {
 #[derive(Clone, Copy, PartialEq)]
 enum Fade { Idle, In, Out, Done }
 
-fn rng() -> usize { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize ^ d.as_secs() as usize * 2654435761) }
+/// stable's shared random generator
+fn rng() -> std::sync::MutexGuard<'static, osm_beatmap::random::Random> { osm_beatmap::random::shared() }
+
+/// stable's random song pick (`MusicControl.ChooseRandomSong`, no play pool): `Next(0, count − 1)`, so the last map never comes up;
+/// up to 100 re-rolls while `reject` holds.
+fn random_song(count: usize, reject: impl Fn(usize) -> bool) -> usize {
+    let top = (count as i32 - 1).max(0);
+    let mut r = rng().next_range(0, top) as usize;
+    for _ in 0..100 { if !reject(r) { break } r = rng().next_range(0, top) as usize }
+    r
+}
 
 /// Title screen + menu. `Some(map)` = the map picked in song select; `None` = exit. `back_to`: the map just played, reopens song select on it.
 /// Next menu tip: with ShowMenuTips (default on), `MenuTip_{n+1}` for n = cfg MenuTip mod 30, and MenuTip
@@ -953,7 +963,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let mut maps = menu::scan_maps(&ctx.inst.join("Songs"));
     let had_maps = !maps.is_empty();
     let skin = ctx.skin();
-    if ctx.menu_bg.get() == 0 { ctx.menu_bg.set(1 + (rng() % 7) as u32) }
+    if ctx.menu_bg.get() == 0 { ctx.menu_bg.set(rng().next_range(1, 8) as u32) }
     // a track change (after 5 s of game time), entering the menu again (the mode-change hook) or the
     // seasonal option changing re-picks the background: a seasonal one once the list is in, else the skin's
     // `menu-background.jpg`, else the next built-in `menu-background-N` (1..=7 in turn)
@@ -1006,7 +1016,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         .filter(|(s, _)| !voice(s) || ctx.opts.borrow().cfg.bool("MenuVoice", true))
         .filter_map(|(s, pan)| Some((if voice(s) { bank.builtin(s) } else { bank.named(s) }?, pan))).map(|(s, pan)| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan }).collect());
     // random track; the title screen plays songs from their start (only song select uses the preview point)
-    let mut idx = if maps.is_empty() { 0 } else { rng() % maps.len() };
+    let mut idx = random_song(maps.len(), |_| false);
     let mut loader = Loader::new();
     // the intro plays circles! from its start; the menu moves on to Songs/ when it ends
     // (MenuMusic off: no circles!, and no music at all until the cover lifts, when a random song starts)
@@ -1097,7 +1107,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if let Some(t) = m.tooltip() { ctx.tip.borrow_mut().set(Some(t), cnow) }
         let notice = |s: &str| ctx.notice.borrow_mut().show(s, 1000.0, cnow, h as f32);
         // random track other than the current set (up to 100 tries)
-        let random = |cur: usize| { let n = maps.len().max(1); let mut r = rng() % n; for _ in 0..100 { if n < 2 || maps.get(r).map(|p| p.parent()) != maps.get(cur).map(|p| p.parent()) { break } r = rng() % n } r };
+        let random = |cur: usize| random_song(maps.len(), |r| maps.len() >= 2 && maps.get(r).map(|p| p.parent()) == maps.get(cur).map(|p| p.parent()));
         let mut next_track = None;
         use osm_render::music::Music;
         match action {
@@ -1345,7 +1355,12 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     // random: any set, any of its difficulties; its preview replaces the menu music
     // stable keeps the playing beatmap and picks at random only when it isn't a Songs/ map (circles! after the intro)
     let playing = cur.as_ref().and_then(|c| sets.iter().position(|s| s.first().is_some_and(|d| d.path.parent() == c.parent())));
-    let pick = (random && playing.is_none() && !sets.is_empty()).then(|| { let r = rng(); let s = r % sets.len(); (s, (r / sets.len()) % sets[s].len()) });
+    // over every difficulty, like stable's beatmap list
+    let pick = (random && playing.is_none() && !sets.is_empty()).then(|| {
+        let mut k = random_song(sets.iter().map(Vec::len).sum(), |_| false);
+        let s = sets.iter().position(|d| if k < d.len() { true } else { k -= d.len(); false }).unwrap_or(0);
+        (s, k.min(sets[s].len().saturating_sub(1)))
+    });
     let start = pick.map(|p| p.0).or(playing).unwrap_or(0);
     let want = pick.map(|p| sets[p.0][p.1].path.clone()).or(cur);
     let empty = sets.iter().all(Vec::is_empty);
@@ -2141,7 +2156,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         prev_t = now;
         if let Some(e) = &mut preview { if prev_vol <= 0.0 { e.stop(); preview = None } else { e.music_volume(prev_vol as f32) } }
         if loaded_at.is_none() && loaded && prev_vol <= 0.0 && !visual.as_ref().is_some_and(|v| v.is_open()) {
-            loaded_at = Some(now + if replaying || generated { 0.0 } else { (rng() % 600) as f64 });
+            loaded_at = Some(now + if replaying || generated { 0.0 } else { rng().next_range(0, 600) as f64 });
             // stable's load completion: the storyboard takes over the background here, before the start jitter
             load_done.store(true, Relaxed);
         }
@@ -2264,7 +2279,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 prev_buttons = buttons;
                 // still before the audio start (lead-ins under 10 s) with a skip point past 6 s: the first skip only goes to 0, the button stays
                 let double = !outro_now && t < if song_start > -10000.0 { 0 } else { -(song_start as i32) } - if replaying || generated { 50 } else { 0 } && s.target > 6000;
-                s.update(now, t, (mx, my), click, skip_key, (w, h), (rng() % 301) as f64, double).then_some(double)
+                s.update(now, t, (mx, my), click, skip_key, (w, h), rng().next_range(0, 300) as f64, double).then_some(double)
             }
             None => (outro_now && skip_key && fail.is_none() && !ctx.fading_out()).then_some(false),
         };
@@ -2281,7 +2296,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 ctx.flash(80.0);
                 countdown_sounds.clear();
                 if let Some(e) = epilepsy.as_mut() { e.skip(now) }
-                let to = if double { 0.0 } else { (skip.as_ref().map_or(0, |s| s.target) + (rng() % 171) as i32 - 80) as f64 };
+                let to = if double { 0.0 } else { (skip.as_ref().map_or(0, |s| s.target) + rng().next_range(-80, 90)) as f64 };
                 engine = start_music(music.clone(), to);
                 floor = to;
                 session.skip(t, to as i32);

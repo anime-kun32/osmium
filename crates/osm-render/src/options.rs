@@ -659,9 +659,8 @@ impl Options {
         }
         // nothing matches: stable shakes the box and drops the last character
         if !q.is_empty() && !show.iter().any(|&s| s) {
-            // each sprite gets rotation rand(−0.5, 0.5) and turns back to 0 over 500 ms; shortcut: xorshift of the time, not .NET Random
-            let mut s = self.last_t.to_bits() | 1;
-            self.search_tilt = [0, 1].map(|_| { s ^= s << 13; s ^= s >> 7; s ^= s << 17; (s >> 40) as f32 / (1u64 << 24) as f32 - 0.5 });
+            // each sprite gets rotation NextSingle(−0.5, 0.5) and turns back to 0 over 500 ms
+            self.search_tilt = [0, 1].map(|_| osm_beatmap::random::shared().next_single(-0.5, 0.5));
             self.search.pop(); self.search_shake = self.last_t; return self.layout(h)
         }
         let mut y = 140.0;

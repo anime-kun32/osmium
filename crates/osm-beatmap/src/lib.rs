@@ -4,6 +4,7 @@ pub mod difficulty;
 pub mod judge;
 mod loader;
 pub use loader::decode;
+pub mod random;
 pub mod score;
 pub mod slider;
 pub mod stacking;

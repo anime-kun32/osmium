@@ -123,7 +123,7 @@ pub struct Ranking {
     back: crate::back::BackButton,
     /// (beat index, beat length) of the music, set by the caller each frame (the back chevron's heartbeat)
     pub beat: Option<(i64, f64)>,
-    prev_buttons: i32, rng: u64,
+    prev_buttons: i32,
     bg: Option<Arc<Image>>, dark: (f32, f64),
     /// HP graph segments (virtual units), green
     segs: Vec<((f32, f32), (f32, f32), bool)>,
@@ -225,7 +225,7 @@ impl Ranking {
             replay: if has_replay { (if new_style { None } else { get("ranking-replay") }).or_else(|| get("pause-replay")) } else { None },
             mods: mod_slots(s.mods).iter().map(|n| get(&format!("selection-mod-{n}"))).collect(), glyphs, items,
             fonts: [font("Aller"), font("Aller_Lt")], text: HashMap::new(), created: now, t0, grade_at, skipped: false, digits_t0: t0,
-            hover: [(false, f64::MIN, 0.7); 2], back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: !0, rng: now.to_bits() | 1,
+            hover: [(false, f64::MIN, 0.7); 2], back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: !0,
             bg, dark: (dark, f64::NAN), segs, s,
             scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: if dialog.is_some() { CONTENT - VIEW } else { 0.0 } }, last_t: now, dialog,
             pan: None, bar: (false, f64::MIN, 0.0), bar_hov: false, mouse_in: false, check_press: None }
@@ -517,8 +517,7 @@ impl Ranking {
         // ScoreV2 scores show 7 digits (the classic 8)
         let real = if self.s.mods & crate::modselect::SCORE_V2 != 0 { format!("{:07}", self.s.score) } else { format!("{:08}", self.s.score) };
         let digits: String = real.chars().enumerate().map(|(i, c)| if (i as i64) < shown { c } else {
-            self.rng ^= self.rng << 13; self.rng ^= self.rng >> 7; self.rng ^= self.rng << 17;
-            char::from(b'0' + (self.rng % 9) as u8)
+            char::from(b'0' + osm_beatmap::random::shared().next_range(0, 9) as u8)
         }).collect();
         self.score_text(&mut out, 0.8, &digits, (220.0, 94.0), (0.5, 0.5), 0.625 * 1.3, -2.0, true, 1.0, r);
         if let Some(g) = &self.grade {
@@ -737,7 +736,7 @@ mod tests {
         let s = Score { n300: 10, score: 1234, ..Default::default() };
         Ranking { replay_view: false, panel: None, graph: None, title_sp: None, overlay: None, grade: None, retry: None, replay: None, mods: vec![], glyphs: vec![], items: vec![],
             fonts: [None, None], text: HashMap::new(), created: now, t0: now + 300.0, grade_at: now + 2700.0, skipped: false, digits_t0: now + 300.0, hover: [(false, f64::MIN, 0.7); 2],
-            back: crate::back::BackButton::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[], true), beat: None, prev_buttons: 0, rng: 1, bg: None, dark: (0.5, f64::NAN), segs: vec![], s,
+            back: crate::back::BackButton::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[], true), beat: None, prev_buttons: 0, bg: None, dark: (0.5, f64::NAN), segs: vec![], s,
             scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 420.0 }, last_t: now, dialog: None,
             pan: None, bar: (false, f64::MIN, 0.0), bar_hov: false, mouse_in: false, check_press: None }
     }

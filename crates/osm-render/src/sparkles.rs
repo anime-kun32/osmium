@@ -27,17 +27,15 @@ pub struct Frame<'a> {
     pub hits: &'a [((u8, u8, u8), bool)], pub my_pc_sucks: bool,
 }
 
-pub struct Sparkles { list: Vec<Spark>, sixty_last: f64, break_frames: u32, last_pos: (f32, f32), velocity: (f32, f32), rng: u64 }
+pub struct Sparkles { list: Vec<Spark>, sixty_last: f64, break_frames: u32, last_pos: (f32, f32), velocity: (f32, f32) }
 
 impl Sparkles {
     pub fn new(now: f64) -> Self {
-        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        Self { list: vec![], sixty_last: now, break_frames: 0, last_pos: (f32::NAN, f32::NAN), velocity: (0.0, 0.0), rng: seed }
+        Self { list: vec![], sixty_last: now, break_frames: 0, last_pos: (f32::NAN, f32::NAN), velocity: (0.0, 0.0) }
     }
 
-    fn unit(&mut self) -> f32 { self.rng ^= self.rng << 13; self.rng ^= self.rng >> 7; self.rng ^= self.rng << 17; (self.rng >> 40) as f32 / (1u64 << 24) as f32 }
-    /// [lo, hi) integers, like .NET's Random.Next(lo, hi)
-    fn int(&mut self, lo: i32, hi: i32) -> f32 { (lo + (self.unit() * (hi - lo) as f32) as i32).min(hi - 1) as f32 }
+    /// stable's shared generator: `Next(lo, hi)`
+    fn int(&mut self, lo: i32, hi: i32) -> f32 { osm_beatmap::random::shared().next_range(lo, hi) as f32 }
 
     /// GameBase's 60 Hz frame: due once 16.67 ms passed since the last (kept on the grid unless more than 500 ms behind, outside
     /// sliders / spinners and replay mode)
@@ -66,8 +64,12 @@ impl Sparkles {
 
     fn burst(&mut self, f: &Frame, at: (f32, f32), tint: Option<(u8, u8, u8)>) {
         let ms = self.int(300, 1000) as f64;
-        let scale = self.unit() * if f.my_pc_sucks { 1.1 } else { 2.0 };
-        let rot = (self.unit() * 4.0 - 2.0, -2.0 + self.unit() * 4.0);
+        let (scale, rot) = {
+            let mut rng = osm_beatmap::random::shared();
+            // NextSingle(max), then the start angle in double precision, then NextSingle(-2, 2)
+            let scale = rng.next_double() as f32 * if f.my_pc_sucks { 1.1 } else { 2.0 };
+            (scale, ((rng.next_double() * 4.0 - 2.0) as f32, rng.next_single(-2.0, 2.0)))
+        };
         let mut v = (self.velocity.0 * 4.0, self.velocity.1 * 4.0);
         if (f.relax || f.kiai) && !f.in_break {
             if !f.sliding && !f.spinning { v = (self.int(-500, 500), self.int(-500, 500)) }

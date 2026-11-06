@@ -484,8 +484,8 @@ pub struct SongSelect {
     /// music clock, set by the caller each frame: (song ms, current timing point's offset, beat length); drives the big mode icon's and
     /// the cookie's beat pulse and the star bursts
     pub clock: Option<(f64, f64, f64)>,
-    /// star bursts (born, screen y, distance, rotation from → to); song time at the last update; xorshift state
-    stars: Vec<(f64, f32, f32, f32, f32)>, prev_song: f64, rng: u64,
+    /// star bursts (born, screen y, distance, rotation from → to); song time at the last update
+    stars: Vec<(f64, f32, f32, f32, f32)>, prev_song: f64,
     /// search text; when the filter runs (300 ms after the last change); search mode on/off since;
     /// matches of the last filter (None while "Searching...")
     search: String, search_due: Option<f64>, search_on: (bool, f64), found: Option<usize>,
@@ -579,7 +579,7 @@ impl SongSelect {
             rank: "Local".into(), lb_reload: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: f64::NAN, sel, thumbs: true, parallax: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: 0.996, follow: true, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN,
-            loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, rng: 0x2545_F491_4F6C_DD1D, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
+            loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, roll: None, history: vec![], shift: false, click_at: f64::MIN,
             // the user panel sits right of the options button (x after the buttons + 96, y 429). The panel was built by the
             // title screen, and moving it puts `user-bg` (not the (−4, −4)-offset origin) at the new spot, so
@@ -810,7 +810,8 @@ impl SongSelect {
     fn first_shown(&self, s: usize) -> usize { (0..self.sets[s].len()).find(|&d| self.shown(s, d)).unwrap_or(0) }
 
     /// xorshift, 0..1 (not .NET's Random)
-    fn rand(&mut self) -> f64 { self.rng ^= self.rng << 13; self.rng ^= self.rng >> 7; self.rng ^= self.rng << 17; (self.rng >> 11) as f64 / (1u64 << 53) as f64 }
+    /// stable's `Next(max)` on its shared generator
+    fn rand(n: usize) -> usize { osm_beatmap::random::shared().next_max(n as i32) as usize }
 
     /// Random's roll is running (no beatmap-change effects meanwhile).
     pub fn rolling(&self) -> bool { self.roll.is_some() }
@@ -832,7 +833,7 @@ impl SongSelect {
             if order.len() >= 2 {
                 self.history.push(self.sel);
                 if self.history.len() > 20 { self.history.remove(0); }
-                let to = order[(self.rand() * order.len() as f64) as usize % order.len()];
+                let to = order[Self::rand(order.len())];
                 self.select(to, sounds, action);
             }
         }
@@ -847,10 +848,10 @@ impl SongSelect {
         self.history.push(self.sel);
         if self.history.len() > 20 { self.history.remove(0); }
         // a random difficulty (stable picks beatmaps, so sets with more difficulties come up more often); the roll sits on its set
-        let start = order[(self.rand() * order.len() as f64) as usize % order.len()].0;
+        let start = order[Self::rand(order.len())].0;
         // the stop rule (speed × 1.6 per step, stop once it passes rand(20, 50)), drawn up front
         let (mut sp, mut left) = (0.0001f32, 0u32);
-        loop { sp *= 1.6; if sp > (20 + (self.rand() * 30.0) as i32) as f32 { break } left += 1 }
+        loop { sp *= 1.6; if sp > osm_beatmap::random::shared().next_range(20, 50) as f32 { break } left += 1 }
         self.roll = Some(Roll { speed: 0.0001, count: 0, clock: now, t0: now, at: self.sel, info: self.sel, cleared: true, left });
         self.roll_to(now, (start, self.first_shown(start)), sounds);
     }
@@ -1310,8 +1311,10 @@ impl SongSelect {
             let y = self.panels.get(&self.sel).map(|p| p.y - self.scroll as f32);
             if let Some(y) = y.filter(|_| self.roll.is_none() && t != self.prev_song && bl > 150.0 && (t + 300.0 - off).abs() % bl < (bl / 10.0).min(100.0)) {
                 for _ in 0..5 {
-                    let mut f = || { self.rng ^= self.rng << 13; self.rng ^= self.rng >> 7; self.rng ^= self.rng << 17; (self.rng >> 11) as f32 / (1u64 << 53) as f32 };
-                    let (dy, dx, r0, r1) = (f() * 40.0 - 20.0, 140.0 + f() * 760.0, f() * 4.0 - 2.0, f() * 4.0 - 2.0);
+                    let mut rng = osm_beatmap::random::shared();
+                    // stable's call order: rotation from / to, then y offset, then distance
+                    let (r0, r1) = (rng.next_single(-2.0, 2.0), rng.next_single(-2.0, 2.0));
+                    let (dy, dx) = (rng.next_range(-20, 20) as f32, rng.next_range(140, 900) as f32);
                     self.stars.push((now, y + dy, dx, r0, r1));
                 }
             }
@@ -2181,7 +2184,8 @@ mod tests {
         // F2: a random map at once, no roll
         let before = s.sel;
         step(&mut s, &['\u{F002}']);
-        assert!(s.roll.is_none() && s.sel != before);
+        // (the pick may land on the same map: stable's range includes it)
+        assert!(s.roll.is_none() && s.history.last() == Some(&before));
         // let its flash end, then the button rolls
         for _ in 0..40 { step(&mut s, &[]); }
         let (t1, _) = step(&mut s, &[]);

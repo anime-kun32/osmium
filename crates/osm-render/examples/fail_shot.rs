@@ -29,7 +29,7 @@ fn main() {
     if a.get(7).is_some() {
         let mut p = Pause::new(&skin);
         p.fail(0.0, "Press F1 to view replay", &[]);
-        p.update(100.0, (0.0, 0.0), false, &['d'], (w, h), true);
+        p.update(100.0, (0.0, 0.0), false, &['d'], (w, h), true, false);
         if let Some(c) = cv.cursor { cv.cmds.truncate(c) }
         p.draw(&mut cv, 1000.0);
     }

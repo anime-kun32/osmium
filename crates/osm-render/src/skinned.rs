@@ -204,6 +204,7 @@ pub fn miss_frame(dt: i32, r: f32) -> (f32, f32, f32) {
 }
 
 /// Pseudo-random in [0, 1) from a seed (stands in for stable's RNG so frames stay a pure function of time).
+/// shortcut: hashes, not stable's shared generator (`osm_beatmap::random`); switch when these effects keep their draws from spawn time.
 fn rnd(seed: u32) -> f32 { let x = seed.wrapping_mul(0x9E37_79B9) ^ (seed >> 15); (x.wrapping_mul(2654435761) >> 8) as f32 / (1u32 << 24) as f32 }
 
 /// Hit lighting (`lighting`, HitLighting option, default on) `dt` ms after a hit: (alpha, scale).

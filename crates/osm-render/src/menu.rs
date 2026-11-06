@@ -286,7 +286,6 @@ pub struct Menu {
     kiai_prev: bool,
     fountain_at: f64,
     stars: Vec<Star>,
-    rng: u64,
     /// intro start (wall ms), see `start_intro`
     intro: Option<f64>,
     /// `hold_intro`: the intro waits for its transition
@@ -412,7 +411,7 @@ impl Menu {
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
             music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0,
-            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, intro_held: false, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
+            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, intro_held: false, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
@@ -512,24 +511,17 @@ impl Menu {
         for b in &mut self.btn { *b = Btn { vis: false, since: now, fade_in: 0.0, slide: 0.0, from_dx: 0.0 } }
     }
 
-    /// Uniform in [a, b) (System.Random-like).
-    fn rand(&mut self, a: f32, b: f32) -> f32 {
-        self.rng ^= self.rng << 13;
-        self.rng ^= self.rng >> 7;
-        self.rng ^= self.rng << 17;
-        a + (b - a) * (self.rng >> 40) as f32 / (1u64 << 24) as f32
-    }
-
     /// 100 star pairs from (100, 490) and (vw − 100, 490), the i-th starting i·10 ms from now; both stars of a pair share the transforms.
     fn fountain(&mut self, now: f64, vw: f32) {
-        let dir = self.rand(-1.0, 2.0).floor(); // -1, 0 or 1
+        let mut rng = osm_beatmap::random::shared();
+        let dir = rng.next_range(-1, 2) as f32; // -1, 0 or 1
         for i in 0..100 {
             let t0 = now + i as f64 * 10.0;
-            let t1 = t0 + self.rand(300.0, 1300.0).floor() as f64;
-            let (s1, r0, r1) = (self.rand(1.0, 2.8), self.rand(-2.0, 2.0), self.rand(-2.0, 2.0));
+            let t1 = t0 + rng.next_range(300, 1300) as f64;
+            let (s1, r0, r1) = (rng.next_single(1.0, 2.8), rng.next_single(-2.0, 2.0), rng.next_single(-2.0, 2.0));
             for (x, sgn) in [(100.0, 1.0), (vw - 100.0, -1.0)] {
-                let vx = sgn * dir * (i as f32 - 50.0) / 50.0 * 450.0 + self.rand(-50.0, 50.0).floor();
-                let vy = self.rand(-800.0, -700.0).floor();
+                let vx = sgn * dir * (i as f32 - 50.0) / 50.0 * 450.0 + rng.next_range(-50, 50) as f32;
+                let vy = rng.next_range(-800, -700) as f32;
                 self.stars.push(Star { t0, t1, x, y: 490.0, vx, vy, s1, r0, r1 });
             }
         }
