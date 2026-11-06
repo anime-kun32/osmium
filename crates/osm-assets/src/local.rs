@@ -2,7 +2,7 @@
 //! launch and again whenever the install's files change: `osu!gameplay.dll` / `osu!ui.dll` as they are, plus the English table and the
 //! game's build read out of `osu!.exe` by the embedded helper `osmium-locdump` (written out next to them and run there), which runs the
 //! game's own code (needs a .NET 8+ runtime: `DOTNET`, else `dotnet`). Nothing from the game is in the binary itself.
-use std::{env, fs, path::{Path, PathBuf}, process::Command, sync::OnceLock, time::UNIX_EPOCH};
+use std::{env, fs, path::{Path, PathBuf}, process::Command, sync::{atomic::{AtomicBool, Ordering::Relaxed}, OnceLock}, time::UNIX_EPOCH};
 
 const FILES: [&str; 3] = ["osu!.exe", "osu!ui.dll", "osu!gameplay.dll"];
 /// What a complete `assets` folder holds.
@@ -107,21 +107,27 @@ fn fill(inst: &Path, tmp: &Path, src: &str) -> Result<(), String> {
     fs::write(tmp.join(SOURCE), src).map_err(|e| e.to_string())
 }
 
+static REGEN: AtomicBool = AtomicBool::new(false);
+
+/// Make `prepare` rebuild the `assets` folder even when it is up to date (call before anything reads the game files).
+pub fn regenerate() { REGEN.store(true, Relaxed) }
+
 /// The `assets` folder, made or refreshed from the install first if needed (once per run). Without an install an existing folder is used as is.
 pub fn prepare() -> Result<&'static Path, &'static str> {
     static DIR: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     DIR.get_or_init(|| {
         let dir = base().join("assets");
         let complete = |d: &Path| MADE.iter().all(|f| d.join(f).is_file());
+        let regen = REGEN.load(Relaxed);
         match find_install() {
             Ok(inst) => {
                 let src = source(&inst)?;
-                if !complete(&dir) || fs::read_to_string(dir.join(SOURCE)).ok().as_deref() != Some(&src) {
+                if regen || !complete(&dir) || fs::read_to_string(dir.join(SOURCE)).ok().as_deref() != Some(&src) {
                     eprintln!("osmium: copying the game files from {} to {}", inst.display(), dir.display());
                     make(&inst, &dir, &src)?;
                 }
             }
-            Err(e) if !complete(&dir) => return Err(e),
+            Err(e) if regen || !complete(&dir) => return Err(e),
             Err(_) => {}
         }
         Ok(dir)

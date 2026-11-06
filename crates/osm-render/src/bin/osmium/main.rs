@@ -636,12 +636,23 @@ fn load_volumes(cfg: &options::Cfg) {
 }
 
 fn main() {
-    let a: Vec<String> = std::env::args().skip(1).collect();
+    let mut a: Vec<String> = std::env::args().skip(1).collect();
+    let raw = a.clone();
+    let mut flag = |f: &str| { let had = a.iter().any(|x| x == f); a.retain(|x| x != f); had };
+    let (no_copy, regen) = (flag("--no-copy"), flag("--regen"));
+    if regen { osm_assets::local::regenerate() }
     if a.first().is_some_and(|f| ["--frame", "--skinned", "--menu", "--video"].contains(&f.as_str())) { return view::run(&a) }
+    if !no_copy {
+        match copy_to_default() {
+            Ok(Some(copy)) => relaunch(&copy, &raw),
+            Ok(None) => {}
+            Err(e) => eprintln!("osmium: couldn't copy itself to the default folder ({e}); running from here"),
+        }
+    }
     // the data folder (Songs, Skins, cfg, dbs): `OSU_INSTALL` when set (e.g. a stable install), else osmium's own
     let inst = match std::env::var_os("OSU_INSTALL").filter(|v| !v.is_empty()).map(PathBuf::from).map_or_else(default_install, Ok) {
         Ok(d) => d,
-        Err(e) => return eprintln!("osmium: can't create the data folder: {e}\nusage: [OSU_INSTALL=<osu! folder>] osmium [map.osu | file] [w h]"),
+        Err(e) => return eprintln!("osmium: can't create the data folder: {e}\nusage: [OSU_INSTALL=<osu! folder>] osmium [--no-copy] [--regen] [map.osu | file] [w h]"),
     };
     let inst = inst.as_path();
     if let Err(e) = osm_assets::local::prepare() { return eprintln!("osmium: {e}") }
@@ -706,13 +717,44 @@ const UI_SOUNDS: &[&str] = &["welcome", "seeya", "menuhit", "menuclick", "menuba
 /// The cfg's `Skin` folder under `Skins/`; "Default" or a missing folder = the built-in skin.
 /// No install given: the per-user data folder (Linux `$XDG_DATA_HOME/osmium` or `~/.local/share/osmium`, Windows `%LOCALAPPDATA%\osmium` (stable: `%LOCALAPPDATA%\osu!`),
 /// macOS `~/Library/Application Support/osmium`) with the folders stable makes at start-up (`Data`, `Data/r`, `Data/a`) and the ones its install ships.
-fn default_install() -> std::io::Result<PathBuf> {
+fn default_dir() -> std::io::Result<PathBuf> {
     let env = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let home = || env("HOME").map(|h| h.join(if cfg!(target_os = "macos") { "Library/Application Support" } else { ".local/share" }));
     let base = if cfg!(windows) { env("LOCALAPPDATA") } else if cfg!(target_os = "macos") { home() } else { env("XDG_DATA_HOME").or_else(home) };
-    let dir = base.ok_or_else(|| std::io::Error::other("no home folder"))?.join("osmium");
+    Ok(base.ok_or_else(|| std::io::Error::other("no home folder"))?.join("osmium"))
+}
+
+fn default_install() -> std::io::Result<PathBuf> {
+    let dir = default_dir()?;
     for d in ["Songs", "Skins", "Data/r", "Data/a", "Downloads", "Logs"] { std::fs::create_dir_all(dir.join(d))? }
     Ok(dir)
+}
+
+/// Put this binary into the default folder (unless it already runs from there; replaced when it differs), so its assets folder lands
+/// there too. The copy's path when it should be run instead.
+fn copy_to_default() -> std::io::Result<Option<PathBuf>> {
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let dir = default_dir()?;
+    std::fs::create_dir_all(&dir)?;
+    if exe.parent() == Some(dir.canonicalize()?.as_path()) { return Ok(None) }
+    let copy = dir.join(format!("osmium{}", std::env::consts::EXE_SUFFIX));
+    if std::fs::read(&copy).ok() != Some(std::fs::read(&exe)?) {
+        eprintln!("osmium: copying itself to {}", copy.display());
+        // beside it, then renamed over it (fs::copy keeps the permissions)
+        let tmp = copy.with_extension("new");
+        std::fs::copy(&exe, &tmp)?;
+        std::fs::rename(&tmp, &copy)?;
+    }
+    Ok(Some(copy))
+}
+
+/// Run `copy` with the same arguments in place of this process; returns only if it can't be started.
+fn relaunch(copy: &Path, args: &[String]) {
+    let mut c = std::process::Command::new(copy);
+    c.args(args);
+    #[cfg(unix)] let e = std::os::unix::process::CommandExt::exec(&mut c);
+    #[cfg(not(unix))] let e = match c.status() { Ok(s) => std::process::exit(s.code().unwrap_or(1)), Err(e) => e };
+    eprintln!("osmium: couldn't start {} ({e}); running from here", copy.display());
 }
 
 fn skin_dir(inst: &Path, cfg: &options::Cfg) -> Option<PathBuf> {
