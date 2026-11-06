@@ -881,7 +881,7 @@ impl Menu {
         // background: cover-fit the JPEG
         let bg = &self.sp.bg;
         // background parallax: a third of the menu's (/180), scaled 1.01 so the edges stay covered (before its gate: offset 0, scale 1)
-        let (par, bs) = match self.bg_parallax(now, self.prev_mouse, (w, h)) { Some(p) => (p, 1.01), None => ((0.0, 0.0), 1.0) };
+        let (bpar, bs) = match self.bg_parallax(now, self.prev_mouse, (w, h)) { Some(p) => (p, 1.01), None => ((0.0, 0.0), 1.0) };
         // sprites draw as colour·(1 − darkness), not at all at ≥ 0.99
         if self.bg_dark < 0.99 {
             let out = self.bg_out.iter().map(|(img, t, a0)| (img, a0 * (1.0 - ((now - t) / 250.0).clamp(0.0, 1.0) as f32)));
@@ -889,9 +889,12 @@ impl Menu {
             // visible crossfade is the old one fading out over it
             for (bg, alpha) in [(bg, self.bg_alpha(now))].into_iter().chain(out.rev()).filter(|b| b.1 > 0.0) {
                 let s = (w as f32 / bg.w as f32).max(h as f32 / bg.h as f32);
-                cv.cmds.push(Cmd::Sprite { img: bg.clone(), cx: cx - par.0 / 3.0, cy: cy - par.1 / 3.0, w: bg.w as f32 * s * bs, h: bg.h as f32 * s * bs, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.bg_dark; 3], alpha, additive: false });
+                cv.cmds.push(Cmd::Sprite { img: bg.clone(), cx: cx - bpar.0 / 3.0, cy: cy - bpar.1 / 3.0, w: bg.w as f32 * s * bs, h: bg.h as f32 * s * bs, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.bg_dark; 3], alpha, additive: false });
             }
         }
+        // the logo / button layer's parallax (none during the intro stage); the welcome text and cover are in the intro layer, which has none
+        let par = self.parallax(now, self.prev_mouse, (w, h));
+        let (scx, scy) = (cx, cy);
         let (cx, cy) = (cx - par.0, cy - par.1);
         let lx = self.logo_x_at(now);
         let (lcx, lcy) = (cx + lx * ratio, cy);
@@ -950,7 +953,7 @@ impl Menu {
                 let k = ratio * 0.625 * sc / wt.scale as f32;
                 let a = (t / 1800.0).clamp(0.0, 1.0) as f32 * fade(120.0);
                 if sy > 0.0 && a > 0.0 {
-                    cv.cmds.push(Cmd::Sprite { img: wt.img.clone(), cx, cy, w: wt.img.w as f32 * k, h: wt.img.h as f32 * k * sy, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
+                    cv.cmds.push(Cmd::Sprite { img: wt.img.clone(), cx: scx, cy: scy, w: wt.img.w as f32 * k, h: wt.img.h as f32 * k * sy, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
                 }
             }
         }
@@ -1337,6 +1340,15 @@ mod tests {
         assert!(m.parallax(100.0 + 167.0 * TICK + 1.0, mouse, size).0 > 0.0);
         // the background's own gate: game time 2558 = menu time 1058, long before the lift
         assert!(m.bg_parallax(1057.0, mouse, size).is_none() && m.bg_parallax(1059.0, mouse, size).is_some());
+        // during the welcome sequence nothing moves with the mouse, even with the background's gate open: the welcome text stays centred
+        let sprites = crate::skinned::Sprites::load(&skin).unwrap();
+        let wt = m.sp.welcome.as_ref().unwrap().img.clone();
+        for t in [1500.0, 2000.0] {
+            m.update(t, mouse, 0, &[], size, &Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 }, false);
+            let cv = m.draw(t, size, &sprites);
+            let at = cv.cmds.iter().find_map(|c| match c { Cmd::Sprite { img, cx, cy, .. } if Arc::ptr_eq(img, &wt) => Some((*cx, *cy)), _ => None });
+            assert_eq!(at, Some((640.0, 360.0)));
+        }
         // no intro: stage past 100 at once
         assert!(Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0).stage(0.0) > 100.0);
     }
