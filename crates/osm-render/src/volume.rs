@@ -290,7 +290,9 @@ fn text_sprite(cv: &mut Canvas, img: Arc<Image>, x: f32, y: f32, ax: f32, alpha:
 /// glow width `gw` (px), progress `p` filled clockwise from 12 o'clock, overall alpha `a`. Colours: foreground white, background (54,72,78), glow (17,136,170).
 fn ring_image(ro: f32, th: f32, gw: f32, p: f32, a: f32) -> Image {
     use std::f32::consts::{PI, TAU};
-    let ss = |e0: f32, e1: f32, x: f32| { let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
+    // GLSL smoothstep; its clamp is min(max(t, 0), 1), which turns the NaN of equal edges (0 % volume: 0 / 0 where the angle is exactly π)
+    // into 0 like the GPU does, where `f32::clamp` would keep NaN (a black line at 12 o'clock)
+    let ss = |e0: f32, e1: f32, x: f32| { let t = ((x - e0) / (e1 - e0)).max(0.0).min(1.0); t * t * (3.0 - 2.0 * t) };
     let ri = ro.min((ro - th).max(0.0));
     let (rog, rig) = (ro + gw, ri - gw);
     let p = p.min(1.0);
@@ -361,6 +363,15 @@ mod tests {
         assert!(!v.update(32.0, Mode::Select, &at(1.0, false)).1.wheel);
         // the menu always takes it
         assert!(v.update(48.0, Mode::Menu, &at(1.0, false)).1.wheel);
+    }
+
+    #[test]
+    fn empty_ring_has_no_seam_at_the_top() {
+        let img = ring_image(40.0, 8.0, 10.0, 0.0, 1.0);
+        let n = img.w as usize;
+        let c = n / 2;
+        // the ring band straight above the centre: the background colour (54, 72, 78), not the black of a NaN
+        for x in c - 2..c + 2 { assert_eq!(img.rgba[((c - 36) * n + x) * 4], 54, "x {x}") }
     }
 
     #[test]
