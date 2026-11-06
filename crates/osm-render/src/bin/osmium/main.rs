@@ -1953,6 +1953,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut to_rank = false;
     let (mut frames, mut iters, mut stat) = (0u32, 0u32, Instant::now());
     let verbose = std::env::var_os("OSM_PLAY_STATS").is_some();
+    // the last posted snapshot not presented yet (wall ms); latency sums (snapshot→submit, submit+swap, frames)
+    let (mut posted_at, mut lat): (Option<f64>, (f64, f64, u32)) = (None, (0.0, 0.0, 0));
     let quit_at: i32 = std::env::var("OSM_PLAY_QUIT_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(i32::MAX); // test hook: leave at this song time
     ctx.fade_in();
     let mut outro = ctx.outro.borrow_mut().take();
@@ -2393,10 +2395,16 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 let mut j = session.snapshot(&bm, true);
                 if let Some((d, ..)) = recovery.0 { j.hold_display(t, d) }
                 *sl = Some((j, t, fail_ticks, bloom, layers, (gclock.clone(), now), flashlight, knob(&recovery.0, now)));
-                renderer.thread().unpark()
+                renderer.thread().unpark();
+                posted_at = Some(now);
             }
         }
-        if let Some(mut cv) = rx.try_iter().reduce(|mut a, mut b| { b.upload.append(&mut a.upload); b }) {
+        // a snapshot just went out: wait for its draw list (up to a poll interval, which this wait replaces) and present it now, not
+        // on the next poll
+        let wait_for = posted_at.take();
+        let waited = wait_for.and_then(|at| rx.recv_timeout(Duration::from_millis(1)).ok().map(|cv| (cv, at)));
+        let drawn_for = waited.as_ref().map(|w| w.1);
+        if let Some(mut cv) = waited.map(|w| w.0).into_iter().chain(rx.try_iter()).reduce(|mut a, mut b| { b.upload.append(&mut a.upload); b }) {
             // after the fail / the end the playfield stops taking input, but stable's cursor still follows the mouse: swap in the live one (keeping the bloom pass).
             // Not when watching / Auto: replay mode drives the cursor from the frames the whole time (Auto's start at (256, 500) from −100000)
             if let (Some(c), true) = (cv.cursor, (done || !started) && auto.is_none()) {
@@ -2419,14 +2427,19 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                     cv.cmds.splice(at..at, under);
                 }
             }
+            let submit = ctx.t0.elapsed().as_secs_f64() * 1000.0;
             ctx.present(win, cv);
-            frames += 1
+            frames += 1;
+            // latency: snapshot posted → submitted, and the GL submit + swap
+            if let Some(at) = drawn_for { let done = ctx.t0.elapsed().as_secs_f64() * 1000.0; lat = (lat.0 + submit - at, lat.1 + done - submit, lat.2 + 1) }
         }
         if verbose && stat.elapsed() >= Duration::from_secs(2) {
-            eprintln!("song {:>7} ms | {:.1} fps | {:.0} input polls/s | judged to {} | events {}", t, frames as f32 / stat.elapsed().as_secs_f32(), iters as f32 / stat.elapsed().as_secs_f32(), session.now(), session.events().len());
-            (frames, iters, stat) = (0, 0, Instant::now());
+            let n = lat.2.max(1) as f64;
+            eprintln!("song {:>7} ms | {:.1} fps | {:.0} input polls/s | judged to {} | events {} | snapshot→submit {:.2} ms, submit+swap {:.2} ms", t, frames as f32 / stat.elapsed().as_secs_f32(), iters as f32 / stat.elapsed().as_secs_f32(), session.now(), session.events().len(), lat.0 / n, lat.1 / n);
+            (frames, iters, stat, lat) = (0, 0, Instant::now(), (0.0, 0.0, 0));
         }
-        ctx.poll_sleep(win);
+        // (the wait for the frame already slept this iteration)
+        if wait_for.is_none() { ctx.poll_sleep(win) }
     }
     ctx.paused.set(false);
     quit.store(true, Relaxed);
