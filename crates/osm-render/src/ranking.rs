@@ -514,7 +514,8 @@ impl Ranking {
         }
         // score: digits revealed one per 500 ms, the rest random 0..8 every frame
         let shown = ((now - self.digits_t0) / 500.0).trunc() as i64;
-        let real = format!("{:08}", self.s.score);
+        // ScoreV2 scores show 7 digits (the classic 8)
+        let real = if self.s.mods & crate::modselect::SCORE_V2 != 0 { format!("{:07}", self.s.score) } else { format!("{:08}", self.s.score) };
         let digits: String = real.chars().enumerate().map(|(i, c)| if (i as i64) < shown { c } else {
             self.rng ^= self.rng << 13; self.rng ^= self.rng >> 7; self.rng ^= self.rng << 17;
             char::from(b'0' + (self.rng % 9) as u8)

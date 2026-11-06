@@ -23,7 +23,8 @@ struct CursorSprites { cursor: Sp, middle: Option<Sp>, trail: Sp }
 pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any source), else the built-in `menu-osu-shockwave`
     ripple: Option<Sp>, spinner: Option<SpinnerSprites>, circle: Sp, overlay: Sp, approach: Sp, ball: Vec<Sp>, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, /// `followpoint-N` frames (else `followpoint`)
     followpoint: Vec<Sp>, tick: Sp, /// `sliderscorepoint` is the built-in one (drawn additive)
-    tick_builtin: bool, arrow: Sp, /// `reversearrow` is the built-in one (turns black on bright combo colours)
+    tick_builtin: bool, /// the built-in `flashlightv2` overlay (Flashlight mod)
+    flashlight: Option<Sp>, arrow: Sp, /// `reversearrow` is the built-in one (turns black on bright combo colours)
     arrow_builtin: bool, digits: Vec<Sp>, /// judgement frames (`hit300-N`, else `hit300`)
     hits: Vec<(&'static str, Vec<Sp>)>, entry: Vec<(char, Sp)>, label_font: Option<fontdue::Font>, /// rendered key-overlay labels by (key, px bits)
     labels: std::sync::Mutex<std::collections::HashMap<(usize, u32), Option<Arc<Image>>>>, font: Vec<(char, Sp)>, /// health bar: bg, colour, [normal, HP < 100, HP < 40] knob, marker layout (else the old `scorebar-ki` one)
@@ -90,6 +91,7 @@ impl Sprites {
             spinner,
             circle: get("hitcircle")?, overlay: get("hitcircleoverlay")?, approach: get("approachcircle")?,
             ball: { let v = frames("sliderb", false); if v.is_empty() { return None } v }, ball_spec: get("sliderb-spec").filter(|_| ball_builtin), ball_nd: get("sliderb-nd").filter(|_| ball_builtin), follow: get("sliderfollowcircle")?, followpoint: frames("followpoint", true), tick: get("sliderscorepoint")?, arrow: get("reversearrow")?,
+            flashlight: skin.builtin.iter().find_map(|r| r.image("flashlightv2")).map(|i| Sp { img: Arc::new(i), scale: 1 }),
             tick_builtin: skin.find("sliderscorepoint").is_some_and(|f| f.source == osm_assets::Source::Builtin),
             arrow_builtin: skin.find("reversearrow").is_some_and(|f| f.source == osm_assets::Source::Builtin),
             hits: ["hit0", "hit50", "hit100", "hit100k", "hit300", "hit300k", "hit300g"].iter().map(|&n| (n, frames(n, true))).filter(|h| !h.1.is_empty()).collect(),
@@ -995,8 +997,14 @@ impl Scene {
                 blit(&mut cv, j, jx, jy, ratio, sc * 0.625, (255, 255, 255), a);
             }
         }
+        // approach circles: the top of the hit-object layer (high-priority depth), over the objects and judgements, under the HUD
+        let approaches_from = cv.cmds.len();
+        for (cx, cy, c, f) in approaches { blit(&mut cv, &sp.approach, cx, cy, unit, f.approach_scale, c, f.approach_alpha) }
+        fall.push((approaches_from..cv.cmds.len(), None));
         let playfield_end = cv.cmds.len();
         cv.overlay = playfield_end;
+        // Flashlight: the ruleset's layer after the hit objects (the storyboard Overlay layer goes under it), under the HUD
+        if let (Some(fl), Some(img)) = (&self.flashlight, &sp.flashlight) { fl.draw(&mut cv, img) }
         // accuracy row y: below the score text's height (first glyph, x 0.625 x 0.96), +3 for new-style skins
         let acc_y = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| (g.img.h / g.scale) as f32) * 0.625 * 0.96 + if sp.new_style() { 3.0 } else { 0.0 };
         // health bar: bg at (0,0), colour cropped to HP/200 of its width at (7.5,7.8), knob centred at x=(7.5+cropW/1.6), y=10.625
@@ -1182,11 +1190,8 @@ impl Scene {
             }
         }
         self.draw_hit_error(&mut cv, sp, t, ratio, vw);
-        let approaches_from = cv.cmds.len();
-        for (cx, cy, c, f) in approaches { blit(&mut cv, &sp.approach, cx, cy, unit, f.approach_scale, c, f.approach_alpha) }
-        fall.push((approaches_from..cv.cmds.len(), None));
         if fail > 0.0 {
-            let fade = [0..stars, smoke_from..smoke_end, fade_from..playfield_end, approaches_from..cv.cmds.len()];
+            let fade = [0..stars, smoke_from..smoke_end, fade_from..playfield_end];
             fail_fx(&mut cv.cmds, fail, &fall, &fade, oy, ratio);
         }
         // playfield layer alpha (Player, pushed to the hit-object manager): the fail animation's fade ranges are that layer.
@@ -1194,14 +1199,14 @@ impl Scene {
         let cinema = self.mods & crate::modselect::CINEMA != 0;
         let pf = if cinema { 0.01 } else { self.layers.0 };
         if pf < 1.0 {
-            for r in [0..stars, smoke_from..smoke_end, fade_from..playfield_end, approaches_from..cv.cmds.len()] {
+            for r in [0..stars, smoke_from..smoke_end, fade_from..playfield_end] {
                 for c in &mut cv.cmds[r] { if let Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= pf } }
             }
         }
         // Cinema draws only the hit-object manager (override: no ruleset = kiai stars, smoke, flashlight, hit error) and puts
         // the Player's HUD layers at alpha 0 (score, combo, HP bar, mod icons, sections, key overlay disposed); the cursor is GameBase's, kept
         if cinema {
-            let keep = [0..stars, fade_from..playfield_end, approaches_from..cv.cmds.len()];
+            let keep = [0..stars, fade_from..playfield_end];
             let cmds = std::mem::take(&mut cv.cmds);
             cv.cmds = cmds.into_iter().enumerate().filter(|(i, _)| keep.iter().any(|r| r.contains(i))).map(|(_, c)| c).collect();
             cv.overlay = cv.cmds.len();

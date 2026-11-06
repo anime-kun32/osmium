@@ -17,6 +17,7 @@ impl Mods {
     pub const FLASHLIGHT: i32 = 0x400;
     pub const SPUN_OUT: i32 = 0x1000;
     pub const RELAX2: i32 = 0x2000;
+    pub const SCORE_V2: i32 = 0x20000000;
 }
 
 /// Beatmap "star" multiplier: round((HP+OD+CS+clamp(objects/drainSeconds*8, 0, 16)) / 38 * 5), banker's rounding like .NET.

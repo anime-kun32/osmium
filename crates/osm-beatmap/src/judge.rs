@@ -59,6 +59,8 @@ pub struct Judged {
     disp: Vec<(i32, f32)>,
     /// knob bumps of the intro fill: (start, end) song times of each 1.2 -> 0.8 scale tween
     pub fill_pulses: Vec<(i32, i32)>,
+    /// song times of Easy's recoveries (HP hit 0 with a life left: +160 HP instead of failing)
+    pub recoveries: Vec<i32>,
 }
 
 /// real-time frame length of the eased HP display (stable's = frame ms / 16.667)
@@ -158,6 +160,11 @@ impl Judged {
     }
     /// the health bar's eased display HP (0..200): intro fill, then drops |d|/6 and refills |d|/4 per 60 fps frame.
     /// Stable steps it every drawn frame (scaled by the frame time), so lerp the 60 fps samples instead of holding them.
+    /// Shows `v` as the display HP from `t` on (Easy's recovery refills the bar in real time while the song time stands still).
+    pub fn hold_display(&mut self, t: i32, v: f32) {
+        self.disp.retain(|d| d.0 < t);
+        self.disp.push((t, v));
+    }
     pub fn hp_display_at(&self, t: i32) -> f64 {
         let i = self.disp.partition_point(|d| d.0 <= t);
         let Some(&(t0, a)) = i.checked_sub(1).map(|i| &self.disp[i]) else { return 0.0 };
@@ -222,6 +229,44 @@ fn base_points(code: i32) -> i32 {
     match code { TICK | 16 => 10, HEAD | SLIDER_END => 30, 256 | 257 => 50, 512..=514 => 100, 1024..=1028 => 300, 8192 => 100, 16384 => 1100, _ => 0 }
 }
 
+/// ScoreV2 (stable's osu! score processor): 700,000 × the combo portion (each result's base value × (1 + combo / 10)) over a perfect
+/// play's, + 300,000 × accuracy¹⁰ × the share of objects judged so far, + spinner bonus (100 per extra half-turn, 500 per bonus), × the
+/// V2 mod multiplier.
+#[derive(Clone)]
+struct ScoreV2 { combo_portion: f64, bonus: f64, combo: i32, max_portion: f64, max_hits: i32, mult: f64 }
+
+impl ScoreV2 {
+    /// The maxima come from the perfect play the HP calibration runs: per slider each end / repeat / head (30) and tick (10), per spinner
+    /// its required half-turns as bonus, then each object's 300 (combo-raising unless a slider).
+    fn new(objs: &[Obj], mods: i32) -> Self {
+        let mut v = Self { combo_portion: 0.0, bonus: 0.0, combo: 0, max_portion: 0.0, max_hits: objs.len() as i32, mult: score::mod_multiplier(mods, true) };
+        for o in objs {
+            if let Some(sl) = &o.slider {
+                for _ in 0..sl.slides + 1 { v.add(HEAD, true) }
+                for _ in 0..sl.score_points.len() as i32 - sl.slides { v.add(TICK, true) }
+            } else if o.spinner { for _ in 0..o.sp.req { v.add(8192, false) } }
+            v.add(if o.last_of_combo { 1028 } else { H300 }, o.slider.is_none());
+        }
+        (v.max_portion, v.combo_portion, v.bonus, v.combo) = (v.combo_portion, 0.0, 0.0, 0);
+        v
+    }
+
+    fn add(&mut self, code: i32, combo_increase: bool) {
+        if combo_increase { if code > 0 { self.combo += 1 } else { self.combo = 0 } }
+        let base = match code & !7 { TICK => 10.0, HEAD | SLIDER_END => 30.0, 256 => 50.0, 512 | 8192 => 100.0, 1024 => 300.0, 16384 => 500.0, _ => 0.0 };
+        if code & 0x6000 != 0 { self.bonus += base } else { self.combo_portion += base * (1.0 + self.combo as f64 / 10.0) }
+    }
+
+    /// `n` = 300 / 100 / 50 / miss counts
+    fn total(&self, n: [i32; 4]) -> i32 {
+        if self.max_hits == 0 { return 0 }
+        let hits = n.iter().sum::<i32>();
+        let acc = if hits > 0 { score::accuracy(n[0], n[1], n[2], n[3]) as f64 } else { 0.0 };
+        let portion = if self.max_portion > 0.0 { self.combo_portion / self.max_portion } else { 0.0 };
+        ((700000.0 * portion + 300000.0 * acc.powf(10.0) * (hits as f64 / self.max_hits as f64) + self.bonus) * self.mult).round() as i32
+    }
+}
+
 #[derive(Clone)]
 struct Obj {
     start: i32, end: i32, pos: (f32, f32), stack: i32, last_of_combo: bool,
@@ -230,6 +275,8 @@ struct Obj {
     head_judged: bool, head_hit: bool, hit_pts: i32, miss_pts: i32, tracking: bool, track_since: i32,
     /// latched button (1 = left, 2 = right) of the current tracking
     latch: i32,
+    /// a slider head's own timing result (300 / 100 / 50 code; 0 when missed), which caps the slider's result under ScoreV2
+    head_code: i32,
     sp: Spin,
 }
 
@@ -264,8 +311,11 @@ pub struct Opts {
     pub version: i32,
     /// game window height in px: stable's hit radius (and the stack offset) is computed from the window's playfield size
     pub window_height: u32,
+    /// a replay may fail before its last frame (stable's "replay to end" flag: set once any replay reached its end in this session,
+    /// or when watching a failed play from its fail menu); otherwise a replay can only fail once its last frame was reached
+    pub replay_to_end: bool,
 }
-impl Default for Opts { fn default() -> Self { Self { version: 20260101, window_height: 480 } } }
+impl Default for Opts { fn default() -> Self { Self { version: 20260101, window_height: 480, replay_to_end: false } } }
 
 #[derive(Clone)]
 struct Run {
@@ -293,6 +343,10 @@ struct Run {
     sixty: bool,
     /// game updates run so far
     update: u32,
+    /// Easy's lives left, the times they were used; a replay's last frame was reached (or `Opts::replay_to_end`)
+    recoveries: i32, recovered: Vec<i32>, replay_to_end: bool,
+    /// ScoreV2's score processor (None: classic scoring)
+    v2: Option<ScoreV2>,
 
 }
 
@@ -325,7 +379,16 @@ impl Run {
         }
         let d = hp_delta(code, self.hpdr, self.mods, self.mul, self.mulb);
         self.hp = if sd_fail { 0.0 } else if d > 0.0 { (self.hp + d).min(200.0) } else { (self.hp + d).max(0.0) };
-        if self.hp <= 0.0 && self.mods & score::Mods::NO_FAIL == 0 { self.fail = Some(t); }
+        // stable checks for a fail after every score change: never with NoFail, Relax or AutoPilot, nor in a replay before its end;
+        // Easy (without SuddenDeath) first spends a life: +160 HP
+        let can_fail = self.mods & (score::Mods::NO_FAIL | score::Mods::RELAX | score::Mods::RELAX2) == 0 && (!self.replay || self.replay_to_end);
+        if self.hp <= 0.0 && can_fail {
+            if self.recoveries > 0 {
+                self.recoveries -= 1;
+                if self.hp < 160.0 { self.hp = (self.hp + 160.0).min(200.0) }
+                self.recovered.push(t);
+            } else { self.fail = Some(t) }
+        }
         if counts {
             match code {
                 MISS => self.n[3] += 1,
@@ -335,6 +398,8 @@ impl Run {
                 _ => {}
             }
         }
+        if let Some(v) = self.v2.as_mut() { v.add(code, flag3) }
+        let score = self.v2.as_ref().map_or(self.score, |v| v.total(self.n));
         let o = &self.objs[oi];
         // a slider's result sits at its end position; its ticks/repeats/end at the ball sprite (stable pans their sounds by the ball's x)
         let pos = match part {
@@ -342,7 +407,7 @@ impl Run {
             Part::Final => o.slider.as_ref().map_or(o.pos, |s| self.slider_pos(oi, s.position_at(o.end))),
             _ => o.slider.as_ref().map_or(o.pos, |s| self.slider_pos(oi, s.ball_at(t))),
         };
-        self.events.push(Event { t, obj: oi, part, code, pos, score: self.score, combo: self.combo, hp: self.hp, n300: self.n[0], n100: self.n[1], n50: self.n[2], miss: self.n[3], update: self.update });
+        self.events.push(Event { t, obj: oi, part, code, pos, score, combo: self.combo, hp: self.hp, n300: self.n[0], n100: self.n[1], n50: self.n[2], miss: self.n[3], update: self.update });
     }
 
     fn slider_pos(&self, oi: usize, p: (f32, f32)) -> (f32, f32) {
@@ -397,6 +462,7 @@ impl Run {
             self.objs[i].head_judged = true;
             // head click latches the newly pressed button
             if self.lnew || self.rnew { self.objs[i].latch = if self.lnew { 1 } else { 2 } }
+            if code > 0 { self.objs[i].head_code = code }
             if code > 0 { self.objs[i].head_hit = true; self.objs[i].hit_pts += 1; self.handler(HEAD, i, Part::Head, t, false) } else { self.handler(TICK_MISS, i, Part::Head, t, false) }
         } else {
             self.manager(i, code, t, false);
@@ -441,7 +507,10 @@ impl Run {
                 if self.objs[i].tracking { self.close_follow(i, t) }
                 let o = &self.objs[i];
                 let ratio = o.hit_pts as f64 / (o.slider.as_ref().unwrap().score_points.len() + 1) as f64;
-                let code = if ratio == 1.0 { H300 } else if ratio >= 0.5 { H100 } else if ratio > 0.0 { H50 } else { MISS };
+                // ScoreV2: a 300 also needs a 300 on the head, a 100 at least a 100 on it
+                let code = if self.v2.is_some() {
+                    if ratio == 1.0 && o.head_code == H300 { H300 } else if ratio >= 0.5 && o.head_code >= H100 { H100 } else if ratio > 0.0 { H50 } else { MISS }
+                } else if ratio == 1.0 { H300 } else if ratio >= 0.5 { H100 } else if ratio > 0.0 { H50 } else { MISS };
                 self.manager(i, code, t, false);
             }
         }
@@ -619,7 +688,7 @@ fn setup(bm: &Beatmap, mods: i32, window_height: u32) -> Setup {
         let (end, spinner) = match &h.kind { Kind::Slider { .. } => (slider.as_ref().map_or(h.time, |s| s.end_time), false), Kind::Spinner { end_time } | Kind::Hold { end_time } => (*end_time, matches!(h.kind, Kind::Spinner { .. })), Kind::Circle => (h.time, false) };
         let off = stacks[i] as f32 * radius / 10.0;
         let req = if spinner { ((end - h.time) as f32 / 1000.0) as f64 * df.spinner_ratio } else { 0.0 } as i32;
-        Obj { start: h.time, end, pos: (h.x as f32 - off, h.y as f32 - off), stack: stacks[i], last_of_combo: i + 1 == n || bm.hit_objects[i + 1].new_combo, slider, spinner, judged: false, head_judged: false, head_hit: false, hit_pts: 0, miss_pts: 0, tracking: false, track_since: 0, latch: 0, sp: Spin { req, ft: FRAME, ..Default::default() } }
+        Obj { start: h.time, end, pos: (h.x as f32 - off, h.y as f32 - off), stack: stacks[i], last_of_combo: i + 1 == n || bm.hit_objects[i + 1].new_combo, slider, spinner, judged: false, head_judged: false, head_hit: false, hit_pts: 0, miss_pts: 0, tracking: false, track_since: 0, latch: 0, head_code: 0, sp: Spin { req, ft: FRAME, ..Default::default() } }
     }).collect();
     Setup { objs, radius, preempt: df.preempt, w: [df.hit300, df.hit100, df.hit50],
         dm: score::difficulty_multiplier(d("HPDrainRate", 5.0) as f32, d("OverallDifficulty", 5.0) as f32, d("CircleSize", 5.0) as f32, bm.object_count, score::drain_seconds(bm)),
@@ -912,7 +981,10 @@ impl Session {
         let mut s = s;
         // Auto marks objects that end before the play's start (0) as hit: they are never judged
         if mods & 0x800 != 0 { for o in s.objs.iter_mut().filter(|o| o.end < 0) { (o.judged, o.head_judged) = (true, true) } }
-        let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0 };
+        let v2 = (mods & score::Mods::SCORE_V2 != 0).then(|| ScoreV2::new(&s.objs, mods));
+        let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0,
+            v2,
+            recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: vec![], replay_to_end: opts.replay_to_end };
         Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, replay: false, t: t_start, t_start, t_end, skips: vec![], grid: SixtyGrid::default() }
     }
 
@@ -922,6 +994,9 @@ impl Session {
     /// Time of the next step (everything before it is judged).
     pub fn now(&self) -> i32 { self.t }
     pub fn failed(&self) -> Option<i32> { self.r.fail }
+    /// Easy lives used so far, and the real HP now
+    pub fn recoveries(&self) -> usize { self.r.recovered.len() }
+    pub fn hp(&self) -> f64 { self.r.hp }
     pub fn push(&mut self, i: Input) { self.inputs.push(i) }
     /// The song was seeked from `from` to `to` (intro skip): the HP display's intro fill takes the whole jump in one frame.
     pub fn skip(&mut self, from: i32, to: i32) { self.skips.push((from, to)) }
@@ -969,6 +1044,7 @@ impl Session {
             if r.lnew || r.rnew { r.held = true } else if btn == 0 { r.held = false }
             r.prev_btn = btn;
             (r.replay, r.frame, r.sixty) = (self.replay, frame_pos.is_some(), sixty);
+            if self.k >= inputs.len() { r.replay_to_end = true }
             r.update += 1;
             if !self.replay || frame_pos.is_some() {
                 // one click per side that went down (enqueues the handler for a new left and a new right press), then the Player update
@@ -994,7 +1070,7 @@ impl Session {
         let leadin: i32 = bm.general.get("AudioLeadIn").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
         let mut follow = self.r.follow.clone();
         if live { follow.extend(self.r.objs.iter().enumerate().filter(|(_, o)| o.slider.is_some() && o.tracking).map(|(i, o)| (i, o.track_since, self.t))) }
-        let mut j = Judged { events: self.r.events.clone(), inputs: self.inputs.clone(), drain_rate: self.rate, drain: self.drain.clone(), fail: self.r.fail, follow, spins: self.r.spins.clone(), shakes: self.r.shakes.clone(), disp: vec![], fill_pulses: vec![] };
+        let mut j = Judged { events: self.r.events.clone(), inputs: self.inputs.clone(), drain_rate: self.rate, drain: self.drain.clone(), fail: self.r.fail, follow, spins: self.r.spins.clone(), shakes: self.r.shakes.clone(), disp: vec![], fill_pulses: vec![], recoveries: self.r.recovered.clone() };
         j.build_display(bm, leadin, self.mods, if live { self.t } else { self.t_end }, &self.skips);
         j
     }
@@ -1021,6 +1097,8 @@ impl Judged {
             // the first drain tick / hit result cancels the intro fill
             if ti >= drain_from.min(first_event) { fill_on = false }
             let real_hp = self.hp_at(ti);
+            // a recovery: the bar refills in real time while the song waits, until 5 short of the HP (then the song goes on)
+            if self.recoveries.iter().any(|&r| r > prev as i32 && r <= ti) { disp = disp.max(real_hp - 5.0) }
             if disp < real_hp {
                 if fill_on {
                     if fill_from < t {
@@ -1069,7 +1147,7 @@ mod tests {
     #[test]
     fn hud_score_eases() {
         let ev = |t, score, n300, miss| Event { t, obj: 0, part: Part::Circle, code: 0, pos: (0.0, 0.0), score, combo: 0, hp: 200.0, n300, n100: 0, n50: 0, miss, update: 0 };
-        let j = Judged { events: vec![ev(0, 300, 1, 0), ev(1000, 300, 1, 1)], inputs: vec![], drain_rate: 0.0, drain: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], disp: vec![], fill_pulses: vec![] };
+        let j = Judged { events: vec![ev(0, 300, 1, 0), ev(1000, 300, 1, 1)], inputs: vec![], drain_rate: 0.0, drain: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: vec![] };
         // one 60 fps frame after the hit: 300 − 300·0.75
         assert!((j.score_display_at(17) - 300.0 * 0.25).abs() < 2.0);
         assert_eq!(j.score_display_at(999), 300.0);
@@ -1171,6 +1249,41 @@ mod tests {
         assert_eq!(j.hp_at(500), 200.0);
         assert_eq!(j.hp_at(1001), j.hp_at(19999));
         assert!(j.hp_at(20900) < j.hp_at(20001));
+    }
+
+    #[test]
+    fn score_v2_is_a_million_for_a_perfect_play() {
+        let bm = map("100,100,2000,5,0,0:0:0:0:\n300,100,2500,1,0,0:0:0:0:\n100,200,3500,6,0,L|200:200,1,100\n256,192,5000,12,0,6000", "");
+        let v2 = score::Mods::SCORE_V2;
+        let j = judge(&bm, v2, &auto_inputs(&bm, v2));
+        let last = j.events.last().unwrap();
+        // spinner bonus on top of the million
+        assert!(last.score >= 1_000_000 && last.score < 1_010_000, "{}", last.score);
+        assert!(judge(&bm, v2 | score::Mods::HARD_ROCK, &auto_inputs(&bm, v2 | score::Mods::HARD_ROCK)).events.last().unwrap().score >= 1_100_000);
+        // a slider whose head is a 100 can't be a 300: shift the head click late
+        let mut inp = auto_inputs(&bm, v2);
+        for i in inp.iter_mut().filter(|i| (3500..3560).contains(&i.t)) { i.t += 60 }
+        inp.sort_by_key(|i| i.t);
+        let j = judge(&bm, v2, &inp);
+        assert!(j.events.iter().any(|e| e.part == Part::Final && e.code & !7 == H100), "{:?}", j.events.iter().map(|e| (e.t, e.code)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn easy_spends_two_lives_and_relax_never_fails() {
+        // 40 circles, never clicked: misses drain the HP to 0 again and again
+        let objs: Vec<String> = (0..40).map(|i| format!("256,192,{},1,0,0:0:0:0:", 2000 + i * 300)).collect();
+        let bm = map(&objs.join("\n"), "");
+        let live = |mods: i32| { let mut s = Session::new(&bm, mods, Opts::default()); let e = s.t_end; s.advance_to(e); s.snapshot(&bm, false) };
+        let (plain, easy) = (live(0), live(score::Mods::EASY));
+        assert!(plain.fail.is_some() && plain.recoveries.is_empty());
+        assert_eq!(easy.recoveries.len(), 2);
+        assert!(easy.fail.is_some_and(|f| f > plain.fail.unwrap() && f > easy.recoveries[1]));
+        assert!(live(score::Mods::EASY | 0x20).recoveries.is_empty());
+        assert!(live(score::Mods::RELAX2).fail.is_none());
+        // a replay before its last frame cannot fail; with replay-to-end it can
+        let one = [Input { t: 100_000, x: 0.0, y: 0.0, keys: 0 }];
+        assert!(judge(&bm, 0, &one).fail.is_none());
+        assert!(judge_with(&bm, 0, &one, Opts { replay_to_end: true, ..Opts::default() }).fail.is_some());
     }
 
     #[test]
