@@ -1106,7 +1106,8 @@ impl Scene {
             // lamps K1, K2, M1, M2: press -> tint (255,222,0) keys / (248,0,158) mice instantly + scale 1->0.8 over 160 ms (ease-out);
             // release -> tint back to white over 100 ms + scale back to 1 over 160 ms. The label ("K1"…) fades out over 100 ms on the first press and the press counter
             // (scoreentry digits) fades in. The scale transforms go to every sprite of the key (key, label, counter), so the text shrinks with it. Labels are 12 pt text: stable's text renderer draws size × H/768 pt (× 96/72 px) in Aller, Light only from 20 pt
-            let spans = self.judged.key_spans();
+            let mut spans = self.judged.key_spans();
+            if !self.mouse_lamps { spans[2].clear(); spans[3].clear() }
             let text_col = sp.ini.colour("InputOverlayText").unwrap_or((0, 0, 0));
             for (i, on) in [(255u8, 222u8, 0u8), (255, 222, 0), (248, 0, 158), (248, 0, 158)].into_iter().enumerate() {
                 let last = spans[i].iter().rev().find(|s| s.0 <= t);
@@ -1124,7 +1125,7 @@ impl Scene {
                 blit(&mut cv, key, kx, ky, ratio, 0.625 * sc, tint, 1.0);
                 let first = spans[i].first().map(|s| s.0);
                 let pressed_ago = first.map_or(-1, |f| t - f);
-                let count = self.judged.key_count(i, t);
+                let count = if spans[i].is_empty() { 0 } else { self.judged.key_count(i, t) };
                 if pressed_ago < 0 {
                     // 12 pt default-face text (Aller Light from 20 pt, i.e. H >= 1280), white, tinted with the skin's InputOverlayText,
                     // the GDI bitmap centred on the key (origin Centre)

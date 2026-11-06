@@ -1726,6 +1726,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // beatmap skin elements in use (Visual Settings can flip it before the start), read by the render thread
     let skin_on = Arc::new(AtomicBool::new(!vs.skin_off));
     let skin_on_r = skin_on.clone();
+    // the overlay's M1/M2 lamps stay dark while DisableMouseButtons is on (read live: F10 toggles it), unless watching
+    let mouse_lamps = Arc::new(AtomicBool::new(true));
+    let mouse_lamps_r = mouse_lamps.clone();
     let (sprites_tx, sprites_rx) = mpsc::channel::<Arc<osm_render::skinned::Sprites>>();
     let mut play_sprites = sprites.clone();
     // stable draws every background event; the last one that loads is on top, at its offset from the centre ((1, 1) = none)
@@ -1785,6 +1788,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if board_load.as_ref().is_some_and(|h| h.is_finished()) { bg.sb = board_load.take().unwrap().join().ok(); board_ready_r.store(true, Relaxed); upload = true }
             if let Ok(sp) = sprites_rx.try_recv() { sprites = sp }
             scene.beatmap_skin = skin_on_r.load(Relaxed);
+            scene.mouse_lamps = mouse_lamps_r.load(Relaxed);
             let Some((j, t, fail, bloom, layers, clock, fl, knob)) = slot_r.lock().unwrap().take() else { std::thread::park_timeout(Duration::from_millis(1)); continue };
             if let Ok(nb) = reload_rx.try_recv() { scene.reload_map(&nb) }
             scene.update(j);
@@ -2247,7 +2251,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             }
         }
         let (x, y) = Scene::screen_to_field(mx, my, w, h);
-        let keys = if ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) { 0 } else { win.mouse_buttons() } | (win.is_xna_down(left) as i32) * 5 | (win.is_xna_down(right) as i32) * 10
+        mouse_lamps.store(replaying || generated || !ctx.opts.borrow().cfg.bool("MouseDisableButtons", false), Relaxed);
+        // DisableMouseButtons masks the mouse only while playing (stable's active-play window): in the lead-in, breaks and outro mouse
+        // presses still count (and expand the cursor)
+        let keys = if ctx.playing.get() && ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) { 0 } else { win.mouse_buttons() } | (win.is_xna_down(left) as i32) * 5 | (win.is_xna_down(right) as i32) * 10
             | (win.is_xna_down(smoke) as i32) * 16; // replay frame bit 16 = Smoke
         // input is recorded from the song's start (the cursor is drawn from it), judging only from `t_start`
         // an input frame whenever the mouse / keys changed, plus a heartbeat so the cursor lerp never runs far ahead of a stale frame.
