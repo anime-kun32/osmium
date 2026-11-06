@@ -341,6 +341,9 @@ pub struct Menu {
     intro: Option<f64>,
     /// `hold_intro`: the intro waits for its transition
     intro_held: bool,
+    /// the frame (ms) the welcome text's fade-in starts early by, and the cover lift: (the first update past 2438 ms, that frame's
+    /// length), which its fade-outs start early by (pSprite fades begin one frame back)
+    intro_lead: f64, lift: Option<(f64, f64)>,
     /// the game's start on this menu's clock (stable's `GameBase.Time` = `now - game_start`): the background parallax and the intro
     /// visualiser alpha run on it
     pub game_start: f64,
@@ -462,7 +465,7 @@ impl Menu {
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
             music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0,
-            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, intro_held: false, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
+            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
@@ -473,6 +476,7 @@ impl Menu {
 
     pub fn start_intro(&mut self, now: f64) {
         self.intro_held = false;
+        (self.intro_lead, self.lift) = (self.frame_ms.floor(), None);
         self.intro = Some(now); self.welcomed = false; self.warp_due = true; self.cursor_a = 0.0; self.cursor_gone = now; self.vis_grey_at = now + COVER_OFF; self.direct_at = now + COVER_OFF;
         // the background is hidden under the cover and fades in over 100 ms as it lifts
         (self.bg_in, self.bg_fade) = (now + COVER_OFF, 100.0);
@@ -497,9 +501,10 @@ impl Menu {
     fn stage(&self, now: f64) -> f32 {
         if self.intro_held { return -1.0 }
         let Some(i) = self.intro else { return 101.0 };
-        let t = now - i;
-        if t < COVER_OFF { return -1.0 }
-        let ticks = (t / TICK).floor() - (COVER_OFF / TICK).ceil() + 1.0;
+        if now - i < COVER_OFF { return -1.0 }
+        // stable's 60 Hz ticks run on the game clock
+        let g = now - self.game_start;
+        let ticks = (g / TICK).floor() - ((i + COVER_OFF - self.game_start) / TICK).ceil() + 1.0;
         (5.0 * ticks.max(0.0)).min(1000.0) as f32
     }
 
@@ -666,6 +671,7 @@ impl Menu {
         let mut action = Action::None;
         let it = self.intro_t(now);
         if let Some(t) = it { if t >= 100.0 && !self.welcomed { self.welcomed = true; sounds.push("!welcome") } }
+        if it.is_some_and(|t| t >= COVER_OFF) && self.lift.is_none() && !self.intro_held { self.lift = Some((now, dt.floor())) }
         let covered = it.is_some_and(|t| t < COVER_OFF);
         // activity: the mouse moved more than 5 px per frame or something was clicked
         let gate = covered || self.exit_at.is_some();
@@ -996,8 +1002,8 @@ impl Menu {
         if !early { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now) }
         self.draw_logo_layer(&mut cv, now, cx, cy, lcx, lcy, ratio, logo_s);
         if let Some(t) = it {
-            // cover: FadeOut(240) and welcome_text FadeOut(120) from 2438 ms
-            let fade = |d: f64| (1.0 - ((t - COVER_OFF) / d).clamp(0.0, 1.0)) as f32;
+            // cover: FadeOut(240) and welcome_text FadeOut(120) from the first update past 2438 ms, a frame early
+            let fade = |d: f64| self.lift.map_or(1.0, |(at, lead)| (1.0 - ((now - at + lead) / (d + lead)).clamp(0.0, 1.0)) as f32);
             if fade(240.0) > 0.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], fade(240.0), false) }
             if let Some(wt) = &self.sp.welcome {
                 // scale 0.9 + 0.0008 per frame, vector scale Y 0 -> 1 (ease out) over 200..600 ms, alpha 0 -> 1 over 1800 ms
@@ -1006,7 +1012,7 @@ impl Menu {
                 let sc = 0.9 + 0.0008 * (t.min(COVER_OFF) / (1000.0 / 60.0)) as f32;
                 let sy = ease_out(((t - 200.0) / 400.0) as f32);
                 let k = ratio * 0.625 * sc / wt.scale as f32;
-                let a = (t / 1800.0).clamp(0.0, 1.0) as f32 * fade(120.0);
+                let a = ((t + self.intro_lead) / (1800.0 + self.intro_lead)).clamp(0.0, 1.0) as f32 * fade(120.0);
                 if sy > 0.0 && a > 0.0 {
                     cv.cmds.push(Cmd::Sprite { img: wt.img.clone(), cx: scx, cy: scy, w: wt.img.w as f32 * k, h: wt.img.h as f32 * k * sy, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
                 }
@@ -1459,6 +1465,12 @@ mod tests {
         }
         // no intro: stage past 100 at once
         assert!(Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0).stage(0.0) > 100.0);
+        // the cover lifts on the first update past 2438 ms, its fade-outs starting that frame early
+        let audio = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
+        let mut t = 2000.0;
+        while t < 100.0 + COVER_OFF + 20.0 { t += 16.0; m.update(t, mouse, 0, &[], size, &audio, false); }
+        let (at, lead) = m.lift.unwrap();
+        assert!(at >= 100.0 + COVER_OFF && at < 100.0 + COVER_OFF + 16.0 && lead == 16.0);
     }
 
     #[test]
