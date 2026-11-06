@@ -1,6 +1,6 @@
 //! Cursor sparkles (stable's Player cursor bursts): `star2` thrown from the game cursor.
 //! - When: on each 60 Hz game frame while a slider / spinner is active (its span holds the song time) with Relax, Autopilot or
-//!   (kiai and a game button held); every third 60 Hz frame during a break; 6 at once in the hit's combo colour when Relax /
+//!   (kiai and a game button held); every third 60 Hz frame in break mode (a break, or before / after gameplay: the lead-in too); 6 at once in the hit's combo colour when Relax /
 //!   Autopilot hits a circle (5 with MyPcSucks) or a slider head. Never while paused / unpausing / failed, nor while the player
 //!   hides the mouse (idle outside active play when watching, Cinema).
 //! - Each: field 6 at the drawn cursor (virtual units), Centre, additive, colour StarBreakAdditive (skin.ini, default LightPink) or

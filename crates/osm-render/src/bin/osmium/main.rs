@@ -2592,7 +2592,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             let (sliding, spinning) = if fail.is_some() { (false, false) } else { objects.active(t) };
             sparkles.update(&osm_render::sparkles::Frame { now, cursor, cursor_alpha: 1.0, ratio: h as f32 / 480.0,
                 can_burst: started && loaded_at.is_some() && paused_at.is_none() && !pause.active() && fail.is_none() && !ctx.ripple_play.get().0 && !cinema,
-                watching: replaying || generated, relax, kiai: osm_render::menu::kiai(&bm, t as f64), in_break, buttons: (k & 1 != 0, k & 2 != 0),
+                watching: replaying || generated, relax, kiai: osm_render::menu::kiai(&bm, t as f64), in_break: break_mode, buttons: (k & 1 != 0, k & 2 != 0),
                 sliding, spinning, hits: &hits, my_pc_sucks: ctx.opts.borrow().cfg.bool("MyPcSucks", false) });
         }
         // a new frame as soon as the render thread took the last one (uncapped like stable's "Unlimited" limiter; a snapshot + draw list is ~0.2 ms).
