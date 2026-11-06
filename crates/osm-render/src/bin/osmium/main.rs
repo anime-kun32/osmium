@@ -916,6 +916,8 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let bank = &ctx.bank;
     let t0 = Instant::now();
     let mut m = menu::Menu::new(sprites, 0.0);
+    // stable's game clock on the menu's: the background parallax and the intro visualiser run on it
+    m.game_start = -(t0.duration_since(ctx.t0).as_secs_f64() * 1000.0);
     m.set_tip(menu_tip(ctx), 0.0);
     // stable counts difficulties; online text whenever a username is configured, signed in or not
     let count_maps = || std::fs::read_dir(ctx.inst.join("Songs")).into_iter().flatten().flatten().filter_map(|d| std::fs::read_dir(d.path()).ok())

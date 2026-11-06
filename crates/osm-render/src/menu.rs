@@ -12,9 +12,11 @@ const IDLE_MS: f64 = 6000.0;
 /// Intro length; the cover lifts 120 ms before it
 const INTRO_MS: f64 = 2558.0;
 const COVER_OFF: f64 = INTRO_MS - 120.0;
-/// the intro stage (< 100) ends 20 updates (+5 each) after the cover lifts, at the menu update rate (2·refresh = 120/s,
-/// see `Ctx` music level), so the parallax snap happens under the 240 ms cover fade. shortcut: assumes 60 Hz, like `music_k`.
-const INTRO_END: f64 = COVER_OFF + 20.0 * 1000.0 / 120.0;
+/// stable's 60 Hz tick (`GameBase.SixtyFramesPerSecondFrame`)
+const TICK: f64 = 1000.0 / 60.0;
+/// the intro stage counter is at 100 after 20 ticks from the cover lift and passes it at the 21st (+5 per tick, from 0); the intro is
+/// kept a little past that
+const INTRO_END: f64 = COVER_OFF + 22.0 * TICK;
 /// outro: the mode transition fades to black at 0.6 per frame = 2778 ms
 const OUTRO_MS: f64 = 100.0 / 0.6 * 1000.0 / 60.0;
 
@@ -287,6 +289,9 @@ pub struct Menu {
     intro: Option<f64>,
     /// `hold_intro`: the intro waits for its transition
     intro_held: bool,
+    /// the game's start on this menu's clock (stable's `GameBase.Time` = `now - game_start`): the background parallax and the intro
+    /// visualiser alpha run on it
+    pub game_start: f64,
     welcomed: bool,
     /// the cursor warp at the cover lift is still due (`cursor_warp`)
     warp_due: bool,
@@ -405,7 +410,7 @@ impl Menu {
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
             music, bars: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0,
-            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, intro_held: false, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
+            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], rng: 0x9E37_79B9_7F4A_7C15 ^ now.to_bits(), intro: None, intro_held: false, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
@@ -435,11 +440,30 @@ impl Menu {
     /// ms since the intro started, while it runs.
     fn intro_t(&self, now: f64) -> Option<f64> { if self.intro_held { return Some(0.0) } self.intro.map(|t| now - t).filter(|&t| t < INTRO_END + 500.0) }
 
+    /// stable's intro stage counter (`initialFadeLevel`): −1 until the cover lifts (and while held), then +5 on every 60 Hz tick from the
+    /// lift's own update on (ticks on a grid from the intro start); 101 without an intro.
+    fn stage(&self, now: f64) -> f32 {
+        if self.intro_held { return -1.0 }
+        let Some(i) = self.intro else { return 101.0 };
+        let t = now - i;
+        if t < COVER_OFF { return -1.0 }
+        let ticks = (t / TICK).floor() - (COVER_OFF / TICK).ceil() + 1.0;
+        (5.0 * ticks.max(0.0)).min(1000.0) as f32
+    }
+
     /// Parallax ("MenuParallax", on by default) in screen px: the logo/button layer and the flash/shockwave layer are drawn at pos - (mouse - centre) / ratio / 60
-    /// field units (sprite managers draw at `pos - offset`); off during the intro stage.
+    /// field units (sprite managers draw at `pos - offset`); set each update once the intro stage counter is past 100, zero before.
     fn parallax(&self, now: f64, mouse: (f32, f32), (w, h): (usize, usize)) -> (f32, f32) {
-        if self.intro.is_some_and(|t| now - t < INTRO_END) || !mouse.0.is_finite() { return (0.0, 0.0) }
+        if self.stage(now) <= 100.0 || !mouse.0.is_finite() { return (0.0, 0.0) }
         ((mouse.0 - w as f32 / 2.0) / 60.0, (mouse.1 - h as f32 / 2.0) / 60.0)
+    }
+
+    /// The background manager's parallax (same units as `parallax`, drawn at a third): it has its own gate, game time ≥ the intro length
+    /// (`TransitionManager.Update`), so on a first menu it switches on (with the 1.01 zoom) about when the cover lifts and the background
+    /// starts fading in, whatever the menu's stage counter says.
+    fn bg_parallax(&self, now: f64, mouse: (f32, f32), (w, h): (usize, usize)) -> Option<(f32, f32)> {
+        if now - self.game_start < INTRO_MS || !mouse.0.is_finite() { return None }
+        Some(((mouse.0 - w as f32 / 2.0) / 60.0, (mouse.1 - h as f32 / 2.0) / 60.0))
     }
 
     /// Coming back to the menu (stable builds a new, idle menu each time): main tier, logo centred, no buttons.
@@ -856,9 +880,8 @@ impl Menu {
         let mut cv = Canvas::new(w, h, 0);
         // background: cover-fit the JPEG
         let bg = &self.sp.bg;
-        // background parallax: a third of the menu's (/180), scaled 1.01 so the edges stay covered
-        let par = self.parallax(now, self.prev_mouse, (w, h));
-        let bs = if par != (0.0, 0.0) { 1.01 } else { 1.0 };
+        // background parallax: a third of the menu's (/180), scaled 1.01 so the edges stay covered (before its gate: offset 0, scale 1)
+        let (par, bs) = match self.bg_parallax(now, self.prev_mouse, (w, h)) { Some(p) => (p, 1.01), None => ((0.0, 0.0), 1.0) };
         // sprites draw as colour·(1 − darkness), not at all at ≥ 0.99
         if self.bg_dark < 0.99 {
             let out = self.bg_out.iter().map(|(img, t, a0)| (img, a0 * (1.0 - ((now - t) / 250.0).clamp(0.0, 1.0) as f32)));
@@ -911,7 +934,7 @@ impl Menu {
         let it = self.intro_t(now);
         // draw order: during the intro the logo layer, then the black cover + welcome text, then the visualiser (above the cover);
         // afterwards the visualiser, then the logo layer
-        let early = it.is_some_and(|t| t < INTRO_END);
+        let early = self.stage(now) < 100.0;
         if !early { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now) }
         self.draw_logo_layer(&mut cv, now, cx, cy, lcx, lcy, ratio, logo_s);
         if let Some(t) = it {
@@ -1022,7 +1045,8 @@ impl Menu {
         let g = ((now - self.vis_grey_at) / 200.0).clamp(0.0, 1.0) as f32;
         let rgb = [128.0 * g, 114.0 + 14.0 * g, 255.0 - 95.0 * g].map(|c| c / 255.0);
         // alpha 0.2 * t / 2558 during the intro stage, (1 - x / -120 * 0.7) * 0.7 after (kiai-less); radius +8 while covered
-        let base_a = match it { Some(t) if t < INTRO_END => 0.2 * (t / INTRO_MS) as f32, _ => (1.0 - lx / -120.0 * 0.7) * if self.kiai { 1.0 } else { 0.7 } };
+        // (the intro alpha runs on game time, not the intro's)
+        let base_a = if self.stage(now) < 100.0 { 0.2 * ((now - self.game_start) / INTRO_MS) as f32 } else { (1.0 - lx / -120.0 * 0.7) * if self.kiai { 1.0 } else { 0.7 } };
         // InQuad(1 - v) from 1.05 + pop to 1.08 + pop (= easing 3)
         let radius = ((1.05 + 0.03 * (1.0 - self.v).powi(2) + pop) * 150.0 + if it.is_some_and(|t| t < COVER_OFF) { 8.0 } else { 0.0 }) * ratio;
         let vis = self.sp.vis.as_ref();
@@ -1291,6 +1315,30 @@ mod tests {
         // music stopped: level 0.5; after 100 ms (6 ticks) the average is 0.5·(1 − 0.9^6) ≈ 0.234 at any frame rate
         let avg = |step: f64| { let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0); let mut t = 0.0; while t < 100.0 { t += step; m.update(t, (0.0, 0.0), 0, &[], (1280, 720), &audio, false); } m.avg };
         for step in [2.0, 7.0, 16.0] { assert!((avg(step) - 0.234).abs() < 0.03, "{step} ms: {}", avg(step)) }
+    }
+
+    #[test]
+    fn intro_stage_and_parallax_gates() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        // the game started 1500 ms before this menu; the intro starts at 100
+        m.game_start = -1500.0;
+        m.start_intro(100.0);
+        let (mouse, size) = ((900.0, 500.0), (1280, 720));
+        // stage −1 under the cover; +5 per 60 Hz tick from the lift (2438 ms into the intro = tick 146.3 → first tick 147)
+        assert_eq!(m.stage(100.0 + COVER_OFF - 1.0), -1.0);
+        assert_eq!(m.stage(100.0 + 147.0 * TICK + 1.0), 5.0);
+        // menu parallax only once past 100: the 21st tick (≈ 350 ms after the lift, the cover gone)
+        assert_eq!(m.parallax(100.0 + 166.0 * TICK + 1.0, mouse, size), (0.0, 0.0));
+        assert!(m.parallax(100.0 + 167.0 * TICK + 1.0, mouse, size).0 > 0.0);
+        // the background's own gate: game time 2558 = menu time 1058, long before the lift
+        assert!(m.bg_parallax(1057.0, mouse, size).is_none() && m.bg_parallax(1059.0, mouse, size).is_some());
+        // no intro: stage past 100 at once
+        assert!(Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0).stage(0.0) > 100.0);
     }
 
     #[test]
