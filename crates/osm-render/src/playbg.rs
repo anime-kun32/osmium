@@ -129,7 +129,7 @@ impl PlayBg {
         if let Some(b) = self.sb.as_mut() {
             // the storyboard's background manager (video + Background layer), and the foreground in front of the bursts, only below 99% dim
             if sb_dark < 0.99 {
-                under.extend(b.video(t, w, h, sb_dark).0);
+                under.extend(b.video(t, w, h, sb_dark, self.scale_mode).0);
                 under.extend(b.layer(0, t, w, h, sb_dark));
                 if front { under.extend(b.layer(1, t, w, h, sb_dark)) }
             }

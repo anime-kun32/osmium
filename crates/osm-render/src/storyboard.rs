@@ -84,6 +84,14 @@ fn sprite_textures(dir: &Path, skin: Option<&SkinSprites>, s: &osm_beatmap::stor
     (0..a.frames.max(0)).map(|i| beatmap(&s.path.replace('.', &format!("{i}.")))).collect()
 }
 
+/// Stable's scale-to-screen for a `iw`×`ih` background-layer sprite in virtual units (480 high, `vw` wide): wider than 4:3 covers the
+/// screen; a 4:3 one fits the height with ScaleMode Letterbox (0), or WidescreenConservative (1) when `fit_43` (a 4:3 storyboard
+/// shows), else covers.
+pub fn screen_scale(iw: f32, ih: f32, vw: f32, scale_mode: u8, fit_43: bool) -> f32 {
+    let (fit, cover) = (480.0 / ih, (480.0 / ih).max(vw / iw));
+    if iw / ih > 1.34 { cover } else { match scale_mode { 0 => fit, 1 if fit_43 => fit, _ => cover } }
+}
+
 /// The beatmap's video sprite: field 4, Centre, scale 640 / width, fades in over the first second
 /// from its start and out over its last.
 pub struct VideoSprite { pub video: Video, pub start: i32, pub offset: (f32, f32) }
@@ -235,13 +243,17 @@ impl Board {
     }
 
     /// The video's draw command at `t` (darkened by `dark`), and its alpha (which takes brightness off the background image).
-    pub fn video(&mut self, t: i32, w: f32, h: f32, dark: f32) -> (Option<Cmd>, f32) {
+    /// Sized like the background (stable scales every background-layer sprite to the screen once loaded): wider than 4:3 covers the
+    /// screen; a 4:3 one fits the height with ScaleMode Letterbox (0), or with WidescreenConservative (1) while a 4:3 storyboard shows,
+    /// else covers.
+    pub fn video(&mut self, t: i32, w: f32, h: f32, dark: f32, scale_mode: u8) -> (Option<Cmd>, f32) {
+        let fit_43 = self.shown() && !self.sb.widescreen;
         let Some(v) = self.video.as_mut().filter(|_| self.video_on) else { return (None, 0.0) };
         let a = v.alpha(t);
         if a <= 0.0 { return (None, 0.0) }
         let Some(img) = v.video.frame((t - v.start) as f64) else { return (None, a) };
         let r = h / 480.0;
-        let s = 640.0 / v.video.w as f32 * r;
+        let s = r * screen_scale(v.video.w as f32, v.video.h as f32, w / r, scale_mode, fit_43);
         (Some(Cmd::Sprite { cx: w / 2.0 + v.offset.0 * r, cy: h / 2.0 + v.offset.1 * r, w: img.w as f32 * s, h: img.h as f32 * s, img, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0],
             tint: [1.0 - dark; 3], alpha: a, additive: false }), a)
     }
@@ -298,6 +310,18 @@ pub(crate) mod tests {
         // without UseSkinSprites: beatmap folder only, every '.' of the name gets the frame index
         let plain = osm_beatmap::storyboard::parse("[Events]\nAnimation,Foreground,TopLeft,\"b.png\",0,0,2,100\n", None);
         assert_eq!(srcs(&Board::new(plain, &osm_beatmap::Beatmap::default(), &map, Some(sources(false)), None, false)), vec![vec![None, None]]);
+    }
+
+    #[test]
+    fn video_scales_to_the_screen() {
+        // 1280x720 video on a 16:9 screen (853.3 virtual wide): fills it, not 640 units wide
+        assert!((screen_scale(1280.0, 720.0, 853.33, 1, false) * 1280.0 - 853.33).abs() < 0.1);
+        // 16:10 video on 16:9: covers (the width decides, the top and bottom are cut)
+        assert!((screen_scale(1280.0, 800.0, 853.33, 1, false) - 853.33 / 1280.0).abs() < 1e-4);
+        // 4:3 video: Letterbox / with a 4:3 storyboard fits the height, else covers the width
+        assert_eq!(screen_scale(640.0, 480.0, 853.33, 0, false), 1.0);
+        assert_eq!(screen_scale(640.0, 480.0, 853.33, 1, true), 1.0);
+        assert!((screen_scale(640.0, 480.0, 853.33, 1, false) - 853.33 / 640.0).abs() < 1e-4);
     }
 
     #[test]
