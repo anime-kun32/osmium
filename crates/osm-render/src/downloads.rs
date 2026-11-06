@@ -75,7 +75,7 @@ pub struct Panel {
     text: HashMap<(String, u32, bool), Arc<Image>>,
     /// panel x (field 8): from, to, start, duration (ease out)
     x: (f32, f32, f64, f64),
-    visible: bool, last_show: f64, delay_close: bool, must_hide: bool, always: bool, list_h: f32,
+    visible: bool, last_show: f64, delay_close: bool, blank: bool, must_hide: bool, always: bool, list_h: f32,
     rows: Vec<Row>, gone: Vec<Gone>, scroll: f32,
     caps: Option<(Sp, Sp, Sp)>, response: Option<Response>, gone_response: Option<(Response, f64)>, flash_at: f64, events: Vec<Event>, sounds: Vec<&'static str>,
 }
@@ -83,7 +83,7 @@ pub struct Panel {
 impl Panel {
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
-        Self { fonts: [font("Aller"), font("Aller_Bd")], text: HashMap::new(), x: (2.0, 2.0, 0.0, 0.0), visible: false, last_show: f64::MIN, delay_close: false,
+        Self { fonts: [font("Aller"), font("Aller_Bd")], text: HashMap::new(), x: (2.0, 2.0, 0.0, 0.0), visible: false, last_show: f64::MIN, delay_close: false, blank: false,
             must_hide: true, always: false, list_h: 250.0, rows: vec![], gone: vec![], scroll: 0.0,
             caps: button_caps(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: skin.builtin, hires: skin.hires }), response: None, gone_response: None, flash_at: f64::MIN, events: vec![], sounds: vec![] }
     }
@@ -147,9 +147,13 @@ impl Panel {
     }
 
     fn hide(&mut self, now: f64) {
-        if !self.visible || self.last_show + 800.0 > now { return }
+        if !self.visible { return }
+        // an instant close (osu!direct left with nothing listed) blanks the panel at once, even inside the 800 ms hold
+        if !self.delay_close { self.blank = true }
+        if self.last_show + 800.0 > now { return }
         let x = self.x_at(now);
         self.x = (x, 2.0, now, if self.delay_close { 400.0 } else { 0.0 });
+        if !self.delay_close { self.blank = false }
         self.visible = false;
         self.delay_close = true;
     }
@@ -294,10 +298,12 @@ impl Panel {
         if playing || (self.must_hide && x == 2.0) { return }
         // FlashColour(Gray, 500): from grey back to black
         let g = if self.flash_at == f64::MIN { 0.0 } else { 128.0 * (1.0 - prog(now, self.flash_at, 500.0)) };
-        cv.rect((w - x * r).floor(), 50.0 * r, w - x * r + 120.0 * r, (50.0 + self.list_h + 20.0) * r, [g; 3], 180.0 / 255.0, false);
-        self.text(cv, "osu!direct", 14.0, true, (vw - x, 50.0), [154, 205, 50], 1.0);
-        self.text(cv, "panel", 12.0, true, (vw - (x - 40.0), 58.0), [255; 3], 1.0);
-        if let Some((g, t0)) = self.gone_response.take() {
+        if !self.blank {
+            cv.rect((w - x * r).floor(), 50.0 * r, w - x * r + 120.0 * r, (50.0 + self.list_h + 20.0) * r, [g; 3], 180.0 / 255.0, false);
+            self.text(cv, "osu!direct", 14.0, true, (vw - x, 50.0), [154, 205, 50], 1.0);
+            self.text(cv, "panel", 12.0, true, (vw - (x - 40.0), 58.0), [255; 3], 1.0);
+        }
+        if let Some((g, t0)) = self.gone_response.take().filter(|_| !self.blank) {
             let a = 1.0 - prog(now, t0, 100.0);
             if a > 0.0 { self.draw_response(cv, &g, now, a); self.gone_response = Some((g, t0)) }
         }
@@ -401,6 +407,21 @@ mod tests {
         assert!(!p.visible);
         p.update(4200.0, &frame(std::slice::from_ref(&it), (639.5, 100.0)));
         assert!(p.visible);
+    }
+
+    #[test]
+    fn leaving_direct_with_nothing_listed_blanks_the_panel_at_once() {
+        let mut p = Panel::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[]);
+        let mut i = frame(&[], (0.0, 0.0));
+        i.in_direct = true;
+        p.update(0.0, &i);
+        p.update(1000.0, &i);
+        assert!(p.visible && !p.blank);
+        // the next frame out of osu!direct: blank at once, moved back and unblanked once the 800 ms hold is over
+        p.update(1016.0, &frame(&[], (0.0, 0.0)));
+        assert!(p.visible && p.blank);
+        p.update(1900.0, &frame(&[], (0.0, 0.0)));
+        assert!(!p.visible && !p.blank && p.x_at(1900.0) == 2.0);
     }
 
     #[test]
