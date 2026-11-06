@@ -1044,11 +1044,11 @@ impl Scene {
             let pulses = &self.judged.fill_pulses;
             let pulse = pulses[..pulses.partition_point(|p| p.0 <= t)].last().copied();
             let bump = match (gains.last().map(|&(g, _)| (g, g + 150)), pulse) { (Some(g), Some(p)) => Some(if g.0 >= p.0 { g } else { p }), (g, p) => g.or(p) };
-            let ks = match (bump, hb) {
+            let ks = if let Some(k) = self.knob_scale { k } else { match (bump, hb) {
                 (Some((g, e)), hb) if hb.map_or(true, |b| g >= b.0) => if t < e { 1.2 - 0.4 * (t - g) as f32 / (e - g) as f32 } else { 0.8 },
                 (_, Some(_)) => 1.0 + 0.6 * bar_h,
                 _ => 1.0,
-            };
+            } };
             let add = *marker && hp >= 100.0;
             let bypass = *marker && hp < 40.0;
             if let Some(mk) = knobs[if hp < 40.0 { 2 } else if hp < 100.0 { 1 } else { 0 }].as_ref().filter(|_| !bypass) { sprite(&mut cv, mk, kx, ky, ratio, 0.625 * ks, 0.0, tc, bar_a, add) }

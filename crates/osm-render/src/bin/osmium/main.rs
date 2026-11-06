@@ -1606,7 +1606,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
 
     // render thread: always draws the latest snapshot it was handed
     // (results, song time, fail-animation ticks, bloom renderer on, layer alphas, game clock + wall ms)
-    let slot: Arc<Mutex<Option<(osm_beatmap::judge::Judged, i32, f32, bool, (f32, f32), (osm_render::skinned::GameClock, f64), Option<osm_render::flashlight::Flashlight>)>>> = Arc::default();
+    let slot: Arc<Mutex<Option<(osm_beatmap::judge::Judged, i32, f32, bool, (f32, f32), (osm_render::skinned::GameClock, f64), Option<osm_render::flashlight::Flashlight>, Option<f32>)>>> = Arc::default();
     let (tx, rx) = mpsc::channel::<osm_render::draw::Canvas>();
     // current window size, read by the render thread (resizing re-renders at the new size instead of stretching)
     let size = Arc::new((AtomicUsize::new(w), AtomicUsize::new(h)));
@@ -1680,12 +1680,13 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if board_load.as_ref().is_some_and(|h| h.is_finished()) { bg.sb = board_load.take().unwrap().join().ok(); board_ready_r.store(true, Relaxed); upload = true }
             if let Ok(sp) = sprites_rx.try_recv() { sprites = sp }
             scene.beatmap_skin = skin_on_r.load(Relaxed);
-            let Some((j, t, fail, bloom, layers, clock, fl)) = slot_r.lock().unwrap().take() else { std::thread::park_timeout(Duration::from_millis(1)); continue };
+            let Some((j, t, fail, bloom, layers, clock, fl, knob)) = slot_r.lock().unwrap().take() else { std::thread::park_timeout(Duration::from_millis(1)); continue };
             if let Ok(nb) = reload_rx.try_recv() { scene.reload_map(&nb) }
             scene.update(j);
             scene.layers = layers;
             scene.clock = Some(clock);
             scene.flashlight = fl;
+            scene.knob_scale = knob;
             bg.set_level(f64::from_bits(dim_r.load(Relaxed)), no_fun);
             bg.loaded = load_done_r.load(Relaxed);
             if let Some(b) = bg.sb.as_mut() {
@@ -1793,8 +1794,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut nightcore = (mods & osm_render::modselect::NC != 0).then(|| { bank.preload(&["nightcore-kick", "nightcore-finish", "nightcore-clap", "nightcore-hat"]); osm_audio::NightcoreBeat::new(&bm) });
     // the Flashlight overlay (not with Cinema, which draws no ruleset layers) and the wall ms of its last step
     let (mut flashlight, mut fl_t) = ((mods & osm_render::modselect::FL != 0 && !cinema).then(|| osm_render::flashlight::Flashlight::new((w as f32, h as f32))), now0);
-    // Easy's recovery in progress (display HP, wall ms of its last step) and the lives seen used
-    let mut recovery: (Option<(f32, f64)>, usize) = (None, 0);
+    // Easy's recovery in progress (display HP, wall ms of its last step, start of the knob's current 150 ms pulse) and the lives seen used
+    let mut recovery: (Option<(f32, f64, f64)>, usize) = (None, 0);
+    // the knob's scale in that pulse (1.2 -> 0.8, staying at 0.8 between pulses)
+    let knob = |r: &Option<(f32, f64, f64)>, now: f64| r.map(|(_, _, p)| 1.2 - 0.4 * ((now - p) / 150.0).clamp(0.0, 1.0) as f32);
     let mut sched = osm_audio::Scheduler::new(&bm);
     sched.cinema = cinema;
     // OSM_PLAY_AUTO=1: perfect-play inputs instead of the mouse (smoke test / demo); a replay's recorded inputs likewise
@@ -1986,8 +1989,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 // a bottom-right notification (dark red, 100 ms per character)
                 let s = ctx.opts.borrow().l("Player_WaitBeforePausing");
                 ctx.notes.borrow_mut().show_default(&s, now, h as f32);
-            } else if esc && started && recovery.0.is_none() {
-                // the music channel pauses, `pause-loop` starts (shortcut: not during Easy's recovery, whose own music pause would clash; stable's rule there not traced)
+            } else if esc && started {
+                // the music channel pauses (already paused during Easy's recovery), `pause-loop` starts
                 paused_at = Some(music_time(&engine).max(floor));
                 last_pause = paused_at;
                 engine.pause(true);
@@ -2012,7 +2015,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             match act {
                 Action::Continue => sfx.loops(vec![]),
                 Action::Pause => if let Some(s) = ctx.bank.named("pause-loop") { sfx.loops(vec![osm_audio::LoopSpec { key: (usize::MAX, 0), s, vol: 1.0, rate: 1.0 }]) }
-                Action::Resume => if let Some(p) = paused_at.take() { engine.pause(false); floor = p }
+                // the music stays paused while Easy's recovery is still refilling
+                Action::Resume => if let Some(p) = paused_at.take() { if recovery.0.is_none() { engine.pause(false) } floor = p }
                 Action::Retry => { retry = true; ctx.fade_out(true) }
                 Action::Back => ctx.fade_out(true),
                 Action::None => {}
@@ -2050,7 +2054,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             }
             let mut sl = slot.lock().unwrap();
             gclock.step(t, now, mods);
-            if sl.is_none() && ctx.frame_due(win, now) { *sl = Some((session.snapshot(&bm, true), t, fail_ticks, false, layers, (gclock.clone(), now), flashlight)); renderer.thread().unpark() }
+            // Easy's refill stands still while paused (its running knob pulse plays out on the game clock)
+            if let Some(r) = recovery.0.as_mut() { r.1 = now }
+            if sl.is_none() && ctx.frame_due(win, now) {
+                let mut j = session.snapshot(&bm, true);
+                if let Some((d, ..)) = recovery.0 { j.hold_display(t, d) }
+                *sl = Some((j, t, fail_ticks, false, layers, (gclock.clone(), now), flashlight, knob(&recovery.0, now)));
+                renderer.thread().unpark()
+            }
             drop(sl);
             layers_t = now; // paused: the fades hold
             ctx.poll_sleep(win);
@@ -2130,7 +2141,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             engine.hits(sched.poll(&bm, &bank, session.events()));
             // Easy spent a life: the music pauses, `readys`, and the bar refills 0.08 HP per game ms until 5 short of the HP, then `gos`
             if session.recoveries() > recovery.1 {
-                recovery = (Some((session.snapshot(&bm, true).hp_display_at(t) as f32, now)), session.recoveries());
+                recovery = (Some((session.snapshot(&bm, true).hp_display_at(t) as f32, now, now)), session.recoveries());
                 engine.pause(true);
                 if let Some(s) = ctx.bank.named("readys") { sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
@@ -2232,9 +2243,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         {
             let mut sl = slot.lock().unwrap();
             if started { gclock.step(t, now, mods) }
-            if let Some((d, last)) = recovery.0 {
+            if let Some((d, last, pulse)) = recovery.0 {
                 let d = (d as f64 + 0.08 * (now - last)).min(200.0) as f32;
-                recovery.0 = Some((d, now));
+                // a new knob pulse once the last one has finished
+                recovery.0 = Some((d, now, if now - pulse >= 150.0 { now } else { pulse }));
                 if d as f64 > session.hp() - 5.0 {
                     recovery.0 = None;
                     if let Some(s) = ctx.bank.named("gos") { sfx.hits(vec![osm_audio::Hit { t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
@@ -2243,8 +2255,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             }
             if sl.is_none() && ctx.frame_due(win, now) {
                 let mut j = session.snapshot(&bm, true);
-                if let Some((d, _)) = recovery.0 { j.hold_display(t, d) }
-                *sl = Some((j, t, fail_ticks, bloom, layers, (gclock.clone(), now), flashlight));
+                if let Some((d, ..)) = recovery.0 { j.hold_display(t, d) }
+                *sl = Some((j, t, fail_ticks, bloom, layers, (gclock.clone(), now), flashlight, knob(&recovery.0, now)));
                 renderer.thread().unpark()
             }
         }
