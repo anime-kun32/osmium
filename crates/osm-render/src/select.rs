@@ -333,7 +333,9 @@ pub enum Action { None, Play, Back, /// the selected set changed: start its prev
     /// beatmap options dialog: F3 or the options button
     Options,
     /// mod selection: F1 or the mods button
-    Mods }
+    Mods,
+    /// a feature this port doesn't have yet (the mode menu, sign-in): "Not implemented"
+    NotImplemented }
 
 /// A carousel row: a collapsed set (`None`) or one difficulty of the expanded set; group header g is `(HEAD + g, None)` (its panel `(HEAD + g, 0)`).
 type Key = (usize, Option<usize>);
@@ -1046,7 +1048,9 @@ impl SongSelect {
         }
         chrome |= took || self.drop_press.is_some();
         self.user.pos.0 = if vw > 640.0 { 140.0 } else { 120.0 } + 57.6 + 48.0 * 4.0 + 4.0;
-        chrome |= self.user.update(now, m, pressed & 3 != 0, &mut sounds);
+        let on_user = self.user.update(now, m, pressed & 3 != 0, &mut sounds);
+        if on_user && pressed & 3 != 0 && !took { action = Action::NotImplemented }
+        chrome |= on_user;
         self.roll_tick(now, &mut sounds, &mut action);
         // (not while rolling: the beatmap is cleared, the info text and the change block are skipped)
         // (each load forces Local Ranking offline)
@@ -1058,6 +1062,8 @@ impl SongSelect {
             else if rects.get(3).is_some_and(|r| inside(*r)) { sounds.push("click-short-confirm"); action = Action::Options }
             else if rects.get(1).is_some_and(|r| inside(*r)) { sounds.push("click-short-confirm"); action = Action::Mods }
             else if rects.get(2).is_some_and(|r| inside(*r)) && !order.is_empty() { self.random(now, &mut sounds, &mut action, true) }
+            // the mode menu (osu! / Taiko / Catch / Mania): only osu! is ported
+            else if rects.first().is_some_and(|r| inside(*r)) { sounds.push("click-short-confirm"); action = Action::NotImplemented }
         }
         // left drag scrolls: the content follows the mouse; on release the velocity is damped if the mouse rested > 66 ms
         if pressed & 1 != 0 && !chrome { self.drag = Some((mouse.1, 0.0, false)); self.press = mouse; self.follow = false }

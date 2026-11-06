@@ -533,6 +533,9 @@ impl Ctx<'_> {
         if wait > 0.0 { std::thread::sleep(Duration::from_secs_f64(wait / 1000.0)) }
     }
 
+    /// A feature this port doesn't have yet (editor, multiplayer, sign-in, ...).
+    fn not_implemented(&self, h: f32) { self.notes.borrow_mut().show_default("Not implemented", self.t0.elapsed().as_secs_f64() * 1000.0, h) }
+
     fn present(&self, win: &mut Window, mut cv: osm_render::draw::Canvas) {
         self.frames.set(self.frames.get() + 1);
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
@@ -1102,6 +1105,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             menu::Action::Solo => ctx.fade_out(false),
             menu::Action::Direct => if !ctx.fading_out() { direct_next = true; ctx.fade_out(false) }
             menu::Action::Exit => {}
+            menu::Action::NotImplemented => ctx.not_implemented(h as f32),
             // One prompt at a time; the text is hard-coded English in stable
             menu::Action::ConfirmExit => if !ctx.dialogs.borrow().active() && m.exit_progress(now).is_none() { ctx.exit_prompt() }
             // the Options action only opens; the panel runs on the ctx clock, not the menu's
@@ -1479,6 +1483,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         }
         match action {
             Action::Options => if let Some(d) = sel.selected() { ctx.dialogs.borrow_mut().show(beatmap_options(ctx, d)) }
+            Action::NotImplemented => ctx.not_implemented(h as f32),
             Action::Mods => {
                 let mut m = ctx.mods.get();
                 // on the clock it is updated and drawn with (`ctx.t0`, not the menu's `t0`), or its fade-in is already over
@@ -1577,7 +1582,7 @@ fn beatmap_option(ctx: &Ctx, sel: &mut osm_render::select::SongSelect, id: &str,
             sel.edit_selected(|d| d.played = true);
             n.show(&o.l("SongSelection_RemovedFromUnplayedSongs").replace("{0}", &name), [135, 206, 235], 3000.0, None, now, h);
         }
-        _ => n.show_default("Not available in this port yet.", now, h),
+        _ => n.show_default("Not implemented", now, h),
     }
 }
 
@@ -2180,6 +2185,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if pause.resume_hovered(now) { ctx.tip.borrow_mut().set(Some(&ctx.opts.borrow().l("Player_ClickToResume")), now) }
             // F1 on the fail menu (not when watching): the failed play again as a replay, at once
             if pause.failed_menu() && !(replaying || generated) && !taken.keys && win.is_key_pressed(Key::F1) { watch_failed = true; break }
+            // F2 (save the failed play's replay, offered by the fail menu's text): there is no .osr writer yet
+            if pause.failed_menu() && !(replaying || generated) && !taken.keys && win.is_key_pressed(Key::F2) { ctx.not_implemented(h as f32) }
             hist.push(Input { t: now as i32, x: mx, y: my, keys: buttons | win.is_xna_down(left) as i32 * 5 | win.is_xna_down(right) as i32 * 10 });
             hist.retain(|i| i.t >= now as i32 - 700);
         }
@@ -2570,6 +2577,8 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
         let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         let mut keys = vec![];
         for (k, c) in [(Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Space, '\n'), (Key::Escape, '\x1b')] { if win.is_key_pressed(k) { keys.push(c) } }
+        // F2 saves the replay in stable: there is no .osr writer yet
+        if !taken.keys && win.is_key_pressed(Key::F2) { ctx.not_implemented(h as f32) }
         if ctx.opts_took.get() { keys.clear() }
         rk.beat = osm_render::menu::beat(bm, music.song_time()).map(|(_, i, l, _)| (i, l));
         if leaving.is_none() {

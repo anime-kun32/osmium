@@ -30,7 +30,9 @@ pub enum Action { None, Solo, Exit, /// the osu!direct tab or D: open osu!direct
     Music(crate::music::Music), /// the Options button: toggle the options panel
     Options,
     /// Esc / Q on the main tier, or Exit with `confirm_exit`: ask first, then call `exit` if confirmed
-    ConfirmExit }
+    ConfirmExit,
+    /// a feature this port doesn't have yet (editor, multiplayer, sign-in): "Not implemented"
+    NotImplemented }
 
 /// The track playing behind the menu.
 pub struct Track { pub path: PathBuf, pub bm: Beatmap, pub music: Arc<osm_audio::Music>, pub preview_ms: f64 }
@@ -109,7 +111,7 @@ impl MenuSprites {
 /// (-4, -4) coloured (1, 1, 1) α 200, "Guest" 14 pt at (48, -2), "Click to sign in!" 10 pt at (48, 12), `levelbar-bg` α 0.4 with origin
 /// (-120, -62) and an empty `levelbar` (level 0). A guest has no avatar (null URL) and no rank text; `user-border` is not drawn in this
 /// layout (skips its draw). Hover: bg colour +40 per channel over 200 ms and "click-short"; click: "click-short-confirm".
-/// shortcut: no login, the click only plays the sound; upgrade when there is an online side.
+/// shortcut: no login, the click only plays the sound (the screen shows "Not implemented"); upgrade when there is an online side.
 pub struct UserPanel { bg: Option<Sp>, levelbar_bg: Option<Sp>, font: Option<fontdue::Font>, /// panel position (virtual): menu (4, 4), song select (x, 429)
     pub(crate) pos: (f32, f32),
     /// rendered texts for a window height: (h, name, status)
@@ -667,7 +669,7 @@ impl Menu {
                 "exit" => { this.start_exit(now, sounds); *action = Action::Exit }
                 // Opens the options panel (expanded)
                 "options" => *action = Action::Options,
-                _ => {} // edit / multiplayer: not available
+                _ => *action = Action::NotImplemented, // edit / multiplayer
             }
         };
         // buttons: hover + click (front-most first). The logo (depth 0.98) is above the buttons (0.8), so it takes the mouse first.
@@ -692,6 +694,7 @@ impl Menu {
         }
         // the user panel (top-left, clear of the logo and buttons)
         let on_user = !gate && self.sp.user.update(now, (hm.0 / ratio, hm.1 / ratio), pressed, &mut sounds);
+        if on_user && pressed { action = Action::NotImplemented }
         let logo_hit = self.hover_logo && pressed && clicked_btn.is_none() && !on_user;
         if let Some(i) = clicked_btn { let n = self.sp.buttons[i].0; activate(self, n, now, &mut sounds, &mut action) }
         else if logo_hit {
@@ -1181,6 +1184,20 @@ mod tests {
         assert_eq!((m.info_alpha(1250.0), m.info_alpha(1500.0)), (0.5, 1.0));
         m.set_idle(true, 2000.0);
         assert_eq!((m.info_alpha(2250.0), m.info_alpha(2500.0)), (0.5, 0.0));
+    }
+
+    #[test]
+    fn edit_is_not_implemented() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        let audio = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
+        // the first E only wakes the idle menu, the next one is the Edit button
+        assert!(m.update(100.0, (0.0, 0.0), 0, &['e'], (1280, 720), &audio, false).1 != Action::NotImplemented);
+        assert!(m.update(200.0, (0.0, 0.0), 0, &['e'], (1280, 720), &audio, false).1 == Action::NotImplemented);
     }
 
     #[test]
