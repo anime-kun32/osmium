@@ -1064,14 +1064,21 @@ impl SongSelect {
                 'r' | 'l' if self.shift && !self.groups.is_empty() => { self.step_group(if k == 'r' { 1 } else { -1 }, &mut sounds); None }
                 '\n' if self.shift && !self.groups.is_empty() => { self.step_group(0, &mut sounds); None }
                 'r' | 'l' | '\n' if head.is_some() => { self.toggle_group(head.unwrap(), &mut sounds); None }
-                'd' | 'u' | 'r' | 'l' if order.is_empty() => None,
-                // Up / Down: one visible row from the cursor (else the selection), wrapping; a
+                'd' | 'u' | 'D' | 'U' | 'r' | 'l' if order.is_empty() => None,
+                // Up / Down (PageUp / PageDown: 10): visible rows from the cursor (else the selection), wrapping, never past the start; a
                 // difficulty of the selected set is selected, a panel of another set only gets the cursor ("menuclick")
-                'd' | 'u' => {
+                'd' | 'u' | 'D' | 'U' => {
                     let rows = self.rows();
                     let cur = self.cursor.or(Some((sel.0, Some(sel.1)))).and_then(|c| rows.iter().position(|&r| r == c));
                     let n = rows.len();
-                    let i = match cur { Some(i) => if k == 'd' { (i + 1) % n } else { (i + n - 1) % n }, None => if k == 'd' { 0 } else { n - 1 } };
+                    let step = if k.is_uppercase() { 10 } else { 1 };
+                    let down = k.eq_ignore_ascii_case(&'d');
+                    let i = match cur {
+                        // stable stops once the walk wraps back to the start row
+                        Some(i) if step >= n => i,
+                        Some(i) => if down { (i + step) % n } else { (i + n - step) % n },
+                        None => if down { (step - 1) % n } else { (n - step % n) % n },
+                    };
                     match rows[i] {
                         (s, Some(d)) => Some((s, d)),
                         r => { self.cursor = Some(r); self.follow = true; sounds.push("menuclick"); None }
@@ -2454,6 +2461,11 @@ mod tests {
         assert!(snd.contains(&"menuclick"));
         for _ in 0..10 { step(&mut s, &[]); }
         assert_eq!(col_at(&s.panels[&(start - 1, 0)].col, s.prev_t), bright(s.base_colour((start - 1, None))));
+        // PageDown / PageUp: 10 rows each way
+        step(&mut s, &['D']);
+        assert_ne!(s.cursor, Some((start - 1, None)));
+        step(&mut s, &['U']);
+        assert_eq!(s.cursor, Some((start - 1, None)));
         // Enter selects (expands) it instead of playing
         let (_, act) = step(&mut s, &['\n']);
         assert_eq!((s.sel, s.cursor, act), ((start - 1, 0), None, Action::Preview));

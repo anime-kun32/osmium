@@ -1529,9 +1529,9 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         let goto = if leaving.is_none() && !ctx.opts_took.get() && win.is_key_pressed(Key::F5) { ctx.import_pending.set(true); ctx.full_import.set(true); Goto::Select } else { ctx.open_files(win, &dropped, Screen::Select) };
         if goto != Goto::Stay && leaving.is_none() { ctx.reimport.set(goto == Goto::Select); leaving = Some(None); ctx.fade_out(false) }
         let mut keys = vec![];
-        for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd'), (Key::ArrowLeft, 'l'), (Key::ArrowRight, 'r'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Escape, '\x1b'), (Key::F1, '\u{F001}'), (Key::F2, '\u{F002}'), (Key::F3, '\u{F003}')] { if win.is_key_pressed(k) { keys.push(c) } }
-        // stable's carousel moves on every OS key repeat of Up/Down (the other keys act on the first press only)
-        for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd')] { for _ in 0..win.key_repeats(k) { keys.push(c) } }
+        for (k, c) in [(Key::ArrowLeft, 'l'), (Key::ArrowRight, 'r'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Escape, '\x1b'), (Key::F1, '\u{F001}'), (Key::F2, '\u{F002}'), (Key::F3, '\u{F003}')] { if win.is_key_pressed(k) { keys.push(c) } }
+        // stable's carousel moves on every OS key repeat of Up/Down and PageUp/PageDown (the other keys act on the first press only)
+        for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd'), (Key::PageUp, 'U'), (Key::PageDown, 'D')] { for _ in 0..win.is_key_pressed(k) as usize + win.key_repeats(k) { keys.push(c) } }
         // arrows the volume overlay used are not song-select navigation
         if taken.keys { keys.retain(|c| !"udlr".contains(*c)) }
         if ctx.alt_enter(win) { keys.retain(|&c| c != '\n') }
