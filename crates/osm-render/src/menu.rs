@@ -1034,7 +1034,9 @@ impl Menu {
         // draw order: during the intro the logo layer, then the black cover + welcome text, then the visualiser (above the cover);
         // afterwards the visualiser, then the logo layer
         let early = self.stage(now) < 100.0;
-        if !early { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now) }
+        // the bars' colour: skin.ini MenuGlow on a non-Default skin (stable: supporters only; supporter assumed), else (128,128,160)
+        let glow = if sprites.default_skin { None } else { sprites.ini.colour("MenuGlow") }.unwrap_or((128, 128, 160));
+        if !early { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now, glow) }
         self.draw_logo_layer(&mut cv, now, cx, cy, lcx, lcy, ratio, logo_s);
         if let Some(t) = it {
             // cover: FadeOut(240) and welcome_text FadeOut(120) from the first update past 2438 ms, a frame early
@@ -1053,7 +1055,7 @@ impl Menu {
                 }
             }
         }
-        if early { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now) }
+        if early { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now, glow) }
         let exit_fade = self.exit_progress(now).unwrap_or(0.0);
         // top / bottom bars: alpha 0 during the intro, FadeTo(0.4, 500) when the menu appears
         let bar_a = it.map_or(0.4, |t| 0.4 * ((t - COVER_OFF) / 500.0).clamp(0.0, 1.0) as f32);
@@ -1137,12 +1139,13 @@ impl Menu {
         }
     }
 
-    /// Spectrum bars: 1024 `menu-vis` sprites, CentreLeft at the logo edge, rotated outwards, vector scale (level, 0.5), additive, (0,114,255) fading to (128,128,160).
+    /// Spectrum bars: 1024 `menu-vis` sprites, CentreLeft at the logo edge, rotated outwards, vector scale (level, 0.5), additive, (0,114,255) fading to `glow`.
     #[allow(clippy::too_many_arguments)]
-    fn draw_bars(&self, cv: &mut Canvas, lcx: f32, lcy: f32, ratio: f32, lx: f32, pop: f32, it: Option<f64>, now: f64) {
-        // bars are created (0,114,255); the menu fades them to (128,128,160) over 200 ms when it loads, or on the intro's cover lift
+    fn draw_bars(&self, cv: &mut Canvas, lcx: f32, lcy: f32, ratio: f32, lx: f32, pop: f32, it: Option<f64>, now: f64, glow: (u8, u8, u8)) {
+        // bars are created (0,114,255); the menu fades them to `glow` over 200 ms when it loads, or on the intro's cover lift
         let g = ((now - self.vis_grey_at) / 200.0).clamp(0.0, 1.0) as f32;
-        let rgb = [128.0 * g, 114.0 + 14.0 * g, 255.0 - 95.0 * g].map(|c| c / 255.0);
+        let (from, to) = ([0.0, 114.0, 255.0], [glow.0, glow.1, glow.2].map(f32::from));
+        let rgb: [f32; 3] = std::array::from_fn(|k| (from[k] + (to[k] - from[k]) * g) / 255.0);
         // alpha 0.2 * t / 2558 during the intro stage, (1 - x / -120 * 0.7) * 0.7 after (kiai-less); radius +8 while covered
         // (the intro alpha runs on game time, not the intro's)
         let base_a = if self.stage(now) < 100.0 { 0.2 * ((now - self.game_start) / INTRO_MS) as f32 } else { (1.0 - lx / -120.0 * 0.7) * if self.kiai { 1.0 } else { 0.7 } };
