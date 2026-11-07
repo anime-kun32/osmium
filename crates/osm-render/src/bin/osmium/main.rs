@@ -1259,7 +1259,7 @@ const UI_SOUNDS: &[&str] = &["welcome", "seeya", "menuhit", "menuclick", "menuba
     "menu-multiplayer-click|menuhit", "menu-play-hover|menuclick", "menu-edit-hover|menuclick", "menu-options-hover|menuclick", "menu-exit-hover|menuclick",
     "menu-freeplay-hover|menuclick", "menu-multiplayer-hover|menuclick", "menu-back-hover|menuclick", "menu-direct-click|menuhit", "menu-direct-hover|menuclick", "pause-continue-hover", "pause-retry-hover", "pause-back-hover", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar",
     "pause-loop", "pause-hover", "metronomelow", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak", "sectionpass", "sectionfail", "readys", "count3s", "count2s", "count1s", "gos", "count", "match-confirm", "shutter",
-    "key-confirm", "key-delete", "key-press-1", "key-press-2", "key-press-3", "key-press-4"];
+    "key-confirm", "key-delete", "key-press-1", "key-press-2", "key-press-3", "key-press-4", "key-smash-1", "key-smash-2", "key-smash-3", "key-smash-4"];
 
 /// The cfg's `Skin` folder under `Skins/`; "Default" or a missing folder = the built-in skin.
 /// No install given: the per-user data folder (Linux `$XDG_DATA_HOME/osmium` or `~/.local/share/osmium`, Windows `%LOCALAPPDATA%\osmium` (stable: `%LOCALAPPDATA%\osu!`),

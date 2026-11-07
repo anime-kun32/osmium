@@ -292,7 +292,7 @@ fn mod_stars(d: &Diff, mods: i32) -> f64 {
 }
 
 /// `DateTime.Now.Ticks`: local wall-clock time (stable compares it with the UTC dates osu!.db holds, so groups shift by the UTC offset).
-fn now_ticks() -> i64 {
+pub(crate) fn now_ticks() -> i64 {
     let utc = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64 * 10);
     #[cfg(unix)]
     let off = unsafe { let (t, mut tm) = (libc::time(std::ptr::null_mut()), std::mem::zeroed::<libc::tm>()); libc::localtime_r(&t, &mut tm); tm.tm_gmtoff as i64 };

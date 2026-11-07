@@ -12,10 +12,11 @@
 //!   border; Enter, Esc or a click outside the box keeps the text, empty = the old name; Rename again cancels). + / - add or remove the
 //!   map, +Set / -Set every map of its folder, each with a centre message.
 //! The rows are not part of the dialog's fade: they show at once and go with it.
-//! shortcut: the list scrolls by the wheel only (no drag-scroll; the thumb shows without its 50 ms fade), add them if long lists need it.
+//! The list scrolls like stable's scroll areas: the wheel (100 per notch) and drag-scrolling (the content, or the 6-wide thumb, white /
+//! YellowGreen hovered, fading in / out over 50 ms while the mouse is over the list or it scrolls).
 use crate::dialog::{button_caps, button_tint, draw_button, out_bounce, prog, GRAY, RED};
 use crate::draw::Canvas;
-use crate::options::Scroll;
+use crate::options::{Drag, Scroll};
 use crate::select::cmp_text;
 use crate::skinned::{ease_out, Sp};
 use crate::widgets::{put, Texts};
@@ -82,11 +83,13 @@ pub struct CollectionDialog {
     /// the selected row's name, kept across openings
     current: Option<String>,
     scroll: Scroll, opt_hover: [(bool, f64); 2], flash: [f64; 2], pressed: Option<(Press, (f32, f32))>, prev_buttons: i32, last: f64,
-    events: Vec<Event>, tip: Option<String>, rng: u32,
+    events: Vec<Event>, tip: Option<String>,
     /// "Delete the collection" without a selection: a new dialog follows this one
     reopen_after_close: bool,
-    /// the scrollbar thumb shows while the mouse is over the list or it scrolls
-    thumb: bool,
+    /// drag-scrolling; the scrollbar thumb: (shown, since, alpha then), hovered
+    drag: Drag, thumb: (bool, f64, f32), thumb_hov: bool,
+    /// sounds of the boxes' focus changes, played with the frame's
+    out: Vec<&'static str>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -96,7 +99,7 @@ impl CollectionDialog {
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         Self { texts: Texts::new(res), caps: button_caps(skin), loc: Default::default(), at: 0.0, closed: None, open: false, prev: None, collections: vec![], library: HashSet::new(),
             target: Target::default(), rows: vec![], name: String::new(), focus: None, focus_at: 0.0, current: None, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
-            opt_hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2], pressed: None, prev_buttons: 0, last: f64::NAN, events: vec![], tip: None, rng: 0x9E37_79B9, reopen_after_close: false, thumb: false }
+            opt_hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2], pressed: None, prev_buttons: 0, last: f64::NAN, events: vec![], tip: None, reopen_after_close: false, drag: Drag::default(), thumb: (false, f64::MIN, 0.0), thumb_hov: false, out: vec![] }
     }
 
     fn l(&self, k: &str) -> String { self.loc.get(k).cloned().unwrap_or_else(|| k.to_string()) }
@@ -213,8 +216,9 @@ impl CollectionDialog {
             self.focus = None;
             self.focus_got(Focus::Row(i), self.last);
         } else if was && self.focus == Some(Focus::Row(i)) {
-            // un-focusing a box that is no longer renaming commits nothing
+            // un-focusing a box that is no longer renaming commits nothing (the box still plays its commit sound)
             self.focus = None;
+            self.out.push("key-confirm");
             self.rows[i].greyed = true;
         }
     }
@@ -245,6 +249,14 @@ impl CollectionDialog {
     }
 
     fn ox(vw: f32) -> f32 { (vw - 640.0) / 2.0 }
+    /// The scrollbar thumb (x, y, height) while the rows overflow: 6 wide, 8 from the area's right, view²/content − 4 high (≥ 14).
+    fn thumb_rect(&self, ox: f32) -> Option<(f32, f32, f32)> {
+        if self.scroll.max <= 0.0 { return None }
+        let view = AREA[3] - AREA[1];
+        let th = (view / (self.scroll.max + view) * view - 4.0).max(14.0);
+        Some((ox + AREA[2] - 8.0, AREA[1] + 2.0 + self.scroll.pos.clamp(0.0, self.scroll.max) / self.scroll.max * (view - th - 4.0), th))
+    }
+    fn thumb_alpha(&self, now: f64) -> f32 { let (on, t, a0) = self.thumb; a0 + (if on { 1.0 } else { 0.0 } - a0) * prog(now, t, 50.0) }
     fn row_y(&self, i: usize) -> f32 { AREA[1] + ROW * i as f32 - self.scroll.pos }
     fn opt_xy(&self, i: usize, vw: f32, now: f64) -> (f32, f32) {
         let s = if i % 2 == 0 { 40.0 } else { -40.0 };
@@ -268,7 +280,8 @@ impl CollectionDialog {
         let press = i.buttons & !self.prev_buttons & 3 != 0;
         let release = self.prev_buttons & !i.buttons & 3 != 0;
         self.prev_buttons = i.buttons;
-        let in_area = inside([ox + AREA[0], AREA[1], ox + AREA[2], AREA[3]]);
+        let area = [ox + AREA[0], AREA[1], ox + AREA[2], AREA[3]];
+        let in_area = inside(area);
         // scroll area: the wheel (100 per notch) while the mouse is over it
         self.scroll.max = (ROW * self.rows.len() as f32 - (AREA[3] - AREA[1])).max(0.0);
         if in_area && i.wheel != 0.0 {
@@ -276,8 +289,13 @@ impl CollectionDialog {
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);
         }
-        self.scroll.step(dt);
-        self.thumb = in_area || self.scroll.vel.abs() > 0.01;
+        let thumb = self.thumb_rect(ox);
+        let pressed = if press { i.buttons } else { 0 };
+        self.drag.update(&mut self.scroll, i.buttons, pressed, m, in_area, false, area, thumb, dt);
+        if self.drag.grab.is_none() { self.scroll.step(dt) }
+        self.thumb_hov = thumb.is_some_and(|(x, y, th)| m.0 >= x && m.0 < x + 6.0 && m.1 >= y && m.1 < y + th);
+        let shown = thumb.is_some() && (in_area || self.scroll.vel.abs() > 0.01 || self.drag.grab.is_some());
+        if shown != self.thumb.0 { self.thumb = (shown, now, self.thumb_alpha(now)) }
         // hovers: the option buttons ("click-short"), row boxes (white), row buttons (tooltips)
         for k in 0..2 {
             let (x, y) = self.opt_xy(k, vw, now);
@@ -327,6 +345,7 @@ impl CollectionDialog {
                 }
             }
         }
+        sounds.append(&mut self.out);
         if !self.taking_input() { return sounds }
         // typing goes to the focused box; Enter / Esc end its editing. Otherwise Enter / Esc close the dialog and 1 / 2 pick an option.
         if let Some(f) = self.focus {
@@ -337,7 +356,12 @@ impl CollectionDialog {
             text.push_str(&typed);
             if text.chars().count() > 25 { *text = text.chars().take(25).collect() }
             if i.backspace { sounds.push("key-delete") }
-            for _ in typed.chars() { self.rng ^= self.rng << 13; self.rng ^= self.rng >> 17; self.rng ^= self.rng << 5; sounds.push(["key-press-1", "key-press-2", "key-press-3", "key-press-4"][(self.rng % 4) as usize]) }
+            // each typed key: key-press-1..4 (key-smash-1..4 on April 1st), from stable's shared generator
+            let smash = april_first();
+            for _ in typed.chars() {
+                let n = osm_beatmap::random::shared().next_range(1, 5) as usize - 1;
+                sounds.push(if smash { ["key-smash-1", "key-smash-2", "key-smash-3", "key-smash-4"][n] } else { ["key-press-1", "key-press-2", "key-press-3", "key-press-4"][n] });
+            }
             let _ = before;
             if i.enter { self.focus_lost(f, true, &mut sounds) } else if i.escape { self.focus_lost(f, false, &mut sounds) }
         } else if i.enter || i.escape {
@@ -417,12 +441,9 @@ impl CollectionDialog {
                 }
             }
             crate::keybinds::clip_y(&mut cv.cmds[from..], AREA[1] * r, AREA[3] * r);
-            // the scrollbar thumb while the rows overflow
-            if self.scroll.max > 0.0 && self.thumb {
-                let view = AREA[3] - AREA[1];
-                let th = (view / (self.scroll.max + view) * view - 4.0).max(14.0);
-                let (x, y) = (ox + AREA[2] - 8.0, AREA[1] + 2.0 + self.scroll.pos.clamp(0.0, self.scroll.max) / self.scroll.max * (view - th - 4.0));
-                cv.rect(x * r, y * r, (x + 6.0) * r, (y + th) * r, [255.0; 3], 1.0, false);
+            if let (Some((x, y, th)), ta) = (self.thumb_rect(ox), self.thumb_alpha(now)) {
+                let c = if self.thumb_hov { YELLOW_GREEN } else { [255; 3] };
+                cv.rect(x * r, y * r, (x + 6.0) * r, (y + th) * r, c.map(f32::from), ta, false);
             }
         }
         cv.cursor = Some(cv.cmds.len());
@@ -437,6 +458,20 @@ impl CollectionDialog {
         let blink = 1.0 - 0.6 * ease_out((((now - self.focus_at) % 1000.0) / 1000.0) as f32);
         cv.rect(cx * r, (y + 2.0) * r, (cx + 1.25) * r, (y + 2.0 + size * 0.9375) * r, [255.0; 3], blink * a, false);
     }
+}
+
+/// Today is April 1st (local time).
+fn april_first() -> bool { month_day(crate::select::now_ticks()) == (4, 1) }
+
+/// (month, day) of .NET ticks (proleptic Gregorian).
+fn month_day(ticks: i64) -> (i64, i64) {
+    // days since 0000-03-01
+    let z = ticks.div_euclid(864_000_000_000) - 719_162 + 719_468;
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    (if mp < 10 { mp + 3 } else { mp - 9 }, doy - (153 * mp + 2) / 5 + 1)
 }
 
 fn mul(a: [u8; 3], b: [u8; 3]) -> [u8; 3] { std::array::from_fn(|i| (a[i] as u16 * b[i] as u16 / 255) as u8) }
@@ -503,6 +538,31 @@ mod tests {
         d.update(1176.0, &In { digit: Some(1), ..NONE }, size);
         let ev = d.take_events();
         assert!(ev.contains(&Event::AskDelete("z".into())) && ev.contains(&Event::Closed) && !d.taking_input());
+    }
+
+    #[test]
+    fn dates_from_ticks() {
+        // 2024-04-01 and 2024-02-29 (a leap day), as .NET ticks
+        let day = |d: i64| (719_162 + d) * 864_000_000_000;
+        assert_eq!(month_day(day(19_814)), (4, 1));
+        assert_eq!(month_day(day(19_782)), (2, 29));
+    }
+
+    #[test]
+    fn dragging_scrolls_the_list() {
+        let mut d = dlg();
+        d.collections = (0..30).map(|i| (format!("c{i:02}"), vec![])).collect();
+        d.reopen(0.0);
+        let size = (640, 480);
+        let at = |y: f32, b: i32| In { mouse: (ROW_X + 50.0, y), buttons: b, ..NONE };
+        d.update(1000.0, &at(200.0, 0), size);
+        // 30 rows: 510 high, 260 to scroll; the drag starts at the first move, so pulling up from 190 to 140 scrolls 50 and clicks nothing
+        d.update(1016.0, &at(200.0, 1), size);
+        d.update(1032.0, &at(190.0, 1), size);
+        d.update(1048.0, &at(140.0, 1), size);
+        assert_eq!((d.scroll.max, d.scroll.pos), (260.0, 50.0));
+        d.update(1064.0, &at(140.0, 0), size);
+        assert!(d.rows.iter().all(|r| !r.selected) && d.thumb.0);
     }
 
     #[test]

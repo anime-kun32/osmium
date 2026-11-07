@@ -177,6 +177,61 @@ impl Scroll {
     }
 }
 
+/// A drag-scroll of a scroll area: mouse y and scroll position where it started, on the scrollbar thumb (else the content).
+pub(crate) struct Grab { y0: f32, from: f32, thumb: bool }
+
+/// pScrollableArea's drag-scrolling (left button): where the button went down, whether that was inside the area, the drag, the mouse
+/// y its speed is measured from (kept after a thumb drag, as in stable), ms since the speed last changed, a drag refused until the release.
+#[derive(Default)]
+pub(crate) struct Drag { press_at: Option<(f32, f32)>, clicked_in: bool, pub(crate) grab: Option<Grab>, last: Option<f32>, idle: f32, checked: bool }
+
+impl Drag {
+    /// A press inside the area (`press_in`) can start a drag once the mouse leaves the press point: on the 6-wide `thumb` (x, y, height)
+    /// it drags the thumb, elsewhere in `area` (virtual x0, y0, x1, y1) the content follows the mouse (past the ends at half strength).
+    /// The speed is the mouse's, smoothed; on release it carries on (less 0.95 per ms the mouse stood still beyond 66 ms). Dragging the
+    /// thumb measures the speed the content way, so a thumb drag flings the other way on release, as stable's does.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn update(&mut self, sc: &mut Scroll, buttons: i32, pressed: i32, m: (f32, f32), press_in: bool, taken: bool, area: [f32; 4], thumb: Option<(f32, f32, f32)>, dt: f32) {
+        if pressed & 1 != 0 { (self.press_at, self.clicked_in) = (Some(m), press_in) }
+        let on_thumb = thumb.is_some_and(|(x, y, h)| m.0 >= x && m.0 < x + 6.0 && m.1 >= y && m.1 < y + h);
+        if buttons & 1 == 0 {
+            if let Some(g) = self.grab.take() {
+                if !g.thumb { self.last = None }
+                sc.vel *= 0.95f32.powf((self.idle - 66.0).max(0.0));
+                self.idle = 0.0;
+            }
+            (self.press_at, self.clicked_in, self.checked) = (None, false, false);
+            return
+        }
+        if self.press_at.is_none_or(|p| p == m) || self.checked || taken { return }
+        if self.grab.is_none() {
+            let in_area = m.0 >= area[0] && m.0 < area[2] && m.1 >= area[1] && m.1 < area[3];
+            if !self.clicked_in || (!on_thumb && !in_area) { self.checked = true; return }
+            let from = sc.pos + (sc.pos - sc.pos.clamp(0.0, sc.max));
+            (self.grab, self.idle) = (Some(Grab { y0: m.1, from, thumb: on_thumb }), 0.0);
+        }
+        let Some(g) = &self.grab else { return };
+        self.clicked_in = false;
+        sc.decay = if sc.vel == 0.0 { 0.5 } else { -(0.996 - 0.002 / sc.vel.abs()).max(0.5) };
+        if let Some(last) = self.last.filter(|_| dt > 0.0) {
+            self.idle += dt;
+            let v = (last - m.1) / self.idle;
+            if v != 0.0 {
+                let k = if v.signum() == -sc.vel.signum() || v.abs() > sc.vel.abs() { 0.9f32 } else { 0.95 }.powf(self.idle);
+                self.idle = 0.0;
+                sc.vel = sc.vel * k + (1.0 - k) * v;
+            }
+        }
+        self.last = Some(m.1);
+        // (stable's thumb drag clamps fully, the content drag halfway)
+        let (t, clamp) = match thumb.filter(|_| g.thumb) {
+            Some((_, _, h)) => (g.from + (m.1 - g.y0) * sc.max / (area[3] - area[1] - h - 4.0), 1.0),
+            None => (g.from + (g.y0 - m.1), 0.5),
+        };
+        sc.pos = t.clamp(0.0, sc.max) * clamp + t * (1.0 - clamp);
+    }
+}
+
 /// Drag-scroll state: mouse y at the press, scroll position the drag started from,
 /// last mouse y, ms since the velocity was last updated, dragging yet.
 struct Pan { y0: f32, from: f32, last: f32, idle: f32, on: bool }
