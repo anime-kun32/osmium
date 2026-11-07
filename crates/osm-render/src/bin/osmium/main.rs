@@ -910,6 +910,9 @@ impl Ctx<'_> {
     }
 
     fn present(&self, win: &mut Window, mut cv: osm_render::draw::Canvas) {
+        // the browser build: the player fullscreening the browser (F11, or Esc out of the page's fullscreen) changes the Fullscreen option, like Alt+Enter
+        #[cfg(target_os = "wasi")]
+        if let Some(fs) = win.take_fullscreen_change() { self.opts.borrow_mut().cfg.set("Fullscreen", if fs { "1" } else { "0" }.into()) }
         let was_active = self.active.replace(win.focused());
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         // fullscreen losing focus (after the first second): exclusive fullscreen is left for the desktop, and with MinimiseOnAltTabFullscreen
@@ -1184,6 +1187,9 @@ fn main() {
     let skin = SkinLookup { beatmap_dir: None, skin_dir: skin_dir.clone(), builtin: &builtin, hires };
     let vol = Volume::new(&skin, &builtin);
     let opts = Options::new(inst, &skin, &builtin);
+    // the browser build: Fullscreen is whether the browser is fullscreen (the game never goes fullscreen by itself at start)
+    #[cfg(target_os = "wasi")]
+    let opts = { let mut o = opts; o.cfg.set("Fullscreen", if win.page_fullscreen() { "1" } else { "0" }.into()); o };
     let (cfg_fs, cfg_compat) = (opts.cfg.bool("Fullscreen", true), opts.cfg.bool("CompatibilityContext", false));
     let cfg_lb = opts.cfg.bool("Letterboxing", cfg_fs);
     let (perf_scan, perf_rx) = start_perf_scan(opts.cfg.bool("DetectPerformanceIssues", true));

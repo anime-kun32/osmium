@@ -158,7 +158,7 @@ const win = {
     self.postMessage({ type: 'keys', names: keyNames });
     return 1;
   },
-  win_info(out) { views(); for (let i = 0; i < 9; i++) dv.setFloat64(out + i * 8, ctlF[C.INFO + i], true) },
+  win_info(out) { views(); for (let i = 0; i < 10; i++) dv.setFloat64(out + i * 8, ctlF[C.INFO + i], true) },
   win_poll(out, cap) {
     const r = Atomics.load(ctlI, C.RING_R), w = Atomics.load(ctlI, C.RING_W);
     const n = Math.min(cap, w - r);

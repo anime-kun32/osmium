@@ -9,9 +9,9 @@ const status = t => { $('status').textContent = t };
 const log = t => { $('log').textContent += t + '\n' };
 
 // control block shared with every thread (layout mirrored in thread.js): [0] input ring write, [1] read (events), [2] last thread id,
-// [3] last audio ring id, [4] audio on; f64 [8] audio rate, [9] latency ms; f64 [16..25] window info; f64 [512..] the ring, 4 per event
+// [3] last audio ring id, [4] audio on; f64 [8] audio rate, [9] latency ms; f64 [16..26] window info; f64 [512..] the ring, 4 per event
 const C = { RING_W: 0, RING_R: 1, NEXT_TID: 2, NEXT_AUDIO: 3, AUDIO_ON: 4, RATE: 8, LATENCY: 9, INFO: 16, RING: 512, RING_LEN: 4096 };
-const EV = { KEY_DOWN: 1, KEY_UP: 2, TEXT: 3, MOVE: 4, BUTTON_DOWN: 5, BUTTON_UP: 6, WHEEL: 7, FOCUS: 8, INSIDE: 9, RESIZE: 10, DROP: 11, HIDDEN: 12 };
+const EV = { KEY_DOWN: 1, KEY_UP: 2, TEXT: 3, MOVE: 4, BUTTON_DOWN: 5, BUTTON_UP: 6, WHEEL: 7, FOCUS: 8, INSIDE: 9, RESIZE: 10, DROP: 11, HIDDEN: 12, FULLSCREEN: 13 };
 const ctl = new SharedArrayBuffer((C.RING + C.RING_LEN * 4) * 8);
 const ctlI = new Int32Array(ctl), ctlF = new Float64Array(ctl);
 
@@ -42,15 +42,31 @@ function layout() {
 }
 addEventListener('resize', layout);
 document.addEventListener('fullscreenchange', layout);
-// the game's Fullscreen option: the page's fullscreen on / off when the option changes (not at start-up: the first request only sets the
-// starting state); leaving fullscreen by hand just shrinks the canvas back to the window
+// fullscreen: the page's own (the game's Fullscreen option) or the browser's (F11, which only the display-mode query shows)
+const isFullscreen = () => !!document.fullscreenElement || matchMedia('(display-mode: fullscreen)').matches;
+// the browser's state as the game last knew it; changes by the player are sent as events (the game turns its Fullscreen option to match)
 let fullscreen = null;
+function fullscreenChanged() {
+  const now = isFullscreen();
+  ctlF[C.INFO + 9] = +now;
+  if (fullscreen === null || now === fullscreen) return;
+  fullscreen = now;
+  send(EV.FULLSCREEN, +now);
+}
+document.addEventListener('fullscreenchange', fullscreenChanged);
+addEventListener('resize', fullscreenChanged);
+matchMedia('(display-mode: fullscreen)').addEventListener('change', fullscreenChanged);
+// the game's Fullscreen option changed: the page's fullscreen on / off. The first request (the window opening) is ignored, so the game
+// never goes fullscreen by itself at start; a request the browser refuses (no user gesture) turns the option back off.
 function setDisplay(m) {
   const want = m.mode === 1 || m.mode === 2;
-  if (fullscreen === null || want === fullscreen) { fullscreen ??= want; return }
+  if (fullscreen === null) { fullscreen = isFullscreen(); return }
+  if (want === fullscreen) return;
   fullscreen = want;
-  if (want) { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {}) }
+  if (want) document.documentElement.requestFullscreen().catch(() => { fullscreen = false; send(EV.FULLSCREEN, 0) });
   else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  // the browser's own fullscreen (F11) can't be left from a page
+  else if (isFullscreen()) { fullscreen = true; send(EV.FULLSCREEN, 1) }
 }
 
 // the screen's refresh rate (the game's frame limiter options are multiples of it)
@@ -203,7 +219,7 @@ async function start(useInstall) {
   running = true;
   canvas.focus();
   layout();
-  ctlF[C.INFO + 5] = +document.hasFocus(); ctlF[C.INFO + 6] = +document.hidden;
+  ctlF[C.INFO + 5] = +document.hasFocus(); ctlF[C.INFO + 6] = +document.hidden; ctlF[C.INFO + 9] = +isFullscreen();
   const env = ['HOME=/home', 'XDG_DATA_HOME=/data', 'TMPDIR=/tmp', `LANG=${(navigator.language || 'en-US').replace('-', '_')}.UTF-8`, `TZ=${posixTz()}`];
   if (useInstall) env.push('OSU_PATH=/osu!(stable)');
   spawn(0, 0, ['osmium', '--no-copy'], env);

@@ -27,7 +27,7 @@ mod sys {
     extern "C" {
         /// Make the WebGL context on this thread, learn the key names (newline-separated, in `KeyCode` order); 0 = no WebGL
         pub fn win_open(names: *const u8, len: usize) -> u32;
-        /// [canvas w, h (px), screen w, h (px), refresh Hz, focused, hidden, pointer x, y]
+        /// [canvas w, h (px), screen w, h (px), refresh Hz, focused, hidden, pointer x, y, browser fullscreen]
         pub fn win_info(out: *mut f64);
         /// Queued events into `out` (4 numbers each, see `Window::update`), how many
         pub fn win_poll(out: *mut f64, cap: usize) -> usize;
@@ -54,6 +54,7 @@ const INSIDE: u32 = 9;
 const RESIZE: u32 = 10;
 const DROP: u32 = 11;
 const HIDDEN: u32 = 12;
+const FULLSCREEN: u32 = 13;
 
 #[derive(Default)]
 struct State { mouse: (f32, f32), buttons: HashSet<MouseButton>, clicked: Vec<MouseButton>, keys: HashSet<KeyCode>, pressed: Vec<KeyCode>,
@@ -70,7 +71,9 @@ struct State { mouse: (f32, f32), buttons: HashSet<MouseButton>, clicked: Vec<Mo
     /// buttons, keys, wheel and typed text are dropped (`block_input`); the cursor still moves
     blocked: bool,
     /// the canvas's size in px
-    size: (usize, usize) }
+    size: (usize, usize),
+    /// the browser went in / out of fullscreen since `take_fullscreen_change`
+    fullscreen: Option<bool> }
 
 pub struct Window { gpu: Gpu, st: State,
     /// stable's open fade: opacity and the time of its last 10 ms timer tick, until it reaches 1
@@ -80,7 +83,7 @@ pub struct Window { gpu: Gpu, st: State,
     /// the screen's size when the game started; refresh rate; glFinish after each present (ForceFrameFlush)
     desktop: (u32, u32), refresh: f64, pub force_flush: bool }
 
-fn info() -> [f64; 9] { let mut i = [0.0; 9]; unsafe { sys::win_info(i.as_mut_ptr()) }; i }
+fn info() -> [f64; 10] { let mut i = [0.0; 10]; unsafe { sys::win_info(i.as_mut_ptr()) }; i }
 
 impl Window {
     /// `res`: the resource DLLs with stable's shaders. `fullscreen`: over the whole screen (`set_display` changes it later). The context
@@ -176,6 +179,10 @@ impl Window {
         unsafe { sys::win_display(m, w, h) }
     }
     pub fn leave_fullscreen(&self) { unsafe { sys::win_display(3, 0, 0) } }
+    /// The browser is fullscreen now (the page's own fullscreen or the browser's, F11).
+    pub fn page_fullscreen(&self) -> bool { info()[9] != 0.0 }
+    /// The browser went in (true) or out of fullscreen since the last call, by the player or by `set_display`.
+    pub fn take_fullscreen_change(&mut self) -> Option<bool> { self.st.fullscreen.take() }
 
     pub fn get_mouse_down(&self, b: MouseButton) -> bool { self.st.buttons.contains(&b) }
     /// Held mouse buttons as stable's input bits: 1 = left, 2 = right.
@@ -261,6 +268,7 @@ impl State {
             // dropped files land in their own folder of the page's storage
             DROP => for e in std::fs::read_dir(format!("/tmp/drop/{}", a as u64)).into_iter().flatten().flatten() { self.dropped.push(e.path()) },
             HIDDEN => self.hidden = a != 0.0,
+            FULLSCREEN => self.fullscreen = Some(a != 0.0),
             _ => {}
         }
     }
