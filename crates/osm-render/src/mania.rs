@@ -247,6 +247,8 @@ pub struct ManiaSprites {
     key_up: Vec<Option<Sp>>, key_down: Vec<Option<Sp>>, note: Vec<Vec<Sp>>, head: Vec<Vec<Sp>>, tail: Vec<Vec<Sp>>, body: Vec<Vec<Sp>>,
     light: Vec<Sp>, left: Option<Sp>, right: Option<Sp>, bottom: Vec<Sp>, hint: Option<Sp>, hits: [Vec<Sp>; 6], lighting_n: Vec<Sp>, lighting_l: Vec<Sp>,
     warning: Option<Sp>, hidden: Option<Sp>, bar_bg: Option<Sp>, bar_fill: Vec<Sp>, bar_new: bool, white: Arc<osm_assets::Image>,
+    /// `comboburst-mania` frames (any source), the built-in `flashlightv2_mania` overlay
+    bursts: Vec<Sp>, flashlight: Option<Sp>,
     /// Aller Bold for the key labels, and the labels rendered so far by (column, px)
     label_font: Option<fontdue::Font>, labels: std::sync::Mutex<HashMap<(usize, u32), Option<Arc<osm_assets::Image>>>>,
 }
@@ -283,6 +285,8 @@ impl ManiaSprites {
             hidden: skin.find_in("mania-stage-hidden", osm_assets::Source::Builtin).map(sp),
             bar_bg: source3.find("scorebar-bg").map(sp), bar_fill, bar_new,
             white: Arc::new(osm_assets::Image { w: 1, h: 1, rgba: vec![255; 4] }),
+            bursts: skin.frames("comboburst-mania", true).into_iter().map(sp).collect(),
+            flashlight: skin.builtin.iter().find_map(|r| r.image("flashlightv2_mania")).map(|i| Sp { img: Arc::new(i), scale: 1 }),
             label_font: skin.builtin.iter().find_map(|r| r.bytes("Aller_Bd")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
             labels: Default::default() }
     }
@@ -302,6 +306,8 @@ pub struct ManiaScene {
     pub key_names: Vec<String>, pub labels_from: Option<f64>,
     /// "IgnoreBarline" option
     pub no_barlines: bool,
+    /// "ComboBurst" option: the `comboburst-mania` sprite slides along the stage at each burst; skin.ini ComboBurstRandom picks it at random
+    pub combo_burst: bool, pub burst_random: bool,
 }
 
 /// Scroll sections (stable `ReCalculate`): every control point of a mania map (uninherited only for a convert), inherited ones at the last
@@ -351,7 +357,7 @@ impl ManiaScene {
         let mut cum = vec![0.0];
         for w in speed.windows(2).take(speed.len().saturating_sub(2)) { cum.push(cum.last().unwrap() + mania::distance(1.0, w[0].1, w[1].0 - w[0].0)) }
         Self { cfg, sprites, split, relative_speed, speed, cum, note_dist: Default::default(), barlines, arrows, reds: bm.timing_points.iter().filter(|p| p.uninherited).cloned().collect(),
-            key_names: vec![], labels_from: None, no_barlines: false }
+            key_names: vec![], labels_from: None, no_barlines: false, combo_burst: false, burst_random: false }
     }
 
     /// The same scene for a reloaded map (its notes may have changed).
@@ -472,8 +478,10 @@ impl crate::Scene {
         let keys = key_history(&self.judged.inputs, n, t);
         let white = s.white.clone();
         let rect = |cv: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, c: Rgba, a: f32| quad(cv, &v, &white, (x0, y0, x1, y1), (0.0, 1.0), false, tint(c), a * c.3 as f32 / 255.0, false);
-        // kiai fountain stars and the countdown sit under the stage, like osu!'s
-        self.draw_under_stage(&mut cv, sp, t, ratio);
+        // the Player's layer under the playfield: the countdown, the combo-burst sprite
+        self.draw_countdown(&mut cv, sp, t);
+        let bursts = self.combo_bursts();
+        self.mania_burst_sprites(&mut cv, m, &lay, &bursts, t, ratio);
         let stage_from = cv.cmds.len();
         // -- below: stage borders, the health bar
         for st in &lay.stages {
@@ -540,7 +548,7 @@ impl crate::Scene {
                     quad(&mut cv, &v, &a.img, (cx - dw / 1.6 * k / 2.0, y, cx + dw / 1.6 * k / 2.0, y + hgt), (0.0, 1.0), cfg.upside_down, [1.0; 3], alpha, false);
                 }
             }
-            for layer in 0..3 { self.mania_notes(&mut cv, &v, m, &play, &lay, st, layer, t, alpha) }
+            for layer in 0..3 { self.mania_notes(&mut cv, &v, m, &play, &lay, st, layer, t, alpha, fail) }
             cv.cmds.push(Cmd::Clip(None));
         }
         // -- above: hidden masks, keys, labels, stage bottom, lighting, the judgement
@@ -557,8 +565,18 @@ impl crate::Scene {
             self.mania_judgement(&mut cv, &v, m, &play, &lay, st, t, alpha);
         }
         let stage_end = cv.cmds.len();
-        if fail > 0.0 { crate::draw::fade_from_range(&mut cv, stage_from, stage_end, 1.0 - (fail / 60.0).min(1.0)) }
+        // failing: the stage fades 0.007 per 60 Hz tick (stable's hit-object layer alpha, which mania's ruleset gives the stage)
+        if fail > 0.0 { crate::draw::fade_from_range(&mut cv, stage_from, stage_end, (1.0 - 0.007 * fail).max(0.0)) }
         cv.overlay = cv.cmds.len();
+        // the ruleset's additive layer (drawn after the playfield): kiai fountains and the combo-burst stars
+        self.draw_kiai_fountains(&mut cv, sp, t, ratio);
+        self.mania_burst_stars(&mut cv, &lay, sp, &bursts, t, ratio);
+        // Flashlight: a fixed overlay (no combo sizing in mania), CentreLeft at (0, 220) of the playfield, scale 1.4
+        if let Some(f) = m.sprites.flashlight.as_ref().filter(|_| self.mods & 0x400 != 0) {
+            let k = 1.4 * ratio;
+            let (fw, fh) = (f.img.w as f32 * k, f.img.h as f32 * k);
+            cv.cmds.push(Cmd::Sprite { img: f.img.clone(), cx: fw / 2.0, cy: 220.0 * ratio, w: fw, h: fh, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
+        }
         self.mania_combo(&mut cv, m, &play, &lay, sp, t, ratio);
         self.draw_hud(&mut cv, sp, t, w, h, &play.errors.iter().map(|&(a, b)| (a, b as f32)).collect::<Vec<_>>(), (play.windows.w300, play.windows.w100, play.windows.w50));
         cv
@@ -600,7 +618,17 @@ impl crate::Scene {
 
     /// One layer of the notes (0 hold bodies, 1 hold tails, 2 heads), scrolling at the play's speed.
     #[allow(clippy::too_many_arguments)]
-    fn mania_notes(&self, cv: &mut Canvas, v: &View, m: &ManiaScene, play: &ManiaPlay, lay: &Layout, st: &StageGeom, layer: u8, t: i32, alpha: f32) {
+    fn mania_notes(&self, cv: &mut Canvas, v: &View, m: &ManiaScene, play: &ManiaPlay, lay: &Layout, st: &StageGeom, layer: u8, t: i32, alpha: f32, fail: f32) {
+        // the fail animation turns every note's sprites about their origin (bottom centre): a random ±0.02 the first tick, then 0.01 more per tick
+        let turn = |cv: &mut Canvas, from: usize, i: usize, px: f32, py: f32| if fail > 0.0 {
+            let r0 = self.draws.get(crate::skinned::Fx::FailSpin, (i as u64) << 2 | layer as u64, |r| vec![r.next_single(-0.02, 0.02)])[0];
+            let a = r0 * fail.min(1.0) + r0.signum() * 0.01 * (fail - 1.0).max(0.0);
+            let (sn, cs) = a.sin_cos();
+            let (px, py) = (px * v.ratio, if v.ud { 480.0 - py } else { py } * v.ratio);
+            for c in &mut cv.cmds[from..] {
+                if let Cmd::Sprite { cx, cy, ang, .. } = c { let (dx, dy) = (*cx - px, *cy - py); (*cx, *cy) = (px + dx * cs - dy * sn, py + dx * sn + dy * cs); *ang += a }
+            }
+        };
         let cfg = &m.cfg;
         let tf = t as f64;
         let hp = cfg.hit_position as f64;
@@ -639,7 +667,11 @@ impl crate::Scene {
                 let came = m.unit_time(ds - hp / rs).max(m.speed[0].0);
                 let fr = frame(head_frames, tf - came, 1000.0 / 60.0, false).unwrap();
                 let flip = if n.kind == NoteKind::Normal { cfg.note_flip(n.column, "", true) } else { cfg.note_flip(n.column, "H", cfg.note_flip(n.column, "", true)) };
+                // a head standing still (held) creeps down 1 % per fail tick: stable scales positions without a running transform
+                let head_y = if fail > 0.0 && n.kind != NoteKind::Normal && vis.freeze.is_some() && vis.unfreeze.is_none() && tf >= start { head_y * 1.01f64.powf(fail as f64) } else { head_y };
+                let from = cv.cmds.len();
                 quad(cv, v, &fr.img, (cx - cw / 2.0, (head_y - head_h) as f32, cx + cw / 2.0, head_y as f32), (0.0, 1.0), flip, tintc, alpha, false);
+                turn(cv, from, i, cx, head_y as f32);
                 continue;
             }
             if n.kind == NoteKind::Normal { continue }
@@ -663,6 +695,7 @@ impl crate::Scene {
                 let (_, dh) = disp(fr);
                 let flip = cfg.note_flip(n.column, "L", true);
                 set_clip(cv);
+                let from = cv.cmds.len();
                 let (y0, y1) = (top as f32, bottom as f32);
                 match cfg.body_style(n.column) {
                     0 => quad(cv, v, &fr.img, (cl, y0, cl + cw, y1), (0.0, 1.0), flip, tintc, alpha, false),
@@ -682,13 +715,16 @@ impl crate::Scene {
                         }
                     }
                 }
+                turn(cv, from, i, cl + cw / 2.0, y1);
                 reset_clip(cv);
             } else {
                 let Some((tail, tail_h)) = frames_of(&m.sprites.tail[n.column]) else { continue };
                 let ty = m.y_from(de, tf);
                 if ty - (tail_h as f64) > 482.0 || ty < 0.0 { continue }
                 set_clip(cv);
+                let from = cv.cmds.len();
                 quad(cv, v, &tail.img, (cl, (ty - tail_h as f64) as f32, cl + cw, ty as f32), (0.0, 1.0), !cfg.note_flip(n.column, "T", true), tintc, alpha, false);
+                turn(cv, from, i, cl + cw / 2.0, ty as f32);
                 reset_clip(cv);
             }
         }
@@ -828,6 +864,75 @@ impl crate::Scene {
             let frac = ((f.img.w as f64 * hp / 200.0) as u32).min(f.img.w) as f32 / f.img.w as f32;
             let (bx, by) = if s.bar_new { (x + 6.6, 474.8) } else { (x + 8.0, 478.0) };
             up(cv, f, bx, by, frac);
+        }
+    }
+
+    /// A burst's draws in `RulesetMania.ComboBurst` order: with style Both `NextDouble() > 0.5` (right), with ComboBurstRandom the sprite
+    /// `Next(0, n)` (only when the sprites are on), then per stage min(16, combo / 16) star pairs: life `Next(300, 1000)`, y `Next(top, bottom)` ×2,
+    /// left star scale `NextSingle(1, 3)` and rotation `NextSingle(-2, 2)` ×2, the right one's the same, then gravity `Next(-500, -100)`,
+    /// `Next(-120, 0)`, `Next(100, 500)`, `Next(-120, 0)`. Packed as [right, pick, then 13 per pair].
+    fn mania_burst_draws(&self, m: &ManiaScene, lay: &Layout, n: usize, combo: i32) -> Arc<[f32]> {
+        self.draws.get(crate::skinned::Fx::ManiaBurst, n as u64, |r| {
+            let right = match m.cfg.combo_burst { 0 => false, 1 => true, _ => r.next_double() > 0.5 };
+            let pick = if m.combo_burst && !m.sprites.bursts.is_empty() && m.burst_random { r.next_range(0, m.sprites.bursts.len() as i32) as f32 } else { -1.0 };
+            let mut v = vec![right as u8 as f32, pick];
+            for _ in &lay.stages {
+                for _ in 0..(combo / 16).min(16) {
+                    let life = r.next_range(300, 1000) as f32;
+                    let (y0, y1) = (r.next_range(0, 480) as f32, r.next_range(0, 480) as f32);
+                    let (s0, a0, b0) = (r.next_single(1.0, 3.0), r.next_single(-2.0, 2.0), r.next_single(-2.0, 2.0));
+                    let (s1, a1, b1) = (r.next_single(1.0, 3.0), r.next_single(-2.0, 2.0), r.next_single(-2.0, 2.0));
+                    let g = [r.next_range(-500, -100), r.next_range(-120, 0), r.next_range(100, 500), r.next_range(-120, 0)].map(|x| x as f32);
+                    v.extend([life, y0, y1, s0, a0, b0, s1, a1, b1, g[0], g[1], g[2], g[3]]);
+                }
+            }
+            v
+        })
+    }
+
+    /// The `comboburst-mania` sprite (ComboBurst option): from the stage's far side to its near one along its bottom over 1400 ms (OutCirc),
+    /// fading in over 250 ms and out over [400, 1400] (ease in); Right style: the last stage's left edge to its right, mirrored.
+    fn mania_burst_sprites(&self, cv: &mut Canvas, m: &ManiaScene, lay: &Layout, bursts: &[(i32, i32)], t: i32, ratio: f32) {
+        if !m.combo_burst || m.sprites.bursts.is_empty() { return }
+        for (n, &(s, combo)) in bursts.iter().enumerate().filter(|(_, b)| (b.0..b.0 + 1400).contains(&t)) {
+            let d = self.mania_burst_draws(m, lay, n, combo);
+            let right = d[0] > 0.5;
+            let b = &m.sprites.bursts[if d[1] >= 0.0 { d[1] as usize } else { n % m.sprites.bursts.len() }];
+            let Some(st) = (if right { lay.stages.last() } else { lay.stages.first() }) else { continue };
+            let dt = (t - s) as f32;
+            let e = { let x = (dt / 1400.0).min(1.0) - 1.0; (1.0 - x * x).sqrt() };
+            let x = if right { st.left + (st.width) * e } else { st.left + st.width - st.width * e };
+            let a = if dt <= 250.0 { in_quad(dt / 250.0) } else if dt < 400.0 { 1.0 } else { 1.0 - in_quad((dt - 400.0) / 1000.0) };
+            let (bw, bh) = disp(b);
+            let (bw, bh) = (bw / 1.6, bh / 1.6);
+            // BottomLeft origin when going right (mirrored), BottomRight going left
+            let x0 = if right { x } else { x - bw };
+            cv.cmds.push(Cmd::Sprite { img: b.img.clone(), cx: (x0 + bw / 2.0) * ratio, cy: (480.0 - bh / 2.0) * ratio, w: bw * ratio, h: bh * ratio, ang: 0.0,
+                uv: if right { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] }, tint: [1.0; 3], alpha: a, additive: false });
+        }
+    }
+
+    /// The burst's `star2` pairs per stage: one from 10 inside its left edge flying left, one from its right flying right (480 px/s² down),
+    /// scale 1 → its draw, fade 1 → 0, rotation between its draws, all ease out over its life.
+    fn mania_burst_stars(&self, cv: &mut Canvas, lay: &Layout, sp: &Sprites, bursts: &[(i32, i32)], t: i32, ratio: f32) {
+        let Some(m) = &self.mania else { return };
+        let Some(star) = &sp.star2 else { return };
+        for (n, &(s, combo)) in bursts.iter().enumerate().filter(|(_, b)| (b.0..b.0 + 1000).contains(&t)) {
+            let d = self.mania_burst_draws(m, lay, n, combo);
+            let pairs = (combo / 16).min(16) as usize;
+            for (si, st) in lay.stages.iter().enumerate() {
+                for k in 0..pairs {
+                    let p = &d[2 + (si * pairs + k) * 13..2 + (si * pairs + k + 1) * 13];
+                    let dt = (t - s) as f32;
+                    if dt >= p[0] { continue }
+                    let e = out_quad(dt / p[0]);
+                    let tau = dt / 1000.0;
+                    for (x0, y0, sc, r0, r1, vx, vy) in [(st.left + 10.0, p[1], p[3], p[4], p[5], p[9], p[10]), (st.left + st.width - 10.0, p[2], p[6], p[7], p[8], p[11], p[12])] {
+                        let (x, y) = (x0 + vx * tau, y0 + vy * tau + 240.0 * tau * tau);
+                        crate::skinned::sprite(cv, star, x * ratio, y * ratio, ratio, 0.625 * (1.0 + (sc - 1.0) * e), r0 + (r1 - r0) * e, (255, 255, 255), 1.0 - e, false);
+                    }
+                }
+            }
         }
     }
 

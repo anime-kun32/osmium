@@ -1927,6 +1927,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         m.key_names = keys.iter().map(|k| k.iter().map(|n| osm_render::bindings::display(n)).collect::<Vec<_>>().join("\n")).collect();
         m.labels_from = Some(ctx.t0.elapsed().as_secs_f64() * 1000.0);
         m.no_barlines = ctx.opts.borrow().cfg.bool("IgnoreBarline", false);
+        (m.combo_burst, m.burst_random) = (ctx.opts.borrow().cfg.bool("ComboBurst", false), ctx.sprites().ini.bool("ComboBurstRandom", false));
         scene.mania = Some(m);
         keys
     } else { vec![] };

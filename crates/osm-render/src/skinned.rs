@@ -224,7 +224,7 @@ pub fn miss_frame(dt: i32, r: f32) -> (f32, f32, f32) {
 
 /// The play's random effects that stable spawns with RNG draws.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Fx { Particles, Fountain, Smoke, Miss, FailSpin }
+pub enum Fx { Particles, Fountain, Smoke, Miss, FailSpin, ManiaBurst }
 
 /// Stable's RNG draws for each effect instance, taken from the shared generator the first frame the instance shows (≈ when stable
 /// spawns it) and kept for the play, so redrawing a frame repeats it.
@@ -1270,9 +1270,8 @@ impl Scene {
         }
     }
 
-    /// Kiai fountains and the countdown (the layers under the playfield) for a mania frame.
-    pub(crate) fn draw_under_stage(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32) {
-        self.draw_kiai_fountains(cv, sp, t, ratio);
+    /// The countdown (the Player's layer under the playfield) for a mania frame.
+    pub(crate) fn draw_countdown(&self, cv: &mut Canvas, sp: &Sprites, t: i32) {
         if let Some(c) = &self.countdown { c.draw(cv, &sp.countdown, sp.new_style(), t) }
     }
 
