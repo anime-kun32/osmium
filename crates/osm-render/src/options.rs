@@ -1,8 +1,8 @@
 //! Options panel, ported from stable (see NOTES "Options panel"): a 40 px icon sidebar and a 274 px scrolling column
 //! (virtual units, 480 high) sliding in from the left. Labels are the English `OsuString` table read from the user's osu!.exe (`osm_assets::loc`),
 //! settings are the `osu!.cfg` / `osu!.<user>.cfg` keys with stable's defaults.
-//! shortcuts: no version footer, text fields display only (no login / editing), no offset wizard / mania layout
-//! dialogs (their buttons only flash; Key Bindings is reported by `take_clicked`, see `keybinds`). Changes are written back on exit (`Options::save`).
+//! Buttons are reported by `take_clicked` (the game runs them). Changes are written back on exit (`Options::save`).
+//! shortcuts: text fields are display only (sign-in, chat lists: no online side yet); Sign in / Create an account / Run updater only flash.
 use crate::draw::{Canvas, Cmd};
 use crate::notice::out_back;
 use crate::select::wrapped_text;
