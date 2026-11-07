@@ -1,59 +1,7 @@
-using System;
 using System.IO;
-using System.Reflection;
-using System.Resources;
-using System.Runtime.CompilerServices;
 
-// locdump <osu!.exe> <out.txt> <version.txt>: let the game's own startup code read its English table (osu.Properties.Resources
-// "en") and write it out, and write the game's build ("<yyyymmdd>.<n>", then its int build number) found by reflection. Run at
-// build time by crates/osm-assets/build.rs, which bakes the results into osmium.
-var pe = File.ReadAllBytes(args[0]);
-// osu!.exe is 32-bit only (CorFlags 32BITREQUIRED); clear the flag so a 64-bit runtime loads it. CLI header = data directory 14.
-int opt = BitConverter.ToInt32(pe, 0x3c) + 24;
-int dd = opt + (BitConverter.ToUInt16(pe, opt) == 0x20b ? 112 : 96);
-int cli = RvaToOffset(pe, BitConverter.ToInt32(pe, dd + 14 * 8));
-pe[cli + 16] &= unchecked((byte)~0x02);
-var asm = Assembly.Load(pe);
-RuntimeHelpers.RunModuleConstructor(asm.ManifestModule.ModuleHandle);
-File.WriteAllText(args[1], new ResourceManager("osu.Properties.Resources", asm).GetString("en"));
-File.WriteAllText(args[2], FindVersion(asm));
-
-// The static class holding the build: a static string "<yyyymmdd>.<n>" (what shows after "b") next to
-// a static int equal to its date part (the db / client version). Names change every build, so it is found by that shape.
-static string FindVersion(Assembly asm)
-{
-    const BindingFlags F = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly;
-    Type[] types;
-    try { types = asm.GetTypes(); } catch (ReflectionTypeLoadException e) { types = Array.FindAll(e.Types, t => t != null)!; }
-    foreach (var t in types)
-    {
-        if (!(t.IsAbstract && t.IsSealed) || t.IsGenericTypeDefinition) continue;
-        var fs = t.GetFields(F);
-        if (!Array.Exists(fs, f => f.FieldType == typeof(int)) || !Array.Exists(fs, f => f.FieldType == typeof(string))) continue;
-        try
-        {
-            foreach (var f in fs)
-            {
-                if (f.FieldType != typeof(string) || f.GetValue(null) is not string v) continue;
-                var m = System.Text.RegularExpressions.Regex.Match(v, @"^(\d{8})\.\d+$");
-                if (!m.Success) continue;
-                int build = int.Parse(m.Groups[1].Value);
-                if (Array.Exists(fs, g => g.FieldType == typeof(int) && (int)g.GetValue(null)! == build)) return v + "\n" + build;
-            }
-        }
-        catch (Exception) { }
-    }
-    throw new InvalidOperationException("game build version not found in osu!.exe");
-}
-
-static int RvaToOffset(byte[] pe, int rva)
-{
-    int coff = BitConverter.ToInt32(pe, 0x3c) + 4;
-    int secs = coff + 20 + BitConverter.ToUInt16(pe, coff + 16);
-    for (int n = 0; n < BitConverter.ToUInt16(pe, coff + 2); n++)
-    {
-        int s = secs + n * 40, vsize = BitConverter.ToInt32(pe, s + 8), va = BitConverter.ToInt32(pe, s + 12), raw = BitConverter.ToInt32(pe, s + 20);
-        if (rva >= va && rva < va + vsize) return raw + rva - va;
-    }
-    throw new BadImageFormatException("rva");
-}
+// locdump <osu!.exe> <out.txt> <version.txt>: the game's English table and build (see Locdump.cs), written out. Run by osmium
+// (crates/osm-assets/src/local.rs) on the user's own osu!.exe.
+var r = Locdump.Read(File.ReadAllBytes(args[0]));
+File.WriteAllText(args[1], r[0]);
+File.WriteAllText(args[2], r[1]);

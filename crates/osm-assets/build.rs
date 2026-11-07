@@ -10,7 +10,7 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("wasi") { return }
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let proj = root.join("tools/locdump");
-    for f in ["Program.cs", "locdump.csproj"] { println!("cargo:rerun-if-changed={}", proj.join(f).display()) }
+    for f in ["Program.cs", "Locdump.cs", "locdump.csproj"] { println!("cargo:rerun-if-changed={}", proj.join(f).display()) }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("locdump");
     let repo_sdk = root.join("tools/dotnet/dotnet");
     let dotnet = env::var_os("DOTNET").unwrap_or(if repo_sdk.is_file() { repo_sdk.into() } else { "dotnet".into() });

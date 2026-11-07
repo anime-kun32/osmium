@@ -20,4 +20,15 @@ out=$root/target/web
 mkdir -p "$out"
 cp web/index.html web/osmium.js web/thread.js web/io.js web/audio.js "$out/"
 cp target/wasm32-wasip1-threads/release/osmium.wasm "$out/"
+# the locdump helper on .NET's browser runtime (makes the assets folder from the player's osu!.exe); needs a .NET 10 SDK with the
+# wasm-tools workload (`dotnet workload install wasm-tools`): DOTNET, else the repo's tools/dotnet/dotnet, else dotnet
+dotnet=${DOTNET:-$root/tools/dotnet/dotnet}
+[ -x "$dotnet" ] || dotnet=dotnet
+rm -rf "$out/locdump"
+if "$dotnet" publish web/locdump -c Release --nologo -v q -o target/web-locdump >/dev/null; then
+    mkdir -p "$out/locdump/_framework"
+    find target/web-locdump/wwwroot/_framework -maxdepth 1 -type f ! -name '*.br' ! -name '*.gz' -exec cp {} "$out/locdump/_framework/" \;
+else
+    echo "warning: couldn't build web/locdump (needs .NET's wasm-tools workload); this page can only use an assets folder it already has" >&2
+fi
 echo "built $out (serve it: python3 web/serve.py)"

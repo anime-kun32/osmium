@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <!-- tools/locdump on .NET's browser runtime: the page runs it (web/io.js) to make the assets folder. Needs the wasm-tools workload. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <!-- osu!.exe is loaded at run time, so the trimmer can't see what it needs from the framework -->
+    <PublishTrimmed>false</PublishTrimmed>
+    <WasmEnableWebcil>true</WasmEnableWebcil>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../tools/locdump/Locdump.cs" />
+  </ItemGroup>
+</Project>
