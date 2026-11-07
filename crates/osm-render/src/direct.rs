@@ -214,8 +214,15 @@ impl Direct {
         for r in self.rows.iter_mut().filter(|r| r.map.set_id == set) { if let Some(i) = &img { r.thumb = Some((i.clone(), now)) } }
     }
 
-    /// The library's set ids, for the rows' "you have this" look.
-    pub fn set_library(&mut self, have: std::collections::HashSet<u32>) { self.have = have }
+    /// The library's set ids, for the rows' "you have this" look. Rows of sets that just joined it (an import finishing while the
+    /// screen is open) leave like a finished download's unless "Show already downloaded maps" is on.
+    pub fn set_library(&mut self, now: f64, have: std::collections::HashSet<u32>) {
+        for r in self.rows.iter_mut() { r.exists = have.contains(&r.map.set_id) }
+        if !self.show_dl {
+            for mut r in self.rows.extract_if(.., |r| r.exists) { r.leaving = Some((now, false)); self.gone_rows.push(r); self.failed = true }
+        }
+        self.have = have;
+    }
     /// Download progress per set from the download list (`None`: not listed); a row's download that ended successfully removes the row.
     pub fn set_downloads(&mut self, now: f64, progress: impl Fn(u32) -> Option<f64>) {
         for r in &mut self.rows { r.progress = progress(r.map.set_id); if r.progress.is_none() { r.dl_at = None } }
@@ -661,7 +668,9 @@ mod tests {
         assert_eq!((d.rows.len(), d.info_text.as_deref(), d.searching), (2, Some("SongSelection_MatchesFound"), false));
         assert_eq!(d.rows[1].y.1, 30.0);
         // you have set 124: hidden unless "Show already downloaded maps"
-        d.set_library([124].into());
+        // (an import finishing with the screen open: its row leaves at once)
+        d.set_library(18.0, [124].into());
+        assert_eq!(d.rows.iter().map(|r| r.map.set_id).collect::<Vec<_>>(), [123]);
         d.search(20.0, true);
         d.response(30.0, Some(&format!("2\n{LINE}\n{}", LINE.replace("|123|", "|124|"))));
         assert_eq!(d.rows.len(), 1);

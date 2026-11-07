@@ -1825,7 +1825,9 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
     close_options(ctx);
     let t0 = Instant::now();
     let mut d = Direct::new(&ctx.skin(), ctx.builtin, |k| ctx.opts.borrow().l(k), Some(bg), 0.0);
-    d.set_library(ctx.sets.borrow().iter().flatten().map(|m| m.ids[1] as u32).filter(|&s| s > 0).collect());
+    let library = || ctx.sets.borrow().iter().flatten().map(|m| m.ids[1] as u32).filter(|&s| s > 0).collect();
+    d.set_library(0.0, library());
+    let mut lib_gen = ctx.library_gen.get();
     // answers from the request threads: the search body, a row thumbnail
     enum Got { Search(Option<String>), Thumb(u32, Option<osm_assets::Image>), BigThumb(u32, Option<osm_assets::Image>), Preview(u32, Option<PathBuf>) }
     let (tx, rx) = mpsc::channel::<Got>();
@@ -1837,6 +1839,9 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
         let (w, h) = win.get_size();
         if w == 0 || h == 0 { std::thread::sleep(Duration::from_millis(16)); continue }
         let now = t0.elapsed().as_secs_f64() * 1000.0;
+        // the library (empty while an import runs, e.g. the start-up one) is what hides maps you have
+        ctx.poll_import(win, None);
+        if lib_gen != ctx.library_gen.get() { lib_gen = ctx.library_gen.get(); d.set_library(now, library()) }
         // closing the window goes back to the menu
         if win.take_close_request() && !leaving { leaving = true; ctx.fade_out(false) }
         ctx.screen.set(Screen::Direct);
