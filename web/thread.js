@@ -1,4 +1,4 @@
-// One thread of the game (the main one or a `std::thread`), in a worker of its own: the module instantiated on the shared memory with its
+// One thread of the game (the main one or a `std::thread`) at a time, in a worker the page keeps for the next thread when it ends: the module instantiated on the shared memory with its
 // imports. Clocks, sleeps, stdio, arguments and the environment are answered here; file and http calls block on a shared flag while
 // `io.js` runs them; the main thread also owns the WebGL context, the page's input ring and the frame hand-off.
 'use strict';
@@ -262,12 +262,22 @@ const glImports = {
   flush: () => gl.flush(), finish: () => gl.finish(),
 };
 
+// A worker is set up once (`module` present) and then runs threads one after another (`tid`): the page keeps it for the next thread
+let wasmModule = null, renderer = null;
 self.onmessage = async ({ data: m }) => {
-  ({ memory, ctl, chan, io, tid, args, env } = m);
-  ctlI = new Int32Array(ctl); ctlF = new Float64Array(ctl);
+  if (m.module) {
+    ({ memory, ctl, chan, io, args, env, renderer } = m);
+    wasmModule = m.module;
+    ctlI = new Int32Array(ctl); ctlF = new Float64Array(ctl);
+  }
+  if (m.tid !== undefined) await run(m.tid, m.arg);
+};
+
+async function run(t, arg) {
+  tid = t;
   // the main thread renders with WebGPU when it can (`?renderer=webgl` on the page forces WebGL): it needs JSPI to wait on the GPU
   const jspiAvailable = typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function';
-  if (tid === 0 && m.renderer !== 'webgl' && self.navigator.gpu && jspiAvailable) {
+  if (tid === 0 && renderer !== 'webgl' && self.navigator.gpu && jspiAvailable) {
     try {
       importScripts('glsl.js', 'webgpu.js');
       const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
@@ -286,12 +296,12 @@ self.onmessage = async ({ data: m }) => {
   }
   const imports = {
     env: { memory }, wasi_snapshot_preview1: wasi, osm, gl: gfx,
-    wasi: { 'thread-spawn': arg => { const t = Atomics.add(ctlI, C.NEXT_TID, 1) + 1; self.postMessage({ type: 'spawn', tid: t, arg }); return t } },
+    wasi: { 'thread-spawn': a => { const t = Atomics.add(ctlI, C.NEXT_TID, 1) + 1; self.postMessage({ type: 'spawn', tid: t, arg: a }); return t } },
   };
   let code = 0;
   try {
-    const inst = new WebAssembly.Instance(m.module, imports);
-    if (tid !== 0) inst.exports.wasi_thread_start(tid, m.arg);
+    const inst = new WebAssembly.Instance(wasmModule, imports);
+    if (tid !== 0) inst.exports.wasi_thread_start(tid, arg);
     else if (jspi) await WebAssembly.promising(inst.exports._start)();
     else inst.exports._start();
   } catch (e) {
@@ -299,5 +309,7 @@ self.onmessage = async ({ data: m }) => {
     else { for (const fd of [1, 2]) if (lines[fd]) print(fd, '\n'); self.postMessage({ type: 'crash', tid, error: String(e && e.stack || e) }); return }
   }
   for (const fd of [1, 2]) if (lines[fd]) print(fd, '\n');
+  // the next thread this worker runs starts with no read-ahead of this one's (descriptor numbers are reused)
+  for (const fd of [...fetched.keys()]) settle(fd);
   self.postMessage({ type: tid === 0 || code !== 0 ? 'exit' : 'done', tid, code });
-};
+}

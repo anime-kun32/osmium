@@ -122,17 +122,27 @@ addEventListener('drop', e => {
 
 // ---- threads
 
-function spawn(tid, arg, args, env) {
+// threads run in workers that are kept for the next thread when theirs ends (a new worker costs a fetch of thread.js and a start-up;
+// the game starts many short threads: audio engines, loaders, decoders), a few started ahead
+const idle = [], POOL = 16;
+function worker(args, env) {
   const w = new Worker('thread.js');
-  workers.set(tid, w);
   // [flag, result], a read-ahead's position (f64), then its bytes (thread.js `AHEAD`)
   const chan = new SharedArrayBuffer(16 + (256 << 10));
   const ch = new MessageChannel();
   io.postMessage({ type: 'port', port: ch.port1, chan }, [ch.port1]);
   w.onmessage = ({ data: m }) => message(m, args, env);
-  w.onerror = e => tid === 0 ? end(`osmium crashed: ${e.message}`) : console.warn(`osmium: thread ${tid}: ${e.message}`);
-  w.postMessage({ module, memory, ctl, chan, io: ch.port2, tid, arg, args, env, renderer: new URLSearchParams(location.search).get('renderer') }, [ch.port2]);
+  w.onerror = e => w.tid === 0 ? end(`osmium crashed: ${e.message}`) : console.warn(`osmium: thread ${w.tid}: ${e.message}`);
+  w.postMessage({ module, memory, ctl, chan, io: ch.port2, args, env, renderer: new URLSearchParams(location.search).get('renderer') }, [ch.port2]);
+  return w;
 }
+function spawn(tid, arg, args, env) {
+  const w = (tid !== 0 && idle.pop()) || worker(args, env);
+  w.tid = tid;
+  workers.set(tid, w);
+  w.postMessage({ tid, arg });
+}
+function prestart(args, env) { while (idle.length < 4) idle.push(worker(args, env)) }
 
 function message(m, args, env) {
   switch (m.type) {
@@ -145,7 +155,7 @@ function message(m, args, env) {
     case 'cursor': canvas.style.cursor = m.on ? 'default' : 'none'; break;
     case 'url': window.open(m.url, '_blank', 'noopener'); break;
     case 'spawn': spawn(m.tid, m.arg, args, env); break;
-    case 'done': workers.get(m.tid)?.terminate(); workers.delete(m.tid); break;
+    case 'done': { const w = workers.get(m.tid); workers.delete(m.tid); if (w) { if (idle.length < POOL) idle.push(w); else w.terminate() } break }
     case 'stderr': stderr.push(m.line); if (stderr.length > 60) stderr.shift(); break;
     case 'audio-open': audio?.port.postMessage({ open: { id: m.id, ring: m.ring, frames: m.frames, counters: m.counters } }); break;
     case 'audio-close': audio?.port.postMessage({ close: m.id }); break;
@@ -163,8 +173,8 @@ function message(m, args, env) {
 function end(error) {
   if (ended) return;
   ended = true; running = false;
-  for (const w of workers.values()) w.terminate();
-  workers.clear();
+  for (const w of [...workers.values(), ...idle]) w.terminate();
+  workers.clear(); idle.length = 0;
   audio?.context.close();
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   $('start').hidden = false;
@@ -224,6 +234,7 @@ async function start(useInstall) {
   const env = ['HOME=/home', 'XDG_DATA_HOME=/data', 'TMPDIR=/tmp', `LANG=${(navigator.language || 'en-US').replace('-', '_')}.UTF-8`, `TZ=${posixTz()}`];
   if (useInstall) env.push('OSU_PATH=/osu!(stable)');
   spawn(0, 0, ['osmium', '--no-copy'], env);
+  prestart(['osmium', '--no-copy'], env);
 }
 
 // the picked folder survives reloads (Chromium keeps the handle; reading it again needs the player's permission)
