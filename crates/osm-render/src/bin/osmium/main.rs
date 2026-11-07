@@ -137,6 +137,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     away: std::cell::Cell<bool>, opts_shown: std::cell::Cell<Option<bool>>,
     /// CompatibilityContext as last seen (a change restarts the game) and the restart pending
     compat: std::cell::Cell<bool>, restart: std::cell::Cell<bool>,
+    /// Options > Audio > Offset wizard was clicked (the menu / song select open it)
+    offset_wizard: std::cell::Cell<bool>,
     /// DetectPerformanceIssues' background-app scan: on (shared with its thread) and what it found
     perf_scan: Arc<AtomicBool>, perf_found: Mutex<mpsc::Receiver<&'static str>> }
 
@@ -717,6 +719,8 @@ impl Ctx<'_> {
                 self.reload.set(true);
             }
             "options_markmapsplayed" => self.lib(LibOp::MarkPlayed, h),
+            // shortcut: opened from the menu and song select only (stable: from any mode, returning there)
+            "options_audio_offsetwizard" => self.offset_wizard.set(matches!(self.screen.get(), Screen::Menu | Screen::Select)),
             // (no multiplayer match can be running here)
             "options_skinpreview" => {
                 use osm_render::dialog::{Dialog, ORANGE_RED};
@@ -1152,7 +1156,7 @@ fn main() {
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
-        display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(),
+        display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(),
@@ -1215,7 +1219,7 @@ fn fatal(msg: &str) -> ! {
 const UI_SOUNDS: &[&str] = &["welcome", "seeya", "menuhit", "menuclick", "menuback", "heartbeat", "menu-play-click|menuhit", "menu-edit-click|menuhit", "menu-freeplay-click|menuhit", "menu-options-click|menuhit", "menu-exit-click|menuhit", "menu-back-click|menuback", "back-button-hover|menuclick", "back-button-click|menuback",
     "menu-multiplayer-click|menuhit", "menu-play-hover|menuclick", "menu-edit-hover|menuclick", "menu-options-hover|menuclick", "menu-exit-hover|menuclick",
     "menu-freeplay-hover|menuclick", "menu-multiplayer-hover|menuclick", "menu-back-hover|menuclick", "menu-direct-click|menuhit", "menu-direct-hover|menuclick", "pause-continue-hover", "pause-retry-hover", "pause-back-hover", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar",
-    "pause-loop", "pause-hover", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak", "sectionpass", "sectionfail", "readys", "count3s", "count2s", "count1s", "gos", "count", "match-confirm", "shutter"];
+    "pause-loop", "pause-hover", "metronomelow", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak", "sectionpass", "sectionfail", "readys", "count3s", "count2s", "count1s", "gos", "count", "match-confirm", "shutter"];
 
 /// The cfg's `Skin` folder under `Skins/`; "Default" or a missing folder = the built-in skin.
 /// No install given: the per-user data folder (Linux `$XDG_DATA_HOME/osmium` or `~/.local/share/osmium`, Windows `%LOCALAPPDATA%\osmium` (stable: `%LOCALAPPDATA%\osu!`),
@@ -1270,7 +1274,7 @@ enum Goto { Stay, Select, Menu }
 
 /// The screen `Ctx::open_files` runs in
 #[derive(PartialEq, Clone, Copy, Debug)]
-enum Screen { Menu, Select, Play, Rank, Import, Direct }
+enum Screen { Menu, Select, Play, Rank, Import, Direct, Wizard }
 
 /// A running import (on its thread): status lines, the full-process question, failures, the new library.
 enum ImportMsg { Line(String), Ask, Failures(Vec<osm_assets::import::Failure>), /// the new library and its last-added map
@@ -1571,7 +1575,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if let Some(t) = track { m.now_playing(np(t), now) }
     };
     if let (false, Some(t)) = (intro, &track) { m.now_playing(np(t), t0.elapsed().as_secs_f64() * 1000.0) }
-    let (mut close, mut reload_menu) = (false, false);
+    let (mut close, mut reload_menu, mut wizard_next) = (false, false, false);
     // the current track's local + online offsets (looked up when the track changes)
     let mut track_offsets: Option<(PathBuf, i32)> = None;
     loop {
@@ -1605,6 +1609,8 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if ctx.reload.take() && !ctx.fading_out() { reload_menu = true; ctx.fade_out(false) }
         // a skin preview's play (stable's mode change to Play)
         if ctx.preview_play.borrow().is_some() && !ctx.fading_out() { ctx.fade_out(false) }
+        // the offset wizard (a mode of its own), with the menu's track
+        if ctx.offset_wizard.take() && !ctx.fading_out() && wizard_ready(ctx, track.as_ref(), win.get_size().1 as f32) { wizard_next = true; ctx.fade_out(false) }
         if ctx.faded() { if let Some(p) = ctx.preview_play.take() { return Some(p) } }
         // the language changed (stable reloads the menu): its texts
         if std::mem::replace(&mut lang_gen, ctx.opts.borrow().lang_gen) != lang_gen { set_info(&mut m); m.set_tip(menu_tip(ctx), now) }
@@ -1727,7 +1733,11 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         // the beatmap dialog's "Go to map" (the dialog outlives osu!direct): song select with that map
         if ctx.goto_set.get().is_some() && !ctx.fading_out() && !direct_next { ctx.fade_out(false) }
         let mut reenter = false;
-        if ctx.faded() { if std::mem::take(&mut reload_menu) { reenter = true } else if std::mem::take(&mut direct_next) { open_direct = true } else { open_select = true } }
+        if ctx.faded() && std::mem::take(&mut wizard_next) {
+            if let Some(t) = &track { run_offset_wizard(win, ctx, t, &mut engine, false, track_offsets.as_ref().map_or(0, |c| c.1), Some(m.bg())) }
+            if !win.is_open() { return None }
+            reenter = true;
+        } else if ctx.faded() { if std::mem::take(&mut reload_menu) { reenter = true } else if std::mem::take(&mut direct_next) { open_direct = true } else { open_select = true } }
         if open_select {
             if let Some(set) = ctx.goto_set.take() {
                 let path = ctx.sets.borrow().iter().flatten().find(|d| d.ids[1] as u32 == set).map(|d| d.path.clone());
@@ -1877,6 +1887,58 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
     ctx.in_direct.set(false);
 }
 
+/// The offset wizard needs a timed map: the current one has timing points (stable: else `Options_OffsetWizard_NotTimed`, a big centre
+/// message for 3 s).
+fn wizard_ready(ctx: &Ctx, track: Option<&menu::Track>, h: f32) -> bool {
+    let ok = track.is_some_and(|t| !t.bm.timing_points.is_empty());
+    if !ok { let s = ctx.opts.borrow().l("Options_OffsetWizard_NotTimed"); ctx.notice.borrow_mut().show(&s, 3000.0, ctx.t0.elapsed().as_secs_f64() * 1000.0, h) }
+    ok
+}
+
+/// The offset wizard (stable's OptionsOffsetWizard mode) with the current song: a song select preview starts over from 0 unlooped
+/// (`restart`), the menu's track carries on. `local_online`: the map's own offsets. Back / Esc / closing the window returns.
+fn run_offset_wizard(win: &mut Window, ctx: &Ctx, track: &menu::Track, engine: &mut Option<osm_audio::Engine>, restart: bool, local_online: i32, bg: Option<(Arc<osm_assets::Image>, f32)>) {
+    close_options(ctx);
+    if restart { if let Some(mut e) = engine.take() { e.stop() } *engine = Some(osm_audio::Engine::start(Some(track.music.clone()), 0.0)) }
+    let sfx = osm_audio::Engine::start(None, 0.0);
+    let loc = ctx.opts.borrow().strings().clone();
+    let mut wz = osm_render::offset_wizard::OffsetWizard::new(&ctx.skin(), ctx.builtin, move |k| loc.get(k).cloned().unwrap_or_else(|| k.to_string()), bg);
+    ctx.fade_in();
+    let (mut leaving, mut prev) = (false, 0);
+    while win.is_open() {
+        win.update();
+        let (w, h) = win.get_size();
+        if w == 0 || h == 0 { std::thread::sleep(Duration::from_millis(16)); continue }
+        if win.take_close_request() && !leaving { leaving = true; ctx.fade_out(false) }
+        ctx.screen.set(Screen::Wizard);
+        let taken = ctx.volume(win, volume::Mode::Menu, &sfx, &ctx.bank);
+        ctx.alt_enter(win);
+        let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
+        let offset = clock_offset(track.bm.format_version, local_online, &ctx.opts.borrow().cfg);
+        let sync = engine.as_ref().and_then(|e| menu::audio_clock(&track.bm, offset, e.song_time())).map(|c| (c.time - c.offset, c.beat_len));
+        let buttons = if taken.mouse || leaving { 0 } else { win.mouse_buttons() & 1 };
+        let keys = !taken.keys && !ctx.opts_took.get() && !leaving;
+        let n = |k| if keys { win.is_key_pressed(k) as usize + win.key_repeats(k) } else { 0 };
+        let i = osm_render::offset_wizard::In { mouse: win.get_mouse_pos(), press: buttons & !prev != 0, release: prev & !buttons != 0, wheel: if taken.wheel || leaving { 0.0 } else { win.wheel() },
+            up: n(Key::ArrowUp), down: n(Key::ArrowDown), shift: win.is_key_down(Key::ShiftLeft) || win.is_key_down(Key::ShiftRight), escape: keys && win.is_key_pressed(Key::Escape), sync };
+        prev = buttons;
+        wz.offset_text = ctx.opts.borrow().cfg.num("Offset", 0.0).to_string();
+        let out = wz.update(now, &i, (w, h), engine.as_ref().and_then(|e| music_beat(Some(track), Some(e))));
+        if out.offset != 0 {
+            let mut o = ctx.opts.borrow_mut();
+            let v = (o.cfg.num("Offset", 0.0) as i32 + out.offset).clamp(-300, 300);
+            o.cfg.set("Offset", v.to_string());
+        }
+        for s in out.sounds { let (s, pan) = ctx.ui_voice(s); if let Some(x) = ctx.bank.named(s) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s: x, vol: 1.0, pan }]) } }
+        if out.back && !leaving { leaving = true; ctx.fade_out(false) }
+        if leaving && ctx.faded() { break }
+        ctx.music_level(engine.as_ref());
+        let cv = wz.draw(now, (w, h), &ctx.sprites());
+        ctx.present(win, cv);
+        ctx.limit(win);
+    }
+}
+
 /// A GET's body (`None`: any failure), up to 64 MB.
 fn http_get(url: &str) -> Option<Vec<u8>> { ureq::get(url).call().ok()?.body_mut().with_config().limit(64 << 20).read_to_vec().ok() }
 
@@ -1944,8 +2006,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     ctx.fade_in();
     // Play / Back chosen: the screen runs on without input until faded out
     let mut leaving: Option<Option<PathBuf>> = None;
-    // the library after a Maintenance deletion, taken over when the screen reloads; leaving for a skin preview
-    let (mut reloaded, mut previewing): (Option<Vec<Vec<osm_render::select::Diff>>>, bool) = (None, false);
+    // the library after a Maintenance deletion, taken over when the screen reloads; leaving for a skin preview / the offset wizard
+    let (mut reloaded, mut previewing, mut wizard): (Option<Vec<Vec<osm_render::select::Diff>>>, bool, bool) = (None, false, false);
     // preview switch (state = 0): another set's map fades the music out by 8 per update
     // (120/s here) down to 10 before its preview loads; a loaded preview starts at level 0 and the engine's restore
     // (`present`) fades it in, held at 0 until the engine's clock reaches it (the output lag). `fade_in_at`: song time the loaded preview starts at.
@@ -1976,6 +2038,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
             None => {}
         }
         if ctx.reload.take() && leaving.is_none() { ctx.reimport.set(true); leaving = Some(None); ctx.fade_out(false) }
+        // the offset wizard: out of song select, which comes back afterwards (stable's callback mode)
+        if ctx.offset_wizard.take() && leaving.is_none() && wizard_ready(ctx, track.as_ref(), h as f32) { wizard = true; leaving = Some(None); ctx.fade_out(false) }
         // a skin preview's play: a plain fade, not song select's play outro
         if leaving.is_none() { if let Some(p) = ctx.preview_play.take() { previewing = true; leaving = Some(Some(p)); ctx.fade_out(false) } }
         if std::mem::replace(&mut lang_gen, ctx.opts.borrow().lang_gen) != lang_gen { sel.loc = ctx.opts.borrow().strings().clone() }
@@ -2092,7 +2156,18 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
             if now - *t >= 2500.0 && !std::mem::replace(opened, true) { open_url("https://osu.ppy.sh/?p=beatmaplist") }
             if now - *t >= 5000.0 && leaving.is_none() { leaving = Some(None); ctx.fade_out(false) }
         }
-        if ctx.faded() { if let Some(r) = leaving.take() { break r } if ctx.exiting.get() { break None } }
+        if ctx.faded() {
+            if std::mem::take(&mut wizard) {
+                // the wizard shows the menu's background, not the map's
+                let bg = SkinLookup { builtin: &[], ..ctx.skin() }.find("menu-background.jpg").map(|f| Arc::new(f.img))
+                    .or_else(|| menu::MenuSprites::builtin_bg(ctx.builtin, ctx.menu_bg.get().max(1)).map(Arc::new));
+                if let Some(t) = track.as_ref() { run_offset_wizard(win, ctx, t, engine, true, track_offsets.as_ref().map_or(0, |c| c.1), bg.map(|b| (b, 0.4))) }
+                *paused = false;
+                ctx.reimport.set(true);
+            }
+            if let Some(r) = leaving.take() { break r }
+            if ctx.exiting.get() { break None }
+        }
         // the preview loops from its preview point
         if let (Some(e), Some(t)) = (engine.as_mut(), track.as_ref()) {
             if e.song_time() > t.music.len_ms() - 200.0 { e.stop(); *engine = Some(osm_audio::Engine::start(Some(t.music.clone()), t.preview_ms)) }

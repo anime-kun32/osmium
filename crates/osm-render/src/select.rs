@@ -2183,7 +2183,10 @@ pub(crate) fn gdi_text_aligned(font: &fontdue::Font, s: &str, px: f32, shadow: b
 }
 
 /// `gdi_text` lines split at '\n' and word-wrapped like GDI+ in a `max` px wide layout box (the text inside its em/6 side padding).
-pub(crate) fn wrapped_text(font: &fontdue::Font, s: &str, px: f32, max: Option<f32>) -> Option<Image> {
+pub(crate) fn wrapped_text(font: &fontdue::Font, s: &str, px: f32, max: Option<f32>) -> Option<Image> { wrapped_text_aligned(font, s, px, max, false) }
+
+/// `wrapped_text` with each line centred (`centre`).
+pub(crate) fn wrapped_text_aligned(font: &fontdue::Font, s: &str, px: f32, max: Option<f32>, centre: bool) -> Option<Image> {
     let font = script_font(s).unwrap_or(font);
     let room = max.map(|m| m - px / 3.0);
     let mut lines = vec![];
@@ -2206,7 +2209,7 @@ pub(crate) fn wrapped_text(font: &fontdue::Font, s: &str, px: f32, max: Option<f
         }
         lines.push(cur);
     }
-    gdi_text(font, &lines.join("\n"), px, false)
+    gdi_text_aligned(font, &lines.join("\n"), px, false, centre)
 }
 
 #[cfg(test)]

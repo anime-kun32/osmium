@@ -23,6 +23,7 @@ pub mod modselect;
 pub mod music;
 pub mod notice;
 pub mod notification;
+pub mod offset_wizard;
 pub mod options;
 pub mod pause;
 pub mod playbg;
