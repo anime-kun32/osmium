@@ -436,12 +436,25 @@ self.onmessage = async ({ data: m }) => {
     for (const d of ['tmp', 'data', 'home']) await opfs.dir([d], true);
     await clear(opfs, ['tmp']);
     fds.get(3).fs = opfs; fds.get(3).inner = [];
-    mirrored = new Set((await fetch('beatmaps/list.txt').then(r => r.ok ? r.text() : '', () => '')).split('\n').filter(Boolean));
+    mirrored = new Set((await fetch('beatmaps/list.txt').then(r => r.ok ? r.text() : '', () => '')).split('\n').filter(Boolean).map(l => l.split('\t')[0]));
     try { await syncAssets() } catch (e) { self.postMessage({ type: 'ready', error: String(e.message || e) }); return }
     self.postMessage({ type: 'ready' });
   } else if (m.type === 'mount') {
     mount(INSTALL, new HandleFs(m.handle, true, false));
     self.postMessage({ type: 'mounted' });
+  } else if (m.type === 'songs') {
+    // the first-run beatmaps built into the page, into a Songs folder the game would otherwise fill with osu!direct downloads (stable
+    // queues them while Songs has fewer than 6 entries); the game imports them at start like any .osz there
+    const songs = parts(m.dir);
+    await opfs.dir(songs, true);
+    if ((await opfs.list(songs)).length < 6) {
+      const list = await fetch('beatmaps/list.txt').then(r => r.ok ? r.text() : '', () => '');
+      for (const [id, name] of list.split('\n').filter(Boolean).map(l => l.split('\t'))) {
+        const r = await fetch(`beatmaps/${id}.osz`).catch(() => null);
+        if (r && r.ok) await writeAll(join([...songs, name]), new Uint8Array(await r.arrayBuffer()));
+      }
+    }
+    self.postMessage({ type: 'songs' });
   } else if (m.type === 'port') serve(m.port, m.chan);
   else if (m.type === 'drop') {
     // dropped files go into a folder of their own; the game is told its number once they are all there

@@ -26,7 +26,7 @@ rm -rf "$out/assets"
 mkdir -p "$out/assets"
 cp "$assets/osu!gameplay.dll" "$assets/osu!ui.dll" "$assets/en.txt" "$assets/version.txt" "$assets/source.txt" "$out/assets/"
 # the first-run beatmaps (stable queues them as osu!direct downloads, which osu!'s servers don't let a page make): this week's, downloaded
-# once into target/web-beatmaps; the page's http hands the game these copies for their download urls
+# once into target/web-beatmaps; the page puts them into a new player's Songs folder before the game starts
 mkdir -p target/web-beatmaps
 rm -rf "$out/beatmaps"
 mkdir -p "$out/beatmaps"
@@ -38,6 +38,6 @@ cargo run -q --release -p osm-render --example featured | while IFS=$tab read -r
         # stable's "ERROR: ..." replies are tiny: a real set is bigger than 100 bytes
         if curl -fsSL -o "$f.part" -A "osmium-web-build (+https://github.com/nmac101/osmium)" "https://mirror.hinamizawa.ai/api/v1/hinai/d/$id" && [ "$(wc -c < "$f.part")" -gt 100 ]; then mv "$f.part" "$f"; else rm -f "$f.part"; echo "warning: couldn't download $name" >&2; fi
     fi
-    if [ -s "$f" ]; then ln -f "$f" "$out/beatmaps/$id.osz"; echo "$id" >> "$out/beatmaps/list.txt"; fi
+    if [ -s "$f" ]; then ln -f "$f" "$out/beatmaps/$id.osz"; printf '%s\t%s\n' "$id" "$name" >> "$out/beatmaps/list.txt"; fi
 done
 echo "built $out (serve it: python3 web/serve.py)"

@@ -25,7 +25,7 @@ function send(kind, a = 0, b = 0, c = 0) {
 
 let module, memory, io, audio = null;
 const workers = new Map();
-let stderr = [], running = false, ended = false;
+let stderr = [], running = false, ended = false, songsDone = null;
 
 // ---- the canvas: always the whole page (the browser window, or the screen in fullscreen), resized with it
 
@@ -190,10 +190,17 @@ function posixTz() {
 }
 
 async function start(useInstall) {
+  // audio first, while the click still counts as a user gesture
+  await startAudio();
+  // a new player's Songs folder gets the first-run beatmaps the page was built with (instead of the game's osu!direct downloads)
+  if (!useInstall) {
+    $('pick').hidden = true;
+    status('Copying beatmaps…');
+    await new Promise(ok => { songsDone = ok; io.postMessage({ type: 'songs', dir: '/data/osmium/Songs' }) });
+  }
   $('start').hidden = true;
   running = true;
   canvas.focus();
-  await startAudio();
   layout();
   ctlF[C.INFO + 5] = +document.hasFocus(); ctlF[C.INFO + 6] = +document.hidden;
   const env = ['HOME=/home', 'XDG_DATA_HOME=/data', 'TMPDIR=/tmp', `LANG=${(navigator.language || 'en-US').replace('-', '_')}.UTF-8`, `TZ=${posixTz()}`];
@@ -223,7 +230,7 @@ async function main() {
   const [, ready] = await Promise.all([WebAssembly.compileStreaming(fetch('osmium.wasm')).then(m => { module = m }), ioMessage]);
   if (ready.error) { status(ready.error); return }
   let mountReply = null;
-  io.onmessage = ({ data: m }) => { if (m.type === 'dropped') send(EV.DROP, m.n); if (m.type === 'mounted' && mountReply) mountReply() };
+  io.onmessage = ({ data: m }) => { if (m.type === 'dropped') send(EV.DROP, m.n); if (m.type === 'mounted' && mountReply) mountReply(); if (m.type === 'songs') songsDone() };
   measureRefresh();
 
   // the osu! folder to play from (Chromium's File System Access API; the handle survives reloads, reading it needs permission again)
