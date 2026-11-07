@@ -179,7 +179,7 @@ impl KeyBindings {
 }
 
 /// Trim axis-aligned quads / rectangles to y ∈ [y0, y1] (the scroll area's mask).
-fn clip_y(cmds: &mut [Cmd], y0: f32, y1: f32) {
+pub(crate) fn clip_y(cmds: &mut [Cmd], y0: f32, y1: f32) {
     for c in cmds.iter_mut() {
         match c {
             Cmd::Sprite { cy, h, uv, alpha, ang, .. } if *ang == 0.0 => {

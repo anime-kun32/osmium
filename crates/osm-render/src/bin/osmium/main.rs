@@ -52,6 +52,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     dialogs: RefCell<osm_render::dialog::Dialogs>,
     /// Options > Input > Key Bindings (a dialog of its own: takes all input while open); osu!mania layout likewise
     keybinds: RefCell<osm_render::keybinds::KeyBindings>, mania_layout: RefCell<osm_render::mania_layout::ManiaLayout>,
+    /// beatmap options' collections dialog (song select reads its events)
+    collections: RefCell<osm_render::collections::CollectionDialog>,
     /// the skin's files changed on disk (skin.ini saved): reload it at the next `reskin`
     force_reskin: std::cell::Cell<bool>,
     /// song select's mod selection (a dialog of its own, like the key bindings)
@@ -386,6 +388,15 @@ impl Ctx<'_> {
             if std::mem::take(&mut ml.skin_saved) { self.force_reskin.set(true) }
         }
         drop(ml);
+        // the collections dialog: mouse and keyboard while it's open, typing into its focused box
+        let mut cd = self.collections.borrow_mut();
+        let cd_open = cd.active();
+        if cd_open {
+            let digit = [Key::Digit1, Key::Digit2].iter().position(|&k| win.is_key_pressed(k)).map(|d| d + 1);
+            let ci = osm_render::collections::In { mouse, buttons, wheel: win.wheel(), typed: win.typed(), backspace: win.is_key_pressed(Key::Backspace) || win.key_repeats(Key::Backspace) > 0,
+                enter: win.is_key_pressed(Key::Enter) || win.is_key_pressed(Key::NumpadEnter), escape: win.is_key_pressed(Key::Escape), digit };
+            for n in cd.update(now, &ci, win.get_size()) { if n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
+        }
         let mut ms = self.mod_select.borrow_mut();
         let ms_open = ms.active();
         if ms_open {
@@ -396,7 +407,7 @@ impl Ctx<'_> {
             for n in ms.update(now, &mi, win.get_size(), &o.binds, &mut m) { if (self.ui_voice(n).0 == "click-short-confirm" && self.active.get()) || self.ui_sound() { pitched(n, 1.0) } }
             self.mods.set(m);
         }
-        let dialog = was_open || self.dialogs.borrow().active() || kb_open || ms_open || ml_open;
+        let dialog = was_open || self.dialogs.borrow().active() || kb_open || ms_open || ml_open || cd_open;
         // Ctrl+O opens the panel outside gameplay
         let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
         let ctrl_o = ctrl && win.is_key_pressed(Key::KeyO) && mode != volume::Mode::Play && !dialog;
@@ -449,8 +460,8 @@ impl Ctx<'_> {
             self.raw_cfg.set((true, sens));
             self.notes.borrow_mut().show(&o.l("Options_Input_RawInputRequired"), [255, 69, 0], 10000.0, None, now, win.get_size().1 as f32);
         }
-        self.tip.borrow_mut().set(o.tooltip().or_else(|| ms.tooltip(o.strings())).or_else(|| self.play_tip.borrow_mut().take()).as_deref(), now);
-        drop(ms);
+        self.tip.borrow_mut().set(o.tooltip().or_else(|| ms.tooltip(o.strings())).or_else(|| cd.tooltip().map(str::to_string)).or_else(|| self.play_tip.borrow_mut().take()).as_deref(), now);
+        drop((ms, cd));
         // notifications: blocked while actually playing (`playing`) with PopupDuringGameplay off
         let playing = mode == volume::Mode::Play;
         let (act, on_note) = self.notes.borrow_mut().update(now, mouse, !dialog && buttons & 3 != 0, win.get_size(), playing && self.playing.get() && !o.cfg.bool("PopupDuringGameplay", true), playing);
@@ -1000,6 +1011,7 @@ impl Ctx<'_> {
         self.mania_layout.borrow_mut().draw(&mut cv, now);
         self.mod_select.borrow_mut().draw(&mut cv, now, o.strings(), self.mods.get());
         drop(o);
+        self.collections.borrow_mut().draw(&mut cv, now);
         self.dialogs.borrow_mut().draw(&mut cv, now);
         self.notes.borrow_mut().draw(&mut cv, now);
         self.notice.borrow_mut().draw(&mut cv, now);
@@ -1180,7 +1192,7 @@ fn main() {
     let opts_sort = opts.cfg.str("TreeSortMode2").unwrap_or("Title").to_string();
     load_volumes(&opts.cfg);
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), hires: std::cell::Cell::new(hires), hires_applied: std::cell::Cell::new(hires), max_texture, player_bloom: Default::default(), opts: RefCell::new(opts),
-        dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, &builtin)), force_reskin: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
+        dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, &builtin)), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, &builtin)), force_reskin: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),
@@ -1246,7 +1258,8 @@ fn fatal(msg: &str) -> ! {
 const UI_SOUNDS: &[&str] = &["welcome", "seeya", "menuhit", "menuclick", "menuback", "heartbeat", "menu-play-click|menuhit", "menu-edit-click|menuhit", "menu-freeplay-click|menuhit", "menu-options-click|menuhit", "menu-exit-click|menuhit", "menu-back-click|menuback", "back-button-hover|menuclick", "back-button-click|menuback",
     "menu-multiplayer-click|menuhit", "menu-play-hover|menuclick", "menu-edit-hover|menuclick", "menu-options-hover|menuclick", "menu-exit-hover|menuclick",
     "menu-freeplay-hover|menuclick", "menu-multiplayer-hover|menuclick", "menu-back-hover|menuclick", "menu-direct-click|menuhit", "menu-direct-hover|menuclick", "pause-continue-hover", "pause-retry-hover", "pause-back-hover", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar",
-    "pause-loop", "pause-hover", "metronomelow", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak", "sectionpass", "sectionfail", "readys", "count3s", "count2s", "count1s", "gos", "count", "match-confirm", "shutter"];
+    "pause-loop", "pause-hover", "metronomelow", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak", "sectionpass", "sectionfail", "readys", "count3s", "count2s", "count1s", "gos", "count", "match-confirm", "shutter",
+    "key-confirm", "key-delete", "key-press-1", "key-press-2", "key-press-3", "key-press-4"];
 
 /// The cfg's `Skin` folder under `Skins/`; "Default" or a missing folder = the built-in skin.
 /// No install given: the per-user data folder (Linux `$XDG_DATA_HOME/osmium` or `~/.local/share/osmium`, Windows `%LOCALAPPDATA%\osmium` (stable: `%LOCALAPPDATA%\osu!`),
@@ -2016,8 +2029,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     let coll_db = std::fs::read(ctx.inst.join("collection.db")).ok().and_then(|b| osm_db::parse_collections(&b).ok());
     let coll_version = coll_db.as_ref().map_or(osm_assets::game_build(), |c| c.0);
     sel.collections = coll_db.map(|c| c.1).unwrap_or_default();
-    // the collection whose menu is open
-    let mut menu_collection: Option<String> = None;
+    // the collection whose menu is open; the one the collections dialog asks to delete
+    let (mut menu_collection, mut coll_delete): (Option<String>, Option<String>) = (None, None);
     sel.mods = ctx.mods.get();
     sel.enter(t0.elapsed().as_secs_f64() * 1000.0, want.as_deref(), added.is_some());
     // song select's ctor: no beatmaps = `SongSelection_NoBeatmaps` (centre, 5000 ms), the beatmap listing in the browser at
@@ -2153,18 +2166,36 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         }
         match ctx.dialog_pick.take() {
             Some("exit") => { play(&["!seeya"]); ctx.start_exit() }
-            // stable marks collection.db dirty and saves it later; written at once here (via a temp file) so it can't be lost
             Some("delete-collection") => if let Some(name) = menu_collection.take() {
                 sel.delete_collection(now, &name);
-                let tmp = ctx.inst.join("collection.db.tmp");
-                if std::fs::write(&tmp, osm_db::write_collections(coll_version, &sel.collections)).and_then(|_| std::fs::rename(&tmp, ctx.inst.join("collection.db"))).is_err() {
-                    ctx.notes.borrow_mut().show_default("Couldn't save collection.db.", now, h as f32)
-                }
+                save_collections(ctx, coll_version, &sel.collections, h as f32);
+            }
+            // the collections dialog's delete prompt: either way a new dialog opens (Esc on the prompt opens none)
+            Some(id @ ("coll-delete-yes" | "coll-delete-no")) => {
+                let mut cd = ctx.collections.borrow_mut();
+                if let Some(name) = coll_delete.take().filter(|_| id == "coll-delete-yes") { cd.remove(&name) }
+                cd.reopen(now);
             }
             Some(id) => if beatmap_option(ctx, &mut sel, id, h as f32, &mut || { if let Some(mut e) = engine.take() { e.stop() } *track = None }) {
                 switch = sel.selected().map(|d| d.path.clone());
             },
             None => {}
+        }
+        let events = ctx.collections.borrow_mut().take_events();
+        for e in events {
+            use osm_render::collections::Event;
+            match e {
+                Event::Changed => { sel.collections = ctx.collections.borrow().collections.clone(); save_collections(ctx, coll_version, &sel.collections, h as f32) }
+                Event::Notice(t) => ctx.notice.borrow_mut().show(&t, 1500.0, now, h as f32),
+                Event::AskDelete(name) => {
+                    let o = ctx.opts.borrow();
+                    use osm_render::dialog::{Dialog, ORANGE_RED, YELLOW_GREEN};
+                    ctx.dialogs.borrow_mut().show(Dialog::new(o.l("CollectionDialog_ConfirmDeleteCollection").replace("{0}", &name))
+                        .opt(o.l("General_Confirm"), YELLOW_GREEN, Some("coll-delete-yes")).opt(o.l("General_Cancel"), ORANGE_RED, Some("coll-delete-no")));
+                    coll_delete = Some(name);
+                }
+                Event::Closed => sel.reload_collections(now),
+            }
         }
         match action {
             Action::Options => if let Some(d) = sel.selected() { ctx.dialogs.borrow_mut().show(beatmap_options(ctx, d)) }
@@ -2373,7 +2404,7 @@ fn delete_options(ctx: &Ctx, sel: &osm_render::select::SongSelect) -> Option<osm
 
 /// A beatmap options pick (and the prompts it opens). Remove from Unplayed: clears the flag and notifies in SkyBlue for 3000 ms.
 /// Deleting stops the music first (`free_music`) and returns true: the selection moved, its preview starts anew.
-/// shortcut: the played flag is in memory only until osu!.db is written; the editor is not ported (the "Not implemented" notice).
+/// shortcut: the editor is not ported (the "Not implemented" notice).
 fn beatmap_option(ctx: &Ctx, sel: &mut osm_render::select::SongSelect, id: &str, h: f32, free_music: &mut dyn FnMut()) -> bool {
     use osm_render::dialog::*;
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
@@ -2386,6 +2417,12 @@ fn beatmap_option(ctx: &Ctx, sel: &mut osm_render::select::SongSelect, id: &str,
             ctx.notes.borrow_mut().show(&t, [135, 206, 235], 3000.0, None, now, h);
         }
         "delete" => if let Some(dlg) = delete_options(ctx, sel) { ctx.dialogs.borrow_mut().show(dlg) },
+        "collections" => {
+            let set = sel.all.iter().flatten().filter(|x| x.path.parent() == d.path.parent()).map(map_md5).collect();
+            let library = sel.all.iter().flatten().map(|x| x.md5.clone()).filter(|m| !m.is_empty()).collect();
+            let target = osm_render::collections::Target { md5: map_md5(&d), set, title: d.display_title_full(false), set_title: display_name(&d) };
+            ctx.collections.borrow_mut().show(now, sel.collections.clone(), library, target, ctx.opts.borrow().strings());
+        }
         "clear-scores" => ctx.dialogs.borrow_mut().show(confirm("Are you sure you want to delete all local scores on this beatmap?".into(), "clear-scores-yes")),
         "clear-scores-yes" => {
             if let Err(e) = clear_scores(ctx.inst, &d) { eprintln!("clearing scores: {e}") }
@@ -2442,11 +2479,25 @@ fn beatmap_option(ctx: &Ctx, sel: &mut osm_render::select::SongSelect, id: &str,
     false
 }
 
+/// collection.db: stable marks it dirty and saves it later; written at once here (via a temp file) so it can't be lost.
+fn save_collections(ctx: &Ctx, version: i32, cs: &[(String, Vec<String>)], h: f32) {
+    let tmp = ctx.inst.join("collection.db.tmp");
+    if std::fs::write(&tmp, osm_db::write_collections(version, cs)).and_then(|_| std::fs::rename(&tmp, ctx.inst.join("collection.db"))).is_err() {
+        ctx.notes.borrow_mut().show_default("Couldn't save collection.db.", ctx.t0.elapsed().as_secs_f64() * 1000.0, h)
+    }
+}
+
+/// A map's MD5 (osu!.db's, else the file's).
+fn map_md5(d: &osm_render::select::Diff) -> String {
+    if !d.md5.is_empty() { return d.md5.clone() }
+    std::fs::read(&d.path).map(|b| osm_assets::osz2::md5(&b).iter().map(|x| format!("{x:02x}")).collect()).unwrap_or_default()
+}
+
 /// "Clear local scores": the map's entry leaves scores.db (by the .osu's MD5).
 fn clear_scores(inst: &Path, d: &osm_render::select::Diff) -> std::io::Result<()> {
     let path = inst.join("scores.db");
     let Ok(b) = std::fs::read(&path) else { return Ok(()) };
-    let md5 = if d.md5.is_empty() { osm_assets::osz2::md5(&std::fs::read(&d.path)?).iter().map(|x| format!("{x:02x}")).collect() } else { d.md5.clone() };
+    let md5 = map_md5(d);
     let Some(out) = osm_db::remove_scores(&b, &md5)? else { return Ok(()) };
     let tmp = inst.join("scores.db.tmp");
     std::fs::write(&tmp, out).and_then(|_| std::fs::rename(&tmp, &path))

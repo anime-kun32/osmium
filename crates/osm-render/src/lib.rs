@@ -4,6 +4,7 @@
 pub mod back;
 pub mod beatmap_import;
 pub mod bindings;
+pub mod collections;
 pub mod countdown;
 pub mod dialog;
 pub mod direct;

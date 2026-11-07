@@ -788,6 +788,14 @@ impl SongSelect {
         self.order().iter().filter(|&&(s, _)| self.groups.is_empty() || self.group_of(s).is_some_and(|g| self.is_open(g))).count()
     }
 
+    /// The collections dialog closed: a collection grouping is rebuilt from `collections`, the group open when it opened open again.
+    pub fn reload_collections(&mut self, now: f64) {
+        if self.group != "Collection" { return }
+        let open = LAST_OPEN.lock().unwrap().clone();
+        self.rebuild(now);
+        self.set_open(open.as_ref().and_then(|n| self.groups.iter().position(|g| g.0 == *n)), open.is_some());
+    }
+
     /// Sort picked: the same groups re-sorted, the open one stays open.
     fn set_sort(&mut self, now: f64, i: usize) {
         if self.sort == SORTS[i].0 { return }
