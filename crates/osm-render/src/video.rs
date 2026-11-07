@@ -1,6 +1,7 @@
 //! Beatmap video decoding, the one thing that needs FFmpeg installed (without it maps play without their video). Stable decodes with its own ffmpeg wrapper and re-seeks when the decoder
-//! drifts more than 250 ms × playback rate from the song. Here an `ffmpeg` child pipes raw RGBA frames
-//! from a seek point; a thread keeps a few decoded frames ahead and a seek respawns the child. Like stable's texture, the last frame
+//! drifts more than 250 ms × playback rate from the song. Here an `ffmpeg` child (one thread, so it never competes with the game for
+//! cores) pipes raw YUV 4:2:0 frames from a seek point; the GPU converts them to RGB with stable's formula (`yuv_to_rgb`), so the pipe and the
+//! upload carry 1.5 bytes per pixel instead of 4; a thread keeps a few decoded frames ahead and a seek respawns the child. Like stable's texture, the last frame
 //! stays on screen until a seek's first frame arrives, and the first frame is decoded at load (stable's decoder runs from the start).
 use osm_assets::Image;
 use std::io::Read;
@@ -8,17 +9,52 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::{mpsc, Arc};
 
+/// A decoded frame as ffmpeg pipes it: 8-bit YUV 4:2:0, the Y plane then the U and V planes at half size (rounded up).
+pub struct Frame { pub w: u32, pub h: u32, pub data: Vec<u8> }
+
+impl Frame {
+    pub fn chroma_size(w: u32, h: u32) -> (u32, u32) { (w.div_ceil(2), h.div_ceil(2)) }
+    pub fn len(w: u32, h: u32) -> usize { let (cw, ch) = Self::chroma_size(w, h); (w * h + 2 * cw * ch) as usize }
+    pub fn planes(&self) -> [&[u8]; 3] {
+        let (y, c) = ((self.w * self.h) as usize, { let (cw, ch) = Self::chroma_size(self.w, self.h); (cw * ch) as usize });
+        [&self.data[..y], &self.data[y..y + c], &self.data[y + c..y + 2 * c]]
+    }
+    /// The frame as stable's texture holds it (CPU renderer; the GPU does the same conversion in a shader).
+    pub fn to_rgba(&self) -> Image {
+        let [py, pu, pv] = self.planes();
+        let cw = Self::chroma_size(self.w, self.h).0 as usize;
+        let (w, h) = (self.w as usize, self.h as usize);
+        let rgba = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).flat_map(|(x, y)| {
+            let c = y / 2 * cw + x / 2;
+            let [r, g, b] = yuv_to_rgb(py[y * w + x], pu[c], pv[c]);
+            [r, g, b, 255]
+        }).collect();
+        Image { w: self.w, h: self.h, rgba }
+    }
+}
+
+/// 10-bit fixed-point factors of `yuv_to_rgb`: Y, Cr→R, Cb→G, Cr→G, Cb→B.
+pub const YUV_FIX: [i32; 5] = { const fn fix(x: f64) -> i32 { (x * 1024.0 + 0.5) as i32 } [fix(255.0 / 219.0), fix(1.402 * 255.0 / 224.0), fix(0.34414 * 255.0 / 224.0), fix(0.71414 * 255.0 / 224.0), fix(1.772 * 255.0 / 224.0)] };
+
+/// Stable's YUV -> RGB: its decoder converts each frame to RGB32 with ffmpeg's old `img_convert`, BT.601 studio range (Y 16-235,
+/// chroma 16-240) in 10-bit fixed point with one chroma sample per 2x2 block, whatever range or matrix the video declares.
+pub fn yuv_to_rgb(y: u8, u: u8, v: u8) -> [u8; 3] {
+    let [ky, kr, kgu, kgv, kb] = YUV_FIX;
+    let (cb, cr, y) = (u as i32 - 128, v as i32 - 128, (y as i32 - 16) * ky);
+    [kr * cr, -kgu * cb - kgv * cr, kb * cb].map(|a| ((y + a + 512) >> 10).clamp(0, 255) as u8)
+}
+
 pub struct Video {
     path: PathBuf, pub w: u32, pub h: u32, fps: f64, /// ms
     pub duration: f64,
     /// song playback rate (1.5 DT, 0.75 HT): the drift allowed before a re-seek scales with it
     pub rate: f64,
     /// decoder, its frames, ms of its first frame, frames taken
-    dec: Option<(Child, mpsc::Receiver<Arc<Image>>, f64, u64)>,
+    dec: Option<(Child, mpsc::Receiver<Arc<Frame>>, f64, u64)>,
     /// the decoder's current frame and its video time
-    cur: Option<(f64, Arc<Image>)>,
+    cur: Option<(f64, Arc<Frame>)>,
     /// the frame on screen: the last one decoded, kept across seeks
-    shown: Option<Arc<Image>>,
+    shown: Option<Arc<Frame>>,
 }
 
 /// Width / height / frame rate / duration (ms) of the first video stream, via `ffprobe`.
@@ -43,15 +79,17 @@ impl Video {
 
     fn spawn(&mut self, at_ms: f64) {
         if let Some((mut c, ..)) = self.dec.take() { let _ = c.kill(); let _ = c.wait(); }
-        let Ok(mut child) = osm_assets::command("ffmpeg").args(["-v", "error", "-nostdin", "-ss", &format!("{:.3}", at_ms.max(0.0) / 1000.0), "-i"]).arg(&self.path)
-            .args(["-an", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
+        // shortcut: non-4:2:0 sources go through ffmpeg's scaler to 4:2:0 first (stable converts them straight to RGB), and full-range
+        // ones are squeezed to studio range by it; real map videos are 4:2:0 studio range
+        let Ok(mut child) = osm_assets::command("ffmpeg").args(["-v", "error", "-nostdin", "-threads", "1", "-filter_threads", "1", "-ss", &format!("{:.3}", at_ms.max(0.0) / 1000.0), "-i"]).arg(&self.path)
+            .args(["-an", "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
         let mut out = child.stdout.take().unwrap();
         let (w, h) = (self.w, self.h);
         // a few frames ahead; the reader blocks (and so does ffmpeg) until they are shown
         let (tx, rx) = mpsc::sync_channel(3);
         std::thread::spawn(move || loop {
-            let mut buf = vec![0u8; (w * h * 4) as usize];
-            if out.read_exact(&mut buf).is_err() || tx.send(Arc::new(Image { w, h, rgba: buf })).is_err() { break }
+            let mut data = vec![0u8; Frame::len(w, h)];
+            if out.read_exact(&mut data).is_err() || tx.send(Arc::new(Frame { w, h, data })).is_err() { break }
         });
         self.dec = Some((child, rx, at_ms.max(0.0), 0));
         self.cur = None;
@@ -59,10 +97,10 @@ impl Video {
 
     /// The frame for video time `ms` (song time − the event's start), `None` until the first one is decoded. Seeks (respawns the
     /// decoder) when it is more than 250 ms × rate behind, or the shown frame is more than that ahead (the song went back).
-    pub fn frame(&mut self, ms: f64) -> Option<Arc<Image>> {
+    pub fn frame(&mut self, ms: f64) -> Option<Arc<Frame>> {
         let ms = ms.clamp(0.0, self.duration);
         let step = 1000.0 / self.fps;
-        let next = |d: &(Child, mpsc::Receiver<Arc<Image>>, f64, u64)| d.2 + d.3 as f64 * step;
+        let next = |d: &(Child, mpsc::Receiver<Arc<Frame>>, f64, u64)| d.2 + d.3 as f64 * step;
         let drift = 250.0 * self.rate;
         if self.dec.as_ref().map_or(true, |d| next(d) < ms - drift) || self.cur.as_ref().is_some_and(|c| c.0 > ms + drift) { self.spawn(ms) }
         let d = self.dec.as_mut()?;
@@ -94,6 +132,20 @@ impl Drop for Video {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stable_colour_conversion() {
+        // studio-range black / white / mid grey, then the saturated primaries ffmpeg's old converter gives
+        assert_eq!(super::yuv_to_rgb(16, 128, 128), [0, 0, 0]);
+        assert_eq!(super::yuv_to_rgb(235, 128, 128), [255, 255, 255]);
+        assert_eq!(super::yuv_to_rgb(126, 128, 128), [128, 128, 128]);
+        assert_eq!(super::yuv_to_rgb(81, 90, 240), [254, 0, 0]);
+        assert_eq!(super::YUV_FIX, [1192, 1634, 401, 832, 2066]);
+        // one chroma sample per 2x2 block, odd sizes round the chroma planes up
+        let f = super::Frame { w: 3, h: 1, data: vec![16, 16, 235, 128, 128, 128, 128] };
+        assert_eq!(super::Frame::len(3, 1), 7);
+        assert_eq!(f.to_rgba().rgba, [0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255]);
+    }
+
     #[test]
     fn a_jump_keeps_a_frame_on_screen_while_seeking() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)/Songs/1388906 Raphlesia & BilliumMoto - My Love");

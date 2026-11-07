@@ -2,9 +2,12 @@
 //! `osu!ui.dll` at runtime: `sh_Texture2D_vs` + `sh_Texture_fs` for every sprite/flat shape (flat shapes sample a 1x1 white texture),
 //! `sh_Texture3D_vs` for slider bodies, which are drawn like stable does (NOTES "Slider body rendering"): a depth-tested cone mesh (path centre
 //! z=1, edges z=0, depth LEQUAL) with the 128x1 gradient into an offscreen target, then composited as one quad at the body alpha.
+//! Video frames arrive as YUV planes; each new one is converted into an RGBA texture once (`VideoGl`, stable's conversion in a shader of
+//! ours, integer-exact), which is then drawn like any sprite.
 use crate::draw::{Canvas, Cmd};
 use crate::slider_body::{Rgba, TEX_W};
 use glow::{HasContext, PixelUnpackData};
+use crate::video::{Frame, YUV_FIX};
 use osm_assets::{Image, Resources};
 use std::{collections::HashMap, sync::Arc};
 
@@ -23,6 +26,30 @@ pub struct Gpu {
     grad: glow::Texture,
     /// slider-body target: colour texture + 16-bit depth, sized to the frame
     body: Option<(glow::Framebuffer, glow::Texture, glow::Renderbuffer, usize, usize)>,
+    /// YUV -> RGBA program (its plane sampler / size uniforms), and the current video's textures
+    yuv: Option<(glow::Program, Option<glow::UniformLocation>)>, video: Option<VideoGl>,
+}
+
+/// The playing video on the GPU: Y / U / V plane textures (updated in place), the RGBA texture they are converted into and its
+/// framebuffer, and the frame last converted.
+struct VideoGl { planes: [glow::Texture; 3], rgba: glow::Texture, fbo: glow::Framebuffer, w: u32, h: u32, frame: Arc<Frame> }
+
+const YUV_VS: &str = "attribute vec2 m_Position;\nvoid main(void) { gl_Position = vec4(m_Position, 0.0, 1.0); }\n";
+
+/// `video::yuv_to_rgb` per pixel of the w x h target: whole numbers in float (exact in highp), floor division for the shifts.
+fn yuv_fs() -> String {
+    let [ky, kr, kgu, kgv, kb] = YUV_FIX;
+    format!("#ifdef GL_ES\nprecision highp float;\n#endif
+uniform sampler2D u_Y; uniform sampler2D u_U; uniform sampler2D u_V; uniform vec4 u_Size;
+float texel(sampler2D s, vec2 at) {{ return floor(texture2D(s, at).r * 255.0 + 0.5); }}
+void main(void) {{
+    vec2 p = floor(gl_FragCoord.xy);
+    vec2 c = (floor(p / 2.0) + 0.5) / u_Size.zw;
+    float y = (texel(u_Y, (p + 0.5) / u_Size.xy) - 16.0) * {ky}.0;
+    float cb = texel(u_U, c) - 128.0, cr = texel(u_V, c) - 128.0;
+    vec3 add = vec3({kr}.0 * cr, -{kgu}.0 * cb - {kgv}.0 * cr, {kb}.0 * cb);
+    gl_FragColor = vec4(clamp(floor((y + add + 512.0) / 1024.0), 0.0, 255.0) / 255.0, 1.0);
+}}\n")
 }
 
 /// Stable's GLSL from the resource DLLs (`sh_<name>`), BOM stripped.
@@ -32,6 +59,12 @@ pub fn shader_source(res: &[&Resources], name: &str) -> Option<String> {
 }
 
 unsafe fn program(gl: &glow::Context, vs: &str, fs: &str) -> Result<Prog, String> {
+    let p = link(gl, vs, fs)?;
+    if let Some(s) = gl.get_uniform_location(p, "m_Sampler") { gl.uniform_1_i32(Some(&s), 0) }
+    Ok(Prog { id: p, proj: gl.get_uniform_location(p, "g_ProjMatrix").ok_or("no g_ProjMatrix")? })
+}
+
+unsafe fn link(gl: &glow::Context, vs: &str, fs: &str) -> Result<glow::Program, String> {
     let p = gl.create_program()?;
     for (kind, src) in [(glow::VERTEX_SHADER, vs), (glow::FRAGMENT_SHADER, fs)] {
         let s = gl.create_shader(kind)?;
@@ -45,8 +78,7 @@ unsafe fn program(gl: &glow::Context, vs: &str, fs: &str) -> Result<Prog, String
     gl.link_program(p);
     if !gl.get_program_link_status(p) { return Err(gl.get_program_info_log(p)) }
     gl.use_program(Some(p));
-    if let Some(s) = gl.get_uniform_location(p, "m_Sampler") { gl.uniform_1_i32(Some(&s), 0) }
-    Ok(Prog { id: p, proj: gl.get_uniform_location(p, "g_ProjMatrix").ok_or("no g_ProjMatrix")? })
+    Ok(p)
 }
 
 unsafe fn texture(gl: &glow::Context, w: u32, h: u32, rgba: Option<&[u8]>) -> glow::Texture {
@@ -79,7 +111,12 @@ impl Gpu {
             let grad = texture(&gl, TEX_W as u32, 1, None);
             let vbo = gl.create_buffer()?;
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, tex: HashMap::new(), white, grad, body: None })
+            // no YUV program (a driver rejecting it): video frames are converted on the CPU instead
+            let yuv = link(&gl, YUV_VS, &yuv_fs()).map_err(|e| eprintln!("osmium: video shader: {e}; converting video on the CPU")).ok().map(|p| {
+                for (i, n) in ["u_Y", "u_U", "u_V"].iter().enumerate() { gl.uniform_1_i32(gl.get_uniform_location(p, n).as_ref(), i as i32) }
+                (p, gl.get_uniform_location(p, "u_Size"))
+            });
+            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, tex: HashMap::new(), white, grad, body: None, yuv, video: None })
         }
     }
 
@@ -88,6 +125,10 @@ impl Gpu {
         let (w, h) = (cv.w, cv.h);
         let proj = ortho(w, h);
         for img in &cv.upload { self.texture_of(img); }
+        // before the frame: the conversion renders into its own target
+        let video = cv.cmds.iter().find_map(|c| if let Cmd::Video { frame, .. } = c { Some(frame.clone()) } else { None });
+        let video_tex = video.map(|f| self.video_texture(&f));
+        if video_tex.is_none() { if let Some(v) = self.video.take() { self.drop_video(v) } }
         unsafe {
             let gl = &self.gl;
             gl.viewport(0, 0, w as i32, h as i32);
@@ -110,6 +151,12 @@ impl Gpu {
                     };
                     let (a, b, c, d) = (corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0));
                     self.tris2(tex, &[a, b, c, a, c, d].concat(), *additive);
+                }
+                Cmd::Video { cx, cy, w: qw, h: qh, tint, alpha, .. } => {
+                    let Some(tex) = video_tex else { continue };
+                    let q = |s: f32, t: f32| [cx + (s - 0.5) * qw, cy + (t - 0.5) * qh, tint[0], tint[1], tint[2], *alpha, s, t];
+                    let (a, b, c, d) = (q(0.0, 0.0), q(1.0, 0.0), q(1.0, 1.0), q(0.0, 1.0));
+                    self.tris2(tex, &[a, b, c, a, c, d].concat(), false);
                 }
                 Cmd::Tris { pts, rgb, alpha, additive } => {
                     let v: Vec<f32> = pts.iter().flat_map(|p| [p.0, p.1, rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, *alpha, 0.5, 0.5]).collect();
@@ -135,6 +182,87 @@ impl Gpu {
     fn texture_of(&mut self, img: &Arc<Image>) -> glow::Texture {
         let gl = &self.gl;
         self.tex.entry(Arc::as_ptr(img) as usize).or_insert_with(|| (img.clone(), unsafe { texture(gl, img.w, img.h, Some(&img.rgba)) })).1
+    }
+
+    /// The RGBA texture of a video frame, converted on the GPU when it is a new frame (CPU fallback: an ordinary uploaded image).
+    fn video_texture(&mut self, f: &Arc<Frame>) -> glow::Texture {
+        let Some((prog, size)) = self.yuv.clone() else {
+            if !self.video.as_ref().is_some_and(|v| Arc::ptr_eq(&v.frame, f)) {
+                // only the newest frame's texture is kept: the cache entry of the previous one is dropped with its image
+                let (img, gl) = (Arc::new(f.to_rgba()), &self.gl);
+                let t = unsafe { texture(gl, img.w, img.h, Some(&img.rgba)) };
+                if let Some(v) = self.video.take() { self.drop_video(v) }
+                self.video = Some(VideoGl { planes: [t; 3], rgba: t, fbo: unsafe { gl.create_framebuffer().expect("fbo") }, w: f.w, h: f.h, frame: f.clone() });
+            }
+            return self.video.as_ref().unwrap().rgba;
+        };
+        if self.video.as_ref().is_some_and(|v| Arc::ptr_eq(&v.frame, f)) { return self.video.as_ref().unwrap().rgba }
+        if self.video.as_ref().is_some_and(|v| (v.w, v.h) != (f.w, f.h)) { let v = self.video.take().unwrap(); self.drop_video(v) }
+        let (cw, ch) = Frame::chroma_size(f.w, f.h);
+        let gl = &self.gl;
+        unsafe {
+            let fresh = self.video.is_none();
+            // errors left by earlier calls, so the check below only sees this upload's (bounded: a lost context keeps reporting one)
+            if fresh { for _ in 0..16 { if gl.get_error() == glow::NO_ERROR { break } } }
+            let v = self.video.get_or_insert_with(|| {
+                let plane = |w: u32, h: u32| {
+                    let t = texture(gl, 1, 1, None);
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+                    gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::LUMINANCE as i32, w as i32, h as i32, 0, glow::LUMINANCE, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(None));
+                    t
+                };
+                let rgba = texture(gl, f.w, f.h, None);
+                let fbo = gl.create_framebuffer().expect("fbo");
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(rgba), 0);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                VideoGl { planes: [plane(f.w, f.h), plane(cw, ch), plane(cw, ch)], rgba, fbo, w: f.w, h: f.h, frame: f.clone() }
+            });
+            v.frame = f.clone();
+            // plane rows are not 4-byte aligned in general
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            for (i, (t, data)) in v.planes.iter().zip(f.planes()).enumerate() {
+                let (pw, ph) = if i == 0 { (f.w, f.h) } else { (cw, ch) };
+                gl.active_texture(glow::TEXTURE0 + i as u32);
+                gl.bind_texture(glow::TEXTURE_2D, Some(*t));
+                gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, pw as i32, ph as i32, glow::LUMINANCE, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(Some(data)));
+            }
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+            // a driver without LUMINANCE textures (desktop core profiles): convert on the CPU from now on
+            if fresh && gl.get_error() != glow::NO_ERROR {
+                gl.active_texture(glow::TEXTURE0);
+                eprintln!("osmium: no LUMINANCE textures; converting video on the CPU");
+                self.yuv = None;
+                let v = self.video.take().unwrap();
+                self.drop_video(v);
+                return self.video_texture(f);
+            }
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(v.fbo));
+            gl.viewport(0, 0, f.w as i32, f.h as i32);
+            gl.disable(glow::BLEND);
+            gl.disable(glow::SCISSOR_TEST);
+            gl.use_program(Some(prog));
+            gl.uniform_4_f32(size.as_ref(), f.w as f32, f.h as f32, cw as f32, ch as f32);
+            let q = |x: f32, y: f32| [x, y, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            let (a, b, c, d) = (q(-1.0, -1.0), q(1.0, -1.0), q(1.0, 1.0), q(-1.0, 1.0));
+            let rgba = v.rgba;
+            self.upload(&[a, b, c, a, c, d].concat(), &[2, 4, 2]);
+            gl.draw_arrays(glow::TRIANGLES, 0, 6);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.active_texture(glow::TEXTURE0);
+            rgba
+        }
+    }
+
+    fn drop_video(&self, v: VideoGl) {
+        let gl = &self.gl;
+        unsafe {
+            // the CPU fallback has no planes (they alias its one texture)
+            if v.planes[0] != v.rgba { for t in v.planes { gl.delete_texture(t) } }
+            gl.delete_texture(v.rgba);
+            gl.delete_framebuffer(v.fbo);
+        }
     }
 
     /// 2D triangles, vertex = x y r g b a u v.

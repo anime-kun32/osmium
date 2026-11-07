@@ -9,6 +9,8 @@ use std::sync::Arc;
 pub enum Cmd {
     /// `img` as a `w` x `h` px quad centred at (cx, cy), rotated `ang` rad (clockwise on screen), showing the image region `uv` = [u0, v0, u1, v1] (0..1; u1 < u0 mirrors).
     Sprite { img: Arc<Image>, cx: f32, cy: f32, w: f32, h: f32, ang: f32, uv: [f32; 4], tint: [f32; 3], alpha: f32, additive: bool },
+    /// A beatmap video frame as a `w` x `h` px quad centred at (cx, cy), drawn like an unrotated, non-additive sprite of the frame in RGB.
+    Video { frame: Arc<crate::video::Frame>, cx: f32, cy: f32, w: f32, h: f32, tint: [f32; 3], alpha: f32 },
     /// Flat-colour triangles in screen px (3 points each), colour 0..255.
     Tris { pts: Vec<(f32, f32)>, rgb: [f32; 3], alpha: f32, additive: bool },
     /// Slider body: path + radius in screen px, the 128x1 gradient, composited at `alpha` with colour `tint` (0..1); `additive` for the kiai flash copy.
@@ -22,12 +24,12 @@ pub enum Cmd {
 
 /// Multiply the alpha of everything drawn since command `from` (a sprite layer's alpha).
 pub fn fade_from(cv: &mut Canvas, from: usize, a: f32) {
-    for c in &mut cv.cmds[from..] { if let Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= a } }
+    for c in &mut cv.cmds[from..] { if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= a } }
 }
 
 /// Multiply the alpha of the commands `from .. to`.
 pub fn fade_from_range(cv: &mut Canvas, from: usize, to: usize, a: f32) {
-    for c in &mut cv.cmds[from..to] { if let Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= a } }
+    for c in &mut cv.cmds[from..to] { if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= a } }
 }
 
 /// `sh_Bloom_fs`'s tap offsets (the centre tap comes first).
@@ -66,25 +68,8 @@ impl Canvas {
         for c in &self.cmds {
             match c {
                 Cmd::Clip(r) => clip = r.unwrap_or([0.0, 0.0, w as f32, h as f32]),
-                Cmd::Sprite { img, cx, cy, w: qw, h: qh, ang, uv, tint, alpha, additive } => {
-                    if *alpha <= 0.0 || *qw == 0.0 || *qh == 0.0 { continue }
-                    let r = qw.hypot(*qh) / 2.0;
-                    let (sn, cs) = ang.sin_cos();
-                    for y in ((cy - r).floor().max(clip[1].max(0.0)) as usize)..((cy + r).ceil().min(clip[3].min(h as f32)) as usize) {
-                        for x in ((cx - r).floor().max(clip[0].max(0.0)) as usize)..((cx + r).ceil().min(clip[2].min(w as f32)) as usize) {
-                            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-                            let (s, t) = ((dx * cs + dy * sn) / qw + 0.5, (-dx * sn + dy * cs) / qh + 0.5);
-                            if !(0.0..1.0).contains(&s) || !(0.0..1.0).contains(&t) { continue }
-                            let (u, v) = ((uv[0] + (uv[2] - uv[0]) * s) * img.w as f32, (uv[1] + (uv[3] - uv[1]) * t) * img.h as f32);
-                            let p = texel(img, u, v);
-                            if p[3] <= 0.0 { continue }
-                            let rgb = [p[0] * tint[0], p[1] * tint[1], p[2] * tint[2]];
-                            let d = &mut buf[y * w + x];
-                            // shortcut: CPU additive multiplies the (already premultiplied) texel by its alpha once more (kept from the old blitter; GL does SrcAlpha/One once)
-                            *d = if *additive { add(*d, rgb, alpha * p[3] / 255.0) } else { over(*d, rgb, p[3] / 255.0, *alpha) };
-                        }
-                    }
-                }
+                Cmd::Sprite { img, cx, cy, w: qw, h: qh, ang, uv, tint, alpha, additive } => sprite(&mut buf, (w, h), clip, img, (*cx, *cy, *qw, *qh, *ang), *uv, *tint, *alpha, *additive),
+                Cmd::Video { frame, cx, cy, w: qw, h: qh, tint, alpha } => sprite(&mut buf, (w, h), clip, &frame.to_rgba(), (*cx, *cy, *qw, *qh, 0.0), [0.0, 0.0, 1.0, 1.0], *tint, *alpha, false),
                 Cmd::Tris { pts, rgb, alpha, additive } => {
                     for t in pts.chunks_exact(3) {
                         let (a, b, cc) = (t[0], t[1], t[2]);
@@ -141,6 +126,28 @@ impl Canvas {
             }
         }
         buf
+    }
+}
+
+/// A textured quad (`q` = centre x, y, size, angle) onto `buf`.
+#[allow(clippy::too_many_arguments)]
+fn sprite(buf: &mut [u32], (w, h): (usize, usize), clip: [f32; 4], img: &Image, (cx, cy, qw, qh, ang): (f32, f32, f32, f32, f32), uv: [f32; 4], tint: [f32; 3], alpha: f32, additive: bool) {
+    if alpha <= 0.0 || qw == 0.0 || qh == 0.0 { return }
+    let r = qw.hypot(qh) / 2.0;
+    let (sn, cs) = ang.sin_cos();
+    for y in ((cy - r).floor().max(clip[1].max(0.0)) as usize)..((cy + r).ceil().min(clip[3].min(h as f32)) as usize) {
+        for x in ((cx - r).floor().max(clip[0].max(0.0)) as usize)..((cx + r).ceil().min(clip[2].min(w as f32)) as usize) {
+            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+            let (s, t) = ((dx * cs + dy * sn) / qw + 0.5, (-dx * sn + dy * cs) / qh + 0.5);
+            if !(0.0..1.0).contains(&s) || !(0.0..1.0).contains(&t) { continue }
+            let (u, v) = ((uv[0] + (uv[2] - uv[0]) * s) * img.w as f32, (uv[1] + (uv[3] - uv[1]) * t) * img.h as f32);
+            let p = texel(img, u, v);
+            if p[3] <= 0.0 { continue }
+            let rgb = [p[0] * tint[0], p[1] * tint[1], p[2] * tint[2]];
+            let d = &mut buf[y * w + x];
+            // shortcut: CPU additive multiplies the (already premultiplied) texel by its alpha once more (kept from the old blitter; GL does SrcAlpha/One once)
+            *d = if additive { add(*d, rgb, alpha * p[3] / 255.0) } else { over(*d, rgb, p[3] / 255.0, alpha) };
+        }
     }
 }
 

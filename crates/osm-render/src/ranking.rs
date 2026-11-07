@@ -609,7 +609,7 @@ impl Ranking {
 /// Moves a draw command `dy` px down.
 fn shift(c: &mut Cmd, dy: f32) {
     match c {
-        Cmd::Sprite { cy, .. } => *cy += dy,
+        Cmd::Sprite { cy, .. } | Cmd::Video { cy, .. } => *cy += dy,
         Cmd::Tris { pts, .. } => for p in pts { p.1 += dy },
         Cmd::Body { path, .. } => for p in path { p.1 += dy },
         Cmd::Bloom { .. } | Cmd::Clip(_) => {}

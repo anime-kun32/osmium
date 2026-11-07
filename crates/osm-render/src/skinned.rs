@@ -402,13 +402,14 @@ fn fail_fx(cmds: &mut [Cmd], n: f32, fall: &[(std::ops::Range<usize>, Option<u32
                     path.iter_mut().for_each(|p| { let (dx, dy) = (p.0 - x0, p.1 - y0); *p = (x0 + dx * c - dy * s, ny + dx * s + dy * c) });
                 }
                 Cmd::Tris { pts, .. } => pts.iter_mut().for_each(|p| p.1 = drop(p.1)),
-                Cmd::Bloom { .. } | Cmd::Clip(_) => {}
+                // the fall is the playfield's; a video is never in these ranges
+                Cmd::Video { .. } | Cmd::Bloom { .. } | Cmd::Clip(_) => {}
             }
         }
     }
     for r in fade {
         for c in &mut cmds[r.clone()] {
-            if let Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= a }
+            if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= a }
         }
     }
 }
@@ -1220,7 +1221,7 @@ impl Scene {
         let pf = if cinema { 0.01 } else { self.layers.0 };
         if pf < 1.0 {
             for r in [0..stars, smoke_from..smoke_end, fade_from..playfield_end] {
-                for c in &mut cv.cmds[r] { if let Cmd::Sprite { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= pf } }
+                for c in &mut cv.cmds[r] { if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= pf } }
             }
         }
         // Cinema draws only the hit-object manager (override: no ruleset = kiai stars, smoke, flashlight, hit error) and puts

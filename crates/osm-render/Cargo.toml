@@ -32,3 +32,7 @@ required-features = ["window"]
 [[example]]
 name = "gpu_diff"
 required-features = ["window"]
+
+[[example]]
+name = "video_diff"
+required-features = ["window"]

@@ -253,11 +253,10 @@ impl Board {
         let Some(v) = self.video.as_mut().filter(|_| self.video_on) else { return (None, 0.0) };
         let a = v.alpha(t);
         if a <= 0.0 { return (None, 0.0) }
-        let Some(img) = v.video.frame((t - v.start) as f64) else { return (None, a) };
+        let Some(frame) = v.video.frame((t - v.start) as f64) else { return (None, a) };
         let r = h / 480.0;
         let s = r * screen_scale(v.video.w as f32, v.video.h as f32, w / r, scale_mode, fit_43);
-        (Some(Cmd::Sprite { cx: w / 2.0 + v.offset.0 * r, cy: h / 2.0 + v.offset.1 * r, w: img.w as f32 * s, h: img.h as f32 * s, img, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0],
-            tint: [1.0 - dark; 3], alpha: a, additive: false }), a)
+        (Some(Cmd::Video { cx: w / 2.0 + v.offset.0 * r, cy: h / 2.0 + v.offset.1 * r, w: frame.w as f32 * s, h: frame.h as f32 * s, frame, tint: [1.0 - dark; 3], alpha: a }), a)
     }
 }
 
