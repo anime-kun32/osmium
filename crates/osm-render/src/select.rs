@@ -44,6 +44,8 @@ pub struct Diff {
     pub title_font: String,
     /// osu!.db's per-map local offset and online offset (ms), both part of the play clock's offset
     pub offsets: (i32, i32),
+    /// osu!.db's per-map mania scroll speed (0 = none saved yet; used with UsePerBeatmapManiaSpeed)
+    pub mania_speed: u8,
     /// osu!.db's MD5 (collections list maps by it), modification and last-played dates (.NET ticks, 0 = unknown) and osz2 flag
     pub md5: String, pub date: i64, pub last_played: i64, pub osz2: bool,
     /// 60000 / the shortest uninherited beat length (capped at 5000 ms), 0 without timing points; the BPM
@@ -108,7 +110,7 @@ pub fn rescan(inst: &Path, sort: &str, old: Vec<Vec<Diff>>, changed: Option<&[Pa
             let search = [name, m("Creator"), m("Tags"), m("Source"), m("ArtistUnicode"), m("TitleUnicode")].join("\n").to_lowercase();
             let ids = [e.map_or_else(|| m("BeatmapID").parse().unwrap_or(0), |e| e.beatmap_id), set_id, e.map_or(0, |e| e.thread_id)];
             let top = bm.timing_points.iter().filter(|t| t.uninherited).map(|t| t.beat_length).fold(5000.0, f64::min);
-            Some(Diff { search, ids, title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(), offsets: e.map_or((0, 0), |e| (e.local_offset as i32, e.online_offset as i32)),
+            Some(Diff { search, ids, title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(), offsets: e.map_or((0, 0), |e| (e.local_offset as i32, e.online_offset as i32)), mania_speed: e.map_or(0, |e| e.mania_scroll_speed),
                 md5: e.map(|e| e.md5.clone()).unwrap_or_default(), date: e.map_or(0, |e| e.last_modified), last_played: e.map_or(0, |e| e.last_played), osz2: e.is_some_and(|e| e.osz2),
                 top_bpm: if bm.timing_points.is_empty() || top == 0.0 { 0.0 } else { 60000.0 / top },
                 title: m("Title"), artist: m("Artist"), creator: m("Creator"), version: m("Version"),

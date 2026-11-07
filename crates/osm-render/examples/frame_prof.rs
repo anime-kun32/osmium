@@ -7,7 +7,7 @@ fn main() {
     let b: Vec<&Resources> = res.iter().collect();
     let sp = osm_render::skinned::Sprites::load(&SkinLookup { beatmap_dir: None, skin_dir: a.get(2).map(Into::into), builtin: &b, hires: true }).unwrap();
     let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(&a[1]).unwrap()));
-    let auto = osm_beatmap::judge::auto_inputs(&bm, 0);
+    let auto = osm_beatmap::judge::auto_inputs(&bm, 0, 0);
     // resample to 1 ms like the live poller
     let mut inp = vec![];
     for w in auto.windows(2) { for t in w[0].t..w[1].t { inp.push(osm_beatmap::judge::Input { t, ..w[0] }) } }

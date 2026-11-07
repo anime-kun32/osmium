@@ -66,7 +66,12 @@ pub struct BeatmapEntry {
     pub unplayed: bool, pub last_played: i64, pub osz2: bool, pub folder: String, pub last_checked: i64,
     pub ignore_sound: bool, pub ignore_skin: bool, pub disable_storyboard: bool, pub disable_video: bool,
     pub visual_override: bool, pub last_modified2: i32, pub mania_scroll_speed: u8,
+    /// where it sits in the file: the entry's byte span and the offsets of its unplayed flag and mania scroll speed (`patch_osu_db`)
+    pub at: EntryAt,
 }
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EntryAt { pub start: usize, pub end: usize, pub unplayed: usize, pub mania_scroll_speed: usize }
 
 #[derive(Debug, Default)]
 pub struct OsuDb {
@@ -90,6 +95,7 @@ fn stars(r: &mut Reader) -> R<Vec<(i32, f64)>> {
 
 fn beatmap(r: &mut Reader, version: i32) -> R<BeatmapEntry> {
     let mut e = BeatmapEntry::default();
+    e.at.start = r.pos;
     if version < 20191106 { r.i32()?; } // entry byte size, dropped in later versions
     e.artist = r.string()?; e.artist_unicode = r.string()?; e.title = r.string()?; e.title_unicode = r.string()?;
     e.creator = r.string()?; e.version = r.string()?; e.audio_file = r.string()?; e.md5 = r.string()?; e.osu_file = r.string()?;
@@ -104,10 +110,11 @@ fn beatmap(r: &mut Reader, version: i32) -> R<BeatmapEntry> {
     for g in &mut e.grades { *g = r.u8()?; }
     e.local_offset = r.i16()?; e.stack_leniency = r.f32()?; e.mode = r.u8()?;
     e.source = r.string()?; e.tags = r.string()?; e.online_offset = r.i16()?; e.title_font = r.string()?;
-    e.unplayed = r.bool()?; e.last_played = r.i64()?; e.osz2 = r.bool()?; e.folder = r.string()?; e.last_checked = r.i64()?;
+    e.at.unplayed = r.pos; e.unplayed = r.bool()?; e.last_played = r.i64()?; e.osz2 = r.bool()?; e.folder = r.string()?; e.last_checked = r.i64()?;
     e.ignore_sound = r.bool()?; e.ignore_skin = r.bool()?; e.disable_storyboard = r.bool()?; e.disable_video = r.bool()?; e.visual_override = r.bool()?;
     if version < 20140609 { r.i16()?; }
-    e.last_modified2 = r.i32()?; e.mania_scroll_speed = r.u8()?;
+    e.last_modified2 = r.i32()?; e.at.mania_scroll_speed = r.pos; e.mania_scroll_speed = r.u8()?;
+    e.at.end = r.pos;
     Ok(e)
 }
 
@@ -118,6 +125,29 @@ pub fn parse_osu_db(b: &[u8]) -> R<OsuDb> {
     db.permissions = r.i32()?;
     if r.remaining() != 0 { return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} trailing bytes", r.remaining()))); }
     Ok(db)
+}
+
+/// The file `b` (parsed as `db`) with each entry's unplayed flag and mania scroll speed set to `keep`'s answer, or the entry left out
+/// on `None`; the folder count drops by `folders_removed`. Everything else stays byte for byte.
+pub fn patch_osu_db(b: &[u8], db: &OsuDb, mut keep: impl FnMut(&BeatmapEntry) -> Option<(bool, u8)>, folders_removed: i32) -> Vec<u8> {
+    let Some(first) = db.beatmaps.first() else { return b.to_vec() };
+    // header: version, folder count, unlock flag + date, player name, then the entry count right before the first entry
+    let mut out = b[..first.at.start - 4].to_vec();
+    out[4..8].copy_from_slice(&(db.folder_count - folders_removed).max(0).to_le_bytes());
+    let count_at = out.len();
+    out.extend(0i32.to_le_bytes());
+    let mut n = 0i32;
+    for e in &db.beatmaps {
+        let Some((unplayed, speed)) = keep(e) else { continue };
+        let s = out.len();
+        out.extend(&b[e.at.start..e.at.end]);
+        out[s + e.at.unplayed - e.at.start] = unplayed as u8;
+        out[s + e.at.mania_scroll_speed - e.at.start] = speed;
+        n += 1;
+    }
+    out[count_at..count_at + 4].copy_from_slice(&n.to_le_bytes());
+    out.extend(&b[db.beatmaps.last().unwrap().at.end..]);
+    out
 }
 
 /// (name, beatmap md5s)

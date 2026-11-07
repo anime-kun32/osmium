@@ -13,7 +13,7 @@ fn main() {
     let (t, w, h): (f64, usize, usize) = (a[2].parse().unwrap(), a.get(4).map_or(1280, |v| v.parse().unwrap()), a.get(5).map_or(720, |v| v.parse().unwrap()));
     let every: usize = a.get(6).map_or(7, |v| v.parse().unwrap());
     let mut presses = 0;
-    let inputs: Vec<_> = osm_beatmap::judge::auto_inputs(&bm, 0).into_iter().map(|mut i| { if i.keys != 0 { presses += 1; if presses % every == 0 { i.keys = 0 } } i }).collect();
+    let inputs: Vec<_> = osm_beatmap::judge::auto_inputs(&bm, 0, 0).into_iter().map(|mut i| { if i.keys != 0 { presses += 1; if presses % every == 0 { i.keys = 0 } } i }).collect();
     let j = osm_beatmap::judge::judge(&bm, 0, &inputs);
     let mut s = Score::from_judged(&j, ranking::map_max_combo(&bm, 0), 0);
     let m = |k: &str| bm.metadata.get(k).cloned().unwrap_or_default();

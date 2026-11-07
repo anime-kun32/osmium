@@ -21,7 +21,7 @@ fn main() {
     let mo = ManiaOpts { relative_speed: rs, hit_position: cfg.hit_position, split, special: cfg.special, seed: 0 };
     let mut s = Session::new(&bm, mods, Opts { mania: Some(mo), ..Opts::default() });
     s.replay = true;
-    for i in mania::judge::auto_inputs(s.mania_notes()) { s.push(i) }
+    for i in mania::judge::auto_inputs(s.mania_notes(), 0) { s.push(i) }
     s.advance_to(t + 1);
     let mut scene = Scene::from_judged(&bm, mods, s.snapshot(&bm, true));
     let lay = layout(&cfg, split, w as f32 / (h as f32 / 480.0));

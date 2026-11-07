@@ -100,7 +100,7 @@ fn mania_auto_is_perfect() {
             let mo = ManiaOpts { relative_speed: 10.0, hit_position: 402, split: false, special: SpecialStyle::None, seed: 7 };
             let mut s = Session::new(&bm, mods, Opts { mania: Some(mo), ..Opts::default() });
             s.replay = true;
-            for i in auto_inputs(s.mania_notes()) { s.push(i) }
+            for i in auto_inputs(s.mania_notes(), 0) { s.push(i) }
             s.advance_to(s.t_end);
             let j = s.snapshot(&bm, false);
             let finals = j.events.iter().filter(|e| e.part == osm_beatmap::judge::Part::Circle);

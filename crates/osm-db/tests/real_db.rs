@@ -18,3 +18,16 @@ fn empty_dbs() {
     assert!(osm_db::parse_collections(&install("collection.db")).unwrap().1.is_empty());
     assert!(osm_db::parse_scores(&install("scores.db")).unwrap().1.is_empty());
 }
+
+/// Patching with every entry kept as it was gives the file back; a change lands on the entry's own bytes.
+#[test]
+fn osu_db_patch_roundtrip() {
+    let b = install("osu!.db");
+    let db = osm_db::parse_osu_db(&b).unwrap();
+    assert_eq!(osm_db::patch_osu_db(&b, &db, |e| Some((e.unplayed, e.mania_scroll_speed)), 0), b);
+    let first = db.beatmaps[0].md5.clone();
+    let out = osm_db::patch_osu_db(&b, &db, |e| (e.md5 != first).then_some((false, 20)), 1);
+    let db2 = osm_db::parse_osu_db(&out).unwrap();
+    assert_eq!((db2.beatmaps.len(), db2.folder_count), (78, db.folder_count - 1));
+    assert!(db2.beatmaps.iter().all(|e| !e.unplayed && e.mania_scroll_speed == 20));
+}

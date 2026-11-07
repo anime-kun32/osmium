@@ -343,8 +343,11 @@ pub struct Opts {
     pub replay_to_end: bool,
     /// play the map as osu!mania (stage layout, scroll speed, seed); None: osu!
     pub mania: Option<ManiaOpts>,
+    /// song ms the play starts at (stable's replay start time; a skin preview starts Auto at the preview point): with Auto, objects
+    /// ending before it are marked hit and never judged, and judging (and drain) begins there
+    pub start: i32,
 }
-impl Default for Opts { fn default() -> Self { Self { version: 20260101, window_height: 480, replay_to_end: false, mania: None } } }
+impl Default for Opts { fn default() -> Self { Self { version: 20260101, window_height: 480, replay_to_end: false, mania: None, start: 0 } } }
 
 /// How a mania play is set up: the relative scroll speed (`mania::relative_speed`) and the skin's hit position set how early notes come
 /// into range; the stage split and special style shape the columns; `seed` drives the Random mod.
@@ -832,7 +835,8 @@ fn calibrate(bm: &Beatmap, s: &Setup, mods: i32) -> (f64, f64, f64) {
 /// Frames with equal times keep their insertion order (a circle's press and release share its start time).
 /// Objects ending before the replay's start time are skipped (and never judged, `Session::new`); the start is 0 for a fresh play
 /// (stable can also turn Auto on mid-play, which osmium has no control for).
-pub fn auto_inputs(bm: &Beatmap, mods: i32) -> Vec<Input> {
+/// `start`: objects ending before it get no frames (stable's replay start time; 0 for a normal play).
+pub fn auto_inputs(bm: &Beatmap, mods: i32, start: i32) -> Vec<Input> {
     let s = setup(bm, mods, Opts::default().window_height);
     if s.objs.is_empty() { return vec![] }
     // (song ms per real ms) and (real ms per song ms)
@@ -863,7 +867,7 @@ pub fn auto_inputs(bm: &Beatmap, mods: i32) -> Vec<Input> {
     let [_, w100, w50] = s.w;
     let mut alt = 0;
     for (i, o) in s.objs.iter().enumerate() {
-        if o.end < 0 { continue }
+        if o.end < start { continue }
         let off = o.stack as f32 * s.radius / 10.0;
         let moves: Vec<_> = o.slider.as_ref().map_or(vec![], |sl| sl.movements().map(|(a, b, t0, t1)| ((a.0 - off, a.1 - off), (b.0 - off, b.1 - off), t0, t1)).collect());
         let end_pos = moves.last().map_or(o.pos, |m| m.1);
@@ -1026,8 +1030,9 @@ impl Session {
         let time_rate = if mods & score::Mods::DOUBLE_TIME != 0 { 1.5 } else if mods & score::Mods::HALF_TIME != 0 { 0.75 } else { 1.0 };
         let (t_end, t_start) = (s.objs.iter().map(|o| o.end).max().unwrap_or(0) + 500, s.objs.first().map_or(0, |o| o.start) - s.preempt - 1);
         let mut s = s;
-        // Auto marks objects that end before the play's start (0) as hit: they are never judged
-        if mods & 0x800 != 0 { for o in s.objs.iter_mut().filter(|o| o.end < 0) { (o.judged, o.head_judged) = (true, true) } }
+        // Auto marks objects that end before the play's start (0, or the replay start time) as hit: they are never judged
+        let start = opts.start.max(0);
+        if mods & 0x800 != 0 { for o in s.objs.iter_mut().filter(|o| o.end < start) { (o.judged, o.head_judged) = (true, true) } }
         let v2 = (mods & score::Mods::SCORE_V2 != 0).then(|| ScoreV2::new(&s.objs, mods));
         let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], gk: (0, 0), c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0,
             v2,
@@ -1039,11 +1044,18 @@ impl Session {
             let mut j = mania::judge::Judge::new(bm, mods, notes, stage.columns, mo.relative_speed, mo.hit_position);
             j.replay_to_end = opts.replay_to_end;
             // Auto marks notes that end before the play's start (0) as hit: they are never judged
-            if mods & 0x800 != 0 { j.skip_before(0) }
+            if mods & 0x800 != 0 { j.skip_before(start) }
             let n = j.notes();
             (session.t_start, session.t_end) = (n.first().map_or(0, |x| x.start) - j.preempt() - 1, n.iter().map(|x| x.end).max().unwrap_or(0) + 500);
             session.t = session.t_start;
-            session.mania = Some(Box::new(ManiaRun { j, t: None, k: 0, keys: 0, load_error }));
+            // a later start: the song jumps there (stable seeks the audio), nothing runs before it
+            let t = (start > session.t_start).then_some(start);
+            session.mania = Some(Box::new(ManiaRun { j, t, k: 0, keys: 0, load_error }));
+        } else if start > session.t_start {
+            (session.t, session.r.hp_t) = (start, start);
+            // no drain before it; the health bar's intro fill takes the jump in one step
+            for d in [&mut session.drain, &mut session.r.drain] { d.retain_mut(|d| { d.0 = d.0.max(start); d.0 < d.1 }) }
+            session.skips.push((session.t_start, start));
         }
         session
     }
@@ -1289,7 +1301,7 @@ mod tests {
     #[test]
     fn perfect_play_is_all_300() {
         let bm = map("100,100,2000,5,0,0:0:0:0:\n300,100,2500,1,0,0:0:0:0:\n100,200,3500,6,0,L|200:200,1,100\n256,192,5000,12,0,6000", "");
-        let j = judge(&bm, 0, &auto_inputs(&bm, 0));
+        let j = judge(&bm, 0, &auto_inputs(&bm, 0, 0));
         let last = j.events.last().unwrap();
         assert_eq!((last.miss, last.n50, last.n100), (0, 0, 0), "{:?}", j.events);
         assert_eq!(last.n300, 4);
@@ -1299,9 +1311,18 @@ mod tests {
     }
 
     #[test]
+    fn auto_from_a_later_start_skips_what_ended_before() {
+        let bm = map("100,100,2000,5,0,0:0:0:0:\n300,100,2500,1,0,0:0:0:0:\n100,200,3500,1,0,0:0:0:0:", "");
+        let j = judge_with(&bm, 0x800, &auto_inputs(&bm, 0x800, 3000), Opts { start: 3000, ..Opts::default() });
+        assert!(j.events.iter().all(|e| e.obj == 2), "{:?}", j.events);
+        assert_eq!(j.events.last().map(|e| (e.n300, e.miss)), Some((1, 0)));
+        assert_eq!(j.hp_at(3000), 200.0);
+    }
+
+    #[test]
     fn auto_frames_as_stable() {
         let bm = map("100,100,2000,5,0,0:0:0:0:\n110,100,2100,1,0,0:0:0:0:", "");
-        let f = auto_inputs(&bm, 0);
+        let f = auto_inputs(&bm, 0, 0);
         let i = |t, x, y, keys| Input { t, x, y, keys };
         assert_eq!(f[..4], [i(-100000, 256.0, 500.0, 0), i(500, 256.0, 500.0, 0), i(1000, 256.0, 192.0, 0), i(1500, 256.0, 192.0, 0)]);
         // eased move in 16.67 ms steps, press + release at the same ms; the close follow-up alternates to M2 without moving frames
@@ -1343,7 +1364,7 @@ mod tests {
     #[test]
     fn break_pauses_drain() {
         let bm = map("100,100,1000,5,0,0:0:0:0:\n300,100,20000,1,0,0:0:0:0:\n100,100,21000,1,0,0:0:0:0:", "2,3000,19000");
-        let j = judge(&bm, 0, &auto_inputs(&bm, 0));
+        let j = judge(&bm, 0, &auto_inputs(&bm, 0, 0));
         // no drain before the first object starts, from the end of the object before the break until the next object starts (format >= 8),
         // then drain again (verified against a real replay's score frames, see NOTES)
         assert_eq!(j.hp_at(500), 200.0);
@@ -1355,13 +1376,13 @@ mod tests {
     fn score_v2_is_a_million_for_a_perfect_play() {
         let bm = map("100,100,2000,5,0,0:0:0:0:\n300,100,2500,1,0,0:0:0:0:\n100,200,3500,6,0,L|200:200,1,100\n256,192,5000,12,0,6000", "");
         let v2 = score::Mods::SCORE_V2;
-        let j = judge(&bm, v2, &auto_inputs(&bm, v2));
+        let j = judge(&bm, v2, &auto_inputs(&bm, v2, 0));
         let last = j.events.last().unwrap();
         // spinner bonus on top of the million
         assert!(last.score >= 1_000_000 && last.score < 1_010_000, "{}", last.score);
-        assert!(judge(&bm, v2 | score::Mods::HARD_ROCK, &auto_inputs(&bm, v2 | score::Mods::HARD_ROCK)).events.last().unwrap().score >= 1_100_000);
+        assert!(judge(&bm, v2 | score::Mods::HARD_ROCK, &auto_inputs(&bm, v2 | score::Mods::HARD_ROCK, 0)).events.last().unwrap().score >= 1_100_000);
         // a slider whose head is a 100 can't be a 300: shift the head click late
-        let mut inp = auto_inputs(&bm, v2);
+        let mut inp = auto_inputs(&bm, v2, 0);
         for i in inp.iter_mut().filter(|i| (3500..3560).contains(&i.t)) { i.t += 60 }
         inp.sort_by_key(|i| i.t);
         let j = judge(&bm, v2, &inp);
@@ -1416,7 +1437,7 @@ mod tests {
     #[test]
     fn display_hp_fills_then_follows() {
         let bm = map("100,100,2000,5,0,0:0:0:0:\n300,100,9000,1,0,0:0:0:0:", "");
-        let j = judge(&bm, 0, &auto_inputs(&bm, 0));
+        let j = judge(&bm, 0, &auto_inputs(&bm, 0, 0));
         assert!(j.hp_display_at(0) < 1.0);
         assert!(j.hp_display_at(1000) > 0.0 && j.hp_display_at(1000) < 200.0);
         assert!((j.hp_display_at(8000) - j.hp_at(8000)).abs() < 3.0);
@@ -1452,7 +1473,7 @@ mod tests {
         // no spinner: a replay's spinner scores on the recorder's 60 Hz frames, recovered from the frame times, which 1 ms frames don't have
         let bm = map("100,100,2000,5,0,0:0:0:0:\n300,100,2500,1,0,0:0:0:0:\n100,200,3500,6,0,L|200:200,1,100", "");
         // dense (1 ms) replay frames so that "no future frame" in live play changes nothing
-        let sparse = auto_inputs(&bm, 0);
+        let sparse = auto_inputs(&bm, 0, 0);
         let (t0, t1) = (sparse[0].t, sparse.last().unwrap().t + 100);
         let dense: Vec<Input> = (t0..t1).map(|t| {
             let i = sparse.partition_point(|f| f.t <= t);

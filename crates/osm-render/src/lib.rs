@@ -186,7 +186,7 @@ fn derive(n: usize, judged: &Judged) -> Derived {
 
 impl Scene {
     /// Perfect play (auto-generated inputs).
-    pub fn new(bm: &Beatmap, mods: i32) -> Self { Self::with_inputs(bm, mods, &judge::auto_inputs(bm, mods)) }
+    pub fn new(bm: &Beatmap, mods: i32) -> Self { Self::with_inputs(bm, mods, &judge::auto_inputs(bm, mods, 0)) }
 
     /// Play driven by recorded inputs (replay frames in absolute song ms).
     pub fn with_inputs(bm: &Beatmap, mods: i32, inputs: &[Input]) -> Self { Self::with_replay(bm, mods, inputs, judge::Opts::default()) }

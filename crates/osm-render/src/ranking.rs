@@ -108,7 +108,7 @@ impl Score {
 
 /// The map's max combo: a perfect play's.
 pub fn map_max_combo(bm: &osm_beatmap::Beatmap, mods: i32) -> i32 {
-    osm_beatmap::judge::judge(bm, mods, &osm_beatmap::judge::auto_inputs(bm, mods)).events.iter().map(|e| e.combo).max().unwrap_or(0)
+    osm_beatmap::judge::judge(bm, mods, &osm_beatmap::judge::auto_inputs(bm, mods, 0)).events.iter().map(|e| e.combo).max().unwrap_or(0)
 }
 
 /// `Enum.GetValues(typeof(Mods))` order (by value, composites included), lowercased for `selection-mod-<name>`.

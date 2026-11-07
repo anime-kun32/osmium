@@ -302,6 +302,80 @@ fn unzip(zip: &Path, dest: &Path, bad: &mut Vec<String>) -> io::Result<()> {
     Ok(())
 }
 
+/// FastZip `CreateZip(zip, dir, recurse: true, "[^z]+$")`, how stable exports a skin: every file under `dir` whose name doesn't end in
+/// 'z' (no .osz inside), deflated, named relative to `dir`, dated with its modification time; no folder entries.
+/// shortcut: stable encodes non-ASCII names in code page 932 (Shift-JIS); here they are UTF-8 with the zip's UTF-8 flag, and there is no
+/// zip64 (archives must stay under 4 GB); port a Shift-JIS table if other tools misread exported names.
+pub fn zip_dir(dir: &Path, zip: &Path) -> io::Result<()> {
+    use std::io::Write;
+    fn walk(d: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
+        let mut es: Vec<_> = fs::read_dir(d)?.flatten().map(|e| e.path()).collect();
+        es.sort();
+        for p in es { if p.is_dir() { walk(&p, out)? } else { out.push(p) } }
+        Ok(())
+    }
+    let mut files = vec![];
+    walk(dir, &mut files)?;
+    files.retain(|f| !f.to_string_lossy().ends_with('z'));
+    let too_big = || io::Error::other("export over 4 GB");
+    let tmp = zip.with_extension("part");
+    let (mut out, mut cd) = (io::BufWriter::new(File::create(&tmp)?), Vec::new());
+    let (mut off, mut n) = (0u64, 0u16);
+    let r = (|| -> io::Result<()> {
+        for f in &files {
+            let data = fs::read(f)?;
+            let name = f.strip_prefix(dir).unwrap_or(f).components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+            let mut e = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+            e.write_all(&data)?;
+            let body = e.finish()?;
+            let mut crc = flate2::Crc::new();
+            crc.update(&data);
+            let (time, date) = dos_time(fs::metadata(f)?.modified().ok());
+            let flags: u16 = if name.is_ascii() { 0 } else { 0x800 };
+            let fields = |v: &mut Vec<u8>| -> io::Result<()> {
+                for x in [flags, 8, time, date] { v.extend(x.to_le_bytes()) }
+                v.extend(crc.sum().to_le_bytes());
+                for x in [body.len(), data.len()] { v.extend(u32::try_from(x).map_err(|_| too_big())?.to_le_bytes()) }
+                v.extend((name.len() as u16).to_le_bytes());
+                v.extend(0u16.to_le_bytes());
+                Ok(())
+            };
+            let mut local = vec![0x50, 0x4b, 3, 4, 20, 0];
+            fields(&mut local)?;
+            local.extend(name.as_bytes());
+            out.write_all(&local)?;
+            out.write_all(&body)?;
+            cd.extend([0x50, 0x4b, 1, 2, 20, 0, 20, 0]);
+            fields(&mut cd)?;
+            cd.extend([0; 10]);
+            cd.extend(u32::try_from(off).map_err(|_| too_big())?.to_le_bytes());
+            cd.extend(name.as_bytes());
+            off += (local.len() + body.len()) as u64;
+            n = n.checked_add(1).ok_or_else(|| io::Error::other("too many files"))?;
+        }
+        out.write_all(&cd)?;
+        let mut end = vec![0x50, 0x4b, 5, 6, 0, 0, 0, 0];
+        for x in [n, n] { end.extend(x.to_le_bytes()) }
+        end.extend((cd.len() as u32).to_le_bytes());
+        end.extend(u32::try_from(off).map_err(|_| too_big())?.to_le_bytes());
+        end.extend([0; 2]);
+        out.write_all(&end)?;
+        out.flush()
+    })();
+    drop(out);
+    r.and_then(|_| fs::rename(&tmp, zip)).inspect_err(|_| { let _ = fs::remove_file(&tmp); })
+}
+
+/// (DOS time, DOS date) of `t` in local time; 1980-01-01 for anything earlier or unknown.
+fn dos_time(t: Option<std::time::SystemTime>) -> (u16, u16) {
+    let secs = t.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as libc::time_t);
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    #[cfg(unix)] unsafe { libc::localtime_r(&secs, &mut tm) };
+    #[cfg(windows)] unsafe { libc::localtime_s(&mut tm, &secs) };
+    if tm.tm_year < 80 { return (0, 0x21) }
+    (((tm.tm_hour << 11) | (tm.tm_min << 5) | (tm.tm_sec / 2)) as u16, (((tm.tm_year - 80) << 9) | ((tm.tm_mon + 1) << 5) | tm.tm_mday) as u16)
+}
+
 /// IBM code page 437
 fn cp437(b: u8) -> char {
     const HIGH: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
@@ -344,6 +418,25 @@ mod tests {
         out.extend([0x50, 0x4b, 5, 6, 0, 0, 0, 0]); out.extend(n16.to_le_bytes()); out.extend(n16.to_le_bytes());
         out.extend(sat32(cd.len() as u64).to_le_bytes()); out.extend(sat32(off).to_le_bytes()); out.extend([0; 2]);
         out
+    }
+
+    #[test]
+    fn exported_skin_reads_back() {
+        let dir = std::env::temp_dir().join(format!("osm-zipdir-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let skin = dir.join("My Skin");
+        fs::create_dir_all(skin.join("sub")).unwrap();
+        fs::write(skin.join("skin.ini"), "[General]\nName: x").unwrap();
+        fs::write(skin.join("sub").join("hit300\u{e9}.png"), vec![7u8; 5000]).unwrap();
+        fs::write(skin.join("old.osz"), b"skipped").unwrap();
+        zip_dir(&skin, &dir.join("My Skin.osk")).unwrap();
+        let mut bad = vec![];
+        unzip(&dir.join("My Skin.osk"), &dir.join("out"), &mut bad).unwrap();
+        assert!(bad.is_empty());
+        assert_eq!(fs::read_to_string(dir.join("out/skin.ini")).unwrap(), "[General]\nName: x");
+        assert_eq!(fs::read(dir.join("out/sub/hit300\u{e9}.png")).unwrap(), vec![7u8; 5000]);
+        assert!(!dir.join("out/old.osz").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

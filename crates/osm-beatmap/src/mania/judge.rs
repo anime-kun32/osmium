@@ -486,7 +486,8 @@ fn net_lower_bound_end(notes: &[Note], x: i32) -> usize {
 
 /// stable's mania Auto replay: per note (start order) the column's key goes down at the start and up 1 ms later (a long note: through
 /// end − 1, toggling the column in every frame already inside the hold). Frames carry physical column bits in `keys`.
-pub fn auto_inputs(notes: &[Note]) -> Vec<Input> {
+/// `start`: notes ending before it get no frames (stable's replay start time; 0 for a normal play).
+pub fn auto_inputs(notes: &[Note], start: i32) -> Vec<Input> {
     let merge = |m: i32, v: i32| if v > 0 { if m & v <= 0 { m | v } else { m & !v } } else if m & -v > 0 { m & !(-v) } else { m };
     let mut frames: Vec<(i32, i32)> = vec![(0, 0)];
     let insert = |frames: &mut Vec<(i32, i32)>, t: i32, v: i32| {
@@ -497,7 +498,7 @@ pub fn auto_inputs(notes: &[Note]) -> Vec<Input> {
             Some(k) => { let m = merge(frames[k].1, v); frames.insert(k + 1, (t, m)) }
         }
     };
-    for n in notes.iter().filter(|n| n.end >= 0) {
+    for n in notes.iter().filter(|n| n.end >= start) {
         let v = 1 << n.column;
         insert(&mut frames, n.start, v);
         if n.is_long() {
@@ -552,7 +553,7 @@ mod tests {
     #[test]
     fn auto_hits_everything_320() {
         let (bm, n, k) = setup("64,192,1000,1,0,0:0:0:0:\n192,192,1000,1,0,0:0:0:0:\n320,192,1200,128,0,2000:0:0:0:0:\n448,192,1500,1,0,0:0:0:0:\n", 0);
-        let inputs = auto_inputs(&n);
+        let inputs = auto_inputs(&n, 0);
         let j = run(&bm, n, k, 0, &inputs, 4000);
         let finals: Vec<i32> = j.events.iter().filter(|e| e.part == Part::Circle).map(|e| e.code).collect();
         assert_eq!(finals, vec![H320; 4]);
@@ -598,7 +599,7 @@ mod tests {
         let mut s = Session::new(&bm, 0, Opts { mania: Some(mo), ..Opts::default() });
         assert!(s.is_mania() && s.mania_notes().len() == 2);
         s.replay = true;
-        for f in auto_inputs(&n) { s.push(f) }
+        for f in auto_inputs(&n, 0) { s.push(f) }
         s.advance_to(s.t_end);
         let j = s.snapshot(&bm, false);
         assert_eq!(j.events.iter().filter(|e| e.part == Part::Circle).map(|e| e.code).collect::<Vec<_>>(), vec![H320, H320]);
@@ -612,7 +613,7 @@ mod tests {
     #[test]
     fn auto_frames_merge_columns() {
         let (_, n, _) = setup("64,192,1000,1,0,0:0:0:0:\n192,192,1000,1,0,0:0:0:0:\n320,192,900,128,0,1500:0:0:0:0:\n", 0);
-        let f: Vec<(i32, i32)> = auto_inputs(&n).iter().map(|i| (i.t, i.keys)).collect();
+        let f: Vec<(i32, i32)> = auto_inputs(&n, 0).iter().map(|i| (i.t, i.keys)).collect();
         assert_eq!(f, vec![(0, 0), (900, 4), (1000, 7), (1001, 4), (1499, 0)]);
     }
 }

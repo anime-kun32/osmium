@@ -23,6 +23,7 @@ pub fn builtin() -> Vec<Resources> {
 pub mod import;
 pub mod osz2;
 pub mod skin;
+pub mod trash;
 use std::{collections::HashMap, fs, io, path::{Path, PathBuf}};
 
 const MAGIC: [u8; 4] = [0xCE, 0xCA, 0xEF, 0xBE];

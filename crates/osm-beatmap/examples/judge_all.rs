@@ -17,10 +17,10 @@ fn main() {
             let mo = ManiaOpts { relative_speed: 10.0, hit_position: 402, split: false, special: osm_beatmap::mania::SpecialStyle::None, seed: 0 };
             let mut s = Session::new(&bm, 0, Opts { mania: Some(mo), ..Opts::default() });
             s.replay = true;
-            for f in osm_beatmap::mania::judge::auto_inputs(s.mania_notes()) { s.push(f) }
+            for f in osm_beatmap::mania::judge::auto_inputs(s.mania_notes(), 0) { s.push(f) }
             s.advance_to(s.t_end);
             s.snapshot(&bm, false)
-        } else { judge(&bm, 0, &auto_inputs(&bm, 0)) };
+        } else { judge(&bm, 0, &auto_inputs(&bm, 0, 0)) };
         let l = j.events.last().unwrap();
         let end = bm.hit_objects.last().unwrap().time;
         println!("m{mode} {:<58} objs {:>4} 300/100/50/x {}/{}/{}/{} combo {:>4} score {:>9} acc {:>6.2} hp@end {:>6.1} fail {:?}", p.file_name().unwrap().to_string_lossy().chars().take(58).collect::<String>(), bm.hit_objects.len(), l.n300, l.n100, l.n50, l.miss, l.combo, l.score, j.accuracy_at(i32::MAX), j.hp_at(end), j.fail);
