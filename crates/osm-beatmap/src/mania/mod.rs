@@ -66,10 +66,13 @@ pub fn keys_with(native: bool, own: usize, mods: i32) -> usize {
 }
 
 /// The key mods a score records: the key mod naming the played key count (Co-op + half above 9), none when it equals the map's own.
-pub fn canonical_key_mods(bm: &Beatmap, mods: i32) -> i32 {
+pub fn canonical_key_mods(bm: &Beatmap, mods: i32) -> i32 { canonical_key_mods_with(is_native(bm), keys_unmodded(bm), mods) }
+
+/// `canonical_key_mods` from a map's kind and own key count.
+pub fn canonical_key_mods_with(native: bool, own: usize, mods: i32) -> i32 {
     let rest = mods & !mods::KEY_MOD;
-    let n = keys(bm, mods);
-    if keys_unmodded(bm) == n { return rest }
+    let n = keys_with(native, own, mods);
+    if own == n { return rest }
     let (n, coop) = if n > 9 { if n % 2 != 0 { return rest } (n / 2, mods::KEY_COOP) } else { (n, 0) };
     rest | coop | mods::KEYS.iter().find(|m| m.1 == n).map_or(0, |m| m.0)
 }

@@ -872,6 +872,91 @@ fn flashlight_value(f: StrainPeaks, objects: usize) -> f64 {
     sum * (0.7 + 0.1 * (n / 200.0).min(1.0) + if objects > 200 { 0.2 * ((n - 200.0) / 200.0).min(1.0) } else { 0.0 })
 }
 
+// ---- osu!mania ---------------------------------------------------------------------------------------------------------
+
+/// The mods osu!mania ratings depend on: EZ HR DT HT and (converts) the key mods.
+pub const MANIA_MODS: i32 = EASY | HARD_ROCK | DOUBLE_TIME | HALF_TIME | crate::mania::mods::KEY_MOD;
+
+/// osu!mania star rating of `bm` (read with Hard Rock's flip when `mods` has it) for `mods`: one strain per note (each column's own,
+/// decaying 0.125 per second, and an overall one, 0.3 per second, both raised by holds overlapping the note), 400 ms section peaks
+/// weighted 0.9ⁿ, × 0.018. Notes come from the converter on the plain stage (no split, no special column).
+pub fn mania(bm: &Beatmap, mods: i32) -> f64 {
+    use crate::mania::{keys, notes, SpecialStyle, Stage};
+    let rate = if mods & DOUBLE_TIME != 0 { 1.5 } else if mods & HALF_TIME != 0 { 0.75 } else { 1.0 };
+    let n = keys(bm, mods);
+    let stage = Stage::new(n, false, SpecialStyle::None);
+    let Ok(notes) = notes(bm, &stage, &(0..n).collect::<Vec<_>>()) else { return 0.0 };
+    // per difficulty object: (start, end, column, delta, column strain time, previous object per column)
+    struct D { start: f64, end: f64, col: usize, delta: f64, col_time: f64, prev: Vec<Option<usize>> }
+    let mut d: Vec<D> = Vec::with_capacity(notes.len());
+    let mut last_in_col: Vec<Option<usize>> = vec![None; n];
+    for j in 1..notes.len() {
+        let (o, p) = (&notes[j], &notes[j - 1]);
+        let start = o.start as f64 / rate;
+        let col_time = last_in_col[o.column].map_or(start, |k| start - d[k].start);
+        let prev = match d.last() { Some(l) => { let mut v = l.prev.clone(); v[l.col] = Some(d.len() - 1); v } None => vec![None; n] };
+        d.push(D { start, end: o.end as f64 / rate, col: o.column, delta: (o.start - p.start) as f64 / rate, col_time, prev });
+        last_in_col[o.column] = Some(d.len() - 1);
+    }
+    let bigger = |a: f64, b: f64| a - 1.0 > b;
+    let decay = |v: f64, dt: f64, base: f64| v * base.powf(dt / 1000.0);
+    let (mut individual, mut ind, mut overall, mut current) = (vec![0.0f64; n], 0.0f64, 1.0f64, 0.0f64);
+    let (mut peaks, mut peak, mut section_end) = (vec![], 0.0f64, 0.0f64);
+    for i in 0..d.len() {
+        let c = &d[i];
+        if i == 0 { section_end = (c.start / 400.0).ceil() * 400.0 }
+        while c.start > section_end {
+            peaks.push(peak);
+            let since = section_end - d[i - 1].start;
+            peak = decay(ind, since, 0.125) + decay(overall, since, 0.3);
+            section_end += 400.0;
+        }
+        // a hold in another column ending after this note (and started before it) makes it 1.25× harder
+        let prevs = c.prev.iter().flatten().map(|&k| &d[k]);
+        let held = prevs.clone().any(|p| bigger(p.end, c.end) && bigger(c.start, p.start));
+        individual[c.col] = decay(individual[c.col], c.col_time, 0.125) + 2.0 * if held { 1.25 } else { 1.0 };
+        ind = if c.delta <= 1.0 { ind.max(individual[c.col]) } else { individual[c.col] };
+        let (mut overlap, mut hold_factor, mut closest) = (false, 1.0, (c.end - c.start).abs());
+        for p in prevs {
+            overlap |= bigger(p.end, c.start) && bigger(c.end, p.end) && bigger(c.start, p.start);
+            if bigger(p.end, c.end) && bigger(c.start, p.start) { hold_factor = 1.25 }
+            closest = closest.min((c.end - p.end).abs());
+        }
+        let addition = if overlap { logistic(closest, 30.0, 0.27, 1.0) } else { 0.0 };
+        overall = decay(overall, c.delta, 0.3) + (1.0 + addition) * hold_factor;
+        // the decay base is 1: the skill's own strain is just this note's value
+        current += ind + overall - current;
+        peak = peak.max(current);
+    }
+    peaks.push(peak);
+    let mut v: Vec<f64> = peaks.into_iter().filter(|&p| p > 0.0).collect();
+    v.sort_by(|a, b| net_cmp(*b, *a));
+    let (mut sum, mut w) = (0.0, 1.0);
+    for p in v { sum += p * w; w *= 0.9 }
+    sum * 0.018
+}
+
+/// The mod combinations stable rates a mania map for: every subset of DT HT EZ HR (no DT+HT, no EZ+HR), and for a convert each with
+/// one key mod K4-K9 alone or with Co-op.
+pub fn mania_mod_combinations(native: bool) -> Vec<i32> {
+    let base = [DOUBLE_TIME, HALF_TIME, EASY, HARD_ROCK];
+    let subsets: Vec<i32> = (0..1 << base.len()).map(|bits: i32| base.iter().enumerate().filter(|(i, _)| bits >> i & 1 != 0).fold(0, |m, (_, &b)| m | b))
+        .filter(|m| m & (DOUBLE_TIME | HALF_TIME) != DOUBLE_TIME | HALF_TIME && m & (EASY | HARD_ROCK) != EASY | HARD_ROCK).collect();
+    if native { return subsets }
+    use crate::mania::mods::*;
+    let keys = [0, KEY4, KEY4 | KEY_COOP, KEY5, KEY5 | KEY_COOP, KEY6, KEY6 | KEY_COOP, KEY7, KEY7 | KEY_COOP, KEY8, KEY8 | KEY_COOP, KEY9, KEY9 | KEY_COOP];
+    subsets.iter().flat_map(|&m| keys.iter().map(move |&k| m | k)).collect()
+}
+
+/// Every mania rating stable stores for the map: (mods, stars) per `mania_mod_combinations`.
+pub fn mania_all(text: &str) -> Vec<(i32, f32)> {
+    let (plain, flipped) = (crate::parse(text), crate::parse_mods(text, true));
+    mania_mod_combinations(crate::mania::is_native(&plain)).into_iter().map(|m| (m, mania(if m & HARD_ROCK != 0 { &flipped } else { &plain }, m) as f32)).collect()
+}
+
+/// `mania` of `.osu` text.
+pub fn mania_from_text(text: &str, mods: i32) -> f64 { mania(&crate::parse_mods(text, mods & HARD_ROCK != 0), mods) }
+
 // ---- math helpers (stable's) ---------------------------------------------------------------------------------------
 
 trait Radians { fn to_radians_net(self) -> f64; }

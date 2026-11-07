@@ -130,13 +130,14 @@ pub fn rescan(inst: &Path, sort: &str, old: Vec<Vec<Diff>>, changed: Option<&[Pa
     sets
 }
 
-/// Group modes (cfg `TreeSortMode`) in the Group list's order (By Key Count is only offered in
-/// osu!mania, which the port can't switch to). Stable writes No Grouping (`Search`) as "Show_All".
+/// Group modes (cfg `TreeSortMode`) in the Group list's order (By Key Count, `MANIA_KEYS`, follows By Difficulty in osu!mania only).
+/// Stable writes No Grouping (`Search`) as "Show_All".
 const GROUPS: [(&str, &str); 15] = [("Show_All", "SongSelection_NoGrouping"), ("Artist", "SongSelection_ByArtist"), ("BPM", "SongSelection_ByBPM"),
     ("Creator", "SongSelection_ByCreator"), ("Date", "SongSelection_ByDateAdded"), ("Difficulty", "SongSelection_ByDifficulty"),
     ("Length", "SongSelection_ByLength"), ("Mode", "SongSelection_ByMode"), ("Rank", "SongSelection_ByRankAchieved"), ("Title", "SongSelection_ByTitle"),
     ("Collection", "SongSelection_Collections"), ("Online_Favourites", "SongSelection_Favourites"), ("My_Maps", "SongSelection_MyMaps"),
     ("RankedStatus", "SongSelection_RankedStatus"), ("Last_Played", "SongSelection_RecentlyPlayed")];
+const MANIA_KEYS: (&str, &str) = ("Mania_Keys", "SongSelection_ByKeyCount");
 /// Sort modes (cfg `TreeSortMode2`), the Sort list.
 /// Ranking types (cfg `RankType`) in the ranking list's order, and whether the option needs supporter
 /// (Country, Selected Mods, Friends: (30,30,30) rows without a hover effect when not a supporter, which offline always holds)
@@ -230,10 +231,26 @@ impl Diff {
 }
 
 /// Difficulty-affecting mods for a map of `mode`: osu! EZ HD HR DT HT FL; taiko, catch, mania EZ HR DT HT.
-/// shortcut: mania's key mods are dropped (they can only be picked in mania mode, which the port can't switch to; NOTES "Deferred").
 pub(crate) fn diff_mods(mods: i32, mode: i32) -> i32 {
     use crate::modselect::{DT, EZ, FL, HD, HR, HT};
     mods & if mode == 0 { EZ | HD | HR | DT | HT | FL } else { EZ | HR | DT | HT }
+}
+
+impl Diff {
+    /// A mania map's own key count, or the converter's for an osu! map.
+    pub fn mania_keys(&self) -> usize {
+        if self.mode == 3 { self.cs.round_ties_even() as usize } else { osm_beatmap::mania::convert_keys_from((self.sliders + self.spinners) as i32, (self.circles + self.sliders + self.spinners) as i32, self.cs as f32, self.od as f32) }
+    }
+    /// The key count played with `mods`.
+    pub fn mania_keys_with(&self, mods: i32) -> usize { osm_beatmap::mania::keys_with(self.mode == 3, self.mania_keys(), mods) }
+    /// The mods its rating table is keyed by (stable's `MaskRelevantMods`): mania adds the key mod of the key count played (none at the map's
+    /// own count; Co-op only shows as the doubled count's key mod, K1-K3 and Co-op are masked away).
+    fn rating_mods(&self, mods: i32) -> i32 {
+        if self.app_mode != 3 { return diff_mods(mods, self.app_mode) }
+        use osm_beatmap::mania::mods::*;
+        use crate::modselect::{DT, EZ, HR, HT};
+        osm_beatmap::mania::canonical_key_mods_with(self.mode == 3, self.mania_keys(), mods) & (EZ | HR | DT | HT | KEY4 | KEY5 | KEY6 | KEY7 | KEY8 | KEY9)
+    }
 }
 
 /// |star rating| of the map with the current mods (its own mode's table in osu!.db).
@@ -249,7 +266,7 @@ pub fn last_added(before: &std::collections::HashSet<PathBuf>, sets: &[Vec<Diff>
 }
 
 fn mod_stars(d: &Diff, mods: i32) -> f64 {
-    let m = diff_mods(mods, d.app_mode);
+    let m = d.rating_mods(mods);
     d.mod_stars.iter().find(|s| s.0 == m).map(|s| s.1.abs()).or(d.stars).unwrap_or(0.0)
 }
 
@@ -273,6 +290,7 @@ const TICKS_UNIX: i64 = 621_355_968_000_000_000;
 /// the whole library, `list` is star-filtered); `now`: .NET ticks.
 /// `mods`: the current mods (star ratings; stable regroups only on a rebuild, not when the mods change).
 /// Favourites is empty: online only (NOTES "Deferred").
+#[allow(clippy::too_many_arguments)]
 fn group_maps<'a>(mode: &str, list: Vec<&'a Diff>, every: &[&'a Diff], l: &dyn Fn(&str) -> String, collections: &[(String, Vec<String>)], user: &str, now: i64, mods: i32) -> Vec<(Option<String>, Vec<&'a Diff>)> {
     let pick = |f: &dyn Fn(&Diff) -> bool| list.iter().copied().filter(|d| f(d)).collect::<Vec<_>>();
     let stars = |d: &Diff| mod_stars(d, mods);
@@ -325,6 +343,8 @@ fn group_maps<'a>(mode: &str, list: Vec<&'a Diff>, every: &[&'a Diff], l: &dyn F
         }
         "RankedStatus" => for (k, f) in [("MapStatus_Ranked", &[4u8, 5][..]), ("MapStatus_Qualified", &[6]), ("MapStatus_Pending", &[2]), ("MapStatus_NotSubmitted", &[1]),
             ("MapStatus_Unknown", &[0]), ("MapStatus_Loved", &[7])] { g.push((l(k), pick(&|d| f.contains(&d.status)))) },
+        // osu! and mania maps by the key count they play with the current mods, 1 to 18
+        "Mania_Keys" => for n in 1..=18 { g.push((fmt("BeatmapTreeManager_Keys", n as i64), pick(&|d| (d.mode == 0 || d.mode == 3) && d.mania_keys_with(mods) == n))) },
         "Mode" => for (m, n) in ["osu!", "osu!taiko", "osu!catch", "osu!mania"].into_iter().enumerate() { g.push((n.into(), pick(&|d| d.mode == m as i32))) },
         // collection.db order (stable keeps them in a SortedDictionary); a collection's maps in its own order, missing ones skipped
         "Collection" => {
@@ -606,6 +626,10 @@ impl SongSelect {
         if self.group == "Search" { self.group = "Show_All".into() }
         let m = self.play_mode;
         self.all.iter_mut().flatten().for_each(|d| d.set_play_mode(m));
+        // the library walk looks for maps to rate again, in the new mode
+        self.calc_next = 0;
+        // By Key Count is mania's only: back to No Grouping
+        if m != 3 && self.group == MANIA_KEYS.0 { self.group = GROUPS[0].0.into(); (self.panels, self.slide) = (HashMap::new(), now) }
         self.rebuild(now);
         if let Some(at) = want.and_then(|p| self.locate(p, None)) {
             self.sel = at;
@@ -676,8 +700,7 @@ impl SongSelect {
 
     /// Group / tab picked: grouping by artist, creator, date, difficulty, length or title sorts by it too;
     /// the carousel is rebuilt with every group closed and its panels slide in anew.
-    fn set_group(&mut self, now: f64, i: usize) {
-        let g = GROUPS[i].0;
+    fn set_group(&mut self, now: f64, g: &str) {
         if self.group == g { return }
         self.group = g.into();
         if matches!(g, "Artist" | "Creator" | "Date" | "Difficulty" | "Length" | "Title") { self.sort = g.into() }
@@ -1179,7 +1202,7 @@ impl SongSelect {
             if self.drop.is_some() {
                 if let Some(k) = opt { self.drop_press = Some((k, m)) } else { self.close_drop(now) }
             } else if let Some(k) = over_ui {
-                if k < 5 { sounds.push("click-short-confirm"); self.set_group(now, TABS[k]) } else { (self.drop, self.drop_close) = (Some((k - 5, now)), None); sounds.push("select-expand") }
+                if k < 5 { sounds.push("click-short-confirm"); self.set_group(now, GROUPS[TABS[k]].0) } else { (self.drop, self.drop_close) = (Some((k - 5, now)), None); sounds.push("select-expand") }
             }
         }
         if released & 3 != 0 {
@@ -1187,7 +1210,7 @@ impl SongSelect {
                 if opt == Some(k) && (m.0 - p.0).hypot(m.1 - p.1) < 10.0 {
                     sounds.push("click-short-confirm");
                     self.close_drop(now);
-                    match j { 0 => self.set_group(now, k), 1 => self.set_sort(now, k), _ => self.set_rank(now, k) }
+                    match j { 0 => { let g = self.drop_items(0)[k].0; self.set_group(now, g) } 1 => self.set_sort(now, k), _ => self.set_rank(now, k) }
                 }
             }
         }
@@ -1360,10 +1383,11 @@ impl SongSelect {
     /// entry (or a negative one).
     fn rate_maps(&mut self, h: u32) {
         let finished = self.calc.finished();
-        for (path, ratings) in &finished {
+        for (path, mode, ratings) in &finished {
+            let m = (*mode).clamp(0, 3) as usize;
             for d in self.all.iter_mut().chain(self.sets.iter_mut()).flatten().filter(|d| &d.path == path) {
-                d.stars_by[0] = ratings.iter().find(|r| r.0 == 0).map(|r| r.1);
-                d.mod_stars_by[0] = ratings.clone();
+                d.stars_by[m] = ratings.iter().find(|r| r.0 == 0).map(|r| r.1);
+                d.mod_stars_by[m] = ratings.clone();
                 d.set_play_mode(self.play_mode);
             }
         }
@@ -1371,17 +1395,17 @@ impl SongSelect {
             let n = self.calc.waiting.len();
             self.calc_text = (n > 0).then(|| format!("Difficulty calculation in progress ({n} beatmaps remaining)"));
         }
-        // shortcut: osu! ratings only, other modes' calculators aren't ported (NOTES "Deferred")
-        let needs = |d: &Diff| d.app_mode == 0 && d.stars.is_none_or(|s| s < 0.0);
-        let selected: Vec<PathBuf> = self.sets.get(self.sel.0).into_iter().flatten().filter(|d| needs(d)).map(|d| d.path.clone()).collect();
-        for p in selected { self.schedule(p, crate::starcalc::HIGH, h) }
+        // shortcut: osu! and mania ratings only, the taiko / catch calculators aren't ported
+        let needs = |d: &Diff| (d.app_mode == 0 || d.app_mode == 3) && d.stars.is_none_or(|s| s < 0.0);
+        let selected: Vec<(PathBuf, i32)> = self.sets.get(self.sel.0).into_iter().flatten().filter(|d| needs(d)).map(|d| (d.path.clone(), d.app_mode)).collect();
+        for (p, m) in selected { self.schedule(p, crate::starcalc::HIGH, h, m) }
         let total: usize = self.all.iter().map(Vec::len).sum();
         while self.calc_next < total {
             let d = self.all.iter().flatten().nth(self.calc_next).unwrap();
             self.calc_next += 1;
             if needs(d) {
-                let p = d.path.clone();
-                self.schedule(p, crate::starcalc::LOW, h);
+                let (p, m) = (d.path.clone(), d.app_mode);
+                self.schedule(p, crate::starcalc::LOW, h, m);
                 if self.calc.waiting.len() > 50 && !self.calc_noted {
                     // stable's one-argument notification: dark red, 100 ms per character
                     let t = "Beatmap difficulty calculation is running in the background. Performance at song select may be lower than usual.";
@@ -1397,8 +1421,8 @@ impl SongSelect {
         }
     }
 
-    fn schedule(&mut self, map: PathBuf, priority: u8, h: u32) {
-        if self.calc.schedule(map, priority, h) && self.calc_text.is_none() { self.calc_text = Some("Difficulty calculation in progress...".into()) }
+    fn schedule(&mut self, map: PathBuf, priority: u8, h: u32, mode: i32) {
+        if self.calc.schedule(map, priority, h, mode) && self.calc_text.is_none() { self.calc_text = Some("Difficulty calculation in progress...".into()) }
     }
 
     fn text_img(&mut self, face: Face, s: &str, px: f32) -> Option<Arc<Image>> { self.text_img_sh(face, s, px, false) }
@@ -1651,7 +1675,9 @@ impl SongSelect {
         let a = if selected { 220.0 } else { 240.0 } / 255.0;
         put(cv, &self.tex.panel, x, y, (0.0, 0.5), 1.0, col, a * fade, r);
         let d = &self.sets[k.0][k.1.unwrap_or_else(|| self.first_shown(k.0))];
-        let (thumb, title, by, version, stars, grade, mode, set_id) = (d.thumb.clone(), d.title.clone(), format!("{} // {}", d.artist, d.creator), d.version.clone(), d.stars, d.grade, d.mode, d.ids[1]);
+        // mania (a mania map, or an osu! map while playing mania) adds the key count with the mods, "↓" for OD 4 and below
+        let version = if d.mode == 3 || d.mode == 0 && self.play_mode == 3 { format!("{} ({}K{})", d.version, d.mania_keys_with(self.mods), if d.od.round_ties_even() <= 4.0 { "↓" } else { "" }) } else { d.version.clone() };
+        let (thumb, title, by, stars, grade, mode, set_id) = (d.thumb.clone(), d.title.clone(), format!("{} // {}", d.artist, d.creator), d.stars, d.grade, d.mode, d.ids[1]);
         let num2 = if self.thumbs && thumb.is_some() { 75.0 } else { 5.0 };
         // thumbnail = stable's web sprite (its texture getter): loaded only once drawn for 500 ms (draws < 200 ms apart add
         // up, a longer gap restarts), so scrolling past panels loads nothing; a missing file is downloaded first (once) and loaded when
@@ -1791,7 +1817,7 @@ impl SongSelect {
         let r = cv.h as f32 / 480.0;
         let boxes = self.drop_boxes(vw, cv.h as f32);
         let name = |list: &[(&str, &'static str)], v: &str| list.iter().find(|e| e.0 == v).map_or(list[0].1, |e| e.1);
-        let (group, sort, rank) = (name(&GROUPS, &self.group), name(&SORTS, &self.sort), name(&RANKS.map(|r| (r.0, r.1)), &self.rank));
+        let (group, sort, rank) = (name(&self.drop_items(0), &self.group), name(&SORTS, &self.sort), name(&RANKS.map(|r| (r.0, r.1)), &self.rank));
         let items = [("SongSelection_Group", GROUP_BLUE, group, 13.0, GROUP_BLUE.map(|c| c / 1.2), 1.0),
             ("SongSelection_Sort", SORT_GREEN, sort, 13.0, SORT_GREEN.map(|c| c / 1.2), 1.0),
             ("", [187.0, 17.0, 119.0], rank, 14.0, [31.0, 184.0, 255.0], 180.0 / 255.0)];
@@ -1821,9 +1847,12 @@ impl SongSelect {
         }
     }
 
-    /// (value, label) of list `j`: 0 Group, 1 Sort, 2 ranking
-    fn drop_items(j: usize) -> Vec<(&'static str, &'static str)> {
-        match j { 0 => GROUPS.to_vec(), 1 => SORTS.to_vec(), _ => RANKS.iter().map(|r| (r.0, r.1)).collect() }
+    /// (value, label) of list `j`: 0 Group (By Key Count after By Difficulty in mania), 1 Sort, 2 ranking
+    fn drop_items(&self, j: usize) -> Vec<(&'static str, &'static str)> {
+        match j {
+            0 => { let mut v = GROUPS.to_vec(); if self.play_mode == 3 { v.insert(6, MANIA_KEYS) } v }
+            1 => SORTS.to_vec(), _ => RANKS.iter().map(|r| (r.0, r.1)).collect(),
+        }
     }
     /// a supporter-only ranking row: no hover effect (400)
     fn drop_off(&self, j: usize, k: usize) -> bool { j == 2 && RANKS[k].2 }
@@ -1850,7 +1879,7 @@ impl SongSelect {
     /// the option of list `j` under virtual `m` (the later row wins the 0.5 overlap)
     fn drop_option_at(&mut self, j: usize, m: (f32, f32), now: f64, vw: f32, h: f32) -> Option<usize> {
         let (x0, y0, bw) = self.drop_boxes(vw, h)[j];
-        let n = Self::drop_items(j).len();
+        let n = self.drop_items(j).len();
         if m.0 < x0 || m.0 > x0 + bw + 2.0 { return None }
         (0..n).rev().find(|&k| self.drop_row(j, k, n, now).is_some_and(|(oy, _)| m.1 >= y0 + oy && m.1 < y0 + oy + 17.0))
     }
@@ -1867,7 +1896,7 @@ impl SongSelect {
         let Some(j) = self.drop.map(|d| d.0).or(self.drop_close.map(|c| c.0)) else { return };
         let r = cv.h as f32 / 480.0;
         let (x0, y0, bw) = self.drop_boxes(vw, cv.h as f32)[j];
-        let items = Self::drop_items(j);
+        let items = self.drop_items(j);
         let col = [GROUP_BLUE, SORT_GREEN, [187.0, 17.0, 119.0]][j];
         let cur = [&self.group, &self.sort, &self.rank][j].clone();
         let hov = if self.drop.is_some() { self.drop_hov } else { None };
@@ -1931,10 +1960,11 @@ impl SongSelect {
         let l3 = format!("Length: {min:02}:{sec:02} BPM: {bpm} Objects: {}", d.circles + d.sliders + d.spinners);
         let l4 = format!("Circles: {} Sliders: {} Spinners: {}", d.circles, d.sliders, d.spinners);
         let f = |v: f64| { let s = format!("{:.2}", (v * 100.0).round() / 100.0); s.trim_end_matches('0').trim_end_matches('.').to_string() };
-        let mut l5 = if d.app_mode == 3 { format!("Keys:{} ", d.cs.round()) } else if d.app_mode == 1 { String::new() } else { format!("CS:{} AR:{}{arrow} ", f(adj(d.cs, 1.3)), f(adj(d.ar, 1.4))) };
+        let mut l5 = if d.app_mode == 3 { format!("Keys:{} ", d.mania_keys_with(mods)) } else if d.app_mode == 1 { String::new() } else { format!("CS:{} AR:{}{arrow} ", f(adj(d.cs, 1.3)), f(adj(d.ar, 1.4))) };
         l5 += &format!("OD:{}{arrow} HP:{}{arrow} ", f(adj(d.od, 1.4)), f(adj(d.hp, 1.4)));
-        let dm = diff_mods(mods, d.app_mode);
-        if let Some(s) = d.mod_stars.iter().find(|s| s.0 == dm).map(|s| s.1).or(d.stars) { l5 += &format!("Star Rating: {}★", f(s)) }
+        let dm = d.rating_mods(mods);
+        // the rating is floored to 2 decimals (stable's FloorToDecimalPlaces), then shown "0.##"
+        if let Some(s) = d.mod_stars.iter().find(|s| s.0 == dm).map(|s| s.1).or(d.stars).filter(|&s| s >= 0.0) { l5 += &format!("Star Rating: {}★", f((s * 100.0).floor() / 100.0)) }
         let status = match d.status { 4 => 0, 5 | 6 => 1, 7 => 2, _ => 3 };
         if let Some(sp) = self.tex.status[status].clone() { put(cv, &sp, 12.0, 12.0, (0.5, 0.5), 1.0, WHITE, 1.0, r) }
         let a = [fade(0.0, 400.0), fade(100.0, 500.0), fade(200.0, 600.0), fade(200.0, 700.0), fade(300.0, 800.0)];
@@ -2810,7 +2840,7 @@ mod tests {
         s.collections = vec![("faves".into(), vec!["m".into()])];
         s.edit_selected(|d| d.md5 = "m".into());
         s.all[0][0].md5 = "m".into();
-        s.set_group(s.prev_t, 10);
+        s.set_group(s.prev_t, GROUPS[10].0);
         for _ in 0..60 { step(&mut s, (0.0, 0.0), 0); }
         let p = s.panels[&(HEAD, 0)];
         let at = (p.x + 30.0, p.y - s.scroll as f32);
@@ -2831,7 +2861,7 @@ mod tests {
         let mut s = SongSelect::new(all, &skin, &b, 0).unwrap();
         let mut snd = vec![];
         // By Difficulty (also sorts by difficulty): "2 Stars" = [a/easy, b/x], "5 Stars" = [a/hard]; all closed, a/easy still selected
-        s.set_group(0.0, 5);
+        s.set_group(0.0, GROUPS[5].0);
         assert_eq!((s.sort.as_str(), s.groups.len(), s.rows()), ("Difficulty", 2, vec![(HEAD, None), (HEAD + 1, None)]));
         assert_eq!(s.selected().unwrap().path, PathBuf::from("/s/a/easy.osu"));
         assert_eq!(s.base_colour((HEAD, None)), HEAD_SEL);
@@ -2854,7 +2884,7 @@ mod tests {
         s.update(16.0, (0.0, 0.0), 0, 0.0, &['\n'], (1280, 720), false);
         assert!(s.is_open(1));
         // back to No Grouping (the sort stays Title): no headers
-        s.set_group(32.0, 0);
+        s.set_group(32.0, GROUPS[0].0);
         assert_eq!((s.groups.len(), s.rows()), (0, vec![(0, None), (1, Some(0))]));
         // by difficulty the folder splits into runs a/easy, b/x, a/hard
         s.set_sort(48.0, 4);
