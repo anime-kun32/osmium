@@ -16,9 +16,12 @@ pub struct SkinIni {
     sections: HashMap<String, HashMap<String, String>>,
     /// `Version`: 1.0 when skin.ini has none; 2.7 ("latest") for the default skin and skins without a skin.ini
     pub version: f64,
+    /// `[Mania]` sections in order: (Keys, key -> value), first occurrence wins; a section only counts from its `Keys:` line on
+    /// (the lines before it are kept with it)
+    pub mania: Vec<(usize, HashMap<String, String>)>,
 }
 
-impl Default for SkinIni { fn default() -> Self { Self { sections: HashMap::new(), version: 2.7 } } }
+impl Default for SkinIni { fn default() -> Self { Self { sections: HashMap::new(), version: 2.7, mania: vec![] } } }
 
 impl SkinIni {
     /// The skin folder's `skin.ini`; `None` (Default skin) or a folder without one gives the defaults at version 2.7.
@@ -30,18 +33,34 @@ impl SkinIni {
     pub fn parse(text: &str) -> Self {
         let mut sections: HashMap<String, HashMap<String, String>> = HashMap::new();
         let mut cur = "General".to_string();
+        let mut mania: Vec<(usize, HashMap<String, String>)> = vec![];
+        // a [Mania] section's lines until its `Keys:` line
+        let mut pending: Option<HashMap<String, String>> = None;
         for line in text.lines() {
             if let Some(rest) = line.strip_prefix('[') {
                 cur = rest.find(']').map_or(rest.trim_start_matches('['), |i| &rest[..i]).to_string();
+                pending = (cur == "Mania").then(HashMap::new);
                 continue;
             }
             let mut l = line.trim();
             match l.find("//") { Some(0) => continue, Some(i) => l = l[..i].trim(), None => {} }
             let mut parts = l.split(':');
             let (Some(k), Some(v)) = (parts.next(), parts.next()) else { continue };
-            sections.entry(cur.clone()).or_default().entry(k.trim().to_string()).or_insert_with(|| v.trim().to_string());
+            let (k, v) = (k.trim().to_string(), v.trim().to_string());
+            if cur == "Mania" {
+                if let Some(p) = pending.as_mut() {
+                    p.entry(k).or_insert(v);
+                    if let Some(n) = p.get("Keys") {
+                        // an unreadable or out-of-range count (0..18) becomes 0
+                        let n = n.parse::<i32>().ok().filter(|n| (0..=18).contains(n)).unwrap_or(0) as usize;
+                        mania.push((n, pending.take().unwrap()));
+                    }
+                } else if let Some(m) = mania.last_mut() { m.1.entry(k).or_insert(v); }
+                continue;
+            }
+            sections.entry(cur.clone()).or_default().entry(k).or_insert(v);
         }
-        let mut ini = Self { sections, version: 1.0 };
+        let mut ini = Self { sections, version: 1.0, mania };
         if let Some(v) = ini.get("General", "Version") { ini.version = if v == "latest" { 2.7 } else { v.parse().unwrap_or(1.0) } }
         ini
     }
@@ -78,6 +97,9 @@ impl SkinIni {
 
     /// New-style skin check for this skin (the install check aside): Version > 1.
     pub fn new_style(&self) -> bool { self.version > 1.0 }
+
+    /// The first `[Mania]` section for `keys` keys.
+    pub fn mania(&self, keys: usize) -> Option<&HashMap<String, String>> { self.mania.iter().find(|m| m.0 == keys).map(|m| &m.1) }
 }
 
 /// `r,g,b[,a]` with `Convert.ToInt32` then a byte cast (wraps).
@@ -116,5 +138,10 @@ mod tests {
         assert!(!l.new_style() && !l.bool("CursorExpand", true));
         std::fs::remove_dir_all(d).unwrap();
         assert_eq!(SkinIni::default().combo_colours().len(), 4);
+        // [Mania] sections per key count, from their Keys line on (with the lines before it)
+        let m = SkinIni::parse("[Mania]\nColumnStart: 100\nKeys: 4\nHitPosition: 400\nHitPosition: 300\n[Mania]\nKeys: 7\nColumnWidth: 40,40\n[General]\nName: x\n[Mania]\nKeys: 99\n");
+        assert_eq!((m.mania(4).unwrap()["ColumnStart"].as_str(), m.mania(4).unwrap()["HitPosition"].as_str()), ("100", "400"));
+        assert_eq!(m.mania(7).unwrap()["ColumnWidth"], "40,40");
+        assert!(m.mania(0).is_some() && m.mania(5).is_none() && m.get("General", "Name") == Some("x"));
     }
 }

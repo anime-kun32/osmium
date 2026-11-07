@@ -96,6 +96,25 @@ pub fn combo_bursts(combos: impl IntoIterator<Item = (i32, i32)>, spinners: &[(i
     out
 }
 
+/// `combo_bursts` for osu!mania, whose milestone is 100 combo past the hundred of its last burst (reset by a combo break): a burst records
+/// the combo and moves that mark to the combo rounded down to its hundred.
+pub fn combo_bursts_mania(combos: impl IntoIterator<Item = (i32, i32)>, time_rate: f64) -> Vec<(i32, i32)> {
+    let (mut last, mut mark, mut combo, mut pending, mut out) = (0, 0, 0, None::<i32>, vec![]);
+    let mut countdown = (0, 0);
+    let shown = |combo: i32, f: i32, (t0, from): (i32, i32)| if combo > 0 { combo } else { (from - ((f - t0) as f64 / (FRAME * time_rate)).floor() as i32).max(0) };
+    for (t, c) in combos.into_iter().chain([(i32::MAX, -1)]) {
+        if let Some(p) = pending {
+            if p < t { if shown(combo, p, countdown) >= 29 { out.push((p, combo)); last = combo; mark = combo - combo % 100; pending = None } else { pending = Some(t) } }
+        }
+        if c < 0 { break }
+        if c == 0 && combo > 0 { countdown = (t, combo); mark = 0 }
+        combo = c;
+        if c == 0 { last = 0 }
+        if c - mark >= 100 && last < c && pending.is_none() { pending = Some(t) }
+    }
+    out
+}
+
 /// The combo after each game update (stable's draw sees only that): the last event of each update.
 pub fn update_combos(events: &[Event]) -> impl Iterator<Item = (i32, i32)> + '_ {
     events.iter().enumerate().filter(|(i, e)| events.get(i + 1).map_or(true, |n| n.update != e.update)).map(|(_, e)| (e.t, e.combo))

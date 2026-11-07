@@ -13,9 +13,12 @@ use osm_beatmap::Beatmap;
 
 /// Song time the play starts at: −max(AudioLeadIn, −storyboard earliest command (≤ 0), max(1800, preempt) − first object)
 /// (mania: 1800, not the preempt).
-pub fn song_start(bm: &Beatmap, preempt: i32, sb_earliest: i32) -> i32 {
+pub fn song_start(bm: &Beatmap, preempt: i32, sb_earliest: i32) -> i32 { song_start_in(bm, preempt, sb_earliest, bm.general.get("Mode").is_some_and(|m| m.trim() == "3")) }
+
+/// `song_start` for a play in osu!mania (`mania`, converts included), which leads in 1800 ms whatever the preempt.
+pub fn song_start_in(bm: &Beatmap, preempt: i32, sb_earliest: i32, mania: bool) -> i32 {
     let lead_in = bm.general.get("AudioLeadIn").and_then(|v| v.trim().parse().ok()).unwrap_or(0).max(-sb_earliest);
-    let pre = if bm.general.get("Mode").is_some_and(|m| m.trim() == "3") { 1800 } else { preempt.max(1800) };
+    let pre = if mania { 1800 } else { preempt.max(1800) };
     -lead_in.max(pre - bm.hit_objects.first().map_or(0, |o| o.time))
 }
 

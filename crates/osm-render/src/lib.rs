@@ -17,6 +17,7 @@ pub mod gpu;
 pub mod window;
 pub mod hitcircle;
 pub mod keybinds;
+pub mod mania;
 pub mod menu;
 pub mod modselect;
 pub mod music;
@@ -115,7 +116,9 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     /// the beatmap has a `[Colours]` section (its Combo1-8, possibly none, replace the skin's); those colours; its SliderBorder / SliderTrackOverride
     bm_colours: bool, bm_combo: Vec<(u8, u8, u8)>, bm_border: Option<(u8, u8, u8)>, bm_track: Option<(u8, u8, u8)>,
     /// the random effects' draws (`skinned::Draws`)
-    draws: skinned::Draws }
+    draws: skinned::Draws,
+    /// an osu!mania play's stage (None: osu!)
+    pub mania: Option<mania::ManiaScene> }
 
 /// `Scene::object_info`: per object (start, end, slider, spinner) and its colour indices; the beatmap's combo colours.
 #[derive(Clone, Default)]
@@ -190,6 +193,7 @@ impl Scene {
     pub fn reload_map(&mut self, bm: &Beatmap) {
         let mut s = Self::from_judged(bm, self.mods, self.judged.clone());
         s.draws = std::mem::take(&mut self.draws);
+        s.mania = self.mania.take().map(|m| m.reset_cache());
         (s.hit_lighting, s.my_pc_sucks) = (self.hit_lighting, self.my_pc_sucks);
         (s.snaking, s.combo_burst, s.combo_ball, s.key_overlay, s.mouse_lamps, s.lead_in, s.layers, s.clock, s.beatmap_skin, s.progress_bar, s.hidden_first_approach, s.cursor_out) = (self.snaking, self.combo_burst, self.combo_ball, self.key_overlay, self.mouse_lamps, self.lead_in, self.layers, self.clock.take(), self.beatmap_skin, self.progress_bar, self.hidden_first_approach, self.cursor_out);
         *self = s;
@@ -225,7 +229,7 @@ impl Scene {
         let (kiai, kiai_beats) = kiai_timeline(bm, mods, span.1);
         Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, radius: df.circle_radius as f32, cs_scale: difficulty::cs_scale(d("CircleSize", 5.0), mods), stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, mouse_lamps: true, lead_in: -skip::song_start(bm, df.preempt, 0), layers: (1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
             // countdown on when the key is missing (stable's default)
-            warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, hit_lighting: true, my_pc_sucks: false, hidden_first_approach: true, cursor_out: None, mod_icons_at: None, mod_icons_stay: false, flashlight: None, knob_scale: None, draws: Default::default(),
+            warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, hit_lighting: true, my_pc_sucks: false, hidden_first_approach: true, cursor_out: None, mod_icons_at: None, mod_icons_stay: false, flashlight: None, knob_scale: None, draws: Default::default(), mania: None,
             overlay_above: match bm.general.get("OverlayPosition").map(|v| v.trim().to_ascii_lowercase()).as_deref() { Some("above" | "2") => Some(true), Some("below" | "1") => Some(false), _ => None },
             bm_combo, beatmap_skin: true, bm_border: bm.colours.get("SliderBorder").copied(), bm_track: bm.colours.get("SliderTrackOverride").copied() }
     }
@@ -263,13 +267,13 @@ impl Scene {
     /// failed): pass = real HP ≥ 100 (base ruleset). None on the "osu! tutorial" map.
     pub fn sections(&self) -> Vec<(i32, bool)> {
         self.breaks.iter().filter(|b| b.0 > self.span.0 && !self.judged.fail.is_some_and(|f| f <= b.0))
-            .filter_map(|&(s, e)| skinned::section_time(s, e).map(|at| (at, self.judged.hp_at(s) >= 100.0))).collect()
+            .filter_map(|&(s, e)| skinned::section_time(s, e).map(|at| (at, self.judged.hp_at(s) >= self.passing_hp()))).collect()
     }
 
     /// Player's pass state at `t`: true at the start, set to real HP ≥ 100 as each break past the first object starts
     /// before a fail.
     pub fn passing_at(&self, t: i32) -> bool {
-        self.breaks.iter().filter(|b| b.0 > self.span.0 && b.0 <= t && !self.judged.fail.is_some_and(|f| f <= b.0)).last().map_or(true, |b| self.judged.hp_at(b.0) >= 100.0)
+        self.breaks.iter().filter(|b| b.0 > self.span.0 && b.0 <= t && !self.judged.fail.is_some_and(|f| f <= b.0)).last().map_or(true, |b| self.judged.hp_at(b.0) >= self.passing_hp())
     }
 
     /// HUD hide / show around the latest break started by `t`: hidden on the first frame of a break
@@ -289,6 +293,9 @@ impl Scene {
         self.breaks.iter().filter(|b| b.1 - b.0 > 5000 && b.0 > self.span.0 && !self.judged.fail.is_some_and(|f| f <= b.0)).filter_map(|&(s, e)| {
             let ev = &self.judged.events;
             let last = ev[..ev.partition_point(|x| x.t <= s)].last()?;
+            if let Some(m) = &self.judged.mania {
+                return (last.geki + last.n300 + last.katu + last.n100 + last.n50 + last.miss > 5).then(|| (s, e, osm_beatmap::mania::judge::grade(last, m.v2, self.mods)));
+            }
             (last.n300 + last.n100 + last.n50 + last.miss > 5).then(|| (s, e, osm_beatmap::score::grade(last.n300, last.n100, last.n50, last.miss, self.mods)))
         }).collect()
     }
@@ -301,7 +308,15 @@ impl Scene {
         Some(self.spins[i].iter().rev().find(|s| s.t <= t).map_or((0, self.objs[i].req), |s| (s.rot as i32, s.req)))
     }
 
-    pub fn combo_bursts(&self) -> Vec<(i32, i32)> { if self.mods & modselect::CINEMA != 0 { vec![] } else { self.judged.combo_bursts(&self.spinner_spans, osm_beatmap::score::to_rate(1.0, self.mods)) } }
+    pub fn combo_bursts(&self) -> Vec<(i32, i32)> {
+        if self.mods & modselect::CINEMA != 0 { return vec![] }
+        let rate = osm_beatmap::score::to_rate(1.0, self.mods);
+        if self.mania.is_some() { return judge::combo_bursts_mania(judge::update_combos(&self.judged.events), rate) }
+        self.judged.combo_bursts(&self.spinner_spans, rate)
+    }
+
+    /// The HP a break needs for a section pass (stable's `IsPassing`): 100, mania 160.
+    fn passing_hp(&self) -> f64 { if self.mania.is_some() { 160.0 } else { 100.0 } }
 
     pub fn accuracy_at(&self, t: i32) -> f64 { self.judged.accuracy_at(t) }
 

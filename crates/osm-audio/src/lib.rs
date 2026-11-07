@@ -259,6 +259,38 @@ fn edge_sound(bm: &Beatmap, bank: &Bank, mix: &mut Mix, oi: usize, idx: i32, t: 
     play(bank, mix, desc(sound, set, tp.map_or(0, |p| p.sample_index), tp.map_or(100, |p| p.volume), add), t, pan, true);
 }
 
+/// An osu!mania note's sound (`head`: a normal note's or a long note's head, else a long note's tail): the timing point 2 ms after that
+/// end, the note's sets / custom index / volume over the timing point's, panned by its column (`pan`), or the note's own sample file.
+pub fn mania_hits(bm: &Beatmap, bank: &Bank, note: &osm_beatmap::mania::Note, head: bool, pan: f32, rate: f32) -> Vec<Hit> {
+    let mut mix = Mix::default();
+    let at = if head { note.start } else { note.end };
+    let snd = if head { note.head } else { note.tail };
+    let tp = tp_at(bm, at as f64 + 2.0);
+    let set = if snd.set == 0 { tp.map_or(0, |p| p.sample_set) } else { snd.set };
+    let custom = if note.custom == 0 { tp.map_or(0, |p| p.sample_index) } else { note.custom };
+    let vol = if note.volume != 0 { note.volume } else { tp.map_or(100, |p| p.volume) };
+    if !note.file.is_empty() {
+        let stem = note.file.rsplit_once('.').map_or(note.file.as_str(), |(a, _)| a);
+        if let Some(s) = Bank::file(&bank.beatmap_dir, &stem.to_lowercase()) { return vec![Hit { rate, t: 0.0, s, vol: vol as f32 / 100.0, pan }] }
+    }
+    play(bank, &mut mix, desc(snd.hitsound, set, custom, vol, if set == 0 { 0 } else { snd.addition }), 0.0, pan, true);
+    for h in &mut mix.hits { h.rate = rate }
+    mix.hits
+}
+
+/// A held osu!mania long note's slider loop (a converted slider's or spinner's): `sliderwhistle` with a whistle, else `sliderslide`, in the
+/// note's slide sample sets (format 14+, else the timing point's), at the timing point's volume.
+pub fn mania_slide(bm: &Beatmap, bank: &Bank, note: &osm_beatmap::mania::Note, from: i32) -> Option<LoopSpec> {
+    let tp = tp_at(bm, from as f64);
+    let v14 = bm.format_version >= 14;
+    let set = if v14 && note.slide.set != 0 { note.slide.set } else { tp.map_or(1, |p| p.sample_set) };
+    let add = if v14 && note.slide.addition != 0 { note.slide.addition } else { set };
+    let (custom, vol) = (tp.map_or(0, |p| p.sample_index), tp.map_or(100, |p| p.volume) as f32 / 100.0);
+    let whistle = note.slide.hitsound & 2 != 0;
+    let s = if whistle { bank.find(add, "sliderwhistle", custom) } else { bank.find(set, "sliderslide", custom) }?;
+    Some(LoopSpec { key: (usize::MAX - 1, whistle as u8), s, vol, rate: 1.0, pan: 0.0 })
+}
+
 /// Slider tick: the slider's own normal set (else the timing point's), timing point custom index and volume, no boost.
 fn tick_sound(bm: &Beatmap, bank: &Bank, mix: &mut Mix, oi: usize, t: f64, pan: f32) {
     let h = &bm.hit_objects[oi];

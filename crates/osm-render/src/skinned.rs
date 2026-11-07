@@ -51,7 +51,7 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
     /// the ball may take the combo colour: built-in frames or skin.ini AllowSliderBallTint
     ball_combo: bool,
     /// FontCombo glyphs (`font` is FontScore)
-    combo_font: Vec<(char, Sp)>,
+    pub(crate) combo_font: Vec<(char, Sp)>,
     /// slider head / tail circle + overlay: first existing of `sliderstartcircle` / `sliderendcircle` and `hitcircle`, overlay = that name + "overlay"
     /// (some objects override the names); a missing overlay is not drawn
     head: (Sp, Option<Sp>), tail: (Sp, Option<Sp>) }
@@ -703,14 +703,11 @@ impl Scene {
     /// black strip 0.6 alpha (50-window wide, 12 high), 50/100/300 bands (3 high; 1 virtual px per 2 ms), white 1.5 px centre line, per-hit 1.875 px tick (alpha 0.4), arrow smoothed
     /// `s = 0.8 s + 0.2 err` toward each hit over 800 ms. Container shows at the first hit, fades 0.04/frame after 4 s without hits.
     /// Ticks fade out linearly over 10000 ms, the arrow moves over 800 ms (ease out); errors are `hit time - object time` of hit circles / slider heads.
-    fn draw_hit_error(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, vw: f32) {
-        let hits: Vec<(i32, f32)> = self.judged.events.iter().take_while(|e| e.t <= t)
-            .filter(|e| matches!(e.part, Part::Circle | Part::Head) && e.code > 0)
-            .map(|e| (e.t, (e.t - self.objs[e.obj].start) as f32)).collect();
+    fn draw_hit_error(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, vw: f32, hits: &[(i32, f32)], windows: (i32, i32, i32)) {
         let Some(&(last, _)) = hits.last() else { return };
         let alpha = (1.0 - 0.04 * ((t - last - 4000).max(0) as f32 / (1000.0 / 60.0))).max(0.0);
         if alpha <= 0.0 { return }
-        let (w300, w100, w50) = (self.windows.0 as f32, self.windows.1 as f32, self.windows.2 as f32);
+        let (w300, w100, w50) = (windows.0 as f32, windows.1 as f32, windows.2 as f32);
         let (cx, cy) = (vw / 2.0, 474.0);
         let rect = |cv: &mut Canvas, x: f32, wd: f32, ht: f32, c: (u8, u8, u8), a: f32| {
             cv.rect((x - wd / 2.0) * ratio, (cy - ht / 2.0) * ratio, (x + wd / 2.0) * ratio, (cy + ht / 2.0) * ratio, [c.0 as f32, c.1 as f32, c.2 as f32], a * alpha, false)
@@ -723,7 +720,7 @@ impl Scene {
         rect(cv, cx, 1.5, 12.0, (255, 255, 255), 1.0);
         let off = |e: f32| e.clamp(-w50, w50) / w50 * (w50 / 2.0);
         let (mut prev, mut cur, mut since) = (0.0f32, 0.0f32, i32::MIN / 2);
-        for &(ht, e) in &hits {
+        for &(ht, e) in hits {
             (prev, cur, since) = (cur, cur * 0.8 + off(e) * 0.2, ht);
             if t - ht < 10000 { rect(cv, cx + off(e), 1.875, 12.0, band(e.abs().min(w50)), 0.4 * (1.0 - (t - ht) as f32 / 10000.0)) }
         }
@@ -767,6 +764,7 @@ impl Scene {
 
     /// `draw_skinned` `fail` 60 Hz ticks (fractional) into the fail animation (0: not failing), see `fail_fx`.
     pub fn draw_skinned_failing(&self, t: i32, w: usize, h: usize, sp: &Sprites, fail: f32) -> Canvas {
+        if let Some(m) = &self.mania { return self.draw_mania(m, t, w, h, sp, fail) }
         let mut cv = Canvas::new(w, h, BG);
         let ratio = h as f32 / 480.0;
         let (ox, oy) = ((w as f32 - 512.0 * ratio) / 2.0, (h as f32 - 384.0 * ratio) / 4.0 * 3.0 - 16.0 * ratio);
@@ -780,17 +778,7 @@ impl Scene {
         let stars = cv.cmds.len();
         let hidden = self.mods & 8 != 0;
         let lerp = |a: f32, b: f32, t0: i32, t1: i32| a + (b - a) * ((t - t0) as f32 / (t1 - t0).max(1) as f32).clamp(0.0, 1.0);
-        // kiai start: two `star2` fountains (field 6, depth 0.05: under the objects; 0.625 sprite scale assumed like the HUD)
-        if let Some(star) = &sp.star2 {
-            let vw = w as f32 / ratio;
-            for &(s, _) in self.kiai.iter().filter(|k| (k.0..k.0 + 1500).contains(&t)) {
-                for i in 0..50 {
-                    for right in [false, true] {
-                        if let Some((x, y, sc, a, rot)) = star_frame(&self.draws.get(Fx::Fountain, s as u64, |r| fountain_draws(r, self.my_pc_sucks)), s, right, i, vw, t) { sprite(&mut cv, star, x * ratio, y * ratio, ratio, 0.625 * sc, rot, (255, 255, 255), a, false) }
-                    }
-                }
-            }
-        }
+        self.draw_kiai_fountains(&mut cv, sp, t, ratio);
         // combo bursts: the stars (with the kiai stars) and, with the ComboBurst option, the `comboburst` sprite (Player's layer, depth 1, drawn here
         // under the objects: the layer order was not traced). Frames cycle in order, or with skin.ini ComboBurstRandom a random one each time
         // (stable's RNG; here a hash of the burst)
@@ -1075,7 +1063,7 @@ impl Scene {
         // Flashlight: the ruleset's layer after the hit objects (the storyboard Overlay layer goes under it), under the HUD
         if let (Some(fl), Some(img)) = (&self.flashlight, &sp.flashlight) { fl.draw(&mut cv, img) }
         // accuracy row y: below the score text's height (first glyph, x 0.625 x 0.96), +3 for new-style skins
-        let acc_y = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| (g.img.h / g.scale) as f32) * 0.625 * 0.96 + if sp.new_style() { 3.0 } else { 0.0 };
+        let acc_y = Self::acc_y(sp);
         // health bar: bg at (0,0), colour cropped to HP/200 of its width at (7.5,7.8), knob centred at x=(7.5+cropW/1.6), y=10.625
         // (marker layout); the `scorebar-ki` layout puts the colour at (3,10) and the knob at (3+cropW/1.6, 10), untinted, normal blending,
         // `-kidanger2` below HP 40, `-kidanger` below 100; sprites at 1/1.6. Knob: scale 1.2 -> 0.8 over 150 ms on every HP gain,
@@ -1129,42 +1117,7 @@ impl Scene {
                 }
             }
         }
-        // Player's song progress, −1 → 0 over the lead-in, then 0 → 1 to the last object's end
-        let progress = if t <= self.span.0 { -1.0 + (t + self.lead_in) as f32 / (self.lead_in + self.span.0).max(1) as f32 }
-            else { (t - self.span.0) as f32 / (self.span.1 - self.span.0).max(1) as f32 }.clamp(-2.0, 1.0);
-        // the bar styles: two additive white-pixel strips 3 high (scale 1.6 at the 0.625 rule = virtual units), a background at colour alpha
-        // 20 and the played part (255, 255, 128) at 128; TopRight (178, score height − 2) 170 long and BottomRight (118, 460) 118 long from the
-        // right edge, Bottom (0, 477) across the screen
-        if self.progress_bar >= 2 {
-            let vw = w as f32 / ratio;
-            let score_h = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| (g.img.h / g.scale) as f32) * 0.625 * 0.96;
-            let (x, y, len) = match self.progress_bar { 2 => (vw - 178.0, score_h - 2.0, 170.0), 3 => (vw - 118.0, 460.0, 118.0), _ => (0.0, 477.0, vw) };
-            let rect = |cv: &mut Canvas, l: f32, rgb: [f32; 3], a: f32| if l > 0.0 {
-                let (x0, y0, x1, y1) = (x * ratio, y * ratio, (x + l) * ratio, (y + 3.0) * ratio);
-                cv.cmds.push(Cmd::Tris { pts: vec![(x0, y0), (x1, y0), (x1, y1), (x0, y0), (x1, y1), (x0, y1)], rgb, alpha: a * layer_a, additive: true });
-            };
-            rect(&mut cv, len, [255.0; 3], 20.0 / 255.0);
-            rect(&mut cv, progress.clamp(0.0, 1.0) * len, [255.0, 255.0, 128.0], 128.0 / 255.0);
-        }
-        // song-progress pie: `circularmetre` ring (full alpha) centred at accuracy pos + (width*0.625*scale + 24, height/2),
-        // measured once on the ctor's "00.00%" text; wedge radius 10 virtual from 12 o'clock, white alpha 0.6
-        if let Some(pie) = sp.pie.as_ref().filter(|_| self.progress_bar == 1) {
-            let vw = w as f32 / ratio;
-            let acc_mult = 0.96 * 0.6 * 0.625;
-            let aw = text_layout(&sp.font, "00.00%", true, sp.ini.overlap("ScoreOverlap") as f32).1 * acc_mult;
-            let ah = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32) * acc_mult;
-            let (pcx, pcy) = ((vw - 6.0 - aw - 24.0) * ratio, (acc_y + ah / 2.0) * ratio);
-            blit(&mut cv, pie, pcx, pcy, ratio, 0.625, (255, 255, 255), layer_a);
-            // the lead-in part is drawn counter-clockwise, green (199, 255, 47)
-            let p = progress;
-            if p != 0.0 {
-                let r = 10.0 * ratio;
-                // triangle fan from 12 o'clock, clockwise on screen
-                let n = (p.abs() * 64.0).ceil() as usize;
-                let pt = |i: usize| { let a = -std::f32::consts::FRAC_PI_2 + p * std::f32::consts::TAU * i as f32 / n as f32; (pcx + r * a.cos(), pcy + r * a.sin()) };
-                cv.cmds.push(Cmd::Tris { pts: (0..n).flat_map(|i| [(pcx, pcy), pt(i), pt(i + 1)]).collect(), rgb: if p < 0.0 { [199.0, 255.0, 47.0] } else { [255.0; 3] }, alpha: 0.6 * layer_a, additive: false });
-            }
-        }
+        self.draw_progress(&mut cv, sp, t, ratio, layer_a, acc_y);
         // key overlay: background rotated 90° at (W, H/2-40) scale (1.05,1); keys K1,K2,M1,M2 at x=W-15, y = H/2-40+19+29.5*i
         if let (true, Some(bg), Some(key)) = (self.key_overlay, &sp.key_bg, &sp.key) {
             let vw = w as f32 / ratio;
@@ -1224,24 +1177,10 @@ impl Scene {
                 }
             }
         }
-        // mod icons: `selection-mod-<name>` centred at (num3 from the right edge, 94), num3 = 30 then += 50 per icon
-        // (leftward); DT hidden under NC, SD hidden under PF; depth-ordered; animated by `mod_icon_frame` from the load
-        let mut mx = 30.0;
-        let icons_dt = self.mod_icons_at.zip(self.clock.as_ref()).map(|(at, c)| c.1 - at);
-        for (k, (_, icon)) in sp.mod_icons.iter().filter(|(bit, _)| !(self.mods & bit == 0 || (*bit == 0x40 && self.mods & 0x200 != 0) || (*bit == 0x20 && self.mods & 0x4000 != 0))).enumerate() {
-            let (a, sc) = match icons_dt { Some(dt) => mod_icon_frame(dt - 500.0 * k as f64, self.mod_icons_stay).unwrap_or((0.0, 1.0)), None => (1.0, 1.0) };
-            if a > 0.0 { blit(&mut cv, icon, (w as f32 / ratio - mx) * ratio, 94.0 * ratio, ratio, 0.625 * sc, (255, 255, 255), a * layer_a) }
-            mx += 50.0;
-        }
-        // HUD score + accuracy, eased toward the real values (`score_display_at`): ctor — right-aligned at field right - 6, y 0, scale 0.96 * 0.625; accuracy below at 0.6x
-        // constant spacing on, FontScoreOverlap (0 by default)
-        let score = self.judged.score_display_at(t).round() as i64;
+        self.draw_mod_icons(&mut cv, sp, ratio, layer_a);
+        self.draw_score(&mut cv, sp, t, ratio, layer_a, acc_y);
         let vw = w as f32 / ratio;
-        let fixed = |s: &str| text_layout(&sp.font, s, true, sp.ini.overlap("ScoreOverlap") as f32);
-        // score, accuracy, combo, mod icons, the bar / pie and the break rank letter are in the Player's interface layer, which fades
-        // in from 0 at the start (`layer_a`)
-        hud_text_l(&mut cv, &fixed(&format!("{score:08}")), (vw - 6.0) * ratio, 0.0, ratio, 0.96 * 0.625, true, (255, 255, 255), layer_a);
-        hud_text_l(&mut cv, &fixed(&format!("{:05.2}%", self.judged.accuracy_display_at(t))), (vw - 6.0) * ratio, acc_y * ratio, ratio, 0.96 * 0.6 * 0.625, true, (255, 255, 255), layer_a);
+        let hb = self.hud_break(t);
         // combo counter: "Nx" at x=2 virtual, bottom at y=478.7 (measured; stable's origin maths gave 9 px above 472, which was too high), scale 1.28 (pops 1.28->1.4->1.28 over 100 ms on +1);
         // a second additive copy (origin x 3, i.e. shifted left) shrinks 2->1.28 while fading 0.6->0 over 300 ms
         let (combo, mut combo_a, since) = combo_display(&self.judged.events, |e| (e.t, e.combo), t);
@@ -1270,7 +1209,7 @@ impl Scene {
                 hud_text_add(&mut cv, sp, &txt, (2.0 - 3.0 * 0.625 * sc) * ratio, y(sc), ratio, 0.625 * sc, 0.6 * (1.0 - dt / 300.0) * layer_a);
             }
         }
-        self.draw_hit_error(&mut cv, sp, t, ratio, vw);
+        self.draw_hit_error(&mut cv, sp, t, ratio, vw, &self.hit_errors(t), self.windows);
         if fail > 0.0 {
             let fade = [0..stars, smoke_from..smoke_end, fade_from..playfield_end];
             fail_fx(&mut cv.cmds, fail, &fall, &fade, oy, ratio, &|k| self.draws.get(Fx::FailSpin, k, |r| vec![r.next_single(-0.02, 0.02)])[0]);
@@ -1298,18 +1237,7 @@ impl Scene {
             draw_cursor_fading(&mut cv, sp, &self.judged.inputs, t, ratio, at, a, if a > 0.001 { f64::INFINITY } else { f64::NEG_INFINITY });
             return cv;
         }
-        // break rank letter: field 8 (x from the right edge) at the progress pie + (28, 0) (with the other progress styles: at the pie's spot,
-        // right of the accuracy), Centre, depth 0.9; the glow copy goes in the ruleset layer, the letter in the HUD layer
-        for (s, e, g) in self.break_ranks().into_iter().filter(|b| (b.0..=b.1).contains(&t)) {
-            let Some((_, r)) = sp.ranks.iter().find(|r| r.0 == g) else { continue };
-            let acc_mult = 0.96 * 0.6 * 0.625;
-            let aw = text_layout(&sp.font, "00.00%", true, sp.ini.overlap("ScoreOverlap") as f32).1 * acc_mult;
-            let ah = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32) * acc_mult;
-            let (x, y) = ((vw - 6.0 - aw - 24.0 - if self.progress_bar == 1 { 28.0 } else { 0.0 }) * ratio, (acc_y + ah / 2.0) * ratio);
-            let (a, ga, gs) = break_rank_frame(t - s, e - s);
-            sprite(&mut cv, r, x, y, ratio, 0.625 * gs, 0.0, (255, 255, 255), ga, true);
-            blit(&mut cv, r, x, y, ratio, 0.625 * 0.8, (255, 255, 255), a * layer_a);
-        }
+        self.draw_break_rank(&mut cv, sp, t, ratio, layer_a, acc_y);
         // warning arrows: fields 6 / 12 / 8 / 14 (each screen corner) at (80, 100) in, Centre, scale 1, the right pair
         // flipped; `play-warningarrow` is tinted red on new-style skins
         if let Some((a, play)) = sp.warn.as_ref().filter(|_| self.warning_on(t)) {
@@ -1320,16 +1248,150 @@ impl Scene {
                     uv: if flip { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] }, tint, alpha: 1.0, additive: false });
             }
         }
-        // section pass / fail: Centre of the 640x480 space (field 10), depth 1 in Player's layer, scale 1
-        if let Some((ps, fs)) = &sp.sections {
-            for (at, pass) in self.sections().into_iter().filter(|s| (s.0..s.0 + 1480).contains(&t)) {
-                blit(&mut cv, if pass { ps } else { fs }, w as f32 / 2.0, h as f32 / 2.0, ratio, 0.625, (255, 255, 255), section_alpha(pass, t - at));
-            }
-        }
+        self.draw_sections(&mut cv, sp, t, w, h, ratio);
         self.draw_cursor(&mut cv, sp, t, ratio, at);
         cv
     }
 }
+
+/// HUD and effect pieces shared by the osu! and mania frames.
+impl Scene {
+    pub(crate) fn draw_kiai_fountains(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32) {
+        let w = cv.w;
+        // kiai start: two `star2` fountains (field 6, depth 0.05: under the objects; 0.625 sprite scale assumed like the HUD)
+        if let Some(star) = &sp.star2 {
+            let vw = w as f32 / ratio;
+            for &(s, _) in self.kiai.iter().filter(|k| (k.0..k.0 + 1500).contains(&t)) {
+                for i in 0..50 {
+                    for right in [false, true] {
+                        if let Some((x, y, sc, a, rot)) = star_frame(&self.draws.get(Fx::Fountain, s as u64, |r| fountain_draws(r, self.my_pc_sucks)), s, right, i, vw, t) { sprite(cv, star, x * ratio, y * ratio, ratio, 0.625 * sc, rot, (255, 255, 255), a, false) }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Kiai fountains and the countdown (the layers under the playfield) for a mania frame.
+    pub(crate) fn draw_under_stage(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32) {
+        self.draw_kiai_fountains(cv, sp, t, ratio);
+        if let Some(c) = &self.countdown { c.draw(cv, &sp.countdown, sp.new_style(), t) }
+    }
+
+    /// The accuracy row's y: below the score text's height (first glyph, x 0.625 x 0.96), +3 for new-style skins.
+    pub(crate) fn acc_y(sp: &Sprites) -> f32 { sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| (g.img.h / g.scale) as f32) * 0.625 * 0.96 + if sp.new_style() { 3.0 } else { 0.0 } }
+
+    pub(crate) fn draw_progress(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, layer_a: f32, acc_y: f32) {
+        let w = cv.w;
+        // Player's song progress, −1 → 0 over the lead-in, then 0 → 1 to the last object's end
+        let progress = if t <= self.span.0 { -1.0 + (t + self.lead_in) as f32 / (self.lead_in + self.span.0).max(1) as f32 }
+            else { (t - self.span.0) as f32 / (self.span.1 - self.span.0).max(1) as f32 }.clamp(-2.0, 1.0);
+        // the bar styles: two additive white-pixel strips 3 high (scale 1.6 at the 0.625 rule = virtual units), a background at colour alpha
+        // 20 and the played part (255, 255, 128) at 128; TopRight (178, score height − 2) 170 long and BottomRight (118, 460) 118 long from the
+        // right edge, Bottom (0, 477) across the screen
+        if self.progress_bar >= 2 {
+            let vw = w as f32 / ratio;
+            let score_h = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| (g.img.h / g.scale) as f32) * 0.625 * 0.96;
+            let (x, y, len) = match self.progress_bar { 2 => (vw - 178.0, score_h - 2.0, 170.0), 3 => (vw - 118.0, 460.0, 118.0), _ => (0.0, 477.0, vw) };
+            let rect = |cv: &mut Canvas, l: f32, rgb: [f32; 3], a: f32| if l > 0.0 {
+                let (x0, y0, x1, y1) = (x * ratio, y * ratio, (x + l) * ratio, (y + 3.0) * ratio);
+                cv.cmds.push(Cmd::Tris { pts: vec![(x0, y0), (x1, y0), (x1, y1), (x0, y0), (x1, y1), (x0, y1)], rgb, alpha: a * layer_a, additive: true });
+            };
+            rect(cv, len, [255.0; 3], 20.0 / 255.0);
+            rect(cv, progress.clamp(0.0, 1.0) * len, [255.0, 255.0, 128.0], 128.0 / 255.0);
+        }
+        // song-progress pie: `circularmetre` ring (full alpha) centred at accuracy pos + (width*0.625*scale + 24, height/2),
+        // measured once on the ctor's "00.00%" text; wedge radius 10 virtual from 12 o'clock, white alpha 0.6
+        if let Some(pie) = sp.pie.as_ref().filter(|_| self.progress_bar == 1) {
+            let vw = w as f32 / ratio;
+            let acc_mult = 0.96 * 0.6 * 0.625;
+            let aw = text_layout(&sp.font, "00.00%", true, sp.ini.overlap("ScoreOverlap") as f32).1 * acc_mult;
+            let ah = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32) * acc_mult;
+            let (pcx, pcy) = ((vw - 6.0 - aw - 24.0) * ratio, (acc_y + ah / 2.0) * ratio);
+            blit(cv, pie, pcx, pcy, ratio, 0.625, (255, 255, 255), layer_a);
+            // the lead-in part is drawn counter-clockwise, green (199, 255, 47)
+            let p = progress;
+            if p != 0.0 {
+                let r = 10.0 * ratio;
+                // triangle fan from 12 o'clock, clockwise on screen
+                let n = (p.abs() * 64.0).ceil() as usize;
+                let pt = |i: usize| { let a = -std::f32::consts::FRAC_PI_2 + p * std::f32::consts::TAU * i as f32 / n as f32; (pcx + r * a.cos(), pcy + r * a.sin()) };
+                cv.cmds.push(Cmd::Tris { pts: (0..n).flat_map(|i| [(pcx, pcy), pt(i), pt(i + 1)]).collect(), rgb: if p < 0.0 { [199.0, 255.0, 47.0] } else { [255.0; 3] }, alpha: 0.6 * layer_a, additive: false });
+            }
+        }
+    }
+
+    pub(crate) fn draw_mod_icons(&self, cv: &mut Canvas, sp: &Sprites, ratio: f32, layer_a: f32) {
+        let w = cv.w;
+        // mod icons: `selection-mod-<name>` centred at (num3 from the right edge, 94), num3 = 30 then += 50 per icon
+        // (leftward); DT hidden under NC, SD hidden under PF; depth-ordered; animated by `mod_icon_frame` from the load
+        let mut mx = 30.0;
+        let icons_dt = self.mod_icons_at.zip(self.clock.as_ref()).map(|(at, c)| c.1 - at);
+        for (k, (_, icon)) in sp.mod_icons.iter().filter(|(bit, _)| !(self.mods & bit == 0 || (*bit == 0x40 && self.mods & 0x200 != 0) || (*bit == 0x20 && self.mods & 0x4000 != 0))).enumerate() {
+            let (a, sc) = match icons_dt { Some(dt) => mod_icon_frame(dt - 500.0 * k as f64, self.mod_icons_stay).unwrap_or((0.0, 1.0)), None => (1.0, 1.0) };
+            if a > 0.0 { blit(cv, icon, (w as f32 / ratio - mx) * ratio, 94.0 * ratio, ratio, 0.625 * sc, (255, 255, 255), a * layer_a) }
+            mx += 50.0;
+        }
+    }
+
+    pub(crate) fn draw_score(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, layer_a: f32, acc_y: f32) {
+        let w = cv.w;
+        // HUD score + accuracy, eased toward the real values (`score_display_at`): ctor — right-aligned at field right - 6, y 0, scale 0.96 * 0.625; accuracy below at 0.6x
+        // constant spacing on, FontScoreOverlap (0 by default)
+        let score = self.judged.score_display_at(t).round() as i64;
+        let vw = w as f32 / ratio;
+        let fixed = |s: &str| text_layout(&sp.font, s, true, sp.ini.overlap("ScoreOverlap") as f32);
+        // score, accuracy, combo, mod icons, the bar / pie and the break rank letter are in the Player's interface layer, which fades
+        // in from 0 at the start (`layer_a`)
+        hud_text_l(cv, &fixed(&format!("{score:08}")), (vw - 6.0) * ratio, 0.0, ratio, 0.96 * 0.625, true, (255, 255, 255), layer_a);
+        hud_text_l(cv, &fixed(&format!("{:05.2}%", self.judged.accuracy_display_at(t))), (vw - 6.0) * ratio, acc_y * ratio, ratio, 0.96 * 0.6 * 0.625, true, (255, 255, 255), layer_a);
+    }
+
+    pub(crate) fn draw_break_rank(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, layer_a: f32, acc_y: f32) {
+        let vw = cv.w as f32 / ratio;
+        // break rank letter: field 8 (x from the right edge) at the progress pie + (28, 0) (with the other progress styles: at the pie's spot,
+        // right of the accuracy), Centre, depth 0.9; the glow copy goes in the ruleset layer, the letter in the HUD layer
+        for (s, e, g) in self.break_ranks().into_iter().filter(|b| (b.0..=b.1).contains(&t)) {
+            let Some((_, r)) = sp.ranks.iter().find(|r| r.0 == g) else { continue };
+            let acc_mult = 0.96 * 0.6 * 0.625;
+            let aw = text_layout(&sp.font, "00.00%", true, sp.ini.overlap("ScoreOverlap") as f32).1 * acc_mult;
+            let ah = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32) * acc_mult;
+            let (x, y) = ((vw - 6.0 - aw - 24.0 - if self.progress_bar == 1 { 28.0 } else { 0.0 }) * ratio, (acc_y + ah / 2.0) * ratio);
+            let (a, ga, gs) = break_rank_frame(t - s, e - s);
+            sprite(cv, r, x, y, ratio, 0.625 * gs, 0.0, (255, 255, 255), ga, true);
+            blit(cv, r, x, y, ratio, 0.625 * 0.8, (255, 255, 255), a * layer_a);
+        }
+    }
+
+    pub(crate) fn draw_sections(&self, cv: &mut Canvas, sp: &Sprites, t: i32, w: usize, h: usize, ratio: f32) {
+        // section pass / fail: Centre of the 640x480 space (field 10), depth 1 in Player's layer, scale 1
+        if let Some((ps, fs)) = &sp.sections {
+            for (at, pass) in self.sections().into_iter().filter(|s| (s.0..s.0 + 1480).contains(&t)) {
+                blit(cv, if pass { ps } else { fs }, w as f32 / 2.0, h as f32 / 2.0, ratio, 0.625, (255, 255, 255), section_alpha(pass, t - at));
+            }
+        }
+    }
+
+    /// osu!'s hit errors up to `t`: (time, hit time − object time) of hit circles and slider heads.
+    fn hit_errors(&self, t: i32) -> Vec<(i32, f32)> {
+        self.judged.events.iter().take_while(|e| e.t <= t).filter(|e| matches!(e.part, Part::Circle | Part::Head) && e.code > 0).map(|e| (e.t, (e.t - self.objs[e.obj].start) as f32)).collect()
+    }
+
+    /// The HUD over a mania frame: progress, mod icons, score and accuracy, the hit-error bar, the break rank and section pass / fail.
+    pub(crate) fn draw_hud(&self, cv: &mut Canvas, sp: &Sprites, t: i32, w: usize, h: usize, errors: &[(i32, f32)], windows: (i32, i32, i32)) {
+        let ratio = h as f32 / 480.0;
+        let (layer_a, acc_y) = (self.layers.1, Self::acc_y(sp));
+        self.draw_progress(cv, sp, t, ratio, layer_a, acc_y);
+        self.draw_mod_icons(cv, sp, ratio, layer_a);
+        self.draw_score(cv, sp, t, ratio, layer_a, acc_y);
+        let errors: Vec<(i32, f32)> = errors.iter().copied().take_while(|e| e.0 <= t).collect();
+        self.draw_hit_error(cv, sp, t, ratio, w as f32 / ratio, &errors, windows);
+        self.draw_break_rank(cv, sp, t, ratio, layer_a, acc_y);
+        self.draw_sections(cv, sp, t, w, h, ratio);
+    }
+}
+
+/// `combo_display` over judged events.
+pub(crate) fn combo_display_pub(ev: &[judge::Event], t: i32) -> (i32, f32, i32) { combo_display(ev, |e| (e.t, e.combo), t) }
 
 /// Combo counter state (called every update outside breaks) at `t` from the judged (time, combo)
 /// sequence: (number shown, alpha, time of the last event while the combo is up, for the pop). After a break the shown number counts down

@@ -14,7 +14,7 @@ mod view;
 use osm_render::window::{KeyCode as Key, MouseButton, Window};
 use osm_assets::{Resources, SkinLookup};
 use osm_beatmap::judge::{Input, Opts, Session};
-use osm_render::bindings::{BOSS_KEY, DISABLE_MOUSE, FRAME_LIMITER, SCREENSHOT, OSM_LEFT, OSM_RIGHT, OSM_SMOKE, PAUSE, QUICK_RETRY, SKIP, VOLUME_DOWN, VOLUME_UP};
+use osm_render::bindings::{MANIA_FASTER, MANIA_SLOWER, BOSS_KEY, DISABLE_MOUSE, FRAME_LIMITER, SCREENSHOT, OSM_LEFT, OSM_RIGHT, OSM_SMOKE, PAUSE, QUICK_RETRY, SKIP, VOLUME_DOWN, VOLUME_UP};
 use osm_render::{menu, notification::{self, Notifications}, options::{self, Options}, volume::{self, Volume}, Scene};
 use std::{cell::RefCell, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
 
@@ -1637,8 +1637,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
                 ctx.mods.set(m);
             }
             // no fade: the player starts at once over the song select's outro (`ChangeMode(Play, false, 1000)`)
-            // only the osu! ruleset is ported: taiko / catch / mania maps, and osu! maps converted to another mode, can't be played yet
-            Action::Play if sel.selected().is_some_and(|d| d.app_mode != 0) => ctx.not_implemented(h as f32),
+            // osu! and mania are ported: taiko / catch maps, and osu! maps converted to those modes, can't be played yet
+            Action::Play if sel.selected().is_some_and(|d| d.app_mode == 1 || d.app_mode == 2) => ctx.not_implemented(h as f32),
             Action::Play => if let Some(p) = sel.selected().map(|d| d.path.clone()) { sel.start_play(now); break Some(p) }
             Action::Back => { leaving = Some(None); ctx.fade_out(false) }
             _ => {}
@@ -1788,6 +1788,19 @@ impl Epilepsy {
 /// effect left (`game`'s render thread).
 static BLOOM_ALPHA: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3E4CCCCD);
 
+/// stable's play seed (mania's Random mod): the game clock at a play's start, kept for Auto and replays.
+static PLAY_SEED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// The play mode song select left (cfg `LastPlayMode`: enum name, or its number).
+fn last_play_mode(ctx: &Ctx) -> i32 {
+    let o = ctx.opts.borrow();
+    let lpm = o.cfg.str("LastPlayMode").unwrap_or("Osu");
+    osm_render::select::MODE_CFG.iter().position(|m| m.eq_ignore_ascii_case(lpm.trim())).map(|i| i as i32).or_else(|| lpm.trim().parse().ok().filter(|m| (0..4).contains(m))).unwrap_or(0)
+}
+
+/// cfg ManiaSpeed (1..40, a stored 1 reads as 12).
+fn mania_speed(ctx: &Ctx) -> i32 { let v = ctx.opts.borrow().cfg.num("ManiaSpeed", 12.0).clamp(1.0, 40.0) as i32; if v == 1 { 12 } else { v } }
+
 /// .NET's `List.BinarySearch` (the list need not be sorted; that changes what it finds, like stable).
 fn net_binary_search(v: &[i32], x: i32) -> Option<usize> {
     let (mut lo, mut hi) = (0i32, v.len() as i32 - 1);
@@ -1821,9 +1834,31 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     };
     // Hard Rock mirrors the playfield while the map is read, like stable; the loader reads the .osb's events too
     let mut bm = osm_beatmap::parse_with(&src, &osm_beatmap::Load { hard_rock: mods & osm_render::modselect::HR != 0, storyboard: osb.as_deref() });
-    // maps of 7000+ objects always play with ScoreV2 (added to the selected mods, where it stays)
-    if bm.hit_objects.len() >= 7000 { ctx.mods.set(ctx.mods.get() | osm_render::modselect::SCORE_V2) }
+    // the play's mode: a map's own mode, an osu! map plays in the one song select left (converted for mania)
+    let map_mode = bm.general.get("Mode").and_then(|m| m.trim().parse::<i32>().ok()).unwrap_or(0);
+    let mania = if map_mode == 0 { last_play_mode(ctx) == 3 } else { map_mode == 3 };
+    // osu! / catch maps of 7000+ objects always play with ScoreV2 (added to the selected mods, where it stays)
+    if !mania && bm.hit_objects.len() >= 7000 { ctx.mods.set(ctx.mods.get() | osm_render::modselect::SCORE_V2) }
     let mods = ctx.mods.get();
+    // mania: the skin's stage for the key count, the scroll speed (relative to the map's main BPM unless ManiaSpeedBPMScale), the seed
+    // (the game clock, except for Auto and replays, which keep the last one)
+    let stage_cfg = mania.then(|| osm_render::mania::StageConfig::new(&ctx.sprites().ini, osm_beatmap::mania::keys(&bm, mods)));
+    let bpm_scale = ctx.opts.borrow().cfg.bool("ManiaSpeedBPMScale", false);
+    let mut speed = mania_speed(ctx);
+    if mania {
+        // the first mania play shows how to change the speed (cfg GuideTips, tip 0)
+        let tips = ctx.opts.borrow().cfg.str("GuideTips").unwrap_or("").to_string();
+        if !tips.starts_with('1') {
+            let (now, h) = (ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+            let msg = { let o = ctx.opts.borrow(); o.l("Tips_ManiaSpeedChange").replace("{0}", &osm_render::bindings::display(o.binds.key(MANIA_FASTER))).replace("{1}", &osm_render::bindings::display(o.binds.key(MANIA_SLOWER))) };
+            ctx.notice.borrow_mut().show(&msg, 2500.0, now, h);
+            ctx.opts.borrow_mut().cfg.set("GuideTips", format!("1{}", tips.get(1..).unwrap_or("")));
+        }
+    }
+    if replay.is_none() && mods & osm_render::modselect::AUTO == 0 && std::env::var_os("OSM_PLAY_AUTO").is_none() { PLAY_SEED.store(ctx.t0.elapsed().as_millis() as i32, Relaxed) }
+    let relative_speed = Arc::new(std::sync::atomic::AtomicU64::new(osm_beatmap::mania::relative_speed(&bm, mods, speed, bpm_scale).to_bits()));
+    let mania_opts = stage_cfg.as_ref().map(|c| osm_beatmap::judge::ManiaOpts { relative_speed: f64::from_bits(relative_speed.load(Relaxed)), hit_position: c.hit_position,
+        split: c.split(mods), special: c.special, seed: PLAY_SEED.load(Relaxed) });
     let vs = ctx.visual.borrow().get(&folder).copied().unwrap_or_else(|| osm_render::visual::Settings::from_cfg(&ctx.opts.borrow().cfg));
     // Cinema: dim 0, storyboard + video on, beatmap skin and hitsounds not ignored, for this play only
     let vs = if cinema { osm_render::visual::Settings { dim: 0.0, storyboard_off: false, video_off: false, skin_off: false, hitsounds_off: false } } else { vs };
@@ -1841,12 +1876,20 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut bank = osm_audio::Bank::new(map_path.parent().filter(|_| !vs.hitsounds_off), ctx.sample_dir.borrow().as_deref(), ctx.builtin);
     bank.preload_map(&bm);
 
-    let mut session = Session::new(&bm, mods, Opts { window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), ..Opts::default() });
+    let mut session = Session::new(&bm, mods, Opts { window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, ..Opts::default() });
+    // stable's mania converter throws on some maps (a slider without repeats): the map can't load
+    if let Some(e) = session.mania_load_error() {
+        eprintln!("map not loaded: {e}");
+        let (now, h) = (ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+        ctx.notes.borrow_mut().show_default(&ctx.opts.borrow().l("Player_CantLoadBeatmap"), now, h);
+        return false;
+    }
     let first = bm.hit_objects.first().map_or(0, |o| o.time);
+    let first_note = session.mania_notes().first().map_or(first, |n| n.start);
     let sb = osm_beatmap::storyboard::parse(&src, osb.as_deref());
     // the play starts at −lead-in; a long intro gets a skip button instead of being cut
     let preempt = first - session.t_start - 1;
-    let song_start = osm_render::skip::song_start(&bm, preempt, sb.earliest);
+    let song_start = osm_render::skip::song_start_in(&bm, preempt, sb.earliest, mania);
     let framerate = ctx.sprites().ini.get("General", "AnimationFramerate").and_then(|v| v.trim().parse().ok());
     let mut skip = osm_render::skip::target(&bm, song_start, preempt).map(|tg| osm_render::skip::Skip::new(&ctx.skin(), framerate, tg, ctx.t0.elapsed().as_secs_f64() * 1000.0));
     // outro skip: offered, used
@@ -1871,6 +1914,20 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     if cinema { scene.cursor_out = Some(ctx.t0.elapsed().as_secs_f64() * 1000.0) }
     // replay mode (a replay or Auto) keeps the mod icons on screen
     scene.mod_icons_stay = replay.is_some() || std::env::var_os("OSM_PLAY_AUTO").is_some() || mods & osm_render::modselect::AUTO != 0;
+    // mania: the stage (its sprites: a mania map's folder counts unless beatmap skins are off), the columns' keys
+    let column_keys: Vec<Vec<&'static str>> = if let Some(c) = &stage_cfg {
+        let split = c.split(mods);
+        let lay = osm_render::mania::layout(c, split, w as f32 / (h as f32 / 480.0));
+        let skin = SkinLookup { beatmap_dir: (!vs.skin_off).then(|| folder.clone()), ..ctx.skin() };
+        let sprites = osm_render::mania::ManiaSprites::load(&skin, c, &lay, osm_beatmap::mania::is_native(&bm));
+        let mut m = osm_render::mania::ManiaScene::new(&bm, session.mania_notes(), c.clone(), sprites, split, f64::from_bits(relative_speed.load(Relaxed)));
+        let keys = osm_render::mania::column_keys(&ctx.opts.borrow().cfg, c, &lay, split);
+        m.key_names = keys.iter().map(|k| k.iter().map(|n| osm_render::bindings::display(n)).collect::<Vec<_>>().join("\n")).collect();
+        m.labels_from = Some(ctx.t0.elapsed().as_secs_f64() * 1000.0);
+        m.no_barlines = ctx.opts.borrow().cfg.bool("IgnoreBarline", false);
+        scene.mania = Some(m);
+        keys
+    } else { vec![] };
 
     // render thread: always draws the latest snapshot it was handed
     // (results, song time, fail-animation ticks, bloom renderer on, layer alphas, game clock + wall ms)
@@ -1932,6 +1989,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let music_hz_r = music_hz.clone();
     // the objects' spans and colours for the cursor sparkles (the scene moves to the render thread)
     let objects = scene.object_info();
+    let relative_speed_r = relative_speed.clone();
     let mut sparkles = osm_render::sparkles::Sparkles::new(ctx.t0.elapsed().as_secs_f64() * 1000.0);
     let mut sparkle_seen = 0;
     let renderer = std::thread::spawn(move || {
@@ -1968,6 +2026,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             let Some((j, t, fail, bloom, layers, clock, fl, knob)) = slot_r.lock().unwrap().take() else { std::thread::park_timeout(Duration::from_millis(1)); continue };
             if let Ok(nb) = reload_rx.try_recv() { scene.reload_map(&nb) }
             scene.update(j);
+            if let Some(m) = scene.mania.as_mut() { m.relative_speed = f64::from_bits(relative_speed_r.load(Relaxed)) }
             scene.layers = layers;
             scene.clock = Some(clock);
             scene.flashlight = fl;
@@ -2105,7 +2164,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // Nightcore's drum track (samples decoded now, not at their first beat)
     let mut nightcore = (mods & osm_render::modselect::NC != 0).then(|| { bank.preload(&["nightcore-kick", "nightcore-finish", "nightcore-clap", "nightcore-hat"]); osm_audio::NightcoreBeat::new(&bm) });
     // the Flashlight overlay (not with Cinema, which draws no ruleset layers) and the wall ms of its last step
-    let (mut flashlight, mut fl_t) = ((mods & osm_render::modselect::FL != 0 && !cinema).then(|| osm_render::flashlight::Flashlight::new((w as f32, h as f32))), now0);
+    let (mut flashlight, mut fl_t) = ((mods & osm_render::modselect::FL != 0 && !cinema && !mania).then(|| osm_render::flashlight::Flashlight::new((w as f32, h as f32))), now0);
     // the play was in a break last frame
     let mut was_break = false;
     // Easy's recovery in progress (display HP, wall ms of its last step, start of the knob's current 150 ms pulse) and the lives seen used
@@ -2116,7 +2175,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     sched.cinema = cinema;
     sched.sample_rate = osm_audio::samples_rate(&bm, mods);
     // OSM_PLAY_AUTO=1: perfect-play inputs instead of the mouse (smoke test / demo); a replay's recorded inputs likewise
-    let auto = replay.filter(|r| !r.is_empty()).or_else(|| generated.then(|| osm_beatmap::judge::auto_inputs(&bm, mods)));
+    let auto = replay.filter(|r| !r.is_empty()).or_else(|| generated.then(|| if mania { osm_beatmap::mania::judge::auto_inputs(session.mania_notes()) } else { osm_beatmap::judge::auto_inputs(&bm, mods) }));
     // played back frame by frame like stable's replay playback (the judge takes each frame at its time)
     if let Some(au) = &auto { session.replay = true; for &f in au { session.push(f) } }
     let (mut last_in, mut last_loops) = ((f32::NAN, f32::NAN, 0, i32::MIN), Instant::now());
@@ -2134,6 +2193,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if from + 8 >= custom_burst.0.len() && names.iter().any(|n| ctx.bank.named(n).is_none()) { break }
     }
     let mut spinner_spans = osm_beatmap::judge::spinner_spans(&bm);
+    // mania sounds played so far
+    let mut mania_sounds = 0usize;
     // section pass / fail sound: next break to judge, (song time due, pass) of the pending one
     let mut section: (usize, Option<(i32, bool)>) = (0, None);
     // countdown sounds still to play (time, sample, fallback), played within 400 ms of their time like stable's sample events
@@ -2272,7 +2333,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if let Some(m) = &music { music_hz.store((m.native_hz() as f32).to_bits(), Relaxed) }
             // stable's loader ends spinners 50 ms before the track's end; the song has not started, so judging restarts on the clamped map
             if music.as_ref().is_some_and(|m| bm.clamp_spinner_ends(m.len_ms() as i32)) && session.events().is_empty() {
-                session = Session::new(&bm, mods, Opts { window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), ..Opts::default() });
+                session = Session::new(&bm, mods, Opts { window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, ..Opts::default() });
                 if let Some(au) = &auto { session.replay = true; for &f in au { session.push(f) } }
                 sched = osm_audio::Scheduler::new(&bm);
                 sched.cinema = cinema;
@@ -2344,7 +2405,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Space, '\n'), (Key::Escape, '\x1b')] { if win.is_key_pressed(k) { keys.push(c) } }
             if taken.keys { keys.retain(|c| !"ud".contains(*c)) }
             // the pause menu takes no input under the open drawer
-            let instant = no_pause_wait || mods & (128 | 8192) != 0;
+            let instant = no_pause_wait || mods & (128 | 8192) != 0 || mania;
             let (sounds, act) = pause.update(now, (mx, my), click, &keys, (w, h), !ctx.fading_out() && !drawer_open, instant);
             for s in sounds { play_ui(s) }
             use osm_render::pause::Action;
@@ -2413,6 +2474,19 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if let Some(s) = skip.as_mut() { s.reopen(now) }
         }
         let skip_key = !taken.keys && win.is_xna_pressed(ctx.opts.borrow().binds.key(SKIP));
+        // mania scroll speed: IncreaseSpeed / DecreaseSpeed (or Ctrl + Plus / Minus), until 5 s past the first note (any time when watching)
+        if mania && !taken.keys && (t <= first_note + 5000 || replaying || generated) {
+            let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
+            let (inc, dec) = { let b = &ctx.opts.borrow().binds; (b.key(MANIA_FASTER), b.key(MANIA_SLOWER)) };
+            let d = if win.is_xna_pressed(inc) || ctrl && win.is_xna_pressed("OemPlus") { 1 } else if win.is_xna_pressed(dec) || ctrl && win.is_xna_pressed("OemMinus") { -1 } else { 0 };
+            if d != 0 {
+                speed = (speed + d).clamp(1, 40);
+                relative_speed.store(osm_beatmap::mania::relative_speed(&bm, mods, speed, bpm_scale).to_bits(), Relaxed);
+                if !(replaying || generated) { ctx.opts.borrow_mut().cfg.set("ManiaSpeed", speed.to_string()) }
+                let msg = { let o = ctx.opts.borrow(); o.l("ConfigMania_OsuManiaSpeedSet").replace("{0}", &format!("{speed} ({})", o.l(if bpm_scale { "ConfigMania_BPMscale" } else { "ConfigMania_Fixed" }))) };
+                ctx.notice.borrow_mut().show(&msg, 1750.0, now, h as f32);
+            }
+        }
         let outro_now = outro_skip.0 && !outro_skip.1;
         let skipped = match skip.as_mut().filter(|_| fail.is_none() && !ctx.fading_out() && started) {
             Some(s) => {
@@ -2449,8 +2523,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         mouse_lamps.store(replaying || generated || !ctx.opts.borrow().cfg.bool("MouseDisableButtons", false), Relaxed);
         // DisableMouseButtons masks the mouse only while playing (stable's active-play window): in the lead-in, breaks and outro mouse
         // presses still count (and expand the cursor)
-        let keys = if ctx.playing.get() && ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) { 0 } else { win.mouse_buttons() } | (win.is_xna_down(left) as i32) * 5 | (win.is_xna_down(right) as i32) * 10
-            | (win.is_xna_down(smoke) as i32) * 16; // replay frame bit 16 = Smoke
+        let keys = if mania {
+            // mania: one bit per column, held when its key (or a special column's alternate) is down
+            column_keys.iter().enumerate().fold(0, |b, (c, ks)| b | (ks.iter().any(|k| win.is_xna_down(k)) as i32) << c)
+        } else { (if ctx.playing.get() && ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) { 0 } else { win.mouse_buttons() }) | (win.is_xna_down(left) as i32) * 5 | (win.is_xna_down(right) as i32) * 10
+            | (win.is_xna_down(smoke) as i32) * 16 }; // replay frame bit 16 = Smoke
         // input is recorded from the song's start (the cursor is drawn from it), judging only from `t_start`
         // an input frame whenever the mouse / keys changed, plus a heartbeat so the cursor lerp never runs far ahead of a stale frame.
         // Not before the start: song time stands still there, so the frames would pile up at one time and pop out as one trail when the clock moves.
@@ -2480,7 +2557,17 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         }
         if !done && t >= session.t_start {
             session.advance_to(t + 1);
-            engine.hits(sched.poll(&bm, &bank, session.events()));
+            if let Some(play) = session.mania_play() {
+                // mania plays a note's sound when its key is pressed (or the column's next note's on an empty press)
+                let rate = osm_audio::samples_rate(&bm, mods);
+                let cols = play.columns.max(1) as f32;
+                let hits: Vec<osm_audio::Hit> = play.sounds[mania_sounds.min(play.sounds.len())..].iter().flat_map(|&(_, i, which)| {
+                    let n = &play.notes[i];
+                    osm_audio::mania_hits(&bm, &bank, n, which == osm_beatmap::mania::judge::Sound::Head, ((n.column as f32 + 1.0) / cols - 0.5) * 0.8, rate)
+                }).collect();
+                mania_sounds = play.sounds.len();
+                engine.hits(hits);
+            } else { engine.hits(sched.poll(&bm, &bank, session.events())) }
             // Easy spent a life: the music pauses, `readys`, and the bar refills 0.08 HP per game ms until 5 short of the HP, then `gos`
             if session.recoveries() > recovery.1 {
                 recovery = (Some((session.snapshot(&bm, true).hp_display_at(t) as f32, now, now)), session.recoveries());
@@ -2509,7 +2596,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                     sfx.hits((0..breaks).map(|_| osm_audio::Hit { rate: 1.0, t: 0.0, s: s.clone(), vol: 1.0, pan: 0.0 }).collect())
                 }
                 burst.0 = ev.len();
-                let n = if mods & osm_render::modselect::CINEMA != 0 { 0 } else { osm_beatmap::judge::combo_bursts(osm_beatmap::judge::update_combos(session.events()), &spinner_spans, osm_beatmap::score::to_rate(1.0, mods)).len() };
+                let rate = osm_beatmap::score::to_rate(1.0, mods);
+                let n = if mods & osm_render::modselect::CINEMA != 0 { 0 } else if mania { osm_beatmap::judge::combo_bursts_mania(osm_beatmap::judge::update_combos(session.events()), rate).len() }
+                    else { osm_beatmap::judge::combo_bursts(osm_beatmap::judge::update_combos(session.events()), &spinner_spans, rate).len() };
                 for _ in burst.1..n {
                     if !custom_burst.0.is_empty() { continue }
                     let s = bank.map_file(&format!("comboburst-{}", burst.2)).or_else(|| ctx.bank.named(&format!("comboburst-{}", burst.2))).map(|s| { burst.2 += 1; s })
@@ -2523,7 +2612,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             while let Some(&(s, e)) = bm.breaks.get(section.0).filter(|b| t >= b.0 && bm.metadata.get("Title").map(String::as_str) != Some("osu! tutorial")) {
                 section.0 += 1;
                 if s <= first || session.failed().is_some() { continue }
-                let pass = session.snapshot(&bm, true).hp_at(s) >= 100.0;
+                let pass = session.snapshot(&bm, true).hp_at(s) >= if mania { 160.0 } else { 100.0 };
                 passing = pass;
                 if let Some(at) = osm_render::skinned::section_time(s, e) { section.1 = Some((at + osm_render::skinned::section_sound(pass), pass)) }
             }
@@ -2541,8 +2630,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 if let Some(s) = bank.map_file(if pass { "sectionpass" } else { "sectionfail" }).or_else(|| ctx.bank.named(if pass { "sectionpass" } else { "sectionfail" })).filter(|_| t < at + 500) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
             if last_loops.elapsed() >= Duration::from_millis(8) {
-                let follow: Vec<_> = session.open_follow().into_iter().map(|(oi, from)| (oi, from, session.ball(oi, t).map_or(256.0, |p| p.0))).collect();
-                engine.loops(osm_audio::live_loops(&bm, &bank, &follow, session.last_spin(), t));
+                if let Some(play) = session.mania_play() {
+                    // a held converted long note's slider loop: one at a time, until any long note is let go / judged
+                    let slide = play.slides.last().filter(|&&(_, from)| !play.slide_stops.iter().any(|&s| s >= from));
+                    engine.loops(slide.and_then(|&(i, from)| osm_audio::mania_slide(&bm, &bank, &play.notes[i], from)).into_iter().collect());
+                } else {
+                    let follow: Vec<_> = session.open_follow().into_iter().map(|(oi, from)| (oi, from, session.ball(oi, t).map_or(256.0, |p| p.0))).collect();
+                    engine.loops(osm_audio::live_loops(&bm, &bank, &follow, session.last_spin(), t));
+                }
                 last_loops = Instant::now();
             }
             // Slider / spinner loops stop, `failsound` (on the sfx stream so the menu's music stop does not cut it)
@@ -2699,7 +2794,10 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     let mods = ctx.mods.get();
     let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str()).to_string();
     let (artist, title, version) = (m("Artist"), m("Title"), m("Version"));
-    let mut s = Score::from_judged(j, ranking::map_max_combo(bm, mods), mods);
+    let mania = j.mania.is_some();
+    let mut s = Score::from_judged(j, if mania { 0 } else { ranking::map_max_combo(bm, mods) }, mods);
+    // a mania score records the key mod of the key count played (none when it is the map's own)
+    if mania { s.mods = osm_beatmap::mania::canonical_key_mods(bm, mods) }
     // "Artist - Title [Version]"
     s.title = format!("{}{}", if artist.is_empty() { title } else { format!("{artist} - {title}") }, if version.is_empty() { String::new() } else { format!(" [{version}]") });
     s.creator = m("Creator");
@@ -2715,7 +2813,8 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     // applause when more sections passed (HP ≥ 100) than failed: one result per break over 2880 ms that starts after the first object
     // and before the pass, and one at the pass
     let (first, last) = (bm.hit_objects.first().map_or(0, |o| o.time), j.events.last().map_or(0, |e| e.t));
-    let passes: Vec<bool> = bm.breaks.iter().filter(|b| b.0 > first && b.0 < last && b.1 - b.0 > 2880).map(|b| j.hp_at(b.0) >= 100.0).chain([j.hp_at(i32::MAX) >= 100.0]).collect();
+    let pass_hp = if mania { 160.0 } else { 100.0 };
+    let passes: Vec<bool> = bm.breaks.iter().filter(|b| b.0 > first && b.0 < last && b.1 - b.0 > 2880).map(|b| j.hp_at(b.0) >= pass_hp).chain([j.hp_at(i32::MAX) >= pass_hp]).collect();
     let applause = passes.iter().filter(|&&p| p).count() > passes.iter().filter(|&&p| !p).count();
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     // local rank (dry run): 1 + local scores of this map (same mode) scoring at least as much; −1 from 250 on.
@@ -2723,7 +2822,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     let local_rank = {
         let md5: String = std::fs::read(map_path).map(|b| osm_assets::osz2::md5(&b).iter().map(|x| format!("{x:02x}")).collect()).unwrap_or_default();
         let better = std::fs::read(ctx.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok())
-            .and_then(|(_, maps)| maps.into_iter().find(|m| m.0 == md5)).map_or(0, |(_, sc)| sc.iter().filter(|x| x.mode == 0 && x.score >= s.score).count());
+            .and_then(|(_, maps)| maps.into_iter().find(|m| m.0 == md5)).map_or(0, |(_, sc)| sc.iter().filter(|x| x.mode == if mania { 3 } else { 0 } && x.score >= s.score).count());
         if better >= 250 { -1 } else { better as i32 + 1 }
     };
     let (name, loc) = { let o = ctx.opts.borrow(); (o.cfg.str("Username").unwrap_or("").to_string(), o.strings().clone()) };

@@ -44,6 +44,8 @@ use std::{collections::HashMap, sync::Arc};
 pub struct Score {
     pub n300: i32, pub n100: i32, pub n50: i32, pub geki: i32, pub katu: i32, pub miss: i32,
     pub max_combo: i32, pub score: i32, pub mods: i32,
+    /// an osu!mania play (its accuracy / grade rules, sprites and 7-digit score), with ScoreV2's accuracy when `v2`
+    pub mania: bool, pub v2: bool,
     /// max combo ≥ the map's (base ruleset)
     pub perfect: bool,
     /// HP graph samples (song ms, HP / 200), one per judgement in `0x1F000706` (hits and misses; Player)
@@ -58,6 +60,16 @@ impl Score {
         let last = j.events.last();
         let mut s = Score { mods, score: last.map_or(0, |e| e.score), max_combo: j.events.iter().map(|e| e.combo).max().unwrap_or(0), ..Default::default() };
         if let Some(e) = last { (s.n300, s.n100, s.n50, s.miss) = (e.n300, e.n100, e.n50, e.miss) }
+        if let Some(m) = &j.mania {
+            // mania: 320s count as gekis, 200s as katus; the score is the rounded final total; perfect = no 100 / 50 / miss and under 10 % 200s
+            (s.mania, s.v2) = (true, m.v2);
+            if let Some(e) = last { (s.geki, s.katu) = (e.geki, e.katu) }
+            s.score = m.final_score.unwrap_or(s.score);
+            let total = s.n300 + s.n100 + s.n50 + s.miss + s.geki + s.katu;
+            s.perfect = s.miss + s.n50 + s.n100 == 0 && (s.katu as f32 / total as f32) < 0.1;
+            for e in &j.events { if e.code & 0x1F00_0706 > 0 { s.hp.push((e.t as f32, (e.hp / 200.0).min(1.0) as f32)) } }
+            return s;
+        }
         for e in &j.events {
             // base ruleset handler: 514 / 1026 count a katu, 1028 a geki
             match e.code { 514 | 1026 => s.katu += 1, 1028 => s.geki += 1, _ => {} }
@@ -69,11 +81,20 @@ impl Score {
 
     /// (50·n50 + 100·n100 + 300·n300) / (300·total), f32 like stable
     pub fn accuracy(&self) -> f32 {
+        if self.mania {
+            let e = osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: 0, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300: self.n300, n100: self.n100, n50: self.n50, miss: self.miss, geki: self.geki, katu: self.katu, update: 0 };
+            return (osm_beatmap::mania::judge::accuracy(&e, self.v2) / 100.0) as f32;
+        }
         (50 * self.n50 + 100 * self.n100 + 300 * self.n300) as f32 / (300 * (self.n300 + self.n100 + self.n50 + self.miss)) as f32
     }
 
     /// The grade of a passed play.
     pub fn grade(&self) -> &'static str {
+        if self.mania {
+            let e = osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: 0, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300: self.n300, n100: self.n100, n50: self.n50, miss: self.miss, geki: self.geki, katu: self.katu, update: 0 };
+            use osm_beatmap::score::Grade::*;
+            return match osm_beatmap::mania::judge::grade(&e, self.v2, self.mods) { XH => "XH", SH => "SH", X => "X", S => "S", A => "A", B => "B", C => "C", D => "D", _ => "D" };
+        }
         let total = (self.n300 + self.n100 + self.n50 + self.miss) as f32;
         let (r300, r50) = (self.n300 as f32 / total, self.n50 as f32 / total);
         let hidden = self.mods & (8 | 1024) != 0;
@@ -194,11 +215,18 @@ impl Ranking {
             items.push(Item { sp, pos, origin, scale, depth, at: t0 + num + delay, text: text.map(|(s, p)| (s, p, t0 + num + 200.0)) });
             k += 1.0;
         };
-        // shortcut: osu! mode only; taiko / catch / mania use their own judgement sprites and counts
-        for (n, pos, v) in [("hit300", (40.0, 160.0), s.n300), ("hit100", (40.0, 220.0), s.n100), ("hit50", (40.0, 280.0), s.n50),
-            ("hit300g", (240.0, 160.0), s.geki), ("hit100k", (240.0, 220.0), s.katu), ("hit0", (240.0, 280.0), s.miss)] {
+        // each count's judgement sprite (its first frame); shortcut: taiko / catch layouts not ported (their rulesets aren't)
+        let first = |n: &str| skin.frames(n, true).into_iter().next().map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        let counts = if s.mania {
+            [("mania-hit300", (40.0, 160.0), s.n300), ("mania-hit200", (40.0, 220.0), s.katu), ("mania-hit50", (40.0, 280.0), s.n50),
+                ("mania-hit300g", (240.0, 160.0), s.geki), ("mania-hit100", (240.0, 220.0), s.n100), ("mania-hit0", (240.0, 280.0), s.miss)]
+        } else {
+            [("hit300", (40.0, 160.0), s.n300), ("hit100", (40.0, 220.0), s.n100), ("hit50", (40.0, 280.0), s.n50),
+                ("hit300g", (240.0, 160.0), s.geki), ("hit100k", (240.0, 220.0), s.katu), ("hit0", (240.0, 280.0), s.miss)]
+        };
+        for (n, pos, v) in counts {
             // new-style skins put the text 16 up (25 for old ones)
-            add(get(n), pos, (0.5, 0.5), (1.0, 0.5), 0.9, 0.0, Some((format!("{v}x"), (pos.0 + 40.0, pos.1 - if new_style { 16.0 } else { 25.0 }))));
+            add(first(n), pos, (0.5, 0.5), (1.0, 0.5), 0.9, 0.0, Some((format!("{v}x"), (pos.0 + 40.0, pos.1 - if new_style { 16.0 } else { 25.0 }))));
         }
         add(get("ranking-maxcombo"), (5.0, 300.0), (0.0, 0.0), (1.0, 1.0), 0.81, 0.0, Some((format!("{}x", s.max_combo), (15.0, 330.0))));
         add(get("ranking-accuracy"), (182.0, 300.0), (0.0, 0.0), (1.0, 1.0), 0.81, 0.0, Some((format!("{:.2}%", s.accuracy() * 100.0), (194.0, 330.0))));
@@ -515,7 +543,8 @@ impl Ranking {
         // score: digits revealed one per 500 ms, the rest random 0..8 every frame
         let shown = ((now - self.digits_t0) / 500.0).trunc() as i64;
         // ScoreV2 scores show 7 digits (the classic 8)
-        let real = if self.s.mods & crate::modselect::SCORE_V2 != 0 { format!("{:07}", self.s.score) } else { format!("{:08}", self.s.score) };
+        // seven digits for ScoreV2 and mania
+        let real = if self.s.mods & crate::modselect::SCORE_V2 != 0 || self.s.mania { format!("{:07}", self.s.score) } else { format!("{:08}", self.s.score) };
         let digits: String = real.chars().enumerate().map(|(i, c)| if (i as i64) < shown { c } else {
             char::from(b'0' + osm_beatmap::random::shared().next_range(0, 9) as u8)
         }).collect();
