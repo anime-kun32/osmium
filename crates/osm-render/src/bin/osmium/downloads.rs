@@ -75,14 +75,25 @@ fn fetch(inst: &Path, set_id: u32, name: &str, no_video: bool, size: u64, sh: &S
     let dl = inst.join("Downloads").join(name);
     fs::create_dir_all(inst.join("Downloads")).ok()?;
     if dl.exists() && fs::remove_file(&dl).is_err() { return None }
+    // Some(false): the mirror has no such set
     let got = (|| {
-        let url = format!("https://osu.ppy.sh/{}/{set_id}?u=&h=&vv=2", if no_video { "dn" } else { "d" });
+        // the mirror instead of stable's `osu.ppy.sh/d/<id>` (which needs a login); `<id>n` = no video
+        let url = format!("{}/api/v1/hinai/d/{set_id}{}", osm_render::direct::MIRROR, if no_video { "n" } else { "" });
         #[cfg(not(target_os = "wasi"))]
-        let mut r = ureq::get(&url).call().ok()?;
+        let mut r = match ureq::get(&url).header("User-Agent", osm_render::direct::USER_AGENT).call() {
+            Ok(r) => r,
+            // every mirror confirmed the set doesn't exist: stable's DOWNLOAD_NOT_AVAILABLE
+            Err(ureq::Error::StatusCode(404)) => return Some(false),
+            Err(_) => return None,
+        };
         #[cfg(not(target_os = "wasi"))]
         let (total, mut body) = (r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).unwrap_or(0), r.body_mut().with_config().reader());
         #[cfg(target_os = "wasi")]
-        let mut body = osm_render::web::get(&url).filter(|r| (200..300).contains(&r.status))?;
+        let body = osm_render::web::get(&url)?;
+        #[cfg(target_os = "wasi")]
+        if body.status == 404 { return Some(false) }
+        #[cfg(target_os = "wasi")]
+        let mut body = Some(body).filter(|r| (200..300).contains(&r.status))?;
         #[cfg(target_os = "wasi")]
         let total = body.len.unwrap_or(0);
         let mut f = fs::File::create(&dl).ok()?;
@@ -96,9 +107,9 @@ fn fetch(inst: &Path, set_id: u32, name: &str, no_video: bool, size: u64, sh: &S
             let of = size.max(total);
             *sh.progress.lock().unwrap() = Some(if of == 0 { 0.0 } else { got as f64 / of as f64 });
         }
-        Some(())
+        Some(true)
     })();
-    if got.is_none() { let _ = fs::remove_file(&dl); return None }
+    if got != Some(true) { let _ = fs::remove_file(&dl); return got.map(|_| Done::NotAvailable(set_id)) }
     let songs = inst.join("Songs");
     let dest = songs.join(name);
     if dest.exists() && fs::remove_file(&dest).is_err() { let _ = fs::remove_file(&dl); return Some(Done::NotWriteable) }
@@ -134,4 +145,16 @@ fn queue_runs_two_in_order_and_skips_duplicates() {
     assert!(d.items().iter().any(|i| i.id == 1 && i.status == Status::Done && i.progress == Some(1.0)));
     d.update_with(Path::new("."), |_, _, _, _, _, _| ());
     assert_eq!(d.list.iter().map(|x| x.set_id).collect::<Vec<_>>(), [2, 3]);
+}
+
+/// Downloads a real set (no video) from the mirror into a temporary install's Songs/.
+#[test]
+#[ignore]
+fn fetch_live() {
+    let inst = std::env::temp_dir().join(format!("osm-dl-{}", std::process::id()));
+    let _ = fs::create_dir_all(inst.join("Songs"));
+    let got = fetch(&inst, 1011011, "1011011.osz", true, 0, &Shared::default());
+    let ok = matches!(got, Some(Done::Ok)) && fs::metadata(inst.join("Songs/1011011.osz")).is_ok_and(|m| m.len() > 100);
+    let _ = fs::remove_dir_all(&inst);
+    assert!(ok);
 }

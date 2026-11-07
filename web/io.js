@@ -354,8 +354,8 @@ let nextResponse = 1;
 const http = {
   async http_open(p, n, head) {
     try {
-      // the first-run beatmaps' downloads get the copies built into the page (osu!'s servers don't allow cross-origin requests)
-      const url = str(p, n), set = /^https:\/\/osu\.ppy\.sh\/dn?\/(\d+)\?/.exec(url)?.[1];
+      // the first-run beatmaps' downloads get the copies built into the page (spares the mirror the same downloads from every visitor)
+      const url = str(p, n), set = /^https:\/\/mirror\.hinamizawa\.ai\/api\/v1\/hinai\/d\/(\d+)n?$/.exec(url)?.[1];
       const r = await fetch(set && mirrored.has(set) ? `beatmaps/${set}.osz` : url);
       const id = nextResponse++;
       responses.set(id, { reader: r.body ? r.body.getReader() : null, chunk: null, off: 0 });

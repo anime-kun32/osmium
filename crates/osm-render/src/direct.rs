@@ -9,8 +9,9 @@
 //!   "Show already downloaded maps" at (320, 54).
 //! - `searching` centred at (320, 240) of the 4:3 field, FadeIn(200) when a search starts, FadeOut(200) when it ends; the back button.
 //! Searches run like stable's (on load "Newest", typing waits 600 ms, Enter at once, the buttons / dropdowns / checkbox restart it):
-//! `web/osu-search.php?u=&h=&r=<status>&q=<text>&m=<mode>&p=<page>` (no login: u/h empty, and the server answers with an empty body,
-//! which stable's parser drops silently: the spinner fades out, the info line stays on "Searching...").
+//! `search?r=<status>&q=<text>&m=<mode>&p=<page>` on the hinai mirror, which answers stable's `web/osu-search.php` format without a
+//! login (stable's own server needs one); a body that doesn't parse is dropped silently like stable's: the spinner fades out, the info
+//! line stays on "Searching...".
 //! Results (`OnlineMap`, one `|`-separated line each after the count line) fill a scroll area at (0, 82), (W − 124) × 350, rows
 //! 30 apart at x 10 (`Row`); scrolling to the end loads the next page (more than 100 results, at most 40 pages).
 use crate::back::BackButton;
@@ -22,6 +23,10 @@ use crate::skinned::{ease_out, Sp, Sprites};
 use osm_assets::{Image, Resources, SkinLookup};
 use osm_beatmap::judge::Input;
 use std::{collections::HashMap, sync::Arc};
+
+/// The beatmap mirror osu!direct searches and downloads from (no login needed), and the User-Agent it asks clients to send
+pub const MIRROR: &str = "https://mirror.hinamizawa.ai";
+pub const USER_AGENT: &str = concat!("osmium/", env!("CARGO_PKG_VERSION"), " (+https://github.com/nmac101/osmium)");
 
 const WHITE: [u8; 3] = [255, 255, 255];
 const PINK: [u8; 3] = [236, 117, 140];
@@ -172,7 +177,7 @@ impl Direct {
             for r in &mut self.rows { if r.leaving.is_none() { r.leaving = Some((now, true)) } }
         }
         let q: String = self.last_search.clone().unwrap_or_default().bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-        self.events.push(Event::Search(format!("https://osu.ppy.sh/web/osu-search.php?u=&h=&r={}&q={q}&m={}&p={}", STATUS[self.status].1, self.mode as i32 - 1, self.page)));
+        self.events.push(Event::Search(format!("{MIRROR}/api/v1/aeris/search?r={}&q={q}&m={}&p={}", STATUS[self.status].1, self.mode as i32 - 1, self.page)));
     }
 
     /// The search response (`None`: the request failed). Page 0 replaces the rows; "count\nrow…" (count < 0: "Error: " + line 1);
@@ -601,8 +606,8 @@ mod tests {
         d.update(0.0, &frame("", false), (640, 480));
         assert_eq!((d.last_search.as_deref(), d.info, d.searching), (Some("Newest"), "General_Searching", true));
         // Ranked (the start's pick), all modes, page 0
-        assert_eq!(d.take_events(), [Event::Search("https://osu.ppy.sh/web/osu-search.php?u=&h=&r=0&q=Newest&m=-1&p=0".into())]);
-        // no login: an empty body; dropped silently: the spinner fades back out, the info line stays
+        assert_eq!(d.take_events(), [Event::Search(format!("{MIRROR}/api/v1/aeris/search?r=0&q=Newest&m=-1&p=0"))]);
+        // an unparseable (empty) body is dropped silently: the spinner fades back out, the info line stays
         d.response(10.0, Some(""));
         d.update(16.0, &frame("", false), (640, 480));
         assert!(!d.searching && d.spinner_a.to == 0.0 && d.info == "General_Searching");

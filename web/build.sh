@@ -36,7 +36,7 @@ cargo run -q --release -p osm-render --example featured | while IFS=$tab read -r
     if [ ! -s "$f" ]; then
         echo "downloading $name"
         # stable's "ERROR: ..." replies are tiny: a real set is bigger than 100 bytes
-        if curl -fsSL -o "$f.part" "https://osu.ppy.sh/d/$id?u=&h=&vv=2" && [ "$(wc -c < "$f.part")" -gt 100 ]; then mv "$f.part" "$f"; else rm -f "$f.part"; echo "warning: couldn't download $name" >&2; fi
+        if curl -fsSL -o "$f.part" -A "osmium-web-build (+https://github.com/nmac101/osmium)" "https://mirror.hinamizawa.ai/api/v1/hinai/d/$id" && [ "$(wc -c < "$f.part")" -gt 100 ]; then mv "$f.part" "$f"; else rm -f "$f.part"; echo "warning: couldn't download $name" >&2; fi
     fi
     if [ -s "$f" ]; then ln -f "$f" "$out/beatmaps/$id.osz"; echo "$id" >> "$out/beatmaps/list.txt"; fi
 done

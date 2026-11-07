@@ -1968,7 +1968,7 @@ fn run_offset_wizard(win: &mut Window, ctx: &Ctx, track: &menu::Track, engine: &
 
 /// A GET's body (`None`: any failure), up to 64 MB.
 #[cfg(not(target_os = "wasi"))]
-fn http_get(url: &str) -> Option<Vec<u8>> { ureq::get(url).call().ok()?.body_mut().with_config().limit(64 << 20).read_to_vec().ok() }
+fn http_get(url: &str) -> Option<Vec<u8>> { ureq::get(url).header("User-Agent", osm_render::direct::USER_AGENT).call().ok()?.body_mut().with_config().limit(64 << 20).read_to_vec().ok() }
 #[cfg(target_os = "wasi")]
 fn http_get(url: &str) -> Option<Vec<u8>> { osm_render::web::get_body(url, 64 << 20) }
 
