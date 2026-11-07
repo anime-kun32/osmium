@@ -1,3 +1,5 @@
 [alias]
 # Release game binary; plain `cargo build --release` skips it (needs the `window` feature).
 osmium = "build --release -p osm-render --features window --bin osmium"
+# Windows build from Linux (Fedora: rust-std-static-x86_64-pc-windows-gnu mingw64-gcc mingw64-winpthreads-static).
+osmium-win = "build --release -p osm-render --features window --bin osmium --target x86_64-pc-windows-gnu"

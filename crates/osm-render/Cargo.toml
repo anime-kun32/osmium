@@ -16,8 +16,6 @@ fontdue = "0.9.5"
 ureq = { version = "3.5.1", optional = true }
 png = "0.17"
 jpeg-encoder = "0.7.1"
-
-[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]

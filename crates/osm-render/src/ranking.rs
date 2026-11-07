@@ -687,16 +687,17 @@ fn graph_segments(hp: &[(f32, f32)], (rx, ry, rw, rh): (f32, f32, f32, f32)) -> 
 }
 
 /// "M/d/yyyy h:mm:ss tt" (.NET's en-US general format of `DateTime.ToLocalTime()`) for unix seconds `t`.
-/// shortcut: local time via libc on unix only (UTC elsewhere), en-US format whatever the user's locale.
+/// shortcut: en-US format whatever the user's locale.
 pub fn date_string(t: i64) -> String {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let (y, mo, d, hh, mi, ss) = unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
         let tt = t as libc::time_t;
-        libc::localtime_r(&tt, &mut tm);
+        #[cfg(unix)] libc::localtime_r(&tt, &mut tm);
+        #[cfg(windows)] libc::localtime_s(&mut tm, &tt);
         (tm.tm_year as i64 + 1900, tm.tm_mon as i64 + 1, tm.tm_mday as i64, tm.tm_hour as i64, tm.tm_min as i64, tm.tm_sec as i64)
     };
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     let (y, mo, d, hh, mi, ss) = {
         // civil-from-days (Howard Hinnant)
         let (days, secs) = (t.div_euclid(86400), t.rem_euclid(86400));
