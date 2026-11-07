@@ -901,7 +901,9 @@ impl Ctx<'_> {
         // exclusive fullscreen comes back
         if let Some(d) = self.display.get().filter(|_| self.fullscreen.get()) {
             if was_active && !win.focused() && now > 1000.0 {
-                if matches!(d.display, Display::Exclusive(..)) { win.set_display(Display::Borderless); self.away.set(true) }
+                // (not by going borderless: making a window fullscreen gives it the keyboard focus on X11, which took it back from
+                // whatever the user switched to)
+                if matches!(d.display, Display::Exclusive(..)) { win.leave_fullscreen(); self.away.set(true) }
                 let c = &self.opts.borrow().cfg;
                 let desktop = win.desktop_size();
                 let client = if d.letterbox { desktop } else { (d.game.0 as u32, d.game.1 as u32) };

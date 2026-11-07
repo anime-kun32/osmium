@@ -499,6 +499,10 @@ impl Window {
         }
     }
 
+    /// Out of fullscreen, keeping the window where it is (stable leaving exclusive fullscreen when it loses focus). Unlike going
+    /// fullscreen (winit's X11 backend then gives the window the input focus), this never takes the focus.
+    pub fn leave_fullscreen(&self) { if let Some(g) = &self.st.gl { g.window.set_fullscreen(None) } }
+
     fn warp(&mut self, p: (f32, f32)) {
         // "inside" is stable's client-rect test of the cursor position, not enter/leave events: a pointer resting on the
         // window as it maps may get no `CursorEntered` until it moves, and the warp was skipped
