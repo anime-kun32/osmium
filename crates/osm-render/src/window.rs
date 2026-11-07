@@ -168,7 +168,8 @@ impl X11 {
 
 impl State {
     fn create(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
-        let (window, config) = DisplayBuilder::new().with_window_attributes(self.attrs.take()).build(el, ConfigTemplateBuilder::new().with_alpha_size(0).with_transparency(false), |c| c.min_by_key(|c| (c.alpha_size(), c.num_samples())).expect("no GL config")).map_err(|e| e.to_string())?;
+        // hardware first: Windows also lists its GL 1.1 software renderer (GDI Generic, alpha 0), which has no shaders
+        let (window, config) = DisplayBuilder::new().with_window_attributes(self.attrs.take()).build(el, ConfigTemplateBuilder::new().with_alpha_size(0).with_transparency(false), |c| c.min_by_key(|c| (!c.hardware_accelerated(), c.alpha_size(), c.num_samples())).expect("no GL config")).map_err(|e| e.to_string())?;
         let window = window.ok_or("no window")?;
         let display = config.display();
         let raw = window.window_handle().ok().map(|h| h.as_raw());
