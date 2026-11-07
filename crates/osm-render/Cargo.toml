@@ -36,3 +36,7 @@ required-features = ["window"]
 [[example]]
 name = "video_diff"
 required-features = ["window"]
+
+[[example]]
+name = "letterbox_check"
+required-features = ["window"]

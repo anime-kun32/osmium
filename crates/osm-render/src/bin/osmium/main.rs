@@ -12,7 +12,7 @@ mod featured;
 mod seasonal;
 mod view;
 
-use osm_render::window::{KeyCode as Key, MouseButton, Window};
+use osm_render::window::{Display, KeyCode as Key, MouseButton, Window};
 use osm_assets::{Resources, SkinLookup};
 use osm_beatmap::judge::{Input, Opts, Session};
 use osm_render::bindings::{TOGGLE_SCOREBOARD, MANIA_FASTER, MANIA_SLOWER, BOSS_KEY, DISABLE_MOUSE, FRAME_LIMITER, SCREENSHOT, OSM_LEFT, OSM_RIGHT, OSM_SMOKE, PAUSE, QUICK_RETRY, SKIP, VOLUME_DOWN, VOLUME_UP};
@@ -129,7 +129,99 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// (the song ms that play starts at, taken by `game`)
     preview_play: RefCell<Option<PathBuf>>, replay_start: std::cell::Cell<i32>,
     /// AutomaticCursorSizing's cursor factor for the play running (1 when off / not osu!)
-    cursor_auto: std::cell::Cell<f32> }
+    cursor_auto: std::cell::Cell<f32>,
+    /// the screen setup applied to the window; Fullscreen / Letterboxing as last seen (stable's change hooks); the monitor's modes; a
+    /// command-line size (then a plain window of it)
+    display: std::cell::Cell<Option<Setup>>, screen_cfg: std::cell::Cell<(bool, bool)>, modes: Vec<(u32, u32)>, fixed_size: Option<(usize, usize)>,
+    /// fullscreen left for the desktop while unfocused (alt-tab), put back on focus
+    away: std::cell::Cell<bool>,
+    /// CompatibilityContext as last seen (a change restarts the game) and the restart pending
+    compat: std::cell::Cell<bool>, restart: std::cell::Cell<bool>,
+    /// DetectPerformanceIssues' background-app scan: on (shared with its thread) and what it found
+    perf_scan: Arc<AtomicBool>, perf_found: Mutex<mpsc::Receiver<&'static str>> }
+
+/// The screen setup (stable's `GameBase.SetScreenSize` / `ResizeGL` / `OsuGlControl.ResetViewport`): how the window shows the game, the game's
+/// size, and its top-left in the window (letterboxing).
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Setup { display: Display, game: (usize, usize), at: (i32, i32), letterbox: bool }
+
+/// The largest video mode (`ResolutionHelper.FindNativeResolution`, from 640x480).
+fn native_mode(modes: &[(u32, u32)]) -> (u32, u32) { modes.iter().fold((640, 480), |r, &m| if m.0 > r.0 || (m.0 == r.0 && m.1 > r.1) { m } else { r }) }
+
+/// The setup the cfg asks for. Writes stable's corrections into the cfg: an unset size (9999) becomes the native resolution (fullscreen)
+/// or the desktop's (windowed); letterboxing a game larger than the desktop turns letterboxing off; a fullscreen size the monitor has
+/// no mode for falls back to the desktop's (true returned: stable's "resolution change failed" message). `fixed`: the command line's size.
+fn screen_setup(cfg: &mut options::Cfg, desktop: (u32, u32), modes: &[(u32, u32)], fixed: Option<(usize, usize)>) -> (Setup, bool) {
+    if let Some((w, h)) = fixed { return (Setup { display: Display::Windowed(w as u32, h as u32), game: (w, h), at: (0, 0), letterbox: false }, false) }
+    let fs = cfg.bool("Fullscreen", true);
+    let lb = cfg.bool("Letterboxing", fs);
+    let (kw, kh) = if fs { ("WidthFullscreen", "HeightFullscreen") } else { ("Width", "Height") };
+    let num = |cfg: &options::Cfg, k: &str| cfg.str(k).and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(9999);
+    let (mut w, mut h) = (num(cfg, kw), num(cfg, kh));
+    if w == 9999 || h == 9999 {
+        (w, h) = if fs { native_mode(modes) } else { desktop };
+        cfg.set(kw, w.to_string());
+        cfg.set(kh, h.to_string());
+    }
+    if lb && (w > desktop.0 || h > desktop.1) { cfg.set("Letterboxing", "0".into()); return screen_setup(cfg, desktop, modes, fixed) }
+    let mut failed = false;
+    if fs && !lb && !modes.is_empty() && !modes.contains(&(w, h)) {
+        (w, h) = desktop;
+        cfg.set(kw, w.to_string());
+        cfg.set(kh, h.to_string());
+        failed = true;
+    }
+    // no taller than 0.8 of the width
+    let h = h.min((w as f32 * 0.8) as u32);
+    let client = if lb { desktop } else { (w, h) };
+    // a window covering the desktop is borderless at its corner
+    let display = if fs && !lb { Display::Exclusive(w, h) } else if client.0 >= desktop.0 && client.1 >= desktop.1 { Display::Borderless } else { Display::Windowed(client.0, client.1) };
+    let at = if lb {
+        let (px, py) = (cfg.num("LetterboxPositionX", 0.0).clamp(-100.0, 100.0).trunc() as f32, cfg.num("LetterboxPositionY", 0.0).clamp(-100.0, 100.0).trunc() as f32);
+        (((desktop.0 as f32 - w as f32) / 2.0 * (100.0 + px) / 100.0) as i32, ((desktop.1 as f32 - h as f32) / 2.0 * (100.0 - py) / 100.0) as i32)
+    } else { (0, 0) };
+    (Setup { display, game: (w as usize, h as usize), at, letterbox: lb }, failed)
+}
+
+/// Options > Graphics > resolution list (`Options.UpdateResolutions`): the monitor's modes, sorted, deduplicated, under 800x600 dropped
+/// (stable's loop never checks the last one), plus a standard set when windowed or letterboxed; 4:3-or-narrower ones under a "standard"
+/// header, wider under "widescreen". Fullscreen lists sizes up to the native height ("(native)" on it), windowed sizes up to the desktop
+/// ("(borderless)" on the desktop's). The current size is picked; one not in the list is added as custom (an unset 9999: the last one).
+fn resolution_options(modes: &[(u32, u32)], fs: bool, lb: bool, desktop: (u32, u32), current: (u32, u32), l: impl Fn(&str) -> String) -> (Vec<(String, String)>, String) {
+    let tidy = |v: &mut Vec<(u32, u32)>| {
+        v.sort();
+        let mut i = 0;
+        while i + 1 < v.len() { if v[i].0 < 800 || v[i].1 < 600 || v[i] == v[i + 1] { v.remove(i); } else { i += 1 } }
+    };
+    let mut res = modes.to_vec();
+    if res.is_empty() { return (vec![], String::new()) }
+    tidy(&mut res);
+    let native = *res.last().unwrap();
+    if !fs || lb {
+        res.extend([(800, 600), (1024, 768), (1280, 960), (1600, 1200), (1920, 1440), (2560, 1920), (1024, 600), (1280, 800), (1366, 768), (1440, 900), (1680, 1050), (1920, 1080), (1920, 1200), (2560, 1440), (2560, 1600)]);
+        tidy(&mut res);
+    }
+    let name = |r: (u32, u32)| format!("{}x{}", r.0, r.1);
+    let mut out = vec![];
+    for (wide, header) in [(false, "Options_Graphics_ResolutionStandard"), (true, "Options_Graphics_ResolutionWidescreen")] {
+        let group: Vec<_> = res.iter().copied().filter(|r| (r.0 as f32 * 3.0 / (r.1 as f32 * 4.0) > 1.0) == wide).collect();
+        if group.is_empty() { continue }
+        out.push((l(header), options::DROP_HEADER.to_string()));
+        for r in group {
+            if fs {
+                if r.1 <= native.1 { out.push((format!("{}{}", name(r), if r == native { format!(" {}", l("Options_Graphics_ResolutionNative")) } else { String::new() }), name(r))) }
+            } else if r.0 <= desktop.0 && r.1 <= desktop.1 {
+                out.push((format!("{}{}", name(r), if r == desktop { format!(" {}", l("Options_Graphics_ResolutionBorderless")) } else { String::new() }), name(r)));
+            }
+        }
+    }
+    let cur = name(current);
+    if !out.iter().any(|o| o.1 == cur) {
+        if current.0 == 9999 { return (out, name(*res.last().unwrap())) }
+        out.push((format!("{cur} ({})", l("Options_Graphics_CustomResolution")), cur.clone()));
+    }
+    (out, cur)
+}
 
 /// Options > Maintenance actions on the whole library (`Ctx::lib`)
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -306,6 +398,28 @@ impl Ctx<'_> {
         if clicked.as_deref() == Some("options_input_keybindings") { o.set_open(false, now); kb.show(now) }
         drop(kb);
         let took = took || dialog;
+        // DetectPerformanceIssues: the scan runs while the option is on and no play is running; a find is an orange notification
+        self.perf_scan.store(o.cfg.bool("DetectPerformanceIssues", true) && !self.playing.get(), Relaxed);
+        if let Ok(app) = self.perf_found.lock().unwrap().try_recv() {
+            self.notes.borrow_mut().show(&o.l("GameBase_DetectedBackgroundApp").replace("{0}", app), [255, 165, 0], 10000.0, None, now, win.get_size().1 as f32);
+        }
+        // CompatibilityContext changed: the game restarts (on the other kind of GL context)
+        let compat = o.cfg.bool("CompatibilityContext", false);
+        // (the menu runs its own exit sequence for it)
+        if compat != self.compat.replace(compat) && !self.restart.replace(true) && self.screen.get() != Screen::Menu { self.start_exit() }
+        // the resolution list (Options > Graphics), and a size picked from it (`GameBase.SetScreenSize`, saved for the current mode)
+        if o.is_open() {
+            let (fs, lb) = (o.cfg.bool("Fullscreen", true), o.cfg.bool("Letterboxing", o.cfg.bool("Fullscreen", true)));
+            let cur = self.display.get().map_or((9999, 9999), |d| (d.game.0 as u32, d.game.1 as u32));
+            let (list, sel) = resolution_options(&self.modes, fs, lb, win.desktop_size(), cur, |k| o.l(k));
+            o.set_resolutions(list, sel);
+            o.gles = win.gles();
+        }
+        if let Some((w, h)) = o.take_resolution().and_then(|r| { let (a, b) = r.split_once('x')?; Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?)) }) {
+            let (kw, kh) = if o.cfg.bool("Fullscreen", true) { ("WidthFullscreen", "HeightFullscreen") } else { ("Width", "Height") };
+            o.cfg.set(kw, w.to_string());
+            o.cfg.set(kh, h.to_string());
+        }
         // stable targets Windows 8.1+, where only raw input applies a sensitivity: turning RawInput off resets MouseSpeed;
         // a MouseSpeed other than 1 without it (changed, or at load) turns RawInput on
         let (raw, sens) = (o.cfg.bool("RawInput", false), o.cfg.num("MouseSpeed", 1.0));
@@ -726,12 +840,51 @@ impl Ctx<'_> {
     /// port-only: a centre message for features the port lacks (1000 ms, stable's most common centre-message time)
     fn not_implemented(&self, h: f32) { self.notice.borrow_mut().show("Not implemented", 1000.0, self.t0.elapsed().as_secs_f64() * 1000.0, h) }
 
+    /// The setup the cfg asks for now, after stable's change hooks: Fullscreen pulls Letterboxing along; turning Letterboxing off in
+    /// fullscreen resets the fullscreen size to the desktop's.
+    fn want_setup(&self, win: &Window, now: f64) -> Setup {
+        let mut o = self.opts.borrow_mut();
+        let desktop = win.desktop_size();
+        let fs = o.cfg.bool("Fullscreen", true);
+        let (pfs, plb) = self.screen_cfg.get();
+        if fs != pfs && o.cfg.bool("Letterboxing", fs) != fs { o.cfg.set("Letterboxing", if fs { "1" } else { "0" }.into()) }
+        let lb = o.cfg.bool("Letterboxing", fs);
+        if fs == pfs && lb != plb && fs && !lb { o.cfg.set("WidthFullscreen", desktop.0.to_string()); o.cfg.set("HeightFullscreen", desktop.1.to_string()) }
+        self.screen_cfg.set((fs, lb));
+        let (setup, failed) = screen_setup(&mut o.cfg, desktop, &self.modes, self.fixed_size);
+        if failed { let s = o.l("GameBase_ResolutionChangeFailed"); drop(o); self.notes.borrow_mut().show_default(&s, now, win.get_size().1 as f32) }
+        setup
+    }
+
+    /// Put the window and the game area in `s`.
+    fn apply_setup(&self, win: &mut Window, s: Setup) {
+        win.set_display(s.display);
+        win.set_letterbox(s.letterbox.then_some((s.game, s.at)));
+        self.display.set(Some(s));
+        self.fullscreen.set(self.opts.borrow().cfg.bool("Fullscreen", true) && self.fixed_size.is_none());
+    }
+
     fn present(&self, win: &mut Window, mut cv: osm_render::draw::Canvas) {
-        self.active.set(win.focused());
+        let was_active = self.active.replace(win.focused());
+        let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+        // fullscreen losing focus (after the first second): exclusive fullscreen is left for the desktop, and with MinimiseOnAltTabFullscreen
+        // the window minimises when staying would matter (GLES, a confined cursor, a game area smaller than the desktop); back in focus,
+        // exclusive fullscreen comes back
+        if let Some(d) = self.display.get().filter(|_| self.fullscreen.get()) {
+            if was_active && !win.focused() && now > 1000.0 {
+                if matches!(d.display, Display::Exclusive(..)) { win.set_display(Display::Borderless); self.away.set(true) }
+                let c = &self.opts.borrow().cfg;
+                let desktop = win.desktop_size();
+                let client = if d.letterbox { desktop } else { (d.game.0 as u32, d.game.1 as u32) };
+                let confined = c.str("ConfineMouse").map_or(c.bool("ConfineMouseToFullscreen", true), |m| m != "Never");
+                if c.bool("MinimiseOnAltTabFullscreen", true) && (win.gles() || confined || client.0 < desktop.0 || client.1 < desktop.1) { win.minimize() }
+            }
+            if !was_active && win.focused() && self.away.replace(false) { win.set_display(d.display) }
+        }
+        win.force_flush = self.opts.borrow().cfg.bool("ForceFrameFlush", false);
         let h = win.get_size().1;
         if h > 0 && !win.minimized() { self.hires.set(use_hires(h, &self.opts.borrow().cfg, self.max_texture)) }
         self.frames.set(self.frames.get() + 1);
-        let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         // global binding: DisableMouseButtons, F10 by default
         let mut o = self.opts.borrow_mut();
         let c = &o.cfg;
@@ -826,11 +979,17 @@ impl Ctx<'_> {
         // transition overlay: per 60 fps frame, out +10 up to 100 (then the screen changes), in −4 down to 0;
         // drawn black at alpha level/100 over everything
         let (mut v, mut st, last) = self.fade.get();
-        // a `Fullscreen` change is deferred: `ChangeMode(current mode)` fades out, the
+        // a screen setup change (Fullscreen, Letterboxing, the resolution) is deferred: `ChangeMode(current mode)` fades out, the
         // resize runs at the switch, then the screen fades back in. Here the screen is kept instead of re-created. During a screen's own
-        // fade-out the resize waits for its end.
-        let fs = self.opts.borrow().cfg.bool("Fullscreen", true);
-        if fs != self.fullscreen.get() && matches!(st, Fade::Idle | Fade::In) { st = Fade::Out; self.leaving_play.set(false); self.resizing.set(true) }
+        // fade-out the resize waits for its end. A letterbox position change alone moves the game at once.
+        let want = self.want_setup(win, now);
+        if let Some(a) = self.display.get().filter(|a| a.display == want.display && a.game == want.game && a.at != want.at) {
+            let _ = a;
+            win.set_letterbox(want.letterbox.then_some((want.game, want.at)));
+            self.display.set(Some(want));
+        }
+        let changed = self.display.get() != Some(want);
+        if changed && matches!(st, Fade::Idle | Fade::In) { st = Fade::Out; self.leaving_play.set(false); self.resizing.set(true) }
         let f = if last.is_nan() { 0.0 } else { (now - last).clamp(0.0, 100.0) / (1000.0 / 60.0) };
         // music level: fading out −5 per *update* down to 10 (leaving gameplay −1 per update while over 50, not scaled by frame
         // time); fading in / idle +2 per 60 fps tick up to 100. Update rate with the default "Optimal"
@@ -854,7 +1013,7 @@ impl Ctx<'_> {
             self.music_k.set(100.0 * (1.0 - v.clamp(0.0, 100.0) / 100.0).powi(3));
             win.set_opacity((3.0 - 3.0 * v / 100.0).min(1.0));
         }
-        if st == Fade::Done && self.fullscreen.get() != fs { self.fullscreen.set(fs); win.set_fullscreen(fs) }
+        if st == Fade::Done && changed { self.apply_setup(win, want) }
         if st == Fade::Done && self.resizing.replace(false) { (v, st) = (140.0, Fade::In) }
         self.fade.set((v, st, now));
         if v > 0.0 { cv.rect(0.0, 0.0, cv.w as f32, cv.h as f32, [0.0; 3], (v.min(100.0) / 100.0) as f32, false) }
@@ -962,29 +1121,40 @@ fn main() {
     let cfg = options::Cfg::load(inst);
     let skin_dir = skin_dir(inst, &cfg);
     let sample_dir = skin_dir.clone().filter(|_| cfg.bool("SkinSamples", true));
-    // cfg `Fullscreen` (stable's default: on) unless a size is given on the command line; windowed size = cfg Width/Height (9999 = unset)
+    // the screen setup comes from the cfg (`screen_setup`, applied once the window is up) unless a size is given on the command line;
+    // the window opens borderless over the monitor when the game will fill it (fullscreen or letterboxed), else at the cfg's size
+    let fixed_size = (nums.len() >= 2).then(|| (nums[0], nums[1]));
     let cfg_size = |k: &str| cfg.str(k).and_then(|v| v.parse::<usize>().ok()).filter(|&v| v < 9999);
-    let fullscreen = nums.is_empty() && cfg.bool("Fullscreen", true);
-    let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
-    // the window first: the sprite resolution depends on its height
-    let mut win = match Window::new("osu!", w, h, fullscreen, &builtin) { Ok(w) => w, Err(e) => fatal(&format!("can't open the game window: {e}")) };
+    let fullscreen = fixed_size.is_none() && (cfg.bool("Fullscreen", true) || cfg.bool("Letterboxing", cfg.bool("Fullscreen", true)));
+    let (w, h) = fixed_size.unwrap_or((cfg_size("Width").unwrap_or(1280), cfg_size("Height").unwrap_or(720)));
+    // the window first: the sprite resolution depends on its height. CompatibilityContext asks for GLES (stable's ANGLE)
+    let mut win = match Window::new("osu!", w, h, fullscreen, cfg.bool("CompatibilityContext", false), &builtin) { Ok(w) => w, Err(e) => fatal(&format!("can't open the game window: {e}")) };
+    let modes = win.video_modes();
     let max_texture = win.max_texture_size();
     let hires = use_hires(if fullscreen { win.monitor_height().unwrap_or(h) } else { h }, &cfg, max_texture);
     let skin = SkinLookup { beatmap_dir: None, skin_dir: skin_dir.clone(), builtin: &builtin, hires };
     let vol = Volume::new(&skin, &builtin);
     let opts = Options::new(inst, &skin, &builtin);
+    let (cfg_fs, cfg_compat) = (opts.cfg.bool("Fullscreen", true), opts.cfg.bool("CompatibilityContext", false));
+    let cfg_lb = opts.cfg.bool("Letterboxing", cfg_fs);
+    let (perf_scan, perf_rx) = start_perf_scan(opts.cfg.bool("DetectPerformanceIssues", true));
     let opts_sort = opts.cfg.str("TreeSortMode2").unwrap_or("Title").to_string();
     load_volumes(&opts.cfg);
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), hires: std::cell::Cell::new(hires), hires_applied: std::cell::Cell::new(hires), max_texture, player_bloom: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
+        display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(),
+        perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, &builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
+    // the cfg's screen setup, at once (no transition at start-up)
+    let first = ctx.want_setup(&win, 0.0);
+    ctx.apply_setup(&mut win, first);
     ctx.bank.preload(UI_SOUNDS);
     ctx.import_notices(&win, import_failures);
     if let Some(p) = &open { win.push_dropped(p.clone()) }
@@ -1005,6 +1175,17 @@ fn main() {
     if !ctx.seasonal.borrow().enabled(ctx.opts.borrow().cfg.str("SeasonalBackgrounds").unwrap_or("Sometimes")) { let _ = std::fs::remove_dir_all(ctx.inst.join("Data").join("bg")); }
     let saved = ctx.opts.borrow().save();
     if let Err(e) = saved { eprintln!("saving the cfg: {e}") }
+    // stable's restart: the game starts again once this one is gone
+    if ctx.restart.get() {
+        drop(ctx);
+        drop(win);
+        if let Ok(exe) = std::env::current_exe() {
+            let mut c = std::process::Command::new(exe);
+            c.args(&raw).arg("--no-copy");
+            #[cfg(unix)] { let e = std::os::unix::process::CommandExt::exec(&mut c); eprintln!("osmium: couldn't restart ({e})") }
+            #[cfg(not(unix))] if let Err(e) = c.spawn() { eprintln!("osmium: couldn't restart ({e})") }
+        }
+    }
 }
 
 /// A start-up error: printed, and on Windows also shown in a message box (a double-clicked osmium's console closes when it exits).
@@ -1441,6 +1622,8 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         play(&sounds);
         if std::mem::take(&mut close) { if m.confirm_exit { action = menu::Action::ConfirmExit } else { play(&m.exit(now)) } }
         if ctx.dialog_pick.take() == Some("exit") { play(&m.exit(now)) }
+        // a restart (CompatibilityContext) exits first
+        if ctx.restart.get() && m.exit_progress(now).is_none() { play(&m.exit(now)) }
         if m.exit_progress(now).is_some() { ctx.mark_exit() }
         let cnow = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         if let Some(t) = m.tooltip() { ctx.tip.borrow_mut().set(Some(t), cnow) }
@@ -1945,6 +2128,36 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
 /// name without either. No difficulty: "… [Version]" is built separately.
 /// cfg ShowUnicode; on by default when the language is Chinese, Japanese or Korean.
 fn show_unicode(cfg: &options::Cfg) -> bool { cfg.bool("ShowUnicode", matches!(cfg.str("Language"), Some("zh" | "ja" | "ko"))) }
+
+/// DetectPerformanceIssues (`BackgroundAppDetector`): while allowed (the option on, not playing; shared flag) the process list is checked
+/// every 5 minutes for apps known to hurt performance (f.lux, process "flux"); each is reported once on the channel, then the scan ends.
+fn start_perf_scan(on: bool) -> (Arc<AtomicBool>, mpsc::Receiver<&'static str>) {
+    let allowed = Arc::new(AtomicBool::new(on));
+    let (tx, rx) = mpsc::channel();
+    let a = allowed.clone();
+    std::thread::spawn(move || loop {
+        if !a.load(Relaxed) { std::thread::sleep(Duration::from_secs(1)); continue }
+        if process_names().iter().any(|n| n == "flux") { let _ = tx.send("f.lux"); return }
+        std::thread::sleep(Duration::from_secs(300));
+    });
+    (allowed, rx)
+}
+
+/// Running processes' names (as .NET's `Process.ProcessName`: the executable without its extension).
+fn process_names() -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    { std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| std::fs::read_to_string(e.path().join("comm")).ok()).map(|n| n.trim_end().to_string()).collect() }
+    #[cfg(windows)]
+    {
+        let out = osm_assets::command("tasklist").args(["/FO", "CSV", "/NH"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        out.lines().filter_map(|l| l.split('"').nth(1)).map(|n| n.strip_suffix(".exe").or_else(|| n.strip_suffix(".EXE")).unwrap_or(n).to_string()).collect()
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let out = osm_assets::command("ps").args(["-axco", "comm"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        out.lines().skip(1).map(|l| l.trim().to_string()).collect()
+    }
+}
 
 /// `GameBase.OpenFolder`: the folder in the file manager.
 fn open_folder(dir: &Path) { open_url(&dir.to_string_lossy()) }
@@ -3282,6 +3495,50 @@ mod tests {
         assert_eq!(super::display_name(&d), "T");
         d.title.clear();
         assert_eq!(super::display_name(&d), "y [Hard].osu");
+    }
+    fn cfg(kv: &[(&str, &str)]) -> super::options::Cfg { let mut c = super::options::Cfg::default(); for (k, v) in kv { c.set(k, v.to_string()) } c }
+
+    #[test]
+    fn screen_setups_like_stable() {
+        use super::{screen_setup, Display};
+        let (desk, modes) = ((2560, 1440), [(800, 600), (1920, 1080), (2560, 1440), (1280, 720)]);
+        // defaults: fullscreen, letterboxed at the native size = borderless over the desktop
+        let mut c = cfg(&[]);
+        let (s, failed) = screen_setup(&mut c, desk, &modes, None);
+        assert_eq!((s.display, s.game, s.at, failed), (Display::Borderless, (2560, 1440), (0, 0), false));
+        assert_eq!(c.str("WidthFullscreen"), Some("2560"));
+        // letterboxed 1280x720 at the bottom-right corner
+        let mut c = cfg(&[("WidthFullscreen", "1280"), ("HeightFullscreen", "720"), ("LetterboxPositionX", "100"), ("LetterboxPositionY", "-100")]);
+        assert_eq!(screen_setup(&mut c, desk, &modes, None).0.at, (1280, 720));
+        // fullscreen without letterboxing: exclusive; a size without a mode falls back to the desktop's
+        let mut c = cfg(&[("Letterboxing", "0"), ("WidthFullscreen", "1920"), ("HeightFullscreen", "1080")]);
+        assert_eq!(screen_setup(&mut c, desk, &modes, None).0.display, Display::Exclusive(1920, 1080));
+        let mut c = cfg(&[("Letterboxing", "0"), ("WidthFullscreen", "1600"), ("HeightFullscreen", "900")]);
+        assert_eq!(screen_setup(&mut c, desk, &modes, None), (super::Setup { display: Display::Exclusive(2560, 1440), game: (2560, 1440), at: (0, 0), letterbox: false }, true));
+        // windowed: the cfg size (no taller than 0.8 of the width); unset = the desktop's, which is borderless
+        let mut c = cfg(&[("Fullscreen", "0"), ("Width", "1000"), ("Height", "1000")]);
+        assert_eq!(screen_setup(&mut c, desk, &modes, None).0.display, Display::Windowed(1000, 800));
+        let mut c = cfg(&[("Fullscreen", "0")]);
+        assert_eq!(screen_setup(&mut c, desk, &modes, None).0.display, Display::Borderless);
+        // letterboxing larger than the desktop turns it off
+        let mut c = cfg(&[("Fullscreen", "0"), ("Letterboxing", "1"), ("Width", "3000"), ("Height", "1500")]);
+        let _ = screen_setup(&mut c, desk, &modes, None);
+        assert_eq!(c.str("Letterboxing"), Some("0"));
+    }
+
+    #[test]
+    fn resolution_list_like_stable() {
+        let modes = [(640, 480), (800, 600), (1920, 1080), (1920, 1080), (2560, 1440)];
+        let l = |k: &str| k.trim_start_matches("Options_Graphics_Resolution").to_string();
+        // fullscreen, not letterboxed: the monitor's modes only, the largest marked native
+        let (list, sel) = super::resolution_options(&modes, true, false, (2560, 1440), (1920, 1080), l);
+        let rows: Vec<&str> = list.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(rows, ["Standard", "800x600", "Widescreen", "1920x1080", "2560x1440 Native"]);
+        assert_eq!(sel, "1920x1080");
+        // windowed: the standard sizes too, up to the desktop, the desktop's marked borderless; an odd size is custom
+        let (list, sel) = super::resolution_options(&modes, false, false, (1920, 1080), (1000, 700), l);
+        assert!(list.iter().any(|r| r.0 == "1920x1080 Borderless") && !list.iter().any(|r| r.1 == "2560x1440"));
+        assert_eq!((list.last().unwrap().0.as_str(), sel.as_str()), ("1000x700 (Options_Graphics_CustomResolution)", "1000x700"));
     }
 }
 

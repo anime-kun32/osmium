@@ -38,6 +38,8 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glo
     grab: Option<bool>,
     /// buttons, keys, wheel and typed text are dropped (`block_input`); the cursor still moves
     blocked: bool,
+    /// the GL context to ask for first: GLES 2.0 (stable's compatibility mode, ANGLE) or desktop GL; `gles`: what was created
+    want_gles: bool, gles: bool,
     #[cfg(target_os = "linux")]
     x11: Option<X11> }
 
@@ -175,8 +177,13 @@ impl State {
         let window = window.ok_or("no window")?;
         let display = config.display();
         let raw = window.window_handle().ok().map(|h| h.as_raw());
+        // stable's renderer runs on desktop GL, or on ANGLE (GLES 2.0) in compatibility mode; either way the other is the fallback
         let gles2 = ContextAttributesBuilder::new().with_context_api(ContextApi::Gles(Some(Version::new(2, 0)))).build(raw);
-        let ctx = unsafe { display.create_context(&config, &gles2).or_else(|_| display.create_context(&config, &ContextAttributesBuilder::new().build(raw))) }.map_err(|e| e.to_string())?;
+        // a compatibility profile: stable's GL code has no vertex array objects, which core profiles require
+        let desktop = ContextAttributesBuilder::new().with_context_api(ContextApi::OpenGl(Some(Version::new(2, 1)))).with_profile(glutin::context::GlProfile::Compatibility).build(raw);
+        let (first, second) = if self.want_gles { (&gles2, &desktop) } else { (&desktop, &gles2) };
+        let (ctx, gles) = unsafe { display.create_context(&config, first).map(|c| (c, self.want_gles)).or_else(|_| display.create_context(&config, second).map(|c| (c, !self.want_gles))) }.map_err(|e| e.to_string())?;
+        self.gles = gles;
         let surface = unsafe { display.create_window_surface(&config, &window.build_surface_attributes(Default::default()).map_err(|e| e.to_string())?) }.map_err(|e| e.to_string())?;
         let ctx = ctx.make_current(&surface).map_err(|e| e.to_string())?;
         // no vsync: presenting must not block the 1 ms input poll on the same thread
@@ -333,24 +340,35 @@ fn confine(w: &winit::window::Window, on: bool) {
 // drop order: GL objects, window/context, then the event loop (display connection)
 pub struct Window { gpu: Gpu, st: State, el: EventLoop<()>,
     /// stable's open fade: opacity and the time of its last 10 ms timer tick, until it reaches 1
-    fade_in: Option<(f64, Instant)> }
+    fade_in: Option<(f64, Instant)>,
+    /// letterboxing: the game's size and its top-left in the window (None: the game fills the window)
+    game: Option<((usize, usize), (i32, i32))>,
+    /// the monitor's mode when the window opened (stable's InitialDesktopResolution); glFinish after each swap (ForceFrameFlush)
+    desktop: (u32, u32), pub force_flush: bool }
+
+/// How the window shows the game (stable's screen setup): a bordered window with this client size, borderless over the whole monitor,
+/// or exclusive fullscreen in this video mode.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Display { Windowed(u32, u32), Borderless, Exclusive(u32, u32) }
 
 impl Window {
-    /// `res`: the resource DLLs with stable's shaders. `fullscreen`: borderless on the current monitor (stable's exclusive mode change is not ported).
-    pub fn new(title: &str, w: usize, h: usize, fullscreen: bool, res: &[&Resources]) -> Result<Self, String> {
+    /// `res`: the resource DLLs with stable's shaders. `fullscreen`: borderless on the current monitor (`set_display` changes it later);
+    /// `gles`: ask for a GLES 2.0 context first (compatibility mode), else desktop GL.
+    pub fn new(title: &str, w: usize, h: usize, fullscreen: bool, gles: bool, res: &[&Resources]) -> Result<Self, String> {
         let mut b = EventLoop::builder();
         // XWayland by default: winit 0.30 has no Wayland tablet support and KWin's pointer emulation does not reach it, so pens only work
         // through X11 (XInput2 core pointer). OSM_WAYLAND=1 opts back into native Wayland.
         #[cfg(target_os = "linux")]
         if std::env::var_os("DISPLAY").is_some() && std::env::var_os("OSM_WAYLAND").is_none() { winit::platform::x11::EventLoopBuilderExtX11::with_x11(&mut b); }
         let mut el = b.build().map_err(|e| e.to_string())?;
-        let mut st = State { attrs: Some(WindowAttributes::default().with_visible(false).with_title(title).with_inner_size(winit::dpi::PhysicalSize::new(w as u32, h as u32)).with_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)))), ..State::default() };
+        let mut st = State { attrs: Some(WindowAttributes::default().with_visible(false).with_title(title).with_inner_size(winit::dpi::PhysicalSize::new(w as u32, h as u32)).with_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)))), want_gles: gles, ..State::default() };
         while st.gl.is_none() && st.err.is_none() {
             if let PumpStatus::Exit(c) = el.pump_app_events(Some(Duration::from_millis(10)), &mut st) { return Err(format!("event loop exited ({c})")) }
         }
         if let Some(e) = st.err.take() { return Err(e) }
         let gpu = Gpu::new(st.glow.take().unwrap(), res)?;
-        Ok(Self { gpu, st, el, fade_in: Some((0.0, Instant::now())) })
+        let desktop = st.gl.as_ref().and_then(|g| g.window.current_monitor()).map_or((w as u32, h as u32), |m| { let s = m.size(); (s.width, s.height) });
+        Ok(Self { gpu, st, el, fade_in: Some((0.0, Instant::now())), game: None, desktop, force_flush: false })
     }
 
     /// Process pending events (non-blocking); `is_key_pressed` reports presses seen by this call.
@@ -373,7 +391,7 @@ impl Window {
         // a relative raw cursor that stopped driving (on the edge pixel) while the OS pointer is in the window: the OS pointer is put on
         // it and drives from there, so leaving the window does not jump
         let st = &self.st;
-        if st.input.raw && !st.abs && st.focused && st.inside && !st.in_window(st.mouse, 1.0) && st.in_window(st.os, 0.0) && st.os != st.mouse { self.set_mouse_pos(self.st.mouse) }
+        if st.input.raw && !st.abs && st.focused && st.inside && !st.in_window(st.mouse, 1.0) && st.in_window(st.os, 0.0) && st.os != st.mouse { self.warp(self.st.mouse) }
         let want = self.st.confined();
         if self.st.grab != Some(want) {
             if rawlog() { eprintln!("rawlog: confine {want}") }
@@ -420,12 +438,57 @@ impl Window {
     /// A close request (X / Alt+F4) not taken yet: clears it and reopens the window, for callers that run stable's exit sequence instead
     /// (stable's close handler cancels FormClosing outside Exit mode).
     pub fn take_close_request(&mut self) -> bool { std::mem::take(&mut self.st.close_req) && { self.st.closed = false; true } }
-    pub fn get_size(&self) -> (usize, usize) { self.st.gl.as_ref().map_or((0, 0), |g| { let s = g.window.inner_size(); (s.width as usize, s.height as usize) }) }
-    /// Cursor position in window pixels.
-    pub fn get_mouse_pos(&self) -> (f32, f32) { self.st.mouse }
-    /// Move the OS cursor, only while the window is focused and the cursor inside it.
+    /// The game's size: the window's client area, or the letterboxed area within it.
+    pub fn get_size(&self) -> (usize, usize) { self.game.map_or_else(|| self.window_size(), |g| g.0) }
+    /// The window's client size in px.
+    pub fn window_size(&self) -> (usize, usize) { self.st.gl.as_ref().map_or((0, 0), |g| { let s = g.window.inner_size(); (s.width as usize, s.height as usize) }) }
+    fn offset(&self) -> (f32, f32) { self.game.map_or((0.0, 0.0), |g| (g.1 .0 as f32, g.1 .1 as f32)) }
+    /// Cursor position in game pixels (the window's, less the letterbox offset).
+    pub fn get_mouse_pos(&self) -> (f32, f32) { let o = self.offset(); (self.st.mouse.0 - o.0, self.st.mouse.1 - o.1) }
+    /// Move the OS cursor (game pixels), only while the window is focused and the cursor inside it.
     /// Wayland refuses to warp the pointer: no-op there.
-    pub fn set_mouse_pos(&mut self, p: (f32, f32)) {
+    pub fn set_mouse_pos(&mut self, p: (f32, f32)) { let o = self.offset(); self.warp((p.0 + o.0, p.1 + o.1)) }
+
+    /// Letterboxing: the game at `size`, its top-left at `at` in the window (None: it fills the window).
+    pub fn set_letterbox(&mut self, g: Option<((usize, usize), (i32, i32))>) { self.game = g }
+    /// The monitor's resolution when the game started.
+    pub fn desktop_size(&self) -> (u32, u32) { self.desktop }
+    /// The current monitor's video mode sizes (stable's EnumDisplaySettings list).
+    pub fn video_modes(&self) -> Vec<(u32, u32)> {
+        self.st.gl.as_ref().and_then(|g| g.window.current_monitor()).map_or(vec![], |m| m.video_modes().map(|v| { let s = v.size(); (s.width, s.height) }).collect())
+    }
+    /// The context is GLES (stable: running on ANGLE).
+    pub fn gles(&self) -> bool { self.st.gles }
+    /// A video mode of `size` exists (stable's test-only resolution change).
+    pub fn can_change_to(&self, size: (u32, u32)) -> bool { self.video_modes().contains(&size) }
+
+    /// Put the window in `d`. Exclusive picks the mode of that size at the monitor's refresh rate (else the fastest); a size no mode has
+    /// falls back to borderless. Windowed is centred on the monitor.
+    pub fn set_display(&mut self, d: Display) {
+        let Some(g) = &self.st.gl else { return };
+        let w = &g.window;
+        match d {
+            Display::Borderless => { w.set_fullscreen(Some(Fullscreen::Borderless(None))) }
+            Display::Exclusive(mw, mh) => {
+                let m = w.current_monitor();
+                let rate = m.as_ref().and_then(|m| m.refresh_rate_millihertz());
+                let mode = m.and_then(|m| m.video_modes().filter(|v| { let s = v.size(); (s.width, s.height) == (mw, mh) }).max_by_key(|v| (Some(v.refresh_rate_millihertz()) == rate, v.refresh_rate_millihertz(), v.bit_depth())));
+                w.set_fullscreen(Some(mode.map_or(Fullscreen::Borderless(None), Fullscreen::Exclusive)));
+            }
+            Display::Windowed(cw, ch) => {
+                w.set_fullscreen(None);
+                let _ = w.request_inner_size(winit::dpi::PhysicalSize::new(cw, ch));
+                if let Some(m) = w.current_monitor() {
+                    let (p, s) = (m.position(), m.size());
+                    let o = w.outer_size();
+                    let (bw, bh) = (o.width.saturating_sub(w.inner_size().width), o.height.saturating_sub(w.inner_size().height));
+                    w.set_outer_position(winit::dpi::PhysicalPosition::new(p.x + (s.width as i32 - (cw + bw) as i32) / 2, p.y + (s.height as i32 - (ch + bh) as i32) / 2));
+                }
+            }
+        }
+    }
+
+    fn warp(&mut self, p: (f32, f32)) {
         // "inside" is stable's client-rect test of the cursor position, not enter/leave events: a pointer resting on the
         // window as it maps may get no `CursorEntered` until it moves, and the warp was skipped
         let (w, h) = self.st.size();
@@ -447,11 +510,10 @@ impl Window {
     pub fn wheel(&self) -> f32 { self.st.wheel }
     pub fn typed(&self) -> &str { &self.st.typed }
     pub fn set_title(&self, t: &str) { if let Some(g) = &self.st.gl { g.window.set_title(t) } }
-    /// Borderless fullscreen on the current monitor, or windowed.
-    pub fn set_fullscreen(&self, on: bool) { if let Some(g) = &self.st.gl { g.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None))) } }
 
     /// Draw the list and read the frame back (0x00RRGGBB rows, top first) without presenting it; for comparing against `Canvas::raster`.
     pub fn capture(&mut self, cv: &Canvas) -> Vec<u32> {
+        self.gpu.unbind();
         self.gpu.draw(cv);
         let mut px = vec![0u8; cv.w * cv.h * 4];
         unsafe { self.gpu.gl.read_pixels(0, 0, cv.w as i32, cv.h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px))) }
@@ -479,10 +541,13 @@ impl Window {
     /// Draw the list, read the frame back as RGB rows (top first), then swap.
     pub fn present_captured(&mut self, cv: &Canvas) -> Vec<u8> {
         let mut px = vec![0u8; cv.w * cv.h * 4];
+        let (win, at) = (self.window_size(), self.game.map_or((0, 0), |g| g.1));
         if let Some(g) = &self.st.gl {
-            self.gpu.draw(cv);
+            self.gpu.draw_in(cv, win, at);
             unsafe { self.gpu.gl.read_pixels(0, 0, cv.w as i32, cv.h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px))) }
+            self.gpu.unbind();
             if let Err(e) = g.surface.swap_buffers(&g.ctx) { eprintln!("swap: {e}") }
+            if self.force_flush { unsafe { self.gpu.gl.flush(); self.gpu.gl.finish() } }
         }
         (0..cv.h).rev().flat_map(|y| px[y * cv.w * 4..][..cv.w * 4].chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect::<Vec<_>>()).collect()
     }
@@ -492,9 +557,13 @@ impl Window {
 
     /// Draw the list on the GPU and swap.
     pub fn present(&mut self, cv: &Canvas) {
+        let (win, at) = (self.window_size(), self.game.map_or((0, 0), |g| g.1));
         let Some(g) = &self.st.gl else { return };
-        self.gpu.draw(cv);
+        self.gpu.draw_in(cv, win, at);
+        self.gpu.unbind();
         if let Err(e) = g.surface.swap_buffers(&g.ctx) { eprintln!("swap: {e}") }
+        // ForceFrameFlush ("reduce dropped frames"): glFlush + glFinish after the swap
+        if self.force_flush { unsafe { self.gpu.gl.flush(); self.gpu.gl.finish() } }
     }
 }
 

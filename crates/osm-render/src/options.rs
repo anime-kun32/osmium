@@ -295,7 +295,12 @@ pub struct Options {
     lang: String, lang_job: Option<(String, std::thread::JoinHandle<bool>)>,
     /// bumped whenever `loc` changes language, for screens that keep a copy of `strings()` (stable reloads the current mode)
     pub lang_gen: u32,
+    /// the GL context is GLES (stable: on ANGLE): the compatibility-mode warning shows; a resolution picked from the list (`take_resolution`)
+    pub gles: bool, resolution: Option<String>,
 }
+
+/// A dropdown row with this value is a group header: not picked, no hover (stable's options with a null value).
+pub const DROP_HEADER: &str = "\u{1}";
 
 /// Builds the tree in stable's order.
 struct Tree<'a> { loc: &'a HashMap<String, String>, next: &'a HashMap<String, String>, items: Vec<Item>, sec: Option<usize>, sub: Option<usize>, adv: bool }
@@ -497,7 +502,7 @@ impl Options {
         let mut o = Self { items: vec![], binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc: HashMap::new(), tex, preview: Preview::new(skin), fonts, text: HashMap::new(), title: Default::default(), open: false, first: true, jump_skin: false, login_only: false, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, search_tilt: [0.0; 2], hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
             active: None, active_t: vec![], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: None, back: crate::back::BackButton::new(skin, res, false), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0),
-            inst: inst.to_path_buf(), english, lang: String::new(), lang_job: None, lang_gen: 0 };
+            inst: inst.to_path_buf(), english, lang: String::new(), lang_job: None, lang_gen: 0, gles: false, resolution: None };
         o.apply_language("en");
         o.poll_language();
         // the language names need fallback fonts (CJK, Thai, Greek, Hebrew ...): found ahead of the dropdown's first opening
@@ -548,6 +553,12 @@ impl Options {
     }
 
     pub fn is_open(&self) -> bool { self.open }
+    /// The resolution list's rows (text, "WxH" value, or `DROP_HEADER`) and the selected value.
+    pub fn set_resolutions(&mut self, opts: Vec<(String, String)>, current: String) {
+        if let Some(Kind::Drop { opts: o, def, .. }) = self.items.iter_mut().map(|i| &mut i.kind).find(|k| matches!(k, Kind::Drop { key: "", .. })) { (*o, *def) = (opts, current) }
+    }
+    /// The "WxH" picked from the resolution list since the last call.
+    pub fn take_resolution(&mut self) -> Option<String> { self.resolution.take() }
 
     /// A skin was imported: the skin list is read again.
     pub fn refresh_skins(&mut self) { let l = self.lang.clone(); self.apply_language(&l) }
@@ -749,7 +760,9 @@ impl Options {
             Press::Option(k) => {
                 if let Some((d, _)) = self.drop {
                     if let Kind::Drop { key, opts, .. } = &self.items[d].kind {
-                        if !key.is_empty() { let (k2, v) = (*key, opts[k].1.clone()); self.cfg.set(k2, v) }
+                        // a header row does nothing
+                        if opts[k].1 == DROP_HEADER { return }
+                        if key.is_empty() { self.resolution = Some(opts[k].1.clone()) } else { let (k2, v) = (*key, opts[k].1.clone()); self.cfg.set(k2, v) }
                     }
                     sounds.push(("click-short-confirm", 1.0));
                     self.close_drop(now);
@@ -858,6 +871,15 @@ impl Options {
         // stable re-checks the frame limiter warning every update and lays the panel out again when it changes
         let unlimited = self.cfg.str("FrameSync") == Some("Unlimited");
         if let Some(it) = self.items.iter_mut().find(|it| it.label == LIMITER_WARNING) { it.hidden = !unlimited }
+        // the same for the windowed-latency warning (windowed, with a compositor: assumed), the compatibility warning (on GLES) and the
+        // letterbox position sliders (letterboxing on)
+        let fs = self.cfg.bool("Fullscreen", true);
+        let lb = self.cfg.bool("Letterboxing", fs);
+        let (windowed, compat) = (self.l("Options_FullscreenLatencyWarning"), self.l("Options_CompatibilityModeWarning"));
+        for it in &mut self.items {
+            if it.label == windowed { it.hidden = fs } else if it.label == compat { it.hidden = !self.gles }
+            else if matches!(it.kind, Kind::Slider { key: "LetterboxPositionX" | "LetterboxPositionY", .. }) { it.hidden = !lb }
+        }
         self.layout(h);
         // the Skin subsection is the item before the skin preview; same target as a sidebar jump
         if std::mem::take(&mut self.jump_skin) { if let Some(k) = self.items.iter().position(|it| matches!(it.kind, Kind::SkinPreview)) {
@@ -951,7 +973,9 @@ impl Options {
         // hovering an option: (187,17,119) and "click-short"; picking one: "click-short-confirm"
         if let Some((d, _)) = self.drop {
             let k = self.drop_option_at(d, mx, my, now, h);
-            if k != self.drop_hov { if k.is_some() { sounds.push(("click-short", 1.0)) } self.drop_hov = k }
+            let header = |o: &Self, k: usize| matches!(&o.items[d].kind, Kind::Drop { opts, .. } if opts[k].1 == DROP_HEADER);
+            let hov = k.filter(|&k| !header(self, k));
+            if hov != self.drop_hov { if hov.is_some() { sounds.push(("click-short", 1.0)) } self.drop_hov = hov }
             // a press off the list and off its header closes it and is consumed (Highest input priority); on an option or the header it waits
             // for the release like any other control (and may become a drag-scroll)
             if press {
@@ -1091,10 +1115,8 @@ impl Options {
                 if let Some(t) = &self.tex { Self::tex(cv, &t.empty, nx, cy, 1.0, None, PINK, a, r) }
             }
             Kind::Drop { key, def, opts, .. } => {
-                let cur = if key.is_empty() { format!("{}x{}", cv.w, cv.h) } else {
-                    let v = self.cfg.str(key).unwrap_or(def).to_string();
-                    opts.iter().find(|o| o.1 == v).map_or(v, |o| o.0.clone())
-                };
+                let v = if key.is_empty() { def.clone() } else { self.cfg.str(key).unwrap_or(def).to_string() };
+                let cur = opts.iter().find(|o| o.1 == v).map_or(v, |o| o.0.clone());
                 if let Some(img) = self.text(Face::Light, &label, 12.0, h, None) { self.put(cv, img, x, y, 0.0, WHITE, a, r) }
                 let (x0, _, lw) = self.drop_geom(j, h);
                 // header: (0,0,0,128) box 15 high, corners rounded 5 (× H/768 px), (187,17,119) while hovered; 13 pt text; chevron at the right
@@ -1156,14 +1178,14 @@ impl Options {
         let r = h / 480.0;
         let (x0, y0, lw) = self.drop_geom(d, h);
         let Kind::Drop { key, def, opts, .. } = &self.items[d].kind else { return };
-        let (opts, cur) = (opts.clone(), self.cfg.str(key).unwrap_or(def).to_string());
+        let (opts, cur) = (opts.clone(), if key.is_empty() { def.clone() } else { self.cfg.str(key).unwrap_or(def).to_string() });
         let n = opts.len();
         let hov = if self.drop.is_some_and(|(o, _)| o == d) { self.drop_hov } else { None };
         let pad = (12.0 * 480.0 / 768.0, 3.0 * 480.0 / 768.0);
         for (k, (text, val)) in opts.iter().enumerate() {
             let Some((oy, fa)) = self.drop_row(d, k, n, now) else { continue };
             let ry = y0 - sy + oy;
-            let (bg, ba) = if hov == Some(k) { ([187, 17, 119], 1.0) } else { ([0, 0, 0], 240.0 / 255.0) };
+            let (bg, ba) = if hov == Some(k) { ([187, 17, 119], 1.0) } else if *val == DROP_HEADER { (BLUE, 1.0) } else { ([0, 0, 0], 240.0 / 255.0) };
             let rad = [if k == 0 { RAD } else { 0.0 }, if k == 0 { RAD } else { 0.0 }, if k + 1 == n { RAD } else { 0.0 }, if k + 1 == n { RAD } else { 0.0 }];
             rrect(cv, x0, ry, x0 + lw + 2.0, ry + 17.0, rad, bg, ba * fa * a, r);
             let face = if *val == cur { Face::Bold } else { Face::Regular };

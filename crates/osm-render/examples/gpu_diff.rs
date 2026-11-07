@@ -1,4 +1,5 @@
 //! usage: gpu_diff <install-dir> <map.osu> <t_ms> <out-prefix> [w h]   (needs `--features window` and a display)
+//! OSM_DESKTOP_GL=1: a desktop GL context instead of GLES.
 //! Renders one skinned frame with the GL backend and with `Canvas::raster`, writes <prefix>-gpu.ppm / -cpu.ppm and prints the per-channel difference.
 use osm_assets::{Resources, SkinLookup};
 use osm_render::{skinned::Sprites, to_ppm, window::Window, Scene};
@@ -16,7 +17,7 @@ fn main() {
     if let Some((m, r)) = std::env::var("OSM_BLOOM").ok().and_then(|v| { let (m, r) = v.split_once(',')?; Some((m.parse().ok()?, r.parse().ok()?)) }) {
         cv.cmds.push(osm_render::draw::Cmd::Bloom { mag: m, alpha: 1.0, redtint: r, additive: false });
     }
-    let mut win = Window::new("gpu_diff", w, h, false, &builtin).expect("window");
+    let mut win = Window::new("gpu_diff", w, h, false, std::env::var_os("OSM_DESKTOP_GL").is_none(), &builtin).expect("window");
     let (gw, gh) = win.get_size();
     assert_eq!((gw, gh), (w, h), "window size differs from the request (HiDPI scaling?)");
     let (gpu, cpu) = (win.capture(&cv), cv.raster());

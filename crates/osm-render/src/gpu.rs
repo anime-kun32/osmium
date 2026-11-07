@@ -30,6 +30,9 @@ pub struct Gpu {
     clip: Option<[i32; 4]>,
     /// YUV -> RGBA program (its plane sampler / size uniforms), and the current video's textures
     yuv: Option<(glow::Program, Option<glow::UniformLocation>)>, video: Option<VideoGl>,
+    /// letterboxing: the game renders into this target (framebuffer, texture, size), which is then put on the window at an offset;
+    /// `out` is the framebuffer the frame goes to (the target, or None = the window)
+    game: Option<(glow::Framebuffer, glow::Texture, usize, usize)>, out: Option<glow::Framebuffer>,
 }
 
 /// The playing video on the GPU: Y / U / V plane textures (updated in place), the RGBA texture they are converted into and its
@@ -118,9 +121,58 @@ impl Gpu {
                 for (i, n) in ["u_Y", "u_U", "u_V"].iter().enumerate() { gl.uniform_1_i32(gl.get_uniform_location(p, n).as_ref(), i as i32) }
                 (p, gl.get_uniform_location(p, "u_Size"))
             });
-            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, tex: HashMap::new(), white, grad, body: None, clip: None, yuv, video: None })
+            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, tex: HashMap::new(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None })
         }
     }
+
+    /// Draw the list into a `window`-sized window with the frame's top-left at `at` (letterboxing: rendered into its own target, then
+    /// put there over black); the plain `draw` when the frame fills the window.
+    pub fn draw_in(&mut self, cv: &Canvas, window: (usize, usize), at: (i32, i32)) {
+        if window == (cv.w, cv.h) && at == (0, 0) {
+            if let Some((f, t, ..)) = self.game.take() { unsafe { self.gl.delete_framebuffer(f); self.gl.delete_texture(t) } }
+            self.out = None;
+            unsafe { self.gl.bind_framebuffer(glow::FRAMEBUFFER, None) }
+            return self.draw(cv);
+        }
+        unsafe {
+            let gl = &self.gl;
+            if !matches!(self.game, Some((.., w, h)) if (w, h) == (cv.w, cv.h)) {
+                if let Some((f, t, ..)) = self.game.take() { gl.delete_framebuffer(f); gl.delete_texture(t) }
+                let t = texture(gl, cv.w as u32, cv.h as u32, None);
+                let f = gl.create_framebuffer().expect("fbo");
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(f));
+                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(t), 0);
+                self.game = Some((f, t, cv.w, cv.h));
+            }
+            let (f, ..) = self.game.unwrap();
+            self.out = Some(f);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(f));
+        }
+        self.draw(cv);
+        let (f, t, ..) = self.game.unwrap();
+        unsafe {
+            let gl = &self.gl;
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.viewport(0, 0, window.0 as i32, window.1 as i32);
+            gl.disable(glow::SCISSOR_TEST);
+            gl.clear_color(0.0, 0.0, 0.0, 1.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            gl.use_program(Some(self.p2.id));
+            gl.uniform_matrix_4_f32_slice(Some(&self.p2.proj), false, &ortho(window.0, window.1));
+            // the target's row 0 is the frame's bottom: flip v
+            let (x0, y0, x1, y1) = (at.0 as f32, at.1 as f32, (at.0 + cv.w as i32) as f32, (at.1 + cv.h as i32) as f32);
+            let q = |x: f32, y: f32, u: f32, v: f32| [x, y, 1.0, 1.0, 1.0, 1.0, u, v];
+            let (a, b, c, d) = (q(x0, y0, 0.0, 1.0), q(x1, y0, 1.0, 1.0), q(x1, y1, 1.0, 0.0), q(x0, y1, 0.0, 0.0));
+            gl.disable(glow::BLEND);
+            self.tris2(t, &[a, b, c, a, c, d].concat(), false);
+            gl.enable(glow::BLEND);
+            // the target stays readable for a screenshot of the frame
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(f));
+        }
+    }
+
+    /// After `draw_in`: the window's framebuffer back as the read / draw target.
+    pub fn unbind(&mut self) { unsafe { self.gl.bind_framebuffer(glow::FRAMEBUFFER, None) } }
 
     /// Draw the list into the current framebuffer (caller swaps).
     pub fn draw(&mut self, cv: &Canvas) {
@@ -223,7 +275,7 @@ impl Gpu {
                 let fbo = gl.create_framebuffer().expect("fbo");
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
                 gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(rgba), 0);
-                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, self.out);
                 VideoGl { planes: [plane(f.w, f.h), plane(cw, ch), plane(cw, ch)], rgba, fbo, w: f.w, h: f.h, frame: f.clone() }
             });
             v.frame = f.clone();
@@ -256,7 +308,7 @@ impl Gpu {
             let rgba = v.rgba;
             self.upload(&[a, b, c, a, c, d].concat(), &[2, 4, 2]);
             gl.draw_arrays(glow::TRIANGLES, 0, 6);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, self.out);
             gl.active_texture(glow::TEXTURE0);
             rgba
         }
@@ -374,7 +426,7 @@ impl Gpu {
             gl.draw_arrays(glow::TRIANGLES, 0, (v.len() / 9) as i32);
             gl.disable(glow::DEPTH_TEST);
             gl.enable(glow::BLEND);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, self.out);
         }
         self.apply_clip();
         // the target's row 0 is the bottom of the screen: flip v when compositing
