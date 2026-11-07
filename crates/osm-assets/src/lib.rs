@@ -5,6 +5,16 @@ pub mod local;
 pub use local::{game_build, game_version};
 
 /// The built-in resources from the `assets` folder: `[osu!gameplay, osu!ui]` (stable's lookup order). The files are read once per run.
+/// A child process (ffmpeg, helpers) that never opens a console window of its own: osmium is a GUI program on Windows, so a console
+/// child would get a new window.
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut c = std::process::Command::new(program);
+    // CREATE_NO_WINDOW
+    #[cfg(windows)] std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+    c
+}
+
 pub fn builtin() -> Vec<Resources> {
     static DLLS: std::sync::OnceLock<[&'static [u8]; 2]> = std::sync::OnceLock::new();
     DLLS.get_or_init(|| ["osu!gameplay.dll", "osu!ui.dll"].map(|f| &*Box::leak(local::read(f).into_boxed_slice()))).iter().map(|d| Resources::embedded(d)).collect()

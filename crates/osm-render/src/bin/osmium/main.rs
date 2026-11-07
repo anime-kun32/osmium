@@ -6,6 +6,7 @@
 //! OSM_AUDIO_LATENCY=<ms> the assumed output latency (default 100).
 //! Linux: runs through XWayland when available (drawing tablets need it); OSM_WAYLAND=1 uses native Wayland.
 //! Gameplay: input is polled every ~1 ms and judged live (`judge::Session`); a render thread records the draw list of the latest snapshot, the main thread submits it to the GPU (`osm_render::window`, GLES2); audio goes through `osm_audio::Engine`.
+#![windows_subsystem = "windows"]
 mod downloads;
 mod featured;
 mod seasonal;
@@ -731,6 +732,14 @@ fn load_volumes(cfg: &options::Cfg) {
 }
 
 fn main() {
+    // a GUI program on Windows (no console window when double-clicked); run from CMD, it writes to that console
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" { fn AttachConsole(pid: u32) -> i32; }
+        // ATTACH_PARENT_PROCESS
+        unsafe { AttachConsole(u32::MAX) };
+    }
     let mut a: Vec<String> = std::env::args().skip(1).collect();
     let raw = a.clone();
     let mut flag = |f: &str| { let had = a.iter().any(|x| x == f); a.retain(|x| x != f); had };
@@ -808,22 +817,23 @@ fn main() {
 
 /// Programs osmium runs that don't ship with it. (The .NET runtime that reads osu!.exe is checked by `local::prepare`, only when it's needed.)
 fn check_dependencies() -> Result<(), String> {
-    let ffmpeg = std::process::Command::new("ffmpeg").arg("-version").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    let ffmpeg = osm_assets::command("ffmpeg").arg("-version").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
     if ffmpeg.is_ok_and(|s| s.success()) { return Ok(()) }
-    let how = if cfg!(windows) { "winget install ffmpeg" } else if cfg!(target_os = "macos") { "brew install ffmpeg" } else { "your package manager, e.g. sudo dnf install ffmpeg / sudo apt install ffmpeg" };
-    Err(format!("ffmpeg wasn't found. osmium uses it to decode music, sounds and video.\nInstall it ({how}), make sure it's on PATH, then start osmium again."))
+    let (shell, how) = if cfg!(windows) { ("on CMD", "winget install Gyan.FFmpeg") } else if cfg!(target_os = "macos") { ("in a terminal", "brew install ffmpeg") } else { ("in a terminal", "sudo dnf install ffmpeg   (or: sudo apt install ffmpeg)") };
+    Err(format!("osmium! could not be started because FFmpeg wasn't found. The game needs it to decode music, sounds, and video.\n\nRun this {shell}:\n\n{how}\n\nThen re-run osmium!."))
 }
 
 /// A start-up error: printed, and on Windows also shown in a message box (a double-clicked osmium's console closes when it exits).
 fn fatal(msg: &str) -> ! {
     eprintln!("osmium: {msg}");
+    // stderr has nowhere to go when double-clicked
     #[cfg(windows)]
     {
         #[link(name = "user32")]
         extern "system" { fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32; }
         let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
         // MB_ICONERROR
-        unsafe { MessageBoxW(std::ptr::null_mut(), wide(msg).as_ptr(), wide("osmium").as_ptr(), 0x10) };
+        unsafe { MessageBoxW(std::ptr::null_mut(), wide(msg).as_ptr(), wide("osmium!").as_ptr(), 0x10) };
     }
     std::process::exit(1)
 }
@@ -1717,7 +1727,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
 /// An http(s) URL opens in the default browser
 fn open_url(url: &str) {
     let (cmd, args): (&str, &[&str]) = if cfg!(windows) { ("cmd", &["/C", "start", ""]) } else if cfg!(target_os = "macos") { ("open", &[]) } else { ("xdg-open", &[]) };
-    let mut c = std::process::Command::new(cmd);
+    let mut c = osm_assets::command(cmd);
     c.args(args).arg(url);
     std::thread::spawn(move || { let _ = c.status(); });
 }

@@ -72,7 +72,7 @@ pub fn decode_wav(b: &[u8]) -> Option<Sample> {
 
 /// Anything else (mp3/ogg/ADPCM wav) goes through the `ffmpeg` binary.
 pub fn decode_ffmpeg(b: &[u8]) -> Option<Sample> {
-    let mut ff = std::process::Command::new("ffmpeg").args(["-v", "error", "-i", "pipe:0", "-f", "f32le", "-ar", "44100", "-ac", "2", "pipe:1"])
+    let mut ff = osm_assets::command("ffmpeg").args(["-v", "error", "-i", "pipe:0", "-f", "f32le", "-ar", "44100", "-ac", "2", "pipe:1"])
         .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
     let mut stdin = ff.stdin.take()?;
     let data = b.to_vec();

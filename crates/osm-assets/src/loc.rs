@@ -28,7 +28,7 @@ pub fn download(inst: &Path, lang: &str) -> bool {
     let dst = file(inst, lang);
     let tmp = dst.with_extension("txt.new");
     if std::fs::create_dir_all(dst.parent().unwrap()).is_err() { return false }
-    let ok = std::process::Command::new("curl").args(["-fsSL", "--max-time", "30", "-o"]).arg(&tmp)
+    let ok = crate::command("curl").args(["-fsSL", "--max-time", "30", "-o"]).arg(&tmp)
         .arg(format!("https://m1.ppy.sh/release/Localisation/{lang}.txt")).status().is_ok_and(|s| s.success());
     ok && std::fs::rename(&tmp, &dst).is_ok() || { let _ = std::fs::remove_file(&tmp); false }
 }

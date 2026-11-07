@@ -5,7 +5,7 @@
 use osm_assets::Image;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{mpsc, Arc};
 
 pub struct Video {
@@ -23,7 +23,7 @@ pub struct Video {
 
 /// Width / height / frame rate / duration (ms) of the first video stream, via `ffprobe`.
 fn probe(path: &Path) -> Option<(u32, u32, f64, f64)> {
-    let out = Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate:format=duration", "-of", "default=nw=1"])
+    let out = osm_assets::command("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate:format=duration", "-of", "default=nw=1"])
         .arg(path).stderr(Stdio::null()).output().ok()?;
     let s = String::from_utf8_lossy(&out.stdout);
     let get = |k: &str| s.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('='));
@@ -40,7 +40,7 @@ impl Video {
 
     fn spawn(&mut self, at_ms: f64) {
         if let Some((mut c, ..)) = self.dec.take() { let _ = c.kill(); let _ = c.wait(); }
-        let Ok(mut child) = Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-ss", &format!("{:.3}", at_ms.max(0.0) / 1000.0), "-i"]).arg(&self.path)
+        let Ok(mut child) = osm_assets::command("ffmpeg").args(["-v", "error", "-nostdin", "-ss", &format!("{:.3}", at_ms.max(0.0) / 1000.0), "-i"]).arg(&self.path)
             .args(["-an", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
         let mut out = child.stdout.take().unwrap();
         let (w, h) = (self.w, self.h);

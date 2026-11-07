@@ -2,7 +2,7 @@
 //! launch and again whenever the install's files change: `osu!gameplay.dll` / `osu!ui.dll` as they are, plus the English table and the
 //! game's build read out of `osu!.exe` by the embedded helper `osmium-locdump` (written out next to them and run there), which runs the
 //! game's own code (on Windows with the .NET Framework 4 that osu! uses, elsewhere a .NET 8+ runtime: `DOTNET`, else `dotnet`). Nothing from the game is in the binary itself.
-use std::{env, fs, path::{Path, PathBuf}, process::Command, sync::{atomic::{AtomicBool, Ordering::Relaxed}, OnceLock}, time::UNIX_EPOCH};
+use std::{env, fs, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering::Relaxed}, OnceLock}, time::UNIX_EPOCH};
 
 const FILES: [&str; 3] = ["osu!.exe", "osu!ui.dll", "osu!gameplay.dll"];
 /// What a complete `assets` folder holds.
@@ -99,7 +99,7 @@ fn fill(inst: &Path, tmp: &Path, src: &str) -> Result<(), String> {
     let helper = hdir.join(HELPER[0].0);
     for f in ["osu!gameplay.dll", "osu!ui.dll"] { fs::copy(inst.join(f), tmp.join(f)).map_err(|e| format!("copying {f}: {e}"))?; }
     let dotnet = env::var_os("DOTNET").unwrap_or("dotnet".into());
-    let mut cmd = if cfg!(windows) { Command::new(&helper) } else { let mut c = Command::new(&dotnet); c.arg(&helper); c };
+    let mut cmd = if cfg!(windows) { crate::command(&helper) } else { let mut c = crate::command(&dotnet); c.arg(&helper); c };
     let ok = cmd.arg(inst.join("osu!.exe")).arg(tmp.join("en.txt")).arg(tmp.join("version.txt")).status();
     match ok {
         Ok(s) if s.success() => {}

@@ -2,7 +2,7 @@
 //! device format when needed. The game clock is the wall clock minus the measured output lag (the callback's playback timestamp, smoothed),
 //! so what is seen matches what is heard; `OSM_AUDIO_LATENCY` (ms) forces a fixed lag instead.
 use crate::{gain, stretch::Stretch, Hit, LoopSpec, Sample, EFFECT, MUSIC, RATE};
-use std::{collections::HashMap, io::{BufRead, Read}, path::Path, process::{Command, Stdio}, sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}, mpsc, Arc, RwLock, Weak}, thread, time::Instant};
+use std::{collections::HashMap, io::{BufRead, Read}, path::Path, process::Stdio, sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}, mpsc, Arc, RwLock, Weak}, thread, time::Instant};
 
 /// mixer frames rendered at a time: a hit sound starts after what is already rendered, so this bounds its extra delay (1.5 ms)
 const CHUNK: usize = 64;
@@ -270,7 +270,7 @@ impl Music {
     /// Starts decoding `path`; returns once ffmpeg's header gave the length. Without one (unreadable file, odd format) it decodes the
     /// whole file first. `None`: nothing decodable. The decode stops when the `Music` is dropped.
     pub fn open(path: &Path) -> Option<Arc<Self>> {
-        let mut child = Command::new("ffmpeg").args(["-hide_banner", "-nostats", "-i"]).arg(path).args(["-f", "f32le", "-ar", "44100", "-ac", "2", "pipe:1"])
+        let mut child = osm_assets::command("ffmpeg").args(["-hide_banner", "-nostats", "-i"]).arg(path).args(["-f", "f32le", "-ar", "44100", "-ac", "2", "pipe:1"])
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
         let (mut out, err) = (child.stdout.take()?, child.stderr.take()?);
         // stderr is drained to its end so ffmpeg never blocks on it
