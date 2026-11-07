@@ -42,9 +42,14 @@ function layout() {
 }
 addEventListener('resize', layout);
 document.addEventListener('fullscreenchange', layout);
-// the game's Fullscreen option: the page's fullscreen on / off (leaving it by hand just shrinks the canvas back to the window)
+// the game's Fullscreen option: the page's fullscreen on / off when the option changes (not at start-up: the first request only sets the
+// starting state); leaving fullscreen by hand just shrinks the canvas back to the window
+let fullscreen = null;
 function setDisplay(m) {
-  if (m.mode === 1 || m.mode === 2) { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {}) }
+  const want = m.mode === 1 || m.mode === 2;
+  if (fullscreen === null || want === fullscreen) { fullscreen ??= want; return }
+  fullscreen = want;
+  if (want) { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {}) }
   else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
 
@@ -108,7 +113,7 @@ function spawn(tid, arg, args, env) {
   const ch = new MessageChannel();
   io.postMessage({ type: 'port', port: ch.port1, chan }, [ch.port1]);
   w.onmessage = ({ data: m }) => message(m, args, env);
-  w.onerror = e => end(`thread ${tid}: ${e.message}`);
+  w.onerror = e => tid === 0 ? end(`osmium crashed: ${e.message}`) : console.warn(`osmium: thread ${tid}: ${e.message}`);
   w.postMessage({ module, memory, ctl, chan, io: ch.port2, tid, arg, args, env }, [ch.port2]);
 }
 
@@ -126,8 +131,14 @@ function message(m, args, env) {
     case 'stderr': stderr.push(m.line); if (stderr.length > 60) stderr.shift(); break;
     case 'audio-open': audio?.port.postMessage({ open: { id: m.id, ring: m.ring, frames: m.frames, counters: m.counters } }); break;
     case 'audio-close': audio?.port.postMessage({ close: m.id }); break;
-    case 'crash': end(`osmium crashed (thread ${m.tid}):\n${m.error}`); break;
-    case 'exit': end(m.code === 0 ? null : `osmium exited with code ${m.code}`); break;
+    // like a native thread's panic, a thread other than the main one dies alone (e.g. one still sending to what the exiting game dropped)
+    case 'crash':
+      if (m.tid === 0) { end(`osmium crashed:\n${m.error}`); break }
+      console.warn(`osmium: thread ${m.tid} stopped: ${m.error}`);
+      workers.get(m.tid)?.terminate(); workers.delete(m.tid);
+      break;
+    // the game exited normally: back to the start screen
+    case 'exit': if (m.code === 0) { for (const w of workers.values()) w.terminate(); location.reload() } else end(`osmium exited with code ${m.code}`); break;
   }
 }
 
