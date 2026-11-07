@@ -1,7 +1,6 @@
 // osmium's file system and network, one worker for every game thread. The threads block on a shared flag while this worker runs their
 // WASI file calls (and http) asynchronously on the browser's storage: the page's own storage (OPFS) holds everything, except the osu!
-// folder the player picked, which is mounted at "/osu!(stable)" (read-write through the File System Access API, or a read-only copy of
-// a folder upload). Calls are made against the module's shared memory directly, with WASI's own argument layout.
+// folder the player may pick to play from, mounted at "/osu!(stable)" (read-write, File System Access API). Calls are made against the module's shared memory directly, with WASI's own argument layout.
 'use strict';
 
 const E = { SUCCESS: 0, ACCES: 2, BADF: 8, EXIST: 20, INVAL: 28, IO: 29, ISDIR: 31, NOENT: 44, NOSYS: 52, NOTDIR: 54, NOTEMPTY: 55, ROFS: 69, XDEV: 75 };
@@ -148,33 +147,6 @@ class PickedFile {
   async close() { if (this.w) { await this.w.close(); this.w = null } }
 }
 
-/// A folder upload (`<input webkitdirectory>`): read-only.
-class TreeFs {
-  constructor(list) {
-    this.nodes = new Map([['', { dir: new Map() }]]);
-    for (const f of list) {
-      const ps = f.webkitRelativePath.split('/').slice(1);
-      for (let i = 1; i <= ps.length; i++) {
-        const key = ps.slice(0, i).join('/');
-        if (!this.nodes.has(key)) {
-          const node = i === ps.length ? { file: f } : { dir: new Map() };
-          this.nodes.set(key, node);
-          this.nodes.get(ps.slice(0, i - 1).join('/')).dir.set(ps[i - 1], node);
-        }
-      }
-    }
-  }
-  node(ps) { return this.nodes.get(ps.join('/')) }
-  async stat(ps) { const n = this.node(ps); if (!n) return null; return n.dir ? { type: FT.DIR, size: 0, mtime: 0 } : { type: FT.FILE, size: n.file.size, mtime: n.file.lastModified } }
-  async lookup(ps) { return this.node(ps) || null }
-  async list(ps) { const n = this.node(ps); if (!n || !n.dir) fail(E.NOTDIR); return [...n.dir].map(([name, c]) => ({ name, type: c.dir ? FT.DIR : FT.FILE })) }
-  async mkdir() { fail(E.ROFS) }
-  async create() { fail(E.ROFS) }
-  async remove() { fail(E.ROFS) }
-  key(ps) { return 'tree:' + ps.join('/') }
-  async open(ps, n) { const f = new PickedFile(null, n.file, false); f.key = this.key(ps); f.refs = 1; f.touch = () => {}; return f }
-}
-
 const files = new Map();
 async function release(f) { if (--f.refs > 0) return; files.delete(f.key); await f.close() }
 /// every descriptor of `key` closed (before a delete / rename: OPFS keeps open files locked)
@@ -306,7 +278,7 @@ const wasi = {
     const ps = resolve(dirfd, p, n);
     const [fs, inner] = where(ps);
     let h = await fs.lookup(inner);
-    const isDir = h && (h.kind === 'directory' || h.dir);
+    const isDir = h && h.kind === 'directory';
     if (h && (oflags & O.CREAT) && (oflags & O.EXCL)) fail(E.EXIST);
     if (!h && !(oflags & O.CREAT)) fail(E.NOENT);
     if ((oflags & O.DIRECTORY) && h && !isDir) fail(E.NOTDIR);
@@ -409,8 +381,34 @@ const http = {
   async http_close(id) { const r = responses.get(id); responses.delete(id); if (r && r.reader) r.reader.cancel().catch(() => {}); return 0 },
 };
 
-// ---- locdump: the game's English table and build, read by the helper on .NET's WebAssembly runtime (`locdump/`), if it was built
+// ---- requests
 
+let queue = Promise.resolve();
+function serve(port, chan) {
+  const flag = new Int32Array(chan);
+  port.onmessage = ({ data: [op, args] }) => {
+    const run = async () => {
+      let r;
+      try { r = await (wasi[op] || http[op])(...args) } catch (e) { r = errno(e) }
+      Atomics.store(flag, 1, r | 0);
+      Atomics.store(flag, 0, 1);
+      Atomics.notify(flag, 0);
+    };
+    // file calls one at a time (descriptors and open files are shared); http doesn't wait behind them
+    if (http[op]) run(); else queue = queue.then(run);
+  };
+}
+
+/// The game files served with the page (made by web/build.sh) into storage's `/assets`, when they differ from the copy there.
+async function syncAssets() {
+  const get = async f => { const r = await fetch('assets/' + encodeURIComponent(f)); if (!r.ok) throw new Error(`the page has no assets/${f}: build it with web/build.sh`); return new Uint8Array(await r.arrayBuffer()) };
+  const source = await get('source.txt');
+  const have = await readAll('/assets/source.txt').catch(() => null);
+  if (have && have.length === source.length && have.every((b, i) => b === source[i])) return;
+  await opfs.dir(['assets'], true);
+  for (const f of ['osu!gameplay.dll', 'osu!ui.dll', 'en.txt', 'version.txt']) await writeAll('/assets/' + f, await get(f));
+  await writeAll('/assets/source.txt', source);
+}
 async function readAll(path) {
   const [fs, inner] = where(parts(path));
   const h = await fs.lookup(inner);
@@ -423,46 +421,6 @@ async function writeAll(path, bytes) {
   const f = await fs.open(inner, await fs.lookup(inner) || await fs.create(inner, false));
   try { await f.truncate(0); await f.writeBytes(0, bytes) } finally { await release(f) }
 }
-let dotnet = null;
-const tools = {
-  async locdump(exe, exeN, en, enN, ver, verN, err, cap) {
-    const report = msg => { const b = enc.encode(msg).subarray(0, cap); views(); u8.set(b, err); return Math.max(1, b.length) };
-    try {
-      if (!dotnet) {
-        const url = new URL('locdump/_framework/dotnet.js', self.location.href).href;
-        const ok = await fetch(url, { method: 'HEAD' }).then(r => r.ok, () => false);
-        if (!ok) return report('this page was built without the locdump helper (needs .NET\'s wasm-tools workload)');
-        const { dotnet: d } = await import(url);
-        const rt = await d.withConfig({ disableIntegrityCheck: true }).create();
-        dotnet = await rt.getAssemblyExports('locdump.dll');
-      }
-      const out = dotnet.WebLocdump.Run(await readAll(str(exe, exeN)));
-      if (out.startsWith('error:')) return report(out.slice(6));
-      const [table, version] = out.split('\u0000');
-      await writeAll(str(en, enN), enc.encode(table));
-      await writeAll(str(ver, verN), enc.encode(version));
-      return 0;
-    } catch (e) { return report(String(e && e.message || e)) }
-  },
-};
-
-// ---- requests
-
-let queue = Promise.resolve();
-function serve(port, chan) {
-  const flag = new Int32Array(chan);
-  port.onmessage = ({ data: [op, args] }) => {
-    const run = async () => {
-      let r;
-      try { r = await (wasi[op] || http[op] || tools[op])(...args) } catch (e) { r = errno(e) }
-      Atomics.store(flag, 1, r | 0);
-      Atomics.store(flag, 0, 1);
-      Atomics.notify(flag, 0);
-    };
-    // file calls one at a time (descriptors and open files are shared); http doesn't wait behind them
-    if (http[op]) run(); else queue = queue.then(run);
-  };
-}
 
 async function clear(fs, ps) { for (const e of await fs.list(ps).catch(() => [])) await removeTree(fs, [...ps, e.name], e).catch(() => {}) }
 
@@ -474,12 +432,11 @@ self.onmessage = async ({ data: m }) => {
     for (const d of ['tmp', 'data', 'home']) await opfs.dir([d], true);
     await clear(opfs, ['tmp']);
     fds.get(3).fs = opfs; fds.get(3).inner = [];
-    self.postMessage({ type: 'ready', assets: !!(await opfs.stat(['assets', 'version.txt'])) });
+    try { await syncAssets() } catch (e) { self.postMessage({ type: 'ready', error: String(e.message || e) }); return }
+    self.postMessage({ type: 'ready' });
   } else if (m.type === 'mount') {
-    const fs = m.files ? new TreeFs(m.files) : new HandleFs(m.handle, m.writable, false);
-    mount(INSTALL, fs);
-    const has = async f => (await fs.stat(parts(f)).catch(() => null))?.type === FT.FILE;
-    self.postMessage({ type: 'mounted', install: (await Promise.all(['osu!.exe', 'osu!ui.dll', 'osu!gameplay.dll'].map(has))).every(Boolean) });
+    mount(INSTALL, new HandleFs(m.handle, true, false));
+    self.postMessage({ type: 'mounted' });
   } else if (m.type === 'port') serve(m.port, m.chan);
   else if (m.type === 'drop') {
     // dropped files go into a folder of their own; the game is told its number once they are all there

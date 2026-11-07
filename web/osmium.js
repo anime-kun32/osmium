@@ -1,5 +1,5 @@
 // osmium in the browser: the page side. The game (osmium.wasm, built for wasm32-wasip1-threads) runs in workers (`thread.js`, one per
-// thread, all on one shared memory) with its files and network in `io.js`; this page picks the osu! folder, turns DOM input into events
+// thread, all on one shared memory) with its files and network in `io.js`; this page may mount the player's osu! folder, turns DOM input into events
 // for the game's window, shows the frames it draws and plays its audio (`audio.js`). Shared memory needs a cross-origin isolated page
 // (served with COOP / COEP, see serve.py).
 'use strict';
@@ -216,47 +216,36 @@ async function main() {
   io = new Worker('io.js');
   const ioMessage = new Promise(ok => { io.onmessage = ({ data }) => ok(data) });
   io.postMessage({ type: 'init', memory });
-  let ready;
-  [module, ready] = await Promise.all([WebAssembly.compileStreaming(fetch('osmium.wasm')), ioMessage]);
+  const [, ready] = await Promise.all([WebAssembly.compileStreaming(fetch('osmium.wasm')).then(m => { module = m }), ioMessage]);
+  if (ready.error) { status(ready.error); return }
   let mountReply = null;
-  io.onmessage = ({ data: m }) => { if (m.type === 'dropped') send(EV.DROP, m.n); if (m.type === 'mounted' && mountReply) mountReply(m) };
-  const mountInstall = msg => new Promise(ok => { mountReply = ok; io.postMessage(msg) });
+  io.onmessage = ({ data: m }) => { if (m.type === 'dropped') send(EV.DROP, m.n); if (m.type === 'mounted' && mountReply) mountReply() };
   measureRefresh();
 
-  let installed = false, writable = false;
-  const picked = async (msg, name) => {
-    const m = await mountInstall(msg);
-    installed = m.install;
-    writable = !!msg.writable;
-    $('picked').textContent = installed ? `Using ${name}.` : `${name} has no osu!.exe, osu!ui.dll and osu!gameplay.dll; choose the osu! folder itself.`;
-    $('use-label').hidden = !(installed && writable);
-    $('go').disabled = !(installed || ready.assets);
+  // the osu! folder to play from (Chromium's File System Access API; the handle survives reloads, reading it needs permission again)
+  let install = false;
+  const use = async h => {
+    await new Promise(ok => { mountReply = ok; io.postMessage({ type: 'mount', handle: h }) });
+    install = true;
+    $('picked').textContent = `Playing from ${h.name}.`;
   };
   if (window.showDirectoryPicker) {
+    $('choose').hidden = false;
     const saved = await kv('install').catch(() => null);
     if (saved) {
       $('again').hidden = false;
       $('again').textContent = `Use ${saved.name} again`;
-      $('again').onclick = async () => { if (await saved.requestPermission({ mode: 'readwrite' }) === 'granted') await picked({ type: 'mount', handle: saved, writable: true }, saved.name) };
+      $('again').onclick = async () => { if (await saved.requestPermission({ mode: 'readwrite' }) === 'granted') await use(saved) };
     }
     $('choose').onclick = async () => {
       const h = await window.showDirectoryPicker({ id: 'osu', mode: 'readwrite' }).catch(() => null);
       if (!h) return;
       await kv('install', h).catch(() => {});
-      await picked({ type: 'mount', handle: h, writable: true }, h.name);
-    };
-  } else {
-    $('choose').onclick = () => $('upload').click();
-    $('upload').onchange = async () => {
-      const files = [...$('upload').files];
-      if (files.length) await picked({ type: 'mount', files }, files[0].webkitRelativePath.split('/')[0]);
+      await use(h);
     };
   }
-  $('use').checked = await kv('use-install').catch(() => false) || false;
-  $('use').onchange = () => kv('use-install', $('use').checked).catch(() => {});
-  $('go').disabled = !ready.assets;
-  $('go').onclick = () => start(installed && writable && $('use').checked);
-  status(ready.assets ? 'Ready. Choose your osu! folder again if the game files changed, or start.' : 'Choose your osu! folder to begin.');
+  $('go').onclick = () => start(install);
+  status('Ready.');
   $('pick').hidden = false;
 }
 

@@ -23,5 +23,3 @@
 *.db
 /AGENTS.md
 /NOTES.md
-/web/locdump/bin/
-/web/locdump/obj/

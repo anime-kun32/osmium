@@ -127,7 +127,6 @@ const win = {
   win_cursor(on) { self.postMessage({ type: 'cursor', on: !!on }) },
   http_open: (...a) => rpc('http_open', a), http_read: (...a) => rpc('http_read', a), http_close: (...a) => rpc('http_close', a),
   open_url(p, n) { self.postMessage({ type: 'url', url: str(p, n) }) },
-  locdump: (...a) => rpc('locdump', a),
   // the page's audio player plays rings of this memory (see osm-audio's engine)
   audio_open(ring, frames, counters) {
     if (!Atomics.load(ctlI, C.AUDIO_ON)) return 0;
