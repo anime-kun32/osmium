@@ -128,7 +128,10 @@ struct Feed { mixer: Mixer, rx: mpsc::Receiver<Cmd>, stopped: bool, paused: bool
     step: f64, channels: usize }
 
 impl Feed {
-    fn new(mixer: Mixer, rx: mpsc::Receiver<Cmd>, rate: u32, channels: usize) -> Self { Self { mixer, rx, stopped: false, paused: false, src: vec![], base: 0, pos: 0.0, step: RATE as f64 / rate as f64, channels } }
+    fn new(mixer: Mixer, rx: mpsc::Receiver<Cmd>) -> Self { Self { mixer, rx, stopped: false, paused: false, src: vec![], base: 0, pos: 0.0, step: 1.0, channels: 2 } }
+
+    /// The device's format (a new stream on another device keeps the mixer where it was).
+    fn set_format(&mut self, rate: u32, channels: usize) { (self.step, self.channels) = (RATE as f64 / rate as f64, channels) }
 
     /// Mixer frame (fractional) of the next device frame.
     fn at(&self) -> f64 { self.base as f64 + self.pos }
@@ -159,25 +162,58 @@ impl Feed {
     }
 }
 
-/// Opens the default output device: 44.1 kHz stereo f32 when it takes it, else its default f32 format (resampled); ~10 ms buffers.
+/// The output options (stable's AudioDevice / AudioCompatibility): the device by name ("" = the system default), compatibility mode,
+/// and a generation bumped on every change (running engines move to the new output).
+static DEVICE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static COMPAT: AtomicBool = AtomicBool::new(false);
+static OUTPUT_GEN: AtomicUsize = AtomicUsize::new(0);
+
+/// Sets the output device by name ("" = the default) and compatibility mode; running engines reopen their streams on a change.
+pub fn set_output(device: &str, compat: bool) {
+    let mut d = DEVICE.lock().unwrap();
+    if *d == device && COMPAT.load(Ordering::Relaxed) == compat { return }
+    (*d, _) = (device.to_string(), COMPAT.store(compat, Ordering::Relaxed));
+    OUTPUT_GEN.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The audio API: compatibility mode takes the platform's default one (Linux: ALSA, higher latency, works everywhere); otherwise
+/// Linux uses PipeWire's own API when it runs (its ALSA plugin adds ~25 ms of buffering).
+fn host() -> cpal::Host {
+    #[cfg(target_os = "linux")]
+    if let Ok(h) = cpal::host_from_id(if COMPAT.load(Ordering::Relaxed) { cpal::HostId::Alsa } else { cpal::HostId::PipeWire }) { return h }
+    cpal::default_host()
+}
+
+/// The output devices' names, like stable's list of BASS devices with a driver (aliases such as PipeWire's default nodes have none);
+/// shortcut: one entry per name (ALSA lists a card once per plugin), and a name picks its first device
+pub fn output_devices() -> Vec<String> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    let mut out: Vec<String> = vec![];
+    for d in host().output_devices().into_iter().flatten() {
+        if d.description().is_ok_and(|x| x.driver().is_some()) && !out.contains(&d.to_string()) { out.push(d.to_string()) }
+    }
+    out
+}
+
+/// Opens the chosen output device (missing: the default one): 44.1 kHz stereo f32 when it takes it, else its default f32 format
+/// (resampled); ~10 ms buffers (compatibility mode: the device's default buffering).
 /// shortcut: f32 devices only (every WASAPI shared / CoreAudio / PipeWire one); add i16 when one shows up.
 /// `lag`: where to publish the lag, and whether to measure it (else it stays fixed, moved on only by paused time).
-fn open_stream(mixer: Mixer, rx: mpsc::Receiver<Cmd>, t0: Instant, (lag, measure): (Arc<AtomicU64>, bool)) -> Option<cpal::Stream> {
+fn open_stream(feed: Arc<std::sync::Mutex<Feed>>, t0: Instant, (lag, measure): (Arc<AtomicU64>, bool)) -> Option<cpal::Stream> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    // Linux: PipeWire's own API when it runs (its ALSA plugin adds ~25 ms of buffering), else the platform default
-    #[cfg(target_os = "linux")]
-    let dev = cpal::host_from_id(cpal::HostId::PipeWire).ok().and_then(|h| h.default_output_device()).or_else(|| cpal::default_host().default_output_device())?;
-    #[cfg(not(target_os = "linux"))]
-    let dev = cpal::default_host().default_output_device()?;
+    let host = host();
+    let name = DEVICE.lock().unwrap().clone();
+    let dev = (!name.is_empty()).then(|| host.output_devices().ok()?.find(|d| d.to_string() == name)).flatten().or_else(|| host.default_output_device())?;
     let f32_ = cpal::SampleFormat::F32;
     let sup = dev.supported_output_configs().ok()?.find(|c| c.sample_format() == f32_ && c.channels() == 2 && (c.min_sample_rate()..=c.max_sample_rate()).contains(&(RATE as u32)))
         .map(|c| c.with_sample_rate(RATE as u32)).or_else(|| dev.default_output_config().ok().filter(|c| c.sample_format() == f32_))?;
     let mut cfg = sup.config();
-    if let cpal::SupportedBufferSize::Range { min, max } = sup.buffer_size() { cfg.buffer_size = cpal::BufferSize::Fixed((cfg.sample_rate / 100).clamp(*min, *max)) }
-    let mut feed = Feed::new(mixer, rx, cfg.sample_rate, cfg.channels as usize);
+    if let (cpal::SupportedBufferSize::Range { min, max }, false) = (sup.buffer_size(), COMPAT.load(Ordering::Relaxed)) { cfg.buffer_size = cpal::BufferSize::Fixed((cfg.sample_rate / 100).clamp(*min, *max)) }
+    feed.lock().unwrap().set_format(cfg.sample_rate, cfg.channels as usize);
     let mut smooth = None::<f64>;
     let (rate, channels) = (cfg.sample_rate as f64, cfg.channels as usize);
     let stream = dev.build_output_stream(cfg, move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+        let mut feed = feed.lock().unwrap();
         feed.commands();
         // a paused callback plays silence without moving the mixer: the lag grows by its length (so the song time stands still), applied to
         // the smoothed value at once
@@ -213,11 +249,21 @@ impl Engine {
         let fixed: Option<f64> = std::env::var("OSM_AUDIO_LATENCY").ok().and_then(|v| v.parse().ok());
         let lag_ms = Arc::new(AtomicU64::new(fixed.unwrap_or(f64::NAN).to_bits()));
         let lag = (lag_ms.clone(), fixed.is_none());
-        // the stream lives on its own thread (not every backend's stream is Send) until the engine is dropped
-        thread::spawn(move || match open_stream(Mixer::with_speed(music, song_start, tempo, freq), rx, t0, lag.clone()) {
-            Some(s) => { let _ = keep_rx.recv(); drop(s) }
+        // the stream lives on its own thread (not every backend's stream is Send) until the engine is dropped; an output change
+        // (`set_output`) reopens it on the new device, the mixer carrying on where it was
+        let feed = Arc::new(std::sync::Mutex::new(Feed::new(Mixer::with_speed(music, song_start, tempo, freq), rx)));
+        thread::spawn(move || loop {
+            let gen = OUTPUT_GEN.load(Ordering::Relaxed);
+            let stream = open_stream(feed.clone(), t0, lag.clone());
             // no device: the wall clock alone
-            None => { let _ = lag.0.compare_exchange(f64::NAN.to_bits(), 0f64.to_bits(), Ordering::Relaxed, Ordering::Relaxed); }
+            if stream.is_none() { let _ = lag.0.compare_exchange(f64::NAN.to_bits(), 0f64.to_bits(), Ordering::Relaxed, Ordering::Relaxed); }
+            loop {
+                match keep_rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                    Err(mpsc::RecvTimeoutError::Timeout) if OUTPUT_GEN.load(Ordering::Relaxed) == gen => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => break,
+                    _ => return,
+                }
+            }
         });
         Self { tx, keep: Some(keep), t0, song_start, speed: tempo * freq, lag_ms, last: AtomicU64::new(f64::NEG_INFINITY.to_bits()) }
     }
@@ -337,7 +383,8 @@ mod tests {
     fn paused_feed_is_silent_and_holds_its_place() {
         let music = Arc::new(Music::from_pcm(vec![0.5; 44100 * 2]));
         let (tx, rx) = mpsc::channel();
-        let mut f = Feed::new(Mixer::new(Some(music), 0.0), rx, 44100, 2);
+        let mut f = Feed::new(Mixer::new(Some(music), 0.0), rx);
+        f.set_format(44100, 2);
         let mut out = vec![0.0f32; 882];
         f.commands();
         f.fill(&mut out);
@@ -403,7 +450,8 @@ mod tests {
         m.music_vol = 1.0 / gain(MUSIC);
         let (_tx, rx) = mpsc::channel();
         // 88.2 kHz, 3 channels: every other frame interpolated halfway, the extra channel silent
-        let mut f = Feed::new(m, rx, (RATE * 2) as u32, 3);
+        let mut f = Feed::new(m, rx);
+        f.set_format((RATE * 2) as u32, 3);
         let mut out = vec![9.0f32; 4 * 3];
         f.fill(&mut out);
         let got: Vec<f32> = out.iter().map(|v| (v * 16.0).round() + 0.0).collect();

@@ -133,8 +133,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// the screen setup applied to the window; Fullscreen / Letterboxing as last seen (stable's change hooks); the monitor's modes; a
     /// command-line size (then a plain window of it)
     display: std::cell::Cell<Option<Setup>>, screen_cfg: std::cell::Cell<(bool, bool)>, modes: Vec<(u32, u32)>, fixed_size: Option<(usize, usize)>,
-    /// fullscreen left for the desktop while unfocused (alt-tab), put back on focus
-    away: std::cell::Cell<bool>,
+    /// fullscreen left for the desktop while unfocused (alt-tab), put back on focus; the options panel was open last frame
+    away: std::cell::Cell<bool>, opts_shown: std::cell::Cell<Option<bool>>,
     /// CompatibilityContext as last seen (a change restarts the game) and the restart pending
     compat: std::cell::Cell<bool>, restart: std::cell::Cell<bool>,
     /// DetectPerformanceIssues' background-app scan: on (shared with its thread) and what it found
@@ -414,7 +414,13 @@ impl Ctx<'_> {
             let (list, sel) = resolution_options(&self.modes, fs, lb, win.desktop_size(), cur, |k| o.l(k));
             o.set_resolutions(list, sel);
             o.gles = win.gles();
-        }
+            // the device list is read when the panel opens and when compatibility mode switches the audio API (stable: on every device
+            // set-up); enumerating every frame costs too much
+            let compat = o.cfg.bool("AudioCompatibility", false);
+            if self.opts_shown.replace(Some(compat)) != Some(compat) { osm_audio::set_output(o.cfg.str("AudioDevice").unwrap_or(""), compat); o.set_audio_devices(osm_audio::output_devices()) }
+        } else { self.opts_shown.set(None) }
+        // the audio output follows the options at once (stable re-initialises BASS on the device; the track carries on)
+        osm_audio::set_output(o.cfg.str("AudioDevice").unwrap_or(""), o.cfg.bool("AudioCompatibility", false));
         if let Some((w, h)) = o.take_resolution().and_then(|r| { let (a, b) = r.split_once('x')?; Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?)) }) {
             let (kw, kh) = if o.cfg.bool("Fullscreen", true) { ("WidthFullscreen", "HeightFullscreen") } else { ("Width", "Height") };
             o.cfg.set(kw, w.to_string());
@@ -1138,13 +1144,15 @@ fn main() {
     let (cfg_fs, cfg_compat) = (opts.cfg.bool("Fullscreen", true), opts.cfg.bool("CompatibilityContext", false));
     let cfg_lb = opts.cfg.bool("Letterboxing", cfg_fs);
     let (perf_scan, perf_rx) = start_perf_scan(opts.cfg.bool("DetectPerformanceIssues", true));
+    // the audio output (AudioDevice, AudioCompatibility) before the first engine starts
+    osm_audio::set_output(opts.cfg.str("AudioDevice").unwrap_or(""), opts.cfg.bool("AudioCompatibility", false));
     let opts_sort = opts.cfg.str("TreeSortMode2").unwrap_or("Title").to_string();
     load_volumes(&opts.cfg);
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), hires: std::cell::Cell::new(hires), hires_applied: std::cell::Cell::new(hires), max_texture, player_bloom: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
-        display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(),
+        display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(),

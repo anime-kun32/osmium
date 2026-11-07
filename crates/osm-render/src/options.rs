@@ -557,6 +557,13 @@ impl Options {
     pub fn set_resolutions(&mut self, opts: Vec<(String, String)>, current: String) {
         if let Some(Kind::Drop { opts: o, def, .. }) = self.items.iter_mut().map(|i| &mut i.kind).find(|k| matches!(k, Kind::Drop { key: "", .. })) { (*o, *def) = (opts, current) }
     }
+    /// The audio device list: "Default" (the system's) then each output device by name.
+    pub fn set_audio_devices(&mut self, names: Vec<String>) {
+        if let Some(Kind::Drop { opts, .. }) = self.items.iter_mut().map(|i| &mut i.kind).find(|k| matches!(k, Kind::Drop { key: "AudioDevice", .. })) {
+            opts.truncate(1);
+            opts.extend(names.into_iter().map(|n| (n.clone(), n)));
+        }
+    }
     /// The "WxH" picked from the resolution list since the last call.
     pub fn take_resolution(&mut self) -> Option<String> { self.resolution.take() }
 
