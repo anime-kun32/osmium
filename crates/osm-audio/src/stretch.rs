@@ -31,6 +31,14 @@ impl Stretch {
 
     fn nominal_skip(&self) -> f64 { self.tempo * (SEQUENCE - OVERLAP) as f64 }
 
+    /// The music frame up to which `read` may pull source to produce `frames` more stretched frames (an upper bound).
+    #[cfg(any(test, target_os = "wasi"))]
+    pub(crate) fn source_needed(&self, frames: f64) -> i64 {
+        let buffered = (self.out.len() / 2) as f64;
+        let sequences = ((frames - buffered).max(0.0) / (SEQUENCE - OVERLAP) as f64).ceil() + 1.0;
+        self.src + (sequences * ((self.nominal_skip() as usize + OVERLAP).max(SEQUENCE) + SEEK) as f64) as i64
+    }
+
     /// Interleaved stereo of stretched frames `first..` into `buf`; `first` never goes back (earlier frames are dropped).
     pub fn read(&mut self, music: &Music, first: i64, buf: &mut [f32]) {
         let end = first + (buf.len() / 2) as i64;

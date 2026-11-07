@@ -48,6 +48,17 @@ impl Mixer {
         }
     }
 
+    /// The music is decoded far enough to render the next `frames` frames (the browser build waits for it instead of mixing silence).
+    #[cfg(any(test, target_os = "wasi"))]
+    pub(crate) fn music_ready(&self, frames: usize) -> bool {
+        let Some(m) = &self.music else { return true };
+        let end = match &self.stretch {
+            Some(s) => s.source_needed(frames as f64 * self.rate + 2.0),
+            None => (self.mpos + frames as f64 * self.rate).ceil() as i64 + 2,
+        };
+        m.decoded_to(end)
+    }
+
     pub fn render(&mut self, out: &mut [f32]) {
         out.fill(0.0);
         let n = out.len() / 2;
@@ -244,6 +255,20 @@ mod web {
                     let data = &mut data[..(AHEAD - queued) as usize * 2];
                     let mut feed = feed.lock().unwrap();
                     feed.commands();
+                    // the song isn't decoded that far yet (its decoder starts late here: a new thread is a new worker, and file reads queue
+                    // behind the Player's other loading): the mixer waits, like a BASS stream that has no data yet, instead of playing silence
+                    // through the start of the song; its clock holds with it (the lag grows with the wait, at once, unsmoothed)
+                    // shortcut: with a fixed OSM_AUDIO_LATENCY the clock doesn't hold during the wait
+                    if !feed.paused && !feed.stopped && !feed.mixer.music_ready(data.len() / 2) {
+                        if measure {
+                            let m = t0.elapsed().as_secs_f64() * 1000.0 + queued as f64 * 1000.0 / rate + info()[1] - feed.at() * 1000.0 / RATE as f64;
+                            smooth = Some(m);
+                            lag.store(m.to_bits(), Relaxed);
+                        }
+                        drop(feed);
+                        std::thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
                     // a paused fill queues silence without moving the mixer: the lag grows by its length (so the song time stands still)
                     if feed.paused {
                         let ms = (data.len() / 2) as f64 * 1000.0 / rate;
@@ -430,6 +455,10 @@ impl Music {
     /// The file's own sample rate (Hz).
     pub fn native_hz(&self) -> u32 { self.native_hz }
 
+    /// Frames before `end` are decoded (or the decode is done).
+    #[cfg(any(test, target_os = "wasi"))]
+    pub(crate) fn decoded_to(&self, end: i64) -> bool { self.done.load(Ordering::Acquire) || end <= self.frames.load(Ordering::Acquire) as i64 }
+
     /// Length (ms): exact once decoded, the header's until then.
     pub fn len_ms(&self) -> f64 {
         let f = self.frames.load(Ordering::Acquire) as f64 * 1000.0 / RATE as f64;
@@ -513,6 +542,25 @@ mod tests {
         let mg = gain(MUSIC);
         assert!(out.chunks(2).enumerate().all(|(i, f)| (f[0] - i as f32 * 0.5 * mg).abs() < 1e-5));
         assert_eq!(m.mpos, 4.0);
+    }
+
+    #[test]
+    fn mixer_waits_for_the_decode() {
+        // 1000 frames decoded of a longer song
+        let m = Arc::new(Music { blocks: RwLock::new(vec![vec![0.5; 2000].into_boxed_slice()]), frames: 1000.into(), done: false.into(), header_ms: 60_000.0, native_hz: RATE as u32 });
+        let mut mx = Mixer::new(Some(m.clone()), 0.0);
+        assert!(mx.music_ready(64));
+        mx.render(&mut vec![0.0; 900 * 2]);
+        assert!(!mx.music_ready(200), "frames 900..1102 aren't decoded");
+        m.done.store(true, Ordering::Release);
+        assert!(mx.music_ready(200), "a finished decode never waits");
+        // before the song's start nothing needs decoding
+        let early = Mixer::new(Some(Arc::new(Music { blocks: RwLock::default(), frames: 0.into(), done: false.into(), header_ms: 1.0, native_hz: RATE as u32 })), -1000.0);
+        assert!(early.music_ready(441));
+        // the tempo stream (DT) reads ahead of its output: it waits until that much is decoded
+        let dt = Mixer::with_speed(Some(m), 0.0, 1.5, 1.0);
+        let need = dt.stretch.as_ref().unwrap().source_needed(64.0);
+        assert!(need > 64 && need < 20_000, "{need}");
     }
 
     #[test]
