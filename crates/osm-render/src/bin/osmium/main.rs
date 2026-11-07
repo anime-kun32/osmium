@@ -50,8 +50,10 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// global dialogs (`GameBase.ShowDialog`): any screen queues one with `dialogs.borrow_mut().show(..)` and reads the clicked option's id
     /// from `dialog_pick` after `volume`; `dialog_buttons`: last frame's mouse buttons (click edges)
     dialogs: RefCell<osm_render::dialog::Dialogs>,
-    /// Options > Input > Key Bindings (a dialog of its own: takes all input while open)
-    keybinds: RefCell<osm_render::keybinds::KeyBindings>,
+    /// Options > Input > Key Bindings (a dialog of its own: takes all input while open); osu!mania layout likewise
+    keybinds: RefCell<osm_render::keybinds::KeyBindings>, mania_layout: RefCell<osm_render::mania_layout::ManiaLayout>,
+    /// the skin's files changed on disk (skin.ini saved): reload it at the next `reskin`
+    force_reskin: std::cell::Cell<bool>,
     /// song select's mod selection (a dialog of its own, like the key bindings)
     mod_select: RefCell<osm_render::modselect::ModSelect>, dialog_pick: std::cell::Cell<Option<&'static str>>, dialog_buttons: std::cell::Cell<i32>,
     /// the panel took this frame's input (screens then ignore their keys too)
@@ -324,7 +326,7 @@ impl Ctx<'_> {
         let (dir, samples) = { let o = self.opts.borrow(); (skin_dir(self.inst, &o.cfg), o.cfg.bool("SkinSamples", true)) };
         let sample_dir = dir.clone().filter(|_| samples);
         if *self.sample_dir.borrow() != sample_dir { self.bank.set_skin_dir(sample_dir.as_deref()); self.bank.preload(UI_SOUNDS); *self.sample_dir.borrow_mut() = sample_dir }
-        if *self.skin_dir.borrow() == dir && self.hires_applied.get() == self.hires.get() { return false }
+        if *self.skin_dir.borrow() == dir && self.hires_applied.get() == self.hires.get() && !self.force_reskin.replace(false) { return false }
         *self.skin_dir.borrow_mut() = dir;
         self.hires_applied.set(self.hires.get());
         if let Some(sp) = osm_render::skinned::Sprites::load(&self.skin()) { *self.sprites.borrow_mut() = Arc::new(sp) }
@@ -375,6 +377,15 @@ impl Ctx<'_> {
             let ki = osm_render::keybinds::In { mouse: mouse, left: buttons & 3 != 0, wheel: win.wheel(), key: win.first_xna_pressed() };
             for n in kb.update(now, &ki, win.get_size(), &mut o) { pitched(n, 1.0) }
         }
+        // the osu!mania layout dialog: every key goes to it
+        let mut ml = self.mania_layout.borrow_mut();
+        let ml_open = ml.active();
+        if ml_open {
+            let mi = osm_render::mania_layout::In { mouse, left: buttons & 3 != 0, key: win.first_xna_pressed() };
+            for n in ml.update(now, &mi, win.get_size(), &mut o) { pitched(n, 1.0) }
+            if std::mem::take(&mut ml.skin_saved) { self.force_reskin.set(true) }
+        }
+        drop(ml);
         let mut ms = self.mod_select.borrow_mut();
         let ms_open = ms.active();
         if ms_open {
@@ -385,7 +396,7 @@ impl Ctx<'_> {
             for n in ms.update(now, &mi, win.get_size(), &o.binds, &mut m) { if (self.ui_voice(n).0 == "click-short-confirm" && self.active.get()) || self.ui_sound() { pitched(n, 1.0) } }
             self.mods.set(m);
         }
-        let dialog = was_open || self.dialogs.borrow().active() || kb_open || ms_open;
+        let dialog = was_open || self.dialogs.borrow().active() || kb_open || ms_open || ml_open;
         // Ctrl+O opens the panel outside gameplay
         let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
         let ctrl_o = ctrl && win.is_key_pressed(Key::KeyO) && mode != volume::Mode::Play && !dialog;
@@ -721,6 +732,14 @@ impl Ctx<'_> {
             "options_markmapsplayed" => self.lib(LibOp::MarkPlayed, h),
             // shortcut: opened from the menu and song select only (stable: from any mode, returning there)
             "options_audio_offsetwizard" => self.offset_wizard.set(matches!(self.screen.get(), Screen::Menu | Screen::Select)),
+            // the dialog works on the user's skin: the default one becomes "User" first; the panel closes for it
+            "options_osumanialayout" => {
+                self.create_user_skin();
+                let mut o = self.opts.borrow_mut();
+                o.set_open(false, now);
+                let dir = skin_dir(self.inst, &o.cfg);
+                self.mania_layout.borrow_mut().show(now, &mut o, dir, win.get_size());
+            }
             // (no multiplayer match can be running here)
             "options_skinpreview" => {
                 use osm_render::dialog::{Dialog, ORANGE_RED};
@@ -909,7 +928,7 @@ impl Ctx<'_> {
         let raw = c.bool("RawInput", false) && !watching && !exiting;
         win.set_input(osm_render::window::Input { raw, sens: c.num("MouseSpeed", 1.0) as f32, abs_to_window: c.bool("AbsoluteToOsuWindow", raw), confine, os_cursor: watching || exiting, tablet: c.bool("Tablet", false) });
         // stable's global keys (before any screen or overlay; not while a screen fades out)
-        let global = !self.keybinds.borrow().active() && !self.fading_out();
+        let global = !self.keybinds.borrow().active() && !self.mania_layout.borrow().active() && !self.fading_out();
         if global && win.is_xna_pressed(o.binds.key(DISABLE_MOUSE)) {
             let off = !o.cfg.bool("MouseDisableButtons", false);
             o.cfg.set("MouseDisableButtons", if off { "1" } else { "0" }.into());
@@ -971,6 +990,7 @@ impl Ctx<'_> {
             if let Some(c) = cursor { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(c) }
         }
         self.keybinds.borrow_mut().draw(&mut cv, now, &o);
+        self.mania_layout.borrow_mut().draw(&mut cv, now);
         self.mod_select.borrow_mut().draw(&mut cv, now, o.strings(), self.mods.get());
         drop(o);
         self.dialogs.borrow_mut().draw(&mut cv, now);
@@ -1153,7 +1173,7 @@ fn main() {
     let opts_sort = opts.cfg.str("TreeSortMode2").unwrap_or("Title").to_string();
     load_volumes(&opts.cfg);
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), hires: std::cell::Cell::new(hires), hires_applied: std::cell::Cell::new(hires), max_texture, player_bloom: Default::default(), opts: RefCell::new(opts),
-        dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
+        dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, &builtin)), force_reskin: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),

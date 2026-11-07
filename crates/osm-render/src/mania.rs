@@ -171,7 +171,7 @@ impl Layout {
 }
 
 /// A column's key style: 0 plain (`1` sprites), 1 alternate (`2`, pink), 2 special (`S`, yellow) — by its place in its stage.
-fn key_type(st: &StageGeom, col: usize) -> u8 {
+pub(crate) fn key_type(st: &StageGeom, col: usize) -> u8 {
     let (num, p) = ((col - st.first) as i32, st.count as i32);
     let special = st.special != SpecialStyle::None;
     let mut sc = if p % 2 == 0 { if special { if st.special == SpecialStyle::Left { 0 } else { p - 1 } } else { -1 } } else { 2 + (p - 5) / 2 };
@@ -188,7 +188,7 @@ fn key_type(st: &StageGeom, col: usize) -> u8 {
 const DEFAULT_KEYS: [&str; 18] = ["A", "S", "D", "F", "Space", "J", "K", "L", "OemSemicolon", "Q", "W", "E", "R", "RightAlt", "U", "I", "O", "P"];
 
 /// The special column's place in its stage (-1: none): the scratch side for even counts with a special style, the middle for odd ones.
-fn special_column(st: &StageGeom) -> i32 {
+pub(crate) fn special_column(st: &StageGeom) -> i32 {
     let p = st.count as i32;
     if p % 2 == 0 { if st.special != SpecialStyle::None { if st.special == SpecialStyle::Left { 0 } else { p - 1 } } else { -1 } } else { 2 + (p - 5) / 2 }
 }
@@ -241,6 +241,75 @@ pub fn column_keys(cfg: &crate::options::Cfg, stage: &StageConfig, lay: &Layout,
 }
 
 fn suffix(kind: u8) -> &'static str { match kind { 1 => "2", 2 => "S", _ => "1" } }
+
+/// The saved key layouts for `n` keys (cfg `ManiaLayouts<n>K[Split]`: layouts split by ';', each the column keys then the alternate
+/// special keys (one per stage), XNA names, "None" for none) and the one in use (`ManiaLayoutSelected…`, −1 = the defaults).
+pub struct KeyLayouts { pub layouts: Vec<Vec<Option<&'static str>>>, pub selected: i32, n: usize, split: bool }
+
+impl KeyLayouts {
+    fn slots(n: usize, split: bool) -> usize { n + if split { 2 } else { 1 } }
+    fn keys(n: usize, split: bool) -> (String, String) { let s = if split { "Split" } else { "" }; (format!("ManiaLayouts{n}K{s}"), format!("ManiaLayoutSelected{n}K{s}")) }
+
+    pub fn load(cfg: &crate::options::Cfg, n: usize, split: bool) -> Self {
+        let (lk, sk) = Self::keys(n, split);
+        let mut l = Self { layouts: vec![], selected: -1, n, split };
+        for s in cfg.str(&lk).map_or(vec![], |v| v.split(';').collect()) {
+            let mut keys = vec![None; Self::slots(n, split)];
+            let names: Vec<&str> = s.split_whitespace().collect();
+            for i in 0..keys.len() { l.set_in(&mut keys, i, names.get(i).and_then(|k| crate::bindings::KEYS.iter().copied().find(|x| x == k))) }
+            l.layouts.push(keys);
+        }
+        let sel = cfg.str(&sk).and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(-1);
+        l.selected = if (sel as usize) < l.layouts.len() && sel >= 0 { sel } else { -1 };
+        l
+    }
+
+    /// A key into a slot; the same key elsewhere in the layout is cleared.
+    fn set_in(&self, keys: &mut [Option<&'static str>], slot: usize, key: Option<&'static str>) {
+        for k in keys.iter_mut() { if *k == key { *k = None } }
+        keys[slot] = key;
+    }
+
+    /// `slot`: a column (0..n), or n + the stage for its alternate special key.
+    pub fn set(&mut self, slot: usize, key: Option<&'static str>) {
+        let Some(mut keys) = (self.selected >= 0).then(|| self.layouts[self.selected as usize].clone()) else { return };
+        self.set_in(&mut keys, slot, key);
+        self.layouts[self.selected as usize] = keys;
+    }
+
+    /// A new layout in front, selected, holding `keys` (the bindings in use, `CopyBindingToLayout`).
+    pub fn insert_current(&mut self, keys: Vec<Option<&'static str>>) {
+        let mut new = vec![None; Self::slots(self.n, self.split)];
+        for (i, k) in keys.into_iter().enumerate().take(new.len()) { if k.is_some() { self.set_in(&mut new, i, k) } }
+        self.layouts.insert(0, new);
+        self.selected = 0;
+    }
+
+    /// Back into the cfg (stable writes only a non-empty list): the column keys, then the alternates up to the last one set.
+    pub fn save(&self, cfg: &mut crate::options::Cfg) {
+        let s = self.layouts.iter().map(|k| {
+            let last = (self.n..k.len()).rev().find(|&i| k[i].is_some()).unwrap_or(self.n - 1);
+            k[..=last].iter().map(|x| x.unwrap_or("None")).collect::<Vec<_>>().join(" ")
+        }).collect::<Vec<_>>().join(";");
+        let s = s.trim_end_matches(';');
+        if s.is_empty() { return }
+        let (lk, sk) = Self::keys(self.n, self.split);
+        cfg.set(&lk, s.to_string());
+        cfg.set(&sk, self.selected.to_string());
+    }
+}
+
+/// The bindings in use as layout slots: each column's key, then each stage's alternate special key (`CopyBindingToLayout`).
+pub fn layout_slots(keys: &[Vec<&'static str>], lay: &Layout, split: bool) -> Vec<Option<&'static str>> {
+    let n = keys.len();
+    let mut out: Vec<Option<&'static str>> = keys.iter().map(|k| k.first().copied()).collect();
+    out.resize(n + if split { 2 } else { 1 }, None);
+    for (si, st) in lay.stages.iter().enumerate() {
+        let sc = special_column(st);
+        if st.special != SpecialStyle::None && sc >= 0 { out[n + si.min(1)] = keys[st.first + sc as usize].get(1).copied() }
+    }
+    out
+}
 
 /// The stage's textures for the play.
 pub struct ManiaSprites {

@@ -18,6 +18,7 @@ pub mod window;
 pub mod hitcircle;
 pub mod keybinds;
 pub mod mania;
+pub mod mania_layout;
 pub mod menu;
 pub mod modselect;
 pub mod music;
@@ -44,6 +45,7 @@ pub mod tooltip;
 pub mod video;
 pub mod visual;
 pub mod volume;
+pub mod widgets;
 use osm_beatmap::{difficulty, judge::{self, Input, Judged, Part}, slider::SliderInfo, stacking, Beatmap, Kind};
 
 /// the frame clear colour under the Player: black (stable clears with GL's default)
