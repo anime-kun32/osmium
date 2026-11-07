@@ -147,15 +147,32 @@ const wasi = {
 // ---- window (main thread only)
 
 let canvas = null, gl = null, keyNames = null;
+// WebGPU (webgpu.js) when the browser has it and JSPI, else WebGL: `gpuDevice` is set up before the main thread starts, `gpu` once its
+// canvas works
+let gpuDevice = null, gpu = null;
+// one turn of this worker's event loop (WebGPU sends its work to the GPU there)
+const tick = new MessageChannel();
+let ticked = null;
+tick.port1.onmessage = () => ticked && ticked();
+const nextTask = () => new Promise(r => { ticked = r; tick.port2.postMessage(0) });
 const win = {
   win_open(p, n) {
     const info = ctlF.subarray(C.INFO, C.INFO + 9);
+    keyNames = str(p, n).split('\n');
+    self.postMessage({ type: 'keys', names: keyNames });
+    if (gpuDevice) {
+      try {
+        canvas = new OffscreenCanvas(Math.max(1, info[0]), Math.max(1, info[1]));
+        gpu = self.createWebGPU(gpuDevice, canvas, { u8: () => { views(); return u8 }, str });
+        self.postMessage({ type: 'renderer', name: 'WebGPU' });
+        return 1;
+      } catch (e) { console.warn('osmium: WebGPU failed, using WebGL:', e.message); gpu = null }
+    }
     canvas = new OffscreenCanvas(Math.max(1, info[0]), Math.max(1, info[1]));
     // stable's window: no alpha, depth or multisampling of its own (slider bodies get a depth buffer of their own)
     gl = canvas.getContext('webgl', { alpha: false, depth: false, stencil: false, antialias: false, premultipliedAlpha: false, preserveDrawingBuffer: false, powerPreference: 'high-performance', desynchronized: true });
     if (!gl) return 0;
-    keyNames = str(p, n).split('\n');
-    self.postMessage({ type: 'keys', names: keyNames });
+    self.postMessage({ type: 'renderer', name: 'WebGL' });
     return 1;
   },
   win_info(out) { views(); for (let i = 0; i < 10; i++) dv.setFloat64(out + i * 8, ctlF[C.INFO + i], true) },
@@ -172,7 +189,14 @@ const win = {
     Atomics.store(ctlI, C.RING_R, r + n);
     return n;
   },
-  win_present() { const frame = canvas.transferToImageBitmap(); self.postMessage({ type: 'frame', frame }, [frame]) },
+  win_present() {
+    const behind = gpu && gpu.present();
+    const frame = canvas.transferToImageBitmap();
+    self.postMessage({ type: 'frame', frame }, [frame]);
+    // WebGPU: the event loop has to run for the frame to reach the GPU, and the game waits while the GPU is two frames behind (it is
+    // suspended meanwhile, see `jspi`)
+    if (gpu) return behind ? behind.then(nextTask) : nextTask();
+  },
   win_title(p, n) { self.postMessage({ type: 'title', title: str(p, n) }) },
   win_opacity(a) { self.postMessage({ type: 'opacity', a }) },
   win_display(mode, w, h) { self.postMessage({ type: 'display', mode, w, h }) },
@@ -238,17 +262,38 @@ const glImports = {
   flush: () => gl.flush(), finish: () => gl.finish(),
 };
 
-self.onmessage = ({ data: m }) => {
+self.onmessage = async ({ data: m }) => {
   ({ memory, ctl, chan, io, tid, args, env } = m);
   ctlI = new Int32Array(ctl); ctlF = new Float64Array(ctl);
+  // the main thread renders with WebGPU when it can (`?renderer=webgl` on the page forces WebGL): it needs JSPI to wait on the GPU
+  const jspiAvailable = typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function';
+  if (tid === 0 && m.renderer !== 'webgl' && self.navigator.gpu && jspiAvailable) {
+    try {
+      importScripts('glsl.js', 'webgpu.js');
+      const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+      if (adapter) gpuDevice = await adapter.requestDevice({ requiredLimits: { maxTextureDimension2D: adapter.limits.maxTextureDimension2D } });
+      if (gpuDevice) gpuDevice.lost.then(i => { if (i.reason !== 'destroyed') self.postMessage({ type: 'crash', tid, error: `the GPU device was lost: ${i.message}` }) });
+    } catch (e) { console.warn('osmium: no WebGPU device, using WebGL:', e.message); gpuDevice = null }
+  }
+  const jspi = !!gpuDevice;
+  // the `gl` imports go to whichever renderer `win_open` set up; with JSPI the two that wait are suspending (they always answer a promise)
+  const gfx = Object.fromEntries(Object.keys(glImports).map(k => [k, (...a) => gpu ? gpu.imports[k](...a) : glImports[k](...a)]));
+  const osm = { ...win };
+  if (jspi) {
+    const readPixels = gfx.read_pixels;
+    gfx.read_pixels = new WebAssembly.Suspending(async (...a) => readPixels(...a));
+    osm.win_present = new WebAssembly.Suspending(async () => win.win_present());
+  }
   const imports = {
-    env: { memory }, wasi_snapshot_preview1: wasi, osm: win, gl: glImports,
+    env: { memory }, wasi_snapshot_preview1: wasi, osm, gl: gfx,
     wasi: { 'thread-spawn': arg => { const t = Atomics.add(ctlI, C.NEXT_TID, 1) + 1; self.postMessage({ type: 'spawn', tid: t, arg }); return t } },
   };
   let code = 0;
   try {
     const inst = new WebAssembly.Instance(m.module, imports);
-    if (tid === 0) inst.exports._start(); else inst.exports.wasi_thread_start(tid, m.arg);
+    if (tid !== 0) inst.exports.wasi_thread_start(tid, m.arg);
+    else if (jspi) await WebAssembly.promising(inst.exports._start)();
+    else inst.exports._start();
   } catch (e) {
     if (e instanceof Exit) code = e.code;
     else { for (const fd of [1, 2]) if (lines[fd]) print(fd, '\n'); self.postMessage({ type: 'crash', tid, error: String(e && e.stack || e) }); return }

@@ -131,12 +131,13 @@ function spawn(tid, arg, args, env) {
   io.postMessage({ type: 'port', port: ch.port1, chan }, [ch.port1]);
   w.onmessage = ({ data: m }) => message(m, args, env);
   w.onerror = e => tid === 0 ? end(`osmium crashed: ${e.message}`) : console.warn(`osmium: thread ${tid}: ${e.message}`);
-  w.postMessage({ module, memory, ctl, chan, io: ch.port2, tid, arg, args, env }, [ch.port2]);
+  w.postMessage({ module, memory, ctl, chan, io: ch.port2, tid, arg, args, env, renderer: new URLSearchParams(location.search).get('renderer') }, [ch.port2]);
 }
 
 function message(m, args, env) {
   switch (m.type) {
     case 'frame': view.transferFromImageBitmap(m.frame); break;
+    case 'renderer': console.info(`osmium renders with ${m.name}`); break;
     case 'keys': keyIndex = new Map(m.names.map((n, i) => [n, i])); break;
     case 'title': document.title = m.title; break;
     case 'opacity': canvas.style.opacity = m.a; break;
