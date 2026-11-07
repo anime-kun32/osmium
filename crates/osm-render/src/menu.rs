@@ -124,7 +124,9 @@ pub struct MenuSprites { logo: Sp, shock: Sp, flash: Option<Sp>, star: Option<Sp
     pub skin_bg: Option<Arc<Image>>, user: UserPanel, /// Aller, Aller Light (tips)
     fonts: [Option<fontdue::Font>; 2], awesome: Option<fontdue::Font>, np: Option<Sp>,
     /// the osu!direct tab: `menu-osudirect` and its `-over` (built-in only)
-    direct: Option<(Sp, Sp)> }
+    direct: Option<(Sp, Sp)>,
+    /// snow flakes: the skin's `menu-snow`, else the built-in `mode-*-small` icons (osu!, taiko, catch, mania)
+    snow: Option<Sp>, mode_small: [Option<Sp>; 4] }
 
 impl MenuSprites {
     /// `bg_index` 1..=7: the `menu-background-N` JPEG used behind everything.
@@ -148,6 +150,8 @@ impl MenuSprites {
             awesome: res.iter().find_map(|r| r.bytes("FontAwesome")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
             np: get("menu-np"),
             direct: (|| Some((builtin("menu-osudirect")?, builtin("menu-osudirect-over")?)))(),
+            snow: skin.find_in("menu-snow", osm_assets::Source::Skin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale }),
+            mode_small: ["mode-osu-small", "mode-taiko-small", "mode-fruits-small", "mode-mania-small"].map(builtin),
             fonts: ["Aller", "Aller_Lt"].map(|n| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())),
         })
     }
@@ -263,6 +267,8 @@ struct Collapse { t0: f64, keep: Option<usize>, frame: f64, from: Vec<(f32, f32)
 
 pub struct Menu {
     sp: MenuSprites,
+    /// cfg MenuSnow, and the play mode (the flakes are its mode icon unless the skin has `menu-snow`); the snow itself
+    pub snow_on: bool, pub play_mode: i32, snow: crate::snow::Snow,
     /// "MyPcSucks": no ghost logo, fountain stars grow to 2.1 (not 2.8)
     pub my_pc_sucks: bool,
     pub tier: Tier,
@@ -480,11 +486,14 @@ impl Menu {
     /// True once, 800 ms after the intro's cover lifted: time for stable's sign-in panel (when signed out and the options aren't open).
     pub fn take_login_due(&mut self, now: f64) -> bool { if self.login_due.is_some_and(|t| now >= t) { self.login_due = None; true } else { false } }
 
+    /// The snow flake texture: the skin's `menu-snow`, else the play mode's small icon.
+    fn flake(&self) -> Option<&Sp> { self.sp.snow.as_ref().or(self.sp.mode_small[self.play_mode.clamp(0, 3) as usize].as_ref()) }
+
     pub fn new(sp: MenuSprites, now: f64) -> Self {
         let btn = sp.buttons.iter().map(|_| Btn { since: now, ..Btn::default() }).collect();
         let hover = vec![Hover::default(); sp.buttons.len()];
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
-        Self { sp, my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
+        Self { sp, snow_on: false, play_mode: 0, snow: Default::default(), my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
             music, bars: vec![0.0; BARS], data: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0, sync_beat: 0,
             shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
     }
@@ -858,12 +867,20 @@ impl Menu {
         // tick pending): level = num4 / 65536 · music level, num4 = left + right peak in 0..32768 each (32768 when the music is not running);
         // eases to 1 in kiai, else 0.6 + 0.4 · how far num4 is above 30000
         self.tick_acc += dt;
-        if self.tick_acc >= 1000.0 / 60.0 {
+        let sixty = self.tick_acc >= 1000.0 / 60.0;
+        if sixty {
             self.tick_acc = (self.tick_acc - 1000.0 / 60.0).min(1000.0 / 60.0);
             self.lvl = (lr.0 + lr.1) * 0.5 * audio.level;
             self.avg = self.avg * 0.9 + 0.1 * self.lvl;
             let num11 = if self.kiai { 1.0 } else { 0.6 + (((lr.0 + lr.1) * 32768.0 - 30000.0) / 35536.0).clamp(0.0, 1.0) * 0.4 };
             self.level_smooth = self.level_smooth * 0.8 + 0.2 * num11;
+        }
+        // the snow, once the intro's cover lifted (its level query throws without a track: 0)
+        if !covered {
+            let flake_h = self.flake().map_or(0.0, |f| f.img.h as f32 / f.scale as f32);
+            let si = crate::snow::SnowIn { tick: sixty, frame_ratio: dtf, on: self.snow_on, levels: if audio.track.is_some() { lr } else { (0.0, 0.0) }, kiai: self.kiai,
+                mouse: (mouse.0 / ratio, mouse.1 / ratio), size: (w as f32 / ratio, 480.0) };
+            self.snow.update(&si, flake_h, now);
         }
         // the logo scale before this frame's beat value, for a shockwave spawned below
         let logo_s_prev = 1.05 + self.pop - 0.05 * ease_out(self.v);
@@ -1079,6 +1096,7 @@ impl Menu {
         self.music.draw(&mut cv, now, ratio, self.progress);
         self.sp.user.draw(&mut cv, now, ratio);
         fade_from(&mut cv, layer, self.ui_a);
+        if let Some(f) = self.flake() { self.snow.draw(&mut cv, f, ratio, now) }
         // the cursor is hidden once exiting
         draw_cursor_fading(&mut cv, sprites, &self.inputs, now as i32, ratio, |x, y| (x, y), self.cursor_a, self.cursor_gone);
         if exit_fade > 0.0 { shade(&mut cv, 0, h, exit_fade) }

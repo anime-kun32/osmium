@@ -65,7 +65,10 @@ impl Canvas {
         let mut buf = vec![self.clear; w * h];
         // clip rect (sprites / triangles only: storyboards clip nothing else)
         let mut clip = [0.0, 0.0, w as f32, h as f32];
+        // back-to-back bloom passes read the same frame
+        let (mut prev_bloom, mut bloom_src) = (false, vec![]);
         for c in &self.cmds {
+            let capture = !std::mem::replace(&mut prev_bloom, matches!(c, Cmd::Bloom { .. }));
             match c {
                 Cmd::Clip(r) => clip = r.unwrap_or([0.0, 0.0, w as f32, h as f32]),
                 Cmd::Sprite { img, cx, cy, w: qw, h: qh, ang, uv, tint, alpha, additive } => sprite(&mut buf, (w, h), clip, img, (*cx, *cy, *qw, *qh, *ang), *uv, *tint, *alpha, *additive),
@@ -91,7 +94,8 @@ impl Canvas {
                 }
                 Cmd::Bloom { mag, alpha, redtint, additive } => {
                     // shortcut: nearest-texel taps (GL filters linearly); CPU only renders dev shots
-                    let src = buf.clone();
+                    if capture { bloom_src = buf.clone() }
+                    let src = &bloom_src;
                     let ch = |p: u32, sh: u32| ((p >> sh) & 255) as f32 / 255.0;
                     for y in 0..h {
                         for x in 0..w {

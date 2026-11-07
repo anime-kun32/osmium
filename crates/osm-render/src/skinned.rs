@@ -699,36 +699,72 @@ impl Scene {
     /// Cursor (rotation, expand, trail): `cursor` rotates once per 10 s and expands 1 -> 1.3 over 100 ms (ease out)
     /// on a key press, back over 100 ms on release; `cursormiddle` stays put; the trail (used when `cursormiddle` exists) is additive quads every `trail_w * 0.625 * ratio / 2.5` px
     /// along the path, each fading linearly over 500 ms. Sprites are `w * 0.625 * ratio` px wide like the HUD.
-    /// Bottom hit-error bar ("score meter", std), scale `ScoreMeterScale` = 1. Layout in virtual px, centred at (vw/2, 480 - 6):
-    /// black strip 0.6 alpha (50-window wide, 12 high), 50/100/300 bands (3 high; 1 virtual px per 2 ms), white 1.5 px centre line, per-hit 1.875 px tick (alpha 0.4), arrow smoothed
-    /// `s = 0.8 s + 0.2 err` toward each hit over 800 ms. Container shows at the first hit, fades 0.04/frame after 4 s without hits.
+    /// Bottom hit-error bar ("score meter", `ScoreMeterError`), s = cfg ScoreMeterScale. Layout in virtual px, centred at (vw/2, 480 - 6s):
+    /// black strip 0.6 alpha (50-window × s wide, 12s high), 50/100/300 bands (3s high; s virtual px per 2 ms), white 1.5 px centre line, per-hit
+    /// 1.875 px tick (alpha 0.4), arrow (scale 0.6s) smoothed `x = 0.8 x + 0.2 err` toward each hit over 800 ms.
     /// Ticks fade out linearly over 10000 ms, the arrow moves over 800 ms (ease out); errors are `hit time - object time` of hit circles / slider heads.
     fn draw_hit_error(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, vw: f32, hits: &[(i32, f32)], windows: (i32, i32, i32)) {
+        if self.score_meter == 1 { return self.draw_colour_meter(cv, t, ratio, vw) }
         if self.score_meter != 2 { return }
         let Some(&(last, _)) = hits.last() else { return };
-        let alpha = (1.0 - 0.04 * ((t - last - 4000).max(0) as f32 / (1000.0 / 60.0))).max(0.0);
+        let (alpha, dark) = meter_alpha(t, last);
         if alpha <= 0.0 { return }
+        let s = self.score_meter_scale;
         let (w300, w100, w50) = (windows.0 as f32, windows.1 as f32, windows.2 as f32);
-        let (cx, cy) = (vw / 2.0, 474.0);
+        let (cx, cy) = (vw / 2.0, 480.0 - 6.0 * s);
         let rect = |cv: &mut Canvas, x: f32, wd: f32, ht: f32, c: (u8, u8, u8), a: f32| {
-            cv.rect((x - wd / 2.0) * ratio, (cy - ht / 2.0) * ratio, (x + wd / 2.0) * ratio, (cy + ht / 2.0) * ratio, [c.0 as f32, c.1 as f32, c.2 as f32], a * alpha, false)
+            cv.rect((x - wd / 2.0) * ratio, (cy - ht / 2.0) * ratio, (x + wd / 2.0) * ratio, (cy + ht / 2.0) * ratio, [c.0 as f32 * dark, c.1 as f32 * dark, c.2 as f32 * dark], a * alpha, false)
         };
         let band = |e: f32| if e < w300 { (50, 188, 231) } else if e < w100 { (87, 227, 19) } else { (218, 174, 70) };
-        rect(cv, cx, w50, 12.0, (0, 0, 0), 0.6);
-        rect(cv, cx, w50, 3.0, band(w50), 1.0);
-        rect(cv, cx, w100, 3.0, band(w100 - 1.0), 1.0);
-        rect(cv, cx, w300, 3.0, band(0.0), 1.0);
-        rect(cv, cx, 1.5, 12.0, (255, 255, 255), 1.0);
-        let off = |e: f32| e.clamp(-w50, w50) / w50 * (w50 / 2.0);
+        rect(cv, cx, w50 * s, 12.0 * s, (0, 0, 0), 0.6);
+        rect(cv, cx, w50 * s, 3.0 * s, band(w50), 1.0);
+        rect(cv, cx, w100 * s, 3.0 * s, band(w100 - 1.0), 1.0);
+        rect(cv, cx, w300 * s, 3.0 * s, band(0.0), 1.0);
+        rect(cv, cx, 1.5, 12.0 * s, (255, 255, 255), 1.0);
+        let off = |e: f32| e.clamp(-w50, w50) / w50 * (w50 * s / 2.0);
         let (mut prev, mut cur, mut since) = (0.0f32, 0.0f32, i32::MIN / 2);
         for &(ht, e) in hits {
             (prev, cur, since) = (cur, cur * 0.8 + off(e) * 0.2, ht);
-            if t - ht < 10000 { rect(cv, cx + off(e), 1.875, 12.0, band(e.abs().min(w50)), 0.4 * (1.0 - (t - ht) as f32 / 10000.0)) }
+            if t - ht < 10000 { rect(cv, cx + off(e), 1.875, 12.0 * s, band(e.abs().min(w50)), 0.4 * (1.0 - (t - ht) as f32 / 10000.0)) }
         }
         if let Some(a) = &sp.rate_arrow {
             let x = prev + (cur - prev) * ease_out((t - since) as f32 / 800.0);
-            let (m, ah) = (0.6 * 0.625, a.img.h as f32 / a.scale as f32 * 0.6 * 0.625);
-            blit(cv, a, (cx + x) * ratio, (cy - 3.0 - ah / 2.0) * ratio, ratio, m, (255, 255, 255), alpha);
+            let (m, ah) = (0.6 * s * 0.625, a.img.h as f32 / a.scale as f32 * 0.6 * s * 0.625);
+            let k = (255.0 * dark) as u8;
+            blit(cv, a, (cx + x) * ratio, (cy - 3.0 - ah / 2.0) * ratio, ratio, m, (k, k, k), alpha);
+        }
+    }
+
+    /// The Colour score meter (`ScoreMeterColour`, mania `ScoreMeterColourMania`), s = cfg ScoreMeterScale: a black strip (alpha 0.6)
+    /// (vw / 3)·s wide and 9s + 1 high, bottom centre, holding n = width / (9s + 1) black squares 9s wide spread evenly from its left. Every
+    /// score change shows the meter; one with a result (a hit's 300 / 100 / 50 or mania judgement, a miss of any kind in red) dims every square
+    /// by 0.08 alpha and lights the next one (wrapping) in that result's colour at alpha 1. Mania hold breaks are left out entirely.
+    fn draw_colour_meter(&self, cv: &mut Canvas, t: i32, ratio: f32, vw: f32) {
+        let s = self.score_meter_scale;
+        let mania = self.mania.is_some();
+        let events = self.judged.events.iter().take_while(|e| e.t <= t).filter(|e| e.code != 0 && !(mania && e.code == osm_beatmap::mania::judge::HOLD_BREAK));
+        let width = (vw as i32 / 3) as f32 * s;
+        let icon = 9.0 * s;
+        let n = ((width / (icon + 1.0)) as usize).max(1);
+        let gap = if n > 1 { (width - n as f32 * icon - (n - 1) as f32) / (n - 1) as f32 } else { 0.0 };
+        let (mut alpha, mut colour, mut next, mut last) = (vec![1.0f32; n], vec![[0u8; 3]; n], 0, None);
+        for e in events {
+            last = Some(e.t);
+            let Some(c) = meter_colour(e.code) else { continue };
+            if next >= n { next = 0 }
+            for a in &mut alpha { *a -= 0.08 }
+            (colour[next], alpha[next]) = (c, 1.0);
+            next += 1;
+        }
+        let Some(last) = last else { return };
+        let (shown, dark) = meter_alpha(t, last);
+        if shown <= 0.0 { return }
+        let x0 = (vw - width) / 2.0;
+        cv.rect(x0 * ratio, (480.0 - icon - 1.0) * ratio, (x0 + width) * ratio, 480.0 * ratio, [0.0; 3], 0.6 * shown, false);
+        for i in 0..n {
+            let x = x0 + i as f32 * (icon + 1.0 + gap);
+            let c = colour[i].map(|v| v as f32 * dark);
+            cv.rect(x * ratio, (480.0 - icon) * ratio, (x + icon) * ratio, 480.0 * ratio, c, alpha[i].clamp(0.0, 1.0) * shown, false);
         }
     }
 
@@ -1392,6 +1428,30 @@ impl Scene {
     }
 }
 
+/// The score meter's alpha and colour factor at `t` with its last update at `last` (`ScoreMeter.Update`): shown at 1 until 4 s pass, then
+/// −0.04 per 60 fps frame, darkening (the manager's blackness 0.8 − 4·alpha) as it goes.
+fn meter_alpha(t: i32, last: i32) -> (f32, f32) {
+    let a = (1.0 - 0.04 * ((t - last - 4000).max(0) as f32 / (1000.0 / 60.0))).max(0.0);
+    (a, 1.0 - (0.8 - 4.0 * a).max(0.0))
+}
+
+/// A score change's colour on the Colour meter: misses red, hits by result (osu!, taiko and catch codes, mania judgements); None for changes
+/// without one (ticks, slider heads / ends, spinner spins).
+fn meter_colour(code: i32) -> Option<[u8; 3]> {
+    if code < 0 { return Some([255, 9, 9]) }
+    Some(match code & !0x00C1_0000 {
+        1024 | 1025 | 1026 | 1028 | 32768 | 0x10_0000 | 0x20_0000 => [50, 188, 231],
+        512 | 513 | 514 | 2048 => [87, 227, 19],
+        16 | 256 | 257 => [218, 174, 70],
+        0x1000_0000 => [255, 133, 0],
+        0x800_0000 => [255, 209, 55],
+        0x400_0000 => [121, 208, 32],
+        0x200_0000 => [31, 104, 198],
+        0x100_0000 => [109, 120, 135],
+        _ => return None,
+    })
+}
+
 /// `combo_display` over judged events.
 pub(crate) fn combo_display_pub(ev: &[judge::Event], t: i32) -> (i32, f32, i32) { combo_display(ev, |e| (e.t, e.combo), t) }
 
@@ -1504,6 +1564,8 @@ pub fn draw_cursor_fading(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
     };
     let expand = sp.ini.bool("CursorExpand", true);
     let scale_at = |t: i32| if expand { expand_at(inp, t) } else { 1.0 };
+    // the size option scales the sprites and the trail's quads, not the trail's spacing
+    let size = cursor_size();
     let trail_w = c.trail.img.w as f32 / c.trail.scale as f32;
     // No trail when `cursortrail` is narrower than 5 px
     if trail_w >= 5.0 {
@@ -1547,7 +1609,7 @@ pub fn draw_cursor_fading(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
             // expand) when laid down, additive (SrcAlpha/One), alpha 1 − age/500
             for ((x, y), age) in pts.iter().skip(pts.len().saturating_sub(2048)) {
                 let s = scale_at((t as f32 - age) as i32);
-                blit_mode(cv, &c.trail, *x, *y, ratio, 0.625 * s, (255, 255, 255), 1.0 - age / 500.0, true)
+                blit_mode(cv, &c.trail, *x, *y, ratio, 0.625 * s * size, (255, 255, 255), 1.0 - age / 500.0, true)
             }
         } else {
             // legacy trail (no `cursormiddle`): every 16.67 ms a `cursortrail` copy of the cursor (its scale, origin, and rotation
@@ -1559,14 +1621,14 @@ pub fn draw_cursor_fading(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
                 let a = 1.0 - (t - ts) as f32 / 150.0;
                 if a <= 0.0 || ts < inp[0].t || ts as f64 >= trail_until { continue }
                 let ang = if sp.ini.bool("CursorTrailRotate", false) { cursor_angle(sp, ts, t - ts) } else { 0.0 };
-                cursor_sprite(cv, sp, &c.trail, pos_at(ts), ratio, scale_at(ts), ang, a);
+                cursor_sprite(cv, sp, &c.trail, pos_at(ts), ratio, scale_at(ts) * size, ang, a);
             }
         }
     }
     let pos = pos_at(t);
     if a <= 0.001 { return }
-    cursor_sprite(cv, sp, &c.cursor, pos, ratio, scale_at(t), cursor_angle(sp, t, 0), a);
-    if let Some(mid) = &c.middle { cursor_sprite(cv, sp, mid, pos, ratio, 1.0, 0.0, a) }
+    cursor_sprite(cv, sp, &c.cursor, pos, ratio, scale_at(t) * size, cursor_angle(sp, t, 0), a);
+    if let Some(mid) = &c.middle { cursor_sprite(cv, sp, mid, pos, ratio, size, 0.0, a) }
 }
 
 /// Song time -> game-clock ms (stable's sprite clock 0, which keeps running through pauses and ignores the mod rate; osmium's wall clock):
@@ -1695,6 +1757,12 @@ fn expand_at(inp: &[judge::Input], t: i32) -> f32 {
 }
 
 static GAME_CLOCK: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// The game cursor's size factor (stable's cursor VectorScale: cfg CursorSize × the automatic sizing in play), f32 bits; 1 by default.
+static CURSOR_SIZE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+/// Sets the game cursor's size factor (`InputManager.UpdateCursorSize`).
+pub fn set_cursor_size(v: f32) { CURSOR_SIZE.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed) }
+fn cursor_size() -> f32 { f32::from_bits(CURSOR_SIZE.load(std::sync::atomic::Ordering::Relaxed)) }
 /// Spin the cursor on one process-wide clock from now on (the game): stable's cursor is a single global sprite whose rotation loop runs on
 /// the game clock (sprite clock 0), so it never jumps between screens / song time / pause. Without it (offline renders) it follows `t`.
 pub fn use_game_clock() { GAME_CLOCK.get_or_init(std::time::Instant::now); }

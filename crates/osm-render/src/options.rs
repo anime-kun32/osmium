@@ -94,7 +94,10 @@ impl Cfg {
     }
     pub fn set(&mut self, key: &str, v: String) {
         if let (Some(i), Ok(n)) = (Self::volume(key), v.parse::<f64>()) { VOLUME[i].store(n.round() as i32, Relaxed) }
+        // stable's change hooks: bloom softening needs shaders (turning it on turns them on), shaders off turns it off
+        let on = v == "1";
         if let Some(s) = self.session.get_mut(key) { *s = v } else { self.put(key, v) }
+        match key { "BloomSoftening" if on => self.set("Shaders", "1".into()), "Shaders" if !on => self.set("BloomSoftening", "0".into()), _ => {} }
     }
 }
 
@@ -349,7 +352,8 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
         ("Русский", "ru"), ("Slovenčina", "sk"), ("Slovenščina", "sl"), ("Svenska", "sv"), ("ภาษาไทย", "th"), ("Türkçe", "tr"), ("Tiếng Việt", "vi-VN"), ("Українська", "uk-UA")];
     t.drop("Options_Graphics_SelectLanguage", "Language", "en", langs.iter().map(|&(a, b)| (a.into(), b.into())).collect());
     if let Some(Kind::Drop { reset, .. }) = t.items.last_mut().map(|i| &mut i.kind) { *reset = false }
-    t.check("Option_Graphics_ShowUnicode", "ShowUnicode", false);
+    // on by default for Chinese, Japanese and Korean
+    t.check("Option_Graphics_ShowUnicode", "ShowUnicode", matches!(cfg.str("Language"), Some("zh" | "ja" | "ko")));
     t.check("Options_Language_Font_Override", "AlternativeChatFont", false);
     t.sub("Options_Updates", &[], false);
     t.label(t.l("CommonUpdater_Updated"), WHITE, false);

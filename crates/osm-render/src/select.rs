@@ -19,6 +19,8 @@ use std::{collections::HashMap, path::{Path, PathBuf}, sync::{mpsc, Arc}};
 #[derive(Clone, Default)]
 pub struct Diff {
     pub path: PathBuf, pub title: String, pub artist: String, pub creator: String, pub version: String,
+    /// the .osu's TitleUnicode / ArtistUnicode / Source (empty when missing)
+    pub title_unicode: String, pub artist_unicode: String, pub source: String,
     /// background image and `Data/bt/<set>l.jpg` thumbnail (any map with a set id; downloaded when first shown if missing)
     pub bg: Option<PathBuf>, pub thumb: Option<PathBuf>,
     /// nomod star rating from osu!.db in `app_mode` (None for maps the database doesn't know)
@@ -114,6 +116,7 @@ pub fn rescan(inst: &Path, sort: &str, old: Vec<Vec<Diff>>, changed: Option<&[Pa
                 md5: e.map(|e| e.md5.clone()).unwrap_or_default(), date: e.map_or(0, |e| e.last_modified), last_played: e.map_or(0, |e| e.last_played), osz2: e.is_some_and(|e| e.osz2),
                 top_bpm: if bm.timing_points.is_empty() || top == 0.0 { 0.0 } else { 60000.0 / top },
                 title: m("Title"), artist: m("Artist"), creator: m("Creator"), version: m("Version"),
+                title_unicode: m("TitleUnicode"), artist_unicode: m("ArtistUnicode"), source: m("Source"),
                 bg: bm.background.as_ref().map(|b| d.join(b)), thumb,
                 stars: None, mod_stars: vec![], grade: 9, app_mode: 0,
                 stars_by: std::array::from_fn(|m| e.and_then(|e| e.star_ratings[m].iter().find(|s| s.0 == 0).map(|s| s.1))),
@@ -222,6 +225,22 @@ const SCROLL_DECAY: f64 = 0.996f32 as f64;
 const MODE_FILES: [&str; 4] = ["osu", "taiko", "fruits", "mania"];
 /// the cfg's `LastPlayMode` values (enum names)
 pub const MODE_CFG: [&str; 4] = ["Osu", "Taiko", "CatchTheBeat", "OsuMania"];
+
+impl Diff {
+    /// stable's TitleAuto / ArtistAuto: the unicode metadata when ShowUnicode (`unicode`) is on and the map has it.
+    pub fn title_auto(&self, unicode: bool) -> &str { if unicode && !self.title_unicode.is_empty() { &self.title_unicode } else { &self.title } }
+    pub fn artist_auto(&self, unicode: bool) -> &str { if unicode && !self.artist_unicode.is_empty() { &self.artist_unicode } else { &self.artist } }
+    /// DisplayTitleFull(Auto): "[Source (]Artist[)] - Title [Version]", just "Title [Version]" without an artist, the .osu file name without
+    /// either; the unicode artist and title when ShowUnicode is on and the map has both.
+    pub fn display_title_full(&self, unicode: bool) -> String {
+        let version = if self.version.is_empty() { String::new() } else { format!(" [{}]", self.version) };
+        let (artist, title) = if unicode && !self.artist_unicode.is_empty() && !self.title_unicode.is_empty() { (&self.artist_unicode, &self.title_unicode) } else { (&self.artist, &self.title) };
+        if !artist.is_empty() {
+            let artist = if self.source.is_empty() { artist.clone() } else { format!("{} ({artist})", self.source) };
+            format!("{artist} - {title}{version}")
+        } else if !title.is_empty() { format!("{title}{version}") } else { self.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned()) }
+    }
+}
 
 impl Diff {
     /// Values for play mode `m`: stars in the mode the map plays in (its own, or `m` for osu! maps); the grade in `m`.
@@ -466,7 +485,8 @@ pub struct SongSelect {
     /// (set, difficulty)
     pub sel: (usize, usize),
     /// `SongSelectThumbnails`; `MenuParallax` (set by the caller each frame, the cfg can change while open)
-    pub thumbs: bool, pub parallax: bool,
+    pub thumbs: bool, pub parallax: bool, /// cfg ShowUnicode: panels and the info text use the unicode metadata
+    pub unicode: bool,
     tex: Tex, menu_bg: Arc<Image>,
     fonts: HashMap<Face, fontdue::Font>,
     text: HashMap<(Face, String, u32), Arc<Image>>,
@@ -610,7 +630,7 @@ impl SongSelect {
         let sel = (0, 0);
         let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
-            rank: "Local".into(), lb_reload: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: f64::NAN, sel, thumbs: true, parallax: true, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
+            rank: "Local".into(), lb_reload: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: f64::NAN, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
@@ -1688,7 +1708,7 @@ impl SongSelect {
         let d = &self.sets[k.0][k.1.unwrap_or_else(|| self.first_shown(k.0))];
         // mania (a mania map, or an osu! map while playing mania) adds the key count with the mods, "↓" for OD 4 and below
         let version = if d.mode == 3 || d.mode == 0 && self.play_mode == 3 { format!("{} ({}K{})", d.version, d.mania_keys_with(self.mods), if d.od.round_ties_even() <= 4.0 { "↓" } else { "" }) } else { d.version.clone() };
-        let (thumb, title, by, stars, grade, mode, set_id) = (d.thumb.clone(), d.title.clone(), format!("{} // {}", d.artist, d.creator), d.stars, d.grade, d.mode, d.ids[1]);
+        let (thumb, title, by, stars, grade, mode, set_id) = (d.thumb.clone(), d.title_auto(self.unicode).to_string(), format!("{} // {}", d.artist_auto(self.unicode), d.creator), d.stars, d.grade, d.mode, d.ids[1]);
         let num2 = if self.thumbs && thumb.is_some() { 75.0 } else { 5.0 };
         // thumbnail = stable's web sprite (its texture getter): loaded only once drawn for 500 ms (draws < 200 ms apart add
         // up, a longer gap restarts), so scrolling past panels loads nothing; a missing file is downloaded first (once) and loaded when
@@ -1962,7 +1982,7 @@ impl SongSelect {
         // while rolling the text isn't updated (returns): the map from before the roll
         let shown = self.roll.as_ref().map(|r| r.info).and_then(|(s, d)| self.sets.get(s)?.get(d));
         let Some(d) = shown.or(self.selected()) else { return self.text(cv, "No beatmaps in Songs/", 18.0, false, 21.0, -3.0, (0.0, 0.0), WHITE, 1.0) };
-        let head = format!("{} - {}{}", d.artist, d.title, if d.version.is_empty() { String::new() } else { format!(" [{}]", d.version) });
+        let head = d.display_title_full(self.unicode);
         let by = format!("Mapped by {}", d.creator);
         let len = d.length_ms / rate;
         let (min, sec) = ((len / 60000.0) as i64, ((len % 60000.0) / 1000.0) as i64);

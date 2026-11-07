@@ -142,7 +142,10 @@ impl Gpu {
             gl.disable(glow::CULL_FACE);
             gl.disable(glow::SCISSOR_TEST);
         }
+        // back-to-back bloom passes read the same frame (stable draws each of them from one render target)
+        let mut prev_bloom = false;
         for cmd in &cv.cmds {
+            let capture = !std::mem::replace(&mut prev_bloom, matches!(cmd, Cmd::Bloom { .. }));
             match cmd {
                 Cmd::Sprite { img, cx, cy, w: qw, h: qh, ang, uv, tint, alpha, additive } => {
                     let tex = self.texture_of(img);
@@ -165,7 +168,7 @@ impl Gpu {
                     self.tris2(self.white, &v, *additive);
                 }
                 Cmd::Body { path, radius, tex, alpha, tint, additive } => self.body(w, h, path, *radius, tex, *alpha, *tint, *additive),
-                Cmd::Bloom { mag, alpha, redtint, additive } => self.bloom(w, h, *mag, *alpha, *redtint, *additive),
+                Cmd::Bloom { mag, alpha, redtint, additive } => self.bloom(w, h, *mag, *alpha, *redtint, *additive, capture),
                 Cmd::Clip(r) => {
                     match r {
                         // GL's scissor box is from the bottom-left
@@ -296,8 +299,9 @@ impl Gpu {
         }
     }
 
-    /// stable renders the frame into a target and draws it back through the bloom shader; here the finished part of the frame is copied out.
-    fn bloom(&mut self, w: usize, h: usize, mag: f32, alpha: f32, redtint: f32, additive: bool) {
+    /// stable renders the frame into a target and draws it back through the bloom shader; here the finished part of the frame is copied out
+    /// (`capture`; else the last copy is drawn again).
+    fn bloom(&mut self, w: usize, h: usize, mag: f32, alpha: f32, redtint: f32, additive: bool, capture: bool) {
         unsafe {
             let gl = &self.gl;
             if !matches!(self.frame, Some((_, fw, fh)) if (fw, fh) == (w, h)) {
@@ -309,7 +313,7 @@ impl Gpu {
             }
             let (t, ..) = self.frame.unwrap();
             gl.bind_texture(glow::TEXTURE_2D, Some(t));
-            gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 0, 0, w as i32, h as i32);
+            if capture { gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 0, 0, w as i32, h as i32) }
             let (p, u) = &self.bloom;
             gl.use_program(Some(p.id));
             for (l, v) in u.iter().zip([mag, alpha, redtint]) { gl.uniform_1_f32(l.as_ref(), v) }

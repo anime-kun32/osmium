@@ -127,7 +127,9 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     db_deleted: RefCell<Vec<PathBuf>>,
     /// Options > Skin > Preview: the map Auto plays next, from the screen running (`Player.StartAutoplay`), and stable's replay start time
     /// (the song ms that play starts at, taken by `game`)
-    preview_play: RefCell<Option<PathBuf>>, replay_start: std::cell::Cell<i32> }
+    preview_play: RefCell<Option<PathBuf>>, replay_start: std::cell::Cell<i32>,
+    /// AutomaticCursorSizing's cursor factor for the play running (1 when off / not osu!)
+    cursor_auto: std::cell::Cell<f32> }
 
 /// Options > Maintenance actions on the whole library (`Ctx::lib`)
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -360,6 +362,9 @@ impl Ctx<'_> {
         if self.ui_voice(n).0.starts_with("check-") || self.ui_sound() { pitched(n, p) } }
         let mut vol = self.vol.borrow_mut();
         vol.wheel_disabled = o.cfg.bool("MouseDisableWheel", false);
+        // the cursor's size: the option, times the automatic sizing while playing
+        let auto = if mode == volume::Mode::Play { self.cursor_auto.get() } else { 1.0 };
+        osm_render::skinned::set_cursor_size(o.cfg.num("CursorSize", 1.0).clamp(0.1, 2.0) as f32 * auto);
         let k = |c| if took { (false, 0) } else { (win.is_key_pressed(c), win.key_repeats(c)) };
         let kx = |n| if took { (false, 0) } else { win.xna_hits(n) };
         let i = volume::In { mouse: mouse, buttons: if took { 0 } else { win.mouse_buttons() }, wheel: if took { 0.0 } else { win.wheel() }, alt: win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight),
@@ -855,8 +860,14 @@ impl Ctx<'_> {
         if v > 0.0 { cv.rect(0.0, 0.0, cv.w as f32, cv.h as f32, [0.0; 3], (v.min(100.0) / 100.0) as f32, false) }
         // with Shaders, a fade in progress also blurs the frame (the bloom renderer at 0.004, alpha = the level, also left in the shared
         // alpha); it takes over the renderer's settings for that frame, unless a running Player decided after it (`player_bloom`)
-        if (st != Fade::Idle || v > 0.0) && self.opts.borrow().cfg.bool("Shaders", false) && !self.player_bloom.get() {
+        let (shaders, softening) = { let o = self.opts.borrow(); (o.cfg.bool("Shaders", false), o.cfg.bool("BloomSoftening", false)) };
+        // BloomSoftening (with Shaders): every frame goes through the bloom shader at 0.004, alpha 0.15, before the frame's own passes,
+        // which read the same unsoftened frame
+        let soft = || osm_render::draw::Cmd::Bloom { mag: 0.004, alpha: 0.15, redtint: 0.0, additive: false };
+        if shaders && softening { cv.cmds.push(soft()) }
+        if (st != Fade::Idle || v > 0.0) && shaders && !self.player_bloom.get() {
             cv.cmds.retain(|c| !matches!(c, osm_render::draw::Cmd::Bloom { .. }));
+            if softening { cv.cmds.push(soft()) }
             self.bloom.take();
             let alpha = (v.clamp(0.0, 100.0) / 100.0) as f32;
             BLOOM_ALPHA.store(alpha.to_bits(), Relaxed);
@@ -967,7 +978,7 @@ fn main() {
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), hires: std::cell::Cell::new(hires), hires_applied: std::cell::Cell::new(hires), max_texture, player_bloom: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
-        screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(),
+        screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, &builtin)), dl_abort: Default::default(), in_direct: Default::default(),
@@ -1299,6 +1310,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let t0 = Instant::now();
     let mut m = menu::Menu::new(sprites, 0.0);
     m.my_pc_sucks = ctx.opts.borrow().cfg.bool("MyPcSucks", false);
+    m.play_mode = last_play_mode(ctx);
     // stable's game clock on the menu's: the background parallax and the intro visualiser run on it
     m.game_start = -(t0.duration_since(ctx.t0).as_secs_f64() * 1000.0);
     m.set_tip(menu_tip(ctx), 0.0);
@@ -1351,7 +1363,15 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let mut user_stopped = false;
     let (mut back, mut fwd): (Vec<usize>, Vec<usize>) = (vec![], vec![]);
     m.set_permanent_info(ctx.opts.borrow().cfg.bool("PermanentSongInfo", false));
-    let np = |t: &menu::Track| { let g = |k: &str| t.bm.metadata.get(k).cloned().unwrap_or_default(); format!("{} - {}", g("Artist"), g("Title")) };
+    // SortTitleAuto: "ArtistUnicode - TitleUnicode" with ShowUnicode when the map has both, else "Artist - Title" ("Title" without an artist,
+    // the file name without either)
+    let np = |t: &menu::Track| {
+        let g = |k: &str| t.bm.metadata.get(k).cloned().unwrap_or_default();
+        let (au, tu) = (g("ArtistUnicode"), g("TitleUnicode"));
+        if show_unicode(&ctx.opts.borrow().cfg) && !au.is_empty() && !tu.is_empty() { format!("{au} - {tu}") }
+        else if !g("Artist").is_empty() { format!("{} - {}", g("Artist"), g("Title")) }
+        else if !g("Title").is_empty() { g("Title") } else { t.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned()) }
+    };
     // the intro runs on wall time from the transition's start, like stable's scheduler (circles! is started at the same moment; any
     // start-up latency of the music is not waited for)
     let start_transition = |engine: &mut Option<osm_audio::Engine>, m: &mut menu::Menu, track: &Option<menu::Track>, first_track_at: &mut Option<f64>, now: f64| {
@@ -1416,6 +1436,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         // while fading out to song select the menu runs on without input
         if ctx.fading_out() { keys.clear() }
         m.confirm_exit = ctx.opts.borrow().cfg.bool("ConfirmExit", false) || ctx.downloading();
+        m.snow_on = ctx.opts.borrow().cfg.bool("MenuSnow", false);
         let (sounds, mut action) = m.update(now, mouse, down, &keys, (w, h), &audio, taken.mouse || ctx.fading_out());
         play(&sounds);
         if std::mem::take(&mut close) { if m.confirm_exit { action = menu::Action::ConfirmExit } else { play(&m.exit(now)) } }
@@ -1768,6 +1789,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         if leaving.is_none() { if let Some(p) = ctx.preview_play.take() { previewing = true; leaving = Some(Some(p)); ctx.fade_out(false) } }
         if std::mem::replace(&mut lang_gen, ctx.opts.borrow().lang_gen) != lang_gen { sel.loc = ctx.opts.borrow().strings().clone() }
         sel.parallax = ctx.opts.borrow().cfg.bool("MenuParallax", true);
+        sel.unicode = show_unicode(&ctx.opts.borrow().cfg);
         // typing goes to the search box (not with Ctrl held: Ctrl+O and friends)
         let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
         if !ctx.opts_took.get() && !ctrl && leaving.is_none() { sel.search_input(now, win.typed(), win.is_key_pressed(Key::Backspace) || win.key_repeats(Key::Backspace) > 0) }
@@ -1921,6 +1943,9 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
 
 /// The beatmapset's name: "Artist - Title", just the title without an artist, the .osu file
 /// name without either. No difficulty: "… [Version]" is built separately.
+/// cfg ShowUnicode; on by default when the language is Chinese, Japanese or Korean.
+fn show_unicode(cfg: &options::Cfg) -> bool { cfg.bool("ShowUnicode", matches!(cfg.str("Language"), Some("zh" | "ja" | "ko"))) }
+
 /// `GameBase.OpenFolder`: the folder in the file manager.
 fn open_folder(dir: &Path) { open_url(&dir.to_string_lossy()) }
 
@@ -2112,11 +2137,17 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // osu! / catch maps of 7000+ objects always play with ScoreV2 (added to the selected mods, where it stays)
     if !mania && bm.hit_objects.len() >= 7000 { ctx.mods.set(ctx.mods.get() | osm_render::modselect::SCORE_V2) }
     let mods = ctx.mods.get();
+    // AutomaticCursorSizing (osu! plays): 1 − 0.7 · (CS after Easy / Hard Rock − 4) / 5
+    let cs = osm_beatmap::difficulty::adjust(bm.difficulty.get("CircleSize").copied().unwrap_or(5.0), 1.3, mods);
+    ctx.cursor_auto.set(if ctx.opts.borrow().cfg.bool("AutomaticCursorSizing", false) && !mania { 1.0 - 0.7 * (cs - 4.0) as f32 / 5.0 } else { 1.0 });
     // mania: the skin's stage for the key count, the scroll speed (relative to the map's main BPM unless ManiaSpeedBPMScale), the seed
     // (the game clock, except for Auto and replays, which keep the last one)
     let stage_cfg = mania.then(|| osm_render::mania::StageConfig::new(&ctx.sprites().ini, osm_beatmap::mania::keys(&bm, mods)));
     let bpm_scale = ctx.opts.borrow().cfg.bool("ManiaSpeedBPMScale", false);
-    let mut speed = mania_speed(ctx);
+    // UsePerBeatmapManiaSpeed: the speed osu!.db keeps for this map, when one was saved
+    let per_map = ctx.opts.borrow().cfg.bool("UsePerBeatmapManiaSpeed", false);
+    let map_speed = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(0, |d| d.mania_speed as i32);
+    let mut speed = if per_map && map_speed > 0 { map_speed.clamp(1, 40) } else { mania_speed(ctx) };
     if mania {
         // the first mania play shows how to change the speed (cfg GuideTips, tip 0)
         let tips = ctx.opts.borrow().cfg.str("GuideTips").unwrap_or("").to_string();
@@ -2180,6 +2211,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     scene.progress_bar = match ctx.opts.borrow().cfg.str("ProgressBarType") { Some("Off" | "0") => 0, Some("TopRight" | "2") => 2, Some("BottomRight" | "3") => 3, Some("Bottom" | "4") => 4, _ => 1 };
     scene.combo_burst = ctx.opts.borrow().cfg.bool("ComboBurst", false);
     scene.score_meter = match ctx.opts.borrow().cfg.str("ScoreMeter") { Some("None" | "0") => 0, Some("Colour" | "1") => 1, _ => 2 };
+    scene.score_meter_scale = ctx.opts.borrow().cfg.num("ScoreMeterScale", 1.0).clamp(0.5, 5.0) as f32;
     scene.hit_lighting = ctx.opts.borrow().cfg.bool("HitLighting", true);
     scene.my_pc_sucks = ctx.opts.borrow().cfg.bool("MyPcSucks", false);
     scene.lead_in = lead_in;
@@ -2774,7 +2806,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if d != 0 {
                 speed = (speed + d).clamp(1, 40);
                 relative_speed.store(osm_beatmap::mania::relative_speed(&bm, mods, speed, bpm_scale).to_bits(), Relaxed);
-                if !(replaying || generated) { ctx.opts.borrow_mut().cfg.set("ManiaSpeed", speed.to_string()) }
+                if !(replaying || generated) {
+                    ctx.opts.borrow_mut().cfg.set("ManiaSpeed", speed.to_string());
+                    if per_map { if let Some(d) = ctx.sets.borrow_mut().iter_mut().flatten().find(|d| d.path == map_path) { d.mania_speed = speed as u8 } }
+                }
                 let msg = { let o = ctx.opts.borrow(); o.l("ConfigMania_OsuManiaSpeedSet").replace("{0}", &format!("{speed} ({})", o.l(if bpm_scale { "ConfigMania_BPMscale" } else { "ConfigMania_Fixed" }))) };
                 ctx.notice.borrow_mut().show(&msg, 1750.0, now, h as f32);
             }
