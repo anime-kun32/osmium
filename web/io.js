@@ -348,13 +348,15 @@ const wasi = {
 // ---- http: fetch, its body handed over as it arrives (not queued behind the file calls)
 
 const responses = new Map();
+/// set ids of the first-run beatmaps the page has (web/build.sh)
+let mirrored = new Set();
 let nextResponse = 1;
 const http = {
   async http_open(p, n, head) {
     try {
-      // osu!'s servers don't allow cross-origin requests: other origins go through serve.py's /proxy
-      const url = str(p, n);
-      const r = await fetch(new URL(url).origin === location.origin ? url : '/proxy?url=' + encodeURIComponent(url));
+      // the first-run beatmaps' downloads get the copies built into the page (osu!'s servers don't allow cross-origin requests)
+      const url = str(p, n), set = /^https:\/\/osu\.ppy\.sh\/dn?\/(\d+)\?/.exec(url)?.[1];
+      const r = await fetch(set && mirrored.has(set) ? `beatmaps/${set}.osz` : url);
       const id = nextResponse++;
       responses.set(id, { reader: r.body ? r.body.getReader() : null, chunk: null, off: 0 });
       views();
@@ -434,6 +436,7 @@ self.onmessage = async ({ data: m }) => {
     for (const d of ['tmp', 'data', 'home']) await opfs.dir([d], true);
     await clear(opfs, ['tmp']);
     fds.get(3).fs = opfs; fds.get(3).inner = [];
+    mirrored = new Set((await fetch('beatmaps/list.txt').then(r => r.ok ? r.text() : '', () => '')).split('\n').filter(Boolean));
     try { await syncAssets() } catch (e) { self.postMessage({ type: 'ready', error: String(e.message || e) }); return }
     self.postMessage({ type: 'ready' });
   } else if (m.type === 'mount') {

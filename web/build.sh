@@ -25,4 +25,19 @@ assets=$(cargo run -q --release -p osm-assets --example assets)
 rm -rf "$out/assets"
 mkdir -p "$out/assets"
 cp "$assets/osu!gameplay.dll" "$assets/osu!ui.dll" "$assets/en.txt" "$assets/version.txt" "$assets/source.txt" "$out/assets/"
+# the first-run beatmaps (stable queues them as osu!direct downloads, which osu!'s servers don't let a page make): this week's, downloaded
+# once into target/web-beatmaps; the page's http hands the game these copies for their download urls
+mkdir -p target/web-beatmaps
+rm -rf "$out/beatmaps"
+mkdir -p "$out/beatmaps"
+tab=$(printf '\t')
+cargo run -q --release -p osm-render --example featured | while IFS=$tab read -r id name; do
+    f=target/web-beatmaps/$id.osz
+    if [ ! -s "$f" ]; then
+        echo "downloading $name"
+        # stable's "ERROR: ..." replies are tiny: a real set is bigger than 100 bytes
+        if curl -fsSL -o "$f.part" "https://osu.ppy.sh/d/$id?u=&h=&vv=2" && [ "$(wc -c < "$f.part")" -gt 100 ]; then mv "$f.part" "$f"; else rm -f "$f.part"; echo "warning: couldn't download $name" >&2; fi
+    fi
+    if [ -s "$f" ]; then ln -f "$f" "$out/beatmaps/$id.osz"; echo "$id" >> "$out/beatmaps/list.txt"; fi
+done
 echo "built $out (serve it: python3 web/serve.py)"
