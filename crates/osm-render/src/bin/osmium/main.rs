@@ -903,7 +903,7 @@ impl Ctx<'_> {
         let play = self.mode.get() == volume::Mode::Play;
         let (idle, watching) = if play { self.ripple_play.get() } else { (false, false) };
         let raw = c.bool("RawInput", false) && !watching && !exiting;
-        win.set_input(osm_render::window::Input { raw, sens: c.num("MouseSpeed", 1.0) as f32, abs_to_window: c.bool("AbsoluteToOsuWindow", raw), confine, os_cursor: watching || exiting });
+        win.set_input(osm_render::window::Input { raw, sens: c.num("MouseSpeed", 1.0) as f32, abs_to_window: c.bool("AbsoluteToOsuWindow", raw), confine, os_cursor: watching || exiting, tablet: c.bool("Tablet", false) });
         // stable's global keys (before any screen or overlay; not while a screen fades out)
         let global = !self.keybinds.borrow().active() && !self.fading_out();
         if global && win.is_xna_pressed(o.binds.key(DISABLE_MOUSE)) {

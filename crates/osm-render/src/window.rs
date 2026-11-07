@@ -40,6 +40,8 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glo
     blocked: bool,
     /// the GL context to ask for first: GLES 2.0 (stable's compatibility mode, ANGLE) or desktop GL; `gles`: what was created
     want_gles: bool, gles: bool,
+    /// Tablet: a pen / touch is down; a contact began since the last update (it counts as held for that update even if already lifted)
+    pen: bool, pen_pending: bool,
     #[cfg(target_os = "linux")]
     x11: Option<X11> }
 
@@ -51,8 +53,10 @@ pub struct Input {
     /// ConfineMouse resolved: Always, or Fullscreen while fullscreen
     pub confine: bool,
     /// show the OS pointer over the window (hidden by default: the game draws its own cursor)
-    pub os_cursor: bool }
-impl Default for Input { fn default() -> Self { Self { raw: false, sens: 1.0, abs_to_window: false, confine: true, os_cursor: false } } }
+    pub os_cursor: bool,
+    /// Tablet: pen / touch contact is the left button (stable's stylus handler; platforms that report pens as touches, e.g. Windows Ink)
+    pub tablet: bool }
+impl Default for Input { fn default() -> Self { Self { raw: false, sens: 1.0, abs_to_window: false, confine: true, os_cursor: false, tablet: false } } }
 
 /// Raw handler maths. Absolute devices: `u` = position on the device (0..1) mapped onto the window, or `p` =
 /// the OS (screen-mapped) position in window px, both scaled about the window centre by `sens`.
@@ -299,6 +303,11 @@ impl ApplicationHandler for State {
                 }
             },
             WindowEvent::MouseInput { state, button, .. } => { if state == ElementState::Pressed { self.buttons.insert(button); self.clicked.push(button); } else { self.buttons.remove(&button); } }
+            WindowEvent::Touch(t) if self.input.tablet => match t.phase {
+                winit::event::TouchPhase::Started => { (self.pen, self.pen_pending) = (true, true); self.clicked.push(MouseButton::Left) }
+                winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled => self.pen = false,
+                winit::event::TouchPhase::Moved => {}
+            },
             WindowEvent::KeyboardInput { event, .. } => if let PhysicalKey::Code(k) = event.physical_key {
                 if event.state == ElementState::Pressed {
                     if let Some(t) = &event.text { self.typed.extend(t.chars().filter(|c| !c.is_control())) }
@@ -373,6 +382,7 @@ impl Window {
 
     /// Process pending events (non-blocking); `is_key_pressed` reports presses seen by this call.
     pub fn update(&mut self) {
+        self.st.pen_pending = false;
         self.st.pressed.clear();
         self.st.clicked.clear();
         self.st.repeated.clear();
@@ -385,6 +395,7 @@ impl Window {
         if self.st.blocked {
             let st = &mut self.st;
             (st.pressed.clear(), st.clicked.clear(), st.repeated.clear(), st.typed.clear(), st.buttons.clear(), st.keys.clear());
+            (st.pen, st.pen_pending) = (false, false);
             st.wheel = 0.0;
         }
         self.st.step_repeat(std::time::Instant::now());
@@ -497,7 +508,7 @@ impl Window {
         let Some(g) = self.st.gl.as_ref().filter(|_| self.st.focused && inside) else { return };
         if g.window.set_cursor_position(winit::dpi::PhysicalPosition::new(p.0.round() as f64, p.1.round() as f64)).is_ok() { (self.st.mouse, self.st.warp) = (p, Some(p)) }
     }
-    pub fn get_mouse_down(&self, b: MouseButton) -> bool { self.st.buttons.contains(&b) }
+    pub fn get_mouse_down(&self, b: MouseButton) -> bool { self.st.buttons.contains(&b) || (b == MouseButton::Left && (self.st.pen || self.st.pen_pending)) }
     /// Held mouse buttons as stable's input bits: 1 = left, 2 = right.
     pub fn mouse_buttons(&self) -> i32 { self.get_mouse_down(MouseButton::Left) as i32 | (self.get_mouse_down(MouseButton::Right) as i32) << 1 }
     pub fn is_key_down(&self, k: KeyCode) -> bool { self.st.keys.contains(&k) }
