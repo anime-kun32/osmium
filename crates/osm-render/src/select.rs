@@ -51,25 +51,7 @@ pub struct Diff {
     pub top_bpm: f64,
 }
 
-/// Walk the timing points backwards; each uninherited span (and the first point) counts its beat length for
-/// its duration up to `total` ms. Returns rounded (min, max, most common) BPM.
-fn bpm_range(tps: &[osm_beatmap::TimingPoint], total: f64) -> (f64, f64, f64) {
-    let (mut lo, mut hi, mut end, mut bl) = (f64::MAX, f64::MIN, total, 0.0);
-    let mut dur: Vec<(f64, i64)> = vec![];
-    for (i, tp) in tps.iter().enumerate().rev() {
-        if tp.uninherited { bl = tp.beat_length }
-        if bl != 0.0 && tp.time <= end && (tp.uninherited || i == 0) {
-            lo = lo.min(bl);
-            hi = hi.max(bl);
-            let d = (end - if i == 0 { 0.0 } else { tp.time }) as i64;
-            match dur.iter_mut().find(|e| e.0 == bl) { Some(e) => e.1 += d, None => dur.push((bl, d)) }
-            end = tp.time;
-        }
-    }
-    if dur.is_empty() { return (0.0, 0.0, 0.0) }
-    let common = dur.iter().fold((0.0, 0i64), |a, e| if e.1 > a.1 { *e } else { a }).0;
-    ((60000.0 / hi).round(), (60000.0 / lo).round(), (60000.0 / common).round())
-}
+use osm_beatmap::bpm_range;
 
 /// Search terms: split at spaces; a quote right after '=' (or closing one) groups spaces, only while an even number
 /// of quotes is left to pair up; other quotes are kept as text.

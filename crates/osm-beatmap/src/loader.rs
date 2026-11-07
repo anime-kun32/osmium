@@ -357,8 +357,12 @@ pub(crate) fn object_pass(bm: &mut Beatmap, osu: &str, osb: Option<&str>, hard_r
             }
         }
     }
-    // stable inserts each object after every object starting no later than it
-    bm.hit_objects.sort_by_key(|h| h.time);
+    // stable inserts each object after every object starting no later than it; the file order is kept for mania's converter
+    let mut tagged: Vec<(usize, HitObject)> = std::mem::take(&mut bm.hit_objects).into_iter().enumerate().collect();
+    tagged.sort_by_key(|(_, h)| h.time);
+    bm.file_order = vec![0; tagged.len()];
+    for (k, (i, _)) in tagged.iter().enumerate() { bm.file_order[*i] = k }
+    bm.hit_objects = tagged.into_iter().map(|(_, h)| h).collect();
     bm.breaks.sort();
 }
 

@@ -3,6 +3,7 @@ pub mod curve;
 pub mod difficulty;
 pub mod judge;
 mod loader;
+pub mod mania;
 pub use loader::decode;
 pub mod random;
 pub mod score;
@@ -75,6 +76,8 @@ pub struct Beatmap {
     pub background: Option<String>,
     pub timing_points: Vec<TimingPoint>,
     pub hit_objects: Vec<HitObject>,
+    /// For each object in file order, its index in `hit_objects` (stable creates objects in file order, then sorts them in).
+    pub file_order: Vec<usize>,
     /// `[Events]` break periods `2,start,end` of the .osu; stable drops breaks shorter than 650 ms at load time.
     pub breaks: Vec<(i32, i32)>,
     /// Seconds from the first object to the last object's start (a hold's end), minus every listed break, integer-divided like stable.
@@ -124,6 +127,26 @@ pub fn parse_with(text: &str, load: &Load) -> Beatmap {
     loader::header_pass(&mut bm, text);
     loader::object_pass(&mut bm, text, load.storyboard, load.hard_rock);
     bm
+}
+
+/// Walk the timing points backwards; each uninherited span (and the first point) counts its beat length for
+/// its duration up to `total` ms. Returns rounded (min, max, most common) BPM (stable's `BeatsPerMinuteRange`).
+pub fn bpm_range(tps: &[TimingPoint], total: f64) -> (f64, f64, f64) {
+    let (mut lo, mut hi, mut end, mut bl) = (f64::MAX, f64::MIN, total, 0.0);
+    let mut dur: Vec<(f64, i64)> = vec![];
+    for (i, tp) in tps.iter().enumerate().rev() {
+        if tp.uninherited { bl = tp.beat_length }
+        if bl != 0.0 && tp.time <= end && (tp.uninherited || i == 0) {
+            lo = lo.min(bl);
+            hi = hi.max(bl);
+            let d = (end - if i == 0 { 0.0 } else { tp.time }) as i64;
+            match dur.iter_mut().find(|e| e.0 == bl) { Some(e) => e.1 += d, None => dur.push((bl, d)) }
+            end = tp.time;
+        }
+    }
+    if dur.is_empty() { return (0.0, 0.0, 0.0) }
+    let common = dur.iter().fold((0.0, 0i64), |a, e| if e.1 > a.1 { *e } else { a }).0;
+    ((60000.0 / hi).round_ties_even(), (60000.0 / lo).round_ties_even(), (60000.0 / common).round_ties_even())
 }
 
 impl Beatmap {

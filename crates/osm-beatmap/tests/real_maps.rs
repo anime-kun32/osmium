@@ -85,3 +85,29 @@ fn stacking_on_real_maps() {
     }
     eprintln!("{stacked}/{total} objects stacked");
 }
+
+/// Auto in osu!mania (every installed map, native or converted, a few key counts): every note 320, ScoreV1 1,000,000 × the mod multiplier, no fail.
+#[test]
+fn mania_auto_is_perfect() {
+    use osm_beatmap::{judge::{ManiaOpts, Opts, Session}, mania::{judge::{auto_inputs, H320}, SpecialStyle}};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)/Songs");
+    let mut files = vec![];
+    walk(&root, &mut files);
+    let mut bad = vec![];
+    for f in &files {
+        let bm = osm_beatmap::parse(&osm_beatmap::decode(&fs::read(f).unwrap()));
+        for mods in [0x800, 0x800 | 0x8000, 0x800 | 0x200000 | 0x40] {
+            let mo = ManiaOpts { relative_speed: 10.0, hit_position: 402, split: false, special: SpecialStyle::None, seed: 7 };
+            let mut s = Session::new(&bm, mods, Opts { mania: Some(mo), ..Opts::default() });
+            s.replay = true;
+            for i in auto_inputs(s.mania_notes()) { s.push(i) }
+            s.advance_to(s.t_end);
+            let j = s.snapshot(&bm, false);
+            let finals = j.events.iter().filter(|e| e.part == osm_beatmap::judge::Part::Circle);
+            if finals.clone().any(|e| e.code != H320) || finals.count() != s.mania_notes().len() || j.mania.as_ref().unwrap().final_score != Some((1e6 * osm_beatmap::mania::mod_multiplier(&bm, mods)).round() as i32) || j.fail.is_some() {
+                bad.push(format!("{:?} mods {mods:#x}: {:?} {:?}", f.file_name().unwrap(), j.events.iter().filter(|e| e.part == osm_beatmap::judge::Part::Circle && e.code != H320).take(3).map(|e| (e.t, e.obj, e.code)).collect::<Vec<_>>(), j.mania.as_ref().unwrap().final_score));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
