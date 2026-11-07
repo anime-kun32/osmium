@@ -6,6 +6,8 @@
 //! ours, integer-exact), which is then drawn like any sprite.
 use crate::draw::{Canvas, Cmd};
 use crate::slider_body::{Rgba, TEX_W};
+#[cfg(target_os = "wasi")]
+use crate::web::gl as glow;
 use glow::{HasContext, PixelUnpackData};
 use crate::video::{Frame, YUV_FIX};
 use osm_assets::{Image, Resources};

@@ -88,9 +88,27 @@ const HELPER: [(&str, &[u8]); 2] = [
     ("locdump.dll", include_bytes!(concat!(env!("OUT_DIR"), "/locdump/locdump.dll"))),
     ("locdump.runtimeconfig.json", include_bytes!(concat!(env!("OUT_DIR"), "/locdump/locdump.runtimeconfig.json"))),
 ];
-#[cfg(not(locdump))]
+#[cfg(all(not(locdump), not(target_os = "wasi")))]
 const HELPER: [(&str, &[u8]); 0] = [];
 
+/// The browser build: the page runs the helper (built for .NET's WebAssembly runtime) on the files of its storage.
+#[cfg(target_os = "wasi")]
+fn fill(inst: &Path, tmp: &Path, src: &str) -> Result<(), String> {
+    #[link(wasm_import_module = "osm")]
+    extern "C" {
+        /// locdump <exe> <en.txt> <version.txt>, paths in the module's storage; 0 = done, else an error message's length in `err`
+        fn locdump(exe: *const u8, exe_len: usize, en: *const u8, en_len: usize, version: *const u8, version_len: usize, err: *mut u8, err_cap: usize) -> usize;
+    }
+    fs::create_dir_all(tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    for f in ["osu!gameplay.dll", "osu!ui.dll"] { fs::copy(inst.join(f), tmp.join(f)).map_err(|e| format!("copying {f}: {e}"))?; }
+    let [exe, en, version] = [inst.join("osu!.exe"), tmp.join("en.txt"), tmp.join("version.txt")].map(|p| p.to_string_lossy().into_owned());
+    let mut err = vec![0u8; 1024];
+    let n = unsafe { locdump(exe.as_ptr(), exe.len(), en.as_ptr(), en.len(), version.as_ptr(), version.len(), err.as_mut_ptr(), err.len()) };
+    if n != 0 { return Err(format!("locdump couldn't read osu!.exe ({})", String::from_utf8_lossy(&err[..n.min(err.len())]))) }
+    fs::write(tmp.join(SOURCE), src).map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "wasi"))]
 fn fill(inst: &Path, tmp: &Path, src: &str) -> Result<(), String> {
     if HELPER.is_empty() { return Err("this osmium was built without locdump (no .NET SDK at build time)".into()) }
     let hdir = tmp.join("locdump");

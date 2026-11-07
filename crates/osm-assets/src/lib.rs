@@ -15,6 +15,14 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     c
 }
 
+/// The temp folder (`std::env::temp_dir`, which the browser build lacks: there it is the page storage's `/tmp`).
+pub fn temp_dir() -> std::path::PathBuf {
+    #[cfg(target_os = "wasi")]
+    return "/tmp".into();
+    #[cfg(not(target_os = "wasi"))]
+    std::env::temp_dir()
+}
+
 pub fn builtin() -> Vec<Resources> {
     static DLLS: std::sync::OnceLock<[&'static [u8]; 2]> = std::sync::OnceLock::new();
     DLLS.get_or_init(|| ["osu!gameplay.dll", "osu!ui.dll"].map(|f| &*Box::leak(local::read(f).into_boxed_slice()))).iter().map(|d| Resources::embedded(d)).collect()

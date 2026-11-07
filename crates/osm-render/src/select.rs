@@ -305,8 +305,10 @@ fn now_ticks() -> i64 {
         let days = match l.tm_year.cmp(&u.tm_year) { std::cmp::Ordering::Equal => l.tm_yday - u.tm_yday, o => o as i32 };
         (((days * 24 + l.tm_hour - u.tm_hour) * 60 + l.tm_min - u.tm_min) * 60 + l.tm_sec - u.tm_sec) as i64
     };
+    #[cfg(target_os = "wasi")]
+    let off = unsafe { let (t, mut tm) = (libc::time(std::ptr::null_mut()), std::mem::zeroed::<libc::tm>()); libc::localtime_r(&t, &mut tm); tm.__tm_gmtoff as i64 };
     // shortcut: UTC on other platforms
-    #[cfg(not(any(unix, windows)))]
+    #[cfg(not(any(unix, windows, target_os = "wasi")))]
     let off = 0i64;
     utc + off * 10_000_000 + TICKS_UNIX
 }

@@ -195,10 +195,95 @@ pub fn output_devices() -> Vec<String> {
     out
 }
 
+#[cfg(target_os = "wasi")]
+use web::open_stream;
+
+/// The browser build's output: the page's AudioWorklet plays a ring of stereo frames in this module's (shared) memory, which a thread of
+/// ours keeps filled like a device callback would; the lag is measured from the ring's fill level plus the page's output latency.
+#[cfg(target_os = "wasi")]
+mod web {
+    use super::{Feed, RATE};
+    use std::sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::{Acquire, Relaxed, Release}}, Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    #[link(wasm_import_module = "osm")]
+    extern "C" {
+        /// Hand the ring (`frames` stereo f32 frames, and its [read, write, closed] frame counters) to the page's player: its id, 0 = no audio
+        fn audio_open(ring: *const f32, frames: u32, counters: *const AtomicU32) -> u32;
+        /// The player lets go of the ring, then sets its `closed` counter
+        fn audio_close(id: u32);
+        /// The page's output rate (Hz) and latency (ms: the context's base + output latency)
+        fn audio_info(out: *mut f64);
+    }
+
+    /// frames kept queued ahead of the player (23 ms at 44.1 kHz); the player pulls 128 at a time
+    const AHEAD: u32 = 1024;
+    const FRAMES: u32 = 4096;
+
+    pub(super) struct Stream { stop: Arc<AtomicBool> }
+    impl Drop for Stream { fn drop(&mut self) { self.stop.store(true, Relaxed) } }
+
+    struct Ring { buf: Box<[f32]>, at: [AtomicU32; 3] }
+
+    pub(super) fn open_stream(feed: Arc<Mutex<Feed>>, t0: Instant, (lag, measure): (Arc<AtomicU64>, bool)) -> Option<Stream> {
+        let ring = Box::new(Ring { buf: vec![0.0; FRAMES as usize * 2].into_boxed_slice(), at: Default::default() });
+        let id = unsafe { audio_open(ring.buf.as_ptr(), FRAMES, ring.at.as_ptr()) };
+        if id == 0 { return None }
+        let info = || { let mut i = [0f64; 2]; unsafe { audio_info(i.as_mut_ptr()) }; i };
+        let rate = info()[0];
+        feed.lock().unwrap().set_format(rate as u32, 2);
+        let stop = Arc::new(AtomicBool::new(false));
+        let quit = stop.clone();
+        std::thread::spawn(move || {
+            let mut ring = ring;
+            let (mut smooth, mut data) = (None::<f64>, vec![0f32; AHEAD as usize * 2]);
+            while !quit.load(Relaxed) {
+                let (r, w) = (ring.at[0].load(Acquire), ring.at[1].load(Relaxed));
+                let queued = w.wrapping_sub(r);
+                if queued < AHEAD {
+                    let data = &mut data[..(AHEAD - queued) as usize * 2];
+                    let mut feed = feed.lock().unwrap();
+                    feed.commands();
+                    // a paused fill queues silence without moving the mixer: the lag grows by its length (so the song time stands still)
+                    if feed.paused {
+                        let ms = (data.len() / 2) as f64 * 1000.0 / rate;
+                        if let Some(s) = smooth.as_mut() { *s += ms }
+                        if !measure { lag.store((f64::from_bits(lag.load(Relaxed)) + ms).to_bits(), Relaxed) }
+                    }
+                    if measure {
+                        // the first frame of `data` is heard after everything queued before it and the page's output latency
+                        let delay = queued as f64 * 1000.0 / rate + info()[1];
+                        let m = t0.elapsed().as_secs_f64() * 1000.0 + delay - feed.at() * 1000.0 / RATE as f64;
+                        let v = smooth.map_or(m, |l| l + (m - l) * 0.02);
+                        smooth = Some(v);
+                        lag.store(v.to_bits(), Relaxed);
+                    }
+                    feed.fill(data);
+                    drop(feed);
+                    // only frames the player is done with (behind its read counter) are written
+                    for (i, f) in data.chunks_exact(2).enumerate() {
+                        let at = (w.wrapping_add(i as u32) % FRAMES) as usize * 2;
+                        ring.buf[at..at + 2].copy_from_slice(f);
+                    }
+                    ring.at[1].store(w.wrapping_add((data.len() / 2) as u32), Release);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // the player may still read the ring until it has let go of it
+            unsafe { audio_close(id) }
+            let t = Instant::now();
+            while ring.at[2].load(Acquire) == 0 && t.elapsed() < Duration::from_secs(1) { std::thread::sleep(Duration::from_millis(5)) }
+            if ring.at[2].load(Acquire) == 0 { Box::leak(ring); }
+        });
+        Some(Stream { stop })
+    }
+}
+
 /// Opens the chosen output device (missing: the default one): 44.1 kHz stereo f32 when it takes it, else its default f32 format
 /// (resampled); ~10 ms buffers (compatibility mode: the device's default buffering).
 /// shortcut: f32 devices only (every WASAPI shared / CoreAudio / PipeWire one); add i16 when one shows up.
 /// `lag`: where to publish the lag, and whether to measure it (else it stays fixed, moved on only by paused time).
+#[cfg(not(target_os = "wasi"))]
 fn open_stream(feed: Arc<std::sync::Mutex<Feed>>, t0: Instant, (lag, measure): (Arc<AtomicU64>, bool)) -> Option<cpal::Stream> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let host = host();

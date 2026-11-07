@@ -1894,7 +1894,7 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
                     let tx2 = tx.clone();
                     std::thread::spawn(move || { let _ = tx2.send(Got::BigThumb(set, http_get(&format!("https://b.ppy.sh/thumb/{set}l.jpg")).and_then(|b| osm_assets::decode_jpeg(&b)))); });
                     std::thread::spawn(move || {
-                        let path = http_get(&format!("https://b.ppy.sh/preview/{set}.mp3")).and_then(|b| { let p = std::env::temp_dir().join(format!("osmium-preview-{set}.mp3")); std::fs::write(&p, b).ok().map(|_| p) });
+                        let path = http_get(&format!("https://b.ppy.sh/preview/{set}.mp3")).and_then(|b| { let p = osm_assets::temp_dir().join(format!("osmium-preview-{set}.mp3")); std::fs::write(&p, b).ok().map(|_| p) });
                         let _ = tx.send(Got::Preview(set, path));
                     });
                 }
@@ -1962,7 +1962,10 @@ fn run_offset_wizard(win: &mut Window, ctx: &Ctx, track: &menu::Track, engine: &
 }
 
 /// A GET's body (`None`: any failure), up to 64 MB.
+#[cfg(not(target_os = "wasi"))]
 fn http_get(url: &str) -> Option<Vec<u8>> { ureq::get(url).call().ok()?.body_mut().with_config().limit(64 << 20).read_to_vec().ok() }
+#[cfg(target_os = "wasi")]
+fn http_get(url: &str) -> Option<Vec<u8>> { osm_render::web::get_body(url, 64 << 20) }
 
 /// Song select over the menu's music. `Some(map)` = play it; `None` = back (or the window closed).
 #[allow(clippy::too_many_arguments)]
@@ -2302,6 +2305,9 @@ fn save_db(inst: &Path, sets: &[Vec<osm_render::select::Diff>], deleted: &[PathB
 
 /// An http(s) URL opens in the default browser
 fn open_url(url: &str) {
+    #[cfg(target_os = "wasi")]
+    return osm_render::web::open_url(url);
+    #[allow(unreachable_code)]
     let (cmd, args): (&str, &[&str]) = if cfg!(windows) { ("cmd", &["/C", "start", ""]) } else if cfg!(target_os = "macos") { ("open", &[]) } else { ("xdg-open", &[]) };
     let mut c = osm_assets::command(cmd);
     c.args(args).arg(url);

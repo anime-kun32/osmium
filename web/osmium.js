@@ -1,0 +1,263 @@
+// osmium in the browser: the page side. The game (osmium.wasm, built for wasm32-wasip1-threads) runs in workers (`thread.js`, one per
+// thread, all on one shared memory) with its files and network in `io.js`; this page picks the osu! folder, turns DOM input into events
+// for the game's window, shows the frames it draws and plays its audio (`audio.js`). Shared memory needs a cross-origin isolated page
+// (served with COOP / COEP, see serve.py).
+'use strict';
+
+const $ = id => document.getElementById(id);
+const status = t => { $('status').textContent = t };
+const log = t => { $('log').textContent += t + '\n' };
+
+// control block shared with every thread (layout mirrored in thread.js): [0] input ring write, [1] read (events), [2] last thread id,
+// [3] last audio ring id, [4] audio on; f64 [8] audio rate, [9] latency ms; f64 [16..25] window info; f64 [512..] the ring, 4 per event
+const C = { RING_W: 0, RING_R: 1, NEXT_TID: 2, NEXT_AUDIO: 3, AUDIO_ON: 4, RATE: 8, LATENCY: 9, INFO: 16, RING: 512, RING_LEN: 4096 };
+const EV = { KEY_DOWN: 1, KEY_UP: 2, TEXT: 3, MOVE: 4, BUTTON_DOWN: 5, BUTTON_UP: 6, WHEEL: 7, FOCUS: 8, INSIDE: 9, RESIZE: 10, DROP: 11, HIDDEN: 12 };
+const ctl = new SharedArrayBuffer((C.RING + C.RING_LEN * 4) * 8);
+const ctlI = new Int32Array(ctl), ctlF = new Float64Array(ctl);
+
+function send(kind, a = 0, b = 0, c = 0) {
+  const w = Atomics.load(ctlI, C.RING_W);
+  if (w - Atomics.load(ctlI, C.RING_R) >= C.RING_LEN) return; // the game stopped reading: dropped
+  const at = C.RING + (w % C.RING_LEN) * 4;
+  ctlF[at] = kind; ctlF[at + 1] = a; ctlF[at + 2] = b; ctlF[at + 3] = c;
+  Atomics.store(ctlI, C.RING_W, w + 1);
+}
+
+let module, memory, io, audio = null;
+const workers = new Map();
+let stderr = [], running = false, ended = false;
+
+// ---- the canvas: windowed at the game's size within the page, or over the whole page / screen
+
+const canvas = $('game');
+const view = canvas.getContext('bitmaprenderer');
+let display = { mode: 1, w: 0, h: 0 }, size = [0, 0];
+function layout() {
+  const dpr = devicePixelRatio || 1;
+  let [w, h] = [innerWidth, innerHeight];
+  if (display.mode === 0 && !document.fullscreenElement) {
+    // a window bigger than the page is shrunk to fit, keeping its shape
+    const k = Math.min(1, innerWidth * dpr / display.w, innerHeight * dpr / display.h);
+    [w, h] = [Math.floor(display.w * k / dpr), Math.floor(display.h * k / dpr)];
+  }
+  canvas.style.width = w + 'px'; canvas.style.height = h + 'px';
+  const px = [Math.max(1, Math.round(w * dpr)), Math.max(1, Math.round(h * dpr))];
+  ctlF[C.INFO] = px[0]; ctlF[C.INFO + 1] = px[1];
+  ctlF[C.INFO + 2] = Math.round(screen.width * dpr); ctlF[C.INFO + 3] = Math.round(screen.height * dpr);
+  if (px[0] !== size[0] || px[1] !== size[1]) { size = px; canvas.width = px[0]; canvas.height = px[1]; send(EV.RESIZE, px[0], px[1]) }
+}
+addEventListener('resize', layout);
+document.addEventListener('fullscreenchange', layout);
+function setDisplay(m) {
+  display = m;
+  if (m.mode === 1 || m.mode === 2) { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {}) }
+  else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  layout();
+}
+
+// the screen's refresh rate (the game's frame limiter options are multiples of it)
+function measureRefresh() {
+  let n = 0, t0 = 0;
+  const tick = t => { if (!t0) t0 = t; if (++n < 60) return requestAnimationFrame(tick); const hz = 59 * 1000 / (t - t0); ctlF[C.INFO + 4] = [30, 50, 60, 75, 90, 100, 120, 144, 165, 240, 360].reduce((a, b) => Math.abs(b - hz) < Math.abs(a - hz) ? b : a) };
+  requestAnimationFrame(tick);
+}
+
+// ---- input
+
+let keyIndex = new Map();
+const CODE_ALIAS = { MetaLeft: 'SuperLeft', MetaRight: 'SuperRight', OSLeft: 'SuperLeft', OSRight: 'SuperRight' };
+const browserKeys = e => e.code === 'F11' || (e.ctrlKey && e.shiftKey && ['KeyI', 'KeyJ', 'KeyC'].includes(e.code));
+addEventListener('keydown', e => {
+  if (!running) return;
+  if (browserKeys(e)) return;
+  e.preventDefault();
+  const k = keyIndex.get(CODE_ALIAS[e.code] || e.code);
+  if (k !== undefined) send(EV.KEY_DOWN, k, e.repeat ? 1 : 0);
+  // typed text: printable keys (AltGr combinations included), with the browser's auto-repeat
+  if ([...e.key].length === 1 && !(e.ctrlKey && !e.altKey) && !e.metaKey) for (const c of e.key) send(EV.TEXT, c.codePointAt(0));
+});
+addEventListener('keyup', e => { if (!running) return; const k = keyIndex.get(CODE_ALIAS[e.code] || e.code); if (k !== undefined) send(EV.KEY_UP, k); if (!browserKeys(e)) e.preventDefault() });
+function pointer(e) {
+  const r = canvas.getBoundingClientRect();
+  send(EV.MOVE, (e.clientX - r.left) * canvas.width / r.width, (e.clientY - r.top) * canvas.height / r.height);
+}
+canvas.addEventListener('pointermove', e => { for (const c of e.getCoalescedEvents?.() || [e]) pointer(c) });
+canvas.addEventListener('pointerdown', e => { canvas.focus(); canvas.setPointerCapture(e.pointerId); pointer(e); send(EV.BUTTON_DOWN, e.button); e.preventDefault() });
+canvas.addEventListener('pointerup', e => { pointer(e); send(EV.BUTTON_UP, e.button) });
+canvas.addEventListener('pointerenter', () => send(EV.INSIDE, 1));
+canvas.addEventListener('pointerleave', () => send(EV.INSIDE, 0));
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+// wheel notches (+ = up): Chromium's wheelDelta is 120 a notch on every platform; else lines (3 a notch) or pixels (100 a notch)
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  const n = e.wheelDeltaY ? e.wheelDeltaY / 120 : e.deltaMode === 1 ? -e.deltaY / 3 : e.deltaMode === 2 ? -e.deltaY : -e.deltaY / 100;
+  if (n) send(EV.WHEEL, n);
+}, { passive: false });
+addEventListener('focus', () => { ctlF[C.INFO + 5] = 1; send(EV.FOCUS, 1) });
+addEventListener('blur', () => { ctlF[C.INFO + 5] = 0; send(EV.FOCUS, 0) });
+document.addEventListener('visibilitychange', () => { ctlF[C.INFO + 6] = +document.hidden; send(EV.HIDDEN, +document.hidden) });
+// dropped files: copied into the game's storage first (`/tmp/drop/<n>`), then handed to the game
+let drops = 0;
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => {
+  e.preventDefault();
+  if (!running) return;
+  const files = [...e.dataTransfer.files];
+  if (files.length) io.postMessage({ type: 'drop', n: ++drops, files });
+});
+
+// ---- threads
+
+function spawn(tid, arg, args, env) {
+  const w = new Worker('thread.js');
+  workers.set(tid, w);
+  const chan = new SharedArrayBuffer(8);
+  const ch = new MessageChannel();
+  io.postMessage({ type: 'port', port: ch.port1, chan }, [ch.port1]);
+  w.onmessage = ({ data: m }) => message(m, args, env);
+  w.onerror = e => end(`thread ${tid}: ${e.message}`);
+  w.postMessage({ module, memory, ctl, chan, io: ch.port2, tid, arg, args, env }, [ch.port2]);
+}
+
+function message(m, args, env) {
+  switch (m.type) {
+    case 'frame': view.transferFromImageBitmap(m.frame); break;
+    case 'keys': keyIndex = new Map(m.names.map((n, i) => [n, i])); break;
+    case 'title': document.title = m.title; break;
+    case 'opacity': canvas.style.opacity = m.a; break;
+    case 'display': setDisplay(m); break;
+    case 'cursor': canvas.style.cursor = m.on ? 'default' : 'none'; break;
+    case 'url': window.open(m.url, '_blank', 'noopener'); break;
+    case 'spawn': spawn(m.tid, m.arg, args, env); break;
+    case 'done': workers.get(m.tid)?.terminate(); workers.delete(m.tid); break;
+    case 'stderr': stderr.push(m.line); if (stderr.length > 60) stderr.shift(); break;
+    case 'audio-open': audio?.port.postMessage({ open: { id: m.id, ring: m.ring, frames: m.frames, counters: m.counters } }); break;
+    case 'audio-close': audio?.port.postMessage({ close: m.id }); break;
+    case 'crash': end(`osmium crashed (thread ${m.tid}):\n${m.error}`); break;
+    case 'exit': end(m.code === 0 ? null : `osmium exited with code ${m.code}`); break;
+  }
+}
+
+function end(error) {
+  if (ended) return;
+  ended = true; running = false;
+  for (const w of workers.values()) w.terminate();
+  workers.clear();
+  audio?.context.close();
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  $('start').hidden = false;
+  $('pick').hidden = true;
+  status(error ? 'osmium stopped.' : 'osu! has closed.');
+  if (error) log(error + (stderr.length ? '\n\n' + stderr.join('\n') : ''));
+  const b = document.createElement('button');
+  b.textContent = 'Start again';
+  b.onclick = () => location.reload();
+  $('log').after(b);
+}
+
+// ---- start-up
+
+async function startAudio() {
+  try {
+    const context = new AudioContext({ latencyHint: 'interactive', sampleRate: 44100 });
+    await context.audioWorklet.addModule('audio.js');
+    const node = new AudioWorkletNode(context, 'osmium-output', { numberOfInputs: 0, outputChannelCount: [2] });
+    node.connect(context.destination);
+    node.port.postMessage({ memory });
+    await context.resume();
+    const latency = () => { ctlF[C.LATENCY] = ((context.baseLatency || 0) + (context.outputLatency || 0)) * 1000 };
+    latency(); setInterval(latency, 1000);
+    ctlF[C.RATE] = context.sampleRate;
+    Atomics.store(ctlI, C.AUDIO_ON, 1);
+    audio = { context, port: node.port };
+  } catch (e) { log(`no audio: ${e.message}`) }
+}
+
+// the module asks for at most 4 GiB; a smaller maximum where the browser can't reserve that much
+function makeMemory() {
+  for (const maximum of [65536, 32768, 16384]) { try { return new WebAssembly.Memory({ initial: 1024, maximum, shared: true }) } catch (e) { } }
+  throw new Error('not enough memory for osmium');
+}
+
+function posixTz() {
+  // POSIX TZ: hours *west* of UTC; only the current offset (no DST rules)
+  const east = -new Date().getTimezoneOffset(), m = Math.abs(east);
+  return `LT${east > 0 ? '-' : '+'}${Math.floor(m / 60)}${m % 60 ? ':' + String(m % 60).padStart(2, '0') : ''}`;
+}
+
+async function start(useInstall) {
+  $('start').hidden = true;
+  running = true;
+  canvas.focus();
+  await startAudio();
+  layout();
+  ctlF[C.INFO + 5] = +document.hasFocus(); ctlF[C.INFO + 6] = +document.hidden;
+  const env = ['HOME=/home', 'XDG_DATA_HOME=/data', 'TMPDIR=/tmp', `LANG=${(navigator.language || 'en-US').replace('-', '_')}.UTF-8`, `TZ=${posixTz()}`];
+  if (useInstall) env.push('OSU_PATH=/osu!(stable)');
+  spawn(0, 0, ['osmium', '--no-copy'], env);
+}
+
+// the picked folder survives reloads (Chromium keeps the handle; reading it again needs the player's permission)
+const db = () => new Promise((ok, no) => { const r = indexedDB.open('osmium', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error) });
+async function kv(key, value) {
+  const d = await db();
+  return new Promise((ok, no) => {
+    const t = d.transaction('kv', value === undefined ? 'readonly' : 'readwrite').objectStore('kv');
+    const r = value === undefined ? t.get(key) : t.put(value, key);
+    r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+  });
+}
+
+async function main() {
+  if (!crossOriginIsolated) { status('This page must be served cross-origin isolated (COOP: same-origin, COEP: require-corp), e.g. with web/serve.py.'); return }
+  if (!navigator.storage?.getDirectory || typeof OffscreenCanvas === 'undefined') { status('This browser lacks the Origin Private File System or OffscreenCanvas osmium needs.'); return }
+  await navigator.storage.persist?.();
+  memory = makeMemory();
+  io = new Worker('io.js');
+  const ioMessage = new Promise(ok => { io.onmessage = ({ data }) => ok(data) });
+  io.postMessage({ type: 'init', memory });
+  let ready;
+  [module, ready] = await Promise.all([WebAssembly.compileStreaming(fetch('osmium.wasm')), ioMessage]);
+  let mountReply = null;
+  io.onmessage = ({ data: m }) => { if (m.type === 'dropped') send(EV.DROP, m.n); if (m.type === 'mounted' && mountReply) mountReply(m) };
+  const mountInstall = msg => new Promise(ok => { mountReply = ok; io.postMessage(msg) });
+  measureRefresh();
+
+  let installed = false, writable = false;
+  const picked = async (msg, name) => {
+    const m = await mountInstall(msg);
+    installed = m.install;
+    writable = !!msg.writable;
+    $('picked').textContent = installed ? `Using ${name}.` : `${name} has no osu!.exe, osu!ui.dll and osu!gameplay.dll; choose the osu! folder itself.`;
+    $('use-label').hidden = !(installed && writable);
+    $('go').disabled = !(installed || ready.assets);
+  };
+  if (window.showDirectoryPicker) {
+    const saved = await kv('install').catch(() => null);
+    if (saved) {
+      $('again').hidden = false;
+      $('again').textContent = `Use ${saved.name} again`;
+      $('again').onclick = async () => { if (await saved.requestPermission({ mode: 'readwrite' }) === 'granted') await picked({ type: 'mount', handle: saved, writable: true }, saved.name) };
+    }
+    $('choose').onclick = async () => {
+      const h = await window.showDirectoryPicker({ id: 'osu', mode: 'readwrite' }).catch(() => null);
+      if (!h) return;
+      await kv('install', h).catch(() => {});
+      await picked({ type: 'mount', handle: h, writable: true }, h.name);
+    };
+  } else {
+    $('choose').onclick = () => $('upload').click();
+    $('upload').onchange = async () => {
+      const files = [...$('upload').files];
+      if (files.length) await picked({ type: 'mount', files }, files[0].webkitRelativePath.split('/')[0]);
+    };
+  }
+  $('use').checked = await kv('use-install').catch(() => false) || false;
+  $('use').onchange = () => kv('use-install', $('use').checked).catch(() => {});
+  $('go').disabled = !ready.assets;
+  $('go').onclick = () => start(installed && writable && $('use').checked);
+  status(ready.assets ? 'Ready. Choose your osu! folder again if the game files changed, or start.' : 'Choose your osu! folder to begin.');
+  $('pick').hidden = false;
+}
+
+main().catch(e => { status('osmium could not start.'); log(String(e && e.stack || e)) });

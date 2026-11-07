@@ -45,18 +45,6 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glo
     #[cfg(target_os = "linux")]
     x11: Option<X11> }
 
-/// Stable's mouse options, set each frame through `Window::set_input`.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Input {
-    /// RawInput, MouseSpeed, AbsoluteToOsuWindow
-    pub raw: bool, pub sens: f32, pub abs_to_window: bool,
-    /// ConfineMouse resolved: Always, or Fullscreen while fullscreen
-    pub confine: bool,
-    /// show the OS pointer over the window (hidden by default: the game draws its own cursor)
-    pub os_cursor: bool,
-    /// Tablet: pen / touch contact is the left button (stable's stylus handler; platforms that report pens as touches, e.g. Windows Ink)
-    pub tablet: bool }
-impl Default for Input { fn default() -> Self { Self { raw: false, sens: 1.0, abs_to_window: false, confine: true, os_cursor: false, tablet: false } } }
 
 /// Raw handler maths. Absolute devices: `u` = position on the device (0..1) mapped onto the window, or `p` =
 /// the OS (screen-mapped) position in window px, both scaled about the window centre by `sens`.
@@ -321,21 +309,6 @@ impl ApplicationHandler for State {
     }
 }
 
-impl State {
-    /// Stable's key repeat (its input manager, not the OS): a new press, no keys held or an inactive window put the timer at −120 ms;
-    /// while a non-modifier key is held, each update with the timer at ≥ 100 takes 100 off and repeats every held key once, then the
-    /// update's elapsed ms are added. So the first repeat comes ~220 ms after the press, then one per 100 ms (at most one per update).
-    fn step_repeat(&mut self, now: std::time::Instant) {
-        let dt = self.last_update.replace(now).map_or(0.0, |t| (now - t).as_secs_f64() * 1000.0);
-        let active = std::mem::replace(&mut self.was_focused, self.focused);
-        if !self.pressed.is_empty() || self.keys.is_empty() || !active { self.repeat_tick = -120.0 }
-        use KeyCode::*;
-        if self.keys.iter().any(|k| !matches!(k, ShiftLeft | ShiftRight | ControlLeft | ControlRight | AltLeft | AltRight)) {
-            if self.repeat_tick >= 100.0 { self.repeat_tick -= 100.0; self.repeated.extend(self.keys.iter().copied()) }
-            self.repeat_tick += dt;
-        } else { self.repeat_tick = -120.0 }
-    }
-}
 
 /// `OSM_RAWLOG=1`: log raw input (devices, events, cursor moves, confine changes) to stderr.
 fn rawlog() -> bool { static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *ON.get_or_init(|| std::env::var_os("OSM_RAWLOG").is_some()) }
@@ -355,10 +328,6 @@ pub struct Window { gpu: Gpu, st: State, el: EventLoop<()>,
     /// the monitor's mode when the window opened (stable's InitialDesktopResolution); glFinish after each swap (ForceFrameFlush)
     desktop: (u32, u32), pub force_flush: bool }
 
-/// How the window shows the game (stable's screen setup): a bordered window with this client size, borderless over the whole monitor,
-/// or exclusive fullscreen in this video mode.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Display { Windowed(u32, u32), Borderless, Exclusive(u32, u32) }
 
 impl Window {
     /// `res`: the resource DLLs with stable's shaders. `fullscreen`: borderless on the current monitor (`set_display` changes it later);
@@ -582,37 +551,6 @@ impl Window {
     }
 }
 
-/// XNA `Keys` name (`bindings::KEYS`) ↔ physical key.
-const XNA: &[(&str, KeyCode)] = {
-    use KeyCode::*;
-    &[("A", KeyA), ("B", KeyB), ("C", KeyC), ("D", KeyD), ("E", KeyE), ("F", KeyF), ("G", KeyG), ("H", KeyH), ("I", KeyI), ("J", KeyJ), ("K", KeyK), ("L", KeyL), ("M", KeyM),
-    ("N", KeyN), ("O", KeyO), ("P", KeyP), ("Q", KeyQ), ("R", KeyR), ("S", KeyS), ("T", KeyT), ("U", KeyU), ("V", KeyV), ("W", KeyW), ("X", KeyX), ("Y", KeyY), ("Z", KeyZ),
-    ("D0", Digit0), ("D1", Digit1), ("D2", Digit2), ("D3", Digit3), ("D4", Digit4), ("D5", Digit5), ("D6", Digit6), ("D7", Digit7), ("D8", Digit8), ("D9", Digit9),
-    ("NumPad0", Numpad0), ("NumPad1", Numpad1), ("NumPad2", Numpad2), ("NumPad3", Numpad3), ("NumPad4", Numpad4), ("NumPad5", Numpad5), ("NumPad6", Numpad6),
-    ("NumPad7", Numpad7), ("NumPad8", Numpad8), ("NumPad9", Numpad9),
-    ("F1", F1), ("F2", F2), ("F3", F3), ("F4", F4), ("F5", F5), ("F6", F6), ("F7", F7), ("F8", F8), ("F9", F9), ("F10", F10), ("F11", F11), ("F12", F12), ("F13", F13), ("F14", F14),
-    ("F15", F15), ("F16", F16), ("F17", F17), ("F18", F18), ("F19", F19), ("F20", F20), ("F21", F21), ("F22", F22), ("F23", F23), ("F24", F24),
-    ("Escape", Escape), ("Space", Space), ("Enter", Enter), ("Enter", NumpadEnter), ("Tab", Tab), ("Back", Backspace), ("Left", ArrowLeft), ("Right", ArrowRight), ("Up", ArrowUp), ("Down", ArrowDown),
-    ("Insert", Insert), ("Delete", Delete), ("Home", Home), ("End", End), ("PageUp", PageUp), ("PageDown", PageDown), ("CapsLock", CapsLock), ("NumLock", NumLock), ("Scroll", ScrollLock),
-    ("PrintScreen", PrintScreen), ("Pause", Pause), ("LeftShift", ShiftLeft), ("RightShift", ShiftRight), ("LeftControl", ControlLeft), ("RightControl", ControlRight),
-    ("LeftAlt", AltLeft), ("RightAlt", AltRight), ("LeftWindows", SuperLeft), ("RightWindows", SuperRight), ("Apps", ContextMenu),
-    ("OemTilde", Backquote), ("OemMinus", Minus), ("OemPlus", Equal), ("OemOpenBrackets", BracketLeft), ("OemCloseBrackets", BracketRight), ("OemPipe", Backslash),
-    ("OemSemicolon", Semicolon), ("OemQuotes", Quote), ("OemComma", Comma), ("OemPeriod", Period), ("OemQuestion", Slash), ("OemBackslash", IntlBackslash),
-    ("Multiply", NumpadMultiply), ("Add", NumpadAdd), ("Subtract", NumpadSubtract), ("Decimal", NumpadDecimal), ("Divide", NumpadDivide)]
-};
-
-/// The XNA name of a physical key (US-layout positions, like XNA's virtual keys on a US layout).
-pub fn xna_name(k: KeyCode) -> Option<&'static str> { XNA.iter().find(|x| x.1 == k).map(|x| x.0) }
-
-impl Window {
-    /// A binding's key is held (`bindings::Bindings::key`; "" = unbound).
-    pub fn is_xna_down(&self, name: &str) -> bool { XNA.iter().any(|&(n, k)| n == name && self.is_key_down(k)) }
-    pub fn is_xna_pressed(&self, name: &str) -> bool { XNA.iter().any(|&(n, k)| n == name && self.is_key_pressed(k)) }
-    /// Presses + auto-repeats of a binding's key this `update`.
-    pub fn xna_hits(&self, name: &str) -> (bool, usize) { XNA.iter().filter(|x| x.0 == name).fold((false, 0), |(p, r), &(_, k)| (p || self.is_key_pressed(k), r + self.key_repeats(k))) }
-    /// First key pressed (not repeated) by the last `update`, as its XNA name.
-    pub fn first_xna_pressed(&self) -> Option<&'static str> { self.st.pressed.iter().find_map(|&k| xna_name(k)) }
-}
 
 #[test]
 fn raw_absolute_maps() {
@@ -623,38 +561,4 @@ fn raw_absolute_maps() {
     assert_eq!(abs_screen((500.0, 300.0), 2.0, (800.0, 600.0)), (600.0, 300.0));
 }
 
-#[test]
-fn xna_table_covers_bindings() {
-    for k in crate::bindings::KEYS { assert!(XNA.iter().any(|x| x.0 == *k), "{k}") }
-    for (_, _, d) in crate::bindings::LIST { assert!(d.is_empty() || crate::bindings::KEYS.contains(&d), "{d}") }
-}
-
-#[cfg(test)]
-mod repeat_tests {
-    use super::*;
-
-    #[test]
-    fn keys_repeat_on_stables_timer() {
-        let mut st = State { focused: true, ..Default::default() };
-        let t0 = std::time::Instant::now();
-        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
-        st.step_repeat(at(0));
-        // Down pressed at 16 ms and held for a second, 60 updates a second
-        let mut times = vec![];
-        for i in 1..=63u64 {
-            st.repeated.clear();
-            st.pressed.clear();
-            if i == 1 { st.pressed.push(KeyCode::ArrowDown); st.keys.insert(KeyCode::ArrowDown); }
-            st.step_repeat(at(i * 16));
-            if st.repeated.contains(&KeyCode::ArrowDown) { times.push(i * 16) }
-        }
-        // first ~220 ms after the press, then every ~100 ms (on 16 ms updates)
-        assert_eq!(times.first(), Some(&240));
-        assert!(times.windows(2).all(|w| (96..=112).contains(&(w[1] - w[0]))), "{times:?}");
-        assert_eq!(times.len(), 8);
-        // a modifier alone doesn't repeat
-        st.keys.clear();
-        st.keys.insert(KeyCode::ShiftLeft);
-        for i in 64..100u64 { st.repeated.clear(); st.step_repeat(at(i * 16)); assert!(st.repeated.is_empty()) }
-    }
-}
+include!("window_shared.rs");

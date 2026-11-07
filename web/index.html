@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>osu!</title>
+<style>
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; color: #ddd; font: 15px system-ui, sans-serif; }
+  #screen { position: absolute; inset: 0; display: grid; place-items: center; }
+  #game { display: block; opacity: 0; touch-action: none; outline: none; }
+  #start { position: absolute; inset: 0; display: grid; place-items: center; background: #111; }
+  #start > div { max-width: 34em; padding: 2em; line-height: 1.5; }
+  #start h1 { font-weight: 600; font-size: 1.6em; margin: 0 0 .6em; }
+  #start button { font: inherit; padding: .5em 1.2em; margin: .3em .4em .3em 0; border: 0; border-radius: 4px; background: #e75a9b; color: #fff; cursor: pointer; }
+  #start button:disabled { background: #555; cursor: default; }
+  #start .note { color: #999; font-size: .9em; }
+  #start label { display: block; margin: .6em 0; }
+  #log { white-space: pre-wrap; font: 12px ui-monospace, monospace; color: #e88; max-height: 40vh; overflow: auto; }
+</style>
+</head>
+<body>
+<div id="screen"><canvas id="game" tabindex="0"></canvas></div>
+<div id="start"><div>
+  <h1>osmium</h1>
+  <p id="status">Loading…</p>
+  <div id="pick" hidden>
+    <p>osmium plays with the game files of your own osu!(stable) install. Choose its folder (the one with <code>osu!.exe</code>);
+      nothing is uploaded anywhere, the files are read by this page only.</p>
+    <button id="choose">Choose osu! folder</button>
+    <button id="again" hidden></button>
+    <input id="upload" type="file" webkitdirectory hidden>
+    <label id="use-label" hidden><input id="use" type="checkbox"> Play from this folder (its songs, skins and settings; osmium writes to it)</label>
+    <p><button id="go" disabled>Start</button></p>
+    <p class="note" id="picked"></p>
+  </div>
+  <div id="log"></div>
+</div></div>
+<script src="osmium.js"></script>
+</body>
+</html>

@@ -76,9 +76,15 @@ fn fetch(inst: &Path, set_id: u32, name: &str, no_video: bool, size: u64, sh: &S
     fs::create_dir_all(inst.join("Downloads")).ok()?;
     if dl.exists() && fs::remove_file(&dl).is_err() { return None }
     let got = (|| {
-        let mut r = ureq::get(&format!("https://osu.ppy.sh/{}/{set_id}?u=&h=&vv=2", if no_video { "dn" } else { "d" })).call().ok()?;
-        let total = r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).unwrap_or(0);
-        let mut body = r.body_mut().with_config().reader();
+        let url = format!("https://osu.ppy.sh/{}/{set_id}?u=&h=&vv=2", if no_video { "dn" } else { "d" });
+        #[cfg(not(target_os = "wasi"))]
+        let mut r = ureq::get(&url).call().ok()?;
+        #[cfg(not(target_os = "wasi"))]
+        let (total, mut body) = (r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).unwrap_or(0), r.body_mut().with_config().reader());
+        #[cfg(target_os = "wasi")]
+        let mut body = osm_render::web::get(&url).filter(|r| (200..300).contains(&r.status))?;
+        #[cfg(target_os = "wasi")]
+        let total = body.len.unwrap_or(0);
         let mut f = fs::File::create(&dl).ok()?;
         let (mut buf, mut got) = (vec![0u8; 64 << 10], 0u64);
         loop {

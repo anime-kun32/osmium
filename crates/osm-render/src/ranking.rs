@@ -693,7 +693,7 @@ pub fn date_string(t: i64) -> String {
     let (y, mo, d, hh, mi, ss) = unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
         let tt = t as libc::time_t;
-        #[cfg(unix)] libc::localtime_r(&tt, &mut tm);
+        #[cfg(any(unix, target_os = "wasi"))] libc::localtime_r(&tt, &mut tm);
         #[cfg(windows)] libc::localtime_s(&mut tm, &tt);
         (tm.tm_year as i64 + 1900, tm.tm_mon as i64 + 1, tm.tm_mday as i64, tm.tm_hour as i64, tm.tm_min as i64, tm.tm_sec as i64)
     };

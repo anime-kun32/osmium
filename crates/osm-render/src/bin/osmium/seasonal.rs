@@ -79,7 +79,10 @@ impl Seasonal {
     }
 }
 
+#[cfg(not(target_os = "wasi"))]
 fn get(url: &str) -> Option<Vec<u8>> { ureq::get(url).call().ok()?.body_mut().with_config().limit(64 << 20).read_to_vec().ok() }
+#[cfg(target_os = "wasi")]
+fn get(url: &str) -> Option<Vec<u8>> { osm_render::web::get_body(url, 64 << 20) }
 
 /// `qepybCg…`: decode, deleting a file that is not an image
 fn load(path: &Path) -> Option<Image> {

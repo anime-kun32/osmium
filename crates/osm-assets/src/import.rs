@@ -58,7 +58,7 @@ pub fn songs(songs: &Path, out: &mut Vec<Failure>, importing: &mut dyn FnMut(&st
 
 fn osz(songs: &Path, file: &Path, out: &mut Vec<Failure>) -> Option<PathBuf> {
     let mut name = sanitise(&file.file_stem().unwrap().to_string_lossy().replace("-novid", ""));
-    let tmp = std::env::temp_dir().join("osu!").join("_beatmaps");
+    let tmp = crate::temp_dir().join("osu!").join("_beatmaps");
     let _ = fs::remove_dir_all(&tmp);
     let mut bad = Vec::new();
     let r = (|| -> Result<PathBuf, bool> {
@@ -131,7 +131,7 @@ pub fn skins(skins: &Path, out: &mut Vec<Failure>) -> bool {
 pub fn osk(skins: &Path, file: &Path) -> Result<String, Failure> {
     let file_name = file.file_name().unwrap().to_string_lossy().into_owned();
     let name = file.file_stem().unwrap().to_string_lossy().into_owned();
-    let tmp = std::env::temp_dir().join("osu!").join(&name);
+    let tmp = crate::temp_dir().join("osu!").join(&name);
     let (dest, osk) = (skins.join(&name), skins.join(&file_name));
     let r = (|| -> io::Result<()> {
         move_file(file, &osk);
@@ -370,7 +370,7 @@ pub fn zip_dir(dir: &Path, zip: &Path) -> io::Result<()> {
 fn dos_time(t: Option<std::time::SystemTime>) -> (u16, u16) {
     let secs = t.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as libc::time_t);
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    #[cfg(unix)] unsafe { libc::localtime_r(&secs, &mut tm) };
+    #[cfg(any(unix, target_os = "wasi"))] unsafe { libc::localtime_r(&secs, &mut tm) };
     #[cfg(windows)] unsafe { libc::localtime_s(&mut tm, &secs) };
     if tm.tm_year < 80 { return (0, 0x21) }
     (((tm.tm_hour << 11) | (tm.tm_min << 5) | (tm.tm_sec / 2)) as u16, (((tm.tm_year - 80) << 9) | ((tm.tm_mon + 1) << 5) | tm.tm_mday) as u16)

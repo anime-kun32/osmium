@@ -6,6 +6,8 @@ use std::{env, path::PathBuf, process::Command};
 fn main() {
     println!("cargo:rerun-if-env-changed=DOTNET");
     println!("cargo::rustc-check-cfg=cfg(locdump)");
+    // the browser build runs the helper as a .NET WebAssembly app of its own (`web/locdump`)
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("wasi") { return }
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let proj = root.join("tools/locdump");
     for f in ["Program.cs", "locdump.csproj"] { println!("cargo:rerun-if-changed={}", proj.join(f).display()) }

@@ -36,6 +36,19 @@ mod imp {
     }
 }
 
+/// The browser build: no system trash, so `$XDG_DATA_HOME/Trash/files` (in the page's own storage), a free name like the freedesktop trash's.
+#[cfg(target_os = "wasi")]
+mod imp {
+    use std::{fs, io, path::{Path, PathBuf}};
+    pub fn send(path: &Path) -> io::Result<()> {
+        let files = PathBuf::from(std::env::var_os("XDG_DATA_HOME").ok_or(io::ErrorKind::NotFound)?).join("Trash/files");
+        fs::create_dir_all(&files)?;
+        let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?.to_string_lossy().into_owned();
+        let to = (1..).map(|n| files.join(if n == 1 { name.clone() } else { format!("{name}.{n}") })).find(|p| !p.exists()).unwrap();
+        fs::rename(path, to)
+    }
+}
+
 /// The freedesktop.org trash: the home trash, or `$topdir/.Trash-$uid` on the path's own file system.
 #[cfg(all(unix, not(target_os = "macos")))]
 mod imp {

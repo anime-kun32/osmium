@@ -1,0 +1,207 @@
+// One thread of the game (the main one or a `std::thread`), in a worker of its own: the module instantiated on the shared memory with its
+// imports. Clocks, sleeps, stdio, arguments and the environment are answered here; file and http calls block on a shared flag while
+// `io.js` runs them; the main thread also owns the WebGL context, the page's input ring and the frame hand-off.
+'use strict';
+
+let memory, u8, dv, ctl, ctlI, ctlF, chan, io, tid;
+const dec = new TextDecoder(), enc = new TextEncoder();
+function views() { if (!u8 || u8.buffer !== memory.buffer) { u8 = new Uint8Array(memory.buffer); dv = new DataView(memory.buffer) } }
+const str = (p, n) => { views(); return dec.decode(u8.slice(p, p + n)) };
+// control block layout (see osmium.js)
+const C = { RING_W: 0, RING_R: 1, NEXT_TID: 2, NEXT_AUDIO: 3, AUDIO_ON: 4, RATE: 8, LATENCY: 9, INFO: 16, RING: 512, RING_LEN: 4096 };
+
+class Exit { constructor(code) { this.code = code } }
+
+/// a call run by io.js: this thread waits for its answer
+function rpc(op, args) {
+  const flag = new Int32Array(chan);
+  Atomics.store(flag, 0, 0);
+  io.postMessage([op, args]);
+  Atomics.wait(flag, 0, 0);
+  return Atomics.load(flag, 1);
+}
+
+// ---- WASI
+
+const now = () => performance.timeOrigin + performance.now();
+const lines = { 1: '', 2: '' };
+function print(fd, text) {
+  lines[fd] += text;
+  let i;
+  while ((i = lines[fd].indexOf('\n')) >= 0) {
+    const line = lines[fd].slice(0, i);
+    lines[fd] = lines[fd].slice(i + 1);
+    (fd === 2 ? console.warn : console.log)(line);
+    if (fd === 2) self.postMessage({ type: 'stderr', line });
+  }
+}
+function strings(list, ptrs, buf) { views(); let at = buf; list.forEach((s, i) => { const b = enc.encode(s + '\0'); dv.setUint32(ptrs + i * 4, at, true); u8.set(b, at); at += b.length }); return 0 }
+function sizes(list, count, size) { views(); dv.setUint32(count, list.length, true); dv.setUint32(size, list.reduce((n, s) => n + enc.encode(s).length + 1, 0), true); return 0 }
+const sleeper = new Int32Array(new SharedArrayBuffer(4));
+const forward = names => Object.fromEntries(names.map(n => [n, (...a) => rpc(n, a)]));
+let args = [], env = [];
+
+const wasi = {
+  ...forward(['fd_advise', 'fd_allocate', 'fd_datasync', 'fd_filestat_get', 'fd_filestat_set_size', 'fd_filestat_set_times', 'fd_pread', 'fd_pwrite',
+    'fd_readdir', 'fd_renumber', 'fd_seek', 'fd_sync', 'fd_tell', 'fd_fdstat_set_flags', 'path_create_directory', 'path_filestat_get', 'path_filestat_set_times',
+    'path_link', 'path_open', 'path_readlink', 'path_remove_directory', 'path_rename', 'path_symlink', 'path_unlink_file']),
+  args_get: (p, b) => strings(args, p, b), args_sizes_get: (c, s) => sizes(args, c, s),
+  environ_get: (p, b) => strings(env, p, b), environ_sizes_get: (c, s) => sizes(env, c, s),
+  clock_res_get(_id, out) { views(); dv.setBigUint64(out, 1000n, true); return 0 },
+  clock_time_get(_id, _precision, out) { views(); dv.setBigUint64(out, BigInt(Math.round(now() * 1e6)), true); return 0 },
+  fd_close: n => n < 3 ? 0 : rpc('fd_close', [n]),
+  fd_fdstat_get(n, buf) {
+    if (n >= 3) return rpc('fd_fdstat_get', [n, buf]);
+    views(); u8.fill(0, buf, buf + 24); dv.setUint8(buf, 2); dv.setBigUint64(buf + 8, 0xffffffffn, true); return 0;
+  },
+  fd_prestat_get(n, buf) { if (n !== 3) return 8; views(); dv.setUint32(buf, 0, true); dv.setUint32(buf + 4, 1, true); return 0 },
+  fd_prestat_dir_name(n, p, len) { if (n !== 3) return 8; views(); u8[p] = 47; return 0 },
+  fd_read(n, iov, len, nread) { if (n >= 3) return rpc('fd_read', [n, iov, len, nread]); views(); dv.setUint32(nread, 0, true); return 0 },
+  fd_write(n, iov, len, nwritten) {
+    if (n >= 3) return rpc('fd_write', [n, iov, len, nwritten]);
+    views();
+    let total = 0;
+    for (let i = 0; i < len; i++) { const p = dv.getUint32(iov + i * 8, true), k = dv.getUint32(iov + i * 8 + 4, true); print(n === 1 ? 1 : 2, str(p, k)); total += k }
+    dv.setUint32(nwritten, total, true); return 0;
+  },
+  poll_oneoff(subs, events, n, nevents) {
+    // only clock subscriptions (sleeps): wait for the earliest
+    views();
+    let wait = Infinity, first = 0;
+    for (let i = 0; i < n; i++) {
+      const s = subs + i * 48;
+      if (dv.getUint8(s + 8) !== 0) continue;
+      const t = Number(dv.getBigUint64(s + 24, true)) / 1e6;
+      const ms = dv.getUint16(s + 40, true) & 1 ? t - now() : t;
+      if (ms < wait) { wait = ms; first = i }
+    }
+    if (wait === Infinity) return 28;
+    if (wait > 0) Atomics.wait(sleeper, 0, 0, wait);
+    views();
+    const e = events, s = subs + first * 48;
+    u8.fill(0, e, e + 32);
+    dv.setBigUint64(e, dv.getBigUint64(s, true), true);
+    dv.setUint8(e + 10, 0);
+    dv.setUint32(nevents, 1, true);
+    return 0;
+  },
+  proc_exit(code) { throw new Exit(code) },
+  proc_raise() { throw new Exit(134) },
+  random_get(p, n) { const b = new Uint8Array(n); for (let i = 0; i < n; i += 65536) crypto.getRandomValues(b.subarray(i, Math.min(n, i + 65536))); views(); u8.set(b, p); return 0 },
+  sched_yield: () => 0,
+  sock_accept: () => 52, sock_recv: () => 52, sock_send: () => 52, sock_shutdown: () => 52,
+};
+
+// ---- window (main thread only)
+
+let canvas = null, gl = null, keyNames = null;
+const win = {
+  win_open(p, n) {
+    const info = ctlF.subarray(C.INFO, C.INFO + 9);
+    canvas = new OffscreenCanvas(Math.max(1, info[0]), Math.max(1, info[1]));
+    // stable's window: no alpha, depth or multisampling of its own (slider bodies get a depth buffer of their own)
+    gl = canvas.getContext('webgl', { alpha: false, depth: false, stencil: false, antialias: false, premultipliedAlpha: false, preserveDrawingBuffer: false, powerPreference: 'high-performance', desynchronized: true });
+    if (!gl) return 0;
+    keyNames = str(p, n).split('\n');
+    self.postMessage({ type: 'keys', names: keyNames });
+    return 1;
+  },
+  win_info(out) { views(); for (let i = 0; i < 9; i++) dv.setFloat64(out + i * 8, ctlF[C.INFO + i], true) },
+  win_poll(out, cap) {
+    const r = Atomics.load(ctlI, C.RING_R), w = Atomics.load(ctlI, C.RING_W);
+    const n = Math.min(cap, w - r);
+    views();
+    for (let i = 0; i < n; i++) {
+      const at = C.RING + ((r + i) % C.RING_LEN) * 4;
+      for (let k = 0; k < 4; k++) dv.setFloat64(out + (i * 4 + k) * 8, ctlF[at + k], true);
+      // the canvas follows its page element's size
+      if (ctlF[at] === 10 && canvas) { canvas.width = Math.max(1, ctlF[at + 1]); canvas.height = Math.max(1, ctlF[at + 2]) }
+    }
+    Atomics.store(ctlI, C.RING_R, r + n);
+    return n;
+  },
+  win_present() { const frame = canvas.transferToImageBitmap(); self.postMessage({ type: 'frame', frame }, [frame]) },
+  win_title(p, n) { self.postMessage({ type: 'title', title: str(p, n) }) },
+  win_opacity(a) { self.postMessage({ type: 'opacity', a }) },
+  win_display(mode, w, h) { self.postMessage({ type: 'display', mode, w, h }) },
+  win_cursor(on) { self.postMessage({ type: 'cursor', on: !!on }) },
+  http_open: (...a) => rpc('http_open', a), http_read: (...a) => rpc('http_read', a), http_close: (...a) => rpc('http_close', a),
+  open_url(p, n) { self.postMessage({ type: 'url', url: str(p, n) }) },
+  locdump: (...a) => rpc('locdump', a),
+  // the page's audio player plays rings of this memory (see osm-audio's engine)
+  audio_open(ring, frames, counters) {
+    if (!Atomics.load(ctlI, C.AUDIO_ON)) return 0;
+    const id = Atomics.add(ctlI, C.NEXT_AUDIO, 1) + 1;
+    self.postMessage({ type: 'audio-open', id, ring, frames, counters });
+    return id;
+  },
+  audio_close(id) { self.postMessage({ type: 'audio-close', id }) },
+  audio_info(out) { views(); dv.setFloat64(out, ctlF[C.RATE], true); dv.setFloat64(out + 8, ctlF[C.LATENCY], true) },
+};
+
+// ---- WebGL 1 (numbered objects; 0 = none)
+
+const objs = [null];
+const add = o => { objs.push(o); return o ? objs.length - 1 : 0 };
+const obj = id => id ? objs[id] : null;
+const bytes = (p, n) => { views(); return p ? u8.subarray(p, p + n) : null };
+const glImports = {
+  create(kind, arg) { return add([() => gl.createProgram(), () => gl.createShader(arg), () => gl.createTexture(), () => gl.createBuffer(), () => gl.createFramebuffer(), () => gl.createRenderbuffer()][kind]()) },
+  delete(kind, id) { const o = objs[id]; if (!o) return; ['deleteProgram', 'deleteShader', 'deleteTexture', 'deleteBuffer', 'deleteFramebuffer', 'deleteRenderbuffer'].forEach((f, k) => { if (k === kind) gl[f](o) }); objs[id] = null },
+  bind_framebuffer: (t, id) => gl.bindFramebuffer(t, obj(id)),
+  bind_texture: (t, id) => gl.bindTexture(t, obj(id)),
+  bind_buffer: (t, id) => gl.bindBuffer(t, obj(id)),
+  bind_renderbuffer: (t, id) => gl.bindRenderbuffer(t, obj(id)),
+  use_program: id => gl.useProgram(obj(id)),
+  enable: c => gl.enable(c), disable: c => gl.disable(c),
+  get_uniform_location: (p, s, n) => add(gl.getUniformLocation(obj(p), str(s, n))),
+  draw_arrays: (m, f, c) => gl.drawArrays(m, f, c),
+  viewport: (x, y, w, h) => gl.viewport(x, y, w, h), scissor: (x, y, w, h) => gl.scissor(x, y, w, h),
+  uniform_1_i32: (l, x) => gl.uniform1i(obj(l), x), uniform_1_f32: (l, x) => gl.uniform1f(obj(l), x),
+  uniform_4_f32: (l, x, y, z, w) => gl.uniform4f(obj(l), x, y, z, w),
+  uniform_matrix_4_f32: (l, t, p, n) => { views(); gl.uniformMatrix4fv(obj(l), !!t, new Float32Array(memory.buffer, p, n).slice()) },
+  tex_parameter_i32: (t, k, v) => gl.texParameteri(t, k, v),
+  tex_image_2d: (t, l, i, w, h, b, f, ty, p, n) => gl.texImage2D(t, l, i, w, h, b, f, ty, bytes(p, n)),
+  tex_sub_image_2d: (t, l, x, y, w, h, f, ty, p, n) => gl.texSubImage2D(t, l, x, y, w, h, f, ty, bytes(p, n)),
+  copy_tex_sub_image_2d: (t, l, xo, yo, x, y, w, h) => gl.copyTexSubImage2D(t, l, xo, yo, x, y, w, h),
+  framebuffer_texture_2d: (t, a, tt, id, l) => gl.framebufferTexture2D(t, a, tt, obj(id), l),
+  framebuffer_renderbuffer: (t, a, rt, id) => gl.framebufferRenderbuffer(t, a, rt, obj(id)),
+  renderbuffer_storage: (t, f, w, h) => gl.renderbufferStorage(t, f, w, h),
+  clear_color: (r, g, b, a) => gl.clearColor(r, g, b, a), clear_depth: d => gl.clearDepth(d), clear: m => gl.clear(m),
+  depth_func: f => gl.depthFunc(f), active_texture: u => gl.activeTexture(u), pixel_store_i32: (k, v) => gl.pixelStorei(k, v),
+  get_error: () => gl.getError(),
+  blend_func_separate: (a, b, c, d) => gl.blendFuncSeparate(a, b, c, d),
+  buffer_data: (t, p, n, u) => gl.bufferData(t, bytes(p, n), u),
+  enable_vertex_attrib_array: i => gl.enableVertexAttribArray(i),
+  vertex_attrib_pointer: (i, s, t, n, st, o) => gl.vertexAttribPointer(i, s, t, !!n, st, o),
+  shader_source: (s, p, n) => gl.shaderSource(obj(s), str(p, n)),
+  compile_shader: s => gl.compileShader(obj(s)),
+  shader_status: s => gl.getShaderParameter(obj(s), gl.COMPILE_STATUS) ? 1 : 0,
+  program_status: p => gl.getProgramParameter(obj(p), gl.LINK_STATUS) ? 1 : 0,
+  info_log(kind, id, p, cap) { const b = enc.encode((kind === 0 ? gl.getProgramInfoLog(obj(id)) : gl.getShaderInfoLog(obj(id))) || ''); views(); u8.set(b.subarray(0, cap), p); return b.length },
+  attach_shader: (p, s) => gl.attachShader(obj(p), obj(s)),
+  bind_attrib_location: (p, i, s, n) => gl.bindAttribLocation(obj(p), i, str(s, n)),
+  link_program: p => gl.linkProgram(obj(p)),
+  read_pixels: (x, y, w, h, f, t, p, n) => gl.readPixels(x, y, w, h, f, t, bytes(p, n)),
+  get_parameter_i32: k => gl.getParameter(k) | 0,
+  flush: () => gl.flush(), finish: () => gl.finish(),
+};
+
+self.onmessage = ({ data: m }) => {
+  ({ memory, ctl, chan, io, tid, args, env } = m);
+  ctlI = new Int32Array(ctl); ctlF = new Float64Array(ctl);
+  const imports = {
+    env: { memory }, wasi_snapshot_preview1: wasi, osm: win, gl: glImports,
+    wasi: { 'thread-spawn': arg => { const t = Atomics.add(ctlI, C.NEXT_TID, 1) + 1; self.postMessage({ type: 'spawn', tid: t, arg }); return t } },
+  };
+  let code = 0;
+  try {
+    const inst = new WebAssembly.Instance(m.module, imports);
+    if (tid === 0) inst.exports._start(); else inst.exports.wasi_thread_start(tid, m.arg);
+  } catch (e) {
+    if (e instanceof Exit) code = e.code;
+    else { for (const fd of [1, 2]) if (lines[fd]) print(fd, '\n'); self.postMessage({ type: 'crash', tid, error: String(e && e.stack || e) }); return }
+  }
+  for (const fd of [1, 2]) if (lines[fd]) print(fd, '\n');
+  self.postMessage({ type: tid === 0 || code !== 0 ? 'exit' : 'done', tid, code });
+};

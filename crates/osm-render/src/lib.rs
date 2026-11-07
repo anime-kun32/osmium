@@ -13,8 +13,13 @@ pub mod flashlight;
 pub mod fps;
 #[cfg(feature = "window")]
 pub mod gpu;
-#[cfg(feature = "window")]
+#[cfg(all(feature = "window", not(target_os = "wasi")))]
 pub mod window;
+#[cfg(all(feature = "window", target_os = "wasi"))]
+#[path = "web/window.rs"]
+pub mod window;
+#[cfg(target_os = "wasi")]
+pub mod web;
 pub mod hitcircle;
 pub mod keybinds;
 pub mod mania;
