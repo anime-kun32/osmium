@@ -35,9 +35,14 @@ fn diff(bm: &Beatmap, k: &str, def: f32) -> f32 { bm.difficulty.get(k).map_or(de
 
 /// The key count a converted osu! map gets: from its share of sliders + spinners and its rounded CS / OD.
 fn convert_keys(bm: &Beatmap) -> usize {
-    let long = (bm.header_counts[1] + bm.header_counts[2]) as f32 / bm.object_count as f32;
+    convert_keys_from(bm.header_counts[1] + bm.header_counts[2], bm.object_count, diff(bm, "CircleSize", 5.0), diff(bm, "OverallDifficulty", 5.0))
+}
+
+/// `convert_keys` from the map's slider + spinner count, object count, CS and OD.
+pub fn convert_keys_from(long_objects: i32, objects: i32, cs: f32, od: f32) -> usize {
+    let long = long_objects as f32 / objects as f32;
     let round = |v: f32| (v as f64).round_ties_even();
-    let (cs, od) = (round(diff(bm, "CircleSize", 5.0)), round(diff(bm, "OverallDifficulty", 5.0)));
+    let (cs, od) = (round(cs), round(od));
     if (long as f64) < 0.2 { return 7 }
     if (long as f64) < 0.3 || cs >= 5.0 { return if od > 5.0 { 7 } else { 6 } }
     if long as f64 > 0.6 { return if od > 4.0 { 5 } else { 4 } }
@@ -50,10 +55,13 @@ pub fn keys_unmodded(bm: &Beatmap) -> usize {
 }
 
 /// Key count with `mods`: a mania map always plays its own; a convert takes the one key mod picked (else its own), doubled with Co-op.
-pub fn keys(bm: &Beatmap, mods: i32) -> usize {
-    if is_native(bm) { return keys_unmodded(bm) }
+pub fn keys(bm: &Beatmap, mods: i32) -> usize { keys_with(is_native(bm), keys_unmodded(bm), mods) }
+
+/// `keys` from a map's kind and own key count.
+pub fn keys_with(native: bool, own: usize, mods: i32) -> usize {
+    if native { return own }
     let k = mods & mods::KEY_MOD & !mods::KEY_COOP;
-    let n = if k > 0 && k & (k - 1) == 0 { mods::KEYS.iter().find(|m| m.0 == k).map_or(convert_keys(bm), |m| m.1) } else { convert_keys(bm) };
+    let n = if k > 0 && k & (k - 1) == 0 { mods::KEYS.iter().find(|m| m.0 == k).map_or(own, |m| m.1) } else { own };
     if mods & mods::KEY_COOP != 0 { n * 2 } else { n }
 }
 
@@ -68,10 +76,13 @@ pub fn canonical_key_mods(bm: &Beatmap, mods: i32) -> i32 {
 
 /// ScoreV1 mod multiplier in mania: the score-increase mods count for nothing, NF / EZ / HT halve, SO / Relax / Autopilot zero;
 /// playing more keys than the map's ×0.9, fewer ×(0.9 − 0.04 per key).
-pub fn mod_multiplier(bm: &Beatmap, mods: i32) -> f64 {
+pub fn mod_multiplier(bm: &Beatmap, mods: i32) -> f64 { mod_multiplier_with(is_native(bm), keys_unmodded(bm), mods) }
+
+/// `mod_multiplier` from a map's kind and own key count.
+pub fn mod_multiplier_with(native: bool, own: usize, mods: i32) -> f64 {
     let mut n = 1.0f64;
     for (m, f) in [(1, 0.5), (2, 0.5), (0x100, 0.5), (0x1000, 0.0), (0x80, 0.0), (0x2000, 0.0)] { if mods & m != 0 { n *= f } }
-    let (own, played) = (keys_unmodded(bm), keys(bm, mods));
+    let played = keys_with(native, own, mods);
     if played > own { n *= 0.9 } else if played < own { n *= 0.9 - 0.04 * (own - played) as f64 }
     n.max(0.0)
 }

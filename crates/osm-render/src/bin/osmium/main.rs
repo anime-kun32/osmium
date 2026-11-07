@@ -1627,13 +1627,15 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
             // mania: also Relax)
             Action::ModeChanged => {
                 ctx.opts.borrow_mut().cfg.set("LastPlayMode", osm_render::select::MODE_CFG[sel.play_mode as usize].into());
-                let strip = match sel.play_mode { 1 | 2 => 4096 | 8192, 3 => 128 | 4096 | 8192, _ => 0 };
-                ctx.mods.set(ctx.mods.get() & !strip);
+                ctx.mods.set(osm_render::modselect::normalize_in(ctx.mods.get(), 0, sel.play_mode));
             }
             Action::Mods => {
                 let mut m = ctx.mods.get();
                 // on the clock it is updated and drawn with (`ctx.t0`, not the menu's `t0`), or its fade-in is already over
-                ctx.mod_select.borrow_mut().show(ctx.t0.elapsed().as_secs_f64() * 1000.0, &mut m, win.mouse_buttons(), ctx.opts.borrow().l("ModSelection_Title"));
+                // mania's multiplier weighs the key count against the selected map's own
+                let mania_map = sel.selected().map(|d| (d.mode == 3, if d.mode == 3 { d.cs.round_ties_even() as usize } else {
+                    osm_beatmap::mania::convert_keys_from((d.sliders + d.spinners) as i32, (d.circles + d.sliders + d.spinners) as i32, d.cs as f32, d.od as f32) }));
+                ctx.mod_select.borrow_mut().show_for(ctx.t0.elapsed().as_secs_f64() * 1000.0, &mut m, win.mouse_buttons(), ctx.opts.borrow().l("ModSelection_Title"), sel.play_mode, mania_map);
                 ctx.mods.set(m);
             }
             // no fade: the player starts at once over the song select's outro (`ChangeMode(Play, false, 1000)`)

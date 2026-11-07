@@ -11,7 +11,9 @@
 //! Input (the dialog takes all of it): an icon click cycles its slot (right button: backwards), "check-on" / "check-off" when it changed,
 //! hover "click-short" and the mod's `ModSelection_Mod_<Mod>` tooltip. Keys: the ModSelect bindings (Shift: Perfect, Nightcore, Cinema),
 //! F1 / Enter / Esc close, 1 / 2 click the options.
-//! shortcut: osu! mode only (stable's taiko / catch / mania rows, key mods and their tooltips are not ported).
+//! osu!mania (its play mode in song select) swaps Hidden for Fade In / Hidden, drops Relax / Autopilot / Spun Out and puts the key mods,
+//! Co-op, Mirror and Random first on the Special row; its multiplier is mania's (key count against the map's own).
+//! shortcut: taiko / catch rows not ported (their rulesets aren't).
 use crate::{back::out_elastic, bindings::{Bindings, LIST}, dialog::{button_caps, button_tint, draw_button, out_bounce, prog, shadowed},
     draw::{Canvas, Cmd}, select::wrapped_text, skinned::{ease_out, Sp}};
 use osm_assets::{Image, Resources, SkinLookup};
@@ -22,12 +24,36 @@ pub const RX: i32 = 128; pub const HT: i32 = 256; pub const NC: i32 = 512; pub c
 pub const SO: i32 = 4096; pub const AP: i32 = 8192; pub const PF: i32 = 16384; pub const FI: i32 = 0x100000; pub const RANDOM: i32 = 0x200000;
 pub const CINEMA: i32 = 0x400000; pub const TARGET: i32 = 0x800000; pub const KEY_MOD: i32 = 0x1F0F8000 | 0x2000000; pub const SCORE_V2: i32 = 0x20000000;
 pub const MIRROR: i32 = 0x40000000;
+pub const COOP: i32 = 0x2000000;
+/// the key mods in their slot's order
+const KEYS: [i32; 9] = [0x8000, 0x10000, 0x20000, 0x40000, 0x80000, 0x1000000, 0x4000000, 0x10000000, 0x8000000];
 
-/// in osu! mode: drop the mania mods, then resolve the conflicts of `changed` (0: of every mod from NoFail to Mirror).
-pub fn normalize(mut m: i32, changed: i32) -> i32 {
-    m &= !(KEY_MOD | FI | RANDOM | MIRROR);
+/// ModManager's `CheckForCurrentPlayMode` for play mode `mode`: drop what the mode can't use (mania mods outside mania; Relax, Spun Out,
+/// Autopilot in mania), then resolve the conflicts of `changed` (0: of every mod from NoFail to Mirror).
+pub fn normalize_in(mut m: i32, changed: i32, mode: i32) -> i32 {
+    let mania = mode == 3;
+    match mode { 1 | 2 => m &= !(SO | AP | TARGET), 3 => m &= !(RX | SO | AP | TARGET), _ => {} }
+    if !mania { m &= !(KEY_MOD | FI | RANDOM | MIRROR) }
     let bits: Vec<i32> = if changed != 0 { vec![changed] } else { (0..31).map(|i| 1 << i).collect() };
     for b in bits {
+        match m & b {
+            HD if mania => m &= !(FL | FI),
+            FI => m &= !(HD | FL),
+            FL if mania => m &= !(HD | FI),
+            _ => {}
+        }
+        m = normalize_bit(m, b);
+    }
+    if m & AUTO != 0 { m &= !(SO | RX | AP | SD | PF) }
+    m
+}
+
+/// in osu! mode: drop the mania mods, then resolve the conflicts of `changed` (0: of every mod from NoFail to Mirror).
+pub fn normalize(m: i32, changed: i32) -> i32 { normalize_in(m, changed, 0) }
+
+/// The conflicts every mode shares.
+fn normalize_bit(mut m: i32, b: i32) -> i32 {
+    {
         match m & b {
             CINEMA => m |= AUTO,
             NF => m &= !(SD | PF | AP | RX),
@@ -44,7 +70,6 @@ pub fn normalize(mut m: i32, changed: i32) -> i32 {
             _ => {}
         }
     }
-    if m & AUTO != 0 { m &= !(SO | RX | AP | SD | PF) }
     m
 }
 
@@ -58,17 +83,25 @@ pub fn mod_string(m: i32) -> String {
     names.iter().filter(|n| n.0).map(|n| n.1).collect::<Vec<_>>().join(",")
 }
 
-/// (osu! mode): the ModSelect binding of `key`, Shift picking the slot's second mod.
-fn key_mod(binds: &Bindings, key: &str, shift: bool) -> i32 {
+/// The ModSelect binding of `key`, Shift picking the slot's second mod; mania's Hidden key picks Fade In (Shift: Hidden), its Relax key
+/// Key4 and its Autopilot key Random.
+fn key_mod(binds: &Bindings, key: &str, shift: bool, mode: i32) -> i32 {
     let bound = |name: &str| LIST.iter().position(|l| l.0 == name).is_some_and(|i| binds.key(i) == key);
+    let mania = mode == 3;
     let table = [("Easy", EZ, EZ), ("NoFail", NF, NF), ("HalfTime", HT, HT), ("HardRock", HR, HR), ("SuddenDeath", SD, PF), ("DoubleTime", DT, NC),
-        ("Hidden", HD, HD), ("Flashlight", FL, FL), ("Relax", RX, RX), ("Autopilot", AP, AP), ("SpunOut", SO, SO), ("Auto", AUTO, CINEMA), ("ScoreV2", SCORE_V2, SCORE_V2)];
+        ("Hidden", if mania { FI } else { HD }, HD), ("Flashlight", FL, FL), ("Relax", if mania { KEYS[0] } else { RX }, if mania { KEYS[0] } else { RX }),
+        ("Autopilot", if mania { RANDOM } else { AP }, if mania { RANDOM } else { AP }), ("SpunOut", SO, SO), ("Auto", AUTO, CINEMA), ("ScoreV2", SCORE_V2, SCORE_V2)];
     table.iter().find(|t| bound(t.0)).map_or(0, |t| if shift { t.2 } else { t.1 })
 }
 
 /// Slots in osu! mode: (row, col, mods cycled through).
 const SLOTS: [(u8, u8, &[i32]); 13] = [(0, 0, &[EZ]), (0, 1, &[NF]), (0, 2, &[HT]), (1, 0, &[HR]), (1, 1, &[SD, PF]), (1, 2, &[DT, NC]), (1, 3, &[HD]),
     (1, 4, &[FL]), (2, 0, &[RX]), (2, 1, &[AP]), (2, 2, &[SO]), (2, 3, &[AUTO, CINEMA]), (2, 4, &[SCORE_V2])];
+/// Slots in osu!mania.
+const SLOTS_MANIA: [(u8, u8, &[i32]); 14] = [(0, 0, &[EZ]), (0, 1, &[NF]), (0, 2, &[HT]), (1, 0, &[HR]), (1, 1, &[SD, PF]), (1, 2, &[DT, NC]), (1, 3, &[FI, HD]),
+    (1, 4, &[FL]), (2, 0, &KEYS), (2, 1, &[COOP]), (2, 2, &[MIRROR]), (2, 3, &[RANDOM]), (2, 4, &[AUTO, CINEMA]), (2, 5, &[SCORE_V2])];
+
+fn slots_for(mode: i32) -> &'static [(u8, u8, &'static [i32])] { if mode == 3 { &SLOTS_MANIA } else { &SLOTS } }
 
 /// A transform from the value at its start (stable rebases them on the current value).
 #[derive(Clone, Copy)]
@@ -131,16 +164,39 @@ pub struct ModSelect {
     text: HashMap<(String, u32), Arc<Image>>,
     /// title text; (window size, its image) for the last size drawn
     title: String, title_img: Option<((usize, usize), Option<Arc<Image>>)>,
+    /// the play mode the slots are for, and (for mania) the selected map's (native, own key count)
+    mode: i32, pub mania_map: Option<(bool, usize)>,
+    /// every slot icon's texture by mod
+    icons: Vec<(i32, Option<Sp>)>,
 }
 
 impl ModSelect {
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
-        let slots = SLOTS.iter().map(|&(row, col, ms)| Slot { row, col, state: 0, light: Tw::at(0.0), icons: ms.iter().map(|&m| Icon { m,
-            sp: crate::ranking::MODS.iter().find(|x| x.0 == m).and_then(|x| get(&format!("selection-mod-{}", x.1))), alpha: Tw::at(0.0), scale: Tw::at(1.0), rot: Tw::at(0.0) }).collect() }).collect();
-        Self { open: None, closed: None, slots, lighting: get("lighting"), caps: button_caps(skin), mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
-            hover_slot: None, prev_buttons: 0, pressed: None, regular: font("Aller"), light: font("Aller_Lt"), text: HashMap::new(), title: String::new(), title_img: None }
+        let icons: Vec<(i32, Option<Sp>)> = SLOTS.iter().chain(SLOTS_MANIA.iter()).flat_map(|s| s.2.iter().copied())
+            .map(|m| (m, crate::ranking::MODS.iter().find(|x| x.0 == m).and_then(|x| get(&format!("selection-mod-{}", x.1))))).collect();
+        let mut s = Self { open: None, closed: None, slots: vec![], lighting: get("lighting"), caps: button_caps(skin), mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
+            hover_slot: None, prev_buttons: 0, pressed: None, regular: font("Aller"), light: font("Aller_Lt"), text: HashMap::new(), title: String::new(), title_img: None,
+            mode: -1, mania_map: None, icons };
+        s.set_mode(0);
+        s
+    }
+
+    /// The slots of play mode `mode` (stable builds the dialog for the current mode).
+    fn set_mode(&mut self, mode: i32) {
+        if mode == self.mode { return }
+        self.mode = mode;
+        let tex = |m: i32| self.icons.iter().find(|i| i.0 == m).and_then(|i| i.1.clone());
+        self.slots = slots_for(mode).iter().map(|&(row, col, ms)| Slot { row, col, state: 0, light: Tw::at(0.0),
+            icons: ms.iter().map(|&m| Icon { m, sp: tex(m), alpha: Tw::at(0.0), scale: Tw::at(1.0), rot: Tw::at(0.0) }).collect() }).collect();
+    }
+
+    /// Open for play mode `mode` (`mania_map`: the selected map's (native, own key count) for mania's multiplier).
+    pub fn show_for(&mut self, now: f64, mods: &mut i32, buttons: i32, title: String, mode: i32, mania_map: Option<(bool, usize)>) {
+        self.set_mode(mode);
+        self.mania_map = mania_map;
+        self.show(now, mods, buttons, title)
     }
 
     /// Open (`ShowDialog`; then shows the current mods). `title`: `ModSelection_Title`; `buttons`: the mouse buttons held now.
@@ -155,7 +211,7 @@ impl ModSelect {
 
     /// Normalise the mods and put every slot on them, then the multiplier text.
     fn refresh(&mut self, now: f64, mods: &mut i32) {
-        *mods = normalize(*mods, 0);
+        *mods = normalize_in(*mods, 0, self.mode);
         for b in (0..31).map(|i| 1i32 << i) {
             let Some(s) = self.slots.iter_mut().find(|s| s.icons.iter().any(|i| i.m == b)) else { continue };
             let on = *mods & b != 0;
@@ -163,7 +219,7 @@ impl ModSelect {
             if !on && s.state != 0 && *mods & s.state != 0 { continue }
             s.set(now, if on { b } else { 0 });
         }
-        let k = Self::multiplier(*mods);
+        let k = self.mode_multiplier(*mods);
         let c = if k > 1.0 { [173.0, 255.0, 47.0] } else if k < 1.0 { [255.0, 69.0, 0.0] } else { [255.0; 3] };
         for (t, c) in self.mult.iter_mut().zip(c) { t.go(now, c / 255.0, 400.0, false) }
     }
@@ -171,12 +227,20 @@ impl ModSelect {
     /// in osu! mode (ScoreV2 uses its own table)
     pub fn multiplier(mods: i32) -> f64 { osm_beatmap::score::mod_multiplier(mods, mods & SCORE_V2 != 0) }
 
+    /// The multiplier shown for the dialog's mode: mania's ignores the score-increase mods and weighs the key count against the map's.
+    fn mode_multiplier(&self, mods: i32) -> f64 {
+        if self.mode != 3 { return Self::multiplier(mods) }
+        let (native, own) = self.mania_map.unwrap_or((true, 4));
+        let m = mods & !osm_beatmap::mania::mods::SCORE_INCREASE;
+        if mods & SCORE_V2 != 0 { osm_beatmap::mania::mod_multiplier_with(native, own, m & !NF) } else { osm_beatmap::mania::mod_multiplier_with(native, own, m) }
+    }
+
     /// Slot `k` changed, write it into the mods.
     fn changed(&mut self, now: f64, k: usize, mods: &mut i32) {
         let s = &self.slots[k];
         for i in &s.icons { *mods &= !i.m }
         *mods |= s.state;
-        *mods = normalize(*mods, s.state);
+        *mods = normalize_in(*mods, s.state, self.mode);
         self.refresh(now, mods);
     }
 
@@ -250,7 +314,23 @@ impl ModSelect {
         }
         match i.key {
             Some("F1" | "Enter" | "Escape") => self.close(now, None),
-            Some(k) => { let mm = key_mod(binds, k, i.shift); if mm != 0 { self.toggle(now, mm, mods, &mut sounds) } }
+            Some(k) => {
+                let mm = key_mod(binds, k, i.shift, self.mode);
+                if mm != 0 { self.toggle(now, mm, mods, &mut sounds) }
+                else if self.mode == 3 {
+                    // mania: 0 turns the key mod off, 3-9 pick a key count
+                    let digit = k.strip_prefix('D').and_then(|d| d.parse::<usize>().ok());
+                    let slot = self.slots.iter().position(|s| s.icons.iter().any(|i| i.m == KEYS[0]));
+                    match (digit, slot) {
+                        (Some(0), Some(sl)) => if self.slots[sl].set(now, 0) { sounds.push("check-off"); self.changed(now, sl, mods) },
+                        (Some(n @ 3..=9), Some(sl)) => {
+                            let m = [KEYS[8], KEYS[0], KEYS[1], KEYS[2], KEYS[3], KEYS[4], KEYS[5]][n - 3];
+                            if *mods & m == 0 && self.slots[sl].set(now, m) { sounds.push("check-on"); self.changed(now, sl, mods) }
+                        }
+                        _ => {}
+                    }
+                }
+            }
             None => {}
         }
         sounds
@@ -261,8 +341,11 @@ impl ModSelect {
         if !self.active() { return None }
         let m = self.slots[self.hover_slot?].shown().m;
         let name = [(EZ, "Easy"), (NF, "NoFail"), (HT, "HalfTime"), (HR, "HardRock"), (SD, "SuddenDeath"), (PF, "Perfect"), (DT, "DoubleTime"), (NC, "Nightcore"),
-            (HD, "Hidden"), (FL, "Flashlight"), (RX, "Relax"), (AP, "Relax2"), (SO, "SpunOut"), (AUTO, "Autoplay"), (SCORE_V2, "ScoreV2")].iter().find(|x| x.0 == m)?.1;
-        loc.get(&format!("ModSelection_Mod_{name}")).map(|s| s.replace("\\n", "\n"))
+            (HD, "Hidden"), (FL, "Flashlight"), (RX, "Relax"), (AP, "Relax2"), (SO, "SpunOut"), (AUTO, "Autoplay"), (SCORE_V2, "ScoreV2"), (FI, "FadeIn"),
+            (COOP, "KeyCoop"), (MIRROR, "Mirror"), (RANDOM, "Random"), (KEYS[0], "Key4")].iter().find(|x| x.0 == m)?.1;
+        // a mode's own text first (`_OsuMania`, …), else the general one
+        let own = [(1, "Taiko"), (2, "CatchTheBeat"), (3, "OsuMania")].iter().find(|x| x.0 == self.mode).and_then(|x| loc.get(&format!("ModSelection_Mod_{name}_{}", x.1)));
+        own.or_else(|| loc.get(&format!("ModSelection_Mod_{name}"))).map(|s| s.replace("\\n", "\n"))
     }
 
     /// Text at stable size `size` (pt = size·H/768, Aller Light from 20 pt), shadowed (effect 1), wrapped at `max` px; cached.
@@ -300,7 +383,7 @@ impl ModSelect {
         cv.rect(0.0, 0.0, w, h, [0.0; 3], 240.0 / 255.0 * base, false);
         if let Some(t) = self.title_image((cv.w, cv.h)) { quad(cv, &t, 2.0 * r, 2.0 * r, [1.0; 3], base) }
         let (top, y0) = self.rows((cv.w, cv.h));
-        let mult = format!("Score Multiplier: {:.2}x", Self::multiplier(mods));
+        let mult = format!("Score Multiplier: {:.2}x", self.mode_multiplier(mods));
         if let Some(t) = self.img(&mult, 30.0, cv.h, None) {
             let c = self.mult.map(|t| t.get(now));
             quad(cv, &t, vw / 2.0 * r - t.w as f32 / 2.0, (top - 20.0) * r - t.h as f32 / 2.0, c, base);
@@ -358,7 +441,8 @@ mod tests {
         let slots = SLOTS.iter().map(|&(row, col, ms)| Slot { row, col, state: 0, light: Tw::at(0.0),
             icons: ms.iter().map(|&m| Icon { m, sp: None, alpha: Tw::at(0.0), scale: Tw::at(1.0), rot: Tw::at(0.0) }).collect() }).collect();
         ModSelect { open: None, closed: None, slots, lighting: None, caps: None, mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
-            hover_slot: None, prev_buttons: 0, pressed: None, regular: None, light: None, text: HashMap::new(), title: String::new(), title_img: None }
+            hover_slot: None, prev_buttons: 0, pressed: None, regular: None, light: None, text: HashMap::new(), title: String::new(), title_img: None,
+            mode: 0, mania_map: None, icons: vec![] }
     }
 
     #[test]
@@ -376,7 +460,32 @@ mod tests {
         assert_eq!(mod_string(0), "");
         assert!((ModSelect::multiplier(HD | HR) - 1.06 * 1.06).abs() < 1e-9);
         let b = Bindings::defaults();
-        assert_eq!((key_mod(&b, "D", false), key_mod(&b, "D", true), key_mod(&b, "V", true), key_mod(&b, "P", false)), (DT, NC, CINEMA, 0));
+        assert_eq!((key_mod(&b, "D", false, 0), key_mod(&b, "D", true, 0), key_mod(&b, "V", true, 0), key_mod(&b, "P", false, 0)), (DT, NC, CINEMA, 0));
+        // mania: Fade In / Hidden share a slot and exclude each other and Flashlight; Relax, Spun Out, Autopilot go; its keys pick FI, K4, Random
+        assert_eq!(normalize_in(HD | FI | MIRROR | RX | 0x8000, FI, 3), FI | MIRROR | 0x8000);
+        assert_eq!(normalize_in(HD | FL, FL, 3), FL);
+        assert_eq!(normalize_in(HD | FL, FL, 0), HD | FL);
+        assert_eq!((key_mod(&b, "F", false, 3), key_mod(&b, "F", true, 3), key_mod(&b, "Z", false, 3), key_mod(&b, "X", false, 3)), (FI, HD, 0x8000, RANDOM));
+    }
+
+    #[test]
+    fn mania_slots_and_digits() {
+        let mut s = bare();
+        s.set_mode(3);
+        assert_eq!(s.slots.len(), 14);
+        s.mania_map = Some((false, 7));
+        let mut mods = 0;
+        s.show(0.0, &mut mods, 0, String::new());
+        let b = Bindings::defaults();
+        let key = |s: &mut ModSelect, mods: &mut i32, k: &'static str| { s.update(100.0, &In { mouse: (0.0, 0.0), buttons: 0, key: Some(k), shift: false }, (640, 480), &b, mods); };
+        key(&mut s, &mut mods, "D4");
+        assert_eq!(mods, 0x8000);
+        // 4 keys on a 7-key convert: ×(0.9 − 0.04 × 3)
+        assert!((s.mode_multiplier(mods) - 0.78).abs() < 1e-9);
+        key(&mut s, &mut mods, "D9");
+        assert_eq!(mods, 0x1000000);
+        key(&mut s, &mut mods, "D0");
+        assert_eq!(mods, 0);
     }
 
     #[test]

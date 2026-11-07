@@ -107,8 +107,7 @@ impl Sprites {
             bursts: { let v: Vec<Sp> = (0..).map(|i| get(&format!("comboburst-{i}"))).take_while(Option::is_some).flatten().collect(); if v.is_empty() { get("comboburst").into_iter().collect() } else { v } },
             particles: [50, 100, 300].into_iter().filter_map(|n| { let h = skin.frames(&format!("hit{n}"), true).into_iter().next()?; let p = skin.find_in(&format!("particle{n}"), h.source)?; Some((n, Sp { img: Arc::new(p.img), scale: p.scale })) }).collect(),
             pie: get_flags("circularmetre", 1), key: get("inputoverlay-key"), key_bg: get("inputoverlay-background"), rate_arrow: get_flags("editor-rate-arrow", 1),
-            mod_icons: [(1, "nofail"), (2, "easy"), (8, "hidden"), (0x10, "hardrock"), (0x20, "suddendeath"), (0x40, "doubletime"), (0x80, "relax"), (0x100, "halftime"), (0x200, "nightcore"), (0x400, "flashlight"), (0x800, "autoplay"), (0x1000, "spunout"), (0x2000, "relax2"), (0x4000, "perfect")]
-                .iter().filter_map(|&(b, n)| get(&format!("selection-mod-{n}")).map(|s| (b, s))).collect(),
+            mod_icons: crate::ranking::MODS.iter().filter_map(|&(b, n)| get(&format!("selection-mod-{n}")).map(|s| (b, s))).collect(),
             // ctor: the marker layout when `scorebar-colour` is built-in or `scorebar-marker` comes from the skin folder;
             // otherwise `scorebar-ki` / `-kidanger` / `-kidanger2` (each may be missing: not drawn)
             // the colour bar animates (`scorebar-colour-N`); a built-in `-0` stands for the plain sprite
@@ -1322,14 +1321,16 @@ impl Scene {
 
     pub(crate) fn draw_mod_icons(&self, cv: &mut Canvas, sp: &Sprites, ratio: f32, layer_a: f32) {
         let w = cv.w;
-        // mod icons: `selection-mod-<name>` centred at (num3 from the right edge, 94), num3 = 30 then += 50 per icon
-        // (leftward); DT hidden under NC, SD hidden under PF; depth-ordered; animated by `mod_icon_frame` from the load
+        // mod icons: one per value of stable's Mods enum the mods include (DT hidden under NC, SD under PF), composites like
+        // ScoreIncreaseMods / KeyMod / FreeModAllowed too: they have no texture, so their slot stays empty. `selection-mod-<name>` centred at
+        // (num3 from the right edge, 94), num3 = 30 then += 50 per slot in replay mode (a replay, Auto), += 10 otherwise (stacked);
+        // depth-ordered; each slot 500 ms after the last, animated by `mod_icon_frame` from the load
         let mut mx = 30.0;
         let icons_dt = self.mod_icons_at.zip(self.clock.as_ref()).map(|(at, c)| c.1 - at);
-        for (k, (_, icon)) in sp.mod_icons.iter().filter(|(bit, _)| !(self.mods & bit == 0 || (*bit == 0x40 && self.mods & 0x200 != 0) || (*bit == 0x20 && self.mods & 0x4000 != 0))).enumerate() {
+        for (k, (bit, _)) in crate::ranking::MODS.iter().filter(|m| crate::ranking::mod_slots(self.mods).contains(&m.1)).enumerate() {
             let (a, sc) = match icons_dt { Some(dt) => mod_icon_frame(dt - 500.0 * k as f64, self.mod_icons_stay).unwrap_or((0.0, 1.0)), None => (1.0, 1.0) };
-            if a > 0.0 { blit(cv, icon, (w as f32 / ratio - mx) * ratio, 94.0 * ratio, ratio, 0.625 * sc, (255, 255, 255), a * layer_a) }
-            mx += 50.0;
+            if let Some((_, icon)) = sp.mod_icons.iter().find(|i| i.0 == *bit).filter(|_| a > 0.0) { blit(cv, icon, (w as f32 / ratio - mx) * ratio, 94.0 * ratio, ratio, 0.625 * sc, (255, 255, 255), a * layer_a) }
+            mx += if self.mod_icons_stay { 50.0 } else { 10.0 };
         }
     }
 
