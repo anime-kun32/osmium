@@ -13,7 +13,8 @@
 //! login (stable's own server needs one); a body that doesn't parse is dropped silently like stable's: the spinner fades out, the info
 //! line stays on "Searching...".
 //! Results (`OnlineMap`, one `|`-separated line each after the count line) fill a scroll area at (0, 82), (W − 124) × 350, rows
-//! 30 apart at x 10 (`Row`); scrolling to the end loads the next page (more than 100 results, at most 40 pages).
+//! 30 apart at x 10 (`Row`); scrolling to the end loads the next page (more than 100 results, at most 40 pages). The wheel, a
+//! drag on the content or a drag of the scrollbar thumb scroll it (`drag_scroll`).
 use crate::back::BackButton;
 use crate::dialog::{button_caps, button_tint, draw_button_sized, prog, shadowed};
 use crate::draw::{Canvas, Cmd};
@@ -120,6 +121,9 @@ impl Fade {
     fn go(&mut self, to: f32, dur: f64, now: f64) { *self = Fade { from: self.at(now), to, t0: now, dur } }
 }
 
+/// A drag-scroll of the results: mouse y and scroll position where it started, on the scrollbar thumb (else the content).
+struct Grab { y0: f32, from: f32, thumb: bool }
+
 pub struct Direct {
     fonts: HashMap<Face, fontdue::Font>,
     text: HashMap<(String, u32, Face, bool), Arc<Image>>,
@@ -129,7 +133,12 @@ pub struct Direct {
     status_icons: [Option<Sp>; 4], mode_icons: [Option<Sp>; 4], levelbar: Option<Sp>,
     rows: Vec<Row>, gone_rows: Vec<Row>, scroll: Scroll, page: u32, more: bool, info_text: Option<String>, events: Vec<Event>,
     /// library set ids (rows of maps you have are blue, no hover)
-    have: std::collections::HashSet<u32>, responding: Option<u32>, release_on: Option<usize>,
+    have: std::collections::HashSet<u32>, responding: Option<u32>, release_on: Option<(usize, (f32, f32))>,
+    /// drag-scrolling: where the left button went down, whether that was inside the results, the drag, the mouse y its speed is
+    /// measured from (kept after a thumb drag, as in stable), ms since the speed last changed, a drag refused until the release
+    press_at: Option<(f32, f32)>, clicked_in: bool, grab: Option<Grab>, grab_last: Option<f32>, grab_idle: f32, grab_checked: bool,
+    /// scrollbar thumb alpha, shown
+    thumb_a: Fade, thumb_shown: bool, thumb_hov: bool,
     back: BackButton,
     bg: Option<Arc<Image>>, dark: f32,
     query: String, last_search: Option<String>, next_search: f64, searching: bool, failed: bool, info: &'static str, spinner_a: Fade,
@@ -157,6 +166,8 @@ impl Direct {
             back: BackButton::new(skin, res, true), bg, dark, status_icons, mode_icons, levelbar: get("levelbar"),
             rows: vec![], gone_rows: vec![], scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, page: 0, more: false, info_text: None, events: vec![],
             have: Default::default(), responding: None, release_on: None,
+            press_at: None, clicked_in: false, grab: None, grab_last: None, grab_idle: 0.0, grab_checked: false,
+            thumb_a: Fade { from: 0.0, to: 0.0, t0: now, dur: 50.0 }, thumb_shown: false, thumb_hov: false,
             query: String::new(), last_search: None, next_search: -1.0, searching: false, failed: false, info: "SongSelection_TypeToBegin",
             spinner_a: Fade { from: 0.0, to: 0.0, t0: now, dur: 0.0 },
             // the status list starts on All, then the screen's start selects Ranked (searching)
@@ -345,7 +356,12 @@ impl Direct {
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);
         }
-        self.scroll.step(dt);
+        self.drag_scroll(i, buttons, pressed, m, in_pane && opt.is_none(), dt);
+        if self.grab.is_none() { self.scroll.step(dt) }
+        self.thumb_hov = !i.taken && self.drop.is_none() && self.scrollbar().is_some_and(|(x, y, h)| m.0 >= x && m.0 < x + 6.0 && m.1 >= y && m.1 < y + h);
+        // the thumb shows (50 ms fade) while the mouse is over the results or they scroll
+        let shown = self.scrollbar().is_some() && (inside(pane) || self.scroll.vel.abs() > 0.01 || self.grab.is_some());
+        if shown != self.thumb_shown { self.thumb_shown = shown; self.thumb_a.go(if shown { 1.0 } else { 0.0 }, 50.0, now) }
         if self.more && !self.searching && self.scroll.pos >= self.scroll.max && !self.rows.is_empty() { self.page += 1; self.search(now, false) }
         let rw = Self::row_w(self.vw);
         let over_row = if in_pane { self.rows.iter().position(|r| { let y = 82.0 + row_y(r, now) - self.scroll.pos; m.0 >= 10.0 && m.0 < 10.0 + rw && m.1 >= y && m.1 < y + 28.0 }) } else { None };
@@ -368,7 +384,7 @@ impl Direct {
                 sounds.push("select-expand");
             } else if let Some(b) = (0..3).find(|&b| self.btn_hov[b].0) { self.press = Some((b, m)) }
             else if inside(check) { self.press = Some((3, m)) }
-            else if let Some(k) = over_row { self.release_on = Some(k) }
+            else if let Some(k) = over_row { self.release_on = Some((k, m)) }
         }
         if released != 0 {
             if let (Some((k, p)), Some((j, _))) = (self.drop_press.take(), self.drop) {
@@ -380,8 +396,9 @@ impl Direct {
                     self.search(now, true);
                 }
             }
-            if let (Some(k), true) = (self.release_on.take(), over_row.is_some()) {
-                if over_row == Some(k) {
+            // a row clicks on release over it within 10 units of the press (so a drag-scroll doesn't open it)
+            if let (Some((k, p)), true) = (self.release_on.take(), over_row.is_some()) {
+                if over_row == Some(k) && (m.0 - p.0).hypot(m.1 - p.1) < 10.0 {
                     sounds.push("click-short-confirm");
                     let map = self.rows[k].map.clone();
                     self.events.push(if self.responding == Some(map.set_id) { Event::Download(map) } else { Event::Respond(map) });
@@ -405,6 +422,61 @@ impl Direct {
         let cut = self.inputs.partition_point(|p| (p.t as f64) < now - 700.0);
         self.inputs.drain(..cut.saturating_sub(1));
         (sounds, action)
+    }
+
+    /// The scrollbar thumb (x, y, height) in virtual units while the results are taller than their 350 high area: 6 wide, 8 from
+    /// the area's right, height 350²/content − 4 (at least 14), moving over the area minus its height and 4.
+    fn scrollbar(&self) -> Option<(f32, f32, f32)> {
+        let content = self.scroll.max + 350.0;
+        if self.scroll.max <= 0.0 { return None }
+        let h = (350.0 / content * 350.0 - 4.0).max(14.0);
+        Some((self.vw - 124.0 - 8.0, 82.0 + 2.0 + self.scroll.pos / self.scroll.max * (350.0 - h - 4.0), h))
+    }
+
+    /// Drag-scrolling (left button). A press inside the results (`press_in`) can start one once the mouse leaves the press point:
+    /// on the thumb it drags the thumb, elsewhere in the results the content follows the mouse (past the ends at half strength). The
+    /// speed is the mouse's, smoothed; on release it carries on (less 0.95 per ms the mouse stood still beyond 66 ms). Dragging the
+    /// thumb measures the speed the content way, so a thumb drag flings the other way on release, as stable's does.
+    fn drag_scroll(&mut self, i: &In, buttons: i32, pressed: i32, m: (f32, f32), press_in: bool, dt: f32) {
+        if pressed & 1 != 0 { (self.press_at, self.clicked_in) = (Some(m), press_in) }
+        let thumb = self.scrollbar();
+        let sc = &mut self.scroll;
+        let on_thumb = thumb.is_some_and(|(x, y, h)| m.0 >= x && m.0 < x + 6.0 && m.1 >= y && m.1 < y + h);
+        if buttons & 1 == 0 {
+            if let Some(g) = self.grab.take() {
+                if !g.thumb { self.grab_last = None }
+                sc.vel *= 0.95f32.powf((self.grab_idle - 66.0).max(0.0));
+                self.grab_idle = 0.0;
+            }
+            (self.press_at, self.clicked_in, self.grab_checked) = (None, false, false);
+            return
+        }
+        if self.press_at.is_none_or(|p| p == m) || self.grab_checked || i.taken { return }
+        if self.grab.is_none() {
+            let in_pane = m.0 >= 0.0 && m.0 < self.vw - 124.0 && m.1 >= 82.0 && m.1 < 432.0;
+            if !self.clicked_in || (!on_thumb && !in_pane) { self.grab_checked = true; return }
+            let from = sc.pos + (sc.pos - sc.pos.clamp(0.0, sc.max));
+            (self.grab, self.grab_idle) = (Some(Grab { y0: m.1, from, thumb: on_thumb }), 0.0);
+        }
+        let Some(g) = &self.grab else { return };
+        self.clicked_in = false;
+        sc.decay = if sc.vel == 0.0 { 0.5 } else { -(0.996 - 0.002 / sc.vel.abs()).max(0.5) };
+        if let Some(last) = self.grab_last.filter(|_| dt > 0.0) {
+            self.grab_idle += dt;
+            let v = (last - m.1) / self.grab_idle;
+            if v != 0.0 {
+                let k = if v.signum() == -sc.vel.signum() || v.abs() > sc.vel.abs() { 0.9f32 } else { 0.95 }.powf(self.grab_idle);
+                self.grab_idle = 0.0;
+                sc.vel = sc.vel * k + (1.0 - k) * v;
+            }
+        }
+        self.grab_last = Some(m.1);
+        // (stable's thumb drag clamps fully, the content drag halfway)
+        let (t, clamp) = match thumb.filter(|_| g.thumb) {
+            Some((_, _, h)) => (g.from + (m.1 - g.y0) * sc.max / (350.0 - h - 4.0), 1.0),
+            None => (g.from + (g.y0 - m.1), 0.5),
+        };
+        sc.pos = t.clamp(0.0, sc.max) * clamp + t * (1.0 - clamp);
     }
 
     /// pSpriteText at stable `size`: pt = size·H/768, px = pt·4/3; shadowed unless `plain`.
@@ -499,6 +571,13 @@ impl Direct {
             }
             // a thumbnail is asked for 500 ms after the row appears
             if !gone && !self.rows[k].thumb_asked && now - self.rows[k].born >= 500.0 { self.rows[k].thumb_asked = true; self.events.push(Event::Thumb(map.set_id)) }
+        }
+        // the scrollbar thumb: white, YellowGreen while hovered
+        if let (Some((x, y, th)), a) = (self.scrollbar(), self.thumb_a.at(now)) {
+            if a > 0.0 {
+                let hov = self.thumb_hov;
+                cv.rect(x * r, y * r, (x + 6.0) * r, (y + th) * r, if hov { [154.0, 205.0, 50.0] } else { [255.0; 3] }, a, false);
+            }
         }
         cv.cmds.push(Cmd::Clip(None));
     }
@@ -629,6 +708,46 @@ mod tests {
         let mut esc = frame("", false);
         esc.escape = true;
         assert_eq!(d.update(700.0, &esc, (640, 480)).1, Action::Back);
+    }
+
+    #[test]
+    fn dragging_scrolls_the_results_and_the_thumb() {
+        let mut d = direct();
+        let at = |x: f32, y: f32, b: i32| In { mouse: (x, y), buttons: b, wheel: 0.0, typed: "", backspace: 0, enter: false, escape: false, taken: false, leaving: false };
+        d.update(0.0, &at(100.0, 200.0, 0), (640, 480));
+        let body: String = (0..20).map(|k| format!("\n{}", LINE.replace("|123|", &format!("|{}|", 1000 + k)))).collect();
+        d.response(10.0, Some(&format!("20{body}")));
+        d.update(16.0, &at(100.0, 200.0, 0), (640, 480));
+        // 20 rows: 630 high content, 280 to scroll; a thumb 350²/630 − 4 high at the area's right
+        assert_eq!(d.scroll.max, 280.0);
+        let (x, y, h) = d.scrollbar().unwrap();
+        assert_eq!((x, y), (640.0 - 132.0, 84.0));
+        assert!((h - (350.0 * 350.0 / 630.0 - 4.0)).abs() < 1e-3);
+        // pressing a row and pulling up 60 scrolls 60 (the drag starts at the first move); no click on release
+        d.update(32.0, &at(100.0, 200.0, 1), (640, 480));
+        d.update(48.0, &at(100.0, 190.0, 1), (640, 480));
+        d.update(64.0, &at(100.0, 130.0, 1), (640, 480));
+        assert_eq!(d.scroll.pos, 60.0);
+        d.update(80.0, &at(100.0, 130.0, 0), (640, 480));
+        assert!(d.take_events().iter().all(|e| !matches!(e, Event::Respond(_))));
+        // the release keeps the speed (pulled up = scrolling on), then it settles
+        for t in 0..200 { d.update(96.0 + t as f64 * 16.0, &at(100.0, 130.0, 0), (640, 480)); }
+        assert!(d.scroll.pos > 60.0 && d.scroll.pos <= 280.0);
+        // dragging the thumb to the bottom scrolls to the end, clamped
+        d.scroll = Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 280.0 };
+        let (x, y, _) = d.scrollbar().unwrap();
+        let t0 = 5000.0;
+        d.update(t0, &at(x + 3.0, y + 5.0, 0), (640, 480));
+        assert!(d.thumb_hov);
+        d.update(t0 + 16.0, &at(x + 3.0, y + 5.0, 1), (640, 480));
+        d.update(t0 + 32.0, &at(x + 3.0, y + 6.0, 1), (640, 480));
+        d.update(t0 + 48.0, &at(x + 3.0, y + 400.0, 1), (640, 480));
+        assert_eq!(d.scroll.pos, 280.0);
+        // a press outside the results never drags
+        d.update(t0 + 64.0, &at(100.0, 20.0, 0), (640, 480));
+        d.update(t0 + 80.0, &at(100.0, 20.0, 1), (640, 480));
+        d.update(t0 + 96.0, &at(100.0, 300.0, 1), (640, 480));
+        assert!(d.grab.is_none());
     }
 
     #[test]
