@@ -1,6 +1,6 @@
 //! The game files osmium needs from the user's own osu!(stable) install, copied into an `assets` folder next to the binary on the first
 //! launch and again whenever the install's files change: `osu!gameplay.dll` / `osu!ui.dll` as they are, plus the English table and the
-//! game's build read out of `osu!.exe` by the embedded helper `osmium-locdump` (written out next to them and run there), which runs the
+//! game's build read out of `osu!.exe` by the embedded helper `locdump` (written out next to them and run there), which runs the
 //! game's own code (on Windows with the .NET Framework 4 that osu! uses, elsewhere a .NET 8+ runtime: `DOTNET`, else `dotnet`). Nothing from the game is in the binary itself.
 use std::{env, fs, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering::Relaxed}, OnceLock}, time::UNIX_EPOCH};
 
@@ -82,17 +82,17 @@ fn make(inst: &Path, dir: &Path, src: &str) -> Result<(), String> {
 
 /// The helper's files, built by `build.rs`: on Windows a .NET Framework 4 exe, elsewhere a framework-dependent .NET app (its code and its runtime config).
 #[cfg(all(locdump, windows))]
-const HELPER: [(&str, &[u8]); 1] = [("osmium-locdump.exe", include_bytes!(concat!(env!("OUT_DIR"), "/locdump/osmium-locdump.exe")))];
+const HELPER: [(&str, &[u8]); 1] = [("locdump.exe", include_bytes!(concat!(env!("OUT_DIR"), "/locdump/locdump.exe")))];
 #[cfg(all(locdump, not(windows)))]
 const HELPER: [(&str, &[u8]); 2] = [
-    ("osmium-locdump.dll", include_bytes!(concat!(env!("OUT_DIR"), "/locdump/osmium-locdump.dll"))),
-    ("osmium-locdump.runtimeconfig.json", include_bytes!(concat!(env!("OUT_DIR"), "/locdump/osmium-locdump.runtimeconfig.json"))),
+    ("locdump.dll", include_bytes!(concat!(env!("OUT_DIR"), "/locdump/locdump.dll"))),
+    ("locdump.runtimeconfig.json", include_bytes!(concat!(env!("OUT_DIR"), "/locdump/locdump.runtimeconfig.json"))),
 ];
 #[cfg(not(locdump))]
 const HELPER: [(&str, &[u8]); 0] = [];
 
 fn fill(inst: &Path, tmp: &Path, src: &str) -> Result<(), String> {
-    if HELPER.is_empty() { return Err("this osmium was built without osmium-locdump (no .NET SDK at build time)".into()) }
+    if HELPER.is_empty() { return Err("this osmium was built without locdump (no .NET SDK at build time)".into()) }
     let hdir = tmp.join("locdump");
     fs::create_dir_all(&hdir).map_err(|e| format!("{}: {e}", hdir.display()))?;
     for (f, b) in HELPER { fs::write(hdir.join(f), b).map_err(|e| format!("{}: {e}", hdir.join(f).display()))?; }
@@ -103,8 +103,8 @@ fn fill(inst: &Path, tmp: &Path, src: &str) -> Result<(), String> {
     let ok = cmd.arg(inst.join("osu!.exe")).arg(tmp.join("en.txt")).arg(tmp.join("version.txt")).status();
     match ok {
         Ok(s) if s.success() => {}
-        Ok(s) => return Err(format!("osmium-locdump couldn't read osu!.exe ({s})")),
-        Err(e) if cfg!(windows) => return Err(format!("can't run osmium-locdump ({e}); it needs the .NET Framework 4 osu! uses")),
+        Ok(s) => return Err(format!("locdump couldn't read osu!.exe ({s})")),
+        Err(e) if cfg!(windows) => return Err(format!("can't run locdump ({e}); it needs the .NET Framework 4 osu! uses")),
         Err(e) => return Err(format!("can't run {} ({e}); osmium needs a .NET 8 or newer runtime once to read osu!.exe", Path::new(&dotnet).display())),
     }
     let _ = fs::remove_dir_all(&hdir);

@@ -1,6 +1,6 @@
 //! English UI strings (`OsuString` key -> text): the string "en" of `osu.Properties.Resources`, parsed as
 //! `Key=Value` lines. It sits in an embedded assembly in osu!.exe that changes with every
-//! build, so the game's own code reads it (`tools/osmium-locdump`) into the `assets` folder, see `local`.
+//! build, so the game's own code reads it (`tools/locdump`) into the `assets` folder, see `local`.
 use std::path::Path;
 
 /// English strings in table order (= `OsuString` enum order), from the user's osu!.exe.

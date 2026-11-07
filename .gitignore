@@ -3,9 +3,9 @@
 /research/
 /tools/*
 # the English-table helper osmium runs at runtime (loc.rs); its build output stays ignored
-!/tools/osmium-locdump/
-/tools/osmium-locdump/bin/
-/tools/osmium-locdump/obj/
+!/tools/locdump/
+/tools/locdump/bin/
+/tools/locdump/obj/
 /osu-screenshots/
 # never commit rendered frames or anything derived from the game's assets
 /out/

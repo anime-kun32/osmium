@@ -4,7 +4,7 @@ using System.Reflection;
 using System.Resources;
 using System.Runtime.CompilerServices;
 
-// osmium-locdump <osu!.exe> <out.txt> <version.txt>: let the game's own startup code read its English table (osu.Properties.Resources
+// locdump <osu!.exe> <out.txt> <version.txt>: let the game's own startup code read its English table (osu.Properties.Resources
 // "en") and write it out, and write the game's build ("<yyyymmdd>.<n>", then its int build number) found by reflection. Run at
 // build time by crates/osm-assets/build.rs, which bakes the results into osmium.
 var pe = File.ReadAllBytes(args[0]);
