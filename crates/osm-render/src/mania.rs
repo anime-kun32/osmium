@@ -578,6 +578,7 @@ impl crate::Scene {
             cv.cmds.push(Cmd::Sprite { img: f.img.clone(), cx: fw / 2.0, cy: 220.0 * ratio, w: fw, h: fh, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
         }
         self.mania_combo(&mut cv, m, &play, &lay, sp, t, ratio);
+        cv.hud = Some(cv.cmds.len());
         self.draw_hud(&mut cv, sp, t, w, h, &play.errors.iter().map(|&(a, b)| (a, b as f32)).collect::<Vec<_>>(), (play.windows.w300, play.windows.w100, play.windows.w50));
         cv
     }

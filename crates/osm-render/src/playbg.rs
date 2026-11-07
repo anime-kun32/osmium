@@ -102,12 +102,12 @@ impl PlayBg {
         let shift = |i: &mut usize, r: &std::ops::Range<usize>| if *i >= r.end { *i -= r.len() } else if *i > r.start { *i = r.start };
         let r = std::mem::replace(&mut cv.bursts, 0..0);
         shift(&mut cv.overlay, &r);
-        if let Some(c) = cv.cursor.as_mut() { shift(c, &r) }
+        for c in [cv.cursor.as_mut(), cv.hud.as_mut()].into_iter().flatten() { shift(c, &r) }
         // Cinema skips the Overlay layer (its draw override drops it)
         if let Some(b) = self.sb.as_mut().filter(|_| !self.cinema) {
             let over = b.layer(2, t, w, h, sb_dark);
             let at = cv.overlay.min(cv.cmds.len());
-            if let Some(c) = cv.cursor.as_mut().filter(|c| **c >= at) { *c += over.len() }
+            for c in [cv.cursor.as_mut(), cv.hud.as_mut()].into_iter().flatten().filter(|c| **c >= at) { *c += over.len() }
             cv.cmds.splice(at..at, over);
         }
         let mut under = vec![];
@@ -137,7 +137,7 @@ impl PlayBg {
         under.extend(bursts);
         if let Some(b) = self.sb.as_mut().filter(|_| !front) { under.extend(b.layer(1, t, w, h, sb_dark)) }
         if let Some(title) = self.title.as_ref().filter(|_| self.dark < 0.99) { under.extend(title.cmds(t, w, h, self.dark)) }
-        if let Some(c) = cv.cursor.as_mut() { *c += under.len() }
+        for c in [cv.cursor.as_mut(), cv.hud.as_mut()].into_iter().flatten() { *c += under.len() }
         cv.under = under.len();
         cv.cmds.splice(0..0, under);
     }

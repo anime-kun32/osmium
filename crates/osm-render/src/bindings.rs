@@ -34,6 +34,7 @@ pub const MANIA_FASTER: usize = 15;
 pub const MANIA_SLOWER: usize = 16;
 pub const PAUSE: usize = 18;
 pub const SKIP: usize = 19;
+pub const TOGGLE_SCOREBOARD: usize = 20;
 pub const QUICK_RETRY: usize = 23;
 pub const FRAME_LIMITER: usize = 25;
 pub const SCREENSHOT: usize = 28;

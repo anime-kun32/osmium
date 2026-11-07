@@ -15,7 +15,7 @@ mod view;
 use osm_render::window::{KeyCode as Key, MouseButton, Window};
 use osm_assets::{Resources, SkinLookup};
 use osm_beatmap::judge::{Input, Opts, Session};
-use osm_render::bindings::{MANIA_FASTER, MANIA_SLOWER, BOSS_KEY, DISABLE_MOUSE, FRAME_LIMITER, SCREENSHOT, OSM_LEFT, OSM_RIGHT, OSM_SMOKE, PAUSE, QUICK_RETRY, SKIP, VOLUME_DOWN, VOLUME_UP};
+use osm_render::bindings::{TOGGLE_SCOREBOARD, MANIA_FASTER, MANIA_SLOWER, BOSS_KEY, DISABLE_MOUSE, FRAME_LIMITER, SCREENSHOT, OSM_LEFT, OSM_RIGHT, OSM_SMOKE, PAUSE, QUICK_RETRY, SKIP, VOLUME_DOWN, VOLUME_UP};
 use osm_render::{menu, notification::{self, Notifications}, options::{self, Options}, volume::{self, Volume}, Scene};
 use std::{cell::RefCell, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
 
@@ -2408,6 +2408,22 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let skin = SkinLookup { beatmap_dir: (!vs.skin_off).then(|| folder.clone()), ..ctx.skin() };
         osm_render::replay_overlay::ReplayOverlay::new(&skin, ctx.builtin, (replaying || generated).then_some(name.as_str()), &title, mods & (AUTO | TARGET) != 0, now0)
     };
+    // the in-game leaderboard: the map's local scores in the play's mode (stable's local ranking; online scores need a login), shown
+    // with ScoreboardVisible or when watching, the toggle key's hint above it then
+    let mut board = {
+        let md5: String = std::fs::read(map_path).map(|b| osm_assets::osz2::md5(&b).iter().map(|x| format!("{x:02x}")).collect()).unwrap_or_default();
+        let saved: Vec<osm_render::scoreboard::Saved> = std::fs::read(ctx.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok())
+            .and_then(|(_, maps)| maps.into_iter().find(|m| m.0 == md5)).map(|(_, sc)| sc.into_iter().filter(|s| s.mode == if mania { 3 } else { 0 })
+            .map(|s| osm_render::scoreboard::Saved { name: s.player, score: s.score, max_combo: s.max_combo as i32 }).collect()).unwrap_or_default();
+        let o = ctx.opts.borrow();
+        let visible = replaying || generated || o.cfg.bool("ScoreboardVisible", true);
+        let player = if generated { "osu!".to_string() } else { o.cfg.str("Username").filter(|u| !u.trim().is_empty()).unwrap_or("Guest").to_string() };
+        let hint = visible.then(|| o.l("Player_ToggleScoreboard").replace("{0}", o.binds.key(TOGGLE_SCOREBOARD)));
+        let skin = SkinLookup { beatmap_dir: (!vs.skin_off).then(|| folder.clone()), ..ctx.skin() };
+        osm_render::scoreboard::Scoreboard::new(&skin, ctx.builtin, &player, saved, if mania { (0.0, 135.0) } else { (0.0, 205.0) }, visible, hint, now0, h as f32)
+    };
+    // the play's max combo so far and how many events it has looked at
+    let (mut max_combo, mut combo_seen) = (0, 0);
     let instant = ctx.retry_from_play.replace(false);
     // a quick retry / watching a failed play comes straight here (a screen change in stable): the centre message goes
     ctx.notice.borrow_mut().clear(now0);
@@ -2798,6 +2814,20 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if let Some(s) = skip.as_mut() { s.reopen(now) }
         }
         let skip_key = !taken.keys && win.is_xna_pressed(ctx.opts.borrow().binds.key(SKIP));
+        // ToggleScoreboard flips the leaderboard (once loaded, no transition running; not with Alt, and Shift + it is the interface toggle)
+        let (alt, shift) = (win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight), win.is_key_down(Key::ShiftLeft) || win.is_key_down(Key::ShiftRight));
+        let toggle = !taken.keys && !alt && !shift && loaded_at.is_some() && ctx.fade.get().1 == Fade::Idle && win.is_xna_pressed(ctx.opts.borrow().binds.key(TOGGLE_SCOREBOARD));
+        if let Some(b) = board.as_mut() {
+            if toggle {
+                let (shown, hidden) = { let o = ctx.opts.borrow(); (o.l("Player_ScoreBoardShowStatus2"), o.l("Player_ScoreBoardShowStatus")) };
+                b.toggle(break_mode, shown, hidden, now);
+                if !(replaying || generated) { ctx.opts.borrow_mut().cfg.set("ScoreboardVisible", if b.always_visible { "1" } else { "0" }.into()) }
+            }
+            let ev = session.events();
+            for e in &ev[combo_seen.min(ev.len())..] { max_combo = max_combo.max(e.combo) }
+            combo_seen = ev.len();
+            b.update(now, ev.last().map_or(0, |e| e.score), max_combo, break_mode, done, h as f32);
+        }
         // mania scroll speed: IncreaseSpeed / DecreaseSpeed (or Ctrl + Plus / Minus), until 5 s past the first note (any time when watching)
         if mania && !taken.keys && (t <= first_note + 5000 || replaying || generated) {
             let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
@@ -3071,6 +3101,13 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let waited = wait_for.and_then(|at| rx.recv_timeout(Duration::from_millis(1)).ok().map(|cv| (cv, at)));
         let drawn_for = waited.as_ref().map(|w| w.1);
         if let Some(mut cv) = waited.map(|w| w.0).into_iter().chain(rx.try_iter()).reduce(|mut a, mut b| { b.upload.append(&mut a.upload); b }) {
+            // the leaderboard, between the ruleset and the HUD
+            if let (Some(b), Some(at)) = (board.as_ref(), cv.hud.filter(|&i| i <= cv.cmds.len())) {
+                let mut layer = osm_render::draw::Canvas::new(cv.w, cv.h, 0);
+                b.draw(&mut layer, &play_sprites, now);
+                if let Some(c) = cv.cursor.as_mut().filter(|c| **c >= at) { *c += layer.cmds.len() }
+                cv.cmds.splice(at..at, layer.cmds);
+            }
             // after the fail / the end the playfield stops taking input, but stable's cursor still follows the mouse: swap in the live one (keeping the bloom pass).
             // Not when watching / Auto: replay mode drives the cursor from the frames the whole time (Auto's start at (256, 500) from −100000)
             if let (Some(c), true) = (cv.cursor, (done || !started) && auto.is_none()) {

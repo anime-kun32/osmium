@@ -26,7 +26,8 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
     tick_builtin: bool, /// the built-in `flashlightv2` overlay (Flashlight mod)
     flashlight: Option<Sp>, arrow: Sp, /// `reversearrow` is the built-in one (turns black on bright combo colours)
     arrow_builtin: bool, digits: Vec<Sp>, /// judgement frames (`hit300-N`, else `hit300`)
-    hits: Vec<(&'static str, Vec<Sp>)>, entry: Vec<(char, Sp)>, /// key-overlay label faces: Aller, Aller Light
+    hits: Vec<(&'static str, Vec<Sp>)>, /// the `scoreentry` font (digits, comma, dot, percent, x)
+    pub(crate) entry: Vec<(char, Sp)>, /// key-overlay label faces: Aller, Aller Light
     label_font: [Option<fontdue::Font>; 2], /// rendered key-overlay labels by (key, px bits)
     labels: std::sync::Mutex<std::collections::HashMap<(usize, u32), Option<Arc<Image>>>>, font: Vec<(char, Sp)>, /// health bar: bg, colour, [normal, HP < 100, HP < 40] knob, marker layout (else the old `scorebar-ki` one)
     bar: Option<(Sp, Vec<Sp>, [Option<Sp>; 3], bool)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, rate_arrow: Option<Sp>, mod_icons: Vec<(i32, Sp)>, lighting: Option<Sp>, pub(crate) star2: Option<Sp>,
@@ -96,7 +97,8 @@ impl Sprites {
             tick_builtin: skin.find("sliderscorepoint").is_some_and(|f| f.source == osm_assets::Source::Builtin),
             arrow_builtin: skin.find("reversearrow").is_some_and(|f| f.source == osm_assets::Source::Builtin),
             hits: ["hit0", "hit50", "hit100", "hit100k", "hit300", "hit300k", "hit300g"].iter().map(|&n| (n, frames(n, true))).filter(|h| !h.1.is_empty()).collect(),
-            entry: ('0'..='9').filter_map(|c| get(&format!("scoreentry-{c}")).map(|s| (c, s))).collect(),
+            entry: ('0'..='9').map(|c| (c, c.to_string())).chain([(',', "comma".into()), ('.', "dot".into()), ('%', "percent".into()), ('x', "x".into())])
+                .filter_map(|(c, n)| get(&format!("scoreentry-{n}")).map(|s| (c, s))).collect(),
             // key-overlay labels: the built-in Aller TTFs (stable's default text face: Light from 20 pt, regular below)
             label_font: ["Aller", "Aller_Lt"].map(|n| skin.builtin.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())),
             labels: Default::default(),
@@ -1099,6 +1101,7 @@ impl Scene {
         cv.overlay = playfield_end;
         // Flashlight: the ruleset's layer after the hit objects (the storyboard Overlay layer goes under it), under the HUD
         if let (Some(fl), Some(img)) = (&self.flashlight, &sp.flashlight) { fl.draw(&mut cv, img) }
+        cv.hud = Some(cv.cmds.len());
         // accuracy row y: below the score text's height (first glyph, x 0.625 x 0.96), +3 for new-style skins
         let acc_y = Self::acc_y(sp);
         // health bar: bg at (0,0), colour cropped to HP/200 of its width at (7.5,7.8), knob centred at x=(7.5+cropW/1.6), y=10.625
@@ -1268,6 +1271,7 @@ impl Scene {
             let cmds = std::mem::take(&mut cv.cmds);
             cv.cmds = cmds.into_iter().enumerate().filter(|(i, _)| keep.iter().any(|r| r.contains(i))).map(|(_, c)| c).collect();
             cv.overlay = cv.cmds.len();
+            cv.hud = Some(cv.cmds.len());
             cv.bursts = 0..0;
             let a = match (self.cursor_out, &self.clock) { (Some(t0), Some((_, now))) => (1.0 - (now - t0) / 300.0).clamp(0.0, 1.0) as f32, (Some(_), None) => 0.0, _ => 1.0 };
             // (no new trail pieces once it is invisible)

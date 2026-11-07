@@ -28,6 +28,7 @@ pub mod pause;
 pub mod playbg;
 pub mod ranking;
 pub mod screenshot;
+pub mod scoreboard;
 pub mod replay_overlay;
 pub mod select;
 pub mod skinned;

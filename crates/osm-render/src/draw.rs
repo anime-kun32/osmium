@@ -42,6 +42,8 @@ pub struct Canvas { pub w: usize, pub h: usize, /// 0x00RRGGBB
     pub overlay: usize,
     /// index of the first cursor command, so overlays drawn later can go underneath it
     pub cursor: Option<usize>,
+    /// where the Player's own layers start (after the ruleset, before the HUD): the in-game leaderboard goes here
+    pub hud: Option<usize>,
     /// commands below this index are the background layer (`playbg`); a screen fading out on top of it goes right after
     pub under: usize,
     /// the Player's combo-burst layer (kiai stars, cursor smoke, bursts): `playbg` moves it between the storyboard layers
@@ -52,7 +54,7 @@ pub struct Canvas { pub w: usize, pub h: usize, /// 0x00RRGGBB
     pub upload: Vec<Arc<Image>> }
 
 impl Canvas {
-    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![], overlay: 0, cursor: None, under: 0, bursts: 0..0, presses: None, upload: vec![] } }
+    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![], overlay: 0, cursor: None, hud: None, under: 0, bursts: 0..0, presses: None, upload: vec![] } }
 
     /// Axis-aligned rectangle (top-left x0, y0) of flat colour.
     pub fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, rgb: [f32; 3], alpha: f32, additive: bool) {
