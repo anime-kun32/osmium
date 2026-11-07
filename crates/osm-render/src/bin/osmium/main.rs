@@ -747,10 +747,11 @@ fn main() {
     // the data folder (Songs, Skins, cfg, dbs): `OSU_PATH` when set (e.g. a stable install), else osmium's own
     let inst = match std::env::var_os("OSU_PATH").filter(|v| !v.is_empty()).map(PathBuf::from).map_or_else(default_install, Ok) {
         Ok(d) => d,
-        Err(e) => return eprintln!("osmium: can't create the data folder: {e}\nusage: [OSU_PATH=<osu! folder>] osmium [--no-copy] [--regen] [map.osu | file] [w h]"),
+        Err(e) => fatal(&format!("can't create the data folder: {e}\nusage: [OSU_PATH=<osu! folder>] osmium [--no-copy] [--regen] [map.osu | file] [w h]")),
     };
     let inst = inst.as_path();
-    if let Err(e) = osm_assets::local::prepare() { return eprintln!("osmium: {e}") }
+    if let Err(e) = check_dependencies() { fatal(&e) }
+    if let Err(e) = osm_assets::local::prepare() { fatal(e) }
     osm_render::skinned::use_game_clock();
     let map = a.first().filter(|s| s.ends_with(".osu")).cloned();
     // any other file goes through the open-file handler, as a drop on the menu (stable: on the start-up argument, its mode replaces the intro)
@@ -785,7 +786,7 @@ fn main() {
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(UI_SOUNDS);
-    let mut win = Window::new("osu!", w, h, fullscreen, &builtin).expect("window");
+    let mut win = match Window::new("osu!", w, h, fullscreen, &builtin) { Ok(w) => w, Err(e) => fatal(&format!("can't open the game window: {e}")) };
     ctx.import_notices(&win, import_failures);
     if let Some(p) = &open { win.push_dropped(p.clone()) }
     // the end of stable's start-up: the import runs in the background, so song select normally opens directly
@@ -803,6 +804,28 @@ fn main() {
     if !ctx.seasonal.borrow().enabled(ctx.opts.borrow().cfg.str("SeasonalBackgrounds").unwrap_or("Sometimes")) { let _ = std::fs::remove_dir_all(ctx.inst.join("Data").join("bg")); }
     let saved = ctx.opts.borrow().save();
     if let Err(e) = saved { eprintln!("saving the cfg: {e}") }
+}
+
+/// Programs osmium runs that don't ship with it. (The .NET runtime that reads osu!.exe is checked by `local::prepare`, only when it's needed.)
+fn check_dependencies() -> Result<(), String> {
+    let ffmpeg = std::process::Command::new("ffmpeg").arg("-version").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    if ffmpeg.is_ok_and(|s| s.success()) { return Ok(()) }
+    let how = if cfg!(windows) { "winget install ffmpeg" } else if cfg!(target_os = "macos") { "brew install ffmpeg" } else { "your package manager, e.g. sudo dnf install ffmpeg / sudo apt install ffmpeg" };
+    Err(format!("ffmpeg wasn't found. osmium uses it to decode music, sounds and video.\nInstall it ({how}), make sure it's on PATH, then start osmium again."))
+}
+
+/// A start-up error: printed, and on Windows also shown in a message box (a double-clicked osmium's console closes when it exits).
+fn fatal(msg: &str) -> ! {
+    eprintln!("osmium: {msg}");
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" { fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32; }
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        // MB_ICONERROR
+        unsafe { MessageBoxW(std::ptr::null_mut(), wide(msg).as_ptr(), wide("osmium").as_ptr(), 0x10) };
+    }
+    std::process::exit(1)
 }
 
 /// UI / gameplay-effect sounds kept decoded in `Ctx::bank` (decoded again after a skin switch)
