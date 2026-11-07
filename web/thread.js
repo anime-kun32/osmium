@@ -8,7 +8,7 @@ const dec = new TextDecoder(), enc = new TextEncoder();
 function views() { if (!u8 || u8.buffer !== memory.buffer) { u8 = new Uint8Array(memory.buffer); dv = new DataView(memory.buffer) } }
 const str = (p, n) => { views(); return dec.decode(u8.slice(p, p + n)) };
 // control block layout (see osmium.js)
-const C = { RING_W: 0, RING_R: 1, NEXT_TID: 2, NEXT_AUDIO: 3, AUDIO_ON: 4, RATE: 8, LATENCY: 9, INFO: 16, RING: 512, RING_LEN: 4096 };
+const C = { RING_W: 0, RING_R: 1, NEXT_TID: 2, NEXT_AUDIO: 3, AUDIO_ON: 4, RATE: 8, LATENCY: 9, INFO: 16, RING: 512, RING_LEN: 4096, POS: 512 + 4096 * 4, POS_SLOTS: 4096 };
 
 class Exit { constructor(code) { this.code = code } }
 
@@ -21,45 +21,46 @@ function rpc(op, args) {
   return Atomics.load(flag, 1);
 }
 
-// ---- read-ahead: small reads (zip entries, line by line parsing) are answered from 256 KiB fetched at once, seeks inside it locally;
-// io.js's position for the descriptor is at the end of the fetched bytes until `settle` puts it where reading got to.
-// shortcut: writes through *another* descriptor of the same file aren't seen by bytes already fetched (the game never does that)
+// ---- read-ahead: small reads (zip entries, line by line parsing) are answered from 256 KiB fetched at once, seeks without asking.
+// A file's position lives in the control block's table, shared by every thread and io.js, so a file opened and partly read on one thread
+// carries on from the right place on another (`Music::open` probes on the caller, then decodes on a thread of its own); the bytes fetched
+// are kept by absolute offset. shortcut: writes through *another* descriptor of the same file aren't seen by bytes already fetched (the
+// game never does that)
 
 const AHEAD = 256 << 10;
-const fetched = new Map(); // fd -> { start, data, off }
-function settle(n) {
-  const b = fetched.get(n);
-  if (!b) return;
-  fetched.delete(n);
-  if (b.off < b.data.length) rpc('fd_set_pos', [n, b.start + b.off]);
-}
+const fetched = new Map(); // fd -> { start, data }
+/// the table index of the descriptor's position, −1 when it isn't shared (io.js then keeps it)
+function posSlot(n) { const s = C.POS + (n % C.POS_SLOTS) * 2; return ctlF[s] === n ? s + 1 : -1 }
 function readAhead(n, iov, len, nread) {
+  const ps = posSlot(n);
+  if (ps < 0) return rpc('fd_read', [n, iov, len, nread]);
   views();
   let want = 0;
   for (let i = 0; i < len; i++) want += dv.getUint32(iov + i * 8 + 4, true);
+  const pos = ctlF[ps];
   let b = fetched.get(n);
-  if (b && b.off >= b.data.length) { fetched.delete(n); b = null }
-  // big reads go straight into the module's memory
-  if (!b && want >= AHEAD / 4) return rpc('fd_read', [n, iov, len, nread]);
-  if (!b) {
-    const got = rpc('fd_read_ahead', [n, AHEAD]);
+  if (!b || pos < b.start || pos >= b.start + b.data.length) {
+    // big reads go straight into the module's memory (io.js moves the position)
+    if (want >= AHEAD / 4) return rpc('fd_read', [n, iov, len, nread]);
+    const got = rpc('fd_pread_ahead', [n, pos, AHEAD]);
     if (got < 0) return -got;
     if (got === 0) { views(); dv.setUint32(nread, 0, true); return 0 }
-    b = { start: new Float64Array(chan, 8, 1)[0], data: new Uint8Array(chan, 16, got).slice(), off: 0 };
+    b = { start: pos, data: new Uint8Array(chan, 16, got).slice() };
     fetched.set(n, b);
   }
   views();
-  let total = 0;
-  for (let i = 0; i < len && b.off < b.data.length; i++) {
-    const p = dv.getUint32(iov + i * 8, true), k = Math.min(dv.getUint32(iov + i * 8 + 4, true), b.data.length - b.off);
-    u8.set(b.data.subarray(b.off, b.off + k), p);
-    b.off += k; total += k;
+  let total = 0, off = pos - b.start;
+  for (let i = 0; i < len && off < b.data.length; i++) {
+    const p = dv.getUint32(iov + i * 8, true), k = Math.min(dv.getUint32(iov + i * 8 + 4, true), b.data.length - off);
+    u8.set(b.data.subarray(off, off + k), p);
+    off += k; total += k;
   }
+  ctlF[ps] = pos + total;
   dv.setUint32(nread, total, true);
   return 0;
 }
-/// the descriptor's own calls, its read-ahead settled first
-const settled = names => Object.fromEntries(names.map(n => [n, (fd, ...a) => { settle(fd); return rpc(n, [fd, ...a]) }]));
+/// calls that change the file: what this thread fetched of it is dropped
+const changing = names => Object.fromEntries(names.map(n => [n, (fd, ...a) => { fetched.delete(fd); return rpc(n, [fd, ...a]) }]));
 
 // ---- WASI
 
@@ -84,19 +85,19 @@ let args = [], env = [];
 const wasi = {
   ...forward(['fd_filestat_get', 'fd_readdir', 'path_create_directory', 'path_filestat_get', 'path_filestat_set_times',
     'path_link', 'path_open', 'path_readlink', 'path_remove_directory', 'path_rename', 'path_symlink', 'path_unlink_file']),
-  ...settled(['fd_advise', 'fd_allocate', 'fd_datasync', 'fd_filestat_set_size', 'fd_filestat_set_times', 'fd_pread', 'fd_pwrite', 'fd_sync', 'fd_fdstat_set_flags']),
-  fd_renumber(from, to) { settle(from); settle(to); return rpc('fd_renumber', [from, to]) },
+  ...forward(['fd_advise', 'fd_datasync', 'fd_filestat_set_times', 'fd_pread', 'fd_sync', 'fd_fdstat_set_flags']),
+  ...changing(['fd_allocate', 'fd_filestat_set_size', 'fd_pwrite']),
+  fd_renumber(from, to) { fetched.delete(from); fetched.delete(to); return rpc('fd_renumber', [from, to]) },
   fd_seek(n, off, whence, out) {
-    // inside the fetched bytes: no call
-    const b = fetched.get(n);
-    if (b && whence !== 2) {
-      const pos = (whence === 0 ? 0 : b.start + b.off) + Number(off);
-      if (pos >= b.start && pos <= b.start + b.data.length) { b.off = pos - b.start; views(); dv.setBigUint64(out, BigInt(pos), true); return 0 }
-    }
-    settle(n);
-    return rpc('fd_seek', [n, off, whence, out]);
+    // from the start or from here: the shared position moves without a call (from the end needs the size: io.js)
+    const ps = posSlot(n);
+    if (ps < 0 || whence === 2) return rpc('fd_seek', [n, off, whence, out]);
+    const pos = (whence === 0 ? 0 : ctlF[ps]) + Number(off);
+    if (pos < 0) return 28;
+    ctlF[ps] = pos;
+    views(); dv.setBigUint64(out, BigInt(pos), true); return 0;
   },
-  fd_tell(n, out) { const b = fetched.get(n); if (b) { views(); dv.setBigUint64(out, BigInt(b.start + b.off), true); return 0 } return rpc('fd_tell', [n, out]) },
+  fd_tell(n, out) { const ps = posSlot(n); if (ps < 0) return rpc('fd_tell', [n, out]); views(); dv.setBigUint64(out, BigInt(ctlF[ps]), true); return 0 },
   args_get: (p, b) => strings(args, p, b), args_sizes_get: (c, s) => sizes(args, c, s),
   environ_get: (p, b) => strings(env, p, b), environ_sizes_get: (c, s) => sizes(env, c, s),
   clock_res_get(_id, out) { views(); dv.setBigUint64(out, 1000n, true); return 0 },
@@ -110,7 +111,7 @@ const wasi = {
   fd_prestat_dir_name(n, p, len) { if (n !== 3) return 8; views(); u8[p] = 47; return 0 },
   fd_read(n, iov, len, nread) { if (n >= 3) return readAhead(n, iov, len, nread); views(); dv.setUint32(nread, 0, true); return 0 },
   fd_write(n, iov, len, nwritten) {
-    if (n >= 3) { settle(n); return rpc('fd_write', [n, iov, len, nwritten]) }
+    if (n >= 3) { fetched.delete(n); return rpc('fd_write', [n, iov, len, nwritten]) }
     views();
     let total = 0;
     for (let i = 0; i < len; i++) { const p = dv.getUint32(iov + i * 8, true), k = dv.getUint32(iov + i * 8 + 4, true); print(n === 1 ? 1 : 2, str(p, k)); total += k }
@@ -309,7 +310,7 @@ async function run(t, arg) {
     else { for (const fd of [1, 2]) if (lines[fd]) print(fd, '\n'); self.postMessage({ type: 'crash', tid, error: String(e && e.stack || e) }); return }
   }
   for (const fd of [1, 2]) if (lines[fd]) print(fd, '\n');
-  // the next thread this worker runs starts with no read-ahead of this one's (descriptor numbers are reused)
-  for (const fd of [...fetched.keys()]) settle(fd);
+  // what this thread fetched isn't the next one's (positions are shared, so nothing has to be handed back)
+  fetched.clear();
   self.postMessage({ type: tid === 0 || code !== 0 ? 'exit' : 'done', tid, code });
 }

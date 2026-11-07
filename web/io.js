@@ -170,6 +170,20 @@ function where(ps) {
 
 const fds = new Map([[3, { path: [], dir: true }]]);
 let nextFd = 4;
+// File positions are shared with the threads (thread.js reads ahead and seeks without asking): slot `fd % POS_SLOTS` of the control
+// block holds [fd, position] (fd numbers are never reused); a descriptor whose slot is taken keeps its position here only
+const POS = 512 + 4096 * 4, POS_SLOTS = 4096;
+let ctlF = null;
+function descriptor(fields) {
+  const num = nextFd++;
+  const s = POS + (num % POS_SLOTS) * 2;
+  const slot = ctlF[s] === 0 ? s : -1;
+  if (slot >= 0) { ctlF[slot] = num; ctlF[slot + 1] = 0 }
+  return [num, { ...fields, slot, _pos: 0,
+    get pos() { return this.slot >= 0 ? ctlF[this.slot + 1] : this._pos },
+    set pos(v) { if (this.slot >= 0) ctlF[this.slot + 1] = v; else this._pos = v } }];
+}
+function unshare(d) { if (d.slot >= 0) { d._pos = ctlF[d.slot + 1]; ctlF[d.slot] = 0; d.slot = -1 } }
 function fd(n) { const d = fds.get(n); if (!d) fail(E.BADF); return d }
 function resolve(dirfd, p, n) { const d = fd(dirfd); if (!d.dir) fail(E.NOTDIR); return parts(join(d.path) + '/' + str(p, n)) }
 
@@ -219,7 +233,7 @@ async function removeTree(fs, ps, st) {
 }
 
 const wasi = {
-  async fd_close(n) { const d = fd(n); if (n === 3) fail(E.BADF); fds.delete(n); if (d.file) await release(d.file); return 0 },
+  async fd_close(n) { const d = fd(n); if (n === 3) fail(E.BADF); fds.delete(n); unshare(d); if (d.file) await release(d.file); return 0 },
   async fd_fdstat_get(n, buf) {
     const d = fd(n); views();
     u8.fill(0, buf, buf + 24);
@@ -273,7 +287,13 @@ const wasi = {
     }
     out32(used, at); return 0;
   },
-  async fd_renumber(from, to) { const d = fd(from); const old = fds.get(to); if (old && old.file) await release(old.file); fds.set(to, d); fds.delete(from); return 0 },
+  async fd_renumber(from, to) {
+    const d = fd(from), old = fds.get(to);
+    if (old) { unshare(old); if (old.file) await release(old.file) }
+    // the shared slot belongs to the old number
+    unshare(d);
+    fds.set(to, d); fds.delete(from); return 0;
+  },
   async path_open(dirfd, _lookup, p, n, oflags, rights, _inherit, fdflags, out) {
     const ps = resolve(dirfd, p, n);
     const [fs, inner] = where(ps);
@@ -283,18 +303,18 @@ const wasi = {
     if (!h && !(oflags & O.CREAT)) fail(E.NOENT);
     if ((oflags & O.DIRECTORY) && h && !isDir) fail(E.NOTDIR);
     const write = (BigInt(rights) & RIGHT_WRITE) !== 0n;
-    let d;
+    let fields;
     if (isDir) {
       if (write && !(oflags & O.DIRECTORY)) fail(E.ISDIR);
-      d = { path: ps, fs, inner, dir: true };
+      fields = { path: ps, fs, inner, dir: true };
     } else {
       if (!h) h = await fs.create(inner, false);
       if (write && !fs.writable) fail(E.ROFS);
       const f = await fs.open(inner, h);
-      d = { path: ps, fs, inner, dir: false, file: f, pos: 0, append: !!(fdflags & FD_APPEND) };
+      fields = { path: ps, fs, inner, dir: false, file: f, append: !!(fdflags & FD_APPEND) };
       if (oflags & O.TRUNC) await f.truncate(0);
     }
-    const num = nextFd++;
+    const [num, d] = descriptor(fields);
     fds.set(num, d); out32(out, num); return 0;
   },
   async path_filestat_get(dirfd, _flags, p, n, buf) {
@@ -402,18 +422,14 @@ const http = {
 // ---- read-ahead for the threads (thread.js): big reads in place of many small ones (each call is a round trip between workers)
 
 const ahead = {
-  /// up to `cap` bytes at the descriptor's position into the caller's channel (after its header, with the position they start at); the
-  /// position moves past them
-  async fd_read_ahead(chan, n, cap) {
+  /// up to `cap` bytes at `at` into the caller's channel (after its 16-byte header); the descriptor's position doesn't move (the thread
+  /// moves it in the shared table as it uses the bytes)
+  async fd_pread_ahead(chan, n, at, cap) {
     const d = file(n);
-    const b = await d.file.readBytes(d.pos, Math.max(0, Math.min(cap, d.file.size() - d.pos)));
-    new Float64Array(chan, 8, 1)[0] = d.pos;
+    const b = await d.file.readBytes(at, Math.max(0, Math.min(cap, d.file.size() - at)));
     new Uint8Array(chan, 16, b.length).set(b);
-    d.pos += b.length;
     return b.length;
   },
-  /// where the thread's reading really got to
-  async fd_set_pos(_chan, n, pos) { file(n).pos = pos; return 0 },
 };
 
 // ---- requests
@@ -463,6 +479,7 @@ async function clear(fs, ps) { for (const e of await fs.list(ps).catch(() => [])
 self.onmessage = async ({ data: m }) => {
   if (m.type === 'init') {
     memory = m.memory;
+    ctlF = new Float64Array(m.ctl);
     opfs = new HandleFs(await navigator.storage.getDirectory(), true, true);
     mount('/', opfs);
     for (const d of ['tmp', 'data', 'home']) await opfs.dir([d], true);

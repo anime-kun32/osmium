@@ -9,10 +9,11 @@ const status = t => { $('status').textContent = t };
 const log = t => { $('log').textContent += t + '\n' };
 
 // control block shared with every thread (layout mirrored in thread.js): [0] input ring write, [1] read (events), [2] last thread id,
-// [3] last audio ring id, [4] audio on; f64 [8] audio rate, [9] latency ms; f64 [16..26] window info; f64 [512..] the ring, 4 per event
-const C = { RING_W: 0, RING_R: 1, NEXT_TID: 2, NEXT_AUDIO: 3, AUDIO_ON: 4, RATE: 8, LATENCY: 9, INFO: 16, RING: 512, RING_LEN: 4096 };
+// [3] last audio ring id, [4] audio on; f64 [8] audio rate, [9] latency ms; f64 [16..26] window info; f64 [512..] the ring, 4 per event;
+// then the open files' positions (io.js / thread.js), [fd, position] per slot
+const C = { RING_W: 0, RING_R: 1, NEXT_TID: 2, NEXT_AUDIO: 3, AUDIO_ON: 4, RATE: 8, LATENCY: 9, INFO: 16, RING: 512, RING_LEN: 4096, POS: 512 + 4096 * 4, POS_SLOTS: 4096 };
 const EV = { KEY_DOWN: 1, KEY_UP: 2, TEXT: 3, MOVE: 4, BUTTON_DOWN: 5, BUTTON_UP: 6, WHEEL: 7, FOCUS: 8, INSIDE: 9, RESIZE: 10, DROP: 11, HIDDEN: 12, FULLSCREEN: 13 };
-const ctl = new SharedArrayBuffer((C.RING + C.RING_LEN * 4) * 8);
+const ctl = new SharedArrayBuffer((C.POS + C.POS_SLOTS * 2) * 8);
 const ctlI = new Int32Array(ctl), ctlF = new Float64Array(ctl);
 
 function send(kind, a = 0, b = 0, c = 0) {
@@ -255,7 +256,7 @@ async function main() {
   memory = makeMemory();
   io = new Worker('io.js');
   const ioMessage = new Promise(ok => { io.onmessage = ({ data }) => ok(data) });
-  io.postMessage({ type: 'init', memory });
+  io.postMessage({ type: 'init', memory, ctl });
   const [, ready] = await Promise.all([WebAssembly.compileStreaming(fetch('osmium.wasm')).then(m => { module = m }), ioMessage]);
   if (ready.error) { status(ready.error); return }
   let mountReply = null;
