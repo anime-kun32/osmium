@@ -19,6 +19,12 @@ use osm_render::bindings::{MANIA_FASTER, MANIA_SLOWER, BOSS_KEY, DISABLE_MOUSE, 
 use osm_render::{menu, notification::{self, Notifications}, options::{self, Options}, volume::{self, Volume}, Scene};
 use std::{cell::RefCell, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
 
+/// stable's `UseHighResolutionSprites`: the `@2x` art for windows at least 800 px high (or cfg HighResolution), never with cfg LowResolution
+/// or a GPU limited to 2048 px textures
+fn use_hires(height: usize, cfg: &options::Cfg, max_texture: i32) -> bool {
+    (height >= 800 || cfg.bool("HighResolution", false)) && !cfg.bool("LowResolution", false) && max_texture > 2048
+}
+
 /// `vol`: the volume overlay, on the `t0` clock (shared by every screen so its timers survive screen changes)
 /// `skin_dir`: the cfg's `Skin` folder (`None` = Default); `sample_dir`: the same when `SkinSamples` is on; both change with `reskin`
 struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites: RefCell<Arc<osm_render::skinned::Sprites>>, skin_dir: RefCell<Option<PathBuf>>, sample_dir: RefCell<Option<PathBuf>>,
@@ -53,6 +59,11 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// cfg `Fullscreen` as last applied to the window (a command-line size stays independent: only a cfg *change* applies); `resizing`: the
     /// transition `present` runs to apply a change is in progress
     fullscreen: std::cell::Cell<bool>, resizing: std::cell::Cell<bool>,
+    /// `use_hires` for the window's current height; `hires_applied`: the value the loaded sprites use (`reskin` reloads on a change, like
+    /// stable's texture reload on a resize); `max_texture`: GL_MAX_TEXTURE_SIZE
+    hires: std::cell::Cell<bool>, hires_applied: std::cell::Cell<bool>, max_texture: i32,
+    /// in play: the Player's bloom update runs this frame (loaded, not paused, no fade-out), so it decides over a screen fade's pass
+    player_bloom: std::cell::Cell<bool>,
     /// screen transition: black overlay level 0..140 (100 = opaque), state, ms of the last `present`
     fade: std::cell::Cell<(f64, Fade, f64)>,
     /// music level 10..100: dips while fading out, recovers after; the fade-out leaves gameplay
@@ -195,9 +206,7 @@ impl Ctx<'_> {
     fn faded(&self) -> bool { self.fade.get().1 == Fade::Done }
     fn fading_out(&self) -> bool { matches!(self.fade.get().1, Fade::Out | Fade::Done) }
 
-    // shortcut: always the `@2x` sprites; stable uses them only for windows >= 800 px high (or cfg HighResolution, not LowResolution) and
-    // reloads the skin when that flips — needs a sprite reload on resize, do that with the next resize work
-    fn skin(&self) -> SkinLookup<'_> { SkinLookup { beatmap_dir: None, skin_dir: self.skin_dir.borrow().clone(), builtin: self.builtin, hires: true } }
+    fn skin(&self) -> SkinLookup<'_> { SkinLookup { beatmap_dir: None, skin_dir: self.skin_dir.borrow().clone(), builtin: self.builtin, hires: self.hires_applied.get() } }
     fn sprites(&self) -> Arc<osm_render::skinned::Sprites> { self.sprites.borrow().clone() }
 
     /// Options > Skin / "Use skin's sound samples" changed (reloads the skin in place): reload the gameplay sprites, the
@@ -207,8 +216,9 @@ impl Ctx<'_> {
         let (dir, samples) = { let o = self.opts.borrow(); (skin_dir(self.inst, &o.cfg), o.cfg.bool("SkinSamples", true)) };
         let sample_dir = dir.clone().filter(|_| samples);
         if *self.sample_dir.borrow() != sample_dir { self.bank.set_skin_dir(sample_dir.as_deref()); self.bank.preload(UI_SOUNDS); *self.sample_dir.borrow_mut() = sample_dir }
-        if *self.skin_dir.borrow() == dir { return false }
+        if *self.skin_dir.borrow() == dir && self.hires_applied.get() == self.hires.get() { return false }
         *self.skin_dir.borrow_mut() = dir;
+        self.hires_applied.set(self.hires.get());
         if let Some(sp) = osm_render::skinned::Sprites::load(&self.skin()) { *self.sprites.borrow_mut() = Arc::new(sp) }
         self.opts.borrow_mut().reskin(&self.skin());
         true
@@ -551,6 +561,8 @@ impl Ctx<'_> {
 
     fn present(&self, win: &mut Window, mut cv: osm_render::draw::Canvas) {
         self.active.set(win.focused());
+        let h = win.get_size().1;
+        if h > 0 && !win.minimized() { self.hires.set(use_hires(h, &self.opts.borrow().cfg, self.max_texture)) }
         self.frames.set(self.frames.get() + 1);
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         // global binding: DisableMouseButtons, F10 by default
@@ -679,12 +691,14 @@ impl Ctx<'_> {
         if st == Fade::Done && self.resizing.replace(false) { (v, st) = (140.0, Fade::In) }
         self.fade.set((v, st, now));
         if v > 0.0 { cv.rect(0.0, 0.0, cv.w as f32, cv.h as f32, [0.0; 3], (v.min(100.0) / 100.0) as f32, false) }
-        // with Shaders, a fade in progress also blurs the frame (the bloom renderer at 0.004, alpha = the level; it takes over the
-        // renderer's settings for that frame)
-        if (st != Fade::Idle || v > 0.0) && self.opts.borrow().cfg.bool("Shaders", false) {
+        // with Shaders, a fade in progress also blurs the frame (the bloom renderer at 0.004, alpha = the level, also left in the shared
+        // alpha); it takes over the renderer's settings for that frame, unless a running Player decided after it (`player_bloom`)
+        if (st != Fade::Idle || v > 0.0) && self.opts.borrow().cfg.bool("Shaders", false) && !self.player_bloom.get() {
             cv.cmds.retain(|c| !matches!(c, osm_render::draw::Cmd::Bloom { .. }));
             self.bloom.take();
-            cv.cmds.push(osm_render::draw::Cmd::Bloom { mag: 0.004, alpha: (v.clamp(0.0, 100.0) / 100.0) as f32, redtint: 0.0, additive: false });
+            let alpha = (v.clamp(0.0, 100.0) / 100.0) as f32;
+            BLOOM_ALPHA.store(alpha.to_bits(), Relaxed);
+            cv.cmds.push(osm_render::draw::Cmd::Bloom { mag: 0.004, alpha, redtint: 0.0, additive: false });
         }
         if let Some((mag, alpha)) = self.bloom.take() { cv.cmds.push(osm_render::draw::Cmd::Bloom { mag, alpha, redtint: 0.0, additive: true }) }
         match shot {
@@ -775,16 +789,20 @@ fn main() {
     let cfg = options::Cfg::load(inst);
     let skin_dir = skin_dir(inst, &cfg);
     let sample_dir = skin_dir.clone().filter(|_| cfg.bool("SkinSamples", true));
-    let skin = SkinLookup { beatmap_dir: None, skin_dir: skin_dir.clone(), builtin: &builtin, hires: true };
+    // cfg `Fullscreen` (stable's default: on) unless a size is given on the command line; windowed size = cfg Width/Height (9999 = unset)
+    let cfg_size = |k: &str| cfg.str(k).and_then(|v| v.parse::<usize>().ok()).filter(|&v| v < 9999);
+    let fullscreen = nums.is_empty() && cfg.bool("Fullscreen", true);
+    let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
+    // the window first: the sprite resolution depends on its height
+    let mut win = match Window::new("osu!", w, h, fullscreen, &builtin) { Ok(w) => w, Err(e) => fatal(&format!("can't open the game window: {e}")) };
+    let max_texture = win.max_texture_size();
+    let hires = use_hires(if fullscreen { win.monitor_height().unwrap_or(h) } else { h }, &cfg, max_texture);
+    let skin = SkinLookup { beatmap_dir: None, skin_dir: skin_dir.clone(), builtin: &builtin, hires };
     let vol = Volume::new(&skin, &builtin);
     let opts = Options::new(inst, &skin, &builtin);
     let opts_sort = opts.cfg.str("TreeSortMode2").unwrap_or("Title").to_string();
     load_volumes(&opts.cfg);
-    // cfg `Fullscreen` (stable's default: on) unless a size is given on the command line; windowed size = cfg Width/Height (9999 = unset)
-    let cfg_size = |k: &str| opts.cfg.str(k).and_then(|v| v.parse::<usize>().ok()).filter(|&v| v < 9999);
-    let fullscreen = nums.is_empty() && opts.cfg.bool("Fullscreen", true);
-    let (w, h) = (nums.first().copied().or(cfg_size("Width")).unwrap_or(1280), nums.get(1).copied().or(cfg_size("Height")).unwrap_or(720));
-    let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), opts: RefCell::new(opts),
+    let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), hires: std::cell::Cell::new(hires), hires_applied: std::cell::Cell::new(hires), max_texture, player_bloom: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
@@ -794,7 +812,6 @@ fn main() {
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     ctx.bank.preload(UI_SOUNDS);
-    let mut win = match Window::new("osu!", w, h, fullscreen, &builtin) { Ok(w) => w, Err(e) => fatal(&format!("can't open the game window: {e}")) };
     ctx.import_notices(&win, import_failures);
     if let Some(p) = &open { win.push_dropped(p.clone()) }
     // the end of stable's start-up: the import runs in the background, so song select normally opens directly
@@ -1959,7 +1976,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
 
     // render thread: always draws the latest snapshot it was handed
     // (results, song time, fail-animation ticks, bloom renderer on, layer alphas, game clock + wall ms)
-    let slot: Arc<Mutex<Option<(osm_beatmap::judge::Judged, i32, f32, bool, (f32, f32), (osm_render::skinned::GameClock, f64), Option<osm_render::flashlight::Flashlight>, Option<f32>)>>> = Arc::default();
+    let slot: Arc<Mutex<Option<(osm_beatmap::judge::Judged, i32, f32, bool, (f32, f32), (osm_render::skinned::GameClock, f64), Option<osm_render::flashlight::Flashlight>, Option<f32>, Option<(f32, bool)>)>>> = Arc::default();
     let (tx, rx) = mpsc::channel::<osm_render::draw::Canvas>();
     // current window size, read by the render thread (resizing re-renders at the new size instead of stretching)
     let size = Arc::new((AtomicUsize::new(w), AtomicUsize::new(h)));
@@ -1971,8 +1988,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // during the Player's load (the song waits for it), then swapped in on both threads
     let map_has_images = std::fs::read_dir(&folder).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("png")));
     let load_map_sprites = || {
-        let (skin_dir, builtin, folder, skin_cursor) = (ctx.skin_dir.borrow().clone(), ctx.builtin, folder.clone(), ctx.opts.borrow().cfg.bool("UseSkinCursor", false));
-        std::thread::spawn(move || osm_render::skinned::Sprites::load_with(&SkinLookup { beatmap_dir: Some(folder), skin_dir, builtin, hires: true }, skin_cursor).map(Arc::new))
+        let (skin_dir, builtin, folder, skin_cursor, hires) = (ctx.skin_dir.borrow().clone(), ctx.builtin, folder.clone(), ctx.opts.borrow().cfg.bool("UseSkinCursor", false), ctx.hires_applied.get());
+        std::thread::spawn(move || osm_render::skinned::Sprites::load_with(&SkinLookup { beatmap_dir: Some(folder), skin_dir, builtin, hires }, skin_cursor).map(Arc::new))
     };
     let mut map_sprites_load = (!vs.skin_off && map_has_images).then(load_map_sprites);
     // beatmap skin elements in use (Visual Settings can flip it before the start), read by the render thread
@@ -2023,8 +2040,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let renderer = std::thread::spawn(move || {
         let mut scene = scene;
         let mut sprites = sprites;
-        // the bloom pass ran last frame; the shared alpha when failing started
-        let (mut bloom_extra, mut fail_alpha_from) = (false, None::<f32>);
+        // the shared alpha when failing started
+        let mut fail_alpha_from = None::<f32>;
         // the storyboard's textures go up with the next frame, while the Player still loads (the clock starts only once it is ready)
         let mut upload = false;
         // decoded here, off the input thread (the screen is still fading in)
@@ -2051,7 +2068,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if let Ok(sp) = sprites_rx.try_recv() { sprites = sp }
             scene.beatmap_skin = skin_on_r.load(Relaxed);
             scene.mouse_lamps = mouse_lamps_r.load(Relaxed);
-            let Some((j, t, fail, bloom, layers, clock, fl, knob)) = slot_r.lock().unwrap().take() else { std::thread::park_timeout(Duration::from_millis(1)); continue };
+            let Some((j, t, fail, bloom, layers, clock, fl, knob, fade)) = slot_r.lock().unwrap().take() else { std::thread::park_timeout(Duration::from_millis(1)); continue };
             if let Ok(nb) = reload_rx.try_recv() { scene.reload_map(&nb) }
             scene.update(j);
             if let Some(m) = scene.mania.as_mut() { m.relative_speed = f64::from_bits(relative_speed_r.load(Relaxed)) }
@@ -2081,26 +2098,29 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // - real HP < 40 (not NoFail / Relax / Autopilot): the frame again through the bloom shader, red + (40 − shown HP) / 160, alpha 1;
             //   while failing the blur widens with the dropping frequency (0.006 · (initial − freq) / initial, initial = the file's rate) and
             //   the alpha climbs 0.01 per 60 Hz frame from wherever the last effect left it
-            // - else a spinner as the current object, on frames after one without the pass (so every other frame): additive, 0.008,
+            // - else a spinner as the current object, unless a screen fade set the pass this frame: additive, 0.008,
             //   alpha min(0.5, (rotations − required + 1) / (0.6 · required))
             // - else the combo-burst flash: additive, alpha 0.2 of it
-            let mut a = f32::from_bits(BLOOM_ALPHA.load(Relaxed));
-            let was_extra = std::mem::replace(&mut bloom_extra, false);
-            if bloom && scene.hp_at(t) < 40.0 && mods & (1 | 128 | 8192) == 0 {
-                bloom_extra = true;
+            // - else no pass, which also cancels a screen fade's
+            // `fade` (alpha, transition idle): the screen fade's pass, set earlier in the same update (it writes the shared alpha); the
+            // low-HP case needs the transition idle. Failing under a fade: stable's 60 Hz ticks re-set the fail pass, every other update
+            // keeps the fade's (0.004, its alpha) with the last red tint; drawn as the latter, the climb continuing from the fade's alpha.
+            let mut a = fade.map_or(f32::from_bits(BLOOM_ALPHA.load(Relaxed)), |f| f.0);
+            if bloom && scene.hp_at(t) < 40.0 && mods & (1 | 128 | 8192) == 0 && fade.is_none_or(|f| f.1) {
                 let red = ((40.0 - scene.judged().hp_display_at(t)) / 160.0).max(0.0) as f32;
-                let mag = if fail > 0.0 {
+                let mag = if fail > 0.0 && fade.is_some() {
+                    fail_alpha_from = Some(a - 0.01 * fail.floor());
+                    0.004
+                } else if fail > 0.0 {
                     let from = *fail_alpha_from.get_or_insert(a);
                     a = (from + 0.01 * fail.floor()).min(1.0);
                     0.006 * 300.0 * fail.floor() / f32::from_bits(music_hz_r.load(Relaxed))
                 } else { a = 1.0; 0.0001 };
                 cv.cmds.push(osm_render::draw::Cmd::Bloom { mag, alpha: a, redtint: red, additive: false });
-            } else if let Some((rot, req)) = scene.spinning_at(t).filter(|_| bloom && !was_extra) {
-                bloom_extra = true;
+            } else if let Some((rot, req)) = scene.spinning_at(t).filter(|_| bloom && fade.is_none()) {
                 a = ((rot.abs() - req + 1) as f32 / (req as f32 * 0.6)).clamp(0.0, 0.5);
                 cv.cmds.push(osm_render::draw::Cmd::Bloom { mag: 0.008, alpha: a, redtint: 0.0, additive: true });
             } else if bloom && flash > 0.0 {
-                bloom_extra = true;
                 a = flash * 0.2;
                 cv.cmds.push(osm_render::draw::Cmd::Bloom { mag: 0.0001, alpha: a, redtint: 0.0, additive: true });
             }
@@ -2381,6 +2401,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             }
         }
         if samples_load.as_ref().is_some_and(|h| h.is_finished()) { sb_samples = samples_load.take().unwrap().join().unwrap_or_default() }
+        // a resize across the high-resolution threshold reloads the textures, in play too (stable's `TextureManager.Reload`)
+        if ctx.hires.get() != ctx.hires_applied.get() {
+            ctx.reskin();
+            if skin_on.load(Relaxed) && map_has_images { map_sprites_load = Some(load_map_sprites()) } else { play_sprites = ctx.sprites(); let _ = sprites_tx.send(play_sprites.clone()); }
+        }
         if map_sprites_load.as_ref().is_some_and(|h| h.is_finished()) {
             if let Some(sp) = map_sprites_load.take().unwrap().join().ok().flatten() { play_sprites = sp.clone(); let _ = sprites_tx.send(sp); }
         }
@@ -2471,6 +2496,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         }
         retry_last = now;
         if paused_at.is_some() {
+            ctx.player_bloom.set(false);
             if let Some(mut cv) = rx.try_iter().reduce(|mut a, mut b| { b.upload.append(&mut a.upload); b }) {
                 // the playfield's cursor stays where it was; the live one goes over the pause screen
                 if let Some(c) = cv.cursor.take() { cv.cmds.truncate(c) }
@@ -2490,7 +2516,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if sl.is_none() && ctx.frame_due(win, now) {
                 let mut j = session.snapshot(&bm, true);
                 if let Some((d, ..)) = recovery.0 { j.hold_display(t, d) }
-                *sl = Some((j, t, fail_ticks, false, layers, (gclock.clone(), now), flashlight, knob(&recovery.0, now)));
+                *sl = Some((j, t, fail_ticks, false, layers, (gclock.clone(), now), flashlight, knob(&recovery.0, now), None));
                 renderer.thread().unpark()
             }
             drop(sl);
@@ -2756,10 +2782,15 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                     engine.pause(false);
                 }
             }
+            // the Player's bloom update runs once it has loaded and not while the screen fades out; a screen fade's pass set earlier in
+            // the same update is then the Player's to keep or cancel
+            let (fv, fst, _) = ctx.fade.get();
+            ctx.player_bloom.set(bloom && loaded_at.is_some() && !matches!(fst, Fade::Out | Fade::Done));
+            let fade = (ctx.player_bloom.get() && (fst != Fade::Idle || fv > 0.0)).then(|| ((fv.clamp(0.0, 100.0) / 100.0) as f32, fst == Fade::Idle));
             if sl.is_none() && ctx.frame_due(win, now) {
                 let mut j = session.snapshot(&bm, true);
                 if let Some((d, ..)) = recovery.0 { j.hold_display(t, d) }
-                *sl = Some((j, t, fail_ticks, bloom, layers, (gclock.clone(), now), flashlight, knob(&recovery.0, now)));
+                *sl = Some((j, t, fail_ticks, bloom, layers, (gclock.clone(), now), flashlight, knob(&recovery.0, now), fade));
                 renderer.thread().unpark();
                 posted_at = Some(now);
             }
@@ -2815,6 +2846,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if wait_for.is_none() { ctx.poll_sleep(win) }
     }
     ctx.paused.set(false);
+    ctx.player_bloom.set(false);
     quit.store(true, Relaxed);
     let _ = renderer.join();
     let j = session.snapshot(&bm, false);

@@ -6,7 +6,7 @@ fn main() {
     let (w, h): (usize, usize) = (a[1].parse().unwrap(), a[2].parse().unwrap());
     let res: Vec<Resources> = osm_assets::builtin();
     let b: Vec<&Resources> = res.iter().collect();
-    let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+    let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: h >= 800 };
     let sprites = Sprites::load(&skin).unwrap();
     let ms: f64 = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(1000.0);
     let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);

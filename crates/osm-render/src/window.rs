@@ -470,6 +470,12 @@ impl Window {
         self.st.gl.as_ref().and_then(|g| g.window.current_monitor()?.refresh_rate_millihertz()).map_or(60.0, |m| (m as f64 / 1000.0).round())
     }
 
+    /// The window's monitor height in px (a fullscreen window's size before the WM has applied it).
+    pub fn monitor_height(&self) -> Option<usize> { self.st.gl.as_ref().and_then(|g| g.window.current_monitor()).map(|m| m.size().height as usize) }
+
+    /// GL_MAX_TEXTURE_SIZE (stable's `MaxTextureSize`).
+    pub fn max_texture_size(&self) -> i32 { unsafe { self.gpu.gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) } }
+
     /// Draw the list, read the frame back as RGB rows (top first), then swap.
     pub fn present_captured(&mut self, cv: &Canvas) -> Vec<u8> {
         let mut px = vec![0u8; cv.w * cv.h * 4];
