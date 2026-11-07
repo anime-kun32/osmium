@@ -667,13 +667,8 @@ impl SongSelect {
         if let Some(at) = want.and_then(|p| self.locate(p, None)) {
             self.sel = at;
             if recommended {
-                let (s, mods) = (at.0, self.mods);
-                let mut best = (f64::INFINITY, (s, 0));
-                for (d, x) in self.sets[s].iter().enumerate().filter(|&(d, _)| self.shown(s, d)) {
-                    if x.app_mode == m && mod_stars(x, mods) < best.0 { best = (mod_stars(x, mods), (s, d)) }
-                }
-                self.sel = best.1;
-                if let Some(g) = self.group_of(s) { self.set_open(Some(g), true) }
+                self.sel = self.recommended(at.0);
+                if let Some(g) = self.group_of(at.0) { self.set_open(Some(g), true) }
             }
         }
         let last = LAST_OPEN.lock().unwrap().clone();
@@ -740,6 +735,57 @@ impl SongSelect {
         self.rebuild(now);
         self.set_open(None, false);
         (self.panels, self.slide) = (HashMap::new(), true);
+    }
+
+    /// `SelectRecommendedDifficulty` in run `s`: its shown map of the play mode nearest the recommended stars (0 when signed out; the
+    /// first on a tie), else the run's first shown map.
+    fn recommended(&self, s: usize) -> (usize, usize) {
+        let mut best = (f64::INFINITY, (s, self.first_shown(s)));
+        for (d, x) in self.sets[s].iter().enumerate().filter(|&(d, _)| self.shown(s, d)) {
+            if x.app_mode == self.play_mode && mod_stars(x, self.mods) < best.0 { best = (mod_stars(x, self.mods), (s, d)) }
+        }
+        best.1
+    }
+
+    /// Maps deleted from disk leave the carousel, one panel at a time in list order. A removed selection moves to its closest
+    /// neighbour: the next shown panel if it is of the same folder, else the previous shown one, else the next (hidden ones only when
+    /// no shown panel is left). Landing in another folder than the old selection's picks that run's recommended difficulty. The open
+    /// group stays open.
+    pub fn remove_maps(&mut self, now: f64, gone: &[PathBuf]) {
+        let mut list: Vec<(usize, usize)> = self.sets.iter().enumerate().flat_map(|(s, v)| (0..v.len()).map(move |d| (s, d))).collect();
+        let path = |k: (usize, usize)| &self.sets[k.0][k.1].path;
+        let old = self.selected().map(|d| d.path.clone());
+        let mut at = list.iter().position(|&k| k == self.sel);
+        let mut i = 0;
+        while i < list.len() {
+            if !gone.contains(path(list[i])) { i += 1; continue }
+            if at == Some(i) { at = self.neighbour(&list, i, false) }
+            list.remove(i);
+            at = at.map(|a| if a > i { a - 1 } else { a });
+        }
+        let pick = at.map(|a| list[a]).map(|k| if old.as_deref().and_then(Path::parent) == path(k).parent() { k } else { self.recommended(k.0) });
+        let want = pick.map(|k| path(k).clone());
+        let open = self.group_at.map(|g| (self.groups[g].0.clone(), self.group_open));
+        for set in &mut self.all { set.retain(|d| !gone.contains(&d.path)) }
+        self.all.retain(|s| !s.is_empty());
+        self.rebuild(now);
+        if let Some(at) = want.as_deref().and_then(|p| self.locate(p, None)) { self.sel = at }
+        if let Some((name, open)) = open { self.set_open(self.groups.iter().position(|g| g.0 == name), open) }
+        // a new map: the beatmap-change effects run again
+        if want != old { self.lb_at = f64::NAN }
+    }
+
+    fn neighbour(&self, list: &[(usize, usize)], i: usize, hidden: bool) -> Option<usize> {
+        let ok = |j: &usize| hidden || self.shown(list[*j].0, list[*j].1);
+        let next = (i + 1..list.len()).find(ok);
+        let folder_of = |j: usize| self.sets[list[j].0][list[j].1].path.parent();
+        if let Some(n) = next.filter(|&n| folder_of(n) == folder_of(i)) { return Some(n) }
+        (0..i).rev().find(ok).or(next).or_else(|| if hidden { None } else { self.neighbour(list, i, true) })
+    }
+
+    /// "Delete ALL VISIBLE beatmaps": how many panels it counts (shown ones; grouped, only the open group's).
+    pub fn visible_maps(&self) -> usize {
+        self.order().iter().filter(|&&(s, _)| self.groups.is_empty() || self.group_of(s).is_some_and(|g| self.is_open(g))).count()
     }
 
     /// Sort picked: the same groups re-sorted, the open one stays open.
@@ -2898,6 +2944,32 @@ mod tests {
         assert_eq!(s.collection_menu.take().as_deref(), Some("faves"));
         s.delete_collection(s.prev_t, "faves");
         assert!(s.groups.is_empty() && s.sets.is_empty());
+    }
+
+    #[test]
+    fn deleted_maps_leave_and_the_selection_moves_to_a_neighbour() {
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let all = vec![vec![map("a", "1", "", "Alpha", 1.0)], vec![map("b", "easy", "", "Beta", 2.0), map("b", "hard", "", "Beta", 5.0), map("b", "insane", "", "Beta", 6.0)],
+            vec![map("c", "1", "", "Gamma", 3.0)]];
+        let mut s = SongSelect::new(all, &skin, &b, 0).unwrap();
+        let p = |f: &str| PathBuf::from(format!("/s/{f}.osu"));
+        let sel = |s: &SongSelect| s.selected().unwrap().path.clone();
+        s.sel = s.locate(&p("b/hard"), None).unwrap();
+        // one difficulty: the next panel of the same folder
+        s.remove_maps(0.0, &[p("b/hard")]);
+        assert_eq!((sel(&s), s.all[1].len(), s.lb_at.is_nan()), (p("b/insane"), 2, true));
+        // the folder's last panel: the previous shown panel (same folder, so no recommended pick)
+        s.remove_maps(0.0, &[p("b/insane")]);
+        assert_eq!(sel(&s), p("b/easy"));
+        // the whole set: walked panel by panel, landing on the previous set
+        s.remove_maps(0.0, &[p("b/easy")]);
+        assert_eq!((sel(&s), s.all.len()), (p("a/1"), 2));
+        // the first panel: nothing before it, so the next
+        s.remove_maps(0.0, &[p("a/1")]);
+        assert_eq!(sel(&s), p("c/1"));
+        assert_eq!(s.visible_maps(), 1);
     }
 
     #[test]

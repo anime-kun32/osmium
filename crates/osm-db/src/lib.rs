@@ -220,6 +220,24 @@ pub fn parse_scores(b: &[u8]) -> R<(i32, Vec<(String, Vec<Score>)>)> {
     Ok((version, out))
 }
 
+/// scores.db without the scores of the map `md5` (stable's "Clear local scores"), the rest byte for byte; `None` when it has none.
+pub fn remove_scores(b: &[u8], md5: &str) -> R<Option<Vec<u8>>> {
+    let mut r = Reader::new(b);
+    r.i32()?;
+    let count = r.i32()?;
+    for _ in 0..count {
+        let start = r.pos;
+        let key = r.string()?;
+        for _ in 0..r.i32()? { read_score(&mut r)?; }
+        if key == md5 {
+            let mut out = [&b[..start], &b[r.pos..]].concat();
+            out[4..8].copy_from_slice(&(count - 1).to_le_bytes());
+            return Ok(Some(out));
+        }
+    }
+    Ok(None)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Frame { pub time: i32, pub x: f32, pub y: f32, pub buttons: i32 }
 
@@ -291,6 +309,13 @@ mod tests {
         let (_, v) = parse_scores(&b).unwrap();
         let sc = &v[0].1[0];
         assert_eq!((sc.n300, sc.score, sc.online_id, sc.target_practice_acc), (300, 123456, 99, Some(0.5)));
+        // clearing: a map without scores changes nothing; removing the only block leaves the header with a count of 0
+        let mut two = b[..4].to_vec();
+        two.extend(2i32.to_le_bytes()); two.extend(s("other")); two.extend(0i32.to_le_bytes()); two.extend(&b[8..]);
+        assert_eq!(remove_scores(&two, "nope").unwrap(), None);
+        let mut left = b[..4].to_vec();
+        left.extend(1i32.to_le_bytes()); left.extend(s("other")); left.extend(0i32.to_le_bytes());
+        assert_eq!(remove_scores(&two, "md5").unwrap(), Some(left));
     }
 
     #[test]

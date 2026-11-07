@@ -125,7 +125,7 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// the screen running (set before each `volume`); `reload`: stable's `ChangeMode(Unknown)`, the screen re-enters itself (menu, song
     /// select); `lib_op`: an Options > Maintenance action waiting for song select, which holds the library while it runs
     screen: std::cell::Cell<Screen>, reload: std::cell::Cell<bool>, lib_op: std::cell::Cell<Option<LibOp>>,
-    /// beatmap folders deleted this session, dropped from osu!.db at its next write (`save_db`)
+    /// beatmap folders and .osu files deleted this session, dropped from osu!.db at its next write (`save_db`)
     db_deleted: RefCell<Vec<PathBuf>>,
     /// Options > Skin > Preview: the map Auto plays next, from the screen running (`Player.StartAutoplay`), and stable's replay start time
     /// (the song ms that play starts at, taken by `game`)
@@ -2100,6 +2100,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         if ctx.opts_took.get() || leaving.is_some() { keys.clear() }
         sel.mods = ctx.mods.get();
         sel.shift = win.is_key_down(Key::ShiftLeft) || win.is_key_down(Key::ShiftRight);
+        // Shift+Delete: the delete prompt
+        if sel.shift && win.is_key_pressed(Key::Delete) && !ctx.opts_took.get() && leaving.is_none() { if let Some(d) = delete_options(ctx, &sel) { ctx.dialogs.borrow_mut().show(d) } }
         sel.leaving = leaving.is_some();
         let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel || leaving.is_some() { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse);
         // the carousel's menuclicks (hover, keyboard cursor, roll) are stable's UI sound call: one shared 50 ms gate, none while inactive
@@ -2159,7 +2161,9 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
                     ctx.notes.borrow_mut().show_default("Couldn't save collection.db.", now, h as f32)
                 }
             }
-            Some(id) => beatmap_option(ctx, &mut sel, id, h as f32),
+            Some(id) => if beatmap_option(ctx, &mut sel, id, h as f32, &mut || { if let Some(mut e) = engine.take() { e.stop() } *track = None }) {
+                switch = sel.selected().map(|d| d.path.clone());
+            },
             None => {}
         }
         match action {
@@ -2292,8 +2296,8 @@ fn allow_user_writes(dir: &Path) {
     if m.is_dir() { for e in std::fs::read_dir(dir).into_iter().flatten().flatten() { allow_user_writes(&e.path()) } }
 }
 
-/// osu!.db with the session's library changes: each map's played flag and mania scroll speed, entries in `deleted` folders left out (and
-/// the folder count lowered). Stable keeps the database in memory and writes it whole; here the entries it already has are patched.
+/// osu!.db with the session's library changes: each map's played flag and mania scroll speed, entries in `deleted` folders (and
+/// deleted .osu files) left out, the folder count lowered by the folders. Stable keeps the database in memory and writes it whole; here the entries it already has are patched.
 // shortcut: maps osu!.db doesn't list are not added (their played flag / speed last for the session only); add them with a full entry writer
 fn save_db(inst: &Path, sets: &[Vec<osm_render::select::Diff>], deleted: &[PathBuf]) -> std::io::Result<()> {
     let path = inst.join("osu!.db");
@@ -2302,10 +2306,12 @@ fn save_db(inst: &Path, sets: &[Vec<osm_render::select::Diff>], deleted: &[PathB
     let name = |p: &Path| p.file_name().map(|f| f.to_string_lossy().to_lowercase());
     let by: std::collections::HashMap<(String, String), &osm_render::select::Diff> = sets.iter().flatten()
         .filter_map(|d| Some(((name(d.path.parent()?)?, name(&d.path)?), d))).collect();
-    let gone: std::collections::HashSet<String> = deleted.iter().filter_map(|p| name(p)).collect();
+    let is_map = |p: &&PathBuf| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("osu"));
+    let gone: std::collections::HashSet<String> = deleted.iter().filter(|p| !is_map(p)).filter_map(|p| name(p)).collect();
+    let gone_maps: std::collections::HashSet<(String, String)> = deleted.iter().filter(is_map).filter_map(|p| Some((name(p.parent()?)?, name(p)?))).collect();
     let removed = gone.iter().filter(|g| db.beatmaps.iter().any(|e| e.folder.to_lowercase() == **g)).count() as i32;
     let out = osm_db::patch_osu_db(&b, &db, |e| {
-        if gone.contains(&e.folder.to_lowercase()) { return None }
+        if gone.contains(&e.folder.to_lowercase()) || gone_maps.contains(&(e.folder.to_lowercase(), e.osu_file.to_lowercase())) { return None }
         Some(by.get(&(e.folder.to_lowercase(), e.osu_file.to_lowercase())).map_or((e.unplayed, e.mania_scroll_speed), |d| (!d.played, d.mania_speed)))
     }, removed);
     if out == b { return Ok(()) }
@@ -2345,20 +2351,105 @@ fn beatmap_options(ctx: &Ctx, d: &osm_render::select::Diff) -> osm_render::dialo
         .opt(o.l("General_Cancel"), GRAY, None)
 }
 
-/// A beatmap options pick. Remove from Unplayed: clears the flag and notifies in SkyBlue for 3000 ms.
-/// shortcut: in memory only (osu!.db is never written); collections, delete, clear scores and the editor are not ported (the "Not implemented" notice).
-fn beatmap_option(ctx: &Ctx, sel: &mut osm_render::select::SongSelect, id: &str, h: f32) {
-    let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
+/// stable's `DisplayTitle`: the set name plus " [Version]" (the .osu file name alone without artist and title).
+fn display_title(d: &osm_render::select::Diff) -> String {
+    if d.artist.is_empty() && d.title.is_empty() || d.version.is_empty() { display_name(d) } else { format!("{} [{}]", display_name(d), d.version) }
+}
+
+/// The delete prompt (beatmap options' Delete..., Shift+Delete): a folder with several maps (not osz2) offers all difficulties, only
+/// this one or every visible map; otherwise the whole beatmap.
+fn delete_options(ctx: &Ctx, sel: &osm_render::select::SongSelect) -> Option<osm_render::dialog::Dialog> {
+    use osm_render::dialog::*;
+    let d = sel.selected()?;
     let o = ctx.opts.borrow();
-    let mut n = ctx.notes.borrow_mut();
-    let Some(name) = sel.selected().map(display_name) else { return };
+    let dlg = Dialog::new(o.l("SongSelection_DeleteFromDisk").replace("{0}", &display_title(d)));
+    let dlg = if sel.all.iter().flatten().filter(|x| x.path.parent() == d.path.parent()).count() > 1 && !d.osz2 {
+        dlg.opt(o.l("SongSelection_DeleteAllDifficulties"), ORANGE_RED, Some("delete-set"))
+            .opt(o.l("SongSelection_DeleteOnlyThisDifficulty"), ORANGE_RED, Some("delete-map"))
+            .opt(o.l("SongSelection_DeleteAllVisible"), RED, Some("delete-visible"))
+    } else { dlg.opt(o.l("SongSelection_DeleteThisBeatmap"), ORANGE_RED, Some("delete-set")) };
+    Some(dlg.opt(o.l("SongSelection_NoCancel"), GRAY, None))
+}
+
+/// A beatmap options pick (and the prompts it opens). Remove from Unplayed: clears the flag and notifies in SkyBlue for 3000 ms.
+/// Deleting stops the music first (`free_music`) and returns true: the selection moved, its preview starts anew.
+/// shortcut: the played flag is in memory only until osu!.db is written; the editor is not ported (the "Not implemented" notice).
+fn beatmap_option(ctx: &Ctx, sel: &mut osm_render::select::SongSelect, id: &str, h: f32, free_music: &mut dyn FnMut()) -> bool {
+    use osm_render::dialog::*;
+    let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
+    let Some(d) = sel.selected().cloned() else { return false };
+    let confirm = |q: String, id: &'static str| { let o = ctx.opts.borrow(); Dialog::new(q).opt(o.l("General_Confirm"), YELLOW_GREEN, Some(id)).opt(o.l("General_Cancel"), ORANGE_RED, None) };
     match id {
         "unplayed" => {
             sel.edit_selected(|d| d.played = true);
-            n.show(&o.l("SongSelection_RemovedFromUnplayedSongs").replace("{0}", &name), [135, 206, 235], 3000.0, None, now, h);
+            let t = ctx.opts.borrow().l("SongSelection_RemovedFromUnplayedSongs").replace("{0}", &display_name(&d));
+            ctx.notes.borrow_mut().show(&t, [135, 206, 235], 3000.0, None, now, h);
+        }
+        "delete" => if let Some(dlg) = delete_options(ctx, sel) { ctx.dialogs.borrow_mut().show(dlg) },
+        "clear-scores" => ctx.dialogs.borrow_mut().show(confirm("Are you sure you want to delete all local scores on this beatmap?".into(), "clear-scores-yes")),
+        "clear-scores-yes" => {
+            if let Err(e) = clear_scores(ctx.inst, &d) { eprintln!("clearing scores: {e}") }
+            let t = ctx.opts.borrow().l("SongSelection_ClearedScores").replace("{0}", &display_name(&d));
+            ctx.notes.borrow_mut().show(&t, [50, 205, 50], 3000.0, None, now, h);
+        }
+        "delete-visible" => {
+            let n = sel.visible_maps();
+            let o = ctx.opts.borrow();
+            let mut notes = ctx.notes.borrow_mut();
+            if n == 0 { notes.show_default(&o.l("SongSelection_NoMapsVisible"), now, h) }
+            else if n == sel.all.iter().map(Vec::len).sum::<usize>() { notes.show_default(&o.l("SongSelection_CantDeleteAllMaps"), now, h) }
+            else {
+                let q = o.l("SongSelection_ConfirmDeleteManyBeatmaps").replace("{0}", &n.to_string());
+                drop((o, notes));
+                ctx.dialogs.borrow_mut().show(confirm(q, "delete-visible-yes"));
+            }
+        }
+        "delete-set" | "delete-map" | "delete-visible-yes" => {
+            free_music();
+            ctx.watch.mute();
+            // stable's "all visible" deletes the current difficulty once per counted map, each time the selection moves on to its
+            // neighbour (the count can't change while the prompt is open: dialogs take all input)
+            let n = if id == "delete-visible-yes" { sel.visible_maps() } else { 1 };
+            for _ in 0..n {
+                let Some(d) = sel.selected().cloned() else { break };
+                let dir = d.path.parent().unwrap_or(Path::new("")).to_path_buf();
+                let mut deleted = ctx.db_deleted.borrow_mut();
+                let gone: Vec<PathBuf> = if id == "delete-set" {
+                    let t = ctx.opts.borrow().l("SongSelection_DeletedFromDisk").replace("{0}", &display_title(&d));
+                    ctx.notes.borrow_mut().show(&t, RED, 3000.0, None, now, h);
+                    let maps: Vec<PathBuf> = sel.all.iter().flatten().filter(|x| x.path.parent() == Some(&dir)).map(|x| x.path.clone()).collect();
+                    // a map right in the Songs folder: only its audio file goes
+                    if dir == ctx.inst.join("Songs") {
+                        let audio = std::fs::read(&d.path).ok().and_then(|b| osm_beatmap::parse(&osm_beatmap::decode(&b)).general.get("AudioFilename").map(|a| dir.join(a.trim())));
+                        if let Some(a) = audio { let _ = osm_assets::trash::send(&a); }
+                        deleted.extend(maps.iter().cloned());
+                    } else if osm_assets::trash::send(&dir).inspect_err(|e| eprintln!("deleting {}: {e}", dir.display())).is_ok() { deleted.push(dir) }
+                    maps
+                } else {
+                    if osm_assets::trash::send(&d.path).inspect_err(|e| eprintln!("deleting {}: {e}", d.path.display())).is_ok() { deleted.push(d.path.clone()) }
+                    vec![d.path.clone()]
+                };
+                drop(deleted);
+                sel.remove_maps(now, &gone);
+            }
+            ctx.watch.unmute();
+            ctx.save_db(&sel.all);
+            ctx.library_gen.set(ctx.library_gen.get() + 1);
+            return true;
         }
         _ => ctx.not_implemented(h),
     }
+    false
+}
+
+/// "Clear local scores": the map's entry leaves scores.db (by the .osu's MD5).
+fn clear_scores(inst: &Path, d: &osm_render::select::Diff) -> std::io::Result<()> {
+    let path = inst.join("scores.db");
+    let Ok(b) = std::fs::read(&path) else { return Ok(()) };
+    let md5 = if d.md5.is_empty() { osm_assets::osz2::md5(&std::fs::read(&d.path)?).iter().map(|x| format!("{x:02x}")).collect() } else { d.md5.clone() };
+    let Some(out) = osm_db::remove_scores(&b, &md5)? else { return Ok(()) };
+    let tmp = inst.join("scores.db.tmp");
+    std::fs::write(&tmp, out).and_then(|_| std::fs::rename(&tmp, &path))
 }
 
 /// stable's fail animation clock: each 60 Hz tick while the BASS frequency is above 101 it is applied to the music
