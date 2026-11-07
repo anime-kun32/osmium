@@ -243,6 +243,7 @@ impl Scene {
     }
 
     pub fn kiai_at(&self, t: i32) -> bool { self.kiai.iter().any(|k| (k.0..k.1).contains(&t)) }
+    pub fn kiai_starts(&self) -> impl Iterator<Item = i32> + '_ { self.kiai.iter().map(|k| k.0) }
 
     /// Replace the judging result (live play: a new snapshot every frame).
     pub fn update(&mut self, judged: Judged) {

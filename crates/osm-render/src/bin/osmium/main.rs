@@ -2092,8 +2092,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if std::mem::take(&mut upload) { cv.upload = bg.sb.iter().flat_map(|b| b.images()).cloned().collect() }
             let bursts: Vec<i32> = scene.combo_bursts().iter().map(|b| b.0).collect();
             bg.draw(&mut cv, t, t0.elapsed().as_secs_f64() * 1000.0, &bursts);
-            // combo-burst flash (below the low-HP and spinner cases): 1 at the burst (dim level < 100), −0.05 per 60 Hz frame; additive bloom at 0.2 of it
-            let flash = bursts.iter().rev().find(|&&b| b <= t).map_or(0.0, |&b| 1.0 - (t - b) as f32 * 0.003) * (f64::from_bits(dim_r.load(Relaxed)) < 100.0) as u8 as f32;
+            // Player flash (below the low-HP and spinner cases): 1 at a combo burst (dim level < 100) or a kiai start (the fountain, any
+            // dim), −0.05 per 60 Hz frame; additive bloom at 0.2 of it
+            let burst = bursts.iter().copied().filter(|&b| b <= t && f64::from_bits(dim_r.load(Relaxed)) < 100.0).max();
+            let flash = burst.into_iter().chain(scene.kiai_starts().filter(|&k| k <= t)).max().map_or(0.0, |s| (1.0 - (t - s) as f32 * 0.003).max(0.0));
             // stable's bloom pass (UpdateBloomEffects), one alpha shared by all its uses and kept across plays (`BLOOM_ALPHA`):
             // - real HP < 40 (not NoFail / Relax / Autopilot): the frame again through the bloom shader, red + (40 − shown HP) / 160, alpha 1;
             //   while failing the blur widens with the dropping frequency (0.006 · (initial − freq) / initial, initial = the file's rate) and

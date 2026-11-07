@@ -782,7 +782,7 @@ impl Scene {
         self.draw_kiai_fountains(&mut cv, sp, t, ratio);
         // combo bursts: the stars (with the kiai stars) and, with the ComboBurst option, the `comboburst` sprite (Player's layer, depth 1, drawn here
         // under the objects: the layer order was not traced). Frames cycle in order, or with skin.ini ComboBurstRandom a random one each time
-        // (stable's RNG; here a hash of the burst)
+        // (stable's RNG)
         let vw = w as f32 / ratio;
         // cursor smoke: same layer, depth 0 (under the burst's 1); window px, scale 0.5 at the 0.625 sprite rule
         let smoke_from = cv.cmds.len();

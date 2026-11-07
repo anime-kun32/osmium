@@ -26,6 +26,8 @@ pub struct Gpu {
     grad: glow::Texture,
     /// slider-body target: colour texture + 16-bit depth, sized to the frame
     body: Option<(glow::Framebuffer, glow::Texture, glow::Renderbuffer, usize, usize)>,
+    /// the draw list's current clip as a GL scissor box (x, y from the bottom, w, h), restored after a slider body's own scissor
+    clip: Option<[i32; 4]>,
     /// YUV -> RGBA program (its plane sampler / size uniforms), and the current video's textures
     yuv: Option<(glow::Program, Option<glow::UniformLocation>)>, video: Option<VideoGl>,
 }
@@ -116,7 +118,7 @@ impl Gpu {
                 for (i, n) in ["u_Y", "u_U", "u_V"].iter().enumerate() { gl.uniform_1_i32(gl.get_uniform_location(p, n).as_ref(), i as i32) }
                 (p, gl.get_uniform_location(p, "u_Size"))
             });
-            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, tex: HashMap::new(), white, grad, body: None, yuv, video: None })
+            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, tex: HashMap::new(), white, grad, body: None, clip: None, yuv, video: None })
         }
     }
 
@@ -164,15 +166,17 @@ impl Gpu {
                 }
                 Cmd::Body { path, radius, tex, alpha, tint, additive } => self.body(w, h, path, *radius, tex, *alpha, *tint, *additive),
                 Cmd::Bloom { mag, alpha, redtint, additive } => self.bloom(w, h, *mag, *alpha, *redtint, *additive),
-                Cmd::Clip(r) => unsafe {
+                Cmd::Clip(r) => {
                     match r {
                         // GL's scissor box is from the bottom-left
-                        Some([x0, y0, x1, y1]) => { self.gl.enable(glow::SCISSOR_TEST); self.gl.scissor(*x0 as i32, (h as f32 - y1) as i32, (x1 - x0) as i32, (y1 - y0) as i32) }
-                        None => self.gl.disable(glow::SCISSOR_TEST),
+                        Some([x0, y0, x1, y1]) => self.clip = Some([*x0 as i32, (h as f32 - y1) as i32, (x1 - x0) as i32, (y1 - y0) as i32]),
+                        None => self.clip = None,
                     }
+                    self.apply_clip();
                 },
             }
         }
+        self.clip = None;
         unsafe { self.gl.disable(glow::SCISSOR_TEST) }
         // drop textures nobody but the cache references any more (per-frame images, unloaded sprite sets)
         let gl = &self.gl;
@@ -322,7 +326,7 @@ impl Gpu {
 
     fn body(&mut self, w: usize, h: usize, path: &[(f32, f32)], r: f32, grad: &[Rgba; TEX_W], alpha: f32, tint: [f32; 3], additive: bool) {
         if path.is_empty() || alpha <= 0.0 { return }
-        let target;
+        let (target, bounds);
         unsafe {
             let gl = &self.gl;
             if !matches!(self.body, Some((.., bw, bh)) if (bw, bh) == (w, h)) {
@@ -339,6 +343,16 @@ impl Gpu {
             }
             let (fbo, t, ..) = self.body.unwrap();
             target = t;
+            // only the body's bounds (+2 px for the edge texels) are cleared, drawn and composited: the rest of the target stays unused,
+            // so a weak GPU doesn't fill the whole screen twice per slider
+            let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+            for &(x, y) in path { (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y)) }
+            let m = r + 2.0;
+            bounds = [(x0 - m).floor().max(0.0), (y0 - m).floor().max(0.0), (x1 + m).ceil().min(w as f32), (y1 + m).ceil().min(h as f32)];
+            let [bx0, by0, bx1, by1] = bounds;
+            if bx0 >= bx1 || by0 >= by1 { return }
+            gl.enable(glow::SCISSOR_TEST);
+            gl.scissor(bx0 as i32, (h as f32 - by1) as i32, (bx1 - bx0) as i32, (by1 - by0) as i32);
             // gradient strip (built per combo colour)
             let px: Vec<u8> = grad.iter().flat_map(|c| c.map(|v| v.round().clamp(0.0, 255.0) as u8)).collect();
             gl.bind_texture(glow::TEXTURE_2D, Some(self.grad));
@@ -358,11 +372,22 @@ impl Gpu {
             gl.enable(glow::BLEND);
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
+        self.apply_clip();
         // the target's row 0 is the bottom of the screen: flip v when compositing
-        let q = |x: f32, y: f32, u: f32, v: f32| [x, y, tint[0], tint[1], tint[2], alpha, u, v];
-        let (fw, fh) = (w as f32, h as f32);
-        let (a, b, c, d) = (q(0.0, 0.0, 0.0, 1.0), q(fw, 0.0, 1.0, 1.0), q(fw, fh, 1.0, 0.0), q(0.0, fh, 0.0, 0.0));
+        let q = |x: f32, y: f32| [x, y, tint[0], tint[1], tint[2], alpha, x / w as f32, 1.0 - y / h as f32];
+        let [x0, y0, x1, y1] = bounds;
+        let (a, b, c, d) = (q(x0, y0), q(x1, y0), q(x1, y1), q(x0, y1));
         self.tris2(target, &[a, b, c, a, c, d].concat(), additive);
+    }
+
+    /// The draw list's clip back on the scissor (or off).
+    fn apply_clip(&self) {
+        unsafe {
+            match self.clip {
+                Some([x, y, w, h]) => { self.gl.enable(glow::SCISSOR_TEST); self.gl.scissor(x, y, w, h) }
+                None => self.gl.disable(glow::SCISSOR_TEST),
+            }
+        }
     }
 }
 
