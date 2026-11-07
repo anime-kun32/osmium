@@ -179,6 +179,9 @@ pub enum Change { Root, Folder(PathBuf) }
 
 impl Watch {
     pub fn start(songs: PathBuf) -> Self {
+        // shortcut: the browser build has no file-system events (notify would poll the whole Songs tree through the page every 30 s and
+        // report the game's own imports as new files); nothing else writes its storage, a picked osu! folder changed outside isn't seen
+        if cfg!(target_os = "wasi") { return Self { songs, rx: Mutex::new(mpsc::channel().1), quiet: Default::default(), _w: None } }
         use notify::{event::ModifyKind, event::RenameMode, EventKind, Watcher};
         let (tx, rx) = mpsc::channel();
         let quiet: Arc<Mutex<Option<Instant>>> = Default::default();

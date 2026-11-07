@@ -397,6 +397,23 @@ const http = {
   async http_close(id) { const r = responses.get(id); responses.delete(id); if (r && r.reader) r.reader.cancel().catch(() => {}); return 0 },
 };
 
+// ---- read-ahead for the threads (thread.js): big reads in place of many small ones (each call is a round trip between workers)
+
+const ahead = {
+  /// up to `cap` bytes at the descriptor's position into the caller's channel (after its header, with the position they start at); the
+  /// position moves past them
+  async fd_read_ahead(chan, n, cap) {
+    const d = file(n);
+    const b = await d.file.readBytes(d.pos, Math.max(0, Math.min(cap, d.file.size() - d.pos)));
+    new Float64Array(chan, 8, 1)[0] = d.pos;
+    new Uint8Array(chan, 16, b.length).set(b);
+    d.pos += b.length;
+    return b.length;
+  },
+  /// where the thread's reading really got to
+  async fd_set_pos(_chan, n, pos) { file(n).pos = pos; return 0 },
+};
+
 // ---- requests
 
 let queue = Promise.resolve();
@@ -405,7 +422,8 @@ function serve(port, chan) {
   port.onmessage = ({ data: [op, args] }) => {
     const run = async () => {
       let r;
-      try { r = await (wasi[op] || http[op])(...args) } catch (e) { r = errno(e) }
+      // read-ahead calls answer a count, so their errors are negative
+      try { r = await (ahead[op] ? ahead[op](chan, ...args) : (wasi[op] || http[op])(...args)) } catch (e) { r = ahead[op] ? -errno(e) : errno(e) }
       Atomics.store(flag, 1, r | 0);
       Atomics.store(flag, 0, 1);
       Atomics.notify(flag, 0);

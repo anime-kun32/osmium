@@ -109,7 +109,8 @@ addEventListener('drop', e => {
 function spawn(tid, arg, args, env) {
   const w = new Worker('thread.js');
   workers.set(tid, w);
-  const chan = new SharedArrayBuffer(8);
+  // [flag, result], a read-ahead's position (f64), then its bytes (thread.js `AHEAD`)
+  const chan = new SharedArrayBuffer(16 + (256 << 10));
   const ch = new MessageChannel();
   io.postMessage({ type: 'port', port: ch.port1, chan }, [ch.port1]);
   w.onmessage = ({ data: m }) => message(m, args, env);
