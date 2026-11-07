@@ -703,6 +703,7 @@ impl Scene {
     /// `s = 0.8 s + 0.2 err` toward each hit over 800 ms. Container shows at the first hit, fades 0.04/frame after 4 s without hits.
     /// Ticks fade out linearly over 10000 ms, the arrow moves over 800 ms (ease out); errors are `hit time - object time` of hit circles / slider heads.
     fn draw_hit_error(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, vw: f32, hits: &[(i32, f32)], windows: (i32, i32, i32)) {
+        if self.score_meter != 2 { return }
         let Some(&(last, _)) = hits.last() else { return };
         let alpha = (1.0 - 0.04 * ((t - last - 4000).max(0) as f32 / (1000.0 / 60.0))).max(0.0);
         if alpha <= 0.0 { return }

@@ -1907,6 +1907,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     scene.beatmap_skin = !vs.skin_off;
     scene.progress_bar = match ctx.opts.borrow().cfg.str("ProgressBarType") { Some("Off" | "0") => 0, Some("TopRight" | "2") => 2, Some("BottomRight" | "3") => 3, Some("Bottom" | "4") => 4, _ => 1 };
     scene.combo_burst = ctx.opts.borrow().cfg.bool("ComboBurst", false);
+    scene.score_meter = match ctx.opts.borrow().cfg.str("ScoreMeter") { Some("None" | "0") => 0, Some("Colour" | "1") => 1, _ => 2 };
     scene.hit_lighting = ctx.opts.borrow().cfg.bool("HitLighting", true);
     scene.my_pc_sucks = ctx.opts.borrow().cfg.bool("MyPcSucks", false);
     scene.lead_in = -(song_start as i32);
@@ -2224,6 +2225,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let quit_at: i32 = std::env::var("OSM_PLAY_QUIT_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(i32::MAX); // test hook: leave at this song time
     ctx.fade_in();
     let mut outro = ctx.outro.borrow_mut().take();
+    // mania's game cursor: (hidden, since (wall ms), alpha then)
+    let mut mania_cursor = (false, ctx.t0.elapsed().as_secs_f64() * 1000.0, 1.0f32);
     // idle cursor: ms still, last mouse position, last update (wall ms)
     let mut idle = (0.0, (f32::NAN, f32::NAN), ctx.t0.elapsed().as_secs_f64() * 1000.0);
     // Esc pauses (leaves once failed / finished / auto, or with the quit hook); the play ends once the screen is black
@@ -2264,7 +2267,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if was_break && !break_mode && loaded_at.is_some() && !(replaying || generated) { ctx.notice.borrow_mut().clear(now) }
         was_break = break_mode;
         // the game cursor (window px; the replay's while watching / Auto) and the replay frame's keys (None: live input)
-        let (cursor, replay_keys) = match auto.as_deref().filter(|a| !a.is_empty()) {
+        // (mania's frames hold column keys, not positions: its cursor is the mouse)
+        let (cursor, replay_keys) = match auto.as_deref().filter(|a| !a.is_empty() && !mania) {
             Some(a) => {
                 let k = a.partition_point(|i| i.t <= t);
                 let (x, y) = match (k.checked_sub(1).map(|i| a[i]), a.get(k)) {
@@ -2660,9 +2664,19 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         }
         // once the play is over (failed or finished) the session takes no input, but the cursor still follows the mouse; same before the
         // start (Visual Settings open), where song time stands still and the playfield's trail would never fade
-        if (done || !started) && paused_at.is_none() {
+        // (mania's game cursor is always the live mouse: its input frames hold keys, not positions)
+        if ((done || !started) || mania) && paused_at.is_none() {
             hist.push(Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } | win.is_xna_down(left) as i32 * 5 | win.is_xna_down(right) as i32 * 10 });
             hist.retain(|i| i.t >= now as i32 - 700);
+        }
+        // mania hides the game cursor while playing (`RulesetMania.AllowMouseHide`), elsewhere after 1 s without moving; fade out 300 ms,
+        // in 100 ms, each from the current alpha
+        if mania {
+            let hide = (ctx.playing.get() || ctx.ripple_play.get().0) && paused_at.is_none();
+            if hide != mania_cursor.0 {
+                let a = mania_cursor.2 + (if mania_cursor.0 { 0.0 } else { 1.0 } - mania_cursor.2) * ((now - mania_cursor.1) / if mania_cursor.0 { 300.0 } else { 100.0 }).clamp(0.0, 1.0) as f32;
+                mania_cursor = (hide, now, a);
+            }
         }
         if let Some(f) = fail.as_mut().filter(|_| paused_at.is_none()) {
             if f.advance(now, &engine) {
@@ -2689,7 +2703,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 .filter(|e| relax && e.code > 0 && matches!(e.part, osm_beatmap::judge::Part::Circle | osm_beatmap::judge::Part::Head))
                 .map(|e| (objects.colour(e.obj, skin_on.load(Relaxed), &play_sprites), e.part == osm_beatmap::judge::Part::Circle)).collect();
             sparkle_seen = events.len();
-            let k = replay_keys.unwrap_or(keys);
+            let k = if mania { win.mouse_buttons() } else { replay_keys.unwrap_or(keys) };
             let (sliding, spinning) = if fail.is_some() { (false, false) } else { objects.active(t) };
             sparkles.update(&osm_render::sparkles::Frame { now, cursor, cursor_alpha: 1.0, ratio: h as f32 / 480.0,
                 can_burst: started && loaded_at.is_some() && paused_at.is_none() && !pause.active() && fail.is_none() && !ctx.ripple_play.get().0 && !cinema,
@@ -2738,6 +2752,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 let tail = cv.cmds.split_off(c);
                 osm_render::skinned::draw_cursor_inputs(&mut cv, &play_sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
                 cv.cmds.extend(tail.into_iter().filter(|c| matches!(c, osm_render::draw::Cmd::Bloom { .. })));
+            }
+            if mania {
+                let (hidden, since, from) = mania_cursor;
+                let a = from + (if hidden { 0.0 } else { 1.0 } - from) * ((now - since) / if hidden { 300.0 } else { 100.0 }).clamp(0.0, 1.0) as f32;
+                // the bloom pass stays last
+                let bloom: Vec<_> = cv.cmds.iter().position(|c| matches!(c, osm_render::draw::Cmd::Bloom { .. })).map(|i| cv.cmds.split_off(i)).unwrap_or_default();
+                osm_render::skinned::draw_cursor_fading(&mut cv, &play_sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y), a, if a > 0.001 { f64::INFINITY } else { f64::NEG_INFINITY });
+                cv.cmds.extend(bloom);
             }
             sparkles.draw(&mut cv, &play_sprites, now, 1.0);
             if loaded_at.is_some() { replay_overlay.draw(&mut cv, now, layers.1, cinema) }
