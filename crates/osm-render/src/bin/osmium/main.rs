@@ -1427,7 +1427,7 @@ fn run_import(win: &mut Window, ctx: &Ctx, sfx: &osm_audio::Engine) {
         if w == 0 || h == 0 { std::thread::sleep(Duration::from_millis(16)); continue }
         let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         ctx.screen.set(Screen::Import);
-        let taken = ctx.volume(win, volume::Mode::Menu, sfx, &ctx.bank);
+        let taken = ctx.volume(win, volume::Mode::Select, sfx, &ctx.bank);
         if ctx.poll_import(win, Some(&mut screen)) { done = true; ctx.fade_out(false) }
         if done && ctx.faded() { break }
         let mut cv = osm_render::draw::Canvas::new(w, h, 0);
@@ -1845,7 +1845,7 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
         // closing the window goes back to the menu
         if win.take_close_request() && !leaving { leaving = true; ctx.fade_out(false) }
         ctx.screen.set(Screen::Direct);
-        let taken = ctx.volume(win, volume::Mode::Menu, sfx, bank);
+        let taken = ctx.volume(win, volume::Mode::Select, sfx, bank);
         ctx.alt_enter(win);
         let keys = !taken.keys && !ctx.opts_took.get() && !leaving;
         let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
@@ -1943,7 +1943,7 @@ fn run_offset_wizard(win: &mut Window, ctx: &Ctx, track: &menu::Track, engine: &
         if w == 0 || h == 0 { std::thread::sleep(Duration::from_millis(16)); continue }
         if win.take_close_request() && !leaving { leaving = true; ctx.fade_out(false) }
         ctx.screen.set(Screen::Wizard);
-        let taken = ctx.volume(win, volume::Mode::Menu, &sfx, &ctx.bank);
+        let taken = ctx.volume(win, volume::Mode::Select, &sfx, &ctx.bank);
         ctx.alt_enter(win);
         let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         let offset = clock_offset(track.bm.format_version, local_online, &ctx.opts.borrow().cfg);
