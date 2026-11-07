@@ -482,8 +482,8 @@ pub struct SongSelect {
     pub rank: String, lb_reload: f64,
     /// for the caller: a centre message to show (5000 ms), the collection whose menu a header right-click opened
     pub notice: Option<String>, pub collection_menu: Option<String>,
-    /// last rebuild (the scroll is placed directly) and grouping change / entry (new panels slide in from the right)
-    built: f64, slide: f64,
+    /// last rebuild (the scroll is placed directly); `slide`: entry / grouping change, so the next layout starts its new panels off to the right
+    built: f64, slide: bool,
     /// (set, difficulty)
     pub sel: (usize, usize),
     /// `SongSelectThumbnails`; `MenuParallax` (set by the caller each frame, the cfg can change while open)
@@ -632,7 +632,7 @@ impl SongSelect {
         let sel = (0, 0);
         let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
-            rank: "Local".into(), lb_reload: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: f64::NAN, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
+            rank: "Local".into(), lb_reload: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: true, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
@@ -662,7 +662,7 @@ impl SongSelect {
         // the library walk looks for maps to rate again, in the new mode
         self.calc_next = 0;
         // By Key Count is mania's only: back to No Grouping
-        if m != 3 && self.group == MANIA_KEYS.0 { self.group = GROUPS[0].0.into(); (self.panels, self.slide) = (HashMap::new(), now) }
+        if m != 3 && self.group == MANIA_KEYS.0 { self.group = GROUPS[0].0.into(); (self.panels, self.slide) = (HashMap::new(), true) }
         self.rebuild(now);
         if let Some(at) = want.and_then(|p| self.locate(p, None)) {
             self.sel = at;
@@ -684,7 +684,7 @@ impl SongSelect {
                 if let Some(g) = self.group_of(at.0) { self.set_open(Some(g), true) }
             }
         }
-        (self.lb_for, self.slide) = (self.sel, now);
+        (self.lb_for, self.slide) = (self.sel, true);
     }
 
     /// The carousel from `all` (then each group sorted): maps outside the star range
@@ -739,7 +739,7 @@ impl SongSelect {
         if matches!(g, "Artist" | "Creator" | "Date" | "Difficulty" | "Length" | "Title") { self.sort = g.into() }
         self.rebuild(now);
         self.set_open(None, false);
-        (self.panels, self.slide) = (HashMap::new(), now);
+        (self.panels, self.slide) = (HashMap::new(), true);
     }
 
     /// Sort picked: the same groups re-sorted, the open one stays open.
@@ -1106,7 +1106,6 @@ impl SongSelect {
         let m = if taken { (1e9, 1e9) } else { (mouse.0 / r, mouse.1 / r) };
         if self.prev_t.is_nan() { self.prev_t = now; self.entered = now }
         if self.built.is_nan() { self.built = now }
-        if self.slide.is_nan() { self.slide = now }
         let dt = (now - self.prev_t).clamp(0.0, 100.0);
         self.prev_t = now;
         let frames = (dt / (1000.0 / 60.0)) as f32;
@@ -1367,7 +1366,7 @@ impl SongSelect {
         if press_down { self.down = over }
         let hov_i = over.and_then(|k| rows.iter().position(|&r| r == k));
         // panel targets and easing: x 0.95^frames, y 0.875^frames
-        let entering = now - self.slide < 1.0;
+        let entering = std::mem::take(&mut self.slide);
         for (i, &k) in rows.iter().enumerate() {
             let ty = ys[i] as f32 + match hov_i { Some(hi) if hi < i => 10.0, Some(hi) if hi > i => -10.0, _ => 0.0 };
             let (c, base) = (self.colour(k), self.base_colour(k));
@@ -1906,7 +1905,7 @@ impl SongSelect {
         self.collections.retain(|c| c.0 != name);
         self.rebuild(now);
         self.set_open(None, false);
-        (self.panels, self.slide) = (HashMap::new(), now);
+        (self.panels, self.slide) = (HashMap::new(), true);
     }
 
     /// the option of list `j` under virtual `m` (the later row wins the 0.5 overlap)
@@ -2665,6 +2664,19 @@ mod tests {
         assert_eq!(sel.selected().map(|d| d.path.clone()), Some(easiest), "guest: nearest 0 stars");
         sel.enter(0.0, Some(&want), false);
         assert_eq!(sel.selected().map(|d| d.path.clone()), Some(want), "otherwise the map itself");
+    }
+
+    #[test]
+    fn panels_slide_in_even_when_the_first_frame_comes_late() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut sel = SongSelect::new(scan(&inst, "Title"), &skin, &b, 0).unwrap();
+        sel.enter(0.0, None, false);
+        sel.update(50.0, (0.0, 0.0), 0, 0.0, &[], (1280, 720), false);
+        assert!(!sel.panels.is_empty() && sel.panels.values().all(|p| p.x > p.to.0 + 400.0), "panels start off to the right");
     }
 
     #[test]
