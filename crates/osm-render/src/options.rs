@@ -78,6 +78,10 @@ impl Cfg {
         }
         for (f, text) in [(format!("osu!.{}.cfg", user_name()), user), ("osu!.cfg".to_string(), global)] {
             let path = self.dir.join(f);
+            // the browser build has one game per page storage and no process ids
+            #[cfg(target_os = "wasi")]
+            let tmp = path.with_extension("cfg.tmp");
+            #[cfg(not(target_os = "wasi"))]
             let tmp = path.with_extension(format!("cfg.{}", std::process::id()));
             std::fs::write(&tmp, text)?;
             std::fs::rename(&tmp, &path)?;

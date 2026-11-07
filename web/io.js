@@ -352,7 +352,9 @@ let nextResponse = 1;
 const http = {
   async http_open(p, n, head) {
     try {
-      const r = await fetch(str(p, n));
+      // osu!'s servers don't allow cross-origin requests: other origins go through serve.py's /proxy
+      const url = str(p, n);
+      const r = await fetch(new URL(url).origin === location.origin ? url : '/proxy?url=' + encodeURIComponent(url));
       const id = nextResponse++;
       responses.set(id, { reader: r.body ? r.body.getReader() : null, chunk: null, off: 0 });
       views();
