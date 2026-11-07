@@ -351,12 +351,24 @@ const responses = new Map();
 /// set ids of the first-run beatmaps the page has (web/build.sh)
 let mirrored = new Set();
 let nextResponse = 1;
+/// osu!'s own servers send no CORS headers, so the page can't read them: their images (thumbnails, covers, avatars) and audio previews
+/// come through the beatmap mirror's CORS-safe routes instead, which answer with the same bytes
+const MIRROR = 'https://mirror.hinamizawa.ai';
+function corsSafe(url) {
+  let u;
+  try { u = new URL(url) } catch { return url }
+  const preview = u.hostname === 'b.ppy.sh' && /^\/preview\/(\d+)\.mp3$/.exec(u.pathname);
+  if (preview) return `${MIRROR}/v3/osu/music/preview/${preview[1]}`;
+  const image = u.hostname === 'a.ppy.sh' || (/^(b|i|assets)\.ppy\.sh$/.test(u.hostname) && /\.(jpe?g|png|gif)$/i.test(u.pathname));
+  return image ? `${MIRROR}/v3/osu/beatmaps/proxy-image?url=${encodeURIComponent(url)}` : url;
+}
+
 const http = {
   async http_open(p, n, head) {
     try {
       // the first-run beatmaps' downloads get the copies built into the page (spares the mirror the same downloads from every visitor)
       const url = str(p, n), set = /^https:\/\/mirror\.hinamizawa\.ai\/api\/v1\/hinai\/d\/(\d+)n?$/.exec(url)?.[1];
-      const r = await fetch(set && mirrored.has(set) ? `beatmaps/${set}.osz` : url);
+      const r = await fetch(set && mirrored.has(set) ? `beatmaps/${set}.osz` : corsSafe(url));
       const id = nextResponse++;
       responses.set(id, { reader: r.body ? r.body.getReader() : null, chunk: null, off: 0 });
       views();
