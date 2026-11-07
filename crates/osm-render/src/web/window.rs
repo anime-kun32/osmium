@@ -170,7 +170,7 @@ impl Window {
     pub fn gles(&self) -> bool { true }
     pub fn can_change_to(&self, size: (u32, u32)) -> bool { self.video_modes().contains(&size) }
 
-    /// Borderless and exclusive both put the canvas over the whole screen (the page's fullscreen); windowed shows it at that size in the page.
+    /// Borderless and exclusive both make the page fullscreen, windowed leaves it; the canvas is always the whole page either way.
     pub fn set_display(&mut self, d: Display) {
         let (m, w, h) = match d { Display::Windowed(w, h) => (0, w, h), Display::Borderless => (1, 0, 0), Display::Exclusive(w, h) => (2, w, h) };
         unsafe { sys::win_display(m, w, h) }

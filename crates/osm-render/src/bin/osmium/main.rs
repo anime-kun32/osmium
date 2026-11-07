@@ -880,6 +880,11 @@ impl Ctx<'_> {
         let lb = o.cfg.bool("Letterboxing", fs);
         if fs == pfs && lb != plb && fs && !lb { o.cfg.set("WidthFullscreen", desktop.0.to_string()); o.cfg.set("HeightFullscreen", desktop.1.to_string()) }
         self.screen_cfg.set((fs, lb));
+        // the browser build: the game fills the page's canvas, which follows the browser window; Fullscreen only switches the page's fullscreen
+        // shortcut: the resolution and letterboxing options do nothing there
+        #[cfg(target_os = "wasi")]
+        { let _ = now; return Setup { display: if fs { Display::Borderless } else { Display::Windowed(0, 0) }, game: (0, 0), at: (0, 0), letterbox: false } }
+        #[allow(unreachable_code)]
         let (setup, failed) = screen_setup(&mut o.cfg, desktop, &self.modes, self.fixed_size);
         if failed { let s = o.l("GameBase_ResolutionChangeFailed"); drop(o); self.notes.borrow_mut().show_default(&s, now, win.get_size().1 as f32) }
         setup

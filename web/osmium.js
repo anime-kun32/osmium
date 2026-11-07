@@ -27,32 +27,25 @@ let module, memory, io, audio = null;
 const workers = new Map();
 let stderr = [], running = false, ended = false;
 
-// ---- the canvas: windowed at the game's size within the page, or over the whole page / screen
+// ---- the canvas: always the whole page (the browser window, or the screen in fullscreen), resized with it
 
 const canvas = $('game');
 const view = canvas.getContext('bitmaprenderer');
-let display = { mode: 1, w: 0, h: 0 }, size = [0, 0];
+let size = [0, 0];
 function layout() {
   const dpr = devicePixelRatio || 1;
-  let [w, h] = [innerWidth, innerHeight];
-  if (display.mode === 0 && !document.fullscreenElement) {
-    // a window bigger than the page is shrunk to fit, keeping its shape
-    const k = Math.min(1, innerWidth * dpr / display.w, innerHeight * dpr / display.h);
-    [w, h] = [Math.floor(display.w * k / dpr), Math.floor(display.h * k / dpr)];
-  }
-  canvas.style.width = w + 'px'; canvas.style.height = h + 'px';
-  const px = [Math.max(1, Math.round(w * dpr)), Math.max(1, Math.round(h * dpr))];
+  const px = [Math.max(1, Math.round(innerWidth * dpr)), Math.max(1, Math.round(innerHeight * dpr))];
+  canvas.style.width = innerWidth + 'px'; canvas.style.height = innerHeight + 'px';
   ctlF[C.INFO] = px[0]; ctlF[C.INFO + 1] = px[1];
   ctlF[C.INFO + 2] = Math.round(screen.width * dpr); ctlF[C.INFO + 3] = Math.round(screen.height * dpr);
   if (px[0] !== size[0] || px[1] !== size[1]) { size = px; canvas.width = px[0]; canvas.height = px[1]; send(EV.RESIZE, px[0], px[1]) }
 }
 addEventListener('resize', layout);
 document.addEventListener('fullscreenchange', layout);
+// the game's Fullscreen option: the page's fullscreen on / off (leaving it by hand just shrinks the canvas back to the window)
 function setDisplay(m) {
-  display = m;
   if (m.mode === 1 || m.mode === 2) { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {}) }
   else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  layout();
 }
 
 // the screen's refresh rate (the game's frame limiter options are multiples of it)
