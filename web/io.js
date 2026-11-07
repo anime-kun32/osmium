@@ -355,6 +355,8 @@ let nextResponse = 1;
 /// come through the beatmap mirror's CORS-safe routes instead, which answer with the same bytes
 const MIRROR = 'https://mirror.hinamizawa.ai';
 function corsSafe(url) {
+  // the seasonal backgrounds list: the page's copy (web/build.sh), whose entries are the page's own images
+  if (url === 'https://osu.ppy.sh/web/osu-getseasonal.php') return 'seasonal/list.json';
   let u;
   try { u = new URL(url) } catch { return url }
   const preview = u.hostname === 'b.ppy.sh' && /^\/preview\/(\d+)\.mp3$/.exec(u.pathname);

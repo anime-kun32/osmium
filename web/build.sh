@@ -40,4 +40,25 @@ cargo run -q --release -p osm-render --example featured | while IFS=$tab read -r
     fi
     if [ -s "$f" ]; then ln -f "$f" "$out/beatmaps/$id.osz"; printf '%s\t%s\n' "$id" "$name" >> "$out/beatmaps/list.txt"; fi
 done
+# the seasonal menu backgrounds (osu!'s list and images don't allow a page to fetch them): the current list, its images downloaded once into
+# target/web-seasonal; the page answers the game's list request with the list rewritten to these copies
+rm -rf "$out/seasonal"
+if list=$(curl -fsSL https://osu.ppy.sh/web/osu-getseasonal.php); then
+    mkdir -p target/web-seasonal "$out/seasonal"
+    printf '%s' "$list" | python3 -c '
+import hashlib, json, os, subprocess, sys
+cache, out = sys.argv[1], sys.argv[2]
+local = []
+for url in json.load(sys.stdin):
+    name = hashlib.md5(url.encode()).hexdigest() + ".jpg"
+    f = os.path.join(cache, name)
+    if not os.path.exists(f) and subprocess.call(["curl", "-fsSL", "-o", f + ".part", url]) == 0: os.rename(f + ".part", f)
+    if os.path.exists(f): os.link(f, os.path.join(out, name)); local.append("seasonal/" + name)
+    else: print("warning: couldn'"'"'t download " + url, file=sys.stderr)
+json.dump(local, open(os.path.join(out, "list.json"), "w"))
+print(f"seasonal backgrounds: {len(local)}")
+' target/web-seasonal "$out/seasonal"
+else
+    echo "warning: couldn't get the seasonal backgrounds list" >&2
+fi
 echo "built $out (serve it: python3 web/serve.py)"
