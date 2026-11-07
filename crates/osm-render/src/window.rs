@@ -28,6 +28,8 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glo
     focused: bool, inside: bool,
     /// mouse settings; `mouse` is the game cursor, `os` the OS pointer (they differ with raw input)
     input: Input, os: (f32, f32),
+    /// Windows: a transparent cursor that stands in for hiding it (see `show_cursor`)
+    #[cfg(windows)] blank: Option<winit::window::CustomCursor>,
     /// last raw motion came from an absolute device; `abs_raw`: it set `mouse` itself (AbsoluteToOsuWindow)
     abs: bool, abs_raw: bool,
     /// a relative delta since the last `CursorMoved` (non-X11 absolute detection), our own warp target, take the next OS position as is
@@ -180,7 +182,8 @@ impl State {
         // no vsync: presenting must not block the 1 ms input poll on the same thread
         let _ = surface.set_swap_interval(&ctx, SwapInterval::DontWait);
         self.glow = Some(unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) });
-        window.set_cursor_visible(false);
+        #[cfg(windows)] { self.blank = winit::window::CustomCursor::from_rgba(vec![0u8; 4], 1, 1, 0, 0).ok().map(|c| el.create_custom_cursor(c)) }
+        self.show_cursor(&window, false);
         // stable's game form starts at Opacity 0; mapped only after that so it never flashes opaque
         #[cfg(target_os = "linux")]
         { self.x11 = X11::new(&window); if let Some(x) = &self.x11 { x.set(0.0); if window.fullscreen().is_some() { x.fullscreen() } } }
@@ -194,6 +197,13 @@ impl State {
 }
 
 impl State {
+    /// winit's Windows confine clips a hidden cursor to the window's centre pixel; stable clips to the client area, so the cursor
+    /// is made transparent there instead of hidden.
+    fn show_cursor(&self, w: &winit::window::Window, on: bool) {
+        #[cfg(windows)]
+        if let Some(b) = &self.blank { return if on { w.set_cursor(winit::window::CursorIcon::Default) } else { w.set_cursor(b.clone()) } }
+        w.set_cursor_visible(on)
+    }
     fn size(&self) -> (f32, f32) { self.gl.as_ref().map_or((0.0, 0.0), |g| { let s = g.window.inner_size(); (s.width as f32, s.height as f32) }) }
     #[cfg(target_os = "linux")]
     fn x11_raw(&self) -> bool { self.x11.as_ref().is_some_and(|x| x.raw) }
@@ -389,7 +399,7 @@ impl Window {
     /// Mouse options for the next `update`s. Leaving raw input puts the game cursor back on the OS pointer.
     pub fn set_input(&mut self, i: Input) {
         if self.st.input.raw && !i.raw { self.st.mouse = self.st.os }
-        if self.st.input.os_cursor != i.os_cursor { if let Some(g) = &self.st.gl { g.window.set_cursor_visible(i.os_cursor) } }
+        if self.st.input.os_cursor != i.os_cursor { if let Some(g) = &self.st.gl { self.st.show_cursor(&g.window, i.os_cursor) } }
         self.st.input = i;
     }
 
