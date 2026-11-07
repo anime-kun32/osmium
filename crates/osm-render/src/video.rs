@@ -1,4 +1,4 @@
-//! Beatmap video decoding. Stable decodes with its own ffmpeg wrapper and re-seeks when the decoder
+//! Beatmap video decoding, the one thing that needs FFmpeg installed (without it maps play without their video). Stable decodes with its own ffmpeg wrapper and re-seeks when the decoder
 //! drifts more than 250 ms × playback rate from the song. Here an `ffmpeg` child pipes raw RGBA frames
 //! from a seek point; a thread keeps a few decoded frames ahead and a seek respawns the child. Like stable's texture, the last frame
 //! stays on screen until a seek's first frame arrives, and the first frame is decoded at load (stable's decoder runs from the start).
@@ -24,7 +24,10 @@ pub struct Video {
 /// Width / height / frame rate / duration (ms) of the first video stream, via `ffprobe`.
 fn probe(path: &Path) -> Option<(u32, u32, f64, f64)> {
     let out = osm_assets::command("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate:format=duration", "-of", "default=nw=1"])
-        .arg(path).stderr(Stdio::null()).output().ok()?;
+        .arg(path).stderr(Stdio::null()).output();
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    if out.is_err() { WARNED.call_once(|| eprintln!("osmium: FFmpeg not found, so beatmap videos are off (install it to see them)")) }
+    let out = out.ok()?;
     let s = String::from_utf8_lossy(&out.stdout);
     let get = |k: &str| s.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('='));
     let rate = |v: &str| match v.split_once('/') { Some((a, b)) => a.parse::<f64>().ok()? / b.parse::<f64>().ok().filter(|b| *b > 0.0)?, None => v.parse().ok()? }.into();

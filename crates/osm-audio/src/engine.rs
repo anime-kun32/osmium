@@ -2,7 +2,7 @@
 //! device format when needed. The game clock is the wall clock minus the measured output lag (the callback's playback timestamp, smoothed),
 //! so what is seen matches what is heard; `OSM_AUDIO_LATENCY` (ms) forces a fixed lag instead.
 use crate::{gain, stretch::Stretch, Hit, LoopSpec, Sample, EFFECT, MUSIC, RATE};
-use std::{collections::HashMap, io::{BufRead, Read}, path::Path, process::Stdio, sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}, mpsc, Arc, RwLock, Weak}, thread, time::Instant};
+use std::{collections::HashMap, path::Path, sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}, mpsc, Arc, RwLock, Weak}, thread, time::Instant};
 
 /// mixer frames rendered at a time: a hit sound starts after what is already rendered, so this bounds its extra delay (1.5 ms)
 const CHUNK: usize = 64;
@@ -253,11 +253,11 @@ impl Drop for Engine { fn drop(&mut self) { self.stop() } }
 /// floats per `Music` block (~0.74 s)
 const BLOCK: usize = 1 << 16;
 
-/// A song decoded while it plays, like stable's BASS stream (`BASS_StreamCreateFileUser`, DECODE | PRESCAN): ffmpeg's
+/// A song decoded while it plays, like stable's BASS stream (`BASS_StreamCreateFileUser`, DECODE | PRESCAN): the decoder's
 /// 44.1 kHz stereo f32 output is appended in fixed blocks by a reader thread (pushing a block never copies the decoded audio, so the
 /// mixer never waits on a long lock). Decoding runs far faster than playback (PreviewTime is reached < 50 ms after `open`; frames not decoded yet read as silence).
 pub struct Music { blocks: RwLock<Vec<Box<[f32]>>>, /// stereo frames decoded so far
-    frames: AtomicUsize, done: AtomicBool, /// length from ffmpeg's `Duration:` header, used until the decode is done
+    frames: AtomicUsize, done: AtomicBool, /// length the container states, used until the decode is done
     header_ms: f64, /// the file's own sample rate (BASS's initial frequency), 44100 when unknown
     native_hz: u32 }
 
@@ -267,41 +267,31 @@ impl Music {
         Self { blocks: RwLock::new(pcm.chunks(BLOCK).map(Box::from).collect()), frames: frames.into(), done: true.into(), header_ms: 0.0, native_hz: RATE as u32 }
     }
 
-    /// Starts decoding `path`; returns once ffmpeg's header gave the length. Without one (unreadable file, odd format) it decodes the
-    /// whole file first. `None`: nothing decodable. The decode stops when the `Music` is dropped.
+    /// Starts decoding `path` on a thread and returns at once when the container states the length; without one it decodes the whole
+    /// file first. `None`: nothing decodable. The decode stops when the `Music` is dropped.
     pub fn open(path: &Path) -> Option<Arc<Self>> {
-        let mut child = osm_assets::command("ffmpeg").args(["-hide_banner", "-nostats", "-i"]).arg(path).args(["-f", "f32le", "-ar", "44100", "-ac", "2", "pipe:1"])
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
-        let (mut out, err) = (child.stdout.take()?, child.stderr.take()?);
-        // stderr is drained to its end so ffmpeg never blocks on it
-        let (tx, rx) = mpsc::channel();
-        // the header: the length, then the first audio stream's sample rate ("Stream #0:0: Audio: mp3, 48000 Hz, …")
-        thread::spawn(move || for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
-            if let Some(ms) = line.trim().strip_prefix("Duration: ").and_then(parse_duration) { let _ = tx.send(Ok(ms)); }
-            if let Some(hz) = line.split_once("Audio:").and_then(|(_, a)| a.split(',').find_map(|f| f.trim().strip_suffix(" Hz")?.parse::<u32>().ok())) { let _ = tx.send(Err(hz)); }
-        });
-        let Ok(Ok(header_ms)) = rx.recv() else {
-            let mut b = vec![];
-            let _ = out.read_to_end(&mut b);
-            let _ = child.wait();
-            let v: Vec<f32> = b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
-            return (!v.is_empty()).then(|| Arc::new(Self::from_pcm(v)));
+        let mut d = crate::decode::Decoder::new(Box::new(std::fs::File::open(path).ok()?))?;
+        let native_hz = d.native_hz;
+        let Some(header_ms) = d.len_ms else {
+            let v = d.decode_all();
+            return (!v.is_empty()).then(|| Arc::new(Self { native_hz, ..Self::from_pcm(v) }));
         };
-        let native_hz = match rx.recv_timeout(std::time::Duration::from_millis(200)) { Ok(Err(hz)) => hz, _ => RATE as u32 };
         let m = Arc::new(Self { blocks: RwLock::default(), frames: 0.into(), done: false.into(), header_ms, native_hz });
         let weak: Weak<Self> = Arc::downgrade(&m);
         thread::spawn(move || {
-            let mut buf = vec![0u8; BLOCK * 4];
+            let mut buf = Vec::with_capacity(BLOCK * 2);
             loop {
-                let mut n = 0;
-                while n < buf.len() { match out.read(&mut buf[n..]) { Ok(0) | Err(_) => break, Ok(k) => n += k } }
-                let Some(m) = weak.upgrade() else { let _ = child.kill(); break };
-                let block: Box<[f32]> = buf[..n - n % 4].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
-                let k = block.len() / 2;
-                if k > 0 { m.blocks.write().unwrap().push(block); m.frames.fetch_add(k, Ordering::Release); }
-                if n < buf.len() { m.done.store(true, Ordering::Release); break }
+                let more = d.next(&mut buf);
+                let Some(m) = weak.upgrade() else { break };
+                // whole blocks only (`read` indexes by BLOCK), the remainder at the end
+                while buf.len() >= BLOCK || (!more && !buf.is_empty()) {
+                    let block: Box<[f32]> = buf.drain(..BLOCK.min(buf.len())).collect();
+                    let k = block.len() / 2;
+                    m.blocks.write().unwrap().push(block);
+                    m.frames.fetch_add(k, Ordering::Release);
+                }
+                if !more { m.done.store(true, Ordering::Release); break }
             }
-            let _ = child.wait();
         });
         Some(m)
     }
@@ -324,13 +314,6 @@ impl Music {
             o.copy_from_slice(at.unwrap_or(&[0.0, 0.0]));
         }
     }
-}
-
-/// "00:02:31.12, start: …" → ms
-fn parse_duration(s: &str) -> Option<f64> {
-    let mut p = s.split(',').next()?.split(':');
-    let (h, m, sec): (f64, f64, f64) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()?.parse().ok()?);
-    Some(((h * 60.0 + m) * 60.0 + sec) * 1000.0)
 }
 
 #[cfg(test)]
@@ -401,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn music_reads_across_blocks_and_parses_header() {
+    fn music_reads_across_blocks() {
         let m = Music::from_pcm((0..BLOCK as i32 + 10).map(|i| i as f32).collect());
         let mut out = [9.0; 6];
         m.read(BLOCK as i64 / 2 - 1, &mut out); // last frame of block 0, first of block 1, then past the end
@@ -410,7 +393,6 @@ mod tests {
         assert_eq!(&out[..4], &[0.0, 0.0, 0.0, 1.0]);
         m.read(BLOCK as i64 / 2 + 5, &mut out);
         assert_eq!(out, [0.0; 6]);
-        assert_eq!(parse_duration("00:02:31.12, start: 0.025057, bitrate: 192 kb/s"), Some(151120.0));
     }
 
     #[test]

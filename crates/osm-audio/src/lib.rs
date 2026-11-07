@@ -5,8 +5,9 @@
 //! custom sample-file names, pre-v5 sample names and per-frame slider-loop re-selection are not handled.
 use osm_assets::Resources;
 use osm_beatmap::{judge::{self, Event, Judged, Part}, slider::SliderInfo, Beatmap, Kind, TimingPoint};
-use std::{cell::RefCell, collections::HashMap, io::Write, path::{Path, PathBuf}, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, path::{Path, PathBuf}, sync::Arc};
 
+pub mod decode;
 pub mod engine;
 mod stretch;
 pub use engine::{Engine, Mixer, Music};
@@ -70,21 +71,14 @@ pub fn decode_wav(b: &[u8]) -> Option<Sample> {
     Some(Sample { l, r, native_rate: rate })
 }
 
-/// Anything else (mp3/ogg/ADPCM wav) goes through the `ffmpeg` binary.
-pub fn decode_ffmpeg(b: &[u8]) -> Option<Sample> {
-    let mut ff = osm_assets::command("ffmpeg").args(["-v", "error", "-i", "pipe:0", "-f", "f32le", "-ar", "44100", "-ac", "2", "pipe:1"])
-        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
-    let mut stdin = ff.stdin.take()?;
-    let data = b.to_vec();
-    let w = std::thread::spawn(move || { let _ = stdin.write_all(&data); });
-    let out = ff.wait_with_output().ok()?;
-    let _ = w.join();
-    let v: Vec<f32> = out.stdout.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+/// Anything else (mp3/ogg/ADPCM wav, see `decode`).
+pub fn decode_compressed(b: &[u8]) -> Option<Sample> {
+    let v = decode::Decoder::new(Box::new(std::io::Cursor::new(b.to_vec())))?.decode_all();
     if v.is_empty() { return None }
     Some(Sample { l: v.iter().step_by(2).copied().collect(), r: v.iter().skip(1).step_by(2).copied().collect(), native_rate: RATE as u32 })
 }
 
-pub fn decode(b: &[u8]) -> Option<Sample> { decode_wav(b).or_else(|| decode_ffmpeg(b)) }
+pub fn decode(b: &[u8]) -> Option<Sample> { decode_wav(b).or_else(|| decode_compressed(b)) }
 
 /// Sample lookup: beatmap folder (custom index >= 1 only) -> skin folder -> built-in resources.
 pub struct Bank<'a> { beatmap_dir: HashMap<String, PathBuf>, skin_dir: RefCell<HashMap<String, PathBuf>>, builtin: &'a [&'a Resources], cache: RefCell<HashMap<String, Option<Arc<Sample>>>> }
@@ -144,7 +138,7 @@ impl<'a> Bank<'a> {
         name.split('|').find_map(|n| Self::file(skin_dir, n))
             .or_else(|| name.split('|').find_map(|n| builtin.iter().find_map(|r| r.bytes(n))).and_then(decode).map(Arc::new))
     }
-    /// Decode `names` in parallel into the `named` cache: a first-use decode spawns ffmpeg (~50 ms) on the caller's thread.
+    /// Decode `names` in parallel into the `named` cache: a first-use decode runs on the caller's thread.
     pub fn preload(&self, names: &[&str]) {
         let skin_dir = self.skin_dir.borrow();
         let (skin_dir, builtin) = (&*skin_dir, self.builtin);
@@ -156,7 +150,7 @@ impl<'a> Bank<'a> {
         for (n, f) in found { self.cache.borrow_mut().insert(format!("={n}"), f); }
     }
     /// Decode everything `bm` can play, in parallel, before the play starts: the skin / built-in `{set}-{base}` samples, the spinner sounds, `failsound`,
-    /// and the beatmap folder's custom-index files. A first use during play would decode on the game thread (ffmpeg for .ogg / .mp3, ~50 ms).
+    /// and the beatmap folder's custom-index files. A first use during play would decode on the game thread.
     pub fn preload_map(&self, bm: &Beatmap) {
         const BASES: [&str; 7] = ["hitnormal", "hitwhistle", "hitfinish", "hitclap", "slidertick", "sliderslide", "sliderwhistle"];
         let stems: Vec<String> = ["normal", "soft", "drum"].iter().flat_map(|s| BASES.iter().map(move |b| format!("{s}-{b}"))).collect();
@@ -611,7 +605,7 @@ mod preload_tests {
     fn preload_map_covers_every_hitsound() {
         let g = osm_assets::builtin().swap_remove(0);
         let res = [&g];
-        // a skin folder with an .ogg sample (decoded by ffmpeg, ~50 ms) and a map using custom index 2
+        // a skin folder with an .ogg sample and a map using custom index 2
         let d = std::env::temp_dir().join("osm_preload_map_test");
         std::fs::create_dir_all(&d).unwrap();
         let ok = std::process::Command::new("ffmpeg").args(["-v", "quiet", "-y", "-f", "lavfi", "-i", "sine=d=0.1", d.join("soft-hitclap.ogg").to_str().unwrap()]).status().is_ok_and(|s| s.success());

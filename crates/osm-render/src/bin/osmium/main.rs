@@ -111,7 +111,7 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     ui_pan: std::cell::Cell<f32> }
 
 /// Track switches off the game thread. Stable opens the audio as a BASS stream (`BASS_StreamCreateFileUser`, decode on
-/// demand), a few ms on the game thread; `menu::load_track` decodes the whole song with ffmpeg (50-200 ms), so it runs here. The newest
+/// demand), a few ms on the game thread; `menu::load_track` opens the song and reads its header, so it runs here. The newest
 /// request wins (older results are dropped, like stable's background loads).
 struct Loader { tx: mpsc::Sender<(u64, Option<menu::Track>)>, rx: mpsc::Receiver<(u64, Option<menu::Track>)>, gen: u64,
     /// the track being loaded, and whether it starts at its preview point (song select) or from 0 (title screen)
@@ -759,7 +759,6 @@ fn main() {
         Err(e) => fatal(&format!("can't create the data folder: {e}\nusage: [OSU_PATH=<osu! folder>] osmium [--no-copy] [--regen] [map.osu | file] [w h]")),
     };
     let inst = inst.as_path();
-    if let Err(e) = check_dependencies() { fatal(&e) }
     if let Err(e) = osm_assets::local::prepare() { fatal(e) }
     osm_render::skinned::use_game_clock();
     let map = a.first().filter(|s| s.ends_with(".osu")).cloned();
@@ -813,14 +812,6 @@ fn main() {
     if !ctx.seasonal.borrow().enabled(ctx.opts.borrow().cfg.str("SeasonalBackgrounds").unwrap_or("Sometimes")) { let _ = std::fs::remove_dir_all(ctx.inst.join("Data").join("bg")); }
     let saved = ctx.opts.borrow().save();
     if let Err(e) = saved { eprintln!("saving the cfg: {e}") }
-}
-
-/// Programs osmium runs that don't ship with it. (The .NET runtime that reads osu!.exe is checked by `local::prepare`, only when it's needed.)
-fn check_dependencies() -> Result<(), String> {
-    let ffmpeg = osm_assets::command("ffmpeg").arg("-version").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
-    if ffmpeg.is_ok_and(|s| s.success()) { return Ok(()) }
-    let (shell, how) = if cfg!(windows) { ("on CMD", "winget install Gyan.FFmpeg") } else if cfg!(target_os = "macos") { ("in a terminal", "brew install ffmpeg") } else { ("in a terminal", "sudo dnf install ffmpeg   (or: sudo apt install ffmpeg)") };
-    Err(format!("osmium! could not be started because FFmpeg wasn't found. The game needs it to decode music, sounds, and video.\n\nRun this {shell}:\n\n{how}\n\nThen re-run osmium!."))
 }
 
 /// A start-up error: printed, and on Windows also shown in a message box (a double-clicked osmium's console closes when it exits).
@@ -2369,7 +2360,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         }
         if music_load.as_ref().is_some_and(|h| h.is_finished()) {
             music = music_load.take().unwrap().join().ok().flatten();
-            if music.is_none() { eprintln!("warning: no music decoded (ffmpeg / AudioFilename)") }
+            if music.is_none() { eprintln!("warning: no music decoded (unreadable or missing AudioFilename)") }
             if let Some(m) = &music { music_hz.store((m.native_hz() as f32).to_bits(), Relaxed) }
             // stable's loader ends spinners 50 ms before the track's end; the song has not started, so judging restarts on the clamped map
             if music.as_ref().is_some_and(|m| bm.clamp_spinner_ends(m.len_ms() as i32)) && session.events().is_empty() {

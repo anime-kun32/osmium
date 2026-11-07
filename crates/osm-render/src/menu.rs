@@ -109,7 +109,7 @@ pub fn intro_track(res: &[&Resources]) -> Option<Track> {
     let file = |ext: &str| files.iter().find(|(n, _)| n.ends_with(ext));
     let (name, osu) = file(".osu")?;
     let bm = osm_beatmap::parse(&osm_beatmap::decode(osu));
-    let s = osm_audio::decode_ffmpeg(&file(bm.general.get("AudioFilename").map_or(".ogg", |f| f.as_str()))?.1)?;
+    let s = osm_audio::decode_compressed(&file(bm.general.get("AudioFilename").map_or(".ogg", |f| f.as_str()))?.1)?;
     let music = Arc::new(osm_audio::Music::from_pcm(s.l.iter().zip(&s.r).flat_map(|(l, r)| [*l, *r]).collect()));
     let preview_ms = bm.general.get("PreviewTime").and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
     let offset = if bm.format_version < 5 { 24.0 } else { 0.0 };
@@ -1626,7 +1626,7 @@ mod tests {
         let res: Vec<Resources> = osm_assets::builtin();
         let b: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
-        let Some(track) = intro_track(&b) else { return eprintln!("skip: no ffmpeg") };
+        let Some(track) = intro_track(&b) else { return eprintln!("skip: no built-in resources") };
         let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
         // circles!: BPM 184 from 2558.8 ms, kiai from 12993 ms
         let (mut left, mut right, mut both, mut spawned) = (0, 0, 0, 0);
