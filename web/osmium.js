@@ -197,7 +197,7 @@ function end(error) {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   // the start window, which the game's exit faded out to (the game is gone: its canvas no longer takes the clicks)
   $('screen').hidden = true;
-  document.title = 'osu! updater';
+  document.title = 'osmium!';
   progress(0);
   // the whole message (and the game's last output) in the console, its first line here
   if (error) log(error + (stderr.length ? '\n\n' + stderr.join('\n') : ''));
