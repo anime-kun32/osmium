@@ -18,12 +18,7 @@ export CARGO_TARGET_WASM32_WASIP1_THREADS_RUSTFLAGS="-L $sysroot/lib/wasm32-wasi
 cargo build --release -Zbuild-std=std,panic_abort --target wasm32-wasip1-threads -p osm-render --features window --bin osmium
 out=$root/target/web
 mkdir -p "$out"
-cp web/osmium.js web/thread.js web/io.js web/audio.js web/glsl.js web/webgpu.js web/coi.js "$out/"
-# the page's own address for link previews (OSMIUM_URL=https://example.com/osmium/); without it the page's URL tag is left out
-url=${OSMIUM_URL:-}
-case "$url" in ''|*/) ;; *) url="$url/" ;; esac
-if [ -n "$url" ]; then sed "s|%URL%|$url|g" web/index.html > "$out/index.html"
-else sed -e '/og:url/d' -e 's|%URL%||g' web/index.html > "$out/index.html"; fi
+cp web/index.html web/osmium.js web/thread.js web/io.js web/audio.js web/glsl.js web/webgpu.js web/coi.js "$out/"
 cp target/wasm32-wasip1-threads/release/osmium.wasm "$out/"
 # the game files, made from the osu! install by the native build (OSU_PATH, else the usual places; see osm-assets' local.rs)
 assets=$(cargo run -q --release -p osm-assets --example assets)
