@@ -742,6 +742,37 @@ impl SongSelect {
         (self.panels, self.slide) = (HashMap::new(), true);
     }
 
+    /// Every frame stable re-sorts the selected set's run of shown panels when it is out of order (`List.Sort` with the carousel's
+    /// comparer), so its difficulties reorder as their star ratings come in. Each panel keeps its map (and eases to its new row).
+    /// shortcut: skipped during a random roll (it tracks panels by index); stable sorts then too.
+    fn sort_selected_set(&mut self) {
+        let (s, d) = self.sel;
+        if self.roll.is_some() || s >= self.sets.len() || d >= self.sets[s].len() || !self.shown(s, d) { return }
+        let (mut a, mut b) = (d, d + 1);
+        while a > 0 && self.shown(s, a - 1) { a -= 1 }
+        while b < self.sets[s].len() && self.shown(s, b) { b += 1 }
+        let (sort, mods) = (self.sort.clone(), self.mods);
+        let run = &self.sets[s][a..b];
+        if run.windows(2).all(|w| cmp_maps(&w[0], &w[1], &sort, mods) != std::cmp::Ordering::Greater) { return }
+        let mut order: Vec<usize> = (a..b).collect();
+        osm_beatmap::net_sort::sort(&mut order, |&x, &y| cmp_maps(&self.sets[s][x], &self.sets[s][y], &sort, mods), osm_beatmap::net_sort::Kind::Comparer);
+        // old index -> new index, then move the maps and everything that points at them by index
+        let mut to: Vec<usize> = (0..self.sets[s].len()).collect();
+        for (k, &old) in order.iter().enumerate() { to[old] = a + k }
+        let mut maps: Vec<Option<Diff>> = std::mem::take(&mut self.sets[s]).into_iter().map(Some).collect();
+        let mut out: Vec<Option<Diff>> = vec![None; maps.len()];
+        for (old, m) in maps.iter_mut().enumerate() { out[to[old]] = m.take() }
+        self.sets[s] = out.into_iter().map(Option::unwrap).collect();
+        if let Some(v) = self.vis.get_mut(s) { let old = v.clone(); for (i, &x) in old.iter().enumerate() { v[to[i]] = x } }
+        let mv = |p: (usize, usize)| if p.0 == s { (s, to[p.1]) } else { p };
+        let mv_key = |k: Key| if k.0 == s { (s, k.1.map(|d| to[d])) } else { k };
+        let panels: Vec<_> = self.panels.drain().collect();
+        self.panels = panels.into_iter().map(|(k, p)| (if k.0 < HEAD { mv(k) } else { k }, p)).collect();
+        (self.sel, self.lb_for) = (mv(self.sel), mv(self.lb_for));
+        for h in &mut self.history { *h = mv(*h) }
+        (self.down, self.hovered, self.cursor, self.hover_ix) = (self.down.map(mv_key), self.hovered.map(mv_key), self.cursor.map(mv_key), self.hover_ix.map(mv_key));
+    }
+
     /// `SelectRecommendedDifficulty` in run `s`: its shown map of the play mode nearest the recommended stars (0 when signed out; the
     /// first on a tie), else the run's first shown map.
     fn recommended(&self, s: usize) -> (usize, usize) {
@@ -1173,6 +1204,7 @@ impl SongSelect {
         let cut = self.inputs.partition_point(|i| (i.t as f64) < now - 700.0);
         self.inputs.drain(..cut.saturating_sub(1));
         if self.all.is_empty() { return (sounds, if keys.contains(&'\x1b') { Action::Back } else { Action::None }) }
+        self.sort_selected_set();
         self.rate_maps(h as u32);
         let (pressed, released) = (buttons & !self.prev_buttons, self.prev_buttons & !buttons);
         // raw: a press an overlay took (options back button) is not a new press here once the overlay lets go
@@ -2610,6 +2642,30 @@ mod tests {
     }
 
     #[test]
+    fn selected_set_reorders_as_ratings_arrive() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let sets = scan(&inst, "Title");
+        let start = sets.iter().position(|s| s.len() > 2).unwrap();
+        let mut s = SongSelect::new(sets, &skin, &b, start).unwrap();
+        s.update(16.0, (0.0, 0.0), 0, 0.0, &[], (1280, 720), false);
+        let (set, d) = s.sel;
+        let n = s.sets[set].len();
+        let picked = s.sets[set][d].path.clone();
+        // a new rating puts the selected map above every other one of its set
+        let top = s.sets[set].iter().filter_map(|x| x.stars).fold(0.0, f64::max) + 1.0;
+        let m = s.sets[set][d].app_mode as usize;
+        (s.sets[set][d].stars_by[m], s.sets[set][d].mod_stars_by[m]) = (Some(top), vec![(0, top)]);
+        s.sets[set][d].set_play_mode(s.play_mode);
+        s.update(32.0, (0.0, 0.0), 0, 0.0, &[], (1280, 720), false);
+        assert_eq!((s.sel, &s.sets[set][n - 1].path), ((set, n - 1), &picked));
+        assert!(s.sets[set].windows(2).all(|w| cmp_maps(&w[0], &w[1], &s.sort, s.mods) != std::cmp::Ordering::Greater));
+    }
+
+        #[test]
     fn no_beatmaps_draws_only_the_background_and_cursor() {
         let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
         if !inst.exists() { return eprintln!("skip: no install") }
