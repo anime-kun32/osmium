@@ -3443,7 +3443,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             while let Some(&(at, name, fallback)) = countdown_sounds.first().filter(|c| c.0 <= t) {
                 countdown_sounds.remove(0);
                 let name = if countdown_fallback { fallback.unwrap_or(name) } else { name };
-                if let Some(s) = bank.map_file(name).or_else(|| ctx.bank.named(name)).filter(|_| t - at < 400) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                // stable's song-time sample queue (countdown, section pass / fail, storyboard samples) pauses with the game: the music engine's stream
+                if let Some(s) = bank.map_file(name).or_else(|| ctx.bank.named(name)).filter(|_| t - at < 400) { engine.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
         }
         if let Some(nc) = nightcore.as_mut().filter(|_| started) {
@@ -3462,6 +3463,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 mania_sounds = play.sounds.len();
                 engine.hits(hits);
             } else { engine.hits(sched.poll(&bm, &bank, session.events())) }
+            // shortcut: hit sounds share the music engine, so a pause also holds a hit sound mid-play (stable's direct samples play out) and a
+            // fail doesn't cut the queued samples (stable stops them); upgrade with a per-sound pause / stop in the engine
             // Easy spent a life: the music pauses, `readys`, and the bar refills 0.08 HP per game ms until 5 short of the HP, then `gos`
             if session.recoveries() > recovery.1 {
                 recovery = (Some((session.snapshot(&bm, true).hp_display_at(t) as f32, now, now)), session.recoveries());
@@ -3521,7 +3524,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             sb_last = t;
             if let Some((at, pass)) = section.1.filter(|d| t >= d.0) {
                 section.1 = None;
-                if let Some(s) = bank.map_file(if pass { "sectionpass" } else { "sectionfail" }).or_else(|| ctx.bank.named(if pass { "sectionpass" } else { "sectionfail" })).filter(|_| t < at + 500) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                if let Some(s) = bank.map_file(if pass { "sectionpass" } else { "sectionfail" }).or_else(|| ctx.bank.named(if pass { "sectionpass" } else { "sectionfail" })).filter(|_| t < at + 500) { engine.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
             if last_loops.elapsed() >= Duration::from_millis(8) {
                 if let Some(play) = session.mania_play() {
