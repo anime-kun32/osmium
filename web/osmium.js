@@ -379,6 +379,17 @@ async function isolate() {
   } catch (e) { log(`coi.js: ${e.message}`); return false }
 }
 
+// osmium keeps its files in the Origin Private File System; private / incognito windows refuse it (or the API is off or missing)
+const NO_STORAGE = "osmium can't use this browser's storage (OPFS is disabled or blocked). It won't work in a private / incognito window: open it in a normal one.";
+async function storageWorks() {
+  try {
+    const root = await navigator.storage.getDirectory();
+    await root.getFileHandle('.osmium-probe', { create: true });
+    await root.removeEntry('.osmium-probe');
+    return true;
+  } catch (e) { log(`storage: ${e && e.message || e}`); return false }
+}
+
 async function main() {
   if (!crossOriginIsolated) {
     if (await isolate()) return;
@@ -386,7 +397,8 @@ async function main() {
     return;
   }
   sessionStorage.removeItem('osmium-isolating');
-  if (!navigator.storage?.getDirectory || typeof OffscreenCanvas === 'undefined') { status('This browser lacks the Origin Private File System or OffscreenCanvas osmium needs.'); return }
+  if (typeof OffscreenCanvas === 'undefined') { status('This browser lacks the OffscreenCanvas osmium needs.'); return }
+  if (!await storageWorks()) { status(NO_STORAGE); return }
   await navigator.storage.persist?.();
   memory = makeMemory();
   // streaming compilation wants the server's application/wasm type; from the bytes otherwise
