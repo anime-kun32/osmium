@@ -25,7 +25,8 @@ pub enum MouseButton { Left, Right, Middle, Back, Forward, Other(u16) }
 mod sys {
     #[link(wasm_import_module = "osm")]
     extern "C" {
-        /// Make the WebGL context on this thread, learn the key names (newline-separated, in `KeyCode` order); 0 = no WebGL
+        /// Make the WebGPU or WebGL context on this thread, learn the key names (newline-separated, in `KeyCode` order). 0: neither;
+        /// 1: WebGL as the fallback (no WebGPU in this browser); 2: WebGPU; 3: WebGL as the page asked (`?renderer=webgl`)
         pub fn win_open(names: *const u8, len: usize) -> u32;
         /// [canvas w, h (px), screen w, h (px), refresh Hz, focused, hidden, pointer x, y, browser fullscreen]
         pub fn win_info(out: *mut f64);
@@ -81,7 +82,9 @@ pub struct Window { gpu: Gpu, st: State,
     /// letterboxing: the game's size and its top-left in the window (None: the game fills the window)
     game: Option<((usize, usize), (i32, i32))>,
     /// the screen's size when the game started; refresh rate; glFinish after each present (ForceFrameFlush)
-    desktop: (u32, u32), refresh: f64, pub force_flush: bool }
+    desktop: (u32, u32), refresh: f64, pub force_flush: bool,
+    /// rendering with WebGL because the browser has no WebGPU
+    webgl_fallback: bool }
 
 fn info() -> [f64; 10] { let mut i = [0.0; 10]; unsafe { sys::win_info(i.as_mut_ptr()) }; i }
 
@@ -90,11 +93,12 @@ impl Window {
     /// is always WebGL 1 (OpenGL ES 2.0), whatever `_gles` asks.
     pub fn new(title: &str, w: usize, h: usize, fullscreen: bool, _gles: bool, res: &[&Resources]) -> Result<Self, String> {
         let names = KEY_NAMES.join("\n");
-        if unsafe { sys::win_open(names.as_ptr(), names.len()) } == 0 { return Err("this browser has no WebGL".into()) }
+        let renderer = unsafe { sys::win_open(names.as_ptr(), names.len()) };
+        if renderer == 0 { return Err("this browser has neither WebGPU nor WebGL".into()) }
         let i = info();
         let st = State { size: (i[0] as usize, i[1] as usize), focused: i[5] != 0.0, was_focused: i[5] != 0.0, hidden: i[6] != 0.0, mouse: (i[7] as f32, i[8] as f32), ..State::default() };
         let gpu = Gpu::new(unsafe { glow::Context::new() }, res)?;
-        let mut win = Self { gpu, st, fade_in: Some((0.0, Instant::now())), game: None, desktop: (i[2] as u32, i[3] as u32), refresh: i[4], force_flush: false };
+        let mut win = Self { gpu, st, fade_in: Some((0.0, Instant::now())), game: None, desktop: (i[2] as u32, i[3] as u32), refresh: i[4], force_flush: false, webgl_fallback: renderer == 1 };
         win.set_title(title);
         win.apply_opacity(0.0);
         win.set_display(if fullscreen { Display::Borderless } else { Display::Windowed(w as u32, h as u32) });
@@ -171,6 +175,8 @@ impl Window {
     pub fn video_modes(&self) -> Vec<(u32, u32)> { vec![self.desktop] }
     /// WebGL is OpenGL ES (stable: running on ANGLE).
     pub fn gles(&self) -> bool { true }
+    /// Rendering with WebGL because this browser has no WebGPU (not because the page asked for WebGL).
+    pub fn webgl_fallback(&self) -> bool { self.webgl_fallback }
     pub fn can_change_to(&self, size: (u32, u32)) -> bool { self.video_modes().contains(&size) }
 
     /// Borderless and exclusive both make the page fullscreen, windowed leaves it; the canvas is always the whole page either way.

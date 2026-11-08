@@ -166,7 +166,7 @@ const win = {
         canvas = new OffscreenCanvas(Math.max(1, info[0]), Math.max(1, info[1]));
         gpu = self.createWebGPU(gpuDevice, canvas, { u8: () => { views(); return u8 }, str });
         self.postMessage({ type: 'renderer', name: 'WebGPU' });
-        return 1;
+        return 2;
       } catch (e) { console.warn('osmium: WebGPU failed, using WebGL:', e.message); gpu = null }
     }
     canvas = new OffscreenCanvas(Math.max(1, info[0]), Math.max(1, info[1]));
@@ -174,7 +174,8 @@ const win = {
     gl = canvas.getContext('webgl', { alpha: false, depth: false, stencil: false, antialias: false, premultipliedAlpha: false, preserveDrawingBuffer: false, powerPreference: 'high-performance', desynchronized: true });
     if (!gl) return 0;
     self.postMessage({ type: 'renderer', name: 'WebGL' });
-    return 1;
+    // 1: WebGL because WebGPU isn't available, 3: because the page asked for it
+    return renderer === 'webgl' ? 3 : 1;
   },
   win_info(out) { views(); for (let i = 0; i < 10; i++) dv.setFloat64(out + i * 8, ctlF[C.INFO + i], true) },
   win_poll(out, cap) {

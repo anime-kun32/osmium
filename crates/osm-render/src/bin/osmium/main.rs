@@ -1214,6 +1214,12 @@ fn main() {
     ctx.apply_setup(&mut win, first);
     ctx.bank.preload(UI_SOUNDS);
     ctx.import_notices(&win, import_failures);
+    // the browser build fell back to WebGL: a notice to switch browsers
+    #[cfg(target_os = "wasi")]
+    if win.webgl_fallback() {
+        let (now, h) = (ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+        ctx.notes.borrow_mut().show_default("osmium! seems to be running under WebGL. Consider switching to a WebGPU-compatible browser for the best experience.", now, h);
+    }
     if let Some(p) = &open { win.push_dropped(p.clone()) }
     // the end of stable's start-up: the import runs in the background, so song select normally opens directly
     ctx.start_import();
