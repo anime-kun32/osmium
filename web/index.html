@@ -44,6 +44,15 @@
     .client { background: none; }
     #help { position: fixed; right: 8px; top: 8px; }
   }
+  /* sideways the screen is too short for the column: the logo on the left, the bar, "Hi!" and the status on the right */
+  @media (pointer: coarse) and (hover: none) and (orientation: landscape) {
+    .dialog { width: auto; }
+    .client { width: 560px; height: 190px; }
+    #logo { left: 20px; top: 22px; }
+    #bar { left: 200px; top: 50px; }
+    #hi { left: 200px; top: 75px; width: 340px; }
+    #status { left: 200px; top: 120px; width: 340px; height: 70px; }
+  }
 </style>
 </head>
 <body>
