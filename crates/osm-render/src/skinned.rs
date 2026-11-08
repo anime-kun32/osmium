@@ -1420,7 +1420,8 @@ impl Scene {
         self.judged.events.iter().take_while(|e| e.t <= t).filter(|e| matches!(e.part, Part::Circle | Part::Head) && e.code > 0).map(|e| (e.t, (e.t - self.objs[e.obj].start) as f32)).collect()
     }
 
-    /// The HUD over a mania frame: progress, mod icons, score and accuracy, the hit-error bar, the break rank and section pass / fail.
+    /// The HUD over a mania frame: progress, mod icons, score and accuracy, the hit-error bar, the break rank (no section pass / fail:
+    /// stable shows those only where the ruleset has warning arrows, which mania hasn't).
     pub(crate) fn draw_hud(&self, cv: &mut Canvas, sp: &Sprites, t: i32, w: usize, h: usize, errors: &[(i32, f32)], windows: (i32, i32, i32)) {
         let ratio = h as f32 / 480.0;
         let (layer_a, acc_y) = (self.layers.1, Self::acc_y(sp));
@@ -1430,7 +1431,6 @@ impl Scene {
         let errors: Vec<(i32, f32)> = errors.iter().copied().take_while(|e| e.0 <= t).collect();
         self.draw_hit_error(cv, sp, t, ratio, w as f32 / ratio, &errors, windows);
         self.draw_break_rank(cv, sp, t, ratio, layer_a, acc_y);
-        self.draw_sections(cv, sp, t, w, h, ratio);
     }
 }
 

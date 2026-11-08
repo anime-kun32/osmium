@@ -3571,7 +3571,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 if s <= first || session.failed().is_some() { continue }
                 let pass = session.snapshot(&bm, true).hp_at(s) >= if mania { 160.0 } else { 100.0 };
                 passing = pass;
-                if let Some(at) = osm_render::skinned::section_time(s, e) { section.1 = Some((at + osm_render::skinned::section_sound(pass), pass)) }
+                // the pass / fail blink and sound only where the ruleset has warning arrows (not mania)
+                if let Some(at) = osm_render::skinned::section_time(s, e).filter(|_| !mania) { section.1 = Some((at + osm_render::skinned::section_sound(pass), pass)) }
             }
             // storyboard samples: each plays once, when the song time is at or up to 400 ms past it while the song advances (stable's
             // sample events); Fail-layer ones only while failing, Pass-layer ones while passing
@@ -3768,6 +3769,19 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     retry && win.is_open()
 }
 
+/// Applause on the ranking screen: more section results passed than failed. A result per break over 2880 ms that starts after the
+/// first object and before the pass (only where the ruleset shows warning arrows, so not in mania, and not on the tutorial), and one at
+/// the pass: real HP ≥ 100 (mania: ≥ 160 on its stage bar).
+/// `last`: the last result's time; `hp`: real HP at a song time (`i32::MAX`: at the end).
+fn applause(bm: &osm_beatmap::Beatmap, last: i32, hp: impl Fn(i32) -> f64, mania: bool) -> bool {
+    let first = bm.hit_objects.first().map_or(0, |o| o.time);
+    let pass_hp = if mania { 160.0 } else { 100.0 };
+    let tutorial = bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial");
+    let breaks = bm.breaks.iter().filter(|_| !mania && !tutorial);
+    let passes: Vec<bool> = breaks.filter(|b| b.0 > first && b.0 < last && b.1 - b.0 > 2880).map(|b| hp(b.0) >= pass_hp).chain([hp(i32::MAX) >= pass_hp]).collect();
+    passes.iter().filter(|&&p| p).count() > passes.iter().filter(|&&p| !p).count()
+}
+
 /// The ranking screen after a completed play (`replaying`: of a watched replay; `auto`: an Auto play). Returns how it was left.
 fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path: &Path, j: &osm_beatmap::judge::Judged, replaying: bool, auto: bool, music: &osm_audio::Engine) -> osm_render::ranking::Action {
     close_options(ctx);
@@ -3791,12 +3805,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     let dark = (if o.cfg.bool("IHateHavingFun", false) { level } else { (level - 30.0).max(0.0) } / 100.0) as f32;
     drop(o);
     let bg = bm.background.as_ref().and_then(|f| std::fs::read(map_path.parent()?.join(f)).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(Arc::new);
-    // applause when more sections passed (HP ≥ 100) than failed: one result per break over 2880 ms that starts after the first object
-    // and before the pass, and one at the pass
-    let (first, last) = (bm.hit_objects.first().map_or(0, |o| o.time), j.events.last().map_or(0, |e| e.t));
-    let pass_hp = if mania { 160.0 } else { 100.0 };
-    let passes: Vec<bool> = bm.breaks.iter().filter(|b| b.0 > first && b.0 < last && b.1 - b.0 > 2880).map(|b| j.hp_at(b.0) >= pass_hp).chain([j.hp_at(i32::MAX) >= pass_hp]).collect();
-    let applause = passes.iter().filter(|&&p| p).count() > passes.iter().filter(|&&p| !p).count();
+    let applause = applause(bm, j.events.last().map_or(0, |e| e.t), |t| j.hp_at(t), mania);
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     // local rank (dry run): 1 + local scores of this map (same mode) scoring at least as much; −1 from 250 on.
     // shortcut: the port never writes scores.db, so this play is not in it afterwards
@@ -3867,6 +3876,16 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn applause_counts_breaks_only_outside_mania() {
+        let bm = osm_beatmap::parse("osu file format v14\n[Events]\n2,2000,6000\n2,8000,12000\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,1000,1,0\n256,192,7000,1,0\n256,192,13000,1,0\n");
+        // healthy at both breaks, low at the end
+        let hp = |t: i32| if t == i32::MAX { 120.0 } else { 200.0 };
+        assert!(super::applause(&bm, 13000, hp, false));
+        // mania: only the end (120 < 160) decides
+        assert!(!super::applause(&bm, 13000, hp, true));
+    }
+
     #[test]
     fn display_name_is_the_set() {
         let mut d = osm_render::select::Diff { artist: "A".into(), title: "T".into(), version: "Hard".into(), path: "x/y [Hard].osu".into(), ..Default::default() };
