@@ -4,9 +4,10 @@ using System.Reflection;
 using System.Resources;
 using System.Runtime.CompilerServices;
 
-// locdump <osu!.exe> <out.txt> <version.txt>: let the game's own startup code read its English table (osu.Properties.Resources
-// "en") and write it out, and write the game's build ("<yyyymmdd>.<n>", then its int build number) found by reflection. Run at
-// build time by crates/osm-assets/build.rs, which bakes the results into osmium.
+// locdump <osu!.exe> <out.txt> <version.txt> [<images folder>]: let the game's own startup code read its English table
+// (osu.Properties.Resources "en") and write it out, and write the game's build ("<yyyymmdd>.<n>", then its int build number) found by
+// reflection. With a folder, the updater window's images are written there too (web/build.sh: the browser build's start page).
+// Run by osmium (crates/osm-assets/src/local.rs) on the user's own osu!.exe.
 var pe = File.ReadAllBytes(args[0]);
 // osu!.exe is 32-bit only (CorFlags 32BITREQUIRED); clear the flag so a 64-bit runtime loads it. CLI header = data directory 14.
 int opt = BitConverter.ToInt32(pe, 0x3c) + 24;
@@ -17,6 +18,61 @@ var asm = Assembly.Load(pe);
 RuntimeHelpers.RunModuleConstructor(asm.ManifestModule.ModuleHandle);
 File.WriteAllText(args[1], new ResourceManager("osu.Properties.Resources", asm).GetString("en"));
 File.WriteAllText(args[2], FindVersion(asm));
+if (args.Length > 3) WriteImages(asm, args[3], "updater_logo", "updater_grid1");
+
+// Image resources as their files. They are serialized Bitmaps, which this runtime can't build on every OS: the image file inside the
+// resource's raw data is found by its signature instead. The data comes from whichever loaded assembly holds the game's resources once
+// its startup code has run (the ResourceManager above made them available).
+static void WriteImages(Assembly asm, string dir, params string[] names)
+{
+    Directory.CreateDirectory(dir);
+    var left = new System.Collections.Generic.HashSet<string>(names);
+    foreach (var a in AppDomain.CurrentDomain.GetAssemblies())
+    {
+        string[] res;
+        try { res = a.GetManifestResourceNames(); } catch (Exception) { continue; }
+        foreach (var r in res)
+        {
+            if (!r.EndsWith(".resources")) continue;
+            Stream s;
+            try { s = a.GetManifestResourceStream(r); } catch (Exception) { continue; }
+            if (s == null) continue;
+            ResourceReader reader;
+            try { reader = new ResourceReader(s); } catch (Exception) { continue; }
+            foreach (var n in names)
+            {
+                if (!left.Contains(n)) continue;
+                try
+                {
+                    reader.GetResourceData(n, out _, out var data);
+                    var (img, ext) = ImageIn(data);
+                    if (img == null) continue;
+                    File.WriteAllBytes(Path.Combine(dir, n + ext), img);
+                    left.Remove(n);
+                }
+                catch (ArgumentException) { }
+            }
+        }
+    }
+    if (left.Count > 0) throw new InvalidOperationException("images not found in osu!.exe: " + string.Join(", ", left));
+}
+
+// the PNG / GIF / JPEG file inside a resource's raw data (PNG up to its IEND chunk; the others to the data's end)
+static (byte[], string) ImageIn(byte[] d)
+{
+    int Find(byte[] sig) { for (int i = 0; i + sig.Length <= d.Length; i++) { int k = 0; while (k < sig.Length && d[i + k] == sig[k]) k++; if (k == sig.Length) return i; } return -1; }
+    int p = Find(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
+    if (p >= 0)
+    {
+        int e = Find(new byte[] { 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82 });
+        if (e > p) return (d[p..(e + 8)], ".png");
+    }
+    p = Find(new byte[] { 0x47, 0x49, 0x46, 0x38 });
+    if (p >= 0) return (d[p..], ".gif");
+    p = Find(new byte[] { 0xFF, 0xD8, 0xFF });
+    if (p >= 0) return (d[p..], ".jpg");
+    return (null, null);
+}
 
 // The static class holding the build: a static string "<yyyymmdd>.<n>" (what shows after "b") next to
 // a static int equal to its date part (the db / client version). Names change every build, so it is found by that shape.

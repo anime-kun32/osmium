@@ -25,6 +25,14 @@ assets=$(cargo run -q --release -p osm-assets --example assets)
 rm -rf "$out/assets"
 mkdir -p "$out/assets"
 cp "$assets/osu!gameplay.dll" "$assets/osu!ui.dll" "$assets/en.txt" "$assets/version.txt" "$assets/source.txt" "$out/assets/"
+# the start page's images (stable's updater window: its logo and background), read out of the install's osu!.exe by the locdump helper
+# (DOTNET, else the repo's tools/dotnet/dotnet, else dotnet; a .NET 8+ SDK), built here into target/web-locdump
+install=$(head -n 1 "$assets/source.txt")
+dotnet=${DOTNET:-$root/tools/dotnet/dotnet}
+[ -x "$dotnet" ] || dotnet=dotnet
+if "$dotnet" build tools/locdump -c Release --nologo -v q -f net8.0 -o target/web-locdump >/dev/null &&
+    "$dotnet" target/web-locdump/locdump.dll "$install/osu!.exe" target/web-locdump/en.txt target/web-locdump/version.txt "$out/assets"; then :
+else echo "warning: couldn't read the updater's images out of $install/osu!.exe; the start page goes without them" >&2; fi
 # the first-run beatmaps (stable queues them as osu!direct downloads, which osu!'s servers don't let a page make): this week's, downloaded
 # once into target/web-beatmaps; the page puts them into a new player's Songs folder before the game starts
 mkdir -p target/web-beatmaps

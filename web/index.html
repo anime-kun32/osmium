@@ -3,36 +3,46 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>osu!</title>
+<title>osu! updater</title>
 <style>
   [hidden] { display: none !important; }
-  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; color: #ddd; font: 15px system-ui, sans-serif; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
   #screen { position: absolute; inset: 0; display: grid; place-items: center; }
   #game { display: block; opacity: 0; touch-action: none; outline: none; }
-  #start { position: absolute; inset: 0; display: grid; place-items: center; background: #111; }
-  #start > div { max-width: 34em; padding: 2em; line-height: 1.5; }
-  #start h1 { font-weight: 600; font-size: 1.6em; margin: 0 0 .6em; }
-  #start button { font: inherit; padding: .5em 1.2em; margin: .3em .4em .3em 0; border: 0; border-radius: 4px; background: #e75a9b; color: #fff; cursor: pointer; }
-  #start button:disabled { background: #555; cursor: default; }
-  #start .note { color: #999; font-size: .9em; }
-  #log { white-space: pre-wrap; font: 12px ui-monospace, monospace; color: #e88; max-height: 40vh; overflow: auto; }
+
+  /* stable's updater window ("osu! updater"): a 380 x 350 fixed dialog, its images from the user's osu!.exe (web/build.sh) */
+  #start { position: absolute; inset: 0; display: grid; place-items: center; background: #1f1f1f; font-family: "Segoe UI", "Selawik", "Noto Sans", system-ui, sans-serif; }
+  .dialog { width: 380px; border: 1px solid #6f6f6f; box-shadow: 0 8px 32px rgba(0, 0, 0, .55); background: #fff; }
+  .title { height: 30px; display: flex; align-items: center; padding-left: 10px; font-size: 12px; color: #000; background: #fff; user-select: none; }
+  .title span { margin-left: auto; width: 46px; height: 30px; display: grid; place-items: center; font-size: 13px; color: #999; }
+  .client { position: relative; width: 380px; height: 350px; overflow: hidden; background: rgb(241, 239, 241) url("assets/updater_grid1.png") 0 0 / 380px 350px no-repeat; color: rgb(85, 85, 85); }
+  #logo { position: absolute; left: 117px; top: 37px; width: 146px; height: 146px; object-fit: contain; }
+  #logo.go { cursor: pointer; }
+  #bar { position: absolute; left: 20px; top: 220px; width: 340px; height: 5px; background: rgb(85, 85, 85); }
+  #fill { width: 0; height: 100%; background: rgb(255, 102, 170); }
+  /* "Hi!" (Segoe UI 20.25 pt), or the progress in percent */
+  #hi { position: absolute; left: 117px; top: 260px; width: 146px; height: 35px; display: grid; place-items: center; font-size: 27px; white-space: nowrap; }
+  /* the status label (Segoe UI 9 pt, top centred), docked to the bottom */
+  #status { position: absolute; left: 0; top: 295px; width: 380px; height: 55px; box-sizing: border-box; padding: 0 8px; font-size: 12px; text-align: center; white-space: pre-line; overflow-y: auto; }
+  #status a, #help { color: rgb(56, 56, 56); cursor: pointer; text-decoration: underline; }
+  #status a:hover, #status a:active, #help:hover, #help:active { color: rgb(246, 99, 165); }
+  #help { position: absolute; right: 3px; top: 3px; font-size: 12px; text-decoration: none; }
 </style>
 </head>
 <body>
 <div id="screen"><canvas id="game" tabindex="0"></canvas></div>
-<div id="start"><div>
-  <h1>osmium</h1>
-  <p id="status">Loading…</p>
-  <div id="pick" hidden>
-    <p><button id="go">Start</button></p>
-    <p class="note">osmium keeps its songs, skins and settings in this browser's storage. To play from your osu! folder instead
-      (its songs, skins and settings; osmium writes to it), choose it before starting.</p>
-    <button id="choose" hidden>Choose osu! folder</button>
-    <button id="again" hidden></button>
-    <p class="note" id="picked"></p>
+<div id="start">
+  <div class="dialog">
+    <div class="title">osu! updater<span>✕</span></div>
+    <div class="client">
+      <a id="help">help?</a>
+      <img id="logo" src="assets/updater_logo.png" alt="" onerror="this.hidden = true">
+      <div id="bar"><div id="fill"></div></div>
+      <div id="hi">Hi!</div>
+      <div id="status">Your game client is being updated</div>
+    </div>
   </div>
-  <div id="log"></div>
-</div></div>
+</div>
 <script src="osmium.js"></script>
 </body>
 </html>

@@ -458,7 +458,8 @@ async function syncAssets() {
   const have = await readAll('/assets/source.txt').catch(() => null);
   if (have && have.length === source.length && have.every((b, i) => b === source[i])) return;
   await opfs.dir(['assets'], true);
-  for (const f of ['osu!gameplay.dll', 'osu!ui.dll', 'en.txt', 'version.txt']) await writeAll('/assets/' + f, await get(f));
+  const files = ['osu!gameplay.dll', 'osu!ui.dll', 'en.txt', 'version.txt'];
+  for (const [i, f] of files.entries()) { self.postMessage({ type: 'progress', done: i, total: files.length }); await writeAll('/assets/' + f, await get(f)) }
   await writeAll('/assets/source.txt', source);
 }
 async function readAll(path) {
@@ -497,8 +498,9 @@ self.onmessage = async ({ data: m }) => {
     const songs = parts(m.dir);
     await opfs.dir(songs, true);
     if ((await opfs.list(songs)).length < 6) {
-      const list = await fetch('beatmaps/list.txt').then(r => r.ok ? r.text() : '', () => '');
-      for (const [id, name] of list.split('\n').filter(Boolean).map(l => l.split('\t'))) {
+      const list = (await fetch('beatmaps/list.txt').then(r => r.ok ? r.text() : '', () => '')).split('\n').filter(Boolean).map(l => l.split('\t'));
+      for (const [i, [id, name]] of list.entries()) {
+        self.postMessage({ type: 'progress', done: i, total: list.length });
         const r = await fetch(`beatmaps/${id}.osz`).catch(() => null);
         if (r && r.ok) await writeAll(join([...songs, name]), new Uint8Array(await r.arrayBuffer()));
       }

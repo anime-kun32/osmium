@@ -5,8 +5,25 @@
 'use strict';
 
 const $ = id => document.getElementById(id);
+// the start window (index.html) is stable's updater: its "Hi!" (or the progress in percent), a progress bar and a status label, whose
+// lines can be links (as stable's installer offers its choices); its wording from the game's English table where stable has it
+let strings = {}, hi = 'Hi!';
+const L = (key, fallback) => strings[key] || fallback;
 const status = t => { $('status').textContent = t };
-const log = t => { $('log').textContent += t + '\n' };
+/// the status label's lines: text, or [text, on click] links
+function lines(list) {
+  const s = $('status');
+  s.textContent = '';
+  list.forEach((l, i) => {
+    if (i) s.append('\n');
+    if (typeof l === 'string') { s.append(l); return }
+    const a = document.createElement('a');
+    a.textContent = l[0]; a.onclick = l[1];
+    s.append(a);
+  });
+}
+function progress(p) { $('fill').style.width = `${Math.max(0, Math.min(100, p))}%`; $('hi').textContent = p > 0 ? `${Math.floor(p)}%` : hi }
+const log = t => console.error(t);
 
 // control block shared with every thread (layout mirrored in thread.js): [0] input ring write, [1] read (events), [2] last thread id,
 // [3] last audio ring id, [4] audio on; f64 [8] audio rate, [9] latency ms; f64 [16..26] window info; f64 [512..] the ring, 4 per event;
@@ -179,64 +196,19 @@ function end(error) {
   audio?.context.close();
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   $('start').hidden = false;
-  $('pick').hidden = true;
-  status(error ? 'osmium stopped.' : 'osu! has closed.');
+  progress(0);
+  // the whole message (and the game's last output) in the console, its first line here
   if (error) log(error + (stderr.length ? '\n\n' + stderr.join('\n') : ''));
-  const b = document.createElement('button');
-  b.textContent = 'Start again';
-  b.onclick = () => location.reload();
-  $('log').after(b);
+  lines([error ? error.split('\n')[0].slice(0, 160) : 'osu! has closed.', ['Click here to start again.', () => location.reload()]]);
 }
-
-// ---- start-up
-
-async function startAudio() {
-  try {
-    const context = new AudioContext({ latencyHint: 'interactive', sampleRate: 44100 });
-    await context.audioWorklet.addModule('audio.js');
-    const node = new AudioWorkletNode(context, 'osmium-output', { numberOfInputs: 0, outputChannelCount: [2] });
-    node.connect(context.destination);
-    node.port.postMessage({ memory });
-    await context.resume();
-    // the browser's own audio delay, which the game's clock follows (it is most of a hit sound's delay). Browsers report it in jumps (e.g.
-    // 40 / 48 ms every other second on PipeWire): the clock gets a slow average, or the song time would sway by the jump
-    let avg = null, shown = null;
-    const latency = () => {
-      const ms = ((context.baseLatency || 0) + (context.outputLatency || 0)) * 1000;
-      avg = avg === null ? ms : avg + (ms - avg) * 0.05;
-      ctlF[C.LATENCY] = avg;
-      if (shown === null || Math.abs(avg - shown) >= 5) {
-        shown = avg;
-        console.info(`osmium: audio output latency ${avg.toFixed(1)} ms (base ${((context.baseLatency || 0) * 1000).toFixed(1)}, output ${((context.outputLatency || 0) * 1000).toFixed(1)}) at ${context.sampleRate} Hz`);
-      }
-    };
-    latency(); setInterval(latency, 250);
-    ctlF[C.RATE] = context.sampleRate;
-    Atomics.store(ctlI, C.AUDIO_ON, 1);
-    audio = { context, port: node.port };
-  } catch (e) { log(`no audio: ${e.message}`) }
-}
-
-// the module asks for at most 4 GiB; a smaller maximum where the browser can't reserve that much
-function makeMemory() {
-  for (const maximum of [65536, 32768, 16384]) { try { return new WebAssembly.Memory({ initial: 1024, maximum, shared: true }) } catch (e) { } }
-  throw new Error('not enough memory for osmium');
-}
-
-function posixTz() {
-  // POSIX TZ: hours *west* of UTC; only the current offset (no DST rules)
-  const east = -new Date().getTimezoneOffset(), m = Math.abs(east);
-  return `LT${east > 0 ? '-' : '+'}${Math.floor(m / 60)}${m % 60 ? ':' + String(m % 60).padStart(2, '0') : ''}`;
-}
-
 async function start(useInstall) {
   // audio first, while the click still counts as a user gesture
   await startAudio();
   // a new player's Songs folder gets the first-run beatmaps the page was built with (instead of the game's osu!direct downloads)
   if (!useInstall) {
-    $('pick').hidden = true;
-    status('Copying beatmaps…');
+    status('Copying beatmaps...');
     await new Promise(ok => { songsDone = ok; io.postMessage({ type: 'songs', dir: '/data/osmium/Songs' }) });
+    progress(0);
   }
   $('start').hidden = true;
   running = true;
@@ -266,39 +238,54 @@ async function main() {
   await navigator.storage.persist?.();
   memory = makeMemory();
   io = new Worker('io.js');
-  const ioMessage = new Promise(ok => { io.onmessage = ({ data }) => ok(data) });
+  let ioReady, mountReply = null;
+  const ioMessage = new Promise(ok => { ioReady = ok });
+  io.onmessage = ({ data: m }) => {
+    if (m.type === 'ready') ioReady(m);
+    else if (m.type === 'progress') progress(m.done / m.total * 100);
+    else if (m.type === 'dropped') send(EV.DROP, m.n);
+    else if (m.type === 'mounted' && mountReply) mountReply();
+    else if (m.type === 'songs') songsDone();
+  };
   io.postMessage({ type: 'init', memory, ctl });
   const [, ready] = await Promise.all([WebAssembly.compileStreaming(fetch('osmium.wasm')).then(m => { module = m }), ioMessage]);
+  progress(0);
   if (ready.error) { status(ready.error); return }
-  let mountReply = null;
-  io.onmessage = ({ data: m }) => { if (m.type === 'dropped') send(EV.DROP, m.n); if (m.type === 'mounted' && mountReply) mountReply(); if (m.type === 'songs') songsDone() };
+  // the updater's wording, from the game's English table (the page's copy of the game files)
+  const en = await fetch('assets/en.txt').then(r => r.ok ? r.text() : '', () => '');
+  for (const l of en.split('\n')) { const i = l.indexOf('='); if (i > 0) strings[l.slice(0, i)] = l.slice(i + 1).trim() }
+  hi = L('Maintenance_Hi', 'Hi!');
+  progress(0);
   measureRefresh();
 
   // the osu! folder to play from (Chromium's File System Access API; the handle survives reloads, reading it needs permission again)
-  let install = false;
+  let install = null, help = false;
+  const saved = window.showDirectoryPicker ? await kv('install').catch(() => null) : null;
   const use = async h => {
     await new Promise(ok => { mountReply = ok; io.postMessage({ type: 'mount', handle: h }) });
-    install = true;
-    $('picked').textContent = `Playing from ${h.name}.`;
+    install = h;
+    prompt();
   };
-  if (window.showDirectoryPicker) {
-    $('choose').hidden = false;
-    const saved = await kv('install').catch(() => null);
-    if (saved) {
-      $('again').hidden = false;
-      $('again').textContent = `Use ${saved.name} again`;
-      $('again').onclick = async () => { if (await saved.requestPermission({ mode: 'readwrite' }) === 'granted') await use(saved) };
-    }
-    $('choose').onclick = async () => {
-      const h = await window.showDirectoryPicker({ id: 'osu', mode: 'readwrite' }).catch(() => null);
-      if (!h) return;
-      await kv('install', h).catch(() => {});
-      await use(h);
-    };
+  const choose = async () => {
+    const h = await window.showDirectoryPicker({ id: 'osu', mode: 'readwrite' }).catch(() => null);
+    if (!h) return;
+    await kv('install', h).catch(() => {});
+    await use(h);
+  };
+  const go = () => { $('logo').classList.remove('go'); $('logo').onclick = null; $('help').onclick = null; start(!!install) };
+  function prompt() {
+    if (help) return lines(['osmium keeps its songs, skins and settings in this browser.', 'Choose your osu! folder to play from it instead (osmium writes to it).']);
+    const list = [['Click here to start.', go]];
+    if (install) list.push(`Playing from ${install.name}.`);
+    else if (saved) list.push([`Click here to play from ${saved.name} again`, async () => { if (await saved.requestPermission({ mode: 'readwrite' }) === 'granted') await use(saved) }], ['or from another osu! folder.', choose]);
+    else if (window.showDirectoryPicker) list.push(['Click here to play from your osu! folder.', choose]);
+    lines(list);
   }
-  $('go').onclick = () => start(install);
-  status('Ready.');
-  $('pick').hidden = false;
+  $('help').onclick = () => { help = !help; prompt() };
+  $('logo').classList.add('go');
+  $('logo').onclick = go;
+  prompt();
 }
 
+status(strings.CommonUpdater_UpdatingGeneral || 'Your game client is being updated');
 main().catch(e => { status('osmium could not start.'); log(String(e && e.stack || e)) });
