@@ -20,7 +20,8 @@ pub struct Out { pub sounds: Vec<&'static str>, pub offset: i32, pub back: bool 
 
 /// One frame's input: mouse (window px), left pressed / released this frame, wheel notches, Up / Down presses (with Shift), Escape, and
 /// the music: (song time since the timing point in effect, its beat length) on stable's audio clock (None: no timing yet).
-pub struct In { pub mouse: (f32, f32), pub press: bool, pub release: bool, pub wheel: f32, pub up: usize, pub down: usize, pub shift: bool, pub escape: bool, pub sync: Option<(f64, f64)> }
+/// `held`: the raw mouse buttons held (the cursor expands on any, before input reaches a screen); `press` / `release`: the screen's left button.
+pub struct In { pub mouse: (f32, f32), pub held: i32, pub press: bool, pub release: bool, pub wheel: f32, pub up: usize, pub down: usize, pub shift: bool, pub escape: bool, pub sync: Option<(f64, f64)> }
 
 pub struct OffsetWizard {
     back: BackButton, tick: Option<Sp>, box_on: Option<Sp>, box_off: Option<Sp>,
@@ -80,7 +81,7 @@ impl OffsetWizard {
         self.prev = (now, m);
         let d = 0.4 - self.dark;
         self.dark = if d.abs() > 0.001 { self.dark + d * dtf.min(1.0) * 0.04 } else { 0.4 };
-        self.inputs.push(osm_beatmap::judge::Input { t: now as i32, x: i.mouse.0, y: i.mouse.1, keys: i.press as i32 });
+        self.inputs.push(osm_beatmap::judge::Input { t: now as i32, x: i.mouse.0, y: i.mouse.1, keys: i.held });
         self.inputs.retain(|p| p.t >= now as i32 - 1000);
         // the offset: wheel / Up / Down (Shift: 5)
         let step = if i.shift { 5 } else { 1 };

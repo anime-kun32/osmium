@@ -15,7 +15,7 @@ fn main() {
     let ms: f64 = a.get(3).and_then(|s| s.parse().ok()).unwrap_or(5000.0);
     let mut t = 0.0;
     while t < ms {
-        let i = In { mouse: (w as f32 / 2.0, h as f32 / 2.0), press: false, release: false, wheel: 0.0, up: 0, down: 0, shift: false, escape: false, sync: Some((t, 500.0)) };
+        let i = In { mouse: (w as f32 / 2.0, h as f32 / 2.0), held: 0, press: false, release: false, wheel: 0.0, up: 0, down: 0, shift: false, escape: false, sync: Some((t, 500.0)) };
         wz.update(t, &i, (w, h), None);
         t += 16.0;
     }

@@ -2041,7 +2041,7 @@ fn run_offset_wizard(win: &mut Window, ctx: &Ctx, track: &menu::Track, engine: &
         let buttons = if taken.mouse || leaving { 0 } else { win.mouse_buttons() & 1 };
         let keys = !taken.keys && !ctx.opts_took.get() && !leaving;
         let n = |k| if keys { win.is_key_pressed(k) as usize + win.key_repeats(k) } else { 0 };
-        let i = osm_render::offset_wizard::In { mouse: win.get_mouse_pos(), press: buttons & !prev != 0, release: prev & !buttons != 0, wheel: if taken.wheel || leaving { 0.0 } else { win.wheel() },
+        let i = osm_render::offset_wizard::In { mouse: win.get_mouse_pos(), held: win.mouse_buttons(), press: buttons & !prev != 0, release: prev & !buttons != 0, wheel: if taken.wheel || leaving { 0.0 } else { win.wheel() },
             up: n(Key::ArrowUp), down: n(Key::ArrowDown), shift: win.is_key_down(Key::ShiftLeft) || win.is_key_down(Key::ShiftRight), escape: keys && win.is_key_pressed(Key::Escape), sync };
         prev = buttons;
         wz.offset_text = ctx.opts.borrow().cfg.num("Offset", 0.0).to_string();
