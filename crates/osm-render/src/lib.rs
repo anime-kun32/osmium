@@ -187,7 +187,8 @@ type Derived = (Vec<Option<(i32, i32)>>, Vec<Option<i32>>, Vec<Vec<judge::SpinSa
 fn derive(n: usize, judged: &Judged) -> Derived {
     let mut results = vec![None; n];
     let mut head_hit = vec![None; n];
-    for e in &judged.events {
+    // mania events index the converted notes, which can outnumber the beatmap's objects; its playfield doesn't use these
+    for e in judged.events.iter().filter(|e| e.obj < n) {
         if matches!(e.part, Part::Circle | Part::Final | Part::Spin) { results[e.obj] = Some((e.t, e.code)) }
         if e.part == Part::Head && e.code > 0 { head_hit[e.obj] = Some(e.t) }
     }
