@@ -113,6 +113,15 @@ addEventListener('keydown', e => {
   // typed text: printable keys (AltGr combinations included), with the browser's auto-repeat
   if ([...e.key].length === 1 && !(e.ctrlKey && !e.altKey) && !e.metaKey) for (const c of e.key) send(EV.TEXT, c.codePointAt(0));
 });
+// the back button (a phone's back gesture, the browser's back, a mouse's back button) is Esc while the game runs: the page holds a history
+// entry of its own, which a back press pops; it becomes an Esc press and the entry comes back
+function holdBack() { if (!history.state?.osmium) history.pushState({ osmium: true }, '') }
+addEventListener('popstate', () => {
+  if (!running) return;
+  const k = keyIndex.get('Escape');
+  if (k !== undefined) { send(EV.KEY_DOWN, k, 0); send(EV.KEY_UP, k) }
+  holdBack();
+});
 addEventListener('keyup', e => { if (!running) return; const k = keyIndex.get(CODE_ALIAS[e.code] || e.code); if (k !== undefined) send(EV.KEY_UP, k); if (!browserKeys(e)) e.preventDefault() });
 // the cursor position in canvas pixels; while the pointer is locked ("Confine cursor") only movement arrives: added here, kept on the canvas
 let at = [0, 0], confine = false, locked = false;
@@ -225,6 +234,8 @@ function end(error) {
   if (ended) return;
   ended = true; running = false;
   confine = false; if (locked) document.exitPointerLock();
+  // the page's own history entry goes (`holdBack`)
+  if (history.state?.osmium) history.back();
   for (const w of [...workers.values(), ...idle]) w.terminate();
   workers.clear(); idle.length = 0;
   if (audio) { clearInterval(audio.timer); audio.context.close(); audio = null }
@@ -295,6 +306,7 @@ async function start(useInstall, context) {
   $('screen').hidden = false;
   lines([]);
   running = true;
+  holdBack();
   canvas.focus();
   layout();
   ctlF[C.INFO + 5] = +document.hasFocus(); ctlF[C.INFO + 6] = +document.hidden; ctlF[C.INFO + 9] = +isFullscreen();
