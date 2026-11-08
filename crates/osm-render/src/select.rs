@@ -425,14 +425,17 @@ static LAST_OPEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None)
 /// Per-panel animation state (positions in virtual units, content coordinates).
 /// One per difficulty, like stable: a collapsed set is drawn by its first visible difficulty's panel (the head), which stays
 /// the same panel when the set expands. `exp`: since when it shows its extras (`SongSelect::extras`: stars), `open`: since when its set
-/// is expanded (lit thumbnail); NaN while not.
+/// is expanded (the thumbnail fades in again); NaN while not. `tint`: the thumbnail's grey fade (start, from, to; 300 ms).
 #[derive(Clone, Copy)]
 struct Panel { x: f32, y: f32, /// the target `update` eases x / y to
-    to: (f32, f32), born: f64, col: ([f32; 3], [f32; 3], f64, f64), exp: f64, open: f64, /// thumbnail: (last drawn, ms drawn in a row, loaded at)
+    to: (f32, f32), born: f64, col: ([f32; 3], [f32; 3], f64, f64), exp: f64, open: f64, tint: (f64, f32, f32), /// thumbnail: (last drawn, ms drawn in a row, loaded at)
     thumb: [f64; 3] }
 
-impl Panel { fn at(x: f32, y: f32) -> Self { Panel { x, y, to: (x, y), born: f64::NAN, col: ([0.0; 3], [0.0; 3], f64::MIN, 0.0), exp: f64::NAN, open: f64::NAN, thumb: [f64::NAN, 0.0, f64::NAN] } } }
+impl Panel { fn at(x: f32, y: f32) -> Self { Panel { x, y, to: (x, y), born: f64::NAN, col: ([0.0; 3], [0.0; 3], f64::MIN, 0.0), exp: f64::NAN, open: f64::NAN, tint: (f64::MIN, 50.0, 50.0), thumb: [f64::NAN, 0.0, f64::NAN] } } }
 
+
+/// a thumbnail's grey level (0..255) in its 300 ms tint fade (start, from, to)
+fn tint_at((t0, from, to): (f64, f32, f32), now: f64) -> f32 { from + (to - from) * ((now - t0) / 300.0).clamp(0.0, 1.0) as f32 }
 
 const PINK: [f32; 3] = [235.0, 73.0, 153.0];
 const ORANGE: [f32; 3] = [233.0, 104.0, 0.0];
@@ -1470,7 +1473,11 @@ impl SongSelect {
             let extras = self.extras(k);
             let p = self.panels.get_mut(&pk).unwrap();
             if extras { if p.exp.is_nan() { p.exp = now } } else { p.exp = f64::NAN }
-            if k.1.is_some() { if p.open.is_nan() { p.open = now } } else { p.open = f64::NAN }
+            // the thumbnail fades to white on expanding, back to (50,50,50) on collapsing, from where it is
+            if k.1.is_some() != !p.open.is_nan() {
+                p.open = if k.1.is_some() { now } else { f64::NAN };
+                p.tint = (now, tint_at(p.tint, now), if k.1.is_some() { 255.0 } else { 50.0 });
+            }
             let sy = p.y - self.scroll as f32 + rest as f32;
             let tx = vw - 340.0 + ((sy / 480.0 - 0.5).abs() * 75.0).min(200.0) - if k.1.is_some() || k.0 >= HEAD { 50.0 } else { 0.0 } - if Some(i) == hov_i { 45.0 } else { 0.0 };
             // entering song select or regrouping: panels start 500 to the right on the screen's centre line
@@ -1815,22 +1822,22 @@ impl SongSelect {
         let version = if d.mode == 3 || d.mode == 0 && self.play_mode == 3 { format!("{} ({}K{})", d.version, d.mania_keys_with(self.mods), if d.od.round_ties_even() <= 4.0 { "↓" } else { "" }) } else { d.version.clone() };
         let (thumb, title, by, stars, grade, mode, set_id) = (d.thumb.clone(), d.title_auto(self.unicode).to_string(), format!("{} // {}", d.artist_auto(self.unicode), d.creator), d.stars, d.grade, d.mode, d.ids[1]);
         let num2 = if self.thumbs && thumb.is_some() { 75.0 } else { 5.0 };
-        // thumbnail = stable's web sprite (its texture getter): loaded only once drawn for 500 ms (draws < 200 ms apart add
+        // thumbnail = stable's web sprite (its texture getter): loaded only once drawn for 500 ms (100 while expanded) (draws < 200 ms apart add
         // up, a longer gap restarts), so scrolling past panels loads nothing; a missing file is downloaded first (once) and loaded when
         // it's there; it fades in over 400 ms (the panel's load callback)
         let loaded = if let (true, Some(file)) = (self.thumbs, &thumb) { let t = &mut p.thumb; if live { let gap = now - t[0];
             t[1] = if gap < 200.0 { t[1] + gap } else { 0.0 }; t[0] = now;
-            if t[1] >= 500.0 && t[2].is_nan() {
+            if t[1] >= if k.1.is_some() { 100.0 } else { 500.0 } && t[2].is_nan() {
                 if file.exists() { t[2] = now } else if self.thumbs_asked.insert(file.clone()) { self.thumb_requests.push((set_id, file.clone())) }
             } } t[2] } else { f64::NAN };
         if !loaded.is_nan() { if let Some(img) = thumb.and_then(|t| self.image(&t)) {
-            // thumbnail: CentreLeft (5.2, 0.25), 1.425 × 0.5 for the large one; additive (50,50,50) until its set is
-            // expanded, then normal blending fading to white (300 ms),
-            let lit = if k.1.is_some() { ((now - p.open) / 300.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
-            let g = 50.0 + 205.0 * lit;
+            // thumbnail: CentreLeft (5.2, 0.25), 1.425 × 0.5 for the large one; additive (50,50,50) while collapsed; expanding switches
+            // to normal blending and fades it in again from 0 over 1000 ms (the last fade-in wins over the load's) as it turns white
+            let g = tint_at(p.tint, now);
+            let since = if p.open > loaded { (now - p.open) / 1000.0 } else { (now - loaded) / 400.0 };
             let sz = 0.625 * 1.425 * 0.5;
             let (tw, th) = (img.w as f32 * sz * r, img.h as f32 * sz * r);
-            cv.cmds.push(Cmd::Sprite { img, cx: (x + 5.2) * r + tw / 2.0, cy: (y + 0.25) * r, w: tw, h: th, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [g / 255.0; 3], alpha: fade * ((now - loaded) / 400.0).clamp(0.0, 1.0) as f32, additive: k.1.is_none() });
+            cv.cmds.push(Cmd::Sprite { img, cx: (x + 5.2) * r + tw / 2.0, cy: (y + 0.25) * r, w: tw, h: th, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [g / 255.0; 3], alpha: fade * since.clamp(0.0, 1.0) as f32, additive: k.1.is_none() });
         } }
         // icons: rank (grade) and mode (non-osu! maps) with the extras; they push the text right
         let extras = self.extras(k);
@@ -3085,6 +3092,25 @@ mod tests {
         assert_eq!(s.rows().into_iter().map(|k| s.extras(k)).collect::<Vec<_>>(), [true, true, true, false]);
         s.update(16.0, (0.0, 0.0), 0, 0.0, &[], (1280, 720), false);
         assert!(!s.panels[&s.pk((1, None))].exp.is_nan() && s.panels[&s.pk((2, None))].exp.is_nan());
+    }
+
+    /// A thumbnail turns white over 300 ms when its set expands and back to (50,50,50) when it collapses, from wherever it was.
+    #[test]
+    fn thumbnail_tint_fades_both_ways() {
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let all = vec![vec![map("a", "easy", "", "Alpha", 2.1), map("a", "hard", "", "Alpha", 5.3)], vec![map("b", "x", "", "Beta", 2.7)]];
+        let mut s = SongSelect::new(all, &skin, &b, 0).unwrap();
+        s.update(0.0, (0.0, 0.0), 0, 0.0, &[], (1280, 720), false);
+        let head = s.pk((0, Some(0)));
+        assert_eq!((s.panels[&head].open, tint_at(s.panels[&head].tint, 150.0)), (0.0, 152.5));
+        // collapsed 150 ms in: from half-lit back down
+        s.select((1, 0), &mut vec![], &mut Action::None);
+        s.update(150.0, (0.0, 0.0), 0, 0.0, &[], (1280, 720), false);
+        let p = s.panels[&head];
+        assert!(p.open.is_nan());
+        assert_eq!((tint_at(p.tint, 150.0), tint_at(p.tint, 450.0)), (152.5, 50.0));
     }
 
     #[test]
