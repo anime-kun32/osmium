@@ -122,7 +122,14 @@ function pointer(e) {
   const r = canvas.getBoundingClientRect();
   moveTo((e.clientX - r.left) * canvas.width / r.width, (e.clientY - r.top) * canvas.height / r.height);
 }
-function lock() { if (confine && running && document.pointerLockElement !== canvas) canvas.requestPointerLock()?.catch?.(() => {}) }
+// only a mouse is confined: a locked touch screen or pen reports movement only, so it would steer the cursor like a trackpad (phones lock
+// too since Chrome brought pointer lock to Android). A touch or pen lets go of the lock and points where it touches.
+let mouse = true;
+addEventListener('pointerdown', e => {
+  mouse = e.pointerType === 'mouse';
+  if (!mouse && locked) { document.exitPointerLock(); locked = false }
+}, true);
+function lock() { if (confine && running && mouse && document.pointerLockElement !== canvas) canvas.requestPointerLock()?.catch?.(() => {}) }
 document.addEventListener('pointerlockchange', () => { locked = document.pointerLockElement === canvas });
 canvas.addEventListener('pointermove', e => {
   if (!locked) { for (const c of e.getCoalescedEvents?.() || [e]) pointer(c); return }
