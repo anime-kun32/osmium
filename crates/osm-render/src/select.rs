@@ -561,6 +561,9 @@ pub struct SongSelect {
     pub play_mode: i32, mode_at: f64, big_old: Option<(usize, f64, f32)>,
     /// set by the caller each frame: the mania scroll speed ("12 (fixed)") while the selected map plays in mania, else empty
     pub speed_label: String,
+    /// no playable beatmaps: stable's song select is exiting from its constructor and draws nothing (the global background, the
+    /// notice and the cursor stay)
+    pub no_maps: bool,
     picker: Picker,
     /// background star ratings: the worker, the next library map to check (one is scheduled per frame), the top-right status text
     /// (None: hidden), the "running in the background" notification shown; for the caller: notifications (text, colour, ms)
@@ -643,7 +646,7 @@ impl SongSelect {
             // title screen, and moving it puts `user-bg` (not the (−4, −4)-offset origin) at the new spot, so
             // everything sits 4 units right/down of a fresh panel: the box reaches the bottom edge
             user: crate::menu::UserPanel::new(skin, res, (0.0, 433.0)), started: None, mods: 0, mods_img: None,
-            play_mode: 0, mode_at: f64::NAN, big_old: None, speed_label: String::new(), picker: Picker { hov: [(false, f64::MIN, 1.0, 0.0); 4], col: [(false, f64::MIN); 4], ..Default::default() },
+            play_mode: 0, mode_at: f64::NAN, big_old: None, speed_label: String::new(), no_maps: false, picker: Picker { hov: [(false, f64::MIN, 1.0, 0.0); 4], col: [(false, f64::MIN); 4], ..Default::default() },
             calc: crate::starcalc::StarCalc::new(), calc_next: 0, calc_text: None, calc_noted: false, notify: vec![] };
         s.rebuild(f64::NAN);
         if let Some(at) = start.and_then(|p| s.locate(&p, None)) { s.sel = at }
@@ -1611,6 +1614,7 @@ impl SongSelect {
             cover(&mut cv, &bg, if self.bg_old.is_some() { (age / 50.0).clamp(0.0, 1.0) as f32 } else { 1.0 });
             if let Some(o) = &self.bg_old { cover(&mut cv, o, 1.0 - (age / 250.0) as f32) }
         }
+        if self.no_maps { self.draw_cursor(&mut cv, sprites, now, r); return cv }
         // the play mode's big icon in the middle (depth 0.12, additive, colour (255,255,255,70)): alpha (80 − 30·beat phase)/255
         // every frame, × the colour's alpha 70/255 (pSprite multiplies it when 0 < A < 255).
         // On Play: FadeColour → SkyBlue over 1000 ms (A 70 → 255 too, so it brightens while fading), FadeOut 1000,
@@ -1739,10 +1743,14 @@ impl SongSelect {
             slide(&mut cv.cmds[chrome..], 110.0 * crate::skinned::ease_out((dt / 800.0) as f32) * r, 240.0 * r);
             return cv // the player draws its own cursor
         }
+        self.draw_cursor(&mut cv, sprites, now, r);
+        cv
+    }
+
+    fn draw_cursor(&self, cv: &mut Canvas, sprites: &Sprites, now: f64, r: f32) {
         // linear FadeOut 300 from 1; invisible (no trail) from alpha 0.001
         let (a, until) = if self.exit_at.is_nan() { (1.0, f64::INFINITY) } else { ((1.0 - (now - self.exit_at) / 300.0).clamp(0.0, 1.0) as f32, self.exit_at + 300.0 * 0.999) };
-        draw_cursor_fading(&mut cv, sprites, &self.inputs, now as i32, r, |x, y| (x, y), a, until);
-        cv
+        draw_cursor_fading(cv, sprites, &self.inputs, now as i32, r, |x, y| (x, y), a, until);
     }
 
     /// One carousel panel for row `k` at `scroll`, alpha × `mul`; `live`: on screen (advances its thumbnail timer).
@@ -2602,6 +2610,23 @@ mod tests {
     }
 
     #[test]
+    fn no_beatmaps_draws_only_the_background_and_cursor() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let sprites = crate::skinned::Sprites::load(&skin).unwrap();
+        let mut s = SongSelect::new(vec![], &skin, &b, 0).unwrap();
+        s.update(16.0, (640.0, 360.0), 0, 0.0, &[], (1280, 720), false);
+        let full = s.draw(32.0, (1280, 720), &sprites).cmds.len();
+        s.no_maps = true;
+        let bare = s.draw(48.0, (1280, 720), &sprites).cmds.len();
+        // background + cursor only (the full screen adds bars, buttons, texts, the mode icon...)
+        assert!(bare <= 4 && full > bare + 10, "{bare} vs {full}");
+    }
+
+        #[test]
     fn search_terms_and_matching() {
         // spaces split terms; quotes group only after '=' (stable's splitter), an unpaired quote stays text
         assert_eq!(terms("  freedom  dive "), ["freedom", "dive"]);

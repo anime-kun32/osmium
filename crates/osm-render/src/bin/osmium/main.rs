@@ -2053,6 +2053,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     // song select's ctor: no beatmaps = `SongSelection_NoBeatmaps` (centre, 5000 ms), the beatmap listing in the browser at
     // 2500 ms, the menu at 5000 ms. shortcut: supporters go to osu!direct instead (no login yet, so never); the check ignores the
     // half (a beatmap-manager flag count not ported), port it with that count.
+    sel.no_maps = empty;
     let mut no_maps = empty.then(|| {
         let now = t0.elapsed().as_secs_f64() * 1000.0;
         ctx.notice.borrow_mut().show(&ctx.opts.borrow().l("SongSelection_NoBeatmaps"), 5000.0, now, win.get_size().1 as f32);
@@ -2150,7 +2151,9 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         // Shift+Delete: the delete prompt
         if sel.shift && win.is_key_pressed(Key::Delete) && !ctx.opts_took.get() && leaving.is_none() { if let Some(d) = delete_options(ctx, &sel) { ctx.dialogs.borrow_mut().show(d) } }
         sel.leaving = leaving.is_some();
-        let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel || leaving.is_some() { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse);
+        // no beatmaps: stable's screen never took input (its input flag is only set once it initialises, which it doesn't)
+        if sel.no_maps { keys.clear() }
+        let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel || leaving.is_some() || sel.no_maps { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse || sel.no_maps);
         // the carousel's menuclicks (hover, keyboard cursor, roll) are stable's UI sound call: one shared 50 ms gate, none while inactive
         let sounds: Vec<&str> = sounds.into_iter().filter(|s| *s != "menuclick" || ctx.ui_sound()).collect();
         lap.push(("update", f0.elapsed()));
