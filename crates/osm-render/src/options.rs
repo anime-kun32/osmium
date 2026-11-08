@@ -796,7 +796,8 @@ impl Options {
                 Kind::Button { .. } => 20.0,
                 Kind::Label { .. } => self.tsize(Face::Light, &label, 12.0, h, Some(ELEM)).1,
                 Kind::Field => lh + 5.0 + lh,
-                Kind::Version => lh + [label.as_str()].into_iter().chain(BUILD.split('|')).map(|l| self.tsize(Face::Light, l, 9.0, h, None).1).sum::<f32>() + 10.0,
+                // the label twice: it and the blank line under it
+                Kind::Version => lh + 2.0 * self.tsize(Face::Light, &label, 9.0, h, None).1 + BUILD.split('|').map(|l| self.tsize(Face::Light, l, 9.0, h, None).1).sum::<f32>() + 10.0,
                 Kind::SkinPreview => PREVIEW_H,
             };
             let it = &mut self.items[i];
@@ -1251,13 +1252,13 @@ impl Options {
                 }
             }
             Kind::Version => {
-                // each line centred on its own
-                let mut lines = vec![self.text(Face::Light, "osmium!", 12.0, h, None)];
-                for l in [label.as_str()].into_iter().chain(BUILD.split('|')) { lines.push(self.text(Face::Light, l, 9.0, h, None)) }
+                // each line centred on its own; a blank line (the label's height) between the game build and the build info
                 let hh = |t: &Option<Arc<Image>>| t.as_ref().map_or(0.0, |i| i.h as f32 / r);
-                let mut top = y + (ih - lines.iter().map(hh).sum::<f32>()) / 2.0;
-                for t in lines {
-                    let th = hh(&t);
+                let (name, game) = (self.text(Face::Light, "osmium!", 12.0, h, None), self.text(Face::Light, &label, 9.0, h, None));
+                let mut lines = vec![(hh(&name), name), (hh(&game), game.clone()), (hh(&game), None)];
+                for l in BUILD.split('|') { let t = self.text(Face::Light, l, 9.0, h, None); lines.push((hh(&t), t)) }
+                let mut top = y + (ih - lines.iter().map(|l| l.0).sum::<f32>()) / 2.0;
+                for (th, t) in lines {
                     if let Some(img) = t { self.put(cv, img, x + 122.0, top, 0.5, WHITE, a, r) }
                     top += th;
                 }
