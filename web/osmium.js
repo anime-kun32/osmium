@@ -198,7 +198,13 @@ async function startAudio() {
     node.connect(context.destination);
     node.port.postMessage({ memory });
     await context.resume();
-    const latency = () => { ctlF[C.LATENCY] = ((context.baseLatency || 0) + (context.outputLatency || 0)) * 1000 };
+    // the browser's own audio delay (the game's clock follows it); logged when it changes, it is most of a hit sound's delay
+    let shown = -1;
+    const latency = () => {
+      const ms = ((context.baseLatency || 0) + (context.outputLatency || 0)) * 1000;
+      ctlF[C.LATENCY] = ms;
+      if (Math.abs(ms - shown) >= 1) { shown = ms; console.info(`osmium: audio output latency ${ms.toFixed(1)} ms (base ${((context.baseLatency || 0) * 1000).toFixed(1)}, output ${((context.outputLatency || 0) * 1000).toFixed(1)}) at ${context.sampleRate} Hz`) }
+    };
     latency(); setInterval(latency, 1000);
     ctlF[C.RATE] = context.sampleRate;
     Atomics.store(ctlI, C.AUDIO_ON, 1);
