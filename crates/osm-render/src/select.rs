@@ -424,13 +424,14 @@ static LAST_OPEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None)
 
 /// Per-panel animation state (positions in virtual units, content coordinates).
 /// One per difficulty, like stable: a collapsed set is drawn by its first visible difficulty's panel (the head), which stays
-/// the same panel when the set expands. `exp`: when its set expanded (stars, lit thumbnail), NaN while collapsed.
+/// the same panel when the set expands. `exp`: since when it shows its extras (`SongSelect::extras`: stars), `open`: since when its set
+/// is expanded (lit thumbnail); NaN while not.
 #[derive(Clone, Copy)]
 struct Panel { x: f32, y: f32, /// the target `update` eases x / y to
-    to: (f32, f32), born: f64, col: ([f32; 3], [f32; 3], f64, f64), exp: f64, /// thumbnail: (last drawn, ms drawn in a row, loaded at)
+    to: (f32, f32), born: f64, col: ([f32; 3], [f32; 3], f64, f64), exp: f64, open: f64, /// thumbnail: (last drawn, ms drawn in a row, loaded at)
     thumb: [f64; 3] }
 
-impl Panel { fn at(x: f32, y: f32) -> Self { Panel { x, y, to: (x, y), born: f64::NAN, col: ([0.0; 3], [0.0; 3], f64::MIN, 0.0), exp: f64::NAN, thumb: [f64::NAN, 0.0, f64::NAN] } } }
+impl Panel { fn at(x: f32, y: f32) -> Self { Panel { x, y, to: (x, y), born: f64::NAN, col: ([0.0; 3], [0.0; 3], f64::MIN, 0.0), exp: f64::NAN, open: f64::NAN, thumb: [f64::NAN, 0.0, f64::NAN] } } }
 
 
 const PINK: [f32; 3] = [235.0, 73.0, 153.0];
@@ -972,6 +973,8 @@ impl SongSelect {
 
     fn shown(&self, s: usize, d: usize) -> bool { self.vis.get(s).is_none_or(|v| v[d]) }
     fn first_shown(&self, s: usize) -> usize { (0..self.sets[s].len()).find(|&d| self.shown(s, d)).unwrap_or(0) }
+    /// A panel shows its difficulty name, icons and stars when expanded, or collapsed as the only shown map of its run (stable's single item)
+    fn extras(&self, k: Key) -> bool { k.1.is_some() || k.0 < HEAD && (0..self.sets[k.0].len()).filter(|&d| self.shown(k.0, d)).count() == 1 }
 
     /// xorshift, 0..1 (not .NET's Random)
     /// stable's `Next(max)` on its shared generator
@@ -1464,7 +1467,10 @@ impl SongSelect {
             let pk = self.pk(k);
             let p = self.panels.entry(pk).or_insert_with(|| Panel::at(f32::NAN, ty));
             if p.born.is_nan() { p.born = now; p.col = (c, c, f64::MIN, 0.0) }
-            if k.1.is_some() { if p.exp.is_nan() { p.exp = now } } else { p.exp = f64::NAN }
+            let extras = self.extras(k);
+            let p = self.panels.get_mut(&pk).unwrap();
+            if extras { if p.exp.is_nan() { p.exp = now } } else { p.exp = f64::NAN }
+            if k.1.is_some() { if p.open.is_nan() { p.open = now } } else { p.open = f64::NAN }
             let sy = p.y - self.scroll as f32 + rest as f32;
             let tx = vw - 340.0 + ((sy / 480.0 - 0.5).abs() * 75.0).min(200.0) - if k.1.is_some() || k.0 >= HEAD { 50.0 } else { 0.0 } - if Some(i) == hov_i { 45.0 } else { 0.0 };
             // entering song select or regrouping: panels start 500 to the right on the screen's centre line
@@ -1820,15 +1826,16 @@ impl SongSelect {
         if !loaded.is_nan() { if let Some(img) = thumb.and_then(|t| self.image(&t)) {
             // thumbnail: CentreLeft (5.2, 0.25), 1.425 × 0.5 for the large one; additive (50,50,50) until its set is
             // expanded, then normal blending fading to white (300 ms),
-            let lit = if k.1.is_some() { ((now - p.exp) / 300.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            let lit = if k.1.is_some() { ((now - p.open) / 300.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
             let g = 50.0 + 205.0 * lit;
             let sz = 0.625 * 1.425 * 0.5;
             let (tw, th) = (img.w as f32 * sz * r, img.h as f32 * sz * r);
             cv.cmds.push(Cmd::Sprite { img, cx: (x + 5.2) * r + tw / 2.0, cy: (y + 0.25) * r, w: tw, h: th, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [g / 255.0; 3], alpha: fade * ((now - loaded) / 400.0).clamp(0.0, 1.0) as f32, additive: k.1.is_none() });
         } }
-        // icons: rank (grade) and mode (non-osu! maps) on expanded difficulties; they push the text right
-        let mode_icon = k.1.is_some() && mode != 0;
-        let rank = if k.1.is_some() { self.tex.ranks.get(&grade).cloned() } else { None };
+        // icons: rank (grade) and mode (non-osu! maps) with the extras; they push the text right
+        let extras = self.extras(k);
+        let mode_icon = extras && mode != 0;
+        let rank = if extras { self.tex.ranks.get(&grade).cloned() } else { None };
         let shift = 5.0 + if mode_icon || rank.is_some() { 20.0 } else { 3.0 };
         // text: skin.ini colours, no contrast check; on expanded, unselected difficulties title and artist are at alpha 50
         let (active, inactive) = self.tex.text;
@@ -1838,7 +1845,7 @@ impl SongSelect {
         if let Some(sp) = rank { put(cv, &sp, x + 5.0 + num2 - 1.0, y + if mode_icon { 14.0 } else { 0.0 }, (0.0, 0.5), 1.0, WHITE, fade, r) }
         self.text(cv, &title, 16.0, false, x + num2 + shift, y - 16.0, (0.0, 0.5), tc, fade * faded);
         self.text(cv, &by, 12.0, false, x + num2 + 1.0 + shift, y - 4.0, (0.0, 0.5), tc, fade * faded);
-        if k.1.is_some() {
+        if extras {
             self.text(cv, &version, 12.0, true, x + num2 + 1.0 + shift, y + 7.0, (0.0, 0.5), tc, fade);
             if let Some(star) = self.tex.star.clone() { draw_stars(cv, &star, x + shift + num2, y + 18.0, stars.unwrap_or(0.0), now - stars_at, tc, fade, r) }
         }
@@ -3063,6 +3070,21 @@ mod tests {
         s.remove_maps(0.0, &[p("a/1")]);
         assert_eq!(sel(&s), p("c/1"));
         assert_eq!(s.visible_maps(), 1);
+    }
+
+    /// Stable's single items: a collapsed panel that is its run's only map shows its difficulty name, icons and stars like an expanded one.
+    #[test]
+    fn single_map_panels_always_show_their_stars() {
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let all = vec![vec![map("a", "easy", "", "Alpha", 2.1), map("a", "hard", "", "Alpha", 5.3)], vec![map("b", "x", "", "Beta", 2.7)], vec![map("c", "1", "", "Gamma", 3.0), map("c", "2", "", "Gamma", 4.0)]];
+        let mut s = SongSelect::new(all, &skin, &b, 0).unwrap();
+        // a expanded (selected); b a single map; c a collapsed set of two
+        assert_eq!(s.rows(), [(0, Some(0)), (0, Some(1)), (1, None), (2, None)]);
+        assert_eq!(s.rows().into_iter().map(|k| s.extras(k)).collect::<Vec<_>>(), [true, true, true, false]);
+        s.update(16.0, (0.0, 0.0), 0, 0.0, &[], (1280, 720), false);
+        assert!(!s.panels[&s.pk((1, None))].exp.is_nan() && s.panels[&s.pk((2, None))].exp.is_nan());
     }
 
     #[test]
