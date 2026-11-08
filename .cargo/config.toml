@@ -3,3 +3,10 @@
 osmium = "build --release -p osm-render --features window --bin osmium"
 # Windows build from Linux (Fedora: rust-std-static-x86_64-pc-windows-gnu mingw64-gcc mingw64-winpthreads-static).
 osmium-win = "build --release -p osm-render --features window --bin osmium --target x86_64-pc-windows-gnu"
+# Browser build, just the .wasm (web/build.sh also packages the page into target/web). Needs `RUSTC_BOOTSTRAP=1` in the environment (std is
+# built from rust-src with -Z on a stable toolchain) and wasi-sdk's sysroot in tools/wasi-sysroot (web/build.sh fetches it).
+osmium-wasm = "build --release -Zbuild-std=std,panic_abort --target wasm32-wasip1-threads -p osm-render --features window --bin osmium"
+
+[target.wasm32-wasip1-threads]
+# 4 GiB of memory at most, an 8 MiB main stack (a Linux main thread's); web/build.sh overrides these through the environment
+rustflags = ["-L", "tools/wasi-sysroot/lib/wasm32-wasip1-threads", "-C", "target-feature=+atomics,+bulk-memory,+mutable-globals", "-C", "panic=abort", "-C", "link-arg=--max-memory=4294967296", "-C", "link-arg=-zstack-size=8388608"]
