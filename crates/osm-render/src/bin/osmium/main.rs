@@ -3029,7 +3029,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // OSM_PLAY_AUTO=1: perfect-play inputs instead of the mouse (smoke test / demo); a replay's recorded inputs likewise
     let auto = replay.filter(|r| !r.is_empty()).or_else(|| generated.then(|| if mania { osm_beatmap::mania::judge::auto_inputs(session.mania_notes(), start_at) } else { osm_beatmap::judge::auto_inputs(&bm, mods, start_at) }));
     // played back frame by frame like stable's replay playback (the judge takes each frame at its time)
-    if let Some(au) = &auto { session.replay = true; for &f in au { session.push(f) } }
+    if let Some(au) = &auto { session.replay = true; session.generated = generated; for &f in au { session.push(f) } }
     let (mut last_in, mut last_loops) = ((f32::NAN, f32::NAN, 0, i32::MIN), Instant::now());
     let (mut done, mut fail): (bool, Option<Fail>) = (false, None);
     let mut watch_failed = false;
@@ -3191,7 +3191,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // stable's loader ends spinners 50 ms before the track's end; the song has not started, so judging restarts on the clamped map
             if music.as_ref().is_some_and(|m| bm.clamp_spinner_ends(m.len_ms() as i32)) && session.events().is_empty() {
                 session = Session::new(&bm, mods, Opts { window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, ..Opts::default() });
-                if let Some(au) = &auto { session.replay = true; for &f in au { session.push(f) } }
+                if let Some(au) = &auto { session.replay = true; session.generated = generated; for &f in au { session.push(f) } }
                 sched = osm_audio::Scheduler::new(&bm);
                 sched.cinema = cinema;
                 sched.sample_rate = osm_audio::samples_rate(&bm, mods);

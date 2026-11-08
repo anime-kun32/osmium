@@ -981,6 +981,9 @@ pub struct Session {
     mania: Option<Box<ManiaRun>>,
     /// inputs are a recorded replay (frames only where stable recorded them) rather than live polling
     pub replay: bool,
+    /// the replay is generated (Auto): playback scores every new frame. A recorded live replay only scored its 60 Hz frames, which
+    /// `grid` picks out to rebuild the live result.
+    pub generated: bool,
     /// next step to run
     t: i32,
     pub t_start: i32,
@@ -1037,7 +1040,7 @@ impl Session {
         let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], gk: (0, 0), c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0,
             v2,
             recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: vec![], replay_to_end: opts.replay_to_end };
-        let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, mania: None, replay: false, t: t_start, t_start, t_end, skips: vec![], grid: SixtyGrid::default() };
+        let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, mania: None, replay: false, generated: false, t: t_start, t_start, t_end, skips: vec![], grid: SixtyGrid::default() };
         if let Some(mo) = opts.mania {
             let stage = mo.stage(bm, mods);
             let (notes, load_error) = match mania::notes(bm, &stage, &stage.physical_map(mods, mo.seed)) { Ok(n) => (n, None), Err(e) => (vec![], Some(e)) };
@@ -1122,7 +1125,7 @@ impl Session {
                 (lnew, rnew) = (lnew || e & 1 != 0, rnew || e & 2 != 0);
                 self.prev_keys = inputs[self.k].keys;
                 frame_pos = Some((inputs[self.k].x, inputs[self.k].y));
-                sixty |= self.grid.classify(inputs[self.k].t);
+                sixty |= self.generated || self.grid.classify(inputs[self.k].t);
                 self.k += 1;
                 split = self.replay && inputs[self.k - 1].t == t && inputs.get(self.k).is_some_and(|i| i.t == t);
                 if split { break }
@@ -1451,6 +1454,21 @@ mod tests {
         let j = judge(&bm, score::Mods::SPUN_OUT, &idle);
         assert_eq!(j.events.last().unwrap().code & !7, H300);
         assert!(judge(&bm, 0, &idle).events.last().unwrap().code < 0);
+    }
+
+    #[test]
+    fn auto_playback_scores_every_spinner_frame() {
+        // circles whose frames sit half a 60 Hz frame off the spinner's: stable's playback scores every new frame of Auto's replay, so
+        // the spinner is scored from its first frame (a recorded live replay's off-grid frames would be skipped)
+        let bm = map("300,192,1008,1,0\n300,192,1508,1,0\n300,192,2008,1,0\n300,192,2508,1,0\n300,192,2958,1,0\n256,192,3000,12,0,6000", "");
+        let inputs = auto_inputs(&bm, 0, 0);
+        let mut s = Session::new(&bm, 0, Opts::default());
+        (s.replay, s.generated) = (true, true);
+        for &f in &inputs { s.push(f) }
+        s.advance_to(s.t_end);
+        let scored: Vec<i32> = s.snapshot(&bm, false).spins.iter().map(|p| p.t).collect();
+        let frames: Vec<i32> = inputs.iter().map(|f| f.t).filter(|&t| t >= 3000 && t <= 6000).collect();
+        assert_eq!(scored, frames);
     }
 
     #[test]
