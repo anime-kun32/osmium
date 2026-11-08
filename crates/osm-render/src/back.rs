@@ -165,8 +165,8 @@ impl BackButton {
         let h = cv.h;
         let mut cache = self.text.borrow_mut();
         if cache.as_ref().is_none_or(|c| c.0 != h) {
-            // pSpriteText: pt = size · H/768, px = pt · 4/3
-            let img = |f: &Option<fontdue::Font>, s: &str, size: f32| f.as_ref().and_then(|f| crate::select::text_image(f, s, size * h as f32 / 576.0)).map(Arc::new);
+            // pSpriteText: pt = size · H/768, px = pt · 4/3; white text, so with stable's default text shadow
+            let img = |f: &Option<fontdue::Font>, s: &str, size: f32| f.as_ref().and_then(|f| crate::select::gdi_text(f, s, size * h as f32 / 576.0, true)).map(Arc::new);
             *cache = Some((h, img(if 15.0 * h as f32 / 768.0 < 20.0 { &self.font } else { &self.light }, "back", 15.0), img(&self.awesome, "\u{f137}", 18.0)));
         }
         let (_, text, chevron) = cache.as_ref().unwrap();
