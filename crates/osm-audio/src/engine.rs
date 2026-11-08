@@ -269,9 +269,10 @@ mod web {
         fn audio_info(out: *mut f64);
     }
 
-    /// frames kept queued ahead of the player (11.6 ms at 44.1 kHz, like the native output's 10 ms device buffers; four of the player's
-    /// 128-frame pulls), refilled every millisecond; hit sounds don't wait for them (`Feed::play_late`), loops and pauses do
-    const AHEAD: u32 = 512;
+    /// frames kept queued ahead of the player (46 ms at 44.1 kHz), refilled every millisecond: a web worker isn't a real-time thread and
+    /// can stall for 10+ ms on a busy machine (11.6 ms here made the music choppy there); hit sounds don't wait for them
+    /// (`Feed::play_late`), loops and pauses do
+    const AHEAD: u32 = 2048;
     /// frames past the player's read position a hit sound may start at: the 128 it may be reading right now
     const MARGIN: u32 = 128;
     const FRAMES: u32 = 4096;

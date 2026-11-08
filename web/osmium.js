@@ -214,6 +214,7 @@ async function startAudio() {
     const node = new AudioWorkletNode(context, 'osmium-output', { numberOfInputs: 0, outputChannelCount: [2] });
     node.connect(context.destination);
     node.port.postMessage({ memory });
+    node.port.onmessage = ({ data: m }) => { if (m.underrun) console.warn(`osmium: audio underrun, ${m.underrun} frames of silence (the audio thread was late)`) };
     await context.resume();
     // the browser's own audio delay, which the game's clock follows (it is most of a hit sound's delay). Browsers report it in jumps (e.g.
     // 40 / 48 ms every other second on PipeWire): the clock gets a slow average, or the song time would sway by the jump
