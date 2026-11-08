@@ -57,8 +57,8 @@ pub struct Judged {
     pub spins: Vec<SpinSample>,
     /// (obj, time) of each blocked click on a circle (notelock / too early): stable shakes the circle
     pub shakes: Vec<(usize, i32)>,
-    /// eased display HP per update frame: (song time, value)
-    disp: Vec<(i32, f32)>,
+    /// eased display HP per update frame: (song time, value, the HP the bar's look (tint, knob) follows)
+    disp: Vec<(i32, f32, f32)>,
     /// knob bumps of the intro fill: (start, end) song times of each 1.2 -> 0.8 scale tween
     pub fill_pulses: Vec<(i32, i32)>,
     /// song times of Easy's recoveries (HP hit 0 with a life left: +160 HP instead of failing)
@@ -187,15 +187,24 @@ impl Judged {
     /// Shows `v` as the display HP from `t` on (Easy's recovery refills the bar in real time while the song time stands still).
     pub fn hold_display(&mut self, t: i32, v: f32) {
         self.disp.retain(|d| d.0 < t);
-        self.disp.push((t, v));
+        // the refill runs with the look held (see `hp_look_at`)
+        let look = self.disp.last().map_or(200.0, |d| d.2);
+        self.disp.push((t, v, look));
     }
     pub fn hp_display_at(&self, t: i32) -> f64 {
         let i = self.disp.partition_point(|d| d.0 <= t);
-        let Some(&(t0, a)) = i.checked_sub(1).map(|i| &self.disp[i]) else { return 0.0 };
+        let Some(&(t0, a, _)) = i.checked_sub(1).map(|i| &self.disp[i]) else { return 0.0 };
         match self.disp.get(i) {
-            Some(&(t1, b)) if t1 > t0 => a as f64 + (b - a) as f64 * (t - t0) as f64 / (t1 - t0) as f64,
+            Some(&(t1, b, _)) if t1 > t0 => a as f64 + (b - a) as f64 * (t - t0) as f64 / (t1 - t0) as f64,
             _ => a as f64,
         }
+    }
+    /// The HP the health bar's low-HP look (fill tint, knob texture / blend / hiding) follows. Stable only updates that look while the
+    /// intro fill is over (or starts later than song time 0): during a fill from the start, and Easy's refill, it holds the last look,
+    /// the bar's initial full-HP look (white, normal knob) before the first update.
+    pub fn hp_look_at(&self, t: i32) -> f64 {
+        let i = self.disp.partition_point(|d| d.0 <= t);
+        i.checked_sub(1).map_or(200.0, |i| self.disp[i].2 as f64)
     }
     /// Key-overlay lamps K1, K2, M1, M2: K1 = M1+K1 bits, M1 = M1 without K1; same for the right side.
     pub fn lamps(keys: i32) -> [bool; 4] { [keys & 1 != 0 && keys & 4 != 0, keys & 2 != 0 && keys & 8 != 0, keys & 1 != 0 && keys & 4 == 0, keys & 2 != 0 && keys & 8 == 0] }
@@ -1176,13 +1185,13 @@ impl Session {
                 mania: Some(std::sync::Arc::new(m.j.snapshot_play(t))) };
             // the mania health bar has no intro fill: it eases up from empty from the start of the lead-in (1800 ms before the first note at least)
             let first = m.j.notes().first().map_or(0, |n| n.start);
-            j.build_display_from(bm, -(leadin.max(1800 - first).max(0)), false, self.mods, t, &self.skips);
+            j.build_display_from(bm, -(leadin.max(1800 - first).max(0)), false, self.mods, t, &self.skips, !self.replay);
             return j;
         }
         let mut follow = self.r.follow.clone();
         if live { follow.extend(self.r.objs.iter().enumerate().filter(|(_, o)| o.slider.is_some() && o.tracking).map(|(i, o)| (i, o.track_since, self.t))) }
         let mut j = Judged { events: self.r.events.clone(), inputs: self.inputs.clone(), drain_rate: self.rate, drain: self.drain.clone(), fail: self.r.fail, follow, spins: self.r.spins.clone(), shakes: self.r.shakes.clone(), disp: vec![], fill_pulses: vec![], recoveries: self.r.recovered.clone(), mania: None };
-        j.build_display(bm, leadin, self.mods, if live { self.t } else { self.t_end }, &self.skips);
+        j.build_display(bm, leadin, self.mods, if live { self.t } else { self.t_end }, &self.skips, !self.replay);
         j
     }
 }
@@ -1190,10 +1199,12 @@ impl Session {
 impl Judged {
     /// stable's health-bar display easing (+ intro fill), frames of 1/60 real s.
     /// The intro fill adds rate × the audio time since the last frame, so a skip (`skips`) lands as one big step (a full bar).
-    fn build_display(&mut self, bm: &Beatmap, leadin: i32, mods: i32, t_end: i32, skips: &[(i32, i32)]) { self.build_display_from(bm, -(leadin.max(0)), true, mods, t_end, skips) }
+    /// `playing`: live play, where the first hit / drain tick ends the fill (stable's `Player.Playing`; watching never does).
+    fn build_display(&mut self, bm: &Beatmap, leadin: i32, mods: i32, t_end: i32, skips: &[(i32, i32)], playing: bool) { self.build_display_from(bm, -(leadin.max(0)), true, mods, t_end, skips, playing) }
 
     /// `build_display` from song time `t0`; `intro`: the bar fills in at the start (osu!), else it eases up from empty (mania).
-    fn build_display_from(&mut self, bm: &Beatmap, t0: i32, intro: bool, mods: i32, t_end: i32, skips: &[(i32, i32)]) {
+    #[allow(clippy::too_many_arguments)]
+    fn build_display_from(&mut self, bm: &Beatmap, t0: i32, intro: bool, mods: i32, t_end: i32, skips: &[(i32, i32)], playing: bool) {
         let leadin = -t0;
         let first = bm.hit_objects.first().map_or(0, |o| o.time) as f64;
         let (mut fill, mut fill_from) = (0.02f64, if leadin > 0 { -(leadin as f64) } else { 0.0 });
@@ -1203,6 +1214,8 @@ impl Judged {
         let t0 = t0 as f64;
         let (drain_from, first_event) = (self.drain.first().map_or(i32::MAX, |d| d.0), self.events.first().map_or(i32::MAX, |e| e.t));
         let (mut disp, mut fill_on) = (0.0f64, intro);
+        // Easy's recovery turns the fill flag back on (refilling in real time, modelled by `hold_display`); the look holds meanwhile
+        let (mut recovering, mut look) = (false, 200.0f64);
         let (mut out, mut pulses) = (vec![], vec![]);
         // knob bump: added while filling when the previous one (150 ms of game time) has ended
         let mut pulse_end = f64::MIN;
@@ -1210,10 +1223,12 @@ impl Judged {
         while t <= t_end as f64 {
             let ti = t as i32;
             // the first drain tick / hit result cancels the intro fill
-            if ti >= drain_from.min(first_event) { fill_on = false }
+            if playing && ti >= drain_from.min(first_event) { (fill_on, recovering) = (false, false) }
+            // the look updates first in stable's update, from the previous frame's display, unless a fill from the start is running
+            if !((fill_on || recovering) && fill_from <= 0.0) { look = disp }
             let real_hp = self.hp_at(ti);
             // a recovery: the bar refills in real time while the song waits, until 5 short of the HP (then the song goes on)
-            if self.recoveries.iter().any(|&r| r > prev as i32 && r <= ti) { disp = disp.max(real_hp - 5.0) }
+            if self.recoveries.iter().any(|&r| r > prev as i32 && r <= ti) { disp = disp.max(real_hp - 5.0); recovering = true }
             if disp < real_hp {
                 if fill_on {
                     if fill_from < t {
@@ -1223,10 +1238,10 @@ impl Judged {
                 }
                 else { disp = (disp + (real_hp - disp) / 4.0).min(200.0) }
             } else if disp > real_hp {
-                fill_on = false;
+                (fill_on, recovering) = (false, false);
                 disp = (disp - (disp - real_hp) / 6.0).max(0.0);
             }
-            out.push((ti, disp as f32));
+            out.push((ti, disp as f32, look as f32));
             prev = t;
             t += FRAME * tr;
             real += FRAME;
@@ -1260,6 +1275,19 @@ mod tests {
     }
 
     #[test]
+    fn health_bar_look_holds_during_a_fill_from_the_start() {
+        let map = |leadin: i32, first: i32| crate::parse(&format!("osu file format v14\n[General]\nAudioLeadIn: {leadin}\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,{first},1,0\n256,192,{}\n", format!("{},1,0", first + 1000)));
+        // a lead-in fill: the look stays the initial full-HP one while the bar fills from empty
+        let bm = map(2000, 3000);
+        let j = Session::new(&bm, 0, Opts::default()).snapshot(&bm, false);
+        assert!(j.hp_display_at(-1000) < 40.0 && j.hp_look_at(-1000) == 200.0);
+        // a fill starting after 0 (first object past 10 s): the look follows the display
+        let bm = map(0, 16000);
+        let j = Session::new(&bm, 0, Opts::default()).snapshot(&bm, false);
+        assert!(j.hp_display_at(6500) < 40.0 && (j.hp_look_at(6500) - j.hp_display_at(6500)).abs() < 1.0);
+    }
+
+        #[test]
     fn hud_score_eases() {
         let ev = |t, score, n300, miss| Event { t, obj: 0, part: Part::Circle, code: 0, pos: (0.0, 0.0), score, combo: 0, hp: 200.0, n300, n100: 0, n50: 0, miss, geki: 0, katu: 0, update: 0 };
         let j = Judged { events: vec![ev(0, 300, 1, 0), ev(1000, 300, 1, 1)], inputs: vec![], drain_rate: 0.0, drain: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: vec![], mania: None };

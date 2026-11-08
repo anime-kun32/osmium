@@ -1121,9 +1121,10 @@ impl Scene {
             let col = &cols[((t.max(0) as f64 / anim_delay(sp, cols.len())) as usize) % cols.len()];
             let k = 0.625 * ratio;
             // low-HP tint of colour bar + marker (std only): HP<40 Black->Red by (40-hp)/40, HP<100 White->Black by (100-hp)/100
-            let hp = self.judged.hp_display_at(t);
+            // (the look holds during a fill from the start: `hp_look_at`)
+            let (hp, look) = (self.judged.hp_display_at(t), self.judged.hp_look_at(t));
             let lerp = |a: [f64; 3], b: [f64; 3], f: f64| [0, 1, 2].map(|i| ((a[i] + (b[i] - a[i]) * f) * 255.0).round() as u8);
-            let tc = if hp < 40.0 { lerp([0.0; 3], [1.0, 0.0, 0.0], (40.0 - hp) / 40.0) } else if hp < 100.0 { lerp([1.0; 3], [0.0; 3], (100.0 - hp) / 100.0) } else { [255; 3] };
+            let tc = if look < 40.0 { lerp([0.0; 3], [1.0, 0.0, 0.0], (40.0 - look) / 40.0) } else if look < 100.0 { lerp([1.0; 3], [0.0; 3], (100.0 - look) / 100.0) } else { [255; 3] };
             let tc = if *marker { (tc[0], tc[1], tc[2]) } else { (255, 255, 255) };
             let (bx, by, ky) = if *marker { (7.5, 7.8, 10.625) } else { (3.0, 10.0, 10.0) };
             let (by, bar_a) = (by - 20.0 * bar_h, (1.0 - bar_h) * layer_a);
@@ -1147,9 +1148,9 @@ impl Scene {
                 (_, Some(_)) => 1.0 + 0.6 * bar_h,
                 _ => 1.0,
             } };
-            let add = *marker && hp >= 100.0;
-            let bypass = *marker && hp < 40.0;
-            if let Some(mk) = knobs[if hp < 40.0 { 2 } else if hp < 100.0 { 1 } else { 0 }].as_ref().filter(|_| !bypass) { sprite(&mut cv, mk, kx, ky, ratio, 0.625 * ks, 0.0, tc, bar_a, add) }
+            let add = *marker && look >= 100.0;
+            let bypass = *marker && look < 40.0;
+            if let Some(mk) = knobs[if look < 40.0 { 2 } else if look < 100.0 { 1 } else { 0 }].as_ref().filter(|_| !bypass) { sprite(&mut cv, mk, kx, ky, ratio, 0.625 * ks, 0.0, tc, bar_a, add) }
             if let Some(mk) = &knobs[0] {
                 for &(g, _) in gains.iter().rev().take_while(|&&(g, _)| t - g < 120).filter(|&&(_, hp)| hp > 180.0) {
                     let e = ease_out((t - g) as f32 / 120.0);
