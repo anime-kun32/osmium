@@ -201,6 +201,47 @@ function end(error) {
   if (error) log(error + (stderr.length ? '\n\n' + stderr.join('\n') : ''));
   lines([error ? error.split('\n')[0].slice(0, 160) : 'osu! has closed.', ['Click here to start again.', () => location.reload()]]);
 }
+// ---- start-up
+
+async function startAudio() {
+  try {
+    const context = new AudioContext({ latencyHint: 'interactive', sampleRate: 44100 });
+    await context.audioWorklet.addModule('audio.js');
+    const node = new AudioWorkletNode(context, 'osmium-output', { numberOfInputs: 0, outputChannelCount: [2] });
+    node.connect(context.destination);
+    node.port.postMessage({ memory });
+    await context.resume();
+    // the browser's own audio delay, which the game's clock follows (it is most of a hit sound's delay). Browsers report it in jumps (e.g.
+    // 40 / 48 ms every other second on PipeWire): the clock gets a slow average, or the song time would sway by the jump
+    let avg = null, shown = null;
+    const latency = () => {
+      const ms = ((context.baseLatency || 0) + (context.outputLatency || 0)) * 1000;
+      avg = avg === null ? ms : avg + (ms - avg) * 0.05;
+      ctlF[C.LATENCY] = avg;
+      if (shown === null || Math.abs(avg - shown) >= 5) {
+        shown = avg;
+        console.info(`osmium: audio output latency ${avg.toFixed(1)} ms (base ${((context.baseLatency || 0) * 1000).toFixed(1)}, output ${((context.outputLatency || 0) * 1000).toFixed(1)}) at ${context.sampleRate} Hz`);
+      }
+    };
+    latency(); setInterval(latency, 250);
+    ctlF[C.RATE] = context.sampleRate;
+    Atomics.store(ctlI, C.AUDIO_ON, 1);
+    audio = { context, port: node.port };
+  } catch (e) { log(`no audio: ${e.message}`) }
+}
+
+// the module asks for at most 4 GiB; a smaller maximum where the browser can't reserve that much
+function makeMemory() {
+  for (const maximum of [65536, 32768, 16384]) { try { return new WebAssembly.Memory({ initial: 1024, maximum, shared: true }) } catch (e) { } }
+  throw new Error('not enough memory for osmium');
+}
+
+function posixTz() {
+  // POSIX TZ: hours *west* of UTC; only the current offset (no DST rules)
+  const east = -new Date().getTimezoneOffset(), m = Math.abs(east);
+  return `LT${east > 0 ? '-' : '+'}${Math.floor(m / 60)}${m % 60 ? ':' + String(m % 60).padStart(2, '0') : ''}`;
+}
+
 async function start(useInstall) {
   // audio first, while the click still counts as a user gesture
   await startAudio();
