@@ -19,8 +19,7 @@ cargo build --release -Zbuild-std=std,panic_abort --target wasm32-wasip1-threads
 out=$root/target/web
 mkdir -p "$out"
 cp web/osmium.js web/thread.js web/io.js web/audio.js web/glsl.js web/webgpu.js web/coi.js "$out/"
-# the page's own address for link previews (OSMIUM_URL=https://example.com/osmium/); without it the preview image is relative and the
-# page's URL tag is left out
+# the page's own address for link previews (OSMIUM_URL=https://example.com/osmium/); without it the page's URL tag is left out
 url=${OSMIUM_URL:-}
 case "$url" in ''|*/) ;; *) url="$url/" ;; esac
 if [ -n "$url" ]; then sed "s|%URL%|$url|g" web/index.html > "$out/index.html"
