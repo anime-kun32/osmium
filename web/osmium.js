@@ -30,7 +30,8 @@ const log = t => console.error(t);
 // then the open files' positions (io.js / thread.js), [fd, position] per slot
 const C = { RING_W: 0, RING_R: 1, NEXT_TID: 2, NEXT_AUDIO: 3, AUDIO_ON: 4, RATE: 8, LATENCY: 9, INFO: 16, RING: 512, RING_LEN: 4096, POS: 512 + 4096 * 4, POS_SLOTS: 4096 };
 const EV = { KEY_DOWN: 1, KEY_UP: 2, TEXT: 3, MOVE: 4, BUTTON_DOWN: 5, BUTTON_UP: 6, WHEEL: 7, FOCUS: 8, INSIDE: 9, RESIZE: 10, DROP: 11, HIDDEN: 12, FULLSCREEN: 13 };
-const ctl = new SharedArrayBuffer((C.POS + C.POS_SLOTS * 2) * 8);
+// (a plain buffer when the page isn't isolated: `main` then says so instead of the page failing here)
+const ctl = new (self.SharedArrayBuffer || ArrayBuffer)((C.POS + C.POS_SLOTS * 2) * 8);
 const ctlI = new Int32Array(ctl), ctlF = new Float64Array(ctl);
 
 function send(kind, a = 0, b = 0, c = 0) {
@@ -339,12 +340,32 @@ function prompt() {
   lines(list);
 }
 
+/// Cross-origin isolation (shared memory) for a server that doesn't send the headers: coi.js adds them, then the page reloads once.
+async function isolate() {
+  if (crossOriginIsolated || !navigator.serviceWorker || !isSecureContext) return false;
+  if (sessionStorage.getItem('osmium-isolating')) { sessionStorage.removeItem('osmium-isolating'); return false }
+  try {
+    await navigator.serviceWorker.register('coi.js');
+    await navigator.serviceWorker.ready;
+    sessionStorage.setItem('osmium-isolating', '1');
+    location.reload();
+    return true;
+  } catch (e) { log(`coi.js: ${e.message}`); return false }
+}
+
 async function main() {
-  if (!crossOriginIsolated) { status('This page must be served cross-origin isolated (COOP: same-origin, COEP: require-corp), e.g. with web/serve.py.'); return }
+  if (!crossOriginIsolated) {
+    if (await isolate()) return;
+    status('This page must be cross-origin isolated: serve it with the headers Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp (web/serve.py does), or over HTTPS.');
+    return;
+  }
+  sessionStorage.removeItem('osmium-isolating');
   if (!navigator.storage?.getDirectory || typeof OffscreenCanvas === 'undefined') { status('This browser lacks the Origin Private File System or OffscreenCanvas osmium needs.'); return }
   await navigator.storage.persist?.();
   memory = makeMemory();
-  const [, ready] = await Promise.all([WebAssembly.compileStreaming(fetch('osmium.wasm')).then(m => { module = m }), bootIo()]);
+  // streaming compilation wants the server's application/wasm type; from the bytes otherwise
+  const compile = WebAssembly.compileStreaming(fetch('osmium.wasm')).catch(async () => WebAssembly.compile(await (await fetch('osmium.wasm')).arrayBuffer()));
+  const [, ready] = await Promise.all([compile.then(m => { module = m }), bootIo()]);
   progress(0);
   if (ready.error) { status(ready.error); return }
   // the updater's wording, from the game's English table (the page's copy of the game files)
