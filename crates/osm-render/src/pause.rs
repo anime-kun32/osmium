@@ -34,8 +34,9 @@ enum State { Hidden, Paused, Resuming }
 pub struct Pause {
     overlay: Option<Sp>, fail_bg: Option<Sp>, buttons: [Option<Sp>; 3], arrow: Option<(Sp, [f32; 3])>, cursor: Option<Sp>, unpause: Option<Sp>,
     state: State, failed: bool,
-    /// ms the state began; black quad alpha when it did (fades start from the current value)
-    since: f64, bg_from: f32,
+    /// ms the state began; black quad, overlay and button alphas when it did (stable's fades start from the current value, so a quick
+    /// Esc Esc turns a half-done fade around)
+    since: f64, bg_from: f32, ov_from: f32, btn_from: f32,
     /// black quad target: 0.8, 0.95 for old (Version 1) skins
     dim: f32,
     /// per button: (hovered, since)
@@ -62,7 +63,7 @@ impl Pause {
         // the resume cursor is always the built-in one (flag 1 = built-in resources), never the skin's
         let cursor = skin.find_in("cursor", osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         Self { overlay: get("pause-overlay"), fail_bg: get("fail-background"), failed: false, buttons: [get("pause-continue"), get("pause-retry"), get("pause-back")], arrow, cursor, unpause: get("unpause"),
-            state: State::Hidden, since: f64::MIN, bg_from: 0.0, dim: if osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref()).new_style() { 0.8 } else { 0.95 },
+            state: State::Hidden, since: f64::MIN, bg_from: 0.0, ov_from: 0.0, btn_from: 0.0, dim: if osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref()).new_style() { 0.8 } else { 0.95 },
             hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN), instant: false, hint: None, hint_lines: Default::default() }
     }
 
@@ -83,10 +84,20 @@ impl Pause {
         }
     }
 
+    /// The overlay's and the buttons' alphas: FadeIn(300) while paused, FadeOut(800) / FadeOut(300) while resuming, each from where it was.
+    fn layer_alpha(&self, now: f64) -> (f32, f32) {
+        match self.state {
+            State::Hidden => (0.0, 0.0),
+            State::Paused => { let k = prog(now, self.since, 300.0); (self.ov_from + (1.0 - self.ov_from) * k, self.btn_from + (1.0 - self.btn_from) * k) }
+            State::Resuming => (self.ov_from * (1.0 - prog(now, self.since, 800.0)), self.btn_from * (1.0 - prog(now, self.since, 300.0))),
+        }
+    }
+
     /// Pause at `now`; `mouse`: window px, clamped into the window, where the resume cursor will be.
     pub fn pause(&mut self, now: f64, mouse: (f32, f32), (w, h): (usize, usize)) {
         if self.state == State::Hidden { self.at = (mouse.0.clamp(1.0, w as f32 - 1.0), mouse.1.clamp(1.0, h as f32 - 1.0)) }
         self.bg_from = self.bg_alpha(now);
+        (self.ov_from, self.btn_from) = self.layer_alpha(now);
         (self.state, self.since, self.sel) = (State::Paused, now, None);
         self.hover = [(false, f64::MIN); 3];
     }
@@ -98,6 +109,7 @@ impl Pause {
         self.hint = builtin.iter().find_map(|r| r.bytes("Aller_Bd")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())
             .map(|f| (format!("{view_replay}\nPress F2 to save replay"), f));
         self.bg_from = self.bg_alpha(now);
+        (self.ov_from, self.btn_from) = self.layer_alpha(now);
         (self.state, self.since, self.sel) = (State::Paused, now, None);
         self.hover = [(false, f64::MIN); 3];
     }
@@ -126,6 +138,7 @@ impl Pause {
 
     fn resume(&mut self, now: f64) {
         self.bg_from = self.bg_alpha(now);
+        (self.ov_from, self.btn_from) = self.layer_alpha(now);
         (self.state, self.since, self.sel) = (State::Resuming, now, None);
         self.cur_hover = (false, f64::MIN);
     }
@@ -215,10 +228,7 @@ impl Pause {
             }
         }
         cv.rect(0.0, 0.0, w, h, [0.0; 3], self.bg_alpha(now), false);
-        let (ov, ba) = match self.state {
-            State::Paused => { let a = prog(now, self.since, 300.0); (a, a) }
-            _ => (1.0 - prog(now, self.since, 800.0), 1.0 - prog(now, self.since, 300.0)),
-        };
+        let (ov, ba) = self.layer_alpha(now);
         if self.failed {
             if let Some(b) = &self.fail_bg { quad(cv, b, w / 2.0, h / 2.0, 768.0 * b.scale as f32 / b.img.h as f32, [1.0; 3], prog(now, self.since, 600.0), false, false) }
         } else if let Some(o) = &self.overlay { quad(cv, o, w / 2.0, h / 2.0, 1.0, [1.0; 3], ov, false, false) }
@@ -272,7 +282,7 @@ mod tests {
     use super::*;
 
     fn bare() -> Pause {
-        Pause { overlay: None, fail_bg: None, failed: false, buttons: [None, None, None], arrow: None, cursor: None, unpause: None, state: State::Hidden, since: f64::MIN, bg_from: 0.0, dim: 0.8,
+        Pause { overlay: None, fail_bg: None, failed: false, buttons: [None, None, None], arrow: None, cursor: None, unpause: None, state: State::Hidden, since: f64::MIN, bg_from: 0.0, ov_from: 0.0, btn_from: 0.0, dim: 0.8,
             hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN), instant: false, hint: None, hint_lines: Default::default() }
     }
 
@@ -291,6 +301,19 @@ mod tests {
         assert_eq!(p.update(900.0, (300.0, 300.0), true, &[], size, true, false).1, Action::None);
         assert_eq!(p.update(900.0, (105.0, 100.0), true, &[], size, true, false).1, Action::Resume);
         assert!(!p.active());
+    }
+
+    #[test]
+    fn quick_esc_esc_fades_from_where_it_was() {
+        let (mut p, size) = (bare(), (640, 480));
+        p.pause(0.0, (100.0, 100.0), size);
+        p.update(150.0, (0.0, 0.0), false, &['\x1b'], size, true, false);
+        // half faded in: the fade-outs start at 0.5 (not 1), and pausing again fades in from there
+        let (ov, ba) = p.layer_alpha(150.0);
+        assert!((ov - 0.5).abs() < 1e-6 && (ba - 0.5).abs() < 1e-6 && (p.bg_alpha(150.0) - 0.4).abs() < 1e-6);
+        assert!((p.layer_alpha(300.0).1 - 0.25).abs() < 1e-6);
+        p.update(300.0, (0.0, 0.0), false, &['\x1b'], size, true, false);
+        assert!((p.layer_alpha(300.0).1 - 0.25).abs() < 1e-6 && (p.layer_alpha(375.0).1 - 0.4375).abs() < 1e-6);
     }
 
     #[test]

@@ -395,7 +395,7 @@ impl CollectionDialog {
         boxed(cv, [ox + ROW_X, 35.0, BOX_W, nh], [50; 3], bg_a / 255.0 * a, border, 2.0, a, r);
         let name = self.name.clone();
         if let Some(t) = self.texts.img(&name, 15.0, 1, false, h) { put(cv, &t, (ox + ROW_X, 35.0), (0.0, 0.0), [255; 3], a) }
-        if focused { let pre = self.edit.before_caret(&name).to_string(); self.cursor(cv, &pre, 15.0, (ox + ROW_X, 35.0), now, a) }
+        if focused && !name.is_empty() { let pre = self.edit.before_caret(&name).to_string(); self.cursor(cv, &pre, 15.0, (ox + ROW_X, 35.0), now, a) }
         // options
         for k in 0..2 {
             let ka = ease_out(prog(now, self.at + 60.0 * k as f64, 800.0)) * close_k(Some(k));
@@ -424,7 +424,7 @@ impl CollectionDialog {
                 };
                 let bold = row.selected;
                 if let Some(t) = self.texts.img(&text, 12.0, bold as u8, false, h) { put(cv, &t, (ox + ROW_X, y), (0.0, 0.0), tint, 1.0) }
-                if renaming { let pre = self.edit.before_caret(&text).to_string(); self.cursor(cv, &pre, 12.0, (ox + ROW_X, y), now, 1.0) }
+                if renaming && !text.is_empty() { let pre = self.edit.before_caret(&text).to_string(); self.cursor(cv, &pre, 12.0, (ox + ROW_X, y), now, 1.0) }
                 for (b, &(label, bx, bw, bg, bc, adds)) in BUTTONS.iter().enumerate() {
                     let t = match adds { Some(add) if add == has => [150; 3], _ => [255; 3] };
                     let (x, by) = (ox + ROW_X + bx, y + 2.0);
@@ -443,7 +443,7 @@ impl CollectionDialog {
         cv.cmds.extend(cursor);
     }
 
-    /// pTextBox's cursor: a white bar 1.25 wide and size × 0.9375 high after `text` (the text before the caret), 2 below its top, fading 1 → 0.4 each second.
+    /// pTextBox's cursor (not drawn for an empty box: stable hides it at the length limit, 0 here): a white bar 1.25 wide and size × 0.9375 high after `text` (the text before the caret), 2 below its top, fading 1 → 0.4 each second.
     fn cursor(&mut self, cv: &mut Canvas, text: &str, size: f32, (x, y): (f32, f32), now: f64, a: f32) {
         let r = cv.h as f32 / 480.0;
         let tw = if text.is_empty() { 0.0 } else { self.texts.width(text, size, 1, cv.h as f32) };

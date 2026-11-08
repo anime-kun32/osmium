@@ -572,10 +572,13 @@ impl Direct {
         rrect_line(&mut cv, bx, by, bx + 300.0, by + line, [0.0; 4], 2.0, WHITE, 1.0, r);
         let q = self.query.clone();
         self.text(&mut cv, &q, 18.0, Face::Bold, (bx, by), (0.0, 0.0), WHITE, 1.0, true);
-        // cursor: 2×27 white pixel (×0.625), fading 1 → 0.4 over each second (ease out)
-        let cur_x = bx + (self.text_w(self.query_edit.before_caret(&q), 18.0, Face::Bold, hf) - 3.0).max(0.0);
-        let blink = 1.0 - 0.6 * ease_out((((now - self.since) % 1000.0) / 1000.0) as f32);
-        cv.rect(cur_x * r, (by + 2.0) * r, (cur_x + 1.25) * r, (by + 2.0 + 16.875) * r, [255.0; 3], blink, false);
+        // cursor: 2×27 white pixel (×0.625), fading 1 → 0.4 over each second (ease out); none while the box is empty (stable hides it at the
+        // length limit, which is 0 here)
+        if !q.is_empty() {
+            let cur_x = bx + (self.text_w(self.query_edit.before_caret(&q), 18.0, Face::Bold, hf) - 3.0).max(0.0);
+            let blink = 1.0 - 0.6 * ease_out((((now - self.since) % 1000.0) / 1000.0) as f32);
+            cv.rect(cur_x * r, (by + 2.0) * r, (cur_x + 1.25) * r, (by + 2.0 + 16.875) * r, [255.0; 3], blink, false);
+        }
         // dropdown headers: (0,0,0,128) box rounded 5, 13 pt text, chevron_down at (width − 8, 8); hovered: (187,17,119)
         let picks = [l(STATUS[self.status].0), MODES[self.mode].to_string()];
         for (j, &(x, y, bw)) in DROPS.iter().enumerate() {
