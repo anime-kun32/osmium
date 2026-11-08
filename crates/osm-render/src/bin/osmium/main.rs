@@ -689,21 +689,21 @@ impl Ctx<'_> {
         }
     }
 
-    /// (stable's capped update rate, display refresh): the play's rate only while playing unpaused
-    fn frame_rate(&self, win: &Window) -> (f64, f64) {
+    /// (stable's capped update rate, display refresh, "can run slowly"): the play's rate only while playing unpaused
+    fn frame_rate(&self, win: &Window) -> (f64, f64, bool) {
         let o = self.opts.borrow();
         let refresh = win.refresh_rate();
         let play = self.mode.get() == volume::Mode::Play && !self.paused.get();
         let rate = osm_render::fps::update_rate(o.cfg.str("FrameSync"), o.cfg.str("CustomFrameLimit").and_then(|v| v.parse().ok()), play, refresh);
         // "can run slowly": minimized 15, unfocused 30, except while playing or watching (VSync is never capped)
         let watching = self.mode.get() == volume::Mode::Play && self.ripple_play.get().1;
-        let slow = (win.minimized() || !win.focused()) && !self.playing.get() && !watching && o.cfg.str("FrameSync") != Some("VSync");
-        (if slow { rate.min(if win.minimized() { 15.0 } else { 30.0 }) } else { rate }, refresh)
+        let slow = (win.minimized() || !win.focused()) && !self.playing.get() && !watching;
+        (if slow && o.cfg.str("FrameSync") != Some("VSync") { rate.min(if win.minimized() { 15.0 } else { 30.0 }) } else { rate }, refresh, slow)
     }
 
     /// ms per frame for the limiter. shortcut: VSync paces at the refresh rate here (the port presents without vsync), upgrade with a swap interval
     fn frame_period(&self, win: &Window) -> f64 {
-        let (rate, refresh) = self.frame_rate(win);
+        let (rate, refresh, _) = self.frame_rate(win);
         1000.0 / if rate.is_finite() { rate } else if self.opts.borrow().cfg.str("FrameSync") == Some("VSync") { refresh } else { f64::INFINITY }
     }
 
@@ -1019,9 +1019,9 @@ impl Ctx<'_> {
         self.notice.borrow_mut().draw(&mut cv, now);
         // drawn right after the notice overlay
         {
-            let (rate, refresh) = self.frame_rate(win);
+            let (rate, refresh, slow) = self.frame_rate(win);
             let mut fps = self.fps.borrow_mut();
-            fps.frame(now, rate, refresh, self.opts.borrow().cfg.bool("FpsCounter", false));
+            fps.frame(now, rate, refresh, slow, self.opts.borrow().cfg.bool("FpsCounter", false));
             fps.draw(&mut cv, now);
         }
         self.vol.borrow_mut().draw(&mut cv, now);

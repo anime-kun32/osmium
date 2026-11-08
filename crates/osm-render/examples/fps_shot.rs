@@ -11,7 +11,7 @@ fn main() {
     let mut f = Fps::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true });
     let end = a[5].parse::<f64>().unwrap() * 1000.0;
     let (mut t, mut slow) = (0.0, 0);
-    while t < end { t += if t >= end - 500.0 && slow < 3 { slow += 1; 40.0 } else { dt }; f.frame(t, rate, 60.0, true) }
+    while t < end { t += if t >= end - 500.0 && slow < 3 { slow += 1; 40.0 } else { dt }; f.frame(t, rate, 60.0, false, true) }
     let mut cv = Canvas::new(w, h, 0x406080);
     f.draw(&mut cv, t);
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();

@@ -40,12 +40,12 @@ impl Fade {
 }
 
 /// , once per frame: fps sampled every 250 ms (capped at the update rate), frame time as an EMA
-/// (weight 0.05^(dt/1000) on the old value), a slow-frame flag for frames over 30 ms.
+/// (weight 0.05^(dt/1000) on the old value), a slow-frame flag for frames over 30 ms (1000 ms while the game may run slowly).
 struct Monitor { fps: f64, ms: f64, left: f64, n: u32, sum: f64, slow: bool }
 
 impl Monitor {
     fn new() -> Self { Self { fps: 0.0, ms: 99.0, left: 250.0, n: 0, sum: 0.0, slow: false } }
-    fn frame(&mut self, dt: f64, rate: f64) {
+    fn frame(&mut self, dt: f64, rate: f64, can_run_slowly: bool) {
         let k = 0.05f64.powf(dt / 1000.0);
         self.n += 1;
         self.left -= dt;
@@ -55,7 +55,7 @@ impl Monitor {
             self.fps = (self.n as f64 * 1000.0 / self.sum).min(rate).ceil();
             (self.n, self.sum) = (0, 0.0);
         }
-        if dt > 30.0 { self.slow = true }
+        if dt > if can_run_slowly { 1000.0 } else { 30.0 } { self.slow = true }
         self.ms = k * self.ms + (1.0 - k) * dt;
     }
 }
@@ -95,13 +95,14 @@ impl Fps {
             locked: false, row_a: Fade::new(1.0), ms_box_a: Fade::new(1.0), row_col: (0, 0, 0), ms_col: (0, 0, 0), drops: 0.0, dots: [Fade::new(0.0); 10] }
     }
 
-    /// Once per frame at `now` (ms): `rate` = `update_rate`, `refresh` = display Hz, `on` = cfg `FpsCounter`.
-    pub fn frame(&mut self, now: f64, rate: f64, refresh: f64, on: bool) {
+    /// Once per frame at `now` (ms): `rate` = `update_rate`, `refresh` = display Hz, `can_run_slowly` = unfocused / minimized and not
+    /// playing (stable's capped background rate), `on` = cfg `FpsCounter`.
+    pub fn frame(&mut self, now: f64, rate: f64, refresh: f64, can_run_slowly: bool, on: bool) {
         let dt = if self.last.is_nan() { 0.0 } else { now - self.last };
         self.last = now;
         // the setting's change event resets both
         if on != self.on { self.on = on; self.mon = Monitor::new(); self.fps = "0".into(); self.shown = 0.0 }
-        self.mon.frame(dt, rate);
+        self.mon.frame(dt, rate, can_run_slowly);
         if !on { return }
         let k = 0.05f64.powf(dt / 1000.0);
         let (target, unit) = if rate > 1000.0 { (refresh, '+') } else { (rate, '\\') };
@@ -182,12 +183,18 @@ mod tests {
     #[test]
     fn monitor() {
         let mut m = Monitor::new();
-        for _ in 0..30 { m.frame(10.0, 120.0) }
+        for _ in 0..30 { m.frame(10.0, 120.0, false) }
         assert_eq!(m.fps, 100.0);
-        for _ in 0..40 { m.frame(5.0, 120.0) }
+        for _ in 0..40 { m.frame(5.0, 120.0, false) }
         assert_eq!(m.fps, 120.0); // capped at the rate
         assert!(!m.slow);
-        m.frame(31.0, 120.0);
+        m.frame(31.0, 120.0, false);
+        assert!(m.slow);
+        // unfocused at the 30 fps background cap: 33 ms frames aren't drops, only stalls over a second
+        let mut m = Monitor::new();
+        m.frame(34.0, 30.0, true);
+        assert!(!m.slow);
+        m.frame(1001.0, 30.0, true);
         assert!(m.slow);
     }
 }
