@@ -1756,8 +1756,11 @@ impl SongSelect {
             let q = |a: f32, b: f32| a + (b - a) * crate::skinned::ease_out(beat);
             put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), q(0.45, 0.4), WHITE, 1.0, r);
             put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), q(0.45, 0.49), WHITE, q(0.7, 0.0), r);
-            put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), 0.55, WHITE, self.over_alpha(5, now), r);
         }
+        // the user panel (depth 0.92) between the pulsing cookie (0.9 / 0.91) and the buttons (0.95) / hover cookie (1.0): on a narrow
+        // screen it runs over the cookie
+        self.user.draw(&mut cv, now, r);
+        if let Some(c) = self.tex.cookie.clone() { put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), 0.55, WHITE, self.over_alpha(5, now), r) }
         // bottom buttons with their hover sprites (fade 0.01 → 1 over 100 ms)
         let rects = self.button_rects(vw);
         for (i, rc) in rects.iter().enumerate() {
@@ -1776,7 +1779,6 @@ impl SongSelect {
         }
         self.draw_drops(&mut cv, now, vw);
         self.draw_drop_list(&mut cv, now, vw);
-        self.user.draw(&mut cv, now, r);
         self.back.draw(&mut cv, now, 1.0);
         // the flash is the main manager's top sprite (depth 1), and that manager draws after the carousel and leaderboard
         let a = self.flash(now);
