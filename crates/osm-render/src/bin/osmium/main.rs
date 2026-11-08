@@ -3076,7 +3076,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             size.1.store(h, Relaxed);
         }
         ctx.screen.set(Screen::Play);
-        let taken = ctx.volume(win, volume::Mode::Play, &engine, &bank);
+        let taken = ctx.volume(win, volume::Mode::Play, &sfx, &bank);
         if (replaying || generated) && !taken.keys && win.is_key_pressed(Key::KeyH) { replay_overlay.toggle() }
         ctx.music_level(Some(&engine));
         let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
@@ -3272,6 +3272,13 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             } else if v > 0.0 { ctx.fade.set(((v - 3.0 * f).max(0.0), st, ft)) }
         }
         retry_last = now;
+        if let Some((v, last)) = pause_loop.as_mut() {
+            let f = ((now - *last) / (1000.0 / 60.0)) as f32;
+            let nv = (*v + (if win.focused() { 0.05 } else { -0.05 }) * f).clamp(0.0, 1.0);
+            // (before the paused frames' early `continue`) (re)sent only on a change: the first update of a pause starts the loop
+            if nv != *v || f == 0.0 { if let Some(s) = bank.map_file("pause-loop").or_else(|| ctx.bank.named("pause-loop")) { sfx.loops(vec![osm_audio::LoopSpec { key: (usize::MAX, 0), s, vol: nv, rate: 1.0, pan: 0.0 }]) } }
+            (*v, *last) = (nv, now);
+        }
         if paused_at.is_some() {
             ctx.player_bloom.set(false);
             if let Some(mut cv) = rx.try_iter().reduce(|mut a, mut b| { b.upload.append(&mut a.upload); b }) {
@@ -3531,13 +3538,6 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 pause.fail(now, &ctx.opts.borrow().l("Player_PressToViewReplay"), ctx.builtin);
                 prev_buttons = win.mouse_buttons();
             }
-        }
-        if let Some((v, last)) = pause_loop.as_mut() {
-            let f = ((now - *last) / (1000.0 / 60.0)) as f32;
-            let nv = (*v + (if win.focused() { 0.05 } else { -0.05 }) * f).clamp(0.0, 1.0);
-            // (re)sent only on a change: the first update of a pause starts the loop
-            if nv != *v || f == 0.0 { if let Some(s) = bank.map_file("pause-loop").or_else(|| ctx.bank.named("pause-loop")) { sfx.loops(vec![osm_audio::LoopSpec { key: (usize::MAX, 0), s, vol: nv, rate: 1.0, pan: 0.0 }]) } }
-            (*v, *last) = (nv, now);
         }
         // cursor sparkles: Relax / Autopilot hits since the last frame burst in their combo colour
         {
