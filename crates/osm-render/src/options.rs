@@ -374,7 +374,8 @@ impl Tree<'_> {
         self.items.push(Item { kind, label, terms, parent, hidden: false, tip: String::new(), x: 0.0, y: 0.0, h: 0.0, t_click: f64::MIN, t_hover: None, nub: (f32::NAN, 0.0), pending: None });
         self.items.len() - 1
     }
-    fn section(&mut self, key: &str, icon: u32) { let l = self.l(key); let i = self.push(Kind::Section { icon: char::from_u32(icon).unwrap_or(' ') }, l, vec![key.into()]); self.sec = Some(i); self.adv = false }
+    /// `icon_name`: the icon's name, also a search term in stable
+    fn section(&mut self, key: &str, icon: u32, icon_name: &str) { let l = self.l(key); let i = self.push(Kind::Section { icon: char::from_u32(icon).unwrap_or(' ') }, l, vec![icon_name.into(), key.into()]); self.sec = Some(i); self.adv = false }
     fn sub(&mut self, key: &str, extra: &[&str], adv: bool) { let l = self.l(key); let i = self.push(Kind::Sub, l, std::iter::once(key.to_string()).chain(extra.iter().map(|s| s.to_string())).collect()); self.sub = Some(i); self.adv = adv }
     /// checkbox labelled by an `OsuString`; its tooltip (search term) is the next table entry
     fn check(&mut self, label: &str, key: &'static str, def: bool) { let (l, tip) = (self.l(label), self.next.get(label).cloned().unwrap_or_default()); let i = self.push(Kind::Check { key, def }, l, vec![label.into(), tip.clone()]); self.items[i].tip = tip }
@@ -385,6 +386,11 @@ impl Tree<'_> {
         let l = self.l(label);
         let terms = std::iter::once(label.to_string()).chain(opts.iter().map(|o| o.0.clone())).collect();
         self.push(Kind::Drop { key, def: def.into(), opts, reset: true }, l, terms);
+    }
+    /// a dropdown whose options are filled in after it is built (skins, audio devices): they are not search terms
+    fn drop_late(&mut self, label: &str, key: &'static str, def: &str, opts: Vec<(String, String)>) {
+        let l = self.l(label);
+        self.push(Kind::Drop { key, def: def.into(), opts, reset: true }, l, vec![label.into()]);
     }
     /// options whose text is an `OsuString`
     fn opts(&self, o: &[(&str, &str)]) -> Vec<(String, String)> { o.iter().map(|&(t, v)| (self.l(t), v.to_string())).collect() }
@@ -402,7 +408,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
     let mut t = Tree { loc: &map, next: &next, items: vec![], sec: None, sub: None, adv: false };
     let mut adv = vec![];
     macro_rules! adv_sub { ($($a:tt)*) => {{ t.sub($($a)*, true); adv.push(t.sub.unwrap()); }} }
-    t.section("Options_General", 0xf013);
+    t.section("Options_General", 0xf013, "gear");
     t.sub("General_Login", &[], false);
     t.field("Options_Username");
     t.field("Options_Password");
@@ -410,7 +416,9 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
     t.check_lit(&ru, "", "SaveUsername", true);
     t.check_lit(&rp, "", "SavePassword", false);
     t.button("General_Login", BLUE);
-    t.button("Options_CreateAnAccount", BLUE);
+    // built from its text: no key term
+    let l = t.l("Options_CreateAnAccount");
+    t.push(Kind::Button { colour: BLUE }, l, vec![]);
     adv_sub!("Options_Graphics_Language", &[]);
     let langs = [("English", "en"), ("中文(简体)", "zh-CHS"), ("中文(繁體)", "zh-CHT"), ("日本語", "ja"), ("한국어", "ko"), ("Česky", "cs"), ("Dansk", "da"), ("Deutsch", "de"), ("Esperanto", "eo"), ("Español", "es"),
         ("Français", "fr"), ("Български", "bg"), ("Ελληνικά", "el"), ("Suomi", "fi"), ("עברית", "he"), ("Hrvatski", "hr"), ("Bahasa Indonesia", "id"), ("Italiano", "it"), ("Magyar", "hu"), ("Mongɣol kele", "mn"),
@@ -427,7 +435,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
     t.drop("Options_ReleaseStream", "_ReleaseStream", "Stable40", o);
     t.button("Options_OpenOsuFolder", BLUE);
 
-    t.section("Options_TabGraphics", 0xf108);
+    t.section("Options_TabGraphics", 0xf108, "desktop");
     t.sub("Options_Graphics_Renderer", &[], false);
     let o = vec![(t.l("Options_Graphics_FrameLimiter_VSync"), "VSync".into()), ("Power Saving".into(), "PowerSaving".into()), ("Optimal".into(), "Optimal".into()), (t.l("Options_Graphics_FrameLimiter_UnlimGreen"), "Unlimited".into())];
     t.drop("Options_Graphics_FrameLimiter", "FrameSync", "Optimal", o);
@@ -438,7 +446,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
     t.check("Options_ReduceDroppedFrames", "ForceFrameFlush", false);
     t.check("Options_DetectPerformanceIssues", "DetectPerformanceIssues", true);
     adv_sub!("Options_Graphics_ScreenResolution", &[]);
-    t.drop("Options_Graphics_SelectResolution", "", "", vec![]);
+    t.drop_late("Options_Graphics_SelectResolution", "", "", vec![]);
     t.check("Options_Graphics_Fullscreen", "Fullscreen", true);
     t.label(t.l("Options_FullscreenLatencyWarning"), YELLOW, true);
     t.check_lit("Minimise on alt-tab during fullscreen", "", "MinimiseOnAltTabFullscreen", true);
@@ -463,7 +471,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
     t.sub("Options_SongSelect", &[], false);
     t.check("Options_SongSelect_Thumbnails", "SongSelectThumbnails", true);
 
-    t.section("Options_TabGameplay", 0xf10c);
+    t.section("Options_TabGameplay", 0xf10c, "circle_o");
     t.sub("Options_General", &[], false);
     t.slider("FunSpoiler_BackgroundDim", "DimLevel", 80.0, 0.0, 100.0, true, true, "%");
     t.check("Options_HateFun", "IHateHavingFun", false);
@@ -479,9 +487,9 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
     t.slider("Options_Gameplay_MinimumStars", "DisplayStarsMinimum", 0.0, 0.0, 10.0, false, false, &stars);
     t.slider("Options_Gameplay_MaximumStars", "DisplayStarsMaximum", 10.0, 0.0, 10.0, false, false, "");
 
-    t.section("Options_TabAudio", 0xf026);
+    t.section("Options_TabAudio", 0xf026, "volume_off");
     t.sub("Options_Audio_Device", &[], false);
-    t.drop("Options_Audio_AudioDevice", "AudioDevice", "", vec![(t.l("General_Default"), String::new())]);
+    t.drop_late("Options_Audio_AudioDevice", "AudioDevice", "", vec![(t.l("General_Default"), String::new())]);
     t.check_lit("Audio compatibility mode", "Use legacy audio engine (higher latency but more compatible)", "AudioCompatibility", false);
     t.sub("Options_Audio_Volume", &[], false);
     t.slider("Options_Audio_Master", "VolumeUniversal", 100.0, 0.0, 100.0, true, true, "%");
@@ -492,10 +500,10 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
     t.slider("OptionsOffsetWizard_UniversalOffset", "Offset", 0.0, -300.0, 300.0, true, true, "ms");
     t.button("Options_Audio_OffsetWizard", BLUE);
 
-    t.section("Options_TabSkin", 0xf1fc);
+    t.section("Options_TabSkin", 0xf1fc, "fa_paint_brush");
     t.sub("Options_Skin", &[], false);
     t.push(Kind::SkinPreview, String::new(), vec![]);
-    t.drop("Options_SkinSelect", "Skin", "Default", skins.into_iter().map(|s| (s.clone(), s)).collect());
+    t.drop_late("Options_SkinSelect", "Skin", "Default", skins.into_iter().map(|s| (s.clone(), s)).collect());
     t.button("Options_SkinPreview", PINK);
     t.button("Options_OpenSkinFolder", BLUE);
     t.button("OptionsSkin_ExportAsOsk", BLUE);
@@ -506,7 +514,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
     t.check("Options_AutomaticCursorSizing", "AutomaticCursorSizing", false);
     t.check("Options_ComboColourSliderBall", "ComboColourSliderBall", true);
 
-    t.section("Options_TabInput", 0xf11b);
+    t.section("Options_TabInput", 0xf11b, "gamepad");
     t.sub("Options_Input_Mouse", &[], false);
     t.slider("Options_Input_MouseSensitivity", "MouseSpeed", 1.0, 0.1, 6.0, false, false, "x");
     t.check("Options_Input_RawInput", "RawInput", false);
@@ -521,12 +529,12 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
     t.check("Options_Input_Tablet", "Tablet", false);
     t.check("Options_Input_Wii", "Wiimote", false);
 
-    t.section("Options_Editor", 0xf040);
+    t.section("Options_Editor", 0xf040, "pencil");
     t.sub("Options_General", &[], false);
     for (l, k, d) in [("Options_Editor_Video", "EditorVideo", true), ("Options_Editor_DefaultSkin", "EditorDefaultSkin", false), ("Options_Editor_Snaking_Sliders", "EditorSnakingSliders", true),
         ("Options_Editor_Hit_Animations", "EditorHitAnimations", false), ("Options_Editor_Follow_Points", "EditorFollowPoints", true), ("Options_Editor_Stacking", "EditorStacking", true)] { t.check(l, k, d) }
 
-    t.section("Options_TabOnline", 0xf0ac);
+    t.section("Options_TabOnline", 0xf0ac, "globe");
     t.sub("Options_Online_AlertsPrivacy", &[], false);
     for (l, k, d) in [("Options_Online_ShowChatTicker", "Ticker", false), ("Options_Online_HideChat", "AutoChatHide", true), ("Options_Online_ChatHighlight", "ChatHighlightName", true),
         ("Options_ShowChatMessageNotifications", "ChatMessageNotification", true), ("Options_Online_ChatAudibleHighlight", "ChatAudibleHighlight", true), ("Options_Online_DisplayCityLocation", "DisplayCityLocation", false),
@@ -540,13 +548,14 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
     t.field("Options_Online_ChatIgnoreList");
     t.field("Options_Online_ChatHighlights");
 
-    t.section("Options_TabMaintenance", 0xf0ad);
+    t.section("Options_TabMaintenance", 0xf0ad, "wrench");
     adv.push(t.items.len() - 1);
     t.sub("Options_General", &[], false);
     for b in ["Options_DeleteAllUnrankedMaps", "Options_ForceFolderPermissions", "Options_MarkMapsPlayed", "Options_RunUpdater"] { t.button(b, BLUE) }
     // stable shows its build here; the port shows its name, with the game build the install last ran below it
     let ver = format!("based on {}", cfg.str("LastVersion").map_or_else(|| format!("b{}", osm_assets::game_version()), str::to_string));
-    t.push(Kind::Version, ver, vec!["version".into(), "osmium!".into()]);
+    let v = t.push(Kind::Version, ver, vec![]);
+    t.items[v].terms = vec!["version".into()];
     let _ = adv; // advanced items only dim outside "expanded" mode, and the panel always opens expanded here (menu button / Ctrl+O)
     t.items
 }
@@ -741,7 +750,7 @@ impl Options {
         let q = self.search.to_lowercase();
         let n = self.items.len();
         // login-only: the General header and its Sign In subsection (everything up to the "create an account" button)
-        let login_end = self.items.iter().position(|it| matches!(it.kind, Kind::Button { .. }) && it.terms.first().is_some_and(|t| t.eq_ignore_ascii_case("Options_CreateAnAccount"))).unwrap_or(0);
+        let login_end = self.items.iter().skip(2).position(|it| matches!(it.kind, Kind::Section { .. } | Kind::Sub)).map_or(0, |i| i + 1);
         let matches: Vec<bool> = (0..n).map(|i| !self.items[i].hidden && (!self.login_only || i <= login_end) && (q.is_empty() || self.items[i].terms.iter().any(|t| t.contains(&q)))).collect();
         let mut show = vec![false; n];
         for i in 0..n {
@@ -1477,6 +1486,23 @@ mod tests {
         o.open(32.0);
         step(&mut o, 48.0, "");
         assert!(o.items.iter().filter(|it| it.h >= 0.0).count() > 50);
+    }
+
+    /// Search terms follow stable's: section icon names match, late-filled dropdown options (skins) and the version text don't.
+    #[test]
+    fn search_terms_match_stables() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut o = Options::new(&inst, &skin, &b);
+        let raw = o.l("Options_Input_RawInput");
+        let mut find = |q: &str| { o.search = q.into(); o.layout(720.0); (o.search.clone(), o.items.iter().filter(|it| it.h >= 0.0).map(|it| it.label.clone()).collect::<Vec<_>>()) };
+        assert!(find("gamepad").1.contains(&raw));
+        assert!(find("version").1.iter().any(|l| l.starts_with("based on")));
+        // nothing matches: the box drops characters
+        assert_ne!(find("0924.1").0, "0924.1");
     }
 
     /// Login-only: the tabs' area isn't drawn (no 140-wide (8,8,8) strip) and doesn't expand under the mouse.
