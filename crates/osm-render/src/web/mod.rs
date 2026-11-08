@@ -1,5 +1,5 @@
 //! The browser build's platform parts (`target_os = "wasi"`, run by `web/osmium.js`): WebGL (`gl`), the window (`window`), http
-//! through the page's `fetch` and opening links.
+//! through the page's `fetch`, opening links and downloads.
 pub mod gl;
 
 mod sys {
@@ -11,6 +11,8 @@ mod sys {
         pub fn http_read(id: u32, buf: *mut u8, cap: usize) -> isize;
         pub fn http_close(id: u32);
         pub fn open_url(url: *const u8, len: usize);
+        /// The browser downloads `data` as the file `name`
+        pub fn download(name: *const u8, name_len: usize, data: *const u8, len: usize);
     }
 }
 
@@ -43,3 +45,6 @@ impl Drop for Response { fn drop(&mut self) { unsafe { sys::http_close(self.id) 
 
 /// Opens `url` in a new tab.
 pub fn open_url(url: &str) { unsafe { sys::open_url(url.as_ptr(), url.len()) } }
+
+/// Hands `data` to the browser as a download named `name`.
+pub fn download(name: &str, data: &[u8]) { unsafe { sys::download(name.as_ptr(), name.len(), data.as_ptr(), data.len()) } }

@@ -173,6 +173,14 @@ function message(m, args, env) {
     case 'display': setDisplay(m); break;
     case 'cursor': canvas.style.cursor = m.on ? 'default' : 'none'; break;
     case 'url': window.open(m.url, '_blank', 'noopener'); break;
+    case 'download': {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([m.data]));
+      a.download = m.name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      break;
+    }
     case 'spawn': spawn(m.tid, m.arg, args, env); break;
     case 'done': { const w = workers.get(m.tid); workers.delete(m.tid); if (w) { if (idle.length < POOL) idle.push(w); else w.terminate() } break }
     case 'stderr': stderr.push(m.line); if (stderr.length > 60) stderr.shift(); break;

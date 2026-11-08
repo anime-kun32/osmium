@@ -1102,21 +1102,29 @@ impl Ctx<'_> {
         let last = o.cfg.str("ScreenshotId").and_then(|v| v.parse().ok()).unwrap_or(0);
         let dir = self.inst.join("Screenshots");
         let saved = (|| {
-            std::fs::create_dir_all(&dir).ok()?;
             let (path, id) = osm_render::screenshot::next_path(&dir, last, format);
-            std::fs::write(&path, osm_render::screenshot::encode(rgb, w, h, format == "Jpg")?).ok()?;
-            if upload {
-                if format != "Jpg" { std::fs::write(path.with_extension("jpg"), osm_render::screenshot::encode(rgb, w, h, true)?).ok()?; }
-                self.notes.borrow_mut().show_default(&o.l("Screenshot_LoginRequired"), now, h as f32);
+            let data = osm_render::screenshot::encode(rgb, w, h, format == "Jpg")?;
+            // the browser build downloads it instead (user request; numbered from ScreenshotId all the same, nothing kept in OPFS)
+            #[cfg(target_os = "wasi")]
+            osm_render::web::download(&path.file_name()?.to_string_lossy(), &data);
+            #[cfg(not(target_os = "wasi"))]
+            {
+                std::fs::create_dir_all(&dir).ok()?;
+                std::fs::write(&path, data).ok()?;
+                if upload && format != "Jpg" { std::fs::write(path.with_extension("jpg"), osm_render::screenshot::encode(rgb, w, h, true)?).ok()?; }
             }
+            if upload { self.notes.borrow_mut().show_default(&o.l("Screenshot_LoginRequired"), now, h as f32) }
             Some((path, id))
         })();
         let mut notes = self.notes.borrow_mut();
         match saved {
             Some((path, id)) => {
                 o.cfg.set("ScreenshotId", id.to_string());
-                let p = path.display().to_string();
-                notes.show(&format!("Saved screenshot to {p}"), [138, 43, 226], 6000.0, Some(format!("file:{p}")), now, h as f32);
+                // (browser: downloaded, there's no folder to open)
+                #[cfg(target_os = "wasi")]
+                notes.show(&format!("Downloaded screenshot {}", path.file_name().unwrap_or_default().to_string_lossy()), [138, 43, 226], 6000.0, None, now, h as f32);
+                #[cfg(not(target_os = "wasi"))]
+                { let p = path.display().to_string(); notes.show(&format!("Saved screenshot to {p}"), [138, 43, 226], 6000.0, Some(format!("file:{p}")), now, h as f32) }
             }
             None => notes.show("Screnshot capture failed!", [255, 0, 0], 3000.0, None, now, h as f32),
         }
