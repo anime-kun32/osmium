@@ -36,6 +36,14 @@
   #status a, #help { color: rgb(56, 56, 56); cursor: pointer; text-decoration: underline; }
   #status a:hover, #status a:active, #help:hover, #help:active { color: rgb(246, 99, 165); }
   #help { position: absolute; right: 3px; top: 3px; font-size: 12px; text-decoration: none; }
+  /* phones and tablets (touch, no hover) have no desktop to put a window on: the updater fills the screen, its grid tiled */
+  @media (pointer: coarse) and (hover: none) {
+    #start { background: rgb(241, 239, 241) url("assets/updater_grid1.png") 0 0 / 380px 350px repeat; }
+    .dialog { border: 0; box-shadow: none; background: none; }
+    .title { display: none; }
+    .client { background: none; }
+    #help { position: fixed; right: 8px; top: 8px; }
+  }
 </style>
 </head>
 <body>
