@@ -229,9 +229,11 @@ function end(error) {
 }
 // ---- start-up
 
-async function startAudio() {
+/// The audio context, made right in the start click (browsers let a page's audio start only from a click; the start-up can outlast it).
+function newAudio() { try { return new AudioContext({ latencyHint: 'interactive', sampleRate: 44100 }) } catch (e) { log(`no audio: ${e.message}`); return null } }
+async function startAudio(context) {
+  if (!context) return;
   try {
-    const context = new AudioContext({ latencyHint: 'interactive', sampleRate: 44100 });
     await context.audioWorklet.addModule('audio.js');
     const node = new AudioWorkletNode(context, 'osmium-output', { numberOfInputs: 0, outputChannelCount: [2] });
     node.connect(context.destination);
@@ -270,9 +272,8 @@ function posixTz() {
   return `LT${east > 0 ? '-' : '+'}${Math.floor(m / 60)}${m % 60 ? ':' + String(m % 60).padStart(2, '0') : ''}`;
 }
 
-async function start(useInstall) {
-  // audio first, while the click still counts as a user gesture
-  await startAudio();
+async function start(useInstall, context) {
+  await startAudio(context);
   // a new player's Songs folder gets the first-run beatmaps the page was built with (instead of the game's osu!direct downloads)
   if (!useInstall) {
     status('Copying beatmaps...');
@@ -305,13 +306,24 @@ async function kv(key, value) {
 
 /// The I/O worker for a session, on its memory and control block: answers once it is set up (or with the error that stopped it).
 let mountReply = null;
+/// the first session's start-up in the background (compile + I/O worker: its answer), and whether its progress is hidden (nobody waiting)
+let booting = null, bootResult = null, quiet = false, bootProgress = 0;
+/// Wait for the background start-up, showing the updater's text and progress meanwhile; false (with the error shown) if it failed.
+async function booted() {
+  quiet = false;
+  if (!bootResult) { status(L('CommonUpdater_UpdatingGeneral', 'Your game client is being updated')); progress(bootProgress) }
+  const r = await booting;
+  progress(0);
+  if (r.error) { status(r.error); return false }
+  return true;
+}
 function bootIo() {
   if (io) io.terminate();
   io = new Worker('io.js');
   return new Promise(ready => {
     io.onmessage = ({ data: m }) => {
       if (m.type === 'ready') ready(m);
-      else if (m.type === 'progress') progress(m.done / m.total * 100);
+      else if (m.type === 'progress') { bootProgress = m.done / m.total * 100; if (!quiet) progress(bootProgress) }
       else if (m.type === 'dropped') send(EV.DROP, m.n);
       else if (m.type === 'mounted' && mountReply) mountReply();
       else if (m.type === 'songs') songsDone();
@@ -338,7 +350,7 @@ async function again() {
 // the osu! folder to play from (Chromium's File System Access API; the handle survives reloads, reading it needs permission again)
 let install = null, saved = null, help = false, sessions = 0;
 const mount = h => new Promise(ok => { mountReply = ok; io.postMessage({ type: 'mount', handle: h }) });
-async function use(h) { await mount(h); install = h; prompt() }
+async function use(h) { if (!await booted()) return; await mount(h); install = h; prompt() }
 async function choose() {
   const h = await window.showDirectoryPicker({ id: 'osu', mode: 'readwrite' }).catch(() => null);
   if (!h) return;
@@ -349,10 +361,12 @@ async function go() {
   // the game starts fullscreen (user request): asked for here, while the click still counts as a user gesture; the game's Fullscreen
   // option follows the page (a refusal, or iOS without element fullscreen, just leaves it windowed)
   if (!isFullscreen()) document.documentElement.requestFullscreen?.().catch(() => {});
-  $('logo').classList.remove('go'); $('logo').onclick = null; $('help').onclick = null;
-  if (sessions++ && !await again()) return;
-  start(!!install);
+  const context = newAudio();
+  stopPrompt();
+  if (sessions++ ? !await again() : !await booted()) { context?.close(); return }
+  start(!!install, context);
 }
+function stopPrompt() { $('logo').classList.remove('go'); $('logo').onclick = null; $('help').onclick = null }
 /// The start window's choices: start, and where the songs come from.
 function prompt() {
   $('help').onclick = () => { help = !help; prompt() };
@@ -403,9 +417,11 @@ async function main() {
   memory = makeMemory();
   // streaming compilation wants the server's application/wasm type; from the bytes otherwise
   const compile = WebAssembly.compileStreaming(fetch('osmium.wasm')).catch(async () => WebAssembly.compile(await (await fetch('osmium.wasm')).arrayBuffer()));
-  const [, ready] = await Promise.all([compile.then(m => { module = m }), bootIo()]);
-  progress(0);
-  if (ready.error) { status(ready.error); return }
+  // compiling and the game files' copy run in the background behind the start choices; their progress shows only once the player is
+  // waiting for them (`booted`). A failure replaces the choices.
+  quiet = true;
+  booting = Promise.all([compile.then(m => { module = m }), bootIo()]).then(([, ready]) => ready);
+  booting.then(r => { bootResult = r; if (r.error) { stopPrompt(); quiet = false; progress(0); status(r.error) } });
   // the updater's wording, from the game's English table (the page's copy of the game files)
   const en = await fetch('assets/en.txt').then(r => r.ok ? r.text() : '', () => '');
   for (const l of en.split('\n')) { const i = l.indexOf('='); if (i > 0) strings[l.slice(0, i)] = l.slice(i + 1).trim() }
@@ -416,5 +432,4 @@ async function main() {
   prompt();
 }
 
-status(strings.CommonUpdater_UpdatingGeneral || 'Your game client is being updated');
 main().catch(e => { status('osmium could not start.'); log(String(e && e.stack || e)) });
