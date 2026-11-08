@@ -1206,7 +1206,9 @@ impl SongSelect {
         self.prev_t = now;
         let frames = (dt / (1000.0 / 60.0)) as f32;
         let (mut sounds, mut action) = (vec![], Action::None);
-        self.inputs.push(Input { t: now as i32, x: mouse.0, y: mouse.1, keys: raw });
+        // exiting (input handling off): the cursor follows the mouse, its buttons (expand) stay as they were
+        let held = if self.exit_at.is_nan() { raw } else { self.inputs.last().map_or(0, |i| i.keys) };
+        self.inputs.push(Input { t: now as i32, x: mouse.0, y: mouse.1, keys: held });
         let cut = self.inputs.partition_point(|i| (i.t as f64) < now - 700.0);
         self.inputs.drain(..cut.saturating_sub(1));
         if self.all.is_empty() { return (sounds, if keys.contains(&'\x1b') { Action::Back } else { Action::None }) }

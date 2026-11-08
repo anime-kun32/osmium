@@ -940,8 +940,10 @@ impl Menu {
         }
         self.shocks.retain(|s| now - s.0 < 1000.0);
         self.clicks.retain(|c| now - c.1 < 500.0);
-        // cursor history
-        self.inputs.push(Input { t: now as i32, x: mouse.0, y: mouse.1, keys: if gate { 0 } else { raw } });
+        // cursor history; with input handling off (intro cover, exiting) stable's cursor follows the mouse but its buttons stay as they were
+        // (an Exit click keeps it expanded)
+        let keys = if gate { self.inputs.last().map_or(0, |i| i.keys) } else { raw };
+        self.inputs.push(Input { t: now as i32, x: mouse.0, y: mouse.1, keys });
         let cut = self.inputs.partition_point(|i| (i.t as f64) < now - 700.0);
         self.inputs.drain(..cut.saturating_sub(1));
         (sounds, action)
@@ -1432,6 +1434,23 @@ mod tests {
         // moving brings both back
         for k in 0..10 { run(&mut m, 16.0, (100.0 + k as f32 * 20.0, 600.0), 0); }
         assert!(m.cursor_a == 1.0 && m.ui_a == 1.0, "{} {}", m.cursor_a, m.ui_a);
+    }
+
+    /// Exiting turns stable's input handling off: the cursor keeps moving, but a press held when the exit began stays (cursor expanded).
+    #[test]
+    fn exiting_keeps_the_cursor_expanded() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        let audio = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
+        m.update(0.0, (100.0, 600.0), 1, &[], (1280, 720), &audio, false);
+        m.exit(0.0);
+        m.update(16.0, (300.0, 500.0), 0, &[], (1280, 720), &audio, false);
+        let last = m.inputs.last().unwrap();
+        assert_eq!((last.x, last.y, last.keys), (300.0, 500.0, 1));
     }
 
     #[test]
