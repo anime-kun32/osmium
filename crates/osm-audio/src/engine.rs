@@ -227,8 +227,9 @@ mod web {
         fn audio_info(out: *mut f64);
     }
 
-    /// frames kept queued ahead of the player (23 ms at 44.1 kHz); the player pulls 128 at a time
-    const AHEAD: u32 = 1024;
+    /// frames kept queued ahead of the player: a hit sound starts after them, so this is its added delay (11.6 ms at 44.1 kHz, like the
+    /// native output's 10 ms device buffers); four of the player's 128-frame pulls, refilled every millisecond
+    const AHEAD: u32 = 512;
     const FRAMES: u32 = 4096;
 
     pub(super) struct Stream { stop: Arc<AtomicBool> }
