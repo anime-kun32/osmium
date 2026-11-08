@@ -3018,6 +3018,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut was_break = false;
     // Easy's recovery in progress (display HP, wall ms of its last step, start of the knob's current 150 ms pulse) and the lives seen used
     let mut recovery: (Option<(f32, f64, f64)>, usize) = (None, 0);
+    // stable's Player.Passed: 200 ms past the last object's end, not while Easy's recovery runs; sticky
+    // shortcut: stable's completion also fades the ruleset HUD (score, combo, HP bar) out over 700 ms; not done yet, needs the HUD split by layer
+    let mut passed = false;
     // the knob's scale in that pulse (1.2 -> 0.8, staying at 0.8 between pulses)
     let knob = |r: &Option<(f32, f64, f64)>, now: f64| r.map(|(_, _, p)| 1.2 - 0.4 * ((now - p) / 150.0).clamp(0.0, 1.0) as f32);
     let mut sched = osm_audio::Scheduler::new(&bm);
@@ -3335,6 +3338,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             ctx.poll_sleep(win);
             continue;
         }
+        if !passed && fail.is_none() && recovery.0.is_none() && t > session.t_end - 300 { passed = true }
         // outro skip: once passed (200 ms after the last object's end) with more than 3 s of storyboard left, the button comes back (only
         // the Skip key without an intro skip button, whose sprite never got a layer)
         if fail.is_none() && !outro_skip.0 && t > session.t_end - 300 && sb.end - t > 3000 {
@@ -3587,7 +3591,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // here), the playfield toward `playfield_target`. Held after a fail (the fail animation drives the playfield, `fail_fx`) and while paused.
         if loaded_at.is_some() && fail.is_none() {
             let dt = now - layers_t;
-            layers = (osm_render::skinned::step_layer(layers.0, osm_render::skinned::playfield_target(t, first), dt), osm_render::skinned::step_layer(layers.1, 1.0, dt));
+            layers = (osm_render::skinned::step_layer(layers.0, osm_render::skinned::playfield_target(t, first, passed), dt), osm_render::skinned::step_layer(layers.1, 1.0, dt));
         }
         layers_t = now;
         {

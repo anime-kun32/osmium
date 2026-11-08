@@ -194,8 +194,9 @@ pub fn step_layer(a: f32, target: f32, dt_ms: f64) -> f32 {
     if a == target { a } else { (a + if target < a { -0.07 } else { 0.07 } * (dt_ms / (1000.0 / 60.0)) as f32).clamp(0.0, 1.0) }
 }
 
-/// Player's playfield-layer target (`num2`): hidden while song time < −1000 and the first object is past 6000 ms.
-pub fn playfield_target(t: i32, first: i32) -> f32 { if t < -1000 && first > 6000 { 0.0 } else { 1.0 } }
+/// Player's playfield-layer target (`num2`): hidden while song time < −1000 and the first object is past 6000 ms, and once the play
+/// is passed (the objects and the mania stage fade out at the end).
+pub fn playfield_target(t: i32, first: i32, passed: bool) -> f32 { if t < -1000 && first > 6000 || passed { 0.0 } else { 1.0 } }
 
 /// 0 (shown) .. 1 (hidden) for a HUD element's break tween (`Scene::hud_break`): `hide` over `dur` ms from the break start, then `show` back
 /// from wherever that got to (stable's MoveTo / FadeIn start from the current value)
@@ -1990,7 +1991,7 @@ mod slider_anim_tests {
         let run = |hz: f64| { let (mut a, mut n) = (0.0f32, 0); while a < 1.0 { a = step_layer(a, 1.0, 1000.0 / hz); n += 1 } n as f64 / hz };
         assert!((run(60.0) - 15.0 / 60.0).abs() < 1e-9 && (run(240.0) - 0.2417).abs() < 0.005, "{} {}", run(60.0), run(240.0));
         assert_eq!(step_layer(0.05, 0.0, 16.67), 0.0);
-        assert_eq!((playfield_target(-1001, 6001), playfield_target(-1000, 6001), playfield_target(-5000, 6000)), (0.0, 1.0, 1.0));
+        assert_eq!((playfield_target(-1001, 6001, false), playfield_target(-1000, 6001, false), playfield_target(-5000, 6000, false), playfield_target(9000, 0, true)), (0.0, 1.0, 1.0, 0.0));
     }
 
     #[test]
