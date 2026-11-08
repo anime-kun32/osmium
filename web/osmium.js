@@ -129,7 +129,8 @@ canvas.addEventListener('pointermove', e => {
   const r = canvas.getBoundingClientRect(), k = canvas.width / r.width;
   moveTo(Math.min(Math.max(at[0] + e.movementX * k, 0), canvas.width - 1), Math.min(Math.max(at[1] + e.movementY * k, 0), canvas.height - 1));
 });
-canvas.addEventListener('pointerdown', e => { canvas.focus(); canvas.setPointerCapture(e.pointerId); pointer(e); lock(); send(EV.BUTTON_DOWN, e.button); e.preventDefault() });
+// (pointer capture throws while the pointer is locked, where every event comes here anyway)
+canvas.addEventListener('pointerdown', e => { canvas.focus(); if (!locked) canvas.setPointerCapture(e.pointerId); pointer(e); lock(); send(EV.BUTTON_DOWN, e.button); e.preventDefault() });
 canvas.addEventListener('pointerup', e => { pointer(e); send(EV.BUTTON_UP, e.button) });
 canvas.addEventListener('pointerenter', () => send(EV.INSIDE, 1));
 canvas.addEventListener('pointerleave', () => send(EV.INSIDE, 0));
