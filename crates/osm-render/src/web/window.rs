@@ -39,6 +39,8 @@ mod sys {
         /// 0 windowed at w x h, 1 borderless, 2 fullscreen at w x h, 3 leave fullscreen
         pub fn win_display(mode: u32, w: u32, h: u32);
         pub fn win_cursor(visible: u32);
+        /// Confine the cursor (the page locks the pointer on the next click) or let it go
+        pub fn win_confine(on: u32);
     }
 }
 
@@ -84,7 +86,9 @@ pub struct Window { gpu: Gpu, st: State,
     /// the screen's size when the game started; refresh rate; glFinish after each present (ForceFrameFlush)
     desktop: (u32, u32), refresh: f64, pub force_flush: bool,
     /// rendering with WebGL because the browser has no WebGPU
-    webgl_fallback: bool }
+    webgl_fallback: bool,
+    /// what the page was last told about confining (None: nothing yet)
+    confine: Option<bool> }
 
 fn info() -> [f64; 10] { let mut i = [0.0; 10]; unsafe { sys::win_info(i.as_mut_ptr()) }; i }
 
@@ -98,7 +102,7 @@ impl Window {
         let i = info();
         let st = State { size: (i[0] as usize, i[1] as usize), focused: i[5] != 0.0, was_focused: i[5] != 0.0, hidden: i[6] != 0.0, mouse: (i[7] as f32, i[8] as f32), ..State::default() };
         let gpu = Gpu::new(unsafe { glow::Context::new() }, res)?;
-        let mut win = Self { gpu, st, fade_in: Some((0.0, Instant::now())), game: None, desktop: (i[2] as u32, i[3] as u32), refresh: i[4], force_flush: false, webgl_fallback: renderer == 1 };
+        let mut win = Self { gpu, st, fade_in: Some((0.0, Instant::now())), game: None, desktop: (i[2] as u32, i[3] as u32), refresh: i[4], force_flush: false, webgl_fallback: renderer == 1, confine: None };
         win.set_title(title);
         win.apply_opacity(0.0);
         win.set_display(if fullscreen { Display::Borderless } else { Display::Windowed(w as u32, h as u32) });
@@ -144,9 +148,13 @@ impl Window {
     pub fn block_input(&mut self, on: bool) { self.st.blocked = on }
 
     /// Mouse options for the next `update`s.
-    /// shortcut: raw input (sensitivity, absolute tablets) and confining need pointer lock, not used: the cursor is always the page's pointer
+    /// Confining = the page's pointer lock (taken on a click: browsers allow it only from a user gesture), let go while the OS pointer
+    /// shows (exit, watching).
+    /// shortcut: raw input (sensitivity, absolute tablets) isn't applied: the cursor follows the browser's pointer movement
     pub fn set_input(&mut self, i: Input) {
         if self.st.input.os_cursor != i.os_cursor { unsafe { sys::win_cursor(i.os_cursor as u32) } }
+        let confine = i.confine && !i.os_cursor;
+        if self.confine != Some(confine) { self.confine = Some(confine); unsafe { sys::win_confine(confine as u32) } }
         self.st.input = i;
     }
 

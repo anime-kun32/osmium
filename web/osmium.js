@@ -110,12 +110,22 @@ addEventListener('keydown', e => {
   if ([...e.key].length === 1 && !(e.ctrlKey && !e.altKey) && !e.metaKey) for (const c of e.key) send(EV.TEXT, c.codePointAt(0));
 });
 addEventListener('keyup', e => { if (!running) return; const k = keyIndex.get(CODE_ALIAS[e.code] || e.code); if (k !== undefined) send(EV.KEY_UP, k); if (!browserKeys(e)) e.preventDefault() });
+// the cursor position in canvas pixels; while the pointer is locked ("Confine cursor") only movement arrives: added here, kept on the canvas
+let at = [0, 0], confine = false, locked = false;
+function moveTo(x, y) { at = [x, y]; send(EV.MOVE, x, y) }
 function pointer(e) {
+  if (locked) return;
   const r = canvas.getBoundingClientRect();
-  send(EV.MOVE, (e.clientX - r.left) * canvas.width / r.width, (e.clientY - r.top) * canvas.height / r.height);
+  moveTo((e.clientX - r.left) * canvas.width / r.width, (e.clientY - r.top) * canvas.height / r.height);
 }
-canvas.addEventListener('pointermove', e => { for (const c of e.getCoalescedEvents?.() || [e]) pointer(c) });
-canvas.addEventListener('pointerdown', e => { canvas.focus(); canvas.setPointerCapture(e.pointerId); pointer(e); send(EV.BUTTON_DOWN, e.button); e.preventDefault() });
+function lock() { if (confine && running && document.pointerLockElement !== canvas) canvas.requestPointerLock()?.catch?.(() => {}) }
+document.addEventListener('pointerlockchange', () => { locked = document.pointerLockElement === canvas });
+canvas.addEventListener('pointermove', e => {
+  if (!locked) { for (const c of e.getCoalescedEvents?.() || [e]) pointer(c); return }
+  const r = canvas.getBoundingClientRect(), k = canvas.width / r.width;
+  moveTo(Math.min(Math.max(at[0] + e.movementX * k, 0), canvas.width - 1), Math.min(Math.max(at[1] + e.movementY * k, 0), canvas.height - 1));
+});
+canvas.addEventListener('pointerdown', e => { canvas.focus(); canvas.setPointerCapture(e.pointerId); pointer(e); lock(); send(EV.BUTTON_DOWN, e.button); e.preventDefault() });
 canvas.addEventListener('pointerup', e => { pointer(e); send(EV.BUTTON_UP, e.button) });
 canvas.addEventListener('pointerenter', () => send(EV.INSIDE, 1));
 canvas.addEventListener('pointerleave', () => send(EV.INSIDE, 0));
@@ -172,6 +182,8 @@ function message(m, args, env) {
     case 'opacity': canvas.style.opacity = m.a; break;
     case 'display': setDisplay(m); break;
     case 'cursor': canvas.style.cursor = m.on ? 'default' : 'none'; break;
+    // (locks now if the browser allows it without a click, e.g. the click that started the game; else on the next click)
+    case 'confine': confine = m.on; if (confine) lock(); else if (locked) document.exitPointerLock(); break;
     case 'url': window.open(m.url, '_blank', 'noopener'); break;
     case 'download': {
       const a = document.createElement('a');
@@ -200,6 +212,7 @@ function message(m, args, env) {
 function end(error) {
   if (ended) return;
   ended = true; running = false;
+  confine = false; if (locked) document.exitPointerLock();
   for (const w of [...workers.values(), ...idle]) w.terminate();
   workers.clear(); idle.length = 0;
   if (audio) { clearInterval(audio.timer); audio.context.close(); audio = null }
