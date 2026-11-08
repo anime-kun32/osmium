@@ -291,10 +291,12 @@ impl Direct {
         // toward BackgroundAlpha 0.6 (blackness 0.4)
         let d = 0.4 - self.dark;
         self.dark = if d.abs() > 0.001 { self.dark + d * dtf.min(1.0) * 0.04 } else { 0.4 };
-        let buttons = if i.taken || i.leaving { 0 } else { i.buttons };
+        // a press that began here keeps the mouse until its release, also over an overlay (the downloads list): a drag-scroll goes on
+        let taken = i.taken && self.prev_buttons == 0;
+        let buttons = if taken || i.leaving { 0 } else { i.buttons };
         let (pressed, released) = (buttons & !self.prev_buttons & 3, self.prev_buttons & !buttons & 3);
         self.prev_buttons = buttons;
-        let m = if i.taken { (-1e4, -1e4) } else { (i.mouse.0 / r, i.mouse.1 / r) };
+        let m = if taken { (-1e4, -1e4) } else { (i.mouse.0 / r, i.mouse.1 / r) };
         let inside = |b: [f32; 4]| m.0 >= b[0] && m.0 < b[2] && m.1 >= b[1] && m.1 < b[3];
         let mut action = Action::None;
         // new results: the spinner fades out, the rows take their slots (moving over the row width in ms, ease out)
@@ -353,9 +355,9 @@ impl Direct {
             self.scroll.go(to, 0.0);
         }
         let thumb = self.scrollbar();
-        self.drag.update(&mut self.scroll, buttons, pressed, m, in_pane && opt.is_none(), i.taken, pane, thumb, dt);
+        self.drag.update(&mut self.scroll, buttons, pressed, m, in_pane && opt.is_none(), taken, pane, thumb, dt);
         if self.drag.grab.is_none() { self.scroll.step(dt) }
-        self.thumb_hov = !i.taken && self.drop.is_none() && self.scrollbar().is_some_and(|(x, y, h)| m.0 >= x && m.0 < x + 6.0 && m.1 >= y && m.1 < y + h);
+        self.thumb_hov = !taken && self.drop.is_none() && self.scrollbar().is_some_and(|(x, y, h)| m.0 >= x && m.0 < x + 6.0 && m.1 >= y && m.1 < y + h);
         // the thumb shows (50 ms fade) while the mouse is over the results or they scroll
         let shown = self.scrollbar().is_some() && (inside(pane) || self.scroll.vel.abs() > 0.01 || self.drag.grab.is_some());
         if shown != self.thumb_shown { self.thumb_shown = shown; self.thumb_a.go(if shown { 1.0 } else { 0.0 }, 50.0, now) }
@@ -698,6 +700,18 @@ mod tests {
         d.update(t0 + 32.0, &at(x + 3.0, y + 6.0, 1), (640, 480));
         d.update(t0 + 48.0, &at(x + 3.0, y + 400.0, 1), (640, 480));
         assert_eq!(d.scroll.pos, 280.0);
+        // the drag goes on over the downloads list (which takes the mouse from osu!direct), it doesn't let go there
+        d.update(t0 + 49.0, &at(100.0, 300.0, 0), (640, 480));
+        d.scroll = Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 280.0 };
+        let over = |x: f32, y: f32, b: i32| In { taken: true, ..at(x, y, b) };
+        d.update(t0 + 50.0, &at(100.0, 300.0, 1), (640, 480));
+        d.update(t0 + 52.0, &at(100.0, 290.0, 1), (640, 480));
+        d.update(t0 + 54.0, &over(600.0, 250.0, 1), (640, 480));
+        assert!(d.drag.grab.is_some());
+        assert_eq!(d.scroll.pos, 40.0);
+        d.update(t0 + 56.0, &over(600.0, 250.0, 0), (640, 480));
+        d.update(t0 + 58.0, &over(600.0, 250.0, 1), (640, 480));
+        assert!(d.drag.grab.is_none() && d.prev_buttons == 0);
         // a press outside the results never drags
         d.update(t0 + 64.0, &at(100.0, 20.0, 0), (640, 480));
         d.update(t0 + 80.0, &at(100.0, 20.0, 1), (640, 480));
