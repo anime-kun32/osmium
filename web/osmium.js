@@ -184,7 +184,7 @@ function message(m, args, env) {
       workers.get(m.tid)?.terminate(); workers.delete(m.tid);
       break;
     // the game exited normally: back to the start screen
-    case 'exit': if (m.code === 0) { for (const w of workers.values()) w.terminate(); location.reload() } else end(`osmium exited with code ${m.code}`); break;
+    case 'exit': end(m.code === 0 ? null : `osmium exited with code ${m.code}`); break;
   }
 }
 
@@ -195,11 +195,13 @@ function end(error) {
   workers.clear(); idle.length = 0;
   audio?.context.close();
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  $('start').hidden = false;
+  // the start window, which the game's exit faded out to (the game is gone: its canvas no longer takes the clicks)
+  $('screen').hidden = true;
+  document.title = 'osu! updater';
   progress(0);
   // the whole message (and the game's last output) in the console, its first line here
   if (error) log(error + (stderr.length ? '\n\n' + stderr.join('\n') : ''));
-  lines([error ? error.split('\n')[0].slice(0, 160) : 'osu! has closed.', ['Click here to start again.', () => location.reload()]]);
+  lines(error ? [error.split('\n')[0].slice(0, 160), ['Click here to start again.', () => location.reload()]] : [['Click here to start.', () => location.reload()]]);
 }
 // ---- start-up
 
@@ -251,7 +253,9 @@ async function start(useInstall) {
     await new Promise(ok => { songsDone = ok; io.postMessage({ type: 'songs', dir: '/data/osmium/Songs' }) });
     progress(0);
   }
-  $('start').hidden = true;
+  // the game's canvas over the start window: it starts transparent and fades in (the game drives its opacity)
+  $('screen').hidden = false;
+  lines([]);
   running = true;
   canvas.focus();
   layout();

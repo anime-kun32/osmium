@@ -6,15 +6,15 @@
 <title>osu! updater</title>
 <style>
   [hidden] { display: none !important; }
-  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
-  #screen { position: absolute; inset: 0; display: grid; place-items: center; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; user-select: none; -webkit-user-select: none; }
+  /* the game over the start window: it fades in over it and out to it, like the desktop game's window over the desktop */
+  #screen { position: absolute; inset: 0; display: grid; place-items: center; z-index: 1; }
   #game { display: block; opacity: 0; touch-action: none; outline: none; }
 
   /* stable's updater window ("osu! updater"): a 380 x 350 fixed dialog, its images from the user's osu!.exe (web/build.sh) */
   #start { position: absolute; inset: 0; display: grid; place-items: center; background: #1f1f1f; font-family: "Segoe UI", "Selawik", "Noto Sans", system-ui, sans-serif; }
   .dialog { width: 380px; border: 1px solid #6f6f6f; box-shadow: 0 8px 32px rgba(0, 0, 0, .55); background: #fff; }
-  .title { height: 30px; display: flex; align-items: center; padding-left: 10px; font-size: 12px; color: #000; background: #fff; user-select: none; }
-  .title span { margin-left: auto; width: 46px; height: 30px; display: grid; place-items: center; font-size: 13px; color: #999; }
+  .title { height: 30px; display: flex; align-items: center; padding-left: 10px; font-size: 12px; color: #000; background: #fff; }
   .client { position: relative; width: 380px; height: 350px; overflow: hidden; background: rgb(241, 239, 241) url("assets/updater_grid1.png") 0 0 / 380px 350px no-repeat; color: rgb(85, 85, 85); }
   #logo { position: absolute; left: 117px; top: 37px; width: 146px; height: 146px; object-fit: contain; }
   #logo.go { cursor: pointer; }
@@ -30,10 +30,10 @@
 </style>
 </head>
 <body>
-<div id="screen"><canvas id="game" tabindex="0"></canvas></div>
+<div id="screen" hidden><canvas id="game" tabindex="0"></canvas></div>
 <div id="start">
   <div class="dialog">
-    <div class="title">osu! updater<span>✕</span></div>
+    <div class="title">osu! updater</div>
     <div class="client">
       <a id="help">help?</a>
       <img id="logo" src="assets/updater_logo.png" alt="" onerror="this.hidden = true">
