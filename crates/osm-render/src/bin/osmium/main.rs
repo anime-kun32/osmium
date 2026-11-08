@@ -1228,6 +1228,8 @@ fn main() {
         while let Some(mut m) = run_menu(&mut win, &ctx, last.take(), std::mem::take(&mut intro)) {
             // a skin preview started from the play or its ranking screen goes straight to its own play
             loop { while game(&mut win, &ctx, &m, None) {} match ctx.preview_play.take() { Some(p) if win.is_open() => m = p, _ => break } }
+            // the Exit sequence (or a restart, e.g. CompatibilityContext switched in the options) ran during the play / its ranking
+            if ctx.exiting.get() { break }
             last = if ctx.to_menu.take() { None } else { Some(m) };
             while win.is_open() && win.is_key_down(Key::Escape) { win.update(); std::thread::sleep(Duration::from_millis(5)) }
         }
