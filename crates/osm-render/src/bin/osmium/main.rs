@@ -1486,6 +1486,14 @@ fn random_song(count: usize, reject: impl Fn(usize) -> bool) -> usize {
     r
 }
 
+/// `ChooseRandomSong` with a play pool: `Next(0, count)` (the whole pool), up to 100 re-rolls while `reject`.
+fn random_in_pool(count: usize, reject: impl Fn(usize) -> bool) -> usize {
+    if count == 0 { return 0 }
+    let mut r = rng().next_range(0, count as i32) as usize;
+    for _ in 0..100 { if !reject(r) { break } r = rng().next_range(0, count as i32) as usize }
+    r
+}
+
 /// Title screen + menu. `Some(map)` = the map picked in song select; `None` = exit. `back_to`: the map just played, reopens song select on it.
 /// Next menu tip: with ShowMenuTips (default on), `MenuTip_{n+1}` for n = cfg MenuTip mod 30, and MenuTip
 /// advances (saved on exit).
@@ -1585,6 +1593,9 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     // random track; the title screen plays songs from their start (only song select uses the preview point)
     let mut idx = random_song(maps.len(), |r| !maps[r].audio);
     let mut loader = Loader::new();
+    // the Jump To window (music controls' list button, J, F6) and its picks waiting for this frame's track handling
+    let mut jump = osm_render::jump_to::JumpTo::new(ctx.builtin);
+    let mut jump_events = vec![];
     // the intro plays circles! from its start; the menu moves on to Songs/ when it ends
     // (MenuMusic off: no circles!, and no music at all until the cover lifts, when a random song starts)
     let menu_music = ctx.opts.borrow().cfg.bool("MenuMusic", true);
@@ -1684,9 +1695,22 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         let audio = menu::Audio { track: track.as_ref(), song_ms, playing: engine.is_some() && !paused, level: (ctx.music_k.get() / 100.0) as f32 };
         // while fading out to song select the menu runs on without input
         if ctx.fading_out() { keys.clear() }
+        // the Jump To window takes the input; stable passes its keys to the music controls first (the menu's music keys)
+        if ctx.fading_out() { jump.close(now) }
+        if jump.active() {
+            let free = |k: Key| !taken.keys && !ctx.opts_took.get() && win.is_key_pressed(k);
+            let ji = osm_render::jump_to::In { mouse: if taken.mouse { (-1e4, -1e4) } else { mouse }, buttons: if taken.mouse { 0 } else { down }, wheel: if taken.wheel { 0.0 } else { win.wheel() },
+                edits: if taken.keys || ctx.opts_took.get() { &[] } else { win.edits() }, up: free(Key::ArrowUp), down: free(Key::ArrowDown),
+                enter: free(Key::Enter) || free(Key::NumpadEnter), escape: free(Key::Escape) };
+            let cur = (!maps.is_empty()).then_some(idx);
+            play(&jump.update(now, &ji, cur, (w, h)));
+            jump_events.extend(jump.take_events());
+            keys.retain(|c| "zxcvrj\u{2190}\u{2192}\u{F001}\u{F002}\u{F003}\u{F004}\u{F005}\u{F006}".contains(*c));
+        }
+        m.music_over_dialog = jump.taking_input();
         m.confirm_exit = ctx.opts.borrow().cfg.bool("ConfirmExit", false) || ctx.downloading();
         m.snow_on = ctx.opts.borrow().cfg.bool("MenuSnow", false);
-        let (sounds, mut action) = m.update(now, mouse, down, &keys, (w, h), &audio, taken.mouse || ctx.fading_out());
+        let (sounds, mut action) = m.update(now, mouse, down, &keys, (w, h), &audio, taken.mouse || ctx.fading_out() || jump.taking_input());
         play(&sounds);
         if std::mem::take(&mut close) { if m.confirm_exit { action = menu::Action::ConfirmExit } else { play(&m.exit(now)) } }
         if ctx.dialog_pick.take() == Some("exit") { play(&m.exit(now)) }
@@ -1699,8 +1723,26 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         // random track: not the playing song's title, with its audio file (up to 100 re-rolls)
         let cur_title = track.as_ref().map(|t| { let m = |k: &str| t.bm.metadata.get(k).cloned().unwrap_or_default();
             menu::sort_title(&m("Artist"), &m("Title"), &t.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned())) });
-        let random = |_cur: usize| random_song(maps.len(), |r| cur_title.as_ref() == Some(&maps[r].sort_title) || !maps[r].audio);
+        // while the Jump To window is open, random picks come from its rows (stable's play pool)
+        let pool = jump.pool();
+        let random = |_cur: usize| if pool.is_empty() { random_song(maps.len(), |r| cur_title.as_ref() == Some(&maps[r].sort_title) || !maps[r].audio) }
+            else { pool[random_in_pool(pool.len(), |k| cur_title.as_ref() == Some(&maps[pool[k]].sort_title) || !maps[pool[k]].audio)] };
         let mut next_track = None;
+        for e in std::mem::take(&mut jump_events) {
+            use osm_render::jump_to::Event;
+            match e {
+                // the pick becomes the current map; stable then asks for a random song from the pool without forcing it (the draws
+                // happen, the current map stays) and loads its music, continuing it when it's already playing, then pushes it on the history
+                Event::Select { map, play } => if play {
+                    let title = maps.get(map).map(|e| e.sort_title.clone());
+                    random_in_pool(pool.len(), |k| title.as_ref() == Some(&maps[pool[k]].sort_title) || !maps[pool[k]].audio);
+                    let same = maps.get(map).zip(track.as_ref()).is_some_and(|(e, t)| e.path.parent() == t.path.parent());
+                    if same { idx = map } else { next_track = Some(map) }
+                    back.push(map);
+                } else { idx = map }
+                Event::Closed { selected } => if selected { user_stopped = false }
+            }
+        }
         use osm_render::music::Music;
         match action {
             // Solo: song select once the screen faded to black
@@ -1750,6 +1792,21 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
                 notice(&format!("Song Info will be {}", if permanent { "permanently displayed." } else { "temporarily displayed." }));
                 ctx.opts.borrow_mut().cfg.set("PermanentSongInfo", if permanent { "1".into() } else { "0".into() });
                 if let Some(t) = &track { m.now_playing(np(t), now) }
+            }
+            menu::Action::Music(Music::Jump) => if jump.taking_input() { jump.close(now) } else if !maps.is_empty() {
+                play(&["click-short-confirm"]);
+                close_options(ctx);
+                let unicode = show_unicode(&ctx.opts.borrow().cfg);
+                let sets = ctx.sets.borrow();
+                let by_path: std::collections::HashMap<&Path, &osm_render::select::Diff> = sets.iter().flatten().map(|d| (d.path.as_path(), d)).collect();
+                let list = maps.iter().map(|e| {
+                    let d = by_path.get(e.path.as_path());
+                    let title = d.filter(|d| unicode && !d.artist_unicode.is_empty() && !d.title_unicode.is_empty()).map_or_else(|| e.sort_title.clone(), |d| format!("{} - {}", d.artist_unicode, d.title_unicode));
+                    osm_render::jump_to::Map { sort_title: e.sort_title.clone(), title, folder: e.path.parent().map(Path::to_path_buf).unwrap_or_default(),
+                        file: e.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned()), md5: d.map_or(String::new(), |d| d.md5.clone()), last_played: d.map_or(0, |d| d.last_played) }
+                }).collect();
+                let collections = std::fs::read(ctx.inst.join("collection.db")).ok().and_then(|b| osm_db::parse_collections(&b).ok()).map(|c| c.1).unwrap_or_default();
+                jump.show(now, list, collections, Some(idx), w as f32 / (h as f32 / 480.0), ctx.opts.borrow().strings());
             }
             menu::Action::Music(Music::None) => {}
             menu::Action::None => {}
@@ -1843,7 +1900,10 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             if p >= 1.0 { return None }
         }
         if ctx.reskin() { if let Some(sp) = menu::MenuSprites::load(&ctx.skin(), ctx.builtin, ctx.menu_bg.get()) { m.reskin(sp) } }
-        ctx.present(win, m.draw(now, (w, h), &ctx.sprites()));
+        let mut cv = m.draw(now, (w, h), &ctx.sprites());
+        // the Jump To window draws the music controls again over itself
+        if jump.active() { jump.draw(&mut cv, now); if jump.taking_input() { m.draw_music_over(&mut cv, now) } }
+        ctx.present(win, cv);
         // unfocused while circles! plays: the music level drops 5 per update while above 40, after the usual +2 recovery (so it hovers
         // around 38-40); it may go under the usual floor of 10. Focus back: the recovery brings it up to 100
         if welcome && !win.focused() && ctx.music_k.get() > 40.0 { ctx.music_k.set((ctx.music_k.get() - 5.0).max(0.0)) }

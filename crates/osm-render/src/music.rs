@@ -13,7 +13,9 @@ use std::{cell::RefCell, sync::Arc};
 pub enum Music { None, Prev, Play, Pause, Stop, Next, /// R: a random track (no notice)
     Random, /// seek to this fraction of the track
     Seek(f32), /// "View song info": `permanent` is the new PermanentSongInfo
-    Info { permanent: bool } }
+    Info { permanent: bool },
+    /// "Jump To window" (the list button, J, F6): opens / closes the Jump To window; the caller plays the click when it opens
+    Jump }
 
 const GLYPHS: [char; 7] = ['\u{f048}', '\u{f04b}', '\u{f04c}', '\u{f04d}', '\u{f051}', '\u{f129}', '\u{f0c9}'];
 const TIPS: [&str; 7] = ["Previous track", "Play", "Pause", "Stop the music!", "Next track", "View song info", "Jump To window"];
@@ -101,8 +103,8 @@ impl MusicControls {
             }
             if on && pressed {
                 self.click[i] = now;
-                act = [Music::Prev, Music::Play, Music::Pause, Music::Stop, Music::Next, Music::Info { permanent: !self.permanent }, Music::None][i];
-                sounds.push("click-short-confirm");
+                act = [Music::Prev, Music::Play, Music::Pause, Music::Stop, Music::Next, Music::Info { permanent: !self.permanent }, Music::Jump][i];
+                if act != Music::Jump { sounds.push("click-short-confirm") }
             }
         }
         let bx = vw - 143.0;
@@ -115,10 +117,10 @@ impl MusicControls {
                 let a = match k {
                     'z' | '\u{2190}' | '\u{F001}' => Music::Prev, 'x' | '\u{F002}' => Music::Play, 'c' | '\u{F003}' => Music::Pause,
                     '\u{F004}' => Music::Stop, 'v' | '\u{2192}' | '\u{F005}' => Music::Next, 'r' => Music::Random,
-                    'j' | '\u{F006}' => { sounds.push("click-short-confirm"); continue }
+                    'j' | '\u{F006}' => Music::Jump,
                     _ => continue,
                 };
-                if a != Music::Random { sounds.push("click-short-confirm") }
+                if a != Music::Random && a != Music::Jump { sounds.push("click-short-confirm") }
                 act = a;
             }
         }

@@ -22,6 +22,7 @@ pub mod window;
 #[cfg(target_os = "wasi")]
 pub mod web;
 pub mod hitcircle;
+pub mod jump_to;
 pub mod keybinds;
 pub mod mania;
 pub mod mania_layout;

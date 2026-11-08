@@ -340,6 +340,8 @@ pub struct Menu {
     exit_at: Option<f64>,
     /// cfg `ConfirmExit` (default off): the Exit button asks too; Esc / Q always ask
     pub confirm_exit: bool,
+    /// the Jump To window is open: it has the input (`taken`), but the music controls over it still take the mouse and show at full alpha
+    pub music_over_dialog: bool,
     /// last played music level (0..1), for the kiai-less glow
     level_smooth: f32,
     /// `level_smooth` latched while the music plays (ghost logo alpha factor)
@@ -495,7 +497,7 @@ impl Menu {
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, snow_on: false, play_mode: 0, snow: Default::default(), my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
             music, bars: vec![0.0; BARS], data: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0, sync_beat: 0,
-            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
+            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
@@ -708,6 +710,7 @@ impl Menu {
         let covered = it.is_some_and(|t| t < COVER_OFF);
         // activity: the mouse moved more than 5 px per frame or something was clicked
         let gate = covered || self.exit_at.is_some();
+        let music_press = !gate && (raw & 3) & !self.prev_buttons != 0;
         let (buttons, keys) = if gate { (0, &[][..]) } else { (if taken { 0 } else { buttons }, keys) };
         // either button clicks: stable queues the same OnClick for a new left or right press
         let buttons = buttons & 3;
@@ -801,7 +804,8 @@ impl Menu {
             } else { match k { 'p' => activate(self, "freeplay", now, &mut sounds, &mut action), '\x1b' => activate(self, "back", now, &mut sounds, &mut action), _ => {} } }
         }
         // top-right music controls (hidden by the intro cover; their manager is visible whenever the bars layer is)
-        let (m, _) = self.music.update(now, (w as f32 / ratio, h), (hm.0 / ratio, hm.1 / ratio), pressed && !taken, keys, !gate, &mut sounds);
+        let (mm, mp) = if self.music_over_dialog { (mouse, music_press) } else { (hm, pressed && !taken) };
+        let (m, _) = self.music.update(now, (w as f32 / ratio, h), (mm.0 / ratio, mm.1 / ratio), mp, keys, !gate, &mut sounds);
         if m != crate::music::Music::None { action = Action::Music(m) }
         let len = audio.track.map_or(0.0, |t| t.music.len_ms());
         self.progress = (len > 0.0).then(|| (audio.song_ms / len) as f32);
@@ -1097,13 +1101,23 @@ impl Menu {
         if it.is_some_and(|t| t < COVER_OFF) { return cv }
         let layer = cv.cmds.len();
         self.music.draw(&mut cv, now, ratio, self.progress);
+        let user = cv.cmds.len();
         self.sp.user.draw(&mut cv, now, ratio);
-        fade_from(&mut cv, layer, self.ui_a);
+        if !self.music_over_dialog { crate::draw::fade_from_range(&mut cv, layer, user, self.ui_a) }
+        fade_from(&mut cv, user, self.ui_a);
         if let Some(f) = self.flake() { self.snow.draw(&mut cv, f, ratio, now) }
         // the cursor is hidden once exiting
         draw_cursor_fading(&mut cv, sprites, &self.inputs, now as i32, ratio, |x, y| (x, y), self.cursor_a, self.cursor_gone);
         if exit_fade > 0.0 { shade(&mut cv, 0, h, exit_fade) }
         cv
+    }
+
+    /// The music controls again, over a dialog that draws them on top of itself (the Jump To window), under the cursor.
+    pub fn draw_music_over(&self, cv: &mut Canvas, now: f64) {
+        let cursor = cv.cmds.split_off(cv.cursor.unwrap_or(cv.cmds.len()));
+        self.music.draw(cv, now, cv.h as f32 / 480.0, self.progress);
+        cv.cursor = Some(cv.cmds.len());
+        cv.cmds.extend(cursor);
     }
 
     /// General information: pSpriteText 14 pt at (210, 0) TopLeft, white, in the bars layer.

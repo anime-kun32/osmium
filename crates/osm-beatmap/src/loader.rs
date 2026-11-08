@@ -240,65 +240,7 @@ pub(crate) fn sort_control_points(v: &mut [TimingPoint]) {
     let cmp = |a: &TimingPoint, b: &TimingPoint| -> std::cmp::Ordering {
         if a.time == b.time { b.uninherited.cmp(&a.uninherited) } else { a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal) }
     };
-    if v.len() > 1 { let r = v.len() as isize - 1; quicksort(v, 0, r, &cmp, 32) }
-}
-
-fn quicksort<T>(v: &mut [T], mut left: isize, mut right: isize, cmp: &impl Fn(&T, &T) -> std::cmp::Ordering, mut depth: i32) {
-    use std::cmp::Ordering::{Greater, Less};
-    let at = |i: isize| i as usize;
-    let swap_if_greater = |v: &mut [T], a: isize, b: isize| if a != b && cmp(&v[at(a)], &v[at(b)]) == Greater { v.swap(at(a), at(b)) };
-    loop {
-        if depth == 0 { return heapsort(v, at(left), at(right), cmp) }
-        let (mut i, mut j) = (left, right);
-        let mid = i + ((j - i) >> 1);
-        swap_if_greater(v, i, mid);
-        swap_if_greater(v, i, j);
-        swap_if_greater(v, mid, j);
-        // the pivot is an element, not a slot: follow it through the swaps
-        let mut x = mid;
-        loop {
-            while cmp(&v[at(x)], &v[at(i)]) == Greater { i += 1 }
-            while cmp(&v[at(x)], &v[at(j)]) == Less { j -= 1 }
-            if i > j { break }
-            if i < j {
-                v.swap(at(i), at(j));
-                if x == i { x = j } else if x == j { x = i }
-            }
-            i += 1;
-            j -= 1;
-            if i > j { break }
-        }
-        depth -= 1;
-        if j - left <= right - i {
-            if left < j { quicksort(v, left, j, cmp, depth) }
-            left = i;
-        } else {
-            if i < right { quicksort(v, i, right, cmp, depth) }
-            right = j;
-        }
-        if left >= right { return }
-    }
-}
-
-fn heapsort<T>(v: &mut [T], lo: usize, hi: usize, cmp: &impl Fn(&T, &T) -> std::cmp::Ordering) {
-    let n = hi - lo + 1;
-    for i in (1..=n / 2).rev() { down_heap(v, i, n, lo, cmp) }
-    for i in (2..=n).rev() {
-        v.swap(lo, lo + i - 1);
-        down_heap(v, 1, i - 1, lo, cmp);
-    }
-}
-
-/// The `IComparable` variant: it stops only when the larger child is smaller than the sinking element (equal ones keep sinking).
-fn down_heap<T>(v: &mut [T], mut i: usize, n: usize, lo: usize, cmp: &impl Fn(&T, &T) -> std::cmp::Ordering) {
-    use std::cmp::Ordering::Less;
-    while i <= n / 2 {
-        let mut child = 2 * i;
-        if child < n && cmp(&v[lo + child - 1], &v[lo + child]) == Less { child += 1 }
-        if cmp(&v[lo + child - 1], &v[lo + i - 1]) == Less { break }
-        v.swap(lo + i - 1, lo + child - 1);
-        i = child;
-    }
+    crate::net_sort::sort(v, cmp, crate::net_sort::Kind::Comparable)
 }
 
 /// The object pass over the .osu and then its .osb. Hard Rock mirrors the playfield vertically while reading.

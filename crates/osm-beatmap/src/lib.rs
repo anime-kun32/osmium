@@ -4,6 +4,7 @@ pub mod difficulty;
 pub mod judge;
 mod loader;
 pub mod mania;
+pub mod net_sort;
 pub use loader::decode;
 pub mod random;
 pub mod score;
