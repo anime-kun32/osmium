@@ -39,16 +39,20 @@ impl Sparkles {
 
     /// GameBase's 60 Hz frame: due once 16.67 ms passed since the last (kept on the grid unless more than 500 ms behind, outside
     /// sliders / spinners and replay mode)
-    fn sixty(&mut self, f: &Frame) -> bool {
-        if f.now - self.sixty_last < FRAME { return false }
-        self.sixty_last = if !f.sliding && !f.spinning && !f.watching && f.now - self.sixty_last > 500.0 { f.now - FRAME } else { self.sixty_last + FRAME };
+    fn sixty(&mut self, now: f64, sliding: bool, spinning: bool, watching: bool) -> bool {
+        if now - self.sixty_last < FRAME { return false }
+        self.sixty_last = if !sliding && !spinning && !watching && now - self.sixty_last > 500.0 { now - FRAME } else { self.sixty_last + FRAME };
         true
     }
+
+    /// While paused: only the global 60 Hz clock runs (the Player's update is skipped), so it doesn't fall behind and fire a
+    /// burst per update on resuming.
+    pub fn tick(&mut self, now: f64, sliding: bool, spinning: bool, watching: bool) { self.sixty(now, sliding, spinning, watching); }
 
     pub fn update(&mut self, f: &Frame) {
         self.list.retain(|s| f.now - s.t0 < s.ms);
         let pos = (f.cursor.0 / f.ratio, f.cursor.1 / f.ratio);
-        let sixty = self.sixty(f);
+        let sixty = self.sixty(f.now, f.sliding, f.spinning, f.watching);
         if sixty {
             if !self.last_pos.0.is_nan() { self.velocity = (pos.0 - self.last_pos.0, pos.1 - self.last_pos.1) }
             self.last_pos = pos;
@@ -126,4 +130,9 @@ fn bursts_follow_stables_triggers() {
     s.update(&Frame { hits: &[((1, 2, 3), true)], can_burst: false, in_break: true, ..f(3.0 * FRAME) });
     assert_eq!((s.list.len(), s.list[0].tint, s.list[6].tint), (17, Some((1, 2, 3)), Some((4, 5, 6))));
     assert!(s.list.iter().all(|p| (300.0..1000.0).contains(&p.ms) && (0.0..2.0).contains(&p.scale)));
+    // a pause while watching: the clock keeps up, so resuming is one 60 Hz frame, not a burst per update
+    let mut s = Sparkles::new(0.0);
+    for i in 1..=120 { s.tick(i as f64 * FRAME + 0.01, false, false, true) }
+    for i in 0..10 { s.update(&Frame { in_break: true, watching: true, ..f(121.0 * FRAME + 0.01 + i as f64 * 0.1) }) }
+    assert!(s.list.len() <= 1);
 }

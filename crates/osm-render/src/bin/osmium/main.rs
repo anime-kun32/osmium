@@ -3294,6 +3294,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             gclock.step(t, now, mods);
             // Easy's refill stands still while paused (its running knob pulse plays out on the game clock)
             if let Some(r) = recovery.0.as_mut() { r.1 = now }
+            { let (sliding, spinning) = if fail.is_some() { (false, false) } else { objects.active(t) }; sparkles.tick(now, sliding, spinning, replaying || generated) }
             if sl.is_none() && ctx.frame_due(win, now) {
                 let mut j = session.snapshot(&bm, true);
                 if let Some((d, ..)) = recovery.0 { j.hold_display(t, d) }

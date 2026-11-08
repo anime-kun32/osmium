@@ -198,8 +198,11 @@ impl Gpu {
         }
         // back-to-back bloom passes read the same frame (stable draws each of them from one render target)
         let mut prev_bloom = false;
+        // consecutive sprites with the same texture and blend go out as one draw call (GL keeps primitive order within it)
+        let (mut batch, mut batch_key) = (Vec::<f32>::new(), None);
         for cmd in &cv.cmds {
             let capture = !std::mem::replace(&mut prev_bloom, matches!(cmd, Cmd::Bloom { .. }));
+            if !matches!(cmd, Cmd::Sprite { .. }) { self.flush(&mut batch, &mut batch_key) }
             match cmd {
                 Cmd::Sprite { img, cx, cy, w: qw, h: qh, ang, uv, tint, alpha, additive } => {
                     let tex = self.texture_of(img);
@@ -209,7 +212,8 @@ impl Gpu {
                         [cx + lx * cs - ly * sn, cy + lx * sn + ly * cs, tint[0], tint[1], tint[2], *alpha, uv[0] + (uv[2] - uv[0]) * s, uv[1] + (uv[3] - uv[1]) * t]
                     };
                     let (a, b, c, d) = (corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0));
-                    self.tris2(tex, &[a, b, c, a, c, d].concat(), *additive);
+                    if batch_key != Some((tex, *additive)) { self.flush(&mut batch, &mut batch_key); batch_key = Some((tex, *additive)) }
+                    for v in [a, b, c, a, c, d] { batch.extend_from_slice(&v) }
                 }
                 Cmd::Video { cx, cy, w: qw, h: qh, tint, alpha, .. } => {
                     let Some(tex) = video_tex else { continue };
@@ -233,6 +237,7 @@ impl Gpu {
                 },
             }
         }
+        self.flush(&mut batch, &mut batch_key);
         self.clip = None;
         unsafe { self.gl.disable(glow::SCISSOR_TEST) }
         // drop textures nobody but the cache references any more (per-frame images, unloaded sprite sets)
@@ -324,6 +329,12 @@ impl Gpu {
             gl.delete_texture(v.rgba);
             gl.delete_framebuffer(v.fbo);
         }
+    }
+
+    /// Draw the pending sprite batch, if any.
+    fn flush(&self, batch: &mut Vec<f32>, key: &mut Option<(glow::Texture, bool)>) {
+        if let Some((tex, additive)) = key.take() { self.tris2(tex, batch, additive) }
+        batch.clear();
     }
 
     /// 2D triangles, vertex = x y r g b a u v.
