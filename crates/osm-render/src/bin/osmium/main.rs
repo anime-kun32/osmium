@@ -1129,6 +1129,10 @@ fn load_volumes(cfg: &options::Cfg) {
     }
 }
 
+/// The browser build fell back to WebGL and hasn't said so yet (shown after the menu's welcome sequence).
+#[cfg(target_os = "wasi")]
+static WEBGL_NOTICE: AtomicBool = AtomicBool::new(false);
+
 fn main() {
     // a GUI program on Windows (no console window when double-clicked); run from CMD, it writes to that console
     #[cfg(windows)]
@@ -1214,12 +1218,9 @@ fn main() {
     ctx.apply_setup(&mut win, first);
     ctx.bank.preload(UI_SOUNDS);
     ctx.import_notices(&win, import_failures);
-    // the browser build fell back to WebGL: a notice to switch browsers
+    // the browser build fell back to WebGL: a notice to switch browsers, once the menu's welcome sequence is over (`run_menu`)
     #[cfg(target_os = "wasi")]
-    if win.webgl_fallback() {
-        let (now, h) = (ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
-        ctx.notes.borrow_mut().show_default("osmium! seems to be running under WebGL. Consider switching to a WebGPU-compatible browser for the best experience.", now, h);
-    }
+    WEBGL_NOTICE.store(win.webgl_fallback(), Relaxed);
     if let Some(p) = &open { win.push_dropped(p.clone()) }
     // the end of stable's start-up: the import runs in the background, so song select normally opens directly
     ctx.start_import();
@@ -1757,6 +1758,11 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if first_track_at.is_some_and(|at| now >= at) { first_track_at = None; next_track = Some(idx) }
         // 800 ms after the intro's cover lifted, still in the menu, signed out (always here) and the options closed: the sign-in panel
         if m.take_login_due(now) && !ctx.opts.borrow().is_open() && !ctx.fading_out() { ctx.opts.borrow_mut().open_login(ctx.t0.elapsed().as_secs_f64() * 1000.0) }
+        #[cfg(target_os = "wasi")]
+        if m.welcome_done(now) && WEBGL_NOTICE.swap(false, Relaxed) {
+            let (now, h) = (ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+            ctx.notes.borrow_mut().show_default("osmium! seems to be running under WebGL. Consider switching to a WebGPU-compatible browser for the best experience.", now, h);
+        }
         if let Some(n) = next_track {
             idx = n % maps.len().max(1);
             if let Some(mut e) = engine.take() { e.stop() }
