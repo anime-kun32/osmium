@@ -3714,7 +3714,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 let a = from + (if hidden { 0.0 } else { 1.0 } - from) * ((now - since) / if hidden { 300.0 } else { 100.0 }).clamp(0.0, 1.0) as f32;
                 // the bloom pass stays last
                 let bloom: Vec<_> = cv.cmds.iter().position(|c| matches!(c, osm_render::draw::Cmd::Bloom { .. })).map(|i| cv.cmds.split_off(i)).unwrap_or_default();
-                osm_render::skinned::draw_cursor_fading(&mut cv, &play_sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y), a, if a > 0.001 { f64::INFINITY } else { f64::NEG_INFINITY });
+                // the trail spawns only while it shows: not from the movement while it was hidden (from the show, when it came back from 0)
+                // and stops once it has faded out (pieces already laid keep fading)
+                let trail = if hidden { f64::NEG_INFINITY..since + 300.0 * (from as f64 - 0.001).max(0.0) }
+                    else if from <= 0.001 { since..f64::INFINITY } else { f64::NEG_INFINITY..f64::INFINITY };
+                osm_render::skinned::draw_cursor_fading(&mut cv, &play_sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y), a, trail);
                 cv.cmds.extend(bloom);
             }
             sparkles.draw(&mut cv, &play_sprites, now, 1.0);

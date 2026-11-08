@@ -1107,7 +1107,7 @@ impl Menu {
         fade_from(&mut cv, user, self.ui_a);
         if let Some(f) = self.flake() { self.snow.draw(&mut cv, f, ratio, now) }
         // the cursor is hidden once exiting
-        draw_cursor_fading(&mut cv, sprites, &self.inputs, now as i32, ratio, |x, y| (x, y), self.cursor_a, self.cursor_gone);
+        draw_cursor_fading(&mut cv, sprites, &self.inputs, now as i32, ratio, |x, y| (x, y), self.cursor_a, f64::NEG_INFINITY..self.cursor_gone);
         if exit_fade > 0.0 { shade(&mut cv, 0, h, exit_fade) }
         cv
     }

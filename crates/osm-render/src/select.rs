@@ -1782,7 +1782,7 @@ impl SongSelect {
     fn draw_cursor(&self, cv: &mut Canvas, sprites: &Sprites, now: f64, r: f32) {
         // linear FadeOut 300 from 1; invisible (no trail) from alpha 0.001
         let (a, until) = if self.exit_at.is_nan() { (1.0, f64::INFINITY) } else { ((1.0 - (now - self.exit_at) / 300.0).clamp(0.0, 1.0) as f32, self.exit_at + 300.0 * 0.999) };
-        draw_cursor_fading(cv, sprites, &self.inputs, now as i32, r, |x, y| (x, y), a, until);
+        draw_cursor_fading(cv, sprites, &self.inputs, now as i32, r, |x, y| (x, y), a, f64::NEG_INFINITY..until);
     }
 
     /// One carousel panel for row `k` at `scroll`, alpha × `mul`; `live`: on screen (advances its thumbnail timer).
