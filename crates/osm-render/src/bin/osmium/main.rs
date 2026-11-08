@@ -415,10 +415,11 @@ impl Ctx<'_> {
         let hit = |c| !dialog && (win.is_key_pressed(c) || win.key_repeats(c) > 0);
         let oi = if dialog { options::In { mouse: (-1e4, -1e4), left: false, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false } } else {
             options::In { mouse: mouse, left: buttons & 3 != 0, wheel: win.wheel(), edits: win.edits(), escape: win.is_key_pressed(Key::Escape), left_key: hit(Key::ArrowLeft), right_key: hit(Key::ArrowRight) } };
+        if dialog { o.other_input(now, mouse, buttons != 0 || win.wheel() != 0.0 || !win.edits().is_empty() || win.first_xna_pressed().is_some()) }
         let (sounds, took) = o.update(now, &oi, win.get_size());
-        // The button closes the panel and shows the dialog
+        // the button shows the dialog over the panel (which stays open under it, like stable's)
         let clicked = o.take_clicked();
-        if clicked.as_deref() == Some("options_input_keybindings") { o.set_open(false, now); kb.show(now) }
+        if clicked.as_deref() == Some("options_input_keybindings") { kb.show(now) }
         drop(kb);
         let took = took || dialog;
         // DetectPerformanceIssues: the scan runs while the option is on and no play is running; a find is an orange notification
@@ -742,11 +743,10 @@ impl Ctx<'_> {
             "options_markmapsplayed" => self.lib(LibOp::MarkPlayed, h),
             // shortcut: opened from the menu and song select only (stable: from any mode, returning there)
             "options_audio_offsetwizard" => self.offset_wizard.set(matches!(self.screen.get(), Screen::Menu | Screen::Select)),
-            // the dialog works on the user's skin: the default one becomes "User" first; the panel closes for it
+            // the dialog works on the user's skin: the default one becomes "User" first; the panel stays open under it
             "options_osumanialayout" => {
                 self.create_user_skin();
                 let mut o = self.opts.borrow_mut();
-                o.set_open(false, now);
                 let dir = skin_dir(self.inst, &o.cfg);
                 self.mania_layout.borrow_mut().show(now, &mut o, dir, win.get_size());
             }

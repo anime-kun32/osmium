@@ -349,6 +349,8 @@ pub struct Options {
     /// (beat index, beat length) of the music, set by the caller each frame: the back chevron's heartbeat
     pub beat: Option<(i64, f64)>,
     prev_left: bool, last_t: f64, last_input: f64, last_move: f64, prev_mouse: (f32, f32),
+    /// the mouse as last seen by `other_input` (a dialog over the panel has the input)
+    other_mouse: (f32, f32),
     inst: PathBuf,
     /// the English table (osu!.exe) every language is laid over
     english: Vec<(String, String)>,
@@ -571,7 +573,7 @@ impl Options {
             .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
         let mut o = Self { items: vec![], binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc: HashMap::new(), tex, preview: Preview::new(skin), fonts, text: HashMap::new(), title: Default::default(), open: false, first: true, jump_skin: false, login_only: false, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, search_tilt: [0.0; 2], search_edit: TextEdit::default(), hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
-            active: None, active_t: vec![], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: None, back: crate::back::BackButton::new(skin, res, false), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0),
+            active: None, active_t: vec![], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: None, back: crate::back::BackButton::new(skin, res, false), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0), other_mouse: (0.0, 0.0),
             inst: inst.to_path_buf(), english, lang: String::new(), lang_job: None, lang_gen: 0, gles: false, resolution: None };
         o.apply_language("en");
         o.poll_language();
@@ -744,6 +746,13 @@ impl Options {
     }
 
     fn ancestor(&self, mut j: usize, i: usize) -> bool { while let Some(p) = self.items[j].parent { if p == i { return true } j = p } false }
+
+    /// Input that went to a dialog over the panel (mouse at `mouse`, `any`: a button, key, wheel or typing): the 30 s idle close
+    /// counts all of the game's input (stable's `GameBase.IdleTime`), not just the panel's.
+    pub fn other_input(&mut self, now: f64, mouse: (f32, f32), any: bool) {
+        if any || mouse != self.other_mouse { self.last_input = now }
+        self.other_mouse = mouse;
+    }
 
     /// Search filter and positions. y starts at 140; headers at x 10, the rest at 20; sub-sections add 20 before; each item adds h + 10.
     fn layout(&mut self, h: f32) {
@@ -1505,7 +1514,26 @@ mod tests {
         assert_ne!(find("0924.1").0, "0924.1");
     }
 
-    /// Login-only: the tabs' area isn't drawn (no 140-wide (8,8,8) strip) and doesn't expand under the mouse.
+    /// A dialog over the panel (key bindings) has the input: using it keeps the panel from its 30 s idle close.
+    #[test]
+    fn input_to_a_dialog_keeps_the_panel_open() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut o = Options::new(&inst, &skin, &b);
+        let away = In { mouse: (-1e4, -1e4), left: false, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false };
+        o.open(0.0);
+        let mut t = 0.0;
+        while t < 40000.0 { t += 100.0; o.other_input(t, (t as f32 / 100.0, 10.0), false); o.update(t, &away, (1280, 720)); }
+        assert!(o.is_open());
+        // nobody touches anything: it closes after 30 s
+        while t < 75000.0 { t += 100.0; o.other_input(t, (0.0, 10.0), false); o.update(t, &away, (1280, 720)); }
+        assert!(!o.is_open());
+    }
+
+        /// Login-only: the tabs' area isn't drawn (no 140-wide (8,8,8) strip) and doesn't expand under the mouse.
     #[test]
     fn login_only_has_no_tab_strip() {
         let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
