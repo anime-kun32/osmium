@@ -123,12 +123,16 @@ enum Kind {
     Label { colour: [u8; 3] },
     Field,
     /// the version block at the very end, in place of stable's build line (20 high, 12 pt centred in 244):
-    /// "osmium!" 12 pt over "based on <game build>" (label) 9 pt, centred horizontally and vertically, 10 units of padding.
+    /// "osmium!" 12 pt over "based on <game build>" (label) and the build info (`BUILD`) 9 pt, each line centred horizontally, the block
+    /// vertically, 10 units of padding.
     /// Stable's click (changelog URL) is not wired.
     Version,
     /// skin preview above the skin dropdown (244 × 80); a click shows the next sprite set (`Options::preview`)
     SkinPreview,
 }
+
+/// compiler, profile + target, build time + commit (lines separated by '|'; build.rs)
+const BUILD: &str = env!("OSMIUM_BUILD");
 
 struct Item {
     kind: Kind, label: String, terms: Vec<String>, parent: Option<usize>, hidden: bool,
@@ -792,7 +796,7 @@ impl Options {
                 Kind::Button { .. } => 20.0,
                 Kind::Label { .. } => self.tsize(Face::Light, &label, 12.0, h, Some(ELEM)).1,
                 Kind::Field => lh + 5.0 + lh,
-                Kind::Version => lh + self.tsize(Face::Light, &label, 9.0, h, None).1 + 10.0,
+                Kind::Version => lh + [label.as_str()].into_iter().chain(BUILD.split('|')).map(|l| self.tsize(Face::Light, l, 9.0, h, None).1).sum::<f32>() + 10.0,
                 Kind::SkinPreview => PREVIEW_H,
             };
             let it = &mut self.items[i];
@@ -1247,12 +1251,16 @@ impl Options {
                 }
             }
             Kind::Version => {
-                let (t1, t2) = (self.text(Face::Light, "osmium!", 12.0, h, None), self.text(Face::Light, &label, 9.0, h, None));
+                // each line centred on its own
+                let mut lines = vec![self.text(Face::Light, "osmium!", 12.0, h, None)];
+                for l in [label.as_str()].into_iter().chain(BUILD.split('|')) { lines.push(self.text(Face::Light, l, 9.0, h, None)) }
                 let hh = |t: &Option<Arc<Image>>| t.as_ref().map_or(0.0, |i| i.h as f32 / r);
-                let top = y + (ih - hh(&t1) - hh(&t2)) / 2.0;
-                let y2 = top + hh(&t1);
-                if let Some(img) = t1 { self.put(cv, img, x + 122.0, top, 0.5, WHITE, a, r) }
-                if let Some(img) = t2 { self.put(cv, img, x + 122.0, y2, 0.5, WHITE, a, r) }
+                let mut top = y + (ih - lines.iter().map(hh).sum::<f32>()) / 2.0;
+                for t in lines {
+                    let th = hh(&t);
+                    if let Some(img) = t { self.put(cv, img, x + 122.0, top, 0.5, WHITE, a, r) }
+                    top += th;
+                }
             }
         }
     }
