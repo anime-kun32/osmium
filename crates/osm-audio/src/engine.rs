@@ -148,11 +148,53 @@ impl Feed {
     fn at(&self) -> f64 { self.base as f64 + self.pos }
 
     /// Applies the commands sent since the last callback.
-    fn commands(&mut self) {
-        while let Ok(c) = self.rx.try_recv() {
-            let m = &mut self.mixer;
-            match c { Cmd::Hits(h) => h.iter().for_each(|h| m.play(h)), Cmd::Loops(l) => m.set_loops(l), Cmd::DropMusic => m.music = None, Cmd::MusicVolume(v) => m.music_vol = v, Cmd::MusicRate(r) => m.rate = r, Cmd::Pause(p) => self.paused = p, Cmd::Stop => self.stopped = true }
+    fn commands(&mut self) { while let Ok(c) = self.rx.try_recv() { self.apply(c) } }
+
+    fn apply(&mut self, c: Cmd) {
+        let m = &mut self.mixer;
+        match c { Cmd::Hits(h) => h.iter().for_each(|h| m.play(h)), Cmd::Loops(l) => m.set_loops(l), Cmd::DropMusic => m.music = None, Cmd::MusicVolume(v) => m.music_vol = v, Cmd::MusicRate(r) => m.rate = r, Cmd::Pause(p) => self.paused = p, Cmd::Stop => self.stopped = true }
+    }
+
+    /// The browser build's hit sounds: started inside audio already queued for the player instead of after it. The ring's frames
+    /// `from..to` (`from` just past what the player may be reading) get the sound's first frames added, then the frames rendered here
+    /// but not handed over yet, and the mixer carries the sound on after them, so it plays on unbroken. Only at the mixer's own rate;
+    /// false: not possible (paused, stopped, resampling), play it the usual way.
+    #[cfg(any(test, target_os = "wasi"))]
+    fn play_late(&mut self, h: &Hit, ring: &mut [f32], from: u32, to: u32) -> bool {
+        if self.step != 1.0 || self.channels != 2 || self.pos.fract() != 0.0 || self.paused || self.stopped { return false }
+        let (gl, gr) = crate::pan_gains(h.vol, h.pan);
+        let (eg, rate, s) = (gain(EFFECT), h.rate as f64, &h.s);
+        let len = s.l.len();
+        // the sound's k-th frame, as `Mixer::render` makes it
+        let frame = |k: usize| {
+            let p = k as f64 * rate;
+            (p < len as f64).then(|| {
+                let (a, f) = (p as usize, p.fract() as f32);
+                let b = (a + 1).min(len - 1);
+                ((s.l[a] * (1.0 - f) + s.l[b] * f) * gl * eg, (s.r[a] * (1.0 - f) + s.r[b] * f) * gr * eg)
+            })
+        };
+        let frames = (ring.len() / 2) as u32;
+        let mut k = 0;
+        // `from` past `to`: the queue is shorter than the margin, the sound starts in the frames rendered here
+        let queued = to.wrapping_sub(from);
+        if queued <= frames {
+            for i in 0..queued {
+                let Some((l, r)) = frame(k) else { return true };
+                let x = (from.wrapping_add(i) % frames) as usize * 2;
+                ring[x] += l;
+                ring[x + 1] += r;
+                k += 1;
+            }
         }
+        for j in self.pos as usize..self.src.len() / 2 {
+            let Some((l, r)) = frame(k) else { return true };
+            self.src[j * 2] += l;
+            self.src[j * 2 + 1] += r;
+            k += 1;
+        }
+        self.mixer.voices.push(Voice { s: h.s.clone(), pos: k as f64 * rate, gl, gr, rate });
+        true
     }
 
     fn fill(&mut self, out: &mut [f32]) {
@@ -213,7 +255,7 @@ use web::open_stream;
 /// ours keeps filled like a device callback would; the lag is measured from the ring's fill level plus the page's output latency.
 #[cfg(target_os = "wasi")]
 mod web {
-    use super::{Feed, RATE};
+    use super::{Cmd, Feed, RATE};
     use std::sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::{Acquire, Relaxed, Release}}, Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -227,9 +269,11 @@ mod web {
         fn audio_info(out: *mut f64);
     }
 
-    /// frames kept queued ahead of the player: a hit sound starts after them, so this is its added delay (11.6 ms at 44.1 kHz, like the
-    /// native output's 10 ms device buffers); four of the player's 128-frame pulls, refilled every millisecond
+    /// frames kept queued ahead of the player (11.6 ms at 44.1 kHz, like the native output's 10 ms device buffers; four of the player's
+    /// 128-frame pulls), refilled every millisecond; hit sounds don't wait for them (`Feed::play_late`), loops and pauses do
     const AHEAD: u32 = 512;
+    /// frames past the player's read position a hit sound may start at: the 128 it may be reading right now
+    const MARGIN: u32 = 128;
     const FRAMES: u32 = 4096;
 
     pub(super) struct Stream { stop: Arc<AtomicBool> }
@@ -252,6 +296,16 @@ mod web {
             while !quit.load(Relaxed) {
                 let (r, w) = (ring.at[0].load(Acquire), ring.at[1].load(Relaxed));
                 let queued = w.wrapping_sub(r);
+                // commands every millisecond, not only when the queue needs topping up: hit sounds go into the queued audio at once
+                {
+                    let mut feed = feed.lock().unwrap();
+                    while let Ok(c) = feed.rx.try_recv() {
+                        match c {
+                            Cmd::Hits(hits) => for h in &hits { if !feed.play_late(h, &mut ring.buf, r.wrapping_add(MARGIN), w) { feed.mixer.play(h) } },
+                            c => feed.apply(c),
+                        }
+                    }
+                }
                 if queued < AHEAD {
                     let data = &mut data[..(AHEAD - queued) as usize * 2];
                     let mut feed = feed.lock().unwrap();
@@ -543,6 +597,35 @@ mod tests {
         let mg = gain(MUSIC);
         assert!(out.chunks(2).enumerate().all(|(i, f)| (f[0] - i as f32 * 0.5 * mg).abs() < 1e-5));
         assert_eq!(m.mpos, 4.0);
+    }
+
+    #[test]
+    fn late_hits_start_inside_the_queue_and_play_on_unbroken() {
+        let (_tx, rx) = mpsc::channel();
+        let mut f = Feed::new(Mixer::new(None, 0.0), rx);
+        // 100 frames handed to the player already; the feed has rendered ahead of what it handed over
+        let mut out = vec![0.0f32; 100 * 2];
+        f.fill(&mut out);
+        let unsent = f.src.len() / 2 - f.pos as usize;
+        // a 1000-frame ramp, ring of 4096 frames with frames 30..100 queued and unplayed: the sound starts at frame 30
+        let s = Arc::new(Sample { l: (0..1000).map(|i| i as f32 / 1000.0).collect(), r: vec![0.25; 1000], native_rate: RATE as u32 });
+        let h = Hit { t: 0.0, s: s.clone(), vol: 1.0, pan: 0.0, rate: 1.0 };
+        let mut ring = vec![0.0f32; 4096 * 2];
+        assert!(f.play_late(&h, &mut ring, 30, 100));
+        let eg = gain(EFFECT);
+        assert_eq!(ring[29 * 2], 0.0, "before the margin: untouched");
+        assert_eq!((ring[30 * 2], ring[31 * 2]), (0.0, 0.001 * eg));
+        assert_eq!(ring[99 * 2], 0.069 * eg);
+        // then the feed's unsent frames and the mixer: sound frame 70 on, no gap and no repeat
+        f.fill(&mut out);
+        for (i, o) in out.chunks(2).take(unsent + 10).enumerate() { assert!((o[0] - (70 + i) as f32 / 1000.0 * eg).abs() < 1e-6, "frame {i}: {}", o[0]) }
+        // a ring position past the queued end (the queue shorter than the margin): the sound starts in the feed's frames
+        let (_tx2, rx2) = mpsc::channel();
+        let mut g = Feed::new(Mixer::new(None, 0.0), rx2);
+        assert!(g.play_late(&h, &mut ring, 200, 150));
+        // paused: not here
+        g.paused = true;
+        assert!(!g.play_late(&h, &mut ring, 0, 10));
     }
 
     #[test]
