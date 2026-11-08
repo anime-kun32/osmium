@@ -576,7 +576,9 @@ impl Ctx<'_> {
     fn start_row_download(&self, win: &Window, map: osm_render::direct::OnlineMap, no_video: bool, confirmed: bool) {
         use osm_render::dialog::*;
         let (now, h) = (self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
-        let exists = self.sets.borrow().iter().flatten().any(|d| d.ids[1] as u32 == map.set_id);
+        // shortcut: song select holds the library borrowed; a dialog left open into it asks the "you have it" question unchecked,
+        // pass the library in if song select ever needs the exact answer
+        let exists = self.sets.try_borrow().map_or(true, |s| s.iter().flatten().any(|d| d.ids[1] as u32 == map.set_id));
         if self.row_dls.borrow().contains(&map.set_id) {
             if let Some(id) = self.downloads.borrow().id_of(map.set_id) { self.ask_abort(id) }
         } else if map.server_file.is_empty() { self.notice.borrow_mut().show("Can't download this file (please report this)", 2000.0, now, h) }
@@ -2193,14 +2195,14 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         // a map played in mania: the scroll speed top right; Ctrl + Plus / Minus (or the speed bindings) change it
         let mania_map = sel.selected().filter(|d| d.app_mode == 3).map(|d| d.path.clone());
         sel.speed_label = mania_map.as_ref().map_or_else(String::new, |p| {
-            let mut speed = map_mania_speed(ctx, p);
+            let mut speed = map_mania_speed(ctx, sets, p);
             if ctrl && !taken.keys && !ctx.opts_took.get() && leaving.is_none() {
                 let (inc, dec) = { let b = &ctx.opts.borrow().binds; (b.key(MANIA_FASTER), b.key(MANIA_SLOWER)) };
                 let d = if win.is_xna_pressed("OemPlus") || win.is_xna_pressed(inc) { 1 } else if win.is_xna_pressed("OemMinus") || win.is_xna_pressed(dec) { -1 } else { 0 };
                 if d != 0 {
                     speed = (speed + d).clamp(1, 40);
                     ctx.opts.borrow_mut().cfg.set("ManiaSpeed", speed.to_string());
-                    if ctx.opts.borrow().cfg.bool("UsePerBeatmapManiaSpeed", false) { if let Some(d) = ctx.sets.borrow_mut().iter_mut().flatten().find(|d| &d.path == p) { d.mania_speed = speed as u8 } }
+                    if ctx.opts.borrow().cfg.bool("UsePerBeatmapManiaSpeed", false) { if let Some(d) = sets.iter_mut().flatten().find(|d| &d.path == p) { d.mania_speed = speed as u8 } }
                     let msg = ctx.opts.borrow().l("ConfigMania_OsuManiaSpeedSet").replace("{0}", &mania_speed_text(ctx, speed));
                     ctx.notice.borrow_mut().show(&msg, 1750.0, now, h as f32);
                 }
@@ -2668,9 +2670,10 @@ fn last_play_mode(ctx: &Ctx) -> i32 {
 fn mania_speed(ctx: &Ctx) -> i32 { let v = ctx.opts.borrow().cfg.num("ManiaSpeed", 12.0).clamp(1.0, 40.0) as i32; if v == 1 { 12 } else { v } }
 
 /// A map's mania scroll speed: osu!.db's per-map one with UsePerBeatmapManiaSpeed (once saved), else cfg ManiaSpeed.
-fn map_mania_speed(ctx: &Ctx, map_path: &Path) -> i32 {
+/// `sets`: the library (song select holds `ctx.sets` borrowed and passes its own)
+fn map_mania_speed(ctx: &Ctx, sets: &[Vec<osm_render::select::Diff>], map_path: &Path) -> i32 {
     let per_map = ctx.opts.borrow().cfg.bool("UsePerBeatmapManiaSpeed", false);
-    let map_speed = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(0, |d| d.mania_speed as i32);
+    let map_speed = sets.iter().flatten().find(|d| d.path == map_path).map_or(0, |d| d.mania_speed as i32);
     if per_map && map_speed > 0 { map_speed.clamp(1, 40) } else { mania_speed(ctx) }
 }
 
@@ -2732,7 +2735,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let bpm_scale = ctx.opts.borrow().cfg.bool("ManiaSpeedBPMScale", false);
     // UsePerBeatmapManiaSpeed: the speed osu!.db keeps for this map, when one was saved
     let per_map = ctx.opts.borrow().cfg.bool("UsePerBeatmapManiaSpeed", false);
-    let mut speed = map_mania_speed(ctx, &map_path);
+    let mut speed = map_mania_speed(ctx, &ctx.sets.borrow(), &map_path);
     if mania {
         // the first mania play shows how to change the speed (cfg GuideTips, tip 0)
         let tips = ctx.opts.borrow().cfg.str("GuideTips").unwrap_or("").to_string();
