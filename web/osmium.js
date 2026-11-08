@@ -107,12 +107,36 @@ const browserKeys = e => e.code === 'F11' || (e.ctrlKey && e.shiftKey && ['KeyI'
 addEventListener('keydown', e => {
   if (!running) return;
   if (browserKeys(e)) return;
+  // a touch screen keyboard's keys (no key value, "229"): its text comes through the hidden input (`typing`)
+  if (e.isComposing || e.keyCode === 229) return;
   e.preventDefault();
   const k = keyIndex.get(CODE_ALIAS[e.code] || e.code);
   if (k !== undefined) send(EV.KEY_DOWN, k, e.repeat ? 1 : 0);
   // typed text: printable keys (AltGr combinations included), with the browser's auto-repeat
   if ([...e.key].length === 1 && !(e.ctrlKey && !e.altKey) && !e.metaKey) for (const c of e.key) send(EV.TEXT, c.codePointAt(0));
 });
+// A touch screen's keyboard: a tap on one of the game's text boxes (their rects come with each change, `win_text_boxes`) focuses a hidden
+// input in that same tap (iOS only shows the keyboard for a focus inside the gesture); any other tap focuses the canvas, which closes it.
+// What the keyboard types is the change of the input's value: Backspaces for what went, text for what came (also mid-word, as keyboards
+// compose words and autocorrect them); a one-space placeholder lets Backspace register in an empty box.
+const keysInput = $('keys'), PLACEHOLDER = ' ';
+let textBoxes = [], typed = PLACEHOLDER;
+if (navigator.virtualKeyboard) navigator.virtualKeyboard.overlaysContent = true;
+function onTextBox(x, y) { for (let i = 0; i + 3 < textBoxes.length; i += 4) if (x >= textBoxes[i] && x < textBoxes[i + 2] && y >= textBoxes[i + 1] && y < textBoxes[i + 3]) return true; return false }
+function resetTyped() { keysInput.value = typed = PLACEHOLDER; keysInput.setSelectionRange(typed.length, typed.length) }
+function showKeyboard() { resetTyped(); keysInput.focus({ preventScroll: true }) }
+keysInput.addEventListener('input', e => {
+  const v = keysInput.value;
+  let same = 0;
+  while (same < v.length && same < typed.length && v[same] === typed[same]) same++;
+  const back = keyIndex.get('Backspace');
+  for (let i = same; i < typed.length; i++) if (back !== undefined) { send(EV.KEY_DOWN, back, 0); send(EV.KEY_UP, back) }
+  for (const c of v.slice(same)) send(EV.TEXT, c.codePointAt(0));
+  typed = v;
+  // back to the placeholder between words (a composing keyboard keeps its word in the input until it's done)
+  if (!e.isComposing && v !== PLACEHOLDER) resetTyped();
+});
+keysInput.addEventListener('compositionend', () => resetTyped());
 // the back button (a phone's back gesture, the browser's back, a mouse's back button) is Esc while the game runs: the page holds a history
 // entry of its own, which a back press pops; it becomes an Esc press and the entry comes back
 function holdBack() { if (!history.state?.osmium) history.pushState({ osmium: true }, '') }
@@ -146,7 +170,14 @@ canvas.addEventListener('pointermove', e => {
   moveTo(Math.min(Math.max(at[0] + e.movementX * k, 0), canvas.width - 1), Math.min(Math.max(at[1] + e.movementY * k, 0), canvas.height - 1));
 });
 // (pointer capture throws while the pointer is locked, where every event comes here anyway)
-canvas.addEventListener('pointerdown', e => { canvas.focus(); if (!locked) canvas.setPointerCapture(e.pointerId); pointer(e); lock(); send(EV.BUTTON_DOWN, e.button); e.preventDefault() });
+canvas.addEventListener('pointerdown', e => {
+  if (!locked) canvas.setPointerCapture(e.pointerId);
+  pointer(e);
+  if (e.pointerType !== 'mouse' && onTextBox(at[0], at[1])) showKeyboard(); else canvas.focus();
+  lock();
+  send(EV.BUTTON_DOWN, e.button);
+  e.preventDefault();
+});
 canvas.addEventListener('pointerup', e => { pointer(e); send(EV.BUTTON_UP, e.button) });
 canvas.addEventListener('pointerenter', () => send(EV.INSIDE, 1));
 canvas.addEventListener('pointerleave', () => send(EV.INSIDE, 0));
@@ -203,6 +234,8 @@ function message(m, args, env) {
     case 'opacity': canvas.style.opacity = m.a; break;
     case 'display': setDisplay(m); break;
     case 'cursor': canvas.style.cursor = m.on ? 'default' : 'none'; break;
+    // (no text box left on screen: the keyboard goes)
+    case 'textboxes': textBoxes = m.rects; if (!textBoxes.length && document.activeElement === keysInput) canvas.focus(); break;
     // (locks now if the browser allows it without a click, e.g. the click that started the game; else on the next click)
     case 'confine': confine = m.on; if (confine) lock(); else if (locked) document.exitPointerLock(); break;
     case 'url': window.open(m.url, '_blank', 'noopener'); break;

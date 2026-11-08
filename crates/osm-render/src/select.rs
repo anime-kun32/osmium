@@ -1882,6 +1882,7 @@ impl SongSelect {
     /// results line 11 pt bold at (220, 66).
     fn draw_search_text(&mut self, cv: &mut Canvas, now: f64, vw: f32) {
         let lab = self.l("SongSelection_Search");
+        crate::text_edit::text_box([vw - 222.0, 50.0, vw, 80.0], cv.h as f32 / 480.0);
         self.text(cv, &lab, 13.0, true, vw - 220.0, 54.0, (0.0, 0.0), [173.0, 255.0, 47.0], 1.0);
         let lw = self.text_w(&lab, 13.0, true, cv.h as f32);
         let txt = if self.search.is_empty() { self.l("SongSelection_TypeToBegin") } else { self.search.clone() };

@@ -57,6 +57,9 @@
 </head>
 <body>
 <div id="screen" hidden><canvas id="game" tabindex="0"></canvas></div>
+<!-- a touch screen keyboard's target (osmium.js `showKeyboard`): invisible, 16 px so iOS doesn't zoom to it -->
+<input id="keys" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" aria-hidden="true" tabindex="-1"
+  style="position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; pointer-events: none;">
 <div id="start">
   <div class="dialog">
     <div class="title">osu! updater</div>

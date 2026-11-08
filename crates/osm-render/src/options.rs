@@ -1315,6 +1315,7 @@ impl Options {
         if let Some(t) = self.text(Face::Light, &t0, 20.0, h, None) { self.put(cv, t, cx, 40.0 - stick, 0.5, WHITE, a, r) }
         if let Some(t) = self.text(Face::Light, &t1, 14.0, h, None) { self.put(cv, t, cx, 60.0 - stick, 0.5, PINK, a, r) }
         // search box: centred text (placeholder when empty) with the search icon left of it; flashes pink when nothing matched
+        if !self.login_only && a > 0.0 { crate::text_edit::text_box([40.0, 85.0 - stick, 40.0 + COL, 117.0 - stick], r) }
         let (q, placeholder) = if self.search.is_empty() { (t2, true) } else { (self.search.clone(), false) };
         let k = 1.0 - ((now - self.search_shake) / 500.0).clamp(0.0, 1.0) as f32;
         let qcol = [0, 1, 2].map(|c| (255.0 + (PINK[c] as f32 - 255.0) * k) as u8);

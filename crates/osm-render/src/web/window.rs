@@ -41,6 +41,8 @@ mod sys {
         pub fn win_cursor(visible: u32);
         /// Confine the cursor (the page locks the pointer on the next click) or let it go
         pub fn win_confine(on: u32);
+        /// The text boxes on screen (`n` rects of 4 f32: x0, y0, x1, y1 px): a tap on one brings up a touch screen's keyboard
+        pub fn win_text_boxes(rects: *const f32, n: usize);
     }
 }
 
@@ -87,8 +89,8 @@ pub struct Window { gpu: Gpu, st: State,
     desktop: (u32, u32), refresh: f64, pub force_flush: bool,
     /// rendering with WebGL because the browser has no WebGPU
     webgl_fallback: bool,
-    /// what the page was last told about confining (None: nothing yet)
-    confine: Option<bool> }
+    /// what the page was last told about confining (None: nothing yet) and about the text boxes on screen
+    confine: Option<bool>, text_boxes: Vec<[f32; 4]> }
 
 fn info() -> [f64; 10] { let mut i = [0.0; 10]; unsafe { sys::win_info(i.as_mut_ptr()) }; i }
 
@@ -102,7 +104,7 @@ impl Window {
         let i = info();
         let st = State { size: (i[0] as usize, i[1] as usize), focused: i[5] != 0.0, was_focused: i[5] != 0.0, hidden: i[6] != 0.0, mouse: (i[7] as f32, i[8] as f32), ..State::default() };
         let gpu = Gpu::new(unsafe { glow::Context::new() }, res)?;
-        let mut win = Self { gpu, st, fade_in: Some((0.0, Instant::now())), game: None, desktop: (i[2] as u32, i[3] as u32), refresh: i[4], force_flush: false, webgl_fallback: renderer == 1, confine: None };
+        let mut win = Self { gpu, st, fade_in: Some((0.0, Instant::now())), game: None, desktop: (i[2] as u32, i[3] as u32), refresh: i[4], force_flush: false, webgl_fallback: renderer == 1, confine: None, text_boxes: vec![] };
         win.set_title(title);
         win.apply_opacity(0.0);
         win.set_display(if fullscreen { Display::Borderless } else { Display::Windowed(w as u32, h as u32) });
@@ -239,6 +241,7 @@ impl Window {
         unsafe { self.gpu.gl.read_pixels(0, 0, cv.w as i32, cv.h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px))) }
         self.gpu.unbind();
         self.swap();
+        self.send_text_boxes();
         (0..cv.h).rev().flat_map(|y| px[y * cv.w * 4..][..cv.w * 4].chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect::<Vec<_>>()).collect()
     }
 
@@ -251,6 +254,13 @@ impl Window {
         self.gpu.draw_in(cv, win, at);
         self.gpu.unbind();
         self.swap();
+        self.send_text_boxes();
+    }
+
+    /// This frame's text boxes to the page, when they changed.
+    fn send_text_boxes(&mut self) {
+        let boxes = crate::text_edit::take_text_boxes();
+        if boxes != self.text_boxes { unsafe { sys::win_text_boxes(boxes.as_ptr().cast(), boxes.len()) }; self.text_boxes = boxes }
     }
 
     fn swap(&self) {

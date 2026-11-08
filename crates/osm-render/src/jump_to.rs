@@ -276,6 +276,7 @@ impl JumpTo {
         cv.rect(0.0, 0.0, w, h, [0.0; 3], 240.0 / 255.0 * a, false);
         if let Some(t) = self.texts.img(&self.l("JumpToDialog_Title"), 24.0, 0, true, h) { put(cv, &t, (2.0, 2.0), (0.0, 0.0), [255; 3], a) }
         // search box (right-aligned): the text 30 from the right edge, its icon 10 from it
+        if self.closed.is_none() { crate::text_edit::text_box([vw / 2.0, 45.0, vw - 5.0, 78.0], r) }
         let (q, placeholder) = if self.search.is_empty() { (self.l("SongSelection_TypeToBegin"), true) } else { (self.search.clone(), false) };
         if let Some(t) = self.texts.img(&q, 20.0, 0, false, h) { put(cv, &t, (vw - 30.0, 50.0), (1.0, 0.0), [255; 3], a * if placeholder { 0.6 } else { 1.0 }) }
         if let Some(t) = self.texts.img("\u{f002}", 22.0, 2, false, h) { put(cv, &t, (vw - 10.0, 52.0), (1.0, 0.0), [255; 3], a) }

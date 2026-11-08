@@ -573,6 +573,7 @@ impl Direct {
         let (bx, by) = (20.0, 20.0);
         let line = self.fonts.get(&Face::Bold).and_then(|f| f.horizontal_line_metrics(18.0 * hf / 768.0 * 4.0 / 3.0)).map_or(18.0, |m| m.new_line_size / r);
         rrect(&mut cv, bx, by, bx + 300.0, by + line, [0.0; 4], [50, 50, 50], 200.0 / 255.0, r);
+        crate::text_edit::text_box([bx, by, bx + 300.0, by + line], r);
         rrect_line(&mut cv, bx, by, bx + 300.0, by + line, [0.0; 4], 2.0, WHITE, 1.0, r);
         let q = self.query.clone();
         self.text(&mut cv, &q, 18.0, Face::Bold, (bx, by), (0.0, 0.0), WHITE, 1.0, true);

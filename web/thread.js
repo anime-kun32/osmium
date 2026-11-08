@@ -204,6 +204,7 @@ const win = {
   win_display(mode, w, h) { self.postMessage({ type: 'display', mode, w, h }) },
   win_cursor(on) { self.postMessage({ type: 'cursor', on: !!on }) },
   win_confine(on) { self.postMessage({ type: 'confine', on: !!on }) },
+  win_text_boxes(p, n) { self.postMessage({ type: 'textboxes', rects: Array.from(new Float32Array(memory.buffer, p, n * 4)) }) },
   http_open: (...a) => rpc('http_open', a), http_read: (...a) => rpc('http_read', a), http_close: (...a) => rpc('http_close', a),
   open_url(p, n) { self.postMessage({ type: 'url', url: str(p, n) }) },
   // a copy out of the shared memory (a Blob can't hold shared bytes)

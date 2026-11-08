@@ -18,6 +18,13 @@ impl Edit {
     pub fn typed(s: &str) -> Self { Self { text: s.into(), ..Self::key(Key::Other) } }
 }
 
+/// Where the text boxes drawn this frame are (window px: x0, y0, x1, y1), for the window to collect at present (`take_text_boxes`): the
+/// browser build brings up a touch screen's keyboard for a tap on one.
+static BOXES: Mutex<Vec<[f32; 4]>> = Mutex::new(Vec::new());
+/// A text box (virtual units × `r` = px) taking typing where it is drawn (recorded in the browser build only, nothing else collects them).
+pub fn text_box([x0, y0, x1, y1]: [f32; 4], r: f32) { if cfg!(target_os = "wasi") { BOXES.lock().unwrap().push([x0 * r, y0 * r, x1 * r, y1 * r]) } }
+pub fn take_text_boxes() -> Vec<[f32; 4]> { std::mem::take(&mut *BOXES.lock().unwrap()) }
+
 /// Text copied (Ctrl+C / X / Insert) for the window to put on the clipboard.
 static COPIED: Mutex<Option<String>> = Mutex::new(None);
 pub fn take_copied() -> Option<String> { COPIED.lock().unwrap().take() }
