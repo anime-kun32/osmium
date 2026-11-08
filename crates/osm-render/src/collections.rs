@@ -19,6 +19,7 @@ use crate::draw::Canvas;
 use crate::options::{Drag, Scroll};
 use crate::select::cmp_text;
 use crate::skinned::{ease_out, Sp};
+use crate::text_edit::{Edit, TextEdit};
 use crate::widgets::{put, Texts};
 use osm_assets::{Resources, SkinLookup};
 use std::collections::HashSet;
@@ -62,8 +63,8 @@ pub enum Event {
     Closed,
 }
 
-/// One frame of input: mouse in window px, a button held, wheel notches (+ = up), typed text, keys pressed this frame.
-pub struct In<'a> { pub mouse: (f32, f32), pub buttons: i32, pub wheel: f32, pub typed: &'a str, pub backspace: bool, pub enter: bool, pub escape: bool, pub digit: Option<usize> }
+/// One frame of input: mouse in window px, a button held, wheel notches (+ = up), key presses for the focused box, keys pressed this frame.
+pub struct In<'a> { pub mouse: (f32, f32), pub buttons: i32, pub wheel: f32, pub edits: &'a [Edit], pub enter: bool, pub escape: bool, pub digit: Option<usize> }
 
 struct Row { name: String, count: i32, selected: bool, renaming: bool, edit: String, hover: bool,
     /// a finished rename leaves the box on the text box's unfocused background (50,50,50,80) instead of black
@@ -79,7 +80,8 @@ pub struct CollectionDialog {
     /// the last dialog's backdrop fading out under a reopened one
     prev: Option<f64>,
     pub collections: Vec<(String, Vec<String>)>, library: HashSet<String>, target: Target,
-    rows: Vec<Row>, name: String, focus: Option<Focus>, focus_at: f64,
+    rows: Vec<Row>, name: String, focus: Option<Focus>, focus_at: f64, /// the focused box's caret
+    edit: TextEdit,
     /// the selected row's name, kept across openings
     current: Option<String>,
     scroll: Scroll, opt_hover: [(bool, f64); 2], flash: [f64; 2], pressed: Option<(Press, (f32, f32))>, prev_buttons: i32, last: f64,
@@ -98,7 +100,7 @@ enum Press { Opt(usize), Title(usize), Name }
 impl CollectionDialog {
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         Self { texts: Texts::new(res), caps: button_caps(skin), loc: Default::default(), at: 0.0, closed: None, open: false, prev: None, collections: vec![], library: HashSet::new(),
-            target: Target::default(), rows: vec![], name: String::new(), focus: None, focus_at: 0.0, current: None, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
+            target: Target::default(), rows: vec![], name: String::new(), focus: None, focus_at: 0.0, edit: TextEdit::default(), current: None, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
             opt_hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2], pressed: None, prev_buttons: 0, last: f64::NAN, events: vec![], tip: None, reopen_after_close: false, drag: Drag::default(), thumb: (false, f64::MIN, 0.0), thumb_hov: false, out: vec![] }
     }
 
@@ -163,6 +165,7 @@ impl CollectionDialog {
         if self.focus == Some(f) { return }
         self.focus = Some(f);
         self.focus_at = now;
+        self.edit = TextEdit::default();
         if f == Focus::Name { self.name.clear() }
     }
 
@@ -349,20 +352,10 @@ impl CollectionDialog {
         if !self.taking_input() { return sounds }
         // typing goes to the focused box; Enter / Esc end its editing. Otherwise Enter / Esc close the dialog and 1 / 2 pick an option.
         if let Some(f) = self.focus {
-            let typed: String = i.typed.chars().filter(|c| !c.is_control()).collect();
             let text = match f { Focus::Name => &mut self.name, Focus::Row(k) => &mut self.rows[k].edit };
-            let before = text.clone();
-            if i.backspace { text.pop(); }
-            text.push_str(&typed);
+            sounds.extend(self.edit.apply(text, i.edits, true, 0));
+            // stable cuts names to 25 characters (the caret goes to the end)
             if text.chars().count() > 25 { *text = text.chars().take(25).collect() }
-            if i.backspace { sounds.push("key-delete") }
-            // each typed key: key-press-1..4 (key-smash-1..4 on April 1st), from stable's shared generator
-            let smash = april_first();
-            for _ in typed.chars() {
-                let n = osm_beatmap::random::shared().next_range(1, 5) as usize - 1;
-                sounds.push(if smash { ["key-smash-1", "key-smash-2", "key-smash-3", "key-smash-4"][n] } else { ["key-press-1", "key-press-2", "key-press-3", "key-press-4"][n] });
-            }
-            let _ = before;
             if i.enter { self.focus_lost(f, true, &mut sounds) } else if i.escape { self.focus_lost(f, false, &mut sounds) }
         } else if i.enter || i.escape {
             self.close(now, None, &mut sounds);
@@ -402,7 +395,7 @@ impl CollectionDialog {
         boxed(cv, [ox + ROW_X, 35.0, BOX_W, nh], [50; 3], bg_a / 255.0 * a, border, 2.0, a, r);
         let name = self.name.clone();
         if let Some(t) = self.texts.img(&name, 15.0, 1, false, h) { put(cv, &t, (ox + ROW_X, 35.0), (0.0, 0.0), [255; 3], a) }
-        if focused { self.cursor(cv, &name, 15.0, (ox + ROW_X, 35.0), now, a) }
+        if focused { let pre = self.edit.before_caret(&name).to_string(); self.cursor(cv, &pre, 15.0, (ox + ROW_X, 35.0), now, a) }
         // options
         for k in 0..2 {
             let ka = ease_out(prog(now, self.at + 60.0 * k as f64, 800.0)) * close_k(Some(k));
@@ -431,7 +424,7 @@ impl CollectionDialog {
                 };
                 let bold = row.selected;
                 if let Some(t) = self.texts.img(&text, 12.0, bold as u8, false, h) { put(cv, &t, (ox + ROW_X, y), (0.0, 0.0), tint, 1.0) }
-                if renaming { self.cursor(cv, &text, 12.0, (ox + ROW_X, y), now, 1.0) }
+                if renaming { let pre = self.edit.before_caret(&text).to_string(); self.cursor(cv, &pre, 12.0, (ox + ROW_X, y), now, 1.0) }
                 for (b, &(label, bx, bw, bg, bc, adds)) in BUTTONS.iter().enumerate() {
                     let t = match adds { Some(add) if add == has => [150; 3], _ => [255; 3] };
                     let (x, by) = (ox + ROW_X + bx, y + 2.0);
@@ -450,7 +443,7 @@ impl CollectionDialog {
         cv.cmds.extend(cursor);
     }
 
-    /// pTextBox's cursor: a white bar 1.25 wide and size × 0.9375 high after the text, 2 below its top, fading 1 → 0.4 each second.
+    /// pTextBox's cursor: a white bar 1.25 wide and size × 0.9375 high after `text` (the text before the caret), 2 below its top, fading 1 → 0.4 each second.
     fn cursor(&mut self, cv: &mut Canvas, text: &str, size: f32, (x, y): (f32, f32), now: f64, a: f32) {
         let r = cv.h as f32 / 480.0;
         let tw = if text.is_empty() { 0.0 } else { self.texts.width(text, size, 1, cv.h as f32) };
@@ -458,20 +451,6 @@ impl CollectionDialog {
         let blink = 1.0 - 0.6 * ease_out((((now - self.focus_at) % 1000.0) / 1000.0) as f32);
         cv.rect(cx * r, (y + 2.0) * r, (cx + 1.25) * r, (y + 2.0 + size * 0.9375) * r, [255.0; 3], blink * a, false);
     }
-}
-
-/// Today is April 1st (local time).
-fn april_first() -> bool { month_day(crate::select::now_ticks()) == (4, 1) }
-
-/// (month, day) of .NET ticks (proleptic Gregorian).
-fn month_day(ticks: i64) -> (i64, i64) {
-    // days since 0000-03-01
-    let z = ticks.div_euclid(864_000_000_000) - 719_162 + 719_468;
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    (if mp < 10 { mp + 3 } else { mp - 9 }, doy - (153 * mp + 2) / 5 + 1)
 }
 
 fn mul(a: [u8; 3], b: [u8; 3]) -> [u8; 3] { std::array::from_fn(|i| (a[i] as u16 * b[i] as u16 / 255) as u8) }
@@ -490,6 +469,7 @@ fn boxed(cv: &mut Canvas, [x, y, bw, bh]: [f32; 4], bg: [u8; 3], bg_a: f32, bord
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text_edit::Key;
 
     fn dlg() -> CollectionDialog {
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: false };
@@ -499,7 +479,7 @@ mod tests {
             &[("CollectionSprites_Removed", "Removed {0} from '{1}'.")].map(|(k, v)| (k.to_string(), v.to_string())).into_iter().collect());
         d
     }
-    const NONE: In = In { mouse: (-100.0, -100.0), buttons: 0, wheel: 0.0, typed: "", backspace: false, enter: false, escape: false, digit: None };
+    const NONE: In = In { mouse: (-100.0, -100.0), buttons: 0, wheel: 0.0, edits: &[], enter: false, escape: false, digit: None };
 
     #[test]
     fn rows_names_and_buttons() {
@@ -512,7 +492,7 @@ mod tests {
         d.update(1000.0, &In { mouse: at, buttons: 1, ..NONE }, size);
         d.update(1016.0, &In { mouse: at, ..NONE }, size);
         assert!(d.focus == Some(Focus::Name) && d.name.is_empty());
-        d.update(1032.0, &In { typed: "c", ..NONE }, size);
+        d.update(1032.0, &In { edits: &[Edit::typed("c")], ..NONE }, size);
         d.update(1048.0, &In { enter: true, ..NONE }, size);
         assert_eq!(d.collections.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["b", "c", "d"]);
         assert_eq!(d.rows.last().unwrap().name, "c");
@@ -530,7 +510,7 @@ mod tests {
         d.update(1112.0, &In { mouse: rename, ..NONE }, size);
         d.update(1128.0, &In { mouse: rename, buttons: 1, ..NONE }, size);
         assert_eq!(d.focus, Some(Focus::Row(0)));
-        d.update(1144.0, &In { backspace: true, typed: "z", ..NONE }, size);
+        d.update(1144.0, &In { edits: &[Edit::key(Key::Back), Edit::typed("z")], ..NONE }, size);
         d.update(1160.0, &In { escape: true, ..NONE }, size);
         assert_eq!((d.rows[0].name.as_str(), d.current.as_deref()), ("z", Some("z")));
         assert_eq!(d.collections.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["c", "d", "z"]);
@@ -538,14 +518,6 @@ mod tests {
         d.update(1176.0, &In { digit: Some(1), ..NONE }, size);
         let ev = d.take_events();
         assert!(ev.contains(&Event::AskDelete("z".into())) && ev.contains(&Event::Closed) && !d.taking_input());
-    }
-
-    #[test]
-    fn dates_from_ticks() {
-        // 2024-04-01 and 2024-02-29 (a leap day), as .NET ticks
-        let day = |d: i64| (719_162 + d) * 864_000_000_000;
-        assert_eq!(month_day(day(19_814)), (4, 1));
-        assert_eq!(month_day(day(19_782)), (2, 29));
     }
 
     #[test]

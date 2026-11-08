@@ -393,7 +393,7 @@ impl Ctx<'_> {
         let cd_open = cd.active();
         if cd_open {
             let digit = [Key::Digit1, Key::Digit2].iter().position(|&k| win.is_key_pressed(k)).map(|d| d + 1);
-            let ci = osm_render::collections::In { mouse, buttons, wheel: win.wheel(), typed: win.typed(), backspace: win.is_key_pressed(Key::Backspace) || win.key_repeats(Key::Backspace) > 0,
+            let ci = osm_render::collections::In { mouse, buttons, wheel: win.wheel(), edits: win.edits(),
                 enter: win.is_key_pressed(Key::Enter) || win.is_key_pressed(Key::NumpadEnter), escape: win.is_key_pressed(Key::Escape), digit };
             for n in cd.update(now, &ci, win.get_size()) { if n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
         }
@@ -413,9 +413,8 @@ impl Ctx<'_> {
         let ctrl_o = ctrl && win.is_key_pressed(Key::KeyO) && mode != volume::Mode::Play && !dialog;
         if ctrl_o { o.open(now) }
         let hit = |c| !dialog && (win.is_key_pressed(c) || win.key_repeats(c) > 0);
-        let oi = if dialog { options::In { mouse: (-1e4, -1e4), left: false, wheel: 0.0, typed: "", backspace: false, escape: false, left_key: false, right_key: false } } else {
-            options::In { mouse: mouse, left: buttons & 3 != 0, wheel: win.wheel(), typed: if ctrl { "" } else { win.typed() },
-            backspace: hit(Key::Backspace), escape: win.is_key_pressed(Key::Escape), left_key: hit(Key::ArrowLeft), right_key: hit(Key::ArrowRight) } };
+        let oi = if dialog { options::In { mouse: (-1e4, -1e4), left: false, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false } } else {
+            options::In { mouse: mouse, left: buttons & 3 != 0, wheel: win.wheel(), edits: win.edits(), escape: win.is_key_pressed(Key::Escape), left_key: hit(Key::ArrowLeft), right_key: hit(Key::ArrowRight) } };
         let (sounds, took) = o.update(now, &oi, win.get_size());
         // The button closes the panel and shows the dialog
         let clicked = o.take_clicked();
@@ -1272,7 +1271,7 @@ const UI_SOUNDS: &[&str] = &["welcome", "seeya", "menuhit", "menuclick", "menuba
     "menu-multiplayer-click|menuhit", "menu-play-hover|menuclick", "menu-edit-hover|menuclick", "menu-options-hover|menuclick", "menu-exit-hover|menuclick",
     "menu-freeplay-hover|menuclick", "menu-multiplayer-hover|menuclick", "menu-back-hover|menuclick", "menu-direct-click|menuhit", "menu-direct-hover|menuclick", "pause-continue-hover", "pause-retry-hover", "pause-back-hover", "click-short-confirm", "click-short", "check-on", "check-off", "select-expand", "select-difficulty", "sliderbar",
     "pause-loop", "pause-hover", "metronomelow", "pause-continue-click", "pause-retry-click", "pause-back-click", "applause", "combobreak", "sectionpass", "sectionfail", "readys", "count3s", "count2s", "count1s", "gos", "count", "match-confirm", "shutter",
-    "key-confirm", "key-delete", "key-press-1", "key-press-2", "key-press-3", "key-press-4", "key-smash-1", "key-smash-2", "key-smash-3", "key-smash-4"];
+    "key-confirm", "key-delete", "key-movement", "key-press-1", "key-press-2", "key-press-3", "key-press-4", "key-smash-1", "key-smash-2", "key-smash-3", "key-smash-4"];
 
 /// The cfg's `Skin` folder under `Skins/`; "Default" or a missing folder = the built-in skin.
 /// No install given: the per-user data folder (Linux `$XDG_DATA_HOME/osmium` or `~/.local/share/osmium`, Windows `%LOCALAPPDATA%\osmium` (stable: `%LOCALAPPDATA%\osu!`),
@@ -1879,9 +1878,7 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
         let taken = ctx.volume(win, volume::Mode::Select, sfx, bank);
         ctx.alt_enter(win);
         let keys = !taken.keys && !ctx.opts_took.get() && !leaving;
-        let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
-        let i = In { mouse: win.get_mouse_pos(), buttons: win.mouse_buttons(), wheel: if taken.wheel || leaving { 0.0 } else { win.wheel() }, typed: if keys && !ctrl { win.typed() } else { "" },
-            backspace: if keys { win.is_key_pressed(Key::Backspace) as usize + win.key_repeats(Key::Backspace) } else { 0 },
+        let i = In { mouse: win.get_mouse_pos(), buttons: win.mouse_buttons(), wheel: if taken.wheel || leaving { 0.0 } else { win.wheel() }, edits: if keys { win.edits() } else { &[] },
             enter: keys && (win.is_key_pressed(Key::Enter) || win.is_key_pressed(Key::NumpadEnter)), escape: keys && win.is_key_pressed(Key::Escape), taken: taken.mouse, leaving };
         let (sounds, act) = d.update(now, &i, (w, h));
         play(&sounds);
@@ -2111,9 +2108,9 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         if std::mem::replace(&mut lang_gen, ctx.opts.borrow().lang_gen) != lang_gen { sel.loc = ctx.opts.borrow().strings().clone() }
         sel.parallax = ctx.opts.borrow().cfg.bool("MenuParallax", true);
         sel.unicode = show_unicode(&ctx.opts.borrow().cfg);
-        // typing goes to the search box (not with Ctrl held: Ctrl+O and friends)
+        // key presses go to the search box (stable keeps it focused)
         let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
-        if !ctx.opts_took.get() && !ctrl && leaving.is_none() { sel.search_input(now, win.typed(), win.is_key_pressed(Key::Backspace) || win.key_repeats(Key::Backspace) > 0) }
+        if !ctx.opts_took.get() && leaving.is_none() { for s in sel.search_input(now, win.edits()) { play(&[s]) } }
         ctx.watch_songs(win, true);
         // F5 and dropped beatmaps re-enter song select through the import; a dropped skin goes to the menu
         let dropped = win.take_dropped();

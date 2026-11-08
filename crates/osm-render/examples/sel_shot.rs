@@ -25,7 +25,7 @@ fn main() {
     let key = match std::env::var("OSM_SEL_KEY").as_deref() { Ok("F2") => '\u{F002}', Ok("SE") => { s.shift = true; '\n' } _ => 'r' };
     let mut t = 0.0;
     // draw every frame: thumbnails load after 500 ms on screen; the background decodes on a thread, so give it time before the shot
-    while t < ms { if t == 496.0 { s.search_input(t, &search, false) } s.update(t, mouse, if click && t == next_at { 1 } else { 0 }, 0.0, if t == next_at && !click { std::slice::from_ref(&key) } else { &[] }, (w, h), false); s.draw(t, (w, h), &sprites); t += 16.0 }
+    while t < ms { if t == 496.0 { s.search_input(t, &[osm_render::text_edit::Edit::typed(&search)]); } s.update(t, mouse, if click && t == next_at { 1 } else { 0 }, 0.0, if t == next_at && !click { std::slice::from_ref(&key) } else { &[] }, (w, h), false); s.draw(t, (w, h), &sprites); t += 16.0 }
     std::thread::sleep(std::time::Duration::from_millis(500));
     s.draw(t, (w, h), &sprites);
     let cv = s.draw(t, (w, h), &sprites);

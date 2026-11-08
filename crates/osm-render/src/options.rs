@@ -7,6 +7,7 @@ use crate::draw::{Canvas, Cmd};
 use crate::notice::out_back;
 use crate::select::wrapped_text;
 use crate::skinned::{ease_out, Sp};
+use crate::text_edit::{Edit, Key, TextEdit};
 use osm_assets::{Image, Resources, SkinLookup};
 use osm_audio::{EFFECT, MASTER, MUSIC, VOLUME};
 use std::{collections::HashMap, fmt::Write as _, path::{Path, PathBuf}, sync::{atomic::Ordering::Relaxed, Arc}};
@@ -241,7 +242,8 @@ struct Pan { y0: f32, from: f32, last: f32, idle: f32, on: bool }
 enum Press { Row(usize), Option(usize) }
 
 /// One frame of input (window px; `wheel` in notches, + = up).
-pub struct In<'a> { pub mouse: (f32, f32), pub left: bool, pub wheel: f32, pub typed: &'a str, pub backspace: bool, pub escape: bool, pub left_key: bool, pub right_key: bool }
+pub struct In<'a> { pub mouse: (f32, f32), pub left: bool, pub wheel: f32, /// key presses for the search box
+    pub edits: &'a [Edit], pub escape: bool, pub left_key: bool, pub right_key: bool }
 
 struct Tex { full: Sp, empty: Sp, b_left: Sp, b_mid: Sp, b_right: Sp }
 
@@ -328,7 +330,7 @@ pub struct Options {
     /// sidebar width 40..140 and its timer
     side: f32, side_t: f32,
     /// search text; when nothing last matched, and the random tilt (rad) then given to the text and the icon
-    search: String, search_shake: f64, search_tilt: [f32; 2],
+    search: String, search_shake: f64, search_tilt: [f32; 2], search_edit: TextEdit,
     /// hovered row; highlight bar (y, h) animating from → to since t; bar fade (start, fading in)
     hover: Option<usize>, bar: ([f32; 2], [f32; 2], f64), bar_fade: (f64, bool),
     active: Option<usize>, active_t: Vec<f64>,
@@ -559,7 +561,7 @@ impl Options {
         let fonts = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
             .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
         let mut o = Self { items: vec![], binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc: HashMap::new(), tex, preview: Preview::new(skin), fonts, text: HashMap::new(), title: Default::default(), open: false, first: true, jump_skin: false, login_only: false, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
-            side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, search_tilt: [0.0; 2], hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
+            side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, search_tilt: [0.0; 2], search_edit: TextEdit::default(), hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
             active: None, active_t: vec![], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: None, back: crate::back::BackButton::new(skin, res, false), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0),
             inst: inst.to_path_buf(), english, lang: String::new(), lang_job: None, lang_gen: 0, gles: false, resolution: None };
         o.apply_language("en");
@@ -916,8 +918,9 @@ impl Options {
         let press = press && !back_hov;
         self.prev_left = i.left;
         if !self.open && self.w == 0.0 { return (sounds, false) }
+        let typing = i.edits.iter().any(|e| !e.text.is_empty() || e.key == Key::Back);
         if i.mouse != self.prev_mouse { self.last_move = now }
-        if i.mouse != self.prev_mouse || i.left || i.wheel != 0.0 || !i.typed.is_empty() { self.last_input = now }
+        if i.mouse != self.prev_mouse || i.left || i.wheel != 0.0 || typing { self.last_input = now }
         self.prev_mouse = i.mouse;
         // closes after 30 s without input
         if self.open && now - self.last_input > 30000.0 { self.set_open(false, now) }
@@ -929,8 +932,8 @@ impl Options {
         if self.open {
             // the search box is disabled in login-only mode
             if !self.login_only {
-                self.search.push_str(i.typed);
-                if i.backspace { self.search.pop(); }
+                // stable's pSearchBox: 20 characters, the caret kept at the end
+                sounds.extend(self.search_edit.apply(&mut self.search, i.edits, false, 20).into_iter().map(|s| (s, 1.0)));
             }
             if i.escape { if self.search.is_empty() { self.set_open(false, now) } else { self.search.clear() } }
         }
@@ -1097,7 +1100,7 @@ impl Options {
             let d = (i.right_key as i32 - i.left_key as i32) as f64 * if int { 1.0 } else { 0.01 };
             if d != 0.0 { let v = self.value(j) + d; self.set_slider(j, v, true, true, &mut sounds) }
         } }
-        (sounds, inside || back_hov || (was_open && (i.escape || !i.typed.is_empty() || i.backspace)))
+        (sounds, inside || back_hov || (was_open && (i.escape || typing)))
     }
 
     /// text sprite with its top at `y` and `ax` (0 left, 0.5 centre, 1 right) of its width at `x` (virtual units)
@@ -1465,7 +1468,7 @@ mod tests {
         let b: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let mut o = Options::new(&inst, &skin, &b);
-        let step = |o: &mut Options, t: f64, typed: &str| { o.update(t, &In { mouse: (600.0, 300.0), left: false, wheel: 0.0, typed, backspace: false, escape: false, left_key: false, right_key: false }, (1280, 720)); };
+        let step = |o: &mut Options, t: f64, typed: &str| { o.update(t, &In { mouse: (600.0, 300.0), left: false, wheel: 0.0, edits: &[crate::text_edit::Edit::typed(typed)], escape: false, left_key: false, right_key: false }, (1280, 720)); };
         o.open_login(0.0);
         step(&mut o, 16.0, "x");
         let shown = o.items.iter().filter(|it| it.h >= 0.0).count();
@@ -1491,11 +1494,11 @@ mod tests {
             cv.cmds.iter().any(|c| matches!(c, Cmd::Tris { pts, rgb, alpha, .. } if *rgb == super::DARK && pts[0].0 == 0.0 && *alpha > 0.9))
         };
         o.open_login(0.0);
-        for i in 1..60 { o.update(i as f64 * 16.0, &In { mouse: (10.0, 300.0), left: false, wheel: 0.0, typed: "", backspace: false, escape: false, left_key: false, right_key: false }, (1280, 720)); }
+        for i in 1..60 { o.update(i as f64 * 16.0, &In { mouse: (10.0, 300.0), left: false, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false }, (1280, 720)); }
         assert_eq!(o.side, 40.0);
         assert!(!strip(&mut o, 960.0));
         o.open(1000.0);
-        o.update(1016.0, &In { mouse: (600.0, 300.0), left: false, wheel: 0.0, typed: "", backspace: false, escape: false, left_key: false, right_key: false }, (1280, 720));
+        o.update(1016.0, &In { mouse: (600.0, 300.0), left: false, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false }, (1280, 720));
         assert!(strip(&mut o, 1016.0));
     }
 
@@ -1510,7 +1513,7 @@ mod tests {
         let mut o = Options::new(&inst, &skin, &b);
         let (size, r) = ((1280, 720), 720.0 / 480.0);
         let mut t = 0.0;
-        let mut step = |o: &mut Options, mouse: (f32, f32), left: bool| { t += 16.0; o.update(t, &In { mouse, left, wheel: 0.0, typed: "", backspace: false, escape: false, left_key: false, right_key: false }, size); };
+        let mut step = |o: &mut Options, mouse: (f32, f32), left: bool| { t += 16.0; o.update(t, &In { mouse, left, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false }, size); };
         o.set_open(true, 0.0);
         for _ in 0..100 { step(&mut o, (600.0, 300.0), false) }
         let secs = o.sections();
@@ -1559,7 +1562,7 @@ mod tests {
         let mut o = Options::new(&inst, &skin, &b);
         let (size, r, h) = ((1280, 720), 720.0 / 480.0, 720.0);
         let mut t = 0.0;
-        let mut step = |o: &mut Options, mouse: (f32, f32), left: bool| { t += 16.0; o.update(t, &In { mouse, left, wheel: 0.0, typed: "", backspace: false, escape: false, left_key: false, right_key: false }, size); t };
+        let mut step = |o: &mut Options, mouse: (f32, f32), left: bool| { t += 16.0; o.update(t, &In { mouse, left, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false }, size); t };
         o.set_open(true, 0.0);
         for _ in 0..100 { step(&mut o, (600.0, 300.0), false); }
         let d = (0..o.items.len()).find(|&j| matches!(&o.items[j].kind, Kind::Drop { opts, .. } if opts.len() >= 4) && o.items[j].h >= 0.0).unwrap();
@@ -1582,7 +1585,7 @@ mod tests {
         let b: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let mut o = Options::new(&inst, &skin, &b);
-        let i = In { mouse: (0.0, 0.0), left: false, wheel: 0.0, typed: "", backspace: false, escape: false, left_key: false, right_key: false };
+        let i = In { mouse: (0.0, 0.0), left: false, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false };
         let hidden = |o: &Options| o.items.iter().find(|it| it.label == super::LIMITER_WARNING).unwrap().hidden;
         o.set_open(true, 0.0);
         for (v, want) in [("Unlimited", false), ("Optimal", true), ("VSync", true), ("Unlimited", false), ("PowerSaving", true)] {
@@ -1601,7 +1604,7 @@ mod tests {
         let b: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let mut o = Options::new(&inst, &skin, &b);
-        let mut step = |o: &mut Options, t: f64, typed: &str| o.update(t, &In { mouse: (600.0, 300.0), left: false, wheel: 0.0, typed, backspace: false, escape: false, left_key: false, right_key: false }, (1280, 720));
+        let mut step = |o: &mut Options, t: f64, typed: &str| o.update(t, &In { mouse: (600.0, 300.0), left: false, wheel: 0.0, edits: &[crate::text_edit::Edit::typed(typed)], escape: false, left_key: false, right_key: false }, (1280, 720));
         o.set_open(true, 0.0);
         step(&mut o, 16.0, "");
         step(&mut o, 32.0, "q");
@@ -1630,7 +1633,7 @@ mod tests {
         let size = (1280, 720);
         let r = 720.0 / 480.0;
         let mut t = 0.0;
-        let mut step = |o: &mut Options, mouse: (f32, f32), left: bool| { t += 16.0; o.update(t, &In { mouse, left, wheel: 0.0, typed: "", backspace: false, escape: false, left_key: false, right_key: false }, size); };
+        let mut step = |o: &mut Options, mouse: (f32, f32), left: bool| { t += 16.0; o.update(t, &In { mouse, left, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false }, size); };
         o.set_open(true, 0.0);
         for _ in 0..200 { step(&mut o, (300.0, 700.0), false) }
         // a checkbox and a slider in view

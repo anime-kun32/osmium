@@ -11,7 +11,7 @@ fn main() {
     let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
     let mut o = Options::new(inst, &skin, &b);
     o.cfg.set("Language", a.get(4).cloned().unwrap_or("en".into()));
-    let i = In { mouse: (-1e4, -1e4), left: false, wheel: 0.0, typed: "", backspace: false, escape: false, left_key: false, right_key: false };
+    let i = In { mouse: (-1e4, -1e4), left: false, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false };
     // wait for a download
     let gen = o.lang_gen;
     for _ in 0..300 { o.update(0.0, &i, (w, h)); if o.lang_gen != gen { break } std::thread::sleep(std::time::Duration::from_millis(100)) }

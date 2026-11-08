@@ -22,8 +22,10 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glo
     dropped: Vec<std::path::PathBuf>,
     /// touchpad scroll (pixels) not yet worth a whole notch; kept across frames
     wheel_px: f32,
-    /// text typed this frame (key presses and repeats with printable text)
-    typed: String,
+    /// text typed this frame (key presses and repeats with printable text); key presses and repeats for the text boxes
+    typed: String, edits: Vec<crate::text_edit::Edit>,
+    /// the system clipboard, opened on first use (X11 serves copied text only while it is open)
+    clipboard: Option<arboard::Clipboard>,
     /// window focus and pointer inside, for `set_mouse_pos`
     focused: bool, inside: bool,
     /// mouse settings; `mouse` is the game cursor, `os` the OS pointer (they differ with raw input)
@@ -163,6 +165,12 @@ impl X11 {
 }
 
 impl State {
+    /// The system clipboard (None: unavailable here).
+    fn clipboard(&mut self) -> Option<&mut arboard::Clipboard> {
+        if self.clipboard.is_none() { self.clipboard = arboard::Clipboard::new().map_err(|e| eprintln!("clipboard: {e}")).ok() }
+        self.clipboard.as_mut()
+    }
+
     fn create(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
         // hardware first: Windows also lists its GL 1.1 software renderer (GDI Generic, alpha 0), which has no shaders
         let (window, config) = DisplayBuilder::new().with_window_attributes(self.attrs.take()).build(el, ConfigTemplateBuilder::new().with_alpha_size(0).with_transparency(false), |c| c.min_by_key(|c| (!c.hardware_accelerated(), c.alpha_size(), c.num_samples())).expect("no GL config")).map_err(|e| e.to_string())?;
@@ -298,10 +306,12 @@ impl ApplicationHandler for State {
             },
             WindowEvent::KeyboardInput { event, .. } => if let PhysicalKey::Code(k) = event.physical_key {
                 if event.state == ElementState::Pressed {
-                    if let Some(t) = &event.text { self.typed.extend(t.chars().filter(|c| !c.is_control())) }
-                    // the OS's auto-repeat is ignored (stable repeats keys with its own timer); typed text keeps it
+                    let text: String = event.text.iter().flat_map(|t| t.chars()).filter(|c| !c.is_control()).collect();
+                    self.typed.push_str(&text);
+                    // the OS's auto-repeat is ignored (stable repeats keys with its own timer); typed text and the text boxes keep it
                     if !event.repeat { self.pressed.push(k) }
                     self.keys.insert(k);
+                    if self.push_edit(k, text) { if let Some(t) = self.clipboard().and_then(|c| c.get_text().ok()) { if let Some(e) = self.edits.last_mut() { e.text = t } } }
                 } else { self.keys.remove(&k); }
             },
             _ => {}
@@ -356,6 +366,8 @@ impl Window {
         self.st.clicked.clear();
         self.st.repeated.clear();
         self.st.typed.clear();
+        self.st.edits.clear();
+        if let Some(t) = crate::text_edit::take_copied() { if let Some(c) = self.st.clipboard() { let _ = c.set_text(t); } }
         self.st.wheel = 0.0;
         // raw motion before the window events, so a device switch is known before its `CursorMoved`
         #[cfg(target_os = "linux")]
@@ -363,7 +375,7 @@ impl Window {
         if let PumpStatus::Exit(_) = self.el.pump_app_events(Some(Duration::ZERO), &mut self.st) { self.st.closed = true }
         if self.st.blocked {
             let st = &mut self.st;
-            (st.pressed.clear(), st.clicked.clear(), st.repeated.clear(), st.typed.clear(), st.buttons.clear(), st.keys.clear());
+            (st.pressed.clear(), st.clicked.clear(), st.repeated.clear(), st.typed.clear(), st.edits.clear(), st.buttons.clear(), st.keys.clear());
             (st.pen, st.pen_pending) = (false, false);
             st.wheel = 0.0;
         }

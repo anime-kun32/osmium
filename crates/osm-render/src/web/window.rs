@@ -66,7 +66,7 @@ struct State { mouse: (f32, f32), buttons: HashSet<MouseButton>, clicked: Vec<Mo
     dropped: Vec<std::path::PathBuf>,
     /// fractional wheel notches (touchpads) not yet worth a whole one
     wheel_frac: f32,
-    typed: String,
+    typed: String, edits: Vec<crate::text_edit::Edit>,
     focused: bool, hidden: bool,
     input: Input,
     /// buttons, keys, wheel and typed text are dropped (`block_input`); the cursor still moves
@@ -113,6 +113,9 @@ impl Window {
         st.clicked.clear();
         st.repeated.clear();
         st.typed.clear();
+        st.edits.clear();
+        // shortcut: no clipboard in the browser build (copies are dropped, pastes are empty); wire up the page's clipboard events when wanted
+        let _ = crate::text_edit::take_copied();
         st.wheel = 0.0;
         let mut ev = [0f64; 4 * 256];
         loop {
@@ -121,7 +124,7 @@ impl Window {
             if n < 256 { break }
         }
         if st.blocked {
-            (st.pressed.clear(), st.clicked.clear(), st.repeated.clear(), st.typed.clear(), st.buttons.clear(), st.keys.clear());
+            (st.pressed.clear(), st.clicked.clear(), st.repeated.clear(), st.typed.clear(), st.edits.clear(), st.buttons.clear(), st.keys.clear());
             st.wheel = 0.0;
         }
         st.step_repeat(Instant::now());
@@ -253,10 +256,14 @@ impl State {
         let key = || KEYS.get(a as usize).copied();
         let button = || match a as u32 { 0 => MouseButton::Left, 1 => MouseButton::Middle, 2 => MouseButton::Right, 3 => MouseButton::Back, 4 => MouseButton::Forward, n => MouseButton::Other(n as u16) };
         match kind {
-            // the browser's auto-repeat is ignored (stable repeats keys with its own timer); typed text keeps it
-            KEY_DOWN => if let Some(k) = key() { if b == 0.0 { self.pressed.push(k) } self.keys.insert(k); },
+            // the browser's auto-repeat is ignored (stable repeats keys with its own timer); typed text and the text boxes keep it
+            KEY_DOWN => if let Some(k) = key() { if b == 0.0 { self.pressed.push(k) } self.keys.insert(k); self.push_edit(k, String::new()); },
             KEY_UP => if let Some(k) = key() { self.keys.remove(&k); },
-            TEXT => if let Some(c) = char::from_u32(a as u32).filter(|c| !c.is_control()) { self.typed.push(c) },
+            // the text a key press typed comes after it (text without one, like an IME's, is its own edit)
+            TEXT => if let Some(c) = char::from_u32(a as u32).filter(|c| !c.is_control()) {
+                self.typed.push(c);
+                match self.edits.last_mut() { Some(e) => e.text.push(c), None => self.edits.push(crate::text_edit::Edit { text: c.into(), ..crate::text_edit::Edit::key(crate::text_edit::Key::Text) }) }
+            },
             MOVE => self.mouse = (a as f32, b as f32),
             BUTTON_DOWN => { let b = button(); self.buttons.insert(b); self.clicked.push(b) }
             BUTTON_UP => { self.buttons.remove(&button()); }

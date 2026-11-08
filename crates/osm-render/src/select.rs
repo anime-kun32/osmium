@@ -539,7 +539,7 @@ pub struct SongSelect {
     stars: Vec<(f64, f32, f32, f32, f32)>, prev_song: f64,
     /// search text; when the filter runs (300 ms after the last change); search mode on/off since;
     /// matches of the last filter (None while "Searching...")
-    search: String, search_due: Option<f64>, search_on: (bool, f64), found: Option<usize>,
+    search: String, search_edit: crate::text_edit::TextEdit, search_due: Option<f64>, search_on: (bool, f64), found: Option<usize>,
     /// difficulties the search left visible, per set (empty: all)
     vis: Vec<Vec<bool>>,
     /// hover (on, since) of the tabs then the Group / Sort / ranking dropdown headers
@@ -635,7 +635,7 @@ impl SongSelect {
             rank: "Local".into(), lb_reload: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: true, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
-            loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, search: String::new(), search_due: None, search_on: (false, f64::MIN), found: None,
+            loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, roll: None, history: vec![], shift: false, hover_ix: None,
             // the user panel sits right of the options button (x after the buttons + 96, y 429). The panel was built by the
             // title screen, and moving it puts `user-bg` (not the (−4, −4)-offset origin) at the new spot, so
@@ -1028,18 +1028,18 @@ impl SongSelect {
         self.sets.iter().enumerate().flat_map(|(s, v)| (0..v.len()).map(move |d| (s, d))).filter(|&(s, d)| self.shown(s, d)).collect()
     }
 
-    /// Typed text for the search box (stable's hidden text box): the filter runs 300 ms after the last change, meanwhile
-    /// "Searching..."; emptying the box resets the search.
-    pub fn search_input(&mut self, now: f64, typed: &str, backspace: bool) {
+    /// Key presses for the search box (stable's always-focused text box, the caret kept at the end); returns its typing sounds. The
+    /// filter runs 300 ms after the last change, meanwhile "Searching..."; emptying the box resets the search.
+    pub fn search_input(&mut self, now: f64, edits: &[crate::text_edit::Edit]) -> Vec<&'static str> {
         let old = self.search.clone();
-        if backspace { self.search.pop(); }
-        self.search.push_str(typed);
-        if self.search == old { return }
-        if self.search.is_empty() { return self.reset_search(now) }
+        let sounds = self.search_edit.apply(&mut self.search, edits, false, 0);
+        if self.search == old { return sounds }
+        if self.search.is_empty() { self.reset_search(now); return sounds }
         self.search_due = Some(now + 300.0);
         self.found = None;
         // search mode on: the backdrop darkens and drops, the results line fades in
         if !self.search_on.0 { self.search_on = (true, now) }
+        sounds
     }
 
     /// The search filter over the carousel.
@@ -2627,7 +2627,7 @@ mod tests {
         let mut s = SongSelect::new(sets, &skin, &b, 0).unwrap();
         let size = (1280, 720);
         s.update(0.0, (0.0, 0.0), 0, 0.0, &[], size, false);
-        s.search_input(10.0, &word, false);
+        s.search_input(10.0, &[crate::text_edit::Edit::typed(&word)]);
         // nothing filtered until 300 ms after the last keystroke
         s.update(200.0, (0.0, 0.0), 0, 0.0, &[], size, false);
         let all = n - 1 + s.sets[s.sel.0].len();

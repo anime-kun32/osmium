@@ -1,5 +1,6 @@
 // The window's platform-independent parts (stable's input options, key repeat and XNA key names), included by `window.rs` and
-// `web/window.rs`: both have `State` (`keys`, `pressed`, `repeated`, `repeat_tick`, `last_update`, `focused`, `was_focused`), `Window` and `KeyCode`.
+// `web/window.rs`: both have `State` (`keys`, `pressed`, `repeated`, `repeat_tick`, `last_update`, `focused`, `was_focused`, `edits`), `Window`
+// and `KeyCode`.
 
 /// Stable's mouse options, set each frame through `Window::set_input`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -27,6 +28,26 @@ impl State {
             if self.repeat_tick >= 100.0 { self.repeat_tick -= 100.0; self.repeated.extend(self.keys.iter().copied()) }
             self.repeat_tick += dt;
         } else { self.repeat_tick = -120.0 }
+    }
+}
+
+impl State {
+    /// A key press or OS auto-repeat (held keys already include it) for the text boxes, with its text; true: it pastes (Ctrl+V,
+    /// Shift+Insert), the caller puts the clipboard's text in. AltGr counts as Ctrl+Alt, as on Windows.
+    fn push_edit(&mut self, k: KeyCode, text: String) -> bool {
+        use crate::text_edit::{Edit, Key};
+        use KeyCode::*;
+        let held = |a: &[KeyCode]| a.iter().any(|k| self.keys.contains(k));
+        let (ctrl, alt, shift) = (held(&[ControlLeft, ControlRight, AltRight]), held(&[AltLeft, AltRight]), held(&[ShiftLeft, ShiftRight]));
+        let key = match k {
+            Enter | NumpadEnter => Key::Enter, Escape => Key::Escape, ArrowUp => Key::Up, ArrowDown => Key::Down, F5 => Key::F5, F10 => Key::F10, F12 => Key::F12,
+            Tab => Key::Tab, ShiftLeft | ShiftRight => Key::Shift, ControlLeft | ControlRight => Key::Ctrl, AltLeft | AltRight => Key::Alt,
+            ArrowLeft => Key::Left, ArrowRight => Key::Right, Backspace => Key::Back, Delete => Key::Delete, Home => Key::Home, End => Key::End, Insert => Key::Insert,
+            Digit0 | Digit1 | Digit2 | Digit3 | Digit4 | Digit5 | Digit6 | Digit7 | Digit8 | Digit9 => Key::Digit,
+            KeyA => Key::A, KeyC => Key::C, KeyO => Key::O, KeyV => Key::V, KeyX => Key::X, KeyZ => Key::Z, _ => Key::Other,
+        };
+        self.edits.push(Edit { key, ctrl, shift, alt, text });
+        ctrl && !alt && key == Key::V || shift && !ctrl && key == Key::Insert
     }
 }
 
@@ -65,6 +86,8 @@ impl Window {
     pub fn xna_hits(&self, name: &str) -> (bool, usize) { XNA.iter().filter(|x| x.0 == name).fold((false, 0), |(p, r), &(_, k)| (p || self.is_key_pressed(k), r + self.key_repeats(k))) }
     /// First key pressed (not repeated) by the last `update`, as its XNA name.
     pub fn first_xna_pressed(&self) -> Option<&'static str> { self.st.pressed.iter().find_map(|&k| xna_name(k)) }
+    /// Key presses and OS auto-repeats for the text boxes since the last `update`, in order.
+    pub fn edits(&self) -> &[crate::text_edit::Edit] { &self.st.edits }
 }
 
 #[test]

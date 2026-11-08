@@ -21,6 +21,7 @@ use crate::draw::{Canvas, Cmd};
 use crate::options::{drop_row_motion, rrect, rrect_line, Drag, Scroll, RAD};
 use crate::select::wrapped_text;
 use crate::skinned::{ease_out, Sp, Sprites};
+use crate::text_edit::{Edit, TextEdit};
 use osm_assets::{Image, Resources, SkinLookup};
 use osm_beatmap::judge::Input;
 use std::{collections::HashMap, sync::Arc};
@@ -106,9 +107,9 @@ struct Row {
     thumb: Option<(Arc<Image>, f64)>, thumb_asked: bool, progress: Option<f64>, dl_at: Option<f64>,
 }
 
-/// One frame's input: mouse in window px, held buttons, typed text, Backspace / Enter / Esc presses; `taken`: an overlay has the mouse;
+/// One frame's input: mouse in window px, held buttons, key presses for the search box, Enter / Esc presses; `taken`: an overlay has the mouse;
 /// `leaving`: fading out to another screen, so clicks are refused but hovers go on (as in stable).
-pub struct In<'a> { pub mouse: (f32, f32), pub buttons: i32, pub wheel: f32, pub typed: &'a str, pub backspace: usize, pub enter: bool, pub escape: bool, pub taken: bool, pub leaving: bool }
+pub struct In<'a> { pub mouse: (f32, f32), pub buttons: i32, pub wheel: f32, pub edits: &'a [Edit], pub enter: bool, pub escape: bool, pub taken: bool, pub leaving: bool }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Face { Regular, Bold, Awesome }
@@ -137,7 +138,7 @@ pub struct Direct {
     thumb_a: Fade, thumb_shown: bool, thumb_hov: bool,
     back: BackButton,
     bg: Option<Arc<Image>>, dark: f32,
-    query: String, last_search: Option<String>, next_search: f64, searching: bool, failed: bool, info: &'static str, spinner_a: Fade,
+    query: String, query_edit: TextEdit, last_search: Option<String>, next_search: f64, searching: bool, failed: bool, info: &'static str, spinner_a: Fade,
     status: usize, mode: usize, show_dl: bool, check_at: f64,
     /// open list (dropdown, since), closing list (dropdown, since, age at close), hovered row, header hovers, pressed row
     drop: Option<(usize, f64)>, drop_close: Option<(usize, f64, f64)>, drop_hov: Option<usize>, head_hov: [(bool, f64); 2], drop_press: Option<(usize, (f32, f32))>,
@@ -164,7 +165,7 @@ impl Direct {
             have: Default::default(), responding: None, release_on: None,
             drag: Drag::default(),
             thumb_a: Fade { from: 0.0, to: 0.0, t0: now, dur: 50.0 }, thumb_shown: false, thumb_hov: false,
-            query: String::new(), last_search: None, next_search: -1.0, searching: false, failed: false, info: "SongSelection_TypeToBegin",
+            query: String::new(), query_edit: TextEdit::default(), last_search: None, next_search: -1.0, searching: false, failed: false, info: "SongSelection_TypeToBegin",
             spinner_a: Fade { from: 0.0, to: 0.0, t0: now, dur: 0.0 },
             // the status list starts on All, then the screen's start selects Ranked (searching)
             status: 1, mode: 0, show_dl: false, check_at: f64::MIN,
@@ -309,8 +310,7 @@ impl Direct {
         }
         // typing (the box keeps focus); a change searches 600 ms later, Enter at once
         let before = self.query.clone();
-        for _ in 0..i.backspace { self.query.pop(); }
-        self.query.extend(i.typed.chars().filter(|c| !c.is_control()));
+        sounds.extend(self.query_edit.apply(&mut self.query, i.edits, true, 0));
         if self.query != before { self.next_search = now + 600.0 }
         if i.enter { self.next_search = now }
         if i.escape { sounds.push("menuback"); action = Action::Back }
@@ -573,7 +573,7 @@ impl Direct {
         let q = self.query.clone();
         self.text(&mut cv, &q, 18.0, Face::Bold, (bx, by), (0.0, 0.0), WHITE, 1.0, true);
         // cursor: 2×27 white pixel (×0.625), fading 1 → 0.4 over each second (ease out)
-        let cur_x = bx + (self.text_w(&q, 18.0, Face::Bold, hf) - 3.0).max(0.0);
+        let cur_x = bx + (self.text_w(self.query_edit.before_caret(&q), 18.0, Face::Bold, hf) - 3.0).max(0.0);
         let blink = 1.0 - 0.6 * ease_out((((now - self.since) % 1000.0) / 1000.0) as f32);
         cv.rect(cur_x * r, (by + 2.0) * r, (cur_x + 1.25) * r, (by + 2.0 + 16.875) * r, [255.0; 3], blink, false);
         // dropdown headers: (0,0,0,128) box rounded 5, 13 pt text, chevron_down at (width − 8, 8); hovered: (187,17,119)
@@ -636,28 +636,28 @@ mod tests {
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true };
         Direct::new(&skin, &[], |k| k.to_string(), None, 0.0)
     }
-    fn frame<'a>(typed: &'a str, enter: bool) -> In<'a> { In { mouse: (0.0, 0.0), buttons: 0, wheel: 0.0, typed, backspace: 0, enter, escape: false, taken: false, leaving: false } }
+    fn frame(edits: &[Edit], enter: bool) -> In<'_> { In { mouse: (0.0, 0.0), buttons: 0, wheel: 0.0, edits, enter, escape: false, taken: false, leaving: false } }
 
     #[test]
     fn searches_on_load_then_after_typing() {
         let mut d = direct();
-        d.update(0.0, &frame("", false), (640, 480));
+        d.update(0.0, &frame(&[], false), (640, 480));
         assert_eq!((d.last_search.as_deref(), d.info, d.searching), (Some("Newest"), "General_Searching", true));
         // Ranked (the start's pick), all modes, page 0
         assert_eq!(d.take_events(), [Event::Search(format!("{MIRROR}/api/v1/aeris/search?r=0&q=Newest&m=-1&p=0"))]);
         // an unparseable (empty) body is dropped silently: the spinner fades back out, the info line stays
         d.response(10.0, Some(""));
-        d.update(16.0, &frame("", false), (640, 480));
+        d.update(16.0, &frame(&[], false), (640, 480));
         assert!(!d.searching && d.spinner_a.to == 0.0 && d.info == "General_Searching");
         // typing waits 600 ms, then searches for the text
-        d.update(32.0, &frame("abc", false), (640, 480));
-        d.update(600.0, &frame("", false), (640, 480));
+        d.update(32.0, &frame(&[Edit::typed("abc")], false), (640, 480));
+        d.update(600.0, &frame(&[], false), (640, 480));
         assert_eq!(d.last_search.as_deref(), Some("Newest"));
-        d.update(640.0, &frame("", false), (640, 480));
+        d.update(640.0, &frame(&[], false), (640, 480));
         assert_eq!((d.last_search.as_deref(), d.searching), (Some("abc"), true));
         assert!(matches!(&d.take_events()[..], [Event::Search(u)] if u.contains("&q=abc&")));
         // Esc leaves
-        let mut esc = frame("", false);
+        let mut esc = frame(&[], false);
         esc.escape = true;
         assert_eq!(d.update(700.0, &esc, (640, 480)).1, Action::Back);
     }
@@ -665,7 +665,7 @@ mod tests {
     #[test]
     fn dragging_scrolls_the_results_and_the_thumb() {
         let mut d = direct();
-        let at = |x: f32, y: f32, b: i32| In { mouse: (x, y), buttons: b, wheel: 0.0, typed: "", backspace: 0, enter: false, escape: false, taken: false, leaving: false };
+        let at = |x: f32, y: f32, b: i32| In { mouse: (x, y), buttons: b, wheel: 0.0, edits: &[], enter: false, escape: false, taken: false, leaving: false };
         d.update(0.0, &at(100.0, 200.0, 0), (640, 480));
         let body: String = (0..20).map(|k| format!("\n{}", LINE.replace("|123|", &format!("|{}|", 1000 + k)))).collect();
         d.response(10.0, Some(&format!("20{body}")));
@@ -705,7 +705,7 @@ mod tests {
     #[test]
     fn header_click_opens_its_list_and_a_row_picks() {
         let mut d = direct();
-        let at = |x: f32, y: f32, b: i32| In { mouse: (x, y), buttons: b, wheel: 0.0, typed: "", backspace: 0, enter: false, escape: false, taken: false, leaving: false };
+        let at = |x: f32, y: f32, b: i32| In { mouse: (x, y), buttons: b, wheel: 0.0, edits: &[], enter: false, escape: false, taken: false, leaving: false };
         d.update(0.0, &at(60.0, 60.0, 0), (640, 480));
         d.update(16.0, &at(60.0, 60.0, 1), (640, 480));
         assert_eq!(d.drop.map(|x| x.0), Some(0));
@@ -733,9 +733,9 @@ mod tests {
     #[test]
     fn response_fills_rows_and_counts() {
         let mut d = direct();
-        d.update(0.0, &frame("", false), (640, 480));
+        d.update(0.0, &frame(&[], false), (640, 480));
         d.response(10.0, Some(&format!("2\n{LINE}\n{}\n", LINE.replace("|123|", "|124|"))));
-        d.update(16.0, &frame("", false), (640, 480));
+        d.update(16.0, &frame(&[], false), (640, 480));
         assert_eq!((d.rows.len(), d.info_text.as_deref(), d.searching), (2, Some("SongSelection_MatchesFound"), false));
         assert_eq!(d.rows[1].y.1, 30.0);
         // you have set 124: hidden unless "Show already downloaded maps"
