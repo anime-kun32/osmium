@@ -1077,9 +1077,16 @@ impl Session {
     pub fn is_mania(&self) -> bool { self.mania.is_some() }
     /// A mania play's notes (empty for osu!).
     pub fn mania_notes(&self) -> &[crate::mania::Note] { self.mania.as_ref().map_or(&[], |m| m.j.notes()) }
+    /// The mania preempt (0 outside mania).
+    pub fn mania_preempt(&self) -> i32 { self.mania.as_ref().map_or(0, |m| m.j.preempt()) }
 
     /// Player's active-play window: first object − preempt to last object end + the 50 window.
-    pub fn active_span(&self) -> (i32, i32) { (self.t_start + 1, self.t_end - 500 + self.mania.as_ref().map_or(self.r.w[2], |m| m.j.play.windows.w50)) }
+    /// Song times of the play between its lead-in and outro (stable's break mode is off): from the first object's approach (mania:
+    /// the first note minus the mania preempt, the time a note scrolls in, rather than the approach rate's) to the last end + the 50 window.
+    pub fn active_span(&self) -> (i32, i32) {
+        let from = self.mania.as_ref().and_then(|m| Some(m.j.notes().first()?.start - m.j.preempt())).unwrap_or(self.t_start) + 1;
+        (from, self.t_end - 500 + self.mania.as_ref().map_or(self.r.w[2], |m| m.j.play.windows.w50))
+    }
 
     /// Time of the next step (everything before it is judged).
     pub fn now(&self) -> i32 { self.mania.as_ref().map_or(self.t, |m| m.t.unwrap_or(self.t)) }

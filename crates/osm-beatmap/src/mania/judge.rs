@@ -610,6 +610,16 @@ mod tests {
         assert!(j.hp_display_at(-1800) < 1.0 && j.hp_display_at(0) > 199.0);
     }
 
+    /// Active play (stable's break mode off) starts when the first note scrolls in: the mania preempt, not the approach rate's.
+    #[test]
+    fn active_span_starts_with_the_mania_preempt() {
+        use crate::judge::{ManiaOpts, Opts, Session};
+        let (bm, _, _) = setup("64,192,5000,1,0,0:0:0:0:\n", 0);
+        let mo = ManiaOpts { relative_speed: 10.0, hit_position: 402, split: false, special: crate::mania::SpecialStyle::None, seed: 0 };
+        let s = Session::new(&bm, 0, Opts { mania: Some(mo), ..Opts::default() });
+        assert_eq!(s.active_span().0, 5000 - s.mania_preempt() + 1);
+    }
+
     #[test]
     fn auto_frames_merge_columns() {
         let (_, n, _) = setup("64,192,1000,1,0,0:0:0:0:\n192,192,1000,1,0,0:0:0:0:\n320,192,900,128,0,1500:0:0:0:0:\n", 0);
