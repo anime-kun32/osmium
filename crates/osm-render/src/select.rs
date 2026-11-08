@@ -559,6 +559,8 @@ pub struct SongSelect {
     /// the play mode (0 osu!, 1 taiko, 2 catch, 3 mania; set by the caller before `enter`), when it last changed (NaN: on entry),
     /// the previous big mode icon fading out (mode, since, alpha then)
     pub play_mode: i32, mode_at: f64, big_old: Option<(usize, f64, f32)>,
+    /// set by the caller each frame: the mania scroll speed ("12 (fixed)") while the selected map plays in mania, else empty
+    pub speed_label: String,
     picker: Picker,
     /// background star ratings: the worker, the next library map to check (one is scheduled per frame), the top-right status text
     /// (None: hidden), the "running in the background" notification shown; for the caller: notifications (text, colour, ms)
@@ -641,7 +643,7 @@ impl SongSelect {
             // title screen, and moving it puts `user-bg` (not the (−4, −4)-offset origin) at the new spot, so
             // everything sits 4 units right/down of a fresh panel: the box reaches the bottom edge
             user: crate::menu::UserPanel::new(skin, res, (0.0, 433.0)), started: None, mods: 0, mods_img: None,
-            play_mode: 0, mode_at: f64::NAN, big_old: None, picker: Picker { hov: [(false, f64::MIN, 1.0, 0.0); 4], col: [(false, f64::MIN); 4], ..Default::default() },
+            play_mode: 0, mode_at: f64::NAN, big_old: None, speed_label: String::new(), picker: Picker { hov: [(false, f64::MIN, 1.0, 0.0); 4], col: [(false, f64::MIN); 4], ..Default::default() },
             calc: crate::starcalc::StarCalc::new(), calc_next: 0, calc_text: None, calc_noted: false, notify: vec![] };
         s.rebuild(f64::NAN);
         if let Some(at) = start.and_then(|p| s.locate(&p, None)) { s.sel = at }
@@ -1685,6 +1687,8 @@ impl SongSelect {
             cv.cmds.push(Cmd::Sprite { img: b.img.clone(), cx: w as f32 / 2.0, cy: (480.0 - bh / 2.0) * r, w: w as f32, h: bh * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
         }
         self.draw_info(&mut cv, now);
+        // the mania scroll speed: 20 pt white α128, TopRight at (5, −1) from the top-right corner (under the calculation status)
+        if !self.speed_label.is_empty() { let t = self.speed_label.clone(); self.text(&mut cv, &t, 20.0, false, vw - 5.0, -1.0, (1.0, 0.0), WHITE, 128.0 / 255.0) }
         // the background calculation's status: 12 pt white, TopRight at (5, −1) from the top-right corner
         if let Some(t) = self.calc_text.clone() { self.text(&mut cv, &t, 12.0, false, vw - 5.0, -1.0, (1.0, 0.0), WHITE, 1.0) }
         self.draw_search_text(&mut cv, now, vw);
