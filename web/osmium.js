@@ -4,6 +4,9 @@
 // (served with COOP / COEP, see serve.py).
 'use strict';
 
+// the build's stamp (`?v=…` on this script's URL, set by build.sh), added to every file the page loads, so a cache (a CDN's, the
+// browser's) can't hand a new build's game older scripts
+const V = new URL(document.currentScript.src).search;
 const $ = id => document.getElementById(id);
 // the start window (index.html) is stable's updater: its "Hi!" (or the progress in percent), a progress bar and a status label, whose
 // lines can be links (as stable's installer offers its choices); its wording from the game's English table where stable has it
@@ -156,7 +159,7 @@ addEventListener('drop', e => {
 // the game starts many short threads: audio engines, loaders, decoders), a few started ahead
 const idle = [], POOL = 16;
 function worker(args, env) {
-  const w = new Worker('thread.js');
+  const w = new Worker('thread.js' + V);
   // [flag, result], a read-ahead's position (f64), then its bytes (thread.js `AHEAD`)
   const chan = new SharedArrayBuffer(16 + (256 << 10));
   const ch = new MessageChannel();
@@ -234,7 +237,7 @@ function newAudio() { try { return new AudioContext({ latencyHint: 'interactive'
 async function startAudio(context) {
   if (!context) return;
   try {
-    await context.audioWorklet.addModule('audio.js');
+    await context.audioWorklet.addModule('audio.js' + V);
     const node = new AudioWorkletNode(context, 'osmium-output', { numberOfInputs: 0, outputChannelCount: [2] });
     node.connect(context.destination);
     node.port.postMessage({ memory });
@@ -319,7 +322,7 @@ async function booted() {
 }
 function bootIo() {
   if (io) io.terminate();
-  io = new Worker('io.js');
+  io = new Worker('io.js' + V);
   return new Promise(ready => {
     io.onmessage = ({ data: m }) => {
       if (m.type === 'ready') ready(m);
@@ -416,7 +419,7 @@ async function main() {
   await navigator.storage.persist?.();
   memory = makeMemory();
   // streaming compilation wants the server's application/wasm type; from the bytes otherwise
-  const compile = WebAssembly.compileStreaming(fetch('osmium.wasm')).catch(async () => WebAssembly.compile(await (await fetch('osmium.wasm')).arrayBuffer()));
+  const compile = WebAssembly.compileStreaming(fetch('osmium.wasm' + V)).catch(async () => WebAssembly.compile(await (await fetch('osmium.wasm' + V)).arrayBuffer()));
   // compiling and the game files' copy run in the background behind the start choices; their progress shows only once the player is
   // waiting for them (`booted`). A failure replaces the choices.
   quiet = true;

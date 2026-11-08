@@ -20,6 +20,11 @@ out=$root/target/web
 mkdir -p "$out"
 cp web/index.html web/osmium.js web/thread.js web/io.js web/audio.js web/glsl.js web/webgpu.js web/coi.js "$out/"
 cp target/wasm32-wasip1-threads/release/osmium.wasm "$out/"
+# the build's stamp: the page loads osmium.js?v=<it>, which passes it on to every script and the .wasm (a CDN keeping older copies of some
+# of them broke the game: a new .wasm with an old thread.js)
+v=$(cat "$out"/osmium.js "$out"/thread.js "$out"/io.js "$out"/audio.js "$out"/glsl.js "$out"/webgpu.js "$out"/osmium.wasm | md5sum | cut -c1-12)
+sed -i "s|src=\"osmium.js\"|src=\"osmium.js?v=$v\"|" "$out/index.html"
+grep -q "osmium.js?v=$v" "$out/index.html" || { echo "build.sh: couldn't stamp index.html" >&2; exit 1; }
 # the game files, made from the osu! install by the native build (OSU_PATH, else the usual places; see osm-assets' local.rs)
 assets=$(cargo run -q --release -p osm-assets --example assets)
 rm -rf "$out/assets"

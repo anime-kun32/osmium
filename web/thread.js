@@ -284,7 +284,8 @@ async function run(t, arg) {
   const jspiAvailable = typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function';
   if (tid === 0 && renderer !== 'webgl' && self.navigator.gpu && jspiAvailable) {
     try {
-      importScripts('glsl.js', 'webgpu.js');
+      // (with this script's build stamp, see osmium.js)
+      importScripts('glsl.js' + self.location.search, 'webgpu.js' + self.location.search);
       const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
       if (adapter) gpuDevice = await adapter.requestDevice({ requiredLimits: { maxTextureDimension2D: adapter.limits.maxTextureDimension2D } });
       if (gpuDevice) gpuDevice.lost.then(i => { if (i.reason !== 'destroyed') self.postMessage({ type: 'crash', tid, error: `the GPU device was lost: ${i.message}` }) });
