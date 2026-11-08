@@ -75,8 +75,9 @@ function fullscreenChanged() {
 document.addEventListener('fullscreenchange', fullscreenChanged);
 addEventListener('resize', fullscreenChanged);
 matchMedia('(display-mode: fullscreen)').addEventListener('change', fullscreenChanged);
-// the game's Fullscreen option changed: the page's fullscreen on / off. The first request (the window opening) is ignored, so the game
-// never goes fullscreen by itself at start; a request the browser refuses (no user gesture) turns the option back off.
+// the game's Fullscreen option changed: the page's fullscreen on / off. The first request (the window opening) is ignored: the start click
+// already made the page fullscreen (`go`), and the cfg follows the page; a request the browser refuses (no user gesture) turns the option
+// back off.
 function setDisplay(m) {
   const want = m.mode === 1 || m.mode === 2;
   if (fullscreen === null) { fullscreen = isFullscreen(); return }
@@ -345,6 +346,9 @@ async function choose() {
   await use(h);
 }
 async function go() {
+  // the game starts fullscreen (user request): asked for here, while the click still counts as a user gesture; the game's Fullscreen
+  // option follows the page (a refusal, or iOS without element fullscreen, just leaves it windowed)
+  if (!isFullscreen()) document.documentElement.requestFullscreen?.().catch(() => {});
   $('logo').classList.remove('go'); $('logo').onclick = null; $('help').onclick = null;
   if (sessions++ && !await again()) return;
   start(!!install);
