@@ -198,14 +198,19 @@ async function startAudio() {
     node.connect(context.destination);
     node.port.postMessage({ memory });
     await context.resume();
-    // the browser's own audio delay (the game's clock follows it); logged when it changes, it is most of a hit sound's delay
-    let shown = -1;
+    // the browser's own audio delay, which the game's clock follows (it is most of a hit sound's delay). Browsers report it in jumps (e.g.
+    // 40 / 48 ms every other second on PipeWire): the clock gets a slow average, or the song time would sway by the jump
+    let avg = null, shown = null;
     const latency = () => {
       const ms = ((context.baseLatency || 0) + (context.outputLatency || 0)) * 1000;
-      ctlF[C.LATENCY] = ms;
-      if (Math.abs(ms - shown) >= 1) { shown = ms; console.info(`osmium: audio output latency ${ms.toFixed(1)} ms (base ${((context.baseLatency || 0) * 1000).toFixed(1)}, output ${((context.outputLatency || 0) * 1000).toFixed(1)}) at ${context.sampleRate} Hz`) }
+      avg = avg === null ? ms : avg + (ms - avg) * 0.05;
+      ctlF[C.LATENCY] = avg;
+      if (shown === null || Math.abs(avg - shown) >= 5) {
+        shown = avg;
+        console.info(`osmium: audio output latency ${avg.toFixed(1)} ms (base ${((context.baseLatency || 0) * 1000).toFixed(1)}, output ${((context.outputLatency || 0) * 1000).toFixed(1)}) at ${context.sampleRate} Hz`);
+      }
     };
-    latency(); setInterval(latency, 1000);
+    latency(); setInterval(latency, 250);
     ctlF[C.RATE] = context.sampleRate;
     Atomics.store(ctlI, C.AUDIO_ON, 1);
     audio = { context, port: node.port };
