@@ -509,19 +509,21 @@ impl Direct {
                 ix -= 20.0;
                 if ix < rw - 70.0 - 240.0 { break }
             }
-            // rating bar (ranked / approved / loved): `levelbar` mirrored, black 180 wide, the rating's colour 180·(rating − 4)/6 wide growing
-            // over rating·100 ms (ease out)
+            // rating bar (ranked / approved / loved): `levelbar` cut to 180 wide and mirrored, black (square left end, rounded right), then
+            // the rating's colour 180·(rating − 4)/6 wide growing over rating·100 ms (ease out). Stable mirrors that one too, but its grow
+            // (a scale 0 → 1) overwrites the mirroring, so it draws unmirrored: rounded left end, square right
+            // shortcut: unmirrored from its first frame (stable's very first frame may still be mirrored)
             if let (Some(lb), true) = (self.levelbar.clone(), [4, 5, 7].contains(&map.status)) {
                 let col = if map.rating > 9.0 { [250, 83, 38] } else if map.rating > 8.0 { [250, 218, 38] } else if map.rating > 7.0 { [38, 123, 250] } else { [178, 207, 222] };
                 let tw = lb.img.w as f32 / lb.scale as f32;
-                let bar = |cv: &mut Canvas, dw: f32, sx: f32, c: [u8; 3]| {
+                let bar = |cv: &mut Canvas, dw: f32, sx: f32, c: [u8; 3], mirrored: bool| {
                     let dw = dw.clamp(0.0, tw);
                     if dw <= 0.0 || sx <= 0.0 { return }
                     let (bw, bh) = (dw * 0.625 * sx, lb.img.h as f32 / lb.scale as f32 * 0.625);
-                    cv.cmds.push(Cmd::Sprite { img: lb.img.clone(), cx: (x + bw / 2.0) * r, cy: (y + 23.0 + bh / 2.0) * r, w: bw * r, h: bh * r, ang: 0.0, uv: [dw / tw, 0.0, 0.0, 1.0], tint: c.map(|v| v as f32 / 255.0), alpha: a, additive: false });
+                    cv.cmds.push(Cmd::Sprite { img: lb.img.clone(), cx: (x + bw / 2.0) * r, cy: (y + 23.0 + bh / 2.0) * r, w: bw * r, h: bh * r, ang: 0.0, uv: if mirrored { [dw / tw, 0.0, 0.0, 1.0] } else { [0.0, 0.0, dw / tw, 1.0] }, tint: c.map(|v| v as f32 / 255.0), alpha: a, additive: false });
                 };
-                bar(cv, 180.0, 1.0, [0; 3]);
-                bar(cv, 180.0 * (map.rating - 4.0) / 6.0, ease_out(prog(now, born, map.rating as f64 * 100.0)), col);
+                bar(cv, 180.0, 1.0, [0; 3], true);
+                bar(cv, 180.0 * (map.rating - 4.0) / 6.0, ease_out(prog(now, born, map.rating as f64 * 100.0)), col, false);
             }
             // a thumbnail is asked for 500 ms after the row appears
             if !gone && !self.rows[k].thumb_asked && now - self.rows[k].born >= 500.0 { self.rows[k].thumb_asked = true; self.events.push(Event::Thumb(map.set_id)) }
