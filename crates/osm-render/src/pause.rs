@@ -5,6 +5,7 @@
 //! `pause-hover`; a click spawns an additive copy fading out over 400 ms while scaling ×1.01. ↑/↓ shows two `arrow-pause` (else
 //! `play-warningarrow`, tinted (0,114,255)) at x ∓170, scale 0.8: slide in from ∓340 over 300 ms (ease in), FadeIn 300, then bob 45 out
 //! (ease out) and back (ease in), 300 ms each, looping; a selection change moves them to the button's y over 100 ms (ease out) + `pause-hover`.
+//! Continue fades them out over 200 ms from where they are (still moving); a new selection after pausing again brings new ones.
 //! Enter / Space activates the selection (Continue without one), Esc continues.
 //! Continue: black + overlay FadeOut(800), buttons FadeOut(300); then the orange `cursor` (scale 1.2, at the mouse position of the pause) has to
 //! be clicked (radius 1.2·20/2 units, only once the black quad's fade ended) to resume, with a copy pulsing Scale 1.2→3 / Fade 1→0 over 1000 ms
@@ -43,6 +44,9 @@ pub struct Pause {
     hover: [(bool, f64); 3],
     /// keyboard selection: (button, previous y, change time); arrows appeared at `arrows_at`
     sel: Option<(usize, f32, f64)>, arrows_at: f64,
+    /// arrows left over from a Continue, fading out over 200 ms from their alpha then (their motion goes on): (selection, `arrows_at`,
+    /// alpha, time)
+    arrows_out: Option<((usize, f32, f64), f64, f32, f64)>,
     /// click copies: (button, scale at the click, time)
     flashes: Vec<(usize, f32, f64)>,
     /// resume cursor in window px, its hover (hovered, since)
@@ -51,6 +55,12 @@ pub struct Pause {
     instant: bool,
     /// the fail menu's replay hint (text, bold font) and its lines rendered for a window height
     hint: Option<(String, fontdue::Font)>, hint_lines: std::cell::RefCell<Option<(usize, Vec<Arc<osm_assets::Image>>, f32)>>,
+}
+
+/// Arrow y (480 space, centre-relative) for a keyboard selection.
+fn arrow_y(sel: Option<(usize, f32, f64)>, now: f64) -> f32 {
+    let Some((i, from, t)) = sel else { return 0.0 };
+    if from.is_nan() { BUTTON_Y[i] } else { from + (BUTTON_Y[i] - from) * ease_out(prog(now, t, 100.0)) }
 }
 
 fn ease_in(x: f32) -> f32 { x.clamp(0.0, 1.0).powi(2) }
@@ -64,7 +74,7 @@ impl Pause {
         let cursor = skin.find_in("cursor", osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         Self { overlay: get("pause-overlay"), fail_bg: get("fail-background"), failed: false, buttons: [get("pause-continue"), get("pause-retry"), get("pause-back")], arrow, cursor, unpause: get("unpause"),
             state: State::Hidden, since: f64::MIN, bg_from: 0.0, ov_from: 0.0, btn_from: 0.0, dim: if osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref()).new_style() { 0.8 } else { 0.95 },
-            hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN), instant: false, hint: None, hint_lines: Default::default() }
+            hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, arrows_out: None, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN), instant: false, hint: None, hint_lines: Default::default() }
     }
 
     /// The game is frozen (paused or waiting for the resume click).
@@ -137,6 +147,7 @@ impl Pause {
     }
 
     fn resume(&mut self, now: f64) {
+        if let Some(sel) = self.sel { self.arrows_out = Some((sel, self.arrows_at, prog(now, self.arrows_at, 300.0), now)) }
         self.bg_from = self.bg_alpha(now);
         (self.ov_from, self.btn_from) = self.layer_alpha(now);
         (self.state, self.since, self.sel) = (State::Resuming, now, None);
@@ -178,7 +189,7 @@ impl Pause {
                                 None => { self.sel = Some((if d < 0 { 2 } else { self.failed as usize }, f32::NAN, now)); self.arrows_at = now }
                                 Some((i, ..)) => {
                                     sounds.push(&["pause-hover"]);
-                                    let y = self.arrow_y(now);
+                                    let y = arrow_y(self.sel, now);
                                     let i = i as i32;
                                     self.sel = Some((if self.failed { (i + d + 1) % 2 + 1 } else { (i + d + 3) % 3 } as usize, y, now));
                                 }
@@ -198,12 +209,6 @@ impl Pause {
                 (sounds, Action::None)
             }
         }
-    }
-
-    /// Arrow y (480 space, centre-relative).
-    fn arrow_y(&self, now: f64) -> f32 {
-        let Some((i, from, t)) = self.sel else { return 0.0 };
-        if from.is_nan() { BUTTON_Y[i] } else { from + (BUTTON_Y[i] - from) * ease_out(prog(now, t, 100.0)) }
     }
 
     pub fn draw(&self, cv: &mut Canvas, now: f64) {
@@ -241,16 +246,20 @@ impl Pause {
             let p = prog(now, t, 400.0);
             quad(cv, b, w / 2.0, h / 2.0 + BUTTON_Y[i] * r, s * (1.0 + 0.01 * p), [1.0; 3], 1.0 - p, true, false);
         }
-        if let (Some((a, tint)), Some(_)) = (&self.arrow, self.sel.filter(|_| self.state == State::Paused)) {
-            let dt = now - self.arrows_at;
-            // slide in from 170 further out (∓340) over 300, then 45 out (ease out) and back (ease in), 300 ms each
-            let off = if dt < 300.0 { 170.0 * (1.0 - ease_in(prog(now, self.arrows_at, 300.0))) } else {
-                let c = (dt - 300.0) % 600.0;
-                45.0 * if c < 300.0 { ease_out((c / 300.0) as f32) } else { 1.0 - ease_in(((c - 300.0) / 300.0) as f32) }
+        if let Some((a, tint)) = &self.arrow {
+            let arrows = |cv: &mut Canvas, sel: (usize, f32, f64), at: f64, al: f32| {
+                let dt = now - at;
+                // slide in from 170 further out (∓340) over 300, then 45 out (ease out) and back (ease in), 300 ms each
+                let off = if dt < 300.0 { 170.0 * (1.0 - ease_in(prog(now, at, 300.0))) } else {
+                    let c = (dt - 300.0) % 600.0;
+                    45.0 * if c < 300.0 { ease_out((c / 300.0) as f32) } else { 1.0 - ease_in(((c - 300.0) / 300.0) as f32) }
+                };
+                let y = h / 2.0 + arrow_y(Some(sel), now) * r;
+                quad(cv, a, w / 2.0 + (-170.0 - off) * r, y, 0.8, *tint, al, false, false);
+                quad(cv, a, w / 2.0 + (170.0 + off) * r, y, 0.8, *tint, al, false, true);
             };
-            let (y, al) = (h / 2.0 + self.arrow_y(now) * r, prog(now, self.arrows_at, 300.0));
-            quad(cv, a, w / 2.0 + (-170.0 - off) * r, y, 0.8, *tint, al, false, false);
-            quad(cv, a, w / 2.0 + (170.0 + off) * r, y, 0.8, *tint, al, false, true);
+            if let Some((sel, at, a0, t)) = self.arrows_out { arrows(cv, sel, at, a0 * (1.0 - prog(now, t, 200.0))) }
+            if let Some(sel) = self.sel.filter(|_| self.state == State::Paused) { arrows(cv, sel, self.arrows_at, prog(now, self.arrows_at, 300.0)) }
         }
         // the replay hint: 16 pt text (× H/768 pt, ×96/72 px), its shadow two black copies at alpha 100/255 offset (∓d, +d), d = clamp(pt/14, 0.5, 1)
         if let Some((text, font)) = self.hint.as_ref().filter(|_| self.failed && self.state == State::Paused) {
@@ -283,7 +292,7 @@ mod tests {
 
     fn bare() -> Pause {
         Pause { overlay: None, fail_bg: None, failed: false, buttons: [None, None, None], arrow: None, cursor: None, unpause: None, state: State::Hidden, since: f64::MIN, bg_from: 0.0, ov_from: 0.0, btn_from: 0.0, dim: 0.8,
-            hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN), instant: false, hint: None, hint_lines: Default::default() }
+            hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, arrows_out: None, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN), instant: false, hint: None, hint_lines: Default::default() }
     }
 
     #[test]
@@ -314,6 +323,17 @@ mod tests {
         assert!((p.layer_alpha(300.0).1 - 0.25).abs() < 1e-6);
         p.update(300.0, (0.0, 0.0), false, &['\x1b'], size, true, false);
         assert!((p.layer_alpha(300.0).1 - 0.25).abs() < 1e-6 && (p.layer_alpha(375.0).1 - 0.4375).abs() < 1e-6);
+    }
+
+    #[test]
+    fn continue_fades_the_arrows_from_where_they_were() {
+        let (mut p, size) = (bare(), (640, 480));
+        p.pause(0.0, (100.0, 100.0), size);
+        p.update(100.0, (0.0, 0.0), false, &['d'], size, true, false);
+        p.update(250.0, (0.0, 0.0), false, &['\x1b'], size, true, false);
+        // 150 ms into their 300 ms fade-in: they fade out from 0.5, keeping the selection they had
+        let (sel, _, a0, t) = p.arrows_out.unwrap();
+        assert!(sel.0 == 0 && (a0 - 0.5).abs() < 1e-6 && t == 250.0 && p.sel.is_none());
     }
 
     #[test]
