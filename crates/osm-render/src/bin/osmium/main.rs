@@ -4665,15 +4665,14 @@ fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, mut rk
         // the download's result: frames → watched ("menuhit"); none → "Replay data is not available for this play!" (2 s), the button goes
         if let Ok(body) = dl_rx.try_recv() {
             match body.and_then(|b| osm_db::parse_replay_data(&b).ok()).filter(|f| !f.0.is_empty()) {
-                Some(f) if leaving.is_none() => {
+                // (even after Back was pressed: stable's callback changes mode all the same)
+                Some(f) => {
                     ctx.notice.borrow_mut().clear(now);
                     let (n, pan) = ctx.ui_voice("menuhit");
                     if let Some(s) = ctx.bank.named(n) { ctx.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan }]) }
                     fetched = Some(f);
-                    leaving = Some(Action::Replay);
-                    ctx.fade_out(false);
+                    if leaving.replace(Action::Replay).is_none() { ctx.fade_out(false) }
                 }
-                Some(_) => {}
                 None => { ctx.notice.borrow_mut().show("Replay data is not available for this play!", 2000.0, now, h as f32); rk.replay_unavailable(now) }
             }
         }
