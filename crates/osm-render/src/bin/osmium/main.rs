@@ -110,7 +110,10 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     watch: osm_assets::import::Watch, import_pending: std::cell::Cell<bool>, reimport: std::cell::Cell<bool>,
     /// F5's full process; the changed folders to read again; bumped when the library
     /// changed (the menu reloads its track list and count); a dropped skin leaves gameplay / ranking for the menu
-    full_import: std::cell::Cell<bool>, changed: RefCell<Vec<PathBuf>>, /// the last map an import added, selected when song select opens next
+    full_import: std::cell::Cell<bool>, changed: RefCell<Vec<PathBuf>>,
+    /// Songs/ folders whose changes the watcher ignores, until (game ms; stable turns its watcher off while a map updates)
+    watch_mute: RefCell<Vec<(PathBuf, f64)>>,
+    /// the last map an import added, selected when song select opens next
     // shortcut: only imports set it; stable also sets it for maps the startup scan finds that the database lacks, do that when the scan reports them
     last_added: RefCell<Option<PathBuf>>, library_gen: std::cell::Cell<u32>, /// `menu-background-N` index, 0 = not picked yet (stable keeps it for the session)
     menu_bg: std::cell::Cell<u32>, seasonal: RefCell<seasonal::Seasonal>, to_menu: std::cell::Cell<bool>,
@@ -905,6 +908,9 @@ impl Ctx<'_> {
                 Change::Root => !self.import_pending.replace(true),
                 Change::Folder(d) => {
                     let Some(top) = d.strip_prefix(&songs).ok().and_then(|r| r.components().next()).map(|c| songs.join(c)) else { continue };
+                    let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+                    self.watch_mute.borrow_mut().retain(|m| m.1 > now);
+                    if self.watch_mute.borrow().iter().any(|m| m.0 == top) { continue }
                     let mut ch = self.changed.borrow_mut();
                     if ch.contains(&top) { false } else { ch.push(top); self.import_pending.set(true); true }
                 }
@@ -1650,7 +1656,7 @@ fn main() {
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
-        full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), files_matched: osm_render::leaderboard::files_matched(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
+        full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), files_matched: osm_render::leaderboard::files_matched(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
         chat: RefCell::new(chat), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, &builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(),
@@ -2611,6 +2617,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     let (mut switch, mut fade_in_at, mut last_now, mut last_sel): (Option<PathBuf>, Option<f64>, f64, _) = (None, None, f64::NAN, sel.selected().map(|d| d.path.clone()));
     // the mods when the mod selection opened: with Selected Mods ranking, closing it with other mods asks for the leaderboard again
     let mut mods_before: Option<i32> = None;
+    // map updates' results (the map, whether its new file downloaded)
+    let (up_tx, up_rx) = std::sync::mpsc::channel::<(PathBuf, bool)>();
     sel.connected = ctx.online.borrow().connected;
     (sel.lb, sel.files_matched) = (std::mem::take(&mut *ctx.leaderboards.borrow_mut()), ctx.files_matched);
     sel.clock_offset = t0.duration_since(ctx.t0).as_secs_f64() * 1000.0;
@@ -2759,8 +2767,22 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
             ctx.dialogs.borrow_mut().show(Dialog::new(o.l("SongSelection_ThisCollection").replace("{0}", &name)).opt(o.l("SongSelection_Delete"), ORANGE_RED, Some("delete-collection")).opt(o.l("General_Cancel"), GRAY, None));
             menu_collection = Some(name);
         }
+        // an update's download ended: the new file replaces the map's (stable's ReplaceWithUpdate), which reads again; the leaderboard
+        // is asked for again either way
+        for (path, ok) in up_rx.try_iter() {
+            let tmp = update_tmp(&path);
+            let fresh = ok.then(|| std::fs::remove_file(&path).and_then(|_| std::fs::rename(&tmp, &path)).ok()).flatten()
+                .and_then(|_| osm_render::select::read_diff(ctx.inst, &path, None));
+            if sel.update_finished(now, &path, fresh) { save_collections(ctx, coll_version, &sel.collections, h as f32) }
+            // the watcher comes back once the file events have passed
+            let until = ctx.t0.elapsed().as_secs_f64() * 1000.0 + 2000.0;
+            for m in ctx.watch_mute.borrow_mut().iter_mut().filter(|m| Some(m.0.as_path()) == path.parent()) { m.1 = until }
+        }
         match ctx.dialog_pick.take() {
             Some("exit") => { play(&["!seeya"]); ctx.start_exit() }
+            Some("update-map") => start_map_update(ctx, &mut sel, &up_tx, now),
+            Some("forum-listing") => if let Some(d) = sel.selected() { open_url(&format!("{}/beatmaps/{}", osm_render::bancho::web("osu"), d.ids[0])) },
+            Some("forum-topic") => if let Some(d) = sel.selected() { open_url(&format!("{}/beatmapsets/{}/discussion/{}", osm_render::bancho::web("osu"), d.ids[1], d.ids[0])) },
             // the score management dialog: Delete score drops it from scores.db (its replay file stays) and the list reloads; Export
             // replay writes its replay file to Replays/
             Some("score-delete") => if let Some(sc) = score_menu.take() {
@@ -2815,6 +2837,22 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
             Action::ModeChanged => {
                 ctx.opts.borrow_mut().cfg.set("LastPlayMode", osm_render::select::MODE_CFG[sel.play_mode as usize].into());
                 ctx.mods.set(osm_render::modselect::normalize_in(ctx.mods.get(), 0, sel.play_mode));
+            }
+            // the update icon (stable's update check): a map you made asks first, as the update replaces your local changes
+            Action::UpdateMap => if let Some(d) = sel.selected() {
+                let o = ctx.opts.borrow();
+                if o.cfg.str("Username").is_some_and(|u| u == d.creator) {
+                    use osm_render::dialog::{Dialog, GRAY, ORANGE_RED};
+                    ctx.dialogs.borrow_mut().show(Dialog::new(o.l("SongSelection_WarningDestroyChanges")).opt(o.l("SongSelection_DiscardLocalChanges"), ORANGE_RED, Some("update-map"))
+                        .opt(o.l("SongSelection_KeepLocalChanges"), GRAY, None));
+                } else { drop(o); start_map_update(ctx, &mut sel, &up_tx, now) }
+            },
+            // the forum button: the map's listing / scores page or its modding discussion, in the browser
+            Action::Forum => {
+                use osm_render::dialog::{Dialog, GRAY, ORANGE_RED, YELLOW_GREEN};
+                let o = ctx.opts.borrow();
+                ctx.dialogs.borrow_mut().show(Dialog::new(o.l("SongSelection_OpenOptions")).opt(o.l("SongSelection_ListingScores"), ORANGE_RED, Some("forum-listing"))
+                    .opt(o.l("SongSelection_Topic"), YELLOW_GREEN, Some("forum-topic")).opt(o.l("General_Cancel"), GRAY, None));
             }
             Action::Mods => {
                 let mut m = ctx.mods.get();
@@ -2975,6 +3013,12 @@ fn save_db(inst: &Path, sets: &[Vec<osm_render::select::Diff>], deleted: &[PathB
     let mut list: Vec<osm_db::Entry> = db.beatmaps.iter().filter_map(|e| {
         let k = (e.folder.to_lowercase(), e.osu_file.to_lowercase());
         if is_gone(&k) { return None }
+        // an updated map: its entry is made again from the new file, keeping the per-map settings stable keeps
+        if let Some(mut n) = by.get(&k).filter(|d| d.reread).and_then(|d| new_db_entry(d)) {
+            (n.osz2, n.last_checked, n.ignore_sound, n.ignore_skin, n.disable_storyboard, n.disable_video, n.visual_override, n.folder, n.osu_file) =
+                (e.osz2, e.last_checked, e.ignore_sound, e.ignore_skin, e.disable_storyboard, e.disable_video, e.visual_override, e.folder.clone(), e.osu_file.clone());
+            return Some(osm_db::Entry::New(n));
+        }
         Some(osm_db::Entry::Kept(e, match by.get(&k) {
             None => osm_db::EntryPatch { unplayed: e.unplayed, mania_scroll_speed: e.mania_scroll_speed, grades: e.grades, star_ratings: e.star_ratings.clone(), online: None },
             // ratings calculated this session replace the file's
@@ -3160,6 +3204,27 @@ fn beatmap_option(ctx: &Ctx, sel: &mut osm_render::select::SongSelect, id: &str,
 }
 
 /// collection.db: stable marks it dirty and saves it later; written at once here (via a temp file) so it can't be lost.
+/// Where a map update downloads to: the .osu file's name + "_" (stable's).
+fn update_tmp(path: &Path) -> PathBuf { let mut p = path.as_os_str().to_owned(); p.push("_"); PathBuf::from(p) }
+
+/// Starts updating the selected map (stable's UpdateDifficulty): its icon fades, the watcher ignores its folder, and the server's
+/// current .osu (`/web/maps/<file name>`) downloads beside it; the result comes back on `tx`.
+/// shortcut: osz2 packages can't be updated (the library has none yet: stable reads them packed, the port doesn't load them)
+fn start_map_update(ctx: &Ctx, sel: &mut osm_render::select::SongSelect, tx: &std::sync::mpsc::Sender<(PathBuf, bool)>, now: f64) {
+    let Some(path) = sel.selected().map(|d| d.path.clone()) else { return };
+    sel.update_started(now);
+    if let Some(dir) = path.parent() { ctx.watch_mute.borrow_mut().push((dir.to_path_buf(), f64::INFINITY)) }
+    let name = path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned());
+    let url = format!("{}/web/maps/{}", osm_render::bancho::web("osu"), osm_render::leaderboard::url_encode(&name));
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        let tmp = update_tmp(&path);
+        let ok = http_get(&url).is_some_and(|b| std::fs::write(&tmp, b).is_ok());
+        if !ok { let _ = std::fs::remove_file(&tmp); }
+        let _ = tx.send((path, ok));
+    });
+}
+
 fn save_collections(ctx: &Ctx, version: i32, cs: &[(String, Vec<String>)], h: f32) {
     let tmp = ctx.inst.join("collection.db.tmp");
     if std::fs::write(&tmp, osm_db::write_collections(version, cs)).and_then(|_| std::fs::rename(&tmp, ctx.inst.join("collection.db"))).is_err() {

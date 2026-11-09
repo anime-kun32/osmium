@@ -47,6 +47,8 @@ pub struct Diff {
     /// a featured artist's licence text from the online leaderboard (this session only); a leaderboard reply came for it (osu!.db takes
     /// its status, ids, offsets and title string)
     pub licence: String, pub replied: bool,
+    /// its file was replaced (an update): osu!.db's entry is written again from it
+    pub reread: bool,
     /// osu!.db's per-map local offset and online offset (ms), both part of the play clock's offset
     pub offsets: (i32, i32),
     /// osu!.db's per-map mania scroll speed (0 = none saved yet; used with UsePerBeatmapManiaSpeed)
@@ -85,6 +87,41 @@ fn matches(d: &Diff, terms: &[String]) -> bool {
 /// (the cfg's `TreeSortMode2`: Title, Artist or Creator), difficulties by mode then star rating (object count without one).
 pub fn scan(inst: &Path, sort: &str) -> Vec<Vec<Diff>> { rescan(inst, sort, vec![], None, &mut |_| {}) }
 
+/// One .osu file's map: its header and difficulty from the file, ids, offsets, grades, ratings, dates and flags from osu!.db's entry `e`.
+pub fn read_diff(inst: &Path, path: &Path, e: Option<&osm_db::BeatmapEntry>) -> Option<Diff> {
+    let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(path).ok()?));
+    let d = path.parent()?;
+    let m = |k: &str| bm.metadata.get(k).cloned().unwrap_or_default();
+    let mode = bm.general.get("Mode").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let set_id = e.map(|e| e.set_id).filter(|&s| s > 0).or_else(|| m("BeatmapSetID").parse().ok()).unwrap_or(-1);
+    let thumb = Some(inst.join("Data").join("bt").join(format!("{set_id}l.jpg"))).filter(|_| set_id > 0);
+    // the header pass's counts (holds count as sliders) and length (the last object's start, a spinner's / hold's end)
+    let count = |k: usize| bm.header_counts[k].max(0) as usize;
+    let length_ms = e.map(|e| e.total_time as f64).unwrap_or(bm.total_length.max(0) as f64);
+    let dif = |k: &str, d: f64| bm.difficulty.get(k).copied().unwrap_or(d);
+    let od = dif("OverallDifficulty", 5.0);
+    // "Artist - Title [Version]" (just the title without an artist)
+    let name = format!("{}{}", if m("Artist").is_empty() { m("Title") } else { format!("{} - {}", m("Artist"), m("Title")) },
+        if m("Version").is_empty() { String::new() } else { format!(" [{}]", m("Version")) });
+    let search = [name, m("Creator"), m("Tags"), m("Source"), m("ArtistUnicode"), m("TitleUnicode")].join("\n").to_lowercase();
+    let ids = [e.map_or_else(|| m("BeatmapID").parse().unwrap_or(0), |e| e.beatmap_id), set_id, e.map_or(0, |e| e.thread_id)];
+    let top = bm.timing_points.iter().filter(|t| t.uninherited).map(|t| t.beat_length).fold(5000.0, f64::min);
+    Some(Diff { search, ids, title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(), licence: String::new(), replied: false, reread: false, offsets: e.map_or((0, 0), |e| (e.local_offset as i32, e.online_offset as i32)), mania_speed: e.map_or(0, |e| e.mania_scroll_speed),
+        md5: e.map(|e| e.md5.clone()).unwrap_or_default(), date: e.map_or(0, |e| e.last_modified), last_played: e.map_or(0, |e| e.last_played), osz2: e.is_some_and(|e| e.osz2),
+        top_bpm: if bm.timing_points.is_empty() || top == 0.0 { 0.0 } else { 60000.0 / top },
+        title: m("Title"), artist: m("Artist"), creator: m("Creator"), version: m("Version"),
+        title_unicode: m("TitleUnicode"), artist_unicode: m("ArtistUnicode"), source: m("Source"),
+        bg: bm.background.as_ref().map(|b| d.join(b)), thumb,
+        stars: None, mod_stars: vec![], grade: 9, app_mode: 0,
+        stars_by: std::array::from_fn(|m| e.and_then(|e| e.star_ratings[m].iter().find(|s| s.0 == 0).map(|s| s.1))),
+        mod_stars_by: std::array::from_fn(|m| e.map(|e| e.star_ratings[m].clone()).unwrap_or_default()),
+        grades: e.map_or([9; 4], |e| e.grades),
+        played: e.is_some_and(|e| !e.unplayed), status: e.map_or(0, |e| e.ranked_status), mode,
+        circles: count(0), sliders: count(1), spinners: count(2), length_ms, bpm: bpm_range(&bm.timing_points, length_ms),
+        cs: dif("CircleSize", 5.0), ar: dif("ApproachRate", od), od, hp: dif("HPDrainRate", 5.0), path: path.to_path_buf(),
+    }).map(|mut d| { d.set_play_mode(0); d })
+}
+
 /// `scan` keeping the sets of `old` whose folders are not in `changed` (`None`: every folder is read again). `progress` gets each folder
 /// read, relative to Songs/ (stable's processing reports them to the import screen).
 pub fn rescan(inst: &Path, sort: &str, old: Vec<Vec<Diff>>, changed: Option<&[PathBuf]>, progress: &mut dyn FnMut(&str)) -> Vec<Vec<Diff>> {
@@ -98,38 +135,9 @@ pub fn rescan(inst: &Path, sort: &str, old: Vec<Vec<Diff>>, changed: Option<&[Pa
         progress(&d.file_name()?.to_string_lossy());
         let folder = d.file_name()?.to_string_lossy().to_lowercase();
         let mut v: Vec<Diff> = std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "osu")).filter_map(|path| {
-            let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(&path).ok()?));
             let e = entries.get(&(folder.clone(), path.file_name()?.to_string_lossy().to_lowercase())).copied();
-            let m = |k: &str| bm.metadata.get(k).cloned().unwrap_or_default();
-            let mode = bm.general.get("Mode").and_then(|s| s.parse().ok()).unwrap_or(0);
-            let set_id = e.map(|e| e.set_id).filter(|&s| s > 0).or_else(|| m("BeatmapSetID").parse().ok()).unwrap_or(-1);
-            let thumb = Some(inst.join("Data").join("bt").join(format!("{set_id}l.jpg"))).filter(|_| set_id > 0);
-            // the header pass's counts (holds count as sliders) and length (the last object's start, a spinner's / hold's end)
-            let count = |k: usize| bm.header_counts[k].max(0) as usize;
-            let length_ms = e.map(|e| e.total_time as f64).unwrap_or(bm.total_length.max(0) as f64);
-            let dif = |k: &str, d: f64| bm.difficulty.get(k).copied().unwrap_or(d);
-            let od = dif("OverallDifficulty", 5.0);
-            // "Artist - Title [Version]" (just the title without an artist)
-            let name = format!("{}{}", if m("Artist").is_empty() { m("Title") } else { format!("{} - {}", m("Artist"), m("Title")) },
-                if m("Version").is_empty() { String::new() } else { format!(" [{}]", m("Version")) });
-            let search = [name, m("Creator"), m("Tags"), m("Source"), m("ArtistUnicode"), m("TitleUnicode")].join("\n").to_lowercase();
-            let ids = [e.map_or_else(|| m("BeatmapID").parse().unwrap_or(0), |e| e.beatmap_id), set_id, e.map_or(0, |e| e.thread_id)];
-            let top = bm.timing_points.iter().filter(|t| t.uninherited).map(|t| t.beat_length).fold(5000.0, f64::min);
-            Some(Diff { search, ids, title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(), licence: String::new(), replied: false, offsets: e.map_or((0, 0), |e| (e.local_offset as i32, e.online_offset as i32)), mania_speed: e.map_or(0, |e| e.mania_scroll_speed),
-                md5: e.map(|e| e.md5.clone()).unwrap_or_default(), date: e.map_or(0, |e| e.last_modified), last_played: e.map_or(0, |e| e.last_played), osz2: e.is_some_and(|e| e.osz2),
-                top_bpm: if bm.timing_points.is_empty() || top == 0.0 { 0.0 } else { 60000.0 / top },
-                title: m("Title"), artist: m("Artist"), creator: m("Creator"), version: m("Version"),
-                title_unicode: m("TitleUnicode"), artist_unicode: m("ArtistUnicode"), source: m("Source"),
-                bg: bm.background.as_ref().map(|b| d.join(b)), thumb,
-                stars: None, mod_stars: vec![], grade: 9, app_mode: 0,
-                stars_by: std::array::from_fn(|m| e.and_then(|e| e.star_ratings[m].iter().find(|s| s.0 == 0).map(|s| s.1))),
-                mod_stars_by: std::array::from_fn(|m| e.map(|e| e.star_ratings[m].clone()).unwrap_or_default()),
-                grades: e.map_or([9; 4], |e| e.grades),
-                played: e.is_some_and(|e| !e.unplayed), status: e.map_or(0, |e| e.ranked_status), mode,
-                circles: count(0), sliders: count(1), spinners: count(2), length_ms, bpm: bpm_range(&bm.timing_points, length_ms),
-                cs: dif("CircleSize", 5.0), ar: dif("ApproachRate", od), od, hp: dif("HPDrainRate", 5.0), path,
-            })
-        }).map(|mut d: Diff| { d.set_play_mode(0); d }).collect();
+            read_diff(inst, &path, e)
+        }).collect();
         v.sort_by(|a, b| a.app_mode.cmp(&b.app_mode).then(a.stars.unwrap_or(0.0).total_cmp(&b.stars.unwrap_or(0.0))).then((a.circles + a.sliders + a.spinners).cmp(&(b.circles + b.sliders + b.spinners))));
         (!v.is_empty()).then_some(v)
     }).collect();
@@ -436,6 +444,10 @@ pub enum Action { None, Play, Back, /// the selected set changed: start its prev
     NotImplemented,
     /// the user panel was clicked: sign in, or the profile
     User,
+    /// the leaderboard's update icon was clicked: update the selected map (`update_started`)
+    UpdateMap,
+    /// the forum button was clicked: the selected map's web pages
+    Forum,
     /// a leaderboard row was clicked: show that score's ranking (`score`)
     Score(usize),
     /// a leaderboard row was right-clicked: its score management dialog
@@ -536,6 +548,10 @@ pub struct SongSelect {
     /// the avatars to download (`a.<server>/<id>`) for the caller, when each arrived (this screen's clock); when the rows were shown;
     /// the game clock minus this screen's (the session's requests are timed on it)
     pub avatar_requests: Vec<i32>, avatar_at: HashMap<i32, f64>, rows_at: f64, pub clock_offset: f64,
+    /// the update icon hovered (on, since, LimeGreen amount then); clicked at (the update is running)
+    icon_hover: (bool, f64, f32), update_at: Option<f64>,
+    /// the forum button: shown (fading 300 ms: on, since, alpha then), hovered, clicked at (its scale pops 1.1 → 1 over 50 ms)
+    forum_vis: (bool, f64, f32), forum_hov: bool, forum_click: f64,
     /// for the caller: a centre message to show (5000 ms), the collection whose menu a header right-click opened
     pub notice: Option<String>, pub collection_menu: Option<String>,
     /// last rebuild (the scroll is placed directly); `slide`: entry / grouping change, so the next layout starts its new panels off to the right
@@ -702,7 +718,7 @@ impl SongSelect {
         let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
             rank: "Local".into(), connected: false, supporter: false, friends: Default::default(), lb: Default::default(), score_request: None, files_matched: false, clock_offset: 0.0, avatar_at: HashMap::new(),
-            score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: 0.3, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatar_requests: vec![], rows_at: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: true, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
+            score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: 0.3, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatar_requests: vec![], rows_at: f64::NAN, icon_hover: (false, f64::MIN, 0.0), update_at: None, forum_vis: (false, f64::MIN, 0.0), forum_hov: false, forum_click: f64::MIN, notice: None, collection_menu: None, built: f64::NAN, slide: true, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
@@ -1411,6 +1427,19 @@ impl SongSelect {
         }
         chrome |= took || self.drop_press.is_some();
         self.user.pos.0 = if vw > 640.0 { 140.0 } else { 120.0 } + 57.6 + 48.0 * 4.0 + 4.0;
+        // the update icon (while it shows and no update runs): LimeGreen while hovered (200 ms), a click updates the map
+        let on_icon = self.status_icon.is_some_and(|(i, t)| i == 4 && self.update_at.is_none() && self.tex.lb_icons[4].as_ref().is_some_and(|sp| {
+            let (iw, ih) = (sp.img.w as f32 / sp.scale as f32 * 0.625, sp.img.h as f32 / sp.scale as f32 * 0.625);
+            (m.0 - 118.0).abs() < iw / 2.0 && (m.1 - Self::icon_y(t, now)).abs() < ih / 2.0
+        }));
+        if on_icon != self.icon_hover.0 { self.icon_hover = (on_icon, now, self.icon_green(now)) }
+        if on_icon && pressed & 1 != 0 && !took { action = Action::UpdateMap }
+        chrome |= on_icon;
+        // the forum button (centred at (214, 81), taking input while shown and not rolling)
+        let half = self.tex.forum.as_ref().map_or(0.0, |f| f.img.w as f32 / f.scale as f32 * 0.625 / 2.0);
+        self.forum_hov = self.forum_vis.0 && self.roll.is_none() && (m.0 - 214.0).abs() < half && (m.1 - 81.0).abs() < half;
+        if self.forum_hov && pressed & 1 != 0 && !took { self.forum_click = now; action = Action::Forum }
+        chrome |= self.forum_hov;
         let on_user = self.user.update(now, m, pressed & 3 != 0, &mut sounds);
         if on_user && pressed & 3 != 0 && !took { action = Action::User }
         chrome |= on_user;
@@ -1796,12 +1825,28 @@ impl SongSelect {
         // (the one going fades out over 200); the loading spinner (`beatmapimport-spinner`, white, at (118, 200), a turn per 1500 ms)
         // rolling: the forum button fades out over 300 ms
         let forum_gone = self.roll.as_ref().map_or(1.0, |o| 1.0 - ((now - o.t0) / 300.0).clamp(0.0, 1.0) as f32);
-        let icon_at = |t: f64| 170.0 + 30.0 * crate::skinned::ease_out(Self::icon_alpha(t, now));
+        // the update icon: White → LimeGreen while hovered, to 0.2 over 400 ms once clicked; its pulse (a copy at the final spot, depth
+        // above) shows 400 ms in, then each second grows ×1 → ×2 (shrinks ×2 → ×1 once clicked) while fading 1 → 0
+        let update_at = self.update_at;
+        let pulse = |cv: &mut Canvas, n: &Sp, shown: f64, a: f32| {
+            if now < shown + 400.0 || a <= 0.0 { return }
+            let p = crate::skinned::ease_out((((now - shown - 400.0) % 1000.0) / 1000.0) as f32);
+            put(cv, n, 118.0, 200.0, (0.5, 0.5), if update_at.is_some() { 2.0 - p } else { 1.0 + p }, WHITE, (1.0 - p) * a, r);
+        };
         if let Some((i, t)) = self.status_icon {
-            if let Some(n) = self.tex.lb_icons[i].clone() { put(&mut cv, &n, 118.0, icon_at(t), (0.5, 0.5), 1.0, WHITE, Self::icon_alpha(t, now) * fade500, r) }
+            if let Some(n) = self.tex.lb_icons[i].clone() {
+                let g = if i == 4 { self.icon_green(now) } else { 0.0 };
+                let rgb = [255.0 + (50.0 - 255.0) * g, 255.0 + (205.0 - 255.0) * g, 255.0 + (50.0 - 255.0) * g];
+                let clicked = update_at.map_or(1.0, |c| 1.0 - 0.8 * ((now - c) / 400.0).clamp(0.0, 1.0) as f32);
+                put(&mut cv, &n, 118.0, Self::icon_y(t, now), (0.5, 0.5), 1.0, rgb, Self::icon_alpha(t, now) * clicked * fade500, r);
+                if i == 4 { pulse(&mut cv, &n, t, fade500) }
+            }
         } else if let Some((i, shown, t, from)) = self.status_old {
-            let a = from * (1.0 - ((now - t) / 200.0).clamp(0.0, 1.0) as f32);
-            if let (Some(n), true) = (self.tex.lb_icons[i].clone(), a > 0.0) { put(&mut cv, &n, 118.0, icon_at(shown), (0.5, 0.5), 1.0, WHITE, a * fade500, r) }
+            let k = 1.0 - ((now - t) / 200.0).clamp(0.0, 1.0) as f32;
+            if let (Some(n), true) = (self.tex.lb_icons[i].clone(), k > 0.0) {
+                put(&mut cv, &n, 118.0, Self::icon_y(shown, now), (0.5, 0.5), 1.0, WHITE, from * k * fade500, r);
+                if i == 4 { pulse(&mut cv, &n, shown, k * fade500) }
+            }
         }
         self.draw_scores(&mut cv, now, fade500);
         let sa = self.spinner_alpha(now);
@@ -1856,9 +1901,12 @@ impl SongSelect {
             put(&mut cv, &b, rc[0], 480.0, (0.0, 1.0), 1.0, WHITE, 1.0, r);
             if let Some(o) = over { put(&mut cv, &o, rc[0], 480.0, (0.0, 1.0), 1.0, WHITE, self.over_alpha(i, now), r) }
         }
-        // forum button (`rank-forum`, Centre (214, 81)): fades in over 300 ms when the map has a beatmap id
-        if let (Some(fb), Some(d)) = (self.tex.forum.clone(), self.selected()) {
-            if d.ids[0] != 0 { put(&mut cv, &fb, 214.0, 81.0, (0.5, 0.5), 1.0, WHITE, ((now - self.lb_at) / 300.0).clamp(0.0, 1.0) as f32 * forum_gone, r) }
+        // forum button (`rank-forum`, Centre (214, 81)): fades in / out over 300 ms with each leaderboard showing, by the beatmap id;
+        // a click pops its scale 1.1 → 1 over 50 ms
+        // shortcut: stable crops it to its first 25 × 25 texels (the default one is that size), a bigger skin texture shows whole here
+        if let Some(fb) = self.tex.forum.clone() {
+            let pop = 1.0 + 0.1 * (1.0 - ((now - self.forum_click) / 50.0).clamp(0.0, 1.0) as f32);
+            put(&mut cv, &fb, 214.0, 81.0, (0.5, 0.5), pop, WHITE, self.forum_alpha(now) * forum_gone, r)
         }
         // the play mode's small icon on the Mode button (field 12, Centre (button x + 28.8, 35) from the bottom), ScaleTo 0 → 1 over 1000 ms OutElastic
         if let (Some(m), Some(b)) = (self.tex.mode_btn[self.play_mode.clamp(0, 3) as usize].clone(), rects.first()) {
@@ -2163,6 +2211,9 @@ impl SongSelect {
     fn show_scores(&mut self, now: f64, reply: bool) {
         if let Some((i, t)) = self.status_icon.take() { self.status_old = Some((i, t, now, Self::icon_alpha(t, now))) }
         self.set_spinner(false, now);
+        // the forum button shows for maps with a beatmap id
+        let forum = self.selected().is_some_and(|d| d.ids[0] != 0);
+        if forum != self.forum_vis.0 { self.forum_vis = (forum, now, self.forum_alpha(now)) }
         self.clear_scores(now);
         let Some(map) = self.lb_map() else { return };
         let online = self.online_display();
@@ -2192,7 +2243,7 @@ impl SongSelect {
         };
         (self.scores, self.score_info, self.online_rows) = (scores, info, self.rank != "Local");
         let n = self.scores.len();
-        if n == 0 { self.status_icon = Some((self.status_icon_for(&map), now)); return }
+        if n == 0 { (self.status_icon, self.update_at, self.icon_hover) = (Some((self.status_icon_for(&map), now)), None, (false, now, 0.0)); return }
         if online {
             // the personal best's grade becomes the map's in this mode (not from a Selected Mods leaderboard)
             if let Some(Some(pb)) = personal.as_ref().filter(|_| self.rank != "SelectedMod") {
@@ -2231,6 +2282,41 @@ impl SongSelect {
         let icon = match status { 0 => 1, 1 => 2, 2 => 3, _ => 0 };
         if board.is_some_and(|b| b.lazer_only) { 5 } else { icon }
     }
+
+    /// The update was started (its icon was clicked and confirmed): the icon fades to 0.2 over 400 ms and takes no more clicks, its pulse
+    /// shrinks instead of growing.
+    pub fn update_started(&mut self, now: f64) { self.update_at = Some(now); self.icon_hover = (false, now, self.icon_green(now)) }
+
+    /// An update's download ended; when it replaced the map at `path` (`fresh`: the file read again), that map takes the new file's
+    /// header, MD5 and no star ratings (they're calculated again), keeping what osu!.db knows of it, and collections follow the new
+    /// MD5 (returned: whether any changed). The selected map's leaderboard is asked for again.
+    pub fn update_finished(&mut self, now: f64, path: &Path, fresh: Option<Diff>) -> bool {
+        let mut moved = false;
+        let old = self.all.iter().flatten().find(|d| d.path == path).cloned();
+        if let (Some(mut n), Some(old)) = (fresh, old) {
+            n.md5 = std::fs::read(&n.path).map(|b| crate::bancho::md5_hex(&b)).unwrap_or_default();
+            (n.ids, n.offsets, n.grades, n.played, n.status, n.title_font, n.licence, n.mania_speed, n.last_played, n.replied, n.reread) =
+                (old.ids, old.offsets, old.grades, old.played, old.status, old.title_font.clone(), old.licence.clone(), old.mania_speed, old.last_played, old.replied, true);
+            (n.stars_by, n.mod_stars_by) = Default::default();
+            n.set_play_mode(self.play_mode);
+            for (_, list) in self.collections.iter_mut() {
+                if let Some(i) = list.iter().position(|m| *m == old.md5) { list.remove(i); list.push(n.md5.clone()); moved = true }
+            }
+            self.sets.iter_mut().chain(self.all.iter_mut()).flatten().filter(|d| d.path == path).for_each(|d| *d = n.clone());
+        }
+        self.update_at = None;
+        self.refresh_scores(now, true);
+        moved
+    }
+
+    /// the forum button's alpha (fades 300 ms)
+    fn forum_alpha(&self, now: f64) -> f32 { let (on, t, from) = self.forum_vis; from + (if on { 1.0 } else { 0.0 } - from) * ((now - t) / 300.0).clamp(0.0, 1.0) as f32 }
+
+    /// the update icon's LimeGreen amount (hover over 200 ms)
+    fn icon_green(&self, now: f64) -> f32 { let (on, t, from) = self.icon_hover; from + (if on { 1.0 } else { 0.0 } - from) * ((now - t) / 200.0).clamp(0.0, 1.0) as f32 }
+
+    /// a status icon's y `since` it showed: 170, moving 30 down over 400 ms
+    fn icon_y(since: f64, now: f64) -> f32 { 170.0 + 30.0 * crate::skinned::ease_out(Self::icon_alpha(since, now)) }
 
     /// a status icon's alpha `since` it showed: FadeIn 400
     fn icon_alpha(since: f64, now: f64) -> f32 { ((now - since) / 400.0).clamp(0.0, 1.0) as f32 }
@@ -2326,6 +2412,7 @@ impl SongSelect {
 
     /// The hovered row's tooltip (stable's `SongSelection_TooltipScore` / `_TooltipScoreMania`): date, counts, accuracy, mods.
     pub fn score_tooltip(&self) -> Option<String> {
+        if self.forum_hov { return Some(self.l("SongSelection_WebAccess")) }
         let s = self.score(self.score_hov.0?)?;
         let rs = crate::ranking::Score::from_saved(s);
         let mods = crate::modselect::format_mods(s.mods, self.selected().map_or(0, |d| d.mode), false);
@@ -3538,6 +3625,37 @@ mod tests {
         s.connected = false;
         s.show_scores(now, false);
         assert_eq!((s.rank.as_str(), s.scores.len(), s.personal.is_none(), s.status_icon.map(|i| i.0)), ("Local", 0, true, Some(0)));
+    }
+
+    /// The update icon: hovering and clicking asks for the update; once it finished the map reads its new file again (no ratings,
+    /// osu!.db's data kept) and collections follow its new MD5.
+    #[test]
+    fn update_icon_updates_the_map() {
+        let dir = std::env::temp_dir().join(format!("osm-update-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.osu");
+        std::fs::write(&path, "osu file format v14\n[Metadata]\nTitle:Old\n").unwrap();
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut d = read_diff(&dir, &path, None).unwrap();
+        (d.md5, d.grades, d.stars_by[0]) = ("old".into(), [3, 9, 9, 9], Some(4.0));
+        let mut s = SongSelect::new(vec![vec![d]], &skin, &b, 0).unwrap();
+        s.collections = vec![("c".into(), vec!["x".into(), "old".into()])];
+        let step = |s: &mut SongSelect, t: f64, btn: i32| s.update(t, (118.0 * 1.5, 200.0 * 1.5), btn, 0.0, &[], (1280, 720), false).1;
+        step(&mut s, 100.0, 0);
+        s.status_icon = Some((4, 100.0));
+        step(&mut s, 600.0, 0);
+        assert_eq!(step(&mut s, 616.0, 1), Action::UpdateMap);
+        s.update_started(620.0);
+        step(&mut s, 640.0, 0);
+        assert_ne!(step(&mut s, 656.0, 1), Action::UpdateMap);
+        std::fs::write(&path, "osu file format v14\n[Metadata]\nTitle:New\n").unwrap();
+        assert!(s.update_finished(700.0, &path, read_diff(&dir, &path, None)));
+        let d = s.selected().unwrap();
+        assert_eq!((d.title.as_str(), d.grades[0], d.stars_by[0], d.reread), ("New", 3, None, true));
+        assert_eq!(s.collections[0].1, vec!["x".to_string(), d.md5.clone()]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A reply's online offset replaces the map's; when it changes while you have your own offset, yours is reset and that's said.
