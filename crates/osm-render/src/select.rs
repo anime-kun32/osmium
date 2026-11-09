@@ -531,7 +531,7 @@ pub struct SongSelect {
     /// (texture, since) and the one fading out (texture, since, alpha then)
     pub connected: bool, pub supporter: bool, pub friends: std::collections::HashSet<i32>,
     pub lb: crate::leaderboard::Session, pub score_request: Option<(u64, String)>, pub files_matched: bool,
-    score_info: Vec<(i32, i32)>, online_rows: bool, personal: Option<(Option<crate::leaderboard::Entry>, f64)>,
+    score_info: Vec<(i32, i32)>, score_replays: Vec<bool>, online_rows: bool, personal: Option<(Option<crate::leaderboard::Entry>, f64)>,
     personal_old: Option<(Option<crate::leaderboard::Entry>, f64, f64)>, pb_total: i32, pb_bg: f32, spinner: (bool, f64, f32), status_icon: Option<(usize, f64)>, status_old: Option<(usize, f64, f64, f32)>,
     /// the avatars to download (`a.<server>/<id>`) for the caller, when each arrived (this screen's clock); when the rows were shown;
     /// the game clock minus this screen's (the session's requests are timed on it)
@@ -702,7 +702,7 @@ impl SongSelect {
         let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
             rank: "Local".into(), connected: false, supporter: false, friends: Default::default(), lb: Default::default(), score_request: None, files_matched: false, clock_offset: 0.0, avatar_at: HashMap::new(),
-            score_info: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: 0.3, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatar_requests: vec![], rows_at: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: true, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
+            score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: 0.3, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatar_requests: vec![], rows_at: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: true, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
@@ -2182,6 +2182,7 @@ impl SongSelect {
                 for (k, e) in rows.iter_mut().enumerate() { e.rank = k as i32 + 1 }
             }
             (personal, self.pb_total) = (Some(board.personal), board.total);
+            self.score_replays = rows.iter().map(|e| e.has_replay).collect();
             rows.into_iter().map(|e| (e.score, (e.user_id, e.rank))).unzip()
         } else {
             let db = (!self.inst.as_os_str().is_empty()).then(|| std::fs::read(self.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok())).flatten();
@@ -2213,7 +2214,7 @@ impl SongSelect {
 
     /// stable's `ClearScores`: the rows go at once, the personal best section fades out over 500 ms.
     fn clear_scores(&mut self, now: f64) {
-        (self.scores, self.score_info) = (vec![], vec![]);
+        (self.scores, self.score_info, self.score_replays) = (vec![], vec![], vec![]);
         self.score_scroll = crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 };
         (self.score_hov, self.score_press) = ((None, f64::MIN), None);
         if let Some((p, t)) = self.personal.take() { self.personal_old = Some((p, t, now)) }
@@ -2315,6 +2316,12 @@ impl SongSelect {
     /// The score shown in leaderboard row `k`.
     pub fn score(&self, k: usize) -> Option<&osm_db::Score> {
         if k == PERSONAL_BEST { self.personal.as_ref().and_then(|p| p.0.as_ref()).map(|e| &e.score) } else { self.scores.get(k) }
+    }
+
+    /// An online score's (online id, whether the server has its replay); None for a local one.
+    pub fn score_online(&self, k: usize) -> Option<(i64, bool)> {
+        if k == PERSONAL_BEST { return self.personal.as_ref()?.0.as_ref().map(|e| (e.score.online_id, e.has_replay)) }
+        self.online_rows.then(|| Some((self.scores.get(k)?.online_id, *self.score_replays.get(k)?))).flatten()
     }
 
     /// The hovered row's tooltip (stable's `SongSelection_TooltipScore` / `_TooltipScoreMania`): date, counts, accuracy, mods.

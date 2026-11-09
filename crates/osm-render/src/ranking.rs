@@ -145,7 +145,9 @@ pub fn mod_slots(mods: i32) -> Vec<&'static str> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Action { None, Retry, Replay, Back }
+pub enum Action { None, Retry, Replay, Back,
+    /// an online score's Replay: its replay is to be downloaded (`replay_loading`, then `replay_unavailable` or leaving with Replay)
+    FetchReplay }
 
 /// A count item: sprite (origin, scale from → to, depth, transform start) and its "{n}x" text (at, start).
 struct Item { sp: Option<Sp>, pos: (f32, f32), origin: (f32, f32), scale: (f32, f32), depth: f32, at: f64, text: Option<(String, (f32, f32), f64)> }
@@ -154,6 +156,9 @@ pub struct Ranking {
     s: Score,
     /// showing a watched replay's result: no Retry
     replay_view: bool,
+    /// an online score (its replay is downloaded); the download running; the Replay button gone (since); the scrolling sprites'
+    /// blackness (now, target, last step)
+    pub online_replay: bool, loading: bool, replay_gone: Option<f64>, black: (f32, f32, f64),
     panel: Option<Sp>, graph: Option<Sp>, title_sp: Option<Sp>, overlay: Option<Sp>, grade: Option<Sp>, retry: Option<Sp>, replay: Option<Sp>,
     mods: Vec<Option<Sp>>, glyphs: Vec<(char, Sp)>,
     items: Vec<Item>,
@@ -263,7 +268,7 @@ impl Ranking {
             guest: l("RankingDialog_GuestPlayerName"), name: dt.name.to_string(), save_label: l("RankingDialog_SaveReplay"), rating: l("RankingDialog_CheckingMapRating"),
             online: "Online Ranking".into(), save: false, hov: (false, f64::MIN), vis: (true, f64::MIN, 1.0),
         });
-        Self { replay_view, panel: get("ranking-panel"), graph: get("ranking-graph"), title_sp: get("ranking-title"), overlay: get("ranking-background-overlay"),
+        Self { replay_view, online_replay: false, loading: false, replay_gone: None, black: (0.0, -1.0, f64::NAN), panel: get("ranking-panel"), graph: get("ranking-graph"), title_sp: get("ranking-title"), overlay: get("ranking-background-overlay"),
             grade: get(&format!("ranking-{}", s.grade())),
             // Old skins take `ranking-retry` / `ranking-replay` from anywhere; new-style ones only a skin-folder
             // `ranking-retry` (no replay one), else the pause buttons stand in
@@ -302,8 +307,16 @@ impl Ranking {
 
     fn button_alpha(&self, i: usize, now: f64) -> f32 {
         let (h, t, from) = self.hover[i];
-        if h { from + (1.0 - from) * prog(now, t, 200.0) } else { from + (0.7 - from) * prog(now, t, 200.0) }
+        let a = if h { from + (1.0 - from) * prog(now, t, 200.0) } else { from + (0.7 - from) * prog(now, t, 200.0) };
+        // the Replay button of a score without replay data fades out over 100 ms
+        a * self.replay_gone.filter(|_| i == 1).map_or(1.0, |g| 1.0 - prog(now, g, 100.0))
     }
+
+    /// An online replay download starts (the scrolling sprites go half black, stable's 0.018 a frame) or ends.
+    pub fn replay_loading(&mut self, on: bool) { self.loading = on; self.black.1 = if on { 0.5 } else { 0.0 } }
+
+    /// The download brought no replay data: the Replay button fades out and takes no more clicks; the sprites brighten again.
+    pub fn replay_unavailable(&mut self, now: f64) { self.replay_loading(false); self.replay_gone = Some(now) }
 
     /// One frame. `mouse` in window px, `buttons` held mouse buttons, `wheel` notches (+ = up), `keys`: '\n' (Enter / Space), '\x1b' (Esc).
     /// `taken`: another layer has the mouse; `wheel_taken`: the wheel. Sounds to play, and what to do next.
@@ -375,7 +388,7 @@ impl Ranking {
         for (i, y) in self.buttons() {
             let Some(sp) = self.button_sp(i) else { continue };
             let (bw, bh) = (sp.img.w as f32 / sp.scale as f32 * 0.625, sp.img.h as f32 / sp.scale as f32 * 0.625);
-            let hov = !taken && m.0 >= vw - bw && m.0 < vw && (m.1 + sy - y).abs() < bh / 2.0;
+            let hov = !taken && !(i == 1 && self.replay_gone.is_some()) && m.0 >= vw - bw && m.0 < vw && (m.1 + sy - y).abs() < bh / 2.0;
             if hov != self.hover[i].0 { self.hover[i] = (hov, now, self.button_alpha(i, now)) }
             if hov { hit = Some(i) }
         }
@@ -387,7 +400,9 @@ impl Ranking {
         }
         if press {
             match hit {
-                Some(0) => { self.try_skip(now); sounds.push("menuhit"); return (sounds, Action::Retry) }
+                // (neither while a replay downloads)
+                Some(0) => { self.try_skip(now); if !self.loading { sounds.push("menuhit"); return (sounds, Action::Retry) } }
+                Some(_) if self.online_replay => if !self.loading && self.try_skip(now) { return (sounds, Action::FetchReplay) },
                 Some(_) => if self.try_skip(now) { sounds.push("menuhit"); return (sounds, Action::Replay) }
                 None => { self.try_skip(now); }
             }
@@ -592,6 +607,13 @@ impl Ranking {
             let rgb = if self.bar_hov { YELLOW_GREEN } else { [255.0; 3] };
             out.push((1.1, Cmd::Tris { pts: vec![((vw - 8.0) * r, by * r), ((vw - 2.0) * r, by * r), ((vw - 2.0) * r, (by + THUMB) * r), ((vw - 8.0) * r, by * r), ((vw - 2.0) * r, (by + THUMB) * r), ((vw - 8.0) * r, (by + THUMB) * r)], rgb, alpha: ba, additive: false }));
         }
+        // the manager's blackness: every colour towards black, 0.018 a 60 Hz frame towards its target
+        let (b, target, last) = &mut self.black;
+        let step = if last.is_nan() { 0.0 } else { 0.018 * ((now - *last) / (1000.0 / 60.0)) as f32 };
+        *last = now;
+        if *target >= 0.0 { *b = if *target > *b { (*b + step).min(*target) } else { (*b - step).max(*target) } }
+        let k = 1.0 - *b;
+        if k < 1.0 { for c in &mut out[..] { darken(&mut c.1, k) } }
         out.sort_by(|a, b| a.0.total_cmp(&b.0));
         cv.cmds.extend(out.into_iter().map(|c| c.1));
         // the last manager: back button, Online Ranking button, then the white flash (removed by a skip)
@@ -605,6 +627,15 @@ impl Ranking {
 }
 
 /// Moves a draw command `dy` px down.
+/// A command's colour × `k` (a sprite manager's blackness, its shade black).
+fn darken(c: &mut Cmd, k: f32) {
+    match c {
+        Cmd::Sprite { tint, .. } | Cmd::Video { tint, .. } | Cmd::Body { tint, .. } => for v in tint { *v *= k },
+        Cmd::Tris { rgb, .. } => for v in rgb { *v *= k },
+        Cmd::Bloom { .. } | Cmd::Clip(_) => {}
+    }
+}
+
 fn shift(c: &mut Cmd, dy: f32) {
     match c {
         Cmd::Sprite { cy, .. } | Cmd::Video { cy, .. } => *cy += dy,
@@ -760,9 +791,23 @@ mod tests {
         assert!(s.contains('/') && (s.ends_with(" AM") || s.ends_with(" PM")), "{s}");
     }
 
+    /// An online replay download: the sprites go half black (0.018 a frame); no data → the Replay button fades out over 100 ms and they
+    /// brighten again.
+    #[test]
+    fn online_replay_loading_and_unavailable() {
+        let mut r = bare(0.0);
+        r.replay_loading(true);
+        for i in 0..=40 { r.draw(i as f64 * 1000.0 / 60.0, (64, 48)); }
+        assert!((r.black.0 - 0.5).abs() < 1e-4, "{}", r.black.0);
+        r.replay_unavailable(1000.0);
+        assert!(!r.loading && r.button_alpha(1, 1050.0) > 0.0 && r.button_alpha(1, 1100.0) == 0.0);
+        for i in 0..=40 { r.draw(1000.0 + i as f64 * 1000.0 / 60.0, (64, 48)); }
+        assert_eq!(r.black.0, 0.0);
+    }
+
     fn bare(now: f64) -> Ranking {
         let s = Score { n300: 10, score: 1234, ..Default::default() };
-        Ranking { replay_view: false, panel: None, graph: None, title_sp: None, overlay: None, grade: None, retry: None, replay: None, mods: vec![], glyphs: vec![], items: vec![],
+        Ranking { replay_view: false, online_replay: false, loading: false, replay_gone: None, black: (0.0, -1.0, f64::NAN), panel: None, graph: None, title_sp: None, overlay: None, grade: None, retry: None, replay: None, mods: vec![], glyphs: vec![], items: vec![],
             fonts: [None, None], text: HashMap::new(), created: now, t0: now + 300.0, grade_at: now + 2700.0, skipped: false, digits_t0: now + 300.0, hover: [(false, f64::MIN, 0.7); 2],
             back: crate::back::BackButton::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[], true), beat: None, prev_buttons: 0, bg: None, dark: (0.5, f64::NAN), segs: vec![], s,
             scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 420.0 }, last_t: now, dialog: None,

@@ -2850,7 +2850,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
             if let Some(k) = score_view.take() {
                 let (sc, path, offs) = (sel.score(k).cloned(), sel.selected().map(|d| d.path.clone()), sel.selected().map_or(0, |d| d.offsets.0 + d.offsets.1));
                 if let (Some(sc), Some(path)) = (sc, path) {
-                    if let Some(w) = saved_ranking(win, ctx, &sc, &path, engine.as_ref(), offs) { *ctx.watch_replay.borrow_mut() = Some(w); watched = true; break Some(path) }
+                    if let Some(w) = saved_ranking(win, ctx, &sc, sel.score_online(k), &path, engine.as_ref(), offs) { *ctx.watch_replay.borrow_mut() = Some(w); watched = true; break Some(path) }
                 }
                 ctx.reimport.set(true);
                 break None;
@@ -4480,7 +4480,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     let s_title = s.title.clone();
     let rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, replaying, !j.inputs.is_empty(), bg, dark, ranking::DialogText { local_rank, name: &name, loc: &loc });
     let export = |h: f32| match &local { Some(p) => ctx.export_replay(p, &s_title, h), None => ctx.not_implemented(h) };
-    let (act, rk) = ranking_screen(win, ctx, bm, rk, replaying, applause, local_online, Some(music), &export, false);
+    let (act, rk, _) = ranking_screen(win, ctx, bm, rk, replaying, applause, local_online, Some(music), &export, false, None);
     // leaving closes the ranking dialog, which keeps the score (stable's `RankingDialog.Close`): under the name in its box, exported
     // too when "Save replay" is ticked
     if let (Some(mut p), Some((name, save))) = (local.clone(), rk.dialog_choice()) {
@@ -4494,13 +4494,15 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
 
 /// A leaderboard score's ranking (stable: the score as the replay to show, then Rank): its result, Replay when its replay file is
 /// there (then the replay's frames, mods and seed to watch are returned), F2 exports that file.
-fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, map_path: &Path, music: Option<&osm_audio::Engine>, local_online: i32) -> Option<(Vec<Input>, i32, i32, String, i32)> {
+/// `online`: an online leaderboard score's (online id, the server has its replay): its replay is downloaded when asked for.
+#[allow(clippy::too_many_arguments)]
+fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, online: Option<(i64, bool)>, map_path: &Path, music: Option<&osm_audio::Engine>, local_online: i32) -> Option<(Vec<Input>, i32, i32, String, i32)> {
     use osm_render::ranking::{self, Action, Ranking, Score};
     close_options(ctx);
     let bytes = std::fs::read(map_path).ok()?;
     let bm = osm_beatmap::parse(&osm_beatmap::decode(&bytes));
     let rp = scores::replay_path(ctx.inst, &sc.beatmap_md5, sc.timestamp_ticks);
-    let osr = std::fs::read(&rp).ok().and_then(|b| osm_db::parse_osr(&b).ok());
+    let osr = std::fs::read(&rp).ok().filter(|_| online.is_none()).and_then(|b| osm_db::parse_osr(&b).ok());
     let mut s = Score::from_saved(osr.as_ref().map_or(sc, |r| &r.score));
     let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str()).to_string();
     s.title = osm_render::replay_overlay::display_title(&m("Artist"), &m("Title"), &m("Version"), &map_path.file_name().unwrap_or_default().to_string_lossy());
@@ -4511,10 +4513,14 @@ fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, map_path: &Pat
     let bg = bm.background.as_ref().and_then(|f| std::fs::read(map_path.parent()?.join(f)).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(Arc::new);
     let loc = ctx.opts.borrow().strings().clone();
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
-    let rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, true, osr.as_ref().is_some_and(|r| !r.frames.is_empty()), bg, dark, ranking::DialogText { local_rank: -1, name: "", loc: &loc });
+    let has_replay = online.map_or(osr.as_ref().is_some_and(|r| !r.frames.is_empty()), |o| o.1);
+    let mut rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, true, has_replay, bg, dark, ranking::DialogText { local_rank: -1, name: "", loc: &loc });
+    rk.online_replay = online.is_some();
     let export = |h: f32| ctx.export_saved(&rp, sc, &title, h);
-    let (act, _) = ranking_screen(win, ctx, &bm, rk, true, false, local_online, music, &export, true);
-    let r = osr.filter(|_| act == Action::Replay)?;
+    let (act, _, fetched) = ranking_screen(win, ctx, &bm, rk, true, false, local_online, music, &export, true, online.map(|o| (o.0, sc.mode)));
+    // an online score's replay: the downloaded frames with the score (stable's online scores carry the game's version)
+    let r = match fetched { Some((frames, seed)) => osm_db::Replay { score: osm_db::Score { version: osm_assets::game_build(), ..sc.clone() }, frames, seed }, None => osr? };
+    if act != Action::Replay { return None }
     // a mania frame's x is the key value: back to held columns (the skin's special column on the right shifts them)
     let stage = (r.score.mode == 3).then(|| {
         let keys = osm_beatmap::mania::keys(&bm, r.score.mods);
@@ -4532,8 +4538,9 @@ fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, map_path: &Pat
 /// The ranking screen's loop for `rk` until it is left: the applause (or the animations skipped for a watched replay), the music's
 /// beat for the back button (`music`: the track playing on, if any), F2 = `export`. Returns how it was left, and the screen.
 #[allow(clippy::too_many_arguments)]
-/// `from_select`: opened over song select (which holds the library), so imports and dropped files wait until it is back.
-fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, mut rk: osm_render::ranking::Ranking, replaying: bool, applause: bool, local_online: i32, music: Option<&osm_audio::Engine>, export: &dyn Fn(f32), from_select: bool) -> (osm_render::ranking::Action, osm_render::ranking::Ranking) {
+/// `from_select`: opened over song select (which holds the library), so imports and dropped files wait until it is back. `online`: an
+/// online score's (online id, mode): its Replay downloads the replay (`osu-getreplay.php`), returned with the seed when it has frames.
+fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, mut rk: osm_render::ranking::Ranking, replaying: bool, applause: bool, local_online: i32, music: Option<&osm_audio::Engine>, export: &dyn Fn(f32), from_select: bool, online: Option<(i64, u8)>) -> (osm_render::ranking::Action, osm_render::ranking::Ranking, Option<(Vec<osm_db::Frame>, i32)>) {
     use osm_render::ranking::Action;
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     // its sounds stop when the screen goes (applause + every sample)
@@ -4543,6 +4550,9 @@ fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, mut rk
     ctx.fade_in();
     ctx.music_cap.set(50.0);
     let (mut hist, mut leaving): (Vec<Input>, Option<Action>) = (vec![], None);
+    // an online replay: its download (the result comes back on the channel) and the frames once they arrived
+    let (dl_tx, dl_rx) = std::sync::mpsc::channel::<Option<Vec<u8>>>();
+    let mut fetched: Option<(Vec<osm_db::Frame>, i32)> = None;
     let act = loop {
         win.update();
         // closing the window leaves to song select (Rank case), whatever the screen was leaving to
@@ -4575,7 +4585,32 @@ fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, mut rk
             // the hover sound goes through stable's 50 ms UI throttle
             // the leaving sound ("menuback"/"menuhit") goes on the engine that outlives screens: `sfx` stops when this screen goes
             for n in sounds { if a != Action::None { let (n, pan) = ctx.ui_voice(n); if let Some(s) = ctx.bank.named(n) { ctx.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan }]) } } else if n != "click-short" || ctx.ui_sound() { play(n) } }
-            if a != Action::None { leaving = Some(a); ctx.fade_out(false) }
+            if a == Action::FetchReplay {
+                // stable's online replay load: "Downloading replay data..." (centre, 10 s), the screen half black until it's back
+                if let Some((id, mode)) = online {
+                    ctx.notice.borrow_mut().show("Downloading replay data...", 10000.0, now, h as f32);
+                    rk.replay_loading(true);
+                    let (user, pw) = { let o = ctx.opts.borrow(); (o.cfg.str("Username").unwrap_or("").to_string(), o.password.clone().unwrap_or_default()) };
+                    let url = format!("{}/web/osu-getreplay.php?c={id}&m={mode}&u={user}&h={pw}", osm_render::bancho::web("osu"));
+                    let tx = dl_tx.clone();
+                    std::thread::spawn(move || { let _ = tx.send(http_get(&url)); });
+                }
+            } else if a != Action::None { leaving = Some(a); ctx.fade_out(false) }
+        }
+        // the download's result: frames → watched ("menuhit"); none → "Replay data is not available for this play!" (2 s), the button goes
+        if let Ok(body) = dl_rx.try_recv() {
+            match body.and_then(|b| osm_db::parse_replay_data(&b).ok()).filter(|f| !f.0.is_empty()) {
+                Some(f) if leaving.is_none() => {
+                    ctx.notice.borrow_mut().clear(now);
+                    let (n, pan) = ctx.ui_voice("menuhit");
+                    if let Some(s) = ctx.bank.named(n) { ctx.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan }]) }
+                    fetched = Some(f);
+                    leaving = Some(Action::Replay);
+                    ctx.fade_out(false);
+                }
+                Some(_) => {}
+                None => { ctx.notice.borrow_mut().show("Replay data is not available for this play!", 2000.0, now, h as f32); rk.replay_unavailable(now) }
+            }
         }
         if ctx.faded() { break leaving.unwrap_or(Action::Back) }
         ctx.music_level(music);
@@ -4588,7 +4623,7 @@ fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, mut rk
         ctx.limit(win);
     };
     ctx.music_cap.set(100.0);
-    (act, rk)
+    (act, rk, fetched)
 }
 
 #[cfg(test)]
