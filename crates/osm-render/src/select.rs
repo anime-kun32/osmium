@@ -1375,7 +1375,9 @@ impl SongSelect {
         // (each load forces Local Ranking offline)
         if self.roll.is_none() && (self.sel != self.lb_for || self.lb_at.is_nan()) { (self.lb_for, self.lb_at, self.rank) = (self.sel, now, "Local".into()); self.load_scores(now) }
         if self.roll.is_some() { self.scores.clear() }
-        self.score_input(now, dt as f32, m, buttons, pressed, released, wheel, taken, &mut sounds, &mut action);
+        // the ranking list opens over the leaderboard: rows under an option aren't hovered, and a press the lists took isn't the leaderboard's
+        let lb_m = if opt.is_some() { (1e9, 1e9) } else { m };
+        self.score_input(now, dt as f32, lb_m, buttons, pressed, released, wheel, taken || took, &mut sounds, &mut action);
         // a press on a score row or the list's thumb is the list's, not the carousel's
         chrome |= self.score_hov.0.is_some() || self.score_bar_hov || self.score_pan.is_some();
         if pressed & 3 != 0 && !took {
@@ -2844,6 +2846,15 @@ mod tests {
         step(&mut s, at, 1);
         step(&mut s, (at.0, at.1 + 20.0), 1);
         assert_eq!(step(&mut s, (at.0, at.1 + 20.0), 0).1, Action::None);
+        // the ranking list's option over row 0 (Country) takes the click; the row under it isn't hovered or clicked
+        step(&mut s, (50.0 * 1.5, 80.0 * 1.5), 1);
+        step(&mut s, (50.0 * 1.5, 80.0 * 1.5), 0);
+        for _ in 0..30 { step(&mut s, (900.0, 10.0), 0); }
+        step(&mut s, at, 0);
+        assert_eq!((s.drop_hov, s.score_hov.0), (Some(1), None));
+        step(&mut s, at, 1);
+        assert_eq!(step(&mut s, at, 0).1, Action::None);
+        assert_eq!((s.rank.as_str(), s.drop.is_none()), ("Top", true));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
