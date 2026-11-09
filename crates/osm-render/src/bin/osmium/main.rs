@@ -4149,6 +4149,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     // "Artist - Title [Version]"
     s.title = format!("{}{}", if artist.is_empty() { title } else { format!("{artist} - {title}") }, if version.is_empty() { String::new() } else { format!(" [{version}]") });
     s.creator = m("Creator");
+    s.pp = std::fs::read(map_path).ok().and_then(|b| s.performance(&b));
     let o = ctx.opts.borrow();
     // the cfg Username (the signed-in user's), else "Guest"; a watched replay's own player
     s.player = player.filter(|p| !p.is_empty()).map(str::to_string).unwrap_or_else(|| o.cfg.str("Username").filter(|u| !u.trim().is_empty()).unwrap_or("Guest").to_string());
@@ -4201,13 +4202,15 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
 fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, map_path: &Path, music: Option<&osm_audio::Engine>, local_online: i32) -> Option<(Vec<Input>, i32, i32, String, i32)> {
     use osm_render::ranking::{self, Action, Ranking, Score};
     close_options(ctx);
-    let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(map_path).ok()?));
+    let bytes = std::fs::read(map_path).ok()?;
+    let bm = osm_beatmap::parse(&osm_beatmap::decode(&bytes));
     let rp = scores::replay_path(ctx.inst, &sc.beatmap_md5, sc.timestamp_ticks);
     let osr = std::fs::read(&rp).ok().and_then(|b| osm_db::parse_osr(&b).ok());
     let mut s = Score::from_saved(osr.as_ref().map_or(sc, |r| &r.score));
     let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str()).to_string();
     s.title = osm_render::replay_overlay::display_title(&m("Artist"), &m("Title"), &m("Version"), &map_path.file_name().unwrap_or_default().to_string_lossy());
     s.creator = m("Creator");
+    s.pp = s.performance(&bytes);
     let title = s.title.clone();
     let dark = { let o = ctx.opts.borrow(); let level = o.cfg.num("DimLevel", 80.0).clamp(0.0, 100.0); (if o.cfg.bool("IHateHavingFun", false) { level } else { (level - 30.0).max(0.0) } / 100.0) as f32 };
     let bg = bm.background.as_ref().and_then(|f| std::fs::read(map_path.parent()?.join(f)).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(Arc::new);

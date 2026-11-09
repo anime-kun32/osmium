@@ -31,6 +31,7 @@
 //!   score on local rankings!" 22 Centre (vw − 410, 20) (255,203,33) fading in 400, logged out: "Guest player name:" 12 (vw − 520, 40) + the
 //!   name box (vw − 420, 40), "Save replay to Replays folder" checkbox (0.7) at (vw − 160, 10), "Checking map rating..." 16 Centre (vw/2, 355),
 //!   10 `star3` Centre (vw/2 − 144 + 32i, 380) black α 50; the rest fades in 300 when shown (at once).
+//! - Added (not stable): the play's pp (rosu-pp) "{pp}pp" 24 Centre (80, 425), left of the HP graph, fading in over 400 ms with the grade.
 //! Not ported: online ranking results / map rating (need a login), drag-scrolling, the name box's editing, the hit-error / unstable-rate tooltip on the graph, taiko / catch / mania layouts.
 use crate::draw::{Canvas, Cmd};
 use crate::skinned::{ease_out, Sp};
@@ -51,6 +52,8 @@ pub struct Score {
     pub hp: Vec<(f32, f32)>,
     /// "Artist - Title [Version]", mapper, player, date shown
     pub title: String, pub creator: String, pub player: String, pub date: String,
+    /// local pp (rosu-pp; stable shows none offline)
+    pub pp: Option<f64>,
 }
 
 impl Score {
@@ -95,6 +98,15 @@ impl Score {
             return (osm_beatmap::mania::judge::accuracy(&e, self.v2) / 100.0) as f32;
         }
         (50 * self.n50 + 100 * self.n100 + 300 * self.n300) as f32 / (300 * (self.n300 + self.n100 + self.n50 + self.miss)) as f32
+    }
+
+    /// This play's pp on the `.osu` file `bytes`.
+    pub fn performance(&self, bytes: &[u8]) -> Option<f64> {
+        let u = |v: i32| v.max(0) as u32;
+        let h = osm_beatmap::pp::Hits { n300: u(self.n300), n100: u(self.n100), n50: u(self.n50), geki: u(self.geki), katu: u(self.katu), miss: u(self.miss), max_combo: u(self.max_combo) };
+        // ScoreV2's total isn't the classic score rosu-pp estimates slider breaks from
+        let classic = (self.mods & crate::modselect::SCORE_V2 == 0).then_some(self.score);
+        osm_beatmap::pp::performance(bytes, if self.mania { 3 } else { 0 }, self.mods, h, classic)
     }
 
     /// The grade of a passed play.
@@ -539,6 +551,11 @@ impl Ranking {
                 let a = if self.skipped || now >= self.grade_at + 1000.0 { 1.0 - q } else { 0.0 };
                 out.push((0.91, sprite(g, (120.0, 200.0), true, (0.5, 0.5), 1.0 + 0.05 * q, 0.0, [255.0; 3], a, true)));
             }
+        }
+        // local pp (not in stable) in the free space left of the HP graph, fading in with the grade
+        if let Some(pp) = self.s.pp {
+            let a = self.tf(now, self.grade_at, 400.0);
+            self.text_at(&mut out, 0.85, &format!("{pp:.0}pp"), 24.0, (80.0, 425.0), (0.5, 0.5), [255.0; 3], a, h as f32);
         }
         for (i, m) in self.mods.iter().enumerate() {
             let Some(m) = m else { continue };

@@ -5,6 +5,7 @@ pub mod judge;
 mod loader;
 pub mod mania;
 pub mod net_sort;
+pub mod pp;
 pub use loader::decode;
 pub mod random;
 pub mod score;
