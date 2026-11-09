@@ -99,7 +99,9 @@ mod tests {
         let landed: Vec<_> = s.flakes.iter().filter(|f| f.landed.is_some()).cloned().collect();
         assert!(!landed.is_empty());
         s.update(&input(false), 32.0, 40000.0);
-        for f in s.flakes.iter().filter(|f| f.landed.is_some()).take(landed.len()) { assert!(landed.iter().any(|l| l.x == f.x && l.y == f.y)) }
+        // each of them is still where it landed (looked up by landing time and place: a flake landing in this update can sit before them
+        // in the list, so their order says nothing)
+        for l in &landed { assert!(s.flakes.iter().any(|f| f.landed == l.landed && f.x == l.x && f.y == l.y), "{l:?} moved") }
         // a minute later they are gone (only flakes landing in that very update are left)
         s.update(&input(false), 32.0, 200000.0);
         assert!(s.flakes.iter().all(|f| f.landed.is_none_or(|t| t == 200000.0)));
