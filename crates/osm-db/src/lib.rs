@@ -146,7 +146,12 @@ pub fn parse_osu_db(b: &[u8]) -> R<OsuDb> {
 
 /// What `patch_osu_db` writes into a kept entry: its unplayed flag, mania scroll speed, grades (osu!, catch, taiko, mania) and star
 /// ratings (osu!, taiko, catch, mania).
-pub struct EntryPatch { pub unplayed: bool, pub mania_scroll_speed: u8, pub grades: [u8; 4], pub star_ratings: [Vec<(i32, f64)>; 4] }
+pub struct EntryPatch { pub unplayed: bool, pub mania_scroll_speed: u8, pub grades: [u8; 4], pub star_ratings: [Vec<(i32, f64)>; 4], pub online: Option<OnlineInfo> }
+
+/// What an online leaderboard reply changes in an entry: ranked status, beatmap and set ids, local offset (reset when the online one
+/// changes), online offset and display title string. A changed entry is written whole.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OnlineInfo { pub ranked_status: u8, pub beatmap_id: i32, pub set_id: i32, pub local_offset: i16, pub online_offset: i16, pub title_font: String }
 
 /// One entry of the database `patch_osu_db` writes, in order.
 pub enum Entry<'a> {
@@ -180,6 +185,14 @@ pub fn patch_osu_db(b: &[u8], db: &OsuDb, entries: &[Entry], folder_count: i32) 
     let mut n = 0i32;
     for entry in entries {
         match entry {
+            Entry::Kept(e, p) if current && p.online.as_ref().is_some_and(|o| *o != OnlineInfo { ranked_status: e.ranked_status, beatmap_id: e.beatmap_id,
+                set_id: e.set_id, local_offset: e.local_offset, online_offset: e.online_offset, title_font: e.title_font.clone() }) => {
+                let o = p.online.clone().unwrap_or_default();
+                let mut e = (*e).clone();
+                (e.unplayed, e.mania_scroll_speed, e.grades, e.star_ratings) = (p.unplayed, p.mania_scroll_speed, p.grades, p.star_ratings.clone());
+                (e.ranked_status, e.beatmap_id, e.set_id, e.local_offset, e.online_offset, e.title_font) = (o.ranked_status, o.beatmap_id, o.set_id, o.local_offset, o.online_offset, o.title_font);
+                write_entry(&mut out, &e);
+            }
             Entry::Kept(e, p) => {
                 if current {
                     out.extend(&b[e.at.start..e.at.stars.0]);
@@ -552,6 +565,22 @@ mod tests {
 
     // test data uses version 99999999: any number past the format thresholds, not a game build
     fn s(x: &str) -> Vec<u8> { let mut v = vec![0x0b, x.len() as u8]; v.extend(x.as_bytes()); v }
+
+    /// A leaderboard reply's changes rewrite the entry whole; the next entry is untouched.
+    #[test]
+    fn online_info_rewrites_the_entry() {
+        let entry = |f: &str| BeatmapEntry { osu_file: f.into(), title_font: "old".into(), set_id: 5, ..Default::default() };
+        let db0 = OsuDb { account_unlocked: true, player: "p".into(), ..Default::default() };
+        let b = patch_osu_db(&[], &db0, &[Entry::New(entry("a.osu")), Entry::New(entry("b.osu"))], 1);
+        let db = parse_osu_db(&b).unwrap();
+        let keep = |e: &BeatmapEntry, online| EntryPatch { unplayed: e.unplayed, mania_scroll_speed: 7, grades: e.grades, star_ratings: e.star_ratings.clone(), online };
+        let info = OnlineInfo { ranked_status: 4, beatmap_id: 9, set_id: 5, local_offset: 0, online_offset: -10, title_font: "new\ntitle".into() };
+        let out = patch_osu_db(&b, &db, &[Entry::Kept(&db.beatmaps[0], keep(&db.beatmaps[0], Some(info))), Entry::Kept(&db.beatmaps[1], keep(&db.beatmaps[1], None))], 1);
+        let again = parse_osu_db(&out).unwrap();
+        let (a, c) = (&again.beatmaps[0], &again.beatmaps[1]);
+        assert_eq!((a.ranked_status, a.beatmap_id, a.online_offset, a.title_font.as_str(), a.mania_scroll_speed), (4, 9, -10, "new\ntitle", 7));
+        assert_eq!((c.title_font.as_str(), c.mania_scroll_speed, c.osu_file.as_str()), ("old", 7, "b.osu"));
+    }
 
     #[test]
     fn strings() {

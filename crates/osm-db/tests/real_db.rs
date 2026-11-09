@@ -20,7 +20,7 @@ fn empty_dbs() {
 }
 
 fn keep(e: &osm_db::BeatmapEntry) -> osm_db::EntryPatch {
-    osm_db::EntryPatch { unplayed: e.unplayed, mania_scroll_speed: e.mania_scroll_speed, grades: e.grades, star_ratings: e.star_ratings.clone() }
+    osm_db::EntryPatch { unplayed: e.unplayed, mania_scroll_speed: e.mania_scroll_speed, grades: e.grades, star_ratings: e.star_ratings.clone(), online: None }
 }
 
 /// Patching with every entry kept as it was gives the file back; a change lands on the entry's own bytes.
@@ -35,7 +35,7 @@ fn osu_db_patch_roundtrip() {
     let first = db.beatmaps[0].md5.clone();
     let stars = [vec![(0, 4.5), (64, 6.25)], vec![], vec![], vec![(0, 2.0)]];
     let rest: Vec<Entry> = db.beatmaps.iter().filter(|e| e.md5 != first)
-        .map(|e| Entry::Kept(e, osm_db::EntryPatch { unplayed: false, mania_scroll_speed: 20, grades: [3, 9, 9, 0], star_ratings: stars.clone() })).collect();
+        .map(|e| Entry::Kept(e, osm_db::EntryPatch { unplayed: false, mania_scroll_speed: 20, grades: [3, 9, 9, 0], star_ratings: stars.clone(), online: None })).collect();
     let out = osm_db::patch_osu_db(&b, &db, &rest, db.folder_count - 1);
     let db2 = osm_db::parse_osu_db(&out).unwrap();
     assert_eq!((db2.beatmaps.len(), db2.folder_count), (78, db.folder_count - 1));

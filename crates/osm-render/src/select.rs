@@ -44,8 +44,9 @@ pub struct Diff {
     pub ids: [i32; 3],
     /// osu!.db's online title-font string (`crate::title`), empty if the server never sent one
     pub title_font: String,
-    /// a featured artist's licence text from the online leaderboard (this session only)
-    pub licence: String,
+    /// a featured artist's licence text from the online leaderboard (this session only); a leaderboard reply came for it (osu!.db takes
+    /// its status, ids, offsets and title string)
+    pub licence: String, pub replied: bool,
     /// osu!.db's per-map local offset and online offset (ms), both part of the play clock's offset
     pub offsets: (i32, i32),
     /// osu!.db's per-map mania scroll speed (0 = none saved yet; used with UsePerBeatmapManiaSpeed)
@@ -114,7 +115,7 @@ pub fn rescan(inst: &Path, sort: &str, old: Vec<Vec<Diff>>, changed: Option<&[Pa
             let search = [name, m("Creator"), m("Tags"), m("Source"), m("ArtistUnicode"), m("TitleUnicode")].join("\n").to_lowercase();
             let ids = [e.map_or_else(|| m("BeatmapID").parse().unwrap_or(0), |e| e.beatmap_id), set_id, e.map_or(0, |e| e.thread_id)];
             let top = bm.timing_points.iter().filter(|t| t.uninherited).map(|t| t.beat_length).fold(5000.0, f64::min);
-            Some(Diff { search, ids, title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(), licence: String::new(), offsets: e.map_or((0, 0), |e| (e.local_offset as i32, e.online_offset as i32)), mania_speed: e.map_or(0, |e| e.mania_scroll_speed),
+            Some(Diff { search, ids, title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(), licence: String::new(), replied: false, offsets: e.map_or((0, 0), |e| (e.local_offset as i32, e.online_offset as i32)), mania_speed: e.map_or(0, |e| e.mania_scroll_speed),
                 md5: e.map(|e| e.md5.clone()).unwrap_or_default(), date: e.map_or(0, |e| e.last_modified), last_played: e.map_or(0, |e| e.last_played), osz2: e.is_some_and(|e| e.osz2),
                 top_bpm: if bm.timing_points.is_empty() || top == 0.0 { 0.0 } else { 60000.0 / top },
                 title: m("Title"), artist: m("Artist"), creator: m("Creator"), version: m("Version"),
@@ -252,6 +253,7 @@ impl Diff {
 /// set ids, a featured artist's licence text, the online offset (a change while you have your own offset resets yours, and says so:
 /// returned) and the display title string.
 pub fn apply_reply(d: &mut Diff, b: &crate::leaderboard::Board) -> Option<String> {
+    d.replied = true;
     if b.has_status { d.status = b.status as u8 }
     if let Some((id, set)) = b.ids { (d.ids[0], d.ids[1]) = (id, set) }
     if let Some(l) = &b.licence { d.licence = l.clone() }

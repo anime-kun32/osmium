@@ -2976,10 +2976,13 @@ fn save_db(inst: &Path, sets: &[Vec<osm_render::select::Diff>], deleted: &[PathB
         let k = (e.folder.to_lowercase(), e.osu_file.to_lowercase());
         if is_gone(&k) { return None }
         Some(osm_db::Entry::Kept(e, match by.get(&k) {
-            None => osm_db::EntryPatch { unplayed: e.unplayed, mania_scroll_speed: e.mania_scroll_speed, grades: e.grades, star_ratings: e.star_ratings.clone() },
+            None => osm_db::EntryPatch { unplayed: e.unplayed, mania_scroll_speed: e.mania_scroll_speed, grades: e.grades, star_ratings: e.star_ratings.clone(), online: None },
             // ratings calculated this session replace the file's
             Some(d) => osm_db::EntryPatch { unplayed: !d.played, mania_scroll_speed: d.mania_speed, grades: d.grades,
-                star_ratings: std::array::from_fn(|m| if d.mod_stars_by[m].is_empty() { e.star_ratings[m].clone() } else { d.mod_stars_by[m].clone() }) },
+                star_ratings: std::array::from_fn(|m| if d.mod_stars_by[m].is_empty() { e.star_ratings[m].clone() } else { d.mod_stars_by[m].clone() }),
+                // what a leaderboard reply told the map this session
+                online: d.replied.then(|| osm_db::OnlineInfo { ranked_status: d.status, beatmap_id: d.ids[0], set_id: d.ids[1], local_offset: d.offsets.0 as i16,
+                    online_offset: d.offsets.1 as i16, title_font: d.title_font.clone() }) },
         }))
     }).collect();
     let known: std::collections::HashSet<(String, String)> = db.beatmaps.iter().map(|e| (e.folder.to_lowercase(), e.osu_file.to_lowercase())).collect();
