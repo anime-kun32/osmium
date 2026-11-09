@@ -28,6 +28,8 @@ pub enum Cmd {
     Avatar(i32),
     /// a finished play to submit (signed in only), answered with `Event::Submitted`
     Submit(Box<osm_render::submit::Submission>),
+    /// a score submission was refused with "error: reset" (true) / "error: verify" (false): as the sign-in's answers
+    SubmitAccount(bool),
 }
 
 /// A text for the game thread: a localisation key, or literal text.
@@ -59,8 +61,11 @@ pub enum Event {
     Chat(bancho::Incoming, f64),
     /// a connection attempt starts (the chat says so)
     Connecting,
-    /// a submitted play's map (MD5, mode) and the server's answer (None: it never got through)
-    Submitted((String, u8), Option<osm_render::submit::Reply>),
+    /// a submitted play's map (MD5, mode), the server's answer (None: it never got through), whether stable would call it complete
+    /// (no error answer or failed request on the way) and whether the play passed
+    Submitted((String, u8), Option<osm_render::submit::Reply>, bool, bool),
+    /// a submission try failed: the next is in this many minutes (only said for waits of 10 minutes or more)
+    SubmitRetry(u64),
 }
 
 pub struct Online { tx: Option<Sender<Cmd>>, rx: Option<Receiver<Event>>, t0: Instant, activity: Arc<AtomicU64>, thread: Option<std::thread::JoinHandle<()>>,
@@ -291,6 +296,8 @@ mod net {
                 Cmd::PresenceAll => if self.connected { self.query_all(); },
                 Cmd::Avatar(id) => self.fetch_avatar(id),
                 Cmd::Submit(s) => self.submit(*s),
+                Cmd::SubmitAccount(true) => self.password_reset(),
+                Cmd::SubmitAccount(false) => self.require_verification(),
             }
             true
         }
@@ -505,11 +512,7 @@ mod net {
                         self.creds = None;
                         self.disconnect_soon(true);
                     }
-                    -7 => {
-                        let url = format!("{}/p/forgot?forgot={}&reason=weak", bancho::web("osu"), self.user().replace(' ', "%20"));
-                        self.emit(Event::Notify { text: Text::Key("BanchoClient_PasswordReset"), colour: RED, ms: 30000.0, url: Some(url) });
-                        self.refuse();
-                    }
+                    -7 => self.password_reset(),
                     -8 => self.require_verification(),
                     _ => {
                         self.authenticated = true;
@@ -540,6 +543,13 @@ mod net {
             }
         }
 
+        /// stable's `HandlePasswordReset`: say so (the click opens the reset page), forget the password, disconnect.
+        fn password_reset(&mut self) {
+            let url = format!("{}/p/forgot?forgot={}&reason=weak", bancho::web("osu"), self.user().replace(' ', "%20"));
+            self.emit(Event::Notify { text: Text::Key("BanchoClient_PasswordReset"), colour: RED, ms: 30000.0, url: Some(url) });
+            self.refuse();
+        }
+
         /// The sign-in was refused: the password is forgotten (stable sets `ConfigManager.Password = null`).
         fn refuse(&mut self) {
             self.creds = None;
@@ -564,8 +574,8 @@ mod net {
             });
         }
 
-        /// Submits a play on its own thread: the encrypted score line and the replay. An empty answer (the server doesn't see the user
-        /// signed in) or a network error is tried again every 10 s, 10 times at most.
+        /// Submits a play on its own thread (stable's `Score.submit`): tried up to 10 times for a pass, twice otherwise, waiting 7.5 s,
+        /// then twice as long each time, while the answer is neither the charts nor an error (or the request failed).
         fn submit(&self, sub: osm_render::submit::Submission) {
             use osm_render::submit::{self, Reply};
             let Some((user, pass, ..)) = self.creds.clone() else { return };
@@ -576,21 +586,25 @@ mod net {
             std::thread::spawn(move || {
                 let from = submit::Sender { user: &user, pass_md5: &pass, supporter, version: &version, client_hash: &hash, unique_ids: &ids };
                 let iv: [u8; 32] = std::array::from_fn(|i| (random_u64(i as u64 / 8) >> (i % 8 * 8)) as u8);
-                let boundary = format!("-------------------------{:016x}", random_u64(9));
-                let body = submit::form(&sub, &from, &iv, &boundary);
-                let mut reply = None;
-                for attempt in 0..10 {
-                    if attempt > 0 { std::thread::sleep(Duration::from_secs(10)) }
-                    let res = agent.post(&url).header("User-Agent", "osu!").header("token", &format!("{:016x}", random_u64(10)))
-                        .header("Content-Type", &format!("multipart/form-data; boundary={boundary}")).send(&body[..]);
+                let body = submit::form(&sub, &from, &iv);
+                // stable stops quietly after an error answer or a failed request (even if a later try goes through)
+                let (mut reply, mut errored) = (None, false);
+                for wait in submit::retry_waits(sub.score.passed) {
+                    // shortcut: stable's anticheat adds the "Token" header (stable won't submit without one); this sends a random one
+                    let res = agent.post(&url).header("User-Agent", "osu!").header("Token", &format!("{:016x}", random_u64(10)))
+                        .header("Content-Type", &format!("multipart/form-data; boundary={}", submit::BOUNDARY)).send(&body[..]);
                     match res.map(|mut r| r.body_mut().read_to_string().unwrap_or_default()) {
-                        Ok(b) => match submit::parse_reply(&b) { Reply::Retry => continue, r => { reply = Some(r); break } },
-                        // the server turned the request down: trying again won't help
-                        Err(ureq::Error::StatusCode(c)) => { eprintln!("osmium: score submission refused (HTTP {c})"); break }
-                        Err(_) => continue,
+                        Ok(b) => match submit::parse_reply(&b) {
+                            Reply::Retry => {}
+                            // a known error word ends it quietly; an unknown one counts as complete
+                            r => { errored |= matches!(&r, Reply::Refused(w) if submit::error_action(w).is_some()); reply = Some(r); break }
+                        },
+                        Err(_) => errored = true,
                     }
+                    if wait >= 600000 { let _ = events.send(Event::SubmitRetry(wait / 60000)); }
+                    std::thread::sleep(Duration::from_millis(wait));
                 }
-                let _ = events.send(Event::Submitted((sub.score.map_md5.clone(), sub.score.mode), reply));
+                let _ = events.send(Event::Submitted((sub.score.map_md5.clone(), sub.score.mode), reply, !errored, sub.score.passed));
             });
         }
 

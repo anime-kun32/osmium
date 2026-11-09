@@ -251,7 +251,7 @@ impl UserPanel {
             let img = |s: &str, size: f32| crate::select::text_image(font, s, px_of(size)).map(Arc::new);
             let (name, info) = match &me {
                 None => ("Guest".to_string(), "Click to sign in!".to_string()),
-                Some(m) => (m.name.clone(), m.stats.as_ref().map_or(String::new(), |s| crate::bancho::info_text(s, "Never played"))),
+                Some(m) => (m.name.clone(), m.info.clone().unwrap_or_else(|| m.stats.as_ref().map_or(String::new(), |s| crate::bancho::info_text(s, "Never played")))),
             };
             let rank = stats.as_ref().filter(|s| s.rank != 0).and_then(|s| self.light.as_ref().and_then(|l| crate::select::text_image(l, &format!("#{}", s.rank), px_of(36.0)).map(Arc::new)));
             let info = crate::select::wrapped_text(font, &info, px_of(10.0), Some(150.0 * h as f32 / 480.0)).map(Arc::new);

@@ -413,6 +413,8 @@ pub struct Me {
     pub gen: u64,
     /// the server's permission flags for the user (4: supporter)
     pub privileges: i32,
+    /// text shown in place of the stats line until new stats arrive (score submission's "Submitting score...")
+    pub info: Option<String>,
 }
 
 /// The signed-in user; None = a guest.

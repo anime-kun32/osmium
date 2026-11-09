@@ -128,13 +128,15 @@ impl Play {
         out
     }
 
-    /// The play as an online submission: passed or not, `exited` when the player quit, the fail time and the song time it ended at.
-    pub fn submission(&self, passed: bool, exited: bool, fail_time: i32, play_time: i32) -> osm_render::submit::Submission {
+    /// The play as an online submission: passed or not, `exited` when the player quit, the fail time (song ms), the play's length
+    /// (wall ms), the visual settings line and the .osb's MD5. Only a pass sends its replay.
+    pub fn submission(&self, passed: bool, exited: bool, fail_time: i32, play_time: i32, visual: String, storyboard_md5: String) -> osm_render::submit::Submission {
         let (y, mo, d, h, mi, s) = civil(self.ticks);
         let score = osm_render::submit::Score { map_md5: self.map_md5.clone(), player: self.player.clone(), n300: self.n300, n100: self.n100, n50: self.n50,
             geki: self.geki, katu: self.katu, miss: self.miss, score: self.score, max_combo: self.max_combo, perfect: self.perfect, grade: self.grade.to_string(),
             mods: self.mods, passed, mode: self.mode, date: format!("{:02}{mo:02}{d:02}{h:02}{mi:02}{s:02}", y % 100) };
-        osm_render::submit::Submission { score, replay: osm_db::compress_replay(&self.frames, self.seed), exited, fail_time, play_time }
+        let replay = if passed { osm_db::compress_replay(&self.frames, self.seed) } else { vec![] };
+        osm_render::submit::Submission { score, replay, exited, fail_time, play_time, visual, storyboard_md5 }
     }
 
     /// The whole score: the .osr file's contents (scores.db keeps it without replay data and graph).

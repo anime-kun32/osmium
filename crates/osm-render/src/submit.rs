@@ -1,5 +1,5 @@
-//! Online score submission (`/web/osu-submit-modular-selector.php`), in the shape osu! servers (bancho.py and the like) read it:
-//! a multipart form whose score line is Rijndael-256-CBC encrypted with a key made from the game's version, plus the replay.
+//! Online score submission (stable's `Score.Submit`): a multipart POST to `/web/osu-submit-modular-selector.php` whose score line,
+//! visual settings and client hash are Rijndael-256-CBC encrypted with a key made from the game's version, plus the replay.
 
 /// A play as it is submitted.
 #[derive(Clone, Debug, Default)]
@@ -16,9 +16,17 @@ pub struct Score {
     pub date: String,
 }
 
-/// A submission: the score, its replay (the compressed frames), whether the player quit, the fail time and the play's length (ms).
+/// A submission: the score, its replay (the compressed frames; empty for a failed or quit play), whether the player quit, the fail
+/// time (song ms), the play's length (wall ms since it started), the map's visual settings line and its .osb's MD5 ("" without one).
 #[derive(Clone, Debug, Default)]
-pub struct Submission { pub score: Score, pub replay: Vec<u8>, pub exited: bool, pub fail_time: i32, pub play_time: i32 }
+pub struct Submission { pub score: Score, pub replay: Vec<u8>, pub exited: bool, pub fail_time: i32, pub play_time: i32, pub visual: String, pub storyboard_md5: String }
+
+/// stable's visual settings line: the map's own dim ("" when it has none), its ignore-hitsounds / ignore-skin / no-storyboard flags,
+/// whether its background showed and whether it has an .osb.
+pub fn visual_line(dim: Option<i32>, flags: [bool; 3], background: bool, osb: bool) -> String {
+    let b = |v: bool| if v { "True" } else { "False" };
+    format!("{}:{}:{}:{}:{}:{}", dim.map_or(String::new(), |d| d.to_string()), b(flags[0]), b(flags[1]), b(flags[2]), b(background), b(osb))
+}
 
 /// Who submits: the signed-in user, their password MD5, supporter status, and what the sign-in sent about the client.
 pub struct Sender<'a> {
@@ -33,58 +41,99 @@ fn py_bool(b: bool) -> &'static str { if b { "True" } else { "False" } }
 
 impl Score {
     /// The score's online checksum, which the server recomputes to check the score line.
-    pub fn checksum(&self, version: &str, client_hash: &str) -> String {
-        let s = format!("chickenmcnuggets{}o15{}{}smustard{}{}uu{}{}{}{}{}{}{}Q{}{}{}{}{}",
+    pub fn checksum(&self, version: &str, client_hash: &str, storyboard_md5: &str) -> String {
+        let s = format!("chickenmcnuggets{}o15{}{}smustard{}{}uu{}{}{}{}{}{}{}Q{}{}{}{}{}{}",
             self.n100 + self.n300, self.n50, self.geki, self.katu, self.miss, self.map_md5, self.max_combo, py_bool(self.perfect), self.player,
-            self.score, self.grade, self.mods, py_bool(self.passed), self.mode, version, self.date, client_hash);
+            self.score, self.grade, self.mods, py_bool(self.passed), self.mode, version, self.date, client_hash, storyboard_md5);
         crate::bancho::md5_hex(s.as_bytes())
     }
 
     /// The score line: its fields joined by ':' (a supporter's name gets a trailing space).
-    pub fn line(&self, supporter: bool, version: &str, client_hash: &str) -> String {
+    pub fn line(&self, supporter: bool, version: &str, client_hash: &str, storyboard_md5: &str) -> String {
         let s = self;
-        [s.map_md5.clone(), format!("{}{}", s.player, if supporter { " " } else { "" }), s.checksum(version, client_hash),
+        [s.map_md5.clone(), format!("{}{}", s.player, if supporter { " " } else { "" }), s.checksum(version, client_hash, storyboard_md5),
             s.n300.to_string(), s.n100.to_string(), s.n50.to_string(), s.geki.to_string(), s.katu.to_string(), s.miss.to_string(),
             s.score.to_string(), s.max_combo.to_string(), py_bool(s.perfect).into(), s.grade.clone(), s.mods.to_string(), py_bool(s.passed).into(),
             s.mode.to_string(), s.date.clone(), version.to_string()].join(":")
     }
 }
 
-/// The form's multipart body for `boundary`; `iv` is the encryption's 32-byte IV.
-pub fn form(sub: &Submission, from: &Sender, iv: &[u8; 32], boundary: &str) -> Vec<u8> {
+/// stable's multipart boundary (every request uses this one).
+pub const BOUNDARY: &str = "-----------------------------28947758029299";
+
+/// The form's multipart body: the fields in stable's order, then the replay as the file part "score". `iv` is the encryption's
+/// 32-byte IV (one for all three encrypted fields).
+pub fn form(sub: &Submission, from: &Sender, iv: &[u8; 32]) -> Vec<u8> {
     let key: [u8; 32] = format!("osu!-scoreburgr---------{}", from.version).as_bytes().try_into().expect("the version is 8 digits");
-    let line = sub.score.line(from.supporter, from.version, from.client_hash);
-    // shortcut: "fs" (visual settings) and the "token" header are sent as placeholders; no server reads them yet
-    let fields = [("x", if sub.exited { "1" } else { "0" }.to_string()), ("ft", sub.fail_time.to_string()), ("fs", base64(&[0])),
-        ("bmk", sub.score.map_md5.clone()), ("iv", base64(iv)), ("c1", from.unique_ids.to_string()), ("st", sub.play_time.to_string()),
-        ("pass", from.pass_md5.to_string()), ("osuver", from.version.to_string()), ("s", base64(&encrypt(&key, iv, from.client_hash.as_bytes()))),
-        ("score", base64(&encrypt(&key, iv, line.as_bytes())))];
+    let enc = |t: &str| base64(&encrypt(&key, iv, t.as_bytes()));
+    let line = sub.score.line(from.supporter, from.version, from.client_hash, &sub.storyboard_md5);
+    let mut fields = vec![("x", if sub.exited { "1" } else { "0" }.to_string()), ("ft", sub.fail_time.to_string()), ("score", enc(&line)),
+        ("fs", enc(&sub.visual)), ("bmk", sub.score.map_md5.clone())];
+    if !sub.storyboard_md5.is_empty() { fields.push(("sbk", sub.storyboard_md5.clone())) }
+    fields.extend([("c1", from.unique_ids.to_string()), ("st", sub.play_time.to_string()), ("pass", from.pass_md5.to_string()),
+        ("osuver", from.version.to_string()), ("s", enc(from.client_hash)), ("i", String::new()), ("iv", base64(iv))]);
     let mut out = vec![];
     for (name, value) in fields {
-        out.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").bytes());
+        out.extend(format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").bytes());
     }
-    // the replay goes as a second "score" part, a file
-    out.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"score\"; filename=\"score\"\r\nContent-Type: application/octet-stream\r\n\r\n").bytes());
+    out.extend(format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"score\"; filename=\"score\"\r\nContent-Type: application/octet-stream\r\n\r\n").bytes());
     out.extend_from_slice(&sub.replay);
-    out.extend(format!("\r\n--{boundary}--\r\n").bytes());
+    out.extend(format!("\r\n--{BOUNDARY}--\r\n").bytes());
     out
 }
 
-/// What the server made of a submission.
+/// What the server made of a submission (stable's checks, in its order).
 #[derive(Debug, PartialEq)]
 pub enum Reply {
-    /// taken (the body holds the ranking charts)
-    Accepted,
-    /// refused: "error: <why>" ("no" is also the answer to any failed play)
+    /// refused: the answer has "error:" (the text after "error: ")
     Refused(String),
-    /// an empty answer: the server doesn't see the user signed in, try again later
+    /// taken: the answer has the ranking charts ("beatmapId")
+    Accepted,
+    /// anything else (an empty answer: the server doesn't see the user signed in): try again later
     Retry,
 }
 
 pub fn parse_reply(body: &str) -> Reply {
-    let b = body.trim();
-    if b.is_empty() { Reply::Retry } else if let Some(e) = b.strip_prefix("error:") { Reply::Refused(e.trim().to_string()) } else { Reply::Accepted }
+    if body.contains("error:") { Reply::Refused(body.replace("error: ", "")) } else if body.contains("beatmapId") { Reply::Accepted } else { Reply::Retry }
 }
+
+/// What stable does with an error answer ("error: <word>"); None: a word it doesn't know (the submission then counts as complete).
+#[derive(Debug, PartialEq)]
+pub enum ErrorAction {
+    /// nothing ("no")
+    Quiet,
+    /// a notification: a localisation key, or stable's literal text
+    Key(&'static str), Text(&'static str),
+    /// the password was reset (as the sign-in's −7 answer)
+    PasswordReset,
+    /// the account must be verified (as the sign-in's −8 answer)
+    Verify,
+    /// the map can't rank: when its status was above pending, a notification and the status goes back to unknown
+    Beatmap,
+    /// the game is too old: a notification and an update check
+    OldVersion,
+}
+
+pub fn error_action(word: &str) -> Option<ErrorAction> {
+    use ErrorAction::*;
+    Some(match word {
+        "no" => Quiet,
+        "reset" => PasswordReset,
+        "verify" => Verify,
+        "nouser" => Key("Score_ErrorNoUser"),
+        "pass" => Key("Score_ErrorPassword"),
+        "ban" | "inactive" => Text("ERROR: Your account is no longer active.  Please send an email to accounts@ppy.sh if you think this is a mistake."),
+        "beatmap" => Beatmap,
+        "disabled" => Key("Score_ErrorDisabled"),
+        "oldver" => OldVersion,
+        // shortcut: stable knows one more word (its text: "ERROR: You must be connected to bancho to submit scores. Please check
+        // your connection!"), only stored as a hash; find the word to add it
+        _ => return None,
+    })
+}
+
+/// stable's retry schedule: tries (10 for a pass, 2 otherwise) and the wait before the next one (7.5 s, doubling each time).
+pub fn retry_waits(passed: bool) -> impl Iterator<Item = u64> { (0..if passed { 10 } else { 2 }).map(|n| 7500u64 << n) }
 
 pub fn base64(b: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -193,14 +242,18 @@ mod tests {
     fn score_line_and_checksum() {
         let s = Score { map_md5: "a".repeat(32), player: "tester".into(), n300: 100, n100: 2, n50: 1, score: 123456, max_combo: 500, perfect: true,
             grade: "S".into(), passed: true, date: "261109120000".into(), ..Default::default() };
-        let line = s.line(true, "20260924", "h:");
+        let line = s.line(true, "20260924", "h:", "sb");
         let f: Vec<&str> = line.split(':').collect();
         assert_eq!(f.len(), 18);
         assert_eq!((f[1], f[11], f[12], f[14], f[16], f[17]), ("tester ", "True", "S", "True", "261109120000", "20260924"));
-        let want = crate::bancho::md5_hex(format!("chickenmcnuggets102o1510smustard00uu{}500Truetester123456S0QTrue020260924261109120000h:", "a".repeat(32)).as_bytes());
+        let want = crate::bancho::md5_hex(format!("chickenmcnuggets102o1510smustard00uu{}500Truetester123456S0QTrue020260924261109120000h:sb", "a".repeat(32)).as_bytes());
         assert_eq!(f[2], want);
         assert_eq!(parse_reply(""), Reply::Retry);
         assert_eq!(parse_reply("error: no"), Reply::Refused("no".into()));
         assert_eq!(parse_reply("beatmapId:1|beatmapSetId:2"), Reply::Accepted);
+        assert_eq!(parse_reply("<html>busy</html>"), Reply::Retry);
+        assert_eq!((error_action("no"), error_action("nonsense")), (Some(ErrorAction::Quiet), None));
+        assert_eq!(retry_waits(false).collect::<Vec<_>>(), [7500, 15000]);
+        assert_eq!(visual_line(None, [false, true, false], true, false), ":False:True:False:True:False");
     }
 }

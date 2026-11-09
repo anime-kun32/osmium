@@ -128,7 +128,7 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     online: RefCell<OnlineUi>,
     /// the session's online leaderboards (lent to song select), their downloads' results
     leaderboards: RefCell<osm_render::leaderboard::Session>, lb_chan: (std::sync::mpsc::Sender<LbGot>, std::sync::mpsc::Receiver<LbGot>),
-    /// maps (MD5, mode) a score was submitted for since song select last looked: their leaderboards are out of date
+    /// maps (MD5, mode) whose leaderboard a score submission emptied since song select last looked
     submitted: RefCell<Vec<(String, u8)>>,
     /// the chat and the osu!Bancho users panel (F8 / F9); the user a profile dialog is about; the menu is idle
     chat: RefCell<osm_render::chat::Chat>, profile_user: std::cell::Cell<i32>, menu_idle: std::cell::Cell<bool>, last_input: std::cell::Cell<f64>,
@@ -800,18 +800,35 @@ impl Ctx<'_> {
                     bancho::update_me(|m| if let Some(m) = m { m.name = p.name });
                 }
                 online::Event::Privileges(p) => bancho::update_me(|m| if let Some(m) = m { m.privileges = p }),
-                online::Event::Stats(s) if Some(s.user_id) == me_id => bancho::update_me(|m| if let Some(m) = m { m.stats = Some(s) }),
+                online::Event::Stats(s) if Some(s.user_id) == me_id => bancho::update_me(|m| if let Some(m) = m { (m.stats, m.info) = (Some(s), None) }),
                 online::Event::Avatar(id, img) if Some(id) == me_id => bancho::update_me(|m| if let Some(m) = m { m.avatar = Some(Arc::new(img)) }),
-                online::Event::Submitted(map, reply) => {
-                    match reply {
-                        Some(osm_render::submit::Reply::Refused(why)) if why != "no" => eprintln!("osmium: score submission refused: {why}"),
-                        None => eprintln!("osmium: score submission failed"),
-                        _ => {}
+                online::Event::Submitted(map, reply, complete, passed) => {
+                    // stable's answers to an error word
+                    if let Some(osm_render::submit::Reply::Refused(word)) = &reply {
+                        use osm_render::submit::ErrorAction as E;
+                        match osm_render::submit::error_action(word) {
+                            Some(E::Quiet) | None => {}
+                            Some(E::Key(k)) => { let t = o.l(k); self.notes.borrow_mut().show_default(&t, now, h) }
+                            Some(E::Text(t)) => self.notes.borrow_mut().show_default(t, now, h),
+                            Some(E::PasswordReset) => ui.net.send(online::Cmd::SubmitAccount(true)),
+                            Some(E::Verify) => ui.net.send(online::Cmd::SubmitAccount(false)),
+                            Some(E::Beatmap) => for d in self.sets.borrow_mut().iter_mut().flatten().filter(|d| d.md5 == map.0 && d.status > 2) {
+                                let t = o.l("Score_ErrorBeatmap");
+                                self.notes.borrow_mut().show_default(&t, now, h);
+                                d.status = 0;
+                            },
+                            // shortcut: stable then checks for game updates; there is no updater
+                            Some(E::OldVersion) => { let t = o.l("Score_ErrorVersion"); self.notes.borrow_mut().show_default(&t, now, h) }
+                        }
                     }
-                    // the map's leaderboard is asked for again when it's next shown
-                    self.leaderboards.borrow_mut().boards.remove(&map);
-                    self.submitted.borrow_mut().push(map);
+                    // stable's end of submission: the panel says so (unless its text changed since), a failed play refreshes the stats
+                    if complete {
+                        let (busy, done) = (o.l("Score_SubmittingScore"), "Submission complete!".to_string());
+                        bancho::update_me(|m| if let Some(m) = m.as_mut().filter(|m| m.info.as_ref() == Some(&busy)) { m.info = Some(done) });
+                        if !passed { ui.net.send(online::Cmd::RequestStats) }
+                    }
                 }
+                online::Event::SubmitRetry(minutes) => { let t = o.l("Score_SubmissionFailed").replace("{0}", &minutes.to_string()); self.notes.borrow_mut().show_default(&t, now, h) }
                 _ => {}
             }
         }
@@ -3382,8 +3399,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             let f = head.general.get("AudioFilename").map_or("", |s| s.as_str()).rsplit(['/', '\\']).next().unwrap_or("");
             f.rfind('.').map_or(f, |i| &f[..i])
         });
-        osm_render::storyboard::find_ci(&folder, &name).and_then(|p| std::fs::read(p).ok()).map(|b| osm_beatmap::decode(&b))
+        osm_render::storyboard::find_ci(&folder, &name).and_then(|p| std::fs::read(p).ok())
     };
+    // the .osb's MD5 goes with a score submission
+    let osb_md5 = osb.as_deref().map_or(String::new(), osm_render::bancho::md5_hex);
+    let osb = osb.map(|b| osm_beatmap::decode(&b));
     // Hard Rock mirrors the playfield while the map is read, like stable; the loader reads the .osb's events too
     let mut bm = osm_beatmap::parse_with(&src, &osm_beatmap::Load { hard_rock: mods & osm_render::modselect::HR != 0, storyboard: osb.as_deref() });
     // the play's mode: a map's own mode, an osu! map plays in the one song select left (converted for mania)
@@ -3852,6 +3872,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     });
     // the play was completed and the ranking screen is due (3000 ms after the last object's end)
     let mut to_rank = false;
+    // the song time when the play ended, and whether input came in once loaded (stable: a key press, or a click on a circle;
+    // shortcut: any click counts here)
+    let (mut exit_song, mut input_seen) = (0i32, false);
     let (mut frames, mut iters, mut stat) = (0u32, 0u32, Instant::now());
     let verbose = std::env::var_os("OSM_PLAY_STATS").is_some();
     // the last posted snapshot not presented yet (wall ms); latency sums (snapshot→submit, submit+swap, frames)
@@ -3885,6 +3908,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         iters += 1;
         let wall = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         let t = paused_at.or_else(|| fail.as_ref().map(|f| f.song_at(wall))).unwrap_or_else(|| if started { music_time(&engine).max(floor) } else { song_start }).floor() as i32;
+        exit_song = t;
+        if loaded_at.is_some() && (win.first_xna_pressed().is_some() || win.mouse_buttons() != 0) { input_seen = true }
         let fail_ticks = fail.as_ref().map_or(0.0, |f| f.anim(wall));
         let (span_from, span_to) = session.active_span();
         ctx.playing.set(started && (span_from..=span_to).contains(&t) && fail.is_none() && (paused_at.is_none() || !pause.menu()) && !done && t <= session.t_end - 300
@@ -4530,15 +4555,30 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     if let Some(e) = j.events.last() {
         println!("{} score {} | combo {} | accuracy {:.2}% | 300:{} 100:{} 50:{} miss:{}", if fail.is_some() { "FAILED" } else { "finished" }, e.score, e.combo, j.accuracy_at(i32::MAX), e.n300, e.n100, e.n50, e.miss);
     }
-    // a failed play, or one quit (or retried) after something was hit, goes to the server too
-    let failed_at = session.failed();
-    if !(replaying || generated || to_rank) && (failed_at.is_some() || !j.events.is_empty()) {
+    // stable submits the play as the Player closes (`HandleScoreSubmission`): a pass, a fail or a quit / retry
+    if !(replaying || generated) {
+        let passed = to_rank && fail.is_none();
+        let failed_at = session.failed();
         let mut s = osm_render::ranking::Score::from_judged(&j, if mania { 0 } else { osm_render::ranking::map_max_combo(&bm, mods) }, mods);
         if mania { s.mods = osm_beatmap::mania::canonical_key_mods(&bm, mods) }
         s.player = ctx.opts.borrow().cfg.str("Username").unwrap_or("").to_string();
         let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
-        let end = j.events.last().map_or(0, |e| e.t);
-        submit_play(ctx, map_path, &local_play(&s, &md5, &j, true, &rec, skip_boundary), false, failed_at.is_none(), failed_at.unwrap_or(end), end);
+        // the visual settings line: the map's own dim when changed from the global one, its flags (stable: false unless set for
+        // the map; shortcut: the ones kept in osu!.db aren't read), whether the background image loaded, whether there is an .osb
+        let vis = ctx.visual.borrow().get(&folder).copied();
+        let global_dim = ctx.opts.borrow().cfg.num("DimLevel", 80.0);
+        let dim = vis.filter(|v| v.dim != global_dim).map(|v| v.dim as i32);
+        let flags = vis.map_or([false; 3], |v| [v.hitsounds_off, v.skin_off, v.storyboard_off]);
+        let bg_shown = bm.background.as_ref().is_none_or(|f| osm_render::storyboard::find_ci(&folder, f).is_some());
+        let visual = osm_render::submit::visual_line(dim, flags, bg_shown, !osb_md5.is_empty());
+        let wall = (ctx.t0.elapsed().as_secs_f64() * 1000.0 - now0) as i32;
+        let play = local_play(&s, &md5, &j, !passed, &rec, skip_boundary);
+        // stable's conditions that change during the play: past 8 s after the skip point and over 10,000 score, or passed, and some input
+        let counts = (passed || (exit_song - skip_boundary > 8000 && s.score > 10000)) && input_seen;
+        if counts {
+            let sub = play.submission(passed, !passed && failed_at.is_none(), if passed { 0 } else { failed_at.unwrap_or(exit_song) }, wall, visual, osb_md5.clone());
+            submit_play(ctx, map_path, mania, sub);
+        }
     }
     if watch_failed && win.is_open() { ctx.replay_to_end.set(true); let inputs = j.inputs.clone(); drop(engine); return game(win, ctx, map_path, Some(inputs)) }
     if to_rank && win.is_open() {
@@ -4564,14 +4604,24 @@ fn local_play(s: &osm_render::ranking::Score, map_md5: &str, j: &osm_beatmap::ju
         frames: rec.replay(skip_boundary), ghosts: rec.ghosts.clone(), seed: PLAY_SEED.load(Relaxed) }
 }
 
-/// Sends a finished play (not watched, not Auto) to the server when signed in and the map has an online leaderboard (ranked,
-/// approved, qualified or loved): passed, or failed / quit (`exited`) at `fail_time`; `play_time`: the song time it ended at.
-/// shortcut: which plays go out (failed and quit ones included) follows what servers accept, not checked against stable.
-fn submit_play(ctx: &Ctx, map_path: &Path, play: &scores::Play, passed: bool, exited: bool, fail_time: i32, play_time: i32) {
+/// Sends a finished play to the server (stable's `Score.Submit`) when signed in, unless the map is known as not submitted (status 1),
+/// or the mods can't rank (Auto, Target Practice; in mania Hard Rock, Random and co-op).
+/// shortcut: stable's mania column-count rule for converted maps (4-9 keys) isn't checked.
+fn submit_play(ctx: &Ctx, map_path: &Path, mania: bool, sub: osm_render::submit::Submission) {
+    use osm_render::modselect::{AUTO, COOP, HR, RANDOM, TARGET};
     let ui = ctx.online.borrow();
-    let listed = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).is_some_and(|d| (4..=7).contains(&d.status));
-    if !ui.connected || !listed || play.mods & (osm_render::modselect::AUTO | osm_render::modselect::CINEMA) != 0 { return }
-    ui.net.send(online::Cmd::Submit(Box::new(play.submission(passed, exited, fail_time, play_time))));
+    let not_submitted = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).is_some_and(|d| d.status == 1);
+    let mods = sub.score.mods;
+    let unranked = mods & (AUTO | TARGET) != 0 || (mania && mods & (HR | RANDOM | COOP) != 0);
+    if !ui.net.enabled() || !ctx.opts.borrow().has_login() || not_submitted || unranked { return }
+    // a pass beating the online personal best empties the map's leaderboard, so it's asked for again
+    let key = (sub.score.map_md5.clone(), sub.score.mode);
+    let beaten = sub.score.passed && ctx.leaderboards.borrow().boards.get(&key).and_then(|b| b.personal.as_ref()).is_some_and(|p| sub.score.score > p.score.score);
+    if beaten { ctx.leaderboards.borrow_mut().boards.remove(&key); ctx.submitted.borrow_mut().push(key) }
+    // the user panel says so until the submission is through (or new stats arrive)
+    let busy = ctx.opts.borrow().l("Score_SubmittingScore");
+    osm_render::bancho::update_me(|m| if let Some(m) = m { m.info = Some(busy) });
+    ui.net.send(online::Cmd::Submit(Box::new(sub)));
 }
 
 /// Applause on the ranking screen: more section results passed than failed. A result per break over 2880 ms that starts after the
@@ -4619,7 +4669,6 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
     // the play as a local score: a passed play that is not watched, not Relax / Autopilot (stable's `loadLocalUserScore`)
     let local = (!replaying && mods & (osm_render::modselect::RX | osm_render::modselect::AP) == 0).then(|| local_play(&s, &md5, j, false, rec, skip_boundary));
-    if !replaying { submit_play(ctx, map_path, &local_play(&s, &md5, j, false, rec, skip_boundary), true, false, 0, j.events.last().map_or(0, |e| e.t)) }
     // the map's local scores in this mode, before this play is added
     let mode = if mania { 3 } else { 0 };
     let kept: Vec<osm_db::Score> = std::fs::read(ctx.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok())
