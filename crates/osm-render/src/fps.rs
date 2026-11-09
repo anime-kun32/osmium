@@ -79,7 +79,18 @@ pub struct Fps { sp: Option<Glyphs>, mon: Monitor, on: bool, last: f64,
     shown: f64, fps: String, target: String, ms: String,
     locked: bool, row_a: Fade, ms_box_a: Fade, row_col: (u8, u8, u8), ms_col: (u8, u8, u8),
     /// lit drop dots (fractional, drains), their fades
-    drops: f64, dots: [Fade; 10] }
+    drops: f64, dots: [Fade; 10],
+    /// the offsets other overlays ask for (left, up; virtual units), each moving there over 300 ms (ease out) from where it was
+    offset: [Slide; 2] }
+
+/// One axis of the counter's offset: from → to since `at`.
+#[derive(Clone, Copy, Default)]
+struct Slide { from: f32, to: f32, at: f64 }
+
+impl Slide {
+    fn at(&self, now: f64) -> f32 { self.from + (self.to - self.from) * crate::skinned::ease_out(((now - self.at) / 300.0).clamp(0.0, 1.0) as f32) }
+    fn go(&mut self, to: f32, now: f64) { if to != self.to { *self = Slide { from: self.at(now), to, at: now } } }
+}
 
 impl Fps {
     pub fn new(skin: &SkinLookup) -> Self {
@@ -92,7 +103,7 @@ impl Fps {
         };
         let sp = (|| Some(Glyphs { big: font("fps"), small: font("fpss"), bx: get("fps-box")?, dot: get("fps-dropped")? }))();
         Self { sp, mon: Monitor::new(), on: false, last: f64::NAN, shown: 0.0, fps: "0".into(), target: String::new(), ms: String::new(),
-            locked: false, row_a: Fade::new(1.0), ms_box_a: Fade::new(1.0), row_col: (0, 0, 0), ms_col: (0, 0, 0), drops: 0.0, dots: [Fade::new(0.0); 10] }
+            locked: false, row_a: Fade::new(1.0), ms_box_a: Fade::new(1.0), row_col: (0, 0, 0), ms_col: (0, 0, 0), drops: 0.0, dots: [Fade::new(0.0); 10], offset: Default::default() }
     }
 
     /// Once per frame at `now` (ms): `rate` = `update_rate`, `refresh` = display Hz, `can_run_slowly` = unfocused / minimized and not
@@ -128,13 +139,18 @@ impl Fps {
         self.drops = n;
     }
 
+    /// Move out of the way of other overlays: `(left, up)` in virtual units, the largest asked for on each axis (stable's
+    /// `AdjustHorizontalOffset` / `AdjustVerticalOffset`; the sprites MoveTo the new place over 300 ms, ease out).
+    pub fn set_offsets(&mut self, (x, y): (f32, f32), now: f64) { self.offset[0].go(x, now); self.offset[1].go(y, now) }
+
     /// Draw over `cv` (window px), under the cursor.
     pub fn draw(&self, cv: &mut Canvas, now: f64) {
         let Some(sp) = self.sp.as_ref().filter(|_| self.on) else { return };
         let cursor = cv.cmds.split_off(cv.cursor.unwrap_or(cv.cmds.len()));
         let (w, h) = (cv.w as f32, cv.h as f32);
         let r = h / 480.0;
-        let at = |x: f32, y: f32| (w - x * r, h - y * r);
+        let (ox, oy) = (self.offset[0].at(now), self.offset[1].at(now));
+        let at = |x: f32, y: f32| (w - (x + ox) * r, h - (y + oy) * r);
         let (row_a, ms_box_a) = (self.row_a.at(now), self.ms_box_a.at(now));
         // depth 0.8: boxes, then the dots; texts at depth 1 above them
         let (x, y) = at(23.0, 25.0);
@@ -171,6 +187,17 @@ mod tests {
         assert_eq!(update_rate(Some("Unlimited"), None, false, 60.0), 240.0);
         assert_eq!(update_rate(Some("VSync"), None, false, 60.0), f64::INFINITY);
         assert_eq!(update_rate(Some("Custom"), Some(1000.0), true, 60.0), 999.0);
+    }
+
+    #[test]
+    fn offsets_slide_like_move_to() {
+        let mut o = [Slide::default(); 2];
+        o[1].go(12.0, 1000.0);
+        assert_eq!((o[1].at(1000.0), o[1].at(1300.0)), (0.0, 12.0));
+        // a change mid-way starts from where it is
+        o[1].go(0.0, 1150.0);
+        let mid = o[1].at(1150.0);
+        assert!(mid > 6.0 && mid < 12.0 && o[1].at(1450.0) == 0.0);
     }
 
     #[test]

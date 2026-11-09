@@ -1332,6 +1332,8 @@ impl Ctx<'_> {
             let (rate, refresh, slow) = self.frame_rate(win);
             let mut fps = self.fps.borrow_mut();
             fps.frame(now, rate, refresh, slow, self.opts.borrow().cfg.bool("FpsCounter", false));
+            // the chat's bottom buttons and its scrollbar push it up / left
+            fps.set_offsets(self.chat.borrow().fps_offsets(), now);
             fps.draw(&mut cv, now);
         }
         self.online.borrow_mut().draw(&mut cv, now, play && self.playing.get());

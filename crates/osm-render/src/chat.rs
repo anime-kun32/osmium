@@ -1329,6 +1329,13 @@ impl Chat {
 
     fn btn_alpha(&self, k: usize, now: f64) -> f32 { match k { 0 => self.buttons.get(now), 1 => self.online_fade.get(now), _ => self.btn_fade[k - 2].get(now) } }
 
+    /// How far the FPS counter moves out of the way (virtual units, left and up; stable's `FpsDisplay.AdjustHorizontalOffset` /
+    /// `AdjustVerticalOffset` calls): 10 left while the message area's scrollbar shows, 12 up while the bottom buttons show.
+    pub fn fps_offsets(&self) -> (f32, f32) {
+        let dragger = self.visible() && self.content > 131.0 && self.thumb_vis.on;
+        (if dragger { 10.0 } else { 0.0 }, if self.btn_vis { 12.0 } else { 0.0 })
+    }
+
     /// stable's `UpdateBottomButtonVisibility`.
     fn buttons_update(&mut self, now: f64, i: &In, vw: f32, cfg: &Cfg, f: &mut Frame) {
         let hidden = if !i.connected { true } else {
