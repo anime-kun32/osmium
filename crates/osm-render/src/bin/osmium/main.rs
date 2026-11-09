@@ -1257,7 +1257,7 @@ impl Ctx<'_> {
     /// stable's background save (`DataStoreUpdater`, checked every second): after 10 screen changes (2 when the game may run slowly:
     /// minimized or unfocused, not playing) and either 10 minutes since the last save or a minute without input, outside play and the
     /// import, the settings and osu!.db are written (scores and collections are written as they change).
-    /// shortcut: while song select holds the library osu!.db waits for the next check outside it (stable writes it from any screen).
+    /// Song select holds the library (`Ctx::sets` is lent to it): the save is left `due` for it to run with its copy (`save_due`).
     fn background_save(&self, win: &Window, now: f64) {
         let mut b = self.bg_save.get();
         if self.screen.get() != b.screen { b.changes += 1; b.screen = self.screen.get() }
@@ -1269,14 +1269,28 @@ impl Ctx<'_> {
             let slow = (win.minimized() || !win.focused()) && !self.playing.get();
             let busy = matches!(self.screen.get(), Screen::Play | Screen::Import) || self.exiting.get();
             if (now - b.last >= 600000.0 || now - b.input >= 60000.0) && b.changes >= if slow { 2 } else { 10 } && !busy {
-                if let Ok(sets) = self.sets.try_borrow() {
-                    self.save_db(&sets);
-                    if let Err(e) = self.opts.borrow_mut().save() { eprintln!("saving the cfg: {e}") }
-                    (b.last, b.changes) = (now, 0);
+                match self.sets.try_borrow() {
+                    Ok(sets) => { self.save_all(&sets); (b.last, b.changes) = (now, 0) }
+                    Err(_) => b.due = true,
                 }
             }
         }
         self.bg_save.set(b);
+    }
+
+    /// A background save left for song select: run it with song select's library.
+    fn save_due(&self, lib: &[Vec<osm_render::select::Diff>]) {
+        let mut b = self.bg_save.get();
+        if !std::mem::take(&mut b.due) { return }
+        self.save_all(lib);
+        (b.last, b.changes) = (self.t0.elapsed().as_secs_f64() * 1000.0, 0);
+        self.bg_save.set(b);
+    }
+
+    /// The background save's writes: osu!.db from `lib`, then the settings.
+    fn save_all(&self, lib: &[Vec<osm_render::select::Diff>]) {
+        self.save_db(lib);
+        if let Err(e) = self.opts.borrow_mut().save() { eprintln!("saving the cfg: {e}") }
     }
 
     /// The shutter, then `Screenshots/screenshotNNN.<format>`, a notification (clicking it opens the folder) and cfg `ScreenshotId`.
@@ -1418,7 +1432,7 @@ fn main() {
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
-        full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0) }), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu }),
+        full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0) }), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, &builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
@@ -1557,7 +1571,8 @@ enum Screen { Menu, Select, Play, Rank, Import, Direct, Wizard }
 
 /// The background save: last save, last check, last input (ms on `Ctx::t0`), the mouse then, screen changes since the save, the screen.
 #[derive(Clone, Copy)]
-struct BgSave { last: f64, check: f64, input: f64, mouse: (f32, f32), changes: u32, screen: Screen }
+struct BgSave { last: f64, check: f64, input: f64, mouse: (f32, f32), changes: u32, screen: Screen, /// left for song select to run
+    due: bool }
 
 /// A running import (on its thread): status lines, the full-process question, failures, the new library.
 enum ImportMsg { Line(String), Ask, Failures(Vec<osm_assets::import::Failure>), /// the new library and its last-added map
@@ -2628,6 +2643,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         if flash > 0.0 && ctx.fade.get().1 == Fade::Idle { ctx.bloom.set(Some((0.004, flash / 1.18))) }
         lap.push(("draw", f0.elapsed()));
         ctx.present(win, cv);
+        ctx.save_due(&sel.all);
         lap.push(("present", f0.elapsed()));
         if profile && f0.elapsed() > Duration::from_millis(25) {
             let mut prev = Duration::ZERO;
