@@ -228,7 +228,7 @@ struct Tex { tab: Option<Sp>, tab_close: Option<Sp>, tab_add: Option<Sp>, show: 
 struct Layout { name: Vec<String>, text: Vec<String>, text_x: f32, height: f32, links: Vec<(f32, f32, f32, usize)>, emoji: Vec<(f32, f32, u32)> }
 
 /// A tab: its channel, place, colour, hover and the close button's hover.
-struct Tab { name: String, pos: Mover, colour: Fader, hov: (bool, f64), close_hov: bool, alert: bool }
+struct Tab { name: String, pos: Mover, colour: Fader, label: Fader, hov: (bool, f64), close_hov: bool, alert: bool }
 
 pub struct Chat {
     tex: Tex, texts: Texts, skin_emoji: SkinLookup<'static>, emoji: HashMap<u32, Option<Sp>>,
@@ -263,7 +263,7 @@ pub struct Chat {
     /// the users panel: sort mode, filter, search, mode filter, lock, filtered ids, resort time, update mode sent, last full update
     sort: usize, filter: Dropdown, search: String, search_edit: TextEdit, search_focus: bool, modes: [bool; 4], mode_tint: [Fader; 4], mode_hov: [bool; 4],
     lock: Checkbox, filtered: Vec<i32>, resort_at: f64, resort_every: f64, update_mode: Option<i32>, full_update: f64, near: f32, total: usize,
-    users_scroll: Scroll, users_drag: Option<crate::options::DragPan>, users_scrolled: f64, sort_hov: [(bool, f64); 5],
+    users_scroll: Scroll, users_drag: Option<crate::options::DragPan>, users_scrolled: f64, sort_hov: [(bool, f64); 5], sort_colour: [(Fader, Fader); 5],
     /// the channel list dialog
     list: Option<ChannelList>,
     /// mark-as-read: (channel, due)
@@ -313,7 +313,7 @@ impl Chat {
             users: HashMap::new(), order: vec![], friends: HashSet::new(), ignore: Default::default(), highlights: vec![], alerts: (vec![], vec![], 0.0, 0.0),
             sort, filter, search: String::new(), search_edit: TextEdit::default(), search_focus: false, modes: [true; 4], mode_tint: [Fader::new(WHITE); 4], mode_hov: [false; 4],
             lock, filtered: vec![], resort_at: 0.0, resort_every: 5000.0, update_mode: None, full_update: 0.0, near: 0.01, total: 0,
-            users_scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, users_drag: None, users_scrolled: -1.0, sort_hov: [(false, f64::MIN); 5], list: None,
+            users_scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, users_drag: None, users_scrolled: -1.0, sort_hov: [(false, f64::MIN); 5], sort_colour: std::array::from_fn(|t| if SORT_TABS[t] == sort { (Fader::new(WHITE), Fader::new([0; 3])) } else { (Fader::new(CRIMSON), Fader::new(WHITE)) }), list: None,
             mark: None, marked: None, press: None, prev_buttons: 0, last: f64::NAN, me: String::new(), hov_line: None, l, inst: inst.to_path_buf(),
             h: 480.0, res, pending: vec![], last_channel: None, me_id: 0, online_fade: Fade::new(false), btn_vis: false, force_hide: false, link_hov: (false, f64::MIN), send_shown: String::new(), lists_seen: Default::default(),
         };
@@ -442,7 +442,7 @@ impl Chat {
 
     fn add_tab(&mut self, name: &str, insert: bool, now: f64) {
         if self.tabs.iter().any(|t| t.name == name) { return }
-        let t = Tab { name: name.into(), pos: Mover::new((46.0 + self.tabs.len() as f32 * 74.0, 326.0)), colour: Fader::new(TAB), hov: (false, f64::MIN), close_hov: false, alert: false };
+        let t = Tab { name: name.into(), pos: Mover::new((46.0 + self.tabs.len() as f32 * 74.0, 326.0)), colour: Fader::new(TAB), label: Fader::new(WHITE), hov: (false, f64::MIN), close_hov: false, alert: false };
         if insert { self.tabs.insert(0, t) } else { self.tabs.push(t) }
         let _ = now;
     }
@@ -2008,14 +2008,16 @@ impl Chat {
             let sel = self.tabs[k].name == active;
             let base = if self.tabs[k].alert { [91, 127, 255] } else { TAB };
             let target = if sel { WHITE } else if self.tabs[k].hov.0 { plus(base, [20, 50, 50]) } else { base };
-            self.tabs[k].colour.set(target, if sel { 100.0 } else { 80.0 }, now);
-            let c = self.tabs[k].colour.get(now);
+            let ms = if sel { 100.0 } else if self.tabs[k].colour.to == WHITE { 20.0 } else { 80.0 };
+            self.tabs[k].colour.set(target, ms, now);
+            self.tabs[k].label.set(if sel { [0; 3] } else { WHITE }, 20.0, now);
+            let (c, label_c) = (self.tabs[k].colour.get(now), self.tabs[k].label.get(now));
             let p = self.tabs[k].pos.get(now);
             let (x, y) = (p.0, p.1 + dy);
             sprite_tl(cv, &t, (x - 70.0 * 0.625, y - 12.0 * 0.625), 1.0, c, a);
             let mut name = self.tabs[k].name.clone();
             if name.chars().count() > 13 { name = name.chars().take(13).collect::<String>() + ".." }
-            self.text(cv, &name, 12.0, 1, !sel, (x, y), (0.5, 0.5), if sel { [0; 3] } else { WHITE }, a, None);
+            self.text(cv, &name, 12.0, 1, !sel, (x, y), (0.5, 0.5), label_c, a, None);
             let closeable = self.find(&self.tabs[k].name.clone()).is_some_and(|c| self.channels[c].closeable);
             if let (true, Some(cl)) = (closeable, self.tex.tab_close.clone()) {
                 let ca = if self.tabs[k].close_hov { 1.0 } else if self.tabs[k].hov.0 { 0.4 } else { 0.0 };
@@ -2111,12 +2113,15 @@ impl Chat {
             for i in order {
                 let (x, y) = (50.0 + 74.0 * i as f32, 52.0);
                 let cur = SORT_TABS[i] == self.sort;
-                let p = ((now - self.sort_hov[i].1) / 80.0).clamp(0.0, 1.0) as f32;
-                let hov_c = plus(CRIMSON, [20, 50, 50]);
-                let c = if cur { WHITE } else if self.sort_hov[i].0 { lerp3(CRIMSON, hov_c, p) } else { lerp3(hov_c, CRIMSON, p) };
+                // selecting fades to white over 100 ms, deselecting back over 20, hovering (unselected) over 80; the label to black / white over 20
+                let (bg, fg) = &mut self.sort_colour[i];
+                let ms = if cur { 100.0 } else if bg.to == WHITE { 20.0 } else { 80.0 };
+                bg.set(if cur { WHITE } else if self.sort_hov[i].0 { plus(CRIMSON, [20, 50, 50]) } else { CRIMSON }, ms, now);
+                fg.set(if cur { [0; 3] } else { WHITE }, 20.0, now);
+                let (c, label_c) = (bg.get(now), fg.get(now));
                 sprite_tl(cv, &t, (x - 70.0 * 0.625, y - 12.0 * 0.625), 1.0, c, a);
                 let label = self.l(SORT_KEYS[i]);
-                self.text(cv, &label, 12.0, 1, !cur, (x, y), (0.5, 0.5), if cur { [0; 3] } else { WHITE }, a, None);
+                self.text(cv, &label, 12.0, 1, !cur, (x, y), (0.5, 0.5), label_c, a, None);
             }
         }
         let filter = self.l("ChatEngine_Filter");
