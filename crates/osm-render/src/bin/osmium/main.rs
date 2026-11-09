@@ -750,7 +750,7 @@ impl Ctx<'_> {
             // avatars go to the users list (where profile dialogs draw them from); yours also to the user panel below
             let e = match e {
                 online::Event::Avatar(id, img) if Some(id) != me_id => { self.chat.borrow_mut().avatar(id, img); continue }
-                online::Event::Avatar(id, img) => { self.chat.borrow_mut().avatar(id, img.clone()); online::Event::Avatar(id, img) }
+                online::Event::Avatar(id, img) => { self.chat.borrow_mut().avatar(id, osm_assets::Image { w: img.w, h: img.h, rgba: img.rgba.clone() }); online::Event::Avatar(id, img) }
                 e => e,
             };
             let mut o = self.opts.borrow_mut();
