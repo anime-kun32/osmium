@@ -102,7 +102,9 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     bloom: std::cell::Cell<Option<(f32, f32)>>,
     /// Visual Settings per beatmap folder (stable keeps them on the set's beatmap entries; shortcut: in memory, not written to osu!.db);
     /// the last play was left by the pause / fail menu's Retry (the drawer then opens without sliding); a tooltip from the play screen
-    visual: RefCell<std::collections::HashMap<PathBuf, osm_render::visual::Settings>>, retry_from_play: std::cell::Cell<bool>, /// frames presented since the start (stable's TotalFramesRendered)
+    visual: RefCell<std::collections::HashMap<PathBuf, osm_render::visual::Settings>>, retry_from_play: std::cell::Cell<bool>,
+    /// stable's play and retry counters: plays this session, retries in a row (counted as a play screen ends, not while watching)
+    play_count: std::cell::Cell<i32>, retry_count: std::cell::Cell<i32>, /// frames presented since the start (stable's TotalFramesRendered)
     frames: std::cell::Cell<u64>, /// stable's "replay to end" flag: a watched replay reached its last frame this session (or a failed play is watched from its menu); replays fail before their end only once it is set
     replay_to_end: std::cell::Cell<bool>, play_tip: RefCell<Option<String>>,
     scan: std::cell::Cell<Option<std::thread::JoinHandle<Vec<Vec<osm_render::select::Diff>>>>>,
@@ -1656,7 +1658,7 @@ fn main() {
     let chat = osm_render::chat::Chat::new(&skin, builtin, opts.strings().clone(), &opts.cfg, inst);
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), hires: std::cell::Cell::new(hires), hires_applied: std::cell::Cell::new(hires), max_texture, player_bloom: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, &builtin)), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, &builtin)), force_reskin: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
-        sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
+        sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_count: Default::default(), retry_count: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
@@ -3683,6 +3685,42 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let instant = ctx.retry_from_play.replace(false);
     // a quick retry / watching a failed play comes straight here (a screen change in stable): the centre message goes
     ctx.notice.borrow_mut().clear(now0);
+    // stable's metadata display: once the in-game leaderboard has its scores (at once for a Local ranking or an unranked map; else the
+    // map's online scores, asked for unless they're here or coming, and never without a login), "{n} retries and counting..." after
+    // more than one retry, and #userlog lines every 10 retries and 50 plays (not while watching)
+    let mut retry_text = (ctx.retry_count.get() > 1).then(|| osm_render::retries::RetryCounter::new(ctx.builtin, ctx.opts.borrow().l("Player_RetriesCounting").replace("{0}", &ctx.retry_count.get().to_string())));
+    let mut meta_due = {
+        let o = ctx.opts.borrow();
+        let rank = o.cfg.str("RankType").unwrap_or("Top").to_string();
+        let d = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map(|d| (d.status, d.ids[1]));
+        if d.is_some_and(|d| d.0 >= 4) && rank != "Local" {
+            let map = (std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default(), if mania { 3 } else { 0 });
+            let mut lb = ctx.leaderboards.borrow_mut();
+            if lb.boards.get(&map).is_some_and(|b| !b.scores.is_empty()) { true } else {
+                if o.has_login() && !lb.retrieving(&map) {
+                    let file = map_path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned());
+                    let query = osm_render::leaderboard::query(&rank, &map.0, &file, map.1, d.map_or(0, |d| d.1), mods);
+                    let delay = if matches!(rank.as_str(), "Friends" | "Country") { 1000.0 } else { 400.0 };
+                    lb.request(map, map_path.to_path_buf(), &rank, query, now0 + delay);
+                }
+                false
+            }
+        } else { true }
+    };
+    let meta_shown = |ctx: &Ctx, text: &mut Option<osm_render::retries::RetryCounter>, now: f64| {
+        if let Some(t) = text { t.show(now) }
+        if replaying || generated { return }
+        let (retries, plays) = (ctx.retry_count.get(), ctx.play_count.get());
+        let mut o = ctx.opts.borrow_mut();
+        let mut lines = vec![];
+        if retries > 0 && retries % 10 == 0 {
+            let title = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(String::new(), |d| d.display_title_full(false));
+            lines.push(o.l("Userlog_RetryCount").replace("{0}", &retries.to_string()).replace("{1}", &title).replace("{2}", if mania { "osu!mania" } else { "osu!" }));
+        }
+        if plays > 0 && plays % 50 == 0 { lines.push(o.l("Userlog_PlayCount").replace("{0}", &plays.to_string())) }
+        for l in lines { ctx.chat.borrow_mut().user_log(&l, &mut o.cfg, now) }
+    };
+    if meta_due { meta_shown(ctx, &mut retry_text, now0) }
     // Qualified / Loved / lazer-only maps: a warning (not on a retry)
     if !instant { ctx.status_warning(map_path, now0, h as f32) }
     // then the DisableMouseButtons reminder and the volume warning, still before the audio loads
@@ -3821,8 +3859,13 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // a dropped skin leaves for the menu (→ Menu); packages only show a centre box here
         ctx.watch_songs(win, false);
         ctx.poll_import(win, None);
-        // a leaderboard reply for this map runs the status warning again (stable's Player listens for it)
-        if ctx.poll_leaderboards(h as f32).iter().any(|p| p == map_path) && !instant { ctx.status_warning(map_path, ctx.t0.elapsed().as_secs_f64() * 1000.0, h as f32) }
+        // a leaderboard reply for this map runs the status warning again (stable's Player listens for it), and brings the metadata
+        // display when it waited for it
+        if ctx.poll_leaderboards(h as f32).iter().any(|p| p == map_path) {
+            let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
+            if !instant { ctx.status_warning(map_path, now, h as f32) }
+            if !std::mem::replace(&mut meta_due, true) { meta_shown(ctx, &mut retry_text, now) }
+        }
         let dropped = win.take_dropped();
         if ctx.open_files(win, &dropped, Screen::Play) == Goto::Menu { (retry, to_rank) = (false, false); ctx.to_menu.set(true); ctx.fade_out(true) }
         if ctx.preview_play.borrow().is_some() && !ctx.fading_out() { (retry, to_rank) = (false, false); ctx.fade_out(true) }
@@ -4397,6 +4440,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let waited = wait_for.and_then(|at| rx.recv_timeout(Duration::from_millis(1)).ok().map(|cv| (cv, at)));
         let drawn_for = waited.as_ref().map(|w| w.1);
         if let Some(mut cv) = waited.map(|w| w.0).into_iter().chain(rx.try_iter()).reduce(|mut a, mut b| { b.upload.append(&mut a.upload); b }) {
+            // the retry counter (the interface layer), under the cursor
+            if let Some(t) = retry_text.as_mut() {
+                let mut layer = osm_render::draw::Canvas::new(cv.w, cv.h, 0);
+                t.draw(&mut layer, now);
+                let at = cv.cursor.unwrap_or(cv.cmds.len()).min(cv.cmds.len());
+                if let Some(c) = cv.cursor.as_mut() { *c += layer.cmds.len() }
+                cv.cmds.splice(at..at, layer.cmds);
+            }
             // the leaderboard, between the ruleset and the HUD
             if let (Some(b), Some(at)) = (board.as_ref(), cv.hud.filter(|&i| i <= cv.cmds.len())) {
                 let mut layer = osm_render::draw::Canvas::new(cv.w, cv.h, 0);
@@ -4454,6 +4505,12 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     }
     ctx.paused.set(false);
     ctx.player_bloom.set(false);
+    // the play screen ends (stable's Player disposal): a play counts, and a retry adds to the retries in a row, any other exit ends them
+    // (Auto and watched replays are replay mode: neither)
+    if !(replaying || generated) {
+        ctx.play_count.set(ctx.play_count.get() + 1);
+        ctx.retry_count.set(if retry { ctx.retry_count.get() + 1 } else { 0 });
+    }
     quit.store(true, Relaxed);
     let _ = renderer.join();
     let j = session.snapshot(&bm, false);

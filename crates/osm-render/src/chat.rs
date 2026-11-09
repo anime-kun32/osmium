@@ -661,6 +661,12 @@ impl Chat {
         if self.alerts.1.contains(&name) { self.alerts.1.retain(|x| *x != name) } else if !self.alerts.0.contains(&name) { self.alerts.0.push(name) }
     }
 
+    /// stable's `AddUserLog`: a message from BanchoBot in the local #userlog channel (made when needed), never a highlight.
+    pub fn user_log(&mut self, text: &str, cfg: &mut Cfg, now: f64) {
+        if let Some(i) = self.add_channel("#userlog", true, false, cfg, now) { self.channels[i].virt = true }
+        self.message(ChatMessage { sender: "BanchoBot".into(), text: text.into(), target: "#userlog".into(), sender_id: 0 }, false, false, cfg, now, true);
+    }
+
     /// stable's `HandleMessage`: filters, ignore lists, the channel (a private one opens a tab), /me, links, the name's colour, highlights
     /// (copied to #highlight, a notification while the chat is hidden), notifications for private messages.
     fn message(&mut self, m: ChatMessage, outgoing: bool, mut allow_highlight: bool, cfg: &mut Cfg, now: f64, active: bool) {
@@ -2271,6 +2277,16 @@ mod tests {
         let mut cfg = Cfg::default();
         cfg.set("Username", "me".into());
         (Chat::new(&skin, &[], HashMap::new(), &cfg, &std::env::temp_dir()), cfg)
+    }
+
+    /// stable's user log: BanchoBot's line in a local #userlog channel.
+    #[test]
+    fn user_log_goes_to_userlog() {
+        let (mut c, mut cfg) = chat();
+        c.user_log("You've played 50 times since osu! has been started.", &mut cfg, 0.0);
+        let k = c.find("#userlog").unwrap();
+        assert!(c.channels[k].virt);
+        assert_eq!(c.channels[k].buffer.last().map(|m| m.content.as_str()), Some("You've played 50 times since osu! has been started."));
     }
 
     /// Your profile dialog shows your avatar even when it reached the user panel before your entry was in the list.

@@ -41,6 +41,7 @@ pub mod options;
 pub mod pause;
 pub mod playbg;
 pub mod ranking;
+pub mod retries;
 pub mod screenshot;
 pub mod scoreboard;
 pub mod replay_overlay;
