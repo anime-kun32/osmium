@@ -29,6 +29,9 @@ fn use_hires(height: usize, cfg: &options::Cfg, max_texture: i32) -> bool {
 
 /// `vol`: the volume overlay, on the `t0` clock (shared by every screen so its timers survive screen changes)
 /// `skin_dir`: the cfg's `Skin` folder (`None` = Default); `sample_dir`: the same when `SkinSamples` is on; both change with `reskin`
+/// A leaderboard download's result: a reply (request token, body; None: failed) or an avatar.
+enum LbGot { Scores(u64, Option<String>), Avatar(i32, Option<osm_assets::Image>) }
+
 struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites: RefCell<Arc<osm_render::skinned::Sprites>>, skin_dir: RefCell<Option<PathBuf>>, sample_dir: RefCell<Option<PathBuf>>,
     /// ModManager's mods: OSM_MODS at start, then the mod selection's
     mods: std::cell::Cell<i32>, vol: RefCell<Volume>, t0: Instant,
@@ -117,7 +120,10 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     featured: std::cell::OnceCell<()>,
     /// the bancho connection and its overlays (`poll_online`); `now_playing`: the play's (display title, MD5, beatmap id, mode) and the
     /// replay's player when watching, for the status sent to the server
-    online: RefCell<OnlineUi>, /// the chat and the osu!Bancho users panel (F8 / F9); the user a profile dialog is about; the menu is idle
+    online: RefCell<OnlineUi>,
+    /// the session's online leaderboards (lent to song select), their downloads' results, the request's file check (made once)
+    leaderboards: RefCell<osm_render::leaderboard::Session>, lb_chan: (std::sync::mpsc::Sender<LbGot>, std::sync::mpsc::Receiver<LbGot>), files_matched: bool,
+    /// the chat and the osu!Bancho users panel (F8 / F9); the user a profile dialog is about; the menu is idle
     chat: RefCell<osm_render::chat::Chat>, profile_user: std::cell::Cell<i32>, menu_idle: std::cell::Cell<bool>, last_input: std::cell::Cell<f64>,
     /// a leaderboard replay to watch next: its inputs, mods and seed
     watch_replay: RefCell<Option<(Vec<Input>, i32, i32, String, i32)>>, /// the watched replay's player (the next play's marquee and status)
@@ -1158,6 +1164,61 @@ impl Ctx<'_> {
     }
 
     /// Writes this session's library changes to osu!.db (see `save_db`); the deleted folders are dropped from it once written.
+    /// An online leaderboard request goes out: `query` with the user's name and password hash, the reply comes back on `lb_chan`.
+    fn send_scores_request(&self, token: u64, query: &str) {
+        let (user, pw) = { let o = self.opts.borrow(); (o.cfg.str("Username").unwrap_or("").to_string(), o.password.clone().unwrap_or_default()) };
+        let url = format!("{}{query}&us={}&ha={pw}", osm_render::bancho::web("osu"), osm_render::leaderboard::url_encode(&user));
+        let tx = self.lb_chan.0.clone();
+        std::thread::spawn(move || { let _ = tx.send(LbGot::Scores(token, http_get(&url).map(|b| String::from_utf8_lossy(&b).into_owned()))); });
+    }
+
+    /// After a leaderboard reply: "Scores could not be retrieved." (DarkRed, 100 ms a character) for a malformed one; the online-offset
+    /// message (centre, 2000 ms).
+    fn leaderboard_messages(&self, ok: bool, offset_msg: Option<String>, h: f32) {
+        let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+        if !ok { let s = "Scores could not be retrieved."; self.notes.borrow_mut().show(s, [139, 0, 0], s.len() as f64 * 100.0, None, now, h) }
+        if let Some(m) = offset_msg { self.notice.borrow_mut().show(&m, 2000.0, now, h) }
+    }
+
+    /// Outside song select (which takes them itself): the leaderboard request that is due goes out, replies are kept and their maps take
+    /// what they say, avatars are kept. Returns the maps a reply came for.
+    fn poll_leaderboards(&self, h: f32) -> Vec<PathBuf> {
+        let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+        let unix_now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let mut lb = self.leaderboards.borrow_mut();
+        if let Some((token, query)) = lb.due(now) { self.send_scores_request(token, &query) }
+        let mut got = vec![];
+        for g in self.lb_chan.1.try_iter() {
+            match g {
+                LbGot::Scores(token, body) => if let Some((p, ok)) = lb.reply(token, body.as_deref(), unix_now) {
+                    let mut msg = None;
+                    if let Ok(mut sets) = self.sets.try_borrow_mut() {
+                        for d in sets.iter_mut().flatten().filter(|d| d.path == p.path) { msg = osm_render::select::apply_reply(d, &lb.boards[&p.map]).or(msg) }
+                    }
+                    self.leaderboard_messages(ok, msg, h);
+                    got.push(p.path);
+                },
+                LbGot::Avatar(id, img) => if let Some(i) = img { lb.avatars.insert(id, Some(Arc::new(i))); },
+            }
+        }
+        got
+    }
+
+    /// stable's Player warning by the map's status (not on a retry): Qualified / Loved say no pp is awarded and the scores may go; an
+    /// unknown or pending map that a leaderboard reply flagged as lazer-only says so. Also run when a reply for the map arrives in play.
+    fn status_warning(&self, map_path: &Path, now: f64, h: f32) {
+        let status = self.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(0, |d| d.status);
+        let lazer_only = || {
+            let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
+            self.leaderboards.borrow().boards.iter().any(|(k, b)| k.0 == md5 && b.lazer_only)
+        };
+        let key = match status { 6 => Some("Player_QualifiedWarning"), 7 => Some("Player_LovedWarning"), 0 | 2 if lazer_only() => Some("Player_LazerOnlyWarning"), _ => None };
+        if let Some(key) = key {
+            let s = self.opts.borrow().l(key);
+            self.notice.borrow_mut().show_kind(&s, 5000.0, now, h, osm_render::notice::Kind::Warning);
+        }
+    }
+
     fn save_db(&self, sets: &[Vec<osm_render::select::Diff>]) {
         let mut deleted = self.db_deleted.borrow_mut();
         let player = self.opts.borrow().cfg.str("Username").unwrap_or("").to_string();
@@ -1589,7 +1650,7 @@ fn main() {
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
-        full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
+        full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), files_matched: osm_render::leaderboard::files_matched(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
         chat: RefCell::new(chat), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, &builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(),
@@ -2548,12 +2609,11 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     // (120/s here) down to 10 before its preview loads; a loaded preview starts at level 0 and the engine's restore
     // (`present`) fades it in, held at 0 until the engine's clock reaches it (the output lag). `fade_in_at`: song time the loaded preview starts at.
     let (mut switch, mut fade_in_at, mut last_now, mut last_sel): (Option<PathBuf>, Option<f64>, f64, _) = (None, None, f64::NAN, sel.selected().map(|d| d.path.clone()));
-    // online leaderboard replies and avatars from their download threads
-    enum LbGot { Scores(u64, Option<String>), Avatar(i32, Option<osm_assets::Image>) }
-    let (lb_tx, lb_rx) = std::sync::mpsc::channel::<LbGot>();
     // the mods when the mod selection opened: with Selected Mods ranking, closing it with other mods asks for the leaderboard again
     let mut mods_before: Option<i32> = None;
     sel.connected = ctx.online.borrow().connected;
+    (sel.lb, sel.files_matched) = (std::mem::take(&mut *ctx.leaderboards.borrow_mut()), ctx.files_matched);
+    sel.clock_offset = t0.duration_since(ctx.t0).as_secs_f64() * 1000.0;
     let result = loop {
         let f0 = Instant::now();
         win.update();
@@ -2638,24 +2698,16 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         if sel.connected && !was { sel.refresh_scores(now, false) }
         sel.supporter = sel.connected && osm_render::bancho::ME.read().ok().is_some_and(|m| m.as_ref().is_some_and(|m| m.privileges & 4 != 0));
         if sel.friends != *ctx.chat.borrow().friends() { sel.friends = ctx.chat.borrow().friends().clone() }
-        for got in lb_rx.try_iter() {
+        for got in ctx.lb_chan.1.try_iter() {
             match got {
-                LbGot::Scores(token, body) => if !sel.online_scores(now, token, body.as_deref()) {
-                    let s = "Scores could not be retrieved.";
-                    ctx.notes.borrow_mut().show(s, [139, 0, 0], s.len() as f64 * 100.0, None, ctx.t0.elapsed().as_secs_f64() * 1000.0, h as f32);
-                },
+                LbGot::Scores(token, body) => { let (ok, msg) = sel.online_scores(now, token, body.as_deref()); ctx.leaderboard_messages(ok, msg, h as f32) }
                 LbGot::Avatar(id, img) => sel.avatar(now, id, img),
             }
         }
         let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel || leaving.is_some() || sel.no_maps { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse || sel.no_maps);
-        if let Some((token, query)) = sel.score_request.take() {
-            let (user, pw) = { let o = ctx.opts.borrow(); (o.cfg.str("Username").unwrap_or("").to_string(), o.password.clone().unwrap_or_default()) };
-            let url = format!("{}{query}&us={}&ha={pw}", osm_render::bancho::web("osu"), osm_render::leaderboard::url_encode(&user));
-            let tx = lb_tx.clone();
-            std::thread::spawn(move || { let _ = tx.send(LbGot::Scores(token, http_get(&url).map(|b| String::from_utf8_lossy(&b).into_owned()))); });
-        }
+        if let Some((token, query)) = sel.score_request.take() { ctx.send_scores_request(token, &query) }
         for id in sel.avatar_requests.drain(..) {
-            let (tx, url) = (lb_tx.clone(), format!("{}/{id}", osm_render::bancho::web("a")));
+            let (tx, url) = (ctx.lb_chan.0.clone(), format!("{}/{id}", osm_render::bancho::web("a")));
             std::thread::spawn(move || { let _ = tx.send(LbGot::Avatar(id, http_get(&url).and_then(|b| osm_assets::decode_any(&b)))); });
         }
         // a hovered leaderboard row's tooltip
@@ -2847,6 +2899,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         }
         ctx.limit(win);
     };
+    *ctx.leaderboards.borrow_mut() = std::mem::take(&mut sel.lb);
     if result.is_some() && !previewing && !watched {
         *sets = reloaded.unwrap_or_else(|| sel.all.clone());
         *ctx.outro.borrow_mut() = Some((sel, t0));
@@ -3557,12 +3610,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let instant = ctx.retry_from_play.replace(false);
     // a quick retry / watching a failed play comes straight here (a screen change in stable): the centre message goes
     ctx.notice.borrow_mut().clear(now0);
-    // Qualified / Loved maps: a warning (not on a retry) that no pp is awarded and the scores may go
-    let status = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(0, |d| d.status);
-    if let (false, Some(key)) = (instant, match status { 6 => Some("Player_QualifiedWarning"), 7 => Some("Player_LovedWarning"), _ => None }) {
-        let s = ctx.opts.borrow().l(key);
-        ctx.notice.borrow_mut().show_kind(&s, 5000.0, now0, h as f32, osm_render::notice::Kind::Warning);
-    }
+    // Qualified / Loved / lazer-only maps: a warning (not on a retry)
+    if !instant { ctx.status_warning(map_path, now0, h as f32) }
     // then the DisableMouseButtons reminder and the volume warning, still before the audio loads
     ctx.play_warnings(win);
     let mut epilepsy = (bm.general.get("EpilepsyWarning").is_some_and(|v| v.starts_with('1')) && !instant)
@@ -3699,6 +3748,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // a dropped skin leaves for the menu (→ Menu); packages only show a centre box here
         ctx.watch_songs(win, false);
         ctx.poll_import(win, None);
+        // a leaderboard reply for this map runs the status warning again (stable's Player listens for it)
+        if ctx.poll_leaderboards(h as f32).iter().any(|p| p == map_path) && !instant { ctx.status_warning(map_path, ctx.t0.elapsed().as_secs_f64() * 1000.0, h as f32) }
         let dropped = win.take_dropped();
         if ctx.open_files(win, &dropped, Screen::Play) == Goto::Menu { (retry, to_rank) = (false, false); ctx.to_menu.set(true); ctx.fade_out(true) }
         if ctx.preview_play.borrow().is_some() && !ctx.fading_out() { (retry, to_rank) = (false, false); ctx.fade_out(true) }

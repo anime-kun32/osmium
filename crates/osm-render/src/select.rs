@@ -44,6 +44,8 @@ pub struct Diff {
     pub ids: [i32; 3],
     /// osu!.db's online title-font string (`crate::title`), empty if the server never sent one
     pub title_font: String,
+    /// a featured artist's licence text from the online leaderboard (this session only)
+    pub licence: String,
     /// osu!.db's per-map local offset and online offset (ms), both part of the play clock's offset
     pub offsets: (i32, i32),
     /// osu!.db's per-map mania scroll speed (0 = none saved yet; used with UsePerBeatmapManiaSpeed)
@@ -112,7 +114,7 @@ pub fn rescan(inst: &Path, sort: &str, old: Vec<Vec<Diff>>, changed: Option<&[Pa
             let search = [name, m("Creator"), m("Tags"), m("Source"), m("ArtistUnicode"), m("TitleUnicode")].join("\n").to_lowercase();
             let ids = [e.map_or_else(|| m("BeatmapID").parse().unwrap_or(0), |e| e.beatmap_id), set_id, e.map_or(0, |e| e.thread_id)];
             let top = bm.timing_points.iter().filter(|t| t.uninherited).map(|t| t.beat_length).fold(5000.0, f64::min);
-            Some(Diff { search, ids, title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(), offsets: e.map_or((0, 0), |e| (e.local_offset as i32, e.online_offset as i32)), mania_speed: e.map_or(0, |e| e.mania_scroll_speed),
+            Some(Diff { search, ids, title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(), licence: String::new(), offsets: e.map_or((0, 0), |e| (e.local_offset as i32, e.online_offset as i32)), mania_speed: e.map_or(0, |e| e.mania_scroll_speed),
                 md5: e.map(|e| e.md5.clone()).unwrap_or_default(), date: e.map_or(0, |e| e.last_modified), last_played: e.map_or(0, |e| e.last_played), osz2: e.is_some_and(|e| e.osz2),
                 top_bpm: if bm.timing_points.is_empty() || top == 0.0 { 0.0 } else { 60000.0 / top },
                 title: m("Title"), artist: m("Artist"), creator: m("Creator"), version: m("Version"),
@@ -234,15 +236,35 @@ impl Diff {
     pub fn title_auto(&self, unicode: bool) -> &str { if unicode && !self.title_unicode.is_empty() { &self.title_unicode } else { &self.title } }
     pub fn artist_auto(&self, unicode: bool) -> &str { if unicode && !self.artist_unicode.is_empty() { &self.artist_unicode } else { &self.artist } }
     /// DisplayTitleFull(Auto): "[Source (]Artist[)] - Title [Version]", just "Title [Version]" without an artist, the .osu file name without
-    /// either; the unicode artist and title when ShowUnicode is on and the map has both.
+    /// either; the unicode artist and title when ShowUnicode is on and the map has both; a featured artist's licence text after it.
     pub fn display_title_full(&self, unicode: bool) -> String {
         let version = if self.version.is_empty() { String::new() } else { format!(" [{}]", self.version) };
         let (artist, title) = if unicode && !self.artist_unicode.is_empty() && !self.title_unicode.is_empty() { (&self.artist_unicode, &self.title_unicode) } else { (&self.artist, &self.title) };
-        if !artist.is_empty() {
+        let full = if !artist.is_empty() {
             let artist = if self.source.is_empty() { artist.clone() } else { format!("{} ({artist})", self.source) };
             format!("{artist} - {title}{version}")
-        } else if !title.is_empty() { format!("{title}{version}") } else { self.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned()) }
+        } else if !title.is_empty() { format!("{title}{version}") } else { self.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned()) };
+        if self.licence.is_empty() { full } else { format!("{full} ({})", self.licence) }
     }
+}
+
+/// What a leaderboard reply says about its map (stable sets these on the beatmap as it reads the reply): the submission status, beatmap and
+/// set ids, a featured artist's licence text, the online offset (a change while you have your own offset resets yours, and says so:
+/// returned) and the display title string.
+pub fn apply_reply(d: &mut Diff, b: &crate::leaderboard::Board) -> Option<String> {
+    if b.has_status { d.status = b.status as u8 }
+    if let Some((id, set)) = b.ids { (d.ids[0], d.ids[1]) = (id, set) }
+    if let Some(l) = &b.licence { d.licence = l.clone() }
+    let mut msg = None;
+    if let Some(o) = b.offset {
+        if o != d.offsets.1 && d.offsets.0 != 0 {
+            msg = Some(format!("New online offset available.  Adjusting overall local offset from {} to {o}.", d.offsets.0));
+            d.offsets.0 = 0;
+        }
+        d.offsets.1 = o;
+    }
+    if let Some(t) = &b.title { d.title_font = t.clone() }
+    msg
 }
 
 impl Diff {
@@ -454,9 +476,6 @@ const LB_ICONS: [&str; 6] = ["selection-norecords", "selection-unknown", "select
 /// `Action::Score` / `score` index of the personal best
 pub const PERSONAL_BEST: usize = usize::MAX;
 
-/// An online leaderboard request: its token, map (MD5, mode), ranking type, when it goes out (stable waits 400 ms, 1000 for Friends /
-/// Country, none when forced) and whether it has gone out
-struct Pending { token: u64, map: (String, u8), rank: String, query: String, at: f64, sent: bool }
 const ORANGE: [f32; 3] = [233.0, 104.0, 0.0];
 const BLUE: [f32; 3] = [0.0, 150.0, 236.0];
 const WHITE: [f32; 3] = [255.0; 3];
@@ -509,11 +528,12 @@ pub struct SongSelect {
     /// best section (since) and the one fading out (since it went); the loading spinner (on, since, alpha then); the status icon
     /// (texture, since) and the one fading out (texture, since, alpha then)
     pub connected: bool, pub supporter: bool, pub friends: std::collections::HashSet<i32>,
-    boards: HashMap<(String, u8), crate::leaderboard::Board>, pending: Vec<Pending>, pub score_request: Option<(u64, String)>, token: u64,
+    pub lb: crate::leaderboard::Session, pub score_request: Option<(u64, String)>, pub files_matched: bool,
     score_info: Vec<(i32, i32)>, online_rows: bool, personal: Option<(Option<crate::leaderboard::Entry>, f64)>,
     personal_old: Option<(Option<crate::leaderboard::Entry>, f64, f64)>, pb_total: i32, pb_bg: f32, spinner: (bool, f64, f32), status_icon: Option<(usize, f64)>, status_old: Option<(usize, f64, f64, f32)>,
-    /// avatars by user id (None: asked for); the ones to download (`a.<server>/<id>`) for the caller; when the rows were shown
-    avatars: HashMap<i32, Option<(Arc<Image>, f64)>>, pub avatar_requests: Vec<i32>, rows_at: f64,
+    /// the avatars to download (`a.<server>/<id>`) for the caller, when each arrived (this screen's clock); when the rows were shown;
+    /// the game clock minus this screen's (the session's requests are timed on it)
+    pub avatar_requests: Vec<i32>, avatar_at: HashMap<i32, f64>, rows_at: f64, pub clock_offset: f64,
     /// for the caller: a centre message to show (5000 ms), the collection whose menu a header right-click opened
     pub notice: Option<String>, pub collection_menu: Option<String>,
     /// last rebuild (the scroll is placed directly); `slide`: entry / grouping change, so the next layout starts its new panels off to the right
@@ -679,8 +699,8 @@ impl SongSelect {
         let sel = (0, 0);
         let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
-            rank: "Local".into(), connected: false, supporter: false, friends: Default::default(), boards: HashMap::new(), pending: vec![], score_request: None, token: 0,
-            score_info: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: 0.3, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatars: HashMap::new(), avatar_requests: vec![], rows_at: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: true, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
+            rank: "Local".into(), connected: false, supporter: false, friends: Default::default(), lb: Default::default(), score_request: None, files_matched: false, clock_offset: 0.0, avatar_at: HashMap::new(),
+            score_info: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: 0.3, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatar_requests: vec![], rows_at: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: true, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
@@ -1401,17 +1421,7 @@ impl SongSelect {
             self.set_spinner(false, now);
             self.clear_scores(now);
         }
-        // a request goes out once its delay is over, unless a newer one was made since
-        let latest = self.token;
-        let mut out: Option<u64> = None;
-        self.pending.retain_mut(|p| {
-            if p.sent || now < p.at { return true }
-            if p.token != latest { return false }
-            p.sent = true;
-            out = Some(p.token);
-            true
-        });
-        if let Some(t) = out { self.score_request = self.pending.iter().find(|p| p.token == t).map(|p| (t, p.query.clone())) }
+        if self.score_request.is_none() { self.score_request = self.lb.due(now + self.clock_offset) }
         // the ranking list opens over the leaderboard: rows under an option aren't hovered, and a press the lists took isn't the leaderboard's
         let lb_m = if opt.is_some() { (1e9, 1e9) } else { m };
         self.score_input(now, dt as f32, lb_m, buttons, pressed, released, wheel, taken || took, &mut sounds, &mut action);
@@ -2101,7 +2111,9 @@ impl SongSelect {
     fn over_scores(m: (f32, f32)) -> bool { m.0 >= -5.0 && m.0 < 285.0 && m.1 >= 92.0 && m.1 < 359.0 }
 
     /// A leaderboard avatar arrived (None: it couldn't be loaded; not asked for again).
-    pub fn avatar(&mut self, now: f64, id: i32, img: Option<Image>) { if let Some(i) = img { self.avatars.insert(id, Some((Arc::new(i), now))); } }
+    pub fn avatar(&mut self, now: f64, id: i32, img: Option<Image>) {
+        if let Some(i) = img { self.lb.avatars.insert(id, Some(Arc::new(i))); self.avatar_at.insert(id, now); }
+    }
 
     /// The selected map's leaderboard key: its MD5 (of the file) and the mode it plays in.
     fn lb_map(&self) -> Option<(String, u8)> {
@@ -2119,29 +2131,26 @@ impl SongSelect {
     pub fn refresh_scores(&mut self, now: f64, force: bool) {
         if !self.online_display() { return self.show_scores(now, false) }
         let Some(map) = self.lb_map() else { return };
-        if !force && self.pending.iter().any(|p| p.map == map) { return }
+        if !force && self.lb.retrieving(&map) { return }
         self.set_spinner(true, now);
         self.clear_scores(now);
-        self.pending.retain(|p| p.map != map);
-        self.token += 1;
-        let at = now + if force { 0.0 } else if matches!(self.rank.as_str(), "Friends" | "Country") { 1000.0 } else { 400.0 };
-        self.boards.insert(map.clone(), crate::leaderboard::Board { rank: self.rank.clone(), ..Default::default() });
-        let (file, set) = self.selected().map_or((String::new(), 0), |d| (d.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned()), d.ids[1]));
-        let query = crate::leaderboard::query(&self.rank, &map.0, &file, map.1, set, self.mods);
-        self.pending.push(Pending { token: self.token, map, rank: self.rank.clone(), query, at, sent: false });
+        let at = now + self.clock_offset + if force { 0.0 } else if matches!(self.rank.as_str(), "Friends" | "Country") { 1000.0 } else { 400.0 };
+        let Some(d) = self.selected() else { return };
+        let (path, file, set) = (d.path.clone(), d.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned()), d.ids[1]);
+        let query = crate::leaderboard::query(&self.rank, &map.0, &file, map.1, set, self.mods, self.files_matched);
+        self.lb.request(map, path, &self.rank.clone(), query, at);
     }
 
-    /// The server's reply to request `token` (None: it failed). Kept for its map; shown if that's still the selected one. False when
-    /// the reply was malformed (the caller says "Scores could not be retrieved."; what was read is shown).
-    pub fn online_scores(&mut self, now: f64, token: u64, body: Option<&str>) -> bool {
-        let Some(i) = self.pending.iter().position(|p| p.token == token && p.sent) else { return true };
-        let p = self.pending.remove(i);
-        let Some(body) = body else { return true };
+    /// The server's reply to request `token` (None: it failed): kept for its map, whose beatmap takes what it says (`apply_reply`); shown
+    /// if that's still the selected one. Returns (whether the reply read fully, the online-offset message to show).
+    pub fn online_scores(&mut self, now: f64, token: u64, body: Option<&str>) -> (bool, Option<String>) {
         let unix_now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        let (board, ok) = match crate::leaderboard::parse(body, &p.rank, p.map.1, &p.map.0, unix_now) { Ok(b) => (b, true), Err(b) => (b, false) };
-        self.boards.insert(p.map.clone(), board);
+        let Some((p, ok)) = self.lb.reply(token, body, unix_now) else { return (true, None) };
+        let board = self.lb.boards[&p.map].clone();
+        let mut msg = None;
+        for d in self.sets.iter_mut().chain(self.all.iter_mut()).flatten().filter(|d| d.path == p.path) { msg = apply_reply(d, &board).or(msg) }
         if self.roll.is_none() && self.lb_map().is_some_and(|m| m == p.map) { self.show_scores(now, true) }
-        ok
+        (ok, msg)
     }
 
     /// stable's `ShowScores`: the status icon fades out (200 ms), the spinner too (50); the rows are replaced. Not connected, the
@@ -2159,8 +2168,8 @@ impl SongSelect {
         self.rows_at = now;
         let mut personal = None;
         let (scores, info): (Vec<osm_db::Score>, Vec<(i32, i32)>) = if self.rank != "Local" {
-            let board = self.boards.get(&map);
-            if board.is_none_or(|b| b.scores.is_empty() || b.rank != self.rank) && !self.pending.iter().any(|p| p.map == map) && !reply { return self.refresh_scores(now, false) }
+            let board = self.lb.boards.get(&map);
+            if board.is_none_or(|b| b.scores.is_empty() || b.rank != self.rank) && !self.lb.retrieving(&map) && !reply { return self.refresh_scores(now, false) }
             let Some(board) = board.cloned() else { return };
             let mut rows = board.scores.clone();
             if let Some(me) = board.personal.as_ref().filter(|_| self.rank == "Friends") {
@@ -2181,7 +2190,15 @@ impl SongSelect {
         (self.scores, self.score_info, self.online_rows) = (scores, info, self.rank != "Local");
         let n = self.scores.len();
         if n == 0 { self.status_icon = Some((self.status_icon_for(&map), now)); return }
-        if online { (self.personal, self.pb_bg) = (personal.map(|p| (p, now)), 0.3) }
+        if online {
+            // the personal best's grade becomes the map's in this mode (not from a Selected Mods leaderboard)
+            if let Some(Some(pb)) = personal.as_ref().filter(|_| self.rank != "SelectedMod") {
+                let g = ["XH", "SH", "X", "S", "A", "B", "C", "D"].iter().position(|g| *g == crate::ranking::Score::from_saved(&pb.score).grade()).unwrap_or(7) as u8;
+                let slot = db_grade_slot(self.play_mode);
+                if self.selected().is_some_and(|d| d.grade != g) { self.edit_selected(|d| { d.grades[slot] = g; d.grade = g }) }
+            }
+            (self.personal, self.pb_bg) = (personal.map(|p| (p, now)), 0.3)
+        }
         self.score_bg = vec![0.3; n];
         self.score_scroll.max = (n as f32 * 33.0 - 267.0).max(0.0);
         if let Some(i) = self.scores.iter().position(|s| s.player == self.username).filter(|&i| i >= 8 && n > 8) { self.score_scroll.pos = self.score_scroll.max * (i - 7) as f32 / (n - 8) as f32 }
@@ -2205,7 +2222,7 @@ impl SongSelect {
     /// shortcut: the update icon neither pulses nor updates the map when clicked (no beatmap updating yet)
     fn status_icon_for(&self, map: &(String, u8)) -> usize {
         if !self.online_display() { return 0 }
-        let board = self.boards.get(map);
+        let board = self.lb.boards.get(map);
         if board.is_some_and(|b| b.update) { return 4 }
         let status = board.map_or_else(|| self.selected().map_or(0, |d| d.status as i32), |b| b.status);
         let icon = match status { 0 => 1, 1 => 2, 2 => 3, _ => 0 };
@@ -2402,8 +2419,9 @@ impl SongSelect {
         if user > 0 {
             let me = crate::bancho::ME.read().ok().and_then(|m| m.as_ref().map(|m| m.id)) == Some(user);
             let due = self.rows_at + if me { 0.0 } else { 500.0 };
-            if now >= due && !self.avatars.contains_key(&user) { self.avatars.insert(user, None); self.avatar_requests.push(user) }
-            if let Some(Some((img, at))) = self.avatars.get(&user).cloned() {
+            if now >= due && !self.lb.avatars.contains_key(&user) { self.lb.avatars.insert(user, None); self.avatar_requests.push(user) }
+            if let Some(Some(img)) = self.lb.avatars.get(&user).cloned() {
+                let at = self.avatar_at.get(&user).copied().unwrap_or(f64::MIN);
                 let a = ((now - at.max(due)) / 200.0).clamp(0.0, 1.0) as f32 * alpha;
                 let k = 46.0 * 0.625 / img.w.max(img.h).max(1) as f32 * r;
                 let (w, h) = (img.w as f32 * k, img.h as f32 * k);
@@ -2553,6 +2571,9 @@ impl SongSelect {
         let dm = d.rating_mods(mods);
         // the rating is floored to 2 decimals (stable's FloorToDecimalPlaces), then shown "0.##"
         if let Some(s) = d.mod_stars.iter().find(|s| s.0 == dm).map(|s| s.1).or(d.stars).filter(|&s| s >= 0.0) { l5 += &format!("Star Rating: {}★", f((s * 100.0).floor() / 100.0)) }
+        let sign = |v: i32| if v > 0 { "+" } else { "" };
+        let l6 = (d.offsets != (0, 0)).then(|| self.l("SongSelection_CustomOffset").replace("{0}", sign(d.offsets.0)).replace("{1}", &d.offsets.0.to_string())
+            .replace("{2}", sign(d.offsets.1)).replace("{3}", &d.offsets.1.to_string()));
         let status = match d.status { 4 => 0, 5 | 6 => 1, 7 => 2, _ => 3 };
         if let Some(sp) = self.tex.status[status].clone() { put(cv, &sp, 12.0, 12.0, (0.5, 0.5), 1.0, WHITE, 1.0, r) }
         let a = [fade(0.0, 400.0), fade(100.0, 500.0), fade(200.0, 600.0), fade(200.0, 700.0), fade(300.0, 800.0)];
@@ -2561,6 +2582,8 @@ impl SongSelect {
         self.text(cv, &l3, 12.0, true, 1.0, 24.0, (0.0, 0.0), speed_col, a[2]);
         self.text(cv, &l4, 12.0, false, 1.0, 36.0, (0.0, 0.0), WHITE, a[3]);
         self.text(cv, &l5, 8.0, false, 1.0, 48.0, (0.0, 0.0), diff_col, a[4]);
+        // with an offset of your own or an online one, the info's second line under it (white)
+        if let Some(l6) = l6 { self.text(cv, &l6, 8.0, false, 1.0, 56.0, (0.0, 0.0), WHITE, a[4]) }
     }
 
 }
@@ -3481,7 +3504,10 @@ mod tests {
         assert!(q.starts_with("/web/osu-osz2-getscores.php?s=0&vv=4&v=1&c=") && q.contains("&f=1.osu&m=0&"), "{q}");
         let body = "2|false|1|2|50|0||false\n0\nA - B\n9.0\n9|me|10|1|0|0|1|0|0|0|0|0|3|20|0|1\n1|bob|90|5|0|0|5|0|0|0|1|0|5|1|0|1\n";
         let now = step(&mut s);
-        assert!(s.online_scores(now, token, Some(body)));
+        assert_eq!(s.online_scores(now, token, Some(body)), (true, None));
+        // the map takes the reply's status, ids and title string
+        let d = s.selected().unwrap();
+        assert_eq!((d.status, d.ids[0], d.ids[1], d.title_font.as_str()), (4, 1, 2, "A - B"));
         assert_eq!((s.scores.len(), s.score_info.clone(), s.spinner.0), (1, vec![(5, 1)], false));
         assert_eq!(s.score(PERSONAL_BEST).map(|x| x.player.as_str()), Some("me"));
         // drawn: rows and the personal best with its "#20 of 50"
@@ -3494,7 +3520,7 @@ mod tests {
         s.update(now + 1200.0, at, 1, 0.0, &[], (1280, 720), false);
         assert_eq!(s.update(now + 1300.0, at, 0, 0.0, &[], (1280, 720), false).1, Action::Score(PERSONAL_BEST));
         // a stale reply is ignored; Friends lists your own best among them
-        assert!(s.online_scores(now, token, Some("")));
+        assert_eq!(s.online_scores(now, token, Some("")), (true, None));
         s.rank = "Friends".into();
         s.supporter = true;
         s.show_scores(now, true);
@@ -3503,6 +3529,17 @@ mod tests {
         s.connected = false;
         s.show_scores(now, false);
         assert_eq!((s.rank.as_str(), s.scores.len(), s.personal.is_none(), s.status_icon.map(|i| i.0)), ("Local", 0, true, Some(0)));
+    }
+
+    /// A reply's online offset replaces the map's; when it changes while you have your own offset, yours is reset and that's said.
+    #[test]
+    fn reply_offsets_and_licence() {
+        let mut d = map("a", "1", "Ar", "Ti", 1.0);
+        d.offsets = (5, 0);
+        let b = crate::leaderboard::Board { offset: Some(10), licence: Some("CC".into()), ..Default::default() };
+        assert_eq!(apply_reply(&mut d, &b).as_deref(), Some("New online offset available.  Adjusting overall local offset from 5 to 10."));
+        assert_eq!((d.offsets, d.display_title_full(false).as_str()), ((0, 10), "Ar - Ti (CC)"));
+        assert_eq!(apply_reply(&mut d, &b), None);
     }
 
     #[test]
@@ -3584,7 +3621,7 @@ mod tests {
         // connected without supporter: supporter-only → Global, asked for at once
         s.connected = true;
         s.set_rank(s.prev_t, 4, &mut snd);
-        assert_eq!((s.rank.as_str(), s.notice.take().as_deref(), s.pending.len()), ("Top", Some("SongSelection_NeedSupporter"), 1));
+        assert_eq!((s.rank.as_str(), s.notice.take().as_deref(), s.lb.retrieving(&s.lb_map().unwrap())), ("Top", Some("SongSelection_NeedSupporter"), true));
         assert!(s.spinner.0);
         s.connected = false;
         // a right click on a collection header asks for its menu
