@@ -1031,7 +1031,8 @@ impl Ctx<'_> {
     /// Writes this session's library changes to osu!.db (see `save_db`); the deleted folders are dropped from it once written.
     fn save_db(&self, sets: &[Vec<osm_render::select::Diff>]) {
         let mut deleted = self.db_deleted.borrow_mut();
-        match save_db(self.inst, sets, &deleted) {
+        let player = self.opts.borrow().cfg.str("Username").unwrap_or("").to_string();
+        match save_db(self.inst, sets, &deleted, &player) {
             Ok(()) => deleted.clear(),
             Err(e) => eprintln!("saving osu!.db: {e}"),
         }
@@ -2709,28 +2710,74 @@ fn allow_user_writes(dir: &Path) {
     if m.is_dir() { for e in std::fs::read_dir(dir).into_iter().flatten().flatten() { allow_user_writes(&e.path()) } }
 }
 
-/// osu!.db with the session's library changes: each map's played flag and mania scroll speed, entries in `deleted` folders (and
-/// deleted .osu files) left out, the folder count lowered by the folders. Stable keeps the database in memory and writes it whole; here the entries it already has are patched.
-// shortcut: maps osu!.db doesn't list are not added (their played flag / speed last for the session only); add them with a full entry writer
-fn save_db(inst: &Path, sets: &[Vec<osm_render::select::Diff>], deleted: &[PathBuf]) -> std::io::Result<()> {
+/// osu!.db with the session's library changes, saved whole like stable's: each map's played flag, mania scroll speed, grades and star
+/// ratings, maps the file doesn't list added in file-name order (a new file when there is none, `player` its user), entries in
+/// `deleted` folders (and deleted .osu files) left out, the folder count lowered by the folders.
+fn save_db(inst: &Path, sets: &[Vec<osm_render::select::Diff>], deleted: &[PathBuf], player: &str) -> std::io::Result<()> {
     let path = inst.join("osu!.db");
-    let Ok(b) = std::fs::read(&path) else { return Ok(()) };
-    let db = osm_db::parse_osu_db(&b)?;
+    let b = match std::fs::read(&path) { Ok(b) => b, Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![], Err(e) => return Err(e) };
+    let db = if b.is_empty() { osm_db::OsuDb { account_unlocked: true, player: player.to_string(), ..Default::default() } } else { osm_db::parse_osu_db(&b)? };
     let name = |p: &Path| p.file_name().map(|f| f.to_string_lossy().to_lowercase());
-    let by: std::collections::HashMap<(String, String), &osm_render::select::Diff> = sets.iter().flatten()
-        .filter_map(|d| Some(((name(d.path.parent()?)?, name(&d.path)?), d))).collect();
+    let key = |d: &osm_render::select::Diff| Some((name(d.path.parent()?)?, name(&d.path)?));
+    let by: std::collections::HashMap<(String, String), &osm_render::select::Diff> = sets.iter().flatten().filter_map(|d| Some((key(d)?, d))).collect();
     let is_map = |p: &&PathBuf| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("osu"));
     let gone: std::collections::HashSet<String> = deleted.iter().filter(|p| !is_map(p)).filter_map(|p| name(p)).collect();
     let gone_maps: std::collections::HashSet<(String, String)> = deleted.iter().filter(is_map).filter_map(|p| Some((name(p.parent()?)?, name(p)?))).collect();
     let removed = gone.iter().filter(|g| db.beatmaps.iter().any(|e| e.folder.to_lowercase() == **g)).count() as i32;
-    let out = osm_db::patch_osu_db(&b, &db, |e| {
-        if gone.contains(&e.folder.to_lowercase()) || gone_maps.contains(&(e.folder.to_lowercase(), e.osu_file.to_lowercase())) { return None }
-        Some(by.get(&(e.folder.to_lowercase(), e.osu_file.to_lowercase())).map_or(osm_db::EntryPatch { unplayed: e.unplayed, mania_scroll_speed: e.mania_scroll_speed, grades: e.grades },
-            |d| osm_db::EntryPatch { unplayed: !d.played, mania_scroll_speed: d.mania_speed, grades: d.grades }))
-    }, removed);
+    let is_gone = |k: &(String, String)| gone.contains(&k.0) || gone_maps.contains(k);
+    let mut list: Vec<osm_db::Entry> = db.beatmaps.iter().filter_map(|e| {
+        let k = (e.folder.to_lowercase(), e.osu_file.to_lowercase());
+        if is_gone(&k) { return None }
+        Some(osm_db::Entry::Kept(e, match by.get(&k) {
+            None => osm_db::EntryPatch { unplayed: e.unplayed, mania_scroll_speed: e.mania_scroll_speed, grades: e.grades, star_ratings: e.star_ratings.clone() },
+            // ratings calculated this session replace the file's
+            Some(d) => osm_db::EntryPatch { unplayed: !d.played, mania_scroll_speed: d.mania_speed, grades: d.grades,
+                star_ratings: std::array::from_fn(|m| if d.mod_stars_by[m].is_empty() { e.star_ratings[m].clone() } else { d.mod_stars_by[m].clone() }) },
+        }))
+    }).collect();
+    let known: std::collections::HashSet<(String, String)> = db.beatmaps.iter().map(|e| (e.folder.to_lowercase(), e.osu_file.to_lowercase())).collect();
+    for d in sets.iter().flatten() {
+        let Some(k) = key(d) else { continue };
+        if known.contains(&k) || is_gone(&k) { continue }
+        let Some(e) = new_db_entry(d) else { continue };
+        // stable's list stays sorted by .osu file name (binary-search insert)
+        let file = |x: &osm_db::Entry| match x { osm_db::Entry::Kept(e, _) => e.osu_file.clone(), osm_db::Entry::New(e) => e.osu_file.clone() };
+        let at = list.partition_point(|x| osm_render::select::cmp_text(&file(x), &e.osu_file).is_le());
+        list.insert(at, osm_db::Entry::New(e));
+    }
+    // a new database: Songs' folder + file count, as stable stores it after its first import
+    let folders = if b.is_empty() { std::fs::read_dir(inst.join("Songs")).map_or(0, |r| r.count() as i32) } else { db.folder_count - removed };
+    let out = osm_db::patch_osu_db(&b, &db, &list, folders);
     if out == b { return Ok(()) }
     let tmp = inst.join("osu!.db.tmp");
     std::fs::write(&tmp, out).and_then(|_| std::fs::rename(&tmp, &path))
+}
+
+/// The osu!.db entry stable makes for a map it finds in Songs (its header pass), with the session's grades, ratings and flags.
+fn new_db_entry(d: &osm_render::select::Diff) -> Option<osm_db::BeatmapEntry> {
+    let bytes = std::fs::read(&d.path).ok()?;
+    let bm = osm_beatmap::parse(&osm_beatmap::decode(&bytes));
+    let general = |k: &str| bm.general.get(k).map(|v| v.trim().to_string());
+    let modified = std::fs::metadata(&d.path).and_then(|m| m.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    let count = |k: usize| bm.header_counts[k].clamp(0, u16::MAX as i32) as u16 as i16;
+    Some(osm_db::BeatmapEntry {
+        artist: d.artist.clone(), artist_unicode: d.artist_unicode.clone(), title: d.title.clone(), title_unicode: d.title_unicode.clone(),
+        creator: d.creator.clone(), version: d.version.clone(), audio_file: general("AudioFilename").unwrap_or_default(),
+        md5: osm_render::bancho::md5_hex(&bytes), osu_file: d.path.file_name()?.to_string_lossy().into_owned(), ranked_status: d.status,
+        circles: count(0), sliders: count(1), spinners: count(2),
+        // UTC .NET ticks
+        last_modified: 621_355_968_000_000_000 + modified.as_nanos() as i64 / 100,
+        ar: d.ar as f32, cs: d.cs as f32, hp: d.hp as f32, od: d.od as f32, slider_velocity: bm.difficulty.get("SliderMultiplier").copied().unwrap_or(1.4),
+        star_ratings: d.mod_stars_by.clone(), drain_time: bm.drain_length, total_time: bm.total_length,
+        preview_time: general("PreviewTime").and_then(|v| v.parse().ok()).unwrap_or(-1),
+        // only the uninherited points (stable's `TimingPoints`)
+        timing_points: bm.timing_points.iter().filter(|t| t.uninherited).map(|t| osm_db::TimingPoint { bpm: t.beat_length, offset: t.time, inherited: false }).collect(),
+        beatmap_id: d.ids[0], set_id: d.ids[1], thread_id: d.ids[2], grades: d.grades, local_offset: d.offsets.0 as i16,
+        stack_leniency: general("StackLeniency").and_then(|v| v.parse::<f32>().ok()).map_or(0.7, |v| v.clamp(0.0, 1.0)), mode: d.mode.clamp(0, 3) as u8,
+        source: d.source.clone(), tags: bm.metadata.get("Tags").cloned().unwrap_or_default(), online_offset: d.offsets.1 as i16, title_font: d.title_font.clone(),
+        unplayed: !d.played, last_played: d.last_played, folder: d.path.parent()?.file_name()?.to_string_lossy().into_owned(), mania_scroll_speed: d.mania_speed,
+        ..Default::default()
+    })
 }
 
 /// An http(s) URL opens in the default browser
@@ -4306,6 +4353,30 @@ mod tests {
         assert!(super::applause(&bm, 13000, hp, false));
         // mania: only the end (120 < 160) decides
         assert!(!super::applause(&bm, 13000, hp, true));
+    }
+
+    /// Ratings calculated in a session survive a restart: with no osu!.db one is made holding them, and the next scan reads them back.
+    #[test]
+    fn star_ratings_are_saved_to_a_new_osu_db() {
+        let inst = std::env::temp_dir().join(format!("osmium-db-test-{}", std::process::id()));
+        let set = inst.join("Songs").join("1 A - T");
+        std::fs::create_dir_all(&set).unwrap();
+        std::fs::write(set.join("A - T (m) [Hard].osu"), "osu file format v14\n[General]\nAudioFilename: a.mp3\nMode: 0\n[Metadata]\nTitle:T\nArtist:A\nCreator:m\nVersion:Hard\n[Difficulty]\nOverallDifficulty:7\n[TimingPoints]\n0,500,4,1,0,100,1,0\n100,-50,4,1,0,100,0,0\n[HitObjects]\n256,192,1000,1,0\n100,100,2000,1,0\n").unwrap();
+        let mut sets = osm_render::select::scan(&inst, "Title");
+        assert!(sets[0][0].stars_by[0].is_none());
+        sets[0][0].mod_stars_by[0] = vec![(0, 1.25), (64, 1.5)];
+        sets[0][0].grades = [3, 9, 9, 9];
+        super::save_db(&inst, &sets, &[], "me").unwrap();
+        let db = osm_db::parse_osu_db(&std::fs::read(inst.join("osu!.db")).unwrap()).unwrap();
+        let e = &db.beatmaps[0];
+        assert_eq!((db.player.as_str(), db.folder_count, e.folder.as_str(), e.audio_file.as_str(), e.timing_points.len(), e.circles, e.od, e.ar), ("me", 1, "1 A - T", "a.mp3", 1, 2, 7.0, 7.0));
+        let again = osm_render::select::scan(&inst, "Title");
+        assert_eq!((again[0][0].stars_by[0], again[0][0].grades[0], again[0][0].md5.len()), (Some(1.25), 3, 32));
+        // nothing changed: the file stays as it is
+        let before = std::fs::read(inst.join("osu!.db")).unwrap();
+        super::save_db(&inst, &again, &[], "me").unwrap();
+        assert_eq!(std::fs::read(inst.join("osu!.db")).unwrap(), before);
+        std::fs::remove_dir_all(&inst).unwrap();
     }
 
     #[test]

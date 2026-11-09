@@ -157,7 +157,7 @@ const SORTS: [(&str, &str); 8] = [("Artist", "SongSelection_ByArtist"), ("BPM", 
 /// point), then accents, then case (lowercase first) / kana type / width; '-' and '\'' weigh nothing until everything else ties.
 /// shortcut: accents folded for Latin-1 and Latin Extended-A only (other scripts compare by code point, kana types merged), no
 /// contractions; extend `fold` if a title sorts differently from stable.
-pub(crate) fn cmp_text(a: &str, b: &str) -> std::cmp::Ordering {
+pub fn cmp_text(a: &str, b: &str) -> std::cmp::Ordering {
     let (ka, kb) = (nls_key(a), nls_key(b));
     ka.0.cmp(&kb.0).then_with(|| ka.1.cmp(&kb.1)).then_with(|| ka.2.cmp(&kb.2)).then_with(|| ka.3.cmp(&kb.3))
 }

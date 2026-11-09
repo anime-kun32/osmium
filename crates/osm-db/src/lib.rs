@@ -71,7 +71,13 @@ pub struct BeatmapEntry {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct EntryAt { pub start: usize, pub end: usize, pub unplayed: usize, pub mania_scroll_speed: usize, pub grades: usize }
+pub struct EntryAt { pub start: usize, pub end: usize, pub unplayed: usize, pub mania_scroll_speed: usize, pub grades: usize, pub stars: (usize, usize) }
+
+/// The osu!.db version stable writes (its build date).
+pub const VERSION: i32 = 20260924;
+/// Per mode (osu!, taiko, catch, mania): ratings from a database older than this are out of date; stable negates them on load so
+/// they are calculated again.
+const RATINGS_CURRENT_SINCE: [i32; 4] = [20260630, 20260630, 20260630, 20231214];
 
 #[derive(Debug, Default)]
 pub struct OsuDb {
@@ -82,6 +88,8 @@ pub struct OsuDb {
     pub player: String,
     pub beatmaps: Vec<BeatmapEntry>,
     pub permissions: i32,
+    /// offset of the entry count (the header ends there)
+    pub count_at: usize,
 }
 
 /// Star-rating pairs are tagged: 0x08 int, then 0x0d double (older) or 0x0c float (>= 20250108).
@@ -103,7 +111,14 @@ fn beatmap(r: &mut Reader, version: i32) -> R<BeatmapEntry> {
     if version < 20140609 { e.ar = r.u8()? as f32; e.cs = r.u8()? as f32; e.hp = r.u8()? as f32; e.od = r.u8()? as f32; }
     else { e.ar = r.f32()?; e.cs = r.f32()?; e.hp = r.f32()?; e.od = r.f32()?; }
     e.slider_velocity = r.f64()?;
-    if version >= 20140609 { for m in 0..4 { e.star_ratings[m] = stars(r)?; } }
+    e.at.stars.0 = r.pos;
+    if version >= 20140609 {
+        for m in 0..4 {
+            e.star_ratings[m] = stars(r)?;
+            if version < RATINGS_CURRENT_SINCE[m] { for s in &mut e.star_ratings[m] { s.1 = -s.1.abs() } }
+        }
+    }
+    e.at.stars.1 = r.pos;
     e.drain_time = r.i32()?; e.total_time = r.i32()?; e.preview_time = r.i32()?;
     for _ in 0..r.i32()? { e.timing_points.push(TimingPoint { bpm: r.f64()?, offset: r.f64()?, inherited: !r.bool()? }); }
     e.beatmap_id = r.i32()?; e.set_id = r.i32()?; e.thread_id = r.i32()?;
@@ -122,37 +137,115 @@ fn beatmap(r: &mut Reader, version: i32) -> R<BeatmapEntry> {
 pub fn parse_osu_db(b: &[u8]) -> R<OsuDb> {
     let mut r = Reader::new(b);
     let mut db = OsuDb { version: r.i32()?, folder_count: r.i32()?, account_unlocked: r.bool()?, unlock_date: r.i64()?, player: r.string()?, ..Default::default() };
+    db.count_at = r.pos;
     for _ in 0..r.i32()? { db.beatmaps.push(beatmap(&mut r, db.version)?); }
     db.permissions = r.i32()?;
     if r.remaining() != 0 { return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} trailing bytes", r.remaining()))); }
     Ok(db)
 }
 
-/// What `patch_osu_db` writes into an entry: its unplayed flag, mania scroll speed and grades (osu!, catch, taiko, mania).
-pub struct EntryPatch { pub unplayed: bool, pub mania_scroll_speed: u8, pub grades: [u8; 4] }
+/// What `patch_osu_db` writes into a kept entry: its unplayed flag, mania scroll speed, grades (osu!, catch, taiko, mania) and star
+/// ratings (osu!, taiko, catch, mania).
+pub struct EntryPatch { pub unplayed: bool, pub mania_scroll_speed: u8, pub grades: [u8; 4], pub star_ratings: [Vec<(i32, f64)>; 4] }
 
-/// The file `b` (parsed as `db`) with each entry's unplayed flag, mania scroll speed and grades set to `keep`'s answer, or the entry left
-/// out on `None`; the folder count drops by `folders_removed`. Everything else stays byte for byte.
-pub fn patch_osu_db(b: &[u8], db: &OsuDb, mut keep: impl FnMut(&BeatmapEntry) -> Option<EntryPatch>, folders_removed: i32) -> Vec<u8> {
-    let Some(first) = db.beatmaps.first() else { return b.to_vec() };
-    // header: version, folder count, unlock flag + date, player name, then the entry count right before the first entry
-    let mut out = b[..first.at.start - 4].to_vec();
-    out[4..8].copy_from_slice(&(db.folder_count - folders_removed).max(0).to_le_bytes());
+/// One entry of the database `patch_osu_db` writes, in order.
+pub enum Entry<'a> {
+    /// an entry of the file, patched
+    Kept(&'a BeatmapEntry, EntryPatch),
+    /// a map the file doesn't have yet, written whole
+    New(BeatmapEntry),
+}
+
+/// osu!.db as stable saves it: `db`'s header (the bytes of `b`, empty for a new file) with `folder_count`, then `entries`. Kept entries
+/// stay byte for byte apart from the patched fields. Files from 20191106 on are written at `VERSION` (ratings as floats), like stable
+/// rewrites them; older layouts keep their version and their ratings.
+// shortcut: databases older than 20191106 aren't upgraded (and get no ratings or new entries saved); upgrade with a full entry writer for their layout
+pub fn patch_osu_db(b: &[u8], db: &OsuDb, entries: &[Entry], folder_count: i32) -> Vec<u8> {
+    let current = b.is_empty() || db.version >= 20191106;
+    let version = if current { VERSION } else { db.version };
+    let float = version >= 20250107;
+    let mut out = if b.is_empty() {
+        let mut h = vec![];
+        h.extend(VERSION.to_le_bytes());
+        h.extend(0i32.to_le_bytes());
+        h.push(db.account_unlocked as u8);
+        h.extend(db.unlock_date.to_le_bytes());
+        put_str(&mut h, &db.player);
+        h
+    } else { b[..db.count_at].to_vec() };
+    out[0..4].copy_from_slice(&version.to_le_bytes());
+    out[4..8].copy_from_slice(&folder_count.max(0).to_le_bytes());
     let count_at = out.len();
     out.extend(0i32.to_le_bytes());
     let mut n = 0i32;
-    for e in &db.beatmaps {
-        let Some(p) = keep(e) else { continue };
-        let s = out.len();
-        out.extend(&b[e.at.start..e.at.end]);
-        out[s + e.at.unplayed - e.at.start] = p.unplayed as u8;
-        out[s + e.at.mania_scroll_speed - e.at.start] = p.mania_scroll_speed;
-        out[s + e.at.grades - e.at.start..][..4].copy_from_slice(&p.grades);
+    for entry in entries {
+        match entry {
+            Entry::Kept(e, p) => {
+                if current {
+                    out.extend(&b[e.at.start..e.at.stars.0]);
+                    for r in &p.star_ratings { put_stars(&mut out, r, float) }
+                    out.extend(&b[e.at.stars.1..e.at.end]);
+                } else { out.extend(&b[e.at.start..e.at.end]) }
+                // the patched fields all follow the ratings: placed from the entry's end
+                let end = out.len();
+                let at = |off: usize| end - (e.at.end - off);
+                out[at(e.at.unplayed)] = p.unplayed as u8;
+                out[at(e.at.mania_scroll_speed)] = p.mania_scroll_speed;
+                out[at(e.at.grades)..][..4].copy_from_slice(&p.grades);
+            }
+            Entry::New(e) if current => write_entry(&mut out, e),
+            Entry::New(_) => continue,
+        }
         n += 1;
     }
     out[count_at..count_at + 4].copy_from_slice(&n.to_le_bytes());
-    out.extend(&b[db.beatmaps.last().unwrap().at.end..]);
+    match db.beatmaps.last() {
+        Some(l) if !b.is_empty() => out.extend(&b[l.at.end..]),
+        _ if !b.is_empty() => out.extend(&b[db.count_at + 4..]),
+        _ => out.extend(db.permissions.to_le_bytes()),
+    }
     out
+}
+
+/// A rating list as stable's dictionary writer puts it: count, then (0x08 int mods, 0x0c float | 0x0d double stars) pairs.
+fn put_stars(out: &mut Vec<u8>, ratings: &[(i32, f64)], float: bool) {
+    out.extend((ratings.len() as i32).to_le_bytes());
+    for &(mods, v) in ratings {
+        out.push(0x08);
+        out.extend(mods.to_le_bytes());
+        if float { out.push(0x0c); out.extend((v as f32).to_le_bytes()) } else { out.push(0x0d); out.extend(v.to_le_bytes()) }
+    }
+}
+
+/// A whole entry in the current layout (stable's beatmap writer).
+fn write_entry(out: &mut Vec<u8>, e: &BeatmapEntry) {
+    for x in [&e.artist, &e.artist_unicode, &e.title, &e.title_unicode, &e.creator, &e.version, &e.audio_file, &e.md5, &e.osu_file] { put_str(out, x) }
+    out.push(e.ranked_status);
+    for x in [e.circles, e.sliders, e.spinners] { out.extend(x.to_le_bytes()) }
+    out.extend(e.last_modified.to_le_bytes());
+    for x in [e.ar, e.cs, e.hp, e.od] { out.extend(x.to_le_bytes()) }
+    out.extend(e.slider_velocity.to_le_bytes());
+    for r in &e.star_ratings { put_stars(out, r, true) }
+    for x in [e.drain_time, e.total_time, e.preview_time] { out.extend(x.to_le_bytes()) }
+    out.extend((e.timing_points.len() as i32).to_le_bytes());
+    for t in &e.timing_points { out.extend(t.bpm.to_le_bytes()); out.extend(t.offset.to_le_bytes()); out.push(!t.inherited as u8) }
+    for x in [e.beatmap_id, e.set_id, e.thread_id] { out.extend(x.to_le_bytes()) }
+    out.extend(e.grades);
+    out.extend(e.local_offset.to_le_bytes());
+    out.extend(e.stack_leniency.to_le_bytes());
+    out.push(e.mode);
+    put_str(out, &e.source);
+    put_str(out, &e.tags);
+    out.extend(e.online_offset.to_le_bytes());
+    put_str(out, &e.title_font);
+    out.push(e.unplayed as u8);
+    out.extend(e.last_played.to_le_bytes());
+    out.push(e.osz2 as u8);
+    put_str(out, &e.folder);
+    out.extend(e.last_checked.to_le_bytes());
+    out.extend([e.ignore_sound, e.ignore_skin, e.disable_storyboard, e.disable_video, e.visual_override].map(u8::from));
+    out.extend(e.last_modified2.to_le_bytes());
+    out.push(e.mania_scroll_speed);
 }
 
 /// (name, beatmap md5s)
