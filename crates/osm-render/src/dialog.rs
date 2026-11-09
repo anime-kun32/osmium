@@ -19,10 +19,13 @@ use std::{collections::VecDeque, sync::Arc};
 /// One option: label, colour, and the id `Dialogs::update` reports when it is clicked (`None`: it only closes the dialog, like Cancel).
 pub struct Opt { pub text: String, pub colour: [u8; 3], pub id: Option<&'static str> }
 
-pub struct Dialog { pub title: String, pub opts: Vec<Opt> }
+pub struct Dialog { pub title: String, pub opts: Vec<Opt>,
+    /// a user whose panel shows at the top (a profile dialog), the buttons moved by (50, 60) (`ButtonOffset`) to make room
+    pub panel: Option<i32> }
 
 impl Dialog {
-    pub fn new(title: impl Into<String>) -> Self { Self { title: title.into(), opts: vec![] } }
+    pub fn new(title: impl Into<String>) -> Self { Self { title: title.into(), opts: vec![], panel: None } }
+    pub fn with_panel(mut self, user: i32) -> Self { self.panel = Some(user); self }
     /// `AddOption`
     pub fn opt(mut self, text: impl Into<String>, colour: [u8; 3], id: Option<&'static str>) -> Self { self.opts.push(Opt { text: text.into(), colour, id }); self }
 }
@@ -104,8 +107,9 @@ pub(crate) fn button_caps(skin: &SkinLookup) -> Option<(Sp, Sp, Sp)> {
 impl Shown {
     /// Title height in virtual units (0 without a title).
     fn title_h(&self, r: f32) -> f32 { self.text.as_ref().and_then(|t| t.1.as_ref()).map_or(0.0, |i| i.h as f32 / r) }
-    /// First button's y (title bottom + 50; 0 without a title).
-    fn top(&self, r: f32) -> f32 { if self.d.title.is_empty() { 0.0 } else { self.title_h(r) + 2.0 + 50.0 } }
+    /// First button's y (title bottom + 50; 0 without a title), plus the button offset.
+    fn top(&self, r: f32) -> f32 { (if self.d.title.is_empty() { 0.0 } else { self.title_h(r) + 2.0 + 50.0 }) + self.offset().1 }
+    fn offset(&self) -> (f32, f32) { if self.d.panel.is_some() { (50.0, 60.0) } else { (0.0, 0.0) } }
     /// x offset of option `i` (entry movement)
     fn dx(&self, i: usize, now: f64) -> f32 { let s = if i % 2 == 0 { 40.0 } else { -40.0 }; s * (1.0 - out_bounce(prog(now, self.at + 60.0 * i as f64, 800.0))) }
     fn entry_alpha(&self, i: usize, now: f64) -> f32 { ease_out(prog(now, self.at + 60.0 * i as f64, 800.0)) }
@@ -152,7 +156,7 @@ impl Dialogs {
         let top = s.top(r);
         let mut hit = None;
         for i in 0..s.d.opts.len() {
-            let (x, y) = (vw / 2.0 - 230.0 + s.dx(i, now), top + 50.0 * i as f32);
+            let (x, y) = (vw / 2.0 - 230.0 + s.offset().0 + s.dx(i, now), top + 50.0 * i as f32);
             let hov = m.0 >= x && m.0 < x + 460.0 && m.1 >= y && m.1 < y + 40.0;
             if hov != s.hover[i].0 { s.hover[i] = (hov, now); if hov { sounds.push("click-short") } }
             if hov { hit = Some(i) }
@@ -193,7 +197,8 @@ impl Dialogs {
         }
     }
 
-    pub fn draw(&mut self, cv: &mut Canvas, now: f64) {
+    /// `panel` draws a user's panel (`Dialog::panel`) at an alpha.
+    pub fn draw(&mut self, cv: &mut Canvas, now: f64, panel: &mut dyn FnMut(&mut Canvas, i32, f32)) {
         if self.cur.is_none() && self.fading.is_empty() { return }
         self.layout((cv.w, cv.h));
         let (w, h) = (cv.w as f32, cv.h as f32);
@@ -209,11 +214,12 @@ impl Dialogs {
             cv.rect(0.0, 0.0, w, h, [0.0; 3], 240.0 / 255.0 * base, false);
             let Some((_, title, labels)) = &s.text else { continue };
             if let Some(t) = title { quad(cv, t, (2.0 * r).round(), (2.0 * r).round(), t.w as f32, t.h as f32, [1.0; 3], base) }
+            if let Some(id) = s.d.panel { panel(cv, id, base) }
             let top = s.top(r);
             for (i, o) in s.d.opts.iter().enumerate() {
                 let a = s.entry_alpha(i, now) * s.close_k(Some(i), now);
                 if a <= 0.0 { continue }
-                let (x, y) = (vw / 2.0 - 230.0 + s.dx(i, now), top + 50.0 * i as f32);
+                let (x, y) = (vw / 2.0 - 230.0 + s.offset().0 + s.dx(i, now), top + 50.0 * i as f32);
                 let tint = button_tint(o.colour, s.hover[i], s.flash[i], now);
                 if let Some(caps) = &self.caps { draw_button(cv, caps, x, y, tint, a, r) }
                 if let Some(Some(l)) = labels.get(i) {

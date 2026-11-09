@@ -1,5 +1,5 @@
 // dev aid: the chat with a few channels and messages; with a 4th arg "users" the osu!Bancho users panel too.
-// usage: chat_shot <w> <h> <out.ppm> [users]
+// usage: chat_shot <w> <h> <out.ppm> [users|profile]  (profile: user 3's profile dialog over it)
 use osm_assets::Resources;
 use osm_render::bancho::{ChatMessage, Incoming, Presence, Stats, Status};
 use osm_render::chat::{Chat, In, Keys, Screen};
@@ -38,6 +38,14 @@ fn main() {
     while t < 2000.0 { t += 16.6; c.update(t, &i, &mut cfg); }
     let mut cv = osm_render::draw::Canvas::new(w, h, 0x406080);
     c.draw(&mut cv, t, &cfg);
+    if a.get(3).is_some_and(|x| x == "profile") {
+        use osm_render::dialog::*;
+        let mut d = Dialogs::new(&skin, b);
+        d.show(Dialog::new("").with_panel(3).opt("View Profile", [58, 110, 165], Some("v")).opt("Start Chat", [147, 112, 219], Some("c")).opt("Close", [169, 169, 169], None));
+        let mut dt = 0.0;
+        while dt <= 1000.0 { d.update(dt, (0.0, 0.0), (false, false), &[], (w, h), false); dt += 16.0 }
+        d.draw(&mut cv, dt, &mut |cv, id, al| c.draw_profile_panel(cv, id, t, al));
+    }
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();
     for px in cv.raster() { out.extend([(px >> 16) as u8, (px >> 8) as u8, px as u8]) }
     std::fs::write(&a[2], out).unwrap();

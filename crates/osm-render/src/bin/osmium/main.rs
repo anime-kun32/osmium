@@ -621,7 +621,7 @@ impl Ctx<'_> {
                 }
                 Out::Massive(t, ms) => self.notice.borrow_mut().show(&t, ms, now, h),
                 Out::Url(u) => open_url(&u),
-                Out::Profile(id) => { drop(ui); self.profile_for(id, o) }
+                Out::Profile(id, extras) => { drop(ui); self.profile_for(id, extras, o) }
                 Out::ShowLogin => o.open_login(now),
                 Out::CloseOptions => if o.is_open() { o.set_open(false, now) },
                 Out::MarkRead(c) => {
@@ -635,8 +635,8 @@ impl Ctx<'_> {
     }
 
     /// A user's profile dialog (stable's `UserProfile`): your own is the user panel's; others: View Profile, Start Chat, Add / Cancel
-    /// Friend, Ignore / Unignore, Close.
-    fn profile_for(&self, id: i32, o: &mut Options) {
+    /// Friend, Ignore / Unignore (`extras`: opened from a name in the chat, not a user panel), Close; the user's panel at the top.
+    fn profile_for(&self, id: i32, extras: bool, o: &mut Options) {
         use osm_render::dialog::*;
         let me = osm_render::bancho::ME.read().unwrap().as_ref().map_or(0, |m| m.id);
         if id == me { return self.user_panel_with(self.screen.get() == Screen::Menu, o) }
@@ -644,9 +644,9 @@ impl Ctx<'_> {
         let Some(u) = chat.users.get(&id) else { return };
         self.profile_user.set(id);
         // shortcut: no Start / Stop Spectating (spectating isn't ported), no Report User (its dialog isn't), no invite (no multiplayer)
-        let mut d = Dialog::new("").opt(o.l("UserProfile_ViewProfile"), [58, 110, 165], Some("uprof-view")).opt(o.l("UserProfile_StartChat"), [147, 112, 219], Some("uprof-chat"))
+        let mut d = Dialog::new("").with_panel(id).opt(o.l("UserProfile_ViewProfile"), [58, 110, 165], Some("uprof-view")).opt(o.l("UserProfile_StartChat"), [147, 112, 219], Some("uprof-chat"))
             .opt(o.l(if u.friend { "UserProfile_CancelFriendship" } else { "UserProfile_AddFriend" }), [255, 192, 203], Some("uprof-friend"));
-        d = d.opt(o.l(if chat.ignored(&u.name) { "UserProfile_UnignoreUser" } else { "UserProfile_IgnoreUser" }), [128, 128, 128], Some("uprof-ignore"));
+        if extras && id > 0 { d = d.opt(o.l(if chat.ignored(&u.name) { "UserProfile_UnignoreUser" } else { "UserProfile_IgnoreUser" }), [128, 128, 128], Some("uprof-ignore")) }
         d = d.opt(o.l("General_Close"), [169, 169, 169], None);
         drop(chat);
         self.dialogs.borrow_mut().show(d);
@@ -834,7 +834,8 @@ impl Ctx<'_> {
         use osm_render::dialog::*;
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         if !o.has_login() { return o.open_login(now) }
-        let mut d = Dialog::new("").opt(o.l("UserProfile_ViewProfile"), [58, 110, 165], Some("profile-view"));
+        let me = osm_render::bancho::ME.read().unwrap().as_ref().map_or(0, |m| m.id);
+        let mut d = Dialog::new("").with_panel(me).opt(o.l("UserProfile_ViewProfile"), [58, 110, 165], Some("profile-view"));
         if in_menu { d = d.opt(o.l("UserProfile_SignOut"), [255, 165, 0], Some("profile-signout")) }
         d = d.opt(o.l("UserProfile_ChangeAvatar"), [255, 165, 0], Some("profile-avatar")).opt(o.l("General_Close"), [169, 169, 169], None);
         self.dialogs.borrow_mut().show(d);
@@ -1319,7 +1320,7 @@ impl Ctx<'_> {
         self.mod_select.borrow_mut().draw(&mut cv, now, o.strings(), self.mods.get());
         drop(o);
         self.collections.borrow_mut().draw(&mut cv, now);
-        self.dialogs.borrow_mut().draw(&mut cv, now);
+        self.dialogs.borrow_mut().draw(&mut cv, now, &mut |cv, id, a| self.chat.borrow_mut().draw_profile_panel(cv, id, now, a));
         {
             // the channel list is a dialog: over everything, under the cursor
             let cursor = cv.cursor.map(|c| cv.cmds.split_off(c));

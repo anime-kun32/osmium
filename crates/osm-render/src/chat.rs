@@ -210,7 +210,8 @@ pub enum Out {
     Notify { text: String, colour: [u8; 3], ms: f64, click: Option<String> },
     /// stable's massive centre notice
     Massive(String, f64),
-    Url(String), Profile(i32), ShowLogin, CloseOptions,
+    /// a user's profile dialog; `true` = with the extra options (opened from a name in the chat, not a user panel)
+    Url(String), Profile(i32, bool), ShowLogin, CloseOptions,
     /// `web/osu-markasread.php` for this channel
     MarkRead(String),
     /// the window flashes (and "match-start" plays with ChatAudibleHighlight)
@@ -1445,7 +1446,7 @@ impl Chat {
             let msg = &self.channels[self.active].buffer[mi];
             if l != usize::MAX { f.tooltip = Some(format!("link: {}", msg.links[l].url)) }
             if clicked {
-                if l == usize::MAX { if let Some(u) = msg.user { f.out.push(Out::Profile(u)) } }
+                if l == usize::MAX { if let Some(u) = msg.user { self.open_profile(u, true, f) } }
                 else { let url = msg.links[l].url.clone(); self.handle_link(&url, cfg, now, f) }
             }
         }
@@ -1851,7 +1852,7 @@ impl Chat {
             let on = hovered == Some(*id);
             if on != u.hov.0 { u.hov = (on, now); if on { f.sounds.push("click-short") } }
         }
-        if let (Some(id), true) = (hovered, clicked) { f.sounds.push("click-short-confirm"); f.out.push(Out::Profile(id)) }
+        if let (Some(id), true) = (hovered, clicked) { f.sounds.push("click-short-confirm"); self.open_profile(id, false, f) }
     }
 }
 
@@ -2149,6 +2150,52 @@ impl Chat {
         }
     }
 
+    /// A user's profile dialog: stats asked for again and the avatar fetched, like stable's `UserProfile.Display`.
+    fn open_profile(&mut self, id: i32, extras: bool, f: &mut Frame) {
+        f.out.push(Out::Packet(out::USER_STATS_REQUEST, bancho::int_list(&[id])));
+        if let Some(u) = self.users.get_mut(&id) { if !u.avatar_asked && id > 0 { u.avatar_asked = true; f.out.push(Out::Avatar(id)) } }
+        f.out.push(Out::Profile(id, extras));
+    }
+
+    /// A user's panel in a profile dialog (stable draws a copy of it at (5, 5)): built once and never re-placed, so no hover, no
+    /// status line, and the dialog's fade-in takes the background and the mode icon to their colours' alpha (255 and 70).
+    pub fn draw_profile_panel(&mut self, cv: &mut Canvas, id: i32, now: f64, a: f32) { self.draw_user(cv, id, (5.0, 5.0), 1.0, now, a, true) }
+
+    /// One user panel (`User.DrawAt` extended) at virtual `(px, py)`, scaled by `k`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_user(&mut self, cv: &mut Canvas, id: i32, (px, py): (f32, f32), k: f32, now: f64, a: f32, dialog: bool) {
+        let r = cv.h as f32 / 480.0;
+        let never = self.l("User_Neverplayed");
+        let Some(u) = self.users.get(&id) else { return };
+        let name = if u.loaded { u.name.clone() } else { self.l("General_Loading") };
+        let (bg, border) = if dialog { let c = u.status_colour(); (c, darken(c, 0.2)) } else { (u.bg.get(now), u.border.get(now)) };
+        let av = u.avatar.clone();
+        let info = u.stats.as_ref().map_or(String::new(), |s| info_ext(s, &never));
+        let status = u.status.clone();
+        let st_a = if u.hov.0 { ((now - u.hov.1) / 100.0).clamp(0.0, 1.0) as f32 } else if now - u.status_at < 4000.0 { 1.0 } else { (1.0 - (now - u.status_at - 4000.0) / 1000.0).clamp(0.0, 1.0) as f32 };
+        let st_a = if dialog { 0.0 } else if !u.hov.0 && u.hov.1 > u.status_at && now - u.hov.1 < 100.0 { 1.0 - ((now - u.hov.1) / 100.0) as f32 } else { st_a };
+        let rank = u.rank();
+        let mode = (u.stats.as_ref().is_some_and(|s| s.ranked_score > 0 || matches!(s.status.action, 2 | 12 | 8))).then(|| u.mode().min(3) as usize);
+        // in the list, the background is built at alpha 200 but the re-placing after it is built makes it opaque, and the mode icon's
+        // alpha 70 counts twice (its colour's and its own); a dialog's fade-in takes its own alpha to 1
+        let mode_a = if dialog { 70.0 / 255.0 } else { (70.0f32 / 255.0).powi(2) };
+        if let Some(b) = self.tex.user_bg.clone() { sprite_tl(cv, &b, (px - 4.0 * k, py - 4.0 * k), k, bg, a) }
+        if let Some(b) = self.tex.user_border.clone() { sprite_tl(cv, &b, (px - 4.0 * k, py - 4.0 * k), k, border, a) }
+        if let Some(av) = av {
+            let s = 74.0 / av.w.max(av.h).max(1) as f32 * 0.625 * k;
+            let (w, h) = (av.w as f32 * s, av.h as f32 * s);
+            cv.cmds.push(Cmd::Sprite { img: av, cx: (px + 23.0 * k) * r, cy: (py + 23.0 * k) * r, w: w * r, h: h * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
+        }
+        if let Some(m) = mode.and_then(|m| self.tex.modes[m].clone()) { sprite_tl(cv, &m, (px + 176.0 * k, py), k, WHITE, mode_a * a) }
+        if rank != 0 {
+            let (c, ra) = bancho::rank_colour(rank);
+            self.text(cv, &format!("#{rank}"), 36.0 * k, 0, false, (px + 204.0 * k, py + 14.0 * k), (1.0, 0.0), c, ra as f32 / 255.0 * a, None);
+        }
+        self.text(cv, &name, 14.0 * k, 0, true, (px + 48.0 * k, py - 2.0 * k), (0.0, 0.0), WHITE, a, None);
+        self.text(cv, &info, 10.0 * k, 0, true, (px + 48.0 * k, py + 12.0 * k), (0.0, 0.0), WHITE, a * (1.0 - st_a), Some(150.0 * k));
+        self.text(cv, &status, 10.0 * k, 0, true, (px + 48.0 * k, py + 12.0 * k), (0.0, 0.0), WHITE, a * st_a, Some(150.0 * k));
+    }
+
     fn draw_panels(&mut self, cv: &mut Canvas, now: f64, vw: f32, a: f32) {
         let r = cv.h as f32 / 480.0;
         let (ax, ay, aw, ah) = self.users_rect(vw);
@@ -2157,35 +2204,9 @@ impl Chat {
         let from = cv.cmds.len();
         let first = (((self.users_scroll.pos - 200.0) / 52.0) * cols as f32).max(0.0) as usize;
         let last = ((((self.users_scroll.pos + 400.0) / 52.0) * cols as f32) as usize).min(self.filtered.len());
-        let never = self.l("User_Neverplayed");
         for id in self.filtered[first.min(last)..last].to_vec() {
-            let Some(u) = self.users.get(&id) else { continue };
-            let p = u.pos.get(now);
-            let (px, py) = (ax + p.0 * k, ay + (p.1 - self.users_scroll.pos) * k);
-            let (bg, border, av, name) = (u.bg.get(now), u.border.get(now), u.avatar.clone(), if u.loaded { u.name.clone() } else { self.l("General_Loading") });
-            let info = u.stats.as_ref().map_or(String::new(), |s| info_ext(s, &never));
-            let status = u.status.clone();
-            let st_a = if u.hov.0 { ((now - u.hov.1) / 100.0).clamp(0.0, 1.0) as f32 } else if now - u.status_at < 4000.0 { 1.0 } else { (1.0 - (now - u.status_at - 4000.0) / 1000.0).clamp(0.0, 1.0) as f32 };
-            let st_a = if !u.hov.0 && u.hov.1 > u.status_at && now - u.hov.1 < 100.0 { 1.0 - ((now - u.hov.1) / 100.0) as f32 } else { st_a };
-            let rank = u.rank();
-            let mode = (u.stats.as_ref().is_some_and(|s| s.ranked_score > 0 || matches!(s.status.action, 2 | 12 | 8))).then(|| u.mode().min(3) as usize);
-            // the background is built at alpha 200 but the re-placing after it is built makes it opaque; the mode icon's alpha 70 counts
-            // twice (its colour's and its own)
-            if let Some(b) = self.tex.user_bg.clone() { sprite_tl(cv, &b, (px - 4.0 * k, py - 4.0 * k), k, bg, a) }
-            if let Some(b) = self.tex.user_border.clone() { sprite_tl(cv, &b, (px - 4.0 * k, py - 4.0 * k), k, border, a) }
-            if let Some(av) = av {
-                let s = 74.0 / av.w.max(av.h).max(1) as f32 * 0.625 * k;
-                let (w, h) = (av.w as f32 * s, av.h as f32 * s);
-                cv.cmds.push(Cmd::Sprite { img: av, cx: (px + 23.0 * k) * r, cy: (py + 23.0 * k) * r, w: w * r, h: h * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
-            }
-            if let Some(m) = mode.and_then(|m| self.tex.modes[m].clone()) { sprite_tl(cv, &m, (px + 176.0 * k, py), k, WHITE, (70.0f32 / 255.0).powi(2) * a) }
-            if rank != 0 {
-                let (c, ra) = bancho::rank_colour(rank);
-                self.text(cv, &format!("#{rank}"), 36.0 * k, 0, false, (px + 204.0 * k, py + 14.0 * k), (1.0, 0.0), c, ra as f32 / 255.0 * a, None);
-            }
-            self.text(cv, &name, 14.0 * k, 0, true, (px + 48.0 * k, py - 2.0 * k), (0.0, 0.0), WHITE, a, None);
-            self.text(cv, &info, 10.0 * k, 0, true, (px + 48.0 * k, py + 12.0 * k), (0.0, 0.0), WHITE, a * (1.0 - st_a), Some(150.0 * k));
-            self.text(cv, &status, 10.0 * k, 0, true, (px + 48.0 * k, py + 12.0 * k), (0.0, 0.0), WHITE, a * st_a, Some(150.0 * k));
+            let Some(p) = self.users.get(&id).map(|u| u.pos.get(now)) else { continue };
+            self.draw_user(cv, id, (ax + p.0 * k, ay + (p.1 - self.users_scroll.pos) * k), k, now, a, false);
         }
         crate::keybinds::clip_y(&mut cv.cmds[from..], ay * r, (ay + ah) * r);
         let disp = ah / k;

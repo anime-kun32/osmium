@@ -18,7 +18,7 @@ fn main() {
     while t <= ms { d.update(t, hover, (false, false), &[], (w, h), false); t += 16.0 }
     let mut cv = Canvas::new(w, h, 0x406080);
     cv.rect(0.0, 0.0, w as f32 / 2.0, h as f32, [200.0; 3], 1.0, false);
-    d.draw(&mut cv, t);
+    d.draw(&mut cv, t, &mut |_, _, _| {});
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();
     for px in cv.raster() { out.extend([(px >> 16) as u8, (px >> 8) as u8, px as u8]) }
     std::fs::write(&a[3], out).unwrap();
