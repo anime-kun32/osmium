@@ -13,7 +13,10 @@
 //!   bottom; the wheel scrolls 36 per notch, PageUp / PageDown 132. At most 500 messages per channel.
 //! - Send line: ">" + text, 12 pt at (3, 465), a 1.25 × 11.25 cursor pulsing 1 → 0.4 each second; silenced: the silence notice in red.
 //! - Buttons (from the right, y 474, centred): `overlay-show` / `-hide` (30), `overlay-online` (90, white with the users shown, else
-//!   grey), `overlay-hidemode(2)` (150) and `overlay-ticker(2)` (210) with the chat; hover tints pink over 100 ms.
+//!   grey), `overlay-hidemode(2)` (150) and `overlay-ticker(2)` (210) with the chat. Colours (pSprite.HoverEffect, 100 ms from the
+//!   current colour): show / hide white, hovered pink; the others white when on (no hover change), grey off with a pink hover; a
+//!   state change fades to the new colour even while hovered; the online button keeps the white → pink effect until the chat first
+//!   opens or closes.
 //! - Ticker: with the chat hidden and Ticker on, a new message shows "name text" 12 pt at (0, 467) on black, fading out over 8 s.
 //! - Users (F9): black (0, 0) full width × 320 α210, "osu!Bancho" 30 pt at (0, 0), "{n} users connected" 16 pt at (4, 26), sort tabs
 //!   (Crimson, 74 apart from (50, 52)), "Filter:" + dropdown, "Search:" + box, "Lock panels" checkbox, mode filters; user panels
@@ -41,6 +44,10 @@ const DARK_ORCHID: [u8; 3] = [153, 50, 204];
 const CRIMSON: [u8; 3] = [220, 20, 60];
 const GRAY: [u8; 3] = [128, 128, 128];
 const PINK: [u8; 3] = [255, 192, 203];
+
+/// An on / off button's colour (white on, grey off) and hover effect (on: stays white; off: grey, hovered pink).
+fn state_colour(on: bool) -> [u8; 3] { if on { WHITE } else { GRAY } }
+fn state_effect(on: bool) -> ([u8; 3], [u8; 3]) { if on { (WHITE, WHITE) } else { (GRAY, PINK) } }
 const LIGHT_BLUE: [u8; 3] = [173, 216, 230];
 const TAB: [u8; 3] = [51, 71, 157];
 const LINK: [u8; 3] = [39, 70, 120];
@@ -246,6 +253,9 @@ pub struct Chat {
     ticker: Option<(String, [u8; 3], f64)>, ticker_last: usize,
     /// bottom-right buttons: shown; hover of show / online / hidemode / ticker; which button was hidden by long text
     buttons: Fade, btn_hov: [(bool, f64); 4], btn_fade: [Fade; 2], btn_tint: [Fader; 4],
+    /// each button's hover effect (colour back to, colour to; pSprite.HoverEffect: hovering fades from the current colour to the
+    /// second, leaving to the first, 100 ms) and the (Ticker, AutoChatHide) settings the effects were made for
+    btn_eff: [([u8; 3], [u8; 3]); 4], btn_cfg: (bool, bool),
     /// users: by id and in panel order; friends; ignore lists (chat, highlights, private); highlight words
     pub users: HashMap<i32, OnlineUser>, order: Vec<i32>, friends: HashSet<i32>, ignore: [Vec<String>; 3], highlights: Vec<String>,
     /// friend alerts: (online, offline) queues and the time each last grew
@@ -294,7 +304,12 @@ impl Chat {
             channels: vec![], tabs: vec![], add_hov: (false, f64::MIN), active: 0, drag_tab: None, local: vec![], restored_last: false, sep: 6.0, queue: VecDeque::new(),
             lay: vec![], lay_w: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, clamp: 0.0, content: 0.0, chat_drag: None, thumb_vis: Fade::new(false),
             text: String::new(), edit: TextEdit::default(), history: vec![], hist_at: 0, last_private: None, send_off: 0, send_len: 0.0, send_changed: false, cursor_at: 0.0, silenced: f64::MIN,
-            ticker: None, ticker_last: 0, buttons: Fade::new(false), btn_hov: [(false, f64::MIN); 4], btn_fade: [Fade::new(true); 2], btn_tint: [Fader::new(WHITE); 4],
+            ticker: None, ticker_last: 0, buttons: Fade::new(false), btn_hov: [(false, f64::MIN); 4], btn_fade: [Fade::new(true); 2],
+            // the online users button starts grey (the chat is hidden) but with the toggle button's white → pink effect until the chat
+            // first opens or closes (stable's `updateOnlineButtons` only runs then), so hovering it before that leaves it white
+            btn_tint: { let (tk, hm) = (cfg.bool("Ticker", false), cfg.bool("AutoChatHide", true)); [Fader::new(WHITE), Fader::new(GRAY), Fader::new(state_colour(hm)), Fader::new(state_colour(tk))] },
+            btn_eff: { let (tk, hm) = (cfg.bool("Ticker", false), cfg.bool("AutoChatHide", true)); [(WHITE, PINK), (WHITE, PINK), state_effect(hm), state_effect(tk)] },
+            btn_cfg: (cfg.bool("Ticker", false), cfg.bool("AutoChatHide", true)),
             users: HashMap::new(), order: vec![], friends: HashSet::new(), ignore: Default::default(), highlights: vec![], alerts: (vec![], vec![], 0.0, 0.0),
             sort, filter, search: String::new(), search_edit: TextEdit::default(), search_focus: false, modes: [true; 4], mode_tint: [Fader::new(WHITE); 4], mode_hov: [false; 4],
             lock, filtered: vec![], resort_at: 0.0, resort_every: 5000.0, update_mode: None, full_update: 0.0, near: 0.01, total: 0,
@@ -1119,6 +1134,11 @@ impl Chat {
             self.toggled = now;
             f.sounds.push("select-expand");
         }
+        // stable's `updateOnlineButtons`: the online users button's effect and colour follow the users panel (white open, grey
+        // with a pink hover closed); a colour change while hovered stays until the next hover
+        let open = self.vis == 2;
+        self.btn_eff[1] = state_effect(open);
+        self.btn_tint[1].set(state_colour(open), 100.0, now);
         if self.last_vis == 2 || self.vis == 2 {
             self.users_fade.set(self.vis == 2, 300.0, now);
             if self.vis == 2 { self.resort_every = 0.0; self.users_scrolled = -1.0 }
@@ -1172,6 +1192,12 @@ impl Chat {
         let dt = if self.last.is_nan() { 0.0 } else { (now - self.last).clamp(0.0, 1000.0) as f32 };
         self.last = now;
         (self.me, self.me_id) = (i.me.to_string(), i.me_id);
+        // stable's `UpdateButtonStates` (the Ticker / AutoChatHide settings changed): both buttons' effects and colours follow them
+        let states = (cfg.bool("Ticker", false), cfg.bool("AutoChatHide", true));
+        if states != self.btn_cfg {
+            self.btn_cfg = states;
+            for (k, on) in [(2, states.1), (3, states.0)] { self.btn_eff[k] = state_effect(on); self.btn_tint[k].set(state_colour(on), 100.0, now) }
+        }
         let (w, h) = i.size;
         let r = h as f32 / 480.0;
         let vw = w as f32 / r;
@@ -1327,6 +1353,13 @@ impl Chat {
         Some(((vw - BTN_X[k], y), (sp.img.w as f32 * s / 2.0, sp.img.h as f32 * s / 2.0)))
     }
 
+    /// A button's hover starts / ends: its colour fades from where it is to the effect's hover / back colour over 100 ms.
+    fn btn_hover(&mut self, k: usize, hov: bool, now: f64) {
+        self.btn_hov[k] = (hov, now);
+        let (back, to) = self.btn_eff[k];
+        self.btn_tint[k].set(if hov { to } else { back }, 100.0, now);
+    }
+
     fn btn_alpha(&self, k: usize, now: f64) -> f32 { match k { 0 => self.buttons.get(now), 1 => self.online_fade.get(now), _ => self.btn_fade[k - 2].get(now) } }
 
     /// How far the FPS counter moves out of the way (virtual units, left and up; stable's `FpsDisplay.AdjustHorizontalOffset` /
@@ -1371,7 +1404,7 @@ impl Chat {
         for k in 0..4 {
             let a = self.btn_alpha(k, now);
             let hov = a > 0.05 && self.btn_rect(k, vw, now, cfg).is_some_and(|((x, y), (hw, hh))| (m.0 - x).abs() <= hw && (m.1 - y).abs() <= hh);
-            if hov != self.btn_hov[k].0 { self.btn_hov[k] = (hov, now); if hov { f.sounds.push("click-short") } }
+            if hov != self.btn_hov[k].0 { self.btn_hover(k, hov, now); if hov { f.sounds.push("click-short") } }
             if hov {
                 on_button = true;
                 f.tooltip = Some(self.l(["ChatEngine_ToggleChat_Tooltip", "ChatEngine_ToggleOnlineUsers_Tooltip", "ChatEngine_AutoHide_Tooltip", "ChatEngine_Ticker_Tooltip"][k]));
@@ -1942,11 +1975,6 @@ impl Chat {
         for k in 0..4 {
             let a = self.btn_alpha(k, now);
             let Some(((x, y), (hw, hh))) = self.btn_rect(k, vw, now, cfg) else { continue };
-            // colours: white or grey by state; hovered pink unless already on
-            let on = match k { 1 => self.vis == 2, 2 => hm, 3 => tk, _ => true };
-            let base = if on { WHITE } else { GRAY };
-            let hov_c = if k == 0 || !on { PINK } else { WHITE };
-            self.btn_tint[k].set(if self.btn_hov[k].0 { hov_c } else { base }, 100.0, now);
             let c = self.btn_tint[k].get(now);
             if let Some(sp) = self.btn_sp(k, tk, hm).cloned() { sprite_tl(cv, &sp, (x - hw, y - hh), 1.0, c, a) }
         }
@@ -2231,6 +2259,35 @@ mod tests {
             let bottom = c.content - 131.0;
             assert!(peak <= bottom + 0.01 && c.clamp + c.scroll.pos > bottom - 0.01, "{n} lines: peak {peak}, bottom {bottom}");
         }
+    }
+
+    /// The bottom buttons' colours follow stable's hover effects.
+    #[test]
+    fn button_colours_like_stable() {
+        let (mut c, mut cfg) = chat();
+        let i = input(Keys::default());
+        let tint = |c: &Chat, k: usize, t: f64| c.btn_tint[k].get(t);
+        // the online users button before the chat first opened: grey, hovered pink, left white
+        assert_eq!(tint(&c, 1, 0.0), GRAY);
+        c.btn_hover(1, true, 0.0);
+        assert_eq!(tint(&c, 1, 100.0), PINK);
+        c.btn_hover(1, false, 100.0);
+        assert_eq!(tint(&c, 1, 200.0), WHITE);
+        // the chat opens: grey again; the users panel open: white, and hovering keeps it white
+        c.set_vis(1, &i, 300.0, &mut Frame::default());
+        assert_eq!(tint(&c, 1, 400.0), GRAY);
+        c.btn_hover(1, true, 400.0);
+        c.set_vis(2, &i, 450.0, &mut Frame::default());
+        assert_eq!(tint(&c, 1, 600.0), WHITE);
+        // closing it while hovered: grey, not pink, until the next hover
+        c.set_vis(1, &i, 600.0, &mut Frame::default());
+        assert_eq!(tint(&c, 1, 700.0), GRAY);
+        // the ticker turned on while hovered: white (its effect stays white)
+        c.btn_hover(3, true, 700.0);
+        assert_eq!(tint(&c, 3, 800.0), PINK);
+        cfg.set("Ticker", "1".into());
+        c.update(800.0, &i, &mut cfg);
+        assert_eq!(tint(&c, 3, 900.0), WHITE);
     }
 
     #[test]
