@@ -118,8 +118,10 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// the bancho connection and its overlays (`poll_online`); `now_playing`: the play's (display title, MD5, beatmap id, mode) and the
     /// replay's player when watching, for the status sent to the server
     online: RefCell<OnlineUi>, /// a leaderboard replay to watch next: its inputs, mods and seed
-    watch_replay: RefCell<Option<(Vec<Input>, i32, i32, String)>>, /// the watched replay's player (the next play's marquee and status)
-    watch_player: RefCell<Option<String>>, now_playing: RefCell<Option<(String, String, i32, u8, Option<String>)>>,
+    watch_replay: RefCell<Option<(Vec<Input>, i32, i32, String, i32)>>, /// the watched replay's player (the next play's marquee and status)
+    watch_player: RefCell<Option<String>>, /// the watched replay's score version (its mania scroll speeds)
+    watch_version: std::cell::Cell<Option<i32>>, /// the background save's state
+    bg_save: std::cell::Cell<BgSave>, now_playing: RefCell<Option<(String, String, i32, u8, Option<String>)>>,
     /// osu!direct downloads, the right-edge panel listing them, the download a cancel prompt is about; `in_direct`: osu!direct is up
     downloads: RefCell<downloads::Downloads>, dl_panel: RefCell<osm_render::downloads::Panel>, dl_abort: std::cell::Cell<Option<u64>>, in_direct: std::cell::Cell<bool>,
     /// osu!direct row downloads: their sets (for the start / finish messages), started / finished ones for the open screen, the map a
@@ -1249,6 +1251,32 @@ impl Ctx<'_> {
             Some(upload) => { let rgb = win.present_captured(&cv); self.save_screenshot(&rgb, cv.w, cv.h, upload, now) }
             None => win.present(&cv),
         }
+        self.background_save(win, now);
+    }
+
+    /// stable's background save (`DataStoreUpdater`, checked every second): after 10 screen changes (2 when the game may run slowly:
+    /// minimized or unfocused, not playing) and either 10 minutes since the last save or a minute without input, outside play and the
+    /// import, the settings and osu!.db are written (scores and collections are written as they change).
+    /// shortcut: while song select holds the library osu!.db waits for the next check outside it (stable writes it from any screen).
+    fn background_save(&self, win: &Window, now: f64) {
+        let mut b = self.bg_save.get();
+        if self.screen.get() != b.screen { b.changes += 1; b.screen = self.screen.get() }
+        let mouse = win.get_mouse_pos();
+        if mouse != b.mouse || win.mouse_buttons() != 0 || win.first_xna_pressed().is_some() || !win.edits().is_empty() { (b.input, b.mouse) = (now, mouse) }
+        if b.last.is_nan() { (b.last, b.check) = (now, now) }
+        if now - b.check >= 1000.0 {
+            b.check = now;
+            let slow = (win.minimized() || !win.focused()) && !self.playing.get();
+            let busy = matches!(self.screen.get(), Screen::Play | Screen::Import) || self.exiting.get();
+            if (now - b.last >= 600000.0 || now - b.input >= 60000.0) && b.changes >= if slow { 2 } else { 10 } && !busy {
+                if let Ok(sets) = self.sets.try_borrow() {
+                    self.save_db(&sets);
+                    if let Err(e) = self.opts.borrow_mut().save() { eprintln!("saving the cfg: {e}") }
+                    (b.last, b.changes) = (now, 0);
+                }
+            }
+        }
+        self.bg_save.set(b);
     }
 
     /// The shutter, then `Screenshots/screenshotNNN.<format>`, a notification (clicking it opens the folder) and cfg `ScreenshotId`.
@@ -1390,7 +1418,7 @@ fn main() {
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
-        full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0) }), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(),
+        full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0) }), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, &builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
@@ -1414,9 +1442,10 @@ fn main() {
             // a skin preview started from the play or its ranking screen goes straight to its own play
             loop {
                 // a leaderboard replay plays with its own mods and seed, the selected mods come back after it
-                if let Some((inputs, mods, seed, player)) = ctx.watch_replay.take() {
+                if let Some((inputs, mods, seed, player, version)) = ctx.watch_replay.take() {
                     let keep = ctx.mods.replace(mods);
                     *ctx.watch_player.borrow_mut() = Some(player);
+                    ctx.watch_version.set(Some(version));
                     PLAY_SEED.store(seed, Relaxed);
                     game(&mut win, &ctx, &m, Some(inputs));
                     ctx.mods.set(keep);
@@ -1525,6 +1554,10 @@ enum Goto { Stay, Select, Menu }
 /// The screen `Ctx::open_files` runs in
 #[derive(PartialEq, Clone, Copy, Debug)]
 enum Screen { Menu, Select, Play, Rank, Import, Direct, Wizard }
+
+/// The background save: last save, last check, last input (ms on `Ctx::t0`), the mouse then, screen changes since the save, the screen.
+#[derive(Clone, Copy)]
+struct BgSave { last: f64, check: f64, input: f64, mouse: (f32, f32), changes: u32, screen: Screen }
 
 /// A running import (on its thread): status lines, the full-process question, failures, the new library.
 enum ImportMsg { Line(String), Ask, Failures(Vec<osm_assets::import::Failure>), /// the new library and its last-added map
@@ -2971,6 +3004,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // UsePerBeatmapManiaSpeed: the speed osu!.db keeps for this map, when one was saved
     let per_map = ctx.opts.borrow().cfg.bool("UsePerBeatmapManiaSpeed", false);
     let mut speed = map_mania_speed(ctx, &ctx.sets.borrow(), &map_path);
+    // a watched leaderboard mania replay carries its scroll speeds (the score's version picks how they read); the player's own speed
+    // change takes over from them
+    let replay_speed = ctx.watch_version.take().filter(|_| replay.is_some() && mania);
+    let mut speed_owned = false;
     if mania {
         // the first mania play shows how to change the speed (cfg GuideTips, tip 0)
         let tips = ctx.opts.borrow().cfg.str("GuideTips").unwrap_or("").to_string();
@@ -3693,6 +3730,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             let (inc, dec) = { let b = &ctx.opts.borrow().binds; (b.key(MANIA_FASTER), b.key(MANIA_SLOWER)) };
             let d = if win.is_xna_pressed(inc) || ctrl && win.is_xna_pressed("OemPlus") { 1 } else if win.is_xna_pressed(dec) || ctrl && win.is_xna_pressed("OemMinus") { -1 } else { 0 };
             if d != 0 {
+                // the player's change owns the speed: a watched replay's speeds no longer apply
+                speed_owned = true;
                 speed = (speed + d).clamp(1, 40);
                 relative_speed.store(osm_beatmap::mania::relative_speed(&bm, mods, speed, bpm_scale).to_bits(), Relaxed);
                 if !(replaying || generated) {
@@ -3701,6 +3740,18 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 }
                 let msg = ctx.opts.borrow().l("ConfigMania_OsuManiaSpeedSet").replace("{0}", &mania_speed_text(ctx, speed));
                 ctx.notice.borrow_mut().show(&msg, 1750.0, now, h as f32);
+            }
+        }
+        // a watched mania replay's scroll speed (its frames' y): a relative speed, or the speed setting for replays from 20141029 to
+        // 20151010; not once the player changed the speed (stable's `SpeedMania.SetSpeed`, not owned)
+        if let (Some(ver), Some(frames), false) = (replay_speed, auto.as_ref(), speed_owned) {
+            if let Some(f) = frames.partition_point(|i| i.t <= t).checked_sub(1).map(|k| frames[k]).filter(|f| f.y > 0.0) {
+                let bpm_k = osm_beatmap::mania::relative_speed(&bm, mods, 1, bpm_scale);
+                let rel = if (20141029..20151010).contains(&ver) { speed = (f.y as f64).round().clamp(1.0, 40.0) as i32; speed as f64 * bpm_k } else {
+                    speed = (f.y as f64 / bpm_k).round().clamp(1.0, 40.0) as i32;
+                    f.y as f64
+                };
+                relative_speed.store(rel.to_bits(), Relaxed);
             }
         }
         let outro_now = outro_skip.0 && !outro_skip.1;
@@ -3881,7 +3932,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 Some(st) => (scores::mania_key_value(keys, st.columns, st.special_right()) as f32, f64::from_bits(relative_speed.load(Relaxed)) as f32),
                 None => (x, y),
             };
-            rec.update(now, t, pos, if mania { 0 } else { keys }, session.events().last(), fail.is_some());
+            rec.update(now, t, pos, if mania { 0 } else { keys }, session.events().last(), fail.is_some(), session.v2_portions());
         }
         // once the play is over (failed or finished) the session takes no input, but the cursor still follows the mouse; same before the
         // start (Visual Settings open), where song time stands still and the playfield's trail would never fade
@@ -4131,7 +4182,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
 
 /// A leaderboard score's ranking (stable: the score as the replay to show, then Rank): its result, Replay when its replay file is
 /// there (then the replay's frames, mods and seed to watch are returned), F2 exports that file.
-fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, map_path: &Path, music: Option<&osm_audio::Engine>, local_online: i32) -> Option<(Vec<Input>, i32, i32, String)> {
+fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, map_path: &Path, music: Option<&osm_audio::Engine>, local_online: i32) -> Option<(Vec<Input>, i32, i32, String, i32)> {
     use osm_render::ranking::{self, Action, Ranking, Score};
     close_options(ctx);
     let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(map_path).ok()?));
@@ -4157,10 +4208,11 @@ fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, map_path: &Pat
         osm_beatmap::mania::Stage::new(keys, c.split(r.score.mods), c.special)
     });
     let inputs = r.frames.iter().map(|f| match &stage {
-        Some(st) => Input { t: f.time, x: 0.0, y: 0.0, keys: scores::mania_keys(f.x as i32, st.columns, st.special_right()) & ((1 << st.columns) - 1) },
+        // y: the frame's scroll speed
+        Some(st) => Input { t: f.time, x: 0.0, y: f.y, keys: scores::mania_keys(f.x as i32, st.columns, st.special_right()) & ((1 << st.columns) - 1) },
         None => Input { t: f.time, x: f.x, y: f.y, keys: f.buttons },
     }).collect();
-    Some((inputs, r.score.mods, r.seed, r.score.player.clone()))
+    Some((inputs, r.score.mods, r.seed, r.score.player.clone(), r.score.version))
 }
 
 /// The ranking screen's loop for `rk` until it is left: the applause (or the animations skipped for a watched replay), the music's

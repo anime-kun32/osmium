@@ -95,6 +95,9 @@ pub struct Judge {
 }
 
 impl Judge {
+    /// ScoreV2's combo portion so far (None with classic scoring).
+    pub fn v2_portion(&self) -> Option<f64> { self.v2.as_ref().map(|v| v.portion) }
+
     /// `notes` from `super::notes`; `relative_speed` and `hit_position` (skin) set the preempt (how early notes are in range).
     pub fn new(bm: &Beatmap, mods: i32, notes: Vec<Note>, columns: usize, relative_speed: f64, hit_position: i32) -> Self {
         let v2 = mods & crate::score::Mods::SCORE_V2 != 0;

@@ -1098,6 +1098,11 @@ impl Session {
     /// The song was seeked from `from` to `to` (intro skip): the HP display's intro fill takes the whole jump in one frame.
     pub fn skip(&mut self, from: i32, to: i32) { self.skips.push((from, to)) }
     pub fn events(&self) -> &[Event] { self.mania.as_ref().map_or(&self.r.events, |m| &m.j.events) }
+    /// ScoreV2's (combo portion, bonus portion) so far (stable's `ScoreProcessor.ComboPortion` / `BonusPortion`; mania has no bonus);
+    /// None with classic scoring.
+    pub fn v2_portions(&self) -> Option<(f64, f64)> {
+        match &self.mania { Some(m) => m.j.v2_portion().map(|p| (p, 0.0)), None => self.r.v2.as_ref().map(|v| (v.combo_portion, v.bonus)) }
+    }
     /// A mania play's stage state so far (sounds, lights, note states).
     pub fn mania_play(&self) -> Option<&mania::judge::ManiaPlay> { self.mania.as_ref().map(|m| &m.j.play) }
     /// sliders whose ball is tracked right now: (object, tracking since)

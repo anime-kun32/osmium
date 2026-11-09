@@ -291,10 +291,12 @@ pub fn remove_score(b: &[u8], md5: &str, s: &Score) -> R<Option<Vec<u8>>> {
 pub struct ScoreFrame {
     pub time: i32, pub n300: u16, pub n100: u16, pub n50: u16, pub geki: u16, pub katu: u16, pub miss: u16,
     pub score: i32, pub max_combo: u16, pub combo: u16, pub perfect: bool, pub hp: u8, pub pass: bool,
+    /// ScoreV2's (combo portion, bonus portion); None with classic scoring
+    pub v2: Option<(f64, f64)>,
 }
 
 /// A ghost file: `version`, the frame count, each frame (time, id 0, counts, score, max combo, combo, perfect, HP or 254 when failed,
-/// tag 0, no ScoreV2 portions).
+/// tag 0, ScoreV2 or not, then with ScoreV2 its combo and bonus portions).
 pub fn write_ghosts(version: i32, frames: &[ScoreFrame]) -> Vec<u8> {
     let mut b = version.to_le_bytes().to_vec();
     b.extend((frames.len() as i32).to_le_bytes());
@@ -308,7 +310,8 @@ pub fn write_ghosts(version: i32, frames: &[ScoreFrame]) -> Vec<u8> {
         b.push(f.perfect as u8);
         b.push(if f.pass { f.hp } else { 254 });
         b.push(0);
-        b.push(0);
+        b.push(f.v2.is_some() as u8);
+        if let Some((c, bonus)) = f.v2 { b.extend(c.to_le_bytes()); b.extend(bonus.to_le_bytes()) }
     }
     b
 }
@@ -575,6 +578,9 @@ mod tests {
         let g = write_ghosts(7, &[ScoreFrame { time: 10, n300: 1, score: 300, max_combo: 1, combo: 1, hp: 200, pass: true, ..Default::default() }, ScoreFrame { pass: false, hp: 50, ..Default::default() }]);
         // version, count, then 4 + 1 + 12 + 4 + 2 + 2 + 1 + 1 + 1 + 1 = 29 bytes a frame
         assert_eq!(g.len(), 8 + 2 * 29);
+        // ScoreV2 adds the two portions
+        let g2 = write_ghosts(7, &[ScoreFrame { v2: Some((1.5, 2.0)), ..Default::default() }]);
+        assert_eq!((g2.len(), g2[8 + 28], &g2[8 + 29..8 + 37]), (8 + 45, 1, &1.5f64.to_le_bytes()[..]));
         assert_eq!((g[8 + 26], g[8 + 29 + 26]), (200, 254));
     }
 
