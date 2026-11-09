@@ -781,6 +781,7 @@ impl Ctx<'_> {
                     o.cfg.set("Username", p.name.clone());
                     bancho::update_me(|m| if let Some(m) = m { m.name = p.name });
                 }
+                online::Event::Privileges(p) => bancho::update_me(|m| if let Some(m) = m { m.privileges = p }),
                 online::Event::Stats(s) if Some(s.user_id) == me_id => bancho::update_me(|m| if let Some(m) = m { m.stats = Some(s) }),
                 online::Event::Avatar(id, img) if Some(id) == me_id => bancho::update_me(|m| if let Some(m) = m { m.avatar = Some(Arc::new(img)) }),
                 _ => {}
@@ -2547,6 +2548,12 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     // (120/s here) down to 10 before its preview loads; a loaded preview starts at level 0 and the engine's restore
     // (`present`) fades it in, held at 0 until the engine's clock reaches it (the output lag). `fade_in_at`: song time the loaded preview starts at.
     let (mut switch, mut fade_in_at, mut last_now, mut last_sel): (Option<PathBuf>, Option<f64>, f64, _) = (None, None, f64::NAN, sel.selected().map(|d| d.path.clone()));
+    // online leaderboard replies and avatars from their download threads
+    enum LbGot { Scores(u64, Option<String>), Avatar(i32, Option<osm_assets::Image>) }
+    let (lb_tx, lb_rx) = std::sync::mpsc::channel::<LbGot>();
+    // the mods when the mod selection opened: with Selected Mods ranking, closing it with other mods asks for the leaderboard again
+    let mut mods_before: Option<i32> = None;
+    sel.connected = ctx.online.borrow().connected;
     let result = loop {
         let f0 = Instant::now();
         win.update();
@@ -2599,6 +2606,9 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         if ctx.alt_enter(win) { keys.retain(|&c| c != '\n') }
         if ctx.opts_took.get() || leaving.is_some() { keys.clear() }
         sel.mods = ctx.mods.get();
+        if mods_before.is_some() && !ctx.mod_select.borrow().active() {
+            if mods_before.take() != Some(sel.mods) && sel.rank == "SelectedMod" { sel.refresh_scores(now, true) }
+        }
         // a map played in mania: the scroll speed top right; Ctrl + Plus / Minus (or the speed bindings) change it
         let mania_map = sel.selected().filter(|d| d.app_mode == 3).map(|d| d.path.clone());
         sel.speed_label = mania_map.as_ref().map_or_else(String::new, |p| {
@@ -2622,7 +2632,32 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         sel.leaving = leaving.is_some();
         // no beatmaps: stable's screen never took input (its input flag is only set once it initialises, which it doesn't)
         if sel.no_maps { keys.clear() }
+        // online leaderboards: the connection, supporter status and friends; the replies and avatars that arrived
+        // (connecting asks for the leaderboard again, like stable's connect handler)
+        let was = std::mem::replace(&mut sel.connected, ctx.online.borrow().connected);
+        if sel.connected && !was { sel.refresh_scores(now, false) }
+        sel.supporter = sel.connected && osm_render::bancho::ME.read().ok().is_some_and(|m| m.as_ref().is_some_and(|m| m.privileges & 4 != 0));
+        if sel.friends != *ctx.chat.borrow().friends() { sel.friends = ctx.chat.borrow().friends().clone() }
+        for got in lb_rx.try_iter() {
+            match got {
+                LbGot::Scores(token, body) => if !sel.online_scores(now, token, body.as_deref()) {
+                    let s = "Scores could not be retrieved.";
+                    ctx.notes.borrow_mut().show(s, [139, 0, 0], s.len() as f64 * 100.0, None, ctx.t0.elapsed().as_secs_f64() * 1000.0, h as f32);
+                },
+                LbGot::Avatar(id, img) => sel.avatar(now, id, img),
+            }
+        }
         let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel || leaving.is_some() || sel.no_maps { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse || sel.no_maps);
+        if let Some((token, query)) = sel.score_request.take() {
+            let (user, pw) = { let o = ctx.opts.borrow(); (o.cfg.str("Username").unwrap_or("").to_string(), o.password.clone().unwrap_or_default()) };
+            let url = format!("{}{query}&us={}&ha={pw}", osm_render::bancho::web("osu"), osm_render::leaderboard::url_encode(&user));
+            let tx = lb_tx.clone();
+            std::thread::spawn(move || { let _ = tx.send(LbGot::Scores(token, http_get(&url).map(|b| String::from_utf8_lossy(&b).into_owned()))); });
+        }
+        for id in sel.avatar_requests.drain(..) {
+            let (tx, url) = (lb_tx.clone(), format!("{}/{id}", osm_render::bancho::web("a")));
+            std::thread::spawn(move || { let _ = tx.send(LbGot::Avatar(id, http_get(&url).and_then(|b| osm_assets::decode_any(&b)))); });
+        }
         // a hovered leaderboard row's tooltip
         if let Some(t) = sel.score_tooltip() { ctx.tip.borrow_mut().set(Some(&t), ctx.t0.elapsed().as_secs_f64() * 1000.0) }
         // the carousel's menuclicks (hover, keyboard cursor, roll) are stable's UI sound call: one shared 50 ms gate, none while inactive
@@ -2735,6 +2770,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
                 // mania's multiplier weighs the key count against the selected map's own
                 let mania_map = sel.selected().map(|d| (d.mode == 3, if d.mode == 3 { d.cs.round_ties_even() as usize } else {
                     osm_beatmap::mania::convert_keys_from((d.sliders + d.spinners) as i32, (d.circles + d.sliders + d.spinners) as i32, d.cs as f32, d.od as f32) }));
+                mods_before = Some(m);
                 ctx.mod_select.borrow_mut().show_for(ctx.t0.elapsed().as_secs_f64() * 1000.0, &mut m, win.mouse_buttons(), ctx.opts.borrow().l("ModSelection_Title"), sel.play_mode, mania_map);
                 ctx.mods.set(m);
             }

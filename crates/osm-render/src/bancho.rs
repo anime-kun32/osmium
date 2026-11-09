@@ -411,6 +411,8 @@ pub struct Me {
     pub flash: f64,
     /// bumped on every change, for the panels' text caches
     pub gen: u64,
+    /// the server's permission flags for the user (4: supporter)
+    pub privileges: i32,
 }
 
 /// The signed-in user; None = a guest.

@@ -26,6 +26,7 @@ pub mod web;
 pub mod hitcircle;
 pub mod jump_to;
 pub mod keybinds;
+pub mod leaderboard;
 pub mod links;
 pub mod mania;
 pub mod mania_layout;

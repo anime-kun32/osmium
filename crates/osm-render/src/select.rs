@@ -449,6 +449,14 @@ fn tint_at((t0, from, to): (f64, f32, f32), now: f64) -> f32 { from + (to - from
 const PINK: [f32; 3] = [235.0, 73.0, 153.0];
 /// The leaderboard's content x (virtual): the scroll container's −5 plus the 8 it keeps clear for its dragger on the left.
 const SCORE_X: f32 = 3.0;
+/// The leaderboard's status icons (built-in only): no records, unknown, not submitted, not ranked (pending), update available, lazer only
+const LB_ICONS: [&str; 6] = ["selection-norecords", "selection-unknown", "selection-notsubmitted", "selection-notranked", "selection-update", "selection-lazeronly"];
+/// `Action::Score` / `score` index of the personal best
+pub const PERSONAL_BEST: usize = usize::MAX;
+
+/// An online leaderboard request: its token, map (MD5, mode), ranking type, when it goes out (stable waits 400 ms, 1000 for Friends /
+/// Country, none when forced) and whether it has gone out
+struct Pending { token: u64, map: (String, u8), rank: String, query: String, at: f64, sent: bool }
 const ORANGE: [f32; 3] = [233.0, 104.0, 0.0];
 const BLUE: [f32; 3] = [0.0, 150.0, 236.0];
 const WHITE: [f32; 3] = [255.0; 3];
@@ -464,7 +472,7 @@ fn out_back(x: f32) -> f32 { let (s, x) = (1.70158, x.clamp(0.0, 1.0) - 1.0); x 
 enum Face { Light, Regular, Bold, Awesome }
 
 struct Tex { panel: Sp, star: Option<Sp>, top: Option<Sp>, bottom: Option<Sp>, buttons: Vec<(Sp, Option<Sp>)>, cookie: Option<Sp>,
-    status: [Option<Sp>; 4], ranks: HashMap<u8, Sp>, modes: [Option<Sp>; 4], mode_btn: [Option<Sp>; 4], tab: Option<Sp>, mode_big: [Option<Sp>; 4], norecords: Option<Sp>,
+    status: [Option<Sp>; 4], ranks: HashMap<u8, Sp>, modes: [Option<Sp>; 4], mode_btn: [Option<Sp>; 4], tab: Option<Sp>, mode_big: [Option<Sp>; 4], lb_icons: [Option<Sp>; 6], lb_spinner: Option<Sp>,
     /// the mode menu's icons (`mode-*-med`) and whether each is the built-in one
     mode_med: [Option<(Sp, bool)>; 4],
     forum: Option<Sp>, star2: Option<Sp>, /// `songselect-top` came from the built-in skin (then a black strip covers the top)
@@ -493,8 +501,19 @@ pub struct SongSelect {
     /// the Group / Sort / ranking list open (index, since); the one closing (index, closed at, open age then); hovered option; the
     /// option pressed (it clicks on release) and where
     drop: Option<(usize, f64)>, drop_close: Option<(usize, f64, f64)>, drop_hov: Option<usize>, drop_press: Option<(usize, (f32, f32))>,
-    /// cfg `RankType` (offline stable forces Local on every leaderboard load); the leaderboard reloaded by a ranking pick
-    pub rank: String, lb_reload: f64,
+    /// cfg `RankType` (forced to Local while not connected); the leaderboard reloaded by a ranking pick
+    pub rank: String,
+    /// online leaderboards: connected to bancho, a supporter, the user's friends (set by the caller every frame); every map's last
+    /// reply this session by (MD5, mode); the request waiting for its delay or reply; the request to send for the caller (token, query
+    /// without the credentials, see `leaderboard::query`); the shown rows' (user id, rank) and whether they're online; the personal
+    /// best section (since) and the one fading out (since it went); the loading spinner (on, since, alpha then); the status icon
+    /// (texture, since) and the one fading out (texture, since, alpha then)
+    pub connected: bool, pub supporter: bool, pub friends: std::collections::HashSet<i32>,
+    boards: HashMap<(String, u8), crate::leaderboard::Board>, pending: Vec<Pending>, pub score_request: Option<(u64, String)>, token: u64,
+    score_info: Vec<(i32, i32)>, online_rows: bool, personal: Option<(Option<crate::leaderboard::Entry>, f64)>,
+    personal_old: Option<(Option<crate::leaderboard::Entry>, f64, f64)>, pb_total: i32, pb_bg: f32, spinner: (bool, f64, f32), status_icon: Option<(usize, f64)>, status_old: Option<(usize, f64, f64, f32)>,
+    /// avatars by user id (None: asked for); the ones to download (`a.<server>/<id>`) for the caller; when the rows were shown
+    avatars: HashMap<i32, Option<(Arc<Image>, f64)>>, pub avatar_requests: Vec<i32>, rows_at: f64,
     /// for the caller: a centre message to show (5000 ms), the collection whose menu a header right-click opened
     pub notice: Option<String>, pub collection_menu: Option<String>,
     /// last rebuild (the scroll is placed directly); `slide`: entry / grouping change, so the next layout starts its new panels off to the right
@@ -660,7 +679,8 @@ impl SongSelect {
         let sel = (0, 0);
         let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
-            rank: "Local".into(), lb_reload: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: true, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
+            rank: "Local".into(), connected: false, supporter: false, friends: Default::default(), boards: HashMap::new(), pending: vec![], score_request: None, token: 0,
+            score_info: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: 0.3, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatars: HashMap::new(), avatar_requests: vec![], rows_at: f64::NAN, notice: None, collection_menu: None, built: f64::NAN, slide: true, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
@@ -922,6 +942,8 @@ impl SongSelect {
         (self.play_mode, self.mode_at) = (m, now);
         self.all.iter_mut().flatten().for_each(|d| d.set_play_mode(m));
         self.rebuild(now);
+        // an osu! map plays in the new mode: its leaderboard is asked for again
+        if self.selected().is_some_and(|d| d.mode == 0) { self.refresh_scores(now, true) }
     }
 
     fn tex(skin: &SkinLookup) -> Option<Tex> {
@@ -939,7 +961,7 @@ impl SongSelect {
             // the Mode button's icon is a normal lookup (source 7), so a skin can blank it
             mode_btn: MODE_FILES.map(|m| get(&format!("mode-{m}-small"))),
             mode_med: MODE_FILES.map(|m| skin.find(&format!("mode-{m}-med")).map(|f| (Sp { img: Arc::new(f.img), scale: f.scale }, matches!(f.source, osm_assets::Source::Builtin)))),
-            tab: get("selection-tab"), mode_big: MODE_FILES.map(|m| get(&format!("mode-{m}"))), star2: get("star2"), norecords: builtin("selection-norecords"), forum: get("rank-forum"),
+            tab: get("selection-tab"), mode_big: MODE_FILES.map(|m| get(&format!("mode-{m}"))), star2: get("star2"), lb_icons: LB_ICONS.map(builtin), lb_spinner: builtin("beatmapimport-spinner"), forum: get("rank-forum"),
             text: { let ini = osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref());
                 let c = |k: &str, d: [f32; 3]| ini.colour(k).map_or(d, |(r, g, b)| [r as f32, g as f32, b as f32]);
                 (c("SongSelectActiveText", [0.0; 3]), c("SongSelectInactiveText", WHITE)) },
@@ -1361,7 +1383,7 @@ impl SongSelect {
                 if opt == Some(k) && (m.0 - p.0).hypot(m.1 - p.1) < 10.0 {
                     sounds.push("click-short-confirm");
                     self.close_drop(now);
-                    match j { 0 => { let g = self.drop_items(0)[k].0; self.set_group(now, g) } 1 => self.set_sort(now, k), _ => self.set_rank(now, k) }
+                    match j { 0 => { let g = self.drop_items(0)[k].0; self.set_group(now, g) } 1 => self.set_sort(now, k), _ => self.set_rank(now, k, &mut sounds) }
                 }
             }
         }
@@ -1372,9 +1394,24 @@ impl SongSelect {
         chrome |= on_user;
         self.roll_tick(now, &mut sounds, &mut action);
         // (not while rolling: the beatmap is cleared, the info text and the change block are skipped)
-        // (each load forces Local Ranking offline)
-        if self.roll.is_none() && (self.sel != self.lb_for || self.lb_at.is_nan()) { (self.lb_for, self.lb_at, self.rank) = (self.sel, now, "Local".into()); self.load_scores(now) }
-        if self.roll.is_some() { self.scores.clear() }
+        if self.roll.is_none() && (self.sel != self.lb_for || self.lb_at.is_nan()) { (self.lb_for, self.lb_at) = (self.sel, now); self.show_scores(now, false) }
+        // rolling clears the beatmap: no leaderboard
+        if self.roll.is_some() && (!self.scores.is_empty() || self.personal.is_some() || self.status_icon.is_some() || self.spinner.0) {
+            if let Some((i, t)) = self.status_icon.take() { self.status_old = Some((i, t, now, Self::icon_alpha(t, now))) }
+            self.set_spinner(false, now);
+            self.clear_scores(now);
+        }
+        // a request goes out once its delay is over, unless a newer one was made since
+        let latest = self.token;
+        let mut out: Option<u64> = None;
+        self.pending.retain_mut(|p| {
+            if p.sent || now < p.at { return true }
+            if p.token != latest { return false }
+            p.sent = true;
+            out = Some(p.token);
+            true
+        });
+        if let Some(t) = out { self.score_request = self.pending.iter().find(|p| p.token == t).map(|p| (t, p.query.clone())) }
         // the ranking list opens over the leaderboard: rows under an option aren't hovered, and a press the lists took isn't the leaderboard's
         let lb_m = if opt.is_some() { (1e9, 1e9) } else { m };
         self.score_input(now, dt as f32, lb_m, buttons, pressed, released, wheel, taken || took, &mut sounds, &mut action);
@@ -1743,15 +1780,25 @@ impl SongSelect {
             self.draw_panel(&mut cv, now, k, &mut p, scroll, 1.0, sel, vw, true);
             if let Some(q) = self.panels.get_mut(&pk) { q.thumb = p.thumb }
         }
-        // leaderboard: offline, stable forces Local Ranking (false): the map's local scores (`draw_scores`); with none it shows
-        // `selection-norecords` at (118, 170), fading in and moving 30 down over 400 ms.
-        let lb = ((now - self.lb_at.max(self.lb_reload)) / 400.0).clamp(0.0, 1.0) as f32;
-        // rolling: the leaderboard reload with no beatmap fades it out over 200 ms, the forum button over 300 ms
-        let gone = |ms: f64| self.roll.as_ref().map_or(1.0, |o| 1.0 - ((now - o.t0) / ms).clamp(0.0, 1.0) as f32);
-        let (lb_gone, forum_gone) = (gone(200.0), gone(300.0));
-        if self.scores.is_empty() {
-            if let Some(n) = self.tex.norecords.clone() { put(&mut cv, &n, 118.0, 170.0 + 30.0 * crate::skinned::ease_out(lb), (0.5, 0.5), 1.0, WHITE, lb * fade500 * lb_gone, r) }
-        } else { self.draw_scores(&mut cv, now, fade500 * lb_gone) }
+        // leaderboard (`draw_scores`); with no rows the status icon (`LB_ICONS`) at (118, 170), fading in and moving 30 down over 400 ms
+        // (the one going fades out over 200); the loading spinner (`beatmapimport-spinner`, white, at (118, 200), a turn per 1500 ms)
+        // rolling: the forum button fades out over 300 ms
+        let forum_gone = self.roll.as_ref().map_or(1.0, |o| 1.0 - ((now - o.t0) / 300.0).clamp(0.0, 1.0) as f32);
+        let icon_at = |t: f64| 170.0 + 30.0 * crate::skinned::ease_out(Self::icon_alpha(t, now));
+        if let Some((i, t)) = self.status_icon {
+            if let Some(n) = self.tex.lb_icons[i].clone() { put(&mut cv, &n, 118.0, icon_at(t), (0.5, 0.5), 1.0, WHITE, Self::icon_alpha(t, now) * fade500, r) }
+        } else if let Some((i, shown, t, from)) = self.status_old {
+            let a = from * (1.0 - ((now - t) / 200.0).clamp(0.0, 1.0) as f32);
+            if let (Some(n), true) = (self.tex.lb_icons[i].clone(), a > 0.0) { put(&mut cv, &n, 118.0, icon_at(shown), (0.5, 0.5), 1.0, WHITE, a * fade500, r) }
+        }
+        self.draw_scores(&mut cv, now, fade500);
+        let sa = self.spinner_alpha(now);
+        if let (Some(sp), true) = (self.tex.lb_spinner.clone(), sa > 0.0) {
+            let k = 0.625 / sp.scale as f32 * r;
+            let (w, h) = (sp.img.w as f32 * k, sp.img.h as f32 * k);
+            let ang = (((now - self.entered) / 1500.0).rem_euclid(1.0) * std::f64::consts::TAU) as f32;
+            cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: 118.0 * r, cy: 200.0 * r, w, h, ang, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: sa * fade500, additive: false });
+        }
         self.draw_picker(&mut cv, now, vw);
         let chrome = cv.cmds.len();
         self.draw_mods(&mut cv);
@@ -2053,18 +2100,88 @@ impl SongSelect {
     /// The leaderboard's area (virtual): the scroll container at (−5, 92), 290 × 267.
     fn over_scores(m: (f32, f32)) -> bool { m.0 >= -5.0 && m.0 < 285.0 && m.1 >= 92.0 && m.1 < 359.0 }
 
-    /// stable's `ShowScores` (Local Ranking): the selected map's scores from scores.db in the mode it plays in, best first. With the
-    /// player's own score 8th or lower the list scrolls to show it.
-    fn load_scores(&mut self, now: f64) {
-        self.scores.clear();
-        self.score_scroll = crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 };
-        (self.score_hov, self.score_press) = ((None, f64::MIN), None);
-        let Some((path, mode)) = self.selected().map(|d| (d.path.clone(), d.app_mode as u8)) else { return };
-        if self.inst.as_os_str().is_empty() { return }
-        let md5 = std::fs::read(&path).map(|b| crate::bancho::md5_hex(&b)).unwrap_or_default();
-        let db = std::fs::read(self.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok());
-        self.scores = db.and_then(|(_, maps)| maps.into_iter().find(|m| m.0 == md5)).map(|(_, v)| v.into_iter().filter(|s| s.mode == mode).collect()).unwrap_or_default();
+    /// A leaderboard avatar arrived (None: it couldn't be loaded; not asked for again).
+    pub fn avatar(&mut self, now: f64, id: i32, img: Option<Image>) { if let Some(i) = img { self.avatars.insert(id, Some((Arc::new(i), now))); } }
+
+    /// The selected map's leaderboard key: its MD5 (of the file) and the mode it plays in.
+    fn lb_map(&self) -> Option<(String, u8)> {
+        let d = self.selected()?;
+        Some((std::fs::read(&d.path).map(|b| crate::bancho::md5_hex(&b)).unwrap_or_default(), d.app_mode as u8))
+    }
+
+    /// Whether the leaderboard is an online one (stable's `OnlineScoreDisplay`): connected, a ranking other than Local.
+    /// shortcut: stable also counts a guest that never failed to connect (it then shows nothing); here a guest always gets Local
+    fn online_display(&self) -> bool { self.connected && self.rank != "Local" }
+
+    /// stable's `RefreshScores`: online, the rows clear, the spinner fades in (200 ms) and the selected map's leaderboard is asked
+    /// for after 400 ms (Friends / Country 1000, forced at once; a newer request drops a waiting one); offline the local one shows.
+    /// Unforced, nothing new is asked while the map's last request is out.
+    pub fn refresh_scores(&mut self, now: f64, force: bool) {
+        if !self.online_display() { return self.show_scores(now, false) }
+        let Some(map) = self.lb_map() else { return };
+        if !force && self.pending.iter().any(|p| p.map == map) { return }
+        self.set_spinner(true, now);
+        self.clear_scores(now);
+        self.pending.retain(|p| p.map != map);
+        self.token += 1;
+        let at = now + if force { 0.0 } else if matches!(self.rank.as_str(), "Friends" | "Country") { 1000.0 } else { 400.0 };
+        self.boards.insert(map.clone(), crate::leaderboard::Board { rank: self.rank.clone(), ..Default::default() });
+        let (file, set) = self.selected().map_or((String::new(), 0), |d| (d.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned()), d.ids[1]));
+        let query = crate::leaderboard::query(&self.rank, &map.0, &file, map.1, set, self.mods);
+        self.pending.push(Pending { token: self.token, map, rank: self.rank.clone(), query, at, sent: false });
+    }
+
+    /// The server's reply to request `token` (None: it failed). Kept for its map; shown if that's still the selected one. False when
+    /// the reply was malformed (the caller says "Scores could not be retrieved."; what was read is shown).
+    pub fn online_scores(&mut self, now: f64, token: u64, body: Option<&str>) -> bool {
+        let Some(i) = self.pending.iter().position(|p| p.token == token && p.sent) else { return true };
+        let p = self.pending.remove(i);
+        let Some(body) = body else { return true };
+        let unix_now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let (board, ok) = match crate::leaderboard::parse(body, &p.rank, p.map.1, &p.map.0, unix_now) { Ok(b) => (b, true), Err(b) => (b, false) };
+        self.boards.insert(p.map.clone(), board);
+        if self.roll.is_none() && self.lb_map().is_some_and(|m| m == p.map) { self.show_scores(now, true) }
+        ok
+    }
+
+    /// stable's `ShowScores`: the status icon fades out (200 ms), the spinner too (50); the rows are replaced. Not connected, the
+    /// ranking goes back to Local; a supporter-only one without supporter to Global. Online, the map's last reply for this ranking
+    /// (none or empty: it's asked for, unless one is out or this is the reply) with the personal best below ("Personal Best" at
+    /// (120, 362), its row at 382), Friends listing your own best among them; Local, scores.db's scores in the mode the map plays in.
+    /// No rows: the status icon. With the player's own score 8th or lower the list scrolls to show it.
+    fn show_scores(&mut self, now: f64, reply: bool) {
+        if let Some((i, t)) = self.status_icon.take() { self.status_old = Some((i, t, now, Self::icon_alpha(t, now))) }
+        self.set_spinner(false, now);
+        self.clear_scores(now);
+        let Some(map) = self.lb_map() else { return };
+        let online = self.online_display();
+        if !online { self.rank = "Local".into() } else if RANKS.iter().any(|r| r.2 && r.0 == self.rank) && !self.supporter { self.rank = "Top".into() }
+        self.rows_at = now;
+        let mut personal = None;
+        let (scores, info): (Vec<osm_db::Score>, Vec<(i32, i32)>) = if self.rank != "Local" {
+            let board = self.boards.get(&map);
+            if board.is_none_or(|b| b.scores.is_empty() || b.rank != self.rank) && !self.pending.iter().any(|p| p.map == map) && !reply { return self.refresh_scores(now, false) }
+            let Some(board) = board.cloned() else { return };
+            let mut rows = board.scores.clone();
+            if let Some(me) = board.personal.as_ref().filter(|_| self.rank == "Friends") {
+                if !rows.iter().any(|s| s.score.player == me.score.player) {
+                    let at = rows.iter().position(|s| s.score.score < me.score.score).unwrap_or(rows.len());
+                    rows.insert(at, me.clone());
+                }
+                for (k, e) in rows.iter_mut().enumerate() { e.rank = k as i32 + 1 }
+            }
+            (personal, self.pb_total) = (Some(board.personal), board.total);
+            rows.into_iter().map(|e| (e.score, (e.user_id, e.rank))).unzip()
+        } else {
+            let db = (!self.inst.as_os_str().is_empty()).then(|| std::fs::read(self.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok())).flatten();
+            let v: Vec<osm_db::Score> = db.and_then(|(_, maps)| maps.into_iter().find(|m| m.0 == map.0)).map(|(_, v)| v.into_iter().filter(|s| s.mode == map.1).collect()).unwrap_or_default();
+            let info = (1..=v.len() as i32).map(|k| (0, k)).collect();
+            (v, info)
+        };
+        (self.scores, self.score_info, self.online_rows) = (scores, info, self.rank != "Local");
         let n = self.scores.len();
+        if n == 0 { self.status_icon = Some((self.status_icon_for(&map), now)); return }
+        if online { (self.personal, self.pb_bg) = (personal.map(|p| (p, now)), 0.3) }
         self.score_bg = vec![0.3; n];
         self.score_scroll.max = (n as f32 * 33.0 - 267.0).max(0.0);
         if let Some(i) = self.scores.iter().position(|s| s.player == self.username).filter(|&i| i >= 8 && n > 8) { self.score_scroll.pos = self.score_scroll.max * (i - 7) as f32 / (n - 8) as f32 }
@@ -2075,8 +2192,41 @@ impl SongSelect {
         self.pulse = (now + beat * (1.0 - progress) - 150.0, (1050.0 / step).ceil() * step);
     }
 
+    /// stable's `ClearScores`: the rows go at once, the personal best section fades out over 500 ms.
+    fn clear_scores(&mut self, now: f64) {
+        (self.scores, self.score_info) = (vec![], vec![]);
+        self.score_scroll = crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 };
+        (self.score_hov, self.score_press) = ((None, f64::MIN), None);
+        if let Some((p, t)) = self.personal.take() { self.personal_old = Some((p, t, now)) }
+    }
+
+    /// The status icon with no rows (stable's `ShowStatusIcon`): no records, except online: an update available, else by the map's
+    /// status (unknown / not submitted / not ranked; ranked ones keep no records), lazer-only over all.
+    /// shortcut: the update icon neither pulses nor updates the map when clicked (no beatmap updating yet)
+    fn status_icon_for(&self, map: &(String, u8)) -> usize {
+        if !self.online_display() { return 0 }
+        let board = self.boards.get(map);
+        if board.is_some_and(|b| b.update) { return 4 }
+        let status = board.map_or_else(|| self.selected().map_or(0, |d| d.status as i32), |b| b.status);
+        let icon = match status { 0 => 1, 1 => 2, 2 => 3, _ => 0 };
+        if board.is_some_and(|b| b.lazer_only) { 5 } else { icon }
+    }
+
+    /// a status icon's alpha `since` it showed: FadeIn 400
+    fn icon_alpha(since: f64, now: f64) -> f32 { ((now - since) / 400.0).clamp(0.0, 1.0) as f32 }
+
+    /// The loading spinner fades in over 200 ms or out over 50.
+    fn set_spinner(&mut self, on: bool, now: f64) {
+        if on != self.spinner.0 { self.spinner = (on, now, self.spinner_alpha(now)) }
+    }
+    fn spinner_alpha(&self, now: f64) -> f32 {
+        let (on, t, from) = self.spinner;
+        let to = if on { 1.0 } else { 0.0 };
+        from + (to - from) * ((now - t) / if on { 200.0 } else { 50.0 }).clamp(0.0, 1.0) as f32
+    }
+
     /// The score row k's top in content units, its entry delay (stable's `num2`).
-    fn row_t0(&self, k: usize) -> f64 { self.lb_at + (k as f64 * 50.0).min(2500.0) }
+    fn row_t0(&self, k: usize) -> f64 { self.rows_at + (k as f64 * 50.0).min(2500.0) }
 
     /// The list's content height and scrollbar thumb: (content, thumb height, thumb top) in virtual units. stable's dragger: 6 wide at
     /// x −3, max(14, view / content · view − 4) high, from y 94 down the view as the list scrolls.
@@ -2119,16 +2269,20 @@ impl SongSelect {
             let cy = 92.0 + 4.0 + 33.0 * k as f32 + 15.0 - sy;
             now >= self.row_t0(k) && m.0 >= SCORE_X && m.0 < SCORE_X + bw && (m.1 - cy).abs() < bh / 2.0
         }) } else { None };
+        // the personal best's row (at 382, shown 400 ms after the rows; only with a score)
+        let pb = self.personal.as_ref().is_some_and(|(p, t)| p.is_some() && now >= t + 400.0) && !self.leaving && m.0 >= 3.0 && m.0 < 3.0 + bw && (m.1 - 397.0).abs() < bh / 2.0;
+        let hov = hov.or(pb.then_some(PERSONAL_BEST));
         if hov != self.score_hov.0 { if hov.is_some() { sounds.push("click-short") } self.score_hov = (hov, now) }
         if pressed & 3 != 0 && !taken {
             self.score_press = hov.map(|k| (k, m, pressed & 1 == 0));
-            if pressed & 1 != 0 && (self.score_bar_hov || hov.is_some()) { self.score_pan = Some(crate::options::DragPan::new(m.1, &self.score_scroll, self.score_bar_hov)) }
+            if pressed & 1 != 0 && (self.score_bar_hov || hov.is_some_and(|k| k != PERSONAL_BEST)) { self.score_pan = Some(crate::options::DragPan::new(m.1, &self.score_scroll, self.score_bar_hov)) }
         }
         if released & 3 != 0 {
             if let Some((k, p0, right)) = self.score_press.take() {
                 if hov == Some(k) && (m.0 - p0.0).hypot(m.1 - p0.1) < 10.0 && (released & 2 != 0) == right {
                     sounds.push("menuhit");
-                    *action = if right { Action::ScoreMenu(k) } else { Action::Score(k) };
+                    // online scores have no management dialog: a right-click shows them too
+                    *action = if right && !self.online_rows { Action::ScoreMenu(k) } else { Action::Score(k) };
                 }
             }
         }
@@ -2137,14 +2291,16 @@ impl SongSelect {
     fn score_bar_alpha(&self, now: f64) -> f32 { let (on, t, from) = self.score_bar; from + (if on { 1.0 } else { 0.0 } - from) * ((now - t) / 50.0).clamp(0.0, 1.0) as f32 }
 
     /// The scores again (stable's `ShowScores` after a deletion).
-    pub fn reload_scores(&mut self, now: f64) { self.lb_at = now; self.load_scores(now) }
+    pub fn reload_scores(&mut self, now: f64) { self.show_scores(now, false) }
 
     /// The score shown in leaderboard row `k`.
-    pub fn score(&self, k: usize) -> Option<&osm_db::Score> { self.scores.get(k) }
+    pub fn score(&self, k: usize) -> Option<&osm_db::Score> {
+        if k == PERSONAL_BEST { self.personal.as_ref().and_then(|p| p.0.as_ref()).map(|e| &e.score) } else { self.scores.get(k) }
+    }
 
     /// The hovered row's tooltip (stable's `SongSelection_TooltipScore` / `_TooltipScoreMania`): date, counts, accuracy, mods.
     pub fn score_tooltip(&self) -> Option<String> {
-        let s = self.scores.get(self.score_hov.0?)?;
+        let s = self.score(self.score_hov.0?)?;
         let rs = crate::ranking::Score::from_saved(s);
         let mods = crate::modselect::format_mods(s.mods, self.selected().map_or(0, |d| d.mode), false);
         let acc = format!("{:.2}", rs.accuracy() * 100.0);
@@ -2159,61 +2315,30 @@ impl SongSelect {
         })
     }
 
-    /// The local leaderboard (stable's `DisplayScorePanel` per score), rows 33 apart from 4 in a list clipped to y 92..359. Each row
-    /// slides 200 in from the left (OutBack, 400 ms) and fades in (200 ms), 50 ms after the one above (at most 2500): `menu-button-background`
-    /// ×0.55 black α 0.3·120/255 (hovered 0.6, 200 ms) pulsing to (100,100,100) on the beat, the grade (`ranking-<G>-small`, (46, 14.6)),
-    /// the player 16 pt at (58, 0), "Score: n (combo x)" 12 pt at (58, 15), mods / accuracy / the lead over the next score 10 pt
-    /// right-aligned at 236, a FontAwesome arrow and "<n>h / d / m / s" for scores under 96 hours old at (248 / 258, 15), and the
-    /// rank 18 pt bold centred at (18, 15), shown while hovered (100 ms).
+    /// The leaderboard (stable's `DisplayScorePanel` per score), rows 33 apart from 4 in a list clipped to y 92..359 (see `draw_row`),
+    /// its scrollbar, and online the personal best section below it.
     fn draw_scores(&mut self, cv: &mut Canvas, now: f64, alpha: f32) {
-        if self.scores.is_empty() || alpha <= 0.0 { return }
+        if alpha <= 0.0 { return }
         let r = cv.h as f32 / 480.0;
         let from = cv.cmds.len();
         let dt = if self.score_drawn.is_nan() { 0.0 } else { (now - self.score_drawn).clamp(0.0, 100.0) as f32 };
         self.score_drawn = now;
         let sy = self.score_scroll.pos;
-        let map_mode = self.selected().map_or(0, |d| d.mode);
-        let unix_now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-        let names = ["XH", "SH", "X", "S", "A", "B", "C", "D"];
         for k in 0..self.scores.len() {
-            let off = 4.0 + 33.0 * k as f32;
-            let y = 92.0 + off - sy;
+            let y = 92.0 + 4.0 + 33.0 * k as f32 - sy;
             if y > 359.0 || y + 33.0 < 92.0 { continue }
             let t0 = self.row_t0(k);
             if now < t0 { continue }
-            let fade = ((now - t0) / 200.0).clamp(0.0, 1.0) as f32 * alpha;
-            let x = SCORE_X - 200.0 * (1.0 - out_back(((now - t0) / 400.0) as f32));
-            let sc = self.scores[k].clone();
-            let rs = crate::ranking::Score::from_saved(&sc);
-            // background: fade 0 → 0.3 (hover 0.6 over 200), colour alpha 120 multiplies; the beat pulse black → (100,100,100)
             let hovered = self.score_hov.0 == Some(k);
             let ha = &mut self.score_bg[k];
             *ha = if hovered { (*ha + 0.3 * dt / 200.0).min(0.6) } else { (*ha - 0.3 * dt / 200.0).max(0.3) };
-            let fin = ((now - t0) / 200.0).clamp(0.0, 1.0) as f32;
-            let bg_a = if fin < 1.0 { 0.3 * fin } else { *ha } * 120.0 / 255.0 * alpha;
-            let (start, period) = self.pulse;
-            let u = (now - start - (t0 - self.lb_at)).rem_euclid(period);
-            let grey = if now < start + (t0 - self.lb_at) { 0.0 } else if u < 150.0 { 100.0 * ((u / 150.0) as f32).powi(2) } else if u < 1050.0 { 100.0 * (1.0 - crate::skinned::ease_out(((u - 150.0) / 900.0) as f32)) } else { 0.0 };
-            let p = self.tex.panel.clone();
-            put(cv, &p, x, y + 15.0, (0.0, 0.5), 0.55, [grey; 3], bg_a, r);
-            let g = rs.grade();
-            if let Some(gs) = names.iter().position(|n| *n == g).and_then(|i| self.tex.ranks.get(&(i as u8)).cloned()) { put(cv, &gs, x + 46.0, y + 14.6, (0.5, 0.5), 1.0, WHITE, fade, r) }
-            self.text(cv, &sc.player, 16.0, false, x + 58.0, y, (0.0, 0.0), WHITE, fade);
-            let line = self.l("SongSelection_ScoreList").replace("{0:#,0}", &crate::bancho::grouped(sc.score as i64)).replace("{1:#,0}", &crate::bancho::grouped(sc.max_combo as u16 as i64));
-            self.text(cv, &line, 12.0, false, x + 58.0, y + 15.0, (0.0, 0.0), WHITE, fade);
+            let bg = *ha;
+            let sc = self.scores[k].clone();
+            let (user, rank) = self.score_info.get(k).copied().unwrap_or((0, k as i32 + 1));
             let lead = self.scores.get(k + 1).map_or(0, |n| sc.score - n.score);
-            let right = [crate::modselect::format_mods(sc.mods, map_mode, true), format!("{:.2}%", rs.accuracy() * 100.0), if lead > 0 { format!("+{}", crate::bancho::grouped(lead as i64)) } else { "-".into() }];
-            let lh = 10.0 * 1.15;
-            for (i, t) in right.iter().enumerate() { self.text_bordered(cv, t, 10.0, false, x + 236.0, y + lh * i as f32, (1.0, 0.0), fade) }
-            let hours = (unix_now - (sc.timestamp_ticks - 621_355_968_000_000_000) as f64 / 1e7) / 3600.0;
-            if hours < 96.0 {
-                self.text_in(cv, Face::Awesome, "\u{f01b}", 18.0, x + 248.0, y + 15.0, (0.5, 0.5), WHITE, fade);
-                let age = if hours > 47.0 { format!("{}d", (hours / 24.0) as i32) } else if hours >= 1.0 { format!("{}h", hours as i32) } else if hours > 1.0 / 60.0 { format!("{}m", (hours * 60.0) as i32) } else { format!("{}s", (hours * 3600.0) as i32) };
-                self.text_bordered(cv, &age, 10.0, false, x + 258.0, y + 15.0, (0.0, 0.5), fade);
-            }
-            // the rank number, only while hovered (FadeIn / FadeOut 100)
-            let ra = if hovered { ((now - self.score_hov.1) / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
-            self.text_bordered(cv, &(k + 1).to_string(), 18.0, true, SCORE_X + 18.0, y + 15.0, (0.5, 0.5), ra * alpha);
+            let me = crate::bancho::ME.read().ok().and_then(|m| m.as_ref().map(|m| m.id));
+            let rgb = if self.friends.contains(&user) && self.rank != "Friends" { [255.0, 235.0, 115.0] } else if user > 0 && Some(user) == me { [115.0, 235.0, 255.0] } else { WHITE };
+            self.draw_row(cv, now, alpha, Some(&sc), SCORE_X, y, t0, rank, lead, hovered, bg, &sc.player.clone(), rgb, user);
         }
         // the scrollbar thumb (depth 1.1, over the rows)
         let ba = self.score_bar_alpha(now) * alpha;
@@ -2222,16 +2347,112 @@ impl SongSelect {
             cv.rect(-3.0 * r, ty * r, 3.0 * r, (ty + th) * r, if self.score_bar_hov { [154.0, 205.0, 50.0] } else { WHITE }, ba, false);
         }
         crate::keybinds::clip_y(&mut cv.cmds[from..], 92.0 * r, 359.0 * r);
+        // the personal best: the old one fading out (500 ms), then the current one
+        if let Some((p, start, t)) = self.personal_old.clone() {
+            let a = 1.0 - ((now - t) / 500.0).clamp(0.0, 1.0) as f32;
+            if a > 0.0 { self.draw_personal(cv, now, alpha * a, p.as_ref(), start, dt, false) } else { self.personal_old = None }
+        }
+        if let Some((p, start)) = self.personal.clone() { self.draw_personal(cv, now, alpha, p.as_ref(), start, dt, true) }
     }
 
-    /// Ranking picked: the supporter-only ones say so and show Global Ranking without loading it; Global
-    /// Ranking offline says you need to log in and goes back to Local; Local reloads the leaderboard.
-    fn set_rank(&mut self, now: f64, k: usize) {
-        match RANKS[k] {
-            (_, _, true) => { self.notice = Some(self.l("SongSelection_NeedSupporter")); self.rank = "Top".into() }
-            ("Top", ..) => { self.notice = Some(self.l("SongSelection_NoNetworkConnection")); (self.rank, self.lb_reload) = ("Local".into(), now) }
-            (v, ..) => { (self.rank, self.lb_reload) = (v.into(), now) }
+    /// The personal best section: "Personal Best" 14 pt bold with a shadow, centred at (120, 362), fading in over 600 ms, and the row at
+    /// 382 (9th: 400 ms late) naming the place ("#n of total", or "#n name" when that's all the scores), or "No personal record set"
+    /// (6 lower, no score, no hover).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_personal(&mut self, cv: &mut Canvas, now: f64, alpha: f32, p: Option<&crate::leaderboard::Entry>, start: f64, dt: f32, current: bool) {
+        let r = cv.h as f32 / 480.0;
+        let ha = ((now - start) / 600.0).clamp(0.0, 1.0) as f32 * alpha;
+        if let Some(img) = self.text_img_sh(Face::Bold, &self.l("SongSelection_OnlineRecord"), 14.0 * cv.h as f32 / 768.0 * 4.0 / 3.0, true) {
+            let (iw, ih) = (img.w as f32, img.h as f32);
+            if ha > 0.0 { cv.cmds.push(Cmd::Sprite { img, cx: (120.0 * r - iw / 2.0).round() + iw / 2.0, cy: (362.0 * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: ha, additive: false }) }
         }
+        let t0 = start + 400.0;
+        if now < t0 { return }
+        let hovered = current && p.is_some() && self.score_hov.0 == Some(PERSONAL_BEST);
+        if current { self.pb_bg = if hovered { (self.pb_bg + 0.3 * dt / 200.0).min(0.6) } else { (self.pb_bg - 0.3 * dt / 200.0).max(0.3) } }
+        let total = self.pb_total;
+        let (name, rank, user) = match p {
+            None => (self.l("SongSelection_NoPersonalRecordSet"), 0, 0),
+            Some(e) if total > 0 && total > e.rank => (format!("#{} of {}", crate::bancho::grouped(e.rank as i64), crate::bancho::grouped(total as i64)), e.rank, e.user_id),
+            Some(e) => (format!("#{} {}", crate::bancho::grouped(e.rank as i64), e.score.player), e.rank, e.user_id),
+        };
+        let bg = self.pb_bg;
+        self.draw_row(cv, now, alpha, p.map(|e| &e.score), 3.0, 382.0, t0, rank, 0, hovered, bg, &name, WHITE, user);
+    }
+
+    /// One leaderboard row with its top at `y` (screen units), `x` its left (the list's 3, the personal best's 3), appearing at `t0`
+    /// (stable's `DisplayScorePanel`): it slides 200 in from the left (OutBack, 400 ms) and fades in (200 ms): `menu-button-background`
+    /// ×0.55 black α 0.3·120/255 (hovered 0.6, 200 ms) pulsing to (100,100,100) on the beat, the grade (`ranking-<G>-small`, (46, 14.6)),
+    /// the name 16 pt at (58, 0) (6 lower without a score), "Score: n (combo x)" 12 pt at (58, 15), mods / accuracy / `lead` 10 pt
+    /// right-aligned at 236, a FontAwesome arrow and "<n>h / d / m / s" for scores under 96 hours old at (248 / 258, 15), the user's
+    /// avatar (46 px at most, centred at (18, 15.4), not sliding; it loads 500 ms after the row shows, at once for your own, and fades
+    /// in over 200) and the rank 18 pt bold centred at (18, 15), shown while hovered (100 ms).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_row(&mut self, cv: &mut Canvas, now: f64, alpha: f32, sc: Option<&osm_db::Score>, x0: f32, y: f32, t0: f64, rank: i32, lead: i32, hovered: bool, bg: f32, name: &str, rgb: [f32; 3], user: i32) {
+        let r = cv.h as f32 / 480.0;
+        let fade = ((now - t0) / 200.0).clamp(0.0, 1.0) as f32 * alpha;
+        let x = x0 - 200.0 * (1.0 - out_back(((now - t0) / 400.0) as f32));
+        let fin = ((now - t0) / 200.0).clamp(0.0, 1.0) as f32;
+        let bg_a = if fin < 1.0 { 0.3 * fin } else { bg } * 120.0 / 255.0 * alpha;
+        let (start, period) = self.pulse;
+        let u = (now - start - (t0 - self.rows_at)).rem_euclid(period);
+        let grey = if now < start + (t0 - self.rows_at) { 0.0 } else if u < 150.0 { 100.0 * ((u / 150.0) as f32).powi(2) } else if u < 1050.0 { 100.0 * (1.0 - crate::skinned::ease_out(((u - 150.0) / 900.0) as f32)) } else { 0.0 };
+        let p = self.tex.panel.clone();
+        put(cv, &p, x, y + 15.0, (0.0, 0.5), 0.55, [grey; 3], bg_a, r);
+        if user > 0 {
+            let me = crate::bancho::ME.read().ok().and_then(|m| m.as_ref().map(|m| m.id)) == Some(user);
+            let due = self.rows_at + if me { 0.0 } else { 500.0 };
+            if now >= due && !self.avatars.contains_key(&user) { self.avatars.insert(user, None); self.avatar_requests.push(user) }
+            if let Some(Some((img, at))) = self.avatars.get(&user).cloned() {
+                let a = ((now - at.max(due)) / 200.0).clamp(0.0, 1.0) as f32 * alpha;
+                let k = 46.0 * 0.625 / img.w.max(img.h).max(1) as f32 * r;
+                let (w, h) = (img.w as f32 * k, img.h as f32 * k);
+                if a > 0.0 { cv.cmds.push(Cmd::Sprite { img, cx: (x0 + 18.0) * r, cy: (y + 15.4) * r, w, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false }) }
+            }
+        }
+        let map_mode = self.selected().map_or(0, |d| d.mode);
+        if let Some(sc) = sc {
+            let rs = crate::ranking::Score::from_saved(sc);
+            let names = ["XH", "SH", "X", "S", "A", "B", "C", "D"];
+            let g = rs.grade();
+            if let Some(gs) = names.iter().position(|n| *n == g).and_then(|i| self.tex.ranks.get(&(i as u8)).cloned()) { put(cv, &gs, x + 46.0, y + 14.6, (0.5, 0.5), 1.0, WHITE, fade, r) }
+            self.text(cv, name, 16.0, false, x + 58.0, y, (0.0, 0.0), rgb, fade);
+            let line = self.l("SongSelection_ScoreList").replace("{0:#,0}", &crate::bancho::grouped(sc.score as i64)).replace("{1:#,0}", &crate::bancho::grouped(sc.max_combo as u16 as i64));
+            self.text(cv, &line, 12.0, false, x + 58.0, y + 15.0, (0.0, 0.0), WHITE, fade);
+            let right = [crate::modselect::format_mods(sc.mods, map_mode, true), format!("{:.2}%", rs.accuracy() * 100.0), if lead > 0 { format!("+{}", crate::bancho::grouped(lead as i64)) } else { "-".into() }];
+            let lh = 10.0 * 1.15;
+            for (i, t) in right.iter().enumerate() { self.text_bordered(cv, t, 10.0, false, x + 236.0, y + lh * i as f32, (1.0, 0.0), fade) }
+            let unix_now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+            let hours = (unix_now - (sc.timestamp_ticks - 621_355_968_000_000_000) as f64 / 1e7) / 3600.0;
+            if hours < 96.0 {
+                self.text_in(cv, Face::Awesome, "\u{f01b}", 18.0, x + 248.0, y + 15.0, (0.5, 0.5), WHITE, fade);
+                let age = if hours > 47.0 { format!("{}d", (hours / 24.0) as i32) } else if hours >= 1.0 { format!("{}h", hours as i32) } else if hours > 1.0 / 60.0 { format!("{}m", (hours * 60.0) as i32) } else { format!("{}s", (hours * 3600.0) as i32) };
+                self.text_bordered(cv, &age, 10.0, false, x + 258.0, y + 15.0, (0.0, 0.5), fade);
+            }
+        } else {
+            self.text(cv, name, 16.0, false, x + 58.0, y + 6.0, (0.0, 0.0), rgb, fade);
+        }
+        // the rank number, only while hovered (FadeIn / FadeOut 100)
+        let ra = if hovered { ((now - self.score_hov.1) / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        if rank > 0 { self.text_bordered(cv, &rank.to_string(), 18.0, true, x0 + 18.0, y + 15.0, (0.5, 0.5), ra * alpha) }
+    }
+
+    /// Ranking picked (stable's ranking dropdown): a supporter-only one without supporter says so and picks Global instead (a second
+    /// "click-short-confirm"); Global while not connected says you need to log in and goes back to Local; otherwise the leaderboard is
+    /// asked for again at once.
+    fn set_rank(&mut self, now: f64, k: usize, sounds: &mut Vec<&'static str>) {
+        self.rank = RANKS[k].0.into();
+        if RANKS[k].2 && !self.supporter {
+            self.notice = Some(self.l("SongSelection_NeedSupporter"));
+            self.rank = "Top".into();
+            sounds.push("click-short-confirm");
+        }
+        if self.rank == "Top" && !self.connected {
+            self.notice = Some(self.l("SongSelection_NoNetworkConnection"));
+            self.rank = "Local".into();
+            return;
+        }
+        self.refresh_scores(now, true)
     }
 
     /// Collection `name` deleted (its menu's Delete): the carousel is rebuilt as on a grouping change. The caller
@@ -2854,7 +3075,7 @@ mod tests {
         assert_eq!((s.drop_hov, s.score_hov.0), (Some(1), None));
         step(&mut s, at, 1);
         assert_eq!(step(&mut s, at, 0).1, Action::None);
-        assert_eq!((s.rank.as_str(), s.drop.is_none()), ("Top", true));
+        assert_eq!((s.rank.as_str(), s.drop.is_none()), ("Local", true));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3243,6 +3464,47 @@ mod tests {
         Diff { path: PathBuf::from(format!("/s/{folder}/{file}.osu")), artist: artist.into(), title: title.into(), stars: Some(stars), grade: 9, ..Default::default() }
     }
 
+    /// Online: Global asks for the map's leaderboard 400 ms after it's selected, the reply's rows and personal best show; not
+    /// connected, the ranking falls back to Local.
+    #[test]
+    fn online_leaderboard_is_requested_and_shown() {
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut s = SongSelect::new(vec![vec![map("a", "1", "", "Alpha", 2.0)]], &skin, &b, 0).unwrap();
+        (s.connected, s.rank) = (true, "Top".into());
+        let mut t = 0.0;
+        let mut step = |s: &mut SongSelect| { t += 100.0; s.update(t, (0.0, 0.0), 0, 0.0, &[], (1280, 720), false); t };
+        for _ in 0..4 { step(&mut s); assert!(s.score_request.is_none()) }
+        step(&mut s);
+        let (token, q) = s.score_request.take().expect("asked for after 400 ms");
+        assert!(q.starts_with("/web/osu-osz2-getscores.php?s=0&vv=4&v=1&c=") && q.contains("&f=1.osu&m=0&"), "{q}");
+        let body = "2|false|1|2|50|0||false\n0\nA - B\n9.0\n9|me|10|1|0|0|1|0|0|0|0|0|3|20|0|1\n1|bob|90|5|0|0|5|0|0|0|1|0|5|1|0|1\n";
+        let now = step(&mut s);
+        assert!(s.online_scores(now, token, Some(body)));
+        assert_eq!((s.scores.len(), s.score_info.clone(), s.spinner.0), (1, vec![(5, 1)], false));
+        assert_eq!(s.score(PERSONAL_BEST).map(|x| x.player.as_str()), Some("me"));
+        // drawn: rows and the personal best with its "#20 of 50"
+        let sp = crate::skinned::Sprites::load(&skin).unwrap();
+        let cv = s.draw(now + 1000.0, (1280, 720), &sp);
+        assert!(s.text.keys().any(|k| k.1 == "#20 of 50"), "{}", cv.cmds.len());
+        // hovering the personal best's row and clicking it shows that score
+        let at = (100.0 * 1.5, 397.0 * 1.5);
+        s.update(now + 1100.0, at, 0, 0.0, &[], (1280, 720), false);
+        s.update(now + 1200.0, at, 1, 0.0, &[], (1280, 720), false);
+        assert_eq!(s.update(now + 1300.0, at, 0, 0.0, &[], (1280, 720), false).1, Action::Score(PERSONAL_BEST));
+        // a stale reply is ignored; Friends lists your own best among them
+        assert!(s.online_scores(now, token, Some("")));
+        s.rank = "Friends".into();
+        s.supporter = true;
+        s.show_scores(now, true);
+        assert_eq!(s.score_info, vec![(5, 1), (3, 2)]);
+        // disconnected: Local again
+        s.connected = false;
+        s.show_scores(now, false);
+        assert_eq!((s.rank.as_str(), s.scores.len(), s.personal.is_none(), s.status_icon.map(|i| i.0)), ("Local", 0, true, Some(0)));
+    }
+
     #[test]
     fn grouping_and_sorting_follow_stable() {
         let l = |k: &str| if k == "BeatmapTreeManager_MonthsAgo" { "{0} month(s) ago".to_string() } else { k.to_string() };
@@ -3313,11 +3575,18 @@ mod tests {
         let (snd, _) = step(&mut s, row, 0);
         assert_eq!((s.sort.as_str(), s.drop.is_some()), ("Artist", false));
         assert!(snd.contains(&"click-short-confirm"));
-        // ranking: supporter-only → message, shows Global; Global offline → log-in message, back to Local
-        s.set_rank(0.0, 4);
-        assert_eq!((s.rank.as_str(), s.notice.take().as_deref()), ("Top", Some("SongSelection_NeedSupporter")));
-        s.set_rank(0.0, 2);
+        // ranking offline: supporter-only → its message, then Global (picked again, a second confirm sound) → the log-in message, Local
+        let mut snd = vec![];
+        s.set_rank(0.0, 4, &mut snd);
+        assert_eq!((s.rank.as_str(), s.notice.take().as_deref(), snd.len()), ("Local", Some("SongSelection_NoNetworkConnection"), 1));
+        s.set_rank(0.0, 2, &mut snd);
         assert_eq!((s.rank.as_str(), s.notice.take().as_deref()), ("Local", Some("SongSelection_NoNetworkConnection")));
+        // connected without supporter: supporter-only → Global, asked for at once
+        s.connected = true;
+        s.set_rank(s.prev_t, 4, &mut snd);
+        assert_eq!((s.rank.as_str(), s.notice.take().as_deref(), s.pending.len()), ("Top", Some("SongSelection_NeedSupporter"), 1));
+        assert!(s.spinner.0);
+        s.connected = false;
         // a right click on a collection header asks for its menu
         s.collections = vec![("faves".into(), vec!["m".into()])];
         s.edit_selected(|d| d.md5 = "m".into());

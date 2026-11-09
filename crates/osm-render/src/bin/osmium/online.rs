@@ -43,6 +43,8 @@ pub enum Event {
     Notify { text: Text, colour: [u8; 3], ms: f64, url: Option<String> },
     /// signed in as this user id
     LoggedIn(i32),
+    /// the user's permission flags (4: supporter)
+    Privileges(i32),
     /// the server refused the sign-in: the password is forgotten
     LoginRefused,
     /// the connection is gone (the user is signed out until it is back)
@@ -508,7 +510,8 @@ mod net {
                     self.emit(Event::Chat(Incoming::ChannelInfoEnd, 0.0));
                 },
                 Incoming::SwitchServer(idle) => if self.idle() >= idle as f64 { self.active += 1; self.reconnect() },
-                Incoming::Privileges(_) | Incoming::Restricted | Incoming::Other(_) => {}
+                Incoming::Privileges(p) => self.emit(Event::Privileges(p)),
+                Incoming::Restricted | Incoming::Other(_) => {}
                 p => self.emit(Event::Chat(p, 0.0)),
             }
         }

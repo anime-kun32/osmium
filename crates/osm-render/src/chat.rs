@@ -562,6 +562,8 @@ impl Chat {
         if id == self.me_id { self.modes = [false; 4]; let m = self.users.get(&id).map_or(0, |u| u.mode()) as usize; self.modes[m.min(3)] = true }
     }
 
+    /// the user's friends (user ids)
+    pub fn friends(&self) -> &HashSet<i32> { &self.friends }
     pub fn avatar(&mut self, id: i32, img: Image) { if let Some(u) = self.users.get_mut(&id) { u.avatar = Some(Arc::new(img)) } }
 
     /// The status line ("HH:mm @ place\nAction map", the user's local time), shown for 4 s when it changes.
