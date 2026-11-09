@@ -31,8 +31,7 @@
 //!   score on local rankings!" 22 Centre (vw − 410, 20) (255,203,33) fading in 400, logged out: "Guest player name:" 12 (vw − 520, 40) + the
 //!   name box (vw − 420, 40), "Save replay to Replays folder" checkbox (0.7) at (vw − 160, 10), "Checking map rating..." 16 Centre (vw/2, 355),
 //!   10 `star3` Centre (vw/2 − 144 + 32i, 380) black α 50; the rest fades in 300 when shown (at once).
-//! Not ported: online ranking results / map rating (need a login), drag-scrolling, the name box's editing and the Save replay action
-//! (the checkbox only toggles), F2 save replay, the hit-error / unstable-rate tooltip on the graph, taiko / catch / mania layouts.
+//! Not ported: online ranking results / map rating (need a login), drag-scrolling, the name box's editing, the hit-error / unstable-rate tooltip on the graph, taiko / catch / mania layouts.
 use crate::draw::{Canvas, Cmd};
 use crate::skinned::{ease_out, Sp};
 use osm_assets::{Image, Resources, SkinLookup};
@@ -264,6 +263,9 @@ impl Ranking {
         if now - self.t0 < 5000.0 && !self.skipped { self.skipped = true; self.digits_t0 = now - 7000.0; return false }
         true
     }
+
+    /// The ranking dialog's choices when it is shown: the name in its box and the Save replay checkbox.
+    pub fn dialog_choice(&self) -> Option<(String, bool)> { self.dialog.as_ref().map(|d| (d.name.clone(), d.save)) }
 
     /// The watched-replay result opens with the animations done.
     pub fn skip(&mut self, now: f64) { self.try_skip(now); }

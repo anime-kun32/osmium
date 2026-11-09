@@ -162,6 +162,128 @@ pub fn parse_collections(b: &[u8]) -> R<(i32, Vec<(String, Vec<String>)>)> {
     Ok((version, out))
 }
 
+/// A .NET string as stable writes it: 0x0b + ULEB128 byte length + UTF-8, a single 0 for null (written for empty strings).
+fn put_str(b: &mut Vec<u8>, x: &str) {
+    if x.is_empty() { return b.push(0) }
+    b.push(0x0b);
+    let mut n = x.len();
+    loop { let byte = (n & 0x7f) as u8; n >>= 7; if n == 0 { b.push(byte); break } b.push(byte | 0x80) }
+    b.extend(x.as_bytes());
+}
+
+/// One score as stable writes it, both a scores.db entry and a whole .osr file: mode, version, map MD5, player, the score's
+/// checksum (`replay_md5`), counts, score, max combo, perfect, mods, HP graph (null when empty), date ticks, the replay bytes
+/// (−1 = null when empty), online id (i64), Target Practice's position total.
+pub fn write_score(s: &Score) -> Vec<u8> {
+    let mut b = vec![s.mode];
+    b.extend(s.version.to_le_bytes());
+    for x in [&s.beatmap_md5, &s.player, &s.replay_md5] { put_str(&mut b, x) }
+    for x in [s.n300, s.n100, s.n50, s.geki, s.katu, s.miss] { b.extend(x.to_le_bytes()) }
+    b.extend(s.score.to_le_bytes());
+    b.extend(s.max_combo.to_le_bytes());
+    b.push(s.perfect as u8);
+    b.extend(s.mods.to_le_bytes());
+    put_str(&mut b, &s.hp_graph);
+    b.extend(s.timestamp_ticks.to_le_bytes());
+    b.extend(if s.replay_data.is_empty() { -1 } else { s.replay_data.len() as i32 }.to_le_bytes());
+    b.extend(&s.replay_data);
+    b.extend(s.online_id.to_le_bytes());
+    if let Some(t) = s.target_practice_acc { b.extend(t.to_le_bytes()) }
+    b
+}
+
+/// What `insert_score` did.
+#[derive(Debug, PartialEq)]
+pub enum Inserted {
+    /// the new scores.db, the score's local rank (1 = best), and the date (ticks) of a score pushed out of the 250 kept per map and
+    /// mode (its replay goes too)
+    Added { db: Vec<u8>, rank: i32, purged: Option<i64> },
+    /// already there (same player, score, combo, date): its position
+    Exists(i32),
+    /// 250 scores of the map and mode are at least as good: not kept
+    TooLow,
+}
+
+/// stable's local score insert into `db` (empty = no file yet): `s` (written without replay data or HP graph, which live in the .osr)
+/// goes into its map's list ordered by score (higher first, then older first) unless 250 scores of the same mode are at least as
+/// good; with 250 of that mode already kept, the lowest worse one makes room. The header gets `version`; everything else stays byte
+/// for byte.
+pub fn insert_score(db: &[u8], version: i32, s: &Score) -> R<Inserted> {
+    let entry = write_score(&Score { replay_data: vec![], hp_graph: String::new(), ..s.clone() });
+    let mut r = Reader::new(db);
+    let maps = if db.is_empty() { 0 } else { r.i32()?; r.i32()? };
+    let mut out = version.to_le_bytes().to_vec();
+    out.extend((maps + 1).to_le_bytes());
+    let mut result = None;
+    for _ in 0..maps {
+        let block = r.pos;
+        let key = r.string()?;
+        let n = r.i32()?;
+        let at = r.pos;
+        let mut list = vec![];
+        for _ in 0..n { let st = r.pos; let sc = read_score(&mut r)?; list.push((sc, st..r.pos)); }
+        if key != s.beatmap_md5 { out.extend(&db[block..r.pos]); continue }
+        // same-mode scores: how many are at least as good, the lowest worse one
+        let (mut better, mut seen, mut worst): (i32, i32, Option<usize>) = (0, 0, None);
+        for (k, (o, _)) in list.iter().enumerate().filter(|(_, (o, _))| o.mode == s.mode) {
+            seen += 1;
+            if o.score >= s.score {
+                better += 1;
+                if better >= 250 { return Ok(Inserted::TooLow) }
+            } else if worst.is_none_or(|w| o.score < list[w].0.score) { worst = Some(k) }
+            if o.player == s.player && o.score == s.score && o.max_combo == s.max_combo && o.timestamp_ticks == s.timestamp_ticks { return Ok(Inserted::Exists(seen)) }
+        }
+        let purge = worst.filter(|_| seen >= 250);
+        let kept: Vec<_> = list.iter().enumerate().filter(|(k, _)| Some(*k) != purge).map(|(_, e)| e).collect();
+        let pos = kept.partition_point(|(o, _)| o.score > s.score || (o.score == s.score && o.timestamp_ticks < s.timestamp_ticks));
+        out.extend(&db[block..at - 4]);
+        out.extend((kept.len() as i32 + 1).to_le_bytes());
+        for (k, (_, span)) in kept.iter().enumerate() {
+            if k == pos { out.extend(&entry) }
+            out.extend(&db[span.clone()]);
+        }
+        if pos == kept.len() { out.extend(&entry) }
+        result = Some((better + 1, purge.map(|w| list[w].0.timestamp_ticks)));
+    }
+    let (rank, purged) = match result {
+        Some(x) => { out[4..8].copy_from_slice(&maps.to_le_bytes()); x }
+        None => {
+            put_str(&mut out, &s.beatmap_md5);
+            out.extend(1i32.to_le_bytes());
+            out.extend(&entry);
+            (1, None)
+        }
+    };
+    Ok(Inserted::Added { db: out, rank, purged })
+}
+
+/// stable's replay data: "dt|x|y|buttons," per frame (dt from the previous frame, x / y as .NET prints a float), then
+/// "-12345|0|0|seed,", LZMA-compressed with its 13-byte header (the unpacked size written, no end marker).
+pub fn compress_replay(frames: &[Frame], seed: i32) -> Vec<u8> {
+    use std::fmt::Write;
+    let mut t = String::new();
+    let mut prev = 0;
+    for f in frames {
+        let _ = write!(t, "{}|{}|{}|{},", f.time - prev, net_float(f.x), net_float(f.y), f.buttons);
+        prev = f.time;
+    }
+    let _ = write!(t, "-12345|0|0|{seed},");
+    let mut out = vec![];
+    let opts = lzma_rs::compress::Options { unpacked_size: lzma_rs::compress::UnpackedSize::WriteToHeader(Some(t.len() as u64)) };
+    lzma_rs::lzma_compress_with_options(&mut t.as_bytes(), &mut out, &opts).expect("writing to memory");
+    out
+}
+
+/// A float as .NET Framework's `float.ToString()` prints it: 7 significant digits, no trailing zeros.
+/// shortcut: .NET switches to exponent notation below 1E-05; such tiny coordinates print as plain decimals here.
+fn net_float(v: f32) -> String {
+    if v == 0.0 || !v.is_finite() { return "0".into() }
+    let digits = v.abs().log10().floor() as i32 + 1;
+    let s = format!("{:.*}", (7 - digits).max(0) as usize, v);
+    let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s };
+    if s == "-0" { "0".into() } else { s }
+}
+
 /// collection.db as stable writes it: version, count, then per collection its name,
 /// map count and MD5s (strings as 0x0b + ULEB128 length + UTF-8).
 pub fn write_collections(version: i32, cs: &[(String, Vec<String>)]) -> Vec<u8> {
@@ -187,13 +309,15 @@ pub struct Score {
     pub n300: i16, pub n100: i16, pub n50: i16, pub geki: i16, pub katu: i16, pub miss: i16,
     pub score: i32, pub max_combo: i16, pub perfect: bool, pub mods: i32,
     pub timestamp_ticks: i64, pub online_id: i64, pub replay_data: Vec<u8>, pub target_practice_acc: Option<f64>,
+    /// "time|hp," samples (hp 0..1); empty in scores.db
+    pub hp_graph: String,
 }
 
 fn read_score(r: &mut Reader) -> R<Score> {
     let mut s = Score { mode: r.u8()?, version: r.i32()?, beatmap_md5: r.string()?, player: r.string()?, replay_md5: r.string()?, ..Default::default() };
     s.n300 = r.i16()?; s.n100 = r.i16()?; s.n50 = r.i16()?; s.geki = r.i16()?; s.katu = r.i16()?; s.miss = r.i16()?;
     s.score = r.i32()?; s.max_combo = r.i16()?; s.perfect = r.bool()?; s.mods = r.i32()?;
-    r.string()?; // hp graph (always empty in practice)
+    s.hp_graph = r.string()?;
     s.timestamp_ticks = r.i64()?;
     let n = r.i32()?; // replay byte array: len>0 => bytes follow, <0 => null
     if n > 0 { s.replay_data = r.take(n as usize)?.to_vec(); }
@@ -332,6 +456,63 @@ mod tests {
         assert_eq!((r.seed, r.score.mods, r.score.online_id, r.frames.len()), (31337, 72, 77, 3));
         assert_eq!(r.frames[2], Frame { time: 33, x: 101.0, y: 201.0, buttons: 0 });
         assert_eq!(r.frames[0].y, -500.0);
+    }
+
+    fn sc(mode: u8, score: i32, ticks: i64) -> Score {
+        Score { mode, version: 99999999, beatmap_md5: "md5".into(), player: "me".into(), replay_md5: "chk".into(), score, timestamp_ticks: ticks, n300: 3, ..Default::default() }
+    }
+
+    #[test]
+    fn written_scores_read_back() {
+        let s = Score { hp_graph: "0|1,".into(), replay_data: vec![9, 8], online_id: 5, mods: 1 << 23, target_practice_acc: Some(2.5), ..sc(0, 1000, 77) };
+        let mut db = 99999999i32.to_le_bytes().to_vec();
+        db.extend(1i32.to_le_bytes()); db.extend(s_("md5")); db.extend(1i32.to_le_bytes()); db.extend(write_score(&s));
+        let back = &parse_scores(&db).unwrap().1[0].1[0];
+        assert_eq!((back.score, back.hp_graph.as_str(), back.replay_data.clone(), back.online_id, back.target_practice_acc), (1000, "0|1,", vec![9, 8], 5, Some(2.5)));
+    }
+
+    fn s_(x: &str) -> Vec<u8> { s(x) }
+
+    #[test]
+    fn inserts_in_score_order() {
+        let add = |db: &[u8], x: &Score| match insert_score(db, 1, x).unwrap() { Inserted::Added { db, rank, .. } => (db, rank), o => panic!("{o:?}") };
+        let (db, r1) = add(&[], &sc(0, 500, 10));
+        let (db, r2) = add(&db, &sc(0, 900, 20));
+        // another mode doesn't count for the rank but shares the list
+        let (db, r3) = add(&db, &sc(3, 700, 30));
+        let (db, r4) = add(&db, &sc(0, 500, 40));
+        assert_eq!((r1, r2, r3, r4), (1, 1, 1, 3));
+        let (v, maps) = parse_scores(&db).unwrap();
+        assert_eq!(v, 1);
+        assert_eq!(maps[0].1.iter().map(|x| (x.score, x.timestamp_ticks)).collect::<Vec<_>>(), [(900, 20), (700, 30), (500, 10), (500, 40)]);
+        assert_eq!(insert_score(&db, 1, &sc(0, 500, 40)).unwrap(), Inserted::Exists(3));
+        // a second map gets its own block; the first stays byte for byte
+        let other = Score { beatmap_md5: "zzz".into(), ..sc(0, 1, 1) };
+        let (db2, _) = add(&db, &other);
+        assert_eq!(&db2[8..db.len()], &db[8..]);
+        assert_eq!(parse_scores(&db2).unwrap().1.len(), 2);
+    }
+
+    #[test]
+    fn keeps_250_per_mode() {
+        let mut db = vec![];
+        for i in 0..250 { if let Inserted::Added { db: d, .. } = insert_score(&db, 1, &sc(0, 1000 + i, i as i64)).unwrap() { db = d } }
+        assert_eq!(insert_score(&db, 1, &sc(0, 1000, 999)).unwrap(), Inserted::TooLow);
+        let Inserted::Added { db, rank, purged } = insert_score(&db, 1, &sc(0, 5000, 999)).unwrap() else { panic!() };
+        // the lowest (1000, date 0) made room
+        assert_eq!((rank, purged), (1, Some(0)));
+        let maps = parse_scores(&db).unwrap().1;
+        assert_eq!((maps[0].1.len(), maps[0].1.last().unwrap().score), (250, 1001));
+    }
+
+    #[test]
+    fn replay_data_round_trips() {
+        let frames = [Frame { time: 0, x: 256.0, y: -500.0, buttons: 0 }, Frame { time: 16, x: 100.25, y: 1.0 / 3.0, buttons: 5 }, Frame { time: 30, x: -3.5, y: 0.0, buttons: 16 }];
+        let (back, seed) = parse_replay_data(&compress_replay(&frames, 4242)).unwrap();
+        assert_eq!(seed, 4242);
+        assert_eq!(back[1], Frame { time: 16, x: 100.25, y: 0.333_333_3, buttons: 5 });
+        assert_eq!(back[2].time, 30);
+        assert_eq!((net_float(1.0 / 3.0), net_float(256.0), net_float(-0.0), net_float(12345.678)), ("0.3333333".into(), "256".into(), "0".into(), "12345.68".into()));
     }
 
     #[test]

@@ -10,6 +10,7 @@
 mod downloads;
 mod featured;
 mod online;
+mod scores;
 mod seasonal;
 mod view;
 
@@ -670,6 +671,17 @@ impl Ctx<'_> {
         if ui.sent.as_ref().is_none_or(|(s, m)| *s != st || *m != select) {
             ui.net.send(online::Cmd::Status { status: st.clone(), force: select });
             ui.sent = Some((st, select));
+        }
+    }
+
+    /// stable's replay export: the file in Replays/ and a notification (a click opens its folder), or the failure notice.
+    fn export_replay(&self, p: &scores::Play, title: &str, h: f32) {
+        let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+        let o = self.opts.borrow();
+        let mut n = self.notes.borrow_mut();
+        match scores::export(self.inst, p, title) {
+            Ok(path) => n.show(&o.l("ScoreManager_SavedReplayToFile").replace("{0}", &path.to_string_lossy()), [138, 43, 226], 6000.0, Some(format!("file:{}", path.display())), now, h),
+            Err(_) => n.show_default(&o.l("ScoreManager_ReplayFailed"), now, h),
         }
     }
 
@@ -3520,8 +3532,16 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if pause.resume_hovered(now) { ctx.tip.borrow_mut().set(Some(&ctx.opts.borrow().l("Player_ClickToResume")), now) }
             // F1 on the fail menu (not when watching): the failed play again as a replay, at once
             if pause.failed_menu() && !(replaying || generated) && !taken.keys && win.is_key_pressed(Key::F1) { watch_failed = true; break }
-            // F2 (save the failed play's replay, offered by the fail menu's text): there is no .osr writer yet
-            if pause.failed_menu() && !(replaying || generated) && !taken.keys && win.is_key_pressed(Key::F2) { ctx.not_implemented(h as f32) }
+            // F2 (offered by the fail menu's text): the failed play's replay to Replays/
+            if pause.failed_menu() && !(replaying || generated) && !taken.keys && win.is_key_pressed(Key::F2) {
+                let j = session.snapshot(&bm, false);
+                let mut s = osm_render::ranking::Score::from_judged(&j, if mania { 0 } else { osm_render::ranking::map_max_combo(&bm, mods) }, mods);
+                s.player = ctx.opts.borrow().cfg.str("Username").filter(|u| !u.trim().is_empty()).unwrap_or("Guest").to_string();
+                let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
+                let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str());
+                let title = osm_render::replay_overlay::display_title(m("Artist"), m("Title"), m("Version"), &map_path.file_name().unwrap_or_default().to_string_lossy());
+                ctx.export_replay(&local_play(&s, &md5, &j, true), &title, h as f32);
+            }
             hist.push(Input { t: now as i32, x: mx, y: my, keys: buttons | win.is_xna_down(left) as i32 * 5 | win.is_xna_down(right) as i32 * 10 });
             hist.retain(|i| i.t >= now as i32 - 700);
         }
@@ -3945,6 +3965,18 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     retry && win.is_open()
 }
 
+/// A play as a local score: the ranking's counts and grade (F when `failed`), the play's input as replay frames.
+fn local_play(s: &osm_render::ranking::Score, map_md5: &str, j: &osm_beatmap::judge::Judged, failed: bool) -> scores::Play {
+    let mania = j.mania.is_some();
+    scores::Play {
+        mode: if mania { 3 } else { 0 }, map_md5: map_md5.to_string(), player: s.player.clone(), n300: s.n300, n100: s.n100, n50: s.n50, geki: s.geki, katu: s.katu, miss: s.miss,
+        score: s.score, max_combo: s.max_combo, perfect: s.perfect, mods: s.mods, grade: if failed { "F" } else { s.grade() }, ticks: scores::now_ticks(), hp: s.hp.clone(),
+        // shortcut: a mania frame's x is its keys and y 0 (stable puts the scroll speed there); the frames are the port's input
+        // samples (on change, at most 8 ms apart) rather than stable's recorder's
+        frames: j.inputs.iter().map(|i| if mania { osm_db::Frame { time: i.t, x: i.keys as f32, y: 0.0, buttons: 0 } } else { osm_db::Frame { time: i.t, x: i.x, y: i.y, buttons: i.keys } }).collect(),
+        seed: PLAY_SEED.load(Relaxed) }
+}
+
 /// Applause on the ranking screen: more section results passed than failed. A result per break over 2880 ms that starts after the
 /// first object and before the pass (only where the ruleset shows warning arrows, so not in mania, and not on the tutorial), and one at
 /// the pass: real HP ≥ 100 (mania: ≥ 160 on its stage bar).
@@ -3983,10 +4015,11 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     let bg = bm.background.as_ref().and_then(|f| std::fs::read(map_path.parent()?.join(f)).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(Arc::new);
     let applause = applause(bm, j.events.last().map_or(0, |e| e.t), |t| j.hp_at(t), mania);
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
-    // local rank (dry run): 1 + local scores of this map (same mode) scoring at least as much; −1 from 250 on.
-    // shortcut: the port never writes scores.db, so this play is not in it afterwards
+    let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
+    // the play as a local score: a passed play that is not watched, not Relax / Autopilot (stable's `loadLocalUserScore`)
+    let local = (!replaying && mods & (osm_render::modselect::RX | osm_render::modselect::AP) == 0).then(|| local_play(&s, &md5, j, false));
+    // local rank (dry run): 1 + local scores of this map (same mode) scoring at least as much; −1 from 250 on
     let local_rank = {
-        let md5: String = std::fs::read(map_path).map(|b| osm_assets::osz2::md5(&b).iter().map(|x| format!("{x:02x}")).collect()).unwrap_or_default();
         let better = std::fs::read(ctx.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok())
             .and_then(|(_, maps)| maps.into_iter().find(|m| m.0 == md5)).map_or(0, |(_, sc)| sc.iter().filter(|x| x.mode == if mania { 3 } else { 0 } && x.score >= s.score).count());
         if better >= 250 { -1 } else { better as i32 + 1 }
@@ -3994,6 +4027,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     let (name, loc) = { let o = ctx.opts.borrow(); (o.cfg.str("Username").unwrap_or("").to_string(), o.strings().clone()) };
     // the map's local + online offsets, for the back chevron's beat on stable's audio clock
     let local_online = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(0, |d| d.offsets.0 + d.offsets.1);
+    let s_title = s.title.clone();
     let mut rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, replaying, !j.inputs.is_empty(), bg, dark, ranking::DialogText { local_rank, name: &name, loc: &loc });
     // its sounds stop when the screen goes (applause + every sample)
     let sfx = osm_audio::Engine::start(None, 0.0);
@@ -4023,8 +4057,10 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
         let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         let mut keys = vec![];
         for (k, c) in [(Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Space, '\n'), (Key::Escape, '\x1b')] { if win.is_key_pressed(k) { keys.push(c) } }
-        // F2 saves the replay in stable: there is no .osr writer yet
-        if !taken.keys && win.is_key_pressed(Key::F2) { ctx.not_implemented(h as f32) }
+        // F2 exports the replay to Replays/
+        if !taken.keys && win.is_key_pressed(Key::F2) {
+            match &local { Some(p) => ctx.export_replay(p, &s_title, h as f32), None => ctx.not_implemented(h as f32) }
+        }
         if ctx.opts_took.get() { keys.clear() }
         rk.beat = osm_render::menu::audio_clock(bm, clock_offset(bm.format_version, local_online, &ctx.opts.borrow().cfg), music.song_time()).map(|c| (c.sync_beat, c.beat_len));
         // shortcut: stable keeps checking hovers during the fade-out (only clicks stop), so its back button can still lose its hover
@@ -4047,6 +4083,14 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
         ctx.limit(win);
     };
     ctx.music_cap.set(100.0);
+    // leaving closes the ranking dialog, which keeps the score (stable's `RankingDialog.Close`): under the name in its box, exported
+    // too when "Save replay" is ticked
+    if let (Some(mut p), Some((name, save))) = (local, rk.dialog_choice()) {
+        if !name.is_empty() { p.player = name }
+        let h = win.get_size().1 as f32;
+        if save { ctx.export_replay(&p, &s_title, h) }
+        if local_rank > -1 { if let Err(e) = scores::save_local(ctx.inst, &p) { eprintln!("osmium: couldn't save the score: {e}") } }
+    }
     act
 }
 
