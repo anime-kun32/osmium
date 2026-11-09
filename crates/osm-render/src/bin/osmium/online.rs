@@ -26,6 +26,8 @@ pub enum Cmd {
     PresenceAll,
     /// a user's avatar (`a.<server>/<id>`), answered with `Event::Avatar`
     Avatar(i32),
+    /// a finished play to submit (signed in only), answered with `Event::Submitted`
+    Submit(Box<osm_render::submit::Submission>),
 }
 
 /// A text for the game thread: a localisation key, or literal text.
@@ -57,6 +59,8 @@ pub enum Event {
     Chat(bancho::Incoming, f64),
     /// a connection attempt starts (the chat says so)
     Connecting,
+    /// a submitted play's map (MD5, mode) and the server's answer (None: it never got through)
+    Submitted((String, u8), Option<osm_render::submit::Reply>),
 }
 
 pub struct Online { tx: Option<Sender<Cmd>>, rx: Option<Receiver<Event>>, t0: Instant, activity: Arc<AtomicU64>, thread: Option<std::thread::JoinHandle<()>>,
@@ -75,10 +79,10 @@ impl Online {
         let (ctx, crx) = std::sync::mpsc::channel();
         let (etx, erx) = std::sync::mpsc::channel();
         let (t0, activity) = (Instant::now(), Arc::new(AtomicU64::new(0)));
-        let hash = client_hash(id_dir);
+        let (hash, ids) = (client_hash(id_dir), unique_ids(id_dir));
         let (act, chat_open) = (activity.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
         let open = chat_open.clone();
-        let thread = std::thread::spawn(move || { let mut c = Client::new(endpoints, hash, etx, act, t0); c.chat_open = open; c.run(crx) });
+        let thread = std::thread::spawn(move || { let mut c = Client::new(endpoints, hash, etx, act, t0); (c.chat_open, c.unique_ids) = (open, ids); c.run(crx) });
         Self { tx: Some(ctx), rx: Some(erx), t0, activity, thread: Some(thread), chat_open }
         }
         #[cfg(target_os = "wasi")]
@@ -115,12 +119,30 @@ mod net {
         let exe = osm_assets::local::find_install().ok().and_then(|d| std::fs::read(d.join("osu!.exe")).ok()).map_or(String::new(), |b| bancho::md5_hex(&b));
         // osu! on Linux and macOS runs under Wine, which it reports instead of the adapters
         #[cfg(not(windows))]
-        let (adapters, disk) = ("runningunderwine".to_string(), "WINEHDISK");
-        // shortcut: no disk serial on Windows (stable's fallback when WMI fails: empty), read Win32_DiskDrive if a server needs it
+        let adapters = "runningunderwine".to_string();
         #[cfg(windows)]
-        let (adapters, disk) = (windows_adapters(), "");
+        let adapters = windows_adapters();
         let md5 = |s: &str| bancho::md5_hex(s.as_bytes());
-        format!("{exe}:{adapters}:{}:{}:{}:", md5(&adapters), md5(&md5(&install_id(id_dir))), md5(&md5(disk)))
+        format!("{exe}:{adapters}:{}:{}:{}:", md5(&adapters), md5(&md5(&install_id(id_dir))), md5(&md5(DISK)))
+    }
+
+    /// The disk's serial: Wine's under Wine; shortcut: none on Windows (stable's fallback when WMI fails: empty), read Win32_DiskDrive
+    /// if a server needs it
+    #[cfg(not(windows))]
+    const DISK: &str = "WINEHDISK";
+    #[cfg(windows)]
+    const DISK: &str = "";
+
+    /// What a score submission says about the machine: MD5 of the install id and of the disk's serial (the sign-in's hash hashes them again).
+    pub(super) fn unique_ids(id_dir: &Path) -> String {
+        format!("{}|{}", bancho::md5_hex(install_id(id_dir).as_bytes()), bancho::md5_hex(DISK.as_bytes()))
+    }
+
+    fn random_u64(k: u64) -> u64 {
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(k);
+        h.finish()
     }
 
     /// Each adapter's MAC (uppercase hex, no separators) followed by '.', as .NET prints them.
@@ -134,9 +156,7 @@ mod net {
     fn install_id(dir: &Path) -> String {
         let path = dir.join("install-id");
         if let Some(id) = std::fs::read_to_string(&path).ok().map(|s| s.trim().to_string()).filter(|s| s.len() == 36) { return id }
-        use std::hash::{BuildHasher, Hasher};
-        let r = |k: u64| { let mut h = std::collections::hash_map::RandomState::new().build_hasher(); h.write_u64(k); h.finish() };
-        let (a, b) = (r(1), r(2));
+        let (a, b) = (random_u64(1), random_u64(2));
         let id = format!("{:08x}-{:04x}-4{:03x}-{:04x}-{:012x}", a >> 32, (a >> 16) & 0xffff, a & 0xfff, (b >> 48) & 0x3fff | 0x8000, b & 0xffff_ffff_ffff);
         let _ = std::fs::write(&path, &id);
         id
@@ -187,6 +207,8 @@ mod net {
         pub(super) chat_open: Arc<std::sync::atomic::AtomicBool>, pending: Vec<i32>, asked: Vec<i32>, last_all: f64,
         /// the last request queued was a ping; the poll interval last used; when the last chat message shows (ms)
         last_was_ping: bool, interval: f64, chat_shown: f64,
+        /// the user's permission flags (4: supporter); the machine's ids for score submission
+        privileges: i32, pub(super) unique_ids: String,
     }
 
     impl Client {
@@ -196,7 +218,8 @@ mod net {
                 connected: false, authenticated: false, initialized: false, pending_disconnect: false, ready: false, pending_verification: false, instant_reconnect: false,
                 queue: vec![], last_send: 0.0, ping_timeout: 300000.0, error_retry: 3000.0, fail_count: 0, first_fail: true, consecutive_pings: 0, fast_read: false, failing: false,
                 restarting: false, protocol: 0, sent: None, status: Status::default(), agent,
-                chat_open: Default::default(), pending: vec![], asked: vec![], last_all: f64::NEG_INFINITY, last_was_ping: false, interval: 1000.0, chat_shown: 0.0 }
+                chat_open: Default::default(), pending: vec![], asked: vec![], last_all: f64::NEG_INFINITY, last_was_ping: false, interval: 1000.0, chat_shown: 0.0,
+                privileges: 0, unique_ids: String::new() }
         }
 
         fn now(&self) -> f64 { self.t0.elapsed().as_secs_f64() * 1000.0 }
@@ -267,6 +290,7 @@ mod net {
                 Cmd::Presence(ids) => for id in ids { if id > 0 && !self.asked.contains(&id) { self.asked.push(id); self.pending.push(id) } },
                 Cmd::PresenceAll => if self.connected { self.query_all(); },
                 Cmd::Avatar(id) => self.fetch_avatar(id),
+                Cmd::Submit(s) => self.submit(*s),
             }
             true
         }
@@ -510,7 +534,7 @@ mod net {
                     self.emit(Event::Chat(Incoming::ChannelInfoEnd, 0.0));
                 },
                 Incoming::SwitchServer(idle) => if self.idle() >= idle as f64 { self.active += 1; self.reconnect() },
-                Incoming::Privileges(p) => self.emit(Event::Privileges(p)),
+                Incoming::Privileges(p) => { self.privileges = p; self.emit(Event::Privileges(p)) }
                 Incoming::Restricted | Incoming::Other(_) => {}
                 p => self.emit(Event::Chat(p, 0.0)),
             }
@@ -537,6 +561,36 @@ mod net {
                 let Some(body) = agent.get(&url).header("User-Agent", "osu!").call().ok().and_then(|mut r| r.body_mut().read_to_string().ok()) else { return };
                 let ids = body.split('\n').filter_map(|l| l.trim().parse().ok()).collect();
                 let _ = events.send(Event::Chat(Incoming::Friends(ids), 0.0));
+            });
+        }
+
+        /// Submits a play on its own thread: the encrypted score line and the replay. An empty answer (the server doesn't see the user
+        /// signed in) or a network error is tried again every 10 s, 10 times at most.
+        fn submit(&self, sub: osm_render::submit::Submission) {
+            use osm_render::submit::{self, Reply};
+            let Some((user, pass, ..)) = self.creds.clone() else { return };
+            let (agent, events, hash, ids, supporter) = (self.agent.clone(), self.events.clone(), self.hash.clone(), self.unique_ids.clone(), self.privileges & 4 != 0);
+            // the sign-in sends "b<date>.<n>"; submissions only the date
+            let version = self.build.trim_start_matches('b').split('.').next().unwrap_or_default().to_string();
+            let url = format!("{}/web/osu-submit-modular-selector.php", bancho::web("osu"));
+            std::thread::spawn(move || {
+                let from = submit::Sender { user: &user, pass_md5: &pass, supporter, version: &version, client_hash: &hash, unique_ids: &ids };
+                let iv: [u8; 32] = std::array::from_fn(|i| (random_u64(i as u64 / 8) >> (i % 8 * 8)) as u8);
+                let boundary = format!("-------------------------{:016x}", random_u64(9));
+                let body = submit::form(&sub, &from, &iv, &boundary);
+                let mut reply = None;
+                for attempt in 0..10 {
+                    if attempt > 0 { std::thread::sleep(Duration::from_secs(10)) }
+                    let res = agent.post(&url).header("User-Agent", "osu!").header("token", &format!("{:016x}", random_u64(10)))
+                        .header("Content-Type", &format!("multipart/form-data; boundary={boundary}")).send(&body[..]);
+                    match res.map(|mut r| r.body_mut().read_to_string().unwrap_or_default()) {
+                        Ok(b) => match submit::parse_reply(&b) { Reply::Retry => continue, r => { reply = Some(r); break } },
+                        // the server turned the request down: trying again won't help
+                        Err(ureq::Error::StatusCode(c)) => { eprintln!("osmium: score submission refused (HTTP {c})"); break }
+                        Err(_) => continue,
+                    }
+                }
+                let _ = events.send(Event::Submitted((sub.score.map_md5.clone(), sub.score.mode), reply));
             });
         }
 

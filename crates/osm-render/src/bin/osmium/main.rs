@@ -128,6 +128,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     online: RefCell<OnlineUi>,
     /// the session's online leaderboards (lent to song select), their downloads' results
     leaderboards: RefCell<osm_render::leaderboard::Session>, lb_chan: (std::sync::mpsc::Sender<LbGot>, std::sync::mpsc::Receiver<LbGot>),
+    /// maps (MD5, mode) a score was submitted for since song select last looked: their leaderboards are out of date
+    submitted: RefCell<Vec<(String, u8)>>,
     /// the chat and the osu!Bancho users panel (F8 / F9); the user a profile dialog is about; the menu is idle
     chat: RefCell<osm_render::chat::Chat>, profile_user: std::cell::Cell<i32>, menu_idle: std::cell::Cell<bool>, last_input: std::cell::Cell<f64>,
     /// a leaderboard replay to watch next: its inputs, mods and seed
@@ -800,6 +802,16 @@ impl Ctx<'_> {
                 online::Event::Privileges(p) => bancho::update_me(|m| if let Some(m) = m { m.privileges = p }),
                 online::Event::Stats(s) if Some(s.user_id) == me_id => bancho::update_me(|m| if let Some(m) = m { m.stats = Some(s) }),
                 online::Event::Avatar(id, img) if Some(id) == me_id => bancho::update_me(|m| if let Some(m) = m { m.avatar = Some(Arc::new(img)) }),
+                online::Event::Submitted(map, reply) => {
+                    match reply {
+                        Some(osm_render::submit::Reply::Refused(why)) if why != "no" => eprintln!("osmium: score submission refused: {why}"),
+                        None => eprintln!("osmium: score submission failed"),
+                        _ => {}
+                    }
+                    // the map's leaderboard is asked for again when it's next shown
+                    self.leaderboards.borrow_mut().boards.remove(&map);
+                    self.submitted.borrow_mut().push(map);
+                }
                 _ => {}
             }
         }
@@ -1663,7 +1675,7 @@ fn main() {
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
-        full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
+        full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
         chat: RefCell::new(chat), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, &builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(),
@@ -2711,6 +2723,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         // (connecting asks for the leaderboard again, like stable's connect handler)
         let was = std::mem::replace(&mut sel.connected, ctx.online.borrow().connected);
         if sel.connected && !was { sel.refresh_scores(now, false) }
+        for map in ctx.submitted.take() { sel.score_submitted(now, &map) }
         sel.supporter = sel.connected && osm_render::bancho::ME.read().ok().is_some_and(|m| m.as_ref().is_some_and(|m| m.privileges & 4 != 0));
         if sel.friends != *ctx.chat.borrow().friends() { sel.friends = ctx.chat.borrow().friends().clone() }
         for got in ctx.lb_chan.1.try_iter() {
@@ -4517,6 +4530,16 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     if let Some(e) = j.events.last() {
         println!("{} score {} | combo {} | accuracy {:.2}% | 300:{} 100:{} 50:{} miss:{}", if fail.is_some() { "FAILED" } else { "finished" }, e.score, e.combo, j.accuracy_at(i32::MAX), e.n300, e.n100, e.n50, e.miss);
     }
+    // a failed play, or one quit (or retried) after something was hit, goes to the server too
+    let failed_at = session.failed();
+    if !(replaying || generated || to_rank) && (failed_at.is_some() || !j.events.is_empty()) {
+        let mut s = osm_render::ranking::Score::from_judged(&j, if mania { 0 } else { osm_render::ranking::map_max_combo(&bm, mods) }, mods);
+        if mania { s.mods = osm_beatmap::mania::canonical_key_mods(&bm, mods) }
+        s.player = ctx.opts.borrow().cfg.str("Username").unwrap_or("").to_string();
+        let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
+        let end = j.events.last().map_or(0, |e| e.t);
+        submit_play(ctx, map_path, &local_play(&s, &md5, &j, true, &rec, skip_boundary), false, failed_at.is_none(), failed_at.unwrap_or(end), end);
+    }
     if watch_failed && win.is_open() { ctx.replay_to_end.set(true); let inputs = j.inputs.clone(); drop(engine); return game(win, ctx, map_path, Some(inputs)) }
     if to_rank && win.is_open() {
         // the music plays on under the ranking screen
@@ -4539,6 +4562,16 @@ fn local_play(s: &osm_render::ranking::Score, map_md5: &str, j: &osm_beatmap::ju
         mode: if mania { 3 } else { 0 }, map_md5: map_md5.to_string(), player: s.player.clone(), n300: s.n300, n100: s.n100, n50: s.n50, geki: s.geki, katu: s.katu, miss: s.miss,
         score: s.score, max_combo: s.max_combo, perfect: s.perfect, mods: s.mods, grade: if failed { "F" } else { s.grade() }, ticks: scores::now_ticks(), hp: s.hp.clone(),
         frames: rec.replay(skip_boundary), ghosts: rec.ghosts.clone(), seed: PLAY_SEED.load(Relaxed) }
+}
+
+/// Sends a finished play (not watched, not Auto) to the server when signed in and the map has an online leaderboard (ranked,
+/// approved, qualified or loved): passed, or failed / quit (`exited`) at `fail_time`; `play_time`: the song time it ended at.
+/// shortcut: which plays go out (failed and quit ones included) follows what servers accept, not checked against stable.
+fn submit_play(ctx: &Ctx, map_path: &Path, play: &scores::Play, passed: bool, exited: bool, fail_time: i32, play_time: i32) {
+    let ui = ctx.online.borrow();
+    let listed = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).is_some_and(|d| (4..=7).contains(&d.status));
+    if !ui.connected || !listed || play.mods & (osm_render::modselect::AUTO | osm_render::modselect::CINEMA) != 0 { return }
+    ui.net.send(online::Cmd::Submit(Box::new(play.submission(passed, exited, fail_time, play_time))));
 }
 
 /// Applause on the ranking screen: more section results passed than failed. A result per break over 2880 ms that starts after the
@@ -4586,6 +4619,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
     // the play as a local score: a passed play that is not watched, not Relax / Autopilot (stable's `loadLocalUserScore`)
     let local = (!replaying && mods & (osm_render::modselect::RX | osm_render::modselect::AP) == 0).then(|| local_play(&s, &md5, j, false, rec, skip_boundary));
+    if !replaying { submit_play(ctx, map_path, &local_play(&s, &md5, j, false, rec, skip_boundary), true, false, 0, j.events.last().map_or(0, |e| e.t)) }
     // the map's local scores in this mode, before this play is added
     let mode = if mania { 3 } else { 0 };
     let kept: Vec<osm_db::Score> = std::fs::read(ctx.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok())

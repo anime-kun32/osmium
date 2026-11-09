@@ -2191,6 +2191,12 @@ impl SongSelect {
         self.lb.request(map, path, &self.rank.clone(), query, at);
     }
 
+    /// A score was submitted for `map`: its leaderboard is dropped, and asked for again at once if it's the one showing.
+    pub fn score_submitted(&mut self, now: f64, map: &(String, u8)) {
+        self.lb.boards.remove(map);
+        if self.lb_map().as_ref() == Some(map) { self.refresh_scores(now, true) }
+    }
+
     /// The server's reply to request `token` (None: it failed): kept for its map, whose beatmap takes what it says (`apply_reply`); shown
     /// if that's still the selected one. Returns (whether the reply read fully, the online-offset message to show).
     pub fn online_scores(&mut self, now: f64, token: u64, body: Option<&str>) -> (bool, Option<String>) {
