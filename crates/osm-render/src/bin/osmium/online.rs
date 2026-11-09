@@ -62,8 +62,8 @@ pub enum Event {
     /// a connection attempt starts (the chat says so)
     Connecting,
     /// a submitted play's map (MD5, mode), the server's answer (None: it never got through), whether stable would call it complete
-    /// (no error answer or failed request on the way) and whether the play passed
-    Submitted((String, u8), Option<osm_render::submit::Reply>, bool, bool),
+    /// (no error answer or failed request on the way), whether the play passed, and the last answer's text
+    Submitted((String, u8), Option<osm_render::submit::Reply>, bool, bool, Option<String>),
     /// a submission try failed: the next is in this many minutes (only said for waits of 10 minutes or more)
     SubmitRetry(u64),
 }
@@ -588,13 +588,13 @@ mod net {
                 let iv: [u8; 32] = std::array::from_fn(|i| (random_u64(i as u64 / 8) >> (i % 8 * 8)) as u8);
                 let body = submit::form(&sub, &from, &iv);
                 // stable stops quietly after an error answer or a failed request (even if a later try goes through)
-                let (mut reply, mut errored) = (None, false);
+                let (mut reply, mut errored, mut last) = (None, false, None);
                 for wait in submit::retry_waits(sub.score.passed) {
                     // shortcut: stable's anticheat adds the "Token" header (stable won't submit without one); this sends a random one
                     let res = agent.post(&url).header("User-Agent", "osu!").header("Token", &format!("{:016x}", random_u64(10)))
                         .header("Content-Type", &format!("multipart/form-data; boundary={}", submit::BOUNDARY)).send(&body[..]);
                     match res.map(|mut r| r.body_mut().read_to_string().unwrap_or_default()) {
-                        Ok(b) => match submit::parse_reply(&b) {
+                        Ok(b) => match { last = Some(b.clone()); submit::parse_reply(&b) } {
                             Reply::Retry => {}
                             // a known error word ends it quietly; an unknown one counts as complete
                             r => { errored |= matches!(&r, Reply::Refused(w) if submit::error_action(w).is_some()); reply = Some(r); break }
@@ -604,7 +604,7 @@ mod net {
                     if wait >= 600000 { let _ = events.send(Event::SubmitRetry(wait / 60000)); }
                     std::thread::sleep(Duration::from_millis(wait));
                 }
-                let _ = events.send(Event::Submitted((sub.score.map_md5.clone(), sub.score.mode), reply, !errored, sub.score.passed));
+                let _ = events.send(Event::Submitted((sub.score.map_md5.clone(), sub.score.mode), reply, !errored, sub.score.passed, last));
             });
         }
 

@@ -32,9 +32,12 @@
 //!   name box (vw − 420, 40), "Save replay to Replays folder" checkbox (0.7) at (vw − 160, 10), "Checking map rating..." 16 Centre (vw/2, 355),
 //!   10 `star3` Centre (vw/2 − 144 + 32i, 380) black α 50; the rest fades in 300 when shown (at once).
 //! - Added (not stable): the play's pp (rosu-pp) "{pp}pp" 24 Centre (80, 425), left of the HP graph, fading in over 400 ms with the grade.
-//! Not ported: online ranking results / map rating (need a login), drag-scrolling, the name box's editing, the hit-error / unstable-rate tooltip on the graph, taiko / catch / mania layouts.
+//! Online part (rating, results, medals): `online.rs`. Not ported: the name box's editing, the hit-error / unstable-rate tooltip on the graph, taiko / catch / mania layouts.
 use crate::draw::{Canvas, Cmd};
 use crate::skinned::{ease_out, Sp};
+
+mod online;
+pub use online::{net_float, OnlineSetup, Out as OnlineOut};
 use osm_assets::{Image, Resources, SkinLookup};
 use osm_beatmap::judge::Judged;
 use std::{collections::HashMap, sync::Arc};
@@ -181,8 +184,8 @@ pub struct Ranking {
     pan: Option<crate::options::DragPan>,
     /// scrollbar thumb: (shown, since, alpha then), hovered; mouse inside the window last update
     bar: (bool, f64, f32), bar_hov: bool, mouse_in: bool,
-    /// Save replay checkbox press waiting for its release, virtual
-    check_press: Option<(f32, f32)>,
+    /// Save replay checkbox press waiting for its release, virtual; the left button was down last update
+    check_press: Option<(f32, f32)>, check_release: bool,
 }
 
 
@@ -201,19 +204,35 @@ struct RankDialog {
     save: bool,
     /// Online Ranking button: (hovered, since); (shown, since, alpha then)
     hov: (bool, f64), vis: (bool, f64, f32),
+    /// signed in (no guest name box); the online part; the English table
+    logged_in: bool, net: Option<online::Online>, loc: HashMap<String, String>,
 }
 
 const BLUE_VIOLET: [f32; 3] = [138.0, 43.0, 226.0];
 const SKIN_PINK: [f32; 3] = [236.0, 117.0, 140.0];
 
 impl RankDialog {
+    fn loc_get(&self, k: &str) -> String { self.loc.get(k).cloned().unwrap_or_else(|| k.to_string()) }
     fn button_alpha(&self, now: f64) -> f32 { let (on, t, from) = self.vis; from + (if on { 1.0 } else { 0.0 } - from) * prog(now, t, 50.0) }
     /// (x, y, w, h) virtual: 200 × 30 at (vw/2 − 100, 454), widened to the text
     fn button_rect(&self, vw: f32, text_w: f32) -> (f32, f32, f32, f32) { (vw / 2.0 - 100.0, 454.0, text_w.max(200.0), 30.0) }
 }
 
-/// What the ranking dialog shows offline: `local_rank` (−1: none), the cfg user name, the English `OsuString` table.
-pub struct DialogText<'a> { pub local_rank: i32, pub name: &'a str, pub loc: &'a HashMap<String, String> }
+/// What the ranking dialog shows: `local_rank` (−1: none), the cfg user name, the English `OsuString` table; signed in, the online part.
+pub struct DialogText<'a> { pub local_rank: i32, pub name: &'a str, pub loc: &'a HashMap<String, String>, pub online: Option<OnlineSetup> }
+
+/// The local time zone's offset from UTC at Unix time `t`, in seconds.
+pub(crate) fn local_offset_secs(t: i64) -> i64 {
+    #[cfg(unix)]
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        let tt = t as libc::time_t;
+        libc::localtime_r(&tt, &mut tm);
+        tm.tm_gmtoff as i64
+    }
+    #[cfg(not(unix))]
+    { let _ = t; 0 }
+}
 
 fn prog(now: f64, t: f64, ms: f64) -> f32 { ((now - t) / ms).clamp(0.0, 1.0) as f32 }
 fn ease_in(x: f32) -> f32 { x * x }
@@ -267,7 +286,10 @@ impl Ranking {
             rank: if dt.local_rank > -1 { l("RankingDialog_LocalRanking").replace("{0}", &dt.local_rank.to_string()) } else { String::new() },
             guest: l("RankingDialog_GuestPlayerName"), name: dt.name.to_string(), save_label: l("RankingDialog_SaveReplay"), rating: l("RankingDialog_CheckingMapRating"),
             online: "Online Ranking".into(), save: false, hov: (false, f64::MIN), vis: (true, f64::MIN, 1.0),
+            logged_in: dt.online.as_ref().is_some_and(|o| o.logged_in), net: None, loc: dt.loc.clone(),
         });
+        let mut dialog = dialog;
+        if let (Some(d), Some(setup)) = (dialog.as_mut(), dt.online) { d.net = Some(online::Online::new(setup, skin, res, (0.0, 0.0))) }
         Self { replay_view, online_replay: false, loading: false, replay_gone: None, black: (0.0, -1.0, f64::NAN), panel: get("ranking-panel"), graph: get("ranking-graph"), title_sp: get("ranking-title"), overlay: get("ranking-background-overlay"),
             grade: get(&format!("ranking-{}", s.grade())),
             // Old skins take `ranking-retry` / `ranking-replay` from anywhere; new-style ones only a skin-folder
@@ -279,7 +301,7 @@ impl Ranking {
             hover: [(false, f64::MIN, 0.7); 2], back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: !0,
             bg, dark: (dark, f64::NAN), segs, s,
             scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: if dialog.is_some() { CONTENT - VIEW } else { 0.0 } }, last_t: now, dialog,
-            pan: None, bar: (false, f64::MIN, 0.0), bar_hov: false, mouse_in: false, check_press: None }
+            pan: None, bar: (false, f64::MIN, 0.0), bar_hov: false, mouse_in: false, check_press: None, check_release: false }
     }
 
     /// Within 5 s of T0 the first call jumps every animation to its end and returns false.
@@ -357,6 +379,15 @@ impl Ranking {
         self.bar_hov = show && self.mouse_in && m.0 >= vw - 8.0 && m.0 < vw - 2.0 && m.1 >= by && m.1 < by + THUMB;
         // what this press lands on: a clickable sprite takes it, so it cannot start a drag
         let mut took = false;
+        // the dialog's online part (a medal dialog takes everything)
+        let release = !left && self.check_release;
+        self.check_release = left;
+        self.online_pending(now, vw);
+        if self.medal_open() {
+            self.online_update(now, m, 480.0 - sy, press && !taken, release, keys, vw, &mut sounds);
+            return (sounds, Action::None);
+        }
+        if self.dialog.as_ref().is_some_and(|d| d.net.is_some()) && !taken { took |= self.online_update(now, m, 480.0 - sy, press, release, keys, vw, &mut sounds) }
         let (back_hov, back) = self.back.update(now, if taken { (-1e4, -1e4) } else { m }, press, self.beat, &mut sounds);
         if back { return (sounds, Action::Back) }
         took |= back_hov;
@@ -522,14 +553,22 @@ impl Ranking {
             let num2 = vw - 410.0;
             let hh = h as f32;
             self.text_at(&mut dl, 0.95, &rank, 22.0, (num2, y0 + 20.0), (0.5, 0.5), [255.0, 203.0, 33.0], prog(now, self.created, 400.0), hh);
-            self.text_at(&mut dl, 0.95, &guest, 12.0, (num2 - 110.0, y0 + 40.0), (0.0, 0.0), [255.0; 3], fade, hh);
-            // shortcut: the name box is drawn as its text only (no box, not editable)
-            self.text_at(&mut dl, 0.95, &name, 12.0, (num2 - 10.0, y0 + 40.0), (0.0, 0.0), [255.0; 3], fade, hh);
+            // the guest name box: only when signed out
+            if !self.dialog.as_ref().unwrap().logged_in {
+                self.text_at(&mut dl, 0.95, &guest, 12.0, (num2 - 110.0, y0 + 40.0), (0.0, 0.0), [255.0; 3], fade, hh);
+                // shortcut: the name box is drawn as its text only (no box, not editable)
+                self.text_at(&mut dl, 0.95, &name, 12.0, (num2 - 10.0, y0 + 40.0), (0.0, 0.0), [255.0; 3], fade, hh);
+            }
             if let Some(c) = &check { dl.push((0.95, sprite(c, (vw - 152.0, y0 + 18.0), false, (0.5, 0.5), 0.7, 0.0, SKIN_PINK, fade, false))) }
             self.text_at(&mut dl, 0.95, &save_label, 15.0 * 0.7, (vw - 160.0 + 14.0, y0 + 18.0), (0.0, 0.5), [255.0; 3], fade, hh);
-            self.text_at(&mut dl, 0.98, &rating, 16.0, (vw / 2.0, y0 + 355.0), (0.5, 0.5), [255.0; 3], fade, hh);
+            // (OrangeRed from the start: stable's constructor sets it)
+            self.text_at(&mut dl, 0.98, &rating, 16.0, (vw / 2.0, y0 + 355.0), (0.5, 0.5), [255.0, 69.0, 0.0], fade, hh);
             if let Some(st) = &star {
                 for i in 0..10 { dl.push((0.98, sprite(st, (vw / 2.0 - 144.0 + 32.0 * i as f32, y0 + 380.0), false, (0.5, 0.5), 1.0, 0.0, [0.0; 3], 50.0 / 255.0 * fade, false))) }
+            }
+            if self.dialog.as_ref().unwrap().net.is_some() {
+                if let Some(p) = self.dialog.as_mut().unwrap().net.as_mut().and_then(|o| o.panel.as_mut()) { p.pos.0 = num2 - 100.0 }
+                self.online_draw(&mut dl, now, y0, vw, hh);
             }
             dl.sort_by(|a, b| a.0.total_cmp(&b.0));
             cv.cmds.extend(dl.into_iter().map(|c| c.1));
@@ -622,6 +661,7 @@ impl Ranking {
         if !self.skipped && now >= self.grade_at + 1000.0 {
             cv.rect(0.0, 0.0, w as f32, h as f32, [255.0; 3], 0.5 * (1.0 - prog(now, self.grade_at + 1000.0, 1400.0)), true);
         }
+        self.medals_draw(&mut cv, now, vw);
         cv
     }
 }
@@ -811,7 +851,7 @@ mod tests {
             fonts: [None, None], text: HashMap::new(), created: now, t0: now + 300.0, grade_at: now + 2700.0, skipped: false, digits_t0: now + 300.0, hover: [(false, f64::MIN, 0.7); 2],
             back: crate::back::BackButton::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[], true), beat: None, prev_buttons: 0, bg: None, dark: (0.5, f64::NAN), segs: vec![], s,
             scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 420.0 }, last_t: now, dialog: None,
-            pan: None, bar: (false, f64::MIN, 0.0), bar_hov: false, mouse_in: false, check_press: None }
+            pan: None, bar: (false, f64::MIN, 0.0), bar_hov: false, mouse_in: false, check_press: None, check_release: false }
     }
 
     #[test]

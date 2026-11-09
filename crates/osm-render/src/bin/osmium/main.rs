@@ -106,8 +106,11 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// stable's per-map `DimLevel` (this session; folders): set by the dim slider when it differs from the global dim, and to the
     /// slider's value when a play with visual-settings changes ends
     dim_level: RefCell<std::collections::HashMap<PathBuf, i32>>,
-    /// the last play's submitted mods gained TouchDevice (its ranking shows and keeps them)
-    touch_device: std::cell::Cell<bool>,
+    /// the last play's submitted mods gained TouchDevice (its ranking shows and keeps them); the last play was submitted (stable's
+    /// `Score.Submit` ran: its ranking waits for the results); the last complete submission's map and answer
+    touch_device: std::cell::Cell<bool>, submitting: std::cell::Cell<bool>,
+    /// beatmap sets made online favourites this session (stable's `Beatmap.OnlineFavourite`)
+    favourite_sets: RefCell<std::collections::HashSet<i32>>, submission: RefCell<Option<((String, u8), Option<String>)>>,
     /// stable's play and retry counters: plays this session, retries in a row (counted as a play screen ends, not while watching)
     play_count: std::cell::Cell<i32>, retry_count: std::cell::Cell<i32>, /// frames presented since the start (stable's TotalFramesRendered)
     frames: std::cell::Cell<u64>, /// stable's "replay to end" flag: a watched replay reached its last frame this session (or a failed play is watched from its menu); replays fail before their end only once it is set
@@ -807,7 +810,9 @@ impl Ctx<'_> {
                 online::Event::Privileges(p) => bancho::update_me(|m| if let Some(m) = m { m.privileges = p }),
                 online::Event::Stats(s) if Some(s.user_id) == me_id => bancho::update_me(|m| if let Some(m) = m { (m.stats, m.info) = (Some(s), None) }),
                 online::Event::Avatar(id, img) if Some(id) == me_id => bancho::update_me(|m| if let Some(m) = m { m.avatar = Some(Arc::new(img)) }),
-                online::Event::Submitted(map, reply, complete, passed) => {
+                online::Event::Submitted(map, reply, complete, passed, body) => {
+                    // stable's SubmissionComplete (the ranking's results)
+                    if complete { *self.submission.borrow_mut() = Some((map.clone(), body)) }
                     // stable's answers to an error word
                     if let Some(osm_render::submit::Reply::Refused(word)) = &reply {
                         use osm_render::submit::ErrorAction as E;
@@ -1692,7 +1697,7 @@ fn main() {
     let chat = osm_render::chat::Chat::new(&skin, builtin, opts.strings().clone(), &opts.cfg, inst);
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), hires: std::cell::Cell::new(hires), hires_applied: std::cell::Cell::new(hires), max_texture, player_bloom: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, &builtin)), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, &builtin)), force_reskin: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
-        sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), dim_level: Default::default(), touch_device: Default::default(), play_count: Default::default(), retry_count: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
+        sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), dim_level: Default::default(), touch_device: Default::default(), submitting: Default::default(), submission: Default::default(), favourite_sets: Default::default(), play_count: Default::default(), retry_count: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
@@ -2579,6 +2584,12 @@ fn run_offset_wizard(win: &mut Window, ctx: &Ctx, track: &menu::Track, engine: &
 fn http_get(url: &str) -> Option<Vec<u8>> { ureq::get(url).header("User-Agent", osm_render::direct::USER_AGENT).call().ok()?.body_mut().with_config().limit(64 << 20).read_to_vec().ok() }
 #[cfg(target_os = "wasi")]
 fn http_get(url: &str) -> Option<Vec<u8>> { osm_render::web::get_body(url, 64 << 20) }
+
+/// A GET as stable's web requests make it (User-Agent "osu!"), for the game's own server.
+#[cfg(not(target_os = "wasi"))]
+fn osu_get(url: &str) -> Option<Vec<u8>> { ureq::get(url).header("User-Agent", "osu!").call().ok()?.body_mut().with_config().limit(64 << 20).read_to_vec().ok() }
+#[cfg(target_os = "wasi")]
+fn osu_get(url: &str) -> Option<Vec<u8>> { http_get(url) }
 
 /// Song select over the menu's music. `Some(map)` = play it; `None` = back (or the window closed).
 #[allow(clippy::too_many_arguments)]
@@ -4574,6 +4585,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         println!("{} score {} | combo {} | accuracy {:.2}% | 300:{} 100:{} 50:{} miss:{}", if fail.is_some() { "FAILED" } else { "finished" }, e.score, e.combo, j.accuracy_at(i32::MAX), e.n300, e.n100, e.n50, e.miss);
     }
     // stable submits the play as the Player closes (`HandleScoreSubmission`): a pass, a fail or a quit / retry
+    ctx.submitting.set(false);
     if !(replaying || generated) {
         let passed = to_rank && fail.is_none();
         let failed_at = session.failed();
@@ -4601,7 +4613,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             let sub = play.submission(passed, !passed && failed_at.is_none(), ft, wall, visual, osb_md5.clone());
             // a converted mania map ranks with 4 to 9 columns only
             let convert_keys = (mania && !osm_beatmap::mania::is_native(&bm)).then(|| osm_beatmap::mania::keys(&bm, mods));
-            submit_play(ctx, map_path, mania, convert_keys, sub);
+            ctx.submitting.set(submit_play(ctx, map_path, mania, convert_keys, sub));
         }
     }
     // the Visual Settings drawer closes with the Player: changed settings give the map its slider's dim
@@ -4627,18 +4639,21 @@ fn local_play(s: &osm_render::ranking::Score, map_md5: &str, j: &osm_beatmap::ju
     scores::Play {
         mode: if mania { 3 } else { 0 }, map_md5: map_md5.to_string(), player: s.player.clone(), n300: s.n300, n100: s.n100, n50: s.n50, geki: s.geki, katu: s.katu, miss: s.miss,
         score: s.score, max_combo: s.max_combo, perfect: s.perfect, mods: s.mods, grade: if failed { "F" } else { s.grade() }, ticks: scores::now_ticks(), hp: s.hp.clone(),
-        frames: rec.replay(skip_boundary), ghosts: rec.ghosts.clone(), seed: PLAY_SEED.load(Relaxed) }
+        frames: rec.replay(skip_boundary), ghosts: rec.ghosts.clone(), seed: PLAY_SEED.load(Relaxed), online_id: 0 }
 }
 
 /// Sends a finished play to the server (stable's `Score.Submit`) when signed in, unless the map is known as not submitted (status 1),
 /// or the mods can't rank (Auto, Target Practice; in mania Hard Rock, Random and co-op, and converts outside 4 to 9 columns).
-fn submit_play(ctx: &Ctx, map_path: &Path, mania: bool, convert_keys: Option<usize>, sub: osm_render::submit::Submission) {
+/// Returns whether it was submitted (stable's `Score.Submit` ran, even without a sign-in: its ranking then waits for results that never come).
+fn submit_play(ctx: &Ctx, map_path: &Path, mania: bool, convert_keys: Option<usize>, sub: osm_render::submit::Submission) -> bool {
     use osm_render::modselect::{AUTO, COOP, HR, RANDOM, TARGET};
     let ui = ctx.online.borrow();
     let not_submitted = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).is_some_and(|d| d.status == 1);
     let mods = sub.score.mods;
     let unranked = mods & (AUTO | TARGET) != 0 || (mania && mods & (HR | RANDOM | COOP) != 0) || convert_keys.is_some_and(|k| !(4..=9).contains(&k));
-    if !ui.net.enabled() || !ctx.opts.borrow().has_login() || not_submitted || unranked { return }
+    if not_submitted || unranked { return false }
+    // only with a sign-in (and a server) does it go anywhere
+    if !ui.net.enabled() || !ctx.opts.borrow().has_login() { return true }
     // a pass beating the online personal best empties the map's leaderboard, so it's asked for again
     let key = (sub.score.map_md5.clone(), sub.score.mode);
     let beaten = sub.score.passed && ctx.leaderboards.borrow().boards.get(&key).and_then(|b| b.personal.as_ref()).is_some_and(|p| sub.score.score > p.score.score);
@@ -4646,7 +4661,9 @@ fn submit_play(ctx: &Ctx, map_path: &Path, mania: bool, convert_keys: Option<usi
     // the user panel says so until the submission is through (or new stats arrive)
     let busy = ctx.opts.borrow().l("Score_SubmittingScore");
     osm_render::bancho::update_me(|m| if let Some(m) = m { m.info = Some(busy) });
+    *ctx.submission.borrow_mut() = None;
     ui.net.send(online::Cmd::Submit(Box::new(sub)));
+    true
 }
 
 /// Applause on the ranking screen: more section results passed than failed. A result per break over 2880 ms that starts after the
@@ -4704,27 +4721,70 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     // else this play's when no kept score is as good (stable's `loadLocalUserScore`)
     if let Some(p) = &local {
         let new = ["XH", "SH", "X", "S", "A", "B", "C", "D"].iter().position(|g| *g == p.grade).unwrap_or(7) as u8;
+        // (an online personal best decides first: a better score takes its grade)
+        let pb = ctx.leaderboards.borrow().boards.get(&(md5.clone(), mode)).and_then(|b| b.personal.as_ref().map(|e| e.score.score));
         if let Some(d) = ctx.sets.borrow_mut().iter_mut().flatten().find(|d| d.path == map_path) {
             let slot = &mut d.grades[osm_render::select::db_grade_slot(mode as i32)];
-            if *slot == 9 || (kept.is_empty() && new < *slot) || (!kept.is_empty() && !kept.iter().any(|x| x.score >= p.score)) { *slot = new; d.grade = new }
+            let take = match pb { Some(pb) => p.score > pb, None => *slot == 9 || (kept.is_empty() && new < *slot) || (!kept.is_empty() && !kept.iter().any(|x| x.score >= p.score)) };
+            if take { *slot = new; d.grade = new }
         }
     }
     let (name, loc) = { let o = ctx.opts.borrow(); (o.cfg.str("Username").unwrap_or("").to_string(), o.strings().clone()) };
     // the map's local + online offsets, for the back chevron's beat on stable's audio clock
     let local_online = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(0, |d| d.offsets.0 + d.offsets.1);
     let s_title = s.title.clone();
-    let rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, replaying, !j.inputs.is_empty(), bg, dark, ranking::DialogText { local_rank, name: &name, loc: &loc });
+    // signed in or submitted: the dialog's online part (rating, the submission's results)
+    let logged_in = ctx.opts.borrow().has_login();
+    let retrieval = !replaying && ctx.submitting.get();
+    let diff = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).cloned();
+    let setup = (!replaying && mods & (osm_render::modselect::RX | osm_render::modselect::AP) == 0 && (logged_in || retrieval)).then(|| ranking::OnlineSetup {
+        logged_in, retrieval,
+        done: retrieval.then(|| ctx.submission.borrow_mut().take_if(|s| s.0 == (md5.clone(), mode)).map(|s| s.1.unwrap_or_default())).flatten(),
+        favourite: (diff.as_ref().is_some_and(|d| d.ids[1] > 0) && !name.is_empty()).then(|| diff.as_ref().is_some_and(|d| ctx.favourite_sets.borrow().contains(&d.ids[1]))),
+        title: osm_render::replay_overlay::display_title(&artist, &m("Title"), &version, &map_path.file_name().unwrap_or_default().to_string_lossy()),
+        creator: m("Creator"), title_full: diff.as_ref().map_or_else(|| s_title.clone(), |d| d.display_title_full(false)), mode,
+        own_mode: !mania || osm_beatmap::mania::is_native(bm), ranked: diff.as_ref().is_some_and(|d| d.status == 4),
+    });
+    let net = setup.as_ref().map(|st| RankNet {
+        rate: st.logged_in.then(|| { let o = ctx.opts.borrow(); format!("{}/web/osu-rate.php?u={}&p={}&c={md5}", osm_render::bancho::web("osu"), o.cfg.str("Username").unwrap_or(""), o.password.clone().unwrap_or_default()) }),
+        map: (md5.clone(), mode),
+    });
+    let rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, replaying, !j.inputs.is_empty(), bg, dark, ranking::DialogText { local_rank, name: &name, loc: &loc, online: setup });
     let export = |h: f32| match &local { Some(p) => ctx.export_replay(p, &s_title, h), None => ctx.not_implemented(h) };
-    let (act, rk, _) = ranking_screen(win, ctx, bm, rk, replaying, applause, local_online, Some(music), &export, false, None);
-    // leaving closes the ranking dialog, which keeps the score (stable's `RankingDialog.Close`): under the name in its box, exported
-    // too when "Save replay" is ticked
-    if let (Some(mut p), Some((name, save))) = (local.clone(), rk.dialog_choice()) {
-        if !name.is_empty() { p.player = name }
-        let h = win.get_size().1 as f32;
-        if save { ctx.export_replay(&p, &s_title, h) }
-        if local_rank > -1 { if let Err(e) = scores::save_local(ctx.inst, &p) { eprintln!("osmium: couldn't save the score: {e}") } }
+    let (act, rk, _) = ranking_screen(win, ctx, bm, rk, replaying, applause, local_online, Some(music), &export, false, None, net);
+    // leaving closes the ranking dialog (stable's `RankingDialog.Close`, which does nothing while a medal is still to be shown): the
+    // online favourite is added when ticked, and the score kept under the name in its box, exported too when "Save replay" is ticked
+    if rk.medals_seen() {
+        if let (true, Some(true), Some(d)) = (retrieval, rk.favourite_choice(), diff.as_ref().filter(|d| !ctx.favourite_sets.borrow().contains(&d.ids[1]))) {
+            ctx.favourite_sets.borrow_mut().insert(d.ids[1]);
+            let (user, pw) = { let o = ctx.opts.borrow(); (o.cfg.str("Username").unwrap_or("").to_string(), o.password.clone().unwrap_or_default()) };
+            let url = format!("{}/web/osu-addfavourite.php?u={user}&h={pw}&a={}", osm_render::bancho::web("osu"), d.ids[1]);
+            let added = ctx.opts.borrow().l("RankingDialog_OnlineFavouriteAdded");
+            let reply = osu_get(&url).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+            let (now, h) = (ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+            if reply.is_empty() { ctx.notice.borrow_mut().show(&added, 1000.0, now, h) } else { ctx.notice.borrow_mut().show(&reply, 2000.0, now, h) }
+        }
+        if let (Some(mut p), Some((name, save))) = (local.clone(), rk.dialog_choice()) {
+            if !name.is_empty() && !logged_in { p.player = name }
+            p.online_id = rk.online_score_id().unwrap_or(0);
+            let h = win.get_size().1 as f32;
+            if save { ctx.export_replay(&p, &s_title, h) }
+            if local_rank > -1 { if let Err(e) = scores::save_local(ctx.inst, &p) { eprintln!("osmium: couldn't save the score: {e}") } }
+        }
     }
+    ctx.forget_boards(&md5);
     act
+}
+
+/// The online side of a play's ranking screen: the rating URL (signed in) and the play's map (MD5, mode) for its submission results.
+struct RankNet { rate: Option<String>, map: (String, u8) }
+
+impl Ctx<'_> {
+    /// Leaving a ranking screen empties the map's online leaderboards (stable's `Beatmap.Scores.Clear()`): asked for again when shown.
+    fn forget_boards(&self, md5: &str) {
+        self.leaderboards.borrow_mut().boards.retain(|k, _| k.0 != md5);
+        self.submitted.borrow_mut().extend((0..4).map(|m| (md5.to_string(), m)));
+    }
 }
 
 /// A leaderboard score's ranking (stable: the score as the replay to show, then Rank): its result, Replay when its replay file is
@@ -4749,10 +4809,11 @@ fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, online: Option
     let loc = ctx.opts.borrow().strings().clone();
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     let has_replay = online.map_or(osr.as_ref().is_some_and(|r| !r.frames.is_empty()), |o| o.1);
-    let mut rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, true, has_replay, bg, dark, ranking::DialogText { local_rank: -1, name: "", loc: &loc });
+    let mut rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, true, has_replay, bg, dark, ranking::DialogText { local_rank: -1, name: "", loc: &loc, online: None });
     rk.online_replay = online.is_some();
     let export = |h: f32| ctx.export_saved(&rp, sc, &title, h);
-    let (act, _, fetched) = ranking_screen(win, ctx, &bm, rk, true, false, local_online, music, &export, true, online.map(|o| (o.0, sc.mode)));
+    let (act, _, fetched) = ranking_screen(win, ctx, &bm, rk, true, false, local_online, music, &export, true, online.map(|o| (o.0, sc.mode)), None);
+    ctx.forget_boards(&sc.beatmap_md5);
     // an online score's replay: the downloaded frames with the score (stable's online scores carry the game's version)
     let r = match fetched { Some((frames, seed)) => osm_db::Replay { score: osm_db::Score { version: osm_assets::game_build(), ..sc.clone() }, frames, seed }, None => osr? };
     if act != Action::Replay { return None }
@@ -4775,7 +4836,7 @@ fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, online: Option
 #[allow(clippy::too_many_arguments)]
 /// `from_select`: opened over song select (which holds the library), so imports and dropped files wait until it is back. `online`: an
 /// online score's (online id, mode): its Replay downloads the replay (`osu-getreplay.php`), returned with the seed when it has frames.
-fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, mut rk: osm_render::ranking::Ranking, replaying: bool, applause: bool, local_online: i32, music: Option<&osm_audio::Engine>, export: &dyn Fn(f32), from_select: bool, online: Option<(i64, u8)>) -> (osm_render::ranking::Action, osm_render::ranking::Ranking, Option<(Vec<osm_db::Frame>, i32)>) {
+fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, mut rk: osm_render::ranking::Ranking, replaying: bool, applause: bool, local_online: i32, music: Option<&osm_audio::Engine>, export: &dyn Fn(f32), from_select: bool, online: Option<(i64, u8)>, net: Option<RankNet>) -> (osm_render::ranking::Action, osm_render::ranking::Ranking, Option<(Vec<osm_db::Frame>, i32)>) {
     use osm_render::ranking::Action;
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     // its sounds stop when the screen goes (applause + every sample)
@@ -4788,6 +4849,11 @@ fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, mut rk
     // an online replay: its download (the result comes back on the channel) and the frames once they arrived
     let (dl_tx, dl_rx) = std::sync::mpsc::channel::<Option<Vec<u8>>>();
     let mut fetched: Option<(Vec<osm_db::Frame>, i32)> = None;
+    // the dialog's requests: rating check / vote answers (vote?, body), medal images (file, image)
+    let (rate_tx, rate_rx) = std::sync::mpsc::channel::<(bool, Option<String>)>();
+    let (medal_tx, medal_rx) = std::sync::mpsc::channel::<(String, Option<osm_assets::Image>)>();
+    let fetch = |url: String, tx: std::sync::mpsc::Sender<(bool, Option<String>)>, vote: bool| { std::thread::spawn(move || { let _ = tx.send((vote, osu_get(&url).map(|b| String::from_utf8_lossy(&b).into_owned()))); }); };
+    if let Some(url) = net.as_ref().and_then(|n| n.rate.clone()) { fetch(url, rate_tx.clone(), false) }
     let act = loop {
         win.update();
         // closing the window leaves to song select (Rank case), whatever the screen was leaving to
@@ -4846,9 +4912,42 @@ fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, mut rk
                 None => { ctx.notice.borrow_mut().show("Replay data is not available for this play!", 2000.0, now, h as f32); rk.replay_unavailable(now) }
             }
         }
+        // the dialog's online side
+        if let Some(n) = &net {
+            for (vote, body) in rate_rx.try_iter() { if vote { rk.vote_reply(now, body.as_deref()) } else { rk.rating_reply(now, body.as_deref()) } }
+            let done = ctx.submission.borrow_mut().take_if(|s| s.0 == n.map);
+            if let Some((_, body)) = done { rk.submission_done(now, body.as_deref(), w as f32 / (h as f32 / 480.0)) }
+            for (file, img) in medal_rx.try_iter() { rk.medal_image(now, &file, img) }
+            for out in rk.take_online() {
+                use osm_render::ranking::OnlineOut as O;
+                match out {
+                    O::Vote(v) => if let Some(url) = &n.rate { fetch(format!("{url}&v={v}"), rate_tx.clone(), true) },
+                    O::OpenUrl(u) => open_url(&u),
+                    O::RefreshStats => { osm_render::bancho::update_me(|m| if let Some(m) = m { m.flash = now }); ctx.online.borrow().net.send(online::Cmd::RequestStats) }
+                    O::UserLog(t) => { let mut o = ctx.opts.borrow_mut(); ctx.chat.borrow_mut().user_log(&t, &mut o.cfg, now) }
+                    O::OnlineId(_) => {}
+                    O::Notify(t) => ctx.notes.borrow_mut().show(&t, [255, 0, 0], 5000.0, None, now, h as f32),
+                    O::Medal(name) => {
+                        // `Data/a/dynamic_sprite_<name>[@2x].png`, downloaded from the asset server when missing
+                        let file = format!("{name}{}.png", if ctx.skin().hires { "@2x" } else { "" });
+                        let path = ctx.inst.join("Data").join("a").join(format!("dynamic_sprite_{file}"));
+                        let url = format!("{}/medals/client/{file}", osm_render::bancho::web("assets"));
+                        let tx = medal_tx.clone();
+                        std::thread::spawn(move || {
+                            let bytes = std::fs::read(&path).ok().or_else(|| { let b = osu_get(&url)?; let _ = std::fs::create_dir_all(path.parent()?); std::fs::write(&path, &b).ok()?; Some(b) });
+                            let _ = tx.send((name, bytes.and_then(|b| osm_assets::decode_any(&b))));
+                        });
+                    }
+                    O::Sound(n) => play(n),
+                }
+            }
+            if let Some(t) = rk.online_tooltip() { ctx.tip.borrow_mut().set(Some(&t), now) }
+        }
         if ctx.faded() { break leaving.unwrap_or(Action::Back) }
         ctx.music_level(music);
         let mut cv = rk.draw(now, (w, h));
+        // a medal dialog (a pDialog): with Shaders, the bloom renderer's extra pass at 0.004 and the backdrop's alpha
+        if let Some(a) = rk.medal_bloom(now).filter(|_| ctx.opts.borrow().cfg.bool("Shaders", false)) { cv.cmds.push(osm_render::draw::Cmd::Bloom { mag: 0.004, alpha: a, redtint: 0.0, additive: false }) }
         let (mx, my) = win.get_mouse_pos();
         hist.push(Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } });
         hist.retain(|i| i.t >= now as i32 - 700);

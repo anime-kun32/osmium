@@ -42,6 +42,8 @@ pub struct Play {
     pub ticks: i64,
     /// HP samples (song ms, HP 0..1), the replay frames, the random seed and the score frames (the ghost)
     pub hp: Vec<(f32, f32)>, pub frames: Vec<Frame>, pub seed: i32, pub ghosts: Vec<ScoreFrame>,
+    /// the server's id for it (0: none)
+    pub online_id: i64,
 }
 
 /// stable's play recorder: replay frames (`Player.UpdateReplay`: one on every 60 Hz tick of the game clock and on every update with
@@ -147,7 +149,7 @@ impl Play {
         Score { mode: self.mode, version: osm_assets::local::game_build(), beatmap_md5: self.map_md5.clone(), player: self.player.clone(), replay_md5: self.checksum(),
             n300: n(self.n300), n100: n(self.n100), n50: n(self.n50), geki: n(self.geki), katu: n(self.katu), miss: n(self.miss),
             score: self.score, max_combo: n(self.max_combo), perfect: self.perfect, mods: self.mods, timestamp_ticks: self.ticks,
-            replay_data: osm_db::compress_replay(&self.frames, self.seed), hp_graph: self.graph(), ..Default::default() }
+            replay_data: osm_db::compress_replay(&self.frames, self.seed), hp_graph: self.graph(), online_id: self.online_id, ..Default::default() }
     }
 }
 
@@ -211,7 +213,7 @@ mod tests {
         Play { mode: 0, map_md5: "abc".into(), player: "me".into(), n300: 10, n100: 1, n50: 0, geki: 2, katu: 1, miss: 0, score: 12345, max_combo: 20, perfect: false, mods: 8,
             grade: "A", ticks: UNIX_TICKS + 1_700_000_000 * 10_000_000, hp: vec![(0.0, 1.0), (500.0, 0.954), (3000.0, 0.5), (3100.0, 0.25)],
             frames: vec![Frame { time: 0, x: 1.0, y: 2.0, buttons: 0 }, Frame { time: 16, x: 3.5, y: 4.0, buttons: 5 }], seed: 7,
-            ghosts: vec![ScoreFrame { time: 5, score: 300, pass: true, ..Default::default() }] }
+            ghosts: vec![ScoreFrame { time: 5, score: 300, pass: true, ..Default::default() }], online_id: 0 }
     }
 
     #[test]

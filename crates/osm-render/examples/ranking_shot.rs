@@ -1,5 +1,7 @@
 // dev aid: the ranking screen, headless. usage: ranking_shot <install (unused: assets are built in)> <map.osu> <ms after open> <out.ppm> [w h] [miss every n-th press]
 // OSM_SCROLL=<notches>: wheel down that many notches at 500 ms
+// OSM_ONLINE=1: signed in and submitted: a rating answer at 300 ms, a bancho.py-shaped submission answer at 1000 ms with a medal (its
+// image at 1500 ms)
 // (a perfect play with every n-th key press dropped, default 7, so the counts / graph / grade are not all trivial)
 use osm_assets::{Resources, SkinLookup};
 use osm_render::ranking::{self, Ranking, Score};
@@ -24,11 +26,20 @@ fn main() {
     let bg = bm.background.as_ref().and_then(|f| std::fs::read(path.parent().unwrap().join(f)).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(std::sync::Arc::new);
     eprintln!("{} 300 {} 100 {} 50 {} miss, combo {} / perfect {}, grade {}", s.n300, s.n100, s.n50, s.miss, s.max_combo, s.perfect, s.grade());
     let loc: std::collections::HashMap<String, String> = osm_assets::loc::english().into_iter().map(|(k, v)| (k, v.replace("\\n", "\n"))).collect();
-    let mut rk = Ranking::new(s, &skin, &b, 0.0, false, true, bg, 0.5, ranking::DialogText { local_rank: 1, name: "", loc: &loc });
+    let mut rk = Ranking::new(s, &skin, &b, 0.0, false, true, bg, 0.5, ranking::DialogText { local_rank: 1, name: "", loc: &loc, online: std::env::var_os("OSM_ONLINE").map(|_| ranking::OnlineSetup {
+        logged_in: true, retrieval: true, done: None, favourite: Some(false), title: "Artist - Title [Diff]".into(), creator: "Mapper".into(),
+        title_full: "Artist - Title [Diff]".into(), mode: 0, own_mode: true, ranked: true }) });
+    let body = "beatmapId:1|beatmapSetId:2|beatmapPlaycount:120|beatmapPasscount:45|approvedDate:2021-03-04 00:00:00|\n|chartId:beatmap|chartUrl:https://x/s/2|chartName:Beatmap Ranking|rankBefore:12|rankAfter:3|rankedScoreBefore:900|rankedScoreAfter:1000|totalScoreBefore:900|totalScoreAfter:1000|maxComboBefore:40|maxComboAfter:50|accuracyBefore:97.1|accuracyAfter:98.5|ppBefore:10.2|ppAfter:12.3|onlineScoreId:77|\n|chartId:overall|chartUrl:https://x/u/1|chartName:Overall Ranking|rankBefore:10|rankAfter:8|rankedScoreBefore:100|rankedScoreAfter:1100|totalScoreBefore:100|totalScoreAfter:1100|maxComboBefore:40|maxComboAfter:50|accuracyBefore:90|accuracyAfter:91|ppBefore:5|ppAfter:17|achievements-new:osu-skill-pass-1+Rising Star+Can't go forward without the first steps.";
+    let online = std::env::var_os("OSM_ONLINE").is_some();
     let notches: f32 = std::env::var("OSM_SCROLL").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
     // frames up to `t` so the background darkness eases like on screen
     let mut now = 0.0;
-    while now < t { rk.update(now, (w as f32 / 2.0, h as f32 / 2.0), 0, if (now - 500.0).abs() < 8.0 { -notches } else { 0.0 }, &[], (w, h), false); rk.draw(now, (w, h)); now += 1000.0 / 60.0 }
+    while now < t {
+        if online && (now - 300.0).abs() < 8.0 { rk.rating_reply(now, Some("alreadyvoted\n7.53")) }
+        if online && (now - 1000.0).abs() < 8.0 { rk.submission_done(now, Some(body), w as f32 / (h as f32 / 480.0)) }
+        // the medal's image (any picture stands in)
+        if online && (now - 1500.0).abs() < 8.0 { rk.medal_image(now, "osu-skill-pass-1", b.iter().find_map(|r| r.image_any("ranking-S"))) }
+        rk.update(now, (w as f32 / 2.0, h as f32 / 2.0), 0, if (now - 500.0).abs() < 8.0 { -notches } else { 0.0 }, &[], (w, h), false); rk.draw(now, (w, h)); now += 1000.0 / 60.0 }
     let cv = rk.draw(t, (w, h));
     std::fs::write(&a[3], osm_render::to_ppm(&cv.raster(), w, h)).unwrap();
 }
