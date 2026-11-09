@@ -1562,9 +1562,12 @@ impl Chat {
             self.lay.push(Some(l));
         }
         self.content = self.lay.iter().flatten().map(|l| l.height).sum();
+        // stable's `UpdateClampingStart`: the top of the scroll range (the empty space above too few lines) follows the newest line
+        // only while scrolling up or once the view got there, so a new line's scroll down to it runs inside the range (moving the
+        // range at once put the view outside it, and its pull back added to the scroll: an overshoot)
         let clamp = (self.content - 131.0).min(0.0);
-        if clamp != self.clamp && self.scroll.pos != f32::MAX { self.scroll.pos -= clamp - self.clamp }
-        self.clamp = clamp;
+        if self.scroll.pos == f32::MAX { self.clamp = clamp }
+        else if clamp != self.clamp && (self.scroll.vel < 0.0 || self.clamp + self.scroll.pos >= clamp) { self.scroll.pos -= clamp - self.clamp; self.clamp = clamp }
         // new lines while at (or near) the bottom: follow them
         if self.content > before && before > 0.0 && self.scroll.pos != f32::MAX {
             let new_max = (self.content - 131.0).max(clamp);
@@ -2210,6 +2213,25 @@ mod tests {
     }
 
     fn msg(sender: &str, text: &str, target: &str, id: i32) -> Incoming { Incoming::Message(ChatMessage { sender: sender.into(), text: text.into(), target: target.into(), sender_id: id }) }
+
+    /// A sent line scrolls the view down to it and no further, also with fewer lines than fill the area (the range's top follows
+    /// only once the view got there).
+    #[test]
+    fn a_new_line_scrolls_to_it_without_overshooting() {
+        for n in [3, 10, 30] {
+            let (mut c, mut cfg) = chat();
+            for k in 0..n { c.incoming(msg("peppy", &format!("line {k}"), "#osu", 2), 0.0, 0.0); }
+            let i = input(Keys::default());
+            let mut t = 0.0;
+            for _ in 0..400 { t += 16.0; c.update(t, &i, &mut cfg); }
+            let a = c.active_name();
+            c.send_message("hello", &a, true, &mut cfg, t, true);
+            let mut peak = f32::MIN;
+            for _ in 0..200 { t += 16.0; c.update(t, &i, &mut cfg); peak = peak.max(c.clamp + c.scroll.pos) }
+            let bottom = c.content - 131.0;
+            assert!(peak <= bottom + 0.01 && c.clamp + c.scroll.pos > bottom - 0.01, "{n} lines: peak {peak}, bottom {bottom}");
+        }
+    }
 
     #[test]
     fn channels_join_and_messages_arrive() {
