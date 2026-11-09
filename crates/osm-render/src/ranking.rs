@@ -161,16 +161,13 @@ pub struct Ranking {
     scroll: crate::options::Scroll, last_t: f64,
     dialog: Option<RankDialog>,
     /// drag-scroll after a press nothing took
-    pan: Option<Pan>,
+    pan: Option<crate::options::DragPan>,
     /// scrollbar thumb: (shown, since, alpha then), hovered; mouse inside the window last update
     bar: (bool, f64, f32), bar_hov: bool, mouse_in: bool,
     /// Save replay checkbox press waiting for its release, virtual
     check_press: Option<(f32, f32)>,
 }
 
-/// A drag-scroll: mouse y at the press, scroll position it starts from, last mouse y, ms since the velocity last changed, started (moved),
-/// on the scrollbar thumb (else the content follows the mouse). A press that did not arm one never drags.
-struct Pan { y0: f32, from: f32, last: f32, idle: f32, on: bool, thumb: bool }
 
 /// Scroll view height (480 − the 60 top margin) and the content height with the dialog.
 const VIEW: f32 = 420.0;
@@ -318,37 +315,10 @@ impl Ranking {
         let dt = (now - self.last_t).clamp(0.0, 100.0) as f32;
         self.last_t = now;
         let left = buttons & 3 != 0;
-        // drag-scroll (runs on mouse moves while held): the content follows the mouse with half-strength overscroll
-        // (pos = clamp(t)·0.5 + t·0.5), the thumb maps its travel onto the range (clamped); velocity = smoothed mouse speed, weight 0.9^ms when
-        // reversing / speeding up else 0.95^ms, decay −max(0.5, 0.996 − 0.002/|v|); release: v ·= 0.95^max(0, ms idle − 66).
-        // shortcut: the velocity is sampled per frame (stable: per mouse-move event), as in the options panel
-        let panning = if let Some(p) = &mut self.pan {
-            let sc = &mut self.scroll;
-            if !left {
-                if p.on { sc.vel *= 0.95f32.powf((p.idle - 66.0).max(0.0)) }
-                self.pan = None;
-                false
-            } else {
-                if !p.on && m.1 != p.y0 { p.on = true; p.last = p.y0; p.idle = 0.0 }
-                if p.on {
-                    sc.decay = if sc.vel == 0.0 { 0.5 } else { -(0.996 - 0.002 / sc.vel.abs()).max(0.5) };
-                    p.idle += dt;
-                    // in mouse units in both modes, so after a thumb drag the content coasts against the drag (stable's quirk, kept)
-                    let v = if p.idle > 0.0 { (p.last - m.1) / p.idle } else { 0.0 };
-                    if v != 0.0 {
-                        let k = if v.signum() == -sc.vel.signum() || v.abs() > sc.vel.abs() { 0.9f32 } else { 0.95 }.powf(p.idle);
-                        sc.vel = sc.vel * k + (1.0 - k) * v;
-                        p.idle = 0.0;
-                    }
-                    p.last = m.1;
-                    sc.pos = if p.thumb { (p.from + (m.1 - p.y0) * (CONTENT - VIEW) / (VIEW - THUMB - 4.0)).clamp(0.0, sc.max) } else {
-                        let t = p.from + (p.y0 - m.1);
-                        t.clamp(0.0, sc.max) * 0.5 + t * 0.5
-                    };
-                }
-                p.on
-            }
-        } else { false };
+        // drag-scroll (`DragPan`)
+        let held = self.pan.as_mut().map(|p| p.update(&mut self.scroll, m.1, left, dt, (CONTENT - VIEW) / (VIEW - THUMB - 4.0)));
+        if held == Some(false) { self.pan = None }
+        let panning = self.pan.as_ref().is_some_and(|p| p.dragging());
         // the container's update doesn't move it while dragging (returns 0)
         if !panning { self.scroll.step(dt) }
         let sy = self.scroll.pos;
@@ -401,8 +371,7 @@ impl Ranking {
         // A free press over the container arms the drag; the thumb (hovered) chooses the thumb mode. The start compensates a
         // current overscroll.
         if press && left && !took && self.mouse_in && range > 0.0 {
-            let p = self.scroll.pos;
-            self.pan = Some(Pan { y0: m.1, from: if self.bar_hov { p } else { p + (p - p.clamp(0.0, range)) }, last: m.1, idle: 0.0, on: false, thumb: self.bar_hov });
+            self.pan = Some(crate::options::DragPan::new(m.1, &self.scroll, self.bar_hov));
         }
         if press {
             match hit {

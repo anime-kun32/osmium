@@ -71,7 +71,7 @@ pub struct BeatmapEntry {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct EntryAt { pub start: usize, pub end: usize, pub unplayed: usize, pub mania_scroll_speed: usize }
+pub struct EntryAt { pub start: usize, pub end: usize, pub unplayed: usize, pub mania_scroll_speed: usize, pub grades: usize }
 
 #[derive(Debug, Default)]
 pub struct OsuDb {
@@ -107,6 +107,7 @@ fn beatmap(r: &mut Reader, version: i32) -> R<BeatmapEntry> {
     e.drain_time = r.i32()?; e.total_time = r.i32()?; e.preview_time = r.i32()?;
     for _ in 0..r.i32()? { e.timing_points.push(TimingPoint { bpm: r.f64()?, offset: r.f64()?, inherited: !r.bool()? }); }
     e.beatmap_id = r.i32()?; e.set_id = r.i32()?; e.thread_id = r.i32()?;
+    e.at.grades = r.pos;
     for g in &mut e.grades { *g = r.u8()?; }
     e.local_offset = r.i16()?; e.stack_leniency = r.f32()?; e.mode = r.u8()?;
     e.source = r.string()?; e.tags = r.string()?; e.online_offset = r.i16()?; e.title_font = r.string()?;
@@ -127,9 +128,12 @@ pub fn parse_osu_db(b: &[u8]) -> R<OsuDb> {
     Ok(db)
 }
 
-/// The file `b` (parsed as `db`) with each entry's unplayed flag and mania scroll speed set to `keep`'s answer, or the entry left out
-/// on `None`; the folder count drops by `folders_removed`. Everything else stays byte for byte.
-pub fn patch_osu_db(b: &[u8], db: &OsuDb, mut keep: impl FnMut(&BeatmapEntry) -> Option<(bool, u8)>, folders_removed: i32) -> Vec<u8> {
+/// What `patch_osu_db` writes into an entry: its unplayed flag, mania scroll speed and grades (osu!, catch, taiko, mania).
+pub struct EntryPatch { pub unplayed: bool, pub mania_scroll_speed: u8, pub grades: [u8; 4] }
+
+/// The file `b` (parsed as `db`) with each entry's unplayed flag, mania scroll speed and grades set to `keep`'s answer, or the entry left
+/// out on `None`; the folder count drops by `folders_removed`. Everything else stays byte for byte.
+pub fn patch_osu_db(b: &[u8], db: &OsuDb, mut keep: impl FnMut(&BeatmapEntry) -> Option<EntryPatch>, folders_removed: i32) -> Vec<u8> {
     let Some(first) = db.beatmaps.first() else { return b.to_vec() };
     // header: version, folder count, unlock flag + date, player name, then the entry count right before the first entry
     let mut out = b[..first.at.start - 4].to_vec();
@@ -138,11 +142,12 @@ pub fn patch_osu_db(b: &[u8], db: &OsuDb, mut keep: impl FnMut(&BeatmapEntry) ->
     out.extend(0i32.to_le_bytes());
     let mut n = 0i32;
     for e in &db.beatmaps {
-        let Some((unplayed, speed)) = keep(e) else { continue };
+        let Some(p) = keep(e) else { continue };
         let s = out.len();
         out.extend(&b[e.at.start..e.at.end]);
-        out[s + e.at.unplayed - e.at.start] = unplayed as u8;
-        out[s + e.at.mania_scroll_speed - e.at.start] = speed;
+        out[s + e.at.unplayed - e.at.start] = p.unplayed as u8;
+        out[s + e.at.mania_scroll_speed - e.at.start] = p.mania_scroll_speed;
+        out[s + e.at.grades - e.at.start..][..4].copy_from_slice(&p.grades);
         n += 1;
     }
     out[count_at..count_at + 4].copy_from_slice(&n.to_le_bytes());
@@ -256,6 +261,56 @@ pub fn insert_score(db: &[u8], version: i32, s: &Score) -> R<Inserted> {
         }
     };
     Ok(Inserted::Added { db: out, rank, purged })
+}
+
+/// scores.db without one score of the map `md5` (stable's "Delete score": the one with this player, score, max combo and date), the
+/// rest byte for byte; `None` when it isn't there.
+pub fn remove_score(b: &[u8], md5: &str, s: &Score) -> R<Option<Vec<u8>>> {
+    let mut r = Reader::new(b);
+    r.i32()?;
+    for _ in 0..r.i32()? {
+        let key = r.string()?;
+        let count_at = r.pos;
+        let n = r.i32()?;
+        for _ in 0..n {
+            let st = r.pos;
+            let o = read_score(&mut r)?;
+            if key == md5 && o.player == s.player && o.score == s.score && o.max_combo == s.max_combo && o.timestamp_ticks == s.timestamp_ticks {
+                let mut out = [&b[..st], &b[r.pos..]].concat();
+                out[count_at..count_at + 4].copy_from_slice(&(n - 1).to_le_bytes());
+                return Ok(Some(out));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// A score frame (stable's `bScoreFrame`): the play's counts, score, combos and HP (254 = failed) at a time; a ghost file (.osg) keeps
+/// one per score change.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ScoreFrame {
+    pub time: i32, pub n300: u16, pub n100: u16, pub n50: u16, pub geki: u16, pub katu: u16, pub miss: u16,
+    pub score: i32, pub max_combo: u16, pub combo: u16, pub perfect: bool, pub hp: u8, pub pass: bool,
+}
+
+/// A ghost file: `version`, the frame count, each frame (time, id 0, counts, score, max combo, combo, perfect, HP or 254 when failed,
+/// tag 0, no ScoreV2 portions).
+pub fn write_ghosts(version: i32, frames: &[ScoreFrame]) -> Vec<u8> {
+    let mut b = version.to_le_bytes().to_vec();
+    b.extend((frames.len() as i32).to_le_bytes());
+    for f in frames {
+        b.extend(f.time.to_le_bytes());
+        b.push(0);
+        for v in [f.n300, f.n100, f.n50, f.geki, f.katu, f.miss] { b.extend(v.to_le_bytes()) }
+        b.extend(f.score.to_le_bytes());
+        b.extend(f.max_combo.to_le_bytes());
+        b.extend(f.combo.to_le_bytes());
+        b.push(f.perfect as u8);
+        b.push(if f.pass { f.hp } else { 254 });
+        b.push(0);
+        b.push(0);
+    }
+    b
 }
 
 /// stable's replay data: "dt|x|y|buttons," per frame (dt from the previous frame, x / y as .NET prints a float), then
@@ -504,6 +559,23 @@ mod tests {
         assert_eq!((rank, purged), (1, Some(0)));
         let maps = parse_scores(&db).unwrap().1;
         assert_eq!((maps[0].1.len(), maps[0].1.last().unwrap().score), (250, 1001));
+    }
+
+    #[test]
+    fn removes_one_score() {
+        let mut db = vec![];
+        for x in [sc(0, 500, 1), sc(0, 900, 2)] { if let Inserted::Added { db: d, .. } = insert_score(&db, 1, &x).unwrap() { db = d } }
+        let out = remove_score(&db, "md5", &sc(0, 900, 2)).unwrap().unwrap();
+        assert_eq!(parse_scores(&out).unwrap().1[0].1.iter().map(|x| x.score).collect::<Vec<_>>(), [500]);
+        assert_eq!(remove_score(&db, "md5", &sc(0, 900, 3)).unwrap(), None);
+    }
+
+    #[test]
+    fn ghost_layout() {
+        let g = write_ghosts(7, &[ScoreFrame { time: 10, n300: 1, score: 300, max_combo: 1, combo: 1, hp: 200, pass: true, ..Default::default() }, ScoreFrame { pass: false, hp: 50, ..Default::default() }]);
+        // version, count, then 4 + 1 + 12 + 4 + 2 + 2 + 1 + 1 + 1 + 1 = 29 bytes a frame
+        assert_eq!(g.len(), 8 + 2 * 29);
+        assert_eq!((g[8 + 26], g[8 + 29 + 26]), (200, 254));
     }
 
     #[test]

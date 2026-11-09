@@ -154,6 +154,47 @@ struct Item {
 /// Scroll container physics (elasticity 2): position, velocity (px/ms) and decay.
 pub(crate) struct Scroll { pub(crate) pos: f32, pub(crate) vel: f32, pub(crate) decay: f32, pub(crate) max: f32 }
 
+/// A `pScrollableArea` drag: mouse y at the press, scroll position it starts from, last mouse y, ms since the velocity last changed,
+/// started (moved), on the scrollbar thumb (else the content follows the mouse).
+pub(crate) struct DragPan { y0: f32, from: f32, last: f32, idle: f32, on: bool, thumb: bool }
+
+impl DragPan {
+    /// Armed by a press at mouse y `y` (`thumb`: on the scrollbar thumb); the start compensates a current overscroll.
+    pub(crate) fn new(y: f32, sc: &Scroll, thumb: bool) -> Self { let p = sc.pos; Self { y0: y, from: if thumb { p } else { p + (p - p.clamp(0.0, sc.max)) }, last: y, idle: 0.0, on: false, thumb } }
+
+    /// One update with the mouse at `y`, the button `held`, `dt` ms; `thumb_k`: content units per thumb unit. The content follows the
+    /// mouse with half-strength overscroll (pos = clamp(t)·0.5 + t·0.5), the thumb maps its travel onto the range (clamped); velocity =
+    /// smoothed mouse speed, weight 0.9^ms when reversing / speeding up else 0.95^ms, decay −max(0.5, 0.996 − 0.002/|v|); release:
+    /// v ·= 0.95^max(0, ms idle − 66). False once released (drop the pan). `dragging` reports whether it moves the content.
+    /// shortcut: the velocity is sampled per frame (stable: per mouse-move event)
+    pub(crate) fn update(&mut self, sc: &mut Scroll, y: f32, held: bool, dt: f32, thumb_k: f32) -> bool {
+        if !held {
+            if self.on { sc.vel *= 0.95f32.powf((self.idle - 66.0).max(0.0)) }
+            return false;
+        }
+        if !self.on && y != self.y0 { self.on = true; self.last = self.y0; self.idle = 0.0 }
+        if self.on {
+            sc.decay = if sc.vel == 0.0 { 0.5 } else { -(0.996 - 0.002 / sc.vel.abs()).max(0.5) };
+            self.idle += dt;
+            // in mouse units in both modes, so after a thumb drag the content coasts against the drag (stable's quirk, kept)
+            let v = if self.idle > 0.0 { (self.last - y) / self.idle } else { 0.0 };
+            if v != 0.0 {
+                let k = if v.signum() == -sc.vel.signum() || v.abs() > sc.vel.abs() { 0.9f32 } else { 0.95 }.powf(self.idle);
+                sc.vel = sc.vel * k + (1.0 - k) * v;
+                self.idle = 0.0;
+            }
+            self.last = y;
+            sc.pos = if self.thumb { (self.from + (y - self.y0) * thumb_k).clamp(0.0, sc.max) } else {
+                let t = self.from + (self.y0 - y);
+                t.clamp(0.0, sc.max) * 0.5 + t * 0.5
+            };
+        }
+        true
+    }
+    /// Moving the content (the area's own scrolling stops meanwhile).
+    pub(crate) fn dragging(&self) -> bool { self.on }
+}
+
 impl Scroll {
     pub(crate) fn target(&self) -> f32 { if self.decay < 0.0 { self.pos + (self.vel.signum() * 0.01 - self.vel) / (-self.decay).ln() } else if self.decay > 0.0 { self.pos + self.vel / self.decay * (self.vel / 2.0) * self.vel.signum() } else { self.pos } }
     pub(crate) fn go(&mut self, to: f32, decay: f32) {

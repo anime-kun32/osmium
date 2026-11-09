@@ -24,10 +24,10 @@ fn empty_dbs() {
 fn osu_db_patch_roundtrip() {
     let b = install("osu!.db");
     let db = osm_db::parse_osu_db(&b).unwrap();
-    assert_eq!(osm_db::patch_osu_db(&b, &db, |e| Some((e.unplayed, e.mania_scroll_speed)), 0), b);
+    assert_eq!(osm_db::patch_osu_db(&b, &db, |e| Some(osm_db::EntryPatch { unplayed: e.unplayed, mania_scroll_speed: e.mania_scroll_speed, grades: e.grades }), 0), b);
     let first = db.beatmaps[0].md5.clone();
-    let out = osm_db::patch_osu_db(&b, &db, |e| (e.md5 != first).then_some((false, 20)), 1);
+    let out = osm_db::patch_osu_db(&b, &db, |e| (e.md5 != first).then_some(osm_db::EntryPatch { unplayed: false, mania_scroll_speed: 20, grades: [3, 9, 9, 0] }), 1);
     let db2 = osm_db::parse_osu_db(&out).unwrap();
     assert_eq!((db2.beatmaps.len(), db2.folder_count), (78, db.folder_count - 1));
-    assert!(db2.beatmaps.iter().all(|e| !e.unplayed && e.mania_scroll_speed == 20));
+    assert!(db2.beatmaps.iter().all(|e| !e.unplayed && e.mania_scroll_speed == 20 && e.grades == [3, 9, 9, 0]));
 }

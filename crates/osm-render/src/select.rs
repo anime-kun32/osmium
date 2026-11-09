@@ -31,7 +31,7 @@ pub struct Diff {
     pub grade: u8, pub mode: i32,
     /// the mode the map plays in: its own, or the selected play mode for osu! maps (converts)
     pub app_mode: i32,
-    /// osu!.db's nomod stars, stars by mods and grades for each play mode
+    /// osu!.db's nomod stars, stars by mods for each play mode, and grades (osu!.db's order: `db_grade_slot`)
     pub stars_by: [Option<f64>; 4], pub mod_stars_by: [Vec<(i32, f64)>; 4], pub grades: [u8; 4],
     pub circles: usize, pub sliders: usize, pub spinners: usize, pub length_ms: f64,
     /// BPM (min, max, most common)
@@ -226,6 +226,9 @@ const MODE_FILES: [&str; 4] = ["osu", "taiko", "fruits", "mania"];
 /// the cfg's `LastPlayMode` values (enum names)
 pub const MODE_CFG: [&str; 4] = ["Osu", "Taiko", "CatchTheBeat", "OsuMania"];
 
+/// osu!.db keeps the grades as osu!, catch, taiko, mania: play mode `m`'s slot.
+pub fn db_grade_slot(m: i32) -> usize { [0, 2, 1, 3][m.clamp(0, 3) as usize] }
+
 impl Diff {
     /// stable's TitleAuto / ArtistAuto: the unicode metadata when ShowUnicode (`unicode`) is on and the map has it.
     pub fn title_auto(&self, unicode: bool) -> &str { if unicode && !self.title_unicode.is_empty() { &self.title_unicode } else { &self.title } }
@@ -247,7 +250,7 @@ impl Diff {
     pub fn set_play_mode(&mut self, m: i32) {
         self.app_mode = if self.mode != 0 { self.mode } else { m };
         let a = self.app_mode.clamp(0, 3) as usize;
-        (self.stars, self.mod_stars, self.grade) = (self.stars_by[a], self.mod_stars_by[a].clone(), self.grades[m.clamp(0, 3) as usize]);
+        (self.stars, self.mod_stars, self.grade) = (self.stars_by[a], self.mod_stars_by[a].clone(), self.grades[db_grade_slot(m)]);
     }
 }
 
@@ -411,6 +414,8 @@ pub enum Action { None, Play, Back, /// the selected set changed: start its prev
     User,
     /// a leaderboard row was clicked: show that score's ranking (`score`)
     Score(usize),
+    /// a leaderboard row was right-clicked: its score management dialog
+    ScoreMenu(usize),
     /// the mode menu picked another play mode (`play_mode`)
     ModeChanged }
 
@@ -442,6 +447,8 @@ impl Panel { fn at(x: f32, y: f32) -> Self { Panel { x, y, to: (x, y), born: f64
 fn tint_at((t0, from, to): (f64, f32, f32), now: f64) -> f32 { from + (to - from) * ((now - t0) / 300.0).clamp(0.0, 1.0) as f32 }
 
 const PINK: [f32; 3] = [235.0, 73.0, 153.0];
+/// The leaderboard's content x (virtual): the scroll container's −5 plus the 8 it keeps clear for its dragger on the left.
+const SCORE_X: f32 = 3.0;
 const ORANGE: [f32; 3] = [233.0, 104.0, 0.0];
 const BLUE: [f32; 3] = [0.0, 150.0, 236.0];
 const WHITE: [f32; 3] = [255.0; 3];
@@ -557,9 +564,11 @@ pub struct SongSelect {
     /// the leaderboard: the install (set by the caller; scores.db is read from it), the selected map's local scores in its play mode
     /// (best first), the list's scroll, the hovered row and since, the row pressed (rows click on release), the beat pulse's start
     /// (wall ms) and period
-    pub inst: PathBuf, scores: Vec<osm_db::Score>, score_scroll: crate::options::Scroll, score_hov: (Option<usize>, f64), score_press: Option<usize>, pulse: (f64, f64),
+    pub inst: PathBuf, scores: Vec<osm_db::Score>, score_scroll: crate::options::Scroll, score_hov: (Option<usize>, f64), score_press: Option<(usize, (f32, f32), bool)>, pulse: (f64, f64),
     /// each row's background alpha (0.3, hovered 0.6, eased 0.3 per 200 ms) and the last draw's time
     score_bg: Vec<f32>, score_drawn: f64,
+    /// the list's drag, its scrollbar thumb (shown, since, alpha then) and the thumb hovered; bordered texts (pText's border effect)
+    score_pan: Option<crate::options::DragPan>, score_bar: (bool, f64, f32), score_bar_hov: bool, bordered: HashMap<(Face, String, u32), Arc<Image>>,
     /// Random's roll, while it runs; the maps selected before each roll (last 20); Shift held (set by
     /// the caller). The carousel's "menuclick"s (hover, keyboard cursor, roll) are stable's UI sound call: the caller plays them through
     /// its shared gate (dropped within 50 ms of the last UI sound, or while the window is inactive)
@@ -656,7 +665,7 @@ impl SongSelect {
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, inst: PathBuf::new(), scores: vec![], score_scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
-            score_hov: (None, f64::MIN), score_press: None, pulse: (f64::NAN, 1050.0), score_bg: vec![], score_drawn: f64::NAN, roll: None, history: vec![], shift: false, hover_ix: None,
+            score_hov: (None, f64::MIN), score_press: None, pulse: (f64::NAN, 1050.0), score_bg: vec![], score_drawn: f64::NAN, score_pan: None, score_bar: (false, f64::MIN, 0.0), score_bar_hov: false, bordered: HashMap::new(), roll: None, history: vec![], shift: false, hover_ix: None,
             // the user panel sits right of the options button (x after the buttons + 96, y 429). The panel was built by the
             // title screen, and moving it puts `user-bg` (not the (−4, −4)-offset origin) at the new spot, so
             // everything sits 4 units right/down of a fresh panel: the box reaches the bottom edge
@@ -1366,7 +1375,9 @@ impl SongSelect {
         // (each load forces Local Ranking offline)
         if self.roll.is_none() && (self.sel != self.lb_for || self.lb_at.is_nan()) { (self.lb_for, self.lb_at, self.rank) = (self.sel, now, "Local".into()); self.load_scores(now) }
         if self.roll.is_some() { self.scores.clear() }
-        self.score_input(now, m, pressed, released, wheel, taken, &mut sounds, &mut action);
+        self.score_input(now, dt as f32, m, buttons, pressed, released, wheel, taken, &mut sounds, &mut action);
+        // a press on a score row or the list's thumb is the list's, not the carousel's
+        chrome |= self.score_hov.0.is_some() || self.score_bar_hov || self.score_pan.is_some();
         if pressed & 3 != 0 && !took {
             if back_click { action = Action::Back }
             // (the cookie takes no input while rolling)
@@ -2020,6 +2031,23 @@ impl SongSelect {
     /// a supporter-only ranking row: no hover effect (400)
     fn drop_off(&self, j: usize, k: usize) -> bool { j == 2 && RANKS[k].2 }
 
+    /// pText's border effect (`TextBorder`): the text over itself in (20,20,20) α160 offset by a pixel each way; white.
+    #[allow(clippy::too_many_arguments)]
+    fn text_bordered(&mut self, cv: &mut Canvas, s: &str, size: f32, bold: bool, x: f32, y: f32, (ax, ay): (f32, f32), alpha: f32) {
+        if s.is_empty() || alpha <= 0.0 { return }
+        let h = cv.h as f32;
+        let face = Self::face(bold, size, h);
+        let px = size * h / 768.0 * 4.0 / 3.0;
+        let key = (face, s.to_string(), (px * 4.0) as u32);
+        let img = match self.bordered.get(&key) {
+            Some(i) => i.clone(),
+            None => { let Some(t) = self.text_img(face, s, px) else { return }; let b = Arc::new(crate::notice::bordered(&t)); self.bordered.insert(key, b.clone()); b }
+        };
+        let (iw, ih, r) = (img.w as f32, img.h as f32, h / 480.0);
+        // the border adds a pixel on each side
+        cv.cmds.push(Cmd::Sprite { img, cx: (x * r - (iw - 2.0) * ax - 1.0).round() + iw / 2.0, cy: (y * r - (ih - 2.0) * ay - 1.0).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha, additive: false });
+    }
+
     /// The leaderboard's area (virtual): the scroll container at (−5, 92), 290 × 267.
     fn over_scores(m: (f32, f32)) -> bool { m.0 >= -5.0 && m.0 < 285.0 && m.1 >= 92.0 && m.1 < 359.0 }
 
@@ -2048,26 +2076,66 @@ impl SongSelect {
     /// The score row k's top in content units, its entry delay (stable's `num2`).
     fn row_t0(&self, k: usize) -> f64 { self.lb_at + (k as f64 * 50.0).min(2500.0) }
 
-    /// Hover (rank number, "click-short"), click (on release: "menuhit" and `Action::Score`), and the wheel over the list.
+    /// The list's content height and scrollbar thumb: (content, thumb height, thumb top) in virtual units. stable's dragger: 6 wide at
+    /// x −3, max(14, view / content · view − 4) high, from y 94 down the view as the list scrolls.
+    fn score_thumb(&self) -> (f32, f32, f32) {
+        let content = self.scores.len() as f32 * 33.0;
+        let th = (267.0 / content.max(1.0) * 267.0 - 4.0).max(14.0);
+        let range = self.score_scroll.max;
+        (content, th, 94.0 + if range > 0.0 { self.score_scroll.pos / range * (267.0 - th - 4.0) } else { 0.0 })
+    }
+
+    /// The list's input (stable's scroll container, rows needing a press on them to drag): the wheel over it scrolls 100 per notch;
+    /// a press on a row arms a content drag, one on the scrollbar thumb a thumb drag; hover (rank number, "click-short"); a release
+    /// within 10 units of its press on the same row clicks it ("menuhit"; left: `Action::Score`, right: `Action::ScoreMenu`).
     #[allow(clippy::too_many_arguments)]
-    fn score_input(&mut self, now: f64, m: (f32, f32), pressed: i32, released: i32, wheel: f32, taken: bool, sounds: &mut Vec<&'static str>, action: &mut Action) {
-        if Self::over_scores(m) && wheel != 0.0 && !taken {
-            let to = (self.score_scroll.target() - 100.0 * wheel).clamp(0.0, self.score_scroll.max);
-            self.score_scroll.go(to, 0.0);
+    fn score_input(&mut self, now: f64, dt: f32, m: (f32, f32), buttons: i32, pressed: i32, released: i32, wheel: f32, taken: bool, sounds: &mut Vec<&'static str>, action: &mut Action) {
+        let inside = Self::over_scores(m);
+        let (content, th, ty) = self.score_thumb();
+        let range = self.score_scroll.max;
+        // dragging
+        let held = self.score_pan.as_mut().map(|p| p.update(&mut self.score_scroll, m.1, buttons & 1 != 0, dt, (content - 267.0) / (267.0 - th - 4.0)));
+        if held == Some(false) { self.score_pan = None }
+        let panning = self.score_pan.as_ref().is_some_and(|p| p.dragging());
+        if !panning { self.score_scroll.step(dt) }
+        // the thumb: shown (fade 50) with more scores than fit while the mouse is over the list or it scrolls; YellowGreen hovered
+        let show = range > 0.0 && (inside || self.score_scroll.vel.abs() > 0.01 || panning);
+        if show != self.score_bar.0 { self.score_bar = (show, now, self.score_bar_alpha(now)) }
+        self.score_bar_hov = show && inside && m.0 >= -3.0 && m.0 < 3.0 && m.1 >= ty && m.1 < ty + th;
+        // the wheel (not while a press is held on something)
+        if inside && wheel != 0.0 && !taken && self.score_press.is_none() {
+            let sc = &mut self.score_scroll;
+            if sc.vel * wheel > 0.0 { sc.vel = 0.0 }
+            let to = sc.target() - 100.0 * wheel;
+            sc.go(to, 0.0);
         }
-        // the row's background (menu-button-background, CentreLeft at (0, 15 + 33k) × 0.55: 240 × 35 virtual); later rows on top
+        // rows: the background (menu-button-background, CentreLeft at (8, 15 + 33k) × 0.55: 240 × 35 virtual, the container's 8 of
+        // dragger padding included); later rows on top
         let (bw, bh) = (self.tex.panel.img.w as f32 / self.tex.panel.scale as f32 * 0.625 * 0.55, self.tex.panel.img.h as f32 / self.tex.panel.scale as f32 * 0.625 * 0.55);
         let sy = self.score_scroll.pos;
-        let hov = if Self::over_scores(m) && !self.leaving { (0..self.scores.len()).rev().find(|&k| {
+        let hov = if inside && !self.leaving && !self.score_bar_hov { (0..self.scores.len()).rev().find(|&k| {
             let cy = 92.0 + 4.0 + 33.0 * k as f32 + 15.0 - sy;
-            now >= self.row_t0(k) && m.0 >= -5.0 && m.0 < -5.0 + bw && (m.1 - cy).abs() < bh / 2.0
+            now >= self.row_t0(k) && m.0 >= SCORE_X && m.0 < SCORE_X + bw && (m.1 - cy).abs() < bh / 2.0
         }) } else { None };
         if hov != self.score_hov.0 { if hov.is_some() { sounds.push("click-short") } self.score_hov = (hov, now) }
-        if pressed & 3 != 0 { self.score_press = hov.map(|k| (k, pressed & 2 != 0)).map(|(k, _)| k) }
+        if pressed & 3 != 0 && !taken {
+            self.score_press = hov.map(|k| (k, m, pressed & 1 == 0));
+            if pressed & 1 != 0 && (self.score_bar_hov || hov.is_some()) { self.score_pan = Some(crate::options::DragPan::new(m.1, &self.score_scroll, self.score_bar_hov)) }
+        }
         if released & 3 != 0 {
-            if let (Some(k), Some(h)) = (self.score_press.take(), hov) { if k == h && released & 1 != 0 { sounds.push("menuhit"); *action = Action::Score(k) } }
+            if let Some((k, p0, right)) = self.score_press.take() {
+                if hov == Some(k) && (m.0 - p0.0).hypot(m.1 - p0.1) < 10.0 && (released & 2 != 0) == right {
+                    sounds.push("menuhit");
+                    *action = if right { Action::ScoreMenu(k) } else { Action::Score(k) };
+                }
+            }
         }
     }
+
+    fn score_bar_alpha(&self, now: f64) -> f32 { let (on, t, from) = self.score_bar; from + (if on { 1.0 } else { 0.0 } - from) * ((now - t) / 50.0).clamp(0.0, 1.0) as f32 }
+
+    /// The scores again (stable's `ShowScores` after a deletion).
+    pub fn reload_scores(&mut self, now: f64) { self.lb_at = now; self.load_scores(now) }
 
     /// The score shown in leaderboard row `k`.
     pub fn score(&self, k: usize) -> Option<&osm_db::Score> { self.scores.get(k) }
@@ -2101,7 +2169,6 @@ impl SongSelect {
         let from = cv.cmds.len();
         let dt = if self.score_drawn.is_nan() { 0.0 } else { (now - self.score_drawn).clamp(0.0, 100.0) as f32 };
         self.score_drawn = now;
-        self.score_scroll.step(dt);
         let sy = self.score_scroll.pos;
         let map_mode = self.selected().map_or(0, |d| d.mode);
         let unix_now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
@@ -2113,7 +2180,7 @@ impl SongSelect {
             let t0 = self.row_t0(k);
             if now < t0 { continue }
             let fade = ((now - t0) / 200.0).clamp(0.0, 1.0) as f32 * alpha;
-            let x = -5.0 - 200.0 * (1.0 - out_back(((now - t0) / 400.0) as f32));
+            let x = SCORE_X - 200.0 * (1.0 - out_back(((now - t0) / 400.0) as f32));
             let sc = self.scores[k].clone();
             let rs = crate::ranking::Score::from_saved(&sc);
             // background: fade 0 → 0.3 (hover 0.6 over 200), colour alpha 120 multiplies; the beat pulse black → (100,100,100)
@@ -2135,16 +2202,22 @@ impl SongSelect {
             let lead = self.scores.get(k + 1).map_or(0, |n| sc.score - n.score);
             let right = [crate::modselect::format_mods(sc.mods, map_mode, true), format!("{:.2}%", rs.accuracy() * 100.0), if lead > 0 { format!("+{}", crate::bancho::grouped(lead as i64)) } else { "-".into() }];
             let lh = 10.0 * 1.15;
-            for (i, t) in right.iter().enumerate() { self.text(cv, t, 10.0, false, x + 236.0, y + lh * i as f32, (1.0, 0.0), WHITE, fade) }
+            for (i, t) in right.iter().enumerate() { self.text_bordered(cv, t, 10.0, false, x + 236.0, y + lh * i as f32, (1.0, 0.0), fade) }
             let hours = (unix_now - (sc.timestamp_ticks - 621_355_968_000_000_000) as f64 / 1e7) / 3600.0;
             if hours < 96.0 {
                 self.text_in(cv, Face::Awesome, "\u{f01b}", 18.0, x + 248.0, y + 15.0, (0.5, 0.5), WHITE, fade);
                 let age = if hours > 47.0 { format!("{}d", (hours / 24.0) as i32) } else if hours >= 1.0 { format!("{}h", hours as i32) } else if hours > 1.0 / 60.0 { format!("{}m", (hours * 60.0) as i32) } else { format!("{}s", (hours * 3600.0) as i32) };
-                self.text(cv, &age, 10.0, false, x + 258.0, y + 15.0, (0.0, 0.5), WHITE, fade);
+                self.text_bordered(cv, &age, 10.0, false, x + 258.0, y + 15.0, (0.0, 0.5), fade);
             }
             // the rank number, only while hovered (FadeIn / FadeOut 100)
             let ra = if hovered { ((now - self.score_hov.1) / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
-            self.text(cv, &(k + 1).to_string(), 18.0, true, -5.0 + 18.0, y + 15.0, (0.5, 0.5), WHITE, ra * alpha);
+            self.text_bordered(cv, &(k + 1).to_string(), 18.0, true, SCORE_X + 18.0, y + 15.0, (0.5, 0.5), ra * alpha);
+        }
+        // the scrollbar thumb (depth 1.1, over the rows)
+        let ba = self.score_bar_alpha(now) * alpha;
+        if ba > 0.0 && self.score_scroll.max > 0.0 {
+            let (_, th, ty) = self.score_thumb();
+            cv.rect(-3.0 * r, ty * r, 3.0 * r, (ty + th) * r, if self.score_bar_hov { [154.0, 205.0, 50.0] } else { WHITE }, ba, false);
         }
         crate::keybinds::clip_y(&mut cv.cmds[from..], 92.0 * r, 359.0 * r);
     }
@@ -2759,6 +2832,12 @@ mod tests {
         assert!(s.score_hov.0 == Some(0) && s.score_tooltip().is_some());
         step(&mut s, at, 1);
         assert_eq!(step(&mut s, at, 0).1, Action::Score(0));
+        // right-click: the score's management dialog; a press dragged off by 10 or more clicks nothing
+        step(&mut s, at, 2);
+        assert_eq!(step(&mut s, at, 0).1, Action::ScoreMenu(0));
+        step(&mut s, at, 1);
+        step(&mut s, (at.0, at.1 + 20.0), 1);
+        assert_eq!(step(&mut s, (at.0, at.1 + 20.0), 0).1, Action::None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,6 +1,6 @@
 //! Local scores (stable's `ScoreManager`): a passed play goes into scores.db with its replay in `Data/r/<map md5>-<date>.osr`, and
 //! can be exported to `Replays/`.
-use osm_db::{Frame, Inserted, Score};
+use osm_db::{Frame, Inserted, Score, ScoreFrame};
 use std::path::{Path, PathBuf};
 
 /// .NET ticks (100 ns since 0001-01-01) of the Unix epoch, and of the Windows file time epoch (1601-01-01).
@@ -40,8 +40,68 @@ pub struct Play {
     pub grade: &'static str,
     /// the play's end (UTC ticks)
     pub ticks: i64,
-    /// HP samples (song ms, HP 0..1), the replay frames and the random seed
-    pub hp: Vec<(f32, f32)>, pub frames: Vec<Frame>, pub seed: i32,
+    /// HP samples (song ms, HP 0..1), the replay frames, the random seed and the score frames (the ghost)
+    pub hp: Vec<(f32, f32)>, pub frames: Vec<Frame>, pub seed: i32, pub ghosts: Vec<ScoreFrame>,
+}
+
+/// stable's play recorder: replay frames (`Player.UpdateReplay`: one on every 60 Hz tick of the game clock and on every update with
+/// new buttons, a combo change or a score change) and score frames (`OnScoreChanged`: one per update whose score, miss count or
+/// failed state changed, later than the last).
+#[derive(Default)]
+pub struct Recorder { pub frames: Vec<Frame>, pub ghosts: Vec<ScoreFrame>,
+    /// the last 60 Hz tick (wall ms), buttons and combo of the last update, (score, misses, failed) last update, the best combo
+    sixty: Option<f64>, buttons: i32, combo: i32, state: (i32, i32, bool), max_combo: i32 }
+
+impl Recorder {
+    /// One update at wall time `wall` and audio time `t`: the frame's position (osu!) or (key value, scroll speed) (mania) and
+    /// buttons, the latest judgement and whether the play failed.
+    pub fn update(&mut self, wall: f64, t: i32, (x, y): (f32, f32), buttons: i32, last: Option<&osm_beatmap::judge::Event>, failed: bool) {
+        // after the fail nothing more is recorded
+        if self.state.2 { return }
+        // GameBase's 60 Hz flag: a tick 16.67 ms after the last (kept on the grid unless the game stalled over 500 ms)
+        let sixty = match self.sixty {
+            None => { self.sixty = Some(wall); true }
+            Some(s) if wall - s >= 1000.0 / 60.0 => { let len = wall - s; self.sixty = Some(if len > 500.0 { wall - 1000.0 / 60.0 } else { wall - (len - 1000.0 / 60.0) }); true }
+            Some(_) => false,
+        };
+        let (score, combo, miss) = last.map_or((0, 0, 0), |e| (e.score, e.combo, e.miss));
+        self.max_combo = self.max_combo.max(combo);
+        let changed = (score, miss, failed) != self.state;
+        if changed {
+            self.state = (score, miss, failed);
+            if self.ghosts.last().is_none_or(|g| t > g.time) {
+                let n = |v: i32| v.clamp(0, u16::MAX as i32) as u16;
+                self.ghosts.push(last.map_or(ScoreFrame { time: t, pass: !failed, ..Default::default() }, |e| ScoreFrame { time: t, n300: n(e.n300), n100: n(e.n100), n50: n(e.n50),
+                    geki: n(e.geki), katu: n(e.katu), miss: n(e.miss), score: e.score, max_combo: n(self.max_combo), combo: n(e.combo), perfect: false, hp: e.hp.clamp(0.0, 255.0) as u8, pass: !failed }));
+            }
+        }
+        if failed { return }
+        let important = changed || buttons != self.buttons || combo != self.combo;
+        (self.buttons, self.combo) = (buttons, combo);
+        if sixty || important { self.frames.push(Frame { time: t, x, y, buttons }) }
+    }
+
+    /// The failing frame (osu!): no buttons, 5 ms on.
+    pub fn fail(&mut self, t: i32, (x, y): (f32, f32)) { self.frames.push(Frame { time: t + 5, x, y, buttons: 0 }) }
+
+    /// The replay as saved: stable's two leading frames at (256, −500) (time 0 and the skip point − 1, or −1 without a skip), then
+    /// the recorded ones.
+    pub fn replay(&self, skip_boundary: i32) -> Vec<Frame> {
+        [Frame { time: 0, x: 256.0, y: -500.0, buttons: 0 }, Frame { time: skip_boundary - 1, x: 256.0, y: -500.0, buttons: 0 }].into_iter().chain(self.frames.iter().cloned()).collect()
+    }
+}
+
+/// A mania frame's x: one bit per held column (`InputManager.ManiaKeyValue`); with the special column on the right each column takes
+/// its right neighbour's bit and the last one bit 0.
+pub fn mania_key_value(keys: i32, columns: usize, special_right: bool) -> i32 {
+    if !special_right { return keys }
+    (0..columns).filter(|&c| keys & 1 << c != 0).fold(0, |v, c| v | if c + 1 == columns { 1 } else { 1 << (c + 1) })
+}
+
+/// `mania_key_value` undone: the held columns of a frame's x.
+pub fn mania_keys(value: i32, columns: usize, special_right: bool) -> i32 {
+    if !special_right { return value }
+    (0..columns).filter(|&c| value & if c + 1 == columns { 1 } else { 1 << (c + 1) } != 0).fold(0, |v, c| v | 1 << c)
 }
 
 impl Play {
@@ -94,6 +154,8 @@ pub fn save_local(inst: &Path, play: &Play) -> std::io::Result<Option<i32>> {
     if let Some(dir) = rp.parent() { std::fs::create_dir_all(dir)? }
     std::fs::write(&rp, osm_db::write_score(&score))?;
     // the score pushed out takes its replay (and ghost) along
+    // the ghost (score frames) next to it
+    if !play.ghosts.is_empty() { std::fs::write(rp.with_extension("osg"), osm_db::write_ghosts(osm_assets::local::game_build(), &play.ghosts))? }
     if let Some(t) = purged { let p = replay_path(inst, &play.map_md5, t); let _ = std::fs::remove_file(&p); let _ = std::fs::remove_file(p.with_extension("osg")); }
     let tmp = db_path.with_extension("db.tmp");
     std::fs::write(&tmp, db)?;
@@ -133,7 +195,27 @@ mod tests {
     fn play() -> Play {
         Play { mode: 0, map_md5: "abc".into(), player: "me".into(), n300: 10, n100: 1, n50: 0, geki: 2, katu: 1, miss: 0, score: 12345, max_combo: 20, perfect: false, mods: 8,
             grade: "A", ticks: UNIX_TICKS + 1_700_000_000 * 10_000_000, hp: vec![(0.0, 1.0), (500.0, 0.954), (3000.0, 0.5), (3100.0, 0.25)],
-            frames: vec![Frame { time: 0, x: 1.0, y: 2.0, buttons: 0 }, Frame { time: 16, x: 3.5, y: 4.0, buttons: 5 }], seed: 7 }
+            frames: vec![Frame { time: 0, x: 1.0, y: 2.0, buttons: 0 }, Frame { time: 16, x: 3.5, y: 4.0, buttons: 5 }], seed: 7,
+            ghosts: vec![ScoreFrame { time: 5, score: 300, pass: true, ..Default::default() }] }
+    }
+
+    #[test]
+    fn recorder_like_stable() {
+        let ev = |score, combo| osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: 0, pos: (0.0, 0.0), score, combo, hp: 180.0, n300: 1, n100: 0, n50: 0, miss: 0, geki: 0, katu: 0, update: 0 };
+        let mut r = Recorder::default();
+        // updates 4 ms apart: a frame on the first and then every 60 Hz tick
+        for i in 0..10 { r.update(i as f64 * 4.0, i * 4, (1.0, 2.0), 0, None, false) }
+        assert_eq!(r.frames.iter().map(|f| f.time).collect::<Vec<_>>(), [0, 20, 36]);
+        // a press and a hit (score + combo) each add a frame; the hit a score frame
+        r.update(41.0, 41, (1.0, 2.0), 5, None, false);
+        let e = ev(300, 1);
+        r.update(43.0, 43, (1.0, 2.0), 5, Some(&e), false);
+        assert_eq!(r.frames.iter().rev().take(2).map(|f| f.time).collect::<Vec<_>>(), [43, 41]);
+        assert_eq!((r.ghosts.len(), r.ghosts[0].hp, r.ghosts[0].max_combo), (1, 180, 1));
+        assert_eq!(r.replay(1000)[..2].iter().map(|f| f.time).collect::<Vec<_>>(), [0, 999]);
+        // special style right: column c → bit c + 1, the last → bit 0
+        assert_eq!(mania_key_value(0b1001, 4, true), 0b0011);
+        assert_eq!(mania_keys(0b0011, 4, true), 0b1001);
     }
 
     #[test]
@@ -158,6 +240,7 @@ mod tests {
         // the db keeps no replay; the .osr has it and the graph
         assert!(maps[0].1[1].replay_data.is_empty() && maps[0].1[1].hp_graph.is_empty());
         let r = osm_db::parse_osr(&std::fs::read(replay_path(&dir, "abc", p.ticks)).unwrap()).unwrap();
+        assert!(replay_path(&dir, "abc", p.ticks).with_extension("osg").exists());
         assert_eq!((r.seed, r.frames.len(), r.score.score, r.score.hp_graph.as_str()), (7, 2, 12345, "0|1,3000|0.5,3100|0.25,"));
         let a = export(&dir, &p, "A - B [C]").unwrap();
         let b = export(&dir, &p, "A - B [C]").unwrap();
