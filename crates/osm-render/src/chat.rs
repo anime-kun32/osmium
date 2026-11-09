@@ -1770,7 +1770,9 @@ impl Chat {
         let first = (((self.users_scroll.pos - 200.0) / 52.0) * cols as f32).max(0.0) as usize;
         let last = ((((self.users_scroll.pos + 400.0) / 52.0) * cols as f32) as usize).min(self.filtered.len());
         for (n, id) in self.filtered.clone().iter().enumerate() {
-            let p = ((n % cols) as f32 * 205.0, (n / cols) as f32 * 52.0);
+            // + 4: stable re-places a new panel right after building it, measuring from its background (built at -4, -4), so every
+            // panel sits 4 right of and 4 below its slot
+            let p = ((n % cols) as f32 * 205.0 + 4.0, (n / cols) as f32 * 52.0 + 4.0);
             let Some(u) = self.users.get_mut(id) else { continue };
             if !u.placed { u.pos = Mover::new(p); u.placed = true } else { u.pos.set(p, if n >= first && n < last { 500.0 } else { 0.0 }, 26, now) }
             let bg = u.status_colour();
@@ -1791,9 +1793,11 @@ impl Chat {
         if let Some(v) = picked { cfg.set("UserFilter", ["All", "Friends", "Country", "Near"][v as usize].into()); self.resort_at = 0.0; self.resort_every = 0.0 }
         if took { return }
         // sort tabs
+        // the tabs overlap: the mouse is over the front one (the current tab, else the leftmost)
+        let over = |t: usize| { let x = 50.0 + 74.0 * t as f32; m.0 >= x - 43.75 && m.0 < x + 45.6 && m.1 >= 52.0 - 7.5 && m.1 < 52.0 + 7.5 };
+        let front = (0..5).find(|&t| SORT_TABS[t] == self.sort && over(t)).or_else(|| (0..5).find(|&t| over(t)));
         for t in 0..5 {
-            let (x, y) = (50.0 + 74.0 * t as f32, 52.0);
-            let on = m.0 >= x - 43.75 && m.0 < x + 45.6 && m.1 >= y - 7.5 && m.1 < y + 7.5;
+            let on = front == Some(t);
             if on != self.sort_hov[t].0 { self.sort_hov[t] = (on, now); if on && SORT_TABS[t] != self.sort { f.sounds.push("click-short") } }
             if on && press && SORT_TABS[t] != self.sort {
                 f.sounds.push("click-short-confirm");
@@ -2101,7 +2105,10 @@ impl Chat {
     fn draw_users_controls(&mut self, cv: &mut Canvas, now: f64, a: f32) {
         // sort tabs (Crimson; the current one white)
         if let Some(t) = self.tex.tab.clone() {
-            for i in (0..5).rev() {
+            // back to front: the last tab first, the current one on top
+            let mut order: Vec<usize> = (0..5).rev().collect();
+            order.sort_by_key(|&i| SORT_TABS[i] == self.sort);
+            for i in order {
                 let (x, y) = (50.0 + 74.0 * i as f32, 52.0);
                 let cur = SORT_TABS[i] == self.sort;
                 let p = ((now - self.sort_hov[i].1) / 80.0).clamp(0.0, 1.0) as f32;
@@ -2157,14 +2164,16 @@ impl Chat {
             let st_a = if !u.hov.0 && u.hov.1 > u.status_at && now - u.hov.1 < 100.0 { 1.0 - ((now - u.hov.1) / 100.0) as f32 } else { st_a };
             let rank = u.rank();
             let mode = (u.stats.as_ref().is_some_and(|s| s.ranked_score > 0 || matches!(s.status.action, 2 | 12 | 8))).then(|| u.mode().min(3) as usize);
-            if let Some(b) = self.tex.user_bg.clone() { sprite_tl(cv, &b, (px - 4.0 * k, py - 4.0 * k), k, bg, 200.0 / 255.0 * a) }
+            // the background is built at alpha 200 but the re-placing after it is built makes it opaque; the mode icon's alpha 70 counts
+            // twice (its colour's and its own)
+            if let Some(b) = self.tex.user_bg.clone() { sprite_tl(cv, &b, (px - 4.0 * k, py - 4.0 * k), k, bg, a) }
             if let Some(b) = self.tex.user_border.clone() { sprite_tl(cv, &b, (px - 4.0 * k, py - 4.0 * k), k, border, a) }
             if let Some(av) = av {
                 let s = 74.0 / av.w.max(av.h).max(1) as f32 * 0.625 * k;
                 let (w, h) = (av.w as f32 * s, av.h as f32 * s);
                 cv.cmds.push(Cmd::Sprite { img: av, cx: (px + 23.0 * k) * r, cy: (py + 23.0 * k) * r, w: w * r, h: h * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
             }
-            if let Some(m) = mode.and_then(|m| self.tex.modes[m].clone()) { sprite_tl(cv, &m, (px + 176.0 * k, py), k, WHITE, 70.0 / 255.0 * a) }
+            if let Some(m) = mode.and_then(|m| self.tex.modes[m].clone()) { sprite_tl(cv, &m, (px + 176.0 * k, py), k, WHITE, (70.0f32 / 255.0).powi(2) * a) }
             if rank != 0 {
                 let (c, ra) = bancho::rank_colour(rank);
                 self.text(cv, &format!("#{rank}"), 36.0 * k, 0, false, (px + 204.0 * k, py + 14.0 * k), (1.0, 0.0), c, ra as f32 / 255.0 * a, None);
