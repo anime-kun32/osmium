@@ -568,6 +568,9 @@ impl Menu {
         Some(((w / 2) as f32, (h / 2) as f32 + (60.0 * h as f32 / 480.0).trunc()))
     }
 
+    /// Input is handled: the intro's cover has lifted (stable turns `InputManager.HandleInput` on there), or there was no intro.
+    pub fn handles_input(&self, now: f64) -> bool { !self.intro_held && self.intro.is_none_or(|t| now >= t + COVER_OFF) }
+
     /// The welcome sequence (the intro, from its hold to the end of its fade-in) is over, or there was none.
     pub fn welcome_done(&self, now: f64) -> bool { !self.intro_held && self.intro.is_none_or(|t| now >= t + INTRO_END) }
 

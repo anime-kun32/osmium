@@ -123,7 +123,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     watch_replay: RefCell<Option<(Vec<Input>, i32, i32, String, i32)>>, /// the watched replay's player (the next play's marquee and status)
     watch_player: RefCell<Option<String>>, /// the watched replay's score version (its mania scroll speeds)
     watch_version: std::cell::Cell<Option<i32>>, /// the game cursor's fade: (shown, since, alpha then)
-    game_cursor: std::cell::Cell<(bool, f64, f32)>, /// the background save's state
+    game_cursor: std::cell::Cell<(bool, f64, f32)>, /// input isn't handled (stable's `InputManager.HandleInput` off: the welcome sequence)
+    no_input: std::cell::Cell<bool>, /// the background save's state
     bg_save: std::cell::Cell<BgSave>, now_playing: RefCell<Option<(String, String, i32, u8, Option<String>)>>,
     /// osu!direct downloads, the right-edge panel listing them, the download a cancel prompt is about; `in_direct`: osu!direct is up
     downloads: RefCell<downloads::Downloads>, dl_panel: RefCell<osm_render::downloads::Panel>, dl_abort: std::cell::Cell<Option<u64>>, in_direct: std::cell::Cell<bool>,
@@ -1336,7 +1337,8 @@ impl Ctx<'_> {
             fps.set_offsets(self.chat.borrow().fps_offsets(), now);
             fps.draw(&mut cv, now);
         }
-        self.online.borrow_mut().draw(&mut cv, now, play && self.playing.get());
+        // its layer fades in only while input is handled and no play runs (the intro and the exit fade it out)
+        self.online.borrow_mut().draw(&mut cv, now, play && self.playing.get(), self.no_input.get() || exiting);
         self.vol.borrow_mut().draw(&mut cv, now);
         // after the cursor
         self.tip.borrow_mut().draw(&mut cv, now, win.get_mouse_pos());
@@ -1500,7 +1502,7 @@ struct OnlineUi { net: online::Online, overlay: osm_render::online_overlay::Onli
     connected: bool }
 
 impl OnlineUi {
-    fn draw(&mut self, cv: &mut osm_render::draw::Canvas, now: f64, playing: bool) { self.overlay.draw(cv, now, playing) }
+    fn draw(&mut self, cv: &mut osm_render::draw::Canvas, now: f64, playing: bool, no_input: bool) { self.overlay.draw(cv, now, playing, no_input) }
 }
 
 fn main() {
@@ -1586,7 +1588,7 @@ fn main() {
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
-        chat: RefCell::new(chat), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
+        chat: RefCell::new(chat), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, &builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
@@ -2013,7 +2015,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let mut engine = if intro { None } else { track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), 0.0)) };
     // stable's transition waits until 5 frames have been rendered (checked at once, then every 50 ms); until then the black cover shows
     let mut intro_check = intro.then(|| t0.elapsed().as_secs_f64() * 1000.0);
-    if intro { m.hold_intro() }
+    if intro { m.hold_intro(); ctx.no_input.set(true) }
     let (mut paused, mut resume_at) = (false, 0.0f64);
     // The user stopped / paused the music, so its end does not start another track; track history: back / forward
     let mut user_stopped = false;
@@ -2215,6 +2217,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if engine.is_some() && !user_stopped && len_ms > 0.0 && song_ms > len_ms - 200.0 { back.push(idx); next_track = Some(random(idx)) }
         if first_track_at.is_some_and(|at| now >= at) { first_track_at = None; next_track = Some(idx) }
         // 800 ms after the intro's cover lifted, still in the menu, signed out and the options closed: the sign-in panel
+        ctx.no_input.set(!m.handles_input(now));
         if m.take_login_due(now) && !ctx.opts.borrow().is_open() && !ctx.opts.borrow().has_login() && !ctx.fading_out() { ctx.opts.borrow_mut().open_login(ctx.t0.elapsed().as_secs_f64() * 1000.0) }
         #[cfg(target_os = "wasi")]
         if m.welcome_done(now) && WEBGL_NOTICE.swap(false, Relaxed) {

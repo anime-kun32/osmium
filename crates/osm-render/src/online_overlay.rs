@@ -2,7 +2,8 @@
 //! with `loading-small` spinning and the connection's state in 8 pt aliased text, screen pixels, all unscaled) and the `menu-connection` icon that
 //! pulses while the connection fails (virtual (vw − 80, 450), Centre).
 //! - Showing: every sprite fades in over 500 ms and moves up to its place over 500 (ease out); hiding: fades out over 3000 and drops
-//!   25 px over 1500 (ease in). The whole box fades by 0.01 per 60 Hz frame: in outside play, out while playing.
+//!   25 px over 1500 (ease in). The whole box fades by 0.01 per 60 Hz frame: in while input is handled outside play, else out (so it
+//!   stays hidden through the welcome sequence).
 //! - The box widens with the text: x scale max(1, (text width + 40) / (texture width / 1.6)); the text and spinner move left with it.
 //! - Failing: the icon goes to 0.6 over 500 ms, then 0.6 → 0.4 over 1600 and back over 500, repeating; recovered: out over 500. It is
 //!   hidden while playing.
@@ -75,17 +76,19 @@ impl OnlineOverlay {
     }
 
     /// Drawn under the game cursor (stable draws the cursor after the bancho status).
-    pub fn draw(&mut self, cv: &mut Canvas, now: f64, playing: bool) {
+    /// `playing`: a play runs (the icon hides too); `no_input`: input isn't handled (the welcome sequence, the exit). Either fades the
+    /// box's layer out instead of in.
+    pub fn draw(&mut self, cv: &mut Canvas, now: f64, playing: bool, no_input: bool) {
         let cursor = cv.cmds.split_off(cv.cursor.unwrap_or(cv.cmds.len()));
-        self.draw_sprites(cv, now, playing);
+        self.draw_sprites(cv, now, playing, no_input);
         if cv.cursor.is_some() { cv.cursor = Some(cv.cmds.len()) }
         cv.cmds.extend(cursor);
     }
 
-    fn draw_sprites(&mut self, cv: &mut Canvas, now: f64, playing: bool) {
+    fn draw_sprites(&mut self, cv: &mut Canvas, now: f64, playing: bool, no_input: bool) {
         let frames = if self.last.is_nan() { 0.0 } else { ((now - self.last) / (1000.0 / 60.0)).clamp(0.0, 10.0) as f32 };
         self.last = now;
-        self.mgr = (self.mgr + if playing { -0.01 } else { 0.01 } * frames).clamp(0.0, 1.0);
+        self.mgr = (self.mgr + (if playing || no_input { -0.01 } else { 0.01 }) * frames).clamp(0.0, 1.0);
         let (w, h) = (cv.w as f32, cv.h as f32);
         let r = h / 480.0;
         if let Some(c) = self.conn.as_ref().filter(|_| !playing) {
@@ -125,5 +128,21 @@ impl OnlineOverlay {
             let (iw, ih) = (img.w as f32, img.h as f32);
             cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (cx + left).round() + iw / 2.0, cy: (base - 18.0).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// While input isn't handled (the welcome sequence) the box stays hidden, and fades in once it is.
+    #[test]
+    fn hidden_until_input_is_handled() {
+        let skin = osm_assets::SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: false };
+        let mut o = super::OnlineOverlay::new(&skin, &[]);
+        o.set_text("Connecting to Bancho...", 0.0);
+        let mut cv = crate::draw::Canvas::new(640, 480, 0);
+        for t in 0..150 { o.draw(&mut cv, t as f64 * 16.7, false, true) }
+        assert_eq!(o.mgr, 0.0);
+        for t in 150..170 { o.draw(&mut cv, t as f64 * 16.7, false, false) }
+        assert!(o.mgr > 0.15 && o.mgr < 0.25);
     }
 }
