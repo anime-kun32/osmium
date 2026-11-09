@@ -124,8 +124,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// the bancho connection and its overlays (`poll_online`); `now_playing`: the play's (display title, MD5, beatmap id, mode) and the
     /// replay's player when watching, for the status sent to the server
     online: RefCell<OnlineUi>,
-    /// the session's online leaderboards (lent to song select), their downloads' results, the request's file check (made once)
-    leaderboards: RefCell<osm_render::leaderboard::Session>, lb_chan: (std::sync::mpsc::Sender<LbGot>, std::sync::mpsc::Receiver<LbGot>), files_matched: bool,
+    /// the session's online leaderboards (lent to song select), their downloads' results
+    leaderboards: RefCell<osm_render::leaderboard::Session>, lb_chan: (std::sync::mpsc::Sender<LbGot>, std::sync::mpsc::Receiver<LbGot>),
     /// the chat and the osu!Bancho users panel (F8 / F9); the user a profile dialog is about; the menu is idle
     chat: RefCell<osm_render::chat::Chat>, profile_user: std::cell::Cell<i32>, menu_idle: std::cell::Cell<bool>, last_input: std::cell::Cell<f64>,
     /// a leaderboard replay to watch next: its inputs, mods and seed
@@ -747,7 +747,12 @@ impl Ctx<'_> {
         ui.mouse = mouse;
         let me_id = bancho::ME.read().unwrap().as_ref().map(|m| m.id);
         for e in ui.net.poll() {
-            let e = match e { online::Event::Avatar(id, img) if Some(id) != me_id => { self.chat.borrow_mut().avatar(id, img); continue } e => e };
+            // avatars go to the users list (where profile dialogs draw them from); yours also to the user panel below
+            let e = match e {
+                online::Event::Avatar(id, img) if Some(id) != me_id => { self.chat.borrow_mut().avatar(id, img); continue }
+                online::Event::Avatar(id, img) => { self.chat.borrow_mut().avatar(id, img.clone()); online::Event::Avatar(id, img) }
+                e => e,
+            };
             let mut o = self.opts.borrow_mut();
             // the chat sees the users, messages and channels
             {
@@ -1656,7 +1661,7 @@ fn main() {
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
-        full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), files_matched: osm_render::leaderboard::files_matched(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
+        full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
         chat: RefCell::new(chat), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, &builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(),
@@ -2620,7 +2625,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     // map updates' results (the map, whether its new file downloaded)
     let (up_tx, up_rx) = std::sync::mpsc::channel::<(PathBuf, bool)>();
     sel.connected = ctx.online.borrow().connected;
-    (sel.lb, sel.files_matched) = (std::mem::take(&mut *ctx.leaderboards.borrow_mut()), ctx.files_matched);
+    sel.lb = std::mem::take(&mut *ctx.leaderboards.borrow_mut());
     sel.clock_offset = t0.duration_since(ctx.t0).as_secs_f64() * 1000.0;
     let result = loop {
         let f0 = Instant::now();

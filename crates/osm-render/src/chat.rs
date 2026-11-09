@@ -2171,7 +2171,8 @@ impl Chat {
         let Some(u) = self.users.get(&id) else { return };
         let name = if u.loaded { u.name.clone() } else { self.l("General_Loading") };
         let (bg, border) = if dialog { let c = u.status_colour(); (c, darken(c, 0.2)) } else { (u.bg.get(now), u.border.get(now)) };
-        let av = u.avatar.clone();
+        // your own avatar may have arrived before your entry in the list did: the user panel's copy
+        let av = u.avatar.clone().or_else(|| bancho::ME.read().ok()?.as_ref().filter(|m| m.id == id)?.avatar.clone());
         let info = u.stats.as_ref().map_or(String::new(), |s| info_ext(s, &never));
         let status = u.status.clone();
         let st_a = if u.hov.0 { ((now - u.hov.1) / 100.0).clamp(0.0, 1.0) as f32 } else if now - u.status_at < 4000.0 { 1.0 } else { (1.0 - (now - u.status_at - 4000.0) / 1000.0).clamp(0.0, 1.0) as f32 };
@@ -2270,6 +2271,20 @@ mod tests {
         let mut cfg = Cfg::default();
         cfg.set("Username", "me".into());
         (Chat::new(&skin, &[], HashMap::new(), &cfg, &std::env::temp_dir()), cfg)
+    }
+
+    /// Your profile dialog shows your avatar even when it reached the user panel before your entry was in the list.
+    #[test]
+    fn own_profile_panel_shows_the_avatar() {
+        let (mut c, _) = chat();
+        let id = 424_242;
+        c.users.insert(id, OnlineUser::new(id));
+        let img = Arc::new(Image { w: 2, h: 2, rgba: vec![255; 16] });
+        bancho::update_me(|m| *m = Some(bancho::Me { id, avatar: Some(img.clone()), ..Default::default() }));
+        let mut cv = Canvas::new(1280, 720, 0);
+        c.draw_profile_panel(&mut cv, id, 0.0, 1.0);
+        bancho::update_me(|m| *m = None);
+        assert!(cv.cmds.iter().any(|x| matches!(x, Cmd::Sprite { img: i, .. } if Arc::ptr_eq(i, &img))));
     }
 
     fn input(keys: Keys) -> In<'static> {

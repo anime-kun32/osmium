@@ -542,7 +542,7 @@ pub struct SongSelect {
     /// best section (since) and the one fading out (since it went); the loading spinner (on, since, alpha then); the status icon
     /// (texture, since) and the one fading out (texture, since, alpha then)
     pub connected: bool, pub supporter: bool, pub friends: std::collections::HashSet<i32>,
-    pub lb: crate::leaderboard::Session, pub score_request: Option<(u64, String)>, pub files_matched: bool,
+    pub lb: crate::leaderboard::Session, pub score_request: Option<(u64, String)>,
     score_info: Vec<(i32, i32)>, score_replays: Vec<bool>, online_rows: bool, personal: Option<(Option<crate::leaderboard::Entry>, f64)>,
     personal_old: Option<(Option<crate::leaderboard::Entry>, f64, f64)>, pb_total: i32, pb_bg: f32, spinner: (bool, f64, f32), status_icon: Option<(usize, f64)>, status_old: Option<(usize, f64, f64, f32)>,
     /// the avatars to download (`a.<server>/<id>`) for the caller, when each arrived (this screen's clock); when the rows were shown;
@@ -717,7 +717,7 @@ impl SongSelect {
         let sel = (0, 0);
         let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
-            rank: "Local".into(), connected: false, supporter: false, friends: Default::default(), lb: Default::default(), score_request: None, files_matched: false, clock_offset: 0.0, avatar_at: HashMap::new(),
+            rank: "Local".into(), connected: false, supporter: false, friends: Default::default(), lb: Default::default(), score_request: None, clock_offset: 0.0, avatar_at: HashMap::new(),
             score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: 0.3, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatar_requests: vec![], rows_at: f64::NAN, icon_hover: (false, f64::MIN, 0.0), update_at: None, forum_vis: (false, f64::MIN, 0.0), forum_hov: false, forum_click: f64::MIN, notice: None, collection_menu: None, built: f64::NAN, slide: true, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
@@ -2187,7 +2187,7 @@ impl SongSelect {
         let at = now + self.clock_offset + if force { 0.0 } else if matches!(self.rank.as_str(), "Friends" | "Country") { 1000.0 } else { 400.0 };
         let Some(d) = self.selected() else { return };
         let (path, file, set) = (d.path.clone(), d.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned()), d.ids[1]);
-        let query = crate::leaderboard::query(&self.rank, &map.0, &file, map.1, set, self.mods, self.files_matched);
+        let query = crate::leaderboard::query(&self.rank, &map.0, &file, map.1, set, self.mods);
         self.lb.request(map, path, &self.rank.clone(), query, at);
     }
 

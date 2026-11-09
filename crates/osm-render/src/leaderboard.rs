@@ -47,9 +47,11 @@ pub fn url_encode(s: &str) -> String {
 
 /// The request's path and query up to the credentials (the caller adds `&us=<name>&ha=<password md5>`): song select asks for scores
 /// (`s=0`), version 4, the ranking type, the map's MD5, file name, the mode it plays in, its set, the selected mods, the osz2 hash
-/// (none for a .osu) and whether the client's files matched (`a`).
-pub fn query(rank: &str, md5: &str, file_name: &str, mode: u8, set_id: i32, mods: i32, files_matched: bool) -> String {
-    format!("/web/osu-osz2-getscores.php?s=0&vv=4&v={}&c={md5}&f={}&m={mode}&i={set_id}&mods={mods}&h=&a={}", rank_type_id(rank), url_encode(file_name), files_matched as u8)
+/// (none for a .osu) and `a`.
+/// `a` is always 0: stable sets it when its start-up scan finds one of four hashed names in the AppData folder; the user asked for
+/// that scan not to be ported, so nothing about their files is reported.
+pub fn query(rank: &str, md5: &str, file_name: &str, mode: u8, set_id: i32, mods: i32) -> String {
+    format!("/web/osu-osz2-getscores.php?s=0&vv=4&v={}&c={md5}&f={}&m={mode}&i={set_id}&mods={mods}&h=&a=0", rank_type_id(rank), url_encode(file_name))
 }
 
 /// Parses a reply: a header `status|has osz2[|beatmap id|set id|total|featured artist|licence|lazer only]`, then the online offset,
@@ -158,17 +160,6 @@ impl Session {
     }
 }
 
-/// The request's `a` flag (stable's start-up check): a file or folder in the roaming application data folder whose lowercased name, after
-/// "osu!", has one of four known MD5s. Off Windows there's no such folder: never.
-pub fn files_matched() -> bool {
-    const KNOWN: [&str; 4] = ["1812a3605d6a596a67b5f2250f82307d", "83d489cce95f15b275e480de15bafa88", "f3bf7a5f31a97c2e01dbfd88d49fdcb0", "80ea471ed63c89c4b7db3c3b70ee20a3"];
-    let Some(dir) = std::env::var_os("APPDATA").filter(|_| cfg!(windows)) else { return false };
-    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
-        let name = format!("osu!{}", e.file_name().to_string_lossy().to_lowercase());
-        KNOWN.contains(&crate::bancho::md5_hex(name.as_bytes()).as_str())
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,7 +179,7 @@ mod tests {
         assert_eq!(p.score.timestamp_ticks, 1_700_000_000 * 10_000_000 + EPOCH_TICKS);
         // bob's unranked duplicate is dropped; equal scores: the older first
         assert_eq!(b.scores.iter().map(|s| s.score.player.as_str()).collect::<Vec<_>>(), ["amy", "bob"]);
-        assert_eq!(query("Friends", "m", "a b.osu", 3, 7, 64, false), "/web/osu-osz2-getscores.php?s=0&vv=4&v=3&c=m&f=a%20b.osu&m=3&i=7&mods=64&h=&a=0");
+        assert_eq!(query("Friends", "m", "a b.osu", 3, 7, 64), "/web/osu-osz2-getscores.php?s=0&vv=4&v=3&c=m&f=a%20b.osu&m=3&i=7&mods=64&h=&a=0");
     }
 
     /// Requests go out after their delay; a newer one drops a waiting one; a reply is kept as its map's board, a dropped one ignored.
