@@ -74,7 +74,15 @@ impl OnlineOverlay {
         }
     }
 
+    /// Drawn under the game cursor (stable draws the cursor after the bancho status).
     pub fn draw(&mut self, cv: &mut Canvas, now: f64, playing: bool) {
+        let cursor = cv.cmds.split_off(cv.cursor.unwrap_or(cv.cmds.len()));
+        self.draw_sprites(cv, now, playing);
+        if cv.cursor.is_some() { cv.cursor = Some(cv.cmds.len()) }
+        cv.cmds.extend(cursor);
+    }
+
+    fn draw_sprites(&mut self, cv: &mut Canvas, now: f64, playing: bool) {
         let frames = if self.last.is_nan() { 0.0 } else { ((now - self.last) / (1000.0 / 60.0)).clamp(0.0, 10.0) as f32 };
         self.last = now;
         self.mgr = (self.mgr + if playing { -0.01 } else { 0.01 } * frames).clamp(0.0, 1.0);

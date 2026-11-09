@@ -122,7 +122,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// a leaderboard replay to watch next: its inputs, mods and seed
     watch_replay: RefCell<Option<(Vec<Input>, i32, i32, String, i32)>>, /// the watched replay's player (the next play's marquee and status)
     watch_player: RefCell<Option<String>>, /// the watched replay's score version (its mania scroll speeds)
-    watch_version: std::cell::Cell<Option<i32>>, /// the background save's state
+    watch_version: std::cell::Cell<Option<i32>>, /// the game cursor's fade: (shown, since, alpha then)
+    game_cursor: std::cell::Cell<(bool, f64, f32)>, /// the background save's state
     bg_save: std::cell::Cell<BgSave>, now_playing: RefCell<Option<(String, String, i32, u8, Option<String>)>>,
     /// osu!direct downloads, the right-edge panel listing them, the download a cancel prompt is about; `in_direct`: osu!direct is up
     downloads: RefCell<downloads::Downloads>, dl_panel: RefCell<osm_render::downloads::Panel>, dl_abort: std::cell::Cell<Option<u64>>, in_direct: std::cell::Cell<bool>,
@@ -1234,7 +1235,20 @@ impl Ctx<'_> {
         let play = self.mode.get() == volume::Mode::Play;
         let (idle, watching) = if play { self.ripple_play.get() } else { (false, false) };
         let raw = c.bool("RawInput", false) && !watching && !exiting;
-        win.set_input(osm_render::window::Input { raw, sens: c.num("MouseSpeed", 1.0) as f32, abs_to_window: c.bool("AbsoluteToOsuWindow", raw), confine, os_cursor: watching || exiting, tablet: c.bool("Tablet", false) });
+        // the osu!Bancho users panel (the extended chat, F9): the OS pointer shows and the game cursor fades out (300 ms; back in over
+        // 100), except while watching in Play, where stable keeps the game cursor too (`MouseManager.UpdateMouseCursorVisibility`)
+        let extended = self.chat.borrow().extended();
+        win.set_input(osm_render::window::Input { raw, sens: c.num("MouseSpeed", 1.0) as f32, abs_to_window: c.bool("AbsoluteToOsuWindow", raw), confine, os_cursor: watching || exiting || extended, tablet: c.bool("Tablet", false) });
+        let fade = |(shown, since, from): (bool, f64, f32)| from + (if shown { 1.0 } else { 0.0 } - from) * ((now - since) / if shown { 100.0 } else { 300.0 }).clamp(0.0, 1.0) as f32;
+        let show_game = !extended || watching;
+        if show_game != self.game_cursor.get().0 { self.game_cursor.set((show_game, now, fade(self.game_cursor.get()))) }
+        let ga = fade(self.game_cursor.get());
+        if ga < 1.0 {
+            let from = cv.cursor.unwrap_or(cv.cmds.len());
+            for cmd in &mut cv.cmds[from..] {
+                match cmd { osm_render::draw::Cmd::Sprite { alpha, .. } | osm_render::draw::Cmd::Tris { alpha, .. } => *alpha *= ga, _ => {} }
+            }
+        }
         // stable's global keys (before any screen or overlay; not while a screen fades out)
         let global = !self.keybinds.borrow().active() && !self.mania_layout.borrow().active() && !self.fading_out();
         if global && win.is_xna_pressed(o.binds.key(DISABLE_MOUSE)) {
@@ -1570,7 +1584,7 @@ fn main() {
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
-        chat: RefCell::new(chat), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
+        chat: RefCell::new(chat), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, &builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
