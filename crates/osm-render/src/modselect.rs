@@ -19,7 +19,7 @@ use crate::{back::out_elastic, bindings::{Bindings, LIST}, dialog::{button_caps,
 use osm_assets::{Image, Resources, SkinLookup};
 use std::{collections::HashMap, sync::Arc};
 
-pub const NF: i32 = 1; pub const EZ: i32 = 2; pub const HD: i32 = 8; pub const HR: i32 = 16; pub const SD: i32 = 32; pub const DT: i32 = 64;
+pub const NF: i32 = 1; pub const EZ: i32 = 2; pub const TD: i32 = 4; pub const HD: i32 = 8; pub const HR: i32 = 16; pub const SD: i32 = 32; pub const DT: i32 = 64;
 pub const RX: i32 = 128; pub const HT: i32 = 256; pub const NC: i32 = 512; pub const FL: i32 = 1024; pub const AUTO: i32 = 2048;
 pub const SO: i32 = 4096; pub const AP: i32 = 8192; pub const PF: i32 = 16384; pub const FI: i32 = 0x100000; pub const RANDOM: i32 = 0x200000;
 pub const CINEMA: i32 = 0x400000; pub const TARGET: i32 = 0x800000; pub const KEY_MOD: i32 = 0x1F0F8000 | 0x2000000; pub const SCORE_V2: i32 = 0x20000000;

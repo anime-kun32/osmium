@@ -39,6 +39,7 @@ pub mod online_overlay;
 pub mod offset_wizard;
 pub mod options;
 pub mod pause;
+pub mod play_flags;
 pub mod playbg;
 pub mod ranking;
 pub mod retries;

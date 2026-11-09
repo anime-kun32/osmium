@@ -126,8 +126,7 @@ pub fn error_action(word: &str) -> Option<ErrorAction> {
         "beatmap" => Beatmap,
         "disabled" => Key("Score_ErrorDisabled"),
         "oldver" => OldVersion,
-        // shortcut: stable knows one more word (its text: "ERROR: You must be connected to bancho to submit scores. Please check
-        // your connection!"), only stored as a hash; find the word to add it
+        "bancho" => Text("ERROR: You must be connected to bancho to submit scores. Please check your connection!"),
         _ => return None,
     })
 }

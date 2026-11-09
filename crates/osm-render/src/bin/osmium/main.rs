@@ -103,6 +103,11 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// Visual Settings per beatmap folder (stable keeps them on the set's beatmap entries; shortcut: in memory, not written to osu!.db);
     /// the last play was left by the pause / fail menu's Retry (the drawer then opens without sliding); a tooltip from the play screen
     visual: RefCell<std::collections::HashMap<PathBuf, osm_render::visual::Settings>>, retry_from_play: std::cell::Cell<bool>,
+    /// stable's per-map `DimLevel` (this session; folders): set by the dim slider when it differs from the global dim, and to the
+    /// slider's value when a play with visual-settings changes ends
+    dim_level: RefCell<std::collections::HashMap<PathBuf, i32>>,
+    /// the last play's submitted mods gained TouchDevice (its ranking shows and keeps them)
+    touch_device: std::cell::Cell<bool>,
     /// stable's play and retry counters: plays this session, retries in a row (counted as a play screen ends, not while watching)
     play_count: std::cell::Cell<i32>, retry_count: std::cell::Cell<i32>, /// frames presented since the start (stable's TotalFramesRendered)
     frames: std::cell::Cell<u64>, /// stable's "replay to end" flag: a watched replay reached its last frame this session (or a failed play is watched from its menu); replays fail before their end only once it is set
@@ -1687,7 +1692,7 @@ fn main() {
     let chat = osm_render::chat::Chat::new(&skin, builtin, opts.strings().clone(), &opts.cfg, inst);
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), hires: std::cell::Cell::new(hires), hires_applied: std::cell::Cell::new(hires), max_texture, player_bloom: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, &builtin)), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, &builtin)), force_reskin: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
-        sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), play_count: Default::default(), retry_count: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
+        sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), dim_level: Default::default(), touch_device: Default::default(), play_count: Default::default(), retry_count: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
@@ -3874,7 +3879,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut to_rank = false;
     // the song time when the play ended, and whether input came in once loaded (stable: a key press, or a click on a circle;
     // shortcut: any click counts here)
-    let (mut exit_song, mut input_seen) = (0i32, false);
+    let (mut exit_song, mut flags, mut flag_keys, mut vis_dirty) = (0i32, osm_render::play_flags::PlayFlags::default(), 0i32, false);
     let (mut frames, mut iters, mut stat) = (0u32, 0u32, Instant::now());
     let verbose = std::env::var_os("OSM_PLAY_STATS").is_some();
     // the last posted snapshot not presented yet (wall ms); latency sums (snapshot→submit, submit+swap, frames)
@@ -3909,7 +3914,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let wall = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         let t = paused_at.or_else(|| fail.as_ref().map(|f| f.song_at(wall))).unwrap_or_else(|| if started { music_time(&engine).max(floor) } else { song_start }).floor() as i32;
         exit_song = t;
-        if loaded_at.is_some() && (win.first_xna_pressed().is_some() || win.mouse_buttons() != 0) { input_seen = true }
+        if loaded_at.is_some() && win.first_xna_pressed().is_some() { flags.key_pressed() }
         let fail_ticks = fail.as_ref().map_or(0.0, |f| f.anim(wall));
         let (span_from, span_to) = session.active_span();
         ctx.playing.set(started && (span_from..=span_to).contains(&t) && fail.is_none() && (paused_at.is_none() || !pause.menu()) && !done && t <= session.t_end - 300
@@ -3999,7 +4004,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                     Change::Hitsounds => { bank = osm_audio::Bank::new(map_path.parent().filter(|_| !v.s.hitsounds_off), ctx.sample_dir.borrow().as_deref(), ctx.builtin); bank.preload_map(&bm) }
                 }
             }
-            if !changes.is_empty() { ctx.visual.borrow_mut().insert(folder.clone(), v.s); }
+            if !changes.is_empty() {
+                ctx.visual.borrow_mut().insert(folder.clone(), v.s);
+                vis_dirty = true;
+                if changes.contains(&Change::Dim) && v.s.dim != ctx.opts.borrow().cfg.num("DimLevel", 80.0) { ctx.dim_level.borrow_mut().insert(folder.clone(), v.s.dim as i32); }
+            }
             *ctx.play_tip.borrow_mut() = v.tooltip();
         }
         if music_load.as_ref().is_some_and(|h| h.is_finished()) {
@@ -4394,7 +4403,16 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 Some(st) => (scores::mania_key_value(keys, st.columns, st.special_right()) as f32, f64::from_bits(relative_speed.load(Relaxed)) as f32),
                 None => (x, y),
             };
-            rec.update(now, t, pos, if mania { 0 } else { keys }, session.events().last(), fail.is_some(), session.v2_portions());
+            let important = rec.update(now, t, pos, if mania { 0 } else { keys }, session.events().last(), fail.is_some(), session.v2_portions());
+            // stable's play flags (osu!): a game click on a hittable object, the touch-device and aim-assist patterns
+            if !mania {
+                let hovered = session.circle_at(t, (x, y));
+                let click = keys & 15 & !flag_keys != 0;
+                flag_keys = keys;
+                if click && hovered.is_some() { flags.circle_clicked(now) }
+                let spinning = bm.hit_objects.iter().any(|o| matches!(o.kind, osm_beatmap::Kind::Spinner { end_time } if o.time <= t && t <= end_time));
+                flags.update(now, (x, y), hovered, important, break_mode, spinning);
+            }
         }
         // once the play is over (failed or finished) the session takes no input, but the cursor still follows the mouse; same before the
         // start (Visual Settings open), where song time stands still and the playfield's trail would never fade
@@ -4563,23 +4581,31 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if mania { s.mods = osm_beatmap::mania::canonical_key_mods(&bm, mods) }
         s.player = ctx.opts.borrow().cfg.str("Username").unwrap_or("").to_string();
         let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
-        // the visual settings line: the map's own dim when changed from the global one, its flags (stable: false unless set for
-        // the map; shortcut: the ones kept in osu!.db aren't read), whether the background image loaded, whether there is an .osb
-        let vis = ctx.visual.borrow().get(&folder).copied();
-        let global_dim = ctx.opts.borrow().cfg.num("DimLevel", 80.0);
-        let dim = vis.filter(|v| v.dim != global_dim).map(|v| v.dim as i32);
-        let flags = vis.map_or([false; 3], |v| [v.hitsounds_off, v.skin_off, v.storyboard_off]);
+        // the visual settings line: the map's own dim (stable's `DimLevel`), its flags (this session's visual-settings choices, else
+        // osu!.db's), whether the background image loaded, whether there is an .osb
+        let dim = ctx.dim_level.borrow().get(&folder).copied();
+        let db_flags = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or([false; 3], |d| d.db_visual);
+        let vflags = ctx.visual.borrow().get(&folder).map_or(db_flags, |v| [v.hitsounds_off, v.skin_off, v.storyboard_off]);
         let bg_shown = bm.background.as_ref().is_none_or(|f| osm_render::storyboard::find_ci(&folder, f).is_some());
-        let visual = osm_render::submit::visual_line(dim, flags, bg_shown, !osb_md5.is_empty());
+        let visual = osm_render::submit::visual_line(dim, vflags, bg_shown, !osb_md5.is_empty());
         let wall = (ctx.t0.elapsed().as_secs_f64() * 1000.0 - now0) as i32;
+        // more than 10 touch taps: the score gets TouchDevice (shown and kept by its ranking too)
+        ctx.touch_device.set(flags.touch_device());
+        if flags.touch_device() { s.mods |= osm_render::modselect::TD }
         let play = local_play(&s, &md5, &j, !passed, &rec, skip_boundary);
         // stable's conditions that change during the play: past 8 s after the skip point and over 10,000 score, or passed, and some input
-        let counts = (passed || (exit_song - skip_boundary > 8000 && s.score > 10000)) && input_seen;
+        let counts = (passed || (exit_song - skip_boundary > 8000 && s.score > 10000)) && flags.input_seen;
         if counts {
-            let sub = play.submission(passed, !passed && failed_at.is_none(), if passed { 0 } else { failed_at.unwrap_or(exit_song) }, wall, visual, osb_md5.clone());
-            submit_play(ctx, map_path, mania, sub);
+            // the aim-assist pattern sends −1 as the fail time
+            let ft = if flags.aim_assist { -1 } else if passed { 0 } else { failed_at.unwrap_or(exit_song) };
+            let sub = play.submission(passed, !passed && failed_at.is_none(), ft, wall, visual, osb_md5.clone());
+            // a converted mania map ranks with 4 to 9 columns only
+            let convert_keys = (mania && !osm_beatmap::mania::is_native(&bm)).then(|| osm_beatmap::mania::keys(&bm, mods));
+            submit_play(ctx, map_path, mania, convert_keys, sub);
         }
     }
+    // the Visual Settings drawer closes with the Player: changed settings give the map its slider's dim
+    if vis_dirty { if let Some(v) = &visual { ctx.dim_level.borrow_mut().insert(folder.clone(), v.s.dim as i32); } }
     if watch_failed && win.is_open() { ctx.replay_to_end.set(true); let inputs = j.inputs.clone(); drop(engine); return game(win, ctx, map_path, Some(inputs)) }
     if to_rank && win.is_open() {
         // the music plays on under the ranking screen
@@ -4605,14 +4631,13 @@ fn local_play(s: &osm_render::ranking::Score, map_md5: &str, j: &osm_beatmap::ju
 }
 
 /// Sends a finished play to the server (stable's `Score.Submit`) when signed in, unless the map is known as not submitted (status 1),
-/// or the mods can't rank (Auto, Target Practice; in mania Hard Rock, Random and co-op).
-/// shortcut: stable's mania column-count rule for converted maps (4-9 keys) isn't checked.
-fn submit_play(ctx: &Ctx, map_path: &Path, mania: bool, sub: osm_render::submit::Submission) {
+/// or the mods can't rank (Auto, Target Practice; in mania Hard Rock, Random and co-op, and converts outside 4 to 9 columns).
+fn submit_play(ctx: &Ctx, map_path: &Path, mania: bool, convert_keys: Option<usize>, sub: osm_render::submit::Submission) {
     use osm_render::modselect::{AUTO, COOP, HR, RANDOM, TARGET};
     let ui = ctx.online.borrow();
     let not_submitted = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).is_some_and(|d| d.status == 1);
     let mods = sub.score.mods;
-    let unranked = mods & (AUTO | TARGET) != 0 || (mania && mods & (HR | RANDOM | COOP) != 0);
+    let unranked = mods & (AUTO | TARGET) != 0 || (mania && mods & (HR | RANDOM | COOP) != 0) || convert_keys.is_some_and(|k| !(4..=9).contains(&k));
     if !ui.net.enabled() || !ctx.opts.borrow().has_login() || not_submitted || unranked { return }
     // a pass beating the online personal best empties the map's leaderboard, so it's asked for again
     let key = (sub.score.map_md5.clone(), sub.score.mode);

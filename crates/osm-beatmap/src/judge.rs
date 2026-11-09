@@ -1106,6 +1106,19 @@ impl Session {
     /// A mania play's stage state so far (sounds, lights, note states).
     pub fn mania_play(&self) -> Option<&mania::judge::ManiaPlay> { self.mania.as_ref().map(|m| &m.j.play) }
     /// sliders whose ball is tracked right now: (object, tracking since)
+    /// stable's `FindCircleAt` in the hittable range (osu!): the first object whose window (from its approach start to its 50 window's
+    /// end) holds `t`, not hit yet, with its start within the circle radius of `p`; its end position for a slider, else its position.
+    pub fn circle_at(&self, t: i32, p: (f32, f32)) -> Option<(f32, f32)> {
+        let r = &self.r;
+        let r2 = r.radius * r.radius;
+        let hi = r.objs.partition_point(|o| o.start - r.preempt <= t);
+        let (i, o) = r.objs[..hi].iter().enumerate().find(|(_, o)| {
+            let hit = if o.slider.is_some() { o.head_judged } else { o.judged };
+            !hit && t <= o.start + r.w[2] && (p.0 - o.pos.0).powi(2) + (p.1 - o.pos.1).powi(2) <= r2
+        })?;
+        Some(o.slider.as_ref().map_or(o.pos, |s| r.slider_pos(i, s.position_at(o.end))))
+    }
+
     pub fn open_follow(&self) -> Vec<(usize, i32)> { self.r.objs.iter().enumerate().filter(|(_, o)| o.slider.is_some() && o.tracking).map(|(i, o)| (i, o.track_since)).collect() }
     /// most recent spinner frame
     pub fn last_spin(&self) -> Option<SpinSample> { self.r.spins.last().copied() }
