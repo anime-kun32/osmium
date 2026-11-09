@@ -1,5 +1,5 @@
 //! The online overlays: stable's bancho status box (`BanchoStatusOverlay`: a black `notification` half-showing at the bottom centre
-//! with `loading-small` spinning and the connection's state in 8 pt, screen pixels, unscaled) and the `menu-connection` icon that
+//! with `loading-small` spinning and the connection's state in 8 pt aliased text, screen pixels, all unscaled) and the `menu-connection` icon that
 //! pulses while the connection fails (virtual (vw − 80, 450), Centre).
 //! - Showing: every sprite fades in over 500 ms and moves up to its place over 500 (ease out); hiding: fades out over 3000 and drops
 //!   25 px over 1500 (ease in). The whole box fades by 0.01 per 60 Hz frame: in outside play, out while playing.
@@ -99,9 +99,14 @@ impl OnlineOverlay {
         let Some(font) = &self.font else { return };
         let hh = cv.h;
         if self.img.as_ref().is_none_or(|(t, ih, _)| *t != self.text || *ih != hh) {
-            self.img = crate::select::text_image(font, &self.text, 8.0 * h / 768.0 * 4.0 / 3.0).map(|i| (self.text.clone(), hh, Arc::new(i)));
+            // 8 pt at any window size (the text isn't scaled with the window: TextRenderSpecific off), not anti-aliased (TextAa off)
+            self.img = crate::select::text_image(font, &self.text, 8.0 * 4.0 / 3.0).map(|mut i| {
+                for px in i.rgba.chunks_exact_mut(4) { px[3] = if px[3] >= 128 { 255 } else { 0 } }
+                (self.text.clone(), hh, Arc::new(i))
+            });
         }
-        let tw = self.img.as_ref().map_or(0.0, |i| i.2.w as f32 / r);
+        // its measured width: px × 0.625 (pText.MeasureText without TextRenderSpecific)
+        let tw = self.img.as_ref().map_or(0.0, |i| i.2.w as f32 * 0.625);
         let (cx, base) = (w / 2.0, h + drop);
         let mut sx = 1.0;
         if let Some(b) = &self.bg {
