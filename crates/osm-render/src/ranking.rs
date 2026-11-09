@@ -78,6 +78,16 @@ impl Score {
         s
     }
 
+    /// A saved score (scores.db / .osr): its counts, mods and HP graph ("time|hp," samples), player and date.
+    pub fn from_saved(s: &osm_db::Score) -> Self {
+        let n = |v: i16| v as u16 as i32;
+        let hp = s.hp_graph.split(',').filter_map(|p| { let (t, v) = p.split_once('|')?; Some((t.parse().ok()?, v.parse().ok()?)) }).collect();
+        // .NET ticks → Unix seconds
+        let unix = (s.timestamp_ticks - 621_355_968_000_000_000).div_euclid(10_000_000);
+        Score { n300: n(s.n300), n100: n(s.n100), n50: n(s.n50), geki: n(s.geki), katu: n(s.katu), miss: n(s.miss), max_combo: n(s.max_combo), score: s.score,
+            mods: s.mods, mania: s.mode == 3, v2: s.mods & crate::modselect::SCORE_V2 != 0, perfect: s.perfect, hp, player: s.player.clone(), date: date_string(unix), ..Default::default() }
+    }
+
     /// (50·n50 + 100·n100 + 300·n300) / (300·total), f32 like stable
     pub fn accuracy(&self) -> f32 {
         if self.mania {

@@ -117,7 +117,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     featured: std::cell::OnceCell<()>,
     /// the bancho connection and its overlays (`poll_online`); `now_playing`: the play's (display title, MD5, beatmap id, mode) and the
     /// replay's player when watching, for the status sent to the server
-    online: RefCell<OnlineUi>, now_playing: RefCell<Option<(String, String, i32, u8, Option<String>)>>,
+    online: RefCell<OnlineUi>, /// a leaderboard replay to watch next: its inputs, mods and seed
+    watch_replay: RefCell<Option<(Vec<Input>, i32, i32)>>, now_playing: RefCell<Option<(String, String, i32, u8, Option<String>)>>,
     /// osu!direct downloads, the right-edge panel listing them, the download a cancel prompt is about; `in_direct`: osu!direct is up
     downloads: RefCell<downloads::Downloads>, dl_panel: RefCell<osm_render::downloads::Panel>, dl_abort: std::cell::Cell<Option<u64>>, in_direct: std::cell::Cell<bool>,
     /// osu!direct row downloads: their sets (for the start / finish messages), started / finished ones for the open screen, the map a
@@ -680,6 +681,17 @@ impl Ctx<'_> {
         let o = self.opts.borrow();
         let mut n = self.notes.borrow_mut();
         match scores::export(self.inst, p, title) {
+            Ok(path) => n.show(&o.l("ScoreManager_SavedReplayToFile").replace("{0}", &path.to_string_lossy()), [138, 43, 226], 6000.0, Some(format!("file:{}", path.display())), now, h),
+            Err(_) => n.show_default(&o.l("ScoreManager_ReplayFailed"), now, h),
+        }
+    }
+
+    /// A saved score's export (its replay file), like `export_replay`.
+    fn export_saved(&self, osr: &Path, sc: &osm_db::Score, title: &str, h: f32) {
+        let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+        let o = self.opts.borrow();
+        let mut n = self.notes.borrow_mut();
+        match std::fs::read(osr).map_err(|_| ()).and_then(|b| scores::export_bytes(self.inst, &b, &sc.player, title, sc.timestamp_ticks, sc.mode).map_err(|_| ())) {
             Ok(path) => n.show(&o.l("ScoreManager_SavedReplayToFile").replace("{0}", &path.to_string_lossy()), [138, 43, 226], 6000.0, Some(format!("file:{}", path.display())), now, h),
             Err(_) => n.show_default(&o.l("ScoreManager_ReplayFailed"), now, h),
         }
@@ -1377,7 +1389,7 @@ fn main() {
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
-        full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0) }), now_playing: Default::default(),
+        full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0) }), now_playing: Default::default(), watch_replay: Default::default(),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, &builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
@@ -1399,7 +1411,16 @@ fn main() {
         let (mut last, mut intro) = (None, open.is_none());
         while let Some(mut m) = run_menu(&mut win, &ctx, last.take(), std::mem::take(&mut intro)) {
             // a skin preview started from the play or its ranking screen goes straight to its own play
-            loop { while game(&mut win, &ctx, &m, None) {} match ctx.preview_play.take() { Some(p) if win.is_open() => m = p, _ => break } }
+            loop {
+                // a leaderboard replay plays with its own mods and seed, the selected mods come back after it
+                if let Some((inputs, mods, seed)) = ctx.watch_replay.take() {
+                    let keep = ctx.mods.replace(mods);
+                    PLAY_SEED.store(seed, Relaxed);
+                    game(&mut win, &ctx, &m, Some(inputs));
+                    ctx.mods.set(keep);
+                } else { while game(&mut win, &ctx, &m, None) {} }
+                match ctx.preview_play.take() { Some(p) if win.is_open() => m = p, _ => break }
+            }
             // the Exit sequence (or a restart, e.g. CompatibilityContext switched in the options) ran during the play / its ranking
             if ctx.exiting.get() { break }
             last = if ctx.to_menu.take() { None } else { Some(m) };
@@ -2263,6 +2284,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     let want = added.clone().or_else(|| pick.map(|p| sets[p.0][p.1].path.clone())).or(cur.clone());
     let empty = sets.iter().all(Vec::is_empty);
     let Some(mut sel) = SongSelect::new(std::mem::take(sets), &ctx.skin(), ctx.builtin, start) else { return None };
+    sel.inst = ctx.inst.to_path_buf();
     {
         let o = ctx.opts.borrow();
         sel.thumbs = o.cfg.bool("SongSelectThumbnails", true);
@@ -2308,6 +2330,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     let mut leaving: Option<Option<PathBuf>> = None;
     // the library after a Maintenance deletion, taken over when the screen reloads; leaving for a skin preview / the offset wizard
     let (mut reloaded, mut previewing, mut wizard): (Option<Vec<Vec<osm_render::select::Diff>>>, bool, bool) = (None, false, false);
+    // a leaderboard row clicked: its ranking once the screen faded out; `watched`: leaving to watch its replay
+    let (mut score_view, mut watched): (Option<usize>, bool) = (None, false);
     // preview switch (state = 0): another set's map fades the music out by 8 per update
     // (120/s here) down to 10 before its preview loads; a loaded preview starts at level 0 and the engine's restore
     // (`present`) fades it in, held at 0 until the engine's clock reaches it (the output lag). `fade_in_at`: song time the loaded preview starts at.
@@ -2388,6 +2412,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         // no beatmaps: stable's screen never took input (its input flag is only set once it initialises, which it doesn't)
         if sel.no_maps { keys.clear() }
         let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel || leaving.is_some() || sel.no_maps { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse || sel.no_maps);
+        // a hovered leaderboard row's tooltip
+        if let Some(t) = sel.score_tooltip() { ctx.tip.borrow_mut().set(Some(&t), ctx.t0.elapsed().as_secs_f64() * 1000.0) }
         // the carousel's menuclicks (hover, keyboard cursor, roll) are stable's UI sound call: one shared 50 ms gate, none while inactive
         let sounds: Vec<&str> = sounds.into_iter().filter(|s| *s != "menuclick" || ctx.ui_sound()).collect();
         lap.push(("update", f0.elapsed()));
@@ -2492,6 +2518,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
             Action::Play if sel.selected().is_some_and(|d| d.app_mode == 1 || d.app_mode == 2) => ctx.not_implemented(h as f32),
             Action::Play => if let Some(p) = sel.selected().map(|d| d.path.clone()) { sel.start_play(now); break Some(p) }
             Action::Back => { leaving = Some(None); ctx.fade_out(false) }
+            Action::Score(k) if leaving.is_none() => { score_view = Some(k); leaving = Some(None); ctx.fade_out(false) }
             _ => {}
         }
         if let Some((t, opened)) = no_maps.as_mut() {
@@ -2499,6 +2526,15 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
             if now - *t >= 5000.0 && leaving.is_none() { leaving = Some(None); ctx.fade_out(false) }
         }
         if ctx.faded() {
+            // the score's ranking; back from it, song select starts over (the caller runs it again)
+            if let Some(k) = score_view.take() {
+                let (sc, path, offs) = (sel.score(k).cloned(), sel.selected().map(|d| d.path.clone()), sel.selected().map_or(0, |d| d.offsets.0 + d.offsets.1));
+                if let (Some(sc), Some(path)) = (sc, path) {
+                    if let Some(w) = saved_ranking(win, ctx, &sc, &path, engine.as_ref(), offs) { *ctx.watch_replay.borrow_mut() = Some(w); watched = true; break Some(path) }
+                }
+                ctx.reimport.set(true);
+                break None;
+            }
             if std::mem::take(&mut wizard) {
                 // the wizard shows the menu's background, not the map's
                 let bg = SkinLookup { builtin: &[], ..ctx.skin() }.find("menu-background.jpg").map(|f| Arc::new(f.img))
@@ -2542,7 +2578,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         }
         ctx.limit(win);
     };
-    if result.is_some() && !previewing {
+    if result.is_some() && !previewing && !watched {
         *sets = reloaded.unwrap_or_else(|| sel.all.clone());
         *ctx.outro.borrow_mut() = Some((sel, t0));
     } else { *sets = reloaded.unwrap_or_else(|| std::mem::take(&mut sel.all)) }
@@ -3993,7 +4029,7 @@ fn applause(bm: &osm_beatmap::Beatmap, last: i32, hp: impl Fn(i32) -> f64, mania
 /// The ranking screen after a completed play (`replaying`: of a watched replay; `auto`: an Auto play). Returns how it was left.
 fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path: &Path, j: &osm_beatmap::judge::Judged, replaying: bool, auto: bool, music: &osm_audio::Engine) -> osm_render::ranking::Action {
     close_options(ctx);
-    use osm_render::ranking::{self, Action, Ranking, Score};
+    use osm_render::ranking::{self, Ranking, Score};
     let mods = ctx.mods.get();
     let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str()).to_string();
     let (artist, title, version) = (m("Artist"), m("Title"), m("Version"));
@@ -4028,7 +4064,53 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     // the map's local + online offsets, for the back chevron's beat on stable's audio clock
     let local_online = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(0, |d| d.offsets.0 + d.offsets.1);
     let s_title = s.title.clone();
-    let mut rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, replaying, !j.inputs.is_empty(), bg, dark, ranking::DialogText { local_rank, name: &name, loc: &loc });
+    let rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, replaying, !j.inputs.is_empty(), bg, dark, ranking::DialogText { local_rank, name: &name, loc: &loc });
+    let export = |h: f32| match &local { Some(p) => ctx.export_replay(p, &s_title, h), None => ctx.not_implemented(h) };
+    let (act, rk) = ranking_screen(win, ctx, bm, rk, replaying, applause, local_online, Some(music), &export, false);
+    // leaving closes the ranking dialog, which keeps the score (stable's `RankingDialog.Close`): under the name in its box, exported
+    // too when "Save replay" is ticked
+    if let (Some(mut p), Some((name, save))) = (local.clone(), rk.dialog_choice()) {
+        if !name.is_empty() { p.player = name }
+        let h = win.get_size().1 as f32;
+        if save { ctx.export_replay(&p, &s_title, h) }
+        if local_rank > -1 { if let Err(e) = scores::save_local(ctx.inst, &p) { eprintln!("osmium: couldn't save the score: {e}") } }
+    }
+    act
+}
+
+/// A leaderboard score's ranking (stable: the score as the replay to show, then Rank): its result, Replay when its replay file is
+/// there (then the replay's frames, mods and seed to watch are returned), F2 exports that file.
+fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, map_path: &Path, music: Option<&osm_audio::Engine>, local_online: i32) -> Option<(Vec<Input>, i32, i32)> {
+    use osm_render::ranking::{self, Action, Ranking, Score};
+    close_options(ctx);
+    let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(map_path).ok()?));
+    let rp = scores::replay_path(ctx.inst, &sc.beatmap_md5, sc.timestamp_ticks);
+    let osr = std::fs::read(&rp).ok().and_then(|b| osm_db::parse_osr(&b).ok());
+    let mut s = Score::from_saved(osr.as_ref().map_or(sc, |r| &r.score));
+    let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str()).to_string();
+    s.title = osm_render::replay_overlay::display_title(&m("Artist"), &m("Title"), &m("Version"), &map_path.file_name().unwrap_or_default().to_string_lossy());
+    s.creator = m("Creator");
+    let title = s.title.clone();
+    let dark = { let o = ctx.opts.borrow(); let level = o.cfg.num("DimLevel", 80.0).clamp(0.0, 100.0); (if o.cfg.bool("IHateHavingFun", false) { level } else { (level - 30.0).max(0.0) } / 100.0) as f32 };
+    let bg = bm.background.as_ref().and_then(|f| std::fs::read(map_path.parent()?.join(f)).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(Arc::new);
+    let loc = ctx.opts.borrow().strings().clone();
+    let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
+    let rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, true, osr.as_ref().is_some_and(|r| !r.frames.is_empty()), bg, dark, ranking::DialogText { local_rank: -1, name: "", loc: &loc });
+    let export = |h: f32| ctx.export_saved(&rp, sc, &title, h);
+    let (act, _) = ranking_screen(win, ctx, &bm, rk, true, false, local_online, music, &export, true);
+    let r = osr.filter(|_| act == Action::Replay)?;
+    let mania = r.score.mode == 3;
+    let inputs = r.frames.iter().map(|f| if mania { Input { t: f.time, x: 0.0, y: 0.0, keys: f.x as i32 } } else { Input { t: f.time, x: f.x, y: f.y, keys: f.buttons } }).collect();
+    Some((inputs, r.score.mods, r.seed))
+}
+
+/// The ranking screen's loop for `rk` until it is left: the applause (or the animations skipped for a watched replay), the music's
+/// beat for the back button (`music`: the track playing on, if any), F2 = `export`. Returns how it was left, and the screen.
+#[allow(clippy::too_many_arguments)]
+/// `from_select`: opened over song select (which holds the library), so imports and dropped files wait until it is back.
+fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, mut rk: osm_render::ranking::Ranking, replaying: bool, applause: bool, local_online: i32, music: Option<&osm_audio::Engine>, export: &dyn Fn(f32), from_select: bool) -> (osm_render::ranking::Action, osm_render::ranking::Ranking) {
+    use osm_render::ranking::Action;
+    let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     // its sounds stop when the screen goes (applause + every sample)
     let sfx = osm_audio::Engine::start(None, 0.0);
     let play = |n: &str| { let (n, pan) = ctx.ui_voice(n); if let Some(s) = ctx.bank.named(n) { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan }]) } };
@@ -4042,8 +4124,8 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
         if win.take_close_request() { leaving = Some(Action::Back); ctx.fade_out(false) }
         if !win.is_open() { break Action::Back }
         ctx.watch_songs(win, false);
-        ctx.poll_import(win, None);
-        let dropped = win.take_dropped();
+        if !from_select { ctx.poll_import(win, None); }
+        let dropped = if from_select { vec![] } else { win.take_dropped() };
         if leaving.is_none() && ctx.preview_play.borrow().is_some() { leaving = Some(Action::Back); ctx.fade_out(false) }
         match ctx.open_files(win, &dropped, Screen::Rank) {
             Goto::Stay => {}
@@ -4058,11 +4140,9 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
         let mut keys = vec![];
         for (k, c) in [(Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Space, '\n'), (Key::Escape, '\x1b')] { if win.is_key_pressed(k) { keys.push(c) } }
         // F2 exports the replay to Replays/
-        if !taken.keys && win.is_key_pressed(Key::F2) {
-            match &local { Some(p) => ctx.export_replay(p, &s_title, h as f32), None => ctx.not_implemented(h as f32) }
-        }
+        if !taken.keys && win.is_key_pressed(Key::F2) { export(h as f32) }
         if ctx.opts_took.get() { keys.clear() }
-        rk.beat = osm_render::menu::audio_clock(bm, clock_offset(bm.format_version, local_online, &ctx.opts.borrow().cfg), music.song_time()).map(|c| (c.sync_beat, c.beat_len));
+        rk.beat = music.and_then(|m| osm_render::menu::audio_clock(bm, clock_offset(bm.format_version, local_online, &ctx.opts.borrow().cfg), m.song_time())).map(|c| (c.sync_beat, c.beat_len));
         // shortcut: stable keeps checking hovers during the fade-out (only clicks stop), so its back button can still lose its hover
         // there; this screen just stops updating. Pass a `leaving` flag like song select if it shows
         if leaving.is_none() {
@@ -4073,7 +4153,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
             if a != Action::None { leaving = Some(a); ctx.fade_out(false) }
         }
         if ctx.faded() { break leaving.unwrap_or(Action::Back) }
-        ctx.music_level(Some(music));
+        ctx.music_level(music);
         let mut cv = rk.draw(now, (w, h));
         let (mx, my) = win.get_mouse_pos();
         hist.push(Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } });
@@ -4083,15 +4163,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
         ctx.limit(win);
     };
     ctx.music_cap.set(100.0);
-    // leaving closes the ranking dialog, which keeps the score (stable's `RankingDialog.Close`): under the name in its box, exported
-    // too when "Save replay" is ticked
-    if let (Some(mut p), Some((name, save))) = (local, rk.dialog_choice()) {
-        if !name.is_empty() { p.player = name }
-        let h = win.get_size().1 as f32;
-        if save { ctx.export_replay(&p, &s_title, h) }
-        if local_rank > -1 { if let Err(e) = scores::save_local(ctx.inst, &p) { eprintln!("osmium: couldn't save the score: {e}") } }
-    }
-    act
+    (act, rk)
 }
 
 #[cfg(test)]

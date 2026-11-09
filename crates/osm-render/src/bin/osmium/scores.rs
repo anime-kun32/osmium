@@ -30,6 +30,7 @@ fn civil(ticks: i64) -> (i64, i64, i64, i64, i64, i64) {
 }
 
 /// A finished play as stable's score keeps it.
+#[derive(Clone)]
 pub struct Play {
     /// 0 osu!, 3 mania
     pub mode: u8, pub map_md5: String, pub player: String,
@@ -103,20 +104,25 @@ pub fn save_local(inst: &Path, play: &Play) -> std::io::Result<Option<i32>> {
 /// stable's user export: `Replays/<player> - <map title> (<UTC date>) <mode>.osr` (", -1", "-2"... when taken), characters Windows
 /// file names can't hold removed.
 pub fn export(inst: &Path, play: &Play, display_title: &str) -> std::io::Result<PathBuf> {
+    export_bytes(inst, &osm_db::write_score(&play.score()), &play.player, display_title, play.ticks, play.mode)
+}
+
+/// `export` of a replay file's bytes.
+pub fn export_bytes(inst: &Path, osr: &[u8], player: &str, display_title: &str, ticks: i64, mode: u8) -> std::io::Result<PathBuf> {
     let dir = inst.join("Replays");
     std::fs::create_dir_all(&dir)?;
-    let (y, mo, d, ..) = civil(play.ticks);
-    let mode = ["Osu", "Taiko", "CatchTheBeat", "OsuMania"][play.mode.min(3) as usize];
+    let (y, mo, d, ..) = civil(ticks);
+    let mode = ["Osu", "Taiko", "CatchTheBeat", "OsuMania"][mode.min(3) as usize];
     let strip = |s: String| s.chars().filter(|c| !matches!(c, '"' | '<' | '>' | '|' | ':' | '*' | '?' | '\\' | '/') && (*c as u32) >= 32).collect::<String>();
     let mut n = 0;
     let path = loop {
-        let mut name = format!("{} - {display_title} ({y:04}-{mo:02}-{d:02}) {mode}", play.player);
+        let mut name = format!("{player} - {display_title} ({y:04}-{mo:02}-{d:02}) {mode}");
         if n > 0 { name += &format!("-{n}") }
         let p = dir.join(strip(name + ".osr"));
         if !p.exists() { break p }
         n += 1;
     };
-    std::fs::write(&path, osm_db::write_score(&play.score()))?;
+    std::fs::write(&path, osr)?;
     Ok(path)
 }
 

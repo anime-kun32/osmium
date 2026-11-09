@@ -173,7 +173,7 @@ fn put_str(b: &mut Vec<u8>, x: &str) {
 
 /// One score as stable writes it, both a scores.db entry and a whole .osr file: mode, version, map MD5, player, the score's
 /// checksum (`replay_md5`), counts, score, max combo, perfect, mods, HP graph (null when empty), date ticks, the replay bytes
-/// (−1 = null when empty), online id (i64), Target Practice's position total.
+/// (−1 = null when empty), online id (i64 since 20140721), Target Practice's position total.
 pub fn write_score(s: &Score) -> Vec<u8> {
     let mut b = vec![s.mode];
     b.extend(s.version.to_le_bytes());
@@ -187,7 +187,8 @@ pub fn write_score(s: &Score) -> Vec<u8> {
     b.extend(s.timestamp_ticks.to_le_bytes());
     b.extend(if s.replay_data.is_empty() { -1 } else { s.replay_data.len() as i32 }.to_le_bytes());
     b.extend(&s.replay_data);
-    b.extend(s.online_id.to_le_bytes());
+    // the online id's size follows the score's version, as the reader expects (stable writes current versions only: i64)
+    if s.version >= 20140721 { b.extend(s.online_id.to_le_bytes()) } else if s.version >= 20121008 { b.extend((s.online_id as i32).to_le_bytes()) }
     if let Some(t) = s.target_practice_acc { b.extend(t.to_le_bytes()) }
     b
 }

@@ -266,7 +266,7 @@ pub fn level(total_score: i64) -> f32 {
 }
 
 /// .NET's "#,0" (en-US): thousands separated by commas.
-fn grouped(n: i64) -> String {
+pub(crate) fn grouped(n: i64) -> String {
     let s = n.unsigned_abs().to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {

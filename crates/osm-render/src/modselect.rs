@@ -28,6 +28,41 @@ pub const COOP: i32 = 0x2000000;
 /// the key mods in their slot's order
 const KEYS: [i32; 9] = [0x8000, 0x10000, 0x20000, 0x40000, 0x80000, 0x1000000, 0x4000000, 0x10000000, 0x8000000];
 
+/// The mods as text, comma-separated in stable's order (`ModManager.Format` / `FormatShort`): short ("HD,HR") or long
+/// ("Hidden,HardRock") names; `map_mode` (the map's own) hides what that mode doesn't show. Nothing: "" (short) or "None" (long).
+pub fn format_mods(m: i32, map_mode: i32, short: bool) -> String {
+    let (osu, mania) = (map_mode == 0, map_mode == 3);
+    let mut out: Vec<&str> = vec![];
+    let mut add = |on: bool, s: &'static str, l: &'static str| if on { out.push(if short { s } else { l }) };
+    add(m & SCORE_V2 != 0, "ScoreV2", "ScoreV2");
+    if m & CINEMA != 0 { add(true, "Cinema", "Cinema") } else { add(m & AUTO != 0, "Auto", "Auto") }
+    add(osu && m & TARGET != 0, "TP", "TargetPractice");
+    add(osu && m & SO != 0, "SO", "SpunOut");
+    add(m & EZ != 0, "EZ", "Easy");
+    add(m & NF != 0, "NF", "NoFail");
+    if m & HD != 0 { add(true, "HD", "Hidden") } else { add((osu || mania) && m & FI != 0, "FI", "FadeIn") }
+    if m & NC != 0 { add(true, "NC", "Nightcore") } else { add(m & DT != 0, "DT", "DoubleTime") }
+    add(m & HT != 0, "HT", "HalfTime");
+    add(m & HR != 0, "HR", "HardRock");
+    add(!mania && m & RX != 0, "Relax", "Relax");
+    add(osu && m & AP != 0, "AP", "AutoPilot");
+    if m & PF != 0 { add(true, "PF", "Perfect") } else { add(m & SD != 0, "SD", "SuddenDeath") }
+    add(m & FL != 0, "FL", "Flashlight");
+    add(m & 4 != 0, "TD", "TouchDevice");
+    if osu {
+        // 1K..9K: the first one set
+        let names = [(0x4000000, "1K"), (0x10000000, "2K"), (0x8000000, "3K"), (0x8000, "4K"), (0x10000, "5K"), (0x20000, "6K"), (0x40000, "7K"), (0x80000, "8K"), (0x1000000, "9K")];
+        if let Some(&(_, n)) = names.iter().find(|(b, _)| m & b != 0) { add(true, n, n) }
+    }
+    if osu || mania {
+        add(m & COOP != 0, "2P", "Co-op");
+        add(m & RANDOM != 0, "RD", "Random");
+        add(m & MIRROR != 0, "MR", "Mirror");
+    }
+    if out.is_empty() && !short { return "None".into() }
+    out.join(",")
+}
+
 /// ModManager's `CheckForCurrentPlayMode` for play mode `mode`: drop what the mode can't use (mania mods outside mania; Relax, Spun Out,
 /// Autopilot in mania), then resolve the conflicts of `changed` (0: of every mod from NoFail to Mirror).
 pub fn normalize_in(mut m: i32, changed: i32, mode: i32) -> i32 {

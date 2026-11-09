@@ -409,6 +409,8 @@ pub enum Action { None, Play, Back, /// the selected set changed: start its prev
     NotImplemented,
     /// the user panel was clicked: sign in, or the profile
     User,
+    /// a leaderboard row was clicked: show that score's ranking (`score`)
+    Score(usize),
     /// the mode menu picked another play mode (`play_mode`)
     ModeChanged }
 
@@ -552,6 +554,12 @@ pub struct SongSelect {
     ui_hov: [(bool, f64); 8],
     /// leaderboard refresh: the selected difficulty changed at `lb_at`
     lb_at: f64, lb_for: (usize, usize),
+    /// the leaderboard: the install (set by the caller; scores.db is read from it), the selected map's local scores in its play mode
+    /// (best first), the list's scroll, the hovered row and since, the row pressed (rows click on release), the beat pulse's start
+    /// (wall ms) and period
+    pub inst: PathBuf, scores: Vec<osm_db::Score>, score_scroll: crate::options::Scroll, score_hov: (Option<usize>, f64), score_press: Option<usize>, pulse: (f64, f64),
+    /// each row's background alpha (0.3, hovered 0.6, eased 0.3 per 200 ms) and the last draw's time
+    score_bg: Vec<f32>, score_drawn: f64,
     /// Random's roll, while it runs; the maps selected before each roll (last 20); Shift held (set by
     /// the caller). The carousel's "menuclick"s (hover, keyboard cursor, roll) are stable's UI sound call: the caller plays them through
     /// its shared gate (dropped within 50 ms of the last UI sound, or while the window is inactive)
@@ -647,7 +655,8 @@ impl SongSelect {
             scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
-            vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, roll: None, history: vec![], shift: false, hover_ix: None,
+            vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, inst: PathBuf::new(), scores: vec![], score_scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
+            score_hov: (None, f64::MIN), score_press: None, pulse: (f64::NAN, 1050.0), score_bg: vec![], score_drawn: f64::NAN, roll: None, history: vec![], shift: false, hover_ix: None,
             // the user panel sits right of the options button (x after the buttons + 96, y 429). The panel was built by the
             // title screen, and moving it puts `user-bg` (not the (−4, −4)-offset origin) at the new spot, so
             // everything sits 4 units right/down of a fresh panel: the box reaches the bottom edge
@@ -1272,7 +1281,7 @@ impl SongSelect {
             if let Some(to) = to { self.select(to, &mut sounds, &mut action) }
         }
         // wheel: ±0.4·(1 + min(|v|/2, 5)) per notch, decay 0.994, stops following
-        if wheel != 0.0 && !taken {
+        if wheel != 0.0 && !taken && !Self::over_scores(m) {
             for _ in 0..wheel.abs().round().max(1.0) as i32 { self.vel -= wheel.signum() as f64 * 0.4 * (1.0 + (self.vel.abs() / 2.0).min(5.0)) }
             self.decay = 0.994;
             self.follow = false;
@@ -1355,7 +1364,9 @@ impl SongSelect {
         self.roll_tick(now, &mut sounds, &mut action);
         // (not while rolling: the beatmap is cleared, the info text and the change block are skipped)
         // (each load forces Local Ranking offline)
-        if self.roll.is_none() && (self.sel != self.lb_for || self.lb_at.is_nan()) { (self.lb_for, self.lb_at, self.rank) = (self.sel, now, "Local".into()) }
+        if self.roll.is_none() && (self.sel != self.lb_for || self.lb_at.is_nan()) { (self.lb_for, self.lb_at, self.rank) = (self.sel, now, "Local".into()); self.load_scores(now) }
+        if self.roll.is_some() { self.scores.clear() }
+        self.score_input(now, m, pressed, released, wheel, taken, &mut sounds, &mut action);
         if pressed & 3 != 0 && !took {
             if back_click { action = Action::Back }
             // (the cookie takes no input while rolling)
@@ -1719,14 +1730,15 @@ impl SongSelect {
             self.draw_panel(&mut cv, now, k, &mut p, scroll, 1.0, sel, vw, true);
             if let Some(q) = self.panels.get_mut(&pk) { q.thumb = p.thumb }
         }
-        // leaderboard: offline, stable forces Local Ranking (false); with no local scores it shows
+        // leaderboard: offline, stable forces Local Ranking (false): the map's local scores (`draw_scores`); with none it shows
         // `selection-norecords` at (118, 170), fading in and moving 30 down over 400 ms.
-        // shortcut: local scores from scores.db are not listed (the port writes none); upgrade with the score rows.
         let lb = ((now - self.lb_at.max(self.lb_reload)) / 400.0).clamp(0.0, 1.0) as f32;
         // rolling: the leaderboard reload with no beatmap fades it out over 200 ms, the forum button over 300 ms
         let gone = |ms: f64| self.roll.as_ref().map_or(1.0, |o| 1.0 - ((now - o.t0) / ms).clamp(0.0, 1.0) as f32);
         let (lb_gone, forum_gone) = (gone(200.0), gone(300.0));
-        if let Some(n) = self.tex.norecords.clone() { put(&mut cv, &n, 118.0, 170.0 + 30.0 * crate::skinned::ease_out(lb), (0.5, 0.5), 1.0, WHITE, lb * fade500 * lb_gone, r) }
+        if self.scores.is_empty() {
+            if let Some(n) = self.tex.norecords.clone() { put(&mut cv, &n, 118.0, 170.0 + 30.0 * crate::skinned::ease_out(lb), (0.5, 0.5), 1.0, WHITE, lb * fade500 * lb_gone, r) }
+        } else { self.draw_scores(&mut cv, now, fade500 * lb_gone) }
         self.draw_picker(&mut cv, now, vw);
         let chrome = cv.cmds.len();
         self.draw_mods(&mut cv);
@@ -2007,6 +2019,135 @@ impl SongSelect {
     }
     /// a supporter-only ranking row: no hover effect (400)
     fn drop_off(&self, j: usize, k: usize) -> bool { j == 2 && RANKS[k].2 }
+
+    /// The leaderboard's area (virtual): the scroll container at (−5, 92), 290 × 267.
+    fn over_scores(m: (f32, f32)) -> bool { m.0 >= -5.0 && m.0 < 285.0 && m.1 >= 92.0 && m.1 < 359.0 }
+
+    /// stable's `ShowScores` (Local Ranking): the selected map's scores from scores.db in the mode it plays in, best first. With the
+    /// player's own score 8th or lower the list scrolls to show it.
+    fn load_scores(&mut self, now: f64) {
+        self.scores.clear();
+        self.score_scroll = crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 };
+        (self.score_hov, self.score_press) = ((None, f64::MIN), None);
+        let Some((path, mode)) = self.selected().map(|d| (d.path.clone(), d.app_mode as u8)) else { return };
+        if self.inst.as_os_str().is_empty() { return }
+        let md5 = std::fs::read(&path).map(|b| crate::bancho::md5_hex(&b)).unwrap_or_default();
+        let db = std::fs::read(self.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok());
+        self.scores = db.and_then(|(_, maps)| maps.into_iter().find(|m| m.0 == md5)).map(|(_, v)| v.into_iter().filter(|s| s.mode == mode).collect()).unwrap_or_default();
+        let n = self.scores.len();
+        self.score_bg = vec![0.3; n];
+        self.score_scroll.max = (n as f32 * 33.0 - 267.0).max(0.0);
+        if let Some(i) = self.scores.iter().position(|s| s.player == self.username).filter(|&i| i >= 8 && n > 8) { self.score_scroll.pos = self.score_scroll.max * (i - 7) as f32 / (n - 8) as f32 }
+        // the rows' background pulse: from 150 ms before the next beat, over a whole number of 2-beat steps ≥ 1050 ms
+        let beat = self.clock.map_or(1000.0, |c| c.2).max(1.0);
+        let progress = self.clock.map_or(0.0, |(song, off, b)| ((song - off) / b).rem_euclid(1.0));
+        let step = (2.0 * beat).clamp(100.0, 5250.0);
+        self.pulse = (now + beat * (1.0 - progress) - 150.0, (1050.0 / step).ceil() * step);
+    }
+
+    /// The score row k's top in content units, its entry delay (stable's `num2`).
+    fn row_t0(&self, k: usize) -> f64 { self.lb_at + (k as f64 * 50.0).min(2500.0) }
+
+    /// Hover (rank number, "click-short"), click (on release: "menuhit" and `Action::Score`), and the wheel over the list.
+    #[allow(clippy::too_many_arguments)]
+    fn score_input(&mut self, now: f64, m: (f32, f32), pressed: i32, released: i32, wheel: f32, taken: bool, sounds: &mut Vec<&'static str>, action: &mut Action) {
+        if Self::over_scores(m) && wheel != 0.0 && !taken {
+            let to = (self.score_scroll.target() - 100.0 * wheel).clamp(0.0, self.score_scroll.max);
+            self.score_scroll.go(to, 0.0);
+        }
+        // the row's background (menu-button-background, CentreLeft at (0, 15 + 33k) × 0.55: 240 × 35 virtual); later rows on top
+        let (bw, bh) = (self.tex.panel.img.w as f32 / self.tex.panel.scale as f32 * 0.625 * 0.55, self.tex.panel.img.h as f32 / self.tex.panel.scale as f32 * 0.625 * 0.55);
+        let sy = self.score_scroll.pos;
+        let hov = if Self::over_scores(m) && !self.leaving { (0..self.scores.len()).rev().find(|&k| {
+            let cy = 92.0 + 4.0 + 33.0 * k as f32 + 15.0 - sy;
+            now >= self.row_t0(k) && m.0 >= -5.0 && m.0 < -5.0 + bw && (m.1 - cy).abs() < bh / 2.0
+        }) } else { None };
+        if hov != self.score_hov.0 { if hov.is_some() { sounds.push("click-short") } self.score_hov = (hov, now) }
+        if pressed & 3 != 0 { self.score_press = hov.map(|k| (k, pressed & 2 != 0)).map(|(k, _)| k) }
+        if released & 3 != 0 {
+            if let (Some(k), Some(h)) = (self.score_press.take(), hov) { if k == h && released & 1 != 0 { sounds.push("menuhit"); *action = Action::Score(k) } }
+        }
+    }
+
+    /// The score shown in leaderboard row `k`.
+    pub fn score(&self, k: usize) -> Option<&osm_db::Score> { self.scores.get(k) }
+
+    /// The hovered row's tooltip (stable's `SongSelection_TooltipScore` / `_TooltipScoreMania`): date, counts, accuracy, mods.
+    pub fn score_tooltip(&self) -> Option<String> {
+        let s = self.scores.get(self.score_hov.0?)?;
+        let rs = crate::ranking::Score::from_saved(s);
+        let mods = crate::modselect::format_mods(s.mods, self.selected().map_or(0, |d| d.mode), false);
+        let acc = format!("{:.2}", rs.accuracy() * 100.0);
+        let date = crate::ranking::date_string((s.timestamp_ticks - 621_355_968_000_000_000).div_euclid(10_000_000));
+        let n = |v: i16| (v as u16).to_string();
+        Some(if s.mode == 3 {
+            self.l("SongSelection_TooltipScoreMania").replace("{0}", &date).replace("{1}", &n(s.geki)).replace("{2}", &n(s.n300)).replace("{3}", &n(s.katu))
+                .replace("{4}", &((s.n100 as u16 + s.n50 as u16 + s.miss as u16) as u32).to_string()).replace("{5:0.00}", &acc).replace("{6}", &mods)
+        } else {
+            self.l("SongSelection_TooltipScore").replace("{0}", &date).replace("{1}", &n(s.n300)).replace("{2}", &n(s.n100)).replace("{3}", &n(s.n50))
+                .replace("{4}", &n(s.miss)).replace("{5:0.00}", &acc).replace("{6}", &mods)
+        })
+    }
+
+    /// The local leaderboard (stable's `DisplayScorePanel` per score), rows 33 apart from 4 in a list clipped to y 92..359. Each row
+    /// slides 200 in from the left (OutBack, 400 ms) and fades in (200 ms), 50 ms after the one above (at most 2500): `menu-button-background`
+    /// ×0.55 black α 0.3·120/255 (hovered 0.6, 200 ms) pulsing to (100,100,100) on the beat, the grade (`ranking-<G>-small`, (46, 14.6)),
+    /// the player 16 pt at (58, 0), "Score: n (combo x)" 12 pt at (58, 15), mods / accuracy / the lead over the next score 10 pt
+    /// right-aligned at 236, a FontAwesome arrow and "<n>h / d / m / s" for scores under 96 hours old at (248 / 258, 15), and the
+    /// rank 18 pt bold centred at (18, 15), shown while hovered (100 ms).
+    fn draw_scores(&mut self, cv: &mut Canvas, now: f64, alpha: f32) {
+        if self.scores.is_empty() || alpha <= 0.0 { return }
+        let r = cv.h as f32 / 480.0;
+        let from = cv.cmds.len();
+        let dt = if self.score_drawn.is_nan() { 0.0 } else { (now - self.score_drawn).clamp(0.0, 100.0) as f32 };
+        self.score_drawn = now;
+        self.score_scroll.step(dt);
+        let sy = self.score_scroll.pos;
+        let map_mode = self.selected().map_or(0, |d| d.mode);
+        let unix_now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        let names = ["XH", "SH", "X", "S", "A", "B", "C", "D"];
+        for k in 0..self.scores.len() {
+            let off = 4.0 + 33.0 * k as f32;
+            let y = 92.0 + off - sy;
+            if y > 359.0 || y + 33.0 < 92.0 { continue }
+            let t0 = self.row_t0(k);
+            if now < t0 { continue }
+            let fade = ((now - t0) / 200.0).clamp(0.0, 1.0) as f32 * alpha;
+            let x = -5.0 - 200.0 * (1.0 - out_back(((now - t0) / 400.0) as f32));
+            let sc = self.scores[k].clone();
+            let rs = crate::ranking::Score::from_saved(&sc);
+            // background: fade 0 → 0.3 (hover 0.6 over 200), colour alpha 120 multiplies; the beat pulse black → (100,100,100)
+            let hovered = self.score_hov.0 == Some(k);
+            let ha = &mut self.score_bg[k];
+            *ha = if hovered { (*ha + 0.3 * dt / 200.0).min(0.6) } else { (*ha - 0.3 * dt / 200.0).max(0.3) };
+            let fin = ((now - t0) / 200.0).clamp(0.0, 1.0) as f32;
+            let bg_a = if fin < 1.0 { 0.3 * fin } else { *ha } * 120.0 / 255.0 * alpha;
+            let (start, period) = self.pulse;
+            let u = (now - start - (t0 - self.lb_at)).rem_euclid(period);
+            let grey = if now < start + (t0 - self.lb_at) { 0.0 } else if u < 150.0 { 100.0 * ((u / 150.0) as f32).powi(2) } else if u < 1050.0 { 100.0 * (1.0 - crate::skinned::ease_out(((u - 150.0) / 900.0) as f32)) } else { 0.0 };
+            let p = self.tex.panel.clone();
+            put(cv, &p, x, y + 15.0, (0.0, 0.5), 0.55, [grey; 3], bg_a, r);
+            let g = rs.grade();
+            if let Some(gs) = names.iter().position(|n| *n == g).and_then(|i| self.tex.ranks.get(&(i as u8)).cloned()) { put(cv, &gs, x + 46.0, y + 14.6, (0.5, 0.5), 1.0, WHITE, fade, r) }
+            self.text(cv, &sc.player, 16.0, false, x + 58.0, y, (0.0, 0.0), WHITE, fade);
+            let line = self.l("SongSelection_ScoreList").replace("{0:#,0}", &crate::bancho::grouped(sc.score as i64)).replace("{1:#,0}", &crate::bancho::grouped(sc.max_combo as u16 as i64));
+            self.text(cv, &line, 12.0, false, x + 58.0, y + 15.0, (0.0, 0.0), WHITE, fade);
+            let lead = self.scores.get(k + 1).map_or(0, |n| sc.score - n.score);
+            let right = [crate::modselect::format_mods(sc.mods, map_mode, true), format!("{:.2}%", rs.accuracy() * 100.0), if lead > 0 { format!("+{}", crate::bancho::grouped(lead as i64)) } else { "-".into() }];
+            let lh = 10.0 * 1.15;
+            for (i, t) in right.iter().enumerate() { self.text(cv, t, 10.0, false, x + 236.0, y + lh * i as f32, (1.0, 0.0), WHITE, fade) }
+            let hours = (unix_now - (sc.timestamp_ticks - 621_355_968_000_000_000) as f64 / 1e7) / 3600.0;
+            if hours < 96.0 {
+                self.text_in(cv, Face::Awesome, "\u{f01b}", 18.0, x + 248.0, y + 15.0, (0.5, 0.5), WHITE, fade);
+                let age = if hours > 47.0 { format!("{}d", (hours / 24.0) as i32) } else if hours >= 1.0 { format!("{}h", hours as i32) } else if hours > 1.0 / 60.0 { format!("{}m", (hours * 60.0) as i32) } else { format!("{}s", (hours * 3600.0) as i32) };
+                self.text(cv, &age, 10.0, false, x + 258.0, y + 15.0, (0.0, 0.5), WHITE, fade);
+            }
+            // the rank number, only while hovered (FadeIn / FadeOut 100)
+            let ra = if hovered { ((now - self.score_hov.1) / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            self.text(cv, &(k + 1).to_string(), 18.0, true, -5.0 + 18.0, y + 15.0, (0.5, 0.5), WHITE, ra * alpha);
+        }
+        crate::keybinds::clip_y(&mut cv.cmds[from..], 92.0 * r, 359.0 * r);
+    }
 
     /// Ranking picked: the supporter-only ones say so and show Global Ranking without loading it; Global
     /// Ranking offline says you need to log in and goes back to Local; Local reloads the leaderboard.
@@ -2582,6 +2723,43 @@ mod tests {
         let at = panel(&s);
         click(&mut s, at, &mut step);
         assert_eq!(s.sel, (start, 1));
+    }
+
+    /// The local leaderboard: the selected map's scores in its mode from scores.db, best first; a hovered row has a tooltip, a click on
+    /// it asks for that score's ranking.
+    #[test]
+    fn local_scores_are_listed_and_clickable() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let sets = scan(&inst, "Title");
+        let start = sets.iter().position(|s| s.first().is_some_and(|d| d.mode == 0)).unwrap();
+        let mut s = SongSelect::new(sets, &skin, &b, start).unwrap();
+        let md5 = crate::bancho::md5_hex(&std::fs::read(&s.selected().unwrap().path).unwrap());
+        let dir = std::env::temp_dir().join(format!("osm-lb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut db = vec![];
+        for (score, mode) in [(1000, 0u8), (5000, 0), (9000, 3)] {
+            let sc = osm_db::Score { mode, beatmap_md5: md5.clone(), player: format!("p{score}"), score, n300: 10, timestamp_ticks: 638_000_000_000_000_000 + score as i64, ..Default::default() };
+            if let osm_db::Inserted::Added { db: d, .. } = osm_db::insert_score(&db, 1, &sc).unwrap() { db = d }
+        }
+        std::fs::write(dir.join("scores.db"), db).unwrap();
+        s.inst = dir.clone();
+        let size = (1280, 720);
+        let mut t = 0.0;
+        let mut step = |s: &mut SongSelect, m: (f32, f32), btn: i32| { t += 16.0; s.update(t, m, btn, 0.0, &[], size, false) };
+        for _ in 0..100 { step(&mut s, (900.0, 10.0), 0); }
+        // the mania score isn't this mode's
+        assert_eq!(s.scores.iter().map(|x| x.score).collect::<Vec<_>>(), [5000, 1000]);
+        // row 0's background: x from −5, centre y 92 + 4 + 15 (window px = virtual × 1.5)
+        let at = (50.0 * 1.5, 111.0 * 1.5);
+        step(&mut s, at, 0);
+        assert!(s.score_hov.0 == Some(0) && s.score_tooltip().is_some());
+        step(&mut s, at, 1);
+        assert_eq!(step(&mut s, at, 0).1, Action::Score(0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
