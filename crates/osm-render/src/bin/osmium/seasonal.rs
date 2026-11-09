@@ -3,7 +3,6 @@
 use osm_assets::Image;
 use std::{path::{Path, PathBuf}, sync::mpsc::{channel, Receiver}};
 
-const LIST_URL: &str = "https://osu.ppy.sh/web/osu-getseasonal.php";
 
 #[derive(Default)]
 pub struct Seasonal {
@@ -38,7 +37,7 @@ impl Seasonal {
     pub fn ready(&mut self) -> bool {
         if self.list.is_none() && self.list_req.is_none() {
             let (tx, rx) = channel();
-            std::thread::spawn(move || { let _ = tx.send(get(LIST_URL).and_then(|b| parse_list(&String::from_utf8_lossy(&b)))); });
+            std::thread::spawn(move || { let _ = tx.send(get(&format!("{}/web/osu-getseasonal.php", osm_render::bancho::web("osu"))).and_then(|b| parse_list(&String::from_utf8_lossy(&b)))); });
             self.list_req = Some(rx);
         }
         self.list.is_some()

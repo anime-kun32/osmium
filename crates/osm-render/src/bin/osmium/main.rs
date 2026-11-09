@@ -9,6 +9,7 @@
 #![windows_subsystem = "windows"]
 mod downloads;
 mod featured;
+mod online;
 mod seasonal;
 mod view;
 
@@ -113,6 +114,9 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     import_job: RefCell<Option<ImportJob>>,
     /// first-run beatmap downloads, decided on the first menu load (`featured::start`)
     featured: std::cell::OnceCell<()>,
+    /// the bancho connection and its overlays (`poll_online`); `now_playing`: the play's (display title, MD5, beatmap id, mode) and the
+    /// replay's player when watching, for the status sent to the server
+    online: RefCell<OnlineUi>, now_playing: RefCell<Option<(String, String, i32, u8, Option<String>)>>,
     /// osu!direct downloads, the right-edge panel listing them, the download a cancel prompt is about; `in_direct`: osu!direct is up
     downloads: RefCell<downloads::Downloads>, dl_panel: RefCell<osm_render::downloads::Panel>, dl_abort: std::cell::Cell<Option<u64>>, in_direct: std::cell::Cell<bool>,
     /// osu!direct row downloads: their sets (for the start / finish messages), started / finished ones for the open screen, the map a
@@ -365,8 +369,10 @@ impl Ctx<'_> {
         let (dsounds, pick) = dlg.update(now, mouse, (press && was_open, release), if was_open { &dkeys } else { &[] }, win.get_size(), mode == volume::Mode::Play);
         self.dialog_pick.set(pick);
         if pick == Some("dl-abort") { self.dialog_pick.set(None); if let Some(id) = self.dl_abort.take() { self.downloads.borrow_mut().abort(id) } }
+        if let Some(p) = pick.filter(|p| p.starts_with("profile-")) { self.dialog_pick.set(None); drop(dlg); self.profile_pick(p); dlg = self.dialogs.borrow_mut() }
         if pick == Some("dl-redownload") { self.dialog_pick.set(None); if let Some((m, nv)) = self.redownload.borrow_mut().take() { self.start_row_download(win, m, nv, true) } }
         self.poll_downloads(win);
+        self.poll_online(win, mode);
         // hovers go through the UI sound throttle, the confirm click does not
         for n in dsounds { if n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
         drop(dlg);
@@ -420,6 +426,14 @@ impl Ctx<'_> {
         // the button shows the dialog over the panel (which stays open under it, like stable's)
         let clicked = o.take_clicked();
         if clicked.as_deref() == Some("options_input_keybindings") { kb.show(now) }
+        // the sign-in section: "Logged in as" opens the profile, the spinner signs out (stable's PerformLogout)
+        if clicked.as_deref() == Some("options_logout") {
+            self.online.borrow().net.send(online::Cmd::Logout);
+            osm_render::bancho::update_me(|m| *m = None);
+            o.logout();
+            o.set_login(options::Login::Form);
+        }
+        let profile = clicked.as_deref() == Some("options_loggedin");
         drop(kb);
         let took = took || dialog;
         // DetectPerformanceIssues: the scan runs while the option is on and no play is running; a find is an orange notification
@@ -462,6 +476,7 @@ impl Ctx<'_> {
         }
         self.tip.borrow_mut().set(o.tooltip().or_else(|| ms.tooltip(o.strings())).or_else(|| cd.tooltip().map(str::to_string)).or_else(|| self.play_tip.borrow_mut().take()).as_deref(), now);
         drop((ms, cd));
+        if profile { drop(o); self.user_panel(mode == volume::Mode::Menu); o = self.opts.borrow_mut() }
         // notifications: blocked while actually playing (`playing`) with PopupDuringGameplay off
         let playing = mode == volume::Mode::Play;
         let (act, on_note) = self.notes.borrow_mut().update(now, mouse, !dialog && buttons & 3 != 0, win.get_size(), playing && self.playing.get() && !o.cfg.bool("PopupDuringGameplay", true), playing);
@@ -564,11 +579,129 @@ impl Ctx<'_> {
                     if let Some(s) = self.bank.named("match-confirm") { self.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
                 },
                 // clicking it opens the set's download page
-                Some(downloads::Done::NotAvailable(set)) => n.show(&self.opts.borrow().l("OsuDirect_DownloadNotAvailable"), [139, 0, 0], 4000.0, Some(format!("url:https://osu.ppy.sh/d/{set}")), now, h),
+                Some(downloads::Done::NotAvailable(set)) => n.show(&self.opts.borrow().l("OsuDirect_DownloadNotAvailable"), [139, 0, 0], 4000.0, Some(format!("url:{}/d/{set}", osm_render::bancho::web("osu"))), now, h),
                 Some(downloads::Done::Failed) => n.show_default("osu!direct download failed. Please check your connection and try again!", now, h),
                 Some(downloads::Done::NotWriteable) => n.show_default("osu!Direct download failed because the file already exists in your songs folder and is not writeable.", now, h),
                 None => {}
             }
+        }
+    }
+
+    /// Sign in (stable's bancho connect): with the saved login at start-up (`typed` None) or the one just typed in the options; the
+    /// options show the spinner meanwhile. Without a server: a notification says how to set one, and the password is dropped.
+    fn sign_in(&self, typed: Option<(String, String)>, h: f32) {
+        let mut o = self.opts.borrow_mut();
+        if !o.has_login() { return }
+        let ui = self.online.borrow();
+        if !ui.net.enabled() {
+            if typed.is_some() {
+                o.password = None;
+                let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+                self.notes.borrow_mut().show("No bancho server is set. Start osmium with --devserver <domain> (or OSMIUM_SERVER=<domain>) to sign in.", [255, 0, 0], 10000.0, None, now, h);
+            }
+            return;
+        }
+        let (user, pass_md5) = (o.cfg.str("Username").unwrap_or("").to_string(), o.password.clone().unwrap_or_default());
+        ui.net.send(online::Cmd::Login { user, pass_md5, city: o.cfg.bool("DisplayCityLocation", false), block_pms: o.cfg.bool("BlockNonFriendPM", false) });
+        // stable's OptionSpinner: one of the first four default colours
+        const COLOURS: [[u8; 3]; 4] = [[255, 192, 0], [0, 202, 0], [18, 124, 255], [242, 24, 57]];
+        o.set_login(options::Login::Connecting(COLOURS[rng().next_range(0, 4) as usize]));
+    }
+
+    /// Per frame: the connection's events (status box, notifications, the signed-in user), a sign-in typed in the options, input
+    /// activity (idle time / AFK) and the user's status for the server.
+    fn poll_online(&self, win: &Window, mode: volume::Mode) {
+        use osm_render::bancho::{self, action, Status};
+        let (now, h) = (self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+        let typed = self.opts.borrow_mut().take_login();
+        if typed.is_some() { self.sign_in(typed, h) }
+        let mut ui = self.online.borrow_mut();
+        if !ui.net.enabled() { return }
+        let mouse = win.get_mouse_pos();
+        if mouse != ui.mouse || win.mouse_buttons() != 0 || !win.edits().is_empty() || win.first_xna_pressed().is_some() { ui.net.activity() }
+        ui.mouse = mouse;
+        let me_id = bancho::ME.read().unwrap().as_ref().map(|m| m.id);
+        for e in ui.net.poll() {
+            let mut o = self.opts.borrow_mut();
+            let text = |t: online::Text| match t { online::Text::Key(k) => o.l(k), online::Text::Lit(s) => s };
+            match e {
+                online::Event::StatusText(t) => { let t = text(t); ui.overlay.set_text(&t, now) }
+                online::Event::StatusHidden => ui.overlay.set_visible(false, now),
+                online::Event::Failing(f) => ui.overlay.set_failing(f, now),
+                online::Event::Notify { text: t, colour, ms, url } => { let t = text(t); self.notes.borrow_mut().show(&t, colour, ms, url.map(|u| format!("url:{u}")), now, h) }
+                online::Event::LoggedIn(id) => {
+                    let name = o.cfg.str("Username").unwrap_or("").to_string();
+                    bancho::update_me(|m| *m = Some(bancho::Me { id, name: name.clone(), flash: now, ..Default::default() }));
+                    o.set_login(options::Login::SignedIn(name));
+                    o.login_done(now);
+                    // the user panel's stats (`User.Refresh`)
+                    ui.net.send(online::Cmd::RequestStats);
+                }
+                online::Event::LoginRefused => {
+                    o.password = None;
+                    bancho::update_me(|m| *m = None);
+                    o.set_login(options::Login::Form);
+                    o.focus_password(now);
+                }
+                online::Event::Disconnected => {
+                    let l = if o.has_login() { options::Login::Connecting([255, 192, 0]) } else { bancho::update_me(|m| *m = None); options::Login::Form };
+                    o.set_login(l);
+                }
+                online::Event::Presence(p) if Some(p.user_id) == me_id => {
+                    o.cfg.set("Username", p.name.clone());
+                    bancho::update_me(|m| if let Some(m) = m { m.name = p.name });
+                }
+                online::Event::Stats(s) if Some(s.user_id) == me_id => bancho::update_me(|m| if let Some(m) = m { m.stats = Some(s) }),
+                online::Event::Avatar(id, img) if Some(id) == me_id => bancho::update_me(|m| if let Some(m) = m { m.avatar = Some(Arc::new(img)) }),
+                _ => {}
+            }
+        }
+        // what the user is doing (stable's `UpdateStatus`): the play's map while playing or watching, osu!direct, else idle
+        let mods = self.mods.get() as u32;
+        let st = match (mode, self.now_playing.borrow().as_ref()) {
+            (volume::Mode::Play, Some((title, md5, id, gm, watching))) => Status {
+                action: if watching.is_some() { action::WATCHING } else { action::PLAYING },
+                text: watching.as_ref().map_or(title.clone(), |p| format!("{p} play {title}")), checksum: md5.clone(), mods, mode: *gm, beatmap_id: *id },
+            _ if self.in_direct.get() => Status { action: action::OSU_DIRECT, mods, mode: last_play_mode(self) as u8, ..Status::default() },
+            _ => Status { action: action::IDLE, mods, mode: last_play_mode(self) as u8, ..Status::default() },
+        };
+        // song select sends every change (a new mode, the mods); elsewhere the server hears only when the action changes
+        let select = mode == volume::Mode::Select;
+        if ui.sent.as_ref().is_none_or(|(s, m)| *s != st || *m != select) {
+            ui.net.send(online::Cmd::Status { status: st.clone(), force: select });
+            ui.sent = Some((st, select));
+        }
+    }
+
+    /// The user panel was clicked (stable's `ShowLocalUserOptions`): signed out, the sign-in panel; signed in, the profile dialog
+    /// (View Profile, Sign Out in the main menu, Change Avatar, Close).
+    fn user_panel(&self, in_menu: bool) {
+        use osm_render::dialog::*;
+        let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+        let o = self.opts.borrow();
+        if !o.has_login() { drop(o); return self.opts.borrow_mut().open_login(now) }
+        let mut d = Dialog::new("").opt(o.l("UserProfile_ViewProfile"), [58, 110, 165], Some("profile-view"));
+        if in_menu { d = d.opt(o.l("UserProfile_SignOut"), [255, 165, 0], Some("profile-signout")) }
+        d = d.opt(o.l("UserProfile_ChangeAvatar"), [255, 165, 0], Some("profile-avatar")).opt(o.l("General_Close"), [169, 169, 169], None);
+        self.dialogs.borrow_mut().show(d);
+    }
+
+    /// A pick in the profile dialog.
+    fn profile_pick(&self, pick: &str) {
+        let id = osm_render::bancho::ME.read().unwrap().as_ref().map_or(0, |m| m.id);
+        match pick {
+            "profile-view" => open_url(&format!("{}/users/{id}", osm_render::bancho::web("osu"))),
+            "profile-avatar" => open_url(&format!("{}/home/account/edit#avatar", osm_render::bancho::web("osu"))),
+            // stable's PerformLogout, then the sign-in panel
+            "profile-signout" => {
+                self.online.borrow().net.send(online::Cmd::Logout);
+                osm_render::bancho::update_me(|m| *m = None);
+                let mut o = self.opts.borrow_mut();
+                o.logout();
+                o.set_login(options::Login::Form);
+                if !o.is_open() { o.open_login(self.t0.elapsed().as_secs_f64() * 1000.0) }
+            }
+            _ => {}
         }
     }
 
@@ -1026,6 +1159,7 @@ impl Ctx<'_> {
             fps.frame(now, rate, refresh, slow, self.opts.borrow().cfg.bool("FpsCounter", false));
             fps.draw(&mut cv, now);
         }
+        self.online.borrow_mut().draw(&mut cv, now, play && self.playing.get());
         self.vol.borrow_mut().draw(&mut cv, now);
         // after the cursor
         self.tip.borrow_mut().draw(&mut cv, now, win.get_mouse_pos());
@@ -1142,6 +1276,14 @@ fn load_volumes(cfg: &options::Cfg) {
 #[cfg(target_os = "wasi")]
 static WEBGL_NOTICE: AtomicBool = AtomicBool::new(false);
 
+/// The bancho connection as the game shows it: its thread, the status box and connection icon, the status last sent (and whether
+/// song select sent it), the mouse last frame (activity).
+struct OnlineUi { net: online::Online, overlay: osm_render::online_overlay::OnlineOverlay, sent: Option<(osm_render::bancho::Status, bool)>, mouse: (f32, f32) }
+
+impl OnlineUi {
+    fn draw(&mut self, cv: &mut osm_render::draw::Canvas, now: f64, playing: bool) { self.overlay.draw(cv, now, playing) }
+}
+
 fn main() {
     // a GUI program on Windows (no console window when double-clicked); run from CMD, it writes to that console
     #[cfg(windows)]
@@ -1155,6 +1297,12 @@ fn main() {
     let raw = a.clone();
     let mut flag = |f: &str| { let had = a.iter().any(|x| x == f); a.retain(|x| x != f); had };
     let (no_copy, regen) = (flag("--no-copy"), flag("--regen"));
+    // the bancho server: stable's `-devserver <domain>` (either dash count), else OSMIUM_SERVER; never the official one
+    let server = match a.iter().position(|x| x == "-devserver" || x == "--devserver") {
+        Some(i) => { let v = a.get(i + 1).cloned(); a.drain(i..(i + 2).min(a.len())); Some(v.unwrap_or_default()) }
+        None => std::env::var("OSMIUM_SERVER").ok().filter(|v| !v.trim().is_empty()),
+    };
+    if let Some(raw) = server { match osm_render::bancho::parse_server(&raw) { Ok(d) => osm_render::bancho::set_server(d), Err(e) => fatal(&e) } }
     if regen { osm_assets::local::regenerate() }
     if a.first().is_some_and(|f| ["--frame", "--skinned", "--menu", "--video"].contains(&f.as_str())) { return view::run(&a) }
     if !no_copy {
@@ -1167,7 +1315,7 @@ fn main() {
     // the data folder (Songs, Skins, cfg, dbs): `OSU_PATH` when set (e.g. a stable install), else osmium's own
     let inst = match std::env::var_os("OSU_PATH").filter(|v| !v.is_empty()).map(PathBuf::from).map_or_else(default_install, Ok) {
         Ok(d) => d,
-        Err(e) => fatal(&format!("can't create the data folder: {e}\nusage: [OSU_PATH=<osu! folder>] osmium [--no-copy] [--regen] [map.osu | file] [w h]")),
+        Err(e) => fatal(&format!("can't create the data folder: {e}\nusage: [OSU_PATH=<osu! folder>] [OSMIUM_SERVER=<domain>] osmium [--no-copy] [--regen] [--devserver <domain>] [map.osu | file] [w h]")),
     };
     let inst = inst.as_path();
     if let Err(e) = osm_assets::local::prepare() { fatal(e) }
@@ -1217,7 +1365,7 @@ fn main() {
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
-        full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(),
+        full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0) }), now_playing: Default::default(),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, &builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
@@ -1227,6 +1375,8 @@ fn main() {
     ctx.apply_setup(&mut win, first);
     ctx.bank.preload(UI_SOUNDS);
     ctx.import_notices(&win, import_failures);
+    // a saved sign-in connects at once (stable's bancho thread starts with the game)
+    ctx.sign_in(None, win.get_size().1 as f32);
     // the browser build fell back to WebGL: a notice to switch browsers, once the menu's welcome sequence is over (`run_menu`)
     #[cfg(target_os = "wasi")]
     WEBGL_NOTICE.store(win.webgl_fallback(), Relaxed);
@@ -1245,10 +1395,11 @@ fn main() {
         }
     }
     ctx.finish_import();
+    ctx.online.borrow_mut().net.exit();
     ctx.save_db(&ctx.sets.borrow());
     // stable's exit: without seasonal backgrounds (Never, or the list failed this session) their cache folder is deleted
     if !ctx.seasonal.borrow().enabled(ctx.opts.borrow().cfg.str("SeasonalBackgrounds").unwrap_or("Sometimes")) { let _ = std::fs::remove_dir_all(ctx.inst.join("Data").join("bg")); }
-    let saved = ctx.opts.borrow().save();
+    let saved = ctx.opts.borrow_mut().save();
     if let Err(e) = saved { eprintln!("saving the cfg: {e}") }
     // stable's restart: the game starts again once this one is gone
     if ctx.restart.get() {
@@ -1760,6 +1911,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             menu::Action::Direct => if !ctx.fading_out() { direct_next = true; ctx.fade_out(false) }
             menu::Action::Exit => {}
             menu::Action::NotImplemented => ctx.not_implemented(h as f32),
+            menu::Action::User => ctx.user_panel(true),
             // One prompt at a time; the text is hard-coded English in stable
             menu::Action::ConfirmExit => if !ctx.dialogs.borrow().active() && m.exit_progress(now).is_none() { ctx.exit_prompt() }
             // the Options action only opens; the panel runs on the ctx clock, not the menu's
@@ -1824,8 +1976,8 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         // the track ended (not after a user stop): a random one
         if engine.is_some() && !user_stopped && len_ms > 0.0 && song_ms > len_ms - 200.0 { back.push(idx); next_track = Some(random(idx)) }
         if first_track_at.is_some_and(|at| now >= at) { first_track_at = None; next_track = Some(idx) }
-        // 800 ms after the intro's cover lifted, still in the menu, signed out (always here) and the options closed: the sign-in panel
-        if m.take_login_due(now) && !ctx.opts.borrow().is_open() && !ctx.fading_out() { ctx.opts.borrow_mut().open_login(ctx.t0.elapsed().as_secs_f64() * 1000.0) }
+        // 800 ms after the intro's cover lifted, still in the menu, signed out and the options closed: the sign-in panel
+        if m.take_login_due(now) && !ctx.opts.borrow().is_open() && !ctx.opts.borrow().has_login() && !ctx.fading_out() { ctx.opts.borrow_mut().open_login(ctx.t0.elapsed().as_secs_f64() * 1000.0) }
         #[cfg(target_os = "wasi")]
         if m.welcome_done(now) && WEBGL_NOTICE.swap(false, Relaxed) {
             let (now, h) = (ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
@@ -1988,7 +2140,7 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
                     let path = ctx.inst.join("Data").join("bt").join(format!("{set}.jpg"));
                     std::thread::spawn(move || {
                         let bytes = std::fs::read(&path).ok().or_else(|| {
-                            let b = http_get(&format!("https://b.ppy.sh/thumb/{set}.jpg"))?;
+                            let b = http_get(&format!("{}/thumb/{set}.jpg", osm_render::bancho::web("b")))?;
                             let _ = std::fs::create_dir_all(path.parent()?).and_then(|_| std::fs::write(&path, &b));
                             Some(b)
                         });
@@ -2002,9 +2154,9 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
                     if let Some((_, mut e, _)) = ctx.preview_audio.borrow_mut().take() { e.stop() }
                     ctx.dl_panel.borrow_mut().respond(cnow, m, exists, ctx.row_dls.borrow().contains(&set));
                     let tx2 = tx.clone();
-                    std::thread::spawn(move || { let _ = tx2.send(Got::BigThumb(set, http_get(&format!("https://b.ppy.sh/thumb/{set}l.jpg")).and_then(|b| osm_assets::decode_jpeg(&b)))); });
+                    std::thread::spawn(move || { let _ = tx2.send(Got::BigThumb(set, http_get(&format!("{}/thumb/{set}l.jpg", osm_render::bancho::web("b"))).and_then(|b| osm_assets::decode_jpeg(&b)))); });
                     std::thread::spawn(move || {
-                        let path = http_get(&format!("https://b.ppy.sh/preview/{set}.mp3")).and_then(|b| { let p = osm_assets::temp_dir().join(format!("osmium-preview-{set}.mp3")); std::fs::write(&p, b).ok().map(|_| p) });
+                        let path = http_get(&format!("{}/preview/{set}.mp3", osm_render::bancho::web("b"))).and_then(|b| { let p = osm_assets::temp_dir().join(format!("osmium-preview-{set}.mp3")); std::fs::write(&p, b).ok().map(|_| p) });
                         let _ = tx.send(Got::Preview(set, path));
                     });
                 }
@@ -2307,6 +2459,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         match action {
             Action::Options => if let Some(d) = sel.selected() { ctx.dialogs.borrow_mut().show(beatmap_options(ctx, d)) }
             Action::NotImplemented => ctx.not_implemented(h as f32),
+            Action::User => ctx.user_panel(false),
             // the new mode is kept for next time, and mods it doesn't allow are dropped (taiko / catch: SpunOut, Autopilot;
             // mania: also Relax)
             Action::ModeChanged => {
@@ -2330,7 +2483,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
             _ => {}
         }
         if let Some((t, opened)) = no_maps.as_mut() {
-            if now - *t >= 2500.0 && !std::mem::replace(opened, true) { open_url("https://osu.ppy.sh/?p=beatmaplist") }
+            if now - *t >= 2500.0 && !std::mem::replace(opened, true) { open_url(&format!("{}/?p=beatmaplist", osm_render::bancho::web("osu"))) }
             if now - *t >= 5000.0 && leaving.is_none() { leaving = Some(None); ctx.fade_out(false) }
         }
         if ctx.faded() {
@@ -2358,7 +2511,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         // missing panel thumbnails (stable's web sprite: b.ppy.sh/thumb/<set>l.jpg into Data/bt); renamed into place so a partial file is never read
         for (set, path) in sel.thumb_requests.drain(..) {
             std::thread::spawn(move || {
-                let b = http_get(&format!("https://b.ppy.sh/thumb/{set}l.jpg"))?;
+                let b = http_get(&format!("{}/thumb/{set}l.jpg", osm_render::bancho::web("b")))?;
                 let tmp = path.with_extension("part");
                 std::fs::create_dir_all(path.parent()?).and_then(|_| std::fs::write(&tmp, b)).and_then(|_| std::fs::rename(&tmp, &path)).ok()
             });
@@ -2995,6 +3148,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let generated = replay.is_none() && (std::env::var_os("OSM_PLAY_AUTO").is_some() || mods & osm_render::modselect::AUTO != 0);
     // Visual Settings (not with Cinema); it opens at load unless watching, and the song waits while it is open
     let now0 = ctx.t0.elapsed().as_secs_f64() * 1000.0;
+    // the status for bancho: the map's title, MD5, id and mode, and who plays it when watching
+    {
+        let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str());
+        let title = osm_render::replay_overlay::display_title(m("Artist"), m("Title"), m("Version"), &map_path.file_name().unwrap_or_default().to_string_lossy());
+        let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
+        let watching = (replaying || generated).then(|| if mods & osm_render::modselect::AUTO != 0 { "osu!".to_string() } else { ctx.opts.borrow().cfg.str("Username").unwrap_or("").to_string() });
+        *ctx.now_playing.borrow_mut() = Some((title, md5, m("BeatmapID").trim().parse().unwrap_or(0), if mania { 3 } else { map_mode.clamp(0, 3) as u8 }, watching));
+    }
     // replay mode's marquee (the replay's player; Auto's is "osu!") and the unranked mods' sprite
     let mut replay_overlay = {
         use osm_render::modselect::{AUTO, TARGET};

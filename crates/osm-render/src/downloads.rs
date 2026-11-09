@@ -106,11 +106,11 @@ impl Panel {
         list.push((if attached { "Cancel DL" } else { "Download" }.into(), [255, 228, 196], Do::Download(false)));
         if !attached && map.has_video { list.push(("DL NoVideo".into(), [138, 43, 226], Do::Download(true))) }
         list.push(("Cancel".into(), [128, 128, 128], Do::Cancel));
-        let thread = if map.post_id > 0 { ("View Post", format!("https://osu.ppy.sh/community/forums/posts/{}", map.post_id)) }
-            else if map.set_id >= 709149 { ("View Thread", format!("https://osu.ppy.sh/beatmapsets/{}/discussion/", map.set_id)) }
-            else { ("View Thread", format!("https://osu.ppy.sh/community/forums/topics/{}", map.thread_id)) };
+        let thread = if map.post_id > 0 { ("View Post", format!("{}/community/forums/posts/{}", crate::bancho::web("osu"), map.post_id)) }
+            else if map.set_id >= 709149 { ("View Thread", format!("{}/beatmapsets/{}/discussion/", crate::bancho::web("osu"), map.set_id)) }
+            else { ("View Thread", format!("{}/community/forums/topics/{}", crate::bancho::web("osu"), map.thread_id)) };
         list.push((thread.0.into(), [154, 205, 50], Do::Url(thread.1)));
-        list.push(("View Listing".into(), [255, 69, 0], Do::Url(format!("https://osu.ppy.sh/beatmapsets/{}", map.set_id))));
+        list.push(("View Listing".into(), [255, 69, 0], Do::Url(format!("{}/beatmapsets/{}", crate::bancho::web("osu"), map.set_id))));
         let mut y = 50.0 + 24.0 + 12.0 + 12.0 + 14.0 + 100.0;
         let buttons = list.into_iter().map(|(l, c, d)| { let b = (l, c, y, h, d); y += h + 2.0; b }).collect::<Vec<_>>();
         let n = buttons.len();

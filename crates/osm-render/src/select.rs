@@ -405,8 +405,10 @@ pub enum Action { None, Play, Back, /// the selected set changed: start its prev
     Options,
     /// mod selection: F1 or the mods button
     Mods,
-    /// a feature this port doesn't have yet (sign-in): "Not implemented"
+    /// a feature this port doesn't have yet: "Not implemented"
     NotImplemented,
+    /// the user panel was clicked: sign in, or the profile
+    User,
     /// the mode menu picked another play mode (`play_mode`)
     ModeChanged }
 
@@ -1348,7 +1350,7 @@ impl SongSelect {
         chrome |= took || self.drop_press.is_some();
         self.user.pos.0 = if vw > 640.0 { 140.0 } else { 120.0 } + 57.6 + 48.0 * 4.0 + 4.0;
         let on_user = self.user.update(now, m, pressed & 3 != 0, &mut sounds);
-        if on_user && pressed & 3 != 0 && !took { action = Action::NotImplemented }
+        if on_user && pressed & 3 != 0 && !took { action = Action::User }
         chrome |= on_user;
         self.roll_tick(now, &mut sounds, &mut action);
         // (not while rolling: the beatmap is cleared, the info text and the change block are skipped)

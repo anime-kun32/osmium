@@ -1,6 +1,6 @@
 //! Title screen / main menu (main menu, logo visualiser and music controls).
 //! Field 10 coordinates are 640x480 units with the origin at the window centre (`x * ratio`, ratio = h / 480); sprites use the usual 0.625 scale.
-//! Nothing of the online side (osu!direct, tips, news) is ported; the user panel is a signed-out placeholder (`UserPanel`).
+//! Nothing of the online side (osu!direct, tips, news) is ported; the user panel shows the signed-in user (`UserPanel`, see `bancho`).
 use crate::draw::{fade_from, Canvas, Cmd};
 use crate::skinned::{blit, blit_mode, blit_rot, draw_cursor_fading, ease_out, Sp, Sprites};
 use osm_assets::{Image, Resources, SkinLookup};
@@ -31,8 +31,10 @@ pub enum Action { None, Solo, Exit, /// the osu!direct tab or D: open osu!direct
     Options,
     /// Esc / Q on the main tier, or Exit with `confirm_exit`: ask first, then call `exit` if confirmed
     ConfirmExit,
-    /// a feature this port doesn't have yet (editor, multiplayer, sign-in): "Not implemented"
-    NotImplemented }
+    /// a feature this port doesn't have yet (editor, multiplayer): "Not implemented"
+    NotImplemented,
+    /// the user panel was clicked: sign in, or the profile
+    User }
 
 /// The track playing behind the menu.
 /// `offset`: stable's audio clock offset for this track (24 ms for maps older than format v5, + the map's local and online offsets,
@@ -162,24 +164,31 @@ impl MenuSprites {
     }
 }
 
-/// The user panel, signed out (called by the menu at (0, 0), large layout): `user-bg` at
-/// (-4, -4) coloured (1, 1, 1) α 200, "Guest" 14 pt at (48, -2), "Click to sign in!" 10 pt at (48, 12), `levelbar-bg` α 0.4 with origin
-/// (-120, -62) and an empty `levelbar` (level 0). A guest has no avatar (null URL) and no rank text; `user-border` is not drawn in this
-/// layout (skips its draw). Hover: bg colour +40 per channel over 200 ms and "click-short"; click: "click-short-confirm".
-/// shortcut: no login, the click only plays the sound (the screen shows "Not implemented"); upgrade when there is an online side.
-pub struct UserPanel { bg: Option<Sp>, levelbar_bg: Option<Sp>, font: Option<fontdue::Font>, /// panel position (virtual): menu (4, 4), song select (x, 429)
+/// The user panel (stable's `User.DrawAt` in its compact layout, called by the menu at (0, 0)): `user-bg` at (-4, -4) coloured
+/// (1, 1, 1) α 200, the name 14 pt at (48, -2), the info 10 pt at (48, 12) in a 150 × 33 box, the rank 36 pt TopRight at (204, 7),
+/// the play mode's small icon at (176, 0) α 70 (with a ranked score), the avatar centred at (23, 23) fit to 74 texels, `levelbar-bg`
+/// α 0.4 and `levelbar` (252, 184, 6) α 0.7 (additive, cut to 198 · the level's fraction) with origin (-120, -62). A guest is "Guest" /
+/// "Click to sign in!" with no avatar or rank; `user-border` is not drawn in this layout. Hover: bg colour +40 per channel over 200 ms
+/// and "click-short"; click: "click-short-confirm" (the caller opens the sign-in or the profile). Asking for stats flashes the
+/// background crimson over 3000 ms.
+pub struct UserPanel { bg: Option<Sp>, levelbar_bg: Option<Sp>, levelbar: Option<Sp>, modes: [Option<Sp>; 4],
+    /// Aller (name, info), Aller Light (rank)
+    font: Option<fontdue::Font>, light: Option<fontdue::Font>, /// panel position (virtual): menu (4, 4), song select (x, 429)
     pub(crate) pos: (f32, f32),
-    /// rendered texts for a window height: (h, name, status)
-    text: std::cell::RefCell<Option<(usize, Option<Arc<Image>>, Option<Arc<Image>>)>>,
+    /// rendered texts for a window height and user generation: (h, gen, name, info, rank)
+    text: std::cell::RefCell<Option<PanelText>>,
     /// (hovered, since)
     hover: (bool, f64) }
+
+struct PanelText { h: usize, gen: u64, name: Option<Arc<Image>>, info: Option<Arc<Image>>, rank: Option<Arc<Image>> }
 
 impl UserPanel {
     pub(crate) fn new(skin: &SkinLookup, res: &[&Resources], pos: (f32, f32)) -> Self {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
-        UserPanel { bg: get("user-bg"), levelbar_bg: get("levelbar-bg"), pos,
-            font: res.iter().find_map(|r| r.bytes("Aller")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
-            text: Default::default(), hover: (false, f64::MIN) }
+        let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
+        UserPanel { bg: get("user-bg"), levelbar_bg: get("levelbar-bg"), levelbar: get("levelbar"), pos,
+            modes: ["mode-osu-small", "mode-taiko-small", "mode-fruits-small", "mode-mania-small"].map(|n| res.iter().find_map(|r| r.image_any(n)).map(|i| Sp { img: Arc::new(i), scale: 1 })),
+            font: font("Aller"), light: font("Aller_Lt"), text: Default::default(), hover: (false, f64::MIN) }
     }
 
     /// `user-bg` box in virtual units
@@ -197,34 +206,68 @@ impl UserPanel {
     }
 
     pub(crate) fn draw(&self, cv: &mut Canvas, now: f64, ratio: f32) {
+        let me = crate::bancho::ME.read().unwrap().clone();
         let (px, py) = self.pos;
-        let put = |cv: &mut Canvas, sp: &Sp, x: f32, y: f32, rgb: f32, a: f32, additive: bool| {
+        let put = |cv: &mut Canvas, sp: &Sp, x: f32, y: f32, tint: [f32; 3], a: f32, additive: bool, cut: f32| {
             let (x, y) = (x + px, y + py);
             let k = 0.625 * ratio / sp.scale as f32;
-            let (w, h) = (sp.img.w as f32 * k, sp.img.h as f32 * k);
-            cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: x * ratio + w / 2.0, cy: y * ratio + h / 2.0, w, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [rgb; 3], alpha: a, additive });
+            let (w, h) = (sp.img.w as f32 * k * cut, sp.img.h as f32 * k);
+            cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: x * ratio + w / 2.0, cy: y * ratio + h / 2.0, w, h, ang: 0.0, uv: [0.0, 0.0, cut, 1.0], tint, alpha: a, additive });
         };
         if let Some(b) = &self.bg {
             let p = ((now - self.hover.1) / 200.0).clamp(0.0, 1.0) as f32;
             let c = if self.hover.0 { 1.0 + 40.0 * p } else { 41.0 - 40.0 * p };
+            let mut tint = [c / 255.0; 3];
+            // FlashColour(Crimson, 3000): from crimson back to the colour
+            let f = me.as_ref().map_or(1.0, |m| ((now - m.flash) / 3000.0).clamp(0.0, 1.0) as f32);
+            if f < 1.0 { tint = [0, 1, 2].map(|i| [220.0, 20.0, 60.0][i] / 255.0 * (1.0 - f) + tint[i] * f) }
             // additive: invisible at rest, a grey box on hover (titlescreen.png shows no dark box; blend mode not found in the code)
-            put(cv, b, -4.0, -4.0, c / 255.0, 200.0 / 255.0, true);
+            put(cv, b, -4.0, -4.0, tint, 200.0 / 255.0, true, 1.0);
+        }
+        let stats = me.as_ref().and_then(|m| m.stats.clone());
+        // the avatar, fit to 74 texels
+        if let Some(av) = me.as_ref().and_then(|m| m.avatar.clone()) {
+            let k = 74.0 / av.w.max(av.h).max(1) as f32 * 0.625;
+            let (w, h) = (av.w as f32 * k * ratio, av.h as f32 * k * ratio);
+            cv.cmds.push(Cmd::Sprite { img: av, cx: (px + 23.0) * ratio, cy: (py + 23.0) * ratio, w, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
+        }
+        if let Some(s) = stats.as_ref().filter(|s| s.ranked_score > 0 || s.status.action == crate::bancho::action::PLAYING) {
+            if let Some(m) = &self.modes[s.status.mode.min(3) as usize] { put(cv, m, 176.0, 0.0, [1.0; 3], 70.0 / 255.0, false, 1.0) }
         }
         // origin (-120, -62) texture px: the top-left sits at +(120, 62) · 0.625
-        if let Some(l) = &self.levelbar_bg { put(cv, l, 120.0 * 0.625, 62.0 * 0.625, 1.0, 0.4, false) }
+        if let Some(l) = &self.levelbar_bg { put(cv, l, 120.0 * 0.625, 62.0 * 0.625, [1.0; 3], 0.4, false, 1.0) }
+        if let (Some(l), Some(s)) = (&self.levelbar, &stats) {
+            let lv = crate::bancho::level(s.total_score);
+            let cut = (198.0 * lv.fract()).floor() / l.img.w as f32 * l.scale as f32;
+            if cut > 0.0 { put(cv, l, 120.0 * 0.625, 62.0 * 0.625, [252.0 / 255.0, 184.0 / 255.0, 6.0 / 255.0], 0.7, true, cut.min(1.0)) }
+        }
         let Some(font) = &self.font else { return };
         let h = cv.h;
+        let gen = me.as_ref().map_or(0, |m| m.gen);
         let mut cache = self.text.borrow_mut();
-        // pSpriteText pt → px as in select.rs: size · h / 768 pt, Aller regular below 20 pt
-        let img = |s: &str, size: f32| crate::select::text_image(font, s, size * h as f32 / 768.0 * 4.0 / 3.0).map(Arc::new);
-        if cache.as_ref().is_none_or(|c| c.0 != h) { *cache = Some((h, img("Guest", 14.0), img("Click to sign in!", 10.0))) }
-        let (_, name, status) = cache.as_ref().unwrap();
-        for (t, y) in [(name, -2.0), (status, 12.0)] {
-            if let Some(t) = t {
-                let (iw, ih) = (t.w as f32, t.h as f32);
-                cv.cmds.push(Cmd::Sprite { img: t.clone(), cx: ((px + 48.0) * ratio).round() + iw / 2.0, cy: ((py + y) * ratio).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
-            }
+        if cache.as_ref().is_none_or(|c| c.h != h || c.gen != gen) {
+            // pSpriteText pt → px as in select.rs: size · h / 768 pt, Aller regular below 20 pt
+            let px_of = |size: f32| size * h as f32 / 768.0 * 4.0 / 3.0;
+            let img = |s: &str, size: f32| crate::select::text_image(font, s, px_of(size)).map(Arc::new);
+            let (name, info) = match &me {
+                None => ("Guest".to_string(), "Click to sign in!".to_string()),
+                Some(m) => (m.name.clone(), m.stats.as_ref().map_or(String::new(), |s| crate::bancho::info_text(s, "Never played"))),
+            };
+            let rank = stats.as_ref().filter(|s| s.rank != 0).and_then(|s| self.light.as_ref().and_then(|l| crate::select::text_image(l, &format!("#{}", s.rank), px_of(36.0)).map(Arc::new)));
+            let info = crate::select::wrapped_text(font, &info, px_of(10.0), Some(150.0 * h as f32 / 480.0)).map(Arc::new);
+            *cache = Some(PanelText { h, gen, name: img(&name, 14.0), info, rank });
         }
+        let t = cache.as_ref().unwrap();
+        let text = |cv: &mut Canvas, img: &Arc<Image>, x: f32, y: f32, ax: f32, tint: [f32; 3], a: f32| {
+            let (iw, ih) = (img.w as f32, img.h as f32);
+            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: ((px + x) * ratio - iw * ax).round() + iw / 2.0, cy: ((py + y) * ratio).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: a, additive: false });
+        };
+        if let (Some(r), Some(s)) = (&t.rank, &stats) {
+            let (c, a) = crate::bancho::rank_colour(s.rank);
+            text(cv, r, 204.0, 7.0, 1.0, c.map(|v| v as f32 / 255.0), a as f32 / 255.0);
+        }
+        if let Some(n) = &t.name { text(cv, n, 48.0, -2.0, 0.0, [1.0; 3], 1.0) }
+        if let Some(i) = &t.info { text(cv, i, 48.0, 12.0, 0.0, [1.0; 3], 1.0) }
     }
 }
 
@@ -788,7 +831,7 @@ impl Menu {
         }
         // the user panel (top-left, clear of the logo and buttons)
         let on_user = !gate && self.sp.user.update(now, (hm.0 / ratio, hm.1 / ratio), pressed, &mut sounds);
-        if on_user && pressed { action = Action::NotImplemented }
+        if on_user && pressed { action = Action::User }
         let logo_hit = self.hover_logo && pressed && clicked_btn.is_none() && !on_user;
         if let Some(i) = clicked_btn { let n = self.sp.buttons[i].0; activate(self, n, now, &mut sounds, &mut action) }
         else if logo_hit {

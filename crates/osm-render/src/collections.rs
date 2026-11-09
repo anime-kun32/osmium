@@ -462,7 +462,7 @@ fn mul(a: [u8; 3], b: [u8; 3]) -> [u8; 3] { std::array::from_fn(|i| (a[i] as u16
 
 /// A pText box (virtual x, y, width, height): background, then a border `width`·H/768 px thick inside it.
 #[allow(clippy::too_many_arguments)]
-fn boxed(cv: &mut Canvas, [x, y, bw, bh]: [f32; 4], bg: [u8; 3], bg_a: f32, border: [u8; 3], width: f32, a: f32, r: f32) {
+pub(crate) fn boxed(cv: &mut Canvas, [x, y, bw, bh]: [f32; 4], bg: [u8; 3], bg_a: f32, border: [u8; 3], width: f32, a: f32, r: f32) {
     cv.rect(x * r, y * r, (x + bw) * r, (y + bh) * r, bg.map(f32::from), bg_a * a, false);
     let t = width * 480.0 / 768.0;
     let bc = border.map(f32::from);

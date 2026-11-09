@@ -121,7 +121,12 @@ enum Kind {
     Drop { key: &'static str, def: String, opts: Vec<(String, String)>, reset: bool },
     Button { colour: [u8; 3] },
     Label { colour: [u8; 3] },
-    Field,
+    /// a text box under its label: the sign-in username (0) or password (1, typed as '*'), the chat ignore list (2) or highlight words (3)
+    Field { which: usize },
+    /// "Logged in as …": a click opens the user's profile
+    Link,
+    /// signing in: a spinner 244 × 30 in a random default colour; a click signs out
+    Spinner { colour: [u8; 3] },
     /// the version block at the very end, in place of stable's build line (20 high, 12 pt centred in 244):
     /// "osmium!" 12 pt over "based on <game build>" (label) and the build info (`BUILD`) 9 pt, each line centred horizontally, the block
     /// vertically, 10 units of padding.
@@ -249,7 +254,7 @@ enum Press { Row(usize), Option(usize) }
 pub struct In<'a> { pub mouse: (f32, f32), pub left: bool, pub wheel: f32, /// key presses for the search box
     pub edits: &'a [Edit], pub escape: bool, pub left_key: bool, pub right_key: bool }
 
-struct Tex { full: Sp, empty: Sp, b_left: Sp, b_mid: Sp, b_right: Sp }
+struct Tex { full: Sp, empty: Sp, b_left: Sp, b_mid: Sp, b_right: Sp, spinner: Option<Sp> }
 
 const PREVIEW_H: f32 = 80.0;
 /// One cell per entry, `|`-separated layers sharing the cell's scale, `(r,g,b)` = tint; `{default}` / `{score}` = the skin's
@@ -328,6 +333,12 @@ pub struct Options {
     /// stable's login-only mode (the panel opened for signing in after the intro): only the General > Sign In section, no section tabs,
     /// no search; cleared by opening the panel normally (Options button, Ctrl+O)
     login_only: bool,
+    /// the sign-in section's state, the two boxes' texts (username, password), the focused box (since when) and its caret
+    login: Login, fields: [String; 4], focus: Option<usize>, focus_at: f64, field_edit: TextEdit,
+    /// a sign-in asked for (username, password MD5), for `take_login`; when a successful one closes the login-only panel
+    login_request: Option<(String, String)>, close_at: Option<f64>,
+    /// the saved password's MD5 (stable keeps it encrypted; here it is the hash), None: none
+    pub password: Option<String>,
     /// open width (0..275) and alpha
     w: f32, a: f32,
     scroll: Scroll,
@@ -366,6 +377,13 @@ pub struct Options {
     pub gles: bool, resolution: Option<String>,
 }
 
+/// The sign-in section: the form, a spinner while signing in (in one of stable's default colours), or who is signed in.
+#[derive(Clone, PartialEq)]
+pub enum Login { Form, Connecting([u8; 3]), SignedIn(String) }
+
+/// The setting each text box edits (the password box: none, it is kept as `Options::password`).
+const FIELD_KEYS: [Option<&str>; 4] = [Some("Username"), None, Some("IgnoreList"), Some("HighlightWords")];
+
 /// A dropdown row with this value is a group header: not picked, no hover (stable's options with a null value).
 pub const DROP_HEADER: &str = "\u{1}";
 
@@ -402,13 +420,13 @@ impl Tree<'_> {
     fn opts(&self, o: &[(&str, &str)]) -> Vec<(String, String)> { o.iter().map(|&(t, v)| (self.l(t), v.to_string())).collect() }
     fn button(&mut self, label: &str, colour: [u8; 3]) { let l = self.l(label); self.push(Kind::Button { colour }, l, vec![label.into()]); }
     fn label(&mut self, text: String, colour: [u8; 3], hidden: bool) { let i = self.push(Kind::Label { colour }, text, vec![]); self.items[i].hidden = hidden }
-    fn field(&mut self, label: &str) { let l = self.l(label); self.push(Kind::Field, l, vec![label.into()]); }
+    fn field(&mut self, label: &str, which: usize) { let l = self.l(label); self.push(Kind::Field { which }, l, vec![label.into()]); }
 }
 
 /// shown only while the frame limiter is Unlimited (re-checked every update)
 const LIMITER_WARNING: &str = "Using unlimited frame limiter can lead to stutters. \"Optimal\" is recommended.";
 
-fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
+fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login) -> Vec<Item> {
     let map: HashMap<String, String> = loc.iter().map(|(k, v)| (k.clone(), v.replace("\\n", "\n"))).collect();
     let next: HashMap<String, String> = loc.windows(2).map(|w| (w[0].0.clone(), w[1].1.replace("\\n", "\n"))).collect();
     let mut t = Tree { loc: &map, next: &next, items: vec![], sec: None, sub: None, adv: false };
@@ -416,15 +434,21 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
     macro_rules! adv_sub { ($($a:tt)*) => {{ t.sub($($a)*, true); adv.push(t.sub.unwrap()); }} }
     t.section("Options_General", 0xf013, "gear");
     t.sub("General_Login", &[], false);
-    t.field("Options_Username");
-    t.field("Options_Password");
-    let (ru, rp) = (t.l("Options_RememberUsername"), t.l("Options_RememberPassword"));
-    t.check_lit(&ru, "", "SaveUsername", true);
-    t.check_lit(&rp, "", "SavePassword", false);
-    t.button("General_Login", BLUE);
-    // built from its text: no key term
-    let l = t.l("Options_CreateAnAccount");
-    t.push(Kind::Button { colour: BLUE }, l, vec![]);
+    match login {
+        Login::SignedIn(name) => { let l = t.l("Options_LoggedIn").replace("{0}", name); t.push(Kind::Link, l, vec![]); }
+        Login::Connecting(colour) => { t.push(Kind::Spinner { colour: *colour }, String::new(), vec![]); }
+        Login::Form => {
+            t.field("Options_Username", 0);
+            t.field("Options_Password", 1);
+            let (ru, rp) = (t.l("Options_RememberUsername"), t.l("Options_RememberPassword"));
+            t.check_lit(&ru, "", "SaveUsername", true);
+            t.check_lit(&rp, "", "SavePassword", false);
+            t.button("General_Login", BLUE);
+            // built from its text: no key term
+            let l = t.l("Options_CreateAnAccount");
+            t.push(Kind::Button { colour: BLUE }, l, vec![]);
+        }
+    }
     adv_sub!("Options_Graphics_Language", &[]);
     let langs = [("English", "en"), ("中文(简体)", "zh-CHS"), ("中文(繁體)", "zh-CHT"), ("日本語", "ja"), ("한국어", "ko"), ("Česky", "cs"), ("Dansk", "da"), ("Deutsch", "de"), ("Esperanto", "eo"), ("Español", "es"),
         ("Français", "fr"), ("Български", "bg"), ("Ελληνικά", "el"), ("Suomi", "fi"), ("עברית", "he"), ("Hrvatski", "hr"), ("Bahasa Indonesia", "id"), ("Italiano", "it"), ("Magyar", "hu"), ("Mongɣol kele", "mn"),
@@ -551,8 +575,8 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>) -> Vec<Item> {
     for (l, k, d) in [("Options_Online_YahooIntegration", "YahooIntegration", false), ("Options_Online_MsnIntegration", "MsnIntegration", false), ("Options_Online_AutomaticDownload", "AutomaticDownload", true), ("Options_Online_AutomaticDownloadNoVideo", "AutomaticDownloadNoVideo", false)] { t.check(l, k, d) }
     t.sub("Options_Online_InGameChat", &[], false);
     for (l, k) in [("Options_Online_ChatFilter", "ChatFilter"), ("Options_Online_ChatRemoveForeign", "ChatRemoveForeign"), ("Options_Online_LogPrivateMessages", "LogPrivateMessages"), ("Options_Online_BlockNonFriendPM", "BlockNonFriendPM")] { t.check(l, k, false) }
-    t.field("Options_Online_ChatIgnoreList");
-    t.field("Options_Online_ChatHighlights");
+    t.field("Options_Online_ChatIgnoreList", 2);
+    t.field("Options_Online_ChatHighlights", 3);
 
     t.section("Options_TabMaintenance", 0xf0ad, "wrench");
     adv.push(t.items.len() - 1);
@@ -572,13 +596,15 @@ impl Options {
         let cfg = Cfg::load(inst);
         let english = osm_assets::loc::english();
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
-        let tex = (|| Some(Tex { full: get("circle-full")?, empty: get("circle-empty")?, b_left: get("button-left")?, b_mid: get("button-middle")?, b_right: get("button-right")? }))();
+        let tex = (|| Some(Tex { full: get("circle-full")?, empty: get("circle-empty")?, b_left: get("button-left")?, b_mid: get("button-middle")?, b_right: get("button-right")?, spinner: get("beatmapimport-spinner") }))();
         let fonts = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
             .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
         let mut o = Self { items: vec![], binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc: HashMap::new(), tex, preview: Preview::new(skin), fonts, text: HashMap::new(), title: Default::default(), open: false, first: true, jump_skin: false, login_only: false, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, search_tilt: [0.0; 2], search_edit: TextEdit::default(), hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
             active: None, active_t: vec![], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: None, back: crate::back::BackButton::new(skin, res, false), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0), other_mouse: (0.0, 0.0),
-            inst: inst.to_path_buf(), english, lang: String::new(), lang_job: None, lang_gen: 0, gles: false, resolution: None };
+            inst: inst.to_path_buf(), english, lang: String::new(), lang_job: None, lang_gen: 0, gles: false, resolution: None,
+            login: Login::Form, fields: Default::default(), focus: None, focus_at: 0.0, field_edit: TextEdit::default(), login_request: None, close_at: None, password: None };
+        o.load_credentials();
         o.apply_language("en");
         o.poll_language();
         // the language names need fallback fonts (CJK, Thai, Greek, Hebrew ...): found ahead of the dropdown's first opening
@@ -619,7 +645,8 @@ impl Options {
         let mut skins: Vec<String> = std::fs::read_dir(self.inst.join("Skins")).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().into_string().ok()).collect();
         skins.sort_by_key(|s| s.to_lowercase());
         skins.insert(0, "Default".into());
-        self.items = tree(&table, &self.cfg, skins);
+        self.items = tree(&table, &self.cfg, skins, &self.login);
+        self.focus = None;
         self.active_t = vec![f64::MIN; self.items.len()];
         (self.hover, self.drop, self.drop_hov, self.drop_close, self.drag, self.pressed) = (None, None, None, None, None, None);
         self.loc = table.into_iter().map(|(k, v)| (k, v.replace("\\n", "\n"))).collect();
@@ -629,6 +656,72 @@ impl Options {
     }
 
     pub fn is_open(&self) -> bool { self.open }
+
+    /// stable's saved sign-in at start-up: the password (only an MD5 saved by osmium is readable; stable's encrypted one counts as
+    /// none), forgotten with the username when they were saved for another server (cfg CredentialEndpoint).
+    fn load_credentials(&mut self) {
+        self.password = self.cfg.str("Password").filter(|p| p.len() == 32 && p.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_lowercase);
+        if self.cfg.str("SavePassword").is_none() { self.cfg.set("SavePassword", if self.password.is_some() { "1" } else { "0" }.into()) }
+        if self.cfg.str("CredentialEndpoint").unwrap_or("") != crate::bancho::server().unwrap_or("") {
+            self.cfg.set("Username", String::new());
+            self.password = None;
+        }
+        self.load_fields();
+    }
+
+    /// The boxes show their settings.
+    fn load_fields(&mut self) { for (f, k) in FIELD_KEYS.iter().enumerate() { if let Some(k) = k { self.fields[f] = self.cfg.str(k).unwrap_or("").to_string() } } }
+
+    /// stable's `GameBase.HasLogin`: a username and a password.
+    pub fn has_login(&self) -> bool { self.password.is_some() && self.cfg.str("Username").is_some_and(|u| !u.is_empty()) }
+
+    /// The sign-in asked for in the panel since the last call: (username, password MD5).
+    pub fn take_login(&mut self) -> Option<(String, String)> { self.login_request.take() }
+
+    /// Show the sign-in section as `l` (the list is rebuilt, from the top, when it changes; stable's `ReloadElements`).
+    pub fn set_login(&mut self, l: Login) {
+        if self.login == l { return }
+        self.login = l;
+        self.load_fields();
+        let lang = self.lang.clone();
+        self.apply_language(&lang);
+        self.scroll.pos = 0.0;
+        // the spinner's animation starts now
+        let t = self.last_t;
+        for it in &mut self.items { if matches!(it.kind, Kind::Spinner { .. }) { it.t_click = t } }
+    }
+
+    /// Signed in: the login-only panel closes 500 ms later.
+    pub fn login_done(&mut self, now: f64) { if self.login_only { self.close_at = Some(now + 500.0) } }
+
+    /// The sign-in failed: the password box gets the focus.
+    pub fn focus_password(&mut self, now: f64) { if self.open && self.login == Login::Form { self.focus_field(Some(1), now, &mut vec![]) } }
+
+    /// Sign out (stable's `PerformLogout`): no username or password.
+    pub fn logout(&mut self) {
+        self.cfg.set("Username", String::new());
+        self.password = None;
+        self.fields[..2].iter_mut().for_each(String::clear);
+    }
+
+    /// stable's `PerformLogin`: both boxes filled in → the username is set, the password kept as its MD5 and the box emptied.
+    fn perform_login(&mut self) {
+        let [user, pass] = [self.fields[0].clone(), self.fields[1].clone()];
+        if user.is_empty() || pass.is_empty() { return }
+        let hash = crate::bancho::md5_hex(pass.as_bytes());
+        self.cfg.set("Username", user.clone());
+        self.password = Some(hash.clone());
+        self.fields[1].clear();
+        self.login_request = Some((user, hash));
+    }
+
+    fn focus_field(&mut self, f: Option<usize>, now: f64, sounds: &mut Vec<(&'static str, f32)>) {
+        if self.focus == f { return }
+        // leaving a box commits it to its setting (stable's OptionTextbox)
+        if let Some(k) = self.focus.and_then(|f| FIELD_KEYS[f]) { let v = self.fields[self.focus.unwrap()].clone(); self.cfg.set(k, v) }
+        if self.focus.is_some() { sounds.push(("key-confirm", 1.0)) }
+        (self.focus, self.focus_at, self.field_edit) = (f, now, TextEdit::default());
+    }
     /// The resolution list's rows (text, "WxH" value, or `DROP_HEADER`) and the selected value.
     pub fn set_resolutions(&mut self, opts: Vec<(String, String)>, current: String) {
         if let Some(Kind::Drop { opts: o, def, .. }) = self.items.iter_mut().map(|i| &mut i.kind).find(|k| matches!(k, Kind::Drop { key: "", .. })) { (*o, *def) = (opts, current) }
@@ -657,7 +750,13 @@ impl Options {
     pub fn open(&mut self, now: f64) { self.set_login_only(false); self.set_open(true, now) }
 
     /// Open it for signing in only (stable's `ShowLogin` after the intro, when signed out); not when it is already open.
-    pub fn open_login(&mut self, now: f64) { if self.open { return } self.set_login_only(true); self.set_open(true, now) }
+    /// The username box gets the focus when empty, else the password box.
+    pub fn open_login(&mut self, now: f64) {
+        if self.open { return }
+        self.set_login_only(true);
+        self.set_open(true, now);
+        if self.login == Login::Form { let f = if self.fields[0].is_empty() { 0 } else { 1 }; self.focus_field(Some(f), now, &mut vec![]) }
+    }
 
     /// Switching the mode rebuilds the list from the top.
     fn set_login_only(&mut self, on: bool) { if self.login_only != on { self.login_only = on; self.search.clear(); self.scroll.pos = 0.0; self.scroll.vel = 0.0 } }
@@ -668,7 +767,7 @@ impl Options {
         self.open = open;
         self.last_input = now;
         if open && std::mem::take(&mut self.first) { self.scroll.go(-100.0, 0.5) }
-        if !open { self.close_drop(now); self.drag = None; self.pan = None; self.pressed = None }
+        if !open { self.close_drop(now); self.drag = None; self.pan = None; self.pressed = None; self.focus_field(None, now, &mut vec![]) }
     }
 
     /// Rendered text (white coverage) for `face` at stable text size `size` (pt = size·H/768, px = pt·4/3; Aller Light below 20 pt falls back to Aller),
@@ -705,8 +804,13 @@ impl Options {
     /// formats it ("0" for int settings, else "0.##") plus the suffix.
     /// the whole English `OsuString` table
     pub fn strings(&self) -> &HashMap<String, String> { &self.loc }
-    /// Write the settings back to the install's cfg files (stable saves on exit).
-    pub fn save(&self) -> std::io::Result<()> {
+    /// Write the settings back to the install's cfg files (stable saves on exit), with the sign-in: the server it is for and, when
+    /// remembered, the password.
+    pub fn save(&mut self) -> std::io::Result<()> {
+        self.cfg.set("CredentialEndpoint", crate::bancho::server().unwrap_or("").into());
+        // shortcut: the password's MD5 is saved as is (stable encrypts it for the Windows user); stable reads it as no password
+        let pw = self.password.clone().filter(|_| self.cfg.bool("SavePassword", false)).unwrap_or_default();
+        self.cfg.set("Password", pw);
         self.cfg.save(["ConfigManager_OsuConfigurationFor0", "ConfigManager_LastUpdatedOn0", "ConfigManager_DoNotShare", "ConfigManager_DoNotShare2"].map(|k| self.l(k)))
     }
 
@@ -795,7 +899,9 @@ impl Options {
                 Kind::Slider { .. } | Kind::Drop { .. } => lh,
                 Kind::Button { .. } => 20.0,
                 Kind::Label { .. } => self.tsize(Face::Light, &label, 12.0, h, Some(ELEM)).1,
-                Kind::Field => lh + 5.0 + lh,
+                Kind::Field { .. } => lh + 5.0 + lh,
+                Kind::Link => self.tsize(Face::Light, &label, 12.0, h, Some(ELEM)).1,
+                Kind::Spinner { .. } => 30.0,
                 // the label twice: it and the blank line under it
                 Kind::Version => lh + 2.0 * self.tsize(Face::Light, &label, 9.0, h, None).1 + BUILD.split('|').map(|l| self.tsize(Face::Light, l, 9.0, h, None).1).sum::<f32>() + 10.0,
                 Kind::SkinPreview => PREVIEW_H,
@@ -873,7 +979,15 @@ impl Options {
             // the header toggles the list
             Kind::Drop { .. } if self.drop.is_some_and(|(d, _)| d == j) => self.close_drop(now),
             Kind::Drop { opts, .. } if !opts.is_empty() => { self.close_drop(now); self.drop = Some((j, now)); self.drop_close = None; sounds.push(("select-expand", 1.0)) }
-            Kind::Button { .. } => { self.items[j].t_click = now; self.clicked = self.items[j].terms.first().cloned(); sounds.push(("!click-short-confirm", 1.0)) }
+            Kind::Button { .. } => {
+                self.items[j].t_click = now;
+                self.clicked = self.items[j].terms.first().cloned();
+                sounds.push(("!click-short-confirm", 1.0));
+                if self.clicked.as_deref() == Some("general_login") { self.perform_login() }
+            }
+            Kind::Field { which } => { let w = *which; self.focus_field(Some(w), now, sounds) }
+            Kind::Link => self.clicked = Some("options_loggedin".into()),
+            Kind::Spinner { .. } => self.clicked = Some("options_logout".into()),
             // The next set
             Kind::SkinPreview => { self.preview.set = (self.preview.set + 1) % PREVIEW_SETS.len(); self.preview.show(now) }
             _ => {}
@@ -947,18 +1061,27 @@ impl Options {
         self.prev_mouse = i.mouse;
         // closes after 30 s without input
         if self.open && now - self.last_input > 30000.0 { self.set_open(false, now) }
+        if self.close_at.is_some_and(|t| now >= t) { self.close_at = None; self.set_open(false, now) }
         let (mx, my) = (i.mouse.0 / r, i.mouse.1 / r);
         let inside = self.open && mx < 40.0 + self.w;
         // the Esc that closes the panel is still the panel's (else the menu behind sees it and exits)
         let was_open = self.open;
         // search box: typing goes there; Esc clears it first, then closes
         if self.open {
-            // the search box is disabled in login-only mode
-            if !self.login_only {
-                // stable's pSearchBox: 20 characters, the caret kept at the end
-                sounds.extend(self.search_edit.apply(&mut self.search, i.edits, false, 20).into_iter().map(|s| (s, 1.0)));
+            if let Some(f) = self.focus {
+                // a sign-in box has the typing; Enter signs in, Esc leaves the box. The password box can't be copied from.
+                let edits: Vec<Edit> = i.edits.iter().filter(|e| f == 0 || !(e.ctrl && matches!(e.key, Key::C | Key::X | Key::Insert))).cloned().collect();
+                sounds.extend(self.field_edit.apply(&mut self.fields[f], &edits, true, 0).into_iter().map(|s| (s, 1.0)));
+                if edits.iter().any(|e| e.key == Key::Enter) { if f < 2 { self.perform_login() } else { self.focus_field(None, now, &mut sounds) } }
+                if i.escape { self.focus_field(None, now, &mut sounds) }
+            } else {
+                // the search box is disabled in login-only mode
+                if !self.login_only {
+                    // stable's pSearchBox: 20 characters, the caret kept at the end
+                    sounds.extend(self.search_edit.apply(&mut self.search, i.edits, false, 20).into_iter().map(|s| (s, 1.0)));
+                }
+                if i.escape { if self.search.is_empty() { self.set_open(false, now) } else { self.search.clear() } }
             }
-            if i.escape { if self.search.is_empty() { self.set_open(false, now) } else { self.search.clear() } }
         }
         // stable re-checks the frame limiter warning every update and lays the panel out again when it changes
         let unlimited = self.cfg.str("FrameSync") == Some("Unlimited");
@@ -1113,6 +1236,8 @@ impl Options {
             let p = self.scroll.pos;
             self.pan = Some(Pan { y0: my, from: p + (p - p.clamp(0.0, self.scroll.max)), last: my, idle: 0.0, on: false });
         }
+        // a press anywhere but on a sign-in box takes the focus off it
+        if press && self.focus.is_some() && !hov.is_some_and(|j| matches!(self.items[j].kind, Kind::Field { .. })) { self.focus_field(None, now, &mut sounds) }
         // a press on a row: the control acts on release (`click`); a slider bar also arms its slide
         if let (Some(j), true, None) = (hov, press, self.pressed) {
             self.pressed = Some((Press::Row(j), (mx, my)));
@@ -1237,12 +1362,37 @@ impl Options {
                 if let Some(img) = self.text(Face::Regular, &label, 12.0, h, None) { let th = img.h as f32 / r; self.put(cv, img, x + ELEM / 2.0, y + 10.0 - th / 2.0, 0.5, WHITE, a, r) }
             }
             Kind::Label { colour } => { let c = *colour; if let Some(img) = self.text(Face::Light, &label, 12.0, h, Some(ELEM)) { self.put(cv, img, x, y, 0.0, c, a, r) } }
-            Kind::Field => {
-                // label, then a 239-wide box (50,50,50,80) 5 below it
+            Kind::Field { which } => {
+                // label, then a 239-wide pTextBox 5 below it: (50,50,50) α80 with a 2 px (180,180,180) border, focused α200 with a white
+                // one; bold 12 pt text (the password as '*'), the caret after the text before it
+                let which = *which;
                 let lh = ih / 2.0 - 2.5;
                 if let Some(img) = self.text(Face::Light, &label, 12.0, h, None) { self.put(cv, img, x, y, 0.0, WHITE, a, r) }
-                Self::rect(cv, x, y + lh + 5.0, x + 239.0, y + ih, [50; 3], 80.0 / 255.0 * a, r);
+                let focused = self.focus == Some(which);
+                let (bg_a, border) = if focused { (200.0, [255; 3]) } else { (80.0, [180; 3]) };
+                crate::collections::boxed(cv, [x, y + lh + 5.0, 239.0, lh], [50; 3], bg_a / 255.0, border, 2.0, a, r);
+                crate::text_edit::text_box([x, y + lh + 5.0, x + 239.0, y + ih], r);
+                let shown = if which == 1 { "*".repeat(self.fields[1].chars().count()) } else { self.fields[0].clone() };
+                if let Some(img) = self.text(Face::Bold, &shown, 12.0, h, None) { self.put(cv, img, x, y + lh + 5.0, 0.0, WHITE, a, r) }
+                if focused && !shown.is_empty() {
+                    let before = self.field_edit.before_caret(&self.fields[which]).chars().count();
+                    let pre: String = shown.chars().take(before).collect();
+                    let tw = if pre.is_empty() { 0.0 } else { self.tsize(Face::Bold, &pre, 12.0, h, None).0 };
+                    let cx = x + (tw - 3.0).max(0.0);
+                    let blink = 1.0 - 0.6 * ease_out((((now - self.focus_at) % 1000.0) / 1000.0) as f32);
+                    Self::rect(cv, cx, y + lh + 7.0, cx + 1.25, y + lh + 7.0 + 12.0 * 0.9375, WHITE, blink * a, r);
+                }
             }
+            Kind::Link => if let Some(img) = self.text(Face::Light, &label, 12.0, h, Some(ELEM)) { self.put(cv, img, x, y, 0.0, WHITE, a, r) },
+            Kind::Spinner { colour } => if let Some(sp) = self.tex.as_ref().and_then(|t| t.spinner.clone()) {
+                // pStatusDialog's spinner at half size: one turn per 1500 ms, popping 0.5 → 1.3 → 0.9 → 1 over its first 500 ms
+                let t = (now - self.items[j].t_click) as f32;
+                let lerp = |a: f32, b: f32, k: f32| a + (b - a) * k;
+                let pop = if t < 200.0 { lerp(0.5, 1.3, ease_out(t / 200.0)) } else if t < 400.0 { lerp(1.3, 0.9, ((t - 200.0) / 200.0).powi(2)) } else { lerp(0.9, 1.0, ease_out(((t - 400.0) / 100.0).min(1.0))) };
+                let k = 0.625 * 0.5 * pop / sp.scale as f32;
+                let ang = (t.max(0.0) % 1500.0) / 1500.0 * std::f32::consts::TAU;
+                cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: (x + 122.0) * r, cy: (y + 15.0) * r, w: sp.img.w as f32 * k * r, h: sp.img.h as f32 * k * r, ang, uv: [0.0, 0.0, 1.0, 1.0], tint: colour.map(|c| c as f32 / 255.0), alpha: a, additive: false });
+            },
             Kind::SkinPreview => {
                 for (sprites, born, dying) in &self.preview.shown {
                     // new sprites fade in over 50 ms; replaced ones fade out over 100 ms from where they were
@@ -1501,10 +1651,36 @@ mod tests {
         step(&mut o, 16.0, "x");
         let shown = o.items.iter().filter(|it| it.h >= 0.0).count();
         assert!(shown > 3 && shown < 10, "{shown}");
-        assert!(o.search.is_empty() && o.items.iter().any(|it| it.h >= 0.0 && matches!(it.kind, Kind::Field)));
+        assert!(o.search.is_empty() && o.items.iter().any(|it| it.h >= 0.0 && matches!(it.kind, Kind::Field { .. })));
         o.open(32.0);
         step(&mut o, 48.0, "");
         assert!(o.items.iter().filter(|it| it.h >= 0.0).count() > 50);
+    }
+
+    /// The sign-in boxes: typing goes to the focused one, Enter hands over the username and the password's MD5 and empties the
+    /// password box; the spinner replaces the form, and signing in shows who is signed in.
+    #[test]
+    fn sign_in_form_hands_over_the_password_md5() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut o = Options::new(&inst, &skin, &b);
+        o.logout();
+        let key = |o: &mut Options, t: f64, e: crate::text_edit::Edit| { o.update(t, &In { mouse: (600.0, 300.0), left: false, wheel: 0.0, edits: &[e], escape: false, left_key: false, right_key: false }, (1280, 720)); };
+        o.open_login(0.0);
+        key(&mut o, 16.0, crate::text_edit::Edit::typed("tester"));
+        o.focus_field(Some(1), 20.0, &mut vec![]);
+        key(&mut o, 32.0, crate::text_edit::Edit::typed("password"));
+        assert!(o.take_login().is_none());
+        key(&mut o, 48.0, crate::text_edit::Edit::key(crate::text_edit::Key::Enter));
+        assert_eq!(o.take_login(), Some(("tester".into(), "5f4dcc3b5aa765d61d8327deb882cf99".into())));
+        assert!(o.fields[1].is_empty() && o.has_login() && o.cfg.str("Username") == Some("tester"));
+        o.set_login(super::Login::Connecting([255; 3]));
+        assert!(o.items.iter().any(|it| matches!(it.kind, Kind::Spinner { .. })) && !o.items.iter().any(|it| matches!(it.kind, Kind::Field { which: 0 })));
+        o.set_login(super::Login::SignedIn("tester".into()));
+        assert!(o.items.iter().any(|it| matches!(it.kind, Kind::Link) && it.label.contains("tester")));
     }
 
     /// Search terms follow stable's: section icon names match, late-filled dropdown options (skins) and the version text don't.
