@@ -576,9 +576,9 @@ impl Ctx<'_> {
         let held = |a: Key, b: Key| win.is_key_down(a) || win.is_key_down(b);
         let rep = |k: Key| !blocked && (win.is_key_pressed(k) || win.key_repeats(k) > 0);
         let digits = [Key::Digit0, Key::Digit1, Key::Digit2, Key::Digit3, Key::Digit4, Key::Digit5, Key::Digit6, Key::Digit7, Key::Digit8, Key::Digit9].map(p);
-        let global = !self.keybinds.borrow().active() && !self.mania_layout.borrow().active();
-        let keys = Keys { toggle: global && !blocked && win.is_xna_pressed(o.binds.key(osm_render::bindings::TOGGLE_CHAT)),
-            extended: global && !blocked && win.is_xna_pressed(o.binds.key(osm_render::bindings::TOGGLE_EXTENDED_CHAT)),
+        // (`blocked` covers the key bindings and mania layout dialogs too: they're borrowed by the caller)
+        let keys = Keys { toggle: !blocked && win.is_xna_pressed(o.binds.key(osm_render::bindings::TOGGLE_CHAT)),
+            extended: !blocked && win.is_xna_pressed(o.binds.key(osm_render::bindings::TOGGLE_EXTENDED_CHAT)),
             enter: p(Key::Enter) || p(Key::NumpadEnter), escape: p(Key::Escape), tab: p(Key::Tab), up: rep(Key::ArrowUp), down: rep(Key::ArrowDown),
             page_up: p(Key::PageUp), page_down: p(Key::PageDown), left: p(Key::ArrowLeft), right: p(Key::ArrowRight), w: p(Key::KeyW), n: p(Key::KeyN), p: p(Key::KeyP), digits,
             ctrl: held(Key::ControlLeft, Key::ControlRight), shift: held(Key::ShiftLeft, Key::ShiftRight), alt: held(Key::AltLeft, Key::AltRight),
@@ -634,10 +634,10 @@ impl Ctx<'_> {
 
     /// A user's profile dialog (stable's `UserProfile`): your own is the user panel's; others: View Profile, Start Chat, Add / Cancel
     /// Friend, Ignore / Unignore, Close.
-    fn profile_for(&self, id: i32, o: &Options) {
+    fn profile_for(&self, id: i32, o: &mut Options) {
         use osm_render::dialog::*;
         let me = osm_render::bancho::ME.read().unwrap().as_ref().map_or(0, |m| m.id);
-        if id == me { return self.user_panel(self.screen.get() == Screen::Menu) }
+        if id == me { return self.user_panel_with(self.screen.get() == Screen::Menu, o) }
         let chat = self.chat.borrow();
         let Some(u) = chat.users.get(&id) else { return };
         self.profile_user.set(id);
@@ -825,11 +825,13 @@ impl Ctx<'_> {
 
     /// The user panel was clicked (stable's `ShowLocalUserOptions`): signed out, the sign-in panel; signed in, the profile dialog
     /// (View Profile, Sign Out in the main menu, Change Avatar, Close).
-    fn user_panel(&self, in_menu: bool) {
+    fn user_panel(&self, in_menu: bool) { let mut o = self.opts.borrow_mut(); self.user_panel_with(in_menu, &mut o) }
+
+    /// `user_panel` with the options already borrowed.
+    fn user_panel_with(&self, in_menu: bool, o: &mut Options) {
         use osm_render::dialog::*;
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
-        let o = self.opts.borrow();
-        if !o.has_login() { drop(o); return self.opts.borrow_mut().open_login(now) }
+        if !o.has_login() { return o.open_login(now) }
         let mut d = Dialog::new("").opt(o.l("UserProfile_ViewProfile"), [58, 110, 165], Some("profile-view"));
         if in_menu { d = d.opt(o.l("UserProfile_SignOut"), [255, 165, 0], Some("profile-signout")) }
         d = d.opt(o.l("UserProfile_ChangeAvatar"), [255, 165, 0], Some("profile-avatar")).opt(o.l("General_Close"), [169, 169, 169], None);
