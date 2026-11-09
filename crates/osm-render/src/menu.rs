@@ -674,6 +674,9 @@ impl Menu {
         }
     }
 
+    /// The menu is idle (its buttons collapsed after 10 s without input).
+    pub fn idle(&self) -> bool { self.idle }
+
     fn set_idle(&mut self, idle: bool, now: f64) {
         if self.idle == idle { return }
         self.idle = idle;

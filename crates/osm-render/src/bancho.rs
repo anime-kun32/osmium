@@ -51,6 +51,22 @@ pub mod out {
     pub const EXIT: u16 = 2;
     pub const REQUEST_STATUS_UPDATE: u16 = 3;
     pub const PONG: u16 = 4;
+    /// a message to a channel (`bMessage`)
+    pub const SEND_MESSAGE: u16 = 1;
+    /// a private message (`bMessage`, the target a user name)
+    pub const SEND_PRIVATE: u16 = 25;
+    pub const CHANNEL_JOIN: u16 = 63;
+    pub const FRIEND_ADD: u16 = 73;
+    pub const FRIEND_REMOVE: u16 = 74;
+    pub const CHANNEL_PART: u16 = 78;
+    /// which users' stats the server pushes: 0 none, 1 all, 2 friends
+    pub const RECEIVE_UPDATES: u16 = 79;
+    pub const SET_AWAY: u16 = 82;
+    /// stats of these users (`bListInt`)
+    pub const USER_STATS_REQUEST: u16 = 85;
+    /// presences of these users (`bListInt`)
+    pub const PRESENCE_REQUEST: u16 = 97;
+    pub const PRESENCE_REQUEST_ALL: u16 = 98;
 }
 
 /// Server → client packet ids handled here.
@@ -67,6 +83,20 @@ pub mod inc {
     pub const SILENCE_END: u16 = 92;
     pub const SWITCH_SERVER: u16 = 103;
     pub const RESTRICTED: u16 = 104;
+    pub const MESSAGE: u16 = 7;
+    pub const USER_QUIT: u16 = 12;
+    pub const TOGGLE_BLOCK_PMS: u16 = 34;
+    pub const CHANNEL_JOINED: u16 = 64;
+    pub const CHANNEL_AVAILABLE: u16 = 65;
+    pub const CHANNEL_REVOKED: u16 = 66;
+    pub const CHANNEL_AUTOJOIN: u16 = 67;
+    pub const FRIENDS: u16 = 72;
+    pub const INVITE: u16 = 88;
+    pub const USER_SILENCED: u16 = 94;
+    pub const PRESENCE_SINGLE: u16 = 95;
+    pub const PRESENCE_BUNDLE: u16 = 96;
+    pub const PMS_BLOCKED: u16 = 100;
+    pub const TARGET_SILENCED: u16 = 101;
 }
 
 /// One packet: id u16, a 0 byte, payload length u32, payload.
@@ -169,9 +199,36 @@ impl Status {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stats { pub user_id: i32, pub status: Status, pub ranked_score: i64, pub accuracy: f32, pub play_count: i32, pub total_score: i64, pub rank: i32, pub pp: i32 }
 
-/// A user's presence (stable's `bUserPresence`), the parts the client keeps.
+/// A user's presence (stable's `bUserPresence`), the parts the client keeps. `is_osu`: on the game (not IRC), given as a positive id.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Presence { pub user_id: i32, pub name: String, pub timezone: i32, pub country: u8, pub permissions: u8, pub mode: u8, pub rank: i32 }
+pub struct Presence { pub user_id: i32, pub name: String, pub timezone: i32, pub country: u8, pub permissions: u8, pub mode: u8, pub rank: i32, pub is_osu: bool, pub lon: f32, pub lat: f32 }
+
+/// A chat message (stable's `bMessage`): sender, text, target (a channel, or the receiving user for a private one), sender's id.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChatMessage { pub sender: String, pub text: String, pub target: String, pub sender_id: i32 }
+
+impl ChatMessage {
+    /// A private message: its target is no channel.
+    pub fn private(&self) -> bool { !self.target.starts_with('#') }
+    /// As the client sends it (no sender name or id); multiplayer / spectator channels go out under their shared names.
+    pub fn write(&self, v: &mut Vec<u8>) {
+        write_str(v, &self.sender);
+        write_str(v, &self.text);
+        let t = if self.target.starts_with("#mp_") { "#multiplayer" } else if self.target.starts_with("#spect_") { "#spectator" } else { &self.target };
+        write_str(v, t);
+        v.extend_from_slice(&self.sender_id.to_le_bytes());
+    }
+}
+
+/// `bListInt`: an i16 count, then the ids.
+pub fn int_list(ids: &[i32]) -> Vec<u8> {
+    let mut v = (ids.len() as i16).to_le_bytes().to_vec();
+    for i in ids { v.extend_from_slice(&i.to_le_bytes()) }
+    v
+}
+
+/// A lone string payload (`bString`).
+pub fn string(s: &str) -> Vec<u8> { let mut v = vec![]; write_str(&mut v, s); v }
 
 /// A decoded server packet.
 #[derive(Clone, Debug, PartialEq)]
@@ -195,9 +252,34 @@ pub enum Incoming {
     /// move to another bancho server once idle for this many ms
     SwitchServer(i32),
     Restricted,
-    /// anything this client ignores (chat, multiplayer, spectating, ...)
+    Message(ChatMessage),
+    /// a user left (state 0), went IRC-only (1: no longer osu!) or came back to the game (2: osu! again)
+    UserQuit(i32, u8),
+    ChannelJoined(String),
+    /// a channel the user may join: name, topic, user count, joined already (auto-join)
+    ChannelAvailable { name: String, topic: String, users: i16, joined: bool },
+    ChannelRevoked(String),
+    Friends(Vec<i32>),
+    /// a multiplayer invite (shown as a message)
+    Invite(ChatMessage),
+    /// this user was silenced: their messages go
+    UserSilenced(i32),
+    /// users online (ids only; their presence is asked for when needed)
+    PresenceIds(Vec<i32>),
+    /// a private message didn't go through: the target blocks non-friends / is silenced
+    PmsBlocked(String), TargetSilenced(String),
+    /// the server toggled the "block non-friend PMs" option
+    ToggleBlockPms,
+    /// anything this client ignores (multiplayer, spectating, ...)
     Other(u16),
 }
+
+fn message(r: &mut Reader, protocol: i32) -> Option<ChatMessage> {
+    let (sender, text, target) = (r.str()?, r.str()?, r.str()?);
+    Some(ChatMessage { sender, text, target, sender_id: if protocol > 14 { r.i32()? } else { 0 } })
+}
+
+fn ids(r: &mut Reader) -> Option<Vec<i32>> { (0..r.i16()?.max(0)).map(|_| r.i32()).collect() }
 
 pub fn decode(id: u16, payload: &[u8], protocol: i32) -> Option<Incoming> {
     let mut r = Reader::new(payload);
@@ -214,14 +296,28 @@ pub fn decode(id: u16, payload: &[u8], protocol: i32) -> Option<Incoming> {
             Incoming::Stats(Stats { user_id, status, ranked_score, accuracy, play_count, total_score, rank, pp: if pp < 0 { pp as u16 as i32 } else { pp as i32 } })
         }
         inc::USER_PRESENCE => {
-            let user_id = r.i32()?.abs();
+            // a negative id: an IRC user; 0 is no osu! user either
+            let raw = r.i32()?;
             let name = r.str()?;
             let timezone = r.u8()? as i32 - 24;
             let country = r.u8()?;
             let b = r.u8()?;
-            let (_lon, _lat) = (r.f32()?, r.f32()?);
-            Incoming::Presence(Presence { user_id, name, timezone, country, permissions: b & 0x1f, mode: ((b & 0xe0) >> 5).min(3), rank: r.i32()? })
+            let (lon, lat) = (r.f32()?, r.f32()?);
+            Incoming::Presence(Presence { user_id: raw.abs(), name, timezone, country, permissions: b & 0x1f, mode: ((b & 0xe0) >> 5).min(3), rank: r.i32()?, is_osu: raw > 0, lon, lat })
         }
+        inc::MESSAGE => Incoming::Message(message(&mut r, protocol)?),
+        inc::INVITE => Incoming::Invite(message(&mut r, protocol)?),
+        inc::PMS_BLOCKED => Incoming::PmsBlocked(message(&mut r, protocol)?.target),
+        inc::TARGET_SILENCED => Incoming::TargetSilenced(message(&mut r, protocol)?.target),
+        inc::USER_QUIT => Incoming::UserQuit(r.i32()?, r.u8()?),
+        inc::CHANNEL_JOINED => Incoming::ChannelJoined(r.str()?),
+        inc::CHANNEL_AVAILABLE | inc::CHANNEL_AUTOJOIN => Incoming::ChannelAvailable { name: r.str()?, topic: r.str()?, users: r.i16()?, joined: id == inc::CHANNEL_AUTOJOIN },
+        inc::CHANNEL_REVOKED => Incoming::ChannelRevoked(r.str()?),
+        inc::FRIENDS => Incoming::Friends(ids(&mut r)?),
+        inc::USER_SILENCED => Incoming::UserSilenced(r.i32()?),
+        inc::PRESENCE_SINGLE => Incoming::PresenceIds(vec![r.i32()?]),
+        inc::PRESENCE_BUNDLE => Incoming::PresenceIds(ids(&mut r)?),
+        inc::TOGGLE_BLOCK_PMS => Incoming::ToggleBlockPms,
         inc::PRIVILEGES => Incoming::Privileges(r.i32()?),
         inc::PROTOCOL_VERSION => Incoming::ProtocolVersion(r.i32()?),
         inc::RESTART => Incoming::Restart(r.i32()?),
@@ -371,7 +467,25 @@ mod tests {
         p.extend([24 + 9, 38, (2 << 5) | 4]);
         p.extend([0f32.to_le_bytes(), 0f32.to_le_bytes()].concat());
         p.extend(17i32.to_le_bytes());
-        assert_eq!(decode(inc::USER_PRESENCE, &p, 19), Some(Incoming::Presence(Presence { user_id: 5, name: "peppy".into(), timezone: 9, country: 38, permissions: 4, mode: 2, rank: 17 })));
+        assert_eq!(decode(inc::USER_PRESENCE, &p, 19), Some(Incoming::Presence(Presence { user_id: 5, name: "peppy".into(), timezone: 9, country: 38, permissions: 4, mode: 2, rank: 17, is_osu: false, lon: 0.0, lat: 0.0 })));
+    }
+
+    #[test]
+    fn chat_packets_decode() {
+        let mut p = vec![];
+        ChatMessage { sender: "peppy".into(), text: "hi".into(), target: "#osu".into(), sender_id: 2 }.write(&mut p);
+        assert_eq!(decode(inc::MESSAGE, &p, 19), Some(Incoming::Message(ChatMessage { sender: "peppy".into(), text: "hi".into(), target: "#osu".into(), sender_id: 2 })));
+        // before protocol 15 there is no sender id
+        assert_eq!(decode(inc::MESSAGE, &p, 14), Some(Incoming::Message(ChatMessage { sender: "peppy".into(), text: "hi".into(), target: "#osu".into(), sender_id: 0 })));
+        let mut m = vec![];
+        ChatMessage { target: "#mp_123".into(), ..Default::default() }.write(&mut m);
+        assert!(m.windows(12).any(|w| w == b"#multiplayer"));
+        let mut c = string("#lobby");
+        write_str(&mut c, "Multiplayer");
+        c.extend(7i16.to_le_bytes());
+        assert_eq!(decode(inc::CHANNEL_AUTOJOIN, &c, 19), Some(Incoming::ChannelAvailable { name: "#lobby".into(), topic: "Multiplayer".into(), users: 7, joined: true }));
+        assert_eq!(decode(inc::PRESENCE_BUNDLE, &int_list(&[3, 4]), 19), Some(Incoming::PresenceIds(vec![3, 4])));
+        assert_eq!(decode(inc::USER_QUIT, &[9, 0, 0, 0, 0], 19), Some(Incoming::UserQuit(9, 0)));
     }
 
     #[test]

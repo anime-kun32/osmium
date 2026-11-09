@@ -2408,7 +2408,7 @@ pub(crate) fn text_image(font: &fontdue::Font, s: &str, px: f32) -> Option<Image
 
 /// Width of `s` as `gdi_text` lays it out, without the em/6 side padding.
 pub(crate) fn gdi_width(font: &fontdue::Font, s: &str, px: f32) -> f32 { width(script_font(s).unwrap_or(font), s, px) }
-fn width(font: &fontdue::Font, s: &str, px: f32) -> f32 { s.chars().map(|c| glyph_font(font, c).metrics(c, px).advance_width * GDI_ADVANCE).sum() }
+pub(crate) fn width(font: &fontdue::Font, s: &str, px: f32) -> f32 { s.chars().map(|c| glyph_font(font, c).metrics(c, px).advance_width * GDI_ADVANCE).sum() }
 
 /// UI language (set by `Options`): picks the font for CJK ideographs like stable.
 pub(crate) static LANGUAGE: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
@@ -2522,6 +2522,12 @@ pub(crate) fn wrapped_text(font: &fontdue::Font, s: &str, px: f32, max: Option<f
 /// `wrapped_text` with each line centred (`centre`).
 pub(crate) fn wrapped_text_aligned(font: &fontdue::Font, s: &str, px: f32, max: Option<f32>, centre: bool) -> Option<Image> {
     let font = script_font(s).unwrap_or(font);
+    gdi_text_aligned(font, &wrap_lines(font, s, px, max).join("\n"), px, false, centre)
+}
+
+/// The lines `wrapped_text` breaks `s` into (`max`: the box width in px).
+pub(crate) fn wrap_lines(font: &fontdue::Font, s: &str, px: f32, max: Option<f32>) -> Vec<String> {
+    let font = script_font(s).unwrap_or(font);
     let room = max.map(|m| m - px / 3.0);
     let mut lines = vec![];
     for para in s.split('\n') {
@@ -2543,7 +2549,7 @@ pub(crate) fn wrapped_text_aligned(font: &fontdue::Font, s: &str, px: f32, max: 
         }
         lines.push(cur);
     }
-    gdi_text_aligned(font, &lines.join("\n"), px, false, centre)
+    lines
 }
 
 #[cfg(test)]

@@ -18,6 +18,10 @@ impl Texts {
         Self { regular: font("Aller"), light: font("Aller_Lt"), bold: font("Aller_Bd"), awesome: font("FontAwesome"), cache: HashMap::new() }
     }
 
+    /// No fonts (a placeholder while the real one is lent out).
+    pub(crate) fn empty() -> Self { Self { regular: None, light: None, bold: None, awesome: None, cache: HashMap::new() } }
+    pub(crate) fn len(&self) -> usize { self.cache.len() }
+
     /// `style`: 0 regular, 1 bold, 2 FontAwesome; `shadow`: pText's shadow (effect 1).
     pub(crate) fn img(&mut self, s: &str, size: f32, style: u8, shadow: bool, h: f32) -> Option<Arc<Image>> { self.img_wrapped(s, size, style, shadow, h, None) }
 
@@ -34,6 +38,23 @@ impl Texts {
 
     /// Width in virtual units.
     pub(crate) fn width(&mut self, s: &str, size: f32, style: u8, h: f32) -> f32 { self.img(s, size, style, false, h).map_or(0.0, |i| i.w as f32 / (h / 480.0)) }
+
+    fn font(&self, style: u8, pt: f32) -> Option<&fontdue::Font> { match style { 1 => self.bold.as_ref(), 2 => self.awesome.as_ref(), _ if pt >= 20.0 => self.light.as_ref(), _ => self.regular.as_ref() }.or(self.regular.as_ref()) }
+
+    /// The lines `img_wrapped` breaks `s` into at `max` virtual units.
+    pub(crate) fn lines(&self, s: &str, size: f32, style: u8, h: f32, max: f32) -> Vec<String> {
+        let pt = size * h / 768.0;
+        self.font(style, pt).map_or_else(|| vec![s.to_string()], |f| crate::select::wrap_lines(f, s, pt * 4.0 / 3.0, Some(max * h / 480.0)))
+    }
+
+    /// The advance of `s` in virtual units (no padding): where a character after it starts, from the text's left edge.
+    pub(crate) fn advance(&self, s: &str, size: f32, style: u8, h: f32) -> f32 {
+        let pt = size * h / 768.0;
+        self.font(style, pt).map_or(0.0, |f| crate::select::width(f, s, pt * 4.0 / 3.0)) / (h / 480.0)
+    }
+
+    /// The bitmap's left padding before the first glyph, virtual units.
+    pub(crate) fn pad(size: f32) -> f32 { size * 480.0 / 768.0 * 4.0 / 3.0 / 6.0 }
 }
 
 /// An image at virtual (x, y), anchored at (ax, ay) of its size (0 = left / top), tinted.
@@ -47,15 +68,17 @@ pub(crate) fn put(cv: &mut Canvas, img: &Arc<Image>, (x, y): (f32, f32), (ax, ay
 /// pCheckbox (size 1): `circle-full` / `circle-empty` (built-in) Centre at +(8, 8), pink; a 15 pt label CentreLeft at +(20, 8); a click
 /// (on release) on either toggles it, "check-on" / "check-off"; any status change pops the box (1.2 → 1 checked, 0.8 → 1 unchecked, 350 ms
 /// ease out). Disabled: everything grey, no input.
-pub(crate) struct Checkbox { pub pos: (f32, f32), pub label: String, pub on: bool, pub enabled: bool, changed: f64 }
+pub(crate) struct Checkbox { pub pos: (f32, f32), pub label: String, pub on: bool, pub enabled: bool, changed: f64, /// the control's size (1 = 15 pt label)
+    pub scale: f32 }
 
 impl Checkbox {
-    pub(crate) fn new(pos: (f32, f32), label: String, on: bool) -> Self { Self { pos, label, on, enabled: true, changed: f64::MIN } }
+    pub(crate) fn new(pos: (f32, f32), label: String, on: bool) -> Self { Self { pos, label, on, enabled: true, changed: f64::MIN, scale: 1.0 } }
     /// `SetStatusQuietly` (no event, no sound; the pop still runs on a change).
     pub(crate) fn set(&mut self, on: bool, now: f64) { if self.on != on { (self.on, self.changed) = (on, now) } }
     /// The box or the label (`label_w` units wide) is under `m`.
     pub(crate) fn hit(&self, m: (f32, f32), label_w: f32) -> bool {
-        self.enabled && (m.1 - (self.pos.1 + 8.0)).abs() <= 8.0 && ((m.0 - (self.pos.0 + 8.0)).abs() <= 8.0 || (m.0 >= self.pos.0 + 20.0 && m.0 <= self.pos.0 + 20.0 + label_w))
+        let k = self.scale;
+        self.enabled && (m.1 - (self.pos.1 + 8.0 * k)).abs() <= 8.0 * k && ((m.0 - (self.pos.0 + 8.0 * k)).abs() <= 8.0 * k || (m.0 >= self.pos.0 + 20.0 * k && m.0 <= self.pos.0 + 20.0 * k + label_w))
     }
     /// A click: toggled, with its sound.
     pub(crate) fn click(&mut self, now: f64, sounds: &mut Vec<&'static str>) { self.set(!self.on, now); sounds.push(if self.on { "check-on" } else { "check-off" }) }
@@ -65,8 +88,9 @@ impl Checkbox {
         let pop = ease_out(((now - self.changed) / 350.0).clamp(0.0, 1.0) as f32);
         let s = if self.on { 1.2 - 0.2 * pop } else { 0.8 + 0.2 * pop };
         let c = if self.enabled { PINK } else { GRAY };
-        if let Some(b) = if self.on { boxes.0 } else { boxes.1 } { sprite(cv, b, (self.pos.0 + 8.0) * r, (self.pos.1 + 8.0) * r, r, 0.625 * s, 0.0, (c[0], c[1], c[2]), alpha, false) }
-        if let Some(img) = texts.img(&self.label, 15.0, 0, true, h) { put(cv, &img, (self.pos.0 + 20.0, self.pos.1 + 8.0), (0.0, 0.5), if self.enabled { [255; 3] } else { GRAY }, alpha) }
+        let k = self.scale;
+        if let Some(b) = if self.on { boxes.0 } else { boxes.1 } { sprite(cv, b, (self.pos.0 + 8.0 * k) * r, (self.pos.1 + 8.0 * k) * r, r, 0.625 * s * k, 0.0, (c[0], c[1], c[2]), alpha, false) }
+        if let Some(img) = texts.img(&self.label, 15.0 * k, 0, true, h) { put(cv, &img, (self.pos.0 + 20.0 * k, self.pos.1 + 8.0 * k), (0.0, 0.5), if self.enabled { [255; 3] } else { GRAY }, alpha) }
     }
 
     /// The built-in box textures.

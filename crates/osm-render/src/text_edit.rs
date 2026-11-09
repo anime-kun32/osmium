@@ -69,6 +69,15 @@ impl TextEdit {
         sounds
     }
 
+    /// (caret, selection start, selection length) in characters of `text` (a text set from outside: caret at its end).
+    pub fn selection(&self, text: &str) -> (usize, usize, usize) {
+        if text != self.seen { let n = text.chars().count(); return (n, n, 0) }
+        (self.caret, self.caret.min(self.anchor), self.caret.abs_diff(self.anchor))
+    }
+
+    /// Put the caret at `at` (characters), nothing selected.
+    pub fn set_caret(&mut self, text: &str, at: usize) { self.reset(text); self.caret = at.min(text.chars().count()); self.anchor = self.caret }
+
     fn reset(&mut self, text: &str) {
         self.caret = text.chars().count();
         (self.anchor, self.undo, self.run, self.seen) = (self.caret, None, Run::None, text.to_string());

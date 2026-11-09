@@ -18,6 +18,14 @@ pub enum Cmd {
     RequestStats,
     /// the game is closing: say goodbye
     Exit,
+    /// a packet for the server (chat, friends, user lists), sent once signed in
+    Packet(u16, Vec<u8>),
+    /// presences to ask for (stable's presence cache misses): sent with the next poll
+    Presence(Vec<i32>),
+    /// every online user's presence (at most every 5 minutes)
+    PresenceAll,
+    /// a user's avatar (`a.<server>/<id>`), answered with `Event::Avatar`
+    Avatar(i32),
 }
 
 /// A text for the game thread: a localisation key, or literal text.
@@ -43,11 +51,17 @@ pub enum Event {
     Stats(Stats),
     /// the user's avatar, downloaded
     Avatar(i32, Image),
+    /// a chat packet, to show after this many ms (stable spreads the messages of one poll over the next interval)
+    Chat(bancho::Incoming, f64),
+    /// a connection attempt starts (the chat says so)
+    Connecting,
 }
 
-pub struct Online { tx: Option<Sender<Cmd>>, rx: Option<Receiver<Event>>, t0: Instant, activity: Arc<AtomicU64>, thread: Option<std::thread::JoinHandle<()>> }
+pub struct Online { tx: Option<Sender<Cmd>>, rx: Option<Receiver<Event>>, t0: Instant, activity: Arc<AtomicU64>, thread: Option<std::thread::JoinHandle<()>>,
+    /// the chat is open (the poll interval stays shorter)
+    chat_open: Arc<std::sync::atomic::AtomicBool> }
 
-impl Default for Online { fn default() -> Self { Self { tx: None, rx: None, t0: Instant::now(), activity: Default::default(), thread: None } } }
+impl Default for Online { fn default() -> Self { Self { tx: None, rx: None, t0: Instant::now(), activity: Default::default(), thread: None, chat_open: Default::default() } } }
 
 impl Online {
     /// Starts the connection thread when a custom server is set. `id_dir`: where the install id is kept.
@@ -60,9 +74,10 @@ impl Online {
         let (etx, erx) = std::sync::mpsc::channel();
         let (t0, activity) = (Instant::now(), Arc::new(AtomicU64::new(0)));
         let hash = client_hash(id_dir);
-        let act = activity.clone();
-        let thread = std::thread::spawn(move || Client::new(endpoints, hash, etx, act, t0).run(crx));
-        Self { tx: Some(ctx), rx: Some(erx), t0, activity, thread: Some(thread) }
+        let (act, chat_open) = (activity.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let open = chat_open.clone();
+        let thread = std::thread::spawn(move || { let mut c = Client::new(endpoints, hash, etx, act, t0); c.chat_open = open; c.run(crx) });
+        Self { tx: Some(ctx), rx: Some(erx), t0, activity, thread: Some(thread), chat_open }
         }
         #[cfg(target_os = "wasi")]
         { let _ = id_dir; Self::default() }
@@ -72,6 +87,8 @@ impl Online {
     pub fn poll(&self) -> Vec<Event> { self.rx.as_ref().map_or(vec![], |r| r.try_iter().collect()) }
     /// Mouse or keyboard input this frame (stable's `BanchoClient.Activity`: idle time stretches the poll interval, 150 s = AFK).
     pub fn activity(&self) { self.activity.store(self.t0.elapsed().as_millis() as u64, Relaxed) }
+    /// The chat's visibility (stable polls at most every 1.5 s, longer when idle, while it is open).
+    pub fn set_chat_open(&self, open: bool) { self.chat_open.store(open, Relaxed) }
     /// Sign out on the way out (stable's `BanchoClient.Exit`), waiting up to 2 s for it.
     pub fn exit(&mut self) {
         let Some(tx) = self.tx.take() else { return };
@@ -164,6 +181,10 @@ mod net {
         /// the action last sent, and what the game says the user is doing
         sent: Option<u8>, status: Status,
         agent: ureq::Agent,
+        /// the chat is open; presences to ask for, asked for and not back yet; the last full presence request (ms)
+        pub(super) chat_open: Arc<std::sync::atomic::AtomicBool>, pending: Vec<i32>, asked: Vec<i32>, last_all: f64,
+        /// the last request queued was a ping; the poll interval last used; when the last chat message shows (ms)
+        last_was_ping: bool, interval: f64, chat_shown: f64,
     }
 
     impl Client {
@@ -172,7 +193,8 @@ mod net {
             Self { endpoints, active: 0, hash, build: format!("b{}", osm_assets::local::game_version()), events, activity, t0, creds: None, token: None,
                 connected: false, authenticated: false, initialized: false, pending_disconnect: false, ready: false, pending_verification: false, instant_reconnect: false,
                 queue: vec![], last_send: 0.0, ping_timeout: 300000.0, error_retry: 3000.0, fail_count: 0, first_fail: true, consecutive_pings: 0, fast_read: false, failing: false,
-                restarting: false, protocol: 0, sent: None, status: Status::default(), agent }
+                restarting: false, protocol: 0, sent: None, status: Status::default(), agent,
+                chat_open: Default::default(), pending: vec![], asked: vec![], last_all: f64::NEG_INFINITY, last_was_ping: false, interval: 1000.0, chat_shown: 0.0 }
         }
 
         fn now(&self) -> f64 { self.t0.elapsed().as_secs_f64() * 1000.0 }
@@ -183,7 +205,24 @@ mod net {
         fn user(&self) -> &str { self.creds.as_ref().map_or("", |c| c.0.as_str()) }
         fn hash_pw(&self) -> &str { self.creds.as_ref().map_or("", |c| c.1.as_str()) }
         fn set_failing(&mut self, on: bool) { if self.failing != on { self.failing = on; self.emit(Event::Failing(on)) } }
-        fn queue(&mut self, id: u16, payload: &[u8]) { self.queue.push(bancho::packet(id, payload)) }
+        fn queue(&mut self, id: u16, payload: &[u8]) { self.last_was_ping = id == out::PONG; self.queue.push(bancho::packet(id, payload)) }
+
+        /// stable's presence cache: ask for the pending presences (all of them past 256); true if something was asked for.
+        fn run_pending(&mut self) -> bool {
+            if self.pending.is_empty() { return false }
+            let p = std::mem::take(&mut self.pending);
+            if p.len() > 256 { self.query_all(); } else { self.queue(out::PRESENCE_REQUEST, &bancho::int_list(&p)) }
+            true
+        }
+
+        /// Every online user's presence, at most once per 5 minutes.
+        fn query_all(&mut self) -> bool {
+            if self.now() - self.last_all < 300000.0 { return false }
+            self.last_all = self.now();
+            let t = self.now() as i32;
+            self.queue(out::PRESENCE_REQUEST_ALL, &t.to_le_bytes());
+            true
+        }
 
         /// stable's `run`: (re)connect when due, then send / receive every 20 ms. Returns on `Cmd::Exit` or when the game is gone.
         pub(super) fn run(mut self, cmds: Receiver<Cmd>) {
@@ -222,6 +261,10 @@ mod net {
                 Cmd::Status { status, force } => { self.status = status; self.update_status(force) }
                 Cmd::RequestStats => if self.authenticated { self.queue(out::REQUEST_STATUS_UPDATE, &[]) },
                 Cmd::Exit => { self.goodbye(); return false }
+                Cmd::Packet(id, p) => if self.connected { self.queue(id, &p) },
+                Cmd::Presence(ids) => for id in ids { if id > 0 && !self.asked.contains(&id) { self.asked.push(id); self.pending.push(id) } },
+                Cmd::PresenceAll => if self.connected { self.query_all(); },
+                Cmd::Avatar(id) => self.fetch_avatar(id),
             }
             true
         }
@@ -263,6 +306,7 @@ mod net {
             self.status_text(Text::Key(if self.authenticated { "BanchoClient_ConnectionLost" } else { "BanchoClient_ConnectingToBancho" }));
             self.ping_timeout = 300000.0;
             self.disconnect();
+            self.emit(Event::Connecting);
             let (user, pass, city, block) = self.creds.clone().unwrap();
             let body = bancho::login_body(&user, &pass, &self.build, utc_offset_hours(), city, &self.hash, block);
             let res = (|| -> Result<(String, Vec<u8>), Failure> {
@@ -348,6 +392,7 @@ mod net {
                 if self.authenticated { self.queue.clear() }
             }
             (self.pending_disconnect, self.connected, self.initialized, self.token, self.authenticated, self.protocol, self.sent) = (false, false, false, None, false, 0, None);
+            (self.pending, self.asked) = (vec![], vec![]);
             if was { self.emit(Event::Disconnected) }
             if self.creds.is_none() { self.emit(Event::StatusHidden) }
         }
@@ -356,14 +401,19 @@ mod net {
         fn send(&mut self, force: bool) -> Result<(), Failure> {
             if !force && !self.authenticated { return Ok(()) }
             // 1 s, longer the longer the user is idle and the more empty pings in a row, at most 36 s; 0 after a big answer
-            let mut interval = 1000.0 * (1.0 + (self.idle() / 10000.0).floor()) * 2f64.powi(self.consecutive_pings.min(6) as i32);
-            interval = interval.clamp(1000.0, 36000.0);
+            // (at most 1.5 s, longer when idle, while the chat is open)
+            let idle = (self.idle() / 10000.0).floor();
+            let most = if self.chat_open.load(Relaxed) { 1500.0 * (1.0 + idle) } else { 36000.0 };
+            let mut interval = 1000.0 * (1.0 + idle) * 2f64.powi(self.consecutive_pings.min(6) as i32);
+            interval = interval.clamp(1000.0, most.max(1000.0));
             if self.fast_read { interval = 0.0 }
+            self.interval = interval;
             if self.queue.is_empty() {
                 if self.now() - self.last_send < interval { return Ok(()) }
-                self.queue(out::PONG, &[]);
+                if !self.run_pending() { self.queue(out::PONG, &[]) }
                 self.consecutive_pings += 1;
             } else {
+                self.run_pending();
                 self.consecutive_pings = 0;
             }
             // at most ~6 KB per request, the rest waits for the next
@@ -386,7 +436,16 @@ mod net {
         }
 
         fn receive(&mut self, body: &[u8]) {
+            // messages of an answer to a ping spread over the next interval (up to half of what is left of it each)
+            let after_ping = self.last_was_ping;
+            let mut delay = (self.chat_shown - self.now()).max(0.0);
             for (id, payload) in bancho::split(body) {
+                if id == bancho::inc::MESSAGE {
+                    if after_ping && delay < self.interval { delay += osm_beatmap::random::shared().next_range(0, ((self.interval - delay) / 2.0) as i32) as f64 }
+                    self.chat_shown = self.now() + delay;
+                    if let Some(p) = bancho::decode(id, payload, self.protocol) { self.emit(Event::Chat(p, delay)) }
+                    continue;
+                }
                 let Some(p) = bancho::decode(id, payload, self.protocol) else { continue };
                 self.handle(p);
                 if !self.connected { break }
@@ -434,20 +493,23 @@ mod net {
                         self.status_text(Text::Key("BanchoClient_ReceivingData"));
                         self.emit(Event::LoggedIn(id));
                         self.fetch_avatar(id);
+                        self.fetch_friends();
                     }
                 },
                 Incoming::Ping => self.queue(out::PONG, &[]),
                 Incoming::Announce(s) => self.emit(Event::Notify { text: Text::Lit(s.replace("\\n", "\n")), colour: [255, 165, 0], ms: 30000.0, url: None }),
                 Incoming::Stats(s) => self.emit(Event::Stats(s)),
-                Incoming::Presence(p) => self.emit(Event::Presence(p)),
+                Incoming::Presence(p) => { self.asked.retain(|&i| i != p.user_id); self.emit(Event::Presence(p)) }
                 Incoming::ProtocolVersion(v) => self.protocol = v,
                 Incoming::Restart(ms) => { self.restarting = true; self.fail(Text::Key("BanchoClient_BanchoRestart"), ms as f64) }
                 Incoming::ChannelInfoEnd => if !std::mem::replace(&mut self.initialized, true) {
                     self.status_text(Text::Lit(format!("Connected to {}", bancho::server().unwrap_or_default())));
                     self.emit(Event::StatusHidden);
+                    self.emit(Event::Chat(Incoming::ChannelInfoEnd, 0.0));
                 },
                 Incoming::SwitchServer(idle) => if self.idle() >= idle as f64 { self.active += 1; self.reconnect() },
-                Incoming::Privileges(_) | Incoming::SilenceEnd(_) | Incoming::Restricted | Incoming::Other(_) => {}
+                Incoming::Privileges(_) | Incoming::Restricted | Incoming::Other(_) => {}
+                p => self.emit(Event::Chat(p, 0.0)),
             }
         }
 
@@ -462,6 +524,17 @@ mod net {
             self.instant_reconnect = true;
             self.status_text(Text::Key("BanchoClient_Reconnecting"));
             self.disconnect_soon(true);
+        }
+
+        /// The friends list (`web/osu-getfriends.php`: one id per line), for the chat.
+        fn fetch_friends(&self) {
+            let url = format!("{}/web/osu-getfriends.php?u={}&h={}", bancho::web("osu"), enc(self.user()), self.hash_pw());
+            let (agent, events) = (self.agent.clone(), self.events.clone());
+            std::thread::spawn(move || {
+                let Some(body) = agent.get(&url).header("User-Agent", "osu!").call().ok().and_then(|mut r| r.body_mut().read_to_string().ok()) else { return };
+                let ids = body.split('\n').filter_map(|l| l.trim().parse().ok()).collect();
+                let _ = events.send(Event::Chat(Incoming::Friends(ids), 0.0));
+            });
         }
 
         /// The avatar from `a.<server>/<id>` (stable's user panel sprite), handed over decoded.
@@ -543,6 +616,38 @@ mod net {
             // the ping goes out once the interval passed
             c.last_send = -5000.0;
             assert!(c.send(false).is_ok() && c.queue.is_empty() && c.consecutive_pings == 1);
+        }
+
+        /// Chat packets come out as chat events; messages answering a ping are spread over the poll interval; queued packets go out.
+        #[test]
+        fn chat_packets_flow() {
+            let url = serve(|req| {
+                if req.starts_with(b"tester\n") {
+                    return ("cho-token: abc\r\n".into(), [bancho::packet(inc::PROTOCOL_VERSION, &19i32.to_le_bytes()), bancho::packet(inc::LOGIN_REPLY, &1000i32.to_le_bytes())].concat());
+                }
+                let mut m = vec![];
+                bancho::ChatMessage { sender: "peppy".into(), text: "hi".into(), target: "#osu".into(), sender_id: 2 }.write(&mut m);
+                // a join request is answered with the join
+                if req.windows(5).any(|w| w == b"#test") { return (String::new(), bancho::packet(inc::CHANNEL_JOINED, &bancho::string("#test"))) }
+                (String::new(), [bancho::packet(inc::MESSAGE, &m), bancho::packet(inc::MESSAGE, &m)].concat())
+            });
+            let (etx, erx) = channel();
+            let mut c = Client::new(vec![url], "h".into(), etx, Default::default(), Instant::now());
+            c.ready = true;
+            c.command(Cmd::Login { user: "tester".into(), pass_md5: "x".into(), city: false, block_pms: false });
+            c.connect();
+            c.last_send = -50000.0;
+            assert!(c.send(false).is_ok());
+            let delays: Vec<f64> = erx.try_iter().filter_map(|e| if let Event::Chat(Incoming::Message(_), d) = e { Some(d) } else { None }).collect();
+            assert_eq!(delays.len(), 2);
+            assert!(delays[1] >= delays[0] && delays[1] <= c.interval, "{delays:?}");
+            c.command(Cmd::Packet(out::CHANNEL_JOIN, bancho::string("#test")));
+            assert!(c.send(false).is_ok());
+            assert!(erx.try_iter().any(|e| matches!(e, Event::Chat(Incoming::ChannelJoined(n), _) if n == "#test")));
+            // presences asked for go out in place of the next ping
+            c.command(Cmd::Presence(vec![5, 6]));
+            c.last_send = -50000.0;
+            assert!(c.send(false).is_ok() && c.pending.is_empty() && c.asked == vec![5, 6]);
         }
 
         #[test]

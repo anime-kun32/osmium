@@ -117,7 +117,9 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     featured: std::cell::OnceCell<()>,
     /// the bancho connection and its overlays (`poll_online`); `now_playing`: the play's (display title, MD5, beatmap id, mode) and the
     /// replay's player when watching, for the status sent to the server
-    online: RefCell<OnlineUi>, /// a leaderboard replay to watch next: its inputs, mods and seed
+    online: RefCell<OnlineUi>, /// the chat and the osu!Bancho users panel (F8 / F9); the user a profile dialog is about; the menu is idle
+    chat: RefCell<osm_render::chat::Chat>, profile_user: std::cell::Cell<i32>, menu_idle: std::cell::Cell<bool>, last_input: std::cell::Cell<f64>,
+    /// a leaderboard replay to watch next: its inputs, mods and seed
     watch_replay: RefCell<Option<(Vec<Input>, i32, i32, String, i32)>>, /// the watched replay's player (the next play's marquee and status)
     watch_player: RefCell<Option<String>>, /// the watched replay's score version (its mania scroll speeds)
     watch_version: std::cell::Cell<Option<i32>>, /// the background save's state
@@ -375,6 +377,17 @@ impl Ctx<'_> {
         self.dialog_pick.set(pick);
         if pick == Some("dl-abort") { self.dialog_pick.set(None); if let Some(id) = self.dl_abort.take() { self.downloads.borrow_mut().abort(id) } }
         if let Some(p) = pick.filter(|p| p.starts_with("profile-")) { self.dialog_pick.set(None); drop(dlg); self.profile_pick(p); dlg = self.dialogs.borrow_mut() }
+        if let Some(p) = pick.filter(|p| p.starts_with("uprof-")) {
+            self.dialog_pick.set(None);
+            let id = self.profile_user.get();
+            if p == "uprof-view" { open_url(&format!("{}/users/{id}", osm_render::bancho::web("osu"))) } else {
+                let mut o = self.opts.borrow_mut();
+                let outs = self.chat.borrow_mut().user_action(p, id, &mut o.cfg, now);
+                drop(dlg);
+                self.chat_out(outs, win, now, &mut o);
+                dlg = self.dialogs.borrow_mut();
+            }
+        }
         if pick == Some("dl-redownload") { self.dialog_pick.set(None); if let Some((m, nv)) = self.redownload.borrow_mut().take() { self.start_row_download(win, m, nv, true) } }
         self.poll_downloads(win);
         self.poll_online(win, mode);
@@ -419,12 +432,16 @@ impl Ctx<'_> {
             self.mods.set(m);
         }
         let dialog = was_open || self.dialogs.borrow().active() || kb_open || ms_open || ml_open || cd_open;
+        // the chat (its own input layer over the screens and the options panel; the channel list takes everything, like a dialog)
+        let (chat_keys, chat_mouse, chat_tip) = self.chat_frame(win, now, mouse, dialog || kb_open || ml_open, &mut o, &pitched);
+        let dialog = dialog || chat_mouse && self.chat.borrow().modal();
+        let o_blank = chat_keys || chat_mouse;
         // Ctrl+O opens the panel outside gameplay
         let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
         let ctrl_o = ctrl && win.is_key_pressed(Key::KeyO) && mode != volume::Mode::Play && !dialog;
         if ctrl_o { o.open(now) }
         let hit = |c| !dialog && (win.is_key_pressed(c) || win.key_repeats(c) > 0);
-        let oi = if dialog { options::In { mouse: (-1e4, -1e4), left: false, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false } } else {
+        let oi = if dialog || o_blank { options::In { mouse: if chat_mouse || dialog { (-1e4, -1e4) } else { mouse }, left: !chat_mouse && !dialog && buttons & 3 != 0, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false } } else {
             options::In { mouse: mouse, left: buttons & 3 != 0, wheel: win.wheel(), edits: win.edits(), escape: win.is_key_pressed(Key::Escape), left_key: hit(Key::ArrowLeft), right_key: hit(Key::ArrowRight) } };
         if dialog { o.other_input(now, mouse, buttons != 0 || win.wheel() != 0.0 || !win.edits().is_empty() || win.first_xna_pressed().is_some()) }
         let (sounds, took) = o.update(now, &oi, win.get_size());
@@ -440,7 +457,7 @@ impl Ctx<'_> {
         }
         let profile = clicked.as_deref() == Some("options_loggedin");
         drop(kb);
-        let took = took || dialog;
+        let took = took || dialog || chat_mouse;
         // DetectPerformanceIssues: the scan runs while the option is on and no play is running; a find is an orange notification
         self.perf_scan.store(o.cfg.bool("DetectPerformanceIssues", true) && !self.playing.get(), Relaxed);
         if let Ok(app) = self.perf_found.lock().unwrap().try_recv() {
@@ -479,7 +496,7 @@ impl Ctx<'_> {
             self.raw_cfg.set((true, sens));
             self.notes.borrow_mut().show(&o.l("Options_Input_RawInputRequired"), [255, 69, 0], 10000.0, None, now, win.get_size().1 as f32);
         }
-        self.tip.borrow_mut().set(o.tooltip().or_else(|| ms.tooltip(o.strings())).or_else(|| cd.tooltip().map(str::to_string)).or_else(|| self.play_tip.borrow_mut().take()).as_deref(), now);
+        self.tip.borrow_mut().set(chat_tip.or_else(|| o.tooltip()).or_else(|| ms.tooltip(o.strings())).or_else(|| cd.tooltip().map(str::to_string)).or_else(|| self.play_tip.borrow_mut().take()).as_deref(), now);
         drop((ms, cd));
         if profile { drop(o); self.user_panel(mode == volume::Mode::Menu); o = self.opts.borrow_mut() }
         // notifications: blocked while actually playing (`playing`) with PopupDuringGameplay off
@@ -489,6 +506,15 @@ impl Ctx<'_> {
         if let Some(u) = act.as_deref().and_then(|a| a.strip_prefix("url:")) { open_url(u) }
         // shortcut: opens the file's folder (stable on Windows also selects the file in Explorer)
         if let Some(f) = act.as_deref().and_then(|a| a.strip_prefix("file:")) { if let Some(d) = Path::new(f).parent() { open_url(&d.to_string_lossy()) } }
+        if let Some(c) = act.as_deref().and_then(|a| a.strip_prefix("chatclick:")) {
+            let (me, me_id) = osm_render::bancho::ME.read().unwrap().as_ref().map_or((String::new(), 0), |m| (m.name.clone(), m.id));
+            let ci = osm_render::chat::In { mouse: (-1.0, -1.0), buttons: 0, wheel: 0.0, edits: &[], keys: Default::default(), size: win.get_size(), connected: self.online.borrow().connected,
+                logged_in: o.has_login(), me: &me, me_id, screen: osm_render::chat::Screen::Other, dialog: false, options_open: o.is_open(), active: true, idle_ms: 0.0, mouse_taken: true };
+            let mut o2 = o;
+            let f = self.chat.borrow_mut().clicked(c, &mut o2.cfg, &ci, now);
+            self.chat_out(f.out, win, now, &mut o2);
+            o = o2;
+        }
         if act.as_deref() == Some("restore-volume") { for (i, d) in [(osm_audio::MUSIC, 80), (osm_audio::MASTER, 100)] { if osm_audio::VOLUME[i].load(Relaxed) == 0 { osm_audio::VOLUME[i].store(d, Relaxed) } } }
         let took = took || (on_note && !playing);
         // the osu!direct panel (over the screen, under the dialogs): a clicked row asks to cancel its download
@@ -521,7 +547,7 @@ impl Ctx<'_> {
         let o = self.opts.borrow_mut();
         // Ctrl+O is the panel's: the menu must not also see its O key
         let took = took || ctrl_o;
-        self.opts_took.set(took);
+        self.opts_took.set(took || chat_keys);
         for (n, p) in sounds { // all of the panel's sounds go through the UI sound call except the checkbox toggle (played elsewhere, not traced)
         if self.ui_voice(n).0.starts_with("check-") || self.ui_sound() { pitched(n, p) } }
         let mut vol = self.vol.borrow_mut();
@@ -529,8 +555,9 @@ impl Ctx<'_> {
         // the cursor's size: the option, times the automatic sizing while playing
         let auto = if mode == volume::Mode::Play { self.cursor_auto.get() } else { 1.0 };
         osm_render::skinned::set_cursor_size(o.cfg.num("CursorSize", 1.0).clamp(0.1, 2.0) as f32 * auto);
-        let k = |c| if took { (false, 0) } else { (win.is_key_pressed(c), win.key_repeats(c)) };
-        let kx = |n| if took { (false, 0) } else { win.xna_hits(n) };
+        // (the chat's typing keeps Up / Down for its history)
+        let k = |c| if took || chat_keys { (false, 0) } else { (win.is_key_pressed(c), win.key_repeats(c)) };
+        let kx = |n| if took || chat_keys { (false, 0) } else { win.xna_hits(n) };
         let i = volume::In { mouse: mouse, buttons: if took { 0 } else { win.mouse_buttons() }, wheel: if took { 0.0 } else { win.wheel() }, alt: win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight),
             keys: [kx(o.binds.key(VOLUME_UP)), kx(o.binds.key(VOLUME_DOWN)), k(Key::ArrowLeft), k(Key::ArrowRight)], size: win.get_size(), paused: self.paused.get(), playing: self.playing.get(),
             arrows_play: self.playing.get() && [OSM_LEFT, OSM_RIGHT].iter().any(|&b| matches!(o.binds.key(b), "Left" | "Right")) };
@@ -538,7 +565,89 @@ impl Ctx<'_> {
         if let Some(&p) = ticks.last() { pitched("sliderbar", p) }
         drop((vol, o));
         if let Some(c) = clicked { self.options_button(&c, win) }
-        volume::Taken { keys: taken.keys || took || exiting, mouse: taken.mouse || took || exiting, wheel: taken.wheel || took || exiting }
+        volume::Taken { keys: taken.keys || took || exiting || chat_keys, mouse: taken.mouse || took || exiting, wheel: taken.wheel || took || exiting }
+    }
+
+    /// One frame of the chat: its keys (F8 / F9 and typing while it shows), its mouse, and its requests. Returns (keys taken, mouse
+    /// taken, tooltip). `blocked`: a dialog has the input.
+    fn chat_frame(&self, win: &Window, now: f64, mouse: (f32, f32), blocked: bool, o: &mut Options, pitched: &dyn Fn(&str, f32)) -> (bool, bool, Option<String>) {
+        use osm_render::chat::{Keys, Screen as CS};
+        let p = |k: Key| !blocked && win.is_key_pressed(k);
+        let held = |a: Key, b: Key| win.is_key_down(a) || win.is_key_down(b);
+        let rep = |k: Key| !blocked && (win.is_key_pressed(k) || win.key_repeats(k) > 0);
+        let digits = [Key::Digit0, Key::Digit1, Key::Digit2, Key::Digit3, Key::Digit4, Key::Digit5, Key::Digit6, Key::Digit7, Key::Digit8, Key::Digit9].map(p);
+        let global = !self.keybinds.borrow().active() && !self.mania_layout.borrow().active();
+        let keys = Keys { toggle: global && !blocked && win.is_xna_pressed(o.binds.key(osm_render::bindings::TOGGLE_CHAT)),
+            extended: global && !blocked && win.is_xna_pressed(o.binds.key(osm_render::bindings::TOGGLE_EXTENDED_CHAT)),
+            enter: p(Key::Enter) || p(Key::NumpadEnter), escape: p(Key::Escape), tab: p(Key::Tab), up: rep(Key::ArrowUp), down: rep(Key::ArrowDown),
+            page_up: p(Key::PageUp), page_down: p(Key::PageDown), left: p(Key::ArrowLeft), right: p(Key::ArrowRight), w: p(Key::KeyW), n: p(Key::KeyN), p: p(Key::KeyP), digits,
+            ctrl: held(Key::ControlLeft, Key::ControlRight), shift: held(Key::ShiftLeft, Key::ShiftRight), alt: held(Key::AltLeft, Key::AltRight),
+            page_repeat: if blocked { (0, 0) } else { (win.key_repeats(Key::PageUp), win.key_repeats(Key::PageDown)) } };
+        let screen = match self.screen.get() {
+            Screen::Menu => CS::Menu { idle: self.menu_idle.get() },
+            // shortcut: the intro skip / outro boundaries aren't reported here (stable hides the buttons there too)
+            Screen::Play => { let (_, watching) = self.ripple_play.get(); CS::Play { playing: self.playing.get(), paused: self.paused.get(), skippable: false, watching, cinema: self.mods.get() & osm_render::modselect::CINEMA != 0 } }
+            Screen::Rank => CS::Rank, Screen::Direct => CS::Direct, Screen::Import => CS::Import, _ => CS::Other,
+        };
+        let (me, me_id) = osm_render::bancho::ME.read().unwrap().as_ref().map_or((String::new(), 0), |m| (m.name.clone(), m.id));
+        let connected = self.online.borrow().connected;
+        if win.mouse_buttons() != 0 || !win.edits().is_empty() || win.first_xna_pressed().is_some() { self.last_input.set(now) }
+        let ci = osm_render::chat::In { mouse, buttons: if blocked { 0 } else { win.mouse_buttons() }, wheel: if blocked { 0.0 } else { win.wheel() }, edits: if blocked { &[] } else { win.edits() },
+            keys, size: win.get_size(), connected, logged_in: o.has_login(), me: &me, me_id, screen, dialog: blocked || self.dialogs.borrow().active(), options_open: o.is_open(),
+            active: win.focused(), idle_ms: now - self.last_input.get(), mouse_taken: blocked };
+        let f = self.chat.borrow_mut().update(now, &ci, &mut o.cfg);
+        self.online.borrow().net.set_chat_open(self.chat.borrow().visible());
+        for n in &f.sounds { if *n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
+        self.chat_out(f.out, win, now, o);
+        (f.keys_taken, f.mouse_taken, f.tooltip)
+    }
+
+    /// The chat's requests.
+    fn chat_out(&self, outs: Vec<osm_render::chat::Out>, win: &Window, now: f64, o: &mut Options) {
+        use osm_render::chat::Out;
+        let h = win.get_size().1 as f32;
+        for x in outs {
+            let ui = self.online.borrow();
+            match x {
+                Out::Packet(id, p) => ui.net.send(online::Cmd::Packet(id, p)),
+                Out::Presence(ids) => ui.net.send(online::Cmd::Presence(ids)),
+                Out::PresenceAll => ui.net.send(online::Cmd::PresenceAll),
+                Out::Avatar(id) => ui.net.send(online::Cmd::Avatar(id)),
+                Out::Notify { text, colour, ms, click } => {
+                    let action = click.map(|c| if c.starts_with("file:") { c } else { format!("chatclick:{c}") });
+                    self.notes.borrow_mut().show(&text, colour, ms, action, now, h)
+                }
+                Out::Massive(t, ms) => self.notice.borrow_mut().show(&t, ms, now, h),
+                Out::Url(u) => open_url(&u),
+                Out::Profile(id) => { drop(ui); self.profile_for(id, o) }
+                Out::ShowLogin => o.open_login(now),
+                Out::CloseOptions => if o.is_open() { o.set_open(false, now) },
+                Out::MarkRead(c) => {
+                    let url = format!("{}/web/osu-markasread.php?u={}&h={}&channel={}", osm_render::bancho::web("osu"), o.cfg.str("Username").unwrap_or(""), o.password.clone().unwrap_or_default(), c.replace('#', "%23"));
+                    std::thread::spawn(move || { let _ = http_get(&url); });
+                }
+                // shortcut: the window doesn't flash (no taskbar attention request); the sound plays
+                Out::Flash => if o.cfg.bool("ChatAudibleHighlight", true) { if let Some(s) = self.bank.named("match-start") { self.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) } },
+            }
+        }
+    }
+
+    /// A user's profile dialog (stable's `UserProfile`): your own is the user panel's; others: View Profile, Start Chat, Add / Cancel
+    /// Friend, Ignore / Unignore, Close.
+    fn profile_for(&self, id: i32, o: &Options) {
+        use osm_render::dialog::*;
+        let me = osm_render::bancho::ME.read().unwrap().as_ref().map_or(0, |m| m.id);
+        if id == me { return self.user_panel(self.screen.get() == Screen::Menu) }
+        let chat = self.chat.borrow();
+        let Some(u) = chat.users.get(&id) else { return };
+        self.profile_user.set(id);
+        // shortcut: no Start / Stop Spectating (spectating isn't ported), no Report User (its dialog isn't), no invite (no multiplayer)
+        let mut d = Dialog::new("").opt(o.l("UserProfile_ViewProfile"), [58, 110, 165], Some("uprof-view")).opt(o.l("UserProfile_StartChat"), [147, 112, 219], Some("uprof-chat"))
+            .opt(o.l(if u.friend { "UserProfile_CancelFriendship" } else { "UserProfile_AddFriend" }), [255, 192, 203], Some("uprof-friend"));
+        d = d.opt(o.l(if chat.ignored(&u.name) { "UserProfile_UnignoreUser" } else { "UserProfile_IgnoreUser" }), [128, 128, 128], Some("uprof-ignore"));
+        d = d.opt(o.l("General_Close"), [169, 169, 169], None);
+        drop(chat);
+        self.dialogs.borrow_mut().show(d);
     }
 
     /// `osm_assets::import` failures, as stable's default-overload notifications
@@ -627,7 +736,21 @@ impl Ctx<'_> {
         ui.mouse = mouse;
         let me_id = bancho::ME.read().unwrap().as_ref().map(|m| m.id);
         for e in ui.net.poll() {
+            let e = match e { online::Event::Avatar(id, img) if Some(id) != me_id => { self.chat.borrow_mut().avatar(id, img); continue } e => e };
             let mut o = self.opts.borrow_mut();
+            // the chat sees the users, messages and channels
+            {
+                let mut chat = self.chat.borrow_mut();
+                match &e {
+                    online::Event::Chat(p, delay) => chat.incoming(p.clone(), *delay, now),
+                    online::Event::Presence(p) => chat.presence(p.clone(), &o.cfg, now),
+                    online::Event::Stats(st) => chat.stats(st.clone(), now),
+                    online::Event::Connecting => chat.connecting(),
+                    online::Event::Disconnected | online::Event::LoginRefused => { ui.connected = false; chat.disconnected(&mut o.cfg, now) }
+                    online::Event::LoggedIn(_) => ui.connected = true,
+                    _ => {}
+                }
+            }
             let text = |t: online::Text| match t { online::Text::Key(k) => o.l(k), online::Text::Lit(s) => s };
             match e {
                 online::Event::StatusText(t) => { let t = text(t); ui.overlay.set_text(&t, now) }
@@ -1170,6 +1293,8 @@ impl Ctx<'_> {
         {
             let cursor = cv.cursor.map(|c| cv.cmds.split_off(c));
             self.dl_panel.borrow_mut().draw(&mut cv, now, self.playing.get());
+            // the chat (stable draws it after osu!direct and the overlay layer, before the dialogs)
+            self.chat.borrow_mut().draw(&mut cv, now, &o.cfg);
             if let Some(c) = cursor { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(c) }
         }
         self.keybinds.borrow_mut().draw(&mut cv, now, &o);
@@ -1178,6 +1303,12 @@ impl Ctx<'_> {
         drop(o);
         self.collections.borrow_mut().draw(&mut cv, now);
         self.dialogs.borrow_mut().draw(&mut cv, now);
+        {
+            // the channel list is a dialog: over everything, under the cursor
+            let cursor = cv.cursor.map(|c| cv.cmds.split_off(c));
+            self.chat.borrow_mut().draw_modal(&mut cv, now);
+            if let Some(c) = cursor { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(c) }
+        }
         self.notes.borrow_mut().draw(&mut cv, now);
         self.notice.borrow_mut().draw(&mut cv, now);
         // drawn right after the notice overlay
@@ -1346,7 +1477,9 @@ static WEBGL_NOTICE: AtomicBool = AtomicBool::new(false);
 
 /// The bancho connection as the game shows it: its thread, the status box and connection icon, the status last sent (and whether
 /// song select sent it), the mouse last frame (activity).
-struct OnlineUi { net: online::Online, overlay: osm_render::online_overlay::OnlineOverlay, sent: Option<(osm_render::bancho::Status, bool)>, mouse: (f32, f32) }
+struct OnlineUi { net: online::Online, overlay: osm_render::online_overlay::OnlineOverlay, sent: Option<(osm_render::bancho::Status, bool)>, mouse: (f32, f32),
+    /// signed in with a connection (stable's `BanchoClient.Connected`)
+    connected: bool }
 
 impl OnlineUi {
     fn draw(&mut self, cv: &mut osm_render::draw::Canvas, now: f64, playing: bool) { self.overlay.draw(cv, now, playing) }
@@ -1426,6 +1559,7 @@ fn main() {
     osm_audio::set_output(opts.cfg.str("AudioDevice").unwrap_or(""), opts.cfg.bool("AudioCompatibility", false));
     let opts_sort = opts.cfg.str("TreeSortMode2").unwrap_or("Title").to_string();
     load_volumes(&opts.cfg);
+    let chat = osm_render::chat::Chat::new(&skin, builtin, opts.strings().clone(), &opts.cfg, inst);
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), hires: std::cell::Cell::new(hires), hires_applied: std::cell::Cell::new(hires), max_texture, player_bloom: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, &builtin)), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, &builtin)), force_reskin: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
@@ -1433,7 +1567,8 @@ fn main() {
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
-        full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0) }), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
+        full_import: Default::default(), changed: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
+        chat: RefCell::new(chat), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, &builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
@@ -1914,6 +2049,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         let mouse = win.get_mouse_pos();
         ctx.opts.borrow_mut().beat = music_beat(track.as_ref(), engine.as_ref());
         ctx.screen.set(Screen::Menu);
+        ctx.menu_idle.set(m.idle());
         let taken = ctx.volume(win, volume::Mode::Menu, &sfx, bank);
         // a reload (stable's re-entry of the mode): out and back in, like coming back from song select
         if ctx.reload.take() && !ctx.fading_out() { reload_menu = true; ctx.fade_out(false) }
