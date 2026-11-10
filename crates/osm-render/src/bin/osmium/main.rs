@@ -1631,6 +1631,8 @@ fn main() {
         unsafe { AttachConsole(u32::MAX) };
     }
     let mut a: Vec<String> = std::env::args().skip(1).collect();
+    if a.first().is_some_and(|f| f == "--crash") { crash_window(Path::new(a.get(1).map_or("", String::as_str))) }
+    crash_window_on_panic();
     let raw = a.clone();
     let mut flag = |f: &str| { let had = a.iter().any(|x| x == f); a.retain(|x| x != f); had };
     let (no_copy, regen) = (flag("--no-copy"), flag("--regen"));
@@ -1821,6 +1823,53 @@ fn copy_to_default() -> std::io::Result<Option<PathBuf>> {
 }
 
 /// Run `copy` with the same arguments in place of this process; returns only if it can't be started.
+/// stable's handling of an unhandled error: the crash window, then the game ends (exit code −1). Any thread's panic shows it (stable catches
+/// every thread's unhandled exceptions), the first one only, with the panic and its full backtrace as the error text. The window runs as
+/// a new process of this binary (`--crash <report file>`), so it works whatever state the game's window and threads are in.
+/// shortcut: a panic off the main thread leaves the game running behind the window (stable shows it on the game's thread, which stops
+/// the game); upgrade by having the main loop wait on a crash flag.
+fn crash_window_on_panic() {
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        print(info);
+        static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if SHOWN.swap(true, Relaxed) { return }
+        let p = info.payload();
+        let msg = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "Box<dyn Any>".into());
+        let at = info.location().map_or(String::new(), |l| format!(" at {l}"));
+        let error = format!("thread '{}' panicked{at}:\n{msg}\nstack backtrace:\n{}", std::thread::current().name().unwrap_or("<unnamed>"), std::backtrace::Backtrace::force_capture());
+        // "report an issue..." opens the bug forum of the server's website
+        let report = format!("{}/forum/viewtopic.php?f=5&t=576", osm_render::bancho::web("osu"));
+        let file = std::env::temp_dir().join(format!("osmium-crash-{}.txt", std::process::id()));
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap_or_default());
+        // a restart from the window keeps this run's server
+        if let Some(s) = osm_render::bancho::server() { c.env("OSMIUM_SERVER", s); }
+        let shown = std::fs::write(&file, format!("{report}\n{error}")).is_ok() && c.arg("--crash").arg(&file).status().is_ok_and(|s| s.success());
+        if !shown { fatal(&error) }
+        std::process::exit(-1)
+    }));
+}
+
+/// The crash window for the report `file` (the report link, then the error text), then exit. "restart osu!" starts the game again
+/// (stable restarts through its updater's repair).
+fn crash_window(file: &Path) -> ! {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let _ = std::fs::remove_file(file);
+    let (report, error) = text.split_once('\n').unwrap_or(("", &text));
+    let res = osm_assets::builtin();
+    let builtin: Vec<&Resources> = res.iter().collect();
+    let picture = std::fs::read(osm_assets::local::dir().join("osu_crash.png")).ok().and_then(|b| osm_assets::decode_png(&b));
+    match osm_render::crash::show(error, picture, &builtin, || open_url(report)) {
+        Ok(osm_render::crash::Choice::Restart) => {
+            // already where it runs from (it copied itself there at the first start)
+            if let Err(e) = std::process::Command::new(std::env::current_exe().unwrap_or_default()).arg("--no-copy").spawn() { eprintln!("osmium: couldn't restart ({e})") }
+        }
+        Ok(osm_render::crash::Choice::Close) => {}
+        Err(e) => { eprintln!("osmium: can't open the crash window: {e}"); std::process::exit(1) }
+    }
+    std::process::exit(0)
+}
+
 fn relaunch(copy: &Path, args: &[String]) {
     let mut c = std::process::Command::new(copy);
     c.args(args);

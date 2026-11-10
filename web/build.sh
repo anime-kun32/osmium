@@ -15,7 +15,8 @@ fi
 export RUSTC_BOOTSTRAP=1
 # 4 GiB of memory at most, an 8 MiB main stack (a Linux main thread's)
 export CARGO_TARGET_WASM32_WASIP1_THREADS_RUSTFLAGS="-L $sysroot/lib/wasm32-wasip1-threads -C target-feature=+atomics,+bulk-memory,+mutable-globals -C panic=abort -C link-arg=--max-memory=4294967296 -C link-arg=-zstack-size=8388608"
-cargo build --release -Zbuild-std=std,panic_abort --target wasm32-wasip1-threads -p osm-render --features window --bin osmium
+# the page has no crash window: no debug info in the .wasm
+CARGO_PROFILE_RELEASE_DEBUG=false CARGO_PROFILE_RELEASE_STRIP=true cargo build --release -Zbuild-std=std,panic_abort --target wasm32-wasip1-threads -p osm-render --features window --bin osmium
 out=$root/target/web
 mkdir -p "$out"
 cp web/index.html web/osmium.js web/thread.js web/io.js web/audio.js web/glsl.js web/webgpu.js web/coi.js "$out/"

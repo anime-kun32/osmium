@@ -343,19 +343,44 @@ impl Window {
     /// `res`: the resource DLLs with stable's shaders. `fullscreen`: borderless on the current monitor (`set_display` changes it later);
     /// `gles`: ask for a GLES 2.0 context first (compatibility mode), else desktop GL.
     pub fn new(title: &str, w: usize, h: usize, fullscreen: bool, gles: bool, res: &[&Resources]) -> Result<Self, String> {
+        let attrs = WindowAttributes::default().with_visible(false).with_title(title).with_inner_size(winit::dpi::PhysicalSize::new(w as u32, h as u32)).with_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
+        Self::open(attrs, gles, res)
+    }
+
+    /// A fixed-size dialog window (WinForms FixedDialog without minimize / maximize, centred on the screen) with a `w` x `h` client area and
+    /// the OS pointer shown.
+    pub fn dialog(title: &str, w: usize, h: usize, res: &[&Resources]) -> Result<Self, String> {
+        let attrs = WindowAttributes::default().with_visible(false).with_title(title).with_inner_size(winit::dpi::PhysicalSize::new(w as u32, h as u32))
+            .with_resizable(false).with_enabled_buttons(winit::window::WindowButtons::CLOSE);
+        let mut win = Self::open(attrs, false, res)?;
+        if let Some(g) = &win.st.gl {
+            if let Some(m) = g.window.current_monitor() {
+                let (ms, mp, os) = (m.size(), m.position(), g.window.outer_size());
+                g.window.set_outer_position(winit::dpi::PhysicalPosition::new(mp.x + (ms.width as i32 - os.width as i32) / 2, mp.y + (ms.height as i32 - os.height as i32) / 2));
+            }
+        }
+        win.set_input(Input { os_cursor: true, confine: false, ..win.st.input });
+        Ok(win)
+    }
+
+    /// The pointer is over the window.
+    pub fn mouse_inside(&self) -> bool { self.st.inside }
+
+    fn open(attrs: WindowAttributes, gles: bool, res: &[&Resources]) -> Result<Self, String> {
         let mut b = EventLoop::builder();
         // XWayland by default: winit 0.30 has no Wayland tablet support and KWin's pointer emulation does not reach it, so pens only work
         // through X11 (XInput2 core pointer). OSM_WAYLAND=1 opts back into native Wayland.
         #[cfg(target_os = "linux")]
         if std::env::var_os("DISPLAY").is_some() && std::env::var_os("OSM_WAYLAND").is_none() { winit::platform::x11::EventLoopBuilderExtX11::with_x11(&mut b); }
         let mut el = b.build().map_err(|e| e.to_string())?;
-        let mut st = State { attrs: Some(WindowAttributes::default().with_visible(false).with_title(title).with_inner_size(winit::dpi::PhysicalSize::new(w as u32, h as u32)).with_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)))), want_gles: gles, ..State::default() };
+        let size = attrs.inner_size.map_or((0, 0), |s| { let s = s.to_physical::<u32>(1.0); (s.width, s.height) });
+        let mut st = State { attrs: Some(attrs), want_gles: gles, ..State::default() };
         while st.gl.is_none() && st.err.is_none() {
             if let PumpStatus::Exit(c) = el.pump_app_events(Some(Duration::from_millis(10)), &mut st) { return Err(format!("event loop exited ({c})")) }
         }
         if let Some(e) = st.err.take() { return Err(e) }
         let gpu = Gpu::new(st.glow.take().unwrap(), res)?;
-        let desktop = st.gl.as_ref().and_then(|g| g.window.current_monitor()).map_or((w as u32, h as u32), |m| { let s = m.size(); (s.width, s.height) });
+        let desktop = st.gl.as_ref().and_then(|g| g.window.current_monitor()).map_or(size, |m| { let s = m.size(); (s.width, s.height) });
         Ok(Self { gpu, st, el, fade_in: Some((0.0, Instant::now())), game: None, desktop, force_flush: false })
     }
 

@@ -3,5 +3,6 @@ members = ["crates/*"]
 resolver = "2"
 
 [profile.release]
-# Drop debug symbols from release binaries (size only, no runtime cost).
-strip = true
+# Function names and source lines kept for the crash window's backtrace (size only, no runtime cost); the rest of the debug info dropped.
+debug = "line-tables-only"
+strip = false

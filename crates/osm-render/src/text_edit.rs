@@ -28,6 +28,9 @@ pub fn take_text_boxes() -> Vec<[f32; 4]> { std::mem::take(&mut *BOXES.lock().un
 /// Text copied (Ctrl+C / X / Insert) for the window to put on the clipboard.
 static COPIED: Mutex<Option<String>> = Mutex::new(None);
 pub fn take_copied() -> Option<String> { COPIED.lock().unwrap().take() }
+/// Put `s` on the clipboard at the next window update.
+#[cfg(all(feature = "window", not(target_os = "wasi")))]
+pub(crate) fn copy_text(s: String) { *COPIED.lock().unwrap() = Some(s) }
 
 /// One box's caret, selection anchor (char indices) and undo state, kept next to its text.
 #[derive(Default)]

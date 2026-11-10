@@ -1,6 +1,6 @@
 //! The game files osmium needs from the user's own osu!(stable) install, copied into an `assets` folder next to the binary on the first
-//! launch and again whenever the install's files change: `osu!gameplay.dll` / `osu!ui.dll` as they are, plus the English table and the
-//! game's build read out of `osu!.exe` by the embedded helper `locdump` (written out next to them and run there), which runs the
+//! launch and again whenever the install's files change: `osu!gameplay.dll` / `osu!ui.dll` as they are, plus the English table, the
+//! game's build and the crash window's picture (`osu_crash.png`) read out of `osu!.exe` by the embedded helper `locdump` (written out next to them and run there), which runs the
 //! game's own code (on Windows with the .NET Framework 4 that osu! uses, elsewhere a .NET 8+ runtime: `DOTNET`, else `dotnet`). Nothing from the game is in the binary itself.
 use std::{env, fs, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering::Relaxed}, OnceLock}, time::UNIX_EPOCH};
 
@@ -66,6 +66,8 @@ fn source(inst: &Path) -> Result<String, String> {
         let t = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
         s += &format!("{f} {} {t}\n", m.len());
     }
+    // what the folder holds changed (the crash window's picture): older folders are made again
+    s += "contents 2\n";
     Ok(s)
 }
 

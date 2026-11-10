@@ -7,6 +7,10 @@ osmium-win = "build --release -p osm-render --features window --bin osmium --tar
 # built from rust-src with -Z on a stable toolchain) and wasi-sdk's sysroot in tools/wasi-sysroot (web/build.sh fetches it).
 osmium-wasm = "build --release -Zbuild-std=std,panic_abort --target wasm32-wasip1-threads -p osm-render --features window --bin osmium"
 
+# the release binary's line tables (for the crash window's backtrace) compressed, about a third of their size
+[target.'cfg(target_os = "linux")']
+rustflags = ["-C", "link-arg=-Wl,--compress-debug-sections=zlib"]
+
 [target.wasm32-wasip1-threads]
 # 4 GiB of memory at most, an 8 MiB main stack (a Linux main thread's); web/build.sh overrides these through the environment
 rustflags = ["-L", "tools/wasi-sysroot/lib/wasm32-wasip1-threads", "-C", "target-feature=+atomics,+bulk-memory,+mutable-globals", "-C", "panic=abort", "-C", "link-arg=--max-memory=4294967296", "-C", "link-arg=-zstack-size=8388608"]
