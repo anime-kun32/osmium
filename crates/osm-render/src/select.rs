@@ -2794,7 +2794,7 @@ fn glyph_font(font: &fontdue::Font, ch: char) -> &fontdue::Font {
 
 /// The first installed font in fontconfig's order for `pattern` (`fc-match -s`) that can draw `ch` (fontdue has no CFF2, so e.g. the
 /// Noto CJK variable fonts are skipped), loaded once per file and kept for the whole run.
-pub(crate) fn system_font(pattern: &str, ch: char) -> Option<&'static fontdue::Font> {
+fn system_font(pattern: &str, ch: char) -> Option<&'static fontdue::Font> {
     static FONTS: std::sync::Mutex<Option<HashMap<String, Option<&'static fontdue::Font>>>> = std::sync::Mutex::new(None);
     let mut fonts = FONTS.lock().unwrap();
     let fonts = fonts.get_or_insert_with(HashMap::new);

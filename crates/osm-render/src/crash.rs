@@ -2,9 +2,8 @@
 //! text when clicked (a borderless read-only multi-line edit control in its place, hidden again once the pointer leaves the window; a
 //! click on it selects all of it unless something is selected), and "restart osu!" / "report an issue..." on a dark panel below.
 //! Closing it ends the game. Sizes are WinForms client px (the form doesn't scale with DPI); font sizes in points are × 96/72.
-//! Text is drawn like GDI: whole-px advances and line heights, ClearType (RGB stripes) on the known background colour.
+//! Text is drawn like GDI's ClearType (see `Face`) on the known background colour.
 use crate::draw::{Canvas, Cmd};
-use crate::select::system_font;
 use crate::window::{KeyCode, MouseButton, Window};
 use osm_assets::{Image, Resources};
 use std::collections::HashMap;
@@ -61,23 +60,103 @@ fn windows_font(file: &str) -> Option<Vec<u8>> {
     })
 }
 
-/// The Windows font `file`, else fontconfig's pick for `pattern` (closest installed), else the game's `fallback` face.
-fn font(file: &str, pattern: &str, fallback: &str, res: &[&Resources]) -> Option<&'static fontdue::Font> {
-    let leak = |b: Vec<u8>| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok().map(|f| &*Box::leak(Box::new(f)));
-    windows_font(file).and_then(leak)
-        .or_else(|| (!cfg!(windows)).then(|| system_font(pattern, 'o')).flatten())
-        .or_else(|| res.iter().find_map(|r| r.bytes(fallback)).map(<[u8]>::to_vec).and_then(leak))
+/// The Windows font `file`, else fontconfig's pick for `pattern` (the closest installed font that skrifa can read), else the game's
+/// `fallback` face: the file's bytes and its index in a collection.
+fn font(file: &str, pattern: &str, fallback: &str, res: &[&Resources]) -> Option<(&'static [u8], u32)> {
+    let leak = |b: Vec<u8>| &*Box::leak(b.into_boxed_slice());
+    let ok = |(b, i): (&'static [u8], u32)| skrifa::FontRef::from_index(b, i).is_ok().then_some((b, i));
+    windows_font(file).map(|b| (leak(b), 0)).and_then(ok)
+        .or_else(|| {
+            if cfg!(windows) { return None }
+            let out = std::process::Command::new("fc-match").args(["-s", "-f", "%{file}|%{index}\n", pattern]).output().ok()?;
+            String::from_utf8_lossy(&out.stdout).lines().take(10).find_map(|l| {
+                let (path, i) = l.split_once('|')?;
+                // fontconfig puts a variable font's named instance in the high 16 bits
+                ok((leak(std::fs::read(path).ok()?), i.parse::<u32>().ok()? & 0xffff))
+            })
+        })
+        .or_else(|| res.iter().find_map(|r| r.bytes(fallback)).map(|b| (leak(b.to_vec()), 0)).and_then(ok))
 }
 
-/// A GDI font at a size: whole-px ascent and height (tmAscent, tmHeight) and whole-px advances.
-struct Face { font: &'static fontdue::Font, px: f32, ascent: i32, height: i32 }
+/// FontSmoothingGamma's default (1400): ClearType blends in a space where a value v is (v / 255)^1.4.
+const CLEARTYPE_GAMMA: f64 = 1.4;
+/// ClearType's horizontal oversampling: 6 samples per pixel, one per pixel vertically (at the row's centre)
+const OVERSAMPLE: i32 = 6;
+
+/// A glyph: its hinted outline as line segments in px (y down from the baseline, x from the pen) and its GDI advance.
+struct Glyph { edges: Vec<[f32; 4]>, advance: i32 }
+
+/// Flattens a hinted outline into line segments.
+#[derive(Default)]
+struct Flatten { edges: Vec<[f32; 4]>, at: (f32, f32), start: (f32, f32) }
+
+impl Flatten {
+    fn to(&mut self, x: f32, y: f32) { let y = -y; self.edges.push([self.at.0, self.at.1, x, y]); self.at = (x, y) }
+}
+
+impl skrifa::outline::OutlinePen for Flatten {
+    fn move_to(&mut self, x: f32, y: f32) { self.at = (x, -y); self.start = self.at }
+    fn line_to(&mut self, x: f32, y: f32) { self.to(x, y) }
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        let (x0, y0, cy, ey) = (self.at.0, -self.at.1, cy, y);
+        for i in 1..=16 {
+            let t = i as f32 / 16.0;
+            let u = 1.0 - t;
+            self.to(u * u * x0 + 2.0 * u * t * cx + t * t * x, u * u * y0 + 2.0 * u * t * cy + t * t * ey);
+        }
+    }
+    fn curve_to(&mut self, c0x: f32, c0y: f32, c1x: f32, c1y: f32, x: f32, y: f32) {
+        let (x0, y0) = (self.at.0, -self.at.1);
+        for i in 1..=24 {
+            let t = i as f32 / 24.0;
+            let u = 1.0 - t;
+            let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+            self.to(a * x0 + b * c0x + c * c1x + d * x, a * y0 + b * c0y + c * c1y + d * y);
+        }
+    }
+    fn close(&mut self) { if self.at != self.start { let (x, y) = self.start; self.to(x, -y) } }
+}
+
+/// A GDI font at a pixel size, drawn the way GDI draws ClearType text: the TrueType instructions run for ClearType (the closest open
+/// equivalent: FreeType's LCD hinting), glyphs placed on whole pixels at their black-and-white hinted advances ("compatible widths"),
+/// the outline sampled 6 times per pixel across and once down, each colour channel the share of the 6 samples one pixel wide centred on
+/// its stripe, then blended with FontSmoothingGamma's tables. Ascent and height are GDI's tmAscent / tmHeight (the OS/2 Windows metrics).
+struct Face { font: skrifa::FontRef<'static>, px: f32, ascent: i32, height: i32,
+    cleartype: skrifa::outline::HintingInstance, mono: skrifa::outline::HintingInstance, glyphs: std::cell::RefCell<HashMap<char, Arc<Glyph>>> }
 
 impl Face {
-    fn new(font: &'static fontdue::Font, px: f32) -> Self {
-        let (a, d) = font.horizontal_line_metrics(px).map_or((px, 0.0), |m| (m.ascent, -m.descent));
-        Self { font, px, ascent: a.round() as i32, height: (a.round() + d.round()) as i32 }
+    fn new((data, index): (&'static [u8], u32), px: f32) -> Option<Self> {
+        use skrifa::{instance::{LocationRef, Size}, outline::{Engine, HintingInstance, HintingOptions, SmoothMode, Target}, raw::TableProvider, MetadataProvider};
+        let font = skrifa::FontRef::from_index(data, index).ok()?;
+        let outlines = font.outline_glyphs();
+        let hint = |target| HintingInstance::new(&outlines, Size::new(px), LocationRef::default(), HintingOptions { engine: Engine::Interpreter, target }).ok();
+        // standard (not symmetric) ClearType: no vertical smoothing
+        let cleartype = hint(Target::Smooth { mode: SmoothMode::Lcd, symmetric_rendering: false, preserve_linear_metrics: false })?;
+        let mono = hint(Target::Mono)?;
+        let upem = font.head().ok()?.units_per_em() as f32;
+        let (asc, desc) = font.os2().ok().map(|o| (o.us_win_ascent() as f32, o.us_win_descent() as f32))
+            .or_else(|| font.hhea().ok().map(|h| (h.ascender().to_i16() as f32, -h.descender().to_i16() as f32)))?;
+        let (ascent, descent) = ((asc * px / upem).round() as i32, (desc * px / upem).round() as i32);
+        Some(Self { font, px, ascent, height: ascent + descent, cleartype, mono, glyphs: Default::default() })
     }
-    fn advance(&self, c: char) -> i32 { self.font.metrics(c, self.px).advance_width.round() as i32 }
+
+    fn glyph(&self, c: char) -> Arc<Glyph> {
+        if let Some(g) = self.glyphs.borrow().get(&c) { return g.clone() }
+        use skrifa::{instance::{LocationRef, Size}, outline::DrawSettings, MetadataProvider};
+        let gid = self.font.charmap().map(c).unwrap_or_default();
+        let outlines = self.font.outline_glyphs();
+        let mut pen = Flatten::default();
+        let mut advance = None;
+        if let Some(o) = outlines.get(gid) {
+            let _ = o.draw(DrawSettings::hinted(&self.cleartype, false), &mut pen);
+            advance = o.draw(DrawSettings::hinted(&self.mono, false), &mut Flatten::default()).ok().and_then(|m| m.advance_width);
+        }
+        let advance = advance.unwrap_or_else(|| self.font.glyph_metrics(Size::new(self.px), LocationRef::default()).advance_width(gid).unwrap_or(0.0)).round() as i32;
+        let g = Arc::new(Glyph { edges: pen.edges, advance });
+        self.glyphs.borrow_mut().insert(c, g.clone());
+        g
+    }
+    fn advance(&self, c: char) -> i32 { self.glyph(c).advance }
     fn width(&self, s: &[char]) -> i32 { s.iter().map(|&c| self.advance(c)).sum() }
     /// GdiGetCharDimensions: the average width of the 52 letters.
     fn average_width(&self) -> i32 {
@@ -85,43 +164,61 @@ impl Face {
         (self.width(&letters) / 26 + 1) / 2
     }
 
-    /// `s` as GDI draws it with ClearType: opaque, height `height`, each pixel's colours `fg_bg(x)` (text, background) for its column.
-    /// shortcut: blends in sRGB without ClearType's gamma / contrast tuning and draws unhinted outlines; measure against Windows if text weight differs
+    /// `s` as GDI draws it with ClearType: opaque, `height` tall, each pixel's colours `fg_bg(x)` (text, background) for its column.
     fn render(&self, s: &[char], fg_bg: impl Fn(i32) -> ([u8; 3], [u8; 3])) -> Image {
-        // room for glyphs overhanging their cell on either side
+        // a pixel of room each side for glyphs overhanging their cells
         let w = (self.width(s) + 2).max(1) as usize;
         let h = self.height.max(1) as usize;
-        let sw = w * 3;
-        let mut sub = vec![0u16; sw * h];
-        let mut x = 0;
+        let n = w * OVERSAMPLE as usize;
+        let mut on = vec![false; n * h];
+        let mut pen = 1;
         for &c in s {
-            let (m, cov) = self.font.rasterize_subpixel(c, self.px);
-            let (gx, gy) = (x + m.xmin, self.ascent - m.ymin - m.height as i32);
-            for yy in 0..m.height { for xx in 0..m.width { for k in 0..3 {
-                let (px, py) = (gx + xx as i32, gy + yy as i32);
-                if px < 0 || py < 0 || px as usize >= w || py as usize >= h { continue }
-                let i = py as usize * sw + px as usize * 3 + k;
-                sub[i] = (sub[i] + cov[(yy * m.width + xx) * 3 + k] as u16).min(255);
-            } } }
-            x += self.advance(c);
+            let g = self.glyph(c);
+            for y in 0..h {
+                // nonzero winding along the row's centre line, sampled at each sixth of a pixel's centre
+                let sy = y as f32 + 0.5 - self.ascent as f32;
+                let mut crossings: Vec<(f32, i32)> = g.edges.iter().filter_map(|&[x0, y0, x1, y1]| {
+                    if (y0 <= sy) == (y1 <= sy) { return None }
+                    Some((x0 + (sy - y0) / (y1 - y0) * (x1 - x0), if y1 > y0 { 1 } else { -1 }))
+                }).collect();
+                crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut winding = 0;
+                for pair in crossings.windows(2) {
+                    winding += pair[0].1;
+                    if winding == 0 { continue }
+                    let to_sample = |x: f32| ((x + pen as f32) * OVERSAMPLE as f32 - 0.5).ceil() as i64;
+                    for k in to_sample(pair[0].0).max(0)..to_sample(pair[1].0).min(n as i64) { on[y * n + k as usize] = true }
+                }
+            }
+            pen += g.advance;
         }
+        let table = |e: f64| -> [u8; 256] { std::array::from_fn(|v| ((v as f64 / 255.0).powf(e) * 255.0).round() as u8) };
+        let (gamma, inverse) = (table(CLEARTYPE_GAMMA), table(1.0 / CLEARTYPE_GAMMA));
         let mut rgba = vec![255u8; w * h * 4];
         for y in 0..h {
-            let row = &sub[y * sw..][..sw];
-            // ClearType's colour filter: each subpixel spread over its neighbours (1 2 3 2 1)/9
-            let at = |i: isize| if i < 0 || i as usize >= sw { 0.0 } else { row[i as usize] as f32 };
+            let row = &on[y * n..][..n];
             for px in 0..w {
-                let (fg, bg) = fg_bg(px as i32);
+                let (fg, bg) = fg_bg(px as i32 - 1);
                 for k in 0..3 {
-                    let i = (px * 3 + k) as isize;
-                    let cov = (at(i - 2) + 2.0 * at(i - 1) + 3.0 * at(i) + 2.0 * at(i + 1) + at(i + 2)) / 9.0 / 255.0;
-                    rgba[(y * w + px) * 4 + k] = (bg[k] as f32 + (fg[k] as f32 - bg[k] as f32) * cov.min(1.0)).round() as u8;
+                    // the stripe's centre is 1 + 2k samples into the pixel; its box spans 3 samples either side
+                    let centre = px as i64 * OVERSAMPLE as i64 + 1 + 2 * k as i64;
+                    let count = (centre - 3..centre + 3).filter(|&i| i >= 0 && (i as usize) < n && row[i as usize]).count();
+                    let a = (count as f64 * 255.0 / OVERSAMPLE as f64).round() as i32;
+                    let (d, t) = (bg[k], fg[k]);
+                    rgba[(y * w + px) * 4 + k] = match a {
+                        0 => d,
+                        255 => t,
+                        _ => { let tmp = gamma[d as usize] as f64; inverse[(tmp + (gamma[t as usize] as f64 - tmp) * a as f64 / 255.0).round() as usize] }
+                    };
                 }
             }
         }
         Image { w: w as u32, h: h as u32, rgba }
     }
 }
+
+/// A line of text from `Face::render` with its pen starting at `x` (the image has a pixel of room on the left).
+fn text(cv: &mut Canvas, img: &Arc<Image>, x: i32, y: i32) { sprite(cv, img, x - 1, y) }
 
 fn sprite(cv: &mut Canvas, img: &Arc<Image>, x: i32, y: i32) {
     let (w, h) = (img.w as f32, img.h as f32);
@@ -280,7 +377,7 @@ impl Details {
                 let (x0, x1) = (face.width(&chars[..s0]), face.width(&chars[..s1]));
                 Arc::new(face.render(chars, |px| if px >= x0 && px < x1 { (WHITE, SELECTION_RGB) } else { (DETAILS_RGB, WHITE) }))
             }).clone();
-            sprite(cv, &img, x + self.margin, y + row as i32 * self.face.height);
+            text(cv, &img, x + self.margin, y + row as i32 * self.face.height);
         }
         // the caret: 1 px, inverting (black on the white box), blinking
         let cl = self.line_of(self.caret);
@@ -298,10 +395,11 @@ impl Details {
 /// picture; `picture`: the game's crash picture.
 pub fn show(error: &str, picture: Option<Image>, res: &[&Resources], mut report: impl FnMut()) -> Result<Choice, String> {
     let mut win = Window::dialog("oh no!", SIZE.0, SIZE.1, res)?;
-    let title = Face::new(font("segoeuisl.ttf", "Segoe UI:semilight", "Aller_Lt", res).ok_or("no font")?, TITLE_PX);
-    let ui = font("segoeui.ttf", "Segoe UI", "Aller", res).ok_or("no font")?;
-    let button_face = Face::new(ui, BUTTON_PX);
-    let mut details = Details::new(error, Face::new(ui, DETAILS_PX));
+    let face = |f: Option<(&'static [u8], u32)>, px| f.and_then(|f| Face::new(f, px)).ok_or("no usable font");
+    let title = face(font("segoeuisl.ttf", "Segoe UI:semilight", "Aller_Lt", res), TITLE_PX)?;
+    let ui = font("segoeui.ttf", "Segoe UI", "Aller", res);
+    let button_face = face(ui, BUTTON_PX)?;
+    let mut details = Details::new(error, face(ui, DETAILS_PX)?);
     let title_chars: Vec<char> = "osu! crashed".chars().collect();
     let title_img = Arc::new(title.render(&title_chars, |_| (TITLE_RGB, WHITE)));
     let button_imgs: Vec<Vec<Arc<Image>>> = (0..2).map(|b| {
@@ -397,7 +495,7 @@ pub fn show(error: &str, picture: Option<Image>, res: &[&Resources], mut report:
             cv.cmds.push(Cmd::Clip(None));
         }
         // TextRenderer, centred both ways in the label
-        sprite(&mut cv, &title_img, LABEL[0] + (LABEL[2] - title.width(&title_chars)) / 2, LABEL[1] + (LABEL[3] - title.height) / 2);
+        text(&mut cv, &title_img, LABEL[0] + (LABEL[2] - title.width(&title_chars)) / 2, LABEL[1] + (LABEL[3] - title.height) / 2);
         rect(&mut cv, PANEL, PANEL_RGB);
         for (b, r) in BUTTONS.into_iter().enumerate() {
             let id = 2 + b;
@@ -411,7 +509,7 @@ pub fn show(error: &str, picture: Option<Image>, res: &[&Resources], mut report:
             let (tw, th) = (button_face.width(&chars) + 2 * pad, button_face.height);
             let (bx, by, bw, bh) = (r[0] + 4, r[1] + 4, r[2] - 8, r[3] - 8);
             let off = pressed as i32;
-            sprite(&mut cv, &button_imgs[b][state], bx + (bw - tw) / 2 + pad + off, by + (bh - th) / 2 + off);
+            text(&mut cv, &button_imgs[b][state], bx + (bw - tw) / 2 + pad + off, by + (bh - th) / 2 + off);
             if cues && focus == Focus::Button(b) { outline(&mut cv, [r[0] + 3, r[1] + 3, r[2] - 6, r[3] - 6], FOCUS_RGB) }
         }
         if shown { details.draw(&mut cv, focus == Focus::Details, now) }
@@ -426,8 +524,8 @@ mod tests {
 
     fn face() -> Option<Face> {
         let res = osm_assets::builtin();
-        let f = res.iter().find_map(|r| r.bytes("Aller")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())?;
-        Some(Face::new(Box::leak(Box::new(f)), 12.0))
+        let b: &'static [u8] = Box::leak(res.iter().find_map(|r| r.bytes("Aller"))?.to_vec().into_boxed_slice());
+        Face::new((b, 0), 12.0)
     }
 
     #[test]
@@ -459,4 +557,16 @@ mod tests {
         assert_eq!(d.selection(), 0..13);
         assert_eq!(d.word_at(5), 4..7);
     }
+
+    #[test]
+    fn cleartype_has_seven_levels_per_channel() {
+        let Some(f) = face() else { return };
+        let img = f.render(&['I', 'l', 'm', 'o'], |_| ([0; 3], [255; 3]));
+        let mut levels: Vec<u8> = img.rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        levels.sort();
+        levels.dedup();
+        // a sixth of a pixel's samples at a time, through the gamma tables: 0 and 255 and at most 5 shades between
+        assert!(levels.len() <= 7 && levels[0] == 0 && *levels.last().unwrap() == 255, "{levels:?}");
+    }
+
 }
