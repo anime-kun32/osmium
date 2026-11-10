@@ -46,6 +46,8 @@ impl State {
             Digit0 | Digit1 | Digit2 | Digit3 | Digit4 | Digit5 | Digit6 | Digit7 | Digit8 | Digit9 => Key::Digit,
             KeyA => Key::A, KeyC => Key::C, KeyO => Key::O, KeyV => Key::V, KeyX => Key::X, KeyZ => Key::Z, _ => Key::Other,
         };
+        // Ctrl+key types a control character on Windows (nothing), though some platforms report the letter
+        let text = if ctrl && !alt { String::new() } else { text };
         self.edits.push(Edit { key, ctrl, shift, alt, text });
         ctrl && !alt && key == Key::V || shift && !ctrl && key == Key::Insert
     }
