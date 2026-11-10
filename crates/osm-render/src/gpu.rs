@@ -466,7 +466,9 @@ impl Gpu {
 pub fn body_mesh(path: &[(f32, f32)], r: f32) -> Vec<f32> {
     const FAN: usize = 48; // 24 steps per half turn (π/24), as stable
     let uc = 1.0 - 1.0 / TEX_W as f32;
-    let mut v = Vec::new();
+    // every point's fan turns through the same angles
+    let fan: [(f32, f32); FAN + 1] = std::array::from_fn(|j| { let a = j as f32 * std::f32::consts::TAU / FAN as f32; (r * a.cos(), r * a.sin()) });
+    let mut v = Vec::with_capacity((path.len().saturating_sub(1) * 12 + path.len() * FAN * 3) * 9);
     let mut vert = |x: f32, y: f32, z: f32, u: f32| v.extend([x, y, z, 1.0, 1.0, 1.0, 1.0, u, 0.5]);
     for s in path.windows(2) {
         let (a, b) = (s[0], s[1]);
@@ -479,11 +481,10 @@ pub fn body_mesh(path: &[(f32, f32)], r: f32) -> Vec<f32> {
         }
     }
     for &(x, y) in path {
-        for i in 0..FAN {
-            let ang = |j: usize| j as f32 * std::f32::consts::TAU / FAN as f32;
+        for w in fan.windows(2) {
             vert(x, y, 1.0, uc);
-            vert(x + r * ang(i).cos(), y + r * ang(i).sin(), 0.0, 0.0);
-            vert(x + r * ang(i + 1).cos(), y + r * ang(i + 1).sin(), 0.0, 0.0);
+            vert(x + w[0].0, y + w[0].1, 0.0, 0.0);
+            vert(x + w[1].0, y + w[1].1, 0.0, 0.0);
         }
     }
     v
@@ -495,5 +496,12 @@ mod tests {
     fn body_mesh_counts() {
         // 1 segment: 2 quads (12 verts) + 2 fans of 48 tris (288 verts), 9 floats each
         assert_eq!(super::body_mesh(&[(0.0, 0.0), (10.0, 0.0)], 5.0).len(), (12 + 288) * 9);
+        // the fan's rim, vertex by vertex: centre + r·(cos, sin) of each step's two angles
+        let v = super::body_mesh(&[(3.0, 4.0)], 5.0);
+        let ang = |j: usize| j as f32 * std::f32::consts::TAU / 48.0;
+        for i in 0..48 {
+            let rim = |j: usize| [3.0 + 5.0 * ang(j).cos(), 4.0 + 5.0 * ang(j).sin()];
+            assert_eq!((&v[i * 27 + 9..i * 27 + 11], &v[i * 27 + 18..i * 27 + 20]), (&rim(i)[..], &rim(i + 1)[..]));
+        }
     }
 }

@@ -269,9 +269,16 @@ impl Scene {
     pub fn kiai_at(&self, t: i32) -> bool { self.kiai.iter().any(|k| (k.0..k.1).contains(&t)) }
     pub fn kiai_starts(&self) -> impl Iterator<Item = i32> + '_ { self.kiai.iter().map(|k| k.0) }
 
-    /// Replace the judging result (live play: a new snapshot every frame).
-    pub fn update(&mut self, judged: Judged) {
+    /// Replace the judging result (live play: a new snapshot every frame). A snapshot that leaves out the input frames this scene already
+    /// has (`Session::snapshot_after`) gets them back from the previous result.
+    pub fn update(&mut self, mut judged: Judged) {
         (self.results, self.head_hit, self.spins) = derive(self.objs.len(), &judged);
+        if judged.inputs_from > 0 {
+            let mut inputs = std::mem::take(&mut self.judged.inputs);
+            inputs.truncate(judged.inputs_from);
+            inputs.append(&mut judged.inputs);
+            (judged.inputs, judged.inputs_from) = (inputs, 0);
+        }
         self.judged = judged;
     }
 
@@ -435,6 +442,24 @@ mod tests {
 
     fn bm() -> Beatmap {
         osm_beatmap::parse("osu file format v14\n[General]\nStackLeniency: 0.7\n[Difficulty]\nCircleSize:4\nOverallDifficulty:5\nApproachRate:9\nSliderMultiplier:1\nSliderTickRate:1\n[TimingPoints]\n0,1000,4,1,0,100,1,0\n[HitObjects]\n256,192,2000,1,0,0:0:0:0:\n100,100,3000,2,0,L|200:100,1,100\n")
+    }
+
+    #[test]
+    fn update_keeps_the_frames_a_snapshot_leaves_out() {
+        use osm_beatmap::judge::{Input, Opts, Session};
+        let bm = bm();
+        let mut session = Session::new(&bm, 0, Opts::default());
+        let mut scene = Scene::from_judged(&bm, 0, session.snapshot(&bm, true));
+        let mut sent = session.input_count();
+        for t in 0..300 {
+            session.push(Input { t, x: t as f32, y: 0.0, keys: (t / 50 % 2) as i32 });
+            session.advance_to(t + 1);
+            if t % 7 == 0 { scene.update(session.snapshot_after(&bm, true, sent)); sent = session.input_count() }
+        }
+        scene.update(session.snapshot_after(&bm, true, sent));
+        let full = session.snapshot(&bm, true);
+        let key = |j: &Judged| (j.inputs.iter().map(|i| (i.t, i.x, i.keys)).collect::<Vec<_>>(), j.inputs_from, j.key_spans().clone(), j.events.len());
+        assert_eq!(key(scene.judged()), key(&full));
     }
 
     #[test]

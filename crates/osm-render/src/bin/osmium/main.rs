@@ -3551,6 +3551,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut music_load = Some({ let p = bm.general.get("AudioFilename").map(|f| folder.join(f)); std::thread::spawn(move || p.and_then(|p| osm_audio::Music::open(&p))) });
     let mut music = None;
     let mut scene = Scene::from_judged(&bm, mods, session.snapshot(&bm, true));
+    // input frames the render thread's scene has: each snapshot posted to it carries only the ones after
+    let mut frames_sent = session.input_count();
     scene.snaking = ctx.opts.borrow().cfg.bool("SnakingSliders", true);
     scene.hidden_first_approach = ctx.opts.borrow().cfg.bool("HiddenShowFirstApproach", true);
     scene.beatmap_skin = !vs.skin_off;
@@ -4079,6 +4081,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // stable's loader ends spinners 50 ms before the track's end; the song has not started, so judging restarts on the clamped map
             if music.as_ref().is_some_and(|m| bm.clamp_spinner_ends(m.len_ms() as i32)) && session.events().is_empty() {
                 session = Session::new(&bm, mods, Opts { window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, ..Opts::default() });
+                frames_sent = 0;
                 if let Some(au) = &auto { session.replay = true; session.generated = generated; for &f in au { session.push(f) } }
                 sched = osm_audio::Scheduler::new(&bm);
                 sched.cinema = cinema;
@@ -4226,7 +4229,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if let Some(r) = recovery.0.as_mut() { r.1 = now }
             { let (sliding, spinning) = if fail.is_some() { (false, false) } else { objects.active(t) }; sparkles.tick(now, sliding, spinning, replaying || generated) }
             if sl.is_none() && ctx.frame_due(win, now) {
-                let mut j = session.snapshot(&bm, true);
+                let mut j = session.snapshot_after(&bm, true, frames_sent);
+                frames_sent = session.input_count();
                 if let Some((d, ..)) = recovery.0 { j.hold_display(t, d) }
                 *sl = Some((j, t, fail_ticks, false, layers, (gclock.clone(), now), flashlight, knob(&recovery.0, now), None));
                 renderer.thread().unpark()
@@ -4546,7 +4550,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             ctx.player_bloom.set(bloom && loaded_at.is_some() && !matches!(fst, Fade::Out | Fade::Done));
             let fade = (ctx.player_bloom.get() && (fst != Fade::Idle || fv > 0.0)).then(|| ((fv.clamp(0.0, 100.0) / 100.0) as f32, fst == Fade::Idle));
             if sl.is_none() && ctx.frame_due(win, now) {
-                let mut j = session.snapshot(&bm, true);
+                let mut j = session.snapshot_after(&bm, true, frames_sent);
+                frames_sent = session.input_count();
                 if let Some((d, ..)) = recovery.0 { j.hold_display(t, d) }
                 *sl = Some((j, t, fail_ticks, bloom, layers, (gclock.clone(), now), flashlight, knob(&recovery.0, now), fade));
                 renderer.thread().unpark();

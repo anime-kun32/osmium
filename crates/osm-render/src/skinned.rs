@@ -771,13 +771,13 @@ impl Scene {
         }
     }
 
-    /// HP gains up to `t` (with a positive increase): (time, HP after it).
-    fn hp_gains(&self, t: i32) -> Vec<(i32, f64)> {
+    /// HP gains up to `t` (with a positive increase), latest first: (time, HP after it).
+    fn hp_gains(&self, t: i32) -> impl Iterator<Item = (i32, f64)> + '_ {
         let ev = &self.judged.events[..self.judged.events.partition_point(|e| e.t <= t)];
-        ev.iter().enumerate().filter(|&(i, e)| {
+        ev.iter().enumerate().rev().filter(move |&(i, e)| {
             let before = match i.checked_sub(1).map(|j| &ev[j]) { Some(p) if p.t == e.t => p.hp, _ => self.judged.hp_at(e.t - 1) };
             e.hp > before + 1e-9
-        }).map(|(_, e)| (e.t, e.hp)).collect()
+        }).map(|(_, e)| (e.t, e.hp))
     }
 
     /// Combo colour: the beatmap's when it has `[Colours]` combos, else the skin's (as in the Beatmap class).
@@ -1138,11 +1138,10 @@ impl Scene {
             }
             let cw = nw as f32 / col.scale as f32 * 0.625;
             let (kx, ky) = ((bx + cw) * ratio, ky * ratio);
-            let gains = self.hp_gains(t);
             // latest 1.2 -> 0.8 bump: an HP gain (150 ms) or an intro-fill pulse (`judge::Judged::fill_pulses`, both layouts)
             let pulses = &self.judged.fill_pulses;
             let pulse = pulses[..pulses.partition_point(|p| p.0 <= t)].last().copied();
-            let bump = match (gains.last().map(|&(g, _)| (g, g + 150)), pulse) { (Some(g), Some(p)) => Some(if g.0 >= p.0 { g } else { p }), (g, p) => g.or(p) };
+            let bump = match (self.hp_gains(t).next().map(|(g, _)| (g, g + 150)), pulse) { (Some(g), Some(p)) => Some(if g.0 >= p.0 { g } else { p }), (g, p) => g.or(p) };
             let ks = if let Some(k) = self.knob_scale { k } else { match (bump, hb) {
                 (Some((g, e)), hb) if hb.map_or(true, |b| g >= b.0) => if t < e { 1.2 - 0.4 * (t - g) as f32 / (e - g) as f32 } else { 0.8 },
                 (_, Some(_)) => 1.0 + 0.6 * bar_h,
@@ -1152,7 +1151,7 @@ impl Scene {
             let bypass = *marker && look < 40.0;
             if let Some(mk) = knobs[if look < 40.0 { 2 } else if look < 100.0 { 1 } else { 0 }].as_ref().filter(|_| !bypass) { sprite(&mut cv, mk, kx, ky, ratio, 0.625 * ks, 0.0, tc, bar_a, add) }
             if let Some(mk) = &knobs[0] {
-                for &(g, _) in gains.iter().rev().take_while(|&&(g, _)| t - g < 120).filter(|&&(_, hp)| hp > 180.0) {
+                for (g, _) in self.hp_gains(t).take_while(|&(g, _)| t - g < 120).filter(|&(_, hp)| hp > 180.0) {
                     let e = ease_out((t - g) as f32 / 120.0);
                     let (a, sc) = if add { (0.5 * (1.0 - e), 1.0 + e) } else { (1.0 - e, 1.0 + 0.6 * e) };
                     sprite(&mut cv, mk, kx, ky, ratio, 0.625 * sc, 0.0, (255, 255, 255), a, add);
@@ -1171,7 +1170,7 @@ impl Scene {
             // lamps K1, K2, M1, M2: press -> tint (255,222,0) keys / (248,0,158) mice instantly + scale 1->0.8 over 160 ms (ease-out);
             // release -> tint back to white over 100 ms + scale back to 1 over 160 ms. The label ("K1"…) fades out over 100 ms on the first press and the press counter
             // (scoreentry digits) fades in. The scale transforms go to every sprite of the key (key, label, counter), so the text shrinks with it. Labels are 12 pt text: stable's text renderer draws size × H/768 pt (× 96/72 px) in Aller, Light only from 20 pt
-            let mut spans = self.judged.key_spans();
+            let mut spans = self.judged.key_spans().clone();
             if !self.mouse_lamps { spans[2].clear(); spans[3].clear() }
             let text_col = sp.ini.colour("InputOverlayText").unwrap_or((0, 0, 0));
             for (i, on) in [(255u8, 222u8, 0u8), (255, 222, 0), (248, 0, 158), (248, 0, 158)].into_iter().enumerate() {
@@ -1569,7 +1568,9 @@ pub fn draw_cursor_fading(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
         }
     };
     let expand = sp.ini.bool("CursorExpand", true);
-    let scale_at = |t: i32| if expand { expand_at(inp, t) } else { 1.0 };
+    // trail pieces are at most 500 ms old
+    let expansion = Expand::new(inp, t.saturating_sub(1000), t);
+    let scale_at = |t: i32| if expand { expansion.at(t) } else { 1.0 };
     // the size option scales the sprites and the trail's quads, not the trail's spacing
     let size = cursor_size();
     let trail_w = c.trail.img.w as f32 / c.trail.scale as f32;
@@ -1747,19 +1748,37 @@ pub fn draw_ripples(cv: &mut Canvas, sp: &Sprites, ripples: &[(f64, (f32, f32))]
 /// Cursor expand (skin.ini CursorExpand): 1 -> 1.3 over 100 ms (ease out) on a press, back to 1 over 100 ms on
 /// release of both sides; the latest edge decides the phase. A side going down restarts the expand from 1, even while the other is held;
 /// K1 added to a held M1 (same side) is no edge.
-fn expand_at(inp: &[judge::Input], t: i32) -> f32 {
-    let n = inp.partition_point(|i| i.t <= t);
-    let sides = |i: usize| judge::sides(inp[i].keys);
-    let edge = (1..n).rev().find(|&i| sides(i) & !sides(i - 1) != 0 || (sides(i) == 0 && sides(i - 1) != 0));
-    // no edge in the kept history: a press held longer than that is fully expanded
-    edge.map_or(if n > 0 && sides(n - 1) != 0 { 1.3 } else { 1.0 }, |i| {
-        let ease = |ms: i32| ease_out(ms as f32 / 100.0);
-        if sides(i) != 0 { 1.0 + 0.3 * ease(t - inp[i].t) } else {
-            // value reached when the keys came up, then back to 1
-            let from = expand_at(&inp[..i], inp[i].t);
-            1.0 + (from - 1.0) * (1.0 - ease(t - inp[i].t))
-        }
-    })
+fn expand_at(inp: &[judge::Input], t: i32) -> f32 { Expand::new(inp, t, t).at(t) }
+
+/// `expand_at` for the times `since..=until`, with the edges it can land on found once (a frame asks for every trail piece's time).
+struct Expand<'a> { inp: &'a [judge::Input], since: i32, until: i32, edges: Vec<usize> }
+
+impl<'a> Expand<'a> {
+    fn new(inp: &'a [judge::Input], since: i32, until: i32) -> Self {
+        let sides = |i: usize| judge::sides(inp[i].keys);
+        // an edge 100 ms or more back has played out to the held / released value, and a release looks one more edge back from its own time
+        let from = inp.partition_point(|i| i.t <= since.saturating_sub(200)).max(1);
+        let edges = (from..inp.partition_point(|i| i.t <= until)).filter(|&i| sides(i) & !sides(i - 1) != 0 || (sides(i) == 0 && sides(i - 1) != 0)).collect();
+        Self { inp, since, until, edges }
+    }
+    fn at(&self, t: i32) -> f32 {
+        if t < self.since || t > self.until { return expand_at(self.inp, t) }
+        self.below(t, self.inp.partition_point(|i| i.t <= t))
+    }
+    /// at `t`, from the frames before index `n`
+    fn below(&self, t: i32, n: usize) -> f32 {
+        let (inp, sides) = (self.inp, |i: usize| judge::sides(self.inp[i].keys));
+        let edge = self.edges[..self.edges.partition_point(|&i| i < n)].last().copied().filter(|&i| inp[i].t > t - 100);
+        // no edge that recent: a press still held is fully expanded
+        edge.map_or(if n > 0 && sides(n - 1) != 0 { 1.3 } else { 1.0 }, |i| {
+            let ease = |ms: i32| ease_out(ms as f32 / 100.0);
+            if sides(i) != 0 { 1.0 + 0.3 * ease(t - inp[i].t) } else {
+                // value reached when the keys came up, then back to 1
+                let from = self.below(inp[i].t, i);
+                1.0 + (from - 1.0) * (1.0 - ease(t - inp[i].t))
+            }
+        })
+    }
 }
 
 static GAME_CLOCK: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -1868,6 +1887,22 @@ mod judgement_tests {
         assert!(super::expand_at(&inp, 210) < 1.3);
         assert_eq!(super::expand_at(&inp, 350), 1.3);
         assert!(super::expand_at(&inp, 450) < 1.3 && super::expand_at(&inp, 500) == 1.0);
+        // the bounded edge search gives what a search over the whole history does, bit for bit
+        fn full(inp: &[osm_beatmap::judge::Input], t: i32) -> f32 {
+            let n = inp.partition_point(|i| i.t <= t);
+            let sides = |i: usize| osm_beatmap::judge::sides(inp[i].keys);
+            let edge = (1..n).rev().find(|&i| sides(i) & !sides(i - 1) != 0 || (sides(i) == 0 && sides(i - 1) != 0));
+            edge.map_or(if n > 0 && sides(n - 1) != 0 { 1.3 } else { 1.0 }, |i| {
+                let ease = |ms: i32| super::ease_out(ms as f32 / 100.0);
+                if sides(i) != 0 { 1.0 + 0.3 * ease(t - inp[i].t) } else { 1.0 + (full(&inp[..i], inp[i].t) - 1.0) * (1.0 - ease(t - inp[i].t)) }
+            })
+        }
+        let (mut seed, mut time) = (1u32, 0);
+        let mut rnd = |m: u32| { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); (seed >> 16) % m };
+        let inp: Vec<_> = (0..400).map(|_| { time += rnd(90) as i32; i(time, rnd(16) as i32) }).collect();
+        for t in -5..time + 300 { assert_eq!(super::expand_at(&inp, t).to_bits(), full(&inp, t).to_bits(), "at {t}") }
+        let frame = super::Expand::new(&inp, 2000, 3000);
+        for t in 1500..3500 { assert_eq!(frame.at(t).to_bits(), full(&inp, t).to_bits(), "at {t}") }
     }
 
     #[test]
