@@ -657,9 +657,12 @@ impl Ranking {
     /// The medal dialog over everything.
     pub(super) fn medals_draw(&mut self, cv: &mut Canvas, now: f64, vw: f32) {
         let h = cv.h as f32;
-        let Some(o) = self.dialog.as_mut().and_then(|d| d.net.as_mut()) else { return };
         let beat = self.beat;
-        let texts = o.medals.texts();
+        let Some(d) = self.dialog.as_mut() else { return };
+        let l = |k: &str| d.loc.get(k).cloned().unwrap_or_else(|| k.to_string());
+        let (loading, unlocked) = (l("AchievementDialog_Loading"), l("AchievementDialog_Unlocked"));
+        let Some(o) = d.net.as_mut() else { return };
+        let texts = o.medals.texts(loading, unlocked);
         let mut imgs = vec![];
         for (s, size, bold, centre, rgb, bounds) in texts {
             let pt = size * h / 768.0;
@@ -768,9 +771,9 @@ impl Medals {
     }
 
     /// (text, size, bold, centred, colour, wrap width) for: loading, "MEDAL UNLOCKED", name, description.
-    fn texts(&self) -> Vec<(String, f32, bool, bool, [f32; 3], Option<f32>)> {
+    fn texts(&self, loading: String, unlocked: String) -> Vec<(String, f32, bool, bool, [f32; 3], Option<f32>)> {
         let Some(m) = &self.cur else { return vec![] };
-        vec![("Loading a medal...".into(), 14.0, false, false, WHITE, None), ("MEDAL UNLOCKED".into(), 24.0, false, false, WHITE, None),
+        vec![(loading, 14.0, false, false, WHITE, None), (unlocked, 24.0, false, false, WHITE, None),
             (m.name.clone(), 12.0, true, false, WHITE, None), (m.desc.clone(), 9.0, false, true, [153.0, 238.0, 255.0], Some(140.0))]
     }
 
@@ -864,7 +867,8 @@ impl Medals {
                         let a = 1.0 - (fc / life).clamp(0.0, 1.0);
                         if a <= 0.0 { continue }
                         let f = ((fc + 100.0) / (life + 100.0)).clamp(0.0, 1.0);
-                        l.push((0.95, Cmd::Sprite { img: p.img.clone(), cx: cx + dx * f, cy: cy + dy * f, w: pw, h: ph, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a * k, additive: true }));
+                        // depth 0: under the backdrop; the particle shader takes only its own fade
+                        l.push((0.0, Cmd::Sprite { img: p.img.clone(), cx: cx + dx * f, cy: cy + dy * f, w: pw, h: ph, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: true }));
                     }
                 }
             }
