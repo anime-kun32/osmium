@@ -1491,7 +1491,8 @@ impl Ctx<'_> {
             _ => {}
         }
         if self.exiting.get() {
-            self.music_k.set(100.0 * (1.0 - v.clamp(0.0, 100.0) / 100.0).powi(3));
+            // stable keeps the music fade as a whole number
+            self.music_k.set((100.0 * (1.0 - v.clamp(0.0, 100.0) / 100.0).powi(3)).floor());
             win.set_opacity((3.0 - 3.0 * v / 100.0).min(1.0));
         }
         if st == Fade::Done && changed { self.apply_setup(win, want) }
