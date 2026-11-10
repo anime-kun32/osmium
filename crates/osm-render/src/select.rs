@@ -2792,6 +2792,15 @@ fn glyph_font(font: &fontdue::Font, ch: char) -> &fontdue::Font {
     f.unwrap_or(font)
 }
 
+/// The font file (font `index` of a collection) has the table `tag`.
+fn has_table(b: &[u8], index: u32, tag: &[u8; 4]) -> bool {
+    let u32_at = |o: usize| b.get(o..o + 4).map(|x| u32::from_be_bytes(x.try_into().unwrap()) as usize);
+    let font = if b.starts_with(b"ttcf") { u32_at(12 + 4 * index as usize) } else { Some(0) };
+    let Some(font) = font else { return false };
+    let tables = b.get(font + 4..font + 6).map_or(0, |x| u16::from_be_bytes([x[0], x[1]]) as usize);
+    (0..tables).any(|t| b.get(font + 12 + 16 * t..font + 16 + 16 * t) == Some(&tag[..]))
+}
+
 /// The first installed font in fontconfig's order for `pattern` (`fc-match -s`) that can draw `ch` (fontdue has no CFF2, so e.g. the
 /// Noto CJK variable fonts are skipped), loaded once per file and kept for the whole run.
 fn system_font(pattern: &str, ch: char) -> Option<&'static fontdue::Font> {
@@ -2804,8 +2813,11 @@ fn system_font(pattern: &str, ch: char) -> Option<&'static fontdue::Font> {
     let f = list.lines().take(30).find_map(|file| {
         let f = *fonts.entry(file.to_string()).or_insert_with(|| file.split_once('|').and_then(|(path, i)| {
             // fontconfig puts the named instance of a variable font in the high 16 bits
-            let settings = fontdue::FontSettings { collection_index: i.parse::<u32>().ok()? & 0xffff, ..Default::default() };
-            fontdue::Font::from_bytes(std::fs::read(path).ok()?, settings).ok()
+            let index = i.parse::<u32>().ok()? & 0xffff;
+            let bytes = std::fs::read(path).ok()?;
+            // CFF2 (variable CFF) outlines come out of fontdue with contours left open: glyphs drawn as solid blocks
+            if has_table(&bytes, index, b"CFF2") { return None }
+            fontdue::Font::from_bytes(bytes, fontdue::FontSettings { collection_index: index, ..Default::default() }).ok()
         }).map(|f| &*Box::leak(Box::new(f))));
         f.filter(|f| f.lookup_glyph_index(ch) != 0 && f.metrics(ch, 32.0).width > 0)
     });
@@ -2906,6 +2918,19 @@ pub(crate) fn wrap_lines(font: &fontdue::Font, s: &str, px: f32, max: Option<f32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_tables_in_fonts_and_collections() {
+        // an sfnt with the tables "glyf" and "CFF2", and a collection holding it as its second font
+        let mut sfnt = vec![0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0];
+        for t in [b"glyf", b"CFF2"] { sfnt.extend_from_slice(t); sfnt.extend([0; 12]) }
+        assert!(has_table(&sfnt, 0, b"CFF2") && has_table(&sfnt, 0, b"glyf") && !has_table(&sfnt, 0, b"CFF "));
+        let mut ttc = b"ttcf\0\x02\0\0\0\0\0\x02".to_vec();
+        ttc.extend(0u32.to_be_bytes());
+        ttc.extend(20u32.to_be_bytes());
+        ttc.extend(&sfnt);
+        assert!(has_table(&ttc, 1, b"CFF2") && !has_table(&ttc, 0, b"CFF2") && !has_table(&ttc, 5, b"CFF2"));
+    }
 
     #[test]
     fn cjk_text_wraps_between_characters() {
@@ -3875,4 +3900,3 @@ mod tests {
         assert_eq!(s.rows(), [(0, None), (1, Some(0)), (2, None)]);
     }
 }
-
