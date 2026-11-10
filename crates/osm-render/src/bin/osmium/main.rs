@@ -787,7 +787,7 @@ impl Ctx<'_> {
                 online::Event::Notify { text: t, colour, ms, url } => { let t = text(t); self.notes.borrow_mut().show(&t, colour, ms, url.map(|u| format!("url:{u}")), now, h) }
                 online::Event::LoggedIn(id) => {
                     let name = o.cfg.str("Username").unwrap_or("").to_string();
-                    bancho::update_me(|m| *m = Some(bancho::Me { id, name: name.clone(), flash: now, ..Default::default() }));
+                    bancho::update_me(|m| *m = Some(bancho::Me { id, name: name.clone(), flash: Some(Instant::now()), ..Default::default() }));
                     o.set_login(options::Login::SignedIn(name));
                     o.login_done(now);
                     // the user panel's stats (`User.Refresh`)
@@ -4976,7 +4976,7 @@ fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, mut rk
                 match out {
                     O::Vote(v) => if let Some(url) = &n.rate { fetch(format!("{url}&v={v}"), rate_tx.clone(), true) },
                     O::OpenUrl(u) => open_url(&u),
-                    O::RefreshStats => { osm_render::bancho::update_me(|m| if let Some(m) = m { m.flash = now }); ctx.online.borrow().net.send(online::Cmd::RequestStats) }
+                    O::RefreshStats => { osm_render::bancho::update_me(|m| if let Some(m) = m { m.flash = Some(Instant::now()) }); ctx.online.borrow().net.send(online::Cmd::RequestStats) }
                     O::UserLog(t) => { let mut o = ctx.opts.borrow_mut(); ctx.chat.borrow_mut().user_log(&t, &mut o.cfg, now) }
                     O::OnlineId(_) => {}
                     O::Notify(t) => ctx.notes.borrow_mut().show(&t, [255, 0, 0], 5000.0, None, now, h as f32),

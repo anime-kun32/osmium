@@ -407,8 +407,8 @@ pub struct Me {
     pub id: i32, pub name: String, pub stats: Option<Stats>,
     /// the avatar (`a.<server>/<id>`), once downloaded
     pub avatar: Option<Arc<Image>>,
-    /// stats were requested at this game time (ms): the panel background flashes crimson over 3000 ms
-    pub flash: f64,
+    /// stats were requested then: the panel background flashes crimson over 3000 ms (an instant, as the screens' clocks differ)
+    pub flash: Option<std::time::Instant>,
     /// bumped on every change, for the panels' text caches
     pub gen: u64,
     /// the server's permission flags for the user (4: supporter)

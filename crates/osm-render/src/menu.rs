@@ -219,7 +219,7 @@ impl UserPanel {
             let c = if self.hover.0 { 1.0 + 40.0 * p } else { 41.0 - 40.0 * p };
             let mut tint = [c / 255.0; 3];
             // FlashColour(Crimson, 3000): from crimson back to the colour
-            let f = me.as_ref().map_or(1.0, |m| ((now - m.flash) / 3000.0).clamp(0.0, 1.0) as f32);
+            let f = me.as_ref().and_then(|m| m.flash).map_or(1.0, |t| (t.elapsed().as_secs_f64() * 1000.0 / 3000.0).clamp(0.0, 1.0) as f32);
             if f < 1.0 { tint = [0, 1, 2].map(|i| [220.0, 20.0, 60.0][i] / 255.0 * (1.0 - f) + tint[i] * f) }
             // additive: invisible at rest, a grey box on hover (titlescreen.png shows no dark box; blend mode not found in the code)
             put(cv, b, -4.0, -4.0, tint, 200.0 / 255.0, true, 1.0);
