@@ -1826,14 +1826,14 @@ fn copy_to_default() -> std::io::Result<Option<PathBuf>> {
 /// stable's handling of an unhandled error: the crash window, then the game ends (exit code −1). Any thread's panic shows it (stable catches
 /// every thread's unhandled exceptions), the first one only, with the panic and its full backtrace as the error text. The window runs as
 /// a new process of this binary (`--crash <report file>`), so it works whatever state the game's window and threads are in.
-/// shortcut: a panic off the main thread leaves the game running behind the window (stable shows it on the game's thread, which stops
-/// the game); upgrade by having the main loop wait on a crash flag.
+/// The game's window stops at its next update meanwhile, as stable's game thread does while it shows the window.
 fn crash_window_on_panic() {
     let print = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         print(info);
         static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if SHOWN.swap(true, Relaxed) { return }
+        osm_render::crash::mark_crashed();
         let p = info.payload();
         let msg = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "Box<dyn Any>".into());
         let at = info.location().map_or(String::new(), |l| format!(" at {l}"));

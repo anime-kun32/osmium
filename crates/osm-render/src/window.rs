@@ -386,6 +386,8 @@ impl Window {
 
     /// Process pending events (non-blocking); `is_key_pressed` reports presses seen by this call.
     pub fn update(&mut self) {
+        // the game crashed (on any thread): it stops here while its crash window is up, which then ends the process
+        while crate::crash::crashed() { std::thread::park() }
         self.st.pen_pending = false;
         self.st.pressed.clear();
         self.st.clicked.clear();
