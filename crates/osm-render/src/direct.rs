@@ -363,7 +363,9 @@ impl Direct {
         if shown != self.thumb_shown { self.thumb_shown = shown; self.thumb_a.go(if shown { 1.0 } else { 0.0 }, 50.0, now) }
         if self.more && !self.searching && self.scroll.pos >= self.scroll.max && !self.rows.is_empty() { self.page += 1; self.search(now, false) }
         let rw = Self::row_w(self.vw);
-        let over_row = if in_pane { self.rows.iter().position(|r| { let y = 82.0 + row_y(r, now) - self.scroll.pos; m.0 >= 10.0 && m.0 < 10.0 + rw && m.1 >= y && m.1 < y + 28.0 }) } else { None };
+        // a row dimmed by a new search takes hovers and clicks until its fade-out has made it invisible (stable's sprites stop at alpha 0.001)
+        let visible = |r: &Row| r.leaving.is_none_or(|(t, _)| 1.0 - prog(now, t, 1000.0) > 0.001);
+        let over_row = if in_pane { self.rows.iter().position(|r| { let y = 82.0 + row_y(r, now) - self.scroll.pos; visible(r) && m.0 >= 10.0 && m.0 < 10.0 + rw && m.1 >= y && m.1 < y + 28.0 }) } else { None };
         for (k, row) in self.rows.iter_mut().enumerate() {
             let on = over_row == Some(k);
             if on != row.hov.0 && !row.exists {
@@ -720,6 +722,23 @@ mod tests {
         d.update(t0 + 80.0, &at(100.0, 20.0, 1), (640, 480));
         d.update(t0 + 96.0, &at(100.0, 300.0, 1), (640, 480));
         assert!(d.drag.grab.is_none());
+    }
+
+    #[test]
+    fn rows_dimmed_by_a_search_click_until_faded_out() {
+        let mut d = direct();
+        let at = |x: f32, y: f32, b: i32| In { mouse: (x, y), buttons: b, wheel: 0.0, edits: &[], enter: false, escape: false, taken: false, leaving: false };
+        d.update(0.0, &at(100.0, 95.0, 0), (640, 480));
+        d.response(10.0, Some(&format!("1\n{LINE}")));
+        for t in [16.0, 600.0] { d.update(t, &at(100.0, 95.0, 0), (640, 480)); }
+        d.take_events();
+        // a new search dims the row: clickable during the 1 s fade, not after
+        d.searching = false;
+        d.search(1000.0, true);
+        d.take_events();
+        let click = |d: &mut Direct, t: f64| { d.update(t, &at(100.0, 95.0, 1), (640, 480)); d.update(t + 16.0, &at(100.0, 95.0, 0), (640, 480)); d.take_events().iter().any(|e| matches!(e, Event::Respond(_))) };
+        assert!(click(&mut d, 1500.0));
+        assert!(!click(&mut d, 2100.0));
     }
 
     #[test]
