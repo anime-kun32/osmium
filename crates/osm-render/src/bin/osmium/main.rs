@@ -4077,6 +4077,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if let Some(f) = fail.as_mut().filter(|_| esc) { f.freq = 300.0 }
             // While the Player is still loading Esc goes straight to song select; in the 0..600 ms wait after the load the pause request
             // is dropped (stable consumes it before its audio setup has run)
+            // Esc once passed goes to the results (stable's DoPass), not back to song select
+            else if esc && passed && fail.is_none() { to_rank = !cinema; ctx.fade_out(true) }
             else if paused_at.is_none() && music_time(&engine) >= quit_at as f64 || esc && (done || auto.is_some() || loaded_at.is_none()) { ctx.fade_out(true) }
             // and the storyboard ended (its last command time − 500)
             // (Cinema goes back to song select)
@@ -4587,7 +4589,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // stable submits the play as the Player closes (`HandleScoreSubmission`): a pass, a fail or a quit / retry
     ctx.submitting.set(false);
     if !(replaying || generated) {
-        let passed = to_rank && fail.is_none();
+        // stable's Pass: set on completion, so leaving after it (Esc, quick retry) still submits a pass
+        let passed = (passed || to_rank) && fail.is_none() && session.failed().is_none();
         let failed_at = session.failed();
         let mut s = osm_render::ranking::Score::from_judged(&j, if mania { 0 } else { osm_render::ranking::map_max_combo(&bm, mods) }, mods);
         if mania { s.mods = osm_beatmap::mania::canonical_key_mods(&bm, mods) }
