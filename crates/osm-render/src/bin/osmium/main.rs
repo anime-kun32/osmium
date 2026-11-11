@@ -161,6 +161,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// the screen running (set before each `volume`); `reload`: stable's `ChangeMode(Unknown)`, the screen re-enters itself (menu, song
     /// select); `lib_op`: an Options > Maintenance action waiting for song select, which holds the library while it runs
     screen: std::cell::Cell<Screen>, reload: std::cell::Cell<bool>, lib_op: std::cell::Cell<Option<LibOp>>,
+    /// md5s of maps the server refused as unsubmitted while song select held the library; it marks them
+    unsubmitted: RefCell<Vec<String>>,
     /// beatmap folders and .osu files deleted this session, dropped from osu!.db at its next write (`save_db`)
     db_deleted: RefCell<Vec<PathBuf>>,
     /// Options > Skin > Preview: the map Auto plays next, from the screen running (`Player.StartAutoplay`), and stable's replay start time
@@ -822,11 +824,10 @@ impl Ctx<'_> {
                             Some(E::Text(t)) => self.notes.borrow_mut().show_default(t, now, h),
                             Some(E::PasswordReset) => ui.net.send(online::Cmd::SubmitAccount(true)),
                             Some(E::Verify) => ui.net.send(online::Cmd::SubmitAccount(false)),
-                            Some(E::Beatmap) => for d in self.sets.borrow_mut().iter_mut().flatten().filter(|d| d.md5 == map.0 && d.status > 2) {
-                                let t = o.l("Score_ErrorBeatmap");
-                                self.notes.borrow_mut().show_default(&t, now, h);
-                                d.status = 0;
-                            },
+                            Some(E::Beatmap) => {
+                                let n = match self.sets.try_borrow_mut() { Ok(mut sets) => unsubmit(&mut sets, &map.0), Err(_) => { self.unsubmitted.borrow_mut().push(map.0.clone()); 0 } };
+                                for _ in 0..n { let t = o.l("Score_ErrorBeatmap"); self.notes.borrow_mut().show_default(&t, now, h) }
+                            }
                             // shortcut: stable then checks for game updates; there is no updater
                             Some(E::OldVersion) => { let t = o.l("Score_ErrorVersion"); self.notes.borrow_mut().show_default(&t, now, h) }
                         }
@@ -1701,7 +1702,7 @@ fn main() {
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), hires: std::cell::Cell::new(hires), hires_applied: std::cell::Cell::new(hires), max_texture, player_bloom: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, &builtin)), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, &builtin)), force_reskin: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), dim_level: Default::default(), touch_device: Default::default(), submitting: Default::default(), submission: Default::default(), favourite_sets: Default::default(), play_count: Default::default(), retry_count: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
-        screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
+        screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), unsubmitted: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
@@ -2744,6 +2745,10 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         let taken = ctx.volume(win, volume::Mode::Select, sfx, bank);
         // Maintenance actions run on the list song select holds; a deletion on a copy that replaces it when the screen reloads (its panels
         // index the list); the reload is stable's re-entry of the mode
+        for md5 in ctx.unsubmitted.take() {
+            if let Some(v) = reloaded.as_mut() { unsubmit(v, &md5); }
+            for _ in 0..unsubmit(&mut sel.all, &md5) { let t = ctx.opts.borrow().l("Score_ErrorBeatmap"); ctx.notes.borrow_mut().show_default(&t, now, h as f32) }
+        }
         match ctx.lib_op.take() {
             Some(LibOp::DeleteUnranked) => { let mut v = reloaded.take().unwrap_or_else(|| sel.all.clone()); ctx.run_lib_op(LibOp::DeleteUnranked, &mut v, h as f32); reloaded = Some(v) }
             Some(op) => ctx.run_lib_op(op, reloaded.as_mut().unwrap_or(&mut sel.all), h as f32),
@@ -3417,6 +3422,11 @@ fn last_play_mode(ctx: &Ctx) -> i32 {
 
 /// cfg ManiaSpeed (1..40, a stored 1 reads as 12).
 fn mania_speed(ctx: &Ctx) -> i32 { let v = ctx.opts.borrow().cfg.num("ManiaSpeed", 12.0).clamp(1.0, 40.0) as i32; if v == 1 { 12 } else { v } }
+
+/// Drops a server-refused map's ranked status (stable's beatmap submission error); returns how many diffs changed.
+fn unsubmit(sets: &mut [Vec<osm_render::select::Diff>], md5: &str) -> usize {
+    sets.iter_mut().flatten().filter(|d| d.md5 == md5 && d.status > 2).map(|d| d.status = 0).count()
+}
 
 /// A map's mania scroll speed: osu!.db's per-map one with UsePerBeatmapManiaSpeed (once saved), else cfg ManiaSpeed.
 /// `sets`: the library (song select holds `ctx.sets` borrowed and passes its own)
