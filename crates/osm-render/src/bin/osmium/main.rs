@@ -4115,8 +4115,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         fl_t = now;
         // idle cursor (Player, ruleset): outside active play the time the mouse moved
         // < 10 px per update adds up; idle after 1000 ms, while not paused, the Visual Settings drawer retracted (or absent) and no dialog open
-        let span = session.active_span();
-        let active = loaded_at.is_some() && paused_at.is_none() && fail.is_none() && !(replaying || generated) && (span.0..=span.1).contains(&t);
+        // (active play is stable's `Playing`: not in a break either, so a still mouse hides there too)
+        let active = ctx.playing.get();
         if !active {
             idle.0 = if (mx - idle.1.0).hypot(my - idle.1.1) < 10.0 { idle.0 + (now - idle.2) } else { 0.0 };
             idle.1 = (mx, my);
