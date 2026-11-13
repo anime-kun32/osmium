@@ -353,4 +353,20 @@ mod tests {
         assert_eq!(j.take_events(), [Event::Closed { selected: true }]);
         assert!(j.pool().is_empty());
     }
+
+    #[test]
+    fn a_clicked_row_lights_until_the_mouse_leaves() {
+        let mut j = JumpTo::new(&[]);
+        j.show(0.0, vec![map("A", "a", "x.osu", 0), map("B", "b", "x.osu", 0), map("C", "c", "x.osu", 0)], vec![], Some(0), 854.0, &Default::default());
+        let i = |mouse, buttons| In { mouse, buttons, ..input(&[]) };
+        let (on, off) = ((160.0, 200.0), (-1e4, -1e4));
+        let mut cur = Some(0);
+        for (t, mouse, b) in [(16.0, on, 0), (32.0, on, 1), (48.0, on, 0), (200.0, on, 0), (216.0, off, 0), (500.0, off, 0)] {
+            j.update(t, &i(mouse, b), cur, (1366, 768));
+            for e in j.take_events() { if let Event::Select { map, .. } = e { cur = Some(map) } }
+            if t == 200.0 { assert_eq!((j.items[1].alpha.at(t), j.items[1].colour.at(t)), (0.6, CORNFLOWER)) }
+        }
+        // stable's hover-lost fade applies to the current row too: it goes (nearly) invisible, still tinted blue
+        assert!(j.items[1].alpha.at(500.0) <= 0.001 && j.items[0].alpha.at(500.0) <= 0.001);
+    }
 }
