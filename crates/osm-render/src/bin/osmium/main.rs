@@ -153,6 +153,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// re-download prompt is about, "Go to map" picked, the dialog's preview (set, engine, length)
     row_dls: RefCell<std::collections::HashSet<u32>>, dl_events: RefCell<Vec<(u32, Option<bool>)>>, redownload: RefCell<Option<(osm_render::direct::OnlineMap, bool)>>,
     goto_set: std::cell::Cell<Option<u32>>, preview_audio: RefCell<Option<(u32, osm_audio::Engine, f64)>>,
+    /// the screen's music is paused for that preview (`preview_hold`)
+    preview_held: std::cell::Cell<bool>,
     /// cursor ripples (spawn ms of `t0`, window px); the drawn cursor history's clock last frame; set by the play loop each frame:
     /// (the Player's idle-cursor state, watching a replay / Auto)
     ripples: RefCell<Vec<(f64, (f32, f32))>>, ripple_clock: std::cell::Cell<Option<i32>>, ripple_play: std::cell::Cell<(bool, bool)>,
@@ -342,6 +344,13 @@ impl Ctx<'_> {
     fn downloading(&self) -> bool { self.downloads.borrow().active() }
     /// The music engine's volume for the transition level (call every frame; the level only moves in `present`).
     fn music_level(&self, e: Option<&osm_audio::Engine>) { if let Some(e) = e { e.music_volume((self.music_k.get() / 100.0) as f32) } }
+    /// While the beatmap dialog's preview plays the screen's music is paused (every frame, so a newly started track is too); it goes on
+    /// when the preview ends or its dialog closes. Menu and song select (osu!direct has its music paused already).
+    fn preview_hold(&self, e: Option<&osm_audio::Engine>) {
+        let previewing = self.preview_audio.borrow().is_some();
+        if let Some(e) = e { if previewing { e.pause(true) } else if self.preview_held.get() { e.pause(false) } }
+        self.preview_held.set(previewing);
+    }
     /// Alt+Enter (Menu / SelectPlay only) toggles cfg `Fullscreen`; `present` applies it. True: the Enter was taken.
     fn alt_enter(&self, win: &Window) -> bool {
         let alt = win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight);
@@ -1709,7 +1718,7 @@ fn main() {
         full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
         chat: RefCell::new(chat), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, &builtin)), dl_abort: Default::default(), in_direct: Default::default(),
-        row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(),
+        row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(), preview_held: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     // the cfg's screen setup, at once (no transition at start-up)
@@ -2462,6 +2471,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             if let Some(t) = &track { idx = maps.iter().position(|e| e.path == t.path).unwrap_or(idx) }
         }
         ctx.music_level(engine.as_ref());
+        ctx.preview_hold(engine.as_ref());
         // outro: music volume follows (1 - p)^3, window opacity min(1, 3 - 3p)
         if let Some(p) = m.exit_progress(now) {
             if let Some(e) = &engine { e.music_volume((1.0 - p).powi(3)) }
@@ -3017,6 +3027,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
             if e.song_time() > t.music.len_ms() - 200.0 { e.stop(); *engine = Some(osm_audio::Engine::start(Some(t.music.clone()), t.preview_ms)) }
         }
         ctx.music_level(engine.as_ref());
+        ctx.preview_hold(engine.as_ref());
         lap.push(("audio", f0.elapsed()));
         if ctx.reskin() { sel.reskin(&ctx.skin(), ctx.builtin) }
         // ctx.t0 clock -> this screen's t0 clock (NaN stays NaN)
