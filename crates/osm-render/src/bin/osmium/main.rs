@@ -143,6 +143,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     submitted: RefCell<Vec<(String, u8)>>,
     /// the chat and the osu!Bancho users panel (F8 / F9); the user a profile dialog is about; the menu is idle
     chat: RefCell<osm_render::chat::Chat>, profile_user: std::cell::Cell<i32>, menu_idle: std::cell::Cell<bool>, last_input: std::cell::Cell<f64>,
+    /// for the chat's bottom buttons in Play: (the intro skip window or the outro skip is on, waiting for the resume click)
+    chat_play: std::cell::Cell<(bool, bool)>,
     /// a leaderboard replay to watch next: its inputs, mods and seed
     watch_replay: RefCell<Option<(Vec<Input>, i32, i32, String, i32)>>, /// the watched replay's player (the next play's marquee and status)
     watch_player: RefCell<Option<String>>, /// the watched replay's score version (its mania scroll speeds)
@@ -652,8 +654,9 @@ impl Ctx<'_> {
             page_repeat: if blocked { (0, 0) } else { (win.key_repeats(Key::PageUp), win.key_repeats(Key::PageDown)) } };
         let screen = match self.screen.get() {
             Screen::Menu => CS::Menu { idle: self.menu_idle.get() },
-            // shortcut: the intro skip / outro boundaries aren't reported here (stable hides the buttons there too)
-            Screen::Play => { let (_, watching) = self.ripple_play.get(); CS::Play { playing: self.playing.get(), paused: self.paused.get(), skippable: false, watching, cinema: self.mods.get() & osm_render::modselect::CINEMA != 0 } }
+            // waiting for the resume click counts as not paused (stable's `Unpausing`)
+            Screen::Play => { let (_, watching) = self.ripple_play.get(); let (skippable, unpausing) = self.chat_play.get();
+                CS::Play { playing: self.playing.get(), paused: self.paused.get() && !unpausing, skippable, watching, cinema: self.mods.get() & osm_render::modselect::CINEMA != 0 } }
             Screen::Rank => CS::Rank, Screen::Direct => CS::Direct, Screen::Import => CS::Import, _ => CS::Other,
         };
         let (me, me_id) = osm_render::bancho::ME.read().unwrap().as_ref().map_or((String::new(), 0), |m| (m.name.clone(), m.id));
@@ -1749,7 +1752,7 @@ fn main() {
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
-        chat: RefCell::new(chat), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
+        chat: RefCell::new(chat), chat_play: Default::default(), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, &builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(), preview_held: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
@@ -4071,6 +4074,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let (span_from, span_to) = session.active_span();
         ctx.playing.set(started && (span_from..=span_to).contains(&t) && fail.is_none() && (paused_at.is_none() || !pause.menu()) && !done && t <= session.t_end - 300
             && !bm.breaks.iter().any(|b| (b.0..=b.1).contains(&t)) && !(replaying || generated));
+        ctx.chat_play.set((skip_boundary > 0 && t < skip_boundary || outro_skip.0, paused_at.is_some() && pause.active() && !pause.menu()));
         // cfg Shaders (the bloom renderer), off while paused
         let bloom = paused_at.is_none() && ctx.opts.borrow().cfg.bool("Shaders", false);
         let (nw, nh) = win.get_size();
@@ -4125,7 +4129,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         ctx.ripple_play.set((!active && idle.0 > 1000.0 && paused_at.is_none() && visual.as_ref().is_none_or(|v| v.hidden()) && !ctx.dialogs.borrow().open(), replaying || generated));
         // The Pause binding or Esc
         let (left, right, smoke, pause_key) = { let b = &ctx.opts.borrow().binds; (b.key(OSM_LEFT), b.key(OSM_RIGHT), b.key(OSM_SMOKE), b.key(PAUSE)) };
-        let esc = win.is_key_pressed(Key::Escape) || win.is_xna_pressed(pause_key)
+        // (not while the chat has the keyboard: there Esc only closes it)
+        let esc = !ctx.opts_took.get() && (win.is_key_pressed(Key::Escape) || win.is_xna_pressed(pause_key))
             // middle click: only a pause request, not in replays, with MouseDisableWheel off (and mouse buttons enabled)
             || win.is_mouse_pressed(MouseButton::Middle) && !taken.mouse && started && !done && auto.is_none() && !pause.active()
                 && { let c = &ctx.opts.borrow().cfg; !c.bool("MouseDisableWheel", false) && !c.bool("MouseDisableButtons", false) };
@@ -4243,11 +4248,15 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // waiting for the resume click (stable has cleared Paused then), so only the game keys click the resume cursor
             let disabled = ctx.playing.get() && ctx.opts.borrow().cfg.bool("MouseDisableButtons", false);
             let buttons = if taken.mouse || disabled { 0 } else { win.mouse_buttons() };
-            let click = buttons & !prev_buttons != 0 || win.is_xna_pressed(left) || win.is_xna_pressed(right);
+            // the game keys don't click the pause menu under a visible chat (they still click the resume cursor)
+            let game_keys = !(pause.menu() && ctx.chat.borrow().visible());
+            let click = buttons & !prev_buttons != 0 || game_keys && (win.is_xna_pressed(left) || win.is_xna_pressed(right));
             prev_buttons = buttons;
             let mut keys = vec![];
             for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Space, '\n'), (Key::Escape, '\x1b')] { if win.is_key_pressed(k) { keys.push(c) } }
             if taken.keys { keys.retain(|c| !"ud".contains(*c)) }
+            // the chat (or the options panel) has the keyboard
+            if ctx.opts_took.get() { keys.clear() }
             // the pause menu takes no input under the open drawer
             let instant = no_pause_wait || mods & (128 | 8192) != 0 || mania;
             let (sounds, act) = pause.update(now, (mx, my), click, &keys, (w, h), !ctx.fading_out() && !drawer_open, instant);
@@ -4285,7 +4294,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if mods & osm_render::modselect::CINEMA == 0 && st == Fade::Idle {
             let f = if retry_last.is_nan() { 0.0 } else { (now - retry_last).clamp(0.0, 100.0) / (1000.0 / 60.0) };
             let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
-            if win.is_xna_down(ctx.opts.borrow().binds.key(QUICK_RETRY)) || ctrl && win.is_key_down(Key::KeyR) {
+            // (a visible chat has the keyboard: the key reads as released)
+            if !ctx.chat.borrow().visible() && (win.is_xna_down(ctx.opts.borrow().binds.key(QUICK_RETRY)) || ctrl && win.is_key_down(Key::KeyR)) {
                 let v = (v.max(0.0) + 10.0 * f).min(100.0);
                 if v >= 100.0 { play_ui(&["pause-retry-click"]); retry = true; ctx.fade.set((100.0, Fade::Done, ft)) } else { ctx.fade.set((v, st, ft)) }
             } else if v > 0.0 { ctx.fade.set(((v - 3.0 * f).max(0.0), st, ft)) }
