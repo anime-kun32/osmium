@@ -4994,7 +4994,8 @@ fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, mut rk
         // F2 exports the replay to Replays/
         if !taken.keys && win.is_key_pressed(Key::F2) { export(h as f32) }
         if ctx.opts_took.get() { keys.clear() }
-        rk.beat = music.and_then(|m| osm_render::menu::audio_clock(bm, clock_offset(bm.format_version, local_online, &ctx.opts.borrow().cfg), m.song_time())).map(|c| (c.sync_beat, c.beat_len));
+        // no beats once the track has ended (stable's audio clock stops there)
+        rk.beat = music.filter(|m| !m.music_ended()).and_then(|m| osm_render::menu::audio_clock(bm, clock_offset(bm.format_version, local_online, &ctx.opts.borrow().cfg), m.song_time())).map(|c| (c.sync_beat, c.beat_len));
         // shortcut: stable keeps checking hovers during the fade-out (only clicks stop), so its back button can still lose its hover
         // there; this screen just stops updating. Pass a `leaving` flag like song select if it shows
         if leaving.is_none() {

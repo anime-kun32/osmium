@@ -129,6 +129,8 @@ pub struct Engine {
     lag_ms: Arc<AtomicU64>,
     /// f64 bits: the last `song_time` handed out (it never goes back)
     last: AtomicU64,
+    /// the music's length, as it is known so far
+    music: Option<Arc<Music>>,
 }
 
 /// The device side of the mixer: pulls 44.1 kHz frames and resamples them linearly to the device's rate and channel count.
@@ -417,6 +419,7 @@ impl Engine {
         let lag = (lag_ms.clone(), fixed.is_none());
         // the stream lives on its own thread (not every backend's stream is Send) until the engine is dropped; an output change
         // (`set_output`) reopens it on the new device, the mixer carrying on where it was
+        let track = music.clone();
         let feed = Arc::new(std::sync::Mutex::new(Feed::new(Mixer::with_speed(music, song_start, tempo, freq), rx)));
         thread::spawn(move || loop {
             let gen = OUTPUT_GEN.load(Ordering::Relaxed);
@@ -431,8 +434,11 @@ impl Engine {
                 }
             }
         });
-        Self { tx, keep: Some(keep), t0, song_start, speed: tempo * freq, lag_ms, last: AtomicU64::new(f64::NEG_INFINITY.to_bits()) }
+        Self { tx, keep: Some(keep), t0, song_start, speed: tempo * freq, lag_ms, last: AtomicU64::new(f64::NEG_INFINITY.to_bits()), music: track }
     }
+
+    /// The music played to its end (the song clock runs on past it, where stable's stops with the track).
+    pub fn music_ended(&self) -> bool { self.music.as_ref().is_some_and(|m| self.song_time() >= m.len_ms()) }
 
     /// Song time (ms) matching what is audible right now (starts the output lag below `song_start`).
     /// Held at `song_start` until the first callback measured the lag (the stream opens ~10 ms after `start`, and its first measurement lands
