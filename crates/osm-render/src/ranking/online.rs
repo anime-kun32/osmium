@@ -17,7 +17,7 @@
 //!   combo, ranked score, total score, pp. Cells fade to 0.9 over [T + 200 + (x + y − 150)/4, T + 200 + 2(x + y − 150)]; hovering a cell
 //!   brings its row to 1 (100 ms, out) and borders the cell white, leaving fades it back to 0.9 (in).
 //! - Medals ("achievements-new"): one dialog each (image `assets.<server>/medals/client/<name>[@2x].png`, cached as
-//!   `Data/a/dynamic_sprite_<file>`): black α60 backdrop (fades in 300), "Loading a medal..." with the spinner until the image is
+//!   `Data/a/dynamic_sprite_<file>`): black α60 backdrop (fades in 300; opaque white back to it over 400 as the animation starts), "Loading a medal..." with the spinner until the image is
 //!   there, then the medal animation with `medal-get`, particle bursts and the disc pulsing on the beat; a click once the name shows,
 //!   Enter or Esc close it (180 ms fade).
 use super::*;
@@ -798,9 +798,11 @@ impl Medals {
             // TopCentre
             Some(Cmd::Sprite { img, cx: cx + x * r, cy: cy + y * r + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: rgb.map(|v| v / 255.0), alpha: a * k, additive: false })
         };
-        // backdrop: black α60, fading in 300; flashing white 400 when the animation starts
-        let bg_a = 60.0 / 255.0 * ((now - m.shown) / 300.0).clamp(0.0, 1.0) as f32;
+        // backdrop: black α60, fading in 300; when the animation starts it flashes from opaque white back to that over 400 (the colour
+        // flash carries its alpha too)
+        // shortcut: stable starts the flash one frame's time early, upgrade if a frame-exact match is needed
         let flash = m.anim.map_or(1.0, |t| ((now - t) / 400.0).clamp(0.0, 1.0) as f32);
+        let bg_a = (255.0 - 195.0 * flash) / 255.0 * ((now - m.shown) / 300.0).clamp(0.0, 1.0) as f32;
         let bc = 255.0 * (1.0 - flash);
         l.push((0.1, Cmd::Tris { pts: vec![(0.0, 0.0), (cv.w as f32, 0.0), (cv.w as f32, cv.h as f32), (0.0, 0.0), (cv.w as f32, cv.h as f32), (0.0, cv.h as f32)], rgb: [bc; 3], alpha: bg_a * k, additive: false }));
         // loading: the spinner and its text, fading out (100) once the image is in

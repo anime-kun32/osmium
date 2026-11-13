@@ -1,7 +1,7 @@
 // dev aid: the ranking screen, headless. usage: ranking_shot <install (unused: assets are built in)> <map.osu> <ms after open> <out.ppm> [w h] [miss every n-th press]
 // OSM_SCROLL=<notches>: wheel down that many notches at 500 ms
 // OSM_ONLINE=1: signed in and submitted: a rating answer at 300 ms, a bancho.py-shaped submission answer at 1000 ms with a medal (its
-// image at 1500 ms)
+// image at 1500 ms; OSM_MEDAL=<png>: that image, else a stand-in)
 // (a perfect play with every n-th key press dropped, default 7, so the counts / graph / grade are not all trivial)
 use osm_assets::{Resources, SkinLookup};
 use osm_render::ranking::{self, Ranking, Score};
@@ -38,7 +38,7 @@ fn main() {
         if online && (now - 300.0).abs() < 8.0 { rk.rating_reply(now, Some("alreadyvoted\n7.53")) }
         if online && (now - 1000.0).abs() < 8.0 { rk.submission_done(now, Some(body), w as f32 / (h as f32 / 480.0)) }
         // the medal's image (any picture stands in)
-        if online && (now - 1500.0).abs() < 8.0 { rk.medal_image(now, "osu-skill-pass-1", b.iter().find_map(|r| r.image_any("ranking-S"))) }
+        if online && (now - 1500.0).abs() < 8.0 { rk.medal_image(now, "osu-skill-pass-1", std::env::var_os("OSM_MEDAL").and_then(|p| osm_assets::decode_any(&std::fs::read(p).ok()?)).or_else(|| b.iter().find_map(|r| r.image_any("ranking-S")))) }
         rk.update(now, (w as f32 / 2.0, h as f32 / 2.0), 0, if (now - 500.0).abs() < 8.0 { -notches } else { 0.0 }, &[], (w, h), false); rk.draw(now, (w, h)); now += 1000.0 / 60.0 }
     let cv = rk.draw(t, (w, h));
     std::fs::write(&a[3], osm_render::to_ppm(&cv.raster(), w, h)).unwrap();
