@@ -456,8 +456,11 @@ async function syncAssets() {
   const get = async f => { const r = await fetch('assets/' + encodeURIComponent(f)); if (!r.ok) throw new Error(`the page has no assets/${f}: build it with web/build.sh`); return new Uint8Array(await r.arrayBuffer()) };
   const source = await get('source.txt');
   const have = await readAll('/assets/source.txt').catch(() => null);
-  if (have && have.length === source.length && have.every((b, i) => b === source[i])) return;
+  const same = have && have.length === source.length && have.every((b, i) => b === source[i]);
   await opfs.dir(['assets'], true);
+  // the crash window's picture (a build whose helper couldn't read it out has none: the window goes without)
+  if (!same || !(await readAll('/assets/osu_crash.png').catch(() => null))) { const r = await fetch('assets/osu_crash.png'); if (r.ok) await writeAll('/assets/osu_crash.png', new Uint8Array(await r.arrayBuffer())) }
+  if (same) return;
   const files = ['osu!gameplay.dll', 'osu!ui.dll', 'en.txt', 'version.txt'];
   for (const [i, f] of files.entries()) { self.postMessage({ type: 'progress', done: i, total: files.length }); await writeAll('/assets/' + f, await get(f)) }
   await writeAll('/assets/source.txt', source);

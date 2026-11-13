@@ -15,7 +15,7 @@ fi
 export RUSTC_BOOTSTRAP=1
 # 4 GiB of memory at most, an 8 MiB main stack (a Linux main thread's)
 export CARGO_TARGET_WASM32_WASIP1_THREADS_RUSTFLAGS="-L $sysroot/lib/wasm32-wasip1-threads -C target-feature=+atomics,+bulk-memory,+mutable-globals -C panic=abort -C link-arg=--max-memory=4294967296 -C link-arg=-zstack-size=8388608"
-# the page has no crash window: no debug info in the .wasm
+# no debug info in the .wasm (the page's crash window shows the panic's message and place, no backtrace)
 CARGO_PROFILE_RELEASE_DEBUG=false CARGO_PROFILE_RELEASE_STRIP=true cargo build --release -Zbuild-std=std,panic_abort --target wasm32-wasip1-threads -p osm-render --features window --bin osmium
 out=$root/target/web
 mkdir -p "$out"
@@ -37,7 +37,9 @@ install=$(head -n 1 "$assets/source.txt")
 dotnet=${DOTNET:-$root/tools/dotnet/dotnet}
 [ -x "$dotnet" ] || dotnet=dotnet
 if "$dotnet" build tools/locdump -c Release --nologo -v q -f net8.0 -o target/web-locdump >/dev/null &&
-    "$dotnet" target/web-locdump/locdump.dll "$install/osu!.exe" target/web-locdump/en.txt target/web-locdump/version.txt "$out/assets"; then :
+    "$dotnet" target/web-locdump/locdump.dll "$install/osu!.exe" target/web-locdump/en.txt target/web-locdump/version.txt "$out/assets"; then
+    # the crash window's picture, written next to the table
+    cp target/web-locdump/osu_crash.png "$out/assets/" 2>/dev/null || echo "warning: no crash picture; the crash window goes without it" >&2
 else echo "warning: couldn't read the updater's images out of $install/osu!.exe; the start page goes without them" >&2; fi
 # the first-run beatmaps (stable queues them as osu!direct downloads, which osu!'s servers don't let a page make): this week's, downloaded
 # once into target/web-beatmaps; the page puts them into a new player's Songs folder before the game starts

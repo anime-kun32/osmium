@@ -90,7 +90,9 @@ pub struct Window { gpu: Gpu, st: State,
     /// rendering with WebGL because the browser has no WebGPU
     webgl_fallback: bool,
     /// what the page was last told about confining (None: nothing yet) and about the text boxes on screen
-    confine: Option<bool>, text_boxes: Vec<[f32; 4]> }
+    confine: Option<bool>, text_boxes: Vec<[f32; 4]>,
+    /// the crash window's size: kept centred on the page
+    dialog: Option<(usize, usize)> }
 
 fn info() -> [f64; 10] { let mut i = [0.0; 10]; unsafe { sys::win_info(i.as_mut_ptr()) }; i }
 
@@ -104,7 +106,7 @@ impl Window {
         let i = info();
         let st = State { size: (i[0] as usize, i[1] as usize), focused: i[5] != 0.0, was_focused: i[5] != 0.0, hidden: i[6] != 0.0, mouse: (i[7] as f32, i[8] as f32), ..State::default() };
         let gpu = Gpu::new(unsafe { glow::Context::new() }, res)?;
-        let mut win = Self { gpu, st, fade_in: Some((0.0, Instant::now())), game: None, desktop: (i[2] as u32, i[3] as u32), refresh: i[4], force_flush: false, webgl_fallback: renderer == 1, confine: None, text_boxes: vec![] };
+        let mut win = Self { gpu, st, fade_in: Some((0.0, Instant::now())), game: None, desktop: (i[2] as u32, i[3] as u32), refresh: i[4], force_flush: false, webgl_fallback: renderer == 1, confine: None, text_boxes: vec![], dialog: None };
         win.set_title(title);
         win.apply_opacity(0.0);
         win.set_display(if fullscreen { Display::Borderless } else { Display::Windowed(w as u32, h as u32) });
@@ -112,8 +114,32 @@ impl Window {
         Ok(win)
     }
 
+    /// The crash window, drawn `w` × `h` in the middle of the page (black around it) with the browser's pointer shown.
+    pub fn dialog(title: &str, w: usize, h: usize, res: &[&Resources]) -> Result<Self, String> {
+        let i = info();
+        let st = State { size: (i[0] as usize, i[1] as usize), focused: i[5] != 0.0, was_focused: i[5] != 0.0, hidden: i[6] != 0.0, mouse: (i[7] as f32, i[8] as f32), ..State::default() };
+        let gpu = Gpu::new(unsafe { glow::Context::new() }, res)?;
+        let mut win = Self { gpu, st, fade_in: Some((0.0, Instant::now())), game: None, desktop: (i[2] as u32, i[3] as u32), refresh: i[4], force_flush: false, webgl_fallback: false, confine: None, text_boxes: vec![], dialog: Some((w, h)) };
+        win.set_title(title);
+        win.apply_opacity(0.0);
+        win.set_input(Input { os_cursor: true, confine: false, ..win.st.input });
+        unsafe { sys::win_cursor(1) }
+        win.centre_dialog();
+        Ok(win)
+    }
+
+    fn centre_dialog(&mut self) {
+        if let Some((w, h)) = self.dialog { self.game = Some(((w, h), ((self.st.size.0 as i32 - w as i32) / 2, (self.st.size.1 as i32 - h as i32) / 2))) }
+    }
+
+    /// The pointer is over the game's area (the crash window's).
+    pub fn mouse_inside(&self) -> bool { let (m, s) = (self.get_mouse_pos(), self.get_size()); m.0 >= 0.0 && m.1 >= 0.0 && m.0 < s.0 as f32 && m.1 < s.1 as f32 }
+
     /// Process pending events (non-blocking); `is_key_pressed` reports presses seen by this call.
     pub fn update(&mut self) {
+        // the game crashed on another thread: the crash window takes over here (the game's window never updates again)
+        if crate::crash::crashed() { crate::crash::run_screen() }
+        self.centre_dialog();
         let st = &mut self.st;
         st.pressed.clear();
         st.clicked.clear();

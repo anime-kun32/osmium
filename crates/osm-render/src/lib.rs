@@ -8,7 +8,7 @@ pub mod bindings;
 pub mod chat;
 pub mod collections;
 pub mod countdown;
-#[cfg(all(feature = "window", not(target_os = "wasi")))]
+#[cfg(feature = "window")]
 pub mod crash;
 pub mod dialog;
 pub mod direct;

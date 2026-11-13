@@ -1839,6 +1839,8 @@ fn copy_to_default() -> std::io::Result<Option<PathBuf>> {
 /// The game's window stops at its next update meanwhile, as stable's game thread does while it shows the window.
 fn crash_window_on_panic() {
     let print = std::panic::take_hook();
+    #[cfg(target_os = "wasi")]
+    let game_thread = std::thread::current().id();
     std::panic::set_hook(Box::new(move |info| {
         print(info);
         static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1847,9 +1849,20 @@ fn crash_window_on_panic() {
         let p = info.payload();
         let msg = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "Box<dyn Any>".into());
         let at = info.location().map_or(String::new(), |l| format!(" at {l}"));
-        let error = format!("thread '{}' panicked{at}:\n{msg}\nstack backtrace:\n{}", std::thread::current().name().unwrap_or("<unnamed>"), std::backtrace::Backtrace::force_capture());
         // "report an issue..." opens this project's issue tracker (stable: its bug forum)
         let report = "https://github.com/nmac101/osmium/issues";
+        // the browser: no other process to show it; the game's thread does, at once when it is the one that crashed, else at its
+        // next window update (this thread then ends alone). No backtrace there (the page's build carries no debug info).
+        #[cfg(target_os = "wasi")]
+        {
+            let error = format!("thread '{}' panicked{at}:\n{msg}", std::thread::current().name().unwrap_or("<unnamed>"));
+            osm_render::crash::set_screen(Box::new(move || show_crash(report, &error)));
+            if std::thread::current().id() == game_thread { osm_render::crash::run_screen() }
+            return;
+        }
+        #[cfg(not(target_os = "wasi"))]
+        {
+        let error = format!("thread '{}' panicked{at}:\n{msg}\nstack backtrace:\n{}", std::thread::current().name().unwrap_or("<unnamed>"), std::backtrace::Backtrace::force_capture());
         let file = std::env::temp_dir().join(format!("osmium-crash-{}.txt", std::process::id()));
         let mut c = std::process::Command::new(std::env::current_exe().unwrap_or_default());
         // a restart from the window keeps this run's server
@@ -1857,6 +1870,7 @@ fn crash_window_on_panic() {
         let shown = std::fs::write(&file, format!("{report}\n{error}")).is_ok() && c.arg("--crash").arg(&file).status().is_ok_and(|s| s.success());
         if !shown { fatal(&error) }
         std::process::exit(-1)
+        }
     }));
 }
 
@@ -1866,12 +1880,18 @@ fn crash_window(file: &Path) -> ! {
     let text = std::fs::read_to_string(file).unwrap_or_default();
     let _ = std::fs::remove_file(file);
     let (report, error) = text.split_once('\n').unwrap_or(("", &text));
+    show_crash(report, error)
+}
+
+/// The crash window itself, then exit. In the browser "restart osu!" ends the game, which takes the page back to its start.
+fn show_crash(report: &str, error: &str) -> ! {
     let res = osm_assets::builtin();
     let builtin: Vec<&Resources> = res.iter().collect();
     let picture = std::fs::read(osm_assets::local::dir().join("osu_crash.png")).ok().and_then(|b| osm_assets::decode_png(&b));
     match osm_render::crash::show(error, picture, &builtin, || open_url(report)) {
         Ok(osm_render::crash::Choice::Restart) => {
             // already where it runs from (it copied itself there at the first start)
+            #[cfg(not(target_os = "wasi"))]
             if let Err(e) = std::process::Command::new(std::env::current_exe().unwrap_or_default()).arg("--no-copy").spawn() { eprintln!("osmium: couldn't restart ({e})") }
         }
         Ok(osm_render::crash::Choice::Close) => {}
