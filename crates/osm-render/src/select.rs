@@ -709,6 +709,9 @@ impl Picker {
     }
 }
 
+/// What `SongSelect::load_skin` loaded.
+pub struct SkinParts { tex: Option<Tex>, back: crate::back::BackButton, user: crate::menu::UserPanel }
+
 impl SongSelect {
     pub fn new(sets: Vec<Vec<Diff>>, skin: &SkinLookup, res: &[&Resources], start: usize) -> Option<Self> {
         let _get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
@@ -1011,11 +1014,16 @@ impl SongSelect {
     }
 
     /// Another skin's sprites (Options > Skin), keeping the screen's state.
-    pub fn reskin(&mut self, skin: &SkinLookup, res: &[&Resources]) {
-        if let Some(t) = Self::tex(skin) { self.tex = t }
-        self.back = crate::back::BackButton::new(skin, res, true);
-        let pos = self.user.pos;
-        self.user = crate::menu::UserPanel::new(skin, res, pos);
+    pub fn reskin(&mut self, skin: &SkinLookup, res: &[&Resources]) { self.apply_skin(Self::load_skin(skin, res)) }
+    /// Another skin's sprites for this screen, loaded apart from it (it can be done on another thread), and putting them in.
+    pub fn load_skin(skin: &SkinLookup, res: &[&Resources]) -> SkinParts {
+        SkinParts { tex: Self::tex(skin), back: crate::back::BackButton::new(skin, res, true), user: crate::menu::UserPanel::new(skin, res, (0.0, 0.0)) }
+    }
+    pub fn apply_skin(&mut self, mut p: SkinParts) {
+        if let Some(t) = p.tex { self.tex = t }
+        self.back = p.back;
+        p.user.pos = self.user.pos;
+        self.user = p.user;
     }
 
     /// Starting the map: stable switches to Play at once (`ChangeMode(Play, false, 1000)`, no black
