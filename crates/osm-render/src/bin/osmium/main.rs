@@ -2552,20 +2552,18 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
             let tx = tx.clone();
             match e {
                 // "Ranked (Played)": the signed-in server's own search with the login, like stable, when it filters by the user's plays
-                // (its answer differs from its plain Ranked one); else the mirror's ranked results cut down to the sets with local scores
+                // (its answer differs from its plain Ranked one)
+                // shortcut: else the mirror's answer, which is the plain Ranked list; needs a search source that knows the user's plays
                 Event::Search(url) if url.contains("?r=7&") => {
                     let own = osm_render::bancho::ME.read().unwrap().as_ref().and(osm_render::bancho::server()).and_then(|_| {
                         let o = ctx.opts.borrow();
                         let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
                         Some(format!("{}/web/osu-search.php?u={}&h={}&{}", osm_render::bancho::web("osu"), enc(o.cfg.str("Username")?), o.password.clone()?, url.split_once('?')?.1))
                     });
-                    let scored: std::collections::HashSet<String> = std::fs::read(ctx.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok())
-                        .map(|s| s.1.into_iter().filter(|m| !m.1.is_empty()).map(|m| m.0).collect()).unwrap_or_default();
-                    let played: std::collections::HashSet<u32> = ctx.sets.borrow().iter().flatten().filter(|d| scored.contains(&d.md5)).map(|d| d.ids[1] as u32).collect();
                     std::thread::spawn(move || {
                         let text = |u: &str, own: bool| if own { osu_get(u) } else { http_get(u) }.and_then(|b| String::from_utf8(b).ok());
                         let filtered = own.and_then(|u| { let b = text(&u, true).filter(|b| osm_render::direct::is_result(b))?; (text(&u.replacen("&r=7&", "&r=0&", 1), true)? != b).then_some(b) });
-                        let _ = tx.send(Got::Search(filtered.or_else(|| text(&url, false).map(|b| osm_render::direct::played_only(&b, &played)))));
+                        let _ = tx.send(Got::Search(filtered.or_else(|| text(&url, false))));
                     });
                 }
                 Event::Search(url) => { std::thread::spawn(move || { let _ = tx.send(Got::Search(http_get(&url).and_then(|b| String::from_utf8(b).ok()))); }); }

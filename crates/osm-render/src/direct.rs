@@ -60,15 +60,6 @@ pub enum Event {
     Download(OnlineMap),
 }
 
-/// A "Ranked (Played)" search answer cut down to the sets in `played` (the count line stays, so paging goes on).
-/// shortcut: the mirror can't filter by the user's plays, so this stands in with the sets that have local scores; a play with no
-/// local score is missed. Drop it once the search source honours the filter.
-pub fn played_only(body: &str, played: &std::collections::HashSet<u32>) -> String {
-    let mut lines = body.split('\n');
-    let head = lines.next().unwrap_or("");
-    std::iter::once(head).chain(lines.filter(|l| OnlineMap::parse(l).is_some_and(|m| played.contains(&m.set_id)))).collect::<Vec<_>>().join("\n")
-}
-
 /// Whether a search answer is a result list ("count\nrows", count ≥ 0).
 pub fn is_result(body: &str) -> bool { body.split('\n').next().and_then(|l| l.trim().parse::<i64>().ok()).is_some_and(|n| n >= 0) }
 
@@ -373,8 +364,7 @@ impl Direct {
         // the thumb shows (50 ms fade) while the mouse is over the results or they scroll
         let shown = self.scrollbar().is_some() && (inside(pane) || self.scroll.vel.abs() > 0.01 || self.drag.grab.is_some());
         if shown != self.thumb_shown { self.thumb_shown = shown; self.thumb_a.go(if shown { 1.0 } else { 0.0 }, 50.0, now) }
-        // (a "Ranked (Played)" page can come back empty from the local-score filter: the next one is still asked for)
-        if self.more && !self.searching && self.scroll.pos >= self.scroll.max && (!self.rows.is_empty() || STATUS[self.status].1 == 7) { self.page += 1; self.search(now, false) }
+        if self.more && !self.searching && self.scroll.pos >= self.scroll.max && !self.rows.is_empty() { self.page += 1; self.search(now, false) }
         let rw = Self::row_w(self.vw);
         // a row dimmed by a new search takes hovers and clicks until its fade-out has made it invisible (stable's sprites stop at alpha 0.001)
         let visible = |r: &Row| r.leaving.is_none_or(|(t, _)| 1.0 - prog(now, t, 1000.0) > 0.001);
@@ -662,11 +652,8 @@ mod tests {
     fn frame(edits: &[Edit], enter: bool) -> In<'_> { In { mouse: (0.0, 0.0), buttons: 0, wheel: 0.0, edits, enter, escape: false, taken: false, leaving: false } }
 
     #[test]
-    fn played_filter_keeps_the_count_line() {
-        let row = |set: u32| format!("{set}.osz|A|T|C|1|10.00|2020-01-01 00:00:00|{set}|0|0|0|0|0|Hard@0");
-        let body = format!("101\n{}\n{}\n", row(5), row(9));
-        assert_eq!(played_only(&body, &[9].into()), format!("101\n{}", row(9)));
-        assert!(is_result(&body) && !is_result("-1\nno") && !is_result("<html>"));
+    fn result_lists_start_with_a_count() {
+        assert!(is_result("101\nrow\n") && !is_result("-1\nno") && !is_result("<html>"));
     }
 
     #[test]
