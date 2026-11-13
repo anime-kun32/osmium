@@ -415,6 +415,18 @@ pub struct Me {
     pub privileges: i32,
     /// text shown in place of the stats line until new stats arrive (score submission's "Submitting score...")
     pub info: Option<String>,
+    /// the last rank change ("+3" up, "-1" down) and when it arrived: the panel shows it rising off the rank
+    pub rank_change: Option<(String, std::time::Instant)>,
+}
+
+impl Me {
+    /// New stats from the server; a rank change shows only after the first stats and while the play mode stays the same.
+    pub fn receive_stats(&mut self, s: Stats) {
+        if let Some(old) = self.stats.as_ref().filter(|o| o.status.mode == s.status.mode && o.rank != s.rank) {
+            self.rank_change = Some((format!("{}{}", if old.rank > s.rank { "+" } else { "" }, old.rank - s.rank), std::time::Instant::now()));
+        }
+        (self.stats, self.info) = (Some(s), None);
+    }
 }
 
 /// The signed-in user; None = a guest.
@@ -431,6 +443,20 @@ pub fn update_me(f: impl FnOnce(&mut Option<Me>)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rank_changes_after_the_first_stats() {
+        let mut me = Me::default();
+        me.receive_stats(Stats { rank: 10, ..Default::default() });
+        assert!(me.rank_change.is_none());
+        me.receive_stats(Stats { rank: 11, ..Default::default() });
+        assert_eq!(me.rank_change.as_ref().unwrap().0, "-1");
+        me.receive_stats(Stats { rank: 8, ..Default::default() });
+        assert_eq!(me.rank_change.as_ref().unwrap().0, "+3");
+        me.rank_change = None;
+        me.receive_stats(Stats { rank: 9, status: Status { mode: 1, ..Default::default() }, ..Default::default() });
+        assert!(me.rank_change.is_none());
+    }
 
     #[test]
     fn the_official_server_is_refused() {

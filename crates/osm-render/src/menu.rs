@@ -180,7 +180,7 @@ pub struct UserPanel { bg: Option<Sp>, levelbar_bg: Option<Sp>, levelbar: Option
     /// (hovered, since)
     hover: (bool, f64) }
 
-struct PanelText { h: usize, gen: u64, name: Option<Arc<Image>>, info: Option<Arc<Image>>, rank: Option<Arc<Image>> }
+struct PanelText { h: usize, gen: u64, name: Option<Arc<Image>>, info: Option<Arc<Image>>, rank: Option<Arc<Image>>, change: Option<Arc<Image>> }
 
 impl UserPanel {
     pub(crate) fn new(skin: &SkinLookup, res: &[&Resources], pos: (f32, f32)) -> Self {
@@ -255,7 +255,8 @@ impl UserPanel {
             };
             let rank = stats.as_ref().filter(|s| s.rank != 0).and_then(|s| self.light.as_ref().and_then(|l| crate::select::text_image(l, &format!("#{}", s.rank), px_of(36.0)).map(Arc::new)));
             let info = crate::select::wrapped_text(font, &info, px_of(10.0), Some(150.0 * h as f32 / 480.0)).map(Arc::new);
-            *cache = Some(PanelText { h, gen, name: img(&name, 14.0), info, rank });
+            let change = me.as_ref().and_then(|m| m.rank_change.as_ref()).and_then(|(c, _)| self.light.as_ref().and_then(|l| crate::select::text_image(l, c, px_of(30.0)).map(Arc::new)));
+            *cache = Some(PanelText { h, gen, name: img(&name, 14.0), info, rank, change });
         }
         let t = cache.as_ref().unwrap();
         let text = |cv: &mut Canvas, img: &Arc<Image>, x: f32, y: f32, ax: f32, tint: [f32; 3], a: f32| {
@@ -268,6 +269,15 @@ impl UserPanel {
         }
         if let Some(n) = &t.name { text(cv, n, 48.0, -2.0, 0.0, [1.0; 3], 1.0) }
         if let Some(i) = &t.info { text(cv, i, 48.0, 12.0, 0.0, [1.0; 3], 1.0) }
+        // a rank change: 30 pt white TopRight at the rank, rising 19 over 1000 ms (Out) while fading out over 4000 ms (overlay layer)
+        // shortcut: stable leaves it on the overlay where it spawned; here it follows whichever screen's panel is drawn
+        if let (Some(c), Some((_, at))) = (&t.change, me.as_ref().and_then(|m| m.rank_change.as_ref())) {
+            let ms = at.elapsed().as_secs_f64() * 1000.0;
+            if ms < 4000.0 {
+                let p = (ms / 1000.0).min(1.0) as f32;
+                text(cv, c, 204.0, 7.0 - 19.0 * p * (2.0 - p), 1.0, [1.0; 3], 1.0 - ms as f32 / 4000.0);
+            }
+        }
     }
 }
 

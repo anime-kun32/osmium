@@ -810,7 +810,7 @@ impl Ctx<'_> {
                     bancho::update_me(|m| if let Some(m) = m { m.name = p.name });
                 }
                 online::Event::Privileges(p) => bancho::update_me(|m| if let Some(m) = m { m.privileges = p }),
-                online::Event::Stats(s) if Some(s.user_id) == me_id => bancho::update_me(|m| if let Some(m) = m { (m.stats, m.info) = (Some(s), None) }),
+                online::Event::Stats(s) if Some(s.user_id) == me_id => bancho::update_me(|m| if let Some(m) = m { m.receive_stats(s) }),
                 online::Event::Avatar(id, img) if Some(id) == me_id => bancho::update_me(|m| if let Some(m) = m { m.avatar = Some(Arc::new(img)) }),
                 online::Event::Submitted(map, reply, complete, passed, body) => {
                     // stable's SubmissionComplete (the ranking's results)
