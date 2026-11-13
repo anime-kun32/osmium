@@ -481,8 +481,8 @@ fn tint(c: Rgba) -> [f32; 3] { [c.0, c.1, c.2].map(|v| v as f32 / 255.0) }
 fn quad(cv: &mut Canvas, v: &View, img: &Arc<osm_assets::Image>, (x0, y0, x1, y1): (f32, f32, f32, f32), uv_v: (f32, f32), flip: bool, tint: [f32; 3], alpha: f32, additive: bool) {
     if alpha <= 0.0 || x1 <= x0 || y1 <= y0 { return }
     let (cx, cy, w, h) = v.rect(x0, y0, x1, y1);
-    // an upside-down stage mirrors the geometry (rows run bottom-up there); `flip` mirrors the texture once more
-    let (t0, t1) = if flip != v.ud { (uv_v.1, uv_v.0) } else { uv_v };
+    // an upside-down stage mirrors only where a sprite sits; its picture turns over just when `flip` says so (stable's FlipVertical)
+    let (t0, t1) = if flip { (uv_v.1, uv_v.0) } else { uv_v };
     cv.cmds.push(Cmd::Sprite { img: img.clone(), cx, cy, w, h, ang: 0.0, uv: [0.0, t0, 1.0, t1], tint, alpha, additive });
 }
 
@@ -881,10 +881,10 @@ impl crate::Scene {
         let fade_h = fh * 0.72 / 1.6;
         if hidden {
             quad(cv, v, white, (x0, hp - h, x1, hp), (0.0, 1.0), false, [0.0; 3], a * alpha, false);
-            quad(cv, v, &fade.img, (x0, hp - h - fade_h, x1, hp - h), (0.0, 1.0), false, [1.0; 3], a * alpha, false);
+            quad(cv, v, &fade.img, (x0, hp - h - fade_h, x1, hp - h), (0.0, 1.0), m.cfg.upside_down, [1.0; 3], a * alpha, false);
         } else {
             quad(cv, v, white, (x0, 0.0, x1, h), (0.0, 1.0), false, [0.0; 3], a * alpha, false);
-            quad(cv, v, &fade.img, (x0, h, x1, h + fade_h), (0.0, 1.0), true, [1.0; 3], a * alpha, false);
+            quad(cv, v, &fade.img, (x0, h, x1, h + fade_h), (0.0, 1.0), !m.cfg.upside_down, [1.0; 3], a * alpha, false);
         }
     }
 
@@ -1056,6 +1056,17 @@ impl crate::Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_upside_down_stage_moves_sprites_but_only_flip_turns_them_over() {
+        let img = Arc::new(osm_assets::Image { w: 1, h: 2, rgba: vec![0; 8] });
+        let rows = |ud: bool, flip: bool| {
+            let mut cv = Canvas::new(8, 480, 0);
+            quad(&mut cv, &View { ratio: 1.0, ud }, &img, (0.0, 0.0, 8.0, 10.0), (0.0, 1.0), flip, [1.0; 3], 1.0, false);
+            match &cv.cmds[0] { Cmd::Sprite { cy, uv, .. } => (*cy, uv[1] > uv[3]), _ => unreachable!() }
+        };
+        assert_eq!((rows(false, false), rows(false, true), rows(true, false), rows(true, true)), ((5.0, false), (5.0, true), (475.0, false), (475.0, true)));
+    }
 
     #[test]
     fn default_layout() {
