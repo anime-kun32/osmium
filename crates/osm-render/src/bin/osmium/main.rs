@@ -1848,8 +1848,8 @@ fn crash_window_on_panic() {
         let msg = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "Box<dyn Any>".into());
         let at = info.location().map_or(String::new(), |l| format!(" at {l}"));
         let error = format!("thread '{}' panicked{at}:\n{msg}\nstack backtrace:\n{}", std::thread::current().name().unwrap_or("<unnamed>"), std::backtrace::Backtrace::force_capture());
-        // "report an issue..." opens the bug forum of the server's website
-        let report = format!("{}/forum/viewtopic.php?f=5&t=576", osm_render::bancho::web("osu"));
+        // "report an issue..." opens this project's issue tracker (stable: its bug forum)
+        let report = "https://github.com/nmac101/osmium/issues";
         let file = std::env::temp_dir().join(format!("osmium-crash-{}.txt", std::process::id()));
         let mut c = std::process::Command::new(std::env::current_exe().unwrap_or_default());
         // a restart from the window keeps this run's server
