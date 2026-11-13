@@ -76,7 +76,9 @@ impl PlayBg {
     fn breaking(&self, t: i32) -> bool { t <= self.intro || t > self.outro || self.breaks.iter().any(|b| (b.0..=b.1).contains(&t)) }
 
     /// One frame at song time `t`, wall ms `now`: steps the dim and puts the background under everything already in `cv`. `bursts`: combo-burst times.
-    pub fn draw(&mut self, cv: &mut Canvas, t: i32, now: f64, bursts: &[i32]) {
+    /// `spinner`: `Scene::spinner_cover`'s alpha; fully faded in, nothing is drawn under the playfield but the song title (Player skips
+    /// the background, storyboard and bursts), while fading in on a widescreen window the background darkens toward black.
+    pub fn draw(&mut self, cv: &mut Canvas, t: i32, now: f64, bursts: &[i32], spinner: Option<f32>) {
         let (lt, lnow) = self.last.unwrap_or((t, now));
         if self.kiai_starts.iter().any(|&k| lt < k && k <= t) { self.kick(1.0) }
         if bursts.iter().any(|&b| lt < b && b <= t) { self.kick(self.burst_k) }
@@ -97,6 +99,10 @@ impl PlayBg {
         self.dark = if d.abs() > 0.001 { self.dark + d * ((now - lnow) / (1000.0 / 60.0)).clamp(0.0, 1.0) as f32 * 0.1 } else { want };
         self.last = Some((t, now));
         let (w, h) = (cv.w as f32, cv.h as f32);
+        // Cinema (watched as a replay) keeps drawing everything
+        let spinner = spinner.filter(|_| !self.cinema);
+        let covered = spinner == Some(1.0);
+        if let Some(a) = spinner.filter(|&a| a < 1.0 && w * 3.0 > h * 4.0) { self.dark = self.dark.max((self.level + a * (100.0 - self.level)) / 100.0) }
         // the combo-burst layer comes out of the playfield's list to go between the storyboard layers
         let bursts: Vec<Cmd> = cv.cmds.drain(cv.bursts.clone()).collect();
         let shift = |i: &mut usize, r: &std::ops::Range<usize>| if *i >= r.end { *i -= r.len() } else if *i > r.start { *i = r.start };
@@ -136,6 +142,7 @@ impl PlayBg {
         }
         under.extend(bursts);
         if let Some(b) = self.sb.as_mut().filter(|_| !front) { under.extend(b.layer(1, t, w, h, sb_dark)) }
+        if covered { under.clear() }
         if let Some(title) = self.title.as_ref().filter(|_| self.dark < 0.99) { under.extend(title.cmds(t, w, h, self.dark)) }
         for c in [cv.cursor.as_mut(), cv.hud.as_mut()].into_iter().flatten() { *c += under.len() }
         cv.under = under.len();
@@ -148,12 +155,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_spinner_hides_the_background() {
+        let bm = osm_beatmap::parse("[HitObjects]\n256,192,3000,12,0,5000\n");
+        let img = Arc::new(Image { w: 2, h: 2, rgba: vec![255; 16] });
+        let mut bg = PlayBg::new(Some(img), &Scene::new(&bm, 0), vec![], 20.0, false);
+        let mut cv = Canvas::new(16, 9, 0);
+        bg.draw(&mut cv, 3000, 0.0, &[], Some(1.0));
+        assert!(cv.cmds.is_empty(), "covered: nothing under the playfield");
+        // fading in on a widescreen window: the background darkens to dim + alpha·(100 − dim)
+        bg.draw(&mut Canvas::new(16, 9, 0), 2800, 0.0, &[], Some(0.5));
+        assert!((bg.dark - 0.6).abs() < 1e-6, "got {}", bg.dark);
+        // 4:3: no darkening
+        let mut bg = PlayBg::new(None, &Scene::new(&bm, 0), vec![], 20.0, false);
+        bg.draw(&mut Canvas::new(4, 3, 0), 2800, 0.0, &[], Some(0.5));
+        assert!(bg.dark < 0.6);
+    }
+
+    #[test]
     fn dim_follows_breaks_and_kiai() {
         let bm = osm_beatmap::parse("[Difficulty]\nApproachRate:5\nOverallDifficulty:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n5000,-100,4,1,0,100,0,1\n[HitObjects]\n256,192,3000,1,0\n256,192,20000,1,0\n");
         let scene = Scene::new(&bm, 0);
         let img = Arc::new(Image { w: 2, h: 2, rgba: vec![255; 16] });
         let mut bg = PlayBg::new(Some(img), &scene, vec![(8000, 12000)], 80.0, false);
-        let run = |bg: &mut PlayBg, t0: i32, t1: i32| { for t in (t0..t1).step_by(16) { bg.draw(&mut Canvas::new(4, 4, 0), t, t as f64, &[]) } };
+        let run = |bg: &mut PlayBg, t0: i32, t1: i32| { for t in (t0..t1).step_by(16) { bg.draw(&mut Canvas::new(4, 4, 0), t, t as f64, &[], None) } };
         run(&mut bg, 0, 1500);
         assert!((bg.dim - 50.0).abs() < 0.5, "intro eases to the break level, got {}", bg.dim);
         run(&mut bg, 1500, 4900);
@@ -163,11 +187,11 @@ mod tests {
         run(&mut bg, 5030, 10000);
         assert!((bg.dim - 50.0).abs() < 0.5, "break, got {}", bg.dim);
         let mut cv = Canvas::new(4, 4, 0);
-        bg.draw(&mut cv, 10000, 10000.0, &[]);
+        bg.draw(&mut cv, 10000, 10000.0, &[], None);
         // a combo burst kicks the dim toward the break level by 0.4 of the gap
         run(&mut bg, 12100, 14000);
         let before = bg.dim;
-        bg.draw(&mut Canvas::new(4, 4, 0), 14001, 14001.0, &[14001]);
+        bg.draw(&mut Canvas::new(4, 4, 0), 14001, 14001.0, &[14001], None);
         assert!((bg.dim - (before - ((before - 50.0) * 0.4).ceil() + (80.0 - (before - ((before - 50.0) * 0.4).ceil())) / 15.0)).abs() < 0.01, "burst kick, got {}", bg.dim);
         assert!(matches!(&cv.cmds[0], Cmd::Sprite { tint, .. } if (tint[0] - 0.5).abs() < 0.01));
     }
@@ -189,7 +213,7 @@ mod tests {
                 cv.cmds.push(Cmd::Sprite { img: burst.clone(), cx: 0.0, cy: 0.0, w: 3.0, h: 3.0, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
                 cv.bursts = 0..1;
                 bg.sb.as_mut().unwrap().step(t as f64 * 16.7, &bm, &[]);
-                bg.draw(&mut cv, 100 + t, t as f64 * 16.7, &[]);
+                bg.draw(&mut cv, 100 + t, t as f64 * 16.7, &[], None);
             }
             // the 1x1 storyboard sprite vs the 3x3 burst, in draw order
             cv.cmds.iter().filter_map(|c| match c { Cmd::Sprite { img, .. } => Some(img.w), _ => None }).collect::<Vec<_>>()
@@ -204,8 +228,8 @@ mod tests {
         let scene = Scene::new(&bm, 0);
         let mut bg = PlayBg::new(None, &scene, vec![], 80.0, false);
         // 1000 fps: the burst kick (80 -> 68) must still be there 50 ms later (3 ticks: 80 - 12·(14/15)³ ≈ 70.2)
-        for t in 0..10000 { bg.draw(&mut Canvas::new(4, 4, 0), t, t as f64, &[]) }
-        for t in 10000..10050 { bg.draw(&mut Canvas::new(4, 4, 0), t, t as f64, &[10000]) }
+        for t in 0..10000 { bg.draw(&mut Canvas::new(4, 4, 0), t, t as f64, &[], None) }
+        for t in 10000..10050 { bg.draw(&mut Canvas::new(4, 4, 0), t, t as f64, &[10000], None) }
         assert!((69.0..72.0).contains(&bg.dim), "got {}", bg.dim);
     }
 
@@ -222,16 +246,16 @@ mod tests {
         let alpha = |cv: &Canvas| cv.cmds.iter().find_map(|c| match c { Cmd::Sprite { alpha, w, .. } if *w > 2.0 => Some(*alpha), _ => None });
         bg.loaded = false;
         let mut cv = Canvas::new(4, 4, 0);
-        bg.draw(&mut cv, 0, -500.0, &[]);
-        bg.draw(&mut cv, 0, 0.0, &[]);
+        bg.draw(&mut cv, 0, -500.0, &[], None);
+        bg.draw(&mut cv, 0, 0.0, &[], None);
         assert_eq!(alpha(&cv), Some(1.0), "still loading: no fade");
         bg.loaded = true;
-        bg.draw(&mut Canvas::new(4, 4, 0), 0, 0.0, &[]);
+        bg.draw(&mut Canvas::new(4, 4, 0), 0, 0.0, &[], None);
         let mut cv = Canvas::new(4, 4, 0);
-        bg.draw(&mut cv, 125, 125.0, &[]);
+        bg.draw(&mut cv, 125, 125.0, &[], None);
         assert!((alpha(&cv).unwrap() - 0.5).abs() < 0.01);
         let mut cv = Canvas::new(4, 4, 0);
-        bg.draw(&mut cv, 250, 250.0, &[]);
+        bg.draw(&mut cv, 250, 250.0, &[], None);
         assert_eq!(alpha(&cv), None);
     }
 
@@ -248,7 +272,7 @@ mod tests {
             let b = bg.sb.as_mut().unwrap();
             b.step(t as f64, &bm, &[]);
             let mut cv = Canvas::new(64, 48, 0);
-            bg.draw(&mut cv, t, t as f64, &[]);
+            bg.draw(&mut cv, t, t as f64, &[], None);
             cv.cmds.iter().filter(|c| matches!(c, Cmd::Sprite { .. })).count()
         };
         for t in (0..500).step_by(16) { sprites(&mut bg, t); }

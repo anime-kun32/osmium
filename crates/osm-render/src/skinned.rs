@@ -595,6 +595,14 @@ impl Scene {
         if k >= 1.0 { sl.path.as_slice().into() } else { slider_body::snake(&sl.path, k.max(0.0) * sl.length as f32).into() }
     }
 
+    /// With SpinnerFadePlayfield (osu! mode): the fade-in alpha of a spinner showing and not yet judged at `t` (its black strips are
+    /// its first sprite); the Player hides or blackens the background behind it (`PlayBg::draw`).
+    pub fn spinner_cover(&self, t: i32, sp: &Sprites) -> Option<f32> {
+        if self.mania.is_some() || !sp.ini.bool("SpinnerFadePlayfield", !sp.new_style()) { return None }
+        let o = self.objs.iter().find(|o| o.spinner && t >= o.start - 400 && t < o.end)?;
+        Some(((t - (o.start - 400)) as f32 / 400.0).clamp(0.0, 1.0))
+    }
+
     fn draw_spinners(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32) {
         let w = cv.w;
         let Some(s) = &sp.spinner else { return };
@@ -635,7 +643,8 @@ impl Scene {
             });
             // SpinnerFadePlayfield (skin.ini, default off for new-style skins): black strips over the top 29 and bottom 19 of the 640 field
             if sp.ini.bool("SpinnerFadePlayfield", !sp.new_style()) {
-                for (y0, y1) in [(0.0, 29.0), (461.0, 480.0)] { cv.rect(0.0, y0 * ratio, 640.0 * ratio, y1 * ratio, [0.0; 3], a, false) }
+                let x0 = cx - 320.0 * ratio;
+                for (y0, y1) in [(0.0, 29.0), (461.0, 480.0)] { cv.rect(x0, y0 * ratio, x0 + 640.0 * ratio, y1 * ratio, [0.0; 3], a, false) }
             }
             if let Some(old) = &s.old {
                 // background tinted skin `SpinnerBackground` (default (100,100,100)), circle at the full spin angle (no `spinner-middle2`)

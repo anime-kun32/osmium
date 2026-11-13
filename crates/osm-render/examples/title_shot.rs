@@ -14,7 +14,7 @@ fn main() {
     bg.title = Some(osm_render::title::SongTitle::new(&osm_render::title::server_default(&m("Artist"), &m("Title")), &builtin, 720.0));
     let t: i32 = a[3].parse().unwrap();
     let mut cv = scene.draw_skinned_failing(t, 1280, 720, &sprites, 0.0);
-    for tt in (0..=t).step_by(16) { let mut c = osm_render::draw::Canvas::new(1, 1, 0); bg.draw(&mut c, tt, tt as f64, &[]) }
-    bg.draw(&mut cv, t, t as f64, &[]);
+    for tt in (0..=t).step_by(16) { let mut c = osm_render::draw::Canvas::new(1, 1, 0); bg.draw(&mut c, tt, tt as f64, &[], None) }
+    bg.draw(&mut cv, t, t as f64, &[], None);
     std::fs::write(&a[4], osm_render::to_ppm(&cv.raster(), 1280, 720)).unwrap();
 }

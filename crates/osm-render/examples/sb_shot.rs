@@ -35,7 +35,7 @@ fn main() {
             let ev = &scene.judged().events;
             bg.sb.as_mut().unwrap().step(tt as f64, &bm, &ev[..ev.partition_point(|e| e.t <= tt)]);
             bg.set_passing(scene.passing_at(tt), tt);
-            bg.draw(&mut osm_render::draw::Canvas::new(w, h, 0), tt, tt as f64, &[]);
+            bg.draw(&mut osm_render::draw::Canvas::new(w, h, 0), tt, tt as f64, &[], None);
             tt += 16;
         }
         let b = bg.sb.as_mut().unwrap();
@@ -43,7 +43,7 @@ fn main() {
         // wait for the decoder's first frame at t
         for _ in 0..200 { if b.video(t, w as f32, h as f32, 0.0, 1).0.is_some() || b.video.as_ref().map_or(true, |v| v.alpha(t) == 0.0) { break } std::thread::sleep(std::time::Duration::from_millis(10)) }
         let mut cv = scene.draw_skinned_failing(t, w, h, &sprites, 0.0);
-        bg.draw(&mut cv, t, t as f64, &[]);
+        bg.draw(&mut cv, t, t as f64, &[], None);
         let out = format!("{}-{t}.ppm", a[5]);
         std::fs::write(&out, osm_render::to_ppm(&cv.raster(), w, h)).unwrap();
         println!("{out}: {} cmds", cv.cmds.len());

@@ -3712,7 +3712,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             let mut cv = scene.draw_skinned_failing(t, w, h, &sprites, fail);
             if std::mem::take(&mut upload) { cv.upload = bg.sb.iter().flat_map(|b| b.images()).cloned().collect() }
             let bursts: Vec<i32> = scene.combo_bursts().iter().map(|b| b.0).collect();
-            bg.draw(&mut cv, t, t0.elapsed().as_secs_f64() * 1000.0, &bursts);
+            bg.draw(&mut cv, t, t0.elapsed().as_secs_f64() * 1000.0, &bursts, scene.spinner_cover(t, &sprites));
             // Player flash (below the low-HP and spinner cases): 1 at a combo burst (dim level < 100) or a kiai start (the fountain, any
             // dim), −0.05 per 60 Hz frame; additive bloom at 0.2 of it
             let burst = bursts.iter().copied().filter(|&b| b <= t && f64::from_bits(dim_r.load(Relaxed)) < 100.0).max();
