@@ -107,8 +107,8 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     /// Defaults to no storyboard; osmium sets it with the storyboard's earliest command.
     pub lead_in: i32,
     /// Player layer alphas (playfield -> hit objects, scorebar -> health bar + pie), stepped in real time by
-    /// `skinned::step_layer` (osmium); 1 for still renders
-    pub layers: (f32, f32),
+    /// `skinned::step_layer` (osmium), and the health bar's own fade (out over 100 ms once the play is passed); 1 for still renders
+    pub layers: (f32, f32, f32),
     /// the game clock and its time this frame (osmium: wall ms), for the sprites stable runs on it (cursor smoke); None: song time / mod rate
     pub clock: Option<(skinned::GameClock, f64)>,
     /// when a spinner holds combo bursts (`judge::spinner_spans`)
@@ -253,7 +253,7 @@ impl Scene {
         let (results, head_hit, spins) = derive(objs.len(), &judged);
         let span = (objs.first().map_or(0, |o| o.start), objs.iter().map(|o| o.end).max().unwrap_or(0));
         let (kiai, kiai_beats) = kiai_timeline(bm, mods, span.1);
-        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, radius: df.circle_radius as f32, cs_scale: difficulty::cs_scale(d("CircleSize", 5.0), mods), stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, mouse_lamps: true, lead_in: -skip::song_start(bm, df.preempt, 0), layers: (1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
+        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, radius: df.circle_radius as f32, cs_scale: difficulty::cs_scale(d("CircleSize", 5.0), mods), stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, mouse_lamps: true, lead_in: -skip::song_start(bm, df.preempt, 0), layers: (1.0, 1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
             // countdown on when the key is missing (stable's default)
             warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, score_meter: 2, score_meter_scale: 1.0, hit_lighting: true, my_pc_sucks: false, hidden_first_approach: true, cursor_out: None, mod_icons_at: None, mod_icons_stay: false, flashlight: None, knob_scale: None, draws: Default::default(), mania: None,
             overlay_above: match bm.general.get("OverlayPosition").map(|v| v.trim().to_ascii_lowercase()).as_deref() { Some("above" | "2") => Some(true), Some("below" | "1") => Some(false), _ => None },

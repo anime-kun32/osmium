@@ -1053,10 +1053,11 @@ impl Session {
             let n = j.notes();
             (session.t_start, session.t_end) = (n.first().map_or(0, |x| x.start) - j.preempt() - 1, n.iter().map(|x| x.end).max().unwrap_or(0) + 500);
             session.t = session.t_start;
-            // a later start: the song jumps there (stable seeks the audio), nothing runs before it
-            let t = (start > session.t_start).then_some(start);
+            // a later start: the song jumps there (stable seeks the audio), nothing runs before it (0 is the normal start, whose lead-in
+            // can begin before song time 0)
+            let t = (opts.start > 0 && start > session.t_start).then_some(start);
             session.mania = Some(Box::new(ManiaRun { j, t, k: 0, keys: 0, load_error }));
-        } else if start > session.t_start {
+        } else if opts.start > 0 && start > session.t_start {
             (session.t, session.r.hp_t) = (start, start);
             // no drain before it; the health bar's intro fill takes the jump in one step
             for d in [&mut session.drain, &mut session.r.drain] { d.retain_mut(|d| { d.0 = d.0.max(start); d.0 < d.1 }) }
@@ -1394,6 +1395,17 @@ mod tests {
         assert_eq!(f[5].t, 1533);
         assert_eq!(f[f.len() - 4..], [i(2000, 100.0, 100.0, 1), i(2000, 100.0, 100.0, 0), i(2100, 110.0, 100.0, 2), i(2100, 110.0, 100.0, 0)]);
         assert_eq!(judge(&bm, 0, &f).events.iter().filter(|e| e.code & H300 != 0).count(), 2);
+    }
+
+    #[test]
+    fn a_lead_in_press_is_not_a_click_on_an_early_first_circle() {
+        // first circle at 64 ms: its approach starts before song time 0, so the lead-in runs at negative times
+        let bm = crate::parse("[Difficulty]\nApproachRate:9\nOverallDifficulty:5\nCircleSize:4\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,64,1,0\n");
+        let mut s = Session::new(&bm, 0, Opts { window_height: 768, ..Opts::default() });
+        // a tap during the lead-in, then hovering over the circle without pressing
+        for (t, keys) in [(-1000, 0), (-990, 5), (-950, 0)] { s.push(Input { t, x: 256.0, y: 192.0, keys }) }
+        for t in (-940..400).step_by(10) { s.push(Input { t, x: 256.0, y: 192.0, keys: 0 }); if t >= s.t_start { s.advance_to(t + 1) } }
+        assert!(s.events().iter().all(|e| e.code <= 0), "{:?}", s.events());
     }
 
     #[test]

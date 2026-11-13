@@ -3597,7 +3597,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
 
     // render thread: always draws the latest snapshot it was handed
     // (results, song time, fail-animation ticks, bloom renderer on, layer alphas, game clock + wall ms)
-    let slot: Arc<Mutex<Option<(osm_beatmap::judge::Judged, i32, f32, bool, (f32, f32), (osm_render::skinned::GameClock, f64), Option<osm_render::flashlight::Flashlight>, Option<f32>, Option<(f32, bool)>)>>> = Arc::default();
+    let slot: Arc<Mutex<Option<(osm_beatmap::judge::Judged, i32, f32, bool, (f32, f32, f32), (osm_render::skinned::GameClock, f64), Option<osm_render::flashlight::Flashlight>, Option<f32>, Option<(f32, bool)>)>>> = Arc::default();
     let (tx, rx) = mpsc::channel::<osm_render::draw::Canvas>();
     // current window size, read by the render thread (resizing re-renders at the new size instead of stretching)
     let size = Arc::new((AtomicUsize::new(w), AtomicUsize::new(h)));
@@ -3850,7 +3850,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // 0 in replay mode: replays, Auto). `loaded_at`: wall ms the clock starts at
     let (mut started, mut loaded_at): (bool, Option<f64>) = (false, None);
     // Player layer alphas (playfield, scorebar), both 0 at load, and the wall ms they were last stepped at
-    let (mut layers, mut layers_t) = ((0.0f32, 0.0f32), now0);
+    let (mut layers, mut layers_t) = ((0.0f32, 0.0f32, 1.0f32), now0);
     // song time -> wall ms since the start (stable's game clock runs the smoke through pauses and at real speed under DT/HT)
     let mut gclock = osm_render::skinned::GameClock::default();
     // The previous track (song select's preview) keeps playing; its volume drops 0.02 per 60 Hz frame (to 0.4 until loaded) and the
@@ -3900,8 +3900,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // Easy's recovery in progress (display HP, wall ms of its last step, start of the knob's current 150 ms pulse) and the lives seen used
     let mut recovery: (Option<(f32, f64, f64)>, usize) = (None, 0);
     // stable's Player.Passed: 200 ms past the last object's end, not while Easy's recovery runs; sticky
-    // shortcut: on completion stable's HP bar fades out over 100 ms on its own (the rest of the HUD follows the playfield fade); here it goes with the HUD
-    let mut passed = false;
+    // and its wall ms: on completion the HP bar fades out over 100 ms on its own (the rest of the HUD follows the playfield fade)
+    let (mut passed, mut passed_at) = (false, f64::INFINITY);
     // the knob's scale in that pulse (1.2 -> 0.8, staying at 0.8 between pulses)
     let knob = |r: &Option<(f32, f64, f64)>, now: f64| r.map(|(_, _, p)| 1.2 - 0.4 * ((now - p) / 150.0).clamp(0.0, 1.0) as f32);
     let mut sched = osm_audio::Scheduler::new(&bm);
@@ -4250,7 +4250,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             ctx.poll_sleep(win);
             continue;
         }
-        if !passed && fail.is_none() && recovery.0.is_none() && t > session.t_end - 300 { passed = true }
+        if !passed && fail.is_none() && recovery.0.is_none() && t > session.t_end - 300 { (passed, passed_at) = (true, now) }
         // outro skip: once passed (200 ms after the last object's end) with more than 3 s of storyboard left, the button comes back (only
         // the Skip key without an intro skip button, whose sprite never got a layer)
         if fail.is_none() && !outro_skip.0 && t > session.t_end - 300 && sb.end - t > 3000 {
@@ -4540,7 +4540,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if loaded_at.is_some() && fail.is_none() {
             let dt = now - layers_t;
             let field = osm_render::skinned::step_layer(layers.0, osm_render::skinned::playfield_target(t, first, passed), dt);
-            layers = (field, if passed { field } else { osm_render::skinned::step_layer(layers.1, 1.0, dt) });
+            layers = (field, if passed { field } else { osm_render::skinned::step_layer(layers.1, 1.0, dt) }, 1.0 - ((now - passed_at) / 100.0).clamp(0.0, 1.0) as f32);
         }
         layers_t = now;
         {

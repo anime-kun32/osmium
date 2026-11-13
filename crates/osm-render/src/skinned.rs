@@ -1136,7 +1136,7 @@ impl Scene {
             let tc = if look < 40.0 { lerp([0.0; 3], [1.0, 0.0, 0.0], (40.0 - look) / 40.0) } else if look < 100.0 { lerp([1.0; 3], [0.0; 3], (100.0 - look) / 100.0) } else { [255; 3] };
             let tc = if *marker { (tc[0], tc[1], tc[2]) } else { (255, 255, 255) };
             let (bx, by, ky) = if *marker { (7.5, 7.8, 10.625) } else { (3.0, 10.0, 10.0) };
-            let (by, bar_a) = (by - 20.0 * bar_h, (1.0 - bar_h) * layer_a);
+            let (by, bar_a) = (by - 20.0 * bar_h, (1.0 - bar_h) * layer_a * self.layers.2);
             let tl = |cv: &mut Canvas, s: &Sp, x: f32, y: f32, tint: (u8, u8, u8)| blit(cv, s, x * ratio + s.img.w as f32 / s.scale as f32 * k / 2.0, y * ratio + s.img.h as f32 / s.scale as f32 * k / 2.0, ratio, 0.625, tint, bar_a);
             tl(&mut cv, bg, 0.0, -20.0 * bar_h, (255, 255, 255));
             // crop the colour bar to HP/200 of its width (integer texel width)
@@ -2151,7 +2151,7 @@ mod cinema_tests {
         // score / accuracy (top right) and combo (bottom left) at the start of the play
         let visible = |hud: f32| {
             let mut scene = Scene::new(&bm, 0x40);
-            scene.layers = (1.0, hud);
+            scene.layers = (1.0, hud, 1.0);
             scene.draw_skinned(0, 640, 480, &sp).cmds.iter().filter(|c| matches!(c, Cmd::Sprite { cx, cy, alpha, .. }
                 if *alpha > 0.0 && ((*cx > 440.0 && *cy < 60.0) || (*cx < 200.0 && *cy > 420.0)))).count()
         };

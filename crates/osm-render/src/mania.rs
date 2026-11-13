@@ -557,7 +557,7 @@ impl crate::Scene {
             if let Some(l) = &s.left { let (dw, _) = disp(l); quad(&mut cv, &v, &l.img, (st.left + 0.05 - dw / 1.6, 0.0, st.left + 0.05, 480.0), (0.0, 1.0), false, [1.0; 3], alpha, false) }
             if let Some(r) = &s.right { let (dw, _) = disp(r); quad(&mut cv, &v, &r.img, (st.left + st.width + 0.05, 0.0, st.left + st.width + 0.05 + dw / 1.6, 480.0), (0.0, 1.0), false, [1.0; 3], alpha, false) }
         }
-        if let Some(st) = lay.stages.last() { self.mania_hp_bar(&mut cv, s, st, t, ratio, alpha) }
+        if let Some(st) = lay.stages.last() { self.mania_hp_bar(&mut cv, s, st, t, ratio, alpha * self.layers.2) }
         // -- the stage: column backgrounds, column lines, the judgement line, stage lights (and keys if under the notes)
         for st in &lay.stages {
             for c in st.first..st.first + st.count {
