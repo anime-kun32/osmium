@@ -539,7 +539,18 @@ pub(crate) fn blit_rot(cv: &mut Canvas, sp: &Sp, cx: f32, cy: f32, unit: f32, mu
 pub(crate) fn sprite(cv: &mut Canvas, sp: &Sp, cx: f32, cy: f32, unit: f32, mult: f32, ang: f32, tint: (u8, u8, u8), alpha: f32, additive: bool) {
     if alpha <= 0.0 { return }
     let k = unit * mult / sp.scale as f32; // dest px per texel
-    cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx, cy, w: sp.img.w as f32 * k, h: sp.img.h as f32 * k, ang, uv: [0.0, 0.0, 1.0, 1.0], tint: [tint.0, tint.1, tint.2].map(|v| v as f32 / 255.0), alpha, additive });
+    let (tw, th) = drawn_texels(sp);
+    cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx, cy, w: tw as f32 * k, h: th as f32 * k, ang, uv: [0.0, 0.0, tw as f32 / sp.img.w as f32, th as f32 / sp.img.h as f32], tint: [tint.0, tint.1, tint.2].map(|v| v as f32 / 255.0), alpha, additive });
+}
+
+/// The texels of a sprite stable draws: its size in display units is whole (texels / scale, rounded down), so an `@2x` image's odd last
+/// column / row is left out (it still bleeds into the edge through the texture filter).
+pub(crate) fn drawn_texels(sp: &Sp) -> (u32, u32) { (sp.img.w / sp.scale * sp.scale, sp.img.h / sp.scale * sp.scale) }
+
+#[test]
+fn odd_2x_sprites_leave_out_their_last_row() {
+    let sp = |w, h, scale| Sp { img: Arc::new(Image { w, h, rgba: vec![] }), scale };
+    assert_eq!((drawn_texels(&sp(280, 45, 2)), drawn_texels(&sp(140, 23, 1))), ((280, 44), (140, 23)));
 }
 
 /// Slider tick animation: (alpha, scale) at `t` for a tick at `tick`.

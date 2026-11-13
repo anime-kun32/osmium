@@ -1257,7 +1257,8 @@ impl SongSelect {
     /// (right to left, built in the ctor).
     fn tab_rects(&self, vw: f32) -> Vec<(usize, [f32; 4])> {
         let Some(t) = &self.tex.tab else { return vec![] };
-        let (tw, th) = (t.img.w as f32 / t.scale as f32 * 0.625, t.img.h as f32 / t.scale as f32 * 0.625);
+        let (tw, th) = crate::skinned::drawn_texels(t);
+        let (tw, th) = (tw as f32 / t.scale as f32 * 0.625, th as f32 / t.scale as f32 * 0.625);
         (0..if vw > 720.0 { 5 } else { 4 }).map(|i| { let x = vw - 55.0 - 74.0 * i as f32 - 70.0 * 0.625; (i, [x, 41.0 - 7.5, x + tw, 41.0 - 7.5 + th]) }).collect()
     }
 
@@ -2091,7 +2092,11 @@ impl SongSelect {
             let (x, y) = ((vw - 55.0 - 74.0 * i as f32) * r, 41.0 * r);
             let rgb = if cur { [0.0; 3] } else { [1.0; 3] };
             // a shadowed bitmap's own colour is already white over the black shadow, so only the selected (unshadowed) one is tinted
-            cv.cmds.push(Cmd::Sprite { img, cx: (x - iw / 2.0).round() + iw / 2.0, cy: (y - ih / 2.0).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: rgb, alpha: 1.0, additive: false });
+            // stable's label bitmap is its 65.6 × 9.6 box in whole px, centred on the tab position, the text at its top and centred in the
+            // box's exact width (this image has ~1.5 px more on its right than on its left)
+            let (bw, bh) = (65.6 * r, 9.6 * r);
+            let (left, top) = (x - bw.floor() / 2.0 + bw / 2.0 - (iw - 1.5) / 2.0, y - bh.floor() / 2.0);
+            cv.cmds.push(Cmd::Sprite { img, cx: left.round() + iw / 2.0, cy: top.round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: rgb, alpha: 1.0, additive: false });
         }
     }
 
@@ -2724,8 +2729,9 @@ fn lerp_c(a: [f32; 3], b: [f32; 3], f: f32) -> [f32; 3] { std::array::from_fn(|i
 fn put(cv: &mut Canvas, sp: &Sp, x: f32, y: f32, (ax, ay): (f32, f32), scale: f32, rgb: [f32; 3], alpha: f32, r: f32) {
     if alpha <= 0.0 { return }
     let k = 0.625 * scale / sp.scale as f32 * r;
-    let (w, h) = (sp.img.w as f32 * k, sp.img.h as f32 * k);
-    cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: x * r - w * ax + w / 2.0, cy: y * r - h * ay + h / 2.0, w, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: rgb.map(|v| v / 255.0), alpha, additive: false });
+    let (tw, th) = crate::skinned::drawn_texels(sp);
+    let (w, h) = (tw as f32 * k, th as f32 * k);
+    cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: x * r - w * ax + w / 2.0, cy: y * r - h * ay + h / 2.0, w, h, ang: 0.0, uv: [0.0, 0.0, tw as f32 / sp.img.w as f32, th as f32 / sp.img.h as f32], tint: rgb.map(|v| v / 255.0), alpha, additive: false });
 }
 
 /// `put` blended additively (pSprite: the sprite manager switches to blend mode 2).
