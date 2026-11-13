@@ -3900,7 +3900,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // Easy's recovery in progress (display HP, wall ms of its last step, start of the knob's current 150 ms pulse) and the lives seen used
     let mut recovery: (Option<(f32, f64, f64)>, usize) = (None, 0);
     // stable's Player.Passed: 200 ms past the last object's end, not while Easy's recovery runs; sticky
-    // shortcut: stable's completion also fades the ruleset HUD (score, combo, HP bar) out over 700 ms; not done yet, needs the HUD split by layer
+    // shortcut: on completion stable's HP bar fades out over 100 ms on its own (the rest of the HUD follows the playfield fade); here it goes with the HUD
     let mut passed = false;
     // the knob's scale in that pulse (1.2 -> 0.8, staying at 0.8 between pulses)
     let knob = |r: &Option<(f32, f64, f64)>, now: f64| r.map(|(_, _, p)| 1.2 - 0.4 * ((now - p) / 150.0).clamp(0.0, 1.0) as f32);
@@ -4535,10 +4535,12 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // a new frame as soon as the render thread took the last one (uncapped like stable's "Unlimited" limiter; a snapshot + draw list is ~0.2 ms).
         // Also after the end: the screen fade only advances in `present`, so stopping here froze the fade-out to the ranking screen.
         // Player layer fades, real time from the load (Player skips its update until then): the scorebar toward ShowInterface (always on
-        // here), the playfield toward `playfield_target`. Held after a fail (the fail animation drives the playfield, `fail_fx`) and while paused.
+        // here), the playfield toward `playfield_target`; once passed the HUD (score, combo, HP bar) takes the playfield's alpha, so it
+        // fades out with it. Held after a fail (the fail animation drives the playfield, `fail_fx`) and while paused.
         if loaded_at.is_some() && fail.is_none() {
             let dt = now - layers_t;
-            layers = (osm_render::skinned::step_layer(layers.0, osm_render::skinned::playfield_target(t, first, passed), dt), osm_render::skinned::step_layer(layers.1, 1.0, dt));
+            let field = osm_render::skinned::step_layer(layers.0, osm_render::skinned::playfield_target(t, first, passed), dt);
+            layers = (field, if passed { field } else { osm_render::skinned::step_layer(layers.1, 1.0, dt) });
         }
         layers_t = now;
         {
