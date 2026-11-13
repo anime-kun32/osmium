@@ -143,7 +143,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     submitted: RefCell<Vec<(String, u8)>>,
     /// the chat and the osu!Bancho users panel (F8 / F9); the user a profile dialog is about; the menu is idle
     chat: RefCell<osm_render::chat::Chat>, profile_user: std::cell::Cell<i32>, menu_idle: std::cell::Cell<bool>, last_input: std::cell::Cell<f64>,
-    /// for the chat's bottom buttons in Play: (the intro skip window or the outro skip is on, waiting for the resume click)
+    /// for the chat's bottom buttons in Play: (the intro skip window or the outro skip is on, the music is paused (the pause menu or
+    /// Easy's recovery) and no resume click is awaited)
     chat_play: std::cell::Cell<(bool, bool)>,
     /// a leaderboard replay to watch next: its inputs, mods and seed
     watch_replay: RefCell<Option<(Vec<Input>, i32, i32, String, i32)>>, /// the watched replay's player (the next play's marquee and status)
@@ -654,9 +655,8 @@ impl Ctx<'_> {
             page_repeat: if blocked { (0, 0) } else { (win.key_repeats(Key::PageUp), win.key_repeats(Key::PageDown)) } };
         let screen = match self.screen.get() {
             Screen::Menu => CS::Menu { idle: self.menu_idle.get() },
-            // waiting for the resume click counts as not paused (stable's `Unpausing`)
-            Screen::Play => { let (_, watching) = self.ripple_play.get(); let (skippable, unpausing) = self.chat_play.get();
-                CS::Play { playing: self.playing.get(), paused: self.paused.get() && !unpausing, skippable, watching, cinema: self.mods.get() & osm_render::modselect::CINEMA != 0 } }
+            Screen::Play => { let (_, watching) = self.ripple_play.get(); let (skippable, paused) = self.chat_play.get();
+                CS::Play { playing: self.playing.get(), paused, skippable, watching, cinema: self.mods.get() & osm_render::modselect::CINEMA != 0 } }
             Screen::Rank => CS::Rank, Screen::Direct => CS::Direct, Screen::Import => CS::Import, _ => CS::Other,
         };
         let (me, me_id) = osm_render::bancho::ME.read().unwrap().as_ref().map_or((String::new(), 0), |m| (m.name.clone(), m.id));
@@ -4074,7 +4074,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let (span_from, span_to) = session.active_span();
         ctx.playing.set(started && (span_from..=span_to).contains(&t) && fail.is_none() && (paused_at.is_none() || !pause.menu()) && !done && t <= session.t_end - 300
             && !bm.breaks.iter().any(|b| (b.0..=b.1).contains(&t)) && !(replaying || generated));
-        ctx.chat_play.set((skip_boundary > 0 && t < skip_boundary || outro_skip.0, paused_at.is_some() && pause.active() && !pause.menu()));
+        let unpausing = paused_at.is_some() && pause.active() && !pause.menu();
+        ctx.chat_play.set((skip_boundary > 0 && t < skip_boundary || outro_skip.0, (paused_at.is_some() || recovery.0.is_some()) && !unpausing));
         // cfg Shaders (the bloom renderer), off while paused
         let bloom = paused_at.is_none() && ctx.opts.borrow().cfg.bool("Shaders", false);
         let (nw, nh) = win.get_size();
@@ -4129,8 +4130,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         ctx.ripple_play.set((!active && idle.0 > 1000.0 && paused_at.is_none() && visual.as_ref().is_none_or(|v| v.hidden()) && !ctx.dialogs.borrow().open(), replaying || generated));
         // The Pause binding or Esc
         let (left, right, smoke, pause_key) = { let b = &ctx.opts.borrow().binds; (b.key(OSM_LEFT), b.key(OSM_RIGHT), b.key(OSM_SMOKE), b.key(PAUSE)) };
-        // (not while the chat has the keyboard: there Esc only closes it)
-        let esc = !ctx.opts_took.get() && (win.is_key_pressed(Key::Escape) || win.is_xna_pressed(pause_key))
+        // (not while the chat has the keyboard: there Esc only closes it; F-keys still get through, so an F-key Pause binding works)
+        let f_key = pause_key.strip_prefix('F').is_some_and(|n| n.parse::<u32>().is_ok());
+        let esc = !ctx.opts_took.get() && win.is_key_pressed(Key::Escape) || (!ctx.opts_took.get() || f_key) && win.is_xna_pressed(pause_key)
             // middle click: only a pause request, not in replays, with MouseDisableWheel off (and mouse buttons enabled)
             || win.is_mouse_pressed(MouseButton::Middle) && !taken.mouse && started && !done && auto.is_none() && !pause.active()
                 && { let c = &ctx.opts.borrow().cfg; !c.bool("MouseDisableWheel", false) && !c.bool("MouseDisableButtons", false) };
