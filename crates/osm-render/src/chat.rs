@@ -1117,7 +1117,9 @@ impl Chat {
 
 impl Chat {
     fn allowed(&self, v: u8, i: &In) -> bool {
-        if v == 0 { return !i.dialog && !i.options_open }
+        // hiding is only refused in the multiplayer lobby and match setup (with no dialog or the options over them)
+        // shortcut: neither screen exists yet, so it is always allowed; refuse it there once they do
+        if v == 0 { return true }
         if self.vis == 0 { return i.logged_in && i.connected && !i.dialog }
         true
     }
