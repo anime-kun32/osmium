@@ -304,6 +304,21 @@ impl Ranking {
             pan: None, bar: (false, f64::MIN, 0.0), bar_hov: false, mouse_in: false, check_press: None, check_release: false }
     }
 
+    /// The skin changed: its sprites (and the layout its style decides), keeping the screen's state. The same screen built again
+    /// for the same moment gives them.
+    pub fn reskin(&mut self, skin: &SkinLookup, res: &[&Resources]) {
+        let loc = HashMap::new();
+        let f = Self::new(self.s.clone(), skin, res, self.t0 - 300.0, self.dialog.is_none(), self.replay.is_some(), None, 0.0, DialogText { local_rank: -1, name: "", loc: &loc, online: None });
+        (self.panel, self.graph, self.title_sp, self.overlay, self.grade, self.retry, self.mods, self.glyphs, self.items, self.back) =
+            (f.panel, f.graph, f.title_sp, f.overlay, f.grade, f.retry, f.mods, f.glyphs, f.items, f.back);
+        if self.replay.is_some() { self.replay = f.replay }
+        // a watched replay has no dialog; Relax / Autopilot neither, and `f` (not a replay view then) has none for the same reason
+        if let (Some(d), Some(n)) = (self.dialog.as_mut(), f.dialog) {
+            (d.left, d.mid, d.right, d.star, d.check, d.caps) = (n.left, n.mid, n.right, n.star, n.check, n.caps);
+            if let Some(o) = &mut d.net { o.reskin(skin, res) }
+        }
+    }
+
     /// Within 5 s of T0 the first call jumps every animation to its end and returns false.
     fn try_skip(&mut self, now: f64) -> bool {
         if now - self.t0 < 5000.0 && !self.skipped { self.skipped = true; self.digits_t0 = now - 7000.0; return false }
@@ -788,6 +803,25 @@ mod tests {
     use super::*;
 
     fn score(n300: i32, n100: i32, n50: i32, miss: i32, mods: i32) -> Score { Score { n300, n100, n50, miss, mods, ..Default::default() } }
+
+    #[test]
+    fn reskin_swaps_the_sprites_and_keeps_the_timing() {
+        let res = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        if b.is_empty() { return eprintln!("skip: no assets") }
+        let dir = std::env::temp_dir().join(format!("osm-skin-ranking-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ranking-panel.png"), crate::screenshot::encode(&[255, 0, 0, 0, 255, 0], 2, 1, false).unwrap()).unwrap();
+        let loc = HashMap::new();
+        let mut r = Ranking::new(score(100, 0, 0, 0, 0), &SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true }, &b, 1000.0, false, true, None, 0.5,
+            DialogText { local_rank: 1, name: "me", loc: &loc, online: None });
+        let times: Vec<f64> = r.items.iter().map(|i| i.at).collect();
+        r.reskin(&SkinLookup { beatmap_dir: None, skin_dir: Some(dir.clone()), builtin: &b, hires: true }, &b);
+        assert_eq!(r.panel.as_ref().map(|p| p.img.w), Some(2), "the skin's panel");
+        assert_eq!(r.items.iter().map(|i| i.at).collect::<Vec<_>>(), times);
+        assert!(r.dialog.as_ref().is_some_and(|d| d.name == "me"), "the dialog's state stays");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn grades_follow_stable() {

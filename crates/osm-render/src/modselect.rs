@@ -490,6 +490,25 @@ mod tests {
     }
 
     #[test]
+    fn reskin_swaps_the_slot_icons_and_keeps_the_selection() {
+        let res = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        if b.is_empty() { return eprintln!("skip: no assets") }
+        let dir = std::env::temp_dir().join(format!("osm-skin-mods-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("selection-mod-hardrock.png"), crate::screenshot::encode(&[255, 0, 0, 0, 255, 0], 2, 1, false).unwrap()).unwrap();
+        let mut s = ModSelect::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true }, &b);
+        let hr = |s: &ModSelect| s.slots.iter().flat_map(|x| &x.icons).find(|i| i.m == HR).and_then(|i| i.sp.as_ref().map(|p| p.img.w));
+        let slot = s.slots.iter().position(|x| x.icons.iter().any(|i| i.m == HR)).unwrap();
+        s.slots[slot].set(0.0, HR);
+        assert_ne!(hr(&s), Some(2));
+        s.reskin(&SkinLookup { beatmap_dir: None, skin_dir: Some(dir.clone()), builtin: &b, hires: true });
+        assert_eq!(hr(&s), Some(2), "the skin's icon");
+        assert_eq!(s.slots[slot].state, HR, "still selected");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn rules() {
         assert_eq!(normalize(HR | EZ, EZ), EZ);
         assert_eq!(normalize(HR | EZ, HR), HR);

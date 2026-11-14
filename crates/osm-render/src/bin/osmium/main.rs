@@ -2665,6 +2665,7 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
         }
         if act == Action::Back && !leaving { leaving = true; ctx.fade_out(false) }
         if leaving && ctx.faded() { break }
+        if ctx.reskin() { d.reskin(&ctx.skin(), ctx.builtin) }
         ctx.present(win, d.draw(now, (w, h), &ctx.sprites()));
         ctx.limit(win);
     }
@@ -2717,6 +2718,7 @@ fn run_offset_wizard(win: &mut Window, ctx: &Ctx, track: &menu::Track, engine: &
         if out.back && !leaving { leaving = true; ctx.fade_out(false) }
         if leaving && ctx.faded() { break }
         ctx.music_level(engine.as_ref());
+        if ctx.reskin() { wz.reskin(&ctx.skin(), ctx.builtin) }
         let cv = wz.draw(now, (w, h), &ctx.sprites());
         ctx.present(win, cv);
         ctx.limit(win);
@@ -5119,6 +5121,7 @@ fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, mut rk
         }
         if ctx.faded() { break leaving.unwrap_or(Action::Back) }
         ctx.music_level(music);
+        if ctx.reskin() { rk.reskin(&ctx.skin(), ctx.builtin) }
         let mut cv = rk.draw(now, (w, h));
         // a medal dialog (a pDialog): with Shaders, the bloom renderer's extra pass at 0.004 and the backdrop's alpha
         if let Some(a) = rk.medal_bloom(now).filter(|_| ctx.opts.borrow().cfg.bool("Shaders", false)) { cv.cmds.push(osm_render::draw::Cmd::Bloom { mag: 0.004, alpha: a, redtint: 0.0, additive: false }) }

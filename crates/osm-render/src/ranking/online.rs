@@ -137,6 +137,13 @@ pub(super) struct Online {
 }
 
 impl Online {
+    /// The skin changed: its sprites, keeping the state.
+    pub(super) fn reskin(&mut self, skin: &SkinLookup, res: &[&Resources]) {
+        let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        self.mode_icon = get(["mode-osu", "mode-taiko", "mode-fruits", "mode-mania"][self.setup.mode.min(3) as usize]);
+        if let Some(p) = &mut self.panel { *p = crate::menu::UserPanel::new(skin, res, p.pos) }
+        (self.medals.disc, self.medals.spin, self.medals.masked, self.medals.particle) = (get("medal-disc"), get("medal-disc-spin"), get("medal-disc-spin-masked"), get("particle300"));
+    }
     pub(super) fn new(setup: OnlineSetup, skin: &SkinLookup, res: &[&Resources], panel_pos: (f32, f32)) -> Self {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let icon = get(["mode-osu", "mode-taiko", "mode-fruits", "mode-mania"][setup.mode.min(3) as usize]);

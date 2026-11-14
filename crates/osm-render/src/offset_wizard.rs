@@ -41,6 +41,11 @@ pub struct OffsetWizard {
 }
 
 impl OffsetWizard {
+    /// The skin changed: its sprites, keeping the screen's state.
+    pub fn reskin(&mut self, skin: &SkinLookup, res: &[&Resources]) {
+        self.back = BackButton::new(skin, res, true);
+        self.tick = skin.find("options-offset-tick").map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+    }
     pub fn new(skin: &SkinLookup, res: &[&Resources], l: impl Fn(&str) -> String + 'static, bg: Option<(Arc<Image>, f32)>) -> Self {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });

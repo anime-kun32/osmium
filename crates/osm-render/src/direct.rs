@@ -151,6 +151,8 @@ pub struct Direct {
 }
 
 impl Direct {
+    /// The skin changed: its sprites, keeping the screen's state.
+    pub fn reskin(&mut self, skin: &SkinLookup, res: &[&Resources]) { self.caps = button_caps(skin); self.back = BackButton::new(skin, res, true) }
     /// `l`: the localised string for a key; `bg`: the menu background and its current darkness (eased from there).
     pub fn new(skin: &SkinLookup, res: &[&Resources], l: impl Fn(&str) -> String, bg: Option<(Arc<Image>, f32)>, now: f64) -> Self {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
