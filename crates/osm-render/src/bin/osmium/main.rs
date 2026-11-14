@@ -374,7 +374,6 @@ impl Ctx<'_> {
 
     /// Options > Skin / "Use skin's sound samples" changed (reloads the skin in place): reload the gameplay sprites, the
     /// cursor and the UI sounds. True when the skin itself changed, so the screen reloads its own sprites too.
-    /// shortcut: the overlays (volume, notifications, dialogs, key bindings, mod selection, options back button) keep the startup skin until a restart.
     /// `reskin` without the stall: the skin's sprites, and the screen's own through `screen`, load on another thread; the answer comes
     /// some frames later (Some: the skin changed, with what `screen` made). The game keeps drawing the old skin meanwhile.
     fn reskin_bg<T: Send + 'static>(&self, screen: impl FnOnce(&SkinLookup) -> T + Send + 'static) -> Option<T> {
@@ -390,7 +389,7 @@ impl Ctx<'_> {
                 *self.skin_dir.borrow_mut() = dir;
                 self.hires_applied.set(hires);
                 if let Some(sp) = sprites { *self.sprites.borrow_mut() = Arc::new(sp) }
-                self.opts.borrow_mut().reskin(&self.skin());
+                self.reskin_overlays();
                 // made for another screen (it changed meanwhile): this screen's, now
                 return Some(match made.downcast::<T>() { Ok(t) => *t, Err(_) => screen(&self.skin()) });
             }
@@ -405,6 +404,19 @@ impl Ctx<'_> {
         None
     }
 
+    /// The session-long overlays take the new skin's sprites too, keeping their state. (Key bindings, mania layout, downloads, FPS
+    /// and the online overlay only use built-in art.)
+    fn reskin_overlays(&self) {
+        let skin = self.skin();
+        self.opts.borrow_mut().reskin(&skin);
+        self.vol.borrow_mut().reskin(&skin);
+        self.notes.borrow_mut().reskin(&skin);
+        self.dialogs.borrow_mut().reskin(&skin);
+        self.collections.borrow_mut().reskin(&skin);
+        self.mod_select.borrow_mut().reskin(&skin);
+        self.chat.borrow_mut().reskin(&skin);
+    }
+
     fn reskin(&self) -> bool {
         let (dir, samples) = { let o = self.opts.borrow(); (skin_dir(self.inst, &o.cfg), o.cfg.bool("SkinSamples", true)) };
         let sample_dir = dir.clone().filter(|_| samples);
@@ -413,7 +425,7 @@ impl Ctx<'_> {
         *self.skin_dir.borrow_mut() = dir;
         self.hires_applied.set(self.hires.get());
         if let Some(sp) = osm_render::skinned::Sprites::load(&self.skin()) { *self.sprites.borrow_mut() = Arc::new(sp) }
-        self.opts.borrow_mut().reskin(&self.skin());
+        self.reskin_overlays();
         true
     }
 

@@ -98,6 +98,8 @@ pub struct CollectionDialog {
 enum Press { Opt(usize), Title(usize), Name }
 
 impl CollectionDialog {
+    /// The skin changed: its button sprites, keeping the state.
+    pub fn reskin(&mut self, skin: &SkinLookup) { self.caps = button_caps(skin) }
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         Self { texts: Texts::new(res), caps: button_caps(skin), loc: Default::default(), at: 0.0, closed: None, open: false, prev: None, collections: vec![], library: HashSet::new(),
             target: Target::default(), rows: vec![], name: String::new(), focus: None, focus_at: 0.0, edit: TextEdit::default(), current: None, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },

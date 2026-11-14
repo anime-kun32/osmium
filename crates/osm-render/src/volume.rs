@@ -138,9 +138,14 @@ const EFF: usize = 0;
 const MAS: usize = 1;
 
 impl Volume {
-    pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
+    fn sprites(skin: &SkinLookup) -> Option<VolSprites> {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
-        let sp = (|| Some(VolSprites { bg: get("volume-circle-bg")?, max: get("volume-circle-bg-max")?, grad: get("volume-background-gradient")? }))();
+        Some(VolSprites { bg: get("volume-circle-bg")?, max: get("volume-circle-bg-max")?, grad: get("volume-background-gradient")? })
+    }
+    /// The skin changed: its sprites, keeping the state.
+    pub fn reskin(&mut self, skin: &SkinLookup) { self.sp = Self::sprites(skin) }
+    pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
+        let sp = Self::sprites(skin);
         let font = res.iter().find_map(|r| r.bytes("Aller")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         Self { knobs: [Knob::new(EFFECT, "effect", (115.0, 75.0), (0.0, 0.0), 0.5, false), Knob::new(MASTER, "master", (57.0, 57.0), (5.0, 20.0), 1.0, true), Knob::new(MUSIC, "music", (87.5, 110.0), (0.0, 0.0), 0.5, false)],
             cur: MAS, rep: 0, wheel_acc: 0.0, drag: None, hover: None, prev_left: false, last_t: 0.0, last_tick: f64::MIN, sp, font, text: HashMap::new(), rings: Default::default(), wheel_disabled: false }

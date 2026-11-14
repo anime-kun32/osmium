@@ -206,12 +206,21 @@ pub struct ModSelect {
 }
 
 impl ModSelect {
-    pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
+    fn sprites(skin: &SkinLookup) -> (Vec<(i32, Option<Sp>)>, Option<Sp>, Option<(Sp, Sp, Sp)>) {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
-        let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
-        let icons: Vec<(i32, Option<Sp>)> = SLOTS.iter().chain(SLOTS_MANIA.iter()).flat_map(|s| s.2.iter().copied())
+        let icons = SLOTS.iter().chain(SLOTS_MANIA.iter()).flat_map(|s| s.2.iter().copied())
             .map(|m| (m, crate::ranking::MODS.iter().find(|x| x.0 == m).and_then(|x| get(&format!("selection-mod-{}", x.1))))).collect();
-        let mut s = Self { open: None, closed: None, slots: vec![], lighting: get("lighting"), caps: button_caps(skin), mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
+        (icons, get("lighting"), button_caps(skin))
+    }
+    /// The skin changed: its sprites, keeping the selection and the animations.
+    pub fn reskin(&mut self, skin: &SkinLookup) {
+        (self.icons, self.lighting, self.caps) = Self::sprites(skin);
+        for i in self.slots.iter_mut().flat_map(|s| &mut s.icons) { i.sp = self.icons.iter().find(|x| x.0 == i.m).and_then(|x| x.1.clone()) }
+    }
+    pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
+        let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
+        let (icons, lighting, caps) = Self::sprites(skin);
+        let mut s = Self { open: None, closed: None, slots: vec![], lighting, caps, mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
             hover_slot: None, prev_buttons: 0, pressed: None, regular: font("Aller"), light: font("Aller_Lt"), text: HashMap::new(), title: String::new(), title_img: None,
             mode: -1, mania_map: None, icons };
         s.set_mode(0);

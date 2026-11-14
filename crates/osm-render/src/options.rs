@@ -636,8 +636,7 @@ impl Options {
     pub fn new(inst: &Path, skin: &SkinLookup, res: &[&Resources]) -> Self {
         let cfg = Cfg::load(inst);
         let english = osm_assets::loc::english();
-        let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
-        let tex = (|| Some(Tex { full: get("circle-full")?, empty: get("circle-empty")?, b_left: get("button-left")?, b_mid: get("button-middle")?, b_right: get("button-right")?, spinner: get("beatmapimport-spinner") }))();
+        let tex = Self::tex_of(skin);
         let fonts = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
             .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
         let mut o = Self { items: vec![], binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc: HashMap::new(), tex, preview: Preview::new(skin), fonts, text: HashMap::new(), title: Default::default(), open: false, first: true, jump_skin: false, login_only: false, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
@@ -783,7 +782,11 @@ impl Options {
     pub fn show_skin_section(&mut self, now: f64) { self.set_open(true, now); self.jump_skin = true }
 
     /// The skin changed (stable's skin-changed event): the preview shows the new skin's sprites.
-    pub fn reskin(&mut self, skin: &SkinLookup) { self.preview.load(skin); self.preview.show(self.last_t) }
+    pub fn reskin(&mut self, skin: &SkinLookup) { self.tex = Self::tex_of(skin); self.preview.load(skin); self.preview.show(self.last_t) }
+    fn tex_of(skin: &SkinLookup) -> Option<Tex> {
+        let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        Some(Tex { full: get("circle-full")?, empty: get("circle-empty")?, b_left: get("button-left")?, b_mid: get("button-middle")?, b_right: get("button-right")?, spinner: get("beatmapimport-spinner") })
+    }
     /// The button clicked since the last call, by its label key lowercased (e.g. `options_input_keybindings`).
     pub fn take_clicked(&mut self) -> Option<String> { self.clicked.take() }
 

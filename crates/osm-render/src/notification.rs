@@ -64,6 +64,8 @@ impl Box_ {
 }
 
 impl Notifications {
+    /// The skin changed: its box texture, keeping the messages.
+    pub fn reskin(&mut self, skin: &SkinLookup) { self.tex = skin.find("notification").map(|f| Sp { img: Arc::new(f.img), scale: f.scale }) }
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         let font = res.iter().find_map(|r| r.bytes("Aller_Bd")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         let tex = skin.find("notification").map(|f| Sp { img: Arc::new(f.img), scale: f.scale });

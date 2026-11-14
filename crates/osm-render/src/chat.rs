@@ -286,6 +286,12 @@ pub struct Chat {
 struct ChannelList { at: f64, search: String, edit: TextEdit, hov: Option<String>, scroll: Scroll, close_hov: (bool, f64), closing: Option<f64> }
 
 impl Chat {
+    /// The skin changed: its button sprites and emoji.
+    pub fn reskin(&mut self, skin: &SkinLookup) {
+        self.tex.caps = crate::dialog::button_caps(skin);
+        (self.skin_emoji.skin_dir, self.skin_emoji.hires) = (skin.skin_dir.clone(), skin.hires);
+        self.emoji.clear();
+    }
     pub fn new(skin: &SkinLookup, res: &'static [&'static Resources], l: HashMap<String, String>, cfg: &Cfg, inst: &std::path::Path) -> Self {
         let get = |n: &str| skin.find_in(n, osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let tex = Tex { tab: get("selection-tab"), tab_close: get("selection-tab-close"), tab_add: get("selection-tab-add"), show: get("overlay-show"), hide: get("overlay-hide"),

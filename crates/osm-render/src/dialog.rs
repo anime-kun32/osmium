@@ -122,6 +122,8 @@ impl Shown {
 }
 
 impl Dialogs {
+    /// The skin changed: its button sprites, keeping the dialogs.
+    pub fn reskin(&mut self, skin: &SkinLookup) { self.caps = button_caps(skin) }
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         Self { queue: VecDeque::new(), cur: None, fading: vec![], caps: button_caps(skin), light: font("Aller_Lt"), regular: font("Aller") }
