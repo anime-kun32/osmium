@@ -6,7 +6,7 @@ fn main() {
     let (w, h): (usize, usize) = (a[0].parse().unwrap(), a[1].parse().unwrap());
     let res: Vec<Resources> = osm_assets::builtin();
     let b: Vec<&Resources> = res.iter().collect();
-    let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: h >= 800 };
+    let skin = SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &b, hires: h >= 800 };
     let sprites = Sprites::load(&skin).unwrap();
     let saved = (0..9).map(|i| Saved { name: ["peppy", "Cookiezi", "WubWoofWolf", "a very long player name indeed", "Rafis", "Vaxei", "mrekk", "Angelsim", "Whitecat"][i].into(), score: 9_000_000 - i as i32 * 700_000, max_combo: 900 - i as i32 * 60 }).collect();
     let mut sb = Scoreboard::new(&skin, &b, "Guest", saved, (0.0, 205.0), true, Some("Press Tab to toggle the scoreboard.".into()), 0.0, h as f32).unwrap();

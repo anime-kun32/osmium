@@ -8,7 +8,7 @@ fn main() {
     let (w, h): (usize, usize) = (a[1].parse().unwrap(), a[2].parse().unwrap());
     let res: Vec<Resources> = osm_assets::builtin();
     let b: Vec<&Resources> = res.iter().collect();
-    let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+    let skin = SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &b, hires: true };
     let o = Options::new(inst, &skin, &b);
     let mut ms = ModSelect::new(&skin, &b);
     let mut mods = a.get(4).and_then(|m| m.parse().ok()).unwrap_or(HD | HR | DT);

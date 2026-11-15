@@ -7,7 +7,7 @@ fn main() {
     let (w, h): (usize, usize) = (a[1].parse().unwrap(), a[2].parse().unwrap());
     let res: Vec<Resources> = osm_assets::builtin();
     let b: Vec<&Resources> = res.iter().collect();
-    let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+    let skin = SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &b, hires: true };
     let mut p = Pause::new(&skin);
     let retry = (w as f32 / 2.0, h as f32 / 2.0 + 10.0 * h as f32 / 480.0);
     p.pause(0.0, (w as f32 * 0.3, h as f32 * 0.6), (w, h));

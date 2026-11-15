@@ -7,7 +7,7 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let res: Vec<Resources> = osm_assets::builtin();
     let b: Vec<&Resources> = res.iter().collect();
-    let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+    let skin = SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &b, hires: true };
     let sprites = osm_render::skinned::Sprites::load(&skin).unwrap();
     let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(&a[1]).unwrap()));
     let (t, ticks): (i32, f32) = (a[2].parse().unwrap(), a[3].parse().unwrap());

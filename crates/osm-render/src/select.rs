@@ -1253,8 +1253,9 @@ impl SongSelect {
     /// Bottom buttons (virtual rect, BottomLeft at (x, 480)): mode, mods, random, options (widescreen x 140).
     fn button_rects(&self, vw: f32) -> Vec<[f32; 4]> {
         let mut x = if vw > 640.0 { 140.0 } else { 120.0 };
-        self.tex.buttons.iter().enumerate().map(|(i, (b, _))| {
-            let (w, h) = (b.img.w as f32 / b.scale as f32 * 0.625, b.img.h as f32 / b.scale as f32 * 0.625);
+        self.tex.buttons.iter().enumerate().map(|(i, (_, over))| {
+            // the `-over` sprite is the one that takes input: a skin's base sprite may be far bigger (art for the whole screen)
+            let (w, h) = over.as_ref().map_or((0.0, 0.0), |o| (o.img.w as f32 / o.scale as f32 * 0.625, o.img.h as f32 / o.scale as f32 * 0.625));
             let r = [x, 480.0 - h, x + w, 480.0];
             x += if i == 0 { 57.6 } else { 48.0 };
             r
@@ -3155,6 +3156,26 @@ mod tests {
         let (ys, range) = SongSelect::row_ys(&rows, None);
         assert_eq!(ys, vec![200.0, 258.0, 316.0, 374.0, 432.0]);
         assert_eq!(range, 232.0);
+    }
+
+    #[test]
+    fn oversized_button_art_takes_no_input() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        // a skin whose `selection-mode` is art for the whole screen: only the `-over` sprite's area is the button
+        let dir = std::env::temp_dir().join(format!("osm-bigmode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("selection-mode.png"), crate::screenshot::encode(&vec![0; 1142 * 800 * 3], 1142, 800, false).unwrap()).unwrap();
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: Some(dir.clone()), builtin: &b, hires: false };
+        let mut s = SongSelect::new(scan(&inst, "Title"), &skin, &b, 0).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let r = s.button_rects(1280.0 / 1.5)[0];
+        assert!(r[2] - r[0] < 100.0 && r[3] - r[1] < 100.0, "{r:?}");
+        let mut t = 0.0;
+        for btn in [0, 0, 1, 0, 0] { t += 16.0; s.update(t, (600.0, 300.0), btn, 0.0, &[], (1280, 720), false); }
+        assert!(!s.picker.open && !s.hover_btn[0].0);
     }
 
     #[test]

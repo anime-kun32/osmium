@@ -8,7 +8,7 @@ fn main() {
     let (w, h): (usize, usize) = (a[1].parse().unwrap(), a[2].parse().unwrap());
     let res: Vec<Resources> = osm_assets::builtin();
     let b: Vec<&Resources> = res.iter().collect();
-    let skin = osm_assets::SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+    let skin = osm_assets::SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &b, hires: true };
     let sprites = osm_render::skinned::Sprites::load(&skin).unwrap();
     let mut s = SongSelect::new(scan(&inst, "Title"), &skin, &b, 0).unwrap();
     s.enter(0.0, None, false);

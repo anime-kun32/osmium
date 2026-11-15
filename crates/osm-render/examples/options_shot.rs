@@ -8,7 +8,7 @@ fn main() {
     let (w, h): (usize, usize) = (a[1].parse().unwrap(), a[2].parse().unwrap());
     let res: Vec<Resources> = osm_assets::builtin();
     let b: Vec<&Resources> = res.iter().collect();
-    let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+    let skin = SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &b, hires: true };
     let mut o = Options::new(inst, &skin, &b);
     o.cfg.set("Language", a.get(4).cloned().unwrap_or("en".into()));
     let i = In { mouse: (-1e4, -1e4), left: false, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false };

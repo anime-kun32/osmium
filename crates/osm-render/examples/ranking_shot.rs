@@ -9,7 +9,7 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let res: Vec<Resources> = osm_assets::builtin();
     let b: Vec<&Resources> = res.iter().collect();
-    let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+    let skin = SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &b, hires: true };
     let path = std::path::Path::new(&a[1]);
     let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(path).unwrap()));
     let (t, w, h): (f64, usize, usize) = (a[2].parse().unwrap(), a.get(4).map_or(1280, |v| v.parse().unwrap()), a.get(5).map_or(720, |v| v.parse().unwrap()));

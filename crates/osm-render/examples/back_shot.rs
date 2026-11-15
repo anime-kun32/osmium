@@ -5,7 +5,7 @@ fn main() {
     let h: usize = a[1].parse().unwrap();
     let res: Vec<Resources> = osm_assets::builtin();
     let b: Vec<&Resources> = res.iter().collect();
-    let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+    let skin = SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &b, hires: true };
     for (name, m) in [("nohover", (300.0, 100.0)), ("hover", (20.0, 470.0))] {
         let mut btn = osm_render::back::BackButton::new(&skin, &b, false);
         btn.update(0.0, m, false, None, &mut vec![]);
