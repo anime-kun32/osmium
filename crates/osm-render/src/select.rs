@@ -235,6 +235,9 @@ pub const MODE_NAMES: [&str; 4] = ["osu!", "osu!taiko", "osu!catch", "osu!mania"
 /// the carousel's resting scroll decay per ms (stable's single-precision 0.996)
 const SCROLL_DECAY: f64 = 0.996f32 as f64;
 
+/// `SongSelect::sel` with no panel selected (see `detached`)
+const NO_SEL: (usize, usize) = (usize::MAX, 0);
+
 /// the modes' skin element names (`mode-<name>`, `-small`, `-med`)
 const MODE_FILES: [&str; 4] = ["osu", "taiko", "fruits", "mania"];
 /// the cfg's `LastPlayMode` values (enum names)
@@ -561,6 +564,11 @@ pub struct SongSelect {
     built: f64, slide: bool,
     /// (set, difficulty)
     pub sel: (usize, usize),
+    /// the current map while the carousel has no panel for it (`sel` = `NO_SEL`): stable keeps the beatmap, its music and info,
+    /// with nothing selected in the list
+    detached: Option<PathBuf>,
+    /// a rebuild changed the selection: the next `update` reports it
+    pending_preview: bool,
     /// `SongSelectThumbnails`; `MenuParallax` (set by the caller each frame, the cfg can change while open)
     pub thumbs: bool, pub parallax: bool, /// cfg ShowUnicode: panels and the info text use the unicode metadata
     pub unicode: bool,
@@ -725,7 +733,7 @@ impl SongSelect {
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
             rank: "Local".into(), connected: false, supporter: false, friends: Default::default(), lb: Default::default(), score_request: None, clock_offset: 0.0, avatar_at: HashMap::new(),
             score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: 0.3, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatar_requests: vec![], rows_at: f64::NAN, icon_hover: (false, f64::MIN, 0.0), update_at: None, forum_vis: (false, f64::MIN, 0.0), forum_hov: false, forum_click: f64::MIN, notice: None, collection_menu: None, built: f64::NAN, slide: true, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
-            scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None,
+            scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None, detached: None, pending_preview: false,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, inst: PathBuf::new(), scores: vec![], score_scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
@@ -778,7 +786,7 @@ impl SongSelect {
     /// The carousel from `all` (then each group sorted): maps outside the star range
     /// (DisplayStarsMinimum / Maximum, uncalculated ones stay, over 10 stars stay when the maximum is 10) are left out, the
     /// rest grouped by `group`, sorted by `sort` within each group and cut into runs of one folder. The selected map stays selected
-    /// (its first panel; else the first map), groups start closed, a roll stops, the keyboard cursor goes and a search filters the new
+    /// (its first panel; with no panel for it, it stays current with nothing selected), groups start closed, a roll stops, the keyboard cursor goes and a search filters the new
     /// list. Panels of maps still in the same group keep their place and ease to their new rows.
     fn rebuild(&mut self, now: f64) {
         let keep = self.selected().map(|d| d.path.clone());
@@ -807,7 +815,12 @@ impl SongSelect {
         };
         (self.sets, self.groups, self.group_at, self.group_open) = (sets, heads, None, false);
         (self.roll, self.cursor, self.hovered, self.hover_ix) = (None, None, None, None);
-        self.sel = keep.as_ref().and_then(|p| self.locate(p, None)).unwrap_or((0, 0));
+        // a map the new list has no panel for stays the current one, with nothing selected (while it still exists)
+        self.sel = match keep.as_ref().map(|p| (p, self.locate(p, None))) {
+            Some((_, Some(at))) => at,
+            Some((p, None)) if self.all.iter().flatten().any(|d| &d.path == p) => { self.detached = keep.clone(); NO_SEL }
+            _ => (0, 0),
+        };
         if keep.is_some() && keep == self.selected().map(|d| d.path.clone()) { self.lb_for = self.sel }
         self.history = hist.iter().filter_map(|p| self.locate(p, None)).collect();
         for i in 0..self.sets.len() {
@@ -815,7 +828,12 @@ impl SongSelect {
         }
         for g in 0..self.groups.len() { if let Some(p) = old.get(&(self.groups[g].0.clone(), PathBuf::new())) { self.panels.insert((HEAD + g, 0), *p); } }
         self.vis.clear();
-        if !self.search.is_empty() && self.search_due.is_none() { self.filter(&mut vec![], &mut Action::None) }
+        if !self.search.is_empty() && self.search_due.is_none() {
+            // the search may move the selection to its only match: that map's music starts like any other selection's
+            let mut a = Action::None;
+            self.filter(&mut vec![], &mut a);
+            self.pending_preview |= a == Action::Preview;
+        }
         (self.aim, self.built) = (Some(0.0), now);
     }
 
@@ -1043,7 +1061,10 @@ impl SongSelect {
     /// the big mode icon's alpha, set every frame until Play: (80 − 30·beat phase)/255
     fn mode_alpha(&self, now: f64) -> f32 { (80.0 - 30.0 * self.beat_phase(now)) / 255.0 }
 
-    pub fn selected(&self) -> Option<&Diff> { self.sets.get(self.sel.0)?.get(self.sel.1) }
+    pub fn selected(&self) -> Option<&Diff> {
+        if self.sel == NO_SEL { let p = self.detached.as_ref()?; return self.all.iter().flatten().find(|d| &d.path == p) }
+        self.sets.get(self.sel.0)?.get(self.sel.1)
+    }
 
     /// Rows top to bottom: a collapsed set is one row, the selected set one row per difficulty; sets / difficulties the search hid are left
     /// out. Grouped, each group is a header (hidden when the search left none of its maps) followed by its sets only while open.
@@ -1087,7 +1108,7 @@ impl SongSelect {
         } else if self.roll.is_some() { self.stop_roll(now, sounds, action) } else if roll { self.start_roll(now, sounds) } else {
             let order = self.order();
             if order.len() >= 2 {
-                self.history.push(self.sel);
+                if self.sel != NO_SEL { self.history.push(self.sel) }
                 if self.history.len() > 20 { self.history.remove(0); }
                 let to = order[Self::rand(order.len())];
                 self.select(to, sounds, action);
@@ -1101,7 +1122,7 @@ impl SongSelect {
     fn start_roll(&mut self, now: f64, sounds: &mut Vec<&'static str>) {
         let order = self.order();
         if order.len() < 2 || order.iter().all(|o| o.0 == order[0].0) { return }
-        self.history.push(self.sel);
+        if self.sel != NO_SEL { self.history.push(self.sel) }
         if self.history.len() > 20 { self.history.remove(0); }
         // a random difficulty (stable picks beatmaps, so sets with more difficulties come up more often); the roll sits on its set
         let start = order[Self::rand(order.len())].0;
@@ -1242,7 +1263,7 @@ impl SongSelect {
         // a map in a closed group opens it (on to the header)
         if let Some(g) = self.group_of(to.0).filter(|&g| !self.is_open(g)) { self.toggle_group(g, sounds) }
         if to == self.sel { return }
-        if self.sets.get(self.sel.0).is_none_or(|s| folder(&s[0]) != folder(&self.sets[to.0][0])) { sounds.push("!select-expand"); *action = Action::Preview } else { sounds.push("!select-difficulty") }
+        if self.selected().is_none_or(|d| folder(d) != folder(&self.sets[to.0][0])) { sounds.push("!select-expand"); *action = Action::Preview } else { sounds.push("!select-difficulty") }
         // stable: a difficulty that becomes visible starts where its set's head panel is (then eases to its row, fading in)
         let from = self.panels.get(&(to.0, self.first_shown(to.0))).map(|p| (p.x, p.y));
         self.sel = to;
@@ -1629,6 +1650,7 @@ impl SongSelect {
             self.prev_song = t;
         }
         self.stars.retain(|s| now - s.0 < 1000.0);
+        if std::mem::take(&mut self.pending_preview) && action == Action::None { action = Action::Preview }
         (sounds, action)
     }
 
@@ -3176,6 +3198,38 @@ mod tests {
         let mut t = 0.0;
         for btn in [0, 0, 1, 0, 0] { t += 16.0; s.update(t, (600.0, 300.0), btn, 0.0, &[], (1280, 720), false); }
         assert!(!s.picker.open && !s.hover_btn[0].0);
+    }
+
+    #[test]
+    fn regrouping_without_the_current_map_keeps_it_current() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut s = SongSelect::new(scan(&inst, "Title"), &skin, &b, 1).unwrap();
+        let cur = s.selected().unwrap().path.clone();
+        // a collection holding one other map: the current one has no panel there
+        s.all[0][0].md5 = "m".into();
+        assert_ne!(s.all[0][0].path, cur);
+        s.collections = vec![("c".into(), vec!["m".into()])];
+        s.set_group(0.0, "Collection");
+        assert_eq!((s.sel, s.selected().map(|d| d.path.clone())), (NO_SEL, Some(cur.clone())));
+        let mut t = 0.0;
+        t += 16.0;
+        s.update(t, (900.0, 300.0), 0, 0.0, &[], (1280, 720), false);
+        s.draw(t, (1280, 720), &crate::skinned::Sprites::load(&skin).unwrap());
+        assert_eq!(s.selected().unwrap().path, cur);
+        // → picks a map from the list: now the music changes
+        assert_eq!(s.update(t + 16.0, (900.0, 300.0), 0, 0.0, &['r'], (1280, 720), false).1, Action::Preview);
+        assert_eq!(s.selected().unwrap().path, s.all[0][0].path);
+        // detached again, then a list that has the map: its panel is selected
+        s.sel = NO_SEL;
+        s.detached = Some(cur.clone());
+        for k in ['d', 'u', 'D'] { t += 16.0; s.update(t, (900.0, 300.0), 0, 0.0, &[k], (1280, 720), false); }
+        assert_eq!(s.selected().unwrap().path, cur);
+        s.set_group(t + 32.0, GROUPS[0].0);
+        assert!(s.sel != NO_SEL && s.selected().unwrap().path == cur);
     }
 
     #[test]
