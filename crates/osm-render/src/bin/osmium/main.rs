@@ -2011,6 +2011,9 @@ fn show_crash(report: &str, error: &str) -> ! {
     let res = osm_assets::builtin();
     let builtin: Vec<&Resources> = res.iter().collect();
     let picture = std::fs::read(osm_assets::local::dir().join("osu_crash.png")).ok().and_then(|b| osm_assets::decode_png(&b));
+    // port-only: osmium's crash sound plays as the window opens (kept alive while it is up)
+    let sound = osm_audio::Engine::start(None, 0.0);
+    if let Some(s) = osm_audio::decode_wav(include_bytes!("../../../assets/crash.wav")) { sound.hits(vec![osm_audio::Hit { t: 0.0, s: Arc::new(s), vol: 1.0, pan: 0.0, rate: 1.0 }]) }
     match osm_render::crash::show(error, picture, &builtin, || open_url(report)) {
         Ok(osm_render::crash::Choice::Restart) => {
             // already where it runs from (it copied itself there at the first start)
