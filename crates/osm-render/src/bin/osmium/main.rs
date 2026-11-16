@@ -17,7 +17,7 @@ mod view;
 use osm_render::window::{Display, KeyCode as Key, MouseButton, Window};
 use osm_assets::{Resources, SkinLookup};
 use osm_beatmap::judge::{Input, Opts, Session};
-use osm_render::bindings::{TOGGLE_SCOREBOARD, MANIA_FASTER, MANIA_SLOWER, BOSS_KEY, DISABLE_MOUSE, FRAME_LIMITER, SCREENSHOT, OSM_LEFT, OSM_RIGHT, OSM_SMOKE, PAUSE, QUICK_RETRY, SKIP, VOLUME_DOWN, VOLUME_UP};
+use osm_render::bindings::{TOGGLE_SCOREBOARD, MANIA_FASTER, MANIA_SLOWER, BOSS_KEY, DISABLE_MOUSE, HOLD_TO_CRASH, FRAME_LIMITER, SCREENSHOT, OSM_LEFT, OSM_RIGHT, OSM_SMOKE, PAUSE, QUICK_RETRY, SKIP, VOLUME_DOWN, VOLUME_UP};
 use osm_render::{menu, notification::{self, Notifications}, options::{self, Options}, volume::{self, Volume}, Scene};
 use std::{cell::RefCell, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
 
@@ -90,6 +90,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     exit_at: std::cell::Cell<f64>,
     /// Boss key: the master volume to restore and whether the window has been away since; `boss_pause`: the play should pause
     boss: std::cell::Cell<Option<(i32, bool)>>, boss_pause: std::cell::Cell<bool>,
+    /// when the Hold to Crash key went down (osmium-only, for testing the crash window)
+    crash_hold: std::cell::Cell<Option<f64>>,
     /// the level only recovers while below this (100; the ranking screen: 50)
     music_cap: std::cell::Cell<f64>,
     /// last UI sound let through `ui_sound` (ms of `t0`)
@@ -1521,6 +1523,13 @@ impl Ctx<'_> {
             // shortcut: minimizes instead of hiding to a tray icon (no first-use balloon either); restored by bringing the window back
             win.minimize();
         }
+        // osmium's Hold to Crash: held 3 s, the game panics (the crash window, as for a real crash)
+        let crash_key = o.binds.key(HOLD_TO_CRASH);
+        if !global || crash_key.is_empty() || !win.is_xna_down(crash_key) { self.crash_hold.set(None) }
+        else if win.is_xna_pressed(crash_key) || self.crash_hold.get().is_none() {
+            self.crash_hold.set(Some(now));
+            self.notice.borrow_mut().show("Keep holding to crash osmium!...", 3000.0, now, cv.h as f32);
+        } else if self.crash_hold.get().is_some_and(|t| now - t >= 3000.0) { panic!("Hold to Crash: the crash key was held for 3 seconds") }
         if let Some((v, away)) = self.boss.get() {
             let back = win.focused() && !win.minimized();
             if away && back { osm_audio::VOLUME[osm_audio::MASTER].store(v, Relaxed); self.boss.set(None) } else if !back { self.boss.set(Some((v, true))) }
@@ -1832,7 +1841,7 @@ fn main() {
     load_volumes(&opts.cfg);
     let chat = osm_render::chat::Chat::new(&skin, builtin, opts.strings().clone(), &opts.cfg, inst);
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), hires: std::cell::Cell::new(hires), hires_applied: std::cell::Cell::new(hires), max_texture, player_bloom: Default::default(), opts: RefCell::new(opts),
-        dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, &builtin)), account: RefCell::new(osm_render::account::AccountDialog::new(&skin, &builtin)), account_replies: mpsc::channel(), last_username: osu_db_player(inst), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, &builtin)), force_reskin: Default::default(), skin_load: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
+        dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, &builtin)), account: RefCell::new(osm_render::account::AccountDialog::new(&skin, &builtin)), account_replies: mpsc::channel(), last_username: osu_db_player(inst), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, &builtin)), force_reskin: Default::default(), skin_load: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), crash_hold: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), dim_level: Default::default(), touch_device: Default::default(), submitting: Default::default(), submission: Default::default(), favourite_sets: Default::default(), play_count: Default::default(), retry_count: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), unsubmitted: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),

@@ -4,7 +4,7 @@
 use crate::options::Cfg;
 
 /// `Bindings` enum name, the dialog label (`_` = section header), stable's default key.
-pub const LIST: [(&str, &str, &str); 70] = [
+pub const LIST: [(&str, &str, &str); 72] = [
     ("None", "None", ""), ("_Standard", "_osu!", ""), ("OsuLeft", "Left Click", "Z"), ("OsuRight", "Right Click", "X"), ("OsuSmoke", "Smoke", "C"),
     ("_TaikoMod", "_osu!taiko", ""), ("TaikoInnerLeft", "Drum Centre (Left)", "X"), ("TaikoInnerRight", "Drum Centre (Right)", "C"),
     ("TaikoOuterLeft", "Drum Rim (Left)", "Z"), ("TaikoOuterRight", "Drum Rim (Right)", "V"),
@@ -24,6 +24,8 @@ pub const LIST: [(&str, &str, &str); 70] = [
     ("_ModSelect", "_Mod Select", ""), ("Easy", "Easy", "Q"), ("NoFail", "No Fail", "W"), ("HalfTime", "Half Time", "E"), ("HardRock", "Hard Rock", "A"),
     ("SuddenDeath", "Sudden Death", "S"), ("DoubleTime", "Double Time", "D"), ("Hidden", "Hidden", "F"), ("Flashlight", "Flashlight", "G"), ("Relax", "Relax", "Z"),
     ("Autopilot", "Autopilot", "X"), ("SpunOut", "Spun Out", "C"), ("Auto", "Auto", "V"), ("ScoreV2", "Score v2", "B"),
+    // osmium's own (not in stable), unbound by default
+    ("_Osmium", "_osmium!", ""), ("HoldToCrash", "Hold to Crash (3 seconds)", ""),
 ];
 
 pub const OSM_LEFT: usize = 2;
@@ -44,6 +46,7 @@ pub const VOLUME_UP: usize = 29;
 pub const VOLUME_DOWN: usize = 30;
 pub const DISABLE_MOUSE: usize = 31;
 pub const BOSS_KEY: usize = 32;
+pub const HOLD_TO_CRASH: usize = 71;
 
 /// XNA `Keys` names a binding can hold (keyboard keys `window::key_code` knows; stable's joystick codes ≥ 300 are not ported).
 pub const KEYS: &[&str] = &[
@@ -57,7 +60,7 @@ pub const KEYS: &[&str] = &[
 ];
 
 #[derive(Clone)]
-pub struct Bindings { keys: [&'static str; 70] }
+pub struct Bindings { keys: [&'static str; 72] }
 
 impl Bindings {
     /// Stable's defaults.
@@ -120,6 +123,7 @@ mod tests {
         assert_eq!((b.key(OSM_LEFT), b.key(OSM_RIGHT), b.key(7), b.key(PAUSE), b.key(19)), ("A", "", "", "", "Space"));
         b.save(&mut cfg);
         assert_eq!((cfg.str("keyOsuRight"), cfg.str("keyOsuLeft")), (Some("None"), Some("A")));
+        assert_eq!(LIST[HOLD_TO_CRASH].0, "HoldToCrash");
         assert_eq!((display("D1"), display("OemTilde"), display("Space"), display("Escape")), ("1".into(), "Tilde".into(), "Spc".into(), "Escape".into()));
     }
 }
