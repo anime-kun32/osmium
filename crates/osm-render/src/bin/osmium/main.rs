@@ -1977,8 +1977,8 @@ fn copy_to_default() -> std::io::Result<Option<PathBuf>> {
 /// Run `copy` with the same arguments in place of this process; returns only if it can't be started.
 /// stable's handling of an unhandled error: the crash window, then the game ends (exit code −1). Any thread's panic shows it (stable catches
 /// every thread's unhandled exceptions), the first one only, with the panic and its full backtrace as the error text. The window runs as
-/// a new process of this binary (`--crash <report file>`), so it works whatever state the game's window and threads are in.
-/// The game's window stops at its next update meanwhile, as stable's game thread does while it shows the window.
+/// a new process of this binary (`--crash <report file>`), so it works whatever state the game's window and threads are in; the game
+/// itself ends once that process has started, closing its window.
 fn crash_window_on_panic() {
     let print = std::panic::take_hook();
     #[cfg(target_os = "wasi")]
@@ -2009,8 +2009,9 @@ fn crash_window_on_panic() {
         let mut c = std::process::Command::new(std::env::current_exe().unwrap_or_default());
         // a restart from the window keeps this run's server
         if let Some(s) = osm_render::bancho::server() { c.env("OSMIUM_SERVER", s); }
-        let shown = std::fs::write(&file, format!("{report}\n{error}")).is_ok() && c.arg("--crash").arg(&file).status().is_ok_and(|s| s.success());
-        if !shown { fatal(&error) }
+        // the game ends as soon as the window's process is started, so its own window closes (it would sit frozen behind the crash window)
+        let started = std::fs::write(&file, format!("{report}\n{error}")).is_ok() && c.arg("--crash").arg(&file).spawn().is_ok();
+        if !started { fatal(&error) }
         std::process::exit(-1)
         }
     }));
@@ -2040,7 +2041,8 @@ fn show_crash(report: &str, error: &str) -> ! {
             if let Err(e) = std::process::Command::new(std::env::current_exe().unwrap_or_default()).arg("--no-copy").spawn() { eprintln!("osmium: couldn't restart ({e})") }
         }
         Ok(osm_render::crash::Choice::Close) => {}
-        Err(e) => { eprintln!("osmium: can't open the crash window: {e}"); std::process::exit(1) }
+        // the game is gone already: the error is all that's left to show
+        Err(e) => fatal(&format!("can't open the crash window ({e}):\n{error}")),
     }
     std::process::exit(0)
 }
