@@ -34,8 +34,12 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glo
     #[cfg(windows)] blank: Option<winit::window::CustomCursor>,
     /// last raw motion came from an absolute device; `abs_raw`: it set `mouse` itself (AbsoluteToOsuWindow)
     abs: bool, abs_raw: bool,
-    /// a relative delta since the last `CursorMoved` (non-X11 absolute detection), our own warp target, take the next OS position as is
-    rel_seen: bool, warp: Option<(f32, f32)>, resync: bool,
+    /// a relative delta since the last `CursorMoved` (non-X11 absolute detection), our own warp target (and when it was asked for),
+    /// take the next OS position as is
+    rel_seen: bool, warp: Option<((f32, f32), Instant)>, resync: bool,
+    /// the raw cursor stopped on the edge pixel and the OS pointer has been put on it (or that failed): the OS pointer drives now
+    handed_off: bool,
+    #[cfg(test)] test_size: (f32, f32),
     /// cursor grab as last applied (None: re-apply, the OS drops it on focus loss)
     grab: Option<bool>,
     /// buttons, keys, wheel and typed text are dropped (`block_input`); the cursor still moves
@@ -211,6 +215,9 @@ impl State {
         if let Some(b) = &self.blank { return if on { w.set_cursor(winit::window::CursorIcon::Default) } else { w.set_cursor(b.clone()) } }
         w.set_cursor_visible(on)
     }
+    #[cfg(test)]
+    fn size(&self) -> (f32, f32) { self.test_size }
+    #[cfg(not(test))]
     fn size(&self) -> (f32, f32) { self.gl.as_ref().map_or((0.0, 0.0), |g| { let s = g.window.inner_size(); (s.width as f32, s.height as f32) }) }
     #[cfg(target_os = "linux")]
     fn x11_raw(&self) -> bool { self.x11.as_ref().is_some_and(|x| x.raw) }
@@ -224,6 +231,11 @@ impl State {
     /// Relative raw input drives the cursor: the game cursor is at least 1 px inside the window. The clamp to [0, size − 1] puts it on the
     /// edge pixel, which ends this, so the cursor can leave the window at the edge.
     fn raw_drives(&self) -> bool { self.input.raw && !self.abs && self.focused && self.inside && self.in_window(self.mouse, 1.0) }
+    /// The relative raw cursor stopped on the edge pixel with the OS pointer still in the window and not yet put on it: OS positions
+    /// until then are stale (from before the warp) and would pull the cursor back.
+    fn awaiting_handoff(&self) -> bool {
+        self.input.raw && !self.abs && self.focused && self.inside && !self.handed_off && !self.in_window(self.mouse, 1.0) && self.in_window(self.os, 0.0)
+    }
     /// Clip while active, if raw relative input drives the cursor, or per ConfineMouse.
     /// shortcut: the editor exception (`!= OsuModes.Edit`) and the mode-specific gameplay clip (false in osu!) are not ported.
     fn confined(&self) -> bool { self.focused && (self.raw_drives() || self.input.confine) }
@@ -238,6 +250,7 @@ impl State {
         if !self.input.raw { return }
         (self.abs, self.abs_raw) = (false, false);
         if !self.raw_drives() { return }
+        self.handed_off = false;
         self.mouse = (self.mouse.0 + d.0 as f32 * self.input.sens, self.mouse.1 + d.1 as f32 * self.input.sens);
         self.clamp();
     }
@@ -253,10 +266,17 @@ impl State {
     fn cursor_moved(&mut self, p: (f32, f32)) {
         if rawlog() { eprintln!("rawlog: CursorMoved {p:?} game {:?} raw {} abs {} focused {} inside {}", self.mouse, self.input.raw, self.abs, self.focused, self.inside) }
         self.os = p;
-        let warped = self.warp.take().is_some_and(|w| (w.0 - p.0).abs() < 1.0 && (w.1 - p.1).abs() < 1.0);
+        let waiting = self.awaiting_handoff();
+        let warped = match self.warp.take() {
+            Some((w, _)) if (w.0 - p.0).abs() < 1.0 && (w.1 - p.1).abs() < 1.0 => { self.handed_off = true; true }
+            // a position queued before the edge warp landed: keep waiting for it (a refused warp gives up, the cursor then jumps)
+            Some(w) if waiting && w.1.elapsed() < HANDOFF_WAIT => { self.warp = Some(w); false }
+            Some(_) => { self.handed_off = true; false }
+            None => false,
+        };
         let rel = std::mem::take(&mut self.rel_seen);
         if !self.input.raw || std::mem::take(&mut self.resync) { self.mouse = p; return }
-        if warped { return }
+        if warped || self.awaiting_handoff() { return }
         // shortcut: without the X11 source device, a move with no raw delta before it is taken as an absolute device (winit reports only relative motion)
         if !self.x11_raw() && !rel { (self.abs, self.abs_raw) = (true, false) }
         if self.abs { if !self.abs_raw { self.mouse = abs_screen(p, self.input.sens, self.size()); self.clamp() } }
@@ -319,6 +339,9 @@ impl ApplicationHandler for State {
     }
 }
 
+
+/// How long OS positions are ignored while waiting for the edge hand-off warp to show up.
+const HANDOFF_WAIT: Duration = Duration::from_millis(100);
 
 /// `OSM_RAWLOG=1`: log raw input (devices, events, cursor moves, confine changes) to stderr.
 fn rawlog() -> bool { static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *ON.get_or_init(|| std::env::var_os("OSM_RAWLOG").is_some()) }
@@ -411,8 +434,9 @@ impl Window {
         self.st.step_repeat(std::time::Instant::now());
         // a relative raw cursor that stopped driving (on the edge pixel) while the OS pointer is in the window: the OS pointer is put on
         // it and drives from there, so leaving the window does not jump
-        let st = &self.st;
-        if st.input.raw && !st.abs && st.focused && st.inside && !st.in_window(st.mouse, 1.0) && st.in_window(st.os, 0.0) && st.os != st.mouse { self.warp(self.st.mouse) }
+        if self.st.awaiting_handoff() && self.st.warp.is_none() {
+            if self.st.os == self.st.mouse || !self.warp(self.st.mouse) { self.st.handed_off = true }
+        }
         let want = self.st.confined();
         if self.st.grab != Some(want) {
             if rawlog() { eprintln!("rawlog: confine {want}") }
@@ -468,7 +492,7 @@ impl Window {
     pub fn get_mouse_pos(&self) -> (f32, f32) { let o = self.offset(); (self.st.mouse.0 - o.0, self.st.mouse.1 - o.1) }
     /// Move the OS cursor (game pixels), only while the window is focused and the cursor inside it.
     /// Wayland refuses to warp the pointer: no-op there.
-    pub fn set_mouse_pos(&mut self, p: (f32, f32)) { let o = self.offset(); self.warp((p.0 + o.0, p.1 + o.1)) }
+    pub fn set_mouse_pos(&mut self, p: (f32, f32)) { let o = self.offset(); self.warp((p.0 + o.0, p.1 + o.1)); }
 
     /// Letterboxing: the game at `size`, its top-left at `at` in the window (None: it fills the window).
     pub fn set_letterbox(&mut self, g: Option<((usize, usize), (i32, i32))>) { self.game = g }
@@ -513,14 +537,17 @@ impl Window {
     /// fullscreen (winit's X11 backend then gives the window the input focus), this never takes the focus.
     pub fn leave_fullscreen(&self) { if let Some(g) = &self.st.gl { g.window.set_fullscreen(None) } }
 
-    fn warp(&mut self, p: (f32, f32)) {
+    /// Whether the OS pointer was asked to move (focused, game cursor in the window, and the platform allows it).
+    fn warp(&mut self, p: (f32, f32)) -> bool {
         // "inside" is stable's client-rect test of the cursor position, not enter/leave events: a pointer resting on the
         // window as it maps may get no `CursorEntered` until it moves, and the warp was skipped
         let (w, h) = self.st.size();
         let inside = (0.0..w).contains(&self.st.mouse.0) && (0.0..h).contains(&self.st.mouse.1);
         if rawlog() { eprintln!("rawlog: warp to {p:?} focused {} inside {inside} (game cursor {:?})", self.st.focused, self.st.mouse) }
-        let Some(g) = self.st.gl.as_ref().filter(|_| self.st.focused && inside) else { return };
-        if g.window.set_cursor_position(winit::dpi::PhysicalPosition::new(p.0.round() as f64, p.1.round() as f64)).is_ok() { (self.st.mouse, self.st.warp) = (p, Some(p)) }
+        let Some(g) = self.st.gl.as_ref().filter(|_| self.st.focused && inside) else { return false };
+        let ok = g.window.set_cursor_position(winit::dpi::PhysicalPosition::new(p.0.round() as f64, p.1.round() as f64)).is_ok();
+        if ok { (self.st.mouse, self.st.warp) = (p, Some((p, Instant::now()))) }
+        ok
     }
     pub fn get_mouse_down(&self, b: MouseButton) -> bool { self.st.buttons.contains(&b) || (b == MouseButton::Left && (self.st.pen || self.st.pen_pending)) }
     /// Held mouse buttons as stable's input bits: 1 = left, 2 = right.
@@ -600,6 +627,32 @@ fn raw_absolute_maps() {
     assert_eq!(abs_to_window((0.75, 0.5), 2.0, (800.0, 600.0)), (800.0, 300.0));
     assert_eq!(abs_screen((10.0, 20.0), 1.0, (801.0, 600.0)), (10.0, 20.0));
     assert_eq!(abs_screen((500.0, 300.0), 2.0, (800.0, 600.0)), (600.0, 300.0));
+}
+
+#[test]
+fn raw_edge_ignores_stale_os_positions() {
+    let mut st = State { test_size: (800.0, 600.0), focused: true, inside: true, mouse: (790.0, 300.0), os: (700.0, 300.0), ..State::default() };
+    st.input.raw = true;
+    st.input.sens = 2.0;
+    st.rel((10.0, 0.0)); // hits the right edge pixel: raw stops driving
+    assert_eq!(st.mouse, (799.0, 300.0));
+    st.cursor_moved((705.0, 300.0)); // the OS pointer's own (stale) move, queued before the warp
+    assert_eq!(st.mouse, (799.0, 300.0));
+    st.warp = Some(((799.0, 300.0), Instant::now())); // `Window::warp` put the OS pointer on the game cursor
+    st.cursor_moved((710.0, 300.0)); // still stale
+    assert_eq!(st.mouse, (799.0, 300.0));
+    st.cursor_moved((799.0, 300.0)); // the warp's echo: the OS pointer drives from here
+    st.rel((-2.0, 0.0)); // each OS move follows its raw delta, which doesn't move the game cursor while the OS pointer drives
+    st.cursor_moved((795.0, 300.0));
+    assert_eq!(st.mouse, (795.0, 300.0));
+    st.rel((-1.0, 0.0)); // back inside: raw drives again
+    assert_eq!(st.mouse, (793.0, 300.0));
+    // a refused warp (no echo) gives up after HANDOFF_WAIT and takes the OS position
+    st.rel((10.0, 0.0));
+    st.warp = Some(((799.0, 300.0), Instant::now() - HANDOFF_WAIT));
+    st.rel((-1.0, 0.0));
+    st.cursor_moved((720.0, 300.0));
+    assert_eq!(st.mouse, (720.0, 300.0));
 }
 
 include!("window_shared.rs");
