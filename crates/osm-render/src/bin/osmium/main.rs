@@ -2371,8 +2371,10 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let mut track_offsets: Option<(PathBuf, i32)> = None;
     loop {
         win.update();
-        // closing the window starts the Exit sequence (outro + window fade) instead, unless it already runs
-        close |= m.exit_progress(t0.elapsed().as_secs_f64() * 1000.0).is_none() && win.take_close_request();
+        // closing the window starts the Exit sequence (outro + window fade) instead, unless it already runs or the welcome sequence
+        // does: then it closes at once. shortcut: deliberate deviation (user request); stable defers the Exit until the intro's end + 170 ms
+        let t = t0.elapsed().as_secs_f64() * 1000.0;
+        close |= m.exit_progress(t).is_none() && m.welcome_done(t) && win.take_close_request();
         if !win.is_open() { return None }
         let now = t0.elapsed().as_secs_f64() * 1000.0;
         if let Some(at) = intro_check.filter(|&at| now >= at) {
