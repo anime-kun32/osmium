@@ -252,7 +252,7 @@ impl Gpu {
 
     /// The RGBA texture of a video frame, converted on the GPU when it is a new frame (CPU fallback: an ordinary uploaded image).
     fn video_texture(&mut self, f: &Arc<Frame>) -> glow::Texture {
-        let Some((prog, size)) = self.yuv.clone() else {
+        let Some((prog, size)) = self.yuv else {
             if !self.video.as_ref().is_some_and(|v| Arc::ptr_eq(&v.frame, f)) {
                 // only the newest frame's texture is kept: the cache entry of the previous one is dropped with its image
                 let (img, gl) = (Arc::new(f.to_rgba()), &self.gl);

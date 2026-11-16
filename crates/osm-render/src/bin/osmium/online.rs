@@ -364,7 +364,7 @@ mod net {
                     }
                     if self.restarting && self.fail_count <= 10 { return self.fail(Text::Key("BanchoClient_BanchoRestart"), 30000.0) }
                     if self.fail_count > 3 { self.ready = false }
-                    if self.fail_count % 2 == 0 { self.active += 1 }
+                    if self.fail_count.is_multiple_of(2) { self.active += 1 }
                     let text = if busy { Text::Lit("Server is busy, please wait...".into()) }
                         else { Text::Key(if self.fail_count > 1 { "BanchoClient_ConnectionFailedWillKeepRetrying" } else { "BanchoClient_ConnectionFailedRetryingIn30s" }) };
                     self.fail(text, 30000.0);
@@ -594,11 +594,14 @@ mod net {
                     let res = agent.post(&url).header("User-Agent", "osu!").header("Token", &format!("{:016x}", random_u64(10)))
                         .header("Content-Type", &format!("multipart/form-data; boundary={}", submit::BOUNDARY)).send(&body[..]);
                     match res.map(|mut r| r.body_mut().read_to_string().unwrap_or_default()) {
-                        Ok(b) => match { last = Some(b.clone()); submit::parse_reply(&b) } {
-                            Reply::Retry => {}
-                            // a known error word ends it quietly; an unknown one counts as complete
-                            r => { errored |= matches!(&r, Reply::Refused(w) if submit::error_action(w).is_some()); reply = Some(r); break }
-                        },
+                        Ok(b) => {
+                            last = Some(b.clone());
+                            match submit::parse_reply(&b) {
+                                Reply::Retry => {}
+                                // a known error word ends it quietly; an unknown one counts as complete
+                                r => { errored |= matches!(&r, Reply::Refused(w) if submit::error_action(w).is_some()); reply = Some(r); break }
+                            }
+                        }
                         Err(_) => errored = true,
                     }
                     if wait >= 600000 { let _ = events.send(Event::SubmitRetry(wait / 60000)); }

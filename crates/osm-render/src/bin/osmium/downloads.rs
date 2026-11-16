@@ -55,10 +55,8 @@ impl Downloads {
             if let Some(r) = d.shared.done.lock().unwrap().take() { d.status = Status::Done; out.push((d.set_id, d.title.clone(), r)) }
             else if d.status == Status::Starting && d.shared.progress.lock().unwrap().is_some() { d.status = Status::Downloading }
         }
-        let mut running = self.list.iter().filter(|d| !matches!(d.status, Status::Waiting | Status::Done)).count();
-        for d in self.list.iter_mut().filter(|d| d.status == Status::Waiting) {
-            if running >= 2 { break }
-            running += 1;
+        let running = self.list.iter().filter(|d| !matches!(d.status, Status::Waiting | Status::Done)).count();
+        for d in self.list.iter_mut().filter(|d| d.status == Status::Waiting).take(2usize.saturating_sub(running)) {
             d.status = Status::Starting;
             start(inst.to_path_buf(), d.set_id, d.filename.clone(), d.no_video, d.size, d.shared.clone());
             started.push((d.set_id, d.title.clone()));

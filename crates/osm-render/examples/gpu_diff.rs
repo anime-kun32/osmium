@@ -7,7 +7,6 @@ use osm_render::{skinned::Sprites, to_ppm, window::Window, Scene};
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let (w, h) = (a.get(4).and_then(|s| s.parse().ok()).unwrap_or(1280), a.get(5).and_then(|s| s.parse().ok()).unwrap_or(720));
-    let inst = std::path::Path::new(&a[0]);
     let res: Vec<Resources> = osm_assets::builtin();
     let builtin: Vec<&Resources> = res.iter().collect();
     let sprites = Sprites::load(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &builtin, hires: true }).expect("sprites");

@@ -286,7 +286,10 @@ impl State {
 
 impl ApplicationHandler for State {
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, ev: DeviceEvent) {
-        if let DeviceEvent::MouseMotion { delta } = ev { if rawlog() { eprintln!("rawlog: winit MouseMotion {delta:?} (used: {})", !self.x11_raw()) } if !self.x11_raw() { self.rel(delta) } }
+        if let DeviceEvent::MouseMotion { delta } = ev {
+            if rawlog() { eprintln!("rawlog: winit MouseMotion {delta:?} (used: {})", !self.x11_raw()) }
+            if !self.x11_raw() { self.rel(delta) }
+        }
     }
 
     fn resumed(&mut self, el: &ActiveEventLoop) {
@@ -427,16 +430,15 @@ impl Window {
         if let PumpStatus::Exit(_) = self.el.pump_app_events(Some(Duration::ZERO), &mut self.st) { self.st.closed = true }
         if self.st.blocked {
             let st = &mut self.st;
-            (st.pressed.clear(), st.clicked.clear(), st.repeated.clear(), st.typed.clear(), st.edits.clear(), st.buttons.clear(), st.keys.clear());
+            st.pressed.clear(); st.clicked.clear(); st.repeated.clear(); st.typed.clear(); st.edits.clear(); st.buttons.clear(); st.keys.clear();
             (st.pen, st.pen_pending) = (false, false);
             st.wheel = 0.0;
         }
         self.st.step_repeat(std::time::Instant::now());
         // a relative raw cursor that stopped driving (on the edge pixel) while the OS pointer is in the window: the OS pointer is put on
         // it and drives from there, so leaving the window does not jump
-        if self.st.awaiting_handoff() && self.st.warp.is_none() {
-            if self.st.os == self.st.mouse || !self.warp(self.st.mouse) { self.st.handed_off = true }
-        }
+        if self.st.awaiting_handoff() && self.st.warp.is_none()
+            && (self.st.os == self.st.mouse || !self.warp(self.st.mouse)) { self.st.handed_off = true }
         let want = self.st.confined();
         if self.st.grab != Some(want) {
             if rawlog() { eprintln!("rawlog: confine {want}") }

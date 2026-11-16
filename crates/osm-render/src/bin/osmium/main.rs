@@ -492,7 +492,7 @@ impl Ctx<'_> {
         let mut kb = self.keybinds.borrow_mut();
         let kb_open = kb.active();
         if kb_open {
-            let ki = osm_render::keybinds::In { mouse: mouse, left: buttons & 3 != 0, wheel: win.wheel(), key: win.first_xna_pressed() };
+            let ki = osm_render::keybinds::In { mouse, left: buttons & 3 != 0, wheel: win.wheel(), key: win.first_xna_pressed() };
             for n in kb.update(now, &ki, win.get_size(), &mut o) { pitched(n, 1.0) }
         }
         // the osu!mania layout dialog: every key goes to it
@@ -520,7 +520,7 @@ impl Ctx<'_> {
         let ms_open = ms.active();
         if ms_open {
             let shift = win.is_key_down(Key::ShiftLeft) || win.is_key_down(Key::ShiftRight);
-            let mi = osm_render::modselect::In { mouse: mouse, buttons, key: win.first_xna_pressed(), shift };
+            let mi = osm_render::modselect::In { mouse, buttons, key: win.first_xna_pressed(), shift };
             let mut m = self.mods.get();
             // all of its sounds go through the UI sound throttle except the option click
             for n in ms.update(now, &mi, win.get_size(), &o.binds, &mut m) { if (self.ui_voice(n).0 == "click-short-confirm" && self.active.get()) || self.ui_sound() { pitched(n, 1.0) } }
@@ -537,7 +537,7 @@ impl Ctx<'_> {
         if ctrl_o { o.open(now) }
         let hit = |c| !dialog && (win.is_key_pressed(c) || win.key_repeats(c) > 0);
         let oi = if dialog || o_blank { options::In { mouse: if chat_mouse || dialog { (-1e4, -1e4) } else { mouse }, left: !chat_mouse && !dialog && buttons & 3 != 0, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false } } else {
-            options::In { mouse: mouse, left: buttons & 3 != 0, wheel: win.wheel(), edits: win.edits(), escape: win.is_key_pressed(Key::Escape), left_key: hit(Key::ArrowLeft), right_key: hit(Key::ArrowRight) } };
+            options::In { mouse, left: buttons & 3 != 0, wheel: win.wheel(), edits: win.edits(), escape: win.is_key_pressed(Key::Escape), left_key: hit(Key::ArrowLeft), right_key: hit(Key::ArrowRight) } };
         if dialog { o.other_input(now, mouse, buttons != 0 || win.wheel() != 0.0 || !win.edits().is_empty() || win.first_xna_pressed().is_some()) }
         let (sounds, took) = o.update(now, &oi, win.get_size());
         // the button shows the dialog over the panel (which stays open under it, like stable's)
@@ -654,7 +654,7 @@ impl Ctx<'_> {
         // (the chat's typing keeps Up / Down for its history)
         let k = |c| if took || chat_keys { (false, 0) } else { (win.is_key_pressed(c), win.key_repeats(c)) };
         let kx = |n| if took || chat_keys { (false, 0) } else { win.xna_hits(n) };
-        let i = volume::In { mouse: mouse, buttons: if took { 0 } else { win.mouse_buttons() }, wheel: if took { 0.0 } else { win.wheel() }, alt: win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight),
+        let i = volume::In { mouse, buttons: if took { 0 } else { win.mouse_buttons() }, wheel: if took { 0.0 } else { win.wheel() }, alt: win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight),
             keys: [kx(o.binds.key(VOLUME_UP)), kx(o.binds.key(VOLUME_DOWN)), k(Key::ArrowLeft), k(Key::ArrowRight)], size: win.get_size(), paused: self.paused.get(), playing: self.playing.get(),
             arrows_play: self.playing.get() && [OSM_LEFT, OSM_RIGHT].iter().any(|&b| matches!(o.binds.key(b), "Left" | "Right")) };
         let (ticks, taken) = vol.update(now, mode, &i);
@@ -1832,13 +1832,13 @@ fn main() {
     let fullscreen = fixed_size.is_none() && (cfg.bool("Fullscreen", true) || cfg.bool("Letterboxing", cfg.bool("Fullscreen", true)));
     let (w, h) = fixed_size.unwrap_or((cfg_size("Width").unwrap_or(1280), cfg_size("Height").unwrap_or(720)));
     // the window first: the sprite resolution depends on its height. CompatibilityContext asks for GLES (stable's ANGLE)
-    let mut win = match Window::new("osu!", w, h, fullscreen, cfg.bool("CompatibilityContext", false), &builtin) { Ok(w) => w, Err(e) => fatal(&format!("can't open the game window: {e}")) };
+    let mut win = match Window::new("osu!", w, h, fullscreen, cfg.bool("CompatibilityContext", false), builtin) { Ok(w) => w, Err(e) => fatal(&format!("can't open the game window: {e}")) };
     let modes = win.video_modes();
     let max_texture = win.max_texture_size();
     let hires = use_hires(if fullscreen { win.monitor_height().unwrap_or(h) } else { h }, &cfg, max_texture);
-    let skin = SkinLookup { beatmap_dir: None, skin_dir: skin_dir.clone(), builtin: &builtin, hires };
-    let vol = Volume::new(&skin, &builtin);
-    let opts = Options::new(inst, &skin, &builtin);
+    let skin = SkinLookup { beatmap_dir: None, skin_dir: skin_dir.clone(), builtin, hires };
+    let vol = Volume::new(&skin, builtin);
+    let opts = Options::new(inst, &skin, builtin);
     // the browser build: Fullscreen is whether the browser is fullscreen (the game never goes fullscreen by itself at start)
     #[cfg(target_os = "wasi")]
     let opts = { let mut o = opts; o.cfg.set("Fullscreen", if win.page_fullscreen() { "1" } else { "0" }.into()); o };
@@ -1850,16 +1850,16 @@ fn main() {
     let opts_sort = opts.cfg.str("TreeSortMode2").unwrap_or("Title").to_string();
     load_volumes(&opts.cfg);
     let chat = osm_render::chat::Chat::new(&skin, builtin, opts.strings().clone(), &opts.cfg, inst);
-    let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), hires: std::cell::Cell::new(hires), hires_applied: std::cell::Cell::new(hires), max_texture, player_bloom: Default::default(), opts: RefCell::new(opts),
-        dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, &builtin)), account: RefCell::new(osm_render::account::AccountDialog::new(&skin, &builtin)), account_replies: mpsc::channel(), last_username: osu_db_player(inst), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, &builtin)), force_reskin: Default::default(), skin_load: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), crash_hold: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
+    let ctx = Ctx { inst, builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(builtin)), notes: RefCell::new(Notifications::new(&skin, builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), hires: std::cell::Cell::new(hires), hires_applied: std::cell::Cell::new(hires), max_texture, player_bloom: Default::default(), opts: RefCell::new(opts),
+        dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, builtin)), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, builtin)), account: RefCell::new(osm_render::account::AccountDialog::new(&skin, builtin)), account_replies: mpsc::channel(), last_username: osu_db_player(inst), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, builtin)), force_reskin: Default::default(), skin_load: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), crash_hold: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), dim_level: Default::default(), touch_device: Default::default(), submitting: Default::default(), submission: Default::default(), favourite_sets: Default::default(), play_count: Default::default(), retry_count: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), unsubmitted: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
-        full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, &builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
+        full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
         chat: RefCell::new(chat), chat_play: Default::default(), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
-        downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, &builtin)), dl_abort: Default::default(), in_direct: Default::default(),
+        downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(), preview_held: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
@@ -2867,7 +2867,7 @@ fn register(username: &str, email: &str, password: &str, check: bool) -> osm_ren
         let text = r.body_mut().read_to_string().unwrap_or_default();
         if r.status().is_success() { return Reply::Done(None) }
         if !text.is_empty() { return parse_refusal(&text).map_or(Reply::Failed, Reply::Done) }
-        if matches!(status, 403 | 404 | 405) { break }
+        if matches!(status, 403..=405) { break }
     }
     Reply::Failed
 }
@@ -2907,7 +2907,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     let start = pick.map(|p| p.0).or(playing).unwrap_or(0);
     let want = added.clone().or_else(|| pick.map(|p| sets[p.0][p.1].path.clone())).or(cur.clone());
     let empty = sets.iter().all(Vec::is_empty);
-    let Some(mut sel) = SongSelect::new(std::mem::take(sets), &ctx.skin(), ctx.builtin, start) else { return None };
+    let mut sel = SongSelect::new(std::mem::take(sets), &ctx.skin(), ctx.builtin, start)?;
     sel.inst = ctx.inst.to_path_buf();
     {
         let o = ctx.opts.borrow();
@@ -3025,8 +3025,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         if ctx.alt_enter(win) { keys.retain(|&c| c != '\n') }
         if ctx.opts_took.get() || leaving.is_some() { keys.clear() }
         sel.mods = ctx.mods.get();
-        if mods_before.is_some() && !ctx.mod_select.borrow().active() {
-            if mods_before.take() != Some(sel.mods) && sel.rank == "SelectedMod" { sel.refresh_scores(now, true) }
+        if mods_before.is_some() && !ctx.mod_select.borrow().active() && mods_before.take() != Some(sel.mods) && sel.rank == "SelectedMod" {
+            sel.refresh_scores(now, true)
         }
         // a map played in mania: the scroll speed top right; Ctrl + Plus / Minus (or the speed bindings) change it
         let mania_map = sel.selected().filter(|d| d.app_mode == 3).map(|d| d.path.clone());
@@ -3159,10 +3159,10 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
                 if let Some(name) = coll_delete.take().filter(|_| id == "coll-delete-yes") { cd.remove(&name) }
                 cd.reopen(now);
             }
-            Some(id) => if beatmap_option(ctx, &mut sel, id, h as f32, &mut || { if let Some(mut e) = engine.take() { e.stop() } *track = None }) {
+            Some(id) if beatmap_option(ctx, &mut sel, id, h as f32, &mut || { if let Some(mut e) = engine.take() { e.stop() } *track = None }) => {
                 switch = sel.selected().map(|d| d.path.clone());
-            },
-            None => {}
+            }
+            _ => {}
         }
         let events = ctx.collections.borrow_mut().take_events();
         for e in events {
@@ -3742,7 +3742,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let bpm_scale = ctx.opts.borrow().cfg.bool("ManiaSpeedBPMScale", false);
     // UsePerBeatmapManiaSpeed: the speed osu!.db keeps for this map, when one was saved
     let per_map = ctx.opts.borrow().cfg.bool("UsePerBeatmapManiaSpeed", false);
-    let mut speed = map_mania_speed(ctx, &ctx.sets.borrow(), &map_path);
+    let mut speed = map_mania_speed(ctx, &ctx.sets.borrow(), map_path);
     // a watched leaderboard mania replay carries its scroll speeds (the score's version picks how they read); the player's own speed
     // change takes over from them
     let replay_speed = ctx.watch_version.take().filter(|_| replay.is_some() && mania);
@@ -3875,7 +3875,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let dim_r = dim.clone();
     // the map's title-font string from osu!.db (set by the score server; empty offline, then nothing shows);
     // not in taiko, nor on the "osu! tutorial" map
-    let title = (bm.general.get("Mode").map_or(true, |m| m.trim() != "1") && bm.metadata.get("Title").map(String::as_str) != Some("osu! tutorial"))
+    let title = (bm.general.get("Mode").is_none_or(|m| m.trim() != "1") && bm.metadata.get("Title").map(String::as_str) != Some("osu! tutorial"))
         .then(|| ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map(|d| d.title_font.clone()).filter(|f| !f.is_empty())).flatten()
         .map(|font| osm_render::title::SongTitle::new(&font, ctx.builtin, h as f32));
     let t0 = ctx.t0;
@@ -4484,7 +4484,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 let title = osm_render::replay_overlay::display_title(m("Artist"), m("Title"), m("Version"), &map_path.file_name().unwrap_or_default().to_string_lossy());
                 ctx.export_replay(&local_play(&s, &md5, &j, true, &rec, skip_boundary), &title, h as f32);
             }
-            hist.push(Input { t: now as i32, x: mx, y: my, keys: buttons | win.is_xna_down(left) as i32 * 5 | win.is_xna_down(right) as i32 * 10 });
+            hist.push(Input { t: now as i32, x: mx, y: my, keys: buttons | (win.is_xna_down(left) as i32 * 5) | (win.is_xna_down(right) as i32 * 10) });
             hist.retain(|i| i.t >= now as i32 - 700);
         }
         // quick retry (also while paused / failed): holding QuickRetry (or Ctrl+R) raises the transition overlay
@@ -4630,8 +4630,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let keys = if mania {
             // mania: one bit per column, held when its key (or a special column's alternate) is down
             column_keys.iter().enumerate().fold(0, |b, (c, ks)| b | (ks.iter().any(|k| win.is_xna_down(k)) as i32) << c)
-        } else { (if ctx.playing.get() && ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) { 0 } else { win.mouse_buttons() }) | (win.is_xna_down(left) as i32) * 5 | (win.is_xna_down(right) as i32) * 10
-            | (win.is_xna_down(smoke) as i32) * 16 }; // replay frame bit 16 = Smoke
+        } else { (if ctx.playing.get() && ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) { 0 } else { win.mouse_buttons() }) | ((win.is_xna_down(left) as i32) * 5) | ((win.is_xna_down(right) as i32) * 10) | ((win.is_xna_down(smoke) as i32) * 16) }; // replay frame bit 16 = Smoke
         // input is recorded from the song's start (the cursor is drawn from it), judging only from `t_start`
         // an input frame whenever the mouse / keys changed, plus a heartbeat so the cursor lerp never runs far ahead of a stale frame.
         // Not before the start: song time stands still there, so the frames would pile up at one time and pop out as one trail when the clock moves.
@@ -4708,7 +4707,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                     else { osm_beatmap::judge::combo_bursts(osm_beatmap::judge::update_combos(session.events()), &spinner_spans, rate).len() };
                 for _ in burst.1..n {
                     if !custom_burst.0.is_empty() { continue }
-                    let s = bank.map_file(&format!("comboburst-{}", burst.2)).or_else(|| ctx.bank.named(&format!("comboburst-{}", burst.2))).map(|s| { burst.2 += 1; s })
+                    let s = bank.map_file(&format!("comboburst-{}", burst.2)).or_else(|| ctx.bank.named(&format!("comboburst-{}", burst.2))).inspect(|_| burst.2 += 1)
                         .or_else(|| if burst.2 > 0 { burst.2 = 1; bank.map_file("comboburst-0").or_else(|| ctx.bank.named("comboburst-0")) } else { bank.map_file("comboburst").or_else(|| ctx.bank.named("comboburst")) });
                     if let Some(s) = s { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
                 }
@@ -4784,7 +4783,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // start (Visual Settings open), where song time stands still and the playfield's trail would never fade
         // (mania's game cursor is always the live mouse: its input frames hold keys, not positions)
         if ((done || !started) || mania) && paused_at.is_none() {
-            hist.push(Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } | win.is_xna_down(left) as i32 * 5 | win.is_xna_down(right) as i32 * 10 });
+            hist.push(Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } | (win.is_xna_down(left) as i32 * 5) | (win.is_xna_down(right) as i32 * 10) });
             hist.retain(|i| i.t >= now as i32 - 700);
         }
         // mania hides the game cursor while playing (`RulesetMania.AllowMouseHide`; replays too), elsewhere after 1 s without moving; fade out 300 ms,
