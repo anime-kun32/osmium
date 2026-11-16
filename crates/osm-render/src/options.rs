@@ -705,13 +705,17 @@ impl Options {
     pub fn is_open(&self) -> bool { self.open }
 
     /// stable's saved sign-in at start-up: the password (only an MD5 saved by osmium is readable; stable's encrypted one counts as
-    /// none), forgotten with the username when they were saved for another server (cfg CredentialEndpoint).
+    /// none). When they were saved for another server (cfg CredentialEndpoint), the ones last used on this server are taken from
+    /// osmium's per-server list (cfg ServerLogins), else none.
     fn load_credentials(&mut self) {
-        self.password = self.cfg.str("Password").filter(|p| p.len() == 32 && p.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_lowercase);
+        let md5 = |p: &str| (p.len() == 32 && p.bytes().all(|b| b.is_ascii_hexdigit())).then(|| p.to_lowercase());
+        self.password = self.cfg.str("Password").and_then(md5);
         if self.cfg.str("SavePassword").is_none() { self.cfg.set("SavePassword", if self.password.is_some() { "1" } else { "0" }.into()) }
-        if self.cfg.str("CredentialEndpoint").unwrap_or("") != crate::bancho::server().unwrap_or("") {
-            self.cfg.set("Username", String::new());
-            self.password = None;
+        let server = crate::bancho::server().unwrap_or("");
+        if self.cfg.str("CredentialEndpoint").unwrap_or("") != server {
+            let saved = self.server_logins().into_iter().find(|l| l.0 == server);
+            self.password = saved.as_ref().and_then(|l| md5(&l.2));
+            self.cfg.set("Username", saved.map(|l| l.1).unwrap_or_default());
         }
         self.load_fields();
         self.sync_offline_name();
@@ -877,11 +881,29 @@ impl Options {
     /// Write the settings back to the install's cfg files (stable saves on exit), with the sign-in: the server it is for and, when
     /// remembered, the password.
     pub fn save(&mut self) -> std::io::Result<()> {
-        self.cfg.set("CredentialEndpoint", crate::bancho::server().unwrap_or("").into());
+        let server = crate::bancho::server().unwrap_or("");
+        self.cfg.set("CredentialEndpoint", server.into());
         // shortcut: the password's MD5 is saved as is (stable encrypts it for the Windows user); stable reads it as no password
         let pw = self.password.clone().filter(|_| self.cfg.bool("SavePassword", false)).unwrap_or_default();
+        self.remember_login(server, &pw);
         self.cfg.set("Password", pw);
         self.cfg.save(["ConfigManager_OsuConfigurationFor0", "ConfigManager_LastUpdatedOn0", "ConfigManager_DoNotShare", "ConfigManager_DoNotShare2"].map(|k| self.l(k)))
+    }
+
+    /// This server's sign-in replaces its entry in the per-server list (signed out: dropped), so switching back restores it.
+    fn remember_login(&mut self, server: &str, pw: &str) {
+        let user = self.cfg.str("Username").unwrap_or("").to_string();
+        let mut logins: Vec<_> = self.server_logins().into_iter().filter(|l| l.0 != server).collect();
+        if !user.is_empty() { logins.push((server.to_string(), user, pw.to_string())) }
+        self.cfg.set("ServerLogins", logins.iter().map(|(s, u, p)| format!("{s}|{u}|{p}")).collect::<Vec<_>>().join(";"));
+    }
+
+    /// osmium's per-server sign-ins (cfg ServerLogins, `server|username|password md5;...`; usernames can't hold `|` or `;`).
+    fn server_logins(&self) -> Vec<(String, String, String)> {
+        self.cfg.str("ServerLogins").unwrap_or("").split(';').filter_map(|e| {
+            let mut f = e.splitn(3, '|');
+            Some((f.next()?.to_string(), f.next()?.to_string(), f.next()?.to_string()))
+        }).collect()
     }
 
     /// English string `key` from osu!.exe (`OsuString` name)
@@ -1782,6 +1804,31 @@ mod tests {
         assert!(o.hover.is_some() || !o.bar_fade.1);
         o.set_login(super::Login::SignedIn("tester".into()));
         assert!(o.items.iter().any(|it| matches!(it.kind, Kind::Link) && it.label.contains("tester")));
+    }
+
+    /// Switching servers keeps each server's sign-in: coming back to one restores its username and password.
+    #[test]
+    fn server_switch_restores_that_servers_login() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut o = Options::new(&inst, &skin, &b);
+        let pw = "5f4dcc3b5aa765d61d8327deb882cf99";
+        // signed in on this server ("" in tests), then on another one
+        o.cfg.set("Username", "here".into());
+        o.remember_login("", pw);
+        o.cfg.set("Username", "there".into());
+        o.remember_login("other.gg", "");
+        o.cfg.set("CredentialEndpoint", "other.gg".into());
+        o.load_credentials();
+        assert_eq!((o.cfg.str("Username"), o.password.as_deref()), (Some("here"), Some(pw)));
+        assert!(o.server_logins().iter().any(|l| l.0 == "other.gg" && l.1 == "there"));
+        // signing out drops the entry
+        o.logout();
+        o.remember_login("", "");
+        assert!(!o.server_logins().iter().any(|l| l.0.is_empty()));
     }
 
     /// Search terms follow stable's: section icon names match, late-filled dropdown options (skins) and the version text don't.
