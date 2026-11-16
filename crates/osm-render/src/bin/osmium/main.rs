@@ -1379,17 +1379,19 @@ impl Ctx<'_> {
 
     /// stable's Player warning by the map's status (not on a retry): Qualified / Loved say no pp is awarded and the scores may go; an
     /// unknown or pending map that a leaderboard reply flagged as lazer-only says so. Also run when a reply for the map arrives in play.
-    fn status_warning(&self, map_path: &Path, now: f64, h: f32) {
+    /// Returns the status it saw.
+    fn status_warning(&self, map_path: &Path, now: f64, h: f32, show: bool) -> u8 {
         let status = self.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(0, |d| d.status);
         let lazer_only = || {
             let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
             self.leaderboards.borrow().boards.iter().any(|(k, b)| k.0 == md5 && b.lazer_only)
         };
         let key = match status { 6 => Some("Player_QualifiedWarning"), 7 => Some("Player_LovedWarning"), 0 | 2 if lazer_only() => Some("Player_LazerOnlyWarning"), _ => None };
-        if let Some(key) = key {
+        if let Some(key) = key.filter(|_| show) {
             let s = self.opts.borrow().l(key);
             self.notice.borrow_mut().show_kind(&s, 5000.0, now, h, osm_render::notice::Kind::Warning);
         }
+        status
     }
 
     fn save_db(&self, sets: &[Vec<osm_render::select::Diff>]) {
@@ -4066,8 +4068,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         for l in lines { ctx.chat.borrow_mut().user_log(&l, &mut o.cfg, now) }
     };
     if meta_due { meta_shown(ctx, &mut retry_text, now0); board = make_board(ctx, now0, h as f32) }
-    // Qualified / Loved / lazer-only maps: a warning (not on a retry)
-    if !instant { ctx.status_warning(map_path, now0, h as f32) }
+    // Qualified / Loved / lazer-only maps: a warning (not on a retry); only a map whose status is still unknown or pending waits for
+    // leaderboard replies to check again (until one gives it a status)
+    let mut status_listen = matches!(ctx.status_warning(map_path, now0, h as f32, !instant), 0 | 2);
     // then the DisableMouseButtons reminder and the volume warning, still before the audio loads
     ctx.play_warnings(win);
     let mut epilepsy = (bm.general.get("EpilepsyWarning").is_some_and(|v| v.starts_with('1')) && !instant)
@@ -4207,11 +4210,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // a dropped skin leaves for the menu (→ Menu); packages only show a centre box here
         ctx.watch_songs(win, false);
         ctx.poll_import(win, None);
-        // a leaderboard reply for this map runs the status warning again (stable's Player listens for it), and brings the metadata
-        // display when it waited for it
+        // a leaderboard reply for this map runs the status warning again while the status was unknown / pending, and brings the
+        // metadata display when it waited for it
         if ctx.poll_leaderboards(h as f32).iter().any(|p| p == map_path) {
             let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
-            if !instant { ctx.status_warning(map_path, now, h as f32) }
+            if status_listen { status_listen = matches!(ctx.status_warning(map_path, now, h as f32, !instant), 0 | 2) }
             if !std::mem::replace(&mut meta_due, true) { meta_shown(ctx, &mut retry_text, now); if board.is_none() { board = make_board(ctx, now, h as f32) } }
         }
         let dropped = win.take_dropped();
