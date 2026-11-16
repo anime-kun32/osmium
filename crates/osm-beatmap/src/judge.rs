@@ -1185,8 +1185,9 @@ impl Session {
             if self.k >= inputs.len() { r.replay_to_end = true }
             r.update += 1;
             if !self.replay || frame_pos.is_some() {
-                // one click per side that went down (enqueues the handler for a new left and a new right press), then the Player update
-                for _ in 0..(r.lnew as u8 + r.rnew as u8) { r.click(t, cur) }
+                // one click per side that went down (enqueues the handler for a new left and a new right press), then the Player update;
+                // with Relax the handler ignores real presses (only its own auto-clicks hit)
+                if !r.relax() { for _ in 0..(r.lnew as u8 + r.rnew as u8) { r.click(t, cur) } }
                 r.step_objects(t, cur, btn, new_press, true);
                 if self.replay && r.sixty { r.last_scorable = t }
             } else if r.due(t) {
@@ -1491,6 +1492,10 @@ mod tests {
         let cur = [Input { t: 0, x: 100.0, y: 100.0, keys: 0 }, Input { t: 2200, x: 100.0, y: 100.0, keys: 0 }, Input { t: 2201, x: 300.0, y: 100.0, keys: 0 }];
         let j = judge(&bm, score::Mods::RELAX, &cur);
         assert_eq!(j.events.iter().map(|e| e.code & !7).collect::<Vec<_>>(), vec![H300, H300]);
+        // a real click 150 ms early: without Relax it judges the circle there, with Relax it is ignored and the auto-click still gets 300
+        let early = [Input { t: 0, x: 100.0, y: 100.0, keys: 0 }, Input { t: 1850, x: 100.0, y: 100.0, keys: 1 }, Input { t: 1900, x: 100.0, y: 100.0, keys: 0 }];
+        assert_ne!(judge(&bm, 0, &early).events[0].code & !7, H300);
+        assert_eq!(judge(&bm, score::Mods::RELAX, &early).events[0].code & !7, H300);
         // SuddenDeath + never clicking: first miss fails and ends the run
         let j = judge(&bm, 0x20, &[]);
         assert_eq!((j.events.len(), j.fail), (1, Some(2000 + 150 + 1)));
