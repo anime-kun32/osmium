@@ -2659,7 +2659,7 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
         ctx.alt_enter(win);
         let keys = !taken.keys && !ctx.opts_took.get() && !leaving;
         let i = In { mouse: win.get_mouse_pos(), buttons: win.mouse_buttons(), wheel: if taken.wheel || leaving { 0.0 } else { win.wheel() }, edits: if keys { win.edits() } else { &[] },
-            enter: keys && (win.is_key_pressed(Key::Enter) || win.is_key_pressed(Key::NumpadEnter)), escape: keys && win.is_key_pressed(Key::Escape), taken: taken.mouse, leaving };
+            enter: keys && (win.is_key_pressed(Key::Enter) || win.is_key_pressed(Key::NumpadEnter)), escape: keys && win.is_key_pressed(Key::Escape), taken: taken.mouse, leaving, chat: ctx.chat.borrow().visible() };
         let (sounds, act) = d.update(now, &i, (w, h));
         play(&sounds);
         let cnow = ctx.t0.elapsed().as_secs_f64() * 1000.0;

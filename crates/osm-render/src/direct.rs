@@ -2,7 +2,7 @@
 //! (widescreen-aware managers) unless noted:
 //! - background: the menu background, darkened toward 60 % (the mode change's BackgroundAlpha 0.6, eased 0.04 per 60 fps frame),
 //!   parallax (mouse − centre) / 180, scale 1.01. The music pauses while the screen is open.
-//! - search box (pTextBox 18, (20, 20), 300 wide, always focused): bold white text on (50,50,50,200) with a 2 px white border, a 2×27
+//! - search box (pTextBox 18, (20, 20), 300 wide, focused unless the chat is open): bold white text on (50,50,50,200) with a 2 px white border (unfocused: alpha 80, (180,180,180)), a 2×27
 //!   cursor pulsing 1 → 0.4 per second; info line 11 bold YellowGreen at (20, 40) ("Type to begin" → "Searching...").
 //! - pButtons 100×20 at (330 / 435 / 540, 20): New (Orange), Top Rated (OrangeRed), Most Played (SkyBlue).
 //! - "Status:" 11 bold at (5, 55) + dropdown (50, 54) 118 wide; "Mode:" (180, 55) + dropdown (220, 54) 85 wide; checkbox 0.88
@@ -112,7 +112,8 @@ struct Row {
 
 /// One frame's input: mouse in window px, held buttons, key presses for the search box, Enter / Esc presses; `taken`: an overlay has the mouse;
 /// `leaving`: fading out to another screen, so clicks are refused but hovers go on (as in stable).
-pub struct In<'a> { pub mouse: (f32, f32), pub buttons: i32, pub wheel: f32, pub edits: &'a [Edit], pub enter: bool, pub escape: bool, pub taken: bool, pub leaving: bool }
+/// `chat`: the chat is open (the search box gives up its focus then)
+pub struct In<'a> { pub mouse: (f32, f32), pub buttons: i32, pub wheel: f32, pub edits: &'a [Edit], pub enter: bool, pub escape: bool, pub taken: bool, pub leaving: bool, pub chat: bool }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Face { Regular, Bold, Awesome }
@@ -147,7 +148,9 @@ pub struct Direct {
     drop: Option<(usize, f64)>, drop_close: Option<(usize, f64, f64)>, drop_hov: Option<usize>, head_hov: [(bool, f64); 2], drop_press: Option<(usize, (f32, f32))>,
     /// button hovers (on, since), white flashes, pressed control (index: 0..3 buttons, 3 checkbox) and where
     btn_hov: [(bool, f64); 3], flash: [f64; 3], press: Option<(usize, (f32, f32))>,
-    since: f64, prev_t: f64, prev_buttons: i32, inputs: Vec<Input>, vw: f32,
+    since: f64, prev_t: f64,
+    /// the search box has the focus (not while the chat is open), and when it last lost it
+    focused: bool, unfocused_at: f64, prev_buttons: i32, inputs: Vec<Input>, vw: f32,
 }
 
 impl Direct {
@@ -175,7 +178,7 @@ impl Direct {
             // the status list starts on All, then the screen's start selects Ranked (searching)
             status: 1, mode: 0, show_dl: false, check_at: f64::MIN,
             drop: None, drop_close: None, drop_hov: None, head_hov: [(false, f64::MIN); 2], drop_press: None,
-            btn_hov: [(false, f64::MIN); 3], flash: [f64::MIN; 3], press: None, since: now, prev_t: now, prev_buttons: 0, inputs: vec![], vw: 640.0 }
+            btn_hov: [(false, f64::MIN); 3], flash: [f64::MIN; 3], press: None, since: now, focused: true, unfocused_at: f64::MIN, prev_t: now, prev_buttons: 0, inputs: vec![], vw: 640.0 }
     }
 
     /// A search: "Searching..." (a new one: page 0, the spinner fades in, the rows dim); none while one runs.
@@ -315,7 +318,12 @@ impl Direct {
             self.scroll.max = (self.rows.len() as f32 * 30.0 + 30.0 - 350.0).max(0.0);
             self.searching = false;
         }
-        // typing (the box keeps focus); a change searches 600 ms later, Enter at once
+        // the box keeps the focus except while the chat is open (stable's MaintainFocus); getting it back restarts the cursor's pulse
+        if self.focused == i.chat {
+            self.focused = !i.chat;
+            if self.focused { self.since = now } else { self.unfocused_at = now }
+        }
+        // typing; a change searches 600 ms later, Enter at once
         let before = self.query.clone();
         sounds.extend(self.query_edit.apply(&mut self.query, i.edits, true, 0));
         if self.query != before { self.next_search = now + 600.0 }
@@ -579,16 +587,20 @@ impl Direct {
         // search box: the text box's background and border fill its 300-wide bounds, one line high
         let (bx, by) = (20.0, 20.0);
         let line = self.fonts.get(&Face::Bold).and_then(|f| f.horizontal_line_metrics(18.0 * hf / 768.0 * 4.0 / 3.0)).map_or(18.0, |m| m.new_line_size / r);
-        rrect(&mut cv, bx, by, bx + 300.0, by + line, [0.0; 4], [50, 50, 50], 200.0 / 255.0, r);
+        // focused: (50,50,50,200) with a white border; unfocused: alpha 80, border (180,180,180)
+        let (bg_a, border) = if self.focused { (200.0, WHITE) } else { (80.0, [180, 180, 180]) };
+        rrect(&mut cv, bx, by, bx + 300.0, by + line, [0.0; 4], [50, 50, 50], bg_a / 255.0, r);
         crate::text_edit::text_box([bx, by, bx + 300.0, by + line], r);
-        rrect_line(&mut cv, bx, by, bx + 300.0, by + line, [0.0; 4], 2.0, WHITE, 1.0, r);
+        rrect_line(&mut cv, bx, by, bx + 300.0, by + line, [0.0; 4], 2.0, border, 1.0, r);
         let q = self.query.clone();
         self.text(&mut cv, &q, 18.0, Face::Bold, (bx, by), (0.0, 0.0), WHITE, 1.0, true);
         // cursor: 2×27 white pixel (×0.625), fading 1 → 0.4 over each second (ease out); none while the box is empty (stable hides it at the
         // length limit, which is 0 here)
         if !q.is_empty() {
             let cur_x = bx + (self.text_w(self.query_edit.before_caret(&q), 18.0, Face::Bold, hf) - 3.0).max(0.0);
-            let blink = 1.0 - 0.6 * ease_out((((now - self.since) % 1000.0) / 1000.0) as f32);
+            let pulse = |t: f64| 1.0 - 0.6 * ease_out((((t - self.since) % 1000.0) / 1000.0) as f32);
+            // losing the focus fades it out over 50 ms from where the pulse was
+            let blink = if self.focused { pulse(now) } else { pulse(self.unfocused_at) * (1.0 - prog(now, self.unfocused_at, 50.0)) };
             cv.rect(cur_x * r, (by + 2.0) * r, (cur_x + 1.25) * r, (by + 2.0 + 16.875) * r, [255.0; 3], blink, false);
         }
         // dropdown headers: (0,0,0,128) box rounded 5, 13 pt text, chevron_down at (width − 8, 8); hovered: (187,17,119)
@@ -651,7 +663,19 @@ mod tests {
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true };
         Direct::new(&skin, &[], |k| k.to_string(), None, 0.0)
     }
-    fn frame(edits: &[Edit], enter: bool) -> In<'_> { In { mouse: (0.0, 0.0), buttons: 0, wheel: 0.0, edits, enter, escape: false, taken: false, leaving: false } }
+    fn frame(edits: &[Edit], enter: bool) -> In<'_> { In { mouse: (0.0, 0.0), buttons: 0, wheel: 0.0, edits, enter, escape: false, taken: false, leaving: false, chat: false } }
+
+    /// The search box is focused from the start, gives the focus up while the chat is open and takes it back (pulse restarted) after.
+    #[test]
+    fn search_box_focus_follows_the_chat() {
+        let mut d = direct();
+        d.update(16.0, &frame(&[], false), (1280, 720));
+        assert!(d.focused);
+        d.update(32.0, &In { chat: true, ..frame(&[], false) }, (1280, 720));
+        assert_eq!((d.focused, d.unfocused_at), (false, 32.0));
+        d.update(48.0, &frame(&[], false), (1280, 720));
+        assert_eq!((d.focused, d.since), (true, 48.0));
+    }
 
     #[test]
     fn result_lists_start_with_a_count() {
@@ -685,7 +709,7 @@ mod tests {
     #[test]
     fn dragging_scrolls_the_results_and_the_thumb() {
         let mut d = direct();
-        let at = |x: f32, y: f32, b: i32| In { mouse: (x, y), buttons: b, wheel: 0.0, edits: &[], enter: false, escape: false, taken: false, leaving: false };
+        let at = |x: f32, y: f32, b: i32| In { mouse: (x, y), buttons: b, wheel: 0.0, edits: &[], enter: false, escape: false, taken: false, leaving: false, chat: false };
         d.update(0.0, &at(100.0, 200.0, 0), (640, 480));
         let body: String = (0..20).map(|k| format!("\n{}", LINE.replace("|123|", &format!("|{}|", 1000 + k)))).collect();
         d.response(10.0, Some(&format!("20{body}")));
@@ -737,7 +761,7 @@ mod tests {
     #[test]
     fn rows_dimmed_by_a_search_click_until_faded_out() {
         let mut d = direct();
-        let at = |x: f32, y: f32, b: i32| In { mouse: (x, y), buttons: b, wheel: 0.0, edits: &[], enter: false, escape: false, taken: false, leaving: false };
+        let at = |x: f32, y: f32, b: i32| In { mouse: (x, y), buttons: b, wheel: 0.0, edits: &[], enter: false, escape: false, taken: false, leaving: false, chat: false };
         d.update(0.0, &at(100.0, 95.0, 0), (640, 480));
         d.response(10.0, Some(&format!("1\n{LINE}")));
         for t in [16.0, 600.0] { d.update(t, &at(100.0, 95.0, 0), (640, 480)); }
@@ -754,7 +778,7 @@ mod tests {
     #[test]
     fn header_click_opens_its_list_and_a_row_picks() {
         let mut d = direct();
-        let at = |x: f32, y: f32, b: i32| In { mouse: (x, y), buttons: b, wheel: 0.0, edits: &[], enter: false, escape: false, taken: false, leaving: false };
+        let at = |x: f32, y: f32, b: i32| In { mouse: (x, y), buttons: b, wheel: 0.0, edits: &[], enter: false, escape: false, taken: false, leaving: false, chat: false };
         d.update(0.0, &at(60.0, 60.0, 0), (640, 480));
         d.update(16.0, &at(60.0, 60.0, 1), (640, 480));
         assert_eq!(d.drop.map(|x| x.0), Some(0));

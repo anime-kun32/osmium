@@ -24,7 +24,7 @@ fn main() {
             let l = |set: u32, st: u8, r: f32, art: &str, ti: &str| format!("{set} x.osz|{art}|{ti}|mapper{set}|{st}|{r}|2024-05-0{} 13:04:05|{set}|1|0|0|1000||Easy@0,Normal@0,Hard@1,Insane@3", set % 9 + 1);
             d.response(t, Some(&format!("3\n{}\n{}\n{}", l(1011011, 1, 9.4, "nekodex", "new beginnings"), l(1388906, 4, 8.5, "Raphlesia & BilliumMoto", "My Love"), l(5, 0, 0.0, "", "Pending map"))));
         }
-        d.update(t, &In { mouse, buttons, wheel: 0.0, edits: &[osm_render::text_edit::Edit::typed(typed)], enter: false, escape: false, taken: false, leaving: false }, (w, h));
+        d.update(t, &In { mouse, buttons, wheel: 0.0, edits: &[osm_render::text_edit::Edit::typed(typed)], enter: false, escape: false, taken: false, leaving: false, chat: false }, (w, h));
         t += 16.6;
     }
     let cv = d.draw(t, (w, h), &sprites);
