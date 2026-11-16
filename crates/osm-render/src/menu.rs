@@ -456,7 +456,7 @@ pub fn spectrum(music: &osm_audio::Music, song_ms: f64) -> Vec<f32> {
     music.read((song_ms * 44.1) as i64 - 2048, &mut pcm);
     let mut x: Vec<(f32, f32)> = (0..2048usize).map(|i| {
         let m = (pcm[i * 2] + pcm[i * 2 + 1]) * 0.5;
-        (m * (0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / 2047.0).cos()), 0.0)
+        (m * (0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / 2048.0).cos()), 0.0)
     }).collect();
     fft2048(&mut x);
     x[..1024].iter().map(|c| (c.0 * c.0 + c.1 * c.1).sqrt() / 512.0).collect()
