@@ -4021,8 +4021,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str());
         let title = osm_render::replay_overlay::display_title(m("Artist"), m("Title"), m("Version"), &map_path.file_name().unwrap_or_default().to_string_lossy());
         let skin = SkinLookup { beatmap_dir: (!vs.skin_off).then(|| folder.clone()), ..ctx.skin() };
-        osm_render::replay_overlay::ReplayOverlay::new(&skin, ctx.builtin, (replaying || generated).then_some(name.as_str()), &title, mods & (AUTO | TARGET) != 0, now0)
+        let discussion = ctx.opts.borrow().has_login() && m("BeatmapID").trim().parse::<i32>().unwrap_or(0) > 0;
+        osm_render::replay_overlay::ReplayOverlay::new(&skin, ctx.builtin, (replaying || generated).then_some(name.as_str()), &title, mods & (AUTO | TARGET) != 0, discussion, now0)
     };
+    // the replay buttons' last mouse buttons; the Collections button's collection.db version and the collection its delete prompt asks about
+    let (mut overlay_buttons, mut coll): (i32, (i32, Option<String>)) = (0, (osm_assets::game_build(), None));
     // the in-game leaderboard (stable's `InitializeOnlineData`), made once the scores are here: the map's online scores for a ranked (or
     // better) map outside the Local ranking, else its local scores in the play's mode; shown with ScoreboardVisible or when watching,
     // the toggle key's hint above it then
@@ -4149,8 +4152,12 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     };
     // music engine started at song time `at` / its song time now
     // DT / HT change the tempo (pitch kept, stable's BASS_FX tempo stream), NC the channel frequency (pitch up)
-    let (tempo, freq) = if mods & osm_render::modselect::NC != 0 { (1.0, 1.5) } else if mods & osm_render::modselect::DT != 0 { (1.5, 1.0) } else if mods & osm_render::modselect::HT != 0 { (0.75, 1.0) } else { (1.0, 1.0) };
-    let start_music = |m: Option<Arc<osm_audio::Music>>, at: f64| osm_audio::Engine::start_with_speed(m, at + clock_offset, tempo, freq);
+    let (tempo0, freq0) = if mods & osm_render::modselect::NC != 0 { (1.0, 1.5) } else if mods & osm_render::modselect::DT != 0 { (1.5, 1.0) } else if mods & osm_render::modselect::HT != 0 { (0.75, 1.0) } else { (1.0, 1.0) };
+    // the replay speed button's factor: stable's playback rate change goes to the frequency with NC (pitch follows), else the tempo
+    // shortcut: the universal offset stays scaled by the mods' rate only, rescale it with the replay speed if offsets matter there
+    let ff_rate = std::cell::Cell::new(1.0f64);
+    let music_speed = || if mods & osm_render::modselect::NC != 0 { (tempo0, freq0 * ff_rate.get()) } else { (tempo0 * ff_rate.get(), freq0) };
+    let start_music = |m: Option<Arc<osm_audio::Music>>, at: f64| { let (tempo, freq) = music_speed(); osm_audio::Engine::start_with_speed(m, at + clock_offset, tempo, freq) };
     let music_time = |e: &osm_audio::Engine| e.song_time().round_ties_even() - clock_offset;
     let mut engine = start_music(None, song_start);
     // pause menu: its sounds and `pause-loop` go through their own stream (the music engine is stopped while paused)
@@ -4286,6 +4293,64 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         ctx.screen.set(Screen::Play);
         let taken = ctx.volume(win, volume::Mode::Play, &sfx, &bank);
         if (replaying || generated) && !taken.keys && win.is_key_pressed(Key::KeyH) { replay_overlay.toggle() }
+        // the replay buttons (F = the speed button); they take clicks only once drawn (from the load)
+        {
+            use osm_render::replay_overlay::Button;
+            let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
+            let buttons = if taken.mouse { 0 } else { win.mouse_buttons() };
+            let press = buttons & !overlay_buttons & 3 != 0;
+            overlay_buttons = buttons;
+            let mouse = (loaded_at.is_some() && !taken.mouse).then(|| win.get_mouse_pos());
+            let clicked = replay_overlay.update(now, mouse, press, (w, h), cinema)
+                .or(((replaying || generated) && !taken.keys && win.is_key_pressed(Key::KeyF)).then_some(Button::Speed));
+            match clicked {
+                Some(Button::End) if !ctx.fading_out() => { (retry, to_rank) = (false, false); ctx.fade_out(true) }
+                // shortcut: ignored while failing (stable's rate change mixes with the fail's frequency drop), port with the fail's audio
+                Some(Button::Speed) if loaded_at.is_some() && fail.is_none() => {
+                    // the music restarts where it is at the new speed (paused: and stays paused)
+                    let at = started.then(|| paused_at.unwrap_or_else(|| music_time(&engine).max(floor)));
+                    ff_rate.set(replay_overlay.next_speed().factor());
+                    if let Some(at) = at { engine = start_music(music.clone(), at); floor = at; if paused_at.is_some() { engine.pause(true) } }
+                }
+                Some(Button::Discussion) => replay_overlay.toggle_discussion(),
+                Some(Button::Collections) => {
+                    let db = std::fs::read(ctx.inst.join("collection.db")).ok().and_then(|b| osm_db::parse_collections(&b).ok());
+                    coll.0 = db.as_ref().map_or(osm_assets::game_build(), |c| c.0);
+                    let sets = ctx.sets.borrow();
+                    if let Some(d) = sets.iter().flatten().find(|d| d.path == map_path) {
+                        let set = sets.iter().flatten().filter(|x| x.path.parent() == d.path.parent()).map(map_md5).collect();
+                        let library = sets.iter().flatten().map(|x| x.md5.clone()).filter(|m| !m.is_empty()).collect();
+                        let target = osm_render::collections::Target { md5: map_md5(d), set, title: d.display_title_full(false), set_title: display_name(d) };
+                        ctx.collections.borrow_mut().show(now, db.map(|c| c.1).unwrap_or_default(), library, target, ctx.opts.borrow().strings());
+                    }
+                }
+                _ => {}
+            }
+            // the collections dialog opened here: its changes are saved now (song select reads collection.db again when it comes back)
+            if let Some(id @ ("coll-delete-yes" | "coll-delete-no")) = ctx.dialog_pick.get().filter(|_| coll.1.is_some()) {
+                ctx.dialog_pick.set(None);
+                let mut cd = ctx.collections.borrow_mut();
+                if let Some(name) = coll.1.take().filter(|_| id == "coll-delete-yes") { cd.remove(&name) }
+                cd.reopen(now);
+            }
+            if coll.1.is_some() && !ctx.dialogs.borrow().active() { coll.1 = None }
+            let events = if replaying || generated { ctx.collections.borrow_mut().take_events() } else { vec![] };
+            for e in events {
+                use osm_render::collections::Event;
+                match e {
+                    Event::Changed => save_collections(ctx, coll.0, &ctx.collections.borrow().collections, h as f32),
+                    Event::Notice(t) => ctx.notice.borrow_mut().show(&t, 1500.0, now, h as f32),
+                    Event::AskDelete(name) => {
+                        let o = ctx.opts.borrow();
+                        use osm_render::dialog::{Dialog, ORANGE_RED, YELLOW_GREEN};
+                        ctx.dialogs.borrow_mut().show(Dialog::new(o.l("CollectionDialog_ConfirmDeleteCollection").replace("{0}", &name))
+                            .opt(o.l("General_Confirm"), YELLOW_GREEN, Some("coll-delete-yes")).opt(o.l("General_Cancel"), ORANGE_RED, Some("coll-delete-no")));
+                        coll.1 = Some(name);
+                    }
+                    Event::Closed => {}
+                }
+            }
+        }
         ctx.music_level(Some(&engine));
         let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         let (mx, my) = win.get_mouse_pos();
@@ -4407,6 +4472,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if let Some(e) = &mut preview { if prev_vol <= 0.0 { e.stop(); preview = None } else { e.music_volume(prev_vol as f32) } }
         if loaded_at.is_none() && loaded && prev_vol <= 0.0 && !visual.as_ref().is_some_and(|v| v.is_open()) {
             loaded_at = Some(now + if replaying || generated { 0.0 } else { rng().next_range(0, 600) as f64 });
+            // a replay with mods: its buttons move down for the mod icons
+            if mods != 0 { replay_overlay.push_down(now) }
             // stable's load completion: the storyboard takes over the background here, before the start jitter
             load_done.store(true, Relaxed);
             load_time.store(now.to_bits(), Relaxed);
@@ -4757,6 +4824,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 ctx.fade_out(true);
             } else if session.failed().is_some() && fail.is_none() && mods & osm_render::modselect::PF == 0 {
                 let hz = music.as_ref().map_or(44100.0, |m| m.native_hz() as f64);
+                let (tempo, freq) = music_speed();
                 fail = Some(Fail { freq: hz, initial: hz, tempo, rate: tempo * freq, ticks: 0, last: now, song: music_time(&engine).max(floor), t0: now });
                 if !mania && !(replaying || generated) { rec.fail(t, (x, y)) }
                 engine.loops(vec![]);
