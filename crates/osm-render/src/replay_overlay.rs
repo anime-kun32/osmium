@@ -1,4 +1,5 @@
 //! What stable adds to play while watching (a replay or Auto) and with unrankable mods.
+//! Drawn where stable's DrawOverlay is: above the scoreboard, under the HUD (score, combo, HP bar, mod icons, progress) and the key overlay.
 //! - Marquee (replay mode only): "REPLAY MODE - Watching <player> play <Artist - Title [Version]>", text 13 white with its shadow, field 6
 //!   (x from the left), TopLeft at y 60, moving from the right edge (x = virtual width) to −text width over text width × 52 ms, linear,
 //!   looping; fades in over 4000 ms. Both start when the player is created. Not drawn with Cinema or after H.
@@ -330,8 +331,9 @@ impl ReplayOverlay {
     fn button_y(&self, kind: Button) -> f32 { 85.0 + 20.0 * self.buttons.iter().position(|b| b.kind == kind).unwrap_or(0) as f32 }
 
     /// Under the cursor (`cv.cursor`), above everything else. `hud`: the HUD layer's alpha; `cinema`: everything here is hidden.
-    /// `song`: the song time (the comments run on it).
-    pub fn draw(&mut self, cv: &mut Canvas, now: f64, song: i32, hud: f32, cinema: bool) {
+    /// `song`: the song time (the comments run on it); `at`: the command index to draw at (stable's replay overlay is under the
+    /// HUD and the key overlay, above the scoreboard), else under the cursor.
+    pub fn draw(&mut self, cv: &mut Canvas, now: f64, song: i32, hud: f32, cinema: bool, at: Option<usize>) {
         if cinema { return }
         let (w, h) = (cv.w as f32, cv.h as f32);
         let r = h / 480.0;
@@ -391,8 +393,8 @@ impl ReplayOverlay {
             }
             cmds = sc.cmds;
         }
-        let at = cv.cursor.unwrap_or(cv.cmds.len()).min(cv.cmds.len());
-        if let Some(c) = cv.cursor.as_mut() { *c += cmds.len() }
+        let at = at.or(cv.cursor).unwrap_or(cv.cmds.len()).min(cv.cmds.len());
+        if let Some(c) = cv.cursor.as_mut().filter(|c| **c >= at) { *c += cmds.len() }
         cv.cmds.splice(at..at, cmds);
     }
 }

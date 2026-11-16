@@ -5147,10 +5147,13 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 cv.cmds.splice(at..at, layer.cmds);
             }
             // the leaderboard, between the ruleset and the HUD
-            if let (Some(b), Some(at)) = (board.as_ref(), cv.hud.filter(|&i| i <= cv.cmds.len())) {
+            // where the replay overlay goes: after the scoreboard, under the HUD
+            let mut overlay_at = cv.hud.filter(|&i| i <= cv.cmds.len());
+            if let (Some(b), Some(at)) = (board.as_ref(), overlay_at) {
                 let mut layer = osm_render::draw::Canvas::new(cv.w, cv.h, 0);
                 b.draw(&mut layer, &play_sprites, now);
                 if let Some(c) = cv.cursor.as_mut().filter(|c| **c >= at) { *c += layer.cmds.len() }
+                overlay_at = Some(at + layer.cmds.len());
                 cv.cmds.splice(at..at, layer.cmds);
             }
             // after the fail / the end the playfield stops taking input, but stable's cursor still follows the mouse: swap in the live one (keeping the bloom pass).
@@ -5173,7 +5176,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 cv.cmds.extend(bloom);
             }
             sparkles.draw(&mut cv, &play_sprites, now, 1.0);
-            if loaded_at.is_some() { replay_overlay.draw(&mut cv, now, t, layers.1, cinema) }
+            if loaded_at.is_some() { replay_overlay.draw(&mut cv, now, t, layers.1, cinema, overlay_at) }
             if let Some(s) = skip.as_ref().filter(|_| !cinema) { s.draw(&mut cv, now) } // Cinema: its layer is at alpha 0
             if let Some(e) = &epilepsy { e.draw(&mut cv, now) }
             if let Some(v) = visual.as_mut() { v.draw(&mut cv, now) }

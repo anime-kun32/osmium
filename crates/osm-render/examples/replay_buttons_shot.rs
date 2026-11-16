@@ -23,7 +23,7 @@ fn main() {
     }
     o.update(5000.0, &input(mouse, 0));
     let mut cv = osm_render::draw::Canvas::new(w, h, 0x404040);
-    o.draw(&mut cv, 5200.0, 2000, 1.0, false);
+    o.draw(&mut cv, 5200.0, 2000, 1.0, false, None);
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();
     for p in cv.raster() { out.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]) }
     std::fs::write(&a[2], out).unwrap();

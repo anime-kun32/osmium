@@ -1127,6 +1127,8 @@ impl Scene {
         cv.overlay = playfield_end;
         // Flashlight: the ruleset's layer after the hit objects (the storyboard Overlay layer goes under it), under the HUD
         if let (Some(fl), Some(img)) = (&self.flashlight, &sp.flashlight) { fl.draw(&mut cv, img) }
+        // the hit error meter is the ruleset's too (after the flashlight), so it goes under the scoreboard, the replay overlay and the HUD
+        self.draw_hit_error(&mut cv, sp, t, ratio, w as f32 / ratio, &self.hit_errors(t), self.windows);
         cv.hud = Some(cv.cmds.len());
         // accuracy row y: below the score text's height (first glyph, x 0.625 x 0.96), +3 for new-style skins
         let acc_y = Self::acc_y(sp);
@@ -1275,7 +1277,6 @@ impl Scene {
                 hud_text_add(&mut cv, sp, &txt, (2.0 - 3.0 * 0.625 * sc) * ratio, y(sc), ratio, 0.625 * sc, 0.6 * (1.0 - dt / 300.0) * layer_a);
             }
         }
-        self.draw_hit_error(&mut cv, sp, t, ratio, vw, &self.hit_errors(t), self.windows);
         if fail > 0.0 {
             let fade = [0..stars, smoke_from..smoke_end, fade_from..playfield_end];
             fail_fx(&mut cv.cmds, fail, &fall, &fade, oy, ratio, &|k| self.draws.get(Fx::FailSpin, k, |r| vec![r.next_single(-0.02, 0.02)])[0]);
