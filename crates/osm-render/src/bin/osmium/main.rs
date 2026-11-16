@@ -2902,8 +2902,45 @@ fn pick_colour() -> Option<[u8; 3]> {
 #[cfg(not(any(windows, target_os = "macos", target_os = "wasi")))]
 fn pick_colour() -> Option<[u8; 3]> {
     // zenity answers "rgb(r,g,b)" (or "#rrggbb"), kdialog "#rrggbb"
-    let run = |cmd: &str, args: &[&str]| std::process::Command::new(cmd).args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-    parse_picked_colour(&run("zenity", &["--color-selection"]).or_else(|| run("kdialog", &["--getcolor"]))?)
+    use std::process::{Command, Stdio};
+    let run = |cmd: &str, args: &[&str]| Command::new(cmd).args(args).stderr(Stdio::null()).output();
+    // the desktop's portal picks the dialog; the other one only when that isn't installed (a cancel is an answer)
+    let tools = if portal_is_kde() { [("kdialog", &["--getcolor"][..]), ("zenity", &["--color-selection"])] } else { [("zenity", &["--color-selection"][..]), ("kdialog", &["--getcolor"])] };
+    let out = tools.iter().find_map(|(cmd, args)| run(cmd, args).ok())?;
+    out.status.success().then(|| parse_picked_colour(String::from_utf8_lossy(&out.stdout).trim())).flatten()
+}
+
+/// The desktop's dialogs come from KDE's portal: xdg-desktop-portal's config (portals.conf(5): `<desktop>-portals.conf` for each
+/// XDG_CURRENT_DESKTOP entry, then `portals.conf`, in the user, system and data dirs) names `kde` first for the file chooser (the
+/// dialog portal) or by default.
+#[cfg(not(any(windows, target_os = "macos", target_os = "wasi")))]
+fn portal_is_kde() -> bool {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let home = env("HOME").unwrap_or_default();
+    let mut dirs = vec![env("XDG_CONFIG_HOME").unwrap_or(format!("{home}/.config"))];
+    dirs.extend(env("XDG_CONFIG_DIRS").unwrap_or("/etc/xdg".into()).split(':').map(String::from));
+    dirs.push("/etc".into());
+    dirs.push(env("XDG_DATA_HOME").unwrap_or(format!("{home}/.local/share")));
+    dirs.extend(env("XDG_DATA_DIRS").unwrap_or("/usr/local/share:/usr/share".into()).split(':').map(String::from));
+    let desktops: Vec<String> = env("XDG_CURRENT_DESKTOP").unwrap_or_default().split(':').filter(|d| !d.is_empty()).map(|d| d.to_lowercase()).collect();
+    let names: Vec<String> = desktops.iter().map(|d| format!("{d}-portals.conf")).chain(["portals.conf".to_string()]).collect();
+    dirs.iter().flat_map(|d| names.iter().map(move |n| format!("{d}/xdg-desktop-portal/{n}")))
+        .find_map(|f| std::fs::read_to_string(f).ok())
+        .map_or_else(|| desktops.iter().any(|d| d == "kde"), |conf| portal_backend(&conf).as_deref() == Some("kde"))
+}
+
+/// A portals.conf's backend for the file chooser (else its default): the first name of its [preferred] entry.
+#[cfg_attr(any(windows, target_os = "macos", target_os = "wasi"), allow(dead_code))]
+fn portal_backend(conf: &str) -> Option<String> {
+    let mut section = "";
+    let (mut default, mut chooser) = (None, None);
+    for line in conf.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        if let Some(s) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) { section = s; continue }
+        let Some((k, v)) = line.split_once('=').filter(|_| section == "preferred") else { continue };
+        let first = v.split(';').map(str::trim).find(|x| !x.is_empty()).map(String::from);
+        match k.trim() { "default" => default = first, "org.freedesktop.impl.portal.FileChooser" => chooser = first, _ => {} }
+    }
+    chooser.or(default)
 }
 #[cfg(target_os = "wasi")]
 fn pick_colour() -> Option<[u8; 3]> { None }
@@ -5572,6 +5609,15 @@ mod tests {
         super::save_db(&inst, &again, &[], "me").unwrap();
         assert_eq!(std::fs::read(inst.join("osu!.db")).unwrap(), before);
         std::fs::remove_dir_all(&inst).unwrap();
+    }
+
+    #[test]
+    fn portal_backends() {
+        let kde = "[preferred]\ndefault=kde\norg.freedesktop.impl.portal.Settings=kde;gtk;\n";
+        assert_eq!(super::portal_backend(kde).as_deref(), Some("kde"));
+        assert_eq!(super::portal_backend("[preferred]\ndefault=gnome;gtk;\n").as_deref(), Some("gnome"));
+        assert_eq!(super::portal_backend("[preferred]\ndefault=kde\norg.freedesktop.impl.portal.FileChooser=gtk\n").as_deref(), Some("gtk"));
+        assert_eq!(super::portal_backend("[other]\ndefault=kde\n"), None);
     }
 
     #[test]
