@@ -547,7 +547,8 @@ pub struct SongSelect {
     /// without the credentials, see `leaderboard::query`); the shown rows' (user id, rank) and whether they're online; the personal
     /// best section (since) and the one fading out (since it went); the loading spinner (on, since, alpha then); the status icon
     /// (texture, since) and the one fading out (texture, since, alpha then)
-    pub connected: bool, pub supporter: bool, pub friends: std::collections::HashSet<i32>,
+    pub connected: bool, pub supporter: bool, /// no bancho server: the ranking list is hidden (Local only)
+    pub offline: bool, pub friends: std::collections::HashSet<i32>,
     pub lb: crate::leaderboard::Session, pub score_request: Option<(u64, String)>,
     score_info: Vec<(i32, i32)>, score_replays: Vec<bool>, online_rows: bool, personal: Option<(Option<crate::leaderboard::Entry>, f64)>,
     personal_old: Option<(Option<crate::leaderboard::Entry>, f64, f64)>, pb_total: i32, pb_bg: f32, spinner: (bool, f64, f32), status_icon: Option<(usize, f64)>, status_old: Option<(usize, f64, f64, f32)>,
@@ -731,7 +732,7 @@ impl SongSelect {
         let sel = (0, 0);
         let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
-            rank: "Local".into(), connected: false, supporter: false, friends: Default::default(), lb: Default::default(), score_request: None, clock_offset: 0.0, avatar_at: HashMap::new(),
+            rank: "Local".into(), connected: false, supporter: false, offline: crate::bancho::offline(), friends: Default::default(), lb: Default::default(), score_request: None, clock_offset: 0.0, avatar_at: HashMap::new(),
             score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: 0.3, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatar_requests: vec![], rows_at: f64::NAN, icon_hover: (false, f64::MIN, 0.0), update_at: None, forum_vis: (false, f64::MIN, 0.0), forum_hov: false, forum_click: f64::MIN, notice: None, collection_menu: None, built: f64::NAN, slide: true, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None, detached: None, pending_preview: false,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
@@ -1416,7 +1417,7 @@ impl SongSelect {
         if self.drop.is_some() && opt != self.drop_hov { if opt.is_some_and(|k| !self.drop_off(self.drop.unwrap().0, k)) { sounds.push("click-short") } self.drop_hov = opt }
         // tabs and dropdown headers: hover sound and colour
         let mut ui: Vec<(usize, [f32; 4])> = self.tab_rects(vw);
-        ui.extend(self.drop_boxes(vw, h as f32).iter().enumerate().map(|(j, &(x, y, bw))| (5 + j, [x, y, x + bw + 2.0, y + 15.0])));
+        ui.extend(self.drop_boxes(vw, h as f32).iter().enumerate().filter(|&(j, _)| !(self.offline && j == 2)).map(|(j, &(x, y, bw))| (5 + j, [x, y, x + bw + 2.0, y + 15.0])));
         let over_ui = ui.iter().filter(|e| opt.is_none() && inside(e.1)).map(|e| e.0).min();
         for k in 0..self.ui_hov.len() {
             let on = over_ui == Some(k);
@@ -2144,6 +2145,7 @@ impl SongSelect {
             ("SongSelection_Sort", SORT_GREEN, sort, 13.0, SORT_GREEN.map(|c| c / 1.2), 1.0),
             ("", [187.0, 17.0, 119.0], rank, 14.0, [31.0, 184.0, 255.0], 180.0 / 255.0)];
         for (j, ((x, y, bw), (_, col, text, size, border, ba))) in boxes.into_iter().zip(items).enumerate() {
+            if self.offline && j == 2 { continue }
             let (bg, a) = if self.ui_hov[5 + j].0 { (col, 1.0) } else { ([0.0; 3], 128.0 / 255.0) };
             crate::options::rrect(cv, x, y, x + bw + 2.0, y + 15.0, [crate::options::RAD; 4], bg.map(|c| c as u8), a, r);
             crate::options::rrect_line(cv, x, y, x + bw + 2.0, y + 15.0, [crate::options::RAD; 4], 1.0, border.map(|c| c as u8), ba, r);
@@ -2172,7 +2174,13 @@ impl SongSelect {
     /// (value, label) of list `j`: 0 Group (By Key Count after By Difficulty in mania), 1 Sort, 2 ranking
     fn drop_items(&self, j: usize) -> Vec<(&'static str, &'static str)> {
         match j {
-            0 => { let mut v = GROUPS.to_vec(); if self.play_mode == 3 { v.insert(6, MANIA_KEYS) } v }
+            0 => {
+                let mut v = GROUPS.to_vec();
+                if self.play_mode == 3 { v.insert(6, MANIA_KEYS) }
+                // offline: no online favourites
+                if self.offline { v.retain(|g| g.0 != "Online_Favourites") }
+                v
+            }
             1 => SORTS.to_vec(), _ => RANKS.iter().map(|r| (r.0, r.1)).collect(),
         }
     }

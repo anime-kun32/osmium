@@ -576,9 +576,9 @@ impl Ranking {
             }
             if let Some(c) = &check { dl.push((0.95, sprite(c, (vw - 152.0, y0 + 18.0), false, (0.5, 0.5), 0.7, 0.0, SKIN_PINK, fade, false))) }
             self.text_at(&mut dl, 0.95, &save_label, 15.0 * 0.7, (vw - 160.0 + 14.0, y0 + 18.0), (0.0, 0.5), [255.0; 3], fade, hh);
-            // (OrangeRed from the start: stable's constructor sets it)
-            self.text_at(&mut dl, 0.98, &rating, 16.0, (vw / 2.0, y0 + 355.0), (0.5, 0.5), [255.0, 69.0, 0.0], fade, hh);
-            if let Some(st) = &star {
+            // (OrangeRed from the start: stable's constructor sets it); offline there's no map rating to check
+            if !crate::bancho::offline() { self.text_at(&mut dl, 0.98, &rating, 16.0, (vw / 2.0, y0 + 355.0), (0.5, 0.5), [255.0, 69.0, 0.0], fade, hh) }
+            if let Some(st) = star.as_ref().filter(|_| !crate::bancho::offline()) {
                 for i in 0..10 { dl.push((0.98, sprite(st, (vw / 2.0 - 144.0 + 32.0 * i as f32, y0 + 380.0), false, (0.5, 0.5), 1.0, 0.0, [0.0; 3], 50.0 / 255.0 * fade, false))) }
             }
             if self.dialog.as_ref().unwrap().net.is_some() {

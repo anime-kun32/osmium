@@ -145,7 +145,9 @@ impl MenuSprites {
             // The intro's welcome text is the skin's for supporters (source 7, the beatmap folder masked out in the menu); supporter assumed
             logo: builtin("menu-osu")?, shock: builtin("menu-osu-shockwave")?, flash: builtin("menu-flash"), star: builtin("star2"), copyright: builtin("menu-copyright"), welcome: get("welcome_text"), vis: builtin("menu-vis"),
             buttons: [btn("play", Tier::Main, -125.0), btn("edit", Tier::Main, -60.0), btn("options", Tier::Main, 5.0), btn("exit", Tier::Main, 70.0),
-                btn("freeplay", Tier::Play, -92.5), btn("multiplayer", Tier::Play, -27.5), btn("back", Tier::Play, 37.5)].into_iter().collect::<Option<Vec<_>>>()?,
+                btn("freeplay", Tier::Play, -92.5), btn("multiplayer", Tier::Play, -27.5), btn("back", Tier::Play, 37.5)].into_iter().collect::<Option<Vec<_>>>()
+                // offline: no multiplayer; solo and back close up around the same centre
+                .map(|b| if !crate::bancho::offline() { b } else { b.into_iter().filter(|b| b.0 != "multiplayer").map(|(n, t, y, a, o)| (n, t, match n { "freeplay" => -60.0, "back" => 5.0, _ => y }, a, o)).collect() })?,
             bg, skin_bg,
             // stable passes (0, 0), but there the 54-high `user-bg` box (at -4, -4) pokes out of the top bar; +4 y fills the bar exactly, +4 x pads the left (the texture has ~3 units of transparent margin)
             user: UserPanel::new(skin, res, (4.0, 4.0)),
@@ -181,7 +183,8 @@ pub struct UserPanel { bg: Option<Sp>, levelbar_bg: Option<Sp>, levelbar: Option
     /// (hovered, since)
     hover: (bool, f64) }
 
-struct PanelText { h: usize, gen: u64, name: Option<Arc<Image>>, info: Option<Arc<Image>>, rank: Option<Arc<Image>>, change: Option<Arc<Image>> }
+struct PanelText { h: usize, gen: u64, /// the offline player name drawn
+    offline: String, name: Option<Arc<Image>>, info: Option<Arc<Image>>, rank: Option<Arc<Image>>, change: Option<Arc<Image>> }
 
 impl UserPanel {
     pub(crate) fn new(skin: &SkinLookup, res: &[&Resources], pos: (f32, f32)) -> Self {
@@ -246,19 +249,22 @@ impl UserPanel {
         let Some(font) = &self.font else { return };
         let h = cv.h;
         let gen = me.as_ref().map_or(0, |m| m.gen);
+        let offline = crate::bancho::OFFLINE_NAME.read().unwrap().clone();
         let mut cache = self.text.borrow_mut();
-        if cache.as_ref().is_none_or(|c| c.h != h || c.gen != gen) {
+        if cache.as_ref().is_none_or(|c| c.h != h || c.gen != gen || c.offline != offline) {
             // pSpriteText pt → px as in select.rs: size · h / 768 pt, Aller regular below 20 pt
             let px_of = |size: f32| size * h as f32 / 768.0 * 4.0 / 3.0;
             let img = |s: &str, size: f32| crate::select::text_image(font, s, px_of(size)).map(Arc::new);
             let (name, info) = match &me {
+                // offline: the name plays are saved under, once one is given
+                None if !offline.is_empty() => (offline.clone(), "Click to change your name".to_string()),
                 None => ("Guest".to_string(), "Click to sign in!".to_string()),
                 Some(m) => (m.name.clone(), m.info.clone().unwrap_or_else(|| m.stats.as_ref().map_or(String::new(), |s| crate::bancho::info_text(s, "Never played")))),
             };
             let rank = stats.as_ref().filter(|s| s.rank != 0).and_then(|s| self.light.as_ref().and_then(|l| crate::select::text_image(l, &format!("#{}", s.rank), px_of(36.0)).map(Arc::new)));
             let info = crate::select::wrapped_text(font, &info, px_of(10.0), Some(150.0 * h as f32 / 480.0)).map(Arc::new);
             let change = me.as_ref().and_then(|m| m.rank_change.as_ref()).and_then(|(c, _)| self.light.as_ref().and_then(|l| crate::select::text_image(l, c, px_of(30.0)).map(Arc::new)));
-            *cache = Some(PanelText { h, gen, name: img(&name, 14.0), info, rank, change });
+            *cache = Some(PanelText { h, gen, offline, name: img(&name, 14.0), info, rank, change });
         }
         let t = cache.as_ref().unwrap();
         let text = |cv: &mut Canvas, img: &Arc<Image>, x: f32, y: f32, ax: f32, tint: [f32; 3], a: f32| {

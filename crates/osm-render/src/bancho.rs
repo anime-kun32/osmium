@@ -34,6 +34,13 @@ pub fn set_server(domain: String) { let _ = SERVER.set(domain); }
 /// The custom server's domain, if one was set.
 pub fn server() -> Option<&'static str> { SERVER.get().map(String::as_str) }
 
+/// No bancho server: everything online (sign-in, chat, online rankings, multiplayer) is hidden and its shortcuts do nothing; the
+/// "Sign In" panel only names the player offline plays are saved under. Unit tests see the online UI.
+pub fn offline() -> bool { server().is_none() && !cfg!(test) }
+
+/// Offline: the player name plays are saved under (cfg Username), as the user panel shows it.
+pub static OFFLINE_NAME: RwLock<String> = RwLock::new(String::new());
+
 /// A web root: `https://<sub>.<server>`, the official one without a custom server (stable's `General` web roots).
 pub fn web(sub: &str) -> String { format!("https://{sub}.{}", server().unwrap_or(OFFICIAL)) }
 

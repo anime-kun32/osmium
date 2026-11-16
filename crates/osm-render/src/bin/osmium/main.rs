@@ -666,6 +666,8 @@ impl Ctx<'_> {
     /// taken, tooltip). `blocked`: a dialog has the input.
     fn chat_frame(&self, win: &Window, now: f64, mouse: (f32, f32), blocked: bool, o: &mut Options, pitched: &dyn Fn(&str, f32)) -> (bool, bool, Option<String>) {
         use osm_render::chat::{Keys, Screen as CS};
+        // offline there is no chat: F8 / F9 do nothing
+        if osm_render::bancho::offline() { return (false, false, None) }
         let p = |k: Key| !blocked && win.is_key_pressed(k);
         let held = |a: Key, b: Key| win.is_key_down(a) || win.is_key_down(b);
         let rep = |k: Key| !blocked && (win.is_key_pressed(k) || win.key_repeats(k) > 0);
@@ -1550,7 +1552,7 @@ impl Ctx<'_> {
             let cursor = cv.cursor.map(|c| cv.cmds.split_off(c));
             self.dl_panel.borrow_mut().draw(&mut cv, now, self.playing.get());
             // the chat (stable draws it after osu!direct and the overlay layer, before the dialogs)
-            self.chat.borrow_mut().draw(&mut cv, now, &o.cfg);
+            if !osm_render::bancho::offline() { self.chat.borrow_mut().draw(&mut cv, now, &o.cfg) }
             if let Some(c) = cursor { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(c) }
         }
         self.keybinds.borrow_mut().draw(&mut cv, now, &o);
@@ -2296,7 +2298,8 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let (n_maps, mut lib_gen) = (std::cell::Cell::new(count_maps()), ctx.library_gen.get());
     let set_info = |m: &mut menu::Menu| {
         let o = ctx.opts.borrow();
-        let online = o.cfg.str("Username").is_some_and(|u| !u.is_empty());
+        // offline nothing can be signed in to: the clock text
+        let online = osm_render::bancho::offline() || o.cfg.str("Username").is_some_and(|u| !u.is_empty());
         let fmt = o.l(if online { "Menu_GeneralInformation" } else { "Menu_GeneralInformation_Offline" });
         m.set_info(fmt, online.then(|| o.l("Menu_RunningSeconds")), n_maps.get(), -(ctx.t0.elapsed().as_secs_f64() * 1000.0));
     };
@@ -2539,9 +2542,9 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         // the track ended (not after a user stop): a random one
         if engine.is_some() && !user_stopped && len_ms > 0.0 && song_ms > len_ms - 200.0 { back.push(idx); next_track = Some(random(idx)) }
         if first_track_at.is_some_and(|at| now >= at) { first_track_at = None; next_track = Some(idx) }
-        // 800 ms after the intro's cover lifted, still in the menu, signed out and the options closed: the sign-in panel
+        // 800 ms after the intro's cover lifted, still in the menu, signed out and the options closed: the sign-in panel (not offline)
         ctx.no_input.set(!m.handles_input(now));
-        if m.take_login_due(now) && !ctx.opts.borrow().is_open() && !ctx.opts.borrow().has_login() && !ctx.fading_out() { ctx.opts.borrow_mut().open_login(ctx.t0.elapsed().as_secs_f64() * 1000.0) }
+        if m.take_login_due(now) && !osm_render::bancho::offline() && !ctx.opts.borrow().is_open() && !ctx.opts.borrow().has_login() && !ctx.fading_out() { ctx.opts.borrow_mut().open_login(ctx.t0.elapsed().as_secs_f64() * 1000.0) }
         #[cfg(target_os = "wasi")]
         if m.welcome_done(now) && WEBGL_NOTICE.swap(false, Relaxed) {
             let (now, h) = (ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
@@ -4982,8 +4985,10 @@ fn submit_play(ctx: &Ctx, map_path: &Path, mania: bool, convert_keys: Option<usi
     let mods = sub.score.mods;
     let unranked = mods & (AUTO | TARGET) != 0 || (mania && mods & (HR | RANDOM | COOP) != 0) || convert_keys.is_some_and(|k| !(4..=9).contains(&k));
     if not_submitted || unranked { return false }
-    // only with a sign-in (and a server) does it go anywhere
-    if !ui.net.enabled() || !ctx.opts.borrow().has_login() { return true }
+    // offline (no server) nothing is submitted, so no "Loading results..." either; signed out, stable still waits for one
+    if !ui.net.enabled() { return false }
+    // only with a sign-in does it go anywhere
+    if !ctx.opts.borrow().has_login() { return true }
     // a pass beating the online personal best empties the map's leaderboard, so it's asked for again
     let key = (sub.score.map_md5.clone(), sub.score.mode);
     let beaten = sub.score.passed && ctx.leaderboards.borrow().boards.get(&key).and_then(|b| b.personal.as_ref()).is_some_and(|p| sub.score.score > p.score.score);

@@ -380,6 +380,8 @@ pub struct Options {
     login_request: Option<(String, String)>, close_at: Option<f64>,
     /// the saved password's MD5 (stable keeps it encrypted; here it is the hash), None: none
     pub password: Option<String>,
+    /// no bancho server (`bancho::offline`): never signed in; the Sign In section only names the player
+    offline: bool,
     /// open width (0..275) and alpha
     w: f32, a: f32,
     scroll: Scroll,
@@ -467,7 +469,8 @@ impl Tree<'_> {
 /// shown only while the frame limiter is Unlimited (re-checked every update)
 const LIMITER_WARNING: &str = "Using unlimited frame limiter can lead to stutters. \"Optimal\" is recommended.";
 
-fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login) -> Vec<Item> {
+/// `offline`: no bancho server, so no Online section and the sign-in is just the player name (see `Options::offline`).
+fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, offline: bool) -> Vec<Item> {
     let map: HashMap<String, String> = loc.iter().map(|(k, v)| (k.clone(), v.replace("\\n", "\n"))).collect();
     let next: HashMap<String, String> = loc.windows(2).map(|w| (w[0].0.clone(), w[1].1.replace("\\n", "\n"))).collect();
     let mut t = Tree { loc: &map, next: &next, items: vec![], sec: None, sub: None, adv: false };
@@ -476,6 +479,8 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login) 
     t.section("Options_General", 0xf013, "gear");
     t.sub("General_Login", &[], false);
     match login {
+        // offline: the name offline plays are saved under; Sign In (or Enter) takes it
+        _ if offline => { t.field("Options_Username", 0); t.button("General_Login", BLUE); }
         Login::SignedIn(name) => { let l = t.l("Options_LoggedIn").replace("{0}", name); t.push(Kind::Link, l, vec![]); }
         Login::Connecting(colour) => { t.push(Kind::Spinner { colour: *colour }, String::new(), vec![]); }
         Login::Form => {
@@ -605,6 +610,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login) 
     for (l, k, d) in [("Options_Editor_Video", "EditorVideo", true), ("Options_Editor_DefaultSkin", "EditorDefaultSkin", false), ("Options_Editor_Snaking_Sliders", "EditorSnakingSliders", true),
         ("Options_Editor_Hit_Animations", "EditorHitAnimations", false), ("Options_Editor_Follow_Points", "EditorFollowPoints", true), ("Options_Editor_Stacking", "EditorStacking", true)] { t.check(l, k, d) }
 
+    if !offline {
     t.section("Options_TabOnline", 0xf0ac, "globe");
     t.sub("Options_Online_AlertsPrivacy", &[], false);
     for (l, k, d) in [("Options_Online_ShowChatTicker", "Ticker", false), ("Options_Online_HideChat", "AutoChatHide", true), ("Options_Online_ChatHighlight", "ChatHighlightName", true),
@@ -618,6 +624,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login) 
     for (l, k) in [("Options_Online_ChatFilter", "ChatFilter"), ("Options_Online_ChatRemoveForeign", "ChatRemoveForeign"), ("Options_Online_LogPrivateMessages", "LogPrivateMessages"), ("Options_Online_BlockNonFriendPM", "BlockNonFriendPM")] { t.check(l, k, false) }
     t.field("Options_Online_ChatIgnoreList", 2);
     t.field("Options_Online_ChatHighlights", 3);
+    }
 
     t.section("Options_TabMaintenance", 0xf0ad, "wrench");
     adv.push(t.items.len() - 1);
@@ -643,7 +650,7 @@ impl Options {
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, search_tilt: [0.0; 2], search_edit: TextEdit::default(), hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
             active: None, active_t: vec![], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: None, back: crate::back::BackButton::new(skin, res, false), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0), other_mouse: (0.0, 0.0),
             inst: inst.to_path_buf(), english, lang: String::new(), lang_job: None, lang_gen: 0, gles: false, resolution: None,
-            login: Login::Form, fields: Default::default(), focus: None, focus_at: 0.0, field_edit: TextEdit::default(), login_request: None, close_at: None, password: None };
+            login: Login::Form, fields: Default::default(), focus: None, focus_at: 0.0, field_edit: TextEdit::default(), login_request: None, close_at: None, password: None, offline: crate::bancho::offline() };
         o.load_credentials();
         o.apply_language("en");
         o.poll_language();
@@ -685,7 +692,7 @@ impl Options {
         let mut skins: Vec<String> = std::fs::read_dir(self.inst.join("Skins")).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().into_string().ok()).collect();
         skins.sort_by_key(|s| s.to_lowercase());
         skins.insert(0, "Default".into());
-        self.items = tree(&table, &self.cfg, skins, &self.login);
+        self.items = tree(&table, &self.cfg, skins, &self.login, self.offline);
         self.focus = None;
         self.active_t = vec![f64::MIN; self.items.len()];
         (self.hover, self.drop, self.drop_hov, self.drop_close, self.drag, self.pressed) = (None, None, None, None, None, None);
@@ -707,13 +714,19 @@ impl Options {
             self.password = None;
         }
         self.load_fields();
+        self.sync_offline_name();
+    }
+
+    /// Offline, the user panel shows the cfg Username.
+    fn sync_offline_name(&self) {
+        if self.offline { *crate::bancho::OFFLINE_NAME.write().unwrap() = self.cfg.str("Username").unwrap_or("").to_string() }
     }
 
     /// The boxes show their settings.
     fn load_fields(&mut self) { for (f, k) in FIELD_KEYS.iter().enumerate() { if let Some(k) = k { self.fields[f] = self.cfg.str(k).unwrap_or("").to_string() } } }
 
     /// stable's `GameBase.HasLogin`: a username and a password.
-    pub fn has_login(&self) -> bool { self.password.is_some() && self.cfg.str("Username").is_some_and(|u| !u.is_empty()) }
+    pub fn has_login(&self) -> bool { !self.offline && self.password.is_some() && self.cfg.str("Username").is_some_and(|u| !u.is_empty()) }
 
     /// The sign-in asked for in the panel since the last call: (username, password MD5).
     pub fn take_login(&mut self) -> Option<(String, String)> { self.login_request.take() }
@@ -745,7 +758,17 @@ impl Options {
     }
 
     /// The sign-in boxes' login.
-    fn perform_login(&mut self) { let [user, pass] = [self.fields[0].clone(), self.fields[1].clone()]; self.login_with(user, pass) }
+    fn perform_login(&mut self) {
+        // offline: the typed name is the player's (empty: Guest again), and the sign-in panel closes
+        if self.offline {
+            let name = self.fields[0].trim().to_string();
+            (self.fields[0], self.focus) = (name.clone(), None);
+            self.cfg.set("Username", name);
+            self.sync_offline_name();
+            if self.login_only { self.close_at = Some(self.last_t) }
+            return;
+        }
+        let [user, pass] = [self.fields[0].clone(), self.fields[1].clone()]; self.login_with(user, pass) }
 
     /// stable's `PerformLogin`: both filled in → the username is set (and shown in its box), the password kept as its MD5 and its box emptied.
     pub fn login_with(&mut self, user: String, pass: String) {
@@ -761,7 +784,7 @@ impl Options {
     fn focus_field(&mut self, f: Option<usize>, now: f64, sounds: &mut Vec<(&'static str, f32)>) {
         if self.focus == f { return }
         // leaving a box commits it to its setting (stable's OptionTextbox)
-        if let Some(k) = self.focus.and_then(|f| FIELD_KEYS[f]) { let v = self.fields[self.focus.unwrap()].clone(); self.cfg.set(k, v) }
+        if let Some(k) = self.focus.and_then(|f| FIELD_KEYS[f]) { let v = self.fields[self.focus.unwrap()].clone(); self.cfg.set(k, v); self.sync_offline_name() }
         if self.focus.is_some() { sounds.push(("key-confirm", 1.0)) }
         (self.focus, self.focus_at, self.field_edit) = (f, now, TextEdit::default());
     }
@@ -802,7 +825,7 @@ impl Options {
         if self.open { return }
         self.set_login_only(true);
         self.set_open(true, now);
-        if self.login == Login::Form { let f = if self.fields[0].is_empty() { 0 } else { 1 }; self.focus_field(Some(f), now, &mut vec![]) }
+        if self.login == Login::Form { let f = if self.offline || self.fields[0].is_empty() { 0 } else { 1 }; self.focus_field(Some(f), now, &mut vec![]) }
     }
 
     /// Switching the mode rebuilds the list from the top.
@@ -1703,6 +1726,29 @@ mod tests {
         o.open(32.0);
         step(&mut o, 48.0, "");
         assert!(o.items.iter().filter(|it| it.h >= 0.0).count() > 50);
+    }
+
+    /// Offline: Sign In is only a name box; Enter makes it the player's name (no sign-in request) and closes the panel; no Online section.
+    #[test]
+    fn offline_sign_in_names_the_player() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut o = Options::new(&inst, &skin, &b);
+        o.offline = true;
+        o.apply_language("en");
+        assert!(!o.items.iter().any(|it| it.terms.iter().any(|t| t == "Options_TabOnline" || t == "Options_Password")));
+        o.fields[0].clear();
+        o.open_login(0.0);
+        let edits = [crate::text_edit::Edit::typed(" Tester "), crate::text_edit::Edit::key(crate::text_edit::Key::Enter)];
+        o.update(16.0, &In { mouse: (600.0, 300.0), left: false, wheel: 0.0, edits: &edits, escape: false, left_key: false, right_key: false }, (1280, 720));
+        assert_eq!(o.take_login(), None);
+        assert_eq!((o.cfg.str("Username"), o.has_login()), (Some("Tester"), false));
+        assert_eq!(*crate::bancho::OFFLINE_NAME.read().unwrap(), "Tester");
+        o.update(32.0, &In { mouse: (600.0, 300.0), left: false, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false }, (1280, 720));
+        assert!(!o.is_open());
     }
 
     /// The sign-in boxes: typing goes to the focused one, Enter hands over the username and the password's MD5 and empties the
