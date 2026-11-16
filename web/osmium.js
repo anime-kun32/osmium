@@ -149,6 +149,9 @@ addEventListener('popstate', () => {
 addEventListener('keyup', e => { if (!running) return; const k = keyIndex.get(CODE_ALIAS[e.code] || e.code); if (k !== undefined) send(EV.KEY_UP, k); if (!browserKeys(e)) e.preventDefault() });
 // the cursor position in canvas pixels; while the pointer is locked ("Confine cursor") only movement arrives: added here, kept on the canvas
 let at = [0, 0], confine = false, locked = false;
+// the pointer's page position before the game runs (the start window's clicks), so the cursor starts where the pointer is, not at 0,0
+let pagePointer = null;
+for (const t of ['pointermove', 'pointerdown']) addEventListener(t, e => { pagePointer = [e.clientX, e.clientY] }, { capture: true, passive: true });
 function moveTo(x, y) { at = [x, y]; send(EV.MOVE, x, y) }
 function pointer(e) {
   if (locked) return;
@@ -342,6 +345,9 @@ async function start(useInstall, context) {
   holdBack();
   canvas.focus();
   layout();
+  const p = pagePointer || [innerWidth / 2, innerHeight / 2], dpr = devicePixelRatio || 1;
+  at = [Math.min(Math.round(p[0] * dpr), size[0] - 1), Math.min(Math.round(p[1] * dpr), size[1] - 1)];
+  ctlF[C.INFO + 7] = at[0]; ctlF[C.INFO + 8] = at[1];
   ctlF[C.INFO + 5] = +document.hasFocus(); ctlF[C.INFO + 6] = +document.hidden; ctlF[C.INFO + 9] = +isFullscreen();
   const env = ['HOME=/home', 'XDG_DATA_HOME=/data', 'TMPDIR=/tmp', `LANG=${(navigator.language || 'en-US').replace('-', '_')}.UTF-8`, `TZ=${posixTz()}`,
     // osu!direct through hinai (CORS-enabled; io.js serves the first-run sets from the page's copies)
