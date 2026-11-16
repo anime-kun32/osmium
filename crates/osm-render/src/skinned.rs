@@ -610,8 +610,10 @@ impl Scene {
     /// its first sprite); the Player hides or blackens the background behind it (`PlayBg::draw`).
     pub fn spinner_cover(&self, t: i32, sp: &Sprites) -> Option<f32> {
         if self.mania.is_some() || !sp.ini.bool("SpinnerFadePlayfield", !sp.new_style()) { return None }
-        let o = self.objs.iter().find(|o| o.spinner && t >= o.start - 400 && t < o.end)?;
-        Some(((t - (o.start - 400)) as f32 / 400.0).clamp(0.0, 1.0))
+        self.objs.iter().enumerate().filter(|(_, o)| o.spinner).find_map(|(i, o)| {
+            // (a result time inside the spinner is a spin's, not the final one)
+            strip_alpha(o.start, o.end, self.results[i].map(|r| r.0).filter(|&j| j > o.end), t)
+        })
     }
 
     fn draw_spinners(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32) {
@@ -2213,4 +2215,24 @@ mod cinema_tests {
         assert!(pieces.iter().all(|p| p.0 < 580.0) && pieces.iter().any(|p| p.0 > 560.0));
         assert!(pieces.windows(2).all(|w| w[0].0 > w[1].0 && w[0].1 <= w[1].1));
     }
+}
+
+/// Alpha of an unjudged spinner's black strips at `t` (in over the 400 ms before `start`, out over the 240 after `end`), while they
+/// count as visible (alpha above 0.001); `judged_at`: when its result came (the first update past `end`).
+fn strip_alpha(start: i32, end: i32, judged_at: Option<i32>, t: i32) -> Option<f32> {
+    if judged_at.is_some_and(|j| t >= j) { return None }
+    let a = ((t - (start - 400)) as f32 / 400.0).clamp(0.0, 1.0) * (1.0 - (t - end) as f32 / 240.0).clamp(0.0, 1.0);
+    (a > 0.001).then_some(a)
+}
+
+#[test]
+fn spinner_strips_cover_until_the_spinner_is_judged() {
+    assert_eq!(strip_alpha(1000, 2000, None, 600), None);
+    assert_eq!(strip_alpha(1000, 2000, None, 800), Some(0.5));
+    // still covered at the end time itself: the result comes on the first update after it
+    assert_eq!(strip_alpha(1000, 2000, Some(2001), 2000), Some(1.0));
+    assert_eq!(strip_alpha(1000, 2000, Some(2001), 2001), None);
+    // not judged yet (a late update): the strips are fading out, no longer a full cover
+    assert_eq!(strip_alpha(1000, 2000, None, 2120), Some(0.5));
+    assert_eq!(strip_alpha(1000, 2000, None, 2240), None);
 }
