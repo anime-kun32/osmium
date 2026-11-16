@@ -16,6 +16,8 @@
 //! arrows only toggle Retry / Back; Enter without a selection does nothing; Esc goes back to song select (no click sound).
 //! The fail menu also shows "Press F1 to view replay\nPress F2 to save replay" (text 16, bold, shadowed, white, at (10, 10)); F1 watches the
 //! failed play as a replay (osmium `game`). shortcut: F2 (export the .osr to Replays/) is not ported: there is no .osr writer yet.
+//! Replay mode (watching / Auto): no menu; the black quad fades 0 → 0.5 over 500 ms and the built-in `menu-osu` cookie (Centre, scale
+//! 0.6, (100,100,100)) fades in over 500; resuming fades them out (800 / 300) with no cursor; Esc leaves to song select.
 use crate::draw::{Canvas, Cmd};
 use crate::skinned::{ease_out, Sp};
 use osm_assets::SkinLookup;
@@ -55,6 +57,8 @@ pub struct Pause {
     instant: bool,
     /// the fail menu's replay hint (text, bold font) and its lines rendered for a window height
     hint: Option<(String, fontdue::Font)>, hint_lines: std::cell::RefCell<Option<(usize, Vec<Arc<osm_assets::Image>>, f32)>>,
+    /// replay mode's pause screen, and its cookie
+    pub replay: bool, cookie: Option<Sp>,
 }
 
 /// Arrow y (480 space, centre-relative) for a keyboard selection.
@@ -74,8 +78,14 @@ impl Pause {
         let cursor = skin.find_in("cursor", osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         Self { overlay: get("pause-overlay"), fail_bg: get("fail-background"), failed: false, buttons: [get("pause-continue"), get("pause-retry"), get("pause-back")], arrow, cursor, unpause: get("unpause"),
             state: State::Hidden, since: f64::MIN, bg_from: 0.0, ov_from: 0.0, btn_from: 0.0, dim: if osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref()).new_style() { 0.8 } else { 0.95 },
-            hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, arrows_out: None, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN), instant: false, hint: None, hint_lines: Default::default() }
+            hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, arrows_out: None, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN), instant: false, hint: None, hint_lines: Default::default(),
+            replay: false, cookie: skin.find_in("menu-osu", osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale }) }
     }
+
+    /// The play unpauses from outside the menu (replay mode's comment box); false when it wasn't paused.
+    pub fn unpause(&mut self, now: f64) -> bool { if self.state != State::Paused || self.failed { return false } self.resume(now); true }
+
+    fn replay_screen(&self) -> bool { self.replay && !self.failed }
 
     /// The game is frozen (paused or waiting for the resume click).
     pub fn active(&self) -> bool { self.state != State::Hidden }
@@ -89,6 +99,8 @@ impl Pause {
     pub fn bg_alpha(&self, now: f64) -> f32 {
         match self.state {
             State::Hidden => 0.0,
+            // replay mode's fade starts from 0 each time
+            State::Paused if self.replay_screen() => 0.5 * prog(now, self.since, 500.0),
             State::Paused => self.bg_from + (self.dim - self.bg_from) * prog(now, self.since, 300.0),
             State::Resuming => self.bg_from * (1.0 - prog(now, self.since, 800.0)),
         }
@@ -98,6 +110,8 @@ impl Pause {
     fn layer_alpha(&self, now: f64) -> (f32, f32) {
         match self.state {
             State::Hidden => (0.0, 0.0),
+            State::Paused if self.replay_screen() => { let k = prog(now, self.since, 500.0); (self.ov_from + (1.0 - self.ov_from) * k, 0.0) }
+            State::Resuming if self.replay_screen() => (self.ov_from * (1.0 - prog(now, self.since, 300.0)), 0.0),
             State::Paused => { let k = prog(now, self.since, 300.0); (self.ov_from + (1.0 - self.ov_from) * k, self.btn_from + (1.0 - self.btn_from) * k) }
             State::Resuming => (self.ov_from * (1.0 - prog(now, self.since, 800.0)), self.btn_from * (1.0 - prog(now, self.since, 300.0))),
         }
@@ -159,10 +173,11 @@ impl Pause {
     /// waits for the 800 ms fade-out). Sounds: each entry plays its first sample found.
     pub fn update(&mut self, now: f64, mouse: (f32, f32), click: bool, keys: &[char], size: (usize, usize), input: bool, instant: bool) -> (Vec<&'static [&'static str]>, Action) {
         let mut sounds = vec![];
-        if self.state == State::Paused { self.instant = instant }
+        if self.state == State::Paused { self.instant = instant || self.replay_screen() }
         self.flashes.retain(|f| now - f.2 < 400.0);
         match self.state {
             State::Hidden => (sounds, Action::None),
+            State::Paused if self.replay_screen() => (sounds, if input && keys.contains(&'\x1b') { Action::Back } else { Action::None }),
             State::Paused => {
                 for i in self.failed as usize..3 {
                     let hov = input && self.button_rect(i, size, self.button_scale(i, now)).is_some_and(|(x, y, bw, bh)| (mouse.0 - x).abs() < bw / 2.0 && (mouse.1 - y).abs() < bh / 2.0);
@@ -234,6 +249,10 @@ impl Pause {
         }
         cv.rect(0.0, 0.0, w, h, [0.0; 3], self.bg_alpha(now), false);
         let (ov, ba) = self.layer_alpha(now);
+        if self.replay_screen() {
+            if let Some(c) = &self.cookie { quad(cv, c, w / 2.0, h / 2.0, 0.6, [100.0 / 255.0; 3], ov, false, false) }
+            return;
+        }
         if self.failed {
             if let Some(b) = &self.fail_bg { quad(cv, b, w / 2.0, h / 2.0, 768.0 * b.scale as f32 / b.img.h as f32, [1.0; 3], prog(now, self.since, 600.0), false, false) }
         } else if let Some(o) = &self.overlay { quad(cv, o, w / 2.0, h / 2.0, 1.0, [1.0; 3], ov, false, false) }
@@ -292,7 +311,21 @@ mod tests {
 
     fn bare() -> Pause {
         Pause { overlay: None, fail_bg: None, failed: false, buttons: [None, None, None], arrow: None, cursor: None, unpause: None, state: State::Hidden, since: f64::MIN, bg_from: 0.0, ov_from: 0.0, btn_from: 0.0, dim: 0.8,
-            hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, arrows_out: None, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN), instant: false, hint: None, hint_lines: Default::default() }
+            hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, arrows_out: None, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN), instant: false, hint: None, hint_lines: Default::default(), replay: false, cookie: None }
+    }
+
+    #[test]
+    fn replay_pause_has_no_menu() {
+        let (mut p, size) = (bare(), (640, 480));
+        p.replay = true;
+        p.pause(0.0, (10.0, 10.0), size);
+        assert_eq!(p.bg_alpha(250.0), 0.25);
+        assert_eq!(p.update(300.0, (320.0, 140.0), true, &['\n'], size, true, false).1, Action::None);
+        assert!(p.unpause(1000.0));
+        assert_eq!(p.update(1500.0, (0.0, 0.0), false, &[], size, true, false).1, Action::None);
+        assert_eq!(p.update(1800.0, (0.0, 0.0), false, &[], size, true, false).1, Action::Resume);
+        p.pause(2000.0, (10.0, 10.0), size);
+        assert_eq!(p.update(2100.0, (0.0, 0.0), false, &['\x1b'], size, true, false).1, Action::Back);
     }
 
     #[test]

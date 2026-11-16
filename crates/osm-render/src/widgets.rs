@@ -78,7 +78,8 @@ impl Checkbox {
     /// The box or the label (`label_w` units wide) is under `m`.
     pub(crate) fn hit(&self, m: (f32, f32), label_w: f32) -> bool {
         let k = self.scale;
-        self.enabled && (m.1 - (self.pos.1 + 8.0 * k)).abs() <= 8.0 * k && ((m.0 - (self.pos.0 + 8.0 * k)).abs() <= 8.0 * k || (m.0 >= self.pos.0 + 20.0 * k && m.0 <= self.pos.0 + 20.0 * k + label_w))
+        // the box stays centred at +(8, 8) at any size; only its scale and the label's x follow the size
+        self.enabled && (m.1 - (self.pos.1 + 8.0)).abs() <= 8.0 * k && ((m.0 - (self.pos.0 + 8.0)).abs() <= 8.0 * k || (m.0 >= self.pos.0 + 20.0 * k && m.0 <= self.pos.0 + 20.0 * k + label_w))
     }
     /// A click: toggled, with its sound.
     pub(crate) fn click(&mut self, now: f64, sounds: &mut Vec<&'static str>) { self.set(!self.on, now); sounds.push(if self.on { "check-on" } else { "check-off" }) }
@@ -89,8 +90,8 @@ impl Checkbox {
         let s = if self.on { 1.2 - 0.2 * pop } else { 0.8 + 0.2 * pop };
         let c = if self.enabled { PINK } else { GRAY };
         let k = self.scale;
-        if let Some(b) = if self.on { boxes.0 } else { boxes.1 } { sprite(cv, b, (self.pos.0 + 8.0 * k) * r, (self.pos.1 + 8.0 * k) * r, r, 0.625 * s * k, 0.0, (c[0], c[1], c[2]), alpha, false) }
-        if let Some(img) = texts.img(&self.label, 15.0 * k, 0, true, h) { put(cv, &img, (self.pos.0 + 20.0 * k, self.pos.1 + 8.0 * k), (0.0, 0.5), if self.enabled { [255; 3] } else { GRAY }, alpha) }
+        if let Some(b) = if self.on { boxes.0 } else { boxes.1 } { sprite(cv, b, (self.pos.0 + 8.0) * r, (self.pos.1 + 8.0) * r, r, 0.625 * s * k, 0.0, (c[0], c[1], c[2]), alpha, false) }
+        if let Some(img) = texts.img(&self.label, 15.0 * k, 0, true, h) { put(cv, &img, (self.pos.0 + 20.0 * k, self.pos.1 + 8.0), (0.0, 0.5), if self.enabled { [255; 3] } else { GRAY }, alpha) }
     }
 
     /// The built-in box textures.

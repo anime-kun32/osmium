@@ -153,9 +153,11 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// Easy's recovery) and no resume click is awaited)
     chat_play: std::cell::Cell<(bool, bool)>,
     /// a leaderboard replay to watch next: its inputs, mods and seed
-    watch_replay: RefCell<Option<(Vec<Input>, i32, i32, String, i32)>>, /// the watched replay's player (the next play's marquee and status)
+    watch_replay: RefCell<Option<(Vec<Input>, i32, i32, String, i32, (i64, bool))>>, /// the watched replay's player (the next play's marquee and status)
     watch_player: RefCell<Option<String>>, /// the watched replay's score version (its mania scroll speeds)
-    watch_version: std::cell::Cell<Option<i32>>, /// the game cursor's fade: (shown, since, alpha then)
+    watch_version: std::cell::Cell<Option<i32>>,
+    /// the watched replay's online score id and whether it came from the online rankings (its comments' target)
+    watch_online: std::cell::Cell<(i64, bool)>, /// the game cursor's fade: (shown, since, alpha then)
     game_cursor: std::cell::Cell<(bool, f64, f32)>, /// input isn't handled (stable's `InputManager.HandleInput` off: the welcome sequence)
     no_input: std::cell::Cell<bool>, /// the background save's state
     bg_save: std::cell::Cell<BgSave>, now_playing: RefCell<Option<(String, String, i32, u8, Option<String>)>>,
@@ -1859,7 +1861,7 @@ fn main() {
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
-        chat: RefCell::new(chat), chat_play: Default::default(), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
+        chat: RefCell::new(chat), chat_play: Default::default(), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), watch_online: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(), preview_held: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
@@ -1883,10 +1885,11 @@ fn main() {
             // a skin preview started from the play or its ranking screen goes straight to its own play
             loop {
                 // a leaderboard replay plays with its own mods and seed, the selected mods come back after it
-                if let Some((inputs, mods, seed, player, version)) = ctx.watch_replay.take() {
+                if let Some((inputs, mods, seed, player, version, online)) = ctx.watch_replay.take() {
                     let keep = ctx.mods.replace(mods);
                     *ctx.watch_player.borrow_mut() = Some(player);
                     ctx.watch_version.set(Some(version));
+                    ctx.watch_online.set(online);
                     PLAY_SEED.store(seed, Relaxed);
                     game(&mut win, &ctx, &m, Some(inputs));
                     ctx.mods.set(keep);
@@ -2851,6 +2854,74 @@ fn osu_db_player(inst: &Path) -> String {
     osm_db::osu_db_player(&b).unwrap_or_default()
 }
 
+/// The comment server's replies (and the colour picker's), for the play.
+enum CommentReply { Fetched(String), Sent, Colour([u8; 3]) }
+
+/// A stable-style web form POST (multipart, its boundary, "osu!" agent); the body of a success. A failure with no body is tried twice
+/// more (not after 403 / 404 / 405), like stable's web requests.
+#[cfg(not(target_os = "wasi"))]
+fn post_form(url: &str, fields: &[(&str, String)]) -> Option<String> {
+    let t = Some(Duration::from_millis(16384));
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(t).timeout_recv_response(t).timeout_recv_body(t).timeout_send_body(t).build().into();
+    let mut body = String::new();
+    for (name, value) in fields { body += &format!("--{}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n", osm_render::submit::BOUNDARY) }
+    body += &format!("--{}--\r\n", osm_render::submit::BOUNDARY);
+    for _ in 0..3 {
+        let Ok(mut r) = agent.post(url).header("User-Agent", "osu!").header("Content-Type", &format!("multipart/form-data; boundary={}", osm_render::submit::BOUNDARY)).send(body.as_bytes()) else { continue };
+        let status = r.status().as_u16();
+        let text = r.body_mut().read_to_string().unwrap_or_default();
+        if r.status().is_success() { return Some(text) }
+        if !text.is_empty() || matches!(status, 403..=405) { break }
+    }
+    None
+}
+#[cfg(target_os = "wasi")]
+fn post_form(_: &str, _: &[(&str, String)]) -> Option<String> { None }
+
+/// The system colour picker (stable's Windows colour dialog); None when cancelled or unavailable.
+#[cfg(windows)]
+fn pick_colour() -> Option<[u8; 3]> {
+    #[repr(C)]
+    struct ChooseColor { size: u32, owner: *mut std::ffi::c_void, instance: *mut std::ffi::c_void, result: u32, custom: *mut u32, flags: u32,
+        data: isize, hook: *mut std::ffi::c_void, template: *const u16 }
+    #[link(name = "comdlg32")]
+    extern "system" { fn ChooseColorW(c: *mut ChooseColor) -> i32; }
+    let mut custom = [0x00ff_ffffu32; 16];
+    let mut c = ChooseColor { size: std::mem::size_of::<ChooseColor>() as u32, owner: std::ptr::null_mut(), instance: std::ptr::null_mut(), result: 0, custom: custom.as_mut_ptr(),
+        flags: 0, data: 0, hook: std::ptr::null_mut(), template: std::ptr::null() };
+    // SAFETY: `c` and `custom` outlive the modal call
+    (unsafe { ChooseColorW(&mut c) } != 0).then(|| [c.result as u8, (c.result >> 8) as u8, (c.result >> 16) as u8])
+}
+#[cfg(target_os = "macos")]
+fn pick_colour() -> Option<[u8; 3]> {
+    // "r, g, b" in 0..65535
+    let out = std::process::Command::new("osascript").args(["-e", "choose color"]).output().ok().filter(|o| o.status.success())?;
+    let v: Vec<u32> = String::from_utf8_lossy(&out.stdout).split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    (v.len() == 3).then(|| [(v[0] / 257) as u8, (v[1] / 257) as u8, (v[2] / 257) as u8])
+}
+#[cfg(not(any(windows, target_os = "macos", target_os = "wasi")))]
+fn pick_colour() -> Option<[u8; 3]> {
+    // zenity answers "rgb(r,g,b)" (or "#rrggbb"), kdialog "#rrggbb"
+    let run = |cmd: &str, args: &[&str]| std::process::Command::new(cmd).args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    parse_picked_colour(&run("zenity", &["--color-selection"]).or_else(|| run("kdialog", &["--getcolor"]))?)
+}
+#[cfg(target_os = "wasi")]
+fn pick_colour() -> Option<[u8; 3]> { None }
+
+/// A colour picker's answer: "rgb(r,g,b)" / "rgba(r,g,b,a)" or "#rrggbb" (also 16-bit "#rrrrggggbbbb").
+#[cfg_attr(any(windows, target_os = "macos", target_os = "wasi"), allow(dead_code))]
+fn parse_picked_colour(s: &str) -> Option<[u8; 3]> {
+    if let Some(hex) = s.strip_prefix('#') {
+        let n = hex.len() / 3;
+        if !(n == 2 || n == 4) || hex.len() % 3 != 0 { return None }
+        let c = |i: usize| u8::from_str_radix(&hex[i * n..i * n + 2], 16).ok();
+        return Some([c(0)?, c(1)?, c(2)?]);
+    }
+    let inner = s.strip_prefix("rgba(").or_else(|| s.strip_prefix("rgb("))?.strip_suffix(')')?;
+    let v: Vec<u8> = inner.split(',').take(3).filter_map(|x| x.trim().parse().ok()).collect();
+    (v.len() == 3).then(|| [v[0], v[1], v[2]])
+}
+
 /// stable's registration request: POST `osu.<server>/users` (multipart, JSON accepted). A refusal's body says why; a failure with no
 /// body is tried twice more (not after 403 / 404 / 405), like stable's web requests.
 #[cfg(not(target_os = "wasi"))]
@@ -3611,6 +3682,17 @@ struct Fail { freq: f64, initial: f64, tempo: f64, rate: f64, ticks: u32, last: 
 
 impl Fail {
     const TICK: f64 = 1000.0 / 60.0;
+    /// The replay speed changed the tempo mid-fail: the song time goes on at the new rate from `now` (the ticks keep their times);
+    /// returns the song time then.
+    fn retempo(&mut self, now: f64, tempo: f64) -> f64 {
+        let song = self.song_at(now);
+        self.rate *= tempo / self.tempo;
+        self.tempo = tempo;
+        self.song = song - (now - self.last).max(0.0) * self.rate;
+        song
+    }
+    /// The music's frequency now, relative to the file's (the last tick's).
+    fn freq_ratio(&self) -> f64 { if self.ticks == 0 { 1.0 } else { (self.freq + 300.0) / self.initial } }
     fn song_at(&self, now: f64) -> f64 { self.song + (now - self.last).max(0.0) * self.rate }
     /// Animation ticks at `now`, fractional (drawn smoothly), stopping where the ticks stopped.
     fn anim(&self, now: f64) -> f32 { ((now - self.t0) / Self::TICK).clamp(0.0, self.ticks as f64) as f32 }
@@ -4004,6 +4086,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // Visual Settings (not with Cinema); it opens at load unless watching, and the song waits while it is open
     let now0 = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     // who plays: Auto's "osu!", a watched score's player, else the cfg name (a replay of this session's own play)
+    let watch_online = if replaying { ctx.watch_online.take() } else { (0, false) };
     let replay_player = ctx.watch_player.borrow_mut().take().filter(|_| replaying)
         .unwrap_or_else(|| if mods & osm_render::modselect::AUTO != 0 { "osu!".to_string() } else { ctx.opts.borrow().cfg.str("Username").unwrap_or("").to_string() });
     // the status for bancho: the map's title, MD5, id and mode, and who plays it when watching
@@ -4021,11 +4104,32 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str());
         let title = osm_render::replay_overlay::display_title(m("Artist"), m("Title"), m("Version"), &map_path.file_name().unwrap_or_default().to_string_lossy());
         let skin = SkinLookup { beatmap_dir: (!vs.skin_off).then(|| folder.clone()), ..ctx.skin() };
-        let discussion = ctx.opts.borrow().has_login() && m("BeatmapID").trim().parse::<i32>().unwrap_or(0) > 0;
-        osm_render::replay_overlay::ReplayOverlay::new(&skin, ctx.builtin, (replaying || generated).then_some(name.as_str()), &title, mods & (AUTO | TARGET) != 0, discussion, now0)
+        // the discussion button and its comment box: logged in, on a map with an online id
+        let comments = (ctx.opts.borrow().has_login() && m("BeatmapID").trim().parse::<i32>().unwrap_or(0) > 0).then(|| osm_render::replay_overlay::CommentSetup {
+            online: replaying && watch_online.1,
+            supporter: osm_render::bancho::ME.read().ok().is_some_and(|m| m.as_ref().is_some_and(|m| m.privileges & 4 != 0)),
+            show: ctx.opts.borrow().cfg.bool("ShowReplayComments", false) });
+        osm_render::replay_overlay::ReplayOverlay::new(&skin, ctx.builtin, (replaying || generated).then_some(name.as_str()), &title, mods & (AUTO | TARGET) != 0, comments, now0)
     };
-    // the replay buttons' last mouse buttons; the Collections button's collection.db version and the collection its delete prompt asks about
-    let (mut overlay_buttons, mut coll): (i32, (i32, Option<String>)) = (0, (osm_assets::game_build(), None));
+    // the comment server's answers: the fetched comments, a posted one answered, a picked colour
+    let (comment_tx, comment_rx) = mpsc::channel::<CommentReply>();
+    let comment_request = |fields: Vec<(&'static str, String)>, reply: fn(Option<String>) -> Option<CommentReply>| {
+        let o = ctx.opts.borrow();
+        let mut all = vec![("u", o.cfg.str("Username").unwrap_or("").to_string()), ("p", o.password.clone().unwrap_or_default())];
+        all.extend(fields);
+        let (tx, url) = (comment_tx.clone(), format!("{}/web/osu-comment.php", osm_render::bancho::web("osu")));
+        std::thread::spawn(move || { if let Some(r) = reply(post_form(&url, &all)) { let _ = tx.send(r); } });
+    };
+    let map_ids = { let m = |k: &str| bm.metadata.get(k).map_or(0, |s| s.trim().parse::<i32>().unwrap_or(0)); (m("BeatmapID"), m("BeatmapSetID")) };
+    let play_mode = if mania { 3 } else { map_mode.clamp(0, 3) };
+    if replay_overlay.fetch_at_start() {
+        comment_request(vec![("b", map_ids.0.to_string()), ("s", map_ids.1.to_string()), ("r", watch_online.0.to_string()), ("m", play_mode.to_string()), ("a", "get".into())],
+            |body| body.map(CommentReply::Fetched));
+    }
+    // the comment box asked for a pause this frame
+    let mut want_pause = false;
+    // the Collections button's collection.db version and the collection its delete prompt asks about
+    let mut coll: (i32, Option<String>) = (osm_assets::game_build(), None);
     // the in-game leaderboard (stable's `InitializeOnlineData`), made once the scores are here: the map's online scores for a ranked (or
     // better) map outside the Local ranking, else its local scores in the play's mode; shown with ScoreboardVisible or when watching,
     // the toggle key's hint above it then
@@ -4144,24 +4248,26 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let load_min = if visual.as_ref().is_some_and(|v| v.is_open()) && !instant { now0 + 1000.0 } else { now0 };
     // stable's play clock = the rounded music position minus an offset: 24 ms for maps older than format v5, the map's local and
     // online offsets, minus the universal offset scaled by the playback rate (DT 150 %, HT 75 %), truncated to whole ms
-    let clock_offset = {
+    // the replay speed button's factor: stable's playback rate change goes to the frequency with NC (pitch follows), else the tempo;
+    // the offset follows the current rate (stable works it out on every update)
+    let ff_rate = std::cell::Cell::new(1.0f64);
+    let (map_offset, universal_offset) = {
         let (local, online) = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or((0, 0), |d| d.offsets);
         let rate = if mods & 0x40 != 0 { 1.5 } else if mods & 0x100 != 0 { 0.75 } else { 1.0 };
         let v4 = if bm.format_version < 5 { 24.0 } else { 0.0 };
-        (v4 + (local + online) as f64 - ctx.opts.borrow().cfg.num("Offset", 0.0) * rate).trunc()
+        (v4 + (local + online) as f64, ctx.opts.borrow().cfg.num("Offset", 0.0) * rate)
     };
+    let clock_offset = || (map_offset - universal_offset * ff_rate.get()).trunc();
     // music engine started at song time `at` / its song time now
     // DT / HT change the tempo (pitch kept, stable's BASS_FX tempo stream), NC the channel frequency (pitch up)
     let (tempo0, freq0) = if mods & osm_render::modselect::NC != 0 { (1.0, 1.5) } else if mods & osm_render::modselect::DT != 0 { (1.5, 1.0) } else if mods & osm_render::modselect::HT != 0 { (0.75, 1.0) } else { (1.0, 1.0) };
-    // the replay speed button's factor: stable's playback rate change goes to the frequency with NC (pitch follows), else the tempo
-    // shortcut: the universal offset stays scaled by the mods' rate only, rescale it with the replay speed if offsets matter there
-    let ff_rate = std::cell::Cell::new(1.0f64);
     let music_speed = || if mods & osm_render::modselect::NC != 0 { (tempo0, freq0 * ff_rate.get()) } else { (tempo0 * ff_rate.get(), freq0) };
-    let start_music = |m: Option<Arc<osm_audio::Music>>, at: f64| { let (tempo, freq) = music_speed(); osm_audio::Engine::start_with_speed(m, at + clock_offset, tempo, freq) };
-    let music_time = |e: &osm_audio::Engine| e.song_time().round_ties_even() - clock_offset;
+    let start_music = |m: Option<Arc<osm_audio::Music>>, at: f64| { let (tempo, freq) = music_speed(); osm_audio::Engine::start_with_speed(m, at + clock_offset(), tempo, freq) };
+    let music_time = |e: &osm_audio::Engine| e.song_time().round_ties_even() - clock_offset();
     let mut engine = start_music(None, song_start);
     // pause menu: its sounds and `pause-loop` go through their own stream (the music engine is stopped while paused)
     let mut pause = osm_render::pause::Pause::new(&ctx.skin());
+    pause.replay = replaying || generated;
     let sfx = osm_audio::Engine::start(None, 0.0);
     // `pause-loop` while paused / failed: (volume, last update ms). It restarts at volume 0 on each pause and fades in by 0.05 per
     // 60 fps frame while the window is focused, out while it isn't
@@ -4292,40 +4398,78 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         }
         ctx.screen.set(Screen::Play);
         let taken = ctx.volume(win, volume::Mode::Play, &sfx, &bank);
-        if (replaying || generated) && !taken.keys && win.is_key_pressed(Key::KeyH) { replay_overlay.toggle() }
-        // the replay buttons (F = the speed button); they take clicks only once drawn (from the load)
+        // the replay overlay: its buttons (F = the speed button; they take clicks only once drawn, from the load), the comment box
+        // (it has the keyboard while focused: no H / F / Esc for the game then)
+        let typing = replay_overlay.typing();
+        if (replaying || generated) && !taken.keys && !typing && win.is_key_pressed(Key::KeyH) { replay_overlay.toggle() }
         {
-            use osm_render::replay_overlay::Button;
+            use osm_render::replay_overlay::{Button, Event};
             let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
-            let buttons = if taken.mouse { 0 } else { win.mouse_buttons() };
-            let press = buttons & !overlay_buttons & 3 != 0;
-            overlay_buttons = buttons;
-            let mouse = (loaded_at.is_some() && !taken.mouse).then(|| win.get_mouse_pos());
-            let clicked = replay_overlay.update(now, mouse, press, (w, h), cinema)
-                .or(((replaying || generated) && !taken.keys && win.is_key_pressed(Key::KeyF)).then_some(Button::Speed));
-            match clicked {
-                Some(Button::End) if !ctx.fading_out() => { (retry, to_rank) = (false, false); ctx.fade_out(true) }
-                // shortcut: ignored while failing (stable's rate change mixes with the fail's frequency drop), port with the fail's audio
-                Some(Button::Speed) if loaded_at.is_some() && fail.is_none() => {
-                    // the music restarts where it is at the new speed (paused: and stays paused)
-                    let at = started.then(|| paused_at.unwrap_or_else(|| music_time(&engine).max(floor)));
-                    ff_rate.set(replay_overlay.next_speed().factor());
-                    if let Some(at) = at { engine = start_music(music.clone(), at); floor = at; if paused_at.is_some() { engine.pause(true) } }
-                }
-                Some(Button::Discussion) => replay_overlay.toggle_discussion(),
-                Some(Button::Collections) => {
-                    let db = std::fs::read(ctx.inst.join("collection.db")).ok().and_then(|b| osm_db::parse_collections(&b).ok());
-                    coll.0 = db.as_ref().map_or(osm_assets::game_build(), |c| c.0);
-                    let sets = ctx.sets.borrow();
-                    if let Some(d) = sets.iter().flatten().find(|d| d.path == map_path) {
-                        let set = sets.iter().flatten().filter(|x| x.path.parent() == d.path.parent()).map(map_md5).collect();
-                        let library = sets.iter().flatten().map(|x| x.md5.clone()).filter(|m| !m.is_empty()).collect();
-                        let target = osm_render::collections::Target { md5: map_md5(d), set, title: d.display_title_full(false), set_title: display_name(d) };
-                        ctx.collections.borrow_mut().show(now, db.map(|c| c.1).unwrap_or_default(), library, target, ctx.opts.borrow().strings());
+            for r in comment_rx.try_iter() {
+                match r {
+                    CommentReply::Fetched(body) => replay_overlay.comments_arrived(&osm_render::replay_overlay::parse_comments(&body), h as f32),
+                    CommentReply::Sent => {
+                        replay_overlay.comment_sent();
+                        ctx.notes.borrow_mut().show("Your comment has been submitted!", [255, 165, 0], 3000.0, None, now, h as f32);
                     }
+                    CommentReply::Colour(c) => replay_overlay.set_colour(c),
                 }
-                _ => {}
             }
+            let input = osm_render::replay_overlay::In { mouse: (loaded_at.is_some() && !taken.mouse).then(|| win.get_mouse_pos()), buttons: if taken.mouse { 0 } else { win.mouse_buttons() },
+                edits: if taken.keys || loaded_at.is_none() { &[] } else { win.edits() }, song: t, paused: pause.menu(), size: (w, h), cinema };
+            let mut events = if loaded_at.is_some() { replay_overlay.update(now, &input) } else { vec![] };
+            let typing = typing || replay_overlay.typing();
+            if (replaying || generated) && !taken.keys && !typing && win.is_key_pressed(Key::KeyF) { events.push(Event::Clicked(Button::Speed)) }
+            for e in events {
+                match e {
+                    Event::Clicked(Button::End) if !ctx.fading_out() => { (retry, to_rank) = (false, false); ctx.fade_out(true) }
+                    Event::Clicked(Button::Speed) if loaded_at.is_some() => {
+                        let at = started.then(|| paused_at.unwrap_or_else(|| music_time(&engine).max(floor)));
+                        ff_rate.set(replay_overlay.next_speed().factor());
+                        match fail.as_mut() {
+                            // failing: the tempo changes under the fail's frequency drop (with NC the frequency changes, and the next
+                            // drop step sets its own again); the fail menu has the music stopped
+                            Some(f) => if paused_at.is_none() && mods & osm_render::modselect::NC == 0 {
+                                let at = f.retempo(now, music_speed().0);
+                                engine = start_music(music.clone(), at);
+                                engine.music_rate(f.freq_ratio());
+                            }
+                            // the music restarts where it is at the new speed (paused: and stays paused)
+                            None => if let Some(at) = at { engine = start_music(music.clone(), at); floor = at; if paused_at.is_some() { engine.pause(true) } }
+                        }
+                    }
+                    Event::Clicked(Button::Collections) => {
+                        let db = std::fs::read(ctx.inst.join("collection.db")).ok().and_then(|b| osm_db::parse_collections(&b).ok());
+                        coll.0 = db.as_ref().map_or(osm_assets::game_build(), |c| c.0);
+                        let sets = ctx.sets.borrow();
+                        if let Some(d) = sets.iter().flatten().find(|d| d.path == map_path) {
+                            let set = sets.iter().flatten().filter(|x| x.path.parent() == d.path.parent()).map(map_md5).collect();
+                            let library = sets.iter().flatten().map(|x| x.md5.clone()).filter(|m| !m.is_empty()).collect();
+                            let target = osm_render::collections::Target { md5: map_md5(d), set, title: d.display_title_full(false), set_title: display_name(d) };
+                            ctx.collections.borrow_mut().show(now, db.map(|c| c.1).unwrap_or_default(), library, target, ctx.opts.borrow().strings());
+                        }
+                    }
+                    Event::Clicked(_) => {}
+                    Event::Pause => want_pause = true,
+                    Event::Unpause => if pause.unpause(now) { pause_loop = None; sfx.loops(vec![]) },
+                    Event::Fetch => comment_request(vec![("b", map_ids.0.to_string()), ("s", map_ids.1.to_string()), ("r", watch_online.0.to_string()), ("m", play_mode.to_string()), ("a", "get".into())],
+                        |body| body.map(CommentReply::Fetched)),
+                    // stable reports the submission on any answer, an error included
+                    Event::Post { target, text, colour, time } => comment_request([("s", map_ids.1.to_string()), ("b", map_ids.0.to_string()), ("m", play_mode.to_string()),
+                        ("r", watch_online.0.to_string()), ("target", target.name().to_string())].into_iter().chain(colour.map(|c| ("f", c)))
+                        .chain([("a", "post".to_string()), ("starttime", time.to_string()), ("comment", text)]).collect(), |_| Some(CommentReply::Sent)),
+                    Event::PickColour => if ctx.fullscreen.get() {
+                        ctx.notes.borrow_mut().show("Exit fullscreen mode to use the colour pick feature.", [255, 0, 0], 2000.0, None, now, h as f32);
+                    } else {
+                        let tx = comment_tx.clone();
+                        std::thread::spawn(move || if let Some(c) = pick_colour() { let _ = tx.send(CommentReply::Colour(c)); });
+                    },
+                    Event::ShowComments(on) => ctx.opts.borrow_mut().cfg.set("ShowReplayComments", if on { "1" } else { "0" }.into()),
+                    Event::Notice(text, ms) => ctx.notice.borrow_mut().show(&text, ms, now, h as f32),
+                    Event::Sound(n) => play_ui(&[n]),
+                }
+            }
+            if let Some(tip) = replay_overlay.tooltip() { ctx.tip.borrow_mut().set(Some(tip), now) }
             // the collections dialog opened here: its changes are saved now (song select reads collection.db again when it comes back)
             if let Some(id @ ("coll-delete-yes" | "coll-delete-no")) = ctx.dialog_pick.get().filter(|_| coll.1.is_some()) {
                 ctx.dialog_pick.set(None);
@@ -4351,6 +4495,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 }
             }
         }
+        let typing = typing || replay_overlay.typing();
         ctx.music_level(Some(&engine));
         let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         let (mx, my) = win.get_mouse_pos();
@@ -4396,7 +4541,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let (left, right, smoke, pause_key) = { let b = &ctx.opts.borrow().binds; (b.key(OSM_LEFT), b.key(OSM_RIGHT), b.key(OSM_SMOKE), b.key(PAUSE)) };
         // (not while the chat has the keyboard: there Esc only closes it; F-keys still get through, so an F-key Pause binding works)
         let f_key = pause_key.strip_prefix('F').is_some_and(|n| n.parse::<u32>().is_ok());
-        let esc = !ctx.opts_took.get() && win.is_key_pressed(Key::Escape) || (!ctx.opts_took.get() || f_key) && win.is_xna_pressed(pause_key)
+        let esc = !typing && (!ctx.opts_took.get() && win.is_key_pressed(Key::Escape) || (!ctx.opts_took.get() || f_key) && win.is_xna_pressed(pause_key))
             // middle click: only a pause request, not in replays, with MouseDisableWheel off (and mouse buttons enabled)
             || win.is_mouse_pressed(MouseButton::Middle) && !taken.mouse && started && !done && auto.is_none() && !pause.active()
                 && { let c = &ctx.opts.borrow().cfg; !c.bool("MouseDisableWheel", false) && !c.bool("MouseDisableButtons", false) };
@@ -4486,7 +4631,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // stable's break mode (also before the first object's approach and after the last object), and the lead-in before the audio
         let no_pause_wait = break_mode || t < 0 || replaying || generated;
         // the boss key's pause request: the pause toggle without Esc's other uses (dropped before the audio starts, as in stable)
-        let boss = ctx.boss_pause.take() && started && !done && fail.is_none() && paused_at.is_none();
+        // (the comment box's focus asks for the same toggle)
+        let boss = (ctx.boss_pause.take() || std::mem::take(&mut want_pause)) && started && !done && fail.is_none() && paused_at.is_none();
         if !pause.active() && !ctx.fading_out() {
             // Esc while failing: frequency 300, so the menu opens two ticks later
             if let Some(f) = fail.as_mut().filter(|_| esc) { f.freq = 300.0 }
@@ -4522,6 +4668,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             prev_buttons = buttons;
             let mut keys = vec![];
             for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Space, '\n'), (Key::Escape, '\x1b')] { if win.is_key_pressed(k) { keys.push(c) } }
+            // the comment box's typing
+            if typing { keys.clear() }
             if taken.keys { keys.retain(|c| !"ud".contains(*c)) }
             // the chat (or the options panel) has the keyboard
             if ctx.opts_took.get() { keys.clear() }
@@ -4968,7 +5116,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 cv.cmds.extend(bloom);
             }
             sparkles.draw(&mut cv, &play_sprites, now, 1.0);
-            if loaded_at.is_some() { replay_overlay.draw(&mut cv, now, layers.1, cinema) }
+            if loaded_at.is_some() { replay_overlay.draw(&mut cv, now, t, layers.1, cinema) }
             if let Some(s) = skip.as_ref().filter(|_| !cinema) { s.draw(&mut cv, now) } // Cinema: its layer is at alpha 0
             if let Some(e) = &epilepsy { e.draw(&mut cv, now) }
             if let Some(v) = visual.as_mut() { v.draw(&mut cv, now) }
@@ -5220,7 +5368,7 @@ impl Ctx<'_> {
 /// there (then the replay's frames, mods and seed to watch are returned), F2 exports that file.
 /// `online`: an online leaderboard score's (online id, the server has its replay): its replay is downloaded when asked for.
 #[allow(clippy::too_many_arguments)]
-fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, online: Option<(i64, bool)>, map_path: &Path, music: Option<&osm_audio::Engine>, local_online: i32) -> Option<(Vec<Input>, i32, i32, String, i32)> {
+fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, online: Option<(i64, bool)>, map_path: &Path, music: Option<&osm_audio::Engine>, local_online: i32) -> Option<(Vec<Input>, i32, i32, String, i32, (i64, bool))> {
     use osm_render::ranking::{self, Action, Ranking, Score};
     close_options(ctx);
     let bytes = std::fs::read(map_path).ok()?;
@@ -5257,7 +5405,7 @@ fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, online: Option
         Some(st) => Input { t: f.time, x: 0.0, y: f.y, keys: scores::mania_keys(f.x as i32, st.columns, st.special_right()) & ((1 << st.columns) - 1) },
         None => Input { t: f.time, x: f.x, y: f.y, keys: f.buttons },
     }).collect();
-    Some((inputs, r.score.mods, r.seed, r.score.player.clone(), r.score.version))
+    Some((inputs, r.score.mods, r.seed, r.score.player.clone(), r.score.version, online.map_or((sc.online_id, false), |o| (o.0, true))))
 }
 
 /// The ranking screen's loop for `rk` until it is left: the applause (or the animations skipped for a watched replay), the music's
@@ -5424,6 +5572,15 @@ mod tests {
         super::save_db(&inst, &again, &[], "me").unwrap();
         assert_eq!(std::fs::read(inst.join("osu!.db")).unwrap(), before);
         std::fs::remove_dir_all(&inst).unwrap();
+    }
+
+    #[test]
+    fn picked_colours_parse() {
+        assert_eq!(super::parse_picked_colour("rgb(1,2,3)"), Some([1, 2, 3]));
+        assert_eq!(super::parse_picked_colour("rgba(10,20,30,0.5)"), Some([10, 20, 30]));
+        assert_eq!(super::parse_picked_colour("#ff8000"), Some([255, 128, 0]));
+        assert_eq!(super::parse_picked_colour("#ffff80800000"), Some([255, 128, 0]));
+        assert_eq!(super::parse_picked_colour("nope"), None);
     }
 
     #[test]
