@@ -1266,6 +1266,7 @@ impl Menu {
         let base_a = if self.stage(now) < 100.0 { 0.2 * ((now - self.game_start) / INTRO_MS) as f32 } else { (1.0 - lx / -120.0 * 0.7) * if self.kiai { 1.0 } else { 0.7 } };
         // InQuad(1 - v) from 1.05 + pop to 1.08 + pop (= easing 3)
         let radius = ((1.05 + 0.03 * (1.0 - self.v).powi(2) + pop) * 150.0 + if it.is_some_and(|t| t < COVER_OFF) { 8.0 } else { 0.0 }) * ratio;
+        // shortcut: stable only re-places the bars when the radius changes (a parallax move at an unchanged radius lags a frame), port if it ever shows.
         let vis = self.sp.vis.as_ref();
         for (i, &lv) in self.bars.iter().enumerate() {
             if lv < 0.01 { continue }
