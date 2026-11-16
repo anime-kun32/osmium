@@ -1261,7 +1261,8 @@ impl Options {
             if let (Some((d, _)), Some(_)) = (self.drop, self.drop_hov) { hov = Some(d) }
             else if !back_hov { hov = (0..self.items.len()).find(|&j| { let it = &self.items[j]; it.h >= 0.0 && !matches!(it.kind, Kind::Section { .. } | Kind::Sub) && my >= it.y - sy - 5.0 && my < it.y - sy + it.h + 5.0 }) }
         }
-        if hov != self.hover {
+        // a rebuilt list (sign-in) forgets its hovered row with the bar still lit: it fades out, or slides to the row now under the mouse
+        if hov != self.hover || (hov.is_none() && self.bar_fade.1) {
             match hov {
                 Some(j) => {
                     sounds.push(("click-short", 1.0));
@@ -1721,8 +1722,15 @@ mod tests {
         key(&mut o, 48.0, crate::text_edit::Edit::key(crate::text_edit::Key::Enter));
         assert_eq!(o.take_login(), Some(("tester".into(), "5f4dcc3b5aa765d61d8327deb882cf99".into())));
         assert!(o.fields[1].is_empty() && o.has_login() && o.cfg.str("Username") == Some("tester"));
+        // the highlight bar was on the Sign In button: with no row under the mouse after the rebuild it fades out
+        let y = o.items.iter().find(|it| matches!(it.kind, Kind::Button { .. })).map(|it| it.y - o.scroll.pos).unwrap();
+        let idle = |o: &mut Options, t: f64| { o.update(t, &In { mouse: (150.0, (y + 5.0) * 1.5), left: false, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false }, (1280, 720)); };
+        idle(&mut o, 64.0);
+        assert!(o.bar_fade.1);
         o.set_login(super::Login::Connecting([255; 3]));
         assert!(o.items.iter().any(|it| matches!(it.kind, Kind::Spinner { .. })) && !o.items.iter().any(|it| matches!(it.kind, Kind::Field { which: 0 })));
+        idle(&mut o, 80.0);
+        assert!(o.hover.is_some() || !o.bar_fade.1);
         o.set_login(super::Login::SignedIn("tester".into()));
         assert!(o.items.iter().any(|it| matches!(it.kind, Kind::Link) && it.label.contains("tester")));
     }
