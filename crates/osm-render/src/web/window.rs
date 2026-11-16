@@ -121,7 +121,8 @@ impl Window {
         let gpu = Gpu::new(unsafe { glow::Context::new() }, res)?;
         let mut win = Self { gpu, st, fade_in: Some((0.0, Instant::now())), game: None, desktop: (i[2] as u32, i[3] as u32), refresh: i[4], force_flush: false, webgl_fallback: false, confine: None, text_boxes: vec![], dialog: Some((w, h)) };
         win.set_title(title);
-        win.apply_opacity(0.0);
+        // the crash window shows at once (no fade-in like the game window's)
+        win.set_opacity(1.0);
         win.set_input(Input { os_cursor: true, confine: false, ..win.st.input });
         unsafe { sys::win_cursor(1) }
         win.centre_dialog();

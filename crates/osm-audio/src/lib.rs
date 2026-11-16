@@ -10,7 +10,7 @@ use std::{cell::RefCell, collections::HashMap, path::{Path, PathBuf}, sync::Arc}
 pub mod decode;
 pub mod engine;
 mod stretch;
-pub use engine::{output_devices, set_output, Engine, Mixer, Music};
+pub use engine::{output_devices, set_output, silence_all, Engine, Mixer, Music};
 
 pub const RATE: usize = 44100;
 

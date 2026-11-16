@@ -138,10 +138,20 @@ struct Feed { mixer: Mixer, rx: mpsc::Receiver<Cmd>, stopped: bool, paused: bool
     src: Vec<f32>, /// mixer frame of `src[0]`
     base: u64, /// read position in `src` (frames)
     pos: f64, /// mixer frames per device frame
-    step: f64, channels: usize }
+    step: f64, channels: usize, /// `SILENCE_EPOCH` when it was made: a later `silence_all` mutes it
+    epoch: u64 }
+
+/// bumped by `silence_all`
+static SILENCE_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// Mutes every engine started so far, for good (the game crashed: in the browser its threads live on behind the crash window);
+/// engines started afterwards play.
+pub fn silence_all() { SILENCE_EPOCH.fetch_add(1, Ordering::Relaxed); }
 
 impl Feed {
-    fn new(mixer: Mixer, rx: mpsc::Receiver<Cmd>) -> Self { Self { mixer, rx, stopped: false, paused: false, src: vec![], base: 0, pos: 0.0, step: 1.0, channels: 2 } }
+    fn new(mixer: Mixer, rx: mpsc::Receiver<Cmd>) -> Self { Self { mixer, rx, stopped: false, paused: false, src: vec![], base: 0, pos: 0.0, step: 1.0, channels: 2, epoch: SILENCE_EPOCH.load(Ordering::Relaxed) } }
+
+    fn silenced(&self) -> bool { self.epoch != SILENCE_EPOCH.load(Ordering::Relaxed) }
 
     /// The device's format (a new stream on another device keeps the mixer where it was).
     fn set_format(&mut self, rate: u32, channels: usize) { (self.step, self.channels) = (RATE as f64 / rate as f64, channels) }
@@ -163,7 +173,7 @@ impl Feed {
     /// false: not possible (paused, stopped, resampling), play it the usual way.
     #[cfg(any(test, target_os = "wasi"))]
     fn play_late(&mut self, h: &Hit, ring: &mut [f32], from: u32, to: u32) -> bool {
-        if self.step != 1.0 || self.channels != 2 || self.pos.fract() != 0.0 || self.paused || self.stopped { return false }
+        if self.step != 1.0 || self.channels != 2 || self.pos.fract() != 0.0 || self.paused || self.stopped || self.silenced() { return false }
         let (gl, gr) = crate::pan_gains(h.vol, h.pan);
         let (eg, rate, s) = (gain(EFFECT), h.rate as f64, &h.s);
         let len = s.l.len();
@@ -202,7 +212,7 @@ impl Feed {
     fn fill(&mut self, out: &mut [f32]) {
         // paused: silence, and nothing (music, sounds, loops) moves on
         if self.paused { out.fill(0.0); return }
-        if self.stopped { out.fill(0.0); return }
+        if self.stopped || self.silenced() { out.fill(0.0); return }
         for o in out.chunks_exact_mut(self.channels) {
             let i = self.pos as usize;
             while self.src.len() < (i + 2) * 2 { let n = self.src.len(); self.src.resize(n + CHUNK * 2, 0.0); self.mixer.render(&mut self.src[n..]) }

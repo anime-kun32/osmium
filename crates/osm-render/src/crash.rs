@@ -14,8 +14,9 @@ use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, Arc};
 pub enum Choice { Restart, Close }
 
 static CRASHED: AtomicBool = AtomicBool::new(false);
-/// The game crashed: its window stops at its next update (stable shows the crash window on the game's own thread).
-pub fn mark_crashed() { CRASHED.store(true, Relaxed) }
+/// The game crashed: its window stops at its next update (stable shows the crash window on the game's own thread) and everything it
+/// was playing goes quiet.
+pub fn mark_crashed() { CRASHED.store(true, Relaxed); osm_audio::silence_all() }
 pub(crate) fn crashed() -> bool { CRASHED.load(Relaxed) }
 
 /// The browser has no second window or process for the crash window: the game's own thread shows it on the page, from the panic hook

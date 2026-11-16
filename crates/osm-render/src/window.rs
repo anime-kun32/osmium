@@ -359,6 +359,8 @@ impl Window {
                 g.window.set_outer_position(winit::dpi::PhysicalPosition::new(mp.x + (ms.width as i32 - os.width as i32) / 2, mp.y + (ms.height as i32 - os.height as i32) / 2));
             }
         }
+        // the crash window shows at once (no fade-in like the game window's)
+        win.set_opacity(1.0);
         win.set_input(Input { os_cursor: true, confine: false, ..win.st.input });
         Ok(win)
     }
