@@ -744,10 +744,13 @@ impl Options {
         self.fields[..2].iter_mut().for_each(String::clear);
     }
 
-    /// stable's `PerformLogin`: both boxes filled in → the username is set, the password kept as its MD5 and the box emptied.
-    fn perform_login(&mut self) {
-        let [user, pass] = [self.fields[0].clone(), self.fields[1].clone()];
+    /// The sign-in boxes' login.
+    fn perform_login(&mut self) { let [user, pass] = [self.fields[0].clone(), self.fields[1].clone()]; self.login_with(user, pass) }
+
+    /// stable's `PerformLogin`: both filled in → the username is set (and shown in its box), the password kept as its MD5 and its box emptied.
+    pub fn login_with(&mut self, user: String, pass: String) {
         if user.is_empty() || pass.is_empty() { return }
+        self.fields[0] = user.clone();
         let hash = crate::bancho::md5_hex(pass.as_bytes());
         self.cfg.set("Username", user.clone());
         self.password = Some(hash.clone());

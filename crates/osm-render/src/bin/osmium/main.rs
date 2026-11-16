@@ -59,6 +59,10 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     keybinds: RefCell<osm_render::keybinds::KeyBindings>, mania_layout: RefCell<osm_render::mania_layout::ManiaLayout>,
     /// beatmap options' collections dialog (song select reads its events)
     collections: RefCell<osm_render::collections::CollectionDialog>,
+    /// Options' account creation dialog, the replies to its requests ((dialog id, check only, username, email, password), reply),
+    /// and osu!.db's player name at start-up (the account the "one account per person" warning names)
+    account: RefCell<osm_render::account::AccountDialog>,
+    account_replies: (mpsc::Sender<AccountReply>, mpsc::Receiver<AccountReply>), last_username: String,
     /// the skin's files changed on disk (skin.ini saved): reload it at the next `reskin`
     force_reskin: std::cell::Cell<bool>,
     /// a skin being loaded by `reskin_bg`: its folder, the resolution it is loaded for, where the result arrives
@@ -413,6 +417,7 @@ impl Ctx<'_> {
         self.notes.borrow_mut().reskin(&skin);
         self.dialogs.borrow_mut().reskin(&skin);
         self.collections.borrow_mut().reskin(&skin);
+        self.account.borrow_mut().reskin(&skin);
         self.mod_select.borrow_mut().reskin(&skin);
         self.chat.borrow_mut().reskin(&skin);
     }
@@ -478,6 +483,8 @@ impl Ctx<'_> {
         for n in dsounds { if n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
         drop(dlg);
         if pick == Some("delete-unranked") { self.dialog_pick.set(None); self.lib(LibOp::DeleteUnranked, win.get_size().1 as f32) }
+        if pick == Some("account-create") { self.dialog_pick.set(None); self.account.borrow_mut().show(now) }
+        if pick == Some("account-reset") { self.dialog_pick.set(None); open_url(&format!("{}/home/password-reset", osm_render::bancho::web("osu"))) }
         if pick == Some("skin-preview") { self.dialog_pick.set(None); self.lib(LibOp::SkinPreview, win.get_size().1 as f32) }
         let mut o = self.opts.borrow_mut();
         let mut kb = self.keybinds.borrow_mut();
@@ -504,6 +511,9 @@ impl Ctx<'_> {
                 enter: win.is_key_pressed(Key::Enter) || win.is_key_pressed(Key::NumpadEnter), escape: win.is_key_pressed(Key::Escape), digit };
             for n in cd.update(now, &ci, win.get_size()) { if n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
         }
+        drop(cd);
+        let ac_open = self.account_frame(win, now, mouse, buttons, &pitched, &mut o);
+        let cd = self.collections.borrow();
         let mut ms = self.mod_select.borrow_mut();
         let ms_open = ms.active();
         if ms_open {
@@ -514,7 +524,7 @@ impl Ctx<'_> {
             for n in ms.update(now, &mi, win.get_size(), &o.binds, &mut m) { if (self.ui_voice(n).0 == "click-short-confirm" && self.active.get()) || self.ui_sound() { pitched(n, 1.0) } }
             self.mods.set(m);
         }
-        let dialog = was_open || self.dialogs.borrow().active() || kb_open || ms_open || ml_open || cd_open;
+        let dialog = was_open || self.dialogs.borrow().active() || kb_open || ms_open || ml_open || cd_open || ac_open;
         // the chat (its own input layer over the screens and the options panel; the channel list takes everything, like a dialog)
         let (chat_keys, chat_mouse, chat_tip) = self.chat_frame(win, now, mouse, dialog || kb_open || ml_open, &mut o, &pitched);
         let dialog = dialog || chat_mouse && self.chat.borrow().modal();
@@ -539,6 +549,7 @@ impl Ctx<'_> {
             o.set_login(options::Login::Form);
         }
         let profile = clicked.as_deref() == Some("options_loggedin");
+        if clicked.is_some() && clicked == Some(o.l("Options_CreateAnAccount").to_lowercase()) { self.create_account_pressed(now) }
         drop(kb);
         let took = took || dialog || chat_mouse;
         // DetectPerformanceIssues: the scan runs while the option is on and no play is running; a find is an orange notification
@@ -782,6 +793,56 @@ impl Ctx<'_> {
                 None => {}
             }
         }
+    }
+
+    /// Options' "Create an account": with a name in osu!.db, first stable's one-account-per-person warning.
+    fn create_account_pressed(&self, now: f64) {
+        use osm_render::dialog::{Dialog, ORANGE_RED, YELLOW_GREEN};
+        let name = &self.last_username;
+        if name.is_empty() { return self.account.borrow_mut().show(now) }
+        let img = self.builtin.iter().find_map(|r| r.image("dontmulti@2x")).map(|i| (i, 2.0)).or_else(|| self.builtin.iter().find_map(|r| r.image("dontmulti")).map(|i| (i, 1.0)));
+        let d = Dialog::new(format!("Are you {name}? osu! has a policy of one account per person!\n\nPlease be aware that creating more than one account per person may result in permanent deactivation of all accounts."));
+        let d = match img { Some((i, sc)) => d.with_image(Arc::new(i), sc), None => d };
+        self.dialogs.borrow_mut().show(d.buttons_at(260.0)
+            .opt(format!("I am not {name}"), ORANGE_RED, Some("account-create"))
+            .opt("I've forgotten my password!", [147, 112, 219], Some("account-reset"))
+            .opt("I will use my existing account", YELLOW_GREEN, None));
+    }
+
+    /// The account creation dialog's frame: its input while open, its requests (sent on a thread) and their replies. Returns whether it
+    /// is open (it takes all input then).
+    fn account_frame(&self, win: &Window, now: f64, mouse: (f32, f32), buttons: i32, pitched: &dyn Fn(&str, f32), o: &mut Options) -> bool {
+        use osm_render::account::{Event, In, Reply};
+        let mut ad = self.account.borrow_mut();
+        while let Ok((id, check, [user, email, pass], reply)) = self.account_replies.1.try_recv() { ad.finish(id, check, &user, &email, &pass, reply, now) }
+        let open = ad.active();
+        if open {
+            let digit = [Key::Digit1, Key::Digit2].iter().position(|&k| win.is_key_pressed(k)).map(|d| d + 1);
+            let i = In { mouse, buttons, edits: win.edits(), enter: win.is_key_pressed(Key::Enter) || win.is_key_pressed(Key::NumpadEnter),
+                escape: win.is_key_pressed(Key::Escape), tab: win.is_key_pressed(Key::Tab), digit };
+            for n in ad.update(now, &i, win.get_size()) { if n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
+        }
+        let h = win.get_size().1 as f32;
+        for e in ad.take_events() {
+            match e {
+                Event::Request { id, check, username, email, password } => {
+                    let tx = self.account_replies.0.clone();
+                    // shortcut: like signing in, nothing goes to the official server; without a custom one the request isn't sent
+                    if osm_render::bancho::server().is_none() || cfg!(target_os = "wasi") {
+                        if !check { self.notes.borrow_mut().show("No bancho server is set. Start osmium with --devserver <domain> (or OSMIUM_SERVER=<domain>) to create an account.", [255, 0, 0], 10000.0, None, now, h) }
+                        let _ = tx.send((id, check, [username, email, password], Reply::NotSent));
+                        continue;
+                    }
+                    std::thread::spawn(move || { let r = register(&username, &email, &password, check); let _ = tx.send((id, check, [username, email, password], r)); });
+                }
+                Event::Massive(t, ms) => self.notice.borrow_mut().show(&t, ms, now, h),
+                Event::ClearMassive => self.notice.borrow_mut().clear(now),
+                Event::Notify(t) => self.notes.borrow_mut().show_default(&t, now, h),
+                Event::OpenUrl(u) => open_url(&u),
+                Event::Login(user, pass) => o.login_with(user, pass),
+            }
+        }
+        open
     }
 
     /// Sign in (stable's bancho connect): with the saved login at start-up (`typed` None) or the one just typed in the options; the
@@ -1493,6 +1554,7 @@ impl Ctx<'_> {
         self.mod_select.borrow_mut().draw(&mut cv, now, o.strings(), self.mods.get());
         drop(o);
         self.collections.borrow_mut().draw(&mut cv, now);
+        self.account.borrow_mut().draw(&mut cv, now);
         self.dialogs.borrow_mut().draw(&mut cv, now, &mut |cv, id, a| self.chat.borrow_mut().draw_profile_panel(cv, id, now, a));
         {
             // the channel list is a dialog: over everything, under the cursor
@@ -1758,7 +1820,7 @@ fn main() {
     load_volumes(&opts.cfg);
     let chat = osm_render::chat::Chat::new(&skin, builtin, opts.strings().clone(), &opts.cfg, inst);
     let ctx = Ctx { inst, builtin: &builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), &builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(&builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(&builtin)), notes: RefCell::new(Notifications::new(&skin, &builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), hires: std::cell::Cell::new(hires), hires_applied: std::cell::Cell::new(hires), max_texture, player_bloom: Default::default(), opts: RefCell::new(opts),
-        dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, &builtin)), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, &builtin)), force_reskin: Default::default(), skin_load: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
+        dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, &builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, &builtin)), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, &builtin)), account: RefCell::new(osm_render::account::AccountDialog::new(&skin, &builtin)), account_replies: mpsc::channel(), last_username: osu_db_player(inst), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, &builtin)), force_reskin: Default::default(), skin_load: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, &builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), dim_level: Default::default(), touch_device: Default::default(), submitting: Default::default(), submission: Default::default(), favourite_sets: Default::default(), play_count: Default::default(), retry_count: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), unsubmitted: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),
@@ -2725,6 +2787,41 @@ fn run_offset_wizard(win: &mut Window, ctx: &Ctx, track: &menu::Track, engine: &
         ctx.limit(win);
     }
 }
+
+/// An account creation request's reply, for the dialog: (dialog id, check only, [username, email, password], reply).
+type AccountReply = (u64, bool, [String; 3], osm_render::account::Reply);
+
+/// osu!.db's player name, from its header only.
+fn osu_db_player(inst: &Path) -> String {
+    use std::io::Read;
+    let mut b = vec![];
+    let _ = std::fs::File::open(inst.join("osu!.db")).map(|f| f.take(4096).read_to_end(&mut b));
+    osm_db::osu_db_player(&b).unwrap_or_default()
+}
+
+/// stable's registration request: POST `osu.<server>/users` (multipart, JSON accepted). A refusal's body says why; a failure with no
+/// body is tried twice more (not after 403 / 404 / 405), like stable's web requests.
+#[cfg(not(target_os = "wasi"))]
+fn register(username: &str, email: &str, password: &str, check: bool) -> osm_render::account::Reply {
+    use osm_render::account::{form, parse_refusal, Reply};
+    let t = Some(Duration::from_millis(16384));
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(t).timeout_recv_response(t).timeout_recv_body(t).timeout_send_body(t).build().into();
+    let url = format!("{}/users", osm_render::bancho::web("osu"));
+    let body = form(username, email, password, check);
+    for _ in 0..3 {
+        let res = agent.post(&url).header("User-Agent", "osu!").header("Accept", "application/json")
+            .header("Content-Type", &format!("multipart/form-data; boundary={}", osm_render::submit::BOUNDARY)).send(&body[..]);
+        let Ok(mut r) = res else { continue };
+        let status = r.status().as_u16();
+        let text = r.body_mut().read_to_string().unwrap_or_default();
+        if r.status().is_success() { return Reply::Done(None) }
+        if !text.is_empty() { return parse_refusal(&text).map_or(Reply::Failed, Reply::Done) }
+        if matches!(status, 403 | 404 | 405) { break }
+    }
+    Reply::Failed
+}
+#[cfg(target_os = "wasi")]
+fn register(_: &str, _: &str, _: &str, _: bool) -> osm_render::account::Reply { osm_render::account::Reply::NotSent }
 
 /// A GET's body (`None`: any failure), up to 64 MB.
 #[cfg(not(target_os = "wasi"))]

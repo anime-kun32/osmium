@@ -21,11 +21,17 @@ pub struct Opt { pub text: String, pub colour: [u8; 3], pub id: Option<&'static 
 
 pub struct Dialog { pub title: String, pub opts: Vec<Opt>,
     /// a user whose panel shows at the top (a profile dialog), the buttons moved by (50, 60) (`ButtonOffset`) to make room
-    pub panel: Option<i32> }
+    pub panel: Option<i32>,
+    /// a sprite (image, texture scale) Centre at 60 units above the screen centre, fading in and out with the title
+    pub image: Option<(Arc<Image>, f32)>,
+    /// the first button's y instead of under the title (`currentVerticalSpace` set by the caller)
+    pub top: Option<f32> }
 
 impl Dialog {
-    pub fn new(title: impl Into<String>) -> Self { Self { title: title.into(), opts: vec![], panel: None } }
+    pub fn new(title: impl Into<String>) -> Self { Self { title: title.into(), opts: vec![], panel: None, image: None, top: None } }
     pub fn with_panel(mut self, user: i32) -> Self { self.panel = Some(user); self }
+    pub fn with_image(mut self, img: Arc<Image>, scale: f32) -> Self { self.image = Some((img, scale)); self }
+    pub fn buttons_at(mut self, y: f32) -> Self { self.top = Some(y); self }
     /// `AddOption`
     pub fn opt(mut self, text: impl Into<String>, colour: [u8; 3], id: Option<&'static str>) -> Self { self.opts.push(Opt { text: text.into(), colour, id }); self }
 }
@@ -108,7 +114,7 @@ impl Shown {
     /// Title height in virtual units (0 without a title).
     fn title_h(&self, r: f32) -> f32 { self.text.as_ref().and_then(|t| t.1.as_ref()).map_or(0.0, |i| i.h as f32 / r) }
     /// First button's y (title bottom + 50; 0 without a title), plus the button offset.
-    fn top(&self, r: f32) -> f32 { (if self.d.title.is_empty() { 0.0 } else { self.title_h(r) + 2.0 + 50.0 }) + self.offset().1 }
+    fn top(&self, r: f32) -> f32 { self.d.top.unwrap_or(if self.d.title.is_empty() { 0.0 } else { self.title_h(r) + 2.0 + 50.0 }) + self.offset().1 }
     fn offset(&self) -> (f32, f32) { if self.d.panel.is_some() { (50.0, 60.0) } else { (0.0, 0.0) } }
     /// x offset of option `i` (entry movement)
     fn dx(&self, i: usize, now: f64) -> f32 { let s = if i % 2 == 0 { 40.0 } else { -40.0 }; s * (1.0 - out_bounce(prog(now, self.at + 60.0 * i as f64, 800.0))) }
@@ -217,6 +223,10 @@ impl Dialogs {
             let Some((_, title, labels)) = &s.text else { continue };
             if let Some(t) = title { quad(cv, t, (2.0 * r).round(), (2.0 * r).round(), t.w as f32, t.h as f32, [1.0; 3], base) }
             if let Some(id) = s.d.panel { panel(cv, id, base) }
+            if let Some((img, sc)) = &s.d.image {
+                let (iw, ih) = (img.w as f32 / sc * 0.625 * r, img.h as f32 / sc * 0.625 * r);
+                quad(cv, img, w / 2.0 - iw / 2.0, (240.0 - 60.0) * r - ih / 2.0, iw, ih, [1.0; 3], base);
+            }
             let top = s.top(r);
             for (i, o) in s.d.opts.iter().enumerate() {
                 let a = s.entry_alpha(i, now) * s.close_k(Some(i), now);

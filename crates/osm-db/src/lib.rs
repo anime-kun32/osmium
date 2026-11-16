@@ -134,6 +134,13 @@ fn beatmap(r: &mut Reader, version: i32) -> R<BeatmapEntry> {
     Ok(e)
 }
 
+/// The player name in osu!.db's header (the last signed-in user), without reading the maps.
+pub fn osu_db_player(b: &[u8]) -> Option<String> {
+    let mut r = Reader::new(b);
+    r.i32().ok()?; r.i32().ok()?; r.bool().ok()?; r.i64().ok()?;
+    r.string().ok()
+}
+
 pub fn parse_osu_db(b: &[u8]) -> R<OsuDb> {
     let mut r = Reader::new(b);
     let mut db = OsuDb { version: r.i32()?, folder_count: r.i32()?, account_unlocked: r.bool()?, unlock_date: r.i64()?, player: r.string()?, ..Default::default() };

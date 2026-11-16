@@ -1,6 +1,7 @@
 //! Playfield renderer: beatmap + song time -> a `draw::Canvas` draw list, executed on the CPU (`Canvas::raster`, headless/testable) or on
 //! OpenGL ES 2.0 (`gpu`, `window`; feature `window`).
 //! Visual rules (approach circle 4x -> 1x over preempt, fade in over 400 ms) follow stable's behaviour only loosely: this is a skeleton, not a port.
+pub mod account;
 pub mod back;
 pub mod bancho;
 pub mod beatmap_import;

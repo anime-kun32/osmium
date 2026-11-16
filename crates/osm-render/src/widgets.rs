@@ -22,7 +22,7 @@ impl Texts {
     pub(crate) fn empty() -> Self { Self { regular: None, light: None, bold: None, awesome: None, cache: HashMap::new() } }
     pub(crate) fn len(&self) -> usize { self.cache.len() }
 
-    /// `style`: 0 regular, 1 bold, 2 FontAwesome; `shadow`: pText's shadow (effect 1).
+    /// `style`: 0 regular (Aller Light from 20 pt), 1 bold, 2 FontAwesome, 3 Aller at any size (pButton labels); `shadow`: pText's shadow (effect 1).
     pub(crate) fn img(&mut self, s: &str, size: f32, style: u8, shadow: bool, h: f32) -> Option<Arc<Image>> { self.img_wrapped(s, size, style, shadow, h, None) }
 
     /// `img` wrapped to `max` virtual units.
@@ -30,7 +30,7 @@ impl Texts {
         let pt = size * h / 768.0;
         let key = (format!("{s}\u{0}{}", max.unwrap_or(0.0)), (pt * 16.0) as u32, style | (shadow as u8) << 4);
         if let Some(i) = self.cache.get(&key) { return i.clone() }
-        let f = match style { 1 => self.bold.as_ref(), 2 => self.awesome.as_ref(), _ if pt >= 20.0 => self.light.as_ref(), _ => self.regular.as_ref() }.or(self.regular.as_ref());
+        let f = self.font(style, pt);
         let img = f.and_then(|f| crate::select::wrapped_text(f, s, pt * 4.0 / 3.0, max.map(|m| m * h / 480.0))).map(|i| Arc::new(if shadow { crate::dialog::shadowed(&i) } else { i }));
         self.cache.insert(key, img.clone());
         img
@@ -39,7 +39,7 @@ impl Texts {
     /// Width in virtual units.
     pub(crate) fn width(&mut self, s: &str, size: f32, style: u8, h: f32) -> f32 { self.img(s, size, style, false, h).map_or(0.0, |i| i.w as f32 / (h / 480.0)) }
 
-    fn font(&self, style: u8, pt: f32) -> Option<&fontdue::Font> { match style { 1 => self.bold.as_ref(), 2 => self.awesome.as_ref(), _ if pt >= 20.0 => self.light.as_ref(), _ => self.regular.as_ref() }.or(self.regular.as_ref()) }
+    fn font(&self, style: u8, pt: f32) -> Option<&fontdue::Font> { match style { 1 => self.bold.as_ref(), 2 => self.awesome.as_ref(), 3 => self.regular.as_ref(), _ if pt >= 20.0 => self.light.as_ref(), _ => self.regular.as_ref() }.or(self.regular.as_ref()) }
 
     /// The lines `img_wrapped` breaks `s` into at `max` virtual units.
     pub(crate) fn lines(&self, s: &str, size: f32, style: u8, h: f32, max: f32) -> Vec<String> {

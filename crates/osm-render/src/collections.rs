@@ -410,7 +410,7 @@ impl CollectionDialog {
             let (x, y) = self.opt_xy(k, vw, now);
             let (label, colour) = if k == 0 { (self.l("CollectionDialog_DeleteCollection"), RED) } else { (self.l("General_Close"), GRAY) };
             if let Some(caps) = &self.caps { draw_button(cv, caps, x, y, button_tint(colour, self.opt_hover[k], self.flash[k], now), ka, r) }
-            if let Some(t) = self.texts.img(&format!("{}. {label}", k + 1), 14.0 * 40.0 / 18.0, 0, true, h) { put(cv, &t, (x + 230.0, y + 20.0), (0.5, 0.5), [255; 3], ka) }
+            if let Some(t) = self.texts.img(&format!("{}. {label}", k + 1), 14.0 * 40.0 / 18.0, 3, true, h) { put(cv, &t, (x + 230.0, y + 20.0), (0.5, 0.5), [255; 3], ka) }
         }
         // the scroll area's rows (gone with the dialog the moment it closes)
         if self.closed.is_none() {
@@ -450,14 +450,19 @@ impl CollectionDialog {
         cv.cmds.extend(cursor);
     }
 
-    /// pTextBox's cursor (not drawn for an empty box: stable hides it at the length limit, 0 here): a white bar 1.25 wide and size × 0.9375 high after `text` (the text before the caret), 2 below its top, fading 1 → 0.4 each second.
-    fn cursor(&mut self, cv: &mut Canvas, text: &str, size: f32, (x, y): (f32, f32), now: f64, a: f32) {
-        let r = cv.h as f32 / 480.0;
-        let tw = if text.is_empty() { 0.0 } else { self.texts.width(text, size, 1, cv.h as f32) };
-        let cx = x + (tw - 3.0).max(0.0);
-        let blink = 1.0 - 0.6 * ease_out((((now - self.focus_at) % 1000.0) / 1000.0) as f32);
-        cv.rect(cx * r, (y + 2.0) * r, (cx + 1.25) * r, (y + 2.0 + size * 0.9375) * r, [255.0; 3], blink * a, false);
-    }
+    /// The cursor (not drawn for an empty box: stable hides it at the length limit, 0 here).
+    fn cursor(&mut self, cv: &mut Canvas, text: &str, size: f32, pos: (f32, f32), now: f64, a: f32) { text_cursor(cv, &mut self.texts, text, size, pos, self.focus_at, now, a) }
+}
+
+/// pTextBox's cursor: a white bar 1.25 wide and size × 0.9375 high after `text` (the text before the caret), 2 below the box's top,
+/// fading 1 → 0.4 each second since the box got the focus (`focus_at`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn text_cursor(cv: &mut Canvas, texts: &mut Texts, text: &str, size: f32, (x, y): (f32, f32), focus_at: f64, now: f64, a: f32) {
+    let r = cv.h as f32 / 480.0;
+    let tw = if text.is_empty() { 0.0 } else { texts.width(text, size, 1, cv.h as f32) };
+    let cx = x + (tw - 3.0).max(0.0);
+    let blink = 1.0 - 0.6 * ease_out((((now - focus_at) % 1000.0) / 1000.0) as f32);
+    cv.rect(cx * r, (y + 2.0) * r, (cx + 1.25) * r, (y + 2.0 + size * 0.9375) * r, [255.0; 3], blink * a, false);
 }
 
 fn mul(a: [u8; 3], b: [u8; 3]) -> [u8; 3] { std::array::from_fn(|i| (a[i] as u16 * b[i] as u16 / 255) as u8) }
