@@ -83,6 +83,8 @@ matchMedia('(display-mode: fullscreen)').addEventListener('change', fullscreenCh
 // back off.
 function setDisplay(m) {
   const want = m.mode === 1 || m.mode === 2;
+  // leave fullscreen (3) always does, even before the game's first display mode (a crash at start-up)
+  if (m.mode === 3) { fullscreen = false; if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); return }
   if (fullscreen === null) { fullscreen = isFullscreen(); return }
   if (want === fullscreen) return;
   fullscreen = want;
@@ -278,6 +280,8 @@ function end(error) {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   // the start window, which the game's exit faded out to (the game is gone: its canvas no longer takes the clicks)
   $('screen').hidden = true;
+  // the last frame goes too (the crash window's is fully opaque): the next session's canvas would show it until the game's first frame
+  canvas.style.opacity = 0; view.transferFromImageBitmap(null);
   document.title = 'osmium!';
   progress(0);
   // the whole message (and the game's last output) in the console, its first line here

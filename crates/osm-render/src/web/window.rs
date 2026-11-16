@@ -123,6 +123,8 @@ impl Window {
         win.set_title(title);
         // the crash window shows at once (no fade-in like the game window's)
         win.set_opacity(1.0);
+        // the crash window is a small window on the page: the browser leaves fullscreen for it
+        win.leave_fullscreen();
         win.set_input(Input { os_cursor: true, confine: false, ..win.st.input });
         unsafe { sys::win_cursor(1) }
         win.centre_dialog();
