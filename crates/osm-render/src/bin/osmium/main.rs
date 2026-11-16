@@ -4192,8 +4192,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if loaded_at.is_some() && win.first_xna_pressed().is_some() { flags.key_pressed() }
         let fail_ticks = fail.as_ref().map_or(0.0, |f| f.anim(wall));
         let (span_from, span_to) = session.active_span();
-        ctx.playing.set(started && (span_from..=span_to).contains(&t) && fail.is_none() && (paused_at.is_none() || !pause.menu()) && !done && t <= session.t_end - 300
-            && !bm.breaks.iter().any(|b| (b.0..=b.1).contains(&t)) && !(replaying || generated));
+        // stable's `Player.Playing`, which also holds while watching (the replay cursor follows the frames); `ctx.playing` leaves watching out
+        let active_play = started && (span_from..=span_to).contains(&t) && fail.is_none() && (paused_at.is_none() || !pause.menu()) && !done && t <= session.t_end - 300
+            && !bm.breaks.iter().any(|b| (b.0..=b.1).contains(&t));
+        ctx.playing.set(active_play && !(replaying || generated));
         let unpausing = paused_at.is_some() && pause.active() && !pause.menu();
         ctx.chat_play.set((skip_boundary > 0 && t < skip_boundary || outro_skip.0, (paused_at.is_some() || recovery.0.is_some()) && !unpausing));
         // cfg Shaders (the bloom renderer), off while paused
@@ -4709,10 +4711,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             hist.push(Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } | win.is_xna_down(left) as i32 * 5 | win.is_xna_down(right) as i32 * 10 });
             hist.retain(|i| i.t >= now as i32 - 700);
         }
-        // mania hides the game cursor while playing (`RulesetMania.AllowMouseHide`), elsewhere after 1 s without moving; fade out 300 ms,
+        // mania hides the game cursor while playing (`RulesetMania.AllowMouseHide`; replays too), elsewhere after 1 s without moving; fade out 300 ms,
         // in 100 ms, each from the current alpha
         if mania {
-            let hide = (ctx.playing.get() || ctx.ripple_play.get().0) && paused_at.is_none();
+            let hide = (active_play || ctx.ripple_play.get().0) && paused_at.is_none();
             if hide != mania_cursor.0 {
                 let a = mania_cursor.2 + (if mania_cursor.0 { 0.0 } else { 1.0 } - mania_cursor.2) * ((now - mania_cursor.1) / if mania_cursor.0 { 300.0 } else { 100.0 }).clamp(0.0, 1.0) as f32;
                 mania_cursor = (hide, now, a);
