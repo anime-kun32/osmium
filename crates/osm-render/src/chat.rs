@@ -2316,6 +2316,27 @@ mod tests {
             screen: Screen::Menu { idle: false }, dialog: false, options_open: false, active: true, idle_ms: 0.0, mouse_taken: false }
     }
 
+    /// AutoChatHide: an open chat hides when play starts, comes back in a break and hides again after it; with the option off it stays.
+    #[test]
+    fn auto_chat_hide_follows_breaks() {
+        for on in [true, false] {
+            let (mut c, mut cfg) = chat();
+            cfg.set("AutoChatHide", if on { "1" } else { "0" }.into());
+            let mut t = 0.0;
+            let mut step = |c: &mut Chat, cfg: &mut Cfg, playing: bool, toggle: bool| {
+                let mut i = input(Keys { toggle, ..Keys::default() });
+                i.screen = Screen::Play { playing, paused: false, skippable: false, watching: false, cinema: false };
+                t += 16.0;
+                c.update(t, &i, cfg);
+            };
+            step(&mut c, &mut cfg, false, true);
+            for playing in [true, false, true, false, true] {
+                for _ in 0..30 { step(&mut c, &mut cfg, playing, false) }
+                assert_eq!(c.visible(), !on || !playing, "auto hide {on}, playing {playing}");
+            }
+        }
+    }
+
     fn msg(sender: &str, text: &str, target: &str, id: i32) -> Incoming { Incoming::Message(ChatMessage { sender: sender.into(), text: text.into(), target: target.into(), sender_id: id }) }
 
     /// A sent line scrolls the view down to it and no further, also with fewer lines than fill the area (the range's top follows
