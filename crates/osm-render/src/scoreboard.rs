@@ -8,7 +8,23 @@ use osm_assets::{Image, Resources, SkinLookup};
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 /// A saved score shown on the board.
-pub struct Saved { pub name: String, pub score: i32, pub max_combo: i32 }
+#[derive(Clone, Debug, Default)]
+pub struct Saved {
+    pub name: String, pub score: i32, pub max_combo: i32,
+    /// its rank text (the online place, or the song select list position for local scores)
+    pub rank: i32,
+    /// background colour with alpha byte instead of the default (friends, the personal best)
+    pub colour: Option<[f32; 4]>,
+    /// the player's own online score: keeps its rank text and full alpha
+    pub fixed_rank: bool,
+    /// it is the separately sent personal best (not one of the listed scores)
+    pub personal_best: bool,
+}
+
+/// How rank texts update (stable's `Reposition`): `blank_low` (an online ranking other than Friends) leaves rows below the known
+/// list without a number; `replay` / `auto`: watching a replay / Auto (which list length counts as known).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Ranks { pub blank_low: bool, pub replay: bool, pub auto: bool }
 
 /// A linear (`out`: quadratic ease-out) tween from `from` at `t0` to `to` over `ms`.
 #[derive(Clone, Copy, Debug)]
@@ -33,6 +49,8 @@ struct Entry {
     name: String, score: i32, combo: i32, rank: i32,
     /// the player's own row (its colour and the explosions when it moves up)
     tracking: bool, order: usize,
+    /// keeps its rank text and alpha (the player's own online score); is the sent personal best
+    fixed_rank: bool, personal_best: bool,
     /// background colour with its alpha byte (multiplies the sprite alpha when 1..254)
     colour: Tween<[f32; 4]>, pos: Tween<(f32, f32)>, alpha: Tween<f32>,
     /// shown (in one of the 6 slots); the alpha it fades to when shown (dimmer further down)
@@ -44,7 +62,7 @@ struct Entry {
 impl Entry {
     fn new(name: &str, score: i32, combo: i32, rank: i32, tracking: bool, order: usize) -> Self {
         let colour = if tracking { [250.0, 250.0, 250.0, 100.0] } else { [31.0, 115.0, 153.0, 150.0] };
-        Self { name: name.to_string(), score, combo, rank, tracking, order, colour: Tween::fixed(colour), pos: Tween::fixed((0.0, 0.0)), alpha: Tween::fixed(0.0),
+        Self { name: name.to_string(), score, combo, rank, tracking, order, fixed_rank: false, personal_best: false, colour: Tween::fixed(colour), pos: Tween::fixed((0.0, 0.0)), alpha: Tween::fixed(0.0),
             visible: false, target: 1.0, label: name.to_string(), name_fixed: false }
     }
 }
@@ -61,7 +79,7 @@ pub struct Scoreboard {
     entries: Vec<Entry>, top_left: (f32, f32), pub always_visible: bool,
     /// the board's layer alpha and the 60 Hz tick it steps on
     alpha: f32, tick_acc: f64, last_now: f64,
-    last_tracking_pos: usize, input_count: usize,
+    last_tracking_pos: usize, input_count: usize, ranks: Ranks,
     /// (start, position) of each "moved up" burst; the status line and when it was shown
     bursts: Vec<(f64, (f32, f32))>, status: Option<(String, f64)>,
     bg: Option<Sp>, explosion: [Option<Sp>; 2], fonts: [Option<fontdue::Font>; 3],
@@ -72,17 +90,23 @@ const SHOWN: usize = 6;
 const SPACING: f32 = 36.0;
 
 impl Scoreboard {
-    /// The board for a play (`Player.InitializeOnlineData`, local scores): None without saved scores. `player`: the live row's name;
+    /// The board for a play (`Player.InitializeOnlineData`): None without saved scores. `player`: the live row's name;
     /// `visible`: AlwaysVisible (ScoreboardVisible, or watching); `status`: the toggle hint shown when visible.
-    pub fn new(skin: &SkinLookup, res: &[&Resources], player: &str, saved: Vec<Saved>, top_left: (f32, f32), visible: bool, status: Option<String>, now: f64, h: f32) -> Option<Self> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(skin: &SkinLookup, res: &[&Resources], player: &str, saved: Vec<Saved>, ranks: Ranks, top_left: (f32, f32), visible: bool, status: Option<String>, now: f64, h: f32) -> Option<Self> {
         if saved.is_empty() { return None }
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         let builtin = |n: &str| skin.find_in(n, osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let mut entries = vec![Entry::new(player, 0, 0, 0, true, 0)];
-        let input_count = saved.len();
-        // the song select leaderboard numbered the scores 1.. (their rank text until the first sort)
-        for (i, s) in saved.into_iter().enumerate() { entries.push(Entry::new(&s.name, s.score, s.max_combo, i as i32 + 1, false, i + 1)) }
-        let mut b = Self { entries, top_left, always_visible: visible, alpha: 0.0, tick_acc: 0.0, last_now: now, last_tracking_pos: 0, input_count, bursts: vec![], status: None,
+        // the listed scores (the personal best is added after them)
+        let input_count = saved.iter().filter(|s| !s.personal_best).count();
+        for (i, s) in saved.into_iter().enumerate() {
+            let mut e = Entry::new(&s.name, s.score, s.max_combo, s.rank, false, i + 1);
+            (e.fixed_rank, e.personal_best) = (s.fixed_rank, s.personal_best);
+            if let Some(c) = s.colour { e.colour = Tween::fixed(c) }
+            entries.push(e);
+        }
+        let mut b = Self { entries, top_left, always_visible: visible, alpha: 0.0, tick_acc: 0.0, last_now: now, last_tracking_pos: 0, input_count, ranks, bursts: vec![], status: None,
             bg: skin.find("menu-button-background").map(|f| Sp { img: Arc::new(f.img), scale: f.scale }),
             explosion: [builtin("scoreboard-explosion-1"), builtin("scoreboard-explosion-2")],
             fonts: [font("Aller"), font("Aller_Lt"), font("Aller_Bd")], text: Default::default() };
@@ -133,9 +157,13 @@ impl Scoreboard {
     }
 
     /// `Reposition`: the leader in the first slot, then the rows from 5 above the player (the top 6 when it is near the top), 36 apart
-    /// from the board's corner; rows moving in or out fade over 600 ms, all slide over 600 ms (ease out); rank text = place.
+    /// from the board's corner; rows moving in or out fade over 600 ms, all slide over 600 ms (ease out); rank text = place (none past
+    /// the known list in online rankings).
     fn reposition(&mut self, now: f64, h: f32) {
         let me = self.entries.iter().position(|e| e.tracking).unwrap();
+        // the places that are known: the listed scores when watching a replay, else every row, less a trailing personal best
+        let mut known = if self.ranks.replay && !self.ranks.auto { self.input_count as i32 - 1 } else { self.entries.len() as i32 - 1 };
+        if !self.ranks.replay && self.entries.last().is_some_and(|e| e.personal_best) { known -= 1 }
         let mut first = me.saturating_sub(SHOWN - 1);
         if first > 0 { first += 1 }
         let mut slot = 0;
@@ -143,8 +171,9 @@ impl Scoreboard {
         for i in 0..self.entries.len() {
             let shown = (i >= first && slot < SHOWN) || i == 0;
             let e = &mut self.entries[i];
-            if shown && !e.tracking { e.target = 0.8 - i as f32 / n * 0.3 }
-            e.rank = i as i32 + 1;
+            if shown && !e.tracking && !e.fixed_rank { e.target = 0.8 - i as f32 / n * 0.3 }
+            let place = i as i32 + 1;
+            if !e.fixed_rank { e.rank = if self.ranks.blank_low && place > known { 0 } else { place } }
             let dest = (self.top_left.0, self.top_left.1 + SPACING * slot as f32);
             if e.visible != shown { e.alpha.to(if shown { e.target } else { 0.0 }, now, 600.0, false) }
             e.pos.to(dest, now, 600.0, true);
@@ -247,8 +276,28 @@ mod tests {
     use super::*;
 
     fn board(scores: &[i32]) -> Scoreboard {
-        let saved = scores.iter().enumerate().map(|(i, &s)| Saved { name: format!("p{i}"), score: s, max_combo: 10 }).collect();
-        Scoreboard::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: false }, &[], "me", saved, (0.0, 205.0), true, None, 0.0, 480.0).unwrap()
+        let saved = scores.iter().enumerate().map(|(i, &s)| Saved { name: format!("p{i}"), score: s, max_combo: 10, rank: i as i32 + 1, ..Default::default() }).collect();
+        Scoreboard::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: false }, &[], "me", saved, Ranks::default(), (0.0, 205.0), true, None, 0.0, 480.0).unwrap()
+    }
+
+    /// Online (Top): the personal best keeps its own rank and full alpha; the player below the known list gets no number.
+    #[test]
+    fn online_ranks() {
+        let mut saved: Vec<Saved> = [900, 800, 700].iter().enumerate().map(|(i, &s)| Saved { name: format!("p{i}"), score: s, rank: i as i32 + 1, ..Default::default() }).collect();
+        saved.push(Saved { name: "me".into(), score: 100, rank: 4321, fixed_rank: true, personal_best: true, colour: Some([255.0, 69.0, 0.0, 150.0]), ..Default::default() });
+        let ranks = Ranks { blank_low: true, ..Default::default() };
+        let mut b = Scoreboard::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: false }, &[], "me", saved, ranks, (0.0, 205.0), true, None, 0.0, 480.0).unwrap();
+        let rank = |b: &Scoreboard, f: fn(&Entry) -> bool| b.entries.iter().find(|e| f(e)).unwrap().rank;
+        // rows: p0 p1 p2 pb(100) me(0): known places = 5 − 1 − 1 (trailing personal best) = 3
+        assert_eq!((rank(&b, |e| e.personal_best), rank(&b, |e| e.tracking), b.input_count), (4321, 0, 3));
+        assert_eq!(b.entries.iter().find(|e| e.personal_best).unwrap().target, 1.0);
+        // passing p2: 3rd, within the known places
+        b.update(16.7, 750, 5, false, false, 480.0);
+        assert_eq!(rank(&b, |e| e.tracking), 3);
+        // with a local / friends ranking every place is numbered
+        let mut l = board(&[900]);
+        l.update(16.7, 1, 1, false, false, 480.0);
+        assert_eq!(rank(&l, |e| e.tracking), 2);
     }
 
     #[test]

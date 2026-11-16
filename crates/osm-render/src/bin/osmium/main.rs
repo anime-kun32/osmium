@@ -3979,20 +3979,52 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let skin = SkinLookup { beatmap_dir: (!vs.skin_off).then(|| folder.clone()), ..ctx.skin() };
         osm_render::replay_overlay::ReplayOverlay::new(&skin, ctx.builtin, (replaying || generated).then_some(name.as_str()), &title, mods & (AUTO | TARGET) != 0, now0)
     };
-    // the in-game leaderboard: the map's local scores in the play's mode (stable's local ranking; online scores need a login), shown
-    // with ScoreboardVisible or when watching, the toggle key's hint above it then
-    let mut board = {
-        let md5: String = std::fs::read(map_path).map(|b| osm_assets::osz2::md5(&b).iter().map(|x| format!("{x:02x}")).collect()).unwrap_or_default();
-        let saved: Vec<osm_render::scoreboard::Saved> = std::fs::read(ctx.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok())
-            .and_then(|(_, maps)| maps.into_iter().find(|m| m.0 == md5)).map(|(_, sc)| sc.into_iter().filter(|s| s.mode == if mania { 3 } else { 0 })
-            .map(|s| osm_render::scoreboard::Saved { name: s.player, score: s.score, max_combo: s.max_combo as i32 }).collect()).unwrap_or_default();
+    // the in-game leaderboard (stable's `InitializeOnlineData`), made once the scores are here: the map's online scores for a ranked (or
+    // better) map outside the Local ranking, else its local scores in the play's mode; shown with ScoreboardVisible or when watching,
+    // the toggle key's hint above it then
+    let make_board = |ctx: &Ctx, now: f64| {
+        use osm_render::scoreboard::{Ranks, Saved};
+        let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
         let o = ctx.opts.borrow();
+        let rank_type = o.cfg.str("RankType").unwrap_or("Top").to_string();
+        let status = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(0, |d| d.status);
+        // the live row: the watched score's player ("osu!" for Auto), else the sign-in name
+        let player = if replaying || generated { replay_player.clone() } else { o.cfg.str("Username").filter(|u| !u.trim().is_empty()).unwrap_or("Guest").to_string() };
+        let board = (status >= 4 && rank_type != "Local").then(|| ctx.leaderboards.borrow().boards.get(&(md5.clone(), if mania { 3 } else { 0 })).cloned()).flatten();
+        let saved: Vec<Saved> = match board.filter(|b| !b.scores.is_empty()) {
+            Some(b) => {
+                let row = |e: &osm_render::leaderboard::Entry| Saved { name: e.score.player.clone(), score: e.score.score, max_combo: e.score.max_combo as i32, rank: e.rank, ..Default::default() };
+                let own = |e: &osm_render::leaderboard::Entry| Saved { fixed_rank: true, colour: Some([255.0, 69.0, 0.0, 150.0]), ..row(e) };
+                let chat = ctx.chat.borrow();
+                let mut rows = vec![];
+                let mut personal = None;
+                for e in &b.scores {
+                    // friends' rows are pink
+                    if e.score.player != player { rows.push(Saved { colour: chat.friends().contains(&e.user_id).then_some([255.0, 97.0, 175.0, 180.0]), ..row(e) }); continue }
+                    // the player's own listed score is their row, unless the Top ranking also sent it as the personal best
+                    // shortcut: stable also skips the watched replay's own score (same date); the replay's date isn't kept here
+                    if b.personal.as_ref().is_none_or(|p| p.score.score != e.score.score) || rank_type != "Top" { personal = Some(own(e)) }
+                }
+                let me = o.cfg.str("Username").unwrap_or("");
+                if personal.is_none() && (!(replaying || generated) || replay_player != me) {
+                    personal = b.personal.as_ref().map(|p| Saved { personal_best: true, ..own(p) });
+                }
+                rows.extend(personal);
+                rows
+            }
+            // local: the song select list's positions as ranks
+            None => std::fs::read(ctx.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok())
+                .and_then(|(_, maps)| maps.into_iter().find(|m| m.0 == md5)).map(|(_, sc)| sc.into_iter().filter(|s| s.mode == if mania { 3 } else { 0 }).enumerate()
+                .map(|(i, s)| Saved { name: s.player, score: s.score, max_combo: s.max_combo as i32, rank: i as i32 + 1, ..Default::default() }).collect()).unwrap_or_default(),
+        };
+        // rank texts follow the ranking setting itself (an unranked map's local board under Top included)
+        let ranks = Ranks { blank_low: !matches!(rank_type.as_str(), "Local" | "Friends"), replay: replaying || generated, auto: generated || mods & osm_render::modselect::AUTO != 0 };
         let visible = replaying || generated || o.cfg.bool("ScoreboardVisible", true);
-        let player = if generated { "osu!".to_string() } else { o.cfg.str("Username").filter(|u| !u.trim().is_empty()).unwrap_or("Guest").to_string() };
         let hint = visible.then(|| o.l("Player_ToggleScoreboard").replace("{0}", o.binds.key(TOGGLE_SCOREBOARD)));
         let skin = SkinLookup { beatmap_dir: (!vs.skin_off).then(|| folder.clone()), ..ctx.skin() };
-        osm_render::scoreboard::Scoreboard::new(&skin, ctx.builtin, &player, saved, if mania { (0.0, 135.0) } else { (0.0, 205.0) }, visible, hint, now0, h as f32)
+        osm_render::scoreboard::Scoreboard::new(&skin, ctx.builtin, &player, saved, ranks, if mania { (0.0, 135.0) } else { (0.0, 205.0) }, visible, hint, now, h as f32)
     };
+    let mut board = None;
     // the play's max combo so far and how many events it has looked at
     let (mut max_combo, mut combo_seen) = (0, 0);
     let instant = ctx.retry_from_play.replace(false);
@@ -4033,7 +4065,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if plays > 0 && plays % 50 == 0 { lines.push(o.l("Userlog_PlayCount").replace("{0}", &plays.to_string())) }
         for l in lines { ctx.chat.borrow_mut().user_log(&l, &mut o.cfg, now) }
     };
-    if meta_due { meta_shown(ctx, &mut retry_text, now0) }
+    if meta_due { meta_shown(ctx, &mut retry_text, now0); board = make_board(ctx, now0) }
     // Qualified / Loved / lazer-only maps: a warning (not on a retry)
     if !instant { ctx.status_warning(map_path, now0, h as f32) }
     // then the DisableMouseButtons reminder and the volume warning, still before the audio loads
@@ -4180,7 +4212,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if ctx.poll_leaderboards(h as f32).iter().any(|p| p == map_path) {
             let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
             if !instant { ctx.status_warning(map_path, now, h as f32) }
-            if !std::mem::replace(&mut meta_due, true) { meta_shown(ctx, &mut retry_text, now) }
+            if !std::mem::replace(&mut meta_due, true) { meta_shown(ctx, &mut retry_text, now); if board.is_none() { board = make_board(ctx, now) } }
         }
         let dropped = win.take_dropped();
         if ctx.open_files(win, &dropped, Screen::Play) == Goto::Menu { (retry, to_rank) = (false, false); ctx.to_menu.set(true); ctx.fade_out(true) }

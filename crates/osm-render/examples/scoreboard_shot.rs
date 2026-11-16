@@ -8,8 +8,8 @@ fn main() {
     let b: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &b, hires: h >= 800 };
     let sprites = Sprites::load(&skin).unwrap();
-    let saved = (0..9).map(|i| Saved { name: ["peppy", "Cookiezi", "WubWoofWolf", "a very long player name indeed", "Rafis", "Vaxei", "mrekk", "Angelsim", "Whitecat"][i].into(), score: 9_000_000 - i as i32 * 700_000, max_combo: 900 - i as i32 * 60 }).collect();
-    let mut sb = Scoreboard::new(&skin, &b, "Guest", saved, (0.0, 205.0), true, Some("Press Tab to toggle the scoreboard.".into()), 0.0, h as f32).unwrap();
+    let saved = (0..9).map(|i| Saved { name: ["peppy", "Cookiezi", "WubWoofWolf", "a very long player name indeed", "Rafis", "Vaxei", "mrekk", "Angelsim", "Whitecat"][i].into(), score: 9_000_000 - i as i32 * 700_000, max_combo: 900 - i as i32 * 60, rank: i as i32 + 1, ..Default::default() }).collect();
+    let mut sb = Scoreboard::new(&skin, &b, "Guest", saved, Default::default(), (0.0, 205.0), true, Some("Press Tab to toggle the scoreboard.".into()), 0.0, h as f32).unwrap();
     let score: i32 = a.get(3).and_then(|s| s.parse().ok()).unwrap_or(4_500_000);
     let mut t = 0.0;
     while t < 3000.0 { sb.update(t, if t > 1000.0 { score } else { 0 }, 321, false, false, h as f32); t += 16.0 }
