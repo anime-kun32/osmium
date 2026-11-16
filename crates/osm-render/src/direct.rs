@@ -26,8 +26,44 @@ use osm_assets::{Image, Resources, SkinLookup};
 use osm_beatmap::judge::Input;
 use std::{collections::HashMap, sync::Arc};
 
-/// The beatmap mirror osu!direct searches and downloads from (no login needed), and the User-Agent it asks clients to send
-pub const MIRROR: &str = "https://mirror.hinamizawa.ai";
+/// A beatmap mirror osu!direct searches and downloads from instead of the bancho server (no login sent): its search endpoint
+/// (stable's `osu-search.php` answer format; `r=&q=&m=&p=` appended) and download prefix (`<set>`, `<set>n` without video, appended).
+#[derive(Debug, PartialEq)]
+pub struct Mirror { pub search: String, pub download: String }
+
+static MIRROR: std::sync::OnceLock<Mirror> = std::sync::OnceLock::new();
+
+/// A mirror as given by the user ("https://osu.example.com", "mirror.hinamizawa.ai/", ...), or why it can't be used. It serves
+/// stable's routes (`/web/osu-search.php`, `/d/<set>`, as any bancho server's website does); hinai has its own routes.
+pub fn parse_mirror(raw: &str) -> Result<Mirror, String> {
+    let s = raw.trim().trim_end_matches('/');
+    let s = if s.contains("://") { s.to_string() } else { format!("https://{s}") };
+    let host = s.split_once("://").map_or("", |(_, r)| r.split(['/', ':', '?', '#']).next().unwrap_or("")).to_ascii_lowercase();
+    if !(s.starts_with("https://") || s.starts_with("http://")) || host.is_empty() { return Err(format!("\"{raw}\" is not a beatmap mirror URL")) }
+    if host == "ppy.sh" || host.ends_with(".ppy.sh") { return Err("osmium doesn't connect to the official osu! server; pick another beatmap mirror".into()) }
+    Ok(if host == "mirror.hinamizawa.ai" { Mirror { search: format!("{s}/api/v1/aeris/search"), download: format!("{s}/api/v1/hinai/d/") } }
+        else { Mirror { search: format!("{s}/web/osu-search.php"), download: format!("{s}/d/") } })
+}
+
+/// Set the mirror for this run (once, at start-up).
+pub fn set_mirror(m: Mirror) { let _ = MIRROR.set(m); }
+
+/// The mirror, if one was set.
+pub fn mirror() -> Option<&'static Mirror> { MIRROR.get() }
+
+/// osu!direct has somewhere to search and download: the mirror, else the bancho server's website (stable's routes).
+pub fn available() -> bool { mirror().is_some() || crate::bancho::server().is_some() }
+
+/// A set's download URL (`None`: no osu!direct). The bancho server gets the login, like stable; a mirror never does.
+pub fn download_url(set: u32, no_video: bool, user: &str, password_md5: &str) -> Option<String> {
+    let n = if no_video { "n" } else { "" };
+    match mirror() {
+        Some(m) => Some(format!("{}{set}{n}", m.download)),
+        None => crate::bancho::server().map(|_| format!("{}/d/{set}{n}?u={}&h={password_md5}&vv=2", crate::bancho::web("osu"), crate::leaderboard::url_encode(user))),
+    }
+}
+
+/// The User-Agent mirrors ask clients to send (the bancho server gets stable's "osu!")
 pub const USER_AGENT: &str = concat!("osmium/", env!("CARGO_PKG_VERSION"), " (+https://github.com/nmac101/osmium)");
 
 const WHITE: [u8; 3] = [255, 255, 255];
@@ -50,7 +86,7 @@ pub enum Action { None, Back }
 /// What the screen asks its host for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// GET this url, answer with `response`
+    /// search with this query (`r=&q=&m=&p=`), answer with `response`
     Search(String),
     /// the row thumbnail `b.ppy.sh/thumb/<set>.jpg` (cached as Data/bt/<set>.jpg), answer with `thumb`
     Thumb(u32),
@@ -193,7 +229,7 @@ impl Direct {
             for r in &mut self.rows { if r.leaving.is_none() { r.leaving = Some((now, true)) } }
         }
         let q: String = self.last_search.clone().unwrap_or_default().bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-        self.events.push(Event::Search(format!("{MIRROR}/api/v1/aeris/search?r={}&q={q}&m={}&p={}", STATUS[self.status].1, self.mode as i32 - 1, self.page)));
+        self.events.push(Event::Search(format!("r={}&q={q}&m={}&p={}", STATUS[self.status].1, self.mode as i32 - 1, self.page)));
     }
 
     /// The search response (`None`: the request failed). Page 0 replaces the rows; "count\nrow…" (count < 0: "Error: " + line 1);
@@ -683,12 +719,22 @@ mod tests {
     }
 
     #[test]
+    fn mirror_urls() {
+        let m = parse_mirror(" osu.example.com/ ").unwrap();
+        assert_eq!(m, Mirror { search: "https://osu.example.com/web/osu-search.php".into(), download: "https://osu.example.com/d/".into() });
+        assert_eq!(parse_mirror("https://mirror.hinamizawa.ai").unwrap().download, "https://mirror.hinamizawa.ai/api/v1/hinai/d/");
+        assert!(parse_mirror("https://osu.ppy.sh").is_err() && parse_mirror("ftp://x.org").is_err() && parse_mirror("").is_err());
+        assert!(parse_mirror("notppy.sh").is_ok());
+    }
+
+    #[test]
     fn searches_on_load_then_after_typing() {
         let mut d = direct();
         d.update(0.0, &frame(&[], false), (640, 480));
         assert_eq!((d.last_search.as_deref(), d.info, d.searching), (Some("Newest"), "General_Searching", true));
         // Ranked (the start's pick), all modes, page 0
-        assert_eq!(d.take_events(), [Event::Search(format!("{MIRROR}/api/v1/aeris/search?r=0&q=Newest&m=-1&p=0"))]);
+        assert_eq!(d.take_events(), [Event::Search("r=0&q=Newest&m=-1&p=0".into())]);
+
         // an unparseable (empty) body is dropped silently: the spinner fades back out, the info line stays
         d.response(10.0, Some(""));
         d.update(16.0, &frame(&[], false), (640, 480));

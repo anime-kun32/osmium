@@ -151,7 +151,8 @@ impl MenuSprites {
             user: UserPanel::new(skin, res, (4.0, 4.0)),
             awesome: res.iter().find_map(|r| r.bytes("FontAwesome")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
             np: get("menu-np"),
-            direct: (|| Some((builtin("menu-osudirect")?, builtin("menu-osudirect-over")?)))(),
+            // hidden without a mirror or bancho server to search
+            direct: (|| Some((builtin("menu-osudirect")?, builtin("menu-osudirect-over")?)))().filter(|_| crate::direct::available()),
             snow: skin.find_in("menu-snow", osm_assets::Source::Skin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale }),
             mode_small: ["mode-osu-small", "mode-taiko-small", "mode-fruits-small", "mode-mania-small"].map(builtin),
             fonts: ["Aller", "Aller_Lt"].map(|n| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())),
@@ -887,7 +888,7 @@ impl Menu {
             if on != self.direct_hov.0 { self.direct_hov = (on, now, self.direct_alpha(now).1); if on { sounds.push("menu-direct-hover|menuclick") } }
             if on && pressed { sounds.push("menu-direct-click|menuhit"); action = Action::Direct }
         }
-        if self.tier == Tier::Main && keys.contains(&'d') { sounds.push("menu-direct-click|menuhit"); action = Action::Direct }
+        if self.tier == Tier::Main && keys.contains(&'d') && crate::direct::available() { sounds.push("menu-direct-click|menuhit"); action = Action::Direct }
         self.prev_mouse = mouse;
         // raw: a press an overlay took is not a new press here once the overlay lets go
         self.prev_buttons = raw & 3;

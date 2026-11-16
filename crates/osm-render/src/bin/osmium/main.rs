@@ -769,7 +769,8 @@ impl Ctx<'_> {
     /// Per frame (from `volume`): the download queue; messages for what started / finished.
     fn poll_downloads(&self, win: &Window) {
         // a finished download: match-confirm on success (not while playing with popups off), the notifications on failure
-        let (started, finished) = self.downloads.borrow_mut().update(self.inst);
+        let login = { let o = self.opts.borrow(); (o.cfg.str("Username").unwrap_or("").to_string(), o.password.clone().unwrap_or_default()) };
+        let (started, finished) = self.downloads.borrow_mut().update(self.inst, &login);
         let (now, h) = (self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
         // a row's download: "Downloading <title>" (centre, 1000 ms, not in play) when it starts, "Finished downloading <title>" (white, 3 s)
         for (set, title) in started {
@@ -1766,6 +1767,12 @@ fn main() {
         None => std::env::var("OSMIUM_SERVER").ok().filter(|v| !v.trim().is_empty()),
     };
     if let Some(raw) = server { match osm_render::bancho::parse_server(&raw) { Ok(d) => osm_render::bancho::set_server(d), Err(e) => fatal(&e) } }
+    // the beatmap mirror osu!direct uses instead of the bancho server: `--mirror <url>`, else OSMIUM_MIRROR
+    let mirror = match a.iter().position(|x| x == "--mirror" || x == "-mirror") {
+        Some(i) => { let v = a.get(i + 1).cloned(); a.drain(i..(i + 2).min(a.len())); Some(v.unwrap_or_default()) }
+        None => std::env::var("OSMIUM_MIRROR").ok().filter(|v| !v.trim().is_empty()),
+    };
+    if let Some(raw) = mirror { match osm_render::direct::parse_mirror(&raw) { Ok(m) => osm_render::direct::set_mirror(m), Err(e) => fatal(&e) } }
     if regen { osm_assets::local::regenerate() }
     if a.first().is_some_and(|f| ["--frame", "--skinned", "--menu", "--video"].contains(&f.as_str())) { return view::run(&a) }
     if !no_copy {
@@ -2379,7 +2386,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if goto == Goto::Select && !ctx.fading_out() { ctx.fade_out(false) }
         // first-run downloads, decided once: only when the menu is the session's first mode; a start-up file
         // whose mode replaces it (song select here; it arrives as a drop on the first frame) means no downloads
-        ctx.featured.get_or_init(|| if goto != Goto::Select {
+        ctx.featured.get_or_init(|| if goto != Goto::Select && osm_render::direct::available() {
             for (id, name, title) in featured::start(ctx.inst, had_maps) { ctx.downloads.borrow_mut().add(id, &name, &title, false, 0); }
         });
         let mouse = win.get_mouse_pos();
@@ -2692,22 +2699,27 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
         for e in d.take_events() {
             let tx = tx.clone();
             match e {
-                // "Ranked (Played)": the signed-in server's own search with the login, like stable, when it filters by the user's plays
-                // (its answer differs from its plain Ranked one)
-                // shortcut: else the mirror's answer, which is the plain Ranked list; needs a search source that knows the user's plays
-                Event::Search(url) if url.contains("?r=7&") => {
-                    let own = osm_render::bancho::ME.read().unwrap().as_ref().and(osm_render::bancho::server()).and_then(|_| {
+                Event::Search(query) => {
+                    // stable's search: the bancho server's, with the login (empty when signed out)
+                    let own = osm_render::bancho::server().map(|_| {
                         let o = ctx.opts.borrow();
-                        let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
-                        Some(format!("{}/web/osu-search.php?u={}&h={}&{}", osm_render::bancho::web("osu"), enc(o.cfg.str("Username")?), o.password.clone()?, url.split_once('?')?.1))
+                        format!("{}/web/osu-search.php?u={}&h={}&{query}", osm_render::bancho::web("osu"), osm_render::leaderboard::url_encode(o.cfg.str("Username").unwrap_or("")), o.password.clone().unwrap_or_default())
                     });
+                    let Some(mirror) = osm_render::direct::mirror() else {
+                        std::thread::spawn(move || { let _ = tx.send(Got::Search(own.and_then(|u| osu_get(&u)).and_then(|b| String::from_utf8(b).ok()))); });
+                        continue
+                    };
+                    let url = format!("{}?{query}", mirror.search);
+                    // "Ranked (Played)" with a mirror: the signed-in server's own search, when it filters by the user's plays (its answer
+                    // differs from its plain Ranked one)
+                    // shortcut: else the mirror's answer, which is the plain Ranked list; needs a search source that knows the user's plays
+                    let own = own.filter(|_| query.starts_with("r=7&") && osm_render::bancho::ME.read().unwrap().is_some());
                     std::thread::spawn(move || {
                         let text = |u: &str, own: bool| if own { osu_get(u) } else { http_get(u) }.and_then(|b| String::from_utf8(b).ok());
                         let filtered = own.and_then(|u| { let b = text(&u, true).filter(|b| osm_render::direct::is_result(b))?; (text(&u.replacen("&r=7&", "&r=0&", 1), true)? != b).then_some(b) });
                         let _ = tx.send(Got::Search(filtered.or_else(|| text(&url, false))));
                     });
                 }
-                Event::Search(url) => { std::thread::spawn(move || { let _ = tx.send(Got::Search(http_get(&url).and_then(|b| String::from_utf8(b).ok()))); }); }
                 // cached as Data/bt/<set>.jpg
                 Event::Thumb(set) => {
                     let path = ctx.inst.join("Data").join("bt").join(format!("{set}.jpg"));

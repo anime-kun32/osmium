@@ -343,7 +343,9 @@ async function start(useInstall, context) {
   canvas.focus();
   layout();
   ctlF[C.INFO + 5] = +document.hasFocus(); ctlF[C.INFO + 6] = +document.hidden; ctlF[C.INFO + 9] = +isFullscreen();
-  const env = ['HOME=/home', 'XDG_DATA_HOME=/data', 'TMPDIR=/tmp', `LANG=${(navigator.language || 'en-US').replace('-', '_')}.UTF-8`, `TZ=${posixTz()}`];
+  const env = ['HOME=/home', 'XDG_DATA_HOME=/data', 'TMPDIR=/tmp', `LANG=${(navigator.language || 'en-US').replace('-', '_')}.UTF-8`, `TZ=${posixTz()}`,
+    // osu!direct through hinai (CORS-enabled; io.js serves the first-run sets from the page's copies)
+    'OSMIUM_MIRROR=https://mirror.hinamizawa.ai'];
   if (useInstall) env.push('OSU_PATH=/osu!(stable)');
   spawn(0, 0, ['osmium', '--no-copy'], env);
   prestart(['osmium', '--no-copy'], env);

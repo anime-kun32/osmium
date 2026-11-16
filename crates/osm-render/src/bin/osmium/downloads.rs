@@ -1,7 +1,6 @@
-//! osu!direct downloads (stable's active download list): `<host>/d/{set}` (`/dn/` without video) `?u=&h=&vv=2` into Downloads/,
+//! osu!direct downloads (stable's active download list): `direct::download_url` (the mirror, else the bancho server) into Downloads/,
 //! then moved into Songs/ where the watcher imports it. At most two run at a time, started in list order; a finished one leaves the list.
 //! Progress = received / max(expected size, Content-Length). Cancelling stops the transfer and finishes it as failed (silently).
-//! No login, so u/h are empty (the host serves anonymous downloads).
 use osm_render::downloads::{Item, Status};
 use std::{fs, io::Read, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering::Relaxed}, Arc, Mutex}};
 
@@ -39,9 +38,11 @@ impl Downloads {
     /// Once per frame: finished downloads become `Done` (listed until the next call); waiting ones start while fewer than two run.
     /// Returns (started (set, title), finished (set, title, how)).
     #[allow(clippy::type_complexity)]
-    pub fn update(&mut self, inst: &Path) -> (Vec<(u32, String)>, Vec<(u32, String, Option<Done>)>) {
+    /// `login`: (username, password MD5), sent only to the bancho server.
+    pub fn update(&mut self, inst: &Path, login: &(String, String)) -> (Vec<(u32, String)>, Vec<(u32, String, Option<Done>)>) {
         self.update_with(inst, |inst, set, name, nv, size, shared| {
-            std::thread::spawn(move || { let r = fetch(&inst, set, &name, nv, size, &shared); *shared.done.lock().unwrap() = Some(r) });
+            let url = osm_render::direct::download_url(set, nv, &login.0, &login.1);
+            std::thread::spawn(move || { let r = url.and_then(|u| fetch(&u, &inst, set, &name, size, &shared)); *shared.done.lock().unwrap() = Some(r) });
         })
     }
 
@@ -71,16 +72,17 @@ impl Downloads {
     }
 }
 
-fn fetch(inst: &Path, set_id: u32, name: &str, no_video: bool, size: u64, sh: &Shared) -> Option<Done> {
+fn fetch(url: &str, inst: &Path, set_id: u32, name: &str, size: u64, sh: &Shared) -> Option<Done> {
     let dl = inst.join("Downloads").join(name);
     fs::create_dir_all(inst.join("Downloads")).ok()?;
     if dl.exists() && fs::remove_file(&dl).is_err() { return None }
-    // Some(false): the mirror has no such set
+    // Some(false): the host has no such set
     let got = (|| {
-        // the mirror instead of stable's `osu.ppy.sh/d/<id>` (which needs a login); `<id>n` = no video
-        let url = format!("{}/api/v1/hinai/d/{set_id}{}", osm_render::direct::MIRROR, if no_video { "n" } else { "" });
+        // mirrors ask for the client's own User-Agent; the bancho server gets stable's
         #[cfg(not(target_os = "wasi"))]
-        let mut r = match ureq::get(&url).header("User-Agent", osm_render::direct::USER_AGENT).call() {
+        let ua = if osm_render::direct::mirror().is_some() { osm_render::direct::USER_AGENT } else { "osu!" };
+        #[cfg(not(target_os = "wasi"))]
+        let mut r = match ureq::get(url).header("User-Agent", ua).call() {
             Ok(r) => r,
             // every mirror confirmed the set doesn't exist: stable's DOWNLOAD_NOT_AVAILABLE
             Err(ureq::Error::StatusCode(404)) => return Some(false),
@@ -89,7 +91,7 @@ fn fetch(inst: &Path, set_id: u32, name: &str, no_video: bool, size: u64, sh: &S
         #[cfg(not(target_os = "wasi"))]
         let (total, mut body) = (r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).unwrap_or(0), r.body_mut().with_config().reader());
         #[cfg(target_os = "wasi")]
-        let body = osm_render::web::get(&url)?;
+        let body = osm_render::web::get(url)?;
         #[cfg(target_os = "wasi")]
         if body.status == 404 { return Some(false) }
         #[cfg(target_os = "wasi")]
@@ -147,13 +149,13 @@ fn queue_runs_two_in_order_and_skips_duplicates() {
     assert_eq!(d.list.iter().map(|x| x.set_id).collect::<Vec<_>>(), [2, 3]);
 }
 
-/// Downloads a real set (no video) from the mirror into a temporary install's Songs/.
+/// Downloads a real set (no video) from hinai into a temporary install's Songs/.
 #[test]
 #[ignore]
 fn fetch_live() {
     let inst = std::env::temp_dir().join(format!("osm-dl-{}", std::process::id()));
     let _ = fs::create_dir_all(inst.join("Songs"));
-    let got = fetch(&inst, 1011011, "1011011.osz", true, 0, &Shared::default());
+    let got = fetch("https://mirror.hinamizawa.ai/api/v1/hinai/d/1011011n", &inst, 1011011, "1011011.osz", 0, &Shared::default());
     let ok = matches!(got, Some(Done::Ok)) && fs::metadata(inst.join("Songs/1011011.osz")).is_ok_and(|m| m.len() > 100);
     let _ = fs::remove_dir_all(&inst);
     assert!(ok);
