@@ -103,7 +103,7 @@ impl Sprites {
             label_font: ["Aller", "Aller_Lt"].map(|n| skin.builtin.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())),
             labels: Default::default(),
             lighting: get("lighting"), star2: get("star2"), smoke: get("cursor-smoke"), sections: get("section-pass").zip(get("section-fail")),
-            countdown: ["ready", "count3", "count2", "count1", "go"].map(|n| get(n)),
+            countdown: ["ready", "count3", "count2", "count1", "go"].map(&get),
             warn: get_flags("arrow-warning", 3).map(|s| (s, false)).or_else(|| get_flags("play-warningarrow", 3).map(|s| (s, true))),
             ranks: { use osm_beatmap::score::Grade::*; [XH, SH, X, S, A, B, C, D].into_iter().filter_map(|g| get(&format!("ranking-{g:?}-small")).map(|s| (g, s))).collect() },
             bursts: { let v: Vec<Sp> = (0..).map(|i| get(&format!("comboburst-{i}"))).take_while(Option::is_some).flatten().collect(); if v.is_empty() { get("comboburst").into_iter().collect() } else { v } },
@@ -163,11 +163,11 @@ pub fn judgement_glow_frame(dt: i32) -> (f32, f32) {
 /// (dx, dy, alpha) in texels of the particle sprite. Particle i lives T ms and moves its distance in its direction (`particle_draws`):
 /// offset = dir * clamp((age + 100) / (T + 100)), alpha = 1 - clamp(age / T).
 pub fn particle_burst(d: &[f32], age: i32) -> impl Iterator<Item = (f32, f32, f32)> + '_ {
-    d.chunks_exact(4).filter_map(move |p| {
+    d.as_chunks::<4>().0.iter().filter_map(move |p| {
         let (life, cos, sin, dist) = (p[0], p[1], p[2], p[3]);
         let a = 1.0 - (age as f32 / life).clamp(0.0, 1.0);
         let f = ((age as f32 + 100.0) / (life + 100.0)).clamp(0.0, 1.0);
-        (a > 0.0).then(|| (cos * dist * f, sin * dist * f, a))
+        (a > 0.0).then_some((cos * dist * f, sin * dist * f, a))
     })
 }
 
@@ -713,7 +713,7 @@ impl Scene {
             hud_text_a(cv, sp, &rpm.to_string(), (cx / ratio + 80.0) * ratio, (448.0 + up) * ratio, ratio, k * 0.9, true, tint, a);
             // bonus score popup (1000 per extra 2 rotations): scale 2 -> 1.28, fade 1 -> 0 over 800 ms
             // one reused sprite: a newer bonus replaces the previous text
-            if let Some(e) = self.judged.events.iter().filter(|e| e.obj == oi && e.part == judge::Part::Spin && e.code == 16384 && (0..800).contains(&(t - e.t))).last() {
+            if let Some(e) = self.judged.events.iter().rfind(|e| e.obj == oi && e.part == judge::Part::Spin && e.code == 16384 && (0..800).contains(&(t - e.t))) {
                 let n = frames.partition_point(|f| f.t <= e.t).checked_sub(1).map_or(0, |i| frames[i].count);
                 let text = (1000 * (n - (o.req + 3)) / 2).to_string();
                 let m = k * (2.0 + (1.28 - 2.0) * ease_out((t - e.t) as f32 / 800.0));
@@ -855,7 +855,7 @@ impl Scene {
             let (clock, now) = match &self.clock { Some((c, now)) => (c, *now), None => { fallback = GameClock::song_rate(self.mods); (&fallback, fallback.game_at(t)) } };
             // per quad: rotation NextSingle(10), turn NextSingle(-0.25, 0.25)
             let turn = |k| { let d = self.draws.get(Fx::Smoke, k, |r| vec![r.next_double() as f32 * 10.0, r.next_single(-0.25, 0.25)]); (d[0], d[1]) };
-            for (x, y, rot, a) in smoke(&self.judged.inputs, clock, now, (s.img.w / s.scale as u32) as f32, ratio, at, &turn) { sprite(&mut cv, s, x, y, ratio, 0.625 * 0.5, rot, (255, 255, 255), a, true) }
+            for (x, y, rot, a) in smoke(&self.judged.inputs, clock, now, (s.img.w / s.scale) as f32, ratio, at, &turn) { sprite(&mut cv, s, x, y, ratio, 0.625 * 0.5, rot, (255, 255, 255), a, true) }
         }
         let smoke_end = cv.cmds.len();
         for (n, &(s, combo)) in self.combo_bursts().iter().enumerate().filter(|(_, b)| (b.0..b.0 + 1200).contains(&t)) {
@@ -957,7 +957,7 @@ impl Scene {
                 let path: Vec<(f32, f32)> = self.body_path(o.start, sl, t).iter().map(|&(x, y)| at(x + off, y + off)).collect();
                 let tex = slider_body::gradient(self.track(o, sp), self.border(sp), rad);
                 let g = dimmed((255, 255, 255), true, o.start, t).0 as f32 / 255.0;
-                cv.cmds.push(Cmd::Body { path, radius: rad, tex, alpha: body_a, tint: [g; 3], additive: false });
+                cv.cmds.push(Cmd::Body { path, radius: rad, tex: Box::new(tex), alpha: body_a, tint: [g; 3], additive: false });
                 let span = (sl.end_time - sl.start) as f32 / sl.slides as f32;
                 // end/repeat circle of pass r (it stays at the path's real end while the
                 // body snakes): the first appears once the
@@ -968,7 +968,7 @@ impl Scene {
                 let pass_of = |p: i32| (((p - sl.start) as f32 / span) as i32).min(sl.slides - 1);
                 for (i, &p) in sl.score_points.iter().enumerate() {
                     // the last score point of each pass is the repeat / end, not a tick
-                    if sl.score_points.get(i + 1).map_or(true, |&n| pass_of(n) != pass_of(p)) || t >= p { continue }
+                    if sl.score_points.get(i + 1).is_none_or(|&n| pass_of(n) != pass_of(p)) || t >= p { continue }
                     let k = pass_of(p);
                     let (a, sc) = tick_anim(k == 0, sl.start, sl.start + (span * k as f32) as i32, p, self.preempt, t);
                     let q = sl.position_at(p);
@@ -1081,7 +1081,7 @@ impl Scene {
                 let off = o.x - sl.path[0].0;
                 let path: Vec<(f32, f32)> = self.body_path(o.start, sl, t).iter().map(|&(x, y)| at(x + off, y + off)).collect();
                 let tex = slider_body::gradient(self.track(o, sp), self.border(sp), rad);
-                cv.cmds.push(Cmd::Body { path, radius: rad, tex, alpha: a0 * a, tint: tint.map(|v| v as f32 / 255.0), additive: true });
+                cv.cmds.push(Cmd::Body { path, radius: rad, tex: Box::new(tex), alpha: a0 * a, tint: tint.map(|v| v as f32 / 255.0), additive: true });
             } else {
                 let (cx, cy) = at(o.x, o.y);
                 blit_mode(&mut cv, &sp.circle, cx, cy, unit, 1.0, (tint[0], tint[1], tint[2]), hitcircle::circle_frame(o.start, self.preempt, hidden, b).body_alpha * a, true);
@@ -1168,7 +1168,7 @@ impl Scene {
             let pulse = pulses[..pulses.partition_point(|p| p.0 <= t)].last().copied();
             let bump = match (self.hp_gains(t).next().map(|(g, _)| (g, g + 150)), pulse) { (Some(g), Some(p)) => Some(if g.0 >= p.0 { g } else { p }), (g, p) => g.or(p) };
             let ks = if let Some(k) = self.knob_scale { k } else { match (bump, hb) {
-                (Some((g, e)), hb) if hb.map_or(true, |b| g >= b.0) => if t < e { 1.2 - 0.4 * (t - g) as f32 / (e - g) as f32 } else { 0.8 },
+                (Some((g, e)), hb) if hb.is_none_or(|b| g >= b.0) => if t < e { 1.2 - 0.4 * (t - g) as f32 / (e - g) as f32 } else { 0.8 },
                 (_, Some(_)) => 1.0 + 0.6 * bar_h,
                 _ => 1.0,
             } };
@@ -1532,7 +1532,7 @@ pub(crate) fn hud_text_l(cv: &mut Canvas, l: &(Vec<(&Sp, f32)>, f32), x: f32, y:
 /// (FontScoreOverlap/FontComboOverlap, 0 by default). `fixed` (constant spacing): digits take the width of `5`, centred by
 /// max(0, (w5 - w) / 2) (integer); other glyphs keep their own width.
 pub(crate) fn text_layout<'a>(font: &'a [(char, Sp)], text: &str, fixed: bool, overlap: f32) -> (Vec<(&'a Sp, f32)>, f32) {
-    let w = |g: &Sp| (g.img.w / g.scale as u32) as i32;
+    let w = |g: &Sp| (g.img.w / g.scale) as i32;
     let w5 = font.iter().find(|(c, _)| *c == '5').map_or(40, |(_, g)| w(g));
     let mut x = 0.0;
     let mut out = Vec::new();
@@ -2058,10 +2058,10 @@ mod slider_anim_tests {
     #[test]
     fn fail_fx_is_continuous_and_spin_follows_the_object() {
         // a fixed draw per sprite key, like `Draws`
-        let spin = |k: u64| if k % 3 == 0 { 0.015 } else { -0.012 };
+        let spin = |k: u64| if k.is_multiple_of(3) { 0.015 } else { -0.012 };
         let img = Arc::new(Image { w: 1, h: 1, rgba: vec![255; 4] });
         let sp = |cx: f32| Cmd::Sprite { img: img.clone(), cx, cy: 200.0, w: 1.0, h: 1.0, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false };
-        let run = |cx: f32, n: f32| { let mut c = [sp(cx)]; fail_fx(&mut c, n, &[(0..1, Some(7))], &[0..1], 100.0, 1.0, &spin); match &c[0] { Cmd::Sprite { cy, ang, alpha, .. } => (*cy, *ang, *alpha), _ => unreachable!() } };
+        let run = |cx: f32, n: f32| { let mut c = [sp(cx)]; fail_fx(&mut c, n, &[(0..1, Some(7))], std::slice::from_ref(&(0..1)), 100.0, 1.0, &spin); match &c[0] { Cmd::Sprite { cy, ang, alpha, .. } => (*cy, *ang, *alpha), _ => unreachable!() } };
         assert_eq!(run(10.0, 0.0), (200.0, 0.0, 1.0));
         // a moving sprite of the same object keeps its spin; between ticks the values lie between the ticks' values
         assert_eq!(run(10.0, 3.0).1, run(300.0, 3.0).1);
@@ -2069,7 +2069,7 @@ mod slider_anim_tests {
         assert!(a.0 < m.0 && m.0 < b.0 && a.1.abs() < m.1.abs() && m.1.abs() < b.1.abs() && b.2 < m.2 && m.2 < a.2);
         assert!((b.0 - (100.0 + 100.0 * 1.01f32.powi(4))).abs() < 1e-3);
         // a slider body turns rigidly around its texture's top-left corner, which falls from the window top
-        let mut b = [Cmd::Body { path: vec![(110.0, 110.0), (310.0, 110.0)], radius: 10.0, tex: [[1.0; 4]; 128], alpha: 1.0, tint: [1.0; 3], additive: false }];
+        let mut b = [Cmd::Body { path: vec![(110.0, 110.0), (310.0, 110.0)], radius: 10.0, tex: Box::new([[1.0; 4]; 128]), alpha: 1.0, tint: [1.0; 3], additive: false }];
         fail_fx(&mut b, 100.0, &[(0..1, Some(3))], &[], 100.0, 1.0, &spin);
         if let Cmd::Body { path, .. } = &b[0] {
             let (d, len) = ((path[0].0 - 100.0).hypot(path[0].1 - 100.0 * 1.01f32.powi(100)), (path[1].0 - path[0].0).hypot(path[1].1 - path[0].1));

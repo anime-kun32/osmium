@@ -241,7 +241,7 @@ impl AccountDialog {
         (ys, y + 10.0, bh)
     }
     fn opt_xy(&self, i: usize, vw: f32, top: f32, now: f64) -> (f32, f32) {
-        let s = if i % 2 == 0 { 40.0 } else { -40.0 };
+        let s = if i.is_multiple_of(2) { 40.0 } else { -40.0 };
         (vw / 2.0 - 230.0 + s * (1.0 - out_bounce(prog(now, self.at + 60.0 * i as f64, 800.0))), top + 50.0 * i as f32)
     }
 

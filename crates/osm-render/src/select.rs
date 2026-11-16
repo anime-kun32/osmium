@@ -96,7 +96,7 @@ pub fn read_diff(inst: &Path, path: &Path, e: Option<&osm_db::BeatmapEntry>) -> 
     let m = |k: &str| bm.metadata.get(k).cloned().unwrap_or_default();
     let mode = bm.general.get("Mode").and_then(|s| s.parse().ok()).unwrap_or(0);
     let set_id = e.map(|e| e.set_id).filter(|&s| s > 0).or_else(|| m("BeatmapSetID").parse().ok()).unwrap_or(-1);
-    let thumb = Some(inst.join("Data").join("bt").join(format!("{set_id}l.jpg"))).filter(|_| set_id > 0);
+    let thumb = (set_id > 0).then(|| inst.join("Data").join("bt").join(format!("{set_id}l.jpg")));
     // the header pass's counts (holds count as sliders) and length (the last object's start, a spinner's / hold's end)
     let count = |k: usize| bm.header_counts[k].max(0) as usize;
     let length_ms = e.map(|e| e.total_time as f64).unwrap_or(bm.total_length.max(0) as f64);
@@ -336,6 +336,7 @@ fn mod_stars(d: &Diff, mods: i32) -> f64 {
 pub(crate) fn now_ticks() -> i64 {
     let utc = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64 * 10);
     #[cfg(unix)]
+    #[allow(clippy::unnecessary_cast)] // `c_long` is i32 on 32-bit targets
     let off = unsafe { let (t, mut tm) = (libc::time(std::ptr::null_mut()), std::mem::zeroed::<libc::tm>()); libc::localtime_r(&t, &mut tm); tm.tm_gmtoff as i64 };
     #[cfg(windows)]
     let off = unsafe {
@@ -1568,7 +1569,7 @@ impl SongSelect {
         let keep_up = self.follow || (self.drag.is_none() && mouse.0 / r < 200.0);
         let once = self.aim.take();
         if let Some(t) = target {
-            match once { Some(d) if d == 0.0 => { self.scroll = t * range; self.vel = 0.0 } Some(d) => aim(self, t, d), None => {} }
+            match once { Some(0.0) => { self.scroll = t * range; self.vel = 0.0 } Some(d) => aim(self, t, d), None => {} }
             if keep_up { aim(self, t, 0.992) }
         }
         // right button (not while following): absolute scroll to the mouse height
@@ -1782,7 +1783,7 @@ impl SongSelect {
         // shortcut: starts from the awake menu's 0.6, entering from gameplay would start at the player's dim
         let (d, last) = &mut self.bg_dim;
         let diff = 0.4 - *d;
-        *d = if diff.abs() > 0.001 { *d + diff * ((now - *last) / (1000.0 / 60.0)).max(0.0).min(1.0) as f32 * 0.04 } else { 0.4 };
+        *d = if diff.abs() > 0.001 { *d + diff * ((now - *last) / (1000.0 / 60.0)).clamp(0.0, 1.0) as f32 * 0.04 } else { 0.4 };
         *last = now;
         let tint = [1.0 - *d; 3];
         // parallax of the global background manager (on again after every mode change, only the player
@@ -2693,7 +2694,7 @@ impl SongSelect {
     /// object counts [200, 700], difficulty line(s) [300, 800] ms after `lb_at`.
     fn draw_info(&mut self, cv: &mut Canvas, now: f64) {
         use crate::modselect::{DT, EZ, HR, HT};
-        let fade = |a: f64, b: f64| ((now - self.lb_at - a) / (b - a)).max(0.0).min(1.0) as f32;
+        let fade = |a: f64, b: f64| ((now - self.lb_at - a) / (b - a)).clamp(0.0, 1.0) as f32;
         let mods = self.mods;
         let rate = if mods & DT != 0 { 1.5 } else if mods & HT != 0 { 0.75 } else { 1.0 };
         let pink = [246.0, 154.0, 161.0];
@@ -3073,7 +3074,7 @@ mod tests {
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let sp = crate::skinned::Sprites::load(&skin).unwrap();
         let mut s = SongSelect::new(vec![], &skin, &b, 0).unwrap();
-        let mut bg_at = |s: &mut SongSelect, m: (f32, f32), t: f64| {
+        let bg_at = |s: &mut SongSelect, m: (f32, f32), t: f64| {
             s.update(t, m, 0, 0.0, &[], (1280, 720), false);
             match &s.draw(t, (1280, 720), &sp).cmds[0] { Cmd::Sprite { cx, cy, .. } => (*cx, *cy), _ => panic!() }
         };

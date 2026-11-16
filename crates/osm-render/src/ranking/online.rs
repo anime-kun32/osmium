@@ -11,8 +11,8 @@
 //! - The submission (when the play went to the server): the user panel at (vw − 510, 60) and, until the results, "Loading results..." 22
 //!   Centre (vw/2, 180), pulsing 1 → 1.1 → 1 every 2.4 s after an intro (scale 0 → 1.2 → 1), from the dialog's display.
 //! - Results (`displayOnlineRanking`, the answer must start with "beatmapId"): the loading text fades out (500); the mode icon field 8
-//!   Centre (100, 230) ×0.8 additive fading to 0.1 (2000) turning 0.1 rad (5000, out); headers 9 pt bold at y 170 from x = 3 + (vw − 640)/2
-//!   + 100; the map line "{title} by {creator}\n{plays} plays since {MMM, yyyy} | {rate}% pass rate" 14 at (170, 301), centred lines,
+//!   Centre (100, 230) ×0.8 additive fading to 0.1 (2000) turning 0.1 rad (5000, out); headers 9 pt bold at y 170 from x = 3 + (vw − 640)/2 +
+//!   100; the map line "{title} by {creator}\n{plays} plays since {MMM, yyyy} | {rate}% pass rate" 14 at (170, 301), centred lines,
 //!   white α200; one row per chart line from y 180, 24 apart: name 11 bold Orange on (20,20,20) / (40,40,40), then rank, accuracy, max
 //!   combo, ranked score, total score, pp. Cells fade to 0.9 over [T + 200 + (x + y − 150)/4, T + 200 + 2(x + y − 150)]; hovering a cell
 //!   brings its row to 1 (100 ms, out) and borders the cell white, leaving fades it back to 0.9 (in).
@@ -162,7 +162,7 @@ pub fn net_float(v: f32, decimals: usize, group: bool) -> String {
     let int = (scaled / 10f64.powi(decimals as i32)).trunc() as u64;
     let frac = scaled as u64 - int * 10u64.pow(decimals as u32);
     let mut digits = int.to_string();
-    if group { let b: Vec<char> = digits.chars().collect(); digits = b.iter().enumerate().fold(String::new(), |mut s, (i, c)| { if i > 0 && (b.len() - i) % 3 == 0 { s.push(',') } s.push(*c); s }) }
+    if group { let b: Vec<char> = digits.chars().collect(); digits = b.iter().enumerate().fold(String::new(), |mut s, (i, c)| { if i > 0 && (b.len() - i).is_multiple_of(3) { s.push(',') } s.push(*c); s }) }
     let sign = if v7 < 0.0 && scaled > 0.0 { "-" } else { "" };
     if decimals > 0 { format!("{sign}{digits}.{frac:0>decimals$}") } else { format!("{sign}{digits}") }
 }

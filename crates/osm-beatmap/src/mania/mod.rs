@@ -46,7 +46,7 @@ pub fn convert_keys_from(long_objects: i32, objects: i32, cs: f32, od: f32) -> u
     if (long as f64) < 0.2 { return 7 }
     if (long as f64) < 0.3 || cs >= 5.0 { return if od > 5.0 { 7 } else { 6 } }
     if long as f64 > 0.6 { return if od > 4.0 { 5 } else { 4 } }
-    ((od as i32 + 1).min(7)).max(4) as usize
+    (od as i32 + 1).clamp(4, 7) as usize
 }
 
 /// Key count without key mods: a mania map's rounded CS, else the converter's choice.
@@ -73,7 +73,7 @@ pub fn canonical_key_mods_with(native: bool, own: usize, mods: i32) -> i32 {
     let rest = mods & !mods::KEY_MOD;
     let n = keys_with(native, own, mods);
     if own == n { return rest }
-    let (n, coop) = if n > 9 { if n % 2 != 0 { return rest } (n / 2, mods::KEY_COOP) } else { (n, 0) };
+    let (n, coop) = if n > 9 { if !n.is_multiple_of(2) { return rest } (n / 2, mods::KEY_COOP) } else { (n, 0) };
     rest | coop | mods::KEYS.iter().find(|m| m.1 == n).map_or(0, |m| m.0)
 }
 
@@ -110,13 +110,13 @@ pub struct Stage {
 impl Stage {
     /// `split`: the stage is split in two (Co-op, 10+ keys, or the skin's SplitStages); `style`: the skin's SpecialStyle.
     pub fn new(columns: usize, split: bool, style: SpecialStyle) -> Self {
-        let primary = if split { (columns + 1) / 2 } else { columns };
+        let primary = if split { columns.div_ceil(2) } else { columns };
         let mut s = Self { columns, primary, special: SpecialStyle::None };
         if s.allow_special() { s.special = style }
         s
     }
     /// Even key counts above 4 may have a special column.
-    pub fn allow_special(&self) -> bool { self.primary > 4 && self.primary % 2 == 0 }
+    pub fn allow_special(&self) -> bool { self.primary > 4 && self.primary.is_multiple_of(2) }
     pub fn special_right(&self) -> bool { self.allow_special() && self.special == SpecialStyle::Right }
     /// Converters leave the first column alone in 8K (the scratch).
     pub fn random_start(&self) -> usize { (self.columns == 8) as usize }
@@ -174,7 +174,7 @@ impl Note {
 }
 
 /// Hit windows (ms).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Windows { pub w320: i32, pub w300: i32, pub w200: i32, pub w100: i32, pub w50: i32, /// presses earlier than this are ignored
     pub early: i32 }
 
@@ -192,6 +192,7 @@ pub fn windows(bm: &Beatmap, mods: i32, v2: bool) -> Windows {
         return Windows { w320: adj(range(22.4, 19.4, 13.9)), w300: adj(range(64.0, 49.0, 34.0)), w200: adj(range(97.0, 82.0, 67.0)), w100: adj(range(127.0, 112.0, 97.0)), w50: adj(range(151.0, 136.0, 121.0)), early: range(188.0, 173.0, 158.0) as i32 };
     }
     if is_native(bm) {
+        #[allow(clippy::manual_clamp)] // `max`/`min` turn a NaN into the lower bound, `clamp` would keep it
         let n = (10.0f32 - od).max(0.0).min(10.0);
         let f = |base: f32| adj((base + 3.0 * n) as f64);
         return Windows { w320: adj(16.0), w300: f(34.0), w200: f(67.0), w100: f(97.0), w50: f(121.0), early: f(158.0) };

@@ -165,7 +165,7 @@ pub enum Entry<'a> {
     /// an entry of the file, patched
     Kept(&'a BeatmapEntry, EntryPatch),
     /// a map the file doesn't have yet, written whole
-    New(BeatmapEntry),
+    New(Box<BeatmapEntry>),
 }
 
 /// osu!.db as stable saves it: `db`'s header (the bytes of `b`, empty for a new file) with `folder_count`, then `entries`. Kept entries
@@ -578,7 +578,7 @@ mod tests {
     fn online_info_rewrites_the_entry() {
         let entry = |f: &str| BeatmapEntry { osu_file: f.into(), title_font: "old".into(), set_id: 5, ..Default::default() };
         let db0 = OsuDb { account_unlocked: true, player: "p".into(), ..Default::default() };
-        let b = patch_osu_db(&[], &db0, &[Entry::New(entry("a.osu")), Entry::New(entry("b.osu"))], 1);
+        let b = patch_osu_db(&[], &db0, &[Entry::New(Box::new(entry("a.osu"))), Entry::New(Box::new(entry("b.osu")))], 1);
         let db = parse_osu_db(&b).unwrap();
         let keep = |e: &BeatmapEntry, online| EntryPatch { unplayed: e.unplayed, mania_scroll_speed: 7, grades: e.grades, star_ratings: e.star_ratings.clone(), online };
         let info = OnlineInfo { ranked_status: 4, beatmap_id: 9, set_id: 5, local_offset: 0, online_offset: -10, title_font: "new\ntitle".into() };

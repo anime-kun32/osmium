@@ -152,7 +152,7 @@ fn prefix<'a>(s: &'a str, names: &[(&str, i32)]) -> Option<(i32, &'a str)> {
 fn trigger_kind(s: &str) -> Option<TriggerKind> {
     let (k, rest) = prefix(s, &[("HitSound", 1), ("Passing", 2), ("Failing", 3), ("HitObjectHit", 4)])?;
     match k {
-        2 | 3 | 4 => rest.is_empty().then_some(match k { 2 => TriggerKind::Passing, 3 => TriggerKind::Failing, _ => TriggerKind::HitObjectHit }),
+        2..=4 => rest.is_empty().then_some(match k { 2 => TriggerKind::Passing, 3 => TriggerKind::Failing, _ => TriggerKind::HitObjectHit }),
         _ => {
             const SETS: [(&str, i32); 5] = [("All", -1), ("None", 0), ("Normal", 1), ("Soft", 2), ("Drum", 3)];
             let (mut set, mut add, mut text, mut has_set, mut has_add) = (-1, -1, rest, false, false);
@@ -627,7 +627,7 @@ impl TriggerKind {
     pub fn matches(&self, h: &HitSound) -> bool {
         let TriggerKind::HitSound { set, add, additions, custom } = *self else { return false };
         (set == -1 || h.set == set) && (add == -1 || h.add == add || h.add == 0 && h.set == add) && (additions == 0 || h.sound & additions == additions)
-            && custom.map_or(true, |c| h.custom == c)
+            && custom.is_none_or(|c| h.custom == c)
     }
 }
 

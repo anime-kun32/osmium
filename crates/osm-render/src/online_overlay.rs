@@ -104,7 +104,7 @@ impl OnlineOverlay {
         if self.img.as_ref().is_none_or(|(t, ih, _)| *t != self.text || *ih != hh) {
             // 8 pt at any window size (the text isn't scaled with the window: TextRenderSpecific off), not anti-aliased (TextAa off)
             self.img = crate::select::text_image(font, &self.text, 8.0 * 4.0 / 3.0).map(|mut i| {
-                for px in i.rgba.chunks_exact_mut(4) { px[3] = if px[3] >= 128 { 255 } else { 0 } }
+                for px in i.rgba.as_chunks_mut::<4>().0 { px[3] = if px[3] >= 128 { 255 } else { 0 } }
                 (self.text.clone(), hh, Arc::new(i))
             });
         }

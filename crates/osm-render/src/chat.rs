@@ -21,6 +21,7 @@
 //! - Users (F9): black (0, 0) full width × 320 α210, "osu!Bancho" 30 pt at (0, 0), "{n} users connected" 16 pt at (4, 26), sort tabs
 //!   (Crimson, 74 apart from (50, 52)), "Filter:" + dropdown, "Search:" + box, "Lock panels" checkbox, mode filters; user panels
 //!   (stable's extended layout) 205 × 52 apart from (10, 60), round(width / 205) columns.
+//!
 //! The channel list (the "+" tab, /join) is a dialog of its own: (0,0,0,240) over the screen, the channels as 445 × 30 boxes 33 apart.
 use crate::bancho::{self, out, ChatMessage, Incoming, Presence, Stats};
 use crate::draw::{Canvas, Cmd};
@@ -623,7 +624,7 @@ impl Chat {
             Incoming::UserQuit(id, state) => self.user_quit(id, state, now),
             Incoming::UserSilenced(id) => for c in &mut self.channels { c.buffer.retain(|m| m.user != Some(id)); self.lay.clear() },
             Incoming::PresenceIds(ids) => for id in ids {
-                if !self.users.contains_key(&id) { self.users.insert(id, OnlineUser::new(id)); self.order.push(id) }
+                if let std::collections::hash_map::Entry::Vacant(e) = self.users.entry(id) { e.insert(OnlineUser::new(id)); self.order.push(id) }
                 if self.friends.contains(&id) && !self.users[&id].loaded { self.pending.push(Out::Presence(vec![id])) }
             },
             Incoming::SilenceEnd(s) => self.silenced = if s <= 0 { f64::MIN } else { now + s as f64 * 1000.0 },
@@ -2221,6 +2222,7 @@ impl Chat {
         let from = cv.cmds.len();
         let first = (((self.users_scroll.pos - 200.0) / 52.0) * cols as f32).max(0.0) as usize;
         let last = ((((self.users_scroll.pos + 400.0) / 52.0) * cols as f32) as usize).min(self.filtered.len());
+        #[allow(clippy::unnecessary_to_owned)] // `draw_user` borrows `self` mutably
         for id in self.filtered[first.min(last)..last].to_vec() {
             let Some(p) = self.users.get(&id).map(|u| u.pos.get(now)) else { continue };
             self.draw_user(cv, id, (ax + p.0 * k, ay + (p.1 - self.users_scroll.pos) * k), k, now, a, false);

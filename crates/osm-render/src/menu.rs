@@ -476,7 +476,7 @@ pub fn levels(music: &osm_audio::Music, song_ms: f64) -> (f32, f32) {
     let end = ((song_ms * 44.1) as i64).max(0);
     let mut pcm = vec![0f32; (end - (end - 882).max(0)) as usize * 2];
     music.read((end - 882).max(0), &mut pcm);
-    pcm.chunks_exact(2).fold((0f32, 0f32), |(l, r), s| (l.max(s[0].abs()), r.max(s[1].abs())))
+    pcm.as_chunks::<2>().0.iter().fold((0f32, 0f32), |(l, r), s| (l.max(s[0].abs()), r.max(s[1].abs())))
 }
 
 /// (phase 0..1 within the beat, beat index, beat length ms) from the map's uninherited timing points.
@@ -1032,7 +1032,7 @@ impl Menu {
         let keys = [1.0, 1.15, 1.05, 1.1, 1.07, 1.085];
         let seg = ((t / 180.0) as usize).min(4);
         let k = (((t - seg as f64 * 180.0) / 180.0).clamp(0.0, 1.0)) as f32;
-        let e = if seg % 2 == 0 { ease_out(k) } else { k * k };
+        let e = if seg.is_multiple_of(2) { ease_out(k) } else { k * k };
         (tint, if t >= 900.0 { 1.085 } else { keys[seg] + (keys[seg + 1] - keys[seg]) * e })
     }
 
@@ -1709,7 +1709,7 @@ mod tests {
         let mut t = 2000.0;
         while t < 100.0 + COVER_OFF + 20.0 { t += 16.0; m.update(t, mouse, 0, &[], size, &audio, false); }
         let (at, lead) = m.lift.unwrap();
-        assert!(at >= 100.0 + COVER_OFF && at < 100.0 + COVER_OFF + 16.0 && lead == 16.0);
+        assert!((100.0 + COVER_OFF..100.0 + COVER_OFF + 16.0).contains(&at) && lead == 16.0);
     }
 
     #[test]

@@ -35,10 +35,10 @@ pub struct ManiaLayout {
 }
 
 /// "nK", or "n/2K Co-op" for the even counts from 10 (`coop`).
-fn key_option_text(i: usize, coop: bool) -> String { if !coop || i % 2 != 0 { format!("{i}K") } else { format!("{}K Co-op", i / 2) } }
+fn key_option_text(i: usize, coop: bool) -> String { if !coop || !i.is_multiple_of(2) { format!("{i}K") } else { format!("{}K Co-op", i / 2) } }
 
 /// The next key count: odd counts above 10 are skipped (split layouts only).
-fn next_count(i: usize) -> usize { let i = i + 1; if i > 10 && i % 2 != 0 { i + 1 } else { i } }
+fn next_count(i: usize) -> usize { let i = i + 1; if i > 10 && !i.is_multiple_of(2) { i + 1 } else { i } }
 
 const SKY_BLUE: [u8; 3] = [135, 206, 235];
 
@@ -62,7 +62,7 @@ impl ManiaLayout {
         (self.open, self.closed, self.pressed, self.last_t, self.n, self.viewed) = (Some(now), None, None, f64::NAN, 4, vec![]);
         self.vw = w as f32 / (h as f32 / 480.0);
         self.title = l("Options_TabSkin_CustonKey");
-        self.special_names = ["Options_ManiaSpecial_Normal", "Options_ManiaSpecial_Left", "Options_ManiaSpecial_Right"].map(|k| l(k));
+        self.special_names = ["Options_ManiaSpecial_Normal", "Options_ManiaSpecial_Left", "Options_ManiaSpecial_Right"].map(&l);
         self.ini = SkinIni::load(skin_dir.as_deref());
         self.skin_dir = skin_dir;
         // 225 from the 4:3 area's left edge
@@ -107,7 +107,7 @@ impl ManiaLayout {
         self.keys_dd.header = key_option_text(self.n, split);
         let lay = layout(&sc, split, self.vw);
         let main = &lay.stages[0];
-        self.special_dd.enabled = main.count > 4 && main.count % 2 == 0;
+        self.special_dd.enabled = main.count > 4 && main.count.is_multiple_of(2);
         self.special_dd.select(match main.special { SpecialStyle::Left => 1, SpecialStyle::Right => 2, SpecialStyle::None => 0 });
         self.alt.enabled = main.special != SpecialStyle::None;
         if main.special == SpecialStyle::None { self.alt.set(false, now) }

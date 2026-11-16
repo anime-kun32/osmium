@@ -120,7 +120,7 @@ pub fn combo_bursts_mania(combos: impl IntoIterator<Item = (i32, i32)>, time_rat
 
 /// The combo after each game update (stable's draw sees only that): the last event of each update.
 pub fn update_combos(events: &[Event]) -> impl Iterator<Item = (i32, i32)> + '_ {
-    events.iter().enumerate().filter(|(i, e)| events.get(i + 1).map_or(true, |n| n.update != e.update)).map(|(_, e)| (e.t, e.combo))
+    events.iter().enumerate().filter(|(i, e)| events.get(i + 1).is_none_or(|n| n.update != e.update)).map(|(_, e)| (e.t, e.combo))
 }
 
 /// When a spinner is Player's current object, [from, to): the current object is the first slider / spinner (in start order)
@@ -836,6 +836,7 @@ fn calibrate(bm: &Beatmap, s: &Setup, mods: i32) -> (f64, f64, f64) {
 /// Objects ending before the replay's start time are skipped (and never judged, `Session::new`); the start is 0 for a fresh play
 /// (stable can also turn Auto on mid-play, which osmium has no control for).
 /// `start`: objects ending before it get no frames (stable's replay start time; 0 for a normal play).
+#[allow(clippy::neg_cmp_op_on_partial_ord)] // `!(x > y)` is deliberately true for NaN
 pub fn auto_inputs(bm: &Beatmap, mods: i32, start: i32) -> Vec<Input> {
     let s = setup(bm, mods, Opts::default().window_height);
     if s.objs.is_empty() { return vec![] }
@@ -893,7 +894,7 @@ pub fn auto_inputs(bm: &Beatmap, mods: i32, start: i32) -> Vec<Input> {
             if !(d > 50.0) {
                 target = if d > 0.0 { let f = 50.0 / d; (centre.0 - v.0 * f, centre.1 - v.1 * f) } else { (centre.0, centre.1 - 50.0) };
             } else {
-                let a = (50.0 / d).asin() as f32;
+                let a = (50.0 / d).asin();
                 dir = if !(a > 0.0) { 1.0 } else { -1.0 };
                 let (c, sn) = ((a as f64).cos() as f32, (a as f64).sin() as f32);
                 v.0 = v.0 * c - v.1 * sn;
@@ -1020,7 +1021,7 @@ impl SixtyGrid {
             let n = res.partition_point(|&x| x <= r + 4.0) - k + res.partition_point(|&x| x <= r + 4.0 - FRAME);
             if n > best.0 { best = (n, r + 2.0) }
         }
-        let sixty = wrap(t as f64 - best.1).abs() <= 3.0 && self.last.map_or(true, |l| (t - l) as f64 >= FRAME / 2.0);
+        let sixty = wrap(t as f64 - best.1).abs() <= 3.0 && self.last.is_none_or(|l| (t - l) as f64 >= FRAME / 2.0);
         if sixty { self.last = Some(t) }
         sixty
     }
@@ -1312,7 +1313,7 @@ mod tests {
 
     #[test]
     fn health_bar_look_holds_during_a_fill_from_the_start() {
-        let map = |leadin: i32, first: i32| crate::parse(&format!("osu file format v14\n[General]\nAudioLeadIn: {leadin}\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,{first},1,0\n256,192,{}\n", format!("{},1,0", first + 1000)));
+        let map = |leadin: i32, first: i32| crate::parse(&format!("osu file format v14\n[General]\nAudioLeadIn: {leadin}\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,{first},1,0\n256,192,{},1,0\n", first + 1000));
         // a lead-in fill: the look stays the initial full-HP one while the bar fills from empty
         let bm = map(2000, 3000);
         let j = Session::new(&bm, 0, Opts::default()).snapshot(&bm, false);
@@ -1546,7 +1547,7 @@ mod tests {
         for &f in &inputs { s.push(f) }
         s.advance_to(s.t_end);
         let scored: Vec<i32> = s.snapshot(&bm, false).spins.iter().map(|p| p.t).collect();
-        let frames: Vec<i32> = inputs.iter().map(|f| f.t).filter(|&t| t >= 3000 && t <= 6000).collect();
+        let frames: Vec<i32> = inputs.iter().map(|f| f.t).filter(|&t| (3000..=6000).contains(&t)).collect();
         assert_eq!(scored, frames);
     }
 

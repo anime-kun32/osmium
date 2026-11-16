@@ -81,6 +81,7 @@ pub fn mania_windows(od: f32, mods: i32, v2: bool) -> ManiaWindows {
     if v2 {
         return ManiaWindows { w320: adj(r(22.4, 19.4, 13.9)), w300: adj(r(64.0, 49.0, 34.0)), w200: adj(r(97.0, 82.0, 67.0)), w100: adj(r(127.0, 112.0, 97.0)), w50: adj(r(151.0, 136.0, 121.0)), miss: r(188.0, 173.0, 158.0) as i32 };
     }
+    #[allow(clippy::manual_clamp)] // `max`/`min` turn a NaN into the lower bound, `clamp` would keep it
     let n = (10.0f32 - od).max(0.0).min(10.0) as f64;
     ManiaWindows { w320: adj(16.0), w300: adj(34.0 + 3.0 * n), w200: adj(67.0 + 3.0 * n), w100: adj(97.0 + 3.0 * n), w50: adj(121.0 + 3.0 * n), miss: adj(158.0 + 3.0 * n) }
 }

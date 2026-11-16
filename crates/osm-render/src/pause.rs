@@ -266,7 +266,7 @@ impl Pause {
             let pt = 16.0 * h / 768.0;
             let px = pt * 96.0 / 72.0;
             let mut cache = self.hint_lines.borrow_mut();
-            if cache.as_ref().map_or(true, |c| c.0 != cv.h) {
+            if cache.as_ref().is_none_or(|c| c.0 != cv.h) {
                 let lines = text.split('\n').filter_map(|l| crate::select::text_image(font, l, px).map(Arc::new)).collect();
                 *cache = Some((cv.h, lines, font.horizontal_line_metrics(px).map_or(px * 1.2, |m| m.new_line_size)));
             }

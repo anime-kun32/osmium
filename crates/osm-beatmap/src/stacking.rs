@@ -10,7 +10,7 @@ enum T { Circle, Slider, Spinner }
 /// which is what the old algorithm compares against.
 struct O { t: T, pos: (f32, f32), end_pos: (f32, f32), path_end: (f32, f32), start: i32, end: i32 }
 
-fn dist(a: (f32, f32), b: (f32, f32)) -> f32 { (((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)) as f32).sqrt() }
+fn dist(a: (f32, f32), b: (f32, f32)) -> f32 { ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt() }
 
 /// `threshold` = preempt * StackLeniency (ms).
 fn run(o: &[O], threshold: f32, version: i32) -> Vec<i32> {

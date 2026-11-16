@@ -117,7 +117,7 @@ impl Shown {
     fn top(&self, r: f32) -> f32 { self.d.top.unwrap_or(if self.d.title.is_empty() { 0.0 } else { self.title_h(r) + 2.0 + 50.0 }) + self.offset().1 }
     fn offset(&self) -> (f32, f32) { if self.d.panel.is_some() { (50.0, 60.0) } else { (0.0, 0.0) } }
     /// x offset of option `i` (entry movement)
-    fn dx(&self, i: usize, now: f64) -> f32 { let s = if i % 2 == 0 { 40.0 } else { -40.0 }; s * (1.0 - out_bounce(prog(now, self.at + 60.0 * i as f64, 800.0))) }
+    fn dx(&self, i: usize, now: f64) -> f32 { let s = if i.is_multiple_of(2) { 40.0 } else { -40.0 }; s * (1.0 - out_bounce(prog(now, self.at + 60.0 * i as f64, 800.0))) }
     fn entry_alpha(&self, i: usize, now: f64) -> f32 { ease_out(prog(now, self.at + 60.0 * i as f64, 800.0)) }
     /// alpha factor of the close fade-out for option `i` (`None`: the backdrop / title)
     fn close_k(&self, i: Option<usize>, now: f64) -> f32 {

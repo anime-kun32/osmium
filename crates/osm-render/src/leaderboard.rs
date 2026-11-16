@@ -59,10 +59,10 @@ pub fn query(rank: &str, md5: &str, file_name: &str, mode: u8, set_id: i32, mods
 /// `id|name|score|combo|50|100|300|miss|katu|geki|perfect|mods|user id|rank|unix date|has replay`. Scores are deduplicated by player
 /// (a ranked one is kept) and sorted by score, then date, then id. `Err` holds what was read before a malformed part, like stable,
 /// which keeps those scores and says "Scores could not be retrieved."
-pub fn parse(body: &str, rank: &str, mode: u8, md5: &str, unix_now: i64) -> Result<Board, Board> {
+pub fn parse(body: &str, rank: &str, mode: u8, md5: &str, unix_now: i64) -> Result<Board, Box<Board>> {
     let mut b = Board { rank: rank.into(), ..Default::default() };
     let ok = parse_into(&mut b, body, mode, md5, unix_now).is_some();
-    if ok { Ok(b) } else { Err(b) }
+    if ok { Ok(b) } else { Err(Box::new(b)) }
 }
 
 fn parse_into(b: &mut Board, body: &str, mode: u8, md5: &str, unix_now: i64) -> Option<()> {
@@ -154,7 +154,7 @@ impl Session {
     pub fn reply(&mut self, token: u64, body: Option<&str>, unix_now: i64) -> Option<(Pending, bool)> {
         let i = self.pending.iter().position(|p| p.token == token && p.sent)?;
         let p = self.pending.remove(i);
-        let (board, ok) = match parse(body?, &p.rank, p.map.1, &p.map.0, unix_now) { Ok(b) => (b, true), Err(b) => (b, false) };
+        let (board, ok) = match parse(body?, &p.rank, p.map.1, &p.map.0, unix_now) { Ok(b) => (b, true), Err(b) => (*b, false) };
         self.boards.insert(p.map.clone(), board);
         Some((p, ok))
     }

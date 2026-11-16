@@ -41,7 +41,7 @@ impl Countdown {
             k = if pos > 1.5 && pos < 3.5 { 2.0 } else { 1.0 };
         }
         t -= step;
-        (t - 4.0 * step > 0.0 && setting != 0).then(|| Self { go: t as i32, beat: step as i32 })
+        (t - 4.0 * step > 0.0 && setting != 0).then_some(Self { go: t as i32, beat: step as i32 })
     }
 
     /// End of the intro skip.
@@ -78,7 +78,7 @@ impl Countdown {
         let side = w_of(&sprites[3]) / 6.8;
         let fade_out_old = (at(-0.2), at(0.2));
         let layers: [(usize, Vec<Seg>, Vec<Seg>, Vec<Seg>, f32); 5] = [
-            (0, if new_layout { vec![(0.0, 1.0, at(-6.0), at(-5.0), false), (1.0, 0.0, at(-4.0), at(-3.0), false)] } else { vec![(0.0, 1.0, at(-6.0), at(-5.0), false), (1.0, 0.0, at(-4.0), at(-3.0), false)] },
+            (0, vec![(0.0, 1.0, at(-6.0), at(-5.0), false), (1.0, 0.0, at(-4.0), at(-3.0), false)],
                 if new_layout { vec![(1.0, 1.2, at(-4.0), at(-3.0), false)] } else { vec![(3.0, 1.0, at(-6.0), at(-5.0), false), (1.0, 1.8, at(-4.0), at(-3.0), false)] },
                 if new_layout { vec![] } else { vec![(-0.4, 0.0, at(-6.0), at(-5.0), false)] }, 0.0),
             (1, if new_layout { vec![(0.0, 1.0, at(-3.2), at(-3.0), false), (1.0, 0.0, at(-2.2), at(-2.0), false)] } else { vec![(0.0, 1.0, at(-3.2), at(-3.0), false), (1.0, 0.0, fade_out_old.0, fade_out_old.1, false)] },

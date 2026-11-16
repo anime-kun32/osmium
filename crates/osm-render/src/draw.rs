@@ -14,7 +14,7 @@ pub enum Cmd {
     /// Flat-colour triangles in screen px (3 points each), colour 0..255.
     Tris { pts: Vec<(f32, f32)>, rgb: [f32; 3], alpha: f32, additive: bool },
     /// Slider body: path + radius in screen px, the 128x1 gradient, composited at `alpha` with colour `tint` (0..1); `additive` for the kiai flash copy.
-    Body { path: Vec<(f32, f32)>, radius: f32, tex: [Rgba; TEX_W], alpha: f32, tint: [f32; 3], additive: bool },
+    Body { path: Vec<(f32, f32)>, radius: f32, tex: Box<[Rgba; TEX_W]>, alpha: f32, tint: [f32; 3], additive: bool },
     /// Everything drawn so far, re-drawn through stable's `sh_Bloom_fs`: 13 taps `mag` (texture units) apart averaged in
     /// squared space, alpha `alpha` (SrcAlpha / OneMinusSrcAlpha over the original, SrcAlpha / One when `additive`), red channel + `redtint`.
     Bloom { mag: f32, alpha: f32, redtint: f32, additive: bool },
@@ -76,7 +76,7 @@ impl Canvas {
                 Cmd::Sprite { img, cx, cy, w: qw, h: qh, ang, uv, tint, alpha, additive } => sprite(&mut buf, (w, h), clip, img, (*cx, *cy, *qw, *qh, *ang), *uv, *tint, *alpha, *additive),
                 Cmd::Video { frame, cx, cy, w: qw, h: qh, tint, alpha } => sprite(&mut buf, (w, h), clip, &frame.to_rgba(), (*cx, *cy, *qw, *qh, 0.0), [0.0, 0.0, 1.0, 1.0], *tint, *alpha, false),
                 Cmd::Tris { pts, rgb, alpha, additive } => {
-                    for t in pts.chunks_exact(3) {
+                    for t in pts.as_chunks::<3>().0 {
                         let (a, b, cc) = (t[0], t[1], t[2]);
                         let e = |p: (f32, f32), q: (f32, f32), x: f32, y: f32| (q.0 - p.0) * (y - p.1) - (q.1 - p.1) * (x - p.0);
                         let area = e(a, b, cc.0, cc.1);

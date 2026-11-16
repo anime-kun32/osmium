@@ -71,7 +71,7 @@ fn sprite_textures(dir: &Path, skin: Option<&SkinSprites>, s: &osm_beatmap::stor
         let rank = |src: u8| match src { 4 => 3, 2 => 2, _ => 1 };
         let (first, plain) = (lookup(dir, skin, &frame(0), all), lookup(dir, skin, &s.path, all));
         match (first, plain) {
-            (Some(f), p) if p.as_ref().map_or(true, |p| rank(f.2) >= rank(p.2)) => {
+            (Some(f), p) if p.as_ref().is_none_or(|p| rank(f.2) >= rank(p.2)) => {
                 let src = f.2;
                 let mut out = vec![Some(f)];
                 while let Some(n) = lookup(dir, skin, &frame(out.len()), src) { out.push(Some(n)) }

@@ -32,6 +32,7 @@
 //!   name box (vw − 420, 40), "Save replay to Replays folder" checkbox (0.7) at (vw − 160, 10), "Checking map rating..." 16 Centre (vw/2, 355),
 //!   10 `star3` Centre (vw/2 − 144 + 32i, 380) black α 50; the rest fades in 300 when shown (at once).
 //! - Added (not stable): the play's pp (rosu-pp) "{pp}pp" 24 Centre (80, 425), left of the HP graph, fading in over 400 ms with the grade.
+//!
 //! Online part (rating, results, medals): `online.rs`. Not ported: the name box's editing, the hit-error / unstable-rate tooltip on the graph, taiko / catch / mania layouts.
 use crate::draw::{Canvas, Cmd};
 use crate::skinned::{ease_out, Sp};

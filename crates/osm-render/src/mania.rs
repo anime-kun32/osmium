@@ -139,7 +139,7 @@ pub struct Layout { pub stages: Vec<StageGeom>, /// per column: (left, width)
 /// `ColumnRight` from the right edge; a split stage continues `StageSeparation` to the right.
 pub fn layout(cfg: &StageConfig, split: bool, vw: f32) -> Layout {
     let n = cfg.keys;
-    let primary = if split { (n + 1) / 2 } else { n };
+    let primary = if split { n.div_ceil(2) } else { n };
     let secondary = n > primary;
     let left = cfg.column_start.min(vw - cfg.column_right);
     let right = cfg.column_right.min(vw - cfg.column_start);
@@ -152,7 +152,7 @@ pub fn layout(cfg: &StageConfig, split: bool, vw: f32) -> Layout {
         let mut st = StageGeom { left: x, width: 0.0, first: range.start, count: range.len(), special: SpecialStyle::None };
         // the second stage mirrors the special style
         let style = if s == 0 { cfg.special } else { match cfg.special { SpecialStyle::Left => SpecialStyle::Right, SpecialStyle::Right => SpecialStyle::Left, o => o } };
-        if st.count > 4 && st.count % 2 == 0 { st.special = style }
+        if st.count > 4 && st.count.is_multiple_of(2) { st.special = style }
         for k in range {
             let gap = if k > 0 { cfg.column_spacing[k - 1] * ws } else { 0.0 };
             let w = cfg.column_width[k] * ws;
@@ -390,7 +390,7 @@ fn sections(bm: &osm_beatmap::Beatmap, native: bool) -> (Vec<(f64, f64)>, Vec<(f
     for p in &list {
         let b = if p.beat_length < 0.0 { bl * ((-p.beat_length as f32).clamp(10.0, 10000.0) / 100.0) as f64 } else { p.beat_length };
         if speed.last().is_some_and(|s| p.time <= s.0) { speed.pop(); }
-        if speed.last().map_or(true, |s| b != s.1) { speed.push((p.time, b)) }
+        if speed.last().is_none_or(|s| b != s.1) { speed.push((p.time, b)) }
         if p.beat_length >= 0.0 { timing.push((p.time, b, p.meter, p.effects)); bl = b }
     }
     let m = first.beat_length * first.meter as f64;
@@ -487,7 +487,7 @@ fn quad(cv: &mut Canvas, v: &View, img: &Arc<osm_assets::Image>, (x0, y0, x1, y1
 }
 
 fn disp(s: &Sp) -> (f32, f32) { (s.img.w as f32 / s.scale as f32, s.img.h as f32 / s.scale as f32) }
-fn frame<'a>(v: &'a [Sp], since: f64, delay: f64, once: bool) -> Option<&'a Sp> {
+fn frame(v: &[Sp], since: f64, delay: f64, once: bool) -> Option<&Sp> {
     if v.is_empty() { return None }
     let i = if delay > 0.0 { (since.max(0.0) / delay) as usize } else { 0 };
     Some(&v[if once { i.min(v.len() - 1) } else { i % v.len() }])
@@ -657,7 +657,7 @@ impl crate::Scene {
         for c in st.first..st.first + st.count {
             let (cl, cw) = lay.columns[c];
             // down from the press until 80 ms after the release
-            let down = keys[c].0.is_some() && keys[c].1.map_or(true, |r| t < r + 80);
+            let down = keys[c].0.is_some() && keys[c].1.is_none_or(|r| t < r + 80);
             let flip = m.cfg.flip("Key", c, "", true);
             for (spr, show) in [(&m.sprites.key_up[c], !down), (&m.sprites.key_down[c], down)] {
                 let Some(k) = spr.as_ref().filter(|_| show) else { continue };
@@ -707,7 +707,7 @@ impl crate::Scene {
         let w50 = play.windows.w50;
         let nd = m.note_dist.get_or_init(|| play.notes.iter().map(|n| (m.unit_dist(n.start as f64), m.unit_dist(n.end as f64))).collect());
         let (d_now, rs) = (m.unit_dist(tf), m.relative_speed);
-        if m.speed.first().map_or(true, |s| tf < s.0) { return }
+        if m.speed.first().is_none_or(|s| tf < s.0) { return }
         for (i, n) in play.notes.iter().enumerate() {
             if !(st.first..st.first + st.count).contains(&n.column) { continue }
             // more than a screen above the top: not yet

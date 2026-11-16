@@ -131,7 +131,7 @@ impl PlayBg {
             let s = if fit { sh } else { sw.max(sh) };
             under.push(Cmd::Sprite { cx: w / 2.0 + self.offset.0 * h / 480.0, cy: h / 2.0 + self.offset.1 * h / 480.0, w: img.w as f32 * s, h: img.h as f32 * s, img, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.dark; 3], alpha: self.bg_alpha, additive: false });
         }
-        let front = self.sb.as_ref().map_or(true, |b| b.sb.fire_in_front);
+        let front = self.sb.as_ref().is_none_or(|b| b.sb.fire_in_front);
         if let Some(b) = self.sb.as_mut() {
             // the storyboard's background manager (video + Background layer), and the foreground in front of the bursts, only below 99% dim
             if sb_dark < 0.99 {

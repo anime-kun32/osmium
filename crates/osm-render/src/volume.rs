@@ -197,7 +197,7 @@ impl Volume {
                 let mut acts = pressed as usize;
                 if pressed { self.rep = 0 }
                 for _ in 0..reps { self.rep += 1; if self.rep >= 4 { acts += 1 } }
-                if pressed || reps > 0 { if k < 2 { taken.keys = true } else if self.knobs[MAS].shown && !i.arrows_play { taken.keys = true } }
+                if (pressed || reps > 0) && (k < 2 || (self.knobs[MAS].shown && !i.arrows_play)) { taken.keys = true }
                 for _ in 0..acts {
                     match k {
                         0 | 1 => { self.step(if k == 0 { 5 } else { -5 }, now, mode, i.alt, &mut ticks); }
@@ -212,7 +212,7 @@ impl Volume {
         let left = i.buttons & 3 != 0;
         if let Some(sp) = self.sp.as_ref().filter(|_| !i.playing || i.paused) {
             let over = (0..3).find(|&k| { let ((cx, cy), r) = self.knobs[k].rect(i.size, &sp.bg, now); self.knobs[k].shown && (i.mouse.0 - cx).abs() <= r && (i.mouse.1 - cy).abs() <= r });
-            if over.is_some() && over != self.hover { self.select(over.unwrap(), now) }
+            if let Some(k) = over.filter(|_| over != self.hover) { self.select(k, now) }
             self.hover = over;
             // a hovered knob is the top-most input target: the screen under it gets no hover or clicks
             taken.mouse |= over.is_some();
@@ -297,6 +297,7 @@ fn ring_image(ro: f32, th: f32, gw: f32, p: f32, a: f32) -> Image {
     use std::f32::consts::{PI, TAU};
     // GLSL smoothstep; its clamp is min(max(t, 0), 1), which turns the NaN of equal edges (0 % volume: 0 / 0 where the angle is exactly π)
     // into 0 like the GPU does, where `f32::clamp` would keep NaN (a black line at 12 o'clock)
+    #[allow(clippy::manual_clamp)] // `max`/`min` turn a NaN into the lower bound, `clamp` would keep it (0/0 when e0 == e1)
     let ss = |e0: f32, e1: f32, x: f32| { let t = ((x - e0) / (e1 - e0)).max(0.0).min(1.0); t * t * (3.0 - 2.0 * t) };
     let ri = ro.min((ro - th).max(0.0));
     let (rog, rig) = (ro + gw, ri - gw);

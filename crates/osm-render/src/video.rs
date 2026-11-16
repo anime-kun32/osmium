@@ -102,7 +102,7 @@ impl Video {
         let step = 1000.0 / self.fps;
         let next = |d: &(Child, mpsc::Receiver<Arc<Frame>>, f64, u64)| d.2 + d.3 as f64 * step;
         let drift = 250.0 * self.rate;
-        if self.dec.as_ref().map_or(true, |d| next(d) < ms - drift) || self.cur.as_ref().is_some_and(|c| c.0 > ms + drift) { self.spawn(ms) }
+        if self.dec.as_ref().is_none_or(|d| next(d) < ms - drift) || self.cur.as_ref().is_some_and(|c| c.0 > ms + drift) { self.spawn(ms) }
         let d = self.dec.as_mut()?;
         while self.cur.is_none() || next(d) <= ms {
             let Ok(img) = d.1.try_recv() else { break };

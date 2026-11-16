@@ -237,7 +237,7 @@ mod tests {
         assert_eq!(bm.timing_points.iter().map(|t| (t.time, t.sample_set, t.volume, t.meter, t.uninherited)).collect::<Vec<_>>(), vec![(500.0, 1, 0, 4, true), (1000.0, 3, 100, 4, true), (2000.0, 2, 0, 4, false)]);
         assert_eq!(bm.background.as_deref(), Some("b.jpg"));
         assert_eq!(bm.breaks, vec![(1000, 2000)]); // 600 ms break dropped, but counted for drain
-        assert_eq!(bm.drain_length, (9500 - 0 - 1600) / 1000);
+        assert_eq!(bm.drain_length, (9500 - 1600) / 1000);
         assert_eq!(bm.hit_objects.iter().map(|h| h.new_combo).collect::<Vec<_>>(), vec![true, false, true, false]);
         let hr = parse_mods("osu file format v14\n[HitObjects]\n10,100,0,1,0\n10,100,0,2,0,L|20:150.5,1,50\n", true);
         assert_eq!(hr.hit_objects[0].y, 284);

@@ -468,7 +468,7 @@ impl ModSelect {
 }
 
 /// pDialog's entry movement of option `k`: from x ± 40 (alternating, + first) over 800 ms OutBounce, 60·k ms late.
-fn dx(k: usize, at: f64, now: f64) -> f32 { (if k % 2 == 0 { 40.0 } else { -40.0 }) * (1.0 - out_bounce(prog(now, at + 60.0 * k as f64, 800.0))) }
+fn dx(k: usize, at: f64, now: f64) -> f32 { (if k.is_multiple_of(2) { 40.0 } else { -40.0 }) * (1.0 - out_bounce(prog(now, at + 60.0 * k as f64, 800.0))) }
 
 #[allow(clippy::too_many_arguments)]
 fn icon(cv: &mut Canvas, sp: &Sp, x: f32, y: f32, scale: f32, ang: f32, alpha: f32, tint: [f32; 3], additive: bool, r: f32) {

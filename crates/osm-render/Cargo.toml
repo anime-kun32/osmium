@@ -46,3 +46,6 @@ required-features = ["window"]
 [[example]]
 name = "letterbox_check"
 required-features = ["window"]
+
+[lints]
+workspace = true

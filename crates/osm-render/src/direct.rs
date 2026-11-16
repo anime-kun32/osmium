@@ -8,6 +8,7 @@
 //! - "Status:" 11 bold at (5, 55) + dropdown (50, 54) 118 wide; "Mode:" (180, 55) + dropdown (220, 54) 85 wide; checkbox 0.88
 //!   "Show already downloaded maps" at (320, 54).
 //! - `searching` centred at (320, 240) of the 4:3 field, FadeIn(200) when a search starts, FadeOut(200) when it ends; the back button.
+//!
 //! Searches run like stable's (on load "Newest", typing waits 600 ms, Enter at once, the buttons / dropdowns / checkbox restart it):
 //! `search?r=<status>&q=<text>&m=<mode>&p=<page>` on the hinai mirror, which answers stable's `web/osu-search.php` format without a
 //! login (stable's own server needs one); a body that doesn't parse is dropped silently like stable's: the spinner fades out, the info
@@ -135,7 +136,7 @@ impl OnlineMap {
 fn us_date(s: &str) -> String {
     let n: Vec<u32> = s.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).filter_map(|p| p.parse().ok()).collect();
     if n.len() < 6 || n[0] < 1000 { return s.to_string() }
-    let (h12, ap) = (if n[3] % 12 == 0 { 12 } else { n[3] % 12 }, if n[3] < 12 { "AM" } else { "PM" });
+    let (h12, ap) = (if n[3].is_multiple_of(12) { 12 } else { n[3] % 12 }, if n[3] < 12 { "AM" } else { "PM" });
     format!("{}/{}/{} {h12}:{:02}:{:02} {ap}", n[1], n[2], n[0], n[4], n[5])
 }
 

@@ -540,7 +540,7 @@ impl Music {
     /// Interleaved stereo of the frames from `first` on into `out`: silence before 0 and past what is decoded.
     pub fn read(&self, first: i64, out: &mut [f32]) {
         let b = self.blocks.read().unwrap();
-        for (i, o) in out.chunks_exact_mut(2).enumerate() {
+        for (i, o) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let f = first + i as i64;
             let at = (f >= 0).then(|| f as usize * 2).and_then(|x| b.get(x / BLOCK).and_then(|bl| bl.get(x % BLOCK..x % BLOCK + 2)));
             o.copy_from_slice(at.unwrap_or(&[0.0, 0.0]));

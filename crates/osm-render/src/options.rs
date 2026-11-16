@@ -1992,7 +1992,7 @@ mod tests {
         let b: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let mut o = Options::new(&inst, &skin, &b);
-        let mut step = |o: &mut Options, t: f64, typed: &str| o.update(t, &In { mouse: (600.0, 300.0), left: false, wheel: 0.0, edits: &[crate::text_edit::Edit::typed(typed)], escape: false, left_key: false, right_key: false }, (1280, 720));
+        let step = |o: &mut Options, t: f64, typed: &str| o.update(t, &In { mouse: (600.0, 300.0), left: false, wheel: 0.0, edits: &[crate::text_edit::Edit::typed(typed)], escape: false, left_key: false, right_key: false }, (1280, 720));
         o.set_open(true, 0.0);
         step(&mut o, 16.0, "");
         step(&mut o, 32.0, "q");

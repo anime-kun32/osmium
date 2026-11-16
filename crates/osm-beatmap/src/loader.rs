@@ -94,10 +94,10 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
 
 /// Text of a .osu/.osb file as stable's reader decodes it: a byte-order mark picks UTF-8, UTF-16 or UTF-32, anything else is UTF-8.
 pub fn decode(bytes: &[u8]) -> String {
-    let utf16 = |b: &[u8], le: bool| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }).collect::<Vec<_>>());
+    let utf16 = |b: &[u8], le: bool| String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }).collect::<Vec<_>>());
     match bytes {
         [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
-        [0xFF, 0xFE, 0, 0, rest @ ..] => rest.chunks_exact(4).map(|c| char::from_u32(u32::from_le_bytes([c[0], c[1], c[2], c[3]])).unwrap_or('\u{fffd}')).collect(),
+        [0xFF, 0xFE, 0, 0, rest @ ..] => rest.as_chunks::<4>().0.iter().map(|c| char::from_u32(u32::from_le_bytes([c[0], c[1], c[2], c[3]])).unwrap_or('\u{fffd}')).collect(),
         [0xFF, 0xFE, rest @ ..] => utf16(rest, true),
         [0xFE, 0xFF, rest @ ..] => utf16(rest, false),
         _ => String::from_utf8_lossy(bytes).into_owned(),
@@ -183,7 +183,7 @@ pub(crate) fn header_pass(bm: &mut Beatmap, text: &str) {
                         '0' => bm.background = Some(f.get(2)?.trim_matches('"').to_string()),
                         '2' => break_ms += int(f.get(2)?).ok()? - int(f.get(1)?).ok()?,
                         '3' => { for i in 2..5 { byte(f.get(i)?).ok()?; } }
-                        'S' => if bm.background.is_none() && line.chars().nth(1)?.to_ascii_uppercase() == 'P' { bm.background = Some(f.get(3)?.trim_matches('"').to_string()) },
+                        'S' if bm.background.is_none() && line.chars().nth(1)?.eq_ignore_ascii_case(&'P') => { bm.background = Some(f.get(3)?.trim_matches('"').to_string()) },
                         _ => {}
                     }
                 }
@@ -285,7 +285,7 @@ pub(crate) fn object_pass(bm: &mut Beatmap, osu: &str, osb: Option<&str>, hard_r
                     } else { Ok(()) }
                 }
                 EVENTS => event_line(bm, trimmed, file_ix == 0),
-                HIT_OBJECTS if file_ix == 0 => match hit_object(trimmed, hard_rock, last_added.map_or(true, |spinner| spinner), mode) {
+                HIT_OBJECTS if file_ix == 0 => match hit_object(trimmed, hard_rock, last_added.unwrap_or(true), mode) {
                     Ok(Some(h)) => { last_added = Some(matches!(h.kind, Kind::Spinner { .. })); bm.hit_objects.push(h); Ok(()) }
                     Ok(None) => Ok(()),
                     Err(e) => Err(format!("hit object \"{trimmed}\": {e}")),
@@ -314,7 +314,7 @@ fn general_line(key: &str, val: &str) -> Result<(), String> {
     match key {
         "EditorBookmarks" => if val.split(',').filter(|s| !s.is_empty()).any(|s| int(s).is_err()) { return bad("bookmark") },
         "EditorDistanceSpacing" => if double(val).is_err() { return bad("number") },
-        "StoryFireInFront" | "UseSkinSprites" => if val.is_empty() { return bad("flag") },
+        "StoryFireInFront" | "UseSkinSprites" if val.is_empty() => { return bad("flag") },
         _ => {}
     }
     Ok(())

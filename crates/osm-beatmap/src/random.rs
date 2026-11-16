@@ -49,7 +49,7 @@ impl Random {
     fn sample(&mut self) -> f64 { self.sample_int() as f64 * (1.0 / MBIG as f64) }
 
     /// `Next()`: 0 ..= i32::MAX - 1
-    pub fn next(&mut self) -> i32 { self.sample_int() }
+    pub fn next_int(&mut self) -> i32 { self.sample_int() }
 
     /// `Next(max)`: 0 .. max (max ≥ 0)
     pub fn next_max(&mut self, max: i32) -> i32 {
@@ -99,7 +99,7 @@ mod tests {
             (123456789, [1091672793, 381850644, 1335622286], (40, 75, 1473299218, 0.9050903734309088), [99, 73, 131, 247]),
         ] {
             let mut r = Random::new(seed);
-            assert_eq!(first, [r.next(), r.next(), r.next()], "seed {seed}");
+            assert_eq!(first, [r.next_int(), r.next_int(), r.next_int()], "seed {seed}");
             assert_eq!(rest, (r.next_max(100), r.next_range(-80, 90), r.next_range(i32::MIN, i32::MAX), r.next_double()), "seed {seed}");
             let mut b = [0; 4];
             r.next_bytes(&mut b);

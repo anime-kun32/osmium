@@ -133,7 +133,7 @@ mod ffmpeg_compare {
             let resampled = d.native_hz != 44100;
             let ours = d.decode_all();
             let ff = std::process::Command::new("ffmpeg").args(["-v", "quiet", "-i"]).arg(f).args(["-f", "f32le", "-ar", "44100", "pipe:1"]).output().unwrap().stdout;
-            let ff: Vec<f32> = ff.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+            let ff: Vec<f32> = ff.as_chunks::<4>().0.iter().map(|&c| f32::from_le_bytes(c)).collect();
             // ffmpeg keeps the file's channels; for a mono file compare one of ours (they are doubled)
             let mono = ff.len().abs_diff(ours.len() / 2) < ff.len().abs_diff(ours.len());
             let ours: Vec<f32> = if mono { ours.iter().step_by(2).copied().collect() } else { ours };

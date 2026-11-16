@@ -9,3 +9,6 @@ jpeg-decoder = "0.3"
 flate2 = "1"
 notify = "8"
 libc = "0.2"
+
+[lints]
+workspace = true

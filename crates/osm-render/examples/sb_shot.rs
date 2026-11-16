@@ -41,7 +41,7 @@ fn main() {
         let b = bg.sb.as_mut().unwrap();
         b.video_on = true;
         // wait for the decoder's first frame at t
-        for _ in 0..200 { if b.video(t, w as f32, h as f32, 0.0, 1).0.is_some() || b.video.as_ref().map_or(true, |v| v.alpha(t) == 0.0) { break } std::thread::sleep(std::time::Duration::from_millis(10)) }
+        for _ in 0..200 { if b.video(t, w as f32, h as f32, 0.0, 1).0.is_some() || b.video.as_ref().is_none_or(|v| v.alpha(t) == 0.0) { break } std::thread::sleep(std::time::Duration::from_millis(10)) }
         let mut cv = scene.draw_skinned_failing(t, w, h, &sprites, 0.0);
         bg.draw(&mut cv, t, t as f64, &[], None);
         let out = format!("{}-{t}.ppm", a[5]);

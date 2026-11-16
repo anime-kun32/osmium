@@ -55,7 +55,6 @@ pub struct ManiaPlay {
     pub final_score: Option<i32>,
 }
 
-impl Default for Windows { fn default() -> Self { Self { w320: 0, w300: 0, w200: 0, w100: 0, w50: 0, early: 0 } } }
 
 #[derive(Clone, Default)]
 struct NoteState {
@@ -454,7 +453,7 @@ impl Judge {
         if v.max_hits == 0 { return 0 }
         let [geki, n300, katu, n100, n50, miss] = self.counts;
         let total = (geki + n300 + katu + n100 + n50 + miss) as f64;
-        let acc = if total == 0.0 { 1.0f32 } else { ((50 * n50 + 100 * n100 + 200 * katu + 300 * n300 + 305 * geki) as f32 / (total * 305.0) as f32) as f32 };
+        let acc = if total == 0.0 { 1.0f32 } else { (50 * n50 + 100 * n100 + 200 * katu + 300 * n300 + 305 * geki) as f32 / (total * 305.0) as f32 };
         let combo = if v.max_portion > 0.0 { 200000.0 * v.portion / v.max_portion } else { 0.0 };
         ((combo + 800000.0 * (acc as f64).powf((2.0f32 + 2.0f32 * acc) as f64) * (total / v.max_hits as f64)) * v.mult).round_ties_even() as i32
     }

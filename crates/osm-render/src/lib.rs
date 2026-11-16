@@ -308,7 +308,7 @@ impl Scene {
     /// Player's pass state at `t`: true at the start, set to real HP ≥ 100 as each break past the first object starts
     /// before a fail.
     pub fn passing_at(&self, t: i32) -> bool {
-        self.breaks.iter().filter(|b| b.0 > self.span.0 && b.0 <= t && !self.judged.fail.is_some_and(|f| f <= b.0)).last().map_or(true, |b| self.judged.hp_at(b.0) >= self.passing_hp())
+        self.breaks.iter().filter(|b| b.0 > self.span.0 && b.0 <= t && !self.judged.fail.is_some_and(|f| f <= b.0)).last().is_none_or(|b| self.judged.hp_at(b.0) >= self.passing_hp())
     }
 
     /// HUD hide / show around the latest break started by `t`: hidden on the first frame of a break
@@ -453,7 +453,7 @@ mod tests {
         let mut scene = Scene::from_judged(&bm, 0, session.snapshot(&bm, true));
         let mut sent = session.input_count();
         for t in 0..300 {
-            session.push(Input { t, x: t as f32, y: 0.0, keys: (t / 50 % 2) as i32 });
+            session.push(Input { t, x: t as f32, y: 0.0, keys: (t / 50 % 2) });
             session.advance_to(t + 1);
             if t % 7 == 0 { scene.update(session.snapshot_after(&bm, true, sent)); sent = session.input_count() }
         }

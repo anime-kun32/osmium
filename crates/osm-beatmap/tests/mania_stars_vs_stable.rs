@@ -21,7 +21,7 @@ fn mania_star_ratings_match_stable() {
     for (f, mut c) in combos {
         let native = osm_beatmap::mania::is_native(&osm_beatmap::parse(&osm_beatmap::decode(&fs::read(&files[&f]).unwrap())));
         let mut ours = osm_beatmap::stars::mania_mod_combinations(native);
-        (c.sort(), ours.sort());
+        c.sort(); ours.sort();
         if c != ours { bad.push(format!("{f}: combinations {c:?} vs {ours:?}")) }
     }
     assert!(n > 5000 && bad.is_empty(), "{n} ratings, {} differ:\n{}", bad.len(), bad.iter().filter(|b| !b.contains("tutorial")).take(30).cloned().collect::<Vec<_>>().join("\n"));

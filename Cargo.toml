@@ -2,6 +2,12 @@
 members = ["crates/*"]
 resolver = "2"
 
+# House style: draw helpers take positions/colours/alpha as plain arguments, tuples stay inline, and loops index parallel arrays.
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+needless_range_loop = "allow"
+
 [profile.release]
 # Function names and source lines kept for the crash window's backtrace (size only, no runtime cost); the rest of the debug info dropped.
 debug = "line-tables-only"

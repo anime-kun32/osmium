@@ -12,3 +12,6 @@ symphonia = { version = "0.6.1", default-features = false, features = ["opt-simd
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = { version = "0.18.2", features = ["pipewire"] }
+
+[lints]
+workspace = true

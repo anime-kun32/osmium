@@ -141,8 +141,7 @@ pub fn save_ini(text: Option<&str>, ensure: &[usize], changes: &[ManiaChange]) -
     let mut cur = "General".to_string();
     let mut pending: Option<Vec<IniLine>> = None;
     for raw in text.unwrap_or("").lines() {
-        if raw.starts_with('[') {
-            let rest = &raw[1..];
+        if let Some(rest) = raw.strip_prefix('[') {
             cur = rest.find(']').map_or(rest.trim_start_matches('['), |i| &rest[..i]).to_string();
             pending = (cur == "Mania").then(Vec::new);
             continue;

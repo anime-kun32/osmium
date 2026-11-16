@@ -58,13 +58,13 @@ fn osu_db_new_entries() {
     let mut e = db.beatmaps[5].clone();
     (e.md5, e.osu_file, e.star_ratings) = ("0123456789abcdef0123456789abcdef".into(), "new.osu".into(), [vec![(0, 3.5)], vec![], vec![], vec![]]);
     let mut list: Vec<Entry> = db.beatmaps.iter().map(|e| Entry::Kept(e, keep(e))).collect();
-    list.insert(3, Entry::New(e.clone()));
+    list.insert(3, Entry::New(Box::new(e.clone())));
     let db2 = osm_db::parse_osu_db(&osm_db::patch_osu_db(&b, &db, &list, db.folder_count)).unwrap();
     assert_eq!(db2.beatmaps.len(), 80);
     let n = &db2.beatmaps[3];
     assert_eq!((n.osu_file.as_str(), n.folder.as_str(), &n.star_ratings, n.timing_points.len(), n.grades), ("new.osu", e.folder.as_str(), &e.star_ratings, e.timing_points.len(), e.grades));
     assert_eq!(db2.beatmaps[4].md5, db.beatmaps[3].md5);
     let fresh = osm_db::OsuDb { account_unlocked: true, player: "me".into(), ..Default::default() };
-    let db3 = osm_db::parse_osu_db(&osm_db::patch_osu_db(&[], &fresh, &[Entry::New(e.clone())], 7)).unwrap();
+    let db3 = osm_db::parse_osu_db(&osm_db::patch_osu_db(&[], &fresh, &[Entry::New(Box::new(e.clone()))], 7)).unwrap();
     assert_eq!((db3.version, db3.folder_count, db3.player.as_str(), db3.beatmaps.len(), db3.beatmaps[0].star_ratings[0][0]), (osm_db::VERSION, 7, "me", 1, (0, 3.5)));
 }

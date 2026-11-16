@@ -268,7 +268,7 @@ fn unzip(zip: &Path, dest: &Path, bad: &mut Vec<String>) -> io::Result<()> {
         while extra.len() >= 4 {
             let (id, n) = (u16_at(extra, 0), u16_at(extra, 2).min(extra.len() - 4));
             if id == 1 {
-                let mut v = extra[4..4 + n].chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap()));
+                let mut v = extra[4..4 + n].as_chunks::<8>().0.iter().map(|&c| u64::from_le_bytes(c));
                 if usize_32 == 0xFFFF_FFFF { v.next(); }
                 if csize == 0xFFFF_FFFF { csize = v.next().unwrap_or(csize) }
                 if local == 0xFFFF_FFFF { local = v.next().unwrap_or(local) }

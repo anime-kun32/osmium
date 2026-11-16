@@ -3370,7 +3370,7 @@ fn save_db(inst: &Path, sets: &[Vec<osm_render::select::Diff>], deleted: &[PathB
         if let Some(mut n) = by.get(&k).filter(|d| d.reread).and_then(|d| new_db_entry(d)) {
             (n.osz2, n.last_checked, n.ignore_sound, n.ignore_skin, n.disable_storyboard, n.disable_video, n.visual_override, n.folder, n.osu_file) =
                 (e.osz2, e.last_checked, e.ignore_sound, e.ignore_skin, e.disable_storyboard, e.disable_video, e.visual_override, e.folder.clone(), e.osu_file.clone());
-            return Some(osm_db::Entry::New(n));
+            return Some(osm_db::Entry::New(Box::new(n)));
         }
         Some(osm_db::Entry::Kept(e, match by.get(&k) {
             None => osm_db::EntryPatch { unplayed: e.unplayed, mania_scroll_speed: e.mania_scroll_speed, grades: e.grades, star_ratings: e.star_ratings.clone(), online: None },
@@ -3390,7 +3390,7 @@ fn save_db(inst: &Path, sets: &[Vec<osm_render::select::Diff>], deleted: &[PathB
         // stable's list stays sorted by .osu file name (binary-search insert)
         let file = |x: &osm_db::Entry| match x { osm_db::Entry::Kept(e, _) => e.osu_file.clone(), osm_db::Entry::New(e) => e.osu_file.clone() };
         let at = list.partition_point(|x| osm_render::select::cmp_text(&file(x), &e.osu_file).is_le());
-        list.insert(at, osm_db::Entry::New(e));
+        list.insert(at, osm_db::Entry::New(Box::new(e)));
     }
     // a new database: Songs' folder + file count, as stable stores it after its first import
     let folders = if b.is_empty() { std::fs::read_dir(inst.join("Songs")).map_or(0, |r| r.count() as i32) } else { db.folder_count - removed };

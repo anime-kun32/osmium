@@ -108,7 +108,7 @@ impl Resources {
             let mut n = Cur { b: d, p: names + off };
             let len = n.v7()?;
             let s = d.get(n.p..n.p + len)?;
-            let name = String::from_utf16(&s.chunks_exact(2).map(|x| u16::from_le_bytes([x[0], x[1]])).collect::<Vec<_>>()).ok()?;
+            let name = String::from_utf16(&s.as_chunks::<2>().0.iter().map(|&x| u16::from_le_bytes(x)).collect::<Vec<_>>()).ok()?;
             n.p += len;
             raw.push((name, data_start + n.i32()? as usize));
         }
@@ -165,8 +165,8 @@ pub fn decode_png(bytes: &[u8]) -> Option<Image> {
     buf.truncate(info.buffer_size());
     let rgba = match info.color_type {
         png::ColorType::Rgba => buf,
-        png::ColorType::Rgb => buf.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
-        png::ColorType::GrayscaleAlpha => buf.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::Rgb => buf.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::GrayscaleAlpha => buf.as_chunks::<2>().0.iter().flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
         png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
         png::ColorType::Indexed => return None,
     };
@@ -180,7 +180,7 @@ pub fn decode_jpeg(bytes: &[u8]) -> Option<Image> {
     let px = d.decode().ok()?;
     let i = d.info()?;
     let rgba = match i.pixel_format {
-        jpeg_decoder::PixelFormat::RGB24 => px.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        jpeg_decoder::PixelFormat::RGB24 => px.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
         jpeg_decoder::PixelFormat::L8 => px.iter().flat_map(|&g| [g, g, g, 255]).collect(),
         _ => return None,
     };
@@ -209,7 +209,7 @@ impl SkinLookup<'_> {
         let first = self.find(&frame(0));
         let plain = self.find(name);
         match (first, plain) {
-            (Some(f), p) if p.as_ref().map_or(true, |p| rank(f.source) >= rank(p.source)) => {
+            (Some(f), p) if p.as_ref().is_none_or(|p| rank(f.source) >= rank(p.source)) => {
                 let src = f.source;
                 let mut out = vec![f];
                 while let Some(n) = self.find_in(&frame(out.len()), src) { out.push(n) }
@@ -308,7 +308,7 @@ mod tests {
         std::fs::write(d.join("sliderb0.png"), hc).unwrap();
         let f = l.frames("sliderb", false);
         assert_eq!((f.len(), f[0].source), (1, Source::Skin));
-        assert!(l.frames("followpoint", true).len() > 0);
+        assert!(!l.frames("followpoint", true).is_empty());
         std::fs::remove_dir_all(d).unwrap();
     }
 

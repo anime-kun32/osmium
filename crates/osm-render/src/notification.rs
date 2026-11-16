@@ -192,7 +192,7 @@ mod tests {
         boxed(&mut n, 0, 30.0, 0.0);
         boxed(&mut n, 1, 40.0, 100.0);
         assert_eq!(n.boxes[0].offset(900.0), [0.0, -40.0]);
-        assert_eq!(n.boxes[1].offset(50.0)[0] < 0.0, true);
+        assert!(n.boxes[1].offset(50.0)[0] < 0.0);
         // fade: in over 200, out over [700, 1200]
         let b = &n.boxes[0];
         assert_eq!(b.alpha(100.0), 0.5);

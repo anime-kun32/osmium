@@ -5,3 +5,6 @@ edition = "2021"
 
 [dependencies]
 lzma-rs = "0.3"
+
+[lints]
+workspace = true

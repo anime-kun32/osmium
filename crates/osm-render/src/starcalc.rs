@@ -55,6 +55,12 @@ impl StarCalc {
     }
 }
 
+impl Default for StarCalc {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Drop for StarCalc {
     fn drop(&mut self) {
         self.queue.0.lock().unwrap().1 = true;

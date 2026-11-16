@@ -282,7 +282,7 @@ impl Row {
         let mut add_centre = f.random.next_double() > centre as f64;
         let d = f.random.next_double();
         if d >= need3 as f64 { self.mirror_notes(f, 3); add_centre = false } else if d >= need2 as f64 { self.mirror_notes(f, 2) } else { self.mirror_notes(f, 1) }
-        if add_centre && n % 2 != 0 { self.cols.push(n / 2) }
+        if add_centre && !n.is_multiple_of(2) { self.cols.push(n / 2) }
     }
 
     fn random_notes(&mut self, f: &mut Factory, mut count: usize) {

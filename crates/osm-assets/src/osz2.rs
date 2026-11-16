@@ -16,8 +16,8 @@ const KNOWN_PLAIN: [u8; 64] = [
 
 struct Key { w: [u32; 4], b: [u8; 16] }
 
-fn words(b: &[u8]) -> Vec<u32> { b.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect() }
-fn put(b: &mut [u8], v: &[u32]) { for (c, w) in b.chunks_exact_mut(4).zip(v) { c.copy_from_slice(&w.to_le_bytes()) } }
+fn words(b: &[u8]) -> Vec<u32> { b.as_chunks::<4>().0.iter().map(|&c| u32::from_le_bytes(c)).collect() }
+fn put(b: &mut [u8], v: &[u32]) { for (c, w) in b.as_chunks_mut::<4>().0.iter_mut().zip(v) { *c = w.to_le_bytes() } }
 
 /// Byte-wise cipher for the tail that does not fill whole words.
 fn simple_decrypt(buf: &mut [u8], key: &[u8; 16]) {
@@ -25,7 +25,7 @@ fn simple_decrypt(buf: &mut [u8], key: &[u8; 16]) {
     let mut prev = 0u8;
     for i in 0..n {
         let enc = buf[i];
-        let mut v = enc.rotate_left(((!(prev as u32)) % 7) as u32);
+        let mut v = enc.rotate_left((!(prev as u32)) % 7);
         v ^= key[15 - (i & 15)].rotate_left((prev as u32 + ((n - i) % 7) as u32) % 7);
         buf[i] = v.wrapping_sub(key[i & 15] >> 2);
         prev = enc;
@@ -49,7 +49,7 @@ fn xxtea_decrypt_block(v: &mut [u32], k: &[u32; 4]) {
 /// One `Read` of the XXTEA stream: 64-byte blocks, then the remaining whole words (if more than one), then the bytes.
 fn xxtea_decrypt(buf: &mut [u8], key: &Key) {
     let full = buf.len() / 64 * 64;
-    for c in buf[..full].chunks_exact_mut(64) { let mut v = words(c); xxtea_decrypt_block(&mut v, &key.w); put(c, &v) }
+    for c in buf[..full].as_chunks_mut::<64>().0 { let mut v = words(c); xxtea_decrypt_block(&mut v, &key.w); put(c, &v) }
     let mut rest = &mut buf[full..];
     let n = rest.len() / 4;
     if n > 1 {
@@ -65,7 +65,7 @@ fn xxtea_decrypt(buf: &mut [u8], key: &Key) {
 fn xtea_decrypt(buf: &mut [u8], key: &Key) {
     let k = &key.w;
     let full = buf.len() / 8 * 8;
-    for c in buf[..full].chunks_exact_mut(8) {
+    for c in buf[..full].as_chunks_mut::<8>().0 {
         let (mut v0, mut v1) = (u32::from_le_bytes(c[..4].try_into().unwrap()), u32::from_le_bytes(c[4..].try_into().unwrap()));
         let mut sum = DELTA.wrapping_mul(32);
         for _ in 0..32 {
@@ -87,7 +87,7 @@ pub fn md5(msg: &[u8]) -> [u8; 16] {
     while m.len() % 64 != 56 { m.push(0) }
     m.extend_from_slice(&((msg.len() as u64) * 8).to_le_bytes());
     let mut h = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476];
-    for c in m.chunks_exact(64) {
+    for c in m.as_chunks::<64>().0 {
         let w = words(c);
         let [mut a, mut b, mut cc, mut d] = h;
         for i in 0..64 {

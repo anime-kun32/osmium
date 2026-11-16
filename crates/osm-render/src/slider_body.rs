@@ -14,6 +14,7 @@ fn darken(c: [u8; 3]) -> [f32; 3] { c.map(|v| (v as f32 / 1.1).min(255.0)) }
 
 /// `track` = combo colour (or SliderTrackOverride), `border` = skin SliderBorder, `radius_px` = circle radius * ratio.
 pub fn gradient(track: [u8; 3], border: [u8; 3], radius_px: f32) -> [Rgba; TEX_W] {
+    #[allow(clippy::manual_clamp)] // `max`/`min` turn a NaN into the lower bound, `clamp` would keep it
     let w = (0.5 / radius_px).max(3.0 / 256.0).min(0.0625);
     let (outer, inner) = (lighten(track), darken(track));
     let a = |c: [f32; 3], al: f32| [c[0], c[1], c[2], al];

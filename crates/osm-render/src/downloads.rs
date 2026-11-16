@@ -458,7 +458,7 @@ mod tests {
         assert_eq!((r.buttons[0].2, r.buttons[0].3), (212.0, 16.25));
         // press + release on Download (y 212 + 18.25) asks for it and closes the dialog
         let (x, y) = (640.0 - 120.0 + 10.0, 212.0 + 18.25 + 5.0);
-        let mut at = |p: &mut Panel, t: f64, pressed: bool, released: bool| { let mut i = frame(&[], (x, y)); (i.in_direct, i.responding, i.pressed, i.released) = (true, true, pressed, released); p.update(t, &i) };
+        let at = |p: &mut Panel, t: f64, pressed: bool, released: bool| { let mut i = frame(&[], (x, y)); (i.in_direct, i.responding, i.pressed, i.released) = (true, true, pressed, released); p.update(t, &i) };
         at(&mut p, 516.0, true, false);
         at(&mut p, 532.0, false, true);
         assert_eq!(p.take_events(), [Event::Download(map, false), Event::Closed]);

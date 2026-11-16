@@ -78,7 +78,7 @@ fn render(font: &fontdue::Font, s: &str, h: f32) -> Option<Image> {
     let wrap = 400.0 * h / 480.0;
     let bw = if t.w as f32 > wrap { t = wrapped_text(font, s, px, Some(wrap))?; wrap as usize } else { t.w as usize };
     let bh = t.h as usize;
-    let (rad, b) = (4.0 * k, (k.round() as f32).max(0.0));
+    let (rad, b) = (4.0 * k, k.round().max(0.0));
     let c = (b / 2.0).ceil();
     // signed distance to a rounded rectangle [0,x1]×[0,y1] (GDI: pixel centres on integer coordinates)
     let sd = |x: f32, y: f32, x1: f32, y1: f32| {
