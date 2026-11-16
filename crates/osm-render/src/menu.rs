@@ -1840,3 +1840,34 @@ mod tests {
         assert!((h.over_a(1000.0) - 1.0).abs() < 1e-4 && h.over_a(1500.0) == 0.0);
     }
 }
+#[cfg(test)]
+mod exit_trail {
+    use super::*;
+    /// Exit: the trail keeps spawning while the cursor fades (300 ms), then its last pieces fade out on their own (500 ms), as in stable.
+    #[test]
+    fn trail_drains_after_the_cursor_fades_on_exit() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let sprites = crate::skinned::Sprites::load(&skin).unwrap();
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        let audio = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
+        let mut sprites_after_cursor = vec![];
+        // the mouse keeps circling; Exit at 1000 ms
+        for i in 0..=120usize {
+            let t = i as f64 * 50.0 / 3.0;
+            let mouse = (640.0 + 200.0 * ((t / 200.0) as f32).cos(), 360.0 + 200.0 * ((t / 200.0) as f32).sin());
+            if i == 60 { let _ = m.exit(t); }
+            m.update(t, mouse, 0, &[], (1280, 720), &audio, false);
+            if [72, 90, 120].contains(&i) {
+                let cv = m.draw(t, (1280, 720), &sprites);
+                let from = cv.cursor.unwrap_or(cv.cmds.len());
+                sprites_after_cursor.push(cv.cmds[from..].iter().filter(|c| matches!(c, crate::draw::Cmd::Sprite { .. })).count());
+            }
+        }
+        // 1200 ms: cursor fading, trail still laid; 1500: cursor gone (at ~1283), old pieces fading; 2000: nothing left
+        assert!(sprites_after_cursor[0] > sprites_after_cursor[1] && sprites_after_cursor[1] > 0 && sprites_after_cursor[2] == 0, "{sprites_after_cursor:?}");
+    }
+}
