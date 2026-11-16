@@ -140,7 +140,7 @@ impl Dialogs {
         if let Some(mut s) = self.cur.take() { s.closed = Some((now, clicked)); self.fading.push(s) }
     }
 
-    /// One frame. `mouse` in window px, `(press, release)` = a left/right button went down / up this frame, `keys` = '1'..'9', '\n' (Enter), '\x1b' (Esc); `gameplay`: active play, where no
+    /// One frame. `mouse` in window px, `(press, release)` = a left/right button went down / up this frame, `keys` = '1'..'9', '\n' (Enter), '\x1b' (Esc); `gameplay`: actually playing (not paused, not in a break) without the extended chat, where no
     /// dialog opens. Returns the sounds to play (the first through stable's UI-sound throttle, `click-short` hovers) and the picked option id.
     pub fn update(&mut self, now: f64, mouse: (f32, f32), (press, release): (bool, bool), keys: &[char], (w, h): (usize, usize), gameplay: bool) -> (Vec<&'static str>, Option<&'static str>) {
         let mut sounds = vec![];

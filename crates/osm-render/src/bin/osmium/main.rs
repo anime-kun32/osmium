@@ -455,7 +455,8 @@ impl Ctx<'_> {
         let mut dkeys = vec![];
         for (k, c) in [(Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Escape, '\x1b'), (Key::Digit1, '1'), (Key::Digit2, '2'), (Key::Digit3, '3'), (Key::Digit4, '4'),
             (Key::Digit5, '5'), (Key::Digit6, '6'), (Key::Digit7, '7'), (Key::Digit8, '8'), (Key::Digit9, '9')] { if win.is_key_pressed(k) { dkeys.push(c) } }
-        let (dsounds, pick) = dlg.update(now, mouse, (press && was_open, release), if was_open { &dkeys } else { &[] }, win.get_size(), mode == volume::Mode::Play);
+        // a waiting dialog opens unless actually playing (a pause or a break is not), or over the extended chat
+        let (dsounds, pick) = dlg.update(now, mouse, (press && was_open, release), if was_open { &dkeys } else { &[] }, win.get_size(), self.playing.get() && !self.chat.borrow().extended());
         self.dialog_pick.set(pick);
         if pick == Some("dl-abort") { self.dialog_pick.set(None); if let Some(id) = self.dl_abort.take() { self.downloads.borrow_mut().abort(id) } }
         if let Some(p) = pick.filter(|p| p.starts_with("profile-")) { self.dialog_pick.set(None); drop(dlg); self.profile_pick(p); dlg = self.dialogs.borrow_mut() }
