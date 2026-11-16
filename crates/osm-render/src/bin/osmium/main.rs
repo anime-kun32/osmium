@@ -3982,7 +3982,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // the in-game leaderboard (stable's `InitializeOnlineData`), made once the scores are here: the map's online scores for a ranked (or
     // better) map outside the Local ranking, else its local scores in the play's mode; shown with ScoreboardVisible or when watching,
     // the toggle key's hint above it then
-    let make_board = |ctx: &Ctx, now: f64| {
+    let make_board = |ctx: &Ctx, now: f64, h: f32| {
         use osm_render::scoreboard::{Ranks, Saved};
         let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
         let o = ctx.opts.borrow();
@@ -4022,7 +4022,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let visible = replaying || generated || o.cfg.bool("ScoreboardVisible", true);
         let hint = visible.then(|| o.l("Player_ToggleScoreboard").replace("{0}", o.binds.key(TOGGLE_SCOREBOARD)));
         let skin = SkinLookup { beatmap_dir: (!vs.skin_off).then(|| folder.clone()), ..ctx.skin() };
-        osm_render::scoreboard::Scoreboard::new(&skin, ctx.builtin, &player, saved, ranks, if mania { (0.0, 135.0) } else { (0.0, 205.0) }, visible, hint, now, h as f32)
+        osm_render::scoreboard::Scoreboard::new(&skin, ctx.builtin, &player, saved, ranks, if mania { (0.0, 135.0) } else { (0.0, 205.0) }, visible, hint, now, h)
     };
     let mut board = None;
     // the play's max combo so far and how many events it has looked at
@@ -4065,7 +4065,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if plays > 0 && plays % 50 == 0 { lines.push(o.l("Userlog_PlayCount").replace("{0}", &plays.to_string())) }
         for l in lines { ctx.chat.borrow_mut().user_log(&l, &mut o.cfg, now) }
     };
-    if meta_due { meta_shown(ctx, &mut retry_text, now0); board = make_board(ctx, now0) }
+    if meta_due { meta_shown(ctx, &mut retry_text, now0); board = make_board(ctx, now0, h as f32) }
     // Qualified / Loved / lazer-only maps: a warning (not on a retry)
     if !instant { ctx.status_warning(map_path, now0, h as f32) }
     // then the DisableMouseButtons reminder and the volume warning, still before the audio loads
@@ -4212,7 +4212,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if ctx.poll_leaderboards(h as f32).iter().any(|p| p == map_path) {
             let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
             if !instant { ctx.status_warning(map_path, now, h as f32) }
-            if !std::mem::replace(&mut meta_due, true) { meta_shown(ctx, &mut retry_text, now); if board.is_none() { board = make_board(ctx, now) } }
+            if !std::mem::replace(&mut meta_due, true) { meta_shown(ctx, &mut retry_text, now); if board.is_none() { board = make_board(ctx, now, h as f32) } }
         }
         let dropped = win.take_dropped();
         if ctx.open_files(win, &dropped, Screen::Play) == Goto::Menu { (retry, to_rank) = (false, false); ctx.to_menu.set(true); ctx.fade_out(true) }
