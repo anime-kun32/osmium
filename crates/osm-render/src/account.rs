@@ -11,7 +11,7 @@
 //! under the boxes, flashing white → OrangeRed over 500 ms. "Create my account!" sends the real request behind a "Creating account..."
 //! centre message; on success the game signs in with the new account and the dialog closes. A reply with a URL instead sends the user
 //! to the web site to register.
-use crate::collections::{boxed, text_cursor};
+use crate::collections::{boxed, cursor_bar, cursor_blink, text_cursor};
 use crate::dialog::{button_caps, button_tint, draw_button, out_bounce, prog};
 use crate::draw::Canvas;
 use crate::skinned::{ease_out, Sp};
@@ -79,6 +79,10 @@ pub struct AccountDialog {
     /// the pending value check's time; a request is out (`isRunning`); the dialog's id (a reply for an older one only signs in)
     check_at: Option<f64>, running: bool, id: u64,
     events: Vec<Event>,
+    /// the cursor of a box that lost the focus, fading out over 50 ms: (box, text before it, since, alpha then)
+    cursor_out: Option<(usize, String, f64, f32)>,
+    /// value checks still due for earlier dialogs (stable's scheduler runs them on the old dialog): (at, dialog id, values)
+    orphans: Vec<(f64, u64, [String; 3])>,
     /// sounds made outside `update` (a box unfocused by the dialog closing), played with the next frame's
     out: Vec<&'static str>,
 }
@@ -94,13 +98,17 @@ impl AccountDialog {
 
     /// A fresh dialog (stable makes a new one each time: empty boxes, nothing running).
     pub fn show(&mut self, now: f64) {
+        // the old dialog's requests and messages still go out
         let (texts, caps, id) = (std::mem::replace(&mut self.texts, Texts::empty()), self.caps.take(), self.id + 1);
-        *self = Self { texts, caps, at: now, open: true, id, ..Self::new_bare() };
+        let mut orphans = std::mem::take(&mut self.orphans);
+        if let Some(t) = self.check_at.filter(|_| !self.running) { orphans.push((t, self.id, self.fields.clone())) }
+        let (events, out) = (std::mem::take(&mut self.events), std::mem::take(&mut self.out));
+        *self = Self { texts, caps, at: now, open: true, id, orphans, events, out, ..Self::new_bare() };
     }
     fn new_bare() -> Self {
         Self { texts: Texts::empty(), caps: None, at: 0.0, closed: None, open: false, fields: Default::default(), focus: None, focus_at: 0.0, edit: TextEdit::default(),
             red: [false; 3], errors: Default::default(), flash_at: f64::MIN, opt_hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2], pressed: None, prev_buttons: 0,
-            check_at: None, running: false, id: 0, events: vec![], out: vec![] }
+            check_at: None, running: false, id: 0, events: vec![], out: vec![], cursor_out: None, orphans: vec![] }
     }
 
     /// On screen (or fading out).
@@ -111,7 +119,7 @@ impl AccountDialog {
     fn close(&mut self, now: f64, clicked: Option<usize>) {
         if self.closed.is_some() { return }
         // the boxes' disposal unfocuses them (with the commit sound)
-        if self.focus.take().is_some() { self.out.push("key-confirm") }
+        if let Some(f) = self.focus.take() { self.unfocused(f, now); self.out.push("key-confirm") }
         self.closed = Some((now, clicked));
     }
 
@@ -127,9 +135,33 @@ impl AccountDialog {
     fn focus_lost(&mut self, f: usize, now: f64, sounds: &mut Vec<&'static str>) {
         if self.focus != Some(f) { return }
         self.focus = None;
+        self.unfocused(f, now);
         self.red[f] = false;
         sounds.push("key-confirm");
         self.changed(now);
+    }
+
+    /// Box `f` lost the focus: its cursor fades out from where it is (it isn't drawn at the length limit).
+    fn unfocused(&mut self, f: usize, now: f64) {
+        let n = self.fields[f].chars().count();
+        self.cursor_out = (n != BOXES[f].2).then(|| {
+            let pre = self.edit.before_caret(&self.fields[f]).to_string();
+            (f, if f == PASSWORD { "*".repeat(pre.chars().count()) } else { pre }, now, cursor_blink(self.focus_at, now))
+        });
+    }
+
+    /// A mode change (stable closes its mode-specific dialogs, this one included, without the cancel action).
+    pub fn mode_changed(&mut self, now: f64) { if self.taking_input() { self.close(now, None) } }
+
+    /// Every frame, open or not: the value checks that are due (stable's scheduler runs them even after the dialog closed).
+    pub fn tick(&mut self, now: f64) {
+        if self.check_at.is_some_and(|t| now >= t) { self.check_at = None; self.perform(true, now) }
+        let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.orphans).into_iter().partition(|o| now >= o.0);
+        self.orphans = rest;
+        // an old dialog's check: its empty values only touch its own (gone) error lines
+        for (_, id, [username, email, password]) in due {
+            if [&username, &email, &password].iter().all(|v| !v.is_empty()) { self.events.push(Event::Request { id, check: true, username, email, password }) }
+        }
     }
 
     fn set_errors(&mut self, [u, e, p]: [Option<String>; 3], now: f64) {
@@ -217,7 +249,6 @@ impl AccountDialog {
         let mut sounds = std::mem::take(&mut self.out);
         if let Some((t, _)) = self.closed { if now - t >= 600.0 { self.open = false } }
         if !self.taking_input() { self.prev_buttons = i.buttons; return sounds }
-        if self.check_at.is_some_and(|t| now >= t) { self.check_at = None; self.perform(true, now) }
         let r = h as f32 / 480.0;
         let vw = w as f32 / r;
         let m = (i.mouse.0 / r, i.mouse.1 / r);
@@ -304,6 +335,10 @@ impl AccountDialog {
             let dh = self.texts.img_wrapped(desc, 12.0, 0, true, h, Some(540.0)).map(|t| { put(cv, &t, (30.0, dy), (0.0, 0.0), [255; 3], a); t.h as f32 / r }).unwrap_or(0.0);
             let err = self.errors[k].clone();
             if let Some(t) = self.texts.img(&err, 12.0, 0, true, h) { put(cv, &t, (30.0, dy + dh), (0.0, 0.0), err_tint, a) }
+        }
+        if let Some((k, pre, t, a0)) = self.cursor_out.clone() {
+            let ka = a0 * (1.0 - prog(now, t, 50.0));
+            if ka > 0.0 { cursor_bar(cv, &mut self.texts, &pre, 16.0, (150.0, ys[k]), ka) } else { self.cursor_out = None }
         }
         for (k, &(label, colour)) in OPTIONS.iter().enumerate() {
             let ka = ease_out(prog(now, self.at + 60.0 * k as f64, 800.0)) * close_k(Some(k));
@@ -452,6 +487,7 @@ mod tests {
     fn key(d: &mut AccountDialog, now: f64, f: impl FnOnce(&mut In)) -> Vec<&'static str> {
         let mut i = In { mouse: (-100.0, -100.0), buttons: 0, edits: &[], enter: false, escape: false, tab: false, digit: None };
         f(&mut i);
+        d.tick(now);
         d.update(now, &i, (640, 480))
     }
     fn typed(d: &mut AccountDialog, now: f64, s: &str) { let e = [Edit::typed(s)]; d.update(now, &In { mouse: (-100.0, -100.0), buttons: 0, edits: &e, enter: false, escape: false, tab: false, digit: None }, (640, 480)); }
@@ -518,6 +554,38 @@ mod tests {
         key(&mut d, 1.0, |i| i.escape = true);
         assert_eq!(d.take_events(), vec![Event::ClearMassive]);
         assert!(!d.taking_input());
+    }
+
+    #[test]
+    fn checks_outlive_the_dialog_and_mode_changes_close_it() {
+        let mut d = dlg();
+        d.fields = ["peppy".into(), "a@b.c".into(), "hunter22".into()];
+        d.changed(0.0);
+        d.mode_changed(10.0);
+        assert!(!d.taking_input() && d.take_events().is_empty());
+        // the check still runs after the close, and after a new dialog opens
+        let old = d.id;
+        d.show(20.0);
+        assert!(d.fields.iter().all(String::is_empty));
+        d.tick(749.0);
+        assert!(d.take_events().is_empty());
+        d.tick(750.0);
+        assert!(matches!(&d.take_events()[..], [Event::Request { id, check: true, .. }] if *id == old));
+        // its reply only clears the centre message
+        d.finish(old, true, "peppy", "a@b.c", "hunter22", Reply::Done(Some(Errors { username: Some("taken".into()), ..Default::default() })), 800.0);
+        assert!(d.errors.iter().all(String::is_empty));
+        assert_eq!(d.take_events(), vec![Event::ClearMassive]);
+    }
+
+    #[test]
+    fn unfocusing_fades_the_cursor_from_its_alpha() {
+        let mut d = dlg();
+        key(&mut d, 0.0, |i| i.tab = true);
+        typed(&mut d, 1.0, "ab");
+        key(&mut d, 500.0, |i| i.escape = true);
+        let (k, pre, t, a0) = d.cursor_out.clone().unwrap();
+        assert_eq!((k, pre.as_str(), t), (USERNAME, "ab", 500.0));
+        assert!((a0 - cursor_blink(0.0, 500.0)).abs() < 1e-6 && a0 < 1.0);
     }
 
     #[test]

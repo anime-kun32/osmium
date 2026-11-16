@@ -457,12 +457,19 @@ impl CollectionDialog {
 /// pTextBox's cursor: a white bar 1.25 wide and size × 0.9375 high after `text` (the text before the caret), 2 below the box's top,
 /// fading 1 → 0.4 each second since the box got the focus (`focus_at`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn text_cursor(cv: &mut Canvas, texts: &mut Texts, text: &str, size: f32, (x, y): (f32, f32), focus_at: f64, now: f64, a: f32) {
+pub(crate) fn text_cursor(cv: &mut Canvas, texts: &mut Texts, text: &str, size: f32, pos: (f32, f32), focus_at: f64, now: f64, a: f32) {
+    cursor_bar(cv, texts, text, size, pos, cursor_blink(focus_at, now) * a)
+}
+
+/// The focused cursor's alpha: 1 → 0.4 each second since the focus.
+pub(crate) fn cursor_blink(focus_at: f64, now: f64) -> f32 { 1.0 - 0.6 * ease_out((((now - focus_at) % 1000.0) / 1000.0) as f32) }
+
+/// The cursor bar after `text` at an alpha.
+pub(crate) fn cursor_bar(cv: &mut Canvas, texts: &mut Texts, text: &str, size: f32, (x, y): (f32, f32), a: f32) {
     let r = cv.h as f32 / 480.0;
     let tw = if text.is_empty() { 0.0 } else { texts.width(text, size, 1, cv.h as f32) };
     let cx = x + (tw - 3.0).max(0.0);
-    let blink = 1.0 - 0.6 * ease_out((((now - focus_at) % 1000.0) / 1000.0) as f32);
-    cv.rect(cx * r, (y + 2.0) * r, (cx + 1.25) * r, (y + 2.0 + size * 0.9375) * r, [255.0; 3], blink * a, false);
+    cv.rect(cx * r, (y + 2.0) * r, (cx + 1.25) * r, (y + 2.0 + size * 0.9375) * r, [255.0; 3], a, false);
 }
 
 fn mul(a: [u8; 3], b: [u8; 3]) -> [u8; 3] { std::array::from_fn(|i| (a[i] as u16 * b[i] as u16 / 255) as u8) }

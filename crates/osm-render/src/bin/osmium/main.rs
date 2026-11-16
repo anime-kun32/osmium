@@ -815,6 +815,7 @@ impl Ctx<'_> {
         use osm_render::account::{Event, In, Reply};
         let mut ad = self.account.borrow_mut();
         while let Ok((id, check, [user, email, pass], reply)) = self.account_replies.1.try_recv() { ad.finish(id, check, &user, &email, &pass, reply, now) }
+        ad.tick(now);
         let open = ad.active();
         if open {
             let digit = [Key::Digit1, Key::Digit2].iter().position(|&k| win.is_key_pressed(k)).map(|d| d + 1);
@@ -2233,8 +2234,12 @@ fn refresh_track_offset(track: &mut Option<menu::Track>, sets: &[Vec<osm_render:
 }
 
 /// `intro`: play the startup intro first.
-/// Every mode change closes the options panel (when the new mode differs).
-fn close_options(ctx: &Ctx) { ctx.opts.borrow_mut().set_open(false, ctx.t0.elapsed().as_secs_f64() * 1000.0) }
+/// Every mode change closes the options panel (when the new mode differs) and the mode-specific dialogs (account creation).
+fn close_options(ctx: &Ctx) {
+    let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
+    ctx.opts.borrow_mut().set_open(false, now);
+    ctx.account.borrow_mut().mode_changed(now);
+}
 
 fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) -> Option<PathBuf> {
     close_options(ctx);
