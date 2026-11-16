@@ -1,5 +1,6 @@
-// dev aid: the replay buttons headless. usage: replay_buttons_shot <w> <h> <out.ppm> (OSM_MOUSE=x,y hovers; OSM_COMMENTS=1 opens the
-// comment box (supporter, online replay) with two comments on screen)
+// dev aid: the replay overlay headless. usage: replay_buttons_shot <w> <h> <out.ppm> [map.osu time_ms]
+// With a map: an Auto play's frame (key overlay on, replay mode) with the overlay spliced in at the HUD, as the game does.
+// OSM_MOUSE=x,y hovers; OSM_COMMENTS=1 opens the comment box (supporter, online replay) with two comments on screen.
 use osm_assets::{Resources, SkinLookup};
 use osm_render::replay_overlay::{parse_comments, CommentSetup, In, ReplayOverlay};
 fn main() {
@@ -22,8 +23,18 @@ fn main() {
         o.comments_arrived(&parse_comments("1000\tsong\t\tthis song is great\n1500\treplay\tplayer\tnice play!\n"), h as f32);
     }
     o.update(5000.0, &input(mouse, 0));
-    let mut cv = osm_render::draw::Canvas::new(w, h, 0x404040);
-    o.draw(&mut cv, 5200.0, 2000, 1.0, false, None);
+    let mut cv = match a.get(3) {
+        Some(map) => {
+            let bm = osm_beatmap::parse_mods(&osm_beatmap::decode(&std::fs::read(map).expect("read map")), false);
+            let mut scene = osm_render::Scene::new(&bm, 2048);
+            scene.key_overlay_on_top = true;
+            let sprites = osm_render::skinned::Sprites::load(&skin).expect("sprites");
+            scene.draw_skinned(a[4].parse().expect("time_ms"), w, h, &sprites)
+        }
+        None => osm_render::draw::Canvas::new(w, h, 0x404040),
+    };
+    let at = cv.hud;
+    o.draw(&mut cv, 5200.0, 2000, 1.0, false, at);
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();
     for p in cv.raster() { out.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]) }
     std::fs::write(&a[2], out).unwrap();

@@ -1130,6 +1130,7 @@ impl Scene {
         // the hit error meter is the ruleset's too (after the flashlight), so it goes under the scoreboard, the replay overlay and the HUD
         self.draw_hit_error(&mut cv, sp, t, ratio, w as f32 / ratio, &self.hit_errors(t), self.windows);
         cv.hud = Some(cv.cmds.len());
+        let hud_from = cv.cmds.len();
         // accuracy row y: below the score text's height (first glyph, x 0.625 x 0.96), +3 for new-style skins
         let acc_y = Self::acc_y(sp);
         // health bar: bg at (0,0), colour cropped to HP/200 of its width at (7.5,7.8), knob centred at x=(7.5+cropW/1.6), y=10.625
@@ -1187,6 +1188,8 @@ impl Scene {
         }
         self.draw_progress(&mut cv, sp, t, ratio, layer_a, acc_y);
         // key overlay: background rotated 90° at (W, H/2-40) scale (1.05,1); keys K1,K2,M1,M2 at x=W-15, y = H/2-40+19+29.5*i
+        // (drawn here, moved into its layer below)
+        let keys_from = cv.cmds.len();
         if let (true, Some(bg), Some(key)) = (self.key_overlay, &sp.key_bg, &sp.key) {
             let vw = w as f32 / ratio;
             let top = 240.0 - 40.0;
@@ -1245,6 +1248,7 @@ impl Scene {
                 }
             }
         }
+        let keys_to = cv.cmds.len();
         self.draw_mod_icons(&mut cv, sp, ratio, layer_a);
         self.draw_score(&mut cv, sp, t, ratio, layer_a, acc_y);
         let vw = w as f32 / ratio;
@@ -1277,6 +1281,9 @@ impl Scene {
                 hud_text_add(&mut cv, sp, &txt, (2.0 - 3.0 * 0.625 * sc) * ratio, y(sc), ratio, 0.625 * sc, 0.6 * (1.0 - dt / 300.0) * layer_a);
             }
         }
+        // stable draws the key overlay right after the scoreboard, under every HUD layer; in replay mode after them all instead
+        let keys: Vec<Cmd> = cv.cmds.drain(keys_from..keys_to).collect();
+        if self.key_overlay_on_top { cv.cmds.extend(keys) } else { cv.cmds.splice(hud_from..hud_from, keys); }
         if fail > 0.0 {
             let fade = [0..stars, smoke_from..smoke_end, fade_from..playfield_end];
             fail_fx(&mut cv.cmds, fail, &fall, &fade, oy, ratio, &|k| self.draws.get(Fx::FailSpin, k, |r| vec![r.next_single(-0.02, 0.02)])[0]);

@@ -3954,6 +3954,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     scene.lead_in = lead_in;
     scene.combo_ball = ctx.opts.borrow().cfg.bool("ComboColourSliderBall", true);
     scene.key_overlay = (ctx.opts.borrow().cfg.bool("KeyOverlay", false) || replay.is_some() || mods & 0x800 != 0) && !cinema; // Cinema disposes it
+    scene.key_overlay_on_top = replay.is_some() || mods & 0x800 != 0;
     // Cinema hides the game cursor for the whole play (paused too): it fades out from here
     if cinema { scene.cursor_out = Some(ctx.t0.elapsed().as_secs_f64() * 1000.0) }
     // replay mode (a replay or Auto) keeps the mod icons on screen
