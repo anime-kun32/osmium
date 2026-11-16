@@ -371,6 +371,8 @@ pub struct Menu {
     bg_online: bool,
     /// bar lengths (sprite vector scale x), the spectrum they read, its read offset (bins) and the ms into the current 10 ms column
     bars: Vec<f32>, data: Vec<f32>,
+    /// the bars' radius and centre (field units from the screen centre): stable re-places the bars only when the radius changes
+    bar_place: std::cell::Cell<(f32, f32, f32)>,
     fft_off: usize,
     off_acc: f64,
     v: f32,
@@ -550,7 +552,7 @@ impl Menu {
         let hover = vec![Hover::default(); sp.buttons.len()];
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, snow_on: false, play_mode: 0, snow: Default::default(), my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
-            music, bars: vec![0.0; BARS], data: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0, sync_beat: 0,
+            music, bars: vec![0.0; BARS], bar_place: std::cell::Cell::new((f32::NAN, 0.0, 0.0)), data: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0, sync_beat: 0,
             shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
     }
 
@@ -980,7 +982,7 @@ impl Menu {
         // or 16 beats in
         if bidx != self.beat {
             self.shocks.push((now, 0.1 * self.level_smooth, logo_s_prev, self.logo_x_at(now)));
-            // shortcut: stable also requires the window to have focus, wire it once the menu gets a focus input
+            // (the caller drops it without window focus)
             if self.hover_logo && (tp_idx > 0 || bidx >= 16) { sounds.push("!heartbeat") }
             self.beat = bidx;
         }
@@ -1265,8 +1267,12 @@ impl Menu {
         // (the intro alpha runs on game time, not the intro's)
         let base_a = if self.stage(now) < 100.0 { 0.2 * ((now - self.game_start) / INTRO_MS) as f32 } else { (1.0 - lx / -120.0 * 0.7) * if self.kiai { 1.0 } else { 0.7 } };
         // InQuad(1 - v) from 1.05 + pop to 1.08 + pop (= easing 3)
-        let radius = ((1.05 + 0.03 * (1.0 - self.v).powi(2) + pop) * 150.0 + if it.is_some_and(|t| t < COVER_OFF) { 8.0 } else { 0.0 }) * ratio;
-        // shortcut: stable only re-places the bars when the radius changes (a parallax move at an unchanged radius lags a frame), port if it ever shows.
+        let r = (1.05 + 0.03 * (1.0 - self.v).powi(2) + pop) * 150.0 + if it.is_some_and(|t| t < COVER_OFF) { 8.0 } else { 0.0 };
+        // the centre is only taken over when the radius changes (stable moves the bars in the radius setter alone)
+        let (sx, sy) = (cv.w as f32 / 2.0, cv.h as f32 / 2.0);
+        if r != self.bar_place.get().0 { self.bar_place.set((r, (lcx - sx) / ratio, (lcy - sy) / ratio)) }
+        let (_, ox, oy) = self.bar_place.get();
+        let (lcx, lcy, radius) = (sx + ox * ratio, sy + oy * ratio, r * ratio);
         let vis = self.sp.vis.as_ref();
         for (i, &lv) in self.bars.iter().enumerate() {
             if lv < 0.01 { continue }
@@ -1392,6 +1398,27 @@ mod tests {
         // a frame over a second is skipped
         m.step_bars(1500.0);
         assert_eq!(m.fft_off, 50);
+    }
+
+    #[test]
+    fn visualiser_bars_move_only_when_the_radius_changes() {
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        if b.is_empty() { return eprintln!("skip: no assets") }
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        m.bars[0] = 1.0;
+        let first_x = |m: &Menu, lcx: f32| {
+            let mut cv = Canvas::new(800, 600, 0);
+            m.draw_bars(&mut cv, lcx, 300.0, 1.0, 0.0, 0.0, None, 1e6, (128, 128, 160));
+            match &cv.cmds[0] { Cmd::Sprite { cx, .. } => *cx, _ => panic!() }
+        };
+        let x0 = first_x(&m, 400.0);
+        // parallax moves the logo, the radius stays: the bars stay where they were
+        assert_eq!(first_x(&m, 410.0), x0);
+        // the radius changes: they jump to the new centre
+        m.v = 0.5;
+        assert!(first_x(&m, 410.0) > x0 + 5.0);
     }
 
     #[test]

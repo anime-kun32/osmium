@@ -2300,7 +2300,10 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let voice = |s: &str| matches!(s, "welcome" | "seeya");
     let play = |s: &[&str]| sfx.hits(s.iter().map(|s| ctx.ui_voice(s)).filter(|(s, _)| !s.starts_with("click-short") || ctx.ui_sound())
         .filter(|(s, _)| !voice(s) || ctx.opts.borrow().cfg.bool("MenuVoice", true))
-        .filter_map(|(s, pan)| Some((bank.named(s)?, pan))).map(|(s, pan)| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan }).collect());
+        // the cookie's hover heartbeat: only with window focus, at the music level (stable's volumeMusicFade)
+        .filter(|(s, _)| *s != "heartbeat" || ctx.active.get())
+        .filter_map(|(s, pan)| Some((bank.named(s)?, pan, if s == "heartbeat" { (ctx.music_k.get() / 100.0) as f32 } else { 1.0 })))
+        .map(|(s, pan, vol)| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol, pan }).collect());
     // random track; the title screen plays songs from their start (only song select uses the preview point)
     let mut idx = random_song(maps.len(), |r| !maps[r].audio);
     let mut loader = Loader::new();
