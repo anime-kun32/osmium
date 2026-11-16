@@ -17,7 +17,7 @@ mod view;
 use osm_render::window::{Display, KeyCode as Key, MouseButton, Window};
 use osm_assets::{Resources, SkinLookup};
 use osm_beatmap::judge::{Input, Opts, Session};
-use osm_render::bindings::{TOGGLE_SCOREBOARD, MANIA_FASTER, MANIA_SLOWER, BOSS_KEY, DISABLE_MOUSE, HOLD_TO_CRASH, FRAME_LIMITER, SCREENSHOT, OSM_LEFT, OSM_RIGHT, OSM_SMOKE, PAUSE, QUICK_RETRY, SKIP, VOLUME_DOWN, VOLUME_UP};
+use osm_render::bindings::{TOGGLE_SCOREBOARD, MANIA_FASTER, MANIA_SLOWER, BOSS_KEY, DISABLE_MOUSE, FRAME_LIMITER, SCREENSHOT, OSM_LEFT, OSM_RIGHT, OSM_SMOKE, PAUSE, QUICK_RETRY, SKIP, VOLUME_DOWN, VOLUME_UP};
 use osm_render::{menu, notification::{self, Notifications}, options::{self, Options}, volume::{self, Volume}, Scene};
 use std::{cell::RefCell, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
 
@@ -90,8 +90,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     exit_at: std::cell::Cell<f64>,
     /// Boss key: the master volume to restore and whether the window has been away since; `boss_pause`: the play should pause
     boss: std::cell::Cell<Option<(i32, bool)>>, boss_pause: std::cell::Cell<bool>,
-    /// when the Hold to Crash key went down (osmium-only, for testing the crash window)
-    crash_hold: std::cell::Cell<Option<f64>>,
+    /// osmium's test crash: when Ctrl + ` went down, and the countdown number last shown (0: none yet)
+    crash_hold: std::cell::Cell<Option<(f64, i32)>>,
     /// the level only recovers while below this (100; the ranking screen: 50)
     music_cap: std::cell::Cell<f64>,
     /// last UI sound let through `ui_sound` (ms of `t0`)
@@ -1523,13 +1523,23 @@ impl Ctx<'_> {
             // shortcut: minimizes instead of hiding to a tray icon (no first-use balloon either); restored by bringing the window back
             win.minimize();
         }
-        // osmium's Hold to Crash: held 3 s, the game panics (the crash window, as for a real crash)
-        let crash_key = o.binds.key(HOLD_TO_CRASH);
-        if !global || crash_key.is_empty() || !win.is_xna_down(crash_key) { self.crash_hold.set(None) }
-        else if win.is_xna_pressed(crash_key) || self.crash_hold.get().is_none() {
-            self.crash_hold.set(Some(now));
-            self.notice.borrow_mut().show("Keep holding to crash osmium!...", 3000.0, now, cv.h as f32);
-        } else if self.crash_hold.get().is_some_and(|t| now - t >= 3000.0) { panic!("Hold to Crash: the crash key was held for 3 seconds") }
+        // osmium-only test crash: Ctrl + the key left of 1 held for 7 s panics (the crash window, as for a real crash); a centre
+        // countdown shows from 2 s in, and letting go clears it
+        let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
+        match (global && ctrl && win.is_key_down(Key::Backquote), self.crash_hold.get()) {
+            (false, Some((_, shown))) => { self.crash_hold.set(None); if shown > 0 { self.notice.borrow_mut().clear(now) } }
+            (true, None) => self.crash_hold.set(Some((now, 0))),
+            (true, Some((t, shown))) => {
+                let held = now - t;
+                if held >= 7000.0 { panic!("test crash: Ctrl + ` was held for 7 seconds") }
+                let left = 7 - (held / 1000.0) as i32;
+                if held >= 2000.0 && left != shown {
+                    self.notice.borrow_mut().show(&format!("osmium! will crash in {left}..."), 1100.0, now, cv.h as f32);
+                    self.crash_hold.set(Some((t, left)));
+                }
+            }
+            _ => {}
+        }
         if let Some((v, away)) = self.boss.get() {
             let back = win.focused() && !win.minimized();
             if away && back { osm_audio::VOLUME[osm_audio::MASTER].store(v, Relaxed); self.boss.set(None) } else if !back { self.boss.set(Some((v, true))) }
