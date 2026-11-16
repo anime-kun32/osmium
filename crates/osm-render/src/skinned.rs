@@ -608,8 +608,11 @@ impl Scene {
 
     /// With SpinnerFadePlayfield (osu! mode): the fade-in alpha of a spinner showing and not yet judged at `t` (its black strips are
     /// its first sprite); the Player hides or blackens the background behind it (`PlayBg::draw`).
-    pub fn spinner_cover(&self, t: i32, sp: &Sprites) -> Option<f32> {
+    /// `fail`: the fail animation's 60 Hz ticks so far (0: not failing).
+    pub fn spinner_cover(&self, t: i32, sp: &Sprites, fail: f32) -> Option<f32> {
         if self.mania.is_some() || !sp.ini.bool("SpinnerFadePlayfield", !sp.new_style()) { return None }
+        // nothing of a playfield layer under alpha 0.01 counts as visible (the layer's fade-in / completion fade, the fail fade)
+        if !layer_visible(self.layers.0, fail) { return None }
         self.objs.iter().enumerate().filter(|(_, o)| o.spinner).find_map(|(i, o)| {
             // (a result time inside the spinner is a spin's, not the final one)
             strip_alpha(o.start, o.end, self.results[i].map(|r| r.0).filter(|&j| j > o.end), t)
@@ -2225,6 +2228,9 @@ fn strip_alpha(start: i32, end: i32, judged_at: Option<i32>, t: i32) -> Option<f
     (a > 0.001).then_some(a)
 }
 
+/// Whether the hit-object layer draws at all: its alpha (less 0.007 per fail tick) is at least 0.01.
+fn layer_visible(alpha: f32, fail: f32) -> bool { alpha * (1.0 - 0.007 * fail).max(0.0) >= 0.01 }
+
 #[test]
 fn spinner_strips_cover_until_the_spinner_is_judged() {
     assert_eq!(strip_alpha(1000, 2000, None, 600), None);
@@ -2235,4 +2241,6 @@ fn spinner_strips_cover_until_the_spinner_is_judged() {
     // not judged yet (a late update): the strips are fading out, no longer a full cover
     assert_eq!(strip_alpha(1000, 2000, None, 2120), Some(0.5));
     assert_eq!(strip_alpha(1000, 2000, None, 2240), None);
+    assert!(layer_visible(1.0, 0.0) && layer_visible(0.01, 0.0) && !layer_visible(0.005, 0.0));
+    assert!(layer_visible(1.0, 141.0) && !layer_visible(1.0, 142.0));
 }
