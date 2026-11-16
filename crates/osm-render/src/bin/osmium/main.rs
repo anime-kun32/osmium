@@ -2910,40 +2910,50 @@ fn pick_colour() -> Option<[u8; 3]> {
     out.status.success().then(|| parse_picked_colour(String::from_utf8_lossy(&out.stdout).trim())).flatten()
 }
 
-/// The desktop's dialogs come from KDE's portal: xdg-desktop-portal's config (portals.conf(5): `<desktop>-portals.conf` for each
-/// XDG_CURRENT_DESKTOP entry, then `portals.conf`, in the user, system and data dirs) names `kde` first for the file chooser (the
-/// dialog portal) or by default.
+/// The desktop's dialogs come from KDE's portal: the backend xdg-desktop-portal would use for the file chooser (the dialog portal).
+/// Its config (portals.conf(5): `<desktop>-portals.conf` for each XDG_CURRENT_DESKTOP entry, then `portals.conf`, in the user, system
+/// and data dirs) lists backends; one only counts when its installed `.portal` file implements the file chooser (Hyprland's
+/// `default=hyprland;gtk` gets gtk's). With no config, the portals whose `UseIn` names the desktop.
 #[cfg(not(any(windows, target_os = "macos", target_os = "wasi")))]
 fn portal_is_kde() -> bool {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let home = env("HOME").unwrap_or_default();
+    let data: Vec<String> = std::iter::once(env("XDG_DATA_HOME").unwrap_or(format!("{home}/.local/share")))
+        .chain(env("XDG_DATA_DIRS").unwrap_or("/usr/local/share:/usr/share".into()).split(':').map(String::from)).collect();
     let mut dirs = vec![env("XDG_CONFIG_HOME").unwrap_or(format!("{home}/.config"))];
     dirs.extend(env("XDG_CONFIG_DIRS").unwrap_or("/etc/xdg".into()).split(':').map(String::from));
     dirs.push("/etc".into());
-    dirs.push(env("XDG_DATA_HOME").unwrap_or(format!("{home}/.local/share")));
-    dirs.extend(env("XDG_DATA_DIRS").unwrap_or("/usr/local/share:/usr/share".into()).split(':').map(String::from));
-    let desktops: Vec<String> = env("XDG_CURRENT_DESKTOP").unwrap_or_default().split(':').filter(|d| !d.is_empty()).map(|d| d.to_lowercase()).collect();
-    let names: Vec<String> = desktops.iter().map(|d| format!("{d}-portals.conf")).chain(["portals.conf".to_string()]).collect();
-    dirs.iter().flat_map(|d| names.iter().map(move |n| format!("{d}/xdg-desktop-portal/{n}")))
-        .find_map(|f| std::fs::read_to_string(f).ok())
-        .map_or_else(|| desktops.iter().any(|d| d == "kde"), |conf| portal_backend(&conf).as_deref() == Some("kde"))
+    dirs.extend(data.iter().cloned());
+    let desktops: Vec<String> = env("XDG_CURRENT_DESKTOP").unwrap_or_default().split(':').filter(|d| !d.is_empty()).map(String::from).collect();
+    let names: Vec<String> = desktops.iter().map(|d| format!("{}-portals.conf", d.to_lowercase())).chain(["portals.conf".to_string()]).collect();
+    let conf = dirs.iter().flat_map(|d| names.iter().map(move |n| format!("{d}/xdg-desktop-portal/{n}"))).find_map(|f| std::fs::read_to_string(f).ok());
+    let portals: Vec<(String, String)> = data.iter().filter_map(|d| std::fs::read_dir(format!("{d}/xdg-desktop-portal/portals")).ok()).flatten().flatten()
+        .filter_map(|e| { let p = e.path(); Some((p.file_stem()?.to_str()?.to_string(), std::fs::read_to_string(&p).ok()?)) }).collect();
+    chooser_backend(conf.as_deref(), &portals, &desktops).as_deref() == Some("kde")
 }
 
-/// A portals.conf's backend for the file chooser (else its default): the first name of its [preferred] entry.
+/// The file chooser's backend: the config's `org.freedesktop.impl.portal.FileChooser` list in [preferred] (else its `default`), first
+/// installed portal (name, `.portal` text) implementing the file chooser; `none` → none; `*` or no config → the first such portal whose
+/// `UseIn` names one of `desktops`.
 #[cfg_attr(any(windows, target_os = "macos", target_os = "wasi"), allow(dead_code))]
-fn portal_backend(conf: &str) -> Option<String> {
+fn chooser_backend(conf: Option<&str>, portals: &[(String, String)], desktops: &[String]) -> Option<String> {
+    const CHOOSER: &str = "org.freedesktop.impl.portal.FileChooser";
+    fn key<'a>(text: &'a str, k: &str) -> &'a str { text.lines().find_map(|l| l.trim().strip_prefix(k)?.trim_start().strip_prefix('=').map(str::trim)).unwrap_or("") }
+    let chooses = |name: &str| portals.iter().any(|(n, t)| n == name && key(t, "Interfaces").split(';').any(|i| i.trim() == CHOOSER));
+    let by_desktop = || portals.iter().find(|(n, t)| chooses(n) && key(t, "UseIn").split(';').any(|u| desktops.iter().any(|d| d.eq_ignore_ascii_case(u.trim())))).map(|p| p.0.clone());
+    let Some(conf) = conf else { return by_desktop() };
     let mut section = "";
     let (mut default, mut chooser) = (None, None);
     for line in conf.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         if let Some(s) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) { section = s; continue }
         let Some((k, v)) = line.split_once('=').filter(|_| section == "preferred") else { continue };
-        let first = v.split(';').map(str::trim).find(|x| !x.is_empty()).map(String::from);
-        match k.trim() { "default" => default = first, "org.freedesktop.impl.portal.FileChooser" => chooser = first, _ => {} }
+        match k.trim() { "default" => default = Some(v), CHOOSER => chooser = Some(v), _ => {} }
     }
-    chooser.or(default)
+    for name in chooser.or(default).unwrap_or("").split(';').map(str::trim).filter(|n| !n.is_empty()) {
+        match name { "none" => return None, "*" => return by_desktop(), n if chooses(n) => return Some(n.to_string()), _ => {} }
+    }
+    None
 }
-#[cfg(target_os = "wasi")]
-fn pick_colour() -> Option<[u8; 3]> { None }
 
 /// A colour picker's answer: "rgb(r,g,b)" / "rgba(r,g,b,a)" or "#rrggbb" (also 16-bit "#rrrrggggbbbb").
 #[cfg_attr(any(windows, target_os = "macos", target_os = "wasi"), allow(dead_code))]
@@ -5613,11 +5623,22 @@ mod tests {
 
     #[test]
     fn portal_backends() {
-        let kde = "[preferred]\ndefault=kde\norg.freedesktop.impl.portal.Settings=kde;gtk;\n";
-        assert_eq!(super::portal_backend(kde).as_deref(), Some("kde"));
-        assert_eq!(super::portal_backend("[preferred]\ndefault=gnome;gtk;\n").as_deref(), Some("gnome"));
-        assert_eq!(super::portal_backend("[preferred]\ndefault=kde\norg.freedesktop.impl.portal.FileChooser=gtk\n").as_deref(), Some("gtk"));
-        assert_eq!(super::portal_backend("[other]\ndefault=kde\n"), None);
+        let portal = |name: &str, ifaces: &str, use_in: &str| (name.to_string(), format!("[portal]\nDBusName=x\nInterfaces={ifaces}\nUseIn={use_in}\n"));
+        let fc = "org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.Settings;";
+        let installed = [portal("gtk", fc, "gnome"), portal("kde", fc, "KDE"), portal("hyprland", "org.freedesktop.impl.portal.Screenshot;", "wlroots;Hyprland;"), portal("xapp", "org.freedesktop.impl.portal.Settings;", "XFCE")];
+        let pick = |conf: Option<&str>, desktop: &str| super::chooser_backend(conf, &installed, &[desktop.to_string()]);
+        // KDE's, XFCE's and Hyprland's shipped configs
+        assert_eq!(pick(Some("[preferred]\ndefault=kde\norg.freedesktop.impl.portal.Settings=kde;gtk;\n"), "KDE").as_deref(), Some("kde"));
+        assert_eq!(pick(Some("[preferred]\ndefault=gtk;\norg.freedesktop.impl.portal.Settings=xapp;gtk;\n"), "XFCE").as_deref(), Some("gtk"));
+        assert_eq!(pick(Some("[preferred]\ndefault=hyprland;gtk"), "Hyprland").as_deref(), Some("gtk"));
+        // the Hyprland backend has no file chooser: the next one decides
+        assert_eq!(pick(Some("[preferred]\ndefault=hyprland;kde\n"), "Hyprland").as_deref(), Some("kde"));
+        assert_eq!(pick(Some("[preferred]\ndefault=kde\norg.freedesktop.impl.portal.FileChooser=gtk\n"), "KDE").as_deref(), Some("gtk"));
+        assert_eq!(pick(Some("[preferred]\ndefault=none\n"), "KDE"), None);
+        assert_eq!(pick(Some("[preferred]\ndefault=*\n"), "KDE").as_deref(), Some("kde"));
+        // no config: by UseIn
+        assert_eq!(pick(None, "KDE").as_deref(), Some("kde"));
+        assert_eq!(pick(None, "Hyprland"), None);
     }
 
     #[test]
