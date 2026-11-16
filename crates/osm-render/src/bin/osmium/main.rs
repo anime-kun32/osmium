@@ -1478,10 +1478,11 @@ impl Ctx<'_> {
         win.block_input(exiting);
         let play = self.mode.get() == volume::Mode::Play;
         let (idle, watching) = if play { self.ripple_play.get() } else { (false, false) };
-        let raw = c.bool("RawInput", false) && !watching && !exiting;
         // the osu!Bancho users panel (the extended chat, F9): the OS pointer shows and the game cursor fades out (300 ms; back in over
         // 100), except while watching in Play, where stable keeps the game cursor too (`MouseManager.UpdateMouseCursorVisibility`)
         let extended = self.chat.borrow().extended();
+        // stable's raw handler is inactive while the OS pointer's window cursor shows (the extended chat too): the OS pointer drives
+        let raw = c.bool("RawInput", false) && !watching && !exiting && !extended;
         win.set_input(osm_render::window::Input { raw, sens: c.num("MouseSpeed", 1.0) as f32, abs_to_window: c.bool("AbsoluteToOsuWindow", raw), confine, os_cursor: watching || exiting || extended, tablet: c.bool("Tablet", false) });
         let fade = |(shown, since, from): (bool, f64, f32)| from + (if shown { 1.0 } else { 0.0 } - from) * ((now - since) / if shown { 100.0 } else { 300.0 }).clamp(0.0, 1.0) as f32;
         let show_game = !extended || watching;
