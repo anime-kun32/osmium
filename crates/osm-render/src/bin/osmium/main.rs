@@ -2855,7 +2855,9 @@ fn osu_db_player(inst: &Path) -> String {
 }
 
 /// The comment server's replies (and the colour picker's), for the play.
-enum CommentReply { Fetched(String), Sent, Colour([u8; 3]) }
+enum CommentReply { Fetched(String), Sent, Colour([u8; 3]),
+    /// no colour picker program on this system (Linux without zenity / kdialog, the browser)
+    NoPicker }
 
 /// A stable-style web form POST (multipart, its boundary, "osu!" agent); the body of a success. A failure with no body is tried twice
 /// more (not after 403 / 404 / 405), like stable's web requests.
@@ -2878,9 +2880,9 @@ fn post_form(url: &str, fields: &[(&str, String)]) -> Option<String> {
 #[cfg(target_os = "wasi")]
 fn post_form(_: &str, _: &[(&str, String)]) -> Option<String> { None }
 
-/// The system colour picker (stable's Windows colour dialog); None when cancelled or unavailable.
+/// The system colour picker (stable's Windows colour dialog): the colour, None when cancelled; Err when there is no picker to run.
 #[cfg(windows)]
-fn pick_colour() -> Option<[u8; 3]> {
+fn pick_colour() -> Result<Option<[u8; 3]>, ()> {
     #[repr(C)]
     struct ChooseColor { size: u32, owner: *mut std::ffi::c_void, instance: *mut std::ffi::c_void, result: u32, custom: *mut u32, flags: u32,
         data: isize, hook: *mut std::ffi::c_void, template: *const u16 }
@@ -2890,25 +2892,27 @@ fn pick_colour() -> Option<[u8; 3]> {
     let mut c = ChooseColor { size: std::mem::size_of::<ChooseColor>() as u32, owner: std::ptr::null_mut(), instance: std::ptr::null_mut(), result: 0, custom: custom.as_mut_ptr(),
         flags: 0, data: 0, hook: std::ptr::null_mut(), template: std::ptr::null() };
     // SAFETY: `c` and `custom` outlive the modal call
-    (unsafe { ChooseColorW(&mut c) } != 0).then(|| [c.result as u8, (c.result >> 8) as u8, (c.result >> 16) as u8])
+    Ok((unsafe { ChooseColorW(&mut c) } != 0).then(|| [c.result as u8, (c.result >> 8) as u8, (c.result >> 16) as u8]))
 }
 #[cfg(target_os = "macos")]
-fn pick_colour() -> Option<[u8; 3]> {
+fn pick_colour() -> Result<Option<[u8; 3]>, ()> {
     // "r, g, b" in 0..65535
-    let out = std::process::Command::new("osascript").args(["-e", "choose color"]).output().ok().filter(|o| o.status.success())?;
+    let out = std::process::Command::new("osascript").args(["-e", "choose color"]).output().map_err(|_| ())?;
     let v: Vec<u32> = String::from_utf8_lossy(&out.stdout).split(',').filter_map(|x| x.trim().parse().ok()).collect();
-    (v.len() == 3).then(|| [(v[0] / 257) as u8, (v[1] / 257) as u8, (v[2] / 257) as u8])
+    Ok((out.status.success() && v.len() == 3).then(|| [(v[0] / 257) as u8, (v[1] / 257) as u8, (v[2] / 257) as u8]))
 }
 #[cfg(not(any(windows, target_os = "macos", target_os = "wasi")))]
-fn pick_colour() -> Option<[u8; 3]> {
+fn pick_colour() -> Result<Option<[u8; 3]>, ()> {
     // zenity answers "rgb(r,g,b)" (or "#rrggbb"), kdialog "#rrggbb"
     use std::process::{Command, Stdio};
     let run = |cmd: &str, args: &[&str]| Command::new(cmd).args(args).stderr(Stdio::null()).output();
     // the desktop's portal picks the dialog; the other one only when that isn't installed (a cancel is an answer)
     let tools = if portal_is_kde() { [("kdialog", &["--getcolor"][..]), ("zenity", &["--color-selection"])] } else { [("zenity", &["--color-selection"][..]), ("kdialog", &["--getcolor"])] };
-    let out = tools.iter().find_map(|(cmd, args)| run(cmd, args).ok())?;
-    out.status.success().then(|| parse_picked_colour(String::from_utf8_lossy(&out.stdout).trim())).flatten()
+    let out = tools.iter().find_map(|(cmd, args)| run(cmd, args).ok()).ok_or(())?;
+    Ok(out.status.success().then(|| parse_picked_colour(String::from_utf8_lossy(&out.stdout).trim())).flatten())
 }
+#[cfg(target_os = "wasi")]
+fn pick_colour() -> Result<Option<[u8; 3]>, ()> { Err(()) }
 
 /// The desktop's dialogs come from KDE's portal: the backend xdg-desktop-portal would use for the file chooser (the dialog portal).
 /// Its config (portals.conf(5): `<desktop>-portals.conf` for each XDG_CURRENT_DESKTOP entry, then `portals.conf`, in the user, system
@@ -4460,6 +4464,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                         ctx.notes.borrow_mut().show("Your comment has been submitted!", [255, 165, 0], 3000.0, None, now, h as f32);
                     }
                     CommentReply::Colour(c) => replay_overlay.set_colour(c),
+                    // osmium's own: stable always has the Windows colour dialog
+                    CommentReply::NoPicker => ctx.notes.borrow_mut().show("No colour picker found. Install zenity or kdialog to pick a comment colour.", [255, 0, 0], 4000.0, None, now, h as f32),
                 }
             }
             let input = osm_render::replay_overlay::In { mouse: (loaded_at.is_some() && !taken.mouse).then(|| win.get_mouse_pos()), buttons: if taken.mouse { 0 } else { win.mouse_buttons() },
@@ -4509,7 +4515,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                         ctx.notes.borrow_mut().show("Exit fullscreen mode to use the colour pick feature.", [255, 0, 0], 2000.0, None, now, h as f32);
                     } else {
                         let tx = comment_tx.clone();
-                        std::thread::spawn(move || if let Some(c) = pick_colour() { let _ = tx.send(CommentReply::Colour(c)); });
+                        std::thread::spawn(move || match pick_colour() {
+                            Ok(Some(c)) => { let _ = tx.send(CommentReply::Colour(c)); }
+                            Ok(None) => {}
+                            Err(()) => { let _ = tx.send(CommentReply::NoPicker); }
+                        });
                     },
                     Event::ShowComments(on) => ctx.opts.borrow_mut().cfg.set("ShowReplayComments", if on { "1" } else { "0" }.into()),
                     Event::Notice(text, ms) => ctx.notice.borrow_mut().show(&text, ms, now, h as f32),
