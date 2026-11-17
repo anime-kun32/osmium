@@ -98,6 +98,8 @@ impl<'a> Bank<'a> {
     fn file(dir: &HashMap<String, PathBuf>, stem: &str) -> Option<Arc<Sample>> { Self::found(dir, stem, 1024) }
     /// A skin's sample: likewise, so an empty or broken file (skins ship them to mute a sound) is silence, not the built-in sound.
     fn skin_file(dir: &HashMap<String, PathBuf>, stem: &str) -> Option<Arc<Sample>> { Self::found(dir, stem, 0) }
+    // shortcut: always tries .wav, .mp3, .ogg; stable's per-object sample files use the exact file name (else .wav, .ogg, .mp3), only
+    // differs when a map has the same name in two formats
     fn found(dir: &HashMap<String, PathBuf>, stem: &str, min_len: usize) -> Option<Arc<Sample>> {
         let p = ["wav", "mp3", "ogg"].iter().find_map(|e| dir.get(&format!("{stem}.{e}")))?;
         let b = std::fs::read(p).unwrap_or_default();
