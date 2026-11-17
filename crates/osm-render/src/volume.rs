@@ -3,7 +3,6 @@
 //! scale 1, effect (115,75) and music (87.5,110) at 0.5; each = `volume-circle-bg`, `volume-circle-bg-max` (only at 100 %), the
 //! `sh_CircularProgressBar` ring (rasterised on the CPU here), a percentage and a name label, over `volume-background-gradient`.
 use crate::draw::{Canvas, Cmd};
-use crate::select::text_image;
 use crate::skinned::{sprite, Sp};
 use osm_assets::{Image, Resources, SkinLookup};
 use osm_audio::{EFFECT, MASTER, MUSIC, VOLUME};
@@ -127,7 +126,8 @@ impl Knob {
 struct VolSprites { bg: Sp, max: Sp, grad: Sp }
 
 pub struct Volume { knobs: [Knob; 3], cur: usize, rep: usize, wheel_acc: f32, drag: Option<(usize, f32)>, hover: Option<usize>, prev_left: bool, last_t: f64, last_tick: f64,
-    sp: Option<VolSprites>, font: Option<fontdue::Font>, text: HashMap<(String, u32), Arc<Image>>,
+    sp: Option<VolSprites>, /// Aller, Aller Light
+    fonts: [Option<fontdue::Font>; 2], text: HashMap<(String, u32), Arc<Image>>,
     /// per knob: the last ring rasterised (its radii and value), redrawn only when they change
     rings: [Option<([u32; 4], Arc<Image>)>; 3],
     /// stable's MouseDisableWheel: no wheel volume during play
@@ -146,9 +146,10 @@ impl Volume {
     pub fn reskin(&mut self, skin: &SkinLookup) { self.sp = Self::sprites(skin) }
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         let sp = Self::sprites(skin);
-        let font = res.iter().find_map(|r| r.bytes("Aller")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
+        let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
+        let fonts = [font("Aller"), font("Aller_Lt")];
         Self { knobs: [Knob::new(EFFECT, "effect", (115.0, 75.0), (0.0, 0.0), 0.5, false), Knob::new(MASTER, "master", (57.0, 57.0), (5.0, 20.0), 1.0, true), Knob::new(MUSIC, "music", (87.5, 110.0), (0.0, 0.0), 0.5, false)],
-            cur: MAS, rep: 0, wheel_acc: 0.0, drag: None, hover: None, prev_left: false, last_t: 0.0, last_tick: f64::MIN, sp, font, text: HashMap::new(), rings: Default::default(), wheel_disabled: false }
+            cur: MAS, rep: 0, wheel_acc: 0.0, drag: None, hover: None, prev_left: false, last_t: 0.0, last_tick: f64::MIN, sp, fonts, text: HashMap::new(), rings: Default::default(), wheel_disabled: false }
     }
 
     /// Show all knobs (selecting master if they were hidden); true if they were already shown.
@@ -268,26 +269,29 @@ impl Volume {
             }
             let (text, ta, ts, la) = (kn.text.clone(), kn.txt_a.at(now), kn.txt_s.at(now), kn.lab_a.at(now));
             let (name, lx, ly) = (kn.name, w - (kn.pos.0 + 36.0 * kn.scale - kn.off.0) * r, h - (kn.pos.1 - kn.off.1) * r);
-            // text sizes in stable's text units, at select.rs' px conversion
-            if let Some(img) = self.text_img(&text, 14.0 * ts * r * 0.85) { text_sprite(cv, img, cx, cy, 0.5, ta) }
-            if let Some(img) = self.text_img(name, 12.0 * r * 0.85) { text_sprite(cv, img, lx, ly, 1.0, la) }
+            // pTexts (14 / 12): drawn once at their size and scaled as sprites (the percentage with its knob)
+            if let Some(img) = self.text_img(&text, 14.0, h) { text_sprite(cv, img, cx, cy, 0.5, ts, ta) }
+            if let Some(img) = self.text_img(name, 12.0, h) { text_sprite(cv, img, lx, ly, 1.0, 1.0, la) }
         }
     }
 
-    fn text_img(&mut self, s: &str, px: f32) -> Option<Arc<Image>> {
-        if s.is_empty() || px < 1.0 { return None }
-        let key = (s.to_string(), (px * 4.0) as u32);
+    /// A white pText of `size` at window height `h`: pt = size · H/768, px = pt · 4/3, Aller Light from 20 pt (Aller below), with
+    /// the default text shadow.
+    fn text_img(&mut self, s: &str, size: f32, h: f32) -> Option<Arc<Image>> {
+        let pt = size * h / 768.0;
+        if s.is_empty() || pt < 1.0 { return None }
+        let key = (s.to_string(), (pt * 4.0) as u32);
         if let Some(i) = self.text.get(&key) { return Some(i.clone()) }
-        let img = Arc::new(text_image(self.font.as_ref()?, s, px)?);
+        let img = Arc::new(crate::select::gdi_text(self.fonts[(pt >= 20.0) as usize].as_ref()?, s, pt * 4.0 / 3.0, true)?);
         self.text.insert(key, img.clone());
         Some(img)
     }
 }
 
-/// Text image whose anchor (fraction `ax` of its width: 0.5 centre, 1 right) and vertical centre sit at (x, y).
-fn text_sprite(cv: &mut Canvas, img: Arc<Image>, x: f32, y: f32, ax: f32, alpha: f32) {
+/// Text image scaled by `k` whose anchor (fraction `ax` of its width: 0.5 centre, 1 right) and vertical centre sit at (x, y).
+fn text_sprite(cv: &mut Canvas, img: Arc<Image>, x: f32, y: f32, ax: f32, k: f32, alpha: f32) {
     if alpha <= 0.0 { return }
-    let (iw, ih) = (img.w as f32, img.h as f32);
+    let (iw, ih) = (img.w as f32 * k, img.h as f32 * k);
     cv.cmds.push(Cmd::Sprite { img, cx: (x - iw * ax).round() + iw / 2.0, cy: (y - ih / 2.0).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha, additive: false });
 }
 
