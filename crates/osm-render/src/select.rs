@@ -518,6 +518,8 @@ struct Tex { panel: Sp, star: Option<Sp>, top: Option<Sp>, bottom: Option<Sp>, b
     mode_med: [Option<(Sp, bool)>; 4],
     forum: Option<Sp>, star2: Option<Sp>, /// `songselect-top` came from the built-in skin (then a black strip covers the top)
     top_builtin: bool,
+    /// the search backdrop: always the built-in `menu-button-background` (a skin's one is only for the panels)
+    search_bg: Option<Sp>,
     /// old-layout skin (skin.ini Version 1.0) with its own `selection-mods`: the buttons hang TopLeft from y 426 instead of
     /// sitting BottomLeft on the bottom edge
     old_buttons: bool,
@@ -1037,6 +1039,7 @@ impl SongSelect {
             text: { let ini = osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref());
                 let c = |k: &str, d: [f32; 3]| ini.colour(k).map_or(d, |(r, g, b)| [r as f32, g as f32, b as f32]);
                 (c("SongSelectActiveText", [0.0; 3]), c("SongSelectInactiveText", WHITE)) },
+            search_bg: builtin("menu-button-background"),
             top_builtin: skin.find("songselect-top").is_some_and(|f| matches!(f.source, osm_assets::Source::Builtin)),
         })
     }
@@ -2097,11 +2100,12 @@ impl SongSelect {
         if on { (0.4 + 0.55 * p(300.0), 46.0 + 8.0 * e, p(300.0)) } else { (0.95 - 0.55 * p(200.0), 54.0 - 8.0 * e, 1.0 - p(200.0)) }
     }
 
-    /// Search backdrop: `menu-button-background`, field 8 (top right) Centre at (14, y), black.
+    /// Search backdrop: built-in `menu-button-background`, field 8 (top right) Centre at (14, y), colour (0, 0, 0, 102).
+    /// The colour's alpha scales the sprite's alpha (0.4 idle, 0.95 searching), so it draws at 0.16 / 0.38.
     fn draw_search_bg(&mut self, cv: &mut Canvas, now: f64, vw: f32) {
         let (a, y, _) = self.search_anim(now);
-        let p = self.tex.panel.clone();
-        put(cv, &p, vw - 14.0, y, (0.5, 0.5), 1.0, [0.0; 3], a, cv.h as f32 / 480.0);
+        let Some(p) = self.tex.search_bg.clone() else { return };
+        put(cv, &p, vw - 14.0, y, (0.5, 0.5), 1.0, [0.0; 3], a * 102.0 / 255.0, cv.h as f32 / 480.0);
     }
 
     /// "Search:" GreenYellow 13 pt bold at field 8 (220, 54), the text box (bold 13, placeholder "Type to search!") right after it, the
