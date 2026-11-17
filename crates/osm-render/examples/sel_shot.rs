@@ -28,6 +28,8 @@ fn main() {
     while t < ms { if t == 496.0 { s.search_input(t, &[osm_render::text_edit::Edit::typed(&search)]); } s.update(t, mouse, if click && t == next_at { 1 } else { 0 }, 0.0, if t == next_at && !click { std::slice::from_ref(&key) } else { &[] }, (w, h), false); s.draw(t, (w, h), &sprites); t += 16.0 }
     std::thread::sleep(std::time::Duration::from_millis(500));
     s.draw(t, (w, h), &sprites);
+    // OSM_OUTRO=<ms>: Play pressed, shot that long into the outro
+    if let Some(d) = std::env::var("OSM_OUTRO").ok().and_then(|v| v.parse::<f64>().ok()) { s.start_play(t); t += d }
     let cv = s.draw(t, (w, h), &sprites);
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();
     for p in cv.raster() { out.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]) }

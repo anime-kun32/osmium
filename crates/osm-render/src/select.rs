@@ -1907,6 +1907,7 @@ impl SongSelect {
         if self.tex.top_builtin { cv.rect(0.0, 0.0, w as f32, 60.625 * r - 10.0 * r, [0.0; 3], 1.0, false) }
         self.draw_search_bg(&mut cv, now, vw);
         // top / bottom bars: top TopLeft at (0,0) (its right part stretched past 1365 px wide), bottom stretched to the width
+        let bars = cv.cmds.len();
         if let Some(t) = self.tex.top.clone() {
             put(&mut cv, &t, 0.0, 0.0, (0.0, 0.0), 1.0, WHITE, 1.0, r);
             // windows wider than 1366 px: texel column 1365 (1x units) drawn from window x 1365, widened by (width − 1365)
@@ -1919,10 +1920,12 @@ impl SongSelect {
                 cv.cmds.push(Cmd::Sprite { img: t.img.clone(), cx: 1365.0 + cw / 2.0, cy: th * k / 2.0, w: cw, h: th * k, ang: 0.0, uv: [u0, 0.0, u1, th / t.img.h as f32], tint: [1.0; 3], alpha: 1.0, additive: false });
             }
         }
+        let bottom = cv.cmds.len();
         if let Some(b) = self.tex.bottom.clone() {
             let bh = b.img.h as f32 / b.scale as f32 * 0.625;
             cv.cmds.push(Cmd::Sprite { img: b.img.clone(), cx: w as f32 / 2.0, cy: (480.0 - bh / 2.0) * r, w: w as f32, h: bh * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
         }
+        let bars_end = cv.cmds.len();
         self.draw_info(&mut cv, now);
         // the mania scroll speed: 20 pt white α128, TopRight at (5, −1) from the top-right corner (under the calculation status)
         if !self.speed_label.is_empty() { let t = self.speed_label.clone(); self.text(&mut cv, &t, 20.0, false, vw - 5.0, -1.0, (1.0, 0.0), WHITE, 128.0 / 255.0) }
@@ -1953,11 +1956,13 @@ impl SongSelect {
         self.user.draw(&mut cv, now, r);
         // bottom buttons with their hover sprites (fade 0.01 → 1 over 100 ms)
         let rects = self.button_rects(vw);
+        let buttons = cv.cmds.len();
         for (i, rc) in rects.iter().enumerate() {
             let (b, over) = self.tex.buttons[i].clone();
             put(&mut cv, &b, rc[0], 480.0, (0.0, 1.0), 1.0, WHITE, 1.0, r);
             if let Some(o) = over { put(&mut cv, &o, rc[0], 480.0, (0.0, 1.0), 1.0, WHITE, self.over_alpha(i, now), r) }
         }
+        let buttons_end = cv.cmds.len();
         // forum button (`rank-forum`, Centre (214, 81)): fades in / out over 300 ms with each leaderboard showing, by the beatmap id;
         // a click pops its scale 1.1 → 1 over 50 ms
         // shortcut: stable crops it to its first 25 × 25 texels (the default one is that size), a bigger skin texture shows whole here
@@ -1980,8 +1985,14 @@ impl SongSelect {
         if let Some((dt, _)) = out {
             // the main sprite manager's sprites: MoveToRelative (0, ±110) over 800 ms, easing out, up when
             // above y 240, down below. Those are the bars, buttons, texts, cookie, back button and user panel.
-            // shortcut: decided per draw command by its centre, stable uses each sprite's position
-            slide(&mut cv.cmds[chrome..], 110.0 * crate::skinned::ease_out((dt / 800.0) as f32) * r, 240.0 * r);
+            // The side is the sprite's anchor, not its middle: the top bar always goes up, the bottom bar and the buttons
+            // (anchored to the bottom edge) always down, however tall a skin's art is (a button can be a whole-screen frame).
+            // shortcut: every other command is decided by its centre, exact only while its anchor is on the same side of y 240
+            let (d, mid, mut at) = (110.0 * crate::skinned::ease_out((dt / 800.0) as f32) * r, 240.0 * r, chrome);
+            for (to, mid) in [(bars, mid), (bottom, f32::INFINITY), (bars_end, f32::NEG_INFINITY), (buttons, mid), (buttons_end, f32::NEG_INFINITY), (cv.cmds.len(), mid)] {
+                slide(&mut cv.cmds[at..to], d, mid);
+                at = to
+            }
             return cv // the player draws its own cursor
         }
         self.draw_cursor(&mut cv, sprites, now, r);
@@ -3057,6 +3068,10 @@ mod tests {
         slide(&mut c, 110.0, 240.0);
         let ys: Vec<f32> = c.iter().map(|c| match c { Cmd::Sprite { cy, .. } => *cy, Cmd::Tris { pts, .. } => pts[0].1, _ => 0.0 }).collect();
         assert_eq!(ys, [-100.0, 510.0, 410.0]);
+        // a pinned side ignores the centre
+        slide(&mut c[..1], 110.0, f32::NEG_INFINITY);
+        slide(&mut c[1..2], 110.0, f32::INFINITY);
+        assert!(matches!(c[0], Cmd::Sprite { cy, .. } if cy == 10.0) && matches!(c[1], Cmd::Sprite { cy, .. } if cy == 400.0));
     }
 
     #[test]
