@@ -1482,8 +1482,10 @@ impl SongSelect {
         if on_icon && pressed & 1 != 0 && !took { action = Action::UpdateMap }
         chrome |= on_icon;
         // the forum button (centred at (214, 81), taking input while shown and not rolling)
-        let half = self.tex.forum.as_ref().map_or(0.0, |f| f.img.w as f32 / f.scale as f32 * 0.625 / 2.0);
-        self.forum_hov = self.forum_vis.0 && self.roll.is_none() && (m.0 - 214.0).abs() < half && (m.1 - 81.0).abs() < half;
+        self.forum_hov = self.forum_vis.0 && self.roll.is_none() && self.tex.forum.as_ref().is_some_and(|f| {
+            let ([x0, y0], [w, h]) = forum_rect(f, 1.0);
+            (x0..x0 + w).contains(&m.0) && (y0..y0 + h).contains(&m.1)
+        });
         if self.forum_hov && pressed & 1 != 0 && !took { self.forum_click = now; action = Action::Forum }
         chrome |= self.forum_hov;
         let on_user = self.user.update(now, m, pressed & 3 != 0, &mut sounds);
@@ -1974,10 +1976,15 @@ impl SongSelect {
         sides.push((cv.cmds.len(), UP));
         // forum button (`rank-forum`, Centre (214, 81)): fades in / out over 300 ms with each leaderboard showing, by the beatmap id;
         // a click pops its scale 1.1 → 1 over 50 ms
-        // shortcut: stable crops it to its first 25 × 25 texels (the default one is that size), a bigger skin texture shows whole here
         if let Some(fb) = self.tex.forum.clone() {
             let pop = 1.0 + 0.1 * (1.0 - ((now - self.forum_click) / 50.0).clamp(0.0, 1.0) as f32);
-            put(&mut cv, &fb, 214.0, 81.0, (0.5, 0.5), pop, WHITE, self.forum_alpha(now) * forum_gone, r)
+            let a = self.forum_alpha(now) * forum_gone;
+            let ([x0, y0], [fw, fh]) = forum_rect(&fb, pop);
+            let k = fb.scale as f32 / pop / 0.625; // texels per unit
+            if a > 0.0 {
+                cv.cmds.push(Cmd::Sprite { img: fb.img.clone(), cx: (x0 + fw / 2.0) * r, cy: (y0 + fh / 2.0) * r, w: fw * r, h: fh * r, ang: 0.0,
+                    uv: [0.0, 0.0, fw * k / fb.img.w as f32, fh * k / fb.img.h as f32], tint: [1.0; 3], alpha: a, additive: false });
+            }
         }
         sides.push((cv.cmds.len(), DOWN)); // mode icon, hover cookie
         // the play mode's small icon on the Mode button (field 12, Centre (button x + 28.8, 35) from the bottom), ScaleTo 0 → 1 over 1000 ms OutElastic
@@ -2799,6 +2806,24 @@ fn decode_file(p: &Path) -> Option<Arc<Image>> {
     osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b)).map(Arc::new)
 }
 
+
+/// The forum button's drawn rect (virtual top-left, size) at `scale`: stable crops `rank-forum` to its first 25 × 25 units
+/// (`DrawWidth` / `DrawHeight`, 1x texels) but keeps the Centre origin of the whole texture, so a bigger skin image shows only
+/// its top-left corner, up and left of (214, 81). The default image is 25 × 25 (no crop).
+fn forum_rect(f: &Sp, scale: f32) -> ([f32; 2], [f32; 2]) {
+    let (w, h) = (f.img.w as f32 / f.scale as f32, f.img.h as f32 / f.scale as f32);
+    let k = 0.625 * scale;
+    ([214.0 - w / 2.0 * k, 81.0 - h / 2.0 * k], [w.min(25.0) * k, h.min(25.0) * k])
+}
+
+#[test]
+fn forum_button_is_cropped_to_25_units() {
+    let sp = |w, h, scale| Sp { img: Arc::new(Image { w, h, rgba: vec![0; (w * h * 4) as usize] }), scale };
+    // default @2x: whole, centred
+    assert_eq!(forum_rect(&sp(50, 50, 2), 1.0), ([214.0 - 7.8125, 81.0 - 7.8125], [15.625, 15.625]));
+    // a 100 × 60 skin image: the top-left 25 × 25, the origin still at the whole image's centre
+    assert_eq!(forum_rect(&sp(100, 60, 1), 1.0), ([214.0 - 31.25, 81.0 - 18.75], [15.625, 15.625]));
+}
 
 /// `slide` sides: every command up / down, whatever its centre.
 const UP: f32 = f32::INFINITY;
