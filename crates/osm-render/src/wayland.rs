@@ -1,6 +1,6 @@
 //! Native Wayland extras winit lacks, on its own event queue of winit's connection: drawing tablets (tablet-v2: pens reach
 //! a window only through it, e.g. OpenTabletDriver's artist mode), window opacity (alpha-modifier) and pointer warps (pointer-warp).
-use wayland_client::{backend::{Backend, ObjectId}, delegate_noop, event_created_child, globals::{registry_queue_init, GlobalListContents}, protocol::{wl_pointer::{self, WlPointer}, wl_registry::WlRegistry, wl_seat::{self, WlSeat}, wl_surface::WlSurface}, Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
+use wayland_client::{backend::{Backend, ObjectId}, delegate_noop, event_created_child, globals::{registry_queue_init, GlobalListContents}, protocol::{wl_compositor::WlCompositor, wl_region::WlRegion, wl_pointer::{self, WlPointer}, wl_registry::WlRegistry, wl_seat::{self, WlSeat}, wl_surface::WlSurface}, Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::{cursor_shape::v1::client::{wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1}, wp_cursor_shape_manager_v1::WpCursorShapeManagerV1},
     alpha_modifier::v1::client::{wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1},
     pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1,
@@ -24,7 +24,9 @@ struct Data { surface: WlSurface, warp: Option<WpPointerWarpV1>, pointer: Option
     /// the pen over our surface with its entry serial; its cursor is hidden (else the arrow); events since the last `poll`
     shapes: Option<WpCursorShapeManagerV1>, pen: Option<(ZwpTabletToolV2, u32)>, hide: bool, out: Vec<Pen> }
 
-pub struct Wl { conn: Connection, queue: EventQueue<Data>, data: Data, alpha: Option<WpAlphaModifierSurfaceV1> }
+pub struct Wl { conn: Connection, queue: EventQueue<Data>, data: Data, alpha: Option<WpAlphaModifierSurfaceV1>, compositor: Option<WlCompositor>,
+    /// the opacity last sent (the exit fade asks every frame)
+    sent: std::cell::Cell<f64> }
 
 impl Wl {
     /// None when the window is not a Wayland one.
@@ -41,8 +43,9 @@ impl Wl {
         if let Ok(seat) = globals.bind::<WlSeat, _, _>(&qh, 1..=1, ()) {
             if let Ok(m) = globals.bind::<ZwpTabletManagerV2, _, _>(&qh, 1..=1, ()) { m.get_tablet_seat(&seat, &qh, ()); }
         }
+        let compositor = globals.bind(&qh, 1..=1, ()).ok();
         queue.roundtrip(&mut data).ok()?;
-        Some(Self { conn, queue, data, alpha })
+        Some(Self { conn, queue, data, alpha, compositor, sent: std::cell::Cell::new(1.0) })
     }
 
     /// Pen events since the last call (winit's pump has read the socket by then); `hide`: pens entering the window show no cursor.
@@ -56,7 +59,18 @@ impl Wl {
 
     /// Window opacity (0..1), applied with the next frame. No-op without the compositor's alpha-modifier.
     pub fn opacity(&self, a: f64) {
-        if let Some(s) = &self.alpha { s.set_multiplier((a.clamp(0.0, 1.0) * u32::MAX as f64) as u32); let _ = self.conn.flush(); }
+        let Some(s) = self.alpha.as_ref().filter(|_| self.sent.replace(a) != a) else { return };
+        s.set_multiplier((a.clamp(0.0, 1.0) * u32::MAX as f64) as u32);
+        // a surface that calls itself opaque hides what is under it whatever its multiplier (KWin culls by the opaque region), so it is
+        // opaque only at full opacity
+        if a < 1.0 { self.data.surface.set_opaque_region(None) }
+        else if let Some(c) = &self.compositor {
+            let r = c.create_region(&self.queue.handle(), ());
+            r.add(0, 0, i32::MAX, i32::MAX);
+            self.data.surface.set_opaque_region(Some(&r));
+            r.destroy();
+        }
+        let _ = self.conn.flush();
     }
 
     /// Ask for the pointer to be put at `p` (surface units); false when the compositor has no pointer-warp or the pointer is elsewhere.
@@ -143,6 +157,8 @@ delegate_noop!(Data: ZwpTabletManagerV2);
 delegate_noop!(Data: WpAlphaModifierV1);
 delegate_noop!(Data: WpAlphaModifierSurfaceV1);
 delegate_noop!(Data: WpPointerWarpV1);
+delegate_noop!(Data: WlCompositor);
+delegate_noop!(Data: WlRegion);
 delegate_noop!(Data: WpCursorShapeManagerV1);
 delegate_noop!(Data: WpCursorShapeDeviceV1);
 
