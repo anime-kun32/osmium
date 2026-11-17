@@ -601,6 +601,8 @@ pub struct SongSelect {
     /// the bottom buttons' and the cookie's `-over` sprites: (hovered, since, alpha then); they fade from the current alpha to
     /// 1 (hover) / 0.01 (leave) over 100 ms
     hover_btn: [(bool, f64, f32); 6],
+    /// stable's `IsWidescreen` for the last window size: the 4:3 side margin, truncated to whole pixels, is above 0
+    widescreen: bool,
     /// keyboard cursor: a panel of another set that Up/Down moved to; Enter or ←/→ selects it
     cursor: Option<Key>,
     back: crate::back::BackButton,
@@ -735,7 +737,7 @@ impl SongSelect {
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
             rank: "Local".into(), connected: false, supporter: false, offline: crate::bancho::offline(), friends: Default::default(), lb: Default::default(), score_request: None, clock_offset: 0.0, avatar_at: HashMap::new(),
             score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: 0.3, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatar_requests: vec![], rows_at: f64::NAN, icon_hover: (false, f64::MIN, 0.0), update_at: None, forum_vis: (false, f64::MIN, 0.0), forum_hov: false, forum_click: f64::MIN, notice: None, collection_menu: None, built: f64::NAN, slide: true, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
-            scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], cursor: None, detached: None, pending_preview: false,
+            scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], widescreen: true, cursor: None, detached: None, pending_preview: false,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, inst: PathBuf::new(), scores: vec![], score_scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
@@ -1274,8 +1276,8 @@ impl SongSelect {
     }
 
     /// Bottom buttons (virtual rect, BottomLeft at (x, 480)): mode, mods, random, options (widescreen x 140).
-    fn button_rects(&self, vw: f32) -> Vec<[f32; 4]> {
-        let mut x = if vw > 640.0 { 140.0 } else { 120.0 };
+    fn button_rects(&self, _vw: f32) -> Vec<[f32; 4]> {
+        let mut x = if self.widescreen { 140.0 } else { 120.0 };
         self.tex.buttons.iter().enumerate().map(|(i, (_, over))| {
             // the `-over` sprite is the one that takes input: a skin's base sprite may be far bigger (art for the whole screen)
             let (w, h) = over.as_ref().map_or((0.0, 0.0), |o| (o.img.w as f32 / o.scale as f32 * 0.625, o.img.h as f32 / o.scale as f32 * 0.625));
@@ -1312,6 +1314,7 @@ impl SongSelect {
     pub fn update(&mut self, now: f64, mouse: (f32, f32), buttons: i32, wheel: f32, keys: &[char], (w, h): (usize, usize), taken: bool) -> (Vec<&'static str>, Action) {
         let raw = buttons;
         let buttons = if taken || self.leaving { 0 } else { buttons };
+        self.widescreen = is_widescreen(w, h);
         let r = h as f32 / 480.0;
         let vw = w as f32 / r;
         // `m` is for hover / hit tests: an overlay that has the mouse (volume knob, options panel, ...) leaves nothing here hovered
@@ -1462,7 +1465,7 @@ impl SongSelect {
             }
         }
         chrome |= took || self.drop_press.is_some();
-        self.user.pos.0 = if vw > 640.0 { 140.0 } else { 120.0 } + 57.6 + 48.0 * 4.0 + 4.0;
+        self.user.pos.0 = if self.widescreen { 140.0 } else { 120.0 } + 57.6 + 48.0 * 4.0 + 4.0;
         // the update icon (while it shows and no update runs): LimeGreen while hovered (200 ms), a click updates the map
         let on_icon = self.status_icon.is_some_and(|(i, t)| i == 4 && self.update_at.is_none() && self.tex.lb_icons[4].as_ref().is_some_and(|sp| {
             let (iw, ih) = (sp.img.w as f32 / sp.scale as f32 * 0.625, sp.img.h as f32 / sp.scale as f32 * 0.625);
@@ -1769,6 +1772,7 @@ impl SongSelect {
     }
 
     pub fn draw(&mut self, now: f64, (w, h): (usize, usize), sprites: &Sprites) -> Canvas {
+        self.widescreen = is_widescreen(w, h);
         let r = h as f32 / 480.0;
         let vw = w as f32 / r;
         let mut cv = Canvas::new(w, h, 0);
@@ -1941,7 +1945,6 @@ impl SongSelect {
         // the user panel (depth 0.92) between the pulsing cookie (0.9 / 0.91) and the buttons (0.95) / hover cookie (1.0): on a narrow
         // screen it runs over the cookie
         self.user.draw(&mut cv, now, r);
-        if let Some(c) = self.tex.cookie.clone() { put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), 0.55, WHITE, self.over_alpha(5, now), r) }
         // bottom buttons with their hover sprites (fade 0.01 → 1 over 100 ms)
         let rects = self.button_rects(vw);
         for (i, rc) in rects.iter().enumerate() {
@@ -1961,6 +1964,8 @@ impl SongSelect {
             let since = if self.mode_at.is_nan() { self.entered } else { self.mode_at };
             put_add(&mut cv, &m, b[0] + 28.8, 445.0, (0.5, 0.5), crate::back::out_elastic(((now - since) / 1000.0) as f32), WHITE, 1.0, r)
         }
+        // the hover cookie (depth 1) is above the buttons (0.95, a skin's `selection-mode` can be a whole bottom bar) and the mode icon (0.97)
+        if let Some(c) = self.tex.cookie.clone() { put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), 0.55, WHITE, self.over_alpha(5, now), r) }
         self.draw_drops(&mut cv, now, vw);
         self.draw_drop_list(&mut cv, now, vw);
         self.back.draw(&mut cv, now, 1.0);
@@ -2774,6 +2779,14 @@ fn col_at(c: &([f32; 3], [f32; 3], f64, f64), now: f64) -> [f32; 3] {
     lerp_c(c.0, c.1, f)
 }
 fn lerp_c(a: [f32; 3], b: [f32; 3], f: f32) -> [f32; 3] { std::array::from_fn(|i| a[i] + (b[i] - a[i]) * f) }
+
+/// Stable's `IsWidescreen`: the side margin a 4:3 area leaves, `(int)((w − h·4/3) / 2)`, is above 0.
+fn is_widescreen(w: usize, h: usize) -> bool { ((w as f32 - h as f32 * 4.0 / 3.0) / 2.0) as i32 > 0 }
+
+#[test]
+fn widescreen_needs_a_whole_pixel_of_margin() {
+    assert!(!is_widescreen(1025, 768) && is_widescreen(1026, 768) && is_widescreen(1366, 768) && !is_widescreen(1024, 768));
+}
 
 /// Texture `sp` at virtual (x, y) with origin (ax, ay) of its size, `scale` × its 0.625-per-texel size.
 #[allow(clippy::too_many_arguments)]
