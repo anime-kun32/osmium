@@ -1303,9 +1303,10 @@ impl SongSelect {
         [(vw - 258.0 - sort_w, 18.0, 118.0), (vw - 130.0, 18.0, 118.0), (5.0, 73.5, 190.0)]
     }
 
-    fn cookie_rect(&self, vw: f32, scale: f32) -> [f32; 4] {
-        let d = self.tex.cookie.as_ref().map_or(0.0, |c| c.img.w as f32 / c.scale as f32 * 0.625 * scale) / 2.0;
-        [vw - 40.0 - d, 450.0 - d, vw - 40.0 + d, 450.0 + d]
+    /// The hover cookie's hit area: a circle of radius 0.55 · 250 / 2 units round its centre, whatever the texture's size.
+    fn on_cookie(&self, vw: f32, m: (f32, f32)) -> bool {
+        let (dx, dy, rad) = (m.0 - (vw - 40.0), m.1 - 450.0, 0.55 * 250.0 / 2.0);
+        self.tex.cookie.is_some() && dx * dx + dy * dy < rad * rad
     }
 
     /// `keys`: ↑ ↓ (difficulty, crossing sets), ← → (set), `\n` play, `\x1b` back. `buttons`: raw held mouse buttons (the cursor expands on any;
@@ -1405,7 +1406,7 @@ impl SongSelect {
             chrome |= hov;
             if hov != self.hover_btn[i].0 { self.hover_btn[i] = (hov, now, self.over_alpha(i, now)); if hov { sounds.push("click-short") } }
         }
-        let cookie_hov = inside(self.cookie_rect(vw, 0.55));
+        let cookie_hov = self.on_cookie(vw, m);
         if cookie_hov != self.hover_btn[5].0 { self.hover_btn[5] = (cookie_hov, now, self.over_alpha(5, now)) }
         chrome |= cookie_hov;
         // the top / bottom bars take input, so panels under them are neither hovered nor clicked; the top one only where
@@ -3193,8 +3194,7 @@ mod tests {
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let mut s = SongSelect::new(scan(&inst, "Title"), &skin, &b, 0).unwrap();
         let r = 720.0 / 480.0;
-        let c = s.cookie_rect(1280.0 / r, 0.55);
-        let at = ((c[0] + c[2]) / 2.0 * r, (c[1] + c[3]) / 2.0 * r);
+        let at = ((1280.0 / r - 40.0) * r, 450.0 * r);
         s.update(16.0, at, 0, 0.0, &[], (1280, 720), true);
         assert!(!s.hover_btn[5].0);
         s.update(32.0, at, 0, 0.0, &[], (1280, 720), false);
@@ -3202,6 +3202,9 @@ mod tests {
         // leaving fades back to 0.01 from where it was
         s.update(82.0, (0.0, 0.0), 0, 0.0, &[], (1280, 720), false);
         assert!((s.over_alpha(5, 82.0) - 0.505).abs() < 1e-3 && (s.over_alpha(5, 132.0) - 0.2575).abs() < 1e-3 && (s.over_alpha(5, 182.0) - 0.01).abs() < 1e-6);
+        // the hit circle is 68.75 units round the centre, not the texture's 92.8-unit half size
+        let vw = 1280.0 / r;
+        assert!(s.on_cookie(vw, (vw - 40.0 - 68.0, 450.0)) && !s.on_cookie(vw, (vw - 40.0 - 70.0, 450.0)) && !s.on_cookie(vw, (vw - 40.0 - 50.0, 400.0)));
     }
 
     #[test]
