@@ -188,7 +188,8 @@ struct PanelText { h: usize, gen: u64, /// the offline player name drawn
 
 impl UserPanel {
     pub(crate) fn new(skin: &SkinLookup, res: &[&Resources], pos: (f32, f32)) -> Self {
-        let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        // always the built-in textures, whatever the skin
+        let get = |n: &str| skin.find_flags(n, 1).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         UserPanel { bg: get("user-bg"), levelbar_bg: get("levelbar-bg"), levelbar: get("levelbar"), pos,
             modes: ["mode-osu-small", "mode-taiko-small", "mode-fruits-small", "mode-mania-small"].map(|n| res.iter().find_map(|r| r.image_any(n)).map(|i| Sp { img: Arc::new(i), scale: 1 })),
