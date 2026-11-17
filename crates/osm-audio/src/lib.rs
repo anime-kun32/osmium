@@ -98,10 +98,19 @@ impl<'a> Bank<'a> {
     fn file(dir: &HashMap<String, PathBuf>, stem: &str) -> Option<Arc<Sample>> { Self::found(dir, stem, 1024) }
     /// A skin's sample: likewise, so an empty or broken file (skins ship them to mute a sound) is silence, not the built-in sound.
     fn skin_file(dir: &HashMap<String, PathBuf>, stem: &str) -> Option<Arc<Sample>> { Self::found(dir, stem, 0) }
-    // shortcut: always tries .wav, .mp3, .ogg; stable's per-object sample files use the exact file name (else .wav, .ogg, .mp3), only
-    // differs when a map has the same name in two formats
+    /// An object's own sample file (`filename` in the map): that exact file when the name has an extension and it's there, else the
+    /// name without its extension as .wav, .ogg, .mp3 (in that order, unlike the set samples' .wav, .mp3, .ogg).
+    fn object_file(dir: &HashMap<String, PathBuf>, name: &str) -> Option<Arc<Sample>> { Self::load(Self::object_path(dir, name)?, 1024) }
+    fn object_path<'d>(dir: &'d HashMap<String, PathBuf>, name: &str) -> Option<&'d PathBuf> {
+        let name = name.to_lowercase();
+        let stem = match name.rfind('.') { Some(i) if i > 0 => &name[..i], _ => name.as_str() };
+        if let Some(p) = dir.get(&name).filter(|_| stem.len() < name.len()) { return Some(p) }
+        ["wav", "ogg", "mp3"].iter().find_map(|e| dir.get(&format!("{stem}.{e}")))
+    }
     fn found(dir: &HashMap<String, PathBuf>, stem: &str, min_len: usize) -> Option<Arc<Sample>> {
-        let p = ["wav", "mp3", "ogg"].iter().find_map(|e| dir.get(&format!("{stem}.{e}")))?;
+        Self::load(["wav", "mp3", "ogg"].iter().find_map(|e| dir.get(&format!("{stem}.{e}")))?, min_len)
+    }
+    fn load(p: &Path, min_len: usize) -> Option<Arc<Sample>> {
         let b = std::fs::read(p).unwrap_or_default();
         let silent = || Sample { l: vec![0.0], r: vec![0.0], native_rate: RATE as u32 };
         Some(Arc::new(if b.len() < min_len { silent() } else { decode(&b).unwrap_or_else(silent) }))
@@ -237,8 +246,7 @@ fn object_sound(bm: &Beatmap, bank: &Bank, mix: &mut Mix, oi: usize, t: f64, pan
     let vol = if h.sample.volume != 0 { h.sample.volume } else { tp.map_or(100, |p| p.volume) };
     // an explicit sample file (beatmap folder) replaces the whole layered sound
     if !h.sample.filename.is_empty() {
-        let stem = h.sample.filename.rsplit_once('.').map_or(h.sample.filename.as_str(), |(a, _)| a);
-        if let Some(s) = Bank::file(&bank.beatmap_dir, &stem.to_lowercase()) { return mix.hits.push(Hit { rate: 1.0, t, s, vol: vol as f32 / 100.0, pan }) }
+        if let Some(s) = Bank::object_file(&bank.beatmap_dir, &h.sample.filename) { return mix.hits.push(Hit { rate: 1.0, t, s, vol: vol as f32 / 100.0, pan }) }
     }
     play(bank, mix, desc(h.hitsound, set, custom, vol, h.sample.addition_set), t, pan, true);
 }
@@ -273,8 +281,7 @@ pub fn mania_hits(bm: &Beatmap, bank: &Bank, note: &osm_beatmap::mania::Note, he
     let custom = if note.custom == 0 { tp.map_or(0, |p| p.sample_index) } else { note.custom };
     let vol = if note.volume != 0 { note.volume } else { tp.map_or(100, |p| p.volume) };
     if !note.file.is_empty() {
-        let stem = note.file.rsplit_once('.').map_or(note.file.as_str(), |(a, _)| a);
-        if let Some(s) = Bank::file(&bank.beatmap_dir, &stem.to_lowercase()) { return vec![Hit { rate, t: 0.0, s, vol: vol as f32 / 100.0, pan }] }
+        if let Some(s) = Bank::object_file(&bank.beatmap_dir, &note.file) { return vec![Hit { rate, t: 0.0, s, vol: vol as f32 / 100.0, pan }] }
     }
     play(bank, &mut mix, desc(snd.hitsound, set, custom, vol, if set == 0 { 0 } else { snd.addition }), 0.0, pan, true);
     for h in &mut mix.hits { h.rate = rate }
@@ -600,6 +607,20 @@ mod preload_tests {
         assert_eq!(bank.find(2, "hitwhistle", 0).unwrap().l.len(), 1, "silent");
         // a sound the skin doesn't have still comes from the built-ins
         assert!(bank.find(2, "hitclap", 0).unwrap().l.len() > 10);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn object_sample_files_take_the_exact_name_then_wav_ogg_mp3() {
+        let d = std::env::temp_dir().join(format!("osm_object_sample_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for f in ["Kick.mp3", "kick.ogg", "snare.mp3", "snare.ogg"] { std::fs::write(d.join(f), b"x").unwrap() }
+        let dir = index(Some(&d));
+        let pick = |name: &str| Bank::object_path(&dir, name).map(|p| p.file_name().unwrap().to_string_lossy().to_lowercase());
+        assert_eq!(pick("kick.mp3").as_deref(), Some("kick.mp3"), "the exact file, case-insensitively");
+        assert_eq!(pick("snare.wav").as_deref(), Some("snare.ogg"), ".ogg before .mp3");
+        assert_eq!(pick("snare").as_deref(), Some("snare.ogg"));
+        assert!(Bank::object_file(&dir, "kick.mp3").is_some() && Bank::object_file(&dir, "hat.wav").is_none());
         std::fs::remove_dir_all(d).unwrap();
     }
 
