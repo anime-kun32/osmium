@@ -479,15 +479,16 @@ static LAST_OPEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None)
 /// One per difficulty, like stable: a collapsed set is drawn by its first visible difficulty's panel (the head), which stays
 /// the same panel when the set expands. `exp`: since when it shows its extras (`SongSelect::extras`: stars), `open`: since when its set
 /// is expanded (the thumbnail fades in again); NaN while not. `tint`: the thumbnail's grey fade (start, from, to; 300 ms).
+/// `ext`: the extras' (difficulty name, mode and rank icons) 300 ms fade (start, from, to).
 #[derive(Clone, Copy)]
 struct Panel { x: f32, y: f32, /// the target `update` eases x / y to
-    to: (f32, f32), born: f64, col: ([f32; 3], [f32; 3], f64, f64), exp: f64, open: f64, tint: (f64, f32, f32), /// thumbnail: (last drawn, ms drawn in a row, loaded at)
+    to: (f32, f32), born: f64, col: ([f32; 3], [f32; 3], f64, f64), exp: f64, open: f64, tint: (f64, f32, f32), ext: (f64, f32, f32), /// thumbnail: (last drawn, ms drawn in a row, loaded at)
     thumb: [f64; 3] }
 
-impl Panel { fn at(x: f32, y: f32) -> Self { Panel { x, y, to: (x, y), born: f64::NAN, col: ([0.0; 3], [0.0; 3], f64::MIN, 0.0), exp: f64::NAN, open: f64::NAN, tint: (f64::MIN, 50.0, 50.0), thumb: [f64::NAN, 0.0, f64::NAN] } } }
+impl Panel { fn at(x: f32, y: f32) -> Self { Panel { x, y, to: (x, y), born: f64::NAN, col: ([0.0; 3], [0.0; 3], f64::MIN, 0.0), exp: f64::NAN, open: f64::NAN, tint: (f64::MIN, 50.0, 50.0), ext: (f64::MIN, 0.0, 0.0), thumb: [f64::NAN, 0.0, f64::NAN] } } }
 
 
-/// a thumbnail's grey level (0..255) in its 300 ms tint fade (start, from, to)
+/// a value in a linear 300 ms fade (start, from, to): the thumbnail's grey level, the extras' alpha
 fn tint_at((t0, from, to): (f64, f32, f32), now: f64) -> f32 { from + (to - from) * ((now - t0) / 300.0).clamp(0.0, 1.0) as f32 }
 
 const PINK: [f32; 3] = [235.0, 73.0, 153.0];
@@ -1621,6 +1622,9 @@ impl SongSelect {
         if press_down { self.down = over }
         let hov_i = over.and_then(|k| rows.iter().position(|&r| r == k));
         // panel targets and easing: x 0.95^frames, y 0.875^frames
+        // shortcut: every panel eases every frame; stable only updates a window of panels around the screen and places one entering it
+        // next to its neighbour (x capped at +200 past the base), snapping ones off-screen at both ends to their targets, so panels
+        // scrolling into view start up to ~7.5 units right of where they are here; port that window if edge panels look off
         let entering = std::mem::take(&mut self.slide);
         for (i, &k) in rows.iter().enumerate() {
             let ty = ys[i] as f32 + match hov_i { Some(hi) if hi < i => 10.0, Some(hi) if hi > i => -10.0, _ => 0.0 };
@@ -1631,6 +1635,9 @@ impl SongSelect {
             let extras = self.extras(k);
             let p = self.panels.get_mut(&pk).unwrap();
             if extras { if p.exp.is_nan() { p.exp = now } } else { p.exp = f64::NAN }
+            // the extras fade in (FadeIn 300, from wherever they are: 0 on a panel just shown) and out (FadeOut 300) with the state
+            let to = if extras { 1.0 } else { 0.0 };
+            if p.ext.2 != to { p.ext = (now, tint_at(p.ext, now), to) }
             // the thumbnail fades to white on expanding, back to (50,50,50) on collapsing, from where it is
             if k.1.is_some() != !p.open.is_nan() {
                 p.open = if k.1.is_some() { now } else { f64::NAN };
@@ -2072,23 +2079,25 @@ impl SongSelect {
             let (tw, th) = (img.w as f32 * sz * r, img.h as f32 * sz * r);
             cv.cmds.push(Cmd::Sprite { img, cx: (x + 5.2) * r + tw / 2.0, cy: (y + 0.25) * r, w: tw, h: th, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [g / 255.0; 3], alpha: fade * since.clamp(0.0, 1.0) as f32, additive: k.1.is_none() });
         } }
-        // icons: rank (grade) and mode (non-osu! maps) with the extras; they push the text right
+        // icons: rank (grade) and mode (non-osu! maps) with the extras; with the extras state they push the text right at once,
+        // while they (and the difficulty name) fade in / out over 300 ms; that fade replaces the panel's 200 ms one
         let extras = self.extras(k);
-        let mode_icon = extras && mode != 0;
-        let rank = if extras { self.tex.ranks.get(&grade).cloned() } else { None };
-        let shift = 5.0 + if mode_icon || rank.is_some() { 20.0 } else { 3.0 };
+        let ext_a = tint_at(p.ext, now) * mul;
+        let mode_icon = mode != 0;
+        let rank = self.tex.ranks.get(&grade).cloned();
+        let shift = 5.0 + if extras && (mode_icon || rank.is_some()) { 20.0 } else { 3.0 };
         // text: skin.ini colours, no contrast check; on expanded, unselected difficulties title and artist are at alpha 50
         let (active, inactive) = self.tex.text;
         let (tc, faded) = if selected { (active, 1.0) } else if k.1.is_some() { (inactive, 50.0 / 255.0) } else { (inactive, 1.0) };
         // the mode icon is tinted with the text colour like the difficulty name (never faded)
-        if mode_icon { if let Some(sp) = self.tex.modes.get(mode as usize).cloned().flatten() { put(cv, &sp, x + 5.0 + num2 + 1.0, y - 13.0, (0.0, 0.5), 0.8, tc, fade, r) } }
-        if let Some(sp) = rank { put(cv, &sp, x + 5.0 + num2 - 1.0, y + if mode_icon { 14.0 } else { 0.0 }, (0.0, 0.5), 1.0, WHITE, fade, r) }
+        if mode_icon { if let Some(sp) = self.tex.modes.get(mode as usize).cloned().flatten() { put(cv, &sp, x + 5.0 + num2 + 1.0, y - 13.0, (0.0, 0.5), 0.8, tc, ext_a, r) } }
+        if let Some(sp) = rank { put(cv, &sp, x + 5.0 + num2 - 1.0, y + if mode_icon { 14.0 } else { 0.0 }, (0.0, 0.5), 1.0, WHITE, ext_a, r) }
         self.text(cv, &title, 16.0, false, x + num2 + shift, y - 16.0, (0.0, 0.5), tc, fade * faded);
         self.text(cv, &by, 12.0, false, x + num2 + 1.0 + shift, y - 4.0, (0.0, 0.5), tc, fade * faded);
-        if extras {
-            self.text(cv, &version, 12.0, true, x + num2 + 1.0 + shift, y + 7.0, (0.0, 0.5), tc, fade);
-            if let Some(star) = self.tex.star.clone() { draw_stars(cv, &star, x + shift + num2, y + 18.0, stars.unwrap_or(0.0), now - stars_at, tc, fade, r) }
-        }
+        if ext_a > 0.0 { self.text(cv, &version, 12.0, true, x + num2 + 1.0 + shift, y + 7.0, (0.0, 0.5), tc, ext_a) }
+        // the stars are made with the extras state and dropped with it (no fade out); being added after the panel's fade-in,
+        // they only follow the carousel's own fades (`mul`)
+        if extras { if let Some(star) = self.tex.star.clone() { draw_stars(cv, &star, x + shift + num2, y + 18.0, stars.unwrap_or(0.0), now - stars_at, tc, mul, r) } }
     }
 
     /// Search mode animation: (backdrop alpha, backdrop y, results line alpha). On: alpha 0.4 → 0.95 over 300 ms,
@@ -2879,22 +2888,22 @@ fn put_add(cv: &mut Canvas, sp: &Sp, x: f32, y: f32, anchor: (f32, f32), scale: 
     if let Some(Cmd::Sprite { additive, .. }) = cv.cmds.get_mut(n) { *additive = true }
 }
 
-/// Difficulty stars: 10 background stars (white α30, scale 0.35·0.6, fade in 300) and 10 foreground ones
-/// (scale 0.6 · max(0.5, min(1, stars − j) + 0.04·j) · 0.6, 0 past the rating) popping in with OutBack over 500 ms, star j starting
-/// (j + 1)·80 + 50 ms after the panel appeared; spaced by the star's width × 0.6, centred on y + 18.
+/// Difficulty stars: 10 background stars (white α30, additive, scale 0.35·0.6, FadeIn 600 from 0) and 10 foreground ones
+/// (full alpha at once, scale 0.6 · max(0.5, min(1, stars − j) + 0.04·j) · 0.6, 0 past the rating) popping in from 0 with OutBack
+/// over 500 ms, star j starting (j + 1)·80 + 50 ms after the extras appeared; spaced by the star's width × 0.6, centred on y + 18.
 #[allow(clippy::too_many_arguments)]
 fn draw_stars(cv: &mut Canvas, star: &Sp, x0: f32, y: f32, stars: f64, age: f64, rgb: [f32; 3], fade: f32, r: f32) {
     let sw = star.img.w as f32 / star.scale as f32 * 0.625 * 0.6;
     let num = stars.min(10.0);
     for j in 0..10 {
         let x = x0 + (j as f32 + 0.5) * sw;
-        put(cv, star, x, y, (0.5, 0.5), 0.35 * 0.6, WHITE, 30.0 / 255.0 * fade * (age / 300.0).clamp(0.0, 1.0) as f32, r);
+        put_add(cv, star, x, y, (0.5, 0.5), 0.35 * 0.6, WHITE, 30.0 / 255.0 * fade * (age / 600.0).clamp(0.0, 1.0) as f32, r);
         let rem = num - j as f64;
         if rem <= 0.0 { continue }
         let target = 0.6 * ((rem.min(1.0) + j as f64 * 0.04) as f32).max(0.5);
         let t0 = (j + 1) as f64 * 80.0 + 50.0;
         let s = target * out_back(((age - t0) / 500.0) as f32);
-        put(cv, star, x, y, (0.5, 0.5), s * 0.6, rgb, fade * (age / 600.0).clamp(0.0, 1.0) as f32, r);
+        put(cv, star, x, y, (0.5, 0.5), s * 0.6, rgb, fade, r);
     }
 }
 /// One line of GUI text (no shadow), GDI+ layout: see `gdi_text`.
@@ -3812,6 +3821,11 @@ mod tests {
         // the old set's other difficulties are gone at once (stable rebuilds the sprite list from visible panels); its head stays
         assert!(!s.panels.contains_key(&(start, 1)));
         assert!(s.panels.contains_key(&(start, 0)));
+        // extras (difficulty name, icons) fade over 300 ms: in on the new set's panels (from 0), out on the old head (from 1)
+        let (h2, d1, old) = (s.panels[&(start + 1, 0)], s.panels[&(start + 1, 1)], s.panels[&(start, 0)]);
+        assert_eq!((h2.ext.1, h2.ext.2, d1.ext.1, d1.ext.2), (0.0, 1.0, 0.0, 1.0));
+        assert_eq!((old.ext.1, old.ext.2), (1.0, 0.0));
+        assert_eq!(tint_at(old.ext, old.ext.0 + 150.0), 0.5);
     }
 
     #[test]
