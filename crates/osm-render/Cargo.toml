@@ -26,9 +26,13 @@ arboard = { version = "3.7.0", default-features = false, features = ["wayland-da
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13", optional = true }
+# winit's own Wayland connection, for the protocols it lacks (tablets, opacity, pointer warps)
+wayland-client = { version = "0.31", optional = true }
+wayland-backend = { version = "0.3", features = ["client_system"], optional = true }
+wayland-protocols = { version = "0.32", features = ["client", "staging"], optional = true }
 
 [features]
-window = ["dep:skrifa", "dep:ureq", "dep:glow", "dep:glutin", "dep:glutin-winit", "dep:winit", "dep:x11rb", "dep:arboard"]
+window = ["dep:skrifa", "dep:ureq", "dep:glow", "dep:glutin", "dep:glutin-winit", "dep:winit", "dep:x11rb", "dep:wayland-client", "dep:wayland-backend", "dep:wayland-protocols", "dep:arboard"]
 
 [[bin]]
 name = "osmium"

@@ -19,6 +19,8 @@ pub mod flashlight;
 pub mod fps;
 #[cfg(feature = "window")]
 pub mod gpu;
+#[cfg(all(feature = "window", target_os = "linux"))]
+mod wayland;
 #[cfg(all(feature = "window", not(target_os = "wasi")))]
 pub mod window;
 #[cfg(all(feature = "window", target_os = "wasi"))]

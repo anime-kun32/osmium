@@ -1,0 +1,145 @@
+//! Native Wayland extras winit lacks, on its own event queue of winit's connection: drawing tablets (tablet-v2: pens reach
+//! a window only through it, e.g. OpenTabletDriver's artist mode), window opacity (alpha-modifier) and pointer warps (pointer-warp).
+use wayland_client::{backend::{Backend, ObjectId}, delegate_noop, event_created_child, globals::{registry_queue_init, GlobalListContents}, protocol::{wl_pointer::{self, WlPointer}, wl_registry::WlRegistry, wl_seat::{self, WlSeat}, wl_surface::WlSurface}, Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
+use wayland_protocols::wp::{alpha_modifier::v1::client::{wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1},
+    pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1,
+    tablet::zv2::client::{zwp_tablet_manager_v2::ZwpTabletManagerV2, zwp_tablet_pad_group_v2::{self, ZwpTabletPadGroupV2}, zwp_tablet_pad_ring_v2::ZwpTabletPadRingV2,
+        zwp_tablet_pad_strip_v2::ZwpTabletPadStripV2, zwp_tablet_pad_v2::{self, ZwpTabletPadV2}, zwp_tablet_seat_v2::{self, ZwpTabletSeatV2},
+        zwp_tablet_tool_v2::{self, ButtonState, ZwpTabletToolV2}, zwp_tablet_v2::ZwpTabletV2}};
+use winit::{event::MouseButton, raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle}};
+
+/// A pen event: position on the window (surface units), or a button (the tip is the left one).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Pen { Move(f64, f64), Button(MouseButton, bool) }
+
+/// Linux input codes of the pen's side buttons, mapped like GTK does (first = right click).
+fn pen_button(code: u32) -> Option<MouseButton> {
+    match code { 0x14b => Some(MouseButton::Right), 0x14c => Some(MouseButton::Middle), _ => None }
+}
+
+struct Data { surface: WlSurface, warp: Option<WpPointerWarpV1>, pointer: Option<WlPointer>,
+    /// serial of the pointer's last enter on our surface (a warp needs it)
+    enter: Option<u32>,
+    /// the pen is over our surface; its cursor is hidden on entry; events since the last `poll`
+    over: bool, hide: bool, out: Vec<Pen> }
+
+pub struct Wl { conn: Connection, queue: EventQueue<Data>, data: Data, alpha: Option<WpAlphaModifierSurfaceV1> }
+
+impl Wl {
+    /// None when the window is not a Wayland one.
+    pub fn new(w: &winit::window::Window) -> Option<Self> {
+        let (RawDisplayHandle::Wayland(d), RawWindowHandle::Wayland(s)) = (w.display_handle().ok()?.as_raw(), w.window_handle().ok()?.as_raw()) else { return None };
+        // winit's own connection (it keeps reading the socket): our objects live on a queue of their own
+        let conn = Connection::from_backend(unsafe { Backend::from_foreign_display(d.display.as_ptr().cast()) });
+        let surface = WlSurface::from_id(&conn, unsafe { ObjectId::from_ptr(WlSurface::interface(), s.surface.as_ptr().cast()) }.ok()?).ok()?;
+        let (globals, mut queue) = registry_queue_init::<Data>(&conn).ok()?;
+        let qh = queue.handle();
+        let mut data = Data { surface, warp: globals.bind(&qh, 1..=1, ()).ok(), pointer: None, enter: None, over: false, hide: true, out: Vec::new() };
+        let alpha = globals.bind::<WpAlphaModifierV1, _, _>(&qh, 1..=1, ()).ok().map(|m| m.get_surface(&data.surface, &qh, ()));
+        // shortcut: one seat, bound once: a seat or tablet manager that appears later is not picked up; upgrade if hotplugged seats matter
+        if let Ok(seat) = globals.bind::<WlSeat, _, _>(&qh, 1..=1, ()) {
+            if let Ok(m) = globals.bind::<ZwpTabletManagerV2, _, _>(&qh, 1..=1, ()) { m.get_tablet_seat(&seat, &qh, ()); }
+        }
+        queue.roundtrip(&mut data).ok()?;
+        Some(Self { conn, queue, data, alpha })
+    }
+
+    /// Pen events since the last call (winit's pump has read the socket by then); `hide`: pens entering the window show no cursor.
+    pub fn poll(&mut self, hide: bool) -> Vec<Pen> {
+        self.data.hide = hide;
+        let _ = self.conn.backend().dispatch_inner_queue();
+        let _ = self.queue.dispatch_pending(&mut self.data);
+        let _ = self.conn.flush();
+        std::mem::take(&mut self.data.out)
+    }
+
+    /// Window opacity (0..1), applied with the next frame. No-op without the compositor's alpha-modifier.
+    pub fn opacity(&self, a: f64) {
+        if let Some(s) = &self.alpha { s.set_multiplier((a.clamp(0.0, 1.0) * u32::MAX as f64) as u32); let _ = self.conn.flush(); }
+    }
+
+    /// Ask for the pointer to be put at `p` (surface units); false when the compositor has no pointer-warp or the pointer is elsewhere.
+    pub fn warp(&self, p: (f64, f64)) -> bool {
+        let (Some(w), Some(ptr), Some(serial)) = (&self.data.warp, &self.data.pointer, self.data.enter) else { return false };
+        w.warp_pointer(&self.data.surface, ptr, p.0, p.1, serial);
+        self.conn.flush().is_ok()
+    }
+}
+
+impl Data {
+    fn tool(&mut self, tool: &ZwpTabletToolV2, ev: zwp_tablet_tool_v2::Event) {
+        use zwp_tablet_tool_v2::Event as E;
+        match ev {
+            E::ProximityIn { serial, surface, .. } => {
+                self.over = surface == self.surface;
+                // shortcut: a pen never shows the system cursor shape (it would need a cursor surface); with the OS cursor wanted the compositor's default stays
+                if self.over && self.hide { tool.set_cursor(serial, None, 0, 0) }
+            }
+            E::ProximityOut => self.over = false,
+            _ if !self.over => {}
+            E::Motion { x, y } => self.out.push(Pen::Move(x, y)),
+            E::Down { .. } => self.out.push(Pen::Button(MouseButton::Left, true)),
+            E::Up => self.out.push(Pen::Button(MouseButton::Left, false)),
+            E::Button { button, state, .. } => if let Some(b) = pen_button(button) { self.out.push(Pen::Button(b, state == WEnum::Value(ButtonState::Pressed))) },
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpTabletToolV2, ()> for Data {
+    fn event(d: &mut Self, tool: &ZwpTabletToolV2, ev: zwp_tablet_tool_v2::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) { d.tool(tool, ev) }
+}
+impl Dispatch<WlSeat, ()> for Data {
+    fn event(d: &mut Self, seat: &WlSeat, ev: wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+        // our own pointer object, only for the enter serial a warp must quote
+        if let wl_seat::Event::Capabilities { capabilities: WEnum::Value(c) } = ev {
+            if c.contains(wl_seat::Capability::Pointer) && d.pointer.is_none() && d.warp.is_some() { d.pointer = Some(seat.get_pointer(qh, ())) }
+        }
+    }
+}
+impl Dispatch<WlPointer, ()> for Data {
+    fn event(d: &mut Self, _: &WlPointer, ev: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match ev {
+            wl_pointer::Event::Enter { serial, surface, .. } => d.enter = (surface == d.surface).then_some(serial),
+            wl_pointer::Event::Leave { .. } => d.enter = None,
+            _ => {}
+        }
+    }
+}
+// tablets and pads are announced whether wanted or not; every object they create needs a handler
+impl Dispatch<ZwpTabletSeatV2, ()> for Data {
+    fn event(_: &mut Self, _: &ZwpTabletSeatV2, _: zwp_tablet_seat_v2::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    event_created_child!(Data, ZwpTabletSeatV2, [
+        zwp_tablet_seat_v2::EVT_TABLET_ADDED_OPCODE => (ZwpTabletV2, ()),
+        zwp_tablet_seat_v2::EVT_TOOL_ADDED_OPCODE => (ZwpTabletToolV2, ()),
+        zwp_tablet_seat_v2::EVT_PAD_ADDED_OPCODE => (ZwpTabletPadV2, ()),
+    ]);
+}
+impl Dispatch<ZwpTabletPadV2, ()> for Data {
+    fn event(_: &mut Self, _: &ZwpTabletPadV2, _: zwp_tablet_pad_v2::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    event_created_child!(Data, ZwpTabletPadV2, [zwp_tablet_pad_v2::EVT_GROUP_OPCODE => (ZwpTabletPadGroupV2, ())]);
+}
+impl Dispatch<ZwpTabletPadGroupV2, ()> for Data {
+    fn event(_: &mut Self, _: &ZwpTabletPadGroupV2, _: zwp_tablet_pad_group_v2::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    event_created_child!(Data, ZwpTabletPadGroupV2, [
+        zwp_tablet_pad_group_v2::EVT_RING_OPCODE => (ZwpTabletPadRingV2, ()),
+        zwp_tablet_pad_group_v2::EVT_STRIP_OPCODE => (ZwpTabletPadStripV2, ()),
+    ]);
+}
+impl Dispatch<WlRegistry, GlobalListContents> for Data {
+    fn event(_: &mut Self, _: &WlRegistry, _: <WlRegistry as Proxy>::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+}
+delegate_noop!(Data: ignore ZwpTabletV2);
+delegate_noop!(Data: ignore ZwpTabletPadRingV2);
+delegate_noop!(Data: ignore ZwpTabletPadStripV2);
+delegate_noop!(Data: ZwpTabletManagerV2);
+delegate_noop!(Data: WpAlphaModifierV1);
+delegate_noop!(Data: WpAlphaModifierSurfaceV1);
+delegate_noop!(Data: WpPointerWarpV1);
+
+#[test]
+fn pen_side_buttons() {
+    assert_eq!(pen_button(0x14b), Some(MouseButton::Right));
+    assert_eq!(pen_button(0x14c), Some(MouseButton::Middle));
+    assert_eq!(pen_button(0x110), None);
+}

@@ -4,7 +4,7 @@
 //! which comes back after each play. The first menu plays stable's intro ("welcome to osu!"); Exit plays the outro ("see ya", fade to black). With a map: straight into that map.
 //! Fullscreen (borderless) when the cfg says `Fullscreen = 1` (default) and no [w h] is given; Alt+Enter (menu / song select) toggles. The window is resizable (frames are re-rendered at the new size). Z / X (the osu! click bindings, or the mouse buttons) hit, Esc leaves. OSM_MODS=<bitmask> sets the starting mods (song select's mod selection changes them),
 //! OSM_AUDIO_LATENCY=<ms> the assumed output latency (default 100).
-//! Linux: runs through XWayland when available (drawing tablets need it); OSM_WAYLAND=1 uses native Wayland.
+//! Linux: native Wayland when the session has it (pens through the tablet protocol); OSM_X11=1 uses X11 / XWayland.
 //! Gameplay: input is polled every ~1 ms and judged live (`judge::Session`); a render thread records the draw list of the latest snapshot, the main thread submits it to the GPU (`osm_render::window`, GLES2); audio goes through `osm_audio::Engine`.
 #![windows_subsystem = "windows"]
 mod downloads;

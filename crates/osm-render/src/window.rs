@@ -49,7 +49,9 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glo
     /// Tablet: a pen / touch is down; a contact began since the last update (it counts as held for that update even if already lifted)
     pen: bool, pen_pending: bool,
     #[cfg(target_os = "linux")]
-    x11: Option<X11> }
+    x11: Option<X11>,
+    #[cfg(target_os = "linux")]
+    wl: Option<crate::wayland::Wl> }
 
 
 /// Raw handler maths. Absolute devices: `u` = position on the device (0..1) mapped onto the window, or `p` =
@@ -60,7 +62,7 @@ fn abs_screen(p: (f32, f32), sens: f32, size: (f32, f32)) -> (f32, f32) {
     ((p.0 - c.0) * sens + c.0, (p.1 - c.1) * sens + c.1)
 }
 
-/// X11 window properties winit cannot set: opacity as `_NET_WM_WINDOW_OPACITY` (what compositors use; Wayland has no equivalent: no-op there), pre-map fullscreen.
+/// X11 window properties winit cannot set: opacity as `_NET_WM_WINDOW_OPACITY` (what compositors use; native Wayland: `wayland::Wl`), pre-map fullscreen.
 /// Also XInput2 raw motion with its source device: winit's raw events carry only the master pointer, so mice and tablets look alike there.
 #[cfg(target_os = "linux")]
 struct X11 { conn: x11rb::rust_connection::RustConnection, win: u32, atom: u32,
@@ -198,6 +200,8 @@ impl State {
         // stable's game form starts at Opacity 0; mapped only after that so it never flashes opaque
         #[cfg(target_os = "linux")]
         { self.x11 = X11::new(&window); if let Some(x) = &self.x11 { x.set(0.0); if window.fullscreen().is_some() { x.fullscreen() } } }
+        #[cfg(target_os = "linux")]
+        { self.wl = crate::wayland::Wl::new(&window); if let Some(w) = &self.wl { w.opacity(0.0) } }
         // stable always knows the cursor (it polls the OS position); winit only reports it on motion, so start from the X pointer
         #[cfg(target_os = "linux")]
         if let Some(p) = self.x11.as_ref().and_then(X11::pointer) { (self.mouse, self.os) = (p, p) }
@@ -262,6 +266,20 @@ impl State {
         if !self.focused || !self.input.abs_to_window { return }
         self.mouse = abs_to_window((u.0 as f32, u.1 as f32), self.input.sens, self.size());
         self.clamp();
+    }
+    /// A pen on a native Wayland window (`p` in window px): an absolute device that only reports where it is on the window.
+    /// shortcut: AbsoluteToOsuWindow has no effect there (the tablet protocol gives no device coordinates); OSM_X11=1 has it
+    #[cfg(target_os = "linux")]
+    fn pen_event(&mut self, e: crate::wayland::Pen) {
+        match e {
+            crate::wayland::Pen::Move(x, y) => {
+                (self.inside, self.rel_seen) = (true, false);
+                if self.input.raw { (self.abs, self.abs_raw) = (true, false) }
+                self.cursor_moved((x as f32, y as f32))
+            }
+            crate::wayland::Pen::Button(b, true) => { self.buttons.insert(b); self.clicked.push(b) }
+            crate::wayland::Pen::Button(b, false) => { self.buttons.remove(&b); }
+        }
     }
     fn cursor_moved(&mut self, p: (f32, f32)) {
         if rawlog() { eprintln!("rawlog: CursorMoved {p:?} game {:?} raw {} abs {} focused {} inside {}", self.mouse, self.input.raw, self.abs, self.focused, self.inside) }
@@ -398,10 +416,9 @@ impl Window {
 
     fn open(attrs: WindowAttributes, gles: bool, res: &[&Resources]) -> Result<Self, String> {
         let mut b = EventLoop::builder();
-        // XWayland by default: winit 0.30 has no Wayland tablet support and KWin's pointer emulation does not reach it, so pens only work
-        // through X11 (XInput2 core pointer). OSM_WAYLAND=1 opts back into native Wayland.
+        // native Wayland when the session has it (winit's default; pens come through `wayland::Wl`); OSM_X11=1 forces X11 / XWayland
         #[cfg(target_os = "linux")]
-        if std::env::var_os("DISPLAY").is_some() && std::env::var_os("OSM_WAYLAND").is_none() { winit::platform::x11::EventLoopBuilderExtX11::with_x11(&mut b); }
+        if std::env::var_os("OSM_X11").is_some() { winit::platform::x11::EventLoopBuilderExtX11::with_x11(&mut b); }
         let mut el = b.build().map_err(|e| e.to_string())?;
         let size = attrs.inner_size.map_or((0, 0), |s| { let s = s.to_physical::<u32>(1.0); (s.width, s.height) });
         let mut st = State { attrs: Some(attrs), want_gles: gles, ..State::default() };
@@ -430,6 +447,14 @@ impl Window {
         #[cfg(target_os = "linux")]
         for m in self.st.x11.as_mut().map(X11::motion).unwrap_or_default() { match m { Motion::Rel(x, y) => self.st.rel((x, y)), Motion::Abs(u, v) => self.st.abs((u, v)) } }
         if let PumpStatus::Exit(_) = self.el.pump_app_events(Some(Duration::ZERO), &mut self.st) { self.st.closed = true }
+        #[cfg(target_os = "linux")]
+        if let Some(scale) = self.st.gl.as_ref().map(|g| g.window.scale_factor()) {
+            let hide = !self.st.input.os_cursor;
+            for e in self.st.wl.as_mut().map(|w| w.poll(hide)).unwrap_or_default() {
+                // the protocol speaks surface units, the game window pixels
+                self.st.pen_event(match e { crate::wayland::Pen::Move(x, y) => crate::wayland::Pen::Move(x * scale, y * scale), b => b })
+            }
+        }
         if self.st.blocked {
             let st = &mut self.st;
             st.pressed.clear(); st.clicked.clear(); st.repeated.clear(); st.typed.clear(); st.edits.clear(); st.buttons.clear(); st.keys.clear();
@@ -470,12 +495,12 @@ impl Window {
         self.st.input = i;
     }
 
-    /// Window opacity (0..1, X11 only); stops the opening fade.
+    /// Window opacity (0..1; X11, or a Wayland compositor with alpha-modifier); stops the opening fade.
     pub fn set_opacity(&mut self, a: f64) { self.fade_in = None; self.apply_opacity(a) }
 
     fn apply_opacity(&self, a: f64) {
         #[cfg(target_os = "linux")]
-        if let Some(x) = &self.st.x11 { x.set(a) }
+        { if let Some(x) = &self.st.x11 { x.set(a) } if let Some(w) = &self.st.wl { w.opacity(a) } }
         #[cfg(not(target_os = "linux"))]
         let _ = a;
     }
@@ -495,7 +520,7 @@ impl Window {
     /// Cursor position in game pixels (the window's, less the letterbox offset).
     pub fn get_mouse_pos(&self) -> (f32, f32) { let o = self.offset(); (self.st.mouse.0 - o.0, self.st.mouse.1 - o.1) }
     /// Move the OS cursor (game pixels), only while the window is focused and the cursor inside it.
-    /// Wayland refuses to warp the pointer: no-op there.
+    /// Wayland compositors without pointer-warp refuse: no-op there.
     pub fn set_mouse_pos(&mut self, p: (f32, f32)) { let o = self.offset(); self.warp((p.0 + o.0, p.1 + o.1)); }
 
     /// Letterboxing: the game at `size`, its top-left at `at` in the window (None: it fills the window).
@@ -549,7 +574,12 @@ impl Window {
         let inside = (0.0..w).contains(&self.st.mouse.0) && (0.0..h).contains(&self.st.mouse.1);
         if rawlog() { eprintln!("rawlog: warp to {p:?} focused {} inside {inside} (game cursor {:?})", self.st.focused, self.st.mouse) }
         let Some(g) = self.st.gl.as_ref().filter(|_| self.st.focused && inside) else { return false };
-        let ok = g.window.set_cursor_position(winit::dpi::PhysicalPosition::new(p.0.round() as f64, p.1.round() as f64)).is_ok();
+        let p = (p.0.round(), p.1.round());
+        #[cfg(target_os = "linux")]
+        let wl = { let s = g.window.scale_factor(); self.st.wl.as_ref().is_some_and(|w| w.warp((p.0 as f64 / s, p.1 as f64 / s))) };
+        #[cfg(not(target_os = "linux"))]
+        let wl = false;
+        let ok = wl || g.window.set_cursor_position(winit::dpi::PhysicalPosition::new(p.0 as f64, p.1 as f64)).is_ok();
         if ok { (self.st.mouse, self.st.warp) = (p, Some((p, Instant::now()))) }
         ok
     }
