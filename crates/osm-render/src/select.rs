@@ -482,10 +482,11 @@ static LAST_OPEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None)
 /// `ext`: the extras' (difficulty name, mode and rank icons) 300 ms fade (start, from, to).
 #[derive(Clone, Copy)]
 struct Panel { x: f32, y: f32, /// the target `update` eases x / y to
-    to: (f32, f32), born: f64, col: ([f32; 3], [f32; 3], f64, f64), exp: f64, open: f64, tint: (f64, f32, f32), ext: (f64, f32, f32), /// thumbnail: (last drawn, ms drawn in a row, loaded at)
+    to: (f32, f32), born: f64, col: ([f32; 3], [f32; 3], f64, f64), exp: f64, open: f64, tint: (f64, f32, f32), ext: (f64, f32, f32), /// in the carousel's update window (see `SongSelect::update`)
+    live: bool, /// thumbnail: (last drawn, ms drawn in a row, loaded at)
     thumb: [f64; 3] }
 
-impl Panel { fn at(x: f32, y: f32) -> Self { Panel { x, y, to: (x, y), born: f64::NAN, col: ([0.0; 3], [0.0; 3], f64::MIN, 0.0), exp: f64::NAN, open: f64::NAN, tint: (f64::MIN, 50.0, 50.0), ext: (f64::MIN, 0.0, 0.0), thumb: [f64::NAN, 0.0, f64::NAN] } } }
+impl Panel { fn at(x: f32, y: f32) -> Self { Panel { x, y, to: (x, y), born: f64::NAN, col: ([0.0; 3], [0.0; 3], f64::MIN, 0.0), exp: f64::NAN, open: f64::NAN, tint: (f64::MIN, 50.0, 50.0), ext: (f64::MIN, 0.0, 0.0), live: false, thumb: [f64::NAN, 0.0, f64::NAN] } } }
 
 
 /// a value in a linear 300 ms fade (start, from, to): the thumbnail's grey level, the extras' alpha
@@ -570,7 +571,8 @@ pub struct SongSelect {
     /// for the caller: a centre message to show (5000 ms), the collection whose menu a header right-click opened
     pub notice: Option<String>, pub collection_menu: Option<String>,
     /// last rebuild (the scroll is placed directly); `slide`: entry / grouping change, so the next layout starts its new panels off to the right
-    built: f64, slide: bool,
+    built: f64, slide: bool, /// the carousel's update window starts over on the whole list (stable: after a sort or a search)
+    win_reset: bool,
     /// (set, difficulty)
     pub sel: (usize, usize),
     /// the current map while the carousel has no panel for it (`sel` = `NO_SEL`): stable keeps the beatmap, its music and info,
@@ -743,7 +745,7 @@ impl SongSelect {
         let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
             rank: "Local".into(), connected: false, supporter: false, offline: crate::bancho::offline(), friends: Default::default(), lb: Default::default(), score_request: None, clock_offset: 0.0, avatar_at: HashMap::new(),
-            score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: 0.3, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatar_requests: vec![], rows_at: f64::NAN, icon_hover: (false, f64::MIN, 0.0), update_at: None, forum_vis: (false, f64::MIN, 0.0), forum_hov: false, forum_click: f64::MIN, notice: None, collection_menu: None, built: f64::NAN, slide: true, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
+            score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: 0.3, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatar_requests: vec![], rows_at: f64::NAN, icon_hover: (false, f64::MIN, 0.0), update_at: None, forum_vis: (false, f64::MIN, 0.0), forum_hov: false, forum_click: f64::MIN, notice: None, collection_menu: None, built: f64::NAN, slide: true, win_reset: true, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], widescreen: true, cursor: None, detached: None, pending_preview: false,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
@@ -800,6 +802,7 @@ impl SongSelect {
     /// (its first panel; with no panel for it, it stays current with nothing selected), groups start closed, a roll stops, the keyboard cursor goes and a search filters the new
     /// list. Panels of maps still in the same group keep their place and ease to their new rows.
     fn rebuild(&mut self, now: f64) {
+        self.win_reset = true;
         let keep = self.selected().map(|d| d.path.clone());
         let hist: Vec<PathBuf> = self.history.iter().filter_map(|&(s, d)| Some(self.sets.get(s)?.get(d)?.path.clone())).collect();
         let gname = |s: &Self, i: usize| s.group_of(i).map_or(String::new(), |g| s.groups[g].0.clone());
@@ -976,7 +979,7 @@ impl SongSelect {
         sounds.push("!select-expand");
         if let Some(h) = self.panels.get(&(HEAD + g, 0)).copied().filter(|_| open) {
             for (k, i) in self.groups[g].1.clone().enumerate() {
-                for d in 0..self.sets[i].len() { self.panels.entry((i, d)).or_insert(Panel::at(h.x, h.y + 48.0 * k as f32)); }
+                for d in 0..self.sets[i].len() { self.panels.entry((i, d)).or_insert(Panel { live: h.live, ..Panel::at(h.x, h.y + 48.0 * k as f32) }); }
             }
         }
         self.aim = Some(0.99);
@@ -1217,6 +1220,7 @@ impl SongSelect {
         self.cursor = None;
         let order = self.order();
         self.found = Some(order.len());
+        self.win_reset = true;
         // all matches in one set: select its first match unless the selection is a visible difficulty of that set (`flag3`; never the
         // list's very first map, `num2 > 0`)
         if let Some(&f) = order.first().filter(|f| order.iter().all(|o| o.0 == f.0)) {
@@ -1231,6 +1235,7 @@ impl SongSelect {
         self.vis.clear();
         self.cursor = None;
         self.search_due = None;
+        self.win_reset = true;
         self.aim = Some(0.0);
         if self.search_on.0 { self.search_on = (false, now) }
     }
@@ -1279,9 +1284,10 @@ impl SongSelect {
         if to == self.sel { return }
         if self.selected().is_none_or(|d| folder(d) != folder(&self.sets[to.0][0])) { sounds.push("!select-expand"); *action = Action::Preview } else { sounds.push("!select-difficulty") }
         // stable: a difficulty that becomes visible starts where its set's head panel is (then eases to its row, fading in)
-        let from = self.panels.get(&(to.0, self.first_shown(to.0))).map(|p| (p.x, p.y));
+        let from = self.panels.get(&(to.0, self.first_shown(to.0))).map(|p| (p.x, p.y, p.live));
         self.sel = to;
-        if let Some((x, y)) = from { for d in 0..self.sets[to.0].len() { self.panels.entry((to.0, d)).or_insert(Panel::at(x, y)); } }
+        // (inside the update window when the head is: stable's window spans the hidden difficulties after an on-screen head)
+        if let Some((x, y, live)) = from { for d in 0..self.sets[to.0].len() { self.panels.entry((to.0, d)).or_insert(Panel { live, ..Panel::at(x, y) }); } }
         self.aim = Some(0.99);
     }
 
@@ -1605,7 +1611,7 @@ impl SongSelect {
         let rest = if self.vel != 0.0 { -self.vel / self.decay.ln() } else { 0.0 };
         // hover: the top-most panel under the mouse; not while scrolling by drag
         let over = if self.drag.is_some_and(|d| d.2) || right || chrome { None } else {
-            rows.iter().rev().copied().find(|k| self.panels.get(&self.pk(*k)).is_some_and(|p| m.0 >= p.x && m.0 < p.x + pw && (m.1 - (p.y - self.scroll as f32)).abs() < ph / 2.0))
+            rows.iter().rev().copied().find(|k| self.panels.get(&self.pk(*k)).is_some_and(|p| p.live && m.0 >= p.x && m.0 < p.x + pw && (m.1 - (p.y - self.scroll as f32)).abs() < ph / 2.0))
         };
         // stable's hover index (sound + flash) only moves to a panel that has fully faded in (a still-appearing one plays its sound
         // once it has); nothing hovered resets it, except while drag-scrolling
@@ -1622,15 +1628,12 @@ impl SongSelect {
         if press_down { self.down = over }
         let hov_i = over.and_then(|k| rows.iter().position(|&r| r == k));
         // panel targets and easing: x 0.95^frames, y 0.875^frames
-        // shortcut: every panel eases every frame; stable only updates a window of panels around the screen and places one entering it
-        // next to its neighbour (x capped at +200 past the base), snapping ones off-screen at both ends to their targets, so panels
-        // scrolling into view start up to ~7.5 units right of where they are here; port that window if edge panels look off
         let entering = std::mem::take(&mut self.slide);
+        // states (colours, extras, thumbnail) change for every panel, like stable's `UpdateStates`
         for (i, &k) in rows.iter().enumerate() {
-            let ty = ys[i] as f32 + match hov_i { Some(hi) if hi < i => 10.0, Some(hi) if hi > i => -10.0, _ => 0.0 };
             let (c, base) = (self.colour(k), self.base_colour(k));
             let pk = self.pk(k);
-            let p = self.panels.entry(pk).or_insert_with(|| Panel::at(f32::NAN, ty));
+            let p = self.panels.entry(pk).or_insert_with(|| Panel::at(f32::NAN, ys[i] as f32));
             if p.born.is_nan() { p.born = now; p.col = (c, c, f64::MIN, 0.0) }
             let extras = self.extras(k);
             let p = self.panels.get_mut(&pk).unwrap();
@@ -1643,17 +1646,16 @@ impl SongSelect {
                 p.open = if k.1.is_some() { now } else { f64::NAN };
                 p.tint = (now, tint_at(p.tint, now), if k.1.is_some() { 255.0 } else { 50.0 });
             }
-            let sy = p.y - self.scroll as f32 + rest as f32;
-            let tx = vw - 340.0 + ((sy / 480.0 - 0.5).abs() * 75.0).min(200.0) - if k.1.is_some() || k.0 >= HEAD { 50.0 } else { 0.0 } - if Some(i) == hov_i { 45.0 } else { 0.0 };
-            // entering song select or regrouping: panels start 500 to the right on the screen's centre line
-            if p.x.is_nan() { if entering { p.x = tx + 500.0; p.y = 240.0 + self.scroll as f32 } else { p.x = tx; p.y = ty } }
-            p.to = (tx, ty);
-            p.x = tx - (tx - p.x) * 0.95f32.powf(frames);
-            p.y = ty - (ty - p.y) * 0.875f32.powf(frames);
-            // colour changes fade over 300 ms
-            // the cursor's brightening comes and goes over 50 ms
+            // colour changes fade over 300 ms; the cursor's brightening comes and goes over 50 ms
             if p.col.1 != c { let d = if c != base || p.col.1 == bright(base) { 50.0 } else { 300.0 }; let cur = col_at(&p.col, now); p.col = (cur, c, now, d) }
         }
+        // positions: only a window of rows around the screen moves (stable's `ExtendVisibleIndices` / `UpdateItemPosition`)
+        let keys: Vec<(usize, usize)> = rows.iter().map(|&k| self.pk(k)).collect();
+        let (b, e) = carousel_window(&mut self.panels, &keys, &ys, &CarouselFrame {
+            hover: hov_i, wide: rows.iter().map(|k| k.1.is_some() || k.0 >= HEAD).collect(), base: vw - 340.0,
+            scroll: self.scroll as f32, rest: rest as f32, frames, reset: std::mem::take(&mut self.win_reset), entering,
+        });
+        for (i, pk) in keys.iter().enumerate() { if let Some(p) = self.panels.get_mut(pk) { p.live = (b..e).contains(&i) } }
         // panels whose row disappeared (the other difficulties of a collapsed set, search) vanish at once: stable starts a FadeOut(200) on
         // them, but the carousel rebuilds its sprite list every frame from the visible panels only (cleared,
         // then refilled per visible panel), so it never shows; the panels below slide up into their place
@@ -1866,7 +1868,7 @@ impl SongSelect {
         if out.is_some() {
             let frames = ((now - self.prev_t).clamp(0.0, 100.0) / (1000.0 / 60.0)) as f32;
             self.prev_t = self.prev_t.max(now);
-            for p in self.panels.values_mut() {
+            for p in self.panels.values_mut().filter(|p| p.live) {
                 let (tx, ty) = (p.to.0 + 500.0, p.to.1);
                 p.x = tx - (tx - p.x) * 0.95f32.powf(frames);
                 p.y = ty - (ty - p.y) * 0.875f32.powf(frames);
@@ -1877,7 +1879,8 @@ impl SongSelect {
         let range = Self::row_ys(&rows, self.group_at.filter(|_| self.group_open)).1;
         for k in rows {
             let pk = self.pk(k);
-            let Some(mut p) = self.panels.get(&pk).copied() else { continue };
+            // only the update window's panels are in the carousel's sprite list
+            let Some(mut p) = self.panels.get(&pk).copied().filter(|p| p.live) else { continue };
             let sel = k.1.is_some_and(|d| (k.0, d) == self.sel);
             self.draw_panel(&mut cv, now, k, &mut p, scroll, 1.0, sel, vw, true);
             if let Some(q) = self.panels.get_mut(&pk) { q.thumb = p.thumb }
@@ -2836,6 +2839,82 @@ fn forum_button_is_cropped_to_25_units() {
     assert_eq!(forum_rect(&sp(50, 50, 2), 1.0), ([214.0 - 7.8125, 81.0 - 7.8125], [15.625, 15.625]));
     // a 100 × 60 skin image: the top-left 25 × 25, the origin still at the whole image's centre
     assert_eq!(forum_rect(&sp(100, 60, 1), 1.0), ([214.0 - 31.25, 81.0 - 18.75], [15.625, 15.625]));
+}
+
+/// What `carousel_window` needs of a frame: the hovered row, rows shifted 50 left (difficulties of the open set, group headers),
+/// the panels' base x (`vw − 340`), scroll and its projected rest, 60 fps frames passed, a window reset, entering song select.
+struct CarouselFrame { hover: Option<usize>, wide: Vec<bool>, base: f32, scroll: f32, rest: f32, frames: f32, reset: bool, entering: bool }
+
+/// Moves the panels like stable's carousel and returns its update window [b, e) of row indices. Only rows in the window move:
+/// the window (the rows whose panel is `live`, or all after a reset) first grows by rows whose target comes on screen
+/// (y −20..640 at the projected scroll), each placed at its neighbour's position plus the row difference, x at most 200 right
+/// of its own offset (so it joins the neighbour, then eases); then every row in it eases (x 0.95^frames to its curve x,
+/// y 0.875^frames) and one now off-screen with an off-screen target ends the window, its side snapped to their targets.
+fn carousel_window(panels: &mut HashMap<(usize, usize), Panel>, keys: &[(usize, usize)], ys: &[f64], f: &CarouselFrame) -> (usize, usize) {
+    let n = keys.len();
+    let ty = |i: usize| ys[i] as f32 + match f.hover { Some(h) if h < i => 10.0, Some(h) if h > i => -10.0, _ => 0.0 };
+    let off = |i: usize| -(if f.wide[i] { 50.0 } else { 0.0 }) - if f.hover == Some(i) { 45.0 } else { 0.0 };
+    // the x curve reads the panel's current y (screen y with the projected scroll, as stable adds it)
+    let tx = |i: usize, y: f32| f.base + off(i) + (((y - f.scroll + f.rest) / 480.0 - 0.5).abs() * 75.0).min(200.0);
+    let live: Vec<usize> = (0..n).filter(|&i| panels.get(&keys[i]).is_some_and(|p| p.live)).collect();
+    let (mut b, mut e) = match (live.first(), live.last()) { (Some(&b), Some(&l)) if !f.reset => (b, l + 1), _ => (0, n) };
+    // new panels: entering song select they start 500 right on the screen's centre line, else on their targets
+    for i in b..e {
+        let p = panels.get_mut(&keys[i]).unwrap();
+        if p.x.is_nan() { if f.entering { p.x = tx(i, p.y) + 500.0; p.y = 240.0 + f.scroll } else { p.y = ty(i); p.x = tx(i, p.y) } }
+    }
+    let oy = -f.scroll - f.rest;
+    let place = |panels: &mut HashMap<(usize, usize), Panel>, i: usize, from: Option<usize>, at: &mut (f32, f32)| {
+        match from {
+            Some(m) => { at.1 += (ys[i] - ys[m]) as f32; at.0 = (at.0 - off(m) + off(i)).min(off(i) + f.base + 200.0) }
+            None => { let y = panels[&keys[i]].y; *at = (tx(i, if y.is_nan() { 0.0 } else { y }) + 200.0, -oy) }
+        }
+        let p = panels.get_mut(&keys[i]).unwrap();
+        (p.x, p.y) = *at;
+    };
+    let mut at = if b < e { let p = panels[&keys[b]]; (p.x, p.y) } else { (f.base + 500.0, 240.0) };
+    let mut from = (b < e).then_some(b);
+    while b > 0 && ty(b - 1) + oy >= -20.0 { b -= 1; place(panels, b, from, &mut at); from = Some(b) }
+    let mut at = if b < e { let p = panels[&keys[e - 1]]; (p.x, p.y) } else { (f.base + 500.0, 240.0) };
+    let mut from = (b < e).then_some(e - 1);
+    while e < n && ty(e) + oy <= 640.0 { e += 1; place(panels, e - 1, from, &mut at); from = Some(e - 1) }
+    let snap = |panels: &mut HashMap<(usize, usize), Panel>, j: usize| { let p = panels.get_mut(&keys[j]).unwrap(); p.x = tx(j, p.y); p.y = ty(j); p.to = (p.x, p.y) };
+    let mut i = b;
+    while i < e {
+        let (x, y) = { let p = &panels[&keys[i]]; (tx(i, p.y), ty(i)) };
+        let p = panels.get_mut(&keys[i]).unwrap();
+        p.to = (x, y);
+        p.x = x - (x - p.x) * 0.95f32.powf(f.frames);
+        p.y = y - (y - p.y) * 0.875f32.powf(f.frames);
+        // visibility uses the scroll without its projection
+        let (above, below) = (p.y - f.scroll < -20.0, p.y - f.scroll > 640.0);
+        if below && y - f.scroll > 640.0 { for j in (i..e).rev() { snap(panels, j) } e = i; break }
+        if above && y - f.scroll < -20.0 { for j in b..=i { snap(panels, j) } b = i + 1 }
+        i += 1;
+    }
+    (b, e)
+}
+
+#[test]
+fn carousel_window_joins_entering_panels_to_their_neighbour() {
+    let n = 30;
+    let keys: Vec<(usize, usize)> = (0..n).map(|i| (i, 0)).collect();
+    let ys: Vec<f64> = (0..n).map(|i| 200.0 + 48.0 * i as f64).collect();
+    let f = |reset| CarouselFrame { hover: None, wide: vec![false; n], base: 500.0, scroll: 0.0, rest: 0.0, frames: 1.0, reset, entering: false };
+    let mut panels: HashMap<(usize, usize), Panel> = keys.iter().map(|&k| (k, Panel::at(f32::NAN, 0.0))).collect();
+    // a reset starts on the whole list: rows past y 640 snap to their targets and leave the window
+    let (b, e) = carousel_window(&mut panels, &keys, &ys, &f(true));
+    assert_eq!(b, 0);
+    assert_eq!(e, 10); // row 9 at 632 is the last on screen, row 10 (680) ends the window
+    for (i, k) in keys.iter().enumerate() { panels.get_mut(k).unwrap().live = (b..e).contains(&i) }
+    // row 10 has a stale position; scrolling 100 down brings its target on screen: it joins row 9 (one row below it), not its old spot
+    panels.get_mut(&(10, 0)).unwrap().y = 5000.0;
+    let row9 = panels[&(9, 0)];
+    let g = CarouselFrame { scroll: 100.0, frames: 0.0, ..f(false) };
+    let (_, e) = carousel_window(&mut panels, &keys, &ys, &g);
+    assert_eq!(e, 12);
+    let p = panels[&(10, 0)];
+    assert_eq!((p.x, p.y), (row9.x, row9.y + 48.0));
 }
 
 /// `slide` sides: every command up / down, whatever its centre.
