@@ -573,6 +573,8 @@ pub struct SongSelect {
     /// last rebuild (the scroll is placed directly); `slide`: entry / grouping change, so the next layout starts its new panels off to the right
     built: f64, slide: bool, /// the carousel's update window starts over on the whole list (stable: after a sort or a search)
     win_reset: bool,
+    /// the pointer is outside the window (set by the game each frame): nothing is hovered
+    pub outside: bool,
     /// (set, difficulty)
     pub sel: (usize, usize),
     /// the current map while the carousel has no panel for it (`sel` = `NO_SEL`): stable keeps the beatmap, its music and info,
@@ -745,7 +747,7 @@ impl SongSelect {
         let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
             rank: "Local".into(), connected: false, supporter: false, offline: crate::bancho::offline(), friends: Default::default(), lb: Default::default(), score_request: None, clock_offset: 0.0, avatar_at: HashMap::new(),
-            score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: 0.3, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatar_requests: vec![], rows_at: f64::NAN, icon_hover: (false, f64::MIN, 0.0), update_at: None, forum_vis: (false, f64::MIN, 0.0), forum_hov: false, forum_click: f64::MIN, notice: None, collection_menu: None, built: f64::NAN, slide: true, win_reset: true, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
+            score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: 0.3, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatar_requests: vec![], rows_at: f64::NAN, icon_hover: (false, f64::MIN, 0.0), update_at: None, forum_vis: (false, f64::MIN, 0.0), forum_hov: false, forum_click: f64::MIN, notice: None, collection_menu: None, built: f64::NAN, slide: true, win_reset: true, outside: false, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], widescreen: true, cursor: None, detached: None, pending_preview: false,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
@@ -1335,7 +1337,9 @@ impl SongSelect {
         let r = h as f32 / 480.0;
         let vw = w as f32 / r;
         // `m` is for hover / hit tests: an overlay that has the mouse (volume knob, options panel, ...) leaves nothing here hovered
-        let m = if taken { (1e9, 1e9) } else { (mouse.0 / r, mouse.1 / r) };
+        // stable hovers nothing while the pointer is outside the window (its sprite hover test needs the mouse in the window rectangle);
+        // a held button keeps a drag going
+        let m = if taken || self.outside && buttons == 0 { (1e9, 1e9) } else { (mouse.0 / r, mouse.1 / r) };
         if self.prev_t.is_nan() { self.prev_t = now; self.entered = now }
         if self.built.is_nan() { self.built = now }
         let dt = (now - self.prev_t).clamp(0.0, 100.0);
@@ -3371,6 +3375,15 @@ mod tests {
         // the hit circle is 68.75 units round the centre, not the texture's 92.8-unit half size
         let vw = 1280.0 / r;
         assert!(s.on_cookie(vw, (vw - 40.0 - 68.0, 450.0)) && !s.on_cookie(vw, (vw - 40.0 - 70.0, 450.0)) && !s.on_cookie(vw, (vw - 40.0 - 50.0, 400.0)));
+        // the pointer leaving the window (its last position still on the button) drops the hover
+        s.update(200.0, at, 0, 0.0, &[], (1280, 720), false);
+        assert!(s.hover_btn[5].0);
+        s.outside = true;
+        s.update(300.0, at, 0, 0.0, &[], (1280, 720), false);
+        assert!(!s.hover_btn[5].0);
+        s.outside = false;
+        s.update(400.0, at, 0, 0.0, &[], (1280, 720), false);
+        assert!(s.hover_btn[5].0);
     }
 
     #[test]

@@ -2471,7 +2471,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         m.confirm_exit = ctx.opts.borrow().cfg.bool("ConfirmExit", false) || ctx.downloading();
         m.snow_on = ctx.opts.borrow().cfg.bool("MenuSnow", false);
         m.parallax_on = ctx.opts.borrow().cfg.bool("MenuParallax", true);
-        let (sounds, mut action) = m.update(now, mouse, down, &keys, (w, h), &audio, taken.mouse || ctx.fading_out() || jump.taking_input());
+        let (sounds, mut action) = m.update(now, mouse, down, &keys, (w, h), &audio, taken.mouse || ctx.fading_out() || jump.taking_input() || !win.mouse_inside());
         play(&sounds);
         if std::mem::take(&mut close) { if m.confirm_exit { action = menu::Action::ConfirmExit } else { play(&m.exit(now)) } }
         if ctx.dialog_pick.take() == Some("exit") { play(&m.exit(now)) }
@@ -3194,6 +3194,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
                 LbGot::Avatar(id, img) => sel.avatar(now, id, img),
             }
         }
+        sel.outside = !win.mouse_inside();
         let (sounds, action) = sel.update(now, win.get_mouse_pos(), win.mouse_buttons(), if taken.wheel || leaving.is_some() || sel.no_maps { 0.0 } else { win.wheel() }, &keys, (w, h), taken.mouse || sel.no_maps);
         if let Some((token, query)) = sel.score_request.take() { ctx.send_scores_request(token, &query) }
         for id in sel.avatar_requests.drain(..) {
