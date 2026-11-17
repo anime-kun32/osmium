@@ -468,6 +468,9 @@ impl Engine {
         t
     }
 
+    /// The measured output delay (ms): how long after the mixer renders audio it is heard. NaN before the first measurement.
+    pub fn output_lag(&self) -> f64 { f64::from_bits(self.lag_ms.load(Ordering::Relaxed)) }
+
     pub fn hits(&self, h: Vec<Hit>) { if !h.is_empty() { let _ = self.tx.send(Cmd::Hits(h)); } }
     pub fn loops(&self, l: Vec<LoopSpec>) { let _ = self.tx.send(Cmd::Loops(l)); }
     /// Music gain 0..1 (hit sounds keep theirs).

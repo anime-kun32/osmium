@@ -1795,6 +1795,7 @@ name = "osm-audio"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "libc",
  "osm-assets",
  "osm-beatmap",
  "symphonia",

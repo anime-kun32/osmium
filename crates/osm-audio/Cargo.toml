@@ -13,5 +13,9 @@ symphonia = { version = "0.6.1", default-features = false, features = ["opt-simd
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = { version = "0.18.2", features = ["pipewire"] }
 
+[dev-dependencies]
+# examples/music_sync: the monotonic clock the audio timestamps are on
+libc = "0.2"
+
 [lints]
 workspace = true
