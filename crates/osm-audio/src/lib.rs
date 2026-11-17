@@ -81,7 +81,10 @@ pub fn decode_compressed(b: &[u8]) -> Option<Sample> {
 pub fn decode(b: &[u8]) -> Option<Sample> { decode_wav(b).or_else(|| decode_compressed(b)) }
 
 /// Sample lookup: beatmap folder (custom index >= 1 only) -> skin folder -> built-in resources.
-pub struct Bank<'a> { beatmap_dir: HashMap<String, PathBuf>, skin_dir: RefCell<HashMap<String, PathBuf>>, builtin: &'a [&'a Resources], cache: RefCell<HashMap<String, Option<Arc<Sample>>>> }
+pub struct Bank<'a> { beatmap_dir: HashMap<String, PathBuf>, skin_dir: RefCell<HashMap<String, PathBuf>>, builtin: &'a [&'a Resources], cache: RefCell<HashMap<String, Option<Arc<Sample>>>>,
+    /// the map is older than format v5 (set by `preload_map`): a sample missing from its folder is also looked for without its set
+    /// prefix and index (`hitnormal.wav`)
+    legacy: std::cell::Cell<bool> }
 
 fn index(dir: Option<&Path>) -> HashMap<String, PathBuf> {
     dir.and_then(|d| std::fs::read_dir(d).ok()).map(|rd| rd.flatten().map(|e| (e.file_name().to_string_lossy().to_lowercase(), e.path())).collect()).unwrap_or_default()
@@ -89,26 +92,28 @@ fn index(dir: Option<&Path>) -> HashMap<String, PathBuf> {
 
 impl<'a> Bank<'a> {
     pub fn new(beatmap_dir: Option<&Path>, skin_dir: Option<&Path>, builtin: &'a [&'a Resources]) -> Self {
-        Self { beatmap_dir: index(beatmap_dir), skin_dir: RefCell::new(index(skin_dir)), builtin, cache: Default::default() }
+        Self { beatmap_dir: index(beatmap_dir), skin_dir: RefCell::new(index(skin_dir)), builtin, cache: Default::default(), legacy: Default::default() }
     }
     /// Switch skins (Options > Skin): the skin folder changes and every cached sample is looked up again.
     pub fn set_skin_dir(&self, skin_dir: Option<&Path>) { *self.skin_dir.borrow_mut() = index(skin_dir); self.cache.borrow_mut().clear() }
     /// A beatmap folder's sample: a file that is there is the sample even when it can't be played (stable keeps the empty sound it
     /// gets), and one under 1 KiB is always silent; only a missing file falls through to the skin.
-    fn file(dir: &HashMap<String, PathBuf>, stem: &str) -> Option<Arc<Sample>> { Self::found(dir, stem, 1024) }
+    fn file(dir: &HashMap<String, PathBuf>, stem: &str) -> Option<Arc<Sample>> { Self::found(dir, stem, None, 1024) }
     /// A skin's sample: likewise, so an empty or broken file (skins ship them to mute a sound) is silence, not the built-in sound.
-    fn skin_file(dir: &HashMap<String, PathBuf>, stem: &str) -> Option<Arc<Sample>> { Self::found(dir, stem, 0) }
+    fn skin_file(dir: &HashMap<String, PathBuf>, stem: &str) -> Option<Arc<Sample>> { Self::found(dir, stem, None, 0) }
     /// An object's own sample file (`filename` in the map): that exact file when the name has an extension and it's there, else the
     /// name without its extension as .wav, .ogg, .mp3 (in that order, unlike the set samples' .wav, .mp3, .ogg).
-    fn object_file(dir: &HashMap<String, PathBuf>, name: &str) -> Option<Arc<Sample>> { Self::load(Self::object_path(dir, name)?, 1024) }
-    fn object_path<'d>(dir: &'d HashMap<String, PathBuf>, name: &str) -> Option<&'d PathBuf> {
+    /// (A map older than v5 also tries the full name with each extension added.)
+    fn object_file(&self, name: &str) -> Option<Arc<Sample>> { Self::load(Self::object_path(&self.beatmap_dir, name, self.legacy.get())?, 1024) }
+    fn object_path<'d>(dir: &'d HashMap<String, PathBuf>, name: &str, legacy: bool) -> Option<&'d PathBuf> {
         let name = name.to_lowercase();
         let stem = match name.rfind('.') { Some(i) if i > 0 => &name[..i], _ => name.as_str() };
         if let Some(p) = dir.get(&name).filter(|_| stem.len() < name.len()) { return Some(p) }
-        ["wav", "ogg", "mp3"].iter().find_map(|e| dir.get(&format!("{stem}.{e}")))
+        ["wav", "ogg", "mp3"].iter().find_map(|e| dir.get(&format!("{stem}.{e}")).or_else(|| dir.get(&format!("{name}.{e}")).filter(|_| legacy)))
     }
-    fn found(dir: &HashMap<String, PathBuf>, stem: &str, min_len: usize) -> Option<Arc<Sample>> {
-        Self::load(["wav", "mp3", "ogg"].iter().find_map(|e| dir.get(&format!("{stem}.{e}")))?, min_len)
+    /// `stem` with .wav, .mp3, .ogg; with `alt`, each extension also tries `alt` before the next one.
+    fn found(dir: &HashMap<String, PathBuf>, stem: &str, alt: Option<&str>, min_len: usize) -> Option<Arc<Sample>> {
+        Self::load(["wav", "mp3", "ogg"].iter().find_map(|e| dir.get(&format!("{stem}.{e}")).or_else(|| dir.get(&format!("{}.{e}", alt?))))?, min_len)
     }
     fn load(p: &Path, min_len: usize) -> Option<Arc<Sample>> {
         let b = std::fs::read(p).unwrap_or_default();
@@ -120,7 +125,7 @@ impl<'a> Bank<'a> {
         let stem = format!("{}-{base}", set_name(set));
         let key = format!("{stem}#{custom}");
         if let Some(c) = self.cache.borrow().get(&key) { return c.clone() }
-        let found = (custom >= 1).then(|| Self::file(&self.beatmap_dir, &format!("{stem}{}", if custom > 1 { custom.to_string() } else { String::new() }))).flatten()
+        let found = (custom >= 1).then(|| Self::found(&self.beatmap_dir, &format!("{stem}{}", if custom > 1 { custom.to_string() } else { String::new() }), self.legacy.get().then_some(base), 1024)).flatten()
             .or_else(|| self.named(&stem));
         self.cache.borrow_mut().insert(key, found.clone());
         found
@@ -170,6 +175,7 @@ impl<'a> Bank<'a> {
     /// Decode everything `bm` can play, in parallel, before the play starts: the skin / built-in `{set}-{base}` samples, the spinner sounds, `failsound`,
     /// and the beatmap folder's custom-index files. A first use during play would decode on the game thread.
     pub fn preload_map(&self, bm: &Beatmap) {
+        if self.legacy.replace(bm.format_version < 5) != self.legacy.get() { self.cache.borrow_mut().clear() }
         const BASES: [&str; 7] = ["hitnormal", "hitwhistle", "hitfinish", "hitclap", "slidertick", "sliderslide", "sliderwhistle"];
         let stems: Vec<String> = ["normal", "soft", "drum"].iter().flat_map(|s| BASES.iter().map(move |b| format!("{s}-{b}"))).collect();
         let mut names: Vec<&str> = stems.iter().map(String::as_str).collect();
@@ -178,10 +184,10 @@ impl<'a> Bank<'a> {
         let mut customs: Vec<i32> = bm.timing_points.iter().map(|p| p.sample_index).chain(bm.hit_objects.iter().map(|h| h.sample.custom_index)).filter(|&c| c >= 1).collect();
         customs.sort_unstable();
         customs.dedup();
-        let dir = &self.beatmap_dir;
+        let (dir, legacy) = (&self.beatmap_dir, self.legacy.get());
         let found: Vec<_> = std::thread::scope(|sc| {
             let hs: Vec<_> = customs.iter().flat_map(|&c| stems.iter().map(move |st| (c, st)))
-                .map(|(c, st)| sc.spawn(move || (format!("{st}#{c}"), st, Self::file(dir, &format!("{st}{}", if c > 1 { c.to_string() } else { String::new() }))))).collect();
+                .map(|(c, st)| sc.spawn(move || (format!("{st}#{c}"), st, Self::found(dir, &format!("{st}{}", if c > 1 { c.to_string() } else { String::new() }), st.split_once('-').map(|x| x.1).filter(|_| legacy), 1024)))).collect();
             hs.into_iter().filter_map(|h| h.join().ok()).collect()
         });
         for (key, st, f) in found {
@@ -246,7 +252,7 @@ fn object_sound(bm: &Beatmap, bank: &Bank, mix: &mut Mix, oi: usize, t: f64, pan
     let vol = if h.sample.volume != 0 { h.sample.volume } else { tp.map_or(100, |p| p.volume) };
     // an explicit sample file (beatmap folder) replaces the whole layered sound
     if !h.sample.filename.is_empty() {
-        if let Some(s) = Bank::object_file(&bank.beatmap_dir, &h.sample.filename) { return mix.hits.push(Hit { rate: 1.0, t, s, vol: vol as f32 / 100.0, pan }) }
+        if let Some(s) = bank.object_file(&h.sample.filename) { return mix.hits.push(Hit { rate: 1.0, t, s, vol: vol as f32 / 100.0, pan }) }
     }
     play(bank, mix, desc(h.hitsound, set, custom, vol, h.sample.addition_set), t, pan, true);
 }
@@ -281,7 +287,7 @@ pub fn mania_hits(bm: &Beatmap, bank: &Bank, note: &osm_beatmap::mania::Note, he
     let custom = if note.custom == 0 { tp.map_or(0, |p| p.sample_index) } else { note.custom };
     let vol = if note.volume != 0 { note.volume } else { tp.map_or(100, |p| p.volume) };
     if !note.file.is_empty() {
-        if let Some(s) = Bank::object_file(&bank.beatmap_dir, &note.file) { return vec![Hit { rate, t: 0.0, s, vol: vol as f32 / 100.0, pan }] }
+        if let Some(s) = bank.object_file(&note.file) { return vec![Hit { rate, t: 0.0, s, vol: vol as f32 / 100.0, pan }] }
     }
     play(bank, &mut mix, desc(snd.hitsound, set, custom, vol, if set == 0 { 0 } else { snd.addition }), 0.0, pan, true);
     for h in &mut mix.hits { h.rate = rate }
@@ -616,11 +622,33 @@ mod preload_tests {
         std::fs::create_dir_all(&d).unwrap();
         for f in ["Kick.mp3", "kick.ogg", "snare.mp3", "snare.ogg"] { std::fs::write(d.join(f), b"x").unwrap() }
         let dir = index(Some(&d));
-        let pick = |name: &str| Bank::object_path(&dir, name).map(|p| p.file_name().unwrap().to_string_lossy().to_lowercase());
+        let pick = |name: &str| Bank::object_path(&dir, name, false).map(|p| p.file_name().unwrap().to_string_lossy().to_lowercase());
         assert_eq!(pick("kick.mp3").as_deref(), Some("kick.mp3"), "the exact file, case-insensitively");
         assert_eq!(pick("snare.wav").as_deref(), Some("snare.ogg"), ".ogg before .mp3");
         assert_eq!(pick("snare").as_deref(), Some("snare.ogg"));
-        assert!(Bank::object_file(&dir, "kick.mp3").is_some() && Bank::object_file(&dir, "hat.wav").is_none());
+        assert!(Bank::object_path(&dir, "hat.wav", false).is_none());
+        // a map older than v5 also tries the whole name with an extension added
+        std::fs::write(d.join("hat.wav.ogg"), b"x").unwrap();
+        let dir = index(Some(&d));
+        assert!(Bank::object_path(&dir, "hat.wav", false).is_none() && Bank::object_path(&dir, "hat.wav", true).is_some());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn old_maps_take_unprefixed_samples_from_their_folder() {
+        let g = osm_assets::builtin().swap_remove(0);
+        let res = [&g];
+        let d = std::env::temp_dir().join(format!("osm_legacy_samples_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("hitnormal.wav"), b"x").unwrap();
+        let bank = Bank::new(Some(&d), None, &res);
+        // custom set 1: the map's `hitnormal.wav` (under 1 KiB: silent) only for a map older than v5, else the built-in sound
+        assert!(bank.find(2, "hitnormal", 1).unwrap().l.len() > 10);
+        let bank = Bank::new(Some(&d), None, &res);
+        bank.legacy.set(true);
+        assert_eq!(bank.find(2, "hitnormal", 1).unwrap().l.len(), 1);
+        // the default custom set never reads the map folder
+        assert!(bank.find(2, "hitnormal", 0).unwrap().l.len() > 10);
         std::fs::remove_dir_all(d).unwrap();
     }
 
