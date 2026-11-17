@@ -4290,6 +4290,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // once loaded, stable holds the clock at −lead_in (`Play(-lead_in)`) and starts it after a random 0..600 ms (
     // 0 in replay mode: replays, Auto). `loaded_at`: wall ms the clock starts at
     let (mut started, mut loaded_at): (bool, Option<f64>) = (false, None);
+    // the loading spinner (fades in from 1000 ms, out once the map loaded; the song waits for it to go)
+    let mut load_spinner = osm_render::beatmap_import::LoadSpinner::new(&ctx.skin(), now0, rng().next_range(0, 4) as usize);
     // Player layer alphas (playfield, scorebar), both 0 at load, and the wall ms they were last stepped at
     let (mut layers, mut layers_t) = ((0.0f32, 0.0f32, 1.0f32), now0);
     // song time -> wall ms since the start (stable's game clock runs the smoke through pauses and at real speed under DT/HT)
@@ -4673,10 +4675,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if let Some(sp) = map_sprites_load.take().unwrap().join().ok().flatten() { play_sprites = sp.clone(); let _ = sprites_tx.send(sp); }
         }
         let loaded = music_load.is_none() && samples_load.is_none() && map_sprites_load.is_none() && board_ready.load(Relaxed) && now >= load_min;
+        if loaded { load_spinner.load_complete(now) }
         if prev_vol > if loaded { 0.0 } else { 0.4 } { prev_vol -= 0.02 * (now - prev_t) * 60.0 / 1000.0 }
         prev_t = now;
         if let Some(e) = &mut preview { if prev_vol <= 0.0 { e.stop(); preview = None } else { e.music_volume(prev_vol as f32) } }
-        if loaded_at.is_none() && loaded && prev_vol <= 0.0 && !visual.as_ref().is_some_and(|v| v.is_open()) {
+        if loaded_at.is_none() && loaded && prev_vol <= 0.0 && load_spinner.gone(now) && !visual.as_ref().is_some_and(|v| v.is_open()) {
             loaded_at = Some(now + if replaying || generated { 0.0 } else { rng().next_range(0, 600) as f64 });
             // a replay with mods: its buttons move down for the mod icons
             if mods != 0 { replay_overlay.push_down(now) }
@@ -5183,6 +5186,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if loaded_at.is_some() { replay_overlay.draw(&mut cv, now, t, layers.1, cinema, overlay_at) }
             if let Some(s) = skip.as_ref().filter(|_| !cinema) { s.draw(&mut cv, now) } // Cinema: its layer is at alpha 0
             if let Some(e) = &epilepsy { e.draw(&mut cv, now) }
+            if loaded_at.is_none() { load_spinner.draw(&mut cv, now) }
             if let Some(v) = visual.as_mut() { v.draw(&mut cv, now) }
             // song select's outro goes between the background and the playfield (stable draws the old screen before the new one)
             if let Some((o, o_t0)) = outro.as_mut() {
