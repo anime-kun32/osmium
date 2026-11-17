@@ -2511,6 +2511,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             menu::Action::Exit => {}
             menu::Action::NotImplemented => ctx.not_implemented(h as f32),
             menu::Action::User => ctx.user_panel(true),
+            menu::Action::Copyright => if !ctx.chat.borrow().visible() { open_url("https://github.com/nmac101/osmium") },
             // One prompt at a time; the text is hard-coded English in stable
             menu::Action::ConfirmExit => if !ctx.dialogs.borrow().active() && m.exit_progress(now).is_none() { ctx.exit_prompt() }
             // the Options action only opens; the panel runs on the ctx clock, not the menu's

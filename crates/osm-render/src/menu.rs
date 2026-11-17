@@ -34,7 +34,9 @@ pub enum Action { None, Solo, Exit, /// the osu!direct tab or D: open osu!direct
     /// a feature this port doesn't have yet (editor, multiplayer): "Not implemented"
     NotImplemented,
     /// the user panel was clicked: sign in, or the profile
-    User }
+    User,
+    /// the ppy logo was clicked: open the project's page (unless the chat is showing)
+    Copyright }
 
 /// The track playing behind the menu.
 /// `offset`: stable's audio clock offset for this track (24 ms for maps older than format v5, + the map's local and online offsets,
@@ -354,6 +356,8 @@ pub struct Menu {
     music: crate::music::MusicControls, progress: Option<f32>,
     /// ppy logo hover (`menu-copyright`): (hovered, since, tint at the change)
     ppy: (bool, f64, [f32; 3]),
+    /// where a press on the ppy logo was (window px); it clicks on the release within 10 units of it
+    ppy_press: Option<(f32, f32)>,
     /// menu tip: text, when the menu loaded, rendered lines for a window size
     tip: Option<(String, f64)>,
     tip_lines: std::cell::RefCell<Option<((usize, usize), Vec<Arc<Image>>)>>,
@@ -559,7 +563,7 @@ impl Menu {
         let btn = sp.buttons.iter().map(|_| Btn { since: now, ..Btn::default() }).collect();
         let hover = vec![Hover::default(); sp.buttons.len()];
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
-        Self { sp, snow_on: false, play_mode: 0, snow: Default::default(), my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]),
+        Self { sp, snow_on: false, play_mode: 0, snow: Default::default(), my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]), ppy_press: None,
             music, bars: vec![0.0; BARS], bar_place: std::cell::Cell::new((f32::NAN, 0.0, 0.0)), data: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0, sync_beat: 0,
             shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
     }
@@ -880,13 +884,17 @@ impl Menu {
         let len = audio.track.map_or(0.0, |t| t.music.len_ms());
         self.progress = (len > 0.0).then(|| (audio.song_ms / len) as f32);
         // ppy logo (`menu-copyright`): BottomLeft at (2, 2) from the bottom left, hover = tint and a springy scale (see `ppy_look`);
-        // click (on release) opens osu.ppy.sh. shortcut: the website is not opened.
+        // a press on it clicks on the release (anywhere) within 10 units of the press point: stable opens its website there, osmium the project's page
         if let Some(c) = &self.sp.copyright {
             let s = self.ppy_look(now).1;
             let (cw, ch) = (c.img.w as f32 / c.scale as f32 * 0.625 * s, c.img.h as f32 / c.scale as f32 * 0.625 * s);
             let (vx, vy) = (hm.0 / ratio, hm.1 / ratio);
             let on = !gate && vx >= 2.0 && vx < 2.0 + cw && vy <= 478.0 && vy > 478.0 - ch;
             if on != self.ppy.0 { self.ppy = (on, now, self.ppy_look(now).0) }
+            if on && pressed { self.ppy_press = Some(mouse) }
+        }
+        if raw & 3 == 0 {
+            if let Some(p) = self.ppy_press.take() { if (mouse.0 - p.0).hypot(mouse.1 - p.1) / ratio < 10.0 { action = Action::Copyright } }
         }
         // osu!direct tab (window px: right edge, vertically centred); a press opens osu!direct ("menu-direct-click", else "menuhit")
         if let Some((_, over)) = &self.sp.direct {
@@ -1497,6 +1505,26 @@ mod tests {
         // the first E only wakes the idle menu, the next one is the Edit button
         assert!(m.update(100.0, (0.0, 0.0), 0, &['e'], (1280, 720), &audio, false).1 != Action::NotImplemented);
         assert!(m.update(200.0, (0.0, 0.0), 0, &['e'], (1280, 720), &audio, false).1 == Action::NotImplemented);
+    }
+
+    #[test]
+    fn ppy_logo_clicks_on_a_release_near_the_press() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        let audio = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
+        let at = (10.0, 710.0);
+        let mut t = 100.0;
+        let mut step = |m: &mut Menu, p: (f32, f32), btn: i32| { t += 16.0; m.update(t, p, btn, &[], (1280, 720), &audio, false).1 };
+        step(&mut m, at, 0);
+        assert_eq!(step(&mut m, at, 1), Action::None);
+        assert_eq!(step(&mut m, (at.0 + 9.0, at.1), 0), Action::Copyright);
+        // dragged off by 10 units (15 px at 720p) or more: nothing
+        step(&mut m, at, 1);
+        assert_eq!(step(&mut m, (at.0 + 15.0, at.1), 0), Action::None);
     }
 
     #[test]
