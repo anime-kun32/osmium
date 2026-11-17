@@ -39,6 +39,12 @@ impl Settings {
         Self { dim: cfg.num("DimLevel", 80.0).clamp(0.0, 100.0), storyboard_off: !cfg.bool("ShowStoryboard", true), video_off: !cfg.bool("Video", true),
             skin_off: cfg.bool("IgnoreBeatmapSkins", false), hitsounds_off: cfg.bool("IgnoreBeatmapSamples", false) }
     }
+    /// A map with its own settings (osu!.db's flags: ignore hitsounds, ignore skin, no storyboard, no video): those, the video only
+    /// with the Video option on, and the map's dim (`dim`, else the option's).
+    pub fn from_map(cfg: &crate::options::Cfg, flags: [bool; 4], dim: Option<i32>) -> Self {
+        let [hitsounds_off, skin_off, storyboard_off, video] = flags;
+        Self { dim: dim.map_or(cfg.num("DimLevel", 80.0), f64::from).clamp(0.0, 100.0), storyboard_off, video_off: !cfg.bool("Video", true) || video, skin_off, hitsounds_off }
+    }
     fn flag(&mut self, i: usize) -> &mut bool { match i { 0 => &mut self.storyboard_off, 1 => &mut self.video_off, 2 => &mut self.skin_off, _ => &mut self.hitsounds_off } }
 }
 
@@ -259,6 +265,18 @@ impl Visual {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_maps_own_settings_replace_the_options() {
+        let mut cfg = crate::options::Cfg::default();
+        cfg.set("IgnoreBeatmapSamples", "1".to_string());
+        assert!(Settings::from_cfg(&cfg).hitsounds_off);
+        // the map's flags win, its dim too; the video stays off while the Video option is
+        let s = Settings::from_map(&cfg, [false, true, false, false], Some(40));
+        assert_eq!((s.hitsounds_off, s.skin_off, s.video_off, s.dim), (false, true, false, 40.0));
+        cfg.set("Video", "0".to_string());
+        assert!(Settings::from_map(&cfg, [false; 4], None).video_off);
+    }
+
     use super::*;
 
     fn bare(replay: bool) -> Visual {

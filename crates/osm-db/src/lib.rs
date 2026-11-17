@@ -71,7 +71,7 @@ pub struct BeatmapEntry {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct EntryAt { pub start: usize, pub end: usize, pub unplayed: usize, pub mania_scroll_speed: usize, pub grades: usize, pub stars: (usize, usize) }
+pub struct EntryAt { pub start: usize, pub end: usize, pub unplayed: usize, pub visual: usize, pub mania_scroll_speed: usize, pub grades: usize, pub stars: (usize, usize) }
 
 /// The osu!.db version stable writes (its build date).
 pub const VERSION: i32 = 20260924;
@@ -127,7 +127,7 @@ fn beatmap(r: &mut Reader, version: i32) -> R<BeatmapEntry> {
     e.local_offset = r.i16()?; e.stack_leniency = r.f32()?; e.mode = r.u8()?;
     e.source = r.string()?; e.tags = r.string()?; e.online_offset = r.i16()?; e.title_font = r.string()?;
     e.at.unplayed = r.pos; e.unplayed = r.bool()?; e.last_played = r.i64()?; e.osz2 = r.bool()?; e.folder = r.string()?; e.last_checked = r.i64()?;
-    e.ignore_sound = r.bool()?; e.ignore_skin = r.bool()?; e.disable_storyboard = r.bool()?; e.disable_video = r.bool()?; e.visual_override = r.bool()?;
+    e.at.visual = r.pos; e.ignore_sound = r.bool()?; e.ignore_skin = r.bool()?; e.disable_storyboard = r.bool()?; e.disable_video = r.bool()?; e.visual_override = r.bool()?;
     if version < 20140609 { r.i16()?; }
     e.last_modified2 = r.i32()?; e.at.mania_scroll_speed = r.pos; e.mania_scroll_speed = r.u8()?;
     e.at.end = r.pos;
@@ -153,7 +153,8 @@ pub fn parse_osu_db(b: &[u8]) -> R<OsuDb> {
 
 /// What `patch_osu_db` writes into a kept entry: its unplayed flag, mania scroll speed, grades (osu!, catch, taiko, mania) and star
 /// ratings (osu!, taiko, catch, mania).
-pub struct EntryPatch { pub unplayed: bool, pub mania_scroll_speed: u8, pub grades: [u8; 4], pub star_ratings: [Vec<(i32, f64)>; 4], pub online: Option<OnlineInfo> }
+/// `visual`: the visual-settings flags (ignore hitsounds, ignore skin, no storyboard, no video, the map has its own settings).
+pub struct EntryPatch { pub unplayed: bool, pub visual: [bool; 5], pub mania_scroll_speed: u8, pub grades: [u8; 4], pub star_ratings: [Vec<(i32, f64)>; 4], pub online: Option<OnlineInfo> }
 
 /// What an online leaderboard reply changes in an entry: ranked status, beatmap and set ids, local offset (reset when the online one
 /// changes), online offset and display title string. A changed entry is written whole.
@@ -197,6 +198,7 @@ pub fn patch_osu_db(b: &[u8], db: &OsuDb, entries: &[Entry], folder_count: i32) 
                 let o = p.online.clone().unwrap_or_default();
                 let mut e = (*e).clone();
                 (e.unplayed, e.mania_scroll_speed, e.grades, e.star_ratings) = (p.unplayed, p.mania_scroll_speed, p.grades, p.star_ratings.clone());
+                [e.ignore_sound, e.ignore_skin, e.disable_storyboard, e.disable_video, e.visual_override] = p.visual;
                 (e.ranked_status, e.beatmap_id, e.set_id, e.local_offset, e.online_offset, e.title_font) = (o.ranked_status, o.beatmap_id, o.set_id, o.local_offset, o.online_offset, o.title_font);
                 write_entry(&mut out, &e);
             }
@@ -210,6 +212,7 @@ pub fn patch_osu_db(b: &[u8], db: &OsuDb, entries: &[Entry], folder_count: i32) 
                 let end = out.len();
                 let at = |off: usize| end - (e.at.end - off);
                 out[at(e.at.unplayed)] = p.unplayed as u8;
+                out[at(e.at.visual)..][..5].copy_from_slice(&p.visual.map(u8::from));
                 out[at(e.at.mania_scroll_speed)] = p.mania_scroll_speed;
                 out[at(e.at.grades)..][..4].copy_from_slice(&p.grades);
             }
@@ -580,13 +583,15 @@ mod tests {
         let db0 = OsuDb { account_unlocked: true, player: "p".into(), ..Default::default() };
         let b = patch_osu_db(&[], &db0, &[Entry::New(Box::new(entry("a.osu"))), Entry::New(Box::new(entry("b.osu")))], 1);
         let db = parse_osu_db(&b).unwrap();
-        let keep = |e: &BeatmapEntry, online| EntryPatch { unplayed: e.unplayed, mania_scroll_speed: 7, grades: e.grades, star_ratings: e.star_ratings.clone(), online };
+        let keep = |e: &BeatmapEntry, online| EntryPatch { unplayed: e.unplayed, visual: [false, true, false, false, true], mania_scroll_speed: 7, grades: e.grades, star_ratings: e.star_ratings.clone(), online };
         let info = OnlineInfo { ranked_status: 4, beatmap_id: 9, set_id: 5, local_offset: 0, online_offset: -10, title_font: "new\ntitle".into() };
         let out = patch_osu_db(&b, &db, &[Entry::Kept(&db.beatmaps[0], keep(&db.beatmaps[0], Some(info))), Entry::Kept(&db.beatmaps[1], keep(&db.beatmaps[1], None))], 1);
         let again = parse_osu_db(&out).unwrap();
         let (a, c) = (&again.beatmaps[0], &again.beatmaps[1]);
         assert_eq!((a.ranked_status, a.beatmap_id, a.online_offset, a.title_font.as_str(), a.mania_scroll_speed), (4, 9, -10, "new\ntitle", 7));
         assert_eq!((c.title_font.as_str(), c.mania_scroll_speed, c.osu_file.as_str()), ("old", 7, "b.osu"));
+        // the visual-settings flags, in both the rewritten and the patched entry
+        for e in [a, c] { assert_eq!([e.ignore_sound, e.ignore_skin, e.disable_storyboard, e.disable_video, e.visual_override], [false, true, false, false, true]) }
     }
 
     #[test]

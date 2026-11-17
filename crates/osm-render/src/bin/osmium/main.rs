@@ -111,7 +111,7 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     bloom: std::cell::Cell<Option<(f32, f32)>>,
     /// Visual Settings per beatmap folder (stable keeps them on the set's beatmap entries; shortcut: in memory, not written to osu!.db);
     /// the last play was left by the pause / fail menu's Retry (the drawer then opens without sliding); a tooltip from the play screen
-    visual: RefCell<std::collections::HashMap<PathBuf, osm_render::visual::Settings>>, retry_from_play: std::cell::Cell<bool>,
+    retry_from_play: std::cell::Cell<bool>,
     /// stable's per-map `DimLevel` (this session; folders): set by the dim slider when it differs from the global dim, and to the
     /// slider's value when a play with visual-settings changes ends
     dim_level: RefCell<std::collections::HashMap<PathBuf, i32>>,
@@ -1858,7 +1858,7 @@ fn main() {
     let chat = osm_render::chat::Chat::new(&skin, builtin, opts.strings().clone(), &opts.cfg, inst);
     let ctx = Ctx { inst, builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(builtin)), notes: RefCell::new(Notifications::new(&skin, builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), hires: std::cell::Cell::new(hires), hires_applied: std::cell::Cell::new(hires), max_texture, player_bloom: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, builtin)), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, builtin)), account: RefCell::new(osm_render::account::AccountDialog::new(&skin, builtin)), account_replies: mpsc::channel(), last_username: osu_db_player(inst), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, builtin)), force_reskin: Default::default(), skin_load: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), crash_hold: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
-        sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), visual: Default::default(), retry_from_play: Default::default(), dim_level: Default::default(), touch_device: Default::default(), submitting: Default::default(), submission: Default::default(), favourite_sets: Default::default(), play_count: Default::default(), retry_count: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
+        sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), retry_from_play: Default::default(), dim_level: Default::default(), touch_device: Default::default(), submitting: Default::default(), submission: Default::default(), favourite_sets: Default::default(), play_count: Default::default(), retry_count: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), unsubmitted: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
@@ -3498,14 +3498,13 @@ fn save_db(inst: &Path, sets: &[Vec<osm_render::select::Diff>], deleted: &[PathB
         if is_gone(&k) { return None }
         // an updated map: its entry is made again from the new file, keeping the per-map settings stable keeps
         if let Some(mut n) = by.get(&k).filter(|d| d.reread).and_then(|d| new_db_entry(d)) {
-            (n.osz2, n.last_checked, n.ignore_sound, n.ignore_skin, n.disable_storyboard, n.disable_video, n.visual_override, n.folder, n.osu_file) =
-                (e.osz2, e.last_checked, e.ignore_sound, e.ignore_skin, e.disable_storyboard, e.disable_video, e.visual_override, e.folder.clone(), e.osu_file.clone());
+            (n.osz2, n.last_checked, n.folder, n.osu_file) = (e.osz2, e.last_checked, e.folder.clone(), e.osu_file.clone());
             return Some(osm_db::Entry::New(Box::new(n)));
         }
         Some(osm_db::Entry::Kept(e, match by.get(&k) {
-            None => osm_db::EntryPatch { unplayed: e.unplayed, mania_scroll_speed: e.mania_scroll_speed, grades: e.grades, star_ratings: e.star_ratings.clone(), online: None },
+            None => osm_db::EntryPatch { unplayed: e.unplayed, visual: [e.ignore_sound, e.ignore_skin, e.disable_storyboard, e.disable_video, e.visual_override], mania_scroll_speed: e.mania_scroll_speed, grades: e.grades, star_ratings: e.star_ratings.clone(), online: None },
             // ratings calculated this session replace the file's
-            Some(d) => osm_db::EntryPatch { unplayed: !d.played, mania_scroll_speed: d.mania_speed, grades: d.grades,
+            Some(d) => osm_db::EntryPatch { unplayed: !d.played, visual: d.db_visual, mania_scroll_speed: d.mania_speed, grades: d.grades,
                 star_ratings: std::array::from_fn(|m| if d.mod_stars_by[m].is_empty() { e.star_ratings[m].clone() } else { d.mod_stars_by[m].clone() }),
                 // what a leaderboard reply told the map this session
                 online: d.replied.then(|| osm_db::OnlineInfo { ranked_status: d.status, beatmap_id: d.ids[0], set_id: d.ids[1], local_offset: d.offsets.0 as i16,
@@ -3553,6 +3552,7 @@ fn new_db_entry(d: &osm_render::select::Diff) -> Option<osm_db::BeatmapEntry> {
         stack_leniency: general("StackLeniency").and_then(|v| v.parse::<f32>().ok()).map_or(0.7, |v| v.clamp(0.0, 1.0)), mode: d.mode.clamp(0, 3) as u8,
         source: d.source.clone(), tags: bm.metadata.get("Tags").cloned().unwrap_or_default(), online_offset: d.offsets.1 as i16, title_font: d.title_font.clone(),
         unplayed: !d.played, last_played: d.last_played, folder: d.path.parent()?.file_name()?.to_string_lossy().into_owned(), mania_scroll_speed: d.mania_speed,
+        ignore_sound: d.db_visual[0], ignore_skin: d.db_visual[1], disable_storyboard: d.db_visual[2], disable_video: d.db_visual[3], visual_override: d.db_visual[4],
         ..Default::default()
     })
 }
@@ -3902,7 +3902,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let relative_speed = Arc::new(std::sync::atomic::AtomicU64::new(osm_beatmap::mania::relative_speed(&bm, mods, speed, bpm_scale).to_bits()));
     let mania_opts = stage_cfg.as_ref().map(|c| osm_beatmap::judge::ManiaOpts { relative_speed: f64::from_bits(relative_speed.load(Relaxed)), hit_position: c.hit_position,
         split: c.split(mods), special: c.special, seed: PLAY_SEED.load(Relaxed) });
-    let vs = ctx.visual.borrow().get(&folder).copied().unwrap_or_else(|| osm_render::visual::Settings::from_cfg(&ctx.opts.borrow().cfg));
+    // the map's own visual settings (stable keeps them in osu!.db) once they were changed for it, else the options'
+    let vs = match ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map(|d| d.db_visual) {
+        Some([s, k, b, v, true]) => osm_render::visual::Settings::from_map(&ctx.opts.borrow().cfg, [s, k, b, v], ctx.dim_level.borrow().get(&folder).copied()),
+        _ => osm_render::visual::Settings::from_cfg(&ctx.opts.borrow().cfg),
+    };
     // Cinema: dim 0, storyboard + video on, beatmap skin and hitsounds not ignored, for this play only
     let vs = if cinema { osm_render::visual::Settings { dim: 0.0, storyboard_off: false, video_off: false, skin_off: false, hitsounds_off: false } } else { vs };
     // stable's Player leaves at once ("can't load beatmap") when the loader threw, when a colour it reads (beatmap skin on) is
@@ -4640,7 +4644,13 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 }
             }
             if !changes.is_empty() {
-                ctx.visual.borrow_mut().insert(folder.clone(), v.s);
+                // the played map now has its own settings; the set's other difficulties take its flags (the video's only with the Video
+                // option on) but keep using the options until they're changed there too
+                let video = ctx.opts.borrow().cfg.bool("Video", true);
+                for d in ctx.sets.borrow_mut().iter_mut().flatten().filter(|d| d.path.parent() == Some(folder.as_path())) {
+                    let mine = d.path == map_path;
+                    d.db_visual = [v.s.hitsounds_off, v.s.skin_off, v.s.storyboard_off, if mine || video { v.s.video_off } else { d.db_visual[3] }, mine || d.db_visual[4]];
+                }
                 vis_dirty = true;
                 if changes.contains(&Change::Dim) && v.s.dim != ctx.opts.borrow().cfg.num("DimLevel", 80.0) { ctx.dim_level.borrow_mut().insert(folder.clone(), v.s.dim as i32); }
             }
@@ -5243,8 +5253,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // the visual settings line: the map's own dim (stable's `DimLevel`), its flags (this session's visual-settings choices, else
         // osu!.db's), whether the background image loaded, whether there is an .osb
         let dim = ctx.dim_level.borrow().get(&folder).copied();
-        let db_flags = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or([false; 3], |d| d.db_visual);
-        let vflags = ctx.visual.borrow().get(&folder).map_or(db_flags, |v| [v.hitsounds_off, v.skin_off, v.storyboard_off]);
+        let vflags = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or([false; 3], |d| [d.db_visual[0], d.db_visual[1], d.db_visual[2]]);
         let bg_shown = bm.background.as_ref().is_none_or(|f| osm_render::storyboard::find_ci(&folder, f).is_some());
         let visual = osm_render::submit::visual_line(dim, vflags, bg_shown, !osb_md5.is_empty());
         let wall = (ctx.t0.elapsed().as_secs_f64() * 1000.0 - now0) as i32;

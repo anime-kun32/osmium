@@ -58,8 +58,9 @@ pub struct Diff {
     /// 60000 / the shortest uninherited beat length (capped at 5000 ms), 0 without timing points; the BPM
     /// sort and group key
     pub top_bpm: f64,
-    /// osu!.db's per-map visual-settings flags: ignore the map's hitsounds, its skin, no storyboard
-    pub db_visual: [bool; 3],
+    /// the per-map visual-settings flags (osu!.db's, then this session's): ignore the map's hitsounds, its skin, no storyboard, no
+    /// video, and whether the map uses them (stable's override flag: else the global options apply)
+    pub db_visual: [bool; 5],
 }
 
 use osm_beatmap::bpm_range;
@@ -109,7 +110,7 @@ pub fn read_diff(inst: &Path, path: &Path, e: Option<&osm_db::BeatmapEntry>) -> 
     let ids = [e.map_or_else(|| m("BeatmapID").parse().unwrap_or(0), |e| e.beatmap_id), set_id, e.map_or(0, |e| e.thread_id)];
     let top = bm.timing_points.iter().filter(|t| t.uninherited).map(|t| t.beat_length).fold(5000.0, f64::min);
     Some(Diff { search, ids, title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(), licence: String::new(), replied: false, reread: false, offsets: e.map_or((0, 0), |e| (e.local_offset as i32, e.online_offset as i32)), mania_speed: e.map_or(0, |e| e.mania_scroll_speed),
-        db_visual: e.map_or([false; 3], |e| [e.ignore_sound, e.ignore_skin, e.disable_storyboard]),
+        db_visual: e.map_or([false; 5], |e| [e.ignore_sound, e.ignore_skin, e.disable_storyboard, e.disable_video, e.visual_override]),
         md5: e.map(|e| e.md5.clone()).unwrap_or_default(), date: e.map_or(0, |e| e.last_modified), last_played: e.map_or(0, |e| e.last_played), osz2: e.is_some_and(|e| e.osz2),
         top_bpm: if bm.timing_points.is_empty() || top == 0.0 { 0.0 } else { 60000.0 / top },
         title: m("Title"), artist: m("Artist"), creator: m("Creator"), version: m("Version"),
@@ -2372,6 +2373,7 @@ impl SongSelect {
             (n.ids, n.offsets, n.grades, n.played, n.status, n.title_font, n.licence, n.mania_speed, n.last_played, n.replied, n.reread) =
                 (old.ids, old.offsets, old.grades, old.played, old.status, old.title_font.clone(), old.licence.clone(), old.mania_speed, old.last_played, old.replied, true);
             (n.stars_by, n.mod_stars_by) = Default::default();
+            n.db_visual = old.db_visual;
             n.set_play_mode(self.play_mode);
             for (_, list) in self.collections.iter_mut() {
                 if let Some(i) = list.iter().position(|m| *m == old.md5) { list.remove(i); list.push(n.md5.clone()); moved = true }
