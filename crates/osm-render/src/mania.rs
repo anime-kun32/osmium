@@ -760,7 +760,7 @@ impl crate::Scene {
                 let top = bottom - len;
                 if top > 482.0 || bottom < 0.0 { continue }
                 // animated while held (frames advance only then)
-                let run: f64 = vis.anim.iter().map(|&(a, b)| (tf.min(b as f64) - a as f64).max(0.0)).sum();
+                let run: f64 = vis.anim.iter().map(|&(a, b)| (tf.min(b as f64) - a as f64).max(0.0)).chain(play.open_anims.iter().filter(|o| o.0 == i).map(|o| (tf - o.1 as f64).max(0.0))).sum();
                 let fr = frame(&m.sprites.body[n.column], run, 30.0, false).unwrap_or(body);
                 let (_, dh) = disp(fr);
                 let flip = cfg.note_flip(n.column, "L", true);

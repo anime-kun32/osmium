@@ -80,6 +80,8 @@ struct Obj { x: f32, y: f32, start: i32, end: i32, colour: (u8, u8, u8), combo_i
     req: i32 }
 
 pub struct Scene { objs: Vec<Obj>, judged: Judged,
+    /// index of the last input frame with the smoke key held (None: never held), so frames without smoke skip its walk
+    smoke_last: Option<usize>,
     /// per object: spinner frames (empty for non-spinners)
     spins: Vec<Vec<judge::SpinSample>>,
     /// per object: (time, code) of its circle / slider-final / spinner result
@@ -258,7 +260,8 @@ impl Scene {
         let (results, head_hit, spins) = derive(objs.len(), &judged);
         let span = (objs.first().map_or(0, |o| o.start), objs.iter().map(|o| o.end).max().unwrap_or(0));
         let (kiai, kiai_beats) = kiai_timeline(bm, mods, span.1);
-        Self { objs, judged, spins, results, head_hit, mods, span, preempt: df.preempt, radius: df.circle_radius as f32, cs_scale: difficulty::cs_scale(d("CircleSize", 5.0), mods), stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, key_overlay_on_top: false, mouse_lamps: true, lead_in: -skip::song_start(bm, df.preempt, 0), layers: (1.0, 1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
+        let smoke_last = judged.inputs.iter().rposition(|i| i.keys & 16 != 0);
+        Self { objs, judged, smoke_last, spins, results, head_hit, mods, span, preempt: df.preempt, radius: df.circle_radius as f32, cs_scale: difficulty::cs_scale(d("CircleSize", 5.0), mods), stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, key_overlay_on_top: false, mouse_lamps: true, lead_in: -skip::song_start(bm, df.preempt, 0), layers: (1.0, 1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
             // countdown on when the key is missing (stable's default)
             warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, score_meter: 2, score_meter_scale: 1.0, hit_lighting: true, my_pc_sucks: false, hidden_first_approach: true, cursor_out: None, mod_icons_at: None, mod_icons_stay: false, flashlight: None, knob_scale: None, draws: Default::default(), mania: None,
             overlay_above: match bm.general.get("OverlayPosition").map(|v| v.trim().to_ascii_lowercase()).as_deref() { Some("above" | "2") => Some(true), Some("below" | "1") => Some(false), _ => None },
@@ -278,12 +281,15 @@ impl Scene {
     /// has (`Session::snapshot_after`) gets them back from the previous result.
     pub fn update(&mut self, mut judged: Judged) {
         (self.results, self.head_hit, self.spins) = derive(self.objs.len(), &judged);
+        // the frames this scene has not seen yet start here
+        let new = judged.inputs_from.min(self.judged.inputs.len());
         if judged.inputs_from > 0 {
             let mut inputs = std::mem::take(&mut self.judged.inputs);
             inputs.truncate(judged.inputs_from);
             inputs.append(&mut judged.inputs);
             (judged.inputs, judged.inputs_from) = (inputs, 0);
         }
+        self.smoke_last = judged.inputs[new..].iter().rposition(|i| i.keys & 16 != 0).map(|i| i + new).or(self.smoke_last.filter(|&l| l < new));
         self.judged = judged;
     }
 

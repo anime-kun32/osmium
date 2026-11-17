@@ -14,6 +14,8 @@ fn main() {
     win.set_letterbox(Some(((w, h), (ww as i32 / 6, wh as i32 / 6))));
     let cv = Scene::new(&bm, 0).draw_skinned(a[2].parse().expect("t_ms"), w, h, &sprites);
     let gpu = win.present_captured(&cv);
+    // the same list again: slider bodies come from their kept textures from the third frame on, which must not change a pixel
+    for n in 2..=4 { assert!(win.present_captured(&cv) == gpu, "frame {n} of the same draw list differs from the first") }
     let cpu = cv.raster();
     let d: Vec<u32> = gpu.chunks(3).zip(&cpu).map(|(g, c)| (0..3).map(|k| (g[2 - k] as i32 - (c >> (k * 8) & 255) as i32).unsigned_abs()).max().unwrap()).collect();
     println!("window {ww}x{wh}, game {w}x{h} | mean |diff| {:.3} | >32: {}", d.iter().map(|&v| v as f64).sum::<f64>() / d.len() as f64, d.iter().filter(|&&v| v > 32).count());

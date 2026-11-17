@@ -70,6 +70,20 @@ pub struct Judged {
     key_spans: [Vec<(i32, i32)>; 4],
 }
 
+/// how far behind the judged time (song ms) a live display resumes from: results land up to a step behind the clock
+const DISP_HORIZON: i32 = 1000;
+
+/// The display easing's running state (`Judged::build_display_cached`).
+#[derive(Clone, Copy)]
+struct DispState { disp: f64, fill_on: bool, recovering: bool, look: f64, pulse_end: f64, t: f64, prev: f64, real: f64 }
+
+/// Where a live play's display easing resumes: the state after the frames `out` (the last of them) and `pulses`, valid for the
+/// same arguments (`key`) while no result / recovery past the counted ones, nor a fail, lies at or before it.
+#[derive(Default)]
+struct DispCache { key: Option<(i32, bool, i32, bool, usize)>, st: DispState, out: Vec<(i32, f32, f32)>, pulses: Vec<(i32, i32)>, events: usize, recoveries: usize, fail: Option<i32> }
+
+impl Default for DispState { fn default() -> Self { Self { disp: 0.0, fill_on: false, recovering: false, look: 200.0, pulse_end: f64::MIN, t: 0.0, prev: 0.0, real: 0.0 } } }
+
 /// real-time frame length of the eased HP display (stable's = frame ms / 16.667)
 const FRAME: f64 = 1000.0 / 60.0;
 
@@ -995,6 +1009,8 @@ pub struct Session {
     /// intro skips (from, to): the song time jumped
     skips: Vec<(i32, i32)>,
     grid: SixtyGrid,
+    /// the live snapshots' health-bar display so far
+    disp: std::cell::RefCell<DispCache>,
 }
 
 /// Recovers which recorded frames were the recorder's 60 Hz frames. Stable records a frame on every 60 Hz tick plus on
@@ -1043,7 +1059,7 @@ impl Session {
         let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], gk: (0, 0), c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0,
             v2,
             recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: vec![], replay_to_end: opts.replay_to_end };
-        let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, key_spans: Default::default(), lamps: [false; 4], mania: None, replay: false, generated: false, t: t_start, t_start, t_end, skips: vec![], grid: SixtyGrid::default() };
+        let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, key_spans: Default::default(), lamps: [false; 4], mania: None, replay: false, generated: false, t: t_start, t_start, t_end, skips: vec![], grid: SixtyGrid::default(), disp: Default::default() };
         if let Some(mo) = opts.mania {
             let stage = mo.stage(bm, mods);
             let (notes, load_error) = match mania::notes(bm, &stage, &stage.physical_map(mods, mo.seed)) { Ok(n) => (n, None), Err(e) => (vec![], Some(e)) };
@@ -1216,32 +1232,39 @@ impl Session {
     pub fn snapshot_after(&self, bm: &Beatmap, live: bool, have: usize) -> Judged {
         let (have, inputs) = (have.min(self.inputs.len()), self.inputs[have.min(self.inputs.len())..].to_vec());
         let leadin: i32 = bm.general.get("AudioLeadIn").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        let mut cache = self.disp.borrow_mut();
         if let Some(m) = &self.mania {
             let t = if live { self.t } else { self.t_end };
             let mut j = Judged { events: m.j.events.clone(), inputs, inputs_from: have, drain_rate: 0.0, drain: vec![], fail: m.j.fail, follow: vec![], spins: vec![], shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: m.j.recovered.clone(),
                 mania: Some(std::sync::Arc::new(m.j.snapshot_play(t))), key_spans: self.key_spans.clone() };
             // the mania health bar has no intro fill: it eases up from empty from the start of the lead-in (1800 ms before the first note at least)
             let first = m.j.notes().first().map_or(0, |n| n.start);
-            j.build_display_from(bm, -(leadin.max(1800 - first).max(0)), false, self.mods, t, &self.skips, !self.replay);
+            j.build_display_cached(bm, -(leadin.max(1800 - first).max(0)), false, self.mods, t, &self.skips, !self.replay, live.then(|| &mut *cache));
             return j;
         }
         let mut follow = self.r.follow.clone();
         if live { follow.extend(self.r.objs.iter().enumerate().filter(|(_, o)| o.slider.is_some() && o.tracking).map(|(i, o)| (i, o.track_since, self.t))) }
         let mut j = Judged { events: self.r.events.clone(), inputs, inputs_from: have, drain_rate: self.rate, drain: self.drain.clone(), fail: self.r.fail, follow, spins: self.r.spins.clone(), shakes: self.r.shakes.clone(), disp: vec![], fill_pulses: vec![], recoveries: self.r.recovered.clone(), mania: None, key_spans: self.key_spans.clone() };
-        j.build_display(bm, leadin, self.mods, if live { self.t } else { self.t_end }, &self.skips, !self.replay);
+        j.build_display_cached(bm, -(leadin.max(0)), true, self.mods, if live { self.t } else { self.t_end }, &self.skips, !self.replay, live.then(|| &mut *cache));
         j
     }
 }
 
 impl Judged {
-    /// stable's health-bar display easing (+ intro fill), frames of 1/60 real s.
+    /// The whole display, eased from the song's start.
+    #[cfg(test)]
+    fn build_display_from(&mut self, bm: &Beatmap, t0: i32, intro: bool, mods: i32, t_end: i32, skips: &[(i32, i32)], playing: bool) { self.build_display_cached(bm, t0, intro, mods, t_end, skips, playing, None) }
+
+    /// stable's health-bar display easing (+ intro fill), frames of 1/60 real s, from song time `t0`; `intro`: the bar fills in at the
+    /// start (osu!), else it eases up from empty (mania).
     /// The intro fill adds rate × the audio time since the last frame, so a skip (`skips`) lands as one big step (a full bar).
     /// `playing`: live play, where the first hit / drain tick ends the fill (stable's `Player.Playing`; watching never does).
-    fn build_display(&mut self, bm: &Beatmap, leadin: i32, mods: i32, t_end: i32, skips: &[(i32, i32)], playing: bool) { self.build_display_from(bm, -(leadin.max(0)), true, mods, t_end, skips, playing) }
-
-    /// `build_display` from song time `t0`; `intro`: the bar fills in at the start (osu!), else it eases up from empty (mania).
+    /// With a `cache` (a live play's, one per session) it resumes from where an earlier call got to instead of easing the bar from the
+    /// song's start again, and then keeps only the last seconds of the display (a live frame reads the current time).
+    /// The values are those of a full run: a resume point lies `DISP_HORIZON` behind the judged time, and is dropped when a result,
+    /// recovery, fail or skip at or before it has come in since.
     #[allow(clippy::too_many_arguments)]
-    fn build_display_from(&mut self, bm: &Beatmap, t0: i32, intro: bool, mods: i32, t_end: i32, skips: &[(i32, i32)], playing: bool) {
+    fn build_display_cached(&mut self, bm: &Beatmap, t0: i32, intro: bool, mods: i32, t_end: i32, skips: &[(i32, i32)], playing: bool, cache: Option<&mut DispCache>) {
         let leadin = -t0;
         let first = bm.hit_objects.first().map_or(0, |o| o.time) as f64;
         let (mut fill, mut fill_from) = (0.02f64, if leadin > 0 { -(leadin as f64) } else { 0.0 });
@@ -1250,39 +1273,50 @@ impl Judged {
         if mods & score::Mods::DOUBLE_TIME != 0 { fill *= 1.5 }
         let t0 = t0 as f64;
         let (drain_from, first_event) = (self.drain.first().map_or(i32::MAX, |d| d.0), self.events.first().map_or(i32::MAX, |e| e.t));
-        let (mut disp, mut fill_on) = (0.0f64, intro);
         // Easy's recovery turns the fill flag back on (refilling in real time, modelled by `hold_display`); the look holds meanwhile
-        let (mut recovering, mut look) = (false, 200.0f64);
-        let (mut out, mut pulses) = (vec![], vec![]);
         // knob bump: added while filling when the previous one (150 ms of game time) has ended
-        let mut pulse_end = f64::MIN;
-        let (mut t, mut prev, mut real) = (t0, t0, 0.0f64);
-        while t <= t_end as f64 {
-            let ti = t as i32;
+        let start = DispState { disp: 0.0, fill_on: intro, recovering: false, look: 200.0, pulse_end: f64::MIN, t: t0, prev: t0, real: 0.0 };
+        let key = (t0 as i32, intro, mods, playing, skips.len());
+        let (mut st, mut out, mut pulses) = match &cache {
+            Some(c) if c.key == Some(key) && c.st.t <= t_end as f64 && c.fail == self.fail.filter(|&f| f <= c.st.prev as i32)
+                && self.events.get(c.events).is_none_or(|e| e.t > c.st.prev as i32) && self.recoveries.get(c.recoveries).is_none_or(|&r| r > c.st.prev as i32) => (c.st, c.out.clone(), c.pulses.clone()),
+            _ => (start, vec![], vec![]),
+        };
+        let mut resume = None;
+        while st.t <= t_end as f64 {
+            if resume.is_none() && st.t > (t_end - DISP_HORIZON) as f64 { resume = Some((st, out.len(), pulses.len())) }
+            let DispState { disp, fill_on, recovering, look, pulse_end, t, prev, real } = &mut st;
+            let ti = *t as i32;
             // the first drain tick / hit result cancels the intro fill
-            if playing && ti >= drain_from.min(first_event) { (fill_on, recovering) = (false, false) }
+            if playing && ti >= drain_from.min(first_event) { (*fill_on, *recovering) = (false, false) }
             // the look updates first in stable's update, from the previous frame's display, unless a fill from the start is running
-            if !((fill_on || recovering) && fill_from <= 0.0) { look = disp }
+            if !((*fill_on || *recovering) && fill_from <= 0.0) { *look = *disp }
             let real_hp = self.hp_at(ti);
             // a recovery: the bar refills in real time while the song waits, until 5 short of the HP (then the song goes on)
-            if self.recoveries.iter().any(|&r| r > prev as i32 && r <= ti) { disp = disp.max(real_hp - 5.0); recovering = true }
-            if disp < real_hp {
-                if fill_on {
-                    if fill_from < t {
-                        disp = (disp + fill * (t - prev)).min(200.0);
-                        if real >= pulse_end { pulses.push((ti, (t + 150.0 * tr) as i32)); pulse_end = real + 150.0 }
+            if self.recoveries.iter().any(|&r| r > *prev as i32 && r <= ti) { *disp = disp.max(real_hp - 5.0); *recovering = true }
+            if *disp < real_hp {
+                if *fill_on {
+                    if fill_from < *t {
+                        *disp = (*disp + fill * (*t - *prev)).min(200.0);
+                        if *real >= *pulse_end { pulses.push((ti, (*t + 150.0 * tr) as i32)); *pulse_end = *real + 150.0 }
                     }
                 }
-                else { disp = (disp + (real_hp - disp) / 4.0).min(200.0) }
-            } else if disp > real_hp {
-                (fill_on, recovering) = (false, false);
-                disp = (disp - (disp - real_hp) / 6.0).max(0.0);
+                else { *disp = (*disp + (real_hp - *disp) / 4.0).min(200.0) }
+            } else if *disp > real_hp {
+                (*fill_on, *recovering) = (false, false);
+                *disp = (*disp - (*disp - real_hp) / 6.0).max(0.0);
             }
-            out.push((ti, disp as f32, look as f32));
-            prev = t;
-            t += FRAME * tr;
-            real += FRAME;
-            if let Some(&(_, to)) = skips.iter().find(|s| prev < s.0 as f64 && t >= s.0 as f64) { t = to as f64 }
+            out.push((ti, *disp as f32, *look as f32));
+            *prev = *t;
+            *t += FRAME * tr;
+            *real += FRAME;
+            if let Some(&(_, to)) = skips.iter().find(|s| *prev < s.0 as f64 && *t >= s.0 as f64) { *t = to as f64 }
+        }
+        if let (Some(c), Some((st, n, np))) = (cache, resume) {
+            // the frames up to the resume point: only the last second of them is kept
+            let cut = n.saturating_sub(64);
+            out.drain(..cut);
+            *c = DispCache { key: Some(key), st, out: out[..n - cut].to_vec(), pulses: pulses[..np].to_vec(), events: self.events.len(), recoveries: self.recoveries.len(), fail: self.fail.filter(|&f| f <= st.prev as i32) };
         }
         self.fill_pulses = pulses;
         self.disp = out;
@@ -1292,6 +1326,34 @@ impl Judged {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_display_resumes_to_the_same_values() {
+        // circles every 400 ms from 2 s (every 5th missed: its press is dropped), HP 8 so the bar keeps moving, then a skip-free outro
+        let objs: String = (0..60).map(|i| format!("{},192,{},1,0\n", 100 + i % 5 * 60, 2000 + i * 400)).collect();
+        let bm = crate::parse(&format!("osu file format v14\n[General]\nAudioLeadIn: 500\n[Difficulty]\nHPDrainRate:8\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n{objs}"));
+        for (mods, replay) in [(0, true), (0, false), (score::Mods::DOUBLE_TIME, true), (2, false)] {
+            let mut presses = 0;
+            let inputs: Vec<Input> = auto_inputs(&bm, mods, 0).into_iter().filter(|i| { if i.keys != 0 { presses += 1 } i.keys == 0 || presses % 9 != 0 }).collect();
+            let mut s = Session::new(&bm, mods, Opts::default());
+            s.replay = replay;
+            for &i in &inputs { s.push(i) }
+            let mut t = s.t_start;
+            while t < s.t_end {
+                t += 7;
+                s.advance_to(t);
+                let resumed = s.snapshot(&bm, true);
+                *s.disp.borrow_mut() = DispCache::default();
+                let full = s.snapshot(&bm, true);
+                assert_eq!((&resumed.disp, &resumed.fill_pulses), (&full.disp, &full.fill_pulses), "at {t}, mods {mods}");
+                // and the kept part is the end of the whole display
+                let mut whole = full.clone();
+                whole.build_display_from(&bm, -500, true, mods, s.t, &s.skips, !replay);
+                assert!(whole.disp.ends_with(&full.disp) && (full.disp.len() >= 60 || full.disp.len() == whole.disp.len()), "at {t}");
+            }
+            assert!(s.events().iter().any(|e| e.code == MISS) && s.events().len() >= 60);
+        }
+    }
 
     #[test]
     fn intro_fill_skip_and_pulses() {

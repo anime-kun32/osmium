@@ -1667,9 +1667,27 @@ impl Ctx<'_> {
             cv.cmds.push(osm_render::draw::Cmd::Bloom { mag: 0.004, alpha, redtint: 0.0, additive: false });
         }
         if let Some((mag, alpha)) = self.bloom.take() { cv.cmds.push(osm_render::draw::Cmd::Bloom { mag, alpha, redtint: 0.0, additive: true }) }
+        let pre = self.t0.elapsed().as_secs_f64() * 1000.0;
         match shot {
             Some(upload) => { let rgb = win.present_captured(&cv); self.save_screenshot(&rgb, cv.w, cv.h, upload, now) }
             None => win.present(&cv),
+        }
+        // OSM_FRAME_STATS=1: every 2 s, the average frame time split into the screen's own work (and the limiter's sleep), the overlays
+        // added here, the GL submit and the swap
+        static STATS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *STATS.get_or_init(|| std::env::var_os("OSM_FRAME_STATS").is_some()) {
+            // frames, window start, last frame's end, then sums: screen, overlays, GL submit, swap, draw commands
+            thread_local! { static SUMS: std::cell::Cell<[f64; 8]> = const { std::cell::Cell::new([0.0; 8]) } }
+            let end = self.t0.elapsed().as_secs_f64() * 1000.0;
+            let mut p = SUMS.get();
+            if p[2] > 0.0 { p[3] += now - p[2] }
+            (p[0], p[2], p[4], p[5], p[6], p[7]) = (p[0] + 1.0, end, p[4] + pre - now, p[5] + win.prof.0, p[6] + win.prof.1, p[7] + cv.cmds.len() as f64);
+            if end - p[1] >= 2000.0 {
+                let n = p[0];
+                eprintln!("{:?} {:.3} ms/frame ({:.0} fps) | screen {:.3} overlays {:.3} gl {:.3} swap {:.3} | {:.0} cmds", self.screen.get(), (end - p[1]) / n, n * 1000.0 / (end - p[1]), p[3] / n, p[4] / n, p[5] / n, p[6] / n, p[7] / n);
+                p = [0.0, end, end, 0.0, 0.0, 0.0, 0.0, 0.0];
+            }
+            SUMS.set(p);
         }
         self.background_save(win, now);
     }
@@ -2209,8 +2227,7 @@ fn run_import(win: &mut Window, ctx: &Ctx, sfx: &osm_audio::Engine) {
         let mut cv = osm_render::draw::Canvas::new(w, h, 0);
         screen.draw(&mut cv, now);
         let (mx, my) = win.get_mouse_pos();
-        hist.push(Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } });
-        hist.retain(|i| i.t >= now as i32 - 700);
+        track_cursor(&mut hist, Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } });
         osm_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites(), &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
         ctx.present(win, cv);
         ctx.limit(win);
@@ -4779,8 +4796,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 let title = osm_render::replay_overlay::display_title(m("Artist"), m("Title"), m("Version"), &map_path.file_name().unwrap_or_default().to_string_lossy());
                 ctx.export_replay(&local_play(&s, &md5, &j, true, &rec, skip_boundary), &title, h as f32);
             }
-            hist.push(Input { t: now as i32, x: mx, y: my, keys: buttons | (win.is_xna_down(left) as i32 * 5) | (win.is_xna_down(right) as i32 * 10) });
-            hist.retain(|i| i.t >= now as i32 - 700);
+            track_cursor(&mut hist, Input { t: now as i32, x: mx, y: my, keys: buttons | (win.is_xna_down(left) as i32 * 5) | (win.is_xna_down(right) as i32 * 10) });
         }
         // quick retry (also while paused / failed): holding QuickRetry (or Ctrl+R) raises the transition overlay
         // +10 per 60 fps frame, releasing lowers it −3; at 100: `pause-retry-click` and the map restarts. Not with Cinema, nor
@@ -5079,8 +5095,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // start (Visual Settings open), where song time stands still and the playfield's trail would never fade
         // (mania's game cursor is always the live mouse: its input frames hold keys, not positions)
         if ((done || !started) || mania) && paused_at.is_none() {
-            hist.push(Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } | (win.is_xna_down(left) as i32 * 5) | (win.is_xna_down(right) as i32 * 10) });
-            hist.retain(|i| i.t >= now as i32 - 700);
+            track_cursor(&mut hist, Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } | (win.is_xna_down(left) as i32 * 5) | (win.is_xna_down(right) as i32 * 10) });
         }
         // mania hides the game cursor while playing (`RulesetMania.AllowMouseHide`; replays too), elsewhere after 1 s without moving; fade out 300 ms,
         // in 100 ms, each from the current alpha
@@ -5610,8 +5625,7 @@ fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, mut rk
         // a medal dialog (a pDialog): with Shaders, the bloom renderer's extra pass at 0.004 and the backdrop's alpha
         if let Some(a) = rk.medal_bloom(now).filter(|_| ctx.opts.borrow().cfg.bool("Shaders", false)) { cv.cmds.push(osm_render::draw::Cmd::Bloom { mag: 0.004, alpha: a, redtint: 0.0, additive: false }) }
         let (mx, my) = win.get_mouse_pos();
-        hist.push(Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } });
-        hist.retain(|i| i.t >= now as i32 - 700);
+        track_cursor(&mut hist, Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } });
         osm_render::skinned::draw_cursor_inputs(&mut cv, &ctx.sprites(), &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
         ctx.present(win, cv);
         ctx.limit(win);
@@ -5738,6 +5752,13 @@ mod tests {
         assert!(list.iter().any(|r| r.0 == "1920x1080 Borderless") && !list.iter().any(|r| r.1 == "2560x1440"));
         assert_eq!((list.last().unwrap().0.as_str(), sel.as_str()), ("1000x700 (Options_Graphics_CustomResolution)", "1000x700"));
     }
+}
+
+/// Add a frame to a live cursor history (wall ms) and drop those over 700 ms old. A frame equal to the last one adds nothing: loops
+/// faster than 1 kHz would otherwise fill the history with copies, which every cursor draw walks.
+fn track_cursor(hist: &mut Vec<Input>, i: Input) {
+    if hist.last() != Some(&i) { hist.push(i) }
+    hist.drain(..hist.partition_point(|p| p.t < i.t - 700));
 }
 
 /// stable's frame limiter: each frame sleeps whole ms up to the frame period, carrying the sub-ms remainder and the

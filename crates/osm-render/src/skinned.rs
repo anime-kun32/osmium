@@ -855,7 +855,7 @@ impl Scene {
             let (clock, now) = match &self.clock { Some((c, now)) => (c, *now), None => { fallback = GameClock::song_rate(self.mods); (&fallback, fallback.game_at(t)) } };
             // per quad: rotation NextSingle(10), turn NextSingle(-0.25, 0.25)
             let turn = |k| { let d = self.draws.get(Fx::Smoke, k, |r| vec![r.next_double() as f32 * 10.0, r.next_single(-0.25, 0.25)]); (d[0], d[1]) };
-            for (x, y, rot, a) in smoke(&self.judged.inputs, clock, now, (s.img.w / s.scale) as f32, ratio, at, &turn) { sprite(&mut cv, s, x, y, ratio, 0.625 * 0.5, rot, (255, 255, 255), a, true) }
+            for (x, y, rot, a) in smoke(&self.judged.inputs, self.smoke_last, clock, now, (s.img.w / s.scale) as f32, ratio, at, &turn) { sprite(&mut cv, s, x, y, ratio, 0.625 * 0.5, rot, (255, 255, 255), a, true) }
         }
         let smoke_end = cv.cmds.len();
         for (n, &(s, combo)) in self.combo_bursts().iter().enumerate().filter(|(_, b)| (b.0..b.0 + 1200).contains(&t)) {
@@ -1713,7 +1713,7 @@ impl GameClock {
 /// still-visible quad to 1 -> 0 over 8 s (ease in) starting 2 ms after the previous one's; until its start a quad keeps the alpha it had (stable's update
 /// skips transforms that have not begun), so the re-lighting runs along the stroke from its oldest end. Returns (window x, y, rotation, alpha), oldest first.
 /// shortcut: the walk starts ≤ 20 s back (strokes re-fading more than 6000 quads at once lose their tail); fine unless that shows.
-fn smoke(inp: &[judge::Input], clock: &GameClock, now: f64, tex_w: f32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32), turn: &dyn Fn(u64) -> (f32, f32)) -> Vec<(f32, f32, f32, f32)> {
+fn smoke(inp: &[judge::Input], last_held: Option<usize>, clock: &GameClock, now: f64, tex_w: f32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32), turn: &dyn Fn(u64) -> (f32, f32)) -> Vec<(f32, f32, f32, f32)> {
     struct Puff { x: f32, y: f32, s: f64, rot: f32, turn: f32, refade: Option<(f64, f32)> }
     const TICK: f64 = 1000.0 / 60.0;
     if inp.is_empty() { return vec![] }
@@ -1721,6 +1721,8 @@ fn smoke(inp: &[judge::Input], clock: &GameClock, now: f64, tex_w: f32, ratio: f
     let fade = |p: &Puff, g: f64| 0.6 * (1.0 - linear(((g - p.s) / 4000.0) as f32));
     // start at an unheld frame so the stroke state (last quad, loop count) is right
     let mut from = inp.partition_point(|i| i.t <= clock.song_at(now - 20000.0));
+    // `last_held`: the last frame with the key held; none from the walk's start on leaves nothing to draw
+    if last_held.is_none_or(|l| l + 1 < from) { return vec![] }
     while from > 0 && held(&inp[from - 1]) { from -= 1 }
     let (mut done, mut stroke, mut last) = (Vec::<Puff>::new(), Vec::<Puff>::new(), None::<(f32, f32)>);
     let clear = |stroke: &mut Vec<Puff>, done: &mut Vec<Puff>, g: f64| {
@@ -1879,7 +1881,7 @@ mod judgement_tests {
         let i = |t, x, keys| osm_beatmap::judge::Input { t, x, y: 0.0, keys };
         let id = |x: f32, y: f32| (x, y);
         let c = GameClock::song_rate(0);
-        let smoke = |inp: &[osm_beatmap::judge::Input], t: i32| super::smoke(inp, &c, t as f64, 12.8, 2.0, id, &|_| (0.0, 0.1));
+        let smoke = |inp: &[osm_beatmap::judge::Input], t: i32| super::smoke(inp, inp.iter().rposition(|i| i.keys & 16 != 0), &c, t as f64, 12.8, 2.0, id, &|_| (0.0, 0.1));
         // held 0..1000 moving 0 -> 100 px (1.67 px per tick, under the 4 px step of a 12.8 px texture at ratio 2): one quad per tick on the cursor
         let inp = [i(0, 0.0, 16), i(1000, 100.0, 16), i(1001, 100.0, 0)];
         let held = smoke(&inp, 500);

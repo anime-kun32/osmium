@@ -22,6 +22,14 @@ pub struct Gpu {
     /// `sh_Texture2D_vs` + `sh_Bloom_fs`, its `mag` / `alpha` / `redtint` / `hirange` uniforms, and the frame copy it samples (with its size)
     bloom: (Prog, [Option<glow::UniformLocation>; 4]), frame: Option<(glow::Texture, usize, usize)>,
     vbo: glow::Buffer,
+    /// a slider body's mesh while it renders
+    mesh_vbo: glow::Buffer,
+    /// the frame's vertices (kept for its allocation)
+    verts: Vec<f32>,
+    /// frames drawn, and the size the programs' projection is set for
+    frame_no: u64, proj_size: Option<(usize, usize)>,
+    /// rendered slider bodies by `body_key`: their texture (once drawn two frames running) and the frame they were last drawn in
+    bodies: HashMap<u64, (Option<glow::Texture>, u64)>,
     /// uploaded images keyed by `Arc` address; the entry holds a clone so the address cannot be reused while cached
     tex: HashMap<usize, (Arc<Image>, glow::Texture)>,
     white: glow::Texture,
@@ -117,13 +125,14 @@ impl Gpu {
             let white = texture(&gl, 1, 1, Some(&[255; 4]));
             let grad = texture(&gl, TEX_W as u32, 1, None);
             let vbo = gl.create_buffer()?;
+            let mesh_vbo = gl.create_buffer()?;
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
             // no YUV program (a driver rejecting it): video frames are converted on the CPU instead
             let yuv = link(&gl, YUV_VS, &yuv_fs()).map_err(|e| eprintln!("osmium: video shader: {e}; converting video on the CPU")).ok().map(|p| {
                 for (i, n) in ["u_Y", "u_U", "u_V"].iter().enumerate() { gl.uniform_1_i32(gl.get_uniform_location(p, n).as_ref(), i as i32) }
                 (p, gl.get_uniform_location(p, "u_Size"))
             });
-            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, tex: HashMap::new(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None })
+            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), tex: HashMap::new(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None })
         }
     }
 
@@ -161,6 +170,7 @@ impl Gpu {
             gl.clear(glow::COLOR_BUFFER_BIT);
             gl.use_program(Some(self.p2.id));
             gl.uniform_matrix_4_f32_slice(Some(&self.p2.proj), false, &ortho(window.0, window.1));
+            self.proj_size = None;
             // the target's row 0 is the frame's bottom: flip v
             let (x0, y0, x1, y1) = (at.0 as f32, at.1 as f32, (at.0 + size.0 as i32) as f32, (at.1 + size.1 as i32) as f32);
             let q = |x: f32, y: f32, u: f32, v: f32| [x, y, 1.0, 1.0, 1.0, 1.0, u, v];
@@ -177,32 +187,32 @@ impl Gpu {
     pub fn unbind(&mut self) { unsafe { self.gl.bind_framebuffer(glow::FRAMEBUFFER, None) } }
 
     /// Draw the list into the current framebuffer (caller swaps).
+    ///
+    /// The whole frame's 2D vertices go to the GPU in one buffer; each run of quads with the same texture and blend is one draw call
+    /// into it (GL keeps primitive order within a call), and state is only set when it changes.
     pub fn draw(&mut self, cv: &Canvas) {
         let (w, h) = (cv.w, cv.h);
-        let proj = ortho(w, h);
         for img in &cv.upload { self.texture_of(img); }
         // before the frame: the conversion renders into its own target
         let video = cv.cmds.iter().find_map(|c| if let Cmd::Video { frame, .. } = c { Some(frame.clone()) } else { None });
         let video_tex = video.map(|f| self.video_texture(&f));
         if video_tex.is_none() { if let Some(v) = self.video.take() { self.drop_video(v) } }
-        unsafe {
-            let gl = &self.gl;
-            gl.viewport(0, 0, w as i32, h as i32);
-            let c = |sh: u32| ((cv.clear >> sh) & 255) as f32 / 255.0;
-            gl.clear_color(c(16), c(8), c(0), 1.0);
-            gl.clear(glow::COLOR_BUFFER_BIT);
-            for p in [&self.p2, &self.p3, &self.bloom.0] { gl.use_program(Some(p.id)); gl.uniform_matrix_4_f32_slice(Some(&p.proj), false, &proj) }
-            gl.enable(glow::BLEND);
-            gl.disable(glow::CULL_FACE);
-            gl.disable(glow::SCISSOR_TEST);
-        }
+        self.frame_no += 1;
+        let mut verts = std::mem::take(&mut self.verts);
+        verts.clear();
+        let mut ops: Vec<Op> = Vec::with_capacity(cv.cmds.len());
         // back-to-back bloom passes read the same frame (stable draws each of them from one render target)
         let mut prev_bloom = false;
-        // consecutive sprites with the same texture and blend go out as one draw call (GL keeps primitive order within it)
-        let (mut batch, mut batch_key) = (Vec::<f32>::new(), None);
+        let quads = |ops: &mut Vec<Op>, verts: &mut Vec<f32>, tex: glow::Texture, additive: bool, v: &[[f32; 8]]| {
+            let first = (verts.len() / 8) as i32;
+            for x in v { verts.extend_from_slice(x) }
+            match ops.last_mut() {
+                Some(Op::Draw { tex: t, additive: a, count, .. }) if (*t, *a) == (tex, additive) => *count += v.len() as i32,
+                _ => ops.push(Op::Draw { tex, additive, first, count: v.len() as i32 }),
+            }
+        };
         for cmd in &cv.cmds {
             let capture = !std::mem::replace(&mut prev_bloom, matches!(cmd, Cmd::Bloom { .. }));
-            if !matches!(cmd, Cmd::Sprite { .. }) { self.flush(&mut batch, &mut batch_key) }
             match cmd {
                 Cmd::Sprite { img, cx, cy, w: qw, h: qh, ang, uv, tint, alpha, additive } => {
                     let tex = self.texture_of(img);
@@ -212,36 +222,121 @@ impl Gpu {
                         [cx + lx * cs - ly * sn, cy + lx * sn + ly * cs, tint[0], tint[1], tint[2], *alpha, uv[0] + (uv[2] - uv[0]) * s, uv[1] + (uv[3] - uv[1]) * t]
                     };
                     let (a, b, c, d) = (corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0));
-                    if batch_key != Some((tex, *additive)) { self.flush(&mut batch, &mut batch_key); batch_key = Some((tex, *additive)) }
-                    for v in [a, b, c, a, c, d] { batch.extend_from_slice(&v) }
+                    quads(&mut ops, &mut verts, tex, *additive, &[a, b, c, a, c, d]);
                 }
                 Cmd::Video { cx, cy, w: qw, h: qh, tint, alpha, .. } => {
                     let Some(tex) = video_tex else { continue };
                     let q = |s: f32, t: f32| [cx + (s - 0.5) * qw, cy + (t - 0.5) * qh, tint[0], tint[1], tint[2], *alpha, s, t];
                     let (a, b, c, d) = (q(0.0, 0.0), q(1.0, 0.0), q(1.0, 1.0), q(0.0, 1.0));
-                    self.tris2(tex, &[a, b, c, a, c, d].concat(), false);
+                    quads(&mut ops, &mut verts, tex, false, &[a, b, c, a, c, d]);
                 }
                 Cmd::Tris { pts, rgb, alpha, additive } => {
-                    let v: Vec<f32> = pts.iter().flat_map(|p| [p.0, p.1, rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, *alpha, 0.5, 0.5]).collect();
-                    self.tris2(self.white, &v, *additive);
-                }
-                Cmd::Body { path, radius, tex, alpha, tint, additive } => self.body(w, h, path, *radius, tex, *alpha, *tint, *additive),
-                Cmd::Bloom { mag, alpha, redtint, additive } => self.bloom(w, h, *mag, *alpha, *redtint, *additive, capture),
-                Cmd::Clip(r) => {
-                    match r {
-                        // GL's scissor box is from the bottom-left
-                        Some([x0, y0, x1, y1]) => self.clip = Some([*x0 as i32, (h as f32 - y1) as i32, (x1 - x0) as i32, (y1 - y0) as i32]),
-                        None => self.clip = None,
+                    let first = (verts.len() / 8) as i32;
+                    for p in pts { verts.extend_from_slice(&[p.0, p.1, rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, *alpha, 0.5, 0.5]) }
+                    match ops.last_mut() {
+                        Some(Op::Draw { tex, additive: a, count, .. }) if (*tex, *a) == (self.white, *additive) => *count += pts.len() as i32,
+                        _ => ops.push(Op::Draw { tex: self.white, additive: *additive, first, count: pts.len() as i32 }),
                     }
-                    self.apply_clip();
-                },
+                }
+                Cmd::Body { path, radius, tex, alpha, tint, additive } => {
+                    if path.is_empty() || *alpha <= 0.0 { continue }
+                    // only the body's bounds (+2 px for the edge texels) are cleared, drawn and composited: the rest of the target stays
+                    // unused, so a weak GPU doesn't fill the whole screen twice per slider
+                    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                    for &(x, y) in path { (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y)) }
+                    let m = radius + 2.0;
+                    let [x0, y0, x1, y1] = [(x0 - m).floor().max(0.0), (y0 - m).floor().max(0.0), (x1 + m).ceil().min(w as f32), (y1 + m).ceil().min(h as f32)];
+                    if x0 >= x1 || y0 >= y1 { continue }
+                    let key = body_key(path, *radius, tex, (w, h));
+                    let frame_no = self.frame_no;
+                    let e = self.bodies.entry(key).or_insert((None, 0));
+                    // a body drawn the frame before as well (not one still snaking in) keeps its pixels from now on
+                    let store = e.0.is_none() && e.1 + 1 == frame_no;
+                    e.1 = frame_no;
+                    let kept = e.0;
+                    let q = |x: f32, y: f32| match kept {
+                        // its own texture covers just the bounds
+                        Some(_) => [x, y, tint[0], tint[1], tint[2], *alpha, (x - x0) / (x1 - x0), 1.0 - (y - y0) / (y1 - y0)],
+                        // the shared target's row 0 is the bottom of the screen: flip v when compositing
+                        None => [x, y, tint[0], tint[1], tint[2], *alpha, x / w as f32, 1.0 - y / h as f32],
+                    };
+                    let (a, b, c, d) = (q(x0, y0), q(x1, y0), q(x1, y1), q(x0, y1));
+                    let target = match kept {
+                        Some(t) => t,
+                        None => {
+                            let t = self.body_target(w, h);
+                            ops.push(Op::Body { path, radius: *radius, grad: tex, bounds: [x0, y0, x1, y1], store: store.then_some(key) });
+                            t
+                        }
+                    };
+                    quads(&mut ops, &mut verts, target, *additive, &[a, b, c, a, c, d]);
+                }
+                Cmd::Bloom { mag, alpha, redtint, additive } => {
+                    // the copy's row 0 is the bottom of the screen: flip v
+                    let q = |x: f32, y: f32, u: f32, v: f32| [x, y, 1.0, 1.0, 1.0, 1.0, u, v];
+                    let (fw, fh) = (w as f32, h as f32);
+                    let (a, b, c, d) = (q(0.0, 0.0, 0.0, 1.0), q(fw, 0.0, 1.0, 1.0), q(fw, fh, 1.0, 0.0), q(0.0, fh, 0.0, 0.0));
+                    ops.push(Op::Bloom { mag: *mag, alpha: *alpha, redtint: *redtint, additive: *additive, capture, first: (verts.len() / 8) as i32 });
+                    for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
+                }
+                // GL's scissor box is from the bottom-left
+                Cmd::Clip(r) => ops.push(Op::Clip(r.map(|[x0, y0, x1, y1]| [x0 as i32, (h as f32 - y1) as i32, (x1 - x0) as i32, (y1 - y0) as i32]))),
             }
         }
-        self.flush(&mut batch, &mut batch_key);
+        unsafe {
+            let gl = &self.gl;
+            gl.viewport(0, 0, w as i32, h as i32);
+            let c = |sh: u32| ((cv.clear >> sh) & 255) as f32 / 255.0;
+            gl.clear_color(c(16), c(8), c(0), 1.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            if self.proj_size != Some((w, h)) {
+                let proj = ortho(w, h);
+                for p in [&self.p2, &self.p3, &self.bloom.0] { gl.use_program(Some(p.id)); gl.uniform_matrix_4_f32_slice(Some(&p.proj), false, &proj) }
+                self.proj_size = Some((w, h));
+            }
+            gl.enable(glow::BLEND);
+            gl.disable(glow::CULL_FACE);
+            gl.disable(glow::SCISSOR_TEST);
+            self.upload(&verts, &[2, 4, 2]);
+            gl.active_texture(glow::TEXTURE0);
+        }
+        // what GL has set now: program, blend, texture (None: unknown)
+        let mut state: (Option<glow::Program>, Option<bool>, Option<glow::Texture>) = (None, None, None);
+        for op in &ops {
+            unsafe {
+                let gl = &self.gl;
+                match op {
+                    Op::Draw { tex, additive, first, count } => {
+                        if state.0 != Some(self.p2.id) { gl.use_program(Some(self.p2.id)); state.0 = Some(self.p2.id) }
+                        // alpha (ZERO, ONE): the window must stay opaque; a compositor treats a < 1 as translucent premultiplied pixels
+                        // (overbright on KDE/HDR desktops, the desktop shows through)
+                        if state.1 != Some(*additive) { gl.blend_func_separate(glow::SRC_ALPHA, if *additive { glow::ONE } else { glow::ONE_MINUS_SRC_ALPHA }, glow::ZERO, glow::ONE); state.1 = Some(*additive) }
+                        if state.2 != Some(*tex) { gl.bind_texture(glow::TEXTURE_2D, Some(*tex)); state.2 = Some(*tex) }
+                        gl.draw_arrays(glow::TRIANGLES, *first, *count);
+                    }
+                    Op::Body { path, radius, grad, bounds, store } => {
+                        let kept = self.body(w, h, path, *radius, grad, *bounds, store.is_some());
+                        if let (Some(k), Some(t)) = (store, kept) { if let Some(e) = self.bodies.get_mut(k) { e.0 = Some(t) } }
+                        // back to the frame's vertices
+                        self.attribs(self.vbo, &[2, 4, 2]);
+                        state = (None, None, None);
+                    }
+                    Op::Bloom { mag, alpha, redtint, additive, capture, first } => {
+                        self.bloom(w, h, *mag, *alpha, *redtint, *additive, *capture, *first);
+                        state = (None, None, None);
+                    }
+                    Op::Clip(r) => { self.clip = *r; self.apply_clip() }
+                }
+            }
+        }
+        self.verts = verts;
         self.clip = None;
         unsafe { self.gl.disable(glow::SCISSOR_TEST) }
-        // drop textures nobody but the cache references any more (per-frame images, unloaded sprite sets)
         let gl = &self.gl;
+        // slider bodies not drawn this frame give their textures back
+        let frame_no = self.frame_no;
+        self.bodies.retain(|_, (t, last)| { let keep = *last == frame_no; if !keep { if let Some(t) = t.take() { unsafe { gl.delete_texture(t) } } } keep });
+        // drop textures nobody but the cache references any more (per-frame images, unloaded sprite sets)
         self.tex.retain(|_, (img, t)| { let keep = Arc::strong_count(img) > 1; if !keep { unsafe { gl.delete_texture(*t) } } keep });
     }
 
@@ -331,12 +426,6 @@ impl Gpu {
         }
     }
 
-    /// Draw the pending sprite batch, if any.
-    fn flush(&self, batch: &mut Vec<f32>, key: &mut Option<(glow::Texture, bool)>) {
-        if let Some((tex, additive)) = key.take() { self.tris2(tex, batch, additive) }
-        batch.clear();
-    }
-
     /// 2D triangles, vertex = x y r g b a u v.
     fn tris2(&self, tex: glow::Texture, v: &[f32], additive: bool) {
         unsafe {
@@ -351,11 +440,17 @@ impl Gpu {
         }
     }
 
+    /// `v` into the frame's vertex buffer, laid out as attributes of `sizes` floats.
     unsafe fn upload(&self, v: &[f32], sizes: &[i32]) {
+        self.attribs(self.vbo, sizes);
+        self.gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 4), glow::STREAM_DRAW);
+    }
+
+    /// Bind `vbo` as the vertex source, laid out as attributes of `sizes` floats.
+    unsafe fn attribs(&self, vbo: glow::Buffer, sizes: &[i32]) {
         let gl = &self.gl;
         let stride: i32 = sizes.iter().sum();
-        gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
-        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 4), glow::STREAM_DRAW);
+        gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
         let mut off = 0;
         for (i, &n) in sizes.iter().enumerate() {
             gl.enable_vertex_attrib_array(i as u32);
@@ -365,8 +460,8 @@ impl Gpu {
     }
 
     /// stable renders the frame into a target and draws it back through the bloom shader; here the finished part of the frame is copied out
-    /// (`capture`; else the last copy is drawn again).
-    fn bloom(&mut self, w: usize, h: usize, mag: f32, alpha: f32, redtint: f32, additive: bool, capture: bool) {
+    /// (`capture`; else the last copy is drawn again). Its full-frame quad is at vertex `first` of the frame's buffer.
+    fn bloom(&mut self, w: usize, h: usize, mag: f32, alpha: f32, redtint: f32, additive: bool, capture: bool, first: i32) {
         unsafe {
             let gl = &self.gl;
             if !matches!(self.frame, Some((_, fw, fh)) if (fw, fh) == (w, h)) {
@@ -384,18 +479,12 @@ impl Gpu {
             for (l, v) in u.iter().zip([mag, alpha, redtint]) { gl.uniform_1_f32(l.as_ref(), v) }
             gl.uniform_1_i32(u[3].as_ref(), 0);
             gl.blend_func_separate(glow::SRC_ALPHA, if additive { glow::ONE } else { glow::ONE_MINUS_SRC_ALPHA }, glow::ZERO, glow::ONE);
-            // the copy's row 0 is the bottom of the screen: flip v
-            let q = |x: f32, y: f32, u: f32, v: f32| [x, y, 1.0, 1.0, 1.0, 1.0, u, v];
-            let (fw, fh) = (w as f32, h as f32);
-            let (a, b, c, d) = (q(0.0, 0.0, 0.0, 1.0), q(fw, 0.0, 1.0, 1.0), q(fw, fh, 1.0, 0.0), q(0.0, fh, 0.0, 0.0));
-            self.upload(&[a, b, c, a, c, d].concat(), &[2, 4, 2]);
-            gl.draw_arrays(glow::TRIANGLES, 0, 6);
+            gl.draw_arrays(glow::TRIANGLES, first, 6);
         }
     }
 
-    fn body(&mut self, w: usize, h: usize, path: &[(f32, f32)], r: f32, grad: &[Rgba; TEX_W], alpha: f32, tint: [f32; 3], additive: bool) {
-        if path.is_empty() || alpha <= 0.0 { return }
-        let (target, bounds);
+    /// The slider-body target (colour texture + 16-bit depth), sized to the frame.
+    fn body_target(&mut self, w: usize, h: usize) -> glow::Texture {
         unsafe {
             let gl = &self.gl;
             if !matches!(self.body, Some((.., bw, bh)) if (bw, bh) == (w, h)) {
@@ -408,20 +497,25 @@ impl Gpu {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(f));
                 gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(t), 0);
                 gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::DEPTH_ATTACHMENT, glow::RENDERBUFFER, Some(rb));
+                gl.bind_framebuffer(glow::FRAMEBUFFER, self.out);
                 self.body = Some((f, t, rb, w, h));
             }
-            let (fbo, t, ..) = self.body.unwrap();
-            target = t;
-            // only the body's bounds (+2 px for the edge texels) are cleared, drawn and composited: the rest of the target stays unused,
-            // so a weak GPU doesn't fill the whole screen twice per slider
-            let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-            for &(x, y) in path { (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y)) }
-            let m = r + 2.0;
-            bounds = [(x0 - m).floor().max(0.0), (y0 - m).floor().max(0.0), (x1 + m).ceil().min(w as f32), (y1 + m).ceil().min(h as f32)];
+        }
+        self.body.unwrap().1
+    }
+
+    /// Render a slider body's cone mesh into the body target, within `bounds` (screen px); `keep`: also returns a texture of its own
+    /// with those pixels (the bounds only, row 0 at the bottom).
+    fn body(&mut self, w: usize, h: usize, path: &[(f32, f32)], r: f32, grad: &[Rgba; TEX_W], bounds: [f32; 4], keep: bool) -> Option<glow::Texture> {
+        self.body_target(w, h);
+        let (fbo, ..) = self.body.unwrap();
+        let mut kept = None;
+        unsafe {
+            let gl = &self.gl;
             let [bx0, by0, bx1, by1] = bounds;
-            if bx0 >= bx1 || by0 >= by1 { return }
+            let (x, y, bw, bh) = (bx0 as i32, (h as f32 - by1) as i32, (bx1 - bx0) as i32, (by1 - by0) as i32);
             gl.enable(glow::SCISSOR_TEST);
-            gl.scissor(bx0 as i32, (h as f32 - by1) as i32, (bx1 - bx0) as i32, (by1 - by0) as i32);
+            gl.scissor(x, y, bw, bh);
             // gradient strip (built per combo colour)
             let px: Vec<u8> = grad.iter().flat_map(|c| c.map(|v| v.round().clamp(0.0, 255.0) as u8)).collect();
             gl.bind_texture(glow::TEXTURE_2D, Some(self.grad));
@@ -435,18 +529,20 @@ impl Gpu {
             gl.depth_func(glow::LEQUAL);
             gl.use_program(Some(self.p3.id));
             let v = body_mesh(path, r);
-            self.upload(&v, &[3, 4, 2]);
+            self.attribs(self.mesh_vbo, &[3, 4, 2]);
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 4), glow::STREAM_DRAW);
             gl.draw_arrays(glow::TRIANGLES, 0, (v.len() / 9) as i32);
+            if keep {
+                let t = texture(gl, bw as u32, bh as u32, None);
+                gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, x, y, bw, bh);
+                kept = Some(t);
+            }
             gl.disable(glow::DEPTH_TEST);
             gl.enable(glow::BLEND);
             gl.bind_framebuffer(glow::FRAMEBUFFER, self.out);
         }
         self.apply_clip();
-        // the target's row 0 is the bottom of the screen: flip v when compositing
-        let q = |x: f32, y: f32| [x, y, tint[0], tint[1], tint[2], alpha, x / w as f32, 1.0 - y / h as f32];
-        let [x0, y0, x1, y1] = bounds;
-        let (a, b, c, d) = (q(x0, y0), q(x1, y0), q(x1, y1), q(x0, y1));
-        self.tris2(target, &[a, b, c, a, c, d].concat(), additive);
+        kept
     }
 
     /// The draw list's clip back on the scissor (or off).
@@ -458,6 +554,25 @@ impl Gpu {
             }
         }
     }
+}
+
+/// One step of the frame's draw: a run of triangles from the frame's vertex buffer, or something that needs its own passes.
+enum Op<'a> {
+    Draw { tex: glow::Texture, additive: bool, first: i32, count: i32 },
+    /// render this body into the body target (`store`: and keep its pixels under this key)
+    Body { path: &'a [(f32, f32)], radius: f32, grad: &'a [Rgba; TEX_W], bounds: [f32; 4], store: Option<u64> },
+    Bloom { mag: f32, alpha: f32, redtint: f32, additive: bool, capture: bool, first: i32 },
+    Clip(Option<[i32; 4]>),
+}
+
+/// What a rendered slider body depends on (path, radius, gradient, frame size), hashed (FNV-1a over the 32-bit words).
+fn body_key(path: &[(f32, f32)], r: f32, grad: &[Rgba; TEX_W], size: (usize, usize)) -> u64 {
+    let mut k = 0xcbf29ce484222325u64;
+    let mut add = |v: u32| k = (k ^ v as u64).wrapping_mul(0x100000001b3);
+    add(size.0 as u32); add(size.1 as u32); add(r.to_bits()); add(path.len() as u32);
+    for p in path { add(p.0.to_bits()); add(p.1.to_bits()) }
+    for c in grad.iter().flatten() { add(c.to_bits()) }
+    k
 }
 
 /// Stable's slider cone mesh, vertex = x y z r g b a u v: per segment two quads from the centre line (z=1, u=1-1/128)

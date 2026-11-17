@@ -6,6 +6,7 @@
 use super::{Note, NoteKind, Windows};
 use crate::judge::{Event, Input, Part};
 use crate::Beatmap;
+use std::sync::Arc;
 
 pub const H320: i32 = 0x1000_0000;
 pub const H300: i32 = 0x800_0000;
@@ -41,8 +42,11 @@ pub struct NoteVis {
 /// The mania side of a judged play (the stage's drawing state and the sounds to play).
 #[derive(Clone, Debug, Default)]
 pub struct ManiaPlay {
-    pub notes: Vec<Note>, pub columns: usize, pub windows: Windows, pub v2: bool, pub preempt: i32,
-    pub vis: Vec<NoteVis>,
+    /// (shared: a live play takes a copy of this state for every drawn frame)
+    pub notes: Arc<Vec<Note>>, pub columns: usize, pub windows: Windows, pub v2: bool, pub preempt: i32,
+    pub vis: Arc<Vec<NoteVis>>,
+    /// (note, from) of the body animations still running (`NoteVis::anim` has the ended spans)
+    pub open_anims: Vec<(usize, i32)>,
     /// per column: spans its long-note lighting is on
     pub long_lights: Vec<Vec<(i32, i32)>>,
     /// spans a long note is being held (the combo counter takes the hold colour)
@@ -111,7 +115,7 @@ impl Judge {
             keys: vec![false; columns], keys_last: vec![false; columns], next_sound: vec![None; columns],
             score: 0, score_d: 0.0, combo: 0, combo_add: 100.0, counts: [0; 6], hp: 200.0, fail: None,
             recoveries: if mods & 0x20 == 0 && mods & 2 != 0 { 2 } else { 0 }, recovered: vec![], replay: false, replay_to_end: false,
-            events: vec![], play: ManiaPlay { columns, windows: w, v2, preempt, vis: vec![NoteVis::default(); notes.len()], long_lights: vec![vec![]; columns], ..Default::default() },
+            events: vec![], play: ManiaPlay { columns, windows: w, v2, preempt, vis: Arc::new(vec![NoteVis::default(); notes.len()]), long_lights: vec![vec![]; columns], ..Default::default() },
             update: 0, long_light: vec![None; columns], sliding_since: None, perfect: mods & 0x4000 != 0, notes };
         j.mul = j.calibrate(bm);
         if v2 {
@@ -121,7 +125,7 @@ impl Judge {
             (v.max_portion, v.max_hits, v.portion, v.combo) = (v.portion, j.notes.iter().map(|n| 1 + n.is_long() as i32).sum(), 0.0, 0);
             j.v2 = Some(v);
         }
-        j.play.notes = j.notes.clone();
+        j.play.notes = Arc::new(j.notes.clone());
         j
     }
 
@@ -290,19 +294,22 @@ impl Judge {
 
     fn set_missing(&mut self, i: usize, missing: bool, t: i32) {
         if missing && self.notes[i].is_long() { self.unfreeze(i, t) }
-        if missing != self.st[i].missing { self.st[i].missing = missing; self.play.vis[i].grey.push((t, missing)) }
+        if missing != self.st[i].missing { self.st[i].missing = missing; self.vis(i).grey.push((t, missing)) }
     }
 
-    fn freeze(&mut self, i: usize, t: i32) { self.st[i].frozen = true; self.play.vis[i].freeze.get_or_insert(t); }
+    /// A note's drawing state, to change (copied first while a frame still reads the old one).
+    fn vis(&mut self, i: usize) -> &mut NoteVis { &mut Arc::make_mut(&mut self.play.vis)[i] }
+
+    fn freeze(&mut self, i: usize, t: i32) { self.st[i].frozen = true; self.vis(i).freeze.get_or_insert(t); }
 
     fn unfreeze(&mut self, i: usize, t: i32) {
         if !self.st[i].frozen { return }
         let at = if self.st[i].unfrozen { self.st[i].unfreeze_time } else { self.notes[i].start.max(t) };
         (self.st[i].frozen, self.st[i].unfrozen, self.st[i].unfreeze_time) = (false, true, at);
-        self.play.vis[i].unfreeze = Some(at);
+        self.vis(i).unfreeze = Some(at);
     }
 
-    fn stop_anim(&mut self, i: usize, t: i32) { if let Some(s) = self.st[i].anim_from.take() { self.play.vis[i].anim.push((s, t)) } }
+    fn stop_anim(&mut self, i: usize, t: i32) { if let Some(s) = self.st[i].anim_from.take() { self.vis(i).anim.push((s, t)) } }
 
     /// A long note's head press (`HitStart`): freezes the head, starts the sounds; ScoreV2 judges the head here.
     fn hit_start(&mut self, i: usize, t: i32) {
@@ -353,7 +360,7 @@ impl Judge {
             self.note_sound(i, t);
         }
         self.st[i].hit_value = v;
-        if v > H50 { self.play.vis[i].finished = Some(t) } else { self.set_missing(i, true, t) }
+        if v > H50 { self.vis(i).finished = Some(t) } else { self.set_missing(i, true, t) }
         v
     }
 
@@ -397,7 +404,7 @@ impl Judge {
         };
         self.st[i].hit_value = v;
         if v > 0 { self.note_sound(i, t) }
-        if v < 0 || self.st[i].hold_break || t < end - w50 { self.set_missing(i, true, t) } else { self.play.vis[i].finished = Some(t) }
+        if v < 0 || self.st[i].hold_break || t < end - w50 { self.set_missing(i, true, t) } else { self.vis(i).finished = Some(t) }
         v
     }
 
@@ -470,7 +477,7 @@ impl Judge {
         let mut p = self.play.clone();
         for (c, on) in self.long_light.iter().enumerate() { if let Some(s) = on { p.long_lights[c].push((*s, i32::MAX)) } }
         if let Some(s) = self.sliding_since { p.sliding.push((s, i32::MAX)) }
-        for (i, s) in self.st.iter().enumerate() { if let Some(a) = s.anim_from { p.vis[i].anim.push((a, i32::MAX)) } }
+        p.open_anims = self.st.iter().enumerate().filter_map(|(i, s)| Some((i, s.anim_from?))).collect();
         let _ = t;
         p
     }

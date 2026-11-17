@@ -402,6 +402,8 @@ pub struct Window { gpu: Gpu, st: State, el: EventLoop<()>,
     game: Option<((usize, usize), (i32, i32))>,
     /// the monitor's mode when the window opened (stable's InitialDesktopResolution); glFinish after each swap (ForceFrameFlush)
     desktop: (u32, u32), pub force_flush: bool,
+    /// ms the last `present` spent submitting the draw list, and swapping
+    pub prof: (f64, f64),
     /// Wayland has no video mode switches: exclusive fullscreen there is a borderless window with the game rendered at the mode's size
     /// and stretched over it (what the monitor does with a real mode)
     mode: Option<(usize, usize)> }
@@ -464,7 +466,7 @@ impl Window {
         }
         let gpu = Gpu::new(st.glow.take().unwrap(), res)?;
         let desktop = st.gl.as_ref().and_then(|g| g.window.current_monitor()).map_or(size, |m| { let s = m.size(); (s.width, s.height) });
-        Ok(Self { gpu, st, el, fade_in: Some((0.0, Instant::now())), game: None, desktop, force_flush: false, mode: None })
+        Ok(Self { gpu, st, el, fade_in: Some((0.0, Instant::now())), game: None, desktop, force_flush: false, prof: (0.0, 0.0), mode: None })
     }
 
     /// Process pending events (non-blocking); `is_key_pressed` reports presses seen by this call.
@@ -697,9 +699,12 @@ impl Window {
     pub fn present(&mut self, cv: &Canvas) {
         let (win, (size, at)) = (self.window_size(), self.frame_rect(cv));
         let Some(g) = &self.st.gl else { return };
+        let t = Instant::now();
         self.gpu.draw_in(cv, win, at, size);
         self.gpu.unbind();
+        let t1 = Instant::now();
         if let Err(e) = g.surface.swap_buffers(&g.ctx) { eprintln!("swap: {e}") }
+        self.prof = ((t1 - t).as_secs_f64() * 1000.0, t1.elapsed().as_secs_f64() * 1000.0);
         // ForceFrameFlush ("reduce dropped frames"): glFlush + glFinish after the swap
         if self.force_flush { unsafe { self.gpu.gl.flush(); self.gpu.gl.finish() } }
     }
