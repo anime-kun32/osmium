@@ -373,7 +373,7 @@ mod web {
 }
 
 /// Opens the chosen output device (missing: the default one): 44.1 kHz stereo f32 when it takes it, else its default f32 format
-/// (resampled); ~10 ms buffers (compatibility mode: the device's default buffering).
+/// (resampled); ~10 ms buffers, on PipeWire 128 frames (compatibility mode: the device's default buffering).
 /// shortcut: f32 devices only (every WASAPI shared / CoreAudio / PipeWire one); add i16 when one shows up.
 /// `lag`: where to publish the lag, and whether to measure it (else it stays fixed, moved on only by paused time).
 #[cfg(not(target_os = "wasi"))]
@@ -386,7 +386,14 @@ fn open_stream(feed: Arc<std::sync::Mutex<Feed>>, t0: Instant, (lag, measure): (
     let sup = dev.supported_output_configs().ok()?.find(|c| c.sample_format() == f32_ && c.channels() == 2 && (c.min_sample_rate()..=c.max_sample_rate()).contains(&(RATE as u32)))
         .map(|c| c.with_sample_rate(RATE as u32)).or_else(|| dev.default_output_config().ok().filter(|c| c.sample_format() == f32_))?;
     let mut cfg = sup.config();
-    if let (cpal::SupportedBufferSize::Range { min, max }, false) = (sup.buffer_size(), COMPAT.load(Ordering::Relaxed)) { cfg.buffer_size = cpal::BufferSize::Fixed((cfg.sample_rate / 100).clamp(*min, *max)) }
+    // PipeWire runs its whole graph at the smallest buffer a client asks for and plays a buffer two of them (+ ~2.7 ms) after handing
+    // it out, so the buffer sets how long after a press its hit sound is heard: 128 frames (2.7 ms; ~9 ms press to sound, 256 gave ~16).
+    // `OSM_AUDIO_BUF=<frames>` overrides it (64 / 32 for less still, more if the sound crackles).
+    #[cfg(target_os = "linux")]
+    let frames = (host.id() == cpal::HostId::PipeWire).then(|| std::env::var("OSM_AUDIO_BUF").ok().and_then(|v| v.parse().ok()).unwrap_or(128));
+    #[cfg(not(target_os = "linux"))]
+    let frames = None;
+    if let (cpal::SupportedBufferSize::Range { min, max }, false) = (sup.buffer_size(), COMPAT.load(Ordering::Relaxed)) { cfg.buffer_size = cpal::BufferSize::Fixed(frames.unwrap_or(cfg.sample_rate / 100).clamp(*min, *max)) }
     feed.lock().unwrap().set_format(cfg.sample_rate, cfg.channels as usize);
     let mut smooth = None::<f64>;
     let (rate, channels) = (cfg.sample_rate as f64, cfg.channels as usize);

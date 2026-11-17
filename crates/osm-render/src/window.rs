@@ -211,7 +211,7 @@ impl State {
         #[cfg(target_os = "linux")]
         { self.x11 = X11::new(&window); if let Some(x) = &self.x11 { x.set(0.0); if window.fullscreen().is_some() { x.fullscreen() } } }
         #[cfg(target_os = "linux")]
-        { self.wl = crate::wayland::Wl::new(&window); if let Some(w) = &self.wl { w.opacity(0.0) } }
+        { self.wl = crate::wayland::Wl::new(&window, matches!(&display, glutin::display::Display::Egl(d) if glutin::display::GetDisplayExtensions::extensions(d).contains("EGL_EXT_swap_tearing_hint"))); if let Some(w) = &self.wl { w.opacity(0.0) } }
         // stable always knows the cursor (it polls the OS position); winit only reports it on motion, so start from the X pointer
         #[cfg(target_os = "linux")]
         if let Some(p) = self.x11.as_ref().and_then(X11::pointer) { (self.mouse, self.os) = (p, p) }
@@ -404,6 +404,9 @@ pub struct Window { gpu: Gpu, st: State, el: EventLoop<()>,
     desktop: (u32, u32), pub force_flush: bool,
     /// ms the last `present` spent submitting the draw list, and swapping
     pub prof: (f64, f64),
+    /// frames may be shown as they come, mid-refresh, instead of at the next vblank (Wayland: a hint the compositor follows for a
+    /// fullscreen window; elsewhere a swap without vsync already tears); `track_frames`: follow each frame to the screen (`presented`)
+    pub tearing: bool, pub track_frames: bool,
     /// Wayland has no video mode switches: exclusive fullscreen there is a borderless window with the game rendered at the mode's size
     /// and stretched over it (what the monitor does with a real mode)
     mode: Option<(usize, usize)> }
@@ -466,7 +469,7 @@ impl Window {
         }
         let gpu = Gpu::new(st.glow.take().unwrap(), res)?;
         let desktop = st.gl.as_ref().and_then(|g| g.window.current_monitor()).map_or(size, |m| { let s = m.size(); (s.width, s.height) });
-        Ok(Self { gpu, st, el, fade_in: Some((0.0, Instant::now())), game: None, desktop, force_flush: false, prof: (0.0, 0.0), mode: None })
+        Ok(Self { gpu, st, el, fade_in: Some((0.0, Instant::now())), game: None, desktop, force_flush: false, prof: (0.0, 0.0), tearing: false, track_frames: false, mode: None })
     }
 
     /// Process pending events (non-blocking); `is_key_pressed` reports presses seen by this call.
@@ -695,6 +698,10 @@ impl Window {
     /// Minimize the window.
     pub fn minimize(&self) { if let Some(g) = &self.st.gl { g.window.set_minimized(true) } }
 
+    /// What became of the frames presented since the last call, with `track_frames` on (None: not a Wayland window).
+    #[cfg(target_os = "linux")]
+    pub fn presented(&mut self) -> Option<crate::wayland::Shown> { self.st.wl.as_mut().map(|w| w.presented()) }
+
     /// Draw the list on the GPU and swap.
     pub fn present(&mut self, cv: &Canvas) {
         let (win, (size, at)) = (self.window_size(), self.frame_rect(cv));
@@ -703,6 +710,8 @@ impl Window {
         self.gpu.draw_in(cv, win, at, size);
         self.gpu.unbind();
         let t1 = Instant::now();
+        #[cfg(target_os = "linux")]
+        if let Some(w) = self.st.wl.as_ref() { w.tearing(self.tearing); if self.track_frames { w.track_frame() } }
         if let Err(e) = g.surface.swap_buffers(&g.ctx) { eprintln!("swap: {e}") }
         self.prof = ((t1 - t).as_secs_f64() * 1000.0, t1.elapsed().as_secs_f64() * 1000.0);
         // ForceFrameFlush ("reduce dropped frames"): glFlush + glFinish after the swap

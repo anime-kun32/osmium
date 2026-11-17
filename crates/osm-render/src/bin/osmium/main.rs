@@ -1668,6 +1668,9 @@ impl Ctx<'_> {
         }
         if let Some((mag, alpha)) = self.bloom.take() { cv.cmds.push(osm_render::draw::Cmd::Bloom { mag, alpha, redtint: 0.0, additive: true }) }
         let pre = self.t0.elapsed().as_secs_f64() * 1000.0;
+        // stable swaps without waiting for the display unless FrameSync is VSync, so its frames show at once (and tear)
+        #[cfg(not(target_os = "wasi"))]
+        { win.tearing = self.opts.borrow().cfg.str("FrameSync") != Some("VSync"); }
         match shot {
             Some(upload) => { let rgb = win.present_captured(&cv); self.save_screenshot(&rgb, cv.w, cv.h, upload, now) }
             None => win.present(&cv),
@@ -1682,8 +1685,16 @@ impl Ctx<'_> {
             let mut p = SUMS.get();
             if p[2] > 0.0 { p[3] += now - p[2] }
             (p[0], p[2], p[4], p[5], p[6], p[7]) = (p[0] + 1.0, end, p[4] + pre - now, p[5] + win.prof.0, p[6] + win.prof.1, p[7] + cv.cmds.len() as f64);
+            #[cfg(target_os = "linux")]
+            { win.track_frames = true; }
             if end - p[1] >= 2000.0 {
                 let n = p[0];
+                // Wayland: the frames that reached the screen, their swap → screen delay, and how they were shown
+                #[cfg(target_os = "linux")]
+                if let Some(s) = win.presented().filter(|s| s.frames > 0) {
+                    let per_s = 1000.0 / (end - p[1]);
+                    eprintln!("  shown {:.0} of {:.0} frames/s | swap → screen {:.2} ms avg, {:.2} worst | at a vblank {:.0}/s, scanned out directly {:.0}/s", s.frames as f64 * per_s, (s.frames + s.dropped) as f64 * per_s, s.delay / s.frames as f64, s.worst, s.vsync as f64 * per_s, s.direct as f64 * per_s);
+                }
                 eprintln!("{:?} {:.3} ms/frame ({:.0} fps) | screen {:.3} overlays {:.3} gl {:.3} swap {:.3} | {:.0} cmds", self.screen.get(), (end - p[1]) / n, n * 1000.0 / (end - p[1]), p[3] / n, p[4] / n, p[5] / n, p[6] / n, p[7] / n);
                 p = [0.0, end, end, 0.0, 0.0, 0.0, 0.0, 0.0];
             }
