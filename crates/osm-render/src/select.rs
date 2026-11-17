@@ -1985,6 +1985,9 @@ impl SongSelect {
             let since = if self.mode_at.is_nan() { self.entered } else { self.mode_at };
             put_add(&mut cv, &m, b[0] + 28.8, 445.0, (0.5, 0.5), crate::back::out_elastic(((now - since) / 1000.0) as f32), WHITE, 1.0, r)
         }
+        sides.push((cv.cmds.len(), UP));
+        self.draw_search_box(&mut cv, vw);
+        sides.push((cv.cmds.len(), DOWN));
         // the hover cookie (depth 1) is above the buttons (0.95, a skin's `selection-mode` can be a whole bottom bar) and the mode icon (0.97)
         if let Some(c) = self.tex.cookie.clone() { put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), 0.55, WHITE, self.over_alpha(5, now), r) }
         sides.push((cv.cmds.len(), UP));
@@ -2096,13 +2099,10 @@ impl SongSelect {
 
     /// "Search:" GreenYellow 13 pt bold at field 8 (220, 54), the text box (bold 13, placeholder "Type to search!") right after it, the
     /// results line 11 pt bold at (220, 66).
+    /// "Search:" label and the results line (depth 0.81: under the bars and buttons).
     fn draw_search_text(&mut self, cv: &mut Canvas, now: f64, vw: f32) {
         let lab = self.l("SongSelection_Search");
-        crate::text_edit::text_box([vw - 222.0, 50.0, vw, 80.0], cv.h as f32 / 480.0);
         self.text(cv, &lab, 13.0, true, vw - 220.0, 54.0, (0.0, 0.0), [173.0, 255.0, 47.0], 1.0);
-        let lw = self.text_w(&lab, 13.0, true, cv.h as f32);
-        let txt = if self.search.is_empty() { self.l("SongSelection_TypeToBegin") } else { self.search.clone() };
-        self.text(cv, &txt, 13.0, true, vw - 220.0 + lw, 54.0, (0.0, 0.0), WHITE, 1.0);
         let res = match self.found {
             None => self.l("SongSelection_Searching"),
             Some(0) => self.l("SongSelection_Reset"),
@@ -2111,6 +2111,16 @@ impl SongSelect {
         };
         let a = self.search_anim(now).2;
         self.text(cv, &res, 11.0, true, vw - 220.0, 66.0, (0.0, 0.0), WHITE, a);
+    }
+
+    /// The search text box (depth 0.98): above the buttons (0.95) and the Mode button's icon (0.97), which a skin can use
+    /// as top-bar art, so the typed text is never covered.
+    fn draw_search_box(&mut self, cv: &mut Canvas, vw: f32) {
+        let lab = self.l("SongSelection_Search");
+        crate::text_edit::text_box([vw - 222.0, 50.0, vw, 80.0], cv.h as f32 / 480.0);
+        let lw = self.text_w(&lab, 13.0, true, cv.h as f32);
+        let txt = if self.search.is_empty() { self.l("SongSelection_TypeToBegin") } else { self.search.clone() };
+        self.text(cv, &txt, 13.0, true, vw - 220.0 + lw, 54.0, (0.0, 0.0), WHITE, 1.0);
     }
 
     /// Tabs: `selection-tab` in Crimson (hover: +20/+50/+50 over 80 ms), the current grouping's one (if it has a tab)
