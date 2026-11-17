@@ -1943,6 +1943,9 @@ impl SongSelect {
             put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), q(0.45, 0.4), WHITE, 1.0, r);
             put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), q(0.45, 0.49), WHITE, q(0.7, 0.0), r);
         }
+        // the back button (0.9 / 0.91, added after the cookie) sits under the user panel and the buttons: a skin's whole-bar
+        // `selection-mode` covers its right edge
+        self.back.draw(&mut cv, now, 1.0);
         // the user panel (depth 0.92) between the pulsing cookie (0.9 / 0.91) and the buttons (0.95) / hover cookie (1.0): on a narrow
         // screen it runs over the cookie
         self.user.draw(&mut cv, now, r);
@@ -1969,7 +1972,6 @@ impl SongSelect {
         if let Some(c) = self.tex.cookie.clone() { put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), 0.55, WHITE, self.over_alpha(5, now), r) }
         self.draw_drops(&mut cv, now, vw);
         self.draw_drop_list(&mut cv, now, vw);
-        self.back.draw(&mut cv, now, 1.0);
         // the flash is the main manager's top sprite (depth 1), and that manager draws after the carousel and leaderboard
         let a = self.flash(now);
         if a > 0.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [255.0; 3], a, true) }
