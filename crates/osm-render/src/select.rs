@@ -1978,16 +1978,10 @@ impl SongSelect {
         // the user panel (depth 0.92) between the pulsing cookie (0.9 / 0.91) and the buttons (0.95) / hover cookie (1.0): on a narrow
         // screen it runs over the cookie
         self.user.draw(&mut cv, now, r);
-        // bottom buttons with their hover sprites (fade 0.01 → 1 over 100 ms)
-        let rects = self.button_rects(vw);
-        for (i, rc) in rects.iter().enumerate() {
-            let (b, over) = self.tex.buttons[i].clone();
-            let (y, oy) = if self.tex.old_buttons { (426.0, 0.0) } else { (480.0, 1.0) };
-            put(&mut cv, &b, rc[0], y, (0.0, oy), 1.0, WHITE, 1.0, r);
-            if let Some(o) = over { put(&mut cv, &o, rc[0], y, (0.0, oy), 1.0, WHITE, self.over_alpha(i, now), r) }
-        }
         sides.push((cv.cmds.len(), UP));
-        // forum button (`rank-forum`, Centre (214, 81)): fades in / out over 300 ms with each leaderboard showing, by the beatmap id;
+        // forum button (`rank-forum`, Centre (214, 81), depth 0.95 like the buttons): in play mode the screen adds the buttons first and
+        // a sprite added later at the same depth goes under the earlier ones, so it draws UNDER the buttons (a skin's whole-screen
+        // `selection-mode` hides it, e.g. WhiteCat draws its own icon there); fades in / out over 300 ms with each leaderboard showing, by the beatmap id;
         // a click pops its scale 1.1 → 1 over 50 ms
         if let Some(fb) = self.tex.forum.clone() {
             let pop = 1.0 + 0.1 * (1.0 - ((now - self.forum_click) / 50.0).clamp(0.0, 1.0) as f32);
@@ -1999,7 +1993,15 @@ impl SongSelect {
                     uv: [0.0, 0.0, fw * k / fb.img.w as f32, fh * k / fb.img.h as f32], tint: [1.0; 3], alpha: a, additive: false });
             }
         }
-        sides.push((cv.cmds.len(), DOWN)); // mode icon, hover cookie
+        sides.push((cv.cmds.len(), DOWN)); // buttons, mode icon
+        // bottom buttons with their hover sprites (fade 0.01 → 1 over 100 ms)
+        let rects = self.button_rects(vw);
+        for (i, rc) in rects.iter().enumerate() {
+            let (b, over) = self.tex.buttons[i].clone();
+            let (y, oy) = if self.tex.old_buttons { (426.0, 0.0) } else { (480.0, 1.0) };
+            put(&mut cv, &b, rc[0], y, (0.0, oy), 1.0, WHITE, 1.0, r);
+            if let Some(o) = over { put(&mut cv, &o, rc[0], y, (0.0, oy), 1.0, WHITE, self.over_alpha(i, now), r) }
+        }
         // the play mode's small icon on the Mode button (field 12, Centre (button x + 28.8, 35) from the bottom), ScaleTo 0 → 1 over 1000 ms OutElastic
         if let (Some(m), Some(b)) = (self.tex.mode_btn[self.play_mode.clamp(0, 3) as usize].clone(), rects.first()) {
             let since = if self.mode_at.is_nan() { self.entered } else { self.mode_at };
