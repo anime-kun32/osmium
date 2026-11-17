@@ -5,7 +5,7 @@
 //! above 1 / OrangeRed below / White over 400 ms); row 0 at y0 = top + 35 (the empty text measures 0). Section labels (24) at (20, y0 + 60·row
 //! − 13): Difficulty Reduction (LimeGreen), Difficulty Increase (OrangeRed), Special (White). Slot icons `selection-mod-<mod>` Centre at
 //! (240 + 66·col, y0 + 60·row), TransparentWhite: the slot's mod (or its first one when none) FadeIn 100, the others FadeOut 100; the
-//! selected one ScaleTo 1.2 / RotateTo 0.1 over 400 ms OutElastic (back to 1 / 0 when not), each from its current value. `lighting` (SkyBlue,
+//! selected one ScaleTo 1.2 / RotateTo 0.1 over 400 ms OutElastic (back to 1 / 0 when not), each from its current value. The built-in `lighting` (SkyBlue,
 //! additive) at the slot FadeTo 0.2 while a mod of it is on, 0 off, over 100 ms. Then the options "1. Reset All Mods" (OrangeRed, stays open)
 //! and "2. Close" (Gray) at y0 + 180 / + 230, pDialog's buttons and entry animation.
 //! Input (the dialog takes all of it): an icon click cycles its slot (right button: backwards), "check-on" / "check-off" when it changed,
@@ -210,7 +210,9 @@ impl ModSelect {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let icons = SLOTS.iter().chain(SLOTS_MANIA.iter()).flat_map(|s| s.2.iter().copied())
             .map(|m| (m, crate::ranking::MODS.iter().find(|x| x.0 == m).and_then(|x| get(&format!("selection-mod-{}", x.1))))).collect();
-        (icons, get("lighting"), button_caps(skin))
+        // the glow is always the built-in one: a skin's `lighting` (hit lighting) doesn't replace it
+        let lighting = skin.find_in("lighting", osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        (icons, lighting, button_caps(skin))
     }
     /// The skin changed: its sprites, keeping the selection and the animations.
     pub fn reskin(&mut self, skin: &SkinLookup) {
@@ -505,6 +507,10 @@ mod tests {
         s.reskin(&SkinLookup { beatmap_dir: None, skin_dir: Some(dir.clone()), builtin: &b, hires: true });
         assert_eq!(hr(&s), Some(2), "the skin's icon");
         assert_eq!(s.slots[slot].state, HR, "still selected");
+        // the skin's 2 × 1 `lighting` doesn't replace the selection glow
+        std::fs::write(dir.join("lighting.png"), crate::screenshot::encode(&[255, 0, 0, 0, 255, 0], 2, 1, false).unwrap()).unwrap();
+        s.reskin(&SkinLookup { beatmap_dir: None, skin_dir: Some(dir.clone()), builtin: &b, hires: true });
+        assert!(s.lighting.as_ref().is_some_and(|l| l.img.w > 2));
         let _ = std::fs::remove_dir_all(dir);
     }
 
