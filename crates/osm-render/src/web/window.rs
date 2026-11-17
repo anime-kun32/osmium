@@ -204,6 +204,11 @@ impl Window {
     pub fn take_close_request(&mut self) -> bool { false }
     /// The game's size: the canvas, or the letterboxed area within it.
     pub fn get_size(&self) -> (usize, usize) { self.game.map_or_else(|| self.window_size(), |g| g.0) }
+    /// Where the frame goes in the canvas: its size there, and its top-left. A page has no video mode to emulate, so the frame is always
+    /// drawn at the canvas's own size and only shifted by the letterbox offset.
+    fn frame_rect(&self, cv: &Canvas) -> ((usize, usize), (i32, i32)) {
+        ((cv.w, cv.h), self.game.map_or((0, 0), |g| g.1))
+    }
     /// The canvas's size in px.
     pub fn window_size(&self) -> (usize, usize) { self.st.size }
     fn offset(&self) -> (f32, f32) { self.game.map_or((0.0, 0.0), |g| (g.1 .0 as f32, g.1 .1 as f32)) }
@@ -267,8 +272,8 @@ impl Window {
     /// Draw the list, read the frame back as RGB rows (top first), then present.
     pub fn present_captured(&mut self, cv: &Canvas) -> Vec<u8> {
         let mut px = vec![0u8; cv.w * cv.h * 4];
-        let (win, at) = (self.window_size(), self.game.map_or((0, 0), |g| g.1));
-        self.gpu.draw_in(cv, win, at);
+        let (win, (size, at)) = (self.window_size(), self.frame_rect(cv));
+        self.gpu.draw_in(cv, win, at, size);
         unsafe { self.gpu.gl.read_pixels(0, 0, cv.w as i32, cv.h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px))) }
         self.gpu.unbind();
         self.swap();
@@ -281,8 +286,8 @@ impl Window {
 
     /// Draw the list on the GPU and present it.
     pub fn present(&mut self, cv: &Canvas) {
-        let (win, at) = (self.window_size(), self.game.map_or((0, 0), |g| g.1));
-        self.gpu.draw_in(cv, win, at);
+        let (win, (size, at)) = (self.window_size(), self.frame_rect(cv));
+        self.gpu.draw_in(cv, win, at, size);
         self.gpu.unbind();
         self.swap();
         self.send_text_boxes();
