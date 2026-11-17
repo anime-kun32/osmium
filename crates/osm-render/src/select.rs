@@ -1900,7 +1900,18 @@ impl SongSelect {
         if self.tex.top_builtin { cv.rect(0.0, 0.0, w as f32, 60.625 * r - 10.0 * r, [0.0; 3], 1.0, false) }
         self.draw_search_bg(&mut cv, now, vw);
         // top / bottom bars: top TopLeft at (0,0) (its right part stretched past 1365 px wide), bottom stretched to the width
-        if let Some(t) = self.tex.top.clone() { put(&mut cv, &t, 0.0, 0.0, (0.0, 0.0), 1.0, WHITE, 1.0, r) }
+        if let Some(t) = self.tex.top.clone() {
+            put(&mut cv, &t, 0.0, 0.0, (0.0, 0.0), 1.0, WHITE, 1.0, r);
+            // windows wider than 1366 px: texel column 1365 (1x units) drawn from window x 1365, widened by (width − 1365)
+            let s = t.scale as f32;
+            let th = crate::skinned::drawn_texels(&t).1 as f32;
+            if w > 1366 && t.img.w as f32 >= 1366.0 * s {
+                let k = 0.625 * r / s;
+                let cw = (w - 1365) as f32 * s * k;
+                let (u0, u1) = (1365.0 * s / t.img.w as f32, 1366.0 * s / t.img.w as f32);
+                cv.cmds.push(Cmd::Sprite { img: t.img.clone(), cx: 1365.0 + cw / 2.0, cy: th * k / 2.0, w: cw, h: th * k, ang: 0.0, uv: [u0, 0.0, u1, th / t.img.h as f32], tint: [1.0; 3], alpha: 1.0, additive: false });
+            }
+        }
         if let Some(b) = self.tex.bottom.clone() {
             let bh = b.img.h as f32 / b.scale as f32 * 0.625;
             cv.cmds.push(Cmd::Sprite { img: b.img.clone(), cx: w as f32 / 2.0, cy: (480.0 - bh / 2.0) * r, w: w as f32, h: bh * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
