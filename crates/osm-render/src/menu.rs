@@ -333,6 +333,8 @@ pub struct Menu {
     sp: MenuSprites,
     /// cfg MenuSnow, and the play mode (the flakes are its mode icon unless the skin has `menu-snow`); the snow itself
     pub snow_on: bool, pub play_mode: i32, snow: crate::snow::Snow,
+    /// cfg MenuParallax: off, the logo / buttons and the background sit still (offset 0, background unzoomed)
+    pub parallax_on: bool,
     /// "MyPcSucks": no ghost logo, fountain stars grow to 2.1 (not 2.8)
     pub my_pc_sucks: bool,
     pub tier: Tier,
@@ -563,7 +565,7 @@ impl Menu {
         let btn = sp.buttons.iter().map(|_| Btn { since: now, ..Btn::default() }).collect();
         let hover = vec![Hover::default(); sp.buttons.len()];
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
-        Self { sp, snow_on: false, play_mode: 0, snow: Default::default(), my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]), ppy_press: None,
+        Self { sp, snow_on: false, parallax_on: true, play_mode: 0, snow: Default::default(), my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]), ppy_press: None,
             music, bars: vec![0.0; BARS], bar_place: std::cell::Cell::new((f32::NAN, 0.0, 0.0)), data: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0, sync_beat: 0,
             shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
     }
@@ -617,7 +619,7 @@ impl Menu {
     /// Parallax ("MenuParallax", on by default) in screen px: the logo/button layer and the flash/shockwave layer are drawn at pos - (mouse - centre) / ratio / 60
     /// field units (sprite managers draw at `pos - offset`); set each update once the intro stage counter is past 100, zero before.
     fn parallax(&self, now: f64, mouse: (f32, f32), (w, h): (usize, usize)) -> (f32, f32) {
-        if self.stage(now) <= 100.0 || !mouse.0.is_finite() { return (0.0, 0.0) }
+        if !self.parallax_on || self.stage(now) <= 100.0 || !mouse.0.is_finite() { return (0.0, 0.0) }
         ((mouse.0 - w as f32 / 2.0) / 60.0, (mouse.1 - h as f32 / 2.0) / 60.0)
     }
 
@@ -625,7 +627,7 @@ impl Menu {
     /// (`TransitionManager.Update`), so on a first menu it switches on (with the 1.01 zoom) about when the cover lifts and the background
     /// starts fading in, whatever the menu's stage counter says.
     fn bg_parallax(&self, now: f64, mouse: (f32, f32), (w, h): (usize, usize)) -> Option<(f32, f32)> {
-        if now - self.game_start < INTRO_MS || !mouse.0.is_finite() { return None }
+        if !self.parallax_on || now - self.game_start < INTRO_MS || !mouse.0.is_finite() { return None }
         Some(((mouse.0 - w as f32 / 2.0) / 60.0, (mouse.1 - h as f32 / 2.0) / 60.0))
     }
 
@@ -1722,6 +1724,10 @@ mod tests {
         assert!(m.parallax(100.0 + 167.0 * TICK + 1.0, mouse, size).0 > 0.0);
         // the background's own gate: game time 2558 = menu time 1058, long before the lift
         assert!(m.bg_parallax(1057.0, mouse, size).is_none() && m.bg_parallax(1059.0, mouse, size).is_some());
+        // the MenuParallax toggle off: neither layer moves
+        m.parallax_on = false;
+        assert!(m.bg_parallax(1059.0, mouse, size).is_none() && m.parallax(100.0 + 167.0 * TICK + 1.0, mouse, size) == (0.0, 0.0));
+        m.parallax_on = true;
         // during the welcome sequence nothing moves with the mouse, even with the background's gate open: the welcome text stays centred
         let sprites = crate::skinned::Sprites::load(&skin).unwrap();
         let wt = m.sp.welcome.as_ref().unwrap().img.clone();

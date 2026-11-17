@@ -24,6 +24,8 @@ pub struct Out { pub sounds: Vec<&'static str>, pub offset: i32, pub back: bool 
 pub struct In { pub mouse: (f32, f32), pub held: i32, pub press: bool, pub release: bool, pub wheel: f32, pub up: usize, pub down: usize, pub shift: bool, pub escape: bool, pub sync: Option<(f64, f64)> }
 
 pub struct OffsetWizard {
+    /// cfg MenuParallax: the background follows the mouse
+    pub parallax: bool,
     back: BackButton, tick: Option<Sp>, box_on: Option<Sp>, box_off: Option<Sp>,
     fonts: [Option<fontdue::Font>; 2], text: HashMap<(String, u32, bool, u32), Option<Arc<Image>>>,
     l: Box<dyn Fn(&str) -> String>,
@@ -53,7 +55,7 @@ impl OffsetWizard {
         let l = move |k: &str| l(k).replace("\\n", "\n");
         let check = |pos, key: &str, shown| Check { pos, label: l(key), on: false, shown, changed: f64::MIN };
         let (bg, dark) = bg.map_or((None, 0.4), |(b, d)| (Some(b), d));
-        Self { back: BackButton::new(skin, res, true), tick: get("options-offset-tick"), box_on: builtin("circle-full"), box_off: builtin("circle-empty"),
+        Self { parallax: true, back: BackButton::new(skin, res, true), tick: get("options-offset-tick"), box_on: builtin("circle-full"), box_off: builtin("circle-empty"),
             fonts: [font("Aller"), font("Aller_Bd")], text: HashMap::new(),
             half: check((50.0, 60.0), "OptionsOffsetWizard_HalfTick", true), double: check((150.0, 60.0), "OptionsOffsetWizard_DoubleTick", true),
             other: check((50.0, 80.0), "OptionsOffsetWizard_TickOther", false), l: Box::new(l), bg, dark,
@@ -167,8 +169,8 @@ impl OffsetWizard {
         // the menu background, 40 % dark, with the mouse parallax (1/180 of the mouse's distance from the centre)
         if let Some(bg) = &self.bg {
             let mouse = self.prev.1;
-            let par = ((mouse.0 * r - wf / 2.0) / 180.0, (mouse.1 * r - hf / 2.0) / 180.0);
-            let s = (wf / bg.w as f32).max(hf / bg.h as f32) * 1.01;
+            let (par, zoom) = if self.parallax { (((mouse.0 * r - wf / 2.0) / 180.0, (mouse.1 * r - hf / 2.0) / 180.0), 1.01) } else { ((0.0, 0.0), 1.0) };
+            let s = (wf / bg.w as f32).max(hf / bg.h as f32) * zoom;
             cv.cmds.push(Cmd::Sprite { img: bg.clone(), cx: wf / 2.0 - par.0, cy: hf / 2.0 - par.1, w: bg.w as f32 * s, h: bg.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.dark; 3], alpha: 1.0, additive: false });
         }
         let put = |cv: &mut Canvas, img: &Arc<Image>, x: f32, y: f32, ax: f32, ay: f32, tint: [f32; 3]| {

@@ -164,6 +164,8 @@ impl Fade {
 }
 
 pub struct Direct {
+    /// cfg MenuParallax: the background follows the mouse
+    pub parallax: bool,
     fonts: HashMap<Face, fontdue::Font>,
     text: HashMap<(String, u32, Face, bool), Arc<Image>>,
     l: HashMap<&'static str, String>,
@@ -204,7 +206,7 @@ impl Direct {
             "OnlineSelection_ShowAlreadyDownloadedMaps", "SongSelection_MatchesFound", "SongSelection_MatchFound"].into_iter().chain(BUTTONS.iter().map(|b| b.0)).chain(STATUS.iter().map(|s| s.0));
         let l = keys.map(|k| (k, l(k))).collect();
         let (bg, dark) = bg.map_or((None, 0.4), |(b, d)| (Some(b), d));
-        Self { fonts, text: HashMap::new(), l, caps: button_caps(skin), full: get("circle-full"), empty: get("circle-empty"), spinner: get("searching"),
+        Self { parallax: true, fonts, text: HashMap::new(), l, caps: button_caps(skin), full: get("circle-full"), empty: get("circle-empty"), spinner: get("searching"),
             back: BackButton::new(skin, res, true), bg, dark, status_icons, mode_icons, levelbar: get("levelbar"),
             rows: vec![], gone_rows: vec![], scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, page: 0, more: false, info_text: None, events: vec![],
             have: Default::default(), responding: None, release_on: None,
@@ -595,8 +597,8 @@ impl Direct {
         let (wf, hf, r) = (w as f32, h as f32, h as f32 / 480.0);
         let mouse = self.inputs.last().map_or((wf / 2.0, hf / 2.0), |p| (p.x, p.y));
         if let Some(bg) = &self.bg {
-            let par = ((mouse.0 - wf / 2.0) / 180.0, (mouse.1 - hf / 2.0) / 180.0);
-            let s = (wf / bg.w as f32).max(hf / bg.h as f32) * 1.01;
+            let (par, zoom) = if self.parallax { (((mouse.0 - wf / 2.0) / 180.0, (mouse.1 - hf / 2.0) / 180.0), 1.01) } else { ((0.0, 0.0), 1.0) };
+            let s = (wf / bg.w as f32).max(hf / bg.h as f32) * zoom;
             cv.cmds.push(Cmd::Sprite { img: bg.clone(), cx: wf / 2.0 - par.0, cy: hf / 2.0 - par.1, w: bg.w as f32 * s, h: bg.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.dark; 3], alpha: 1.0, additive: false });
         }
         // spinner: GameBase's (4:3) manager, under this screen's
