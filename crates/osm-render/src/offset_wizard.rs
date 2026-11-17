@@ -27,7 +27,7 @@ pub struct OffsetWizard {
     /// cfg MenuParallax: the background follows the mouse
     pub parallax: bool,
     back: BackButton, tick: Option<Sp>, box_on: Option<Sp>, box_off: Option<Sp>,
-    fonts: [Option<fontdue::Font>; 2], text: HashMap<(String, u32, bool, u32), Option<Arc<Image>>>,
+    fonts: [Option<fontdue::Font>; 3], text: HashMap<(String, u32, bool, u32), Option<Arc<Image>>>,
     l: Box<dyn Fn(&str) -> String>,
     /// the menu background and its darkness (eased to 0.4 like any screen but the menu)
     bg: Option<Arc<Image>>, dark: f32,
@@ -56,7 +56,7 @@ impl OffsetWizard {
         let check = |pos, key: &str, shown| Check { pos, label: l(key), on: false, shown, changed: f64::MIN };
         let (bg, dark) = bg.map_or((None, 0.4), |(b, d)| (Some(b), d));
         Self { parallax: true, back: BackButton::new(skin, res, true), tick: get("options-offset-tick"), box_on: builtin("circle-full"), box_off: builtin("circle-empty"),
-            fonts: [font("Aller"), font("Aller_Bd")], text: HashMap::new(),
+            fonts: [font("Aller"), font("Aller_Bd"), font("Aller_Lt")], text: HashMap::new(),
             half: check((50.0, 60.0), "OptionsOffsetWizard_HalfTick", true), double: check((150.0, 60.0), "OptionsOffsetWizard_DoubleTick", true),
             other: check((50.0, 80.0), "OptionsOffsetWizard_TickOther", false), l: Box::new(l), bg, dark,
             lines: vec![], flash: f64::MIN, offset_flash: f64::MIN, beat: 0, spawned: 0, line_made: None, hold_ticks: false, total: 0.0, before: 0.0, half_beat: 0.0,
@@ -150,7 +150,8 @@ impl OffsetWizard {
         let px = size * h / 768.0 * 4.0 / 3.0;
         let key = (s.to_string(), (px * 16.0) as u32, bold, wrap.map_or(0, |w| w as u32) | (centre as u32) << 31);
         if let Some(i) = self.text.get(&key) { return i.clone() }
-        let f = self.fonts[bold as usize].as_ref().or(self.fonts[0].as_ref())?;
+        // pText's default face: Aller Light from 20 pt, plain Aller below
+        let f = self.fonts[if bold { 1 } else if size * h / 768.0 >= 20.0 { 2 } else { 0 }].as_ref().or(self.fonts[0].as_ref())?;
         let img = crate::select::wrapped_text_aligned(f, s, px, wrap.map(|w| w * h / 480.0), centre);
         let img = img.map(Arc::new);
         self.text.insert(key, img.clone());
@@ -159,7 +160,8 @@ impl OffsetWizard {
 
     fn text_width(&self, s: &str, size: f32, h: usize) -> f32 {
         let px = size * h as f32 / 768.0 * 4.0 / 3.0;
-        self.fonts[0].as_ref().map_or(0.0, |f| crate::select::gdi_width(f, s, px) / (h as f32 / 480.0))
+        let f = self.fonts[if size * h as f32 / 768.0 >= 20.0 { 2 } else { 0 }].as_ref().or(self.fonts[0].as_ref());
+        f.map_or(0.0, |f| crate::select::gdi_width(f, s, px) / (h as f32 / 480.0))
     }
 
     pub fn draw(&mut self, now: f64, (w, h): (usize, usize), sprites: &Sprites) -> Canvas {

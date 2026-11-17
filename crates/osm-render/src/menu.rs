@@ -255,18 +255,22 @@ impl UserPanel {
         let offline = crate::bancho::OFFLINE_NAME.read().unwrap().clone();
         let mut cache = self.text.borrow_mut();
         if cache.as_ref().is_none_or(|c| c.h != h || c.gen != gen || c.offline != offline) {
-            // pSpriteText pt → px as in select.rs: size · h / 768 pt, Aller regular below 20 pt
+            // pText: pt = size · h / 768, px = pt · 4/3; the default face is Aller Light, plain Aller below 20 pt (so the name and
+            // the info lines switch to the light face on tall windows). Name and info are white, so they get the shadow; the
+            // rank and a rank change are created without it.
             let px_of = |size: f32| size * h as f32 / 768.0 * 4.0 / 3.0;
-            let img = |s: &str, size: f32| crate::select::text_image(font, s, px_of(size)).map(Arc::new);
+            let face = |size: f32| if size * h as f32 / 768.0 >= 20.0 { self.light.as_ref().unwrap_or(font) } else { font };
+            let img = |s: &str, size: f32| crate::select::gdi_text(face(size), s, px_of(size), true).map(Arc::new);
             let (name, info) = match &me {
                 // offline: the name plays are saved under, once one is given
                 None if !offline.is_empty() => (offline.clone(), "Click to change your name".to_string()),
                 None => ("Guest".to_string(), "Click to sign in!".to_string()),
                 Some(m) => (m.name.clone(), m.info.clone().unwrap_or_else(|| m.stats.as_ref().map_or(String::new(), |s| crate::bancho::info_text(s, "Never played")))),
             };
-            let rank = stats.as_ref().filter(|s| s.rank != 0).and_then(|s| self.light.as_ref().and_then(|l| crate::select::text_image(l, &format!("#{}", s.rank), px_of(36.0)).map(Arc::new)));
-            let info = crate::select::wrapped_text(font, &info, px_of(10.0), Some(150.0 * h as f32 / 480.0)).map(Arc::new);
-            let change = me.as_ref().and_then(|m| m.rank_change.as_ref()).and_then(|(c, _)| self.light.as_ref().and_then(|l| crate::select::text_image(l, c, px_of(30.0)).map(Arc::new)));
+            let rank = stats.as_ref().filter(|s| s.rank != 0).and_then(|s| crate::select::text_image(face(36.0), &format!("#{}", s.rank), px_of(36.0)).map(Arc::new));
+            let lines = crate::select::wrap_lines(face(10.0), &info, px_of(10.0), Some(150.0 * h as f32 / 480.0)).join("\n");
+            let info = crate::select::gdi_text(face(10.0), &lines, px_of(10.0), true).map(Arc::new);
+            let change = me.as_ref().and_then(|m| m.rank_change.as_ref()).and_then(|(c, _)| crate::select::text_image(face(30.0), c, px_of(30.0)).map(Arc::new));
             *cache = Some(PanelText { h, gen, offline, name: img(&name, 14.0), info, rank, change });
         }
         let t = cache.as_ref().unwrap();

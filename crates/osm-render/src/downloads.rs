@@ -71,8 +71,8 @@ struct Response {
 }
 
 pub struct Panel {
-    fonts: [Option<fontdue::Font>; 2],
-    text: HashMap<(String, u32, bool), Arc<Image>>,
+    fonts: [Option<fontdue::Font>; 3],
+    text: HashMap<(String, u32, u8), Arc<Image>>,
     /// panel x (field 8): from, to, start, duration (ease out)
     x: (f32, f32, f64, f64),
     visible: bool, last_show: f64, delay_close: bool, blank: bool, must_hide: bool, always: bool, list_h: f32,
@@ -83,7 +83,7 @@ pub struct Panel {
 impl Panel {
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
-        Self { fonts: [font("Aller"), font("Aller_Bd")], text: HashMap::new(), x: (2.0, 2.0, 0.0, 0.0), visible: false, last_show: f64::MIN, delay_close: false, blank: false,
+        Self { fonts: [font("Aller"), font("Aller_Bd"), font("Aller_Lt")], text: HashMap::new(), x: (2.0, 2.0, 0.0, 0.0), visible: false, last_show: f64::MIN, delay_close: false, blank: false,
             must_hide: true, always: false, list_h: 250.0, rows: vec![], gone: vec![], scroll: 0.0,
             caps: button_caps(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: skin.builtin, hires: skin.hires }), response: None, gone_response: None, flash_at: f64::MIN, events: vec![], sounds: vec![] }
     }
@@ -241,11 +241,13 @@ impl Panel {
     }
 
 
-    fn text_img(&mut self, s: &str, size: f32, bold: bool, h: f32) -> Option<Arc<Image>> {
+    /// `style`: 0 pText's default face (Aller Light from 20 pt, plain Aller below), 1 bold, 2 a pButton's explicit plain Aller.
+    fn text_img(&mut self, s: &str, size: f32, style: u8, h: f32) -> Option<Arc<Image>> {
         let px = size * h / 768.0 * 4.0 / 3.0;
-        let key = (s.to_string(), (px * 16.0) as u32, bold);
+        let key = (s.to_string(), (px * 16.0) as u32, style);
         if let Some(i) = self.text.get(&key) { return Some(i.clone()) }
-        let img = Arc::new(shadowed(&wrapped_text(self.fonts[bold as usize].as_ref()?, s, px, None)?));
+        let f = match style { 1 => 1, 0 if size * h / 768.0 >= 20.0 => 2, _ => 0 };
+        let img = Arc::new(shadowed(&wrapped_text(self.fonts[f].as_ref().or(self.fonts[0].as_ref())?, s, px, None)?));
         self.text.insert(key, img.clone());
         Some(img)
     }
@@ -254,7 +256,7 @@ impl Panel {
     fn text(&mut self, cv: &mut Canvas, s: &str, size: f32, bold: bool, (x, y): (f32, f32), rgb: [u8; 3], alpha: f32) {
         if s.is_empty() || alpha <= 0.0 { return }
         let (h, r) = (cv.h as f32, cv.h as f32 / 480.0);
-        let Some(img) = self.text_img(s, size, bold, h) else { return };
+        let Some(img) = self.text_img(s, size, bold as u8, h) else { return };
         let (iw, ih) = (img.w as f32, img.h as f32);
         cv.cmds.push(Cmd::Sprite { img, cx: (x * r).round() + iw / 2.0, cy: (y * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: rgb.map(|v| v as f32 / 255.0), alpha, additive: false });
     }
@@ -352,7 +354,7 @@ impl Panel {
             draw_button_sized(cv, &caps, left, *y, 120.0, *h, button_tint(*col, rsp.hov[k], rsp.flash[k], now), a, r);
             let size = 14.0 * h / 18.0;
             let (hh, label) = (cv.h as f32, label.clone());
-            let Some(img) = self.text_img(&label, size, false, hh) else { continue };
+            let Some(img) = self.text_img(&label, size, 2, hh) else { continue };
             let (iw, ih) = (img.w as f32, img.h as f32);
             cv.cmds.push(Cmd::Sprite { img, cx: ((left + 60.0) * r - iw / 2.0).round() + iw / 2.0, cy: ((y + h / 2.0) * r - ih / 2.0).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
         }

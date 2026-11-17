@@ -164,7 +164,8 @@ fn tint_at((from, to, at): ([f32; 3], [f32; 3], f64), now: f64) -> [f32; 3] {
 }
 
 /// The marquee's text, rendered for the window height it was made at.
-struct Marquee { text: String, font: Option<fontdue::Font>, img: Option<(usize, Arc<Image>)> }
+struct Marquee { text: String, /// Aller, Aller Light
+    font: [Option<fontdue::Font>; 2], img: Option<(usize, Arc<Image>)> }
 
 impl ReplayOverlay {
     /// `watching`: replay mode (`player` is the replay's name, "osu!" for Auto); `title`: the map's display title; `unranked`: the
@@ -172,8 +173,8 @@ impl ReplayOverlay {
     /// `comments`: the discussion button and its comment box (logged in, the map has an online id).
     pub fn new(skin: &SkinLookup, res: &[&Resources], watching: Option<&str>, title: &str, unranked: bool, comments: Option<CommentSetup>, now: f64) -> Self {
         let discussion = comments.is_some() && watching.is_some();
-        let font = || res.iter().find_map(|r| r.bytes("Aller")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
-        let marquee = watching.map(|p| Marquee { text: format!("REPLAY MODE - Watching {p} play {title}"), font: font(), img: None });
+        let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
+        let marquee = watching.map(|p| Marquee { text: format!("REPLAY MODE - Watching {p} play {title}"), font: [font("Aller"), font("Aller_Lt")], img: None });
         let sp = |f: osm_assets::Found| Sp { img: Arc::new(f.img), scale: f.scale };
         let unranked = unranked.then(|| skin.find("play-unranked")).flatten().map(sp);
         let mut textures = std::collections::HashMap::new();
@@ -342,8 +343,10 @@ impl ReplayOverlay {
         if let Some(m) = self.marquee.as_mut().filter(|_| !self.hidden) {
             if m.img.as_ref().is_none_or(|(at, _)| *at != cv.h) {
                 // stable's text px for a size at this window height (as the other UI texts)
-                let px = 13.0 * h / 768.0 * 4.0 / 3.0;
-                m.img = m.font.as_ref().and_then(|f| crate::select::wrapped_text(f, &m.text, px, None)).map(|i| (cv.h, Arc::new(crate::dialog::shadowed(&i))));
+                // (Aller Light from 20 pt, plain Aller below)
+                let pt = 13.0 * h / 768.0;
+                let px = pt * 4.0 / 3.0;
+                m.img = m.font[(pt >= 20.0) as usize].as_ref().or(m.font[0].as_ref()).and_then(|f| crate::select::wrapped_text(f, &m.text, px, None)).map(|i| (cv.h, Arc::new(crate::dialog::shadowed(&i))));
             }
             if let Some((_, img)) = &m.img {
                 let (iw, ih) = (img.w as f32, img.h as f32);

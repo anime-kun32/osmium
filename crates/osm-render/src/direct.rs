@@ -153,7 +153,8 @@ struct Row {
 pub struct In<'a> { pub mouse: (f32, f32), pub buttons: i32, pub wheel: f32, pub edits: &'a [Edit], pub enter: bool, pub escape: bool, pub taken: bool, pub leaving: bool, pub chat: bool }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Face { Regular, Bold, Awesome }
+/// `Regular` is pText's default face (Aller Light from 20 pt, plain Aller below); `Button` is a pButton's explicit plain Aller.
+enum Face { Regular, Light, Button, Bold, Awesome }
 
 /// Linear alpha fade from the value at the change.
 #[derive(Clone, Copy)]
@@ -198,7 +199,7 @@ impl Direct {
     /// `l`: the localised string for a key; `bg`: the menu background and its current darkness (eased from there).
     pub fn new(skin: &SkinLookup, res: &[&Resources], l: impl Fn(&str) -> String, bg: Option<(Arc<Image>, f32)>, now: f64) -> Self {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
-        let fonts = [(Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter().filter_map(|(f, n)| Some((f, font(n)?))).collect();
+        let fonts = [(Face::Regular, "Aller"), (Face::Light, "Aller_Lt"), (Face::Button, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter().filter_map(|(f, n)| Some((f, font(n)?))).collect();
         let get = |n: &str| skin.find_in(n, osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let status_icons = ["selection-ranked", "selection-approved", "selection-loved", "selection-question"].map(get);
         let mode_icons = ["mode-osu-small", "mode-taiko-small", "mode-fruits-small", "mode-mania-small"].map(get);
@@ -490,6 +491,7 @@ impl Direct {
     /// pSpriteText at stable `size`: pt = size·H/768, px = pt·4/3; shadowed unless `plain`.
     fn text_img(&mut self, s: &str, size: f32, face: Face, h: f32, plain: bool) -> Option<Arc<Image>> {
         let px = size * h / 768.0 * 4.0 / 3.0;
+        let face = if face == Face::Regular && size * h / 768.0 >= 20.0 { Face::Light } else { face };
         let key = (s.to_string(), (px * 16.0) as u32, face, plain);
         if let Some(i) = self.text.get(&key) { return Some(i.clone()) }
         let img = wrapped_text(self.fonts.get(&face)?, s, px, None)?;
@@ -613,7 +615,7 @@ impl Direct {
         if let Some(caps) = self.caps.clone() {
             for (b, &(key, x, col, _)) in BUTTONS.iter().enumerate() {
                 draw_button_sized(&mut cv, &caps, x, 20.0, 100.0, 20.0, button_tint(col, self.btn_hov[b], self.flash[b], now), 1.0, r);
-                self.text(&mut cv, &l(key), 14.0 * 20.0 / 18.0, Face::Regular, (x + 50.0, 30.0), (0.5, 0.5), WHITE, 1.0, false);
+                self.text(&mut cv, &l(key), 14.0 * 20.0 / 18.0, Face::Button, (x + 50.0, 30.0), (0.5, 0.5), WHITE, 1.0, false);
             }
         }
         self.text(&mut cv, &status_l, 11.0, Face::Bold, (5.0, 55.0), (0.0, 0.0), WHITE, 1.0, false);

@@ -18,20 +18,23 @@ impl Line {
     fn alpha(&self, now: f64) -> f32 { self.a0 * (1.0 - ((now - self.faded) / 10000.0).clamp(0.0, 1.0) as f32) }
 }
 
-pub struct ImportScreen { top: Option<Sp>, spinner: Option<Sp>, font: Option<fontdue::Font>, lines: Vec<Line>, born: f64, open: bool }
+pub struct ImportScreen { top: Option<Sp>, spinner: Option<Sp>, /// Aller, Aller Light
+    fonts: [Option<fontdue::Font>; 2], lines: Vec<Line>, born: f64, open: bool }
 
 impl ImportScreen {
     pub fn new(skin: &SkinLookup, res: &[&Resources], now: f64) -> Self {
         let get = |n: &str| skin.find_in(n, Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
-        let font = res.iter().find_map(|r| r.bytes("Aller")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
-        Self { top: get("beatmapimport-top"), spinner: get("beatmapimport-spinner"), font, lines: vec![], born: now, open: true }
+        let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
+        Self { top: get("beatmapimport-top"), spinner: get("beatmapimport-spinner"), fonts: [font("Aller"), font("Aller_Lt")], lines: vec![], born: now, open: true }
     }
 
     /// A status line; `h`: window height px, for the text size.
     pub fn post(&mut self, text: &str, now: f64, h: f32) {
         if !std::mem::take(&mut self.open) { return }
-        // pSpriteText 14 -> 14·H/768 pt -> px at 96/72 (Aller: stable drops " Light" below 20 pt)
-        if let Some(img) = self.font.as_ref().and_then(|f| text_image(f, text, 14.0 * h / 768.0 * 4.0 / 3.0)) { self.add(Arc::new(img), now) }
+        // pSpriteText 14 -> 14·H/768 pt -> px at 96/72; Aller Light from 20 pt, plain Aller below
+        let pt = 14.0 * h / 768.0;
+        let f = self.fonts[(pt >= 20.0) as usize].as_ref().or(self.fonts[0].as_ref());
+        if let Some(img) = f.and_then(|f| text_image(f, text, pt * 4.0 / 3.0)) { self.add(Arc::new(img), now) }
     }
 
     fn add(&mut self, img: Arc<Image>, now: f64) {
@@ -118,7 +121,7 @@ mod tests {
 
     #[test]
     fn lines_scroll_up_and_fade() {
-        let mut s = ImportScreen { top: None, spinner: None, font: None, lines: vec![], born: 0.0, open: true };
+        let mut s = ImportScreen { top: None, spinner: None, fonts: [None, None], lines: vec![], born: 0.0, open: true };
         let img = Arc::new(Image { w: 1, h: 1, rgba: vec![255; 4] });
         s.add(img.clone(), 0.0);
         assert_eq!(s.lines[0].y(500.0), 220.0);
