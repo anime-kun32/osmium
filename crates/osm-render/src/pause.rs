@@ -160,7 +160,18 @@ impl Pause {
         }
     }
 
+    /// Hover on / off for button `i`, rebased so its scale continues from where it is.
+    fn set_hover(&mut self, i: usize, on: bool, now: f64) {
+        let s = self.button_scale(i, now);
+        let p = if on { (s - 1.0) / 0.1 } else { (1.1 - s) / 0.1 };
+        let back = 120.0 * (1.0 - (1.0 - p.clamp(0.0, 1.0)).sqrt()) as f64;
+        self.hover[i] = (on, now - back);
+    }
+
     fn resume(&mut self, now: f64) {
+        // the buttons stop taking input, so a hovered one loses its hover and shrinks back while the click copy stays
+        // enlarged: Continue's click leaves a ghost
+        for i in 0..3 { if self.hover[i].0 { self.set_hover(i, false, now) } }
         if let Some(sel) = self.sel { self.arrows_out = Some((sel, self.arrows_at, prog(now, self.arrows_at, 300.0), now)) }
         self.bg_from = self.bg_alpha(now);
         (self.ov_from, self.btn_from) = self.layer_alpha(now);
@@ -179,14 +190,12 @@ impl Pause {
             State::Hidden => (sounds, Action::None),
             State::Paused if self.replay_screen() => (sounds, if input && keys.contains(&'\x1b') { Action::Back } else { Action::None }),
             State::Paused => {
-                for i in self.failed as usize..3 {
-                    let hov = input && self.button_rect(i, size, self.button_scale(i, now)).is_some_and(|(x, y, bw, bh)| (mouse.0 - x).abs() < bw / 2.0 && (mouse.1 - y).abs() < bh / 2.0);
+                // without input (fading out after Retry / Back) nothing checks the hover, so a clicked button stays enlarged and its
+                // click copy only lights it up
+                for i in (self.failed as usize..3).filter(|_| input) {
+                    let hov = self.button_rect(i, size, self.button_scale(i, now)).is_some_and(|(x, y, bw, bh)| (mouse.0 - x).abs() < bw / 2.0 && (mouse.1 - y).abs() < bh / 2.0);
                     if hov != self.hover[i].0 {
-                        // rebased so the scale continues from where it is
-                        let s = self.button_scale(i, now);
-                        let p = if hov { (s - 1.0) / 0.1 } else { (1.1 - s) / 0.1 };
-                        let back = 120.0 * (1.0 - (1.0 - p.clamp(0.0, 1.0)).sqrt()) as f64;
-                        self.hover[i] = (hov, now - back);
+                        self.set_hover(i, hov, now);
                         if hov { sounds.push([&["pause-continue-hover", "pause-hover"][..], &["pause-retry-hover", "pause-hover"], &["pause-back-hover", "pause-hover"]][i]) }
                     }
                 }
@@ -356,6 +365,21 @@ mod tests {
         assert!((p.layer_alpha(300.0).1 - 0.25).abs() < 1e-6);
         p.update(300.0, (0.0, 0.0), false, &['\x1b'], size, true, false);
         assert!((p.layer_alpha(300.0).1 - 0.25).abs() < 1e-6 && (p.layer_alpha(375.0).1 - 0.4375).abs() < 1e-6);
+    }
+
+    #[test]
+    fn only_continue_drops_the_hover_for_a_ghost() {
+        let (mut p, size) = (bare(), (640, 480));
+        p.pause(0.0, (100.0, 100.0), size);
+        // Retry / Back: the screen fades out without input, the hovered button keeps its 1.1 scale under its click copy
+        p.hover[1] = (true, 0.0);
+        p.update(500.0, (0.0, 0.0), false, &[], size, false, false);
+        assert!(p.hover[1].0 && p.button_scale(1, 500.0) == 1.1);
+        // Continue: the hover goes, the button shrinks back from 1.1 while the copy stays enlarged
+        p.hover[0] = (true, 0.0);
+        p.resume(600.0);
+        assert!(!p.hover[0].0 && p.button_scale(0, 600.0) == 1.1);
+        assert!(p.button_scale(0, 720.0) == 1.0);
     }
 
     #[test]
