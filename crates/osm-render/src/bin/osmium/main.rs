@@ -597,9 +597,12 @@ impl Ctx<'_> {
         self.tip.borrow_mut().set(chat_tip.or_else(|| o.tooltip()).or_else(|| ms.tooltip(o.strings())).or_else(|| cd.tooltip().map(str::to_string)).or_else(|| self.play_tip.borrow_mut().take()).as_deref(), now);
         drop((ms, cd));
         if profile { drop(o); self.user_panel(mode == volume::Mode::Menu); o = self.opts.borrow_mut() }
-        // notifications: blocked while actually playing (`playing`) with PopupDuringGameplay off
+        // notifications: queued while actually playing (`playing`) with PopupDuringGameplay off (the shown ones fade out then), or
+        // while input handling is off (the welcome sequence, exiting)
         let playing = mode == volume::Mode::Play;
-        let (act, on_note) = self.notes.borrow_mut().update(now, mouse, !dialog && buttons & 3 != 0, win.get_size(), playing && self.playing.get() && !o.cfg.bool("PopupDuringGameplay", true), playing);
+        let quiet = playing && self.playing.get() && !o.cfg.bool("PopupDuringGameplay", true);
+        let blocked = quiet || self.no_input.get() || !self.exit_at.get().is_nan();
+        let (act, on_note) = self.notes.borrow_mut().update(now, mouse, !dialog && buttons & 3 != 0, win.get_size(), blocked, quiet, playing);
         // Music / master back to their defaults if 0
         if let Some(u) = act.as_deref().and_then(|a| a.strip_prefix("url:")) { open_url(u) }
         // shortcut: opens the file's folder (stable on Windows also selects the file in Explorer)

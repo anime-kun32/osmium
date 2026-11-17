@@ -108,11 +108,13 @@ impl Notifications {
         [right - tw * r, top, right, top + b.h * r]
     }
 
-    /// Hover / click (left button) and the queue. `blocked`: in gameplay with popups off; `playing`: clicks dismiss but run no action.
-    /// Returns the clicked box's action and whether a click landed on a box.
-    pub fn update(&mut self, now: f64, mouse: (f32, f32), left: bool, size: (usize, usize), blocked: bool, playing: bool) -> (Option<String>, bool) {
+    /// Hover / click (left button) and the queue. `blocked`: new messages queue (stable's `!canDisplay`: in gameplay with popups
+    /// off, or while input handling is off, e.g. the welcome sequence); `hide`: the shown ones fade out too (only the gameplay case);
+    /// `playing`: clicks dismiss but run no action. Returns the clicked box's action and whether a click landed on a box.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update(&mut self, now: f64, mouse: (f32, f32), left: bool, size: (usize, usize), blocked: bool, hide: bool, playing: bool) -> (Option<String>, bool) {
         let (w, h) = (size.0 as f32, size.1 as f32);
-        if blocked && !self.blocked && self.last_dequeue > 0.0 {
+        if hide && self.last_dequeue > 0.0 {
             self.last_dequeue = 0.0;
             for b in &mut self.boxes { let a = b.alpha(now); b.gone.get_or_insert((now, a)); }
         }
@@ -200,9 +202,9 @@ mod tests {
         assert!((b.alpha(950.0) - 0.75).abs() < 1e-6);
         // hovering box 1 (resting at 480 − 40 − 28 = 412..452, right edge) holds it and a click returns its action
         let (w, h) = (640usize, 480usize);
-        n.update(1000.0, (630.0, 430.0), false, (w, h), false, false);
+        n.update(1000.0, (630.0, 430.0), false, (w, h), false, false, false);
         assert!(n.boxes[1].hovered && n.boxes[1].alpha(5000.0) == 1.0);
-        let (a, took) = n.update(1010.0, (630.0, 430.0), true, (w, h), false, false);
+        let (a, took) = n.update(1010.0, (630.0, 430.0), true, (w, h), false, false, false);
         assert_eq!((a.as_deref(), took), (Some("a"), true));
         assert!(n.boxes[1].alpha(1200.0) == 0.0);
     }
@@ -220,10 +222,27 @@ mod play_warnings {
         // the Player's order: the DisableMouseButtons reminder, then the volume warning
         n.show("mouse buttons disabled", super::BEIGE, 10000.0, None, 0.0, 1080.0);
         n.show("volume 0", super::RED, 5000.0, Some("restore-volume".into()), 0.0, 1080.0);
-        n.update(1000.0, (0.0, 0.0), false, (1920, 1080), false, false);
+        n.update(1000.0, (0.0, 0.0), false, (1920, 1080), false, false, false);
         let r: Vec<_> = n.boxes.iter().map(|b| (b.alpha(1000.0), n.rect(b, 1000.0, (1920.0, 1080.0)))).collect();
         assert!(r.len() == 2 && r.iter().all(|x| x.0 == 1.0));
         // the newer one at the bottom, the older right above it, not overlapping
         assert!(r[0].1[3] <= r[1].1[1] + 0.5, "{r:?}");
+    }
+
+    #[test]
+    fn welcome_sequence_holds_messages_back() {
+        let res = osm_assets::builtin();
+        let b: Vec<&osm_assets::Resources> = res.iter().collect();
+        if b.is_empty() { return eprintln!("skip: no assets") }
+        let skin = osm_assets::SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut n = super::Notifications::new(&skin, &b);
+        // input handling off (the intro): queued, nothing shown
+        n.update(0.0, (0.0, 0.0), false, (1920, 1080), true, false, false);
+        n.show("Online: BanchoBot", super::BEIGE, 8000.0, None, 10.0, 1080.0);
+        n.update(2000.0, (0.0, 0.0), false, (1920, 1080), true, false, false);
+        assert!(n.boxes.is_empty());
+        // input back on: it comes out
+        n.update(3000.0, (0.0, 0.0), false, (1920, 1080), false, false, false);
+        assert_eq!(n.boxes.len(), 1);
     }
 }
