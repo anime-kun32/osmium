@@ -51,7 +51,9 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glo
     #[cfg(target_os = "linux")]
     x11: Option<X11>,
     #[cfg(target_os = "linux")]
-    wl: Option<crate::wayland::Wl> }
+    wl: Option<crate::wayland::Wl>,
+    /// window px per game px while a video mode is emulated (see `Window::mode`)
+    mode_scale: Option<(f32, f32)> }
 
 
 /// Raw handler maths. Absolute devices: `u` = position on the device (0..1) mapped onto the window, or `p` =
@@ -227,6 +229,10 @@ impl State {
     fn x11_raw(&self) -> bool { self.x11.as_ref().is_some_and(|x| x.raw) }
     #[cfg(not(target_os = "linux"))]
     fn x11_raw(&self) -> bool { false }
+    #[cfg(target_os = "linux")]
+    fn wayland(&self) -> bool { self.wl.is_some() }
+    #[cfg(not(target_os = "linux"))]
+    fn wayland(&self) -> bool { false }
     /// `p` rounded lies at least `margin` px inside the window (stable's client-rect test).
     fn in_window(&self, p: (f32, f32), margin: f32) -> bool {
         let ((w, h), (x, y)) = (self.size(), (p.0.round_ties_even(), p.1.round_ties_even()));
@@ -255,7 +261,9 @@ impl State {
         (self.abs, self.abs_raw) = (false, false);
         if !self.raw_drives() { return }
         self.handed_off = false;
-        self.mouse = (self.mouse.0 + d.0 as f32 * self.input.sens, self.mouse.1 + d.1 as f32 * self.input.sens);
+        // in an emulated video mode a mouse count is still one pixel of that mode
+        let s = self.mode_scale.unwrap_or((1.0, 1.0));
+        self.mouse = (self.mouse.0 + d.0 as f32 * self.input.sens * s.0, self.mouse.1 + d.1 as f32 * self.input.sens * s.1);
         self.clamp();
     }
     /// An absolute raw position (0..1 on the device). Without AbsoluteToOsuWindow the screen-mapped OS position (`CursorMoved`) is used instead.
@@ -382,7 +390,13 @@ pub struct Window { gpu: Gpu, st: State, el: EventLoop<()>,
     /// letterboxing: the game's size and its top-left in the window (None: the game fills the window)
     game: Option<((usize, usize), (i32, i32))>,
     /// the monitor's mode when the window opened (stable's InitialDesktopResolution); glFinish after each swap (ForceFrameFlush)
-    desktop: (u32, u32), pub force_flush: bool }
+    desktop: (u32, u32), pub force_flush: bool,
+    /// Wayland has no video mode switches: exclusive fullscreen there is a borderless window with the game rendered at the mode's size
+    /// and stretched over it (what the monitor does with a real mode)
+    mode: Option<(usize, usize)> }
+
+/// The sizes offered as video modes where the monitor's own list is unknown (Wayland), besides its current one.
+const EMULATED_MODES: [(u32, u32); 15] = [(800, 600), (1024, 768), (1280, 960), (1600, 1200), (1920, 1440), (1024, 600), (1280, 720), (1280, 800), (1366, 768), (1440, 900), (1600, 900), (1680, 1050), (1920, 1080), (1920, 1200), (2560, 1440)];
 
 
 impl Window {
@@ -426,9 +440,19 @@ impl Window {
             if let PumpStatus::Exit(c) = el.pump_app_events(Some(Duration::from_millis(10)), &mut st) { return Err(format!("event loop exited ({c})")) }
         }
         if let Some(e) = st.err.take() { return Err(e) }
+        // Wayland: a window is on no monitor until its first frame is up (still fully transparent here), and the monitor's size and
+        // modes are needed from the start
+        let t = Instant::now();
+        while st.wayland() && t.elapsed() < Duration::from_secs(1) {
+            let (Some(g), Some(gl)) = (&st.gl, &st.glow) else { break };
+            if g.window.current_monitor().is_some() { break }
+            unsafe { gl.clear_color(0.0, 0.0, 0.0, 1.0); gl.clear(glow::COLOR_BUFFER_BIT) }
+            let _ = g.surface.swap_buffers(&g.ctx);
+            if let PumpStatus::Exit(c) = el.pump_app_events(Some(Duration::from_millis(10)), &mut st) { return Err(format!("event loop exited ({c})")) }
+        }
         let gpu = Gpu::new(st.glow.take().unwrap(), res)?;
         let desktop = st.gl.as_ref().and_then(|g| g.window.current_monitor()).map_or(size, |m| { let s = m.size(); (s.width, s.height) });
-        Ok(Self { gpu, st, el, fade_in: Some((0.0, Instant::now())), game: None, desktop, force_flush: false })
+        Ok(Self { gpu, st, el, fade_in: Some((0.0, Instant::now())), game: None, desktop, force_flush: false, mode: None })
     }
 
     /// Process pending events (non-blocking); `is_key_pressed` reports presses seen by this call.
@@ -446,6 +470,7 @@ impl Window {
         // raw motion before the window events, so a device switch is known before its `CursorMoved`
         #[cfg(target_os = "linux")]
         for m in self.st.x11.as_mut().map(X11::motion).unwrap_or_default() { match m { Motion::Rel(x, y) => self.st.rel((x, y)), Motion::Abs(u, v) => self.st.abs((u, v)) } }
+        self.st.mode_scale = self.mode.map(|_| self.scale());
         if let PumpStatus::Exit(_) = self.el.pump_app_events(Some(Duration::ZERO), &mut self.st) { self.st.closed = true }
         #[cfg(target_os = "linux")]
         if let Some(scale) = self.st.gl.as_ref().map(|g| g.window.scale_factor()) {
@@ -512,24 +537,37 @@ impl Window {
     /// A close request (X / Alt+F4) not taken yet: clears it and reopens the window, for callers that run stable's exit sequence instead
     /// (stable's close handler cancels FormClosing outside Exit mode).
     pub fn take_close_request(&mut self) -> bool { std::mem::take(&mut self.st.close_req) && { self.st.closed = false; true } }
-    /// The game's size: the window's client area, or the letterboxed area within it.
-    pub fn get_size(&self) -> (usize, usize) { self.game.map_or_else(|| self.window_size(), |g| g.0) }
+    /// The game's size: the window's client area, the letterboxed area within it, or the emulated video mode's.
+    pub fn get_size(&self) -> (usize, usize) { self.game.map(|g| g.0).or(self.mode).unwrap_or_else(|| self.window_size()) }
+    /// Window px per game px (1 unless a video mode is emulated).
+    fn scale(&self) -> (f32, f32) {
+        let (w, m) = (self.window_size(), self.mode.filter(|m| self.game.is_none() && m.0 > 0 && m.1 > 0));
+        m.map_or((1.0, 1.0), |m| (w.0 as f32 / m.0 as f32, w.1 as f32 / m.1 as f32))
+    }
+    /// Where the frame goes in the window: its size there, and its top-left.
+    fn frame_rect(&self, cv: &Canvas) -> ((usize, usize), (i32, i32)) {
+        if self.mode.is_some() && self.game.is_none() { (self.window_size(), (0, 0)) } else { ((cv.w, cv.h), self.game.map_or((0, 0), |g| g.1)) }
+    }
     /// The window's client size in px.
     pub fn window_size(&self) -> (usize, usize) { self.st.gl.as_ref().map_or((0, 0), |g| { let s = g.window.inner_size(); (s.width as usize, s.height as usize) }) }
     fn offset(&self) -> (f32, f32) { self.game.map_or((0.0, 0.0), |g| (g.1 .0 as f32, g.1 .1 as f32)) }
     /// Cursor position in game pixels (the window's, less the letterbox offset).
-    pub fn get_mouse_pos(&self) -> (f32, f32) { let o = self.offset(); (self.st.mouse.0 - o.0, self.st.mouse.1 - o.1) }
+    pub fn get_mouse_pos(&self) -> (f32, f32) { let (o, s) = (self.offset(), self.scale()); ((self.st.mouse.0 - o.0) / s.0, (self.st.mouse.1 - o.1) / s.1) }
     /// Move the OS cursor (game pixels), only while the window is focused and the cursor inside it.
     /// Wayland compositors without pointer-warp refuse: no-op there.
-    pub fn set_mouse_pos(&mut self, p: (f32, f32)) { let o = self.offset(); self.warp((p.0 + o.0, p.1 + o.1)); }
+    pub fn set_mouse_pos(&mut self, p: (f32, f32)) { let (o, s) = (self.offset(), self.scale()); self.warp((p.0 * s.0 + o.0, p.1 * s.1 + o.1)); }
 
     /// Letterboxing: the game at `size`, its top-left at `at` in the window (None: it fills the window).
     pub fn set_letterbox(&mut self, g: Option<((usize, usize), (i32, i32))>) { self.game = g }
     /// The monitor's resolution when the game started.
     pub fn desktop_size(&self) -> (u32, u32) { self.desktop }
-    /// The current monitor's video mode sizes (stable's EnumDisplaySettings list).
+    /// The current monitor's video mode sizes (stable's EnumDisplaySettings list). Wayland tells only the current one: the usual sizes
+    /// that fit in it are offered too (emulated, see `mode`).
     pub fn video_modes(&self) -> Vec<(u32, u32)> {
-        self.st.gl.as_ref().and_then(|g| g.window.current_monitor()).map_or(vec![], |m| m.video_modes().map(|v| { let s = v.size(); (s.width, s.height) }).collect())
+        let Some(m) = self.st.gl.as_ref().and_then(|g| g.window.current_monitor()) else { return vec![] };
+        if !self.st.wayland() { return m.video_modes().map(|v| { let s = v.size(); (s.width, s.height) }).collect() }
+        let n = (m.size().width, m.size().height);
+        EMULATED_MODES.into_iter().filter(|&e| e.0 <= n.0 && e.1 <= n.1 && e != n).chain([n]).collect()
     }
     /// The context is GLES (stable: running on ANGLE).
     pub fn gles(&self) -> bool { self.st.gles }
@@ -537,8 +575,9 @@ impl Window {
     pub fn can_change_to(&self, size: (u32, u32)) -> bool { self.video_modes().contains(&size) }
 
     /// Put the window in `d`. Exclusive picks the mode of that size at the monitor's refresh rate (else the fastest); a size no mode has
-    /// falls back to borderless. Windowed is centred on the monitor.
+    /// falls back to borderless. Windowed is centred on the monitor. Wayland: exclusive is borderless with the mode emulated.
     pub fn set_display(&mut self, d: Display) {
+        self.mode = match d { Display::Exclusive(w, h) if self.st.wayland() => Some((w as usize, h as usize)), _ => None };
         let Some(g) = &self.st.gl else { return };
         let w = &g.window;
         match d {
@@ -564,7 +603,8 @@ impl Window {
 
     /// Out of fullscreen, keeping the window where it is (stable leaving exclusive fullscreen when it loses focus). Unlike going
     /// fullscreen (winit's X11 backend then gives the window the input focus), this never takes the focus.
-    pub fn leave_fullscreen(&self) { if let Some(g) = &self.st.gl { g.window.set_fullscreen(None) } }
+    /// An emulated mode has nothing to give back: the window stays.
+    pub fn leave_fullscreen(&self) { if let Some(g) = self.st.gl.as_ref().filter(|_| self.mode.is_none()) { g.window.set_fullscreen(None) } }
 
     /// Whether the OS pointer was asked to move (focused, game cursor in the window, and the platform allows it).
     fn warp(&mut self, p: (f32, f32)) -> bool {
@@ -627,9 +667,9 @@ impl Window {
     /// Draw the list, read the frame back as RGB rows (top first), then swap.
     pub fn present_captured(&mut self, cv: &Canvas) -> Vec<u8> {
         let mut px = vec![0u8; cv.w * cv.h * 4];
-        let (win, at) = (self.window_size(), self.game.map_or((0, 0), |g| g.1));
+        let (win, (size, at)) = (self.window_size(), self.frame_rect(cv));
         if let Some(g) = &self.st.gl {
-            self.gpu.draw_in(cv, win, at);
+            self.gpu.draw_in(cv, win, at, size);
             unsafe { self.gpu.gl.read_pixels(0, 0, cv.w as i32, cv.h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px))) }
             self.gpu.unbind();
             if let Err(e) = g.surface.swap_buffers(&g.ctx) { eprintln!("swap: {e}") }
@@ -643,9 +683,9 @@ impl Window {
 
     /// Draw the list on the GPU and swap.
     pub fn present(&mut self, cv: &Canvas) {
-        let (win, at) = (self.window_size(), self.game.map_or((0, 0), |g| g.1));
+        let (win, (size, at)) = (self.window_size(), self.frame_rect(cv));
         let Some(g) = &self.st.gl else { return };
-        self.gpu.draw_in(cv, win, at);
+        self.gpu.draw_in(cv, win, at, size);
         self.gpu.unbind();
         if let Err(e) = g.surface.swap_buffers(&g.ctx) { eprintln!("swap: {e}") }
         // ForceFrameFlush ("reduce dropped frames"): glFlush + glFinish after the swap

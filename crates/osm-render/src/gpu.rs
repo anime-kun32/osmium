@@ -127,9 +127,9 @@ impl Gpu {
         }
     }
 
-    /// Draw the list into a `window`-sized window with the frame's top-left at `at` (letterboxing: rendered into its own target, then
-    /// put there over black); the plain `draw` when the frame fills the window.
-    pub fn draw_in(&mut self, cv: &Canvas, window: (usize, usize), at: (i32, i32)) {
+    /// Draw the list into a `window`-sized window with the frame's top-left at `at`, `size` px large there (letterboxing, or a frame
+    /// stretched over the window: rendered into its own target, then put there over black); the plain `draw` when the frame fills the window.
+    pub fn draw_in(&mut self, cv: &Canvas, window: (usize, usize), at: (i32, i32), size: (usize, usize)) {
         if window == (cv.w, cv.h) && at == (0, 0) {
             if let Some((f, t, ..)) = self.game.take() { unsafe { self.gl.delete_framebuffer(f); self.gl.delete_texture(t) } }
             self.out = None;
@@ -162,7 +162,7 @@ impl Gpu {
             gl.use_program(Some(self.p2.id));
             gl.uniform_matrix_4_f32_slice(Some(&self.p2.proj), false, &ortho(window.0, window.1));
             // the target's row 0 is the frame's bottom: flip v
-            let (x0, y0, x1, y1) = (at.0 as f32, at.1 as f32, (at.0 + cv.w as i32) as f32, (at.1 + cv.h as i32) as f32);
+            let (x0, y0, x1, y1) = (at.0 as f32, at.1 as f32, (at.0 + size.0 as i32) as f32, (at.1 + size.1 as i32) as f32);
             let q = |x: f32, y: f32, u: f32, v: f32| [x, y, 1.0, 1.0, 1.0, 1.0, u, v];
             let (a, b, c, d) = (q(x0, y0, 0.0, 1.0), q(x1, y0, 1.0, 1.0), q(x1, y1, 1.0, 0.0), q(x0, y1, 0.0, 0.0));
             gl.disable(glow::BLEND);
