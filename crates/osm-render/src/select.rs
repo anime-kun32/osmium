@@ -518,6 +518,9 @@ struct Tex { panel: Sp, star: Option<Sp>, top: Option<Sp>, bottom: Option<Sp>, b
     mode_med: [Option<(Sp, bool)>; 4],
     forum: Option<Sp>, star2: Option<Sp>, /// `songselect-top` came from the built-in skin (then a black strip covers the top)
     top_builtin: bool,
+    /// old-layout skin (skin.ini Version 1.0) with its own `selection-mods`: the buttons hang TopLeft from y 426 instead of
+    /// sitting BottomLeft on the bottom edge
+    old_buttons: bool,
     /// skin.ini `SongSelectActiveText` / `SongSelectInactiveText`: selected panel / the rest
     text: ([f32; 3], [f32; 3]) }
 
@@ -1029,6 +1032,8 @@ impl SongSelect {
             mode_btn: MODE_FILES.map(|m| get(&format!("mode-{m}-small"))),
             mode_med: MODE_FILES.map(|m| skin.find(&format!("mode-{m}-med")).map(|f| (Sp { img: Arc::new(f.img), scale: f.scale }, matches!(f.source, osm_assets::Source::Builtin)))),
             tab: get("selection-tab"), mode_big: MODE_FILES.map(|m| get(&format!("mode-{m}"))), star2: get("star2"), lb_icons: LB_ICONS.map(builtin), lb_spinner: builtin("beatmapimport-spinner"), forum: get("rank-forum"),
+            old_buttons: !osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref()).new_style()
+                && skin.find("selection-mods").is_some_and(|f| !matches!(f.source, osm_assets::Source::Builtin)),
             text: { let ini = osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref());
                 let c = |k: &str, d: [f32; 3]| ini.colour(k).map_or(d, |(r, g, b)| [r as f32, g as f32, b as f32]);
                 (c("SongSelectActiveText", [0.0; 3]), c("SongSelectInactiveText", WHITE)) },
@@ -1276,13 +1281,13 @@ impl SongSelect {
         self.aim = Some(0.99);
     }
 
-    /// Bottom buttons (virtual rect, BottomLeft at (x, 480)): mode, mods, random, options (widescreen x 140).
+    /// Bottom buttons (virtual rect, BottomLeft at (x, 480), old layout TopLeft at (x, 426)): mode, mods, random, options (widescreen x 140).
     fn button_rects(&self, _vw: f32) -> Vec<[f32; 4]> {
         let mut x = if self.widescreen { 140.0 } else { 120.0 };
         self.tex.buttons.iter().enumerate().map(|(i, (_, over))| {
             // the `-over` sprite is the one that takes input: a skin's base sprite may be far bigger (art for the whole screen)
             let (w, h) = over.as_ref().map_or((0.0, 0.0), |o| (o.img.w as f32 / o.scale as f32 * 0.625, o.img.h as f32 / o.scale as f32 * 0.625));
-            let r = [x, 480.0 - h, x + w, 480.0];
+            let r = if self.tex.old_buttons { [x, 426.0, x + w, 426.0 + h] } else { [x, 480.0 - h, x + w, 480.0] };
             x += if i == 0 { 57.6 } else { 48.0 };
             r
         }).collect()
@@ -1902,12 +1907,14 @@ impl SongSelect {
         }
         self.draw_picker(&mut cv, now, vw);
         let chrome = cv.cmds.len();
+        // outro: (first command, side) per group of sprites, the side from where stable anchors them (see the slide below)
+        let mut sides = vec![(chrome, DOWN)]; // the mods list at (60, 397)
         self.draw_mods(&mut cv);
+        sides.push((cv.cmds.len(), UP));
         // the screen's sprites, by depth: black strip behind the top bar (built-in top only, depth 0), search backdrop (0.69), bars (0.7)
         if self.tex.top_builtin { cv.rect(0.0, 0.0, w as f32, 60.625 * r - 10.0 * r, [0.0; 3], 1.0, false) }
         self.draw_search_bg(&mut cv, now, vw);
         // top / bottom bars: top TopLeft at (0,0) (its right part stretched past 1365 px wide), bottom stretched to the width
-        let bars = cv.cmds.len();
         if let Some(t) = self.tex.top.clone() {
             put(&mut cv, &t, 0.0, 0.0, (0.0, 0.0), 1.0, WHITE, 1.0, r);
             // windows wider than 1366 px: texel column 1365 (1x units) drawn from window x 1365, widened by (width − 1365)
@@ -1920,12 +1927,12 @@ impl SongSelect {
                 cv.cmds.push(Cmd::Sprite { img: t.img.clone(), cx: 1365.0 + cw / 2.0, cy: th * k / 2.0, w: cw, h: th * k, ang: 0.0, uv: [u0, 0.0, u1, th / t.img.h as f32], tint: [1.0; 3], alpha: 1.0, additive: false });
             }
         }
-        let bottom = cv.cmds.len();
+        sides.push((cv.cmds.len(), DOWN));
         if let Some(b) = self.tex.bottom.clone() {
             let bh = b.img.h as f32 / b.scale as f32 * 0.625;
             cv.cmds.push(Cmd::Sprite { img: b.img.clone(), cx: w as f32 / 2.0, cy: (480.0 - bh / 2.0) * r, w: w as f32, h: bh * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
         }
-        let bars_end = cv.cmds.len();
+        sides.push((cv.cmds.len(), UP)); // info, labels, search, tabs, scrollbar track
         self.draw_info(&mut cv, now);
         // the mania scroll speed: 20 pt white α128, TopRight at (5, −1) from the top-right corner (under the calculation status)
         if !self.speed_label.is_empty() { let t = self.speed_label.clone(); self.text(&mut cv, &t, 20.0, false, vw - 5.0, -1.0, (1.0, 0.0), WHITE, 128.0 / 255.0) }
@@ -1940,9 +1947,11 @@ impl SongSelect {
         // (outro: FadeOut(100))
         let fade100 = out.map_or(1.0, |(dt, _)| 1.0 - (dt / 100.0).min(1.0) as f32);
         cv.rect((vw - 3.0) * r, 73.0 * r, w as f32, 403.0 * r, [0.0; 3], 128.0 / 255.0 * fade100, false);
+        sides.push((cv.cmds.len(), if 73.0 + 310.0 * f > 240.0 { DOWN } else { UP }));
         cv.rect((vw - 3.0) * r, (73.0 + 310.0 * f) * r, w as f32, (93.0 + 310.0 * f) * r, [255.0; 3], fade100, false);
         // osu! cookie, field 8 (40, 450) from the right, pulsing over each beat (OutQuad; 1000 ms cycles without a beat): one
         // shrinks 0.45 → 0.4, a copy grows 0.45 → 0.49 fading 0.7 → 0; the hover one at 0.55 (fade 0.01 → 1, 100 ms)
+        sides.push((cv.cmds.len(), DOWN)); // cookie, back button, user panel, buttons
         if let Some(c) = self.tex.cookie.clone() {
             let q = |a: f32, b: f32| a + (b - a) * crate::skinned::ease_out(beat);
             put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), q(0.45, 0.4), WHITE, 1.0, r);
@@ -1956,13 +1965,13 @@ impl SongSelect {
         self.user.draw(&mut cv, now, r);
         // bottom buttons with their hover sprites (fade 0.01 → 1 over 100 ms)
         let rects = self.button_rects(vw);
-        let buttons = cv.cmds.len();
         for (i, rc) in rects.iter().enumerate() {
             let (b, over) = self.tex.buttons[i].clone();
-            put(&mut cv, &b, rc[0], 480.0, (0.0, 1.0), 1.0, WHITE, 1.0, r);
-            if let Some(o) = over { put(&mut cv, &o, rc[0], 480.0, (0.0, 1.0), 1.0, WHITE, self.over_alpha(i, now), r) }
+            let (y, oy) = if self.tex.old_buttons { (426.0, 0.0) } else { (480.0, 1.0) };
+            put(&mut cv, &b, rc[0], y, (0.0, oy), 1.0, WHITE, 1.0, r);
+            if let Some(o) = over { put(&mut cv, &o, rc[0], y, (0.0, oy), 1.0, WHITE, self.over_alpha(i, now), r) }
         }
-        let buttons_end = cv.cmds.len();
+        sides.push((cv.cmds.len(), UP));
         // forum button (`rank-forum`, Centre (214, 81)): fades in / out over 300 ms with each leaderboard showing, by the beatmap id;
         // a click pops its scale 1.1 → 1 over 50 ms
         // shortcut: stable crops it to its first 25 × 25 texels (the default one is that size), a bigger skin texture shows whole here
@@ -1970,6 +1979,7 @@ impl SongSelect {
             let pop = 1.0 + 0.1 * (1.0 - ((now - self.forum_click) / 50.0).clamp(0.0, 1.0) as f32);
             put(&mut cv, &fb, 214.0, 81.0, (0.5, 0.5), pop, WHITE, self.forum_alpha(now) * forum_gone, r)
         }
+        sides.push((cv.cmds.len(), DOWN)); // mode icon, hover cookie
         // the play mode's small icon on the Mode button (field 12, Centre (button x + 28.8, 35) from the bottom), ScaleTo 0 → 1 over 1000 ms OutElastic
         if let (Some(m), Some(b)) = (self.tex.mode_btn[self.play_mode.clamp(0, 3) as usize].clone(), rects.first()) {
             let since = if self.mode_at.is_nan() { self.entered } else { self.mode_at };
@@ -1977,21 +1987,24 @@ impl SongSelect {
         }
         // the hover cookie (depth 1) is above the buttons (0.95, a skin's `selection-mode` can be a whole bottom bar) and the mode icon (0.97)
         if let Some(c) = self.tex.cookie.clone() { put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), 0.55, WHITE, self.over_alpha(5, now), r) }
+        sides.push((cv.cmds.len(), UP));
         self.draw_drops(&mut cv, now, vw);
+        sides.push((cv.cmds.len(), 240.0)); // the open list's rows: small, each by its centre
         self.draw_drop_list(&mut cv, now, vw);
+        sides.push((cv.cmds.len(), UP));
         // the flash is the main manager's top sprite (depth 1), and that manager draws after the carousel and leaderboard
         let a = self.flash(now);
         if a > 0.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [255.0; 3], a, true) }
         if let Some((dt, _)) = out {
             // the main sprite manager's sprites: MoveToRelative (0, ±110) over 800 ms, easing out, up when
             // above y 240, down below. Those are the bars, buttons, texts, cookie, back button and user panel.
-            // The side is the sprite's anchor, not its middle: the top bar always goes up, the bottom bar and the buttons
-            // (anchored to the bottom edge) always down, however tall a skin's art is (a button can be a whole-screen frame).
-            // shortcut: every other command is decided by its centre, exact only while its anchor is on the same side of y 240
-            let (d, mid, mut at) = (110.0 * crate::skinned::ease_out((dt / 800.0) as f32) * r, 240.0 * r, chrome);
-            for (to, mid) in [(bars, mid), (bottom, f32::INFINITY), (bars_end, f32::NEG_INFINITY), (buttons, mid), (buttons_end, f32::NEG_INFINITY), (cv.cmds.len(), mid)] {
-                slide(&mut cv.cmds[at..to], d, mid);
-                at = to
+            // The side is the sprite's anchor (its position), not its middle: a skin's art can be far bigger than its spot
+            // (WhiteCat's `selection-mode` is a whole-screen frame anchored to the bottom edge, so it goes down).
+            let d = 110.0 * crate::skinned::ease_out((dt / 800.0) as f32) * r;
+            sides.push((cv.cmds.len(), UP));
+            for k in 0..sides.len() - 1 {
+                let ((from, side), to) = (sides[k], sides[k + 1].0);
+                slide(&mut cv.cmds[from..to], d, side * r);
             }
             return cv // the player draws its own cursor
         }
@@ -2777,6 +2790,10 @@ fn decode_file(p: &Path) -> Option<Arc<Image>> {
 }
 
 
+/// `slide` sides: every command up / down, whatever its centre.
+const UP: f32 = f32::INFINITY;
+const DOWN: f32 = f32::NEG_INFINITY;
+
 /// Moves draw commands centred above `mid` up by `d` px, the others down.
 fn slide(cmds: &mut [Cmd], d: f32, mid: f32) {
     for c in cmds {
@@ -3069,8 +3086,8 @@ mod tests {
         let ys: Vec<f32> = c.iter().map(|c| match c { Cmd::Sprite { cy, .. } => *cy, Cmd::Tris { pts, .. } => pts[0].1, _ => 0.0 }).collect();
         assert_eq!(ys, [-100.0, 510.0, 410.0]);
         // a pinned side ignores the centre
-        slide(&mut c[..1], 110.0, f32::NEG_INFINITY);
-        slide(&mut c[1..2], 110.0, f32::INFINITY);
+        slide(&mut c[..1], 110.0, DOWN);
+        slide(&mut c[1..2], 110.0, UP);
         assert!(matches!(c[0], Cmd::Sprite { cy, .. } if cy == 10.0) && matches!(c[1], Cmd::Sprite { cy, .. } if cy == 400.0));
     }
 
@@ -3234,6 +3251,30 @@ mod tests {
         let (ys, range) = SongSelect::row_ys(&rows, None);
         assert_eq!(ys, vec![200.0, 258.0, 316.0, 374.0, 432.0]);
         assert_eq!(range, 232.0);
+    }
+
+    #[test]
+    fn old_layout_skin_hangs_its_buttons_from_426() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let rects = |ini: Option<&str>, own_mods: bool| {
+            let dir = std::env::temp_dir().join(format!("osm-oldlayout-{}-{}-{own_mods}", std::process::id(), ini.is_some()));
+            std::fs::create_dir_all(&dir).unwrap();
+            if let Some(t) = ini { std::fs::write(dir.join("skin.ini"), t).unwrap() }
+            if own_mods { std::fs::write(dir.join("selection-mods.png"), crate::screenshot::encode(&vec![0; 64 * 80 * 3], 64, 80, false).unwrap()).unwrap() }
+            let skin = SkinLookup { beatmap_dir: None, skin_dir: Some(dir.clone()), builtin: &b, hires: false };
+            let s = SongSelect::new(scan(&inst, "Title"), &skin, &b, 0).unwrap();
+            std::fs::remove_dir_all(&dir).ok();
+            s.button_rects(1280.0 / 1.5)[0]
+        };
+        // Version 1.0 (no Version line) with its own selection-mods: TopLeft at y 426
+        assert_eq!(rects(Some("[General]\nName: x\n"), true)[1], 426.0);
+        // the built-in selection-mods, a newer skin, or no skin.ini (2.7): BottomLeft on the bottom edge
+        for (ini, own) in [(Some("[General]\nName: x\n"), false), (Some("Version: 2.0\n"), true), (None, true)] {
+            assert_eq!(rects(ini, own)[3], 480.0, "{ini:?} {own}");
+        }
     }
 
     #[test]
