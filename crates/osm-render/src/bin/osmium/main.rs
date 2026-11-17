@@ -3868,6 +3868,16 @@ fn net_binary_search(v: &[i32], x: i32) -> Option<usize> {
 }
 
 /// Plays `map_path` (`replay`: watches these recorded inputs instead); true = play it again (pause / fail menu or ranking Retry).
+/// Where gameplay's draw lists are recorded (Options > Graphics > Threading mode).
+enum Renderer { Thread(std::thread::JoinHandle<()>), Inline(Box<dyn FnMut() -> bool>) }
+
+impl Renderer {
+    /// a snapshot was just posted: wake the draw thread (single-threaded: nothing yet, `flush` records it once the slot is unlocked)
+    fn kick(&mut self) { if let Renderer::Thread(t) = self { t.thread().unpark() } }
+    /// single-threaded: record the posted snapshot's draw list now (the slot's lock must be released)
+    fn flush(&mut self) { if let Renderer::Inline(step) = self { step(); } }
+}
+
 fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>) -> bool {
     close_options(ctx);
     // stable's replay start time (a skin preview: Auto from the preview point), reset once the Player loaded
@@ -4078,7 +4088,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let relative_speed_r = relative_speed.clone();
     let mut sparkles = osm_render::sparkles::Sparkles::new(ctx.t0.elapsed().as_secs_f64() * 1000.0);
     let mut sparkle_seen = 0;
-    let renderer = std::thread::spawn(move || {
+    // the draw-list recorder: one call takes the posted snapshot (false: none) and sends its draw list. Multi-threaded (the default, like
+    // lazer's threading mode) it runs on its own thread; single-threaded the main thread calls it right after posting.
+    let render_step = {
         let mut scene = scene;
         let mut sprites = sprites;
         // the shared alpha when failing started
@@ -4099,7 +4111,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             std::thread::spawn(move || osm_render::storyboard::Board::new(sb_r, &bm_r, &folder_r, skin_dir_r, border, true))
         });
         if board_load.is_none() { board_ready_r.store(true, Relaxed) }
-        while !quit_r.load(Relaxed) {
+        move || -> bool {
             if board_load.as_ref().is_some_and(|h| h.is_finished()) {
                 bg.sb = board_load.take().unwrap().join().ok();
                 if let Some(v) = bg.sb.as_mut().and_then(|b| b.video.as_mut()) { v.video.rate = osm_beatmap::score::to_rate(1.0, mods) }
@@ -4109,7 +4121,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if let Ok(sp) = sprites_rx.try_recv() { sprites = sp }
             scene.beatmap_skin = skin_on_r.load(Relaxed);
             scene.mouse_lamps = mouse_lamps_r.load(Relaxed);
-            let Some((j, t, fail, bloom, layers, clock, fl, knob, fade)) = slot_r.lock().unwrap().take() else { std::thread::park_timeout(Duration::from_millis(1)); continue };
+            let Some((j, t, fail, bloom, layers, clock, fl, knob, fade)) = slot_r.lock().unwrap().take() else { return false };
             if let Ok(nb) = reload_rx.try_recv() { scene.reload_map(&nb) }
             scene.update(j);
             if let Some(m) = scene.mania.as_mut() { m.relative_speed = f64::from_bits(relative_speed_r.load(Relaxed)) }
@@ -4127,7 +4139,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             }
             bg.set_passing(scene.passing_at(t), t);
             let (w, h) = (size_r.0.load(Relaxed), size_r.1.load(Relaxed));
-            if w == 0 || h == 0 { continue }
+            if w == 0 || h == 0 { return true }
             // the draw list is recorded here; the main thread (which owns the GL context) only submits it
             let mut cv = scene.draw_skinned_failing(t, w, h, &sprites, fail);
             if std::mem::take(&mut upload) { cv.upload = bg.sb.iter().flat_map(|b| b.images()).cloned().collect() }
@@ -4168,9 +4180,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 cv.cmds.push(osm_render::draw::Cmd::Bloom { mag: 0.0001, alpha: a, redtint: 0.0, additive: true });
             }
             BLOOM_ALPHA.store(a.to_bits(), Relaxed);
-            if tx.send(cv).is_err() { break }
+            let _ = tx.send(cv);
+            true
         }
-    });
+    };
+    let mut renderer = if ctx.opts.borrow().cfg.str("ThreadingMode") == Some("SingleThread") { Renderer::Inline(Box::new(render_step)) } else {
+        let mut step = render_step;
+        Renderer::Thread(std::thread::spawn(move || while !quit_r.load(Relaxed) { if !step() { std::thread::park_timeout(Duration::from_millis(1)) } }))
+    };
 
     let replaying = replay.is_some();
     // the Auto mod plays the same inputs
@@ -4854,9 +4871,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 frames_sent = session.input_count();
                 if let Some((d, ..)) = recovery.0 { j.hold_display(t, d) }
                 *sl = Some((j, t, fail_ticks, false, layers, (gclock.clone(), now), flashlight, knob(&recovery.0, now), None));
-                renderer.thread().unpark()
+                renderer.kick()
             }
             drop(sl);
+            renderer.flush();
             layers_t = now; // paused: the fades hold
             ctx.poll_sleep(win);
             continue;
@@ -5176,12 +5194,13 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 frames_sent = session.input_count();
                 if let Some((d, ..)) = recovery.0 { j.hold_display(t, d) }
                 *sl = Some((j, t, fail_ticks, bloom, layers, (gclock.clone(), now), flashlight, knob(&recovery.0, now), fade));
-                renderer.thread().unpark();
+                renderer.kick();
                 posted_at = Some(now);
             }
         }
         // a snapshot just went out: wait for its draw list (up to a poll interval, which this wait replaces) and present it now, not
         // on the next poll
+        renderer.flush();
         let wait_for = posted_at.take();
         let waited = wait_for.and_then(|at| rx.recv_timeout(Duration::from_millis(1)).ok().map(|cv| (cv, at)));
         let drawn_for = waited.as_ref().map(|w| w.1);
@@ -5262,7 +5281,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         ctx.retry_count.set(if retry { ctx.retry_count.get() + 1 } else { 0 });
     }
     quit.store(true, Relaxed);
-    let _ = renderer.join();
+    if let Renderer::Thread(r) = renderer { let _ = r.join(); }
     let j = session.snapshot(&bm, false);
     if let Some(e) = j.events.last() {
         println!("{} score {} | combo {} | accuracy {:.2}% | 300:{} 100:{} 50:{} miss:{}", if fail.is_some() { "FAILED" } else { "finished" }, e.score, e.combo, j.accuracy_at(i32::MAX), e.n300, e.n100, e.n50, e.miss);
