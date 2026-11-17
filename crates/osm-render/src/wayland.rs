@@ -1,7 +1,8 @@
 //! Native Wayland extras winit lacks, on its own event queue of winit's connection: drawing tablets (tablet-v2: pens reach
 //! a window only through it, e.g. OpenTabletDriver's artist mode), window opacity (alpha-modifier) and pointer warps (pointer-warp).
 use wayland_client::{backend::{Backend, ObjectId}, delegate_noop, event_created_child, globals::{registry_queue_init, GlobalListContents}, protocol::{wl_pointer::{self, WlPointer}, wl_registry::WlRegistry, wl_seat::{self, WlSeat}, wl_surface::WlSurface}, Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
-use wayland_protocols::wp::{alpha_modifier::v1::client::{wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1},
+use wayland_protocols::wp::{cursor_shape::v1::client::{wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1}, wp_cursor_shape_manager_v1::WpCursorShapeManagerV1},
+    alpha_modifier::v1::client::{wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1},
     pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1,
     tablet::zv2::client::{zwp_tablet_manager_v2::ZwpTabletManagerV2, zwp_tablet_pad_group_v2::{self, ZwpTabletPadGroupV2}, zwp_tablet_pad_ring_v2::ZwpTabletPadRingV2,
         zwp_tablet_pad_strip_v2::ZwpTabletPadStripV2, zwp_tablet_pad_v2::{self, ZwpTabletPadV2}, zwp_tablet_seat_v2::{self, ZwpTabletSeatV2},
@@ -20,8 +21,8 @@ fn pen_button(code: u32) -> Option<MouseButton> {
 struct Data { surface: WlSurface, warp: Option<WpPointerWarpV1>, pointer: Option<WlPointer>,
     /// serial of the pointer's last enter on our surface (a warp needs it)
     enter: Option<u32>,
-    /// the pen is over our surface; its cursor is hidden on entry; events since the last `poll`
-    over: bool, hide: bool, out: Vec<Pen> }
+    /// the pen over our surface with its entry serial; its cursor is hidden (else the arrow); events since the last `poll`
+    shapes: Option<WpCursorShapeManagerV1>, pen: Option<(ZwpTabletToolV2, u32)>, hide: bool, out: Vec<Pen> }
 
 pub struct Wl { conn: Connection, queue: EventQueue<Data>, data: Data, alpha: Option<WpAlphaModifierSurfaceV1> }
 
@@ -34,7 +35,7 @@ impl Wl {
         let surface = WlSurface::from_id(&conn, unsafe { ObjectId::from_ptr(WlSurface::interface(), s.surface.as_ptr().cast()) }.ok()?).ok()?;
         let (globals, mut queue) = registry_queue_init::<Data>(&conn).ok()?;
         let qh = queue.handle();
-        let mut data = Data { surface, warp: globals.bind(&qh, 1..=1, ()).ok(), pointer: None, enter: None, over: false, hide: true, out: Vec::new() };
+        let mut data = Data { surface, warp: globals.bind(&qh, 1..=1, ()).ok(), pointer: None, enter: None, shapes: globals.bind(&qh, 1..=1, ()).ok(), pen: None, hide: true, out: Vec::new() };
         let alpha = globals.bind::<WpAlphaModifierV1, _, _>(&qh, 1..=1, ()).ok().map(|m| m.get_surface(&data.surface, &qh, ()));
         // shortcut: one seat, bound once: a seat or tablet manager that appears later is not picked up; upgrade if hotplugged seats matter
         if let Ok(seat) = globals.bind::<WlSeat, _, _>(&qh, 1..=1, ()) {
@@ -46,9 +47,9 @@ impl Wl {
 
     /// Pen events since the last call (winit's pump has read the socket by then); `hide`: pens entering the window show no cursor.
     pub fn poll(&mut self, hide: bool) -> Vec<Pen> {
-        self.data.hide = hide;
         let _ = self.conn.backend().dispatch_inner_queue();
         let _ = self.queue.dispatch_pending(&mut self.data);
+        if std::mem::replace(&mut self.data.hide, hide) != hide { self.data.pen_cursor(&self.queue.handle()) }
         let _ = self.conn.flush();
         std::mem::take(&mut self.data.out)
     }
@@ -67,16 +68,22 @@ impl Wl {
 }
 
 impl Data {
-    fn tool(&mut self, tool: &ZwpTabletToolV2, ev: zwp_tablet_tool_v2::Event) {
+    /// The pen's cursor follows the pointer's: none over the game, the arrow where the OS cursor shows.
+    fn pen_cursor(&self, qh: &QueueHandle<Self>) {
+        let Some((tool, serial)) = &self.pen else { return };
+        if self.hide { tool.set_cursor(*serial, None, 0, 0) }
+        // shortcut: without the compositor's cursor-shape the pen keeps whatever cursor it had; upgrade with a themed cursor surface
+        else if let Some(m) = &self.shapes { let d = m.get_tablet_tool_v2(tool, qh, ()); d.set_shape(*serial, Shape::Default); d.destroy() }
+    }
+    fn tool(&mut self, tool: &ZwpTabletToolV2, ev: zwp_tablet_tool_v2::Event, qh: &QueueHandle<Self>) {
         use zwp_tablet_tool_v2::Event as E;
         match ev {
             E::ProximityIn { serial, surface, .. } => {
-                self.over = surface == self.surface;
-                // shortcut: a pen never shows the system cursor shape (it would need a cursor surface); with the OS cursor wanted the compositor's default stays
-                if self.over && self.hide { tool.set_cursor(serial, None, 0, 0) }
+                self.pen = (surface == self.surface).then(|| (tool.clone(), serial));
+                self.pen_cursor(qh)
             }
-            E::ProximityOut => self.over = false,
-            _ if !self.over => {}
+            E::ProximityOut => self.pen = None,
+            _ if self.pen.is_none() => {}
             E::Motion { x, y } => self.out.push(Pen::Move(x, y)),
             E::Down { .. } => self.out.push(Pen::Button(MouseButton::Left, true)),
             E::Up => self.out.push(Pen::Button(MouseButton::Left, false)),
@@ -87,7 +94,7 @@ impl Data {
 }
 
 impl Dispatch<ZwpTabletToolV2, ()> for Data {
-    fn event(d: &mut Self, tool: &ZwpTabletToolV2, ev: zwp_tablet_tool_v2::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) { d.tool(tool, ev) }
+    fn event(d: &mut Self, tool: &ZwpTabletToolV2, ev: zwp_tablet_tool_v2::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) { d.tool(tool, ev, qh) }
 }
 impl Dispatch<WlSeat, ()> for Data {
     fn event(d: &mut Self, seat: &WlSeat, ev: wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
@@ -136,6 +143,8 @@ delegate_noop!(Data: ZwpTabletManagerV2);
 delegate_noop!(Data: WpAlphaModifierV1);
 delegate_noop!(Data: WpAlphaModifierSurfaceV1);
 delegate_noop!(Data: WpPointerWarpV1);
+delegate_noop!(Data: WpCursorShapeManagerV1);
+delegate_noop!(Data: WpCursorShapeDeviceV1);
 
 #[test]
 fn pen_side_buttons() {
