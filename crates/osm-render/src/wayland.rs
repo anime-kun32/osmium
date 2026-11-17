@@ -61,8 +61,8 @@ impl Wl {
     pub fn opacity(&self, a: f64) {
         let Some(s) = self.alpha.as_ref().filter(|_| self.sent.replace(a) != a) else { return };
         s.set_multiplier((a.clamp(0.0, 1.0) * u32::MAX as f64) as u32);
-        // a surface that calls itself opaque hides what is under it whatever its multiplier (KWin culls by the opaque region), so it is
-        // opaque only at full opacity
+        // a surface that calls itself opaque hides what is under it whatever its multiplier, so it is opaque only at full opacity
+        // (the window's buffers have an alpha channel for the same reason, see `State::create`)
         if a < 1.0 { self.data.surface.set_opaque_region(None) }
         else if let Some(c) = &self.compositor {
             let r = c.create_region(&self.queue.handle(), ());
