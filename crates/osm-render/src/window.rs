@@ -53,7 +53,9 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glo
     #[cfg(target_os = "linux")]
     wl: Option<crate::wayland::Wl>,
     /// window px per game px while a video mode is emulated (see `Window::mode`)
-    mode_scale: Option<(f32, f32)> }
+    mode_scale: Option<(f32, f32)>,
+    /// a fixed-size window's client size, put back whenever the compositor resizes it (some window managers, e.g. tiling ones, resize a window past its max size)
+    fixed: Option<(u32, u32)> }
 
 
 /// Raw handler maths. Absolute devices: `u` = position on the device (0..1) mapped onto the window, or `p` =
@@ -336,6 +338,9 @@ impl ApplicationHandler for State {
             WindowEvent::Focused(false) => { self.focused = false; self.keys.clear() }
             WindowEvent::ModifiersChanged(m) => { let m = m.state(); self.sync_modifiers(m.control_key(), m.shift_key(), m.alt_key()) }
             WindowEvent::CursorLeft { .. } => self.inside = false,
+            WindowEvent::Resized(s) if self.fixed.is_some_and(|f| f != (s.width, s.height)) => if let (Some(gl), Some(f)) = (&self.gl, self.fixed) {
+                let _ = gl.window.request_inner_size(winit::dpi::PhysicalSize::new(f.0, f.1));
+            },
             WindowEvent::Resized(s) => if let (Some(gl), Some(w), Some(h)) = (&self.gl, NonZeroU32::new(s.width), NonZeroU32::new(s.height)) { gl.surface.resize(&gl.ctx, w, h) },
             WindowEvent::CursorMoved { position, .. } => self.cursor_moved((position.x as f32, position.y as f32)),
             // touchpads report pixels: ~one notch per 50 px
@@ -413,6 +418,7 @@ impl Window {
         let attrs = WindowAttributes::default().with_visible(false).with_title(title).with_inner_size(winit::dpi::PhysicalSize::new(w as u32, h as u32))
             .with_resizable(false).with_enabled_buttons(winit::window::WindowButtons::CLOSE);
         let mut win = Self::open(attrs, false, res)?;
+        win.st.fixed = Some((w as u32, h as u32));
         if let Some(g) = &win.st.gl {
             if let Some(m) = g.window.current_monitor() {
                 let (ms, mp, os) = (m.size(), m.position(), g.window.outer_size());
