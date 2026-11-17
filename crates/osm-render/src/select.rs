@@ -1495,7 +1495,8 @@ impl SongSelect {
         if self.score_request.is_none() { self.score_request = self.lb.due(now + self.clock_offset) }
         // the ranking list opens over the leaderboard: rows under an option aren't hovered, and a press the lists took isn't the leaderboard's
         let lb_m = if opt.is_some() { (1e9, 1e9) } else { m };
-        self.score_input(now, dt as f32, lb_m, buttons, pressed, released, wheel, taken || took, &mut sounds, &mut action);
+        // an open mode menu's rows (a newer sprite manager, depth 0.99) take the hover from the score rows and the personal best
+        self.score_input(now, dt as f32, lb_m, row.is_some(), buttons, pressed, released, wheel, taken || took, &mut sounds, &mut action);
         // a press on a score row or the list's thumb is the list's, not the carousel's
         chrome |= self.score_hov.0.is_some() || self.score_bar_hov || self.score_pan.is_some();
         if pressed & 3 != 0 && !took {
@@ -2420,7 +2421,7 @@ impl SongSelect {
     /// a press on a row arms a content drag, one on the scrollbar thumb a thumb drag; hover (rank number, "click-short"); a release
     /// within 10 units of its press on the same row clicks it ("menuhit"; left: `Action::Score`, right: `Action::ScoreMenu`).
     #[allow(clippy::too_many_arguments)]
-    fn score_input(&mut self, now: f64, dt: f32, m: (f32, f32), buttons: i32, pressed: i32, released: i32, wheel: f32, taken: bool, sounds: &mut Vec<&'static str>, action: &mut Action) {
+    fn score_input(&mut self, now: f64, dt: f32, m: (f32, f32), covered: bool, buttons: i32, pressed: i32, released: i32, wheel: f32, taken: bool, sounds: &mut Vec<&'static str>, action: &mut Action) {
         let inside = Self::over_scores(m);
         let (content, th, ty) = self.score_thumb();
         let range = self.score_scroll.max;
@@ -2444,12 +2445,12 @@ impl SongSelect {
         // dragger padding included); later rows on top
         let (bw, bh) = (self.tex.panel.img.w as f32 / self.tex.panel.scale as f32 * 0.625 * 0.55, self.tex.panel.img.h as f32 / self.tex.panel.scale as f32 * 0.625 * 0.55);
         let sy = self.score_scroll.pos;
-        let hov = if inside && !self.leaving && !self.score_bar_hov { (0..self.scores.len()).rev().find(|&k| {
+        let hov = if inside && !covered && !self.leaving && !self.score_bar_hov { (0..self.scores.len()).rev().find(|&k| {
             let cy = 92.0 + 4.0 + 33.0 * k as f32 + 15.0 - sy;
             now >= self.row_t0(k) && m.0 >= SCORE_X && m.0 < SCORE_X + bw && (m.1 - cy).abs() < bh / 2.0
         }) } else { None };
         // the personal best's row (at 382, shown 400 ms after the rows; only with a score)
-        let pb = self.personal.as_ref().is_some_and(|(p, t)| p.is_some() && now >= t + 400.0) && !self.leaving && m.0 >= 3.0 && m.0 < 3.0 + bw && (m.1 - 397.0).abs() < bh / 2.0;
+        let pb = self.personal.as_ref().is_some_and(|(p, t)| p.is_some() && now >= t + 400.0) && !covered && !self.leaving && m.0 >= 3.0 && m.0 < 3.0 + bw && (m.1 - 397.0).abs() < bh / 2.0;
         let hov = hov.or(pb.then_some(PERSONAL_BEST));
         if hov != self.score_hov.0 { if hov.is_some() { sounds.push("click-short") } self.score_hov = (hov, now) }
         if pressed & 3 != 0 && !taken {
@@ -3356,6 +3357,15 @@ mod tests {
         step(&mut s, at, 1);
         assert_eq!(step(&mut s, at, 0).1, Action::None);
         assert_eq!((s.rank.as_str(), s.drop.is_none()), ("Local", true));
+        // the open mode menu's top row (x 140.., y 104..184) covers row 0's right part: hovered, the row isn't, and the press only closes the menu
+        for m in [0, 1, 0] { step(&mut s, (160.0 * 1.5, 465.0 * 1.5), m); }
+        assert!(s.picker.open);
+        let under = (200.0 * 1.5, 111.0 * 1.5);
+        for _ in 0..30 { step(&mut s, under, 0); }
+        assert_eq!(s.score_hov.0, None);
+        step(&mut s, under, 1);
+        assert_eq!(step(&mut s, under, 0).1, Action::None);
+        assert!(!s.picker.open);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
