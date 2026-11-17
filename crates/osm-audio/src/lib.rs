@@ -93,9 +93,16 @@ impl<'a> Bank<'a> {
     }
     /// Switch skins (Options > Skin): the skin folder changes and every cached sample is looked up again.
     pub fn set_skin_dir(&self, skin_dir: Option<&Path>) { *self.skin_dir.borrow_mut() = index(skin_dir); self.cache.borrow_mut().clear() }
-    fn file(dir: &HashMap<String, PathBuf>, stem: &str) -> Option<Arc<Sample>> {
-        ["wav", "mp3", "ogg"].iter().find_map(|e| dir.get(&format!("{stem}.{e}")))
-            .and_then(|p| std::fs::read(p).ok()).and_then(|b| decode(&b)).map(Arc::new)
+    /// A beatmap folder's sample: a file that is there is the sample even when it can't be played (stable keeps the empty sound it
+    /// gets), and one under 1 KiB is always silent; only a missing file falls through to the skin.
+    fn file(dir: &HashMap<String, PathBuf>, stem: &str) -> Option<Arc<Sample>> { Self::found(dir, stem, 1024) }
+    /// A skin's sample: likewise, so an empty or broken file (skins ship them to mute a sound) is silence, not the built-in sound.
+    fn skin_file(dir: &HashMap<String, PathBuf>, stem: &str) -> Option<Arc<Sample>> { Self::found(dir, stem, 0) }
+    fn found(dir: &HashMap<String, PathBuf>, stem: &str, min_len: usize) -> Option<Arc<Sample>> {
+        let p = ["wav", "mp3", "ogg"].iter().find_map(|e| dir.get(&format!("{stem}.{e}")))?;
+        let b = std::fs::read(p).unwrap_or_default();
+        let silent = || Sample { l: vec![0.0], r: vec![0.0], native_rate: RATE as u32 };
+        Some(Arc::new(if b.len() < min_len { silent() } else { decode(&b).unwrap_or_else(silent) }))
     }
     /// `{set}-{base}` with the custom-index suffix (>1) for the beatmap folder; e.g. `soft-hitnormal2`.
     pub fn find(&self, set: i32, base: &str, custom: i32) -> Option<Arc<Sample>> {
@@ -135,7 +142,7 @@ impl<'a> Bank<'a> {
         found
     }
     fn load_named(skin_dir: &HashMap<String, PathBuf>, builtin: &[&Resources], name: &str) -> Option<Arc<Sample>> {
-        name.split('|').find_map(|n| Self::file(skin_dir, n))
+        name.split('|').find_map(|n| Self::skin_file(skin_dir, n))
             .or_else(|| name.split('|').find_map(|n| builtin.iter().find_map(|r| r.bytes(n))).and_then(decode).map(Arc::new))
     }
     /// Decode `names` in parallel into the `named` cache: a first-use decode runs on the caller's thread.
@@ -577,6 +584,20 @@ mod preload_tests {
         assert!(s.l.len() < 10, "got the built-in mp3, not the skin wav"); // 3 frames
         bank.set_skin_dir(None);
         assert!(bank.named("menu-play-click|menuhit").is_some());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn an_empty_skin_sample_is_silence_not_the_built_in_one() {
+        let g = osm_assets::builtin().swap_remove(0);
+        let res = [&g];
+        let d = std::env::temp_dir().join(format!("osm_empty_skin_sample_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("soft-hitwhistle.ogg"), b"").unwrap();
+        let bank = Bank::new(None, Some(&d), &res);
+        assert_eq!(bank.find(2, "hitwhistle", 0).unwrap().l.len(), 1, "silent");
+        // a sound the skin doesn't have still comes from the built-ins
+        assert!(bank.find(2, "hitclap", 0).unwrap().l.len() > 10);
         std::fs::remove_dir_all(d).unwrap();
     }
 
