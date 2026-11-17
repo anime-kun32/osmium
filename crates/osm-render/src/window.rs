@@ -306,7 +306,9 @@ impl ApplicationHandler for State {
                 if matches!(ev, WindowEvent::Focused(_)) { self.focused = true } else { self.inside = true }
                 (self.grab, self.resync) = (None, true);
             }
-            WindowEvent::Focused(false) => self.focused = false,
+            // keys released while another window has the keyboard send nothing: nothing stays held
+            WindowEvent::Focused(false) => { self.focused = false; self.keys.clear() }
+            WindowEvent::ModifiersChanged(m) => { let m = m.state(); self.sync_modifiers(m.control_key(), m.shift_key(), m.alt_key()) }
             WindowEvent::CursorLeft { .. } => self.inside = false,
             WindowEvent::Resized(s) => if let (Some(gl), Some(w), Some(h)) = (&self.gl, NonZeroU32::new(s.width), NonZeroU32::new(s.height)) { gl.surface.resize(&gl.ctx, w, h) },
             WindowEvent::CursorMoved { position, .. } => self.cursor_moved((position.x as f32, position.y as f32)),

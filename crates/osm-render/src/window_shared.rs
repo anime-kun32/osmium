@@ -32,6 +32,17 @@ impl State {
 }
 
 impl State {
+    /// The OS's modifier state: a modifier it reports up is released here too. A release can go missing (it happened while another
+    /// window or a global shortcut had the keyboard), and a Ctrl stuck down made the text boxes drop everything typed.
+    #[cfg_attr(target_os = "wasi", allow(dead_code))]
+    fn sync_modifiers(&mut self, ctrl: bool, shift: bool, alt: bool) {
+        use KeyCode::*;
+        if !ctrl { self.keys.remove(&ControlLeft); self.keys.remove(&ControlRight); }
+        if !shift { self.keys.remove(&ShiftLeft); self.keys.remove(&ShiftRight); }
+        // (not AltRight: as AltGr it is not the OS's Alt)
+        if !alt { self.keys.remove(&AltLeft); }
+    }
+
     /// A key press or OS auto-repeat (held keys already include it) for the text boxes, with its text; true: it pastes (Ctrl+V,
     /// Shift+Insert), the caller puts the clipboard's text in. AltGr counts as Ctrl+Alt, as on Windows.
     fn push_edit(&mut self, k: KeyCode, text: String) -> bool {
@@ -101,6 +112,17 @@ fn xna_table_covers_bindings() {
 #[cfg(test)]
 mod repeat_tests {
     use super::*;
+
+    #[test]
+    fn a_stuck_modifier_is_released_with_the_os_state() {
+        let mut st = State::default();
+        st.keys.extend([KeyCode::ControlLeft, KeyCode::ShiftRight, KeyCode::KeyA]);
+        st.sync_modifiers(false, true, false);
+        assert!(!st.keys.contains(&KeyCode::ControlLeft) && st.keys.contains(&KeyCode::ShiftRight) && st.keys.contains(&KeyCode::KeyA));
+        // the next key types again
+        st.push_edit(KeyCode::KeyB, "b".into());
+        assert_eq!(st.edits.last().map(|e| e.text.as_str()), Some("b"));
+    }
 
     #[test]
     fn keys_repeat_on_stables_timer() {
