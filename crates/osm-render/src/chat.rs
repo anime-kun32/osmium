@@ -1576,7 +1576,9 @@ impl Chat {
         if self.alerts.2 > 0.0 && now - self.alerts.2 > 1000.0 && !self.alerts.0.is_empty() {
             self.alerts.2 = 0.0;
             let names = std::mem::take(&mut self.alerts.0);
-            let click = if names.len() == 1 { format!("pm:{}", names[0]) } else { "friends".into() };
+            // the one friend is looked up now: a name not in the user list opens the friends list instead
+            let one = if names.len() == 1 { self.user_by_name(&names[0]).map(|u| u.name.clone()) } else { None };
+            let click = one.map_or_else(|| "friends".into(), |n| format!("pm:{n}"));
             f.out.push(Out::Notify { text: self.l("ChatEngine_FriendsOnline").replace("{0}", &names.join(", ")), colour: YELLOW_GREEN, ms: 8000.0, click: Some(click) });
         }
         if self.alerts.3 > 0.0 && now - self.alerts.3 > 1000.0 && !self.alerts.1.is_empty() {
@@ -2465,6 +2467,11 @@ mod tests {
         // a friend coming online is announced a second later
         let f = c.update(1500.0, &input(Keys::default()), &mut cfg);
         assert!(f.out.iter().any(|o| matches!(o, Out::Notify { click: Some(k), .. } if k == "pm:seven")));
+        // a lone name not in the user list (here: dropped before the alert) opens the friends list
+        c.alerts.0.push("ghost".into());
+        c.alerts.2 = 1500.0;
+        let f2 = c.update(2600.0, &input(Keys::default()), &mut cfg);
+        assert!(f2.out.iter().any(|o| matches!(o, Out::Notify { click: Some(k), .. } if k == "friends")));
         // F9: the panel sorts by rank and asks for stats of the panels in view
         let f = c.update(1600.0, &input(Keys { extended: true, ..Default::default() }), &mut cfg);
         assert!(c.extended());
