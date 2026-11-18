@@ -1,4 +1,5 @@
-//! Beatmap video decoding, the one thing that needs FFmpeg installed (without it maps play without their video). Stable decodes with its own ffmpeg wrapper and re-seeks when the decoder
+//! Beatmap video decoding through FFmpeg when it is installed, else (and in the browser and Wii U builds) the built-in MP4 / H.264
+//! decoder (`video_mp4`; other formats then play without their video). Stable decodes with its own ffmpeg wrapper and re-seeks when the decoder
 //! drifts more than 250 ms × playback rate from the song. Here an `ffmpeg` child (one thread, so it never competes with the game for
 //! cores) pipes raw YUV 4:2:0 frames from a seek point; the GPU converts them to RGB with stable's formula (`yuv_to_rgb`), so the pipe and the
 //! upload carry 1.5 bytes per pixel instead of 4; a thread keeps a few decoded frames ahead and a seek respawns the child. Like stable's texture, the last frame
@@ -7,7 +8,7 @@ use osm_assets::Image;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::{mpsc, Arc};
+use std::sync::{atomic::AtomicBool, mpsc, Arc};
 
 /// A decoded frame as ffmpeg pipes it: 8-bit YUV 4:2:0, the Y plane then the U and V planes at half size (rounded up).
 pub struct Frame { pub w: u32, pub h: u32, pub data: Vec<u8> }
@@ -44,27 +45,45 @@ pub fn yuv_to_rgb(y: u8, u: u8, v: u8) -> [u8; 3] {
     [kr * cr, -kgu * cb - kgv * cr, kb * cb].map(|a| ((y + a + 512) >> 10).clamp(0, 255) as u8)
 }
 
+/// What decodes: an `ffmpeg` child, or the built-in decoder's thread (told to stop through the flag). Dropping it stops it.
+enum Decoder { Ffmpeg(Child), Builtin(Arc<AtomicBool>) }
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        match self {
+            Decoder::Ffmpeg(c) => { let _ = c.kill(); let _ = c.wait(); }
+            Decoder::Builtin(stop) => stop.store(true, std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+}
+
 pub struct Video {
     path: PathBuf, pub w: u32, pub h: u32, fps: f64, /// ms
     pub duration: f64,
+    /// FFmpeg isn't installed: the built-in decoder
+    builtin: bool,
     /// song playback rate (1.5 DT, 0.75 HT): the drift allowed before a re-seek scales with it
     pub rate: f64,
     /// decoder, its frames, ms of its first frame, frames taken
-    dec: Option<(Child, mpsc::Receiver<Arc<Frame>>, f64, u64)>,
+    dec: Option<(Decoder, mpsc::Receiver<Arc<Frame>>, f64, u64)>,
     /// the decoder's current frame and its video time
     cur: Option<(f64, Arc<Frame>)>,
     /// the frame on screen: the last one decoded, kept across seeks
     shown: Option<Arc<Frame>>,
 }
 
-/// Width / height / frame rate / duration (ms) of the first video stream, via `ffprobe`.
-fn probe(path: &Path) -> Option<(u32, u32, f64, f64)> {
+/// Width / height / frame rate / duration (ms) of the first video stream, via `ffprobe`; Err when it can't be run (no FFmpeg).
+fn probe(path: &Path) -> Result<Option<(u32, u32, f64, f64)>, ()> {
     let out = osm_assets::command("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate:format=duration", "-of", "default=nw=1"])
         .arg(path).stderr(Stdio::null()).output();
     static WARNED: std::sync::Once = std::sync::Once::new();
-    if out.is_err() { WARNED.call_once(|| eprintln!("osmium: FFmpeg not found, so beatmap videos are off (install it to see them)")) }
-    let out = out.ok()?;
-    let s = String::from_utf8_lossy(&out.stdout);
+    if out.is_err() { WARNED.call_once(|| eprintln!("osmium: FFmpeg not found: beatmap videos play through the built-in decoder, MP4 (H.264) only")) }
+    let out = out.map_err(drop)?;
+    Ok(probe_output(&out.stdout))
+}
+
+fn probe_output(stdout: &[u8]) -> Option<(u32, u32, f64, f64)> {
+    let s = String::from_utf8_lossy(stdout);
     let get = |k: &str| s.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('='));
     let rate = |v: &str| match v.split_once('/') { Some((a, b)) => a.parse::<f64>().ok()? / b.parse::<f64>().ok().filter(|b| *b > 0.0)?, None => v.parse().ok()? }.into();
     let fps: Option<f64> = rate(get("avg_frame_rate")?);
@@ -73,25 +92,33 @@ fn probe(path: &Path) -> Option<(u32, u32, f64, f64)> {
 
 impl Video {
     pub fn open(path: &Path) -> Option<Self> {
-        let (w, h, fps, duration) = probe(path)?;
-        Some(Self { path: path.to_path_buf(), w, h, fps, duration, rate: 1.0, dec: None, cur: None, shown: None })
+        let (builtin, (w, h, fps, duration)) = match probe(path) { Ok(p) => (false, p?), Err(()) => (true, crate::video_mp4::probe(path)?) };
+        Some(Self { path: path.to_path_buf(), w, h, fps, duration, builtin, rate: 1.0, dec: None, cur: None, shown: None })
     }
 
     fn spawn(&mut self, at_ms: f64) {
-        if let Some((mut c, ..)) = self.dec.take() { let _ = c.kill(); let _ = c.wait(); }
+        self.dec = None;
+        // a few frames ahead; the decoder blocks until they are shown
+        let (tx, rx) = mpsc::sync_channel(3);
+        if self.builtin {
+            let (stop, path) = (Arc::new(AtomicBool::new(false)), self.path.clone());
+            let flag = stop.clone();
+            std::thread::spawn(move || crate::video_mp4::run(&path, at_ms, tx, flag));
+            self.dec = Some((Decoder::Builtin(stop), rx, at_ms.max(0.0), 0));
+            self.cur = None;
+            return;
+        }
         // shortcut: non-4:2:0 sources go through ffmpeg's scaler to 4:2:0 first (stable converts them straight to RGB), and full-range
         // ones are squeezed to studio range by it; real map videos are 4:2:0 studio range
         let Ok(mut child) = osm_assets::command("ffmpeg").args(["-v", "error", "-nostdin", "-threads", "1", "-filter_threads", "1", "-ss", &format!("{:.3}", at_ms.max(0.0) / 1000.0), "-i"]).arg(&self.path)
             .args(["-an", "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
         let mut out = child.stdout.take().unwrap();
         let (w, h) = (self.w, self.h);
-        // a few frames ahead; the reader blocks (and so does ffmpeg) until they are shown
-        let (tx, rx) = mpsc::sync_channel(3);
         std::thread::spawn(move || loop {
             let mut data = vec![0u8; Frame::len(w, h)];
             if out.read_exact(&mut data).is_err() || tx.send(Arc::new(Frame { w, h, data })).is_err() { break }
         });
-        self.dec = Some((child, rx, at_ms.max(0.0), 0));
+        self.dec = Some((Decoder::Ffmpeg(child), rx, at_ms.max(0.0), 0));
         self.cur = None;
     }
 
@@ -100,7 +127,7 @@ impl Video {
     pub fn frame(&mut self, ms: f64) -> Option<Arc<Frame>> {
         let ms = ms.clamp(0.0, self.duration);
         let step = 1000.0 / self.fps;
-        let next = |d: &(Child, mpsc::Receiver<Arc<Frame>>, f64, u64)| d.2 + d.3 as f64 * step;
+        let next = |d: &(Decoder, mpsc::Receiver<Arc<Frame>>, f64, u64)| d.2 + d.3 as f64 * step;
         let drift = 250.0 * self.rate;
         if self.dec.as_ref().is_none_or(|d| next(d) < ms - drift) || self.cur.as_ref().is_some_and(|c| c.0 > ms + drift) { self.spawn(ms) }
         let d = self.dec.as_mut()?;
@@ -124,10 +151,6 @@ impl Video {
             self.shown = Some(img);
         }
     }
-}
-
-impl Drop for Video {
-    fn drop(&mut self) { if let Some((mut c, ..)) = self.dec.take() { let _ = c.kill(); let _ = c.wait(); } }
 }
 
 #[cfg(test)]

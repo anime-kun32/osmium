@@ -12,6 +12,9 @@ fontdue = "0.9.5"
 png = "0.17"
 jpeg-encoder = "0.7.1"
 libc = "0.2"
+# beatmap videos without FFmpeg: MP4 demuxing and H.264 decoding, pure Rust
+mp4 = "0.14"
+rust_h264 = "0.6"
 # TrueType hinting for the crash window's GDI-style text
 skrifa = { version = "0.40", optional = true }
 

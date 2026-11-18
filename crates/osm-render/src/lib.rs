@@ -73,6 +73,7 @@ pub mod text_edit;
 pub mod title;
 pub mod tooltip;
 pub mod video;
+mod video_mp4;
 pub mod visual;
 pub mod volume;
 pub mod widgets;
