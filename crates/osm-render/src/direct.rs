@@ -631,7 +631,7 @@ impl Direct {
         // focused: (50,50,50,200) with a white border; unfocused: alpha 80, border (180,180,180)
         let (bg_a, border) = if self.focused { (200.0, WHITE) } else { (80.0, [180, 180, 180]) };
         rrect(&mut cv, bx, by, bx + 300.0, by + line, [0.0; 4], [50, 50, 50], bg_a / 255.0, r);
-        crate::text_edit::text_box([bx, by, bx + 300.0, by + line], r);
+        crate::text_edit::text_box([bx, by, bx + 300.0, by + line], r, &self.query, false);
         rrect_line(&mut cv, bx, by, bx + 300.0, by + line, [0.0; 4], 2.0, border, 1.0, r);
         let q = self.query.clone();
         self.text(&mut cv, &q, 18.0, Face::Bold, (bx, by), (0.0, 0.0), WHITE, 1.0, true);

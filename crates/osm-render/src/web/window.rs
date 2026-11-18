@@ -296,7 +296,7 @@ impl Window {
 
     /// This frame's text boxes to the page, when they changed.
     fn send_text_boxes(&mut self) {
-        let boxes = crate::text_edit::take_text_boxes();
+        let boxes: Vec<[f32; 4]> = crate::text_edit::take_text_boxes().into_iter().map(|b| b.rect).collect();
         if boxes != self.text_boxes { unsafe { sys::win_text_boxes(boxes.as_ptr().cast(), boxes.len()) }; self.text_boxes = boxes }
     }
 

@@ -114,7 +114,9 @@ struct Attrib { size: i32, stride: i32, offset: i32, buffer: u32 }
 
 /// The screens: their colour buffers (what the frame is flipped into) and scan buffers (foreground memory, given back while the HOME
 /// menu or another app has the foreground).
-struct Screens { tv: (ColorBuffer, Mem), drc: (ColorBuffer, Mem), scan: Option<(*mut c_void, *mut c_void)>, tv_size: u32, drc_size: u32, shown: bool }
+struct Screens { tv: (ColorBuffer, Mem), drc: (ColorBuffer, Mem),
+    /// each screen's depth buffer, for what draws over the frame (the system keyboard)
+    depth: [(DepthBuffer, Mem); 2], scan: Option<(*mut c_void, *mut c_void)>, tv_size: u32, drc_size: u32, shown: bool }
 
 /// Everything the context tracks (GL objects, bindings, GX2's memory).
 pub struct State {
@@ -186,6 +188,16 @@ fn color_buffer(s: &Surface) -> ColorBuffer {
     cb
 }
 
+/// A `w` x `h` 32-bit float depth buffer.
+fn depth_buffer(w: u32, h: u32) -> (DepthBuffer, Mem) {
+    let mut sf = surface(w, h, SurfaceFormat::FLOAT_R32, SurfaceUse::DEPTH_BUFFER, TileMode::DEFAULT);
+    let mem = Mem::new(sf.image_size as usize, sf.alignment as usize);
+    sf.image = mem.ptr.cast();
+    let mut db = DepthBuffer { surface: sf, view_num_slices: 1, depth_clear: 1.0, ..Default::default() };
+    unsafe { gx2::surface::init_depth_buffer_regs(&mut db); gx2::surface::init_depth_buffer_hi_z_enable(&mut db, 0) };
+    (db, mem)
+}
+
 /// A screen's colour buffer, `w` x `h`, stored top row first as the scan-out wants.
 fn screen_buffer(w: u32, h: u32) -> (ColorBuffer, Mem) {
     let mut s = surface(w, h, SurfaceFormat::UNORM_R8_G8_B8_A8, SurfaceUse(SurfaceUse::TEXTURE.0 | SurfaceUse::COLOR_BUFFER.0), TileMode::DEFAULT);
@@ -211,7 +223,7 @@ impl Context {
         let (mut tv_size, mut drc_size, mut scale) = (0, 0, 0);
         gx2::display::calc_tv_size(TvRenderMode::Wide720p, SurfaceFormat::UNORM_R8_G8_B8_A8, BufferingMode::Double, &mut tv_size, &mut scale);
         gx2::display::calc_drc_size(DrcRenderMode::SINGLE, SurfaceFormat::UNORM_R8_G8_B8_A8, BufferingMode::Double, &mut drc_size, &mut scale);
-        let screens = Screens { tv: screen_buffer(1280, 720), drc: screen_buffer(854, 480), scan: None, tv_size, drc_size, shown: false };
+        let screens = Screens { tv: screen_buffer(1280, 720), drc: screen_buffer(854, 480), depth: [depth_buffer(1280, 720), depth_buffer(854, 480)], scan: None, tv_size, drc_size, shown: false };
         gx2::swap::set_swap_interval(1);
         // GL's clip space: depth -1..1 maps to 0..1
         #[allow(deprecated)]
@@ -285,9 +297,10 @@ impl Context {
         }
     }
 
-    /// The window's frame onto the TV and the GamePad (flipped to top row first, the GamePad's scaled), shown at the next vsync once the
-    /// previous frame has been; then the GPU's frame is waited for and the per-frame memory reused.
-    pub(crate) fn present(&self) {
+    /// The window's frame onto the TV and the GamePad (flipped to top row first, the GamePad's scaled), `overlay(tv)` drawn over each
+    /// (its colour and a cleared depth buffer bound), shown at the next vsync once the previous frame has been; then the GPU's frame is
+    /// waited for and the per-frame memory reused.
+    pub(crate) fn present(&self, overlay: &dyn Fn(bool)) {
         unsafe {
             // the previous swap has reached the screens (at most one frame queued)
             loop {
@@ -298,7 +311,22 @@ impl Context {
             }
             let has_scan = self.0.borrow().screens.scan.is_some();
             if has_scan {
-                for tv in [true, false] { self.flip_to_screen(tv) }
+                for tv in [true, false] {
+                    self.flip_to_screen(tv);
+                    let mut s = self.0.borrow_mut();
+                    let db = &mut s.screens.depth[!tv as usize].0;
+                    gx2::clear::clear_depth_stencil_ex(db, 1.0, 0, ClearFlags::BOTH);
+                    let ctx = s.ctx.0;
+                    gx2::context::set_context_state(ctx);
+                    gx2::surface::set_color_buffer(if tv { &s.screens.tv.0 } else { &s.screens.drc.0 }, RenderTarget::TARGET_0);
+                    gx2::surface::set_depth_buffer(&s.screens.depth[!tv as usize].0);
+                    let (w, h) = if tv { (1280.0, 720.0) } else { (854.0, 480.0) };
+                    gx2::registers::set_viewport(0.0, 0.0, w, h, 0.0, 1.0);
+                    gx2::registers::set_scissor(0, 0, w as u32, h as u32);
+                    drop(s);
+                    overlay(tv);
+                    gx2::context::set_context_state(ctx);
+                }
                 let s = self.0.borrow();
                 gx2::swap::copy_color_buffer_to_scan_buffer(&s.screens.tv.0, ScanTarget::Tv0);
                 gx2::swap::copy_color_buffer_to_scan_buffer(&s.screens.drc.0, ScanTarget::Drc0);

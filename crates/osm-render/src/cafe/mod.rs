@@ -2,6 +2,7 @@
 //! the window's API (`window`), the shader translation CafeGLSL needs (`glsl`), and the system services the libraries expect.
 pub mod gl;
 pub mod glsl;
+pub mod keyboard;
 
 /// getrandom's backend on the console (`getrandom_backend = "custom"`, set in `.cargo/config.toml`): the system's NSS random source,
 /// which std uses too.

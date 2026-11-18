@@ -2146,7 +2146,7 @@ impl SongSelect {
     /// as top-bar art, so the typed text is never covered.
     fn draw_search_box(&mut self, cv: &mut Canvas, vw: f32) {
         let lab = self.l("SongSelection_Search");
-        crate::text_edit::text_box([vw - 222.0, 50.0, vw, 80.0], cv.h as f32 / 480.0);
+        crate::text_edit::text_box([vw - 222.0, 50.0, vw, 80.0], cv.h as f32 / 480.0, &self.search, false);
         let lw = self.text_w(&lab, 13.0, true, cv.h as f32);
         let txt = if self.search.is_empty() { self.l("SongSelection_TypeToBegin") } else { self.search.clone() };
         self.text(cv, &txt, 13.0, true, vw - 220.0 + lw, 54.0, (0.0, 0.0), WHITE, 1.0);

@@ -557,7 +557,7 @@ impl CommentBox {
         }
         let (bg, bg_a) = if self.focus { ([50.0; 3], 200.0) } else { ([51.0, 197.0, 234.0], 150.0) };
         cv.rect(l.text.0 * r, l.text.1 * r, (l.text.0 + l.text_w) * r, (l.text.1 + th) * r, bg, bg_a / 255.0 * a, false);
-        crate::text_edit::text_box([l.text.0, l.text.1, l.text.0 + l.text_w, l.text.1 + th], r);
+        crate::text_edit::text_box([l.text.0, l.text.1, l.text.0 + l.text_w, l.text.1 + th], r, &self.text, false);
         let text = self.text.clone();
         if let Some(img) = self.texts.img_wrapped(&text, 12.0, 1, false, h, Some(l.text_w)) { put(cv, &img, l.text, (0.0, 0.0), if self.enabled { [255; 3] } else { [180; 3] }, a) }
         if self.focus && text.chars().count() != BOX_TEXT_LIMIT {

@@ -323,7 +323,7 @@ impl AccountDialog {
             let focused = self.focus == Some(k);
             let border = if self.red[k] { [255, 0, 0] } else if focused { [255; 3] } else { [180; 3] };
             boxed(cv, [150.0, y, 450.0, bh], [50; 3], if focused { 200.0 } else { 80.0 } / 255.0 * a, border, 2.0, a, r);
-            if closed.is_none() { crate::text_edit::text_box([150.0, y, 600.0, y + bh], r) }
+            if closed.is_none() { crate::text_edit::text_box([150.0, y, 600.0, y + bh], r, &self.fields[k], k == PASSWORD) }
             let shown = if k == PASSWORD { "*".repeat(self.fields[k].chars().count()) } else { self.fields[k].clone() };
             if let Some(t) = self.texts.img(&shown, 16.0, 1, false, h) { put(cv, &t, (150.0, y), (0.0, 0.0), [255; 3], a) }
             if focused && self.fields[k].chars().count() != limit {

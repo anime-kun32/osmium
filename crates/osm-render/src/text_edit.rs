@@ -4,9 +4,10 @@
 
 use std::sync::Mutex;
 
-/// A key as the text box sees it (the ones that matter to it; `Text`: text without a key press, like an IME commit).
+/// A key as the text box sees it (the ones that matter to it; `Text`: text without a key press, like an IME commit; `Replace`: the
+/// whole text replaced by the edit's, as a console's software keyboard returns it).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Key { Text, Enter, Escape, Up, Down, F5, F10, F12, Tab, Shift, Ctrl, Alt, Left, Right, Back, Delete, Home, End, Insert, Digit, A, C, O, V, X, Z, Other }
+pub enum Key { Text, Replace, Enter, Escape, Up, Down, F5, F10, F12, Tab, Shift, Ctrl, Alt, Left, Right, Back, Delete, Home, End, Insert, Digit, A, C, O, V, X, Z, Other }
 
 /// One key press or OS auto-repeat, the modifiers held then, and the text it typed (Ctrl+V / Shift+Insert: the clipboard's).
 #[derive(Clone, PartialEq, Debug)]
@@ -16,14 +17,23 @@ impl Edit {
     pub fn key(key: Key) -> Self { Self { key, ctrl: false, shift: false, alt: false, text: String::new() } }
     /// A plain key typing `s`.
     pub fn typed(s: &str) -> Self { Self { text: s.into(), ..Self::key(Key::Other) } }
+    /// The box's whole text becomes `s` (one undo step).
+    pub fn replace(s: &str) -> Self { Self { text: s.into(), ..Self::key(Key::Replace) } }
 }
 
-/// Where the text boxes drawn this frame are (window px: x0, y0, x1, y1), for the window to collect at present (`take_text_boxes`): the
-/// browser build brings up a touch screen's keyboard for a tap on one.
-static BOXES: Mutex<Vec<[f32; 4]>> = Mutex::new(Vec::new());
-/// A text box (virtual units × `r` = px) taking typing where it is drawn (recorded in the browser build only, nothing else collects them).
-pub fn text_box([x0, y0, x1, y1]: [f32; 4], r: f32) { if cfg!(target_os = "wasi") { BOXES.lock().unwrap().push([x0 * r, y0 * r, x1 * r, y1 * r]) } }
-pub fn take_text_boxes() -> Vec<[f32; 4]> { std::mem::take(&mut *BOXES.lock().unwrap()) }
+/// The text boxes drawn this frame, for the window to collect at present (`take_text_boxes`): the browser build brings up a touch
+/// screen's keyboard for a tap on one, the Wii U its software keyboard.
+static BOXES: Mutex<Vec<TextBox>> = Mutex::new(Vec::new());
+/// A text box (virtual units × `r` = px) taking typing where it is drawn (recorded by the browser and Wii U builds only).
+/// `text`: what the box holds (the Wii U's keyboard starts from it), `password`: shown masked.
+pub fn text_box([x0, y0, x1, y1]: [f32; 4], r: f32, text: &str, password: bool) {
+    if cfg!(any(target_os = "wasi", target_os = "cafe")) { BOXES.lock().unwrap().push(TextBox { rect: [x0 * r, y0 * r, x1 * r, y1 * r], text: text.into(), password }) }
+}
+pub fn take_text_boxes() -> Vec<TextBox> { std::mem::take(&mut *BOXES.lock().unwrap()) }
+
+/// A text box drawn this frame: where (window px: x0, y0, x1, y1), its text, whether that is a password.
+#[derive(Clone, PartialEq, Debug)]
+pub struct TextBox { pub rect: [f32; 4], pub text: String, pub password: bool }
 
 /// Text copied (Ctrl+C / X / Insert) for the window to put on the clipboard.
 static COPIED: Mutex<Option<String>> = Mutex::new(None);
@@ -118,6 +128,8 @@ impl TextEdit {
             Delete if self.caret < len => self.delete(v, self.caret..self.caret + 1),
             Home | End => { self.caret = if e.key == Home { 0 } else { len }; if !e.shift { self.anchor = self.caret } self.run = Run::None }
             A if e.ctrl => { (self.anchor, self.caret, self.run) = (0, len, Run::None) }
+            // all selected, so the text is typed over it; an empty text deletes it
+            Replace => { (self.anchor, self.caret, self.run) = (0, len, Run::None); if e.text.is_empty() { self.delete(v, 0..len) } }
             C | Insert if e.ctrl => self.copy(v),
             X if e.ctrl => { self.copy(v); if self.caret != self.anchor { self.delete(v, self.sel()) } }
             Z if e.ctrl => if let Some((t, c)) = self.undo.take() {
@@ -129,7 +141,7 @@ impl TextEdit {
         }
         match e.key {
             Back | Delete => (Some("key-delete"), true),
-            Shift | Ctrl | Text => (None, true),
+            Shift | Ctrl | Text | Replace => (None, true),
             _ => {
                 let n = osm_beatmap::random::shared().next_range(1, 5) as usize - 1;
                 (Some(if april_first() { ["key-smash-1", "key-smash-2", "key-smash-3", "key-smash-4"] } else { ["key-press-1", "key-press-2", "key-press-3", "key-press-4"] }[n]), true)
@@ -203,6 +215,22 @@ mod tests {
     use super::*;
 
     fn k(key: Key, ctrl: bool, shift: bool) -> Edit { Edit { ctrl, shift, ..Edit::key(key) } }
+
+    #[test]
+    fn replace_takes_the_whole_text_in_either_kind_of_box() {
+        for arrows in [true, false] {
+            let (mut t, mut e) = ("old text".to_string(), TextEdit::default());
+            e.apply(&mut t, &[k(Key::Home, false, false)], arrows, 0);
+            let s = e.apply(&mut t, &[Edit::replace("new")], arrows, 0);
+            assert!(s.is_empty());
+            assert_eq!((t.as_str(), e.before_caret(&t)), ("new", "new"));
+            e.apply(&mut t, &[Edit::replace("")], arrows, 0);
+            assert_eq!(t, "");
+            // one undo step back to the text before
+            e.apply(&mut t, &[k(Key::Z, true, false)], arrows, 0);
+            assert_eq!(t, "new");
+        }
+    }
 
     #[test]
     fn edits_like_an_edit_control() {

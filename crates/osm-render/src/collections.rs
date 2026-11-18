@@ -398,8 +398,8 @@ impl CollectionDialog {
         boxed(cv, [ox + ROW_X, 35.0, BOX_W, nh], [50; 3], bg_a / 255.0 * a, border, 2.0, a, r);
         // text boxes for a touch screen's keyboard: the name box, and a collection's title box while it is being renamed
         if closed.is_none() {
-            crate::text_edit::text_box([ox + ROW_X, 35.0, ox + ROW_X + BOX_W, 35.0 + nh], r);
-            if let Some(Focus::Row(k)) = self.focus { let y = self.row_y(k); crate::text_edit::text_box([ox + ROW_X, y, ox + ROW_X + BOX_W, y + 15.0], r) }
+            crate::text_edit::text_box([ox + ROW_X, 35.0, ox + ROW_X + BOX_W, 35.0 + nh], r, &self.name, false);
+            if let Some(Focus::Row(k)) = self.focus { let y = self.row_y(k); crate::text_edit::text_box([ox + ROW_X, y, ox + ROW_X + BOX_W, y + 15.0], r, &self.rows[k].edit, false) }
         }
         let name = self.name.clone();
         if let Some(t) = self.texts.img(&name, 15.0, 1, false, h) { put(cv, &t, (ox + ROW_X, 35.0), (0.0, 0.0), [255; 3], a) }

@@ -2,8 +2,9 @@
 //! GamePad, and the controllers as the mouse and keyboard stable expects. GamePad: touch = the cursor + left button, the left stick moves
 //! the cursor, A / B = left / right button, ZL / L = Z and ZR / R = X (stable's default keys), X = Enter, Y = Space, + = Escape, − = F1,
 //! the d-pad = the arrows, the right stick = the wheel. A Wii Remote points the cursor (A / B = the buttons, 1 / 2 = Z / X); a Pro or
-//! Classic Controller works like the GamePad without touch. HOME and the system's foreground changes go through ProcUI.
-use crate::{cafe::gl::{self as glow, HasContext}, draw::Canvas, gpu::Gpu};
+//! Classic Controller works like the GamePad without touch. HOME and the system's foreground changes go through ProcUI. A press on a
+//! text box brings up the system's keyboard (`cafe::keyboard`), as a tap does in the browser build.
+use crate::{cafe::{gl::{self as glow, HasContext}, keyboard::{Keyboard, Outcome}}, draw::Canvas, gpu::Gpu, text_edit::{Edit, TextBox}};
 use cafe_sys::{padscore::{kpad, wpad}, proc_ui, vpad};
 use osm_assets::Resources;
 use std::{collections::HashSet, time::{Duration, Instant}};
@@ -58,7 +59,9 @@ pub struct Window { gpu: Gpu, st: State,
     /// ms the last `present` spent submitting the draw list, and swapping (not measured here)
     pub prof: (f64, f64),
     /// the crash window's size: kept centred
-    dialog: Option<(usize, usize)> }
+    dialog: Option<(usize, usize)>,
+    /// the system keyboard (made at the first press on a text box), and the text boxes of the last frame shown
+    keyboard: Option<Keyboard>, boxes: Vec<TextBox> }
 
 
 impl Window {
@@ -79,7 +82,7 @@ impl Window {
         // (the crash window gets a handle to the game's GPU context)
         let gpu = Gpu::new(unsafe { glow::Context::new(SIZE.0 as u32, SIZE.1 as u32)? }, res)?;
         let st = State { focused: true, was_focused: true, mouse: (SIZE.0 as f32 / 2.0, SIZE.1 as f32 / 2.0), ..State::default() };
-        let mut win = Self { gpu, st, game: None, force_flush: false, prof: (0.0, 0.0), dialog };
+        let mut win = Self { gpu, st, game: None, force_flush: false, prof: (0.0, 0.0), dialog, keyboard: None, boxes: vec![] };
         win.centre_dialog();
         Ok(win)
     }
@@ -103,24 +106,46 @@ impl Window {
         st.repeated.clear();
         st.typed.clear();
         st.edits.clear();
-        // shortcut: no clipboard and no text entry (USB keyboard, the system's software keyboard); add them when text boxes matter on the console
+        // shortcut: no clipboard (copies are dropped, nothing to paste) and no USB keyboard; add them when wanted
         let _ = crate::text_edit::take_copied();
         st.wheel = 0.0;
-        let pads = [gamepad(), remote(wpad::Channel::C0), remote(wpad::Channel::C1), remote(wpad::Channel::C2), remote(wpad::Channel::C3)];
+        let pad = read_gamepad();
+        let remotes = [0, 1, 2, 3].map(|c| read_remote(wpad::Channel(c)));
+        // the keyboard sees every frame's controllers; while it is up they are its alone (held buttons are still tracked, so the press
+        // that closed it isn't a new one for the game)
+        let keyboard_up = self.keyboard.as_ref().is_some_and(Keyboard::is_open);
+        if let Some(k) = &mut self.keyboard {
+            match k.update(pad.as_ref(), &remotes) {
+                Outcome::Done(text) => st.edits.push(Edit::replace(&text)),
+                Outcome::Cancelled | Outcome::Nothing => {}
+            }
+        }
+        let pads = std::iter::once(pad.as_ref().map(gamepad)).chain(remotes.iter().map(|r| r.as_ref().map(remote)));
         let (mut keys, mut buttons) = (HashSet::new(), HashSet::new());
-        for p in pads.iter().flatten() {
+        for p in pads.flatten() {
             keys.extend(p.keys.iter().copied());
             buttons.extend(p.buttons.iter().copied());
+            if keyboard_up { continue }
             st.mouse.0 += p.stick.0 * STICK_SPEED * dt;
             st.mouse.1 -= p.stick.1 * STICK_SPEED * dt;
             st.wheel_frac += p.wheel * WHEEL_SPEED * dt;
             if let Some(at) = p.point { st.mouse = at }
         }
         st.mouse = (st.mouse.0.clamp(0.0, SIZE.0 as f32 - 1.0), st.mouse.1.clamp(0.0, SIZE.1 as f32 - 1.0));
-        for &k in &keys { if st.keys.insert(k) { st.pressed.push(k); st.push_edit(k, String::new()); } }
+        for &k in &keys { if st.keys.insert(k) && !keyboard_up { st.pressed.push(k); st.push_edit(k, String::new()); } }
         st.keys.retain(|k| keys.contains(k));
-        for &b in &buttons { if st.buttons.insert(b) { st.clicked.push(b) } }
+        for &b in &buttons { if st.buttons.insert(b) && !keyboard_up { st.clicked.push(b) } }
         st.buttons.retain(|b| buttons.contains(b));
+        if keyboard_up { st.keys.clear() }
+        // a press on a text box brings the keyboard up with its text (the press still reaches the game, which focuses the box)
+        if st.clicked.contains(&MouseButton::Left) && !st.blocked {
+            let (o, m) = (self.game.map_or((0.0, 0.0), |g| (g.1 .0 as f32, g.1 .1 as f32)), st.mouse);
+            let at = (m.0 - o.0, m.1 - o.1);
+            if let Some(b) = self.boxes.iter().find(|b| at.0 >= b.rect[0] && at.0 < b.rect[2] && at.1 >= b.rect[1] && at.1 < b.rect[3]) {
+                if self.keyboard.is_none() { self.keyboard = Keyboard::new() }
+                if let Some(k) = &mut self.keyboard { k.open(&b.text, b.password) }
+            }
+        }
         let n = st.wheel_frac.trunc();
         st.wheel += n;
         st.wheel_frac -= n;
@@ -228,17 +253,27 @@ impl Window {
     }
 
     fn swap(&mut self) {
-        // shortcut: text boxes can't be typed into on the console (see `update`), so their positions go unused
-        let _ = crate::text_edit::take_text_boxes();
-        if self.st.focused { self.gpu.gl.present() } else { std::thread::sleep(Duration::from_millis(16)) }
+        self.boxes = crate::text_edit::take_text_boxes();
+        let keyboard = self.keyboard.as_ref().filter(|k| k.is_open());
+        if self.st.focused { self.gpu.gl.present(&|tv| if let Some(k) = keyboard { k.draw(tv) }) } else { std::thread::sleep(Duration::from_millis(16)) }
     }
 }
 
-/// The GamePad this update: touch, buttons and sticks.
-fn gamepad() -> Option<Pad> {
+/// The GamePad's state this update.
+fn read_gamepad() -> Option<vpad::Status> {
     let mut s: vpad::Status = unsafe { std::mem::zeroed() };
     let mut err = vpad::Error::SUCCESS;
-    if unsafe { vpad::read(vpad::Channel::C0, &mut s, 1, &mut err) } <= 0 || err != vpad::Error::SUCCESS { return None }
+    (unsafe { vpad::read(vpad::Channel::C0, &mut s, 1, &mut err) } > 0 && err == vpad::Error::SUCCESS).then_some(s)
+}
+
+/// A Wii Remote's (with its extension's) state on `chan` this update.
+fn read_remote(chan: wpad::Channel) -> Option<kpad::Status> {
+    let mut s: kpad::Status = unsafe { std::mem::zeroed() };
+    (unsafe { kpad::read(chan, &mut s, 1) } > 0 && s.wpad_err == 0).then_some(s)
+}
+
+/// The GamePad as the game's input: touch, buttons and sticks.
+fn gamepad(s: &vpad::Status) -> Pad {
     let held = |b: vpad::Button| s.hold.contains(b);
     let mut p = Pad { stick: (s.left_stick.x, s.left_stick.y), wheel: s.right_stick.y, ..Pad::default() };
     use vpad::Button as B;
@@ -256,13 +291,11 @@ fn gamepad() -> Option<Pad> {
             p.buttons.push(MouseButton::Left);
         }
     }
-    Some(p)
+    p
 }
 
-/// A Wii Remote (pointer and buttons) or a Pro / Classic Controller on `chan` this update.
-fn remote(chan: wpad::Channel) -> Option<Pad> {
-    let mut s: kpad::Status = unsafe { std::mem::zeroed() };
-    if unsafe { kpad::read(chan, &mut s, 1) } <= 0 || s.wpad_err != 0 { return None }
+/// A Wii Remote (pointer and buttons) or a Pro / Classic Controller as the game's input.
+fn remote(s: &kpad::Status) -> Pad {
     let mut p = Pad::default();
     // device types: 31 = Pro Controller, 2 = Classic Controller (both on the Remote's channel), else the Remote itself
     match s.dev_type {
@@ -302,7 +335,7 @@ fn remote(chan: wpad::Channel) -> Option<Pad> {
             if s.dpd_valid_fg > 0 { p.point = Some(((s.pos.x + 1.0) / 2.0 * SIZE.0 as f32, (s.pos.y + 1.0) / 2.0 * SIZE.1 as f32)) }
         }
     }
-    Some(p)
+    p
 }
 
 include!("../window_shared.rs");
