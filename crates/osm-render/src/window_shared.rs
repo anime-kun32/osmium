@@ -34,7 +34,7 @@ impl State {
 impl State {
     /// The OS's modifier state: a modifier it reports up is released here too. A release can go missing (it happened while another
     /// window or a global shortcut had the keyboard), and a Ctrl stuck down made the text boxes drop everything typed.
-    #[cfg_attr(target_os = "wasi", allow(dead_code))]
+    #[cfg_attr(any(target_os = "wasi", target_os = "cafe"), allow(dead_code))]
     fn sync_modifiers(&mut self, ctrl: bool, shift: bool, alt: bool) {
         use KeyCode::*;
         if !ctrl { self.keys.remove(&ControlLeft); self.keys.remove(&ControlRight); }

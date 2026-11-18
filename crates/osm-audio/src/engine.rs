@@ -4,19 +4,20 @@
 use crate::{gain, stretch::Stretch, Hit, LoopSpec, Sample, EFFECT, MUSIC, RATE};
 use std::{collections::HashMap, path::Path, sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc, Arc, RwLock, Weak}, thread, time::Instant};
 #[cfg(target_has_atomic = "64")]
-use std::sync::atomic::AtomicU64;
+pub use std::sync::atomic::AtomicU64;
 
-/// Targets without 64-bit atomics (the Wii U's 32-bit PowerPC): the few `AtomicU64` calls used here, behind a lock.
+/// Targets without 64-bit atomics (the Wii U's 32-bit PowerPC): the `AtomicU64` calls the game uses, behind a lock.
 #[cfg(not(target_has_atomic = "64"))]
-struct AtomicU64(std::sync::Mutex<u64>);
+#[derive(Default)]
+pub struct AtomicU64(std::sync::Mutex<u64>);
 #[cfg(not(target_has_atomic = "64"))]
 impl AtomicU64 {
-    const fn new(v: u64) -> Self { Self(std::sync::Mutex::new(v)) }
+    pub const fn new(v: u64) -> Self { Self(std::sync::Mutex::new(v)) }
     fn get(&self) -> std::sync::MutexGuard<'_, u64> { self.0.lock().unwrap_or_else(|e| e.into_inner()) }
-    fn load(&self, _: Ordering) -> u64 { *self.get() }
-    fn store(&self, v: u64, _: Ordering) { *self.get() = v }
-    fn fetch_add(&self, v: u64, _: Ordering) -> u64 { let mut g = self.get(); let old = *g; *g = old.wrapping_add(v); old }
-    fn compare_exchange(&self, current: u64, new: u64, _: Ordering, _: Ordering) -> Result<u64, u64> {
+    pub fn load(&self, _: Ordering) -> u64 { *self.get() }
+    pub fn store(&self, v: u64, _: Ordering) { *self.get() = v }
+    pub fn fetch_add(&self, v: u64, _: Ordering) -> u64 { let mut g = self.get(); let old = *g; *g = old.wrapping_add(v); old }
+    pub fn compare_exchange(&self, current: u64, new: u64, _: Ordering, _: Ordering) -> Result<u64, u64> {
         let mut g = self.get();
         if *g == current { *g = new; Ok(current) } else { Err(*g) }
     }
@@ -66,8 +67,8 @@ impl Mixer {
         }
     }
 
-    /// The music is decoded far enough to render the next `frames` frames (the browser build waits for it instead of mixing silence).
-    #[cfg(any(test, target_os = "wasi"))]
+    /// The music is decoded far enough to render the next `frames` frames (the browser and Wii U builds wait for it instead of mixing silence).
+    #[cfg(any(test, target_os = "wasi", target_os = "cafe"))]
     pub(crate) fn music_ready(&self, frames: usize) -> bool {
         let Some(m) = &self.music else { return true };
         let end = match &self.stretch {
@@ -189,7 +190,7 @@ impl Feed {
     /// `from..to` (`from` just past what the player may be reading) get the sound's first frames added, then the frames rendered here
     /// but not handed over yet, and the mixer carries the sound on after them, so it plays on unbroken. Only at the mixer's own rate;
     /// false: not possible (paused, stopped, resampling), play it the usual way.
-    #[cfg(any(test, target_os = "wasi"))]
+    #[cfg(any(test, target_os = "wasi", target_os = "cafe"))]
     fn play_late(&mut self, h: &Hit, ring: &mut [f32], from: u32, to: u32) -> bool {
         if self.step != 1.0 || self.channels != 2 || self.pos.fract() != 0.0 || self.paused || self.stopped || self.silenced() { return false }
         let (gl, gr) = crate::pan_gains(h.vol, h.pan);
@@ -390,11 +391,156 @@ mod web {
     }
 }
 
+#[cfg(target_os = "cafe")]
+use wiiu::open_stream;
+
+/// The Wii U's output: AX (the console's mixer, to the TV and the GamePad) plays two looping 16-bit voices, left and right, over rings
+/// in memory that a thread of ours keeps filled, like the browser build's player; AX converts the mixer's 44.1 kHz to its 48. The lag is
+/// measured from the rings' fill level plus AX's own delay.
+#[cfg(target_os = "cafe")]
+mod wiiu {
+    use super::{AtomicU64, Cmd, Feed, RATE};
+    use cafe_sys::{coreinit::cache, sndcore2::{self as ax, device::DeviceType, voice}};
+    use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// frames kept queued ahead of AX (23 ms), refilled every millisecond; hit sounds go into the queued audio (`Feed::play_late`)
+    const AHEAD: u32 = 1024;
+    /// frames past AX's read position a hit sound may start at: one 3 ms AX frame (144 samples at 48 kHz) and some
+    const MARGIN: u32 = 192;
+    const FRAMES: u32 = 4096;
+    /// AX's delay from a voice's read position to the speakers: its 3 ms frame, run one frame ahead
+    // shortcut: an estimate, not measured on a console; the game's offset options correct the rest
+    const AX_DELAY_MS: f64 = 6.0;
+
+    pub(super) struct Stream { stop: Arc<AtomicBool> }
+    impl Drop for Stream { fn drop(&mut self) { self.stop.store(true, Relaxed) } }
+
+    /// One channel's voice and its ring (16-bit samples, big-endian as AX reads them).
+    struct Channel { v: *mut voice::Voice, ring: Box<[i16]> }
+    unsafe impl Send for Channel {}
+
+    fn init() -> bool {
+        static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *OK.get_or_init(|| unsafe {
+            if ax::is_init() != 0 { return true }
+            let p = ax::InitParams { renderer: ax::InitRenderer::KHZ_48, frame_size: 0, pipeline: ax::InitPipeline::SINGLE };
+            // (its result isn't one: wut declares the call void, and emulators return nothing)
+            ax::init_with_params(&p);
+            ax::is_init() != 0
+        })
+    }
+
+    /// A voice playing `ring` in a loop, mixed into output channel `side` (0 left, 1 right) of the TV and the GamePad.
+    unsafe fn channel(side: usize) -> Option<Channel> {
+        let ring = vec![0i16; FRAMES as usize].into_boxed_slice();
+        let v = voice::acquire(voice::Priority(31), None, std::ptr::null_mut());
+        if v.is_null() { return None }
+        voice::begin(v);
+        voice::set_type(v, voice::Type::Normal);
+        voice::set_ve(v, &voice::VeData { volume: 0x8000, delta: 0 });
+        for (dev, n) in [(DeviceType::Tv, 6), (DeviceType::Drc, 4)] {
+            let mut mix: Vec<voice::DeviceMixData> = vec![std::mem::zeroed(); n];
+            mix[side].bus[0].volume = 0x8000;
+            voice::set_device_mix(v, dev, 0, mix.as_mut_ptr());
+        }
+        voice::set_offsets(v, &voice::Offsets { format: voice::Format::PCM16, loop_flag: voice::Loop::ENABLED, loop_offset: 0, end_offset: FRAMES - 1, current_offset: 0, data: ring.as_ptr().cast() });
+        voice::set_src_type(v, voice::SrcType::Linear);
+        voice::set_src_ratio(v, RATE as f32 / ax::get_input_samples_per_sec() as f32);
+        voice::end(v);
+        Some(Channel { v, ring })
+    }
+
+    pub(super) fn open_stream(feed: Arc<Mutex<Feed>>, t0: Instant, (lag, measure): (Arc<AtomicU64>, bool)) -> Option<Stream> {
+        if !init() { return None }
+        let mut chans = unsafe { [channel(0)?, channel(1)?] };
+        feed.lock().unwrap().set_format(RATE as u32, 2);
+        let rate = RATE as f64;
+        unsafe { for c in &chans { voice::begin(c.v); voice::set_state(c.v, voice::State::PLAYING) } for c in &chans { voice::end(c.v); } }
+        let stop = Arc::new(AtomicBool::new(false));
+        let quit = stop.clone();
+        std::thread::spawn(move || {
+            // what was handed to AX, as f32 stereo frames: late hit sounds are mixed into it, then written out again
+            let mut shadow = vec![0f32; FRAMES as usize * 2];
+            let (mut smooth, mut data) = (None::<f64>, vec![0f32; AHEAD as usize * 2]);
+            let (mut read, mut last, mut w) = (0u32, 0u32, 0u32);
+            let write = |chans: &mut [Channel; 2], shadow: &[f32], from: u32, to: u32| {
+                for i in from..to {
+                    let at = (i % FRAMES) as usize;
+                    for (c, ch) in chans.iter_mut().enumerate() { ch.ring[at] = (shadow[at * 2 + c].clamp(-1.0, 1.0) * 32767.0) as i16 }
+                }
+                for ch in chans.iter() { unsafe { cache::dc_flush_range(ch.ring.as_ptr().cast(), FRAMES * 2) } }
+            };
+            while !quit.load(Relaxed) {
+                // AX's read position, counted on past the ring's wraps
+                let mut o: voice::Offsets = unsafe { std::mem::zeroed() };
+                unsafe { voice::get_offsets(chans[0].v, &mut o) };
+                let cur = o.current_offset % FRAMES;
+                read = read.wrapping_add(cur.wrapping_sub(last).wrapping_add(FRAMES) % FRAMES);
+                last = cur;
+                // AX ran past what was written (a stall): carry on from where it is
+                if read.wrapping_sub(w) < FRAMES / 2 && read != w { w = read }
+                let queued = w.wrapping_sub(read);
+                {
+                    let mut feed = feed.lock().unwrap();
+                    let mut late = false;
+                    while let Ok(c) = feed.rx.try_recv() {
+                        match c {
+                            Cmd::Hits(hits) => for h in &hits { if feed.play_late(h, &mut shadow, read.wrapping_add(MARGIN), w) { late = true } else { feed.mixer.play(h) } },
+                            c => feed.apply(c),
+                        }
+                    }
+                    if late { drop(feed); write(&mut chans, &shadow, read.wrapping_add(MARGIN), w) }
+                }
+                if queued < AHEAD {
+                    let data = &mut data[..(AHEAD - queued) as usize * 2];
+                    let mut feed = feed.lock().unwrap();
+                    feed.commands();
+                    // the song isn't decoded that far yet: the mixer waits (silence queued) and its clock holds with it
+                    if !feed.paused && !feed.stopped && !feed.mixer.music_ready(data.len() / 2) {
+                        if measure {
+                            let m = t0.elapsed().as_secs_f64() * 1000.0 + queued as f64 * 1000.0 / rate + AX_DELAY_MS - feed.at() * 1000.0 / RATE as f64;
+                            smooth = Some(m);
+                            lag.store(m.to_bits(), Relaxed);
+                        }
+                        drop(feed);
+                        data.fill(0.0);
+                    } else {
+                        if feed.paused {
+                            let ms = (data.len() / 2) as f64 * 1000.0 / rate;
+                            if let Some(s) = smooth.as_mut() { *s += ms }
+                            if !measure { lag.store((f64::from_bits(lag.load(Relaxed)) + ms).to_bits(), Relaxed) }
+                        }
+                        if measure {
+                            let delay = queued as f64 * 1000.0 / rate + AX_DELAY_MS;
+                            let m = t0.elapsed().as_secs_f64() * 1000.0 + delay - feed.at() * 1000.0 / RATE as f64;
+                            let v = smooth.map_or(m, |l| l + (m - l) * 0.02);
+                            smooth = Some(v);
+                            lag.store(v.to_bits(), Relaxed);
+                        }
+                        feed.fill(data);
+                    }
+                    let n = (data.len() / 2) as u32;
+                    for (i, f) in data.chunks_exact(2).enumerate() {
+                        let at = (w.wrapping_add(i as u32) % FRAMES) as usize * 2;
+                        shadow[at..at + 2].copy_from_slice(f);
+                    }
+                    write(&mut chans, &shadow, w, w.wrapping_add(n));
+                    w = w.wrapping_add(n);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            unsafe { for c in &chans { voice::free(c.v) } }
+        });
+        Some(Stream { stop })
+    }
+}
+
 /// Opens the chosen output device (missing: the default one): 44.1 kHz stereo f32 when it takes it, else its default f32 format
 /// (resampled); ~10 ms buffers, on PipeWire 128 frames (compatibility mode: the device's default buffering).
 /// shortcut: f32 devices only (every WASAPI shared / CoreAudio / PipeWire one); add i16 when one shows up.
 /// `lag`: where to publish the lag, and whether to measure it (else it stays fixed, moved on only by paused time).
-#[cfg(not(target_os = "wasi"))]
+#[cfg(not(any(target_os = "wasi", target_os = "cafe")))]
 fn open_stream(feed: Arc<std::sync::Mutex<Feed>>, t0: Instant, (lag, measure): (Arc<AtomicU64>, bool)) -> Option<cpal::Stream> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let host = host();
@@ -556,7 +702,7 @@ impl Music {
     pub fn native_hz(&self) -> u32 { self.native_hz }
 
     /// Frames before `end` are decoded (or the decode is done).
-    #[cfg(any(test, target_os = "wasi"))]
+    #[cfg(any(test, target_os = "wasi", target_os = "cafe"))]
     pub(crate) fn decoded_to(&self, end: i64) -> bool { self.done.load(Ordering::Acquire) || end <= self.frames.load(Ordering::Acquire) as i64 }
 
     /// Length (ms): exact once decoded, the header's until then.

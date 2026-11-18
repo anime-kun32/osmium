@@ -19,13 +19,13 @@ static CRASHED: AtomicBool = AtomicBool::new(false);
 pub fn mark_crashed() { CRASHED.store(true, Relaxed); osm_audio::silence_all() }
 pub(crate) fn crashed() -> bool { CRASHED.load(Relaxed) }
 
-/// The browser has no second window or process for the crash window: the game's own thread shows it on the page, from the panic hook
+/// The browser and the Wii U have no second window or process for the crash window: the game's own thread shows it on the page, from the panic hook
 /// when that thread crashed, else from its next window update. `set_screen` keeps what shows it (it does not return).
-#[cfg(target_os = "wasi")]
+#[cfg(any(target_os = "wasi", target_os = "cafe"))]
 static SCREEN: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> = std::sync::Mutex::new(None);
-#[cfg(target_os = "wasi")]
+#[cfg(any(target_os = "wasi", target_os = "cafe"))]
 pub fn set_screen(f: Box<dyn FnOnce() + Send>) { *SCREEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(f) }
-#[cfg(target_os = "wasi")]
+#[cfg(any(target_os = "wasi", target_os = "cafe"))]
 pub fn run_screen() { let f = SCREEN.lock().unwrap_or_else(|e| e.into_inner()).take(); if let Some(f) = f { f() } }
 
 const SIZE: (usize, usize) = (364, 561);

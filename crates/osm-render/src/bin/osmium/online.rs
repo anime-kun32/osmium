@@ -3,7 +3,8 @@
 //! Only a custom server is ever contacted (`bancho::endpoints`); without one the thread doesn't start.
 use osm_assets::Image;
 use osm_render::bancho::{self, Presence, Stats, Status};
-use std::{path::{Path, PathBuf}, sync::{atomic::{AtomicU64, Ordering::Relaxed}, mpsc::{Receiver, Sender}, Arc}, time::{Duration, Instant}};
+use osm_audio::AtomicU64;
+use std::{path::{Path, PathBuf}, sync::{atomic::Ordering::Relaxed, mpsc::{Receiver, Sender}, Arc}, time::{Duration, Instant}};
 
 // the browser build never connects: nothing reads these there
 #[cfg_attr(target_os = "wasi", allow(dead_code))]
@@ -169,7 +170,12 @@ mod net {
 
     /// The local time zone's UTC offset in whole hours (.NET's `GetUtcOffset(...).Hours`, truncated).
     fn utc_offset_hours() -> i32 {
+        // the Wii U's clock is the console's local time, with no time zone
+        #[cfg(target_os = "cafe")]
+        return 0;
+        #[cfg(not(target_os = "cafe"))]
         let t = unsafe { libc::time(std::ptr::null_mut()) };
+        #[cfg(not(target_os = "cafe"))]
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
         #[cfg(unix)]
         { unsafe { libc::localtime_r(&t, &mut tm) }; (tm.tm_gmtoff / 3600) as i32 }

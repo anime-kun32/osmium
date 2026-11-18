@@ -17,5 +17,9 @@ cpal = { version = "0.18.2", features = ["pipewire"] }
 # examples/music_sync: the monotonic clock the audio timestamps are on
 libc = "0.2"
 
+# the Wii U's mixer (AX)
+[target.'cfg(target_os = "cafe")'.dependencies]
+cafe-sys = "0.3.1"
+
 [lints]
 workspace = true

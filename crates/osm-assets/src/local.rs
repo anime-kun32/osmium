@@ -52,8 +52,12 @@ pub fn find_install() -> Result<PathBuf, String> {
         c.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n")))
 }
 
-/// The binary's folder (a test or example binary's: the profile folder above `deps` / `examples`).
+/// The Wii U's app folder on the SD card (`sd:/wiiu/apps/osmium`): the game, its `assets` and its data are all there.
+pub fn app_dir() -> PathBuf { PathBuf::from("/vol/external01/wiiu/apps/osmium") }
+
+/// The binary's folder (a test or example binary's: the profile folder above `deps` / `examples`; the Wii U's app folder).
 fn base() -> PathBuf {
+    if cfg!(target_os = "cafe") { return app_dir() }
     let exe = env::current_exe().unwrap_or_default();
     let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     if dir.file_name().is_some_and(|n| n == "deps" || n == "examples") { dir.parent().unwrap_or(&dir).to_path_buf() } else { dir }
@@ -125,8 +129,11 @@ pub fn prepare() -> Result<&'static Path, &'static str> {
         let dir = base().join("assets");
         let complete = |d: &Path| MADE.iter().all(|f| d.join(f).is_file());
         let regen = REGEN.load(Relaxed);
-        // the browser build's folder comes made with the page (web/build.sh), its install is never looked at
-        let install = if cfg!(target_os = "wasi") { Err("no game files: rebuild the page with web/build.sh".to_string()) } else { find_install() };
+        // the browser build's folder comes made with the page (web/build.sh), the Wii U's is copied from a desktop osmium (which made it
+        // from the user's install): their installs are never looked at
+        let install = if cfg!(target_os = "wasi") { Err("no game files: rebuild the page with web/build.sh".to_string()) }
+            else if cfg!(target_os = "cafe") { Err("no game files: copy the assets folder from beside a desktop osmium to sd:/wiiu/apps/osmium/assets".to_string()) }
+            else { find_install() };
         match install {
             Ok(inst) => {
                 let src = source(&inst)?;

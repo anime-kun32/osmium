@@ -21,13 +21,22 @@ pub mod fps;
 pub mod gpu;
 #[cfg(all(feature = "window", target_os = "linux"))]
 mod wayland;
-#[cfg(all(feature = "window", not(target_os = "wasi")))]
+#[cfg(all(feature = "window", not(any(target_os = "wasi", target_os = "cafe"))))]
 pub mod window;
 #[cfg(all(feature = "window", target_os = "wasi"))]
 #[path = "web/window.rs"]
 pub mod window;
 #[cfg(target_os = "wasi")]
 pub mod web;
+#[cfg(all(feature = "window", target_os = "cafe"))]
+#[path = "cafe/window.rs"]
+pub mod window;
+#[cfg(target_os = "cafe")]
+pub mod cafe;
+// the Wii U's shader translation is plain string work: tested on the host
+#[cfg(all(test, not(target_os = "cafe")))]
+#[path = "cafe/glsl.rs"]
+mod cafe_glsl;
 pub mod hitcircle;
 pub mod jump_to;
 pub mod keybinds;

@@ -16,3 +16,9 @@ needless_range_loop = "allow"
 # Function names and source lines kept for the crash window's backtrace (size only, no runtime cost); the rest of the debug info dropped.
 debug = "line-tables-only"
 strip = false
+
+# The Wii U build (`cargo osmium-wiiu`): -O2, since Cemu's PowerPC recompiler mis-runs some -O3 code (a channel's waiter list lost an
+# entry); the console itself runs it right. Line tables kept as in release.
+[profile.wiiu]
+inherits = "release"
+opt-level = 2

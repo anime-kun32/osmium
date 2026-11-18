@@ -5,6 +5,7 @@ osmium = "build --release -p osm-render --features window --bin osmium"
 osmium-win = "build --release -p osm-render --features window --bin osmium --target x86_64-pc-windows-gnu"
 # Browser build, just the .wasm (web/build.sh also packages the page into target/web). Needs `RUSTC_BOOTSTRAP=1` in the environment (std is
 # built from rust-src with -Z on a stable toolchain) and wasi-sdk's sysroot in tools/wasi-sysroot (web/build.sh fetches it).
+osmium-wiiu = "build --profile wiiu --target powerpc-nintendo-cafe -p osm-render --features window --bin osmium"
 osmium-wasm = "build --release -Zbuild-std=std,panic_abort --target wasm32-wasip1-threads -p osm-render --features window --bin osmium"
 
 # the release binary's line tables (for the crash window's backtrace) compressed, about a third of their size
@@ -14,3 +15,9 @@ rustflags = ["-C", "link-arg=-Wl,--compress-debug-sections=zlib"]
 [target.wasm32-wasip1-threads]
 # 4 GiB of memory at most, an 8 MiB main stack (a Linux main thread's); web/build.sh overrides these through the environment
 rustflags = ["-L", "tools/wasi-sysroot/lib/wasm32-wasip1-threads", "-C", "target-feature=+atomics,+bulk-memory,+mutable-globals", "-C", "panic=abort", "-C", "link-arg=--max-memory=4294967296", "-C", "link-arg=-zstack-size=8388608"]
+
+# Wii U build: needs rust-wiiu's compiler fork (`RUSTC=<fork>/build/host/stage1/bin/rustc`, target `powerpc-nintendo-cafe`), see NOTES.
+# The .elf goes into an .rpx with `cargo-wiiu wiiu rpx`.
+[target.powerpc-nintendo-cafe]
+# getrandom has no backend for the console: osm-render's `cafe` module supplies one (the system's NSS random source)
+rustflags = ["--cfg", 'getrandom_backend="custom"']

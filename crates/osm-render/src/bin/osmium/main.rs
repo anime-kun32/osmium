@@ -1671,7 +1671,7 @@ impl Ctx<'_> {
         if let Some((mag, alpha)) = self.bloom.take() { cv.cmds.push(osm_render::draw::Cmd::Bloom { mag, alpha, redtint: 0.0, additive: true }) }
         let pre = self.t0.elapsed().as_secs_f64() * 1000.0;
         // stable swaps without waiting for the display unless FrameSync is VSync, so its frames show at once (and tear)
-        #[cfg(not(target_os = "wasi"))]
+        #[cfg(not(any(target_os = "wasi", target_os = "cafe")))]
         { win.tearing = self.opts.borrow().cfg.str("FrameSync") != Some("VSync"); }
         let cmds = cv.cmds.len();
         match shot {
@@ -1806,6 +1806,14 @@ impl OnlineUi {
 }
 
 fn main() {
+    // the Wii U: https through rustls's pure-Rust crypto, and the game on a big stack (the main thread's is small)
+    #[cfg(target_os = "cafe")]
+    { osm_render::cafe::init_tls(); osm_render::cafe::with_stack(32 << 20, game_main); osm_render::cafe::exit(0) }
+    #[allow(unreachable_code)]
+    game_main()
+}
+
+fn game_main() {
     // a GUI program on Windows (no console window when double-clicked); run from CMD, it writes to that console
     #[cfg(windows)]
     {
@@ -1834,7 +1842,8 @@ fn main() {
     if let Some(raw) = mirror { match osm_render::direct::parse_mirror(&raw) { Ok(m) => osm_render::direct::set_mirror(m), Err(e) => fatal(&e) } }
     if regen { osm_assets::local::regenerate() }
     if a.first().is_some_and(|f| ["--frame", "--skinned", "--menu", "--video"].contains(&f.as_str())) { return view::run(&a) }
-    if !no_copy {
+    // (the Wii U runs from its app folder on the SD card)
+    if !no_copy && !cfg!(target_os = "cafe") {
         match copy_to_default() {
             Ok(Some(copy)) => relaunch(&copy, &raw),
             Ok(None) => {}
@@ -1870,11 +1879,11 @@ fn main() {
     let fullscreen = fixed_size.is_none() && (cfg.bool("Fullscreen", true) || cfg.bool("Letterboxing", cfg.bool("Fullscreen", true)));
     let (w, h) = fixed_size.unwrap_or((cfg_size("Width").unwrap_or(1280), cfg_size("Height").unwrap_or(720)));
     // the window first: the sprite resolution depends on its height. CompatibilityContext asks for GLES (stable's ANGLE)
-    #[cfg_attr(target_os = "wasi", allow(unused_mut))]
+    #[cfg_attr(any(target_os = "wasi", target_os = "cafe"), allow(unused_mut))]
     let mut win = match Window::new("osu!", w, h, fullscreen, cfg.bool("CompatibilityContext", false), builtin) { Ok(w) => w, Err(e) => fatal(&format!("can't open the game window: {e}")) };
     // Threading mode (as in lazer). Multi-threaded: this thread keeps the window's events (input), the game runs on the update
     // thread and GL on the draw thread. Single-threaded: all of it here.
-    #[cfg(not(target_os = "wasi"))]
+    #[cfg(not(any(target_os = "wasi", target_os = "cafe")))]
     let threaded = multi_threaded(&cfg);
     // the game, from its start-up to its exit
     let run = move |mut win: Window| {
@@ -1964,7 +1973,7 @@ fn main() {
         }
     }
     };
-    #[cfg(not(target_os = "wasi"))]
+    #[cfg(not(any(target_os = "wasi", target_os = "cafe")))]
     if threaded {
         win.start_draw_thread();
         // (the stack: the game's screens nest deeply, and were written for the main thread's)
@@ -1991,6 +2000,9 @@ fn fatal(msg: &str) -> ! {
         // MB_ICONERROR
         unsafe { MessageBoxW(std::ptr::null_mut(), wide(msg).as_ptr(), wide("osmium!").as_ptr(), 0x10) };
     }
+    #[cfg(target_os = "cafe")]
+    osm_render::cafe::exit(1);
+    #[allow(unreachable_code)]
     std::process::exit(1)
 }
 
@@ -2005,6 +2017,8 @@ const UI_SOUNDS: &[&str] = &["welcome", "seeya", "menuhit", "menuclick", "menuba
 /// No install given: the per-user data folder (Linux `$XDG_DATA_HOME/osmium` or `~/.local/share/osmium`, Windows `%LOCALAPPDATA%\osmium` (stable: `%LOCALAPPDATA%\osu!`),
 /// macOS `~/Library/Application Support/osmium`) with the folders stable makes at start-up (`Data`, `Data/r`, `Data/a`) and the ones its install ships.
 fn default_dir() -> std::io::Result<PathBuf> {
+    // the Wii U: the app's folder on the SD card
+    if cfg!(target_os = "cafe") { return Ok(osm_assets::local::app_dir()) }
     let env = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let home = || env("HOME").map(|h| h.join(if cfg!(target_os = "macos") { "Library/Application Support" } else { ".local/share" }));
     let base = if cfg!(windows) { env("LOCALAPPDATA") } else if cfg!(target_os = "macos") { home() } else { env("XDG_DATA_HOME").or_else(home) };
@@ -2042,7 +2056,7 @@ fn copy_to_default() -> std::io::Result<Option<PathBuf>> {
 /// itself ends once that process has started, closing its window.
 fn crash_window_on_panic() {
     let print = std::panic::take_hook();
-    #[cfg(target_os = "wasi")]
+    #[cfg(any(target_os = "wasi", target_os = "cafe"))]
     let game_thread = std::thread::current().id();
     std::panic::set_hook(Box::new(move |info| {
         print(info);
@@ -2063,7 +2077,15 @@ fn crash_window_on_panic() {
             if std::thread::current().id() == game_thread { osm_render::crash::run_screen() }
             return;
         }
-        #[cfg(not(target_os = "wasi"))]
+        // the Wii U: the same, but a panic aborts once this hook returns, so another thread waits here while the game's thread shows it
+        #[cfg(target_os = "cafe")]
+        {
+            let error = format!("thread '{}' panicked{at}:\n{msg}", std::thread::current().name().unwrap_or("<unnamed>"));
+            osm_render::crash::set_screen(Box::new(move || show_crash(report, &error)));
+            if std::thread::current().id() == game_thread { osm_render::crash::run_screen() }
+            loop { std::thread::sleep(Duration::from_secs(1)) }
+        }
+        #[cfg(not(any(target_os = "wasi", target_os = "cafe")))]
         {
         let error = format!("thread '{}' panicked{at}:\n{msg}\nstack backtrace:\n{}", std::thread::current().name().unwrap_or("<unnamed>"), std::backtrace::Backtrace::force_capture());
         let file = std::env::temp_dir().join(format!("osmium-crash-{}.txt", std::process::id()));
@@ -2098,13 +2120,17 @@ fn show_crash(report: &str, error: &str) -> ! {
     match osm_render::crash::show(error, picture, &builtin, || open_url(report)) {
         Ok(osm_render::crash::Choice::Restart) => {
             // already where it runs from (it copied itself there at the first start)
-            #[cfg(not(target_os = "wasi"))]
+            // shortcut: the Wii U can't start itself again; it goes back to the menu
+            #[cfg(not(any(target_os = "wasi", target_os = "cafe")))]
             if let Err(e) = std::process::Command::new(std::env::current_exe().unwrap_or_default()).arg("--no-copy").spawn() { eprintln!("osmium: couldn't restart ({e})") }
         }
         Ok(osm_render::crash::Choice::Close) => {}
         // the game is gone already: the error is all that's left to show
         Err(e) => fatal(&format!("can't open the crash window ({e}):\n{error}")),
     }
+    #[cfg(target_os = "cafe")]
+    osm_render::cafe::exit(0);
+    #[allow(unreachable_code)]
     std::process::exit(0)
 }
 
@@ -3963,7 +3989,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         }
     }
     if replay.is_none() && mods & osm_render::modselect::AUTO == 0 && std::env::var_os("OSM_PLAY_AUTO").is_none() { PLAY_SEED.store(ctx.t0.elapsed().as_millis() as i32, Relaxed) }
-    let relative_speed = Arc::new(std::sync::atomic::AtomicU64::new(osm_beatmap::mania::relative_speed(&bm, mods, speed, bpm_scale).to_bits()));
+    let relative_speed = Arc::new(osm_audio::AtomicU64::new(osm_beatmap::mania::relative_speed(&bm, mods, speed, bpm_scale).to_bits()));
     let mania_opts = stage_cfg.as_ref().map(|c| osm_beatmap::judge::ManiaOpts { relative_speed: f64::from_bits(relative_speed.load(Relaxed)), hit_position: c.hit_position,
         split: c.split(mods), special: c.special, seed: PLAY_SEED.load(Relaxed) });
     // the map's own visual settings (stable keeps them in osu!.db) once they were changed for it, else the options'
@@ -4081,7 +4107,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         .map_or((None, (0, 0)), |(p, o)| (Some(p), if o == (1, 1) { (0, 0) } else { o }));
     let (no_fun, breaks) = (ctx.opts.borrow().cfg.bool("IHateHavingFun", false), bm.breaks.clone());
     // the dim level (f64 bits), changed live by the Visual Settings slider
-    let dim = Arc::new(std::sync::atomic::AtomicU64::new(vs.dim.to_bits()));
+    let dim = Arc::new(osm_audio::AtomicU64::new(vs.dim.to_bits()));
     let dim_r = dim.clone();
     // the map's title-font string from osu!.db (set by the score server; empty offline, then nothing shows);
     // not in taiko, nor on the "osu! tutorial" map
@@ -4098,7 +4124,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let load_done = Arc::new(AtomicBool::new(false));
     let load_done_r = load_done.clone();
     // game-clock ms of the load completion (f64 bits, NaN until then): the mod icons start from it
-    let load_time = Arc::new(std::sync::atomic::AtomicU64::new(f64::NAN.to_bits()));
+    let load_time = Arc::new(osm_audio::AtomicU64::new(f64::NAN.to_bits()));
     let load_time_r = load_time.clone();
     let sb_skin = osm_render::storyboard::SkinSprites { skin_dir: ctx.skin_dir.borrow().clone(), builtin: ctx.builtin, game_dir: ctx.inst.to_path_buf(), beatmap_skin_off: vs.skin_off };
     let (sb_r, bm_r, folder_r, skin_dir_r, border) = (sb.clone(), bm.clone(), folder.clone(), Some(sb_skin), ctx.skin().find("masking-border"));
