@@ -56,7 +56,7 @@ pub struct Window { gpu: Gpu, st: State,
     game: Option<((usize, usize), (i32, i32))>,
     /// glFinish after each present (ForceFrameFlush)
     pub force_flush: bool,
-    /// ms the last `present` spent submitting the draw list, and swapping (not measured here)
+    /// ms the last `present` spent submitting the draw list, and swapping (waiting for the TV's flip)
     pub prof: (f64, f64),
     /// the crash window's size: kept centred
     dialog: Option<(usize, usize)>,
@@ -247,9 +247,12 @@ impl Window {
     pub fn present(&mut self, cv: Canvas) {
         let cv = &cv;
         let (win, (size, at)) = (self.window_size(), self.frame_rect(cv));
+        let t = Instant::now();
         self.gpu.draw_in(cv, win, at, size);
         self.gpu.unbind();
+        let t1 = Instant::now();
         self.swap();
+        self.prof = ((t1 - t).as_secs_f64() * 1000.0, t1.elapsed().as_secs_f64() * 1000.0);
     }
 
     fn swap(&mut self) {

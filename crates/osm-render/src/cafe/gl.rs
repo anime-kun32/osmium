@@ -60,6 +60,17 @@ handles!(Program, Shader, Texture, Buffer, Framebuffer, Renderbuffer, UniformLoc
 pub enum PixelUnpackData<'a> { BufferOffset(u32), Slice(Option<&'a [u8]>) }
 pub enum PixelPackData<'a> { BufferOffset(u32), Slice(Option<&'a mut [u8]>) }
 
+/// GL object ids are small sequential numbers: one multiply spreads them (std's SipHash costs a lot per lookup on the console's CPU,
+/// and a draw does several).
+#[derive(Default)]
+struct IdHash(u64);
+impl std::hash::Hasher for IdHash {
+    fn finish(&self) -> u64 { self.0 }
+    fn write(&mut self, b: &[u8]) { for &x in b { self.0 = (self.0.rotate_left(8) ^ x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) } }
+    fn write_u32(&mut self, x: u32) { self.0 = (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) }
+}
+type Map<V> = HashMap<u32, V, std::hash::BuildHasherDefault<IdHash>>;
+
 /// GPU-visible memory (MEM2, from the default heap), freed on drop.
 struct Mem { ptr: *mut u8, layout: Layout }
 impl Mem {
@@ -73,7 +84,9 @@ impl Mem {
 impl Drop for Mem { fn drop(&mut self) { unsafe { std::alloc::dealloc(self.ptr, self.layout) } } }
 
 /// Per-frame memory for what draws read later (vertices, uniform blocks, texture rewrites), reset once the GPU has finished the frame.
-struct Arena { mem: Mem, used: usize }
+struct Arena { mem: Mem, used: usize,
+    /// bumped each time the arena starts over (copies made before are gone)
+    gen: u64 }
 const ARENA: usize = 48 << 20;
 
 fn invalidate(mode: InvalidateMode, p: *const u8, size: usize) { unsafe { gx2::mem::invalidate(mode, p as *mut c_void, size as u32) } }
@@ -100,11 +113,25 @@ struct Uniform { name: String, vs: Option<usize>, ps: Option<usize>, sampler: Op
 
 struct Linked {
     vs: *mut VertexShader, ps: *mut PixelShader, uniforms: Vec<Uniform>,
-    /// each stage's uniform block: its buffer location, size in bytes and current values (host order)
-    vs_block: Option<(u32, usize, Vec<u32>)>, ps_block: Option<(u32, usize, Vec<u32>)>,
-    /// fetch shaders by vertex layout (attribute sizes and offsets, stride)
-    fetch: HashMap<Vec<(u32, i32, i32)>, (FetchShader, Mem)>,
+    vs_block: Option<Block>, ps_block: Option<Block>,
+    /// the attribute locations the vertex shader reads (bit per location)
+    locs: u8,
+    /// fetch shaders by vertex layout (each location's size and offset)
+    fetch: Vec<(Layout8, FetchShader, Mem)>,
 }
+
+/// A vertex layout: each attribute location's component count and offset (None: not read).
+type Layout8 = [Option<(i32, i32)>; 8];
+
+/// A stage's uniform block: its buffer location, size in bytes and current values (little-endian, as GX2 reads them), and where
+/// those values were last copied for the GPU (the arena's generation and address): reused by later draws until a value changes.
+struct Block { loc: u32, size: usize, data: Vec<u32>, at: Option<(u64, usize)> }
+
+/// The GX2 state the last draw set (`State::draw` skips what is unchanged); `Default` = unknown, everything is set again. Forgotten
+/// wherever GX2 is set outside `draw` (the screens, surface copies, the foreground).
+#[derive(Default, PartialEq, Clone, Copy)]
+struct Sent { color: Option<(usize, u32, u32)>, depth: Option<usize>, viewport: Option<[i32; 4]>, scissor: Option<[u32; 4]>, blend: Option<([u32; 4], bool)>,
+    depth_test: Option<(bool, u32)>, fixed: bool, shaders: Option<(usize, usize, usize)> }
 
 #[derive(Default)]
 struct Prog { shaders: Vec<u32>, attribs: Vec<(String, u32)>, linked: Option<Linked>, log: String }
@@ -121,8 +148,8 @@ struct Screens { tv: (ColorBuffer, Mem), drc: (ColorBuffer, Mem),
 /// Everything the context tracks (GL objects, bindings, GX2's memory).
 pub struct State {
     next: u32,
-    textures: HashMap<u32, Tex>, buffers: HashMap<u32, Option<(usize, usize)>>, shaders: HashMap<u32, ShaderObj>,
-    programs: HashMap<u32, Prog>, fbs: HashMap<u32, Fb>, rbs: HashMap<u32, Rb>,
+    textures: Map<Tex>, buffers: Map<Option<(usize, usize)>>, shaders: Map<ShaderObj>,
+    programs: Map<Prog>, fbs: Map<Fb>, rbs: Map<Rb>,
     /// bound objects: texture per unit, buffer, framebuffer (0 = the window: `screen`), program, active unit
     units: [u32; 8], unit: usize, buffer: u32, fb: u32, program: u32, renderbuffer: u32,
     attribs: [Option<Attrib>; 8],
@@ -130,7 +157,7 @@ pub struct State {
     viewport: [i32; 4], scissor: [i32; 4], clear_color: [f32; 4], clear_depth: f32, unpack_align: i32,
     /// the window's framebuffer: a texture the size of the game
     screen: u32,
-    arena: Arena, retired: Vec<Mem>, frame: u64,
+    arena: Arena, retired: Vec<Mem>, frame: u64, sent: Sent,
     clear_prog: u32, blit_prog: u32,
     ctx: (*mut gx2::context::ContextState, Mem), _cmd: Mem, screens: Screens,
 }
@@ -229,11 +256,11 @@ impl Context {
         #[allow(deprecated)]
         gx2::registers::set_rasterizer_clip_control_half_z(1, 1, 0);
         let st = State {
-            next: 1, textures: HashMap::new(), buffers: HashMap::new(), shaders: HashMap::new(), programs: HashMap::new(), fbs: HashMap::new(), rbs: HashMap::new(),
+            next: 1, textures: Map::default(), buffers: Map::default(), shaders: Map::default(), programs: Map::default(), fbs: Map::default(), rbs: Map::default(),
             units: [0; 8], unit: 0, buffer: 0, fb: 0, program: 0, renderbuffer: 0, attribs: [None; 8],
             blend: false, scissor_on: false, depth_test: false, depth_func: LEQUAL, blend_func: [ONE, ZERO, ONE, ZERO],
             viewport: [0, 0, w as i32, h as i32], scissor: [0, 0, w as i32, h as i32], clear_color: [0.0; 4], clear_depth: 1.0, unpack_align: 4,
-            screen: 0, arena: Arena { mem: Mem::new(ARENA, 0x100), used: 0 }, retired: vec![], frame: 1,
+            screen: 0, arena: Arena { mem: Mem::new(ARENA, 0x100), used: 0, gen: 0 }, retired: vec![], frame: 1, sent: Sent::default(),
             clear_prog: 0, blit_prog: 0, ctx: (ctx, ctx_mem), _cmd: cmd, screens,
         };
         let cell: &'static RefCell<State> = Box::leak(Box::new(RefCell::new(st)));
@@ -267,6 +294,7 @@ impl Context {
     /// The scan buffers back in foreground memory (at start, and when the game gets the foreground back).
     pub(crate) fn acquire_foreground(&self) {
         let mut s = self.0.borrow_mut();
+        s.sent = Sent::default();
         let sc = &mut s.screens;
         if sc.scan.is_some() { return }
         unsafe {
@@ -344,6 +372,8 @@ impl Context {
     /// The window's framebuffer drawn into a screen's colour buffer, its bottom-first rows turned top-first.
     unsafe fn flip_to_screen(&self, tv: bool) {
         let mut s = self.0.borrow_mut();
+        // `present` sets the screens' targets itself between flips
+        s.sent = Sent::default();
         let screen = s.screen;
         let cb = if tv { s.screens.tv.0 } else { s.screens.drc.0 };
         let (w, h) = (cb.surface.width as i32, cb.surface.height as i32);
@@ -372,6 +402,22 @@ pub(crate) fn release_foreground() {
     if made != 0 { Context(unsafe { &*(made as *const RefCell<State>) }).release_foreground() }
 }
 
+/// A copy of `data` in this frame's arena, flushed to the GPU (`mode`); waits for the GPU and starts over when the arena is full.
+fn arena_copy(arena: &mut Arena, retired: &mut Vec<Mem>, data: &[u8], align: usize, mode: InvalidateMode) -> (usize, usize) {
+    let mut start = arena.used.next_multiple_of(align);
+    if start + data.len() > ARENA {
+        unsafe { gx2::state::flush(); gx2::event::draw_done(); }
+        retired.clear();
+        (arena.used, start) = (0, 0);
+        arena.gen += 1;
+    }
+    let p = unsafe { arena.mem.ptr.add(start) };
+    unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len()) };
+    invalidate(mode, p, data.len());
+    arena.used = start + data.len();
+    (p as usize, data.len())
+}
+
 fn bytes(v: &[f32]) -> &[u8] { unsafe { std::slice::from_raw_parts(v.as_ptr().cast(), v.len() * 4) } }
 
 /// Where a draw goes: the bound framebuffer, or one of the screens' colour buffers (`present`).
@@ -381,25 +427,14 @@ impl State {
     fn id(&mut self) -> u32 { self.next += 1; self.next - 1 }
 
     /// A copy of `data` in this frame's arena, flushed to the GPU (`mode`); waits for the GPU and starts over when the arena is full.
-    fn arena_copy(&mut self, data: &[u8], align: usize, mode: InvalidateMode) -> (usize, usize) {
-        let start = self.arena.used.next_multiple_of(align);
-        if start + data.len() > ARENA {
-            unsafe { gx2::state::flush(); gx2::event::draw_done(); }
-            self.retired.clear();
-            self.arena.used = 0;
-            return self.arena_copy(data, align, mode);
-        }
-        let p = unsafe { self.arena.mem.ptr.add(start) };
-        unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len()) };
-        invalidate(mode, p, data.len());
-        self.arena.used = start + data.len();
-        (p as usize, data.len())
-    }
+    fn arena_copy(&mut self, data: &[u8], align: usize, mode: InvalidateMode) -> (usize, usize) { arena_copy(&mut self.arena, &mut self.retired, data, align, mode) }
 
     fn end_frame(&mut self) {
         self.retired.clear();
         self.arena.used = 0;
+        self.arena.gen += 1;
         self.frame += 1;
+        self.sent = Sent::default();
     }
 
     /// The colour target of the bound framebuffer: its texture id.
@@ -433,9 +468,7 @@ impl State {
 
     /// Record a draw of `count` vertices from `first` with the current state (vertices: the bound buffer's, or `verts`).
     unsafe fn draw(&mut self, _mode: u32, first: i32, count: i32, verts: Option<(usize, usize)>, target: Target) {
-        let Some(prog) = self.programs.get(&self.program) else { return };
-        let Some(l) = prog.linked.as_ref() else { return };
-        let (vs, ps) = (l.vs, l.ps);
+        if self.programs.get(&self.program).and_then(|p| p.linked.as_ref()).is_none() { return }
         // the colour target
         let (cb, depth) = match target {
             Target::Screen(cb) => (cb, None),
@@ -450,64 +483,96 @@ impl State {
             }
         };
         let (tw, th) = (cb.surface.width as i32, cb.surface.height as i32);
-        gx2::surface::set_color_buffer(&cb, RenderTarget::TARGET_0);
-        if let Some(db) = &depth { gx2::surface::set_depth_buffer(db) }
-        let [vx, vy, vw, vh] = self.viewport;
-        gx2::registers::set_viewport(vx as f32, vy as f32, vw as f32, vh as f32, 0.0, 1.0);
         let [sx, sy, sw, sh] = if self.scissor_on { self.scissor } else { [0, 0, tw, th] };
         let (x0, y0) = (sx.clamp(0, tw), sy.clamp(0, th));
         let (x1, y1) = ((sx + sw).clamp(x0, tw), (sy + sh).clamp(y0, th));
         if x1 == x0 || y1 == y0 { return }
-        gx2::registers::set_scissor(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32);
-        let f = |g: u32| match g { ZERO => BlendMode::ZERO, ONE => BlendMode::ONE, SRC_ALPHA => BlendMode::SRC_ALPHA, ONE_MINUS_SRC_ALPHA => BlendMode::INV_SRC_ALPHA, _ => BlendMode::ONE };
-        let [a, b, c, d] = self.blend_func;
-        gx2::registers::set_blend_control(RenderTarget::TARGET_0, f(a), f(b), BlendCombineMode::ADD, 1, f(c), f(d), BlendCombineMode::ADD);
-        gx2::registers::set_color_control(LogicOp::COPY, self.blend as u8, 0, 1);
+        // GX2 keeps what was set: only changes are sent (each set is command-buffer writes, and draws come by the hundred)
+        let sent = &mut self.sent;
+        let color = Some((cb.surface.image as usize, cb.surface.width, cb.surface.height));
+        if sent.color != color { gx2::surface::set_color_buffer(&cb, RenderTarget::TARGET_0); sent.color = color }
+        if let Some(db) = &depth {
+            let d = Some(db.surface.image as usize);
+            if sent.depth != d { gx2::surface::set_depth_buffer(db); sent.depth = d }
+        }
+        if sent.viewport != Some(self.viewport) {
+            let [vx, vy, vw, vh] = self.viewport;
+            gx2::registers::set_viewport(vx as f32, vy as f32, vw as f32, vh as f32, 0.0, 1.0);
+            sent.viewport = Some(self.viewport);
+        }
+        let scissor = [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32];
+        if sent.scissor != Some(scissor) { gx2::registers::set_scissor(scissor[0], scissor[1], scissor[2], scissor[3]); sent.scissor = Some(scissor) }
+        if sent.blend != Some((self.blend_func, self.blend)) {
+            let f = |g: u32| match g { ZERO => BlendMode::ZERO, ONE => BlendMode::ONE, SRC_ALPHA => BlendMode::SRC_ALPHA, ONE_MINUS_SRC_ALPHA => BlendMode::INV_SRC_ALPHA, _ => BlendMode::ONE };
+            let [a, b, c, d] = self.blend_func;
+            gx2::registers::set_blend_control(RenderTarget::TARGET_0, f(a), f(b), BlendCombineMode::ADD, 1, f(c), f(d), BlendCombineMode::ADD);
+            gx2::registers::set_color_control(LogicOp::COPY, self.blend as u8, 0, 1);
+            sent.blend = Some((self.blend_func, self.blend));
+        }
         let depth_on = self.depth_test && depth.is_some();
-        let func = match self.depth_func { LEQUAL => CompareFunction::LEQUAL, ALWAYS => CompareFunction::ALWAYS, _ => CompareFunction::LEQUAL };
-        gx2::registers::set_depth_only_control(depth_on as i32, depth_on as i32, func);
-        gx2::registers::set_cull_only_control(FrontFace::CCW, 0, 0);
-        gx2::shader::set_shader_mode_ex(ShaderMode::UNIFORM_BLOCK, 48, 64, 0, 0, 200, 192);
-        // the vertex layout's fetch shader
-        let key: Vec<(u32, i32, i32)> = (0..8u32).filter_map(|i| self.attribs[i as usize].map(|a| (i, a.size, a.offset))).filter(|&(i, ..)| {
-            (0..(*vs).attrib_var_count as usize).any(|k| (*(*vs).attrib_vars.add(k)).location == i)
-        }).collect();
+        if sent.depth_test != Some((depth_on, self.depth_func)) {
+            let func = match self.depth_func { LEQUAL => CompareFunction::LEQUAL, ALWAYS => CompareFunction::ALWAYS, _ => CompareFunction::LEQUAL };
+            gx2::registers::set_depth_only_control(depth_on as i32, depth_on as i32, func);
+            sent.depth_test = Some((depth_on, self.depth_func));
+        }
+        if !sent.fixed {
+            gx2::registers::set_cull_only_control(FrontFace::CCW, 0, 0);
+            gx2::shader::set_shader_mode_ex(ShaderMode::UNIFORM_BLOCK, 48, 64, 0, 0, 200, 192);
+            sent.fixed = true;
+        }
         let stride = self.attribs.iter().flatten().next().map_or(0, |a| a.stride);
         let src = verts.or_else(|| self.attribs.iter().flatten().next().and_then(|a| self.buffers.get(&a.buffer).copied().flatten()));
         let Some((vptr, vlen)) = src else { return };
-        let prog = self.programs.get_mut(&self.program).unwrap();
-        let l = prog.linked.as_mut().unwrap();
-        let fetch = l.fetch.entry(key.clone()).or_insert_with(|| {
-            let streams: Vec<AttribStream> = key.iter().map(|&(loc, size, off)| {
-                let (format, mask) = match size {
-                    1 => (AttribFormat(AttribFormat::FLAG_SCALED.0 | AttribFormat::TYPE_32_FLOAT.0), ComponentSelection::new(Component::X, Component::Zero, Component::Zero, Component::One)),
-                    2 => (AttribFormat::FORMAT_FLOAT_32_32, ComponentSelection::new(Component::X, Component::Y, Component::Zero, Component::One)),
-                    3 => (AttribFormat::FORMAT_FLOAT_32_32_32, ComponentSelection::new(Component::X, Component::Y, Component::Z, Component::One)),
-                    _ => (AttribFormat::FORMAT_FLOAT_32_32_32_32, ComponentSelection::new(Component::X, Component::Y, Component::Z, Component::W)),
-                };
-                AttribStream { location: loc, buffer: 0, offset: off as u32, format, mask, endian_swap: EndianSwapMode::DEFAULT, ..Default::default() }
-            }).collect();
-            let size = gx2::shader::calc_fetch_shader_size_ex(streams.len() as u32, FetchShaderType::NONE, TessellationMode::Discrete);
-            let mem = Mem::new(size as usize, 0x100);
-            let mut fs: FetchShader = std::mem::zeroed();
-            gx2::shader::init_fetch_shader_ex(&mut fs, mem.ptr.cast(), streams.len() as u32, streams.as_ptr(), FetchShaderType::NONE, TessellationMode::Discrete);
-            invalidate(InvalidateMode::CPU_SHADER, mem.ptr, size as usize);
-            (fs, mem)
-        });
-        gx2::shader::set_fetch_shader(&fetch.0);
-        gx2::shader::set_vertex_shader(vs);
-        gx2::shader::set_pixel_shader(ps);
-        gx2::draw::set_attrib_buffer(0, vlen as u32, stride as u32, vptr as *const c_void);
-        // uniform blocks: GX2 reads them little-endian
-        let blocks: Vec<(bool, u32, Vec<u32>)> = [(true, &l.vs_block), (false, &l.ps_block)].into_iter()
-            .filter_map(|(v, b)| b.as_ref().map(|(loc, size, d)| (v, *loc, d.iter().take(size / 4).map(|w| w.swap_bytes()).collect()))).collect();
-        let samplers: Vec<(u32, u32)> = l.uniforms.iter().filter_map(|u| Some((u.sampler?, u.unit))).collect();
-        for (vertex, loc, words) in blocks {
-            let b: &[u8] = std::slice::from_raw_parts(words.as_ptr().cast(), words.len() * 4);
-            let (p, n) = self.arena_copy(b, 0x100, modes(InvalidateMode::CPU, InvalidateMode::UNIFORM_BLOCK));
-            if vertex { gx2::shader::set_vertex_uniform_block(loc, n as u32, p as *const c_void) } else { gx2::shader::set_pixel_uniform_block(loc, n as u32, p as *const c_void) }
+        let Some(l) = self.programs.get_mut(&self.program).and_then(|p| p.linked.as_mut()) else { return };
+        // the vertex layout's fetch shader
+        let key: Layout8 = std::array::from_fn(|i| self.attribs[i].filter(|_| l.locs & 1 << i != 0).map(|a| (a.size, a.offset)));
+        let fetch = match l.fetch.iter().position(|f| f.0 == key) {
+            Some(i) => &l.fetch[i].1,
+            None => {
+                let streams: Vec<AttribStream> = key.iter().enumerate().filter_map(|(loc, a)| a.map(|(size, off)| (loc as u32, size, off))).map(|(loc, size, off)| {
+                    let (format, mask) = match size {
+                        1 => (AttribFormat(AttribFormat::FLAG_SCALED.0 | AttribFormat::TYPE_32_FLOAT.0), ComponentSelection::new(Component::X, Component::Zero, Component::Zero, Component::One)),
+                        2 => (AttribFormat::FORMAT_FLOAT_32_32, ComponentSelection::new(Component::X, Component::Y, Component::Zero, Component::One)),
+                        3 => (AttribFormat::FORMAT_FLOAT_32_32_32, ComponentSelection::new(Component::X, Component::Y, Component::Z, Component::One)),
+                        _ => (AttribFormat::FORMAT_FLOAT_32_32_32_32, ComponentSelection::new(Component::X, Component::Y, Component::Z, Component::W)),
+                    };
+                    AttribStream { location: loc, buffer: 0, offset: off as u32, format, mask, endian_swap: EndianSwapMode::DEFAULT, ..Default::default() }
+                }).collect();
+                let size = gx2::shader::calc_fetch_shader_size_ex(streams.len() as u32, FetchShaderType::NONE, TessellationMode::Discrete);
+                let mem = Mem::new(size as usize, 0x100);
+                let mut fs: FetchShader = std::mem::zeroed();
+                gx2::shader::init_fetch_shader_ex(&mut fs, mem.ptr.cast(), streams.len() as u32, streams.as_ptr(), FetchShaderType::NONE, TessellationMode::Discrete);
+                invalidate(InvalidateMode::CPU_SHADER, mem.ptr, size as usize);
+                l.fetch.push((key, fs, mem));
+                &l.fetch.last().unwrap().1
+            }
+        };
+        let shaders = Some((l.vs as usize, l.ps as usize, fetch as *const FetchShader as usize));
+        if sent.shaders != shaders {
+            gx2::shader::set_fetch_shader(fetch);
+            gx2::shader::set_vertex_shader(l.vs);
+            gx2::shader::set_pixel_shader(l.ps);
+            sent.shaders = shaders;
         }
-        for (slot, unit) in samplers {
+        gx2::draw::set_attrib_buffer(0, vlen as u32, stride as u32, vptr as *const c_void);
+        // uniform blocks: copied for the GPU when a value changed since their last copy (or that copy's arena started over)
+        for (vertex, block) in [(true, &mut l.vs_block), (false, &mut l.ps_block)] {
+            let Some(b) = block else { continue };
+            let p = match b.at {
+                Some((gen, p)) if gen == self.arena.gen => p,
+                _ => {
+                    let bytes = std::slice::from_raw_parts(b.data.as_ptr().cast::<u8>(), b.size);
+                    let (p, _) = arena_copy(&mut self.arena, &mut self.retired, bytes, 0x100, modes(InvalidateMode::CPU, InvalidateMode::UNIFORM_BLOCK));
+                    b.at = Some((self.arena.gen, p));
+                    p
+                }
+            };
+            if vertex { gx2::shader::set_vertex_uniform_block(b.loc, b.size as u32, p as *const c_void) } else { gx2::shader::set_pixel_uniform_block(b.loc, b.size as u32, p as *const c_void) }
+        }
+        let mut samplers = [(0u32, 0u32); 8];
+        let mut n = 0;
+        for u in &l.uniforms { if let (Some(slot), true) = (u.sampler, n < 8) { samplers[n] = (slot, u.unit); n += 1 } }
+        for &(slot, unit) in &samplers[..n] {
             let id = self.units[unit as usize % 8];
             self.settle(id);
             let frame = self.frame;
@@ -591,14 +656,15 @@ unsafe fn linked(vs: *mut VertexShader, ps: *mut PixelShader) -> Linked {
     // (a mat4 is 64 bytes); the block's size covers the last of them
     let block = |vars: &[gx2::shader::UniformVar]| (!vars.is_empty()).then(|| {
         let size = vars.iter().map(|v| v.offset as usize + if v.kind.0 == MAT4 { 64 } else { 16 }).max().unwrap_or(0).next_multiple_of(256);
-        (LOOSE_UNIFORMS, size, vec![0u32; size / 4])
+        Block { loc: LOOSE_UNIFORMS, size, data: vec![0u32; size / 4], at: None }
     });
     let vs_vars = std::slice::from_raw_parts((*vs).uniform_vars, (*vs).uniform_var_count as usize);
     let ps_vars = std::slice::from_raw_parts((*ps).uniform_vars, (*ps).uniform_var_count as usize);
     for v in vs_vars { entry(&mut uniforms, name(v.name)).vs = Some(v.offset as usize / 4) }
     for v in ps_vars { entry(&mut uniforms, name(v.name)).ps = Some(v.offset as usize / 4) }
     for k in 0..(*ps).sampler_var_count as usize { let v = &*(*ps).sampler_vars.add(k); entry(&mut uniforms, name(v.name)).sampler = Some(v.location) }
-    Linked { vs, ps, vs_block: block(vs_vars), ps_block: block(ps_vars), uniforms, fetch: HashMap::new() }
+    let locs = (0..(*vs).attrib_var_count as usize).map(|k| (*(*vs).attrib_vars.add(k)).location).filter(|&l| l < 8).fold(0u8, |m, l| m | 1 << l);
+    Linked { vs, ps, vs_block: block(vs_vars), ps_block: block(ps_vars), locs, uniforms, fetch: vec![] }
 }
 
 /// `v` into the uniform `name`'s place in each stage's block (offsets in 32-bit words).
@@ -610,8 +676,12 @@ fn set_uniform(l: &mut Linked, name: &str, v: &[f32]) {
 
 fn put(l: &mut Linked, vo: Option<usize>, po: Option<usize>, v: &[f32]) {
     for (off, block) in [(vo, &mut l.vs_block), (po, &mut l.ps_block)] {
-        let (Some(o), Some((_, _, data))) = (off, block.as_mut()) else { continue };
-        for (i, x) in v.iter().enumerate() { if let Some(w) = data.get_mut(o + i) { *w = x.to_bits() } }
+        let (Some(o), Some(b)) = (off, block.as_mut()) else { continue };
+        for (i, x) in v.iter().enumerate() {
+            // GX2 reads uniform blocks little-endian
+            let le = x.to_bits().swap_bytes();
+            if let Some(w) = b.data.get_mut(o + i) { if *w != le { *w = le; b.at = None } }
+        }
     }
 }
 
@@ -729,6 +799,7 @@ pub trait HasContext {
         let at = gx2::surface::Point { x: xoff, y: yoff };
         gx2::surface::copy_ex(&from, 0, 0, &mut to, 0, 0, 1, &rect, &at);
         gx2::context::set_context_state(s.ctx.0);
+        s.sent = Sent::default();
         let frame = s.frame;
         for id in [src, dst] { if let Some(t) = s.textures.get_mut(&id) { t.used = frame } }
         if let Some(t) = s.textures.get_mut(&dst) { t.gpu_written = true }

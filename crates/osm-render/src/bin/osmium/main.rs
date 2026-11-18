@@ -1680,9 +1680,15 @@ impl Ctx<'_> {
             None => win.present(cv),
         }
         // OSM_FRAME_STATS=1: every 2 s, the average frame time split into the screen's own work (and the limiter's sleep), the overlays
-        // added here, the GL submit and the swap
+        // added here, the GL submit and the swap. The Wii U has no environment: a `frame-stats.txt` in its app folder turns them on, and
+        // they are added to that file.
         static STATS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *STATS.get_or_init(|| std::env::var_os("OSM_FRAME_STATS").is_some()) {
+        let stats_file = || osm_assets::local::app_dir().join("frame-stats.txt");
+        let say = |line: String| if cfg!(target_os = "cafe") {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(stats_file()) { let _ = writeln!(f, "{line}"); }
+        } else { eprintln!("{line}") };
+        if *STATS.get_or_init(|| std::env::var_os("OSM_FRAME_STATS").is_some() || cfg!(target_os = "cafe") && stats_file().is_file()) {
             // frames, window start, last frame's end, then sums: screen, overlays, GL submit, swap, draw commands
             thread_local! { static SUMS: std::cell::Cell<[f64; 8]> = const { std::cell::Cell::new([0.0; 8]) } }
             let end = self.t0.elapsed().as_secs_f64() * 1000.0;
@@ -1697,9 +1703,9 @@ impl Ctx<'_> {
                 #[cfg(target_os = "linux")]
                 if let Some(s) = win.presented().filter(|s| s.frames > 0) {
                     let per_s = 1000.0 / (end - p[1]);
-                    eprintln!("  shown {:.0} of {:.0} frames/s | swap → screen {:.2} ms avg, {:.2} worst | at a vblank {:.0}/s, scanned out directly {:.0}/s", s.frames as f64 * per_s, (s.frames + s.dropped) as f64 * per_s, s.delay / s.frames as f64, s.worst, s.vsync as f64 * per_s, s.direct as f64 * per_s);
+                    say(format!("  shown {:.0} of {:.0} frames/s | swap → screen {:.2} ms avg, {:.2} worst | at a vblank {:.0}/s, scanned out directly {:.0}/s", s.frames as f64 * per_s, (s.frames + s.dropped) as f64 * per_s, s.delay / s.frames as f64, s.worst, s.vsync as f64 * per_s, s.direct as f64 * per_s));
                 }
-                eprintln!("{:?} {:.3} ms/frame ({:.0} fps) | screen {:.3} overlays {:.3} gl {:.3} swap {:.3} | {:.0} cmds", self.screen.get(), (end - p[1]) / n, n * 1000.0 / (end - p[1]), p[3] / n, p[4] / n, p[5] / n, p[6] / n, p[7] / n);
+                say(format!("{:?} {:.3} ms/frame ({:.0} fps) | screen {:.3} overlays {:.3} gl {:.3} swap {:.3} | {:.0} cmds", self.screen.get(), (end - p[1]) / n, n * 1000.0 / (end - p[1]), p[3] / n, p[4] / n, p[5] / n, p[6] / n, p[7] / n));
                 p = [0.0, end, end, 0.0, 0.0, 0.0, 0.0, 0.0];
             }
             SUMS.set(p);
