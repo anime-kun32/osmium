@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The Wii U build: target/osmium-wiiu/osmium.rpx and osmium.wuhb. Needs RUSTC = the compiler `toolchain.sh` makes, and cargo-wiiu
+# The Wii U build: target/wiiu/osmium.rpx and osmium.wuhb. Needs RUSTC = the compiler `toolchain.sh` makes, and cargo-wiiu
 # (`cargo install cargo-wiiu`).
 #
 # On the SD card (Aroma):
@@ -14,8 +14,8 @@ cd "$(dirname "$0")/.."
 export RUSTC
 target=$(realpath -m "${CARGO_TARGET_DIR:-target}")
 cargo osmium-wiiu
-mkdir -p "$target/osmium-wiiu"
-cargo-wiiu wiiu rpx "$target/powerpc-nintendo-cafe/wiiu/osmium.elf" "$target/osmium-wiiu/osmium.rpx"
+mkdir -p "$target/wiiu"
+cargo-wiiu wiiu rpx "$target/powerpc-nintendo-cafe/wiiu/osmium.elf" "$target/wiiu/osmium.rpx"
 # (from outside the workspace: cargo-wiiu reads the current directory's package, and a workspace root has none)
-(cd "$(mktemp -d)" && cargo-wiiu wiiu wuhb "$target/osmium-wiiu/osmium.rpx" "$target/osmium-wiiu/osmium.wuhb" --name "osmium!")
-ls -la "$target/osmium-wiiu"
+(cd "$(mktemp -d)" && cargo-wiiu wiiu wuhb "$target/wiiu/osmium.rpx" "$target/wiiu/osmium.wuhb" --name "osmium!")
+ls -la "$target/wiiu"
