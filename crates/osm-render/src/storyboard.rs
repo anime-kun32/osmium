@@ -16,10 +16,7 @@ use std::sync::Arc;
 pub fn find_ci(dir: &Path, rel: &str) -> Option<PathBuf> {
     let mut p = dir.to_path_buf();
     for part in rel.split('/').filter(|s| !s.is_empty() && *s != ".") {
-        let exact = p.join(part);
-        p = if exact.exists() { exact } else {
-            std::fs::read_dir(&p).ok()?.flatten().find(|e| e.file_name().to_str().is_some_and(|n| n.eq_ignore_ascii_case(part)))?.path()
-        };
+        p = if part == ".." { p.join(part) } else { osm_assets::find_ci_name(&p, part)? };
     }
     Some(p)
 }

@@ -688,7 +688,7 @@ impl Options {
         let table = osm_assets::loc::localised(&self.english, &self.inst, lang).unwrap_or_else(|| self.english.clone());
         let l = |k: &str| table.iter().find(|e| e.0 == k).map_or_else(|| k.to_string(), |e| e.1.clone());
         self.title = [l("Options_Options"), l("Options_HeaderBlurb"), l("SongSelection_TypeToBegin")];
-        let mut skins: Vec<String> = std::fs::read_dir(self.inst.join("Skins")).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().into_string().ok()).collect();
+        let mut skins: Vec<String> = std::fs::read_dir(self.inst.join("Skins")).into_iter().flatten().flatten().filter(|e| osm_assets::entry_is_dir(e)).filter_map(|e| e.file_name().into_string().ok()).collect();
         skins.sort_by_key(|s| s.to_lowercase());
         skins.insert(0, "Default".into());
         self.items = tree(&table, &self.cfg, skins, &self.login, self.offline);

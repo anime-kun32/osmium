@@ -30,6 +30,7 @@ pub enum Failure {
 /// Handles every loose file in the Songs folder; `importing` gets each file's name before it is imported. Returns the
 /// folders it created or filled (stable's changed-folder list), `None` when nothing was imported.
 pub fn songs(songs: &Path, out: &mut Vec<Failure>, importing: &mut dyn FnMut(&str)) -> Option<Vec<PathBuf>> {
+    let _forget = crate::ForgetListings;
     let (mut imported, mut changed) = (false, vec![]);
     let Ok(rd) = fs::read_dir(songs) else { return None };
     let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
@@ -120,7 +121,7 @@ fn sanitise(s: &str) -> String {
 /// Every `.osk` in Skins/ through the `.osk` handler (`osk`).
 pub fn skins(skins: &Path, out: &mut Vec<Failure>) -> bool {
     let Ok(rd) = fs::read_dir(skins) else { return false };
-    let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("osk"))).collect();
+    let mut files: Vec<PathBuf> = rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file() || t.is_symlink() && e.path().is_file())).map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("osk"))).collect();
     files.sort();
     for f in &files { if let Err(e) = osk(skins, f) { out.push(e) } }
     !files.is_empty()
@@ -129,6 +130,7 @@ pub fn skins(skins: &Path, out: &mut Vec<Failure>) -> bool {
 /// The `.osk` handler (type 10): move it into Skins/, extract to the temp folder, merge into Skins/<name>, delete the archive,
 /// then lift a nested folder up while the skin folder has no files (at most 5 times). Returns the skin's folder name.
 pub fn osk(skins: &Path, file: &Path) -> Result<String, Failure> {
+    let _forget = crate::ForgetListings;
     let file_name = file.file_name().unwrap().to_string_lossy().into_owned();
     let name = file.file_stem().unwrap().to_string_lossy().into_owned();
     let tmp = crate::temp_dir().join("osu!").join(&name);
@@ -156,6 +158,7 @@ pub fn osk(skins: &Path, file: &Path) -> Result<String, Failure> {
 /// The `.osz` / `.osz2` / `.zip` drop (types 1, 2, 4): moves the file into Songs/ for the next import; a name that would
 /// pass stable's 248-character budget is cut (keeping the extension), or refused when that leaves ≤ 4 (osz2: 5) characters.
 pub fn take_package(songs: &Path, file: &Path, osz2: bool) -> Result<(), Failure> {
+    let _forget = crate::ForgetListings;
     let name = file.file_name().unwrap().to_string_lossy().into_owned();
     let base = std::path::absolute(songs).unwrap_or(songs.to_path_buf()).to_string_lossy().encode_utf16().count();
     let len = name.encode_utf16().count();
@@ -179,9 +182,10 @@ pub enum Change { Root, Folder(PathBuf) }
 
 impl Watch {
     pub fn start(songs: PathBuf) -> Self {
-        // shortcut: the browser build has no file-system events (notify would poll the whole Songs tree through the page every 30 s and
-        // report the game's own imports as new files); nothing else writes its storage, a picked osu! folder changed outside isn't seen
-        if cfg!(target_os = "wasi") { return Self { songs, rx: Mutex::new(mpsc::channel().1), quiet: Default::default(), _w: None } }
+        // shortcut: the browser and Wii U builds have no file-system events (notify would poll the whole Songs tree every 30 s, a stat
+        // per file: through the page, or over the Wii U's SD card, which stalled the game; and it reports the game's own imports as new
+        // files); nothing else writes their storage while the game runs, a picked osu! folder changed outside isn't seen
+        if cfg!(any(target_os = "wasi", target_os = "cafe")) { return Self { songs, rx: Mutex::new(mpsc::channel().1), quiet: Default::default(), _w: None } }
         use notify::{event::ModifyKind, event::RenameMode, EventKind, Watcher};
         let (tx, rx) = mpsc::channel();
         let quiet: Arc<Mutex<Option<Instant>>> = Default::default();
@@ -203,8 +207,10 @@ impl Watch {
 
     /// The changes since the last call.
     pub fn poll(&self) -> Vec<Change> {
-        self.rx.lock().unwrap().try_iter().filter(|p| !p.to_string_lossy().contains("_tmp"))
-            .filter_map(|p| { let dir = if p.is_dir() { p } else { p.parent()?.to_path_buf() }; Some(if dir == self.songs { Change::Root } else { Change::Folder(dir) }) }).collect()
+        let changes: Vec<Change> = self.rx.lock().unwrap().try_iter().filter(|p| !p.to_string_lossy().contains("_tmp"))
+            .filter_map(|p| { let dir = if p.is_dir() { p } else { p.parent()?.to_path_buf() }; Some(if dir == self.songs { Change::Root } else { Change::Folder(dir) }) }).collect();
+        if !changes.is_empty() { crate::forget_listings() }
+        changes
     }
 
     /// Stop reporting (stable sets `EnableRaisingEvents = false` while it imports / processes).

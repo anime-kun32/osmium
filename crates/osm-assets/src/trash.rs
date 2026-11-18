@@ -5,6 +5,7 @@ use std::{io, path::Path};
 pub fn send(path: &Path) -> io::Result<()> {
     let path = std::path::absolute(path)?;
     if !path.exists() { return Err(io::ErrorKind::NotFound.into()) }
+    let _forget = crate::ForgetListings;
     imp::send(&path)
 }
 

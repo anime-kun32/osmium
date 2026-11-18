@@ -503,7 +503,7 @@ impl Ctx<'_> {
         if ml_open {
             let mi = osm_render::mania_layout::In { mouse, left: buttons & 3 != 0, key: win.first_xna_pressed() };
             for n in ml.update(now, &mi, win.get_size(), &mut o) { pitched(n, 1.0) }
-            if std::mem::take(&mut ml.skin_saved) { self.force_reskin.set(true) }
+            if std::mem::take(&mut ml.skin_saved) { osm_assets::forget_listings(); self.force_reskin.set(true) }
         }
         drop(ml);
         // the collections dialog: mouse and keyboard while it's open, typing into its focused box
@@ -1248,6 +1248,7 @@ impl Ctx<'_> {
     fn create_user_skin(&self) {
         if skin_dir(self.inst, &self.opts.borrow().cfg).is_some() { return }
         if std::fs::create_dir_all(self.inst.join("Skins").join("User")).is_err() { return }
+        osm_assets::forget_listings();
         let mut o = self.opts.borrow_mut();
         o.cfg.set("Skin", "User".into());
         o.refresh_skins();
@@ -2142,8 +2143,10 @@ fn relaunch(copy: &Path, args: &[String]) {
     eprintln!("osmium: couldn't start {} ({e}); running from here", copy.display());
 }
 
+/// The chosen skin's folder (matched case-insensitively, as on Windows). Asked every frame (`reskin`), so it comes from the remembered
+/// listing of `Skins`: a stat is an SD card round trip on the Wii U.
 fn skin_dir(inst: &Path, cfg: &options::Cfg) -> Option<PathBuf> {
-    cfg.str("Skin").filter(|n| *n != "Default" && !n.is_empty()).map(|n| inst.join("Skins").join(n)).filter(|d| d.is_dir())
+    osm_assets::find_ci_name(&inst.join("Skins"), cfg.str("Skin").filter(|n| *n != "Default" && !n.is_empty())?)
 }
 
 /// Where a screen goes after `Ctx::open_files` (stable's returned `OsuModes`): nowhere, song select (re-entered when open), the menu.

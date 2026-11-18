@@ -126,12 +126,27 @@ pub fn read_diff(inst: &Path, path: &Path, e: Option<&osm_db::BeatmapEntry>) -> 
     }).map(|mut d| { d.set_play_mode(0); d })
 }
 
+/// `<inst>/osu!.db`, parsed once while the file stays the same (size and modified time): the menu's track list and song select's
+/// scan both read it at launch, a whole read of a file that can be tens of MB, from an SD card on the Wii U.
+pub fn osu_db(inst: &Path) -> Option<std::sync::Arc<osm_db::OsuDb>> {
+    type Stamp = (PathBuf, u64, std::time::SystemTime);
+    static LAST: std::sync::Mutex<Option<(Stamp, Option<std::sync::Arc<osm_db::OsuDb>>)>> = std::sync::Mutex::new(None);
+    let path = inst.join("osu!.db");
+    // without a modified time a rewrite of the same size isn't seen: read every time then
+    let stamp = std::fs::metadata(&path).ok().and_then(|m| Some((path.clone(), m.len(), m.modified().ok()?)));
+    let mut last = LAST.lock().unwrap();
+    if let Some((_, db)) = last.as_ref().filter(|(s, _)| Some(s) == stamp.as_ref()) { return db.clone() }
+    let db = std::fs::read(&path).ok().and_then(|b| osm_db::parse_osu_db(&b).ok()).map(std::sync::Arc::new);
+    *last = stamp.map(|s| (s, db.clone()));
+    db
+}
+
 /// `scan` keeping the sets of `old` whose folders are not in `changed` (`None`: every folder is read again). `progress` gets each folder
 /// read, relative to Songs/ (stable's processing reports them to the import screen).
 pub fn rescan(inst: &Path, sort: &str, old: Vec<Vec<Diff>>, changed: Option<&[PathBuf]>, progress: &mut dyn FnMut(&str)) -> Vec<Vec<Diff>> {
-    let db = std::fs::read(inst.join("osu!.db")).ok().and_then(|b| osm_db::parse_osu_db(&b).ok());
+    let db = osu_db(inst);
     let entries: HashMap<(String, String), &osm_db::BeatmapEntry> = db.iter().flat_map(|d| &d.beatmaps).map(|e| ((e.folder.to_lowercase(), e.osu_file.to_lowercase()), e)).collect();
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(inst.join("Songs")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(inst.join("Songs")).into_iter().flatten().flatten().filter(|e| osm_assets::entry_is_dir(e)).map(|e| e.path()).collect();
     dirs.sort();
     let mut old: HashMap<PathBuf, Vec<Diff>> = old.into_iter().filter_map(|s| Some((s.first()?.path.parent()?.to_path_buf(), s))).collect();
     let mut sets: Vec<Vec<Diff>> = dirs.iter().filter_map(|d| {

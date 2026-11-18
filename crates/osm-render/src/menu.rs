@@ -54,20 +54,20 @@ pub fn sort_title(artist: &str, title: &str, file: &str) -> String {
 /// Stable's beatmap list: every difficulty in osu!.db order (those whose .osu still exists), then the .osu files the db doesn't know,
 /// each inserted where `List.BinarySearch` by file name puts it (the list isn't sorted, so this is the search's own spot).
 pub fn scan_maps(songs: &Path) -> Vec<SongEntry> {
-    let db = songs.parent().and_then(|i| std::fs::read(i.join("osu!.db")).ok()).and_then(|b| osm_db::parse_osu_db(&b).ok());
+    let db = songs.parent().and_then(crate::select::osu_db);
     let mut known = std::collections::HashSet::new();
     let mut v: Vec<SongEntry> = db.iter().flat_map(|d| &d.beatmaps).filter_map(|e| {
         let dir = songs.join(&e.folder);
-        let path = dir.join(&e.osu_file);
-        if !path.is_file() { return None }
+        // existence from the folder's remembered listing (each stat is an SD card round trip on the Wii U)
+        let path = osm_assets::find_ci_name(&dir, &e.osu_file)?;
         known.insert((e.folder.to_lowercase(), e.osu_file.to_lowercase()));
-        Some(SongEntry { sort_title: sort_title(&e.artist, &e.title, &e.osu_file), audio: dir.join(&e.audio_file).is_file(), path })
+        Some(SongEntry { sort_title: sort_title(&e.artist, &e.title, &e.osu_file), audio: osm_assets::find_ci_name(&dir, &e.audio_file).is_some(), path })
     }).collect();
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(songs).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(songs).into_iter().flatten().flatten().filter(|e| osm_assets::entry_is_dir(e)).map(|e| e.path()).collect();
     dirs.sort();
     for d in dirs {
         let folder = d.file_name().map_or(String::new(), |f| f.to_string_lossy().to_lowercase());
-        let mut files: Vec<PathBuf> = std::fs::read_dir(&d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "osu")).collect();
+        let mut files: Vec<PathBuf> = osm_assets::file_names(&d).into_iter().map(|n| d.join(n)).filter(|p| p.extension().is_some_and(|x| x == "osu")).collect();
         files.sort();
         for path in files {
             let file = path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned());
@@ -75,7 +75,7 @@ pub fn scan_maps(songs: &Path) -> Vec<SongEntry> {
             let Ok(bytes) = std::fs::read(&path) else { continue };
             let bm = osm_beatmap::parse(&osm_beatmap::decode(&bytes));
             let m = |k: &str| bm.metadata.get(k).cloned().unwrap_or_default();
-            let audio = bm.general.get("AudioFilename").is_some_and(|a| d.join(a.trim()).is_file());
+            let audio = bm.general.get("AudioFilename").is_some_and(|a| osm_assets::find_ci_name(&d, a.trim()).is_some());
             let at = binary_search_spot(&v, &file);
             v.insert(at, SongEntry { sort_title: sort_title(&m("Artist"), &m("Title"), &file), audio, path });
         }

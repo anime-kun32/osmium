@@ -83,7 +83,7 @@ pub mod import;
 pub mod osz2;
 pub mod skin;
 pub mod trash;
-use std::{collections::HashMap, fs, io, path::{Path, PathBuf}};
+use std::{collections::HashMap, fs, io, path::{Path, PathBuf}, sync::Arc};
 
 const MAGIC: [u8; 4] = [0xCE, 0xCA, 0xEF, 0xBE];
 const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
@@ -306,14 +306,49 @@ impl SkinLookup<'_> {
     }
 }
 
-/// Read a file, matching its name case-insensitively when the exact name is missing (skins are made on Windows, e.g. `HitCircle.png`).
-pub(crate) fn read_ci(p: &Path) -> Option<Vec<u8>> {
-    fs::read(p).ok().or_else(|| {
-        let name = p.file_name()?.to_str()?;
-        let e = fs::read_dir(p.parent()?).ok()?.flatten().find(|e| e.file_name().to_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))?;
-        fs::read(e.path()).ok()
-    })
+/// A folder's file names: the exact ones, and the first of each lowercased (in listing order).
+#[derive(Default)]
+struct Listing { exact: std::collections::HashSet<String>, lower: HashMap<String, String> }
+
+static LISTINGS: std::sync::Mutex<Option<HashMap<PathBuf, Arc<Listing>>>> = std::sync::Mutex::new(None);
+
+/// Each folder is listed once, then every lookup in it (misses too) is answered without touching the disk: skins miss most of their
+/// ~600 elements, and on the Wii U's SD card each listed entry is its own file-system call.
+fn listing(dir: &Path) -> Arc<Listing> {
+    if let Some(l) = LISTINGS.lock().unwrap().get_or_insert_default().get(dir) { return l.clone() }
+    let mut l = Listing::default();
+    for n in fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()) {
+        l.lower.entry(n.to_lowercase()).or_insert_with(|| n.clone());
+        l.exact.insert(n);
+    }
+    let l = Arc::new(l);
+    LISTINGS.lock().unwrap().get_or_insert_default().insert(dir.to_path_buf(), l.clone());
+    l
 }
+
+/// Drop the remembered folder listings (call after the game adds, removes or renames files in a skin or beatmap folder).
+pub fn forget_listings() { *LISTINGS.lock().unwrap() = None }
+
+/// A listed entry is a folder (a symlink: what it points at). Reads the type the listing already has; `path().is_dir()` asks the disk
+/// again (an SD card round trip per entry on the Wii U).
+pub fn entry_is_dir(e: &fs::DirEntry) -> bool { e.file_type().is_ok_and(|t| t.is_dir() || t.is_symlink() && e.path().is_dir()) }
+
+/// `forget_listings` when it goes out of scope (at every return of a function that changes folders).
+pub(crate) struct ForgetListings;
+impl Drop for ForgetListings { fn drop(&mut self) { forget_listings() } }
+
+/// `name` in `dir`: the exact name, else one matching it case-insensitively (skins and maps are made on Windows, e.g. `HitCircle.png`).
+pub fn find_ci_name(dir: &Path, name: &str) -> Option<PathBuf> {
+    let l = listing(dir);
+    if l.exact.contains(name) { return Some(dir.join(name)) }
+    l.lower.get(&name.to_lowercase()).map(|n| dir.join(n))
+}
+
+/// The names in `dir` (unordered), from the remembered listing.
+pub fn file_names(dir: &Path) -> Vec<String> { listing(dir).exact.iter().cloned().collect() }
+
+/// Read a file, matching its name case-insensitively when the exact name is missing.
+pub(crate) fn read_ci(p: &Path) -> Option<Vec<u8>> { fs::read(find_ci_name(p.parent()?, p.file_name()?.to_str()?)?).ok() }
 
 #[cfg(test)]
 mod tests {
@@ -339,6 +374,7 @@ mod tests {
     fn skin_lookup_order() {
         let Some(g) = dll("osu!gameplay.dll") else { return };
         let d = std::env::temp_dir().join("osm_skin_lookup_test");
+        let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let hc = g.png("hitcircle").unwrap();
         std::fs::write(d.join("hitcircle.png"), hc).unwrap();
@@ -357,6 +393,10 @@ mod tests {
         // frames stay in frame 0's source: a skin `sliderb0` alone does not pull built-in `sliderb1..9`
         l.beatmap_dir = None;
         std::fs::write(d.join("sliderb0.png"), hc).unwrap();
+        // a file added to a folder that was already looked in is seen once the listings are dropped
+        assert!(find_ci_name(&d, "SliderB0.png").is_none());
+        forget_listings();
+        assert!(find_ci_name(&d, "SliderB0.png").is_some_and(|p| p.ends_with("sliderb0.png")));
         let f = l.frames("sliderb", false);
         assert_eq!((f.len(), f[0].source), (1, Source::Skin));
         assert!(!l.frames("followpoint", true).is_empty());
