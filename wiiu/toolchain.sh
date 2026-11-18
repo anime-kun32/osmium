@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The Rust compiler for the Wii U (target `powerpc-nintendo-cafe`): rust-wiiu's fork, built into $1 (default ~/wiiu/rust) with the
-# changes osmium needs, then the RUSTC to build with is printed. Needs git, python3, curl and a C/C++ compiler; ~3 GB, a few minutes
+# changes osmium needs, then the RUSTC to build with is printed. Needs git, python3, curl and a C/C++ compiler; ~9 GB, a few minutes
 # (LLVM is downloaded prebuilt).
 set -euo pipefail
 dir=${1:-$HOME/wiiu/rust}
