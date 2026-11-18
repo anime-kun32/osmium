@@ -517,7 +517,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.drop("Options_Graphics_FrameLimiter", "FrameSync", "Optimal", o);
     t.label(LIMITER_WARNING.into(), YELLOW, cfg.str("FrameSync") != Some("Unlimited"));
     // osmium's own (lazer's threading mode): gameplay's draw lists on their own thread, or on the main thread; read when a play starts
-    t.drop("Threading mode", "ThreadingMode", "MultiThreaded", vec![("Single thread".into(), "SingleThread".into()), ("Multi-threaded".into(), "MultiThreaded".into())]);
+    t.drop("Threading mode", "ThreadingMode", "SingleThread", vec![("Single thread".into(), "SingleThread".into()), ("Multi-threaded".into(), "MultiThreaded".into())]);
     t.check("Options_Graphics_FpsCounter", "FpsCounter", false);
     t.check("Options_CompatibilityMode", "CompatibilityContext", false);
     t.label(t.l("Options_CompatibilityModeWarning"), YELLOW, true);

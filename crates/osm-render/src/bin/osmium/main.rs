@@ -1976,8 +1976,8 @@ fn main() {
     run(win)
 }
 
-/// The Threading mode option: multi-threaded unless the cfg says SingleThread.
-fn multi_threaded(cfg: &options::Cfg) -> bool { cfg.str("ThreadingMode") != Some("SingleThread") }
+/// The Threading mode option: single-threaded unless the cfg says MultiThreaded.
+fn multi_threaded(cfg: &options::Cfg) -> bool { cfg.str("ThreadingMode") == Some("MultiThreaded") }
 
 /// A start-up error: printed, and on Windows also shown in a message box (a double-clicked osmium's console closes when it exits).
 fn fatal(msg: &str) -> ! {
@@ -4113,7 +4113,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let relative_speed_r = relative_speed.clone();
     let mut sparkles = osm_render::sparkles::Sparkles::new(ctx.t0.elapsed().as_secs_f64() * 1000.0);
     let mut sparkle_seen = 0;
-    // the draw-list recorder: one call takes the posted snapshot (false: none) and sends its draw list. Multi-threaded (the default, like
+    // the draw-list recorder: one call takes the posted snapshot (false: none) and sends its draw list. Multi-threaded (opt-in, like
     // lazer's threading mode) it runs on its own thread; single-threaded the main thread calls it right after posting.
     let render_step = {
         let mut scene = scene;
