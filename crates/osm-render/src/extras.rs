@@ -10,8 +10,7 @@
 //! - closing the window during the welcome sequence quitting at once: the Exit waits for the intro (`run_menu`)
 //!
 //! Not covered (they replace things the port can't do as stable does, or are platform glue): the "Not implemented" notice, the
-//! beatmap mirror, the colour picker notice, the browser / Wii U builds, the per-set Random roll stepping (stable's per-difficulty
-//! stepping is not ported).
+//! beatmap mirror, the colour picker notice, and the browser / Wii U builds.
 
 /// Whether osmium's own features are on (unless `OSMIUM_STABLE` is set to anything but "" / "0"). Read once.
 pub fn enabled() -> bool {

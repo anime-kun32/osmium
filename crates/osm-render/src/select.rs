@@ -451,9 +451,9 @@ fn group_maps<'a>(mode: &str, list: Vec<&'a Diff>, every: &[&'a Diff], l: &dyn F
 }
 
 /// Random's roll: updates to wait before the next step, updates
-/// counted since the last step, the 120/s update clock, its start, the set it is on
-/// (as its first visible difficulty; per the user the roll steps through sets, not difficulties), the map whose info stays up, whether
-/// the beatmap is still cleared (default background) or the expanded set's first difficulty got selected on the way, and steps left
+/// counted since the last step, the 120/s update clock, its start, the difficulty it is on (stable's panel index: every visible
+/// difficulty, also the hidden ones of collapsed sets), the map whose info stays up, whether the beatmap is still cleared (default
+/// background) or a difficulty of the expanded set got selected on the way, and steps left
 struct Roll { speed: f32, count: u32, clock: f64, t0: f64, at: (usize, usize), info: (usize, usize), cleared: bool, left: u32 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1158,29 +1158,30 @@ impl SongSelect {
         if order.len() < 2 || order.iter().all(|o| o.0 == order[0].0) { return }
         if self.sel != NO_SEL { self.history.push(self.sel) }
         if self.history.len() > 20 { self.history.remove(0); }
-        // a random difficulty (stable picks beatmaps, so sets with more difficulties come up more often); the roll sits on its set
-        let start = order[Self::rand(order.len())].0;
+        // a random difficulty (stable picks beatmaps, so sets with more difficulties come up more often)
+        let start = order[Self::rand(order.len())];
         // the stop rule (speed × 1.6 per step, stop once it passes rand(20, 50)), drawn up front
         let (mut sp, mut left) = (0.0001f32, 0u32);
         loop { sp *= 1.6; if sp > osm_beatmap::random::shared().next_range(20, 50) as f32 { break } left += 1 }
         self.roll = Some(Roll { speed: 0.0001, count: 0, clock: now, t0: now, at: self.sel, info: self.sel, cleared: true, left });
-        self.roll_to((start, self.first_shown(start)), sounds);
+        self.roll_to(start, sounds);
     }
 
-    /// The roll reaches set `to.0` (`to` = its first visible difficulty). In the expanded set that difficulty is
-    /// selected outright (silent while rolling, its background loads); a collapsed set's head gets the keyboard cursor with a
-    /// "menuclick". Nothing opens until the roll stops.
+    /// The roll reaches difficulty `to`. One of the expanded set is selected outright (silent while rolling, its background loads);
+    /// any other gets the keyboard cursor with a "menuclick" (a collapsed set's hidden difficulties: nothing lights up and the list
+    /// stays on that set). Nothing opens until the roll stops.
     fn roll_to(&mut self, to: (usize, usize), sounds: &mut Vec<&'static str>) {
         self.follow = true;
         let expanded = to.0 == self.sel.0;
         if let Some(r) = self.roll.as_mut() { r.at = to; r.cleared &= !expanded }
         if expanded { self.cursor = None; self.sel = to; return }
-        self.cursor = Some((to.0, None));
+        // a collapsed set's head row is (set, None); its hidden difficulties match no row
+        self.cursor = Some((to.0, (to.1 != self.first_shown(to.0)).then_some(to.1)));
         sounds.push("menuclick");
     }
 
     /// Every song-select update (120/s at 60 Hz, NOTES "Mode change"): once more updates than `speed` passed, a "menuclick",
-    /// `speed` × 1.6 and the roll moves to the next set (wrapping); it stops instead after the steps drawn in `start_roll`.
+    /// `speed` × 1.6 and the roll moves to the next difficulty (wrapping); it stops instead after the steps drawn in `start_roll`.
     fn roll_tick(&mut self, now: f64, sounds: &mut Vec<&'static str>, action: &mut Action) {
         const TICK: f64 = 1000.0 / 120.0;
         while let Some(r) = self.roll.as_mut().filter(|r| now - r.clock >= TICK) {
@@ -1194,20 +1195,21 @@ impl SongSelect {
             r.left = r.left.saturating_sub(1);
             let order = self.order();
             if order.iter().all(|o| o.0 == order[0].0) { return self.stop_roll(now, sounds, action) }
-            let next = order.iter().position(|&o| o.0 > at.0).map_or(order[0].0, |i| order[i].0);
+            let next = order.iter().position(|&o| o > at).map_or(order[0], |i| order[i]);
             sounds.push("menuclick");
             if stop { return self.stop_roll(now, sounds, action) }
-            self.roll_to((next, self.first_shown(next)), sounds);
+            self.roll_to(next, sounds);
         }
     }
 
-    /// The roll stops (also Esc while rolling): the set's first difficulty is selected (per the user; stable's code would pick the difficulty
-    /// nearest the old star rating), which expands the set now. The beatmap was cleared, so this always counts as a change
+    /// The roll stops (also Esc while rolling): the roll's difficulty is selected when it has a row (a set head or the expanded set's),
+    /// else (a collapsed set's hidden one) the set's recommended difficulty. The beatmap was cleared, so this always counts as a change
     /// (select-expand, preview, flash, info fades).
     fn stop_roll(&mut self, _now: f64, sounds: &mut Vec<&'static str>, action: &mut Action) {
         let Some(r) = self.roll.take() else { return };
         self.cursor = None;
-        let to = r.at;
+        let (s, d) = r.at;
+        let to = if s == self.sel.0 || d == self.first_shown(s) { r.at } else { self.recommended(s) };
         self.lb_at = f64::NAN;
         if to.0 == self.sel.0 { self.sel = to; self.aim = Some(0.99); sounds.push("!select-expand"); *action = Action::Preview } else { self.select(to, sounds, action) }
     }
@@ -3343,15 +3345,15 @@ mod tests {
             clicks += snd.iter().filter(|n| **n == "menuclick").count();
             if let Some(r) = &s.roll {
                 last_at = Some(r.at);
-                // nothing opens while rolling: the cursor sits on set heads, the expanded set stays the one from before
-                assert!(s.sel.0 == before.0 && s.cursor.is_none_or(|c| c.1.is_none()));
+                // nothing opens while rolling: the expanded set stays the one from before
+                assert_eq!(s.sel.0, before.0);
             }
             if s.roll.is_some() { assert_eq!(s.flash(t), 0.0) } else { end = Some((t, snd, act)); break }
         }
         let (t, snd, act) = end.expect("the roll stops");
-        // the stop selects (and so expands) the first difficulty of the set the roll was on
-        assert_eq!(Some(s.sel), last_at);
-        assert_eq!(s.sel.1, s.first_shown(s.sel.0));
+        // the stop selects (and so expands) the set the roll was on: its difficulty when that has a row, else the recommended one
+        let (rs, rd) = last_at.unwrap();
+        assert_eq!(s.sel, if rs == before.0 || rd == s.first_shown(rs) { (rs, rd) } else { s.recommended(rs) });
         // ~110 updates of steps, one click each (the shared UI-sound gate drops those within 50 ms of the last when played)
         assert!((20..=200).contains(&clicks), "{clicks} clicks");
         assert!(snd.contains(&"!select-expand") && act == Action::Preview && s.cursor.is_none());
