@@ -348,6 +348,12 @@ fn mod_stars(d: &Diff, mods: i32) -> f64 {
     d.mod_stars.iter().find(|s| s.0 == m).map(|s| s.1.abs()).or(d.stars).unwrap_or(0.0)
 }
 
+/// The signed-in user's recommended star rating: pp^0.4 · 0.195 once their stats arrived with pp > 0, else 0 (guests: the easiest).
+fn recommended_stars() -> f64 {
+    stars_for_pp(crate::bancho::ME.read().ok().and_then(|m| m.as_ref().and_then(|m| m.stats.as_ref()).map(|s| s.pp)).unwrap_or(0))
+}
+fn stars_for_pp(pp: i32) -> f64 { if pp > 0 { (pp as f64).powf(0.4) * 0.195 } else { 0.0 } }
+
 /// `DateTime.Now.Ticks`: local wall-clock time (stable compares it with the UTC dates osu!.db holds, so groups shift by the UTC offset).
 pub(crate) fn now_ticks() -> i64 {
     let utc = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64 * 10);
@@ -910,12 +916,14 @@ impl SongSelect {
         (self.down, self.hovered, self.cursor, self.hover_ix) = (self.down.map(mv_key), self.hovered.map(mv_key), self.cursor.map(mv_key), self.hover_ix.map(mv_key));
     }
 
-    /// `SelectRecommendedDifficulty` in run `s`: its shown map of the play mode nearest the recommended stars (0 when signed out; the
+    /// `SelectRecommendedDifficulty` in run `s`: its shown map of the play mode nearest the recommended stars (`recommended_stars`; the
     /// first on a tie), else the run's first shown map.
     fn recommended(&self, s: usize) -> (usize, usize) {
+        let target = recommended_stars();
         let mut best = (f64::INFINITY, (s, self.first_shown(s)));
         for (d, x) in self.sets[s].iter().enumerate().filter(|&(d, _)| self.shown(s, d)) {
-            if x.app_mode == self.play_mode && mod_stars(x, self.mods) < best.0 { best = (mod_stars(x, self.mods), (s, d)) }
+            let far = (mod_stars(x, self.mods) - target).abs();
+            if x.app_mode == self.play_mode && far < best.0 { best = (far, (s, d)) }
         }
         best.1
     }
@@ -1202,14 +1210,14 @@ impl SongSelect {
         }
     }
 
-    /// The roll stops (also Esc while rolling): the roll's difficulty is selected when it has a row (a set head or the expanded set's),
-    /// else (a collapsed set's hidden one) the set's recommended difficulty. The beatmap was cleared, so this always counts as a change
+    /// The roll stops (also Esc while rolling): the roll's difficulty is selected when it is in the expanded set, else the set's
+    /// recommended difficulty (stable: state <= 1, a collapsed set's head or hidden difficulty). The beatmap was cleared, so this always counts as a change
     /// (select-expand, preview, flash, info fades).
     fn stop_roll(&mut self, _now: f64, sounds: &mut Vec<&'static str>, action: &mut Action) {
         let Some(r) = self.roll.take() else { return };
         self.cursor = None;
         let (s, d) = r.at;
-        let to = if s == self.sel.0 || d == self.first_shown(s) { r.at } else { self.recommended(s) };
+        let to = if s == self.sel.0 { (s, d) } else { self.recommended(s) };
         self.lb_at = f64::NAN;
         if to.0 == self.sel.0 { self.sel = to; self.aim = Some(0.99); sounds.push("!select-expand"); *action = Action::Preview } else { self.select(to, sounds, action) }
     }
@@ -1240,10 +1248,10 @@ impl SongSelect {
         let order = self.order();
         self.found = Some(order.len());
         self.win_reset = true;
-        // all matches in one set: select its first match unless the selection is a visible difficulty of that set (`flag3`; never the
+        // all matches in one set: select its recommended match unless the selection is a visible difficulty of that set (`flag3`; never the
         // list's very first map, `num2 > 0`)
         if let Some(&f) = order.first().filter(|f| order.iter().all(|o| o.0 == f.0)) {
-            if f != (0, 0) && (!self.shown(self.sel.0, self.sel.1) || self.sel.0 != f.0) { self.select(f, sounds, action) }
+            if f != (0, 0) && (!self.shown(self.sel.0, self.sel.1) || self.sel.0 != f.0) { let to = self.recommended(f.0); self.select(to, sounds, action) }
         }
         self.aim = Some(0.0);
     }
@@ -1382,7 +1390,8 @@ impl SongSelect {
             // with the cursor on a panel, Enter / ← / → select it (expanding its set) instead of playing / changing set; on a header they
             // toggle its group
             let head = self.cursor.filter(|c| c.0 >= HEAD).map(|c| c.0 - HEAD);
-            let pick = self.cursor.filter(|_| head.is_none()).map(|c| (c.0, c.1.unwrap_or_else(|| self.first_shown(c.0))));
+            // (stable's SelectRecommendedDifficulty on the cursor's set)
+            let pick = self.cursor.filter(|_| head.is_none()).map(|c| self.recommended(c.0));
             let to = match k {
                 'r' | 'l' if self.shift && !self.groups.is_empty() => { self.step_group(if k == 'r' { 1 } else { -1 }, &mut sounds); None }
                 '\n' if self.shift && !self.groups.is_empty() => { self.step_group(0, &mut sounds); None }
@@ -1408,8 +1417,9 @@ impl SongSelect {
                     }
                 }
                 'r' | 'l' if pick.is_some() => pick,
-                'r' => Some(*order.iter().find(|o| o.0 > sel.0).unwrap_or(&order[0])),
-                'l' => { let p = order.iter().rev().find(|o| o.0 < sel.0).or(order.last()).map_or(0, |o| o.0); order.iter().find(|o| o.0 == p).copied() }
+                // the next / previous set, on its recommended difficulty
+                'r' => Some(self.recommended(order.iter().find(|o| o.0 > sel.0).unwrap_or(&order[0]).0)),
+                'l' => order.iter().rev().find(|o| o.0 < sel.0).or(order.last()).map(|o| self.recommended(o.0)),
                 '\n' if pick.is_some() => pick,
                 '\n' => { sounds.push("menuhit"); action = Action::Play; None }
                 // Esc ends a search first (`Keys.Escape`)
@@ -1576,7 +1586,8 @@ impl SongSelect {
                     self.down = None;
                     if let Some(k) = self.hovered.filter(|k| k.0 >= HEAD) { self.toggle_group(k.0 - HEAD, &mut sounds) }
                     else if let Some(k) = self.hovered {
-                        let to = (k.0, k.1.unwrap_or_else(|| self.first_shown(k.0)));
+                        // a collapsed set's panel selects its recommended difficulty (stable: state <= 1 → SelectRecommendedDifficulty)
+                        let to = k.1.map_or_else(|| self.recommended(k.0), |d| (k.0, d));
                         if k.1.is_some() && to == self.sel { sounds.push("menuhit"); action = Action::Play } else { self.select(to, &mut sounds, &mut action) }
                     }
                 }
@@ -1593,7 +1604,7 @@ impl SongSelect {
                 self.toggle_group(k.0 - HEAD, &mut sounds);
                 if self.group == "Collection" { self.collection_menu = Some(self.groups[k.0 - HEAD].0.clone()) }
             } else {
-                self.select((k.0, k.1.unwrap_or_else(|| self.first_shown(k.0))), &mut sounds, &mut action);
+                self.select(k.1.map_or_else(|| self.recommended(k.0), |d| (k.0, d)), &mut sounds, &mut action);
                 action = Action::Options;
             }
         }
@@ -3315,6 +3326,24 @@ mod tests {
         assert!((s.flash(866.0) - 0.05).abs() < 1e-6);
     }
 
+    /// Changing set (→ / ←) lands on the set's recommended difficulty, as stable's SelectRecommendedDifficulty.
+    #[test]
+    fn changing_set_picks_the_recommended_difficulty() {
+        assert!((stars_for_pp(1000) - 3.0898).abs() < 1e-3 && stars_for_pp(0) == 0.0);
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut s = SongSelect::new(scan(&inst, "Title"), &skin, &b, 0).unwrap();
+        let mut t = 0.0;
+        for k in ['r', 'r', 'l', 'r', 'r', 'r'] {
+            t += 16.0;
+            s.update(t, (0.0, 0.0), 0, 0.0, &[k], (1280, 720), false);
+            assert_eq!(s.sel, s.recommended(s.sel.0));
+        }
+    }
+
     /// The Random button rolls (F2 picks at once): the cursor steps through the panels with slowing menuclicks, no flash meanwhile; at the stop the cursor's map is
     /// selected as a change (select-expand, preview, flash).
     #[test]
@@ -3351,9 +3380,9 @@ mod tests {
             if s.roll.is_some() { assert_eq!(s.flash(t), 0.0) } else { end = Some((t, snd, act)); break }
         }
         let (t, snd, act) = end.expect("the roll stops");
-        // the stop selects (and so expands) the set the roll was on: its difficulty when that has a row, else the recommended one
+        // the stop selects (and so expands) the set the roll was on: its difficulty in the expanded set, else the recommended one
         let (rs, rd) = last_at.unwrap();
-        assert_eq!(s.sel, if rs == before.0 || rd == s.first_shown(rs) { (rs, rd) } else { s.recommended(rs) });
+        assert_eq!(s.sel, if rs == before.0 { (rs, rd) } else { s.recommended(rs) });
         // ~110 updates of steps, one click each (the shared UI-sound gate drops those within 50 ms of the last when played)
         assert!((20..=200).contains(&clicks), "{clicks} clicks");
         assert!(snd.contains(&"!select-expand") && act == Action::Preview && s.cursor.is_none());
