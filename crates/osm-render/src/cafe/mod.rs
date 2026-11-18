@@ -25,6 +25,7 @@ pub fn init_tls() { let _ = rustls::crypto::CryptoProvider::install_default(rust
 pub fn init_system() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| unsafe {
+        MAIN_THREAD.store(cafe_sys::coreinit::thread::get_current() as usize, std::sync::atomic::Ordering::Relaxed);
         cafe_sys::proc_ui::init(Some(saves_done));
         cafe_sys::padscore::kpad::init();
     });
@@ -36,11 +37,30 @@ static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 pub fn exiting() -> bool { EXITING.load(std::sync::atomic::Ordering::Relaxed) }
 pub(crate) fn set_exiting() { EXITING.store(true, std::sync::atomic::Ordering::Relaxed) }
 
+/// The thread that set up ProcUI (and GX2): the main thread.
+static MAIN_THREAD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// An exit code another thread asked the main thread to exit with (`NO_EXIT`: none).
+static EXIT_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(NO_EXIT);
+const NO_EXIT: i32 = i32::MIN;
+/// The exit code another thread asked for (`exit` off the main thread), for the main thread's loop.
+pub fn exit_requested() -> Option<i32> { Some(EXIT_CODE.load(std::sync::atomic::Ordering::Relaxed)).filter(|&c| c != NO_EXIT) }
+
+/// Keep this thread on one of the console's three cores (0-2): Cafe OS doesn't move threads between cores to spread the load.
+pub fn pin_to_core(core: u32) {
+    use cafe_sys::coreinit::thread;
+    unsafe { thread::set_affinity(thread::get_current(), thread::ThreadAttributes(1 << core)); }
+}
+
 /// End the game the console's way (std's `process::exit` aborts there): back to the Wii U Menu, ProcUI wound down, then the process
-/// exits with `code`.
+/// exits with `code`. Off the main thread it asks the main thread (ProcUI is its) and waits.
 pub fn exit(code: i32) -> ! {
     use cafe_sys::proc_ui::{self, Status};
     init_system();
+    let main = MAIN_THREAD.load(std::sync::atomic::Ordering::Relaxed);
+    if main != 0 && main != unsafe { cafe_sys::coreinit::thread::get_current() } as usize {
+        EXIT_CODE.store(code, std::sync::atomic::Ordering::Relaxed);
+        loop { std::thread::sleep(std::time::Duration::from_secs(1)) }
+    }
     unsafe {
         if !exiting() { cafe_sys::sysapp::launch_menu(); }
         while !exiting() {

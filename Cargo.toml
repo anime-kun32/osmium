@@ -17,8 +17,11 @@ needless_range_loop = "allow"
 debug = "line-tables-only"
 strip = false
 
-# The Wii U build (`cargo osmium-wiiu`): -O2, since Cemu's PowerPC recompiler mis-runs some -O3 code (a channel's waiter list lost an
-# entry); the console itself runs it right. Line tables kept as in release.
+# The Wii U build (`cargo osmium-wiiu`): -O3 like release, line tables kept. `wiiu-cemu` (`CEMU=1 wiiu/build.sh`) is the same at -O2,
+# since Cemu's PowerPC recompiler mis-runs some -O3 code (a channel's waiter list lost an entry); the console itself runs it right.
 [profile.wiiu]
 inherits = "release"
+
+[profile.wiiu-cemu]
+inherits = "wiiu"
 opt-level = 2

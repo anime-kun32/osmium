@@ -7,7 +7,7 @@
 use crate::{cafe::{gl::{self as glow, HasContext}, keyboard::{Keyboard, Outcome}}, draw::Canvas, gpu::Gpu, text_edit::{Edit, TextBox}};
 use cafe_sys::{padscore::{kpad, wpad}, proc_ui, vpad};
 use osm_assets::Resources;
-use std::{collections::HashSet, time::{Duration, Instant}};
+use std::{collections::HashSet, sync::{atomic::{AtomicBool, Ordering::Relaxed}, mpsc, Arc, Condvar, Mutex}, time::{Duration, Instant}};
 
 macro_rules! keys { ($($k:ident)*) => {
     /// Physical keys by their position (the names of winit's `KeyCode`).
@@ -51,7 +51,30 @@ struct State { mouse: (f32, f32), buttons: HashSet<MouseButton>, clicked: Vec<Mo
     /// ProcUI said the app is closing
     exiting: bool }
 
-pub struct Window { gpu: Gpu, st: State,
+/// What the main thread draws a frame for (multi-threaded): show it, show it and send its pixels back (a screenshot), or only send them.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind { Show, ShowCaptured, Capture }
+
+/// A frame on its way to the main thread: the draw list, the frame's size and top-left in the screens, what to do with it, where the
+/// pixels go back.
+struct Frame { cv: Canvas, rect: ((usize, usize), (i32, i32)), kind: Kind, px: Option<mpsc::Sender<Vec<u8>>> }
+
+/// The newest frame not drawn yet (a newer one replaces it, keeping its textures to upload) and the last drawn frame's timings.
+#[derive(Default)]
+struct Queue { next: Mutex<Option<Frame>>, wake: Condvar, prof: Mutex<(f64, f64)> }
+
+/// Where GX2 runs: on the window's thread, or on the main thread with the game on another core (`start_draw_thread`). GX2 and ProcUI
+/// stay on the core that set them up (the main thread's).
+enum Gl { Here(Gpu), Main(Arc<Queue>) }
+
+/// The game has the foreground (ProcUI, read on the main thread).
+static FOCUSED: AtomicBool = AtomicBool::new(true);
+
+/// The main thread's side once the game runs on its own core: the GPU, the frames' queue and the keyboard it draws.
+type MainSide = (Gpu, Arc<Queue>, Arc<Mutex<Option<Keyboard>>>);
+thread_local! { static MAIN: std::cell::RefCell<Option<MainSide>> = const { std::cell::RefCell::new(None) } }
+
+pub struct Window { gl: Gl, st: State,
     /// letterboxing: the game's size and its top-left in the frame (the crash window, centred), None: the game fills it
     game: Option<((usize, usize), (i32, i32))>,
     /// glFinish after each present (ForceFrameFlush)
@@ -60,8 +83,12 @@ pub struct Window { gpu: Gpu, st: State,
     pub prof: (f64, f64),
     /// the crash window's size: kept centred
     dialog: Option<(usize, usize)>,
-    /// the system keyboard (made at the first press on a text box), and the text boxes of the last frame shown
-    keyboard: Option<Keyboard>, boxes: Vec<TextBox> }
+    /// the system keyboard (made at the first press on a text box; the main thread draws it), and the text boxes of the last frame shown
+    keyboard: Arc<Mutex<Option<Keyboard>>>, boxes: Vec<TextBox> }
+
+// the GPU (not sendable) is gone from it before it moves to the game's thread (`start_draw_thread`); the keyboard is only used under its lock
+unsafe impl Send for Window {}
+unsafe impl Send for Keyboard {}
 
 
 impl Window {
@@ -82,7 +109,7 @@ impl Window {
         // (the crash window gets a handle to the game's GPU context)
         let gpu = Gpu::new(unsafe { glow::Context::new(SIZE.0 as u32, SIZE.1 as u32)? }, res)?;
         let st = State { focused: true, was_focused: true, mouse: (SIZE.0 as f32 / 2.0, SIZE.1 as f32 / 2.0), ..State::default() };
-        let mut win = Self { gpu, st, game: None, force_flush: false, prof: (0.0, 0.0), dialog, keyboard: None, boxes: vec![] };
+        let mut win = Self { gl: Gl::Here(gpu), st, game: None, force_flush: false, prof: (0.0, 0.0), dialog, keyboard: Default::default(), boxes: vec![] };
         win.centre_dialog();
         Ok(win)
     }
@@ -96,8 +123,16 @@ impl Window {
 
     /// The system's messages (HOME menu, closing) and the controllers; `is_key_pressed` reports presses seen by this call.
     pub fn update(&mut self) {
-        if crate::crash::crashed() { crate::crash::run_screen() }
-        self.process_messages();
+        match &self.gl {
+            Gl::Here(gpu) => {
+                if crate::crash::crashed() { crate::crash::run_screen() }
+                process_messages(&gpu.gl);
+            }
+            // the main thread shows the crash window and follows ProcUI
+            Gl::Main(_) => while crate::crash::crashed() { std::thread::sleep(Duration::from_secs(1)) },
+        }
+        self.st.focused = FOCUSED.load(Relaxed);
+        if crate::cafe::exiting() { self.st.exiting = true }
         let now = Instant::now();
         let dt = self.st.last_update.map_or(0.0, |t| (now - t).as_secs_f32()).min(0.1);
         let st = &mut self.st;
@@ -113,8 +148,9 @@ impl Window {
         let remotes = [0, 1, 2, 3].map(|c| read_remote(wpad::Channel(c)));
         // the keyboard sees every frame's controllers; while it is up they are its alone (held buttons are still tracked, so the press
         // that closed it isn't a new one for the game)
-        let keyboard_up = self.keyboard.as_ref().is_some_and(Keyboard::is_open);
-        if let Some(k) = &mut self.keyboard {
+        let mut keyboard = self.keyboard.lock().unwrap();
+        let keyboard_up = keyboard.as_ref().is_some_and(Keyboard::is_open);
+        if let Some(k) = &mut *keyboard {
             match k.update(pad.as_ref(), &remotes) {
                 Outcome::Done(text) => st.edits.push(Edit::replace(&text)),
                 Outcome::Cancelled | Outcome::Nothing => {}
@@ -142,8 +178,8 @@ impl Window {
             let (o, m) = (self.game.map_or((0.0, 0.0), |g| (g.1 .0 as f32, g.1 .1 as f32)), st.mouse);
             let at = (m.0 - o.0, m.1 - o.1);
             if let Some(b) = self.boxes.iter().find(|b| at.0 >= b.rect[0] && at.0 < b.rect[2] && at.1 >= b.rect[1] && at.1 < b.rect[3]) {
-                if self.keyboard.is_none() { self.keyboard = Keyboard::new() }
-                if let Some(k) = &mut self.keyboard { k.open(&b.text, b.password) }
+                if keyboard.is_none() { *keyboard = Keyboard::new() }
+                if let Some(k) = &mut *keyboard { k.open(&b.text, b.password) }
             }
         }
         let n = st.wheel_frac.trunc();
@@ -154,22 +190,6 @@ impl Window {
             st.wheel = 0.0;
         }
         st.step_repeat(now);
-    }
-
-    /// ProcUI: give the foreground's memory back when asked, wait in the background, take it back; mark the window closed when exiting.
-    fn process_messages(&mut self) {
-        if self.st.exiting || crate::cafe::exiting() { self.st.exiting = true; return }
-        loop {
-            match unsafe { proc_ui::process_messages(1) } {
-                proc_ui::Status::RELEASE_FOREGROUND => { self.gpu.gl.release_foreground(); self.st.focused = false; unsafe { proc_ui::draw_done_release() } }
-                proc_ui::Status::EXITING => { self.st.exiting = true; crate::cafe::set_exiting(); return }
-                proc_ui::Status::IN_FOREGROUND => {
-                    if !self.st.focused { self.gpu.gl.acquire_foreground(); self.st.focused = true }
-                    return;
-                }
-                _ => {}
-            }
-        }
     }
 
     /// Drop every button / key / wheel / text event from the next `update` on (stable's input handling off); the cursor keeps moving.
@@ -214,10 +234,7 @@ impl Window {
 
     /// Draw the list and read the frame back (0x00RRGGBB rows, top first) without presenting it.
     pub fn capture(&mut self, cv: &Canvas) -> Vec<u32> {
-        self.gpu.unbind();
-        self.gpu.draw(cv);
-        let mut px = vec![0u8; cv.w * cv.h * 4];
-        unsafe { self.gpu.gl.read_pixels(0, 0, cv.w as i32, cv.h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px))) }
+        let px = self.frame(cv.clone(), Kind::Capture);
         (0..cv.h).rev().flat_map(|y| px[y * cv.w * 4..][..cv.w * 4].chunks(4).map(|p| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32).collect::<Vec<_>>()).collect()
     }
 
@@ -226,39 +243,111 @@ impl Window {
     pub fn minimized(&self) -> bool { !self.st.focused }
     pub fn refresh_rate(&self) -> f64 { 60.0 }
     pub fn monitor_height(&self) -> Option<usize> { Some(SIZE.1) }
-    pub fn max_texture_size(&self) -> i32 { unsafe { self.gpu.gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) } }
+    /// (what `cafe::gl` reports)
+    pub fn max_texture_size(&self) -> i32 { 8192 }
 
     fn frame_rect(&self, cv: &Canvas) -> ((usize, usize), (i32, i32)) { ((cv.w, cv.h), self.game.map_or((0, 0), |g| g.1)) }
 
     /// Draw the list, read the frame back as RGB rows (top first), then present.
     pub fn present_captured(&mut self, cv: &Canvas) -> Vec<u8> {
-        let mut px = vec![0u8; cv.w * cv.h * 4];
-        let (win, (size, at)) = (self.window_size(), self.frame_rect(cv));
-        self.gpu.draw_in(cv, win, at, size);
-        unsafe { self.gpu.gl.read_pixels(0, 0, cv.w as i32, cv.h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px))) }
-        self.gpu.unbind();
-        self.swap();
+        let px = self.frame(cv.clone(), Kind::ShowCaptured);
         (0..cv.h).rev().flat_map(|y| px[y * cv.w * 4..][..cv.w * 4].chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect::<Vec<_>>()).collect()
     }
 
     pub fn minimize(&self) {}
 
     /// Draw the list on the GPU and present it.
-    pub fn present(&mut self, cv: Canvas) {
-        let cv = &cv;
-        let (win, (size, at)) = (self.window_size(), self.frame_rect(cv));
-        let t = Instant::now();
-        self.gpu.draw_in(cv, win, at, size);
-        self.gpu.unbind();
-        let t1 = Instant::now();
-        self.swap();
-        self.prof = ((t1 - t).as_secs_f64() * 1000.0, t1.elapsed().as_secs_f64() * 1000.0);
+    pub fn present(&mut self, cv: Canvas) { self.frame(cv, Kind::Show); }
+
+    /// Draw a frame: here, or handed to the main thread (which draws the newest one it was given; a capture waits for its pixels).
+    fn frame(&mut self, cv: Canvas, kind: Kind) -> Vec<u8> {
+        self.boxes = crate::text_edit::take_text_boxes();
+        let (rect, len) = (self.frame_rect(&cv), cv.w * cv.h * 4);
+        let mut px = match &mut self.gl {
+            Gl::Here(gpu) => { let (prof, px) = draw_frame(gpu, &cv, rect, kind, &self.keyboard); self.prof = prof; px }
+            Gl::Main(q) => {
+                let (tx, rx) = mpsc::channel();
+                let mut f = Frame { cv, rect, kind, px: (kind != Kind::Show).then_some(tx) };
+                let mut next = q.next.lock().unwrap();
+                // a frame the main thread never got to: only its textures to upload are still wanted
+                if let Some(mut old) = next.take() { f.cv.upload.append(&mut old.cv.upload) }
+                *next = Some(f);
+                drop(next);
+                q.wake.notify_one();
+                self.prof = *q.prof.lock().unwrap();
+                // in the background nothing is shown: the game slows down to the refresh rate's pace
+                if !self.st.focused { std::thread::sleep(Duration::from_millis(16)) }
+                rx.recv().unwrap_or_default()
+            }
+        };
+        // a captured frame replaced by a newer one before it was drawn (or drawn after the game closed) comes back black
+        if kind != Kind::Show { px.resize(len, 0) }
+        px
     }
 
-    fn swap(&mut self) {
-        self.boxes = crate::text_edit::take_text_boxes();
-        let keyboard = self.keyboard.as_ref().filter(|k| k.is_open());
-        if self.st.focused { self.gpu.gl.present(&|tv| if let Some(k) = keyboard { k.draw(tv) }) } else { std::thread::sleep(Duration::from_millis(16)) }
+    /// Hand GX2 to the main thread (it then runs `pump_until`), so the window can move to the game's own thread and core.
+    pub fn start_draw_thread(&mut self) {
+        let q = Arc::new(Queue::default());
+        let Gl::Here(gpu) = std::mem::replace(&mut self.gl, Gl::Main(q.clone())) else { return };
+        MAIN.with_borrow_mut(|m| *m = Some((gpu, q, self.keyboard.clone())));
+    }
+}
+
+/// The main thread while the game runs on its own core (`start_draw_thread`), until `done`: ProcUI's messages, the newest frame drawn
+/// and shown at each vsync, the crash window when any thread crashed, and `cafe::exit` asked for by another thread.
+pub fn pump_until(done: impl Fn() -> bool) {
+    let Some((mut gpu, q, keyboard)) = MAIN.with_borrow_mut(Option::take) else { return };
+    while !done() {
+        if crate::crash::crashed() { crate::crash::run_screen() }
+        if let Some(code) = crate::cafe::exit_requested() { crate::cafe::exit(code) }
+        process_messages(&gpu.gl);
+        let next = q.next.lock().unwrap();
+        let mut next = if next.is_none() { q.wake.wait_timeout(next, Duration::from_millis(20)).unwrap().0 } else { next };
+        let Some(f) = next.take() else { continue };
+        drop(next);
+        // (after the game closed nothing more is drawn)
+        let (prof, px) = if crate::cafe::exiting() { Default::default() } else { draw_frame(&mut gpu, &f.cv, f.rect, f.kind, &keyboard) };
+        *q.prof.lock().unwrap() = prof;
+        if let Some(tx) = f.px { let _ = tx.send(px); }
+    }
+}
+
+/// Draw a frame (`rect`: its size and top-left in the screens) and, unless only captured, show it with the system keyboard over it
+/// when that is up (in the background nothing is shown). Returns the submit and swap times (ms) and, for a capture, the pixels (RGBA,
+/// bottom row first).
+fn draw_frame(gpu: &mut Gpu, cv: &Canvas, (size, at): ((usize, usize), (i32, i32)), kind: Kind, keyboard: &Mutex<Option<Keyboard>>) -> ((f64, f64), Vec<u8>) {
+    let t = Instant::now();
+    let mut px = vec![];
+    if kind == Kind::Capture { gpu.unbind(); gpu.draw(cv) } else { gpu.draw_in(cv, SIZE, at, size) }
+    if kind != Kind::Show {
+        px = vec![0u8; cv.w * cv.h * 4];
+        unsafe { gpu.gl.read_pixels(0, 0, cv.w as i32, cv.h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px))) }
+    }
+    if kind == Kind::Capture { return ((0.0, 0.0), px) }
+    gpu.unbind();
+    let t1 = Instant::now();
+    if FOCUSED.load(Relaxed) {
+        let k = keyboard.lock().unwrap();
+        let k = k.as_ref().filter(|k| k.is_open());
+        gpu.gl.present(&|tv| if let Some(k) = k { k.draw(tv) });
+    } else { std::thread::sleep(Duration::from_millis(16)) }
+    (((t1 - t).as_secs_f64() * 1000.0, t1.elapsed().as_secs_f64() * 1000.0), px)
+}
+
+/// ProcUI (on the main thread): give the foreground's memory back when asked, wait in the background, take it back; mark the game
+/// closing when the system closes it.
+fn process_messages(gl: &glow::Context) {
+    if crate::cafe::exiting() { return }
+    loop {
+        match unsafe { proc_ui::process_messages(1) } {
+            proc_ui::Status::RELEASE_FOREGROUND => { gl.release_foreground(); FOCUSED.store(false, Relaxed); unsafe { proc_ui::draw_done_release() } }
+            proc_ui::Status::EXITING => { crate::cafe::set_exiting(); return }
+            proc_ui::Status::IN_FOREGROUND => {
+                if !FOCUSED.load(Relaxed) { gl.acquire_foreground(); FOCUSED.store(true, Relaxed) }
+                return;
+            }
+            _ => {}
+        }
     }
 }
 

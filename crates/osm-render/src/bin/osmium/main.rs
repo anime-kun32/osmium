@@ -1890,7 +1890,7 @@ fn game_main() {
     let mut win = match Window::new("osu!", w, h, fullscreen, cfg.bool("CompatibilityContext", false), builtin) { Ok(w) => w, Err(e) => fatal(&format!("can't open the game window: {e}")) };
     // Threading mode (as in lazer). Multi-threaded: this thread keeps the window's events (input), the game runs on the update
     // thread and GL on the draw thread. Single-threaded: all of it here.
-    #[cfg(not(any(target_os = "wasi", target_os = "cafe")))]
+    #[cfg(not(target_os = "wasi"))]
     let threaded = multi_threaded(&cfg);
     // the game, from its start-up to its exit
     let run = move |mut win: Window| {
@@ -1980,20 +1980,27 @@ fn game_main() {
         }
     }
     };
-    #[cfg(not(any(target_os = "wasi", target_os = "cafe")))]
+    #[cfg(not(target_os = "wasi"))]
     if threaded {
         win.start_draw_thread();
         // (the stack: the game's screens nest deeply, and were written for the main thread's)
         return std::thread::scope(|s| {
-            let game = std::thread::Builder::new().name("update".into()).stack_size(32 << 20).spawn_scoped(s, move || run(win)).expect("starting the update thread");
+            let game = std::thread::Builder::new().name("update".into()).stack_size(32 << 20).spawn_scoped(s, move || {
+                // the Wii U: the game on core 2, GX2 and ProcUI on the main thread's core 1, gameplay's draw lists on core 0
+                #[cfg(target_os = "cafe")]
+                osm_render::cafe::pin_to_core(2);
+                run(win)
+            }).expect("starting the update thread");
             osm_render::window::pump_until(|| game.is_finished());
         });
     }
     run(win)
 }
 
-/// The Threading mode option: single-threaded unless the cfg says MultiThreaded.
-fn multi_threaded(cfg: &options::Cfg) -> bool { cfg.str("ThreadingMode") == Some("MultiThreaded") }
+/// The Threading mode option: single-threaded unless the cfg says MultiThreaded (the Wii U: multi-threaded unless it says SingleThread;
+/// its cores are slow, the game, GX2 and gameplay's draw lists each get one).
+fn multi_threaded(cfg: &options::Cfg) -> bool { cfg.str("ThreadingMode").unwrap_or(THREADING_DEFAULT) == "MultiThreaded" }
+const THREADING_DEFAULT: &str = if cfg!(target_os = "cafe") { "MultiThreaded" } else { "SingleThread" };
 
 /// A start-up error: printed, and on Windows also shown in a message box (a double-clicked osmium's console closes when it exits).
 fn fatal(msg: &str) -> ! {
@@ -4246,7 +4253,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     };
     let mut renderer = if !multi_threaded(&ctx.opts.borrow().cfg) { Renderer::Inline(Box::new(render_step)) } else {
         let mut step = render_step;
-        Renderer::Thread(std::thread::spawn(move || while !quit_r.load(Relaxed) { if !step() { std::thread::park_timeout(Duration::from_millis(1)) } }))
+        Renderer::Thread(std::thread::spawn(move || {
+            #[cfg(target_os = "cafe")]
+            osm_render::cafe::pin_to_core(0);
+            while !quit_r.load(Relaxed) { if !step() { std::thread::park_timeout(Duration::from_millis(1)) } }
+        }))
     };
 
     let replaying = replay.is_some();

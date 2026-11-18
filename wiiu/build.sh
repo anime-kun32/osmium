@@ -13,9 +13,12 @@ cd "$(dirname "$0")/.."
 : "${RUSTC:?set RUSTC to the compiler toolchain.sh printed}"
 export RUSTC
 target=$(realpath -m "${CARGO_TARGET_DIR:-target}")
-cargo osmium-wiiu
+# CEMU=1: the -O2 build Cemu runs right, as osmium-cemu.rpx (the console's is -O3)
+profile=wiiu name=osmium
+if [ -n "${CEMU:-}" ]; then profile=wiiu-cemu name=osmium-cemu; fi
+cargo build --profile "$profile" --target powerpc-nintendo-cafe -p osm-render --features window --bin osmium
 mkdir -p "$target/wiiu"
-cargo-wiiu wiiu rpx "$target/powerpc-nintendo-cafe/wiiu/osmium.elf" "$target/wiiu/osmium.rpx"
+cargo-wiiu wiiu rpx "$target/powerpc-nintendo-cafe/$profile/osmium.elf" "$target/wiiu/$name.rpx"
 # (from outside the workspace: cargo-wiiu reads the current directory's package, and a workspace root has none)
-(cd "$(mktemp -d)" && cargo-wiiu wiiu wuhb "$target/wiiu/osmium.rpx" "$target/wiiu/osmium.wuhb" --name "osmium!")
+(cd "$(mktemp -d)" && cargo-wiiu wiiu wuhb "$target/wiiu/$name.rpx" "$target/wiiu/$name.wuhb" --name "osmium!")
 ls -la "$target/wiiu"
