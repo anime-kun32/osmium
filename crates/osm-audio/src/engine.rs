@@ -460,13 +460,20 @@ mod wiiu {
         let stop = Arc::new(AtomicBool::new(false));
         let quit = stop.clone();
         std::thread::spawn(move || {
+            // above the game's thread: Cafe OS doesn't share a core between threads of one priority, so a busy game thread (loading)
+            // starved this one and AX looped its stale ring (a loud buzz on a console; Cemu time-slices them)
+            unsafe {
+                use cafe_sys::coreinit::thread;
+                let me = thread::get_current();
+                thread::set_priority(me, thread::Priority((thread::get_priority(me).0 - 4).max(1)));
+            }
             // what was handed to AX, as f32 stereo frames: late hit sounds are mixed into it, then written out again
             let mut shadow = vec![0f32; FRAMES as usize * 2];
             let (mut smooth, mut data) = (None::<f64>, vec![0f32; AHEAD as usize * 2]);
             let (mut read, mut last, mut w) = (0u32, 0u32, 0u32);
             let write = |chans: &mut [Channel; 2], shadow: &[f32], from: u32, to: u32| {
-                for i in from..to {
-                    let at = (i % FRAMES) as usize;
+                for i in 0..to.wrapping_sub(from) {
+                    let at = (from.wrapping_add(i) % FRAMES) as usize;
                     for (c, ch) in chans.iter_mut().enumerate() { ch.ring[at] = (shadow[at * 2 + c].clamp(-1.0, 1.0) * 32767.0) as i16 }
                 }
                 for ch in chans.iter() { unsafe { cache::dc_flush_range(ch.ring.as_ptr().cast(), FRAMES * 2) } }
@@ -525,7 +532,10 @@ mod wiiu {
                         let at = (w.wrapping_add(i as u32) % FRAMES) as usize * 2;
                         shadow[at..at + 2].copy_from_slice(f);
                     }
-                    write(&mut chans, &shadow, w, w.wrapping_add(n));
+                    // what AX already played is cleared, so a stall plays silence instead of the ring's last lap again
+                    let end = w.wrapping_add(n);
+                    for i in 0..read.wrapping_add(FRAMES).wrapping_sub(end) { shadow[(end.wrapping_add(i) % FRAMES) as usize * 2..][..2].fill(0.0) }
+                    write(&mut chans, &shadow, w, read.wrapping_add(FRAMES));
                     w = w.wrapping_add(n);
                 }
                 std::thread::sleep(Duration::from_millis(1));
