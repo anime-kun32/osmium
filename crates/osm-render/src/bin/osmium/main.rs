@@ -1535,7 +1535,7 @@ impl Ctx<'_> {
         // osmium-only test crash: Ctrl + the key left of 1 held for 7 s panics (the crash window, as for a real crash); a centre
         // countdown shows from 2 s in, and letting go clears it
         let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
-        match (global && ctrl && win.is_key_down(Key::Backquote), self.crash_hold.get()) {
+        match (global && ctrl && win.is_key_down(Key::Backquote) && osm_render::extras::enabled(), self.crash_hold.get()) {
             (false, Some((_, shown))) => { self.crash_hold.set(None); if shown > 0 { self.notice.borrow_mut().clear(now) } }
             (true, None) => self.crash_hold.set(Some((now, 0))),
             (true, Some((t, shown))) => {
@@ -1999,7 +1999,7 @@ fn game_main() {
 
 /// The Threading mode option: single-threaded unless the cfg says MultiThreaded (the Wii U: multi-threaded unless it says SingleThread;
 /// its cores are slow, the game, GX2 and gameplay's draw lists each get one).
-fn multi_threaded(cfg: &options::Cfg) -> bool { cfg.str("ThreadingMode").unwrap_or(THREADING_DEFAULT) == "MultiThreaded" }
+fn multi_threaded(cfg: &options::Cfg) -> bool { osm_render::extras::enabled() && cfg.str("ThreadingMode").unwrap_or(THREADING_DEFAULT) == "MultiThreaded" }
 const THREADING_DEFAULT: &str = if cfg!(target_os = "cafe") { "MultiThreaded" } else { "SingleThread" };
 
 /// A start-up error: printed, and on Windows also shown in a message box (a double-clicked osmium's console closes when it exits).
@@ -2080,14 +2080,14 @@ fn crash_window_on_panic() {
         let p = info.payload();
         let msg = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "Box<dyn Any>".into());
         let at = info.location().map_or(String::new(), |l| format!(" at {l}"));
-        // "report an issue..." opens this project's issue tracker (stable: its bug forum)
-        let report = "https://github.com/nmac101/osmium/issues";
+        // "report an issue..." opens this project's issue tracker (stable: the bug forum of the server's website)
+        let report = if osm_render::extras::enabled() { "https://github.com/nmac101/osmium/issues".to_string() } else { format!("{}/forum/viewtopic.php?f=5&t=576", osm_render::bancho::web("osu")) };
         // the browser: no other process to show it; the game's thread does, at once when it is the one that crashed, else at its
         // next window update (this thread then ends alone). No backtrace there (the page's build carries no debug info).
         #[cfg(target_os = "wasi")]
         {
             let error = format!("thread '{}' panicked{at}:\n{msg}", std::thread::current().name().unwrap_or("<unnamed>"));
-            osm_render::crash::set_screen(Box::new(move || show_crash(report, &error)));
+            osm_render::crash::set_screen(Box::new(move || show_crash(&report, &error)));
             if std::thread::current().id() == game_thread { osm_render::crash::run_screen() }
             return;
         }
@@ -2095,7 +2095,7 @@ fn crash_window_on_panic() {
         #[cfg(target_os = "cafe")]
         {
             let error = format!("thread '{}' panicked{at}:\n{msg}", std::thread::current().name().unwrap_or("<unnamed>"));
-            osm_render::crash::set_screen(Box::new(move || show_crash(report, &error)));
+            osm_render::crash::set_screen(Box::new(move || show_crash(&report, &error)));
             if std::thread::current().id() == game_thread { osm_render::crash::run_screen() }
             loop { std::thread::sleep(Duration::from_secs(1)) }
         }
@@ -2130,7 +2130,7 @@ fn show_crash(report: &str, error: &str) -> ! {
     let picture = std::fs::read(osm_assets::local::dir().join("osu_crash.png")).ok().and_then(|b| osm_assets::decode_png(&b));
     // port-only: osmium's crash sound plays as the window opens (kept alive while it is up)
     let sound = osm_audio::Engine::start(None, 0.0);
-    if let Some(s) = osm_audio::decode_wav(include_bytes!("../../../assets/crash.wav")) { sound.hits(vec![osm_audio::Hit { t: 0.0, s: Arc::new(s), vol: 1.0, pan: 0.0, rate: 1.0 }]) }
+    if let Some(s) = osm_audio::decode_wav(include_bytes!("../../../assets/crash.wav")).filter(|_| osm_render::extras::enabled()) { sound.hits(vec![osm_audio::Hit { t: 0.0, s: Arc::new(s), vol: 1.0, pan: 0.0, rate: 1.0 }]) }
     match osm_render::crash::show(error, picture, &builtin, || open_url(report)) {
         Ok(osm_render::crash::Choice::Restart) => {
             // already where it runs from (it copied itself there at the first start)
@@ -2492,15 +2492,17 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if let Some(t) = track { m.now_playing(np(t), now) }
     };
     if let (false, Some(t)) = (intro, &track) { m.now_playing(np(t), t0.elapsed().as_secs_f64() * 1000.0) }
-    let (mut close, mut reload_menu, mut wizard_next) = (false, false, false);
+    let (mut close, mut close_pending, mut reload_menu, mut wizard_next) = (false, false, false, false);
     // the current track's local + online offsets (looked up when the track changes)
     let mut track_offsets: Option<(PathBuf, i32)> = None;
     loop {
         win.update();
         // closing the window starts the Exit sequence (outro + window fade) instead, unless it already runs or the welcome sequence
-        // does: then it closes at once. shortcut: deliberate deviation (user request); stable defers the Exit until the intro's end + 170 ms
+        // does: then it closes at once (osmium's own). Stable (extras off) defers the Exit until the welcome sequence ends.
+        // shortcut: stable waits until the intro's end + 170 ms, this waits for `welcome_done`
         let t = t0.elapsed().as_secs_f64() * 1000.0;
-        close |= m.exit_progress(t).is_none() && m.welcome_done(t) && win.take_close_request();
+        if m.exit_progress(t).is_none() && (m.welcome_done(t) || !osm_render::extras::enabled()) && win.take_close_request() { close_pending = true }
+        if close_pending && m.welcome_done(t) { (close, close_pending) = (true, false) }
         if !win.is_open() { return None }
         let now = t0.elapsed().as_secs_f64() * 1000.0;
         if let Some(at) = intro_check.filter(|&at| now >= at) {

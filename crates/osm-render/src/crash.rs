@@ -37,6 +37,8 @@ const LABEL: [i32; 4] = [0, 0, 364, 88];
 const PANEL: [i32; 4] = [0, 461, 364, 100];
 const BUTTONS: [[i32; 4]; 2] = [[7, 475, 350, 35], [7, 518, 350, 35]];
 const BUTTON_TEXT: [&str; 2] = ["restart osmium!", "report an issue..."];
+/// A button's text; stable says "restart osu!".
+fn button_text(b: usize) -> &'static str { if b == 0 && !crate::extras::enabled() { "restart osu!" } else { BUTTON_TEXT[b] } }
 /// Flat buttons on the (85,85,85) panel: idle, hovered, pressed. "restart osmium!" sets its hover and press colours; "report an issue..."
 /// gets WinForms' own for that back colour (hover: each channel × 1.2, pressed: the 3D highlight (170) × 0.9).
 const BUTTON_RGB: [[[u8; 3]; 3]; 2] = [[[85; 3], [50, 127, 161], [61, 172, 220]], [[85; 3], [102; 3], [153; 3]]];
@@ -410,10 +412,10 @@ pub fn show(error: &str, picture: Option<Image>, res: &[&Resources], mut report:
     let ui = font("segoeui.ttf", "Segoe UI", "Aller", res);
     let button_face = face(ui, BUTTON_PX)?;
     let mut details = Details::new(error, face(ui, DETAILS_PX)?);
-    let title_chars: Vec<char> = "osmium! crashed".chars().collect();
+    let title_chars: Vec<char> = if crate::extras::enabled() { "osmium! crashed" } else { "osu! crashed" }.chars().collect();
     let title_img = Arc::new(title.render(&title_chars, |_| (TITLE_RGB, WHITE)));
     let button_imgs: Vec<Vec<Arc<Image>>> = (0..2).map(|b| {
-        let chars: Vec<char> = BUTTON_TEXT[b].chars().collect();
+        let chars: Vec<char> = button_text(b).chars().collect();
         BUTTON_RGB[b].iter().map(|&bg| Arc::new(button_face.render(&chars, |_| (WHITE, bg)))).collect()
     }).collect();
     let picture = picture.map(Arc::new);
@@ -514,7 +516,7 @@ pub fn show(error: &str, picture: Option<Image>, res: &[&Resources], mut report:
             rect(&mut cv, r, BUTTON_RGB[b][state]);
             // the flat button's text box: 2 px border and padding, 2 px more inset, the measured text (GDI's em/6 padding each side)
             // centred in it, a pressed button's 1 px down and right
-            let chars: Vec<char> = BUTTON_TEXT[b].chars().collect();
+            let chars: Vec<char> = button_text(b).chars().collect();
             let pad = (button_face.height as f32 / 6.0).ceil() as i32;
             let (tw, th) = (button_face.width(&chars) + 2 * pad, button_face.height);
             let (bx, by, bw, bh) = (r[0] + 4, r[1] + 4, r[2] - 8, r[3] - 8);

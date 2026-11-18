@@ -1133,7 +1133,7 @@ impl SongSelect {
     pub fn rolling(&self) -> bool { self.roll.is_some() }
 
     /// Random / F2: with Shift, stop a roll and go back to the map before the last random;
-    /// else stop a running roll, or start one (`roll`: the Random button) / select a random difficulty at once (F2, per the user);
+    /// else stop a running roll, or start one (`roll`: the Random button) / select a random difficulty at once (F2, osmium's own; it rolls with `extras` off);
     /// then "click-short-confirm" (forced).
     fn random(&mut self, now: f64, sounds: &mut Vec<&'static str>, action: &mut Action, roll: bool) {
         if self.shift {
@@ -1416,7 +1416,7 @@ impl SongSelect {
                 '\x1b' => { sounds.push("menuback"); action = Action::Back; None }
                 '\u{F003}' if self.roll.is_some() => None,
                 '\u{F003}' => { action = Action::Options; None }
-                '\u{F002}' => { self.random(now, &mut sounds, &mut action, false); None }
+                '\u{F002}' => { self.random(now, &mut sounds, &mut action, !crate::extras::enabled()); None }
                 // Ctrl+1..4 (`ChangeMode`, no sound)
                 '\u{F011}'..='\u{F014}' => { let m = k as i32 - 0xF011; if m != self.play_mode { self.change_mode(now, m); action = Action::ModeChanged } None }
                 '\u{F001}' => { sounds.push("click-short-confirm"); action = Action::Mods; None }

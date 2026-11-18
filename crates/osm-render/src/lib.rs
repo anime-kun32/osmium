@@ -12,6 +12,7 @@ pub mod countdown;
 #[cfg(feature = "window")]
 pub mod crash;
 pub mod dialog;
+pub mod extras;
 pub mod direct;
 pub mod downloads;
 pub mod draw;

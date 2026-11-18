@@ -514,7 +514,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.drop("Options_Graphics_FrameLimiter", "FrameSync", "Optimal", o);
     t.label(LIMITER_WARNING.into(), YELLOW, cfg.str("FrameSync") != Some("Unlimited"));
     // osmium's own (lazer's threading mode): gameplay's draw lists on their own thread, or on the main thread; read when a play starts
-    t.drop("Threading mode", "ThreadingMode", if cfg!(target_os = "cafe") { "MultiThreaded" } else { "SingleThread" }, vec![("Single thread".into(), "SingleThread".into()), ("Multi-threaded".into(), "MultiThreaded".into())]);
+    if crate::extras::enabled() { t.drop("Threading mode", "ThreadingMode", if cfg!(target_os = "cafe") { "MultiThreaded" } else { "SingleThread" }, vec![("Single thread".into(), "SingleThread".into()), ("Multi-threaded".into(), "MultiThreaded".into())]) }
     t.check("Options_Graphics_FpsCounter", "FpsCounter", false);
     t.check("Options_CompatibilityMode", "CompatibilityContext", false);
     t.label(t.l("Options_CompatibilityModeWarning"), YELLOW, true);
@@ -630,7 +630,9 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.sub("Options_General", &[], false);
     for b in ["Options_DeleteAllUnrankedMaps", "Options_ForceFolderPermissions", "Options_MarkMapsPlayed", "Options_RunUpdater"] { t.button(b, BLUE) }
     // stable shows its build here; the port shows its name, with the game build the install last ran below it
-    let ver = format!("based on {}", cfg.str("LastVersion").map_or_else(|| format!("b{}", osm_assets::game_version()), str::to_string));
+    let ver = if crate::extras::enabled() {
+        format!("based on {}", cfg.str("LastVersion").map_or_else(|| format!("b{}", osm_assets::game_version()), str::to_string))
+    } else { format!("b{}", osm_assets::game_version()) };
     let v = t.push(Kind::Version, ver, vec![]);
     t.items[v].terms = vec!["version".into()];
     let _ = adv; // advanced items only dim outside "expanded" mode, and the panel always opens expanded here (menu button / Ctrl+O)
@@ -712,7 +714,7 @@ impl Options {
         if self.cfg.str("SavePassword").is_none() { self.cfg.set("SavePassword", if self.password.is_some() { "1" } else { "0" }.into()) }
         let server = crate::bancho::server().unwrap_or("");
         if self.cfg.str("CredentialEndpoint").unwrap_or("") != server {
-            let saved = self.server_logins().into_iter().find(|l| l.0 == server);
+            let saved = self.server_logins().into_iter().find(|l| l.0 == server && crate::extras::enabled());
             self.password = saved.as_ref().and_then(|l| md5(&l.2));
             self.cfg.set("Username", saved.map(|l| l.1).unwrap_or_default());
         }
@@ -891,6 +893,7 @@ impl Options {
 
     /// This server's sign-in replaces its entry in the per-server list (signed out: dropped), so switching back restores it.
     fn remember_login(&mut self, server: &str, pw: &str) {
+        if !crate::extras::enabled() { return }
         let user = self.cfg.str("Username").unwrap_or("").to_string();
         let mut logins: Vec<_> = self.server_logins().into_iter().filter(|l| l.0 != server).collect();
         if !user.is_empty() { logins.push((server.to_string(), user, pw.to_string())) }
@@ -994,6 +997,8 @@ impl Options {
                 Kind::Link => self.tsize(Face::Light, &label, 12.0, h, Some(ELEM)).1,
                 Kind::Spinner { .. } => 30.0,
                 // the label twice: it and the blank line under it
+                // stable's: the build line (12 pt) 10 units below and above
+                Kind::Version if !crate::extras::enabled() => self.tsize(Face::Light, &label, 12.0, h, None).1 + 20.0,
                 Kind::Version => lh + 2.0 * self.tsize(Face::Light, &label, 9.0, h, None).1 + BUILD.split('|').map(|l| self.tsize(Face::Light, l, 9.0, h, None).1).sum::<f32>() + 10.0,
                 Kind::SkinPreview => PREVIEW_H,
             };
@@ -1496,9 +1501,12 @@ impl Options {
             Kind::Version => {
                 // each line centred on its own; a blank line (the label's height) between the game build and the build info
                 let hh = |t: &Option<Arc<Image>>| t.as_ref().map_or(0.0, |i| i.h as f32 / r);
-                let (name, game) = (self.text(Face::Light, "osmium!", 12.0, h, None), self.text(Face::Light, &label, 9.0, h, None));
-                let mut lines = vec![(hh(&name), name), (hh(&game), game.clone()), (hh(&game), None)];
-                for l in BUILD.split('|') { let t = self.text(Face::Light, l, 9.0, h, None); lines.push((hh(&t), t)) }
+                let mut lines = vec![];
+                if crate::extras::enabled() {
+                    let (name, game) = (self.text(Face::Light, "osmium!", 12.0, h, None), self.text(Face::Light, &label, 9.0, h, None));
+                    lines.extend([(hh(&name), name), (hh(&game), game.clone()), (hh(&game), None)]);
+                    for l in BUILD.split('|') { let t = self.text(Face::Light, l, 9.0, h, None); lines.push((hh(&t), t)) }
+                } else { let t = self.text(Face::Light, &label, 12.0, h, None); lines.push((hh(&t), t)) }
                 let mut top = y + (ih - lines.iter().map(|l| l.0).sum::<f32>()) / 2.0;
                 for (th, t) in lines {
                     if let Some(img) = t { self.put(cv, img, x + 122.0, top, 0.5, WHITE, a, r) }

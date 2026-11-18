@@ -1,0 +1,20 @@
+//! osmium's own features, the ones osu!(stable) doesn't have. Every one of them checks `enabled()`; launching with
+//! `OSMIUM_STABLE=1` turns them all off and the game behaves as stable does there:
+//! - local pp on the ranking screen (rosu-pp; `ranking.rs`, `performance` callers in the game binary)
+//! - the "Threading mode" option (multi-threaded game / draw): hidden, always single-threaded (`options.rs`, `multi_threaded`)
+//! - per-server sign-ins (cfg `ServerLogins`): stable's one sign-in, dropped when the server changes (`options.rs`)
+//! - the crash sound and the test crash key (Ctrl + ` held 7 s) (`show_crash`, `Ctx` update in the game binary)
+//! - the crash window's "osmium!" texts and its link to osmium's issue tracker: stable's "osu!" texts and bug forum (`crash.rs`)
+//! - the options panel's "osmium! / based on <build>" block: stable's build line (`options.rs`, `Kind::Version`)
+//! - F2 in song select picking a map at once: it rolls, like the Random button (`select.rs`)
+//! - closing the window during the welcome sequence quitting at once: the Exit waits for the intro (`run_menu`)
+//!
+//! Not covered (they replace things the port can't do as stable does, or are platform glue): the "Not implemented" notice, the
+//! beatmap mirror, the colour picker notice, the browser / Wii U builds, the per-set Random roll stepping (stable's per-difficulty
+//! stepping is not ported).
+
+/// Whether osmium's own features are on (unless `OSMIUM_STABLE` is set to anything but "" / "0"). Read once.
+pub fn enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OSMIUM_STABLE").map_or(true, |v| v.is_empty() || v == "0"))
+}

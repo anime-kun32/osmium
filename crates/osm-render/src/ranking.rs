@@ -104,8 +104,9 @@ impl Score {
         (50 * self.n50 + 100 * self.n100 + 300 * self.n300) as f32 / (300 * (self.n300 + self.n100 + self.n50 + self.miss)) as f32
     }
 
-    /// This play's pp on the `.osu` file `bytes`.
+    /// This play's pp on the `.osu` file `bytes` (osmium's own: none with `extras` off).
     pub fn performance(&self, bytes: &[u8]) -> Option<f64> {
+        if !crate::extras::enabled() { return None }
         let u = |v: i32| v.max(0) as u32;
         let h = osm_beatmap::pp::Hits { n300: u(self.n300), n100: u(self.n100), n50: u(self.n50), geki: u(self.geki), katu: u(self.katu), miss: u(self.miss), max_combo: u(self.max_combo) };
         // ScoreV2's total isn't the classic score rosu-pp estimates slider breaks from
