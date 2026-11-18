@@ -813,16 +813,8 @@ fn local_stamp() -> String {
 
 /// (days since 1970, hour, minute) of the local time.
 fn local_now() -> (i64, i64, i64) {
-    let t = unsafe { libc::time(std::ptr::null_mut()) };
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    #[cfg(unix)]
-    unsafe { libc::localtime_r(&t, &mut tm) };
-    #[cfg(windows)]
-    unsafe { libc::localtime_s(&mut tm, &t) };
-    #[cfg(not(any(unix, windows)))]
-    let _ = t;
-    let days = days_from_civil(tm.tm_year as i64 + 1900, tm.tm_mon as i64 + 1, tm.tm_mday as i64);
-    (days, tm.tm_hour as i64, tm.tm_min as i64)
+    let t = osm_assets::local_now();
+    (days_from_civil(t.year as i64, t.month as i64, t.day as i64), t.hour as i64, t.minute as i64)
 }
 
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {

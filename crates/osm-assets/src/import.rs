@@ -371,12 +371,10 @@ pub fn zip_dir(dir: &Path, zip: &Path) -> io::Result<()> {
 
 /// (DOS time, DOS date) of `t` in local time; 1980-01-01 for anything earlier or unknown.
 fn dos_time(t: Option<std::time::SystemTime>) -> (u16, u16) {
-    let secs = t.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as libc::time_t);
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    #[cfg(any(unix, target_os = "wasi"))] unsafe { libc::localtime_r(&secs, &mut tm) };
-    #[cfg(windows)] unsafe { libc::localtime_s(&mut tm, &secs) };
-    if tm.tm_year < 80 { return (0, 0x21) }
-    (((tm.tm_hour << 11) | (tm.tm_min << 5) | (tm.tm_sec / 2)) as u16, (((tm.tm_year - 80) << 9) | ((tm.tm_mon + 1) << 5) | tm.tm_mday) as u16)
+    let secs = t.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+    let t = crate::local_time(secs);
+    if t.year < 1980 { return (0, 0x21) }
+    (((t.hour << 11) | (t.minute << 5) | (t.second / 2)) as u16, (((t.year - 1980) << 9) | (t.month << 5) | t.day) as u16)
 }
 
 /// IBM code page 437

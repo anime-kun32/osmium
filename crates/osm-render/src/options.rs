@@ -44,11 +44,8 @@ fn user_name() -> String {
 fn long_date() -> String {
     const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
     const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    let t = unsafe { libc::time(std::ptr::null_mut()) };
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    #[cfg(any(unix, target_os = "wasi"))] unsafe { libc::localtime_r(&t, &mut tm) };
-    #[cfg(windows)] unsafe { libc::localtime_s(&mut tm, &t) };
-    format!("{}, {} {}, {}", DAYS[tm.tm_wday as usize % 7], MONTHS[tm.tm_mon as usize % 12], tm.tm_mday, tm.tm_year + 1900)
+    let t = osm_assets::local_now();
+    format!("{}, {} {}, {}", DAYS[t.weekday as usize % 7], MONTHS[(t.month - 1) as usize % 12], t.day, t.year)
 }
 
 impl Cfg {

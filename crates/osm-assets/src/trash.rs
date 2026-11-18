@@ -36,12 +36,16 @@ mod imp {
     }
 }
 
-/// The browser build: no system trash, so `$XDG_DATA_HOME/Trash/files` (in the page's own storage), a free name like the freedesktop trash's.
-#[cfg(target_os = "wasi")]
+/// The browser build and the Wii U: no system trash, so `$XDG_DATA_HOME/Trash/files` (in the page's own storage), a free name like the
+/// freedesktop trash's. The Wii U has no environment, so its trash sits in the working folder.
+#[cfg(any(target_os = "wasi", target_os = "cafe"))]
 mod imp {
     use std::{fs, io, path::{Path, PathBuf}};
     pub fn send(path: &Path) -> io::Result<()> {
-        let files = PathBuf::from(std::env::var_os("XDG_DATA_HOME").ok_or(io::ErrorKind::NotFound)?).join("Trash/files");
+        let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+        // shortcut: a path on another drive than the working folder can't be moved there and so isn't deleted, give the console a trash per drive if that matters.
+        #[cfg(target_os = "cafe")] let base = base.or_else(|| std::env::current_dir().ok());
+        let files = base.ok_or(io::ErrorKind::NotFound)?.join("Trash/files");
         fs::create_dir_all(&files)?;
         let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?.to_string_lossy().into_owned();
         let to = (1..).map(|n| files.join(if n == 1 { name.clone() } else { format!("{name}.{n}") })).find(|p| !p.exists()).unwrap();

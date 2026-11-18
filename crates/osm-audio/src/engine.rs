@@ -2,7 +2,25 @@
 //! device format when needed. The game clock is the wall clock minus the measured output lag (the callback's playback timestamp, smoothed),
 //! so what is seen matches what is heard; `OSM_AUDIO_LATENCY` (ms) forces a fixed lag instead.
 use crate::{gain, stretch::Stretch, Hit, LoopSpec, Sample, EFFECT, MUSIC, RATE};
-use std::{collections::HashMap, path::Path, sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}, mpsc, Arc, RwLock, Weak}, thread, time::Instant};
+use std::{collections::HashMap, path::Path, sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc, Arc, RwLock, Weak}, thread, time::Instant};
+#[cfg(target_has_atomic = "64")]
+use std::sync::atomic::AtomicU64;
+
+/// Targets without 64-bit atomics (the Wii U's 32-bit PowerPC): the few `AtomicU64` calls used here, behind a lock.
+#[cfg(not(target_has_atomic = "64"))]
+struct AtomicU64(std::sync::Mutex<u64>);
+#[cfg(not(target_has_atomic = "64"))]
+impl AtomicU64 {
+    const fn new(v: u64) -> Self { Self(std::sync::Mutex::new(v)) }
+    fn get(&self) -> std::sync::MutexGuard<'_, u64> { self.0.lock().unwrap_or_else(|e| e.into_inner()) }
+    fn load(&self, _: Ordering) -> u64 { *self.get() }
+    fn store(&self, v: u64, _: Ordering) { *self.get() = v }
+    fn fetch_add(&self, v: u64, _: Ordering) -> u64 { let mut g = self.get(); let old = *g; *g = old.wrapping_add(v); old }
+    fn compare_exchange(&self, current: u64, new: u64, _: Ordering, _: Ordering) -> Result<u64, u64> {
+        let mut g = self.get();
+        if *g == current { *g = new; Ok(current) } else { Err(*g) }
+    }
+}
 
 /// mixer frames rendered at a time: a hit sound starts after what is already rendered, so this bounds its extra delay (1.5 ms)
 const CHUNK: usize = 64;

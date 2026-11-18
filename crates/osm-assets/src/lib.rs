@@ -23,6 +23,57 @@ pub fn temp_dir() -> std::path::PathBuf {
     std::env::temp_dir()
 }
 
+/// A moment in local time: year, month 1-12, day 1-31, weekday 0-6 (Sunday = 0), hour, minute, second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalTime { pub year: i32, pub month: i32, pub day: i32, pub weekday: i32, pub hour: i32, pub minute: i32, pub second: i32 }
+
+/// Unix seconds `secs` in the local time zone.
+#[cfg(not(target_os = "cafe"))]
+pub fn local_time(secs: i64) -> LocalTime {
+    let secs = secs as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    #[cfg(any(unix, target_os = "wasi"))] unsafe { libc::localtime_r(&secs, &mut tm) };
+    #[cfg(windows)] unsafe { libc::localtime_s(&mut tm, &secs) };
+    LocalTime { year: tm.tm_year + 1900, month: tm.tm_mon + 1, day: tm.tm_mday, weekday: tm.tm_wday, hour: tm.tm_hour, minute: tm.tm_min, second: tm.tm_sec }
+}
+
+/// Wii U: the console clock is already local time (no time zone), so the seconds are only split into a date.
+#[cfg(target_os = "cafe")]
+pub fn local_time(secs: i64) -> LocalTime { calendar(secs) }
+
+/// The current local time.
+pub fn local_now() -> LocalTime {
+    local_time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64))
+}
+
+/// Unix seconds split into a proleptic Gregorian date and time, no time zone.
+#[cfg_attr(not(target_os = "cafe"), allow(dead_code))]
+fn calendar(secs: i64) -> LocalTime {
+    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
+    // days → civil date, counted from 0000-03-01 so the leap day ends each 400-year era
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    LocalTime {
+        year: (yoe + era * 400 + i64::from(month <= 2)) as i32, month: month as i32, day: (doy - (153 * mp + 2) / 5 + 1) as i32,
+        weekday: (days + 4).rem_euclid(7) as i32, // 1970-01-01 was a Thursday
+        hour: (rem / 3600) as i32, minute: (rem / 60 % 60) as i32, second: (rem % 60) as i32,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn calendar_splits_unix_seconds() {
+    let t = |year, month, day, weekday, hour, minute, second| LocalTime { year, month, day, weekday, hour, minute, second };
+    assert_eq!(calendar(0), t(1970, 1, 1, 4, 0, 0, 0));
+    assert_eq!(calendar(951_782_400 + 3_723), t(2000, 2, 29, 2, 1, 2, 3));
+    assert_eq!(calendar(1_767_225_599), t(2025, 12, 31, 3, 23, 59, 59));
+}
+
 pub fn builtin() -> Vec<Resources> {
     static DLLS: std::sync::OnceLock<[&'static [u8]; 2]> = std::sync::OnceLock::new();
     DLLS.get_or_init(|| ["osu!gameplay.dll", "osu!ui.dll"].map(|f| &*Box::leak(local::read(f).into_boxed_slice()))).iter().map(|d| Resources::embedded(d)).collect()
