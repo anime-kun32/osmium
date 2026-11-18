@@ -192,7 +192,7 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// fullscreen left for the desktop while unfocused (alt-tab), put back on focus; the options panel was open last frame
     away: std::cell::Cell<bool>, opts_shown: std::cell::Cell<Option<bool>>,
     /// CompatibilityContext as last seen (a change restarts the game) and the restart pending
-    compat: std::cell::Cell<bool>, restart: std::cell::Cell<bool>,
+    compat: std::cell::Cell<bool>, threaded: std::cell::Cell<bool>, restart: std::cell::Cell<bool>,
     /// Options > Audio > Offset wizard was clicked (the menu / song select open it)
     offset_wizard: std::cell::Cell<bool>,
     /// DetectPerformanceIssues' background-app scan: on (shared with its thread) and what it found
@@ -564,7 +564,9 @@ impl Ctx<'_> {
         // CompatibilityContext changed: the game restarts (on the other kind of GL context)
         let compat = o.cfg.bool("CompatibilityContext", false);
         // (the menu runs its own exit sequence for it)
-        if compat != self.compat.replace(compat) && !self.restart.replace(true) && self.screen.get() != Screen::Menu { self.start_exit() }
+        // (so does the Threading mode: which thread runs what is set up at start)
+        let threaded = multi_threaded(&o.cfg);
+        if (compat != self.compat.replace(compat)) | (threaded != self.threaded.replace(threaded)) && !self.restart.replace(true) && self.screen.get() != Screen::Menu { self.start_exit() }
         // the resolution list (Options > Graphics), and a size picked from it (`GameBase.SetScreenSize`, saved for the current mode)
         if o.is_open() {
             let (fs, lb) = (o.cfg.bool("Fullscreen", true), o.cfg.bool("Letterboxing", o.cfg.bool("Fullscreen", true)));
@@ -1671,9 +1673,10 @@ impl Ctx<'_> {
         // stable swaps without waiting for the display unless FrameSync is VSync, so its frames show at once (and tear)
         #[cfg(not(target_os = "wasi"))]
         { win.tearing = self.opts.borrow().cfg.str("FrameSync") != Some("VSync"); }
+        let cmds = cv.cmds.len();
         match shot {
             Some(upload) => { let rgb = win.present_captured(&cv); self.save_screenshot(&rgb, cv.w, cv.h, upload, now) }
-            None => win.present(&cv),
+            None => win.present(cv),
         }
         // OSM_FRAME_STATS=1: every 2 s, the average frame time split into the screen's own work (and the limiter's sleep), the overlays
         // added here, the GL submit and the swap
@@ -1684,7 +1687,7 @@ impl Ctx<'_> {
             let end = self.t0.elapsed().as_secs_f64() * 1000.0;
             let mut p = SUMS.get();
             if p[2] > 0.0 { p[3] += now - p[2] }
-            (p[0], p[2], p[4], p[5], p[6], p[7]) = (p[0] + 1.0, end, p[4] + pre - now, p[5] + win.prof.0, p[6] + win.prof.1, p[7] + cv.cmds.len() as f64);
+            (p[0], p[2], p[4], p[5], p[6], p[7]) = (p[0] + 1.0, end, p[4] + pre - now, p[5] + win.prof.0, p[6] + win.prof.1, p[7] + cmds as f64);
             #[cfg(target_os = "linux")]
             { win.track_frames = true; }
             if end - p[1] >= 2000.0 {
@@ -1867,7 +1870,14 @@ fn main() {
     let fullscreen = fixed_size.is_none() && (cfg.bool("Fullscreen", true) || cfg.bool("Letterboxing", cfg.bool("Fullscreen", true)));
     let (w, h) = fixed_size.unwrap_or((cfg_size("Width").unwrap_or(1280), cfg_size("Height").unwrap_or(720)));
     // the window first: the sprite resolution depends on its height. CompatibilityContext asks for GLES (stable's ANGLE)
+    #[cfg_attr(target_os = "wasi", allow(unused_mut))]
     let mut win = match Window::new("osu!", w, h, fullscreen, cfg.bool("CompatibilityContext", false), builtin) { Ok(w) => w, Err(e) => fatal(&format!("can't open the game window: {e}")) };
+    // Threading mode (as in lazer). Multi-threaded: this thread keeps the window's events (input), the game runs on the update
+    // thread and GL on the draw thread. Single-threaded: all of it here.
+    #[cfg(not(target_os = "wasi"))]
+    let threaded = multi_threaded(&cfg);
+    // the game, from its start-up to its exit
+    let run = move |mut win: Window| {
     let modes = win.video_modes();
     let max_texture = win.max_texture_size();
     let hires = use_hires(if fullscreen { win.monitor_height().unwrap_or(h) } else { h }, &cfg, max_texture);
@@ -1879,6 +1889,7 @@ fn main() {
     let opts = { let mut o = opts; o.cfg.set("Fullscreen", if win.page_fullscreen() { "1" } else { "0" }.into()); o };
     let (cfg_fs, cfg_compat) = (opts.cfg.bool("Fullscreen", true), opts.cfg.bool("CompatibilityContext", false));
     let cfg_lb = opts.cfg.bool("Letterboxing", cfg_fs);
+    let cfg_threaded = multi_threaded(&opts.cfg);
     let (perf_scan, perf_rx) = start_perf_scan(opts.cfg.bool("DetectPerformanceIssues", true));
     // the audio output (AudioDevice, AudioCompatibility) before the first engine starts
     osm_audio::set_output(opts.cfg.str("AudioDevice").unwrap_or(""), opts.cfg.bool("AudioCompatibility", false));
@@ -1889,7 +1900,7 @@ fn main() {
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, builtin)), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, builtin)), account: RefCell::new(osm_render::account::AccountDialog::new(&skin, builtin)), account_replies: mpsc::channel(), last_username: osu_db_player(inst), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, builtin)), force_reskin: Default::default(), skin_load: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), crash_hold: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), retry_from_play: Default::default(), dim_level: Default::default(), touch_device: Default::default(), submitting: Default::default(), submission: Default::default(), favourite_sets: Default::default(), play_count: Default::default(), retry_count: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), unsubmitted: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
-        display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), restart: Default::default(), offset_wizard: Default::default(),
+        display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), threaded: std::cell::Cell::new(cfg_threaded), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
@@ -1952,7 +1963,21 @@ fn main() {
             #[cfg(not(unix))] if let Err(e) = c.spawn() { eprintln!("osmium: couldn't restart ({e})") }
         }
     }
+    };
+    #[cfg(not(target_os = "wasi"))]
+    if threaded {
+        win.start_draw_thread();
+        // (the stack: the game's screens nest deeply, and were written for the main thread's)
+        return std::thread::scope(|s| {
+            let game = std::thread::Builder::new().name("update".into()).stack_size(32 << 20).spawn_scoped(s, move || run(win)).expect("starting the update thread");
+            osm_render::window::pump_until(|| game.is_finished());
+        });
+    }
+    run(win)
 }
+
+/// The Threading mode option: multi-threaded unless the cfg says SingleThread.
+fn multi_threaded(cfg: &options::Cfg) -> bool { cfg.str("ThreadingMode") != Some("SingleThread") }
 
 /// A start-up error: printed, and on Windows also shown in a message box (a double-clicked osmium's console closes when it exits).
 fn fatal(msg: &str) -> ! {
@@ -4184,7 +4209,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             true
         }
     };
-    let mut renderer = if ctx.opts.borrow().cfg.str("ThreadingMode") == Some("SingleThread") { Renderer::Inline(Box::new(render_step)) } else {
+    let mut renderer = if !multi_threaded(&ctx.opts.borrow().cfg) { Renderer::Inline(Box::new(render_step)) } else {
         let mut step = render_step;
         Renderer::Thread(std::thread::spawn(move || while !quit_r.load(Relaxed) { if !step() { std::thread::park_timeout(Duration::from_millis(1)) } }))
     };

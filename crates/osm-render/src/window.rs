@@ -1,19 +1,43 @@
 //! GPU window for the `osmium` binary: winit + glutin (EGL/GLX, OpenGL ES 2.0 context, desktop GL fallback) presenting `draw::Canvas` lists through `gpu::Gpu`.
 //! Polled like a game loop (`update` pumps pending events without blocking), so input can be sampled every millisecond.
+//!
+//! Threads (the "Threading mode" option, as in lazer). Single-threaded: events, the game and GL all on the thread that made the window.
+//! Multi-threaded: that thread only runs the event loop (`pump_until`, the input thread), the game runs on another one (the update
+//! thread, which owns the `Window`) and GL on a third (`Window::start_draw_thread`), which draws the newest frame handed to `present`.
 use crate::{draw::Canvas, gpu::Gpu};
 use glutin::{config::ConfigTemplateBuilder, context::{ContextApi, ContextAttributesBuilder, PossiblyCurrentContext, Version}, display::GetGlDisplay, prelude::*, surface::{Surface, SwapInterval, WindowSurface}};
 use glutin_winit::{DisplayBuilder, GlWindow};
 use osm_assets::Resources;
 use glow::HasContext;
-use std::{collections::{HashMap, HashSet}, num::NonZeroU32, time::{Duration, Instant}};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, num::NonZeroU32, sync::{mpsc, Arc, Condvar, Mutex}, time::{Duration, Instant}};
 use winit::{application::ApplicationHandler, event::{DeviceEvent, DeviceId, ElementState, MouseScrollDelta, WindowEvent}, event_loop::{ActiveEventLoop, EventLoop}, keyboard::PhysicalKey, platform::pump_events::{EventLoopExtPumpEvents, PumpStatus}, raw_window_handle::HasWindowHandle, window::{CursorGrabMode, Fullscreen, WindowAttributes, WindowId}};
 pub use winit::{event::MouseButton, keyboard::KeyCode};
 
-// field order = drop order: context, surface, then the window they belong to
-struct Gl { ctx: PossiblyCurrentContext, surface: Surface<WindowSurface>, window: winit::window::Window }
+/// The OS window, shared by the threads (winit's window can be used from any of them).
+#[derive(Clone)]
+struct Gl { window: Arc<winit::window::Window>,
+    /// Windows: a transparent cursor that stands in for hiding it (see `show_cursor`)
+    #[cfg(windows)] blank: Option<winit::window::CustomCursor> }
+
+impl Gl {
+    /// winit's Windows confine clips a hidden cursor to the window's centre pixel; stable clips to the client area, so the cursor
+    /// is made transparent there instead of hidden.
+    fn show_cursor(&self, on: bool) {
+        #[cfg(windows)]
+        if let Some(b) = &self.blank { return if on { self.window.set_cursor(winit::window::CursorIcon::Default) } else { self.window.set_cursor(b.clone()) } }
+        self.window.set_cursor_visible(on)
+    }
+}
+
+/// GL things on their way from the thread that made them to the one that uses them: a context is handed over only while it is current
+/// nowhere, and its objects (`Gpu`) go with it.
+struct Parked<T>(T);
+unsafe impl<T> Send for Parked<T> {}
 
 #[derive(Default)]
-struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glow::Context>, err: Option<String>, closed: bool, close_req: bool, mouse: (f32, f32), buttons: HashSet<MouseButton>, clicked: Vec<MouseButton>, keys: HashSet<KeyCode>, pressed: Vec<KeyCode>,
+struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>,
+    /// the new window's context (current on the thread that made it), surface and GL functions, until `Window::open` takes them
+    made: Option<Parked<(PossiblyCurrentContext, Surface<WindowSurface>, glow::Context)>>, err: Option<String>, closed: bool, close_req: bool, mouse: (f32, f32), buttons: HashSet<MouseButton>, clicked: Vec<MouseButton>, keys: HashSet<KeyCode>, pressed: Vec<KeyCode>,
     /// key repeats (stable's own timer, see `update`), and wheel notches (+ = up) seen by the last `update`
     repeated: Vec<KeyCode>, wheel: f32,
     /// the repeat timer (ms), the last `update`, the window was focused then
@@ -30,8 +54,6 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>, glow: Option<glo
     focused: bool, inside: bool,
     /// mouse settings; `mouse` is the game cursor, `os` the OS pointer (they differ with raw input)
     input: Input, os: (f32, f32),
-    /// Windows: a transparent cursor that stands in for hiding it (see `show_cursor`)
-    #[cfg(windows)] blank: Option<winit::window::CustomCursor>,
     /// last raw motion came from an absolute device; `abs_raw`: it set `mouse` itself (AbsoluteToOsuWindow)
     abs: bool, abs_raw: bool,
     /// a relative delta since the last `CursorMoved` (non-X11 absolute detection), our own warp target (and when it was asked for),
@@ -204,30 +226,49 @@ impl State {
         let ctx = ctx.make_current(&surface).map_err(|e| e.to_string())?;
         // no vsync: presenting must not block the 1 ms input poll on the same thread
         let _ = surface.set_swap_interval(&ctx, SwapInterval::DontWait);
-        self.glow = Some(unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) });
-        #[cfg(windows)] { self.blank = winit::window::CustomCursor::from_rgba(vec![0u8; 4], 1, 1, 0, 0).ok().map(|c| el.create_custom_cursor(c)) }
-        self.show_cursor(&window, false);
+        let glow = unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) };
+        let gl = Gl { window: Arc::new(window), #[cfg(windows)] blank: winit::window::CustomCursor::from_rgba(vec![0u8; 4], 1, 1, 0, 0).ok().map(|c| el.create_custom_cursor(c)) };
+        let window = &gl.window;
+        gl.show_cursor(false);
         // stable's game form starts at Opacity 0; mapped only after that so it never flashes opaque
         #[cfg(target_os = "linux")]
-        { self.x11 = X11::new(&window); if let Some(x) = &self.x11 { x.set(0.0); if window.fullscreen().is_some() { x.fullscreen() } } }
+        { self.x11 = X11::new(window); if let Some(x) = &self.x11 { x.set(0.0); if window.fullscreen().is_some() { x.fullscreen() } } }
         #[cfg(target_os = "linux")]
-        { self.wl = crate::wayland::Wl::new(&window, matches!(&display, glutin::display::Display::Egl(d) if glutin::display::GetDisplayExtensions::extensions(d).contains("EGL_EXT_swap_tearing_hint"))); if let Some(w) = &self.wl { w.opacity(0.0) } }
+        { self.wl = crate::wayland::Wl::new(window, matches!(&display, glutin::display::Display::Egl(d) if glutin::display::GetDisplayExtensions::extensions(d).contains("EGL_EXT_swap_tearing_hint"))); if let Some(w) = &self.wl { w.opacity(0.0) } }
         // stable always knows the cursor (it polls the OS position); winit only reports it on motion, so start from the X pointer
         #[cfg(target_os = "linux")]
         if let Some(p) = self.x11.as_ref().and_then(X11::pointer) { (self.mouse, self.os) = (p, p) }
         window.set_visible(true); // mapping is async: the cursor is confined on `Focused`
-        self.gl = Some(Gl { window, surface, ctx });
+        self.made = Some(Parked((ctx, surface, glow)));
+        self.gl = Some(gl);
         Ok(())
     }
 }
 
 impl State {
-    /// winit's Windows confine clips a hidden cursor to the window's centre pixel; stable clips to the client area, so the cursor
-    /// is made transparent there instead of hidden.
-    fn show_cursor(&self, w: &winit::window::Window, on: bool) {
-        #[cfg(windows)]
-        if let Some(b) = &self.blank { return if on { w.set_cursor(winit::window::CursorIcon::Default) } else { w.set_cursor(b.clone()) } }
-        w.set_cursor_visible(on)
+    /// What the game sees until its next update: where things stand now, and what happened since the last one.
+    fn seen(&mut self) -> Seen {
+        use std::mem::take;
+        Seen { mouse: self.mouse, buttons: self.buttons.clone(), keys: self.keys.clone(), focused: self.focused, inside: self.inside, closed: self.closed, pen: self.pen,
+            pressed: take(&mut self.pressed), clicked: take(&mut self.clicked), repeated: take(&mut self.repeated), wheel: take(&mut self.wheel), typed: take(&mut self.typed),
+            edits: take(&mut self.edits), pen_pending: take(&mut self.pen_pending) }
+    }
+    /// Whether the OS pointer was asked to move to `p` (window px): focused, game cursor in the window, and the platform allows it.
+    fn warp_to(&mut self, p: (f32, f32)) -> bool {
+        // "inside" is stable's client-rect test of the cursor position, not enter/leave events: a pointer resting on the
+        // window as it maps may get no `CursorEntered` until it moves, and the warp was skipped
+        let (w, h) = self.size();
+        let inside = (0.0..w).contains(&self.mouse.0) && (0.0..h).contains(&self.mouse.1);
+        if rawlog() { eprintln!("rawlog: warp to {p:?} focused {} inside {inside} (game cursor {:?})", self.focused, self.mouse) }
+        let Some(g) = self.gl.as_ref().filter(|_| self.focused && inside) else { return false };
+        let p = (p.0.round(), p.1.round());
+        #[cfg(target_os = "linux")]
+        let wl = { let s = g.window.scale_factor(); self.wl.as_ref().is_some_and(|w| w.warp((p.0 as f64 / s, p.1 as f64 / s))) };
+        #[cfg(not(target_os = "linux"))]
+        let wl = false;
+        let ok = wl || g.window.set_cursor_position(winit::dpi::PhysicalPosition::new(p.0 as f64, p.1 as f64)).is_ok();
+        if ok { (self.mouse, self.warp) = (p, Some((p, Instant::now()))) }
+        ok
     }
     #[cfg(test)]
     fn size(&self) -> (f32, f32) { self.test_size }
@@ -347,7 +388,6 @@ impl ApplicationHandler for State {
             WindowEvent::Resized(s) if self.fixed.is_some_and(|f| f != (s.width, s.height)) => if let (Some(gl), Some(f)) = (&self.gl, self.fixed) {
                 let _ = gl.window.request_inner_size(winit::dpi::PhysicalSize::new(f.0, f.1));
             },
-            WindowEvent::Resized(s) => if let (Some(gl), Some(w), Some(h)) = (&self.gl, NonZeroU32::new(s.width), NonZeroU32::new(s.height)) { gl.surface.resize(&gl.ctx, w, h) },
             WindowEvent::CursorMoved { position, .. } => self.cursor_moved((position.x as f32, position.y as f32)),
             // touchpads report pixels: ~one notch per 50 px
             WindowEvent::MouseWheel { delta, .. } => match delta {
@@ -394,15 +434,152 @@ fn confine(w: &winit::window::Window, on: bool) {
     if let Err(e) = w.set_cursor_grab(if on { CursorGrabMode::Confined } else { CursorGrabMode::None }) { eprintln!("cursor confine: {e}") }
 }
 
-// drop order: GL objects, window/context, then the event loop (display connection)
-pub struct Window { gpu: Gpu, st: State, el: EventLoop<()>,
+/// What the game sees of the input between two `update`s (the shared `State` moves on meanwhile when another thread runs the event loop).
+#[derive(Default)]
+struct Seen { mouse: (f32, f32), buttons: HashSet<MouseButton>, keys: HashSet<KeyCode>, focused: bool, inside: bool, closed: bool, pen: bool,
+    pressed: Vec<KeyCode>, clicked: Vec<MouseButton>, repeated: Vec<KeyCode>, wheel: f32, typed: String, edits: Vec<crate::text_edit::Edit>, pen_pending: bool }
+
+/// The event loop with the state it feeds, kept by the thread that made the window (an event loop cannot leave its thread).
+// field order = drop order: the window (in the state), then the event loop (display connection)
+struct Pump { sh: Arc<Mutex<State>>, el: EventLoop<()> }
+thread_local! { static PUMP: RefCell<Option<Pump>> = const { RefCell::new(None) } }
+
+/// The event handlers, each under the state's lock.
+struct Locked<'a>(&'a Mutex<State>);
+impl ApplicationHandler for Locked<'_> {
+    fn device_event(&mut self, el: &ActiveEventLoop, id: DeviceId, ev: DeviceEvent) { self.0.lock().unwrap().device_event(el, id, ev) }
+    fn resumed(&mut self, el: &ActiveEventLoop) { self.0.lock().unwrap().resumed(el) }
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, ev: WindowEvent) { self.0.lock().unwrap().window_event(el, id, ev) }
+}
+
+impl Pump {
+    /// Raw motion, then the pending window events (waiting up to `wait` for one), then what follows from them.
+    fn step(&mut self, wait: Duration) {
+        // raw motion before the window events, so a device switch is known before its `CursorMoved`
+        #[cfg(target_os = "linux")]
+        { let mut g = self.sh.lock().unwrap(); for m in g.x11.as_mut().map(X11::motion).unwrap_or_default() { match m { Motion::Rel(x, y) => g.rel((x, y)), Motion::Abs(u, v) => g.abs((u, v)) } } }
+        let exit = matches!(self.el.pump_app_events(Some(wait), &mut Locked(&self.sh)), PumpStatus::Exit(_));
+        let mut g = self.sh.lock().unwrap();
+        let g = &mut *g;
+        if exit { g.closed = true }
+        #[cfg(target_os = "linux")]
+        if let Some(scale) = g.gl.as_ref().map(|g| g.window.scale_factor()) {
+            let hide = !g.input.os_cursor;
+            for e in g.wl.as_mut().map(|w| w.poll(hide)).unwrap_or_default() {
+                // the protocol speaks surface units, the game window pixels
+                g.pen_event(match e { crate::wayland::Pen::Move(x, y) => crate::wayland::Pen::Move(x * scale, y * scale), b => b })
+            }
+        }
+        // a relative raw cursor that stopped driving (on the edge pixel) while the OS pointer is in the window: the OS pointer is put on
+        // it and drives from there, so leaving the window does not jump
+        if g.awaiting_handoff() && g.warp.is_none() && (g.os == g.mouse || !g.warp_to(g.mouse)) { g.handed_off = true }
+        let want = g.confined();
+        if g.grab != Some(want) {
+            if rawlog() { eprintln!("rawlog: confine {want}") }
+            if let Some(gl) = &g.gl { confine(&gl.window, want) }
+            g.grab = Some(want)
+        }
+    }
+}
+
+/// Run this thread's event loop (the window made here) until `done`, about 1000 times a second: the input thread of the multi-threaded
+/// mode, while the `Window` itself is with the update thread.
+pub fn pump_until(done: impl Fn() -> bool) {
+    while !done() { PUMP.with_borrow_mut(|p| match p { Some(p) => p.step(Duration::from_millis(1)), None => std::thread::sleep(Duration::from_millis(1)) }) }
+}
+
+/// How a frame is shown: the window's size, the frame's top-left and size in it, and the swap's options.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct Show { win: (usize, usize), at: (i32, i32), size: (usize, usize), tearing: bool, track: bool, flush: bool }
+
+/// The GL context with everything made in it, on the one thread it is current on.
+// field order = drop order: GL objects, context, surface, then the window they belong to (in the state)
+struct GlSide { gpu: Gpu, ctx: PossiblyCurrentContext, surface: Surface<WindowSurface>, sh: Arc<Mutex<State>>,
+    /// the window size the surface was last sized for
+    sized: (usize, usize) }
+
+impl GlSide {
+    /// Draw the list: with `show` into its place in the window and swapped, else as it is and not shown. `shot`: the frame read back
+    /// (RGBA rows, bottom first). Also the ms spent submitting and swapping.
+    fn run(&mut self, cv: &Canvas, show: Option<Show>, shot: bool) -> ((f64, f64), Vec<u8>) {
+        let t = Instant::now();
+        match show {
+            Some(s) => {
+                // the window was resized: its surface follows
+                if s.win != self.sized {
+                    if let (Some(w), Some(h)) = (NonZeroU32::new(s.win.0 as u32), NonZeroU32::new(s.win.1 as u32)) { self.surface.resize(&self.ctx, w, h) }
+                    self.sized = s.win
+                }
+                self.gpu.draw_in(cv, s.win, s.at, s.size)
+            }
+            None => { self.gpu.unbind(); self.gpu.draw(cv) }
+        }
+        let mut px = vec![0u8; if shot { cv.w * cv.h * 4 } else { 0 }];
+        if shot { unsafe { self.gpu.gl.read_pixels(0, 0, cv.w as i32, cv.h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px))) } }
+        let Some(s) = show else { return ((t.elapsed().as_secs_f64() * 1000.0, 0.0), px) };
+        self.gpu.unbind();
+        let t1 = Instant::now();
+        #[cfg(target_os = "linux")]
+        if let Some(w) = self.sh.lock().unwrap().wl.as_ref() { w.tearing(s.tearing); if s.track { w.track_frame() } }
+        if let Err(e) = self.surface.swap_buffers(&self.ctx) { eprintln!("swap: {e}") }
+        let prof = ((t1 - t).as_secs_f64() * 1000.0, t1.elapsed().as_secs_f64() * 1000.0);
+        // ForceFrameFlush ("reduce dropped frames"): glFlush + glFinish after the swap
+        if s.flush { unsafe { self.gpu.gl.flush(); self.gpu.gl.finish() } }
+        (prof, px)
+    }
+}
+
+/// A frame on its way to the draw thread, and a screenshot's way back.
+struct Frame { cv: Canvas, show: Show, shot: Option<mpsc::Sender<Vec<u8>>> }
+
+/// What the update and draw threads share: the newest frame not drawn yet (a newer one replaces it, like the spare buffer of lazer's
+/// triple buffer, so neither thread waits for the other), the order to stop, and the last drawn frame's timings.
+#[derive(Default)]
+struct Queue { next: Mutex<(Option<Frame>, bool)>, wake: Condvar, prof: Mutex<(f64, f64)> }
+
+/// Where GL runs: on the window's own thread (`here`), or on the draw thread.
+// `here` is marked sendable for the `Window` around it, which changes threads only once GL has its own (`here` is None by then)
+struct Drawer { here: Option<Parked<GlSide>>, thread: Option<(Arc<Queue>, std::thread::JoinHandle<()>)> }
+
+impl Drawer {
+    /// Draw and show a frame: at once on this thread, or handed to the draw thread (a screenshot waits for it).
+    fn frame(&mut self, cv: Canvas, show: Show, shot: bool) -> ((f64, f64), Vec<u8>) {
+        if let Some(gl) = &mut self.here { return gl.0.run(&cv, Some(show), shot) }
+        let Some((q, _)) = &self.thread else { return Default::default() };
+        let (tx, rx) = mpsc::channel();
+        let mut f = Frame { cv, show, shot: shot.then_some(tx) };
+        let mut next = q.next.lock().unwrap();
+        // a frame the draw thread never got to: only its textures to upload are still wanted
+        if let Some(mut old) = next.0.take() { f.cv.upload.append(&mut old.cv.upload) }
+        next.0 = Some(f);
+        drop(next);
+        q.wake.notify_one();
+        let prof = *q.prof.lock().unwrap();
+        (prof, rx.recv().unwrap_or_default())
+    }
+}
+
+impl Drop for Drawer {
+    fn drop(&mut self) {
+        let Some((q, t)) = self.thread.take() else { return };
+        q.next.lock().unwrap().1 = true;
+        q.wake.notify_one();
+        let _ = t.join();
+    }
+}
+
+// drop order: GL (its thread ended), then this side's hold on the window; the event loop stays with its thread
+pub struct Window { gl: Drawer, sh: Arc<Mutex<State>>, st: Seen, w: Gl,
+    /// a native Wayland window; the context is GLES; GL_MAX_TEXTURE_SIZE
+    wayland: bool, gles: bool, max_texture: i32,
     /// stable's open fade: opacity and the time of its last 10 ms timer tick, until it reaches 1
     fade_in: Option<(f64, Instant)>,
     /// letterboxing: the game's size and its top-left in the window (None: the game fills the window)
     game: Option<((usize, usize), (i32, i32))>,
     /// the monitor's mode when the window opened (stable's InitialDesktopResolution); glFinish after each swap (ForceFrameFlush)
     desktop: (u32, u32), pub force_flush: bool,
-    /// ms the last `present` spent submitting the draw list, and swapping
+    /// ms the last frame drawn spent submitting the draw list, and swapping
     pub prof: (f64, f64),
     /// frames may be shown as they come, mid-refresh, instead of at the next vblank (Wayland: a hint the compositor follows for a
     /// fullscreen window; elsewhere a swap without vsync already tears); `track_frames`: follow each frame to the screen (`presented`)
@@ -429,16 +606,16 @@ impl Window {
         let attrs = WindowAttributes::default().with_visible(false).with_title(title).with_inner_size(winit::dpi::PhysicalSize::new(w as u32, h as u32))
             .with_resizable(false).with_enabled_buttons(winit::window::WindowButtons::CLOSE);
         let mut win = Self::open(attrs, false, res)?;
-        win.st.fixed = Some((w as u32, h as u32));
-        if let Some(g) = &win.st.gl {
-            if let Some(m) = g.window.current_monitor() {
-                let (ms, mp, os) = (m.size(), m.position(), g.window.outer_size());
-                g.window.set_outer_position(winit::dpi::PhysicalPosition::new(mp.x + (ms.width as i32 - os.width as i32) / 2, mp.y + (ms.height as i32 - os.height as i32) / 2));
-            }
+        win.sh.lock().unwrap().fixed = Some((w as u32, h as u32));
+        let g = &win.w.window;
+        if let Some(m) = g.current_monitor() {
+            let (ms, mp, os) = (m.size(), m.position(), g.outer_size());
+            g.set_outer_position(winit::dpi::PhysicalPosition::new(mp.x + (ms.width as i32 - os.width as i32) / 2, mp.y + (ms.height as i32 - os.height as i32) / 2));
         }
         // the crash window shows at once (no fade-in like the game window's)
         win.set_opacity(1.0);
-        win.set_input(Input { os_cursor: true, confine: false, ..win.st.input });
+        let input = win.sh.lock().unwrap().input;
+        win.set_input(Input { os_cursor: true, confine: false, ..input });
         Ok(win)
     }
 
@@ -461,59 +638,71 @@ impl Window {
         // modes are needed from the start
         let t = Instant::now();
         while st.wayland() && t.elapsed() < Duration::from_secs(1) {
-            let (Some(g), Some(gl)) = (&st.gl, &st.glow) else { break };
+            let (Some(g), Some(Parked((ctx, surface, gl)))) = (&st.gl, &st.made) else { break };
             if g.window.current_monitor().is_some() { break }
             unsafe { gl.clear_color(0.0, 0.0, 0.0, 1.0); gl.clear(glow::COLOR_BUFFER_BIT) }
-            let _ = g.surface.swap_buffers(&g.ctx);
+            let _ = surface.swap_buffers(ctx);
             if let PumpStatus::Exit(c) = el.pump_app_events(Some(Duration::from_millis(10)), &mut st) { return Err(format!("event loop exited ({c})")) }
         }
-        let gpu = Gpu::new(st.glow.take().unwrap(), res)?;
-        let desktop = st.gl.as_ref().and_then(|g| g.window.current_monitor()).map_or(size, |m| { let s = m.size(); (s.width, s.height) });
-        Ok(Self { gpu, st, el, fade_in: Some((0.0, Instant::now())), game: None, desktop, force_flush: false, prof: (0.0, 0.0), tearing: false, track_frames: false, mode: None })
+        let (Some(Parked((ctx, surface, fns))), Some(w)) = (st.made.take(), st.gl.clone()) else { return Err("no GL context".into()) };
+        let gpu = Gpu::new(fns, res)?;
+        let max_texture = unsafe { gpu.gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) };
+        let desktop = w.window.current_monitor().map_or(size, |m| { let s = m.size(); (s.width, s.height) });
+        let (wayland, gles, seen) = (st.wayland(), st.gles, st.seen());
+        let sh = Arc::new(Mutex::new(st));
+        PUMP.set(Some(Pump { sh: sh.clone(), el }));
+        Ok(Self { gl: Drawer { here: Some(Parked(GlSide { gpu, ctx, surface, sh: sh.clone(), sized: (0, 0) })), thread: None }, sh, st: seen, w, wayland, gles, max_texture,
+            fade_in: Some((0.0, Instant::now())), game: None, desktop, force_flush: false, prof: (0.0, 0.0), tearing: false, track_frames: false, mode: None })
     }
 
-    /// Process pending events (non-blocking); `is_key_pressed` reports presses seen by this call.
+    /// Hand GL to a thread of its own (the draw thread), which draws the newest frame `present` was given. From then on the window may
+    /// move to another thread (the update thread), leaving the one that made it to `pump_until`.
+    pub fn start_draw_thread(&mut self) {
+        let Some(Parked(GlSide { gpu, ctx, surface, sh, sized })) = self.gl.here.take() else { return };
+        let parked = Parked((gpu, ctx.make_not_current().expect("releasing the GL context"), surface, sh));
+        let q = Arc::new(Queue::default());
+        let q2 = q.clone();
+        let t = std::thread::Builder::new().name("draw".into()).spawn(move || {
+            // (the whole of it: its parts alone are not sendable)
+            let parked = parked;
+            let Parked((gpu, ctx, surface, sh)) = parked;
+            let mut gl = GlSide { gpu, ctx: ctx.make_current(&surface).expect("the GL context on the draw thread"), surface, sh, sized };
+            loop {
+                let mut next = q2.next.lock().unwrap();
+                let f = loop {
+                    if let Some(f) = next.0.take() { break f }
+                    if next.1 { return }
+                    next = q2.wake.wait(next).unwrap()
+                };
+                drop(next);
+                let (prof, px) = gl.run(&f.cv, Some(f.show), f.shot.is_some());
+                *q2.prof.lock().unwrap() = prof;
+                if let Some(tx) = f.shot { let _ = tx.send(px); }
+            }
+        }).expect("starting the draw thread");
+        self.gl.thread = Some((q, t));
+    }
+
+    /// Take in what happened since the last call; `is_key_pressed` and the like report it until the next one. Single-threaded, this
+    /// also processes the pending events (non-blocking).
     pub fn update(&mut self) {
         // the game crashed (on any thread): it stops here while its crash window is up, which then ends the process
         while crate::crash::crashed() { std::thread::park() }
-        self.st.pen_pending = false;
-        self.st.pressed.clear();
-        self.st.clicked.clear();
-        self.st.repeated.clear();
-        self.st.typed.clear();
-        self.st.edits.clear();
-        if let Some(t) = crate::text_edit::take_copied() { if let Some(c) = self.st.clipboard() { let _ = c.set_text(t); } }
-        self.st.wheel = 0.0;
-        // raw motion before the window events, so a device switch is known before its `CursorMoved`
-        #[cfg(target_os = "linux")]
-        for m in self.st.x11.as_mut().map(X11::motion).unwrap_or_default() { match m { Motion::Rel(x, y) => self.st.rel((x, y)), Motion::Abs(u, v) => self.st.abs((u, v)) } }
-        self.st.mode_scale = self.mode.map(|_| self.scale());
-        if let PumpStatus::Exit(_) = self.el.pump_app_events(Some(Duration::ZERO), &mut self.st) { self.st.closed = true }
-        #[cfg(target_os = "linux")]
-        if let Some(scale) = self.st.gl.as_ref().map(|g| g.window.scale_factor()) {
-            let hide = !self.st.input.os_cursor;
-            for e in self.st.wl.as_mut().map(|w| w.poll(hide)).unwrap_or_default() {
-                // the protocol speaks surface units, the game window pixels
-                self.st.pen_event(match e { crate::wayland::Pen::Move(x, y) => crate::wayland::Pen::Move(x * scale, y * scale), b => b })
-            }
-        }
-        if self.st.blocked {
-            let st = &mut self.st;
+        let scale = self.mode.map(|_| self.scale());
+        self.sh.lock().unwrap().mode_scale = scale;
+        // the event loop, when it is this thread's (else its own thread runs it, see `pump_until`)
+        PUMP.with_borrow_mut(|p| if let Some(p) = p { p.step(Duration::ZERO) });
+        let mut g = self.sh.lock().unwrap();
+        if let Some(t) = crate::text_edit::take_copied() { if let Some(c) = g.clipboard() { let _ = c.set_text(t); } }
+        if g.blocked {
+            let st = &mut *g;
             st.pressed.clear(); st.clicked.clear(); st.repeated.clear(); st.typed.clear(); st.edits.clear(); st.buttons.clear(); st.keys.clear();
             (st.pen, st.pen_pending) = (false, false);
             st.wheel = 0.0;
         }
-        self.st.step_repeat(std::time::Instant::now());
-        // a relative raw cursor that stopped driving (on the edge pixel) while the OS pointer is in the window: the OS pointer is put on
-        // it and drives from there, so leaving the window does not jump
-        if self.st.awaiting_handoff() && self.st.warp.is_none()
-            && (self.st.os == self.st.mouse || !self.warp(self.st.mouse)) { self.st.handed_off = true }
-        let want = self.st.confined();
-        if self.st.grab != Some(want) {
-            if rawlog() { eprintln!("rawlog: confine {want}") }
-            if let Some(g) = &self.st.gl { confine(&g.window, want) }
-            self.st.grab = Some(want)
-        }
+        g.step_repeat(std::time::Instant::now());
+        self.st = g.seen();
+        drop(g);
         // A 10 ms WinForms timer adds max(0.01, (1 - opacity) * 0.1) per tick (~320 ms to opaque)
         if let Some((a, last)) = &mut self.fade_in {
             let a0 = *a;
@@ -528,13 +717,17 @@ impl Window {
     }
 
     /// Drop every button / key / wheel / text event from the next `update` on (stable's input handling off); the cursor keeps moving.
-    pub fn block_input(&mut self, on: bool) { self.st.blocked = on }
+    pub fn block_input(&mut self, on: bool) { self.sh.lock().unwrap().blocked = on }
 
     /// Mouse options for the next `update`s. Leaving raw input puts the game cursor back on the OS pointer.
     pub fn set_input(&mut self, i: Input) {
-        if self.st.input.raw && !i.raw { self.st.mouse = self.st.os }
-        if self.st.input.os_cursor != i.os_cursor { if let Some(g) = &self.st.gl { self.st.show_cursor(&g.window, i.os_cursor) } }
-        self.st.input = i;
+        let mut g = self.sh.lock().unwrap();
+        if g.input.raw && !i.raw { g.mouse = g.os }
+        let flip = g.input.os_cursor != i.os_cursor;
+        g.input = i;
+        // (not under the lock: the window's thread may have to answer, and its event handlers take the lock)
+        drop(g);
+        if flip { self.w.show_cursor(i.os_cursor) }
     }
 
     /// Window opacity (0..1; X11, or a Wayland compositor with alpha-modifier); stops the opening fade.
@@ -542,18 +735,21 @@ impl Window {
 
     fn apply_opacity(&self, a: f64) {
         #[cfg(target_os = "linux")]
-        { if let Some(x) = &self.st.x11 { x.set(a) } if let Some(w) = &self.st.wl { w.opacity(a) } }
+        { let g = self.sh.lock().unwrap(); if let Some(x) = &g.x11 { x.set(a) } if let Some(w) = &g.wl { w.opacity(a) } }
         #[cfg(not(target_os = "linux"))]
         let _ = a;
     }
 
     pub fn is_open(&self) -> bool { !self.st.closed }
     /// Files dropped on the window (stable's `DragDrop` handler) since the last call; `push_dropped` queues more.
-    pub fn take_dropped(&mut self) -> Vec<std::path::PathBuf> { std::mem::take(&mut self.st.dropped) }
-    pub fn push_dropped(&mut self, p: std::path::PathBuf) { self.st.dropped.push(p) }
+    pub fn take_dropped(&mut self) -> Vec<std::path::PathBuf> { std::mem::take(&mut self.sh.lock().unwrap().dropped) }
+    pub fn push_dropped(&mut self, p: std::path::PathBuf) { self.sh.lock().unwrap().dropped.push(p) }
     /// A close request (X / Alt+F4) not taken yet: clears it and reopens the window, for callers that run stable's exit sequence instead
     /// (stable's close handler cancels FormClosing outside Exit mode).
-    pub fn take_close_request(&mut self) -> bool { std::mem::take(&mut self.st.close_req) && { self.st.closed = false; true } }
+    pub fn take_close_request(&mut self) -> bool {
+        let mut g = self.sh.lock().unwrap();
+        std::mem::take(&mut g.close_req) && { (g.closed, self.st.closed) = (false, false); true }
+    }
     /// The game's size: the window's client area, the letterboxed area within it, or the emulated video mode's.
     pub fn get_size(&self) -> (usize, usize) { self.game.map(|g| g.0).or(self.mode).unwrap_or_else(|| self.window_size()) }
     /// Window px per game px (1 unless a video mode is emulated).
@@ -561,18 +757,24 @@ impl Window {
         let (w, m) = (self.window_size(), self.mode.filter(|m| self.game.is_none() && m.0 > 0 && m.1 > 0));
         m.map_or((1.0, 1.0), |m| (w.0 as f32 / m.0 as f32, w.1 as f32 / m.1 as f32))
     }
-    /// Where the frame goes in the window: its size there, and its top-left.
-    fn frame_rect(&self, cv: &Canvas) -> ((usize, usize), (i32, i32)) {
-        if self.mode.is_some() && self.game.is_none() { (self.window_size(), (0, 0)) } else { ((cv.w, cv.h), self.game.map_or((0, 0), |g| g.1)) }
+    /// How the frame is shown: the window's size, the frame's place in it, the swap's options.
+    fn show(&self, cv: &Canvas) -> Show {
+        let win = self.window_size();
+        let (size, at) = if self.mode.is_some() && self.game.is_none() { (win, (0, 0)) } else { ((cv.w, cv.h), self.game.map_or((0, 0), |g| g.1)) };
+        Show { win, at, size, tearing: self.tearing, track: self.track_frames, flush: self.force_flush }
     }
     /// The window's client size in px.
-    pub fn window_size(&self) -> (usize, usize) { self.st.gl.as_ref().map_or((0, 0), |g| { let s = g.window.inner_size(); (s.width as usize, s.height as usize) }) }
+    pub fn window_size(&self) -> (usize, usize) { let s = self.w.window.inner_size(); (s.width as usize, s.height as usize) }
     fn offset(&self) -> (f32, f32) { self.game.map_or((0.0, 0.0), |g| (g.1 .0 as f32, g.1 .1 as f32)) }
     /// Cursor position in game pixels (the window's, less the letterbox offset).
     pub fn get_mouse_pos(&self) -> (f32, f32) { let (o, s) = (self.offset(), self.scale()); ((self.st.mouse.0 - o.0) / s.0, (self.st.mouse.1 - o.1) / s.1) }
     /// Move the OS cursor (game pixels), only while the window is focused and the cursor inside it.
     /// Wayland compositors without pointer-warp refuse: no-op there.
-    pub fn set_mouse_pos(&mut self, p: (f32, f32)) { let (o, s) = (self.offset(), self.scale()); self.warp((p.0 * s.0 + o.0, p.1 * s.1 + o.1)); }
+    pub fn set_mouse_pos(&mut self, p: (f32, f32)) {
+        let (o, s) = (self.offset(), self.scale());
+        let mut g = self.sh.lock().unwrap();
+        if g.warp_to((p.0 * s.0 + o.0, p.1 * s.1 + o.1)) { self.st.mouse = g.mouse }
+    }
 
     /// Letterboxing: the game at `size`, its top-left at `at` in the window (None: it fills the window).
     pub fn set_letterbox(&mut self, g: Option<((usize, usize), (i32, i32))>) { self.game = g }
@@ -581,22 +783,21 @@ impl Window {
     /// The current monitor's video mode sizes (stable's EnumDisplaySettings list). Wayland tells only the current one: the usual sizes
     /// that fit in it are offered too (emulated, see `mode`).
     pub fn video_modes(&self) -> Vec<(u32, u32)> {
-        let Some(m) = self.st.gl.as_ref().and_then(|g| g.window.current_monitor()) else { return vec![] };
-        if !self.st.wayland() { return m.video_modes().map(|v| { let s = v.size(); (s.width, s.height) }).collect() }
+        let Some(m) = self.w.window.current_monitor() else { return vec![] };
+        if !self.wayland { return m.video_modes().map(|v| { let s = v.size(); (s.width, s.height) }).collect() }
         let n = (m.size().width, m.size().height);
         EMULATED_MODES.into_iter().filter(|&e| e.0 <= n.0 && e.1 <= n.1 && e != n).chain([n]).collect()
     }
     /// The context is GLES (stable: running on ANGLE).
-    pub fn gles(&self) -> bool { self.st.gles }
+    pub fn gles(&self) -> bool { self.gles }
     /// A video mode of `size` exists (stable's test-only resolution change).
     pub fn can_change_to(&self, size: (u32, u32)) -> bool { self.video_modes().contains(&size) }
 
     /// Put the window in `d`. Exclusive picks the mode of that size at the monitor's refresh rate (else the fastest); a size no mode has
     /// falls back to borderless. Windowed is centred on the monitor. Wayland: exclusive is borderless with the mode emulated.
     pub fn set_display(&mut self, d: Display) {
-        self.mode = match d { Display::Exclusive(w, h) if self.st.wayland() => Some((w as usize, h as usize)), _ => None };
-        let Some(g) = &self.st.gl else { return };
-        let w = &g.window;
+        self.mode = match d { Display::Exclusive(w, h) if self.wayland => Some((w as usize, h as usize)), _ => None };
+        let w = &self.w.window;
         match d {
             Display::Borderless => { w.set_fullscreen(Some(Fullscreen::Borderless(None))) }
             Display::Exclusive(mw, mh) => {
@@ -621,25 +822,8 @@ impl Window {
     /// Out of fullscreen, keeping the window where it is (stable leaving exclusive fullscreen when it loses focus). Unlike going
     /// fullscreen (winit's X11 backend then gives the window the input focus), this never takes the focus.
     /// An emulated mode has nothing to give back: the window stays.
-    pub fn leave_fullscreen(&self) { if let Some(g) = self.st.gl.as_ref().filter(|_| self.mode.is_none()) { g.window.set_fullscreen(None) } }
+    pub fn leave_fullscreen(&self) { if self.mode.is_none() { self.w.window.set_fullscreen(None) } }
 
-    /// Whether the OS pointer was asked to move (focused, game cursor in the window, and the platform allows it).
-    fn warp(&mut self, p: (f32, f32)) -> bool {
-        // "inside" is stable's client-rect test of the cursor position, not enter/leave events: a pointer resting on the
-        // window as it maps may get no `CursorEntered` until it moves, and the warp was skipped
-        let (w, h) = self.st.size();
-        let inside = (0.0..w).contains(&self.st.mouse.0) && (0.0..h).contains(&self.st.mouse.1);
-        if rawlog() { eprintln!("rawlog: warp to {p:?} focused {} inside {inside} (game cursor {:?})", self.st.focused, self.st.mouse) }
-        let Some(g) = self.st.gl.as_ref().filter(|_| self.st.focused && inside) else { return false };
-        let p = (p.0.round(), p.1.round());
-        #[cfg(target_os = "linux")]
-        let wl = { let s = g.window.scale_factor(); self.st.wl.as_ref().is_some_and(|w| w.warp((p.0 as f64 / s, p.1 as f64 / s))) };
-        #[cfg(not(target_os = "linux"))]
-        let wl = false;
-        let ok = wl || g.window.set_cursor_position(winit::dpi::PhysicalPosition::new(p.0 as f64, p.1 as f64)).is_ok();
-        if ok { (self.st.mouse, self.st.warp) = (p, Some((p, Instant::now()))) }
-        ok
-    }
     pub fn get_mouse_down(&self, b: MouseButton) -> bool { self.st.buttons.contains(&b) || (b == MouseButton::Left && (self.st.pen || self.st.pen_pending)) }
     /// Held mouse buttons as stable's input bits: 1 = left, 2 = right.
     pub fn mouse_buttons(&self) -> i32 { self.get_mouse_down(MouseButton::Left) as i32 | (self.get_mouse_down(MouseButton::Right) as i32) << 1 }
@@ -652,14 +836,12 @@ impl Window {
     /// Wheel movement since the last `update`, in notches (+ = away from the user).
     pub fn wheel(&self) -> f32 { self.st.wheel }
     pub fn typed(&self) -> &str { &self.st.typed }
-    pub fn set_title(&self, t: &str) { if let Some(g) = &self.st.gl { g.window.set_title(t) } }
+    pub fn set_title(&self, t: &str) { self.w.window.set_title(t) }
 
     /// Draw the list and read the frame back (0x00RRGGBB rows, top first) without presenting it; for comparing against `Canvas::raster`.
+    /// Single-threaded only.
     pub fn capture(&mut self, cv: &Canvas) -> Vec<u32> {
-        self.gpu.unbind();
-        self.gpu.draw(cv);
-        let mut px = vec![0u8; cv.w * cv.h * 4];
-        unsafe { self.gpu.gl.read_pixels(0, 0, cv.w as i32, cv.h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px))) }
+        let px = self.gl.here.as_mut().expect("capture: GL is on the draw thread").0.run(cv, None, true).1;
         // shortcut: assert instead of returning alpha; the framebuffer must stay opaque (see `Gpu::tris2`)
         assert!(px.chunks(4).all(|p| p[3] == 255), "framebuffer alpha < 1");
         (0..cv.h).rev().flat_map(|y| px[y * cv.w * 4..][..cv.w * 4].chunks(4).map(|p| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32).collect::<Vec<_>>()).collect()
@@ -668,57 +850,41 @@ impl Window {
     /// The window has focus (stable's `Game.IsActive`).
     pub fn focused(&self) -> bool { self.st.focused }
     /// The window is minimized (false where the platform can't tell).
-    pub fn minimized(&self) -> bool { self.st.gl.as_ref().and_then(|g| g.window.is_minimized()).unwrap_or(false) }
+    pub fn minimized(&self) -> bool { self.w.window.is_minimized().unwrap_or(false) }
 
     /// The window's monitor refresh rate in whole Hz (stable reads an int), 60 when unknown.
     pub fn refresh_rate(&self) -> f64 {
-        self.st.gl.as_ref().and_then(|g| g.window.current_monitor()?.refresh_rate_millihertz()).map_or(60.0, |m| (m as f64 / 1000.0).round())
+        self.w.window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(60.0, |m| (m as f64 / 1000.0).round())
     }
 
     /// The window's monitor height in px (a fullscreen window's size before the WM has applied it).
-    pub fn monitor_height(&self) -> Option<usize> { self.st.gl.as_ref().and_then(|g| g.window.current_monitor()).map(|m| m.size().height as usize) }
+    pub fn monitor_height(&self) -> Option<usize> { self.w.window.current_monitor().map(|m| m.size().height as usize) }
 
     /// GL_MAX_TEXTURE_SIZE (stable's `MaxTextureSize`).
-    pub fn max_texture_size(&self) -> i32 { unsafe { self.gpu.gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) } }
+    pub fn max_texture_size(&self) -> i32 { self.max_texture }
 
-    /// Draw the list, read the frame back as RGB rows (top first), then swap.
+    /// Draw the list, read the frame back as RGB rows (top first), then swap. Waits for the draw thread when GL is there.
     pub fn present_captured(&mut self, cv: &Canvas) -> Vec<u8> {
-        let mut px = vec![0u8; cv.w * cv.h * 4];
-        let (win, (size, at)) = (self.window_size(), self.frame_rect(cv));
-        if let Some(g) = &self.st.gl {
-            self.gpu.draw_in(cv, win, at, size);
-            unsafe { self.gpu.gl.read_pixels(0, 0, cv.w as i32, cv.h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px))) }
-            self.gpu.unbind();
-            if let Err(e) = g.surface.swap_buffers(&g.ctx) { eprintln!("swap: {e}") }
-            if self.force_flush { unsafe { self.gpu.gl.flush(); self.gpu.gl.finish() } }
-        }
-        (0..cv.h).rev().flat_map(|y| px[y * cv.w * 4..][..cv.w * 4].chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect::<Vec<_>>()).collect()
+        let ((w, h), show) = ((cv.w, cv.h), self.show(cv));
+        let (prof, px) = match &mut self.gl.here { Some(gl) => gl.0.run(cv, Some(show), true), None => self.gl.frame(cv.clone(), show, true) };
+        self.prof = prof;
+        if px.len() != w * h * 4 { return vec![0; w * h * 3] }
+        (0..h).rev().flat_map(|y| px[y * w * 4..][..w * 4].chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect::<Vec<_>>()).collect()
     }
 
     /// Minimize the window.
-    pub fn minimize(&self) { if let Some(g) = &self.st.gl { g.window.set_minimized(true) } }
+    pub fn minimize(&self) { self.w.window.set_minimized(true) }
 
     /// What became of the frames presented since the last call, with `track_frames` on (None: not a Wayland window).
     #[cfg(target_os = "linux")]
-    pub fn presented(&mut self) -> Option<crate::wayland::Shown> { self.st.wl.as_mut().map(|w| w.presented()) }
+    pub fn presented(&mut self) -> Option<crate::wayland::Shown> { self.sh.lock().unwrap().wl.as_mut().map(|w| w.presented()) }
 
-    /// Draw the list on the GPU and swap.
-    pub fn present(&mut self, cv: &Canvas) {
-        let (win, (size, at)) = (self.window_size(), self.frame_rect(cv));
-        let Some(g) = &self.st.gl else { return };
-        let t = Instant::now();
-        self.gpu.draw_in(cv, win, at, size);
-        self.gpu.unbind();
-        let t1 = Instant::now();
-        #[cfg(target_os = "linux")]
-        if let Some(w) = self.st.wl.as_ref() { w.tearing(self.tearing); if self.track_frames { w.track_frame() } }
-        if let Err(e) = g.surface.swap_buffers(&g.ctx) { eprintln!("swap: {e}") }
-        self.prof = ((t1 - t).as_secs_f64() * 1000.0, t1.elapsed().as_secs_f64() * 1000.0);
-        // ForceFrameFlush ("reduce dropped frames"): glFlush + glFinish after the swap
-        if self.force_flush { unsafe { self.gpu.gl.flush(); self.gpu.gl.finish() } }
+    /// Draw the list on the GPU and swap: at once, or as the draw thread gets to it (unless a newer frame comes first).
+    pub fn present(&mut self, cv: Canvas) {
+        let show = self.show(&cv);
+        self.prof = self.gl.frame(cv, show, false).0;
     }
 }
-
 
 #[test]
 fn raw_absolute_maps() {

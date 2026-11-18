@@ -523,7 +523,7 @@ pub fn show(error: &str, picture: Option<Image>, res: &[&Resources], mut report:
             if cues && focus == Focus::Button(b) { outline(&mut cv, [r[0] + 3, r[1] + 3, r[2] - 6, r[3] - 6], FOCUS_RGB) }
         }
         if shown { details.draw(&mut cv, focus == Focus::Details, now) }
-        win.present(&cv);
+        win.present(cv);
         std::thread::sleep(std::time::Duration::from_millis(8));
     }
 }

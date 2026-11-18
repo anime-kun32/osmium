@@ -9,6 +9,8 @@ fn main() {
     let sprites = Sprites::load(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &builtin, hires: false }).expect("sprites");
     let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(&a[1]).expect("read map")));
     let mut win = Window::new("letterbox_check", 1280, 720, false, std::env::var_os("OSM_DESKTOP_GL").is_none(), &builtin).expect("window");
+    // OSM_DRAW_THREAD=1: the same through the draw thread (multi-threaded mode's GL), which must give the same numbers
+    if std::env::var_os("OSM_DRAW_THREAD").is_some() { win.start_draw_thread() }
     let (ww, wh) = win.window_size();
     let (w, h) = (ww * 2 / 3, wh * 2 / 3);
     win.set_letterbox(Some(((w, h), (ww as i32 / 6, wh as i32 / 6))));

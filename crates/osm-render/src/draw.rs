@@ -6,6 +6,7 @@ use crate::slider_body::{self, Rgba, TEX_W};
 use osm_assets::Image;
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub enum Cmd {
     /// `img` as a `w` x `h` px quad centred at (cx, cy), rotated `ang` rad (clockwise on screen), showing the image region `uv` = [u0, v0, u1, v1] (0..1; u1 < u0 mirrors).
     Sprite { img: Arc<Image>, cx: f32, cy: f32, w: f32, h: f32, ang: f32, uv: [f32; 4], tint: [f32; 3], alpha: f32, additive: bool },
@@ -36,6 +37,7 @@ pub fn fade_from_range(cv: &mut Canvas, from: usize, to: usize, a: f32) {
 pub const BLOOM_TAPS: [(f32, f32); 13] = [(0.0, 0.0), (-0.326212, -0.405805), (-0.840144, -0.073580), (-0.695914, 0.457137), (-0.203345, 0.620716), (0.962340, -0.194983),
     (0.473434, -0.480026), (0.519456, 0.767022), (0.185461, -0.893124), (0.507431, 0.064425), (0.896420, 0.412458), (-0.321940, -0.932615), (-0.791559, -0.597705)];
 
+#[derive(Clone)]
 pub struct Canvas { pub w: usize, pub h: usize, /// 0x00RRGGBB
     pub clear: u32, pub cmds: Vec<Cmd>,
     /// end of the playfield's commands: the storyboard Overlay layer goes here (above the hit objects, under the HUD)

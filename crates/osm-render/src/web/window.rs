@@ -285,7 +285,8 @@ impl Window {
     pub fn minimize(&self) {}
 
     /// Draw the list on the GPU and present it.
-    pub fn present(&mut self, cv: &Canvas) {
+    pub fn present(&mut self, cv: Canvas) {
+        let cv = &cv;
         let (win, (size, at)) = (self.window_size(), self.frame_rect(cv));
         self.gpu.draw_in(cv, win, at, size);
         self.gpu.unbind();
