@@ -1986,19 +1986,20 @@ impl SongSelect {
         }
         sides.push((cv.cmds.len(), UP)); // info, labels, search, tabs, scrollbar track
         self.draw_info(&mut cv, now);
-        // the mania scroll speed: 20 pt white α128, TopRight at (5, −1) from the top-right corner (under the calculation status)
-        if !self.speed_label.is_empty() { let t = self.speed_label.clone(); self.text(&mut cv, &t, 20.0, false, vw - 5.0, -1.0, (1.0, 0.0), WHITE, 128.0 / 255.0) }
+        // the mania scroll speed: 20 pt white α128 (drawn at 64: a colour's partial alpha applies twice), TopRight at (5, −1) from the top-right corner (under the calculation status)
+        if !self.speed_label.is_empty() { let t = self.speed_label.clone(); self.text(&mut cv, &t, 20.0, false, vw - 5.0, -1.0, (1.0, 0.0), WHITE, 64.0 / 255.0) }
         // the background calculation's status: 12 pt white, TopRight at (5, −1) from the top-right corner
         if let Some(t) = self.calc_text.clone() { self.text(&mut cv, &t, 12.0, false, vw - 5.0, -1.0, (1.0, 0.0), WHITE, 1.0) }
         self.draw_search_text(&mut cv, now, vw);
         // the "Group" / "Sort" labels (depth 0.86) are under the tabs (0.87)
         self.draw_drop_labels(&mut cv, vw);
         self.draw_tabs(&mut cv, now, vw);
-        // scrollbar (moved): 3 wide at the right edge, track y 73..403 black α128, thumb 20 high at 73 + 310·progress
+        // scrollbar (moved): 3 wide at the right edge, track y 73..403 black α128 (drawn at 64), thumb 20 high at 73 + 310·progress
         let f = if range > 0.0 { (self.scroll / range).clamp(0.0, 1.0) as f32 } else { 0.0 };
         // (outro: FadeOut(100))
         let fade100 = out.map_or(1.0, |(dt, _)| 1.0 - (dt / 100.0).min(1.0) as f32);
-        cv.rect((vw - 3.0) * r, 73.0 * r, w as f32, 403.0 * r, [0.0; 3], 128.0 / 255.0 * fade100, false);
+        // stable applies a sprite colour's partial alpha twice: 128 draws at 64
+        cv.rect((vw - 3.0) * r, 73.0 * r, w as f32, 403.0 * r, [0.0; 3], 64.0 / 255.0 * fade100, false);
         sides.push((cv.cmds.len(), if 73.0 + 310.0 * f > 240.0 { DOWN } else { UP }));
         cv.rect((vw - 3.0) * r, (73.0 + 310.0 * f) * r, w as f32, (93.0 + 310.0 * f) * r, [255.0; 3], fade100, false);
         // osu! cookie, field 8 (40, 450) from the right, pulsing over each beat (OutQuad; 1000 ms cycles without a beat): one
@@ -2788,7 +2789,7 @@ impl SongSelect {
         }
     }
 
-    /// The mods text: ModManager's long mod names, size 30 at (60, 397), white α128, border effect 2,
+    /// The mods text: ModManager's long mod names, size 30 at (60, 397), white α128 (drawn at 64), border effect 2,
     /// depth 0.3 (under the bars).
     fn draw_mods(&mut self, cv: &mut Canvas) {
         let s = crate::modselect::mod_string(self.mods);
@@ -2800,7 +2801,7 @@ impl SongSelect {
         let Some(Some(img)) = self.mods_img.as_ref().map(|m| m.2.clone()) else { return };
         let r = cv.h as f32 / 480.0;
         let (iw, ih) = (img.w as f32, img.h as f32);
-        cv.cmds.push(Cmd::Sprite { img, cx: (60.0 * r).round() + iw / 2.0, cy: (397.0 * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 128.0 / 255.0, additive: false });
+        cv.cmds.push(Cmd::Sprite { img, cx: (60.0 * r).round() + iw / 2.0, cy: (397.0 * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 64.0 / 255.0, additive: false });
     }
 
     /// Top-left beatmap info and the ranked-status icon (12,12). Mods:
