@@ -236,7 +236,8 @@ impl Feed {
             let i = self.pos as usize;
             while self.src.len() < (i + 2) * 2 { let n = self.src.len(); self.src.resize(n + CHUNK * 2, 0.0); self.mixer.render(&mut self.src[n..]) }
             let (f, s) = ((self.pos - i as f64) as f32, &self.src[i * 2..i * 2 + 4]);
-            let (l, r) = ((s[0] * (1.0 - f) + s[2] * f).clamp(-1.0, 1.0), (s[1] * (1.0 - f) + s[3] * f).clamp(-1.0, 1.0));
+            // not clipped: like BASS's float output, a loud mix (> 1) goes to the system mixer as is, clipped only after its volume
+            let (l, r) = (s[0] * (1.0 - f) + s[2] * f, s[1] * (1.0 - f) + s[3] * f);
             if self.channels == 1 { o[0] = (l + r) / 2.0 } else { o[0] = l; o[1] = r; o[2..].fill(0.0) }
             self.pos += self.step;
         }
@@ -861,6 +862,17 @@ mod tests {
         assert_eq!(&out[..4], &[0.0, 0.0, 0.0, 1.0]);
         m.read(BLOCK as i64 / 2 + 5, &mut out);
         assert_eq!(out, [0.0; 6]);
+    }
+
+    #[test]
+    fn loud_mix_is_not_clipped() {
+        // music at 1.8 (two loud sounds' sum): BASS's float output passes it on, the system clips after its volume
+        let mut m = Mixer::new(Some(Arc::new(Music::from_pcm(vec![1.8; 8]))), 0.0);
+        m.music_vol = 1.0 / gain(MUSIC);
+        let mut f = Feed::new(m, mpsc::channel().1);
+        let mut out = vec![0.0f32; 4];
+        f.fill(&mut out);
+        assert!(out.iter().all(|v| (v - 1.8).abs() < 1e-5), "{out:?}");
     }
 
     #[test]
