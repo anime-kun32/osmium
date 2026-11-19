@@ -8,6 +8,7 @@ use osm_beatmap::{judge::{self, Event, Judged, Part}, slider::SliderInfo, Beatma
 use std::{cell::RefCell, collections::HashMap, path::{Path, PathBuf}, sync::Arc};
 
 pub mod decode;
+mod gsm;
 pub mod engine;
 mod stretch;
 pub use engine::{output_devices, set_output, silence_all, AtomicU64, Engine, Mixer, Music};
@@ -43,17 +44,24 @@ fn resample(ch: Vec<Vec<f32>>, rate: u32) -> (Vec<f32>, Vec<f32>) {
     ((0..n).map(|i| at(&l, i)).collect(), (0..n).map(|i| at(&r, i)).collect())
 }
 
-/// RIFF/WAVE PCM (8/16/24/32-bit) or float.
+/// RIFF/WAVE PCM (8/16/24/32-bit), float or GSM 6.10.
 pub fn decode_wav(b: &[u8]) -> Option<Sample> {
     if b.len() < 12 || &b[..4] != b"RIFF" || &b[8..12] != b"WAVE" { return None }
-    let (mut i, mut fmt, mut data) = (12, None, None);
+    let (mut i, mut fmt, mut data, mut fact) = (12, None, None, None);
     while i + 8 <= b.len() {
         let sz = u32::from_le_bytes(b[i + 4..i + 8].try_into().ok()?) as usize;
         let body = &b[i + 8..(i + 8 + sz).min(b.len())];
-        match &b[i..i + 4] { b"fmt " if body.len() >= 16 => fmt = Some((u16::from_le_bytes([body[0], body[1]]), u16::from_le_bytes([body[2], body[3]]) as usize, u32::from_le_bytes(body[4..8].try_into().ok()?), u16::from_le_bytes([body[14], body[15]]) as usize)), b"data" => data = Some(body), _ => {} }
+        match &b[i..i + 4] { b"fmt " if body.len() >= 16 => fmt = Some((u16::from_le_bytes([body[0], body[1]]), u16::from_le_bytes([body[2], body[3]]) as usize, u32::from_le_bytes(body[4..8].try_into().ok()?), u16::from_le_bytes([body[14], body[15]]) as usize)), b"data" => data = Some(body), b"fact" if body.len() >= 4 => fact = Some(u32::from_le_bytes(body[..4].try_into().ok()?) as usize), _ => {} }
         i += 8 + sz + (sz & 1);
     }
     let ((tag, ch, rate, bits), data) = (fmt?, data?);
+    // GSM (mono): the `fact` chunk's sample count, like Windows' codec
+    if tag == 0x31 && ch == 1 && rate > 0 {
+        let mut pcm = gsm::decode_wav49(data);
+        pcm.truncate(fact.unwrap_or(usize::MAX));
+        let (l, r) = resample(vec![pcm.iter().map(|&s| s as f32 / 32768.0).collect()], rate);
+        return Some(Sample { l, r, native_rate: rate });
+    }
     if ch == 0 || ch > 2 || rate == 0 || !(tag == 1 || tag == 3 || tag == 0xFFFE) { return None }
     let bytes = bits / 8;
     let frame = ch * bytes;
@@ -691,5 +699,71 @@ mod preload_tests {
         assert!(bank.find(2, "hitclap", 0).is_some());
         assert!(t.elapsed().as_millis() < 5, "a lookup decoded during play: {:?}", t.elapsed());
         std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// Every file of a reference set decoded here and by BASS (stable's audio library), the way stable loads it: as a music stream
+/// (`decode::Decoder`) and as a sample (`decode`). The set is made by a helper running stable's bass.dll: `<dir>/index.txt` one source
+/// path per line (file i), `<dir>/res.txt` lines `…\<i>.<music|sample>\tchans\tfreq\tframes` (frames -1: BASS could not load it),
+/// `<dir>/out/<i>.<mode>` its f32le interleaved PCM at the file's own rate. Checks: loads where BASS loads, same length (in 44.1 kHz
+/// frames), same alignment, and at 44.1 kHz the same samples (decoder rounding aside).
+/// `OSM_BASS_REF=<dir> cargo test --release -p osm-audio -- --ignored matches_bass --nocapture`
+#[cfg(test)]
+mod bass_compare {
+    fn compare(ours: &[f32], ours_ch: usize, bass: &[f32], ch: usize, hz: u32) -> (bool, String) {
+        // ours as mono when BASS keeps the file mono (ours doubles it)
+        let ours: Vec<f32> = if ch == 1 && ours_ch == 2 { ours.iter().step_by(2).copied().collect() } else { ours.to_vec() };
+        let k = ch.min(ours_ch);
+        let bass: Vec<f32> = if ch > k { bass.chunks(ch).flat_map(|f| f[..k].to_vec()).collect() } else { bass.to_vec() };
+        let (n_ours, n_bass) = (ours.len() / k, bass.len() / k);
+        let n_bass44 = (n_bass as f64 * 44100.0 / hz as f64).round() as i64;
+        let dlen = n_ours as i64 - n_bass44;
+        // BASS's frames at 44.1 kHz (linear), for the alignment check
+        let at = |i: usize, c: usize| { let p = i as f64 * hz as f64 / 44100.0; let a = p as usize; let f = (p - a as f64) as f32;
+            let g = |j: usize| bass.get(j * k + c).copied().unwrap_or(0.0); g(a) * (1.0 - f) + g(a + 1) * f };
+        let max = (0..n_ours.min(n_bass44.max(0) as usize)).map(|i| (0..k).map(|c| (ours[i * k + c] - at(i, c)).abs()).fold(0f32, f32::max)).fold(0f32, f32::max);
+        // the lag search only when the decodes don't already line up: 0.1 s from the first audible frame, ±1500 frames
+        let start = (0..n_ours).find(|&i| ours[i * k].abs() > 1e-3).unwrap_or(0);
+        let span = (n_ours - start).min(4410);
+        let err = |lag: i64| -> f64 { (start..start + span).map(|i| { let j = i as i64 + lag; if j < 0 { 1.0 } else { (0..k).map(|c| (ours[i * k + c] - at(j as usize, c)).abs() as f64).sum() } }).sum() };
+        let lag = if max < 2e-3 { 0 } else { (-1500..=1500).min_by(|&a, &b| err(a).total_cmp(&err(b))).unwrap_or(0) };
+        let silent = bass.iter().all(|v| v.abs() < 1e-4);
+        let ok = dlen.abs() <= 1 && (silent || lag == 0) && (hz != 44100 || max < 2e-3);
+        (ok, format!("{hz} Hz {ch}ch lag {lag} len {dlen:+} max {max:.5}"))
+    }
+
+    #[test]
+    #[ignore]
+    fn matches_bass() {
+        let dir = std::path::PathBuf::from(std::env::var("OSM_BASS_REF").expect("OSM_BASS_REF"));
+        let index: Vec<String> = std::fs::read_to_string(dir.join("index.txt")).unwrap().lines().map(String::from).collect();
+        let mut bad = vec![];
+        for line in std::fs::read_to_string(dir.join("res.txt")).unwrap().lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            let name = f[0].rsplit('\\').next().unwrap();
+            let (i, mode) = name.split_once('.').unwrap();
+            let src = &index[i.parse::<usize>().unwrap()];
+            let (ch, hz, frames): (usize, u32, i64) = (f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap());
+            let bytes = std::fs::read(src).unwrap();
+            let interleave = |s: super::Sample| -> Vec<f32> { s.l.iter().zip(&s.r).flat_map(|(&l, &r)| [l, r]).collect() };
+            // as `Music::open` and `decode` load them
+            let ours: Option<Vec<f32>> = if mode == "music" { super::decode::Decoder::new(Box::new(std::io::Cursor::new(bytes.clone()))).map(|d| d.decode_all()).or_else(|| super::decode_wav(&bytes).map(interleave)) }
+                else { super::decode(&bytes).map(interleave) };
+            // no audio either way (an empty .wav: a 0-frame stream / no sample for BASS) plays the same silence
+            let ours = ours.filter(|v| !v.is_empty());
+            let (ok, what) = match (ours, frames > 0) {
+                (None, false) => (true, "both fail".into()),
+                (Some(_), false) => (false, "BASS fails, ours loads".into()),
+                (None, true) => (false, format!("ours fails, BASS loads ({frames} frames {hz} Hz)")),
+                (Some(o), true) => {
+                    let b: Vec<f32> = std::fs::read(dir.join("out").join(name)).unwrap().as_chunks::<4>().0.iter().map(|&c| f32::from_le_bytes(c)).collect();
+                    compare(&o, 2, &b, ch, hz)
+                }
+            };
+            let short = src.rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
+            println!("{} {mode:6} {what} {short}", if ok { "ok " } else { "BAD" });
+            if !ok { bad.push(format!("{mode} {short}")) }
+        }
+        assert!(bad.is_empty(), "{} differ from BASS: {bad:?}", bad.len());
     }
 }

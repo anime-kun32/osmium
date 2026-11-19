@@ -682,7 +682,10 @@ impl Music {
     /// Starts decoding `path` on a thread and returns at once when the container states the length; without one it decodes the whole
     /// file first. `None`: nothing decodable. The decode stops when the `Music` is dropped.
     pub fn open(path: &Path) -> Option<Arc<Self>> {
-        let mut d = crate::decode::Decoder::new(Box::new(std::fs::File::open(path).ok()?))?;
+        // .wav formats only Windows' codecs read (GSM): decoded whole
+        let Some(mut d) = crate::decode::Decoder::new(Box::new(std::fs::File::open(path).ok()?)) else {
+            return crate::decode_wav(&std::fs::read(path).ok()?).filter(|s| !s.l.is_empty()).map(|s| Arc::new(Self::from_pcm(s.l.iter().zip(&s.r).flat_map(|(&l, &r)| [l, r]).collect())));
+        };
         let native_hz = d.native_hz;
         let Some(header_ms) = d.len_ms else {
             let v = d.decode_all();

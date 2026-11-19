@@ -11,7 +11,8 @@ pub struct Decoder {
     pub native_hz: u32, /// length from the container (frame count / duration), if it states one
     pub len_ms: Option<f64>,
     resampler: Resampler, scratch: Vec<f32>, /// the packet read ahead (to know which one is the last)
-    ahead: Option<Packet>,
+    ahead: Option<Packet>, /// the file states its end padding (LAME tag, ogg granule position)
+    padded: bool,
 }
 
 impl Decoder {
@@ -24,8 +25,8 @@ impl Decoder {
         let frames = t.num_frames.map(|n| n as f64 * 1000.0 / native_hz as f64);
         let len_ms = frames.or_else(|| Some(t.time_base?.calc_duration(t.duration?)?.as_nanos() as f64 / 1e6));
         let dec = symphonia::default::get_codecs().make_audio_decoder(p, &AudioDecoderOptions::default()).ok()?;
-        let track = t.id;
-        Some(Self { reader, dec, track, native_hz, len_ms, resampler: Resampler::new(native_hz), scratch: vec![], ahead: None })
+        let (track, padded) = (t.id, t.padding.is_some());
+        Some(Self { reader, dec, track, native_hz, len_ms, resampler: Resampler::new(native_hz), scratch: vec![], ahead: None, padded })
     }
 
     /// The next decoded stretch appended to `out` (interleaved stereo at 44.1 kHz); `false` at the end of the stream. Corrupt
@@ -33,10 +34,11 @@ impl Decoder {
     pub fn next(&mut self, out: &mut Vec<f32>) -> bool {
         loop {
             let Some(mut packet) = self.ahead.take().or_else(|| self.packet()) else { return false };
-            // an end trim belongs to the stream's last packet only: the ogg reader also trims packets whose page's granule position
-            // falls short of their decoded length, cutting real audio out mid-song (ffmpeg / BASS play it; it put songs ~100 ms early)
+            // an end trim is the file's stated padding on its last packet only, as BASS does: the ogg reader also trims packets whose
+            // page's granule position falls short of their decoded length (cutting audio out mid-song, ~100 ms by the end), and the mp3
+            // reader trims the last frame to a length guessed from the file size when there is no Xing / LAME header
             self.ahead = self.packet();
-            if self.ahead.is_some() { packet.trim_end = Default::default() }
+            if self.ahead.is_some() || !self.padded { packet.trim_end = Default::default() }
             match self.dec.decode(&packet) {
                 Ok(buf) => { stereo(&buf, &mut self.scratch); self.resampler.push(&self.scratch, out); return true }
                 Err(Error::DecodeError(_)) => continue,
