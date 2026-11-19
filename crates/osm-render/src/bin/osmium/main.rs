@@ -1596,6 +1596,8 @@ impl Ctx<'_> {
             self.chat.borrow_mut().draw_modal(&mut cv, now);
             if let Some(c) = cursor { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(c) }
         }
+        // the volume control is under the notifications, the FPS counter and the status box
+        self.vol.borrow_mut().draw(&mut cv, now);
         self.notes.borrow_mut().draw(&mut cv, now);
         self.notice.borrow_mut().draw(&mut cv, now);
         // drawn right after the notice overlay
@@ -1609,7 +1611,6 @@ impl Ctx<'_> {
         }
         // its layer fades in only while input is handled and no play runs (the intro and the exit fade it out)
         self.online.borrow_mut().draw(&mut cv, now, play && self.playing.get(), self.no_input.get() || exiting);
-        self.vol.borrow_mut().draw(&mut cv, now);
         // after the cursor
         self.tip.borrow_mut().draw(&mut cv, now, win.get_mouse_pos());
         // transition overlay: per 60 fps frame, out +10 up to 100 (then the screen changes), in −4 down to 0;
