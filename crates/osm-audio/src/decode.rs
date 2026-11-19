@@ -1,6 +1,6 @@
 //! In-process audio decoding of the formats BASS (stable's audio library) reads: mp3 / mp2 / mp1, ogg vorbis, wav (PCM, ADPCM) and
 //! aiff, to the engine's 44.1 kHz interleaved stereo f32. Encoder delay and padding (LAME / ogg granule info) are trimmed.
-use symphonia::core::{audio::GenericAudioBufferRef, codecs::{audio::{AudioDecoder, AudioDecoderOptions}, CodecParameters}, errors::Error,
+use symphonia::core::{audio::GenericAudioBufferRef, packet::Packet, codecs::{audio::{AudioDecoder, AudioDecoderOptions}, CodecParameters}, errors::Error,
     formats::{probe::Hint, FormatOptions, FormatReader, TrackType}, io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions}, meta::MetadataOptions};
 
 use crate::RATE;
@@ -10,7 +10,8 @@ pub struct Decoder {
     reader: Box<dyn FormatReader>, dec: Box<dyn AudioDecoder>, track: u32, /// the file's own sample rate
     pub native_hz: u32, /// length from the container (frame count / duration), if it states one
     pub len_ms: Option<f64>,
-    resampler: Resampler, scratch: Vec<f32>,
+    resampler: Resampler, scratch: Vec<f32>, /// the packet read ahead (to know which one is the last)
+    ahead: Option<Packet>,
 }
 
 impl Decoder {
@@ -24,20 +25,30 @@ impl Decoder {
         let len_ms = frames.or_else(|| Some(t.time_base?.calc_duration(t.duration?)?.as_nanos() as f64 / 1e6));
         let dec = symphonia::default::get_codecs().make_audio_decoder(p, &AudioDecoderOptions::default()).ok()?;
         let track = t.id;
-        Some(Self { reader, dec, track, native_hz, len_ms, resampler: Resampler::new(native_hz), scratch: vec![] })
+        Some(Self { reader, dec, track, native_hz, len_ms, resampler: Resampler::new(native_hz), scratch: vec![], ahead: None })
     }
 
     /// The next decoded stretch appended to `out` (interleaved stereo at 44.1 kHz); `false` at the end of the stream. Corrupt
     /// packets are skipped.
     pub fn next(&mut self, out: &mut Vec<f32>) -> bool {
         loop {
-            let packet = match self.reader.next_packet() { Ok(Some(p)) => p, Ok(None) | Err(_) => return false };
-            if packet.track_id != self.track { continue }
+            let Some(mut packet) = self.ahead.take().or_else(|| self.packet()) else { return false };
+            // an end trim belongs to the stream's last packet only: the ogg reader also trims packets whose page's granule position
+            // falls short of their decoded length, cutting real audio out mid-song (ffmpeg / BASS play it; it put songs ~100 ms early)
+            self.ahead = self.packet();
+            if self.ahead.is_some() { packet.trim_end = Default::default() }
             match self.dec.decode(&packet) {
                 Ok(buf) => { stereo(&buf, &mut self.scratch); self.resampler.push(&self.scratch, out); return true }
                 Err(Error::DecodeError(_)) => continue,
                 Err(_) => return false,
             }
+        }
+    }
+
+    /// The next packet of the track; `None` at the end of the stream.
+    fn packet(&mut self) -> Option<Packet> {
+        loop {
+            match self.reader.next_packet() { Ok(Some(p)) if p.track_id == self.track => return Some(p), Ok(Some(_)) => {}, Ok(None) | Err(_) => return None }
         }
     }
 
