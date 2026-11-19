@@ -31,7 +31,7 @@
 //!   score on local rankings!" 22 Centre (vw − 410, 20) (255,203,33) fading in 400, logged out: "Guest player name:" 12 (vw − 520, 40) + the
 //!   name box (vw − 420, 40), "Save replay to Replays folder" checkbox (0.7) at (vw − 160, 10), "Checking map rating..." 16 Centre (vw/2, 355),
 //!   10 `star3` Centre (vw/2 − 144 + 32i, 380) black α 50; the rest fades in 300 when shown (at once).
-//! - Added (not stable): the play's pp (rosu-pp) "{pp}pp" 24 Centre (80, 425), left of the HP graph, fading in over 400 ms with the grade.
+//! - Added (not stable): the play's pp (rosu-pp) "{pp}pp" 24 Centre (80, 425; higher over a tall skin back button), left of the HP graph, fading in over 400 ms with the grade.
 //!
 //! Online part (rating, results, medals): `online.rs`. Not ported: the name box's editing, the hit-error / unstable-rate tooltip on the graph, taiko / catch / mania layouts.
 use crate::draw::{Canvas, Cmd};
@@ -626,7 +626,8 @@ impl Ranking {
         // local pp (not in stable) in the free space left of the HP graph, fading in with the grade
         if let Some(pp) = self.s.pp {
             let a = self.tf(now, self.grade_at, 400.0);
-            self.text_at(&mut out, 0.85, &format!("{pp:.0}pp"), 24.0, (80.0, 425.0), (0.5, 0.5), [255.0; 3], a, h as f32);
+            // a tall skin back button (drawn over this layer) would cover it: sit just above the button, down to the panel's bottom edge
+            self.text_at(&mut out, 0.85, &format!("{pp:.0}pp"), 24.0, (80.0, (self.back.top() - 12.0).clamp(388.0, 425.0)), (0.5, 0.5), [255.0; 3], a, h as f32);
         }
         for (i, m) in self.mods.iter().enumerate() {
             let Some(m) = m else { continue };
