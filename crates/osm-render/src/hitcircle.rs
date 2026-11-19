@@ -31,9 +31,25 @@ pub fn circle_frame(start: i32, preempt: i32, hidden: bool, t: i32) -> CircleFra
     }
 }
 
+/// Alpha of a circle sprite at `t` once it was judged at `e`: stable adds a fade `from` -> 0 over `len` ms from `e`, but the first
+/// active fade of a sprite wins, so the fade-in (`fade_in`, its value at `t`) keeps running until `fade_in_end` (inclusive).
+pub fn armed_alpha(fade_in_end: i32, fade_in: f32, e: i32, from: f32, len: i32, t: i32) -> f32 {
+    if t <= fade_in_end { fade_in } else { from * (1.0 - ((t - e) as f32 / len as f32).clamp(0.0, 1.0)) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn judged_fade_waits_for_the_fade_in() {
+        // judged at 900 while fading in until 950: still the fade-in's value, then the 60 ms fade already 51 ms in
+        assert_eq!(armed_alpha(950, 0.8, 900, 1.0, 60, 940), 0.8);
+        assert!((armed_alpha(950, 1.0, 900, 1.0, 60, 951) - 0.15).abs() < 1e-6);
+        // a late hit restarts from `from`, whatever the unhit fade had reached
+        assert_eq!(armed_alpha(600, 1.0, 1100, 1.0, 240, 1100), 1.0);
+        assert_eq!(armed_alpha(600, 1.0, 1100, 0.5, 240, 1220), 0.25);
+    }
 
     #[test]
     fn timeline() {

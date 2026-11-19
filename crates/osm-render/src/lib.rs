@@ -97,8 +97,8 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     spins: Vec<Vec<judge::SpinSample>>,
     /// per object: (time, code) of its circle / slider-final / spinner result
     results: Vec<Option<(i32, i32)>>,
-    /// per slider: time its head was hit
-    head_hit: Vec<Option<i32>>,
+    /// per slider: (time, hit) of its head's judgement
+    head_hit: Vec<Option<(i32, bool)>>,
     /// what the HUD reads from the whole event list, rebuilt only when the list changes (a live play's frames mostly add nothing)
     ev: EventCache,
     /// per object: the latest end of it and every object before it (objects ending long before a frame are never drawn in it)
@@ -215,14 +215,14 @@ fn kiai_timeline(bm: &Beatmap, mods: i32, last: i32) -> (Vec<(i32, i32)>, Vec<(i
     (kiai, beats)
 }
 
-/// Per object: (time, code) of its circle / slider-final / spinner result, and a slider head's hit time.
-fn derive_results(n: usize, judged: &Judged) -> (Vec<Option<(i32, i32)>>, Vec<Option<i32>>) {
+/// Per object: (time, code) of its circle / slider-final / spinner result, and (time, hit) of a slider head's judgement.
+fn derive_results(n: usize, judged: &Judged) -> (Vec<Option<(i32, i32)>>, Vec<Option<(i32, bool)>>) {
     let mut results = vec![None; n];
     let mut head_hit = vec![None; n];
     // mania events index the converted notes, which can outnumber the beatmap's objects; its playfield doesn't use these
     for e in judged.events.iter().filter(|e| e.obj < n) {
         if matches!(e.part, Part::Circle | Part::Final | Part::Spin) { results[e.obj] = Some((e.t, e.code)) }
-        if e.part == Part::Head && e.code > 0 { head_hit[e.obj] = Some(e.t) }
+        if e.part == Part::Head { head_hit[e.obj] = Some((e.t, e.code > 0)) }
     }
     (results, head_hit)
 }

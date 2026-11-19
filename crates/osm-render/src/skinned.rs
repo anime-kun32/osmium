@@ -945,15 +945,26 @@ impl Scene {
             let hit_t = self.results[oi].filter(|r| r.0 <= t && r.1 > 0).map(|r| r.0);
             if t < o.start - self.preempt { continue; }
             // a slider's head circle plays the circle hit animation from the time it was hit
-            let head_t = self.head_hit[oi].filter(|&h| h <= t);
+            let head_ev = self.head_hit[oi].filter(|h| h.0 <= t);
+            let head_t = head_ev.filter(|h| h.1).map(|h| h.0);
             if plain { if hit_t.map_or(t > o.start + self.windows.2 + 60, |rt| t > rt + fade_out) { continue; } } else if t > o.end + 240 { continue; }
             let fb = hitcircle::circle_frame(o.start, self.preempt, false, t);
             let f = hitcircle::circle_frame(o.start, self.preempt, hidden, t);
             let hp = match (plain, hit_t) { (true, Some(rt)) => (t - rt).max(0) as f32 / fade_out as f32, (true, None) => 0.0, _ => if t > o.end { (t - o.end) as f32 / fade_out as f32 } else { 0.0 } };
-            let unhit = if plain && hit_t.is_none() { 1.0 - ((t - (o.start + self.windows.1)) as f32 / (self.windows.2 - self.windows.1).max(1) as f32).clamp(0.0, 1.0) } else { 1.0 };
+            let unhit_at = |x: i32| 1.0 - ((x - (o.start + self.windows.1)) as f32 / (self.windows.2 - self.windows.1).max(1) as f32).clamp(0.0, 1.0);
+            let unhit = if plain && hit_t.is_none() { unhit_at(t) } else { 1.0 };
+            // the circle's (or slider head's) judgement so far: (time, hit). A click too early is a miss at the click. Stable then adds a
+            // fade from that time, but a sprite's first active fade wins, so the fade-in runs to its end before the new fade shows.
+            // Hidden: the sprites are dropped once their fade-out has ended, so a later hit shows nothing
+            let arm = if plain { self.results[oi].filter(|r| r.0 <= t).map(|r| (r.0, r.1 > 0)) } else { head_ev };
+            let fade_in_end = if hidden { o.start - (self.preempt as f64 * 0.6) as i32 } else { o.start - self.preempt + 400 };
+            let armed = |e: i32, from: f32, len: i32| if hidden && e > o.start - (self.preempt as f64 * 0.3) as i32 { 0.0 } else { hitcircle::armed_alpha(fade_in_end, lerp(0.0, 1.0, o.start - self.preempt, fade_in_end), e, from, len, t) };
+            // the alpha the sprites had when judged: where a miss fades from (0 under Hidden), and an old-layout number's hit fade
+            let pre = |e: i32| hitcircle::circle_frame(o.start, self.preempt, hidden, e).body_alpha * if plain { unhit_at(e) } else { 1.0 };
+            let miss_from = |e: i32| if hidden { 0.0 } else { pre(e) };
             let out = 1.0 - hp;
             let (cs, ns) = if plain { let e = 1.0 - (1.0 - hp) * (1.0 - hp); (1.0 + 0.4 * e, 0.8 + 0.32 * e) } else { (1.0, 0.8) };
-            let alpha = f.body_alpha * out.max(0.0) * unhit;
+            let alpha = match arm { Some((e, true)) if plain => armed(e, 1.0, 240), Some((e, false)) if plain => armed(e, miss_from(e), 60), _ => f.body_alpha * out.max(0.0) * unhit };
             // slider body/tail: own fade (fade-in 400 ms from approach start; Hidden: then fades out linearly to the end, ease-out) --
             let rest = if o.slider.is_some() && hidden {
                 let t1 = o.start - self.preempt + 400;
@@ -1030,11 +1041,12 @@ impl Scene {
             let (hh, show_head) = match (o.slider.is_some(), head_t) { (true, Some(ht)) => (((t - ht) as f32 / 240.0).clamp(0.0, 1.0), t < ht + 240), (true, None) => (0.0, t < o.start), _ => (hp, true) };
             if show_head {
                 let (hcs, hns) = if o.slider.is_some() { let e = ease_out(hh); (1.0 + 0.4 * e, 0.8 + 0.32 * e) } else { (cs, ns) };
-                let ha = if o.slider.is_some() { f.body_alpha * (1.0 - hh) * unhit } else { alpha };
+                // a head clicked too early (a miss) fades out over 60 ms from the click
+                let ha = match (o.slider.is_some(), arm) { (false, _) => alpha, (true, Some((e, true))) => armed(e, 1.0, 240), (true, Some((e, false))) if e < o.start => armed(e, miss_from(e), 60), _ => f.body_alpha };
                 let (body, ov) = if o.slider.is_some() { (&sp.head.0, sp.head.1.as_ref()) } else { (&sp.circle, Some(&sp.overlay)) };
-                // new-layout skins fade a hit circle's number out over 60 ms from the hit, unscaled; old ones scale it with the circle
-                let hit_at = if o.slider.is_some() { head_t } else { hit_t };
-                let (na, hns) = match hit_at { Some(h) if sp.new_style() => (f.body_alpha * unhit * (1.0 - (t - h) as f32 / 60.0).clamp(0.0, 1.0), 0.8), _ => (ha, hns) };
+                // new-layout skins fade a hit circle's number out over 60 ms from the hit (from full alpha, also on a late hit), unscaled;
+                // old ones scale it with the circle and fade it from the alpha it had
+                let (na, hns) = match arm { Some((e, true)) if sp.new_style() => (armed(e, 1.0, 60), 0.8), Some((e, true)) => (armed(e, pre(e), 240), hns), _ => (ha, hns) };
                 let with_number = o.end == o.start || o.slider.is_some();
                 // circle + overlay are in the dim list, the number is not; the overlay goes over the number unless the beatmap's
                 // OverlayPosition or the skin's HitCircleOverlayAboveNumber says otherwise
@@ -1074,7 +1086,13 @@ impl Scene {
                     }
                 }
             }
-            if t < o.start && hit_t.is_none() && (o.end == o.start || o.slider.is_some()) && (!hidden || (oi == 0 && self.hidden_first_approach)) { approaches.push((cx, cy, self.col(o, sp), f)) }
+            // approach circle: its fade-in (to min(start, appear + 800)) also outlasts a judgement, so after an early hit it stays until
+            // that ends; a miss then fades it over 60 ms from the click (nothing under Hidden)
+            let approach_a = match arm {
+                Some(_) if t <= o.start.min(o.start - self.preempt + 800) => Some(f.approach_alpha),
+                Some((e, false)) if !hidden => Some(hitcircle::circle_frame(o.start, self.preempt, false, e).approach_alpha * (1.0 - (t - e) as f32 / 60.0).max(0.0)),
+                Some(_) => None, None => Some(f.approach_alpha) };
+            if let Some(a) = approach_a.filter(|_| t < o.start && (o.end == o.start || o.slider.is_some()) && (!hidden || (oi == 0 && self.hidden_first_approach))) { approaches.push((cx, cy, self.col(o, sp), hitcircle::CircleFrame { approach_alpha: a, ..f })) }
         }
         for (oi, b, n) in flashes {
             let o = &self.objs[oi];
