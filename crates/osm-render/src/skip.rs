@@ -37,15 +37,20 @@ pub fn target(bm: &Beatmap, start: i32, preempt: i32) -> Option<i32> {
 type Tween = (f32, f32, f64, f64);
 fn at((a, b, t0, d): Tween, now: f64) -> f32 { a + (b - a) * ((now - t0) / d).clamp(0.0, 1.0) as f32 }
 
+/// The skin's `play-skip` animation frames.
+pub struct Frames(Vec<Sp>);
+pub fn load_frames(skin: &osm_assets::SkinLookup) -> Frames { Frames(skin.frames("play-skip", true).into_iter().map(|f| Sp { img: std::sync::Arc::new(f.img), scale: f.scale }).collect()) }
+
 pub struct Skip { frames: Vec<Sp>, /// ms per frame and the animation's start (wall ms)
     delay: f64, anim_start: f64, pub target: i32, fade: Tween, hovered: bool, active: bool, pending: Option<f64> }
 
 impl Skip {
+    /// Without its frames yet (`set_frames`): a long skin animation takes a while to decode, so the caller loads it off its thread.
+    pub fn new(target: i32, now: f64) -> Self { Self::with(vec![], target, now) }
     /// `framerate`: the skin's AnimationFramerate.
-    pub fn new(skin: &osm_assets::SkinLookup, framerate: Option<i32>, target: i32, now: f64) -> Self {
-        let frames: Vec<Sp> = skin.frames("play-skip", true).into_iter().map(|f| Sp { img: std::sync::Arc::new(f.img), scale: f.scale }).collect();
-        let delay = 1000.0 / framerate.filter(|&f| f > 0).map_or(frames.len().max(1) as f64, |f| f as f64);
-        Self { delay, ..Self::with(frames, target, now) }
+    pub fn set_frames(&mut self, frames: Frames, framerate: Option<i32>) {
+        self.delay = 1000.0 / framerate.filter(|&f| f > 0).map_or(frames.0.len().max(1) as f64, |f| f as f64);
+        self.frames = frames.0;
     }
     fn with(frames: Vec<Sp>, target: i32, now: f64) -> Self { Self { frames, delay: 1000.0, anim_start: now, target, fade: (0.0, 1.0, now, 400.0), hovered: false, active: true, pending: None } }
 

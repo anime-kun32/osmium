@@ -4050,7 +4050,12 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // a start time past the lead-in: the song starts 5 ms after it, no intro to skip
     let (lead_in, song_start) = (-song_start, if start_at > 0 && start_at + 5 >= -song_start { start_at + 5 } else { song_start });
     let framerate = ctx.sprites().ini.get("General", "AnimationFramerate").and_then(|v| v.trim().parse().ok());
-    let mut skip = osm_render::skip::target(&bm, song_start, preempt).filter(|_| song_start <= 0).map(|tg| osm_render::skip::Skip::new(&ctx.skin(), framerate, tg, ctx.t0.elapsed().as_secs_f64() * 1000.0));
+    let mut skip = osm_render::skip::target(&bm, song_start, preempt).filter(|_| song_start <= 0).map(|tg| osm_render::skip::Skip::new(tg, ctx.t0.elapsed().as_secs_f64() * 1000.0));
+    // its animation (hundreds of frames in some skins) decodes on a thread like the rest of the load, not in front of the outro
+    let mut skip_load = skip.is_some().then(|| {
+        let (skin_dir, builtin, hires) = (ctx.skin_dir.borrow().clone(), ctx.builtin, ctx.hires_applied.get());
+        std::thread::spawn(move || osm_render::skip::load_frames(&SkinLookup { beatmap_dir: None, skin_dir, builtin, hires }))
+    });
     // the replay's skip frame (stable's SkipBoundary: the skip point, 0 without one)
     let skip_boundary = skip.as_ref().map_or(0, |s| s.target);
     // outro skip: offered, used
@@ -4801,6 +4806,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             }
         }
         if samples_load.as_ref().is_some_and(|h| h.is_finished()) { sb_samples = samples_load.take().unwrap().join().unwrap_or_default() }
+        if skip_load.as_ref().is_some_and(|h| h.is_finished()) { if let (Ok(f), Some(sk)) = (skip_load.take().unwrap().join(), skip.as_mut()) { sk.set_frames(f, framerate) } }
         // a resize across the high-resolution threshold reloads the textures, in play too (stable's `TextureManager.Reload`)
         if ctx.hires.get() != ctx.hires_applied.get() {
             ctx.reskin();
@@ -4809,7 +4815,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if map_sprites_load.as_ref().is_some_and(|h| h.is_finished()) {
             if let Some(sp) = map_sprites_load.take().unwrap().join().ok().flatten() { play_sprites = sp.clone(); let _ = sprites_tx.send(sp); }
         }
-        let loaded = music_load.is_none() && samples_load.is_none() && map_sprites_load.is_none() && board_ready.load(Relaxed) && now >= load_min;
+        let loaded = music_load.is_none() && samples_load.is_none() && map_sprites_load.is_none() && skip_load.is_none() && board_ready.load(Relaxed) && now >= load_min;
         if loaded { load_spinner.load_complete(now) }
         if prev_vol > if loaded { 0.0 } else { 0.4 } { prev_vol -= 0.02 * (now - prev_t) * 60.0 / 1000.0 }
         prev_t = now;
