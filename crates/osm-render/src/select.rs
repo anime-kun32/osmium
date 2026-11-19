@@ -1814,7 +1814,12 @@ impl SongSelect {
             if self.bg_load.as_ref().is_none_or(|l| l.0 != want) {
                 let (tx, rx) = mpsc::channel();
                 let p = want.clone();
-                std::thread::spawn(move || { let _ = tx.send(decode_file(&p)); });
+                // the name as the map wrote it may differ in case from the file (maps are made on Windows)
+                let dir = self.selected().and_then(|d| d.path.parent().map(|x| x.to_path_buf()));
+                std::thread::spawn(move || {
+                    let p = dir.and_then(|d| crate::storyboard::find_ci(&d, p.strip_prefix(&d).ok()?.to_str()?)).unwrap_or(p);
+                    let _ = tx.send(decode_file(&p));
+                });
                 self.bg_load = Some((want.clone(), rx));
             }
             let Some(img) = self.bg_load.as_ref().and_then(|l| l.1.try_recv().ok()) else { return self.bg.clone() };

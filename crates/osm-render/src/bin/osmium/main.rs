@@ -5483,7 +5483,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     let level = o.cfg.num("DimLevel", 80.0).clamp(0.0, 100.0);
     let dark = (if o.cfg.bool("IHateHavingFun", false) { level } else { (level - 30.0).max(0.0) } / 100.0) as f32;
     drop(o);
-    let bg = bm.background.as_ref().and_then(|f| std::fs::read(map_path.parent()?.join(f)).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(Arc::new);
+    let bg = bm.background.as_ref().and_then(|f| std::fs::read(osm_render::storyboard::find_ci(map_path.parent()?, f)?).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(Arc::new);
     let applause = applause(bm, j.events.last().map_or(0, |e| e.t), |t| j.hp_at(t), mania);
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
@@ -5583,7 +5583,7 @@ fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, online: Option
     s.pp = s.performance(&bytes);
     let title = s.title.clone();
     let dark = { let o = ctx.opts.borrow(); let level = o.cfg.num("DimLevel", 80.0).clamp(0.0, 100.0); (if o.cfg.bool("IHateHavingFun", false) { level } else { (level - 30.0).max(0.0) } / 100.0) as f32 };
-    let bg = bm.background.as_ref().and_then(|f| std::fs::read(map_path.parent()?.join(f)).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(Arc::new);
+    let bg = bm.background.as_ref().and_then(|f| std::fs::read(osm_render::storyboard::find_ci(map_path.parent()?, f)?).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(Arc::new);
     let loc = ctx.opts.borrow().strings().clone();
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     let has_replay = online.map_or(osr.as_ref().is_some_and(|r| !r.frames.is_empty()), |o| o.1);
