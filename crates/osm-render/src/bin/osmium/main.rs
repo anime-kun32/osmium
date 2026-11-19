@@ -2482,10 +2482,10 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         else if !g("Artist").is_empty() { format!("{} - {}", g("Artist"), g("Title")) }
         else if !g("Title").is_empty() { g("Title") } else { t.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned()) }
     };
-    // the intro runs on wall time from the transition's start, like stable's scheduler (circles! is started at the same moment; any
-    // start-up latency of the music is not waited for)
-    let start_transition = |engine: &mut Option<osm_audio::Engine>, m: &mut menu::Menu, track: &Option<menu::Track>, first_track_at: &mut Option<f64>, now: f64| {
-        *engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), 0.0));
+    // the intro runs on wall time from the transition's start, like stable's scheduler; circles! is only started on the next update
+    // (`music_due`), so a slow frame here makes the cover lift that much before the drop, as on stable
+    let mut music_due = false;
+    let start_transition = |m: &mut menu::Menu, track: &Option<menu::Track>, first_track_at: &mut Option<f64>, now: f64| {
         let start = now;
         m.start_intro(start);
         if let Some(at) = first_track_at.as_mut() { *at = start + 2558.0 - 120.0 }
@@ -2505,8 +2505,9 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         if close_pending && m.welcome_done(t) { (close, close_pending) = (true, false) }
         if !win.is_open() { return None }
         let now = t0.elapsed().as_secs_f64() * 1000.0;
+        if std::mem::take(&mut music_due) { engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), 0.0)) }
         if let Some(at) = intro_check.filter(|&at| now >= at) {
-            if ctx.frames.get() >= 5 { intro_check = None; start_transition(&mut engine, &mut m, &track, &mut first_track_at, now) } else { intro_check = Some(at + 50.0) }
+            if ctx.frames.get() >= 5 { intro_check = None; music_due = true; start_transition(&mut m, &track, &mut first_track_at, now) } else { intro_check = Some(at + 50.0) }
         }
         let (w, h) = win.get_size();
         if w == 0 || h == 0 { std::thread::sleep(Duration::from_millis(16)); continue }
