@@ -15,7 +15,7 @@ fn main() {
     let mut t = shift;
     let inputs: Vec<Input> = r.frames.iter().map(|f| { t += f.dt; Input { t: t as i32, x: f.x, y: f.y, keys: f.keys & 15 } }).collect();
     let j = judge_with(&bm, s.mods, &inputs, Opts { version: s.version, window_height: std::env::var("WINDOW_HEIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(480), ..Opts::default() });
-    if a.iter().any(|x| x == "-v") { for e in &j.events { println!("{:>7} obj {:>4} {:?} {:>8} combo {:>4} score {:>9} hp {:>6.1}", e.t, e.obj, e.part, e.code, e.combo, e.score, e.hp) } }
+    if a.iter().any(|x| x == "-v") { for e in j.events.iter() { println!("{:>7} obj {:>4} {:?} {:>8} combo {:>4} score {:>9} hp {:>6.1}", e.t, e.obj, e.part, e.code, e.combo, e.score, e.hp) } }
     // stable's HP graph vs the port's HP at the same times
     if a.iter().any(|x| x == "-hp") {
         for e in r.hp_graph.split(',').filter(|e| !e.is_empty()) {

@@ -409,7 +409,7 @@ pub fn schedule(bm: &Beatmap, j: &Judged, bank: &Bank) -> Mix {
     // spinner loop while the spinner has angular velocity
     if let Some(s) = bank.map_named("spinnerspin") {
         let mut by_obj: HashMap<usize, Vec<&judge::SpinSample>> = HashMap::new();
-        for f in &j.spins { by_obj.entry(f.obj).or_default().push(f) }
+        for f in j.spins.iter() { by_obj.entry(f.obj).or_default().push(f) }
         for (_, fr) in by_obj {
             let segs: Vec<_> = fr.windows(2).filter(|w| w[0].vel != 0.0).map(|w| (w[0].t as f64, w[1].t as f64, spin_rate(&s, w[0]))).collect();
             let vol = tp_at(bm, fr[0].t as f64).map_or(100, |p| p.volume).max(8) as f32 / 100.0;

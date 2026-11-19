@@ -770,21 +770,25 @@ impl Scene {
     fn draw_colour_meter(&self, cv: &mut Canvas, t: i32, ratio: f32, vw: f32) {
         let s = self.score_meter_scale;
         let mania = self.mania.is_some();
-        let events = self.judged.events.iter().take_while(|e| e.t <= t).filter(|e| e.code != 0 && !(mania && e.code == osm_beatmap::mania::judge::HOLD_BREAK));
         let width = (vw as i32 / 3) as f32 * s;
         let icon = 9.0 * s;
         let n = ((width / (icon + 1.0)) as usize).max(1);
         let gap = if n > 1 { (width - n as f32 * icon - (n - 1) as f32) / (n - 1) as f32 } else { 0.0 };
-        let (mut alpha, mut colour, mut next, mut last) = (vec![1.0f32; n], vec![[0u8; 3]; n], 0, None);
-        for e in events {
-            last = Some(e.t);
-            let Some(c) = meter_colour(e.code) else { continue };
+        // the last n results set every square (each was lit by one of them, then dimmed by the ones after), so only those are replayed,
+        // from the square the n-th last one lit
+        let m = &self.ev.meter;
+        let k = m.partition_point(|r| r.0 <= t);
+        let from = k.saturating_sub(n);
+        let (mut alpha, mut colour, mut next) = (vec![1.0f32; n], vec![[0u8; 3]; n], from % n);
+        for &(_, c) in &m[from..k] {
             if next >= n { next = 0 }
             for a in &mut alpha { *a -= 0.08 }
             (colour[next], alpha[next]) = (c, 1.0);
             next += 1;
         }
-        let Some(last) = last else { return };
+        // the meter shows from the last score change of any kind
+        let ev = &self.judged.events;
+        let Some(last) = ev[..ev.partition_point(|e| e.t <= t)].iter().rev().find(|e| e.code != 0 && !(mania && e.code == osm_beatmap::mania::judge::HOLD_BREAK)).map(|e| e.t) else { return };
         let (shown, dark) = meter_alpha(t, last);
         if shown <= 0.0 { return }
         let x0 = (vw - width) / 2.0;
@@ -798,11 +802,14 @@ impl Scene {
 
     /// HP gains up to `t` (with a positive increase), latest first: (time, HP after it).
     fn hp_gains(&self, t: i32) -> impl Iterator<Item = (i32, f64)> + '_ {
-        let ev = &self.judged.events[..self.judged.events.partition_point(|e| e.t <= t)];
-        ev.iter().enumerate().rev().filter(move |&(i, e)| {
-            let before = match i.checked_sub(1).map(|j| &ev[j]) { Some(p) if p.t == e.t => p.hp, _ => self.judged.hp_at(e.t - 1) };
-            e.hp > before + 1e-9
-        }).map(|(_, e)| (e.t, e.hp))
+        let g = &self.ev.gains;
+        g[..g.partition_point(|g| g.0 <= t)].iter().rev().copied()
+    }
+
+    /// The events at `t` and in the `span` ms before it (`t - span < e.t <= t`).
+    fn recent_events(&self, t: i32, span: i32) -> &[judge::Event] {
+        let ev = &self.judged.events;
+        &ev[ev.partition_point(|e| e.t <= t - span)..ev.partition_point(|e| e.t <= t)]
     }
 
     /// Combo colour: the beatmap's when it has `[Colours]` combos, else the skin's (as in the Beatmap class).
@@ -889,7 +896,7 @@ impl Scene {
         // hit lighting (depth 0 in the playfield: under the objects), on every non-miss circle / slider-end / spinner result, combo colour, additive;
         // spin ticks/bonuses (4096/8192/16384) skip the judgement handler that spawns it, so they get none
         if let Some(l) = sp.lighting.as_ref().filter(|_| self.hit_lighting) {
-            for e in self.judged.events.iter().filter(|e| (256..=1028).contains(&e.code) && matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin)) {
+            for e in self.recent_events(t, 1400).iter().filter(|e| (256..=1028).contains(&e.code) && matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin)) {
                 if !(0..1400).contains(&(t - e.t)) { continue }
                 let (a, sc) = hit_lighting_frame(t - e.t, self.kiai_at(e.t) && !self.my_pc_sucks, sp.new_style());
                 let (lx, ly) = at(e.pos.0, e.pos.1);
@@ -897,7 +904,7 @@ impl Scene {
             }
         }
         // judgement particles (std, no Cinema, depth 0 like the lighting), white, additive
-        for e in self.judged.events.iter().filter(|e| (256..=1028).contains(&e.code) && matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin)) {
+        for e in self.recent_events(t, 1200).iter().filter(|e| (256..=1028).contains(&e.code) && matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin)) {
             let age = t - e.t;
             if !(0..1200).contains(&age) { continue }
             let Some(p) = sp.particles.iter().find(|(n, _)| *n == judgement_score(e.code)).map(|(_, s)| s) else { continue };
@@ -925,7 +932,9 @@ impl Scene {
             }
         }
         let mut approaches = Vec::new();
-        for (oi, o) in self.objs.iter().enumerate().rev() {
+        // objects that all ended over a second (plus the 50 window) before `t` have played out: start after them
+        let first = self.end_max.partition_point(|&e| e + self.windows.2 + 1000 < t);
+        for (oi, o) in self.objs.iter().enumerate().skip(first).rev() {
             if o.spinner { continue }
             if let Some(l) = fall.last_mut().filter(|l| l.1.is_some()) { l.0.end = cv.cmds.len() }
             fall.push((cv.cmds.len()..cv.cmds.len(), Some(oi as u32)));
@@ -1089,7 +1098,7 @@ impl Scene {
         }
         if let Some(l) = fall.last_mut().filter(|l| l.1.is_some()) { l.0.end = cv.cmds.len() }
         // judgement popups, one per circle / slider-final / spinner result and per missed slider head
-        for e in self.judged.events.iter().filter(|e| matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin) || (e.part == judge::Part::Head && e.code == judge::MISS)) {
+        for e in self.recent_events(t, 1100).iter().filter(|e| matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin) || (e.part == judge::Part::Head && e.code == judge::MISS)) {
             let dt = t - e.t;
             if !(0..1100).contains(&dt) { continue; }
             let name = match e.code { c if c < 0 => "hit0", 256 | 257 => "hit50", 512 | 513 => "hit100", 514 => "hit100k", 1024 | 1025 => "hit300", 1026 => "hit300k", 1028 => "hit300g", _ => continue };
@@ -1128,7 +1137,7 @@ impl Scene {
         // Flashlight: the ruleset's layer after the hit objects (the storyboard Overlay layer goes under it), under the HUD
         if let (Some(fl), Some(img)) = (&self.flashlight, &sp.flashlight) { fl.draw(&mut cv, img) }
         // the hit error meter is the ruleset's too (after the flashlight), so it goes under the scoreboard, the replay overlay and the HUD
-        self.draw_hit_error(&mut cv, sp, t, ratio, w as f32 / ratio, &self.hit_errors(t), self.windows);
+        self.draw_hit_error(&mut cv, sp, t, ratio, w as f32 / ratio, self.hit_errors(t), self.windows);
         cv.hud = Some(cv.cmds.len());
         let hud_from = cv.cmds.len();
         // accuracy row y: below the score text's height (first glyph, x 0.625 x 0.96), +3 for new-style skins
@@ -1255,16 +1264,17 @@ impl Scene {
         let hb = self.hud_break(t);
         // combo counter: "Nx" at x=2 virtual, bottom at y=478.7 (measured; stable's origin maths gave 9 px above 472, which was too high), scale 1.28 (pops 1.28->1.4->1.28 over 100 ms on +1);
         // a second additive copy (origin x 3, i.e. shifted left) shrinks 2->1.28 while fading 0.6->0 over 300 ms
-        let (combo, mut combo_a, since) = combo_display(&self.judged.events, |e| (e.t, e.combo), t);
+        let runs = |i: usize| self.ev.runs[i];
+        let (combo, mut combo_a, since) = combo_display(&self.judged.events, |e| (e.t, e.combo), t, runs);
         // break: the main text fades out over 1000 ms sliding 80 px left (ease in), then fades back in
         // sliding back (ease out); its own 120 ms fades don't run in a break. A counter already at 0 when hidden (flag
         // off) is faded in too, so "0x" shows after the break until the combo rises.
         let combo_dx = -80.0 * hud_tween(hb, t, 1000.0, ease_in, ease_out);
         if let Some((h, s)) = hb {
-            let (c_h, a_h, _) = combo_display(&self.judged.events, |e| (e.t, e.combo), h);
+            let (c_h, a_h, _) = combo_display(&self.judged.events, |e| (e.t, e.combo), h, runs);
             let p = |a: i32, b: i32| ((b - a) as f32 / 1000.0).clamp(0.0, 1.0);
             let v0 = a_h * (1.0 - p(h, s));
-            let zero = c_h == 0 && !self.judged.events.iter().any(|e| e.t > h && e.t <= t && e.combo > 0);
+            let zero = c_h == 0 && !self.recent_events(t, t - h).iter().any(|e| e.combo > 0);
             combo_a = if t < s { a_h * (1.0 - p(h, t)) } else { let a = v0 + (1.0 - v0) * p(s, t); if zero { a } else { combo_a.min(a) } };
         }
         if combo_a > 0.0 {
@@ -1447,9 +1457,13 @@ impl Scene {
         }
     }
 
-    /// osu!'s hit errors up to `t`: (time, hit time − object time) of hit circles and slider heads.
-    fn hit_errors(&self, t: i32) -> Vec<(i32, f32)> {
-        self.judged.events.iter().take_while(|e| e.t <= t).filter(|e| matches!(e.part, Part::Circle | Part::Head) && e.code > 0).map(|e| (e.t, (e.t - self.objs[e.obj].start) as f32)).collect()
+    /// osu!'s hit errors up to `t`: (time, hit time − object time) of hit circles and slider heads, from 128 before the first
+    /// one still drawn (10 s): the arrow's running average gives an older hit a weight under 0.8^128, nothing in f32.
+    fn hit_errors(&self, t: i32) -> &[(i32, f32)] {
+        let h = &self.ev.hits;
+        let end = h.partition_point(|h| h.0 <= t);
+        let shown = h.partition_point(|h| h.0 <= t - 10000).min(end.saturating_sub(1));
+        &h[shown.saturating_sub(128)..end]
     }
 
     /// The HUD over a mania frame: progress, mod icons, score and accuracy, the hit-error bar, the break rank (no section pass / fail:
@@ -1475,7 +1489,7 @@ fn meter_alpha(t: i32, last: i32) -> (f32, f32) {
 
 /// A score change's colour on the Colour meter: misses red, hits by result (osu!, taiko and catch codes, mania judgements); None for changes
 /// without one (ticks, slider heads / ends, spinner spins).
-fn meter_colour(code: i32) -> Option<[u8; 3]> {
+pub(crate) fn meter_colour(code: i32) -> Option<[u8; 3]> {
     if code < 0 { return Some([255, 9, 9]) }
     Some(match code & !0x00C1_0000 {
         1024 | 1025 | 1026 | 1028 | 32768 | 0x10_0000 | 0x20_0000 => [50, 188, 231],
@@ -1491,7 +1505,10 @@ fn meter_colour(code: i32) -> Option<[u8; 3]> {
 }
 
 /// `combo_display` over judged events.
-pub(crate) fn combo_display_pub(ev: &[judge::Event], t: i32) -> (i32, f32, i32) { combo_display(ev, |e| (e.t, e.combo), t) }
+pub(crate) fn combo_display_pub(ev: &[judge::Event], t: i32) -> (i32, f32, i32) {
+    let run = |last: usize| (0..=last).rev().take_while(|&i| (ev[i].combo > 0) == (ev[last].combo > 0)).last().unwrap_or(last);
+    combo_display(ev, |e| (e.t, e.combo), t, run)
+}
 
 /// Combo counter state (called every update outside breaks) at `t` from the judged (time, combo)
 /// sequence: (number shown, alpha, time of the last event while the combo is up, for the pop). After a break the shown number counts down
@@ -1499,7 +1516,8 @@ pub(crate) fn combo_display_pub(ev: &[judge::Event], t: i32) -> (i32, f32, i32) 
 /// a zero combo fades it back in over 120 ms (from 0 at the map's start).
 /// The alpha stays at 1 during the count-down: stable re-adds a FadeIn / FadeOut every update there, each from the current alpha and drawn
 /// at its own start, so nothing moves.
-fn combo_display<E>(ev: &[E], key: impl Fn(&E) -> (i32, i32), t: i32) -> (i32, f32, i32) {
+/// `run(i)`: index of the first event of the run (all combos > 0, or all 0) holding event i.
+fn combo_display<E>(ev: &[E], key: impl Fn(&E) -> (i32, i32), t: i32, run: impl Fn(usize) -> usize) -> (i32, f32, i32) {
     const UPDATES_PER_MS: f64 = 0.48;
     let n = ev.partition_point(|e| key(e).0 <= t);
     // number shown and alpha at `at` for the zero run starting at index z
@@ -1514,10 +1532,11 @@ fn combo_display<E>(ev: &[E], key: impl Fn(&E) -> (i32, i32), t: i32) -> (i32, f
     let Some(last) = n.checked_sub(1) else { return (0, 0.0, i32::MIN) };
     let (lt, combo) = key(&ev[last]);
     // first index of the run (all zero / all non-zero combos) ending at `last`
-    let start = (0..=last).rev().take_while(|&i| (key(&ev[i]).1 > 0) == (combo > 0)).last().unwrap_or(last);
+    let start = run(last);
     if combo == 0 { let (shown, a) = zero(start, t); return (shown, a, i32::MIN) }
     let rs = key(&ev[start]).0;
-    let a0 = (0..start).rev().take_while(|&i| key(&ev[i]).1 == 0).last().map_or(0.0, |z| zero(z, rs).1);
+    // the zero run before it (runs alternate, so the event before a non-zero run has combo 0)
+    let a0 = start.checked_sub(1).map_or(0.0, |z| zero(run(z), rs).1);
     (combo, a0 + (1.0 - a0) * ((t - rs) as f32 / 120.0).clamp(0.0, 1.0), lt)
 }
 
@@ -2043,7 +2062,8 @@ mod slider_anim_tests {
     #[test]
     fn combo_counts_down_and_fades() {
         let ev = [(1000, 1), (1100, 2), (1200, 50), (2000, 0), (2100, 0), (3000, 1)];
-        let at = |t| combo_display(&ev, |e| *e, t);
+        let run = |last: usize| (0..=last).rev().take_while(|&i| (ev[i].1 > 0) == (ev[last].1 > 0)).last().unwrap_or(last);
+        let at = |t| combo_display(&ev, |e| *e, t, run);
         assert_eq!(at(500), (0, 0.0, i32::MIN));
         assert_eq!(at(1060), (1, 0.5, 1000)); // fade in
         assert_eq!(at(1500).0, 50);
@@ -2134,6 +2154,40 @@ mod slider_anim_tests {
 #[cfg(test)]
 mod cinema_tests {
     use crate::{draw::Cmd, Scene};
+
+    #[test]
+    fn live_fed_scene_draws_like_a_fresh_one() {
+        // what a live scene keeps between snapshots (derived results, combo runs, HP gains, hit errors, meter) must match a rebuild
+        use osm_beatmap::judge::{Input, Opts, Session};
+        let res = osm_assets::builtin();
+        let b: Vec<&osm_assets::Resources> = res.iter().collect();
+        let sp = super::Sprites::load(&osm_assets::SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: false }).unwrap();
+        let objs: String = (0..12).map(|i| format!("{},192,{},1,0,0:0:0:0:\n", 40 + 40 * i, 1000 + 400 * i)).collect();
+        let bm = osm_beatmap::parse(&format!("osu file format v14\n[Difficulty]\nApproachRate:9\nOverallDifficulty:5\nHPDrainRate:5\n[TimingPoints]\n0,400,4,1,0,100,1,0\n[HitObjects]\n{objs}"));
+        // every fourth circle missed, the rest hit 20 ms late
+        let mut inputs = vec![];
+        for (i, o) in bm.hit_objects.iter().enumerate() {
+            let (x, y) = (o.x as f32, o.y as f32);
+            inputs.push(Input { t: o.time - 200, x, y, keys: 0 });
+            if i % 4 != 3 { inputs.push(Input { t: o.time + 20, x, y, keys: 1 }); inputs.push(Input { t: o.time + 60, x, y, keys: 0 }) }
+        }
+        let mut session = Session::new(&bm, 0, Opts::default());
+        let mut live = Scene::from_judged(&bm, 0, session.snapshot(&bm, true));
+        let (mut sent, mut k) = (session.input_count(), 0);
+        for t in 0..7000 {
+            while k < inputs.len() && inputs[k].t <= t { session.push(inputs[k]); k += 1 }
+            session.advance_to(t + 1);
+            if t % 5 == 0 { live.update(session.snapshot_after(&bm, true, sent)); sent = session.input_count() }
+            if t % 400 != 0 { continue }
+            for meter in [1, 2] {
+                let mut fresh = Scene::from_judged(&bm, 0, session.snapshot(&bm, true));
+                (live.score_meter, fresh.score_meter, live.draws) = (meter, meter, Default::default());
+                let mut draw = |s: &Scene| { *osm_beatmap::random::shared() = osm_beatmap::random::Random::new(7); s.draw_skinned(t, 320, 240, &sp).raster() };
+                assert!(draw(&live) == draw(&fresh), "t {t} meter {meter}");
+            }
+        }
+        assert!(session.events().iter().any(|e| e.code < 0) && session.events().iter().any(|e| e.code > 0));
+    }
 
     #[test]
     fn cinema_draws_only_faint_objects_and_hides_the_cursor() {

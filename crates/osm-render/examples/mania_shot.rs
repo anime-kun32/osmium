@@ -29,7 +29,7 @@ fn main() {
     let lay = layout(&cfg, split, w as f32 / (h as f32 / 480.0));
     let ms = ManiaSprites::load(&skin, &cfg, &lay, mania::is_native(&bm));
     let _ = SpecialStyle::None;
-    scene.mania = Some(ManiaScene::new(&bm, s.mania_notes(), cfg, ms, split, rs));
+    scene.set_mania(Some(ManiaScene::new(&bm, s.mania_notes(), cfg, ms, split, rs)));
     let cv = scene.draw_skinned(t, w, h, &sprites);
     std::fs::write(&a[2], osm_render::to_ppm(&cv.raster(), w, h)).unwrap();
 }

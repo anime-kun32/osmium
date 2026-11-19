@@ -73,10 +73,10 @@ impl Score {
             s.score = m.final_score.unwrap_or(s.score);
             let total = s.n300 + s.n100 + s.n50 + s.miss + s.geki + s.katu;
             s.perfect = s.miss + s.n50 + s.n100 == 0 && (s.katu as f32 / total as f32) < 0.1;
-            for e in &j.events { if e.code & 0x1F00_0706 > 0 { s.hp.push((e.t as f32, (e.hp / 200.0).min(1.0) as f32)) } }
+            for e in j.events.iter() { if e.code & 0x1F00_0706 > 0 { s.hp.push((e.t as f32, (e.hp / 200.0).min(1.0) as f32)) } }
             return s;
         }
-        for e in &j.events {
+        for e in j.events.iter() {
             // base ruleset handler: 514 / 1026 count a katu, 1028 a geki
             match e.code { 514 | 1026 => s.katu += 1, 1028 => s.geki += 1, _ => {} }
             if e.code & 0x1F00_0706 > 0 { s.hp.push((e.t as f32, (e.hp / 200.0).min(1.0) as f32)) }

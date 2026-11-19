@@ -99,6 +99,10 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     results: Vec<Option<(i32, i32)>>,
     /// per slider: time its head was hit
     head_hit: Vec<Option<i32>>,
+    /// what the HUD reads from the whole event list, rebuilt only when the list changes (a live play's frames mostly add nothing)
+    ev: EventCache,
+    /// per object: the latest end of it and every object before it (objects ending long before a frame are never drawn in it)
+    end_max: Vec<i32>,
     mods: i32, span: (i32, i32), preempt: i32, radius: f32, /// stable's CS size factor (`difficulty::cs_scale`)
     cs_scale: f64, stack_offset: f32, windows: (i32, i32, i32),
     /// kiai sections [on, off) from the effective timing point (effect bit 1)
@@ -161,7 +165,7 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     /// the random effects' draws (`skinned::Draws`)
     draws: skinned::Draws,
     /// an osu!mania play's stage (None: osu!)
-    pub mania: Option<mania::ManiaScene> }
+    mania: Option<mania::ManiaScene> }
 
 /// `Scene::object_info`: per object (start, end, slider, spinner) and its colour indices; the beatmap's combo colours.
 #[derive(Clone, Default)]
@@ -211,9 +215,8 @@ fn kiai_timeline(bm: &Beatmap, mods: i32, last: i32) -> (Vec<(i32, i32)>, Vec<(i
     (kiai, beats)
 }
 
-type Derived = (Vec<Option<(i32, i32)>>, Vec<Option<i32>>, Vec<Vec<judge::SpinSample>>);
-
-fn derive(n: usize, judged: &Judged) -> Derived {
+/// Per object: (time, code) of its circle / slider-final / spinner result, and a slider head's hit time.
+fn derive_results(n: usize, judged: &Judged) -> (Vec<Option<(i32, i32)>>, Vec<Option<i32>>) {
     let mut results = vec![None; n];
     let mut head_hit = vec![None; n];
     // mania events index the converted notes, which can outnumber the beatmap's objects; its playfield doesn't use these
@@ -221,9 +224,29 @@ fn derive(n: usize, judged: &Judged) -> Derived {
         if matches!(e.part, Part::Circle | Part::Final | Part::Spin) { results[e.obj] = Some((e.t, e.code)) }
         if e.part == Part::Head && e.code > 0 { head_hit[e.obj] = Some(e.t) }
     }
+    (results, head_hit)
+}
+
+/// Per object: its spinner frames.
+fn derive_spins(n: usize, judged: &Judged) -> Vec<Vec<judge::SpinSample>> {
     let mut spins = vec![vec![]; n];
-    for x in &judged.spins { spins[x.obj].push(*x) }
-    (results, head_hit, spins)
+    for x in judged.spins.iter() { spins[x.obj].push(*x) }
+    spins
+}
+
+/// The event list's HUD inputs, all in event (= time) order.
+#[derive(Default)]
+struct EventCache {
+    /// (time, combo) of each combo burst
+    bursts: Vec<(i32, i32)>,
+    /// results that raised the HP: (time, HP after)
+    gains: Vec<(i32, f64)>,
+    /// osu! hit errors: (time, hit time − object time) of hit circles and slider heads
+    hits: Vec<(i32, f32)>,
+    /// Colour meter results: (time, colour)
+    meter: Vec<(i32, [u8; 3])>,
+    /// per event: index of the first event of its combo run (all combos > 0, or all 0)
+    runs: Vec<usize>,
 }
 
 impl Scene {
@@ -237,7 +260,7 @@ impl Scene {
     pub fn reload_map(&mut self, bm: &Beatmap) {
         let mut s = Self::from_judged(bm, self.mods, self.judged.clone());
         s.draws = std::mem::take(&mut self.draws);
-        s.mania = self.mania.take().map(|m| m.reset_cache());
+        s.set_mania(self.mania.take().map(|m| m.reset_cache()));
         (s.hit_lighting, s.my_pc_sucks, s.score_meter_scale) = (self.hit_lighting, self.my_pc_sucks, self.score_meter_scale);
         (s.snaking, s.combo_burst, s.combo_ball, s.key_overlay, s.key_overlay_on_top, s.mouse_lamps, s.lead_in, s.layers, s.clock, s.beatmap_skin, s.progress_bar, s.score_meter, s.hidden_first_approach, s.cursor_out) = (self.snaking, self.combo_burst, self.combo_ball, self.key_overlay, self.key_overlay_on_top, self.mouse_lamps, self.lead_in, self.layers, self.clock.take(), self.beatmap_skin, self.progress_bar, self.score_meter, self.hidden_first_approach, self.cursor_out);
         *self = s;
@@ -268,15 +291,41 @@ impl Scene {
             let end = match &h.kind { Kind::Slider { .. } => slider.as_ref().map_or(h.time, |s| s.end_time), Kind::Spinner { end_time } | Kind::Hold { end_time } => *end_time, Kind::Circle => h.time };
             Obj { x: h.x as f32 - off, y: h.y as f32 - off, start: h.time, end, colour: if colours.is_empty() { (255, 255, 255) } else { colours[ci % colours.len()] }, combo_ix: ci, combo_ix_plain: ci_plain, combo_no: n, new_combo: new_combo || i == 0, slider, spinner: matches!(h.kind, Kind::Spinner { .. }), req: if matches!(h.kind, Kind::Spinner { .. }) { (((end - h.time) as f32 / 1000.0) as f64 * df.spinner_ratio) as i32 } else { 0 } }
         }).collect();
-        let (results, head_hit, spins) = derive(objs.len(), &judged);
+        let ((results, head_hit), spins) = (derive_results(objs.len(), &judged), derive_spins(objs.len(), &judged));
         let span = (objs.first().map_or(0, |o| o.start), objs.iter().map(|o| o.end).max().unwrap_or(0));
         let (kiai, kiai_beats) = kiai_timeline(bm, mods, span.1);
         let smoke_last = judged.inputs.iter().rposition(|i| i.keys & 16 != 0);
-        Self { objs, judged, smoke_last, spins, results, head_hit, mods, span, preempt: df.preempt, radius: df.circle_radius as f32, cs_scale: difficulty::cs_scale(d("CircleSize", 5.0), mods), stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, key_overlay_on_top: false, mouse_lamps: true, lead_in: -skip::song_start(bm, df.preempt, 0), layers: (1.0, 1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
+        let end_max = objs.iter().scan(i32::MIN, |m, o| { *m = (*m).max(o.end); Some(*m) }).collect();
+        let mut scene = Self { objs, judged, smoke_last, spins, results, head_hit, ev: EventCache::default(), end_max, mods, span, preempt: df.preempt, radius: df.circle_radius as f32, cs_scale: difficulty::cs_scale(d("CircleSize", 5.0), mods), stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, key_overlay_on_top: false, mouse_lamps: true, lead_in: -skip::song_start(bm, df.preempt, 0), layers: (1.0, 1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
             // countdown on when the key is missing (stable's default)
             warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, score_meter: 2, score_meter_scale: 1.0, hit_lighting: true, my_pc_sucks: false, hidden_first_approach: true, cursor_out: None, mod_icons_at: None, mod_icons_stay: false, flashlight: None, knob_scale: None, draws: Default::default(), mania: None,
             overlay_above: match bm.general.get("OverlayPosition").map(|v| v.trim().to_ascii_lowercase()).as_deref() { Some("above" | "2") => Some(true), Some("below" | "1") => Some(false), _ => None },
-            bm_combo, beatmap_skin: true, bm_border: bm.colours.get("SliderBorder").copied(), bm_track: bm.colours.get("SliderTrackOverride").copied() }
+            bm_combo, beatmap_skin: true, bm_border: bm.colours.get("SliderBorder").copied(), bm_track: bm.colours.get("SliderTrackOverride").copied() };
+        scene.ev = scene.event_cache();
+        scene
+    }
+
+    /// Makes this an osu!mania play's scene (or not): its combo bursts and Colour meter are mania's.
+    pub fn set_mania(&mut self, m: Option<mania::ManiaScene>) { self.mania = m; self.ev = self.event_cache() }
+    pub fn mania(&self) -> Option<&mania::ManiaScene> { self.mania.as_ref() }
+    pub fn mania_mut(&mut self) -> Option<&mut mania::ManiaScene> { self.mania.as_mut() }
+
+    /// `EventCache` of the current event list.
+    fn event_cache(&self) -> EventCache {
+        let ev = &self.judged.events;
+        let mut runs = Vec::with_capacity(ev.len());
+        for (i, e) in ev.iter().enumerate() { runs.push(if i > 0 && (e.combo > 0) == (ev[i - 1].combo > 0) { runs[i - 1] } else { i }) }
+        let mania = self.mania.is_some();
+        EventCache {
+            bursts: self.compute_combo_bursts(),
+            gains: ev.iter().enumerate().filter(|&(i, e)| {
+                let before = match i.checked_sub(1).map(|j| &ev[j]) { Some(p) if p.t == e.t => p.hp, _ => self.judged.hp_at(e.t - 1) };
+                e.hp > before + 1e-9
+            }).map(|(_, e)| (e.t, e.hp)).collect(),
+            hits: ev.iter().filter(|e| matches!(e.part, Part::Circle | Part::Head) && e.code > 0 && e.obj < self.objs.len()).map(|e| (e.t, (e.t - self.objs[e.obj].start) as f32)).collect(),
+            meter: ev.iter().filter(|e| e.code != 0 && !(mania && e.code == osm_beatmap::mania::judge::HOLD_BREAK)).filter_map(|e| Some((e.t, skinned::meter_colour(e.code)?))).collect(),
+            runs,
+        }
     }
 
     /// The objects' spans and combo colours, for the main thread's cursor sparkles.
@@ -291,7 +340,11 @@ impl Scene {
     /// Replace the judging result (live play: a new snapshot every frame). A snapshot that leaves out the input frames this scene already
     /// has (`Session::snapshot_after`) gets them back from the previous result.
     pub fn update(&mut self, mut judged: Judged) {
-        (self.results, self.head_hit, self.spins) = derive(self.objs.len(), &judged);
+        // a snapshot that judged nothing new shares the last one's lists: what was derived from them still holds
+        let new_events = !std::sync::Arc::ptr_eq(&judged.events, &self.judged.events);
+        if new_events { (self.results, self.head_hit) = derive_results(self.objs.len(), &judged) }
+        if !std::sync::Arc::ptr_eq(&judged.spins, &self.judged.spins) { self.spins = derive_spins(self.objs.len(), &judged) }
+        let refresh = new_events || judged.fail != self.judged.fail;
         // the frames this scene has not seen yet start here
         let new = judged.inputs_from.min(self.judged.inputs.len());
         if judged.inputs_from > 0 {
@@ -302,6 +355,7 @@ impl Scene {
         }
         self.smoke_last = judged.inputs[new..].iter().rposition(|i| i.keys & 16 != 0).map(|i| i + new).or(self.smoke_last.filter(|&l| l < new));
         self.judged = judged;
+        if refresh { self.ev = self.event_cache() }
     }
 
     /// Window pixel -> playfield coordinates for a `w` x `h` frame (inverse of the renderer's playfield transform).
@@ -364,7 +418,9 @@ impl Scene {
         Some(self.spins[i].iter().rev().find(|s| s.t <= t).map_or((0, self.objs[i].req), |s| (s.rot as i32, s.req)))
     }
 
-    pub fn combo_bursts(&self) -> Vec<(i32, i32)> {
+    pub fn combo_bursts(&self) -> &[(i32, i32)] { &self.ev.bursts }
+
+    fn compute_combo_bursts(&self) -> Vec<(i32, i32)> {
         if self.mods & modselect::CINEMA != 0 { return vec![] }
         let rate = osm_beatmap::score::to_rate(1.0, self.mods);
         if self.mania.is_some() { return judge::combo_bursts_mania(judge::update_combos(&self.judged.events), rate) }

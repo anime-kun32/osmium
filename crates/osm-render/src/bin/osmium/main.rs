@@ -4090,7 +4090,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         m.labels_from = Some(ctx.t0.elapsed().as_secs_f64() * 1000.0);
         m.no_barlines = ctx.opts.borrow().cfg.bool("IgnoreBarline", false);
         (m.combo_burst, m.burst_random) = (ctx.opts.borrow().cfg.bool("ComboBurst", false), ctx.sprites().ini.bool("ComboBurstRandom", false));
-        scene.mania = Some(m);
+        scene.set_mania(Some(m));
         keys
     } else { vec![] };
 
@@ -4193,7 +4193,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             let Some((j, t, fail, bloom, layers, clock, fl, knob, fade)) = slot_r.lock().unwrap().take() else { return false };
             if let Ok(nb) = reload_rx.try_recv() { scene.reload_map(&nb) }
             scene.update(j);
-            if let Some(m) = scene.mania.as_mut() { m.relative_speed = f64::from_bits(relative_speed_r.load(Relaxed)) }
+            if let Some(m) = scene.mania_mut() { m.relative_speed = f64::from_bits(relative_speed_r.load(Relaxed)) }
             scene.layers = layers;
             scene.clock = Some(clock);
             scene.flashlight = fl;
