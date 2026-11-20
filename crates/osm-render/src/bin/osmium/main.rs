@@ -1850,8 +1850,9 @@ fn game_main() {
     if let Some(raw) = mirror { match osm_render::direct::parse_mirror(&raw) { Ok(m) => osm_render::direct::set_mirror(m), Err(e) => fatal(&e) } }
     if regen { osm_assets::local::regenerate() }
     if a.first().is_some_and(|f| ["--frame", "--skinned", "--menu", "--video"].contains(&f.as_str())) { return view::run(&a) }
-    // (the Wii U runs from its app folder on the SD card)
-    if !no_copy && !cfg!(target_os = "cafe") {
+    // (the Wii U runs from its app folder on the SD card; with OSMIUM_DATA it runs in place too)
+    let own_data = std::env::var_os("OSMIUM_DATA").is_none_or(|v| v.is_empty());
+    if !no_copy && own_data && !cfg!(target_os = "cafe") {
         match copy_to_default() {
             Ok(Some(copy)) => relaunch(&copy, &raw),
             Ok(None) => {}
