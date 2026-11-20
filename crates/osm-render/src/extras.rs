@@ -3,6 +3,7 @@
 //! - local pp on the ranking screen (rosu-pp; `ranking.rs`, `performance` callers in the game binary)
 //! - the "Threading mode" option (multi-threaded game / draw): hidden, always single-threaded (`options.rs`, `multi_threaded`)
 //! - per-server sign-ins (cfg `ServerLogins`): stable's one sign-in, dropped when the server changes (`options.rs`)
+//! - the "Server: <domain>" line under the options panel's Sign In header: not shown (`options.rs`, `tree`)
 //! - the crash sound and the test crash key (Ctrl + ` held 7 s) (`show_crash`, `Ctx` update in the game binary)
 //! - the crash window's "osmium!" texts and its link to osmium's issue tracker: stable's "osu!" texts and bug forum (`crash.rs`)
 //! - the options panel's "osmium! / based on <build>" block: stable's build line (`options.rs`, `Kind::Version`)
