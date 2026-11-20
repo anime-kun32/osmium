@@ -475,8 +475,8 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     macro_rules! adv_sub { ($($a:tt)*) => {{ t.sub($($a)*, true); adv.push(t.sub.unwrap()); }} }
     t.section("Options_General", 0xf013, "gear");
     t.sub("General_Login", &[], false);
-    // osmium's own: which bancho server this sign-in is for (stable only has the one)
-    if let (Some(server), true) = (crate::bancho::server(), crate::extras::enabled()) { t.label(format!("Server: {server}"), WHITE, false) }
+    // osmium's own: the header names the bancho server this sign-in is for (stable only has the one)
+    if let (Some(server), true) = (crate::bancho::server(), crate::extras::enabled()) { t.items.last_mut().unwrap().label += &format!(" ({server})") }
     match login {
         // offline: the name offline plays are saved under; Sign In (or Enter) takes it
         _ if offline => { t.field("Options_Username", 0); t.button("General_Login", BLUE); }
