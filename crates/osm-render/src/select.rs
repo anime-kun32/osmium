@@ -2279,12 +2279,13 @@ impl SongSelect {
         for (j, ((x, y, bw), (_, col, text, size, border, ba))) in boxes.into_iter().zip(items).enumerate() {
             if self.offline && j == 2 { continue }
             let (bg, a) = if self.ui_hov[5 + j].0 { (col, 1.0) } else { ([0.0; 3], 128.0 / 255.0) };
-            // the header is one bitmap: on whole pixels (position rounded half to even), whole-px size, the border on a rect 1 px smaller,
-            // the text at its top left
+            // the header is one bitmap: on whole pixels (position rounded half to even), whole-px size, the text at its top left
             let (x, y) = ((x * r).round_ties_even() / r, (y * r).round_ties_even() / r);
             let (pw, ph) = (((bw + 2.0) * r).floor() / r, (15.0 * r).floor() / r);
             crate::options::rrect(cv, x, y, x + pw, y + ph, [crate::options::RAD; 4], bg.map(|c| c as u8), a, r);
-            crate::options::rrect_line(cv, x, y, x + pw - 1.0 / r, y + ph - 1.0 / r, [crate::options::RAD; 4], 1.0, border.map(|c| c as u8), ba, r);
+            // border pen round(H/768) px wide (2 from 960 high, none below 384), centred on the outermost pixels: half of it past the first
+            let pen = (cv.h as f32 / 768.0).round();
+            if pen > 0.0 { crate::options::rrect_line(cv, x, y, x + pw, y + ph, [crate::options::RAD; 4], pen / 2.0 + 0.5, border.map(|c| c as u8), ba, r) }
             self.text_sh(cv, &self.l(text), size, false, x, y, (0.0, 0.0), WHITE, 1.0);
             self.text_in(cv, Face::Awesome, "\u{f078}", 14.0, x + bw - 8.0, y + 8.0, (0.5, 0.5), WHITE, 1.0);
         }
