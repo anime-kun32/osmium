@@ -1,6 +1,7 @@
 //! Native Wayland extras winit lacks, on its own event queue of winit's connection: drawing tablets (tablet-v2: pens reach
-//! a window only through it, e.g. OpenTabletDriver's artist mode), window opacity (alpha-modifier) and pointer warps (pointer-warp).
-use wayland_client::{backend::{Backend, ObjectId}, delegate_noop, event_created_child, globals::{registry_queue_init, GlobalListContents}, protocol::{wl_compositor::WlCompositor, wl_region::WlRegion, wl_pointer::{self, WlPointer}, wl_registry::WlRegistry, wl_seat::{self, WlSeat}, wl_surface::WlSurface}, Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
+//! a window only through it, e.g. OpenTabletDriver's artist mode), window opacity (alpha-modifier), pointer warps (pointer-warp) and
+//! files dragged onto the window (wl_data_device: winit has no drag & drop on Wayland).
+use wayland_client::{backend::{Backend, ObjectId}, delegate_noop, event_created_child, globals::{registry_queue_init, GlobalListContents}, protocol::{wl_compositor::WlCompositor, wl_data_device::{self, WlDataDevice}, wl_data_device_manager::{DndAction, WlDataDeviceManager}, wl_data_offer::{self, WlDataOffer}, wl_region::WlRegion, wl_pointer::{self, WlPointer}, wl_registry::WlRegistry, wl_seat::{self, WlSeat}, wl_surface::WlSurface}, Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::{cursor_shape::v1::client::{wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1}, wp_cursor_shape_manager_v1::WpCursorShapeManagerV1},
     alpha_modifier::v1::client::{wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1},
     pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1,
@@ -26,7 +27,9 @@ struct Data { surface: WlSurface, warp: Option<WpPointerWarpV1>, pointer: Option
     /// the pen over our surface with its entry serial; its cursor is hidden (else the arrow); events since the last `poll`
     shapes: Option<WpCursorShapeManagerV1>, pen: Option<(ZwpTabletToolV2, u32)>, hide: bool, out: Vec<Pen>,
     /// the compositor's presentation clock is the monotonic one (what `mono_ns` reads), and the frames shown since `Wl::presented`
-    mono: bool, shown: Shown }
+    mono: bool, shown: Shown,
+    /// the drag over our surface (an offer with a file list), the clipboard's offer (replaced as it changes), files dropped since `drops`
+    drag: Option<WlDataOffer>, selection: Option<WlDataOffer>, drops: Vec<std::path::PathBuf> }
 
 /// What became of the frames tracked with `Wl::track_frame`: how many reached the screen and their swap → screen delay (ms, summed and
 /// worst), how many of those were shown at a vblank / scanned out without a compositor copy, and how many were replaced before being shown.
@@ -55,11 +58,12 @@ impl Wl {
         let surface = WlSurface::from_id(&conn, unsafe { ObjectId::from_ptr(WlSurface::interface(), s.surface.as_ptr().cast()) }.ok()?).ok()?;
         let (globals, mut queue) = registry_queue_init::<Data>(&conn).ok()?;
         let qh = queue.handle();
-        let mut data = Data { surface, warp: globals.bind(&qh, 1..=1, ()).ok(), pointer: None, enter: None, shapes: globals.bind(&qh, 1..=1, ()).ok(), pen: None, hide: true, out: Vec::new(), mono: false, shown: Shown::default() };
+        let mut data = Data { surface, warp: globals.bind(&qh, 1..=1, ()).ok(), pointer: None, enter: None, shapes: globals.bind(&qh, 1..=1, ()).ok(), pen: None, hide: true, out: Vec::new(), mono: false, shown: Shown::default(), drag: None, selection: None, drops: Vec::new() };
         let alpha = globals.bind::<WpAlphaModifierV1, _, _>(&qh, 1..=1, ()).ok().map(|m| m.get_surface(&data.surface, &qh, ()));
         // shortcut: one seat, bound once: a seat or tablet manager that appears later is not picked up; upgrade if hotplugged seats matter
         if let Ok(seat) = globals.bind::<WlSeat, _, _>(&qh, 1..=1, ()) {
             if let Ok(m) = globals.bind::<ZwpTabletManagerV2, _, _>(&qh, 1..=1, ()) { m.get_tablet_seat(&seat, &qh, ()); }
+            if let Ok(m) = globals.bind::<WlDataDeviceManager, _, _>(&qh, 3..=3, ()) { m.get_data_device(&seat, &qh, ()); }
         }
         let compositor = globals.bind(&qh, 1..=1, ()).ok();
         // shortcut: with a GL library that takes the hint itself, frames stay vsynced; upgrade by setting its surface attribute
@@ -77,6 +81,9 @@ impl Wl {
         let _ = self.conn.flush();
         std::mem::take(&mut self.data.out)
     }
+
+    /// Files dropped on the window since the last call (read by `poll`).
+    pub fn drops(&mut self) -> Vec<std::path::PathBuf> { std::mem::take(&mut self.data.drops) }
 
     /// Window opacity (0..1), applied with the next frame. No-op without the compositor's alpha-modifier.
     pub fn opacity(&self, a: f64) {
@@ -207,6 +214,69 @@ impl Dispatch<WpPresentationFeedback, u64> for Data {
         }
     }
 }
+const URI_LIST: &str = "text/uri-list";
+
+impl Data {
+    /// The dropped offer's file list: read through a pipe (the source writes it, then closes its end), then the drop is done.
+    fn take_drop(&mut self, conn: &Connection) {
+        let Some(offer) = self.drag.take() else { return };
+        if let Ok((mut r, w)) = std::io::pipe() {
+            use std::os::fd::AsFd;
+            offer.receive(URI_LIST.into(), w.as_fd());
+            drop(w);
+            let _ = conn.flush();
+            let mut list = String::new();
+            // shortcut: blocks the event thread until the source finishes writing (a list of paths, instant for file managers); upgrade to a
+            // non-blocking read if a slow source shows up
+            if std::io::Read::read_to_string(&mut r, &mut list).is_ok() { self.drops.extend(uri_list(&list)) }
+        }
+        offer.finish();
+        offer.destroy();
+    }
+}
+
+/// The local files of a `text/uri-list` (`file://` URIs with an empty or `localhost` host, percent-encoded); comments and other URIs skipped.
+fn uri_list(list: &str) -> Vec<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    list.lines().map(str::trim).filter(|l| !l.starts_with('#')).filter_map(|l| l.strip_prefix("file://")).filter_map(|l| l.strip_prefix("localhost").or(Some(l)).filter(|p| p.starts_with('/'))).map(|p| {
+        let (b, mut out, mut i) = (p.as_bytes(), Vec::new(), 0);
+        while i < b.len() {
+            match (b[i], b.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok())) {
+                (b'%', Some(v)) => { out.push(v); i += 3 }
+                (c, _) => { out.push(c); i += 1 }
+            }
+        }
+        std::ffi::OsString::from_vec(out).into()
+    }).collect()
+}
+
+impl Dispatch<WlDataDevice, ()> for Data {
+    fn event(d: &mut Self, _: &WlDataDevice, ev: wl_data_device::Event, _: &(), conn: &Connection, _: &QueueHandle<Self>) {
+        use wl_data_device::Event as E;
+        match ev {
+            E::Enter { serial, surface, id, .. } => {
+                if let Some(old) = d.drag.take() { old.destroy() }
+                let Some(offer) = id else { return };
+                let files = surface == d.surface && offer.data::<std::sync::Mutex<Vec<String>>>().is_some_and(|m| m.lock().unwrap().iter().any(|t| t == URI_LIST));
+                // accepted as a copy (the source keeps its files); anything else is refused
+                offer.accept(serial, files.then(|| URI_LIST.into()));
+                if files { offer.set_actions(DndAction::Copy, DndAction::Copy); d.drag = Some(offer) } else { offer.destroy() }
+            }
+            E::Leave => if let Some(o) = d.drag.take() { o.destroy() },
+            E::Drop => d.take_drop(conn),
+            E::Selection { id } => if let Some(old) = std::mem::replace(&mut d.selection, id) { old.destroy() },
+            _ => {}
+        }
+    }
+    event_created_child!(Data, WlDataDevice, [wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, Default::default())]);
+}
+/// (user data: the offer's types, announced before it is used)
+impl Dispatch<WlDataOffer, std::sync::Mutex<Vec<String>>> for Data {
+    fn event(_: &mut Self, _: &WlDataOffer, ev: wl_data_offer::Event, types: &std::sync::Mutex<Vec<String>>, _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_data_offer::Event::Offer { mime_type } = ev { types.lock().unwrap().push(mime_type) }
+    }
+}
+delegate_noop!(Data: WlDataDeviceManager);
 delegate_noop!(Data: WpTearingControlManagerV1);
 delegate_noop!(Data: WpTearingControlV1);
 delegate_noop!(Data: ignore ZwpTabletV2);
@@ -220,6 +290,12 @@ delegate_noop!(Data: WlCompositor);
 delegate_noop!(Data: WlRegion);
 delegate_noop!(Data: WpCursorShapeManagerV1);
 delegate_noop!(Data: WpCursorShapeDeviceV1);
+
+#[test]
+fn uri_lists() {
+    assert_eq!(uri_list("# comment\r\nfile:///home/a/My%20Map.osz\r\nfile://localhost/tmp/x.osk\r\nhttps://e.com/y\r\n"),
+        vec![std::path::PathBuf::from("/home/a/My Map.osz"), "/tmp/x.osk".into()]);
+}
 
 #[test]
 fn pen_side_buttons() {

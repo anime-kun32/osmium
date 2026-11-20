@@ -469,6 +469,7 @@ impl Pump {
                 // the protocol speaks surface units, the game window pixels
                 g.pen_event(match e { crate::wayland::Pen::Move(x, y) => crate::wayland::Pen::Move(x * scale, y * scale), b => b })
             }
+            if let Some(w) = g.wl.as_mut() { g.dropped.extend(w.drops()) }
         }
         // a relative raw cursor that stopped driving (on the edge pixel) while the OS pointer is in the window: the OS pointer is put on
         // it and drives from there, so leaving the window does not jump
