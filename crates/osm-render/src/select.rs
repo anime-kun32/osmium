@@ -3113,7 +3113,7 @@ pub(crate) fn warm_fallback_fonts(font: fontdue::Font, texts: Vec<String>) -> st
 const GDI_ADVANCE: f32 = 1.029;
 
 /// GDI+-like pSpriteText bitmap (TextRenderingHint.AntiAlias: unhinted, default StringFormat) for '\n'-separated lines: em/6 padding left
-/// and right, line pitch = round(hhea ascent + descent + gap) px, glyph advances = the font's × `GDI_ADVANCE` at fractional pen positions;
+/// and right, line pitch = round(hhea ascent + descent + gap) px, glyph advances = the font's × `GDI_ADVANCE` at fractional pen positions (to a third of a px);
 /// bitmap (int)(MeasureString + 1) with MeasureString = (advances + padding) × (lines × line spacing + 1) (fitted on stable's notification
 /// and key-overlay text at 1080p). `shadow`: effect 1, the text
 /// drawn first at (±d, +d), d = clamp(pt/14, 0.5, 1) px (here 1 px from 14 pt), in (0,0,0,100).
@@ -3137,13 +3137,15 @@ pub(crate) fn gdi_text_aligned(font: &fontdue::Font, s: &str, px: f32, shadow: b
     for (i, l) in lines.iter().enumerate() {
         let mut x = pad + if centre { (widest - l.chars().map(adv).sum::<f32>()) / 2.0 } else { 0.0 };
         for c in l.chars() {
-            let (m, bmp) = glyph_font(font, c).rasterize(c, px);
-            // the whole-px raster moved right by the pen's fraction: each texel's coverage split between its pixel and the next
-            let (fx, f) = (x.floor(), x - x.floor());
-            let (gx, gy) = (fx as i32 + m.xmin, i as i32 * pitch + asc - m.ymin - m.height as i32);
+            // coverage in thirds of a pixel across, so the glyph is drawn exactly at the pen's nearest third (no smearing)
+            let (m, bmp) = glyph_font(font, c).rasterize_subpixel(c, px);
+            // (the rasteriser puts the outline's left edge at its sub-px offset in thirds, not px: 2/3 of it short)
+            let x3 = (x * 3.0 + 2.0 * m.bounds.xmin.rem_euclid(1.0)).round() as i32;
+            let (gx, k) = (x3.div_euclid(3) + m.xmin, x3.rem_euclid(3));
+            let gy = i as i32 * pitch + asc - m.ymin - m.height as i32;
             for yy in 0..m.height { for xx in 0..=m.width {
-                let at = |k: usize| if k < m.width { bmp[yy * m.width + k] as f32 } else { 0.0 };
-                let v = (at(xx) * (1.0 - f) + if xx > 0 { at(xx - 1) * f } else { 0.0 }).round() as u8;
+                let row = &bmp[yy * m.width * 3..][..m.width * 3];
+                let v = ((0..3).map(|j| xx as i32 * 3 - k + j).filter(|&j| j >= 0).filter_map(|j| row.get(j as usize)).map(|&v| v as u32).sum::<u32>() as f32 / 3.0).round() as u8;
                 if v == 0 { continue }
                 let (tx, ty) = (gx + xx as i32, gy + yy as i32);
                 put(&mut text, tx, ty, v);
