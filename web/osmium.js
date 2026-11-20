@@ -356,7 +356,7 @@ async function start(useInstall, context) {
   const env = ['HOME=/home', 'XDG_DATA_HOME=/data', 'TMPDIR=/tmp', `LANG=${(navigator.language || 'en-US').replace('-', '_')}.UTF-8`, `TZ=${posixTz()}`,
     // osu!direct through hinai (CORS-enabled; io.js serves the first-run sets from the page's copies)
     'OSMIUM_MIRROR=https://mirror.hinamizawa.ai'];
-  if (useInstall) env.push('OSU_PATH=/osu!(stable)');
+  if (useInstall) env.push('OSU_PATH=/osu!(stable)', 'OSMIUM_DATA=/osu!(stable)');
   spawn(0, 0, ['osmium', '--no-copy'], env);
   prestart(['osmium', '--no-copy'], env);
 }

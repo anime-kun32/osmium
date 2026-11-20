@@ -1,4 +1,4 @@
-//! usage: osmium [install-dir] [map.osu] [w h]      (needs `--features window`; no install = the per-user data folder, see `default_install`)
+//! usage: [OSU_PATH=<osu! install>] [OSMIUM_DATA=<data folder>] osmium [map.osu] [w h]      (needs `--features window`; no OSMIUM_DATA = the per-user data folder, see `default_dir`)
 //!        osmium --frame|--skinned|--menu|--video ...   (headless frame / video dumps, see `view.rs`)
 //! Without a map: title screen + menu; Play > Solo opens song select (↑↓ difficulty, ←→ set, Enter / click the selected panel plays, Esc back),
 //! which comes back after each play. The first menu plays stable's intro ("welcome to osu!"); Exit plays the outro ("see ya", fade to black). With a map: straight into that map.
@@ -1858,10 +1858,11 @@ fn game_main() {
             Err(e) => eprintln!("osmium: couldn't copy itself to the default folder ({e}); running from here"),
         }
     }
-    // the data folder (Songs, Skins, cfg, dbs): `OSU_PATH` when set (e.g. a stable install), else osmium's own
-    let inst = match std::env::var_os("OSU_PATH").filter(|v| !v.is_empty()).map(PathBuf::from).map_or_else(default_install, Ok) {
+    // the data folder (Songs, Skins, cfg, dbs): `OSMIUM_DATA` when set (e.g. a stable install), else osmium's own. The osu! install the
+    // game files come from is separate (`OSU_PATH`, `osm_assets::local`).
+    let inst = match std::env::var_os("OSMIUM_DATA").filter(|v| !v.is_empty()).map(PathBuf::from).map_or_else(default_dir, Ok).and_then(data_folder) {
         Ok(d) => d,
-        Err(e) => fatal(&format!("can't create the data folder: {e}\nusage: [OSU_PATH=<osu! folder>] [OSMIUM_SERVER=<domain>] osmium [--no-copy] [--regen] [--devserver <domain>] [map.osu | file] [w h]")),
+        Err(e) => fatal(&format!("can't create the data folder: {e}\nusage: [OSU_PATH=<osu! install>] [OSMIUM_DATA=<data folder>] [OSMIUM_SERVER=<domain>] osmium [--no-copy] [--regen] [--devserver <domain>] [map.osu | file] [w h]")),
     };
     let inst = inst.as_path();
     if let Err(e) = osm_assets::local::prepare() { fatal(e) }
@@ -2027,7 +2028,7 @@ const UI_SOUNDS: &[&str] = &["welcome", "seeya", "menuhit", "menuclick", "menuba
     "key-confirm", "key-delete", "key-movement", "key-press-1", "key-press-2", "key-press-3", "key-press-4", "key-smash-1", "key-smash-2", "key-smash-3", "key-smash-4"];
 
 /// The cfg's `Skin` folder under `Skins/`; "Default" or a missing folder = the built-in skin.
-/// No install given: the per-user data folder (Linux `$XDG_DATA_HOME/osmium` or `~/.local/share/osmium`, Windows `%LOCALAPPDATA%\osmium` (stable: `%LOCALAPPDATA%\osu!`),
+/// No OSMIUM_DATA: the per-user data folder (Linux `$XDG_DATA_HOME/osmium` or `~/.local/share/osmium`, Windows `%LOCALAPPDATA%\osmium` (stable: `%LOCALAPPDATA%\osu!`),
 /// macOS `~/Library/Application Support/osmium`) with the folders stable makes at start-up (`Data`, `Data/r`, `Data/a`) and the ones its install ships.
 fn default_dir() -> std::io::Result<PathBuf> {
     // the Wii U: the app's folder on the SD card
@@ -2038,8 +2039,8 @@ fn default_dir() -> std::io::Result<PathBuf> {
     Ok(base.ok_or_else(|| std::io::Error::other("no home folder"))?.join("osmium"))
 }
 
-fn default_install() -> std::io::Result<PathBuf> {
-    let dir = default_dir()?;
+/// `dir` as the data folder, with the folders stable makes at start-up and the ones its install ships.
+fn data_folder(dir: PathBuf) -> std::io::Result<PathBuf> {
     for d in ["Songs", "Skins", "Data/r", "Data/a", "Downloads", "Logs"] { std::fs::create_dir_all(dir.join(d))? }
     Ok(dir)
 }
