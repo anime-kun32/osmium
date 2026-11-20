@@ -86,10 +86,11 @@ static string FindVersion(Assembly asm)
     foreach (var t in types)
     {
         if (!(t.IsAbstract && t.IsSealed) || t.IsGenericTypeDefinition) continue;
-        var fs = t.GetFields(F);
-        if (!Array.Exists(fs, f => f.FieldType == typeof(int)) || !Array.Exists(fs, f => f.FieldType == typeof(string))) continue;
+        // field types can reference framework-only assemblies (System.Runtime.Remoting) this runtime lacks: such types are skipped
         try
         {
+            var fs = t.GetFields(F);
+            if (!Array.Exists(fs, f => f.FieldType == typeof(int)) || !Array.Exists(fs, f => f.FieldType == typeof(string))) continue;
             foreach (var f in fs)
             {
                 if (f.FieldType != typeof(string) || f.GetValue(null) is not string v) continue;
