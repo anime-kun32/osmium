@@ -242,6 +242,8 @@ fn put_stars(out: &mut Vec<u8>, ratings: &[(i32, f64)], float: bool) {
 
 /// A whole entry in the current layout (stable's beatmap writer).
 fn write_entry(out: &mut Vec<u8>, e: &BeatmapEntry) {
+    // stable's maps hold "" (never null) for these, and fail to load from a null one
+    let put_str = put_text;
     for x in [&e.artist, &e.artist_unicode, &e.title, &e.title_unicode, &e.creator, &e.version, &e.audio_file, &e.md5, &e.osu_file] { put_str(out, x) }
     out.push(e.ranked_status);
     for x in [e.circles, e.sliders, e.spinners] { out.extend(x.to_le_bytes()) }
@@ -286,6 +288,11 @@ pub fn parse_collections(b: &[u8]) -> R<(i32, Vec<(String, Vec<String>)>)> {
 /// A .NET string as stable writes it: 0x0b + ULEB128 byte length + UTF-8, a single 0 for null (written for empty strings).
 fn put_str(b: &mut Vec<u8>, x: &str) {
     if x.is_empty() { return b.push(0) }
+    put_text(b, x)
+}
+
+/// A non-null .NET string ("" is 0x0b 0x00).
+fn put_text(b: &mut Vec<u8>, x: &str) {
     b.push(0x0b);
     let mut n = x.len();
     loop { let byte = (n & 0x7f) as u8; n >>= 7; if n == 0 { b.push(byte); break } b.push(byte | 0x80) }
@@ -601,6 +608,10 @@ mod tests {
         let mut r = Reader::new(&b);
         assert_eq!(r.string().unwrap(), "");
         assert_eq!(r.string().unwrap(), "héy");
+        // osu!.db entries write "" as an empty string, not null (stable can't load a map with a null Source / Tags)
+        let mut out = vec![];
+        write_entry(&mut out, &BeatmapEntry::default());
+        assert_eq!(out[..18], [0x0b, 0].repeat(9)[..]);
     }
 
     #[test]
