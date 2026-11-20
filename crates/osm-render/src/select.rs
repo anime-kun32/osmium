@@ -1788,12 +1788,23 @@ impl SongSelect {
         self.text_in(cv, Self::face(bold, size, cv.h as f32), s, size, x, y, anchor, rgb, alpha)
     }
 
+    /// `text` with stable's default text shadow (texts made without `shadow: false`).
     #[allow(clippy::too_many_arguments)]
-    fn text_in(&mut self, cv: &mut Canvas, face: Face, s: &str, size: f32, x: f32, y: f32, (ax, ay): (f32, f32), rgb: [f32; 3], alpha: f32) {
+    fn text_sh(&mut self, cv: &mut Canvas, s: &str, size: f32, bold: bool, x: f32, y: f32, anchor: (f32, f32), rgb: [f32; 3], alpha: f32) {
+        self.text_in_sh(cv, Self::face(bold, size, cv.h as f32), s, size, x, y, anchor, rgb, alpha, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text_in(&mut self, cv: &mut Canvas, face: Face, s: &str, size: f32, x: f32, y: f32, anchor: (f32, f32), rgb: [f32; 3], alpha: f32) {
+        self.text_in_sh(cv, face, s, size, x, y, anchor, rgb, alpha, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text_in_sh(&mut self, cv: &mut Canvas, face: Face, s: &str, size: f32, x: f32, y: f32, (ax, ay): (f32, f32), rgb: [f32; 3], alpha: f32, shadow: bool) {
         if s.is_empty() || alpha <= 0.0 { return }
         let h = cv.h as f32;
         let pt = size * h / 768.0;
-        let Some(img) = self.text_img(face, s, pt * 4.0 / 3.0) else { return };
+        let Some(img) = self.text_img_sh(face, s, pt * 4.0 / 3.0, shadow) else { return };
         let (iw, ih, r) = (img.w as f32, img.h as f32, h / 480.0);
         cv.cmds.push(Cmd::Sprite { img, cx: (x * r - iw * ax).round() + iw / 2.0, cy: (y * r - ih * ay).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: rgb.map(|v| v / 255.0), alpha, additive: false });
     }
@@ -1989,9 +2000,9 @@ impl SongSelect {
         sides.push((cv.cmds.len(), UP)); // info, labels, search, tabs, scrollbar track
         self.draw_info(&mut cv, now);
         // the mania scroll speed: 20 pt white α128 (drawn at 64: a colour's partial alpha applies twice), TopRight at (5, −1) from the top-right corner (under the calculation status)
-        if !self.speed_label.is_empty() { let t = self.speed_label.clone(); self.text(&mut cv, &t, 20.0, false, vw - 5.0, -1.0, (1.0, 0.0), WHITE, 64.0 / 255.0) }
+        if !self.speed_label.is_empty() { let t = self.speed_label.clone(); self.text_sh(&mut cv, &t, 20.0, false, vw - 5.0, -1.0, (1.0, 0.0), WHITE, 64.0 / 255.0) }
         // the background calculation's status: 12 pt white, TopRight at (5, −1) from the top-right corner
-        if let Some(t) = self.calc_text.clone() { self.text(&mut cv, &t, 12.0, false, vw - 5.0, -1.0, (1.0, 0.0), WHITE, 1.0) }
+        if let Some(t) = self.calc_text.clone() { self.text_sh(&mut cv, &t, 12.0, false, vw - 5.0, -1.0, (1.0, 0.0), WHITE, 1.0) }
         self.draw_search_text(&mut cv, now, vw);
         // the "Group" / "Sort" labels (depth 0.86) are under the tabs (0.87)
         self.draw_drop_labels(&mut cv, vw);
@@ -2274,7 +2285,7 @@ impl SongSelect {
             let (pw, ph) = (((bw + 2.0) * r).floor() / r, (15.0 * r).floor() / r);
             crate::options::rrect(cv, x, y, x + pw, y + ph, [crate::options::RAD; 4], bg.map(|c| c as u8), a, r);
             crate::options::rrect_line(cv, x, y, x + pw - 1.0 / r, y + ph - 1.0 / r, [crate::options::RAD; 4], 1.0, border.map(|c| c as u8), ba, r);
-            self.text(cv, &self.l(text), size, false, x, y, (0.0, 0.0), WHITE, 1.0);
+            self.text_sh(cv, &self.l(text), size, false, x, y, (0.0, 0.0), WHITE, 1.0);
             self.text_in(cv, Face::Awesome, "\u{f078}", 14.0, x + bw - 8.0, y + 8.0, (0.5, 0.5), WHITE, 1.0);
         }
     }
@@ -2283,7 +2294,7 @@ impl SongSelect {
     fn draw_drop_labels(&mut self, cv: &mut Canvas, vw: f32) {
         let boxes = self.drop_boxes(vw, cv.h as f32);
         for ((x, _, _), (label, col)) in boxes.into_iter().zip([("SongSelection_Group", GROUP_BLUE), ("SongSelection_Sort", SORT_GREEN)]) {
-            self.text(cv, &self.l(label), 22.0, false, x, 40.0, (1.0, 1.0), col, 1.0)
+            self.text_sh(cv, &self.l(label), 22.0, false, x, 40.0, (1.0, 1.0), col, 1.0)
         }
     }
 
@@ -2709,9 +2720,9 @@ impl SongSelect {
             let names = ["XH", "SH", "X", "S", "A", "B", "C", "D"];
             let g = rs.grade();
             if let Some(gs) = names.iter().position(|n| *n == g).and_then(|i| self.tex.ranks.get(&(i as u8)).cloned()) { put(cv, &gs, x + 46.0, y + 14.6, (0.5, 0.5), 1.0, WHITE, fade, r) }
-            self.text(cv, name, 16.0, false, x + 58.0, y, (0.0, 0.0), rgb, fade);
+            self.text_sh(cv, name, 16.0, false, x + 58.0, y, (0.0, 0.0), rgb, fade);
             let line = self.l("SongSelection_ScoreList").replace("{0:#,0}", &crate::bancho::grouped(sc.score as i64)).replace("{1:#,0}", &crate::bancho::grouped(sc.max_combo as u16 as i64));
-            self.text(cv, &line, 12.0, false, x + 58.0, y + 15.0, (0.0, 0.0), WHITE, fade);
+            self.text_sh(cv, &line, 12.0, false, x + 58.0, y + 15.0, (0.0, 0.0), WHITE, fade);
             let right = [crate::modselect::format_mods(sc.mods, map_mode, true), format!("{:.2}%", rs.accuracy() * 100.0), if lead > 0 { format!("+{}", crate::bancho::grouped(lead as i64)) } else { "-".into() }];
             let lh = 10.0 * 1.15;
             for (i, t) in right.iter().enumerate() { self.text_bordered(cv, t, 10.0, false, x + 236.0, y + lh * i as f32, (1.0, 0.0), fade) }
@@ -2723,7 +2734,7 @@ impl SongSelect {
                 self.text_bordered(cv, &age, 10.0, false, x + 258.0, y + 15.0, (0.0, 0.5), fade);
             }
         } else {
-            self.text(cv, name, 16.0, false, x + 58.0, y + 6.0, (0.0, 0.0), rgb, fade);
+            self.text_sh(cv, name, 16.0, false, x + 58.0, y + 6.0, (0.0, 0.0), rgb, fade);
         }
         // the rank number, only while hovered (FadeIn / FadeOut 100)
         let ra = if hovered { ((now - self.score_hov.1) / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
@@ -2790,7 +2801,7 @@ impl SongSelect {
             crate::options::rrect(cv, x0, ry, x0 + bw + 2.0, ry + 17.0, [top, top, bottom, bottom], bg.map(|c| c as u8), ba * fa, r);
             let text = self.l(key);
             // (one point under the header's text: 12, ranking 13)
-            self.text_in(cv, if *val == cur { Face::Bold } else { Face::Regular }, &text, if j == 2 { 13.0 } else { 12.0 }, x0 + pad.0, ry + pad.1, (0.0, 0.0), WHITE, fa);
+            self.text_in_sh(cv, if *val == cur { Face::Bold } else { Face::Regular }, &text, if j == 2 { 13.0 } else { 12.0 }, x0 + pad.0, ry + pad.1, (0.0, 0.0), WHITE, fa, true);
             self.text_in(cv, Face::Awesome, "\u{f054}", 10.0, x0 + 6.0, ry + 9.0, (0.5, 0.5), [0.0; 3], fa);
         }
     }

@@ -1640,25 +1640,46 @@ pub(crate) fn drop_row_motion(k: usize, n: usize, age: f64, closed: Option<f64>)
 /// GDI rounded-rect radius of the dropdown boxes: 5 × H/768 px, in virtual units
 pub(crate) const RAD: f32 = 5.0 * 480.0 / 768.0;
 
-/// Filled rect (virtual units) with corner radii [top-left, top-right, bottom-right, bottom-left] (path: W = TR, X = BR, Y = BL, Z = TL).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn rrect(cv: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, rad: [f32; 4], col: [u8; 3], alpha: f32, r: f32) {
-    if alpha <= 0.0 { return }
-    let ring = ring(x0 * r, y0 * r, x1 * r, y1 * r, rad.map(|v| v * r));
-    let c = ((x0 + x1) * r / 2.0, (y0 + y1) * r / 2.0);
-    let pts = (0..ring.len()).flat_map(|i| [c, ring[i], ring[(i + 1) % ring.len()]]).collect();
-    cv.cmds.push(Cmd::Tris { pts, rgb: col.map(f32::from), alpha, additive: false });
-}
-
-/// `rrect`'s outline, `px` screen pixels wide (inside the rect).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn rrect_line(cv: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, rad: [f32; 4], px: f32, col: [u8; 3], alpha: f32, r: f32) {
-    if alpha <= 0.0 { return }
-    let (x0, y0, x1, y1) = (x0 * r, y0 * r, x1 * r, y1 * r);
-    let (o, i) = (ring(x0, y0, x1, y1, rad.map(|v| v * r)), ring(x0 + px, y0 + px, x1 - px, y1 - px, rad.map(|v| (v * r - px).max(0.0))));
+/// The strip between `rect` (screen px) inset by `d0` and by `d1` px (negative: outside it).
+fn band(cv: &mut Canvas, [x0, y0, x1, y1]: [f32; 4], rad: [f32; 4], d0: f32, d1: f32, col: [u8; 3], alpha: f32) {
+    let at = |d: f32| ring(x0 + d, y0 + d, x1 - d, y1 - d, rad.map(|v| (v - d).max(0.0)));
+    let (o, i) = (at(d0), at(d1));
     let n = o.len();
     let pts = (0..n).flat_map(|k| { let j = (k + 1) % n; [o[k], o[j], i[k], i[k], o[j], i[j]] }).collect();
     cv.cmds.push(Cmd::Tris { pts, rgb: col.map(f32::from), alpha, additive: false });
+}
+
+/// An antialiased edge at inset `d` of `rect`: three strips across the pixel around it, fading outwards (`out`) or inwards. An edge on a
+/// pixel boundary stays crisp (the strips end just short of the neighbouring pixel centres).
+fn soft_edge(cv: &mut Canvas, rect: [f32; 4], rad: [f32; 4], d: f32, out: bool, col: [u8; 3], alpha: f32) {
+    for k in 0..3 {
+        let (a, b) = (-0.49 + 0.98 * k as f32 / 3.0, -0.49 + 0.98 * (k + 1) as f32 / 3.0);
+        let cover = (k as f32 + 0.5) / 3.0;
+        band(cv, rect, rad, d + a, d + b, col, alpha * if out { cover } else { 1.0 - cover });
+    }
+}
+
+/// Filled rect (virtual units) with corner radii [top-left, top-right, bottom-right, bottom-left] (path: W = TR, X = BR, Y = BL, Z = TL),
+/// its edge antialiased.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rrect(cv: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, rad: [f32; 4], col: [u8; 3], alpha: f32, r: f32) {
+    if alpha <= 0.0 { return }
+    let (rect, rad) = ([x0 * r, y0 * r, x1 * r, y1 * r], rad.map(|v| v * r));
+    let ring = ring(rect[0] + 0.49, rect[1] + 0.49, rect[2] - 0.49, rect[3] - 0.49, rad.map(|v| (v - 0.49).max(0.0)));
+    let c = ((x0 + x1) * r / 2.0, (y0 + y1) * r / 2.0);
+    let pts = (0..ring.len()).flat_map(|i| [c, ring[i], ring[(i + 1) % ring.len()]]).collect();
+    cv.cmds.push(Cmd::Tris { pts, rgb: col.map(f32::from), alpha, additive: false });
+    soft_edge(cv, rect, rad, 0.0, true, col, alpha);
+}
+
+/// `rrect`'s outline, `px` screen pixels wide (inside the rect), antialiased.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rrect_line(cv: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, rad: [f32; 4], px: f32, col: [u8; 3], alpha: f32, r: f32) {
+    if alpha <= 0.0 { return }
+    let (rect, rad) = ([x0 * r, y0 * r, x1 * r, y1 * r], rad.map(|v| v * r));
+    soft_edge(cv, rect, rad, 0.0, true, col, alpha);
+    if px > 0.98 { band(cv, rect, rad, 0.49, px - 0.49, col, alpha) }
+    soft_edge(cv, rect, rad, px, false, col, alpha);
 }
 
 /// Rounded-rect outline points (screen px), clockwise from the top-left corner, 7 per corner.
