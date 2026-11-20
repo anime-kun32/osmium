@@ -2410,6 +2410,9 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     if ctx.seasonal.borrow().enabled(&seasonal_mode()) { ctx.seasonal.borrow_mut().ready(); }
     let mut last_seasonal = seasonal_mode();
     let sprites = menu::MenuSprites::load(&skin, ctx.builtin, ctx.menu_bg.get()).expect("menu sprites");
+    // the skin the menu's sprites are from (another screen opened from here can change it)
+    let skin_now = || (ctx.skin_dir.borrow().clone(), ctx.hires_applied.get());
+    let mut menu_skin = skin_now();
     let bank = &ctx.bank;
     let t0 = Instant::now();
     let mut m = menu::Menu::new(sprites, 0.0);
@@ -2747,6 +2750,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             if ctx.exiting.get() || !win.is_open() { return None }
             close_options(ctx);
             if lib_gen != ctx.library_gen.get() { lib_gen = ctx.library_gen.get(); maps = menu::scan_maps(&ctx.inst.join("Songs")); n_maps.set(count_maps()); set_info(&mut m) }
+            if menu_skin != skin_now() { menu_skin = skin_now(); if let Some(sp) = menu::MenuSprites::load(&ctx.skin(), ctx.builtin, ctx.menu_bg.get()) { m.reskin(sp) } }
             m.reenter(t0.elapsed().as_secs_f64() * 1000.0);
             next_bg(&mut m, t0.elapsed().as_secs_f64() * 1000.0);
             ctx.fade_in();
@@ -2763,7 +2767,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             win.set_opacity((3.0 - 3.0 * p as f64).min(1.0));
             if p >= 1.0 { return None }
         }
-        { let (b, bg) = (ctx.builtin, ctx.menu_bg.get()); if let Some(Some(sp)) = ctx.reskin_bg(move |s| menu::MenuSprites::load(s, b, bg)) { m.reskin(sp) } }
+        { let (b, bg) = (ctx.builtin, ctx.menu_bg.get()); if let Some(Some(sp)) = ctx.reskin_bg(move |s| menu::MenuSprites::load(s, b, bg)) { m.reskin(sp); menu_skin = skin_now() } }
         let mut cv = m.draw(now, (w, h), &ctx.sprites());
         // the Jump To window draws the music controls again over itself
         if jump.active() { jump.draw(&mut cv, now); if jump.taking_input() { m.draw_music_over(&mut cv, now) } }
