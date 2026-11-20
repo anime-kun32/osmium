@@ -119,6 +119,7 @@ impl Gpu {
     pub fn new(gl: glow::Context, res: &[&Resources]) -> Result<Self, String> {
         let src = |n: &str| shader_source(res, n).ok_or(format!("shader sh_{n} not found in the DLLs"));
         unsafe {
+            osm_assets::set_max_texture_size(gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(1) as u32);
             let fs = src("Texture_fs")?;
             let p2 = program(&gl, &src("Texture2D_vs")?, &fs)?;
             let p3 = program(&gl, &src("Texture3D_vs")?, &fs)?;

@@ -224,7 +224,19 @@ pub fn decode_png(bytes: &[u8]) -> Option<Image> {
     Some(Image { w: info.width, h: info.height, rgba })
 }
 
-pub fn decode_any(b: &[u8]) -> Option<Image> { decode_png(b).or_else(|| decode_jpeg(b)) }
+static MAX_TEXTURE_SIZE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+/// GL_MAX_TEXTURE_SIZE: decoded images are cut down to it.
+pub fn set_max_texture_size(n: u32) { MAX_TEXTURE_SIZE.store(n.max(1), std::sync::atomic::Ordering::Relaxed) }
+
+/// PNG or JPEG data; like stable's textures, only the top-left GL_MAX_TEXTURE_SIZE square is kept (a 40000 px tall hold body is cut).
+pub fn decode_any(b: &[u8]) -> Option<Image> { decode_png(b).or_else(|| decode_jpeg(b)).map(|i| crop_to(i, MAX_TEXTURE_SIZE.load(std::sync::atomic::Ordering::Relaxed))) }
+
+fn crop_to(i: Image, m: u32) -> Image {
+    if i.w <= m && i.h <= m { return i }
+    let (w, h) = (i.w.min(m), i.h.min(m));
+    let rgba = i.rgba.chunks_exact(i.w as usize * 4).take(h as usize).flat_map(|r| &r[..w as usize * 4]).copied().collect();
+    Image { w, h, rgba }
+}
 
 pub fn decode_jpeg(bytes: &[u8]) -> Option<Image> {
     let mut d = jpeg_decoder::Decoder::new(bytes);
@@ -294,7 +306,10 @@ impl SkinLookup<'_> {
                     if let Some(img) = read_ci(&p).and_then(|b| decode_any(&b)) { return Some((img, 2)); }
                 }
             }
-            read_ci(&dir.join(f)).and_then(|b| decode_any(&b)).map(|i| (i, 1))
+            // a skin file named with `@2x` (e.g. skin.ini `KeyImage0: Receptor@2x`) is 2x too; beatmap files never are
+            let p = dir.join(f);
+            let scale = if self.skin_dir.as_deref() == Some(dir) && p.to_string_lossy().contains("@2x") { 2 } else { 1 };
+            read_ci(&p).and_then(|b| decode_any(&b)).map(|i| (i, scale))
         };
         if let Some((img, scale)) = self.beatmap_dir.as_deref().and_then(|d| file(d, false)) { return Some(Found { img, scale, source: Source::Beatmap }); }
         if let Some((img, scale)) = self.skin_dir.as_deref().and_then(|d| file(d, self.hires)) { return Some(Found { img, scale, source: Source::Skin }); }
@@ -400,6 +415,12 @@ mod tests {
         let f = l.frames("sliderb", false);
         assert_eq!((f.len(), f[0].source), (1, Source::Skin));
         assert!(!l.frames("followpoint", true).is_empty());
+        let c = crop_to(Image { w: 3, h: 3, rgba: (0..36).collect() }, 2);
+        assert_eq!((c.w, c.h, c.rgba), (2, 2, vec![0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 16, 17, 18, 19]));
+        // a skin file named with @2x is 2x even when asked for by that name
+        std::fs::write(d.join("key@2x.png"), hc).unwrap();
+        forget_listings();
+        assert_eq!(l.find("key@2x").unwrap().scale, 2);
         std::fs::remove_dir_all(d).unwrap();
     }
 
