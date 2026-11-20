@@ -3106,9 +3106,10 @@ pub(crate) fn warm_fallback_fonts(font: fontdue::Font, texts: Vec<String>) -> st
 /// the menu info text and the centre message; whole-px, hinted (FreeType v35) and whole-point-size advances all fit worse). Cause not found.
 const GDI_ADVANCE: f32 = 1.029;
 
-/// GDI+-like pSpriteText bitmap (AntiAliasGridFit, default StringFormat) for '\n'-separated lines: em/6 padding left
-/// and right, line pitch = round(hhea ascent + descent + gap) px, glyph advances = the font's × `GDI_ADVANCE` (fractional; each glyph is placed on
-/// the nearest whole px). `shadow`: effect 1, the text
+/// GDI+-like pSpriteText bitmap (TextRenderingHint.AntiAlias: unhinted, default StringFormat) for '\n'-separated lines: em/6 padding left
+/// and right, line pitch = round(hhea ascent + descent + gap) px, glyph advances = the font's × `GDI_ADVANCE` at fractional pen positions;
+/// bitmap (int)(MeasureString + 1) with MeasureString = (advances + padding) × (lines × line spacing + 1) (fitted on stable's notification
+/// and key-overlay text at 1080p). `shadow`: effect 1, the text
 /// drawn first at (±d, +d), d = clamp(pt/14, 0.5, 1) px (here 1 px from 14 pt), in (0,0,0,100).
 /// Checked against a stable 1440p screenshot of the menu info text. All GUI text goes through here (`text_image`, `wrapped_text`).
 pub(crate) fn gdi_text(font: &fontdue::Font, s: &str, px: f32, shadow: bool) -> Option<Image> { gdi_text_aligned(font, s, px, shadow, false) }
@@ -3122,8 +3123,8 @@ pub(crate) fn gdi_text_aligned(font: &fontdue::Font, s: &str, px: f32, shadow: b
     let adv = |c: char| glyph_font(font, c).metrics(c, px).advance_width * GDI_ADVANCE;
     let lines: Vec<&str> = s.split('\n').collect();
     let widest = lines.iter().map(|l| l.chars().map(adv).sum::<f32>()).fold(0.0, f32::max);
-    let iw = (widest + 2.0 * pad + 1.0) as usize + 1;
-    let ih = (pitch * lines.len() as i32 + 1) as usize + 1;
+    let iw = (widest + 2.0 * pad + 1.0) as usize;
+    let ih = (lm.new_line_size * lines.len() as f32 + 2.0) as usize;
     // coverage of the text and of the shadow, composited at the end (white over black α100·shadow)
     let (mut text, mut sh) = (vec![0u8; iw * ih], vec![0u8; iw * ih]);
     let put = |buf: &mut Vec<u8>, x: i32, y: i32, v: u8| if x >= 0 && y >= 0 && (x as usize) < iw && (y as usize) < ih { let a = &mut buf[y as usize * iw + x as usize]; *a = (*a).max(v) };
@@ -3131,9 +3132,13 @@ pub(crate) fn gdi_text_aligned(font: &fontdue::Font, s: &str, px: f32, shadow: b
         let mut x = pad + if centre { (widest - l.chars().map(adv).sum::<f32>()) / 2.0 } else { 0.0 };
         for c in l.chars() {
             let (m, bmp) = glyph_font(font, c).rasterize(c, px);
-            let (gx, gy) = (x.round() as i32 + m.xmin, i as i32 * pitch + asc - m.ymin - m.height as i32);
-            for yy in 0..m.height { for xx in 0..m.width {
-                let v = bmp[yy * m.width + xx];
+            // the whole-px raster moved right by the pen's fraction: each texel's coverage split between its pixel and the next
+            let (fx, f) = (x.floor(), x - x.floor());
+            let (gx, gy) = (fx as i32 + m.xmin, i as i32 * pitch + asc - m.ymin - m.height as i32);
+            for yy in 0..m.height { for xx in 0..=m.width {
+                let at = |k: usize| if k < m.width { bmp[yy * m.width + k] as f32 } else { 0.0 };
+                let v = (at(xx) * (1.0 - f) + if xx > 0 { at(xx - 1) * f } else { 0.0 }).round() as u8;
+                if v == 0 { continue }
                 let (tx, ty) = (gx + xx as i32, gy + yy as i32);
                 put(&mut text, tx, ty, v);
                 if shadow { put(&mut sh, tx - 1, ty + 1, v); put(&mut sh, tx + 1, ty + 1, v) }

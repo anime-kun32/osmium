@@ -87,7 +87,8 @@ impl Notifications {
         let (inner, margin) = (w * 0.9, w * 0.05);
         let px = (9.0 - (h - 1024.0) / 256.0).max(7.0) * h / 768.0 * 4.0 / 3.0;
         let Some(img) = wrapped_text(font, text, px, Some(inner * r)) else { return };
-        let th = (img.h + 1) as f32 / r;
+        // stable's measured height: the text bitmap's
+        let th = img.h as f32 / r;
         let mid = (th - (26.875 - margin * 2.0)).max(0.0);
         let bh = 8.125 + mid + 18.75;
         // the others move up by the new box's height, from where their current movement ends

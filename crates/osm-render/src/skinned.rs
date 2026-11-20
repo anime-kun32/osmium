@@ -1218,7 +1218,8 @@ impl Scene {
         // (drawn here, moved into its layer below)
         let keys_from = cv.cmds.len();
         if let (true, Some(bg), Some(key)) = (self.key_overlay, &sp.key_bg, &sp.key) {
-            let vw = w as f32 / ratio;
+            // stable's WidthScaled: the virtual width rounded up (854 at 1920x1080)
+            let vw = (w as f32 / ratio).ceil();
             let top = 240.0 - 40.0;
             let (bw, bh) = (bg.img.w as f32 / bg.scale as f32 * 0.625, bg.img.h as f32 / bg.scale as f32 * 0.625);
             // TopLeft at (W, top) turned 90° clockwise about that corner, vector scale (1.05, 1): it hangs left of the edge, 1.05× long
