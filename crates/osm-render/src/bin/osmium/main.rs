@@ -1998,10 +1998,8 @@ fn game_main() {
     run(win)
 }
 
-/// The Threading mode option: single-threaded unless the cfg says MultiThreaded (the Wii U: multi-threaded unless it says SingleThread;
-/// its cores are slow, the game, GX2 and gameplay's draw lists each get one).
-fn multi_threaded(cfg: &options::Cfg) -> bool { osm_render::extras::enabled() && cfg.str("ThreadingMode").unwrap_or(THREADING_DEFAULT) == "MultiThreaded" }
-const THREADING_DEFAULT: &str = if cfg!(target_os = "cafe") { "MultiThreaded" } else { "SingleThread" };
+/// The Threading mode option: multi-threaded unless the cfg says SingleThread (stable mode, `OSMIUM_STABLE=1`: always single-threaded).
+fn multi_threaded(cfg: &options::Cfg) -> bool { osm_render::extras::enabled() && cfg.str("ThreadingMode").unwrap_or("MultiThreaded") == "MultiThreaded" }
 
 /// A start-up error: printed, and on Windows also shown in a message box (a double-clicked osmium's console closes when it exits).
 fn fatal(msg: &str) -> ! {
