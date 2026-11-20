@@ -440,7 +440,7 @@ impl Tree<'_> {
     }
     /// `icon_name`: the icon's name, also a search term in stable
     fn section(&mut self, key: &str, icon: u32, icon_name: &str) { let l = self.l(key); let i = self.push(Kind::Section { icon: char::from_u32(icon).unwrap_or(' ') }, l, vec![icon_name.into(), key.into()]); self.sec = Some(i); self.adv = false }
-    fn sub(&mut self, key: &str, extra: &[&str], adv: bool) { let l = self.l(key); let i = self.push(Kind::Sub, l, std::iter::once(key.to_string()).chain(extra.iter().map(|s| s.to_string())).collect()); self.sub = Some(i); self.adv = adv }
+    fn sub(&mut self, key: &str, extra: &[&str], adv: bool) { let l = self.l(key).to_uppercase(); let i = self.push(Kind::Sub, l, std::iter::once(key.to_string()).chain(extra.iter().map(|s| s.to_string())).collect()); self.sub = Some(i); self.adv = adv }
     /// checkbox labelled by an `OsuString`; its tooltip (search term) is the next table entry
     fn check(&mut self, label: &str, key: &'static str, def: bool) { let (l, tip) = (self.l(label), self.next.get(label).cloned().unwrap_or_default()); let i = self.push(Kind::Check { key, def }, l, vec![label.into(), tip.clone()]); self.items[i].tip = tip }
     fn check_lit(&mut self, label: &str, tip: &str, key: &'static str, def: bool) { let i = self.push(Kind::Check { key, def }, label.into(), vec![tip.into()]); self.items[i].tip = tip.into() }
@@ -1401,8 +1401,8 @@ impl Options {
                 if let Some(img) = self.text(Face::Light, &label.to_uppercase(), 24.0, h, None) { self.put(cv, img, 40.0 + self.w - 10.0, y, 1.0, col, (0.4 + 0.6 * k) * a, r) }
             }
             Kind::Sub => {
-                // uppercase 12 pt bold at +10; a 2 px white α40 line at +5 down the group
-                if let Some(img) = self.text(Face::Bold, &label.to_uppercase(), 12.0, h, None) { self.put(cv, img, x + 10.0, y, 0.0, WHITE, a, r) }
+                // uppercase (from `Tree::sub`; an appended server domain keeps its case) 12 pt bold at +10; a 2 px white α40 line at +5 down the group
+                if let Some(img) = self.text(Face::Bold, &label, 12.0, h, None) { self.put(cv, img, x + 10.0, y, 0.0, WHITE, a, r) }
                 let mut len = ih + 5.0;
                 for c in 0..self.items.len() { if self.items[c].parent == Some(j) && self.items[c].h >= 0.0 { len += self.items[c].h + 10.0 } }
                 Self::rect(cv, x + 5.0, y, x + 7.0, y + len, WHITE, 40.0 / 255.0 * a, r);
