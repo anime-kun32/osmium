@@ -1,5 +1,5 @@
 //! osmium's own features, the ones osu!(stable) doesn't have. Every one of them checks `enabled()`; launching with
-//! `OSMIUM_STABLE=1` turns them all off and the game behaves as stable does there:
+//! `LEGACY=1` turns them all off and the game behaves as stable does there:
 //! - local pp on the ranking screen (rosu-pp; `ranking.rs`, `performance` callers in the game binary)
 //! - the "Threading mode" option (multi-threaded game / draw): hidden, always single-threaded (`options.rs`, `multi_threaded`)
 //! - per-server sign-ins (cfg `ServerLogins`): stable's one sign-in, dropped when the server changes (`options.rs`)
@@ -12,8 +12,8 @@
 //! Not covered (they replace things the port can't do as stable does, or are platform glue): the "Not implemented" notice, the
 //! beatmap mirror, the colour picker notice, and the browser / Wii U builds.
 
-/// Whether osmium's own features are on (unless `OSMIUM_STABLE` is set to anything but "" / "0"). Read once.
+/// Whether osmium's own features are on (unless `LEGACY` is set to anything but "" / "0"). Read once.
 pub fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("OSMIUM_STABLE").map_or(true, |v| v.is_empty() || v == "0"))
+    *ON.get_or_init(|| std::env::var("LEGACY").map_or(true, |v| v.is_empty() || v == "0"))
 }
