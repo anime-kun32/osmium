@@ -207,6 +207,7 @@ pub(crate) fn header_pass(bm: &mut Beatmap, text: &str) {
     })();
     let time = |s: &str| if s.is_empty() { -1 } else { double(s).map_or(-1, trunc) };
     bm.drain_length = (time(last_start) - first - break_ms) / 1000;
+    bm.real_drain_length = (time(last_end) - first - break_ms) / 1000;
     bm.total_length = time(last_end);
     sort_control_points(&mut tps);
     bm.timing_points = tps;

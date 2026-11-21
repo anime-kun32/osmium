@@ -8,7 +8,7 @@
 //! "Song select grouping / sorting"), the ranking dropdown header, scrollbar,
 //! mode icons, star bursts, the cookie's beat pulse, the forum button, the offline leaderboard ("no records") and the user panel.
 //! shortcuts: the ranking type can't be changed (no list); no local score rows, mode
-//! menu (that button only hovers; options / F3 / a right click on a panel open the beatmap options dialog, `dialog.rs`, mods / F1 the mod selection, `modselect.rs`); search `key<op>value` filters are plain text; panels scrolled into view start at their target (stable stacks them off-screen from their neighbours); the
+//! menu (that button only hovers; options / F3 / a right click on a panel open the beatmap options dialog, `dialog.rs`, mods / F1 the mod selection, `modselect.rs`); panels scrolled into view start at their target (stable stacks them off-screen from their neighbours); the
 //! background is the beatmap's own image, cover-scaled and undimmed (not traced).
 use crate::draw::{Canvas, Cmd};
 use crate::skinned::{draw_cursor_fading, Sp, Sprites};
@@ -42,6 +42,9 @@ pub struct Diff {
     pub search: String,
     /// beatmap, set and forum thread id (a numeric search term also matches these)
     pub ids: [i32; 3],
+    /// drain seconds to the last object's start and to its end, from the file; osu!.db's drain seconds (stable keeps that until it
+    /// reads the file's headers again, see the `drain` search filter)
+    pub drain: [i32; 2], pub db_drain: Option<i32>,
     /// osu!.db's online title-font string (`crate::title`), empty if the server never sent one
     pub title_font: String,
     /// a featured artist's licence text from the online leaderboard (this session only); a leaderboard reply came for it (osu!.db takes
@@ -80,10 +83,126 @@ fn terms(s: &str) -> Vec<String> {
     out
 }
 
-/// Every term must match: a number equal to the beatmap / set / thread id, or text contained in `Diff::search`.
-/// shortcut: `key<op>value` filters (stars>5, ar=9, artist=…) are matched as plain text; upgrade if anyone uses them.
-fn matches(d: &Diff, terms: &[String]) -> bool {
-    terms.iter().all(|t| t.parse::<i32>().is_ok_and(|n| d.ids.contains(&n)) || d.search.contains(t.as_str()))
+/// What a search filter reads besides the map: the selected mods, and the maps whose headers stable has read again this session
+/// (every map selected in song select; `drain` reads osu!.db's value until then).
+pub(crate) struct SearchCtx<'a> { pub mods: i32, pub read: &'a std::collections::HashSet<PathBuf> }
+
+type Filter = Box<dyn Fn(&Diff, &SearchCtx) -> bool>;
+
+/// .NET's `double.CompareTo`: NaN below everything and equal to itself.
+fn net_cmp(a: f64, b: f64) -> std::cmp::Ordering { a.partial_cmp(&b).unwrap_or_else(|| b.is_nan().cmp(&a.is_nan())) }
+
+fn op_holds(o: std::cmp::Ordering, op: &str) -> bool {
+    match op { "<" => o.is_lt(), ">" => o.is_gt(), "==" => o.is_eq(), ">=" => o.is_ge(), "<=" => o.is_le(), "!=" => o.is_ne(), _ => false }
+}
+
+/// .NET's `Math.Round(x, 1)` (to even, on the scaled value)
+fn round1(x: f64) -> f64 { if x.abs() < 1e16 { (x * 10.0).round_ties_even() / 10.0 } else { x } }
+
+/// A filter value that is a number: a sign, digits with an optional point (or a point and a digit), more digits, an exponent.
+/// shortcut: ASCII digits only (stable's pattern takes any Unicode digit, then fails to parse it), and out-of-range values become
+/// infinite (stable's parse throws); nobody types those.
+fn filter_number(s: &str) -> Option<f64> {
+    let b = s.as_bytes();
+    let digits = |i: &mut usize| { let s = *i; while b.get(*i).is_some_and(u8::is_ascii_digit) { *i += 1 } *i - s };
+    let mut i = usize::from(matches!(b.first(), Some(b'+' | b'-')));
+    if digits(&mut i) > 0 { if b.get(i) == Some(&b'.') { i += 1 } } else if b.get(i) == Some(&b'.') && b.get(i + 1).is_some_and(u8::is_ascii_digit) { i += 1 } else { return None }
+    digits(&mut i);
+    if b.get(i) == Some(&b'e') { let mut j = i + 1; if matches!(b.get(j), Some(b'+' | b'-')) { j += 1 }; if digits(&mut j) > 0 { i = j } }
+    if i == b.len() { s.parse().ok() } else { None }
+}
+
+/// .NET ticks of `DateTime.UtcNow.AddDays(-days)`; out of range: the earliest date for a positive count, else the latest.
+fn days_ago(now: i64, days: f64) -> i64 {
+    const MAX_MS: i64 = 315_537_897_600_000;
+    const MAX_TICKS: i64 = 3_155_378_975_999_999_999;
+    let v = 0.0 - days;
+    let ms = (v * 86_400_000.0 + if v >= 0.0 { 0.5 } else { -0.5 }) as i64;
+    (ms > -MAX_MS && ms < MAX_MS).then(|| now + ms * 10_000).filter(|t| (0..=MAX_TICKS).contains(t)).unwrap_or(if days > 0.0 { 0 } else { MAX_TICKS })
+}
+
+/// The first listed name starting with `got` (NaN for none or an empty value)
+fn descriptor(got: &str, names: &[(f64, &str)]) -> f64 {
+    if got.is_empty() { return f64::NAN }
+    names.iter().find(|n| n.1.starts_with(got)).map_or(f64::NAN, |n| n.0)
+}
+const SEARCH_MODES: [(f64, &str); 8] = [(0.0, "osu!"), (1.0, "taiko"), (2.0, "catchthebeat"), (2.0, "ctb"), (3.0, "osu!mania"), (3.0, "osumania"), (3.0, "mania"), (3.0, "o!m")];
+const SEARCH_STATUSES: [(f64, &str); 7] = [(0.0, "unknown"), (1.0, "notsubmitted"), (2.0, "pending"), (4.0, "ranked"), (5.0, "approved"), (6.0, "qualified"), (7.0, "loved")];
+
+/// the map's own mode (unknown values read as osu!)
+fn own_mode(d: &Diff) -> i32 { if (0..=3).contains(&d.mode) { d.mode } else { 0 } }
+
+/// Drain seconds as the `drain` filter sees them: the larger of the two file values once stable has read the map's headers this
+/// session (or the map is new to osu!.db), else osu!.db's.
+/// shortcut: stable also reads the headers of maps it plays in the menu or rates in the background; only selections count here.
+fn drain_secs(d: &Diff, c: &SearchCtx) -> i32 {
+    match d.db_drain { Some(db) if !d.reread && !c.read.contains(&d.path) => db.max(0), _ => d.drain[0].max(d.drain[1]) }
+}
+
+/// A term contained in "Artist - Title [Version]" (with a featured artist's licence " (…)"), creator, tags, source, unicode artist or title.
+/// shortcut: lowercased substring search; stable's invariant-culture ignore-case search also skips ignorable characters (zero-width etc.).
+fn word_match(d: &Diff, w: &str) -> bool {
+    d.search.contains(w) || !d.licence.is_empty() && format!("{} ({})", d.search.lines().next().unwrap_or(""), d.licence.to_lowercase()).contains(w)
+}
+
+/// One search term's test (stable's filters, `now` = UTC .NET ticks): `key<op>value` with a number for stars, cs, hp, od, ar, keys, speed,
+/// bpm, length, drain, played (days ago); mode / status names, unplayed (empty value), creator / artist / title / difficulty text
+/// (contained for = and ==, else not); any other term: a whole number equal to the beatmap, set or thread id, or text (`word_match`).
+fn search_filter(w: &str, now: i64) -> Filter {
+    let key_len = w.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(w.len());
+    let (key, rest) = w.split_at(key_len);
+    if let Some(op) = ["<=", ">=", "==", "!=", "<", ">", "="].into_iter().find(|o| rest.starts_with(o)) {
+        let val = rest[op.len()..].to_lowercase();
+        let op = if op == "=" { "==" } else { op };
+        let cmp = move |x: f64, n: f64| op_holds(net_cmp(x, n), op);
+        if let Some(n) = filter_number(&val) {
+            let f: Option<Filter> = match key {
+                "star" | "stars" => Some(Box::new(move |d, c| cmp((mod_stars(d, c.mods).abs() * 100.0).floor() / 100.0, n))),
+                "cs" => Some(Box::new(move |d, _| cmp(round1(d.cs as f32 as f64), n) && !matches!(own_mode(d), 1 | 3))),
+                "hp" => Some(Box::new(move |d, _| cmp(round1(d.hp as f32 as f64), n))),
+                "od" => Some(Box::new(move |d, _| cmp(round1(d.od as f32 as f64), n))),
+                "ar" => Some(Box::new(move |d, _| cmp(round1(d.ar as f32 as f64), n) && !matches!(own_mode(d), 1 | 3))),
+                "key" | "keys" => Some(Box::new(move |d, c| cmp(d.mania_keys_with(c.mods) as f64, n) && matches!(own_mode(d), 0 | 3))),
+                "speed" => Some(Box::new(move |d, _| cmp(d.mania_speed as f64, n) && matches!(own_mode(d), 0 | 3))),
+                "bpm" => Some(Box::new(move |d, _| cmp(d.bpm.2.round_ties_even(), n))),
+                "length" => Some(Box::new(move |d, _| cmp((d.length_ms as i32 / 1000) as f64, n))),
+                "drain" => Some(Box::new(move |d, c| cmp(drain_secs(d, c) as f64, n))),
+                "played" => { let t = days_ago(now, n); Some(Box::new(move |d, _| op_holds(t.cmp(&d.last_played), op))) }
+                _ => None,
+            };
+            if let Some(f) = f { return f }
+        }
+        let eq = op == "==";
+        let has = |s: &str, v: &str| s.to_lowercase().contains(v);
+        match key {
+            // never played (no grade in the play mode, no last-played date)
+            "unplayed" if val.is_empty() => return Box::new(|d, _| d.grade == 9 && d.last_played < 864_000_000_000),
+            "mode" => { let n = descriptor(&val, &SEARCH_MODES); return Box::new(move |d, _| cmp(own_mode(d) as f64, n)) }
+            "status" => {
+                let mut n = descriptor(&val, &SEARCH_STATUSES);
+                // ranked takes approved along
+                if n == 4.0 {
+                    match op {
+                        ">" | "<=" => n = 5.0,
+                        "==" => return Box::new(move |d, _| cmp(d.status as f64, 4.0) || cmp(d.status as f64, 5.0)),
+                        "!=" => return Box::new(move |d, _| cmp(d.status as f64, 4.0) && cmp(d.status as f64, 5.0)),
+                        _ => {}
+                    }
+                }
+                return Box::new(move |d, _| cmp(d.status as f64, n));
+            }
+            "creator" => return Box::new(move |d, _| has(&d.creator, &val) == eq),
+            "artist" => return Box::new(move |d, _| (has(&d.artist, &val) || has(&d.artist_unicode, &val)) == eq),
+            "title" => return Box::new(move |d, _| has(&d.title, &val) == eq),
+            "difficulty" => return Box::new(move |d, _| has(&d.version, &val) == eq),
+            _ => {}
+        }
+    }
+    let w = w.to_string();
+    match w.parse::<i32>() {
+        Ok(id) => Box::new(move |d, _| d.ids.contains(&id) || word_match(d, &w)),
+        Err(_) => Box::new(move |d, _| word_match(d, &w)),
+    }
 }
 
 /// Every .osu in `<inst>/Songs`, with osu!.db's star ratings / played flag / ranked status when the map is in it. Sets sorted by `sort`
@@ -104,12 +223,17 @@ pub fn read_diff(inst: &Path, path: &Path, e: Option<&osm_db::BeatmapEntry>) -> 
     let dif = |k: &str, d: f64| bm.difficulty.get(k).copied().unwrap_or(d);
     let od = dif("OverallDifficulty", 5.0);
     // "Artist - Title [Version]" (just the title without an artist)
-    let name = format!("{}{}", if m("Artist").is_empty() { m("Title") } else { format!("{} - {}", m("Artist"), m("Title")) },
-        if m("Version").is_empty() { String::new() } else { format!(" [{}]", m("Version")) });
+    // (the file name when it has neither)
+    let name = if m("Artist").is_empty() && m("Title").is_empty() { path.file_name()?.to_string_lossy().into_owned() } else {
+        format!("{}{}", if m("Artist").is_empty() { m("Title") } else { format!("{} - {}", m("Artist"), m("Title")) },
+            if m("Version").is_empty() { String::new() } else { format!(" [{}]", m("Version")) }) };
     let search = [name, m("Creator"), m("Tags"), m("Source"), m("ArtistUnicode"), m("TitleUnicode")].join("\n").to_lowercase();
-    let ids = [e.map_or_else(|| m("BeatmapID").parse().unwrap_or(0), |e| e.beatmap_id), set_id, e.map_or(0, |e| e.thread_id)];
+    // a map new to osu!.db: without a set id in the file, the folder name's leading number (stable's header pass)
+    let folder_id = || d.file_name().and_then(|f| f.to_string_lossy().split(' ').next()?.parse().ok()).unwrap_or(-1);
+    let ids = [e.map_or_else(|| m("BeatmapID").parse().unwrap_or(0), |e| e.beatmap_id),
+        e.map_or_else(|| m("BeatmapSetID").parse().ok().filter(|&s| s > 0).unwrap_or_else(folder_id), |e| e.set_id), e.map_or(0, |e| e.thread_id)];
     let top = bm.timing_points.iter().filter(|t| t.uninherited).map(|t| t.beat_length).fold(5000.0, f64::min);
-    Some(Diff { search, ids, title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(), licence: String::new(), replied: false, reread: false, offsets: e.map_or((0, 0), |e| (e.local_offset as i32, e.online_offset as i32)), mania_speed: e.map_or(0, |e| e.mania_scroll_speed),
+    Some(Diff { search, ids, drain: [bm.drain_length, bm.real_drain_length], db_drain: e.map(|e| e.drain_time), title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(), licence: String::new(), replied: false, reread: false, offsets: e.map_or((0, 0), |e| (e.local_offset as i32, e.online_offset as i32)), mania_speed: e.map_or(0, |e| e.mania_scroll_speed),
         db_visual: e.map_or([false; 5], |e| [e.ignore_sound, e.ignore_skin, e.disable_storyboard, e.disable_video, e.visual_override]),
         md5: e.map(|e| e.md5.clone()).unwrap_or_default(), date: e.map_or(0, |e| e.last_modified), last_played: e.map_or(0, |e| e.last_played), osz2: e.is_some_and(|e| e.osz2),
         top_bpm: if bm.timing_points.is_empty() || top == 0.0 { 0.0 } else { 60000.0 / top },
@@ -355,8 +479,11 @@ fn recommended_stars() -> f64 {
 fn stars_for_pp(pp: i32) -> f64 { if pp > 0 { (pp as f64).powf(0.4) * 0.195 } else { 0.0 } }
 
 /// `DateTime.Now.Ticks`: local wall-clock time (stable compares it with the UTC dates osu!.db holds, so groups shift by the UTC offset).
+/// `DateTime.UtcNow.Ticks`
+fn utc_ticks() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64 * 10) + TICKS_UNIX }
+
 pub(crate) fn now_ticks() -> i64 {
-    let utc = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64 * 10);
+    let utc = utc_ticks() - TICKS_UNIX;
     #[cfg(unix)]
     #[allow(clippy::unnecessary_cast)] // `c_long` is i32 on 32-bit targets
     let off = unsafe { let (t, mut tm) = (libc::time(std::ptr::null_mut()), std::mem::zeroed::<libc::tm>()); libc::localtime_r(&t, &mut tm); tm.tm_gmtoff as i64 };
@@ -658,6 +785,8 @@ pub struct SongSelect {
     stars: Vec<(f64, f32, f32, f32, f32)>, prev_song: f64,
     /// search text; when the filter runs (300 ms after the last change); search mode on/off since;
     /// matches of the last filter (None while "Searching...")
+    /// maps selected this session (stable reads a selected map's headers again: the `drain` search filter)
+    headers_read: std::collections::HashSet<PathBuf>,
     search: String, search_edit: crate::text_edit::TextEdit, search_due: Option<f64>, search_on: (bool, f64), found: Option<usize>,
     /// difficulties the search left visible, per set (empty: all)
     vis: Vec<Vec<bool>>,
@@ -771,7 +900,7 @@ impl SongSelect {
             score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: 0.3, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatar_requests: vec![], rows_at: f64::NAN, icon_hover: (false, f64::MIN, 0.0), update_at: None, forum_vis: (false, f64::MIN, 0.0), forum_hov: false, forum_click: f64::MIN, notice: None, collection_menu: None, built: f64::NAN, slide: true, win_reset: true, outside: false, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], widescreen: true, cursor: None, detached: None, pending_preview: false,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
-            loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
+            loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, headers_read: Default::default(), search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, inst: PathBuf::new(), scores: vec![], score_scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
             score_hov: (None, f64::MIN), score_press: None, pulse: (f64::NAN, 1050.0), score_bg: vec![], score_drawn: f64::NAN, score_pan: None, score_bar: (false, f64::MIN, 0.0), score_bar_hov: false, bordered: HashMap::new(), roll: None, history: vec![], shift: false, hover_ix: None,
             // the user panel sits right of the options button (x after the buttons + 96, y 429). The panel was built by the
@@ -1242,8 +1371,11 @@ impl SongSelect {
 
     /// The search filter over the carousel.
     fn filter(&mut self, sounds: &mut Vec<&'static str>, action: &mut Action) {
-        let t = terms(&self.search.to_lowercase());
-        self.vis = self.sets.iter().map(|s| s.iter().map(|d| matches(d, &t)).collect()).collect();
+        // every term must hold
+        let now = utc_ticks();
+        let fs: Vec<Filter> = terms(&self.search.to_lowercase()).iter().map(|t| search_filter(t, now)).collect();
+        let c = SearchCtx { mods: self.mods, read: &self.headers_read };
+        self.vis = self.sets.iter().map(|s| s.iter().map(|d| fs.iter().all(|f| f(d, &c))).collect()).collect();
         self.cursor = None;
         let order = self.order();
         self.found = Some(order.len());
@@ -1358,6 +1490,7 @@ impl SongSelect {
     #[allow(clippy::too_many_arguments)]
     pub fn update(&mut self, now: f64, mouse: (f32, f32), buttons: i32, wheel: f32, keys: &[char], (w, h): (usize, usize), taken: bool) -> (Vec<&'static str>, Action) {
         let raw = buttons;
+        if let Some(p) = self.selected().map(|d| &d.path).filter(|p| !self.headers_read.contains(*p)) { self.headers_read.insert(p.clone()); }
         let buttons = if taken || self.leaving { 0 } else { buttons };
         self.widescreen = is_widescreen(w, h);
         let r = h as f32 / 480.0;
@@ -3780,11 +3913,35 @@ mod tests {
         let d = |search: &str, ids: [i32; 3]| Diff { path: PathBuf::new(), title: String::new(), artist: String::new(), creator: String::new(), version: String::new(),
             bg: None, thumb: None, stars: None, mod_stars: vec![], played: false, status: 0, grade: 9, mode: 0, circles: 0, sliders: 0, spinners: 0, length_ms: 0.0,
             bpm: (0.0, 0.0, 0.0), cs: 0.0, ar: 0.0, od: 0.0, hp: 0.0, search: search.into(), ids, ..Default::default() };
-        let m = d("xi - freedom dive [four dimensions]\nnakagawa-kanon\ntags\n\n\n", [39804, 39804, 0]);
-        assert!(matches(&m, &terms("freedom four")));
-        assert!(!matches(&m, &terms("freedom five")));
-        assert!(matches(&m, &terms("39804")));
-        assert!(matches(&m, &[]));
+        let read = std::collections::HashSet::new();
+        let c = SearchCtx { mods: 0, read: &read };
+        let hit = |m: &Diff, q: &str| terms(q).iter().all(|t| search_filter(t, 0)(m, &c));
+        let mut m = d("xi - freedom dive [four dimensions]\nnakagawa-kanon\ntags\n\n\n", [39804, 39804, 0]);
+        assert!(hit(&m, "freedom four"));
+        assert!(!hit(&m, "freedom five"));
+        assert!(hit(&m, "39804"));
+        assert!(hit(&m, ""));
+        // key<op>value filters
+        (m.cs, m.ar, m.od, m.hp, m.stars, m.bpm, m.length_ms, m.status, m.creator, m.artist, m.version) =
+            (4.0, 9.25, 8.45, 5.0, Some(7.239), (100.0, 222.0, 222.0), 259_999.0, 5, "Nakagawa-Kanon".into(), "xi".into(), "FOUR Dimensions".into());
+        (m.drain, m.db_drain, m.grade, m.last_played) = ([240, 250], Some(240), 9, 0);
+        for q in ["cs=4", "ar=9.2", "ar<9.25", "od=8.4", "stars>=7.23", "stars<7.24", "bpm=222", "length=259", "drain=240", "status=ranked", "status>=r",
+            "status=approved", "creator=kanon", "artist=xi", "difficulty=\"four dim\"", "title!=zzz", "mode=osu", "mode!=mania", "unplayed=", "played>=0", "keys>0"] {
+            assert!(hit(&m, q), "{q}");
+        }
+        for q in ["cs>4", "ar=9.3", "stars>7.23", "status>ranked", "status!=ranked", "creator!=kanon", "mode=taiko", "mode=x", "status=", "unplayed=x", "ar>abc"] {
+            assert!(!hit(&m, q), "{q}");
+        }
+        // a selected map's drain: the file's, up to its last object's end
+        let read: std::collections::HashSet<_> = [m.path.clone()].into();
+        assert!(search_filter("drain=250", 0)(&m, &SearchCtx { mods: 0, read: &read }));
+        // taiko maps have no cs / ar; numbers and dates
+        m.mode = 1;
+        assert!(!hit(&m, "cs=4") && hit(&m, "hp=5") && !hit(&m, "keys>0"));
+        assert_eq!([filter_number("5."), filter_number(".5"), filter_number("+1e2"), filter_number("1e"), filter_number("."), filter_number("1.e5")],
+            [Some(5.0), Some(0.5), Some(100.0), None, None, Some(1e5)]);
+        assert_eq!((days_ago(1_000_000_000_000_000, 1.0), days_ago(0, 1.0), days_ago(0, -1e300)), (1_000_000_000_000_000 - 864_000_000_000, 0, 3_155_378_975_999_999_999));
+        assert_eq!((round1(8.45f32 as f64), round1(0.25)), (8.4, 0.2));
     }
 
     #[test]

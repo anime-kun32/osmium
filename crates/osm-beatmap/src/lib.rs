@@ -84,6 +84,8 @@ pub struct Beatmap {
     pub breaks: Vec<(i32, i32)>,
     /// Seconds from the first object to the last object's start (a hold's end), minus every listed break, integer-divided like stable.
     pub drain_length: i32,
+    /// The same up to the last object's end (a spinner's / hold's end): song select's `drain` search filter takes the larger.
+    pub real_drain_length: i32,
     /// Start of the last object (a spinner's / hold's end), ms: stable's total length.
     pub total_length: i32,
     /// Lines in `[HitObjects]` the header pass read (stable's object count for the difficulty multiplier).
@@ -238,6 +240,7 @@ mod tests {
         assert_eq!(bm.background.as_deref(), Some("b.jpg"));
         assert_eq!(bm.breaks, vec![(1000, 2000)]); // 600 ms break dropped, but counted for drain
         assert_eq!(bm.drain_length, (9500 - 1600) / 1000);
+        assert!(bm.real_drain_length >= bm.drain_length);
         assert_eq!(bm.hit_objects.iter().map(|h| h.new_combo).collect::<Vec<_>>(), vec![true, false, true, false]);
         let hr = parse_mods("osu file format v14\n[HitObjects]\n10,100,0,1,0\n10,100,0,2,0,L|20:150.5,1,50\n", true);
         assert_eq!(hr.hit_objects[0].y, 284);
