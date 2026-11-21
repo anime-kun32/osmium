@@ -402,7 +402,7 @@ impl Ranking {
     }
 
     /// A medal image (None: its download failed).
-    pub fn medal_image(&mut self, now: f64, file: &str, img: Option<Image>) { if let Some(o) = self.on() { o.medals.image(now, file, img) } }
+    pub fn medal_image(&mut self, now: f64, file: &str, img: Option<Image>) { if let Some(o) = self.on() { o.medals.image(now, file, img, &mut o.out) } }
 
     /// The answer that arrived before the dialog, shown now.
     pub(super) fn online_pending(&mut self, now: f64, vw: f32) {
@@ -747,11 +747,11 @@ impl Medals {
         self.queued += 1;
     }
 
-    fn image(&mut self, now: f64, file: &str, img: Option<Image>) {
+    fn image(&mut self, now: f64, file: &str, img: Option<Image>, out: &mut Vec<Out>) {
         let img = img.map(Arc::new);
         self.images.insert(file.to_string(), img.clone());
         if let Some(m) = self.cur.as_mut().filter(|m| m.file == file && m.anim.is_none()) {
-            match img { Some(i) => { m.img = Some(i); m.anim = Some(now) } None => { m.failed = true; m.closing = Some(now) } }
+            match img { Some(i) => { m.img = Some(i); m.anim = Some(now); out.push(Out::Sound("medal-get")) } None => { m.failed = true; m.closing = Some(now) } }
         }
     }
 
@@ -764,14 +764,13 @@ impl Medals {
             if let Some(mut m) = self.queue.pop_front() {
                 m.shown = now;
                 if let Some(img) = self.images.get(&m.file) {
-                    match img { Some(i) => { m.img = Some(i.clone()); m.anim = Some(now) } None => { m.failed = true; m.closing = Some(now) } }
+                    match img { Some(i) => { m.img = Some(i.clone()); m.anim = Some(now); out.push(Out::Sound("medal-get")) } None => { m.failed = true; m.closing = Some(now) } }
                 }
                 self.cur = Some(m);
             }
         }
         let Some(m) = self.cur.as_mut() else { return };
         if m.closing.is_some() { return }
-        if m.anim == Some(now) { out.push(Out::Sound("medal-get")) }
         // the background takes the click once the name has fully shown; Enter / Esc close it
         let name_done = m.anim.is_some_and(|t| now >= t + 3400.0);
         if (press && name_done) || keys.iter().any(|&k| k == '\n' || k == '\x1b') { m.closing = Some(now) }
@@ -892,6 +891,20 @@ mod tests {
     use super::*;
 
     fn setup() -> OnlineSetup { OnlineSetup { logged_in: true, retrieval: true, done: None, favourite: None, title: "A - T [D]".into(), creator: "C".into(), title_full: "A - T [D]".into(), mode: 0, own_mode: true, ranked: true } }
+
+    #[test]
+    fn medal_sound_plays_when_its_image_arrives() {
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: false };
+        let mut m = Medals::new(&skin, &[]);
+        let mut out = vec![];
+        m.queue("a+A+d".into(), &mut out);
+        m.update(0.0, false, &[], &mut out);
+        assert!(!out.iter().any(|o| matches!(o, Out::Sound(_))), "no sound while the image loads");
+        // the download lands after this frame's update, like the game loop does it
+        m.image(5.0, "a", Some(Image { w: 1, h: 1, rgba: vec![255; 4] }), &mut out);
+        m.update(16.0, false, &[], &mut out);
+        assert_eq!(out.iter().filter(|o| matches!(o, Out::Sound("medal-get"))).count(), 1);
+    }
 
     #[test]
     fn net_float_rounds_like_dotnet() {
