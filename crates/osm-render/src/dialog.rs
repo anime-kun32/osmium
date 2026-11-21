@@ -164,7 +164,7 @@ impl Dialogs {
         let top = s.top(r);
         let mut hit = None;
         for i in 0..s.d.opts.len() {
-            let (x, y) = (vw / 2.0 - 230.0 + s.offset().0 + s.dx(i, now), top + 50.0 * i as f32);
+            let (x, y) = (crate::half_width_scaled(vw) - 230.0 + s.offset().0 + s.dx(i, now), top + 50.0 * i as f32);
             let hov = m.0 >= x && m.0 < x + 460.0 && m.1 >= y && m.1 < y + 40.0;
             if hov != s.hover[i].0 { s.hover[i] = (hov, now); if hov { sounds.push("click-short") } }
             if hov { hit = Some(i) }
@@ -231,7 +231,7 @@ impl Dialogs {
             for (i, o) in s.d.opts.iter().enumerate() {
                 let a = s.entry_alpha(i, now) * s.close_k(Some(i), now);
                 if a <= 0.0 { continue }
-                let (x, y) = (vw / 2.0 - 230.0 + s.offset().0 + s.dx(i, now), top + 50.0 * i as f32);
+                let (x, y) = (crate::half_width_scaled(vw) - 230.0 + s.offset().0 + s.dx(i, now), top + 50.0 * i as f32);
                 let tint = button_tint(o.colour, s.hover[i], s.flash[i], now);
                 if let Some(caps) = &self.caps { draw_button(cv, caps, x, y, tint, a, r) }
                 if let Some(Some(l)) = labels.get(i) {

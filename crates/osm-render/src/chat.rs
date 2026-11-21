@@ -1394,7 +1394,7 @@ impl Chat {
             }
         };
         // a long text hides the buttons it would run under
-        let long = |x: f32| self.send_len > vw - (x + 30.0);
+        let long = |x: f32| self.send_len > crate::width_scaled(vw) - (x + 30.0);
         for (j, x) in [(0usize, BTN_X[3]), (1, BTN_X[2])] {
             let b = 1 - j;
             if long(x) { self.btn_fade[b].set(false, 100.0, now) } else if self.send_changed && self.visible() { self.btn_fade[b].set(true, 100.0, now) }
@@ -1681,7 +1681,7 @@ impl Chat {
             let chars: Vec<char> = shown.chars().collect();
             let w = |s: &[char]| self.texts.advance(&s.iter().collect::<String>(), 12.0, 0, h) + 2.0 * Texts::pad(12.0);
             self.send_len = w(&chars);
-            while self.send_len > vw - 60.0 && self.send_off < chars.len() { self.send_off += 4; self.send_len = w(&chars[self.send_off.min(chars.len())..]) }
+            while self.send_len > crate::width_scaled(vw) - 60.0 && self.send_off < chars.len() { self.send_off += 4; self.send_len = w(&chars[self.send_off.min(chars.len())..]) }
             self.cursor_at = self.last;
         }
     }
@@ -1696,11 +1696,11 @@ const SORT_NAMES: [&str; 5] = ["Name", "Rank", "Country", "WorldMap", "Timezone"
 const MODE_X: [f32; 4] = [340.0, 370.0, 400.0, 430.0];
 
 impl Chat {
-    fn columns(vw: f32) -> usize { ((vw / 205.0).round() as usize).max(1) }
+    fn columns(vw: f32) -> usize { ((crate::width_scaled(vw) / 205.0).round() as usize).max(1) }
     /// The panels' scale: the columns fill the width (1 with three columns).
-    fn panel_scale(vw: f32) -> f32 { let c = Self::columns(vw); if c == 3 { 1.0 } else { vw / (25.0 + c as f32 * 205.0) } }
+    fn panel_scale(vw: f32) -> f32 { let c = Self::columns(vw); if c == 3 { 1.0 } else { crate::width_scaled(vw) / (25.0 + c as f32 * 205.0) } }
     fn excess(&self, vw: f32) -> f32 { (self.tabs.len() / self.tabs_wide(vw)) as f32 * self.sep }
-    fn users_rect(&self, vw: f32) -> (f32, f32, f32, f32) { (10.0, 60.0, vw - 15.0, 259.0 - self.excess(vw)) }
+    fn users_rect(&self, vw: f32) -> (f32, f32, f32, f32) { (10.0, 60.0, crate::width_scaled(vw) - 15.0, 259.0 - self.excess(vw)) }
     fn search_hit(&self, m: (f32, f32)) -> bool { m.0 >= 220.0 && m.0 < 320.0 && m.1 >= 25.0 && m.1 < 25.0 + 12.0 * 1.25 }
 
     fn set_update_mode(&mut self, mode: i32, connected: bool) {
@@ -1904,7 +1904,7 @@ impl Chat {
         let name = row.map(|r| self.channels[r].name.clone());
         let l = self.list.as_mut().unwrap();
         if name != l.hov { l.hov = name.clone() }
-        let bx = vw / 2.0 - 230.0;
+        let bx = crate::half_width_scaled(vw) - 230.0;
         let on_close = m.0 >= bx && m.0 < bx + 460.0 && m.1 >= 400.0 && m.1 < 440.0;
         if on_close != l.close_hov.0 { l.close_hov = (on_close, now); if on_close { f.sounds.push("click-short") } }
         let close = (press && on_close) || i.keys.escape || i.keys.enter;
@@ -2241,7 +2241,7 @@ impl Chat {
         let (scroll, search, hov, close_hov) = (l.scroll.pos, l.search.clone(), l.hov.clone(), l.close_hov);
         rect(cv, (0.0, 0.0, vw, 480.0), [0; 3], 240.0 / 255.0 * a);
         let title = self.l("ChannelListDialog_SelectAnyChannelYouWishToJoin");
-        self.text(cv, &title, 24.0, 0, true, (2.0, 2.0), (0.0, 0.0), WHITE, a, Some(vw - 2.0));
+        self.text(cv, &title, 24.0, 0, true, (2.0, 2.0), (0.0, 0.0), WHITE, a, Some(crate::width_scaled(vw) - 2.0));
         let ox = (vw - 640.0) / 2.0;
         let label = self.l("Lobby_Search");
         self.text(cv, &label, 15.0, 0, true, (ox + 95.0, 35.0), (0.0, 0.0), WHITE, a, None);
@@ -2263,7 +2263,7 @@ impl Chat {
         }
         crate::keybinds::clip_y(&mut cv.cmds[from..], 60.0 * r, 381.0 * r);
         if let Some(caps) = self.tex.caps.clone() {
-            let bx = vw / 2.0 - 230.0;
+            let bx = crate::half_width_scaled(vw) - 230.0;
             let tint = crate::dialog::button_tint(SKIN_MAIN, close_hov, f64::MIN, now);
             crate::dialog::draw_button(cv, &caps, bx, 400.0, tint, a, r);
             let t = format!("1. {}", self.l("General_Close"));

@@ -687,7 +687,7 @@ impl Menu {
             let t0 = now + i as f64 * 10.0;
             let t1 = t0 + rng.next_range(300, 1300) as f64;
             let (s1, r0, r1) = (rng.next_single(1.0, if self.my_pc_sucks { 2.1 } else { 2.8 }), rng.next_single(-2.0, 2.0), rng.next_single(-2.0, 2.0));
-            for (x, sgn) in [(100.0, 1.0), (vw - 100.0, -1.0)] {
+            for (x, sgn) in [(100.0, 1.0), (crate::width_scaled(vw) - 100.0, -1.0)] {
                 let vx = sgn * dir * (i as f32 - 50.0) / 50.0 * 450.0 + rng.next_range(-50, 50) as f32;
                 let vy = rng.next_range(-800, -700) as f32;
                 self.stars.push(Star { t0, t1, x, y: 490.0, vx, vy, s1, r0, r1 });
@@ -1291,7 +1291,8 @@ impl Menu {
         // InQuad(1 - v) from 1.05 + pop to 1.08 + pop (= easing 3)
         let r = (1.05 + 0.03 * (1.0 - self.v).powi(2) + pop) * 150.0 + if it.is_some_and(|t| t < COVER_OFF) { 8.0 } else { 0.0 };
         // the centre is only taken over when the radius changes (stable moves the bars in the radius setter alone)
-        let (sx, sy) = (cv.w as f32 / 2.0, cv.h as f32 / 2.0);
+        // the bars' centre is WidthScaled / 2 (the logo's is the real width's middle)
+        let (sx, sy) = (crate::half_width_scaled(cv.w as f32 / ratio) * ratio, cv.h as f32 / 2.0);
         if r != self.bar_place.get().0 { self.bar_place.set((r, (lcx - sx) / ratio, (lcy - sy) / ratio)) }
         let (_, ox, oy) = self.bar_place.get();
         let (lcx, lcy, radius) = (sx + ox * ratio, sy + oy * ratio, r * ratio);

@@ -49,7 +49,7 @@ impl ImportScreen {
     pub fn draw(&mut self, cv: &mut Canvas, now: f64) {
         let (w, h) = (cv.w as f32, cv.h as f32);
         let r = h / 480.0;
-        let vw = (w / r).ceil();
+        let vw = crate::width_scaled(w / r);
         self.open = true;
         self.lines.retain(|l| l.alpha(now) > 0.0);
         for l in &self.lines {

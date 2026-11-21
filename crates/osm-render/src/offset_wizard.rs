@@ -122,8 +122,8 @@ impl OffsetWizard {
         }
         // the clock: marks travel (1120 − width) / 120 beats, reaching the centre line after half of that
         let Some((sync, beat_len)) = i.sync.filter(|s| s.1 > 0.0) else { return out };
-        if self.total == 0.0 { self.total = (((1120.0 - vw.floor()) / 120.0) as f64 * beat_len).trunc() }
-        if self.before == 0.0 { self.before = (((560.0 - (vw / 2.0).floor()) / 120.0) as f64 * beat_len).trunc() }
+        if self.total == 0.0 { self.total = (((1120.0 - crate::width_scaled(vw)) / 120.0) as f64 * beat_len).trunc() }
+        if self.before == 0.0 { self.before = (((560.0 - crate::half_width_scaled(vw)) / 120.0) as f64 * beat_len).trunc() }
         if self.half_beat == 0.0 { self.half_beat = beat_len / 2.0 }
         let spawn = ((sync + self.before) / self.half_beat) as i64;
         if spawn > self.spawned {
@@ -181,19 +181,19 @@ impl OffsetWizard {
         };
         // instructions: 16 pt, centred, 500 wide, from (W/2, 400) down, no shadow
         let instr = (self.l)("OptionsOffsetWizard_Instructions");
-        if let Some(img) = self.text_img(&instr, 16.0, false, hf, Some(500.0), true) { put(&mut cv, &img, vw / 2.0, 400.0, 0.5, 0.0, [255.0; 3]) }
+        if let Some(img) = self.text_img(&instr, 16.0, false, hf, Some(500.0), true) { put(&mut cv, &img, crate::half_width_scaled(vw), 400.0, 0.5, 0.0, [255.0; 3]) }
         // the centre line: VectorScale (0.1, 2), white until the first tick; each tick fades it white → black over 80 ms, and it stays black
         if let Some(t) = self.tick.clone() {
             let k = ((now - self.flash) / 80.0).clamp(0.0, 1.0) as f32;
             let c = if self.flash == f64::MIN { 255.0 } else { 255.0 * (1.0 - k) };
             let (tw, th) = (t.img.w as f32 / t.scale as f32 * 0.625, t.img.h as f32 / t.scale as f32 * 0.625);
-            cv.cmds.push(Cmd::Sprite { img: t.img.clone(), cx: vw / 2.0 * r, cy: 240.0 * r, w: tw * 0.1 * r, h: th * 2.0 * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [c / 255.0; 3], alpha: 1.0, additive: false });
+            cv.cmds.push(Cmd::Sprite { img: t.img.clone(), cx: crate::half_width_scaled(vw) * r, cy: 240.0 * r, w: tw * 0.1 * r, h: th * 2.0 * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [c / 255.0; 3], alpha: 1.0, additive: false });
             // marks: from x 560 to W − 560 over the travel time, fading in 300 ms and out over the last 300, (0.3, 1) wide, popping to full
             // width as they cross the line (back to 0.3 over 100 ms)
             for &(t0, gone) in &self.lines {
                 let dt = now - t0;
                 let a = (dt / 300.0).min(1.0).min((self.total - dt) / 300.0).clamp(0.0, 1.0) as f32 * gone.map_or(1.0, |g| (1.0 - (now - g) / 300.0).max(0.0) as f32);
-                let x = 560.0 + (vw - 1120.0) * (dt / self.total).clamp(0.0, 1.0) as f32;
+                let x = 560.0 + (crate::width_scaled(vw) - 1120.0) * (dt / self.total).clamp(0.0, 1.0) as f32;
                 let half = self.total / 2.0;
                 let sx = if dt < half { 0.3 } else { 1.0 - 0.7 * ((dt - half) / 100.0).clamp(0.0, 1.0) as f32 };
                 cv.cmds.push(Cmd::Sprite { img: t.img.clone(), cx: x * r, cy: 240.0 * r, w: tw * sx * r, h: th * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });

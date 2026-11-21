@@ -1336,15 +1336,14 @@ impl SongSelect {
         let Some(t) = &self.tex.tab else { return vec![] };
         let (tw, th) = crate::skinned::drawn_texels(t);
         let (tw, th) = (tw as f32 / t.scale as f32 * 0.625, th as f32 / t.scale as f32 * 0.625);
-        (0..if vw > 720.0 { 5 } else { 4 }).map(|i| { let x = vw - 55.0 - 74.0 * i as f32 - 70.0 * 0.625; (i, [x, 41.0 - 7.5, x + tw, 41.0 - 7.5 + th]) }).collect()
+        (0..if crate::width_scaled(vw) > 720.0 { 5 } else { 4 }).map(|i| { let x = crate::width_scaled(vw) - 55.0 - 74.0 * i as f32 - 70.0 * 0.625; (i, [x, 41.0 - 7.5, x + tw, 41.0 - 7.5 + th]) }).collect()
     }
 
     /// Group, Sort and ranking dropdown headers (x, y, width); a header box is (width + 2) × 15. Group sits left of the
     /// "Sort" label: vw − 258 − its width; ranking at (5, 73.5), 190 wide.
     fn drop_boxes(&mut self, vw: f32, h: f32) -> [(f32, f32, f32); 3] {
         let sort_w = self.text_w(&self.l("SongSelection_Sort"), 22.0, false, h);
-        // stable's WidthScaled: the virtual width rounded up
-        let vw = vw.ceil();
+        let vw = crate::width_scaled(vw);
         [(vw - 258.0 - sort_w, 18.0, 118.0), (vw - 130.0, 18.0, 118.0), (5.0, 73.5, 190.0)]
     }
 
@@ -2200,7 +2199,7 @@ impl SongSelect {
         // the box sits at WidthScaled (the virtual width rounded up) − 220 + the label's width, the label itself at the exact width − 220
         // (snapped to a pixel like stable: a half rounds to even)
         let r = cv.h as f32 / 480.0;
-        let x = ((vw.ceil() - 220.0 + lw) * r).round_ties_even() / r;
+        let x = ((crate::width_scaled(vw) - 220.0 + lw) * r).round_ties_even() / r;
         self.text(cv, &txt, 13.0, true, x, 54.0, (0.0, 0.0), WHITE, 1.0);
     }
 
@@ -2258,7 +2257,7 @@ impl SongSelect {
             let h = cv.h as f32;
             let Some(img) = self.text_img_sh(Face::Bold, &label, 9.6 * h / 768.0 * 4.0 / 3.0, !cur) else { continue };
             let (iw, ih) = (img.w as f32, img.h as f32);
-            let (x, y) = ((vw - 55.0 - 74.0 * i as f32) * r, 41.0 * r);
+            let (x, y) = ((crate::width_scaled(vw) - 55.0 - 74.0 * i as f32) * r, 41.0 * r);
             let rgb = if cur { [0.0; 3] } else { [1.0; 3] };
             // a shadowed bitmap's own colour is already white over the black shadow, so only the selected (unshadowed) one is tinted
             // stable's label bitmap is its 65.6 × 9.6 box in whole px, centred on the tab position, the text at its top and centred in the

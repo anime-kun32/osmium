@@ -242,7 +242,7 @@ impl AccountDialog {
     }
     fn opt_xy(&self, i: usize, vw: f32, top: f32, now: f64) -> (f32, f32) {
         let s = if i.is_multiple_of(2) { 40.0 } else { -40.0 };
-        (vw / 2.0 - 230.0 + s * (1.0 - out_bounce(prog(now, self.at + 60.0 * i as f64, 800.0))), top + 50.0 * i as f32)
+        (crate::half_width_scaled(vw) - 230.0 + s * (1.0 - out_bounce(prog(now, self.at + 60.0 * i as f64, 800.0))), top + 50.0 * i as f32)
     }
 
     pub fn update(&mut self, now: f64, i: &In, (w, h): (usize, usize)) -> Vec<&'static str> {

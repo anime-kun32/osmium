@@ -238,11 +238,11 @@ impl ReplayOverlay {
             if let Some(hex) = parts.next() { colour = hex_colour(hex) }
             let (tw, th) = b.texts.img(&c.text, size, 1, true, h).map_or((0.0, 0.0), |i| (i.w as f32 * 480.0 / h, i.h as f32 * 480.0 / h));
             let shown = match pop {
-                Some(y) => Shown { text: c.text.clone(), size, colour, from: c.time, to: c.time + ms + 100, scroll: None, x: vw / 2.0, y },
+                Some(y) => Shown { text: c.text.clone(), size, colour, from: c.time, to: c.time + ms + 100, scroll: None, x: crate::half_width_scaled(vw), y },
                 None => {
                     let y = if upper { top } else { bottom };
                     if upper { top += th } else { bottom -= th }
-                    Shown { text: c.text.clone(), size, colour, from: c.time, to: c.time + ms, scroll: Some((vw + tw / 2.0, -tw / 2.0)), x: 0.0, y }
+                    Shown { text: c.text.clone(), size, colour, from: c.time, to: c.time + ms, scroll: Some((crate::width_scaled(vw) + tw / 2.0, -tw / 2.0)), x: 0.0, y }
                 }
             };
             self.shown.push(shown);
@@ -350,7 +350,7 @@ impl ReplayOverlay {
             }
             if let Some((_, img)) = &m.img {
                 let (iw, ih) = (img.w as f32, img.h as f32);
-                let (vw, tw) = (w / r, iw / r);
+                let (vw, tw) = (crate::width_scaled(w / r), iw / r);
                 let dur = (tw * 52.0).trunc() as f64;
                 let k = if dur > 0.0 { (el.max(0.0) % dur / dur) as f32 } else { 0.0 };
                 let x = vw + (-tw - vw) * k;

@@ -334,7 +334,7 @@ impl ModSelect {
         let vw = w as f32 / r;
         let mut hit = None;
         for k in 0..2 {
-            let (x, y) = (vw / 2.0 - 230.0 + dx(k, at, now), opt_y + 50.0 * k as f32);
+            let (x, y) = (crate::half_width_scaled(vw) - 230.0 + dx(k, at, now), opt_y + 50.0 * k as f32);
             let hov = m.0 >= x && m.0 < x + 460.0 && m.1 >= y && m.1 < y + 40.0;
             if hov != self.hover[k].0 { self.hover[k] = (hov, now); if hov { sounds.push("click-short") } }
             if hov { hit = Some(k) }
@@ -440,7 +440,7 @@ impl ModSelect {
         for (k, (key, colour)) in OPTS.iter().enumerate() {
             let a = ease_out(prog(now, at + 60.0 * k as f64, 800.0)) * close_k(Some(k));
             if a <= 0.0 { continue }
-            let (x, y) = (vw / 2.0 - 230.0 + dx(k, at, now), y0 + 180.0 + 50.0 * k as f32);
+            let (x, y) = (crate::half_width_scaled(vw) - 230.0 + dx(k, at, now), y0 + 180.0 + 50.0 * k as f32);
             if let Some(caps) = &self.caps { draw_button(cv, caps, x, y, button_tint(*colour, self.hover[k], self.flash[k], now), a, r) }
             if let Some(t) = self.img(&format!("{}. {}", k + 1, l(key)), 14.0 * 40.0 / 18.0, cv.h, None) {
                 quad(cv, &t, (x + 230.0) * r - t.w as f32 / 2.0, (y + 20.0) * r - t.h as f32 / 2.0, [1.0; 3], a);

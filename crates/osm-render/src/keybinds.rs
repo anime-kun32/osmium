@@ -170,7 +170,7 @@ impl KeyBindings {
             let fade = ease_out(((now - since) / 200.0) as f32) * a;
             for (s, size, y, c, alpha) in [(LIST[b].1.to_string(), 40.0, 120.0, [255, 165, 0], a), (opts.l("OptionsBindKey_ChangeBinding"), 40.0, 240.0, [255; 3], fade),
                 (opts.l("OptionsBindKey_ConflictsWarning"), 30.0, 360.0, [255, 255, 224], fade)] {
-                if let Some(t) = self.img(&s, size, h) { put(cv, &t, w / 2.0 - t.w as f32 / 2.0, y * r - t.h as f32 / 2.0, c, alpha) }
+                if let Some(t) = self.img(&s, size, h) { put(cv, &t, crate::half_width_scaled(w / r) * r - t.w as f32 / 2.0, y * r - t.h as f32 / 2.0, c, alpha) }
             }
         }
         cv.cursor = Some(cv.cmds.len());

@@ -138,6 +138,8 @@ pub struct Layout { pub stages: Vec<StageGeom>, /// per column: (left, width)
 /// stable's stage layout for a `vw`-wide (virtual) window: columns from `ColumnStart` with their spacing, the whole squeezed when it would pass
 /// `ColumnRight` from the right edge; a split stage continues `StageSeparation` to the right.
 pub fn layout(cfg: &StageConfig, split: bool, vw: f32) -> Layout {
+    // stable's stage fits in WidthScaled
+    let vw = crate::width_scaled(vw);
     let n = cfg.keys;
     let primary = if split { n.div_ceil(2) } else { n };
     let secondary = n > primary;

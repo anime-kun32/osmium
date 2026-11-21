@@ -266,7 +266,7 @@ impl CollectionDialog {
     fn row_y(&self, i: usize) -> f32 { AREA[1] + ROW * i as f32 - self.scroll.pos }
     fn opt_xy(&self, i: usize, vw: f32, now: f64) -> (f32, f32) {
         let s = if i.is_multiple_of(2) { 40.0 } else { -40.0 };
-        (vw / 2.0 - 230.0 + s * (1.0 - out_bounce(prog(now, self.at + 60.0 * i as f64, 800.0))), 320.0 + 50.0 * i as f32)
+        (crate::half_width_scaled(vw) - 230.0 + s * (1.0 - out_bounce(prog(now, self.at + 60.0 * i as f64, 800.0))), 320.0 + 50.0 * i as f32)
     }
     fn name_h(&mut self, h: f32) -> f32 { self.texts.img("Ag", 15.0, 1, false, h).map_or(15.0, |i| i.h as f32 * 480.0 / h) }
 

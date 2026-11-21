@@ -126,7 +126,7 @@ impl Notice {
                 }
             }
             let (iw, ih) = (m.text.w as f32, m.text.h as f32);
-            cv.cmds.push(Cmd::Sprite { img: m.text.clone(), cx: (w / 2.0 - iw / 2.0).round() + iw / 2.0, cy: ((240.0 - y / 2.0 + dy) * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
+            cv.cmds.push(Cmd::Sprite { img: m.text.clone(), cx: (crate::half_width_scaled(w / r) * r - iw / 2.0).round() + iw / 2.0, cy: ((240.0 - y / 2.0 + dy) * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
         }
         cv.cursor = Some(cv.cmds.len());
         cv.cmds.extend(cursor);

@@ -226,7 +226,7 @@ impl Board {
             // (k, 768 / height) in 1.6-per-pixel units, k widening it for screens over ~16:9
             if let Some((img, sc)) = &self.border {
                 let vw = w / r;
-                let k = 1.0 + (vw * 1.6 / 2.0 - 172.0 - 512.0).max(0.0) / 170.0;
+                let k = 1.0 + (crate::width_scaled(vw) * 1.6 / 2.0 - 172.0 - 512.0).max(0.0) / 170.0;
                 let (bw, bh) = (img.w as f32 / sc * k * r / 1.6, h);
                 let tint = [1.0 - dark; 3];
                 for (x0, uv) in [(w / 2.0 - 319.5 * r - bw, [0.0, 0.0, 1.0, 1.0]), (w / 2.0 + 319.5 * r, [1.0, 0.0, 0.0, 1.0])] {

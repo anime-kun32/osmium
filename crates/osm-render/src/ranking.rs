@@ -217,7 +217,7 @@ impl RankDialog {
     fn loc_get(&self, k: &str) -> String { self.loc.get(k).cloned().unwrap_or_else(|| k.to_string()) }
     fn button_alpha(&self, now: f64) -> f32 { let (on, t, from) = self.vis; from + (if on { 1.0 } else { 0.0 } - from) * prog(now, t, 50.0) }
     /// (x, y, w, h) virtual: 200 × 30 at (vw/2 − 100, 454), widened to the text
-    fn button_rect(&self, vw: f32, text_w: f32) -> (f32, f32, f32, f32) { (vw / 2.0 - 100.0, 454.0, text_w.max(200.0), 30.0) }
+    fn button_rect(&self, vw: f32, text_w: f32) -> (f32, f32, f32, f32) { (crate::half_width_scaled(vw) - 100.0, 454.0, text_w.max(200.0), 30.0) }
 }
 
 /// What the ranking dialog shows: `local_rank` (−1: none), the cfg user name, the English `OsuString` table; signed in, the online part.

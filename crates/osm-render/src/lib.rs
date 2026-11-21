@@ -508,6 +508,12 @@ fn ring(buf: &mut [u32], w: usize, h: usize, cx: f32, cy: f32, r: f32, th: f32, 
 }
 
 /// Binary PPM (P6) bytes, for viewing/diffing frames without a window.
+/// stable's `WidthScaled`: the window width in virtual units (480 high) rounded up, e.g. 854 at 1920x1080. Stable positions
+/// left-anchored things with it (`WidthScaled - n`, `WidthScaled / 2`); right-anchored ones use the real width.
+pub(crate) fn width_scaled(vw: f32) -> f32 { vw.ceil() }
+/// `WidthScaled / 2` (integer division).
+pub(crate) fn half_width_scaled(vw: f32) -> f32 { (vw.ceil() / 2.0).floor() }
+
 pub fn to_ppm(buf: &[u32], w: usize, h: usize) -> Vec<u8> {
     let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
     for p in buf { out.extend([(p >> 16) as u8, (p >> 8) as u8, *p as u8]) }

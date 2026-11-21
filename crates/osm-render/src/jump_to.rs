@@ -280,7 +280,7 @@ impl JumpTo {
         let (q, placeholder) = if self.search.is_empty() { (self.l("SongSelection_TypeToBegin"), true) } else { (self.search.clone(), false) };
         if let Some(t) = self.texts.img(&q, 20.0, 0, false, h) { put(cv, &t, (vw - 30.0, 50.0), (1.0, 0.0), [255; 3], a * if placeholder { 0.6 } else { 1.0 }) }
         if let Some(t) = self.texts.img("\u{f002}", 22.0, 2, false, h) { put(cv, &t, (vw - 10.0, 52.0), (1.0, 0.0), [255; 3], a) }
-        for y in [79.0, 440.0] { cv.rect(10.0 * r, y * r, (vw - 10.0) * r, (y + 1.0) * r, [255.0; 3], a, false) }
+        for y in [79.0, 440.0] { cv.rect(10.0 * r, y * r, (crate::width_scaled(vw) - 10.0) * r, (y + 1.0) * r, [255.0; 3], a, false) }
         let label = format!("{}:", self.l("SongSelection_Collections"));
         if let Some(t) = self.texts.img(&label, 20.0, 0, true, h) { put(cv, &t, (10.0, 30.0), (0.0, 0.0), [254, 220, 97], a) }
         if self.closed.is_none() {

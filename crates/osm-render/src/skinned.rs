@@ -266,7 +266,7 @@ pub fn star_frame(d: &[f32], s: i32, right: bool, i: i32, vw: f32, t: i32) -> Op
     if t < st || t >= en { return None }
     let e = ease_out((t - st) as f32 / (en - st) as f32);
     let tau = (t - st) as f32 / 1000.0;
-    let (x0, vx, vy) = if right { (vw - 30.0, p[6], p[7]) } else { (30.0, p[4], p[5]) };
+    let (x0, vx, vy) = if right { (crate::width_scaled(vw) - 30.0, p[6], p[7]) } else { (30.0, p[4], p[5]) };
     Some((x0 + vx * tau, 490.0 + vy * tau + 384.0 * tau * tau, 1.0 + (p[1] - 1.0) * e, 1.0 - e, p[2] + (p[3] - p[2]) * e))
 }
 
@@ -291,7 +291,7 @@ pub fn fountain_draws(r: &mut Random, my_pc_sucks: bool) -> Vec<f32> {
 pub fn burst_frame(right: bool, dt: i32, bw: f32, vw: f32) -> Option<(f32, f32, bool)> {
     if !(0..1200).contains(&dt) { return None }
     let e = ease_out(dt as f32 / 700.0);
-    let x = if right { vw - bw * e } else { -bw * (1.0 - e) };
+    let x = if right { crate::width_scaled(vw) - bw * e } else { -bw * (1.0 - e) };
     let f = ((dt - 200) as f32 / 1000.0).clamp(0.0, 1.0);
     Some((x, 1.0 - f * f, right))
 }
@@ -307,7 +307,7 @@ pub fn burst_stars<'a>(d: &'a ComboDraws, vw: f32, t: i32, s: i32) -> impl Itera
         let e = ease_out(dt as f32 / life);
         let [y0, smax, r0, r1, vx, vy] = p;
         let tau = dt as f32 / 1000.0;
-        let x0 = if right { vw + 10.0 } else { -10.0 };
+        let x0 = if right { crate::width_scaled(vw) + 10.0 } else { -10.0 };
         Some((x0 + vx * tau, y0 + vy * tau + 240.0 * tau * tau, 1.0 + (smax - 1.0) * e, 1.0 - e, r0 + (r1 - r0) * e))
     })
 }
@@ -732,6 +732,7 @@ impl Scene {
     /// 1.875 px tick (alpha 0.4), arrow (scale 0.6s) smoothed `x = 0.8 x + 0.2 err` toward each hit over 800 ms.
     /// Ticks fade out linearly over 10000 ms, the arrow moves over 800 ms (ease out); errors are `hit time - object time` of hit circles / slider heads.
     fn draw_hit_error(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, vw: f32, hits: &[(i32, f32)], windows: (i32, i32, i32)) {
+        let vw = crate::width_scaled(vw);
         if self.score_meter == 1 { return self.draw_colour_meter(cv, t, ratio, vw) }
         if self.score_meter != 2 { return }
         let Some(&(last, _)) = hits.last() else { return };
@@ -739,7 +740,7 @@ impl Scene {
         if alpha <= 0.0 { return }
         let s = self.score_meter_scale;
         let (w300, w100, w50) = (windows.0 as f32, windows.1 as f32, windows.2 as f32);
-        let (cx, cy) = (vw / 2.0, 480.0 - 6.0 * s);
+        let (cx, cy) = ((vw / 2.0).floor(), 480.0 - 6.0 * s);
         let rect = |cv: &mut Canvas, x: f32, wd: f32, ht: f32, c: (u8, u8, u8), a: f32| {
             cv.rect((x - wd / 2.0) * ratio, (cy - ht / 2.0) * ratio, (x + wd / 2.0) * ratio, (cy + ht / 2.0) * ratio, [c.0 as f32 * dark, c.1 as f32 * dark, c.2 as f32 * dark], a * alpha, false)
         };
@@ -1218,8 +1219,7 @@ impl Scene {
         // (drawn here, moved into its layer below)
         let keys_from = cv.cmds.len();
         if let (true, Some(bg), Some(key)) = (self.key_overlay, &sp.key_bg, &sp.key) {
-            // stable's WidthScaled: the virtual width rounded up (854 at 1920x1080)
-            let vw = (w as f32 / ratio).ceil();
+            let vw = crate::width_scaled(w as f32 / ratio);
             let top = 240.0 - 40.0;
             let (bw, bh) = (bg.img.w as f32 / bg.scale as f32 * 0.625, bg.img.h as f32 / bg.scale as f32 * 0.625);
             // TopLeft at (W, top) turned 90° clockwise about that corner, vector scale (1.05, 1): it hangs left of the edge, 1.05× long
