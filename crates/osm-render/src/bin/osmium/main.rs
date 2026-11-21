@@ -4412,7 +4412,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     if meta_due { meta_shown(ctx, &mut retry_text, now0); board = make_board(ctx, now0, h as f32) }
     // Qualified / Loved / lazer-only maps: a warning (not on a retry); only a map whose status is still unknown or pending waits for
     // leaderboard replies to check again (until one gives it a status)
-    let mut status_listen = matches!(ctx.status_warning(map_path, now0, h as f32, !instant), 0 | 2);
+    let status = ctx.status_warning(map_path, now0, h as f32, !instant);
+    let mut status_listen = matches!(status, 0 | 2);
+    // osmium extra (not in stable): osu!mania's port is new, so its maps open with a warning like the Loved one (after it, when shown)
+    let mut alpha_notice = (mania && !instant).then_some(if !instant && matches!(status, 6 | 7) { now0 + 5150.0 } else { now0 });
     // then the DisableMouseButtons reminder and the volume warning, still before the audio loads
     ctx.play_warnings(win);
     let mut epilepsy = (bm.general.get("EpilepsyWarning").is_some_and(|v| v.starts_with('1')) && !instant)
@@ -4560,6 +4563,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // a dropped skin leaves for the menu (→ Menu); packages only show a centre box here
         ctx.watch_songs(win, false);
         ctx.poll_import(win, None);
+        if let Some(at) = alpha_notice {
+            let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
+            if now >= at {
+                alpha_notice = None;
+                let text = "This ruleset is in alpha\nIt may not have full parity with the original game\nPlease report any issues on GitHub";
+                ctx.notice.borrow_mut().show_kind(text, 5000.0, now, h as f32, osm_render::notice::Kind::Warning);
+            }
+        }
         // a leaderboard reply for this map runs the status warning again while the status was unknown / pending, and brings the
         // metadata display when it waited for it
         if ctx.poll_leaderboards(h as f32).iter().any(|p| p == map_path) {
