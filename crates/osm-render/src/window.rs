@@ -72,6 +72,8 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>,
     pen: bool, pen_pending: bool,
     #[cfg(target_os = "linux")]
     x11: Option<X11>,
+    /// the last focus-out was only an X11 keyboard grab (until the next real key event): the focus-in's synthetic presses are skipped
+    grab_focus: bool,
     #[cfg(target_os = "linux")]
     wl: Option<crate::wayland::Wl>,
     /// window px per game px while a video mode is emulated (see `Window::mode`)
@@ -390,8 +392,9 @@ impl ApplicationHandler for State {
             // keys released while another window has the keyboard send nothing: nothing stays held
             WindowEvent::Focused(false) => {
                 #[cfg(target_os = "linux")]
-                if self.x11.as_ref().is_some_and(X11::has_focus) { return }
-                self.focused = false; self.keys.clear()
+                if self.x11.as_ref().is_some_and(X11::has_focus) { self.grab_focus = true; return }
+                (self.focused, self.grab_focus) = (false, false);
+                self.keys.clear()
             }
             WindowEvent::ModifiersChanged(m) => { let m = m.state(); self.sync_modifiers(m.control_key(), m.shift_key(), m.alt_key()) }
             WindowEvent::CursorLeft { .. } => self.inside = false,
@@ -416,9 +419,11 @@ impl ApplicationHandler for State {
                 winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled => self.pen = false,
                 winit::event::TouchPhase::Moved => {}
             },
-            // (winit's synthetic events: X11's releases of held keys on a focus-out and presses on the focus-in; after a mere
-            // keyboard grab they would end held keys and press them again)
-            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => if let PhysicalKey::Code(k) = event.physical_key {
+            // winit's synthetic events: the releases of held keys before a focus-out (a real one clears `keys` anyway) and the presses of
+            // held keys after a focus-in; after a mere keyboard grab they would end held keys and press them again
+            WindowEvent::KeyboardInput { is_synthetic: true, event, .. } if event.state == ElementState::Released || self.grab_focus => {}
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => if let PhysicalKey::Code(k) = event.physical_key {
+                if !is_synthetic { self.grab_focus = false }
                 if event.state == ElementState::Pressed {
                     let text: String = event.text.iter().flat_map(|t| t.chars()).filter(|c| !c.is_control()).collect();
                     self.typed.push_str(&text);
