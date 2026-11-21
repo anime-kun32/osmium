@@ -769,8 +769,9 @@ pub struct SongSelect {
     hover_btn: [(bool, f64, f32); 6],
     /// stable's `IsWidescreen` for the last window size: the 4:3 side margin, truncated to whole pixels, is above 0
     widescreen: bool,
-    /// keyboard cursor: a panel of another set that Up/Down moved to; Enter or ←/→ selects it
-    cursor: Option<Key>,
+    /// keyboard cursor: a panel of another set that Up/Down moved to; Enter or ←/→ selects it; and its panel (stable's key-hover item,
+    /// kept through a search that hides it)
+    cursor: Option<Key>, cursor_pk: (usize, usize),
     back: crate::back::BackButton,
     /// (beat index, beat length) of the music, set by the caller each frame: drives the back chevron's heartbeat
     pub beat: Option<(i64, f64)>,
@@ -812,8 +813,9 @@ pub struct SongSelect {
     /// Random's roll, while it runs; the maps selected before each roll (last 20); Shift held (set by
     /// the caller). The carousel's "menuclick"s (hover, keyboard cursor, roll) are stable's UI sound call: the caller plays them through
     /// its shared gate (dropped within 50 ms of the last UI sound, or while the window is inactive)
-    roll: Option<Roll>, history: Vec<(usize, usize)>, pub shift: bool, /// the panel the hover sound last played for
-    hover_ix: Option<Key>,
+    roll: Option<Roll>, history: Vec<(usize, usize)>, pub shift: bool, /// stable's hover index: the panel the hover sound last played for, set to the
+    /// selection by every selection too; its row's target is 45 to the left and the rows around it 10 apart (cleared once nothing is hovered)
+    hover_ix: Option<(usize, usize)>,
     user: crate::menu::UserPanel,
     /// Play started: wall ms and the big mode icon's alpha then; the screen only draws its outro from here
     started: Option<(f64, f32)>,
@@ -905,7 +907,7 @@ impl SongSelect {
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
             rank: "Local".into(), connected: false, supporter: false, offline: crate::bancho::offline(), friends: Default::default(), lb: Default::default(), score_request: None, clock_offset: 0.0, avatar_at: HashMap::new(),
             score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: 0.3, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatar_requests: vec![], rows_at: f64::NAN, icon_hover: (false, f64::MIN, 0.0), update_at: None, forum_vis: (false, f64::MIN, 0.0), forum_hov: false, forum_click: f64::MIN, notice: None, collection_menu: None, built: f64::NAN, slide: true, win_reset: true, win: (0, 0), jump: None, outside: false, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
-            scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], widescreen: true, cursor: None, detached: None, pending_preview: false,
+            scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], widescreen: true, cursor: None, cursor_pk: (0, 0), detached: None, pending_preview: false,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, headers_read: Default::default(), search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, inst: PathBuf::new(), scores: vec![], score_scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
@@ -952,7 +954,7 @@ impl SongSelect {
                 if let Some(g) = self.group_of(at.0) { self.set_open(Some(g), true) }
             }
         }
-        (self.lb_for, self.slide) = (self.sel, true);
+        (self.lb_for, self.slide, self.hover_ix) = (self.sel, true, (self.sel != NO_SEL).then_some(self.sel));
     }
 
     /// The carousel from `all` (then each group sorted): maps outside the star range
@@ -994,6 +996,8 @@ impl SongSelect {
             Some((p, None)) if self.all.iter().flatten().any(|d| &d.path == p) => { self.detached = keep.clone(); NO_SEL }
             _ => (0, 0),
         };
+        // (stable's list load selects the current map: the hover index goes to it)
+        self.hover_ix = (self.sel != NO_SEL).then_some(self.sel);
         if keep.is_some() && keep == self.selected().map(|d| d.path.clone()) { self.lb_for = self.sel }
         self.history = hist.iter().filter_map(|p| self.locate(p, None)).collect();
         for i in 0..self.sets.len() {
@@ -1049,7 +1053,8 @@ impl SongSelect {
         self.panels = panels.into_iter().map(|(k, p)| (if k.0 < HEAD { mv(k) } else { k }, p)).collect();
         (self.sel, self.lb_for) = (mv(self.sel), mv(self.lb_for));
         for h in &mut self.history { *h = mv(*h) }
-        (self.down, self.hovered, self.cursor, self.hover_ix) = (self.down.map(mv_key), self.hovered.map(mv_key), self.cursor.map(mv_key), self.hover_ix.map(mv_key));
+        (self.down, self.hovered, self.cursor, self.hover_ix) = (self.down.map(mv_key), self.hovered.map(mv_key), self.cursor.map(mv_key), self.hover_ix.map(mv));
+        self.cursor_pk = mv(self.cursor_pk);
     }
 
     /// `SelectRecommendedDifficulty` in run `s`: its shown map of the play mode nearest the recommended stars (`recommended_stars`; the
@@ -1086,7 +1091,7 @@ impl SongSelect {
         for set in &mut self.all { set.retain(|d| !gone.contains(&d.path)) }
         self.all.retain(|s| !s.is_empty());
         self.rebuild(now);
-        if let Some(at) = want.as_deref().and_then(|p| self.locate(p, None)) { self.sel = at }
+        if let Some(at) = want.as_deref().and_then(|p| self.locate(p, None)) { (self.sel, self.hover_ix) = (at, Some(at)) }
         if let Some((name, open)) = open { self.set_open(self.groups.iter().position(|g| g.0 == name), open) }
         // a new map: the beatmap-change effects run again
         if want != old { self.lb_at = f64::NAN }
@@ -1137,6 +1142,7 @@ impl SongSelect {
     fn toggle_group(&mut self, g: usize, sounds: &mut Vec<&'static str>) {
         let open = !self.is_open(g);
         self.set_open(Some(g), open);
+        self.hover_ix = Some((HEAD + g, 0));
         sounds.push("!select-expand");
         // (stable's `InitializeOpenGroupChildren`: every map of it goes to the header's position, 48 lower after each shown set's head;
         // the ones on screen there load, fading in over 200 ms)
@@ -1270,6 +1276,13 @@ impl SongSelect {
         out
     }
 
+    /// stable's `ReturnToHoveredItem` target: the panel's slot y (a hidden one: the last shown panel's before it); a map in a closed
+    /// group: the last toggled header's
+    fn slot(&self, k: (usize, usize), keys: &[(usize, usize)], iys: &[f64]) -> Option<f64> {
+        let k = if k.0 < HEAD && self.group_of(k.0).is_some_and(|g| !self.is_open(g)) { (HEAD + self.group_at?, 0) } else { k };
+        keys.iter().position(|&x| x == k).map(|i| iys[i])
+    }
+
     /// Every panel in stable's list order (each difficulty of each set, a group's header before its sets): its key, its row (None: hidden)
     /// and target y (a hidden one: the last shown one's, 152 before any, as stable counts it).
     fn items(&self, rows: &[Key], ys: &[f64]) -> (Vec<(usize, usize)>, Vec<Option<usize>>, Vec<f64>) {
@@ -1341,9 +1354,9 @@ impl SongSelect {
         self.follow = true;
         let expanded = to.0 == self.sel.0;
         if let Some(r) = self.roll.as_mut() { r.at = to; r.cleared &= !expanded }
-        if expanded { self.cursor = None; self.sel = to; return }
+        if expanded { (self.cursor, self.sel, self.hover_ix) = (None, to, Some(to)); return }
         // a collapsed set's head row is (set, None); its hidden difficulties match no row
-        self.cursor = Some((to.0, (to.1 != self.first_shown(to.0)).then_some(to.1)));
+        (self.cursor, self.cursor_pk) = (Some((to.0, (to.1 != self.first_shown(to.0)).then_some(to.1))), to);
         sounds.push("menuclick");
     }
 
@@ -1378,7 +1391,7 @@ impl SongSelect {
         let (s, d) = r.at;
         let to = if s == self.sel.0 { (s, d) } else { self.recommended(s) };
         self.lb_at = f64::NAN;
-        if to.0 == self.sel.0 { self.sel = to; self.aim = Some(0.99); sounds.push("!select-expand"); *action = Action::Preview } else { self.select(to, sounds, action) }
+        if to.0 == self.sel.0 { (self.sel, self.hover_ix) = (to, Some(to)); self.aim = Some(0.99); sounds.push("!select-expand"); *action = Action::Preview } else { self.select(to, sounds, action) }
     }
     /// every visible (set, difficulty) in list order
     fn order(&self) -> Vec<(usize, usize)> {
@@ -1406,12 +1419,12 @@ impl SongSelect {
         let fs: Vec<Filter> = terms(&self.search.to_lowercase()).iter().map(|t| search_filter(t, now)).collect();
         let c = SearchCtx { mods: self.mods, read: &self.headers_read };
         self.vis = self.sets.iter().map(|s| s.iter().map(|d| fs.iter().all(|f| f(d, &c))).collect()).collect();
-        self.cursor = None;
         let order = self.order();
         self.found = Some(order.len());
         self.win_reset = true;
         // the list goes at once to the selection's slot (`ReturnToHoveredItem(0)`), then a new selection scrolls on from there
-        self.jump = Some(self.sel);
+        // (the keyboard cursor's, while there is one: stable keeps it through a search)
+        self.jump = Some(if self.cursor.is_some() { self.cursor_pk } else { self.sel });
         // all matches in one set: select its recommended match unless the selection is a visible difficulty of that set (`flag3`; never the
         // list's very first map, `num2 > 0`)
         if let Some(&f) = order.first().filter(|f| order.iter().all(|o| o.0 == f.0)) {
@@ -1423,7 +1436,6 @@ impl SongSelect {
     fn reset_search(&mut self, now: f64) {
         self.search.clear();
         self.vis.clear();
-        self.cursor = None;
         self.search_due = None;
         self.win_reset = true;
         self.aim = Some(0.0);
@@ -1471,6 +1483,7 @@ impl SongSelect {
         self.cursor = None;
         // a map in a closed group opens it (on to the header)
         if let Some(g) = self.group_of(to.0).filter(|&g| !self.is_open(g)) { self.toggle_group(g, sounds) }
+        self.hover_ix = Some(to);
         if to == self.sel { return }
         if self.selected().is_none_or(|d| folder(d) != folder(&self.sets[to.0][0])) { sounds.push("!select-expand"); *action = Action::Preview } else { sounds.push("!select-difficulty") }
         // (its newly shown difficulties start at the set's head: `update`)
@@ -1562,21 +1575,32 @@ impl SongSelect {
                 // Up / Down (PageUp / PageDown: 10): visible rows from the cursor (else the selection), wrapping, never past the start; a
                 // difficulty of the selected set is selected, a panel of another set only gets the cursor ("menuclick")
                 'd' | 'u' | 'D' | 'U' => {
+                    // stable walks its whole list from the cursor's panel (else the selection's; a hidden one in an open group: from
+                    // the group's header), counting shown panels, wrapping, and stops back at the start
                     let rows = self.rows();
-                    let cur = self.cursor.or(Some((sel.0, Some(sel.1)))).and_then(|c| rows.iter().position(|&r| r == c));
-                    let n = rows.len();
+                    let (ys, _) = Self::row_ys(&rows, self.group_at.filter(|_| self.group_open));
+                    let (keys, row_of, _) = self.items(&rows, &ys);
+                    let n = keys.len();
                     let step = if k.is_uppercase() { 10 } else { 1 };
-                    let down = k.eq_ignore_ascii_case(&'d');
-                    let i = match cur {
-                        // stable stops once the walk wraps back to the start row
-                        Some(i) if step >= n => i,
-                        Some(i) => if down { (i + step) % n } else { (i + n - step) % n },
-                        None => if down { (step - 1) % n } else { (n - step % n) % n },
-                    };
-                    match rows[i] {
-                        (s, Some(d)) => { self.follow = true; Some((s, d)) }
-                        r => { self.cursor = Some(r); self.follow = true; sounds.push("menuclick"); None }
-                    }
+                    let back = if k.eq_ignore_ascii_case(&'d') { 1 } else { n - 1 };
+                    let from = if self.cursor.is_some() { self.cursor_pk } else { sel };
+                    let start = keys.iter().position(|&x| x == from).map(|i| match self.group_at {
+                        Some(g) if row_of[i].is_none() && self.group_open => keys.iter().position(|&x| x == (HEAD + g, 0)).unwrap_or(i),
+                        _ => i,
+                    });
+                    start.and_then(|start| {
+                        let (mut i, mut c) = (start, 0);
+                        loop { i = (i + back) % n; if row_of[i].is_some() { c += 1 } if i == start || c >= step { break } }
+                        match row_of[i].map(|r| rows[r]) {
+                            Some((s, Some(d))) => { self.follow = true; Some((s, d)) }
+                            r => {
+                                (self.cursor, self.cursor_pk) = (Some(r.unwrap_or((keys[i].0, Some(keys[i].1)))), keys[i]);
+                                self.follow = true;
+                                sounds.push("menuclick");
+                                None
+                            }
+                        }
+                    })
                 }
                 'r' | 'l' if pick.is_some() => pick,
                 // the next / previous set, on its recommended difficulty
@@ -1779,17 +1803,13 @@ impl SongSelect {
         let aim = |s: &mut Self, frac: f64, d: f64| { s.decay = d; s.vel = -((frac * range) - s.scroll) * d.ln() };
         // after a search: straight to the old selection's slot (hidden: the slot of the last shown panel before it; in a closed group: the
         // last toggled header's)
-        if let Some(k) = self.jump.take() {
-            let k = if self.group_of(k.0).is_some_and(|g| !self.is_open(g)) { self.group_at.map(|g| (HEAD + g, 0)) } else { Some(k) };
-            if let Some(i) = k.and_then(|k| keys.iter().position(|&x| x == k)).filter(|_| range > 0.0) { self.scroll = (iys[i] - 220.0).max(0.0); self.vel = 0.0 }
-        }
+        if let Some(y) = self.jump.take().and_then(|k| self.slot(k, &keys, &iys)).filter(|_| range > 0.0) { self.scroll = (y - 220.0).max(0.0); self.vel = 0.0 }
         // the selection to 220 from the top: once after a selection (clicks, ←/→, Enter, group toggles; placed directly after a
         // rebuild or search), and every frame while navigating by keyboard or with the mouse left of x 200 (not dragging)
         // a hidden difficulty of a collapsed set (the roll's cursor) is followed through its set's head
         // a map in a closed group: the last toggled header instead
-        let mut want = self.cursor.map(|c| if rows.contains(&c) { c } else { (c.0, None) }).unwrap_or((self.sel.0, Some(self.sel.1)));
-        if let Some(g) = self.group_at.filter(|_| !rows.contains(&want)) { want = (HEAD + g, None) }
-        let target = rows.iter().position(|&k| k == want).map(|i| if range > 0.0 { (ys[i] - 220.0).max(0.0) / range } else { 0.0 });
+        let want = if self.cursor.is_some() { self.cursor_pk } else { self.sel };
+        let target = self.slot(want, &keys, &iys).map(|y| if range > 0.0 { (y - 220.0).max(0.0) / range } else { 0.0 });
         let keep_up = self.follow || (self.drag.is_none() && mouse.0 / r < 200.0);
         let once = self.aim.take();
         if let Some(t) = target {
@@ -1817,17 +1837,19 @@ impl SongSelect {
         // stable's hover index (sound + flash) only moves to a panel that has fully faded in (a still-appearing one plays its sound
         // once it has); nothing hovered resets it, except while drag-scrolling
         let ready = over.filter(|k| self.panels.get(&self.pk(*k)).is_some_and(|p| now - p.born >= 200.0));
-        if let Some(k) = ready.filter(|k| Some(*k) != self.hover_ix) {
+        // (the panels' targets this frame use the index from before; stable moves it while it places them: from the newly hovered
+        // panel on, `hover_now`)
+        let (hover_was, mut hover_now) = (self.hover_ix, None);
+        if let Some(k) = ready.filter(|k| Some(self.pk(*k)) != self.hover_ix) {
             sounds.push("menuclick");
             let c = self.colour(k);
             let pk = self.pk(k);
             if let Some(p) = self.panels.get_mut(&pk) { p.col = (lighten(c, 0.3), c, now, 1000.0) }
-            self.hover_ix = Some(k);
+            (self.hover_ix, hover_now) = (Some(pk), Some(pk));
         }
         if over.is_none() && !(self.drag.is_some_and(|d| d.2) || right) { self.hover_ix = None }
         self.hovered = over;
         if press_down { self.down = over }
-        let hov_i = over.and_then(|k| rows.iter().position(|&r| r == k));
         // panel targets and easing: x 0.95^frames, y 0.875^frames
         let entering = std::mem::take(&mut self.slide);
         // states (colours, extras, thumbnail) change for every panel, like stable's `UpdateStates`
@@ -1867,9 +1889,10 @@ impl SongSelect {
         for &k in &keys { self.panels.entry(k).or_insert_with(|| Panel::at(f32::NAN, f32::NAN)); }
         let shown: Vec<bool> = row_of.iter().map(Option::is_some).collect();
         let wide = keys.iter().zip(&row_of).map(|(k, r)| k.0 >= HEAD || r.is_some_and(|r| rows[r].1.is_some())).collect();
-        let hover = hov_i.and_then(|h| row_of.iter().position(|&r| r == Some(h)));
+        let at = |h: Option<(usize, usize)>| h.and_then(|h| keys.iter().position(|&x| x == h));
+        let (hover, switch) = (at(hover_was), at(hover_now));
         self.win = carousel_window(&mut self.panels, &keys, &iys, &shown, self.win, &CarouselFrame {
-            hover, wide, base: vw - 340.0, scroll: self.scroll as f32, rest: rest as f32, frames, reset: std::mem::take(&mut self.win_reset), entering,
+            hover, switch, wide, base: vw - 340.0, scroll: self.scroll as f32, rest: rest as f32, frames, reset: std::mem::take(&mut self.win_reset), entering,
         });
         self.panels.values_mut().for_each(|p| p.live = false);
         for i in self.win.0..self.win.1 { if shown[i] { if let Some(p) = self.panels.get_mut(&keys[i]) { p.live = true } } }
@@ -3090,7 +3113,7 @@ fn forum_button_is_cropped_to_25_units() {
 
 /// What `carousel_window` needs of a frame: the hovered row, rows shifted 50 left (difficulties of the open set, group headers),
 /// the panels' base x (`vw − 340`), scroll and its projected rest, 60 fps frames passed, a window reset, entering song select.
-struct CarouselFrame { hover: Option<usize>, wide: Vec<bool>, base: f32, scroll: f32, rest: f32, frames: f32, reset: bool, entering: bool }
+struct CarouselFrame { hover: Option<usize>, switch: Option<usize>, wide: Vec<bool>, base: f32, scroll: f32, rest: f32, frames: f32, reset: bool, entering: bool }
 
 /// Moves the panels like stable's carousel and returns its update window [b, e) of row indices. Only rows in the window move:
 /// the window (the rows whose panel is `live`, or all after a reset) first grows by rows whose target comes on screen
@@ -3100,8 +3123,10 @@ struct CarouselFrame { hover: Option<usize>, wide: Vec<bool>, base: f32, scroll:
 /// Over every item (`keys`, target `ys`, `shown`): hidden ones are skipped but join the window and get its placings and snaps.
 fn carousel_window(panels: &mut HashMap<(usize, usize), Panel>, keys: &[(usize, usize)], ys: &[f64], shown: &[bool], win: (usize, usize), f: &CarouselFrame) -> (usize, usize) {
     let n = keys.len();
-    let ty = |i: usize| ys[i] as f32 + match f.hover { Some(h) if h < i => 10.0, Some(h) if h > i => -10.0, _ => 0.0 };
-    let off = |i: usize| -(if f.wide[i] { 50.0 } else { 0.0 }) - if f.hover == Some(i) { 45.0 } else { 0.0 };
+    // the hover index, moved to the newly hovered panel once it is placed (`switch`)
+    let hov = std::cell::Cell::new(f.hover);
+    let ty = |i: usize| ys[i] as f32 + match hov.get() { Some(h) if h < i => 10.0, Some(h) if h > i => -10.0, _ => 0.0 };
+    let off = |i: usize| -(if f.wide[i] { 50.0 } else { 0.0 }) - if hov.get() == Some(i) { 45.0 } else { 0.0 };
     // the x curve reads the panel's current y (screen y with the projected scroll, as stable adds it)
     let tx = |i: usize, y: f32| f.base + off(i) + (((y - f.scroll + f.rest) / 480.0 - 0.5).abs() * 75.0).min(200.0);
     let (mut b, mut e) = if f.reset { (0, n) } else { (win.0.min(n), win.1.min(n)) };
@@ -3149,6 +3174,7 @@ fn carousel_window(panels: &mut HashMap<(usize, usize), Panel>, keys: &[(usize, 
         let (above, below) = (p.y - f.scroll < -20.0, p.y - f.scroll > 640.0);
         if below && y - f.scroll > 640.0 { for j in (i..e).rev() { snap(panels, j) } e = i; break }
         if above && y - f.scroll < -20.0 { for j in b..=i { snap(panels, j) } b = i + 1 }
+        if f.switch == Some(i) { hov.set(Some(i)) }
         i += 1;
     }
     (b, e)
@@ -3159,7 +3185,7 @@ fn carousel_window_joins_entering_panels_to_their_neighbour() {
     let n = 30;
     let keys: Vec<(usize, usize)> = (0..n).map(|i| (i, 0)).collect();
     let ys: Vec<f64> = (0..n).map(|i| 200.0 + 48.0 * i as f64).collect();
-    let f = |reset| CarouselFrame { hover: None, wide: vec![false; n], base: 500.0, scroll: 0.0, rest: 0.0, frames: 1.0, reset, entering: false };
+    let f = |reset| CarouselFrame { hover: None, switch: None, wide: vec![false; n], base: 500.0, scroll: 0.0, rest: 0.0, frames: 1.0, reset, entering: false };
     let mut panels: HashMap<(usize, usize), Panel> = keys.iter().map(|&k| (k, Panel::at(f32::NAN, 0.0))).collect();
     let shown = vec![true; n];
     // a reset starts on the whole list: rows past y 640 snap to their targets and leave the window
@@ -4157,6 +4183,42 @@ mod tests {
         let d = sel.selected().unwrap();
         let want = osm_beatmap::stars::osu_from_text(&osm_beatmap::decode(&std::fs::read(&d.path).unwrap()), 0, 720) as f32 as f64;
         assert_eq!((d.stars, d.mod_stars.len()), (Some(want), 36));
+    }
+
+    #[test]
+    fn selections_move_the_hover_index_and_a_search_keeps_the_cursor() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let sets = scan(&inst, "Title");
+        let start = (1..sets.len()).find(|&i| sets[i].len() > 1).unwrap();
+        let mut s = SongSelect::new(sets, &skin, &b, start).unwrap();
+        let size = (1280, 720);
+        let mut t = 0.0;
+        let mut step = |s: &mut SongSelect, keys: &[char]| { t += 16.0; s.update(t, (0.0, 0.0), 0, 0.0, keys, size, false); t };
+        for _ in 0..60 { step(&mut s, &[]); }
+        // a selection is the hover index for a frame: its row aims 45 left, then (nothing hovered) back
+        step(&mut s, &['d']);
+        assert_eq!(s.sel, (start, 1));
+        let shifted = s.panels[&(start, 1)].to.0;
+        step(&mut s, &[]);
+        assert_eq!(s.hover_ix, None);
+        assert!((s.panels[&(start, 1)].to.0 - shifted - 45.0).abs() < 2.0, "{shifted} → {}", s.panels[&(start, 1)].to.0);
+        // the cursor on the set above stays through a search that hides it; Down walks on from its place in the list
+        step(&mut s, &['u']);
+        step(&mut s, &['u']);
+        assert_eq!(s.cursor, Some((start - 1, None)));
+        let word = s.sets[start][0].search.lines().next().unwrap().to_string();
+        if s.sets[start - 1].iter().any(|d| d.search.contains(&word)) { return }
+        let now = step(&mut s, &[]);
+        s.search_input(now, &[crate::text_edit::Edit::typed(&word)]);
+        for _ in 0..25 { step(&mut s, &[]); }
+        assert!(!s.rows().contains(&(start - 1, None)));
+        assert_eq!(s.cursor, Some((start - 1, None)));
+        step(&mut s, &['d']);
+        assert_eq!((s.sel.0, s.cursor), (start, None));
     }
 
     #[test]
