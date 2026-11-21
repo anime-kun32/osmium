@@ -184,6 +184,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// Options > Skin > Preview: the map Auto plays next, from the screen running (`Player.StartAutoplay`), and stable's replay start time
     /// (the song ms that play starts at, taken by `game`)
     preview_play: RefCell<Option<PathBuf>>, replay_start: std::cell::Cell<i32>,
+    /// where the map's music was when the play (true) or its ranking screen (false) closed: song select may continue from there
+    play_exit: std::cell::Cell<Option<(f64, bool)>>,
     /// AutomaticCursorSizing's cursor factor for the play running (1 when off / not osu!)
     cursor_auto: std::cell::Cell<f32>,
     /// the screen setup applied to the window; Fullscreen / Letterboxing as last seen (stable's change hooks); the monitor's modes; a
@@ -290,24 +292,31 @@ enum LibOp { MarkPlayed, AskDeleteUnranked, DeleteUnranked, SkinPreview }
 /// request wins (older results are dropped, like stable's background loads).
 struct Loader { tx: mpsc::Sender<(u64, Option<menu::Track>)>, rx: mpsc::Receiver<(u64, Option<menu::Track>)>, gen: u64,
     /// the track being loaded, and whether it starts at its preview point (song select) or from 0 (title screen)
-    want: Option<PathBuf>, preview: bool }
+    want: Option<PathBuf>, preview: bool,
+    /// back from a play: the music's position then, and whether straight from the Player (`Ctx::play_exit`)
+    resume: Option<(f64, bool)> }
 
 impl Loader {
-    fn new() -> Self { let (tx, rx) = mpsc::channel(); Self { tx, rx, gen: 0, want: None, preview: false } }
+    fn new() -> Self { let (tx, rx) = mpsc::channel(); Self { tx, rx, gen: 0, want: None, preview: false, resume: None } }
     fn request(&mut self, p: &Path, preview: bool) {
         self.gen += 1;
-        (self.want, self.preview) = (Some(p.to_path_buf()), preview);
+        (self.want, self.preview, self.resume) = (Some(p.to_path_buf()), preview, None);
         let (tx, g, p) = (self.tx.clone(), self.gen, p.to_path_buf());
         std::thread::spawn(move || { let _ = tx.send((g, menu::load_track(&p))); });
     }
-    /// The requested track once loaded (`None` inside: it failed), with the song time to start it at.
-    fn poll(&mut self) -> Option<(Option<menu::Track>, f64)> {
+    /// The requested track once loaded (`None` inside: it failed), with the song time to start it at and whether that continues
+    /// the play's music.
+    fn poll(&mut self) -> Option<(Option<menu::Track>, f64, bool)> {
         let mut got = None;
         while let Ok((g, t)) = self.rx.try_recv() { if g == self.gen { got = Some(t) } }
         let t = got?;
         self.want = None;
-        let at = if self.preview { t.as_ref().map_or(0.0, |t| t.preview_ms) } else { 0.0 };
-        Some((t, at))
+        // stable's song select after a play: straight from the Player only between 10 s in and 10 s before the end, and (either
+        // way) before 98 % of the track; otherwise the preview point
+        let len = t.as_ref().map_or(0.0, |t| t.music.len_ms());
+        let resume = self.resume.take().filter(|&(at, from_play)| (!from_play || at > 10000.0 && at < len - 10000.0) && at / len < 0.98).map(|r| r.0);
+        let at = resume.unwrap_or(if self.preview { t.as_ref().map_or(0.0, |t| t.preview_ms) } else { 0.0 });
+        Some((t, at, resume.is_some()))
     }
 }
 
@@ -1918,7 +1927,7 @@ fn game_main() {
     let ctx = Ctx { inst, builtin, sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(builtin)), notes: RefCell::new(Notifications::new(&skin, builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), hires: std::cell::Cell::new(hires), hires_applied: std::cell::Cell::new(hires), max_texture, player_bloom: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, builtin)), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, builtin)), account: RefCell::new(osm_render::account::AccountDialog::new(&skin, builtin)), account_replies: mpsc::channel(), last_username: osu_db_player(inst), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, builtin)), force_reskin: Default::default(), skin_load: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), crash_hold: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), retry_from_play: Default::default(), dim_level: Default::default(), touch_device: Default::default(), submitting: Default::default(), submission: Default::default(), favourite_sets: Default::default(), play_count: Default::default(), retry_count: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
-        screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), unsubmitted: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
+        screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), unsubmitted: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), play_exit: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), threaded: std::cell::Cell::new(cfg_threaded), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
@@ -2461,7 +2470,8 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let mut welcome = intro_start;
     let mut track = circles;
     let mut first_track_at = (intro && back_to.is_none() && !menu_music).then_some(f64::INFINITY);
-    if track.is_none() && first_track_at.is_none() { match &back_to { Some(p) => loader.request(p, true), None => if let Some(e) = maps.get(idx) { loader.request(&e.path, false) } } }
+    let play_exit = ctx.play_exit.take();
+    if track.is_none() && first_track_at.is_none() { match &back_to { Some(p) => { loader.request(p, true); loader.resume = play_exit }, None => if let Some(e) = maps.get(idx) { loader.request(&e.path, false) } } }
     let mut open_select = back_to.is_some();
     // osu!direct chosen: opens instead of song select once the menu faded out
     let (mut direct_next, mut open_direct) = (false, false);
@@ -2693,7 +2703,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             if let Some(e) = maps.get(idx) { loader.request(&e.path, false) }
             (paused, user_stopped) = (false, false);
         }
-        if let Some((t, at)) = loader.poll() {
+        if let Some((t, at, _)) = loader.poll() {
             if let Some(mut e) = engine.take() { e.stop() }
             track = t;
             welcome = false;
@@ -3333,13 +3343,13 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
                 (switch, *paused) = (None, false);
             }
         }
-        if let Some((t, at)) = loader.poll() {
+        if let Some((t, at, resumed)) = loader.poll() {
             if let Some(mut e) = engine.take() { e.stop() }
             *track = t;
             *engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), at));
             *paused = false;
-            fade_in_at = Some(at);
-            ctx.music_k.set(0.0);
+            // the play's music continuing: the level drops to a third and fades back in, else it fades in from silence
+            if resumed { ctx.music_k.set((ctx.music_k.get() / 3.0).floor().max(10.0)) } else { fade_in_at = Some(at); ctx.music_k.set(0.0) }
         }
         if let (Some(at), Some(e)) = (fade_in_at, engine.as_ref()) { if e.song_time() < at { ctx.music_k.set(0.0) } else { fade_in_at = None } }
         // starting the map ("menuhit") leaves this screen, whose `sfx` stops when dropped: play it on the engine that outlives screens
@@ -5417,6 +5427,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // the Visual Settings drawer closes with the Player: changed settings give the map its slider's dim
     if vis_dirty { if let Some(v) = &visual { ctx.dim_level.borrow_mut().insert(folder.clone(), v.s.dim as i32); } }
     if watch_failed && win.is_open() { ctx.replay_to_end.set(true); let inputs = j.inputs.clone(); drop(engine); return game(win, ctx, map_path, Some(inputs)) }
+    // stable keeps a Nightcore play's speed on the track, which sends song select back to the preview point
+    let nightcore = mods & osm_render::modselect::NC != 0;
+    if !nightcore { ctx.play_exit.set(Some((engine.song_time(), !to_rank))) }
     if to_rank && win.is_open() {
         // the music plays on under the ranking screen
         use osm_render::ranking::Action;
@@ -5424,7 +5437,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         match run_ranking(win, ctx, &bm, map_path, &j, replaying || generated, (replaying || generated).then_some(replay_player.as_str()), &engine, &rec, skip_boundary) {
             Action::Retry => return true,
             Action::Replay => { let inputs = j.inputs.clone(); drop(engine); return game(win, ctx, map_path, Some(inputs)) }
-            _ => return false,
+            _ => { if !nightcore { ctx.play_exit.set(Some((engine.song_time(), false))) } return false }
         }
     }
     ctx.retry_from_play.set(retry);
