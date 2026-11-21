@@ -1999,10 +1999,6 @@ impl SongSelect {
         }
         sides.push((cv.cmds.len(), UP)); // info, labels, search, tabs, scrollbar track
         self.draw_info(&mut cv, now);
-        // the mania scroll speed: 20 pt white α128 (drawn at 64: a colour's partial alpha applies twice), TopRight at (5, −1) from the top-right corner (under the calculation status)
-        if !self.speed_label.is_empty() { let t = self.speed_label.clone(); self.text_sh(&mut cv, &t, 20.0, false, vw - 5.0, -1.0, (1.0, 0.0), WHITE, 64.0 / 255.0) }
-        // the background calculation's status: 12 pt white, TopRight at (5, −1) from the top-right corner
-        if let Some(t) = self.calc_text.clone() { self.text_sh(&mut cv, &t, 12.0, false, vw - 5.0, -1.0, (1.0, 0.0), WHITE, 1.0) }
         self.draw_search_text(&mut cv, now, vw);
         // the "Group" / "Sort" labels (depth 0.86) are under the tabs (0.87)
         self.draw_drop_labels(&mut cv, vw);
@@ -2064,6 +2060,11 @@ impl SongSelect {
         // the hover cookie (depth 1) is above the buttons (0.95, a skin's `selection-mode` can be a whole bottom bar) and the mode icon (0.97)
         if let Some(c) = self.tex.cookie.clone() { put(&mut cv, &c, vw - 40.0, 450.0, (0.5, 0.5), 0.55, WHITE, self.over_alpha(5, now), r) }
         sides.push((cv.cmds.len(), UP));
+        // (both at depth 1: over every skin element, a skin's whole-screen `selection-mode` included; only the dropdowns are above)
+        // the mania scroll speed: 20 pt white α128 (drawn at 64: a colour's partial alpha applies twice), TopRight at (5, −1) from the top-right corner (under the calculation status)
+        if !self.speed_label.is_empty() { let t = self.speed_label.clone(); self.text_sh(&mut cv, &t, 20.0, false, vw - 5.0, -1.0, (1.0, 0.0), WHITE, 64.0 / 255.0) }
+        // the background calculation's status: 12 pt white, TopRight at (5, −1) from the top-right corner
+        if let Some(t) = self.calc_text.clone() { self.text_sh(&mut cv, &t, 12.0, false, vw - 5.0, -1.0, (1.0, 0.0), WHITE, 1.0) }
         self.draw_drops(&mut cv, now, vw);
         sides.push((cv.cmds.len(), 240.0)); // the open list's rows: small, each by its centre
         self.draw_drop_list(&mut cv, now, vw);
