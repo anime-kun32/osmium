@@ -2197,7 +2197,11 @@ impl SongSelect {
         crate::text_edit::text_box([vw - 222.0, 50.0, vw, 80.0], cv.h as f32 / 480.0, &self.search, false);
         let lw = self.text_w(&lab, 13.0, true, cv.h as f32);
         let txt = if self.search.is_empty() { self.l("SongSelection_TypeToBegin") } else { self.search.clone() };
-        self.text(cv, &txt, 13.0, true, vw - 220.0 + lw, 54.0, (0.0, 0.0), WHITE, 1.0);
+        // the box sits at WidthScaled (the virtual width rounded up) − 220 + the label's width, the label itself at the exact width − 220
+        // (snapped to a pixel like stable: a half rounds to even)
+        let r = cv.h as f32 / 480.0;
+        let x = ((vw.ceil() - 220.0 + lw) * r).round_ties_even() / r;
+        self.text(cv, &txt, 13.0, true, x, 54.0, (0.0, 0.0), WHITE, 1.0);
     }
 
     /// Tabs: `selection-tab` in Crimson (hover: +20/+50/+50 over 80 ms), the current grouping's one (if it has a tab)
