@@ -1536,7 +1536,7 @@ impl Options {
             let (bg, ba) = if hov == Some(k) { ([187, 17, 119], 1.0) } else if *val == DROP_HEADER { (BLUE, 1.0) } else { ([0, 0, 0], 240.0 / 255.0) };
             let rad = [if k == 0 { RAD } else { 0.0 }, if k == 0 { RAD } else { 0.0 }, if k + 1 == n { RAD } else { 0.0 }, if k + 1 == n { RAD } else { 0.0 }];
             rrect(cv, x0, ry, x0 + lw + 2.0, ry + 17.0, rad, bg, ba * fa * a, r);
-            let face = if *val == cur { Face::Bold } else { Face::Regular };
+            let face = if *val == cur { Face::Bold } else { Face::Light };
             if let Some(img) = self.text(face, text, 12.0, h, Some(lw - pad.0)) { self.put(cv, img, x0 + pad.0, ry + pad.1, 0.0, WHITE, fa * a, r) }
             if let Some(img) = self.text(Face::Awesome, "\u{f054}", 10.0, h, None) { let (iw, ih) = (img.w as f32 / r, img.h as f32 / r); self.put(cv, img, x0 + 6.0 - iw / 2.0, ry + 9.0 - ih / 2.0, 0.0, [0; 3], fa * a, r) }
         }

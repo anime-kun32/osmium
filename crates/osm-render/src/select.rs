@@ -2802,7 +2802,8 @@ impl SongSelect {
             crate::options::rrect(cv, x0, ry, x0 + bw + 2.0, ry + 17.0, [top, top, bottom, bottom], bg.map(|c| c as u8), ba * fa, r);
             let text = self.l(key);
             // (one point under the header's text: 12, ranking 13)
-            self.text_in_sh(cv, if *val == cur { Face::Bold } else { Face::Regular }, &text, if j == 2 { 13.0 } else { 12.0 }, x0 + pad.0, ry + pad.1, (0.0, 0.0), WHITE, fa, true);
+            let size = if j == 2 { 13.0 } else { 12.0 };
+            self.text_in_sh(cv, Self::face(*val == cur, size, cv.h as f32), &text, size, x0 + pad.0, ry + pad.1, (0.0, 0.0), WHITE, fa, true);
             self.text_in(cv, Face::Awesome, "\u{f054}", 10.0, x0 + 6.0, ry + 9.0, (0.5, 0.5), [0.0; 3], fa);
         }
     }
