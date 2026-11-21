@@ -649,7 +649,8 @@ impl Ranking {
         }
         // everything so far scrolls; the header below (and the scrollbar) is flagged, which skips the container's offset
         for c in &mut out { shift(&mut c.1, -sy * r) }
-        out.push((0.99, Cmd::Tris { pts: vec![(0.0, 0.0), (vw * r, 0.0), (vw * r, 60.0 * r), (0.0, 0.0), (vw * r, 60.0 * r), (0.0, 60.0 * r)], rgb: [0.0; 3], alpha: 0.8, additive: false }));
+        let bw = crate::width_scaled(vw) * r;
+        out.push((0.99, Cmd::Tris { pts: vec![(0.0, 0.0), (bw, 0.0), (bw, 60.0 * r), (0.0, 0.0), (bw, 60.0 * r), (0.0, 60.0 * r)], rgb: [0.0; 3], alpha: 0.8, additive: false }));
         for (s, size, pos) in [(self.s.title.clone(), 22.0, (0.0, 0.0)), (format!("Beatmap by {}", self.s.creator), 16.0, (1.0, 20.0)),
             (format!("Played by {} on {}.", self.s.player, self.s.date), 16.0, (1.0, 34.0))] {
             if let Some(img) = self.text_img(&s, size, h as f32) {

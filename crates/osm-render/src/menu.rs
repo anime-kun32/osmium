@@ -1166,8 +1166,10 @@ impl Menu {
         // top / bottom bars: alpha 0 during the intro, FadeTo(0.4, 500) when the menu appears
         let bar_a = it.map_or(0.4, |t| 0.4 * ((t - COVER_OFF) / 500.0).clamp(0.0, 1.0) as f32);
         let layer = cv.cmds.len();
-        shade(&mut cv, 0, (54.0 * ratio) as usize, bar_a);
-        shade(&mut cv, h.saturating_sub((54.0 * ratio) as usize), h, bar_a);
+        // WidthScaled × 54 white pixels (past the right edge by under a unit)
+        let bw = crate::width_scaled(w as f32 / ratio) * ratio;
+        cv.rect(0.0, 0.0, bw, 54.0 * ratio, [0.0; 3], bar_a, false);
+        cv.rect(0.0, h as f32 - 54.0 * ratio, bw, h as f32, [0.0; 3], bar_a, false);
         // the ppy logo (`menu-copyright`) lives in the bars layer, drawn after the black cover, so it shows during the welcome sequence too
         if let Some(c) = &self.sp.copyright {
             let (tint, s) = self.ppy_look(now);

@@ -116,7 +116,7 @@ impl Notice {
             // drawn alpha byte: sprite alpha × 255, then × the colour's alpha when that is partial (the black bar's 180)
             let byte = (bar_a * 255.0).trunc();
             let bar_draw = if m.kind == Kind::Normal { (byte * 180.0 / 255.0).trunc() } else { byte } / 255.0;
-            cv.rect(0.0, top * r, w, (top + bh) * r, bar, bar_draw, false);
+            cv.rect(0.0, top * r, crate::width_scaled(w / r) * r, (top + bh) * r, bar, bar_draw, false);
             // warning stripes (×1.5): one sitting on the bar's top edge drifting 0 → −100, one flipped under its bottom edge drifting −100 → 0;
             // fade in over 300 ms, out with the message
             if let (Kind::Warning, Some((img, sc))) = (m.kind, &self.stripe) {

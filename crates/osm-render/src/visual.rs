@@ -223,8 +223,9 @@ impl Visual {
         let vw = cv.w as f32 / r;
         let base = 480.0 - off;
         let rect = |cv: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, c: [u8; 3], a: f32| cv.rect(x0 * r, y0 * r, x1 * r, y1 * r, c.map(f32::from), a, false);
-        rect(cv, 0.0, base, vw, base + 3.0, [0, 78, 155], 1.0);
-        rect(cv, 0.0, base + 3.0, vw, base + 153.0, [0; 3], 180.0 / 255.0);
+        let ws = crate::width_scaled(vw);
+        rect(cv, 0.0, base, ws, base + 3.0, [0, 78, 155], 1.0);
+        rect(cv, 0.0, base + 3.0, ws, base + 153.0, [0; 3], 180.0 / 255.0);
         let put = |cv: &mut Canvas, img: Arc<Image>, x: f32, y: f32, c: [u8; 3]| {
             let (iw, ih) = (img.w as f32, img.h as f32);
             cv.cmds.push(Cmd::Sprite { img, cx: (x * r).round() + iw / 2.0, cy: (y * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: c.map(|v| v as f32 / 255.0), alpha: 1.0, additive: false });

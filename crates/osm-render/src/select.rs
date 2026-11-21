@@ -1976,7 +1976,8 @@ impl SongSelect {
         self.draw_mods(&mut cv);
         sides.push((cv.cmds.len(), UP));
         // the screen's sprites, by depth: black strip behind the top bar (built-in top only, depth 0), search backdrop (0.69), bars (0.7)
-        if self.tex.top_builtin { cv.rect(0.0, 0.0, w as f32, 60.625 * r - 10.0 * r, [0.0; 3], 1.0, false) }
+        // (WidthScaled + 1) wide at (0, −10), 97 texels × 0.625 high
+        if self.tex.top_builtin { cv.rect(0.0, -10.0 * r, (crate::width_scaled(vw) + 1.0) * r, (60.625 - 10.0) * r, [0.0; 3], 1.0, false) }
         self.draw_search_bg(&mut cv, now, vw);
         // top / bottom bars: top TopLeft at (0,0) (its right part stretched past 1365 px wide), bottom stretched to the width
         if let Some(t) = self.tex.top.clone() {
