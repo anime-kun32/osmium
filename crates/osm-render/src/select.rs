@@ -631,10 +631,15 @@ static LAST_OPEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None)
 #[derive(Clone, Copy)]
 struct Panel { x: f32, y: f32, /// the target `update` eases x / y to
     to: (f32, f32), born: f64, col: ([f32; 3], [f32; 3], f64, f64), exp: f64, open: f64, tint: (f64, f32, f32), ext: (f64, f32, f32), /// in the carousel's update window (see `SongSelect::update`)
-    live: bool, /// thumbnail: (last drawn, ms drawn in a row, loaded at)
+    live: bool, /// its row was shown last frame (else it is hidden: a collapsed set's other difficulties, the search's)
+    shown: bool, /// thumbnail: (last drawn, ms drawn in a row, loaded at)
     thumb: [f64; 3] }
 
-impl Panel { fn at(x: f32, y: f32) -> Self { Panel { x, y, to: (x, y), born: f64::NAN, col: ([0.0; 3], [0.0; 3], f64::MIN, 0.0), exp: f64::NAN, open: f64::NAN, tint: (f64::MIN, 50.0, 50.0), ext: (f64::MIN, 0.0, 0.0), live: false, thumb: [f64::NAN, 0.0, f64::NAN] } } }
+impl Panel {
+    fn at(x: f32, y: f32) -> Self { Panel { x, y, to: (x, y), born: f64::NAN, col: ([0.0; 3], [0.0; 3], f64::MIN, 0.0), exp: f64::NAN, open: f64::NAN, tint: (f64::MIN, 50.0, 50.0), ext: (f64::MIN, 0.0, 0.0), live: false, shown: false, thumb: [f64::NAN, 0.0, f64::NAN] } }
+    /// Hidden: stable unloads the panel (its sprites go, made again when it shows); it keeps its position.
+    fn unload(&mut self) { *self = Panel { to: self.to, ..Panel::at(self.x, self.y) } }
+}
 
 
 /// a value in a linear 300 ms fade (start, from, to): the thumbnail's grey level, the extras' alpha
@@ -720,7 +725,9 @@ pub struct SongSelect {
     pub notice: Option<String>, pub collection_menu: Option<String>,
     /// last rebuild (the scroll is placed directly); `slide`: entry / grouping change, so the next layout starts its new panels off to the right
     built: f64, slide: bool, /// the carousel's update window starts over on the whole list (stable: after a sort or a search)
-    win_reset: bool,
+    win_reset: bool, /// that window: [first, end) in `items` order
+    win: (usize, usize), /// place the scroll at once on this map's slot next frame (stable's search, before its selection)
+    jump: Option<(usize, usize)>,
     /// the pointer is outside the window (set by the game each frame): nothing is hovered
     pub outside: bool,
     /// (set, difficulty)
@@ -897,7 +904,7 @@ impl SongSelect {
         let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
             rank: "Local".into(), connected: false, supporter: false, offline: crate::bancho::offline(), friends: Default::default(), lb: Default::default(), score_request: None, clock_offset: 0.0, avatar_at: HashMap::new(),
-            score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: 0.3, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatar_requests: vec![], rows_at: f64::NAN, icon_hover: (false, f64::MIN, 0.0), update_at: None, forum_vis: (false, f64::MIN, 0.0), forum_hov: false, forum_click: f64::MIN, notice: None, collection_menu: None, built: f64::NAN, slide: true, win_reset: true, outside: false, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
+            score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: 0.3, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatar_requests: vec![], rows_at: f64::NAN, icon_hover: (false, f64::MIN, 0.0), update_at: None, forum_vis: (false, f64::MIN, 0.0), forum_hov: false, forum_click: f64::MIN, notice: None, collection_menu: None, built: f64::NAN, slide: true, win_reset: true, win: (0, 0), jump: None, outside: false, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], widescreen: true, cursor: None, detached: None, pending_preview: false,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, headers_read: Default::default(), search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
@@ -1131,9 +1138,18 @@ impl SongSelect {
         let open = !self.is_open(g);
         self.set_open(Some(g), open);
         sounds.push("!select-expand");
+        // (stable's `InitializeOpenGroupChildren`: every map of it goes to the header's position, 48 lower after each shown set's head;
+        // the ones on screen there load, fading in over 200 ms)
         if let Some(h) = self.panels.get(&(HEAD + g, 0)).copied().filter(|_| open) {
-            for (k, i) in self.groups[g].1.clone().enumerate() {
-                for d in 0..self.sets[i].len() { self.panels.entry((i, d)).or_insert(Panel { live: h.live, ..Panel::at(h.x, h.y + 48.0 * k as f32) }); }
+            let mut y = h.y;
+            for i in self.groups[g].1.clone() {
+                let head = (0..self.sets[i].len()).find(|&d| self.shown(i, d));
+                for d in 0..self.sets[i].len() {
+                    let p = self.panels.entry((i, d)).or_insert_with(|| Panel::at(f32::NAN, f32::NAN));
+                    (p.x, p.y) = (h.x, y);
+                    if (-20.0..=640.0).contains(&(y - self.scroll as f32)) { p.born = self.prev_t }
+                    if head == Some(d) { y += 48.0 }
+                }
             }
         }
         self.aim = Some(0.99);
@@ -1252,6 +1268,20 @@ impl SongSelect {
             if self.is_open(g) { out.extend(runs.clone().flat_map(set)) }
         }
         out
+    }
+
+    /// Every panel in stable's list order (each difficulty of each set, a group's header before its sets): its key, its row (None: hidden)
+    /// and target y (a hidden one: the last shown one's, 152 before any, as stable counts it).
+    fn items(&self, rows: &[Key], ys: &[f64]) -> (Vec<(usize, usize)>, Vec<Option<usize>>, Vec<f64>) {
+        let row_of: HashMap<(usize, usize), usize> = rows.iter().enumerate().map(|(i, &k)| (self.pk(k), i)).collect();
+        let mut keys = vec![];
+        let set = |keys: &mut Vec<(usize, usize)>, i: usize| keys.extend((0..self.sets[i].len()).map(|d| (i, d)));
+        if self.groups.is_empty() { (0..self.sets.len()).for_each(|i| set(&mut keys, i)) } else {
+            for (g, (_, runs)) in self.groups.iter().enumerate() { keys.push((HEAD + g, 0)); runs.clone().for_each(|i| set(&mut keys, i)) }
+        }
+        let (mut y, mut row, mut iys) = (152.0, Vec::with_capacity(keys.len()), Vec::with_capacity(keys.len()));
+        for k in &keys { let r = row_of.get(k).copied(); if let Some(r) = r { y = ys[r] } row.push(r); iys.push(y) }
+        (keys, row, iys)
     }
 
     /// the panel showing row `k`: the difficulty, or the set's head when collapsed
@@ -1380,12 +1410,13 @@ impl SongSelect {
         let order = self.order();
         self.found = Some(order.len());
         self.win_reset = true;
+        // the list goes at once to the selection's slot (`ReturnToHoveredItem(0)`), then a new selection scrolls on from there
+        self.jump = Some(self.sel);
         // all matches in one set: select its recommended match unless the selection is a visible difficulty of that set (`flag3`; never the
         // list's very first map, `num2 > 0`)
         if let Some(&f) = order.first().filter(|f| order.iter().all(|o| o.0 == f.0)) {
             if f != (0, 0) && (!self.shown(self.sel.0, self.sel.1) || self.sel.0 != f.0) { let to = self.recommended(f.0); self.select(to, sounds, action) }
         }
-        self.aim = Some(0.0);
     }
 
     /// Everything visible again, the backdrop and results line go back.
@@ -1442,11 +1473,8 @@ impl SongSelect {
         if let Some(g) = self.group_of(to.0).filter(|&g| !self.is_open(g)) { self.toggle_group(g, sounds) }
         if to == self.sel { return }
         if self.selected().is_none_or(|d| folder(d) != folder(&self.sets[to.0][0])) { sounds.push("!select-expand"); *action = Action::Preview } else { sounds.push("!select-difficulty") }
-        // stable: a difficulty that becomes visible starts where its set's head panel is (then eases to its row, fading in)
-        let from = self.panels.get(&(to.0, self.first_shown(to.0))).map(|p| (p.x, p.y, p.live));
+        // (its newly shown difficulties start at the set's head: `update`)
         self.sel = to;
-        // (inside the update window when the head is: stable's window spans the hidden difficulties after an on-screen head)
-        if let Some((x, y, live)) = from { for d in 0..self.sets[to.0].len() { self.panels.entry((to.0, d)).or_insert(Panel { live, ..Panel::at(x, y) }); } }
         self.aim = Some(0.99);
     }
 
@@ -1746,8 +1774,15 @@ impl SongSelect {
         // follows it at once)
         let rows = self.rows();
         let (ys, range) = Self::row_ys(&rows, self.group_at.filter(|_| self.group_open));
+        let (keys, row_of, iys) = self.items(&rows, &ys);
         // right button: absolute scroll to the mouse height
         let aim = |s: &mut Self, frac: f64, d: f64| { s.decay = d; s.vel = -((frac * range) - s.scroll) * d.ln() };
+        // after a search: straight to the old selection's slot (hidden: the slot of the last shown panel before it; in a closed group: the
+        // last toggled header's)
+        if let Some(k) = self.jump.take() {
+            let k = if self.group_of(k.0).is_some_and(|g| !self.is_open(g)) { self.group_at.map(|g| (HEAD + g, 0)) } else { Some(k) };
+            if let Some(i) = k.and_then(|k| keys.iter().position(|&x| x == k)).filter(|_| range > 0.0) { self.scroll = (iys[i] - 220.0).max(0.0); self.vel = 0.0 }
+        }
         // the selection to 220 from the top: once after a selection (clicks, ←/→, Enter, group toggles; placed directly after a
         // rebuild or search), and every frame while navigating by keyboard or with the mouse left of x 200 (not dragging)
         // a hidden difficulty of a collapsed set (the roll's cursor) is followed through its set's head
@@ -1799,10 +1834,22 @@ impl SongSelect {
         for (i, &k) in rows.iter().enumerate() {
             let (c, base) = (self.colour(k), self.base_colour(k));
             let pk = self.pk(k);
-            let p = self.panels.entry(pk).or_insert_with(|| Panel::at(f32::NAN, ys[i] as f32));
-            if p.born.is_nan() { p.born = now; p.col = (c, c, f64::MIN, 0.0) }
             let extras = self.extras(k);
-            let p = self.panels.get_mut(&pk).unwrap();
+            let head = if k.0 < HEAD { (k.0, self.first_shown(k.0)) } else { pk };
+            let head = self.panels.get(&head).filter(|_| head != pk).map(|h| (h.x, h.y));
+            let p = self.panels.entry(pk).or_insert_with(|| Panel::at(f32::NAN, ys[i] as f32));
+            // shown (again): stable's state change from hidden. A difficulty starts at its set's head; its sprites are made new, fading in
+            // over 200 ms in the selected set (or new to the list), else at once with its extras (loaded as it comes on screen)
+            if !p.shown {
+                p.shown = true;
+                p.col = (c, c, f64::MIN, 0.0);
+                let fade = p.x.is_nan() || k.1.is_some();
+                if let Some(h) = head { (p.x, p.y) = h }
+                if p.born.is_nan() {
+                    p.born = if fade { now } else { f64::NEG_INFINITY };
+                    if !fade && extras { (p.ext, p.exp) = ((f64::MIN, 1.0, 1.0), f64::NEG_INFINITY) }
+                }
+            }
             if extras { if p.exp.is_nan() { p.exp = now } } else { p.exp = f64::NAN }
             // the extras fade in (FadeIn 300, from wherever they are: 0 on a panel just shown) and out (FadeOut 300) with the state
             let to = if extras { 1.0 } else { 0.0 };
@@ -1816,17 +1863,20 @@ impl SongSelect {
             if p.col.1 != c { let d = if c != base || p.col.1 == bright(base) { 50.0 } else { 300.0 }; let cur = col_at(&p.col, now); p.col = (cur, c, now, d) }
         }
         // positions: only a window of rows around the screen moves (stable's `ExtendVisibleIndices` / `UpdateItemPosition`)
-        let keys: Vec<(usize, usize)> = rows.iter().map(|&k| self.pk(k)).collect();
-        let (b, e) = carousel_window(&mut self.panels, &keys, &ys, &CarouselFrame {
-            hover: hov_i, wide: rows.iter().map(|k| k.1.is_some() || k.0 >= HEAD).collect(), base: vw - 340.0,
-            scroll: self.scroll as f32, rest: rest as f32, frames, reset: std::mem::take(&mut self.win_reset), entering,
+        // (over every panel, hidden ones too: they keep and get positions like stable's list items)
+        for &k in &keys { self.panels.entry(k).or_insert_with(|| Panel::at(f32::NAN, f32::NAN)); }
+        let shown: Vec<bool> = row_of.iter().map(Option::is_some).collect();
+        let wide = keys.iter().zip(&row_of).map(|(k, r)| k.0 >= HEAD || r.is_some_and(|r| rows[r].1.is_some())).collect();
+        let hover = hov_i.and_then(|h| row_of.iter().position(|&r| r == Some(h)));
+        self.win = carousel_window(&mut self.panels, &keys, &iys, &shown, self.win, &CarouselFrame {
+            hover, wide, base: vw - 340.0, scroll: self.scroll as f32, rest: rest as f32, frames, reset: std::mem::take(&mut self.win_reset), entering,
         });
-        for (i, pk) in keys.iter().enumerate() { if let Some(p) = self.panels.get_mut(pk) { p.live = (b..e).contains(&i) } }
+        self.panels.values_mut().for_each(|p| p.live = false);
+        for i in self.win.0..self.win.1 { if shown[i] { if let Some(p) = self.panels.get_mut(&keys[i]) { p.live = true } } }
         // panels whose row disappeared (the other difficulties of a collapsed set, search) vanish at once: stable starts a FadeOut(200) on
         // them, but the carousel rebuilds its sprite list every frame from the visible panels only (cleared,
         // then refilled per visible panel), so it never shows; the panels below slide up into their place
-        let keep: std::collections::HashSet<(usize, usize)> = rows.iter().map(|&k| self.pk(k)).collect();
-        self.panels.retain(|k, _| keep.contains(k));
+        for (i, k) in keys.iter().enumerate() { if !shown[i] { if let Some(p) = self.panels.get_mut(k).filter(|p| p.shown) { p.unload() } } }
         // star bursts: every frame the song time moved and sits within min(100, beat / 10) ms after a beat 300 ms
         // ahead (beats over 150 ms), 5 `star2` start at the selected panel's height ± 20 off the right edge
         if let Some((t, off, bl)) = self.clock {
@@ -3047,37 +3097,49 @@ struct CarouselFrame { hover: Option<usize>, wide: Vec<bool>, base: f32, scroll:
 /// (y −20..640 at the projected scroll), each placed at its neighbour's position plus the row difference, x at most 200 right
 /// of its own offset (so it joins the neighbour, then eases); then every row in it eases (x 0.95^frames to its curve x,
 /// y 0.875^frames) and one now off-screen with an off-screen target ends the window, its side snapped to their targets.
-fn carousel_window(panels: &mut HashMap<(usize, usize), Panel>, keys: &[(usize, usize)], ys: &[f64], f: &CarouselFrame) -> (usize, usize) {
+/// Over every item (`keys`, target `ys`, `shown`): hidden ones are skipped but join the window and get its placings and snaps.
+fn carousel_window(panels: &mut HashMap<(usize, usize), Panel>, keys: &[(usize, usize)], ys: &[f64], shown: &[bool], win: (usize, usize), f: &CarouselFrame) -> (usize, usize) {
     let n = keys.len();
     let ty = |i: usize| ys[i] as f32 + match f.hover { Some(h) if h < i => 10.0, Some(h) if h > i => -10.0, _ => 0.0 };
     let off = |i: usize| -(if f.wide[i] { 50.0 } else { 0.0 }) - if f.hover == Some(i) { 45.0 } else { 0.0 };
     // the x curve reads the panel's current y (screen y with the projected scroll, as stable adds it)
     let tx = |i: usize, y: f32| f.base + off(i) + (((y - f.scroll + f.rest) / 480.0 - 0.5).abs() * 75.0).min(200.0);
-    let live: Vec<usize> = (0..n).filter(|&i| panels.get(&keys[i]).is_some_and(|p| p.live)).collect();
-    let (mut b, mut e) = match (live.first(), live.last()) { (Some(&b), Some(&l)) if !f.reset => (b, l + 1), _ => (0, n) };
+    let (mut b, mut e) = if f.reset { (0, n) } else { (win.0.min(n), win.1.min(n)) };
+    b = b.min(e);
     // new panels: entering song select they start 500 right on the screen's centre line, else on their targets
     for i in b..e {
         let p = panels.get_mut(&keys[i]).unwrap();
-        if p.x.is_nan() { if f.entering { p.x = tx(i, p.y) + 500.0; p.y = 240.0 + f.scroll } else { p.y = ty(i); p.x = tx(i, p.y) } }
+        if p.x.is_nan() {
+            if p.y.is_nan() { p.y = ty(i) }
+            if f.entering { p.x = tx(i, p.y) + 500.0; p.y = 240.0 + f.scroll } else { p.y = ty(i); p.x = tx(i, p.y) }
+        }
     }
     let oy = -f.scroll - f.rest;
-    let place = |panels: &mut HashMap<(usize, usize), Panel>, i: usize, from: Option<usize>, at: &mut (f32, f32)| {
-        match from {
-            Some(m) => { at.1 += (ys[i] - ys[m]) as f32; at.0 = (at.0 - off(m) + off(i)).min(off(i) + f.base + 200.0) }
-            None => { let y = panels[&keys[i]].y; *at = (tx(i, if y.is_nan() { 0.0 } else { y }) + 200.0, -oy) }
+    // an entering shown panel: its neighbour's position plus the row difference (none yet: 200 right, at the top); a hidden one takes
+    // the running position as it is
+    let place = |panels: &mut HashMap<(usize, usize), Panel>, i: usize, from: &mut Option<usize>, at: &mut (f32, f32)| {
+        if shown[i] {
+            match *from {
+                Some(m) => { at.1 += (ys[i] - ys[m]) as f32; at.0 = (at.0 - off(m) + off(i)).min(off(i) + f.base + 200.0) }
+                None => { let y = panels[&keys[i]].y; *at = (tx(i, if y.is_nan() { 0.0 } else { y }) + 200.0, -oy) }
+            }
+            *from = Some(i);
         }
         let p = panels.get_mut(&keys[i]).unwrap();
         (p.x, p.y) = *at;
     };
-    let mut at = if b < e { let p = panels[&keys[b]]; (p.x, p.y) } else { (f.base + 500.0, 240.0) };
-    let mut from = (b < e).then_some(b);
-    while b > 0 && ty(b - 1) + oy >= -20.0 { b -= 1; place(panels, b, from, &mut at); from = Some(b) }
-    let mut at = if b < e { let p = panels[&keys[e - 1]]; (p.x, p.y) } else { (f.base + 500.0, 240.0) };
-    let mut from = (b < e).then_some(e - 1);
-    while e < n && ty(e) + oy <= 640.0 { e += 1; place(panels, e - 1, from, &mut at); from = Some(e - 1) }
+    // stable's default spot (500 right, mid-height) until a shown panel anchors it
+    let start = |panels: &HashMap<(usize, usize), Panel>, from: Option<usize>| from.map_or((f.base + 500.0, 240.0), |i| (panels[&keys[i]].x, panels[&keys[i]].y));
+    let mut from = (b..e).find(|&i| shown[i]);
+    let mut at = start(panels, from);
+    while b > 0 && ty(b - 1) + oy >= -20.0 { b -= 1; place(panels, b, &mut from, &mut at) }
+    let mut from = (b..e).rev().find(|&i| shown[i]);
+    let mut at = start(panels, from);
+    while e < n && ty(e) + oy <= 640.0 { e += 1; place(panels, e - 1, &mut from, &mut at) }
     let snap = |panels: &mut HashMap<(usize, usize), Panel>, j: usize| { let p = panels.get_mut(&keys[j]).unwrap(); p.x = tx(j, p.y); p.y = ty(j); p.to = (p.x, p.y) };
     let mut i = b;
     while i < e {
+        if !shown[i] { i += 1; continue }
         let (x, y) = { let p = &panels[&keys[i]]; (tx(i, p.y), ty(i)) };
         let p = panels.get_mut(&keys[i]).unwrap();
         p.to = (x, y);
@@ -3099,19 +3161,26 @@ fn carousel_window_joins_entering_panels_to_their_neighbour() {
     let ys: Vec<f64> = (0..n).map(|i| 200.0 + 48.0 * i as f64).collect();
     let f = |reset| CarouselFrame { hover: None, wide: vec![false; n], base: 500.0, scroll: 0.0, rest: 0.0, frames: 1.0, reset, entering: false };
     let mut panels: HashMap<(usize, usize), Panel> = keys.iter().map(|&k| (k, Panel::at(f32::NAN, 0.0))).collect();
+    let shown = vec![true; n];
     // a reset starts on the whole list: rows past y 640 snap to their targets and leave the window
-    let (b, e) = carousel_window(&mut panels, &keys, &ys, &f(true));
+    let (b, e) = carousel_window(&mut panels, &keys, &ys, &shown, (0, 0), &f(true));
     assert_eq!(b, 0);
     assert_eq!(e, 10); // row 9 at 632 is the last on screen, row 10 (680) ends the window
-    for (i, k) in keys.iter().enumerate() { panels.get_mut(k).unwrap().live = (b..e).contains(&i) }
     // row 10 has a stale position; scrolling 100 down brings its target on screen: it joins row 9 (one row below it), not its old spot
     panels.get_mut(&(10, 0)).unwrap().y = 5000.0;
     let row9 = panels[&(9, 0)];
     let g = CarouselFrame { scroll: 100.0, frames: 0.0, ..f(false) };
-    let (_, e) = carousel_window(&mut panels, &keys, &ys, &g);
+    let (_, e) = carousel_window(&mut panels, &keys, &ys, &shown, (b, e), &g);
     assert_eq!(e, 12);
     let p = panels[&(10, 0)];
     assert_eq!((p.x, p.y), (row9.x, row9.y + 48.0));
+    // hidden items join the window too: one past the screen is snapped to its slot (the shown one before it), one on screen keeps its spot
+    let mut shown = vec![true; n];
+    (shown[3], shown[20]) = (false, false);
+    let ys: Vec<f64> = (0..n).map(|i| 200.0 + 48.0 * (i - usize::from(i > 3) - usize::from(i > 20)) as f64).collect();
+    let mut panels: HashMap<(usize, usize), Panel> = keys.iter().map(|&k| (k, Panel::at(1000.0, 3000.0))).collect();
+    carousel_window(&mut panels, &keys, &ys, &shown, (0, 0), &f(true));
+    assert_eq!((panels[&(3, 0)].y, panels[&(20, 0)].y), (3000.0, ys[20] as f32));
 }
 
 /// `slide` sides: every command up / down, whatever its centre.
@@ -4061,7 +4130,7 @@ mod tests {
         let mut sel = SongSelect::new(scan(&inst, "Title"), &skin, &b, 0).unwrap();
         sel.enter(0.0, None, false);
         sel.update(50.0, (0.0, 0.0), 0, 0.0, &[], (1280, 720), false);
-        assert!(!sel.panels.is_empty() && sel.panels.values().all(|p| p.x > p.to.0 + 400.0), "panels start off to the right");
+        assert!(sel.panels.values().any(|p| p.live) && sel.panels.values().filter(|p| p.live).all(|p| p.x > p.to.0 + 400.0), "panels start off to the right");
     }
 
     #[test]
@@ -4153,13 +4222,47 @@ mod tests {
         assert!((h2.y - head.y).abs() < 40.0, "{} vs {}", h2.y, head.y);
         assert!((d1.y - h2.y).abs() < 40.0, "{} vs {}", d1.y, h2.y);
         // the old set's other difficulties are gone at once (stable rebuilds the sprite list from visible panels); its head stays
-        assert!(!s.panels.contains_key(&(start, 1)));
-        assert!(s.panels.contains_key(&(start, 0)));
+        let gone = s.panels[&(start, 1)];
+        assert!(!gone.shown && !gone.live && gone.born.is_nan(), "unloaded");
+        assert!(s.panels[&(start, 0)].shown);
         // extras (difficulty name, icons) fade over 300 ms: in on the new set's panels (from 0), out on the old head (from 1)
         let (h2, d1, old) = (s.panels[&(start + 1, 0)], s.panels[&(start + 1, 1)], s.panels[&(start, 0)]);
         assert_eq!((h2.ext.1, h2.ext.2, d1.ext.1, d1.ext.2), (0.0, 1.0, 0.0, 1.0));
         assert_eq!((old.ext.1, old.ext.2), (1.0, 0.0));
         assert_eq!(tint_at(old.ext, old.ext.0 + 150.0), 0.5);
+    }
+
+    #[test]
+    fn search_hides_and_shows_panels_like_stable() {
+        let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let sets = scan(&inst, "Title");
+        if sets.len() < 4 { return }
+        let mut s = SongSelect::new(sets, &skin, &b, 0).unwrap();
+        let mut t = 0.0;
+        let size = (1280, 720);
+        let mut step = |s: &mut SongSelect, n: usize| { for _ in 0..n { t += 16.0; s.update(t, (0.0, 0.0), 0, 0.0, &[], size, false); } t };
+        step(&mut s, 120);
+        // a collapsed set on screen below the selection
+        let other = (1..s.sets.len()).find(|&i| s.panels.get(&(i, 0)).is_some_and(|p| p.live)).unwrap();
+        let word = s.sets[0][0].search.lines().next().unwrap().to_string();
+        if s.sets[other].iter().any(|d| d.search.contains(&word)) { return }
+        let before = s.panels[&(other, 0)];
+        let now = step(&mut s, 0);
+        s.search_input(now, &[crate::text_edit::Edit::typed(&word)]);
+        step(&mut s, 25);
+        // hidden by the search: unloaded at once, its position kept
+        let p = s.panels[&(other, 0)];
+        assert!(!p.shown && !p.live && (p.x - before.x).abs() < 1.0 && (p.y - before.y).abs() < 1.0, "{} {} {} {} {}", p.shown, p.x, p.y, before.x, before.y);
+        // Esc: shown again, at once (no fade: it loads instantly as stable's off-selection panels do), easing from where it was
+        let now = step(&mut s, 0);
+        s.update(now + 16.0, (0.0, 0.0), 0, 0.0, &['\x1b'], size, false);
+        let p = s.panels[&(other, 0)];
+        assert!(p.shown && p.born == f64::NEG_INFINITY, "{}", p.born);
+        assert!((p.y - before.y).abs() < 48.0, "{} vs {}", p.y, before.y);
     }
 
     #[test]
