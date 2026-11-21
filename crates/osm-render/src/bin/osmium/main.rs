@@ -4331,6 +4331,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     }
     // the comment box asked for a pause this frame
     let mut want_pause = false;
+    let mut was_focused = win.focused();
     // the Collections button's collection.db version and the collection its delete prompt asks about
     let mut coll: (i32, Option<String>) = (osm_assets::game_build(), None);
     // the in-game leaderboard (stable's `InitializeOnlineData`), made once the scores are here: the map's online scores for a ranked (or
@@ -4602,6 +4603,16 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let active_play = started && (span_from..=span_to).contains(&t) && fail.is_none() && (paused_at.is_none() || !pause.menu()) && !done && t <= session.t_end - 300
             && !bm.breaks.iter().any(|b| (b.0..=b.1).contains(&t));
         ctx.playing.set(active_play && !(replaying || generated));
+        // the window gaining / losing focus (minimised, alt-tabbed): an active play pauses (not in multiplayer, which isn't ported), and
+        // the pause screen's Retry / Back are locked while it is away
+        if win.focused() != was_focused {
+            was_focused = win.focused();
+            // (stable: unpaused and not playing, nothing happens)
+            if pause.menu() || ctx.playing.get() {
+                if !pause.menu() && !was_focused { want_pause = true }
+                pause.window_active(was_focused, wall);
+            }
+        }
         let unpausing = paused_at.is_some() && pause.active() && !pause.menu();
         ctx.chat_play.set((skip_boundary > 0 && t < skip_boundary || outro_skip.0, (paused_at.is_some() || recovery.0.is_some()) && !unpausing));
         // cfg Shaders (the bloom renderer), off while paused

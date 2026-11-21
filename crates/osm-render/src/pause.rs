@@ -59,7 +59,13 @@ pub struct Pause {
     hint: Option<(String, fontdue::Font)>, hint_lines: std::cell::RefCell<Option<(usize, Vec<Arc<osm_assets::Image>>, f32)>>,
     /// replay mode's pause screen, and its cookie
     pub replay: bool, cookie: Option<Sp>,
+    /// Window focus (stable, once the pause screen exists): Retry / Back stop taking the mouse and fade to dark grey while the window is
+    /// away, and come back 500 ms after it returns. (built, locked, pending re-enable times, tint (from, to, start))
+    built: bool, locked: bool, unlocks: Vec<f64>, tint: (f32, f32, f64),
 }
+
+/// Retry / Back's tint while the window is away (`Color.DarkGray`)
+const AWAY_GREY: f32 = 169.0 / 255.0;
 
 /// Arrow y (480 space, centre-relative) for a keyboard selection.
 fn arrow_y(sel: Option<(usize, f32, f64)>, now: f64) -> f32 {
@@ -79,8 +85,26 @@ impl Pause {
         Self { overlay: get("pause-overlay"), fail_bg: get("fail-background"), failed: false, buttons: [get("pause-continue"), get("pause-retry"), get("pause-back")], arrow, cursor, unpause: get("unpause"),
             state: State::Hidden, since: f64::MIN, bg_from: 0.0, ov_from: 0.0, btn_from: 0.0, dim: if osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref()).new_style() { 0.8 } else { 0.95 },
             hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, arrows_out: None, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN), instant: false, hint: None, hint_lines: Default::default(),
-            replay: false, cookie: skin.find_in("menu-osu", osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale }) }
+            replay: false, cookie: skin.find_in("menu-osu", osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale }),
+            built: false, locked: false, unlocks: vec![], tint: (1.0, 1.0, f64::MIN) }
     }
+
+    fn away_tint(&self, now: f64) -> f32 { let (a, b, t) = self.tint; a + (b - a) * prog(now, t, 100.0) }
+    fn fade_tint(&mut self, to: f32, now: f64) { self.tint = (self.away_tint(now), to, now) }
+
+    /// The window gained or lost focus. Nothing before the first pause; pausing again re-enables the buttons but keeps their tint.
+    pub fn window_active(&mut self, active: bool, now: f64) {
+        if !self.built { return }
+        // (a scheduled re-enable is not cancelled by losing focus again)
+        if active { self.unlocks.push(now + 500.0) } else { self.locked = true; self.fade_tint(AWAY_GREY, now) }
+    }
+    fn run_unlocks(&mut self, now: f64) {
+        let due: Vec<f64> = self.unlocks.iter().copied().filter(|&t| t <= now).collect();
+        self.unlocks.retain(|&t| t > now);
+        for t in due { self.locked = false; self.fade_tint(1.0, t) }
+    }
+    /// Retry / Back take the mouse
+    fn usable(&self, i: usize) -> bool { i == 0 || !self.locked }
 
     /// The play unpauses from outside the menu (replay mode's comment box); false when it wasn't paused.
     pub fn unpause(&mut self, now: f64) -> bool { if self.state != State::Paused || self.failed { return false } self.resume(now); true }
@@ -124,6 +148,7 @@ impl Pause {
         (self.ov_from, self.btn_from) = self.layer_alpha(now);
         (self.state, self.since, self.sel) = (State::Paused, now, None);
         self.hover = [(false, f64::MIN); 3];
+        (self.built, self.locked) = (true, false);
     }
 
     /// The fail menu at `now` (once the fail animation ended). `view_replay`: the localised "Press F1 to view replay";
@@ -136,6 +161,7 @@ impl Pause {
         (self.ov_from, self.btn_from) = self.layer_alpha(now);
         (self.state, self.since, self.sel) = (State::Paused, now, None);
         self.hover = [(false, f64::MIN); 3];
+        (self.built, self.locked) = (true, false);
     }
 
     fn button_scale(&self, i: usize, now: f64) -> f32 {
@@ -184,6 +210,7 @@ impl Pause {
     /// waits for the 800 ms fade-out). Sounds: each entry plays its first sample found.
     pub fn update(&mut self, now: f64, mouse: (f32, f32), click: bool, keys: &[char], size: (usize, usize), input: bool, instant: bool) -> (Vec<&'static [&'static str]>, Action) {
         let mut sounds = vec![];
+        self.run_unlocks(now);
         if self.state == State::Paused { self.instant = instant || self.replay_screen() }
         self.flashes.retain(|f| now - f.2 < 400.0);
         match self.state {
@@ -193,7 +220,7 @@ impl Pause {
                 // without input (fading out after Retry / Back) nothing checks the hover, so a clicked button stays enlarged and its
                 // click copy only lights it up
                 for i in (self.failed as usize..3).filter(|_| input) {
-                    let hov = self.button_rect(i, size, self.button_scale(i, now)).is_some_and(|(x, y, bw, bh)| (mouse.0 - x).abs() < bw / 2.0 && (mouse.1 - y).abs() < bh / 2.0);
+                    let hov = self.usable(i) && self.button_rect(i, size, self.button_scale(i, now)).is_some_and(|(x, y, bw, bh)| (mouse.0 - x).abs() < bw / 2.0 && (mouse.1 - y).abs() < bh / 2.0);
                     if hov != self.hover[i].0 {
                         self.set_hover(i, hov, now);
                         if hov { sounds.push([&["pause-continue-hover", "pause-hover"][..], &["pause-retry-hover", "pause-hover"], &["pause-back-hover", "pause-hover"]][i]) }
@@ -267,7 +294,8 @@ impl Pause {
         } else if let Some(o) = &self.overlay { quad(cv, o, w / 2.0, h / 2.0, 1.0, [1.0; 3], ov, false, false) }
         for i in self.failed as usize..3 {
             let Some(b) = &self.buttons[i] else { continue };
-            quad(cv, b, w / 2.0, h / 2.0 + BUTTON_Y[i] * r, self.button_scale(i, now), [1.0; 3], ba, false, false);
+            let tint = if i == 0 { 1.0 } else { self.away_tint(now) };
+            quad(cv, b, w / 2.0, h / 2.0 + BUTTON_Y[i] * r, self.button_scale(i, now), [tint; 3], ba, false, false);
         }
         for &(i, s, t) in &self.flashes {
             let Some(b) = &self.buttons[i] else { continue };
@@ -320,7 +348,8 @@ mod tests {
 
     fn bare() -> Pause {
         Pause { overlay: None, fail_bg: None, failed: false, buttons: [None, None, None], arrow: None, cursor: None, unpause: None, state: State::Hidden, since: f64::MIN, bg_from: 0.0, ov_from: 0.0, btn_from: 0.0, dim: 0.8,
-            hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, arrows_out: None, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN), instant: false, hint: None, hint_lines: Default::default(), replay: false, cookie: None }
+            hover: [(false, f64::MIN); 3], sel: None, arrows_at: 0.0, arrows_out: None, flashes: vec![], at: (0.0, 0.0), cur_hover: (false, f64::MIN), instant: false, hint: None, hint_lines: Default::default(), replay: false, cookie: None,
+            built: false, locked: false, unlocks: vec![], tint: (1.0, 1.0, f64::MIN) }
     }
 
     #[test]
@@ -417,5 +446,20 @@ mod tests {
         assert_eq!(p.sel.unwrap().0, 1);
         assert_eq!(p.update(50.0, (0.0, 0.0), false, &['\n'], size, true, false).1, Action::Retry);
         assert_eq!(p.update(60.0, (0.0, 0.0), false, &['\x1b'], size, true, false).1, Action::Back);
+    }
+
+    #[test]
+    fn away_window_locks_retry_and_back_until_500ms_after_return() {
+        let (mut p, size) = (bare(), (640, 480));
+        p.window_active(false, 0.0);
+        assert!(!p.locked, "no pause screen yet");
+        p.pause(0.0, (10.0, 10.0), size);
+        p.window_active(false, 100.0);
+        assert!(p.locked && p.usable(0) && !p.usable(1) && !p.usable(2));
+        p.window_active(true, 200.0);
+        p.update(699.0, (0.0, 0.0), false, &[], size, true, false);
+        assert!(p.locked);
+        p.update(700.0, (0.0, 0.0), false, &[], size, true, false);
+        assert!(!p.locked && (p.away_tint(800.0) - 1.0).abs() < 1e-6);
     }
 }

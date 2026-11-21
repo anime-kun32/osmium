@@ -185,6 +185,12 @@ impl X11 {
         let _ = if a >= 1.0 { self.conn.delete_property(self.win, self.atom).map(drop) } else { self.conn.change_property32(PropMode::REPLACE, self.win, self.atom, AtomEnum::CARDINAL, &[(a.max(0.0) * u32::MAX as f64) as u32]).map(drop) };
         let _ = self.conn.flush();
     }
+    /// The X input focus is still this window: a focus-out was only a keyboard grab (a desktop hotkey such as a volume key, whose
+    /// OSD grabs the keyboard while it is held), which Windows (stable) never reports as the window losing focus.
+    fn has_focus(&self) -> bool {
+        use x11rb::protocol::xproto::ConnectionExt;
+        self.conn.get_input_focus().ok().and_then(|c| c.reply().ok()).is_some_and(|r| r.focus == self.win)
+    }
     /// Pre-map `_NET_WM_STATE_FULLSCREEN`: the window is created hidden (for the fade), and WMs ignore winit's fullscreen request to unmapped windows.
     fn fullscreen(&self) {
         use x11rb::{connection::Connection, protocol::xproto::{AtomEnum, ConnectionExt, PropMode}, wrapper::ConnectionExt as _};
@@ -382,7 +388,11 @@ impl ApplicationHandler for State {
                 (self.grab, self.resync) = (None, true);
             }
             // keys released while another window has the keyboard send nothing: nothing stays held
-            WindowEvent::Focused(false) => { self.focused = false; self.keys.clear() }
+            WindowEvent::Focused(false) => {
+                #[cfg(target_os = "linux")]
+                if self.x11.as_ref().is_some_and(X11::has_focus) { return }
+                self.focused = false; self.keys.clear()
+            }
             WindowEvent::ModifiersChanged(m) => { let m = m.state(); self.sync_modifiers(m.control_key(), m.shift_key(), m.alt_key()) }
             WindowEvent::CursorLeft { .. } => self.inside = false,
             WindowEvent::Resized(s) if self.fixed.is_some_and(|f| f != (s.width, s.height)) => if let (Some(gl), Some(f)) = (&self.gl, self.fixed) {
@@ -406,7 +416,9 @@ impl ApplicationHandler for State {
                 winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled => self.pen = false,
                 winit::event::TouchPhase::Moved => {}
             },
-            WindowEvent::KeyboardInput { event, .. } => if let PhysicalKey::Code(k) = event.physical_key {
+            // (winit's synthetic events: X11's releases of held keys on a focus-out and presses on the focus-in; after a mere
+            // keyboard grab they would end held keys and press them again)
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => if let PhysicalKey::Code(k) = event.physical_key {
                 if event.state == ElementState::Pressed {
                     let text: String = event.text.iter().flat_map(|t| t.chars()).filter(|c| !c.is_control()).collect();
                     self.typed.push_str(&text);
