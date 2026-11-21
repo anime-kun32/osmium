@@ -362,8 +362,16 @@ pub fn find_ci_name(dir: &Path, name: &str) -> Option<PathBuf> {
 /// The names in `dir` (unordered), from the remembered listing.
 pub fn file_names(dir: &Path) -> Vec<String> { listing(dir).exact.iter().cloned().collect() }
 
-/// Read a file, matching its name case-insensitively when the exact name is missing.
-pub(crate) fn read_ci(p: &Path) -> Option<Vec<u8>> { fs::read(find_ci_name(p.parent()?, p.file_name()?.to_str()?)?).ok() }
+/// `p` with every component matched case-insensitively where the exact one is missing (Windows paths are case-insensitive: a skin's
+/// `ScorePrefix: assets/score/score` finds its `Assets/score` folder).
+pub fn resolve_ci(p: &Path) -> Option<PathBuf> {
+    let (parent, name) = (p.parent()?, p.file_name()?.to_str()?);
+    // (from the remembered listings: a missing folder lists empty, so only then is its own name matched)
+    find_ci_name(parent, name).or_else(|| find_ci_name(&resolve_ci(parent).filter(|q| q != parent)?, name))
+}
+
+/// Read a file, matching its path case-insensitively when the exact one is missing.
+pub(crate) fn read_ci(p: &Path) -> Option<Vec<u8>> { fs::read(resolve_ci(p)?).ok() }
 
 #[cfg(test)]
 mod tests {
@@ -417,6 +425,11 @@ mod tests {
         assert!(!l.frames("followpoint", true).is_empty());
         let c = crop_to(Image { w: 3, h: 3, rgba: (0..36).collect() }, 2);
         assert_eq!((c.w, c.h, c.rgba), (2, 2, vec![0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 16, 17, 18, 19]));
+        // folder names match case-insensitively too
+        std::fs::create_dir_all(d.join("Assets").join("Score")).unwrap();
+        std::fs::write(d.join("Assets").join("Score").join("score-0.png"), hc).unwrap();
+        forget_listings();
+        assert!(l.find("assets/score/score-0").is_some());
         // a skin file named with @2x is 2x even when asked for by that name
         std::fs::write(d.join("key@2x.png"), hc).unwrap();
         forget_listings();
