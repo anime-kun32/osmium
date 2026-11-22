@@ -1798,6 +1798,8 @@ impl SongSelect {
         // follows it at once)
         let rows = self.rows();
         let (ys, range) = Self::row_ys(&rows, self.group_at.filter(|_| self.group_open));
+        // a shrunken list clamps the scroll before anything aims from it (else a collapse near the end flings the list far up)
+        self.scroll = self.scroll.clamp(0.0, range);
         let (keys, row_of, iys) = self.items(&rows, &ys);
         // right button: absolute scroll to the mouse height
         let aim = |s: &mut Self, frac: f64, d: f64| { s.decay = d; s.vel = -((frac * range) - s.scroll) * d.ln() };
@@ -4364,6 +4366,27 @@ mod tests {
         Diff { path: PathBuf::from(format!("/s/{folder}/{file}.osu")), artist: artist.into(), title: title.into(), stars: Some(stars), grade: 9, ..Default::default() }
     }
 
+    /// Selecting the last set while scrolled to the end of a long expanded set: the list shrinks, and the scroll must be clamped to the
+    /// new range before aiming, or the aim's distance (from past the end) flings the list far up.
+    #[test]
+    fn collapsing_a_long_set_scrolls_only_to_the_new_selection() {
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let long: Vec<Diff> = (0..30).map(|d| map("a", &d.to_string(), "", "Long", d as f64)).collect();
+        let sets = vec![vec![map("z", "0", "", "First", 1.0)], long, vec![map("b", "1", "", "Zulu", 1.0)]];
+        let mut s = SongSelect::new(sets, &skin, &b, 1).unwrap();
+        let mut t = 0.0;
+        let mut step = |s: &mut SongSelect| { t += 16.0; s.update(t, (900.0, 300.0), 0, 0.0, &[], (1280, 720), false); };
+        for _ in 0..200 { step(&mut s) }
+        s.scroll = 1e6;
+        step(&mut s);
+        s.select((2, 0), &mut vec![], &mut Action::None);
+        for _ in 0..200 { step(&mut s) }
+        // rows: First, Long, Last's difficulty (an expanded row after a closed one: +10) at 200 + 10 + 2·48
+        assert!((s.scroll - (306.0 - 220.0)).abs() < 2.0, "got {}", s.scroll);
+    }
+
     /// Online: Global asks for the map's leaderboard 400 ms after it's selected, the reply's rows and personal best show; not
     /// connected, the ranking falls back to Local.
     #[test]
@@ -4647,3 +4670,4 @@ mod tests {
         assert_eq!(s.rows(), [(0, None), (1, Some(0)), (2, None)]);
     }
 }
+
