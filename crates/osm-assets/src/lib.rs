@@ -15,6 +15,23 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     c
 }
 
+/// An environment variable with surrounding whitespace and one pair of quotes removed (cmd's `set X="C:\a b" && osmium` keeps both the
+/// quotes and the space before `&&` in the value); `None` when unset or empty.
+pub fn env_var(name: &str) -> Option<String> {
+    let v = std::env::var(name).ok()?;
+    let t = v.trim();
+    let t = t.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(t).trim();
+    (!t.is_empty()).then(|| t.to_owned())
+}
+
+#[test]
+fn env_var_strips_cmd_quotes() {
+    std::env::set_var("OSM_TEST_ENV", "\"C:\\Users\\a\\osu!\" ");
+    assert_eq!(env_var("OSM_TEST_ENV").as_deref(), Some("C:\\Users\\a\\osu!"));
+    std::env::set_var("OSM_TEST_ENV", " ");
+    assert_eq!(env_var("OSM_TEST_ENV"), None);
+}
+
 /// The temp folder (`std::env::temp_dir`, which the browser build lacks: there it is the page storage's `/tmp`).
 pub fn temp_dir() -> std::path::PathBuf {
     #[cfg(target_os = "wasi")]

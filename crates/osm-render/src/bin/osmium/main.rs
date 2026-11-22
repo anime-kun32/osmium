@@ -1848,19 +1848,19 @@ fn game_main() {
     // the bancho server: stable's `-devserver <domain>` (either dash count), else OSMIUM_SERVER; never the official one
     let server = match a.iter().position(|x| x == "-devserver" || x == "--devserver") {
         Some(i) => { let v = a.get(i + 1).cloned(); a.drain(i..(i + 2).min(a.len())); Some(v.unwrap_or_default()) }
-        None => std::env::var("OSMIUM_SERVER").ok().filter(|v| !v.trim().is_empty()),
+        None => osm_assets::env_var("OSMIUM_SERVER"),
     };
     if let Some(raw) = server { match osm_render::bancho::parse_server(&raw) { Ok(d) => osm_render::bancho::set_server(d), Err(e) => fatal(&e) } }
     // the beatmap mirror osu!direct uses instead of the bancho server: `--mirror <url>`, else OSMIUM_MIRROR
     let mirror = match a.iter().position(|x| x == "--mirror" || x == "-mirror") {
         Some(i) => { let v = a.get(i + 1).cloned(); a.drain(i..(i + 2).min(a.len())); Some(v.unwrap_or_default()) }
-        None => std::env::var("OSMIUM_MIRROR").ok().filter(|v| !v.trim().is_empty()),
+        None => osm_assets::env_var("OSMIUM_MIRROR"),
     };
     if let Some(raw) = mirror { match osm_render::direct::parse_mirror(&raw) { Ok(m) => osm_render::direct::set_mirror(m), Err(e) => fatal(&e) } }
     if regen { osm_assets::local::regenerate() }
     if a.first().is_some_and(|f| ["--frame", "--skinned", "--menu", "--video"].contains(&f.as_str())) { return view::run(&a) }
     // (the Wii U runs from its app folder on the SD card; with OSMIUM_DATA it runs in place too)
-    let own_data = std::env::var_os("OSMIUM_DATA").is_none_or(|v| v.is_empty());
+    let own_data = osm_assets::env_var("OSMIUM_DATA").is_none();
     if !no_copy && own_data && !cfg!(target_os = "cafe") {
         match copy_to_default() {
             Ok(Some(copy)) => relaunch(&copy, &raw),
@@ -1870,7 +1870,7 @@ fn game_main() {
     }
     // the data folder (Songs, Skins, cfg, dbs): `OSMIUM_DATA` when set (e.g. a stable install), else osmium's own. The osu! install the
     // game files come from is separate (`OSU_PATH`, `osm_assets::local`).
-    let inst = match std::env::var_os("OSMIUM_DATA").filter(|v| !v.is_empty()).map(PathBuf::from).map_or_else(default_dir, Ok).and_then(data_folder) {
+    let inst = match osm_assets::env_var("OSMIUM_DATA").map(PathBuf::from).map_or_else(default_dir, Ok).and_then(data_folder) {
         Ok(d) => d,
         Err(e) => fatal(&format!("can't create the data folder: {e}\nusage: [OSU_PATH=<osu! install>] [OSMIUM_DATA=<data folder>] [OSMIUM_SERVER=<domain>] osmium [--no-copy] [--regen] [--devserver <domain>] [map.osu | file] [w h]")),
     };

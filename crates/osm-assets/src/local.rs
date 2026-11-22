@@ -44,7 +44,7 @@ fn candidates() -> Vec<PathBuf> {
 
 /// `OSU_PATH` if set, else the first install among `candidates`.
 pub fn find_install() -> Result<PathBuf, String> {
-    if let Some(p) = env::var_os("OSU_PATH").filter(|v| !v.is_empty()).map(PathBuf::from) {
+    if let Some(p) = crate::env_var("OSU_PATH").map(PathBuf::from) {
         return if is_install(&p) { Ok(p) } else { Err(format!("OSU_PATH={} has no {}", p.display(), FILES.join(" / "))) }
     }
     let c = candidates();
