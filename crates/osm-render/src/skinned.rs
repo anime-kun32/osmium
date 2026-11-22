@@ -115,7 +115,8 @@ impl Sprites {
             // the colour bar animates (`scorebar-colour-N`); a built-in `-0` stands for the plain sprite
             bar: get("scorebar-bg").zip(Some(frames("scorebar-colour", true)).filter(|v| !v.is_empty())).map(|(bg, col)| {
                 let col = if skin.frames("scorebar-colour", true)[0].source == osm_assets::Source::Builtin { get("scorebar-colour").map_or(col, |c| vec![c]) } else { col };
-                let src = |n: &str| skin.find(n).map(|f| f.source);
+                // (both looked up as animations: a skin's `scorebar-colour-0` alone makes the bar the skin's)
+                let src = |n: &str| skin.frames(n, true).first().map(|f| f.source);
                 if src("scorebar-colour") == Some(osm_assets::Source::Builtin) || src("scorebar-marker") == Some(osm_assets::Source::Skin) {
                     let m = get("scorebar-marker");
                     (bg, col, [m.clone(), m.clone(), m], true)
@@ -2173,6 +2174,19 @@ mod slider_anim_tests {
 #[cfg(test)]
 mod cinema_tests {
     use crate::{draw::Cmd, Scene};
+
+    #[test]
+    fn animated_skin_health_bar_uses_the_ki_layout() {
+        // a skin with only `scorebar-colour-0` (no plain file, no marker) owns the bar: no built-in marker knob
+        let dir = std::env::temp_dir().join(format!("osm-kibar-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("scorebar-colour-0.png"), crate::screenshot::encode(&[0; 3], 1, 1, false).unwrap()).unwrap();
+        let res = osm_assets::builtin();
+        let b: Vec<&osm_assets::Resources> = res.iter().collect();
+        let sp = super::Sprites::load(&osm_assets::SkinLookup { beatmap_dir: None, skin_dir: Some(dir.clone()), builtin: &b, hires: true }).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!sp.bar.unwrap().3);
+    }
 
     #[test]
     fn live_fed_scene_draws_like_a_fresh_one() {
