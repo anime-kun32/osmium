@@ -17,5 +17,9 @@ fn main() {
     // Windows gets a .NET Framework 4 exe (what osu! runs on, part of Windows); elsewhere a .NET 8 app run by `dotnet`
     let tfm = if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") { "net40" } else { "net8.0" };
     let built = Command::new(&dotnet).args(["build", "-c", "Release", "--nologo", "-v", "q", "-f", tfm, "-o"]).arg(&out).arg(&proj).status();
-    if built.is_ok_and(|s| s.success()) { println!("cargo:rustc-cfg=locdump") } else { println!("cargo:warning=couldn't build tools/locdump (needs a .NET 8+ SDK); this osmium can't make its assets folder") }
+    match built {
+        Ok(s) if s.success() => println!("cargo:rustc-cfg=locdump"),
+        Ok(_) => println!("cargo:warning=tools/locdump ({tfm}) failed to compile (errors in this build script's stderr); this osmium can't make its assets folder"),
+        Err(e) => println!("cargo:warning=couldn't run {} ({e}; needs a .NET 8+ SDK); this osmium can't make its assets folder", dotnet.to_string_lossy()),
+    }
 }

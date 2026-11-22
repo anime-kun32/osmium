@@ -47,7 +47,7 @@ static void WriteImages(Assembly asm, string dir, params string[] names)
                 try
                 {
                     reader.GetResourceData(n, out _, out var data);
-                    var (img, ext) = ImageIn(data);
+                    var img = ImageIn(data, out var ext);
                     if (img == null) continue;
                     File.WriteAllBytes(Path.Combine(dir, n + ext), img);
                     left.Remove(n);
@@ -59,21 +59,24 @@ static void WriteImages(Assembly asm, string dir, params string[] names)
     if (left.Count > 0) throw new InvalidOperationException("images not found in osu!.exe: " + string.Join(", ", left));
 }
 
-// the PNG / GIF / JPEG file inside a resource's raw data (PNG up to its IEND chunk; the others to the data's end)
-static (byte[], string) ImageIn(byte[] d)
+// the PNG / GIF / JPEG file inside a resource's raw data (PNG up to its IEND chunk; the others to the data's end).
+// No tuples or ranges: the net40 build (Windows) has neither.
+static byte[] ImageIn(byte[] d, out string ext)
 {
+    byte[] Cut(int from, int to) { var r = new byte[to - from]; Array.Copy(d, from, r, 0, r.Length); return r; }
     int Find(byte[] sig) { for (int i = 0; i + sig.Length <= d.Length; i++) { int k = 0; while (k < sig.Length && d[i + k] == sig[k]) k++; if (k == sig.Length) return i; } return -1; }
     int p = Find(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
     if (p >= 0)
     {
         int e = Find(new byte[] { 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82 });
-        if (e > p) return (d[p..(e + 8)], ".png");
+        if (e > p) { ext = ".png"; return Cut(p, e + 8); }
     }
     p = Find(new byte[] { 0x47, 0x49, 0x46, 0x38 });
-    if (p >= 0) return (d[p..], ".gif");
+    if (p >= 0) { ext = ".gif"; return Cut(p, d.Length); }
     p = Find(new byte[] { 0xFF, 0xD8, 0xFF });
-    if (p >= 0) return (d[p..], ".jpg");
-    return (null, null);
+    if (p >= 0) { ext = ".jpg"; return Cut(p, d.Length); }
+    ext = null;
+    return null;
 }
 
 // The static class holding the build: a static string "<yyyymmdd>.<n>" (what shows after "b") next to
