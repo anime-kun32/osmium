@@ -7,6 +7,7 @@
 //! Linux: native Wayland when the session has it (pens through the tablet protocol); OSM_X11=1 uses X11 / XWayland.
 //! Gameplay: input is polled every ~1 ms and judged live (`judge::Session`); a render thread records the draw list of the latest snapshot, the main thread submits it to the GPU (`osm_render::window`, GLES2); audio goes through `osm_audio::Engine`.
 #![windows_subsystem = "windows"]
+mod discord;
 mod downloads;
 mod featured;
 mod online;
@@ -145,6 +146,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// the bancho connection and its overlays (`poll_online`); `now_playing`: the play's (display title, MD5, beatmap id, mode) and the
     /// replay's player when watching, for the status sent to the server
     online: RefCell<OnlineUi>,
+    /// Discord Rich Presence (`poll_discord`)
+    discord: RefCell<discord::Discord>,
     /// the session's online leaderboards (lent to song select), their downloads' results
     leaderboards: RefCell<osm_render::leaderboard::Session>, lb_chan: (std::sync::mpsc::Sender<LbGot>, std::sync::mpsc::Receiver<LbGot>),
     /// maps (MD5, mode) whose leaderboard a score submission emptied since song select last looked
@@ -503,6 +506,7 @@ impl Ctx<'_> {
         if pick == Some("dl-redownload") { self.dialog_pick.set(None); if let Some((m, nv)) = self.redownload.borrow_mut().take() { self.start_row_download(win, m, nv, true) } }
         self.poll_downloads(win);
         self.poll_online(win, mode);
+        self.poll_discord(mode);
         // hovers go through the UI sound throttle, the confirm click does not
         for n in dsounds { if n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
         drop(dlg);
@@ -902,7 +906,7 @@ impl Ctx<'_> {
     /// Per frame: the connection's events (status box, notifications, the signed-in user), a sign-in typed in the options, input
     /// activity (idle time / AFK) and the user's status for the server.
     fn poll_online(&self, win: &Window, mode: volume::Mode) {
-        use osm_render::bancho::{self, action, Status};
+        use osm_render::bancho;
         let (now, h) = (self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
         let typed = self.opts.borrow_mut().take_login();
         if typed.is_some() { self.sign_in(typed, h) }
@@ -995,21 +999,46 @@ impl Ctx<'_> {
                 _ => {}
             }
         }
-        // what the user is doing (stable's `UpdateStatus`): the play's map while playing or watching, osu!direct, else idle
-        let mods = self.mods.get() as u32;
-        let st = match (mode, self.now_playing.borrow().as_ref()) {
-            (volume::Mode::Play, Some((title, md5, id, gm, watching))) => Status {
-                action: if watching.is_some() { action::WATCHING } else { action::PLAYING },
-                text: watching.as_ref().map_or(title.clone(), |p| format!("{p} play {title}")), checksum: md5.clone(), mods, mode: *gm, beatmap_id: *id },
-            _ if self.in_direct.get() => Status { action: action::OSU_DIRECT, mods, mode: last_play_mode(self) as u8, ..Status::default() },
-            _ => Status { action: action::IDLE, mods, mode: last_play_mode(self) as u8, ..Status::default() },
-        };
+        let st = self.status_now(mode);
         // song select sends every change (a new mode, the mods); elsewhere the server hears only when the action changes
         let select = mode == volume::Mode::Select;
         if ui.sent.as_ref().is_none_or(|(s, m)| *s != st || *m != select) {
             ui.net.send(online::Cmd::Status { status: st.clone(), force: select });
             ui.sent = Some((st, select));
         }
+    }
+
+    /// What the user is doing (stable's `UpdateStatus`): the play's map while playing or watching, osu!direct, else idle.
+    fn status_now(&self, mode: volume::Mode) -> osm_render::bancho::Status {
+        use osm_render::bancho::{action, Status};
+        let mods = self.mods.get() as u32;
+        match (mode, self.now_playing.borrow().as_ref()) {
+            (volume::Mode::Play, Some((title, md5, id, gm, watching))) => Status {
+                action: if watching.is_some() { action::WATCHING } else { action::PLAYING },
+                text: watching.as_ref().map_or(title.clone(), |p| format!("{p} play {title}")), checksum: md5.clone(), mods, mode: *gm, beatmap_id: *id },
+            _ if self.in_direct.get() => Status { action: action::OSU_DIRECT, mods, mode: last_play_mode(self) as u8, ..Status::default() },
+            _ => Status { action: action::IDLE, mods, mode: last_play_mode(self) as u8, ..Status::default() },
+        }
+    }
+
+    /// Per frame: Discord Rich Presence (cfg DiscordRichPresence) shows the user's status, AFK as bancho has it (signed in, 150 s
+    /// without input).
+    fn poll_discord(&self, mode: volume::Mode) {
+        use osm_render::bancho;
+        let (on, cfg_name) = { let o = self.opts.borrow(); (o.cfg.bool("DiscordRichPresence", true), o.cfg.str("Username").unwrap_or("").to_string()) };
+        let mut d = self.discord.borrow_mut();
+        d.set_enabled(on);
+        if !on { return }
+        let mut st = self.status_now(mode);
+        let ui = self.online.borrow();
+        if ui.connected && ui.net.idle_ms() > 150000.0 { st.action = bancho::action::AFK }
+        let title = self.now_playing.borrow().as_ref().map_or(String::new(), |n| n.0.clone());
+        let me = bancho::ME.read().unwrap();
+        let me = me.as_ref().filter(|_| ui.connected);
+        // offline: the cfg name, "Guest" without one (stable's user panel)
+        let name = me.map_or(if cfg_name.is_empty() { "Guest" } else { &cfg_name }, |m| m.name.as_str());
+        let rank = me.and_then(|m| m.stats.as_ref()).map_or(0, |s| s.rank);
+        d.update(discord::activity(&st, &title, &discord::Player { name, rank, id: me.map(|m| m.id) }));
     }
 
     /// stable's replay export: the file in Replays/ and a notification (a click opens its folder), or the failure notice.
@@ -1942,7 +1971,7 @@ fn game_main() {
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), threaded: std::cell::Cell::new(cfg_threaded), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
-        full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
+        full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), discord: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
         chat: RefCell::new(chat), chat_play: Default::default(), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), watch_online: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(), preview_held: Default::default(),

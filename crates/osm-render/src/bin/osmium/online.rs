@@ -99,6 +99,8 @@ impl Online {
     pub fn poll(&self) -> Vec<Event> { self.rx.as_ref().map_or(vec![], |r| r.try_iter().collect()) }
     /// Mouse or keyboard input this frame (stable's `BanchoClient.Activity`: idle time stretches the poll interval, 150 s = AFK).
     pub fn activity(&self) { self.activity.store(self.t0.elapsed().as_millis() as u64, Relaxed) }
+    /// Milliseconds since the last input (`activity`).
+    pub fn idle_ms(&self) -> f64 { self.t0.elapsed().as_millis() as f64 - self.activity.load(Relaxed) as f64 }
     /// The chat's visibility (stable polls at most every 1.5 s, longer when idle, while it is open).
     pub fn set_chat_open(&self, open: bool) { self.chat_open.store(open, Relaxed) }
     /// Sign out on the way out (stable's `BanchoClient.Exit`), waiting up to 2 s for it.
