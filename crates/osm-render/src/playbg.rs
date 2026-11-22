@@ -102,7 +102,10 @@ impl PlayBg {
         // Cinema (watched as a replay) keeps drawing everything
         let spinner = spinner.filter(|_| !self.cinema);
         let covered = spinner == Some(1.0);
-        if let Some(a) = spinner.filter(|&a| a < 1.0 && w * 3.0 > h * 4.0) { self.dark = self.dark.max((self.level + a * (100.0 - self.level)) / 100.0) }
+        let spin_dark = spinner.filter(|&a| a < 1.0 && w * 3.0 > h * 4.0).map(|a| (self.level + a * (100.0 - self.level)) / 100.0);
+        if let Some(s) = spin_dark { self.dark = self.dark.max(s) }
+        // the title layer copies the storyboard manager's darkness (dim + spinner cover), not the background's: the video doesn't darken it
+        let title_dark = spin_dark.map_or(sb_dark, |s| sb_dark.max(s));
         // the combo-burst layer comes out of the playfield's list to go between the storyboard layers
         let bursts: Vec<Cmd> = cv.cmds.drain(cv.bursts.clone()).collect();
         let shift = |i: &mut usize, r: &std::ops::Range<usize>| if *i >= r.end { *i -= r.len() } else if *i > r.start { *i = r.start };
@@ -143,7 +146,7 @@ impl PlayBg {
         under.extend(bursts);
         if let Some(b) = self.sb.as_mut().filter(|_| !front) { under.extend(b.layer(1, t, w, h, sb_dark)) }
         if covered { under.clear() }
-        if let Some(title) = self.title.as_ref().filter(|_| self.dark < 0.99) { under.extend(title.cmds(t, w, h, self.dark)) }
+        if let Some(title) = self.title.as_ref().filter(|_| title_dark < 0.99) { under.extend(title.cmds(t, w, h, title_dark)) }
         for c in [cv.cursor.as_mut(), cv.hud.as_mut()].into_iter().flatten() { *c += under.len() }
         cv.under = under.len();
         cv.cmds.splice(0..0, under);
