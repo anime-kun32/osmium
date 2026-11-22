@@ -111,9 +111,8 @@ fn bezier(pts: &[V], version: i32) -> Vec<(V, V)> {
     out
 }
 
-fn perfect(pts: &[V]) -> Option<Vec<(V, V)>> {
-    let (a, b, c) = (pts[0], pts[1], pts[2]);
-    if (b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1) == 0.0 { return None; } // collinear
+/// Circle through three points: centre, radius, start and end angle (end may be below start: clockwise).
+fn circle_through(a: V, b: V, c: V) -> (V, f32, f64, f64) {
     let d = 2.0 * (a.0 * (b.1 - c.1) + b.0 * (c.1 - a.1) + c.0 * (a.1 - b.1));
     let (a2, b2, c2) = (a.len2(), b.len2(), c.len2());
     let centre = V(
@@ -129,6 +128,13 @@ fn perfect(pts: &[V]) -> Option<Vec<(V, V)>> {
     while mid < start { mid += tau; }
     while end < start { end += tau; }
     if mid > end { end -= tau; }
+    (centre, r, start, end)
+}
+
+fn perfect(pts: &[V]) -> Option<Vec<(V, V)>> {
+    let (a, b, c) = (pts[0], pts[1], pts[2]);
+    if (b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1) == 0.0 { return None; } // collinear
+    let (centre, r, start, end) = circle_through(a, b, c);
     let at = |t: f64| V((t.cos() * r as f64) as f32, (t.sin() * r as f64) as f32) + centre;
     let n = (((end - start) * r as f64).abs() * 0.125) as i32;
     let mut out = vec![];
@@ -141,6 +147,22 @@ fn perfect(pts: &[V]) -> Option<Vec<(V, V)>> {
     }
     out.push((prev, c));
     Some(out)
+}
+
+/// The raw curve pieces, for `examples/xcheck.rs` (checks them bit for bit against stable's).
+#[doc(hidden)]
+pub mod raw {
+    use super::V;
+    type P = (f32, f32);
+    fn vs(p: &[P]) -> Vec<V> { p.iter().map(|&(x, y)| V(x, y)).collect() }
+    fn ps(v: Vec<V>) -> Vec<P> { v.into_iter().map(|v| (v.0, v.1)).collect() }
+    pub fn bezier_adaptive(p: &[P]) -> Vec<P> { ps(super::bezier_adaptive(&vs(p))) }
+    pub fn bezier_fixed(p: &[P]) -> Vec<P> { ps(super::bezier_fixed(&vs(p))) }
+    pub fn catmull_rom(p: [P; 4], t: f32) -> P { let v = vs(&p); let r = super::catmull_rom(v[0], v[1], v[2], v[3], t); (r.0, r.1) }
+    pub fn circle_through(a: P, b: P, c: P) -> (P, f32, f64, f64) {
+        let (o, r, s, e) = super::circle_through(V(a.0, a.1), V(b.0, b.1), V(c.0, c.1));
+        ((o.0, o.1), r, s, e)
+    }
 }
 
 /// Build the slider polyline. `head` is the slider start; `points` the curve points after the
