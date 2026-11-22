@@ -624,7 +624,7 @@ impl Ctx<'_> {
         let playing = mode == volume::Mode::Play;
         let quiet = playing && self.playing.get() && !o.cfg.bool("PopupDuringGameplay", true);
         let blocked = quiet || self.no_input.get() || !self.exit_at.get().is_nan();
-        let (act, on_note) = self.notes.borrow_mut().update(now, mouse, !dialog && buttons & 3 != 0, win.get_size(), blocked, quiet, playing);
+        let (act, on_note) = self.notes.borrow_mut().update(now, mouse, !dialog && buttons & 3 != 0, win.get_size(), blocked, quiet, self.playing.get());
         // Music / master back to their defaults if 0
         if let Some(u) = act.as_deref().and_then(|a| a.strip_prefix("url:")) { open_url(u) }
         // shortcut: opens the file's folder (stable on Windows also selects the file in Explorer)
