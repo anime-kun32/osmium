@@ -125,6 +125,7 @@ impl Judge {
     pub fn objects(&self) -> &[CatchObject] { &self.objs }
     pub fn preempt(&self) -> i32 { self.preempt }
     pub fn catcher(&self) -> Catcher { self.catcher }
+    pub fn catches(&self) -> &[Catch] { &self.catches }
     pub fn v2_portion(&self) -> Option<f64> { self.v2.as_ref().map(|v| v.portion) }
     /// Objects before `t` count as judged without a result (Auto started later).
     pub fn skip_before(&mut self, t: i32) { for (s, o) in self.st.iter_mut().zip(&self.objs) { if o.start < t { s.is_hit = true } } }
@@ -393,17 +394,9 @@ pub fn accuracy(e: &Event) -> f64 {
     if total == 0 { 1.0 } else { ((e.n50 + e.n100 + e.n300) as f32 / total as f32) as f64 }
 }
 
-pub const XH: u8 = 0;
-pub const SH: u8 = 1;
-pub const X: u8 = 2;
-pub const S: u8 = 3;
-pub const A: u8 = 4;
-pub const B: u8 = 5;
-pub const C: u8 = 6;
-pub const D: u8 = 7;
-
 /// The grade of a passed play (stable's catch rule: SS at 100 %, S above 98 %, A 94 %, B 90 %, C 85 %; Hidden / Flashlight silver).
-pub fn grade(e: &Event, mods: i32) -> u8 {
+pub fn grade(e: &Event, mods: i32) -> score::Grade {
+    use score::Grade::*;
     let acc = accuracy(e) as f32;
     let silver = mods & (8 | 0x400) != 0;
     if acc == 1.0 { if silver { XH } else { X } } else if acc as f64 > 0.98 { if silver { SH } else { S } } else if acc as f64 > 0.94 { A } else if acc as f64 > 0.9 { B } else if acc as f64 > 0.85 { C } else { D }
@@ -519,6 +512,7 @@ mod tests {
     #[test]
     fn grades() {
         let e = |n300, miss| Event { t: 0, obj: 0, part: Part::Catch, code: 0, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300, n100: 0, n50: 0, miss, geki: 0, katu: 0, update: 0 };
+        use score::Grade::*;
         assert_eq!((grade(&e(10, 0), 0), grade(&e(10, 0), 8), grade(&e(99, 1), 0), grade(&e(95, 5), 0), grade(&e(80, 20), 0)), (X, XH, S, A, D));
     }
 }

@@ -81,6 +81,9 @@ impl Recorder {
         important
     }
 
+    /// A frame the ruleset found important outside `update`'s rules (catch: the move keys changed); not after the fail.
+    pub fn force(&mut self, t: i32, (x, y): (f32, f32), buttons: i32) { if !self.state.2 { self.frames.push(Frame { time: t, x, y, buttons }) } }
+
     /// The failing frame (osu!): no buttons, 5 ms on.
     pub fn fail(&mut self, t: i32, (x, y): (f32, f32)) { self.frames.push(Frame { time: t + 5, x, y, buttons: 0 }) }
 

@@ -1941,7 +1941,7 @@ impl SongSelect {
             self.calc_text = (n > 0).then(|| format!("Difficulty calculation in progress ({n} beatmaps remaining)"));
         }
         // shortcut: osu! and mania ratings only, the taiko / catch calculators aren't ported
-        let needs = |d: &Diff| (d.app_mode == 0 || d.app_mode == 3) && d.stars.is_none_or(|s| s < 0.0);
+        let needs = |d: &Diff| matches!(d.app_mode, 0 | 2 | 3) && d.stars.is_none_or(|s| s < 0.0);
         let selected: Vec<(PathBuf, i32)> = self.sets.get(self.sel.0).into_iter().flatten().filter(|d| needs(d)).map(|d| (d.path.clone(), d.app_mode)).collect();
         for (p, m) in selected { self.schedule(p, crate::starcalc::HIGH, h, m) }
         let total: usize = self.all.iter().map(Vec::len).sum();

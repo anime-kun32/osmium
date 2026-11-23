@@ -136,7 +136,11 @@ const SLOTS: [(u8, u8, &[i32]); 13] = [(0, 0, &[EZ]), (0, 1, &[NF]), (0, 2, &[HT
 const SLOTS_MANIA: [(u8, u8, &[i32]); 14] = [(0, 0, &[EZ]), (0, 1, &[NF]), (0, 2, &[HT]), (1, 0, &[HR]), (1, 1, &[SD, PF]), (1, 2, &[DT, NC]), (1, 3, &[FI, HD]),
     (1, 4, &[FL]), (2, 0, &KEYS), (2, 1, &[COOP]), (2, 2, &[MIRROR]), (2, 3, &[RANDOM]), (2, 4, &[AUTO, CINEMA]), (2, 5, &[SCORE_V2])];
 
-fn slots_for(mode: i32) -> &'static [(u8, u8, &'static [i32])] { if mode == 3 { &SLOTS_MANIA } else { &SLOTS } }
+/// Slots in osu!taiko and osu!catch (no Autopilot / Spun Out).
+const SLOTS_FRUITS: [(u8, u8, &[i32]); 11] = [(0, 0, &[EZ]), (0, 1, &[NF]), (0, 2, &[HT]), (1, 0, &[HR]), (1, 1, &[SD, PF]), (1, 2, &[DT, NC]), (1, 3, &[HD]),
+    (1, 4, &[FL]), (2, 0, &[RX]), (2, 1, &[AUTO, CINEMA]), (2, 2, &[SCORE_V2])];
+
+fn slots_for(mode: i32) -> &'static [(u8, u8, &'static [i32])] { match mode { 3 => &SLOTS_MANIA, 1 | 2 => &SLOTS_FRUITS, _ => &SLOTS } }
 
 /// A transform from the value at its start (stable rebases them on the current value).
 #[derive(Clone, Copy)]
@@ -275,6 +279,8 @@ impl ModSelect {
 
     /// The multiplier shown for the dialog's mode: mania's ignores the score-increase mods and weighs the key count against the map's.
     fn mode_multiplier(&self, mods: i32) -> f64 {
+        // catch: its own table (Hard Rock 1.12, Double Time 1.06; ScoreV2 counts neither, nor Hidden)
+        if self.mode == 2 { return if mods & SCORE_V2 != 0 { osm_beatmap::catch::judge::mod_multiplier_v2(mods) } else { osm_beatmap::catch::judge::mod_multiplier(mods) } }
         if self.mode != 3 { return Self::multiplier(mods) }
         let (native, own) = self.mania_map.unwrap_or((true, 4));
         let m = mods & !osm_beatmap::mania::mods::SCORE_INCREASE;

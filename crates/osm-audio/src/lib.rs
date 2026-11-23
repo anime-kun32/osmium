@@ -302,6 +302,43 @@ pub fn mania_hits(bm: &Beatmap, bank: &Bank, note: &osm_beatmap::mania::Note, he
     mix.hits
 }
 
+/// An osu!catch result's sounds (stable's catch objects): a caught fruit its hit sound (the timing point 5 ms after it, the object's own
+/// sets and, for a plain circle's fruit, its custom set, volume and sample file), a droplet the set's slider tick, a tiny droplet the plain
+/// `slidertick` at full volume, a banana `metronomelow` pitched up with its count in the shower; a banana ending a combo also plays its
+/// hit sound. Panned by the object's x; `rate`: `samples_rate`.
+pub fn catch_hits(bm: &Beatmap, bank: &Bank, o: &osm_beatmap::catch::CatchObject, caught: bool, throw: bool, rate: f32) -> Vec<Hit> {
+    use osm_beatmap::catch::CatchKind;
+    let mut mix = Mix::default();
+    let pan = pan_of(o.x);
+    let h = &bm.hit_objects[o.source];
+    let fruit_sound = |mix: &mut Mix| {
+        let tp = tp_at(bm, o.start as f64 + 5.0);
+        let set = if o.sound.set == 0 { tp.map_or(0, |p| p.sample_set) } else { o.sound.set };
+        let own = |v: i32| if o.own_sample { v } else { 0 };
+        let custom = if own(h.sample.custom_index) == 0 { tp.map_or(0, |p| p.sample_index) } else { h.sample.custom_index };
+        let vol = if own(h.sample.volume) != 0 { h.sample.volume } else { tp.map_or(100, |p| p.volume) };
+        if o.own_sample && !h.sample.filename.is_empty() {
+            if let Some(s) = bank.object_file(&h.sample.filename) { return mix.hits.push(Hit { rate: 1.0, t: 0.0, s, vol: vol as f32 / 100.0, pan }) }
+        }
+        play(bank, mix, desc(o.sound.hitsound, set, custom, vol, if set == 0 { 0 } else { o.sound.addition }), 0.0, pan, true);
+    };
+    if caught {
+        match o.kind {
+            CatchKind::Fruit => fruit_sound(&mut mix),
+            CatchKind::Droplet => {
+                let tp = tp_at(bm, o.start as f64 + 2.0);
+                let set = if o.sound.set == 0 { tp.map_or(1, |p| p.sample_set) } else { o.sound.set };
+                if let Some(s) = bank.find(set, "slidertick", tp.map_or(0, |p| p.sample_index)) { mix.hits.push(Hit { rate: 1.0, t: 0.0, s, vol: tp.map_or(100, |p| p.volume) as f32 / 100.0, pan }) }
+            }
+            CatchKind::TinyDroplet => if let Some(s) = bank.map_named("slidertick") { mix.hits.push(Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }) },
+            CatchKind::Banana => if let Some(s) = bank.named("metronomelow") { mix.hits.push(Hit { rate: 0.77 + o.banana_index as f32 * 0.006, t: 0.0, s, vol: 1.0, pan: 0.0 }) },
+        }
+    }
+    if throw && o.kind == CatchKind::Banana { fruit_sound(&mut mix) }
+    for x in &mut mix.hits { if x.rate == 1.0 { x.rate = rate } }
+    mix.hits
+}
+
 /// A held osu!mania long note's slider loop (a converted slider's or spinner's): `sliderwhistle` with a whistle, else `sliderslide`, in the
 /// note's slide sample sets (format 14+, else the timing point's), at the timing point's volume.
 pub fn mania_slide(bm: &Beatmap, bank: &Bank, note: &osm_beatmap::mania::Note, from: i32) -> Option<LoopSpec> {

@@ -18,7 +18,7 @@ mod view;
 use osm_render::window::{Display, KeyCode as Key, MouseButton, Window};
 use osm_assets::{Resources, SkinLookup};
 use osm_beatmap::judge::{Input, Opts, Session};
-use osm_render::bindings::{TOGGLE_SCOREBOARD, MANIA_FASTER, MANIA_SLOWER, BOSS_KEY, DISABLE_MOUSE, FRAME_LIMITER, SCREENSHOT, OSM_LEFT, OSM_RIGHT, OSM_SMOKE, PAUSE, QUICK_RETRY, SKIP, VOLUME_DOWN, VOLUME_UP};
+use osm_render::bindings::{FRUITS_DASH, FRUITS_LEFT, FRUITS_RIGHT, TOGGLE_SCOREBOARD, MANIA_FASTER, MANIA_SLOWER, BOSS_KEY, DISABLE_MOUSE, FRAME_LIMITER, SCREENSHOT, OSM_LEFT, OSM_RIGHT, OSM_SMOKE, PAUSE, QUICK_RETRY, SKIP, VOLUME_DOWN, VOLUME_UP};
 use osm_render::{menu, notification::{self, Notifications}, options::{self, Options}, volume::{self, Volume}, Scene};
 use std::{cell::RefCell, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
 
@@ -3501,8 +3501,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
                 ctx.mods.set(m);
             }
             // no fade: the player starts at once over the song select's outro (`ChangeMode(Play, false, 1000)`)
-            // osu! and mania are ported: taiko / catch maps, and osu! maps converted to those modes, can't be played yet
-            Action::Play if sel.selected().is_some_and(|d| d.app_mode == 1 || d.app_mode == 2) => ctx.not_implemented(h as f32),
+            // osu!, catch and mania are ported: taiko maps, and osu! maps converted to taiko, can't be played yet
+            Action::Play if sel.selected().is_some_and(|d| d.app_mode == 1) => ctx.not_implemented(h as f32),
             Action::Play => if let Some(p) = sel.selected().map(|d| d.path.clone()) { sel.start_play(now); break Some(p) }
             Action::Back => { leaving = Some(None); ctx.fade_out(false) }
             Action::Score(k) if leaving.is_none() => { score_view = Some(k); leaving = Some(None); ctx.fade_out(false) }
@@ -4037,12 +4037,15 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // the play's mode: a map's own mode, an osu! map plays in the one song select left (converted for mania)
     let map_mode = bm.general.get("Mode").and_then(|m| m.trim().parse::<i32>().ok()).unwrap_or(0);
     let mania = if map_mode == 0 { last_play_mode(ctx) == 3 } else { map_mode == 3 };
+    let catch = if map_mode == 0 { last_play_mode(ctx) == 2 } else { map_mode == 2 };
+    // the mode the play counts in (scores, leaderboards, the status line)
+    let mode_n = if mania { 3 } else if catch { 2 } else { map_mode.clamp(0, 3) };
     // osu! / catch maps of 7000+ objects always play with ScoreV2 (added to the selected mods, where it stays)
     if !mania && bm.hit_objects.len() >= 7000 { ctx.mods.set(ctx.mods.get() | osm_render::modselect::SCORE_V2) }
     let mods = ctx.mods.get();
     // AutomaticCursorSizing (osu! plays): 1 − 0.7 · (CS after Easy / Hard Rock − 4) / 5
     let cs = osm_beatmap::difficulty::adjust(bm.difficulty.get("CircleSize").copied().unwrap_or(5.0), 1.3, mods);
-    ctx.cursor_auto.set(if ctx.opts.borrow().cfg.bool("AutomaticCursorSizing", false) && !mania { 1.0 - 0.7 * (cs - 4.0) as f32 / 5.0 } else { 1.0 });
+    ctx.cursor_auto.set(if ctx.opts.borrow().cfg.bool("AutomaticCursorSizing", false) && !mania && !catch { 1.0 - 0.7 * (cs - 4.0) as f32 / 5.0 } else { 1.0 });
     // mania: the skin's stage for the key count, the scroll speed (relative to the map's main BPM unless ManiaSpeedBPMScale), the seed
     // (the game clock, except for Auto and replays, which keep the last one)
     let stage_cfg = mania.then(|| osm_render::mania::StageConfig::new(&ctx.sprites().ini, osm_beatmap::mania::keys(&bm, mods)));
@@ -4089,9 +4092,13 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut bank = osm_audio::Bank::new(map_path.parent().filter(|_| !vs.hitsounds_off), ctx.sample_dir.borrow().as_deref(), ctx.builtin);
     bank.preload_map(&bm);
 
-    let mut session = Session::new(&bm, mods, Opts { window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, start: start_at, ..Opts::default() });
-    // stable's mania converter throws on some maps (a slider without repeats): the map can't load
-    if let Some(e) = session.mania_load_error() {
+    // catch: the play's combo colours (the beatmap's with beatmap skins on, else the skin's), which the banana conversion counts
+    let catch_colours: Vec<(u8, u8, u8)> = if !vs.skin_off && bm.has_colours { (1..=8).filter_map(|i| bm.colours.get(&format!("Combo{i}")).copied()).collect() }
+        else { Some(ctx.sprites().ini.combo_colours()).filter(|c| !c.is_empty()).unwrap_or_else(|| vec![(255, 192, 0), (0, 202, 0), (18, 124, 255), (242, 24, 57)]) };
+    let catch_opts = catch.then(|| osm_beatmap::judge::CatchOpts { combo_colours: catch_colours.len() });
+    let mut session = Session::new(&bm, mods, Opts { window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, catch: catch_opts, start: start_at, ..Opts::default() });
+    // stable's mania converter throws on some maps (a slider without repeats), its catch converter on sliders over a minute: the map can't load
+    if let Some(e) = session.mania_load_error().or(session.catch_load_error()) {
         eprintln!("map not loaded: {e}");
         let (now, h) = (ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
         ctx.notes.borrow_mut().show_default(&ctx.opts.borrow().l("Player_CantLoadBeatmap"), now, h);
@@ -4156,6 +4163,13 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         scene.set_mania(Some(m));
         keys
     } else { vec![] };
+    let catcher_width = osm_beatmap::catch::catcher_width(&bm, mods, h as u32);
+    // catch: the playfield (its sprites: the map's folder counts unless beatmap skins are off)
+    if catch {
+        let skin = SkinLookup { beatmap_dir: (!vs.skin_off).then(|| folder.clone()), ..ctx.skin() };
+        let cs = osm_beatmap::difficulty::cs_scale(bm.difficulty.get("CircleSize").copied().unwrap_or(5.0), mods);
+        scene.set_catch(Some(osm_render::catch::CatchScene::new(session.catch_objects(), osm_render::catch::CatchSprites::load(&skin, &ctx.sprites().ini), &catch_colours, cs, mods, catcher_width)));
+    }
 
     // render thread: always draws the latest snapshot it was handed
     // (results, song time, fail-animation ticks, bloom renderer on, layer alphas, game clock + wall ms)
@@ -4279,6 +4293,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // the draw list is recorded here; the main thread (which owns the GL context) only submits it
             let mut cv = scene.draw_skinned_failing(t, w, h, &sprites, fail);
             if std::mem::take(&mut upload) { cv.upload = bg.sb.iter().flat_map(|b| b.images()).cloned().collect() }
+            bg.tint = scene.catch().map_or(1.0, |c| c.bg_tint(scene.clock.as_ref().map_or(0.0, |c| c.1)));
             let bursts: Vec<i32> = scene.combo_bursts().iter().map(|b| b.0).collect();
             bg.draw(&mut cv, t, t0.elapsed().as_secs_f64() * 1000.0, &bursts, scene.spinner_cover(t, &sprites, fail));
             // Player flash (below the low-HP and spinner cases): 1 at a combo burst (dim level < 100) or a kiai start (the fountain, any
@@ -4344,7 +4359,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let title = osm_render::replay_overlay::display_title(m("Artist"), m("Title"), m("Version"), &map_path.file_name().unwrap_or_default().to_string_lossy());
         let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
         let watching = (replaying || generated).then(|| replay_player.clone());
-        *ctx.now_playing.borrow_mut() = Some((title, md5, m("BeatmapID").trim().parse().unwrap_or(0), if mania { 3 } else { map_mode.clamp(0, 3) as u8 }, watching));
+        *ctx.now_playing.borrow_mut() = Some((title, md5, m("BeatmapID").trim().parse().unwrap_or(0), mode_n as u8, watching));
     }
     // replay mode's marquee (the replay's player; Auto's is "osu!") and the unranked mods' sprite
     let mut replay_overlay = {
@@ -4370,7 +4385,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         std::thread::spawn(move || { if let Some(r) = reply(post_form(&url, &all)) { let _ = tx.send(r); } });
     };
     let map_ids = { let m = |k: &str| bm.metadata.get(k).map_or(0, |s| s.trim().parse::<i32>().unwrap_or(0)); (m("BeatmapID"), m("BeatmapSetID")) };
-    let play_mode = if mania { 3 } else { map_mode.clamp(0, 3) };
+    let play_mode = mode_n;
     if replay_overlay.fetch_at_start() {
         comment_request(vec![("b", map_ids.0.to_string()), ("s", map_ids.1.to_string()), ("r", watch_online.0.to_string()), ("m", play_mode.to_string()), ("a", "get".into())],
             |body| body.map(CommentReply::Fetched));
@@ -4391,7 +4406,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let status = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(0, |d| d.status);
         // the live row: the watched score's player ("osu!" for Auto), else the sign-in name
         let player = if replaying || generated { replay_player.clone() } else { o.cfg.str("Username").filter(|u| !u.trim().is_empty()).unwrap_or("Guest").to_string() };
-        let board = (status >= 4 && rank_type != "Local").then(|| ctx.leaderboards.borrow().boards.get(&(md5.clone(), if mania { 3 } else { 0 })).cloned()).flatten();
+        let board = (status >= 4 && rank_type != "Local").then(|| ctx.leaderboards.borrow().boards.get(&(md5.clone(), mode_n as u8)).cloned()).flatten();
         let saved: Vec<Saved> = match board.filter(|b| !b.scores.is_empty()) {
             Some(b) => {
                 let row = |e: &osm_render::leaderboard::Entry| Saved { name: e.score.player.clone(), score: e.score.score, max_combo: e.score.max_combo as i32, rank: e.rank, ..Default::default() };
@@ -4415,7 +4430,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             }
             // local: the song select list's positions as ranks
             None => std::fs::read(ctx.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok())
-                .and_then(|(_, maps)| maps.into_iter().find(|m| m.0 == md5)).map(|(_, sc)| sc.into_iter().filter(|s| s.mode == if mania { 3 } else { 0 }).enumerate()
+                .and_then(|(_, maps)| maps.into_iter().find(|m| m.0 == md5)).map(|(_, sc)| sc.into_iter().filter(|s| s.mode as i32 == mode_n).enumerate()
                 .map(|(i, s)| Saved { name: s.player, score: s.score, max_combo: s.max_combo as i32, rank: i as i32 + 1, ..Default::default() }).collect()).unwrap_or_default(),
         };
         // rank texts follow the ranking setting itself (an unranked map's local board under Top included)
@@ -4423,7 +4438,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let visible = replaying || generated || o.cfg.bool("ScoreboardVisible", true);
         let hint = visible.then(|| o.l("Player_ToggleScoreboard").replace("{0}", o.binds.key(TOGGLE_SCOREBOARD)));
         let skin = SkinLookup { beatmap_dir: (!vs.skin_off).then(|| folder.clone()), ..ctx.skin() };
-        osm_render::scoreboard::Scoreboard::new(&skin, ctx.builtin, &player, saved, ranks, if mania { (0.0, 135.0) } else { (0.0, 205.0) }, visible, hint, now, h)
+        osm_render::scoreboard::Scoreboard::new(&skin, ctx.builtin, &player, saved, ranks, if mania { (0.0, 135.0) } else if catch { (0.0, 100.0) } else { (0.0, 205.0) }, visible, hint, now, h)
     };
     let mut board = None;
     // the play's max combo so far and how many events it has looked at
@@ -4440,7 +4455,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let rank = o.cfg.str("RankType").unwrap_or("Top").to_string();
         let d = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map(|d| (d.status, d.ids[1]));
         if d.is_some_and(|d| d.0 >= 4) && rank != "Local" {
-            let map = (std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default(), if mania { 3 } else { 0 });
+            let map = (std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default(), mode_n as u8);
             let mut lb = ctx.leaderboards.borrow_mut();
             if lb.boards.get(&map).is_some_and(|b| !b.scores.is_empty()) { true } else {
                 if o.has_login() && !lb.retrieving(&map) {
@@ -4461,7 +4476,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let mut lines = vec![];
         if retries > 0 && retries % 10 == 0 {
             let title = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(String::new(), |d| d.display_title_full(false));
-            lines.push(o.l("Userlog_RetryCount").replace("{0}", &retries.to_string()).replace("{1}", &title).replace("{2}", if mania { "osu!mania" } else { "osu!" }));
+            lines.push(o.l("Userlog_RetryCount").replace("{0}", &retries.to_string()).replace("{1}", &title).replace("{2}", if mania { "osu!mania" } else if catch { "osu!catch" } else { "osu!" }));
         }
         if plays > 0 && plays % 50 == 0 { lines.push(o.l("Userlog_PlayCount").replace("{0}", &plays.to_string())) }
         for l in lines { ctx.chat.borrow_mut().user_log(&l, &mut o.cfg, now) }
@@ -4471,8 +4486,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // leaderboard replies to check again (until one gives it a status)
     let status = ctx.status_warning(map_path, now0, h as f32, !instant);
     let mut status_listen = matches!(status, 0 | 2);
-    // osmium extra (not in stable): osu!mania's port is new, so its maps open with a warning like the Loved one (after it, when shown)
-    let mut alpha_notice = (mania && !instant).then_some(if !instant && matches!(status, 6 | 7) { now0 + 5150.0 } else { now0 });
+    // osmium extra (not in stable): the osu!mania and osu!catch ports are new, so their plays open with a warning like the Loved one (after it, when shown)
+    let mut alpha_notice = ((mania || catch) && !instant).then_some(if !instant && matches!(status, 6 | 7) { now0 + 5150.0 } else { now0 });
     // then the DisableMouseButtons reminder and the volume warning, still before the audio loads
     ctx.play_warnings(win);
     let mut epilepsy = (bm.general.get("EpilepsyWarning").is_some_and(|v| v.starts_with('1')) && !instant)
@@ -4555,7 +4570,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     sched.cinema = cinema;
     sched.sample_rate = osm_audio::samples_rate(&bm, mods);
     // OSM_PLAY_AUTO=1: perfect-play inputs instead of the mouse (smoke test / demo); a replay's recorded inputs likewise
-    let auto = replay.filter(|r| !r.is_empty()).or_else(|| generated.then(|| if mania { osm_beatmap::mania::judge::auto_inputs(session.mania_notes(), start_at) } else { osm_beatmap::judge::auto_inputs(&bm, mods, start_at) }));
+    let auto = replay.filter(|r| !r.is_empty()).or_else(|| generated.then(|| if mania { osm_beatmap::mania::judge::auto_inputs(session.mania_notes(), start_at) }
+        else if catch { osm_beatmap::catch::judge::auto_inputs(session.catch_objects(), mods, catcher_width, start_at) } else { osm_beatmap::judge::auto_inputs(&bm, mods, start_at) }));
     // played back frame by frame like stable's replay playback (the judge takes each frame at its time)
     if let Some(au) = &auto { session.replay = true; session.generated = generated; for &f in au { session.push(f) } }
     let (mut last_in, mut last_loops) = ((f32::NAN, f32::NAN, 0, i32::MIN), Instant::now());
@@ -4577,9 +4593,12 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         ctx.bank.preload(&names.iter().map(String::as_str).collect::<Vec<_>>());
         if from + 8 >= custom_burst.0.len() && names.iter().any(|n| ctx.bank.named(n).is_none()) { break }
     }
-    let mut spinner_spans = osm_beatmap::judge::spinner_spans(&bm);
+    // (catch has no spinner objects: its spinners are banana showers)
+    let mut spinner_spans = if catch { vec![] } else { osm_beatmap::judge::spinner_spans(&bm) };
     // mania sounds played so far
     let mut mania_sounds = 0usize;
+    // catch results whose sounds were played
+    let mut catch_sounds = 0usize;
     // section pass / fail sound: next break to judge, (song time due, pass) of the pending one
     let mut section: (usize, Option<(i32, bool)>) = (0, None);
     // countdown sounds still to play (time, sample, fallback), played within 400 ms of their time like stable's sample events
@@ -4611,6 +4630,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut outro = ctx.outro.borrow_mut().take();
     // mania's game cursor: (hidden, since (wall ms), alpha then)
     let mut mania_cursor = (false, ctx.t0.elapsed().as_secs_f64() * 1000.0, 1.0f32);
+    // catch: wall ms of the last judged update (the catcher moves by real time), the move / dash keys last recorded
+    let (mut catch_last, mut catch_important): (Option<f64>, i32) = (None, 0);
     // idle cursor: ms still, last mouse position, last update (wall ms)
     let mut idle = (0.0, (f32::NAN, f32::NAN), ctx.t0.elapsed().as_secs_f64() * 1000.0);
     // Esc pauses (leaves once failed / finished / auto, or with the quit hook); the play ends once the screen is black
@@ -4788,7 +4809,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         was_break = break_mode;
         // the game cursor (window px; the replay's while watching / Auto) and the replay frame's keys (None: live input)
         // (mania's frames hold column keys, not positions: its cursor is the mouse)
-        let (cursor, replay_keys) = match auto.as_deref().filter(|a| !a.is_empty() && !mania) {
+        // (catch's are the catcher's x: its cursor is the mouse too)
+        let (cursor, replay_keys) = match auto.as_deref().filter(|a| !a.is_empty() && !mania && !catch) {
             Some(a) => {
                 let k = a.partition_point(|i| i.t <= t);
                 let (x, y) = match (k.checked_sub(1).map(|i| a[i]), a.get(k)) {
@@ -4805,7 +4827,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if let Some(fl) = flashlight.as_mut() {
             let combo = session.events().last().map_or(0, |e| e.combo);
             fl.size = (w as f32, h as f32);
-            fl.step(now - fl_t, cursor, combo, in_break, !session.open_follow().is_empty(), paused_at.is_some());
+            // catch: on the catcher (no easing), sized by its own combo steps
+            match session.catcher() {
+                Some(c) => { let r = h as f32 / 480.0; fl.step_catch(now - fl_t, ((w as f32 - 512.0 * r) / 2.0 + c.x * r, (h as f32 - 384.0 * r) / 4.0 * 3.0 - 16.0 * r + osm_beatmap::catch::PLATE_Y * r), combo, in_break, paused_at.is_some()) }
+                None => fl.step(now - fl_t, cursor, combo, in_break, !session.open_follow().is_empty(), paused_at.is_some()),
+            }
         }
         fl_t = now;
         // idle cursor (Player, ruleset): outside active play the time the mouse moved
@@ -4872,7 +4898,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if let Some(m) = &music { music_hz.store((m.native_hz() as f32).to_bits(), Relaxed) }
             // stable's loader ends spinners 50 ms before the track's end; the song has not started, so judging restarts on the clamped map
             if music.as_ref().is_some_and(|m| bm.clamp_spinner_ends(m.len_ms() as i32)) && session.events().is_empty() {
-                session = Session::new(&bm, mods, Opts { window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, ..Opts::default() });
+                session = Session::new(&bm, mods, Opts { window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, catch: catch_opts, ..Opts::default() });
                 frames_sent = 0;
                 if let Some(au) = &auto { session.replay = true; session.generated = generated; for &f in au { session.push(f) } }
                 sched = osm_audio::Scheduler::new(&bm);
@@ -4963,7 +4989,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // the chat (or the options panel) has the keyboard
             if ctx.opts_took.get() { keys.clear() }
             // the pause menu takes no input under the open drawer
-            let instant = no_pause_wait || mods & (128 | 8192) != 0 || mania;
+            let instant = no_pause_wait || mods & (128 | 8192) != 0 || mania || catch;
             let (sounds, act) = pause.update(now, (mx, my), click, &keys, (w, h), !ctx.fading_out() && !drawer_open, instant);
             for s in sounds { play_ui(s) }
             use osm_render::pause::Action;
@@ -4982,7 +5008,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // F2 (offered by the fail menu's text): the failed play's replay to Replays/
             if pause.failed_menu() && !(replaying || generated) && !taken.keys && win.is_key_pressed(Key::F2) {
                 let j = session.snapshot(&bm, false);
-                let mut s = osm_render::ranking::Score::from_judged(&j, if mania { 0 } else { osm_render::ranking::map_max_combo(&bm, mods) }, mods);
+                let mut s = osm_render::ranking::Score::from_judged(&j, if mania { 0 } else { osm_render::ranking::max_combo(&bm, &j, mods) }, mods);
                 s.player = ctx.opts.borrow().cfg.str("Username").filter(|u| !u.trim().is_empty()).unwrap_or("Guest").to_string();
                 let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
                 let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str());
@@ -5140,7 +5166,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let keys = if mania {
             // mania: one bit per column, held when its key (or a special column's alternate) is down
             column_keys.iter().enumerate().fold(0, |b, (c, ks)| b | (ks.iter().any(|k| win.is_xna_down(k)) as i32) << c)
-        } else { (if ctx.playing.get() && ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) { 0 } else { win.mouse_buttons() }) | ((win.is_xna_down(left) as i32) * 5) | ((win.is_xna_down(right) as i32) * 10) | ((win.is_xna_down(smoke) as i32) * 16) }; // replay frame bit 16 = Smoke
+        } else {
+            let k = (if ctx.playing.get() && ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) { 0 } else { win.mouse_buttons() }) | ((win.is_xna_down(left) as i32) * 5) | ((win.is_xna_down(right) as i32) * 10) | ((win.is_xna_down(smoke) as i32) * 16); // replay frame bit 16 = Smoke
+            if catch {
+                // catch: the dash key counts as M1 (like stable's left button); the move keys ride on bits a replay frame never has
+                let b = &ctx.opts.borrow().binds;
+                k | (win.is_xna_down(b.key(FRUITS_DASH)) as i32) | (win.is_xna_down(b.key(FRUITS_LEFT)) as i32 * osm_beatmap::judge::CATCH_LEFT) | (win.is_xna_down(b.key(FRUITS_RIGHT)) as i32 * osm_beatmap::judge::CATCH_RIGHT)
+            } else { k }
+        };
         // input is recorded from the song's start (the cursor is drawn from it), judging only from `t_start`
         // an input frame whenever the mouse / keys changed, plus a heartbeat so the cursor lerp never runs far ahead of a stale frame.
         // Not before the start: song time stands still there, so the frames would pile up at one time and pop out as one trail when the clock moves.
@@ -5172,7 +5205,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         sixty = sixty_clock.tick(now);
         if !done && t >= session.t_start {
             session.sixty_now = Some(sixty);
-            session.advance_to(t + 1);
+            // (catch moves the catcher by the update's real time; stable's catcher doesn't move while paused)
+            session.elapsed_now = Some(now - catch_last.unwrap_or(now));
+            catch_last = Some(now);
+            if !(catch && paused_at.is_some()) { session.advance_to(t + 1) }
             if let Some(play) = session.mania_play() {
                 // mania plays a note's sound when its key is pressed (or the column's next note's on an empty press)
                 let rate = osm_audio::samples_rate(&bm, mods);
@@ -5183,6 +5219,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 }).collect();
                 mania_sounds = play.sounds.len();
                 engine.hits(hits);
+            } else if catch {
+                // catch: a catch plays its object's sound (and a banana ending a combo its own); misses are silent
+                if session.catch_count() > catch_sounds {
+                    let (objs, rate) = (session.catch_objects(), osm_audio::samples_rate(&bm, mods));
+                    let hits: Vec<osm_audio::Hit> = session.catches()[catch_sounds..].iter().flat_map(|c| osm_audio::catch_hits(&bm, &bank, &objs[c.obj], c.caught, c.throw, rate)).collect();
+                    catch_sounds = session.catch_count();
+                    engine.hits(hits);
+                }
             } else { engine.hits(sched.poll(&bm, &bank, session.events())) }
             // shortcut: hit sounds share the music engine, so a pause also holds a hit sound mid-play (stable's direct samples play out) and a
             // fail doesn't cut the queued samples (stable stops them); upgrade with a per-sound pause / stop in the engine
@@ -5270,20 +5314,27 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 let hz = music.as_ref().map_or(44100.0, |m| m.native_hz() as f64);
                 let (tempo, freq) = music_speed();
                 fail = Some(Fail { freq: hz, initial: hz, tempo, rate: tempo * freq, ticks: 0, last: now, song: music_time(&engine).max(floor), t0: now });
-                if !mania && !(replaying || generated) { rec.fail(t, (x, y)) }
+                if !mania && !catch && !(replaying || generated) { rec.fail(t, (x, y)) }
                 engine.loops(vec![]);
                 if let Some(s) = bank.map_named("failsound") { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
             if fail.is_some() || t > session.t_end { done = true }
         }
         if started && paused_at.is_none() && !(replaying || generated) {
-            let pos = match &mania_stage {
-                Some(st) => (scores::mania_key_value(keys, st.columns, st.special_right()) as f32, f64::from_bits(relative_speed.load(Relaxed)) as f32),
-                None => (x, y),
+            // (a catch frame is at the catcher's x; its y is stable's 9999)
+            let pos = match (&mania_stage, session.catcher()) {
+                (Some(st), _) => (scores::mania_key_value(keys, st.columns, st.special_right()) as f32, f64::from_bits(relative_speed.load(Relaxed)) as f32),
+                (None, Some(c)) => (c.x, 9999.0),
+                (None, None) => (x, y),
             };
-            let important = rec.update(sixty, t, pos, if mania { 0 } else { keys }, session.events().last(), fail.is_some(), session.v2_portions());
+            // a catch frame also counts as important when the move / dash keys change (the ruleset's important frames)
+            let catch_keys = keys & (osm_beatmap::judge::CATCH_LEFT | osm_beatmap::judge::CATCH_RIGHT | 5);
+            let rec_important = rec.update(sixty, t, pos, if mania { 0 } else { keys & 31 }, session.events().last(), fail.is_some(), session.v2_portions());
+            let moved = catch && std::mem::replace(&mut catch_important, catch_keys) != catch_keys;
+            if moved && !rec_important && !sixty { rec.force(t, pos, keys & 31) }
+            let important = rec_important || moved;
             // stable's play flags (osu!): a game click on a hittable object, the touch-device and aim-assist patterns
-            if !mania {
+            if !mania && !catch {
                 let hovered = session.circle_at(t, (x, y));
                 let click = keys & 15 & !flag_keys != 0;
                 flag_keys = keys;
@@ -5295,13 +5346,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // once the play is over (failed or finished) the session takes no input, but the cursor still follows the mouse; same before the
         // start (Visual Settings open), where song time stands still and the playfield's trail would never fade
         // (mania's game cursor is always the live mouse: its input frames hold keys, not positions)
-        if ((done || !started) || mania) && paused_at.is_none() {
+        if ((done || !started) || mania || catch) && paused_at.is_none() {
             track_cursor(&mut hist, Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } | (win.is_xna_down(left) as i32 * 5) | (win.is_xna_down(right) as i32 * 10) });
         }
         // mania hides the game cursor while playing (`RulesetMania.AllowMouseHide`; replays too), elsewhere after 1 s without moving; fade out 300 ms,
         // in 100 ms, each from the current alpha
-        if mania {
-            let hide = (active_play || ctx.ripple_play.get().0) && paused_at.is_none();
+        if mania || catch {
+            // (catch: replays too, `RulesetFruits.AllowMouseHide`)
+            let hide = (active_play || ctx.ripple_play.get().0 || (catch && (replaying || generated) && started)) && paused_at.is_none();
             if hide != mania_cursor.0 {
                 let a = mania_cursor.2 + (if mania_cursor.0 { 0.0 } else { 1.0 } - mania_cursor.2) * ((now - mania_cursor.1) / if mania_cursor.0 { 300.0 } else { 100.0 }).clamp(0.0, 1.0) as f32;
                 mania_cursor = (hide, now, a);
@@ -5325,7 +5377,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 .filter(|e| relax && e.code > 0 && matches!(e.part, osm_beatmap::judge::Part::Circle | osm_beatmap::judge::Part::Head))
                 .map(|e| (objects.colour(e.obj, skin_on.load(Relaxed), &play_sprites), e.part == osm_beatmap::judge::Part::Circle)).collect();
             sparkle_seen = events.len();
-            let k = if mania { win.mouse_buttons() } else { replay_keys.unwrap_or(keys) };
+            let k = if mania || catch { win.mouse_buttons() } else { replay_keys.unwrap_or(keys) };
             let (sliding, spinning) = if fail.is_some() { (false, false) } else { objects.active(t) };
             sparkles.update(&osm_render::sparkles::Frame { now, cursor, cursor_alpha: 1.0, ratio: h as f32 / 480.0,
                 can_burst: started && loaded_at.is_some() && paused_at.is_none() && !pause.active() && fail.is_none() && !ctx.ripple_play.get().0 && !cinema,
@@ -5402,7 +5454,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 osm_render::skinned::draw_cursor_inputs(&mut cv, &play_sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
                 cv.cmds.extend(tail.into_iter().filter(|c| matches!(c, osm_render::draw::Cmd::Bloom { .. })));
             }
-            if mania {
+            if mania || catch {
                 let (hidden, since, from) = mania_cursor;
                 let a = from + (if hidden { 0.0 } else { 1.0 } - from) * ((now - since) / if hidden { 300.0 } else { 100.0 }).clamp(0.0, 1.0) as f32;
                 // the bloom pass stays last
@@ -5464,7 +5516,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // stable's Pass: set on completion, so leaving after it (Esc, quick retry) still submits a pass
         let passed = (passed || to_rank) && fail.is_none() && session.failed().is_none();
         let failed_at = session.failed();
-        let mut s = osm_render::ranking::Score::from_judged(&j, if mania { 0 } else { osm_render::ranking::map_max_combo(&bm, mods) }, mods);
+        let mut s = osm_render::ranking::Score::from_judged(&j, if mania { 0 } else { osm_render::ranking::max_combo(&bm, &j, mods) }, mods);
         if mania { s.mods = osm_beatmap::mania::canonical_key_mods(&bm, mods) }
         s.player = ctx.opts.borrow().cfg.str("Username").unwrap_or("").to_string();
         let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
@@ -5512,9 +5564,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
 
 /// A play as a local score: the ranking's counts and grade (F when `failed`), the recorder's replay and score frames.
 fn local_play(s: &osm_render::ranking::Score, map_md5: &str, j: &osm_beatmap::judge::Judged, failed: bool, rec: &scores::Recorder, skip_boundary: i32) -> scores::Play {
-    let mania = j.mania.is_some();
     scores::Play {
-        mode: if mania { 3 } else { 0 }, map_md5: map_md5.to_string(), player: s.player.clone(), n300: s.n300, n100: s.n100, n50: s.n50, geki: s.geki, katu: s.katu, miss: s.miss,
+        mode: if j.mania.is_some() { 3 } else if j.catch.is_some() { 2 } else { 0 }, map_md5: map_md5.to_string(), player: s.player.clone(), n300: s.n300, n100: s.n100, n50: s.n50, geki: s.geki, katu: s.katu, miss: s.miss,
         score: s.score, max_combo: s.max_combo, perfect: s.perfect, mods: s.mods, grade: if failed { "F" } else { s.grade() }, ticks: scores::now_ticks(), hp: s.hp.clone(),
         frames: rec.replay(skip_boundary), ghosts: rec.ghosts.clone(), seed: PLAY_SEED.load(Relaxed), online_id: 0 }
 }
@@ -5568,8 +5619,8 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     let mods = ctx.mods.get();
     let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str()).to_string();
     let (artist, title, version) = (m("Artist"), m("Title"), m("Version"));
-    let mania = j.mania.is_some();
-    let mut s = Score::from_judged(j, if mania { 0 } else { ranking::map_max_combo(bm, mods) }, mods);
+    let (mania, catch) = (j.mania.is_some(), j.catch.is_some());
+    let mut s = Score::from_judged(j, if mania { 0 } else { ranking::max_combo(bm, j, mods) }, mods);
     // a mania score records the key mod of the key count played (none when it is the map's own)
     if mania { s.mods = osm_beatmap::mania::canonical_key_mods(bm, mods) }
     // "Artist - Title [Version]"
@@ -5591,7 +5642,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     // the play as a local score: a passed play that is not watched, not Relax / Autopilot (stable's `loadLocalUserScore`)
     let local = (!replaying && mods & (osm_render::modselect::RX | osm_render::modselect::AP) == 0).then(|| local_play(&s, &md5, j, false, rec, skip_boundary));
     // the map's local scores in this mode, before this play is added
-    let mode = if mania { 3 } else { 0 };
+    let mode = if mania { 3 } else if catch { 2 } else { 0 };
     let kept: Vec<osm_db::Score> = std::fs::read(ctx.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok())
         .and_then(|(_, maps)| maps.into_iter().find(|m| m.0 == md5)).map(|(_, v)| v.into_iter().filter(|x| x.mode == mode).collect()).unwrap_or_default();
     // local rank (dry run): 1 + local scores scoring at least as much; −1 from 250 on
@@ -5622,7 +5673,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
         favourite: (diff.as_ref().is_some_and(|d| d.ids[1] > 0) && !name.is_empty()).then(|| diff.as_ref().is_some_and(|d| ctx.favourite_sets.borrow().contains(&d.ids[1]))),
         title: osm_render::replay_overlay::display_title(&artist, &m("Title"), &version, &map_path.file_name().unwrap_or_default().to_string_lossy()),
         creator: m("Creator"), title_full: diff.as_ref().map_or_else(|| s_title.clone(), |d| d.display_title_full(false)), mode,
-        own_mode: !mania || osm_beatmap::mania::is_native(bm), ranked: diff.as_ref().is_some_and(|d| d.status == 4),
+        own_mode: if mania { osm_beatmap::mania::is_native(bm) } else if catch { bm.general.get("Mode").is_some_and(|m| m.trim() == "2") } else { true }, ranked: diff.as_ref().is_some_and(|d| d.status == 4),
     });
     let net = setup.as_ref().map(|st| RankNet {
         rate: st.logged_in.then(|| { let o = ctx.opts.borrow(); format!("{}/web/osu-rate.php?u={}&p={}&c={md5}", osm_render::bancho::web("osu"), o.cfg.str("Username").unwrap_or(""), o.password.clone().unwrap_or_default()) }),

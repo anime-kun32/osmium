@@ -50,6 +50,8 @@ pub struct Score {
     pub max_combo: i32, pub score: i32, pub mods: i32,
     /// an osu!mania play (its accuracy / grade rules, sprites and 7-digit score), with ScoreV2's accuracy when `v2`
     pub mania: bool, pub v2: bool,
+    /// an osu!catch play (its accuracy / grade rules and count sprites)
+    pub catch: bool,
     /// max combo ≥ the map's (base ruleset)
     pub perfect: bool,
     /// HP graph samples (song ms, HP / 200), one per judgement in `0x1F000706` (hits and misses; Player)
@@ -76,6 +78,15 @@ impl Score {
             for e in j.events.iter() { if e.code & 0x1F00_0706 > 0 { s.hp.push((e.t as f32, (e.hp / 200.0).min(1.0) as f32)) } }
             return s;
         }
+        if j.catch.is_some() {
+            // catch: 300s are fruits (gekis the clean combo ends), 100s droplets, 50s tiny droplets, katus missed tiny droplets
+            s.catch = true;
+            if let Some(e) = last { (s.geki, s.katu) = (e.geki, e.katu) }
+            s.score = j.catch.as_ref().and_then(|c| c.final_score).unwrap_or(s.score);
+            for e in j.events.iter() { if e.code & 0x1F00_0706 > 0 { s.hp.push((e.t as f32, (e.hp / 200.0).min(1.0) as f32)) } }
+            s.perfect = map_max - s.max_combo <= 0;
+            return s;
+        }
         for e in j.events.iter() {
             // base ruleset handler: 514 / 1026 count a katu, 1028 a geki
             match e.code { 514 | 1026 => s.katu += 1, 1028 => s.geki += 1, _ => {} }
@@ -92,16 +103,22 @@ impl Score {
         // .NET ticks → Unix seconds
         let unix = (s.timestamp_ticks - 621_355_968_000_000_000).div_euclid(10_000_000);
         Score { n300: n(s.n300), n100: n(s.n100), n50: n(s.n50), geki: n(s.geki), katu: n(s.katu), miss: n(s.miss), max_combo: n(s.max_combo), score: s.score,
-            mods: s.mods, mania: s.mode == 3, v2: s.mods & crate::modselect::SCORE_V2 != 0, perfect: s.perfect, hp, player: s.player.clone(), date: date_string(unix), ..Default::default() }
+            mods: s.mods, mania: s.mode == 3, catch: s.mode == 2, v2: s.mods & crate::modselect::SCORE_V2 != 0, perfect: s.perfect, hp, player: s.player.clone(), date: date_string(unix), ..Default::default() }
     }
 
     /// (50·n50 + 100·n100 + 300·n300) / (300·total), f32 like stable
     pub fn accuracy(&self) -> f32 {
+        if self.catch { return osm_beatmap::catch::judge::accuracy(&self.event()) as f32 }
         if self.mania {
             let e = osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: 0, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300: self.n300, n100: self.n100, n50: self.n50, miss: self.miss, geki: self.geki, katu: self.katu, update: 0 };
             return (osm_beatmap::mania::judge::accuracy(&e, self.v2) / 100.0) as f32;
         }
         (50 * self.n50 + 100 * self.n100 + 300 * self.n300) as f32 / (300 * (self.n300 + self.n100 + self.n50 + self.miss)) as f32
+    }
+
+    /// The counts as a judge event (for the rulesets' accuracy / grade rules).
+    fn event(&self) -> osm_beatmap::judge::Event {
+        osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: 0, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300: self.n300, n100: self.n100, n50: self.n50, miss: self.miss, geki: self.geki, katu: self.katu, update: 0 }
     }
 
     /// This play's pp on the `.osu` file `bytes` (osmium's own: none with `extras` off).
@@ -111,14 +128,17 @@ impl Score {
         let h = osm_beatmap::pp::Hits { n300: u(self.n300), n100: u(self.n100), n50: u(self.n50), geki: u(self.geki), katu: u(self.katu), miss: u(self.miss), max_combo: u(self.max_combo) };
         // ScoreV2's total isn't the classic score rosu-pp estimates slider breaks from
         let classic = (self.mods & crate::modselect::SCORE_V2 == 0).then_some(self.score);
-        osm_beatmap::pp::performance(bytes, if self.mania { 3 } else { 0 }, self.mods, h, classic)
+        osm_beatmap::pp::performance(bytes, if self.mania { 3 } else if self.catch { 2 } else { 0 }, self.mods, h, classic)
     }
 
     /// The grade of a passed play.
     pub fn grade(&self) -> &'static str {
+        use osm_beatmap::score::Grade::*;
+        if self.catch {
+            return match osm_beatmap::catch::judge::grade(&self.event(), self.mods) { XH => "XH", SH => "SH", X => "X", S => "S", A => "A", B => "B", C => "C", _ => "D" };
+        }
         if self.mania {
             let e = osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: 0, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300: self.n300, n100: self.n100, n50: self.n50, miss: self.miss, geki: self.geki, katu: self.katu, update: 0 };
-            use osm_beatmap::score::Grade::*;
             return match osm_beatmap::mania::judge::grade(&e, self.v2, self.mods) { XH => "XH", SH => "SH", X => "X", S => "S", A => "A", B => "B", C => "C", D => "D", _ => "D" };
         }
         let total = (self.n300 + self.n100 + self.n50 + self.miss) as f32;
@@ -129,6 +149,14 @@ impl Score {
         if (r300 as f64 > 0.8 && self.miss == 0) || r300 as f64 > 0.9 { return "A" }
         if (r300 as f64 > 0.7 && self.miss == 0) || r300 as f64 > 0.8 { return "B" }
         if r300 as f64 > 0.6 { "C" } else { "D" }
+    }
+}
+
+/// The play's max combo for its ruleset: catch counts its fruits and droplets, osu! a perfect play's (`map_max_combo`).
+pub fn max_combo(bm: &osm_beatmap::Beatmap, j: &Judged, mods: i32) -> i32 {
+    match &j.catch {
+        Some(c) => c.objs.iter().filter(|o| matches!(o.kind, osm_beatmap::catch::CatchKind::Fruit | osm_beatmap::catch::CatchKind::Droplet)).count() as i32,
+        None => map_max_combo(bm, mods),
     }
 }
 
@@ -155,7 +183,7 @@ pub enum Action { None, Retry, Replay, Back,
     FetchReplay }
 
 /// A count item: sprite (origin, scale from → to, depth, transform start) and its "{n}x" text (at, start).
-struct Item { sp: Option<Sp>, pos: (f32, f32), origin: (f32, f32), scale: (f32, f32), depth: f32, at: f64, text: Option<(String, (f32, f32), f64)> }
+struct Item { sp: Option<Sp>, pos: (f32, f32), origin: (f32, f32), scale: (f32, f32), depth: f32, at: f64, text: Option<(String, (f32, f32), f64)>, tint: [f32; 3], rot: f32 }
 
 pub struct Ranking {
     s: Score,
@@ -254,12 +282,7 @@ impl Ranking {
         let t0 = now + 300.0;
         let mut items = vec![];
         let mut k = 0.0;
-        let mut add = |sp: Option<Sp>, pos: (f32, f32), origin, scale, depth, delay: f64, text: Option<(String, (f32, f32))>| {
-            let num = 300.0 + 300.0 * k;
-            items.push(Item { sp, pos, origin, scale, depth, at: t0 + num + delay, text: text.map(|(s, p)| (s, p, t0 + num + 200.0)) });
-            k += 1.0;
-        };
-        // each count's judgement sprite (its first frame); shortcut: taiko / catch layouts not ported (their rulesets aren't)
+        // each count's judgement sprite (its first frame); shortcut: the taiko layout is not ported (its ruleset isn't)
         let first = |n: &str| skin.frames(n, true).into_iter().next().map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let counts = if s.mania {
             [("mania-hit300", (40.0, 160.0), s.n300), ("mania-hit200", (40.0, 220.0), s.katu), ("mania-hit50", (40.0, 280.0), s.n50),
@@ -268,9 +291,34 @@ impl Ranking {
             [("hit300", (40.0, 160.0), s.n300), ("hit100", (40.0, 220.0), s.n100), ("hit50", (40.0, 280.0), s.n50),
                 ("hit300g", (240.0, 160.0), s.geki), ("hit100k", (240.0, 220.0), s.katu), ("hit0", (240.0, 280.0), s.miss)]
         };
-        for (n, pos, v) in counts {
+        let text_at = |pos: (f32, f32)| (pos.0 + 40.0, pos.1 - if new_style { 16.0 } else { 25.0 });
+        if s.catch {
+            // catch: fruit sprites (orange for 300s and misses, droplets for 100s / 50s) in colours; overlays and the miss cross take no
+            // slot of their own (they appear with the next element)
+            let n = |v: i32| Some((format!("{v}x"), (0.0, 0.0)));
+            // (sprite, pos, scale end, rotation, tint, count, overlay depth)
+            let el: [(&str, (f32, f32), f32, f32, [f32; 3], Option<(String, (f32, f32))>, bool, f32); 6] = [
+                ("fruit-orange-overlay", (40.0, 160.0), 0.5, 0.0, [255.0; 3], None, true, 1.0),
+                ("fruit-orange", (40.0, 160.0), 0.5, 0.0, [255.0, 165.0, 0.0], n(s.n300), false, 1.0),
+                ("fruit-drop", (40.0, 220.0), 0.6, 0.0, [154.0, 205.0, 50.0], n(s.n100), false, 1.0),
+                ("fruit-drop", (40.0, 280.0), 0.4, 4.0, [173.0, 216.0, 230.0], n(s.n50), false, 1.0),
+                ("fruit-orange-overlay", (240.0, 160.0), 0.4, 0.8, [255.0; 3], None, true, 1.0),
+                ("hit0", (220.0, 140.0), 0.2, 0.0, [255.0; 3], None, true, 0.7),
+            ];
+            for (name, pos, end, rot, tint, text, overlay, start) in el.into_iter().chain([("fruit-orange", (240.0, 160.0), 0.4, 0.8, [211.0, 211.0, 211.0], n(s.miss), false, 1.0)]) {
+                let at = t0 + 300.0 + 300.0 * k;
+                items.push(Item { sp: first(name), pos, origin: (0.5, 0.5), scale: (start, end), depth: if overlay { 0.91 } else { 0.9 }, at, text: text.map(|(v, _)| (v, text_at(pos), at + 200.0)), tint, rot });
+                if !overlay { k += 1.0 }
+            }
+        }
+        let mut add = |sp: Option<Sp>, pos: (f32, f32), origin, scale, depth, delay: f64, text: Option<(String, (f32, f32))>| {
+            let num = 300.0 + 300.0 * k;
+            items.push(Item { sp, pos, origin, scale, depth, at: t0 + num + delay, text: text.map(|(s, p)| (s, p, t0 + num + 200.0)), tint: [255.0; 3], rot: 0.0 });
+            k += 1.0;
+        };
+        for (n, pos, v) in counts.into_iter().filter(|_| !s.catch) {
             // new-style skins put the text 16 up (25 for old ones)
-            add(first(n), pos, (0.5, 0.5), (1.0, 0.5), 0.9, 0.0, Some((format!("{v}x"), (pos.0 + 40.0, pos.1 - if new_style { 16.0 } else { 25.0 }))));
+            add(first(n), pos, (0.5, 0.5), (1.0, 0.5), 0.9, 0.0, Some((format!("{v}x"), text_at(pos))));
         }
         add(get("ranking-maxcombo"), (5.0, 300.0), (0.0, 0.0), (1.0, 1.0), 0.81, 0.0, Some((format!("{}x", s.max_combo), (15.0, 330.0))));
         add(get("ranking-accuracy"), (182.0, 300.0), (0.0, 0.0), (1.0, 1.0), 0.81, 0.0, Some((format!("{:.2}%", s.accuracy() * 100.0), (194.0, 330.0))));
@@ -597,7 +645,7 @@ impl Ranking {
         for it in &self.items {
             if let Some(sp) = &it.sp {
                 let p = ease_in(self.tf(now, it.at, 300.0));
-                out.push((it.depth, sprite(sp, it.pos, false, it.origin, it.scale.0 + (it.scale.1 - it.scale.0) * p, 0.0, [255.0; 3], p, false)));
+                out.push((it.depth, sprite(sp, it.pos, false, it.origin, it.scale.0 + (it.scale.1 - it.scale.0) * p, it.rot, it.tint, p, false)));
             }
             if let Some((s, pos, at)) = &it.text {
                 let p = ease_out(self.tf(now, *at, 300.0));

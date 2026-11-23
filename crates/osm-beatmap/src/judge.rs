@@ -390,11 +390,10 @@ impl Default for Opts { fn default() -> Self { Self { version: 20260101, window_
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CatchOpts { pub combo_colours: usize }
 
-/// Live catch input bits (`Input::keys` of a live play): dash, left, right. A catch replay's frames hold the catcher's x and the
-/// dash as M1 (or K1).
-pub const CATCH_DASH: i32 = 1;
-pub const CATCH_LEFT: i32 = 2;
-pub const CATCH_RIGHT: i32 = 4;
+/// Live catch input bits (`Input::keys` of a live play): the catcher moves left / right (bits no replay frame has); it dashes with M1 or
+/// K1 held (stable's left button, which the dash key also presses). A catch replay's frames hold the catcher's x and the buttons.
+pub const CATCH_LEFT: i32 = 1 << 20;
+pub const CATCH_RIGHT: i32 = 1 << 21;
 
 /// How a mania play is set up: the relative scroll speed (`mania::relative_speed`) and the skin's hit position set how early notes come
 /// into range; the stage split and special style shape the columns; `seed` drives the Random mod.
@@ -1141,6 +1140,10 @@ impl Session {
     pub fn is_catch(&self) -> bool { self.catch.is_some() }
     /// A catch play's objects (empty otherwise).
     pub fn catch_objects(&self) -> &[catch::CatchObject] { self.catch.as_ref().map_or(&[], |c| &c.objs) }
+    /// A catch play's results so far (with what the plate did).
+    pub fn catches(&self) -> Vec<catch::judge::Catch> { self.catch.as_ref().map_or(vec![], |c| c.j.catches().to_vec()) }
+    /// How many catch results there are so far.
+    pub fn catch_count(&self) -> usize { self.catch.as_ref().map_or(0, |c| c.j.catches().len()) }
     /// A catch play's catcher now.
     pub fn catcher(&self) -> Option<catch::judge::Catcher> { self.catch.as_ref().map(|c| c.j.catcher()) }
     pub fn is_mania(&self) -> bool { self.mania.is_some() }
@@ -1327,7 +1330,7 @@ impl Session {
             if c.j.fail.is_some() || c.t.is_some_and(|p| t < p - 1) { return }
             let elapsed = self.elapsed_now.take().unwrap_or_else(|| c.t.map_or(0.0, |p| (t - (p - 1)) as f64 / rate));
             let i = self.inputs.last().copied().unwrap_or(Input { t, x: 256.0, y: 0.0, keys: 0 });
-            let dash = i.keys & CATCH_DASH != 0;
+            let dash = i.keys & 5 != 0;
             let mv = if relax { Move::Cursor { x: i.x.clamp(-500.0, 1000.0), dash, new_frame: false } } else { Move::Keys { left: i.keys & CATCH_LEFT != 0, right: i.keys & CATCH_RIGHT != 0, dash, elapsed } };
             c.j.step(t, mv, true);
             if t >= self.t_end - 500 { c.j.complete() }

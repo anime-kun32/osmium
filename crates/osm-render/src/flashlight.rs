@@ -38,6 +38,17 @@ impl Flashlight {
         self.scale = if self.scale > goal { (self.scale - d).max(goal) } else { (self.scale + d).min(goal) };
     }
 
+    /// One catch update: the light sits on the catcher (window px), its scale easing toward 5.2 (combo < 100), 4.6 (< 200), 4 (200+) or 8 in
+    /// breaks; nothing dims the rest.
+    pub fn step_catch(&mut self, elapsed: f64, catcher: (f32, f32), combo: i32, in_break: bool, paused: bool) {
+        self.pos = catcher;
+        if paused { return }
+        self.lights_out = 0.0;
+        let goal = if in_break { 8.0 } else if combo < 100 { 5.2 } else if combo < 200 { 4.6 } else { 4.0 };
+        let d = (0.1 * elapsed / (1000.0 / 60.0)) as f32;
+        self.scale = if self.scale > goal { (self.scale - d).max(goal) } else { (self.scale + d).min(goal) };
+    }
+
     pub(crate) fn draw(&self, cv: &mut Canvas, img: &Sp) {
         let r = self.size.1 / 480.0;
         if self.lights_out > 0.0 {

@@ -734,7 +734,7 @@ impl Scene {
     /// Ticks fade out linearly over 10000 ms, the arrow moves over 800 ms (ease out); errors are `hit time - object time` of hit circles / slider heads.
     fn draw_hit_error(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, vw: f32, hits: &[(i32, f32)], windows: (i32, i32, i32)) {
         let vw = crate::width_scaled(vw);
-        if self.score_meter == 1 { return self.draw_colour_meter(cv, t, ratio, vw) }
+        if self.score_meter == 1 || (self.catch.is_some() && self.score_meter != 0) { return self.draw_colour_meter(cv, t, ratio, vw) }
         if self.score_meter != 2 { return }
         let Some(&(last, _)) = hits.last() else { return };
         let (alpha, dark) = meter_alpha(t, last);
@@ -845,7 +845,7 @@ impl Scene {
         let rad = self.radius * ratio; // logical radius * ratio = D/2 (incl. the 1.00041 factor)
         let unit = rad * 2.0 / 128.0;
         let at = |x: f32, y: f32| (ox + x * ratio, oy + y * ratio);
-        self.draw_spinners(&mut cv, sp, t, ratio);
+        if self.catch.is_none() { self.draw_spinners(&mut cv, sp, t, ratio) }
         // draw-list ranges for the fail animation: hit-object sprites fall + fade, other playfield sprites only fade
         // (range, spin seed: the object index, None = from the sprite's position, for sprites that never move)
         let mut fall: Vec<(std::ops::Range<usize>, Option<u32>)> = vec![(0..cv.cmds.len(), None)];
@@ -868,8 +868,9 @@ impl Scene {
         }
         let smoke_end = cv.cmds.len();
         for (n, &(s, combo)) in self.combo_bursts().iter().enumerate().filter(|(_, b)| (b.0..b.0 + 1200).contains(&t)) {
-            let len = sp.bursts.len().max(1);
-            let random = sp.ini.bool("ComboBurstRandom", false).then_some(sp.bursts.len());
+            let bursts = self.catch.as_ref().map_or(&sp.bursts, |c| &c.sprites.bursts);
+            let len = bursts.len().max(1);
+            let random = sp.ini.bool("ComboBurstRandom", false).then_some(bursts.len());
             let d = self.draws.combo(n as u64, || ComboDraws::draw(&mut osm_beatmap::random::shared(), combo, random));
             if let Some(star) = &sp.star2 {
                 for (k, (x, y, sc, _, rot)) in burst_stars(&d, vw, t, s) {
@@ -879,7 +880,7 @@ impl Scene {
                 }
             }
             let pick = d.pick.unwrap_or(n % len);
-            let Some(b) = sp.bursts.get(pick).filter(|_| self.combo_burst) else { continue };
+            let Some(b) = bursts.get(pick).filter(|_| self.combo_burst) else { continue };
             let (bw, bh) = (b.img.w as f32 / b.scale as f32 * 0.625, b.img.h as f32 / b.scale as f32 * 0.625);
             if let Some((x, a, flip)) = burst_frame(d.right, t - s, bw, vw) {
                 cv.cmds.push(Cmd::Sprite { img: b.img.clone(), cx: (x + bw / 2.0) * ratio, cy: (480.0 - bh / 2.0) * ratio, w: bw * ratio, h: bh * ratio, ang: 0.0,
@@ -890,6 +891,7 @@ impl Scene {
         // the countdown (field 10, the Player's below-hit-objects layer)
         if let Some(c) = &self.countdown { c.draw(&mut cv, &sp.countdown, sp.new_style(), t) }
         let fade_from = cv.cmds.len();
+        if let Some(cs) = &self.catch { self.draw_catch(&mut cv, cs, t, ratio, &at); fall.push((fade_from..cv.cmds.len(), None)) } else {
         // follow points (depth 0 in the playfield, added at load: under the lighting and the objects)
         if !sp.followpoint.is_empty() {
             // animation: loops from the fade-in start, one pass per second (or skin.ini AnimationFramerate)
@@ -1158,6 +1160,7 @@ impl Scene {
         let approaches_from = cv.cmds.len();
         for (cx, cy, c, f) in approaches { blit(&mut cv, &sp.approach, cx, cy, unit, f.approach_scale, c, f.approach_alpha) }
         fall.push((approaches_from..cv.cmds.len(), None));
+        }
         let playfield_end = cv.cmds.len();
         cv.overlay = playfield_end;
         // Flashlight: the ruleset's layer after the hit objects (the storyboard Overlay layer goes under it), under the HUD
@@ -1288,6 +1291,7 @@ impl Scene {
         self.draw_score(&mut cv, sp, t, ratio, layer_a, acc_y);
         let vw = w as f32 / ratio;
         let hb = self.hud_break(t);
+        if self.catch.is_none() {
         // combo counter: "Nx" at x=2 virtual, bottom at y=478.7 (measured; stable's origin maths gave 9 px above 472, which was too high), scale 1.28 (pops 1.28->1.4->1.28 over 100 ms on +1);
         // a second additive copy (origin x 3, i.e. shifted left) shrinks 2->1.28 while fading 0.6->0 over 300 ms
         let runs = |i: usize| self.ev.runs[i];
@@ -1317,6 +1321,7 @@ impl Scene {
                 hud_text_add(&mut cv, sp, &txt, (2.0 - 3.0 * 0.625 * sc) * ratio, y(sc), ratio, 0.625 * sc, 0.6 * (1.0 - dt / 300.0) * layer_a);
             }
         }
+        } else if let Some(cs) = &self.catch { self.draw_catch_combo(&mut cv, cs, sp, t, ratio, &at, layer_a) }
         // stable draws the key overlay right after the scoreboard, under every HUD layer; in replay mode after them all instead
         let keys: Vec<Cmd> = cv.cmds.drain(keys_from..keys_to).collect();
         if self.key_overlay_on_top { cv.cmds.extend(keys) } else { cv.cmds.splice(hud_from..hud_from, keys); }
@@ -1360,7 +1365,8 @@ impl Scene {
             }
         }
         self.draw_sections(&mut cv, sp, t, w, h, ratio);
-        self.draw_cursor(&mut cv, sp, t, ratio, at);
+        // (catch's game cursor is the live mouse, drawn by the caller: the inputs hold the catcher's moves)
+        if self.catch.is_none() { self.draw_cursor(&mut cv, sp, t, ratio, at) }
         cv
     }
 }

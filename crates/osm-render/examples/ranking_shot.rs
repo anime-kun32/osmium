@@ -1,4 +1,5 @@
 // dev aid: the ranking screen, headless. usage: ranking_shot <install (unused: assets are built in)> <map.osu> <ms after open> <out.ppm> [w h] [miss every n-th press]
+// OSM_CATCH=1: as a catch play
 // OSM_SCROLL=<notches>: wheel down that many notches at 500 ms
 // OSM_ONLINE=1: signed in and submitted: a rating answer at 300 ms, a bancho.py-shaped submission answer at 1000 ms with a medal (its
 // image at 1500 ms; OSM_MEDAL=<png>: that image, else a stand-in)
@@ -18,6 +19,8 @@ fn main() {
     let inputs: Vec<_> = osm_beatmap::judge::auto_inputs(&bm, 0, 0).into_iter().map(|mut i| { if i.keys != 0 { presses += 1; if presses % every == 0 { i.keys = 0 } } i }).collect();
     let j = osm_beatmap::judge::judge(&bm, 0, &inputs);
     let mut s = Score::from_judged(&j, ranking::map_max_combo(&bm, 0), 0);
+    // OSM_CATCH=1: the counts as a catch play's (its layout)
+    if std::env::var_os("OSM_CATCH").is_some() { (s.catch, s.katu) = (true, s.n50 + 3) }
     let m = |k: &str| bm.metadata.get(k).cloned().unwrap_or_default();
     s.title = format!("{} - {} [{}]", m("Artist"), m("Title"), m("Version"));
     s.creator = m("Creator");

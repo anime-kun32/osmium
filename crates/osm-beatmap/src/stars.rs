@@ -957,6 +957,106 @@ pub fn mania_all(text: &str) -> Vec<(i32, f32)> {
 /// `mania` of `.osu` text.
 pub fn mania_from_text(text: &str, mods: i32) -> f64 { mania(&crate::parse_mods(text, mods & HARD_ROCK != 0), mods) }
 
+// ---- osu!catch ---------------------------------------------------------------------------------------------------------
+
+/// The mods osu!catch ratings depend on.
+pub const CATCH_MODS: i32 = EASY | HARD_ROCK | DOUBLE_TIME | HALF_TIME;
+
+/// The mod combinations stable rates a catch map for: every subset of DT HT EZ HR (no DT+HT, no EZ+HR).
+pub fn catch_mod_combinations() -> Vec<i32> { mania_mod_combinations(true) }
+
+/// osu!catch star rating of `bm` (read with Hard Rock's flip when `mods` has it) for `mods`: per fruit / droplet (bananas and tiny droplets
+/// left out) a movement strain from how far a catcher a bit narrower than the real one must move, direction changes, repeated movement
+/// and near-hyperdashes, decaying 0.2 per second, in 750 ms section peaks weighted 0.94ⁿ; √ × 4.59. `combo_colours`: how many the
+/// calculator's load had (bananas draw one more random number with any).
+pub fn catch(bm: &Beatmap, mods: i32, window_height: u32, combo_colours: usize) -> f64 {
+    use crate::catch::{self as c, CatchKind};
+    let rate = if mods & DOUBLE_TIME != 0 { 1.5 } else if mods & HALF_TIME != 0 { 0.75 } else { 1.0 };
+    let width = c::catcher_width(bm, mods, window_height);
+    let Ok(objs) = c::objects(bm, mods, width, combo_colours) else { return 0.0 };
+    let cs = bm.difficulty.get("CircleSize").map_or(5.0, |&v| v as f32);
+    let half = width * 0.5 * 0.8 * (1.0 - (cs - 5.5).max(0.0) * 0.0625);
+    let scale = 41.0f32 / half;
+    // per difficulty object: start (song ms / rate), delta, strain time, object, previous object, movement
+    struct D { start: f64, delta: f64, strain_time: f64, last: usize, player: f32, moved: f32, exact: f32 }
+    let mut d: Vec<D> = vec![];
+    let mut last: Option<usize> = None;
+    for (i, o) in objs.iter().enumerate() {
+        if matches!(o.kind, CatchKind::Banana | CatchKind::TinyDroplet) { continue }
+        if let Some(l) = last {
+            let delta = (o.start - objs[l].start) as f64 / rate;
+            let (norm, last_norm) = (o.x * scale, objs[l].x * scale);
+            let last_player = d.last().map_or(last_norm, |p| p.player);
+            let mut player = last_player.clamp(norm - 25.0, norm + 25.0);
+            let (moved, exact) = (player - last_player, norm - last_player);
+            if objs[l].hyperdash() { player = norm }
+            d.push(D { start: o.start as f64 / rate, delta, strain_time: delta.max(40.0), last: l, player, moved, exact });
+        }
+        last = Some(i);
+    }
+    let sign = |v: f32| if v > 0.0 { 1 } else if v < 0.0 { -1 } else { 0 };
+    let value = |i: usize| -> f64 {
+        let cur = &d[i];
+        let prev = i.checked_sub(1).map(|k| &d[k]);
+        let time = cur.strain_time + 13.0 + 3.0 / rate;
+        let mut v = (cur.moved.abs() as f64).powf(1.3) / 510.0;
+        let sqrt_time = time.sqrt();
+        let mut edge = 0.0;
+        if cur.moved.abs() as f64 > 0.1 {
+            if let Some(p) = prev.filter(|p| p.moved.abs() as f64 > 0.1 && sign(cur.moved) != sign(p.moved)) {
+                let reversal = (50f32.min(cur.moved.abs()) / 50.0) as f64;
+                let previous = ((70f32.min(p.moved.abs()) / 70.0) as f64).max(0.38);
+                v += 21.0 / (p.strain_time + 16.0).sqrt() * reversal * previous * (1.0 - pow_i(time / 1000.0, 3)).max(0.0);
+            }
+            v += 12.5 * cur.moved.abs().min(82.0) as f64 / 246.0 / sqrt_time;
+        }
+        let mut same = 0;
+        for k in 0..i.min(10) {
+            let p = &d[i - 1 - k];
+            if sign(cur.moved) != sign(p.moved) || cur.moved == 0.0 || p.moved == 0.0 { break }
+            let (a, b) = ((cur.moved as f64 / cur.strain_time).abs(), (p.moved as f64 / p.strain_time).abs());
+            if (a / b - 1.0).abs() > 0.05 { break }
+            same += 1;
+        }
+        v *= pow_i(0.7, same);
+        let lo = &objs[cur.last];
+        if lo.hyper_distance <= 20.0 {
+            if !lo.hyperdash() { edge += 5.7 }
+            v *= 1.0 + edge * ((20.0 - lo.hyper_distance) / 20.0) as f64 * ((cur.strain_time * rate).min(265.0) / 265.0).powf(1.5);
+        }
+        if i >= 2 {
+            let (p, q) = (&d[i - 1], &d[i - 2]);
+            if cur.exact.abs() <= 82.0 && cur.exact == -p.exact && p.exact == -q.exact && cur.strain_time == p.strain_time && p.strain_time == q.strain_time { v = 0.0 }
+        }
+        v / time
+    };
+    let (mut strain, mut peaks, mut peak, mut section_end) = (0.0f64, vec![], 0.0f64, 0.0f64);
+    for i in 0..d.len() {
+        if i == 0 { section_end = (d[i].start / 750.0).ceil() * 750.0 }
+        while d[i].start > section_end {
+            peaks.push(peak);
+            peak = strain * 0.2f64.powf((section_end - d[i - 1].start) / 1000.0);
+            section_end += 750.0;
+        }
+        strain *= 0.2f64.powf(d[i].delta / 1000.0);
+        strain += value(i);
+        peak = peak.max(strain);
+    }
+    if d.is_empty() { return 0.0 }
+    peaks.push(peak);
+    let mut v: Vec<f64> = peaks.into_iter().filter(|&p| p > 0.0).collect();
+    v.sort_by(|a, b| net_cmp(*b, *a));
+    let (mut sum, mut w) = (0.0, 1.0);
+    for p in v { sum += p * w; w *= 0.94 }
+    sum.sqrt() * 4.59
+}
+
+/// Every catch rating stable stores for the map: (mods, stars) per `catch_mod_combinations`.
+pub fn catch_all(text: &str, window_height: u32, combo_colours: usize) -> Vec<(i32, f32)> {
+    let (plain, flipped) = (crate::parse(text), crate::parse_mods(text, true));
+    catch_mod_combinations().into_iter().map(|m| (m, catch(if m & HARD_ROCK != 0 { &flipped } else { &plain }, m, window_height, combo_colours) as f32)).collect()
+}
+
 // ---- math helpers (stable's) ---------------------------------------------------------------------------------------
 
 trait Radians { fn to_radians_net(self) -> f64; }
