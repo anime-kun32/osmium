@@ -386,9 +386,10 @@ impl crate::Scene {
             let end = [o.start + (pre as f32 * 0.2) as i32, if matches!(o.kind, CatchKind::Droplet | CatchKind::TinyDroplet) { o.start + 2000 } else { i32::MIN }, fx.missed[i].map_or(i32::MIN, |m| m + 500)].into_iter().max().unwrap();
             if t > end { continue }
             let mut rot = rotation(i, o);
-            // a miss turns it 0 → 2 over 500 ms as it falls on
-            // shortcut: a missed droplet's own spin is not resumed after the turn, until stable's transform order is traced
-            if let Some(m) = fx.missed[i] { if t >= m { rot = tween(0.0, 2.0, tf, m as f64, (m + 500) as f64, 0) } }
+            // a miss turns it 0 → 2 over 500 ms as it falls on; a sprite takes the first of its running rotations (its list order), so a
+            // droplet's own spin (to 2 s past its time) wins while it runs, a banana's until its time
+            let own_until = match o.kind { CatchKind::Droplet | CatchKind::TinyDroplet => o.start + 2000, CatchKind::Banana => o.start, CatchKind::Fruit => i32::MIN };
+            if let Some(m) = fx.missed[i] { if t >= m && t > own_until { rot = tween(0.0, 2.0, tf, m as f64, (m + 500) as f64, 0) } }
             let y = fall_y(o, t, pre);
             let mut scale = base_scale(o);
             if o.kind == CatchKind::Banana { scale = tween(o.banana_scale, 0.6, tf, (o.start - pre) as f64, o.start as f64, 0) }

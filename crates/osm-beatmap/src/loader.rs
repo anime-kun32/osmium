@@ -377,7 +377,7 @@ fn hit_object(line: &str, flip: bool, force_new_combo: bool, mode: i32) -> Resul
             filename: p.get(4).map_or(String::new(), |s| s.to_string()),
         })
     };
-    let mut o = HitObject { x, y, time, new_combo: new_combo || force_new_combo, combo_skip, hitsound, sample: Sample::default(), kind: Kind::Circle };
+    let mut o = HitObject { x, y, time, new_combo: new_combo || force_new_combo, file_new_combo: new_combo, combo_skip, hitsound, sample: Sample::default(), kind: Kind::Circle };
     if ty & 1 != 0 {
         if f.len() > 5 && !f[5].is_empty() { o.sample = extras(f[5])? }
     } else if ty & 2 != 0 {

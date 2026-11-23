@@ -97,18 +97,22 @@ pub fn objects(bm: &Beatmap, mods: i32, catcher_width: f32, combo_colours: usize
     let edge_sets = !catch_native || bm.format_version >= 14;
     let mut list: Vec<CatchObject> = vec![];
     let order: Vec<usize> = if bm.file_order.len() == bm.hit_objects.len() { bm.file_order.clone() } else { (0..bm.hit_objects.len()).collect() };
+    // stable's loader forces a new combo while nothing was added yet or the last object added was a banana (a hold adds nothing, nor does
+    // an empty shower)
+    let mut forced = true;
     for i in order {
         let h = &bm.hit_objects[i];
+        let nc = h.file_new_combo || forced;
         let made = match &h.kind {
             Kind::Circle => {
                 let x = f.warp(h.x as f32, h.time);
-                let mut o = CatchObject::new(CatchKind::Fruit, h.time, x, h.new_combo, i, Sound { hitsound: h.hitsound, set: h.sample.normal_set, addition: h.sample.addition_set }, f.next_fruit());
+                let mut o = CatchObject::new(CatchKind::Fruit, h.time, x, nc, i, Sound { hitsound: h.hitsound, set: h.sample.normal_set, addition: h.sample.addition_set }, f.next_fruit());
                 o.own_sample = true;
                 vec![(o, true)]
             }
             Kind::Slider { points, .. } => {
                 let fruit = f.next_fruit();
-                let out = f.slider(bm, i, fruit, edge_sets)?;
+                let out = f.slider(bm, i, fruit, edge_sets, nc)?;
                 // stable remembers the last control point (not the path's end) and the start time (its end isn't known yet)
                 f.last_x = points.last().map_or(h.x, |p| p.0) as f32;
                 f.last_time = h.time;
@@ -117,6 +121,7 @@ pub fn objects(bm: &Beatmap, mods: i32, catcher_width: f32, combo_colours: usize
             Kind::Spinner { end_time } => f.spinner(h.time, *end_time, i),
             Kind::Hold { .. } => vec![],
         };
+        if let Some(last) = made.last() { forced = last.0.kind == CatchKind::Banana }
         for (o, nc_type) in made { insert(&mut list, o, nc_type) }
     }
     // after a break the next object starts a combo; the colour index moves on at each object that was made as a combo start
@@ -208,7 +213,7 @@ impl Factory {
     }
 
     /// A slider's fruits: its head, droplets on its ticks, a fruit at each repeat and at its end, tiny droplets between.
-    fn slider(&mut self, bm: &Beatmap, i: usize, fruit: u8, edge_sets: bool) -> Result<Vec<(CatchObject, bool)>, String> {
+    fn slider(&mut self, bm: &Beatmap, i: usize, fruit: u8, edge_sets: bool, new_combo: bool) -> Result<Vec<(CatchObject, bool)>, String> {
         let h = &bm.hit_objects[i];
         let Kind::Slider { slides, edge_hitsounds, edge_sets: sets, .. } = &h.kind else { return Ok(vec![]) };
         let Some(sl) = SliderInfo::new(bm, i) else { return Ok(vec![]) };
@@ -227,7 +232,7 @@ impl Factory {
         let repeats: Vec<i32> = if per > 0 { (0..pts.len().saturating_sub(1)).filter(|&k| (k as i32 + 1) % per == 0).map(|k| pts[k]).collect() } else { vec![] };
         let at = |t: i32| ball_at(&sl, segments, start_pos, t);
         let mut out = vec![];
-        let mut head = CatchObject::new(CatchKind::Fruit, start, start_pos.0, h.new_combo, i, Sound { hitsound: edge_sound(0), ..Default::default() }, fruit);
+        let mut head = CatchObject::new(CatchKind::Fruit, start, start_pos.0, new_combo, i, Sound { hitsound: edge_sound(0), ..Default::default() }, fruit);
         if edge_sets { (head.sound.set, head.sound.addition) = info(0) } else { head.sound.addition = sets.first().map(|s| s.1).filter(|&a| a != 0).unwrap_or(h.sample.addition_set) }
         out.push((head, true));
         let (mut prev, mut edge) = (start, 1);

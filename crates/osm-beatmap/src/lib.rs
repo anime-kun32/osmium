@@ -62,6 +62,8 @@ pub struct HitObject {
     pub time: i32,
     /// Effective flag: the file's bit, forced on for the first object and for the object after a spinner (stable's loader).
     pub new_combo: bool,
+    /// The file's own new-combo bit (catch forces new combos by its own rule: after its first fruit / a banana shower).
+    pub file_new_combo: bool,
     pub combo_skip: i32,
     pub hitsound: i32,
     pub sample: Sample,

@@ -9,7 +9,7 @@ fn main() {
         match osm_beatmap::catch::objects(&bm, mods, osm_beatmap::catch::catcher_width(&bm, mods, h), std::env::var("COLOURS").map_or(4, |v| v.parse().unwrap())) {
             Ok(list) => for o in list {
                 let k = match o.kind { osm_beatmap::catch::CatchKind::Fruit => 'F', osm_beatmap::catch::CatchKind::Droplet => 'D', osm_beatmap::catch::CatchKind::TinyDroplet => 'T', osm_beatmap::catch::CatchKind::Banana => 'B' };
-                println!("{name}\t{k}\t{}\t{}\t{}\t{}\t{}\t{}\t0\t{}\t{}\t{}", o.start, o.x, o.hyperdash() as u8, o.hyper_distance, o.new_combo as u8, o.last_in_combo as u8, o.sound.hitsound, o.sound.set, o.sound.addition);
+                println!("{name}\t{k}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", o.start, o.x, o.hyperdash() as u8, o.hyper_distance, o.new_combo as u8, o.last_in_combo as u8, o.colour % 4, o.sound.hitsound, o.sound.set, o.sound.addition);
             },
             Err(e) => eprintln!("{name}: {e}"),
         }

@@ -4,7 +4,9 @@
 //! normal) and has no one-minute timeout per map.
 use std::{collections::HashSet, path::PathBuf, sync::{mpsc, Arc, Condvar, Mutex}};
 
-/// The combo colours the calculator's load sees (the skin's or the map's; any count draws the same banana randomness, none one less).
+/// The combo colours the calculator's load sees: it parses only the objects, so the colours are the skin's (at least Combo1-4), or the
+/// last fully loaded map's when it had a `[Colours]` section (stable's shared beatmap colours). Any count > 0 draws the same banana
+/// randomness; only a last map with a `[Colours]` section listing no combo colours would give 0 (one draw less per banana), which this ignores.
 const CATCH_COLOURS: usize = 4;
 
 /// (priority, map, window height, play mode)
