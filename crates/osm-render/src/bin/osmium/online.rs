@@ -27,6 +27,8 @@ pub enum Cmd {
     PresenceAll,
     /// a user's avatar (`a.<server>/<id>`), answered with `Event::Avatar`
     Avatar(i32),
+    /// a country's flag (lazer's flag textures, by ISO code), answered with `Event::Flag`
+    Flag(String),
     /// a finished play to submit (signed in only), answered with `Event::Submitted`
     Submit(Box<osm_render::submit::Submission>),
     /// a score submission was refused with "error: reset" (true) / "error: verify" (false): as the sign-in's answers
@@ -58,6 +60,8 @@ pub enum Event {
     Stats(Stats),
     /// the user's avatar, downloaded
     Avatar(i32, Image),
+    /// a country's flag, downloaded
+    Flag(String, Image),
     /// a chat packet, to show after this many ms (stable spreads the messages of one poll over the next interval)
     Chat(bancho::Incoming, f64),
     /// a connection attempt starts (the chat says so)
@@ -303,6 +307,7 @@ mod net {
                 Cmd::Presence(ids) => for id in ids { if id > 0 && !self.asked.contains(&id) { self.asked.push(id); self.pending.push(id) } },
                 Cmd::PresenceAll => if self.connected { self.query_all(); },
                 Cmd::Avatar(id) => self.fetch_avatar(id),
+                Cmd::Flag(code) => self.fetch_flag(code),
                 Cmd::Submit(s) => self.submit(*s),
                 Cmd::SubmitAccount(true) => self.password_reset(),
                 Cmd::SubmitAccount(false) => self.require_verification(),
@@ -625,6 +630,16 @@ mod net {
             std::thread::spawn(move || {
                 let img = agent.get(&url).call().ok().and_then(|mut r| r.body_mut().with_config().limit(8 << 20).read_to_vec().ok()).and_then(|b| osm_assets::decode_any(&b));
                 if let Some(img) = img { let _ = events.send(Event::Avatar(id, img)); }
+            });
+        }
+
+        /// Lazer's flag texture for an ISO country code (its unknown flag "__" when it has none), handed over decoded.
+        fn fetch_flag(&self, code: String) {
+            let (agent, events) = (self.agent.clone(), self.events.clone());
+            std::thread::spawn(move || {
+                let get = |c: &str| agent.get(&format!("https://raw.githubusercontent.com/ppy/osu-resources/master/osu.Game.Resources/Textures/Flags/{c}.png")).call().ok()
+                    .and_then(|mut r| r.body_mut().with_config().limit(1 << 20).read_to_vec().ok()).and_then(|b| osm_assets::decode_any(&b));
+                if let Some(img) = get(&code).or_else(|| get("__")) { let _ = events.send(Event::Flag(code, img)); }
             });
         }
     }

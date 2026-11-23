@@ -1707,6 +1707,16 @@ impl Scene {
                 hud_layout::place(cv, from, &[p], Native { at: (0.0, 0.0), k: s, rot: 0.0 }, Bounds::new(bw, bh));
             }
         }
+        // `PlayerFlag`: the flag stretched over its Width x Height box (40 x 40/1.4 by default); no flag known: nothing, like the avatar
+        if let Some(flag) = self.hud_info.flag.as_ref() {
+            for p in self.places(sp, Hud::Flag) {
+                let Place::At(item) = p else { continue };
+                let (bw, bh) = (item.size.0.unwrap_or(40.0), item.size.1.unwrap_or(40.0 / 1.4));
+                let from = cv.cmds.len();
+                cv.cmds.push(Cmd::Sprite { img: flag.clone(), cx: bw * s / 2.0, cy: bh * s / 2.0, w: bw * s, h: bh * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: layer_a, additive: false });
+                hud_layout::place(cv, from, &[p], Native { at: (0.0, 0.0), k: s, rot: 0.0 }, Bounds::new(bw, bh));
+            }
+        }
         // `LegacyRankDisplay`: the running grade's `ranking-<grade>-small` (lazer: a change shows at most every 1500 ms, an additive copy
         // growing to 1.625x while fading out over 500 ms). The grade is stable's for the running counts. shortcut: no rank-up / rank-down
         // sounds (lazer's own samples, stable has none), upgrade if a skin sample convention appears

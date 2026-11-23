@@ -318,9 +318,9 @@ impl Scene {
 
     /// Makes this an osu!mania play's scene (or not): its combo bursts and Colour meter are mania's.
     /// What a lazer skin layout's text items show (`hud_layout::Info::new`; the span and mods are the scene's).
-    /// `avatar`: the player's, when known.
-    pub fn set_hud_info(&mut self, bm: &Beatmap, unicode: bool, status: u8, stars_pp: Option<(f64, f64)>, player: String, avatar: Option<std::sync::Arc<osm_assets::Image>>) {
-        self.hud_info = std::sync::Arc::new(hud_layout::Info { avatar, ..hud_layout::Info::new(bm, self.mods, self.span, unicode, status, stars_pp, player) });
+    /// `avatar`, `flag`: the player's avatar and country flag, when known.
+    pub fn set_hud_info(&mut self, bm: &Beatmap, unicode: bool, status: u8, stars_pp: Option<(f64, f64)>, player: String, avatar: Option<std::sync::Arc<osm_assets::Image>>, flag: Option<std::sync::Arc<osm_assets::Image>>) {
+        self.hud_info = std::sync::Arc::new(hud_layout::Info { avatar, flag, ..hud_layout::Info::new(bm, self.mods, self.span, unicode, status, stars_pp, player) });
     }
     /// The pp counter's calculation (`osm_beatmap::pp::Live`) for a layout that shows one.
     pub fn set_live_pp(&mut self, live: Option<osm_beatmap::pp::LiveFeed>) {

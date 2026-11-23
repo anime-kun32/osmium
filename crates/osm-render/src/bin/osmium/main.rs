@@ -963,11 +963,15 @@ impl Ctx<'_> {
                 }
                 online::Event::Presence(p) if Some(p.user_id) == me_id => {
                     o.cfg.set("Username", p.name.clone());
-                    bancho::update_me(|m| if let Some(m) = m { m.name = p.name });
+                    let new_country = bancho::ME.read().unwrap().as_ref().is_some_and(|m| m.country != Some(p.country));
+                    bancho::update_me(|m| if let Some(m) = m { m.name = p.name; m.country = Some(p.country) });
+                    // the skin layouts' `PlayerFlag`
+                    if new_country { ui.net.send(online::Cmd::Flag(bancho::COUNTRY_CODES.get(p.country as usize).copied().unwrap_or("__").into())) }
                 }
                 online::Event::Privileges(p) => bancho::update_me(|m| if let Some(m) = m { m.privileges = p }),
                 online::Event::Stats(s) if Some(s.user_id) == me_id => bancho::update_me(|m| if let Some(m) = m { m.receive_stats(s) }),
                 online::Event::Avatar(id, img) if Some(id) == me_id => bancho::update_me(|m| if let Some(m) = m { m.avatar = Some(Arc::new(img)) }),
+                online::Event::Flag(code, img) => bancho::update_me(|m| if let Some(m) = m.as_mut().filter(|m| m.country.and_then(|c| bancho::COUNTRY_CODES.get(c as usize)).is_some_and(|c| *c == code)) { m.flag = Some(Arc::new(img)) }),
                 online::Event::Submitted(map, reply, complete, passed, body) => {
                     // stable's SubmissionComplete (the ranking's results)
                     if complete { *self.submission.borrow_mut() = Some((map.clone(), body)) }
@@ -4156,8 +4160,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let stars_pp = if l.wants_difficulty() { std::fs::read(map_path).ok().and_then(|b| osm_beatmap::pp::best(&b, mode_n, mods)) } else { None };
         let status = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(0, |d| d.status);
         // your own avatar when you play (shortcut: a watched score's player gets none, upgrade once the watch carries their user id)
-        let avatar = (replay.is_none() && mods & osm_render::modselect::AUTO == 0).then(|| osm_render::bancho::ME.read().ok()?.as_ref()?.avatar.clone()).flatten();
-        scene.set_hud_info(&bm, show_unicode(&ctx.opts.borrow().cfg), status, stars_pp, player, avatar);
+        let (avatar, flag) = (replay.is_none() && mods & osm_render::modselect::AUTO == 0).then(|| osm_render::bancho::ME.read().ok()?.as_ref().map(|m| (m.avatar.clone(), m.flag.clone()))).flatten().unwrap_or_default();
+        scene.set_hud_info(&bm, show_unicode(&ctx.opts.borrow().cfg), status, stars_pp, player, avatar, flag);
         // the pp counter's calculation, when the layout has one
         if l.places(["osu", "taiko", "fruits", "mania"][mode_n.clamp(0, 3) as usize], osm_render::hud_layout::Kind::Pp).iter().any(|p| *p != osm_render::hud_layout::Place::Native) {
             scene.set_live_pp(std::fs::read(map_path).ok().map(|b| osm_beatmap::pp::LiveFeed::spawn(b, mode_n, mods)));

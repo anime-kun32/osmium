@@ -1,7 +1,7 @@
 //! osu!(lazer)'s skin layouts (an osmium extra, off with `LEGACY=1`): a skin's `MainHUDComponents.json`, written by lazer's skin
 //! editor, places the HUD items. The stable items lazer has a "legacy" counterpart of (score, accuracy, combo, health bar, song progress
 //! pie, key overlay, hit error meters) are drawn the stable way and moved to where the layout puts them; `SkinnableSprite`s draw the skin
-//! image they name; the text items (`TextElement`, `BeatmapAttributeText`, `PlayerName`) are drawn in stable's default font (Aller). Lazer-only components (Argon / Triangles pieces, pp counter, leaderboard, avatars, texts…) are not drawn.
+//! image they name; the text items (`TextElement`, `BeatmapAttributeText`, `PlayerName`) are drawn in stable's default font (Aller). Lazer-only components (Argon / Triangles pieces, pp counter, leaderboard, avatars, texts…) are not drawn; `PlayerAvatar` and `PlayerFlag` show the signed-in player's avatar and country flag.
 //!
 //! Coordinates are lazer's: the HUD fills the window at a 1024x768 draw size kept by the smaller axis (`min(w / 1024, h / 768)`
 //! px per unit), each item at `anchor point + position`, rotated and scaled about its origin point on its box (content plus margin).
@@ -10,7 +10,7 @@ use crate::draw::{Canvas, Cmd};
 
 /// A HUD item lazer can place that osmium draws.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Kind { Score, Accuracy, Combo, Health, Progress, Keys, ErrorBar, ErrorColour, Sprite, Text, AttributeText, PlayerName, Avatar,
+pub enum Kind { Score, Accuracy, Combo, Health, Progress, Keys, ErrorBar, ErrorColour, Sprite, Text, AttributeText, PlayerName, Avatar, Flag,
     /// lazer's legacy-style items stable has no screen spot for: the live rank letter, the pp counter
     Rank, Pp,
     /// stable's own items lazer's layout may hold a copy of: the in-game scoreboard, the mod icons, the (horizontal) hit error bar
@@ -46,6 +46,7 @@ impl Kind {
             "BeatmapAttributeText" => Kind::AttributeText,
             "PlayerName" => Kind::PlayerName,
             "PlayerAvatar" => Kind::Avatar,
+            "PlayerFlag" => Kind::Flag,
             _ => return None,
         })
     }
@@ -72,7 +73,7 @@ pub struct Item {
     pub sprite: Option<String>,
     /// the text items' settings
     pub text: TextSettings,
-    /// Width / Height (`PlayerAvatar` sizes itself by them; the other items autosize)
+    /// Width / Height (`PlayerAvatar` / `PlayerFlag` size themselves by them; the other items autosize)
     pub size: (Option<f32>, Option<f32>),
     /// `PlayerAvatar`'s corner radius, a fraction of its default 80 unit size
     pub corner_radius: f32,
@@ -102,9 +103,9 @@ pub const ATTRIBUTES: [(&str, &str); 14] = [("CircleSize", "Circle Size"), ("HPD
     ("StarRating", "Star Rating"), ("Title", "Title"), ("Artist", "Artist"), ("DifficultyName", "Difficulty"), ("Creator", "Creator"), ("Length", "Length"),
     ("RankedStatus", "Beatmap Status"), ("BPM", "BPM"), ("Source", "Source"), ("MaxPP", "Max PP")];
 
-/// What the text items show (each `BeatmapAttribute`'s value text, the player's name) and the player's avatar.
+/// What the text items show (each `BeatmapAttribute`'s value text, the player's name), the player's avatar and country flag.
 #[derive(Clone, Default)]
-pub struct Info { pub attributes: [String; 14], pub player: String, pub avatar: Option<std::sync::Arc<osm_assets::Image>> }
+pub struct Info { pub attributes: [String; 14], pub player: String, pub avatar: Option<std::sync::Arc<osm_assets::Image>>, pub flag: Option<std::sync::Arc<osm_assets::Image>> }
 
 impl Item {
     /// The text a text item shows (None for the other kinds).
@@ -149,7 +150,7 @@ impl Info {
         Info { attributes: [two(adjust(d("CircleSize", 5.0), 1.3, mods)), two(adjust(d("HPDrainRate", 5.0), 1.4, mods)), two(od), two(ar),
             format!("{:.2}", (stars * 100.0).floor() / 100.0), pick(m("TitleUnicode"), m("Title")), pick(m("ArtistUnicode"), m("Artist")), m("Version"), m("Creator"),
             length, status.into(), ((60000.0 / most_common_beat_length(&bm.timing_points, span.1 as f64)) * rate).round().to_string(), m("Source"),
-            pp.round().to_string()], player, avatar: None }
+            pp.round().to_string()], player, avatar: None, flag: None }
     }
 }
 
@@ -459,6 +460,8 @@ mod tests {
         let none = Layout::parse(r#"[ { "Type": "osu.Game.Screens.Play.HUD.PlayerAvatar, osu.Game", "Width": 80.0, "Height": 60.0, "Settings": { "corner_radius": 0.5 } } ]"#).unwrap();
         let a = &none.global.as_ref().unwrap()[0];
         assert_eq!((a.kind, a.size, a.corner_radius), (Kind::Avatar, (Some(80.0), Some(60.0)), 0.5));
+        let flag = Layout::parse(r#"[ { "Type": "osu.Game.Screens.Play.HUD.PlayerFlag, osu.Game", "Width": 60.0 } ]"#).unwrap();
+        assert_eq!(flag.global.as_ref().unwrap()[0].kind, Kind::Flag);
         assert_eq!(most_common_beat_length(&[tp(500.0, 500.0), tp(1000.0, 300.0)], 4000.0), 300.0);
     }
 

@@ -181,6 +181,15 @@ const COUNTRIES: [&str; 253] = [
     "Other", "Aland Islands", "Guernsey", "Isle of Man", "Jersey", "St. Barthelemy", "Saint Martin",
 ];
 
+#[test]
+fn country_codes_line_up_with_names() {
+    let at = |n: &str, c: &str| (COUNTRIES.iter().position(|x| *x == n), crate::bancho::COUNTRY_CODES.iter().position(|x| *x == c));
+    for (n, c) in [("Portugal", "PT"), ("United States", "US"), ("Germany", "DE"), ("Japan", "JP"), ("Zimbabwe", "ZW"), ("Saint Martin", "MF")] {
+        let (a, b) = at(n, c);
+        assert!(a.is_some() && a == b, "{n} {c}");
+    }
+}
+
 /// `bStatus` names, for the status line.
 const ACTIONS: [&str; 14] = ["Idle", "Afk", "Playing", "Editing", "Modding", "Multiplayer", "Watching", "Unknown", "Testing", "Submitting", "Paused", "Lobby", "Multiplaying", "OsuDirect"];
 
