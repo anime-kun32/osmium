@@ -1141,7 +1141,7 @@ impl Session {
     /// A catch play's objects (empty otherwise).
     pub fn catch_objects(&self) -> &[catch::CatchObject] { self.catch.as_ref().map_or(&[], |c| &c.objs) }
     /// A catch play's results so far (with what the plate did).
-    pub fn catches(&self) -> Vec<catch::judge::Catch> { self.catch.as_ref().map_or(vec![], |c| c.j.catches().to_vec()) }
+    pub fn catches(&self) -> &[catch::judge::Catch] { self.catch.as_ref().map_or(&[], |c| c.j.catches()) }
     /// How many catch results there are so far.
     pub fn catch_count(&self) -> usize { self.catch.as_ref().map_or(0, |c| c.j.catches().len()) }
     /// A catch play's catcher now.

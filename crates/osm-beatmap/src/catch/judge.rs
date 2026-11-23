@@ -510,6 +510,23 @@ mod tests {
     }
 
     #[test]
+    fn live_session_moves_and_catches() {
+        use crate::judge::{CatchOpts, Input, Opts, Session, CATCH_RIGHT};
+        // one fruit at the left edge, one 200 px right of it 1 s later: walking (0.5 px/ms) gets there
+        let bm = crate::parse("osu file format v14\n[General]\nMode: 2\n[Difficulty]\nCircleSize:4\nApproachRate:8\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,1000,5,0\n456,192,2000,1,0\n");
+        let mut s = Session::new(&bm, 0, Opts { catch: Some(CatchOpts { combo_colours: 4 }), ..Opts::default() });
+        for t in (0..2600).step_by(16) {
+            s.push(Input { t, x: 0.0, y: 0.0, keys: if (1100..1550).contains(&t) { CATCH_RIGHT } else { 0 } });
+            s.elapsed_now = Some(16.0);
+            s.advance_to(t + 1);
+        }
+        let c = s.catches();
+        assert_eq!(c.len(), 2);
+        assert!(c.iter().all(|c| c.caught), "{c:?} catcher {:?}", s.catcher());
+        assert!((s.catcher().unwrap().x - (256.0 + 0.5 * 16.0 * 28.0)).abs() < 0.5, "{:?}", s.catcher());
+    }
+
+    #[test]
     fn grades() {
         let e = |n300, miss| Event { t: 0, obj: 0, part: Part::Catch, code: 0, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300, n100: 0, n50: 0, miss, geki: 0, katu: 0, update: 0 };
         use score::Grade::*;
