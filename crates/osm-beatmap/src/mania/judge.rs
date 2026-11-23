@@ -619,6 +619,20 @@ mod tests {
         assert!(j.hp_display_at(-1800) < 1.0 && j.hp_display_at(0) > 199.0);
     }
 
+    /// A replay's press and release in the same ms are two updates: the tap hits.
+    #[test]
+    fn same_ms_replay_frames_each_get_an_update() {
+        use crate::judge::{ManiaOpts, Opts, Session};
+        let (bm, _, _) = setup("64,192,1000,1,0,0:0:0:0:\n", 0);
+        let mo = ManiaOpts { relative_speed: 10.0, hit_position: 402, split: false, special: crate::mania::SpecialStyle::None, seed: 0 };
+        let mut s = Session::new(&bm, 0, Opts { mania: Some(mo), ..Opts::default() });
+        s.replay = true;
+        for keys in [1, 0] { s.push(Input { t: 1000, x: 0.0, y: 0.0, keys }) }
+        s.advance_to(s.t_end);
+        let j = s.snapshot(&bm, false);
+        assert_eq!(j.events.iter().map(|e| e.code).collect::<Vec<_>>(), vec![H320]);
+    }
+
     /// Active play (stable's break mode off) starts when the first note scrolls in: the mania preempt, not the approach rate's.
     #[test]
     fn active_span_starts_with_the_mania_preempt() {

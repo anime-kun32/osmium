@@ -1157,9 +1157,19 @@ impl Session {
             let mut t = m.t.unwrap_or((t_to - 1).min(self.t_start));
             m.j.replay = self.replay;
             while t < t_to && m.j.fail.is_none() {
-                while m.k < self.inputs.len() && self.inputs[m.k].t <= t { m.keys = self.inputs[m.k].keys; m.k += 1 }
-                if m.k >= self.inputs.len() && self.replay { m.j.replay_to_end = true }
-                m.j.step(t, m.keys);
+                // replay frames sharing this ms each get their own update (playback takes one frame per update), as for osu!
+                loop {
+                    let mut split = false;
+                    while m.k < self.inputs.len() && self.inputs[m.k].t <= t {
+                        m.keys = self.inputs[m.k].keys;
+                        m.k += 1;
+                        split = self.replay && self.inputs[m.k - 1].t == t && self.inputs.get(m.k).is_some_and(|i| i.t == t);
+                        if split { break }
+                    }
+                    if m.k >= self.inputs.len() && self.replay { m.j.replay_to_end = true }
+                    m.j.step(t, m.keys);
+                    if !split || m.j.fail.is_some() { break }
+                }
                 if t >= self.t_end - 500 { m.j.complete() }
                 t += 1;
             }
