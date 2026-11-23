@@ -1154,8 +1154,21 @@ impl Session {
         if let Some(m) = self.mania.as_mut() {
             // mania runs from the first call on (a press in the lead-in plays the column's first note's sound); one update per ms with the keys of
             // the last frame at or before it
-            let mut t = m.t.unwrap_or((t_to - 1).min(self.t_start));
             m.j.replay = self.replay;
+            if !self.replay {
+                // live play: one update per call, at its time (stable judges once per frame, with the keys as polled then; a frame at the
+                // same song time as the last is an update too)
+                let t = t_to - 1;
+                if m.j.fail.is_none() && m.t.is_none_or(|p| t >= p - 1) {
+                    while m.k < self.inputs.len() && self.inputs[m.k].t <= t { m.keys = self.inputs[m.k].keys; m.k += 1 }
+                    m.j.step(t, m.keys);
+                    if t >= self.t_end - 500 { m.j.complete() }
+                    m.t = Some(t + 1);
+                    self.t = t + 1;
+                }
+                return;
+            }
+            let mut t = m.t.unwrap_or((t_to - 1).min(self.t_start));
             while t < t_to && m.j.fail.is_none() {
                 // replay frames sharing this ms each get their own update (playback takes one frame per update), as for osu!
                 loop {

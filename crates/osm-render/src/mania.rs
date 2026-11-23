@@ -371,6 +371,10 @@ pub struct ManiaScene {
     speed: Vec<(f64, f64)>, cum: Vec<f64>, barlines: Vec<f64>, arrows: Vec<f64>,
     /// unit-speed distances of each note's start and end (the notes stay the same for the play)
     note_dist: std::sync::OnceLock<Vec<(f64, f64)>>,
+    /// the notes' and barlines' scroll keyframes, for one scroll speed and set of sprite heights
+    key_cache: std::sync::Mutex<Option<Arc<KeyCache>>>,
+    /// the barlines' keyframes for one scroll speed
+    bar_cache: std::sync::Mutex<Option<(u64, Arc<Vec<Keys>>)>>,
     /// beat lengths of the uninherited points (the stage light's fade length)
     reds: Vec<TimingPoint>,
     /// the columns' key names (labels shown over the keys for 3.5 s from `labels_from` game-clock ms)
@@ -427,12 +431,39 @@ impl ManiaScene {
         while speed.first().is_some_and(|s| t as f64 > s.0) && arrows.len() < 3 { arrows.push(t as f64); t -= 1000 }
         let mut cum = vec![0.0];
         for w in speed.windows(2).take(speed.len().saturating_sub(2)) { cum.push(cum.last().unwrap() + mania::distance(1.0, w[0].1, w[1].0 - w[0].0)) }
-        Self { cfg, sprites, split, relative_speed, speed, cum, note_dist: Default::default(), barlines, arrows, reds: bm.timing_points.iter().filter(|p| p.uninherited).cloned().collect(),
+        Self { cfg, sprites, split, relative_speed, speed, cum, note_dist: Default::default(), key_cache: Default::default(), bar_cache: Default::default(), barlines, arrows, reds: bm.timing_points.iter().filter(|p| p.uninherited).cloned().collect(),
             key_names: vec![], labels_from: None, no_barlines: false, combo_burst: false, burst_random: false }
     }
 
     /// The same scene for a reloaded map (its notes may have changed).
-    pub fn reset_cache(mut self) -> Self { self.note_dist = Default::default(); self }
+    pub fn reset_cache(mut self) -> Self { self.note_dist = Default::default(); self.key_cache = Default::default(); self.bar_cache = Default::default(); self }
+
+    /// The barlines' scroll keyframes, cached.
+    fn bar_keys(&self) -> Arc<Vec<Keys>> {
+        let mut c = self.bar_cache.lock().unwrap();
+        if let Some((s, k)) = c.as_ref().filter(|c| c.0 == self.relative_speed.to_bits()) { let _ = s; return k.clone() }
+        let k = Arc::new(self.barlines.iter().map(|&b| self.keys(b, self.cfg.barline_height as f64, 0.0, 0.0)).collect::<Vec<_>>());
+        *c = Some((self.relative_speed.to_bits(), k.clone()));
+        k
+    }
+
+    /// The scroll keyframes of every note (`heights`: per column the note, hold head and tail sprite heights) and barline, cached.
+    fn key_cache(&self, notes: &[Note], heights: &[(f32, f32, f32)]) -> Arc<KeyCache> {
+        let mut c = self.key_cache.lock().unwrap();
+        if let Some(k) = c.as_ref().filter(|k| k.speed == self.relative_speed.to_bits() && k.heights == heights) { return k.clone() }
+        let notes = notes.iter().map(|n| {
+            let (nh, lh, th) = heights.get(n.column).copied().unwrap_or_default();
+            let hh = if n.kind == NoteKind::Normal { nh } else { lh };
+            let (s, e, i) = (n.start as f64, n.end as f64, self.offset_index(n.start as f64));
+            let head_back = self.keys_back(s, i, hh as f64, 0.0);
+            NoteKeys { head: self.keys(s, hh as f64, 0.0, 0.0), head_back,
+                body: if n.is_long() { self.keys(s, hh as f64 / 2.0, -hh / 2.0, e - s) } else { vec![] },
+                tail: if n.is_long() { self.keys(e, th as f64, 0.0, 0.0) } else { vec![] } }
+        }).collect();
+        let k = Arc::new(KeyCache { speed: self.relative_speed.to_bits(), heights: heights.to_vec(), notes });
+        *c = Some(k.clone());
+        k
+    }
 
     /// Unit-speed scroll distance from the first section's start to `t` (before it the first section's speed goes on).
     fn unit_dist(&self, t: f64) -> f64 {
@@ -442,16 +473,56 @@ impl ManiaScene {
         let (a, bl) = self.speed[i];
         self.cum[i] + mania::distance(1.0, bl, t - a)
     }
-    /// Scroll distance at the play's speed (stage px).
-    fn dist(&self, t: f64) -> f64 { self.unit_dist(t) * self.relative_speed }
 
-    /// Whether a sprite timed at `at` shows at `t`: stable's scroll transforms start once it is at the top (its position at
-    /// min(`extra`, 0), above which it would not show anyway), never before the first section's start.
-    fn shown(&self, at: f64, t: f64, extra: f64) -> bool { t >= self.speed.first().map_or(f64::MIN, |s| s.0) && self.y(at, t) >= extra.min(0.0) }
+    /// The section in effect just before `time` (stable's `findOffsetIndex`: the last starting before it, else the first).
+    fn offset_index(&self, time: f64) -> usize { self.speed.partition_point(|s| s.0 < time).saturating_sub(1) }
 
-    /// y (stage px from the top) at `t` of a sprite timed at `at`.
-    fn y(&self, at: f64, t: f64) -> f64 { self.cfg.hit_position as f64 - (self.dist(at) - self.dist(t)) }
-    fn y_from(&self, d_at: f64, t: f64) -> f64 { self.cfg.hit_position as f64 - (d_at - self.unit_dist(t)) * self.relative_speed }
+    /// stable's scroll transforms of a sprite timed at `time` (`addTransformations`): vertical movement keyframes in whole ms from where
+    /// it comes in (min(`extra`, 0)) to the hit position at `time`, on for `extra_time` of scrolling, then out to 480 + max(`extra`, 0).
+    fn keys(&self, time: f64, extra: f64, offset_y: f32, extra_time: f64) -> Keys {
+        let i = self.offset_index(time);
+        let mut k = self.keys_back(time, i, extra, offset_y);
+        k.extend(self.keys_forward(time, i, extra, offset_y, extra_time));
+        k.sort_by_key(|k| (k.0, k.1));
+        k
+    }
+
+    fn keys_back(&self, mut end: f64, index: usize, extra: f64, offset_y: f32) -> Keys {
+        let (rs, mut pos, top) = (self.relative_speed, self.cfg.hit_position as f64, extra.min(0.0));
+        let mut k = vec![];
+        for &(off, bl) in self.speed[..=index.min(self.speed.len().saturating_sub(1))].iter().rev() {
+            let (mut from, mut p) = (off, pos - mania::distance(rs, bl, end - off));
+            if from == end { continue }
+            if p < top { (from, p) = (end - mania::time_for(rs, bl, pos - top), top) }
+            k.push((from as i32, end as i32, (p + offset_y as f64) as f32, (pos + offset_y as f64) as f32));
+            if p == top { break }
+            (end, pos) = (from, p);
+        }
+        k
+    }
+
+    fn keys_forward(&self, mut start: f64, index: usize, extra: f64, offset_y: f32, extra_time: f64) -> Keys {
+        let (rs, hp) = (self.relative_speed, self.cfg.hit_position as f64);
+        let (mut pos, mut limit, mut until) = (hp, f64::INFINITY, start + extra_time);
+        let mut k = vec![];
+        for i in index..self.speed.len().saturating_sub(1) {
+            let bl = self.speed[i].1;
+            loop {
+                let mut to = self.speed[i + 1].0.min(until);
+                let mut p = pos + mania::distance(rs, bl, to - start);
+                if start != to {
+                    if p > limit { (to, p) = (start + mania::time_for(rs, bl, limit - pos), limit) }
+                    k.push((start as i32, to as i32, pos as f32 + offset_y, p as f32 + offset_y));
+                    if p == limit { return k }
+                    (start, pos) = (to, p);
+                }
+                if to != until { break }
+                (limit, until) = (p - hp + 480.0 + extra.max(0.0), f64::INFINITY);
+            }
+        }
+        k
+    }
+
     /// The time the unit-speed distance reaches `d` (inverse of `unit_dist`).
     fn unit_time(&self, d: f64) -> f64 {
         if self.cum.is_empty() { return d }
@@ -459,6 +530,25 @@ impl ManiaScene {
         let (a, bl) = self.speed[i];
         a + mania::time_for(1.0, bl, d - self.cum[i])
     }
+}
+
+/// Vertical movement keyframes (start ms, end ms, from y, to y), sorted.
+type Keys = Vec<(i32, i32, f32, f32)>;
+
+/// A note's keyframes: the head's (and its way in alone: its way out is dropped while it is held), the hold body's and the tail's.
+struct NoteKeys { head: Keys, head_back: Keys, body: Keys, tail: Keys }
+
+struct KeyCache { speed: u64, heights: Vec<(f32, f32, f32)>, notes: Vec<NoteKeys> }
+
+/// A sprite's y at `t` from its keyframes (stable's transform update): the first one running wins, between two the last one ended
+/// holds; None (not drawn) before the first starts or after the last ends.
+fn key_y(k: &[(i32, i32, f32, f32)], t: i32) -> Option<f32> {
+    let (first, last) = (k.iter().map(|k| k.0).min()?, k.iter().map(|k| k.1).max()?);
+    if t < first || t > last { return None }
+    if let Some(&(a, b, y0, y1)) = k.iter().find(|k| k.0 <= t && t <= k.1) {
+        return Some(if y0 == y1 || t == a { y0 } else if a == b { y1 } else { osm_beatmap::storyboard::ease(0, (t - a) as f64, y0 as f64, (y1 - y0) as f64, (b - a) as f64) as f32 });
+    }
+    k.iter().rev().find(|k| k.1 < t).map(|k| k.3)
 }
 
 /// Converts stage px to screen px, mirroring vertically when the stage is upside down.
@@ -601,9 +691,8 @@ impl crate::Scene {
             let clip = v.clip(st.left, 0.0, st.left + st.width, 480.0);
             cv.cmds.push(Cmd::Clip(Some(clip)));
             if !m.no_barlines {
-                for &b in &m.barlines {
-                    let y = m.y(b, tf) as f32;
-                    if y < -2.0 || y > 482.0 || !m.shown(b, tf, cfg.barline_height as f64) { continue }
+                for k in m.bar_keys().iter() {
+                    let Some(y) = key_y(k, t).filter(|y| (-2.0..=482.0).contains(y)) else { continue };
                     let hh = cfg.barline_height * 0.625;
                     rect(&mut cv, st.left, y - hh / 2.0, st.left + st.width, y + hh / 2.0, cfg.colour("Barline"), alpha);
                 }
@@ -613,8 +702,7 @@ impl crate::Scene {
                 let k = if cfg.version >= 2.4 { lay.min_ratio(cfg) } else { 1.0 };
                 for &at in &m.arrows {
                     let hgt = dh / 1.6 * k;
-                    if !m.shown(at, tf, -(hgt as f64)) { continue }
-                    let y = m.y(at, tf) as f32;
+                    let Some(y) = key_y(&m.keys(at, -(hgt as f64), 0.0, 0.0), t) else { continue };
                     let cx = st.left + st.width / 2.0;
                     quad(&mut cv, &v, &a.img, (cx - dw / 1.6 * k / 2.0, y, cx + dw / 1.6 * k / 2.0, y + hgt), (0.0, 1.0), cfg.upside_down, [1.0; 3], alpha, false);
                 }
@@ -709,6 +797,9 @@ impl crate::Scene {
         let w50 = play.windows.w50;
         let nd = m.note_dist.get_or_init(|| play.notes.iter().map(|n| (m.unit_dist(n.start as f64), m.unit_dist(n.end as f64))).collect());
         let (d_now, rs) = (m.unit_dist(tf), m.relative_speed);
+        let height = |v: &[Sp]| v.first().map_or(0.0, |f| { let (dw, dh) = disp(f); dh / dw * note_w });
+        let heights: Vec<(f32, f32, f32)> = (0..cfg.keys).map(|c| (height(&m.sprites.note[c]), height(&m.sprites.head[c]), height(&m.sprites.tail[c]))).collect();
+        let kc = m.key_cache(&play.notes, &heights);
         if m.speed.first().is_none_or(|s| tf < s.0) { return }
         for (i, n) in play.notes.iter().enumerate() {
             if !(st.first..st.first + st.count).contains(&n.column) { continue }
@@ -718,7 +809,7 @@ impl crate::Scene {
             let vis = &play.vis[i];
             if vis.finished.is_some_and(|f| t >= f) { continue }
             let (cl, cw) = lay.columns[n.column];
-            let (start, end) = (n.start as f64, n.end as f64);
+            let start = n.start as f64;
             // grey while missing (60 ms colour fades)
             let mut g = 1.0f32;
             for &(at, on) in &vis.grey { if t >= at { let k = lerp(0.0, 1.0, tf, at as f64, at as f64 + 60.0); g = if on { g + (128.0 / 255.0 - g) * k } else { g + (1.0 - g) * k } } }
@@ -727,14 +818,22 @@ impl crate::Scene {
             let head_frames = if n.kind == NoteKind::Normal { &m.sprites.note[n.column] } else { &m.sprites.head[n.column] };
             let Some((_, head_h)) = frames_of(head_frames) else { continue };
             let head_h = head_h as f64;
-            // head: frozen at the hit position while held (from its time on), scrolling on from where it was let go
+            // head: held, its way out is replaced by a stop at the hit position (shown until end + the 50 window); let go, it scrolls
+            // out from the hit position from then
+            let nk = &kc.notes[i];
             let head_y = if n.kind != NoteKind::Normal && vis.freeze.is_some() {
-                match vis.unfreeze { Some(u) if tf >= u as f64 => hp + (m.dist(tf) - m.dist(u as f64)), _ => if tf < start { m.y_from(ds, tf) } else { hp } }
-            } else { m.y_from(ds, tf) };
-            let frozen_shown = n.kind == NoteKind::Normal || vis.freeze.is_none() || vis.unfreeze.is_some() || tf <= end + w50 as f64;
+                let mut k = nk.head_back.clone();
+                match vis.unfreeze {
+                    Some(u) => k.extend(m.keys_forward(u as f64, m.offset_index(u as f64), head_h, 0.0, 0.0)),
+                    None => k.push((n.end + w50, n.end + w50, hp as f32, hp as f32)),
+                }
+                k.sort_by_key(|k| (k.0, k.1));
+                key_y(&k, t)
+            } else { key_y(&nk.head, t) };
+            let head_y = head_y.map(|y| y as f64);
             let cx = cl + cw / 2.0;
             if layer == 2 {
-                if head_y < 0.0 || head_y - head_h > 482.0 || !frozen_shown { continue }
+                let Some(head_y) = head_y.filter(|&y| y >= 0.0 && y - head_h <= 482.0) else { continue };
                 // multi-frame heads animate at 60 fps from when they come in at the top
                 let came = m.unit_time(ds - hp / rs).max(m.speed[0].0);
                 let fr = frame(head_frames, tf - came, 1000.0 / 60.0, false).unwrap();
@@ -749,7 +848,7 @@ impl crate::Scene {
             if n.kind == NoteKind::Normal { continue }
             let len = (de - ds) * rs;
             // the body and tail clip below the head's centre while it is held (and follow it down once it is let go)
-            let clip_bottom = vis.freeze.map(|_| head_y - head_h / 2.0);
+            let clip_bottom = vis.freeze.map(|_| head_y.unwrap_or(hp) - head_h / 2.0);
             let set_clip = |cv: &mut Canvas| if let Some(b) = clip_bottom {
                 let [x0, _, x1, _] = v.clip(st.left, 0.0, st.left + st.width, 480.0);
                 let r = v.clip(st.left, 0.0, st.left + st.width, (b as f32).clamp(0.0, 480.0));
@@ -758,7 +857,7 @@ impl crate::Scene {
             let reset_clip = |cv: &mut Canvas| if clip_bottom.is_some() { cv.cmds.push(Cmd::Clip(Some(v.clip(st.left, 0.0, st.left + st.width, 480.0)))) };
             if layer == 0 {
                 let Some(body) = m.sprites.body[n.column].first() else { continue };
-                let bottom = m.y_from(ds, tf) - head_h / 2.0;
+                let Some(bottom) = key_y(&nk.body, t).map(|y| y as f64) else { continue };
                 let top = bottom - len;
                 if top > 482.0 || bottom < 0.0 { continue }
                 // animated while held (frames advance only then)
@@ -791,7 +890,7 @@ impl crate::Scene {
                 reset_clip(cv);
             } else {
                 let Some((tail, tail_h)) = frames_of(&m.sprites.tail[n.column]) else { continue };
-                let ty = m.y_from(de, tf);
+                let Some(ty) = key_y(&nk.tail, t).map(|y| y as f64) else { continue };
                 if ty - (tail_h as f64) > 482.0 || ty < 0.0 { continue }
                 set_clip(cv);
                 let from = cv.cmds.len();
@@ -998,10 +1097,11 @@ impl crate::Scene {
                     let dt = (t - s) as f32;
                     if dt >= p[0] { continue }
                     let e = out_quad(dt / p[0]);
+                    let a = self.completion_alpha(t, s, |t| { let dt = (t - s) as f32; if dt < p[0] { 1.0 - out_quad(dt / p[0]) } else { 0.0 } });
                     let tau = dt / 1000.0;
                     for (x0, y0, sc, r0, r1, vx, vy) in [(st.left + 10.0, p[1], p[3], p[4], p[5], p[9], p[10]), (st.left + st.width - 10.0, p[2], p[6], p[7], p[8], p[11], p[12])] {
                         let (x, y) = (x0 + vx * tau, y0 + vy * tau + 240.0 * tau * tau);
-                        crate::skinned::sprite(cv, star, x * ratio, y * ratio, ratio, 0.625 * (1.0 + (sc - 1.0) * e), r0 + (r1 - r0) * e, (255, 255, 255), 1.0 - e, false);
+                        crate::skinned::sprite(cv, star, x * ratio, y * ratio, ratio, 0.625 * (1.0 + (sc - 1.0) * e), r0 + (r1 - r0) * e, (255, 255, 255), a, false);
                     }
                 }
             }
@@ -1068,6 +1168,35 @@ mod tests {
             match &cv.cmds[0] { Cmd::Sprite { cy, uv, .. } => (*cy, uv[1] > uv[3]), _ => unreachable!() }
         };
         assert_eq!((rows(false, false), rows(false, true), rows(true, false), rows(true, true)), ((5.0, false), (5.0, true), (475.0, false), (475.0, true)));
+    }
+
+    /// Scroll keyframes: whole-ms starts (an entry at a fractional time starts the ms before, from the top), the hit position at the
+    /// note's time, a speed change mid-way, and the way out to below the stage.
+    #[test]
+    fn scroll_keyframes() {
+        let bm = osm_beatmap::parse("osu file format v14\n[General]\nMode: 3\n[Difficulty]\nCircleSize:4\n[TimingPoints]\n0,500,4,2,0,80,1,0\n700.5,-50,4,2,0,80,0,0\n[HitObjects]\n64,192,1000,1,0,0:0:0:0:\n");
+        let notes = mania::notes(&bm, &mania::Stage::new(4, false, SpecialStyle::None), &[0, 1, 2, 3]).unwrap();
+        let cfg = StageConfig::new(&SkinIni::default(), 4);
+        let lay = layout(&cfg, false, 853.0);
+        let sprites = ManiaSprites::load(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: false }, &cfg, &lay, true);
+        let rs = 10.0;
+        let m = ManiaScene::new(&bm, &notes, cfg, sprites, false, rs);
+        let hp = m.cfg.hit_position as f32;
+        let k = m.keys(1000.0, 10.0, 0.0, 0.0);
+        // 2x speed from 700.5 (21 px per beat × the relative speed × 2), 1x before
+        let at_change = (hp as f64 - 21.0 * rs * 2.0 * 299.5 / 500.0) as f32;
+        assert_eq!(key_y(&k, 1000), Some(hp));
+        assert_eq!(key_y(&k, 700), Some(at_change));
+        // the way in starts at the top, the ms before its exact time
+        let entry = 700.5 - at_change as f64 * 500.0 / 21.0 / rs;
+        assert!(entry.fract() != 0.0);
+        assert_eq!(k[0].0, entry as i32);
+        assert_eq!(key_y(&k, entry as i32), Some(0.0));
+        assert_eq!(key_y(&k, entry as i32 - 1), None);
+        // out: to 480 + the sprite's height, then gone
+        let last = k.last().unwrap();
+        assert!((last.3 - 490.0).abs() < 1e-3, "{k:?}");
+        assert!(key_y(&k, last.1).is_some() && key_y(&k, last.1 + 1).is_none());
     }
 
     #[test]

@@ -27,11 +27,15 @@ pub struct Frame<'a> {
     pub hits: &'a [((u8, u8, u8), bool)], pub my_pc_sucks: bool,
 }
 
-pub struct Sparkles { list: Vec<Spark>, sixty_last: f64, break_frames: u32, last_pos: (f32, f32), velocity: (f32, f32) }
+pub struct Sparkles {
+    list: Vec<Spark>, sixty_last: f64, break_frames: u32, last_pos: (f32, f32), velocity: (f32, f32),
+    /// game-clock ms the play completed (stable's `Ruleset.OnCompletion`): the sparks then fade out over 700 ms from their alpha
+    pub completed: Option<f64>,
+}
 
 impl Sparkles {
     pub fn new(now: f64) -> Self {
-        Self { list: vec![], sixty_last: now, break_frames: 0, last_pos: (f32::NAN, f32::NAN), velocity: (0.0, 0.0) }
+        Self { list: vec![], sixty_last: now, break_frames: 0, last_pos: (f32::NAN, f32::NAN), velocity: (0.0, 0.0), completed: None }
     }
 
     /// stable's shared generator: `Next(lo, hi)`
@@ -89,6 +93,15 @@ impl Sparkles {
         self.list.push(Spark { t0: f.now, ms, at, v, scale, a0: f.cursor_alpha, rot, tint });
     }
 
+    /// A spark's alpha: its fade from the cursor's alpha to 0, or once the play completed (stable's `Ruleset.OnCompletion`) from its
+    /// alpha then to 0 over 700 ms.
+    fn alpha(&self, s: &Spark, now: f64) -> f32 {
+        match self.completed {
+            Some(c) if now > c && s.t0 <= c => s.a0 * (1.0 - ((c - s.t0) / s.ms) as f32).max(0.0) * (1.0 - ((now - c) / 700.0) as f32).max(0.0),
+            _ => s.a0 * (1.0 - ((now - s.t0).max(0.0) / s.ms) as f32),
+        }
+    }
+
     /// Under `cv.cursor`; `alpha`: the layer's (1, or 1 − the pause screen's black while paused).
     pub fn draw(&self, cv: &mut Canvas, sp: &Sprites, now: f64, alpha: f32) {
         let Some(star) = &sp.star2 else { return };
@@ -101,7 +114,7 @@ impl Sparkles {
             let (x, y) = (s.at.0 + s.v.0 * secs, s.at.1 + s.v.1 * secs + 240.0 * secs * secs);
             let e = ease_out(k);
             let tint = s.tint.unwrap_or(base);
-            sprite(&mut out, star, x * r, y * r, r, 0.625 * (1.0 + (s.scale - 1.0) * e), s.rot.0 + (s.rot.1 - s.rot.0) * e, tint, s.a0 * (1.0 - k) * alpha, true);
+            sprite(&mut out, star, x * r, y * r, r, 0.625 * (1.0 + (s.scale - 1.0) * e), s.rot.0 + (s.rot.1 - s.rot.0) * e, tint, self.alpha(s, now) * alpha, true);
         }
         let at = cv.cursor.unwrap_or(cv.cmds.len()).min(cv.cmds.len());
         if let Some(c) = cv.cursor.as_mut() { *c += out.cmds.len() }
@@ -135,4 +148,13 @@ fn bursts_follow_stables_triggers() {
     for i in 1..=120 { s.tick(i as f64 * FRAME + 0.01, false, false, true) }
     for i in 0..10 { s.update(&Frame { in_break: true, watching: true, ..f(121.0 * FRAME + 0.01 + i as f64 * 0.1) }) }
     assert!(s.list.len() <= 1);
+}
+
+/// Completion: a spark already out fades from its alpha then to 0 over 700 ms; one thrown later keeps its own fade.
+#[test]
+fn completion_fades_sparks_over_700ms() {
+    let spark = |t0| Spark { t0, ms: 1000.0, at: (0.0, 0.0), v: (0.0, 0.0), scale: 1.0, a0: 1.0, rot: (0.0, 0.0), tint: None };
+    let mut s = Sparkles::new(0.0);
+    s.completed = Some(200.0);
+    assert!((s.alpha(&spark(0.0), 550.0) - 0.8 * 0.5).abs() < 1e-5 && (s.alpha(&spark(300.0), 550.0) - 0.75).abs() < 1e-5);
 }

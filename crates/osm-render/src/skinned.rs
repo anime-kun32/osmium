@@ -300,16 +300,16 @@ pub fn burst_frame(right: bool, dt: i32, bw: f32, vw: f32) -> Option<(f32, f32, 
 /// The burst's `star2` particles: min(16, combo / 6) stars; from the stars' coin flip (both from combo 100) they start
 /// at (−10, y) moving (vx ∈ [100, 500), vy ∈ [−120, 0)) px/s, scale 1 -> [1, 3), and/or at (vw+10, y) moving ([−500, −100), [−120, 0)),
 /// scale 1 -> [1, 2.5); life [300, 1000) shared by the pair, fade 1 -> 0, rotation r0 -> r1, all ease out; field 6, depth 0.05.
-/// Physics without gravity: vy += 8 px/s per 60 Hz frame = 480 px/s². (x, y, scale, alpha, rotation) in virtual units.
-pub fn burst_stars<'a>(d: &'a ComboDraws, vw: f32, t: i32, s: i32) -> impl Iterator<Item = (f32, f32, f32, f32, f32)> + 'a {
-    d.stars.iter().filter_map(move |&(life, right, p)| {
+/// Physics without gravity: vy += 8 px/s per 60 Hz frame = 480 px/s². (star index, (x, y, scale, alpha, rotation) in virtual units).
+pub fn burst_stars<'a>(d: &'a ComboDraws, vw: f32, t: i32, s: i32) -> impl Iterator<Item = (usize, (f32, f32, f32, f32, f32))> + 'a {
+    d.stars.iter().enumerate().filter_map(move |(i, &(life, right, p))| {
         let dt = t - s;
         if !(0..life as i32).contains(&dt) { return None }
         let e = ease_out(dt as f32 / life);
         let [y0, smax, r0, r1, vx, vy] = p;
         let tau = dt as f32 / 1000.0;
         let x0 = if right { crate::width_scaled(vw) + 10.0 } else { -10.0 };
-        Some((x0 + vx * tau, y0 + vy * tau + 240.0 * tau * tau, 1.0 + (smax - 1.0) * e, 1.0 - e, r0 + (r1 - r0) * e))
+        Some((i, (x0 + vx * tau, y0 + vy * tau + 240.0 * tau * tau, 1.0 + (smax - 1.0) * e, 1.0 - e, r0 + (r1 - r0) * e)))
     })
 }
 
@@ -871,7 +871,13 @@ impl Scene {
             let len = sp.bursts.len().max(1);
             let random = sp.ini.bool("ComboBurstRandom", false).then_some(sp.bursts.len());
             let d = self.draws.combo(n as u64, || ComboDraws::draw(&mut osm_beatmap::random::shared(), combo, random));
-            if let Some(star) = &sp.star2 { for (x, y, sc, a, rot) in burst_stars(&d, vw, t, s) { sprite(&mut cv, star, x * ratio, y * ratio, ratio, 0.625 * sc, rot, (255, 255, 255), a, false) } }
+            if let Some(star) = &sp.star2 {
+                for (k, (x, y, sc, _, rot)) in burst_stars(&d, vw, t, s) {
+                    let life = d.stars[k].0;
+                    let a = self.completion_alpha(t, s, |t| if ((t - s) as f32) < life { 1.0 - ease_out((t - s) as f32 / life) } else { 0.0 });
+                    sprite(&mut cv, star, x * ratio, y * ratio, ratio, 0.625 * sc, rot, (255, 255, 255), a, false)
+                }
+            }
             let pick = d.pick.unwrap_or(n % len);
             let Some(b) = sp.bursts.get(pick).filter(|_| self.combo_burst) else { continue };
             let (bw, bh) = (b.img.w as f32 / b.scale as f32 * 0.625, b.img.h as f32 / b.scale as f32 * 0.625);
@@ -1361,15 +1367,31 @@ impl Scene {
 
 /// HUD and effect pieces shared by the osu! and mania frames.
 impl Scene {
+    /// An additive-layer sprite's alpha at `t` given its spawn time and alpha function: once the play completed (stable's
+    /// `Ruleset.OnCompletion`) the ones already there fade out from their alpha then to 0 over 700 game ms (gone at once if already invisible).
+    pub(crate) fn completion_alpha(&self, t: i32, spawn: i32, alpha_at: impl Fn(i32) -> f32) -> f32 {
+        match self.completed {
+            Some(c) if t > c && spawn <= c => {
+                let a = alpha_at(c);
+                if a < f32::EPSILON { 0.0 } else { a * (1.0 - (t - c) as f32 / osm_beatmap::score::to_rate(700.0, self.mods) as f32).max(0.0) }
+            }
+            _ => alpha_at(t),
+        }
+    }
+
     pub(crate) fn draw_kiai_fountains(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32) {
         let w = cv.w;
         // kiai start: two `star2` fountains (field 6, depth 0.05: under the objects; 0.625 sprite scale assumed like the HUD)
         if let Some(star) = &sp.star2 {
             let vw = w as f32 / ratio;
             for &(s, _) in self.kiai.iter().filter(|k| (k.0..k.0 + 1500).contains(&t)) {
+                let d = self.draws.get(Fx::Fountain, s as u64, |r| fountain_draws(r, self.my_pc_sucks));
                 for i in 0..50 {
                     for right in [false, true] {
-                        if let Some((x, y, sc, a, rot)) = star_frame(&self.draws.get(Fx::Fountain, s as u64, |r| fountain_draws(r, self.my_pc_sucks)), s, right, i, vw, t) { sprite(cv, star, x * ratio, y * ratio, ratio, 0.625 * sc, rot, (255, 255, 255), a, false) }
+                        if let Some((x, y, sc, _, rot)) = star_frame(&d, s, right, i, vw, t) {
+                            let a = self.completion_alpha(t, s + i * 10, |t| star_frame(&d, s, right, i, vw, t).map_or(0.0, |f| f.3));
+                            sprite(cv, star, x * ratio, y * ratio, ratio, 0.625 * sc, rot, (255, 255, 255), a, false)
+                        }
                     }
                 }
             }

@@ -4004,6 +4004,8 @@ impl Renderer {
 }
 
 fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>) -> bool {
+    // stable builds the mania stage (and starts its key labels' fade) as its background load begins, before the map is read
+    let entered = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     close_options(ctx);
     // stable's replay start time (a skin preview: Auto from the preview point), reset once the Player loaded
     let start_at = ctx.replay_start.take().max(0);
@@ -4148,7 +4150,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let mut m = osm_render::mania::ManiaScene::new(&bm, session.mania_notes(), c.clone(), sprites, split, f64::from_bits(relative_speed.load(Relaxed)));
         let keys = osm_render::mania::column_keys(&ctx.opts.borrow().cfg, c, &lay, split);
         m.key_names = keys.iter().map(|k| k.iter().map(|n| osm_render::bindings::display(n)).collect::<Vec<_>>().join("\n")).collect();
-        m.labels_from = Some(ctx.t0.elapsed().as_secs_f64() * 1000.0);
+        m.labels_from = Some(entered);
         m.no_barlines = ctx.opts.borrow().cfg.bool("IgnoreBarline", false);
         (m.combo_burst, m.burst_random) = (ctx.opts.borrow().cfg.bool("ComboBurst", false), ctx.sprites().ini.bool("ComboBurstRandom", false));
         scene.set_mania(Some(m));
@@ -4216,6 +4218,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // the objects' spans and colours for the cursor sparkles (the scene moves to the render thread)
     let objects = scene.object_info();
     let relative_speed_r = relative_speed.clone();
+    // song time the play completed (i32::MIN: not yet), for the render thread's scene
+    let completed = Arc::new(std::sync::atomic::AtomicI32::new(i32::MIN));
+    let completed_r = completed.clone();
     let mut sparkles = osm_render::sparkles::Sparkles::new(ctx.t0.elapsed().as_secs_f64() * 1000.0);
     let mut sparkle_seen = 0;
     // the draw-list recorder: one call takes the posted snapshot (false: none) and sends its draw list. Multi-threaded (opt-in, like
@@ -4255,6 +4260,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if let Ok(nb) = reload_rx.try_recv() { scene.reload_map(&nb) }
             scene.update(j);
             if let Some(m) = scene.mania_mut() { m.relative_speed = f64::from_bits(relative_speed_r.load(Relaxed)) }
+            scene.completed = Some(completed_r.load(Relaxed)).filter(|&c| c != i32::MIN);
             scene.layers = layers;
             scene.clock = Some(clock);
             scene.flashlight = fl;
@@ -5036,7 +5042,12 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             ctx.poll_sleep(win);
             continue;
         }
-        if !passed && fail.is_none() && recovery.0.is_none() && t > session.t_end - 300 { (passed, passed_at) = (true, now) }
+        if !passed && fail.is_none() && recovery.0.is_none() && t > session.t_end - 300 {
+            (passed, passed_at) = (true, now);
+            // stable's `Ruleset.OnCompletion`: the additive layer (kiai / burst stars, cursor sparks) fades out over 700 ms
+            completed.store(t, Relaxed);
+            sparkles.completed = Some(now);
+        }
         // outro skip: once passed (200 ms after the last object's end) with more than 3 s of storyboard left, the button comes back (only
         // the Skip key without an intro skip button, whose sprite never got a layer)
         if fail.is_none() && !outro_skip.0 && t > session.t_end - 300 && sb.end - t > 3000 {

@@ -619,6 +619,23 @@ mod tests {
         assert!(j.hp_display_at(-1800) < 1.0 && j.hp_display_at(0) > 199.0);
     }
 
+    /// Live play judges once per frame: a hold held through frames 250 ms apart scores one 100 ms tick per frame (stable's per-update
+    /// tick), not one per 100 ms.
+    #[test]
+    fn live_play_updates_per_frame() {
+        use crate::judge::{ManiaOpts, Opts, Session};
+        let (bm, _, _) = setup("64,192,1000,128,0,2000:0:0:0:0:\n", 0);
+        let mo = ManiaOpts { relative_speed: 10.0, hit_position: 402, split: false, special: crate::mania::SpecialStyle::None, seed: 0 };
+        let mut s = Session::new(&bm, 0, Opts { mania: Some(mo), ..Opts::default() });
+        for t in (750..=2250).step_by(250) {
+            s.push(Input { t, x: 0.0, y: 0.0, keys: (1000..2000).contains(&t) as i32 });
+            if t >= s.t_start { s.advance_to(t + 1) }
+        }
+        let j = s.snapshot(&bm, false);
+        assert_eq!(j.events.iter().filter(|e| e.code == TICK).map(|e| e.t).collect::<Vec<_>>(), vec![1250, 1500, 1750]);
+        assert_eq!(j.events.last().unwrap().code, H320);
+    }
+
     /// A replay's press and release in the same ms are two updates: the tap hits.
     #[test]
     fn same_ms_replay_frames_each_get_an_update() {
