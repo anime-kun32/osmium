@@ -1732,6 +1732,11 @@ impl Scene {
                     let e = ease_out(dt as f32 / 500.0);
                     cv.cmds.push(quad(1.0 + 0.625 * e, 1.0 - e, true));
                 }
+                // the break letter's glow pulse (it stands in for the hidden break letter), sized relative to the letter's 0.8
+                for (bs, be, _) in self.break_ranks().into_iter().filter(|b| (b.0..=b.1).contains(&t)) {
+                    let (_, ga, gs) = break_rank_frame(t - bs, be - bs);
+                    if ga > 0.0 { cv.cmds.push(quad(gs / 0.8, ga, true)) }
+                }
                 hud_layout::place(cv, from, &rank_places, Native { at: (0.0, 0.0), k: s, rot: 0.0 }, Bounds::new(bw, bh));
             }
         }
