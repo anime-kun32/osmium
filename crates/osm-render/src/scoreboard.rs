@@ -200,6 +200,35 @@ impl Scoreboard {
         }).clone()
     }
 
+    /// `draw` where a lazer skin layout puts the board (`DrawableGameplayLeaderboard` in `ruleset`'s section): each copy's box is the item's
+    /// Width x Height with stable's board (its left edge at x 0, rows from `top` virtual) at the top-left. Lazer layouts put the board at a
+    /// negative x to hide its rounded left edge; stable's text starts at that edge (the row backgrounds reach further left, off screen, like
+    /// stable's), so a placed board keeps it on screen.
+    pub fn draw_laid_out(&self, cv: &mut Canvas, sp: &Sprites, now: f64, ruleset: &str, top: f32) {
+        use crate::hud_layout::{self as hl, Kind, Place};
+        let mut layer = Canvas::new(cv.w, cv.h, 0);
+        self.draw(&mut layer, sp, now);
+        let r = cv.h as f32 / 480.0;
+        let native = hl::Native { at: (0.0, top * r), k: 0.625 * r, rot: 0.0 };
+        for p in hl::places(sp.layout.as_ref(), ruleset, Kind::Leaderboard) {
+            let from = cv.cmds.len();
+            cv.cmds.extend(layer.cmds.iter().cloned());
+            let Place::At(item) = p else { continue };
+            let b = hl::Bounds::new(item.size.0.unwrap_or(0.0), item.size.1.unwrap_or(0.0));
+            hl::place(cv, from, &[p], native, b);
+            let left = hl::map_point(cv, item, native, b, native.at).0;
+            if left < 0.0 {
+                for c in &mut cv.cmds[from..] {
+                    match c {
+                        Cmd::Sprite { cx, .. } => *cx -= left,
+                        Cmd::Tris { pts, .. } => for p in pts { p.0 -= left },
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
     /// The board's sprites (backgrounds, rank numbers, texts, bursts, the status line), at the layer alpha.
     pub fn draw(&self, cv: &mut Canvas, sp: &Sprites, now: f64) {
         if self.alpha <= 0.0 { return }

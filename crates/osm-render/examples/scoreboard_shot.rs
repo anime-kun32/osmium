@@ -14,7 +14,7 @@ fn main() {
     let mut t = 0.0;
     while t < 3000.0 { sb.update(t, if t > 1000.0 { score } else { 0 }, 321, false, false, h as f32); t += 16.0 }
     let mut cv = osm_render::draw::Canvas::new(w, h, 0x404040);
-    sb.draw(&mut cv, &sprites, t);
+    sb.draw_laid_out(&mut cv, &sprites, t, "osu", 205.0); // (a lazer layout in OSM_SKIN places it)
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();
     for p in cv.raster() { out.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]) }
     std::fs::write(&a[2], out).unwrap();

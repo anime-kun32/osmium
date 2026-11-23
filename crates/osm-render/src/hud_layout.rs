@@ -342,6 +342,13 @@ pub fn units(w: usize, h: usize) -> (f32, (f32, f32)) {
     (s, (w as f32 / s, h as f32 / s))
 }
 
+/// Where the native screen point `pt` (px) goes for `item` (`place`'s map).
+pub fn map_point(cv: &Canvas, item: &Item, n: Native, b: Bounds, pt: (f32, f32)) -> (f32, f32) {
+    let (s, parent) = units(cv.w, cv.h);
+    let m = transform(item, n, b, s, parent);
+    (m[0] * pt.0 + m[1] * pt.1 + m[2], m[3] * pt.0 + m[4] * pt.1 + m[5])
+}
+
 /// A 2x3 affine map: (x, y) -> (a x + b y + c, d x + e y + f).
 type Affine = [f32; 6];
 
