@@ -353,7 +353,8 @@ impl State {
         let warped = match self.warp.take() {
             Some((w, _)) if (w.0 - p.0).abs() < 1.0 && (w.1 - p.1).abs() < 1.0 => { self.handed_off = true; true }
             // a position queued before the edge warp landed: keep waiting for it (a refused warp gives up, the cursor then jumps)
-            Some(w) if waiting && w.1.elapsed() < HANDOFF_WAIT => { self.warp = Some(w); false }
+            // (without raw input too: a stale position would put the game cursor back where the OS pointer was)
+            Some(w) if (waiting || !self.input.raw) && w.1.elapsed() < HANDOFF_WAIT => { self.warp = Some(w); if !self.input.raw { return } false }
             Some(_) => { self.handed_off = true; false }
             None => false,
         };
@@ -737,10 +738,11 @@ impl Window {
     /// Drop every button / key / wheel / text event from the next `update` on (stable's input handling off); the cursor keeps moving.
     pub fn block_input(&mut self, on: bool) { self.sh.lock().unwrap().blocked = on }
 
-    /// Mouse options for the next `update`s. Leaving raw input puts the game cursor back on the OS pointer.
+    /// Mouse options for the next `update`s. Leaving raw input puts the OS pointer on the game cursor when it is in the window (stable's
+    /// mouse handler taking over), else the game cursor on the OS pointer.
     pub fn set_input(&mut self, i: Input) {
         let mut g = self.sh.lock().unwrap();
-        if g.input.raw && !i.raw { g.mouse = g.os }
+        if g.input.raw && !i.raw { let m = g.mouse; if !(g.in_window(g.os, 0.0) && g.warp_to(m)) { g.mouse = g.os } }
         let flip = g.input.os_cursor != i.os_cursor;
         g.input = i;
         // (not under the lock: the window's thread may have to answer, and its event handlers take the lock)
