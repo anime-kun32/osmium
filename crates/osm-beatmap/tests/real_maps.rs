@@ -111,3 +111,35 @@ fn mania_auto_is_perfect() {
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+/// Auto in osu!catch (every installed osu! and catch map, a few mod sets): every object caught, no fail; ScoreV2 gives 1,000,000 plus the bananas.
+#[test]
+fn catch_auto_is_perfect() {
+    use osm_beatmap::{catch, judge::{CatchOpts, Opts, Session}};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)/Songs");
+    let mut files = vec![];
+    walk(&root, &mut files);
+    let mut bad = vec![];
+    for f in &files {
+        let raw = osm_beatmap::decode(&fs::read(f).unwrap());
+        for mods in [0x800, 0x800 | 0x10, 0x800 | 0x40 | 2, 0x800 | 0x2000_0000] {
+            let bm = osm_beatmap::parse_mods(&raw, mods & 0x10 != 0);
+            if matches!(bm.general.get("Mode").map(|m| m.trim()), Some("1" | "3")) { continue }
+            let mut s = Session::new(&bm, mods, Opts { catch: Some(CatchOpts { combo_colours: 4 }), ..Opts::default() });
+            (s.replay, s.generated) = (true, true);
+            let w = catch::catcher_width(&bm, mods, 480);
+            for i in catch::judge::auto_inputs(s.catch_objects(), mods, w, 0) { s.push(i) }
+            s.advance_to(s.t_end);
+            let j = s.snapshot(&bm, false);
+            let last = j.events.last();
+            let n = s.catch_objects().len();
+            let caught = j.catch.as_ref().unwrap().catches.iter().filter(|c| c.caught).count();
+            let v2_ok = mods & 0x2000_0000 == 0 || j.catch.as_ref().unwrap().final_score == Some(1_000_000 + 200 * j.events.iter().filter(|e| e.code == catch::judge::BANANA).count() as i32);
+            if caught != n || last.is_some_and(|e| e.miss + e.katu > 0) || j.fail.is_some() || !v2_ok {
+                let missed: Vec<_> = j.catch.as_ref().unwrap().catches.iter().filter(|c| !c.caught).take(3).map(|c| (c.t, c.obj, s.catch_objects()[c.obj].kind, s.catch_objects()[c.obj].x, c.catcher_x)).collect();
+                bad.push(format!("{:?} mods {mods:#x}: {caught}/{n} {missed:?} {:?}", f.file_name().unwrap(), j.catch.as_ref().unwrap().final_score));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} bad:\n{}", bad.len(), bad.join("\n"));
+}

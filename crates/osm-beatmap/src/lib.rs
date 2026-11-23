@@ -3,6 +3,7 @@ pub mod curve;
 pub mod difficulty;
 pub mod judge;
 mod loader;
+pub mod catch;
 pub mod mania;
 pub mod net_sort;
 pub mod pp;
