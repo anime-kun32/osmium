@@ -92,7 +92,7 @@ pub fn run(a: &[String]) {
         let mods: i32 = std::env::var("OSM_MODS").ok().and_then(|v| v.parse().ok()).unwrap_or(0); // mod bitmask, e.g. 2048 = Auto
         let bm = osm_beatmap::parse_mods(&osm_beatmap::decode(&std::fs::read(&a[2]).expect("read map")), mods & 0x10 != 0);
         // OSM_REPLAY=<file.osr>: play that replay (its mods win unless OSM_MODS is set); otherwise perfect play
-        let scene = match std::env::var("OSM_REPLAY") {
+        let mut scene = match std::env::var("OSM_REPLAY") {
             Ok(p) => {
                 let r = osm_db::replay::parse_replay(&std::fs::read(p).expect("read replay")).expect("parse replay");
                 let mods = if std::env::var("OSM_MODS").is_ok() { mods } else { r.score.mods };
@@ -102,6 +102,8 @@ pub fn run(a: &[String]) {
             }
             Err(_) => Scene::new(&bm, mods),
         };
+        // a lazer skin layout's text items (player "osmium")
+        if sprites.layout.is_some() { scene.set_hud_info(&bm, false, 0, std::fs::read(&a[2]).ok().and_then(|b| osm_beatmap::pp::best(&b, 0, mods)), "osmium".into()) }
         let buf = scene.render_skinned(a[3].parse().expect("time_ms"), w, h, &sprites);
         std::fs::write(&a[4], to_ppm(&buf, w, h)).expect("write");
         return;

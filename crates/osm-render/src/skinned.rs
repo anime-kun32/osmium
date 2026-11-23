@@ -28,8 +28,8 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
     flashlight: Option<Sp>, arrow: Sp, /// `reversearrow` is the built-in one (turns black on bright combo colours)
     arrow_builtin: bool, digits: Vec<Sp>, /// judgement frames (`hit300-N`, else `hit300`)
     hits: Vec<(&'static str, Vec<Sp>)>, /// the `scoreentry` font (digits, comma, dot, percent, x)
-    pub(crate) entry: Vec<(char, Sp)>, /// key-overlay label faces: Aller, Aller Light
-    label_font: [Option<fontdue::Font>; 2], /// rendered key-overlay labels by (key, px bits)
+    pub(crate) entry: Vec<(char, Sp)>, /// stable's default faces: Aller, Aller Light, Aller Bold (key-overlay labels, lazer layout texts)
+    label_font: [Option<fontdue::Font>; 3], /// rendered key-overlay labels by (key, px bits)
     labels: std::sync::Mutex<std::collections::HashMap<(usize, u32), Option<Arc<Image>>>>, font: Vec<(char, Sp)>, /// health bar: bg, colour, [normal, HP < 100, HP < 40] knob, marker layout (else the old `scorebar-ki` one)
     bar: Option<(Sp, Vec<Sp>, [Option<Sp>; 3], bool)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, rate_arrow: Option<Sp>, mod_icons: Vec<(i32, Sp)>, lighting: Option<Sp>, pub(crate) star2: Option<Sp>,
     /// `particle50/100/300`, only when found in the same source as `hit<N>` (loads it from the judgement texture's source)
@@ -58,7 +58,9 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
     /// (some objects override the names); a missing overlay is not drawn
     head: (Sp, Option<Sp>), tail: (Sp, Option<Sp>),
     /// lazer's HUD layout from the skin folder (`hud_layout`), and the images its `SkinnableSprite`s name
-    pub(crate) layout: Option<crate::hud_layout::Layout>, layout_sprites: Vec<(String, Sp)> }
+    pub layout: Option<crate::hud_layout::Layout>, layout_sprites: Vec<(String, Sp)>,
+    /// rendered layout texts by (text, face, px bits)
+    layout_texts: std::sync::Mutex<std::collections::HashMap<(String, usize, u32), Option<Arc<Image>>>> }
 #[derive(Clone)]
 pub(crate) struct Sp { pub(crate) img: Arc<Image>, pub(crate) scale: u32 }
 
@@ -104,7 +106,7 @@ impl Sprites {
             entry: ('0'..='9').map(|c| (c, c.to_string())).chain([(',', "comma".into()), ('.', "dot".into()), ('%', "percent".into()), ('x', "x".into())])
                 .filter_map(|(c, n)| get(&format!("scoreentry-{n}")).map(|s| (c, s))).collect(),
             // key-overlay labels: the built-in Aller TTFs (stable's default text face: Light from 20 pt, regular below)
-            label_font: ["Aller", "Aller_Lt"].map(|n| skin.builtin.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())),
+            label_font: ["Aller", "Aller_Lt", "Aller_Bd"].map(|n| skin.builtin.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())),
             labels: Default::default(),
             lighting: get("lighting"), star2: get("star2"), smoke: get("cursor-smoke"), sections: get("section-pass").zip(get("section-fail")),
             countdown: ["ready", "count3", "count2", "count1", "go"].map(&get),
@@ -133,7 +135,7 @@ impl Sprites {
             ball_tint: if ball_builtin { ini.colour("SliderBall").unwrap_or((255, 255, 255)) } else { (255, 255, 255) },
             head: circle_pair("sliderstartcircle")?, tail: circle_pair("sliderendcircle")?,
             layout_sprites: layout.iter().flat_map(|l| l.sprite_names()).filter_map(|n| get(n.trim_end_matches(".png")).map(|s| (n.to_owned(), s))).collect(),
-            layout, ini, default_skin: skin.skin_dir.is_none(),
+            layout, layout_texts: Default::default(), ini, default_skin: skin.skin_dir.is_none(),
         })
     }
 }
@@ -1327,7 +1329,7 @@ impl Scene {
         let keys_to = cv.cmds.len();
         self.draw_mod_icons(&mut cv, sp, ratio, layer_a);
         self.draw_score(&mut cv, sp, t, ratio, layer_a, acc_y);
-        self.draw_layout_sprites(&mut cv, sp, layer_a);
+        self.draw_layout_items(&mut cv, sp, layer_a);
         let vw = w as f32 / ratio;
         let hb = self.hud_break(t);
         if self.catch.is_none() {
@@ -1542,9 +1544,29 @@ impl Scene {
         hud_layout::places(sp.layout.as_ref(), if self.mania.is_some() { "mania" } else if self.catch.is_some() { "fruits" } else { "osu" }, kind)
     }
 
-    /// The lazer layout's `SkinnableSprite`s: the named skin image at its own size (1x texels = lazer units).
-    pub(crate) fn draw_layout_sprites(&self, cv: &mut Canvas, sp: &Sprites, layer_a: f32) {
+    /// The lazer layout's `SkinnableSprite`s (the named skin image at its own size, 1x texels = lazer units) and text items.
+    pub(crate) fn draw_layout_items(&self, cv: &mut Canvas, sp: &Sprites, layer_a: f32) {
         let s = (cv.w as f32 / 1024.0).min(cv.h as f32 / 768.0);
+        for kind in [Hud::Text, Hud::AttributeText, Hud::PlayerName] {
+            for p in self.places(sp, kind) {
+                let Place::At(item) = p else { continue };
+                let Some(text) = item.text(&self.hud_info).filter(|t| !t.is_empty()) else { continue };
+                // lazer's 40-unit text, rendered at its final size so it stays sharp: Aller Light for light weights, Aller Bold from
+                // semi-bold, else stable's default face (Light from 20 pt)
+                let k = s * item.scale.1.abs().max(1e-3);
+                let px = 40.0 * k;
+                let face = match item.text.weight { ..=300 => 1, 600.. => 2, _ => (px * 0.75 >= 20.0) as usize };
+                let Some(font) = sp.label_font[face].as_ref().or(sp.label_font[0].as_ref()) else { continue };
+                let img = sp.layout_texts.lock().unwrap().entry((text.clone(), face, px.to_bits())).or_insert_with(|| crate::select::text_image(font, &text, px).map(Arc::new)).clone();
+                let Some(img) = img else { continue };
+                // the box: the text's advance wide, 40 high; the bitmap (with GDI's side padding) centred on it
+                let (bw, bh) = (crate::select::gdi_width(font, &text, px) / k, 40.0);
+                let [r, g, b, a] = item.text.colour;
+                let from = cv.cmds.len();
+                cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: bw * k / 2.0, cy: bh * k / 2.0, w: img.w as f32, h: img.h as f32, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [r, g, b], alpha: a * layer_a, additive: false });
+                hud_layout::place(cv, from, &[p], Native { at: (0.0, 0.0), k, rot: 0.0 }, Bounds::new(bw, bh));
+            }
+        }
         for p in self.places(sp, Hud::Sprite) {
             let Place::At(item) = p else { continue };
             let Some((_, img)) = sp.layout_sprites.iter().find(|n| Some(n.0.as_str()) == item.sprite.as_deref()) else { continue };
@@ -1597,7 +1619,7 @@ impl Scene {
         self.draw_progress(cv, sp, t, ratio, layer_a, acc_y);
         self.draw_mod_icons(cv, sp, ratio, layer_a);
         self.draw_score(cv, sp, t, ratio, layer_a, acc_y);
-        self.draw_layout_sprites(cv, sp, layer_a);
+        self.draw_layout_items(cv, sp, layer_a);
         let errors: Vec<(i32, f32)> = errors.iter().copied().take_while(|e| e.0 <= t).collect();
         self.draw_hit_error(cv, sp, t, ratio, w as f32 / ratio, &errors, windows);
         self.draw_break_rank(cv, sp, t, ratio, layer_a, acc_y);

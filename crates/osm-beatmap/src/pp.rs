@@ -16,6 +16,14 @@ pub fn performance(bytes: &[u8], mode: i32, mods: i32, h: Hits, score: Option<i3
     p.checked_calculate().ok().map(|a| a.pp())
 }
 
+/// The star rating and an SS's pp on `bytes` in play mode `mode` with `mods`, as lazer shows them (its calculator and scoring).
+pub fn best(bytes: &[u8], mode: i32, mods: i32) -> Option<(f64, f64)> {
+    let map = Beatmap::from_bytes(bytes).ok()?;
+    let mode = match mode { 1 => GameMode::Taiko, 2 => GameMode::Catch, 3 => GameMode::Mania, _ => GameMode::Osu };
+    let a = Performance::new(&map).try_mode(mode).ok()?.mods(mods as u32).lazer(true).checked_calculate().ok()?;
+    Some((a.stars(), a.pp()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,7 +1,7 @@
 //! osu!(lazer)'s skin layouts (an osmium extra, off with `LEGACY=1`): a skin's `MainHUDComponents.json`, written by lazer's skin
 //! editor, places the HUD items. The stable items lazer has a "legacy" counterpart of (score, accuracy, combo, health bar, song progress
 //! pie, key overlay, hit error meters) are drawn the stable way and moved to where the layout puts them; `SkinnableSprite`s draw the skin
-//! image they name. Lazer-only components (Argon / Triangles pieces, pp counter, leaderboard, avatars, texts…) are not drawn.
+//! image they name; the text items (`TextElement`, `BeatmapAttributeText`, `PlayerName`) are drawn in stable's default font (Aller). Lazer-only components (Argon / Triangles pieces, pp counter, leaderboard, avatars, texts…) are not drawn.
 //!
 //! Coordinates are lazer's: the HUD fills the window at a 1024x768 draw size kept by the smaller axis (`min(w / 1024, h / 768)`
 //! px per unit), each item at `anchor point + position`, rotated and scaled about its origin point on its box (content plus margin).
@@ -10,7 +10,7 @@ use crate::draw::{Canvas, Cmd};
 
 /// A HUD item lazer can place that osmium draws.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Kind { Score, Accuracy, Combo, Health, Progress, Keys, ErrorBar, ErrorColour, Sprite }
+pub enum Kind { Score, Accuracy, Combo, Health, Progress, Keys, ErrorBar, ErrorColour, Sprite, Text, AttributeText, PlayerName }
 
 impl Kind {
     /// The kind of a serialised type name ("osu.Game.Skinning.LegacyScoreCounter, osu.Game, …"), with lazer's renames.
@@ -26,6 +26,9 @@ impl Kind {
             "BarHitErrorMeter" => Kind::ErrorBar,
             "ColourHitErrorMeter" => Kind::ErrorColour,
             "SkinnableSprite" => Kind::Sprite,
+            "TextElement" => Kind::Text,
+            "BeatmapAttributeText" => Kind::AttributeText,
+            "PlayerName" => Kind::PlayerName,
             _ => return None,
         })
     }
@@ -43,6 +46,99 @@ pub struct Item {
     pub rot: f32, pub scale: (f32, f32),
     /// `SkinnableSprite`'s texture name
     pub sprite: Option<String>,
+    /// the text items' settings
+    pub text: TextSettings,
+}
+
+/// A text item's settings (lazer's defaults when missing).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextSettings {
+    /// `TextElement`'s text, `BeatmapAttributeText`'s template
+    pub text: String,
+    /// `BeatmapAttribute` index (0 CircleSize … 13 MaxPP)
+    pub attribute: usize,
+    /// CSS-style weight: 300 Light, 400 Regular, 500 Medium, 600 SemiBold, 700 Bold, 900 Black
+    pub weight: u32,
+    /// RGBA 0..1
+    pub colour: [f32; 4],
+}
+
+/// `BeatmapAttribute`'s names (template keys) and labels, in enum order.
+pub const ATTRIBUTES: [(&str, &str); 14] = [("CircleSize", "Circle Size"), ("HPDrain", "HP Drain"), ("Accuracy", "Accuracy"), ("ApproachRate", "Approach Rate"),
+    ("StarRating", "Star Rating"), ("Title", "Title"), ("Artist", "Artist"), ("DifficultyName", "Difficulty"), ("Creator", "Creator"), ("Length", "Length"),
+    ("RankedStatus", "Beatmap Status"), ("BPM", "BPM"), ("Source", "Source"), ("MaxPP", "Max PP")];
+
+/// What the text items show: each `BeatmapAttribute`'s value text and the player's name.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Info { pub attributes: [String; 14], pub player: String }
+
+impl Item {
+    /// The text a text item shows (None for the other kinds).
+    pub fn text(&self, info: &Info) -> Option<String> {
+        Some(match self.kind {
+            Kind::Text => self.text.text.clone(),
+            Kind::PlayerName => info.player.clone(),
+            Kind::AttributeText => {
+                let a = self.text.attribute.min(13);
+                let mut s = self.text.text.replace("{Label}", ATTRIBUTES[a].1).replace("{Value}", &info.attributes[a]);
+                for (i, (key, _)) in ATTRIBUTES.iter().enumerate() { s = s.replace(&format!("{{{key}}}"), &info.attributes[i]) }
+                s
+            }
+            _ => return None,
+        })
+    }
+}
+
+impl Info {
+    /// The map's attributes as lazer shows them: difficulty settings with the mods' changes (Hard Rock / Easy, then the rate for AR and
+    /// osu!'s OD), BPM and length at the mods' rate. `span`: first object start, last object end; `unicode`: original-language title / artist
+    /// when set; `status`: osu!.db ranked status; `stars_pp`: star rating and SS pp (lazer's calculator), when known.
+    pub fn new(bm: &osm_beatmap::Beatmap, mods: i32, span: (i32, i32), unicode: bool, status: u8, stars_pp: Option<(f64, f64)>, player: String) -> Info {
+        use osm_beatmap::difficulty::adjust;
+        let m = |k: &str| bm.metadata.get(k).map_or(String::new(), |s| s.trim().to_owned());
+        let pick = |orig: String, roman: String| if unicode && !orig.is_empty() { orig } else { roman };
+        let d = |k: &str, def: f64| bm.difficulty.get(k).copied().unwrap_or(def);
+        let rate = if mods & (64 | 512) != 0 { 1.5 } else if mods & 256 != 0 { 0.75 } else { 1.0 };
+        let od = adjust(d("OverallDifficulty", 5.0), 1.4, mods);
+        let ar = adjust(d("ApproachRate", d("OverallDifficulty", 5.0)), 1.4, mods);
+        let mode = bm.general.get("Mode").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(0);
+        // shortcut: only osu! / catch AR and osu! OD follow the rate, like lazer's rulesets there; taiko / mania OD shown unscaled, upgrade with taiko
+        let ar = if mode == 0 || mode == 2 {
+            let preempt = if ar > 5.0 { 1200.0 - 150.0 * (ar - 5.0) } else { 1800.0 - 120.0 * ar } / rate;
+            if preempt > 1200.0 { (1800.0 - preempt) / 120.0 } else { 5.0 + (1200.0 - preempt) / 150.0 }
+        } else { ar };
+        let od = if mode == 0 { (80.0 - (80.0 - 6.0 * od) / rate) / 6.0 } else { od };
+        let len = ((span.1 - span.0).max(0) as f64 / rate).round() as i64 / 1000;
+        let length = if len >= 3600 { format!("{:02}:{:02}:{:02}", len / 3600, len / 60 % 60, len % 60) } else { format!("{:02}:{:02}", len / 60, len % 60) };
+        let status = match status { 4 => "Ranked", 5 => "Approved", 6 => "Qualified", 7 => "Loved", 2 => "Pending", _ => "Unknown" };
+        let (stars, pp) = stars_pp.unwrap_or((0.0, 0.0));
+        Info { attributes: [two(adjust(d("CircleSize", 5.0), 1.3, mods)), two(adjust(d("HPDrainRate", 5.0), 1.4, mods)), two(od), two(ar),
+            format!("{:.2}", (stars * 100.0).floor() / 100.0), pick(m("TitleUnicode"), m("Title")), pick(m("ArtistUnicode"), m("Artist")), m("Version"), m("Creator"),
+            length, status.into(), ((60000.0 / most_common_beat_length(&bm.timing_points, span.1 as f64)) * rate).round().to_string(), m("Source"),
+            pp.round().to_string()], player }
+    }
+}
+
+/// .NET's "0.##".
+fn two(v: f64) -> String {
+    let s = format!("{:.2}", (v * 100.0).round() / 100.0); // (away from zero on ties, like .NET)
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// Lazer's most common beat length: each uninherited point's beat length for its time up to the next one (the first from 0, the last to the
+/// last object's end), summed per beat length (rounded to 1e-3 ms); 1000 without any.
+fn most_common_beat_length(tps: &[osm_beatmap::TimingPoint], last: f64) -> f64 {
+    let t: Vec<_> = tps.iter().filter(|t| t.uninherited).collect();
+    let mut sums: Vec<(f64, f64)> = vec![];
+    for (i, p) in t.iter().enumerate() {
+        let dur = if p.time > last { 0.0 } else { t.get(i + 1).map_or(last, |n| n.time) - if i == 0 { 0.0 } else { p.time } };
+        let bl = (p.beat_length * 1000.0).round() / 1000.0;
+        match sums.iter_mut().find(|s| s.0 == bl) { Some(s) => s.1 += dur, None => sums.push((bl, dur)) }
+    }
+    // (OrderByDescending is stable: the first of equal durations wins)
+    let Some(best) = sums.iter().fold(None::<(f64, f64)>, |a, s| if a.is_none_or(|a| s.1 > a.1) { Some(*s) } else { a }).map(|s| s.0).filter(|b| *b != 0.0) else { return 1000.0 };
+    let (lo, hi) = t.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.beat_length), a.1.max(p.beat_length)));
+    best.clamp(lo, hi)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -85,9 +181,18 @@ impl Layout {
             a.iter().filter_map(|d| {
                 let Json::Obj(o) = d else { return None };
                 let Some(Json::Str(ty)) = get(o, "Type") else { return None };
-                let sprite = match get(o, "Settings") { Some(Json::Obj(s)) => match get(&s, "sprite_name") { Some(Json::Str(n)) => Some(n), _ => None }, _ => None };
-                Some(Item { kind: Kind::of(&ty)?, anchor: num(get(o, "Anchor").as_ref()).unwrap_or(9.0) as u32, origin: num(get(o, "Origin").as_ref()).unwrap_or(9.0) as u32,
-                    pos: vec2(get(o, "Position"), 0.0), rot: num(get(o, "Rotation").as_ref()).unwrap_or(0.0), scale: vec2(get(o, "Scale"), 1.0), sprite })
+                let settings = match get(o, "Settings") { Some(Json::Obj(s)) => s, _ => vec![] };
+                let str_of = |k: &str| match get(&settings, k) { Some(Json::Str(n)) => Some(n), _ => None };
+                let sprite = str_of("sprite_name");
+                let kind = Kind::of(&ty)?;
+                let text = TextSettings {
+                    text: str_of(if kind == Kind::Text { "text" } else { "template" }).unwrap_or_else(|| if kind == Kind::Text { "Circles!" } else { "{Label}: {Value}" }.into()),
+                    attribute: num(get(&settings, "attribute").as_ref()).map_or(4, |n| n.max(0.0) as usize),
+                    weight: num(get(&settings, "text_weight").as_ref()).map_or(400, |n| n as u32),
+                    colour: str_of("text_colour").and_then(|c| hex_colour(&c)).unwrap_or([1.0; 4]),
+                };
+                Some(Item { kind, anchor: num(get(o, "Anchor").as_ref()).unwrap_or(9.0) as u32, origin: num(get(o, "Origin").as_ref()).unwrap_or(9.0) as u32,
+                    pos: vec2(get(o, "Position"), 0.0), rot: num(get(o, "Rotation").as_ref()).unwrap_or(0.0), scale: vec2(get(o, "Scale"), 1.0), sprite, text })
             }).collect()
         };
         let mut l = Layout::default();
@@ -119,6 +224,12 @@ impl Layout {
         self.global.iter().flatten().chain(self.rulesets.iter().flat_map(|r| &r.1)).filter_map(|i| i.sprite.as_deref())
     }
 
+    /// Whether a text item shows the star rating or max pp (they need a difficulty calculation).
+    pub fn wants_difficulty(&self) -> bool {
+        self.global.iter().flatten().chain(self.rulesets.iter().flat_map(|r| &r.1)).any(|i| i.kind == Kind::AttributeText
+            && (matches!(i.text.attribute, 4 | 13) && i.text.text.contains("{Value}") || i.text.text.contains("{StarRating}") || i.text.text.contains("{MaxPP}")))
+    }
+
     /// Every copy of `kind` to draw in ruleset `rs`: stable's own one while its section isn't in the layout, plus every item placing it.
     pub fn places(&self, rs: &str, kind: Kind) -> Vec<Place<'_>> {
         let ruleset = self.rulesets.iter().find(|r| r.0 == rs).map(|r| &r.1);
@@ -126,6 +237,14 @@ impl Layout {
         let native = own.is_none().then_some(Place::Native);
         native.into_iter().chain(self.global.iter().chain(ruleset).flatten().filter(|i| i.kind == kind).map(Place::At)).collect()
     }
+}
+
+/// "#RGB", "#RGBA", "#RRGGBB" or "#RRGGBBAA" as RGBA 0..1.
+fn hex_colour(s: &str) -> Option<[f32; 4]> {
+    let h = s.trim().trim_start_matches('#');
+    let d: Vec<u8> = h.chars().map(|c| c.to_digit(16).map(|v| v as u8)).collect::<Option<_>>()?;
+    let v: Vec<u8> = match d.len() { 3 | 4 => d.iter().map(|x| x * 17).collect(), 6 | 8 => d.chunks(2).map(|p| p[0] * 16 + p[1]).collect(), _ => return None };
+    Some([v[0], v[1], v[2], *v.get(3).unwrap_or(&255)].map(|x| x as f32 / 255.0))
 }
 
 /// `places` without a layout: stable's own placement.
@@ -218,13 +337,34 @@ mod tests {
     }
 
     #[test]
+    fn text_items_fill_their_templates() {
+        let l = Layout::parse(r##"{ "Version": 1, "DrawableInfo": { "global": [
+            { "Type": "osu.Game.Skinning.Components.BeatmapAttributeText, osu.Game", "Settings": { "attribute": 5, "template": "♫ {Title} - {Artist} {{x}} {Label}: {Value}", "text_weight": 700, "text_colour": "#66CCFF" } },
+            { "Type": "osu.Game.Skinning.Components.BeatmapAttributeText, osu.Game" },
+            { "Type": "osu.Game.Skinning.Components.TextElement, osu.Game" },
+            { "Type": "osu.Game.Skinning.Components.PlayerName, osu.Game" } ] } }"##).unwrap();
+        let mut info = Info { player: "nmac".into(), ..Default::default() };
+        info.attributes[4] = "4.20".into();
+        info.attributes[5] = "Song".into();
+        info.attributes[6] = "Band".into();
+        let texts: Vec<String> = l.global.as_ref().unwrap().iter().map(|i| i.text(&info).unwrap()).collect();
+        assert_eq!(texts, ["♫ Song - Band {{x}} Title: Song", "Star Rating: 4.20", "Circles!", "nmac"]);
+        let t = &l.global.as_ref().unwrap()[0].text;
+        assert_eq!((t.weight, t.colour), (700, [0.4, 0.8, 1.0, 1.0]));
+        assert_eq!((two(9.3), two(10.0), two(7.125)), ("9.3".into(), "10".into(), "7.13".into()));
+        // 120 BPM for 1 s, 200 BPM for 3 s: the most common wins
+        let tp = |time: f64, beat_length: f64| osm_beatmap::TimingPoint { time, beat_length, uninherited: true, meter: 4, sample_set: 0, sample_index: 0, volume: 100, effects: 0 };
+        assert_eq!(most_common_beat_length(&[tp(500.0, 500.0), tp(1000.0, 300.0)], 4000.0), 300.0);
+    }
+
+    #[test]
     fn places_by_anchor_origin_margin_scale_and_rotation() {
         // 1024x768: one px per unit. A 100x20 box with margin 10 drawn natively at (0, 0), 1 px per unit
         let mut cv = Canvas::new(1024, 768, 0);
         let draw = |cv: &mut Canvas| cv.rect(0.0, 0.0, 100.0, 20.0, [255.0; 3], 1.0, false);
         let b = Bounds { w: 100.0, h: 20.0, margin: [10.0; 4] };
         let n = Native { at: (0.0, 0.0), k: 1.0, rot: 0.0 };
-        let item = Item { kind: Kind::Score, anchor: 33, origin: 33, pos: (-5.0, 0.0), rot: 0.0, scale: (2.0, 2.0), sprite: None };
+        let item = Item { kind: Kind::Score, anchor: 33, origin: 33, pos: (-5.0, 0.0), rot: 0.0, scale: (2.0, 2.0), sprite: None, text: TextSettings { text: String::new(), attribute: 4, weight: 400, colour: [1.0; 4] } };
         draw(&mut cv);
         place(&mut cv, 0, &[Place::At(&item)], n, b);
         // top right: the box (120 x 40 units) ends 5 left of the edge at scale 2: content right edge = 1024 − 5 − 2·10
