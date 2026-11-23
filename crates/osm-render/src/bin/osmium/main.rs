@@ -4561,6 +4561,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let (mut last_in, mut last_loops) = ((f32::NAN, f32::NAN, 0, i32::MIN), Instant::now());
     // the replay and score frames saved with a local score; a mania frame carries the key value of the held columns
     let mut rec = scores::Recorder::default();
+    // GameBase's 60 Hz flag, ticked once per update: the live judge's spinner scoring and the recorder's replay frames share it
+    let (mut sixty_clock, mut sixty) = (osm_beatmap::judge::SixtyClock::default(), false);
     let mania_stage = mania_opts.as_ref().map(|o| o.stage(&bm, mods));
     let (mut done, mut fail): (bool, Option<Fail>) = (false, None);
     let mut watch_failed = false;
@@ -5167,7 +5169,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if let Some(nc) = nightcore.as_mut().filter(|_| started) {
             engine.hits(nc.update(&bm, t).iter().filter_map(|n| bank.named(n)).map(|s| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }).collect());
         }
+        sixty = sixty_clock.tick(now);
         if !done && t >= session.t_start {
+            session.sixty_now = Some(sixty);
             session.advance_to(t + 1);
             if let Some(play) = session.mania_play() {
                 // mania plays a note's sound when its key is pressed (or the column's next note's on an empty press)
@@ -5277,7 +5281,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 Some(st) => (scores::mania_key_value(keys, st.columns, st.special_right()) as f32, f64::from_bits(relative_speed.load(Relaxed)) as f32),
                 None => (x, y),
             };
-            let important = rec.update(now, t, pos, if mania { 0 } else { keys }, session.events().last(), fail.is_some(), session.v2_portions());
+            let important = rec.update(sixty, t, pos, if mania { 0 } else { keys }, session.events().last(), fail.is_some(), session.v2_portions());
             // stable's play flags (osu!): a game click on a hittable object, the touch-device and aim-assist patterns
             if !mania {
                 let hovered = session.circle_at(t, (x, y));

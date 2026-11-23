@@ -51,24 +51,18 @@ pub struct Play {
 /// failed state changed, later than the last).
 #[derive(Default)]
 pub struct Recorder { pub frames: Vec<Frame>, pub ghosts: Vec<ScoreFrame>,
-    /// the last 60 Hz tick (wall ms), buttons and combo of the last update, (score, misses, failed) last update, the best combo
-    sixty: Option<f64>, buttons: i32, combo: i32, state: (i32, i32, bool), max_combo: i32 }
+    /// buttons and combo of the last update, (score, misses, failed) last update, the best combo
+    buttons: i32, combo: i32, state: (i32, i32, bool), max_combo: i32 }
 
 impl Recorder {
-    /// One update at wall time `wall` and audio time `t`: the frame's position (osu!) or (key value, scroll speed) (mania) and
+    /// One update at audio time `t` (`sixty`: the update's 60 Hz flag, `SixtyClock`): the frame's position (osu!) or (key value, scroll speed) (mania) and
     /// buttons, the latest judgement and whether the play failed.
     /// `v2`: ScoreV2's portions so far. Returns whether the update's frame carries important data (stable's
     /// `frameContainsImportantData`).
     #[allow(clippy::too_many_arguments)]
-    pub fn update(&mut self, wall: f64, t: i32, (x, y): (f32, f32), buttons: i32, last: Option<&osm_beatmap::judge::Event>, failed: bool, v2: Option<(f64, f64)>) -> bool {
+    pub fn update(&mut self, sixty: bool, t: i32, (x, y): (f32, f32), buttons: i32, last: Option<&osm_beatmap::judge::Event>, failed: bool, v2: Option<(f64, f64)>) -> bool {
         // after the fail nothing more is recorded
         if self.state.2 { return false }
-        // GameBase's 60 Hz flag: a tick 16.67 ms after the last (kept on the grid unless the game stalled over 500 ms)
-        let sixty = match self.sixty {
-            None => { self.sixty = Some(wall); true }
-            Some(s) if wall - s >= 1000.0 / 60.0 => { let len = wall - s; self.sixty = Some(if len > 500.0 { wall - 1000.0 / 60.0 } else { wall - (len - 1000.0 / 60.0) }); true }
-            Some(_) => false,
-        };
         let (score, combo, miss) = last.map_or((0, 0, 0), |e| (e.score, e.combo, e.miss));
         self.max_combo = self.max_combo.max(combo);
         let changed = (score, miss, failed) != self.state;
@@ -220,13 +214,14 @@ mod tests {
     fn recorder_like_stable() {
         let ev = |score, combo| osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: 0, pos: (0.0, 0.0), score, combo, hp: 180.0, n300: 1, n100: 0, n50: 0, miss: 0, geki: 0, katu: 0, update: 0 };
         let mut r = Recorder::default();
+        let mut clock = osm_beatmap::judge::SixtyClock::default();
         // updates 4 ms apart: a frame on the first and then every 60 Hz tick
-        for i in 0..10 { r.update(i as f64 * 4.0, i * 4, (1.0, 2.0), 0, None, false, None); }
+        for i in 0..10 { r.update(clock.tick(i as f64 * 4.0), i * 4, (1.0, 2.0), 0, None, false, None); }
         assert_eq!(r.frames.iter().map(|f| f.time).collect::<Vec<_>>(), [0, 20, 36]);
         // a press and a hit (score + combo) each add a frame; the hit a score frame
-        r.update(41.0, 41, (1.0, 2.0), 5, None, false, None);
+        r.update(clock.tick(41.0), 41, (1.0, 2.0), 5, None, false, None);
         let e = ev(300, 1);
-        r.update(43.0, 43, (1.0, 2.0), 5, Some(&e), false, None);
+        r.update(clock.tick(43.0), 43, (1.0, 2.0), 5, Some(&e), false, None);
         assert_eq!(r.frames.iter().rev().take(2).map(|f| f.time).collect::<Vec<_>>(), [43, 41]);
         assert_eq!((r.ghosts.len(), r.ghosts[0].hp, r.ghosts[0].max_combo), (1, 180, 1));
         assert_eq!(r.replay(1000)[..2].iter().map(|f| f.time).collect::<Vec<_>>(), [0, 999]);

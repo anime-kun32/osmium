@@ -88,6 +88,21 @@ impl Default for DispState { fn default() -> Self { Self { disp: 0.0, fill_on: f
 /// real-time frame length of the eased HP display (stable's = frame ms / 16.667)
 const FRAME: f64 = 1000.0 / 60.0;
 
+/// GameBase's 60 Hz flag: true on the first update 16.67 ms after the last tick, which stays on its grid unless the game stalled over
+/// 500 ms. `tick` once per update with the game clock (ms).
+#[derive(Default, Clone, Copy, Debug)]
+pub struct SixtyClock { last: Option<f64> }
+
+impl SixtyClock {
+    pub fn tick(&mut self, now: f64) -> bool {
+        match self.last {
+            None => { self.last = Some(now); true }
+            Some(s) if now - s >= FRAME => { let len = now - s; self.last = Some(if len > 500.0 { now - FRAME } else { now - (len - FRAME) }); true }
+            Some(_) => false,
+        }
+    }
+}
+
 /// Combo bursts from the combo after each game update (`update_combos`): (time, combo at the burst). Player's draw checks once per
 /// frame: a milestone combo (30, 60, then every multiple of 50 from 100) above the last burst's combo (reset to 0 while the combo
 /// is 0) sets the pending flag; it fires on the first frame no spinner is the current object and the combo counter shows ≥ 29,
@@ -646,8 +661,8 @@ impl Run {
         let (start, end) = (self.objs[i].start, self.objs[i].end);
         if t < start { return; }
         self.spin_integrate(i, t);
-        // scoring frames: the recorder's 60 Hz frames in a replay, stable's 60 Hz flag in live play (a grid in song time from the spinner start)
-        let scorable = if self.replay { self.frame && self.sixty } else { (t - start) as f64 % (FRAME * self.time_rate) < 1.0 };
+        // scoring frames: the recorder's 60 Hz frames in a replay, stable's 60 Hz flag in live play
+        let scorable = self.sixty && (self.frame || !self.replay);
         if scorable {
             let code = self.spin_score(i, t, cur, held);
             if code != 0 { self.handler(code, i, Part::Spin, t, false) }
@@ -668,16 +683,16 @@ impl Run {
         }
     }
 
-    /// The spinner's per-update step for a new millisecond `t` (nothing moves within a millisecond).
+    /// The spinner's per-update step at `t` (nothing moves within a millisecond).
     fn spin_integrate(&mut self, i: usize, t: i32) {
         let (start, end) = (self.objs[i].start, self.objs[i].end);
         let accel = 8e-5 + ((5000.0 - (end - start) as f64) / 1000.0 / 2000.0).max(0.0);
         let auto_spin = self.mods & (score::Mods::SPUN_OUT | score::Mods::RELAX2) != 0;
         let (relax, old, tr) = (self.relax(), self.old_spinner, self.time_rate);
         let s = &mut self.objs[i].sp;
-        let el = s.last_t.map_or(0, |l| t - l);
-        if el <= 0 && s.last_t.is_some() { return; }
+        let el = s.last_t.map_or(0, |l| t - l).max(0);
         s.last_t = Some(t);
+        // (an update at the same song time moves nothing: the decay is 1 and the motion needs elapsed time; the state check still runs)
         let k = 0.9f64.powf(el as f64 / FRAME);
         s.rpm = s.rpm * k + (1.0 - k) * s.vel.abs() * 1000.0 / (2.0 * std::f64::consts::PI) * 60.0;
         if t > start && t < end && el > 0 {
@@ -701,15 +716,9 @@ impl Run {
 
     /// The scoring pass; returns the spin result code (0 = none).
     fn spin_score(&mut self, i: usize, t: i32, cur: (f32, f32), held: bool) -> i32 {
-        let (old, tr, start, end) = (self.old_spinner, self.time_rate, self.objs[i].start, self.objs[i].end);
-        // song ms since the previous 60 Hz tick (stable ticks the whole time, so in live play that is the previous grid point)
-        let el = if self.replay {
-            if self.last_scorable > 0 { (t - self.last_scorable) as f64 } else { FRAME }
-        } else {
-            let step = FRAME * tr;
-            let k = ((t - start) as f64 / step).floor();
-            (t - start - ((k - 1.0) * step).ceil() as i32) as f64
-        };
+        let (old, tr, end) = (self.old_spinner, self.time_rate, self.objs[i].end);
+        // song ms since the previous scoring frame
+        let el = if self.last_scorable > 0 { (t - self.last_scorable) as f64 } else { FRAME };
         if el < 0.0 { return 0; }
         let s = &mut self.objs[i].sp;
         // the angle is measured around the spinner sprite, which sits at the screen centre (the playfield's 256,192)
@@ -1002,6 +1011,9 @@ pub struct Session {
     /// the replay is generated (Auto): playback scores every new frame. A recorded live replay only scored its 60 Hz frames, which
     /// `grid` picks out to rebuild the live result.
     pub generated: bool,
+    /// live play: this update's 60 Hz flag, set by the game from its clock (None: ticked here from song time / the play rate)
+    pub sixty_now: Option<bool>,
+    live_clock: SixtyClock,
     /// next step to run
     t: i32,
     pub t_start: i32,
@@ -1062,7 +1074,7 @@ impl Session {
         let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], gk: (0, 0), c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0,
             v2,
             recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: vec![], replay_to_end: opts.replay_to_end };
-        let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, key_spans: Default::default(), lamps: [false; 4], mania: None, replay: false, generated: false, t: t_start, t_start, t_end, skips: vec![], grid: SixtyGrid::default(), disp: Default::default(), shared: Default::default() };
+        let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, key_spans: Default::default(), lamps: [false; 4], mania: None, replay: false, generated: false, sixty_now: None, live_clock: SixtyClock::default(), t: t_start, t_start, t_end, skips: vec![], grid: SixtyGrid::default(), disp: Default::default(), shared: Default::default() };
         if let Some(mo) = opts.mania {
             let stage = mo.stage(bm, mods);
             let (notes, load_error) = match mania::notes(bm, &stage, &stage.physical_map(mods, mo.seed)) { Ok(n) => (n, None), Err(e) => (vec![], Some(e)) };
@@ -1190,6 +1202,10 @@ impl Session {
             self.t = t;
             return;
         }
+        // live play: one update per call, at its time (stable judges once per frame with the input as polled then; a frame at the same
+        // song time as the last is an update too)
+        let live_sixty = (!self.replay).then(|| self.sixty_now.take().unwrap_or_else(|| self.live_clock.tick((t_to - 1) as f64 / self.r.time_rate)));
+        if !self.replay && self.t >= t_to - 1 && self.t <= t_to { self.t = t_to - 1 } else if !self.replay { self.t = self.t.max(t_to - 1) }
         let r = &mut self.r;
         let inputs = &self.inputs;
         while self.t < t_to && r.fail.is_none() {
@@ -1226,7 +1242,7 @@ impl Session {
             (r.lnew, r.rnew) = (lnew, rnew);
             if r.lnew || r.rnew { r.held = true } else if btn == 0 { r.held = false }
             r.prev_btn = btn;
-            (r.replay, r.frame, r.sixty) = (self.replay, frame_pos.is_some(), sixty);
+            (r.replay, r.frame, r.sixty) = (self.replay, frame_pos.is_some(), live_sixty.unwrap_or(sixty));
             if self.k >= inputs.len() { r.replay_to_end = true }
             r.update += 1;
             if !self.replay || frame_pos.is_some() {
@@ -1234,7 +1250,7 @@ impl Session {
                 // with Relax the handler ignores real presses (only its own auto-clicks hit)
                 if !r.relax() { for _ in 0..(r.lnew as u8 + r.rnew as u8) { r.click(t, cur) } }
                 r.step_objects(t, cur, btn, new_press, true);
-                if self.replay && r.sixty { r.last_scorable = t }
+                if r.sixty { r.last_scorable = t }
             } else if r.due(t) {
                 // Between two recorded frames. Live stable ticked here too, but it records a frame on every tick with a visible change (button, hit,
                 // combo change, tracking change), so a tick here can only have had silent outcomes (misses that leave the combo
@@ -1576,7 +1592,7 @@ mod tests {
         // 40 circles, never clicked: misses drain the HP to 0 again and again
         let objs: Vec<String> = (0..40).map(|i| format!("256,192,{},1,0,0:0:0:0:", 2000 + i * 300)).collect();
         let bm = map(&objs.join("\n"), "");
-        let live = |mods: i32| { let mut s = Session::new(&bm, mods, Opts::default()); let e = s.t_end; s.advance_to(e); s.snapshot(&bm, false) };
+        let live = |mods: i32| { let mut s = Session::new(&bm, mods, Opts::default()); for t in s.t_start..s.t_end { s.advance_to(t + 1) } s.snapshot(&bm, false) };
         let (plain, easy) = (live(0), live(score::Mods::EASY));
         assert!(plain.fail.is_some() && plain.recoveries.is_empty());
         assert_eq!(easy.recoveries.len(), 2);
@@ -1686,11 +1702,12 @@ mod tests {
         }).collect();
         let batch = judge(&bm, 0, &dense);
         let mut s = Session::new(&bm, 0, Opts::default());
-        for chunk in dense.chunks(16) {
-            chunk.iter().for_each(|i| s.push(*i));
-            s.advance_to(chunk.last().unwrap().t + 1);
+        // a live update every ms (1000 fps) judges like the replay
+        for i in &dense {
+            s.push(*i);
+            if i.t >= s.t_start { s.advance_to(i.t + 1) }
         }
-        s.advance_to(s.t_end);
+        for t in s.t..s.t_end { s.advance_to(t + 1) }
         let live = s.snapshot(&bm, true);
         // a snapshot without the frames the reader has: the rest of the frames, everything else the same
         let rest = s.snapshot_after(&bm, true, 100);
@@ -1698,5 +1715,26 @@ mod tests {
         let key = |j: &Judged| j.events.iter().map(|e| (e.t, e.obj, e.code, e.score)).collect::<Vec<_>>();
         assert_eq!(key(&live), key(&batch));
         assert!(!batch.events.is_empty());
+    }
+
+    /// Live play is judged once per frame at the frame's time: a circle left alone is missed on the first frame past its 50 window,
+    /// a press counts at the frame that polled it.
+    #[test]
+    fn live_play_judges_per_frame() {
+        let bm = map("100,100,2000,5,0,0:0:0:0:\n300,100,3000,1,0,0:0:0:0:", "");
+        let w50 = Session::new(&bm, 0, Opts::default()).r.w[2];
+        let mut s = Session::new(&bm, 0, Opts::default());
+        let mut t = s.t_start;
+        while t < s.t_end {
+            let keys = (t >= 3005 && t < 3040) as i32;
+            s.push(Input { t, x: if t < 2500 { 100.0 } else { 300.0 }, y: 100.0, keys });
+            s.advance_to(t + 1);
+            t += 20;
+        }
+        let ev: Vec<(i32, i32)> = s.events().iter().map(|e| (e.t, e.code)).collect();
+        let first_past = s.t_start + ((2000 + w50 + 1 - s.t_start) as f64 / 20.0).ceil() as i32 * 20;
+        let press = s.t_start + ((3005 - s.t_start) as f64 / 20.0).ceil() as i32 * 20;
+        assert_eq!(ev[0], (first_past, MISS));
+        assert_eq!(ev[1].0, press);
     }
 }
