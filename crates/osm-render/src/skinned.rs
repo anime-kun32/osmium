@@ -241,6 +241,12 @@ impl Draws {
         let mut v = self.values.lock().unwrap_or_else(|e| e.into_inner());
         v.entry((fx, key)).or_insert_with(|| draw(&mut osm_beatmap::random::shared()).into()).clone()
     }
+    /// The same draws (a test's second scene repeats the first's random effects without touching the shared generator, which
+    /// tests running in parallel consume).
+    #[cfg(test)]
+    fn copy(&self) -> Self {
+        Self { values: std::sync::Mutex::new(self.values.lock().unwrap().clone()), combos: std::sync::Mutex::new(self.combos.lock().unwrap().clone()) }
+    }
     fn combo(&self, key: u64, draw: impl FnOnce() -> ComboDraws) -> Arc<ComboDraws> {
         self.combos.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert_with(|| Arc::new(draw())).clone()
     }
@@ -2243,8 +2249,9 @@ mod cinema_tests {
             for meter in [1, 2] {
                 let mut fresh = Scene::from_judged(&bm, 0, session.snapshot(&bm, true));
                 (live.score_meter, fresh.score_meter, live.draws) = (meter, meter, Default::default());
-                let mut draw = |s: &Scene| { *osm_beatmap::random::shared() = osm_beatmap::random::Random::new(7); s.draw_skinned(t, 320, 240, &sp).raster() };
-                assert!(draw(&live) == draw(&fresh), "t {t} meter {meter}");
+                let a = live.draw_skinned(t, 320, 240, &sp).raster();
+                fresh.draws = live.draws.copy();
+                assert!(a == fresh.draw_skinned(t, 320, 240, &sp).raster(), "t {t} meter {meter}");
             }
         }
         assert!(session.events().iter().any(|e| e.code < 0) && session.events().iter().any(|e| e.code > 0));

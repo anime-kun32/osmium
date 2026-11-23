@@ -1053,6 +1053,7 @@ impl SongSelect {
         self.panels = panels.into_iter().map(|(k, p)| (if k.0 < HEAD { mv(k) } else { k }, p)).collect();
         (self.sel, self.lb_for) = (mv(self.sel), mv(self.lb_for));
         for h in &mut self.history { *h = mv(*h) }
+        if let Some(r) = self.roll.as_mut() { (r.at, r.info) = (mv(r.at), mv(r.info)) }
         (self.down, self.hovered, self.cursor, self.hover_ix) = (self.down.map(mv_key), self.hovered.map(mv_key), self.cursor.map(mv_key), self.hover_ix.map(mv));
         self.cursor_pk = mv(self.cursor_pk);
     }
@@ -1940,7 +1941,7 @@ impl SongSelect {
             let n = self.calc.waiting.len();
             self.calc_text = (n > 0).then(|| format!("Difficulty calculation in progress ({n} beatmaps remaining)"));
         }
-        // shortcut: osu! and mania ratings only, the taiko / catch calculators aren't ported
+        // shortcut: no taiko ratings, its calculator isn't ported
         let needs = |d: &Diff| matches!(d.app_mode, 0 | 2 | 3) && d.stars.is_none_or(|s| s < 0.0);
         let selected: Vec<(PathBuf, i32)> = self.sets.get(self.sel.0).into_iter().flatten().filter(|d| needs(d)).map(|d| (d.path.clone(), d.app_mode)).collect();
         for (p, m) in selected { self.schedule(p, crate::starcalc::HIGH, h, m) }
@@ -3655,16 +3656,18 @@ mod tests {
         assert!(snd.contains(&"!select-expand") && act == Action::Preview && s.cursor.is_none());
         assert!((s.flash(t) - 0.1).abs() < 1e-6);
         // Esc stops a roll instead of leaving
-        let rolled = s.sel;
+        // (maps are compared by file: a star rating finishing in the background re-sorts a set's difficulties, moving their indices)
+        let path = |s: &SongSelect, p: (usize, usize)| s.sets[p.0][p.1].path.clone();
+        let (rolled, before) = (path(&s, s.sel), path(&s, before));
         s.random(t, &mut vec![], &mut Action::None, true);
         let (_, (_, act)) = step(&mut s, &['\x1b']);
         assert!(s.roll.is_none() && act == Action::Preview);
         // Shift+F2 goes back through the maps the rolls started from
         s.shift = true;
         step(&mut s, &['\u{F002}']);
-        assert_eq!(s.sel, rolled);
+        assert_eq!(path(&s, s.sel), rolled);
         step(&mut s, &['\u{F002}']);
-        assert_eq!(s.sel, before);
+        assert_eq!(path(&s, s.sel), before);
     }
 
     /// An overlay that has the mouse (volume knob, options panel) hides it from the screen: the cookie under it gets no hover.
