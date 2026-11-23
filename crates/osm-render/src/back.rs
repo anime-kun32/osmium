@@ -91,9 +91,6 @@ impl BackButton {
         (w - 38.0).max(0.0)
     }
 
-    /// top edge (y in 480-high units)
-    pub fn top(&self) -> f32 { self.rect()[1] }
-
     /// hit area = the lower layer (BottomRight at x 60, 86 hovered)
     fn rect(&self) -> [f32; 4] {
         if let Some(f) = self.anim.first() { return [0.0, 480.0 - f.img.h as f32 / f.scale as f32 * 0.625, f.img.w as f32 / f.scale as f32 * 0.625, 480.0] }
