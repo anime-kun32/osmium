@@ -104,6 +104,13 @@ pub fn run(a: &[String]) {
         };
         // a lazer skin layout's text items (player "osmium"; OSM_AVATAR=<image>: their avatar)
         if sprites.layout.is_some() { scene.set_hud_info(&bm, false, 0, std::fs::read(&a[2]).ok().and_then(|b| osm_beatmap::pp::best(&b, 0, mods)), "osmium".into(), std::env::var_os("OSM_AVATAR").and_then(|p| osm_assets::decode_any(&std::fs::read(p).ok()?)).map(std::sync::Arc::new)) }
+        // its pp counter: the calculation runs on its own thread, fed by a first render
+        if let Some(l) = sprites.layout.as_ref().filter(|l| l.places("osu", osm_render::hud_layout::Kind::Pp).iter().any(|p| *p != osm_render::hud_layout::Place::Native)) {
+            let _ = l;
+            scene.set_live_pp(std::fs::read(&a[2]).ok().map(|b| osm_beatmap::pp::LiveFeed::spawn(b, 0, mods)));
+            scene.render_skinned(a[3].parse().expect("time_ms"), w, h, &sprites);
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+        }
         let buf = scene.render_skinned(a[3].parse().expect("time_ms"), w, h, &sprites);
         std::fs::write(&a[4], to_ppm(&buf, w, h)).expect("write");
         return;

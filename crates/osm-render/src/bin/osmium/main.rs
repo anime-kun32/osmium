@@ -4158,6 +4158,10 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // your own avatar when you play (shortcut: a watched score's player gets none, upgrade once the watch carries their user id)
         let avatar = (replay.is_none() && mods & osm_render::modselect::AUTO == 0).then(|| osm_render::bancho::ME.read().ok()?.as_ref()?.avatar.clone()).flatten();
         scene.set_hud_info(&bm, show_unicode(&ctx.opts.borrow().cfg), status, stars_pp, player, avatar);
+        // the pp counter's calculation, when the layout has one
+        if l.places(["osu", "taiko", "fruits", "mania"][mode_n.clamp(0, 3) as usize], osm_render::hud_layout::Kind::Pp).iter().any(|p| *p != osm_render::hud_layout::Place::Native) {
+            scene.set_live_pp(std::fs::read(map_path).ok().map(|b| osm_beatmap::pp::LiveFeed::spawn(b, mode_n, mods)));
+        }
     }
     // mania: the stage (its sprites: a mania map's folder counts unless beatmap skins are off), the columns' keys
     let column_keys: Vec<Vec<&'static str>> = if let Some(c) = &stage_cfg {
@@ -5454,6 +5458,22 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if let (Some(b), Some(at)) = (board.as_ref(), overlay_at) {
                 let mut layer = osm_render::draw::Canvas::new(cv.w, cv.h, 0);
                 b.draw(&mut layer, &play_sprites, now);
+                // lazer layouts: a `DrawableGameplayLeaderboard` places the board, its box the item's Width x Height with stable's board
+                // at the top-left (its own spot: x 0, y 205 / mania 135 / catch 100)
+                {
+                    use osm_render::hud_layout::{self as hl, Kind, Place};
+                    let places = hl::places(play_sprites.layout.as_ref(), ["osu", "taiko", "fruits", "mania"][mode_n.clamp(0, 3) as usize], Kind::Leaderboard);
+                    let k = 0.625 * cv.h as f32 / 480.0;
+                    let native = hl::Native { at: (0.0, if mania { 135.0 } else if catch { 100.0 } else { 205.0 } * cv.h as f32 / 480.0), k, rot: 0.0 };
+                    let mut placed = osm_render::draw::Canvas::new(cv.w, cv.h, 0);
+                    for p in places {
+                        let from = placed.cmds.len();
+                        placed.cmds.extend(layer.cmds.iter().cloned());
+                        let size = if let Place::At(i) = p { (i.size.0.unwrap_or(0.0), i.size.1.unwrap_or(0.0)) } else { (0.0, 0.0) };
+                        hl::place(&mut placed, from, &[p], native, hl::Bounds::new(size.0, size.1));
+                    }
+                    layer = placed;
+                }
                 if let Some(c) = cv.cursor.as_mut().filter(|c| **c >= at) { *c += layer.cmds.len() }
                 overlay_at = Some(at + layer.cmds.len());
                 cv.cmds.splice(at..at, layer.cmds);

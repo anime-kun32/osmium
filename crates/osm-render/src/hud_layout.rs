@@ -10,19 +10,29 @@ use crate::draw::{Canvas, Cmd};
 
 /// A HUD item lazer can place that osmium draws.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Kind { Score, Accuracy, Combo, Health, Progress, Keys, ErrorBar, ErrorColour, Sprite, Text, AttributeText, PlayerName, Avatar }
+pub enum Kind { Score, Accuracy, Combo, Health, Progress, Keys, ErrorBar, ErrorColour, Sprite, Text, AttributeText, PlayerName, Avatar,
+    /// lazer's legacy-style items stable has no screen spot for: the live rank letter, the pp counter
+    Rank, Pp,
+    /// stable's own items lazer's layout may hold a copy of: the in-game scoreboard, the mod icons, the (horizontal) hit error bar
+    Leaderboard, Mods, ErrorBarLegacy }
 
 impl Kind {
     /// The kind of a serialised type name ("osu.Game.Skinning.LegacyScoreCounter, osu.Game, …"), with lazer's renames.
     fn of(ty: &str) -> Option<Kind> {
         let name = ty.split(',').next()?.trim().rsplit('.').next()?;
+        // lazer-only items (Argon / Triangles / default styles) stand for their legacy counterpart
         Some(match name {
-            "LegacyScoreCounter" => Kind::Score,
-            "LegacyAccuracyCounter" => Kind::Accuracy,
-            "LegacyDefaultComboCounter" | "LegacyComboCounter" => Kind::Combo,
-            "LegacyHealthDisplay" => Kind::Health,
-            "LegacySongProgress" => Kind::Progress,
-            "LegacyKeyCounterDisplay" => Kind::Keys,
+            "LegacyScoreCounter" | "DefaultScoreCounter" | "ArgonScoreCounter" => Kind::Score,
+            "LegacyAccuracyCounter" | "DefaultAccuracyCounter" | "ArgonAccuracyCounter" => Kind::Accuracy,
+            "LegacyDefaultComboCounter" | "LegacyComboCounter" | "DefaultComboCounter" | "ArgonComboCounter" => Kind::Combo,
+            "LegacyHealthDisplay" | "DefaultHealthDisplay" | "ArgonHealthDisplay" => Kind::Health,
+            "LegacySongProgress" | "DefaultSongProgress" | "ArgonSongProgress" | "SongProgress" => Kind::Progress,
+            "LegacyKeyCounterDisplay" | "DefaultKeyCounterDisplay" | "ArgonKeyCounterDisplay" => Kind::Keys,
+            "LegacyRankDisplay" | "DefaultRankDisplay" => Kind::Rank,
+            "LegacyPerformancePointsCounter" | "TrianglesPerformancePointsCounter" | "ArgonPerformancePointsCounter" | "PerformancePointsCounter" => Kind::Pp,
+            "DrawableGameplayLeaderboard" => Kind::Leaderboard,
+            "SkinnableModDisplay" => Kind::Mods,
+            "LegacyBarHitErrorMeter" => Kind::ErrorBarLegacy,
             "BarHitErrorMeter" => Kind::ErrorBar,
             "ColourHitErrorMeter" => Kind::ErrorColour,
             "SkinnableSprite" => Kind::Sprite,
@@ -35,7 +45,7 @@ impl Kind {
     }
 
     /// Lazer's HUD has one container for every ruleset and one per ruleset; combo counters default to the ruleset's.
-    fn ruleset_section(self) -> bool { self == Kind::Combo }
+    fn ruleset_section(self) -> bool { matches!(self, Kind::Combo | Kind::Leaderboard) }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -241,7 +251,8 @@ impl Layout {
     pub fn places(&self, rs: &str, kind: Kind) -> Vec<Place<'_>> {
         let ruleset = self.rulesets.iter().find(|r| r.0 == rs).map(|r| &r.1);
         let own = if kind.ruleset_section() { ruleset } else { self.global.as_ref() };
-        let native = own.is_none().then_some(Place::Native);
+        // (lazer's own mod display is always there; a layout's is an extra copy)
+        let native = (own.is_none() || kind == Kind::Mods).then_some(Place::Native);
         native.into_iter().chain(self.global.iter().chain(ruleset).flatten().filter(|i| i.kind == kind).map(Place::At)).collect()
     }
 }
@@ -360,6 +371,11 @@ mod tests {
         // combo: the ruleset section; taiko has none, so stable's own
         assert_eq!(l.places("taiko", Kind::Combo), vec![Place::Native]);
         assert!(l.places("mania", Kind::Combo).is_empty());
+        // lazer-only items stand for their legacy counterparts; the mod icons keep stable's own
+        assert_eq!(Kind::of("osu.Game.Screens.Play.HUD.ArgonScoreCounter, osu.Game"), Some(Kind::Score));
+        assert_eq!(Kind::of("osu.Game.Skinning.Triangles.TrianglesPerformancePointsCounter, osu.Game"), Some(Kind::Pp));
+        assert_eq!(Kind::of("osu.Game.Screens.Play.HUD.ArgonWedgePiece, osu.Game"), None);
+        assert_eq!(l.places("osu", Kind::Mods), vec![Place::Native]);
         assert_eq!(l.places("osu", Kind::Sprite).len(), 1);
         assert!(matches!(l.places("osu", Kind::Sprite)[0], Place::At(i) if i.sprite.as_deref() == Some("cat.png")));
         // the old bare-list format: everything global, combos moved into each ruleset

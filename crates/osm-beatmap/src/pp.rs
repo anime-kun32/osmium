@@ -1,5 +1,5 @@
 //! Performance points of a local play, from rosu-pp (osu!lazer's pp algorithm). Stable itself only shows pp the server sent.
-use rosu_pp::{model::mode::GameMode, Beatmap, Performance};
+use rosu_pp::{any::ScoreState, model::mode::GameMode, Beatmap, Difficulty, GradualPerformance, Performance};
 
 /// A play's judgement counts, as stable stores them (mania: geki = 320s, katu = 200s).
 #[derive(Clone, Copy, Debug, Default)]
@@ -24,6 +24,52 @@ pub fn best(bytes: &[u8], mode: i32, mods: i32) -> Option<(f64, f64)> {
     Some((a.stars(), a.pp()))
 }
 
+/// A play's pp as it goes (lazer's pp counter): rosu-pp's gradual calculation, the map's difficulty up to each judged object.
+pub struct Live { gradual: GradualPerformance, done: usize, last: f64 }
+
+impl Live {
+    pub fn new(bytes: &[u8], mode: i32, mods: i32) -> Option<Live> {
+        let map = Beatmap::from_bytes(bytes).ok()?;
+        let mode = match mode { 1 => GameMode::Taiko, 2 => GameMode::Catch, 3 => GameMode::Mania, _ => GameMode::Osu };
+        let gradual = GradualPerformance::new_with_mode(Difficulty::new().mods(mods as u32).lazer(false), &map, mode).ok()?;
+        Some(Live { gradual, done: 0, last: 0.0 })
+    }
+
+    /// The pp once `judged` objects have results `h` (the calculation only goes forward: fewer than before keeps the last value).
+    pub fn at(&mut self, judged: usize, h: Hits) -> f64 {
+        if judged > self.done {
+            let state = ScoreState { max_combo: h.max_combo, n_geki: h.geki, n_katu: h.katu, n300: h.n300, n100: h.n100, n50: h.n50, misses: h.miss, ..ScoreState::new() };
+            if let Some(a) = self.gradual.nth(state, judged - self.done - 1) { self.last = a.pp() }
+            self.done = judged;
+        }
+        self.last
+    }
+}
+
+/// `Live` on a thread of its own (rosu-pp's gradual state can't cross threads): send each judged object's running counts, read the (time,
+/// rounded pp) changes back as they are worked out. The thread ends with the feed.
+pub struct LiveFeed { tx: std::sync::Mutex<std::sync::mpsc::Sender<(i32, usize, Hits)>>, pub changes: std::sync::Arc<std::sync::Mutex<Vec<(i32, f64)>>> }
+
+impl LiveFeed {
+    pub fn spawn(bytes: Vec<u8>, mode: i32, mods: i32) -> LiveFeed {
+        let (tx, rx) = std::sync::mpsc::channel::<(i32, usize, Hits)>();
+        let changes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let out = changes.clone();
+        std::thread::spawn(move || {
+            let Some(mut live) = Live::new(&bytes, mode, mods) else { return };
+            for (t, n, h) in rx {
+                let pp = live.at(n, h).round();
+                let mut c = out.lock().unwrap();
+                if c.last().is_none_or(|l: &(i32, f64)| l.1 != pp) { c.push((t, pp)) }
+            }
+        });
+        LiveFeed { tx: std::sync::Mutex::new(tx), changes }
+    }
+
+    /// `judged` objects have results `h` at time `t` (sent in order).
+    pub fn send(&self, t: i32, judged: usize, h: Hits) { let _ = self.tx.lock().unwrap().send((t, judged, h)); }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -36,6 +82,10 @@ mod tests {
         let missed = performance(text.as_bytes(), 0, 0, Hits { n300: 60, miss: 4, max_combo: 30, ..Default::default() }, None).unwrap();
         assert!(fc > missed && missed > 0.0, "{fc} {missed}");
         assert!(performance(text.as_bytes(), 0, 64, Hits { n300: 64, max_combo: 64, ..Default::default() }, None).unwrap() > fc);
+        let mut live = Live::new(text.as_bytes(), 0, 0).unwrap();
+        let half = live.at(32, Hits { n300: 32, max_combo: 32, ..Default::default() });
+        let all = live.at(64, Hits { n300: 64, max_combo: 64, ..Default::default() });
+        assert!(half > 0.0 && half < all && (all - fc).abs() < 1e-6, "{half} {all} {fc}");
         assert!(performance(text.as_bytes(), 3, 0, Hits { geki: 64, max_combo: 64, ..Default::default() }, None).unwrap() > 0.0);
     }
 }

@@ -164,6 +164,8 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     pub score_meter: u8, pub score_meter_scale: f32,
     /// what a lazer skin layout's text items show (`hud_layout::Info`, set by the game)
     pub hud_info: std::sync::Arc<hud_layout::Info>,
+    /// a lazer layout's pp counter: the gradual calculation and the (time, pp) changes worked out so far (`set_live_pp`)
+    live_pp: Option<std::sync::Arc<(osm_beatmap::pp::LiveFeed, std::sync::Mutex<(usize, i32)>)>>,
     /// beatmap skin elements are used (not IgnoreBeatmapSkins / the Visual Settings toggle): its colours and colour skips
     pub beatmap_skin: bool,
     /// the beatmap has a `[Colours]` section (its Combo1-8, possibly none, replace the skin's); those colours; its SliderBorder / SliderTrackOverride
@@ -270,7 +272,7 @@ impl Scene {
         s.draws = std::mem::take(&mut self.draws);
         s.set_mania(self.mania.take().map(|m| m.reset_cache()));
         s.set_catch(self.catch.take().map(|c| c.reloaded(bm)));
-        (s.hit_lighting, s.my_pc_sucks, s.score_meter_scale, s.hud_info) = (self.hit_lighting, self.my_pc_sucks, self.score_meter_scale, self.hud_info.clone());
+        (s.hit_lighting, s.my_pc_sucks, s.score_meter_scale, s.hud_info, s.live_pp) = (self.hit_lighting, self.my_pc_sucks, self.score_meter_scale, self.hud_info.clone(), self.live_pp.clone());
         (s.snaking, s.combo_burst, s.combo_ball, s.key_overlay, s.key_overlay_on_top, s.mouse_lamps, s.lead_in, s.layers, s.clock, s.beatmap_skin, s.progress_bar, s.score_meter, s.hidden_first_approach, s.cursor_out) = (self.snaking, self.combo_burst, self.combo_ball, self.key_overlay, self.key_overlay_on_top, self.mouse_lamps, self.lead_in, self.layers, self.clock.take(), self.beatmap_skin, self.progress_bar, self.score_meter, self.hidden_first_approach, self.cursor_out);
         *self = s;
     }
@@ -307,7 +309,7 @@ impl Scene {
         let end_max = objs.iter().scan(i32::MIN, |m, o| { *m = (*m).max(o.end); Some(*m) }).collect();
         let mut scene = Self { objs, judged, smoke_last, spins, results, head_hit, ev: EventCache::default(), end_max, mods, span, preempt: df.preempt, radius: df.circle_radius as f32, cs_scale: difficulty::cs_scale(d("CircleSize", 5.0), mods), stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, key_overlay_on_top: false, mouse_lamps: true, lead_in: -skip::song_start(bm, df.preempt, 0), layers: (1.0, 1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
             // countdown on when the key is missing (stable's default)
-            warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, score_meter: 2, score_meter_scale: 1.0, hud_info: Default::default(), hit_lighting: true, my_pc_sucks: false, hidden_first_approach: true, cursor_out: None, mod_icons_at: None, mod_icons_stay: false, flashlight: None, knob_scale: None, completed: None, draws: Default::default(), mania: None, catch: None,
+            warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, score_meter: 2, score_meter_scale: 1.0, hud_info: Default::default(), live_pp: None, hit_lighting: true, my_pc_sucks: false, hidden_first_approach: true, cursor_out: None, mod_icons_at: None, mod_icons_stay: false, flashlight: None, knob_scale: None, completed: None, draws: Default::default(), mania: None, catch: None,
             overlay_above: match bm.general.get("OverlayPosition").map(|v| v.trim().to_ascii_lowercase()).as_deref() { Some("above" | "2") => Some(true), Some("below" | "1") => Some(false), _ => None },
             bm_combo, beatmap_skin: true, bm_border: bm.colours.get("SliderBorder").copied(), bm_track: bm.colours.get("SliderTrackOverride").copied() };
         scene.ev = scene.event_cache();
@@ -320,6 +322,42 @@ impl Scene {
     pub fn set_hud_info(&mut self, bm: &Beatmap, unicode: bool, status: u8, stars_pp: Option<(f64, f64)>, player: String, avatar: Option<std::sync::Arc<osm_assets::Image>>) {
         self.hud_info = std::sync::Arc::new(hud_layout::Info { avatar, ..hud_layout::Info::new(bm, self.mods, self.span, unicode, status, stars_pp, player) });
     }
+    /// The pp counter's calculation (`osm_beatmap::pp::Live`) for a layout that shows one.
+    pub fn set_live_pp(&mut self, live: Option<osm_beatmap::pp::LiveFeed>) {
+        self.live_pp = live.map(|l| std::sync::Arc::new((l, std::sync::Mutex::new((0, 0)))));
+    }
+
+    /// The pp at `t`: each judged object's pp (worked out as the events come), rolled to over 1000 ms with an ease out like lazer's
+    /// counter. None without a calculation.
+    pub(crate) fn live_pp_at(&self, t: i32) -> Option<f64> {
+        let (feed, sent) = &**self.live_pp.as_ref()?;
+        let ev = &self.judged.events;
+        // each new event's counts go to the calculation (events only grow; (sent events, running max combo))
+        {
+            let mut g = sent.lock().ok()?;
+            let (seen, max_combo) = &mut *g;
+            for e in ev.iter().skip(*seen) {
+                *max_combo = (*max_combo).max(e.combo);
+                let n = self.judged_count(e);
+                if n <= 0 { continue }
+                feed.send(e.t, n as usize, osm_beatmap::pp::Hits { n300: e.n300 as u32, n100: e.n100 as u32, n50: e.n50 as u32, geki: e.geki as u32, katu: e.katu as u32, miss: e.miss as u32, max_combo: *max_combo as u32 });
+            }
+            *seen = (*seen).max(ev.len());
+        }
+        let changes = feed.changes.lock().ok()?;
+        let i = changes.partition_point(|c| c.0 <= t);
+        // rolls restart from the shown value; the value before the last 32 changes is taken as settled (the ease out has long converged)
+        let roll = |from: f64, to: f64, t0: i32, at: i32| from + (to - from) * skinned::ease_out((at - t0) as f32 / 1000.0) as f64;
+        let start = i.saturating_sub(32);
+        let settled = if start == 0 { 0.0 } else { changes[start - 1].1 };
+        let (mut from, mut to, mut t0) = (settled, settled, None);
+        for &(ct, v) in &changes[start..i] {
+            from = t0.map_or(to, |t0| roll(from, to, t0, ct));
+            (to, t0) = (v, Some(ct));
+        }
+        Some(t0.map_or(to, |t0| roll(from, to, t0, t)).round())
+    }
+
     pub fn set_mania(&mut self, m: Option<mania::ManiaScene>) { self.mania = m; self.ev = self.event_cache() }
     pub fn mania(&self) -> Option<&mania::ManiaScene> { self.mania.as_ref() }
     pub fn mania_mut(&mut self) -> Option<&mut mania::ManiaScene> { self.mania.as_mut() }
@@ -418,14 +456,20 @@ impl Scene {
         self.breaks.iter().filter(|b| b.1 - b.0 > 5000 && b.0 > self.span.0 && !self.judged.fail.is_some_and(|f| f <= b.0)).filter_map(|&(s, e)| {
             let ev = &self.judged.events;
             let last = ev[..ev.partition_point(|x| x.t <= s)].last()?;
-            if self.judged.catch.is_some() {
-                return (last.n300 + last.n100 + last.n50 + last.miss + last.katu > 5).then(|| (s, e, osm_beatmap::catch::judge::grade(last, self.mods)));
-            }
-            if let Some(m) = &self.judged.mania {
-                return (last.geki + last.n300 + last.katu + last.n100 + last.n50 + last.miss > 5).then(|| (s, e, osm_beatmap::mania::judge::grade(last, m.v2, self.mods)));
-            }
-            (last.n300 + last.n100 + last.n50 + last.miss > 5).then(|| (s, e, osm_beatmap::score::grade(last.n300, last.n100, last.n50, last.miss, self.mods)))
+            (self.judged_count(last) > 5).then(|| (s, e, self.grade_of(last)))
         }).collect()
+    }
+
+    /// The objects judged as of event `e` (its running counts: catch adds missed droplets, mania its 320s and 200s).
+    pub(crate) fn judged_count(&self, e: &judge::Event) -> i32 {
+        e.n300 + e.n100 + e.n50 + e.miss + if self.judged.mania.is_some() { e.geki + e.katu } else if self.judged.catch.is_some() { e.katu } else { 0 }
+    }
+
+    /// The grade of the running counts at event `e`.
+    pub(crate) fn grade_of(&self, e: &judge::Event) -> osm_beatmap::score::Grade {
+        if self.judged.catch.is_some() { return osm_beatmap::catch::judge::grade(e, self.mods) }
+        if let Some(m) = &self.judged.mania { return osm_beatmap::mania::judge::grade(e, m.v2, self.mods) }
+        osm_beatmap::score::grade(e.n300, e.n100, e.n50, e.miss, self.mods)
     }
 
     /// (time, combo) of each combo burst; none with Cinema
