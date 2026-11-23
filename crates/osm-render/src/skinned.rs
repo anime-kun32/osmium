@@ -5,6 +5,7 @@
 use super::*;
 use crate::{draw::{Canvas, Cmd}, hitcircle, slider_body};
 use std::sync::Arc;
+use crate::hud_layout::{self, Bounds, Kind as Hud, Native, Place};
 use osm_beatmap::{judge, random::Random};
 use osm_assets::{Image, SkinLookup};
 
@@ -55,7 +56,9 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
     pub(crate) combo_font: Vec<(char, Sp)>,
     /// slider head / tail circle + overlay: first existing of `sliderstartcircle` / `sliderendcircle` and `hitcircle`, overlay = that name + "overlay"
     /// (some objects override the names); a missing overlay is not drawn
-    head: (Sp, Option<Sp>), tail: (Sp, Option<Sp>) }
+    head: (Sp, Option<Sp>), tail: (Sp, Option<Sp>),
+    /// lazer's HUD layout from the skin folder (`hud_layout`), and the images its `SkinnableSprite`s name
+    pub(crate) layout: Option<crate::hud_layout::Layout>, layout_sprites: Vec<(String, Sp)> }
 #[derive(Clone)]
 pub(crate) struct Sp { pub(crate) img: Arc<Image>, pub(crate) scale: u32 }
 
@@ -71,6 +74,7 @@ impl Sprites {
         let get_flags = |n: &str, flags: u8| skin.find_flags(n, flags).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let cursor_flags = if skin_cursor { 3 } else { 7 };
         let ini = osm_assets::skin::SkinIni::load(skin.skin_dir.as_deref());
+        let layout = crate::hud_layout::Layout::load(skin.skin_dir.as_deref());
         let circle_pair = |n: &str| { let (name, c) = [n, "hitcircle"].into_iter().find_map(|k| get(k).map(|c| (k, c)))?; Some((c, get(&format!("{name}overlay")))) };
         let glyphs = |prefix: &str| -> Vec<(char, Sp)> { ('0'..='9').map(|c| (c, format!("{prefix}-{c}"))).chain([('.', format!("{prefix}-dot")), ('%', format!("{prefix}-percent")), (',', format!("{prefix}-comma")), ('x', format!("{prefix}-x"))]).filter_map(|(c, n)| get(&n).map(|s| (c, s))).collect() };
         // `sliderb-nd` / `sliderb-spec` and the SliderBall tint only go with the built-in ball
@@ -128,7 +132,8 @@ impl Sprites {
             ball_combo: ball_builtin || ini.bool("AllowSliderBallTint", false),
             ball_tint: if ball_builtin { ini.colour("SliderBall").unwrap_or((255, 255, 255)) } else { (255, 255, 255) },
             head: circle_pair("sliderstartcircle")?, tail: circle_pair("sliderendcircle")?,
-            ini, default_skin: skin.skin_dir.is_none(),
+            layout_sprites: layout.iter().flat_map(|l| l.sprite_names()).filter_map(|n| get(n.trim_end_matches(".png")).map(|s| (n.to_owned(), s))).collect(),
+            layout, ini, default_skin: skin.skin_dir.is_none(),
         })
     }
 }
@@ -740,8 +745,29 @@ impl Scene {
     /// Ticks fade out linearly over 10000 ms, the arrow moves over 800 ms (ease out); errors are `hit time - object time` of hit circles / slider heads.
     fn draw_hit_error(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, vw: f32, hits: &[(i32, f32)], windows: (i32, i32, i32)) {
         let vw = crate::width_scaled(vw);
-        if self.score_meter == 1 || (self.catch.is_some() && self.score_meter != 0) { return self.draw_colour_meter(cv, t, ratio, vw) }
-        if self.score_meter != 2 { return }
+        let style = if self.score_meter == 1 || (self.catch.is_some() && self.score_meter != 0) { 1 } else { self.score_meter };
+        // lazer layouts: a `BarHitErrorMeter` is this bar, a `ColourHitErrorMeter` the colour meter, whatever the option says (catch has
+        // only the colour one). Lazer's meters stand upright, early at the top: the bar's box is it turned a quarter left.
+        let s = self.score_meter_scale;
+        let k = 0.625 * ratio;
+        let upright = |centre: (f32, f32), len: f32, thick: f32| (Native { at: (centre.0 * ratio - len * 1.6 * k / 2.0, centre.1 * ratio + thick * 1.6 * k / 2.0), k, rot: -std::f32::consts::FRAC_PI_2 }, Bounds::new(thick * 1.6, len * 1.6));
+        let colour_places: Vec<Place> = self.places(sp, Hud::ErrorColour).into_iter().filter(|p| *p != Place::Native || style == 1).collect();
+        if !colour_places.is_empty() {
+            let from = cv.cmds.len();
+            self.draw_colour_meter(cv, t, ratio, vw);
+            let width = (vw as i32 / 3) as f32 * s;
+            let (n, b) = upright((vw / 2.0, 480.0 - (9.0 * s + 1.0) / 2.0), width, 9.0 * s + 1.0);
+            hud_layout::place(cv, from, &colour_places, n, b);
+        }
+        let bar_places: Vec<Place> = if self.catch.is_some() { vec![] } else { self.places(sp, Hud::ErrorBar).into_iter().filter(|p| *p != Place::Native || style == 2).collect() };
+        if bar_places.is_empty() { return }
+        let from = cv.cmds.len();
+        self.draw_error_bar(cv, sp, t, ratio, vw, hits, windows);
+        let (n, b) = upright(((vw / 2.0).floor(), 480.0 - 6.0 * s), windows.2 as f32 * s, 12.0 * s);
+        hud_layout::place(cv, from, &bar_places, n, b);
+    }
+
+    fn draw_error_bar(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, vw: f32, hits: &[(i32, f32)], windows: (i32, i32, i32)) {
         let Some(&(last, _)) = hits.last() else { return };
         let (alpha, dark) = meter_alpha(t, last);
         if alpha <= 0.0 { return }
@@ -1189,6 +1215,7 @@ impl Scene {
         let hb = self.hud_break(t);
         let bar_h = hud_tween(hb, t, 500.0, linear, linear);
         let layer_a = self.layers.1;
+        let bar_from = cv.cmds.len();
         if let Some((bg, cols, knobs, marker)) = &sp.bar {
             let col = &cols[((t.max(0) as f64 / anim_delay(sp, cols.len())) as usize) % cols.len()];
             let k = 0.625 * ratio;
@@ -1229,6 +1256,8 @@ impl Scene {
                     sprite(&mut cv, mk, kx, ky, ratio, 0.625 * sc, 0.0, (255, 255, 255), a, add);
                 }
             }
+            // lazer layouts: the bar's box is `scorebar-bg`
+            hud_layout::place(&mut cv, bar_from, &self.places(sp, Hud::Health), Native { at: (0.0, 0.0), k, rot: 0.0 }, Bounds::new((bg.img.w / bg.scale) as f32, (bg.img.h / bg.scale) as f32));
         }
         self.draw_progress(&mut cv, sp, t, ratio, layer_a, acc_y);
         // key overlay: background rotated 90° at (W, H/2-40) scale (1.05,1); keys K1,K2,M1,M2 at x=W-15, y = H/2-40+19+29.5*i
@@ -1291,10 +1320,14 @@ impl Scene {
                     }
                 }
             }
+            // lazer layouts: the box is the turned background, its top-right corner at the native spot
+            let k = 0.625 * ratio;
+            hud_layout::place(&mut cv, keys_from, &self.places(sp, Hud::Keys), Native { at: ((vw - bh) * ratio, top * ratio), k, rot: 0.0 }, Bounds::new(bh / 0.625, bw * 1.05 / 0.625));
         }
         let keys_to = cv.cmds.len();
         self.draw_mod_icons(&mut cv, sp, ratio, layer_a);
         self.draw_score(&mut cv, sp, t, ratio, layer_a, acc_y);
+        self.draw_layout_sprites(&mut cv, sp, layer_a);
         let vw = w as f32 / ratio;
         let hb = self.hud_break(t);
         if self.catch.is_none() {
@@ -1321,11 +1354,15 @@ impl Scene {
             let pop = if dt < 50.0 { 1.28 + 0.12 * dt / 50.0 } else if dt < 100.0 { 1.4 - 0.12 * (dt - 50.0) / 50.0 } else { 1.28 };
             // both sprites scale about their custom origin at (2, 472); measured on osu-screenshots/gameplay1.png: at scale 1.28 the glyph box bottom is 6.7 below it (478.7)
             let y = |sc: f32| (472.0 + 6.7 * sc / 1.28 - gh * 0.625 * sc) * ratio;
-            hud_text_l(&mut cv, &text_layout(&sp.combo_font, &txt, false, sp.ini.overlap("ComboOverlap") as f32), (2.0 + combo_dx) * ratio, y(pop), ratio, 0.625 * pop, false, (255, 255, 255), combo_a * layer_a);
+            let (l, from) = (text_layout(&sp.combo_font, &txt, false, sp.ini.overlap("ComboOverlap") as f32), cv.cmds.len());
+            hud_text_l(&mut cv, &l, (2.0 + combo_dx) * ratio, y(pop), ratio, 0.625 * pop, false, (255, 255, 255), combo_a * layer_a);
             if dt < 300.0 {
                 let sc = 2.0 - 0.72 * dt / 300.0;
                 hud_text_add(&mut cv, sp, &txt, (2.0 - 3.0 * 0.625 * sc) * ratio, y(sc), ratio, 0.625 * sc, 0.6 * (1.0 - dt / 300.0) * layer_a);
             }
+            // lazer layouts: the resting text's box with a 10 unit margin; the layout's scale replaces the 1.28
+            let k = 0.625 * 1.28 * ratio;
+            hud_layout::place(&mut cv, from, &self.places(sp, Hud::Combo), Native { at: (2.0 * ratio, y(1.28)), k, rot: 0.0 }, Bounds { w: l.1, h: gh, margin: [10.0; 4] });
         }
         } else if let Some(cs) = &self.catch { self.draw_catch_combo(&mut cv, cs, sp, t, ratio, &at, layer_a) }
         // stable draws the key overlay right after the scoreboard, under every HUD layer; in replay mode after them all instead
@@ -1426,7 +1463,10 @@ impl Scene {
         // the bar styles: two additive white-pixel strips 3 high (scale 1.6 at the 0.625 rule = virtual units), a background at colour alpha
         // 20 and the played part (255, 255, 128) at 128; TopRight (178, score height − 2) 170 long and BottomRight (118, 460) 118 long from the
         // right edge, Bottom (0, 477) across the screen
-        if self.progress_bar >= 2 {
+        // lazer layouts: only the pie has a lazer counterpart (`LegacySongProgress`), which the layout shows whatever the option says
+        let places = self.places(sp, Hud::Progress);
+        let native = places.contains(&Place::Native);
+        if self.progress_bar >= 2 && native {
             let vw = w as f32 / ratio;
             let score_h = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| (g.img.h / g.scale) as f32) * 0.625 * 0.96;
             let (x, y, len) = match self.progress_bar { 2 => (vw - 178.0, score_h - 2.0, 170.0), 3 => (vw - 118.0, 460.0, 118.0), _ => (0.0, 477.0, vw) };
@@ -1439,7 +1479,9 @@ impl Scene {
         }
         // song-progress pie: `circularmetre` ring (full alpha) centred at accuracy pos + (width*0.625*scale + 24, height/2),
         // measured once on the ctor's "00.00%" text; wedge radius 10 virtual from 12 o'clock, white alpha 0.6
-        if let Some(pie) = sp.pie.as_ref().filter(|_| self.progress_bar == 1) {
+        let places: Vec<Place> = places.into_iter().filter(|p| *p != Place::Native || self.progress_bar == 1).collect();
+        if let Some(pie) = sp.pie.as_ref().filter(|_| !places.is_empty()) {
+            let from = cv.cmds.len();
             let vw = w as f32 / ratio;
             let acc_mult = 0.96 * 0.6 * 0.625;
             let aw = text_layout(&sp.font, "00.00%", true, sp.ini.overlap("ScoreOverlap") as f32).1 * acc_mult;
@@ -1455,6 +1497,8 @@ impl Scene {
                 let pt = |i: usize| { let a = -std::f32::consts::FRAC_PI_2 + p * std::f32::consts::TAU * i as f32 / n as f32; (pcx + r * a.cos(), pcy + r * a.sin()) };
                 cv.cmds.push(Cmd::Tris { pts: (0..n).flat_map(|i| [(pcx, pcy), pt(i), pt(i + 1)]).collect(), rgb: if p < 0.0 { [199.0, 255.0, 47.0] } else { [255.0; 3] }, alpha: 0.6 * layer_a, additive: false });
             }
+            let (k, bw, bh) = (0.625 * ratio, (pie.img.w / pie.scale) as f32, (pie.img.h / pie.scale) as f32);
+            hud_layout::place(cv, from, &places, Native { at: (pcx - bw * k / 2.0, pcy - bh * k / 2.0), k, rot: 0.0 }, Bounds::new(bw, bh));
         }
     }
 
@@ -1482,8 +1526,33 @@ impl Scene {
         let fixed = |s: &str| text_layout(&sp.font, s, true, sp.ini.overlap("ScoreOverlap") as f32);
         // score, accuracy, combo, mod icons, the bar / pie and the break rank letter are in the Player's interface layer, which fades
         // in from 0 at the start (`layer_a`)
-        hud_text_l(cv, &fixed(&format!("{score:08}")), (vw - 6.0) * ratio, 0.0, ratio, 0.96 * 0.625, true, (255, 255, 255), layer_a);
-        hud_text_l(cv, &fixed(&format!("{:05.2}%", self.judged.accuracy_display_at(t))), (vw - 6.0) * ratio, acc_y * ratio, ratio, 0.96 * 0.6 * 0.625, true, (255, 255, 255), layer_a);
+        // lazer layouts: the score's box has a 10 unit margin left and right, the accuracy's 17 / 9 (`hud_layout`)
+        let glyph_h = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| (g.img.h / g.scale) as f32);
+        for (kind, text, y, mult, margin) in [(Hud::Score, format!("{score:08}"), 0.0, 0.96 * 0.625, [10.0, 0.0, 10.0, 0.0]),
+            (Hud::Accuracy, format!("{:05.2}%", self.judged.accuracy_display_at(t)), acc_y, 0.96 * 0.6 * 0.625, [17.0, 9.0, 17.0, 9.0])] {
+            let (l, from) = (fixed(&text), cv.cmds.len());
+            hud_text_l(cv, &l, (vw - 6.0) * ratio, y * ratio, ratio, mult, true, (255, 255, 255), layer_a);
+            let k = mult * ratio;
+            hud_layout::place(cv, from, &self.places(sp, kind), Native { at: ((vw - 6.0) * ratio - l.1 * k, y * ratio), k, rot: 0.0 }, Bounds { w: l.1, h: glyph_h, margin });
+        }
+    }
+
+    /// The lazer layout's copies of `kind` for this ruleset (`hud_layout::places`).
+    pub(crate) fn places<'a>(&self, sp: &'a Sprites, kind: Hud) -> Vec<Place<'a>> {
+        hud_layout::places(sp.layout.as_ref(), if self.mania.is_some() { "mania" } else if self.catch.is_some() { "fruits" } else { "osu" }, kind)
+    }
+
+    /// The lazer layout's `SkinnableSprite`s: the named skin image at its own size (1x texels = lazer units).
+    pub(crate) fn draw_layout_sprites(&self, cv: &mut Canvas, sp: &Sprites, layer_a: f32) {
+        let s = (cv.w as f32 / 1024.0).min(cv.h as f32 / 768.0);
+        for p in self.places(sp, Hud::Sprite) {
+            let Place::At(item) = p else { continue };
+            let Some((_, img)) = sp.layout_sprites.iter().find(|n| Some(n.0.as_str()) == item.sprite.as_deref()) else { continue };
+            let (bw, bh) = ((img.img.w / img.scale) as f32, (img.img.h / img.scale) as f32);
+            let from = cv.cmds.len();
+            cv.cmds.push(Cmd::Sprite { img: img.img.clone(), cx: bw * s / 2.0, cy: bh * s / 2.0, w: bw * s, h: bh * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: layer_a, additive: false });
+            hud_layout::place(cv, from, &[p], Native { at: (0.0, 0.0), k: s, rot: 0.0 }, Bounds::new(bw, bh));
+        }
     }
 
     pub(crate) fn draw_break_rank(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, layer_a: f32, acc_y: f32) {
@@ -1528,6 +1597,7 @@ impl Scene {
         self.draw_progress(cv, sp, t, ratio, layer_a, acc_y);
         self.draw_mod_icons(cv, sp, ratio, layer_a);
         self.draw_score(cv, sp, t, ratio, layer_a, acc_y);
+        self.draw_layout_sprites(cv, sp, layer_a);
         let errors: Vec<(i32, f32)> = errors.iter().copied().take_while(|e| e.0 <= t).collect();
         self.draw_hit_error(cv, sp, t, ratio, w as f32 / ratio, &errors, windows);
         self.draw_break_rank(cv, sp, t, ratio, layer_a, acc_y);

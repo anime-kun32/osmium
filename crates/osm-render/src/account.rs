@@ -395,10 +395,10 @@ pub fn parse_refusal(body: &str) -> Option<Option<Errors>> {
 
 /// Just enough JSON for the replies.
 #[derive(Clone, Debug, PartialEq)]
-enum Json { Null, Bool(bool), Num(f64), Str(String), Arr(Vec<Json>), Obj(Vec<(String, Json)>) }
+pub(crate) enum Json { Null, Bool(bool), Num(f64), Str(String), Arr(Vec<Json>), Obj(Vec<(String, Json)>) }
 
 impl Json {
-    fn parse(s: &str) -> Option<Json> {
+    pub(crate) fn parse(s: &str) -> Option<Json> {
         let c: Vec<char> = s.chars().collect();
         let mut i = 0;
         let v = Self::value(&c, &mut i)?;

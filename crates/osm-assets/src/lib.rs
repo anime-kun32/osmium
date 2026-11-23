@@ -388,7 +388,7 @@ pub fn resolve_ci(p: &Path) -> Option<PathBuf> {
 }
 
 /// Read a file, matching its path case-insensitively when the exact one is missing.
-pub(crate) fn read_ci(p: &Path) -> Option<Vec<u8>> { fs::read(resolve_ci(p)?).ok() }
+pub fn read_ci(p: &Path) -> Option<Vec<u8>> { fs::read(resolve_ci(p)?).ok() }
 
 #[cfg(test)]
 mod tests {

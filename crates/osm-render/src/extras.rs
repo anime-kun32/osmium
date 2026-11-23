@@ -8,6 +8,7 @@
 //! - the crash window's "osmium!" texts and its link to osmium's issue tracker: stable's "osu!" texts and bug forum (`crash.rs`)
 //! - the options panel's "osmium! / based on <build>" block: stable's build line (`options.rs`, `Kind::Version`)
 //! - F2 in song select picking a map at once: it rolls, like the Random button (`select.rs`)
+//! - osu!(lazer) skin layouts (`MainHUDComponents.json`) placing the HUD items: stable's placement (`hud_layout`)
 //! - closing the window during the welcome sequence quitting at once: the Exit waits for the intro (`run_menu`)
 //!
 //! Not covered (they replace things the port can't do as stable does, or are platform glue): the "Not implemented" notice, the
