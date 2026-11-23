@@ -26,6 +26,7 @@ fn main() {
     s.creator = m("Creator");
     s.player = "Guest".into();
     s.date = ranking::date_string(1_700_000_000);
+    s.pp = Some(123.0);
     let bg = bm.background.as_ref().and_then(|f| std::fs::read(path.parent().unwrap().join(f)).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(std::sync::Arc::new);
     eprintln!("{} 300 {} 100 {} 50 {} miss, combo {} / perfect {}, grade {}", s.n300, s.n100, s.n50, s.miss, s.max_combo, s.perfect, s.grade());
     let loc: std::collections::HashMap<String, String> = osm_assets::loc::english().into_iter().map(|(k, v)| (k, v.replace("\\n", "\n"))).collect();

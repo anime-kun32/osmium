@@ -100,6 +100,9 @@ impl BackButton {
         [x - w, 480.0 - h, x, 480.0]
     }
 
+    /// virtual y of the button's top edge
+    pub(crate) fn top(&self) -> f32 { self.rect()[1] }
+
     /// Mouse at virtual (x, y), `pressed` = left press this frame, `beat` = (beat index, beat length) of the music (None: no beat).
     /// Returns (hovered, clicked).
     pub fn update(&mut self, now: f64, (x, y): (f32, f32), pressed: bool, beat: Option<(i64, f64)>, sounds: &mut Vec<&'static str>) -> (bool, bool) {

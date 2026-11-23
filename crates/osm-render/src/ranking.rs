@@ -31,7 +31,7 @@
 //!   score on local rankings!" 22 Centre (vw − 410, 20) (255,203,33) fading in 400, logged out: "Guest player name:" 12 (vw − 520, 40) + the
 //!   name box (vw − 420, 40), "Save replay to Replays folder" checkbox (0.7) at (vw − 160, 10), "Checking map rating..." 16 Centre (vw/2, 355),
 //!   10 `star3` Centre (vw/2 − 144 + 32i, 380) black α 50; the rest fades in 300 when shown (at once).
-//! - Added (not stable): the play's pp (rosu-pp) "{pp}pp" 24 Centre (80, 425), left of the HP graph, drawn over the back button, fading in over 400 ms with the grade.
+//! - Added (not stable): the play's pp (rosu-pp) "{pp}pp" 24 Centre (80, 425), left of the HP graph (raised to sit 4 units above a taller skin back button, no higher than y 280), fading in over 400 ms with the grade.
 //!
 //! Online part (rating, results, medals): `online.rs`. Not ported: the name box's editing, the hit-error / unstable-rate tooltip on the graph, taiko / catch / mania layouts.
 use crate::draw::{Canvas, Cmd};
@@ -674,8 +674,9 @@ impl Ranking {
         // local pp (not in stable) in the free space left of the HP graph, fading in with the grade
         if let Some(pp) = self.s.pp {
             let a = self.tf(now, self.grade_at, 400.0);
-            // fixed spot; depth PP_DEPTH draws it over the back button so a tall skin button can't hide it
-            self.text_at(&mut out, PP_DEPTH, &format!("{pp:.0}pp"), 24.0, (80.0, 425.0), (0.5, 0.5), [255.0; 3], a, h as f32);
+            // 24 pt is 20 units tall: keep its bottom 4 units above the back button
+            let y = (self.back.top() - 14.0).clamp(280.0, 425.0);
+            self.text_at(&mut out, 0.95, &format!("{pp:.0}pp"), 24.0, (80.0, y), (0.5, 0.5), [255.0; 3], a, h as f32);
         }
         for (i, m) in self.mods.iter().enumerate() {
             let Some(m) = m else { continue };
@@ -721,11 +722,9 @@ impl Ranking {
         let k = 1.0 - *b;
         if k < 1.0 { for c in &mut out[..] { darken(&mut c.1, k) } }
         out.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let over_back = out.split_off(out.partition_point(|c| c.0 < PP_DEPTH));
         cv.cmds.extend(out.into_iter().map(|c| c.1));
         // the last manager: back button, Online Ranking button, then the white flash (removed by a skip)
         self.back.draw(&mut cv, now, 1.0);
-        cv.cmds.extend(over_back.into_iter().map(|c| c.1));
         if self.dialog.is_some() { self.draw_online_button(&mut cv, now, vw, r) }
         if !self.skipped && now >= self.grade_at + 1000.0 {
             cv.rect(0.0, 0.0, w as f32, h as f32, [255.0; 3], 0.5 * (1.0 - prog(now, self.grade_at + 1000.0, 1400.0)), true);
@@ -734,9 +733,6 @@ impl Ranking {
         cv
     }
 }
-
-/// Depth of the local pp text: everything at or above it is drawn after the back button.
-const PP_DEPTH: f32 = 2.0;
 
 /// Moves a draw command `dy` px down.
 /// A command's colour × `k` (a sprite manager's blackness, its shade black).
