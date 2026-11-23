@@ -1746,6 +1746,8 @@ impl Scene {
     }
 
     pub(crate) fn draw_break_rank(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, layer_a: f32, acc_y: f32) {
+        // a skin layout with its own rank display replaces the break letter (both would show the same grade)
+        if self.places(sp, Hud::Rank).iter().any(|p| *p != Place::Native) { return }
         let vw = cv.w as f32 / ratio;
         // break rank letter: field 8 (x from the right edge) at the progress pie + (28, 0) (with the other progress styles: at the pie's spot,
         // right of the accuracy), Centre, depth 0.9; the glow copy goes in the ruleset layer, the letter in the HUD layer
