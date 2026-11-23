@@ -4040,8 +4040,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let catch = if map_mode == 0 { last_play_mode(ctx) == 2 } else { map_mode == 2 };
     // the mode the play counts in (scores, leaderboards, the status line)
     let mode_n = if mania { 3 } else if catch { 2 } else { map_mode.clamp(0, 3) };
-    // osu! / catch maps of 7000+ objects always play with ScoreV2 (added to the selected mods, where it stays)
-    if !mania && bm.hit_objects.len() >= 7000 { ctx.mods.set(ctx.mods.get() | osm_render::modselect::SCORE_V2) }
+    // osu! / catch plays of maps with 7000+ objects (the header count) always play with ScoreV2 (added to the selected mods, where it stays)
+    if !mania && bm.object_count >= 7000 { ctx.mods.set(ctx.mods.get() | osm_render::modselect::SCORE_V2) }
     let mods = ctx.mods.get();
     // AutomaticCursorSizing (osu! plays): 1 − 0.7 · (CS after Easy / Hard Rock − 4) / 5
     let cs = osm_beatmap::difficulty::adjust(bm.difficulty.get("CircleSize").copied().unwrap_or(5.0), 1.3, mods);
