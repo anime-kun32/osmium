@@ -14,7 +14,10 @@ pub enum Kind { Score, Accuracy, Combo, Health, Progress, Keys, ErrorBar, ErrorC
     /// lazer's legacy-style items stable has no screen spot for: the live rank letter, the pp counter
     Rank, Pp,
     /// stable's own items lazer's layout may hold a copy of: the in-game scoreboard, the mod icons, the (horizontal) hit error bar
-    Leaderboard, Mods, ErrorBarLegacy }
+    Leaderboard, Mods, ErrorBarLegacy,
+    /// lazer-styled items drawn with a stable look in lazer's own shape: the bar song progress (stable's bottom bar look), the key counter row
+    /// (lazer's runs left to right: stable's overlay turned to lie along it), the Argon wedge (lazer's own, no counterpart)
+    ProgressBar, KeysRow, Wedge }
 
 impl Kind {
     /// The kind of a serialised type name ("osu.Game.Skinning.LegacyScoreCounter, osu.Game, …"), with lazer's renames.
@@ -26,8 +29,11 @@ impl Kind {
             "LegacyAccuracyCounter" | "DefaultAccuracyCounter" | "ArgonAccuracyCounter" => Kind::Accuracy,
             "LegacyDefaultComboCounter" | "LegacyComboCounter" | "DefaultComboCounter" | "ArgonComboCounter" => Kind::Combo,
             "LegacyHealthDisplay" | "DefaultHealthDisplay" | "ArgonHealthDisplay" => Kind::Health,
-            "LegacySongProgress" | "DefaultSongProgress" | "ArgonSongProgress" | "SongProgress" => Kind::Progress,
-            "LegacyKeyCounterDisplay" | "DefaultKeyCounterDisplay" | "ArgonKeyCounterDisplay" => Kind::Keys,
+            "LegacySongProgress" => Kind::Progress,
+            "DefaultSongProgress" | "ArgonSongProgress" | "SongProgress" => Kind::ProgressBar,
+            "LegacyKeyCounterDisplay" => Kind::Keys,
+            "DefaultKeyCounterDisplay" | "ArgonKeyCounterDisplay" => Kind::KeysRow,
+            "ArgonWedgePiece" => Kind::Wedge,
             "LegacyRankDisplay" | "DefaultRankDisplay" => Kind::Rank,
             "LegacyPerformancePointsCounter" | "TrianglesPerformancePointsCounter" | "ArgonPerformancePointsCounter" | "PerformancePointsCounter" => Kind::Pp,
             "DrawableGameplayLeaderboard" => Kind::Leaderboard,
@@ -42,6 +48,13 @@ impl Kind {
             "PlayerAvatar" => Kind::Avatar,
             _ => return None,
         })
+    }
+
+    /// A lazer-styled counter's text height in units (its font size), for the legacy counter standing in to match; None for the others.
+    /// shortcut: the Argon counters' sizes aren't known, they take the layout's scale as is; upgrade by measuring their glyph textures
+    fn lazer_text_height(ty: &str) -> Option<f32> {
+        let name = ty.split(',').next()?.trim().rsplit('.').next()?;
+        Some(match name { "DefaultScoreCounter" => 40.0, "DefaultAccuracyCounter" | "DefaultComboCounter" => 20.0, "TrianglesPerformancePointsCounter" => 16.0, _ => return None })
     }
 
     /// Lazer's HUD has one container for every ruleset and one per ruleset; combo counters default to the ruleset's.
@@ -63,6 +76,12 @@ pub struct Item {
     pub size: (Option<f32>, Option<f32>),
     /// `PlayerAvatar`'s corner radius, a fraction of its default 80 unit size
     pub corner_radius: f32,
+    /// a song progress bar's Width is a fraction of the screen's (`use_relative_size`, on by default)
+    pub relative_width: bool,
+    /// the Argon wedge's `invert_shear`
+    pub invert_shear: bool,
+    /// a lazer-styled counter's text height: the legacy one drawn in its place is scaled to it (`Kind::lazer_text_height`)
+    pub fit_height: Option<f32>,
 }
 
 /// A text item's settings (lazer's defaults when missing).
@@ -201,15 +220,17 @@ impl Layout {
                 let sprite = str_of("sprite_name");
                 let opt = |k: &str| num(get(o, k).as_ref()).filter(|v| *v != 0.0);
                 let (size, corner_radius) = ((opt("Width"), opt("Height")), num(get(&settings, "corner_radius").as_ref()).unwrap_or(0.25).clamp(0.0, 0.5));
+                let flag = |k: &str, d: bool| match get(&settings, k) { Some(Json::Bool(b)) => b, _ => d };
+                let (relative_width, invert_shear) = (flag("use_relative_size", true), flag("invert_shear", false));
                 let kind = Kind::of(&ty)?;
                 let text = TextSettings {
                     text: str_of(if kind == Kind::Text { "text" } else { "template" }).unwrap_or_else(|| if kind == Kind::Text { "Circles!" } else { "{Label}: {Value}" }.into()),
                     attribute: num(get(&settings, "attribute").as_ref()).map_or(4, |n| n.max(0.0) as usize),
                     weight: num(get(&settings, "text_weight").as_ref()).map_or(400, |n| n as u32),
-                    colour: str_of("text_colour").and_then(|c| hex_colour(&c)).unwrap_or([1.0; 4]),
+                    colour: str_of("text_colour").or_else(|| str_of("accent_colour")).and_then(|c| hex_colour(&c)).unwrap_or(if kind == Kind::Wedge { [0.4, 0.8, 1.0, 1.0] } else { [1.0; 4] }),
                 };
                 Some(Item { kind, anchor: num(get(o, "Anchor").as_ref()).unwrap_or(9.0) as u32, origin: num(get(o, "Origin").as_ref()).unwrap_or(9.0) as u32,
-                    pos: vec2(get(o, "Position"), 0.0), rot: num(get(o, "Rotation").as_ref()).unwrap_or(0.0), scale: vec2(get(o, "Scale"), 1.0), sprite, text, size, corner_radius })
+                    pos: vec2(get(o, "Position"), 0.0), rot: num(get(o, "Rotation").as_ref()).unwrap_or(0.0), scale: vec2(get(o, "Scale"), 1.0), sprite, text, size, corner_radius, relative_width, invert_shear, fit_height: Kind::lazer_text_height(&ty) })
             }).collect()
         };
         let mut l = Layout::default();
@@ -297,13 +318,28 @@ pub fn places<'a>(l: Option<&'a Layout>, rs: &str, kind: Kind) -> Vec<Place<'a>>
 pub fn place(cv: &mut Canvas, from: usize, places: &[Place], native: Native, b: Bounds) {
     if places == [Place::Native] { return }
     let drawn: Vec<Cmd> = cv.cmds.drain(from..).collect();
-    let s = (cv.w as f32 / 1024.0).min(cv.h as f32 / 768.0);
-    let parent = (cv.w as f32 / s, cv.h as f32 / s);
+    let (s, parent) = units(cv.w, cv.h);
     for p in places {
         let Place::At(item) = p else { cv.cmds.extend(drawn.iter().cloned()); continue };
         let m = transform(item, native, b, s, parent);
         cv.cmds.extend(drawn.iter().cloned().map(|c| apply(&m, c)));
     }
+}
+
+/// `place` for several groups of places, each with its own idea of how the drawn commands sit in the item's box.
+pub fn place_groups(cv: &mut Canvas, from: usize, groups: &[(Vec<Place>, Native, Bounds)]) {
+    let drawn: Vec<Cmd> = cv.cmds.drain(from..).collect();
+    for (places, n, b) in groups {
+        let f = cv.cmds.len();
+        cv.cmds.extend(drawn.iter().cloned());
+        place(cv, f, places, *n, *b);
+    }
+}
+
+/// The HUD's units: px per unit and the screen's size in units (lazer's 1024x768 draw size kept by the smaller axis).
+pub fn units(w: usize, h: usize) -> (f32, (f32, f32)) {
+    let s = (w as f32 / 1024.0).min(h as f32 / 768.0);
+    (s, (w as f32 / s, h as f32 / s))
 }
 
 /// A 2x3 affine map: (x, y) -> (a x + b y + c, d x + e y + f).
@@ -316,6 +352,9 @@ fn transform(item: &Item, n: Native, b: Bounds, s: f32, parent: (f32, f32)) -> A
     let size = (b.w + ml + mr, b.h + mt + mb);
     let origin = (frac(item.origin, 8) * size.0 - ml, frac(item.origin, 1) * size.1 - mt);
     let anchor = (frac(item.anchor, 8) * parent.0, frac(item.anchor, 1) * parent.1);
+    // a legacy counter standing in for a lazer one: its text as tall as the lazer one's
+    let fit = item.fit_height.filter(|_| b.h > 0.0).map_or(1.0, |f| f / b.h);
+    let item = &Item { scale: (item.scale.0 * fit, item.scale.1 * fit), ..item.clone() };
     let (sr, cr) = item.rot.to_radians().sin_cos();
     let (sn, cn) = (-n.rot).sin_cos();
     // R S Rn⁻¹ · s / k
@@ -374,7 +413,10 @@ mod tests {
         // lazer-only items stand for their legacy counterparts; the mod icons keep stable's own
         assert_eq!(Kind::of("osu.Game.Screens.Play.HUD.ArgonScoreCounter, osu.Game"), Some(Kind::Score));
         assert_eq!(Kind::of("osu.Game.Skinning.Triangles.TrianglesPerformancePointsCounter, osu.Game"), Some(Kind::Pp));
-        assert_eq!(Kind::of("osu.Game.Screens.Play.HUD.ArgonWedgePiece, osu.Game"), None);
+        assert_eq!(Kind::of("osu.Game.Screens.Play.HUD.ArgonWedgePiece, osu.Game"), Some(Kind::Wedge));
+        assert_eq!(Kind::of("osu.Game.Screens.Play.ArgonKeyCounterDisplay, osu.Game"), Some(Kind::KeysRow));
+        assert_eq!(Kind::lazer_text_height("osu.Game.Skinning.Triangles.TrianglesPerformancePointsCounter, osu.Game"), Some(16.0));
+        assert_eq!(Kind::of("osu.Game.Screens.Play.HUD.ArgonFooBar, osu.Game"), None);
         assert_eq!(l.places("osu", Kind::Mods), vec![Place::Native]);
         assert_eq!(l.places("osu", Kind::Sprite).len(), 1);
         assert!(matches!(l.places("osu", Kind::Sprite)[0], Place::At(i) if i.sprite.as_deref() == Some("cat.png")));
@@ -420,7 +462,7 @@ mod tests {
         let draw = |cv: &mut Canvas| cv.rect(0.0, 0.0, 100.0, 20.0, [255.0; 3], 1.0, false);
         let b = Bounds { w: 100.0, h: 20.0, margin: [10.0; 4] };
         let n = Native { at: (0.0, 0.0), k: 1.0, rot: 0.0 };
-        let item = Item { kind: Kind::Score, anchor: 33, origin: 33, pos: (-5.0, 0.0), rot: 0.0, scale: (2.0, 2.0), sprite: None, text: TextSettings { text: String::new(), attribute: 4, weight: 400, colour: [1.0; 4] }, size: (None, None), corner_radius: 0.25 };
+        let item = Item { kind: Kind::Score, anchor: 33, origin: 33, pos: (-5.0, 0.0), rot: 0.0, scale: (2.0, 2.0), sprite: None, text: TextSettings { text: String::new(), attribute: 4, weight: 400, colour: [1.0; 4] }, size: (None, None), corner_radius: 0.25, relative_width: true, invert_shear: false, fit_height: None };
         draw(&mut cv);
         place(&mut cv, 0, &[Place::At(&item)], n, b);
         // top right: the box (120 x 40 units) ends 5 left of the edge at scale 2: content right edge = 1024 − 5 − 2·10

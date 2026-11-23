@@ -5471,6 +5471,24 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                         placed.cmds.extend(layer.cmds.iter().cloned());
                         let size = if let Place::At(i) = p { (i.size.0.unwrap_or(0.0), i.size.1.unwrap_or(0.0)) } else { (0.0, 0.0) };
                         hl::place(&mut placed, from, &[p], native, hl::Bounds::new(size.0, size.1));
+                        // lazer's board hangs its rounded left edge off screen (layouts put it at a negative x); stable's has its text
+                        // there, so a placed board is kept on screen
+                        if let Place::At(_) = p {
+                            let left = placed.cmds[from..].iter().filter_map(|c| match c {
+                                osm_render::draw::Cmd::Sprite { cx, w, h, ang, .. } => Some(cx - (w * ang.cos().abs() + h * ang.sin().abs()) / 2.0),
+                                osm_render::draw::Cmd::Tris { pts, .. } => pts.iter().map(|p| p.0).reduce(f32::min),
+                                _ => None,
+                            }).reduce(f32::min).unwrap_or(0.0);
+                            if left < 0.0 {
+                                for c in &mut placed.cmds[from..] {
+                                    match c {
+                                        osm_render::draw::Cmd::Sprite { cx, .. } => *cx -= left,
+                                        osm_render::draw::Cmd::Tris { pts, .. } => for p in pts { p.0 -= left },
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
                     }
                     layer = placed;
                 }

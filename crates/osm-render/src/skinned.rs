@@ -771,23 +771,29 @@ impl Scene {
         // lazer's `LegacyBarHitErrorMeter` is this bar lying flat
         let flat_places: Vec<Place> = if self.catch.is_some() { vec![] } else { self.places(sp, Hud::ErrorBarLegacy).into_iter().filter(|p| *p != Place::Native).collect() };
         let (centre, len) = (((vw / 2.0).floor(), 480.0 - 6.0 * s), windows.2 as f32);
-        if !bar_places.is_empty() {
+        let (native_bar, lazer_bar): (Vec<Place>, Vec<Place>) = bar_places.into_iter().partition(|p| *p == Place::Native);
+        if !native_bar.is_empty() { self.draw_error_bar(cv, sp, t, ratio, vw, hits, windows, false) }
+        // lazer's upright bar meter is always on screen and 200 units long: stable's bar, shown from the start, fitted to that length
+        if !lazer_bar.is_empty() {
             let from = cv.cmds.len();
-            self.draw_error_bar(cv, sp, t, ratio, vw, hits, windows);
-            let (n, b) = upright(centre, len, 12.0);
-            hud_layout::place(cv, from, &bar_places, n, b);
+            self.draw_error_bar(cv, sp, t, ratio, vw, hits, windows, true);
+            let (len_px, thick_px) = (len * s * ratio, 12.0 * s * ratio);
+            let k = len_px / 200.0;
+            let n = Native { at: (centre.0 * ratio - len_px / 2.0, centre.1 * ratio + thick_px / 2.0), k, rot: -std::f32::consts::FRAC_PI_2 };
+            hud_layout::place(cv, from, &lazer_bar, n, Bounds::new(thick_px / k, 200.0));
         }
         if !flat_places.is_empty() {
             let from = cv.cmds.len();
-            self.draw_error_bar(cv, sp, t, ratio, vw, hits, windows);
+            self.draw_error_bar(cv, sp, t, ratio, vw, hits, windows, false);
             let n = Native { at: (centre.0 * ratio - len * 1.6 * k / 2.0, centre.1 * ratio - 12.0 * 1.6 * k / 2.0), k, rot: 0.0 };
             hud_layout::place(cv, from, &flat_places, n, Bounds::new(len * 1.6, 12.0 * 1.6));
         }
     }
 
-    fn draw_error_bar(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, vw: f32, hits: &[(i32, f32)], windows: (i32, i32, i32)) {
-        let Some(&(last, _)) = hits.last() else { return };
-        let (alpha, dark) = meter_alpha(t, last);
+    /// `always`: shown at full alpha from the start, not only for 4 s after a hit (lazer's meters)
+    fn draw_error_bar(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, vw: f32, hits: &[(i32, f32)], windows: (i32, i32, i32), always: bool) {
+        let last = match hits.last() { Some(&(l, _)) => l, None if always => t, None => return };
+        let (alpha, dark) = if always { (1.0, 1.0) } else { meter_alpha(t, last) };
         if alpha <= 0.0 { return }
         let s = self.score_meter_scale;
         let (w300, w100, w50) = (windows.0 as f32, windows.1 as f32, windows.2 as f32);
@@ -1340,7 +1346,11 @@ impl Scene {
             }
             // lazer layouts: the box is the turned background, its top-right corner at the native spot
             let k = 0.625 * ratio;
-            hud_layout::place(&mut cv, keys_from, &self.places(sp, Hud::Keys), Native { at: ((vw - bh) * ratio, top * ratio), k, rot: 0.0 }, Bounds::new(bh / 0.625, bw * 1.05 / 0.625));
+            // lazer's own key counter rows run left to right: the overlay turned a quarter to lie along one (its top at the row's left)
+            let row: Vec<Place> = self.places(sp, Hud::KeysRow).into_iter().filter(|p| *p != Place::Native).collect();
+            hud_layout::place_groups(&mut cv, keys_from, &[
+                (self.places(sp, Hud::Keys), Native { at: ((vw - bh) * ratio, top * ratio), k, rot: 0.0 }, Bounds::new(bh / 0.625, bw * 1.05 / 0.625)),
+                (row, Native { at: (vw * ratio, top * ratio), k, rot: std::f32::consts::FRAC_PI_2 }, Bounds::new(bw * 1.05 / 0.625, bh / 0.625))]);
         }
         let keys_to = cv.cmds.len();
         self.draw_mod_icons(&mut cv, sp, ratio, layer_a);
@@ -1497,6 +1507,43 @@ impl Scene {
         }
         // song-progress pie: `circularmetre` ring (full alpha) centred at accuracy pos + (width*0.625*scale + 24, height/2),
         // measured once on the ctor's "00.00%" text; wedge radius 10 virtual from 12 o'clock, white alpha 0.6
+        // lazer's bar song progress: stable's bottom bar look (white background at 20 alpha, the played part (255, 255, 128) at 128, additive,
+        // 5 units high) along the bottom of the item's box, its Width (a fraction of the screen's with `use_relative_size`) x 80 units (bar, seek
+        // handle, graph space and the time texts; fitted to a lazer screenshot). The times in stable's default face, 16 units, centred 13 above
+        // the bar's centre: time since the first object ("-0:01" before it) centred 26.5 units in, the percentage centred, the time left right-aligned; they stop at the last object.
+        // shortcut: no graph (`show_graph`), times always shown; upgrade with those settings
+        let (s, parent) = hud_layout::units(cv.w, cv.h);
+        for p in self.places(sp, Hud::ProgressBar) {
+            let Place::At(item) = p else { continue };
+            let bw = item.size.0.map_or(parent.0, |v| if item.relative_width { v * parent.0 } else { v });
+            let bh = 80.0;
+            let from = cv.cmds.len();
+            for (len, rgb, a) in [(bw, [255.0; 3], 20.0 / 255.0), (progress.clamp(0.0, 1.0) * bw, [255.0, 255.0, 128.0], 128.0 / 255.0)] {
+                if len > 0.0 { cv.rect(0.0, (bh - 5.0) * s, len * s, bh * s, rgb, a * layer_a, true) }
+            }
+            hud_layout::place(cv, from, &[p], Native { at: (0.0, 0.0), k: s, rot: 0.0 }, Bounds::new(bw, bh));
+            // the texts, rendered at their final size
+            let (first, last) = (self.span.0 as f64, self.span.1 as f64);
+            let now = (t as f64).min(last - 1.0);
+            let clock = |ms: f64| { let secs = (ms / 1000.0).floor() as i64; format!("{}{}:{:02}", if secs < 0 { "-" } else { "" }, secs.abs() / 60, secs.abs() % 60) };
+            let elapsed = now - first;
+            let percent = if last > first { ((elapsed / (last - first) * 100.0) as i64).clamp(0, 100) } else { 0 };
+            let k = s * item.scale.1.abs().max(1e-3);
+            let px = 16.0 * k;
+            let face = (px * 0.75 >= 20.0) as usize;
+            let Some(font) = sp.label_font[face].as_ref().or(sp.label_font[0].as_ref()) else { continue };
+            let cy = bh - 15.5;
+            for (text, x, align) in [(clock(elapsed), 26.5, 0.5), (format!("{percent}%"), bw / 2.0, 0.5), (clock((last - t as f64).max(0.0)), bw, 1.0)] {
+                let img = sp.layout_texts.lock().unwrap().entry((text.clone(), face, px.to_bits())).or_insert_with(|| crate::select::text_image(font, &text, px).map(Arc::new)).clone();
+                let Some(img) = img else { continue };
+                let tw = crate::select::gdi_width(font, &text, px) / k;
+                let from = cv.cmds.len();
+                // local units at k px each: the text box (its advance wide, 16 high) placed by `align` at x
+                let (x0, y0) = (x - tw * align, cy - 8.0);
+                cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (x0 + tw / 2.0) * k, cy: (y0 + 8.0) * k, w: img.w as f32, h: img.h as f32, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: layer_a, additive: false });
+                hud_layout::place(cv, from, &[p], Native { at: (0.0, 0.0), k, rot: 0.0 }, Bounds::new(bw, bh));
+            }
+        }
         let places: Vec<Place> = places.into_iter().filter(|p| *p != Place::Native || self.progress_bar == 1).collect();
         if let Some(pie) = sp.pie.as_ref().filter(|_| !places.is_empty()) {
             let from = cv.cmds.len();
@@ -1555,12 +1602,17 @@ impl Scene {
         // in from 0 at the start (`layer_a`)
         // lazer layouts: the score's box has a 10 unit margin left and right, the accuracy's 17 / 9 (`hud_layout`)
         let glyph_h = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| (g.img.h / g.scale) as f32);
-        for (kind, text, y, mult, margin) in [(Hud::Score, format!("{score:08}"), 0.0, 0.96 * 0.625, [10.0, 0.0, 10.0, 0.0]),
+        // (lazer's counter pads to 6 digits, stable's to 8)
+        let lazer_score = self.places(sp, Hud::Score).iter().any(|p| matches!(p, Place::At(_)));
+        let score_text = if lazer_score { format!("{score:06}") } else { format!("{score:08}") };
+        for (kind, text, y, mult, margin) in [(Hud::Score, score_text, 0.0, 0.96 * 0.625, [10.0, 0.0, 10.0, 0.0]),
             (Hud::Accuracy, format!("{:05.2}%", self.judged.accuracy_display_at(t)), acc_y, 0.96 * 0.6 * 0.625, [17.0, 9.0, 17.0, 9.0])] {
             let (l, from) = (fixed(&text), cv.cmds.len());
             hud_text_l(cv, &l, (vw - 6.0) * ratio, y * ratio, ratio, mult, true, (255, 255, 255), layer_a);
             let k = mult * ratio;
-            hud_layout::place(cv, from, &self.places(sp, kind), Native { at: ((vw - 6.0) * ratio - l.1 * k, y * ratio), k, rot: 0.0 }, Bounds { w: l.1, h: glyph_h, margin });
+            // (lazer's fixed-width text has no spacing after its last glyph, stable's keeps the overlap there: lazer's box is that much wider)
+            let overlap = sp.ini.overlap("ScoreOverlap") as f32;
+            hud_layout::place(cv, from, &self.places(sp, kind), Native { at: ((vw - 6.0) * ratio - l.1 * k, y * ratio), k, rot: 0.0 }, Bounds { w: l.1 + overlap, h: glyph_h, margin });
         }
     }
 
@@ -1593,6 +1645,31 @@ impl Scene {
     /// The lazer layout's `SkinnableSprite`s (the named skin image at its own size, 1x texels = lazer units) and text items.
     pub(crate) fn draw_layout_items(&self, cv: &mut Canvas, sp: &Sprites, t: i32, layer_a: f32) {
         let s = (cv.w as f32 / 1024.0).min(cv.h as f32 / 768.0);
+        // `ArgonWedgePiece` (lazer's own: nothing in stable stands for it): its Width x Height box (400 x 100 by default) with 10 unit corners,
+        // sheared 0.8 about its origin point (the top leaning right; `invert_shear` the other way), a vertical gradient of its colour from
+        // alpha 0 at the top to 0.25 at the bottom; drawn in 1 unit strips
+        for p in self.places(sp, Hud::Wedge) {
+            let Place::At(item) = p else { continue };
+            let (bw, bh) = (item.size.0.unwrap_or(400.0), item.size.1.unwrap_or(100.0));
+            let frac = |a: u32, lo: u32| if a & (lo << 2) != 0 { 1.0 } else if a & (lo << 1) != 0 { 0.5 } else { 0.0 };
+            let oy = frac(item.origin, 1) * bh;
+            let shear = if item.invert_shear { -0.8 } else { 0.8 };
+            let [r, g, b, a] = item.text.colour;
+            let radius = 10.0f32.min(bw / 2.0).min(bh / 2.0);
+            let from = cv.cmds.len();
+            let n = bh.ceil() as usize;
+            for i in 0..n {
+                let (y0, y1) = (bh * i as f32 / n as f32, bh * (i + 1) as f32 / n as f32);
+                let ym = (y0 + y1) / 2.0;
+                // the rounded corners: inset near the top and bottom
+                let d = (radius - ym).max(ym - (bh - radius)).max(0.0);
+                let inset = radius - (radius * radius - d * d).max(0.0).sqrt();
+                let x = |x: f32, y: f32| ((x - shear * (y - oy)) * s, y * s);
+                let (p0, p1, p2, p3) = (x(inset, y0), x(bw - inset, y0), x(bw - inset, y1), x(inset, y1));
+                cv.cmds.push(Cmd::Tris { pts: vec![p0, p1, p2, p0, p2, p3], rgb: [r * 255.0, g * 255.0, b * 255.0], alpha: a * 0.25 * ym / bh * layer_a, additive: false });
+            }
+            hud_layout::place(cv, from, &[p], Native { at: (0.0, 0.0), k: s, rot: 0.0 }, Bounds::new(bw, bh));
+        }
         for kind in [Hud::Text, Hud::AttributeText, Hud::PlayerName] {
             for p in self.places(sp, kind) {
                 let Place::At(item) = p else { continue };
