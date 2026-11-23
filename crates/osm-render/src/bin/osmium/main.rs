@@ -4155,7 +4155,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             .unwrap_or_else(|| if mods & osm_render::modselect::AUTO != 0 { "osu!".to_string() } else { ctx.opts.borrow().cfg.str("Username").unwrap_or("").to_string() });
         let stars_pp = if l.wants_difficulty() { std::fs::read(map_path).ok().and_then(|b| osm_beatmap::pp::best(&b, mode_n, mods)) } else { None };
         let status = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(0, |d| d.status);
-        scene.set_hud_info(&bm, show_unicode(&ctx.opts.borrow().cfg), status, stars_pp, player);
+        // your own avatar when you play (shortcut: a watched score's player gets none, upgrade once the watch carries their user id)
+        let avatar = (replay.is_none() && mods & osm_render::modselect::AUTO == 0).then(|| osm_render::bancho::ME.read().ok()?.as_ref()?.avatar.clone()).flatten();
+        scene.set_hud_info(&bm, show_unicode(&ctx.opts.borrow().cfg), status, stars_pp, player, avatar);
     }
     // mania: the stage (its sprites: a mania map's folder counts unless beatmap skins are off), the columns' keys
     let column_keys: Vec<Vec<&'static str>> = if let Some(c) = &stage_cfg {

@@ -102,8 +102,8 @@ pub fn run(a: &[String]) {
             }
             Err(_) => Scene::new(&bm, mods),
         };
-        // a lazer skin layout's text items (player "osmium")
-        if sprites.layout.is_some() { scene.set_hud_info(&bm, false, 0, std::fs::read(&a[2]).ok().and_then(|b| osm_beatmap::pp::best(&b, 0, mods)), "osmium".into()) }
+        // a lazer skin layout's text items (player "osmium"; OSM_AVATAR=<image>: their avatar)
+        if sprites.layout.is_some() { scene.set_hud_info(&bm, false, 0, std::fs::read(&a[2]).ok().and_then(|b| osm_beatmap::pp::best(&b, 0, mods)), "osmium".into(), std::env::var_os("OSM_AVATAR").and_then(|p| osm_assets::decode_any(&std::fs::read(p).ok()?)).map(std::sync::Arc::new)) }
         let buf = scene.render_skinned(a[3].parse().expect("time_ms"), w, h, &sprites);
         std::fs::write(&a[4], to_ppm(&buf, w, h)).expect("write");
         return;

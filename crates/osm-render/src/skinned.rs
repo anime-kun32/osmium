@@ -60,7 +60,9 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
     /// lazer's HUD layout from the skin folder (`hud_layout`), and the images its `SkinnableSprite`s name
     pub layout: Option<crate::hud_layout::Layout>, layout_sprites: Vec<(String, Sp)>,
     /// rendered layout texts by (text, face, px bits)
-    layout_texts: std::sync::Mutex<std::collections::HashMap<(String, usize, u32), Option<Arc<Image>>>> }
+    layout_texts: std::sync::Mutex<std::collections::HashMap<(String, usize, u32), Option<Arc<Image>>>>,
+    /// rounded avatars by (source image, w px, h px, radius bits)
+    layout_avatars: std::sync::Mutex<std::collections::HashMap<(usize, u32, u32, u32), Arc<Image>>> }
 #[derive(Clone)]
 pub(crate) struct Sp { pub(crate) img: Arc<Image>, pub(crate) scale: u32 }
 
@@ -135,7 +137,7 @@ impl Sprites {
             ball_tint: if ball_builtin { ini.colour("SliderBall").unwrap_or((255, 255, 255)) } else { (255, 255, 255) },
             head: circle_pair("sliderstartcircle")?, tail: circle_pair("sliderendcircle")?,
             layout_sprites: layout.iter().flat_map(|l| l.sprite_names()).filter_map(|n| get(n.trim_end_matches(".png")).map(|s| (n.to_owned(), s))).collect(),
-            layout, layout_texts: Default::default(), ini, default_skin: skin.skin_dir.is_none(),
+            layout, layout_texts: Default::default(), layout_avatars: Default::default(), ini, default_skin: skin.skin_dir.is_none(),
         })
     }
 }
@@ -1565,6 +1567,23 @@ impl Scene {
                 let from = cv.cmds.len();
                 cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: bw * k / 2.0, cy: bh * k / 2.0, w: img.w as f32, h: img.h as f32, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [r, g, b], alpha: a * layer_a, additive: false });
                 hud_layout::place(cv, from, &[p], Native { at: (0.0, 0.0), k, rot: 0.0 }, Bounds::new(bw, bh));
+            }
+        }
+        // `PlayerAvatar`: the avatar filling its Width x Height box (80 x 80 by default), corners rounded by corner_radius x 80 units
+        // (masking clips the turned box too); baked at the final px size. No avatar (signed out, someone else's play): nothing, like stable's
+        // guest panel
+        if let Some(av) = self.hud_info.avatar.as_ref() {
+            for p in self.places(sp, Hud::Avatar) {
+                let Place::At(item) = p else { continue };
+                let (bw, bh) = (item.size.0.unwrap_or(80.0), item.size.1.unwrap_or(80.0));
+                let (sx, sy) = (item.scale.0.abs(), item.scale.1.abs());
+                let (pw, ph) = (((bw * s * sx).round() as u32).max(1), ((bh * s * sy).round() as u32).max(1));
+                let r = item.corner_radius * 80.0 * s * sx.min(sy);
+                let key = (Arc::as_ptr(av) as usize, pw, ph, r.to_bits());
+                let img = sp.layout_avatars.lock().unwrap().entry(key).or_insert_with(|| Arc::new(hud_layout::rounded_fill(av, pw, ph, r))).clone();
+                let from = cv.cmds.len();
+                cv.cmds.push(Cmd::Sprite { img, cx: bw * s / 2.0, cy: bh * s / 2.0, w: bw * s, h: bh * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: layer_a, additive: false });
+                hud_layout::place(cv, from, &[p], Native { at: (0.0, 0.0), k: s, rot: 0.0 }, Bounds::new(bw, bh));
             }
         }
         for p in self.places(sp, Hud::Sprite) {

@@ -10,7 +10,7 @@ use crate::draw::{Canvas, Cmd};
 
 /// A HUD item lazer can place that osmium draws.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Kind { Score, Accuracy, Combo, Health, Progress, Keys, ErrorBar, ErrorColour, Sprite, Text, AttributeText, PlayerName }
+pub enum Kind { Score, Accuracy, Combo, Health, Progress, Keys, ErrorBar, ErrorColour, Sprite, Text, AttributeText, PlayerName, Avatar }
 
 impl Kind {
     /// The kind of a serialised type name ("osu.Game.Skinning.LegacyScoreCounter, osu.Game, …"), with lazer's renames.
@@ -29,6 +29,7 @@ impl Kind {
             "TextElement" => Kind::Text,
             "BeatmapAttributeText" => Kind::AttributeText,
             "PlayerName" => Kind::PlayerName,
+            "PlayerAvatar" => Kind::Avatar,
             _ => return None,
         })
     }
@@ -48,6 +49,10 @@ pub struct Item {
     pub sprite: Option<String>,
     /// the text items' settings
     pub text: TextSettings,
+    /// Width / Height (`PlayerAvatar` sizes itself by them; the other items autosize)
+    pub size: (Option<f32>, Option<f32>),
+    /// `PlayerAvatar`'s corner radius, a fraction of its default 80 unit size
+    pub corner_radius: f32,
 }
 
 /// A text item's settings (lazer's defaults when missing).
@@ -68,9 +73,9 @@ pub const ATTRIBUTES: [(&str, &str); 14] = [("CircleSize", "Circle Size"), ("HPD
     ("StarRating", "Star Rating"), ("Title", "Title"), ("Artist", "Artist"), ("DifficultyName", "Difficulty"), ("Creator", "Creator"), ("Length", "Length"),
     ("RankedStatus", "Beatmap Status"), ("BPM", "BPM"), ("Source", "Source"), ("MaxPP", "Max PP")];
 
-/// What the text items show: each `BeatmapAttribute`'s value text and the player's name.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Info { pub attributes: [String; 14], pub player: String }
+/// What the text items show (each `BeatmapAttribute`'s value text, the player's name) and the player's avatar.
+#[derive(Clone, Default)]
+pub struct Info { pub attributes: [String; 14], pub player: String, pub avatar: Option<std::sync::Arc<osm_assets::Image>> }
 
 impl Item {
     /// The text a text item shows (None for the other kinds).
@@ -115,7 +120,7 @@ impl Info {
         Info { attributes: [two(adjust(d("CircleSize", 5.0), 1.3, mods)), two(adjust(d("HPDrainRate", 5.0), 1.4, mods)), two(od), two(ar),
             format!("{:.2}", (stars * 100.0).floor() / 100.0), pick(m("TitleUnicode"), m("Title")), pick(m("ArtistUnicode"), m("Artist")), m("Version"), m("Creator"),
             length, status.into(), ((60000.0 / most_common_beat_length(&bm.timing_points, span.1 as f64)) * rate).round().to_string(), m("Source"),
-            pp.round().to_string()], player }
+            pp.round().to_string()], player, avatar: None }
     }
 }
 
@@ -184,6 +189,8 @@ impl Layout {
                 let settings = match get(o, "Settings") { Some(Json::Obj(s)) => s, _ => vec![] };
                 let str_of = |k: &str| match get(&settings, k) { Some(Json::Str(n)) => Some(n), _ => None };
                 let sprite = str_of("sprite_name");
+                let opt = |k: &str| num(get(o, k).as_ref()).filter(|v| *v != 0.0);
+                let (size, corner_radius) = ((opt("Width"), opt("Height")), num(get(&settings, "corner_radius").as_ref()).unwrap_or(0.25).clamp(0.0, 0.5));
                 let kind = Kind::of(&ty)?;
                 let text = TextSettings {
                     text: str_of(if kind == Kind::Text { "text" } else { "template" }).unwrap_or_else(|| if kind == Kind::Text { "Circles!" } else { "{Label}: {Value}" }.into()),
@@ -192,7 +199,7 @@ impl Layout {
                     colour: str_of("text_colour").and_then(|c| hex_colour(&c)).unwrap_or([1.0; 4]),
                 };
                 Some(Item { kind, anchor: num(get(o, "Anchor").as_ref()).unwrap_or(9.0) as u32, origin: num(get(o, "Origin").as_ref()).unwrap_or(9.0) as u32,
-                    pos: vec2(get(o, "Position"), 0.0), rot: num(get(o, "Rotation").as_ref()).unwrap_or(0.0), scale: vec2(get(o, "Scale"), 1.0), sprite, text })
+                    pos: vec2(get(o, "Position"), 0.0), rot: num(get(o, "Rotation").as_ref()).unwrap_or(0.0), scale: vec2(get(o, "Scale"), 1.0), sprite, text, size, corner_radius })
             }).collect()
         };
         let mut l = Layout::default();
@@ -245,6 +252,31 @@ fn hex_colour(s: &str) -> Option<[f32; 4]> {
     let d: Vec<u8> = h.chars().map(|c| c.to_digit(16).map(|v| v as u8)).collect::<Option<_>>()?;
     let v: Vec<u8> = match d.len() { 3 | 4 => d.iter().map(|x| x * 17).collect(), 6 | 8 => d.chunks(2).map(|p| p[0] * 16 + p[1]).collect(), _ => return None };
     Some([v[0], v[1], v[2], *v.get(3).unwrap_or(&255)].map(|x| x as f32 / 255.0))
+}
+
+/// `img` cropped to fill a `w` x `h` px box (centred, aspect kept: lazer's `FillMode.Fill`) with corners rounded by `r` px, the edge
+/// smoothed over a pixel like osu-framework's masking.
+pub fn rounded_fill(img: &osm_assets::Image, w: u32, h: u32, r: f32) -> osm_assets::Image {
+    let (iw, ih) = (img.w.max(1) as f32, img.h.max(1) as f32);
+    let k = (iw / w as f32).min(ih / h as f32); // source texels per output px
+    let (ox, oy) = ((iw - w as f32 * k) / 2.0, (ih - h as f32 * k) / 2.0);
+    let r = r.min(w.min(h) as f32 / 2.0);
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            // distance outside the rounded rectangle (negative inside)
+            let (dx, dy) = ((r - px).max(px - (w as f32 - r)).max(0.0), (r - py).max(py - (h as f32 - r)).max(0.0));
+            let cover = if dx > 0.0 && dy > 0.0 { (r + 0.5 - dx.hypot(dy)).clamp(0.0, 1.0) } else { 1.0 };
+            if cover <= 0.0 { continue }
+            let (sx, sy) = (((ox + px * k) as u32).min(img.w - 1), ((oy + py * k) as u32).min(img.h - 1));
+            let si = ((sy * img.w + sx) * 4) as usize;
+            let di = ((y * w + x) * 4) as usize;
+            rgba[di..di + 3].copy_from_slice(&img.rgba[si..si + 3]);
+            rgba[di + 3] = (img.rgba[si + 3] as f32 * cover).round() as u8;
+        }
+    }
+    osm_assets::Image { w, h, rgba }
 }
 
 /// `places` without a layout: stable's own placement.
@@ -354,6 +386,14 @@ mod tests {
         assert_eq!((two(9.3), two(10.0), two(7.125)), ("9.3".into(), "10".into(), "7.13".into()));
         // 120 BPM for 1 s, 200 BPM for 3 s: the most common wins
         let tp = |time: f64, beat_length: f64| osm_beatmap::TimingPoint { time, beat_length, uninherited: true, meter: 4, sample_set: 0, sample_index: 0, volume: 100, effects: 0 };
+        // the avatar: a 4x2 image filling a 4x4 box crops its sides; corners rounded away
+        let wide = osm_assets::Image { w: 4, h: 2, rgba: (0..8).flat_map(|i| [i as u8 * 10, 0, 0, 255]).collect() };
+        let r = rounded_fill(&wide, 4, 4, 2.0);
+        assert!(r.rgba[3] < 128 && r.rgba[(5 * 4 + 3) as usize] == 255, "{} {}", r.rgba[3], r.rgba[23]);
+        assert_eq!(r.rgba[5 * 4], 10, "the second column of the centre square");
+        let none = Layout::parse(r#"[ { "Type": "osu.Game.Screens.Play.HUD.PlayerAvatar, osu.Game", "Width": 80.0, "Height": 60.0, "Settings": { "corner_radius": 0.5 } } ]"#).unwrap();
+        let a = &none.global.as_ref().unwrap()[0];
+        assert_eq!((a.kind, a.size, a.corner_radius), (Kind::Avatar, (Some(80.0), Some(60.0)), 0.5));
         assert_eq!(most_common_beat_length(&[tp(500.0, 500.0), tp(1000.0, 300.0)], 4000.0), 300.0);
     }
 
@@ -364,7 +404,7 @@ mod tests {
         let draw = |cv: &mut Canvas| cv.rect(0.0, 0.0, 100.0, 20.0, [255.0; 3], 1.0, false);
         let b = Bounds { w: 100.0, h: 20.0, margin: [10.0; 4] };
         let n = Native { at: (0.0, 0.0), k: 1.0, rot: 0.0 };
-        let item = Item { kind: Kind::Score, anchor: 33, origin: 33, pos: (-5.0, 0.0), rot: 0.0, scale: (2.0, 2.0), sprite: None, text: TextSettings { text: String::new(), attribute: 4, weight: 400, colour: [1.0; 4] } };
+        let item = Item { kind: Kind::Score, anchor: 33, origin: 33, pos: (-5.0, 0.0), rot: 0.0, scale: (2.0, 2.0), sprite: None, text: TextSettings { text: String::new(), attribute: 4, weight: 400, colour: [1.0; 4] }, size: (None, None), corner_radius: 0.25 };
         draw(&mut cv);
         place(&mut cv, 0, &[Place::At(&item)], n, b);
         // top right: the box (120 x 40 units) ends 5 left of the edge at scale 2: content right edge = 1024 − 5 − 2·10
