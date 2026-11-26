@@ -3938,15 +3938,16 @@ impl Epilepsy {
         self.out.map_or(a, |(t, a0)| a0 * (1.0 - ((now - t) / 200.0).clamp(0.0, 1.0) as f32))
     }
     fn skip(&mut self, now: f64) { if self.out.is_none() { self.out = Some((now, self.alpha(now))) } }
-    /// Inserted under the cursor, like the skip button.
-    fn draw(&self, cv: &mut osm_render::draw::Canvas, now: f64) {
+    /// In the metadata layer (right above the song title, under the hit objects), darkened like it; while the map is still loading
+    /// stable draws that layer again over everything, so it goes under the cursor then.
+    fn draw(&self, cv: &mut osm_render::draw::Canvas, now: f64, loaded: bool) {
         let a = self.alpha(now);
         if a <= 0.0 { return }
         let k = cv.h as f32 / 480.0 * 0.625 / self.scale as f32;
-        let at = cv.cursor.unwrap_or(cv.cmds.len());
+        let at = if loaded { cv.under } else { cv.cursor.unwrap_or(cv.cmds.len()) }.min(cv.cmds.len());
         cv.cmds.insert(at, osm_render::draw::Cmd::Sprite { img: self.img.clone(), cx: cv.w as f32 / 2.0, cy: cv.h as f32 / 2.0, w: self.img.w as f32 * k, h: self.img.h as f32 * k,
-            ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
-        if let Some(c) = cv.cursor.as_mut() { *c += 1 }
+            ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - cv.metadata_dark; 3], alpha: a, additive: false });
+        for c in [cv.cursor.as_mut(), cv.hud.as_mut(), Some(&mut cv.overlay)].into_iter().flatten().filter(|c| **c >= at) { *c += 1 }
     }
 }
 
@@ -5063,7 +5064,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 // the playfield's cursor stays where it was; the live one goes over the pause screen
                 if let Some(c) = cv.cursor.take() { cv.cmds.truncate(c) }
                 if let Some(s) = skip.as_ref().filter(|_| !cinema) { s.draw(&mut cv, now) } // Cinema: its layer is at alpha 0
-            if let Some(e) = &epilepsy { e.draw(&mut cv, now) }
+            if let Some(e) = &epilepsy { e.draw(&mut cv, now, true) }
                 sparkles.draw(&mut cv, &play_sprites, now, 1.0 - pause.bg_alpha(now));
                 let from = cv.cmds.len();
                 pause.draw(&mut cv, now);
@@ -5488,7 +5489,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             sparkles.draw(&mut cv, &play_sprites, now, 1.0);
             if loaded_at.is_some() { replay_overlay.draw(&mut cv, now, t, layers.1, cinema, overlay_at) }
             if let Some(s) = skip.as_ref().filter(|_| !cinema) { s.draw(&mut cv, now) } // Cinema: its layer is at alpha 0
-            if let Some(e) = &epilepsy { e.draw(&mut cv, now) }
+            if let Some(e) = &epilepsy { e.draw(&mut cv, now, loaded_at.is_some()) }
             if loaded_at.is_none() { load_spinner.draw(&mut cv, now) }
             if let Some(v) = visual.as_mut() { v.draw(&mut cv, now) }
             // song select's outro goes between the background and the playfield (stable draws the old screen before the new one)

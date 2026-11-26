@@ -50,13 +50,15 @@ pub struct Canvas { pub w: usize, pub h: usize, /// 0x00RRGGBB
     pub under: usize,
     /// the Player's combo-burst layer (kiai stars, cursor smoke, bursts): `playbg` moves it between the storyboard layers
     pub bursts: std::ops::Range<usize>,
+    /// the Player's metadata layer darkness (title, epilepsy warning): the storyboard dim, max the spinner cover
+    pub metadata_dark: f32,
     /// the drawn cursor's history clock and its new button presses (press time, window px), for the game loop's cursor ripples
     pub presses: Option<(i32, Vec<(i32, (f32, f32))>)>,
     /// images to put on the GPU before this frame is drawn (a load's textures, so their first use does not upload mid-play)
     pub upload: Vec<Arc<Image>> }
 
 impl Canvas {
-    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![], overlay: 0, cursor: None, hud: None, under: 0, bursts: 0..0, presses: None, upload: vec![] } }
+    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![], overlay: 0, cursor: None, hud: None, under: 0, bursts: 0..0, metadata_dark: 0.0, presses: None, upload: vec![] } }
 
     /// Axis-aligned rectangle (top-left x0, y0) of flat colour.
     pub fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, rgb: [f32; 3], alpha: f32, additive: bool) {
