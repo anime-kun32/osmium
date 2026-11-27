@@ -5,8 +5,9 @@
 //! at (330 / 435 / 540, 20), "Import from:" and a tab per install found at (5, 55) (11 bold; the current one YellowGreen, hovered white,
 //! others grey; each keeps its own list and picks; switching closes the beatmap dialog), the checkbox "Show already imported maps" at (320, 54), rows in the
 //! same scroll area. A click on a row toggles it (selected: pink); maps osmium already has are blue and can't be picked. Back / Esc close it;
-//! an import carries on in the background. Opening, the top bar (search box to checkbox) slides down from above (400 ms, ease out) and
-//! the rows slide in from the left once the list is read (500 ms each, ease out, 30 ms apart down the screen); closing slides both back out (200 ms).
+//! an import carries on in the background. Opening, the top bar (search box to checkbox) slides down from above (400 ms, ease out);
+//! once a list is read its rows fade in over 300 ms (as osu!direct's) while moving 50 in from the left (ease out). Closing only fades
+//! everything out (200 ms).
 use super::*;
 
 const LABELS: [(&str, [u8; 3]); 3] = [("Select all", [154, 205, 50]), ("Select none", [128, 128, 128]), ("Import", [255, 165, 0])];
@@ -123,8 +124,8 @@ impl Overlay {
 
     pub(super) fn alpha(&self, now: f64) -> f32 { self.closing.map_or(prog(now, self.opened, 200.0), |t| 1.0 - prog(now, t, 200.0)) }
 
-    /// How far in the overlay has slid (0 out .. 1 in): 400 ms in, 200 ms back out (ease out both ways).
-    fn slide(&self, now: f64) -> f32 { self.closing.map_or(ease_out(prog(now, self.opened, 400.0)), |t| 1.0 - ease_out(prog(now, t, 200.0))) }
+    /// How far the top bar has come down since opening (0 .. 1: 400 ms, ease out); closing only fades it.
+    fn slide(&self, now: f64) -> f32 { ease_out(prog(now, self.opened, 400.0)) }
 
     /// Closing also closes the beatmap dialog it opened.
     fn close(&mut self, d: &mut Direct, now: f64) { if self.closing.is_none() { self.closing = Some(now); d.events.push(Event::ImportClosed) } }
@@ -275,13 +276,11 @@ impl Overlay {
         self.gone.retain(|g| now - g.2 < 300.0);
         let rows: Vec<(usize, f32, f32, f32)> = self.gone.iter().map(|&(ix, y, t)| { let k = prog(now, t, 300.0); (ix, y, 50.0 * k, 1.0 - k) })
             .chain(self.shown.iter().filter_map(|&ix| Some((ix, item_y(&self.items.as_ref()?[ix], now), 0.0, 1.0)))).collect();
-        let away = Direct::row_w(d.vw) + 20.0;
         for (ix, y, dx, fade) in rows {
             let y = 82.0 + y - self.scroll.pos;
             if y > 432.0 || y + 30.0 < 82.0 { continue }
-            // in from the left, each row on screen 30 ms after the one above it; out with the overlay
-            let lag = ((y - 82.0) / 30.0).max(0.0).round() as f64 * 30.0;
-            let dx = dx - away * (1.0 - ease_out(prog(now, self.loaded_at + lag, 500.0))) - away * (1.0 - if self.closing.is_some() { slide } else { 1.0 });
+            // in like an osu!direct row (its 300 ms fade in), coming 50 from the left: a finished download's way out, mirrored
+            let dx = dx - 50.0 * (1.0 - ease_out(prog(now, self.loaded_at, 300.0)));
             let Some(it) = self.items.as_mut().map(|v| &mut v[ix]) else { break };
             let ha = hover_alpha(it.hov, now);
             let bg = if it.set.exists { ([134, 180, 255], 100.0 / 255.0) } else if it.importing.is_some() { ([154, 205, 50], 100.0 / 255.0) }
@@ -358,6 +357,9 @@ mod tests {
         assert_eq!((o.shown.as_slice(), o.gone.as_slice()), (&[1][..], &[(0, 0.0, 100.0)][..]));
         assert_eq!(items[1].y, (30.0, 0.0, 100.0, 490.0));
         assert!(item_y(&items[1], 345.0) > 0.0 && item_y(&items[1], 590.0) == 0.0);
+        // closing fades; the top bar stays down (it only slides in on opening)
+        o.closing = Some(1000.0);
+        assert_eq!((o.slide(1100.0), o.alpha(1100.0)), (1.0, 0.5));
     }
 
     #[test]
