@@ -424,7 +424,9 @@ impl Ctx<'_> {
         let faded = self.preview_out.borrow_mut().as_mut().is_some_and(|(e, k)| { *k -= 0.96 * dt; e.music_volume((k.max(0.0) / 100.0) as f32); *k <= 10.0 });
         if faded {
             if let Some((mut e, _)) = self.preview_out.borrow_mut().take() { e.stop() }
-            if let Some((set, m, start, len)) = self.preview_next.borrow_mut().take() { self.start_preview(set, m, start, len, true) }
+            // (taken out first: `start_preview` borrows `preview_next` again)
+            let next = self.preview_next.borrow_mut().take();
+            if let Some((set, m, start, len)) = next { self.start_preview(set, m, start, len, true) }
         }
     }
 
