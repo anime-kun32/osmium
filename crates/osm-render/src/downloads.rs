@@ -403,7 +403,7 @@ impl Panel {
         if l >= rr { return }
         let edge = (MARQUEE_EDGE * r).min((rr - l) / 2.0);
         let (cy, tint) = ((y * r).round() + ih / 2.0, rgb.map(|v| v as f32 / 255.0));
-        let mut slice = |cv: &mut Canvas, p: f32, s0: f32, s1: f32, a: f32| if s1 > s0 && a > 0.0 {
+        let slice = |cv: &mut Canvas, p: f32, s0: f32, s1: f32, a: f32| if s1 > s0 && a > 0.0 {
             cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (s0 + s1) / 2.0, cy, w: s1 - s0, h: ih, ang: 0.0, uv: [(s0 - p) / iw, 0.0, (s1 - p) / iw, 1.0], tint, alpha: alpha * a, additive: false });
         };
         for p in [(x - off) * r, (x - off + period) * r] {
@@ -477,8 +477,10 @@ impl Panel {
         if clip.is_some() { cv.cmds.push(Cmd::Clip(clip)) }
         if let Some((g, t0, into)) = self.gone_response.take().filter(|_| !self.blank) {
             // collapsing into the list (when its set is listed): image and buttons fold up; else the 100 ms fade
-            let collapse = into.filter(|id| self.stack.iter().any(|e| e.0 == *id)).map(|_| ease_out(prog(now, t0, STACK_MOVE)));
-            let a = match collapse { Some(k) => 1.0 - k, None => 1.0 - prog(now, t0, 100.0) };
+            // (folding under its name, which is moving down to its list slot: it goes along)
+            let collapse = into.filter(|id| self.stack.iter().any(|e| e.0 == *id))
+                .map(|id| (ease_out(prog(now, t0, STACK_MOVE)), self.stack_y.get(&id).filter(|v| !v.1.is_nan()).map_or(0.0, |&v| move_y(v, now) - DIALOG_Y)));
+            let a = match collapse { Some((k, _)) => 1.0 - k, None => 1.0 - prog(now, t0, 100.0) };
             if a > 0.0 { self.draw_response(cv, &g, now, a, sy, clip, collapse); self.gone_response = Some((g, t0, into)) }
         }
         // (the list goes under the dialog: a replaced dialog's text moving down passes under the new one's buttons)
@@ -495,10 +497,11 @@ impl Panel {
                 self.marquee(cv, &m.title, 12.0, true, (left, y + 12.0), tw, [255; 3], a, (now, t0), clip);
                 self.marquee(cv, &format!("by {}", m.creator), 12.0, false, (left, y + 24.0), tw, [255; 3], a, (now, t0), clip);
             }
-            let ta = self.thumb_alpha(now);
-            if let (Some((tx, ty, th)), true) = (list_thumb(&self.scroll, [px, 70.0, px + 120.0, 70.0 + self.list_h]), ta > 0.0) { cv.rect(tx * r, ty * r, (tx + 6.0) * r, (ty + th) * r, [255.0; 3], ta, false) }
         }
         if let Some(rsp) = self.response.take() { self.draw_response(cv, &rsp, now, prog(now, rsp.at, 100.0), sy, clip, None); self.response = Some(rsp) }
+        // the column's scrollbar thumb over all of it (the dialogs' images and buttons included)
+        let ta = self.thumb_alpha(now);
+        if let (Some(_), Some((tx, ty, th)), true) = (column, list_thumb(&self.scroll, [px, 70.0, px + 120.0, 70.0 + self.list_h]), ta > 0.0) { cv.rect(tx * r, ty * r, (tx + 6.0) * r, (ty + th) * r, [255.0; 3], ta, false) }
         if column.is_some() { cv.cmds.push(Cmd::Clip(None)) }
         // the list is hidden while the dialog is up
         if self.response.is_some() { return }
@@ -530,15 +533,16 @@ impl Response {
 
 impl Panel {
     /// The dialog, `sy` scrolled up (the import overlay's stack).
-    /// (its long artist / title / creator lines scroll: `marquee`, from when it opened; `clip` in force). `collapse` k (0..1): only the
-    /// image and buttons, folded toward the text block's bottom by k (the text is a list entry by then).
+    /// (its long artist / title / creator lines scroll: `marquee`, from when it opened; `clip` in force). `collapse` (k 0..1, dy): only
+    /// the image and buttons, folded by k toward the bottom of its text block, which is `dy` below the dialog's (the text is a list entry
+    /// by then, moving down to its slot: they go with it).
     #[allow(clippy::too_many_arguments)]
-    fn draw_response(&mut self, cv: &mut Canvas, rsp: &Response, now: f64, a: f32, sy: f32, clip: Option<[f32; 4]>, collapse: Option<f32>) {
+    fn draw_response(&mut self, cv: &mut Canvas, rsp: &Response, now: f64, a: f32, sy: f32, clip: Option<[f32; 4]>, collapse: Option<(f32, f32)>) {
         let r = cv.h as f32 / 480.0;
         let left = cv.w as f32 / r - rsp.x;
         let (m, tw) = (rsp.map.clone(), text_w(rsp.x));
-        let fold = 1.0 - collapse.unwrap_or(0.0);
-        let fy = |y: f32| DIALOG_Y + 36.0 + (y - DIALOG_Y - 36.0) * fold;
+        let (fold, dy) = collapse.map_or((1.0, 0.0), |(k, dy)| (1.0 - k, dy));
+        let fy = |y: f32| DIALOG_Y + 36.0 + dy + (y - DIALOG_Y - 36.0) * fold;
         if collapse.is_none() {
             self.marquee(cv, &m.artist, 12.0, true, (left, 74.0 - sy), tw, [218, 112, 214], a, (now, rsp.at), clip);
             self.marquee(cv, &m.title, 12.0, true, (left, 86.0 - sy), tw, [255; 3], a, (now, rsp.at), clip);
@@ -757,5 +761,26 @@ mod tests {
         let mid = move_y(p.stack_y[&1], 1150.0);
         assert!(mid > DIALOG_Y && mid < top);
         assert_eq!((move_y(p.stack_y[&1], 1300.0), move_y(p.stack_y[&9], 1316.0)), (top, top + STACK_STEP));
+    }
+
+    #[test]
+    fn the_column_scrollbar_is_drawn_over_the_dialogs() {
+        let mut p = Panel::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[]);
+        let map = |k: u32| OnlineMap::parse(&format!("x|Artist {k}|Title {k}|mapper|1|0|d|{k}|1|0|0|0")).unwrap();
+        let at = |m: (f32, f32)| In { items: &[], mouse: m, pressed: false, released: false, wheel: 0.0, size: (640, 480), in_direct: true, responding: true, playing: false, quiet: false };
+        let mut t = 0.0;
+        for _ in 0..30 { t += 16.0; p.update(t, &at((300.0, 200.0))); }
+        p.respond_import(t, map(1), false, Some(1));
+        p.response_thumb(t, 1, Some(osm_assets::Image { w: 4, h: 4, rgba: vec![255; 64] }), false);
+        p.set_stack(t, (2..=12).map(|k| (k as u64, map(k))).collect());
+        // the mouse over the list shows the thumb (50 ms)
+        for _ in 0..10 { t += 16.0; p.update(t, &at((600.0, 200.0))); }
+        let mut cv = Canvas::new(640, 480, 0);
+        p.draw(&mut cv, t, false);
+        // the column's clip ends right after the thumb: a white 6-wide rect, after the dialog's image
+        let end = cv.cmds.iter().rposition(|c| matches!(c, Cmd::Clip(None))).unwrap();
+        assert!(matches!(&cv.cmds[end - 1], Cmd::Tris { rgb, pts, .. } if *rgb == [255.0; 3] && ((pts[1].0 - pts[0].0) - 6.0).abs() < 0.01));
+        let image = cv.cmds.iter().position(|c| matches!(c, Cmd::Sprite { img, .. } if img.w == 4)).unwrap();
+        assert!(image < end - 1);
     }
 }

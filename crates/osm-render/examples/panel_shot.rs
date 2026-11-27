@@ -26,7 +26,11 @@ fn main() {
     let end: f64 = std::env::var("OSM_T").ok().and_then(|v| v.parse().ok()).unwrap_or(500.0);
     while t < end {
         if dialog && t > 50.0 && p.responding().is_none() { p.respond(t, map.clone(), false, false) }
-        if picks && t > 50.0 && p.responding().is_none() { p.respond_import(t, map.clone(), false, Some(id(1))) }
+        if picks && t > 50.0 && p.responding().is_none() {
+            p.respond_import(t, map.clone(), false, Some(id(1)));
+            // a 160 × 120 stand-in for the set's large thumbnail
+            p.response_thumb(t, 1011011, Some(osm_assets::Image { w: 160, h: 120, rgba: [200, 120, 60, 255].repeat(160 * 120) }), true);
+        }
         if picks && swap && (300.0..316.6).contains(&t) { p.respond_import(t, m(99), false, Some(id(99))) }
         if picks {
             let swapped = swap && t >= 300.0;
