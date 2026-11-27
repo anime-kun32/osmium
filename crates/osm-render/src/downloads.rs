@@ -61,13 +61,17 @@ fn move_y((from, to, t0): (f32, f32, f64), now: f64) -> f32 { from + (to - from)
 /// when the dialog opened while the panel was still sliding in (it keeps that x, as stable's).
 fn text_w(dialog_x: f32) -> f32 { (dialog_x - 4.0).clamp(0.0, 116.0) }
 
-/// How far (virtual units) a scrolling name of `over` units too long has moved `t` ms after it appeared: still 1500 ms, then
-/// 30 units / s to its end, still 1500 ms, back at the same speed, over again.
-fn marquee_offset(over: f64, t: f64) -> f64 {
-    let (pause, travel) = (1500.0, over / 30.0 * 1000.0);
-    let ph = t.max(0.0) % (2.0 * (pause + travel));
-    over * if ph < pause { 0.0 } else if ph < pause + travel { (ph - pause) / travel } else if ph < 2.0 * pause + travel { 1.0 } else { 1.0 - (ph - 2.0 * pause - travel) / travel }
-}
+/// A scrolling name: speed (units / s), the gap before its next copy, the width of the transparent gradient at each edge (units).
+const MARQUEE_SPEED: f64 = 30.0;
+const MARQUEE_GAP: f32 = 24.0;
+const MARQUEE_EDGE: f32 = 8.0;
+
+/// How far right (virtual units) a scrolling name of `period` (its width + the gap) has moved `t` ms after it appeared: on and on, a
+/// copy following a period behind.
+fn marquee_offset(period: f32, t: f64) -> f32 { ((t.max(0.0) * MARQUEE_SPEED / 1000.0) % period as f64) as f32 }
+
+/// A gradient-edged view's alpha at screen x (px) for a view [l, r] with `edge` px fading at each side.
+fn edge_alpha(x: f32, l: f32, r: f32, edge: f32) -> f32 { ((x - l) / edge).clamp(0.0, 1.0) * ((r - x) / edge).clamp(0.0, 1.0) }
 const BG_HOVER: [f32; 4] = [60.0, 60.0, 60.0, 180.0];
 
 /// What the panel asks its host to do.
@@ -381,22 +385,37 @@ impl Panel {
         cv.cmds.push(Cmd::Sprite { img, cx: (x * r).round() + iw / 2.0, cy: (y * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: rgb.map(|v| v as f32 / 255.0), alpha, additive: false });
     }
 
-    /// osmium's own (stable lets a long name run off the screen edge): text wider than `w` (virtual) scrolls to its end and back —
-    /// still 1.5 s at each end, 30 units / s between, from `t0` — cut to `w`; shorter text is drawn as it is. `clip`: the clip in force
-    /// (screen px), kept within and restored after.
+    /// osmium's own (stable lets a long name run off the screen edge): text wider than `w` (virtual) moves right without stopping
+    /// (`MARQUEE_SPEED`, from `t0`), a copy `MARQUEE_GAP` behind it, seen through a `w`-wide view (cut also to the clip in force, `clip`,
+    /// screen px) whose edges fade to transparent over `MARQUEE_EDGE`; shorter text is drawn as it is.
+    /// (The renderer has no alpha masks: the text is drawn in vertical slices, 1 px wide in the fading edges.)
     #[allow(clippy::too_many_arguments)]
     fn marquee(&mut self, cv: &mut Canvas, s: &str, size: f32, bold: bool, (x, y): (f32, f32), w: f32, rgb: [u8; 3], alpha: f32, (now, t0): (f64, f64), clip: Option<[f32; 4]>) {
         let (h, r) = (cv.h as f32, cv.h as f32 / 480.0);
-        let tw = self.text_img(s, size, bold as u8, h).map_or(0.0, |i| i.w as f32 / r);
-        if tw <= w || alpha <= 0.0 { return self.text(cv, s, size, bold, (x, y), rgb, alpha) }
-        let over = (tw - w) as f64;
-        let off = marquee_offset(over, now - t0) as f32;
-        let mut c = [x * r, (y - 2.0) * r, (x + w) * r, (y + size * 1.6) * r];
-        if let Some(k) = clip { c = [c[0].max(k[0]), c[1].max(k[1]), c[2].min(k[2]), c[3].min(k[3])] }
-        if c[0] >= c[2] || c[1] >= c[3] { return }
-        cv.cmds.push(Cmd::Clip(Some(c)));
-        self.text(cv, s, size, bold, (x - off, y), rgb, alpha);
-        cv.cmds.push(Cmd::Clip(clip));
+        let Some(img) = self.text_img(s, size, bold as u8, h) else { return };
+        let (iw, ih) = (img.w as f32, img.h as f32);
+        if iw / r <= w || alpha <= 0.0 { return self.text(cv, s, size, bold, (x, y), rgb, alpha) }
+        let period = iw / r + MARQUEE_GAP;
+        let off = marquee_offset(period, now - t0);
+        // the view in screen px (within the clip in force), its fading edges
+        let (mut l, mut rr) = (x * r, (x + w) * r);
+        if let Some(c) = clip { (l, rr) = (l.max(c[0]), rr.min(c[2])) }
+        if l >= rr { return }
+        let edge = (MARQUEE_EDGE * r).min((rr - l) / 2.0);
+        let (cy, tint) = ((y * r).round() + ih / 2.0, rgb.map(|v| v as f32 / 255.0));
+        let mut slice = |cv: &mut Canvas, p: f32, s0: f32, s1: f32, a: f32| if s1 > s0 && a > 0.0 {
+            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (s0 + s1) / 2.0, cy, w: s1 - s0, h: ih, ang: 0.0, uv: [(s0 - p) / iw, 0.0, (s1 - p) / iw, 1.0], tint, alpha: alpha * a, additive: false });
+        };
+        for p in [(x + off) * r, (x + off - period) * r] {
+            let (a, b) = (p.max(l), (p + iw).min(rr));
+            if a >= b { continue }
+            // the fading edges in 1 px slices, the middle as one
+            let mut cur = a;
+            while cur < b.min(l + edge) { let n = (cur + 1.0).min(b).min(l + edge); slice(cv, p, cur, n, edge_alpha((cur + n) / 2.0, l, rr, edge)); cur = n }
+            let mid_end = b.min(rr - edge);
+            if cur < mid_end { slice(cv, p, cur, mid_end, 1.0); cur = mid_end }
+            while cur < b { let n = (cur + 1.0).min(b); slice(cv, p, cur, n, edge_alpha((cur + n) / 2.0, l, rr, edge)); cur = n }
+        }
     }
 
     /// One row's sprites at virtual (x, y) with an overall fade; a long title scrolls (`marquee`, `clip` in force) unless `flat`
@@ -710,9 +729,11 @@ mod tests {
     }
 
     #[test]
-    fn long_names_scroll_to_their_end_and_back() {
-        // 60 units too long: still 1.5 s, 2 s to the end, still 1.5 s, 2 s back
-        assert_eq!([0.0, 1500.0, 2500.0, 3500.0, 4900.0, 5000.0, 6000.0, 7000.0, 7500.0].map(|t| marquee_offset(60.0, t)), [0.0, 0.0, 30.0, 60.0, 60.0, 60.0, 30.0, 0.0, 0.0]);
+    fn long_names_keep_moving_right_with_faded_edges() {
+        // a 176-unit name + the 24 gap: 30 units right a second, round after 200 units (its copy is then where it started)
+        assert_eq!([0.0, 1000.0, 2000.0, 6000.0, 20000.0 / 3.0].map(|t| (marquee_offset(200.0, t) * 10.0).round() / 10.0), [0.0, 30.0, 60.0, 180.0, 0.0]);
+        // a view from 100 to 300 px fading over 10 px each side
+        assert_eq!([100.0, 105.0, 110.0, 200.0, 295.0, 300.0].map(|x| edge_alpha(x, 100.0, 300.0, 10.0)), [0.0, 0.5, 1.0, 1.0, 0.5, 0.0]);
     }
 
     #[test]
