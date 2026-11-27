@@ -51,6 +51,17 @@ struct Gone { item: Item, y: f32, t0: f64, fly: bool, bg: [f32; 4] }
 const BG: [f32; 4] = [40.0, 40.0, 40.0, 150.0];
 /// the import overlay's stacked sets: one per 40 units (three 12-unit lines + 4)
 const STACK_STEP: f32 = 40.0;
+/// The width the dialog's text lines get before they scroll: the panel's 120 less a margin, or what is left before the screen edge
+/// when the dialog opened while the panel was still sliding in (it keeps that x, as stable's).
+fn text_w(dialog_x: f32) -> f32 { (dialog_x - 4.0).clamp(0.0, 116.0) }
+
+/// How far (virtual units) a scrolling name of `over` units too long has moved `t` ms after it appeared: still 1500 ms, then
+/// 30 units / s to its end, still 1500 ms, back at the same speed, over again.
+fn marquee_offset(over: f64, t: f64) -> f64 {
+    let (pause, travel) = (1500.0, over / 30.0 * 1000.0);
+    let ph = t.max(0.0) % (2.0 * (pause + travel));
+    over * if ph < pause { 0.0 } else if ph < pause + travel { (ph - pause) / travel } else if ph < 2.0 * pause + travel { 1.0 } else { 1.0 - (ph - 2.0 * pause - travel) / travel }
+}
 const BG_HOVER: [f32; 4] = [60.0, 60.0, 60.0, 180.0];
 
 /// What the panel asks its host to do.
@@ -340,8 +351,28 @@ impl Panel {
         cv.cmds.push(Cmd::Sprite { img, cx: (x * r).round() + iw / 2.0, cy: (y * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: rgb.map(|v| v as f32 / 255.0), alpha, additive: false });
     }
 
-    /// One row's sprites at virtual (x, y) with an overall fade.
-    fn draw_row(&mut self, cv: &mut Canvas, it: &Item, (x, y): (f32, f32), bg: [f32; 4], a: f32, flat: bool) {
+    /// osmium's own (stable lets a long name run off the screen edge): text wider than `w` (virtual) scrolls to its end and back —
+    /// still 1.5 s at each end, 30 units / s between, from `t0` — cut to `w`; shorter text is drawn as it is. `clip`: the clip in force
+    /// (screen px), kept within and restored after.
+    #[allow(clippy::too_many_arguments)]
+    fn marquee(&mut self, cv: &mut Canvas, s: &str, size: f32, bold: bool, (x, y): (f32, f32), w: f32, rgb: [u8; 3], alpha: f32, (now, t0): (f64, f64), clip: Option<[f32; 4]>) {
+        let (h, r) = (cv.h as f32, cv.h as f32 / 480.0);
+        let tw = self.text_img(s, size, bold as u8, h).map_or(0.0, |i| i.w as f32 / r);
+        if tw <= w || alpha <= 0.0 { return self.text(cv, s, size, bold, (x, y), rgb, alpha) }
+        let over = (tw - w) as f64;
+        let off = marquee_offset(over, now - t0) as f32;
+        let mut c = [x * r, (y - 2.0) * r, (x + w) * r, (y + size * 1.6) * r];
+        if let Some(k) = clip { c = [c[0].max(k[0]), c[1].max(k[1]), c[2].min(k[2]), c[3].min(k[3])] }
+        if c[0] >= c[2] || c[1] >= c[3] { return }
+        cv.cmds.push(Cmd::Clip(Some(c)));
+        self.text(cv, s, size, bold, (x - off, y), rgb, alpha);
+        cv.cmds.push(Cmd::Clip(clip));
+    }
+
+    /// One row's sprites at virtual (x, y) with an overall fade; a long title scrolls (`marquee`, `clip` in force) unless `flat`
+    /// (a fly-out).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_row(&mut self, cv: &mut Canvas, it: &Item, (x, y): (f32, f32), bg: [f32; 4], a: f32, flat: bool, now: f64, clip: Option<[f32; 4]>) {
         let r = cv.h as f32 / 480.0;
         let rect = |cv: &mut Canvas, x0: f32, y0: f32, w: f32, h: f32, c: [f32; 4], al: f32| if al > 0.0 && w > 0.0 { cv.rect(x0 * r, y0 * r, (x0 + w) * r, (y0 + h) * r, [c[0], c[1], c[2]], c[3] / 255.0 * al, false) };
         // (a fly-out puts every sprite at the same x)
@@ -360,7 +391,8 @@ impl Panel {
             (_, Some(p)) => (percent(p), dx + if flat { 0.0 } else { (p as f32 * 110.0).min(88.0) }),
         };
         // (the progress text is above the title)
-        self.text(cv, &it.title.clone(), 9.0, false, (x + dx, y), [255; 3], a);
+        if flat { self.text(cv, &it.title.clone(), 9.0, false, (x + dx, y), [255; 3], a) }
+        else { self.marquee(cv, &it.title.clone(), 9.0, false, (x + dx, y), 120.0 - dx - 3.0, [255; 3], a, (now, 0.0), clip) }
         self.text(cv, &s, 9.0, false, (x + tx, y + 8.0), [255; 3], a);
     }
 
@@ -373,10 +405,10 @@ impl Panel {
             let k = prog(now, g.t0, if g.fly { 2500.0 } else { 300.0 });
             if g.fly {
                 let x = 2.0 + 118.0 * ease_out(prog(now, g.t0, 800.0));
-                self.draw_row(cv, &g.item, (vw - x, g.y), g.bg, 1.0 - k, true);
+                self.draw_row(cv, &g.item, (vw - x, g.y), g.bg, 1.0 - k, true, now, None);
             } else if !playing {
                 let y = 70.0 + g.y - self.scroll.pos;
-                self.draw_row(cv, &g.item, (vw - self.x_at(now) + 1.0, y), g.bg, 1.0 - k, false);
+                self.draw_row(cv, &g.item, (vw - self.x_at(now) + 1.0, y), g.bg, 1.0 - k, false, now, None);
             }
             self.gone.push(g);
         }
@@ -392,21 +424,23 @@ impl Panel {
         // with the import overlay's stack, dialog and stack scroll as one column clipped to the list area
         let (column, sy) = (self.stack_top(), self.column_scroll());
         let px = (vw - x + 1.0).ceil();
-        if column.is_some() { cv.cmds.push(Cmd::Clip(Some([px * r, 70.0 * r, (px + 120.0) * r, (70.0 + self.list_h) * r]))) }
+        let clip = column.map(|_| [px * r, 70.0 * r, (px + 120.0) * r, (70.0 + self.list_h) * r]);
+        if clip.is_some() { cv.cmds.push(Cmd::Clip(clip)) }
         if let Some((g, t0)) = self.gone_response.take().filter(|_| !self.blank) {
             let a = 1.0 - prog(now, t0, 100.0);
-            if a > 0.0 { self.draw_response(cv, &g, now, a, sy); self.gone_response = Some((g, t0)) }
+            if a > 0.0 { self.draw_response(cv, &g, now, a, sy, clip); self.gone_response = Some((g, t0)) }
         }
-        if let Some(rsp) = self.response.take() { self.draw_response(cv, &rsp, now, prog(now, rsp.at, 100.0), sy); self.response = Some(rsp) }
+        if let Some(rsp) = self.response.take() { self.draw_response(cv, &rsp, now, prog(now, rsp.at, 100.0), sy, clip); self.response = Some(rsp) }
         if let (Some(t), Some(rsp)) = (column, self.response.as_ref()) {
             // each: the dialog's artist (12 bold Orchid) / title (12 bold) / "by" (12) lines, STACK_STEP apart, fading in with the dialog
-            let (left, a) = (vw - rsp.x, prog(now, rsp.at, 100.0));
+            let (left, a, t0) = (vw - rsp.x, prog(now, rsp.at, 100.0), rsp.at);
+            let tw = text_w(rsp.x);
             for (k, (_, m)) in self.stack.clone().iter().enumerate() {
                 let y = t + STACK_STEP * k as f32 - sy;
                 if y > 70.0 + self.list_h || y + 38.0 < 70.0 { continue }
-                self.text(cv, &m.artist, 12.0, true, (left, y), [218, 112, 214], a);
-                self.text(cv, &m.title, 12.0, true, (left, y + 12.0), [255; 3], a);
-                self.text(cv, &format!("by {}", m.creator), 12.0, false, (left, y + 24.0), [255; 3], a);
+                self.marquee(cv, &m.artist, 12.0, true, (left, y), tw, [218, 112, 214], a, (now, t0), clip);
+                self.marquee(cv, &m.title, 12.0, true, (left, y + 12.0), tw, [255; 3], a, (now, t0), clip);
+                self.marquee(cv, &format!("by {}", m.creator), 12.0, false, (left, y + 24.0), tw, [255; 3], a, (now, t0), clip);
             }
             let ta = self.thumb_alpha(now);
             if let (Some((tx, ty, th)), true) = (list_thumb(&self.scroll, [px, 70.0, px + 120.0, 70.0 + self.list_h]), ta > 0.0) { cv.rect(tx * r, ty * r, (tx + 6.0) * r, (ty + th) * r, [255.0; 3], ta, false) }
@@ -416,7 +450,8 @@ impl Panel {
         if self.response.is_some() { return }
         cv.cmds.push(Cmd::Clip(Some([px * r, 70.0 * r, (px + 120.0) * r, (70.0 + self.list_h) * r])));
         let rows: Vec<_> = self.rows.iter().map(|row| (row.item.clone(), row_y(row, now), row_bg(row, now))).collect();
-        for (it, y, bg) in rows { self.draw_row(cv, &it, (px, 70.0 + y - self.scroll.pos), bg, 1.0, false) }
+        let clip = Some([px * r, 70.0 * r, (px + 120.0) * r, (70.0 + self.list_h) * r]);
+        for (it, y, bg) in rows { self.draw_row(cv, &it, (px, 70.0 + y - self.scroll.pos), bg, 1.0, false, now, clip) }
         // the scrollbar thumb (pScrollableArea's): white, 6 wide
         let ta = self.thumb_alpha(now);
         if let (Some((tx, ty, th)), true) = (list_thumb(&self.scroll, [px, 70.0, px + 120.0, 70.0 + self.list_h]), ta > 0.0) { cv.rect(tx * r, ty * r, (tx + 6.0) * r, (ty + th) * r, [255.0; 3], ta, false) }
@@ -441,13 +476,14 @@ impl Response {
 
 impl Panel {
     /// The dialog, `sy` scrolled up (the import overlay's stack).
-    fn draw_response(&mut self, cv: &mut Canvas, rsp: &Response, now: f64, a: f32, sy: f32) {
+    /// (its long artist / title / creator lines scroll: `marquee`, from when it opened; `clip` in force)
+    fn draw_response(&mut self, cv: &mut Canvas, rsp: &Response, now: f64, a: f32, sy: f32, clip: Option<[f32; 4]>) {
         let r = cv.h as f32 / 480.0;
         let left = cv.w as f32 / r - rsp.x;
-        let m = &rsp.map;
-        self.text(cv, &m.artist.clone(), 12.0, true, (left, 74.0 - sy), [218, 112, 214], a);
-        self.text(cv, &m.title.clone(), 12.0, true, (left, 86.0 - sy), [255; 3], a);
-        self.text(cv, &format!("by {}", m.creator), 12.0, false, (left, 98.0 - sy), [255; 3], a);
+        let (m, tw) = (rsp.map.clone(), text_w(rsp.x));
+        self.marquee(cv, &m.artist, 12.0, true, (left, 74.0 - sy), tw, [218, 112, 214], a, (now, rsp.at), clip);
+        self.marquee(cv, &m.title, 12.0, true, (left, 86.0 - sy), tw, [255; 3], a, (now, rsp.at), clip);
+        self.marquee(cv, &format!("by {}", m.creator), 12.0, false, (left, 98.0 - sy), tw, [255; 3], a, (now, rsp.at), clip);
         if let Some(img) = &rsp.thumb {
             let s = rsp.scale(now) * 0.625;
             let (tw, th) = (img.w as f32 * s, img.h as f32 * s);
@@ -629,5 +665,11 @@ mod tests {
         p.update(t + 64.0, &at((cx, cy), 0.0, true, false));
         p.update(t + 80.0, &at((cx, cy), 0.0, false, true));
         assert_eq!(p.take_events(), [Event::Abort(101), Event::Closed]);
+    }
+
+    #[test]
+    fn long_names_scroll_to_their_end_and_back() {
+        // 60 units too long: still 1.5 s, 2 s to the end, still 1.5 s, 2 s back
+        assert_eq!([0.0, 1500.0, 2500.0, 3500.0, 4900.0, 5000.0, 6000.0, 7000.0, 7500.0].map(|t| marquee_offset(60.0, t)), [0.0, 0.0, 30.0, 60.0, 60.0, 60.0, 30.0, 0.0, 0.0]);
     }
 }
