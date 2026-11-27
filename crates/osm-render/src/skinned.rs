@@ -1240,6 +1240,9 @@ impl Scene {
         let bar_h = hud_tween(hb, t, 500.0, linear, linear);
         let layer_a = self.layers.1;
         let bar_from = cv.cmds.len();
+        // the knob's commands: stable's knob (depth 0.97, its bump copy 1.0) is the top of the HUD's widescreen layer, drawn after every
+        // other HUD layer, so it goes over the score, combo, mod icons, progress, key overlay and the rest (moved there below)
+        let mut knob: Option<(usize, usize)> = None;
         if let Some((bg, cols, knobs, marker)) = &sp.bar {
             let col = &cols[((t.max(0) as f64 / anim_delay(sp, cols.len())) as usize) % cols.len()];
             let k = 0.625 * ratio;
@@ -1272,6 +1275,7 @@ impl Scene {
             } };
             let add = *marker && look >= 100.0;
             let bypass = *marker && look < 40.0;
+            let knob_from = cv.cmds.len();
             if let Some(mk) = knobs[if look < 40.0 { 2 } else if look < 100.0 { 1 } else { 0 }].as_ref().filter(|_| !bypass) { sprite(&mut cv, mk, kx, ky, ratio, 0.625 * ks, 0.0, tc, bar_a, add) }
             if let Some(mk) = &knobs[0] {
                 for (g, _) in self.hp_gains(t).take_while(|&(g, _)| t - g < 120).filter(|&(_, hp)| hp > 180.0) {
@@ -1280,8 +1284,12 @@ impl Scene {
                     sprite(&mut cv, mk, kx, ky, ratio, 0.625 * sc, 0.0, (255, 255, 255), a, add);
                 }
             }
+            // shortcut: with a lazer layout for the bar its commands are re-emitted (maybe several times), so its knob stays in the bar's
+            // place there; upgrade by tracking the knob through `place` if a layout skin's knob gets covered
+            let places = self.places(sp, Hud::Health);
+            if places[..] == [hud_layout::Place::Native] { knob = Some((knob_from, cv.cmds.len())) }
             // lazer layouts: the bar's box is `scorebar-bg`
-            hud_layout::place(&mut cv, bar_from, &self.places(sp, Hud::Health), Native { at: (0.0, 0.0), k, rot: 0.0 }, Bounds::new((bg.img.w / bg.scale) as f32, (bg.img.h / bg.scale) as f32));
+            hud_layout::place(&mut cv, bar_from, &places, Native { at: (0.0, 0.0), k, rot: 0.0 }, Bounds::new((bg.img.w / bg.scale) as f32, (bg.img.h / bg.scale) as f32));
         }
         self.draw_progress(&mut cv, sp, t, ratio, layer_a, acc_y);
         // key overlay: background rotated 90° at (W, H/2-40) scale (1.05,1); keys K1,K2,M1,M2 at x=W-15, y = H/2-40+19+29.5*i
@@ -1395,7 +1403,11 @@ impl Scene {
         } else if let Some(cs) = &self.catch { self.draw_catch_combo(&mut cv, cs, sp, t, ratio, &at, layer_a) }
         // stable draws the key overlay right after the scoreboard, under every HUD layer; in replay mode after them all instead
         let keys: Vec<Cmd> = cv.cmds.drain(keys_from..keys_to).collect();
+        let keys_len = keys.len();
+        // (the knob sits after `hud_from`: the keys put there move it down; on top they go after it)
+        let keys_at = cv.cmds.len();
         if self.key_overlay_on_top { cv.cmds.extend(keys) } else { cv.cmds.splice(hud_from..hud_from, keys); }
+        let knob = knob.map(|(a, b)| if self.key_overlay_on_top { (a, b) } else { (a + keys_len, b + keys_len) });
         if fail > 0.0 {
             let fade = [0..stars, smoke_from..smoke_end, fade_from..playfield_end];
             fail_fx(&mut cv.cmds, fail, &fall, &fade, oy, ratio, &|k| self.draws.get(Fx::FailSpin, k, |r| vec![r.next_single(-0.02, 0.02)])[0]);
@@ -1436,6 +1448,13 @@ impl Scene {
             }
         }
         self.draw_sections(&mut cv, sp, t, w, h, ratio);
+        // the health bar's knob over everything drawn so far, under a replay's key overlay (stable draws that after the HUD layers)
+        if let Some((a, b)) = knob {
+            let k: Vec<Cmd> = cv.cmds.drain(a..b).collect();
+            let keys: Vec<Cmd> = if self.key_overlay_on_top { cv.cmds.drain(keys_at - k.len()..keys_at - k.len() + keys_len).collect() } else { vec![] };
+            cv.cmds.extend(k);
+            cv.cmds.extend(keys);
+        }
         // (catch's game cursor is the live mouse, drawn by the caller: the inputs hold the catcher's moves)
         if self.catch.is_none() { self.draw_cursor(&mut cv, sp, t, ratio, at) }
         cv
@@ -2582,6 +2601,23 @@ mod cinema_tests {
         };
         assert!(visible(1.0) > 0);
         assert_eq!(visible(0.0), 0, "nothing of the HUD before the interface layer fades in");
+    }
+
+    #[test]
+    fn the_health_bar_knob_is_over_the_rest_of_the_hud() {
+        let res = osm_assets::builtin();
+        let b: Vec<&osm_assets::Resources> = res.iter().collect();
+        let sp = super::Sprites::load(&osm_assets::SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true }).unwrap();
+        let bm = osm_beatmap::parse("[Difficulty]\nApproachRate:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,1000,1,0\n");
+        let mut scene = Scene::new(&bm, 0x40);
+        scene.layers = (1.0, 1.0, 1.0);
+        let cmds = scene.draw_skinned(500, 640, 480, &sp).cmds;
+        let pos = |img: &std::sync::Arc<osm_assets::Image>| cmds.iter().rposition(|c| matches!(c, Cmd::Sprite { img: i, .. } if std::sync::Arc::ptr_eq(i, img)));
+        let (_, cols, knobs, _) = sp.bar.as_ref().unwrap();
+        let knob = pos(&knobs[0].as_ref().unwrap().img).expect("the knob is drawn");
+        // the score / accuracy digits (score font), the combo (combo font) and the bar's colour all come before it
+        let digits = sp.font.iter().chain(&sp.combo_font).filter_map(|(_, g)| pos(&g.img)).max().expect("score digits are drawn");
+        assert!(knob > digits && knob > pos(&cols[0].img).unwrap(), "knob at {knob}, last digit at {digits}");
     }
 
     #[test]
