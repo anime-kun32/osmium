@@ -253,10 +253,19 @@ impl Direct {
         let Some(o) = self.import.as_mut() else { return };
         if o.import_folder(now, folder) { let src = o.source(); self.events.push(Event::Import(src, vec![folder.into()])) }
     }
-    /// The import overlay's rows for the osu!direct panel (none without it): ticked sets once two or more are, sets being imported.
+    /// The import overlay's rows for the osu!direct panel (none without it): the sets being imported.
     pub fn import_panel_rows(&self) -> Vec<crate::downloads::Item> { self.import.as_ref().filter(|o| !o.closing()).map_or(vec![], |o| o.panel_rows()) }
     /// A ticked set's panel row was clicked (`IMPORT_ROW` ids): untick it; true when it was.
-    pub fn import_unpick(&mut self, now: f64, id: u64) -> bool { self.import.as_mut().is_some_and(|o| o.unpick(now, id)) }
+    pub fn import_unpick(&mut self, now: f64, id: u64) -> bool {
+        let Some(mut o) = self.import.take() else { return false };
+        let r = o.unpick(self, now, id);
+        self.import = Some(o);
+        r
+    }
+    /// The ticked sets listed under the panel's dialog (newest first; the newest tick is the dialog itself).
+    pub fn import_panel_stack(&self) -> Vec<(u64, OnlineMap)> { self.import.as_ref().filter(|o| !o.closing()).map_or(vec![], |o| o.panel_stack()) }
+    /// The panel id of a listed set (`IMPORT_ROW` | its hash).
+    pub fn import_row_id(source: Source, folder: &str) -> u64 { import::row_id(source, folder) }
     /// The hovered icon's tooltip.
     pub fn tooltip(&self) -> Option<&'static str> { (!self.sources.is_empty() && self.import.is_none() && self.icon_hov.0).then_some("Import from osu!") }
 

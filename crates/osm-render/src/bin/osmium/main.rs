@@ -2995,6 +2995,7 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
         for folder in ctx.import_picks.borrow_mut().drain(..) { d.import_pick(now, &folder) }
         for id in ctx.import_unpicks.borrow_mut().drain(..) { if d.import_unpick(now, id) { play(&["check-off"]) } }
         *ctx.import_rows.borrow_mut() = d.import_panel_rows();
+        ctx.dl_panel.borrow_mut().set_stack(d.import_panel_stack());
         if let Some(t) = d.tooltip() { ctx.tip.borrow_mut().set(Some(t), cnow) }
         for (set, ev) in ctx.dl_events.borrow_mut().drain(..) { match ev { None => d.download_started(now, set), Some(ok) => d.download_done(now, set, ok) } }
         d.set_responding(ctx.dl_panel.borrow().responding());
@@ -3096,7 +3097,7 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
                     use osm_render::direct::Source;
                     let id = set.map.set_id;
                     ctx.stop_preview();
-                    ctx.dl_panel.borrow_mut().respond_import(cnow, set.map.clone(), set.exists);
+                    ctx.dl_panel.borrow_mut().respond_import(cnow, set.map.clone(), set.exists, Some(osm_render::direct::Direct::import_row_id(src, &set.folder)));
                     let bt = stable.as_ref().filter(|_| src == Source::Stable).map(|s| s.join("Data").join("bt").join(format!("{id}l.jpg")));
                     let tx2 = tx.clone();
                     std::thread::spawn(move || {
@@ -3120,6 +3121,7 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
     }
     ctx.in_direct.set(false);
     ctx.import_rows.borrow_mut().clear();
+    ctx.dl_panel.borrow_mut().set_stack(vec![]);
 }
 
 /// The offset wizard needs a timed map: the current one has timing points (stable: else `Options_OffsetWizard_NotTimed`, a big centre

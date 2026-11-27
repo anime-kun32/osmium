@@ -1,6 +1,6 @@
 // dev aid: the osu!direct downloads panel with three downloads (one at 45 %), shown, after 500 ms; with a 4th arg "dialog" the beatmap
-// dialog of a sample map instead (osu!direct mode); "picks": 30 import-overlay rows (ticked / importing) in osu!direct mode, scrolled
-// two wheel notches with the mouse over the list. usage: panel_shot <w> <h> <out.ppm> [dialog | picks]
+// dialog of a sample map instead (osu!direct mode); "picks": an import-overlay dialog with 8 earlier ticked sets stacked under it
+// (osu!direct mode; with a 5th arg: scrolled that many wheel notches over it). usage: panel_shot <w> <h> <out.ppm> [dialog | picks [notches]]
 use osm_assets::Resources;
 use osm_render::downloads::{In, Item, Panel, Status};
 fn main() {
@@ -15,13 +15,17 @@ fn main() {
         Item { id: 2, title: "- My Love".into(), status: Status::Starting, progress: None }, Item { id: 3, title: "- Emerald Galaxy".into(), status: Status::Waiting, progress: None }];
     let mut t = 0.0;
     let picks = a.get(3).is_some_and(|x| x == "picks");
-    let items = if dialog { vec![] } else if picks {
-        (0..30u64).map(|k| Item { id: osm_render::direct::IMPORT_ROW | k, title: format!("Artist {k} - Title {k}"), status: if k < 3 { Status::Importing } else { Status::Selected }, progress: None }).collect()
-    } else { items.to_vec() };
+    let items = if dialog || picks { vec![] } else { items.to_vec() };
+    let notches: f32 = a.get(4).map_or(0.0, |v| v.parse().unwrap());
+    if picks {
+        let m = |k: u32| osm_render::direct::OnlineMap::parse(&format!("x|Artist {k}|Title {k}|mapper{k}|1|0|d|{k}|1|0|0|0")).unwrap();
+        p.set_stack((2..10).map(|k| (osm_render::direct::IMPORT_ROW | k as u64, m(k))).collect());
+    }
     let map = osm_render::direct::OnlineMap::parse("1 x.osz|nekodex|new beginnings|pishifat|1|9.2|2024-05-01 13:04:05|1011011|1|1|0|1000|800|Easy@0").unwrap();
     while t < 500.0 {
         if dialog && t > 50.0 && p.responding().is_none() { p.respond(t, map.clone(), false, false) }
-        let (mouse, wheel) = if picks { ((w as f32 - 40.0, h as f32 * 0.5), if (200.0..216.6).contains(&t) { -2.0 } else { 0.0 }) } else { ((w as f32 * 0.5, h as f32 * 0.5), 0.0) };
+        if picks && t > 50.0 && p.responding().is_none() { p.respond_import(t, map.clone(), false, Some(osm_render::direct::IMPORT_ROW | 1)) }
+        let (mouse, wheel) = if picks { ((w as f32 - 40.0, h as f32 * 0.5), if (200.0..216.6).contains(&t) { -notches } else { 0.0 }) } else { ((w as f32 * 0.5, h as f32 * 0.5), 0.0) };
         p.update(t, &In { items: &items, mouse, pressed: false, released: false, wheel, size: (w, h), in_direct: dialog || picks, responding: p.responding().is_some(), playing: false, quiet: false });
         t += 16.6
     }

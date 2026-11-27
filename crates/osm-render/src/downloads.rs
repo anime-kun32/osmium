@@ -30,8 +30,8 @@ use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status { Waiting, Starting, Downloading, Done,
-    /// osmium's import overlay: a set ticked for import (no bars, "selected"), one being copied in (no bars, "importing...")
-    Selected, Importing }
+    /// osmium's import overlay: a set being copied in (no bars, "importing...")
+    Importing }
 
 /// One listed download: `progress` once bytes arrive (0..1).
 #[derive(Clone, Debug)]
@@ -49,6 +49,8 @@ struct Row { item: Item, y: (f32, f32, f64), hov: (bool, f64, [f32; 4]) }
 struct Gone { item: Item, y: f32, t0: f64, fly: bool, bg: [f32; 4] }
 
 const BG: [f32; 4] = [40.0, 40.0, 40.0, 150.0];
+/// the import overlay's stacked sets: one per 40 units (three 12-unit lines + 4)
+const STACK_STEP: f32 = 40.0;
 const BG_HOVER: [f32; 4] = [60.0, 60.0, 60.0, 180.0];
 
 /// What the panel asks its host to do.
@@ -71,6 +73,8 @@ enum Do { GoTo, Download(bool), Cancel, Url(String), Import }
 /// The beatmap dialog: its map, x and buttons (+ hover / flash / pressed), thumbnail (image, alpha (from, to, start, ms), scale
 /// (from, to, start, ms, elastic)), shown at
 struct Response {
+    /// `pick`: an import overlay set's panel id (its Cancel also asks to untick it)
+    pick: Option<u64>,
     map: OnlineMap, x: f32, at: f64, buttons: Vec<(String, [u8; 3], f32, f32, Do)>, hov: Vec<(bool, f64)>, flash: Vec<f64>, press: Option<usize>,
     thumb: Option<Arc<Image>>, ta: (f32, f32, f64, f64), ts: (f32, f32, f64, f64, bool),
 }
@@ -83,6 +87,8 @@ pub struct Panel {
     visible: bool, last_show: f64, delay_close: bool, blank: bool, must_hide: bool, always: bool, list_h: f32,
     /// the list's pScrollableArea: position / speed, drag-scroll, button held, the scrollbar thumb's alpha (shown), last update
     rows: Vec<Row>, gone: Vec<Gone>, scroll: Scroll, drag: Drag, held: bool, thumb_a: (f32, f32, f64), thumb_shown: bool, last_t: f64,
+    /// the import overlay's earlier ticked sets under its dialog (newest first): (panel id, map)
+    stack: Vec<(u64, OnlineMap)>,
     caps: Option<(Sp, Sp, Sp)>, response: Option<Response>, gone_response: Option<(Response, f64)>, flash_at: f64, events: Vec<Event>, sounds: Vec<&'static str>,
 }
 
@@ -90,7 +96,7 @@ impl Panel {
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         Self { fonts: [font("Aller"), font("Aller_Bd"), font("Aller_Lt")], text: HashMap::new(), x: (2.0, 2.0, 0.0, 0.0), visible: false, last_show: f64::MIN, delay_close: false, blank: false,
-            must_hide: true, always: false, list_h: 250.0, rows: vec![], gone: vec![],
+            must_hide: true, always: false, list_h: 250.0, rows: vec![], gone: vec![], stack: vec![],
             scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, drag: Drag::default(), held: false, thumb_a: (0.0, 0.0, f64::MIN), thumb_shown: false, last_t: f64::NAN,
             caps: button_caps(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: skin.builtin, hires: skin.hires }), response: None, gone_response: None, flash_at: f64::MIN, events: vec![], sounds: vec![] }
     }
@@ -123,7 +129,8 @@ impl Panel {
 
     /// The same dialog for a set of the user's osu!(stable) install (the import overlay's rows, osmium's own): Import (Bisque, unless
     /// osmium has it), Cancel, View Listing (submitted sets), 20 high.
-    pub fn respond_import(&mut self, now: f64, map: OnlineMap, exists: bool) {
+    /// `pick`: its panel id (Cancel then also asks to untick it, `Event::Abort`).
+    pub fn respond_import(&mut self, now: f64, map: OnlineMap, exists: bool, pick: Option<u64>) {
         self.hide_response(now, false);
         self.flash_at = now;
         let x = self.x_at(now);
@@ -132,13 +139,29 @@ impl Panel {
         list.push(("Cancel".into(), [128, 128, 128], Do::Cancel));
         if map.set_id > 0 { list.push(("View Listing".into(), [255, 69, 0], Do::Url(format!("{}/beatmapsets/{}", crate::bancho::web("osu"), map.set_id)))) }
         self.open_response(now, x, map, list, 20.0);
+        if let Some(r) = self.response.as_mut() { r.pick = pick }
     }
+
+    /// The import overlay's earlier ticked sets, listed under its dialog newest first (artist / title / "by" lines, the dialog's text
+    /// without image or buttons); dialog and list then scroll as one in the list area.
+    pub fn set_stack(&mut self, stack: Vec<(u64, OnlineMap)>) {
+        if stack.is_empty() && !self.stack.is_empty() { self.scroll.pos = 0.0 }
+        self.stack = stack;
+    }
+
+    /// Where the stack starts (unscrolled y: 12 under the dialog's last button) and how far the column is scrolled (0 without a stack).
+    fn stack_top(&self) -> Option<f32> {
+        let r = self.response.as_ref().filter(|_| !self.stack.is_empty())?;
+        Some(r.buttons.last().map_or(212.0, |b| b.2 + b.3) + 12.0)
+    }
+    fn column_scroll(&self) -> f32 { if self.stack_top().is_some() { self.scroll.pos } else { 0.0 } }
 
     fn open_response(&mut self, now: f64, x: f32, map: OnlineMap, list: Vec<(String, [u8; 3], Do)>, h: f32) {
         let mut y = 50.0 + 24.0 + 12.0 + 12.0 + 14.0 + 100.0;
         let buttons = list.into_iter().map(|(l, c, d)| { let b = (l, c, y, h, d); y += h + 2.0; b }).collect::<Vec<_>>();
         let n = buttons.len();
-        self.response = Some(Response { map, x, at: now, buttons, hov: vec![(false, f64::MIN); n], flash: vec![f64::MIN; n], press: None,
+        self.scroll.pos = 0.0;
+        self.response = Some(Response { pick: None, map, x, at: now, buttons, hov: vec![(false, f64::MIN); n], flash: vec![f64::MIN; n], press: None,
             thumb: None, ta: (0.0, 0.0, now, 0.0), ts: (0.7, 0.7, now, 0.0, false) });
     }
 
@@ -233,8 +256,13 @@ impl Panel {
         // the content or the scrollbar thumb, the speed carried on after a release
         let (px, top) = (vw - self.x_at(now) + 1.0, 70.0);
         let area = [px, top, px + 120.0, top + self.list_h];
-        let in_pane = self.visible && !i.responding && m.0 >= area[0] && m.0 < area[2] && m.1 >= area[1] && m.1 < area[3];
-        self.scroll.max = (n as f32 * 20.0 + 40.0 - self.list_h).max(0.0);
+        // (with the import overlay's stack the dialog + stack column scrolls instead of the list)
+        let column = self.stack_top();
+        let in_pane = self.visible && (!i.responding || column.is_some()) && m.0 >= area[0] && m.0 < area[2] && m.1 >= area[1] && m.1 < area[3];
+        self.scroll.max = match column {
+            Some(t) => (t + STACK_STEP * self.stack.len() as f32 + 10.0 - top - self.list_h).max(0.0),
+            None => (n as f32 * 20.0 + 40.0 - self.list_h).max(0.0),
+        };
         let dt = if self.last_t.is_nan() { 0.0 } else { (now - self.last_t).clamp(0.0, 100.0) as f32 };
         self.last_t = now;
         if in_pane && i.wheel != 0.0 {
@@ -255,10 +283,19 @@ impl Panel {
             if on != row.hov.0 { row.hov = (on, now, row_bg(row, now)) }
             if on && i.pressed { self.events.push(Event::Abort(row.item.id)) }
         }
+        // a press on a stacked set asks to untick it (as a press on a download row asks to cancel it)
+        if let (Some(t), true) = (column, in_pane && i.pressed) {
+            let y = m.1 + self.scroll.pos - t;
+            let k = (y / STACK_STEP).floor();
+            if k >= 0.0 && y - k * STACK_STEP < 38.0 { if let Some(&(id, _)) = self.stack.get(k as usize) { self.events.push(Event::Abort(id)) } }
+        }
         // the dialog's buttons (hover "click-short" is the host's; click on release over the pressed one: "click-short-confirm" + white flash)
         if let Some(mut r) = self.response.take() {
             let left = vw - r.x;
-            let over = r.buttons.iter().position(|b| m.0 >= left && m.0 < left + 120.0 && m.1 >= b.2 && m.1 < b.2 + b.3);
+            // (scrolled with its stack; the buttons only take the mouse inside the list area then)
+            let sy = if column.is_some() { self.scroll.pos } else { 0.0 };
+            let inside = column.is_none() || in_pane;
+            let over = r.buttons.iter().position(|b| inside && m.0 >= left && m.0 < left + 120.0 && m.1 >= b.2 - sy && m.1 < b.2 - sy + b.3);
             for k in 0..r.buttons.len() { let on = over == Some(k); if on != r.hov[k].0 { r.hov[k] = (on, now); if on { self.sounds.push("click-short") } } }
             if i.pressed { r.press = over }
             let mut close = false;
@@ -270,7 +307,7 @@ impl Panel {
                         match r.buttons[k].4.clone() {
                             Do::GoTo => { self.events.push(Event::GoTo(r.map.set_id)); close = true }
                             Do::Download(nv) => { self.events.push(Event::Download(r.map.clone(), nv)); close = true }
-                            Do::Cancel => close = true,
+                            Do::Cancel => { if let Some(id) = r.pick { self.events.push(Event::Abort(id)) } close = true }
                             Do::Url(u) => self.events.push(Event::Url(u)),
                             Do::Import => { self.events.push(Event::Import(r.map.clone())); close = true }
                         }
@@ -312,12 +349,11 @@ impl Panel {
         let p = it.progress.unwrap_or(0.0) as f32;
         rect(cv, x, y, 120.0, 18.0, bg, a);
         // (an import overlay's row has no progress to show)
-        if !matches!(it.status, Status::Selected | Status::Importing) {
+        if it.status != Status::Importing {
             rect(cv, x + dx, y + 10.0, 110.0, 5.0, [0.0, 0.0, 0.0, 150.0], a);
             rect(cv, x + dx, y + 10.0, p * 110.0, 5.0, [0.0, 78.0, 192.0, 255.0], a);
         }
         let (s, tx) = match (it.status, it.progress) {
-            (Status::Selected, _) => ("selected".to_string(), dx),
             (Status::Importing, _) => ("importing...".to_string(), dx),
             (Status::Waiting, _) => ("waiting...".to_string(), dx),
             (_, None) => ("initialising".to_string(), dx),
@@ -353,14 +389,31 @@ impl Panel {
             self.text(cv, "osu!direct", 14.0, true, (vw - x, 50.0), [154, 205, 50], 1.0);
             self.text(cv, "panel", 12.0, true, (vw - (x - 40.0), 58.0), [255; 3], 1.0);
         }
+        // with the import overlay's stack, dialog and stack scroll as one column clipped to the list area
+        let (column, sy) = (self.stack_top(), self.column_scroll());
+        let px = (vw - x + 1.0).ceil();
+        if column.is_some() { cv.cmds.push(Cmd::Clip(Some([px * r, 70.0 * r, (px + 120.0) * r, (70.0 + self.list_h) * r]))) }
         if let Some((g, t0)) = self.gone_response.take().filter(|_| !self.blank) {
             let a = 1.0 - prog(now, t0, 100.0);
-            if a > 0.0 { self.draw_response(cv, &g, now, a); self.gone_response = Some((g, t0)) }
+            if a > 0.0 { self.draw_response(cv, &g, now, a, sy); self.gone_response = Some((g, t0)) }
         }
-        if let Some(rsp) = self.response.take() { self.draw_response(cv, &rsp, now, prog(now, rsp.at, 100.0)); self.response = Some(rsp) }
+        if let Some(rsp) = self.response.take() { self.draw_response(cv, &rsp, now, prog(now, rsp.at, 100.0), sy); self.response = Some(rsp) }
+        if let (Some(t), Some(rsp)) = (column, self.response.as_ref()) {
+            // each: the dialog's artist (12 bold Orchid) / title (12 bold) / "by" (12) lines, STACK_STEP apart, fading in with the dialog
+            let (left, a) = (vw - rsp.x, prog(now, rsp.at, 100.0));
+            for (k, (_, m)) in self.stack.clone().iter().enumerate() {
+                let y = t + STACK_STEP * k as f32 - sy;
+                if y > 70.0 + self.list_h || y + 38.0 < 70.0 { continue }
+                self.text(cv, &m.artist, 12.0, true, (left, y), [218, 112, 214], a);
+                self.text(cv, &m.title, 12.0, true, (left, y + 12.0), [255; 3], a);
+                self.text(cv, &format!("by {}", m.creator), 12.0, false, (left, y + 24.0), [255; 3], a);
+            }
+            let ta = self.thumb_alpha(now);
+            if let (Some((tx, ty, th)), true) = (list_thumb(&self.scroll, [px, 70.0, px + 120.0, 70.0 + self.list_h]), ta > 0.0) { cv.rect(tx * r, ty * r, (tx + 6.0) * r, (ty + th) * r, [255.0; 3], ta, false) }
+        }
+        if column.is_some() { cv.cmds.push(Cmd::Clip(None)) }
         // the list is hidden while the dialog is up
         if self.response.is_some() { return }
-        let px = (vw - x + 1.0).ceil();
         cv.cmds.push(Cmd::Clip(Some([px * r, 70.0 * r, (px + 120.0) * r, (70.0 + self.list_h) * r])));
         let rows: Vec<_> = self.rows.iter().map(|row| (row.item.clone(), row_y(row, now), row_bg(row, now))).collect();
         for (it, y, bg) in rows { self.draw_row(cv, &it, (px, 70.0 + y - self.scroll.pos), bg, 1.0, false) }
@@ -387,20 +440,22 @@ impl Response {
 }
 
 impl Panel {
-    fn draw_response(&mut self, cv: &mut Canvas, rsp: &Response, now: f64, a: f32) {
+    /// The dialog, `sy` scrolled up (the import overlay's stack).
+    fn draw_response(&mut self, cv: &mut Canvas, rsp: &Response, now: f64, a: f32, sy: f32) {
         let r = cv.h as f32 / 480.0;
         let left = cv.w as f32 / r - rsp.x;
         let m = &rsp.map;
-        self.text(cv, &m.artist.clone(), 12.0, true, (left, 74.0), [218, 112, 214], a);
-        self.text(cv, &m.title.clone(), 12.0, true, (left, 86.0), [255; 3], a);
-        self.text(cv, &format!("by {}", m.creator), 12.0, false, (left, 98.0), [255; 3], a);
+        self.text(cv, &m.artist.clone(), 12.0, true, (left, 74.0 - sy), [218, 112, 214], a);
+        self.text(cv, &m.title.clone(), 12.0, true, (left, 86.0 - sy), [255; 3], a);
+        self.text(cv, &format!("by {}", m.creator), 12.0, false, (left, 98.0 - sy), [255; 3], a);
         if let Some(img) = &rsp.thumb {
             let s = rsp.scale(now) * 0.625;
             let (tw, th) = (img.w as f32 * s, img.h as f32 * s);
-            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (left + 60.0) * r, cy: 160.0 * r, w: tw * r, h: th * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: rsp.alpha(now) * a, additive: false });
+            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (left + 60.0) * r, cy: (160.0 - sy) * r, w: tw * r, h: th * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: rsp.alpha(now) * a, additive: false });
         }
         let Some(caps) = self.caps.clone() else { return };
         for (k, (label, col, y, h, _)) in rsp.buttons.iter().enumerate() {
+            let y = &(*y - sy);
             draw_button_sized(cv, &caps, left, *y, 120.0, *h, button_tint(*col, rsp.hov[k], rsp.flash[k], now), a, r);
             let size = 14.0 * h / 18.0;
             let (hh, label) = (cv.h as f32, label.clone());
@@ -529,7 +584,7 @@ mod tests {
     #[test]
     fn the_list_scrolls_like_a_scrollable_area() {
         let mut p = Panel::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[]);
-        let items: Vec<Item> = (0..40).map(|k| Item { id: k, title: format!("set {k}"), status: Status::Selected, progress: None }).collect();
+        let items: Vec<Item> = (0..40).map(|k| Item { id: k, title: format!("set {k}"), status: Status::Importing, progress: None }).collect();
         let at = |m: (f32, f32), wheel: f32, pressed: bool, released: bool| In { items: &items, mouse: m, pressed, released, wheel, size: (640, 480), in_direct: true, responding: false, playing: false, quiet: false };
         // osu!direct: the list is H − 70 = 410 high; 40 rows = 840: 430 to scroll, a thumb at the right
         let mut t = 0.0;
@@ -549,5 +604,30 @@ mod tests {
         assert!((p.scroll.pos - 140.0).abs() < 1.0, "{}", p.scroll.pos);
         p.update(t + 48.0, &at((600.0, 250.0), 0.0, false, true));
         assert!(!p.held && p.drag.grab.is_none());
+    }
+
+    #[test]
+    fn import_stack_under_the_dialog_scrolls_and_unticks() {
+        let mut p = Panel::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[]);
+        let map = |k: u32| OnlineMap::parse(&format!("x|Artist {k}|Title {k}|mapper|1|0|d|{k}|1|0|0|0")).unwrap();
+        let at = |m: (f32, f32), wheel: f32, pressed: bool, released: bool| In { items: &[], mouse: m, pressed, released, wheel, size: (640, 480), in_direct: true, responding: true, playing: false, quiet: false };
+        let mut t = 0.0;
+        for _ in 0..30 { t += 16.0; p.update(t, &at((300.0, 200.0), 0.0, false, false)); }
+        p.respond_import(t, map(1), false, Some(101));
+        p.set_stack((2..=12).map(|k| (100 + k as u64, map(k))).collect());
+        // the stack starts 12 under the dialog's last button (Import / Cancel / View Listing, 20 + 2 each from 212): 212 + 66 − 2 + 12
+        assert_eq!(p.stack_top(), Some(288.0));
+        p.update(t + 16.0, &at((600.0, 200.0), 0.0, false, false));
+        // 11 entries 40 apart: the column is 288 + 440 + 10 − 70 high in a 410 list: 258 to scroll
+        assert_eq!(p.scroll.max, 258.0);
+        // a press on the second stacked entry asks to untick it
+        p.update(t + 32.0, &at((600.0, 288.0 + 40.0 + 10.0), 0.0, true, false));
+        assert_eq!(p.take_events(), [Event::Abort(103)]);
+        p.update(t + 48.0, &at((600.0, 338.0), 0.0, false, true));
+        // the dialog's Cancel (its second button, at 234) also asks to untick the dialog's set, and closes it
+        let (cx, cy) = (640.0 - p.x_at(t) + 60.0, 240.0);
+        p.update(t + 64.0, &at((cx, cy), 0.0, true, false));
+        p.update(t + 80.0, &at((cx, cy), 0.0, false, true));
+        assert_eq!(p.take_events(), [Event::Abort(101), Event::Closed]);
     }
 }
