@@ -360,7 +360,8 @@ impl Ctx<'_> {
     fn flash(&self, level: f64) { let (_, _, t) = self.fade.get(); self.fade.set((level, Fade::In, t)) }
     /// The Exit transition over the current screen: the overlay rises 0.6 per 60 fps frame, music volume
     /// (1 − v)³, window opacity min(1, 3 − 3v) (in `present`); the caller plays "seeya" and quits once `faded`.
-    fn start_exit(&self) { self.exiting.set(true); self.mark_exit(); self.fade_out(false) }
+    /// A screen-setup fade in progress is dropped: its fade back in would cancel the Exit.
+    fn start_exit(&self) { self.exiting.set(true); self.resizing.set(false); self.mark_exit(); self.fade_out(false) }
     /// The Exit sequence began (also the menu's own outro): `present` shows the OS pointer and drops raw input from here on.
     fn mark_exit(&self) { if self.exit_at.get().is_nan() { self.exit_at.set(self.t0.elapsed().as_secs_f64() * 1000.0) } }
     /// The exit prompt (cfg ConfirmExit, or downloads running); "exit" comes back through `dialog_pick`. The text is hard-coded English in stable.
@@ -1724,7 +1725,8 @@ impl Ctx<'_> {
             self.music_k.set((100.0 * (1.0 - v.clamp(0.0, 100.0) / 100.0).powi(3)).floor());
             win.set_opacity((3.0 - 3.0 * v / 100.0).min(1.0));
         }
-        if st == Fade::Done && changed { self.apply_setup(win, want) }
+        // (not while quitting: the window would change just before it closes)
+        if st == Fade::Done && changed && !self.exiting.get() { self.apply_setup(win, want) }
         if st == Fade::Done && self.resizing.replace(false) { (v, st) = (140.0, Fade::In) }
         self.fade.set((v, st, now));
         if v > 0.0 { cv.rect(0.0, 0.0, cv.w as f32, cv.h as f32, [0.0; 3], (v.min(100.0) / 100.0) as f32, false) }
@@ -2579,7 +2581,9 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         // does: then it closes at once (osmium's own). Stable (extras off) defers the Exit until the welcome sequence ends.
         // shortcut: stable waits until the intro's end + 170 ms, this waits for `welcome_done`
         let t = t0.elapsed().as_secs_f64() * 1000.0;
-        if m.exit_progress(t).is_none() && (m.welcome_done(t) || !osm_render::extras::enabled()) && win.take_close_request() { close_pending = true }
+        // (song select about to open, e.g. back from a play: the close is its own, the Exit runs over it as in stable. Taken here, the
+        // menu's Exit started, "seeya" played, and song select still opened the same frame)
+        if !open_select && m.exit_progress(t).is_none() && (m.welcome_done(t) || !osm_render::extras::enabled()) && win.take_close_request() { close_pending = true }
         if close_pending && m.welcome_done(t) { (close, close_pending) = (true, false) }
         if !win.is_open() { return None }
         let now = t0.elapsed().as_secs_f64() * 1000.0;
