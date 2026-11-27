@@ -248,10 +248,11 @@ impl Direct {
     pub fn import_list(&mut self, now: f64, source: Source, sets: Result<Vec<LocalSet>, String>) { if let Some(o) = self.import.as_mut() { o.set_list(now, source, sets) } }
     /// A set's import finished (`ok`: copied into Songs/).
     pub fn imported(&mut self, now: f64, source: Source, folder: &str, ok: bool) { let vw = self.vw; if let Some(o) = self.import.as_mut() { o.imported(now, source, folder, ok, vw) } }
-    /// The beatmap dialog's Import: that set of the install shown (unless it is in osmium or importing already).
+    /// The beatmap dialog's Import: every ticked set when the dialog's is ticked, else that set (unless it is in osmium or importing).
     pub fn import_pick(&mut self, now: f64, folder: &str) {
-        let Some(o) = self.import.as_mut() else { return };
-        if o.import_folder(now, folder) { let src = o.source(); self.events.push(Event::Import(src, vec![folder.into()])) }
+        let Some(mut o) = self.import.take() else { return };
+        o.import_from_dialog(self, now, folder);
+        self.import = Some(o);
     }
     /// The import overlay's rows for the osu!direct panel (none without it): the sets being imported.
     pub fn import_panel_rows(&self) -> Vec<crate::downloads::Item> { self.import.as_ref().filter(|o| !o.closing()).map_or(vec![], |o| o.panel_rows()) }
