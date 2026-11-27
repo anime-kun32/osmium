@@ -237,8 +237,12 @@ impl Overlay {
     /// opened by a plain click, with nothing ticked, is left alone).
     fn sync_dialog(&mut self, d: &mut Direct) {
         let top = self.items.iter().flatten().filter(|it| it.selected).max_by_key(|it| it.tick);
+        // (the panel already showing it, e.g. a plain click's dialog then its checkbox: kept as it is, its preview playing on)
+        // (one this opened as the ticked dialog counts as shown: the panel only reports it a frame later)
+        let shown = |it: &Item| self.responding.as_deref() == Some(it.set.folder.as_str()) && (self.dialog_ticked || d.responding == Some(it.set.map.set_id));
         match top {
-            Some(it) if self.responding.as_deref() != Some(it.set.folder.as_str()) || !self.dialog_ticked => {
+            Some(it) if shown(it) => self.dialog_ticked = true,
+            Some(it) => {
                 d.events.push(Event::RespondLocal(self.source, it.set.clone()));
                 (self.responding, self.dialog_ticked) = (Some(it.set.folder.clone()), true);
             }
@@ -875,5 +879,29 @@ mod tests {
         o.copy_progress(Source::Stable, "2 b", 0.5);
         o.imported(40.0, Source::Stable, "2 b", false, 640.0);
         assert_eq!(o.look(1, 50.0, 640.0).progress, None);
+    }
+
+    #[test]
+    fn ticking_the_set_whose_dialog_is_up_keeps_that_dialog() {
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true };
+        let mut d = Direct::new(&skin, &[], |k| k.to_string(), None, 0.0);
+        let mut o = Overlay::new(0.0, vec![Source::Stable]);
+        o.set_list(0.0, Source::Stable, Ok(vec![set("1 a", "Alpha", false), set("2 b", "Beta", false)]));
+        o.finish_search(0.0);
+        d.import = Some(Box::new(o));
+        let mut t = 1000.0;
+        // a plain click: its dialog (the panel shows set 5, as every test set's id)
+        click(&mut d, &mut t, (100.0, 95.0));
+        assert!(matches!(&d.take_events()[..], [Event::RespondLocal(..)]));
+        d.set_responding(Some(5));
+        // its checkbox: no new dialog (the preview plays on), but it is the ticked dialog now
+        click(&mut d, &mut t, (20.0, 95.0));
+        assert!(d.take_events().is_empty() && d.import.as_ref().unwrap().dialog_ticked);
+        // closed meanwhile (Cancel) then ticked again: opened again
+        click(&mut d, &mut t, (20.0, 95.0));
+        d.take_events();
+        d.set_responding(None);
+        click(&mut d, &mut t, (20.0, 95.0));
+        assert!(matches!(&d.take_events()[..], [Event::RespondLocal(..)]));
     }
 }
