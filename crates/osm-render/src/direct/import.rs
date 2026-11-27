@@ -7,9 +7,10 @@
 //! already imported maps" at (320, 54), rows in the same scroll area. Opening, the top bar slides down from above (400 ms, ease out).
 //!
 //! Rows are osu!direct's (`Direct::draw_row`) 20 further right, with a pCheckbox (0.88) centred at (20, row + 14) for sets osmium doesn't
-//! have; ticking one picks the set. With nothing picked a row works as on osu!direct: a click opens the beatmap dialog (preview), a click
-//! on the row whose dialog is up imports it (the row flashes green like a download start and says " [Importing]"); with anything
-//! picked, a click on a row ticks it. Animations are osu!direct's: rows appear with a 300 ms fade in; a filter change (typing, after
+//! have; ticking one picks the set (the row turns pink) and shows it in the osu!direct panel's beatmap dialog with its preview; unticking
+//! the one the dialog shows closes the dialog. With nothing picked a row works as on osu!direct: a click opens the beatmap dialog
+//! (preview), a click on the row whose dialog is up imports it (the row flashes green like a download start and says " [Importing]");
+//! with anything picked, a click on a row ticks / unticks it like its checkbox. Animations are osu!direct's: rows appear with a 300 ms fade in; a filter change (typing, after
 //! 600 ms or at Enter; the checkbox; a tab change) dims the old rows out over 1000 ms (their thumbnails go at once); an imported row
 //! (and every row when the overlay closes) fades out over 300 ms moving 50 right; the rows under a removed one move up over the row
 //! width in ms (ease out). Opening sends osu!direct's own rows away the same way; closing fades them back in.
@@ -143,7 +144,9 @@ impl Overlay {
         let it = &self.items.as_ref().unwrap()[ix];
         let n = it.set.map.diffs.len();
         let pickable = !it.set.exists && it.importing.is_none();
-        Look { map: it.set.map.clone(), thumb: it.thumb.clone(), born: it.born, bg: bg_colour(it.set.exists, hover_alpha(it.hov, now), it.importing, now, Direct::row_w(vw) - 20.0),
+        // a ticked row is pink (osu!direct's white at the hover alpha + 100)
+        let bg = if it.selected { (PINK, (hover_alpha(it.hov, now) + 100.0) / 255.0) } else { bg_colour(it.set.exists, hover_alpha(it.hov, now), it.importing, now, Direct::row_w(vw) - 20.0) };
+        Look { map: it.set.map.clone(), thumb: it.thumb.clone(), born: it.born, bg,
             sub: format!("{n} {}", if n == 1 { "difficulty" } else { "difficulties" }),
             suffix: if it.importing.is_some() { " [Importing]" } else if it.set.exists { " [Imported]" } else { "" }, check: pickable.then_some((it.selected, it.check_at)) }
     }
@@ -262,8 +265,20 @@ impl Overlay {
                     let it = &mut items[self.shown[k]];
                     let pickable = !it.set.exists && it.importing.is_none();
                     if boxed || picking {
-                        // the checkbox, or a row while anything is ticked: tick / untick it
-                        if pickable { (it.selected, it.check_at) = (!it.selected, now); sounds.push(if it.selected { "check-on" } else { "check-off" }) }
+                        // the checkbox, or a row while anything is ticked: tick it (the osu!direct panel shows it, with its preview) / untick it
+                        // (the panel's dialog closes when it shows this one)
+                        if pickable {
+                            (it.selected, it.check_at) = (!it.selected, now);
+                            sounds.push(if it.selected { "check-on" } else { "check-off" });
+                            let folder = it.set.folder.clone();
+                            if it.selected {
+                                d.events.push(Event::RespondLocal(self.source, it.set.clone()));
+                                self.responding = Some(folder);
+                            } else if self.responding.as_deref() == Some(folder.as_str()) {
+                                d.events.push(Event::ImportClosed);
+                                self.responding = None;
+                            }
+                        }
                     } else {
                         // as an osu!direct row: its dialog, or (it is up) import it
                         sounds.push("click-short-confirm");
@@ -419,12 +434,14 @@ mod tests {
         click(&mut d, &mut t, (100.0, 95.0));
         assert_eq!(d.take_events(), [Event::Import(Source::Stable, vec!["1 a".into()])]);
         assert!(d.import.as_ref().unwrap().items.as_ref().unwrap()[0].importing.is_some());
-        // the checkbox ticks; then a row click ticks too (no dialog)
+        // the checkbox ticks (pink, shown in the panel); then a row click unticks it too, closing the panel's dialog of it
         click(&mut d, &mut t, (20.0, 125.0));
-        assert!(d.import.as_ref().unwrap().items.as_ref().unwrap()[1].selected);
-        d.take_events();
+        let o = d.import.as_ref().unwrap();
+        assert!(o.items.as_ref().unwrap()[1].selected && o.look(1, t, 640.0).bg.0 == PINK);
+        assert!(matches!(&d.take_events()[..], [Event::RespondLocal(Source::Stable, s)] if s.folder == "2 b"));
         click(&mut d, &mut t, (100.0, 125.0));
-        assert!(!d.import.as_ref().unwrap().items.as_ref().unwrap()[1].selected && d.take_events().is_empty());
+        assert!(!d.import.as_ref().unwrap().items.as_ref().unwrap()[1].selected);
+        assert_eq!(d.take_events(), [Event::ImportClosed]);
         // typing filters 600 ms later (Enter: at once); the old rows dim out, the new ones fade in
         t += 16.0;
         d.update(t, &frame(t, (0.0, 0.0), 0, &[Edit::typed("bet")], false, false), (640, 480));
