@@ -55,13 +55,15 @@ pub enum Event {
     Abort(u64),
     /// the dialog's buttons
     GoTo(u32), Download(OnlineMap, bool), Url(String),
+    /// the Import button of an osu!(stable) set (`respond_import`; `server_file` is its folder)
+    Import(OnlineMap),
     /// the dialog closed: stop its preview
     Closed,
 }
 
 /// A dialog button: label, colour, y, height, what it does
 #[derive(Clone)]
-enum Do { GoTo, Download(bool), Cancel, Url(String) }
+enum Do { GoTo, Download(bool), Cancel, Url(String), Import }
 
 /// The beatmap dialog: its map, x and buttons (+ hover / flash / pressed), thumbnail (image, alpha (from, to, start, ms), scale
 /// (from, to, start, ms, elastic)), shown at
@@ -111,6 +113,23 @@ impl Panel {
             else { ("View Thread", format!("{}/community/forums/topics/{}", crate::bancho::web("osu"), map.thread_id)) };
         list.push((thread.0.into(), [154, 205, 50], Do::Url(thread.1)));
         list.push(("View Listing".into(), [255, 69, 0], Do::Url(format!("{}/beatmapsets/{}", crate::bancho::web("osu"), map.set_id))));
+        self.open_response(now, x, map, list, h);
+    }
+
+    /// The same dialog for a set of the user's osu!(stable) install (the import overlay's rows, osmium's own): Import (Bisque, unless
+    /// osmium has it), Cancel, View Listing (submitted sets), 20 high.
+    pub fn respond_import(&mut self, now: f64, map: OnlineMap, exists: bool) {
+        self.hide_response(now, false);
+        self.flash_at = now;
+        let x = self.x_at(now);
+        let mut list: Vec<(String, [u8; 3], Do)> = vec![];
+        if !exists { list.push(("Import".into(), [255, 228, 196], Do::Import)) }
+        list.push(("Cancel".into(), [128, 128, 128], Do::Cancel));
+        if map.set_id > 0 { list.push(("View Listing".into(), [255, 69, 0], Do::Url(format!("{}/beatmapsets/{}", crate::bancho::web("osu"), map.set_id)))) }
+        self.open_response(now, x, map, list, 20.0);
+    }
+
+    fn open_response(&mut self, now: f64, x: f32, map: OnlineMap, list: Vec<(String, [u8; 3], Do)>, h: f32) {
         let mut y = 50.0 + 24.0 + 12.0 + 12.0 + 14.0 + 100.0;
         let buttons = list.into_iter().map(|(l, c, d)| { let b = (l, c, y, h, d); y += h + 2.0; b }).collect::<Vec<_>>();
         let n = buttons.len();
@@ -231,6 +250,7 @@ impl Panel {
                             Do::Download(nv) => { self.events.push(Event::Download(r.map.clone(), nv)); close = true }
                             Do::Cancel => close = true,
                             Do::Url(u) => self.events.push(Event::Url(u)),
+                            Do::Import => { self.events.push(Event::Import(r.map.clone())); close = true }
                         }
                     }
                 }

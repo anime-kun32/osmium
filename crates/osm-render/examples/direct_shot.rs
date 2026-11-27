@@ -1,5 +1,5 @@
 // dev aid: render the osu!direct screen headless after `ms` of frames, with `typed` typed at 100 ms and the status list opened at 300 ms
-// when `open` is 1; typed "@stable": the import overlay on ./osu!(stable) with rows 1 and 3 picked. usage: direct_shot <w> <h> <ms> <typed> <open> <out.ppm>
+// when `open` is 1; typed "@icon": the import icon alone, "@stable": the import overlay on ./osu!(stable) with rows 1 and 3 picked. usage: direct_shot <w> <h> <ms> <typed> <open> <out.ppm>
 use osm_assets::{Resources, SkinLookup};
 use osm_render::direct::{Direct, In};
 fn main() {
@@ -16,7 +16,7 @@ fn main() {
     let r = h as f32 / 480.0;
     let mut t = 0.0;
     let stable = a[3] == "@stable";
-    d.set_stable_import(stable);
+    d.set_stable_import(stable || a[3] == "@icon");
     while t < end {
         let typed = if (100.0..116.6).contains(&t) && !a[3].starts_with('@') { a[3].as_str() } else { "" };
         let buttons = if open && (300.0..316.6).contains(&t) { 1 } else { 0 };

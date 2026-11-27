@@ -170,7 +170,9 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     downloads: RefCell<downloads::Downloads>, dl_panel: RefCell<osm_render::downloads::Panel>, dl_abort: std::cell::Cell<Option<u64>>, in_direct: std::cell::Cell<bool>,
     /// osu!direct row downloads: their sets (for the start / finish messages), started / finished ones for the open screen, the map a
     /// re-download prompt is about, "Go to map" picked, the dialog's preview (set, engine, length)
-    row_dls: RefCell<std::collections::HashSet<u32>>, dl_events: RefCell<Vec<(u32, Option<bool>)>>, redownload: RefCell<Option<(osm_render::direct::OnlineMap, bool)>>,
+    row_dls: RefCell<std::collections::HashSet<u32>>, dl_events: RefCell<Vec<(u32, Option<bool>)>>,
+    /// imports from osu!(stable): the copy threads' messages, finished folders for the open osu!direct, the beatmap dialog's Import picks
+    stable_chan: (mpsc::Sender<StableMsg>, mpsc::Receiver<StableMsg>), stable_events: RefCell<Vec<(String, bool)>>, stable_picks: RefCell<Vec<String>>, redownload: RefCell<Option<(osm_render::direct::OnlineMap, bool)>>,
     goto_set: std::cell::Cell<Option<u32>>, preview_audio: RefCell<Option<(u32, osm_audio::Engine, f64)>>,
     /// the screen's music is paused for that preview (`preview_hold`)
     preview_held: std::cell::Cell<bool>,
@@ -665,6 +667,7 @@ impl Ctx<'_> {
                 Event::GoTo(set) => self.goto_set.set(Some(set)),
                 Event::Download(m, nv) => self.start_row_download(win, m, nv, false),
                 Event::Url(u) => open_url(&u),
+                Event::Import(m) => self.stable_picks.borrow_mut().push(m.server_file),
                 Event::Closed => if let Some((_, mut e, _)) = self.preview_audio.borrow_mut().take() { e.stop() },
             }
         }
@@ -827,6 +830,23 @@ impl Ctx<'_> {
                 Some(downloads::Done::Failed) => n.show_default("osu!direct download failed. Please check your connection and try again!", now, h),
                 Some(downloads::Done::NotWriteable) => n.show_default("osu!Direct download failed because the file already exists in your songs folder and is not writeable.", now, h),
                 None => {}
+            }
+        }
+        // imports from osu!(stable): each folder to the open osu!direct; a finished batch: "Imported X maps from osu!" with osu!direct's
+        // download sound (failures: a notification of their own)
+        for m in self.stable_chan.1.try_iter() {
+            match m {
+                StableMsg::One(folder, ok) => if self.in_direct.get() { self.stable_events.borrow_mut().push((folder, ok)) },
+                StableMsg::Batch(ok, failed) => {
+                    let mut n = self.notes.borrow_mut();
+                    if ok > 0 {
+                        n.show(&format!("Imported {ok} {} from osu!", if ok == 1 { "map" } else { "maps" }), [255; 3], 3000.0, None, now, h);
+                        if !(self.playing.get() && !self.opts.borrow().cfg.bool("PopupDuringGameplay", true)) {
+                            if let Some(s) = self.bank.named("match-confirm") { self.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                        }
+                    }
+                    if failed > 0 { n.show_default(&format!("Couldn't import {failed} {} from osu!", if failed == 1 { "map" } else { "maps" }), now, h) }
+                }
             }
         }
     }
@@ -1978,7 +1998,7 @@ fn game_main() {
         full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), discord: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
         chat: RefCell::new(chat), chat_play: Default::default(), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), watch_online: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, builtin)), dl_abort: Default::default(), in_direct: Default::default(),
-        row_dls: Default::default(), dl_events: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(), preview_held: Default::default(),
+        row_dls: Default::default(), dl_events: Default::default(), stable_chan: mpsc::channel(), stable_events: Default::default(), stable_picks: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(), preview_held: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     // the cfg's screen setup, at once (no transition at start-up)
@@ -2833,6 +2853,9 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     }
 }
 
+/// A message from an osu!(stable) import thread: a folder done (ok), then the batch's (imported, failed) counts.
+enum StableMsg { One(String, bool), Batch(usize, usize) }
+
 /// osu!direct (stable's OnlineSelection mode) over the menu background; returns when Back / Esc / a window close faded it out.
 fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_audio::Engine, bank: &osm_audio::Bank, bg: (Arc<osm_assets::Image>, f32)) {
     use osm_render::direct::{Action, Direct, Event, In};
@@ -2846,9 +2869,10 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
     let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let stable = osm_assets::local::find_install().ok().filter(|p| canon(p) != canon(ctx.inst));
     d.set_stable_import(stable.is_some());
+    ctx.stable_events.borrow_mut().clear();
     // answers from the request threads: the search body, a row thumbnail, the stable install's sets, a finished stable import
-    enum Got { Search(Option<String>), Thumb(u32, Option<osm_assets::Image>), BigThumb(u32, Option<osm_assets::Image>), Preview(u32, Option<PathBuf>),
-        Stable(Vec<osm_render::direct::StableSet>), Imported(String, bool) }
+    enum Got { Search(Option<String>), Thumb(u32, Option<osm_assets::Image>), BigThumb(u32, Option<osm_assets::Image>), Preview(u32, Option<PathBuf>, i32),
+        Stable(Vec<osm_render::direct::StableSet>) }
     let (tx, rx) = mpsc::channel::<Got>();
     ctx.fade_in();
     ctx.in_direct.set(true);
@@ -2879,22 +2903,26 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
                 Got::Thumb(s, img) => d.thumb(now, s, img),
                 Got::BigThumb(s, img) => { let pv = ctx.preview_audio.borrow().as_ref().is_some_and(|p| p.0 == s); ctx.dl_panel.borrow_mut().response_thumb(cnow, s, img, pv) }
                 // the preview plays while its dialog is still up
-                Got::Preview(s, Some(path)) => if ctx.dl_panel.borrow().responding() == Some(s) {
+                // (a stable set's own audio starts at its preview point, none: 40 % in, as song select's preview)
+                Got::Preview(s, Some(path), at) => if ctx.dl_panel.borrow().responding() == Some(s) {
                     if let Some(m) = osm_audio::Music::open(&path) {
                         let len = m.len_ms();
-                        if let Some((_, mut e, _)) = ctx.preview_audio.borrow_mut().replace((s, osm_audio::Engine::start(Some(m), 0.0), len)) { e.stop() }
+                        let start = if at >= 0 { at as f64 } else { len * 0.4 };
+                        if let Some((_, mut e, _)) = ctx.preview_audio.borrow_mut().replace((s, osm_audio::Engine::start(Some(m), start), len)) { e.stop() }
                         ctx.dl_panel.borrow_mut().preview_started(cnow, s);
                     }
                 },
-                Got::Preview(_, None) => {}
+                Got::Preview(_, None, _) => {}
                 Got::Stable(sets) => d.stable_sets(now, sets),
-                Got::Imported(folder, ok) => d.stable_imported(&folder, ok),
             }
         }
         {
             let dl = ctx.downloads.borrow();
             d.set_downloads(now, |set| dl.progress(set));
         }
+        for (folder, ok) in ctx.stable_events.borrow_mut().drain(..) { d.stable_imported(now, &folder, ok) }
+        for folder in ctx.stable_picks.borrow_mut().drain(..) { d.import_stable_folder(now, &folder) }
+        if let Some(t) = d.tooltip() { ctx.tip.borrow_mut().set(Some(t), cnow) }
         for (set, ev) in ctx.dl_events.borrow_mut().drain(..) { match ev { None => d.download_started(now, set), Some(ok) => d.download_done(now, set, ok) } }
         d.set_responding(ctx.dl_panel.borrow().responding());
         // "Go to map": song select with that map
@@ -2946,7 +2974,7 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
                     std::thread::spawn(move || { let _ = tx2.send(Got::BigThumb(set, http_get(&format!("{}/thumb/{set}l.jpg", osm_render::bancho::web("b"))).and_then(|b| osm_assets::decode_jpeg(&b)))); });
                     std::thread::spawn(move || {
                         let path = http_get(&format!("{}/preview/{set}.mp3", osm_render::bancho::web("b"))).and_then(|b| { let p = osm_assets::temp_dir().join(format!("osmium-preview-{set}.mp3")); std::fs::write(&p, b).ok().map(|_| p) });
-                        let _ = tx.send(Got::Preview(set, path));
+                        let _ = tx.send(Got::Preview(set, path, 0));
                     });
                 }
                 Event::Download(m) => ctx.start_row_download(win, m, false, false),
@@ -2956,13 +2984,34 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
                 },
                 // copied one by one into Songs/ (the watcher then flags them for the next import), going on after osu!direct closes
                 Event::ImportStable(folders) => if let Some(src) = stable.clone() {
-                    let inst = ctx.inst.to_path_buf();
-                    std::thread::spawn(move || for f in folders {
-                        let r = osm_render::direct::copy_stable_set(&src.join("Songs").join(&f), &inst);
-                        if let Err(e) = &r { eprintln!("importing {f} from osu!(stable): {e}") }
-                        let _ = tx.send(Got::Imported(f, r.is_ok()));
+                    let (inst, tx) = (ctx.inst.to_path_buf(), ctx.stable_chan.0.clone());
+                    std::thread::spawn(move || {
+                        let (mut ok, mut failed) = (0, 0);
+                        for f in folders {
+                            let r = osm_render::direct::copy_stable_set(&src.join("Songs").join(&f), &inst);
+                            if let Err(e) = &r { eprintln!("importing {f} from osu!(stable): {e}") }
+                            if r.is_ok() { ok += 1 } else { failed += 1 }
+                            let _ = tx.send(StableMsg::One(f, r.is_ok()));
+                        }
+                        let _ = tx.send(StableMsg::Batch(ok, failed));
                     });
                 },
+                // a stable set's row: the beatmap dialog, its large thumbnail (stable's cache, else the web), its own audio from the preview point
+                Event::RespondStable(set) => {
+                    let Some(src) = stable.clone() else { continue };
+                    let id = set.map.set_id;
+                    if let Some((_, mut e, _)) = ctx.preview_audio.borrow_mut().take() { e.stop() }
+                    ctx.dl_panel.borrow_mut().respond_import(cnow, set.map.clone(), set.exists);
+                    let bt = src.join("Data").join("bt").join(format!("{id}l.jpg"));
+                    let tx2 = tx.clone();
+                    std::thread::spawn(move || {
+                        let b = std::fs::read(&bt).ok().or_else(|| (id > 0).then(|| http_get(&format!("{}/thumb/{id}l.jpg", osm_render::bancho::web("b")))).flatten());
+                        let _ = tx2.send(Got::BigThumb(id, b.and_then(|b| osm_assets::decode_jpeg(&b))));
+                    });
+                    let dir = src.join("Songs").join(&set.folder);
+                    let _ = tx.send(Got::Preview(id, osm_assets::find_ci_name(&dir, &set.audio), set.preview));
+                }
+                Event::StableClosed => ctx.dl_panel.borrow_mut().hide_response(cnow, true),
             }
         }
         if act == Action::Back && !leaving { leaving = true; ctx.fade_out(false) }

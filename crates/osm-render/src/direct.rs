@@ -102,6 +102,10 @@ pub enum Event {
     StableScan,
     /// import these folders of stable's Songs/ (`copy_stable_set`), answer each with `stable_imported`
     ImportStable(Vec<String>),
+    /// a stable set's row was clicked: show it in the beatmap dialog (`Panel::respond_import`) with its preview
+    RespondStable(StableSet),
+    /// the import overlay closed: close the beatmap dialog it opened
+    StableClosed,
 }
 
 /// Whether a search answer is a result list ("count\nrows", count ≥ 0).
@@ -239,7 +243,13 @@ impl Direct {
     /// The stable install's sets (the overlay's list).
     pub fn stable_sets(&mut self, now: f64, sets: Vec<StableSet>) { if let Some(o) = self.import.as_mut() { o.set_list(now, sets) } }
     /// A folder's import finished (`ok`: copied into Songs/).
-    pub fn stable_imported(&mut self, folder: &str, ok: bool) { if let Some(o) = self.import.as_mut() { o.imported(folder, ok) } }
+    pub fn stable_imported(&mut self, now: f64, folder: &str, ok: bool) { let vw = self.vw; if let Some(o) = self.import.as_mut() { o.imported(now, folder, ok, vw) } }
+    /// The beatmap dialog's Import: that folder (unless it is in osmium or importing already).
+    pub fn import_stable_folder(&mut self, now: f64, folder: &str) {
+        if self.import.as_mut().is_some_and(|o| o.import_folder(now, folder)) { self.events.push(Event::ImportStable(vec![folder.into()])) }
+    }
+    /// The hovered icon's tooltip.
+    pub fn tooltip(&self) -> Option<&'static str> { (self.stable && self.import.is_none() && self.icon_hov.0).then_some("Import from osu!") }
 
     /// A search: "Searching..." (a new one: page 0, the spinner fades in, the rows dim); none while one runs.
     fn search(&mut self, now: f64, new: bool) {
@@ -688,11 +698,13 @@ impl Direct {
                 self.text(&mut cv, "\u{f054}", 10.0, Face::Awesome, (x0 + 6.0, ry + 9.0), (0.5, 0.5), [0; 3], fa, false);
             }
         }
-        // the import icon (FontAwesome sign_in 20), YellowGreen while hovered
+        // the import icon (FontAwesome sign_in 20, turned 90° clockwise: the arrow points down into the tray), YellowGreen while hovered
         if self.stable {
             let [x0, y0, x1, y1] = self.icon_rect();
             let c = if self.icon_hov.0 { [154, 205, 50] } else { WHITE };
+            let at = cv.cmds.len();
             self.text(&mut cv, "\u{f090}", 20.0, Face::Awesome, ((x0 + x1) / 2.0, (y0 + y1) / 2.0), (0.5, 0.5), c, 1.0, false);
+            if let Some(Cmd::Sprite { ang, .. }) = cv.cmds.get_mut(at) { *ang = std::f32::consts::FRAC_PI_2 }
         }
         // the import overlay: the screen's controls fade out under it (the background stays)
         if let Some(mut o) = self.import.take() { crate::draw::fade_from(&mut cv, controls, 1.0 - o.alpha(now)); o.draw(self, &mut cv, now); self.import = Some(o) }

@@ -8,9 +8,10 @@
 use super::*;
 use std::{fs, io, path::{Path, PathBuf}};
 
-/// One beatmap set of the stable install: its folder under stable's Songs/, the row it shows as, whether osmium has it already.
+/// One beatmap set of the stable install: its folder under stable's Songs/, the row it shows as (`server_file` = the folder), whether
+/// osmium has it already, its first difficulty's audio file and preview point (ms, −1: none).
 #[derive(Clone, Debug, PartialEq)]
-pub struct StableSet { pub folder: String, pub map: OnlineMap, pub exists: bool }
+pub struct StableSet { pub folder: String, pub map: OnlineMap, pub exists: bool, pub audio: String, pub preview: i32 }
 
 /// The sets in `install`'s Songs/ (osu!.db's entries, then folders it doesn't know read from their .osu files), by folder name.
 /// `exists`: a folder of that name is in `songs` (osmium's Songs/) or the set id is in `have`.
@@ -18,11 +19,12 @@ pub struct StableSet { pub folder: String, pub map: OnlineMap, pub exists: bool 
 pub fn scan_stable(install: &Path, songs: &Path, have: &std::collections::HashSet<u32>) -> Vec<StableSet> {
     let src = install.join("Songs");
     let mut sets: std::collections::BTreeMap<String, StableSet> = Default::default();
-    let add = |sets: &mut std::collections::BTreeMap<String, StableSet>, folder: &str, artist: &str, title: &str, creator: &str, status: u8, set_id: i32, diff: String| {
+    #[allow(clippy::too_many_arguments)]
+    let add = |sets: &mut std::collections::BTreeMap<String, StableSet>, folder: &str, artist: &str, title: &str, creator: &str, status: u8, set_id: i32, diff: String, audio: &str, preview: i32| {
         let s = sets.entry(folder.to_lowercase()).or_insert_with(|| {
-            let map = OnlineMap { server_file: String::new(), artist: artist.into(), title: title.into(), creator: creator.into(), status, rating: 0.0, updated: String::new(),
+            let map = OnlineMap { server_file: folder.into(), artist: artist.into(), title: title.into(), creator: creator.into(), status, rating: 0.0, updated: String::new(),
                 set_id: set_id.max(0) as u32, thread_id: 0, post_id: 0, has_video: false, has_storyboard: false, size: 0, size_no_video: 0, diffs: vec![] };
-            StableSet { folder: folder.into(), map, exists: false }
+            StableSet { folder: folder.into(), map, exists: false, audio: audio.into(), preview }
         });
         s.map.diffs.push(diff);
     };
@@ -31,7 +33,7 @@ pub fn scan_stable(install: &Path, songs: &Path, have: &std::collections::HashSe
     for e in db.iter().flat_map(|d| &d.beatmaps) {
         if e.folder.is_empty() || missing.contains(&e.folder) { continue }
         if !src.join(&e.folder).join(&e.osu_file).is_file() { if !src.join(&e.folder).is_dir() { missing.insert(e.folder.clone()); } continue }
-        add(&mut sets, &e.folder, &e.artist, &e.title, &e.creator, e.ranked_status, e.set_id, format!("{}@{}", e.version, e.mode));
+        add(&mut sets, &e.folder, &e.artist, &e.title, &e.creator, e.ranked_status, e.set_id, format!("{}@{}", e.version, e.mode), &e.audio_file, e.preview_time);
     }
     let known: std::collections::HashSet<String> = sets.keys().cloned().collect();
     let mut dirs: Vec<PathBuf> = fs::read_dir(&src).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
@@ -46,7 +48,8 @@ pub fn scan_stable(install: &Path, songs: &Path, have: &std::collections::HashSe
             let bm = osm_beatmap::parse(&osm_beatmap::decode(&bytes));
             let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.trim()).to_string();
             let mode = bm.general.get("Mode").and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0);
-            add(&mut sets, &folder, &m("Artist"), &m("Title"), &m("Creator"), 0, m("BeatmapSetID").parse().unwrap_or(-1), format!("{}@{mode}", m("Version")));
+            let g = |k: &str| bm.general.get(k).map_or("", |s| s.trim()).to_string();
+            add(&mut sets, &folder, &m("Artist"), &m("Title"), &m("Creator"), 0, m("BeatmapSetID").parse().unwrap_or(-1), format!("{}@{mode}", m("Version")), &g("AudioFilename"), g("PreviewTime").parse().unwrap_or(-1));
         }
     }
     let mut v: Vec<StableSet> = sets.into_values().collect();
@@ -81,8 +84,11 @@ fn copy_dir(src: &Path, dst: &Path) -> io::Result<()> {
 const LABELS: [(&str, [u8; 3]); 3] = [("Select all", [154, 205, 50]), ("Select none", [128, 128, 128]), ("Import", [255, 165, 0])];
 const CHECK_LABEL: &str = "Show already imported maps";
 
-/// A listed set: picked, being imported (since), hover (as osu!direct's rows), thumbnail, lower-cased search text.
-struct Item { set: StableSet, selected: bool, importing: Option<f64>, hov: (bool, f64, f32), thumb: Option<(Arc<Image>, f64)>, thumb_asked: bool, key: String }
+/// A listed set: picked, being imported (since), hover (as osu!direct's rows), thumbnail, lower-cased search text, slot y (from, to,
+/// start, duration; ease out, as osu!direct's rows)
+struct Item { set: StableSet, selected: bool, importing: Option<f64>, hov: (bool, f64, f32), thumb: Option<(Arc<Image>, f64)>, thumb_asked: bool, key: String, y: (f32, f32, f64, f64) }
+
+fn item_y(it: &Item, now: f64) -> f32 { let (a, b, t0, d) = it.y; a + (b - a) * ease_out(if d <= 0.0 { 1.0 } else { prog(now, t0, d) }) }
 
 pub(super) struct Overlay {
     opened: f64, closing: Option<f64>,
@@ -90,6 +96,8 @@ pub(super) struct Overlay {
     items: Option<Vec<Item>>, loaded_at: f64,
     /// the items shown (filter: the search words, imported maps only with the checkbox on)
     shown: Vec<usize>,
+    /// imported rows sliding out: item, y, since (300 ms fade + 50 right, as a finished osu!direct download's)
+    gone: Vec<(usize, f32, f64)>,
     query: String, edit: TextEdit,
     scroll: Scroll, drag: Drag, thumb_a: Fade, thumb_shown: bool, thumb_hov: bool,
     show_have: bool, check_at: f64,
@@ -100,7 +108,7 @@ pub(super) struct Overlay {
 
 impl Overlay {
     pub(super) fn new(now: f64) -> Self {
-        Self { opened: now, closing: None, items: None, loaded_at: now, shown: vec![], query: String::new(), edit: TextEdit::default(),
+        Self { opened: now, closing: None, items: None, loaded_at: now, shown: vec![], gone: vec![], query: String::new(), edit: TextEdit::default(),
             scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, drag: Drag::default(), thumb_a: Fade { from: 0.0, to: 0.0, t0: now, dur: 50.0 },
             thumb_shown: false, thumb_hov: false, show_have: false, check_at: f64::MIN, btn_hov: [(false, f64::MIN); 3], flash: [f64::MIN; 3], press: None,
             release_on: None, queued: 0, done: 0, failed: 0 }
@@ -110,32 +118,59 @@ impl Overlay {
         self.items = Some(sets.into_iter().map(|set| {
             let m = &set.map;
             let key = format!("{} {} {} {}", m.artist, m.title, m.creator, set.folder).to_lowercase();
-            Item { set, selected: false, importing: None, hov: (false, f64::MIN, 25.0), thumb: None, thumb_asked: false, key }
+            Item { set, selected: false, importing: None, hov: (false, f64::MIN, 25.0), thumb: None, thumb_asked: false, key, y: (f32::NAN, f32::NAN, now, 0.0) }
         }).collect());
         self.loaded_at = now;
-        self.refilter();
+        self.refilter(now);
     }
 
-    pub(super) fn imported(&mut self, folder: &str, ok: bool) {
-        let Some(it) = self.items.iter_mut().flatten().find(|i| i.set.folder == folder) else { return };
-        it.importing = None;
-        // it stays listed (blue) until the filter changes
-        if ok { it.set.exists = true; self.done += 1 } else { self.failed += 1 }
+    /// A folder finished importing: on success its row slides out and the rows under it move up (over the row width in ms).
+    pub(super) fn imported(&mut self, now: f64, folder: &str, ok: bool, vw: f32) {
+        let Some(ix) = self.items.iter().flatten().position(|i| i.set.folder == folder) else { return };
+        let items = self.items.as_mut().unwrap();
+        items[ix].importing = None;
+        if !ok { self.failed += 1; return }
+        (items[ix].set.exists, self.done) = (true, self.done + 1);
+        if let Some(k) = self.shown.iter().position(|&i| i == ix) {
+            self.shown.remove(k);
+            self.gone.push((ix, item_y(&items[ix], now), now));
+            self.slots(now, Some(Direct::row_w(vw) as f64));
+            self.scroll.max = (self.shown.len() as f32 * 30.0 + 30.0 - 350.0).max(0.0);
+        }
+    }
+
+    /// Picked from the beatmap dialog: import that folder now.
+    pub(super) fn import_folder(&mut self, now: f64, folder: &str) -> bool {
+        let Some(it) = self.items.iter_mut().flatten().find(|i| i.set.folder == folder && !i.set.exists && i.importing.is_none()) else { return false };
+        (it.selected, it.importing) = (false, Some(now));
+        self.queued += 1;
+        true
+    }
+
+    /// The shown rows to their slots: at once, or moving over `dur` ms.
+    fn slots(&mut self, now: f64, dur: Option<f64>) {
+        let Some(items) = self.items.as_mut() else { return };
+        for (k, &ix) in self.shown.iter().enumerate() {
+            let (it, slot) = (&mut items[ix], k as f32 * 30.0);
+            match dur { Some(d) if !it.y.1.is_nan() => if it.y.1 != slot { it.y = (item_y(it, now), slot, now, d) }, _ => it.y = (slot, slot, now, 0.0) }
+        }
     }
 
     pub(super) fn thumb(&mut self, now: f64, set: u32, img: Arc<Image>) {
         for i in self.items.iter_mut().flatten().filter(|i| i.set.map.set_id == set) { i.thumb = Some((img.clone(), now)) }
     }
 
-    fn refilter(&mut self) {
+    fn refilter(&mut self, now: f64) {
         let words: Vec<String> = self.query.to_lowercase().split_whitespace().map(String::from).collect();
         self.shown = self.items.iter().flatten().enumerate().filter(|(_, i)| (self.show_have || !i.set.exists) && words.iter().all(|w| i.key.contains(w.as_str()))).map(|(k, _)| k).collect();
         self.scroll = Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: (self.shown.len() as f32 * 30.0 + 30.0 - 350.0).max(0.0) };
+        self.slots(now, None);
     }
 
     pub(super) fn alpha(&self, now: f64) -> f32 { self.closing.map_or(prog(now, self.opened, 200.0), |t| 1.0 - prog(now, t, 200.0)) }
 
-    fn close(&mut self, now: f64) { if self.closing.is_none() { self.closing = Some(now) } }
+    /// Closing also closes the beatmap dialog it opened.
+    fn close(&mut self, d: &mut Direct, now: f64) { if self.closing.is_none() { self.closing = Some(now); d.events.push(Event::StableClosed) } }
 
     /// One frame (`m`: the mouse in virtual units); false once it closed and faded out.
     #[allow(clippy::too_many_arguments)]
@@ -144,10 +179,10 @@ impl Overlay {
         let inside = |b: [f32; 4]| mx >= b[0] && mx < b[2] && my >= b[1] && my < b[3];
         let before = self.query.clone();
         sounds.extend(self.edit.apply(&mut self.query, i.edits, true, 0));
-        if self.query != before { self.refilter() }
-        if i.escape { sounds.push("menuback"); self.close(now) }
+        if self.query != before { self.refilter(now) }
+        if i.escape { sounds.push("menuback"); self.close(d, now) }
         let (_, back) = d.back.update(now, (mx, my), pressed != 0, None, sounds);
-        if back { self.close(now) }
+        if back { self.close(d, now) }
         for b in 0..3 {
             let on = inside(Direct::button_rect(b));
             if on != self.btn_hov[b].0 { self.btn_hov[b] = (on, now); if on { sounds.push("click-short") } }
@@ -168,10 +203,10 @@ impl Overlay {
         let shown = bar.is_some() && (inside(pane) || self.scroll.vel.abs() > 0.01 || self.drag.grab.is_some());
         if shown != self.thumb_shown { self.thumb_shown = shown; self.thumb_a.go(if shown { 1.0 } else { 0.0 }, 50.0, now) }
         let rw = Direct::row_w(d.vw);
-        let over = if inside(pane) && mx >= 10.0 && mx < 10.0 + rw {
-            let k = ((my - 82.0 + self.scroll.pos) / 30.0).floor();
-            (k >= 0.0 && (my - 82.0 + self.scroll.pos) - k * 30.0 < 28.0).then_some(k as usize).filter(|&k| k < self.shown.len())
-        } else { None };
+        let over = if inside(pane) && mx >= 10.0 && mx < 10.0 + rw { self.items.as_ref().and_then(|items| self.shown.iter().position(|&ix| {
+            let y = 82.0 + item_y(&items[ix], now) - self.scroll.pos;
+            my >= y && my < y + 28.0
+        })) } else { None };
         if let Some(items) = self.items.as_mut() {
             for (k, &ix) in self.shown.iter().enumerate() {
                 let it = &mut items[ix];
@@ -191,8 +226,10 @@ impl Overlay {
             // a row toggles on release over it within 10 units of the press (a drag-scroll doesn't)
             if let (Some((k, p)), Some(items)) = (self.release_on.take(), self.items.as_mut()) {
                 if over == Some(k) && (mx - p.0).hypot(my - p.1) < 10.0 {
+                    // it is picked (or dropped), and the osu!direct panel shows it with its preview
                     let it = &mut items[self.shown[k]];
                     if !it.set.exists && it.importing.is_none() { it.selected = !it.selected; sounds.push(if it.selected { "check-on" } else { "check-off" }) }
+                    d.events.push(Event::RespondStable(it.set.clone()));
                 }
             }
             match self.press.take() {
@@ -215,7 +252,7 @@ impl Overlay {
                     self.show_have = !self.show_have;
                     self.check_at = now;
                     sounds.push(if self.show_have { "!check-on" } else { "!check-off" });
-                    self.refilter();
+                    self.refilter(now);
                 }
                 _ => {}
             }
@@ -252,11 +289,14 @@ impl Overlay {
         d.draw_search_box(cv, &q, &before, a, now);
         // rows, clipped to the scroll area; only those on screen are drawn
         cv.cmds.push(Cmd::Clip(Some([0.0, 82.0 * r, (d.vw - 124.0) * r, 432.0 * r])));
-        let first = (self.scroll.pos / 30.0).floor().max(0.0) as usize;
         let ra = a * prog(now, self.loaded_at, 300.0);
-        for k in first..self.shown.len().min(first + 14) {
-            let y = 82.0 + k as f32 * 30.0 - self.scroll.pos;
-            let Some(it) = self.items.as_mut().map(|v| &mut v[self.shown[k]]) else { break };
+        self.gone.retain(|g| now - g.2 < 300.0);
+        let rows: Vec<(usize, f32, f32, f32)> = self.gone.iter().map(|&(ix, y, t)| { let k = prog(now, t, 300.0); (ix, y, 50.0 * k, 1.0 - k) })
+            .chain(self.shown.iter().filter_map(|&ix| Some((ix, item_y(&self.items.as_ref()?[ix], now), 0.0, 1.0)))).collect();
+        for (ix, y, dx, fade) in rows {
+            let y = 82.0 + y - self.scroll.pos;
+            if y > 432.0 || y + 30.0 < 82.0 { continue }
+            let Some(it) = self.items.as_mut().map(|v| &mut v[ix]) else { break };
             let ha = hover_alpha(it.hov, now);
             let bg = if it.set.exists { ([134, 180, 255], 100.0 / 255.0) } else if it.importing.is_some() { ([154, 205, 50], 100.0 / 255.0) }
                 else if it.selected { (PINK, (ha + 100.0) / 255.0) } else { (WHITE, ha / 255.0) };
@@ -267,7 +307,7 @@ impl Overlay {
             let ask = it.set.map.set_id > 0 && !it.thumb_asked && now - self.loaded_at >= 500.0;
             if ask { it.thumb_asked = true; d.events.push(Event::Thumb(it.set.map.set_id)) }
             let (map, thumb) = (it.set.map.clone(), it.thumb.clone());
-            d.draw_row(cv, (10.0, y), ra, &map, bg, None, thumb, self.loaded_at, suffix, &sub, false, now);
+            d.draw_row(cv, (10.0 + dx, y), ra * fade, &map, bg, None, thumb, self.loaded_at, suffix, &sub, false, now);
         }
         d.draw_scrollbar(cv, scrollbar_of(&self.scroll, d.vw), self.thumb_a.at(now) * a, self.thumb_hov);
         cv.cmds.push(Cmd::Clip(None));
@@ -295,6 +335,7 @@ mod tests {
         let sets = scan_stable(&stable, &inst.join("Songs"), &Default::default());
         assert_eq!(sets.iter().map(|s| (s.folder.as_str(), s.exists, s.map.diffs.len())).collect::<Vec<_>>(), [("1 A - T", false, 2), ("2 B - T", true, 1)]);
         assert_eq!((sets[0].map.artist.as_str(), sets[0].map.set_id, sets[0].map.diffs[1].as_str()), ("A", 1, "Hard@3"));
+        assert_eq!((sets[0].map.server_file.as_str(), sets[0].audio.as_str(), sets[0].preview), ("1 A - T", "", -1));
         // set ids osmium has count as imported too
         assert!(scan_stable(&stable, &inst.join("Songs"), &[1].into())[0].exists);
         let dest = copy_stable_set(&stable.join("Songs/1 A - T"), &inst).unwrap();
@@ -306,7 +347,7 @@ mod tests {
 
     fn set(folder: &str, artist: &str, exists: bool) -> StableSet {
         let map = OnlineMap::parse("x|a|t|c|1|0|d|5|1|0|0|0").unwrap();
-        StableSet { folder: folder.into(), map: OnlineMap { artist: artist.into(), ..map }, exists }
+        StableSet { folder: folder.into(), map: OnlineMap { artist: artist.into(), server_file: folder.into(), ..map }, exists, audio: "a.mp3".into(), preview: -1 }
     }
 
     #[test]
@@ -328,6 +369,7 @@ mod tests {
         assert_eq!(d.import.as_ref().unwrap().shown, [0, 1]);
         click(&mut d, (100.0, 95.0));
         assert!(d.import.as_ref().unwrap().items.as_ref().unwrap()[0].selected);
+        assert!(matches!(&d.take_events()[..], [Event::RespondStable(s)] if s.folder == "1 a"));
         // typing filters; Select all picks what is shown, Import sends every picked folder
         let step2 = |d: &mut Direct, edits: &[Edit], escape: bool| d.update(2000.0, &In { mouse: (0.0, 0.0), buttons: 0, wheel: 0.0, edits, enter: false, escape, taken: false, leaving: false, chat: false }, (640, 480));
         step2(&mut d, &[Edit::typed("bet")], false);
@@ -335,13 +377,27 @@ mod tests {
         click(&mut d, (380.0, 30.0));
         click(&mut d, (590.0, 30.0));
         assert_eq!(d.take_events(), [Event::ImportStable(vec!["1 a".into(), "2 b".into()])]);
-        d.stable_imported("1 a", true);
-        d.stable_imported("2 b", false);
+        d.stable_imported(1900.0, "1 a", true);
+        d.stable_imported(1900.0, "2 b", false);
         let o = d.import.as_ref().unwrap();
         assert_eq!((o.done, o.failed, o.items.as_ref().unwrap()[0].set.exists), (1, 1, true));
+        // the imported row slid out of the list (the filter shows Beta only)
+        assert_eq!((o.shown.as_slice(), o.gone.len()), (&[1][..], 0));
         // Esc closes it (fading out over 200 ms), then osu!direct has the screen again
         step2(&mut d, &[], true);
         d.update(2300.0, &In { mouse: (0.0, 0.0), buttons: 0, wheel: 0.0, edits: &[], enter: false, escape: false, taken: false, leaving: false, chat: false }, (640, 480));
-        assert!(d.import.is_none());
+        assert!(d.import.is_none() && d.take_events().contains(&Event::StableClosed));
+    }
+
+    #[test]
+    fn an_imported_row_slides_out_and_the_rest_move_up() {
+        let mut o = Overlay::new(0.0);
+        o.set_list(0.0, vec![set("1 a", "Alpha", false), set("2 b", "Beta", false)]);
+        o.imported(100.0, "1 a", true, 640.0);
+        let items = o.items.as_ref().unwrap();
+        // gone at its slot, fading 300 ms; Beta moves from 30 to 0 over the row width (490 ms), ease out
+        assert_eq!((o.shown.as_slice(), o.gone.as_slice()), (&[1][..], &[(0, 0.0, 100.0)][..]));
+        assert_eq!(items[1].y, (30.0, 0.0, 100.0, 490.0));
+        assert!(item_y(&items[1], 345.0) > 0.0 && item_y(&items[1], 590.0) == 0.0);
     }
 }
