@@ -24,11 +24,14 @@ use crate::skinned::Sp;
 use crate::draw::{Canvas, Cmd};
 use crate::select::wrapped_text;
 use crate::skinned::ease_out;
+use crate::options::{Drag, Scroll};
 use osm_assets::{Image, Resources, SkinLookup};
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Status { Waiting, Starting, Downloading, Done }
+pub enum Status { Waiting, Starting, Downloading, Done,
+    /// osmium's import overlay: a set ticked for import (no bars, "selected"), one being copied in (no bars, "importing...")
+    Selected, Importing }
 
 /// One listed download: `progress` once bytes arrive (0..1).
 #[derive(Clone, Debug)]
@@ -78,7 +81,8 @@ pub struct Panel {
     /// panel x (field 8): from, to, start, duration (ease out)
     x: (f32, f32, f64, f64),
     visible: bool, last_show: f64, delay_close: bool, blank: bool, must_hide: bool, always: bool, list_h: f32,
-    rows: Vec<Row>, gone: Vec<Gone>, scroll: f32,
+    /// the list's pScrollableArea: position / speed, drag-scroll, button held, the scrollbar thumb's alpha (shown), last update
+    rows: Vec<Row>, gone: Vec<Gone>, scroll: Scroll, drag: Drag, held: bool, thumb_a: (f32, f32, f64), thumb_shown: bool, last_t: f64,
     caps: Option<(Sp, Sp, Sp)>, response: Option<Response>, gone_response: Option<(Response, f64)>, flash_at: f64, events: Vec<Event>, sounds: Vec<&'static str>,
 }
 
@@ -86,7 +90,8 @@ impl Panel {
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         Self { fonts: [font("Aller"), font("Aller_Bd"), font("Aller_Lt")], text: HashMap::new(), x: (2.0, 2.0, 0.0, 0.0), visible: false, last_show: f64::MIN, delay_close: false, blank: false,
-            must_hide: true, always: false, list_h: 250.0, rows: vec![], gone: vec![], scroll: 0.0,
+            must_hide: true, always: false, list_h: 250.0, rows: vec![], gone: vec![],
+            scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, drag: Drag::default(), held: false, thumb_a: (0.0, 0.0, f64::MIN), thumb_shown: false, last_t: f64::NAN,
             caps: button_caps(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: skin.builtin, hires: skin.hires }), response: None, gone_response: None, flash_at: f64::MIN, events: vec![], sounds: vec![] }
     }
 
@@ -177,6 +182,8 @@ impl Panel {
         self.delay_close = true;
     }
 
+    fn thumb_alpha(&self, now: f64) -> f32 { let (a, b, t) = self.thumb_a; a + (b - a) * prog(now, t, 50.0) }
+
     fn bg_rect(&self, now: f64, vw: f32) -> [f32; 4] { let x = vw - self.x_at(now); [x, 50.0, x + 120.0, 50.0 + self.list_h + 20.0] }
 
     /// One frame; see `take_events`.
@@ -222,13 +229,28 @@ impl Panel {
         }
         self.rows = rows;
         self.gone.retain(|g| now - g.t0 < if g.fly { 2500.0 } else { 300.0 });
-        // the list scrolls when it is longer than its area
+        // the list is a pScrollableArea (as osu!direct's results): the wheel (100 per notch from where the scroll is heading), a drag on
+        // the content or the scrollbar thumb, the speed carried on after a release
         let (px, top) = (vw - self.x_at(now) + 1.0, 70.0);
-        let in_pane = self.visible && !i.responding && m.0 >= px && m.0 < px + 120.0 && m.1 >= top && m.1 < top + self.list_h;
-        let max = (n as f32 * 20.0 + 40.0 - self.list_h).max(0.0);
-        if in_pane { self.scroll = (self.scroll - i.wheel * 40.0).clamp(0.0, max) } else { self.scroll = self.scroll.min(max) }
+        let area = [px, top, px + 120.0, top + self.list_h];
+        let in_pane = self.visible && !i.responding && m.0 >= area[0] && m.0 < area[2] && m.1 >= area[1] && m.1 < area[3];
+        self.scroll.max = (n as f32 * 20.0 + 40.0 - self.list_h).max(0.0);
+        let dt = if self.last_t.is_nan() { 0.0 } else { (now - self.last_t).clamp(0.0, 100.0) as f32 };
+        self.last_t = now;
+        if in_pane && i.wheel != 0.0 {
+            if self.scroll.vel < 0.0 && i.wheel < 0.0 { self.scroll.vel = 0.0 }
+            let to = self.scroll.target() - 100.0 * i.wheel;
+            self.scroll.go(to, 0.0);
+        }
+        self.held = (self.held || i.pressed) && !i.released;
+        let bar = list_thumb(&self.scroll, area);
+        self.drag.update(&mut self.scroll, self.held as i32, i.pressed as i32, m, in_pane, false, area, bar, dt);
+        if self.drag.grab.is_none() { self.scroll.step(dt) }
+        // the thumb shows (50 ms fade) while the mouse is over the list or it moves
+        let shown = bar.is_some() && (in_pane || self.scroll.vel.abs() > 0.01 || self.drag.grab.is_some());
+        if shown != self.thumb_shown { self.thumb_shown = shown; self.thumb_a = (self.thumb_alpha(now), if shown { 1.0 } else { 0.0 }, now) }
         for row in &mut self.rows {
-            let y = top + row_y(row, now) - self.scroll;
+            let y = top + row_y(row, now) - self.scroll.pos;
             let on = in_pane && m.0 < px + 120.0 && m.1 >= y && m.1 < y + 18.0;
             if on != row.hov.0 { row.hov = (on, now, row_bg(row, now)) }
             if on && i.pressed { self.events.push(Event::Abort(row.item.id)) }
@@ -289,9 +311,14 @@ impl Panel {
         let dx = if flat { 0.0 } else { 5.0 };
         let p = it.progress.unwrap_or(0.0) as f32;
         rect(cv, x, y, 120.0, 18.0, bg, a);
-        rect(cv, x + dx, y + 10.0, 110.0, 5.0, [0.0, 0.0, 0.0, 150.0], a);
-        rect(cv, x + dx, y + 10.0, p * 110.0, 5.0, [0.0, 78.0, 192.0, 255.0], a);
+        // (an import overlay's row has no progress to show)
+        if !matches!(it.status, Status::Selected | Status::Importing) {
+            rect(cv, x + dx, y + 10.0, 110.0, 5.0, [0.0, 0.0, 0.0, 150.0], a);
+            rect(cv, x + dx, y + 10.0, p * 110.0, 5.0, [0.0, 78.0, 192.0, 255.0], a);
+        }
         let (s, tx) = match (it.status, it.progress) {
+            (Status::Selected, _) => ("selected".to_string(), dx),
+            (Status::Importing, _) => ("importing...".to_string(), dx),
             (Status::Waiting, _) => ("waiting...".to_string(), dx),
             (_, None) => ("initialising".to_string(), dx),
             (_, Some(p)) => (percent(p), dx + if flat { 0.0 } else { (p as f32 * 110.0).min(88.0) }),
@@ -312,7 +339,7 @@ impl Panel {
                 let x = 2.0 + 118.0 * ease_out(prog(now, g.t0, 800.0));
                 self.draw_row(cv, &g.item, (vw - x, g.y), g.bg, 1.0 - k, true);
             } else if !playing {
-                let y = 70.0 + g.y - self.scroll;
+                let y = 70.0 + g.y - self.scroll.pos;
                 self.draw_row(cv, &g.item, (vw - self.x_at(now) + 1.0, y), g.bg, 1.0 - k, false);
             }
             self.gone.push(g);
@@ -336,7 +363,10 @@ impl Panel {
         let px = (vw - x + 1.0).ceil();
         cv.cmds.push(Cmd::Clip(Some([px * r, 70.0 * r, (px + 120.0) * r, (70.0 + self.list_h) * r])));
         let rows: Vec<_> = self.rows.iter().map(|row| (row.item.clone(), row_y(row, now), row_bg(row, now))).collect();
-        for (it, y, bg) in rows { self.draw_row(cv, &it, (px, 70.0 + y - self.scroll), bg, 1.0, false) }
+        for (it, y, bg) in rows { self.draw_row(cv, &it, (px, 70.0 + y - self.scroll.pos), bg, 1.0, false) }
+        // the scrollbar thumb (pScrollableArea's): white, 6 wide
+        let ta = self.thumb_alpha(now);
+        if let (Some((tx, ty, th)), true) = (list_thumb(&self.scroll, [px, 70.0, px + 120.0, 70.0 + self.list_h]), ta > 0.0) { cv.rect(tx * r, ty * r, (tx + 6.0) * r, (ty + th) * r, [255.0; 3], ta, false) }
         cv.cmds.push(Cmd::Clip(None));
     }
 }
@@ -379,6 +409,15 @@ impl Panel {
             cv.cmds.push(Cmd::Sprite { img, cx: ((left + 60.0) * r - iw / 2.0).round() + iw / 2.0, cy: ((y + h / 2.0) * r - ih / 2.0).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
         }
     }
+}
+
+/// A pScrollableArea's scrollbar thumb (x, y, height) for `area` (x0, y0, x1, y1) while its content is taller: 6 wide, 8 from the right,
+/// height area²/content − 4 (at least 14), moving over the area minus its height and 4 (as osu!direct's results).
+fn list_thumb(sc: &Scroll, [_, y0, x1, y1]: [f32; 4]) -> Option<(f32, f32, f32)> {
+    if sc.max <= 0.0 { return None }
+    let h = y1 - y0;
+    let th = (h / (sc.max + h) * h - 4.0).max(14.0);
+    Some((x1 - 8.0, y0 + 2.0 + sc.pos.clamp(0.0, sc.max) / sc.max * (h - th - 4.0), th))
 }
 
 fn row_y(row: &Row, now: f64) -> f32 { let (a, b, t0) = row.y; a + (b - a) * ease_out(prog(now, t0, 500.0)) }
@@ -485,5 +524,30 @@ mod tests {
         at(&mut p, 532.0, false, true);
         assert_eq!(p.take_events(), [Event::Download(map, false), Event::Closed]);
         assert!(p.responding().is_none() && p.take_sounds().contains(&"!click-short-confirm"));
+    }
+
+    #[test]
+    fn the_list_scrolls_like_a_scrollable_area() {
+        let mut p = Panel::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[]);
+        let items: Vec<Item> = (0..40).map(|k| Item { id: k, title: format!("set {k}"), status: Status::Selected, progress: None }).collect();
+        let at = |m: (f32, f32), wheel: f32, pressed: bool, released: bool| In { items: &items, mouse: m, pressed, released, wheel, size: (640, 480), in_direct: true, responding: false, playing: false, quiet: false };
+        // osu!direct: the list is H − 70 = 410 high; 40 rows = 840: 430 to scroll, a thumb at the right
+        let mut t = 0.0;
+        for _ in 0..40 { t += 16.0; p.update(t, &at((600.0, 200.0), 0.0, false, false)); }
+        assert_eq!(p.scroll.max, 430.0);
+        assert!(list_thumb(&p.scroll, [521.0, 70.0, 641.0, 480.0]).is_some() && p.thumb_shown);
+        // a wheel notch heads 100 down, eased
+        p.update(t + 16.0, &at((600.0, 200.0), -1.0, false, false));
+        for k in 0..60 { p.update(t + 32.0 + 16.0 * k as f64, &at((600.0, 200.0), 0.0, false, false)); }
+        assert!((p.scroll.pos - 100.0).abs() < 1.0, "{}", p.scroll.pos);
+        // a drag scrolls with the mouse from its first move (290 → 250: 40 more); the press acts on the row it hit (stable: on press)
+        t += 2000.0;
+        p.update(t, &at((600.0, 300.0), 0.0, true, false));
+        assert!(matches!(p.take_events()[..], [Event::Abort(_)]));
+        p.update(t + 16.0, &at((600.0, 290.0), 0.0, false, false));
+        p.update(t + 32.0, &at((600.0, 250.0), 0.0, false, false));
+        assert!((p.scroll.pos - 140.0).abs() < 1.0, "{}", p.scroll.pos);
+        p.update(t + 48.0, &at((600.0, 250.0), 0.0, false, true));
+        assert!(!p.held && p.drag.grab.is_none());
     }
 }

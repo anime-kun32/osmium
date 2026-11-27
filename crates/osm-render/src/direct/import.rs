@@ -35,6 +35,12 @@ struct Item {
     born: f64, key: String, y: (f32, f32, f64, f64),
 }
 
+/// A set's osu!direct panel row id: `IMPORT_ROW` (never a download's) | FNV-1a of install + folder.
+fn row_id(source: Source, folder: &str) -> u64 {
+    let h = std::iter::once(source as u8).chain(folder.bytes()).fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    IMPORT_ROW | (h >> 1)
+}
+
 fn item_y(it: &Item, now: f64) -> f32 { let (a, b, t0, d) = it.y; a + (b - a) * ease_out(if d <= 0.0 { 1.0 } else { prog(now, t0, d) }) }
 
 /// A row's look, kept for a row that is leaving.
@@ -123,6 +129,27 @@ impl Overlay {
         if self.items.is_none() { d.events.push(Event::ImportScan(to)) }
         d.events.push(Event::ImportClosed);
         self.responding = None;
+    }
+
+    /// The osu!direct panel's rows for this overlay: the ticked sets once two or more are ticked ("selected"), and the sets being imported
+    /// ("importing..."), in list order; ids `IMPORT_ROW` | a hash of install + folder.
+    pub(super) fn panel_rows(&self) -> Vec<crate::downloads::Item> {
+        use crate::downloads::{Item as Row, Status};
+        let items = self.items.iter().flatten();
+        let ticked = items.clone().filter(|it| it.selected).count();
+        items.filter(|it| it.importing.is_some() || (it.selected && ticked >= 2)).map(|it| {
+            let m = &it.set.map;
+            let title = if m.artist.is_empty() { m.title.clone() } else { format!("{} - {}", m.artist, m.title) };
+            Row { id: row_id(self.source, &it.set.folder), title, status: if it.importing.is_some() { Status::Importing } else { Status::Selected }, progress: None }
+        }).collect()
+    }
+
+    /// A ticked set's panel row was clicked: untick it (false: no such ticked set).
+    pub(super) fn unpick(&mut self, now: f64, id: u64) -> bool {
+        let source = self.source;
+        let Some(it) = self.items.iter_mut().flatten().find(|it| it.selected && row_id(source, &it.set.folder) == id) else { return false };
+        (it.selected, it.check_at) = (false, now);
+        true
     }
 
     /// A folder finished importing: on success its row leaves (300 ms fade, 50 right) and the rows under it move up (over the row
@@ -338,10 +365,14 @@ impl Overlay {
                             (it.selected, it.check_at) = (!it.selected, now);
                             sounds.push(if it.selected { "check-on" } else { "check-off" });
                             let folder = it.set.folder.clone();
-                            if it.selected {
+                            let ticked = items.iter().filter(|it| it.selected).count();
+                            let it = &items[self.shown[k]];
+                            if it.selected && ticked == 1 {
                                 d.events.push(Event::RespondLocal(self.source, it.set.clone()));
                                 self.responding = Some(folder);
-                            } else if self.responding.as_deref() == Some(folder.as_str()) {
+                            } else if (it.selected || self.responding.as_deref() == Some(folder.as_str())) && self.responding.is_some() {
+                                // a second tick: the ticked sets show as the osu!direct panel's list (its dialog closes); unticking the one
+                                // the dialog shows closes it
                                 d.events.push(Event::ImportClosed);
                                 self.responding = None;
                             }
@@ -651,5 +682,37 @@ mod tests {
         for b in [0, 1, 0] { t += 16.0; d.update(t, &frame(t, (x + 20.0, ry), b, &[], false, false), (640, 480)); }
         let o = d.import.as_ref().unwrap();
         assert_eq!((o.source(), o.drop.is_none(), o.searching.is_some()), (Source::Lazer, true, true));
+    }
+
+    #[test]
+    fn ticked_sets_go_to_the_panel_from_the_second_one() {
+        use crate::downloads::Status;
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true };
+        let mut d = Direct::new(&skin, &[], |k| k.to_string(), None, 0.0);
+        let mut o = Overlay::new(0.0, vec![Source::Stable]);
+        o.set_list(0.0, Source::Stable, Ok(vec![set("1 a", "Alpha", false), set("2 b", "Beta", false), set("3 c", "Gamma", false)]));
+        o.finish_search(0.0);
+        d.import = Some(Box::new(o));
+        let mut t = 1000.0;
+        // one tick: its dialog, nothing in the panel list
+        click(&mut d, &mut t, (20.0, 95.0));
+        assert!(matches!(&d.take_events()[..], [Event::RespondLocal(..)]) && d.import_panel_rows().is_empty());
+        // a second: the dialog closes, both are the panel's rows ("selected")
+        click(&mut d, &mut t, (20.0, 125.0));
+        assert_eq!(d.take_events(), [Event::ImportClosed]);
+        let rows = d.import_panel_rows();
+        assert_eq!(rows.iter().map(|r| (r.title.as_str(), r.status)).collect::<Vec<_>>(), [("Alpha - t", Status::Selected), ("Beta - t", Status::Selected)]);
+        assert!(rows.iter().all(|r| r.id & IMPORT_ROW != 0) && rows[0].id != rows[1].id);
+        // a third by clicking its row (something is ticked): three rows, no dialog
+        click(&mut d, &mut t, (100.0, 155.0));
+        assert!(d.take_events().is_empty() && d.import_panel_rows().len() == 3);
+        // clicking a panel row unticks it
+        assert!(d.import_unpick(t, rows[1].id) && !d.import_unpick(t, rows[1].id));
+        assert_eq!(d.import_panel_rows().len(), 2);
+        // Import: they become "importing..." rows until done
+        click(&mut d, &mut t, (590.0, 30.0));
+        assert!(d.import_panel_rows().iter().all(|r| r.status == Status::Importing));
+        d.imported(t, Source::Stable, "1 a", true);
+        assert_eq!(d.import_panel_rows().len(), 1);
     }
 }

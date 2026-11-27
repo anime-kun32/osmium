@@ -172,6 +172,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// re-download prompt is about, "Go to map" picked, the dialog's preview (set, engine, length)
     row_dls: RefCell<std::collections::HashSet<u32>>, dl_events: RefCell<Vec<(u32, Option<bool>)>>,
     /// imports from osu!(stable) / osu!(lazer): the copy threads' messages, finished sets for the open osu!direct, the beatmap dialog's Import picks
+    /// the import overlay's rows in the osu!direct panel (ticked / importing sets) and clicks on them (unticks)
+    import_rows: RefCell<Vec<osm_render::downloads::Item>>, import_unpicks: RefCell<Vec<u64>>,
     import_chan: (mpsc::Sender<CopyMsg>, mpsc::Receiver<CopyMsg>), import_events: RefCell<Vec<(osm_render::direct::Source, String, bool)>>, import_picks: RefCell<Vec<String>>, redownload: RefCell<Option<(osm_render::direct::OnlineMap, bool)>>,
     goto_set: std::cell::Cell<Option<u32>>, preview_audio: RefCell<Option<(u32, osm_audio::Engine, f64)>>,
     /// an import preview's song-select fades (`start_preview`): its level and start (`None`: osu!direct's, full volume as stable's), one
@@ -692,7 +694,8 @@ impl Ctx<'_> {
         if act.as_deref() == Some("restore-volume") { for (i, d) in [(osm_audio::MUSIC, 80), (osm_audio::MASTER, 100)] { if osm_audio::VOLUME[i].load(Relaxed) == 0 { osm_audio::VOLUME[i].store(d, Relaxed) } } }
         let took = took || (on_note && !playing);
         // the osu!direct panel (over the screen, under the dialogs): a clicked row asks to cancel its download
-        let items = self.downloads.borrow().items();
+        let mut items = self.downloads.borrow().items();
+        items.extend(self.import_rows.borrow().iter().cloned());
         let mut panel = self.dl_panel.borrow_mut();
         // (playing unpaused, not watching: the beatmap dialog closes)
         if mode == volume::Mode::Play && !self.paused.get() && !self.ripple_play.get().1 { panel.hide_response(now, true) }
@@ -708,6 +711,8 @@ impl Ctx<'_> {
         for e in events {
             use osm_render::downloads::Event;
             match e {
+                // (an import overlay's ticked set: untick it)
+                Event::Abort(id) if id & osm_render::direct::IMPORT_ROW != 0 => self.import_unpicks.borrow_mut().push(id),
                 Event::Abort(id) => self.ask_abort(id),
                 Event::GoTo(set) => self.goto_set.set(Some(set)),
                 Event::Download(m, nv) => self.start_row_download(win, m, nv, false),
@@ -2047,7 +2052,7 @@ fn game_main() {
         full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), discord: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
         chat: RefCell::new(chat), chat_play: Default::default(), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), watch_online: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, builtin)), dl_abort: Default::default(), in_direct: Default::default(),
-        row_dls: Default::default(), dl_events: Default::default(), import_chan: mpsc::channel(), import_events: Default::default(), import_picks: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(), preview_fade: Default::default(), preview_out: Default::default(), preview_next: Default::default(), preview_t: std::cell::Cell::new(f64::NAN), preview_held: Default::default(),
+        row_dls: Default::default(), dl_events: Default::default(), import_rows: Default::default(), import_unpicks: Default::default(), import_chan: mpsc::channel(), import_events: Default::default(), import_picks: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(), preview_fade: Default::default(), preview_out: Default::default(), preview_next: Default::default(), preview_t: std::cell::Cell::new(f64::NAN), preview_held: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     // the cfg's screen setup, at once (no transition at start-up)
@@ -2986,6 +2991,8 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
         }
         for (src, folder, ok) in ctx.import_events.borrow_mut().drain(..) { d.imported(now, src, &folder, ok) }
         for folder in ctx.import_picks.borrow_mut().drain(..) { d.import_pick(now, &folder) }
+        for id in ctx.import_unpicks.borrow_mut().drain(..) { if d.import_unpick(now, id) { play(&["check-off"]) } }
+        *ctx.import_rows.borrow_mut() = d.import_panel_rows();
         if let Some(t) = d.tooltip() { ctx.tip.borrow_mut().set(Some(t), cnow) }
         for (set, ev) in ctx.dl_events.borrow_mut().drain(..) { match ev { None => d.download_started(now, set), Some(ok) => d.download_done(now, set, ok) } }
         d.set_responding(ctx.dl_panel.borrow().responding());
@@ -3110,6 +3117,7 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
         ctx.limit(win);
     }
     ctx.in_direct.set(false);
+    ctx.import_rows.borrow_mut().clear();
 }
 
 /// The offset wizard needs a timed map: the current one has timing points (stable: else `Options_OffsetWizard_NotTimed`, a big centre

@@ -29,6 +29,8 @@ use std::{collections::HashMap, sync::Arc};
 
 mod import;
 mod sources;
+/// The top bit of an osu!direct panel row id that is an import overlay's set, not a download.
+pub const IMPORT_ROW: u64 = 1 << 63;
 pub use sources::{copy_lazer_set, copy_stable_set, lazer_file, scan_lazer, scan_stable, LazerFiles, LocalSet, Source};
 
 /// A beatmap mirror osu!direct searches and downloads from instead of the bancho server (no login sent): its search endpoint
@@ -251,6 +253,10 @@ impl Direct {
         let Some(o) = self.import.as_mut() else { return };
         if o.import_folder(now, folder) { let src = o.source(); self.events.push(Event::Import(src, vec![folder.into()])) }
     }
+    /// The import overlay's rows for the osu!direct panel (none without it): ticked sets once two or more are, sets being imported.
+    pub fn import_panel_rows(&self) -> Vec<crate::downloads::Item> { self.import.as_ref().filter(|o| !o.closing()).map_or(vec![], |o| o.panel_rows()) }
+    /// A ticked set's panel row was clicked (`IMPORT_ROW` ids): untick it; true when it was.
+    pub fn import_unpick(&mut self, now: f64, id: u64) -> bool { self.import.as_mut().is_some_and(|o| o.unpick(now, id)) }
     /// The hovered icon's tooltip.
     pub fn tooltip(&self) -> Option<&'static str> { (!self.sources.is_empty() && self.import.is_none() && self.icon_hov.0).then_some("Import from osu!") }
 
