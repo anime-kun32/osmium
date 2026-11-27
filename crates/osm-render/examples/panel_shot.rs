@@ -17,16 +17,22 @@ fn main() {
     let picks = a.get(3).is_some_and(|x| x == "picks");
     let items = if dialog || picks { vec![] } else { items.to_vec() };
     let notches: f32 = a.get(4).map_or(0.0, |v| v.parse().unwrap());
-    if picks {
-        let m = |k: u32| osm_render::direct::OnlineMap::parse(&format!("x|Artist {k}|Title {k}|mapper{k}|1|0|d|{k}|1|0|0|0")).unwrap();
-        p.set_stack((2..10).map(|k| (osm_render::direct::IMPORT_ROW | k as u64, m(k))).collect());
-    }
+    // picks: with OSM_SWAP set, set 99 is ticked at 300 ms (the dialog collapses into the list's top)
+    let m = |k: u32| osm_render::direct::OnlineMap::parse(&format!("x|Artist {k}|Title {k}|mapper{k}|1|0|d|{k}|1|0|0|0")).unwrap();
+    let swap = std::env::var_os("OSM_SWAP").is_some();
+    let id = |k: u64| osm_render::direct::IMPORT_ROW | k;
     let map = osm_render::direct::OnlineMap::parse("1 x.osz|nekodex|new beginnings (extended version for the long name check)|pishifat|1|9.2|2024-05-01 13:04:05|1011011|1|1|0|1000|800|Easy@0").unwrap();
     // OSM_T=<ms>: the shot that far in (long names scroll from the dialog's opening at 50 ms)
     let end: f64 = std::env::var("OSM_T").ok().and_then(|v| v.parse().ok()).unwrap_or(500.0);
     while t < end {
         if dialog && t > 50.0 && p.responding().is_none() { p.respond(t, map.clone(), false, false) }
-        if picks && t > 50.0 && p.responding().is_none() { p.respond_import(t, map.clone(), false, Some(osm_render::direct::IMPORT_ROW | 1)) }
+        if picks && t > 50.0 && p.responding().is_none() { p.respond_import(t, map.clone(), false, Some(id(1))) }
+        if picks && swap && (300.0..316.6).contains(&t) { p.respond_import(t, m(99), false, Some(id(99))) }
+        if picks {
+            let swapped = swap && t >= 300.0;
+            let first = swapped.then(|| (id(1), map.clone()));
+            p.set_stack(t, first.into_iter().chain((2..10).map(|k| (id(k as u64), m(k)))).collect());
+        }
         let (mouse, wheel) = if picks { ((w as f32 - 40.0, h as f32 * 0.5), if (200.0..216.6).contains(&t) { -notches } else { 0.0 }) } else { ((w as f32 * 0.5, h as f32 * 0.5), 0.0) };
         p.update(t, &In { items: &items, mouse, pressed: false, released: false, wheel, size: (w, h), in_direct: dialog || picks, responding: p.responding().is_some(), playing: false, quiet: false });
         t += 16.6

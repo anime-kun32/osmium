@@ -51,6 +51,12 @@ struct Gone { item: Item, y: f32, t0: f64, fly: bool, bg: [f32; 4] }
 const BG: [f32; 4] = [40.0, 40.0, 40.0, 150.0];
 /// the import overlay's stacked sets: one per 40 units (three 12-unit lines + 4)
 const STACK_STEP: f32 = 40.0;
+/// the dialog's text block's y (its artist line) and how long a stacked set takes to move / a replaced dialog to collapse (ms)
+const DIALOG_Y: f32 = 74.0;
+const STACK_MOVE: f64 = 300.0;
+
+/// A stacked set's y now: from → to since t0 over `STACK_MOVE` ms, ease out.
+fn move_y((from, to, t0): (f32, f32, f64), now: f64) -> f32 { from + (to - from) * ease_out(prog(now, t0, STACK_MOVE)) }
 /// The width the dialog's text lines get before they scroll: the panel's 120 less a margin, or what is left before the screen edge
 /// when the dialog opened while the panel was still sliding in (it keeps that x, as stable's).
 fn text_w(dialog_x: f32) -> f32 { (dialog_x - 4.0).clamp(0.0, 116.0) }
@@ -100,14 +106,18 @@ pub struct Panel {
     rows: Vec<Row>, gone: Vec<Gone>, scroll: Scroll, drag: Drag, held: bool, thumb_a: (f32, f32, f64), thumb_shown: bool, last_t: f64,
     /// the import overlay's earlier ticked sets under its dialog (newest first): (panel id, map)
     stack: Vec<(u64, OnlineMap)>,
-    caps: Option<(Sp, Sp, Sp)>, response: Option<Response>, gone_response: Option<(Response, f64)>, flash_at: f64, events: Vec<Event>, sounds: Vec<&'static str>,
+    /// each stacked set's unscrolled y (from, to, since; ease out over `STACK_MOVE` ms)
+    stack_y: HashMap<u64, (f32, f32, f64)>,
+    /// the closed dialog fading out (since); `Some(id)`: an import dialog replaced by a newer tick, which collapses into the list's top
+    /// entry instead (its text becomes that entry)
+    caps: Option<(Sp, Sp, Sp)>, response: Option<Response>, gone_response: Option<(Response, f64, Option<u64>)>, flash_at: f64, events: Vec<Event>, sounds: Vec<&'static str>,
 }
 
 impl Panel {
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         Self { fonts: [font("Aller"), font("Aller_Bd"), font("Aller_Lt")], text: HashMap::new(), x: (2.0, 2.0, 0.0, 0.0), visible: false, last_show: f64::MIN, delay_close: false, blank: false,
-            must_hide: true, always: false, list_h: 250.0, rows: vec![], gone: vec![], stack: vec![],
+            must_hide: true, always: false, list_h: 250.0, rows: vec![], gone: vec![], stack: vec![], stack_y: HashMap::new(),
             scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, drag: Drag::default(), held: false, thumb_a: (0.0, 0.0, f64::MIN), thumb_shown: false, last_t: f64::NAN,
             caps: button_caps(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: skin.builtin, hires: skin.hires }), response: None, gone_response: None, flash_at: f64::MIN, events: vec![], sounds: vec![] }
     }
@@ -141,8 +151,12 @@ impl Panel {
     /// The same dialog for a set of the user's osu!(stable) install (the import overlay's rows, osmium's own): Import (Bisque, unless
     /// osmium has it), Cancel, View Listing (submitted sets), 20 high.
     /// `pick`: its panel id (Cancel then also asks to untick it, `Event::Abort`).
+    /// A ticked import dialog replaced by another collapses (image and buttons fold up and fade over `STACK_MOVE` ms) while its text slides
+    /// down into the list (osmium's own; plain osu!direct dialogs just fade, as stable's).
     pub fn respond_import(&mut self, now: f64, map: OnlineMap, exists: bool, pick: Option<u64>) {
+        let old = self.response.as_ref().and_then(|r| r.pick).filter(|_| pick.is_some());
         self.hide_response(now, false);
+        if let (Some(id), Some(g)) = (old, self.gone_response.as_mut()) { g.2 = Some(id); self.stack_y.insert(id, (DIALOG_Y, f32::NAN, now)); }
         self.flash_at = now;
         let x = self.x_at(now);
         let mut list: Vec<(String, [u8; 3], Do)> = vec![];
@@ -155,9 +169,25 @@ impl Panel {
 
     /// The import overlay's earlier ticked sets, listed under its dialog newest first (artist / title / "by" lines, the dialog's text
     /// without image or buttons); dialog and list then scroll as one in the list area.
-    pub fn set_stack(&mut self, stack: Vec<(u64, OnlineMap)>) {
+    /// Each entry moves to its slot over `STACK_MOVE` ms (ease out); the replaced dialog's from the dialog's text place. An entry still
+    /// shown as the dialog (the list can arrive a frame before the new dialog) waits.
+    pub fn set_stack(&mut self, now: f64, stack: Vec<(u64, OnlineMap)>) {
+        let showing = self.response.as_ref().and_then(|r| r.pick);
+        let stack: Vec<_> = stack.into_iter().filter(|e| Some(e.0) != showing).collect();
         if stack.is_empty() && !self.stack.is_empty() { self.scroll.pos = 0.0 }
         self.stack = stack;
+        let Some(top) = self.stack_top() else { self.stack_y.retain(|_, v| v.1.is_nan()); return };
+        for (k, &(id, _)) in self.stack.iter().enumerate() {
+            let to = top + STACK_STEP * k as f32;
+            match self.stack_y.get(&id).copied() {
+                None => { self.stack_y.insert(id, (to, to, now)); }
+                Some((from, t, t0)) if t.is_nan() => { self.stack_y.insert(id, (from, to, t0)); }
+                Some(v) if v.1 != to => { self.stack_y.insert(id, (move_y(v, now), to, now)); }
+                _ => {}
+            }
+        }
+        let ids: Vec<u64> = self.stack.iter().map(|e| e.0).collect();
+        self.stack_y.retain(|id, v| ids.contains(id) || v.1.is_nan());
     }
 
     /// Where the stack starts (unscrolled y: 12 under the dialog's last button) and how far the column is scrolled (0 without a stack).
@@ -187,7 +217,7 @@ impl Panel {
 
     /// `HideResponseDialog`: its sprites fade out over 100 ms, the preview stops.
     pub fn hide_response(&mut self, now: f64, report: bool) {
-        if let Some(r) = self.response.take() { self.gone_response = Some((r, now)); if report { self.events.push(Event::Closed) } }
+        if let Some(r) = self.response.take() { self.gone_response = Some((r, now, None)); if report { self.events.push(Event::Closed) } }
     }
 
     fn x_at(&self, now: f64) -> f32 { let (a, b, t0, d) = self.x; a + (b - a) * ease_out(if d <= 0.0 { 1.0 } else { prog(now, t0, d) }) }
@@ -426,17 +456,21 @@ impl Panel {
         let px = (vw - x + 1.0).ceil();
         let clip = column.map(|_| [px * r, 70.0 * r, (px + 120.0) * r, (70.0 + self.list_h) * r]);
         if clip.is_some() { cv.cmds.push(Cmd::Clip(clip)) }
-        if let Some((g, t0)) = self.gone_response.take().filter(|_| !self.blank) {
-            let a = 1.0 - prog(now, t0, 100.0);
-            if a > 0.0 { self.draw_response(cv, &g, now, a, sy, clip); self.gone_response = Some((g, t0)) }
+        if let Some((g, t0, into)) = self.gone_response.take().filter(|_| !self.blank) {
+            // collapsing into the list (when its set is listed): image and buttons fold up; else the 100 ms fade
+            let collapse = into.filter(|id| self.stack.iter().any(|e| e.0 == *id)).map(|_| ease_out(prog(now, t0, STACK_MOVE)));
+            let a = match collapse { Some(k) => 1.0 - k, None => 1.0 - prog(now, t0, 100.0) };
+            if a > 0.0 { self.draw_response(cv, &g, now, a, sy, clip, collapse); self.gone_response = Some((g, t0, into)) }
         }
-        if let Some(rsp) = self.response.take() { self.draw_response(cv, &rsp, now, prog(now, rsp.at, 100.0), sy, clip); self.response = Some(rsp) }
+        // (the list goes under the dialog: a replaced dialog's text moving down passes under the new one's buttons)
         if let (Some(t), Some(rsp)) = (column, self.response.as_ref()) {
             // each: the dialog's artist (12 bold Orchid) / title (12 bold) / "by" (12) lines, STACK_STEP apart, fading in with the dialog
             let (left, a, t0) = (vw - rsp.x, prog(now, rsp.at, 100.0), rsp.at);
             let tw = text_w(rsp.x);
-            for (k, (_, m)) in self.stack.clone().iter().enumerate() {
-                let y = t + STACK_STEP * k as f32 - sy;
+            for (k, (id, m)) in self.stack.clone().iter().enumerate() {
+                let y = self.stack_y.get(id).filter(|v| !v.1.is_nan()).map_or(t + STACK_STEP * k as f32, |&v| move_y(v, now)) - sy;
+                // (listed entries are already there: only a list appearing with its dialog fades in)
+                let a = if self.stack_y.get(id).is_some_and(|v| v.2 < t0 || v.0 == DIALOG_Y) { 1.0 } else { a };
                 if y > 70.0 + self.list_h || y + 38.0 < 70.0 { continue }
                 self.marquee(cv, &m.artist, 12.0, true, (left, y), tw, [218, 112, 214], a, (now, t0), clip);
                 self.marquee(cv, &m.title, 12.0, true, (left, y + 12.0), tw, [255; 3], a, (now, t0), clip);
@@ -445,6 +479,7 @@ impl Panel {
             let ta = self.thumb_alpha(now);
             if let (Some((tx, ty, th)), true) = (list_thumb(&self.scroll, [px, 70.0, px + 120.0, 70.0 + self.list_h]), ta > 0.0) { cv.rect(tx * r, ty * r, (tx + 6.0) * r, (ty + th) * r, [255.0; 3], ta, false) }
         }
+        if let Some(rsp) = self.response.take() { self.draw_response(cv, &rsp, now, prog(now, rsp.at, 100.0), sy, clip, None); self.response = Some(rsp) }
         if column.is_some() { cv.cmds.push(Cmd::Clip(None)) }
         // the list is hidden while the dialog is up
         if self.response.is_some() { return }
@@ -476,22 +511,29 @@ impl Response {
 
 impl Panel {
     /// The dialog, `sy` scrolled up (the import overlay's stack).
-    /// (its long artist / title / creator lines scroll: `marquee`, from when it opened; `clip` in force)
-    fn draw_response(&mut self, cv: &mut Canvas, rsp: &Response, now: f64, a: f32, sy: f32, clip: Option<[f32; 4]>) {
+    /// (its long artist / title / creator lines scroll: `marquee`, from when it opened; `clip` in force). `collapse` k (0..1): only the
+    /// image and buttons, folded toward the text block's bottom by k (the text is a list entry by then).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_response(&mut self, cv: &mut Canvas, rsp: &Response, now: f64, a: f32, sy: f32, clip: Option<[f32; 4]>, collapse: Option<f32>) {
         let r = cv.h as f32 / 480.0;
         let left = cv.w as f32 / r - rsp.x;
         let (m, tw) = (rsp.map.clone(), text_w(rsp.x));
-        self.marquee(cv, &m.artist, 12.0, true, (left, 74.0 - sy), tw, [218, 112, 214], a, (now, rsp.at), clip);
-        self.marquee(cv, &m.title, 12.0, true, (left, 86.0 - sy), tw, [255; 3], a, (now, rsp.at), clip);
-        self.marquee(cv, &format!("by {}", m.creator), 12.0, false, (left, 98.0 - sy), tw, [255; 3], a, (now, rsp.at), clip);
+        let fold = 1.0 - collapse.unwrap_or(0.0);
+        let fy = |y: f32| DIALOG_Y + 36.0 + (y - DIALOG_Y - 36.0) * fold;
+        if collapse.is_none() {
+            self.marquee(cv, &m.artist, 12.0, true, (left, 74.0 - sy), tw, [218, 112, 214], a, (now, rsp.at), clip);
+            self.marquee(cv, &m.title, 12.0, true, (left, 86.0 - sy), tw, [255; 3], a, (now, rsp.at), clip);
+            self.marquee(cv, &format!("by {}", m.creator), 12.0, false, (left, 98.0 - sy), tw, [255; 3], a, (now, rsp.at), clip);
+        }
         if let Some(img) = &rsp.thumb {
             let s = rsp.scale(now) * 0.625;
-            let (tw, th) = (img.w as f32 * s, img.h as f32 * s);
-            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (left + 60.0) * r, cy: (160.0 - sy) * r, w: tw * r, h: th * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: rsp.alpha(now) * a, additive: false });
+            let (tw, th) = (img.w as f32 * s, img.h as f32 * s * fold);
+            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (left + 60.0) * r, cy: (fy(160.0) - sy) * r, w: tw * r, h: th * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: rsp.alpha(now) * a, additive: false });
         }
         let Some(caps) = self.caps.clone() else { return };
         for (k, (label, col, y, h, _)) in rsp.buttons.iter().enumerate() {
-            let y = &(*y - sy);
+            let (y, h) = (&(fy(*y) - sy), &(*h * fold));
+            if *h < 1.0 { continue }
             draw_button_sized(cv, &caps, left, *y, 120.0, *h, button_tint(*col, rsp.hov[k], rsp.flash[k], now), a, r);
             let size = 14.0 * h / 18.0;
             let (hh, label) = (cv.h as f32, label.clone());
@@ -650,7 +692,7 @@ mod tests {
         let mut t = 0.0;
         for _ in 0..30 { t += 16.0; p.update(t, &at((300.0, 200.0), 0.0, false, false)); }
         p.respond_import(t, map(1), false, Some(101));
-        p.set_stack((2..=12).map(|k| (100 + k as u64, map(k))).collect());
+        p.set_stack(t, (2..=12).map(|k| (100 + k as u64, map(k))).collect());
         // the stack starts 12 under the dialog's last button (Import / Cancel / View Listing, 20 + 2 each from 212): 212 + 66 − 2 + 12
         assert_eq!(p.stack_top(), Some(288.0));
         p.update(t + 16.0, &at((600.0, 200.0), 0.0, false, false));
@@ -671,5 +713,28 @@ mod tests {
     fn long_names_scroll_to_their_end_and_back() {
         // 60 units too long: still 1.5 s, 2 s to the end, still 1.5 s, 2 s back
         assert_eq!([0.0, 1500.0, 2500.0, 3500.0, 4900.0, 5000.0, 6000.0, 7000.0, 7500.0].map(|t| marquee_offset(60.0, t)), [0.0, 0.0, 30.0, 60.0, 60.0, 60.0, 30.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_replaced_import_dialog_collapses_into_the_list() {
+        let mut p = Panel::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[]);
+        let map = |k: u32| OnlineMap::parse(&format!("x|Artist {k}|Title {k}|mapper|1|0|d|{k}|1|0|0|0")).unwrap();
+        // ticked: 1 (the dialog), with 9 listed under it
+        p.respond_import(0.0, map(1), false, Some(1));
+        p.set_stack(0.0, vec![(9, map(9))]);
+        let top = p.stack_top().unwrap();
+        assert_eq!(move_y(p.stack_y[&9], 0.0), top);
+        // 2 ticked: the list arrives first (1 is still the dialog: held back), then 2's dialog
+        p.set_stack(1000.0, vec![(1, map(1)), (9, map(9))]);
+        assert_eq!(p.stack.iter().map(|e| e.0).collect::<Vec<_>>(), [9]);
+        p.respond_import(1000.0, map(2), false, Some(2));
+        assert_eq!(p.gone_response.as_ref().map(|g| g.2), Some(Some(1)));
+        p.set_stack(1016.0, vec![(1, map(1)), (9, map(9))]);
+        // 1 slides from the dialog's text down to the top slot, 9 one slot down, both over 300 ms (ease out)
+        assert_eq!(p.stack_y[&1], (DIALOG_Y, top, 1000.0));
+        assert_eq!((p.stack_y[&9].0, p.stack_y[&9].1), (top, top + STACK_STEP));
+        let mid = move_y(p.stack_y[&1], 1150.0);
+        assert!(mid > DIALOG_Y && mid < top);
+        assert_eq!((move_y(p.stack_y[&1], 1300.0), move_y(p.stack_y[&9], 1316.0)), (top, top + STACK_STEP));
     }
 }
