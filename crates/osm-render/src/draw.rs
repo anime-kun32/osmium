@@ -28,6 +28,18 @@ pub fn fade_from(cv: &mut Canvas, from: usize, a: f32) {
     for c in &mut cv.cmds[from..] { if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= a } }
 }
 
+/// Move everything drawn since command `from` by (dx, dy) screen px (a sprite layer's position).
+pub fn shift_from(cv: &mut Canvas, from: usize, (dx, dy): (f32, f32)) {
+    for c in &mut cv.cmds[from..] {
+        match c {
+            Cmd::Sprite { cx, cy, .. } | Cmd::Video { cx, cy, .. } => { *cx += dx; *cy += dy }
+            Cmd::Tris { pts, .. } | Cmd::Body { path: pts, .. } => for p in pts { p.0 += dx; p.1 += dy },
+            Cmd::Clip(Some(r)) => { r[0] += dx; r[2] += dx; r[1] += dy; r[3] += dy }
+            Cmd::Clip(None) | Cmd::Bloom { .. } => {}
+        }
+    }
+}
+
 /// Multiply the alpha of the commands `from .. to`.
 pub fn fade_from_range(cv: &mut Canvas, from: usize, to: usize, a: f32) {
     for c in &mut cv.cmds[from..to] { if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= a } }

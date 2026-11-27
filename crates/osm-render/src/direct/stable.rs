@@ -4,7 +4,8 @@
 //! artist / title / creator / folder), the info line at (20, 40), pButtons Select all (YellowGreen) / Select none (Gray) / Import (Orange)
 //! at (330 / 435 / 540, 20), "Import from osu!(stable)" at (5, 55), the checkbox "Show already imported maps" at (320, 54), rows in the
 //! same scroll area. A click on a row toggles it (selected: pink); maps osmium already has are blue and can't be picked. Back / Esc close it;
-//! an import carries on in the background.
+//! an import carries on in the background. Opening, the top bar (search box to checkbox) slides down from above (400 ms, ease out) and
+//! the rows slide in from the left once the list is read (500 ms each, ease out, 30 ms apart down the screen); closing slides both back out (200 ms).
 use super::*;
 use std::{fs, io, path::{Path, PathBuf}};
 
@@ -169,6 +170,9 @@ impl Overlay {
 
     pub(super) fn alpha(&self, now: f64) -> f32 { self.closing.map_or(prog(now, self.opened, 200.0), |t| 1.0 - prog(now, t, 200.0)) }
 
+    /// How far in the overlay has slid (0 out .. 1 in): 400 ms in, 200 ms back out (ease out both ways).
+    fn slide(&self, now: f64) -> f32 { self.closing.map_or(ease_out(prog(now, self.opened, 400.0)), |t| 1.0 - ease_out(prog(now, t, 200.0))) }
+
     /// Closing also closes the beatmap dialog it opened.
     fn close(&mut self, d: &mut Direct, now: f64) { if self.closing.is_none() { self.closing = Some(now); d.events.push(Event::StableClosed) } }
 
@@ -265,6 +269,8 @@ impl Overlay {
         if a <= 0.0 { return }
         let (w, h, r) = (cv.w as f32, cv.h as f32, cv.h as f32 / 480.0);
         cv.rect(0.0, 0.0, w, h, [0.0; 3], 0.6 * a, false);
+        let slide = self.slide(now);
+        let top = cv.cmds.len();
         let selected = self.items.iter().flatten().filter(|i| i.selected).count();
         let busy = self.done + self.failed < self.queued;
         let info = match &self.items {
@@ -287,15 +293,21 @@ impl Overlay {
         let q = self.query.clone();
         let before = self.edit.before_caret(&q).to_string();
         d.draw_search_box(cv, &q, &before, a, now);
+        // the top bar comes down from above the screen
+        crate::draw::shift_from(cv, top, (0.0, -80.0 * (1.0 - slide) * r));
         // rows, clipped to the scroll area; only those on screen are drawn
         cv.cmds.push(Cmd::Clip(Some([0.0, 82.0 * r, (d.vw - 124.0) * r, 432.0 * r])));
         let ra = a * prog(now, self.loaded_at, 300.0);
         self.gone.retain(|g| now - g.2 < 300.0);
         let rows: Vec<(usize, f32, f32, f32)> = self.gone.iter().map(|&(ix, y, t)| { let k = prog(now, t, 300.0); (ix, y, 50.0 * k, 1.0 - k) })
             .chain(self.shown.iter().filter_map(|&ix| Some((ix, item_y(&self.items.as_ref()?[ix], now), 0.0, 1.0)))).collect();
+        let away = Direct::row_w(d.vw) + 20.0;
         for (ix, y, dx, fade) in rows {
             let y = 82.0 + y - self.scroll.pos;
             if y > 432.0 || y + 30.0 < 82.0 { continue }
+            // in from the left, each row on screen 30 ms after the one above it; out with the overlay
+            let lag = ((y - 82.0) / 30.0).max(0.0).round() as f64 * 30.0;
+            let dx = dx - away * (1.0 - ease_out(prog(now, self.loaded_at + lag, 500.0))) - away * (1.0 - if self.closing.is_some() { slide } else { 1.0 });
             let Some(it) = self.items.as_mut().map(|v| &mut v[ix]) else { break };
             let ha = hover_alpha(it.hov, now);
             let bg = if it.set.exists { ([134, 180, 255], 100.0 / 255.0) } else if it.importing.is_some() { ([154, 205, 50], 100.0 / 255.0) }
