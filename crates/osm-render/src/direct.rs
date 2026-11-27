@@ -107,8 +107,6 @@ pub enum Event {
     RespondLocal(Source, LocalSet),
     /// the import overlay closed or changed install: close the beatmap dialog it opened
     ImportClosed,
-    /// an imported set's rating (and online status), from osu!direct's search for its id (`r=4&q=<id>&m=-1&p=0`); answer with `rating`
-    Rating(u32),
 }
 
 /// Whether a search answer is a result list ("count\nrows", count ≥ 0).
@@ -253,9 +251,6 @@ impl Direct {
         let Some(o) = self.import.as_mut() else { return };
         if o.import_folder(now, folder) { let src = o.source(); self.events.push(Event::Import(src, vec![folder.into()])) }
     }
-    /// A set's rating and online status as osu!direct's search lists it (`None`: not found); the import overlay's rows of it show the
-    /// rating bar.
-    pub fn rating(&mut self, now: f64, set: u32, found: Option<(f32, u8)>) { if let Some(o) = self.import.as_mut() { o.rating(now, set, found) } }
     /// The hovered icon's tooltip.
     pub fn tooltip(&self) -> Option<&'static str> { (!self.sources.is_empty() && self.import.is_none() && self.icon_hov.0).then_some("Import from osu!") }
 

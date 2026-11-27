@@ -2881,12 +2881,7 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
     }
     ctx.import_events.borrow_mut().clear();
     // answers from the request threads: the search body, a row thumbnail, the stable install's sets, a finished stable import
-    // stable's search: the bancho server's, with the login (empty when signed out)
-    let own_search = |query: &str| osm_render::bancho::server().map(|_| {
-        let o = ctx.opts.borrow();
-        format!("{}/web/osu-search.php?u={}&h={}&{query}", osm_render::bancho::web("osu"), osm_render::leaderboard::url_encode(o.cfg.str("Username").unwrap_or("")), o.password.clone().unwrap_or_default())
-    });
-    enum Got { Search(Option<String>), Rating(u32, Option<(f32, u8)>), Thumb(u32, Option<osm_assets::Image>), BigThumb(u32, Option<osm_assets::Image>), Preview(u32, Option<PathBuf>, i32),
+    enum Got { Search(Option<String>), Thumb(u32, Option<osm_assets::Image>), BigThumb(u32, Option<osm_assets::Image>), Preview(u32, Option<PathBuf>, i32),
         List(osm_render::direct::Source, Result<Vec<osm_render::direct::LocalSet>, String>, std::collections::HashMap<String, osm_render::direct::LazerFiles>) }
     let (tx, rx) = mpsc::channel::<Got>();
     ctx.fade_in();
@@ -2915,7 +2910,6 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
         for g in rx.try_iter() {
             match g {
                 Got::Search(b) => d.response(now, b.as_deref()),
-                Got::Rating(set, found) => d.rating(now, set, found),
                 Got::Thumb(s, img) => d.thumb(now, s, img),
                 Got::BigThumb(s, img) => { let pv = ctx.preview_audio.borrow().as_ref().is_some_and(|p| p.0 == s); ctx.dl_panel.borrow_mut().response_thumb(cnow, s, img, pv) }
                 // the preview plays while its dialog is still up
@@ -2947,7 +2941,11 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
             let tx = tx.clone();
             match e {
                 Event::Search(query) => {
-                    let own = own_search(&query);
+                    // stable's search: the bancho server's, with the login (empty when signed out)
+                    let own = osm_render::bancho::server().map(|_| {
+                        let o = ctx.opts.borrow();
+                        format!("{}/web/osu-search.php?u={}&h={}&{query}", osm_render::bancho::web("osu"), osm_render::leaderboard::url_encode(o.cfg.str("Username").unwrap_or("")), o.password.clone().unwrap_or_default())
+                    });
                     let Some(mirror) = osm_render::direct::mirror() else {
                         std::thread::spawn(move || { let _ = tx.send(Got::Search(own.and_then(|u| osu_get(&u)).and_then(|b| String::from_utf8(b).ok()))); });
                         continue
@@ -3046,16 +3044,6 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
                     let _ = tx.send(Got::Preview(id, audio, set.preview));
                 }
                 Event::ImportClosed => ctx.dl_panel.borrow_mut().hide_response(cnow, true),
-                // an imported set's rating: osu!direct's search for its id (the mirror's, else the bancho server's), its own line only
-                Event::Rating(set) => {
-                    let query = format!("r=4&q={set}&m=-1&p=0");
-                    let (url, own) = match osm_render::direct::mirror() { Some(m) => (format!("{}?{query}", m.search), false), None => match own_search(&query) { Some(u) => (u, true), None => continue } };
-                    std::thread::spawn(move || {
-                        let body = if own { osu_get(&url) } else { http_get(&url) }.and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
-                        let found = body.lines().skip(1).filter_map(osm_render::direct::OnlineMap::parse).find(|m| m.set_id == set).map(|m| (m.rating, m.status));
-                        let _ = tx.send(Got::Rating(set, found));
-                    });
-                }
             }
         }
         if act == Action::Back && !leaving { leaving = true; ctx.fade_out(false) }
