@@ -64,10 +64,16 @@ pub fn scan_stable(install: &Path, songs: &Path, have: &std::collections::HashSe
     v
 }
 
-/// Copies the set folder `src` into `inst`'s Songs/ under its own name (`install_folder`).
-pub fn copy_stable_set(src: &Path, inst: &Path) -> io::Result<PathBuf> {
+/// Copies the set folder `src` into `inst`'s Songs/ under its own name (`install_folder`); `progress` gets the share of its bytes copied
+/// (0..1) after each file.
+pub fn copy_stable_set(src: &Path, inst: &Path, progress: &mut dyn FnMut(f64)) -> io::Result<PathBuf> {
     let name = src.file_name().ok_or(io::ErrorKind::InvalidInput)?.to_string_lossy().into_owned();
-    install_folder(inst, &name, |stage| copy_dir(src, stage))
+    let (total, mut done) = (dir_size(src).max(1), 0u64);
+    install_folder(inst, &name, |stage| copy_dir(src, stage, &mut |n| { done += n; progress(done as f64 / total as f64) }))
+}
+
+fn dir_size(dir: &Path) -> u64 {
+    fs::read_dir(dir).into_iter().flatten().flatten().map(|e| { let p = e.path(); if p.is_dir() { dir_size(&p) } else { e.metadata().map_or(0, |m| m.len()) } }).sum()
 }
 
 /// Makes `inst`'s Songs/<name> with `fill`: built in Downloads/ first, then moved in whole, so the Songs watcher sees one finished
@@ -77,18 +83,19 @@ fn install_folder(inst: &Path, name: &str, fill: impl FnOnce(&Path) -> io::Resul
     if dest.exists() { return Err(io::ErrorKind::AlreadyExists.into()) }
     let stage = inst.join("Downloads").join(format!("{name}.importing"));
     let _ = fs::remove_dir_all(&stage);
-    let r = fs::create_dir_all(&stage).and_then(|_| fill(&stage)).and_then(|_| fs::rename(&stage, &dest).or_else(|_| copy_dir(&stage, &dest).inspect_err(|_| { let _ = fs::remove_dir_all(&dest); })));
+    let r = fs::create_dir_all(&stage).and_then(|_| fill(&stage)).and_then(|_| fs::rename(&stage, &dest).or_else(|_| copy_dir(&stage, &dest, &mut |_| ()).inspect_err(|_| { let _ = fs::remove_dir_all(&dest); })));
     let _ = fs::remove_dir_all(&stage);
     osm_assets::forget_listings();
     r.map(|_| dest)
 }
 
-fn copy_dir(src: &Path, dst: &Path) -> io::Result<()> {
+/// `copied` gets each file's size once it is copied.
+fn copy_dir(src: &Path, dst: &Path, copied: &mut dyn FnMut(u64)) -> io::Result<()> {
     fs::create_dir_all(dst)?;
     for e in fs::read_dir(src)? {
         let e = e?;
         let (p, to) = (e.path(), dst.join(e.file_name()));
-        if p.is_dir() { copy_dir(&p, &to)? } else { fs::copy(&p, &to)?; }
+        if p.is_dir() { copy_dir(&p, &to, copied)? } else { copied(fs::copy(&p, &to)?) }
     }
     Ok(())
 }
@@ -140,8 +147,10 @@ pub fn lazer_file(data_dir: &Path, files: &LazerFiles, name: &str) -> Option<Pat
 }
 
 /// Rebuilds a lazer set as Songs/<folder> in `inst` (`install_folder`): every file copied from lazer's store under its name in the
-/// set; a name that would leave the folder (absolute, "..", a drive) or a missing file fails the set.
-pub fn copy_lazer_set(data_dir: &Path, files: &LazerFiles, folder: &str, inst: &Path) -> io::Result<PathBuf> {
+/// set; a name that would leave the folder (absolute, "..", a drive) or a missing file fails the set. `progress`: as `copy_stable_set`'s.
+pub fn copy_lazer_set(data_dir: &Path, files: &LazerFiles, folder: &str, inst: &Path, progress: &mut dyn FnMut(f64)) -> io::Result<PathBuf> {
+    let total: u64 = files.iter().filter_map(|f| osm_db::lazer::file_path(data_dir, &f.1)).map(|p| fs::metadata(p).map_or(0, |m| m.len())).sum::<u64>().max(1);
+    let mut done = 0u64;
     install_folder(inst, folder, |stage| {
         for (name, hash) in files {
             let parts: Vec<&str> = name.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").collect();
@@ -149,7 +158,8 @@ pub fn copy_lazer_set(data_dir: &Path, files: &LazerFiles, folder: &str, inst: &
             let to = parts.iter().fold(stage.to_path_buf(), |p, s| p.join(s));
             if let Some(d) = to.parent() { fs::create_dir_all(d)? }
             let from = osm_db::lazer::file_path(data_dir, hash).ok_or_else(|| io::Error::other(format!("bad hash for {name:?}")))?;
-            fs::copy(&from, &to)?;
+            done += fs::copy(&from, &to)?;
+            progress(done as f64 / total as f64);
         }
         Ok(())
     })
@@ -182,10 +192,13 @@ mod tests {
         assert_eq!((sets[0].map.server_file.as_str(), sets[0].audio.as_str(), sets[0].preview), ("1 A - T", "", -1));
         // set ids osmium has count as imported too
         assert!(scan_stable(&stable, &inst.join("Songs"), &[1].into())[0].exists);
-        let dest = copy_stable_set(&stable.join("Songs/1 A - T"), &inst).unwrap();
+        let mut seen = vec![];
+        let dest = copy_stable_set(&stable.join("Songs/1 A - T"), &inst, &mut |p| seen.push(p)).unwrap();
+        // the share of the set's bytes, after each of its 4 files, up to all of it
+        assert!(seen.len() == 4 && seen.windows(2).all(|w| w[0] < w[1]) && seen[3] == 1.0);
         assert!(dest.join("sb/x.png").is_file() && dest.join("b.osu").is_file() && stable.join("Songs/1 A - T/a.osu").is_file());
         assert_eq!(fs::read_dir(inst.join("Downloads")).unwrap().count(), 0);
-        assert!(copy_stable_set(&stable.join("Songs/2 B - T"), &inst).is_err());
+        assert!(copy_stable_set(&stable.join("Songs/2 B - T"), &inst, &mut |_| ()).is_err());
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -211,13 +224,15 @@ mod tests {
         // lazer's store holds the files by hash; the copy gets them back under their names
         let f = &files["1100 Artist 100 - Title 100"];
         for (n, h) in f { let p = osm_db::lazer::file_path(&lazer, h).unwrap(); fs::create_dir_all(p.parent().unwrap()).unwrap(); fs::write(p, n).unwrap() }
-        let dest = copy_lazer_set(&lazer, f, "1100 Artist 100 - Title 100", &inst).unwrap();
+        let mut last = 0.0;
+        let dest = copy_lazer_set(&lazer, f, "1100 Artist 100 - Title 100", &inst, &mut |p| last = p).unwrap();
+        assert_eq!(last, 1.0);
         assert_eq!(fs::read_to_string(dest.join("sb/bg.jpg")).unwrap(), "sb/bg.jpg");
         assert_eq!(fs::read_to_string(dest.join("map 100.osu")).unwrap(), "map 100.osu");
         assert_eq!(lazer_file(&lazer, f, "AUDIO.MP3"), osm_db::lazer::file_path(&lazer, &f[0].1));
         // a missing file or a name leaving the folder fails the set and leaves nothing behind
-        assert!(copy_lazer_set(&lazer, &files["1101 Artist 101 - Title 101"], "1101 Artist 101 - Title 101", &inst).is_err());
-        assert!(copy_lazer_set(&lazer, &vec![("../evil".into(), f[0].1.clone())], "x", &inst).is_err());
+        assert!(copy_lazer_set(&lazer, &files["1101 Artist 101 - Title 101"], "1101 Artist 101 - Title 101", &inst, &mut |_| ()).is_err());
+        assert!(copy_lazer_set(&lazer, &vec![("../evil".into(), f[0].1.clone())], "x", &inst, &mut |_| ()).is_err());
         assert!(!inst.join("Songs/1101 Artist 101 - Title 101").exists() && !inst.join("Songs/x").exists() && !root.join("osmium/evil").exists());
         assert_eq!(fs::read_dir(inst.join("Downloads")).unwrap().count(), 0);
         fs::remove_dir_all(&root).unwrap();

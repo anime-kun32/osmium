@@ -1,5 +1,5 @@
 // dev aid: render the osu!direct screen headless after `ms` of frames, with `typed` typed at 100 ms and the status list opened at 300 ms
-// when `open` is 1; typed "@icon": the import icon alone, "@stable": the import overlay (opened at 100 ms over two osu!direct rows) on ./osu!(stable) with rows 1 and 3 ticked (`open` 1: its "Import from:" dropdown opened at 1300 ms, 2: its "Mode:" one). usage: direct_shot <w> <h> <ms> <typed> <open> <out.ppm>
+// when `open` is 1; typed "@icon": the import icon alone, "@stable": the import overlay (opened at 100 ms over two osu!direct rows) on ./osu!(stable) with rows 1 and 3 ticked (`open` 1: its "Import from:" dropdown opened at 1300 ms, 2: its "Mode:" one, 3: the second set importing, 60 % copied). usage: direct_shot <w> <h> <ms> <typed> <open> <out.ppm>
 use osm_assets::{Resources, SkinLookup};
 use osm_render::direct::{Direct, In};
 fn main() {
@@ -16,6 +16,8 @@ fn main() {
     let r = h as f32 / 480.0;
     let mut t = 0.0;
     let stable = a[3] == "@stable";
+    // `open` 3: the second set imported from 1000 ms, 60 % copied
+    let mut second: Option<String> = None;
     d.set_import_sources(if stable || a[3] == "@icon" { vec![osm_render::direct::Source::Stable, osm_render::direct::Source::Lazer] } else { vec![] });
     while t < end {
         let typed = if (100.0..116.6).contains(&t) && !a[3].starts_with('@') { a[3].as_str() } else { "" };
@@ -23,7 +25,9 @@ fn main() {
         let (mouse, buttons) = if stable {
             let icon = if w as f32 / r - 34.0 >= 645.0 { (w as f32 - 22.0 * r, 30.0 * r) } else { (w as f32 - 22.0 * r, 63.0 * r) };
             if (150.0..170.0).contains(&t) {
-                d.import_list(t, osm_render::direct::Source::Stable, Ok(osm_render::direct::scan_stable(std::path::Path::new("osu!(stable)"), std::path::Path::new("/nonexistent"), &Default::default())));
+                let sets = osm_render::direct::scan_stable(std::path::Path::new("osu!(stable)"), std::path::Path::new("/nonexistent"), &Default::default());
+                second = sets.get(1).map(|s| s.folder.clone());
+                d.import_list(t, osm_render::direct::Source::Stable, Ok(sets));
                 d.import_list(t, osm_render::direct::Source::Lazer, Err("not read in this example".into()));
             }
             let row = |k: f32| (20.0 * r, (96.0 + 30.0 * k) * r);
@@ -38,6 +42,7 @@ fn main() {
             let l = |set: u32, st: u8, r: f32, art: &str, ti: &str| format!("{set} x.osz|{art}|{ti}|mapper{set}|{st}|{r}|2024-05-0{} 13:04:05|{set}|1|0|0|1000||Easy@0,Normal@0,Hard@1,Insane@3", set % 9 + 1);
             d.response(t, Some(&format!("3\n{}\n{}\n{}", l(1011011, 1, 9.4, "nekodex", "new beginnings"), l(1388906, 4, 8.5, "Raphlesia & BilliumMoto", "My Love"), l(5, 0, 0.0, "", "Pending map"))));
         }
+        if a[4] == "3" && (1000.0..1016.6).contains(&t) { if let Some(f) = &second { d.import_pick(t, f); d.import_progress(osm_render::direct::Source::Stable, f, 0.6) } }
         d.update(t, &In { mouse, buttons, wheel: 0.0, edits: &[osm_render::text_edit::Edit::typed(typed)], enter: false, escape: false, taken: false, leaving: false, chat: false }, (w, h));
         t += 16.6;
     }

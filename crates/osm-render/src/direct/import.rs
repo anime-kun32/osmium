@@ -106,6 +106,8 @@ struct Item {
     /// `tick`: when it was ticked (a running count: the newest tick is the panel's dialog)
     set: LocalSet, selected: bool, check_at: f64, tick: u64, importing: Option<f64>, hov: (bool, f64, f32), thumb: Option<(Arc<Image>, f64)>, thumb_asked: bool,
     born: f64, key: String, y: (f32, f32, f64, f64),
+    /// the share of it copied in so far (osu!direct's green download bar)
+    progress: Option<f64>,
 }
 
 /// A set's osu!direct panel row id: `IMPORT_ROW` (never a download's) | FNV-1a of install + folder.
@@ -118,7 +120,7 @@ fn item_y(it: &Item, now: f64) -> f32 { let (a, b, t0, d) = it.y; a + (b - a) * 
 
 /// A row's look, kept for a row that is leaving.
 #[derive(Clone)]
-struct Look { map: OnlineMap, thumb: Option<(Arc<Image>, f64)>, born: f64, bg: ([u8; 3], f32), sub: String, suffix: &'static str, check: Option<(bool, f64)> }
+struct Look { map: OnlineMap, thumb: Option<(Arc<Image>, f64)>, born: f64, bg: ([u8; 3], f32), sub: String, suffix: &'static str, check: Option<(bool, f64)>, progress: Option<f64> }
 
 /// A row leaving: its look, y, since, dimmed (1000 ms fade in place) or removed (300 ms fade + 50 right), the alpha it fades from
 /// (a dimmed row removed when the search answers fades on from where its dimming got to, as stable's FadeOut does)
@@ -172,7 +174,7 @@ impl Overlay {
         let items = sets.into_iter().map(|set| {
             let m = &set.map;
             let key = format!("{} {} {} {}", m.artist, m.title, m.creator, set.folder).to_lowercase();
-            Item { set, selected: false, check_at: f64::MIN, tick: 0, importing: None, hov: (false, f64::MIN, 25.0), thumb: None, thumb_asked: false, born: now, key, y: (f32::NAN, f32::NAN, now, 0.0) }
+            Item { set, selected: false, check_at: f64::MIN, tick: 0, importing: None, hov: (false, f64::MIN, 25.0), thumb: None, thumb_asked: false, born: now, key, y: (f32::NAN, f32::NAN, now, 0.0), progress: None }
         }).collect();
         if source != self.source { self.stash[source.index()] = Some(items) } else { self.items = Some(items) }
         // every install read and none picked by hand: show the one with more sets (stable on a tie)
@@ -266,8 +268,10 @@ impl Overlay {
             return;
         }
         let Some(ix) = self.items.iter().flatten().position(|i| i.set.folder == folder) else { return };
-        if !ok { self.items.as_mut().unwrap()[ix].importing = None; self.failed += 1; return }
+        if !ok { let it = &mut self.items.as_mut().unwrap()[ix]; (it.importing, it.progress) = (None, None); self.failed += 1; return }
         self.done += 1;
+        // done: the bar full green as it leaves (a finished osu!direct download's)
+        self.items.as_mut().unwrap()[ix].progress = Some(1.0);
         if let Some(k) = self.shown.iter().position(|&i| i == ix) {
             let g = Gone { look: self.look(ix, now, vw), y: item_y(&self.items.as_ref().unwrap()[ix], now), t0: now, dim: false, from: 1.0 };
             self.gone.push(g);
@@ -294,6 +298,12 @@ impl Overlay {
         d.events.push(Event::Import(self.source, folders));
         self.sync_dialog(d);
         true
+    }
+
+    /// The share of a set copied in so far.
+    pub(super) fn copy_progress(&mut self, source: Source, folder: &str, p: f64) {
+        let list = if source == self.source { self.items.as_mut() } else { self.stash[source.index()].as_mut() };
+        if let Some(it) = list.into_iter().flatten().find(|i| i.set.folder == folder && i.importing.is_some()) { it.progress = Some(p) }
     }
 
     /// Start importing that folder of the install shown (the beatmap dialog's Import, a second click on a row): its row flashes green.
@@ -326,7 +336,7 @@ impl Overlay {
         let bg = if it.selected { (PINK, (hover_alpha(it.hov, now) + 100.0) / 255.0) } else { bg_colour(it.set.exists, hover_alpha(it.hov, now), it.importing, now, Direct::row_w(vw) - 20.0) };
         Look { map: it.set.map.clone(), thumb: it.thumb.clone(), born: it.born, bg,
             sub: format!("{n} {}", if n == 1 { "difficulty" } else { "difficulties" }),
-            suffix: if it.importing.is_some() { " [Importing]" } else if it.set.exists { " [Imported]" } else { "" }, check: pickable.then_some((it.selected, it.check_at)) }
+            suffix: if it.importing.is_some() { " [Importing]" } else if it.set.exists { " [Imported]" } else { "" }, check: pickable.then_some((it.selected, it.check_at)), progress: it.progress }
     }
 
     /// Every shown row leaves: dimmed (a new filter) or removed (closing).
@@ -523,7 +533,8 @@ impl Overlay {
     #[allow(clippy::too_many_arguments)]
     fn draw_look(d: &mut Direct, cv: &mut Canvas, l: &Look, (dx, y): (f32, f32), rw: f32, a: f32, now: f64) {
         if let Some((on, at)) = l.check { d.draw_check(cv, (20.0 + dx, y + 14.0), BOX, on, at, a, now) }
-        d.draw_row(cv, (ROW_X + dx, y), rw, a, &l.map, l.bg, None, l.thumb.clone(), l.born, l.suffix, &l.sub, false, now);
+        // (an import's copy fills osu!direct's green download bar)
+        d.draw_row(cv, (ROW_X + dx, y), rw, a, &l.map, l.bg, l.progress, l.thumb.clone(), l.born, l.suffix, &l.sub, false, now);
     }
 
     pub(super) fn draw(&mut self, d: &mut Direct, cv: &mut Canvas, now: f64) {
@@ -847,5 +858,22 @@ mod tests {
         // nothing ticked: the dialog's Import takes its set alone
         d.import_pick(t, "mania");
         assert_eq!(d.take_events(), [Event::Import(Source::Stable, vec!["mania".into()])]);
+    }
+
+    #[test]
+    fn an_import_fills_the_green_bar_and_leaves_full() {
+        let mut o = Overlay::new(0.0, vec![Source::Stable]);
+        o.set_list(0.0, Source::Stable, Ok(vec![set("1 a", "Alpha", false), set("2 b", "Beta", false)]));
+        o.finish_search(0.0);
+        assert!(o.import_folder(10.0, "1 a") && o.import_folder(10.0, "2 b"));
+        // the copy's progress fills osu!direct's green download bar
+        o.copy_progress(Source::Stable, "1 a", 0.4);
+        assert_eq!((o.look(0, 20.0, 640.0).progress, o.look(1, 20.0, 640.0).progress), (Some(0.4), None));
+        // done: the row leaves with the bar full; a failure clears its bar
+        o.imported(30.0, Source::Stable, "1 a", true, 640.0);
+        assert_eq!(o.gone.last().map(|g| g.look.progress), Some(Some(1.0)));
+        o.copy_progress(Source::Stable, "2 b", 0.5);
+        o.imported(40.0, Source::Stable, "2 b", false, 640.0);
+        assert_eq!(o.look(1, 50.0, 640.0).progress, None);
     }
 }

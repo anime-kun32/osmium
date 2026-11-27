@@ -174,7 +174,7 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// imports from osu!(stable) / osu!(lazer): the copy threads' messages, finished sets for the open osu!direct, the beatmap dialog's Import picks
     /// the import overlay's rows in the osu!direct panel (ticked / importing sets) and clicks on them (unticks)
     import_rows: RefCell<Vec<osm_render::downloads::Item>>, import_unpicks: RefCell<Vec<u64>>,
-    import_chan: (mpsc::Sender<CopyMsg>, mpsc::Receiver<CopyMsg>), import_events: RefCell<Vec<(osm_render::direct::Source, String, bool)>>, import_picks: RefCell<Vec<String>>, redownload: RefCell<Option<(osm_render::direct::OnlineMap, bool)>>,
+    import_chan: (mpsc::Sender<CopyMsg>, mpsc::Receiver<CopyMsg>), import_events: RefCell<Vec<(osm_render::direct::Source, String, bool)>>, import_progress: RefCell<Vec<(osm_render::direct::Source, String, f64)>>, import_picks: RefCell<Vec<String>>, redownload: RefCell<Option<(osm_render::direct::OnlineMap, bool)>>,
     goto_set: std::cell::Cell<Option<u32>>, preview_audio: RefCell<Option<(u32, osm_audio::Engine, f64)>>,
     /// an import preview's song-select fades (`start_preview`): its level and start (`None`: osu!direct's, full volume as stable's), one
     /// fading out (engine, level), the next waiting for that fade (set, music, start, length), the last tick
@@ -890,6 +890,7 @@ impl Ctx<'_> {
         for m in self.import_chan.1.try_iter() {
             match m {
                 CopyMsg::One(src, folder, ok) => if self.in_direct.get() { self.import_events.borrow_mut().push((src, folder, ok)) },
+                CopyMsg::Progress(src, folder, p) => if self.in_direct.get() { self.import_progress.borrow_mut().push((src, folder, p)) },
                 CopyMsg::Batch(ok, failed) => {
                     let mut n = self.notes.borrow_mut();
                     if !ok.is_empty() {
@@ -2054,7 +2055,7 @@ fn game_main() {
         full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), discord: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
         chat: RefCell::new(chat), chat_play: Default::default(), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), watch_online: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, builtin)), dl_abort: Default::default(), in_direct: Default::default(),
-        row_dls: Default::default(), dl_events: Default::default(), import_rows: Default::default(), import_unpicks: Default::default(), import_chan: mpsc::channel(), import_events: Default::default(), import_picks: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(), preview_fade: Default::default(), preview_out: Default::default(), preview_next: Default::default(), preview_t: std::cell::Cell::new(f64::NAN), preview_held: Default::default(),
+        row_dls: Default::default(), dl_events: Default::default(), import_rows: Default::default(), import_unpicks: Default::default(), import_chan: mpsc::channel(), import_events: Default::default(), import_progress: Default::default(), import_picks: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(), preview_fade: Default::default(), preview_out: Default::default(), preview_next: Default::default(), preview_t: std::cell::Cell::new(f64::NAN), preview_held: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     // the cfg's screen setup, at once (no transition at start-up)
@@ -2912,7 +2913,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
 }
 
 /// A message from an import thread: a set done (install, folder, ok), then the batch's imported sets ("Artist - Title") and failure count.
-enum CopyMsg { One(osm_render::direct::Source, String, bool), Batch(Vec<String>, usize) }
+enum CopyMsg { One(osm_render::direct::Source, String, bool), Progress(osm_render::direct::Source, String, f64), Batch(Vec<String>, usize) }
 
 /// osu!direct (stable's OnlineSelection mode) over the menu background; returns when Back / Esc / a window close faded it out.
 fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_audio::Engine, bank: &osm_audio::Bank, bg: (Arc<osm_assets::Image>, f32)) {
@@ -2936,6 +2937,7 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
         d.set_import_sources([(Source::Stable, stable.is_some()), (Source::Lazer, lazer.is_some())].into_iter().filter(|s| s.1).map(|s| s.0).collect());
     }
     ctx.import_events.borrow_mut().clear();
+    ctx.import_progress.borrow_mut().clear();
     // answers from the request threads: the search body, a row thumbnail, the stable install's sets, a finished stable import
     enum Got { Search(Option<String>), Thumb(u32, Option<osm_assets::Image>), BigThumb(u32, Option<osm_assets::Image>), Preview(u32, Option<PathBuf>, i32, bool),
         List(osm_render::direct::Source, Result<Vec<osm_render::direct::LocalSet>, String>, std::collections::HashMap<String, osm_render::direct::LazerFiles>) }
@@ -2991,6 +2993,7 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
             let dl = ctx.downloads.borrow();
             d.set_downloads(now, |set| dl.progress(set));
         }
+        for (src, folder, p) in ctx.import_progress.borrow_mut().drain(..) { d.import_progress(src, &folder, p) }
         for (src, folder, ok) in ctx.import_events.borrow_mut().drain(..) { d.imported(now, src, &folder, ok) }
         for folder in ctx.import_picks.borrow_mut().drain(..) { d.import_pick(now, &folder) }
         for id in ctx.import_unpicks.borrow_mut().drain(..) { if d.import_unpick(now, id) { play(&["check-off"]) } }
@@ -3080,9 +3083,10 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
                     std::thread::spawn(move || {
                         let (mut ok, mut failed) = (vec![], 0);
                         for (f, files, title) in jobs {
+                            let progress = &mut |p| { let _ = tx.send(CopyMsg::Progress(src, f.clone(), p)); };
                             let r = match (src, &stable, &lazer, &files) {
-                                (Source::Stable, Some(st), _, _) => osm_render::direct::copy_stable_set(&st.join("Songs").join(&f), &inst),
-                                (Source::Lazer, _, Some(lz), Some(files)) => osm_render::direct::copy_lazer_set(lz, files, &f, &inst),
+                                (Source::Stable, Some(st), _, _) => osm_render::direct::copy_stable_set(&st.join("Songs").join(&f), &inst, progress),
+                                (Source::Lazer, _, Some(lz), Some(files)) => osm_render::direct::copy_lazer_set(lz, files, &f, &inst, progress),
                                 _ => Err(std::io::Error::other("install not found")),
                             };
                             if let Err(e) = &r { eprintln!("importing {f} from {}: {e}", src.label()) }

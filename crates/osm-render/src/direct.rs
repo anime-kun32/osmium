@@ -248,6 +248,8 @@ impl Direct {
     pub fn import_list(&mut self, now: f64, source: Source, sets: Result<Vec<LocalSet>, String>) { if let Some(o) = self.import.as_mut() { o.set_list(now, source, sets) } }
     /// A set's import finished (`ok`: copied into Songs/).
     pub fn imported(&mut self, now: f64, source: Source, folder: &str, ok: bool) { let vw = self.vw; if let Some(o) = self.import.as_mut() { o.imported(now, source, folder, ok, vw) } }
+    /// A set being imported has `p` (0..1) of its bytes copied: its row's green bar.
+    pub fn import_progress(&mut self, source: Source, folder: &str, p: f64) { if let Some(o) = self.import.as_mut() { o.copy_progress(source, folder, p) } }
     /// The beatmap dialog's Import: every ticked set when the dialog's is ticked, else that set (unless it is in osmium or importing).
     pub fn import_pick(&mut self, now: f64, folder: &str) {
         let Some(mut o) = self.import.take() else { return };
