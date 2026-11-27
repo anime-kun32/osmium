@@ -409,9 +409,7 @@ impl Overlay {
                 Some(v) if v.is_empty() => format!("No beatmaps found in {}", self.source.label()),
                 Some(_) if busy => format!("Importing {} of {}...", self.done + self.failed + 1, self.queued),
                 Some(_) => {
-                    let mut s = format!("{} {}, {selected} selected", self.shown.len(), if self.shown.len() == 1 { "map" } else { "maps" });
-                    if self.failed > 0 { s += &format!(", {} failed", self.failed) }
-                    s
+                    format!("{} {}, {selected} selected", self.shown.len(), if self.shown.len() == 1 { "map" } else { "maps" })
                 }
             };
             d.text(cv, &info, 11.0, Face::Bold, (20.0, 40.0), (0.0, 0.0), [154, 205, 50], a, false);

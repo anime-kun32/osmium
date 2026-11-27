@@ -4,7 +4,7 @@ use super::OnlineMap;
 use std::{collections::HashMap, fs, io, path::{Path, PathBuf}};
 
 /// The installs maps are imported from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Source { Stable, Lazer }
 
 impl Source {

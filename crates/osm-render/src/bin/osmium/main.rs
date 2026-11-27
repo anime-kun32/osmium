@@ -174,6 +174,10 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// imports from osu!(stable) / osu!(lazer): the copy threads' messages, finished sets for the open osu!direct, the beatmap dialog's Import picks
     import_chan: (mpsc::Sender<CopyMsg>, mpsc::Receiver<CopyMsg>), import_events: RefCell<Vec<(osm_render::direct::Source, String, bool)>>, import_picks: RefCell<Vec<String>>, redownload: RefCell<Option<(osm_render::direct::OnlineMap, bool)>>,
     goto_set: std::cell::Cell<Option<u32>>, preview_audio: RefCell<Option<(u32, osm_audio::Engine, f64)>>,
+    /// an import preview's song-select fades (`start_preview`): its level and start (`None`: osu!direct's, full volume as stable's), one
+    /// fading out (engine, level), the next waiting for that fade (set, music, start, length), the last tick
+    preview_fade: std::cell::Cell<Option<(f64, f64)>>, preview_out: RefCell<Option<(osm_audio::Engine, f64)>>,
+    preview_next: RefCell<Option<(u32, Arc<osm_audio::Music>, f64, f64)>>, preview_t: std::cell::Cell<f64>,
     /// the screen's music is paused for that preview (`preview_hold`)
     preview_held: std::cell::Cell<bool>,
     /// cursor ripples (spawn ms of `t0`, window px); the drawn cursor history's clock last frame; set by the play loop each frame:
@@ -378,10 +382,50 @@ impl Ctx<'_> {
     /// While the beatmap dialog's preview plays the screen's music is paused (every frame, so a newly started track is too); it goes on
     /// when the preview ends or its dialog closes. Menu and song select (osu!direct has its music paused already).
     fn preview_hold(&self, e: Option<&osm_audio::Engine>) {
-        let previewing = self.preview_audio.borrow().is_some();
+        let previewing = self.preview_audio.borrow().is_some() || self.preview_out.borrow().is_some() || self.preview_next.borrow().is_some();
         if let Some(e) = e { if previewing { e.pause(true) } else if self.preview_held.get() { e.pause(false) } }
         self.preview_held.set(previewing);
     }
+    /// Stop the beatmap dialog's preview: an import preview fades out like song select's (`SongSelection.UpdateMusic`: the level −8 per
+    /// update, 0.96 / ms, to 10, then it stops); osu!direct's stops at once (stable's `ResetAudioPreview`).
+    fn stop_preview(&self) {
+        let Some((_, mut e, _)) = self.preview_audio.borrow_mut().take() else { return };
+        match self.preview_fade.take() {
+            Some((k, _)) => if let Some((mut o, _)) = self.preview_out.borrow_mut().replace((e, k)) { o.stop() },
+            None => e.stop(),
+        }
+    }
+
+    /// Start a dialog preview of `m` at `start` ms. `fade` (an import's: the map's own audio, like song select's preview): after a
+    /// preview still fading out, from silence, held at 0 until the audio reaches `start`, then +2 per 60 fps tick (0.12 / ms) to 100;
+    /// osu!direct's play at once at full volume (stable's).
+    fn start_preview(&self, set: u32, m: Arc<osm_audio::Music>, start: f64, len: f64, fade: bool) {
+        self.stop_preview();
+        *self.preview_next.borrow_mut() = None;
+        if fade && self.preview_out.borrow().is_some() { *self.preview_next.borrow_mut() = Some((set, m, start, len)); return }
+        let e = osm_audio::Engine::start(Some(m), start);
+        if fade { e.music_volume(0.0) }
+        *self.preview_audio.borrow_mut() = Some((set, e, len));
+        self.preview_fade.set(fade.then_some((0.0, start)));
+    }
+
+    /// Every frame: the import previews' fades.
+    fn preview_tick(&self) {
+        let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+        let dt = if self.preview_t.get().is_nan() { 0.0 } else { (now - self.preview_t.get()).clamp(0.0, 100.0) };
+        self.preview_t.set(now);
+        if let (Some((k, start)), Some(p)) = (self.preview_fade.get(), self.preview_audio.borrow().as_ref()) {
+            let k = if p.1.song_time() < start { 0.0 } else { (k + 0.12 * dt).min(100.0) };
+            p.1.music_volume((k / 100.0) as f32);
+            self.preview_fade.set(Some((k, start)));
+        }
+        let faded = self.preview_out.borrow_mut().as_mut().is_some_and(|(e, k)| { *k -= 0.96 * dt; e.music_volume((k.max(0.0) / 100.0) as f32); *k <= 10.0 });
+        if faded {
+            if let Some((mut e, _)) = self.preview_out.borrow_mut().take() { e.stop() }
+            if let Some((set, m, start, len)) = self.preview_next.borrow_mut().take() { self.start_preview(set, m, start, len, true) }
+        }
+    }
+
     /// Alt+Enter (Menu / SelectPlay only) toggles cfg `Fullscreen`; `present` applies it. True: the Enter was taken.
     fn alt_enter(&self, win: &Window) -> bool {
         let alt = win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight);
@@ -669,12 +713,13 @@ impl Ctx<'_> {
                 Event::Download(m, nv) => self.start_row_download(win, m, nv, false),
                 Event::Url(u) => open_url(&u),
                 Event::Import(m) => self.import_picks.borrow_mut().push(m.server_file),
-                Event::Closed => if let Some((_, mut e, _)) = self.preview_audio.borrow_mut().take() { e.stop() },
+                Event::Closed => self.stop_preview(),
             }
         }
         // the preview stops at its end
         let ended = self.preview_audio.borrow().as_ref().is_some_and(|p| p.1.song_time() >= p.2);
-        if ended { if let Some((_, mut e, _)) = self.preview_audio.borrow_mut().take() { e.stop() } }
+        if ended { self.stop_preview() }
+        self.preview_tick();
         let o = self.opts.borrow_mut();
         // Ctrl+O is the panel's: the menu must not also see its O key
         let took = took || ctrl_o;
@@ -840,13 +885,15 @@ impl Ctx<'_> {
                 CopyMsg::One(src, folder, ok) => if self.in_direct.get() { self.import_events.borrow_mut().push((src, folder, ok)) },
                 CopyMsg::Batch(ok, failed) => {
                     let mut n = self.notes.borrow_mut();
-                    if ok > 0 {
-                        n.show(&format!("Imported {ok} {} from osu!", if ok == 1 { "map" } else { "maps" }), [255; 3], 3000.0, None, now, h);
+                    if !ok.is_empty() {
+                        // "Imported Artist - Title" (one), "Imported 15 beatmaps" (more), white 3 s as osu!direct's "Finished downloading …"
+                        let text = if let [one] = &ok[..] { format!("Imported {one}") } else { format!("Imported {} beatmaps", ok.len()) };
+                        n.show(&text, [255; 3], 3000.0, None, now, h);
                         if !(self.playing.get() && !self.opts.borrow().cfg.bool("PopupDuringGameplay", true)) {
                             if let Some(s) = self.bank.named("match-confirm") { self.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
                         }
                     }
-                    if failed > 0 { n.show_default(&format!("Couldn't import {failed} {} from osu!", if failed == 1 { "map" } else { "maps" }), now, h) }
+                    if failed > 0 { n.show_default(&format!("Couldn't import {failed} {}", if failed == 1 { "beatmap" } else { "beatmaps" }), now, h) }
                 }
             }
         }
@@ -2000,7 +2047,7 @@ fn game_main() {
         full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), discord: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
         chat: RefCell::new(chat), chat_play: Default::default(), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), watch_online: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, builtin)), dl_abort: Default::default(), in_direct: Default::default(),
-        row_dls: Default::default(), dl_events: Default::default(), import_chan: mpsc::channel(), import_events: Default::default(), import_picks: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(), preview_held: Default::default(),
+        row_dls: Default::default(), dl_events: Default::default(), import_chan: mpsc::channel(), import_events: Default::default(), import_picks: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(), preview_fade: Default::default(), preview_out: Default::default(), preview_next: Default::default(), preview_t: std::cell::Cell::new(f64::NAN), preview_held: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     // the cfg's screen setup, at once (no transition at start-up)
@@ -2857,8 +2904,8 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     }
 }
 
-/// A message from an import thread: a set done (install, folder, ok), then the batch's (imported, failed) counts.
-enum CopyMsg { One(osm_render::direct::Source, String, bool), Batch(usize, usize) }
+/// A message from an import thread: a set done (install, folder, ok), then the batch's imported sets ("Artist - Title") and failure count.
+enum CopyMsg { One(osm_render::direct::Source, String, bool), Batch(Vec<String>, usize) }
 
 /// osu!direct (stable's OnlineSelection mode) over the menu background; returns when Back / Esc / a window close faded it out.
 fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_audio::Engine, bank: &osm_audio::Bank, bg: (Arc<osm_assets::Image>, f32)) {
@@ -2875,13 +2922,15 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
     // and osu!(lazer)'s library (only ever read): its sets' file lists once scanned, by the folder they get
     let lazer = osm_db::lazer::find_data_dir();
     let mut lazer_files: std::collections::HashMap<String, osm_render::direct::LazerFiles> = Default::default();
+    // each listed set's "Artist - Title", for the import notification
+    let mut import_titles: std::collections::HashMap<(osm_render::direct::Source, String), String> = Default::default();
     {
         use osm_render::direct::Source;
         d.set_import_sources([(Source::Stable, stable.is_some()), (Source::Lazer, lazer.is_some())].into_iter().filter(|s| s.1).map(|s| s.0).collect());
     }
     ctx.import_events.borrow_mut().clear();
     // answers from the request threads: the search body, a row thumbnail, the stable install's sets, a finished stable import
-    enum Got { Search(Option<String>), Thumb(u32, Option<osm_assets::Image>), BigThumb(u32, Option<osm_assets::Image>), Preview(u32, Option<PathBuf>, i32),
+    enum Got { Search(Option<String>), Thumb(u32, Option<osm_assets::Image>), BigThumb(u32, Option<osm_assets::Image>), Preview(u32, Option<PathBuf>, i32, bool),
         List(osm_render::direct::Source, Result<Vec<osm_render::direct::LocalSet>, String>, std::collections::HashMap<String, osm_render::direct::LazerFiles>) }
     let (tx, rx) = mpsc::channel::<Got>();
     ctx.fade_in();
@@ -2914,16 +2963,21 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
                 Got::BigThumb(s, img) => { let pv = ctx.preview_audio.borrow().as_ref().is_some_and(|p| p.0 == s); ctx.dl_panel.borrow_mut().response_thumb(cnow, s, img, pv) }
                 // the preview plays while its dialog is still up
                 // (a stable set's own audio starts at its preview point, none: 40 % in, as song select's preview)
-                Got::Preview(s, Some(path), at) => if ctx.dl_panel.borrow().responding() == Some(s) {
+                // (an import's fades in and out like song select's preview; osu!direct's plays as stable's, at once)
+                Got::Preview(s, Some(path), at, fade) => if ctx.dl_panel.borrow().responding() == Some(s) {
                     if let Some(m) = osm_audio::Music::open(&path) {
                         let len = m.len_ms();
                         let start = if at >= 0 { at as f64 } else { len * 0.4 };
-                        if let Some((_, mut e, _)) = ctx.preview_audio.borrow_mut().replace((s, osm_audio::Engine::start(Some(m), start), len)) { e.stop() }
+                        ctx.start_preview(s, m, start, len, fade);
                         ctx.dl_panel.borrow_mut().preview_started(cnow, s);
                     }
                 },
-                Got::Preview(_, None, _) => {}
-                Got::List(src, sets, files) => { lazer_files.extend(files); d.import_list(now, src, sets) }
+                Got::Preview(_, None, _, _) => {}
+                Got::List(src, sets, files) => {
+                    lazer_files.extend(files);
+                    for s in sets.iter().flatten() { import_titles.insert((src, s.folder.clone()), if s.map.artist.is_empty() { s.map.title.clone() } else { format!("{} - {}", s.map.artist, s.map.title) }); }
+                    d.import_list(now, src, sets)
+                }
             }
         }
         {
@@ -2978,13 +3032,13 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
                 Event::Respond(m) => {
                     let set = m.set_id;
                     let exists = ctx.sets.borrow().iter().flatten().any(|x| x.ids[1] as u32 == set);
-                    if let Some((_, mut e, _)) = ctx.preview_audio.borrow_mut().take() { e.stop() }
+                    ctx.stop_preview();
                     ctx.dl_panel.borrow_mut().respond(cnow, m, exists, ctx.row_dls.borrow().contains(&set));
                     let tx2 = tx.clone();
                     std::thread::spawn(move || { let _ = tx2.send(Got::BigThumb(set, http_get(&format!("{}/thumb/{set}l.jpg", osm_render::bancho::web("b"))).and_then(|b| osm_assets::decode_jpeg(&b)))); });
                     std::thread::spawn(move || {
                         let path = http_get(&format!("{}/preview/{set}.mp3", osm_render::bancho::web("b"))).and_then(|b| { let p = osm_assets::temp_dir().join(format!("osmium-preview-{set}.mp3")); std::fs::write(&p, b).ok().map(|_| p) });
-                        let _ = tx.send(Got::Preview(set, path, 0));
+                        let _ = tx.send(Got::Preview(set, path, 0, false));
                     });
                 }
                 Event::Download(m) => ctx.start_row_download(win, m, false, false),
@@ -3008,18 +3062,21 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
                 Event::Import(src, folders) => {
                     use osm_render::direct::Source;
                     let (inst, tx) = (ctx.inst.to_path_buf(), ctx.import_chan.0.clone());
-                    let jobs: Vec<(String, Option<osm_render::direct::LazerFiles>)> = folders.into_iter().map(|f| { let l = lazer_files.get(&f).cloned(); (f, l) }).collect();
+                    let jobs: Vec<(String, Option<osm_render::direct::LazerFiles>, String)> = folders.into_iter().map(|f| {
+                        let (l, t) = (lazer_files.get(&f).cloned(), import_titles.get(&(src, f.clone())).cloned().unwrap_or_else(|| f.clone()));
+                        (f, l, t)
+                    }).collect();
                     let (stable, lazer) = (stable.clone(), lazer.clone());
                     std::thread::spawn(move || {
-                        let (mut ok, mut failed) = (0, 0);
-                        for (f, files) in jobs {
+                        let (mut ok, mut failed) = (vec![], 0);
+                        for (f, files, title) in jobs {
                             let r = match (src, &stable, &lazer, &files) {
                                 (Source::Stable, Some(st), _, _) => osm_render::direct::copy_stable_set(&st.join("Songs").join(&f), &inst),
                                 (Source::Lazer, _, Some(lz), Some(files)) => osm_render::direct::copy_lazer_set(lz, files, &f, &inst),
                                 _ => Err(std::io::Error::other("install not found")),
                             };
                             if let Err(e) = &r { eprintln!("importing {f} from {}: {e}", src.label()) }
-                            if r.is_ok() { ok += 1 } else { failed += 1 }
+                            if r.is_ok() { ok.push(title) } else { failed += 1 }
                             let _ = tx.send(CopyMsg::One(src, f, r.is_ok()));
                         }
                         let _ = tx.send(CopyMsg::Batch(ok, failed));
@@ -3029,7 +3086,7 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
                 Event::RespondLocal(src, set) => {
                     use osm_render::direct::Source;
                     let id = set.map.set_id;
-                    if let Some((_, mut e, _)) = ctx.preview_audio.borrow_mut().take() { e.stop() }
+                    ctx.stop_preview();
                     ctx.dl_panel.borrow_mut().respond_import(cnow, set.map.clone(), set.exists);
                     let bt = stable.as_ref().filter(|_| src == Source::Stable).map(|s| s.join("Data").join("bt").join(format!("{id}l.jpg")));
                     let tx2 = tx.clone();
@@ -3041,7 +3098,7 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
                         Source::Stable => stable.as_ref().and_then(|st| osm_assets::find_ci_name(&st.join("Songs").join(&set.folder), &set.audio)),
                         Source::Lazer => lazer.as_ref().zip(lazer_files.get(&set.folder)).and_then(|(lz, f)| osm_render::direct::lazer_file(lz, f, &set.audio)),
                     };
-                    let _ = tx.send(Got::Preview(id, audio, set.preview));
+                    let _ = tx.send(Got::Preview(id, audio, set.preview, true));
                 }
                 Event::ImportClosed => ctx.dl_panel.borrow_mut().hide_response(cnow, true),
             }
