@@ -97,6 +97,11 @@ impl Scoreboard {
         if saved.is_empty() { return None }
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         let builtin = |n: &str| skin.find_in(n, osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+        let fonts = [font("Aller"), font("Aller_Lt"), font("Aller_Bd")];
+        // non-Latin names need fallback fonts (fontconfig + font files, up to ~100 ms each): find them off the game thread now, not
+        // when the row first shows mid-play
+        let foreign: Vec<String> = saved.iter().map(|s| &s.name).chain([&player.to_string()]).filter(|n| !n.is_ascii()).cloned().collect();
+        if let (Some(f), false) = (&fonts[0], foreign.is_empty()) { crate::select::warm_fallback_fonts(f.clone(), foreign); }
         let mut entries = vec![Entry::new(player, 0, 0, 0, true, 0)];
         // the listed scores (the personal best is added after them)
         let input_count = saved.iter().filter(|s| !s.personal_best).count();
@@ -109,7 +114,7 @@ impl Scoreboard {
         let mut b = Self { entries, top_left, always_visible: visible, alpha: 0.0, tick_acc: 0.0, last_now: now, last_tracking_pos: 0, input_count, ranks, bursts: vec![], status: None,
             bg: skin.find("menu-button-background").map(|f| Sp { img: Arc::new(f.img), scale: f.scale }),
             explosion: [builtin("scoreboard-explosion-1"), builtin("scoreboard-explosion-2")],
-            fonts: [font("Aller"), font("Aller_Lt"), font("Aller_Bd")], text: Default::default() };
+            fonts, text: Default::default() };
         if let Some(s) = status { b.show_status(s, now) }
         b.reorder(now, h);
         Some(b)
