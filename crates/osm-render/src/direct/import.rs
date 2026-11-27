@@ -13,7 +13,9 @@
 //! with anything picked, a click on a row ticks / unticks it like its checkbox. Animations are osu!direct's: rows appear with a 300 ms fade in; a filter change (typing, after
 //! 600 ms or at Enter; the checkbox; a tab change) dims the old rows out over 1000 ms (their thumbnails go at once); an imported row
 //! (and every row when the overlay closes) fades out over 300 ms moving 50 right; the rows under a removed one move up over the row
-//! width in ms (ease out). Opening sends osu!direct's own rows away the same way; closing fades them back in.
+//! width in ms (ease out). Opening sends osu!direct's own rows away the same way; closing fades them back in. Neither osu!.db nor lazer
+//! keeps the community rating, so 500 ms after a row of a submitted set appears (with its thumbnail) the set is looked up by id through
+//! osu!direct's search; the answer gives the rating bar (osu!direct's, growing from the answer) and the online status icon.
 use super::*;
 
 const LABELS: [(&str, [u8; 3]); 3] = [("Select all", [154, 205, 50]), ("Select none", [128, 128, 128]), ("Import", [255, 165, 0])];
@@ -27,13 +29,15 @@ const BOX: f32 = 0.88;
 struct Item {
     set: LocalSet, selected: bool, check_at: f64, importing: Option<f64>, hov: (bool, f64, f32), thumb: Option<(Arc<Image>, f64)>, thumb_asked: bool,
     born: f64, key: String, y: (f32, f32, f64, f64),
+    /// when its rating arrived from osu!direct's search (the rating bar shows and grows from then)
+    rated: Option<f64>,
 }
 
 fn item_y(it: &Item, now: f64) -> f32 { let (a, b, t0, d) = it.y; a + (b - a) * ease_out(if d <= 0.0 { 1.0 } else { prog(now, t0, d) }) }
 
 /// A row's look, kept for a row that is leaving.
 #[derive(Clone)]
-struct Look { map: OnlineMap, thumb: Option<(Arc<Image>, f64)>, born: f64, bg: ([u8; 3], f32), sub: String, suffix: &'static str, check: Option<(bool, f64)> }
+struct Look { map: OnlineMap, thumb: Option<(Arc<Image>, f64)>, born: f64, bg: ([u8; 3], f32), sub: String, suffix: &'static str, check: Option<(bool, f64)>, rated: Option<f64> }
 
 /// A row leaving: its look, y, since, dimmed (1000 ms fade in place) or removed (300 ms fade + 50 right)
 struct Gone { look: Look, y: f32, t0: f64, dim: bool }
@@ -76,7 +80,7 @@ impl Overlay {
         let items = sets.into_iter().map(|set| {
             let m = &set.map;
             let key = format!("{} {} {} {}", m.artist, m.title, m.creator, set.folder).to_lowercase();
-            Item { set, selected: false, check_at: f64::MIN, importing: None, hov: (false, f64::MIN, 25.0), thumb: None, thumb_asked: false, born: now, key, y: (f32::NAN, f32::NAN, now, 0.0) }
+            Item { set, selected: false, check_at: f64::MIN, importing: None, hov: (false, f64::MIN, 25.0), thumb: None, thumb_asked: false, born: now, key, y: (f32::NAN, f32::NAN, now, 0.0), rated: None }
         }).collect();
         if source != self.source { self.stash[source.index()] = Some(items); return }
         self.items = Some(items);
@@ -135,6 +139,14 @@ impl Overlay {
         }
     }
 
+    /// A set's rating and online status from osu!direct's search: its rows get the rating bar (stable's status icon from the answer).
+    pub(super) fn rating(&mut self, now: f64, set: u32, found: Option<(f32, u8)>) {
+        let Some((rating, status)) = found else { return };
+        for i in std::iter::once(&mut self.items).chain(self.stash.iter_mut()).flatten().flatten().filter(|i| i.set.map.set_id == set) {
+            (i.set.map.rating, i.set.map.status, i.rated) = (rating, status, Some(now));
+        }
+    }
+
     pub(super) fn thumb(&mut self, now: f64, set: u32, img: Arc<Image>) {
         for i in std::iter::once(&mut self.items).chain(self.stash.iter_mut()).flatten().flatten().filter(|i| i.set.map.set_id == set) { i.thumb = Some((img.clone(), now)) }
     }
@@ -148,7 +160,7 @@ impl Overlay {
         let bg = if it.selected { (PINK, (hover_alpha(it.hov, now) + 100.0) / 255.0) } else { bg_colour(it.set.exists, hover_alpha(it.hov, now), it.importing, now, Direct::row_w(vw) - 20.0) };
         Look { map: it.set.map.clone(), thumb: it.thumb.clone(), born: it.born, bg,
             sub: format!("{n} {}", if n == 1 { "difficulty" } else { "difficulties" }),
-            suffix: if it.importing.is_some() { " [Importing]" } else if it.set.exists { " [Imported]" } else { "" }, check: pickable.then_some((it.selected, it.check_at)) }
+            suffix: if it.importing.is_some() { " [Importing]" } else if it.set.exists { " [Imported]" } else { "" }, check: pickable.then_some((it.selected, it.check_at)), rated: it.rated }
     }
 
     /// Every shown row leaves: dimmed (a new filter) or removed (closing).
@@ -328,7 +340,8 @@ impl Overlay {
     #[allow(clippy::too_many_arguments)]
     fn draw_look(d: &mut Direct, cv: &mut Canvas, l: &Look, (dx, y): (f32, f32), rw: f32, a: f32, now: f64) {
         if let Some((on, at)) = l.check { d.draw_check(cv, (20.0 + dx, y + 14.0), BOX, on, at, a, now) }
-        d.draw_row(cv, (ROW_X + dx, y), rw, a, &l.map, l.bg, None, l.thumb.clone(), l.born, l.suffix, &l.sub, false, now);
+        // the rating bar (ranked / approved / loved, as osu!direct's) once the rating is known, growing from then
+        d.draw_row(cv, (ROW_X + dx, y), rw, a, &l.map, l.bg, None, l.thumb.clone(), l.rated.unwrap_or(l.born), l.suffix, &l.sub, l.rated.is_some(), now);
     }
 
     pub(super) fn draw(&mut self, d: &mut Direct, cv: &mut Canvas, now: f64) {
@@ -384,9 +397,10 @@ impl Overlay {
             let it = &self.items.as_ref().unwrap()[ix];
             let y = 82.0 + item_y(it, now) - self.scroll.pos;
             if y > 432.0 || y + 30.0 < 82.0 { continue }
-            // a thumbnail (osmium's or stable's Data/bt cache, else the web) is asked for 500 ms after the row appears
+            // a thumbnail (osmium's or stable's Data/bt cache, else the web) and the rating (osu!direct's search) are asked for 500 ms
+            // after the row appears
             let (set_id, ask) = (it.set.map.set_id, !it.thumb_asked && now - it.born >= 500.0);
-            if ask { self.items.as_mut().unwrap()[ix].thumb_asked = true; if set_id > 0 { d.events.push(Event::Thumb(set_id)) } }
+            if ask { self.items.as_mut().unwrap()[ix].thumb_asked = true; if set_id > 0 { d.events.push(Event::Thumb(set_id)); d.events.push(Event::Rating(set_id)) } }
             let look = self.look(ix, now, vw);
             Self::draw_look(d, cv, &look, (0.0, y), rw, prog(now, look.born, 300.0), now);
         }
@@ -478,6 +492,12 @@ mod tests {
         assert_eq!((o.shown.as_slice(), o.gone.len(), o.gone[0].y, o.gone[0].dim), (&[1][..], 1, 0.0, false));
         assert_eq!(items[1].y, (30.0, 0.0, 100.0, 490.0));
         assert!(item_y(&items[1], 345.0) > 0.0 && item_y(&items[1], 590.0) == 0.0);
+        // a rating from osu!direct's search: the set's rows get the bar (growing from the answer) and the answer's status
+        o.rating(150.0, 5, None);
+        assert!(o.items.as_ref().unwrap()[1].rated.is_none() && !o.look(1, 150.0, 640.0).rated.is_some());
+        o.rating(160.0, 5, Some((8.5, 7)));
+        let (it, l) = (&o.items.as_ref().unwrap()[1], o.look(1, 170.0, 640.0));
+        assert_eq!((it.set.map.rating, it.set.map.status, l.rated), (8.5, 7, Some(160.0)));
         // closing fades; the top bar stays down (it only slides in on opening)
         o.closing = Some(1000.0);
         assert_eq!((o.slide(1100.0), o.alpha(1100.0)), (1.0, 0.5));
