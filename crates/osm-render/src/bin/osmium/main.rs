@@ -2842,8 +2842,13 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
     let library = || ctx.sets.borrow().iter().flatten().map(|m| m.ids[1] as u32).filter(|&s| s > 0).collect();
     d.set_library(0.0, library());
     let mut lib_gen = ctx.library_gen.get();
-    // answers from the request threads: the search body, a row thumbnail
-    enum Got { Search(Option<String>), Thumb(u32, Option<osm_assets::Image>), BigThumb(u32, Option<osm_assets::Image>), Preview(u32, Option<PathBuf>) }
+    // the osu!(stable) install maps can be imported from (not when it is the data folder itself)
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let stable = osm_assets::local::find_install().ok().filter(|p| canon(p) != canon(ctx.inst));
+    d.set_stable_import(stable.is_some());
+    // answers from the request threads: the search body, a row thumbnail, the stable install's sets, a finished stable import
+    enum Got { Search(Option<String>), Thumb(u32, Option<osm_assets::Image>), BigThumb(u32, Option<osm_assets::Image>), Preview(u32, Option<PathBuf>),
+        Stable(Vec<osm_render::direct::StableSet>), Imported(String, bool) }
     let (tx, rx) = mpsc::channel::<Got>();
     ctx.fade_in();
     ctx.in_direct.set(true);
@@ -2882,6 +2887,8 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
                     }
                 },
                 Got::Preview(_, None) => {}
+                Got::Stable(sets) => d.stable_sets(now, sets),
+                Got::Imported(folder, ok) => d.stable_imported(&folder, ok),
             }
         }
         {
@@ -2916,11 +2923,12 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
                         let _ = tx.send(Got::Search(filtered.or_else(|| text(&url, false))));
                     });
                 }
-                // cached as Data/bt/<set>.jpg
+                // cached as Data/bt/<set>.jpg (stable's own cache read too)
                 Event::Thumb(set) => {
                     let path = ctx.inst.join("Data").join("bt").join(format!("{set}.jpg"));
+                    let stable_bt = stable.as_ref().map(|s| s.join("Data").join("bt").join(format!("{set}.jpg")));
                     std::thread::spawn(move || {
-                        let bytes = std::fs::read(&path).ok().or_else(|| {
+                        let bytes = std::fs::read(&path).ok().or_else(|| std::fs::read(stable_bt?).ok()).or_else(|| {
                             let b = http_get(&format!("{}/thumb/{set}.jpg", osm_render::bancho::web("b")))?;
                             let _ = std::fs::create_dir_all(path.parent()?).and_then(|_| std::fs::write(&path, &b));
                             Some(b)
@@ -2942,6 +2950,19 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
                     });
                 }
                 Event::Download(m) => ctx.start_row_download(win, m, false, false),
+                Event::StableScan => if let Some(src) = stable.clone() {
+                    let (songs, have) = (ctx.inst.join("Songs"), library());
+                    std::thread::spawn(move || { let _ = tx.send(Got::Stable(osm_render::direct::scan_stable(&src, &songs, &have))); });
+                },
+                // copied one by one into Songs/ (the watcher then flags them for the next import), going on after osu!direct closes
+                Event::ImportStable(folders) => if let Some(src) = stable.clone() {
+                    let inst = ctx.inst.to_path_buf();
+                    std::thread::spawn(move || for f in folders {
+                        let r = osm_render::direct::copy_stable_set(&src.join("Songs").join(&f), &inst);
+                        if let Err(e) = &r { eprintln!("importing {f} from osu!(stable): {e}") }
+                        let _ = tx.send(Got::Imported(f, r.is_ok()));
+                    });
+                },
             }
         }
         if act == Action::Back && !leaving { leaving = true; ctx.fade_out(false) }

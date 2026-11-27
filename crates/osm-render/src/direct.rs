@@ -27,6 +27,9 @@ use osm_assets::{Image, Resources, SkinLookup};
 use osm_beatmap::judge::Input;
 use std::{collections::HashMap, sync::Arc};
 
+mod stable;
+pub use stable::{copy_stable_set, scan_stable, StableSet};
+
 /// A beatmap mirror osu!direct searches and downloads from instead of the bancho server (no login sent): its search endpoint
 /// (stable's `osu-search.php` answer format; `r=&q=&m=&p=` appended) and download prefix (`<set>`, `<set>n` without video, appended).
 #[derive(Debug, PartialEq)]
@@ -95,6 +98,10 @@ pub enum Event {
     Respond(OnlineMap),
     /// a row was clicked while its dialog is up: download it
     Download(OnlineMap),
+    /// the import overlay opened: read the osu!(stable) install's sets (`scan_stable`), answer with `stable_sets`
+    StableScan,
+    /// import these folders of stable's Songs/ (`copy_stable_set`), answer each with `stable_imported`
+    ImportStable(Vec<String>),
 }
 
 /// Whether a search answer is a result list ("count\nrows", count ≥ 0).
@@ -191,6 +198,8 @@ pub struct Direct {
     since: f64, prev_t: f64,
     /// the search box has the focus (not while the chat is open), and when it last lost it
     focused: bool, unfocused_at: f64, prev_buttons: i32, inputs: Vec<Input>, vw: f32,
+    /// the import-from-stable icon is shown (an install other than the data folder exists), its hover, the press on it, the open overlay
+    stable: bool, icon_hov: (bool, f64), icon_press: bool, import: Option<Box<stable::Overlay>>,
 }
 
 impl Direct {
@@ -218,8 +227,19 @@ impl Direct {
             // the status list starts on All, then the screen's start selects Ranked (searching)
             status: 1, mode: 0, show_dl: false, check_at: f64::MIN,
             drop: None, drop_close: None, drop_hov: None, head_hov: [(false, f64::MIN); 2], drop_press: None,
-            btn_hov: [(false, f64::MIN); 3], flash: [f64::MIN; 3], press: None, since: now, focused: true, unfocused_at: f64::MIN, prev_t: now, prev_buttons: 0, inputs: vec![], vw: 640.0 }
+            btn_hov: [(false, f64::MIN); 3], flash: [f64::MIN; 3], press: None, since: now, focused: true, unfocused_at: f64::MIN, prev_t: now, prev_buttons: 0, inputs: vec![], vw: 640.0,
+            stable: false, icon_hov: (false, f64::MIN), icon_press: false, import: None }
     }
+
+    /// Show the import-from-osu!(stable) icon (top right).
+    pub fn set_stable_import(&mut self, on: bool) { self.stable = on }
+    /// The icon's hit box (virtual units): a 24 square at the top right, right of the buttons; on screens too narrow for that (4:3),
+    /// at the right end of the checkbox row.
+    fn icon_rect(&self) -> [f32; 4] { let y = if self.vw - 34.0 >= 645.0 { 18.0 } else { 51.0 }; [self.vw - 34.0, y, self.vw - 10.0, y + 24.0] }
+    /// The stable install's sets (the overlay's list).
+    pub fn stable_sets(&mut self, now: f64, sets: Vec<StableSet>) { if let Some(o) = self.import.as_mut() { o.set_list(now, sets) } }
+    /// A folder's import finished (`ok`: copied into Songs/).
+    pub fn stable_imported(&mut self, folder: &str, ok: bool) { if let Some(o) = self.import.as_mut() { o.imported(folder, ok) } }
 
     /// A search: "Searching..." (a new one: page 0, the spinner fades in, the rows dim); none while one runs.
     fn search(&mut self, now: f64, new: bool) {
@@ -268,6 +288,7 @@ impl Direct {
     pub fn thumb(&mut self, now: f64, set: u32, img: Option<Image>) {
         let img = img.map(Arc::new);
         for r in self.rows.iter_mut().filter(|r| r.map.set_id == set) { if let Some(i) = &img { r.thumb = Some((i.clone(), now)) } }
+        if let (Some(o), Some(i)) = (self.import.as_mut(), img) { o.thumb(now, set, i) }
     }
 
     /// The library's set ids, for the rows' "you have this" look. Rows of sets that just joined it (an import finishing while the
@@ -323,9 +344,10 @@ impl Direct {
     }
 
     fn button_rect(i: usize) -> [f32; 4] { [BUTTONS[i].1, 20.0, BUTTONS[i].1 + 100.0, 40.0] }
-    fn check_rect(&mut self, h: f32) -> [f32; 4] {
+    fn check_rect(&mut self, h: f32) -> [f32; 4] { let l = self.l["OnlineSelection_ShowAlreadyDownloadedMaps"].clone(); self.check_rect_for(&l, h) }
+    fn check_rect_for(&mut self, label: &str, h: f32) -> [f32; 4] {
         let (x, y, s) = CHECK;
-        let w = 20.0 * s + self.text_w(&self.l["OnlineSelection_ShowAlreadyDownloadedMaps"].clone(), 15.0 * s, Face::Regular, h);
+        let w = 20.0 * s + self.text_w(label, 15.0 * s, Face::Regular, h);
         [x, y, x + w, y + 16.0 * s]
     }
 
@@ -347,6 +369,29 @@ impl Direct {
         let m = if taken { (-1e4, -1e4) } else { (i.mouse.0 / r, i.mouse.1 / r) };
         let inside = |b: [f32; 4]| m.0 >= b[0] && m.0 < b[2] && m.1 >= b[1] && m.1 < b[3];
         let mut action = Action::None;
+        self.inputs.push(Input { t: now as i32, x: i.mouse.0, y: i.mouse.1, keys: i.buttons });
+        let cut = self.inputs.partition_point(|p| (p.t as f64) < now - 700.0);
+        self.inputs.drain(..cut.saturating_sub(1));
+        // the import overlay has the screen while it is up (the search box keeps following the chat)
+        if self.focused == i.chat {
+            self.focused = !i.chat;
+            if self.focused { self.since = now } else { self.unfocused_at = now }
+        }
+        if let Some(mut o) = self.import.take() {
+            let keep = o.update(self, now, i, m, buttons, pressed, released, taken, dtf, h as f32, &mut sounds);
+            if keep { self.import = Some(o) }
+            return (sounds, Action::None);
+        }
+        // the import icon: hover "click-short", a click (release over it) opens the overlay
+        let on_icon = self.stable && self.drop.is_none() && inside(self.icon_rect());
+        if on_icon != self.icon_hov.0 { self.icon_hov = (on_icon, now); if on_icon { sounds.push("click-short") } }
+        if pressed != 0 && on_icon { self.icon_press = true }
+        if released != 0 && std::mem::take(&mut self.icon_press) && on_icon {
+            sounds.push("click-short-confirm");
+            self.import = Some(Box::new(stable::Overlay::new(now)));
+            self.events.push(Event::StableScan);
+            return (sounds, Action::None);
+        }
         // new results: the spinner fades out, the rows take their slots (moving over the row width in ms, ease out)
         if std::mem::take(&mut self.failed) {
             self.spinner_a.go(0.0, 200.0, now);
@@ -359,10 +404,7 @@ impl Direct {
             self.searching = false;
         }
         // the box keeps the focus except while the chat is open (stable's MaintainFocus); getting it back restarts the cursor's pulse
-        if self.focused == i.chat {
-            self.focused = !i.chat;
-            if self.focused { self.since = now } else { self.unfocused_at = now }
-        }
+        // (checked above)
         // typing; a change searches 600 ms later, Enter at once
         let before = self.query.clone();
         sounds.extend(self.query_edit.apply(&mut self.query, i.edits, true, 0));
@@ -472,20 +514,12 @@ impl Direct {
             }
         }
         let _ = back_hov;
-        self.inputs.push(Input { t: now as i32, x: i.mouse.0, y: i.mouse.1, keys: i.buttons });
-        let cut = self.inputs.partition_point(|p| (p.t as f64) < now - 700.0);
-        self.inputs.drain(..cut.saturating_sub(1));
         (sounds, action)
     }
 
     /// The scrollbar thumb (x, y, height) in virtual units while the results are taller than their 350 high area: 6 wide, 8 from
     /// the area's right, height 350²/content − 4 (at least 14), moving over the area minus its height and 4.
-    fn scrollbar(&self) -> Option<(f32, f32, f32)> {
-        let content = self.scroll.max + 350.0;
-        if self.scroll.max <= 0.0 { return None }
-        let h = (350.0 / content * 350.0 - 4.0).max(14.0);
-        Some((self.vw - 124.0 - 8.0, 82.0 + 2.0 + self.scroll.pos / self.scroll.max * (350.0 - h - 4.0), h))
-    }
+    fn scrollbar(&self) -> Option<(f32, f32, f32)> { scrollbar_of(&self.scroll, self.vw) }
 
 
     /// pSpriteText at stable `size`: pt = size·H/768, px = pt·4/3; shadowed unless `plain`.
@@ -534,64 +568,73 @@ impl Direct {
             let (x, y) = (10.0 + dx, 82.0 + row_y(row, now) - self.scroll.pos);
             if y > 432.0 || y + 30.0 < 82.0 { continue }
             let map = row.map.clone();
-            let (bgc, bga) = row_colour(row, now, rw);
+            let bg = row_colour(row, now, rw);
             let (progress, thumb, born, downloading) = (row.progress, row.thumb.clone(), row.born, row.dl_at.is_some() || row.progress.is_some());
-            let rect = |cv: &mut Canvas, x0: f32, y0: f32, w: f32, h: f32, c: [u8; 3], al: f32| if al > 0.0 && w > 0.0 { cv.rect(x0 * r, y0 * r, (x0 + w) * r, (y0 + h) * r, c.map(f32::from), al, false) };
-            rect(cv, x, y, rw, 28.0, bgc, bga * a);
-            if let Some(p) = progress { rect(cv, x, y, p as f32 * rw, 28.0, [163, 236, 85], 200.0 / 255.0 * a) }
-            // thumbnail (1x JPEG at 0.65), fading in over 400 ms when it arrives
-            if let Some((img, t)) = thumb {
-                let (tw, th) = (img.w as f32 * 0.65 * 0.625, img.h as f32 * 0.65 * 0.625);
-                cv.cmds.push(Cmd::Sprite { img, cx: (x + tw / 2.0) * r, cy: (y + th / 2.0) * r, w: tw * r, h: th * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a * prog(now, t, 400.0), additive: false });
-            }
-            let icon = match map.status { 4 => 0, 5 | 6 => 1, 7 => 2, _ => 3 };
-            if let Some(s) = self.status_icons[icon].clone() { Self::sprite(cv, &s, ((x + rw - 12.0) * r, (y + 19.0) * r), 0.8, WHITE, a) }
-            let mut title = if map.artist.is_empty() { map.title.clone() } else { format!("{} - {}", map.artist, map.title) };
-            if downloading { title += " [Downloading]" }
-            self.text(cv, &title, 12.0, Face::Bold, (x + 32.0, y), (0.0, 0.0), WHITE, a, false);
-            self.text(cv, &map.creator, 12.0, Face::Bold, (x + rw, y), (1.0, 0.0), WHITE, a, false);
             let ranked_order = ![2, 5, 4].contains(&STATUS[self.status].1);
-            self.text(cv, &format!("{}{}", if ranked_order { "Ranked: " } else { "Last Updated: " }, map.updated), 10.0, Face::Regular, (x + 32.0, y + 11.0), (0.0, 0.0), WHITE, a, false);
-            // difficulty icons from the right (Width − 60, 20 apart, at most 13): the mode after '@' (none: taiko's, as stable starts it)
-            let mut ix = rw - 60.0;
-            let mut mode = 1;
-            for d in map.diffs.iter().rev() {
-                if let Some(p) = d.rfind('@').filter(|&p| p > 0 && p < d.len() - 1) { mode = match &d[p + 1..] { "1" => 1, "2" => 2, "3" => 3, _ => 0 } }
-                if let Some(s) = self.mode_icons[mode].clone() {
-                    let k = 0.625 / s.scale as f32 * 0.78;
-                    let (iw, ih) = (s.img.w as f32 * k, s.img.h as f32 * k);
-                    cv.cmds.push(Cmd::Sprite { img: s.img.clone(), cx: (x + ix + iw / 2.0) * r, cy: (y + 19.0) * r, w: iw * r, h: ih * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
-                }
-                ix -= 20.0;
-                if ix < rw - 70.0 - 240.0 { break }
-            }
-            // rating bar (ranked / approved / loved): `levelbar` cut to 180 wide and mirrored, black (square left end, rounded right), then
-            // the rating's colour 180·(rating − 4)/6 wide growing over rating·100 ms (ease out). Stable mirrors that one too, but its grow
-            // (a scale 0 → 1) overwrites the mirroring, so it draws unmirrored: rounded left end, square right
-            // shortcut: unmirrored from its first frame (stable's very first frame may still be mirrored)
-            if let (Some(lb), true) = (self.levelbar.clone(), [4, 5, 7].contains(&map.status)) {
-                let col = if map.rating > 9.0 { [250, 83, 38] } else if map.rating > 8.0 { [250, 218, 38] } else if map.rating > 7.0 { [38, 123, 250] } else { [178, 207, 222] };
-                let tw = lb.img.w as f32 / lb.scale as f32;
-                let bar = |cv: &mut Canvas, dw: f32, sx: f32, c: [u8; 3], mirrored: bool| {
-                    let dw = dw.clamp(0.0, tw);
-                    if dw <= 0.0 || sx <= 0.0 { return }
-                    let (bw, bh) = (dw * 0.625 * sx, lb.img.h as f32 / lb.scale as f32 * 0.625);
-                    cv.cmds.push(Cmd::Sprite { img: lb.img.clone(), cx: (x + bw / 2.0) * r, cy: (y + 23.0 + bh / 2.0) * r, w: bw * r, h: bh * r, ang: 0.0, uv: if mirrored { [dw / tw, 0.0, 0.0, 1.0] } else { [0.0, 0.0, dw / tw, 1.0] }, tint: c.map(|v| v as f32 / 255.0), alpha: a, additive: false });
-                };
-                bar(cv, 180.0, 1.0, [0; 3], true);
-                bar(cv, 180.0 * (map.rating - 4.0) / 6.0, ease_out(prog(now, born, map.rating as f64 * 100.0)), col, false);
-            }
+            let sub = format!("{}{}", if ranked_order { "Ranked: " } else { "Last Updated: " }, map.updated);
+            self.draw_row(cv, (x, y), a, &map, bg, progress, thumb, born, if downloading { " [Downloading]" } else { "" }, &sub, true, now);
             // a thumbnail is asked for 500 ms after the row appears
             if !gone && !self.rows[k].thumb_asked && now - self.rows[k].born >= 500.0 { self.rows[k].thumb_asked = true; self.events.push(Event::Thumb(map.set_id)) }
         }
-        // the scrollbar thumb: white, YellowGreen while hovered
-        if let (Some((x, y, th)), a) = (self.scrollbar(), self.thumb_a.at(now)) {
-            if a > 0.0 {
-                let hov = self.thumb_hov;
-                cv.rect(x * r, y * r, (x + 6.0) * r, (y + th) * r, if hov { [154.0, 205.0, 50.0] } else { [255.0; 3] }, a, false);
-            }
-        }
+        self.draw_scrollbar(cv, self.scrollbar(), self.thumb_a.at(now), self.thumb_hov);
         cv.cmds.push(Cmd::Clip(None));
+    }
+
+    /// The scrollbar thumb: white, YellowGreen while hovered.
+    fn draw_scrollbar(&self, cv: &mut Canvas, bar: Option<(f32, f32, f32)>, a: f32, hov: bool) {
+        let r = cv.h as f32 / 480.0;
+        if let (Some((x, y, th)), true) = (bar, a > 0.0) { cv.rect(x * r, y * r, (x + 6.0) * r, (y + th) * r, if hov { [154.0, 205.0, 50.0] } else { [255.0; 3] }, a, false) }
+    }
+
+    /// One result row at (x, y), alpha `a`: its background `bg`, download `progress`, thumbnail, status icon, title + `suffix`, creator,
+    /// the `sub` line, difficulty icons and (`bar`) the rating bar.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_row(&mut self, cv: &mut Canvas, (x, y): (f32, f32), a: f32, map: &OnlineMap, (bgc, bga): ([u8; 3], f32), progress: Option<f64>, thumb: Option<(Arc<Image>, f64)>, born: f64, suffix: &str, sub: &str, bar: bool, now: f64) {
+        let r = cv.h as f32 / 480.0;
+        let rw = Self::row_w(self.vw);
+        let rect = |cv: &mut Canvas, x0: f32, y0: f32, w: f32, h: f32, c: [u8; 3], al: f32| if al > 0.0 && w > 0.0 { cv.rect(x0 * r, y0 * r, (x0 + w) * r, (y0 + h) * r, c.map(f32::from), al, false) };
+        rect(cv, x, y, rw, 28.0, bgc, bga * a);
+        if let Some(p) = progress { rect(cv, x, y, p as f32 * rw, 28.0, [163, 236, 85], 200.0 / 255.0 * a) }
+        // thumbnail (1x JPEG at 0.65), fading in over 400 ms when it arrives
+        if let Some((img, t)) = thumb {
+            let (tw, th) = (img.w as f32 * 0.65 * 0.625, img.h as f32 * 0.65 * 0.625);
+            cv.cmds.push(Cmd::Sprite { img, cx: (x + tw / 2.0) * r, cy: (y + th / 2.0) * r, w: tw * r, h: th * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a * prog(now, t, 400.0), additive: false });
+        }
+        let icon = match map.status { 4 => 0, 5 | 6 => 1, 7 => 2, _ => 3 };
+        if let Some(s) = self.status_icons[icon].clone() { Self::sprite(cv, &s, ((x + rw - 12.0) * r, (y + 19.0) * r), 0.8, WHITE, a) }
+        let title = if map.artist.is_empty() { map.title.clone() } else { format!("{} - {}", map.artist, map.title) } + suffix;
+        self.text(cv, &title, 12.0, Face::Bold, (x + 32.0, y), (0.0, 0.0), WHITE, a, false);
+        self.text(cv, &map.creator, 12.0, Face::Bold, (x + rw, y), (1.0, 0.0), WHITE, a, false);
+        self.text(cv, sub, 10.0, Face::Regular, (x + 32.0, y + 11.0), (0.0, 0.0), WHITE, a, false);
+        // difficulty icons from the right (Width − 60, 20 apart, at most 13): the mode after '@' (none: taiko's, as stable starts it)
+        let mut ix = rw - 60.0;
+        let mut mode = 1;
+        for d in map.diffs.iter().rev() {
+            if let Some(p) = d.rfind('@').filter(|&p| p > 0 && p < d.len() - 1) { mode = match &d[p + 1..] { "1" => 1, "2" => 2, "3" => 3, _ => 0 } }
+            if let Some(s) = self.mode_icons[mode].clone() {
+                let k = 0.625 / s.scale as f32 * 0.78;
+                let (iw, ih) = (s.img.w as f32 * k, s.img.h as f32 * k);
+                cv.cmds.push(Cmd::Sprite { img: s.img.clone(), cx: (x + ix + iw / 2.0) * r, cy: (y + 19.0) * r, w: iw * r, h: ih * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
+            }
+            ix -= 20.0;
+            if ix < rw - 70.0 - 240.0 { break }
+        }
+        // rating bar (ranked / approved / loved): `levelbar` cut to 180 wide and mirrored, black (square left end, rounded right), then
+        // the rating's colour 180·(rating − 4)/6 wide growing over rating·100 ms (ease out). Stable mirrors that one too, but its grow
+        // (a scale 0 → 1) overwrites the mirroring, so it draws unmirrored: rounded left end, square right
+        // shortcut: unmirrored from its first frame (stable's very first frame may still be mirrored)
+        if let (Some(lb), true) = (self.levelbar.clone(), bar && [4, 5, 7].contains(&map.status)) {
+            let col = if map.rating > 9.0 { [250, 83, 38] } else if map.rating > 8.0 { [250, 218, 38] } else if map.rating > 7.0 { [38, 123, 250] } else { [178, 207, 222] };
+            let tw = lb.img.w as f32 / lb.scale as f32;
+            let bar = |cv: &mut Canvas, dw: f32, sx: f32, c: [u8; 3], mirrored: bool| {
+                let dw = dw.clamp(0.0, tw);
+                if dw <= 0.0 || sx <= 0.0 { return }
+                let (bw, bh) = (dw * 0.625 * sx, lb.img.h as f32 / lb.scale as f32 * 0.625);
+                cv.cmds.push(Cmd::Sprite { img: lb.img.clone(), cx: (x + bw / 2.0) * r, cy: (y + 23.0 + bh / 2.0) * r, w: bw * r, h: bh * r, ang: 0.0, uv: if mirrored { [dw / tw, 0.0, 0.0, 1.0] } else { [0.0, 0.0, dw / tw, 1.0] }, tint: c.map(|v| v as f32 / 255.0), alpha: a, additive: false });
+            };
+            bar(cv, 180.0, 1.0, [0; 3], true);
+            bar(cv, 180.0 * (map.rating - 4.0) / 6.0, ease_out(prog(now, born, map.rating as f64 * 100.0)), col, false);
+        }
     }
 
     pub fn draw(&mut self, now: f64, (w, h): (usize, usize), sprites: &Sprites) -> Canvas {
@@ -603,6 +646,7 @@ impl Direct {
             let s = (wf / bg.w as f32).max(hf / bg.h as f32) * zoom;
             cv.cmds.push(Cmd::Sprite { img: bg.clone(), cx: wf / 2.0 - par.0, cy: hf / 2.0 - par.1, w: bg.w as f32 * s, h: bg.h as f32 * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - self.dark; 3], alpha: 1.0, additive: false });
         }
+        let controls = cv.cmds.len();
         // spinner: GameBase's (4:3) manager, under this screen's
         if let Some(sp) = self.spinner.clone() { Self::sprite(&mut cv, &sp, (wf / 2.0, 240.0 * r), 1.0, WHITE, self.spinner_a.at(now)) }
         let labels = self.l.clone();
@@ -611,39 +655,14 @@ impl Direct {
         let info = self.info_text.clone().unwrap_or(info);
         self.text(&mut cv, &info, 11.0, Face::Bold, (20.0, 40.0), (0.0, 0.0), [154, 205, 50], 1.0, false);
         self.draw_rows(&mut cv, now);
-        // buttons
-        if let Some(caps) = self.caps.clone() {
-            for (b, &(key, x, col, _)) in BUTTONS.iter().enumerate() {
-                draw_button_sized(&mut cv, &caps, x, 20.0, 100.0, 20.0, button_tint(col, self.btn_hov[b], self.flash[b], now), 1.0, r);
-                self.text(&mut cv, &l(key), 14.0 * 20.0 / 18.0, Face::Button, (x + 50.0, 30.0), (0.5, 0.5), WHITE, 1.0, false);
-            }
-        }
+        let buttons: Vec<(String, [u8; 3])> = BUTTONS.iter().map(|b| (l(b.0), b.2)).collect();
+        self.draw_buttons(&mut cv, &buttons, self.btn_hov, self.flash, 1.0, now);
         self.text(&mut cv, &status_l, 11.0, Face::Bold, (5.0, 55.0), (0.0, 0.0), WHITE, 1.0, false);
         self.text(&mut cv, &mode_l, 11.0, Face::Bold, (180.0, 55.0), (0.0, 0.0), WHITE, 1.0, false);
-        // checkbox: circle-full / -empty pink at (+8, +8), popping from ×1.2 (on) / ×0.8 (off) over 350 ms; label 15·size CentreLeft at (+20·size, +8)
-        let (cx, cy, cs) = CHECK;
-        let pop = if self.check_at == f64::MIN { 1.0 } else { let k = ease_out(prog(now, self.check_at, 350.0)); let s0 = if self.show_dl { 1.2 } else { 0.8 }; s0 + (1.0 - s0) * k };
-        if let Some(b) = if self.show_dl { self.full.clone() } else { self.empty.clone() } { Self::sprite(&mut cv, &b, ((cx + 8.0) * r, (cy + 8.0) * r), cs * pop, PINK, 1.0) }
-        self.text(&mut cv, &check_l, 15.0 * cs, Face::Regular, (cx + 20.0 * cs, cy + 8.0), (0.0, 0.5), WHITE, 1.0, false);
-        // search box: the text box's background and border fill its 300-wide bounds, one line high
-        let (bx, by) = (20.0, 20.0);
-        let line = self.fonts.get(&Face::Bold).and_then(|f| f.horizontal_line_metrics(18.0 * hf / 768.0 * 4.0 / 3.0)).map_or(18.0, |m| m.new_line_size / r);
-        // focused: (50,50,50,200) with a white border; unfocused: alpha 80, border (180,180,180)
-        let (bg_a, border) = if self.focused { (200.0, WHITE) } else { (80.0, [180, 180, 180]) };
-        rrect(&mut cv, bx, by, bx + 300.0, by + line, [0.0; 4], [50, 50, 50], bg_a / 255.0, r);
-        crate::text_edit::text_box([bx, by, bx + 300.0, by + line], r, &self.query, false);
-        rrect_line(&mut cv, bx, by, bx + 300.0, by + line, [0.0; 4], 2.0, border, 1.0, r);
+        self.draw_checkbox(&mut cv, self.show_dl, self.check_at, &check_l, 1.0, now);
         let q = self.query.clone();
-        self.text(&mut cv, &q, 18.0, Face::Bold, (bx, by), (0.0, 0.0), WHITE, 1.0, true);
-        // cursor: 2×27 white pixel (×0.625), fading 1 → 0.4 over each second (ease out); none while the box is empty (stable hides it at the
-        // length limit, which is 0 here)
-        if !q.is_empty() {
-            let cur_x = bx + (self.text_w(self.query_edit.before_caret(&q), 18.0, Face::Bold, hf) - 3.0).max(0.0);
-            let pulse = |t: f64| 1.0 - 0.6 * ease_out((((t - self.since) % 1000.0) / 1000.0) as f32);
-            // losing the focus fades it out over 50 ms from where the pulse was
-            let blink = if self.focused { pulse(now) } else { pulse(self.unfocused_at) * (1.0 - prog(now, self.unfocused_at, 50.0)) };
-            cv.rect(cur_x * r, (by + 2.0) * r, (cur_x + 1.25) * r, (by + 2.0 + 16.875) * r, [255.0; 3], blink, false);
-        }
+        let before = self.query_edit.before_caret(&q).to_string();
+        self.draw_search_box(&mut cv, &q, &before, 1.0, now);
         // dropdown headers: (0,0,0,128) box rounded 5, 13 pt text, chevron_down at (width − 8, 8); hovered: (187,17,119)
         let picks = [l(STATUS[self.status].0), MODES[self.mode].to_string()];
         for (j, &(x, y, bw)) in DROPS.iter().enumerate() {
@@ -669,17 +688,78 @@ impl Direct {
                 self.text(&mut cv, "\u{f054}", 10.0, Face::Awesome, (x0 + 6.0, ry + 9.0), (0.5, 0.5), [0; 3], fa, false);
             }
         }
+        // the import icon (FontAwesome sign_in 20), YellowGreen while hovered
+        if self.stable {
+            let [x0, y0, x1, y1] = self.icon_rect();
+            let c = if self.icon_hov.0 { [154, 205, 50] } else { WHITE };
+            self.text(&mut cv, "\u{f090}", 20.0, Face::Awesome, ((x0 + x1) / 2.0, (y0 + y1) / 2.0), (0.5, 0.5), c, 1.0, false);
+        }
+        // the import overlay: the screen's controls fade out under it (the background stays)
+        if let Some(mut o) = self.import.take() { crate::draw::fade_from(&mut cv, controls, 1.0 - o.alpha(now)); o.draw(self, &mut cv, now); self.import = Some(o) }
         self.back.draw(&mut cv, now, 1.0);
         crate::skinned::draw_cursor_inputs(&mut cv, sprites, &self.inputs, now as i32, r, |x, y| (x, y));
         cv
     }
+
+    /// The three 100 × 20 pButtons at (330 / 435 / 540, 20): (label, colour), hovers, white flashes.
+    fn draw_buttons(&mut self, cv: &mut Canvas, buttons: &[(String, [u8; 3])], hov: [(bool, f64); 3], flash: [f64; 3], alpha: f32, now: f64) {
+        let r = cv.h as f32 / 480.0;
+        let Some(caps) = self.caps.clone() else { return };
+        for (b, (label, col)) in buttons.iter().enumerate() {
+            let x = BUTTONS[b].1;
+            draw_button_sized(cv, &caps, x, 20.0, 100.0, 20.0, button_tint(*col, hov[b], flash[b], now), alpha, r);
+            self.text(cv, label, 14.0 * 20.0 / 18.0, Face::Button, (x + 50.0, 30.0), (0.5, 0.5), WHITE, alpha, false);
+        }
+    }
+
+    /// The checkbox at `CHECK`: circle-full / -empty pink at (+8, +8), popping from ×1.2 (on) / ×0.8 (off) over 350 ms since `at`;
+    /// the label 15·size CentreLeft at (+20·size, +8).
+    fn draw_checkbox(&mut self, cv: &mut Canvas, on: bool, at: f64, label: &str, alpha: f32, now: f64) {
+        let r = cv.h as f32 / 480.0;
+        let (cx, cy, cs) = CHECK;
+        let pop = if at == f64::MIN { 1.0 } else { let k = ease_out(prog(now, at, 350.0)); let s0 = if on { 1.2 } else { 0.8 }; s0 + (1.0 - s0) * k };
+        if let Some(b) = if on { self.full.clone() } else { self.empty.clone() } { Self::sprite(cv, &b, ((cx + 8.0) * r, (cy + 8.0) * r), cs * pop, PINK, alpha) }
+        self.text(cv, label, 15.0 * cs, Face::Regular, (cx + 20.0 * cs, cy + 8.0), (0.0, 0.5), WHITE, alpha, false);
+    }
+
+    /// The search box at (20, 20), 300 wide, one line high, with `q` (`before`: the text before the caret).
+    fn draw_search_box(&mut self, cv: &mut Canvas, q: &str, before: &str, alpha: f32, now: f64) {
+        let (hf, r) = (cv.h as f32, cv.h as f32 / 480.0);
+        let (bx, by) = (20.0, 20.0);
+        let line = self.fonts.get(&Face::Bold).and_then(|f| f.horizontal_line_metrics(18.0 * hf / 768.0 * 4.0 / 3.0)).map_or(18.0, |m| m.new_line_size / r);
+        // focused: (50,50,50,200) with a white border; unfocused: alpha 80, border (180,180,180)
+        let (bg_a, border) = if self.focused { (200.0, WHITE) } else { (80.0, [180, 180, 180]) };
+        rrect(cv, bx, by, bx + 300.0, by + line, [0.0; 4], [50, 50, 50], bg_a / 255.0 * alpha, r);
+        crate::text_edit::text_box([bx, by, bx + 300.0, by + line], r, q, false);
+        rrect_line(cv, bx, by, bx + 300.0, by + line, [0.0; 4], 2.0, border, alpha, r);
+        self.text(cv, q, 18.0, Face::Bold, (bx, by), (0.0, 0.0), WHITE, alpha, true);
+        // cursor: 2×27 white pixel (×0.625), fading 1 → 0.4 over each second (ease out); none while the box is empty (stable hides it at the
+        // length limit, which is 0 here)
+        if !q.is_empty() {
+            let cur_x = bx + (self.text_w(before, 18.0, Face::Bold, hf) - 3.0).max(0.0);
+            let pulse = |t: f64| 1.0 - 0.6 * ease_out((((t - self.since) % 1000.0) / 1000.0) as f32);
+            // losing the focus fades it out over 50 ms from where the pulse was
+            let blink = if self.focused { pulse(now) } else { pulse(self.unfocused_at) * (1.0 - prog(now, self.unfocused_at, 50.0)) };
+            cv.rect(cur_x * r, (by + 2.0) * r, (cur_x + 1.25) * r, (by + 2.0 + 16.875) * r, [255.0; 3], blink * alpha, false);
+        }
+    }
+}
+
+/// A results scrollbar thumb (x, y, height) in virtual units while the content is taller than its 350 high area at (0, 82): 6 wide, 8 from
+/// the area's right, height 350²/content − 4 (at least 14), moving over the area minus its height and 4.
+fn scrollbar_of(sc: &Scroll, vw: f32) -> Option<(f32, f32, f32)> {
+    let content = sc.max + 350.0;
+    if sc.max <= 0.0 { return None }
+    let h = (350.0 / content * 350.0 - 4.0).max(14.0);
+    Some((vw - 124.0 - 8.0, 82.0 + 2.0 + sc.pos / sc.max * (350.0 - h - 4.0), h))
 }
 
 fn row_y(r: &Row, now: f64) -> f32 { let (a, b, t0, d) = r.y; a + (b - a) * ease_out(if d <= 0.0 { 1.0 } else { prog(now, t0, d) }) }
 
 /// bg alpha (of 255) of a row you don't have: 25, hovered 50, 100 ms from the value at the change
-fn row_alpha(r: &Row, now: f64) -> f32 {
-    let (on, t, from) = r.hov;
+fn row_alpha(r: &Row, now: f64) -> f32 { hover_alpha(r.hov, now) }
+/// that from a row's hover (on, since, alpha then)
+fn hover_alpha((on, t, from): (bool, f64, f32), now: f64) -> f32 {
     if t == f64::MIN { return 25.0 }
     from + (if on { 50.0 } else { 25.0 } - from) * prog(now, t, 100.0)
 }

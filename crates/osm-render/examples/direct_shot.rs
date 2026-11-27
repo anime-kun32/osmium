@@ -1,5 +1,5 @@
 // dev aid: render the osu!direct screen headless after `ms` of frames, with `typed` typed at 100 ms and the status list opened at 300 ms
-// when `open` is 1. usage: direct_shot <w> <h> <ms> <typed> <open> <out.ppm>
+// when `open` is 1; typed "@stable": the import overlay on ./osu!(stable) with rows 1 and 3 picked. usage: direct_shot <w> <h> <ms> <typed> <open> <out.ppm>
 use osm_assets::{Resources, SkinLookup};
 use osm_render::direct::{Direct, In};
 fn main() {
@@ -15,10 +15,17 @@ fn main() {
     let sprites = osm_render::skinned::Sprites::load(&skin).unwrap();
     let r = h as f32 / 480.0;
     let mut t = 0.0;
+    let stable = a[3] == "@stable";
+    d.set_stable_import(stable);
     while t < end {
         let typed = if (100.0..116.6).contains(&t) && !a[3].starts_with('@') { a[3].as_str() } else { "" };
         let buttons = if open && (300.0..316.6).contains(&t) { 1 } else { 0 };
-        let mouse = if open { (60.0 * r, 60.0 * r + 30.0 * r * (t > 400.0) as i32 as f32) } else { (w as f32 * 0.7, h as f32 * 0.6) };
+        let (mouse, buttons) = if stable {
+            let icon = if w as f32 / r - 34.0 >= 645.0 { (w as f32 - 22.0 * r, 30.0 * r) } else { (w as f32 - 22.0 * r, 63.0 * r) };
+            if (150.0..170.0).contains(&t) { d.stable_sets(t, osm_render::direct::scan_stable(std::path::Path::new("osu!(stable)"), std::path::Path::new("/nonexistent"), &Default::default())) }
+            let row = |k: f32| (200.0 * r, (96.0 + 30.0 * k) * r);
+            match t as i32 { 0..=130 => (icon, (50.0..100.0).contains(&t) as i32), 300..=399 => (row(0.0), (330.0..370.0).contains(&t) as i32), 400..=499 => (row(2.0), (430.0..470.0).contains(&t) as i32), _ => (row(4.0), 0) }
+        } else { (if open { (60.0 * r, 60.0 * r + 30.0 * r * (t > 400.0) as i32 as f32) } else { (w as f32 * 0.7, h as f32 * 0.6) }, buttons) };
         // "@rows": a sample response at 200 ms
         if a[3] == "@rows" && (200.0..216.6).contains(&t) {
             let l = |set: u32, st: u8, r: f32, art: &str, ti: &str| format!("{set} x.osz|{art}|{ti}|mapper{set}|{st}|{r}|2024-05-0{} 13:04:05|{set}|1|0|0|1000||Easy@0,Normal@0,Hard@1,Insane@3", set % 9 + 1);
