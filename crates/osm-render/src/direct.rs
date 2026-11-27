@@ -402,7 +402,8 @@ impl Direct {
         if released != 0 && std::mem::take(&mut self.icon_press) && on_icon {
             sounds.push("click-short-confirm");
             let o = import::Overlay::new(now, self.sources.clone());
-            self.events.push(Event::ImportScan(o.source()));
+            // every install is read: the one with more sets is shown
+            self.events.extend(self.sources.iter().map(|&s| Event::ImportScan(s)));
             // the results leave as a finished download's row does (they come back, fading in, when it closes)
             for r in &self.rows { let mut g = r.clone(); g.leaving = Some((now, false)); self.gone_rows.push(g) }
             self.import = Some(Box::new(o));

@@ -2,8 +2,9 @@
 //! osu!(lazer) library (`sources`) as osu!direct's rows, picked in bulk and copied into osmium's Songs/. Laid out like the screen under
 //! it (virtual units, 480 high): a black backdrop (alpha 0.6, osu!direct's controls fading out under it; backdrop and controls fade in /
 //! out over 200 ms), the search box at (20, 20), the info line at (20, 40), pButtons Select all (YellowGreen) / Select none (Gray) /
-//! Import (Orange) at (330 / 435 / 540, 20), "Import from:" and a tab per install found at (5, 55) (11 bold; the current one
-//! YellowGreen, hovered white, others grey; each keeps its own list and picks; switching closes the beatmap dialog), the checkbox "Show
+//! Import (Orange) at (330 / 435 / 540, 20), "Import from:" (11 bold, (5, 55)) and a dropdown of the installs found after it (osu!direct's
+//! dropdowns: header, list motion, sounds; each install keeps its own list and picks; changing closes the beatmap dialog). Opening reads
+//! every install and shows the one with more sets (stable on a tie) unless one was picked meanwhile. The checkbox "Show
 //! already imported maps" at (320, 54), rows in the same scroll area. Opening, the top bar slides down from above (400 ms, ease out).
 //!
 //! Rows are osu!direct's (`Direct::draw_row`) 20 further right, with a pCheckbox (0.88) centred at (20, row + 14) for sets osmium doesn't
@@ -21,6 +22,8 @@ use super::*;
 
 const LABELS: [(&str, [u8; 3]); 3] = [("Select all", [154, 205, 50]), ("Select none", [128, 128, 128]), ("Import", [255, 165, 0])];
 const CHECK_LABEL: &str = "Show already imported maps";
+/// the "Import from:" dropdown's width (osu!direct's Mode one is 85; the labels here are longer)
+const DROP_W: f32 = 95.0;
 /// the row's left (the checkbox before it) and the checkbox's size
 const ROW_X: f32 = 30.0;
 const BOX: f32 = 0.88;
@@ -47,8 +50,11 @@ const SEARCH_MS: f64 = 200.0;
 
 pub(super) struct Overlay {
     opened: f64, closing: Option<f64>,
-    /// the installs found, the one shown, the others' lists while hidden, read errors, tab hovers
-    sources: Vec<Source>, source: Source, stash: [Option<Vec<Item>>; 2], errors: [Option<String>; 2], tab_hov: Vec<(bool, f64)>,
+    /// the installs found, the one shown, the others' lists while hidden, read errors (`Some("")` once read without one); `auto`: the
+    /// one shown is still the automatic pick (the install with more sets, decided once every list is read)
+    sources: Vec<Source>, source: Source, stash: [Option<Vec<Item>>; 2], errors: [Option<String>; 2], read: [bool; 2], auto: bool,
+    /// the "Import from:" dropdown (osu!direct's): open (since), closing (since, age at close), hovered row, header hover, pressed row
+    drop: Option<f64>, drop_close: Option<(f64, f64)>, drop_hov: Option<usize>, head_hov: (bool, f64), drop_press: Option<(usize, (f32, f32))>,
     /// `None` while the install is read
     items: Option<Vec<Item>>,
     /// the items shown (filter: the search words, imported maps only with the checkbox on), rows leaving
@@ -66,7 +72,8 @@ pub(super) struct Overlay {
 
 impl Overlay {
     pub(super) fn new(now: f64, sources: Vec<Source>) -> Self {
-        Self { opened: now, closing: None, source: sources[0], tab_hov: vec![(false, f64::MIN); sources.len()], sources, stash: [None, None], errors: [None, None],
+        Self { opened: now, closing: None, source: sources[0], sources, stash: [None, None], errors: [None, None], read: [false; 2], auto: true,
+            drop: None, drop_close: None, drop_hov: None, head_hov: (false, f64::MIN), drop_press: None,
             items: None, shown: vec![], gone: vec![], query: String::new(), edit: TextEdit::default(), next_filter: -1.0,
             // opening is a search: the spinner until the install's list is read
             searching: Some(now), spinner_a: Fade { from: 0.0, to: 1.0, t0: now, dur: 200.0 },
@@ -81,20 +88,33 @@ impl Overlay {
     /// An install's list arrived (or couldn't be read: the error shows on the info line).
     pub(super) fn set_list(&mut self, now: f64, source: Source, sets: Result<Vec<LocalSet>, String>) {
         let (sets, err) = match sets { Ok(v) => (v, None), Err(e) => (vec![], Some(e)) };
-        self.errors[source.index()] = err;
+        (self.errors[source.index()], self.read[source.index()]) = (err, true);
         let items = sets.into_iter().map(|set| {
             let m = &set.map;
             let key = format!("{} {} {} {}", m.artist, m.title, m.creator, set.folder).to_lowercase();
             Item { set, selected: false, check_at: f64::MIN, importing: None, hov: (false, f64::MIN, 25.0), thumb: None, thumb_asked: false, born: now, key, y: (f32::NAN, f32::NAN, now, 0.0) }
         }).collect();
-        if source != self.source { self.stash[source.index()] = Some(items); return }
-        self.items = Some(items);
+        if source != self.source { self.stash[source.index()] = Some(items) } else { self.items = Some(items) }
+        // every install read and none picked by hand: show the one with more sets (stable on a tie)
+        if self.auto && self.sources.iter().all(|s| self.read[s.index()]) {
+            self.auto = false;
+            let count = |o: &Self, s: Source| if s == o.source { o.items.as_ref() } else { o.stash[s.index()].as_ref() }.map_or(0, Vec::len);
+            let best = self.sources.iter().copied().fold(self.source, |b, s| if count(self, s) > count(self, b) { s } else { b });
+            if best != self.source {
+                self.stash[self.source.index()] = self.items.take();
+                (self.source, self.items) = (best, self.stash[best.index()].take());
+            }
+        }
         // (the search waiting for it answers on the next frame, once its spinner faded in)
-        if self.searching.is_none() { self.finish_search(now) }
+        if self.searching.is_none() && source == self.source { self.finish_search(now) }
     }
+
+    /// The search is waiting for lists: the shown install's, and while the pick is automatic, every install's.
+    fn waiting(&self) -> bool { self.items.is_none() || (self.auto && !self.sources.iter().all(|s| self.read[s.index()])) }
 
     /// Show another install's list (read it first when it hasn't been): a search, answered once that list is there.
     fn switch(&mut self, d: &mut Direct, now: f64, to: Source, vw: f32) {
+        self.auto = false;
         if to == self.source { return }
         self.search(now, vw);
         self.stash[self.source.index()] = self.items.take();
@@ -210,10 +230,22 @@ impl Overlay {
         d.events.push(Event::ImportClosed);
     }
 
-    /// The tabs' hit boxes (virtual units), after "Import from:".
-    fn tab_rects(&self, d: &mut Direct, h: f32) -> Vec<[f32; 4]> {
-        let mut x = 5.0 + d.text_w("Import from:", 11.0, Face::Bold, h) + 8.0;
-        self.sources.iter().map(|s| { let w = d.text_w(s.label(), 11.0, Face::Bold, h); let r = [x, 55.0, x + w, 69.0]; x += w + 10.0; r }).collect()
+    /// The dropdown's (x, y, width) (virtual units): after "Import from:", as osu!direct's Status one after its label.
+    fn drop_at(d: &mut Direct, h: f32) -> (f32, f32, f32) { (5.0 + d.text_w("Import from:", 11.0, Face::Bold, h) + 5.0, 54.0, DROP_W) }
+
+    /// A list row's (y offset, alpha) while the list is open or closing (osu!direct's row motion).
+    fn drop_row(&self, k: usize, now: f64) -> Option<(f32, f32)> {
+        let n = self.sources.len();
+        match (self.drop, self.drop_close) {
+            (Some(t), _) => drop_row_motion(k, n, now - t, None),
+            (_, Some((t, age))) => drop_row_motion(k, n, age, Some(now - t)),
+            _ => None,
+        }
+    }
+
+    fn close_drop(&mut self, now: f64) {
+        if let Some(t) = self.drop.take() { self.drop_close = Some((now, now - t)) }
+        self.drop_hov = None;
     }
 
     /// One frame (`m`: the mouse in virtual units); false once it closed and its rows left.
@@ -228,7 +260,7 @@ impl Overlay {
         if self.query != before { self.next_filter = now + 600.0 }
         if i.enter && self.next_filter >= 0.0 { self.next_filter = now }
         if self.next_filter >= 0.0 && self.next_filter <= now { self.next_filter = -1.0; self.search(now, vw) }
-        if self.searching.is_some_and(|t| now - t >= SEARCH_MS) && self.items.is_some() { self.finish_search(now) }
+        if self.searching.is_some_and(|t| now - t >= SEARCH_MS) && !self.waiting() { self.finish_search(now) }
         if i.escape { sounds.push("menuback"); self.close(d, now) }
         let (_, back) = d.back.update(now, (mx, my), pressed != 0, None, sounds);
         if back { self.close(d, now) }
@@ -236,29 +268,33 @@ impl Overlay {
             let on = inside(Direct::button_rect(b));
             if on != self.btn_hov[b].0 { self.btn_hov[b] = (on, now); if on { sounds.push("click-short") } }
         }
-        let tabs = self.tab_rects(d, h);
-        for (k, &r) in tabs.iter().enumerate() {
-            let on = inside(r) && self.sources[k] != self.source;
-            if on != self.tab_hov[k].0 { self.tab_hov[k] = (on, now); if on { sounds.push("click-short") } }
-        }
+        // the dropdown (osu!direct's): an open list is on top, its hovered row lights up with a "click-short"
+        let (dx, dy, dw) = Self::drop_at(d, h);
+        let opt = self.drop.and_then(|_| (0..self.sources.len()).rev().find(|&k| mx >= dx && mx <= dx + dw + 2.0 && self.drop_row(k, now).is_some_and(|(oy, _)| my >= dy + oy && my < dy + oy + 17.0)));
+        if self.drop.is_some() && opt != self.drop_hov { if opt.is_some() { sounds.push("click-short") } self.drop_hov = opt }
+        let on_head = opt.is_none() && inside([dx, dy, dx + dw + 2.0, dy + 15.0]);
+        if on_head != self.head_hov.0 { self.head_hov = (on_head, now); if on_head { sounds.push("click-short") } }
+        let open = self.drop.is_some();
         let check = d.check_rect_for(CHECK_LABEL, h);
         // the rows: wheel, drag, hover and clicks as on osu!direct
         let dt = (dtf * 1000.0 / 60.0).max(0.0);
         let pane = [0.0, 82.0, vw - 124.0, 432.0];
-        if inside(pane) && i.wheel != 0.0 {
+        // (an open list takes the rows' hover and clicks, as on osu!direct)
+        let in_pane = !open && inside(pane);
+        if in_pane && i.wheel != 0.0 {
             if self.scroll.vel < 0.0 && i.wheel < 0.0 { self.scroll.vel = 0.0 }
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);
         }
         let bar = scrollbar_of(&self.scroll, vw);
-        self.drag.update(&mut self.scroll, buttons, pressed, (mx, my), inside(pane), taken, pane, bar, dt);
+        self.drag.update(&mut self.scroll, buttons, pressed, (mx, my), in_pane, taken, pane, bar, dt);
         if self.drag.grab.is_none() { self.scroll.step(dt) }
         self.thumb_hov = !taken && scrollbar_of(&self.scroll, vw).is_some_and(|(x, y, h)| mx >= x && mx < x + 6.0 && my >= y && my < y + h);
         let shown = bar.is_some() && (inside(pane) || self.scroll.vel.abs() > 0.01 || self.drag.grab.is_some());
         if shown != self.thumb_shown { self.thumb_shown = shown; self.thumb_a.go(if shown { 1.0 } else { 0.0 }, 50.0, now) }
         // the row under the mouse, and whether that is on its checkbox
         let rw = Direct::row_w(vw) - 20.0;
-        let over = if inside(pane) && mx >= 10.0 && mx < ROW_X + rw { self.items.as_ref().and_then(|items| self.shown.iter().position(|&ix| {
+        let over = if in_pane && mx >= 10.0 && mx < ROW_X + rw { self.items.as_ref().and_then(|items| self.shown.iter().position(|&ix| {
             let y = 82.0 + item_y(&items[ix], now) - self.scroll.pos;
             my >= y && my < y + 28.0
         })) } else { None };
@@ -274,12 +310,21 @@ impl Overlay {
             }
         }
         if pressed != 0 {
-            if let Some(b) = (0..3).find(|&b| self.btn_hov[b].0) { self.press = Some(b) }
-            else if let Some(k) = (0..tabs.len()).find(|&k| self.tab_hov[k].0) { self.press = Some(4 + k) }
+            // a list's row waits for its release within 10 units; anywhere else closes the list. The header opens it
+            if open { if let Some(k) = opt { self.drop_press = Some((k, (mx, my))) } else { self.close_drop(now) } }
+            else if on_head { (self.drop, self.drop_close) = (Some(now), None); sounds.push("select-expand") }
+            else if let Some(b) = (0..3).find(|&b| self.btn_hov[b].0) { self.press = Some(b) }
             else if inside(check) { self.press = Some(3) }
             else if let Some(k) = over { self.release_on = Some((k, on_box, (mx, my))) }
         }
         if released != 0 {
+            if let (Some((k, p)), true) = (self.drop_press.take(), self.drop.is_some()) {
+                if opt == Some(k) && (mx - p.0).hypot(my - p.1) < 10.0 {
+                    sounds.push("click-short-confirm");
+                    self.close_drop(now);
+                    self.switch(d, now, self.sources[k], vw);
+                }
+            }
             // a row clicks on release over the same place within 10 units of the press (a drag-scroll doesn't)
             if let (Some((k, boxed, p)), Some(items)) = (self.release_on.take(), self.items.as_mut()) {
                 if over == Some(k) && on_box == boxed && (mx - p.0).hypot(my - p.1) < 10.0 {
@@ -336,10 +381,6 @@ impl Overlay {
                     sounds.push(if self.show_have { "!check-on" } else { "!check-off" });
                     self.search(now, vw);
                 }
-                Some(t) if t >= 4 && tabs.get(t - 4).is_some_and(|&r| inside(r)) => {
-                    sounds.push("click-short-confirm");
-                    self.switch(d, now, self.sources[t - 4], vw);
-                }
                 _ => {}
             }
         }
@@ -376,10 +417,12 @@ impl Overlay {
             };
             d.text(cv, &info, 11.0, Face::Bold, (20.0, 40.0), (0.0, 0.0), [154, 205, 50], a, false);
             d.text(cv, "Import from:", 11.0, Face::Bold, (5.0, 55.0), (0.0, 0.0), WHITE, a, false);
-            for (k, r) in self.tab_rects(d, h).into_iter().enumerate() {
-                let c = if self.sources[k] == self.source { [154, 205, 50] } else if self.tab_hov[k].0 { WHITE } else { [160, 160, 160] };
-                d.text(cv, self.sources[k].label(), 11.0, Face::Bold, (r[0], 55.0), (0.0, 0.0), c, a, false);
-            }
+            // the dropdown's header (osu!direct's): (0,0,0,128) rounded box, 13 pt text, chevron_down; hovered (187,17,119)
+            let (x, y, bw) = Self::drop_at(d, h);
+            let (bg, ba) = if self.head_hov.0 { (DARK_PINK, 1.0) } else { ([0; 3], 128.0 / 255.0) };
+            rrect(cv, x, y, x + bw + 2.0, y + 15.0, [RAD; 4], bg, ba * a, r);
+            d.text(cv, self.source.label(), 13.0, Face::Regular, (x + 2.0, y), (0.0, 0.0), WHITE, a, false);
+            d.text(cv, "\u{f078}", 14.0, Face::Awesome, (x + bw - 8.0, y + 8.0), (0.5, 0.5), WHITE, a, false);
             let mut labels: Vec<(String, [u8; 3])> = LABELS.iter().map(|&(l, c)| (l.to_string(), c)).collect();
             if selected > 0 { labels[2].0 = format!("Import ({selected})") }
             d.draw_buttons(cv, &labels, self.btn_hov, self.flash, a, now);
@@ -417,6 +460,23 @@ impl Overlay {
         }
         d.draw_scrollbar(cv, scrollbar_of(&self.scroll, vw), self.thumb_a.at(now) * a, self.thumb_hov);
         cv.cmds.push(Cmd::Clip(None));
+        // the open list over the rows (osu!direct's): rows (width + 2) × 17, (0,0,0,240), hovered (187,17,119), 12 pt text padded
+        // (12, 3) × H/768 px, bold for the install shown, a black chevron_right 10 at (6, 9)
+        if self.drop.is_some() || self.drop_close.is_some() {
+            let (x0, y0, bw) = Self::drop_at(d, h);
+            let n = self.sources.len();
+            let hov = if self.drop.is_some() { self.drop_hov } else { None };
+            for k in 0..n {
+                let Some((oy, fa)) = self.drop_row(k, now) else { continue };
+                let (ry, fa) = (y0 + oy, fa * a);
+                let (bg, ba) = if hov == Some(k) { (DARK_PINK, 1.0) } else { ([0; 3], 240.0 / 255.0) };
+                let (top, bottom) = (if k == 0 { RAD } else { 0.0 }, if k + 1 == n { RAD } else { 0.0 });
+                rrect(cv, x0, ry, x0 + bw + 2.0, ry + 17.0, [top, top, bottom, bottom], bg, ba * fa, r);
+                let cur = self.sources[k] == self.source;
+                d.text(cv, self.sources[k].label(), 12.0, if cur { Face::Bold } else { Face::Regular }, (x0 + 12.0 * 480.0 / 768.0, ry + 3.0 * 480.0 / 768.0), (0.0, 0.0), WHITE, fa, false);
+                d.text(cv, "\u{f054}", 10.0, Face::Awesome, (x0 + 6.0, ry + 9.0), (0.5, 0.5), [0; 3], fa, false);
+            }
+        }
     }
 }
 
@@ -447,9 +507,13 @@ mod tests {
         let mut t = 0.0;
         // the icon (4:3: right of the checkbox row) opens the overlay and asks for the list; osu!direct's row leaves
         click(&mut d, &mut t, (620.0, 63.0));
-        assert!(d.import.is_some() && d.take_events().contains(&Event::ImportScan(Source::Stable)));
+        let ev = d.take_events();
+        assert!(d.import.is_some() && ev.contains(&Event::ImportScan(Source::Stable)) && ev.contains(&Event::ImportScan(Source::Lazer)));
         assert!(d.gone_rows.iter().any(|g| g.map.set_id == 9 && g.leaving.is_some_and(|l| !l.1)));
         d.import_list(t, Source::Stable, Ok(vec![set("1 a", "Alpha", false), set("2 b", "Beta", false), set("3 c", "Gamma", true)]));
+        // (lazer has fewer sets: stable stays shown)
+        d.import_list(t, Source::Lazer, Ok(vec![set("9 z", "Zeta", false)]));
+        assert_eq!(d.import.as_ref().unwrap().source(), Source::Stable);
         // opening's search answers once its spinner faded in (200 ms)
         t += 250.0;
         d.update(t, &frame(t, (0.0, 0.0), 0, &[], false, false), (640, 480));
@@ -556,5 +620,39 @@ mod tests {
         o.finish_search(1200.0);
         assert!(o.gone.iter().all(|g| !g.dim && g.t0 == 1200.0 && (g.from - 0.8).abs() < 1e-6));
         assert_eq!(o.items.as_ref().unwrap()[0].born, 1200.0);
+    }
+
+    #[test]
+    fn opens_on_the_install_with_more_sets_and_the_dropdown_switches() {
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true };
+        let mut d = Direct::new(&skin, &[], |k| k.to_string(), None, 0.0);
+        let mut o = Overlay::new(0.0, vec![Source::Stable, Source::Lazer]);
+        // stable answers first; the search waits for lazer, which has more sets: lazer is shown
+        o.set_list(10.0, Source::Stable, Ok(vec![set("1 a", "Alpha", false)]));
+        assert!(o.waiting() && o.source() == Source::Stable);
+        o.set_list(20.0, Source::Lazer, Ok(vec![set("8 y", "Ypsilon", false), set("9 z", "Zeta", false)]));
+        assert_eq!((o.source(), o.waiting(), o.items.as_ref().map(Vec::len), o.stash[0].as_ref().map(Vec::len)), (Source::Lazer, false, Some(2), Some(1)));
+        // a read error counts as none
+        let mut o2 = Overlay::new(0.0, vec![Source::Stable, Source::Lazer]);
+        o2.set_list(10.0, Source::Lazer, Err("broken".into()));
+        o2.set_list(20.0, Source::Stable, Ok(vec![set("1 a", "Alpha", false)]));
+        assert_eq!(o2.source(), Source::Stable);
+        // picked by hand before the lists are in: kept
+        let mut o3 = Overlay::new(0.0, vec![Source::Stable, Source::Lazer]);
+        o3.switch(&mut d, 5.0, Source::Stable, 640.0);
+        o3.set_list(10.0, Source::Stable, Ok(vec![set("1 a", "Alpha", false)]));
+        o3.set_list(20.0, Source::Lazer, Ok(vec![set("8 y", "Ypsilon", false), set("9 z", "Zeta", false)]));
+        assert_eq!((o3.source(), o3.waiting()), (Source::Stable, false));
+        // the dropdown: the header opens the list, its second row picks lazer (as osu!direct's dropdowns)
+        d.import = Some(Box::new(o3));
+        let (x, y, _) = Overlay::drop_at(&mut d, 480.0);
+        let mut t = 100.0;
+        click(&mut d, &mut t, (x + 20.0, y + 5.0));
+        assert!(d.import.as_ref().unwrap().drop.is_some());
+        let ry = y + 16.5 * 2.0 + 5.0;
+        t += 500.0;
+        for b in [0, 1, 0] { t += 16.0; d.update(t, &frame(t, (x + 20.0, ry), b, &[], false, false), (640, 480)); }
+        let o = d.import.as_ref().unwrap();
+        assert_eq!((o.source(), o.drop.is_none(), o.searching.is_some()), (Source::Lazer, true, true));
     }
 }
