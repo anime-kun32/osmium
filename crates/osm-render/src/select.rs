@@ -897,10 +897,15 @@ pub struct SkinParts { tex: Option<Tex>, back: crate::back::BackButton, user: cr
 impl SongSelect {
     pub fn new(sets: Vec<Vec<Diff>>, skin: &SkinLookup, res: &[&Resources], start: usize) -> Option<Self> {
         let _get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
-        let fonts = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
+        let fonts: HashMap<Face, fontdue::Font> = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
             .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
         let menu_bg = Arc::new(res.iter().find_map(|r| r.image_any("menu-background"))?);
         let tex = Self::tex(skin)?;
+        // the fallback fonts the maps' non-Latin texts need, found off the game thread before panels scroll into view (each
+        // character once: a font's first use, not every text, is what costs)
+        let chars: std::collections::BTreeSet<char> = sets.iter().flatten()
+            .flat_map(|d| [&d.title, &d.artist, &d.creator, &d.version, &d.title_unicode, &d.artist_unicode, &d.source]).flat_map(|s| s.chars()).filter(|c| !c.is_ascii()).collect();
+        if let (Some(f), false) = (fonts.get(&Face::Regular), chars.is_empty()) { warm_fallback_fonts(f.clone(), chars.into_iter().map(String::from).collect()); }
         let start = sets.get(start).and_then(|s| s.first()).map(|d| d.path.clone());
         let sel = (0, 0);
         let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
@@ -3307,14 +3312,14 @@ fn script_font(s: &str) -> Option<&'static fontdue::Font> {
     let (family, ch) = q.or_else(|| han.map(|ch| (match LANGUAGE.read().unwrap().as_str() {
         "zh-CHS" => "Microsoft Yahei:lang=zh-cn", "zh-CHT" => "Microsoft JhengHei:lang=zh-tw", "ja" => "Meiryo:lang=ja", "ko" => "Malgun Gothic:lang=ko", _ => "Segoe UI",
     }, ch)))?;
-    system_font(&format!("{family}:charset={:x}", ch as u32), ch)
+    system_font(family, ch)
 }
 
 /// `font`, or for a character it lacks an installed font that has it (GDI+ falls back to other fonts on its own).
 fn glyph_font(font: &fontdue::Font, ch: char) -> &fontdue::Font {
     if font.lookup_glyph_index(ch) != 0 || ch.is_control() { return font }
     static MISSING: std::sync::Mutex<Option<HashMap<char, Option<&'static fontdue::Font>>>> = std::sync::Mutex::new(None);
-    let f = *MISSING.lock().unwrap().get_or_insert_with(HashMap::new).entry(ch).or_insert_with(|| system_font(&format!("sans-serif:charset={:x}", ch as u32), ch));
+    let f = *MISSING.lock().unwrap().get_or_insert_with(HashMap::new).entry(ch).or_insert_with(|| system_font("sans-serif", ch));
     f.unwrap_or(font)
 }
 
@@ -3327,34 +3332,58 @@ fn has_table(b: &[u8], index: u32, tag: &[u8; 4]) -> bool {
     (0..tables).any(|t| b.get(font + 12 + 16 * t..font + 16 + 16 * t) == Some(&tag[..]))
 }
 
-/// The first installed font in fontconfig's order for `pattern` (`fc-match -s`) that can draw `ch` (fontdue has no CFF2, so e.g. the
-/// Noto CJK variable fonts are skipped), loaded once per file and kept for the whole run.
-fn system_font(pattern: &str, ch: char) -> Option<&'static fontdue::Font> {
-    static FONTS: std::sync::Mutex<Option<HashMap<String, Option<&'static fontdue::Font>>>> = std::sync::Mutex::new(None);
-    let mut fonts = FONTS.lock().unwrap();
-    let fonts = fonts.get_or_insert_with(HashMap::new);
-    if let Some(&f) = fonts.get(pattern) { return f }
-    let out = std::process::Command::new("fc-match").args(["-s", "-f", "%{file}|%{index}\n", pattern]).output().ok().filter(|o| o.status.success());
-    let list = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-    let f = list.lines().take(30).find_map(|file| {
-        let f = *fonts.entry(file.to_string()).or_insert_with(|| file.split_once('|').and_then(|(path, i)| {
+/// The first installed font in fontconfig's order for `family` (`fc-match -a`, untrimmed) that can draw `ch`: the font a `charset=ch`
+/// query picks, bar rare ties (fontdue has no CFF2, so e.g. the Noto CJK variable fonts are skipped). One fontconfig call per family lists
+/// every font with its coverage, so a new character costs no process spawn (~15 ms each); font files load once, when first picked.
+fn system_font(family: &str, ch: char) -> Option<&'static fontdue::Font> {
+    struct Cache {
+        /// per family: fontconfig's order of (file, index, covered ranges)
+        lists: HashMap<String, Vec<(String, Vec<(u32, u32)>)>>,
+        files: HashMap<String, Option<&'static fontdue::Font>>,
+        found: HashMap<(String, char), Option<&'static fontdue::Font>>,
+    }
+    static CACHE: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
+    let mut c = CACHE.lock().unwrap();
+    let c = c.get_or_insert_with(|| Cache { lists: HashMap::new(), files: HashMap::new(), found: HashMap::new() });
+    let key = (family.to_string(), ch);
+    if let Some(&f) = c.found.get(&key) { return f }
+    let list = c.lists.entry(family.to_string()).or_insert_with(|| {
+        let out = std::process::Command::new("fc-match").args(["-a", "-f", "%{file}|%{index}|%{charset}\n", family]).output().ok().filter(|o| o.status.success());
+        let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        text.lines().filter_map(|l| {
+            let (file, set) = l.rsplit_once('|')?;
+            let hex = |s: &str| u32::from_str_radix(s, 16).ok();
+            let ranges = set.split_whitespace().filter_map(|r| match r.split_once('-') { Some((a, b)) => Some((hex(a)?, hex(b)?)), None => hex(r).map(|v| (v, v)) }).collect();
+            Some((file.to_string(), ranges))
+        }).collect()
+    });
+    let files = &mut c.files;
+    let f = list.iter().filter(|(_, r)| r.iter().any(|&(a, b)| (a..=b).contains(&(ch as u32)))).find_map(|(file, _)| {
+        let f = *files.entry(file.clone()).or_insert_with(|| file.split_once('|').and_then(|(path, i)| {
             // fontconfig puts the named instance of a variable font in the high 16 bits
             let index = i.parse::<u32>().ok()? & 0xffff;
+            // CFF2 (variable CFF) outlines come out of fontdue with contours left open: glyphs drawn as solid blocks. The table
+            // directory is in the first few KB: check it there, not after reading a 30-60 MB CJK variable font
+            let mut head = vec![];
+            std::io::Read::read_to_end(&mut std::io::Read::take(std::fs::File::open(path).ok()?, 64 << 10), &mut head).ok()?;
+            if has_table(&head, index, b"CFF2") { return None }
             let bytes = std::fs::read(path).ok()?;
-            // CFF2 (variable CFF) outlines come out of fontdue with contours left open: glyphs drawn as solid blocks
             if has_table(&bytes, index, b"CFF2") { return None }
             fontdue::Font::from_bytes(bytes, fontdue::FontSettings { collection_index: index, ..Default::default() }).ok()
         }).map(|f| &*Box::leak(Box::new(f))));
         f.filter(|f| f.lookup_glyph_index(ch) != 0 && f.metrics(ch, 32.0).width > 0)
     });
-    fonts.insert(pattern.to_string(), f);
+    c.found.insert(key, f);
     f
 }
 
 /// Finds and loads the fallback fonts `texts` need (fontconfig queries + font files, ~0.5 s for the language list's scripts) on a
-/// background thread, so the first draw of those texts doesn't stall a frame; the results stay cached for the whole run.
+/// background thread, so the first draw of those texts doesn't stall a frame; the results stay cached for the whole run. Every fallback
+/// family's font list (~40 ms each) is fetched first, so a script none of `texts` uses doesn't stall its first draw either.
 pub(crate) fn warm_fallback_fonts(font: fontdue::Font, texts: Vec<String>) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || for t in texts { gdi_text(&font, &t, 16.0, false); })
+    // kana, Hangul, Cyrillic, an ideograph (the UI language's family), and a symbol Aller lacks (the plain fallback)
+    let samples = ["ア", "가", "Ж", "中", "★"].map(String::from);
+    std::thread::spawn(move || for t in samples.iter().chain(&texts) { gdi_text(&font, t, 16.0, false); })
 }
 
 /// Stable's GDI+ text runs ~2.9 % wider than the font's advance widths, at the same glyph height (fitted on two 1440p screenshots, 35 and 45 px:
