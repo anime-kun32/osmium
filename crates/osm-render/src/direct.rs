@@ -27,8 +27,9 @@ use osm_assets::{Image, Resources, SkinLookup};
 use osm_beatmap::judge::Input;
 use std::{collections::HashMap, sync::Arc};
 
-mod stable;
-pub use stable::{copy_stable_set, scan_stable, StableSet};
+mod import;
+mod sources;
+pub use sources::{copy_lazer_set, copy_stable_set, lazer_file, scan_lazer, scan_stable, LazerFiles, LocalSet, Source};
 
 /// A beatmap mirror osu!direct searches and downloads from instead of the bancho server (no login sent): its search endpoint
 /// (stable's `osu-search.php` answer format; `r=&q=&m=&p=` appended) and download prefix (`<set>`, `<set>n` without video, appended).
@@ -98,14 +99,14 @@ pub enum Event {
     Respond(OnlineMap),
     /// a row was clicked while its dialog is up: download it
     Download(OnlineMap),
-    /// the import overlay opened: read the osu!(stable) install's sets (`scan_stable`), answer with `stable_sets`
-    StableScan,
-    /// import these folders of stable's Songs/ (`copy_stable_set`), answer each with `stable_imported`
-    ImportStable(Vec<String>),
-    /// a stable set's row was clicked: show it in the beatmap dialog (`Panel::respond_import`) with its preview
-    RespondStable(StableSet),
-    /// the import overlay closed: close the beatmap dialog it opened
-    StableClosed,
+    /// the import overlay wants an install's sets (`scan_stable` / `scan_lazer`), answer with `import_list`
+    ImportScan(Source),
+    /// import these sets (by folder) from that install (`copy_stable_set` / `copy_lazer_set`), answer each with `imported`
+    Import(Source, Vec<String>),
+    /// an install's set was clicked: show it in the beatmap dialog (`Panel::respond_import`) with its preview
+    RespondLocal(Source, LocalSet),
+    /// the import overlay closed or changed install: close the beatmap dialog it opened
+    ImportClosed,
 }
 
 /// Whether a search answer is a result list ("count\nrows", count ≥ 0).
@@ -202,8 +203,8 @@ pub struct Direct {
     since: f64, prev_t: f64,
     /// the search box has the focus (not while the chat is open), and when it last lost it
     focused: bool, unfocused_at: f64, prev_buttons: i32, inputs: Vec<Input>, vw: f32,
-    /// the import-from-stable icon is shown (an install other than the data folder exists), its hover, the press on it, the open overlay
-    stable: bool, icon_hov: (bool, f64), icon_press: bool, import: Option<Box<stable::Overlay>>,
+    /// the installs maps can be imported from (the icon shows when there is one), the icon's hover, the press on it, the open overlay
+    sources: Vec<Source>, icon_hov: (bool, f64), icon_press: bool, import: Option<Box<import::Overlay>>,
 }
 
 impl Direct {
@@ -232,24 +233,25 @@ impl Direct {
             status: 1, mode: 0, show_dl: false, check_at: f64::MIN,
             drop: None, drop_close: None, drop_hov: None, head_hov: [(false, f64::MIN); 2], drop_press: None,
             btn_hov: [(false, f64::MIN); 3], flash: [f64::MIN; 3], press: None, since: now, focused: true, unfocused_at: f64::MIN, prev_t: now, prev_buttons: 0, inputs: vec![], vw: 640.0,
-            stable: false, icon_hov: (false, f64::MIN), icon_press: false, import: None }
+            sources: vec![], icon_hov: (false, f64::MIN), icon_press: false, import: None }
     }
 
-    /// Show the import-from-osu!(stable) icon (top right).
-    pub fn set_stable_import(&mut self, on: bool) { self.stable = on }
+    /// The installs maps can be imported from (the icon at the top right shows when there is one).
+    pub fn set_import_sources(&mut self, sources: Vec<Source>) { self.sources = sources }
     /// The icon's hit box (virtual units): a 24 square at the top right, right of the buttons; on screens too narrow for that (4:3),
     /// at the right end of the checkbox row.
     fn icon_rect(&self) -> [f32; 4] { let y = if self.vw - 34.0 >= 645.0 { 18.0 } else { 51.0 }; [self.vw - 34.0, y, self.vw - 10.0, y + 24.0] }
-    /// The stable install's sets (the overlay's list).
-    pub fn stable_sets(&mut self, now: f64, sets: Vec<StableSet>) { if let Some(o) = self.import.as_mut() { o.set_list(now, sets) } }
-    /// A folder's import finished (`ok`: copied into Songs/).
-    pub fn stable_imported(&mut self, now: f64, folder: &str, ok: bool) { let vw = self.vw; if let Some(o) = self.import.as_mut() { o.imported(now, folder, ok, vw) } }
-    /// The beatmap dialog's Import: that folder (unless it is in osmium or importing already).
-    pub fn import_stable_folder(&mut self, now: f64, folder: &str) {
-        if self.import.as_mut().is_some_and(|o| o.import_folder(now, folder)) { self.events.push(Event::ImportStable(vec![folder.into()])) }
+    /// An install's sets (the overlay's list), or why they couldn't be read.
+    pub fn import_list(&mut self, now: f64, source: Source, sets: Result<Vec<LocalSet>, String>) { if let Some(o) = self.import.as_mut() { o.set_list(now, source, sets) } }
+    /// A set's import finished (`ok`: copied into Songs/).
+    pub fn imported(&mut self, now: f64, source: Source, folder: &str, ok: bool) { let vw = self.vw; if let Some(o) = self.import.as_mut() { o.imported(now, source, folder, ok, vw) } }
+    /// The beatmap dialog's Import: that set of the install shown (unless it is in osmium or importing already).
+    pub fn import_pick(&mut self, now: f64, folder: &str) {
+        let Some(o) = self.import.as_mut() else { return };
+        if o.import_folder(now, folder) { let src = o.source(); self.events.push(Event::Import(src, vec![folder.into()])) }
     }
     /// The hovered icon's tooltip.
-    pub fn tooltip(&self) -> Option<&'static str> { (self.stable && self.import.is_none() && self.icon_hov.0).then_some("Import from osu!") }
+    pub fn tooltip(&self) -> Option<&'static str> { (!self.sources.is_empty() && self.import.is_none() && self.icon_hov.0).then_some("Import from osu!") }
 
     /// A search: "Searching..." (a new one: page 0, the spinner fades in, the rows dim); none while one runs.
     fn search(&mut self, now: f64, new: bool) {
@@ -393,13 +395,14 @@ impl Direct {
             return (sounds, Action::None);
         }
         // the import icon: hover "click-short", a click (release over it) opens the overlay
-        let on_icon = self.stable && self.drop.is_none() && inside(self.icon_rect());
+        let on_icon = !self.sources.is_empty() && self.drop.is_none() && inside(self.icon_rect());
         if on_icon != self.icon_hov.0 { self.icon_hov = (on_icon, now); if on_icon { sounds.push("click-short") } }
         if pressed != 0 && on_icon { self.icon_press = true }
         if released != 0 && std::mem::take(&mut self.icon_press) && on_icon {
             sounds.push("click-short-confirm");
-            self.import = Some(Box::new(stable::Overlay::new(now)));
-            self.events.push(Event::StableScan);
+            let o = import::Overlay::new(now, self.sources.clone());
+            self.events.push(Event::ImportScan(o.source()));
+            self.import = Some(Box::new(o));
             return (sounds, Action::None);
         }
         // new results: the spinner fades out, the rows take their slots (moving over the row width in ms, ease out)
@@ -699,7 +702,7 @@ impl Direct {
             }
         }
         // the import icon (FontAwesome sign_in 20, turned 90° clockwise: the arrow points down into the tray), YellowGreen while hovered
-        if self.stable {
+        if !self.sources.is_empty() {
             let [x0, y0, x1, y1] = self.icon_rect();
             let c = if self.icon_hov.0 { [154, 205, 50] } else { WHITE };
             let at = cv.cmds.len();

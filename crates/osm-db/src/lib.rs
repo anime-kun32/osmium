@@ -8,6 +8,8 @@ pub struct Reader<'a> {
 }
 
 type R<T> = io::Result<T>;
+pub mod lazer;
+pub mod realm;
 pub mod replay;
 
 impl<'a> Reader<'a> {
