@@ -410,7 +410,6 @@ impl Overlay {
                 Some(_) if busy => format!("Importing {} of {}...", self.done + self.failed + 1, self.queued),
                 Some(_) => {
                     let mut s = format!("{} {}, {selected} selected", self.shown.len(), if self.shown.len() == 1 { "map" } else { "maps" });
-                    if self.done > 0 { s += &format!(", {} imported", self.done) }
                     if self.failed > 0 { s += &format!(", {} failed", self.failed) }
                     s
                 }
