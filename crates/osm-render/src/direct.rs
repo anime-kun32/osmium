@@ -154,6 +154,7 @@ fn us_date(s: &str) -> String {
 
 /// A result row: slot y (from, to, start, duration ease out), shown at, leaving (start, dim = 1000 ms fade / dispose = 300 ms fade
 /// + 50 right), hover (on, since, bg alpha then), the thumbnail (arrived at), download progress, the green flash of a download start
+#[derive(Clone)]
 struct Row {
     map: OnlineMap, exists: bool, y: (f32, f32, f64, f64), born: f64, leaving: Option<(f64, bool)>, hov: (bool, f64, f32),
     thumb: Option<(Arc<Image>, f64)>, thumb_asked: bool, progress: Option<f64>, dl_at: Option<f64>,
@@ -402,6 +403,8 @@ impl Direct {
             sounds.push("click-short-confirm");
             let o = import::Overlay::new(now, self.sources.clone());
             self.events.push(Event::ImportScan(o.source()));
+            // the results leave as a finished download's row does (they come back, fading in, when it closes)
+            for r in &self.rows { let mut g = r.clone(); g.leaving = Some((now, false)); self.gone_rows.push(g) }
             self.import = Some(Box::new(o));
             return (sounds, Action::None);
         }
@@ -571,7 +574,9 @@ impl Direct {
         let (vw, rw) = (self.vw, Self::row_w(self.vw));
         cv.cmds.push(Cmd::Clip(Some([0.0, 82.0 * r, (vw - 124.0) * r, 432.0 * r])));
         self.gone_rows.retain(|g| g.leaving.is_some_and(|(t, dim)| now - t < if dim { 1000.0 } else { 300.0 }));
-        let rows: Vec<(usize, bool)> = (0..self.rows.len()).map(|k| (k, false)).chain((0..self.gone_rows.len()).map(|k| (k, true))).collect();
+        // (the results are away while the import overlay is up)
+        let hidden = self.import.as_ref().is_some_and(|o| !o.closing());
+        let rows: Vec<(usize, bool)> = (0..if hidden { 0 } else { self.rows.len() }).map(|k| (k, false)).chain((0..self.gone_rows.len()).map(|k| (k, true))).collect();
         for (k, gone) in rows {
             let row = if gone { &self.gone_rows[k] } else { &self.rows[k] };
             // fade in over 300 ms; leaving: out over 1000 (dimmed) / 300 (+ 50 right)
@@ -585,7 +590,7 @@ impl Direct {
             let (progress, thumb, born, downloading) = (row.progress, row.thumb.clone(), row.born, row.dl_at.is_some() || row.progress.is_some());
             let ranked_order = ![2, 5, 4].contains(&STATUS[self.status].1);
             let sub = format!("{}{}", if ranked_order { "Ranked: " } else { "Last Updated: " }, map.updated);
-            self.draw_row(cv, (x, y), a, &map, bg, progress, thumb, born, if downloading { " [Downloading]" } else { "" }, &sub, true, now);
+            self.draw_row(cv, (x, y), rw, a, &map, bg, progress, thumb, born, if downloading { " [Downloading]" } else { "" }, &sub, true, now);
             // a thumbnail is asked for 500 ms after the row appears
             if !gone && !self.rows[k].thumb_asked && now - self.rows[k].born >= 500.0 { self.rows[k].thumb_asked = true; self.events.push(Event::Thumb(map.set_id)) }
         }
@@ -602,9 +607,8 @@ impl Direct {
     /// One result row at (x, y), alpha `a`: its background `bg`, download `progress`, thumbnail, status icon, title + `suffix`, creator,
     /// the `sub` line, difficulty icons and (`bar`) the rating bar.
     #[allow(clippy::too_many_arguments)]
-    fn draw_row(&mut self, cv: &mut Canvas, (x, y): (f32, f32), a: f32, map: &OnlineMap, (bgc, bga): ([u8; 3], f32), progress: Option<f64>, thumb: Option<(Arc<Image>, f64)>, born: f64, suffix: &str, sub: &str, bar: bool, now: f64) {
+    fn draw_row(&mut self, cv: &mut Canvas, (x, y): (f32, f32), rw: f32, a: f32, map: &OnlineMap, (bgc, bga): ([u8; 3], f32), progress: Option<f64>, thumb: Option<(Arc<Image>, f64)>, born: f64, suffix: &str, sub: &str, bar: bool, now: f64) {
         let r = cv.h as f32 / 480.0;
-        let rw = Self::row_w(self.vw);
         let rect = |cv: &mut Canvas, x0: f32, y0: f32, w: f32, h: f32, c: [u8; 3], al: f32| if al > 0.0 && w > 0.0 { cv.rect(x0 * r, y0 * r, (x0 + w) * r, (y0 + h) * r, c.map(f32::from), al, false) };
         rect(cv, x, y, rw, 28.0, bgc, bga * a);
         if let Some(p) = progress { rect(cv, x, y, p as f32 * rw, 28.0, [163, 236, 85], 200.0 / 255.0 * a) }
@@ -667,7 +671,9 @@ impl Direct {
         let (info, status_l, mode_l, check_l) = (l(self.info), l("OnlineSelection_Status"), l("OnlineSelection_Mode"), l("OnlineSelection_ShowAlreadyDownloadedMaps"));
         let info = self.info_text.clone().unwrap_or(info);
         self.text(&mut cv, &info, 11.0, Face::Bold, (20.0, 40.0), (0.0, 0.0), [154, 205, 50], 1.0, false);
+        let rows_at = cv.cmds.len();
         self.draw_rows(&mut cv, now);
+        let rows_end = cv.cmds.len();
         let buttons: Vec<(String, [u8; 3])> = BUTTONS.iter().map(|b| (l(b.0), b.2)).collect();
         self.draw_buttons(&mut cv, &buttons, self.btn_hov, self.flash, 1.0, now);
         self.text(&mut cv, &status_l, 11.0, Face::Bold, (5.0, 55.0), (0.0, 0.0), WHITE, 1.0, false);
@@ -710,7 +716,14 @@ impl Direct {
             if let Some(Cmd::Sprite { ang, .. }) = cv.cmds.get_mut(at) { *ang = std::f32::consts::FRAC_PI_2 }
         }
         // the import overlay: the screen's controls fade out under it (the background stays)
-        if let Some(mut o) = self.import.take() { crate::draw::fade_from(&mut cv, controls, 1.0 - o.alpha(now)); o.draw(self, &mut cv, now); self.import = Some(o) }
+        // (the result rows animate on their own)
+        if let Some(mut o) = self.import.take() {
+            let k = 1.0 - o.alpha(now);
+            crate::draw::fade_from_range(&mut cv, controls, rows_at, k);
+            crate::draw::fade_from(&mut cv, rows_end, k);
+            o.draw(self, &mut cv, now);
+            self.import = Some(o)
+        }
         self.back.draw(&mut cv, now, 1.0);
         crate::skinned::draw_cursor_inputs(&mut cv, sprites, &self.inputs, now as i32, r, |x, y| (x, y));
         cv
@@ -730,11 +743,18 @@ impl Direct {
     /// The checkbox at `CHECK`: circle-full / -empty pink at (+8, +8), popping from ×1.2 (on) / ×0.8 (off) over 350 ms since `at`;
     /// the label 15·size CentreLeft at (+20·size, +8).
     fn draw_checkbox(&mut self, cv: &mut Canvas, on: bool, at: f64, label: &str, alpha: f32, now: f64) {
-        let r = cv.h as f32 / 480.0;
         let (cx, cy, cs) = CHECK;
-        let pop = if at == f64::MIN { 1.0 } else { let k = ease_out(prog(now, at, 350.0)); let s0 = if on { 1.2 } else { 0.8 }; s0 + (1.0 - s0) * k };
-        if let Some(b) = if on { self.full.clone() } else { self.empty.clone() } { Self::sprite(cv, &b, ((cx + 8.0) * r, (cy + 8.0) * r), cs * pop, PINK, alpha) }
+        self.draw_check(cv, (cx + 8.0, cy + 8.0), cs, on, at, alpha, now);
         self.text(cv, label, 15.0 * cs, Face::Regular, (cx + 20.0 * cs, cy + 8.0), (0.0, 0.5), WHITE, alpha, false);
+    }
+
+    /// A pCheckbox's box: circle-full / -empty, pink, centred at `c` (virtual), `size`, popping from ×1.2 (on) / ×0.8 (off) to ×1 over
+    /// 350 ms (ease out) since it changed at `at`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_check(&mut self, cv: &mut Canvas, (cx, cy): (f32, f32), size: f32, on: bool, at: f64, alpha: f32, now: f64) {
+        let r = cv.h as f32 / 480.0;
+        let pop = if at == f64::MIN { 1.0 } else { let k = ease_out(prog(now, at, 350.0)); let s0 = if on { 1.2 } else { 0.8 }; s0 + (1.0 - s0) * k };
+        if let Some(b) = if on { self.full.clone() } else { self.empty.clone() } { Self::sprite(cv, &b, (cx * r, cy * r), size * pop, PINK, alpha) }
     }
 
     /// The search box at (20, 20), 300 wide, one line high, with `q` (`before`: the text before the caret).
@@ -781,10 +801,13 @@ fn hover_alpha((on, t, from): (bool, f64, f32), now: f64) -> f32 {
 
 /// (colour, alpha 0..1) of a row's background: maps you have (134,180,255,100); others white at `row_alpha`. A download start fades
 /// it to YellowGreen over the row width in ms, then to YellowGreen α25 over 800 ms.
-fn row_colour(r: &Row, now: f64, rw: f32) -> ([u8; 3], f32) {
-    if r.exists { return ([134, 180, 255], 100.0 / 255.0) }
-    let a = row_alpha(r, now) / 255.0;
-    let Some(t) = r.dl_at else { return ([255; 3], a) };
+fn row_colour(r: &Row, now: f64, rw: f32) -> ([u8; 3], f32) { bg_colour(r.exists, row_alpha(r, now), r.dl_at, now, rw) }
+
+/// That from its parts: in the library, hover alpha (of 255), when a download (an import) started.
+fn bg_colour(exists: bool, hover_a: f32, dl_at: Option<f64>, now: f64, rw: f32) -> ([u8; 3], f32) {
+    if exists { return ([134, 180, 255], 100.0 / 255.0) }
+    let a = hover_a / 255.0;
+    let Some(t) = dl_at else { return ([255; 3], a) };
     let lerp = |a: [f32; 4], b: [f32; 4], k: f32| -> [f32; 4] { std::array::from_fn(|i| a[i] + (b[i] - a[i]) * k) };
     let (white, green, green25) = ([255.0, 255.0, 255.0, a * 255.0], [154.0, 205.0, 50.0, 255.0], [154.0, 205.0, 50.0, 25.0]);
     let c = if now - t < rw as f64 { lerp(white, green, prog(now, t, rw as f64)) } else { lerp(green, green25, prog(now, t + rw as f64, 800.0)) };
