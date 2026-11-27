@@ -31,7 +31,9 @@
 //!   score on local rankings!" 22 Centre (vw − 410, 20) (255,203,33) fading in 400, logged out: "Guest player name:" 12 (vw − 520, 40) + the
 //!   name box (vw − 420, 40), "Save replay to Replays folder" checkbox (0.7) at (vw − 160, 10), "Checking map rating..." 16 Centre (vw/2, 355),
 //!   10 `star3` Centre (vw/2 − 144 + 32i, 380) black α 50; the rest fades in 300 when shown (at once).
-//! - Added (not stable): the play's pp (rosu-pp) "{pp}pp" 24 Centre (80, 425), left of the HP graph (raised to sit 4 units above a taller skin back button, no higher than y 280), fading in over 400 ms with the grade.
+//! - Added (not stable): the play's pp (rosu-pp, `draw_pp`): the number in the skin's score font at the counts' size, "pp" in the text
+//!   face at its height; right of the score bar on the score's line when it fits before the grade (widescreen), else left of the HP graph
+//!   above the back button; fading in over 400 ms with the grade.
 //!
 //! Online part (rating, results, medals): `online.rs`. Not ported: the name box's editing, the hit-error / unstable-rate tooltip on the graph, taiko / catch / mania layouts.
 use crate::draw::{Canvas, Cmd};
@@ -546,6 +548,39 @@ impl Ranking {
         Some(img)
     }
 
+    /// The play's pp (osmium's own; stable shows none offline): the number in the skin's score font at the counts' size (0.625 · 1.12),
+    /// "pp" after it in the screen's text face at the digits' height (score fonts have no letters). Right of the score bar on the score's
+    /// line (y 94), 12 after the panel, when it fits before the grade (8 to spare); else (4:3) in the free space left of the HP graph,
+    /// centred on x 80, its bottom 4 above the back button (no higher than y 280). Without score-font digits: plain 24 pt text.
+    fn draw_pp(&mut self, out: &mut Vec<(f32, Cmd)>, pp: f64, alpha: f32, vw: f32, h: f32) {
+        if alpha <= 0.0 { return }
+        let r = h / 480.0;
+        let num = format!("{pp:.0}");
+        let mult = 0.625 * 1.12;
+        let Some((nw, nh)) = self.score_text_size(&num, mult, 0.0) else {
+            let y = (self.back.top() - 14.0).clamp(280.0, 425.0);
+            self.text_at(out, 0.95, &format!("{num}pp"), 24.0, (80.0, y), (0.5, 0.5), [255.0; 3], alpha, h);
+            return;
+        };
+        // "pp" at the digits' height (its line box ≈ 1.2 em: size in pt so the box matches)
+        let pt = nh / (480.0 / 768.0 * 4.0 / 3.0 * 1.2);
+        let pw = self.text_w("pp", pt, h);
+        let tw = nw + 2.0 + pw;
+        let size = |sp: &Option<Sp>| sp.as_ref().map_or((0.0, 0.0), |g| (g.img.w as f32 / g.scale as f32 * 0.625, g.img.h as f32 / g.scale as f32 * 0.625));
+        let (x0, grade_left) = (size(&self.panel).0 + 12.0, vw - 120.0 - size(&self.grade).0 / 2.0);
+        let (x, y) = if x0 + tw <= grade_left - 8.0 { (x0, 94.0) } else { (80.0 - tw / 2.0, (self.back.top() - 4.0 - nh / 2.0).clamp(280.0, 425.0)) };
+        self.score_text(out, 0.95, &num, (x, y), (0.0, 0.5), mult, 0.0, false, alpha, r);
+        self.text_at(out, 0.95, "pp", pt, (x + nw + 2.0, y + nh * 0.08), (0.0, 0.5), [255.0; 3], alpha, h);
+    }
+
+    /// (width, height) in virtual units of FontScore text `s` at `mult` with `spacing` (not fixed width); `None` without its glyphs.
+    fn score_text_size(&self, s: &str, mult: f32, spacing: f32) -> Option<(f32, f32)> {
+        let gs: Vec<&Sp> = s.chars().map(|c| self.glyphs.iter().find(|g| g.0 == c).map(|g| &g.1)).collect::<Option<_>>()?;
+        let first = gs.first()?;
+        let w: f32 = gs.iter().map(|g| g.img.w as f32 / g.scale as f32).sum::<f32>() - spacing * (gs.len() - 1) as f32;
+        Some((w * mult, first.img.h as f32 / first.scale as f32 * mult))
+    }
+
     /// FontScore text at virtual (x, y): `mult` = 0.625 · scale; `spacing` = the overlap (negative spreads); `fixed`: digits in cells of
     /// `score-5`'s width. Origin (ax, ay) of the text's box.
     #[allow(clippy::too_many_arguments)]
@@ -671,13 +706,8 @@ impl Ranking {
                 out.push((0.91, sprite(g, (120.0, 200.0), true, (0.5, 0.5), 1.0 + 0.05 * q, 0.0, [255.0; 3], a, true)));
             }
         }
-        // local pp (not in stable) in the free space left of the HP graph, fading in with the grade
-        if let Some(pp) = self.s.pp {
-            let a = self.tf(now, self.grade_at, 400.0);
-            // 24 pt is 20 units tall: keep its bottom 4 units above the back button
-            let y = (self.back.top() - 14.0).clamp(280.0, 425.0);
-            self.text_at(&mut out, 0.95, &format!("{pp:.0}pp"), 24.0, (80.0, y), (0.5, 0.5), [255.0; 3], a, h as f32);
-        }
+        // local pp (not in stable) under the grade, fading in with it
+        if let Some(pp) = self.s.pp { self.draw_pp(&mut out, pp, self.tf(now, self.grade_at, 400.0), vw, h as f32) }
         for (i, m) in self.mods.iter().enumerate() {
             let Some(m) = m else { continue };
             let p = ease_out(self.tf(now, self.created + 500.0 * i as f64, 400.0));
