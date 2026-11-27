@@ -6,7 +6,7 @@
 //! others grey; each keeps its own list and picks; switching closes the beatmap dialog), the checkbox "Show already imported maps" at (320, 54), rows in the
 //! same scroll area. A click on a row toggles it (selected: pink); maps osmium already has are blue and can't be picked. Back / Esc close it;
 //! an import carries on in the background. Opening, the top bar (search box to checkbox) slides down from above (400 ms, ease out);
-//! once a list is read its rows fade in over 300 ms (as osu!direct's) while moving 50 in from the left (ease out). Closing only fades
+//! once a list is read its rows fade in over 300 ms (as osu!direct's) while moving 50 in from the left (linear, as its rows' exit). Closing only fades
 //! everything out (200 ms).
 use super::*;
 
@@ -279,8 +279,9 @@ impl Overlay {
         for (ix, y, dx, fade) in rows {
             let y = 82.0 + y - self.scroll.pos;
             if y > 432.0 || y + 30.0 < 82.0 { continue }
-            // in like an osu!direct row (its 300 ms fade in), coming 50 from the left: a finished download's way out, mirrored
-            let dx = dx - 50.0 * (1.0 - ease_out(prog(now, self.loaded_at, 300.0)));
+            // in like an osu!direct row (its 300 ms linear fade in), coming 50 from the left: a finished download's way out (50 right,
+            // 300 ms, linear), mirrored
+            let dx = dx - 50.0 * (1.0 - prog(now, self.loaded_at, 300.0));
             let Some(it) = self.items.as_mut().map(|v| &mut v[ix]) else { break };
             let ha = hover_alpha(it.hov, now);
             let bg = if it.set.exists { ([134, 180, 255], 100.0 / 255.0) } else if it.importing.is_some() { ([154, 205, 50], 100.0 / 255.0) }
