@@ -10,8 +10,11 @@
 //! have; ticking one picks the set (the row turns pink) and shows it in the osu!direct panel's beatmap dialog with its preview; unticking
 //! the one the dialog shows closes the dialog. With nothing picked a row works as on osu!direct: a click opens the beatmap dialog
 //! (preview), a click on the row whose dialog is up imports it (the row flashes green like a download start and says " [Importing]");
-//! with anything picked, a click on a row ticks / unticks it like its checkbox. Animations are osu!direct's: rows appear with a 300 ms fade in; a filter change (typing, after
-//! 600 ms or at Enter; the checkbox; a tab change) dims the old rows out over 1000 ms (their thumbnails go at once); an imported row
+//! with anything picked, a click on a row ticks / unticks it like its checkbox. Animations are osu!direct's. A filter change (typing,
+//! after 600 ms or at Enter; the checkbox; a tab change; opening) is a search like osu!direct's: "Searching...", the `searching`
+//! spinner fades in over 200 ms and the rows shown dim out over 1000 ms (their thumbnails go at once); it answers once the spinner is in
+//! (`SEARCH_MS`; the filter is instant) or the install's list is read: the dimmed rows leave (300 ms fade from where they got to, 50
+//! right), the matches fade in over 300 ms, the spinner fades out over 200 ms. An imported row
 //! (and every row when the overlay closes) fades out over 300 ms moving 50 right; the rows under a removed one move up over the row
 //! width in ms (ease out). Opening sends osu!direct's own rows away the same way; closing fades them back in.
 use super::*;
@@ -35,8 +38,12 @@ fn item_y(it: &Item, now: f64) -> f32 { let (a, b, t0, d) = it.y; a + (b - a) * 
 #[derive(Clone)]
 struct Look { map: OnlineMap, thumb: Option<(Arc<Image>, f64)>, born: f64, bg: ([u8; 3], f32), sub: String, suffix: &'static str, check: Option<(bool, f64)> }
 
-/// A row leaving: its look, y, since, dimmed (1000 ms fade in place) or removed (300 ms fade + 50 right)
-struct Gone { look: Look, y: f32, t0: f64, dim: bool }
+/// A row leaving: its look, y, since, dimmed (1000 ms fade in place) or removed (300 ms fade + 50 right), the alpha it fades from
+/// (a dimmed row removed when the search answers fades on from where its dimming got to, as stable's FadeOut does)
+struct Gone { look: Look, y: f32, t0: f64, dim: bool, from: f32 }
+
+/// How long a search takes before its results show: the spinner's fade in (the filter itself is instant)
+const SEARCH_MS: f64 = 200.0;
 
 pub(super) struct Overlay {
     opened: f64, closing: Option<f64>,
@@ -46,8 +53,8 @@ pub(super) struct Overlay {
     items: Option<Vec<Item>>,
     /// the items shown (filter: the search words, imported maps only with the checkbox on), rows leaving
     shown: Vec<usize>, gone: Vec<Gone>,
-    /// the text, when the filter follows it (−1: no change waiting)
-    query: String, edit: TextEdit, next_filter: f64,
+    /// the text, when the filter follows it (−1: no change waiting); a search running (since), the `searching` spinner's alpha
+    query: String, edit: TextEdit, next_filter: f64, searching: Option<f64>, spinner_a: Fade,
     scroll: Scroll, drag: Drag, thumb_a: Fade, thumb_shown: bool, thumb_hov: bool,
     show_have: bool, check_at: f64,
     btn_hov: [(bool, f64); 3], flash: [f64; 3], press: Option<usize>, release_on: Option<(usize, bool, (f32, f32))>,
@@ -61,6 +68,8 @@ impl Overlay {
     pub(super) fn new(now: f64, sources: Vec<Source>) -> Self {
         Self { opened: now, closing: None, source: sources[0], tab_hov: vec![(false, f64::MIN); sources.len()], sources, stash: [None, None], errors: [None, None],
             items: None, shown: vec![], gone: vec![], query: String::new(), edit: TextEdit::default(), next_filter: -1.0,
+            // opening is a search: the spinner until the install's list is read
+            searching: Some(now), spinner_a: Fade { from: 0.0, to: 1.0, t0: now, dur: 200.0 },
             scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, drag: Drag::default(), thumb_a: Fade { from: 0.0, to: 0.0, t0: now, dur: 50.0 },
             thumb_shown: false, thumb_hov: false, show_have: false, check_at: f64::MIN, btn_hov: [(false, f64::MIN); 3], flash: [f64::MIN; 3], press: None,
             release_on: None, responding: None, queued: 0, done: 0, failed: 0 }
@@ -80,20 +89,20 @@ impl Overlay {
         }).collect();
         if source != self.source { self.stash[source.index()] = Some(items); return }
         self.items = Some(items);
-        self.refilter(now, 0.0);
+        // (the search waiting for it answers on the next frame, once its spinner faded in)
+        if self.searching.is_none() { self.finish_search(now) }
     }
 
-    /// Show another install's list (read it first when it hasn't been): the rows shown dim out, its rows fade in.
+    /// Show another install's list (read it first when it hasn't been): a search, answered once that list is there.
     fn switch(&mut self, d: &mut Direct, now: f64, to: Source, vw: f32) {
         if to == self.source { return }
-        self.leave_all(now, true, vw);
+        self.search(now, vw);
         self.stash[self.source.index()] = self.items.take();
         self.source = to;
         self.items = self.stash[to.index()].take();
         if self.items.is_none() { d.events.push(Event::ImportScan(to)) }
         d.events.push(Event::ImportClosed);
         self.responding = None;
-        self.refilter(now, vw);
     }
 
     /// A folder finished importing: on success its row leaves (300 ms fade, 50 right) and the rows under it move up (over the row
@@ -108,7 +117,7 @@ impl Overlay {
         if !ok { self.items.as_mut().unwrap()[ix].importing = None; self.failed += 1; return }
         self.done += 1;
         if let Some(k) = self.shown.iter().position(|&i| i == ix) {
-            let g = Gone { look: self.look(ix, now, vw), y: item_y(&self.items.as_ref().unwrap()[ix], now), t0: now, dim: false };
+            let g = Gone { look: self.look(ix, now, vw), y: item_y(&self.items.as_ref().unwrap()[ix], now), t0: now, dim: false, from: 1.0 };
             self.gone.push(g);
             self.shown.remove(k);
             self.slots(now, Some(Direct::row_w(vw) as f64));
@@ -158,14 +167,25 @@ impl Overlay {
             let mut look = self.look(ix, now, vw);
             // a dimmed osu!direct row loses its thumbnail at once
             if dim { look.thumb = None }
-            self.gone.push(Gone { look, y: item_y(&self.items.as_ref().unwrap()[ix], now), t0: now, dim });
+            self.gone.push(Gone { look, y: item_y(&self.items.as_ref().unwrap()[ix], now), t0: now, dim, from: 1.0 });
         }
         self.shown.clear();
     }
 
-    /// The filter changed (`vw` > 0: the rows shown dim out first); the rows it shows fade in.
-    fn refilter(&mut self, now: f64, vw: f32) {
-        if vw > 0.0 { self.leave_all(now, true, vw) }
+    /// A search starts (as osu!direct's: "Searching...", the spinner fades in over 200 ms, the rows shown dim out over 1000 ms); it
+    /// answers after `SEARCH_MS`, or once the install's list is read (`finish_search`).
+    fn search(&mut self, now: f64, vw: f32) {
+        self.leave_all(now, true, vw);
+        if self.searching.is_none() { self.spinner_a.go(1.0, 200.0, now) }
+        self.searching = Some(now);
+    }
+
+    /// The search answers (as osu!direct's results: the dimmed rows leave, 300 ms fade from where they are + 50 right; the matches
+    /// fade in over 300 ms; the spinner fades out over 200 ms).
+    fn finish_search(&mut self, now: f64) {
+        self.searching = None;
+        self.spinner_a.go(0.0, 200.0, now);
+        for g in self.gone.iter_mut().filter(|g| g.dim) { (g.from, g.t0, g.dim) = (g.from * (1.0 - prog(now, g.t0, 1000.0)), now, false) }
         let words: Vec<String> = self.query.to_lowercase().split_whitespace().map(String::from).collect();
         let (show_have, shown) = (self.show_have, &mut self.shown);
         *shown = self.items.iter().flatten().enumerate().filter(|(_, i)| (show_have || !i.set.exists) && words.iter().all(|w| i.key.contains(w.as_str()))).map(|(k, _)| k).collect();
@@ -184,6 +204,7 @@ impl Overlay {
     fn close(&mut self, d: &mut Direct, now: f64) {
         if self.closing.is_some() { return }
         self.closing = Some(now);
+        if self.searching.take().is_some() { self.spinner_a.go(0.0, 200.0, now) }
         self.leave_all(now, false, d.vw);
         for r in &mut d.rows { (r.born, r.hov) = (now, (false, f64::MIN, 25.0)) }
         d.events.push(Event::ImportClosed);
@@ -206,7 +227,8 @@ impl Overlay {
         sounds.extend(self.edit.apply(&mut self.query, i.edits, true, 0));
         if self.query != before { self.next_filter = now + 600.0 }
         if i.enter && self.next_filter >= 0.0 { self.next_filter = now }
-        if self.next_filter >= 0.0 && self.next_filter <= now { self.next_filter = -1.0; self.refilter(now, vw) }
+        if self.next_filter >= 0.0 && self.next_filter <= now { self.next_filter = -1.0; self.search(now, vw) }
+        if self.searching.is_some_and(|t| now - t >= SEARCH_MS) && self.items.is_some() { self.finish_search(now) }
         if i.escape { sounds.push("menuback"); self.close(d, now) }
         let (_, back) = d.back.update(now, (mx, my), pressed != 0, None, sounds);
         if back { self.close(d, now) }
@@ -312,7 +334,7 @@ impl Overlay {
                     self.show_have = !self.show_have;
                     self.check_at = now;
                     sounds.push(if self.show_have { "!check-on" } else { "!check-off" });
-                    self.refilter(now, vw);
+                    self.search(now, vw);
                 }
                 Some(t) if t >= 4 && tabs.get(t - 4).is_some_and(|&r| inside(r)) => {
                     sounds.push("click-short-confirm");
@@ -340,6 +362,7 @@ impl Overlay {
             let selected = self.items.iter().flatten().filter(|i| i.selected).count();
             let busy = self.done + self.failed < self.queued;
             let info = match &self.items {
+                _ if self.searching.is_some() => d.l.get("General_Searching").cloned().unwrap_or_else(|| "Searching...".into()),
                 None => d.l.get("General_Loading").cloned().unwrap_or_else(|| "Loading...".into()),
                 Some(_) if self.errors[self.source.index()].is_some() => format!("Couldn't read {}: {}", self.source.label(), self.errors[self.source.index()].as_deref().unwrap_or("")),
                 Some(v) if v.is_empty() => format!("No beatmaps found in {}", self.source.label()),
@@ -367,6 +390,8 @@ impl Overlay {
             // the top bar comes down from above the screen
             crate::draw::shift_from(cv, top, (0.0, -80.0 * (1.0 - self.slide(now)) * r));
         }
+        // the `searching` spinner at the centre of the 4:3 field (osu!direct's)
+        if let Some(sp) = d.spinner.clone() { Direct::sprite(cv, &sp, (w / 2.0, 240.0 * r), 1.0, WHITE, self.spinner_a.at(now)) }
         // rows, clipped to the scroll area; only those on screen are drawn; they animate on their own (as osu!direct's)
         let vw = d.vw;
         let rw = Direct::row_w(vw) - 20.0;
@@ -376,7 +401,7 @@ impl Overlay {
             let k = prog(now, g.t0, if g.dim { 1000.0 } else { 300.0 });
             let y = 82.0 + g.y - self.scroll.pos;
             if y > 432.0 || y + 30.0 < 82.0 { continue }
-            let fade = prog(now, g.look.born, 300.0) * (1.0 - k);
+            let fade = prog(now, g.look.born, 300.0) * g.from * (1.0 - k);
             Self::draw_look(d, cv, &g.look, (if g.dim { 0.0 } else { 50.0 * k }, y), rw, fade, now);
         }
         for k in 0..self.shown.len() {
@@ -425,6 +450,9 @@ mod tests {
         assert!(d.import.is_some() && d.take_events().contains(&Event::ImportScan(Source::Stable)));
         assert!(d.gone_rows.iter().any(|g| g.map.set_id == 9 && g.leaving.is_some_and(|l| !l.1)));
         d.import_list(t, Source::Stable, Ok(vec![set("1 a", "Alpha", false), set("2 b", "Beta", false), set("3 c", "Gamma", true)]));
+        // opening's search answers once its spinner faded in (200 ms)
+        t += 250.0;
+        d.update(t, &frame(t, (0.0, 0.0), 0, &[], false, false), (640, 480));
         // the imported one is hidden
         assert_eq!(d.import.as_ref().unwrap().shown, [0, 1]);
         // nothing ticked: a row click opens its dialog, a second one with the dialog up imports it
@@ -449,7 +477,11 @@ mod tests {
         t += 16.0;
         d.update(t, &frame(t, (0.0, 0.0), 0, &[], true, false), (640, 480));
         let o = d.import.as_ref().unwrap();
-        assert_eq!((o.shown.as_slice(), o.gone.len(), o.gone.iter().all(|g| g.dim && g.look.thumb.is_none())), (&[1][..], 2, true));
+        assert_eq!((o.shown.len(), o.gone.len(), o.gone.iter().all(|g| g.dim && g.look.thumb.is_none()), o.searching), (0, 2, true, Some(t)));
+        t += 200.0;
+        d.update(t, &frame(t, (0.0, 0.0), 0, &[], false, false), (640, 480));
+        let o = d.import.as_ref().unwrap();
+        assert_eq!((o.shown.as_slice(), o.searching, o.gone.iter().any(|g| g.dim)), (&[1][..], None, false));
         assert_eq!(o.items.as_ref().unwrap()[1].born, t);
         // Select all ticks what is shown, Import sends it
         click(&mut d, &mut t, (380.0, 30.0));
@@ -472,6 +504,7 @@ mod tests {
     fn an_imported_row_slides_out_and_the_rest_move_up() {
         let mut o = Overlay::new(0.0, vec![Source::Stable]);
         o.set_list(0.0, Source::Stable, Ok(vec![set("1 a", "Alpha", false), set("2 b", "Beta", false)]));
+        o.finish_search(0.0);
         o.imported(100.0, Source::Stable, "1 a", true, 640.0);
         let items = o.items.as_ref().unwrap();
         // gone from its slot (300 ms fade, 50 right); Beta moves from 30 to 0 over the row width (490 ms), ease out
@@ -505,5 +538,23 @@ mod tests {
         let mut o2 = Overlay::new(0.0, vec![Source::Stable, Source::Lazer]);
         o2.switch(&mut d, 60.0, Source::Lazer, 640.0);
         assert!(d.take_events().contains(&Event::ImportScan(Source::Lazer)));
+    }
+
+    #[test]
+    fn a_search_dims_spins_then_answers_like_osu_direct() {
+        let mut o = Overlay::new(0.0, vec![Source::Stable]);
+        // opening: "Searching..." and the spinner until the list is read and the spinner is in
+        assert_eq!((o.searching, o.spinner_a.at(100.0)), (Some(0.0), 0.5));
+        o.set_list(50.0, Source::Stable, Ok(vec![set("1 a", "Alpha", false), set("2 b", "Beta", false)]));
+        assert!(o.shown.is_empty());
+        o.finish_search(200.0);
+        assert_eq!((o.shown.as_slice(), o.spinner_a.at(300.0)), (&[0, 1][..], 0.5));
+        // a new search: the rows dim (1000 ms, in place) while the spinner comes back
+        o.search(1000.0, 640.0);
+        assert!(o.shown.is_empty() && o.gone.iter().all(|g| g.dim) && o.spinner_a.at(1100.0) == 0.5);
+        // it answers 200 ms in: the dimmed rows leave from where they got to (0.8), sliding right over 300 ms; the matches fade in
+        o.finish_search(1200.0);
+        assert!(o.gone.iter().all(|g| !g.dim && g.t0 == 1200.0 && (g.from - 0.8).abs() < 1e-6));
+        assert_eq!(o.items.as_ref().unwrap()[0].born, 1200.0);
     }
 }
