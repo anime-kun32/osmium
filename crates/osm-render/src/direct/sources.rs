@@ -59,6 +59,7 @@ pub fn scan_stable(install: &Path, songs: &Path, have: &std::collections::HashSe
         }
     }
     let mut v: Vec<LocalSet> = sets.into_values().collect();
+    for s in &mut v { by_ruleset(&mut s.map.diffs) }
     for s in &mut v { s.exists = songs.join(&s.folder).exists() || (s.map.set_id > 0 && have.contains(&s.map.set_id)) }
     v
 }
@@ -93,6 +94,10 @@ fn copy_dir(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 
+/// Difficulties ("name@mode") grouped by ruleset, osu! / taiko / catch / mania, as osu!direct lists them (the row's mode icons run
+/// in this order); each ruleset's keep their order.
+fn by_ruleset(diffs: &mut [String]) { diffs.sort_by_key(|d| d.rsplit_once('@').and_then(|(_, m)| m.parse::<u8>().ok()).unwrap_or(0)) }
+
 /// A set's file list in lazer: (name in the set, content hash).
 pub type LazerFiles = Vec<(String, String)>;
 
@@ -116,6 +121,8 @@ pub fn scan_lazer(data_dir: &Path, songs: &Path, have: &std::collections::HashSe
         let map = OnlineMap { server_file: folder.clone(), artist: s.artist, title: s.title, creator: s.creator, status, rating: 0.0, updated: String::new(),
             set_id, thread_id: 0, post_id: 0, has_video: false, has_storyboard: false, size: 0, size_no_video: 0,
             diffs: s.diffs.iter().map(|(n, m)| format!("{n}@{}", (*m).max(0))).collect() };
+        let mut map = map;
+        by_ruleset(&mut map.diffs);
         // a pack's first difficulty may name audio the set doesn't have: its first audio file then
         let audio = if s.files.iter().any(|f| f.0.eq_ignore_ascii_case(&s.audio)) { s.audio } else {
             s.files.iter().map(|f| &f.0).find(|n| [".mp3", ".ogg", ".wav"].iter().any(|x| n.to_lowercase().ends_with(x))).cloned().unwrap_or_default()
@@ -161,14 +168,17 @@ mod tests {
         fs::create_dir_all(stable.join("Songs/1 A - T/sb")).unwrap();
         fs::write(stable.join("Songs/1 A - T/a.osu"), osu("A", "Easy", 0, 1)).unwrap();
         fs::write(stable.join("Songs/1 A - T/b.osu"), osu("A", "Hard", 3, 1)).unwrap();
+        fs::write(stable.join("Songs/1 A - T/c.osu"), osu("A", "Taiko", 1, 1)).unwrap();
         fs::write(stable.join("Songs/1 A - T/sb/x.png"), b"png").unwrap();
         fs::create_dir_all(stable.join("Songs/2 B - T")).unwrap();
         fs::write(stable.join("Songs/2 B - T/a.osu"), osu("B", "Normal", 1, 2)).unwrap();
         fs::create_dir_all(stable.join("Songs/empty")).unwrap();
         for d in ["Songs/2 B - T", "Downloads"] { fs::create_dir_all(inst.join(d)).unwrap() }
         let sets = scan_stable(&stable, &inst.join("Songs"), &Default::default());
-        assert_eq!(sets.iter().map(|s| (s.folder.as_str(), s.exists, s.map.diffs.len())).collect::<Vec<_>>(), [("1 A - T", false, 2), ("2 B - T", true, 1)]);
-        assert_eq!((sets[0].map.artist.as_str(), sets[0].map.set_id, sets[0].map.diffs[1].as_str()), ("A", 1, "Hard@3"));
+        assert_eq!(sets.iter().map(|s| (s.folder.as_str(), s.exists, s.map.diffs.len())).collect::<Vec<_>>(), [("1 A - T", false, 3), ("2 B - T", true, 1)]);
+        assert_eq!((sets[0].map.artist.as_str(), sets[0].map.set_id), ("A", 1));
+        // files a (osu!), b (mania), c (taiko): grouped by ruleset
+        assert_eq!(sets[0].map.diffs, ["Easy@0", "Taiko@1", "Hard@3"]);
         assert_eq!((sets[0].map.server_file.as_str(), sets[0].audio.as_str(), sets[0].preview), ("1 A - T", "", -1));
         // set ids osmium has count as imported too
         assert!(scan_stable(&stable, &inst.join("Songs"), &[1].into())[0].exists);
@@ -192,6 +202,8 @@ mod tests {
         assert_eq!(sets.len(), 298);
         let s = sets.iter().find(|s| s.folder == "1100 Artist 100 - Title 100").unwrap();
         assert_eq!((s.map.status, s.map.diffs.as_slice(), s.audio.as_str(), s.preview, s.exists), (2, &["Diff 0@0".to_string(), "Diff 1@1".to_string()][..], "audio.mp3", 1000, false));
+        // difficulties grouped by ruleset (set 299's are mania then osu! in the database)
+        assert_eq!(sets.iter().find(|s| s.map.set_id == 1299).unwrap().map.diffs, ["Diff 1@0", "Diff 0@3"]);
         // already in osmium: by folder name, or by set id
         assert!(sets.iter().find(|s| s.map.set_id == 1299).unwrap().exists && sets.iter().find(|s| s.map.set_id == 1298).unwrap().exists);
         // the set without an online id has no number in its name
