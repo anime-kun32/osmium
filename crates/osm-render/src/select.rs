@@ -2514,7 +2514,8 @@ impl SongSelect {
     fn draw_drop_labels(&mut self, cv: &mut Canvas, vw: f32) {
         let boxes = self.drop_boxes(vw, cv.h as f32);
         for ((x, _, _), (label, col)) in boxes.into_iter().zip([("SongSelection_Group", GROUP_BLUE), ("SongSelection_Sort", SORT_GREEN)]) {
-            self.text_sh(cv, &self.l(label), 22.0, false, x, 40.0, (1.0, 1.0), col, 1.0)
+            // shortcut: drawn 5/3 higher: stable's text box is ~0.09 em taller than gdi_text's (as for the back button and ranking label), fix in gdi_text once the box height is known
+            self.text_sh(cv, &self.l(label), 22.0, false, x, 40.0 - 5.0 / 3.0, (1.0, 1.0), col, 1.0)
         }
     }
 
