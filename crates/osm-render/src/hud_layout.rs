@@ -199,10 +199,16 @@ pub struct Bounds { pub w: f32, pub h: f32, pub margin: [f32; 4] }
 
 impl Bounds { pub fn new(w: f32, h: f32) -> Self { Self { w, h, margin: [0.0; 4] } } }
 
+/// The "Use lazer skin layouts" option (cfg `LazerSkinLayout`), read by `Layout::load`.
+static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Set the option; true when it changed (the skin must reload for it to apply).
+pub fn set_enabled(on: bool) -> bool { ENABLED.swap(on, std::sync::atomic::Ordering::Relaxed) != on }
+
 impl Layout {
-    /// `MainHUDComponents.json` in the skin folder (None without one, or when osmium's extras are off).
+    /// `MainHUDComponents.json` in the skin folder (None without one, when osmium's extras are off, or with the option off).
     pub fn load(skin_dir: Option<&std::path::Path>) -> Option<Layout> {
-        if !crate::extras::enabled() { return None }
+        if !crate::extras::enabled() || !ENABLED.load(std::sync::atomic::Ordering::Relaxed) { return None }
         let bytes = osm_assets::read_ci(&skin_dir?.join("MainHUDComponents.json"))?;
         Self::parse(String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}'))
     }

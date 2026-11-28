@@ -642,6 +642,8 @@ impl Ctx<'_> {
         // (so does the Threading mode: which thread runs what is set up at start)
         let threaded = multi_threaded(&o.cfg);
         if (compat != self.compat.replace(compat)) | (threaded != self.threaded.replace(threaded)) && !self.restart.replace(true) && self.screen.get() != Screen::Menu { self.start_exit() }
+        // "Use lazer skin layouts" changed: the skin reloads with or without its layout
+        if osm_render::hud_layout::set_enabled(o.cfg.bool("LazerSkinLayout", true)) { self.force_reskin.set(true) }
         // the resolution list (Options > Graphics), and a size picked from it (`GameBase.SetScreenSize`, saved for the current mode)
         if o.is_open() {
             let (fs, lb) = (o.cfg.bool("Fullscreen", true), o.cfg.bool("Letterboxing", o.cfg.bool("Fullscreen", true)));
@@ -2039,6 +2041,7 @@ fn game_main() {
     let (cfg_fs, cfg_compat) = (opts.cfg.bool("Fullscreen", true), opts.cfg.bool("CompatibilityContext", false));
     let cfg_lb = opts.cfg.bool("Letterboxing", cfg_fs);
     let cfg_threaded = multi_threaded(&opts.cfg);
+    osm_render::hud_layout::set_enabled(opts.cfg.bool("LazerSkinLayout", true));
     let (perf_scan, perf_rx) = start_perf_scan(opts.cfg.bool("DetectPerformanceIssues", true));
     // the audio output (AudioDevice, AudioCompatibility) before the first engine starts
     osm_audio::set_output(opts.cfg.str("AudioDevice").unwrap_or(""), opts.cfg.bool("AudioCompatibility", false));

@@ -587,6 +587,8 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     let n = t.items.len();
     for i in n - 3..n { adv.push(i) }
     for (l, k, d) in [("Options_TabSkin_IgnoreBeatmapSkins", "IgnoreBeatmapSkins", false), ("Options_UseSkinSamples", "SkinSamples", true), ("Options_UseTaikoSkin", "UseTaikoSkin", false), ("Options_UseSkinCursor", "UseSkinCursor", false)] { t.check(l, k, d) }
+    // osmium's own: a skin's osu!(lazer) HUD layout (`hud_layout`), or stable's placement
+    if crate::extras::enabled() { t.check_lit("Use lazer skin layouts", "Place the HUD where a skin's osu!(lazer) layout (MainHUDComponents.json) puts it.", "LazerSkinLayout", true) }
     t.slider("Options_CursorSize", "CursorSize", 1.0, 0.1, 2.0, false, true, "x");
     t.check("Options_AutomaticCursorSizing", "AutomaticCursorSizing", false);
     t.check("Options_ComboColourSliderBall", "ComboColourSliderBall", true);
