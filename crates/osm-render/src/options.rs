@@ -1353,6 +1353,18 @@ impl Options {
     /// text sprite with its top at `y` and `ax` (0 left, 0.5 centre, 1 right) of its width at `x` (virtual units)
     fn put(&self, cv: &mut Canvas, img: Arc<Image>, x: f32, y: f32, ax: f32, col: [u8; 3], alpha: f32, r: f32) { self.put_rot(cv, img, x, y, ax, col, alpha, r, 0.0) }
 
+    /// `put` (left-anchored) cut to its top `max_h` virtual units: stable draws a bounded pText into a texture of the bounds' height, so
+    /// the lines a long text wraps to below that are cut off (a dropdown's skin name shows its first line only).
+    #[allow(clippy::too_many_arguments)]
+    fn put_cut(&self, cv: &mut Canvas, img: Arc<Image>, x: f32, y: f32, max_h: f32, col: [u8; 3], alpha: f32, r: f32) {
+        if alpha <= 0.0 { return }
+        let (iw, ih) = (img.w as f32, img.h as f32);
+        let h = ih.min((max_h * r).round()).max(0.0);
+        if h <= 0.0 { return }
+        let (px, py) = ((x * r).round(), (y * r).round());
+        cv.cmds.push(Cmd::Sprite { img, cx: px + iw / 2.0, cy: py + h / 2.0, w: iw, h, ang: 0.0, uv: [0.0, 0.0, 1.0, h / ih], tint: col.map(|c| c as f32 / 255.0), alpha, additive: false });
+    }
+
     /// `put`, rotated by `ang` (rad, clockwise) about the anchor point on the top edge
     #[allow(clippy::too_many_arguments)]
     fn put_rot(&self, cv: &mut Canvas, img: Arc<Image>, x: f32, y: f32, ax: f32, col: [u8; 3], alpha: f32, r: f32, ang: f32) {
@@ -1439,7 +1451,8 @@ impl Options {
                 let hovered = self.hover == Some(j);
                 let (bg, ba) = if hovered { ([187, 17, 119], 1.0) } else { ([0, 0, 0], 128.0 / 255.0) };
                 rrect(cv, x0, y, x0 + lw + 2.0, y + 15.0, [RAD; 4], bg, ba * a, r);
-                if let Some(img) = self.text(Face::Light, &cur, 13.0, h, Some(lw)) { self.put(cv, img, x0 + 2.0, y, 0.0, WHITE, a, r) }
+                // (a name wrapping to more lines shows its first: cut to the 15-unit box, as stable's bounded header text)
+                if let Some(img) = self.text(Face::Light, &cur, 13.0, h, Some(lw)) { self.put_cut(cv, img, x0 + 2.0, y, 15.0, WHITE, a, r) }
                 if let Some(img) = self.text(Face::Awesome, "\u{f078}", 14.0, h, None) { let (iw, ih2) = (img.w as f32 / r, img.h as f32 / r); self.put(cv, img, x0 + lw - 8.0 - iw / 2.0, y + 8.0 - ih2 / 2.0, 0.0, WHITE, a, r) }
             }
             Kind::Button { colour } => {
@@ -1537,7 +1550,8 @@ impl Options {
             let rad = [if k == 0 { RAD } else { 0.0 }, if k == 0 { RAD } else { 0.0 }, if k + 1 == n { RAD } else { 0.0 }, if k + 1 == n { RAD } else { 0.0 }];
             rrect(cv, x0, ry, x0 + lw + 2.0, ry + 17.0, rad, bg, ba * fa * a, r);
             let face = if *val == cur { Face::Bold } else { Face::Light };
-            if let Some(img) = self.text(face, text, 12.0, h, Some(lw - pad.0)) { self.put(cv, img, x0 + pad.0, ry + pad.1, 0.0, WHITE, fa * a, r) }
+            // (cut to the row's text rectangle: the 17-unit box less the padding above and below, as stable's padded bounded text)
+            if let Some(img) = self.text(face, text, 12.0, h, Some(lw - pad.0)) { self.put_cut(cv, img, x0 + pad.0, ry + pad.1, 17.0 - 2.0 * pad.1, WHITE, fa * a, r) }
             if let Some(img) = self.text(Face::Awesome, "\u{f054}", 10.0, h, None) { let (iw, ih) = (img.w as f32 / r, img.h as f32 / r); self.put(cv, img, x0 + 6.0 - iw / 2.0, ry + 9.0 - ih / 2.0, 0.0, [0; 3], fa * a, r) }
         }
     }
@@ -1715,7 +1729,7 @@ fn clip(cmds: &mut [Cmd], x0: f32, x1: f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{drop_row_motion, Canvas, Cmd, Image, In, Kind, Options, Scroll, WHITE};
+    use super::{drop_row_motion, Canvas, Cmd, Face, Image, In, Kind, Options, Scroll, WHITE};
     use std::sync::Arc;
 
     #[test]
@@ -1993,6 +2007,37 @@ mod tests {
         step(&mut o, at, false);
         assert!(o.drop_hov.is_some());
         assert_eq!(o.hover, Some(d));
+    }
+
+    #[test]
+    fn a_long_skin_name_shows_its_first_line_only() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut o = Options::new(&inst, &skin, &b);
+        let (size, r, h) = ((1280, 720), 720.0 / 480.0, 720.0);
+        // the skin dropdown (its key is empty), its current skin a name far too long for one line
+        let long = "A very long skin name that cannot possibly fit on one line of the dropdown".to_string();
+        let d = (0..o.items.len()).find(|&j| matches!(&o.items[j].kind, Kind::Drop { key: "", .. })).unwrap();
+        if let Kind::Drop { opts, def, .. } = &mut o.items[d].kind { (*opts, *def) = (vec![(long.clone(), long.clone()), ("Default".into(), "Default".into())], long.clone()) }
+        o.set_open(true, 0.0);
+        let mut t = 0.0;
+        for _ in 0..100 { t += 16.0; o.update(t, &In { mouse: (600.0, 300.0), left: false, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false }, size); }
+        // scrolled so the dropdown is near the top of the panel
+        o.scroll = Scroll { pos: o.items[d].y - 120.0, vel: 0.0, decay: -0.98, max: o.items[d].y + 1000.0 };
+        o.drop = Some((d, t - 1000.0));
+        let mut cv = Canvas::new(1280, 720, 0);
+        o.draw(&mut cv, t);
+        let lw = o.drop_geom(d, h).2;
+        let pad = 3.0 * 480.0 / 768.0;
+        // header (13 pt, light) and its list row (12 pt, bold: the current one): multi-line images drawn cut to their rectangles
+        for (img, max) in [(o.text(Face::Light, &long, 13.0, h, Some(lw)).unwrap(), 15.0), (o.text(Face::Bold, &long, 12.0, h, Some(lw - 12.0 * 480.0 / 768.0)).unwrap(), 17.0 - 2.0 * pad)] {
+            assert!(img.h as f32 > max * r, "the name wraps to more lines");
+            let drawn = cv.cmds.iter().find_map(|c| match c { Cmd::Sprite { img: i, h: dh, uv, .. } if Arc::ptr_eq(i, &img) => Some((*dh, uv[3])), _ => None }).expect("drawn");
+            assert!(drawn.0 <= (max * r).round() && drawn.1 < 1.0, "{drawn:?} for at most {}", max * r);
+        }
     }
 
     #[test]
