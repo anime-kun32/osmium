@@ -5401,7 +5401,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             engine.hits(nc.update(&bm, t).iter().filter_map(|n| bank.named(n)).map(|s| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }).collect());
         }
         sixty = sixty_clock.tick(now);
-        if !done && t >= session.t_start {
+        // (catch: the catcher moves from the song's start, not only once the first object approaches, like stable's ruleset input)
+        if !done && (t >= session.t_start || (catch && started)) {
             session.sixty_now = Some(sixty);
             // (catch moves the catcher by the update's real time; stable's catcher doesn't move while paused)
             session.elapsed_now = Some(now - catch_last.unwrap_or(now));

@@ -32,6 +32,9 @@ pub struct Catcher {
     pub hyper: bool,
     /// the last result was a miss (the fail sprite shows until the next catch)
     pub failed: bool,
+    /// stable's move flags the key overlay shows: live, the move keys held (not updated on a frame over 33 ms); in a replay, set on each
+    /// new frame from the catcher's move to it
+    pub left: bool, pub right: bool,
 }
 
 /// The catch side of a judged play: what the playfield draws.
@@ -92,6 +95,8 @@ pub struct Judge {
     pub hp: f64, hp_t: i32, pub drain: Vec<(i32, i32, f64)>,
     pub fail: Option<i32>, recoveries: i32, pub recovered: Vec<i32>, pub replay: bool, pub replay_to_end: bool,
     pub events: Vec<Event>, catches: Vec<Catch>, glows: Vec<(i32, f32, bool)>, update: u32, final_score: Option<i32>,
+    /// the key overlay's lamps (left, right, dash): press spans (down, up; up = i32::MAX while held)
+    pub overlay: [Vec<(i32, i32)>; 3],
 }
 
 const C300: usize = 0;
@@ -115,7 +120,7 @@ impl Judge {
             dm: score::difficulty_multiplier(d("HPDrainRate", 5.0) as f32, d("OverallDifficulty", 5.0) as f32, d("CircleSize", 5.0) as f32, bm.object_count, score::drain_seconds(bm)),
             mm: mod_multiplier(mods), v2: None, score: 0, combo: 0, counts: [0; 6], hp: 200.0, hp_t: i32::MIN, drain: crate::judge::drain_intervals(bm, &spans),
             fail: None, recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: vec![], replay: false, replay_to_end: false,
-            events: vec![], catches: vec![], glows: vec![], update: 0, final_score: None, objs };
+            events: vec![], catches: vec![], glows: vec![], update: 0, final_score: None, overlay: Default::default(), objs };
         j.calibrate(bm);
         if mods & score::Mods::HALF_TIME != 0 { j.rate *= 0.75 }
         j.hp_t = j.drain.first().map_or(0, |d| d.0);
@@ -184,6 +189,13 @@ impl Judge {
         if self.fail.is_some() { return }
         self.update += 1;
         self.move_catcher(t, mv);
+        let c = self.catcher;
+        for (span, on) in self.overlay.iter_mut().zip([c.left, c.right, c.dashing]) {
+            match span.last_mut() {
+                Some(l) if l.1 == i32::MAX => if !on { l.1 = t },
+                _ => if on { span.push((t, i32::MAX)) },
+            }
+        }
         // stable's in-range list: from a binary search on end times for t − preempt through the first object starting after t + preempt
         let (from, to) = self.in_range(t);
         if scoring && self.last_scoring.is_none_or(|l| l <= t) {
@@ -235,7 +247,8 @@ impl Judge {
             Move::Cursor { x, dash, new_frame } => {
                 self.catcher.dashing = dash;
                 if !dash { speed /= 2.0 }
-                let _ = (speed, new_frame);
+                let _ = speed;
+                if new_frame { (self.catcher.left, self.catcher.right) = (self.catcher.x > x, self.catcher.x < x) }
                 if self.catcher.x != x {
                     self.catcher.flip = self.catcher.x > x;
                     self.catcher.x = x;
@@ -246,6 +259,7 @@ impl Judge {
                 if !dash { speed /= 2.0 }
                 // a frame over 33 ms long moves nothing
                 if elapsed > 33.0 { return }
+                (self.catcher.left, self.catcher.right) = (left, right);
                 if right { self.catcher.x = (self.catcher.x as f64 + speed as f64 * elapsed) as f32; self.catcher.flip = false }
                 if left { self.catcher.x = (self.catcher.x as f64 - speed as f64 * elapsed) as f32; self.catcher.flip = true }
             }
@@ -524,6 +538,27 @@ mod tests {
         assert_eq!(c.len(), 2);
         assert!(c.iter().all(|c| c.caught), "{c:?} catcher {:?}", s.catcher());
         assert!((s.catcher().unwrap().x - (256.0 + 0.5 * 16.0 * 28.0)).abs() < 0.5, "{:?}", s.catcher());
+    }
+
+    #[test]
+    fn live_catcher_moves_in_the_lead_in_and_lights_the_overlay() {
+        use crate::judge::{CatchOpts, Input, Opts, Session, CATCH_LEFT};
+        let bm = crate::parse("osu file format v14\n[General]\nMode: 2\n[Difficulty]\nApproachRate:8\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,5000,5,0\n");
+        let mut s = Session::new(&bm, 0, Opts { catch: Some(CatchOpts { combo_colours: 4 }), ..Opts::default() });
+        // left, then dash (M1 / K1) held with it, all long before the object approaches
+        for t in (-1000..-200).step_by(16) {
+            s.push(Input { t, x: 0.0, y: 0.0, keys: CATCH_LEFT | if t >= -600 { 4 } else { 0 } });
+            s.elapsed_now = Some(16.0);
+            s.advance_to(t + 1);
+        }
+        s.push(Input { t: -200, x: 0.0, y: 0.0, keys: 0 });
+        s.elapsed_now = Some(16.0);
+        s.advance_to(-199);
+        assert!(s.catcher().unwrap().x < 100.0, "{:?}", s.catcher());
+        let j = s.snapshot(&bm, true);
+        let k = j.key_spans();
+        assert_eq!((k[0].len(), k[1].len(), k[2].len(), k[3].len()), (1, 0, 1, 0), "{k:?}");
+        assert_eq!((k[0][0].1, k[2][0].0, k[2][0].1), (-200, -600, -200));
     }
 
     #[test]

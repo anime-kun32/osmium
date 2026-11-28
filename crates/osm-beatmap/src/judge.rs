@@ -1403,7 +1403,9 @@ impl Session {
             let play = c.j.snapshot_play(last.as_ref(), &c.objs);
             *last = Some(play.clone());
             let mut j = Judged { events: self.share_events(&c.j.events), inputs, inputs_from: have, drain_rate: c.j.rate, drain: c.j.drain.clone(), fail: c.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: c.j.recovered.clone(),
-                mania: None, catch: Some(std::sync::Arc::new(play)), key_spans: self.key_spans.clone() };
+                mania: None, catch: Some(std::sync::Arc::new(play)),
+                // catch's overlay: L / R / D from the ruleset's move and dash flags, the fourth slot unused
+                key_spans: [c.j.overlay[0].clone(), c.j.overlay[1].clone(), c.j.overlay[2].clone(), vec![]] };
             j.build_display_cached(bm, -(leadin.max(0)), true, self.mods, t, &self.skips, !self.replay, live.then(|| &mut *cache));
             return j;
         }

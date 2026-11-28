@@ -1306,7 +1306,9 @@ impl Scene {
             // release -> tint back to white over 100 ms + scale back to 1 over 160 ms. The label ("K1"…) fades out over 100 ms on the first press and the press counter
             // (scoreentry digits) fades in. The scale transforms go to every sprite of the key (key, label, counter), so the text shrinks with it. Labels are 12 pt text: stable's text renderer draws size × H/768 pt (× 96/72 px) in Aller, Light only from 20 pt
             let mut spans = self.judged.key_spans().clone();
-            if !self.mouse_lamps { spans[2].clear(); spans[3].clear() }
+            // (catch's lamps are the ruleset's move / dash flags: DisableMouseButtons doesn't touch them)
+            let catch = self.catch.is_some();
+            if !self.mouse_lamps && !catch { spans[2].clear(); spans[3].clear() }
             let text_col = sp.ini.colour("InputOverlayText").unwrap_or((0, 0, 0));
             for (i, on) in [(255u8, 222u8, 0u8), (255, 222, 0), (248, 0, 158), (248, 0, 158)].into_iter().enumerate() {
                 let last = spans[i].iter().rev().find(|s| s.0 <= t);
@@ -1321,6 +1323,8 @@ impl Scene {
                     None => ((255, 255, 255), 1.0),
                 };
                 let (kx, ky) = ((vw - 15.0) * ratio, (top + 19.0 + 29.5 * i as f32) * ratio);
+                // catch has no fourth button: its key is light grey at half alpha, without label or count
+                if catch && i == 3 { blit(&mut cv, key, kx, ky, ratio, 0.625, (211, 211, 211), 0.5); continue }
                 blit(&mut cv, key, kx, ky, ratio, 0.625 * sc, tint, 1.0);
                 let first = spans[i].first().map(|s| s.0);
                 let pressed_ago = first.map_or(-1, |f| t - f);
@@ -1330,8 +1334,8 @@ impl Scene {
                     // the GDI bitmap centred on the key (origin Centre)
                     let px = 12.0 * cv.h as f32 / 576.0;
                     if let Some(font) = &sp.label_font[(px * 0.75 >= 20.0) as usize] {
-                        let name = ["K1", "K2", "M1", "M2"][i];
-                        let img = sp.labels.lock().unwrap().entry((i, px.to_bits())).or_insert_with(|| crate::select::text_image(font, name, px).map(Arc::new)).clone();
+                        let name = if catch { ["L", "R", "D", ""][i] } else { ["K1", "K2", "M1", "M2"][i] };
+                        let img = sp.labels.lock().unwrap().entry((i + 4 * catch as usize, px.to_bits())).or_insert_with(|| crate::select::text_image(font, name, px).map(Arc::new)).clone();
                         if let Some(img) = img {
                             let (iw, ih) = (img.w as f32, img.h as f32);
                             let tint = [text_col.0, text_col.1, text_col.2].map(|v| v as f32 / 255.0);
