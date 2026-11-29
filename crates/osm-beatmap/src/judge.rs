@@ -72,6 +72,9 @@ pub struct Judged {
     pub mania: Option<std::sync::Arc<mania::judge::ManiaPlay>>,
     /// a catch play's playfield state (None: osu! / mania)
     pub catch: Option<std::sync::Arc<catch::judge::CatchPlay>>,
+    /// per object (osu!: the map's, mania: the notes, catch: its objects) the HP a perfect play has after it (stable's `MaxHp`): the
+    /// ranking graph plots HP over it
+    pub max_hp: std::sync::Arc<Vec<f64>>,
     key_spans: [Vec<(i32, i32)>; 4],
 }
 
@@ -826,12 +829,14 @@ pub(crate) fn drain_intervals(bm: &Beatmap, objs: &[(i32, i32, bool)]) -> Vec<(i
 }
 
 /// HP drain rate per ms and the HP gain multipliers (mul, mulB).
-fn calibrate(bm: &Beatmap, s: &Setup, mods: i32) -> (f64, f64, f64) {
+/// Also each object's HP after the last (perfect) pass reached it (stable's `MaxHp`, what the ranking graph divides by).
+fn calibrate(bm: &Beatmap, s: &Setup, mods: i32) -> (f64, f64, f64, Vec<f64>) {
     let r = |a, b, c| range(s.hpdr, a, b, c, mods);
     let (t1, t2, t3, t4) = (r(195.0, 160.0, 60.0), r(198.0, 170.0, 80.0), r(198.0, 180.0, 80.0), r(8.0, 4.0, 0.0));
     let (mut rate, mut mul, mut mulb) = (0.05f64, 1.0f64, 1.0f64);
     let n = s.objs.len();
-    if n == 0 { return (rate, mul, mulb); }
+    if n == 0 { return (rate, mul, mulb, vec![]); }
+    let mut max_hp = vec![0.0; n];
     loop {
         let (mut hp, mut unc) = (200.0f64, 200.0f64);
         let (mut t, mut bi, mut cnt) = (s.objs[0].start - s.preempt, 0, 0);
@@ -866,11 +871,11 @@ fn calibrate(bm: &Beatmap, s: &Setup, mods: i32) -> (f64, f64, f64) {
             } else {
                 apply(&mut hp, &mut unc, mul, mulb, H300);
             }
-            let _ = i;
+            max_hp[i] = hp;
         }
         if !restart && hp < t3 { restart = true; rate *= 0.94; mulb *= 1.01; mul *= 1.01; }
         if !restart && (unc - 200.0) / (n as f64) < t4 { restart = true; rate *= 0.96; mulb *= 1.02; mul *= 1.01; }
-        if !restart { return (rate, mul, mulb); }
+        if !restart { return (rate, mul, mulb, max_hp); }
     }
 }
 
@@ -1027,6 +1032,7 @@ pub struct Session {
     key_spans: [Vec<(i32, i32)>; 4], lamps: [bool; 4],
     mania: Option<Box<ManiaRun>>,
     catch: Option<Box<CatchRun>>,
+    max_hp: std::sync::Arc<Vec<f64>>,
     /// live play: this update's real-time length in ms, set by the game (None: the song time since the last update over the play rate)
     pub elapsed_now: Option<f64>,
     /// inputs are a recorded replay (frames only where stable recorded them) rather than live polling
@@ -1084,7 +1090,7 @@ impl SixtyGrid {
 impl Session {
     pub fn new(bm: &Beatmap, mods: i32, opts: Opts) -> Self {
         let s = setup(bm, mods, opts.window_height);
-        let (rate, mul, mulb) = calibrate(bm, &s, mods);
+        let (rate, mul, mulb, max_hp) = calibrate(bm, &s, mods);
         let drain = drain_intervals(bm, &s.objs.iter().map(|o| (o.start, o.end, o.spinner)).collect::<Vec<_>>());
         let rate = if mods & score::Mods::HALF_TIME != 0 { rate * 0.75 } else { rate };
         let time_rate = if mods & score::Mods::DOUBLE_TIME != 0 { 1.5 } else if mods & score::Mods::HALF_TIME != 0 { 0.75 } else { 1.0 };
@@ -1097,7 +1103,7 @@ impl Session {
         let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], gk: (0, 0), c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0,
             v2,
             recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: vec![], replay_to_end: opts.replay_to_end };
-        let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, key_spans: Default::default(), lamps: [false; 4], mania: None, catch: None, elapsed_now: None, replay: false, generated: false, sixty_now: None, live_clock: SixtyClock::default(), t: t_start, t_start, t_end, skips: vec![], grid: SixtyGrid::default(), disp: Default::default(), shared: Default::default() };
+        let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, key_spans: Default::default(), lamps: [false; 4], mania: None, catch: None, max_hp: std::sync::Arc::new(max_hp), elapsed_now: None, replay: false, generated: false, sixty_now: None, live_clock: SixtyClock::default(), t: t_start, t_start, t_end, skips: vec![], grid: SixtyGrid::default(), disp: Default::default(), shared: Default::default() };
         if let Some(mo) = opts.mania {
             let stage = mo.stage(bm, mods);
             let (notes, load_error) = match mania::notes(bm, &stage, &stage.physical_map(mods, mo.seed)) { Ok(n) => (n, None), Err(e) => (vec![], Some(e)) };
@@ -1402,7 +1408,7 @@ impl Session {
             let mut last = c.last.borrow_mut();
             let play = c.j.snapshot_play(last.as_ref(), &c.objs);
             *last = Some(play.clone());
-            let mut j = Judged { events: self.share_events(&c.j.events), inputs, inputs_from: have, drain_rate: c.j.rate, drain: c.j.drain.clone(), fail: c.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: c.j.recovered.clone(),
+            let mut j = Judged { events: self.share_events(&c.j.events), inputs, inputs_from: have, drain_rate: c.j.rate, drain: c.j.drain.clone(), fail: c.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: c.j.recovered.clone(), max_hp: std::sync::Arc::new(c.j.max_hp.clone()),
                 mania: None, catch: Some(std::sync::Arc::new(play)),
                 // catch's overlay: L / R / D from the ruleset's move and dash flags, the fourth slot unused
                 key_spans: [c.j.overlay[0].clone(), c.j.overlay[1].clone(), c.j.overlay[2].clone(), vec![]] };
@@ -1411,7 +1417,7 @@ impl Session {
         }
         if let Some(m) = &self.mania {
             let t = if live { self.t } else { self.t_end };
-            let mut j = Judged { events: self.share_events(&m.j.events), inputs, inputs_from: have, drain_rate: 0.0, drain: vec![], fail: m.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: m.j.recovered.clone(), catch: None,
+            let mut j = Judged { events: self.share_events(&m.j.events), inputs, inputs_from: have, drain_rate: 0.0, drain: vec![], fail: m.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: m.j.recovered.clone(), catch: None, max_hp: std::sync::Arc::new(m.j.max_hp.clone()),
                 mania: Some(std::sync::Arc::new(m.j.snapshot_play(t))), key_spans: self.key_spans.clone() };
             // the mania health bar has no intro fill: it eases up from empty from the start of the lead-in (1800 ms before the first note at least)
             let first = m.j.notes().first().map_or(0, |n| n.start);
@@ -1420,7 +1426,7 @@ impl Session {
         }
         let mut follow = self.r.follow.clone();
         if live { follow.extend(self.r.objs.iter().enumerate().filter(|(_, o)| o.slider.is_some() && o.tracking).map(|(i, o)| (i, o.track_since, self.t))) }
-        let mut j = Judged { events: self.share_events(&self.r.events), inputs, inputs_from: have, drain_rate: self.rate, drain: self.drain.clone(), fail: self.r.fail, follow, spins: self.share_spins(&self.r.spins), shakes: self.r.shakes.clone(), disp: vec![], fill_pulses: vec![], recoveries: self.r.recovered.clone(), mania: None, catch: None, key_spans: self.key_spans.clone() };
+        let mut j = Judged { events: self.share_events(&self.r.events), inputs, inputs_from: have, drain_rate: self.rate, drain: self.drain.clone(), fail: self.r.fail, follow, spins: self.share_spins(&self.r.spins), shakes: self.r.shakes.clone(), disp: vec![], fill_pulses: vec![], recoveries: self.r.recovered.clone(), mania: None, catch: None, max_hp: self.max_hp.clone(), key_spans: self.key_spans.clone() };
         j.build_display_cached(bm, -(leadin.max(0)), true, self.mods, if live { self.t } else { self.t_end }, &self.skips, !self.replay, live.then(|| &mut *cache));
         j
     }
@@ -1565,7 +1571,7 @@ mod tests {
         #[test]
     fn hud_score_eases() {
         let ev = |t, score, n300, miss| Event { t, obj: 0, part: Part::Circle, code: 0, pos: (0.0, 0.0), score, combo: 0, hp: 200.0, n300, n100: 0, n50: 0, miss, geki: 0, katu: 0, update: 0 };
-        let j = Judged { events: vec![ev(0, 300, 1, 0), ev(1000, 300, 1, 1)].into(), inputs: vec![], inputs_from: 0, drain_rate: 0.0, drain: vec![], fail: None, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: vec![], mania: None, catch: None, key_spans: Default::default() };
+        let j = Judged { events: vec![ev(0, 300, 1, 0), ev(1000, 300, 1, 1)].into(), inputs: vec![], inputs_from: 0, drain_rate: 0.0, drain: vec![], fail: None, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: vec![], mania: None, catch: None, max_hp: Default::default(), key_spans: Default::default() };
         // one 60 fps frame after the hit: 300 − 300·0.75
         assert!((j.score_display_at(17) - 300.0 * 0.25).abs() < 2.0);
         assert_eq!(j.score_display_at(999), 300.0);

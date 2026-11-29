@@ -97,6 +97,8 @@ pub struct Judge {
     pub events: Vec<Event>, catches: Vec<Catch>, glows: Vec<(i32, f32, bool)>, update: u32, final_score: Option<i32>,
     /// the key overlay's lamps (left, right, dash): press spans (down, up; up = i32::MAX while held)
     pub overlay: [Vec<(i32, i32)>; 3],
+    /// each object's HP after the calibration's last (perfect) pass reached it (stable's `MaxHp`)
+    pub max_hp: Vec<f64>,
 }
 
 const C300: usize = 0;
@@ -120,7 +122,7 @@ impl Judge {
             dm: score::difficulty_multiplier(d("HPDrainRate", 5.0) as f32, d("OverallDifficulty", 5.0) as f32, d("CircleSize", 5.0) as f32, bm.object_count, score::drain_seconds(bm)),
             mm: mod_multiplier(mods), v2: None, score: 0, combo: 0, counts: [0; 6], hp: 200.0, hp_t: i32::MIN, drain: crate::judge::drain_intervals(bm, &spans),
             fail: None, recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: vec![], replay: false, replay_to_end: false,
-            events: vec![], catches: vec![], glows: vec![], update: 0, final_score: None, overlay: Default::default(), objs };
+            events: vec![], catches: vec![], glows: vec![], update: 0, final_score: None, overlay: Default::default(), max_hp: vec![], objs };
         j.calibrate(bm);
         if mods & score::Mods::HALF_TIME != 0 { j.rate *= 0.75 }
         j.hp_t = j.drain.first().map_or(0, |d| d.0);
@@ -152,6 +154,7 @@ impl Judge {
             let reduce = |hp: &mut f64, unc: &mut f64, x: f64| { *hp = (*hp - x).max(0.0); *unc = (*unc - x).max(0.0) };
             let gain = |hp: &mut f64, unc: &mut f64, x: f64| if x > 0.0 { *unc += x; *hp = (*hp + x).min(200.0) } else { *hp = (*hp + x).max(0.0); *unc = (*unc + x).max(0.0) };
             let (mut fruits, mut tiny) = (0, 0);
+            let mut max_hp = vec![0.0; n];
             for (i, o) in self.objs.iter().enumerate() {
                 let mut blen = 0;
                 if let Some(&(bs, be)) = bm.breaks.get(bi) { if bs >= t && be <= o.start { blen = be - bs; bi += 1 } }
@@ -170,11 +173,12 @@ impl Judge {
                     }
                     CatchKind::Fruit => { gain(&mut hp, &mut unc, mul * 6.0); v2.add(FRUIT, true); fruits += 1 }
                 }
+                max_hp[i] = hp;
             }
             if !restart && hp < t3 { restart = true; rate *= 0.94; mulb *= 1.01; mul *= 1.01 }
             if !restart && (unc - 200.0) / (n as f64) < t4 { restart = true; rate *= 0.96; mulb *= 1.02; mul *= 1.01 }
             if !restart {
-                (self.rate, self.mul, self.mulb) = (rate, mul, mulb);
+                (self.rate, self.mul, self.mulb, self.max_hp) = (rate, mul, mulb, max_hp);
                 if v2_on {
                     let mult = mod_multiplier_v2(mods);
                     self.v2 = Some(V2 { max_portion: v2.portion, max_fruits: fruits, tiny_max: tiny, tiny_scale: if tiny + fruits == 0 { 0.0 } else { tiny as f64 / (tiny + fruits) as f64 }, mult, ..Default::default() });

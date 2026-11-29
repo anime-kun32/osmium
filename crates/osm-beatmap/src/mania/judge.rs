@@ -94,6 +94,8 @@ pub struct Judge {
     score: i32, score_d: f64, combo: i32, combo_add: f64, counts: [i32; 6],
     pub hp: f64, pub fail: Option<i32>, recoveries: i32, pub recovered: Vec<i32>, pub replay: bool, pub replay_to_end: bool,
     pub events: Vec<Event>, pub play: ManiaPlay, update: u32,
+    /// each note's HP after the calibration's last pass reached it (stable's `MaxHp`)
+    pub max_hp: Vec<f64>,
     long_light: Vec<Option<i32>>, sliding_since: Option<i32>, perfect: bool,
 }
 
@@ -116,8 +118,8 @@ impl Judge {
             score: 0, score_d: 0.0, combo: 0, combo_add: 100.0, counts: [0; 6], hp: 200.0, fail: None,
             recoveries: if mods & 0x20 == 0 && mods & 2 != 0 { 2 } else { 0 }, recovered: vec![], replay: false, replay_to_end: false,
             events: vec![], play: ManiaPlay { columns, windows: w, v2, preempt, vis: Arc::new(vec![NoteVis::default(); notes.len()]), long_lights: vec![vec![]; columns], ..Default::default() },
-            update: 0, long_light: vec![None; columns], sliding_since: None, perfect: mods & 0x4000 != 0, notes };
-        j.mul = j.calibrate(bm);
+            update: 0, max_hp: vec![], long_light: vec![None; columns], sliding_since: None, perfect: mods & 0x4000 != 0, notes };
+        (j.mul, j.max_hp) = j.calibrate(bm);
         if v2 {
             // the maxima come from the calibration's perfect play: a 320 per note, and one more per long note head
             let mut v = V2 { mult: super::mod_multiplier_v2(bm, mods), ..Default::default() };
@@ -135,17 +137,19 @@ impl Judge {
     pub fn notes(&self) -> &[Note] { &self.notes }
 
     /// The HP multiplier stable tunes by replaying a perfect play (its drop rate is unused: mania has no drain).
-    fn calibrate(&self, bm: &Beatmap) -> f64 {
+    /// Also each note's HP after the last pass reached it (stable's `MaxHp`).
+    fn calibrate(&self, bm: &Beatmap) -> (f64, Vec<f64>) {
         let hp_dr = self.hpdr as f64;
         let (t1, t3, t4) = (range(hp_dr, 195.0, 160.0, 60.0), range(hp_dr, 198.0, 180.0, 80.0), range(hp_dr, 8.0, 4.0, 0.0));
         let (mut rate, mut mul) = (0.05f64, 1.0f64);
-        let Some(first) = self.notes.first() else { return mul };
+        let Some(first) = self.notes.first() else { return (mul, vec![]) };
+        let mut max_hp = vec![0.0; self.notes.len()];
         loop {
             let (mut hp, mut unc) = (200.0f64, 200.0f64);
             let (mut t, mut bi, mut restart) = (first.start - self.preempt, 0usize, false);
             let reduce = |hp: &mut f64, unc: &mut f64, x: f64| { *unc = (*unc - x).max(0.0); *hp = (*hp - x).max(0.0) };
             let gain = |hp: &mut f64, unc: &mut f64, mul: f64| { let d = mul * (1.1 - hp_dr * 0.1); if d > 0.0 { *unc += d; *hp = (*hp + d).min(200.0) } else { reduce(hp, unc, -d) } };
-            for note in &self.notes {
+            for (k, note) in self.notes.iter().enumerate() {
                 let mut blen = 0;
                 if let Some(&(bs, be)) = bm.breaks.get(bi) { if bs >= t && be <= note.start { blen = be - bs; bi += 1 } }
                 reduce(&mut hp, &mut unc, rate * (note.start - t - blen) as f64);
@@ -157,10 +161,11 @@ impl Judge {
                 if note.is_long() && self.mods & crate::score::Mods::SCORE_V2 != 0 { gain(&mut hp, &mut unc, mul) }
                 if over > 0.0 && hp - over <= t1 { restart = true; rate *= 0.96; break }
                 gain(&mut hp, &mut unc, mul);
+                max_hp[k] = hp;
             }
             if !restart && hp < t3 { restart = true; rate *= 0.94; mul *= 1.01 }
             if !restart && (unc - 200.0) / (self.notes.len() as f64) < t4 { restart = true; rate *= 0.96; mul *= 1.01 }
-            if !restart { return mul }
+            if !restart { return (mul, max_hp) }
         }
     }
 

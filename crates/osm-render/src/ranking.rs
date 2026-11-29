@@ -77,7 +77,7 @@ impl Score {
             s.score = m.final_score.unwrap_or(s.score);
             let total = s.n300 + s.n100 + s.n50 + s.miss + s.geki + s.katu;
             s.perfect = s.miss + s.n50 + s.n100 == 0 && (s.katu as f32 / total as f32) < 0.1;
-            for e in j.events.iter() { if e.code & 0x1F00_0706 > 0 { s.hp.push((e.t as f32, (e.hp / 200.0).min(1.0) as f32)) } }
+            s.hp = hp_graph(j);
             return s;
         }
         if j.catch.is_some() {
@@ -85,15 +85,15 @@ impl Score {
             s.catch = true;
             if let Some(e) = last { (s.geki, s.katu) = (e.geki, e.katu) }
             s.score = j.catch.as_ref().and_then(|c| c.final_score).unwrap_or(s.score);
-            for e in j.events.iter() { if e.code & 0x1F00_0706 > 0 { s.hp.push((e.t as f32, (e.hp / 200.0).min(1.0) as f32)) } }
+            s.hp = hp_graph(j);
             s.perfect = map_max - s.max_combo <= 0;
             return s;
         }
         for e in j.events.iter() {
             // base ruleset handler: 514 / 1026 count a katu, 1028 a geki
             match e.code { 514 | 1026 => s.katu += 1, 1028 => s.geki += 1, _ => {} }
-            if e.code & 0x1F00_0706 > 0 { s.hp.push((e.t as f32, (e.hp / 200.0).min(1.0) as f32)) }
         }
+        s.hp = hp_graph(j);
         s.perfect = map_max - s.max_combo <= 0;
         s
     }
@@ -152,6 +152,16 @@ impl Score {
         if (r300 as f64 > 0.7 && self.miss == 0) || r300 as f64 > 0.8 { return "B" }
         if r300 as f64 > 0.6 { "C" } else { "D" }
     }
+}
+
+/// The ranking graph's samples (Player's `HpGraph`): one per result the hit-object manager hands out (circles, slider ends, spinners;
+/// every catch result; mania judgements) whose code is a hit or miss (`0x1F000706`), the HP then over the HP a perfect play has after that
+/// object (`MaxHp`, from the HP calibration's last pass; objects without one, like a slider's head, add none), capped at 1. A clean play
+/// stays at the top whatever the drain; catch's droplets, tiny droplets and bananas add none.
+fn hp_graph(j: &Judged) -> Vec<(f32, f32)> {
+    use osm_beatmap::judge::Part;
+    j.events.iter().filter(|e| e.code & 0x1F00_0706 > 0 && (j.mania.is_some() || matches!(e.part, Part::Circle | Part::Final | Part::Spin | Part::Catch)))
+        .filter_map(|e| { let m = *j.max_hp.get(e.obj)?; (m > 0.0).then(|| (e.t as f32, (e.hp / m).min(1.0) as f32)) }).collect()
 }
 
 /// The play's max combo for its ruleset: catch counts its fruits and droplets, osu! a perfect play's (`map_max_combo`).
@@ -883,6 +893,27 @@ pub fn date_string(t: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn catch_graph_is_hp_over_a_perfect_plays() {
+        use osm_beatmap::{catch, judge::{CatchOpts, Opts, Session}};
+        let objs: String = (0..40).map(|i| format!("{},192,{},1,0\n", if i % 2 == 0 { 100 } else { 400 }, 1000 + 300 * i)).collect();
+        let bm = osm_beatmap::parse(&format!("osu file format v14\n[General]\nMode: 2\n[Difficulty]\nHPDrainRate:6\nApproachRate:8\n[TimingPoints]\n0,600,4,1,0,100,1,0\n[HitObjects]\n{objs}"));
+        let play = |drop: bool| {
+            let mut s = Session::new(&bm, 0x800, Opts { catch: Some(CatchOpts { combo_colours: 4 }), ..Opts::default() });
+            (s.replay, s.generated) = (true, true);
+            let w = catch::catcher_width(&bm, 0, 480);
+            // without the frames from 4 s on the catcher stays put: the fruit on the other side are missed
+            for i in catch::judge::auto_inputs(s.catch_objects(), 0, w, 0).into_iter().filter(|i| !drop || i.t < 3800) { s.push(i) }
+            s.advance_to(s.t_end);
+            super::Score::from_judged(&s.snapshot(&bm, false), 40, 0x800).hp
+        };
+        let perfect = play(false);
+        // a clean play sits at the top all along (the drain doesn't show), one point per fruit
+        assert!(perfect.len() == 40 && perfect.iter().all(|p| p.1 == 1.0), "{perfect:?}");
+        let missed = play(true);
+        assert!(missed.iter().any(|p| p.1 < 1.0), "{missed:?}");
+    }
+
     use super::*;
 
     fn score(n300: i32, n100: i32, n50: i32, miss: i32, mods: i32) -> Score { Score { n300, n100, n50, miss, mods, ..Default::default() } }
