@@ -5027,7 +5027,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             fl.size = (w as f32, h as f32);
             // catch: on the catcher (no easing), sized by its own combo steps
             match session.catcher() {
-                Some(c) => { let r = h as f32 / 480.0; fl.step_catch(now - fl_t, ((w as f32 - 512.0 * r) / 2.0 + c.x * r, (h as f32 - 384.0 * r) / 4.0 * 3.0 - 16.0 * r + osm_beatmap::catch::PLATE_Y * r), combo, in_break, paused_at.is_some()) }
+                Some(c) => { let r = h as f32 / 480.0; fl.step_catch(now - fl_t, ((w as f32 - 512.0 * r) / 2.0 + c.x * r, (h as f32 - 384.0 * r) / 4.0 * 3.0 + osm_beatmap::catch::PLATE_Y * r), combo, in_break, paused_at.is_some()) }
                 None => fl.step(now - fl_t, cursor, combo, in_break, !session.open_follow().is_empty(), paused_at.is_some()),
             }
         }
@@ -5357,7 +5357,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 session.skip(t, to as i32);
             }
         }
+        // (catch's playfield isn't raised 16 like osu!'s)
         let (x, y) = Scene::screen_to_field(mx, my, w, h);
+        let y = if catch { y - 16.0 } else { y };
         mouse_lamps.store(replaying || generated || !ctx.opts.borrow().cfg.bool("MouseDisableButtons", false), Relaxed);
         // DisableMouseButtons masks the mouse only while playing (stable's active-play window): in the lead-in, breaks and outro mouse
         // presses still count (and expand the cursor)
@@ -5379,6 +5381,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if started && last_in.3 == i32::MIN && auto.is_none() {
             for i in &hist {
                 let (hx, hy) = Scene::screen_to_field(i.x, i.y, w, h);
+                let hy = if catch { hy - 16.0 } else { hy };
                 let it = t + osm_beatmap::score::to_rate((i.t as f64 - now).min(0.0), mods) as i32;
                 session.push(Input { t: it, x: hx, y: hy, keys: 0 });
                 last_in = (hx, hy, 0, it);

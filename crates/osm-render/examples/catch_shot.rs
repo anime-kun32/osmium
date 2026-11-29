@@ -17,10 +17,13 @@ fn main() {
     let bm = osm_beatmap::parse_mods(&osm_beatmap::decode(&std::fs::read(&a[0]).unwrap()), mods & 0x10 != 0);
     let ini = skin_dir.as_deref().map_or_else(SkinIni::default, |d| SkinIni::load(Some(d)));
     let colours = { let c = ini.combo_colours(); if c.is_empty() { vec![(255, 192, 0), (0, 202, 0), (18, 124, 255), (242, 24, 57)] } else { c } };
-    let mut s = Session::new(&bm, mods, Opts { catch: Some(CatchOpts { combo_colours: colours.len() }), window_height: h as u32, ..Opts::default() });
+    let mut s = Session::new(&bm, mods, Opts { catch: Some(CatchOpts { combo_colours: colours.len() }), window_height: h as u32, replay_to_end: std::env::var_os("OSM_IDLE").is_some(), ..Opts::default() });
     (s.replay, s.generated) = (true, true);
     let width = osm_beatmap::catch::catcher_width(&bm, mods, h as u32);
-    for i in osm_beatmap::catch::judge::auto_inputs(s.catch_objects(), mods, width, 0) { s.push(i) }
+    // OSM_IDLE=1: no input (the catcher stands still, the play fails; frames past the fail draw the fail animation)
+    let idle = std::env::var_os("OSM_IDLE").is_some();
+    if idle { s.generated = false; s.push(osm_beatmap::judge::Input { t: -100000, x: 256.0, y: 0.0, keys: 0 }) }
+    else { for i in osm_beatmap::catch::judge::auto_inputs(s.catch_objects(), mods, width, 0) { s.push(i) } }
     let cs = bm.difficulty.get("CircleSize").copied().unwrap_or(5.0);
     let mut scene = Scene::from_judged(&bm, mods, s.snapshot(&bm, true));
     scene.set_catch(Some(CatchScene::new(s.catch_objects(), CatchSprites::load(&skin, &ini), &colours, osm_beatmap::difficulty::cs_scale(cs, mods), mods, width)));
@@ -31,8 +34,10 @@ fn main() {
         s.advance_to(f + 1);
         scene.update(s.snapshot(&bm, true));
         scene.clock = Some((GameClock::song_rate(mods), f as f64 / rate));
-        cv = Some(scene.draw_skinned(f, w, h, &sprites));
+        let ticks = s.failed().map_or(0.0, |x| ((f - x).max(0) as f32 / (1000.0 / 60.0)).min(143.0));
+        cv = Some(scene.draw_skinned_failing(f, w, h, &sprites, ticks));
         f += if f == t { 1 } else { 16.min(t - f).max(1) };
     }
+    eprintln!("failed at {:?}", s.failed());
     std::fs::write(&a[2], osm_render::to_ppm(&cv.unwrap().raster(), w, h)).unwrap();
 }

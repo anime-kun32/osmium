@@ -168,7 +168,7 @@ impl CatchScene {
 
     /// The game-clock effects up to `now` (game ms) at song time `t`: new catches (plate, explosions), glows, dash afterimages, physics,
     /// the catcher's tint and the combo counter.
-    fn advance(&self, play: &CatchPlay, t: i32, now: f64, combo: i32, kiai: bool) {
+    fn advance(&self, play: &CatchPlay, t: i32, now: f64, combo: i32, kiai: bool, failed: bool) {
         let mut fx = self.fx.lock().unwrap();
         let elapsed = fx.last.map_or(0.0, |l| (now - l).max(0.0));
         fx.last = Some(now);
@@ -227,7 +227,7 @@ impl CatchScene {
             fx.bg = (b, if fx.hyper { 100.0 / 255.0 } else { 1.0 }, now);
         }
         // dash afterimages, one per 16 ms of game time
-        if play.catcher.dashing && fx.last_trail.is_none_or(|l| now - l > 16.0) {
+        if play.catcher.dashing && !failed && fx.last_trail.is_none_or(|l| now - l > 16.0) {
             let fade = if cx != fx.last_trail_x { 250.0 } else { 100.0 };
             let colour = self.tint_at(&fx, now);
             fx.ghosts.push(Ghost { at: now, pos: (cx, osm_beatmap::catch::PLATE_Y), frame, set, flip: play.catcher.flip, colour, fade, glow: false });
@@ -243,7 +243,7 @@ impl CatchScene {
             l.pos.1 += l.vel.1 * (elapsed / 1000.0) as f32;
         }
         fx.loose.retain(|l| t < l.fade.1 && l.pos.1 <= 550.0);
-        self.combo_step(&mut fx.combo, combo, now);
+        if !failed { self.combo_step(&mut fx.combo, combo, now) }
     }
 
     fn fade((a, b, t0): (f32, f32, f64), now: f64) -> f32 { a + (b - a) * ((now - t0) / 100.0).clamp(0.0, 1.0) as f32 }
@@ -338,19 +338,27 @@ pub fn fall_y(o: &CatchObject, t: i32, preempt: i32) -> f32 {
 impl crate::Scene {
     /// The catch playfield at song time `t`: falling objects, the catcher and what's on its plate, the explosions. `at` maps playfield units to
     /// screen px. Returns the command index where the additive layer (explosions) starts.
-    pub(crate) fn draw_catch(&self, cv: &mut Canvas, c: &CatchScene, t: i32, ratio: f32, at: &dyn Fn(f32, f32) -> (f32, f32)) {
+    /// `fall`: gets each object's command range (the fail animation drops and turns object sprites only; the catcher and effects just fade).
+    pub(crate) fn draw_catch(&self, cv: &mut Canvas, c: &CatchScene, t: i32, ratio: f32, at: &dyn Fn(f32, f32) -> (f32, f32), fall: &mut Vec<(std::ops::Range<usize>, Option<u32>)>) {
         let Some(play) = self.judged.catch.clone() else { return };
         let now = self.clock.as_ref().map_or(t as f64, |c| c.1);
         let combo = self.judged.combo_at(t).0;
         let kiai = self.kiai_at(t);
-        c.advance(&play, t, now, combo, kiai);
+        // failed: stable's ruleset update stops (no afterimages, the plate stops following) and the fail strips the objects' fall
+        let failed = self.judged.fail.filter(|&f| t > f);
+        c.advance(&play, t, now, combo, kiai, failed.is_some());
         let fx = c.fx.lock().unwrap();
         let unit = c.unit(ratio);
         let pre = play.preempt;
         let tf = t as f64;
         // objects, later ones under earlier ones (each: glow, fruit, overlay)
-        let first = c.objs.partition_point(|o| o.start + (pre as f32 * 0.2) as i32 + 2000 < t);
-        let last = c.objs.partition_point(|o| o.start - pre <= t);
+        let (mut first, mut last) = (c.objs.partition_point(|o| o.start + (pre as f32 * 0.2) as i32 + 2000 < t), c.objs.partition_point(|o| o.start - pre <= t));
+        // failing: the objects in the manager's range at the fail (start from the fail − preempt through the first starting after the fail +
+        // preempt) are drawn throughout (stable sets them always-drawn); one whose fall hadn't begun sits at its sprite's own spot, the plate
+        if let Some(f) = failed {
+            first = c.objs.partition_point(|o| o.start < f - pre);
+            last = (c.objs[first..].iter().position(|o| o.start > f + pre).map_or(c.objs.len(), |k| first + k + 1)).min(c.objs.len());
+        }
         let on_plate = |i: usize| fx.plate.contains(&i);
         let loose: Vec<&Loose> = fx.loose.iter().collect();
         let draw_obj = |cv: &mut Canvas, i: usize, pos: (f32, f32), scale: f32, alpha: f32, rot: f32, glow_scale: Option<f32>| {
@@ -384,29 +392,35 @@ impl crate::Scene {
             if fx.caught[i] || on_plate(i) || loose.iter().any(|l| l.obj == i) { continue }
             // shown until its last transform ends: the fall, a droplet's spin (2 s past its time), a miss's turn
             let end = [o.start + (pre as f32 * 0.2) as i32, if matches!(o.kind, CatchKind::Droplet | CatchKind::TinyDroplet) { o.start + 2000 } else { i32::MIN }, fx.missed[i].map_or(i32::MIN, |m| m + 500)].into_iter().max().unwrap();
-            if t > end { continue }
+            if t > end && failed.is_none() { continue }
             let mut rot = rotation(i, o);
             // a miss turns it 0 → 2 over 500 ms as it falls on; a sprite takes the first of its running rotations (its list order), so a
             // droplet's own spin (to 2 s past its time) wins while it runs, a banana's until its time
             let own_until = match o.kind { CatchKind::Droplet | CatchKind::TinyDroplet => o.start + 2000, CatchKind::Banana => o.start, CatchKind::Fruit => i32::MIN };
             if let Some(m) = fx.missed[i] { if t >= m && t > own_until { rot = tween(0.0, 2.0, tf, m as f64, (m + 500) as f64, 0) } }
-            let y = fall_y(o, t, pre);
+            let y = match failed { Some(f) if f < o.start - pre => osm_beatmap::catch::PLATE_Y, Some(f) => fall_y(o, f, pre), None => fall_y(o, t, pre) };
             let mut scale = base_scale(o);
             if o.kind == CatchKind::Banana { scale = tween(o.banana_scale, 0.6, tf, (o.start - pre) as f64, o.start as f64, 0) }
             // the hyperdash glow pulses 1.2 → 1.3 × the fruit's scale every 500 ms
             let gs = base_scale(o) * (1.2 + 0.1 * loop_at(tf, (o.start - pre) as f64, 500.0));
+            let from = cv.cmds.len();
             draw_obj(cv, i, (o.x, y), scale, hd_alpha(o), rot, Some(gs));
+            fall.push((from..cv.cmds.len(), Some(i as u32)));
         }
         // thrown / bounced fruit (physics), then the fruit on the plate (following the catcher)
         for l in &loose {
             let o = &c.objs[l.obj];
             let a = hd_alpha(o) * tween(1.0, 0.0, tf, l.fade.0 as f64, l.fade.1 as f64, 0);
+            let from = cv.cmds.len();
             draw_obj(cv, l.obj, l.pos, l.scale, a, rotation(l.obj, o), Some(0.5 * base_scale(o)));
+            fall.push((from..cv.cmds.len(), Some(l.obj as u32)));
         }
         for &p in &fx.plate {
             let o = &c.objs[p];
             let off = fx.offsets[p].unwrap_or((0.0, 0.0));
+            let from = cv.cmds.len();
             draw_obj(cv, p, (play.catcher.x + off.0, osm_beatmap::catch::PLATE_Y + off.1), 0.5 * base_scale(o), hd_alpha(o), rotation(p, o), Some(0.5 * base_scale(o)));
+            fall.push((from..cv.cmds.len(), Some(p as u32)));
         }
         // the catcher: origin at its texture's centre, 16 px down; scale 0.7
         let (_, frames) = c.catcher_set(play.catcher.failed, kiai);

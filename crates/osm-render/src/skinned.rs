@@ -897,7 +897,8 @@ impl Scene {
         if let Some(m) = &self.mania { return self.draw_mania(m, t, w, h, sp, fail) }
         let mut cv = Canvas::new(w, h, BG);
         let ratio = h as f32 / 480.0;
-        let (ox, oy) = ((w as f32 - 512.0 * ratio) / 2.0, (h as f32 - 384.0 * ratio) / 4.0 * 3.0 - 16.0 * ratio);
+        // (stable's playfield sits 16 up only in osu! mode: catch's is lower)
+        let (ox, oy) = ((w as f32 - 512.0 * ratio) / 2.0, (h as f32 - 384.0 * ratio) / 4.0 * 3.0 - if self.catch.is_some() { 0.0 } else { 16.0 * ratio });
         let rad = self.radius * ratio; // logical radius * ratio = D/2 (incl. the 1.00041 factor)
         let unit = rad * 2.0 / 128.0;
         let at = |x: f32, y: f32| (ox + x * ratio, oy + y * ratio);
@@ -947,7 +948,7 @@ impl Scene {
         // the countdown (field 10, the Player's below-hit-objects layer)
         if let Some(c) = &self.countdown { c.draw(&mut cv, &sp.countdown, sp.new_style(), t) }
         let fade_from = cv.cmds.len();
-        if let Some(cs) = &self.catch { self.draw_catch(&mut cv, cs, t, ratio, &at); fall.push((fade_from..cv.cmds.len(), None)) } else {
+        if let Some(cs) = &self.catch { self.draw_catch(&mut cv, cs, t, ratio, &at, &mut fall) } else {
         // follow points (depth 0 in the playfield, added at load: under the lighting and the objects)
         if !sp.followpoint.is_empty() {
             // animation: loops from the fade-in start, one pass per second (or skin.ini AnimationFramerate)
