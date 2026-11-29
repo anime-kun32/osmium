@@ -403,10 +403,13 @@ fn judgement_score(code: i32) -> i32 { match code { 256 | 257 => 50, 512..=514 =
 /// texture's top-left corner, which is what swings them sideways.
 /// shortcut: every sprite counts from tick 1 (stable's sprites that appear mid-animation start at their own first tick).
 /// `n` is fractional (the per-tick steps evaluated continuously, so the fall stays smooth above 60 fps; equal to stable's at whole ticks).
-fn fail_fx(cmds: &mut [Cmd], n: f32, fall: &[(std::ops::Range<usize>, Option<u32>)], fade: &[std::ops::Range<usize>], oy: f32, ratio: f32, spin: &dyn Fn(u64) -> f32) {
-    let a = (1.0 - 0.007 * n).max(0.0);
-    let drop = |y: f32| { let fy = (y - oy) / ratio; oy + fy * if fy < 0.0 { 0.6f32 } else { 1.01f32 }.powf(n) * ratio };
-    for (r, seed) in fall {
+fn fail_fx(cmds: &mut [Cmd], n_all: f32, fall: &[(std::ops::Range<usize>, Option<u32>, f32)], fade: &[std::ops::Range<usize>], oy: f32, ratio: f32, spin: &dyn Fn(u64) -> f32) {
+    let a = (1.0 - 0.007 * n_all).max(0.0);
+    // (each range from its own first tick: `skip` ticks passed before it came into the animation)
+    for (r, seed, skip) in fall {
+        let n = (n_all - skip).max(0.0);
+        if n <= 0.0 { continue }
+        let drop = |y: f32| { let fy = (y - oy) / ratio; oy + fy * if fy < 0.0 { 0.6f32 } else { 1.01f32 }.powf(n) * ratio };
         for c in &mut cmds[r.clone()] {
             match c {
                 Cmd::Sprite { img, cx, cy, ang, .. } => {
@@ -905,7 +908,7 @@ impl Scene {
         if self.catch.is_none() { self.draw_spinners(&mut cv, sp, t, ratio) }
         // draw-list ranges for the fail animation: hit-object sprites fall + fade, other playfield sprites only fade
         // (range, spin seed: the object index, None = from the sprite's position, for sprites that never move)
-        let mut fall: Vec<(std::ops::Range<usize>, Option<u32>)> = vec![(0..cv.cmds.len(), None)];
+        let mut fall: Vec<(std::ops::Range<usize>, Option<u32>, f32)> = vec![(0..cv.cmds.len(), None, 0.0)];
         let stars = cv.cmds.len();
         let hidden = self.mods & 8 != 0;
         let lerp = |a: f32, b: f32, t0: i32, t1: i32| a + (b - a) * ((t - t0) as f32 / (t1 - t0).max(1) as f32).clamp(0.0, 1.0);
@@ -948,7 +951,7 @@ impl Scene {
         // the countdown (field 10, the Player's below-hit-objects layer)
         if let Some(c) = &self.countdown { c.draw(&mut cv, &sp.countdown, sp.new_style(), t) }
         let fade_from = cv.cmds.len();
-        if let Some(cs) = &self.catch { self.draw_catch(&mut cv, cs, t, ratio, &at, &mut fall) } else {
+        if let Some(cs) = &self.catch { self.draw_catch(&mut cv, cs, t, ratio, &at, &mut fall, fail) } else {
         // follow points (depth 0 in the playfield, added at load: under the lighting and the objects)
         if !sp.followpoint.is_empty() {
             // animation: loops from the fade-in start, one pass per second (or skin.ini AnimationFramerate)
@@ -1004,7 +1007,7 @@ impl Scene {
         for (oi, o) in self.objs.iter().enumerate().skip(first).rev() {
             if o.spinner { continue }
             if let Some(l) = fall.last_mut().filter(|l| l.1.is_some()) { l.0.end = cv.cmds.len() }
-            fall.push((cv.cmds.len()..cv.cmds.len(), Some(oi as u32)));
+            fall.push((cv.cmds.len()..cv.cmds.len(), Some(oi as u32), 0.0));
             let plain = o.slider.is_none() && o.end == o.start;
             // stable hit anim: 240 ms, circle+overlay scale 1->1.4 (ease out), number 0.8->1.12, all fade 1->0. Assumes every circle is hit on time.
             let fade_out = if plain { 240 } else { 200 };
@@ -1216,7 +1219,7 @@ impl Scene {
         // approach circles: the top of the hit-object layer (high-priority depth), over the objects and judgements, under the HUD
         let approaches_from = cv.cmds.len();
         for (cx, cy, c, f) in approaches { blit(&mut cv, &sp.approach, cx, cy, unit, f.approach_scale, c, f.approach_alpha) }
-        fall.push((approaches_from..cv.cmds.len(), None));
+        fall.push((approaches_from..cv.cmds.len(), None, 0.0));
         }
         let playfield_end = cv.cmds.len();
         cv.overlay = playfield_end;
@@ -2446,7 +2449,7 @@ mod slider_anim_tests {
         let spin = |k: u64| if k.is_multiple_of(3) { 0.015 } else { -0.012 };
         let img = Arc::new(Image { w: 1, h: 1, rgba: vec![255; 4] });
         let sp = |cx: f32| Cmd::Sprite { img: img.clone(), cx, cy: 200.0, w: 1.0, h: 1.0, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false };
-        let run = |cx: f32, n: f32| { let mut c = [sp(cx)]; fail_fx(&mut c, n, &[(0..1, Some(7))], std::slice::from_ref(&(0..1)), 100.0, 1.0, &spin); match &c[0] { Cmd::Sprite { cy, ang, alpha, .. } => (*cy, *ang, *alpha), _ => unreachable!() } };
+        let run = |cx: f32, n: f32| { let mut c = [sp(cx)]; fail_fx(&mut c, n, &[(0..1, Some(7), 0.0)], std::slice::from_ref(&(0..1)), 100.0, 1.0, &spin); match &c[0] { Cmd::Sprite { cy, ang, alpha, .. } => (*cy, *ang, *alpha), _ => unreachable!() } };
         assert_eq!(run(10.0, 0.0), (200.0, 0.0, 1.0));
         // a moving sprite of the same object keeps its spin; between ticks the values lie between the ticks' values
         assert_eq!(run(10.0, 3.0).1, run(300.0, 3.0).1);
@@ -2455,7 +2458,7 @@ mod slider_anim_tests {
         assert!((b.0 - (100.0 + 100.0 * 1.01f32.powi(4))).abs() < 1e-3);
         // a slider body turns rigidly around its texture's top-left corner, which falls from the window top
         let mut b = [Cmd::Body { path: vec![(110.0, 110.0), (310.0, 110.0)], radius: 10.0, tex: Box::new([[1.0; 4]; 128]), alpha: 1.0, tint: [1.0; 3], additive: false }];
-        fail_fx(&mut b, 100.0, &[(0..1, Some(3))], &[], 100.0, 1.0, &spin);
+        fail_fx(&mut b, 100.0, &[(0..1, Some(3), 0.0)], &[], 100.0, 1.0, &spin);
         if let Cmd::Body { path, .. } = &b[0] {
             let (d, len) = ((path[0].0 - 100.0).hypot(path[0].1 - 100.0 * 1.01f32.powi(100)), (path[1].0 - path[0].0).hypot(path[1].1 - path[0].1));
             assert!((d - 200f32.sqrt()).abs() < 1e-2 && (len - 200.0).abs() < 1e-2 && (path[1].1 - path[0].1).abs() > 150.0);
@@ -2463,7 +2466,7 @@ mod slider_anim_tests {
         // an already rotated sprite: no random, 0.01 per tick away from 0
         let mut c = [sp(10.0)];
         if let Cmd::Sprite { ang, .. } = &mut c[0] { *ang = -1.0 }
-        fail_fx(&mut c, 3.0, &[(0..1, Some(7))], &[], 100.0, 1.0, &spin);
+        fail_fx(&mut c, 3.0, &[(0..1, Some(7), 0.0)], &[], 100.0, 1.0, &spin);
         assert!(matches!(c[0], Cmd::Sprite { ang, .. } if (ang + 1.03).abs() < 1e-6));
     }
 

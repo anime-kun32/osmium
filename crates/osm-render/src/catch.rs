@@ -113,6 +113,9 @@ struct Fx {
     /// the catcher's tint fade (from, to, game time), the background's brightness fade likewise
     tint: (Rgb, Rgb, f64), bg: (f32, f32, f64), hyper: bool,
     combo: ComboFx,
+    /// failing: per object that came into the manager's range during the fail animation, the tick before its first one and the y its
+    /// fall stopped at; the last (fail ticks, song time) seen
+    joined: std::collections::HashMap<usize, (f32, f32)>, fail_last: Option<(f32, i32)>,
 }
 
 /// A catch play's playfield: its sprites, colours and the per-frame effects.
@@ -248,6 +251,27 @@ impl CatchScene {
 
     fn fade((a, b, t0): (f32, f32, f64), now: f64) -> f32 { a + (b - a) * ((now - t0) / 100.0).clamp(0.0, 1.0) as f32 }
 
+    /// The fail animation's ticks up to `n` (fractional, song time `t` now; the fail at song time `fail`): each whole tick takes the hit-object
+    /// manager's range at that tick's song time (stable recomputes it every update and the music runs on, slowing) — from the first object
+    /// starting at or after T − preempt through the first one starting after T + preempt — and every object new to it stops its fall where
+    /// it is (one that hasn't begun falling at its sprite's own spot, the plate's height) and counts its fail ticks from then.
+    fn fail_ticks(&self, fx: &mut Fx, fail: i32, t: i32, n: f32, pre: i32) {
+        let (n0, t0) = fx.fail_last.unwrap_or((0.0, fail));
+        if n <= n0 { return }
+        for k in (n0.floor() as i32 + 1)..=(n.floor() as i32) {
+            // (the song time between the frames this tick fell in)
+            let tk = t0 + ((t - t0) as f32 * ((k as f32 - n0) / (n - n0)).min(1.0)) as i32;
+            let from = self.objs.partition_point(|o| o.start < tk - pre);
+            let to = self.objs[from..].iter().position(|o| o.start > tk + pre).map_or(self.objs.len(), |p| from + p + 1);
+            for i in from..to {
+                let o = &self.objs[i];
+                let y = if tk < o.start - pre { osm_beatmap::catch::PLATE_Y } else { fall_y(o, tk, pre) };
+                fx.joined.entry(i).or_insert(((k - 1) as f32, y));
+            }
+        }
+        fx.fail_last = Some((n, t));
+    }
+
     /// The background image's brightness at game time `now` (dimmed while the catcher moves at a hyperdash's speed).
     pub fn bg_tint(&self, now: f64) -> f32 { Self::fade(self.fx.lock().unwrap().bg, now) }
 
@@ -339,7 +363,9 @@ impl crate::Scene {
     /// The catch playfield at song time `t`: falling objects, the catcher and what's on its plate, the explosions. `at` maps playfield units to
     /// screen px. Returns the command index where the additive layer (explosions) starts.
     /// `fall`: gets each object's command range (the fail animation drops and turns object sprites only; the catcher and effects just fade).
-    pub(crate) fn draw_catch(&self, cv: &mut Canvas, c: &CatchScene, t: i32, ratio: f32, at: &dyn Fn(f32, f32) -> (f32, f32), fall: &mut Vec<(std::ops::Range<usize>, Option<u32>)>) {
+    /// `fail`: 60 Hz ticks into the fail animation (0: not failing).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_catch(&self, cv: &mut Canvas, c: &CatchScene, t: i32, ratio: f32, at: &dyn Fn(f32, f32) -> (f32, f32), fall: &mut Vec<(std::ops::Range<usize>, Option<u32>, f32)>, fail: f32) {
         let Some(play) = self.judged.catch.clone() else { return };
         let now = self.clock.as_ref().map_or(t as f64, |c| c.1);
         let combo = self.judged.combo_at(t).0;
@@ -347,18 +373,16 @@ impl crate::Scene {
         // failed: stable's ruleset update stops (no afterimages, the plate stops following) and the fail strips the objects' fall
         let failed = self.judged.fail.filter(|&f| t > f);
         c.advance(&play, t, now, combo, kiai, failed.is_some());
-        let fx = c.fx.lock().unwrap();
+        let mut fx = c.fx.lock().unwrap();
         let unit = c.unit(ratio);
         let pre = play.preempt;
         let tf = t as f64;
-        // objects, later ones under earlier ones (each: glow, fruit, overlay)
-        let (mut first, mut last) = (c.objs.partition_point(|o| o.start + (pre as f32 * 0.2) as i32 + 2000 < t), c.objs.partition_point(|o| o.start - pre <= t));
-        // failing: the objects in the manager's range at the fail (start from the fail − preempt through the first starting after the fail +
-        // preempt) are drawn throughout (stable sets them always-drawn); one whose fall hadn't begun sits at its sprite's own spot, the plate
-        if let Some(f) = failed {
-            first = c.objs.partition_point(|o| o.start < f - pre);
-            last = (c.objs[first..].iter().position(|o| o.start > f + pre).map_or(c.objs.len(), |k| first + k + 1)).min(c.objs.len());
-        }
+        if let Some(f) = self.judged.fail.filter(|_| fail > 0.0) { c.fail_ticks(&mut fx, f, t, fail, pre) }
+        let fx = fx;
+        // objects, later ones under earlier ones (each: glow, fruit, overlay); objects taken by the fail animation are drawn wherever they are
+        let (first, last) = (c.objs.partition_point(|o| o.start + (pre as f32 * 0.2) as i32 + 2000 < t), c.objs.partition_point(|o| o.start - pre <= t));
+        let mut order: Vec<usize> = (first..last).chain(fx.joined.keys().copied().filter(|&i| i < first || i >= last)).collect();
+        order.sort_unstable();
         let on_plate = |i: usize| fx.plate.contains(&i);
         let loose: Vec<&Loose> = fx.loose.iter().collect();
         let draw_obj = |cv: &mut Canvas, i: usize, pos: (f32, f32), scale: f32, alpha: f32, rot: f32, glow_scale: Option<f32>| {
@@ -387,25 +411,26 @@ impl crate::Scene {
                 CatchKind::Fruit => c.rot[i],
             }
         };
-        for i in (first..last).rev() {
+        for i in order.into_iter().rev() {
             let o = &c.objs[i];
             if fx.caught[i] || on_plate(i) || loose.iter().any(|l| l.obj == i) { continue }
+            let joined = fx.joined.get(&i).copied();
             // shown until its last transform ends: the fall, a droplet's spin (2 s past its time), a miss's turn
             let end = [o.start + (pre as f32 * 0.2) as i32, if matches!(o.kind, CatchKind::Droplet | CatchKind::TinyDroplet) { o.start + 2000 } else { i32::MIN }, fx.missed[i].map_or(i32::MIN, |m| m + 500)].into_iter().max().unwrap();
-            if t > end && failed.is_none() { continue }
+            if t > end && joined.is_none() { continue }
             let mut rot = rotation(i, o);
             // a miss turns it 0 → 2 over 500 ms as it falls on; a sprite takes the first of its running rotations (its list order), so a
             // droplet's own spin (to 2 s past its time) wins while it runs, a banana's until its time
             let own_until = match o.kind { CatchKind::Droplet | CatchKind::TinyDroplet => o.start + 2000, CatchKind::Banana => o.start, CatchKind::Fruit => i32::MIN };
             if let Some(m) = fx.missed[i] { if t >= m && t > own_until { rot = tween(0.0, 2.0, tf, m as f64, (m + 500) as f64, 0) } }
-            let y = match failed { Some(f) if f < o.start - pre => osm_beatmap::catch::PLATE_Y, Some(f) => fall_y(o, f, pre), None => fall_y(o, t, pre) };
+            let y = joined.map_or_else(|| fall_y(o, t, pre), |j| j.1);
             let mut scale = base_scale(o);
             if o.kind == CatchKind::Banana { scale = tween(o.banana_scale, 0.6, tf, (o.start - pre) as f64, o.start as f64, 0) }
             // the hyperdash glow pulses 1.2 → 1.3 × the fruit's scale every 500 ms
             let gs = base_scale(o) * (1.2 + 0.1 * loop_at(tf, (o.start - pre) as f64, 500.0));
             let from = cv.cmds.len();
             draw_obj(cv, i, (o.x, y), scale, hd_alpha(o), rot, Some(gs));
-            fall.push((from..cv.cmds.len(), Some(i as u32)));
+            if let Some((k, _)) = joined { fall.push((from..cv.cmds.len(), Some(i as u32), k)) }
         }
         // thrown / bounced fruit (physics), then the fruit on the plate (following the catcher)
         for l in &loose {
@@ -413,14 +438,14 @@ impl crate::Scene {
             let a = hd_alpha(o) * tween(1.0, 0.0, tf, l.fade.0 as f64, l.fade.1 as f64, 0);
             let from = cv.cmds.len();
             draw_obj(cv, l.obj, l.pos, l.scale, a, rotation(l.obj, o), Some(0.5 * base_scale(o)));
-            fall.push((from..cv.cmds.len(), Some(l.obj as u32)));
+            if let Some(&(k, _)) = fx.joined.get(&l.obj) { fall.push((from..cv.cmds.len(), Some(l.obj as u32), k)) }
         }
         for &p in &fx.plate {
             let o = &c.objs[p];
             let off = fx.offsets[p].unwrap_or((0.0, 0.0));
             let from = cv.cmds.len();
             draw_obj(cv, p, (play.catcher.x + off.0, osm_beatmap::catch::PLATE_Y + off.1), 0.5 * base_scale(o), hd_alpha(o), rotation(p, o), Some(0.5 * base_scale(o)));
-            fall.push((from..cv.cmds.len(), Some(p as u32)));
+            if let Some(&(k, _)) = fx.joined.get(&p) { fall.push((from..cv.cmds.len(), Some(p as u32), k)) }
         }
         // the catcher: origin at its texture's centre, 16 px down; scale 0.7
         let (_, frames) = c.catcher_set(play.catcher.failed, kiai);
@@ -498,4 +523,32 @@ impl crate::Scene {
         self.ev = self.event_cache();
     }
     pub fn catch(&self) -> Option<&CatchScene> { self.catch.as_ref() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fail_takes_objects_as_they_come_into_range() {
+        let res = osm_assets::builtin();
+        let b: Vec<&osm_assets::Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: false };
+        let bm = osm_beatmap::parse("osu file format v14\n[General]\nMode: 2\n[Difficulty]\nApproachRate:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n100,192,1000,5,0\n200,192,2000,1,0\n300,192,3000,1,0\n400,192,4000,1,0\n");
+        let objs = osm_beatmap::catch::objects(&bm, 0, 100.0, 4).unwrap();
+        let c = CatchScene::new(&objs, CatchSprites::load(&skin, &Default::default()), &[(255, 255, 255)], 0.0, 0, 100.0);
+        let mut fx = c.fx.lock().unwrap();
+        // the first tick (song 1016 of a fail at 1000, preempt 1200): objects 0..=2 (the one past 1000 + 1200, which hasn't begun falling)
+        c.fail_ticks(&mut fx, 1000, 1016, 1.0, 1200);
+        let mut got: Vec<_> = fx.joined.iter().map(|(&i, &(k, y))| (i, k, y)).collect();
+        got.sort_by_key(|g| g.0);
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert_eq!((got[2].1, got[2].2), (0.0, osm_beatmap::catch::PLATE_Y));
+        assert!((got[1].2 - fall_y(&objs[1], 1016, 1200)).abs() < 1e-3 && got[1].2 < 100.0);
+        // the music runs on: once song time passes 1800 (object 2 within the preempt, ~tick 48 of the ticks to song 2600) the last object
+        // comes into range at the plate, its ticks counted from then
+        c.fail_ticks(&mut fx, 1000, 2600, 96.0, 1200);
+        let &(k, y) = fx.joined.get(&3).unwrap();
+        assert!((45.0..=50.0).contains(&k) && y == osm_beatmap::catch::PLATE_Y, "{k} {y}");
+    }
 }
