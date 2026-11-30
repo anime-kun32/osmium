@@ -5238,15 +5238,18 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         }
         if paused_at.is_some() {
             ctx.player_bloom.set(false);
+            if let Some(s) = skip.as_mut() { s.pause_dim(t, pause.bg_alpha(now), now) }
             if let Some(mut cv) = rx.try_iter().reduce(|mut a, mut b| { b.upload.append(&mut a.upload); b }) {
                 // the playfield's cursor stays where it was; the live one goes over the pause screen
                 if let Some(c) = cv.cursor.take() { cv.cmds.truncate(c) }
-                if let Some(s) = skip.as_ref().filter(|_| !cinema) { s.draw(&mut cv, now) } // Cinema: its layer is at alpha 0
             if let Some(e) = &epilepsy { e.draw(&mut cv, now, true) }
                 sparkles.draw(&mut cv, &play_sprites, now, 1.0 - pause.bg_alpha(now));
                 let from = cv.cmds.len();
                 pause.draw(&mut cv, now);
-                if let Some(v) = visual.as_mut() { osm_render::draw::fade_from(&mut cv, from, v.pause_alpha(now)); v.draw(&mut cv, now) }
+                if let Some(v) = visual.as_ref() { osm_render::draw::fade_from(&mut cv, from, v.pause_alpha(now)) }
+                // the skip button is in stable's top layer: over the pause screen, under Visual Settings (Cinema: its layer is at alpha 0)
+                if let Some(s) = skip.as_ref().filter(|_| !cinema) { s.draw(&mut cv, now) }
+                if let Some(v) = visual.as_mut() { v.draw(&mut cv, now) }
                 if cinema { cv.cursor = Some(cv.cmds.len()) } else { osm_render::skinned::draw_cursor_inputs(&mut cv, &play_sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y)) }
                 ctx.present(win, cv);
             }

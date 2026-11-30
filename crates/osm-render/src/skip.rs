@@ -72,6 +72,13 @@ impl Skip {
         Some((w as f32 - sw, h as f32 - sh, sw, sh))
     }
 
+    /// Paused or resuming at song time `t` before the skip point: stable sets the button's alpha to (1 − the pause screen's black layer
+    /// alpha) × 0.6 every update, so it dims as the pause screen comes up and is left at 0.6 after a resume; its frames keep animating.
+    /// (Not for the outro skip, `target` = MAX: that is past stable's skip point.)
+    pub fn pause_dim(&mut self, t: i32, black: f32, now: f64) {
+        if t < self.target && self.target != i32::MAX { let a = (1.0 - black) * 0.6; self.fade = (a, a, now, 1.0) }
+    }
+
     /// The mouse is on the button.
     pub fn hovered(&self) -> bool { self.active && self.hovered }
 
@@ -111,6 +118,20 @@ mod tests {
 
     fn map(lead_in: &str, first: i32, bl: f64) -> Beatmap {
         osm_beatmap::parse(&format!("osu file format v14\n[General]\nAudioLeadIn: {lead_in}\nCountdown: 0\n[TimingPoints]\n0,{bl},4,1,0,100,1,0\n[HitObjects]\n256,192,{first},1,0\n"))
+    }
+
+    #[test]
+    fn pause_dims_before_the_skip_point() {
+        let mut s = Skip::new(5000, 0.0);
+        s.pause_dim(1000, 0.8, 500.0);
+        assert!((at(s.fade, 900.0) - 0.2 * 0.6).abs() < 1e-6);
+        s.pause_dim(1000, 0.0, 1000.0); // resumed: left at 0.6
+        assert!((at(s.fade, 2000.0) - 0.6).abs() < 1e-6);
+        s.pause_dim(6000, 0.8, 3000.0); // past the skip point: untouched
+        assert!((at(s.fade, 3000.0) - 0.6).abs() < 1e-6);
+        s.reopen(4000.0);
+        s.pause_dim(7000, 0.8, 4400.0); // outro skip: untouched
+        assert_eq!(at(s.fade, 4400.0), 1.0);
     }
 
     #[test]
