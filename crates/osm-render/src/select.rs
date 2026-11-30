@@ -3333,7 +3333,9 @@ fn script_font(s: &str) -> Option<&'static fontdue::Font> {
 fn glyph_font(font: &fontdue::Font, ch: char) -> &fontdue::Font {
     if font.lookup_glyph_index(ch) != 0 || ch.is_control() { return font }
     static MISSING: std::sync::Mutex<Option<HashMap<char, Option<&'static fontdue::Font>>>> = std::sync::Mutex::new(None);
-    let f = *MISSING.lock().unwrap().get_or_insert_with(HashMap::new).entry(ch).or_insert_with(|| system_font("sans-serif", ch));
+    // (not locked during the lookup: a background warm-up finding other characters' fonts mustn't hold up a cached one)
+    let cached = MISSING.lock().unwrap().get_or_insert_with(HashMap::new).get(&ch).copied();
+    let f = cached.unwrap_or_else(|| { let f = system_font("sans-serif", ch); MISSING.lock().unwrap().get_or_insert_with(HashMap::new).insert(ch, f); f });
     f.unwrap_or(font)
 }
 
@@ -3350,45 +3352,53 @@ fn has_table(b: &[u8], index: u32, tag: &[u8; 4]) -> bool {
 /// query picks, bar rare ties (fontdue has no CFF2, so e.g. the Noto CJK variable fonts are skipped). One fontconfig call per family lists
 /// every font with its coverage, so a new character costs no process spawn (~15 ms each); font files load once, when first picked.
 fn system_font(family: &str, ch: char) -> Option<&'static fontdue::Font> {
+    type List = Arc<Vec<(String, Vec<(u32, u32)>)>>;
     struct Cache {
         /// per family: fontconfig's order of (file, index, covered ranges)
-        lists: HashMap<String, Vec<(String, Vec<(u32, u32)>)>>,
+        lists: HashMap<String, List>,
         files: HashMap<String, Option<&'static fontdue::Font>>,
         found: HashMap<(String, char), Option<&'static fontdue::Font>>,
     }
+    // locked only to read and fill the maps, never during fontconfig or a font file read: a background warm-up loading one font
+    // mustn't hold up a draw that needs another (two threads after the same thing may both do the work; the first result is kept)
     static CACHE: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
-    let mut c = CACHE.lock().unwrap();
-    let c = c.get_or_insert_with(|| Cache { lists: HashMap::new(), files: HashMap::new(), found: HashMap::new() });
+    fn with<T>(f: impl FnOnce(&mut Cache) -> T) -> T {
+        f(CACHE.lock().unwrap().get_or_insert_with(|| Cache { lists: HashMap::new(), files: HashMap::new(), found: HashMap::new() }))
+    }
     let key = (family.to_string(), ch);
-    if let Some(&f) = c.found.get(&key) { return f }
-    let list = c.lists.entry(family.to_string()).or_insert_with(|| {
+    let (found, list) = with(|c| (c.found.get(&key).copied(), c.lists.get(family).cloned()));
+    if let Some(f) = found { return f }
+    let list = list.unwrap_or_else(|| {
         let out = std::process::Command::new("fc-match").args(["-a", "-f", "%{file}|%{index}|%{charset}\n", family]).output().ok().filter(|o| o.status.success());
         let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-        text.lines().filter_map(|l| {
+        let list: List = Arc::new(text.lines().filter_map(|l| {
             let (file, set) = l.rsplit_once('|')?;
             let hex = |s: &str| u32::from_str_radix(s, 16).ok();
             let ranges = set.split_whitespace().filter_map(|r| match r.split_once('-') { Some((a, b)) => Some((hex(a)?, hex(b)?)), None => hex(r).map(|v| (v, v)) }).collect();
             Some((file.to_string(), ranges))
-        }).collect()
+        }).collect());
+        with(|c| c.lists.entry(family.to_string()).or_insert(list).clone())
     });
-    let files = &mut c.files;
+    let load = |file: &str| file.split_once('|').and_then(|(path, i)| {
+        // fontconfig puts the named instance of a variable font in the high 16 bits
+        let index = i.parse::<u32>().ok()? & 0xffff;
+        // CFF2 (variable CFF) outlines come out of fontdue with contours left open: glyphs drawn as solid blocks. The table
+        // directory is in the first few KB: check it there, not after reading a 30-60 MB CJK variable font
+        let mut head = vec![];
+        std::io::Read::read_to_end(&mut std::io::Read::take(std::fs::File::open(path).ok()?, 64 << 10), &mut head).ok()?;
+        if has_table(&head, index, b"CFF2") { return None }
+        let bytes = std::fs::read(path).ok()?;
+        if has_table(&bytes, index, b"CFF2") { return None }
+        fontdue::Font::from_bytes(bytes, fontdue::FontSettings { collection_index: index, ..Default::default() }).ok()
+    });
     let f = list.iter().filter(|(_, r)| r.iter().any(|&(a, b)| (a..=b).contains(&(ch as u32)))).find_map(|(file, _)| {
-        let f = *files.entry(file.clone()).or_insert_with(|| file.split_once('|').and_then(|(path, i)| {
-            // fontconfig puts the named instance of a variable font in the high 16 bits
-            let index = i.parse::<u32>().ok()? & 0xffff;
-            // CFF2 (variable CFF) outlines come out of fontdue with contours left open: glyphs drawn as solid blocks. The table
-            // directory is in the first few KB: check it there, not after reading a 30-60 MB CJK variable font
-            let mut head = vec![];
-            std::io::Read::read_to_end(&mut std::io::Read::take(std::fs::File::open(path).ok()?, 64 << 10), &mut head).ok()?;
-            if has_table(&head, index, b"CFF2") { return None }
-            let bytes = std::fs::read(path).ok()?;
-            if has_table(&bytes, index, b"CFF2") { return None }
-            fontdue::Font::from_bytes(bytes, fontdue::FontSettings { collection_index: index, ..Default::default() }).ok()
-        }).map(|f| &*Box::leak(Box::new(f))));
+        let f = match with(|c| c.files.get(file).copied()) {
+            Some(f) => f,
+            None => { let loaded = load(file); with(|c| *c.files.entry(file.clone()).or_insert_with(|| loaded.map(|f| &*Box::leak(Box::new(f))))) }
+        };
         f.filter(|f| f.lookup_glyph_index(ch) != 0 && f.metrics(ch, 32.0).width > 0)
     });
-    c.found.insert(key, f);
-    f
+    with(|c| *c.found.entry(key).or_insert(f))
 }
 
 /// Finds and loads the fallback fonts `texts` need (fontconfig queries + font files, ~0.5 s for the language list's scripts) on a
