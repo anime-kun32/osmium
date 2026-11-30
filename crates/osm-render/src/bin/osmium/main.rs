@@ -1072,11 +1072,15 @@ impl Ctx<'_> {
                             Some(E::OldVersion) => { let t = o.l("Score_ErrorVersion"); self.notes.borrow_mut().show_default(&t, now, h) }
                         }
                     }
-                    // stable's end of submission: the panel says so (unless its text changed since), a failed play refreshes the stats
+                    // stable's end of submission: the panel says so (unless its text changed since), a play that didn't pass (failed or quit)
+                    // refreshes the stats (`User.Refresh` → `PullStats`: the panel flashes crimson for 3 s)
                     if complete {
                         let (busy, done) = (o.l("Score_SubmittingScore"), "Submission complete!".to_string());
                         bancho::update_me(|m| if let Some(m) = m.as_mut().filter(|m| m.info.as_ref() == Some(&busy)) { m.info = Some(done) });
-                        if !passed { ui.net.send(online::Cmd::RequestStats) }
+                        if !passed {
+                            bancho::update_me(|m| if let Some(m) = m { m.flash = Some(Instant::now()) });
+                            ui.net.send(online::Cmd::RequestStats)
+                        }
                     }
                 }
                 online::Event::SubmitRetry(minutes) => { let t = o.l("Score_SubmissionFailed").replace("{0}", &minutes.to_string()); self.notes.borrow_mut().show_default(&t, now, h) }
