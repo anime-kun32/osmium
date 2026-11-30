@@ -2006,7 +2006,8 @@ fn game_main() {
     let nums: Vec<usize> = a.iter().filter_map(|s| s.parse().ok()).collect();
     // packed skins in Skins/, before the cfg's skin is looked up (beatmaps: stable's import flag starts set, so the first song select imports)
     let mut import_failures = Vec::new();
-    osm_assets::import::skins(&inst.join("Skins"), &mut import_failures);
+    // (osmium's own: stable only imports a .osk that is opened / dropped)
+    if osm_render::extras::enabled() { osm_assets::import::skins(&inst.join("Skins"), &mut import_failures); }
     // the built-in resources live as long as the program (threads, e.g. the gameplay sprite loader, look things up in them)
     let res: &'static [Resources] = Box::leak(osm_assets::builtin().into_boxed_slice());
     let builtin: &'static [&'static Resources] = Box::leak(res.iter().collect::<Vec<_>>().into_boxed_slice());
@@ -2937,7 +2938,7 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
     let mut import_titles: std::collections::HashMap<(osm_render::direct::Source, String), String> = Default::default();
     {
         use osm_render::direct::Source;
-        d.set_import_sources([(Source::Stable, stable.is_some()), (Source::Lazer, lazer.is_some())].into_iter().filter(|s| s.1).map(|s| s.0).collect());
+        d.set_import_sources([(Source::Stable, stable.is_some()), (Source::Lazer, lazer.is_some())].into_iter().filter(|s| s.1 && osm_render::extras::enabled()).map(|s| s.0).collect());
     }
     ctx.import_events.borrow_mut().clear();
     ctx.import_progress.borrow_mut().clear();
@@ -4088,8 +4089,11 @@ impl Fail {
     /// The music's frequency now, relative to the file's (the last tick's).
     fn freq_ratio(&self) -> f64 { if self.ticks == 0 { 1.0 } else { (self.freq + 300.0) / self.initial } }
     fn song_at(&self, now: f64) -> f64 { self.song + (now - self.last).max(0.0) * self.rate }
-    /// Animation ticks at `now`, fractional (drawn smoothly), stopping where the ticks stopped.
-    fn anim(&self, now: f64) -> f32 { ((now - self.t0) / Self::TICK).clamp(0.0, self.ticks as f64) as f32 }
+    /// Animation ticks at `now`, fractional (drawn smoothly; stable's whole ticks with `extras` off), stopping where the ticks stopped.
+    fn anim(&self, now: f64) -> f32 {
+        let k = ((now - self.t0) / Self::TICK).clamp(0.0, self.ticks as f64);
+        (if osm_render::extras::enabled() { k } else { k.floor() }) as f32
+    }
     /// Runs the ticks due by `now`; true once the menu should open.
     fn advance(&mut self, now: f64, engine: &osm_audio::Engine) -> bool {
         while now >= self.last + Self::TICK || self.ticks == 0 {
@@ -4685,7 +4689,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let status = ctx.status_warning(map_path, now0, h as f32, !instant);
     let mut status_listen = matches!(status, 0 | 2);
     // osmium extra (not in stable): the osu!mania and osu!catch ports are new, so their plays open with a warning like the Loved one (after it, when shown)
-    let mut alpha_notice = ((mania || catch) && !instant).then_some(if !instant && matches!(status, 6 | 7) { now0 + 5150.0 } else { now0 });
+    let mut alpha_notice = ((mania || catch) && !instant && osm_render::extras::enabled()).then_some(if !instant && matches!(status, 6 | 7) { now0 + 5150.0 } else { now0 });
     // then the DisableMouseButtons reminder and the volume warning, still before the audio loads
     ctx.play_warnings(win);
     let mut epilepsy = (bm.general.get("EpilepsyWarning").is_some_and(|v| v.starts_with('1')) && !instant)

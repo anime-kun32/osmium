@@ -10,6 +10,13 @@
 //! - F2 in song select picking a map at once: it rolls, like the Random button (`select.rs`)
 //! - osu!(lazer) skin layouts (`MainHUDComponents.json`) placing the HUD items, and their "Use lazer skin layouts" option: stable's placement (`hud_layout`)
 //! - closing the window during the welcome sequence quitting at once: the Exit waits for the intro (`run_menu`)
+//! - importing every `.osk` in Skins/ at start-up: only opened / dropped skins import (game binary, `osm_assets::import::skins`)
+//! - osu!direct's import overlay (sets from an osu!(stable) install / osu!(lazer)): no import icon (`run_direct`)
+//! - long names scrolling in the downloads panel's beatmap dialog: they run off the edge (`downloads::Panel::marquee`)
+//! - the osu!mania / osu!catch alpha warning before a play (`game`)
+//! - the downloads panel coming back when osu!direct is reopened within 0.8 s: stays blank for that visit (`downloads::Panel::show`)
+//! - the fail animation drawn between its 60 Hz ticks: whole ticks (`Fail::anim`)
+//! - spinners turning smoothly between their 60 Hz updates: the angle steps (`skinned`, spinner drawing)
 //!
 //! Not covered (they replace things the port can't do as stable does, or are platform glue): the "Not implemented" notice, the
 //! beatmap mirror, the colour picker notice, and the browser / Wii U builds.

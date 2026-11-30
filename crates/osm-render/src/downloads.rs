@@ -237,7 +237,7 @@ impl Panel {
         self.last_show = now + if extended { 2000.0 } else { 0.0 };
         // osmium fix (user request): stable leaves a panel blanked inside the 800 ms hold blank while it stays "visible", so osu!direct
         // reopened within 0.8 s of leaving showed no panel for that visit; here showing it again brings it back
-        self.blank = false;
+        if crate::extras::enabled() { self.blank = false }
         if !self.visible { self.sounds.push("!select-expand"); let x = self.x_at(now); self.x = (x, x + (120.0 - self.x.1), now, 400.0); self.visible = true }
     }
 
@@ -397,7 +397,7 @@ impl Panel {
         let (h, r) = (cv.h as f32, cv.h as f32 / 480.0);
         let Some(img) = self.text_img(s, size, bold as u8, h) else { return };
         let (iw, ih) = (img.w as f32, img.h as f32);
-        if iw / r <= w || alpha <= 0.0 { return self.text(cv, s, size, bold, (x, y), rgb, alpha) }
+        if iw / r <= w || alpha <= 0.0 || !crate::extras::enabled() { return self.text(cv, s, size, bold, (x, y), rgb, alpha) }
         let period = iw / r + MARQUEE_GAP;
         let off = marquee_offset(period, now - t0);
         // the view in screen px (within the clip in force), its fading edges
