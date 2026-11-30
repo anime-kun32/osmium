@@ -79,7 +79,10 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>,
     /// window px per game px while a video mode is emulated (see `Window::mode`)
     mode_scale: Option<(f32, f32)>,
     /// a fixed-size window's client size, put back whenever the compositor resizes it (some window managers, e.g. tiling ones, resize a window past its max size)
-    fixed: Option<(u32, u32)> }
+    fixed: Option<(u32, u32)>,
+    /// a windowed size asked for while leaving fullscreen: the compositor's leave-fullscreen resize brings back the size from before
+    /// fullscreen (Wayland), so it is asked for again once that resize arrives
+    windowed_size: Option<(u32, u32)> }
 
 
 /// Raw handler maths. Absolute devices: `u` = position on the device (0..1) mapped onto the window, or `p` =
@@ -399,6 +402,9 @@ impl ApplicationHandler for State {
             }
             WindowEvent::ModifiersChanged(m) => { let m = m.state(); self.sync_modifiers(m.control_key(), m.shift_key(), m.alt_key()) }
             WindowEvent::CursorLeft { .. } => self.inside = false,
+            WindowEvent::Resized(_) if self.windowed_size.is_some() && self.gl.as_ref().is_some_and(|g| g.window.fullscreen().is_none()) => if let (Some(gl), Some(s)) = (&self.gl, self.windowed_size.take()) {
+                let _ = gl.window.request_inner_size(winit::dpi::PhysicalSize::new(s.0, s.1));
+            },
             WindowEvent::Resized(s) if self.fixed.is_some_and(|f| f != (s.width, s.height)) => if let (Some(gl), Some(f)) = (&self.gl, self.fixed) {
                 let _ = gl.window.request_inner_size(winit::dpi::PhysicalSize::new(f.0, f.1));
             },
@@ -827,7 +833,8 @@ impl Window {
                 w.set_fullscreen(Some(mode.map_or(Fullscreen::Borderless(None), Fullscreen::Exclusive)));
             }
             Display::Windowed(cw, ch) => {
-                w.set_fullscreen(None);
+                // Wayland: unsetting fullscreen on a window that isn't makes the compositor re-send its old size, undoing the resize below
+                if w.fullscreen().is_some() { w.set_fullscreen(None); self.sh.lock().unwrap().windowed_size = Some((cw, ch)) }
                 let _ = w.request_inner_size(winit::dpi::PhysicalSize::new(cw, ch));
                 if let Some(m) = w.current_monitor() {
                     let (p, s) = (m.position(), m.size());
