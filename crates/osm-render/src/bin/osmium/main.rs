@@ -523,6 +523,11 @@ impl Ctx<'_> {
         // the Exit sequence turns input handling off: nothing is hovered or clicked (the window drops the buttons and keys; the
         // cursor still moves, for the menu's parallax)
         let exiting = !self.exit_at.get().is_nan();
+        // notifications: queued while actually playing (`playing`) with PopupDuringGameplay off (the shown ones fade out then), or
+        // while input handling is off (the welcome sequence, exiting); set before this frame's online events can show one
+        let quiet = mode == volume::Mode::Play && self.playing.get() && !self.opts.borrow().cfg.bool("PopupDuringGameplay", true);
+        let blocked = quiet || self.no_input.get() || exiting;
+        self.notes.borrow_mut().set_blocked(blocked);
         let mouse = if exiting { (-1e4, -1e4) } else { win.get_mouse_pos() };
         {
             let (mx, my) = win.get_mouse_pos();
@@ -678,11 +683,6 @@ impl Ctx<'_> {
         self.tip.borrow_mut().set(chat_tip.or_else(|| o.tooltip()).or_else(|| ms.tooltip(o.strings())).or_else(|| cd.tooltip().map(str::to_string)).or_else(|| self.play_tip.borrow_mut().take()).as_deref(), now);
         drop((ms, cd));
         if profile { drop(o); self.user_panel(mode == volume::Mode::Menu); o = self.opts.borrow_mut() }
-        // notifications: queued while actually playing (`playing`) with PopupDuringGameplay off (the shown ones fade out then), or
-        // while input handling is off (the welcome sequence, exiting)
-        let playing = mode == volume::Mode::Play;
-        let quiet = playing && self.playing.get() && !o.cfg.bool("PopupDuringGameplay", true);
-        let blocked = quiet || self.no_input.get() || !self.exit_at.get().is_nan();
         let (act, on_note) = self.notes.borrow_mut().update(now, mouse, !dialog && buttons & 3 != 0, win.get_size(), blocked, quiet, self.playing.get());
         // Music / master back to their defaults if 0
         if let Some(u) = act.as_deref().and_then(|a| a.strip_prefix("url:")) { open_url(u) }
@@ -698,7 +698,7 @@ impl Ctx<'_> {
             o = o2;
         }
         if act.as_deref() == Some("restore-volume") { for (i, d) in [(osm_audio::MUSIC, 80), (osm_audio::MASTER, 100)] { if osm_audio::VOLUME[i].load(Relaxed) == 0 { osm_audio::VOLUME[i].store(d, Relaxed) } } }
-        let took = took || (on_note && !playing);
+        let took = took || (on_note && mode != volume::Mode::Play);
         // the osu!direct panel (over the screen, under the dialogs): a clicked row asks to cancel its download
         let mut items = self.downloads.borrow().items();
         items.extend(self.import_rows.borrow().iter().cloned());
@@ -2072,6 +2072,9 @@ fn game_main() {
     let first = ctx.want_setup(&win, 0.0);
     ctx.apply_setup(&mut win, first);
     ctx.bank.preload(UI_SOUNDS);
+    // the welcome sequence will play (the menu first, no start-up file): input is off from the start, so what is shown before the menu's
+    // first frame (start-up notices, an early sign-in reply) waits for the cover to lift too
+    if map.is_none() && open.is_none() { ctx.no_input.set(true); ctx.notes.borrow_mut().set_blocked(true) }
     ctx.import_notices(&win, import_failures);
     // a saved sign-in connects at once (stable's bancho thread starts with the game)
     ctx.sign_in(None, win.get_size().1 as f32);

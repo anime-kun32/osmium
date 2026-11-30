@@ -109,6 +109,9 @@ impl Notifications {
         [right - tw * r, top, right, top + b.h * r]
     }
 
+    /// Whether new messages queue (see `update`), set before anything this frame can show one.
+    pub fn set_blocked(&mut self, blocked: bool) { self.blocked = blocked }
+
     /// Hover / click (left button) and the queue. `blocked`: new messages queue (stable's `!canDisplay`: in gameplay with popups
     /// off, or while input handling is off, e.g. the welcome sequence); `hide`: the shown ones fade out too (only the gameplay case);
     /// `playing`: clicks dismiss but run no action. Returns the clicked box's action and whether a click landed on a box.
@@ -245,5 +248,10 @@ mod play_warnings {
         // input back on: it comes out
         n.update(3000.0, (0.0, 0.0), false, (1920, 1080), false, false, false);
         assert_eq!(n.boxes.len(), 1);
+        // a message before the first update of the welcome sequence (a sign-in reply polled first that frame): held back too
+        let mut n = super::Notifications::new(&skin, &b);
+        n.set_blocked(true);
+        n.show("Welcome to Akatsuki!", super::BEIGE, 8000.0, None, 0.0, 1080.0);
+        assert!(n.boxes.is_empty() && n.queue.len() == 1);
     }
 }
