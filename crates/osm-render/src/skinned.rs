@@ -1371,6 +1371,8 @@ impl Scene {
         let keys_to = cv.cmds.len();
         self.draw_mod_icons(&mut cv, sp, ratio, layer_a);
         self.draw_score(&mut cv, sp, t, ratio, layer_a, acc_y);
+        // (where lazer's ruleset HUD section starts, see the knob below)
+        let layout_from = cv.cmds.len();
         self.draw_layout_items(&mut cv, sp, t, layer_a);
         let vw = w as f32 / ratio;
         let hb = self.hud_break(t);
@@ -1416,6 +1418,8 @@ impl Scene {
         let keys_at = cv.cmds.len();
         if self.key_overlay_on_top { cv.cmds.extend(keys) } else { cv.cmds.splice(hud_from..hud_from, keys); }
         let knob = knob.map(|(a, b)| if self.key_overlay_on_top { (a, b) } else { (a + keys_len, b + keys_len) });
+        // (the keys left from before it; on top they come back after it)
+        let layout_from = if self.key_overlay_on_top { layout_from - keys_len } else { layout_from };
         if fail > 0.0 {
             let fade = [0..stars, smoke_from..smoke_end, fade_from..playfield_end];
             fail_fx(&mut cv.cmds, fail, &fall, &fade, oy, ratio, &|k| self.draws.get(Fx::FailSpin, k, |r| vec![r.next_single(-0.02, 0.02)])[0]);
@@ -1456,8 +1460,14 @@ impl Scene {
             }
         }
         self.draw_sections(&mut cv, sp, t, w, h, ratio);
-        // the health bar's knob over everything drawn so far, under a replay's key overlay (stable draws that after the HUD layers)
-        if let Some((a, b)) = knob {
+        // the health bar's knob over everything drawn so far, under a replay's key overlay (stable draws that after the HUD layers).
+        // With a lazer layout (its health bar left in place: the layout has no global section) lazer draws its default global legacy HUD
+        // (score, accuracy, progress, the health bar last) and then the layout's ruleset section over it: the knob goes under those items.
+        if let (Some((a, b)), true) = (knob, sp.layout.is_some()) {
+            let k: Vec<Cmd> = cv.cmds.drain(a..b).collect();
+            let at = layout_from - k.len();
+            cv.cmds.splice(at..at, k);
+        } else if let Some((a, b)) = knob {
             let k: Vec<Cmd> = cv.cmds.drain(a..b).collect();
             let keys: Vec<Cmd> = if self.key_overlay_on_top { cv.cmds.drain(keys_at - k.len()..keys_at - k.len() + keys_len).collect() } else { vec![] };
             cv.cmds.extend(k);
@@ -2633,6 +2643,27 @@ mod cinema_tests {
         // the score / accuracy digits (score font), the combo (combo font) and the bar's colour all come before it
         let digits = sp.font.iter().chain(&sp.combo_font).filter_map(|(_, g)| pos(&g.img)).max().expect("score digits are drawn");
         assert!(knob > digits && knob > pos(&cols[0].img).unwrap(), "knob at {knob}, last digit at {digits}");
+    }
+
+    #[test]
+    fn with_a_lazer_layout_the_knob_is_under_its_ruleset_section() {
+        let res = osm_assets::builtin();
+        let b: Vec<&osm_assets::Resources> = res.iter().collect();
+        let mut sp = super::Sprites::load(&osm_assets::SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true }).unwrap();
+        let bm = osm_beatmap::parse("[Difficulty]\nApproachRate:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,1000,1,0\n");
+        let mut scene = Scene::new(&bm, 0x40);
+        scene.layers = (1.0, 1.0, 1.0);
+        let knob_img = sp.bar.as_ref().unwrap().2[0].as_ref().unwrap().img.clone();
+        // no global section (the health bar stays stable's), and an osu! section without / with a text item
+        let mut draw = |osu: &str| {
+            sp.layout = crate::hud_layout::Layout::parse(&format!(r#"{{ "Version": 1, "DrawableInfo": {{ "osu": [{osu}] }} }}"#));
+            let cmds = scene.draw_skinned(500, 640, 480, &sp).cmds;
+            (cmds.iter().rposition(|c| matches!(c, Cmd::Sprite { img, .. } if std::sync::Arc::ptr_eq(img, &knob_img))).expect("the knob is drawn"), cmds.len())
+        };
+        let (k0, n0) = draw("");
+        let (k1, n1) = draw(r#"{ "Type": "osu.Game.Skinning.Components.TextElement, osu.Game" }"#);
+        assert!(n1 > n0, "the text item is drawn");
+        assert_eq!(k1, k0, "the text item goes after (over) the knob");
     }
 
     #[test]
