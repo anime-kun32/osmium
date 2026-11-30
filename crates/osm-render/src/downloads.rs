@@ -235,6 +235,9 @@ impl Panel {
 
     fn show(&mut self, now: f64, extended: bool) {
         self.last_show = now + if extended { 2000.0 } else { 0.0 };
+        // osmium fix (user request): stable leaves a panel blanked inside the 800 ms hold blank while it stays "visible", so osu!direct
+        // reopened within 0.8 s of leaving showed no panel for that visit; here showing it again brings it back
+        self.blank = false;
         if !self.visible { self.sounds.push("!select-expand"); let x = self.x_at(now); self.x = (x, x + (120.0 - self.x.1), now, 400.0); self.visible = true }
     }
 
@@ -652,6 +655,12 @@ mod tests {
         assert!(p.visible && p.blank);
         p.update(1900.0, &frame(&[], (0.0, 0.0)));
         assert!(!p.visible && !p.blank && p.x_at(1900.0) == 2.0);
+        // back in osu!direct inside the hold: the panel shows again (stable kept it blank for the whole visit)
+        p.update(3000.0, &i);
+        p.update(3016.0, &frame(&[], (0.0, 0.0)));
+        assert!(p.visible && p.blank);
+        p.update(3300.0, &i);
+        assert!(p.visible && !p.blank);
     }
 
     #[test]
