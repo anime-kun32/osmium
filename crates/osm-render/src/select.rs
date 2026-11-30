@@ -646,6 +646,22 @@ impl Panel {
 fn tint_at((t0, from, to): (f64, f32, f32), now: f64) -> f32 { from + (to - from) * ((now - t0) / 300.0).clamp(0.0, 1.0) as f32 }
 
 const PINK: [f32; 3] = [235.0, 73.0, 153.0];
+/// A leaderboard row's hover effects (stable's sprite hover: each tweens from where it is, over its whole time): the background
+/// 0.3 ↔ 0.6 (200 ms), the rank number 0 ↔ 1 (`FadeIn` / `FadeOut` 100) and the avatar's tint white ↔ DarkGray (`FadeColour` 100).
+#[derive(Clone, Copy, Debug)]
+struct RowHover { on: bool, at: f64, from: [f32; 3] }
+
+impl RowHover {
+    const IDLE: Self = Self { on: false, at: f64::MIN, from: [0.3, 0.0, 1.0] };
+    /// (background alpha, rank alpha, avatar tint) at `now`
+    fn at(&self, now: f64) -> [f32; 3] {
+        let to = if self.on { [0.6, 1.0, 169.0 / 255.0] } else { [0.3, 0.0, 1.0] };
+        let k = [200.0, 100.0, 100.0].map(|ms| ((now - self.at) / ms).clamp(0.0, 1.0) as f32);
+        [0, 1, 2].map(|i| self.from[i] + (to[i] - self.from[i]) * k[i])
+    }
+    fn set(&mut self, on: bool, now: f64) { if on != self.on { self.from = self.at(now); (self.on, self.at) = (on, now) } }
+}
+
 /// The leaderboard's content x (virtual): the scroll container's −5 plus the 8 it keeps clear for its dragger on the left.
 const SCORE_X: f32 = 3.0;
 /// The leaderboard's status icons (built-in only): no records, unknown, not submitted, not ranked (pending), update available, lazer only
@@ -713,7 +729,7 @@ pub struct SongSelect {
     pub offline: bool, pub friends: std::collections::HashSet<i32>,
     pub lb: crate::leaderboard::Session, pub score_request: Option<(u64, String)>,
     score_info: Vec<(i32, i32)>, score_replays: Vec<bool>, online_rows: bool, personal: Option<(Option<crate::leaderboard::Entry>, f64)>,
-    personal_old: Option<(Option<crate::leaderboard::Entry>, f64, f64)>, pb_total: i32, pb_bg: f32, spinner: (bool, f64, f32), status_icon: Option<(usize, f64)>, status_old: Option<(usize, f64, f64, f32)>,
+    personal_old: Option<(Option<crate::leaderboard::Entry>, f64, f64)>, pb_total: i32, pb_bg: RowHover, spinner: (bool, f64, f32), status_icon: Option<(usize, f64)>, status_old: Option<(usize, f64, f64, f32)>,
     /// the avatars to download (`a.<server>/<id>`) for the caller, when each arrived (this screen's clock); when the rows were shown;
     /// the game clock minus this screen's (the session's requests are timed on it)
     pub avatar_requests: Vec<i32>, avatar_at: HashMap<i32, f64>, rows_at: f64, pub clock_offset: f64,
@@ -807,7 +823,7 @@ pub struct SongSelect {
     /// (wall ms) and period
     pub inst: PathBuf, scores: Vec<osm_db::Score>, score_scroll: crate::options::Scroll, score_hov: (Option<usize>, f64), score_press: Option<(usize, (f32, f32), bool)>, pulse: (f64, f64),
     /// each row's background alpha (0.3, hovered 0.6, eased 0.3 per 200 ms) and the last draw's time
-    score_bg: Vec<f32>, score_drawn: f64,
+    score_bg: Vec<RowHover>,
     /// the list's drag, its scrollbar thumb (shown, since, alpha then) and the thumb hovered; bordered texts (pText's border effect)
     score_pan: Option<crate::options::DragPan>, score_bar: (bool, f64, f32), score_bar_hov: bool, bordered: HashMap<(Face, String, u32), Arc<Image>>,
     /// Random's roll, while it runs; the maps selected before each roll (last 20); Shift held (set by
@@ -911,12 +927,12 @@ impl SongSelect {
         let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
             username: String::new(), stars_range: (0.0, 10.0), drop: None, drop_close: None, drop_hov: None, drop_press: None,
             rank: "Local".into(), connected: false, supporter: false, offline: crate::bancho::offline(), friends: Default::default(), lb: Default::default(), score_request: None, clock_offset: 0.0, avatar_at: HashMap::new(),
-            score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: 0.3, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatar_requests: vec![], rows_at: f64::NAN, icon_hover: (false, f64::MIN, 0.0), update_at: None, forum_vis: (false, f64::MIN, 0.0), forum_hov: false, forum_click: f64::MIN, notice: None, collection_menu: None, built: f64::NAN, slide: true, win_reset: true, win: (0, 0), jump: None, outside: false, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
+            score_info: vec![], score_replays: vec![], online_rows: false, personal: None, personal_old: None, pb_total: 0, pb_bg: RowHover::IDLE, spinner: (false, f64::MIN, 0.0), status_icon: None, status_old: None, avatar_requests: vec![], rows_at: f64::NAN, icon_hover: (false, f64::MIN, 0.0), update_at: None, forum_vis: (false, f64::MIN, 0.0), forum_hov: false, forum_click: f64::MIN, notice: None, collection_menu: None, built: f64::NAN, slide: true, win_reset: true, win: (0, 0), jump: None, outside: false, sel, thumbs: true, parallax: true, unicode: false, tex, bg: menu_bg.clone(), menu_bg, fonts, bg_load: None, bg_old: None, bg_at: f64::NAN, bg_dim: (0.6, f64::NAN), text: HashMap::new(), images: HashMap::new(), thumb_requests: vec![], thumbs_asked: Default::default(), panels: HashMap::new(),
             scroll: 0.0, vel: 0.0, decay: SCROLL_DECAY, follow: false, aim: None, drag: None, press: (0.0, 0.0), down: None, rpress: None, rscroll: false, hovered: None, hover_btn: [(false, f64::MIN, 0.01); 6], widescreen: true, cursor: None, cursor_pk: (0, 0), detached: None, pending_preview: false,
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, headers_read: Default::default(), search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, inst: PathBuf::new(), scores: vec![], score_scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
-            score_hov: (None, f64::MIN), score_press: None, pulse: (f64::NAN, 1050.0), score_bg: vec![], score_drawn: f64::NAN, score_pan: None, score_bar: (false, f64::MIN, 0.0), score_bar_hov: false, bordered: HashMap::new(), roll: None, history: vec![], shift: false, hover_ix: None,
+            score_hov: (None, f64::MIN), score_press: None, pulse: (f64::NAN, 1050.0), score_bg: vec![], score_pan: None, score_bar: (false, f64::MIN, 0.0), score_bar_hov: false, bordered: HashMap::new(), roll: None, history: vec![], shift: false, hover_ix: None,
             // the user panel sits right of the options button (x after the buttons + 96, y 429). The panel was built by the
             // title screen, and moving it puts `user-bg` (not the (−4, −4)-offset origin) at the new spot, so
             // everything sits 4 units right/down of a fresh panel: the box reaches the bottom edge
@@ -2661,9 +2677,9 @@ impl SongSelect {
                 let slot = db_grade_slot(self.play_mode);
                 if self.selected().is_some_and(|d| d.grade != g) { self.edit_selected(|d| { d.grades[slot] = g; d.grade = g }) }
             }
-            (self.personal, self.pb_bg) = (personal.map(|p| (p, now)), 0.3)
+            (self.personal, self.pb_bg) = (personal.map(|p| (p, now)), RowHover::IDLE)
         }
-        self.score_bg = vec![0.3; n];
+        self.score_bg = vec![RowHover::IDLE; n];
         self.score_scroll.max = (n as f32 * 33.0 - 267.0).max(0.0);
         if let Some(i) = self.scores.iter().position(|s| s.player == self.username).filter(|&i| i >= 8 && n > 8) { self.score_scroll.pos = self.score_scroll.max * (i - 7) as f32 / (n - 8) as f32 }
         // the rows' background pulse: from 150 ms before the next beat, over a whole number of 2-beat steps ≥ 1050 ms
@@ -2845,24 +2861,20 @@ impl SongSelect {
         if alpha <= 0.0 { return }
         let r = cv.h as f32 / 480.0;
         let from = cv.cmds.len();
-        let dt = if self.score_drawn.is_nan() { 0.0 } else { (now - self.score_drawn).clamp(0.0, 100.0) as f32 };
-        self.score_drawn = now;
         let sy = self.score_scroll.pos;
         for k in 0..self.scores.len() {
             let y = 92.0 + 4.0 + 33.0 * k as f32 - sy;
             if y > 359.0 || y + 33.0 < 92.0 { continue }
             let t0 = self.row_t0(k);
             if now < t0 { continue }
-            let hovered = self.score_hov.0 == Some(k);
-            let ha = &mut self.score_bg[k];
-            *ha = if hovered { (*ha + 0.3 * dt / 200.0).min(0.6) } else { (*ha - 0.3 * dt / 200.0).max(0.3) };
-            let bg = *ha;
+            self.score_bg[k].set(self.score_hov.0 == Some(k), now);
+            let hv = self.score_bg[k].at(now);
             let sc = self.scores[k].clone();
             let (user, rank) = self.score_info.get(k).copied().unwrap_or((0, k as i32 + 1));
             let lead = self.scores.get(k + 1).map_or(0, |n| sc.score - n.score);
             let me = crate::bancho::ME.read().ok().and_then(|m| m.as_ref().map(|m| m.id));
             let rgb = if self.friends.contains(&user) && self.rank != "Friends" { [255.0, 235.0, 115.0] } else if user > 0 && Some(user) == me { [115.0, 235.0, 255.0] } else { WHITE };
-            self.draw_row(cv, now, alpha, Some(&sc), SCORE_X, y, t0, rank, lead, hovered, bg, &sc.player.clone(), rgb, user);
+            self.draw_row(cv, now, alpha, Some(&sc), SCORE_X, y, t0, rank, lead, hv, &sc.player.clone(), rgb, user);
         }
         // the scrollbar thumb (depth 1.1, over the rows)
         let ba = self.score_bar_alpha(now) * alpha;
@@ -2874,16 +2886,16 @@ impl SongSelect {
         // the personal best: the old one fading out (500 ms), then the current one
         if let Some((p, start, t)) = self.personal_old.clone() {
             let a = 1.0 - ((now - t) / 500.0).clamp(0.0, 1.0) as f32;
-            if a > 0.0 { self.draw_personal(cv, now, alpha * a, p.as_ref(), start, dt, false) } else { self.personal_old = None }
+            if a > 0.0 { self.draw_personal(cv, now, alpha * a, p.as_ref(), start, false) } else { self.personal_old = None }
         }
-        if let Some((p, start)) = self.personal.clone() { self.draw_personal(cv, now, alpha, p.as_ref(), start, dt, true) }
+        if let Some((p, start)) = self.personal.clone() { self.draw_personal(cv, now, alpha, p.as_ref(), start, true) }
     }
 
     /// The personal best section: "Personal Best" 14 pt bold with a shadow, centred at (120, 362), fading in over 600 ms, and the row at
     /// 382 (9th: 400 ms late) naming the place ("#n of total", or "#n name" when that's all the scores), or "No personal record set"
     /// (6 lower, no score, no hover).
     #[allow(clippy::too_many_arguments)]
-    fn draw_personal(&mut self, cv: &mut Canvas, now: f64, alpha: f32, p: Option<&crate::leaderboard::Entry>, start: f64, dt: f32, current: bool) {
+    fn draw_personal(&mut self, cv: &mut Canvas, now: f64, alpha: f32, p: Option<&crate::leaderboard::Entry>, start: f64, current: bool) {
         let r = cv.h as f32 / 480.0;
         let ha = ((now - start) / 600.0).clamp(0.0, 1.0) as f32 * alpha;
         if let Some(img) = self.text_img_sh(Face::Bold, &self.l("SongSelection_OnlineRecord"), 14.0 * cv.h as f32 / 768.0 * 4.0 / 3.0, true) {
@@ -2893,15 +2905,15 @@ impl SongSelect {
         let t0 = start + 400.0;
         if now < t0 { return }
         let hovered = current && p.is_some() && self.score_hov.0 == Some(PERSONAL_BEST);
-        if current { self.pb_bg = if hovered { (self.pb_bg + 0.3 * dt / 200.0).min(0.6) } else { (self.pb_bg - 0.3 * dt / 200.0).max(0.3) } }
+        if current { self.pb_bg.set(hovered, now) }
         let total = self.pb_total;
         let (name, rank, user) = match p {
             None => (self.l("SongSelection_NoPersonalRecordSet"), 0, 0),
             Some(e) if total > 0 && total > e.rank => (format!("#{} of {}", crate::bancho::grouped(e.rank as i64), crate::bancho::grouped(total as i64)), e.rank, e.user_id),
             Some(e) => (format!("#{} {}", crate::bancho::grouped(e.rank as i64), e.score.player), e.rank, e.user_id),
         };
-        let bg = self.pb_bg;
-        self.draw_row(cv, now, alpha, p.map(|e| &e.score), 3.0, 382.0, t0, rank, 0, hovered, bg, &name, WHITE, user);
+        let hv = self.pb_bg.at(now);
+        self.draw_row(cv, now, alpha, p.map(|e| &e.score), 3.0, 382.0, t0, rank, 0, hv, &name, WHITE, user);
     }
 
     /// One leaderboard row with its top at `y` (screen units), `x` its left (the list's 3, the personal best's 3), appearing at `t0`
@@ -2912,7 +2924,7 @@ impl SongSelect {
     /// avatar (46 px at most, centred at (18, 15.4), not sliding; it loads 500 ms after the row shows, at once for your own, and fades
     /// in over 200) and the rank 18 pt bold centred at (18, 15), shown while hovered (100 ms).
     #[allow(clippy::too_many_arguments)]
-    fn draw_row(&mut self, cv: &mut Canvas, now: f64, alpha: f32, sc: Option<&osm_db::Score>, x0: f32, y: f32, t0: f64, rank: i32, lead: i32, hovered: bool, bg: f32, name: &str, rgb: [f32; 3], user: i32) {
+    fn draw_row(&mut self, cv: &mut Canvas, now: f64, alpha: f32, sc: Option<&osm_db::Score>, x0: f32, y: f32, t0: f64, rank: i32, lead: i32, [bg, rank_a, avatar]: [f32; 3], name: &str, rgb: [f32; 3], user: i32) {
         let r = cv.h as f32 / 480.0;
         let fade = ((now - t0) / 200.0).clamp(0.0, 1.0) as f32 * alpha;
         let x = x0 - 200.0 * (1.0 - out_back(((now - t0) / 400.0) as f32));
@@ -2932,7 +2944,7 @@ impl SongSelect {
                 let a = ((now - at.max(due)) / 200.0).clamp(0.0, 1.0) as f32 * alpha;
                 let k = 46.0 * 0.625 / img.w.max(img.h).max(1) as f32 * r;
                 let (w, h) = (img.w as f32 * k, img.h as f32 * k);
-                if a > 0.0 { cv.cmds.push(Cmd::Sprite { img, cx: (x0 + 18.0) * r, cy: (y + 15.4) * r, w, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false }) }
+                if a > 0.0 { cv.cmds.push(Cmd::Sprite { img, cx: (x0 + 18.0) * r, cy: (y + 15.4) * r, w, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [avatar; 3], alpha: a, additive: false }) }
             }
         }
         let map_mode = self.selected().map_or(0, |d| d.mode);
@@ -2945,7 +2957,9 @@ impl SongSelect {
             let line = self.l("SongSelection_ScoreList").replace("{0:#,0}", &crate::bancho::grouped(sc.score as i64)).replace("{1:#,0}", &crate::bancho::grouped(sc.max_combo as u16 as i64));
             self.text_sh(cv, &line, 12.0, false, x + 58.0, y + 15.0, (0.0, 0.0), WHITE, fade);
             let right = [crate::modselect::format_mods(sc.mods, map_mode, true), format!("{:.2}%", rs.accuracy() * 100.0), if lead > 0 { format!("+{}", crate::bancho::grouped(lead as i64)) } else { "-".into() }];
-            let lh = 10.0 * 1.15;
+            // one 10 pt text of three lines in stable: they're the font's line spacing apart
+            let px = 10.0 * cv.h as f32 / 768.0 * 4.0 / 3.0;
+            let lh = self.fonts.get(&Self::face(false, 10.0, cv.h as f32)).and_then(|f| f.horizontal_line_metrics(px)).map_or(10.1, |m| m.new_line_size / r);
             for (i, t) in right.iter().enumerate() { self.text_bordered(cv, t, 10.0, false, x + 236.0, y + lh * i as f32, (1.0, 0.0), fade) }
             let unix_now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
             let hours = (unix_now - (sc.timestamp_ticks - 621_355_968_000_000_000) as f64 / 1e7) / 3600.0;
@@ -2958,8 +2972,7 @@ impl SongSelect {
             self.text_sh(cv, name, 16.0, false, x + 58.0, y + 6.0, (0.0, 0.0), rgb, fade);
         }
         // the rank number, only while hovered (FadeIn / FadeOut 100)
-        let ra = if hovered { ((now - self.score_hov.1) / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
-        if rank > 0 { self.text_bordered(cv, &rank.to_string(), 18.0, true, x0 + 18.0, y + 15.0, (0.5, 0.5), ra * alpha) }
+        if rank > 0 { self.text_bordered(cv, &rank.to_string(), 18.0, true, x0 + 18.0, y + 15.0, (0.5, 0.5), rank_a * alpha) }
     }
 
     /// Ranking picked (stable's ranking dropdown): a supporter-only one without supporter says so and picks Global instead (a second
@@ -3481,6 +3494,20 @@ pub(crate) fn wrap_lines(font: &fontdue::Font, s: &str, px: f32, max: Option<f32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_hover_tweens_from_where_it_is() {
+        let mut h = RowHover::IDLE;
+        assert_eq!(h.at(0.0), [0.3, 0.0, 1.0]);
+        h.set(true, 1000.0);
+        let [bg, rank, av] = h.at(1050.0);
+        assert!((bg - 0.375).abs() < 1e-6 && (rank - 0.5).abs() < 1e-6 && (av - (1.0 + (169.0 / 255.0 - 1.0) * 0.5)).abs() < 1e-6);
+        // left after 50 ms: back from there over the whole 200 / 100 ms
+        h.set(false, 1050.0);
+        let [bg, rank, _] = h.at(1150.0);
+        assert!((bg - 0.3375).abs() < 1e-6 && rank.abs() < 1e-6, "{bg} {rank}");
+        assert_eq!(h.at(1250.0), [0.3, 0.0, 1.0]);
+    }
 
     #[test]
     fn finds_tables_in_fonts_and_collections() {
