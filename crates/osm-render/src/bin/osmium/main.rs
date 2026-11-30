@@ -49,6 +49,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     tip: RefCell<osm_render::tooltip::Tooltip>,
     /// bottom-right notifications; `warned_mouse`: the DisableMouseButtons reminder was shown (once per run, like stable)
     notes: RefCell<Notifications>, warned_mouse: std::cell::Cell<bool>,
+    /// the "interface is disabled" reminder was shown (once per run, like stable)
+    warned_interface: std::cell::Cell<bool>,
     /// RawInput / MouseSpeed as of the last frame, for stable's change hooks (starts as (off, 1) so the load-time check runs once)
     raw_cfg: std::cell::Cell<(bool, f64)>,
     /// options panel; its `cfg` holds every setting (osu!.cfg + osu!.<user>.cfg)
@@ -2049,7 +2051,7 @@ fn game_main() {
     let opts_sort = opts.cfg.str("TreeSortMode2").unwrap_or("Title").to_string();
     load_volumes(&opts.cfg);
     let chat = osm_render::chat::Chat::new(&skin, builtin, opts.strings().clone(), &opts.cfg, inst);
-    let ctx = Ctx { inst, builtin, skin_name: RefCell::new(opts.cfg.str("Skin").unwrap_or_default().to_owned()), sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(builtin)), notes: RefCell::new(Notifications::new(&skin, builtin)), warned_mouse: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), hires: std::cell::Cell::new(hires), hires_applied: std::cell::Cell::new(hires), max_texture, player_bloom: Default::default(), opts: RefCell::new(opts),
+    let ctx = Ctx { inst, builtin, skin_name: RefCell::new(opts.cfg.str("Skin").unwrap_or_default().to_owned()), sprites: RefCell::new(Arc::new(osm_render::skinned::Sprites::load(&skin).expect("default sprites"))), skin_dir: RefCell::new(skin_dir), bank: osm_audio::Bank::new(None, sample_dir.as_deref(), builtin), sample_dir: RefCell::new(sample_dir), mods: std::cell::Cell::new(mods), vol: RefCell::new(vol), t0: Instant::now(), notice: RefCell::new(osm_render::notice::Notice::new(builtin)), fps: RefCell::new(osm_render::fps::Fps::new(&skin)), mode: std::cell::Cell::new(volume::Mode::Menu), limiter: Default::default(), paused: Default::default(), ui_sfx: osm_audio::Engine::start(None, 0.0), tip: RefCell::new(osm_render::tooltip::Tooltip::new(builtin)), notes: RefCell::new(Notifications::new(&skin, builtin)), warned_mouse: Default::default(), warned_interface: Default::default(), raw_cfg: std::cell::Cell::new((false, 1.0)), opts_took: Default::default(), fullscreen: std::cell::Cell::new(opts.cfg.bool("Fullscreen", true)), resizing: Default::default(), hires: std::cell::Cell::new(hires), hires_applied: std::cell::Cell::new(hires), max_texture, player_bloom: Default::default(), opts: RefCell::new(opts),
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, builtin)), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, builtin)), account: RefCell::new(osm_render::account::AccountDialog::new(&skin, builtin)), account_replies: mpsc::channel(), last_username: osu_db_player(inst), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, builtin)), force_reskin: Default::default(), skin_load: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), crash_hold: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), retry_from_play: Default::default(), dim_level: Default::default(), touch_device: Default::default(), submitting: Default::default(), submission: Default::default(), favourite_sets: Default::default(), play_count: Default::default(), retry_count: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), unsubmitted: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), play_exit: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
@@ -4397,6 +4399,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // the overlay's M1/M2 lamps stay dark while DisableMouseButtons is on (read live: F10 toggles it), unless watching
     let mouse_lamps = Arc::new(AtomicBool::new(true));
     let mouse_lamps_r = mouse_lamps.clone();
+    let interface_on = Arc::new(AtomicBool::new(true));
+    let interface_r = interface_on.clone();
     let (sprites_tx, sprites_rx) = mpsc::channel::<Arc<osm_render::skinned::Sprites>>();
     let mut play_sprites = sprites.clone();
     // stable draws every background event; the last one that loads is on top, at its offset from the centre ((1, 1) = none)
@@ -4472,6 +4476,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if let Ok(sp) = sprites_rx.try_recv() { sprites = sp }
             scene.beatmap_skin = skin_on_r.load(Relaxed);
             scene.mouse_lamps = mouse_lamps_r.load(Relaxed);
+            scene.interface = interface_r.load(Relaxed);
             let Some((j, t, fail, bloom, layers, clock, fl, knob, fade)) = slot_r.lock().unwrap().take() else { return false };
             if let Ok(nb) = reload_rx.try_recv() { scene.reload_map(&nb) }
             scene.update(j);
@@ -4692,6 +4697,13 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut alpha_notice = ((mania || catch) && !instant && osm_render::extras::enabled()).then_some(if !instant && matches!(status, 6 | 7) { now0 + 5150.0 } else { now0 });
     // then the DisableMouseButtons reminder and the volume warning, still before the audio loads
     ctx.play_warnings(win);
+    // the interface toggle (Shift + Toggle Scoreboard): its own setting under Relax / Autopilot (local play only); hidden, a reminder once per run
+    let relaxing = !(replaying || generated) && mods & (osm_render::modselect::RX | osm_render::modselect::AP) != 0;
+    let (iface_key, iface_default) = if relaxing { ("ShowInterfaceDuringRelax", false) } else { ("ShowInterface", true) };
+    if !ctx.opts.borrow().cfg.bool(iface_key, iface_default) && !relaxing && !ctx.warned_interface.replace(true) {
+        let s = { let o = ctx.opts.borrow(); o.l("Player_InterfaceDisabledWarning").replace("{0}", &format!("Shift + {}", o.binds.key(TOGGLE_SCOREBOARD))) };
+        ctx.notes.borrow_mut().show(&s, notification::BEIGE, 10000.0, None, now0, h as f32);
+    }
     let mut epilepsy = (bm.general.get("EpilepsyWarning").is_some_and(|v| v.starts_with('1')) && !instant)
         .then(|| ctx.skin().find_in("epilepsy", osm_assets::Source::Builtin)).flatten()
         .map(|f| Epilepsy { img: Arc::new(f.img), scale: f.scale, start: now0, out: None });
@@ -5291,6 +5303,15 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // ToggleScoreboard flips the leaderboard (once loaded, no transition running; not with Alt, and Shift + it is the interface toggle)
         let (alt, shift) = (win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight), win.is_key_down(Key::ShiftLeft) || win.is_key_down(Key::ShiftRight));
         let toggle = !taken.keys && !alt && !shift && loaded_at.is_some() && ctx.fade.get().1 == Fade::Idle && win.is_xna_pressed(ctx.opts.borrow().binds.key(TOGGLE_SCOREBOARD));
+        // Shift + it: the interface on / off (saved), "Interface enabled / disabled" for 1000 ms
+        if !taken.keys && !alt && shift && loaded_at.is_some() && ctx.fade.get().1 == Fade::Idle && win.is_xna_pressed(ctx.opts.borrow().binds.key(TOGGLE_SCOREBOARD)) {
+            let mut o = ctx.opts.borrow_mut();
+            let on = !o.cfg.bool(iface_key, iface_default);
+            o.cfg.set(iface_key, if on { "1" } else { "0" }.into());
+            let s = o.l(if on { "Player_InterfaceEnabled" } else { "Player_InterfaceDisabled" });
+            drop(o);
+            ctx.notice.borrow_mut().show(&s, 1000.0, now, h as f32);
+        }
         if let Some(b) = board.as_mut() {
             if toggle {
                 let (shown, hidden) = { let o = ctx.opts.borrow(); (o.l("Player_ScoreBoardShowStatus2"), o.l("Player_ScoreBoardShowStatus")) };
@@ -5595,13 +5616,16 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         }
         // a new frame as soon as the render thread took the last one (uncapped like stable's "Unlimited" limiter; a snapshot + draw list is ~0.2 ms).
         // Also after the end: the screen fade only advances in `present`, so stopping here froze the fade-out to the ranking screen.
-        // Player layer fades, real time from the load (Player skips its update until then): the scorebar toward ShowInterface (always on
-        // here), the playfield toward `playfield_target`; once passed the HUD (score, combo, HP bar) takes the playfield's alpha, so it
+        // Player layer fades, real time from the load (Player skips its update until then): the scorebar toward the interface toggle,
+        // the playfield toward `playfield_target`; once passed the HUD (score, combo, HP bar) takes the playfield's alpha (× the toggle), so it
         // fades out with it. Held after a fail (the fail animation drives the playfield, `fail_fx`) and while paused.
         if loaded_at.is_some() && fail.is_none() {
             let dt = now - layers_t;
             let field = osm_render::skinned::step_layer(layers.0, osm_render::skinned::playfield_target(t, first, passed), dt);
-            layers = (field, if passed { field } else { osm_render::skinned::step_layer(layers.1, 1.0, dt) }, 1.0 - ((now - passed_at) / 100.0).clamp(0.0, 1.0) as f32);
+            let iface = ctx.opts.borrow().cfg.bool(iface_key, iface_default);
+            interface_on.store(iface, Relaxed);
+            let iface = if iface { 1.0 } else { 0.0 };
+            layers = (field, if passed { field * iface } else { osm_render::skinned::step_layer(layers.1, iface, dt) }, 1.0 - ((now - passed_at) / 100.0).clamp(0.0, 1.0) as f32);
         }
         layers_t = now;
         {

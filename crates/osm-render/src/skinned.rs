@@ -1812,8 +1812,10 @@ impl Scene {
             let ah = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32) * acc_mult;
             let (x, y) = ((vw - 6.0 - aw - 24.0 - if self.progress_bar == 1 { 28.0 } else { 0.0 }) * ratio, (acc_y + ah / 2.0) * ratio);
             let (a, ga, gs) = break_rank_frame(t - s, e - s);
-            sprite(cv, r, x, y, ratio, 0.625 * gs, 0.0, (255, 255, 255), ga, true);
-            blit(cv, r, x, y, ratio, 0.625 * 0.8, (255, 255, 255), a * layer_a);
+            // interface hidden: no glow copy, the letter at scale 1 (in the hidden interface layer)
+            // shortcut: stable decides both at the break's start; this follows the current toggle, upgrade by keeping it per break
+            if self.interface { sprite(cv, r, x, y, ratio, 0.625 * gs, 0.0, (255, 255, 255), ga, true) }
+            blit(cv, r, x, y, ratio, 0.625 * if self.interface { 0.8 } else { 1.0 }, (255, 255, 255), a * layer_a);
         }
     }
 
