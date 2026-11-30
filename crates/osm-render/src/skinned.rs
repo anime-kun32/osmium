@@ -1869,7 +1869,7 @@ pub(crate) fn combo_display_pub(ev: &[judge::Event], t: i32) -> (i32, f32, i32) 
 }
 
 /// Combo counter state (called every update outside breaks) at `t` from the judged (time, combo)
-/// sequence: (number shown, alpha, time of the last event while the combo is up, for the pop). After a break the shown number counts down
+/// sequence: (number shown, alpha, time the combo last went up, for the pop). After a break the shown number counts down
 /// one per update (480/s: play's rate with the default "Optimal" limiter at 60 Hz) to 0, then "0x" fades out over 120 ms; the first hit after
 /// a zero combo fades it back in over 120 ms (from 0 at the map's start).
 /// The alpha stays at 1 during the count-down: stable re-adds a FadeIn / FadeOut every update there, each from the current alpha and drawn
@@ -1888,14 +1888,17 @@ fn combo_display<E>(ev: &[E], key: impl Fn(&E) -> (i32, i32), t: i32, run: impl 
         (shown, if shown > 0 { 1.0 } else { (1.0 - (at as f64 - end) / 120.0).clamp(0.0, 1.0) as f32 })
     };
     let Some(last) = n.checked_sub(1) else { return (0, 0.0, i32::MIN) };
-    let (lt, combo) = key(&ev[last]);
+    let combo = key(&ev[last]).1;
     // first index of the run (all zero / all non-zero combos) ending at `last`
     let start = run(last);
     if combo == 0 { let (shown, a) = zero(start, t); return (shown, a, i32::MIN) }
     let rs = key(&ev[start]).0;
     // the zero run before it (runs alternate, so the event before a non-zero run has combo 0)
     let a0 = start.checked_sub(1).map_or(0.0, |z| zero(run(z), rs).1);
-    (combo, a0 + (1.0 - a0) * ((t - rs) as f32 / 120.0).clamp(0.0, 1.0), lt)
+    // the pop starts when the combo last went up: events that keep it (spinner spins, bonus) don't pop it, like stable (combo is
+    // non-decreasing within a run, so that's the run's first event at this combo)
+    let up = start + ev[start..=last].partition_point(|e| key(e).1 < combo);
+    (combo, a0 + (1.0 - a0) * ((t - rs) as f32 / 120.0).clamp(0.0, 1.0), key(&ev[up]).0)
 }
 
 /// Skin-font text (`score-*` sprites, stable's FontScore). `mult` is the sprite scale (0.625 * element scale). `right`: x is the text's right edge, else left.
@@ -2432,6 +2435,10 @@ mod slider_anim_tests {
         assert!((at((end + 60.0) as i32).1 - 0.5).abs() < 0.02, "0x fading out");
         assert_eq!(at(2500).1, 0.0);
         assert_eq!(at(3060), (1, 0.5, 3000));
+        // events that keep the combo (spinner spins) don't restart the pop
+        let ev = [(1000, 5), (1100, 5), (1200, 5)];
+        let run = |_: usize| 0;
+        assert_eq!(combo_display(&ev, |e| *e, 1250, run).2, 1000);
     }
 
     #[test]
