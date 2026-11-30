@@ -3414,8 +3414,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         if let Some(d) = sel.selected() { loader.request(&d.path, true) }
         *paused = false;
     }
-    // OSM_PROFILE=1: print the frames slower than 25 ms with where the time went (stderr)
-    let profile = std::env::var_os("OSM_PROFILE").is_some();
+    // OSM_PROFILE=1 (or =<ms>): print the frames slower than 25 ms (or <ms>) with where the time went (stderr)
+    let profile = std::env::var("OSM_PROFILE").ok().map(|v| Duration::from_secs_f64(v.parse::<f64>().ok().filter(|&ms| ms > 1.0).unwrap_or(25.0) / 1000.0));
     ctx.fade_in();
     // Play / Back chosen: the screen runs on without input until faded out
     let mut leaving: Option<Option<PathBuf>> = None;
@@ -3749,7 +3749,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         ctx.present(win, cv);
         ctx.save_due(&sel.all);
         lap.push(("present", f0.elapsed()));
-        if profile && f0.elapsed() > Duration::from_millis(25) {
+        if profile.is_some_and(|t| f0.elapsed() > t) {
             let mut prev = Duration::ZERO;
             eprintln!("slow frame {:.1} ms ({action:?}): {}", f0.elapsed().as_secs_f64() * 1e3,
                 lap.iter().map(|(n, t)| { let d = *t - prev; prev = *t; format!("{n} {:.1}", d.as_secs_f64() * 1e3) }).collect::<Vec<_>>().join(", "));
