@@ -2574,13 +2574,13 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     // menu sounds go through their own stream so they play while the music is paused / stopped
     let sfx = osm_audio::Engine::start(None, 0.0);
     // the menu / song-select clicks go through the UI sound call; the carousel's select-expand etc. do not
-    // the welcome / farewell voices: only with MenuVoice; the skin's first (stable's source 3 for supporters, assumed — no login)
+    // the welcome / farewell voices: only with MenuVoice; the skin's first for supporters (stable's source 3), else built-in (`extras::supporter_skin`)
     let voice = |s: &str| matches!(s, "welcome" | "seeya");
     let play = |s: &[&str]| sfx.hits(s.iter().map(|s| ctx.ui_voice(s)).filter(|(s, _)| !s.starts_with("click-short") || ctx.ui_sound())
         .filter(|(s, _)| !voice(s) || ctx.opts.borrow().cfg.bool("MenuVoice", true))
         // the cookie's hover heartbeat: only with window focus, at the music level (stable's volumeMusicFade)
         .filter(|(s, _)| *s != "heartbeat" || ctx.active.get())
-        .filter_map(|(s, pan)| Some((bank.named(s)?, pan, if s == "heartbeat" { (ctx.music_k.get() / 100.0) as f32 } else { 1.0 })))
+        .filter_map(|(s, pan)| Some((if voice(s) && !osm_render::extras::supporter_skin() { bank.builtin(s) } else { bank.named(s) }?, pan, if s == "heartbeat" { (ctx.music_k.get() / 100.0) as f32 } else { 1.0 })))
         .map(|(s, pan, vol)| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol, pan }).collect());
     // random track; the title screen plays songs from their start (only song select uses the preview point)
     let mut idx = random_song(maps.len(), |r| !maps[r].audio);
@@ -2753,7 +2753,8 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             menu::Action::Exit => {}
             menu::Action::NotImplemented => ctx.not_implemented(h as f32),
             menu::Action::User => ctx.user_panel(true),
-            menu::Action::Copyright => if !ctx.chat.borrow().visible() { open_url("https://github.com/nmac101/osmium") },
+            // stable opens the server's website
+            menu::Action::Copyright => if !ctx.chat.borrow().visible() { open_url(&if osm_render::extras::enabled() { "https://github.com/nmac101/osmium".to_string() } else { format!("{}/", osm_render::bancho::web("osu")) }) },
             // One prompt at a time; the text is hard-coded English in stable
             menu::Action::ConfirmExit => if !ctx.dialogs.borrow().active() && m.exit_progress(now).is_none() { ctx.exit_prompt() }
             // the Options action only opens; the panel runs on the ctx clock, not the menu's
@@ -3716,7 +3717,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
             }
             if std::mem::take(&mut wizard) {
                 // the wizard shows the menu's background, not the map's
-                let bg = SkinLookup { builtin: &[], ..ctx.skin() }.find("menu-background.jpg").map(|f| Arc::new(f.img))
+                let bg = SkinLookup { builtin: &[], ..ctx.skin() }.find("menu-background.jpg").filter(|_| osm_render::extras::supporter_skin()).map(|f| Arc::new(f.img))
                     .or_else(|| menu::MenuSprites::builtin_bg(ctx.builtin, ctx.menu_bg.get().max(1)).map(Arc::new));
                 if let Some(t) = track.as_ref() { run_offset_wizard(win, ctx, t, engine, true, track_offsets.as_ref().map_or(0, |c| c.1), bg.map(|b| (b, 0.4))) }
                 *paused = false;

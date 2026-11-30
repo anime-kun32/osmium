@@ -138,14 +138,14 @@ impl MenuSprites {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let builtin = |n: &str| skin.find_in(n, osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let btn = |n: &'static str, t: Tier, y: f32| Some((n, t, y, get(&format!("menu-button-{n}"))?, get(&format!("menu-button-{n}-over"))?));
-        // a non-Default skin's `menu-background.jpg` (skin folder only) comes first (stable also needs supporter, assumed here)
-        let custom = skin.skin_dir.clone().and_then(|d| SkinLookup { beatmap_dir: None, skin_dir: Some(d), builtin: &[], hires: skin.hires }.find("menu-background.jpg"));
+        // a non-Default skin's `menu-background.jpg` (skin folder only) comes first (supporters only in stable: `extras::supporter_skin`)
+        let custom = skin.skin_dir.clone().filter(|_| crate::extras::supporter_skin()).and_then(|d| SkinLookup { beatmap_dir: None, skin_dir: Some(d), builtin: &[], hires: skin.hires }.find("menu-background.jpg"));
         let skin_bg = custom.map(|f| Arc::new(f.img));
         let bg = skin_bg.clone().or_else(|| Self::builtin_bg(res, bg_index).map(Arc::new))?;
         Some(Self {
             // built-in only (source flag 1): skins never replace the cookie, its shockwave and flash, the fountain stars, the copyright, the visualiser.
-            // The intro's welcome text is the skin's for supporters (source 7, the beatmap folder masked out in the menu); supporter assumed
-            logo: builtin("menu-osu")?, shock: builtin("menu-osu-shockwave")?, flash: builtin("menu-flash"), star: builtin("star2"), copyright: builtin("menu-copyright"), welcome: get("welcome_text"), vis: builtin("menu-vis"),
+            // The intro's welcome text is the skin's for supporters (source 7, the beatmap folder masked out in the menu), else built-in
+            logo: builtin("menu-osu")?, shock: builtin("menu-osu-shockwave")?, flash: builtin("menu-flash"), star: builtin("star2"), copyright: builtin("menu-copyright"), welcome: if crate::extras::supporter_skin() { get("welcome_text") } else { builtin("welcome_text") }, vis: builtin("menu-vis"),
             buttons: [btn("play", Tier::Main, -125.0), btn("edit", Tier::Main, -60.0), btn("options", Tier::Main, 5.0), btn("exit", Tier::Main, 70.0),
                 btn("freeplay", Tier::Play, -92.5), btn("multiplayer", Tier::Play, -27.5), btn("back", Tier::Play, 37.5)].into_iter().collect::<Option<Vec<_>>>()
                 // offline: no multiplayer; solo and back close up around the same centre
@@ -1140,8 +1140,8 @@ impl Menu {
         // draw order: during the intro the logo layer, then the black cover + welcome text, then the visualiser (above the cover);
         // afterwards the visualiser, then the logo layer
         let early = self.stage(now) < 100.0;
-        // the bars' colour: skin.ini MenuGlow on a non-Default skin (stable: supporters only; supporter assumed), else (128,128,160)
-        let glow = if sprites.default_skin { None } else { sprites.ini.colour("MenuGlow") }.unwrap_or((128, 128, 160));
+        // the bars' colour: skin.ini MenuGlow on a non-Default skin (supporters only, `extras::supporter_skin`), else (128,128,160)
+        let glow = if sprites.default_skin || !crate::extras::supporter_skin() { None } else { sprites.ini.colour("MenuGlow") }.unwrap_or((128, 128, 160));
         if !early { self.draw_bars(&mut cv, lcx, lcy, ratio, lx, pop, it, now, glow) }
         self.draw_logo_layer(&mut cv, now, cx, cy, lcx, lcy, ratio, logo_s);
         if let Some(t) = it {
@@ -1398,7 +1398,9 @@ mod tests {
         std::fs::copy(&jpg, dir.join("Menu-Background.jpg")).unwrap();
         let want = osm_assets::decode_jpeg(&std::fs::read(&jpg).unwrap()).unwrap();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: Some(dir.clone()), builtin: &b, hires: true };
-        assert_eq!((MenuSprites::load(&skin, &b, 1).unwrap().bg.w, MenuSprites::load(&skin, &b, 1).unwrap().bg.h), (want.w, want.h));
+        let got = (MenuSprites::load(&skin, &b, 1).unwrap().bg.w, MenuSprites::load(&skin, &b, 1).unwrap().bg.h);
+        // (supporters only in stable: with `LEGACY` set and no supporter signed in, the built-in one)
+        if crate::extras::supporter_skin() { assert_eq!(got, (want.w, want.h)) } else { assert_ne!(got.0, want.w) }
         std::fs::remove_dir_all(&dir).unwrap();
         // no file in the skin: the built-in background
         let skin = SkinLookup { beatmap_dir: None, skin_dir: Some(dir), builtin: &b, hires: true };
@@ -1497,7 +1499,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("welcome_text.png"), crate::screenshot::encode(&[255, 0, 0, 0, 255, 0], 2, 1, false).unwrap()).unwrap();
         let w = |skin_dir| MenuSprites::load(&SkinLookup { beatmap_dir: None, skin_dir, builtin: &b, hires: true }, &b, 1).unwrap().welcome.map(|s| (s.img.w, s.scale));
-        assert_eq!(w(Some(dir.clone())), Some((2, 1)), "the skin's");
+        // (supporters only in stable: with `LEGACY` set and no supporter signed in, the built-in one)
+        if crate::extras::supporter_skin() { assert_eq!(w(Some(dir.clone())), Some((2, 1)), "the skin's") } else { assert_ne!(w(Some(dir.clone())), Some((2, 1))) }
         assert_ne!(w(None), Some((2, 1)), "the built-in one without a skin file");
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -17,9 +17,17 @@
 //! - the downloads panel coming back when osu!direct is reopened within 0.8 s: stays blank for that visit (`downloads::Panel::show`)
 //! - the fail animation drawn between its 60 Hz ticks: whole ticks (`Fail::anim`)
 //! - spinners turning smoothly between their 60 Hz updates: the angle steps (`skinned`, spinner drawing)
+//! - the supporter-only skin parts for everyone: only for a signed-in supporter (`supporter_skin`)
+//! - the ppy logo opening osmium's project page: the server's website (`run_menu`)
 //!
 //! Not covered (they replace things the port can't do as stable does, or are platform glue): the "Not implemented" notice, the
 //! beatmap mirror, the colour picker notice, and the browser / Wii U builds.
+
+/// Stable's supporter-only skin parts (the skin's `menu-background.jpg`, `welcome_text`, "welcome" / "seeya" voices, menu visualiser
+/// `MenuGlow`): osmium gives them to everyone; with `extras` off only a signed-in supporter gets them, as in stable (permission 4).
+pub fn supporter_skin() -> bool {
+    enabled() || crate::bancho::ME.read().ok().is_some_and(|m| m.as_ref().is_some_and(|m| m.privileges & 4 != 0))
+}
 
 /// Whether osmium's own features are on (unless `LEGACY` is set to anything but "" / "0"). Read once.
 pub fn enabled() -> bool {
