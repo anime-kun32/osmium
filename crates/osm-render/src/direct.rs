@@ -248,8 +248,13 @@ impl Direct {
 
     /// The installs maps can be imported from (the osu!direct / Import tabs show when there is one).
     pub fn set_import_sources(&mut self, sources: Vec<Source>) { self.sources = sources }
-    /// Tab `k`'s box (virtual units; 0 osu!direct, 1 Import): the right end of the dropdowns' row, styled like their headers.
-    fn tab_rect(&self, k: usize) -> [f32; 4] { let x = self.vw - 8.0 - (2 - k) as f32 * (TAB_W + 4.0) + 4.0; [x, 54.0, x + TAB_W, 69.0] }
+    /// Tab `k`'s box (virtual units; 0 osu!direct, 1 Import), styled like the dropdown headers: top right, above the downloads panel
+    /// (y ≥ 50): beside the buttons when there is room, else above them (4:3, 16:10).
+    fn tab_rect(&self, k: usize) -> [f32; 4] {
+        let left = self.vw - 8.0 - 2.0 * (TAB_W + 4.0) + 4.0;
+        let (x, y) = (left + k as f32 * (TAB_W + 4.0), if left >= BUTTONS[2].1 + 108.0 { 22.5 } else { 2.0 });
+        [x, y, x + TAB_W, y + 15.0]
+    }
     /// The Import tab is the current one (its overlay is up, not closing).
     fn import_tab(&self) -> bool { self.import.as_ref().is_some_and(|o| !o.closing()) }
     /// An install's sets (the overlay's list), or why they couldn't be read.

@@ -23,7 +23,7 @@ fn main() {
         let typed = if (100.0..116.6).contains(&t) && !a[3].starts_with('@') { a[3].as_str() } else { "" };
         let buttons = if open && (300.0..316.6).contains(&t) { 1 } else { 0 };
         let (mouse, buttons) = if stable {
-            let icon = (w as f32 - 37.0 * r, 61.0 * r);
+            let icon = (w as f32 - 37.0 * r, if w as f32 / r - 128.0 >= 648.0 { 30.0 } else { 10.0 } * r);
             if (150.0..170.0).contains(&t) {
                 let sets = osm_render::direct::scan_stable(std::path::Path::new("osu!(stable)"), std::path::Path::new("/nonexistent"), &Default::default());
                 second = sets.get(1).map(|s| s.folder.clone());
