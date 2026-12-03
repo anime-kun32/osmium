@@ -270,7 +270,7 @@ impl Panel {
     fn import_y(&self, r: &Response, b: &(String, [u8; 3], f32, f32, Do), sy: f32, now: f64) -> f32 {
         // (going up it leaves from the dialog's button place, as the replaced dialog had it: the new one's unfold doesn't move it)
         let (p, (fold, dy)) = (self.pin_p(now), if self.pin.1 > 0.0 { (1.0, 0.0) } else { r.unfold(sy, now) });
-        let y = DIALOG_Y + 36.0 + dy + (b.2 - DIALOG_Y - 36.0) * fold;
+        let y = r.slid(b.2, fold, dy, self.pin_h(now));
         (y - sy) * (1.0 - p) + 70.0 * p
     }
 
@@ -632,6 +632,11 @@ impl Panel {
 }
 
 impl Response {
+    /// The image + buttons block's height (from under the text to the last button's bottom; the buttons `lift`ed).
+    fn block_h(&self, lift: f32) -> f32 { self.buttons.last().map_or(BUTTONS_Y, |b| b.2 + b.3 - lift) - (DIALOG_Y + 36.0) }
+    /// Where an image / button at `y` (unscrolled) is while the dialog folds or unfolds (`fold`: 1 open) with its text `dy` lower: the
+    /// block slides up under the text, keeping its size (clipped to below the text by the drawing).
+    fn slid(&self, y: f32, fold: f32, dy: f32, lift: f32) -> f32 { y + dy - (1.0 - fold) * self.block_h(lift) }
     /// How far it has unfolded (1: not unfolding) and how far below its place its text is (`expand`), `sy` scrolled.
     fn unfold(&self, sy: f32, now: f64) -> (f32, f32) {
         self.expand.map_or((1.0, 0.0), |(y, t0)| { let k = ease_out(prog(now, t0, STACK_MOVE)); (k, (y + sy - DIALOG_Y) * (1.0 - k)) })
@@ -664,26 +669,34 @@ impl Panel {
         let r = cv.h as f32 / 480.0;
         let left = cv.w as f32 / r - rsp.x;
         let (m, tw) = (rsp.map.clone(), text_w(rsp.x));
-        let fy = |y: f32| DIALOG_Y + 36.0 + dy + (y - DIALOG_Y - 36.0) * fold;
         if text {
             self.marquee(cv, &m.artist, 12.0, true, (left, 74.0 + dy - sy), tw, [218, 112, 214], a, (now, rsp.at), clip);
             self.marquee(cv, &m.title, 12.0, true, (left, 86.0 + dy - sy), tw, [255; 3], a, (now, rsp.at), clip);
             self.marquee(cv, &format!("by {}", m.creator), 12.0, false, (left, 98.0 + dy - sy), tw, [255; 3], a, (now, rsp.at), clip);
         }
+        // folding / unfolding (osmium's): image and buttons slide up under the text, shown only below it
+        if fold <= 0.0 { return }
+        let sliding = fold < 1.0;
+        if sliding {
+            let top = DIALOG_Y + 36.0 + dy - sy;
+            let [x0, y0, x1, y1] = clip.unwrap_or([0.0, 0.0, cv.w as f32, cv.h as f32]);
+            cv.cmds.push(Cmd::Clip(Some([x0, (top * r).max(y0), x1, ((top + fold * rsp.block_h(lift)) * r).min(y1)])));
+        }
         if let Some(img) = &rsp.thumb {
             // (a row thumbnail standing in for the large one: drawn at its size)
             let s = rsp.scale(now) * 0.625 * if img.w <= 80 { 2.0 } else { 1.0 };
-            let (tw, th) = (img.w as f32 * s, img.h as f32 * s * fold);
-            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (left + 60.0) * r, cy: (fy(160.0) - sy) * r, w: tw * r, h: th * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: rsp.alpha(now) * a, additive: false });
+            let (tw, th) = (img.w as f32 * s, img.h as f32 * s);
+            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (left + 60.0) * r, cy: (rsp.slid(160.0, fold, dy, lift) - sy) * r, w: tw * r, h: th * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: rsp.alpha(now) * a, additive: false });
         }
-        let Some(caps) = self.caps.clone() else { return };
-        for k in 0..rsp.buttons.len() {
-            // (a pinned Import is drawn on its own (`draw`); a replaced dialog's goes, the new one's takes its place)
-            if pinned && matches!(rsp.buttons[k].4, Do::Import) { continue }
-            let (y, h) = (fy(rsp.buttons[k].2 - lift) - sy, rsp.buttons[k].3 * fold);
-            if h < 1.0 { continue }
-            self.draw_button(cv, &caps, rsp, k, (left, y, h), a, now);
+        if let Some(caps) = self.caps.clone() {
+            for k in 0..rsp.buttons.len() {
+                // (a pinned Import is drawn on its own (`draw`); a replaced dialog's goes, the new one's takes its place)
+                if pinned && matches!(rsp.buttons[k].4, Do::Import) { continue }
+                let (y, h) = (rsp.slid(rsp.buttons[k].2 - lift, fold, dy, lift) - sy, rsp.buttons[k].3);
+                self.draw_button(cv, &caps, rsp, k, (left, y, h), a, now);
+            }
         }
+        if sliding { cv.cmds.push(Cmd::Clip(clip)) }
     }
 
     /// Dialog button `k` at (x, y) (virtual), `h` high, alpha `a`.
