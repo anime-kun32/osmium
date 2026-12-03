@@ -263,6 +263,7 @@ pub fn set_output(device: &str, compat: bool) {
 
 /// The audio API: compatibility mode takes the platform's default one (Linux: ALSA, higher latency, works everywhere); otherwise
 /// Linux uses PipeWire's own API when it runs (its ALSA plugin adds ~25 ms of buffering).
+#[cfg(any(not(target_os = "android"), feature = "aaudio"))]
 fn host() -> cpal::Host {
     #[cfg(target_os = "linux")]
     if let Ok(h) = cpal::host_from_id(if COMPAT.load(Ordering::Relaxed) { cpal::HostId::Alsa } else { cpal::HostId::PipeWire }) { return h }
@@ -271,6 +272,9 @@ fn host() -> cpal::Host {
 
 /// The output devices' names, like stable's list of BASS devices with a driver (aliases such as PipeWire's default nodes have none);
 /// shortcut: one entry per name (ALSA lists a card once per plugin), and a name picks its first device
+#[cfg(all(target_os = "android", not(feature = "aaudio")))]
+pub fn output_devices() -> Vec<String> { vec![] }
+#[cfg(any(not(target_os = "android"), feature = "aaudio"))]
 pub fn output_devices() -> Vec<String> {
     use cpal::traits::{DeviceTrait, HostTrait};
     let mut out: Vec<String> = vec![];
@@ -279,6 +283,42 @@ pub fn output_devices() -> Vec<String> {
     }
     out
 }
+
+/// The song clock's side of a device that pulls buffers: publishes the lag as each buffer is filled.
+#[cfg(not(any(target_os = "wasi", target_os = "cafe")))]
+struct Clock { t0: Instant, lag: Arc<AtomicU64>, measure: bool, smooth: Option<f64>, rate: f64, channels: usize }
+
+#[cfg(not(any(target_os = "wasi", target_os = "cafe")))]
+impl Clock {
+    /// One device buffer: applies the commands sent since the last one, publishes the lag (`data`'s first frame is heard `delay` ms from
+    /// now) and fills `data`.
+    fn fill(&mut self, feed: &mut Feed, data: &mut [f32], delay: f64) {
+        feed.commands();
+        // a paused buffer plays silence without moving the mixer: the lag grows by its length (so the song time stands still), applied to
+        // the smoothed value at once
+        if feed.paused {
+            let ms = (data.len() / self.channels) as f64 * 1000.0 / self.rate;
+            if let Some(s) = self.smooth.as_mut() { *s += ms }
+            if !self.measure { self.lag.store((f64::from_bits(self.lag.load(Ordering::Relaxed)) + ms).to_bits(), Ordering::Relaxed) }
+        }
+        if self.measure {
+            // lag = now + delay - the mixer time of `data`'s first frame, smoothed against jitter
+            let m = self.t0.elapsed().as_secs_f64() * 1000.0 + delay - feed.at() * 1000.0 / RATE as f64;
+            let v = self.smooth.map_or(m, |l| l + (m - l) * 0.02);
+            self.smooth = Some(v);
+            self.lag.store(v.to_bits(), Ordering::Relaxed);
+        }
+        feed.fill(data);
+    }
+}
+
+#[cfg(not(any(target_os = "wasi", target_os = "cafe", target_os = "android")))]
+use open_cpal as open_stream;
+
+#[cfg(target_os = "android")]
+mod opensl;
+#[cfg(target_os = "android")]
+use opensl::open_stream;
 
 #[cfg(target_os = "wasi")]
 use web::open_stream;
@@ -551,8 +591,8 @@ mod wiiu {
 /// (resampled); ~10 ms buffers, on PipeWire 128 frames (compatibility mode: the device's default buffering).
 /// shortcut: f32 devices only (every WASAPI shared / CoreAudio / PipeWire one); add i16 when one shows up.
 /// `lag`: where to publish the lag, and whether to measure it (else it stays fixed, moved on only by paused time).
-#[cfg(not(any(target_os = "wasi", target_os = "cafe")))]
-fn open_stream(feed: Arc<std::sync::Mutex<Feed>>, t0: Instant, (lag, measure): (Arc<AtomicU64>, bool)) -> Option<cpal::Stream> {
+#[cfg(all(not(any(target_os = "wasi", target_os = "cafe")), any(not(target_os = "android"), feature = "aaudio")))]
+fn open_cpal(feed: Arc<std::sync::Mutex<Feed>>, t0: Instant, (lag, measure): (Arc<AtomicU64>, bool)) -> Option<cpal::Stream> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let host = host();
     let name = DEVICE.lock().unwrap().clone();
@@ -570,28 +610,10 @@ fn open_stream(feed: Arc<std::sync::Mutex<Feed>>, t0: Instant, (lag, measure): (
     let frames = None;
     if let (cpal::SupportedBufferSize::Range { min, max }, false) = (sup.buffer_size(), COMPAT.load(Ordering::Relaxed)) { cfg.buffer_size = cpal::BufferSize::Fixed(frames.unwrap_or(cfg.sample_rate / 100).clamp(*min, *max)) }
     feed.lock().unwrap().set_format(cfg.sample_rate, cfg.channels as usize);
-    let mut smooth = None::<f64>;
-    let (rate, channels) = (cfg.sample_rate as f64, cfg.channels as usize);
+    let mut clock = Clock { t0, lag, measure, smooth: None, rate: cfg.sample_rate as f64, channels: cfg.channels as usize };
     let stream = dev.build_output_stream(cfg, move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
-        let mut feed = feed.lock().unwrap();
-        feed.commands();
-        // a paused callback plays silence without moving the mixer: the lag grows by its length (so the song time stands still), applied to
-        // the smoothed value at once
-        if feed.paused {
-            let ms = (data.len() / channels) as f64 * 1000.0 / rate;
-            if let Some(s) = smooth.as_mut() { *s += ms }
-            if !measure { lag.store((f64::from_bits(lag.load(Ordering::Relaxed)) + ms).to_bits(), Ordering::Relaxed) }
-        }
-        if measure {
-            // the first frame of `data` is heard `delay` from now: lag = now + delay - its mixer time, smoothed against jitter
-            let ts = info.timestamp();
-            let delay = ts.playback.duration_since(ts.callback).as_secs_f64() * 1000.0;
-            let m = t0.elapsed().as_secs_f64() * 1000.0 + delay - feed.at() * 1000.0 / RATE as f64;
-            let v = smooth.map_or(m, |l| l + (m - l) * 0.02);
-            smooth = Some(v);
-            lag.store(v.to_bits(), Ordering::Relaxed);
-        }
-        feed.fill(data);
+        let ts = info.timestamp();
+        clock.fill(&mut feed.lock().unwrap(), data, ts.playback.duration_since(ts.callback).as_secs_f64() * 1000.0);
     }, |e| eprintln!("audio: {e}"), None).ok()?;
     stream.play().ok()?;
     Some(stream)

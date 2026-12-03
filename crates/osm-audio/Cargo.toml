@@ -6,9 +6,16 @@ edition = "2021"
 [dependencies]
 osm-beatmap = { path = "../osm-beatmap" }
 osm-assets = { path = "../osm-assets" }
-cpal = "0.18.2"
 # the formats BASS (stable's audio library) reads
 symphonia = { version = "0.6.1", default-features = false, features = ["opt-simd", "all-meta", "mp1", "mp2", "mp3", "ogg", "vorbis", "wav", "aiff", "pcm", "adpcm"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+cpal = "0.18.2"
+
+# Android: cpal plays through AAudio and links libaaudio, which only exists from Android 8.0 (API 26): a build without the `aaudio`
+# feature leaves it out and loads on Android 5.0+ with the OpenSL ES output alone
+[target.'cfg(target_os = "android")'.dependencies]
+cpal = { version = "0.18.2", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = { version = "0.18.2", features = ["pipewire"] }
@@ -20,6 +27,10 @@ libc = "0.2"
 # the Wii U's mixer (AX)
 [target.'cfg(target_os = "cafe")'.dependencies]
 cafe-sys = "0.3.1"
+
+[features]
+default = ["aaudio"]
+aaudio = ["dep:cpal"]
 
 [lints]
 workspace = true

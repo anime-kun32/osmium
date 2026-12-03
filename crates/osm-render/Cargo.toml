@@ -7,7 +7,7 @@ edition = "2021"
 osm-beatmap = { path = "../osm-beatmap" }
 osm-assets = { path = "../osm-assets" }
 osm-db = { path = "../osm-db" }
-osm-audio = { path = "../osm-audio" }
+osm-audio = { path = "../osm-audio", default-features = false }
 fontdue = "0.9.5"
 png = "0.17"
 jpeg-encoder = "0.7.1"
@@ -44,6 +44,9 @@ wayland-backend = { version = "0.3", features = ["client_system"], optional = tr
 wayland-protocols = { version = "0.32", features = ["client", "staging"], optional = true }
 
 [features]
+# Android: AAudio output (needs Android 8.0+); without it (`--no-default-features`) the game runs on Android 5.0+ with OpenSL ES alone
+default = ["aaudio"]
+aaudio = ["osm-audio/aaudio"]
 window = ["dep:skrifa", "dep:ureq", "dep:glow", "dep:glutin", "dep:glutin-winit", "dep:winit", "dep:x11rb", "dep:wayland-client", "dep:wayland-backend", "dep:wayland-protocols", "dep:arboard"]
 
 [[bin]]
