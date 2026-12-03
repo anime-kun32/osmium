@@ -70,10 +70,9 @@ void main(void) {
 }
 ";
 
-/// osmium's hit object brightness past SDR white (`Cmd::Boost`): the sprite's colour (stable's `sh_Texture_fs`) with more light the
-/// closer it is to white, in linear light: × 1 + (k − 1)·L², L = its luminance (0..1). Near-white parts (rims, gloss, numbers) reach k
-/// times their light; the combo-coloured fill and the darker shading stay about as they are (colours aren't washed out, the shading
-/// keeps its contrast); each pixel keeps its colour.
+/// osmium's hit object brightness past SDR white (`Cmd::Boost`): only the plain white parts of the sprites (solid, all three channels
+/// near full, e.g. a hit circle's white rim and numbers) give out more light, up to k times in linear light; anything coloured
+/// (the combo-coloured fill, tinted approach circles) or darker stays exactly as at 100 %.
 const BOOST_FS: &str = "#ifdef GL_ES\nprecision highp float;\n#endif
 varying vec4 v_Colour;
 varying vec2 v_TexCoord;
@@ -81,11 +80,12 @@ uniform sampler2D m_Sampler;
 uniform float u_Boost;
 void main(void) {
     vec4 c = v_Colour * texture2D(m_Sampler, v_TexCoord);
-    float l = dot(pow(clamp(c.rgb, 0.0, 1.0), vec3(2.2)), vec3(0.2126, 0.7152, 0.0722));
-    gl_FragColor = vec4(c.rgb * pow(1.0 + (u_Boost - 1.0) * l * l, 1.0 / 2.2), c.a);
+    vec3 g = clamp(c.rgb, 0.0, 1.0);
+    // (solid white only: a translucent white layer, like an overlay's gloss, would wash the colour under it out)
+    float white = smoothstep(0.75, 0.95, min(min(g.r, g.g), g.b)) * smoothstep(0.85, 1.0, c.a);
+    gl_FragColor = vec4(c.rgb * pow(1.0 + (u_Boost - 1.0) * white, 1.0 / 2.2), c.a);
 }
 ";
-
 /// HDR output: the screen's peak over its SDR white (from the compositor), f32 bits; infinite (no limit) until known.
 static HDR_HEADROOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x7f80_0000);
 pub fn set_hdr_headroom(h: f32) { HDR_HEADROOM.store(h.max(1.0).to_bits(), std::sync::atomic::Ordering::Relaxed) }
