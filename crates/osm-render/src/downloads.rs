@@ -98,8 +98,9 @@ struct Response {
     pick: Option<u64>,
     map: OnlineMap, x: f32, at: f64, buttons: Vec<(String, [u8; 3], f32, f32, Do)>, hov: Vec<(bool, f64)>, flash: Vec<f64>, press: Option<usize>,
     thumb: Option<Arc<Image>>, ta: (f32, f32, f64, f64), ts: (f32, f32, f64, f64, bool),
-    /// an Import tab dialog coming back out of the stack (its set's dialog was unticked): its text's y there (on screen) and since; its
-    /// text moves up from there while the image and buttons unfold under it over `STACK_MOVE` ms (the reverse of a collapse)
+    /// an Import tab dialog unfolding (the reverse of a collapse): coming back out of the stack (its newer tick was unticked), or replacing
+    /// a collapsing one (at the dialog's place); its text's on-screen y then and since: the text moves up from there while the image and
+    /// buttons unfold under it over `STACK_MOVE` ms
     expand: Option<(f32, f64)>,
 }
 
@@ -185,6 +186,8 @@ impl Panel {
             r.pick = pick;
             // (already on screen: no fade in)
             if let Some(y) = expand { (r.expand, r.at) = (Some((y, now)), now - 100.0) }
+            // replacing a dialog that collapses: its image and buttons unfold under its text meanwhile (fading in as usual)
+            else if old.is_some() { r.expand = Some((DIALOG_Y, now)) }
             if let Some((t, a, s)) = saved { (r.thumb, r.ta, r.ts) = (Some(t), (a, a, now, 0.0), (s, s, now, 0.0, false)) }
         }
     }
@@ -824,9 +827,12 @@ mod tests {
         p.response_thumb(2016.0, 1, Some(Image { w: 1, h: 1, rgba: vec![255; 4] }), true);
         let r = p.response.as_ref().unwrap();
         assert_eq!((r.alpha(2100.0), r.scale(2100.0)), (1.0, 1.2));
-        // a plain new tick still opens with stable's pop
+        // a new tick replacing it unfolds in place (its text at the dialog's) while 1 collapses; the first dialog just opens
         p.respond_import(3000.0, map(3), false, Some(3));
-        assert!(p.response.as_ref().unwrap().expand.is_none());
+        assert_eq!(p.response.as_ref().unwrap().expand, Some((DIALOG_Y, 3000.0)));
+        let mut q = Panel::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[]);
+        q.respond_import(0.0, map(1), false, Some(1));
+        assert!(q.response.as_ref().unwrap().expand.is_none());
     }
 
     #[test]
