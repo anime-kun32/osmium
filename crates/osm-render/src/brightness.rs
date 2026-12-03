@@ -6,7 +6,10 @@
 //! KWin's SDR white level, without it the backlight. Light ∝ value + 1 % of the maximum (`light_offset`; fitted on the user's laptop with
 //! HDR: 10 % → 60 nits, 20 % → 114, 40 % → 223, i.e. 0.0544 nits per unit + 5.6), so 0 % still gives light and can be raised. Elsewhere `brightnessctl` (the first backlight device, through logind: no root), which can only raise a
 //! backlight that isn't at its maximum already.
-//! shortcut: one display (not necessarily the window's).
+//! Windows: the built-in panel through the display driver (`\\.\LCD`, IOCTL_VIDEO_*_DISPLAY_BRIGHTNESS, 0-100; the AC and DC values both
+//! set while raised, the originals put back), else the primary monitor over DDC/CI (dxva2's Get/SetMonitorBrightness; slow, ~50 ms a
+//! step, so the ease takes longer there). No admin rights needed for either.
+//! shortcut: one display (the built-in one, else the first / primary), not necessarily the window's.
 //!
 //! The game asks for a factor (`set_lift`); a thread of its own eases the screen there (`PER_SECOND`) in small steps, and `lift` is the
 //! factor reached so far (what the frame is dimmed by, so the screen and the picture move together). The value the raise replaced goes into
@@ -32,12 +35,15 @@ fn busctl(args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn get_int(path: &str, prop: &str) -> Option<i32> {
     busctl(&["get-property", SERVICE, path, "org.kde.ScreenBrightness.Display", prop])?.strip_prefix("i ")?.trim().parse().ok()
 }
 
 /// Set without the brightness pop-up (KDE's flag 1: SuppressIndicator).
 fn set(path: &str, v: i32) -> bool {
+    #[cfg(windows)]
+    if path.starts_with("win:") { return win::set(path, v) }
     if let Some(dev) = path.strip_prefix("brightnessctl:") {
         return Command::new("brightnessctl").args(["-q", "-d", dev, "set", &v.to_string()]).status().is_ok_and(|s| s.success());
     }
@@ -45,23 +51,29 @@ fn set(path: &str, v: i32) -> bool {
 }
 
 /// `brightnessctl -m`'s first backlight: (device, current, max) from "intel_backlight,backlight,496,100%,496".
+#[cfg_attr(windows, allow(dead_code))]
 fn brightnessctl() -> Option<(String, i32, i32)> {
     let out = Command::new("brightnessctl").args(["-m", "-c", "backlight"]).output().ok().filter(|o| o.status.success())?;
     parse_brightnessctl(&String::from_utf8_lossy(&out.stdout))
 }
+#[cfg_attr(windows, allow(dead_code))]
 fn parse_brightnessctl(s: &str) -> Option<(String, i32, i32)> {
     let f: Vec<&str> = s.lines().next()?.split(',').collect();
     Some((f.first()?.to_string(), f.get(2)?.parse().ok()?, f.get(4)?.trim().parse().ok()?))
 }
 
 /// The display to raise: the built-in one, else the first.
+#[cfg_attr(windows, allow(dead_code))]
 fn display() -> Option<String> {
     let names = busctl(&["get-property", SERVICE, "/org/kde/ScreenBrightness", SERVICE, "DisplaysDBusNames"])?;
     let paths: Vec<String> = names.split('"').skip(1).step_by(2).map(|n| format!("/org/kde/ScreenBrightness/{n}")).collect();
     paths.iter().find(|p| busctl(&["get-property", SERVICE, p, "org.kde.ScreenBrightness.Display", "IsInternal"]).as_deref() == Some("b true")).or(paths.first()).cloned()
 }
 
-/// The display, its brightness now and its maximum (KDE first, else brightnessctl).
+/// The display, its brightness now and its maximum (KDE first, else brightnessctl; Windows: the panel, else DDC/CI).
+#[cfg(windows)]
+fn find() -> Option<(String, i32, i32)> { win::find() }
+#[cfg(not(windows))]
 fn find() -> Option<(String, i32, i32)> {
     display().and_then(|p| Some((get_int(&p, "Brightness")?, get_int(&p, "MaxBrightness")?, p))).map(|(c, m, p)| (p, c, m))
         .or_else(|| brightnessctl().map(|(d, c, m)| (format!("brightnessctl:{d}"), c, m)))
@@ -148,6 +160,108 @@ pub fn restore() {
     set(&path, v);
     LIFT.store(1f32.to_bits(), Relaxed);
     if let Some(f) = SAVE.lock().ok().and_then(|s| s.clone()) { let _ = std::fs::remove_file(f); }
+}
+
+/// Windows' brightness controls (plain FFI, no crates): the laptop panel's driver IOCTLs and DDC/CI for monitors.
+#[cfg(windows)]
+mod win {
+    use std::ffi::c_void;
+    type Handle = *mut c_void;
+    const INVALID: Handle = -1isize as Handle;
+    // CTL_CODE(FILE_DEVICE_VIDEO 0x23, function, METHOD_BUFFERED, FILE_ANY_ACCESS)
+    const IOCTL_QUERY: u32 = 0x23 << 16 | 0x126 << 2;
+    const IOCTL_SET: u32 = 0x23 << 16 | 0x127 << 2;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct DisplayBrightness { policy: u8, ac: u8, dc: u8 }
+    #[repr(C)]
+    struct PowerStatus { ac_line: u8, battery_flag: u8, battery_percent: u8, saver: u8, life: u32, full_life: u32 }
+    #[repr(C)]
+    struct PhysicalMonitor { handle: Handle, description: [u16; 128] }
+    #[repr(C)]
+    struct Point { x: i32, y: i32 }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(name: *const u16, access: u32, share: u32, sec: *mut c_void, disposition: u32, flags: u32, template: Handle) -> Handle;
+        fn DeviceIoControl(h: Handle, code: u32, inb: *mut c_void, ins: u32, outb: *mut c_void, outs: u32, ret: *mut u32, ov: *mut c_void) -> i32;
+        fn CloseHandle(h: Handle) -> i32;
+        fn GetSystemPowerStatus(s: *mut PowerStatus) -> i32;
+    }
+    #[link(name = "user32")]
+    extern "system" { fn MonitorFromPoint(p: Point, flags: u32) -> Handle; }
+    #[link(name = "dxva2")]
+    extern "system" {
+        fn GetNumberOfPhysicalMonitorsFromHMONITOR(m: Handle, n: *mut u32) -> i32;
+        fn GetPhysicalMonitorsFromHMONITOR(m: Handle, n: u32, out: *mut PhysicalMonitor) -> i32;
+        fn DestroyPhysicalMonitors(n: u32, a: *mut PhysicalMonitor) -> i32;
+        fn GetMonitorBrightness(h: Handle, min: *mut u32, cur: *mut u32, max: *mut u32) -> i32;
+        fn SetMonitorBrightness(h: Handle, v: u32) -> i32;
+    }
+
+    /// The built-in panel's brightness (both power sources), through the display driver.
+    fn lcd(set: Option<DisplayBrightness>) -> Option<DisplayBrightness> {
+        let name: Vec<u16> = "\\\\.\\LCD".encode_utf16().chain([0]).collect();
+        // GENERIC_READ | GENERIC_WRITE, share read | write, OPEN_EXISTING
+        let h = unsafe { CreateFileW(name.as_ptr(), 0x8000_0000 | 0x4000_0000, 3, std::ptr::null_mut(), 3, 0, std::ptr::null_mut()) };
+        if h.is_null() || h == INVALID { return None }
+        let mut b = set.unwrap_or_default();
+        let mut ret = 0u32;
+        let n = std::mem::size_of::<DisplayBrightness>() as u32;
+        let p = &mut b as *mut DisplayBrightness as *mut c_void;
+        let ok = unsafe { match set {
+            Some(_) => DeviceIoControl(h, IOCTL_SET, p, n, std::ptr::null_mut(), 0, &mut ret, std::ptr::null_mut()),
+            None => DeviceIoControl(h, IOCTL_QUERY, std::ptr::null_mut(), 0, p, n, &mut ret, std::ptr::null_mut()),
+        } };
+        unsafe { CloseHandle(h) };
+        (ok != 0).then_some(b)
+    }
+
+    /// On mains power (else the DC value is the one showing).
+    fn on_ac() -> bool {
+        let mut s = PowerStatus { ac_line: 1, battery_flag: 0, battery_percent: 0, saver: 0, life: 0, full_life: 0 };
+        (unsafe { GetSystemPowerStatus(&mut s) }) == 0 || s.ac_line != 0
+    }
+
+    /// `f` on the primary monitor's first physical monitor (DDC/CI).
+    fn ddc<T>(f: impl FnOnce(Handle) -> Option<T>) -> Option<T> {
+        // MONITOR_DEFAULTTOPRIMARY
+        let m = unsafe { MonitorFromPoint(Point { x: 0, y: 0 }, 1) };
+        let mut n = 0u32;
+        if m.is_null() || unsafe { GetNumberOfPhysicalMonitorsFromHMONITOR(m, &mut n) } == 0 || n == 0 { return None }
+        let mut mons: Vec<PhysicalMonitor> = (0..n).map(|_| PhysicalMonitor { handle: std::ptr::null_mut(), description: [0; 128] }).collect();
+        if unsafe { GetPhysicalMonitorsFromHMONITOR(m, n, mons.as_mut_ptr()) } == 0 { return None }
+        let r = f(mons[0].handle);
+        unsafe { DestroyPhysicalMonitors(n, mons.as_mut_ptr()) };
+        r
+    }
+
+    /// The panel ("win:lcd:<ac>:<dc>:<ac on>", the originals kept to put them back exactly), else DDC/CI ("win:ddc"): (path, now, max).
+    pub(super) fn find() -> Option<(String, i32, i32)> {
+        if let Some(b) = lcd(None) {
+            let ac = on_ac();
+            return Some((format!("win:lcd:{}:{}:{}", b.ac, b.dc, ac as u8), if ac { b.ac } else { b.dc } as i32, 100));
+        }
+        ddc(|h| {
+            let (mut min, mut cur, mut max) = (0u32, 0u32, 0u32);
+            (unsafe { GetMonitorBrightness(h, &mut min, &mut cur, &mut max) } != 0 && max > min).then(|| ("win:ddc".to_string(), cur as i32, max as i32))
+        })
+    }
+
+    pub(super) fn set(path: &str, v: i32) -> bool {
+        if let Some(rest) = path.strip_prefix("win:lcd:") {
+            let f: Vec<u8> = rest.split(':').filter_map(|x| x.parse().ok()).collect();
+            let [ac, dc, on_ac] = f[..] else { return false };
+            // back at the original: both values as they were; else both the same (whichever power source is in use)
+            let orig = if on_ac != 0 { ac } else { dc };
+            let v = v.clamp(0, 100) as u8;
+            // DISPLAYPOLICY_BOTH
+            let b = if v == orig { DisplayBrightness { policy: 3, ac, dc } } else { DisplayBrightness { policy: 3, ac: v, dc: v } };
+            return lcd(Some(b)).is_some();
+        }
+        path == "win:ddc" && ddc(|h| (unsafe { SetMonitorBrightness(h, v.max(0) as u32) } != 0).then_some(())).is_some()
+    }
 }
 
 #[cfg(test)]

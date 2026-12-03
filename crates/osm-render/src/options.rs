@@ -559,7 +559,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     // osmium's own: hit circles, sliders, approach circles and the cursor dimmer (OLED glare / burn-in) or brighter (past SDR white with HDR output)
     if crate::extras::enabled() {
         // (the tooltip: the value, then what it does)
-        t.slider("Hit object brightness", "HitObjectLevel", 0.0, 0.0, 100.0, true, true, "%\nWhile playing, hit circles and the cursor look as they would at this screen brightness, everything else stays at yours (0%: off). Above your brightness the screen is turned up and the game drawn darker by as much. Needs KDE Plasma or brightnessctl.");
+        t.slider("Hit object brightness", "HitObjectLevel", 0.0, 0.0, 100.0, true, true, "%\nWhile playing, hit circles and the cursor look as they would at this screen brightness, everything else stays at yours (0%: off). Above your brightness the screen is turned up and the game drawn darker by as much. Needs KDE Plasma, brightnessctl or Windows.");
     }
     t.check_lit("Show leaderboard during gameplay", "Affects both solo and multiplayer.", "ScoreboardVisible", true);
     let o = t.opts(&[("Options_Graphics_Progress1", "Pie"), ("Options_Graphics_Progress2", "TopRight"), ("Options_Graphics_Progress3", "BottomRight"), ("Options_Graphics_Progress4", "Bottom")]);
