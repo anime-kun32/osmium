@@ -29,7 +29,7 @@ use std::{collections::HashMap, sync::Arc};
 
 mod import;
 mod sources;
-/// The top bit of an osu!direct panel row id that is an import overlay's set, not a download.
+/// The top bit of an osu!direct panel row id that is an Import tab set, not a download.
 pub const IMPORT_ROW: u64 = 1 << 63;
 pub use sources::{copy_lazer_set, copy_stable_set, lazer_file, scan_lazer, scan_stable, LazerFiles, LocalSet, Source};
 
@@ -107,13 +107,13 @@ pub enum Event {
     Respond(OnlineMap),
     /// a row was clicked while its dialog is up: download it
     Download(OnlineMap),
-    /// the import overlay wants an install's sets (`scan_stable` / `scan_lazer`), answer with `import_list`
+    /// the Import tab wants an install's sets (`scan_stable` / `scan_lazer`), answer with `import_list`
     ImportScan(Source),
     /// import these sets (by folder) from that install (`copy_stable_set` / `copy_lazer_set`), answer each with `imported`
     Import(Source, Vec<String>),
     /// an install's set was clicked: show it in the beatmap dialog (`Panel::respond_import`) with its preview
     RespondLocal(Source, LocalSet),
-    /// the import overlay closed or changed install: close the beatmap dialog it opened
+    /// the tab changed, or the Import tab changed install: close the beatmap dialog
     ImportClosed,
 }
 
@@ -212,9 +212,9 @@ pub struct Direct {
     since: f64, prev_t: f64,
     /// the search box has the focus (not while the chat is open), and when it last lost it
     focused: bool, unfocused_at: f64, prev_buttons: i32, inputs: Vec<Input>, vw: f32,
-    /// the installs maps can be imported from (the tabs show when there is one), the tabs' hovers, the pressed tab, the open overlay
-    /// (the Import tab)
-    sources: Vec<Source>, tab_hov: [bool; 2], tab_press: Option<usize>, import: Option<Box<import::Overlay>>,
+    /// the installs maps can be imported from (the tabs show when there is one), the tabs' hovers, the pressed tab, the Import tab
+    /// (made on its first visit, kept after) and whether it is the one shown
+    sources: Vec<Source>, tab_hov: [bool; 2], tab_press: Option<usize>, import: Option<Box<import::ImportTab>>, on_import: bool,
 }
 
 impl Direct {
@@ -243,7 +243,7 @@ impl Direct {
             status: 1, mode: 0, show_dl: false, check_at: f64::MIN,
             drop: None, drop_close: None, drop_hov: None, head_hov: [(false, f64::MIN); 2], drop_press: None,
             btn_hov: [(false, f64::MIN); 3], flash: [f64::MIN; 3], press: None, since: now, focused: true, unfocused_at: f64::MIN, prev_t: now, prev_buttons: 0, inputs: vec![], vw: 640.0,
-            sources: vec![], tab_hov: [false; 2], tab_press: None, import: None }
+            sources: vec![], tab_hov: [false; 2], tab_press: None, import: None, on_import: false }
     }
 
     /// The installs maps can be imported from (the osu!direct / Import tabs show when there is one).
@@ -255,9 +255,9 @@ impl Direct {
         let (x, y) = (left + k as f32 * (TAB_W + 4.0), if left >= BUTTONS[2].1 + 108.0 { 22.5 } else { 2.0 });
         [x, y, x + TAB_W, y + 15.0]
     }
-    /// The Import tab is the current one (its overlay is up, not closing).
-    fn import_tab(&self) -> bool { self.import.as_ref().is_some_and(|o| !o.closing()) }
-    /// An install's sets (the overlay's list), or why they couldn't be read.
+    /// The Import tab is the current one.
+    fn import_tab(&self) -> bool { self.on_import }
+    /// An install's sets (the Import tab's list), or why they couldn't be read.
     pub fn import_list(&mut self, now: f64, source: Source, sets: Result<Vec<LocalSet>, String>) { if let Some(o) = self.import.as_mut() { o.set_list(now, source, sets) } }
     /// A set's import finished (`ok`: copied into Songs/).
     pub fn imported(&mut self, now: f64, source: Source, folder: &str, ok: bool) { let vw = self.vw; if let Some(o) = self.import.as_mut() { o.imported(now, source, folder, ok, vw) } }
@@ -269,8 +269,8 @@ impl Direct {
         o.import_from_dialog(self, now, folder);
         self.import = Some(o);
     }
-    /// The import overlay's rows for the osu!direct panel (none without it): the sets being imported.
-    pub fn import_panel_rows(&self) -> Vec<crate::downloads::Item> { self.import.as_ref().filter(|o| !o.closing()).map_or(vec![], |o| o.panel_rows()) }
+    /// The Import tab's rows for the osu!direct panel (on either tab): the sets being imported.
+    pub fn import_panel_rows(&self) -> Vec<crate::downloads::Item> { self.import.as_ref().map_or(vec![], |o| o.panel_rows()) }
     /// A ticked set's panel row was clicked (`IMPORT_ROW` ids): untick it; true when it was.
     pub fn import_unpick(&mut self, now: f64, id: u64) -> bool {
         let Some(mut o) = self.import.take() else { return false };
@@ -279,7 +279,7 @@ impl Direct {
         r
     }
     /// The ticked sets listed under the panel's dialog (newest first; the newest tick is the dialog itself).
-    pub fn import_panel_stack(&self) -> Vec<(u64, OnlineMap)> { self.import.as_ref().filter(|o| !o.closing()).map_or(vec![], |o| o.panel_stack()) }
+    pub fn import_panel_stack(&self) -> Vec<(u64, OnlineMap)> { self.import.as_ref().filter(|_| self.on_import).map_or(vec![], |o| o.panel_stack()) }
     /// The panel id of a listed set (`IMPORT_ROW` | its hash).
     pub fn import_row_id(source: Source, folder: &str) -> u64 { import::row_id(source, folder) }
 
@@ -414,13 +414,13 @@ impl Direct {
         self.inputs.push(Input { t: now as i32, x: i.mouse.0, y: i.mouse.1, keys: i.buttons });
         let cut = self.inputs.partition_point(|p| (p.t as f64) < now - 700.0);
         self.inputs.drain(..cut.saturating_sub(1));
-        // the import overlay has the screen while it is up (the search box keeps following the chat)
+        // (the search box keeps following the chat)
         if self.focused == i.chat {
             self.focused = !i.chat;
             if self.focused { self.since = now } else { self.unfocused_at = now }
         }
-        // the osu!direct / Import tabs (osmium): hover "click-short", a click (release over the pressed tab) switches; the Import tab is
-        // the import overlay, opened over the screen and closed on leaving it (its lists are read again each time)
+        // the osu!direct / Import tabs (osmium): hover "click-short", a click (release over the pressed tab) switches at once; the Import
+        // tab reads the installs on its first visit and keeps its lists and picks after
         let mut switch = None;
         let mut on_tabs = false;
         if !self.sources.is_empty() && self.drop.is_none() {
@@ -433,23 +433,28 @@ impl Direct {
             }
             if released != 0 { self.tab_press = None }
         }
-        let tab_wanted = switch.filter(|&k| (k == 1) != self.import_tab());
-        if tab_wanted.is_some() { sounds.push("click-short-confirm") }
-        if let Some(mut o) = self.import.take() {
-            if tab_wanted == Some(0) { o.close(self, now) }
-            let (b, p, rl) = if on_tabs { (0, 0, 0) } else { (buttons, pressed, released) };
-            let keep = o.update(self, now, i, m, b, p, rl, taken, dtf, h as f32, &mut sounds);
-            if keep { self.import = Some(o) }
-            return (sounds, Action::None);
+        if let Some(k) = switch.filter(|&k| (k == 1) != self.on_import) {
+            sounds.push("click-short-confirm");
+            self.on_import = k == 1;
+            let mut o = match self.import.take() {
+                Some(o) => o,
+                None => {
+                    // every install is read: the one with more sets is shown
+                    self.events.extend(self.sources.iter().map(|&s| Event::ImportScan(s)));
+                    Box::new(import::ImportTab::new(now, self.sources.clone()))
+                }
+            };
+            // the beatmap dialog belongs to the tab that opened it
+            if self.on_import { self.events.push(Event::ImportClosed); o.show(self) } else { o.hide(self, now) }
+            self.import = Some(o);
+            self.drop = None;
         }
-        if tab_wanted == Some(1) {
-            let o = import::Overlay::new(now, self.sources.clone());
-            // every install is read: the one with more sets is shown
-            self.events.extend(self.sources.iter().map(|&s| Event::ImportScan(s)));
-            // the results leave as a finished download's row does (they come back, fading in, when it closes)
-            for r in &self.rows { let mut g = r.clone(); g.leaving = Some((now, false)); self.gone_rows.push(g) }
-            self.import = Some(Box::new(o));
-            return (sounds, Action::None);
+        if self.on_import {
+            let mut o = self.import.take().expect("the Import tab");
+            let (b, p, rl) = if on_tabs { (0, 0, 0) } else { (buttons, pressed, released) };
+            let leave = o.update(self, now, i, m, b, p, rl, taken, dtf, h as f32, &mut sounds);
+            self.import = Some(o);
+            return (sounds, if leave { Action::Back } else { Action::None });
         }
         // new results: the spinner fades out, the rows take their slots (moving over the row width in ms, ease out)
         if std::mem::take(&mut self.failed) {
@@ -617,8 +622,8 @@ impl Direct {
         let (vw, rw) = (self.vw, Self::row_w(self.vw));
         cv.cmds.push(Cmd::Clip(Some([0.0, 82.0 * r, (vw - 124.0) * r, 432.0 * r])));
         self.gone_rows.retain(|g| g.leaving.is_some_and(|(t, dim)| now - t < if dim { 1000.0 } else { 300.0 }));
-        // (the results are away while the import overlay is up)
-        let hidden = self.import.as_ref().is_some_and(|o| !o.closing());
+        // (the results are away on the Import tab)
+        let hidden = self.on_import;
         let rows: Vec<(usize, bool)> = (0..if hidden { 0 } else { self.rows.len() }).map(|k| (k, false)).chain((0..self.gone_rows.len()).map(|k| (k, true))).collect();
         for (k, gone) in rows {
             let row = if gone { &self.gone_rows[k] } else { &self.rows[k] };
@@ -714,9 +719,7 @@ impl Direct {
         let (info, status_l, mode_l, check_l) = (l(self.info), l("OnlineSelection_Status"), l("OnlineSelection_Mode"), l("OnlineSelection_ShowAlreadyDownloadedMaps"));
         let info = self.info_text.clone().unwrap_or(info);
         self.text(&mut cv, &info, 11.0, Face::Bold, (20.0, 40.0), (0.0, 0.0), [154, 205, 50], 1.0, false);
-        let rows_at = cv.cmds.len();
         self.draw_rows(&mut cv, now);
-        let rows_end = cv.cmds.len();
         let buttons: Vec<(String, [u8; 3])> = BUTTONS.iter().map(|b| (l(b.0), b.2)).collect();
         self.draw_buttons(&mut cv, &buttons, self.btn_hov, self.flash, 1.0, now);
         self.text(&mut cv, &status_l, 11.0, Face::Bold, (5.0, 55.0), (0.0, 0.0), WHITE, 1.0, false);
@@ -750,16 +753,12 @@ impl Direct {
                 self.text(&mut cv, "\u{f054}", 10.0, Face::Awesome, (x0 + 6.0, ry + 9.0), (0.5, 0.5), [0; 3], fa, false);
             }
         }
-        // the import overlay: the screen's controls fade out under it (the background stays)
-        // (the result rows animate on their own)
-        if let Some(mut o) = self.import.take() {
-            let k = 1.0 - o.alpha(now);
-            crate::draw::fade_from_range(&mut cv, controls, rows_at, k);
-            crate::draw::fade_from(&mut cv, rows_end, k);
-            o.draw(self, &mut cv, now);
-            self.import = Some(o)
+        // the Import tab: in place of osu!direct's controls and rows (the background stays)
+        if self.on_import {
+            cv.cmds.truncate(controls);
+            if let Some(mut o) = self.import.take() { o.draw(self, &mut cv, now); self.import = Some(o) }
         }
-        // the osu!direct / Import tabs, over the overlay: dropdown-header boxes, the current one dark pink with bold text
+        // the osu!direct / Import tabs: dropdown-header boxes, the current one dark pink with bold text
         if !self.sources.is_empty() {
             let cur = self.import_tab() as usize;
             for (k, label) in ["osu!direct", "Import"].into_iter().enumerate() {

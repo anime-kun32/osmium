@@ -174,7 +174,7 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// re-download prompt is about, "Go to map" picked, the dialog's preview (set, engine, length)
     row_dls: RefCell<std::collections::HashSet<u32>>, dl_events: RefCell<Vec<(u32, Option<bool>)>>,
     /// imports from osu!(stable) / osu!(lazer): the copy threads' messages, finished sets for the open osu!direct, the beatmap dialog's Import picks
-    /// the import overlay's rows in the osu!direct panel (ticked / importing sets) and clicks on them (unticks)
+    /// the Import tab's rows in the osu!direct panel (ticked / importing sets) and clicks on them (unticks)
     import_rows: RefCell<Vec<osm_render::downloads::Item>>, import_unpicks: RefCell<Vec<u64>>,
     import_chan: (mpsc::Sender<CopyMsg>, mpsc::Receiver<CopyMsg>), import_events: RefCell<Vec<(osm_render::direct::Source, String, bool)>>, import_progress: RefCell<Vec<(osm_render::direct::Source, String, f64)>>, import_picks: RefCell<Vec<String>>, redownload: RefCell<Option<(osm_render::direct::OnlineMap, bool)>>,
     goto_set: std::cell::Cell<Option<u32>>, preview_audio: RefCell<Option<(u32, osm_audio::Engine, f64)>>,
@@ -735,7 +735,7 @@ impl Ctx<'_> {
         for e in events {
             use osm_render::downloads::Event;
             match e {
-                // (an import overlay's ticked set: untick it)
+                // (an Import tab's ticked set: untick it)
                 Event::Abort(id) if id & osm_render::direct::IMPORT_ROW != 0 => self.import_unpicks.borrow_mut().push(id),
                 Event::Abort(id) => self.ask_abort(id),
                 Event::GoTo(set) => self.goto_set.set(Some(set)),

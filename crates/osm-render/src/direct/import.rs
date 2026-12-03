@@ -1,12 +1,13 @@
-//! The import overlay over osu!direct (osmium's own; stable has none): the beatmap sets of the user's osu!(stable) install or
-//! osu!(lazer) library (`sources`) as osu!direct's rows, picked in bulk and copied into osmium's Songs/. Laid out like the screen under
-//! it (virtual units, 480 high): a black backdrop (alpha 0.6, osu!direct's controls fading out under it; backdrop and controls fade in /
-//! out over 200 ms), the search box at (20, 20), the info line at (20, 40), pButtons Select all (YellowGreen) / Select none (Gray)
+//! osu!direct's Import tab (osmium's own; stable has none): the beatmap sets of the user's osu!(stable) install or
+//! osu!(lazer) library (`sources`) as osu!direct's rows, picked in bulk and copied into osmium's Songs/. Laid out like the osu!direct tab,
+//! in its place (virtual units, 480 high): the search box at (20, 20), the info line at (20, 40), pButtons Select all (YellowGreen) / Select none (Gray)
 //! (330 / 435, 20; importing is the osu!direct panel dialog's Import: every ticked set), "Mode:" at (180, 55) with osu!direct's Mode
 //! dropdown (220, 54, 85 wide: sets with a difficulty of that ruleset), "Import from:" (11 bold, (5, 55)) and a dropdown of the installs found after it (osu!direct's
-//! dropdowns: header, list motion, sounds; each install keeps its own list and picks; changing closes the beatmap dialog). Opening reads
+//! dropdowns: header, list motion, sounds; each install keeps its own list and picks; changing closes the beatmap dialog). The first visit reads
 //! every install and shows the one with more sets (stable on a tie) unless one was picked meanwhile. The checkbox "Show
-//! already imported maps" at (320, 54), rows in the same scroll area. Opening, the top bar slides down from above (400 ms, ease out).
+//! already imported maps" at (320, 54), rows in the same scroll area.
+//! Switching tabs swaps the screens at once; picks, lists and filters stay for the next visit (the beatmap dialog closes on leaving and
+//! the newest tick's comes back). Esc / Back leave osu!direct from either tab.
 //!
 //! Rows are osu!direct's (`Direct::draw_row`) 20 further right, with a pCheckbox (0.88) centred at (20, row + 14) for sets osmium doesn't
 //! have; ticking one picks the set (the row turns pink) and makes it the osu!direct panel's beatmap dialog (image, Import / Cancel / View
@@ -18,8 +19,7 @@
 //! spinner fades in over 200 ms and the rows shown dim out over 1000 ms (their thumbnails go at once); it answers once the spinner is in
 //! (`SEARCH_MS`; the filter is instant) or the install's list is read: the dimmed rows leave (300 ms fade from where they got to, 50
 //! right), the matches fade in over 300 ms, the spinner fades out over 200 ms. An imported row
-//! (and every row when the overlay closes) fades out over 300 ms moving 50 right; the rows under a removed one move up over the row
-//! width in ms (ease out). Opening sends osu!direct's own rows away the same way; closing fades them back in.
+//! fades out over 300 ms moving 50 right; the rows under a removed one move up over the row width in ms (ease out).
 use super::*;
 
 const LABELS: [(&str, [u8; 3]); 2] = [("Select all", [154, 205, 50]), ("Select none", [128, 128, 128])];
@@ -129,8 +129,7 @@ struct Gone { look: Look, y: f32, t0: f64, dim: bool, from: f32 }
 /// How long a search takes before its results show: the spinner's fade in (the filter itself is instant)
 const SEARCH_MS: f64 = 200.0;
 
-pub(super) struct Overlay {
-    opened: f64, closing: Option<f64>,
+pub(super) struct ImportTab {
     /// the installs found, the one shown, the others' lists while hidden, read errors (`Some("")` once read without one); `auto`: the
     /// one shown is still the automatic pick (the install with more sets, decided once every list is read)
     sources: Vec<Source>, source: Source, stash: [Option<Vec<Item>>; 2], errors: [Option<String>; 2], read: [bool; 2], auto: bool,
@@ -153,9 +152,9 @@ pub(super) struct Overlay {
     queued: usize, done: usize, failed: usize,
 }
 
-impl Overlay {
+impl ImportTab {
     pub(super) fn new(now: f64, sources: Vec<Source>) -> Self {
-        Self { opened: now, closing: None, source: sources[0], sources, stash: [None, None], errors: [None, None], read: [false; 2], auto: true,
+        Self { source: sources[0], sources, stash: [None, None], errors: [None, None], read: [false; 2], auto: true,
             src_drop: Dropdown::new(70.0, DROP_W), mode_drop: Dropdown::new(DROPS[1].0, DROPS[1].2), mode: 0,
             items: None, shown: vec![], gone: vec![], query: String::new(), edit: TextEdit::default(), next_filter: -1.0,
             // opening is a search: the spinner until the install's list is read
@@ -165,7 +164,6 @@ impl Overlay {
             release_on: None, responding: None, dialog_ticked: false, ticks: 0, queued: 0, done: 0, failed: 0 }
     }
 
-    pub(super) fn closing(&self) -> bool { self.closing.is_some() }
 
     /// An install's list arrived (or couldn't be read: the error shows on the info line).
     pub(super) fn set_list(&mut self, now: f64, source: Source, sets: Result<Vec<LocalSet>, String>) {
@@ -207,7 +205,7 @@ impl Overlay {
         self.responding = None;
     }
 
-    /// The osu!direct panel's rows for this overlay: the sets being imported ("importing..."), in list order; ids `IMPORT_ROW` | a hash
+    /// The osu!direct panel's rows for this tab: the sets being imported ("importing..."), in list order; ids `IMPORT_ROW` | a hash
     /// of install + folder.
     pub(super) fn panel_rows(&self) -> Vec<crate::downloads::Item> {
         use crate::downloads::{Item as Row, Status};
@@ -343,14 +341,14 @@ impl Overlay {
             suffix: if it.importing.is_some() { " [Importing]" } else if it.set.exists { " [Imported]" } else { "" }, check: pickable.then_some((it.selected, it.check_at)), progress: it.progress }
     }
 
-    /// Every shown row leaves: dimmed (a new filter) or removed (closing).
-    fn leave_all(&mut self, now: f64, dim: bool, vw: f32) {
+    /// Every shown row dims out (a new filter).
+    fn dim_all(&mut self, now: f64, vw: f32) {
         for k in 0..self.shown.len() {
             let ix = self.shown[k];
             let mut look = self.look(ix, now, vw);
             // a dimmed osu!direct row loses its thumbnail at once
-            if dim { look.thumb = None }
-            self.gone.push(Gone { look, y: item_y(&self.items.as_ref().unwrap()[ix], now), t0: now, dim, from: 1.0 });
+            look.thumb = None;
+            self.gone.push(Gone { look, y: item_y(&self.items.as_ref().unwrap()[ix], now), t0: now, dim: true, from: 1.0 });
         }
         self.shown.clear();
     }
@@ -358,7 +356,7 @@ impl Overlay {
     /// A search starts (as osu!direct's: "Searching...", the spinner fades in over 200 ms, the rows shown dim out over 1000 ms); it
     /// answers after `SEARCH_MS`, or once the install's list is read (`finish_search`).
     fn search(&mut self, now: f64, vw: f32) {
-        self.leave_all(now, true, vw);
+        self.dim_all(now, vw);
         if self.searching.is_none() { self.spinner_a.go(1.0, 200.0, now) }
         self.searching = Some(now);
     }
@@ -380,29 +378,23 @@ impl Overlay {
         self.slots(now, None);
     }
 
-    /// Backdrop and controls: in over 200 ms, out over 200 ms.
-    pub(super) fn alpha(&self, now: f64) -> f32 { self.closing.map_or(prog(now, self.opened, 200.0), |t| 1.0 - prog(now, t, 200.0)) }
-
-    /// How far the top bar has come down since opening (0 .. 1: 400 ms, ease out); closing only fades it.
-    fn slide(&self, now: f64) -> f32 { ease_out(prog(now, self.opened, 400.0)) }
-
-    /// Closing: the rows leave, osu!direct's fade back in, the beatmap dialog this opened closes.
-    pub(super) fn close(&mut self, d: &mut Direct, now: f64) {
-        if self.closing.is_some() { return }
-        self.closing = Some(now);
-        if self.searching.take().is_some() { self.spinner_a.go(0.0, 200.0, now) }
-        self.leave_all(now, false, d.vw);
-        for r in &mut d.rows { (r.born, r.hov) = (now, (false, f64::MIN, 25.0)) }
+    /// Leaving the tab: an open list shuts and the beatmap dialog this opened closes (picks, lists and filters stay).
+    pub(super) fn hide(&mut self, d: &mut Direct, now: f64) {
+        self.src_drop.shut(now);
+        self.mode_drop.shut(now);
         d.events.push(Event::ImportClosed);
+        (self.responding, self.dialog_ticked) = (None, false);
     }
+
+    /// Back on the tab: the newest tick's dialog again.
+    pub(super) fn show(&mut self, d: &mut Direct) { self.sync_dialog(d) }
 
     /// The install dropdown's x (virtual): after "Import from:", as osu!direct's Status one after its label.
     fn src_x(d: &mut Direct, h: f32) -> f32 { 5.0 + d.text_w("Import from:", 11.0, Face::Bold, h) + 5.0 }
 
-    /// One frame (`m`: the mouse in virtual units); false once it closed and its rows left.
+    /// One frame (`m`: the mouse in virtual units); true when Esc / Back asks to leave osu!direct.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn update(&mut self, d: &mut Direct, now: f64, i: &In, (mx, my): (f32, f32), buttons: i32, pressed: i32, released: i32, taken: bool, dtf: f32, h: f32, sounds: &mut Vec<&'static str>) -> bool {
-        if let Some(t) = self.closing { return now - t < 300.0 }
         let vw = d.vw;
         let inside = |b: [f32; 4]| mx >= b[0] && mx < b[2] && my >= b[1] && my < b[3];
         // typing filters 600 ms after the last change, Enter at once (as osu!direct's search)
@@ -412,9 +404,10 @@ impl Overlay {
         if i.enter && self.next_filter >= 0.0 { self.next_filter = now }
         if self.next_filter >= 0.0 && self.next_filter <= now { self.next_filter = -1.0; self.search(now, vw) }
         if self.searching.is_some_and(|t| now - t >= SEARCH_MS) && !self.waiting() { self.finish_search(now) }
-        if i.escape { sounds.push("menuback"); self.close(d, now) }
+        let mut leave = i.escape;
+        if leave { sounds.push("menuback") }
         let (_, back) = d.back.update(now, (mx, my), pressed != 0, None, sounds);
-        if back { self.close(d, now) }
+        leave |= back;
         for b in 0..2 {
             let on = inside(Direct::button_rect(b));
             if on != self.btn_hov[b].0 { self.btn_hov[b] = (on, now); if on { sounds.push("click-short") } }
@@ -530,7 +523,7 @@ impl Overlay {
                 _ => {}
             }
         }
-        true
+        leave
     }
 
     /// One row: its checkbox and the osu!direct row 20 further right.
@@ -542,11 +535,10 @@ impl Overlay {
     }
 
     pub(super) fn draw(&mut self, d: &mut Direct, cv: &mut Canvas, now: f64) {
-        let a = self.alpha(now);
+        // (full alpha: the helpers take one for osu!direct's own fades)
+        let a = 1.0;
         let (w, h, r) = (cv.w as f32, cv.h as f32, cv.h as f32 / 480.0);
-        if a > 0.0 {
-            cv.rect(0.0, 0.0, w, h, [0.0; 3], 0.6 * a, false);
-            let top = cv.cmds.len();
+        {
             let selected = self.items.iter().flatten().filter(|i| i.selected).count();
             let busy = self.done + self.failed < self.queued;
             let info = match &self.items {
@@ -573,8 +565,6 @@ impl Overlay {
             let q = self.query.clone();
             let before = self.edit.before_caret(&q).to_string();
             d.draw_search_box(cv, &q, &before, a, now);
-            // the top bar comes down from above the screen
-            crate::draw::shift_from(cv, top, (0.0, -80.0 * (1.0 - self.slide(now)) * r));
         }
         // the `searching` spinner at the centre of the 4:3 field (osu!direct's)
         if let Some(sp) = d.spinner.clone() { Direct::sprite(cv, &sp, (w / 2.0, 240.0 * r), 1.0, WHITE, self.spinner_a.at(now)) }
@@ -637,11 +627,10 @@ mod tests {
         // osu!direct's own rows (one result)
         d.response(0.0, Some("1\n9 x.osz|A|T|m|1|9|2024-01-01 00:00:00|9|1|0|0|1|1|E@0"));
         let mut t = 0.0;
-        // the Import tab (top right) opens the overlay and asks for the list; osu!direct's row leaves
+        // the Import tab (top right) asks for the lists
         click(&mut d, &mut t, (600.0, 10.0));
         let ev = d.take_events();
         assert!(d.import.is_some() && ev.contains(&Event::ImportScan(Source::Stable)) && ev.contains(&Event::ImportScan(Source::Lazer)));
-        assert!(d.gone_rows.iter().any(|g| g.map.set_id == 9 && g.leaving.is_some_and(|l| !l.1)));
         d.import_list(t, Source::Stable, Ok(vec![set("1 a", "Alpha", false), set("2 b", "Beta", false), set("3 c", "Gamma", true)]));
         // (lazer has fewer sets: stable stays shown)
         d.import_list(t, Source::Lazer, Ok(vec![set("9 z", "Zeta", false)]));
@@ -688,36 +677,37 @@ mod tests {
         d.imported(t, Source::Stable, "2 b", false);
         let o = d.import.as_ref().unwrap();
         assert_eq!((o.done, o.failed, o.items.as_ref().unwrap()[0].set.exists, o.queued), (1, 1, true, 2));
-        // Esc: the rows leave (300 ms), osu!direct's fade back in; then it has the screen again
+        // Esc leaves osu!direct (from either tab)
         t += 16.0;
-        d.update(t, &frame(t, (0.0, 0.0), 0, &[], false, true), (640, 480));
-        let o = d.import.as_ref().unwrap();
-        assert!(o.shown.is_empty() && o.gone.iter().any(|g| !g.dim && g.t0 == t) && d.rows[0].born == t);
-        d.update(t + 310.0, &frame(t, (0.0, 0.0), 0, &[], false, false), (640, 480));
-        assert!(d.import.is_none() && d.take_events().contains(&Event::ImportClosed));
+        assert_eq!(d.update(t, &frame(t, (0.0, 0.0), 0, &[], false, true), (640, 480)).1, crate::direct::Action::Back);
     }
 
     #[test]
-    fn the_osu_direct_tab_closes_the_import_tab() {
+    fn switching_tabs_keeps_the_import_tab() {
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true };
         let mut d = Direct::new(&skin, &[], |k| k.to_string(), None, 0.0);
         d.set_import_sources(vec![Source::Stable]);
         let mut t = 0.0;
         click(&mut d, &mut t, (600.0, 10.0));
-        assert!(d.import_tab());
-        // the current tab does nothing; the other one switches back
+        assert!(d.import_tab() && d.take_events().contains(&Event::ImportScan(Source::Stable)));
+        d.import_list(t, Source::Stable, Ok(vec![set("1 a", "Alpha", false), set("2 b", "Beta", false)]));
+        d.import.as_mut().unwrap().set_tick(1, true, t);
+        // the current tab does nothing; the other one switches at once, closing the Import tab's dialog
         click(&mut d, &mut t, (600.0, 10.0));
         assert!(d.import_tab());
+        d.take_events();
         click(&mut d, &mut t, (540.0, 10.0));
-        assert!(!d.import_tab() && d.import.is_some());
-        t += 310.0;
-        d.update(t, &frame(t, (0.0, 0.0), 0, &[], false, false), (640, 480));
-        assert!(d.import.is_none());
+        assert!(!d.import_tab() && d.take_events() == [Event::ImportClosed]);
+        // back: no new read, the pick kept, its dialog again
+        click(&mut d, &mut t, (600.0, 10.0));
+        let ev = d.take_events();
+        assert!(d.import.as_ref().unwrap().items.as_ref().unwrap()[1].selected);
+        assert!(!ev.iter().any(|e| matches!(e, Event::ImportScan(_))) && ev.iter().any(|e| matches!(e, Event::RespondLocal(_, s) if s.folder == "2 b")));
     }
 
     #[test]
     fn an_imported_row_slides_out_and_the_rest_move_up() {
-        let mut o = Overlay::new(0.0, vec![Source::Stable]);
+        let mut o = ImportTab::new(0.0, vec![Source::Stable]);
         o.set_list(0.0, Source::Stable, Ok(vec![set("1 a", "Alpha", false), set("2 b", "Beta", false)]));
         o.finish_search(0.0);
         o.imported(100.0, Source::Stable, "1 a", true, 640.0);
@@ -726,16 +716,14 @@ mod tests {
         assert_eq!((o.shown.as_slice(), o.gone.len(), o.gone[0].y, o.gone[0].dim), (&[1][..], 1, 0.0, false));
         assert_eq!(items[1].y, (30.0, 0.0, 100.0, 490.0));
         assert!(item_y(&items[1], 345.0) > 0.0 && item_y(&items[1], 590.0) == 0.0);
-        // closing fades; the top bar stays down (it only slides in on opening)
-        o.closing = Some(1000.0);
-        assert_eq!((o.slide(1100.0), o.alpha(1100.0)), (1.0, 0.5));
     }
     #[test]
     fn tabs_switch_installs_keeping_each_list() {
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true };
         let mut d = Direct::new(&skin, &[], |k| k.to_string(), None, 0.0);
         d.set_import_sources(vec![Source::Stable, Source::Lazer]);
-        d.import = Some(Box::new(Overlay::new(0.0, vec![Source::Stable, Source::Lazer])));
+        d.import = Some(Box::new(ImportTab::new(0.0, vec![Source::Stable, Source::Lazer])));
+        d.on_import = true;
         d.import_list(10.0, Source::Stable, Ok(vec![set("1 a", "Alpha", false)]));
         d.import.as_mut().unwrap().items.as_mut().unwrap()[0].selected = true;
         // a lazer answer before its tab is shown waits for it; switching shows it, the stable list (with its pick) waits
@@ -750,14 +738,14 @@ mod tests {
         o.imported(50.0, Source::Lazer, "x", true, 640.0);
         assert_eq!(o.done, 1);
         // a tab never read asks for its list
-        let mut o2 = Overlay::new(0.0, vec![Source::Stable, Source::Lazer]);
+        let mut o2 = ImportTab::new(0.0, vec![Source::Stable, Source::Lazer]);
         o2.switch(&mut d, 60.0, Source::Lazer, 640.0);
         assert!(d.take_events().contains(&Event::ImportScan(Source::Lazer)));
     }
 
     #[test]
     fn a_search_dims_spins_then_answers_like_osu_direct() {
-        let mut o = Overlay::new(0.0, vec![Source::Stable]);
+        let mut o = ImportTab::new(0.0, vec![Source::Stable]);
         // opening: "Searching..." and the spinner until the list is read and the spinner is in
         assert_eq!((o.searching, o.spinner_a.at(100.0)), (Some(0.0), 0.5));
         o.set_list(50.0, Source::Stable, Ok(vec![set("1 a", "Alpha", false), set("2 b", "Beta", false)]));
@@ -777,26 +765,27 @@ mod tests {
     fn opens_on_the_install_with_more_sets_and_the_dropdown_switches() {
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true };
         let mut d = Direct::new(&skin, &[], |k| k.to_string(), None, 0.0);
-        let mut o = Overlay::new(0.0, vec![Source::Stable, Source::Lazer]);
+        let mut o = ImportTab::new(0.0, vec![Source::Stable, Source::Lazer]);
         // stable answers first; the search waits for lazer, which has more sets: lazer is shown
         o.set_list(10.0, Source::Stable, Ok(vec![set("1 a", "Alpha", false)]));
         assert!(o.waiting() && o.source == Source::Stable);
         o.set_list(20.0, Source::Lazer, Ok(vec![set("8 y", "Ypsilon", false), set("9 z", "Zeta", false)]));
         assert_eq!((o.source, o.waiting(), o.items.as_ref().map(Vec::len), o.stash[0].as_ref().map(Vec::len)), (Source::Lazer, false, Some(2), Some(1)));
         // a read error counts as none
-        let mut o2 = Overlay::new(0.0, vec![Source::Stable, Source::Lazer]);
+        let mut o2 = ImportTab::new(0.0, vec![Source::Stable, Source::Lazer]);
         o2.set_list(10.0, Source::Lazer, Err("broken".into()));
         o2.set_list(20.0, Source::Stable, Ok(vec![set("1 a", "Alpha", false)]));
         assert_eq!(o2.source, Source::Stable);
         // picked by hand before the lists are in: kept
-        let mut o3 = Overlay::new(0.0, vec![Source::Stable, Source::Lazer]);
+        let mut o3 = ImportTab::new(0.0, vec![Source::Stable, Source::Lazer]);
         o3.switch(&mut d, 5.0, Source::Stable, 640.0);
         o3.set_list(10.0, Source::Stable, Ok(vec![set("1 a", "Alpha", false)]));
         o3.set_list(20.0, Source::Lazer, Ok(vec![set("8 y", "Ypsilon", false), set("9 z", "Zeta", false)]));
         assert_eq!((o3.source, o3.waiting()), (Source::Stable, false));
         // the dropdown: the header opens the list, its second row picks lazer (as osu!direct's dropdowns)
         d.import = Some(Box::new(o3));
-        let (x, y) = (Overlay::src_x(&mut d, 480.0), Dropdown::Y);
+        d.on_import = true;
+        let (x, y) = (ImportTab::src_x(&mut d, 480.0), Dropdown::Y);
         let mut t = 100.0;
         click(&mut d, &mut t, (x + 20.0, y + 5.0));
         assert!(d.import.as_ref().unwrap().src_drop.open.is_some());
@@ -812,10 +801,11 @@ mod tests {
         use crate::downloads::Status;
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true };
         let mut d = Direct::new(&skin, &[], |k| k.to_string(), None, 0.0);
-        let mut o = Overlay::new(0.0, vec![Source::Stable]);
+        let mut o = ImportTab::new(0.0, vec![Source::Stable]);
         o.set_list(0.0, Source::Stable, Ok(vec![set("1 a", "Alpha", false), set("2 b", "Beta", false), set("3 c", "Gamma", false)]));
         o.finish_search(0.0);
         d.import = Some(Box::new(o));
+        d.on_import = true;
         let mut t = 1000.0;
         let dialog = |e: &[Event]| e.iter().find_map(|e| if let Event::RespondLocal(_, s) = e { Some(s.folder.clone()) } else { None });
         // each tick becomes the dialog; the earlier ones are listed under it, newest first
@@ -853,10 +843,11 @@ mod tests {
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true };
         let mut d = Direct::new(&skin, &[], |k| k.to_string(), None, 0.0);
         let with = |f: &str, diffs: &[&str]| { let mut s = set(f, f, false); s.map.diffs = diffs.iter().map(|x| x.to_string()).collect(); s };
-        let mut o = Overlay::new(0.0, vec![Source::Stable]);
+        let mut o = ImportTab::new(0.0, vec![Source::Stable]);
         o.set_list(0.0, Source::Stable, Ok(vec![with("std", &["Easy@0"]), with("mania", &["4K@3", "7K@3"]), with("mixed", &["Hard@0", "Oni@1"])]));
         o.finish_search(0.0);
         d.import = Some(Box::new(o));
+        d.on_import = true;
         // "Mode:" header at (220, 54): open it, pick osu!taiko (row 2)
         let mut t = 100.0;
         click(&mut d, &mut t, (240.0, 60.0));
@@ -884,7 +875,7 @@ mod tests {
 
     #[test]
     fn an_import_fills_the_green_bar_and_leaves_full() {
-        let mut o = Overlay::new(0.0, vec![Source::Stable]);
+        let mut o = ImportTab::new(0.0, vec![Source::Stable]);
         o.set_list(0.0, Source::Stable, Ok(vec![set("1 a", "Alpha", false), set("2 b", "Beta", false)]));
         o.finish_search(0.0);
         assert!(o.import_folder(10.0, "1 a") && o.import_folder(10.0, "2 b"));
@@ -903,10 +894,11 @@ mod tests {
     fn ticking_the_set_whose_dialog_is_up_keeps_that_dialog() {
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true };
         let mut d = Direct::new(&skin, &[], |k| k.to_string(), None, 0.0);
-        let mut o = Overlay::new(0.0, vec![Source::Stable]);
+        let mut o = ImportTab::new(0.0, vec![Source::Stable]);
         o.set_list(0.0, Source::Stable, Ok(vec![set("1 a", "Alpha", false), set("2 b", "Beta", false)]));
         o.finish_search(0.0);
         d.import = Some(Box::new(o));
+        d.on_import = true;
         let mut t = 1000.0;
         // a plain click: its dialog (the panel shows set 5, as every test set's id)
         click(&mut d, &mut t, (100.0, 95.0));

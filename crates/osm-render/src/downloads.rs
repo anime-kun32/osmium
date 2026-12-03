@@ -30,7 +30,7 @@ use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status { Waiting, Starting, Downloading, Done,
-    /// osmium's import overlay: a set being copied in (no bars, "importing...")
+    /// osmium's Import tab: a set being copied in (no bars, "importing...")
     Importing }
 
 /// One listed download: `progress` once bytes arrive (0..1).
@@ -49,7 +49,7 @@ struct Row { item: Item, y: (f32, f32, f64), hov: (bool, f64, [f32; 4]) }
 struct Gone { item: Item, y: f32, t0: f64, fly: bool, bg: [f32; 4] }
 
 const BG: [f32; 4] = [40.0, 40.0, 40.0, 150.0];
-/// the import overlay's stacked sets: one per 40 units (three 12-unit lines + 4)
+/// the Import tab's stacked sets: one per 40 units (three 12-unit lines + 4)
 const STACK_STEP: f32 = 40.0;
 /// the dialog's text block's y (its artist line) and how long a stacked set takes to move / a replaced dialog to collapse (ms)
 const DIALOG_Y: f32 = 74.0;
@@ -94,7 +94,7 @@ enum Do { GoTo, Download(bool), Cancel, Url(String), Import }
 /// The beatmap dialog: its map, x and buttons (+ hover / flash / pressed), thumbnail (image, alpha (from, to, start, ms), scale
 /// (from, to, start, ms, elastic)), shown at
 struct Response {
-    /// `pick`: an import overlay set's panel id (its Cancel also asks to untick it)
+    /// `pick`: an Import tab set's panel id (its Cancel also asks to untick it)
     pick: Option<u64>,
     map: OnlineMap, x: f32, at: f64, buttons: Vec<(String, [u8; 3], f32, f32, Do)>, hov: Vec<(bool, f64)>, flash: Vec<f64>, press: Option<usize>,
     thumb: Option<Arc<Image>>, ta: (f32, f32, f64, f64), ts: (f32, f32, f64, f64, bool),
@@ -108,7 +108,7 @@ pub struct Panel {
     visible: bool, last_show: f64, delay_close: bool, blank: bool, must_hide: bool, always: bool, list_h: f32,
     /// the list's pScrollableArea: position / speed, drag-scroll, button held, the scrollbar thumb's alpha (shown), last update
     rows: Vec<Row>, gone: Vec<Gone>, scroll: Scroll, drag: Drag, held: bool, thumb_a: (f32, f32, f64), thumb_shown: bool, last_t: f64,
-    /// the import overlay's earlier ticked sets under its dialog (newest first): (panel id, map)
+    /// the Import tab's earlier ticked sets under its dialog (newest first): (panel id, map)
     stack: Vec<(u64, OnlineMap)>,
     /// each stacked set's unscrolled y (from, to, since; ease out over `STACK_MOVE` ms)
     stack_y: HashMap<u64, (f32, f32, f64)>,
@@ -152,7 +152,7 @@ impl Panel {
         self.open_response(now, x, map, list, h);
     }
 
-    /// The same dialog for a set of the user's osu!(stable) install (the import overlay's rows, osmium's own): Import (Bisque, unless
+    /// The same dialog for a set of the user's osu!(stable) install (the Import tab's rows, osmium's own): Import (Bisque, unless
     /// osmium has it), Cancel, View Listing (submitted sets), 20 high.
     /// `pick`: its panel id (Cancel then also asks to untick it, `Event::Abort`).
     /// A ticked import dialog replaced by another collapses (image and buttons fold up and fade over `STACK_MOVE` ms) while its text slides
@@ -171,7 +171,7 @@ impl Panel {
         if let Some(r) = self.response.as_mut() { r.pick = pick }
     }
 
-    /// The import overlay's earlier ticked sets, listed under its dialog newest first (artist / title / "by" lines, the dialog's text
+    /// The Import tab's earlier ticked sets, listed under its dialog newest first (artist / title / "by" lines, the dialog's text
     /// without image or buttons); dialog and list then scroll as one in the list area.
     /// Each entry moves to its slot over `STACK_MOVE` ms (ease out); the replaced dialog's from the dialog's text place. An entry still
     /// shown as the dialog (the list can arrive a frame before the new dialog) waits.
@@ -304,7 +304,7 @@ impl Panel {
         // the content or the scrollbar thumb, the speed carried on after a release
         let (px, top) = (vw - self.x_at(now) + 1.0, 70.0);
         let area = [px, top, px + 120.0, top + self.list_h];
-        // (with the import overlay's stack the dialog + stack column scrolls instead of the list)
+        // (with the Import tab's stack the dialog + stack column scrolls instead of the list)
         let column = self.stack_top();
         let in_pane = self.visible && (!i.responding || column.is_some()) && m.0 >= area[0] && m.0 < area[2] && m.1 >= area[1] && m.1 < area[3];
         self.scroll.max = match column {
@@ -431,7 +431,7 @@ impl Panel {
         let dx = if flat { 0.0 } else { 5.0 };
         let p = it.progress.unwrap_or(0.0) as f32;
         rect(cv, x, y, 120.0, 18.0, bg, a);
-        // (an import overlay's row has no progress to show)
+        // (an Import tab's row has no progress to show)
         if it.status != Status::Importing {
             rect(cv, x + dx, y + 10.0, 110.0, 5.0, [0.0, 0.0, 0.0, 150.0], a);
             rect(cv, x + dx, y + 10.0, p * 110.0, 5.0, [0.0, 78.0, 192.0, 255.0], a);
@@ -473,7 +473,7 @@ impl Panel {
             self.text(cv, "osu!direct", 14.0, true, (vw - x, 50.0), [154, 205, 50], 1.0);
             self.text(cv, "panel", 12.0, true, (vw - (x - 40.0), 58.0), [255; 3], 1.0);
         }
-        // with the import overlay's stack, dialog and stack scroll as one column clipped to the list area
+        // with the Import tab's stack, dialog and stack scroll as one column clipped to the list area
         let (column, sy) = (self.stack_top(), self.column_scroll());
         let px = (vw - x + 1.0).ceil();
         let clip = column.map(|_| [px * r, 70.0 * r, (px + 120.0) * r, (70.0 + self.list_h) * r]);
@@ -535,7 +535,7 @@ impl Response {
 }
 
 impl Panel {
-    /// The dialog, `sy` scrolled up (the import overlay's stack).
+    /// The dialog, `sy` scrolled up (the Import tab's stack).
     /// (its long artist / title / creator lines scroll: `marquee`, from when it opened; `clip` in force). `collapse` (k 0..1, dy): only
     /// the image and buttons, folded by k toward the bottom of its text block, which is `dy` below the dialog's (the text is a list entry
     /// by then, moving down to its slot: they go with it).

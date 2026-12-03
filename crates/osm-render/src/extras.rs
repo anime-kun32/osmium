@@ -16,7 +16,7 @@
 //! - osu!(lazer) skin layouts (`MainHUDComponents.json`) placing the HUD items, and their "Use lazer skin layouts" option: stable's placement (`hud_layout`)
 //! - closing the window during the welcome sequence quitting at once: the Exit waits for the intro (`run_menu`)
 //! - importing every `.osk` in Skins/ at start-up: only opened / dropped skins import (game binary, `osm_assets::import::skins`)
-//! - osu!direct's Import tab (sets from an osu!(stable) install / osu!(lazer)): no tabs (`run_direct`)
+//! - osu!direct's Import tab (sets from an osu!(stable) install / osu!(lazer), `direct/import.rs`): no tabs (`run_direct`)
 //! - the main menu's osu!direct tab without a bancho server or mirror: hidden (`direct::shown`)
 //! - long names scrolling in the downloads panel's beatmap dialog: they run off the edge (`downloads::Panel::marquee`)
 //! - the osu!mania / osu!catch alpha warning before a play (`game`)
