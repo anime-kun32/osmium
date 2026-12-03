@@ -178,7 +178,8 @@ impl Panel {
     /// `collapse`: the dialog shown is of a set still ticked (it goes into the list; else it just fades, as a plain click's does).
     pub fn respond_import(&mut self, now: f64, map: OnlineMap, exists: bool, pick: Option<u64>, collapse: bool) {
         let old = self.response.as_ref().and_then(|r| r.pick).filter(|_| pick.is_some() && collapse);
-        let pin_kept = self.response.as_ref().is_some_and(|r| r.pinned);
+        // (its Import carries on as the new one's: pinned already, or collapsing into the list as the new one's pins)
+        let pin_kept = self.response.as_ref().is_some_and(|r| r.pinned || (old.is_some() && r.buttons.iter().any(|b| matches!(b.4, Do::Import))));
         let sy = self.column_scroll(now);
         let expand = pick.and_then(|id| self.left.remove(&id)).map(|v| v.0);
         let saved = pick.and_then(|id| self.thumbs.remove(&id));
@@ -566,7 +567,9 @@ impl Panel {
                 .map(|id| (ease_out(prog(now, t0, STACK_MOVE)), self.stack_y.get(&id).filter(|v| !v.1.is_nan()).map_or(0.0, |&v| move_y(v, now) - DIALOG_Y)));
             let a = match collapse { Some((k, _)) => 1.0 - k, None => 1.0 - prog(now, t0, 100.0) };
             let fold = collapse.map_or((1.0, 0.0, true), |(k, dy)| (1.0 - k, dy, false));
-            let lift = if g.pinned { (pin, true) } else { (0.0, false) };
+            // (a collapsing dialog's Import is the one sliding up to be pinned: not drawn here)
+            let sliding = into.is_some() && self.response.as_ref().is_some_and(|r| r.pinned || pinning);
+            let lift = if g.pinned { (pin, true) } else { (0.0, sliding) };
             if a > 0.0 { self.draw_response(cv, &g, now, a, sy, clip, fold, lift); self.gone_response = Some((g, t0, into)) }
         }
         // (the list goes under the dialog: a replaced dialog's text moving down passes under the new one's buttons)
