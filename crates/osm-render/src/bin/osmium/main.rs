@@ -5707,12 +5707,16 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 osm_render::skinned::draw_cursor_fading(&mut cv, &play_sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y), a, trail);
                 cv.cmds.extend(bloom);
             }
+            // the Player's own layers (sparkles, skip, warning, loading spinner, Visual Settings) go under the cursor: stable draws the
+            // cursor after the whole Player
+            let cursor = cv.cursor.map(|c| cv.cmds.split_off(c.min(cv.cmds.len())));
             sparkles.draw(&mut cv, &play_sprites, now, 1.0);
             if loaded_at.is_some() { replay_overlay.draw(&mut cv, now, t, layers.1, cinema, overlay_at) }
             if let Some(s) = skip.as_ref().filter(|_| !cinema) { s.draw(&mut cv, now) } // Cinema: its layer is at alpha 0
             if let Some(e) = &epilepsy { e.draw(&mut cv, now, loaded_at.is_some()) }
             if loaded_at.is_none() { load_spinner.draw(&mut cv, now) }
             if let Some(v) = visual.as_mut() { v.draw(&mut cv, now) }
+            if let Some(c) = cursor { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(c) }
             // song select's outro goes between the background and the playfield (stable draws the old screen before the new one)
             if let Some((o, o_t0)) = outro.as_mut() {
                 let now = o_t0.elapsed().as_secs_f64() * 1000.0;
