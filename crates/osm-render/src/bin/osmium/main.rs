@@ -661,7 +661,10 @@ impl Ctx<'_> {
         if osm_render::hud_layout::set_enabled(o.cfg.bool("LazerSkinLayout", true)) { self.force_reskin.set(true) }
         // the hit object brightness (osmium's own; stable's 100 % with LEGACY=1): more light than SDR white only with HDR output
         let k = if osm_render::extras::enabled() { (o.cfg.num("HitObjectBrightness", 100.0).clamp(10.0, 500.0) / 100.0) as f32 } else { 1.0 };
-        osm_render::skinned::set_object_brightness(if win.hdr() { k } else { k.min(1.0) });
+        // (at most what the screen can show over SDR white, as the compositor says; an HDR surface on an SDR screen has no headroom to give,
+        // and asking past it only clipped colours toward white)
+        let headroom = if win.hdr() { Some(osm_render::gpu::hdr_headroom()).filter(|h| h.is_finite()).unwrap_or(1.0) } else { 1.0 };
+        osm_render::skinned::set_object_brightness(k.min(headroom));
         // the resolution list (Options > Graphics), and a size picked from it (`GameBase.SetScreenSize`, saved for the current mode)
         if o.is_open() {
             let (fs, lb) = (o.cfg.bool("Fullscreen", true), o.cfg.bool("Letterboxing", o.cfg.bool("Fullscreen", true)));
