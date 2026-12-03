@@ -2606,7 +2606,6 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let mut m = menu::Menu::new(sprites, 0.0);
     m.my_pc_sucks = ctx.opts.borrow().cfg.bool("MyPcSucks", false);
     m.play_mode = last_play_mode(ctx);
-    m.import_on = !import_installs(ctx).0.is_empty();
     // stable's game clock on the menu's: the background parallax and the intro visualiser run on it
     m.game_start = -(t0.duration_since(ctx.t0).as_secs_f64() * 1000.0);
     m.set_tip(menu_tip(ctx), 0.0);
@@ -2655,8 +2654,6 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
     let mut open_select = back_to.is_some();
     // osu!direct chosen: opens instead of song select once the menu faded out
     let (mut direct_next, mut open_direct) = (false, false);
-    // osu!direct opens on its import overlay (the menu's import button)
-    let mut direct_import = false;
     // reopened after a play: song select stays on the map just played; opened from the menu: a random map
     let mut after_play = back_to.is_some();
     // the intro's music starts with its transition (below)
@@ -2804,8 +2801,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         match action {
             // Solo: song select once the screen faded to black
             menu::Action::Solo => ctx.fade_out(false),
-            menu::Action::Direct => if !ctx.fading_out() { direct_next = true; direct_import = false; ctx.fade_out(false) }
-            menu::Action::Import => if !ctx.fading_out() { direct_next = true; direct_import = true; ctx.fade_out(false) }
+            menu::Action::Direct => if !ctx.fading_out() { direct_next = true; ctx.fade_out(false) }
             menu::Action::Exit => {}
             menu::Action::NotImplemented => ctx.not_implemented(h as f32),
             menu::Action::User => ctx.user_panel(true),
@@ -2925,7 +2921,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
         let back_here = if std::mem::take(&mut open_direct) {
             // the music pauses while osu!direct is open and resumes on the way back
             let resume = engine.take().map(|mut e| { let t = e.song_time(); e.stop(); t });
-            run_direct(win, ctx, &play, &sfx, bank, m.bg(), std::mem::take(&mut direct_import));
+            run_direct(win, ctx, &play, &sfx, bank, m.bg());
             if let (Some(t), Some(tr)) = (resume, &track) { engine = Some(osm_audio::Engine::start(Some(tr.music.clone()), t)) }
             // "Go to map" left osu!direct: on to song select
             if ctx.goto_set.get().is_some() && win.is_open() { open_select = true; continue }
@@ -2979,19 +2975,7 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
 enum CopyMsg { One(osm_render::direct::Source, String, bool), Progress(osm_render::direct::Source, String, f64), Batch(Vec<String>, usize) }
 
 /// osu!direct (stable's OnlineSelection mode) over the menu background; returns when Back / Esc / a window close faded it out.
-/// The installs maps can be imported from (none with extras off): osu!(stable)'s (not when it is the data folder itself) and
-/// osu!(lazer)'s library (only ever read), with their paths.
-fn import_installs(ctx: &Ctx) -> (Vec<osm_render::direct::Source>, Option<PathBuf>, Option<PathBuf>) {
-    use osm_render::direct::Source;
-    if !osm_render::extras::enabled() { return (vec![], None, None) }
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let stable = osm_assets::local::find_install().ok().filter(|p| canon(p) != canon(ctx.inst));
-    let lazer = osm_db::lazer::find_data_dir();
-    let sources = [(Source::Stable, stable.is_some()), (Source::Lazer, lazer.is_some())].into_iter().filter(|s| s.1).map(|s| s.0).collect();
-    (sources, stable, lazer)
-}
-
-fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_audio::Engine, bank: &osm_audio::Bank, bg: (Arc<osm_assets::Image>, f32), import: bool) {
+fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_audio::Engine, bank: &osm_audio::Bank, bg: (Arc<osm_assets::Image>, f32)) {
     use osm_render::direct::{Action, Direct, Event, In};
     close_options(ctx);
     let t0 = Instant::now();
@@ -2999,13 +2983,18 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
     let library = || ctx.sets.borrow().iter().flatten().map(|m| m.ids[1] as u32).filter(|&s| s > 0).collect();
     d.set_library(0.0, library());
     let mut lib_gen = ctx.library_gen.get();
-    let (sources, stable, lazer) = import_installs(ctx);
-    // osu!(lazer)'s sets' file lists once scanned, by the folder they get
+    // the osu!(stable) install maps can be imported from (not when it is the data folder itself)
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let stable = osm_assets::local::find_install().ok().filter(|p| canon(p) != canon(ctx.inst));
+    // and osu!(lazer)'s library (only ever read): its sets' file lists once scanned, by the folder they get
+    let lazer = osm_db::lazer::find_data_dir();
     let mut lazer_files: std::collections::HashMap<String, osm_render::direct::LazerFiles> = Default::default();
     // each listed set's "Artist - Title", for the import notification
     let mut import_titles: std::collections::HashMap<(osm_render::direct::Source, String), String> = Default::default();
-    d.set_import_sources(sources);
-    if import { d.open_import(0.0) }
+    {
+        use osm_render::direct::Source;
+        d.set_import_sources([(Source::Stable, stable.is_some()), (Source::Lazer, lazer.is_some())].into_iter().filter(|s| s.1 && osm_render::extras::enabled()).map(|s| s.0).collect());
+    }
     ctx.import_events.borrow_mut().clear();
     ctx.import_progress.borrow_mut().clear();
     // answers from the request threads: the search body, a row thumbnail, the stable install's sets, a finished stable import
