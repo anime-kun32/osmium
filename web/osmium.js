@@ -32,7 +32,7 @@ const log = t => console.error(t);
 // [3] last audio ring id, [4] audio on; f64 [8] audio rate, [9] latency ms; f64 [16..26] window info; f64 [512..] the ring, 4 per event;
 // then the open files' positions (io.js / thread.js), [fd, position] per slot
 const C = { RING_W: 0, RING_R: 1, NEXT_TID: 2, NEXT_AUDIO: 3, AUDIO_ON: 4, RATE: 8, LATENCY: 9, INFO: 16, RING: 512, RING_LEN: 4096, POS: 512 + 4096 * 4, POS_SLOTS: 4096 };
-const EV = { KEY_DOWN: 1, KEY_UP: 2, TEXT: 3, MOVE: 4, BUTTON_DOWN: 5, BUTTON_UP: 6, WHEEL: 7, FOCUS: 8, INSIDE: 9, RESIZE: 10, DROP: 11, HIDDEN: 12, FULLSCREEN: 13 };
+const EV = { KEY_DOWN: 1, KEY_UP: 2, TEXT: 3, MOVE: 4, BUTTON_DOWN: 5, BUTTON_UP: 6, WHEEL: 7, FOCUS: 8, INSIDE: 9, RESIZE: 10, DROP: 11, HIDDEN: 12, FULLSCREEN: 13, TOUCH_DOWN: 14, TOUCH_MOVE: 15, TOUCH_UP: 16 };
 // (a plain buffer when the page isn't isolated: `main` then says so instead of the page failing here)
 const ctl = new (self.SharedArrayBuffer || ArrayBuffer)((C.POS + C.POS_SLOTS * 2) * 8);
 const ctlI = new Int32Array(ctl), ctlF = new Float64Array(ctl);
@@ -155,11 +155,10 @@ let at = [0, 0], confine = false, locked = false;
 let pagePointer = null;
 for (const t of ['pointermove', 'pointerdown']) addEventListener(t, e => { pagePointer = [e.clientX, e.clientY] }, { capture: true, passive: true });
 function moveTo(x, y) { at = [x, y]; send(EV.MOVE, x, y) }
-function pointer(e) {
-  if (locked) return;
-  const r = canvas.getBoundingClientRect();
-  moveTo((e.clientX - r.left) * canvas.width / r.width, (e.clientY - r.top) * canvas.height / r.height);
-}
+function canvasAt(e) { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * canvas.width / r.width, (e.clientY - r.top) * canvas.height / r.height] }
+function pointer(e) { if (!locked) moveTo(...canvasAt(e)) }
+// touch screen fingers go to the game's touch handler (which finger the cursor follows, which button each one presses)
+function touch(kind, e) { at = canvasAt(e); send(kind, at[0], at[1], e.pointerId) }
 // only a mouse is confined: a locked touch screen or pen reports movement only, so it would steer the cursor like a trackpad (phones lock
 // too since Chrome brought pointer lock to Android). A touch or pen lets go of the lock and points where it touches; a hovering pen too
 // (it moves before it ever presses, and a lock taken by an earlier mouse click turned its moves into relative jumps).
@@ -172,6 +171,7 @@ for (const t of ['pointerdown', 'pointermove']) addEventListener(t, e => {
 function lock() { if (confine && running && mouse && document.pointerLockElement !== canvas) canvas.requestPointerLock()?.catch?.(() => {}) }
 document.addEventListener('pointerlockchange', () => { locked = document.pointerLockElement === canvas });
 canvas.addEventListener('pointermove', e => {
+  if (e.pointerType === 'touch') { for (const c of e.getCoalescedEvents?.() || [e]) touch(EV.TOUCH_MOVE, c); return }
   if (!locked) { for (const c of e.getCoalescedEvents?.() || [e]) pointer(c); return }
   const r = canvas.getBoundingClientRect(), k = canvas.width / r.width;
   moveTo(Math.min(Math.max(at[0] + e.movementX * k, 0), canvas.width - 1), Math.min(Math.max(at[1] + e.movementY * k, 0), canvas.height - 1));
@@ -179,13 +179,15 @@ canvas.addEventListener('pointermove', e => {
 // (pointer capture throws while the pointer is locked, where every event comes here anyway)
 canvas.addEventListener('pointerdown', e => {
   if (!locked) canvas.setPointerCapture(e.pointerId);
-  pointer(e);
+  const finger = e.pointerType === 'touch';
+  if (finger) touch(EV.TOUCH_DOWN, e); else pointer(e);
   if (e.pointerType !== 'mouse' && onTextBox(at[0], at[1])) showKeyboard(); else canvas.focus();
   lock();
-  send(EV.BUTTON_DOWN, e.button);
+  if (!finger) send(EV.BUTTON_DOWN, e.button);
   e.preventDefault();
 });
-canvas.addEventListener('pointerup', e => { pointer(e); send(EV.BUTTON_UP, e.button) });
+canvas.addEventListener('pointerup', e => { if (e.pointerType === 'touch') return touch(EV.TOUCH_UP, e); pointer(e); send(EV.BUTTON_UP, e.button) });
+canvas.addEventListener('pointercancel', e => { if (e.pointerType === 'touch') touch(EV.TOUCH_UP, e) });
 canvas.addEventListener('pointerenter', () => send(EV.INSIDE, 1));
 canvas.addEventListener('pointerleave', () => send(EV.INSIDE, 0));
 canvas.addEventListener('contextmenu', e => e.preventDefault());

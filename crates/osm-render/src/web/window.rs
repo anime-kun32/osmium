@@ -60,6 +60,10 @@ const RESIZE: u32 = 10;
 const DROP: u32 = 11;
 const HIDDEN: u32 = 12;
 const FULLSCREEN: u32 = 13;
+/// a touch screen finger: [x, y, pointer id]
+const TOUCH_DOWN: u32 = 14;
+const TOUCH_MOVE: u32 = 15;
+const TOUCH_UP: u32 = 16;
 
 #[derive(Default)]
 struct State { mouse: (f32, f32), buttons: HashSet<MouseButton>, clicked: Vec<MouseButton>, keys: HashSet<KeyCode>, pressed: Vec<KeyCode>,
@@ -78,7 +82,13 @@ struct State { mouse: (f32, f32), buttons: HashSet<MouseButton>, clicked: Vec<Mo
     /// the canvas's size in px
     size: (usize, usize),
     /// the browser went in / out of fullscreen since `take_fullscreen_change`
-    fullscreen: Option<bool> }
+    fullscreen: Option<bool>,
+    touch: Touch }
+
+/// Stable's touch screen handler: the cursor follows the newest finger still down; the first two fingers press a button, alternating
+/// left / right while playing (always left elsewhere); further fingers only move the cursor.
+#[derive(Default)]
+struct Touch { down: Vec<u32>, right_next: bool }
 
 pub struct Window { gpu: Gpu, st: State,
     /// stable's open fade: opacity and the time of its last 10 ms timer tick, until it reaches 1
@@ -157,7 +167,7 @@ impl Window {
         let mut ev = [0f64; 4 * 256];
         loop {
             let n = unsafe { sys::win_poll(ev.as_mut_ptr(), 256) };
-            for e in ev[..n * 4].chunks_exact(4) { st.event(e[0] as u32, e[1], e[2]) }
+            for e in ev[..n * 4].chunks_exact(4) { st.event(e[0] as u32, e[1], e[2], e[3]) }
             if n < 256 { break }
         }
         if st.blocked {
@@ -307,7 +317,7 @@ impl Window {
 }
 
 impl State {
-    fn event(&mut self, kind: u32, a: f64, b: f64) {
+    fn event(&mut self, kind: u32, a: f64, b: f64, c: f64) {
         let key = || KEYS.get(a as usize).copied();
         let button = || match a as u32 { 0 => MouseButton::Left, 1 => MouseButton::Middle, 2 => MouseButton::Right, 3 => MouseButton::Back, 4 => MouseButton::Forward, n => MouseButton::Other(n as u16) };
         match kind {
@@ -330,15 +340,79 @@ impl State {
                 self.wheel_frac -= n;
             }
             // the page drops held keys / buttons it won't see released
-            FOCUS => { self.focused = a != 0.0; if !self.focused { self.keys.clear(); self.buttons.clear() } }
+            FOCUS => { self.focused = a != 0.0; if !self.focused { self.keys.clear(); self.buttons.clear(); self.touch = Touch::default() } }
             INSIDE => {}
             RESIZE => self.size = (a as usize, b as usize),
             // dropped files land in their own folder of the page's storage
             DROP => for e in std::fs::read_dir(format!("/tmp/drop/{}", a as u64)).into_iter().flatten().flatten() { self.dropped.push(e.path()) },
             HIDDEN => self.hidden = a != 0.0,
             FULLSCREEN => self.fullscreen = Some(a != 0.0),
+            TOUCH_DOWN | TOUCH_MOVE | TOUCH_UP => self.touch_event(kind, (a as f32, b as f32), c as u32),
             _ => {}
         }
+    }
+}
+
+impl State {
+    fn touch_event(&mut self, kind: u32, at: (f32, f32), id: u32) {
+        if kind == TOUCH_DOWN && !self.touch.down.contains(&id) {
+            if self.touch.down.len() < 2 { self.touch_button(true) }
+            self.touch.down.push(id);
+        }
+        if self.touch.down.last() == Some(&id) { self.mouse = at }
+        if kind != TOUCH_UP { return }
+        let Some(i) = self.touch.down.iter().position(|&d| d == id) else { return };
+        match self.touch.down.len() {
+            1 => { self.buttons.remove(&MouseButton::Left); self.buttons.remove(&MouseButton::Right); self.touch.right_next = false }
+            2 => self.touch_button(false),
+            _ => {}
+        }
+        self.touch.down.remove(i);
+    }
+
+    /// Presses / releases the button the alternation points at; a press moves it on (stable releases that same next button, not the
+    /// lifted finger's).
+    fn touch_button(&mut self, press: bool) {
+        if press && !self.input.alternate_touch { self.touch.right_next = false }
+        let b = if self.touch.right_next { MouseButton::Right } else { MouseButton::Left };
+        if !press { self.buttons.remove(&b); return }
+        if self.buttons.insert(b) { self.clicked.push(b) }
+        self.touch.right_next = !self.touch.right_next;
+    }
+}
+
+#[cfg(test)]
+mod touch_tests {
+    use super::*;
+    fn st(alternate: bool) -> State { State { input: Input { alternate_touch: alternate, ..Input::default() }, ..State::default() } }
+
+    #[test]
+    fn two_fingers_alternate_in_play() {
+        let mut s = st(true);
+        s.touch_event(TOUCH_DOWN, (1.0, 1.0), 7);
+        s.touch_event(TOUCH_DOWN, (5.0, 5.0), 8);
+        assert_eq!(s.clicked, [MouseButton::Left, MouseButton::Right]);
+        // the cursor stays on the newest finger
+        s.touch_event(TOUCH_MOVE, (2.0, 2.0), 7);
+        assert_eq!(s.mouse, (5.0, 5.0));
+        // a third finger presses nothing but takes the cursor
+        s.touch_event(TOUCH_DOWN, (9.0, 9.0), 9);
+        assert_eq!((s.clicked.len(), s.mouse), (2, (9.0, 9.0)));
+        s.touch_event(TOUCH_UP, (9.0, 9.0), 9);
+        s.touch_event(TOUCH_MOVE, (6.0, 6.0), 8);
+        assert_eq!(s.mouse, (6.0, 6.0));
+        s.touch_event(TOUCH_UP, (6.0, 6.0), 8);
+        s.touch_event(TOUCH_UP, (2.0, 2.0), 7);
+        assert!(s.buttons.is_empty() && s.touch.down.is_empty());
+    }
+
+    #[test]
+    fn always_left_outside_play() {
+        let mut s = st(false);
+        s.touch_event(TOUCH_DOWN, (1.0, 1.0), 1);
+        s.touch_event(TOUCH_DOWN, (2.0, 2.0), 2);
+        assert_eq!(s.clicked, [MouseButton::Left]);
+        assert!(!s.buttons.contains(&MouseButton::Right));
     }
 }
 

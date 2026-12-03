@@ -12,8 +12,10 @@ pub struct Input {
     /// show the OS pointer over the window (hidden by default: the game draws its own cursor)
     pub os_cursor: bool,
     /// Tablet: pen / touch contact is the left button (stable's stylus handler; platforms that report pens as touches, e.g. Windows Ink)
-    pub tablet: bool }
-impl Default for Input { fn default() -> Self { Self { raw: false, sens: 1.0, abs_to_window: false, confine: true, os_cursor: false, tablet: false } } }
+    pub tablet: bool,
+    /// touch screen fingers alternate left / right (stable: playing, not paused, not watching); else every finger is left
+    pub alternate_touch: bool }
+impl Default for Input { fn default() -> Self { Self { raw: false, sens: 1.0, abs_to_window: false, confine: true, os_cursor: false, tablet: false, alternate_touch: false } } }
 
 impl State {
     /// Stable's key repeat (its input manager, not the OS): a new press, no keys held or an inactive window put the timer at −120 ms;
