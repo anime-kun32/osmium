@@ -15,7 +15,11 @@ cpal = "0.18.2"
 # Android: Oboe (AAudio from Android 8.1, OpenSL ES before; it loads AAudio at run time, so the app runs on Android 5.0+), not cpal,
 # whose AAudio host links libaaudio (Android 8.0+) and so keeps the app from loading on older systems
 [target.'cfg(target_os = "android")'.dependencies]
-oboe = "0.6.1"
+# (java-interface: the output's native rate and burst from AudioManager, which Oboe needs before Android 8.1 to get the fast track)
+oboe = { version = "0.6.1", features = ["java-interface"] }
+# the system's own output delay over JNI (the same versions Oboe's java-interface uses)
+jni = "0.21"
+ndk-context = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = { version = "0.18.2", features = ["pipewire"] }
