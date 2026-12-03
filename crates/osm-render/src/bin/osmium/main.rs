@@ -1592,6 +1592,9 @@ impl Ctx<'_> {
         // shortcut: the resolution and letterboxing options do nothing there
         #[cfg(target_os = "wasi")]
         { let _ = now; return Setup { display: if fs { Display::Borderless } else { Display::Windowed(0, 0) }, game: (0, 0), at: (0, 0), letterbox: false } }
+        // Android: the same, always over the whole screen (which turns: the app may start in portrait before going landscape)
+        #[cfg(target_os = "android")]
+        { let _ = now; return Setup { display: Display::Borderless, game: (0, 0), at: (0, 0), letterbox: false } }
         #[allow(unreachable_code)]
         let (setup, failed) = screen_setup(&mut o.cfg, desktop, &self.modes, self.fixed_size);
         if failed { let s = o.l("GameBase_ResolutionChangeFailed"); drop(o); self.notes.borrow_mut().show_default(&s, now, win.get_size().1 as f32) }
@@ -1971,7 +1974,7 @@ impl OnlineUi {
     fn draw(&mut self, cv: &mut osm_render::draw::Canvas, now: f64, playing: bool, no_input: bool) { self.overlay.draw(cv, now, playing, no_input) }
 }
 
-fn main() {
+pub fn main() {
     // the Wii U: https through rustls's pure-Rust crypto, and the game on a big stack (the main thread's is small)
     #[cfg(target_os = "cafe")]
     { osm_render::cafe::init_tls(); osm_render::cafe::with_stack(32 << 20, game_main); osm_render::cafe::exit(0) }
@@ -2290,7 +2293,11 @@ fn crash_window_on_panic() {
             if std::thread::current().id() == game_thread { osm_render::crash::run_screen() }
             loop { std::thread::sleep(Duration::from_secs(1)) }
         }
-        #[cfg(not(any(target_os = "wasi", target_os = "cafe")))]
+        // Android: the panic and its backtrace go to the system log and the app closes
+        // shortcut: no crash window on Android (it is a second window, and an app has one); show it in the game's window like the browser build when wanted
+        #[cfg(target_os = "android")]
+        { let _ = (report, msg, at); eprintln!("{}", std::backtrace::Backtrace::force_capture()); std::process::exit(-1) }
+        #[cfg(not(any(target_os = "wasi", target_os = "cafe", target_os = "android")))]
         {
         let error = format!("thread '{}' panicked{at}:\n{msg}\nstack backtrace:\n{}", std::thread::current().name().unwrap_or("<unnamed>"), std::backtrace::Backtrace::force_capture());
         let file = std::env::temp_dir().join(format!("osmium-crash-{}.txt", std::process::id()));
@@ -3968,7 +3975,9 @@ fn open_url(url: &str) {
     #[cfg(target_os = "wasi")]
     return osm_render::web::open_url(url);
     #[allow(unreachable_code)]
-    let (cmd, args): (&str, &[&str]) = if cfg!(windows) { ("cmd", &["/C", "start", ""]) } else if cfg!(target_os = "macos") { ("open", &[]) } else { ("xdg-open", &[]) };
+    // shortcut: Android through the activity manager's command line, not an Intent from the activity over JNI
+    let (cmd, args): (&str, &[&str]) = if cfg!(windows) { ("cmd", &["/C", "start", ""]) } else if cfg!(target_os = "macos") { ("open", &[]) }
+        else if cfg!(target_os = "android") { ("/system/bin/am", &["start", "-a", "android.intent.action.VIEW", "-d"]) } else { ("xdg-open", &[]) };
     let mut c = osm_assets::command(cmd);
     c.args(args).arg(url);
     std::thread::spawn(move || { let _ = c.status(); });

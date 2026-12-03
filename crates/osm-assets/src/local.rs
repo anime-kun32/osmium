@@ -58,6 +58,8 @@ pub fn app_dir() -> PathBuf { PathBuf::from("/vol/external01/wiiu/apps/osmium") 
 /// The binary's folder (a test or example binary's: the profile folder above `deps` / `examples`; the Wii U's app folder).
 fn base() -> PathBuf {
     if cfg!(target_os = "cafe") { return app_dir() }
+    // Android: the app's data folder (the app's entry point makes it the working directory; the binary is the system's app_process)
+    if cfg!(target_os = "android") { return env::current_dir().unwrap_or_default() }
     let exe = env::current_exe().unwrap_or_default();
     let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     if dir.file_name().is_some_and(|n| n == "deps" || n == "examples") { dir.parent().unwrap_or(&dir).to_path_buf() } else { dir }
@@ -129,9 +131,10 @@ pub fn prepare() -> Result<&'static Path, &'static str> {
         let dir = base().join("assets");
         let complete = |d: &Path| MADE.iter().all(|f| d.join(f).is_file());
         let regen = REGEN.load(Relaxed);
-        // the browser build's folder comes made with the page (web/build.sh), the Wii U's is copied from a desktop osmium (which made it
+        // the browser and Android builds' folders come made with the page / app (web/build.sh, android/build.sh), the Wii U's is copied from a desktop osmium (which made it
         // from the user's install): their installs are never looked at
         let install = if cfg!(target_os = "wasi") { Err("no game files: rebuild the page with web/build.sh".to_string()) }
+            else if cfg!(target_os = "android") { Err("no game files: rebuild the app with android/build.sh".to_string()) }
             else if cfg!(target_os = "cafe") { Err("no game files: copy the assets folder from beside a desktop osmium to sd:/wiiu/apps/osmium/assets".to_string()) }
             else { find_install() };
         match install {

@@ -24,10 +24,10 @@ impl Edit {
 /// The text boxes drawn this frame, for the window to collect at present (`take_text_boxes`): the browser build brings up a touch
 /// screen's keyboard for a tap on one, the Wii U its software keyboard.
 static BOXES: Mutex<Vec<TextBox>> = Mutex::new(Vec::new());
-/// A text box (virtual units × `r` = px) taking typing where it is drawn (recorded by the browser and Wii U builds only).
+/// A text box (virtual units × `r` = px) taking typing where it is drawn (recorded by the browser, Wii U and Android builds only).
 /// `text`: what the box holds (the Wii U's keyboard starts from it), `password`: shown masked.
 pub fn text_box([x0, y0, x1, y1]: [f32; 4], r: f32, text: &str, password: bool) {
-    if cfg!(any(target_os = "wasi", target_os = "cafe")) { BOXES.lock().unwrap().push(TextBox { rect: [x0 * r, y0 * r, x1 * r, y1 * r], text: text.into(), password }) }
+    if cfg!(any(target_os = "wasi", target_os = "cafe", target_os = "android")) { BOXES.lock().unwrap().push(TextBox { rect: [x0 * r, y0 * r, x1 * r, y1 * r], text: text.into(), password }) }
 }
 pub fn take_text_boxes() -> Vec<TextBox> { std::mem::take(&mut *BOXES.lock().unwrap()) }
 

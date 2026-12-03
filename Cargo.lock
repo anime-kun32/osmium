@@ -2157,6 +2157,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "oboe"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8b61bebd49e5d43f5f8cc7ee2891c16e0f41ec7954d36bcb6c14c5e0de867fb"
+dependencies = [
+ "num-derive",
+ "num-traits",
+ "oboe-sys",
+]
+
+[[package]]
+name = "oboe-sys"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c8bb09a4a2b1d668170cfe0a7d5bc103f8999fb316c98099b6a9939c9f2e79d"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2183,6 +2203,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "osm-android"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "osm-assets",
+ "osm-audio",
+ "osm-beatmap",
+ "osm-db",
+ "osm-render",
+ "ureq",
+ "winit",
+]
+
+[[package]]
 name = "osm-assets"
 version = "0.1.0"
 dependencies = [
@@ -2200,6 +2234,7 @@ dependencies = [
  "cafe-sys",
  "cpal",
  "libc",
+ "oboe",
  "osm-assets",
  "osm-beatmap",
  "symphonia",

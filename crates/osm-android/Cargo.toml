@@ -1,0 +1,22 @@
+[package]
+name = "osm-android"
+version = "0.1.0"
+edition = "2021"
+
+# The Android app: the `osmium` game as a NativeActivity's library (android/build.sh packages it). Empty on other platforms.
+[lib]
+name = "osmium"
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+osm-render = { path = "../osm-render", features = ["window"] }
+osm-assets = { path = "../osm-assets" }
+osm-audio = { path = "../osm-audio" }
+osm-beatmap = { path = "../osm-beatmap" }
+osm-db = { path = "../osm-db" }
+ureq = "3.5.1"
+libc = "0.2"
+winit = { version = "0.30", features = ["android-native-activity"] }
+
+[lints]
+workspace = true

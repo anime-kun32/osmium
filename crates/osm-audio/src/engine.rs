@@ -263,7 +263,7 @@ pub fn set_output(device: &str, compat: bool) {
 
 /// The audio API: compatibility mode takes the platform's default one (Linux: ALSA, higher latency, works everywhere); otherwise
 /// Linux uses PipeWire's own API when it runs (its ALSA plugin adds ~25 ms of buffering).
-#[cfg(any(not(target_os = "android"), feature = "aaudio"))]
+#[cfg(not(target_os = "android"))]
 fn host() -> cpal::Host {
     #[cfg(target_os = "linux")]
     if let Ok(h) = cpal::host_from_id(if COMPAT.load(Ordering::Relaxed) { cpal::HostId::Alsa } else { cpal::HostId::PipeWire }) { return h }
@@ -272,9 +272,10 @@ fn host() -> cpal::Host {
 
 /// The output devices' names, like stable's list of BASS devices with a driver (aliases such as PipeWire's default nodes have none);
 /// shortcut: one entry per name (ALSA lists a card once per plugin), and a name picks its first device
-#[cfg(all(target_os = "android", not(feature = "aaudio")))]
+/// (Android: one, the system's output)
+#[cfg(target_os = "android")]
 pub fn output_devices() -> Vec<String> { vec![] }
-#[cfg(any(not(target_os = "android"), feature = "aaudio"))]
+#[cfg(not(target_os = "android"))]
 pub fn output_devices() -> Vec<String> {
     use cpal::traits::{DeviceTrait, HostTrait};
     let mut out: Vec<String> = vec![];
@@ -316,9 +317,9 @@ impl Clock {
 use open_cpal as open_stream;
 
 #[cfg(target_os = "android")]
-mod opensl;
+mod android;
 #[cfg(target_os = "android")]
-use opensl::open_stream;
+use android::open_stream;
 
 #[cfg(target_os = "wasi")]
 use web::open_stream;
@@ -591,7 +592,7 @@ mod wiiu {
 /// (resampled); ~10 ms buffers, on PipeWire 128 frames (compatibility mode: the device's default buffering).
 /// shortcut: f32 devices only (every WASAPI shared / CoreAudio / PipeWire one); add i16 when one shows up.
 /// `lag`: where to publish the lag, and whether to measure it (else it stays fixed, moved on only by paused time).
-#[cfg(all(not(any(target_os = "wasi", target_os = "cafe")), any(not(target_os = "android"), feature = "aaudio")))]
+#[cfg(not(any(target_os = "wasi", target_os = "cafe", target_os = "android")))]
 fn open_cpal(feed: Arc<std::sync::Mutex<Feed>>, t0: Instant, (lag, measure): (Arc<AtomicU64>, bool)) -> Option<cpal::Stream> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let host = host();
