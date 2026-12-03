@@ -98,6 +98,9 @@ struct Response {
     pick: Option<u64>,
     map: OnlineMap, x: f32, at: f64, buttons: Vec<(String, [u8; 3], f32, f32, Do)>, hov: Vec<(bool, f64)>, flash: Vec<f64>, press: Option<usize>,
     thumb: Option<Arc<Image>>, ta: (f32, f32, f64, f64), ts: (f32, f32, f64, f64, bool),
+    /// an Import tab dialog coming back out of the stack (its set's dialog was unticked): its text's y there (on screen) and since; its
+    /// text moves up from there while the image and buttons unfold under it over `STACK_MOVE` ms (the reverse of a collapse)
+    expand: Option<(f32, f64)>,
 }
 
 pub struct Panel {
@@ -112,6 +115,9 @@ pub struct Panel {
     stack: Vec<(u64, OnlineMap)>,
     /// each stacked set's unscrolled y (from, to, since; ease out over `STACK_MOVE` ms)
     stack_y: HashMap<u64, (f32, f32, f64)>,
+    /// entries that just left the stack (on-screen y, since): the next dialog unfolds from there; the thumbnail (and its alpha, scale)
+    /// each stacked set had as a dialog, given back when it unfolds
+    left: HashMap<u64, (f32, f64)>, thumbs: HashMap<u64, (Arc<Image>, f32, f32)>,
     /// the closed dialog fading out (since); `Some(id)`: an import dialog replaced by a newer tick, which collapses into the list's top
     /// entry instead (its text becomes that entry)
     caps: Option<(Sp, Sp, Sp)>, response: Option<Response>, gone_response: Option<(Response, f64, Option<u64>)>, flash_at: f64, events: Vec<Event>, sounds: Vec<&'static str>,
@@ -121,7 +127,7 @@ impl Panel {
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         Self { fonts: [font("Aller"), font("Aller_Bd"), font("Aller_Lt")], text: HashMap::new(), x: (2.0, 2.0, 0.0, 0.0), visible: false, last_show: f64::MIN, delay_close: false, blank: false,
-            must_hide: true, always: false, list_h: 250.0, rows: vec![], gone: vec![], stack: vec![], stack_y: HashMap::new(),
+            must_hide: true, always: false, list_h: 250.0, rows: vec![], gone: vec![], stack: vec![], stack_y: HashMap::new(), left: HashMap::new(), thumbs: HashMap::new(),
             scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, drag: Drag::default(), held: false, thumb_a: (0.0, 0.0, f64::MIN), thumb_shown: false, last_t: f64::NAN,
             caps: button_caps(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: skin.builtin, hires: skin.hires }), response: None, gone_response: None, flash_at: f64::MIN, events: vec![], sounds: vec![] }
     }
@@ -157,18 +163,30 @@ impl Panel {
     /// `pick`: its panel id (Cancel then also asks to untick it, `Event::Abort`).
     /// A ticked import dialog replaced by another collapses (image and buttons fold up and fade over `STACK_MOVE` ms) while its text slides
     /// down into the list (osmium's own; plain osu!direct dialogs just fade, as stable's).
+    /// A stacked set becoming the dialog again (its newer tick was unticked) unfolds out of its entry instead, with the thumbnail it had.
     pub fn respond_import(&mut self, now: f64, map: OnlineMap, exists: bool, pick: Option<u64>) {
         let old = self.response.as_ref().and_then(|r| r.pick).filter(|_| pick.is_some());
+        let expand = pick.and_then(|id| self.left.remove(&id)).map(|v| v.0);
+        let saved = pick.and_then(|id| self.thumbs.remove(&id));
         self.hide_response(now, false);
-        if let (Some(id), Some(g)) = (old, self.gone_response.as_mut()) { g.2 = Some(id); self.stack_y.insert(id, (DIALOG_Y, f32::NAN, now)); }
-        self.flash_at = now;
+        if let (Some(id), Some(g)) = (old, self.gone_response.as_mut()) {
+            g.2 = Some(id);
+            self.stack_y.insert(id, (DIALOG_Y, f32::NAN, now));
+            if let Some(t) = g.0.thumb.clone() { self.thumbs.insert(id, (t, g.0.alpha(now), g.0.scale(now))); }
+        }
+        if expand.is_none() { self.flash_at = now }
         let x = self.x_at(now);
         let mut list: Vec<(String, [u8; 3], Do)> = vec![];
         if !exists { list.push(("Import".into(), [255, 228, 196], Do::Import)) }
         list.push(("Cancel".into(), [128, 128, 128], Do::Cancel));
         if map.set_id > 0 { list.push(("View Listing".into(), [255, 69, 0], Do::Url(format!("{}/beatmapsets/{}", crate::bancho::web("osu"), map.set_id)))) }
         self.open_response(now, x, map, list, 20.0);
-        if let Some(r) = self.response.as_mut() { r.pick = pick }
+        if let Some(r) = self.response.as_mut() {
+            r.pick = pick;
+            // (already on screen: no fade in)
+            if let Some(y) = expand { (r.expand, r.at) = (Some((y, now)), now - 100.0) }
+            if let Some((t, a, s)) = saved { (r.thumb, r.ta, r.ts) = (Some(t), (a, a, now, 0.0), (s, s, now, 0.0, false)) }
+        }
     }
 
     /// The Import tab's earlier ticked sets, listed under its dialog newest first (artist / title / "by" lines, the dialog's text
@@ -178,6 +196,14 @@ impl Panel {
     pub fn set_stack(&mut self, now: f64, stack: Vec<(u64, OnlineMap)>) {
         let showing = self.response.as_ref().and_then(|r| r.pick);
         let stack: Vec<_> = stack.into_iter().filter(|e| Some(e.0) != showing).collect();
+        // (where the ones leaving are on screen, for a dialog unfolding out of one this frame)
+        let (top, sy) = (self.stack_top(), self.column_scroll());
+        for (k, (id, _)) in self.stack.iter().enumerate().filter(|(_, e)| !stack.iter().any(|n| n.0 == e.0)) {
+            let y = self.stack_y.get(id).filter(|v| !v.1.is_nan()).map_or(top.unwrap_or(DIALOG_Y) + STACK_STEP * k as f32, |&v| move_y(v, now));
+            self.left.insert(*id, (y - sy, now));
+        }
+        self.left.retain(|_, v| now - v.1 < 100.0);
+        self.thumbs.retain(|id, _| stack.iter().any(|e| e.0 == *id) || self.left.contains_key(id));
         if stack.is_empty() && !self.stack.is_empty() { self.scroll.pos = 0.0 }
         self.stack = stack;
         let Some(top) = self.stack_top() else { self.stack_y.retain(|_, v| v.1.is_nan()); return };
@@ -207,7 +233,7 @@ impl Panel {
         let n = buttons.len();
         self.scroll.pos = 0.0;
         self.response = Some(Response { pick: None, map, x, at: now, buttons, hov: vec![(false, f64::MIN); n], flash: vec![f64::MIN; n], press: None,
-            thumb: None, ta: (0.0, 0.0, now, 0.0), ts: (0.7, 0.7, now, 0.0, false) });
+            thumb: None, ta: (0.0, 0.0, now, 0.0), ts: (0.7, 0.7, now, 0.0, false), expand: None });
     }
 
     /// The dialog's thumbnail arrived; `preview`: its preview is playing.
@@ -484,7 +510,8 @@ impl Panel {
             let collapse = into.filter(|id| self.stack.iter().any(|e| e.0 == *id))
                 .map(|id| (ease_out(prog(now, t0, STACK_MOVE)), self.stack_y.get(&id).filter(|v| !v.1.is_nan()).map_or(0.0, |&v| move_y(v, now) - DIALOG_Y)));
             let a = match collapse { Some((k, _)) => 1.0 - k, None => 1.0 - prog(now, t0, 100.0) };
-            if a > 0.0 { self.draw_response(cv, &g, now, a, sy, clip, collapse); self.gone_response = Some((g, t0, into)) }
+            let fold = collapse.map_or((1.0, 0.0, true), |(k, dy)| (1.0 - k, dy, false));
+            if a > 0.0 { self.draw_response(cv, &g, now, a, sy, clip, fold); self.gone_response = Some((g, t0, into)) }
         }
         // (the list goes under the dialog: a replaced dialog's text moving down passes under the new one's buttons)
         if let (Some(t), Some(rsp)) = (column, self.response.as_ref()) {
@@ -501,7 +528,12 @@ impl Panel {
                 self.marquee(cv, &format!("by {}", m.creator), 12.0, false, (left, y + 24.0), tw, [255; 3], a, (now, t0), clip);
             }
         }
-        if let Some(rsp) = self.response.take() { self.draw_response(cv, &rsp, now, prog(now, rsp.at, 100.0), sy, clip, None); self.response = Some(rsp) }
+        if let Some(rsp) = self.response.take() {
+            // unfolding out of its stack entry: the text from there up to its place, image and buttons opening under it
+            let fold = rsp.expand.map_or((1.0, 0.0, true), |(y, t0)| { let k = ease_out(prog(now, t0, STACK_MOVE)); (k, (y + sy - DIALOG_Y) * (1.0 - k), true) });
+            self.draw_response(cv, &rsp, now, prog(now, rsp.at, 100.0), sy, clip, fold);
+            self.response = Some(rsp)
+        }
         // the column's scrollbar thumb over all of it (the dialogs' images and buttons included)
         let ta = self.thumb_alpha(now);
         if let (Some(_), Some((tx, ty, th)), true) = (column, list_thumb(&self.scroll, [px, 70.0, px + 120.0, 70.0 + self.list_h]), ta > 0.0) { cv.rect(tx * r, ty * r, (tx + 6.0) * r, (ty + th) * r, [255.0; 3], ta, false) }
@@ -524,6 +556,8 @@ impl Response {
     fn fade_thumb(&mut self, now: f64, preview: bool) {
         if self.thumb.is_none() { return }
         let (a, s) = (self.alpha(now), self.scale(now));
+        // unfolding out of the stack (osmium's): no pop, the unfold brings it in
+        let (a, s) = if self.expand.is_some() { (a.max(if preview { 1.0 } else { 0.6 }), 1.2) } else { (a, s) };
         if preview { (self.ta, self.ts) = ((a, 1.0, now, 400.0), (s, 1.2, now, 600.0, true)) } else { (self.ta, self.ts) = ((a, 0.6, now, 5000.0), (s, 1.2, now, 20000.0, false)) }
     }
     fn alpha(&self, now: f64) -> f32 { let (a, b, t, d) = self.ta; a + (b - a) * ease_out(if d <= 0.0 { 1.0 } else { prog(now, t, d) }) }
@@ -536,20 +570,19 @@ impl Response {
 
 impl Panel {
     /// The dialog, `sy` scrolled up (the Import tab's stack).
-    /// (its long artist / title / creator lines scroll: `marquee`, from when it opened; `clip` in force). `collapse` (k 0..1, dy): only
-    /// the image and buttons, folded by k toward the bottom of its text block, which is `dy` below the dialog's (the text is a list entry
-    /// by then, moving down to its slot: they go with it).
+    /// (its long artist / title / creator lines scroll: `marquee`, from when it opened; `clip` in force). `(fold, dy, text)`: the image and
+    /// buttons opened by `fold` (0..1) under the bottom of its text block, which is `dy` below the dialog's; the text only with `text` (a
+    /// collapsing dialog's is a list entry by then, moving down to its slot: they go with it).
     #[allow(clippy::too_many_arguments)]
-    fn draw_response(&mut self, cv: &mut Canvas, rsp: &Response, now: f64, a: f32, sy: f32, clip: Option<[f32; 4]>, collapse: Option<(f32, f32)>) {
+    fn draw_response(&mut self, cv: &mut Canvas, rsp: &Response, now: f64, a: f32, sy: f32, clip: Option<[f32; 4]>, (fold, dy, text): (f32, f32, bool)) {
         let r = cv.h as f32 / 480.0;
         let left = cv.w as f32 / r - rsp.x;
         let (m, tw) = (rsp.map.clone(), text_w(rsp.x));
-        let (fold, dy) = collapse.map_or((1.0, 0.0), |(k, dy)| (1.0 - k, dy));
         let fy = |y: f32| DIALOG_Y + 36.0 + dy + (y - DIALOG_Y - 36.0) * fold;
-        if collapse.is_none() {
-            self.marquee(cv, &m.artist, 12.0, true, (left, 74.0 - sy), tw, [218, 112, 214], a, (now, rsp.at), clip);
-            self.marquee(cv, &m.title, 12.0, true, (left, 86.0 - sy), tw, [255; 3], a, (now, rsp.at), clip);
-            self.marquee(cv, &format!("by {}", m.creator), 12.0, false, (left, 98.0 - sy), tw, [255; 3], a, (now, rsp.at), clip);
+        if text {
+            self.marquee(cv, &m.artist, 12.0, true, (left, 74.0 + dy - sy), tw, [218, 112, 214], a, (now, rsp.at), clip);
+            self.marquee(cv, &m.title, 12.0, true, (left, 86.0 + dy - sy), tw, [255; 3], a, (now, rsp.at), clip);
+            self.marquee(cv, &format!("by {}", m.creator), 12.0, false, (left, 98.0 + dy - sy), tw, [255; 3], a, (now, rsp.at), clip);
         }
         if let Some(img) = &rsp.thumb {
             let s = rsp.scale(now) * 0.625;
@@ -770,6 +803,30 @@ mod tests {
         let mid = move_y(p.stack_y[&1], 1150.0);
         assert!(mid > DIALOG_Y && mid < top);
         assert_eq!((move_y(p.stack_y[&1], 1300.0), move_y(p.stack_y[&9], 1316.0)), (top, top + STACK_STEP));
+    }
+
+    #[test]
+    fn unticking_the_dialog_unfolds_the_previous_tick_with_its_thumbnail() {
+        let mut p = Panel::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[]);
+        let map = |k: u32| OnlineMap::parse(&format!("x|Artist {k}|Title {k}|mapper|1|0|d|{k}|1|0|0|0")).unwrap();
+        // 1 is the dialog with its thumbnail (preview playing: alpha 1, scale 1.2 once settled), then 2 is ticked: 1 collapses
+        p.respond_import(0.0, map(1), false, Some(1));
+        p.response_thumb(0.0, 1, Some(Image { w: 1, h: 1, rgba: vec![255; 4] }), true);
+        p.respond_import(1000.0, map(2), false, Some(2));
+        p.set_stack(1016.0, vec![(1, map(1))]);
+        let top = p.stack_top().unwrap();
+        // 2 unticked: the list empties, then 1 is the dialog again, unfolding from its entry with the thumbnail as it was (no pop)
+        p.set_stack(2000.0, vec![]);
+        p.respond_import(2000.0, map(1), false, Some(1));
+        let r = p.response.as_ref().unwrap();
+        assert_eq!((r.expand, r.thumb.is_some(), r.alpha(2000.0), r.scale(2000.0)), (Some((top, 2000.0)), true, 1.0, 1.2));
+        // its thumbnail loading again (and the preview restarting) keeps it as it is
+        p.response_thumb(2016.0, 1, Some(Image { w: 1, h: 1, rgba: vec![255; 4] }), true);
+        let r = p.response.as_ref().unwrap();
+        assert_eq!((r.alpha(2100.0), r.scale(2100.0)), (1.0, 1.2));
+        // a plain new tick still opens with stable's pop
+        p.respond_import(3000.0, map(3), false, Some(3));
+        assert!(p.response.as_ref().unwrap().expand.is_none());
     }
 
     #[test]
