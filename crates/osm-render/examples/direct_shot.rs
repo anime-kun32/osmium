@@ -1,5 +1,5 @@
 // dev aid: render the osu!direct screen headless after `ms` of frames, with `typed` typed at 100 ms and the status list opened at 300 ms
-// when `open` is 1; typed "@icon": the import icon alone, "@stable": the import overlay (opened at 100 ms over two osu!direct rows) on ./osu!(stable) with rows 1 and 3 ticked (`open` 1: its "Import from:" dropdown opened at 1300 ms, 2: its "Mode:" one, 3: the second set importing, 60 % copied). usage: direct_shot <w> <h> <ms> <typed> <open> <out.ppm>
+// when `open` is 1; typed "@stable": the import overlay (opened alone at 100 ms, as the main menu's import button does) on ./osu!(stable) with rows 1 and 3 ticked (`open` 1: its "Import from:" dropdown opened at 1300 ms, 2: its "Mode:" one, 3: the second set importing, 60 % copied). usage: direct_shot <w> <h> <ms> <typed> <open> <out.ppm>
 use osm_assets::{Resources, SkinLookup};
 use osm_render::direct::{Direct, In};
 fn main() {
@@ -18,12 +18,12 @@ fn main() {
     let stable = a[3] == "@stable";
     // `open` 3: the second set imported from 1000 ms, 60 % copied
     let mut second: Option<String> = None;
-    d.set_import_sources(if stable || a[3] == "@icon" { vec![osm_render::direct::Source::Stable, osm_render::direct::Source::Lazer] } else { vec![] });
+    d.set_import_sources(if stable { vec![osm_render::direct::Source::Stable, osm_render::direct::Source::Lazer] } else { vec![] });
     while t < end {
         let typed = if (100.0..116.6).contains(&t) && !a[3].starts_with('@') { a[3].as_str() } else { "" };
         let buttons = if open && (300.0..316.6).contains(&t) { 1 } else { 0 };
         let (mouse, buttons) = if stable {
-            let icon = if w as f32 / r - 34.0 >= 645.0 { (w as f32 - 22.0 * r, 30.0 * r) } else { (w as f32 - 22.0 * r, 63.0 * r) };
+            if (100.0..116.6).contains(&t) { d.open_import(t) }
             if (150.0..170.0).contains(&t) {
                 let sets = osm_render::direct::scan_stable(std::path::Path::new("osu!(stable)"), std::path::Path::new("/nonexistent"), &Default::default());
                 second = sets.get(1).map(|s| s.folder.clone());
@@ -31,7 +31,7 @@ fn main() {
                 d.import_list(t, osm_render::direct::Source::Lazer, Err("not read in this example".into()));
             }
             let row = |k: f32| (20.0 * r, (96.0 + 30.0 * k) * r);
-            match t as i32 { 0..=130 => (icon, (50.0..100.0).contains(&t) as i32),
+            match t as i32 { 0..=130 => ((0.0, 0.0), 0),
                 // `open` 1: the "Import from:" dropdown opened at 1300 ms
                 1250..=1400 if open => ((100.0 * r, 60.0 * r), (1300.0..1340.0).contains(&t) as i32),
                 // `open` 2: the "Mode:" dropdown instead

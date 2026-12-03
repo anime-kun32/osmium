@@ -26,7 +26,8 @@ pub enum Tier { Main, Play }
 /// What the menu wants the caller to do.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action { None, Solo, Exit, /// the osu!direct tab or D: open osu!direct
-    Direct, /// a music control (top right) or its key
+    Direct, /// the import button under the osu!direct tab: osu!direct's import overlay on its own
+    Import, /// a music control (top right) or its key
     Music(crate::music::Music), /// the Options button: toggle the options panel
     Options,
     /// Esc / Q on the main tier, or Exit with `confirm_exit`: ask first, then call `exit` if confirmed
@@ -376,6 +377,9 @@ pub struct Menu {
     ui_a: f32,
     /// osu!direct tab: fade-in start (the menu's start, or the intro cover lifting) and the `-over` sprite's hover (on, since, alpha then)
     direct_at: f64, direct_hov: (bool, f64, f32),
+    /// the import button under the tab (osmium: there is an osu!(stable) / osu!(lazer) install to import from), its hover and its
+    /// glyph for a window height
+    pub import_on: bool, import_hov: bool, import_img: std::cell::RefCell<Option<(usize, Arc<Image>)>>,
     /// background darkness (of the background manager), kept across `reenter` like stable's global background
     bg_dark: f32,
     /// fade-in start of the current background (FadeInFromZero 50) and the replaced ones fading out (image, start, alpha then; FadeOut 250)
@@ -571,7 +575,7 @@ impl Menu {
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, snow_on: false, parallax_on: true, play_mode: 0, snow: Default::default(), my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]), ppy_press: None,
             music, bars: vec![0.0; BARS], bar_place: std::cell::Cell::new((f32::NAN, 0.0, 0.0)), data: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0, sync_beat: 0,
-            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
+            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01), import_on: false, import_hov: false, import_img: Default::default() }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
@@ -908,6 +912,12 @@ impl Menu {
             let on = !gate && hm.0 >= w as f32 - tw && hm.0 < w as f32 && (hm.1 - h as f32 / 2.0).abs() < th / 2.0;
             if on != self.direct_hov.0 { self.direct_hov = (on, now, self.direct_alpha(now).1); if on { sounds.push("menu-direct-hover|menuclick") } }
             if on && pressed { sounds.push("menu-direct-click|menuhit"); action = Action::Direct }
+            if self.import_on {
+                let (cx, cy) = self.import_centre(over, (w, h), ratio);
+                let on = !gate && (hm.0 - cx).abs() < 14.0 * ratio && (hm.1 - cy).abs() < 14.0 * ratio;
+                if on != self.import_hov { self.import_hov = on; if on { sounds.push("click-short") } }
+                if on && pressed { sounds.push("click-short-confirm"); action = Action::Import }
+            }
         }
         if self.tier == Tier::Main && keys.contains(&'d') && crate::direct::available() { sounds.push("menu-direct-click|menuhit"); action = Action::Direct }
         self.prev_mouse = mouse;
@@ -1052,7 +1062,13 @@ impl Menu {
     }
 
     /// tooltip of the hovered music control
-    pub fn tooltip(&self) -> Option<&'static str> { self.music.tooltip() }
+    pub fn tooltip(&self) -> Option<&'static str> { self.music.tooltip().or((self.import_on && self.import_hov).then_some("Import from osu!")) }
+
+    /// The import button's centre (window px): under the osu!direct tab, centred on it.
+    fn import_centre(&self, tab: &Sp, (w, h): (usize, usize), ratio: f32) -> (f32, f32) {
+        let (tw, th) = (tab.img.w as f32 / tab.scale as f32 * 0.625 * ratio, tab.img.h as f32 / tab.scale as f32 * 0.625 * ratio);
+        (w as f32 - tw / 2.0, h as f32 / 2.0 + th / 2.0 + 18.0 * ratio)
+    }
 
     /// Show the now-playing banner for `text` (a new track); during the intro it waits for the cover to lift.
     pub fn now_playing(&mut self, text: String, now: f64) {
@@ -1181,6 +1197,19 @@ impl Menu {
             for (s, a) in [(bg, a), (over, oa)] {
                 let (tw, th) = (s.img.w as f32 / s.scale as f32 * 0.625 * ratio, s.img.h as f32 / s.scale as f32 * 0.625 * ratio);
                 if a > 0.0 { cv.cmds.push(Cmd::Sprite { img: s.img.clone(), cx: w as f32 - tw / 2.0, cy: h as f32 / 2.0, w: tw, h: th, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false }) }
+            }
+            // the import button: FontAwesome sign_in turned 90° clockwise (the arrow points down into the tray), YellowGreen while hovered,
+            // fading in with the tab
+            if self.import_on && a > 0.0 {
+                let mut cache = self.import_img.borrow_mut();
+                if cache.as_ref().is_none_or(|c| c.0 != h) {
+                    *cache = self.sp.awesome.as_ref().and_then(|f| crate::select::text_image(f, "\u{f090}", 20.0 * ratio)).map(|i| (h, Arc::new(i)));
+                }
+                if let Some((_, img)) = cache.as_ref() {
+                    let (cx, cy) = self.import_centre(bg, (w, h), ratio);
+                    let tint = if self.import_hov { [154.0 / 255.0, 205.0 / 255.0, 50.0 / 255.0] } else { [1.0; 3] };
+                    cv.cmds.push(Cmd::Sprite { img: img.clone(), cx, cy, w: img.w as f32, h: img.h as f32, ang: std::f32::consts::FRAC_PI_2, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: a, additive: false });
+                }
             }
         }
         self.draw_tip(&mut cv, now, (w, h), ratio);

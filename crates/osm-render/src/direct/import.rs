@@ -637,11 +637,10 @@ mod tests {
         // osu!direct's own rows (one result)
         d.response(0.0, Some("1\n9 x.osz|A|T|m|1|9|2024-01-01 00:00:00|9|1|0|0|1|1|E@0"));
         let mut t = 0.0;
-        // the icon (4:3: right of the checkbox row) opens the overlay and asks for the list; osu!direct's row leaves
-        click(&mut d, &mut t, (620.0, 63.0));
+        // the main menu's button opens the overlay, which asks for the lists
+        d.open_import(t);
         let ev = d.take_events();
         assert!(d.import.is_some() && ev.contains(&Event::ImportScan(Source::Stable)) && ev.contains(&Event::ImportScan(Source::Lazer)));
-        assert!(d.gone_rows.iter().any(|g| g.map.set_id == 9 && g.leaving.is_some_and(|l| !l.1)));
         d.import_list(t, Source::Stable, Ok(vec![set("1 a", "Alpha", false), set("2 b", "Beta", false), set("3 c", "Gamma", true)]));
         // (lazer has fewer sets: stable stays shown)
         d.import_list(t, Source::Lazer, Ok(vec![set("9 z", "Zeta", false)]));
@@ -693,8 +692,9 @@ mod tests {
         d.update(t, &frame(t, (0.0, 0.0), 0, &[], false, true), (640, 480));
         let o = d.import.as_ref().unwrap();
         assert!(o.shown.is_empty() && o.gone.iter().any(|g| !g.dim && g.t0 == t) && d.rows[0].born == t);
-        d.update(t + 310.0, &frame(t, (0.0, 0.0), 0, &[], false, false), (640, 480));
-        assert!(d.import.is_none() && d.take_events().contains(&Event::ImportClosed));
+        let (_, act) = d.update(t + 310.0, &frame(t, (0.0, 0.0), 0, &[], false, false), (640, 480));
+        // opened on its own, closing it leaves osu!direct
+        assert!(d.import.is_none() && d.take_events().contains(&Event::ImportClosed) && act == crate::direct::Action::Back);
     }
 
     #[test]

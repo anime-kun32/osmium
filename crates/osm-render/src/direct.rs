@@ -206,8 +206,9 @@ pub struct Direct {
     since: f64, prev_t: f64,
     /// the search box has the focus (not while the chat is open), and when it last lost it
     focused: bool, unfocused_at: f64, prev_buttons: i32, inputs: Vec<Input>, vw: f32,
-    /// the installs maps can be imported from (the icon shows when there is one), the icon's hover, the press on it, the open overlay
-    sources: Vec<Source>, icon_hov: (bool, f64), icon_press: bool, import: Option<Box<import::Overlay>>,
+    /// the installs maps can be imported from, the open overlay, and whether the screen was opened just for it (the main menu's
+    /// import button: closing it leaves the screen, its controls stay hidden)
+    sources: Vec<Source>, import: Option<Box<import::Overlay>>, import_only: bool,
 }
 
 impl Direct {
@@ -236,14 +237,19 @@ impl Direct {
             status: 1, mode: 0, show_dl: false, check_at: f64::MIN,
             drop: None, drop_close: None, drop_hov: None, head_hov: [(false, f64::MIN); 2], drop_press: None,
             btn_hov: [(false, f64::MIN); 3], flash: [f64::MIN; 3], press: None, since: now, focused: true, unfocused_at: f64::MIN, prev_t: now, prev_buttons: 0, inputs: vec![], vw: 640.0,
-            sources: vec![], icon_hov: (false, f64::MIN), icon_press: false, import: None }
+            sources: vec![], import: None, import_only: false }
     }
 
-    /// The installs maps can be imported from (the icon at the top right shows when there is one).
+    /// The installs maps can be imported from.
     pub fn set_import_sources(&mut self, sources: Vec<Source>) { self.sources = sources }
-    /// The icon's hit box (virtual units): a 24 square at the top right, right of the buttons; on screens too narrow for that (4:3),
-    /// at the right end of the checkbox row.
-    fn icon_rect(&self) -> [f32; 4] { let y = if self.vw - 34.0 >= 645.0 { 18.0 } else { 51.0 }; [self.vw - 34.0, y, self.vw - 10.0, y + 24.0] }
+    /// Open the import overlay for the whole visit (the main menu's import button): closing it leaves osu!direct.
+    pub fn open_import(&mut self, now: f64) {
+        if self.sources.is_empty() { return }
+        self.import_only = true;
+        // every install is read: the one with more sets is shown
+        self.events.extend(self.sources.iter().map(|&s| Event::ImportScan(s)));
+        self.import = Some(Box::new(import::Overlay::new(now, self.sources.clone())));
+    }
     /// An install's sets (the overlay's list), or why they couldn't be read.
     pub fn import_list(&mut self, now: f64, source: Source, sets: Result<Vec<LocalSet>, String>) { if let Some(o) = self.import.as_mut() { o.set_list(now, source, sets) } }
     /// A set's import finished (`ok`: copied into Songs/).
@@ -270,7 +276,6 @@ impl Direct {
     /// The panel id of a listed set (`IMPORT_ROW` | its hash).
     pub fn import_row_id(source: Source, folder: &str) -> u64 { import::row_id(source, folder) }
     /// The hovered icon's tooltip.
-    pub fn tooltip(&self) -> Option<&'static str> { (!self.sources.is_empty() && self.import.is_none() && self.icon_hov.0).then_some("Import from osu!") }
 
     /// A search: "Searching..." (a new one: page 0, the spinner fades in, the rows dim); none while one runs.
     fn search(&mut self, now: f64, new: bool) {
@@ -411,22 +416,9 @@ impl Direct {
         if let Some(mut o) = self.import.take() {
             let keep = o.update(self, now, i, m, buttons, pressed, released, taken, dtf, h as f32, &mut sounds);
             if keep { self.import = Some(o) }
-            return (sounds, Action::None);
+            return (sounds, if !keep && self.import_only { Action::Back } else { Action::None });
         }
-        // the import icon: hover "click-short", a click (release over it) opens the overlay
-        let on_icon = !self.sources.is_empty() && self.drop.is_none() && inside(self.icon_rect());
-        if on_icon != self.icon_hov.0 { self.icon_hov = (on_icon, now); if on_icon { sounds.push("click-short") } }
-        if pressed != 0 && on_icon { self.icon_press = true }
-        if released != 0 && std::mem::take(&mut self.icon_press) && on_icon {
-            sounds.push("click-short-confirm");
-            let o = import::Overlay::new(now, self.sources.clone());
-            // every install is read: the one with more sets is shown
-            self.events.extend(self.sources.iter().map(|&s| Event::ImportScan(s)));
-            // the results leave as a finished download's row does (they come back, fading in, when it closes)
-            for r in &self.rows { let mut g = r.clone(); g.leaving = Some((now, false)); self.gone_rows.push(g) }
-            self.import = Some(Box::new(o));
-            return (sounds, Action::None);
-        }
+        if self.import_only { return (sounds, Action::None) }
         // new results: the spinner fades out, the rows take their slots (moving over the row width in ms, ease out)
         if std::mem::take(&mut self.failed) {
             self.spinner_a.go(0.0, 200.0, now);
@@ -726,18 +718,11 @@ impl Direct {
                 self.text(&mut cv, "\u{f054}", 10.0, Face::Awesome, (x0 + 6.0, ry + 9.0), (0.5, 0.5), [0; 3], fa, false);
             }
         }
-        // the import icon (FontAwesome sign_in 20, turned 90° clockwise: the arrow points down into the tray), YellowGreen while hovered
-        if !self.sources.is_empty() {
-            let [x0, y0, x1, y1] = self.icon_rect();
-            let c = if self.icon_hov.0 { [154, 205, 50] } else { WHITE };
-            let at = cv.cmds.len();
-            self.text(&mut cv, "\u{f090}", 20.0, Face::Awesome, ((x0 + x1) / 2.0, (y0 + y1) / 2.0), (0.5, 0.5), c, 1.0, false);
-            if let Some(Cmd::Sprite { ang, .. }) = cv.cmds.get_mut(at) { *ang = std::f32::consts::FRAC_PI_2 }
-        }
         // the import overlay: the screen's controls fade out under it (the background stays)
-        // (the result rows animate on their own)
+        // (the result rows animate on their own); opened just for it, they never show
+        if self.import_only && self.import.is_none() { cv.cmds.truncate(controls) }
         if let Some(mut o) = self.import.take() {
-            let k = 1.0 - o.alpha(now);
+            let k = if self.import_only { 0.0 } else { 1.0 - o.alpha(now) };
             crate::draw::fade_from_range(&mut cv, controls, rows_at, k);
             crate::draw::fade_from(&mut cv, rows_end, k);
             o.draw(self, &mut cv, now);
