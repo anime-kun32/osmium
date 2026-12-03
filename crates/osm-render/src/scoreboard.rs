@@ -130,13 +130,15 @@ impl Scoreboard {
     }
 
     /// A lazer skin layout's leaderboard box (its first one in `ruleset`'s section) sets the board's size: as many rows as fit its height
-    /// at lazer's row pitch, each as wide as the box (less lazer's inset). Without one: stable's 6 rows, 90 wide.
+    /// at lazer's row pitch, each as wide as the box (less lazer's inset) unless the item collapses during gameplay (lazer then shows
+    /// narrow rows while playing: stable's width stands for them). Without one: stable's 6 rows, 90 wide.
     pub fn fit_layout(&mut self, layout: Option<&crate::hud_layout::Layout>, ruleset: &str, now: f64, h: f32) {
         use crate::hud_layout::{self as hl, Kind, Place};
         let item = hl::places(layout, ruleset, Kind::Leaderboard).into_iter().find_map(|p| match p { Place::At(i) => Some(i), Place::Native => None });
         let (rows, width) = item.map_or((SHOWN, WIDTH), |i| {
             let (w, hh) = (i.size.0.unwrap_or(LAZER_BOX.0), i.size.1.unwrap_or(LAZER_BOX.1));
-            (((hh + 2.5) / LAZER_ROW).floor().max(1.0) as usize, ((w - LAZER_INSET) * SPACING / LAZER_ROW).max(WIDTH * 0.5))
+            let width = if i.collapse { WIDTH } else { ((w - LAZER_INSET) * SPACING / LAZER_ROW).max(WIDTH * 0.5) };
+            (((hh + 2.5) / LAZER_ROW).floor().max(1.0) as usize, width)
         });
         if (rows, width) == (self.rows, self.width) { return }
         (self.rows, self.width) = (rows, width);

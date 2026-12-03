@@ -79,6 +79,8 @@ pub struct Item {
     pub corner_radius: f32,
     /// a song progress bar's Width is a fraction of the screen's (`use_relative_size`, on by default)
     pub relative_width: bool,
+    /// the leaderboard's `collapse_during_gameplay` (on by default): lazer shows only narrow rows while playing
+    pub collapse: bool,
     /// the Argon wedge's `invert_shear`
     pub invert_shear: bool,
     /// a lazer-styled counter's text height: the legacy one drawn in its place is scaled to it (`Kind::lazer_text_height`)
@@ -228,7 +230,7 @@ impl Layout {
                 let opt = |k: &str| num(get(o, k).as_ref()).filter(|v| *v != 0.0);
                 let (size, corner_radius) = ((opt("Width"), opt("Height")), num(get(&settings, "corner_radius").as_ref()).unwrap_or(0.25).clamp(0.0, 0.5));
                 let flag = |k: &str, d: bool| match get(&settings, k) { Some(Json::Bool(b)) => b, _ => d };
-                let (relative_width, invert_shear) = (flag("use_relative_size", true), flag("invert_shear", false));
+                let (relative_width, invert_shear, collapse) = (flag("use_relative_size", true), flag("invert_shear", false), flag("collapse_during_gameplay", true));
                 let kind = Kind::of(&ty)?;
                 let text = TextSettings {
                     text: str_of(if kind == Kind::Text { "text" } else { "template" }).unwrap_or_else(|| if kind == Kind::Text { "Circles!" } else { "{Label}: {Value}" }.into()),
@@ -237,7 +239,7 @@ impl Layout {
                     colour: str_of("text_colour").or_else(|| str_of("accent_colour")).and_then(|c| hex_colour(&c)).unwrap_or(if kind == Kind::Wedge { [0.4, 0.8, 1.0, 1.0] } else { [1.0; 4] }),
                 };
                 Some(Item { kind, anchor: num(get(o, "Anchor").as_ref()).unwrap_or(9.0) as u32, origin: num(get(o, "Origin").as_ref()).unwrap_or(9.0) as u32,
-                    pos: vec2(get(o, "Position"), 0.0), rot: num(get(o, "Rotation").as_ref()).unwrap_or(0.0), scale: vec2(get(o, "Scale"), 1.0), sprite, text, size, corner_radius, relative_width, invert_shear, fit_height: Kind::lazer_text_height(&ty) })
+                    pos: vec2(get(o, "Position"), 0.0), rot: num(get(o, "Rotation").as_ref()).unwrap_or(0.0), scale: vec2(get(o, "Scale"), 1.0), sprite, text, size, corner_radius, relative_width, collapse, invert_shear, fit_height: Kind::lazer_text_height(&ty) })
             }).collect()
         };
         let mut l = Layout::default();
@@ -478,7 +480,7 @@ mod tests {
         let draw = |cv: &mut Canvas| cv.rect(0.0, 0.0, 100.0, 20.0, [255.0; 3], 1.0, false);
         let b = Bounds { w: 100.0, h: 20.0, margin: [10.0; 4] };
         let n = Native { at: (0.0, 0.0), k: 1.0, rot: 0.0 };
-        let item = Item { kind: Kind::Score, anchor: 33, origin: 33, pos: (-5.0, 0.0), rot: 0.0, scale: (2.0, 2.0), sprite: None, text: TextSettings { text: String::new(), attribute: 4, weight: 400, colour: [1.0; 4] }, size: (None, None), corner_radius: 0.25, relative_width: true, invert_shear: false, fit_height: None };
+        let item = Item { kind: Kind::Score, anchor: 33, origin: 33, pos: (-5.0, 0.0), rot: 0.0, scale: (2.0, 2.0), sprite: None, text: TextSettings { text: String::new(), attribute: 4, weight: 400, colour: [1.0; 4] }, size: (None, None), corner_radius: 0.25, relative_width: true, collapse: true, invert_shear: false, fit_height: None };
         draw(&mut cv);
         place(&mut cv, 0, &[Place::At(&item)], n, b);
         // top right: the box (120 x 40 units) ends 5 left of the edge at scale 2: content right edge = 1024 − 5 − 2·10
