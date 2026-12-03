@@ -918,10 +918,11 @@ impl SongSelect {
         let menu_bg = Arc::new(res.iter().find_map(|r| r.image_any("menu-background"))?);
         let tex = Self::tex(skin)?;
         // the fallback fonts the maps' non-Latin texts need, found off the game thread before panels scroll into view (each
-        // character once: a font's first use, not every text, is what costs)
+        // character once: a font's first use, not every text, is what costs). Always run: it also warms every script's fonts for
+        // leaderboard names, which an all-Latin library would otherwise load on the game thread
         let chars: std::collections::BTreeSet<char> = sets.iter().flatten()
             .flat_map(|d| [&d.title, &d.artist, &d.creator, &d.version, &d.title_unicode, &d.artist_unicode, &d.source]).flat_map(|s| s.chars()).filter(|c| !c.is_ascii()).collect();
-        if let (Some(f), false) = (fonts.get(&Face::Regular), chars.is_empty()) { warm_fallback_fonts(f.clone(), chars.into_iter().map(String::from).collect()); }
+        if let Some(f) = fonts.get(&Face::Regular) { warm_fallback_fonts(f.clone(), chars.into_iter().map(String::from).collect()); }
         let start = sets.get(start).and_then(|s| s.first()).map(|d| d.path.clone());
         let sel = (0, 0);
         let mut s = Self { sets: vec![], all: sets, groups: vec![], group_at: None, group_open: false, group: "Show_All".into(), collections: vec![],
