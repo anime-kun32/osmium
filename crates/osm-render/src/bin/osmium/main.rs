@@ -743,9 +743,11 @@ impl Ctx<'_> {
         let auto = if mode == volume::Mode::Play { self.cursor_auto.get() } else { 1.0 };
         osm_render::skinned::set_cursor_size(o.cfg.num("CursorSize", 1.0).clamp(0.1, 2.0) as f32 * auto);
         // (the chat's typing keeps Up / Down for its history)
-        let k = |c| if took || chat_keys { (false, 0) } else { (win.is_key_pressed(c), win.key_repeats(c)) };
-        let kx = |n| if took || chat_keys { (false, 0) } else { win.xna_hits(n) };
-        let i = volume::In { mouse, buttons: if took { 0 } else { win.mouse_buttons() }, wheel: if took { 0.0 } else { win.wheel() }, alt: win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight),
+        // input handling off (the welcome sequence, exiting): stable reads no wheel, buttons or keys at all, so the volume can't change
+        let off = self.no_input.get() || exiting;
+        let k = |c| if took || chat_keys || off { (false, 0) } else { (win.is_key_pressed(c), win.key_repeats(c)) };
+        let kx = |n| if took || chat_keys || off { (false, 0) } else { win.xna_hits(n) };
+        let i = volume::In { mouse, buttons: if took || off { 0 } else { win.mouse_buttons() }, wheel: if took || off { 0.0 } else { win.wheel() }, alt: win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight),
             keys: [kx(o.binds.key(VOLUME_UP)), kx(o.binds.key(VOLUME_DOWN)), k(Key::ArrowLeft), k(Key::ArrowRight)], size: win.get_size(), paused: self.paused.get(), playing: self.playing.get(),
             arrows_play: self.playing.get() && [OSM_LEFT, OSM_RIGHT].iter().any(|&b| matches!(o.binds.key(b), "Left" | "Right")) };
         let (ticks, taken) = vol.update(now, mode, &i);
