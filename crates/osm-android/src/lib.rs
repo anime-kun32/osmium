@@ -28,8 +28,10 @@ fn android_main(app: AndroidApp) {
     let _ = fs::remove_dir_all(&tmp);
     let _ = fs::create_dir_all(&tmp);
     std::env::set_var("TMPDIR", &tmp);
-    // no environment to set on Android: a `frame-stats.txt` in the data folder turns on OSM_FRAME_STATS (to the system log)
+    // no environment to set on Android: a `frame-stats.txt` in the data folder turns on OSM_FRAME_STATS (to the system log), and an
+    // `env.txt` sets variables (KEY=VALUE lines; OSMIUM_ARGS = the command line, tab-separated, e.g. a map to play)
     if dir.join("frame-stats.txt").is_file() { std::env::set_var("OSM_FRAME_STATS", "1") }
+    for line in fs::read_to_string(dir.join("env.txt")).unwrap_or_default().lines() { if let Some((k, v)) = line.split_once('=') { std::env::set_var(k.trim(), v.trim()) } }
     // osu!direct's source (no command line to pass `--mirror`): the hinai mirror, as the browser build
     std::env::set_var("OSMIUM_MIRROR", "https://mirror.hinamizawa.ai");
     if let Err(e) = unpack(&app, &dir.join("assets")) { eprintln!("osmium: unpacking the game files: {e}") }

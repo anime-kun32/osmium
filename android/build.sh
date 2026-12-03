@@ -3,7 +3,7 @@
 # your osu! install are packed into it: keep the app to yourself.
 #
 # Needs the Android SDK with an NDK, build-tools and a platform (ANDROID_HOME, else tools/android-sdk; NDK = ANDROID_NDK_HOME, else the
-# newest under the SDK), and Rust's Android targets (rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android).
+# newest under the SDK), and Rust's Android targets (rustup target add aarch64-linux-android thumbv7neon-linux-androideabi x86_64-linux-android).
 # ABIS="arm64-v8a armeabi-v7a x86_64" (the default) picks the CPUs built for; x86_64 is for the emulator.
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -25,7 +25,8 @@ mkdir -p "$work/assets"
 for abi in $abis; do
     case $abi in
         arm64-v8a) target=aarch64-linux-android; clang=aarch64-linux-android ;;
-        armeabi-v7a) target=armv7-linux-androideabi; clang=armv7a-linux-androideabi ;;
+        # (with NEON, which the NDK assumes for this ABI and Rust's plain armv7 target leaves off; no measurable speed-up on its own)
+        armeabi-v7a) target=thumbv7neon-linux-androideabi; clang=armv7a-linux-androideabi ;;
         x86_64) target=x86_64-linux-android; clang=x86_64-linux-android ;;
         x86) target=i686-linux-android; clang=i686-linux-android ;;
         *) echo "build.sh: unknown ABI $abi" >&2; exit 1 ;;

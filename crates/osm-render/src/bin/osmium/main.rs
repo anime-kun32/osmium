@@ -1993,6 +1993,9 @@ fn game_main() {
         unsafe { AttachConsole(u32::MAX) };
     }
     let mut a: Vec<String> = std::env::args().skip(1).collect();
+    // Android has no command line: OSMIUM_ARGS stands in (tab-separated)
+    #[cfg(target_os = "android")]
+    if let Some(v) = osm_assets::env_var("OSMIUM_ARGS") { a = v.split('\t').map(String::from).collect() }
     if a.first().is_some_and(|f| f == "--crash") { crash_window(Path::new(a.get(1).map_or("", String::as_str))) }
     crash_window_on_panic();
     let raw = a.clone();

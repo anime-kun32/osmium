@@ -113,7 +113,10 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>,
     /// from touches (Windows, X11's first finger) are ignored for a moment after one
     touch: Touch, touched: Option<Instant>,
     /// Android: the text boxes on screen (a tap on one brings up the keyboard)
-    #[cfg(target_os = "android")] text_boxes: Vec<[f32; 4]> }
+    #[cfg(target_os = "android")] text_boxes: Vec<[f32; 4]>,
+    /// Android: the window's size, kept from its resize events: winit asks the native window each time, a call into the system's
+    /// compositor (Android 5: the game loop spent most of its time there, down to ~40 polls a second)
+    #[cfg(target_os = "android")] size_px: (u32, u32) }
 
 
 /// Raw handler maths. Absolute devices: `u` = position on the device (0..1) mapped onto the window, or `p` =
@@ -322,7 +325,7 @@ impl State {
         use std::mem::take;
         Seen { mouse: self.mouse, buttons: self.buttons.clone(), keys: self.keys.clone(), focused: self.focused, inside: self.inside, closed: self.closed, pen: self.pen,
             pressed: take(&mut self.pressed), clicked: take(&mut self.clicked), repeated: take(&mut self.repeated), wheel: take(&mut self.wheel), typed: take(&mut self.typed),
-            edits: take(&mut self.edits), pen_pending: take(&mut self.pen_pending) }
+            edits: take(&mut self.edits), pen_pending: take(&mut self.pen_pending), #[cfg(target_os = "android")] size: self.size_px }
     }
     /// Whether the OS pointer was asked to move to `p` (window px): focused, game cursor in the window, and the platform allows it.
     fn warp_to(&mut self, p: (f32, f32)) -> bool {
@@ -343,7 +346,9 @@ impl State {
     }
     #[cfg(test)]
     fn size(&self) -> (f32, f32) { self.test_size }
-    #[cfg(not(test))]
+    #[cfg(all(not(test), target_os = "android"))]
+    fn size(&self) -> (f32, f32) { (self.size_px.0 as f32, self.size_px.1 as f32) }
+    #[cfg(all(not(test), not(target_os = "android")))]
     fn size(&self) -> (f32, f32) { self.gl.as_ref().map_or((0.0, 0.0), |g| { let s = g.window.inner_size(); (s.width as f32, s.height as f32) }) }
     /// A mouse event now is the OS's stand-in for a touch (within 300 ms of one, or while a finger is down), not a mouse's.
     // shortcut: a real mouse moved within 300 ms of a touch is ignored too; filter by the event's source (Windows' message signature) if that matters
@@ -447,13 +452,18 @@ impl ApplicationHandler for State {
         if self.gl.is_none() && self.err.is_none() { if let Err(e) = self.create(el) { self.err = Some(e) } }
         // Android: back from the background, in a new native window
         #[cfg(target_os = "android")]
-        if self.suspended { (self.suspended, self.new_surface) = (false, true) }
+        {
+            if self.suspended { (self.suspended, self.new_surface) = (false, true) }
+            if let Some(g) = &self.gl { let s = g.window.inner_size(); self.size_px = (s.width, s.height) }
+        }
     }
 
     #[cfg(target_os = "android")]
     fn suspended(&mut self, _: &ActiveEventLoop) { (self.suspended, self.focused) = (true, false); self.keys.clear(); self.buttons.clear(); self.touch = Touch::default() }
 
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
+        #[cfg(target_os = "android")]
+        if let WindowEvent::Resized(s) = &ev { self.size_px = (s.width, s.height) }
         match ev {
             WindowEvent::CloseRequested => (self.closed, self.close_req) = (true, true),
             WindowEvent::DroppedFile(p) => self.dropped.push(p),
@@ -551,7 +561,8 @@ fn confine(w: &winit::window::Window, on: bool) {
 /// What the game sees of the input between two `update`s (the shared `State` moves on meanwhile when another thread runs the event loop).
 #[derive(Default)]
 struct Seen { mouse: (f32, f32), buttons: HashSet<MouseButton>, keys: HashSet<KeyCode>, focused: bool, inside: bool, closed: bool, pen: bool,
-    pressed: Vec<KeyCode>, clicked: Vec<MouseButton>, repeated: Vec<KeyCode>, wheel: f32, typed: String, edits: Vec<crate::text_edit::Edit>, pen_pending: bool }
+    pressed: Vec<KeyCode>, clicked: Vec<MouseButton>, repeated: Vec<KeyCode>, wheel: f32, typed: String, edits: Vec<crate::text_edit::Edit>, pen_pending: bool,
+    #[cfg(target_os = "android")] size: (u32, u32) }
 
 /// The event loop with the state it feeds, kept by the thread that made the window (an event loop cannot leave its thread).
 // field order = drop order: the window (in the state), then the event loop (display connection)
@@ -615,8 +626,10 @@ struct Show { win: (usize, usize), at: (i32, i32), size: (usize, usize), tearing
 struct GlSide { gpu: Gpu, ctx: PossiblyCurrentContext, surface: Surface<WindowSurface>, sh: Arc<Mutex<State>>,
     /// the window size the surface was last sized for
     sized: (usize, usize),
-    /// Android: the config surfaces are made with (each return from the background brings a new window)
-    #[cfg(target_os = "android")] config: glutin::config::Config }
+    /// Android: the config surfaces are made with (each return from the background brings a new window), and whether swaps wait for
+    /// the refresh (see `start_draw_thread`)
+    #[cfg(target_os = "android")] config: glutin::config::Config,
+    #[cfg(target_os = "android")] vsync: bool }
 
 impl GlSide {
     /// Draw the list: with `show` into its place in the window and swapped, else as it is and not shown. `shot`: the frame read back
@@ -664,7 +677,7 @@ impl GlSide {
         let made = window.build_surface_attributes(Default::default()).ok().and_then(|a| unsafe { self.config.display().create_window_surface(&self.config, &a) }.ok());
         let Some(surface) = made else { eprintln!("android: no GL surface for the new window"); return false };
         if let Err(e) = self.ctx.make_current(&surface) { eprintln!("android: {e}"); return false }
-        let _ = surface.set_swap_interval(&self.ctx, SwapInterval::DontWait);
+        let _ = surface.set_swap_interval(&self.ctx, if self.vsync { SwapInterval::Wait(NonZeroU32::MIN) } else { SwapInterval::DontWait });
         (self.surface, self.sized) = (surface, (0, 0));
         true
     }
@@ -795,14 +808,14 @@ impl Window {
         let config = st.config.clone().ok_or("no GL config")?;
         let sh = Arc::new(Mutex::new(st));
         PUMP.set(Some(Pump { sh: sh.clone(), el }));
-        Ok(Self { gl: Drawer { here: Some(Parked(GlSide { gpu, ctx, surface, sh: sh.clone(), sized: (0, 0), #[cfg(target_os = "android")] config })), thread: None }, sh, st: seen, w, wayland, gles, hdr, max_texture,
+        Ok(Self { gl: Drawer { here: Some(Parked(GlSide { gpu, ctx, surface, sh: sh.clone(), sized: (0, 0), #[cfg(target_os = "android")] config, #[cfg(target_os = "android")] vsync: false })), thread: None }, sh, st: seen, w, wayland, gles, hdr, max_texture,
             fade_in: Some((0.0, Instant::now())), game: None, desktop, force_flush: false, prof: (0.0, 0.0), tearing: false, track_frames: false, mode: None })
     }
 
     /// Hand GL to a thread of its own (the draw thread), which draws the newest frame `present` was given. From then on the window may
     /// move to another thread (the update thread), leaving the one that made it to `pump_until`.
     pub fn start_draw_thread(&mut self) {
-        let Some(Parked(GlSide { gpu, ctx, surface, sh, sized, #[cfg(target_os = "android")] config })) = self.gl.here.take() else { return };
+        let Some(Parked(GlSide { gpu, ctx, surface, sh, sized, #[cfg(target_os = "android")] config, .. })) = self.gl.here.take() else { return };
         #[cfg(not(target_os = "android"))]
         let config = ();
         let parked = Parked((gpu, ctx.make_not_current().expect("releasing the GL context"), surface, sh, config));
@@ -812,7 +825,12 @@ impl Window {
             // (the whole of it: its parts alone are not sendable)
             let parked = parked;
             let Parked((gpu, ctx, surface, sh, _config)) = parked;
-            let mut gl = GlSide { gpu, ctx: ctx.make_current(&surface).expect("the GL context on the draw thread"), surface, sh, sized, #[cfg(target_os = "android")] config: _config };
+            let mut gl = GlSide { gpu, ctx: ctx.make_current(&surface).expect("the GL context on the draw thread"), surface, sh, sized, #[cfg(target_os = "android")] config: _config, #[cfg(target_os = "android")] vsync: true };
+            // Android's compositor never tears but throws away every frame replaced before the next refresh: with GL on its own thread
+            // (nothing else waits for its swaps) the swap waits for the refresh, so the GPU draws only frames that are shown (Android 5
+            // tablet: 13 fps shown without, 31-37 with; the rest were drawn and dropped)
+            #[cfg(target_os = "android")]
+            let _ = gl.surface.set_swap_interval(&gl.ctx, SwapInterval::Wait(NonZeroU32::MIN));
             loop {
                 let mut next = q2.next.lock().unwrap();
                 let f = loop {
@@ -911,7 +929,10 @@ impl Window {
         Show { win, at, size, tearing: self.tearing, track: self.track_frames, flush: self.force_flush }
     }
     /// The window's client size in px.
+    #[cfg(not(target_os = "android"))]
     pub fn window_size(&self) -> (usize, usize) { let s = self.w.window.inner_size(); (s.width as usize, s.height as usize) }
+    #[cfg(target_os = "android")]
+    pub fn window_size(&self) -> (usize, usize) { (self.st.size.0 as usize, self.st.size.1 as usize) }
     fn offset(&self) -> (f32, f32) { self.game.map_or((0.0, 0.0), |g| (g.1 .0 as f32, g.1 .1 as f32)) }
     /// Cursor position in game pixels (the window's, less the letterbox offset).
     pub fn get_mouse_pos(&self) -> (f32, f32) { let (o, s) = (self.offset(), self.scale()); ((self.st.mouse.0 - o.0) / s.0, (self.st.mouse.1 - o.1) / s.1) }
