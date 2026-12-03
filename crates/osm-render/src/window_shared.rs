@@ -14,8 +14,10 @@ pub struct Input {
     /// Tablet: pen / touch contact is the left button (stable's stylus handler; platforms that report pens as touches, e.g. Windows Ink)
     pub tablet: bool,
     /// touch screen fingers alternate left / right (stable: playing, not paused, not watching); else every finger is left
-    pub alternate_touch: bool }
-impl Default for Input { fn default() -> Self { Self { raw: false, sens: 1.0, abs_to_window: false, confine: true, os_cursor: false, tablet: false, alternate_touch: false } } }
+    pub alternate_touch: bool,
+    /// osmium's touch aiming (while playing): the first finger down only moves the cursor, the other fingers press the buttons
+    pub touch_aim: bool }
+impl Default for Input { fn default() -> Self { Self { raw: false, sens: 1.0, abs_to_window: false, confine: true, os_cursor: false, tablet: false, alternate_touch: false, touch_aim: false } } }
 
 impl State {
     /// Stable's key repeat (its input manager, not the OS): a new press, no keys held or an inactive window put the timer at −120 ms;

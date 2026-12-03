@@ -109,8 +109,10 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>,
     /// last frame (the GL side makes a surface for it)
     #[cfg(target_os = "android")] suspended: bool,
     #[cfg(target_os = "android")] new_surface: bool,
-    /// Android: the fingers down (stable's touch handler) and the text boxes on screen (a tap on one brings up the keyboard)
-    #[cfg(target_os = "android")] touch: Touch,
+    /// touch screen fingers (stable's touch handler, osmium's touch aiming) and the last touch event: the mouse events an OS makes up
+    /// from touches (Windows, X11's first finger) are ignored for a moment after one
+    touch: Touch, touched: Option<Instant>,
+    /// Android: the text boxes on screen (a tap on one brings up the keyboard)
     #[cfg(target_os = "android")] text_boxes: Vec<[f32; 4]> }
 
 
@@ -343,6 +345,9 @@ impl State {
     fn size(&self) -> (f32, f32) { self.test_size }
     #[cfg(not(test))]
     fn size(&self) -> (f32, f32) { self.gl.as_ref().map_or((0.0, 0.0), |g| { let s = g.window.inner_size(); (s.width as f32, s.height as f32) }) }
+    /// A mouse event now is the OS's stand-in for a touch (within 300 ms of one, or while a finger is down), not a mouse's.
+    // shortcut: a real mouse moved within 300 ms of a touch is ignored too; filter by the event's source (Windows' message signature) if that matters
+    fn touch_mouse(&self) -> bool { !self.touch.down.is_empty() || self.touched.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) }
     #[cfg(target_os = "linux")]
     fn x11_raw(&self) -> bool { self.x11.as_ref().is_some_and(|x| x.raw) }
     #[cfg(not(target_os = "linux"))]
@@ -432,6 +437,7 @@ impl State {
 impl ApplicationHandler for State {
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, ev: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta } = ev {
+            if self.touch_mouse() { return }
             if rawlog() { eprintln!("rawlog: winit MouseMotion {delta:?} (used: {})", !self.x11_raw()) }
             if !self.x11_raw() { self.rel(delta) }
         }
@@ -472,6 +478,7 @@ impl ApplicationHandler for State {
             WindowEvent::Resized(s) if self.fixed.is_some_and(|f| f != (s.width, s.height)) => if let (Some(gl), Some(f)) = (&self.gl, self.fixed) {
                 let _ = gl.window.request_inner_size(winit::dpi::PhysicalSize::new(f.0, f.1));
             },
+            WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. } if self.touch_mouse() => {}
             WindowEvent::CursorMoved { position, .. } => self.cursor_moved((position.x as f32, position.y as f32)),
             // touchpads report pixels: ~one notch per 50 px
             WindowEvent::MouseWheel { delta, .. } => match delta {
@@ -485,23 +492,25 @@ impl ApplicationHandler for State {
                 }
             },
             WindowEvent::MouseInput { state, button, .. } => { if state == ElementState::Pressed { self.buttons.insert(button); self.clicked.push(button); } else { self.buttons.remove(&button); } }
-            // Android: fingers through stable's touch handler; a tap on a text box brings up the keyboard, elsewhere puts it away
-            #[cfg(target_os = "android")]
-            WindowEvent::Touch(t) => {
-                use winit::event::TouchPhase::*;
-                let at = (t.location.x as f32, t.location.y as f32);
-                if t.phase == Started {
-                    let on_box = self.text_boxes.iter().any(|b| at.0 >= b[0] && at.0 < b[2] && at.1 >= b[1] && at.1 < b[3]);
-                    if let Some(g) = &self.gl { g.window.set_ime_allowed(on_box) }
-                }
-                self.touch_event(match t.phase { Started => TOUCH_DOWN, Moved => TOUCH_MOVE, Ended | Cancelled => TOUCH_UP }, at, t.id as u32);
-            }
             #[cfg(not(target_os = "android"))]
             WindowEvent::Touch(t) if self.input.tablet => match t.phase {
                 winit::event::TouchPhase::Started => { (self.pen, self.pen_pending) = (true, true); self.clicked.push(MouseButton::Left) }
                 winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled => self.pen = false,
                 winit::event::TouchPhase::Moved => {}
             },
+            // fingers through stable's touch handler (or osmium's touch aiming); Android: a tap on a text box brings up the keyboard,
+            // elsewhere puts it away
+            WindowEvent::Touch(t) => {
+                use winit::event::TouchPhase::*;
+                let at = (t.location.x as f32, t.location.y as f32);
+                self.touched = Some(Instant::now());
+                #[cfg(target_os = "android")]
+                if t.phase == Started {
+                    let on_box = self.text_boxes.iter().any(|b| at.0 >= b[0] && at.0 < b[2] && at.1 >= b[1] && at.1 < b[3]);
+                    if let Some(g) = &self.gl { g.window.set_ime_allowed(on_box) }
+                }
+                self.touch_event(match t.phase { Started => TOUCH_DOWN, Moved => TOUCH_MOVE, Ended | Cancelled => TOUCH_UP }, at, t.id as u32);
+            }
             // winit's synthetic events: the releases of held keys before a focus-out (a real one clears `keys` anyway) and the presses of
             // held keys after a focus-in; after a mere keyboard grab they would end held keys and press them again
             WindowEvent::KeyboardInput { is_synthetic: true, event, .. } if event.state == ElementState::Released || self.grab_focus => {}
@@ -1077,5 +1086,4 @@ fn raw_edge_ignores_stale_os_positions() {
 }
 
 include!("window_shared.rs");
-#[cfg(target_os = "android")]
 include!("window_touch.rs");

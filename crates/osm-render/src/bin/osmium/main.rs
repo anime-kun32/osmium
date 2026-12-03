@@ -1651,7 +1651,8 @@ impl Ctx<'_> {
         let extended = self.chat.borrow().extended();
         // stable's raw handler is inactive while the OS pointer's window cursor shows (the extended chat too): the OS pointer drives
         let raw = c.bool("RawInput", false) && !watching && !exiting && !extended;
-        win.set_input(osm_render::window::Input { raw, sens: c.num("MouseSpeed", 1.0) as f32, abs_to_window: c.bool("AbsoluteToOsuWindow", raw), confine, os_cursor: watching || exiting || extended, tablet: c.bool("Tablet", false), alternate_touch: play && !self.paused.get() && !watching });
+        win.set_input(osm_render::window::Input { raw, sens: c.num("MouseSpeed", 1.0) as f32, abs_to_window: c.bool("AbsoluteToOsuWindow", raw), confine, os_cursor: watching || exiting || extended, tablet: c.bool("Tablet", false), alternate_touch: play && !self.paused.get() && !watching,
+            touch_aim: play && !self.paused.get() && !watching && osm_render::extras::enabled() });
         let fade = |(shown, since, from): (bool, f64, f32)| from + (if shown { 1.0 } else { 0.0 } - from) * ((now - since) / if shown { 100.0 } else { 300.0 }).clamp(0.0, 1.0) as f32;
         let show_game = !extended || watching;
         if show_game != self.game_cursor.get().0 { self.game_cursor.set((show_game, now, fade(self.game_cursor.get()))) }

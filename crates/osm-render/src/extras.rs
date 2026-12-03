@@ -25,6 +25,8 @@
 //! - spinners turning smoothly between their 60 Hz updates: the angle steps (`skinned`, spinner drawing)
 //! - the supporter-only skin parts for everyone: only for a signed-in supporter (`supporter_skin`)
 //! - the ppy logo opening osmium's project page: the server's website (`run_menu`)
+//! - touch aiming while playing (the first finger moves the cursor, the others press): stable's touch handler, where the first two
+//!   fingers press and the newest one moves the cursor (`window_touch.rs`, `Input::touch_aim`)
 //!
 //! Not covered (they replace things the port can't do as stable does, or are platform glue): the "Not implemented" notice, the
 //! beatmap mirror, the colour picker notice, and the browser / Wii U builds.
