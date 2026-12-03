@@ -932,6 +932,31 @@ mod tests {
     }
 
     #[test]
+    fn clicking_a_chart_name_opens_its_url() {
+        let res = osm_assets::builtin();
+        let b: Vec<&osm_assets::Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: false };
+        let loc = HashMap::new();
+        let dt = super::super::DialogText { local_rank: 1, name: "me", loc: &loc, online: Some(setup()) };
+        let mut rk = super::super::Ranking::new(super::super::Score { n300: 10, score: 1234, ..Default::default() }, &skin, &b, 0.0, false, false, None, 0.5, dt);
+        let body = "beatmapId:1|beatmapSetId:2|beatmapPlaycount:10|beatmapPasscount:5|approvedDate:2021-03-04 00:00:00|\n|chartId:beatmap|chartUrl:https://x/s/2|chartName:Beatmap Ranking|rankBefore:|rankAfter:3|onlineScoreId:77|\n|chartId:overall|chartUrl:https://x/u/1|chartName:Overall Ranking|rankBefore:10|rankAfter:8|achievements-new:";
+        // 16:9, where the dialog's cells sit (vw − 640) / 2 further right
+        let size = (2560, 1440);
+        let (r, vw) = (1440.0 / 480.0, 2560.0 / 3.0);
+        rk.submission_done(0.0, Some(body), vw);
+        // scroll down to the dialog
+        rk.update(10.0, (900.0, 600.0), 0, -10.0, &[], size, false);
+        for t in 1..300 { rk.update(10.0 + 16.0 * t as f64, (900.0, 600.0), 0, 0.0, &[], size, false); }
+        let sy = rk.scroll.pos;
+        let c = rk.dialog.as_ref().unwrap().net.as_ref().unwrap().results.as_ref().unwrap().cells.iter().find(|c| c.text.starts_with("Beatmap Ranking")).map(|c| (c.x, c.y)).unwrap();
+        let at = ((c.0 + 20.0) * r, (c.1 + 6.0 + 480.0 - sy) * r);
+        let mut t = 6000.0;
+        for b in [0, 1, 0] { rk.update(t, at, b, 0.0, &[], size, false); t += 16.0 }
+        let outs = rk.take_online();
+        assert!(outs.iter().any(|o| matches!(o, Out::OpenUrl(u) if u == "https://x/s/2")), "scroll {sy}, cell {c:?}: {outs:?}");
+    }
+
+    #[test]
     fn a_broken_header_stops_with_the_error() {
         let (_, _, _, failed) = build_results("beatmapId:1|beatmapPlaycount:x|", 0.0, 640.0, &setup(), &|k: &str| k.to_string());
         assert!(failed);
