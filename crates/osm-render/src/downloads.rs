@@ -673,10 +673,12 @@ impl Panel {
         let r = cv.h as f32 / 480.0;
         let (label, col) = (&rsp.buttons[k].0, rsp.buttons[k].1);
         draw_button_sized(cv, caps, left, y, 120.0, h, button_tint(col, rsp.hov[k], rsp.flash[k], now), a, r);
-        let size = 14.0 * h / 18.0;
+        // the label keeps its size; a folding button (`h` under its own) squishes it with it
+        let full = rsp.buttons[k].3;
+        let size = 14.0 * full / 18.0;
         let (hh, label) = (cv.h as f32, label.clone());
         let Some(img) = self.text_img(&label, size, 2, hh) else { return };
-        let (iw, ih) = (img.w as f32, img.h as f32);
+        let (iw, ih) = (img.w as f32, img.h as f32 * (h / full).min(1.0));
         cv.cmds.push(Cmd::Sprite { img, cx: ((left + 60.0) * r - iw / 2.0).round() + iw / 2.0, cy: ((y + h / 2.0) * r - ih / 2.0).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
     }
 }
