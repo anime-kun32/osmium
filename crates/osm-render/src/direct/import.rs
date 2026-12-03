@@ -489,7 +489,8 @@ impl ImportTab {
                         sounds.push("click-short-confirm");
                         let folder = it.set.folder.clone();
                         if d.responding.is_some_and(|s| s == it.set.map.set_id) && self.responding.as_deref() == Some(folder.as_str()) {
-                            if self.import_folder(now, &folder) { d.events.push(Event::Import(self.source, vec![folder])) }
+                            // (its dialog closes, as with the dialog's own Import)
+                            if self.import_folder(now, &folder) { d.events.extend([Event::Import(self.source, vec![folder]), Event::ImportClosed]); self.responding = None }
                         } else {
                             d.events.push(Event::RespondLocal(self.source, it.set.clone()));
                             (self.responding, self.dialog_ticked) = (Some(folder), false);
@@ -645,7 +646,9 @@ mod tests {
         assert!(matches!(&d.take_events()[..], [Event::RespondLocal(Source::Stable, s)] if s.folder == "1 a"));
         d.set_responding(Some(5));
         click(&mut d, &mut t, (100.0, 95.0));
-        assert_eq!(d.take_events(), [Event::Import(Source::Stable, vec!["1 a".into()])]);
+        // (its dialog closes)
+        assert_eq!(d.take_events(), [Event::Import(Source::Stable, vec!["1 a".into()]), Event::ImportClosed]);
+        d.set_responding(None);
         assert!(d.import.as_ref().unwrap().items.as_ref().unwrap()[0].importing.is_some());
         // the checkbox ticks (pink, shown in the panel); then a row click unticks it too, closing the panel's dialog of it
         click(&mut d, &mut t, (20.0, 125.0));
