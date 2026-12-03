@@ -4871,7 +4871,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // the replay and score frames saved with a local score; a mania frame carries the key value of the held columns
     let mut rec = scores::Recorder::default();
     // GameBase's 60 Hz flag, ticked once per update: the live judge's spinner scoring and the recorder's replay frames share it
-    let (mut sixty_clock, mut sixty) = (osm_beatmap::judge::SixtyClock::default(), false);
+    let mut sixty_clock = osm_beatmap::judge::SixtyClock::default();
     let mania_stage = mania_opts.as_ref().map(|o| o.stage(&bm, mods));
     let (mut done, mut fail): (bool, Option<Fail>) = (false, None);
     let mut watch_failed = false;
@@ -5514,7 +5514,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if let Some(nc) = nightcore.as_mut().filter(|_| started) {
             engine.hits(nc.update(&bm, t).iter().filter_map(|n| bank.named(n)).map(|s| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }).collect());
         }
-        sixty = sixty_clock.tick(now);
+        let sixty = sixty_clock.tick(now);
         // (catch: the catcher moves from the song's start, not only once the first object approaches, like stable's ruleset input)
         if !done && (t >= session.t_start || (catch && started)) {
             session.sixty_now = Some(sixty);
