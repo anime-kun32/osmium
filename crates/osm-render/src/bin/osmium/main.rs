@@ -612,7 +612,7 @@ impl Ctx<'_> {
             ms.rates = osm_render::extras::enabled().then(|| user_rates(&o.cfg));
             let before = ms.rates;
             // all of its sounds go through the UI sound throttle except the option click
-            for n in ms.update(now, &mi, win.get_size(), &o.binds, &mut m) { if (self.ui_voice(n).0 == "click-short-confirm" && self.active.get()) || self.ui_sound() { pitched(n, 1.0) } }
+            for n in ms.update(now, &mi, win.get_size(), &o.binds, &mut m) { if (self.ui_voice(n).0 == "click-short-confirm" && self.active.get()) || self.ui_sound() { pitched(n, if n == "sliderbar" { ms.slider_pitch(m) } else { 1.0 }) } }
             self.mods.set(m);
             if let Some((dt, ht)) = ms.rates.filter(|_| ms.rates != before) { o.cfg.set("RateDoubleTime", format!("{dt:.2}")); o.cfg.set("RateHalfTime", format!("{ht:.2}")) }
         }

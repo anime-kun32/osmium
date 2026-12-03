@@ -15,7 +15,9 @@
 //! Co-op, Mirror and Random first on the Special row; its multiplier is mania's (key count against the map's own).
 //! shortcut: taiko / catch rows not ported (their rulesets aren't).
 //! osmium's own (with `extras`): while DT / NC or HT is on, a speed slider under the options sets that mod's rate (`rates`, the
-//! Options > Gameplay > Mod speed values): drag it, or Left / Right for 0.01 steps.
+//! Options > Gameplay > Mod speed values), drawn like stable's options sliders (`pSliderBar`): the label, then a 200-unit line, pink up
+//! to the `circle-empty` nub (pink), pink at half alpha after it, the nub easing to a new value over 100 ms; drag it, or Left / Right
+//! for 0.01 steps, `sliderbar` at 1 + 0.2 × the position.
 use crate::{back::out_elastic, bindings::{Bindings, LIST}, dialog::{button_caps, button_tint, draw_button, out_bounce, prog, shadowed},
     draw::{Canvas, Cmd}, select::wrapped_text, skinned::{ease_out, Sp}};
 use osm_assets::{Image, Resources, SkinLookup};
@@ -211,38 +213,40 @@ pub struct ModSelect {
     icons: Vec<(i32, Option<Sp>)>,
     /// the Double Time / Nightcore and Half Time rates the speed slider shows and sets (None: no slider, stable's dialog)
     pub rates: Option<(f64, f64)>,
-    /// the speed slider is being dragged; its hover (on, since)
-    speed_drag: bool, speed_hover: (bool, f64),
+    /// the speed slider is being dragged; its nub's last move (from fraction, start); its nub sprite
+    speed_drag: bool, speed_nub: (f32, f64), nub: Option<Sp>,
 }
 
 /// The speed slider's ranges: Double Time / Nightcore, Half Time (lazer's)
 const SPEED_RANGE: [(f64, f64); 2] = [(1.01, 2.0), (0.5, 0.99)];
-/// (flat shapes take 0..255 colours)
-const SPEED_PINK: [f32; 3] = [236.0, 117.0, 140.0];
+/// the options panel's pink (stable's slider colour)
+const SPEED_PINK: [u8; 3] = [236, 117, 140];
+/// the speed slider's line length (virtual units)
+const SPEED_W: f32 = 200.0;
 
 /// Which speed the slider sets for `mods`: 0 Double Time (Nightcore too), 1 Half Time.
 fn speed_kind(mods: i32) -> Option<usize> { if mods & DT != 0 { Some(0) } else if mods & HT != 0 { Some(1) } else { None } }
 
 impl ModSelect {
-    fn sprites(skin: &SkinLookup) -> (Vec<(i32, Option<Sp>)>, Option<Sp>, Option<(Sp, Sp, Sp)>) {
+    fn sprites(skin: &SkinLookup) -> (Vec<(i32, Option<Sp>)>, Option<Sp>, Option<(Sp, Sp, Sp)>, Option<Sp>) {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let icons = SLOTS.iter().chain(SLOTS_MANIA.iter()).flat_map(|s| s.2.iter().copied())
             .map(|m| (m, crate::ranking::MODS.iter().find(|x| x.0 == m).and_then(|x| get(&format!("selection-mod-{}", x.1))))).collect();
         // the glow is always the built-in one: a skin's `lighting` (hit lighting) doesn't replace it
         let lighting = skin.find_in("lighting", osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
-        (icons, lighting, button_caps(skin))
+        (icons, lighting, button_caps(skin), get("circle-empty"))
     }
     /// The skin changed: its sprites, keeping the selection and the animations.
     pub fn reskin(&mut self, skin: &SkinLookup) {
-        (self.icons, self.lighting, self.caps) = Self::sprites(skin);
+        (self.icons, self.lighting, self.caps, self.nub) = Self::sprites(skin);
         for i in self.slots.iter_mut().flat_map(|s| &mut s.icons) { i.sp = self.icons.iter().find(|x| x.0 == i.m).and_then(|x| x.1.clone()) }
     }
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
-        let (icons, lighting, caps) = Self::sprites(skin);
+        let (icons, lighting, caps, nub) = Self::sprites(skin);
         let mut s = Self { open: None, closed: None, slots: vec![], lighting, caps, mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
             hover_slot: None, prev_buttons: 0, pressed: None, regular: font("Aller"), light: font("Aller_Lt"), text: HashMap::new(), title: String::new(), title_img: None,
-            mode: -1, mania_map: None, icons, rates: None, speed_drag: false, speed_hover: (false, f64::MIN) };
+            mode: -1, mania_map: None, icons, rates: None, speed_drag: false, speed_nub: (f32::NAN, 0.0), nub };
         s.set_mode(0);
         s
     }
@@ -339,26 +343,50 @@ impl ModSelect {
         })
     }
 
-    /// The speed slider's bar: (x, y, width) in virtual units, under the options.
-    fn speed_bar(y0: f32, vw: f32) -> (f32, f32, f32) { (crate::half_width_scaled(vw) - 150.0, y0 + 310.0, 300.0) }
+    /// The speed slider's label text for `mods`.
+    fn speed_label(mods: i32, v: f64) -> String {
+        format!("{} speed: {v:.2}x", if mods & NC != 0 { "Nightcore" } else if mods & DT != 0 { "Double Time" } else { "Half Time" })
+    }
 
-    /// The speed slider (shown with `rates` and DT / NC / HT on): a press on the bar starts a drag that sets the rate from the mouse x,
-    /// Left / Right step it by 0.01. True when it took the press.
-    fn speed_input(&mut self, now: f64, i: &In, m: (f32, f32), y0: f32, vw: f32, press: i32, mods: i32, sounds: &mut Vec<&'static str>) -> bool {
-        let (Some(k), Some(rates)) = (speed_kind(mods), self.rates.as_mut()) else { self.speed_drag = false; return false };
-        let (x, y, w) = Self::speed_bar(y0, vw);
+    /// The speed slider's line: (x, centre y, length) in virtual units, label and line centred together under the options.
+    fn speed_bar(&mut self, y0: f32, vw: f32, h: usize, label: &str) -> (f32, f32, f32) {
+        let lw = self.img(label, 12.0, h, None).map_or(0.0, |t| t.w as f32 / (h as f32 / 480.0));
+        (crate::half_width_scaled(vw) - (lw + 5.0 + SPEED_W) / 2.0 + lw + 5.0, y0 + 305.0, SPEED_W)
+    }
+
+    /// The speed slider's value position (0..1) for `mods`.
+    fn speed_frac(&self, mods: i32) -> Option<f32> {
+        let (k, rates) = (speed_kind(mods)?, self.rates?);
         let (lo, hi) = SPEED_RANGE[k];
-        let on = m.0 >= x - 6.0 && m.0 <= x + w + 6.0 && (m.1 - y).abs() <= 10.0;
-        if on != self.speed_hover.0 { self.speed_hover = (on, now) }
+        Some((([rates.0, rates.1][k] - lo) / (hi - lo)).clamp(0.0, 1.0) as f32)
+    }
+
+    /// The `sliderbar` sound's pitch: 1 + 0.2 × the slider's position (stable's sliders).
+    pub fn slider_pitch(&self, mods: i32) -> f32 { 1.0 + 0.2 * self.speed_frac(mods).unwrap_or(0.0) }
+
+    /// The speed slider (shown with `rates` and DT / NC / HT on): a press on the line starts a drag that sets the rate from the mouse x,
+    /// Left / Right step it by 0.01. True when it took the press.
+    #[allow(clippy::too_many_arguments)]
+    fn speed_input(&mut self, now: f64, i: &In, m: (f32, f32), y0: f32, vw: f32, h: usize, press: i32, mods: i32, sounds: &mut Vec<&'static str>) -> bool {
+        let (Some(k), Some(rates)) = (speed_kind(mods), self.rates) else { self.speed_drag = false; return false };
+        let old = [rates.0, rates.1][k];
+        let (x, y, w) = self.speed_bar(y0, vw, h, &Self::speed_label(mods, old));
+        let (lo, hi) = SPEED_RANGE[k];
+        let nub_h = self.nub.as_ref().map_or(10.0, |n| n.img.h as f32 * 0.625 / n.scale as f32);
+        let on = m.0 >= x - nub_h / 2.0 && m.0 <= x + w + nub_h / 2.0 && (m.1 - y).abs() <= nub_h / 2.0 + 2.0;
         let took = press & 1 != 0 && on;
         if took { self.speed_drag = true }
         if i.buttons & 1 == 0 { self.speed_drag = false }
-        let v = if k == 0 { &mut rates.0 } else { &mut rates.1 };
-        let mut new = *v;
+        let mut new = old;
         if self.speed_drag { new = lo + ((m.0 - x) / w).clamp(0.0, 1.0) as f64 * (hi - lo) }
         match i.key { Some("Left") => new -= 0.01, Some("Right") => new += 0.01, _ => {} }
-        let new = ((new.clamp(lo, hi)) * 100.0).round() / 100.0;
-        if new != *v { *v = new; sounds.push("sliderbar") }
+        let new = (new.clamp(lo, hi) * 100.0).round() / 100.0;
+        if new != old {
+            self.speed_nub = (((old - lo) / (hi - lo)) as f32, now);
+            let r = self.rates.as_mut().unwrap();
+            if k == 0 { r.0 = new } else { r.1 = new }
+            sounds.push("sliderbar");
+        }
         took
     }
 
@@ -384,7 +412,7 @@ impl ModSelect {
         }
         let slot = self.slot_at(now, m, y0);
         if slot != self.hover_slot { self.hover_slot = slot; if slot.is_some() { sounds.push("click-short") } }
-        if self.speed_input(now, i, m, y0, vw, press, *mods, &mut sounds) { return sounds }
+        if self.speed_input(now, i, m, y0, vw, h, press, *mods, &mut sounds) { return sounds }
         let digit = match i.key { Some("D1") => Some(0), Some("D2") => Some(1), _ => None };
         // the options are pDialog pButtons: click on release within 10 units of the press
         if press & 3 != 0 { self.pressed = hit.map(|k| (k, m)) }
@@ -490,22 +518,29 @@ impl ModSelect {
                 quad(cv, &t, (x + 230.0) * r - t.w as f32 / 2.0, (y + 20.0) * r - t.h as f32 / 2.0, [1.0; 3], a);
             }
         }
-        // the speed slider: "<mod> speed: 1.50x" over a bar, pink up to the value, white α0.5 after it, a white nub
+        // the speed slider, as stable's options sliders: label, line pink up to the nub and pink at half alpha after it, the nub
         if let (Some(kind), Some(rates)) = (speed_kind(mods), self.rates) {
-            let (x, y, bw) = Self::speed_bar(y0, vw);
-            let (lo, hi) = SPEED_RANGE[kind];
-            let v = if kind == 0 { rates.0 } else { rates.1 };
-            let name = if mods & NC != 0 { "Nightcore" } else if kind == 0 { "Double Time" } else { "Half Time" };
+            let v = [rates.0, rates.1][kind];
+            let label = Self::speed_label(mods, v);
+            let (x, cy, bw) = self.speed_bar(y0, vw, cv.h, &label);
             let a = base;
-            if let Some(t) = self.img(&format!("{name} speed: {v:.2}x"), 16.0, cv.h, None) { quad(cv, &t, (x + bw / 2.0) * r - t.w as f32 / 2.0, (y - 14.0) * r - t.h as f32, [1.0; 3], a) }
-            let f = ((v - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
+            if let Some(t) = self.img(&label, 12.0, cv.h, None) { quad(cv, &t, (x - 5.0) * r - t.w as f32, cy * r - t.h as f32 / 2.0, [1.0; 3], a) }
+            let frac = self.speed_frac(mods).unwrap_or(0.0);
+            // the nub moves over 100 ms (ease out)
+            let (from, t0) = self.speed_nub;
+            let f = if from.is_nan() { frac } else { from + (frac - from) * ease_out(prog(now, t0, 100.0)) };
             let nx = x + bw * f;
-            cv.rect(x * r, (y - 0.8) * r, nx * r, (y + 0.8) * r, SPEED_PINK, a, false);
-            cv.rect(nx * r, (y - 0.8) * r, (x + bw) * r, (y + 0.8) * r, [255.0; 3], 0.5 * a, false);
-            let nub = if self.speed_hover.0 || self.speed_drag { [255.0; 3] } else { SPEED_PINK };
-            cv.rect((nx - 3.0) * r, (y - 8.0) * r, (nx + 3.0) * r, (y + 8.0) * r, nub, a, false);
-            if let Some(t) = self.img("Not submitted or saved at a speed other than 1.50x / 0.75x", 12.0, cv.h, None).filter(|_| v != [1.5, 0.75][kind]) {
-                quad(cv, &t, (x + bw / 2.0) * r - t.w as f32 / 2.0, (y + 14.0) * r, [1.0, 1.0, 0.0], a)
+            let nw = self.nub.as_ref().map_or(10.0, |n| n.img.w as f32 * 0.625 / n.scale as f32);
+            let pink = SPEED_PINK.map(f32::from);
+            cv.rect(x * r, cy * r, (nx - nw / 2.0).max(x) * r, (cy + 0.94) * r, pink, a, false);
+            cv.rect((nx + nw / 2.0).min(x + bw) * r, cy * r, (x + bw) * r, (cy + 0.94) * r, pink, 0.5 * a, false);
+            if let Some(n) = &self.nub {
+                let (w, hh) = (nw * r, n.img.h as f32 * 0.625 / n.scale as f32 * r);
+                cv.cmds.push(Cmd::Sprite { img: n.img.clone(), cx: nx * r, cy: cy * r, w, h: hh, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: SPEED_PINK.map(|c| c as f32 / 255.0), alpha: a, additive: false });
+            }
+            // (the options panel's warning colour)
+            if let Some(t) = self.img("Plays at a speed other than 1.50x / 0.75x are not submitted or saved.", 12.0, cv.h, None).filter(|_| v != [1.5, 0.75][kind]) {
+                quad(cv, &t, vw / 2.0 * r - t.w as f32 / 2.0, (cy + 14.0) * r, [1.0, 198.0 / 255.0, 23.0 / 255.0], a)
             }
         }
         // icons (depth 0.94), then the lights over them (0.99, additive); the close fades them out from where they are
@@ -550,7 +585,7 @@ mod tests {
             icons: ms.iter().map(|&m| Icon { m, sp: None, alpha: Tw::at(0.0), scale: Tw::at(1.0), rot: Tw::at(0.0) }).collect() }).collect();
         ModSelect { open: None, closed: None, slots, lighting: None, caps: None, mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
             hover_slot: None, prev_buttons: 0, pressed: None, regular: None, light: None, text: HashMap::new(), title: String::new(), title_img: None,
-            mode: 0, mania_map: None, icons: vec![] , rates: None, speed_drag: false, speed_hover: (false, f64::MIN) }
+            mode: 0, mania_map: None, icons: vec![], rates: None, speed_drag: false, speed_nub: (f32::NAN, 0.0), nub: None }
     }
 
     #[test]
@@ -583,7 +618,8 @@ mod tests {
         s.open = Some(0.0);
         let mut mods = DT;
         let at = |s: &mut ModSelect, m: (f32, f32), buttons: i32, key: Option<&'static str>, mods: &mut i32| { s.update(1000.0, &In { mouse: m, buttons, key, shift: false }, (640, 480), &b, mods); };
-        let (x, y, w) = ModSelect::speed_bar(s.rows((640, 480)).1, 640.0);
+        let y0 = s.rows((640, 480)).1;
+        let (x, y, w) = s.speed_bar(y0, 640.0, 480, &ModSelect::speed_label(DT, 1.5));
         // no rates (LEGACY): no slider, nothing changes
         at(&mut s, (x, y), 1, None, &mut mods);
         at(&mut s, (x, y), 0, None, &mut mods);
