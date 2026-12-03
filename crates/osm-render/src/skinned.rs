@@ -209,8 +209,8 @@ pub fn step_layer(a: f32, target: f32, dt_ms: f64) -> f32 {
 
 /// Player's playfield-layer target (`num2`): hidden while song time < −1000 and the first object is past 6000 ms, and once the play
 /// is passed (the objects and the mania stage fade out at the end).
-/// osmium's hit object brightness (Options > Gameplay, for OLED / HDR screens): circles, sliders, approach circles and the gameplay cursor (with
-/// its trail) give out this much light (1 = stable; past 1 brighter, which needs HDR output: the game caps it at 1 without). Set by the game.
+/// osmium's hit object brightness (Options > Gameplay, in nits): circles, sliders, approach circles and the gameplay cursor (with its trail)
+/// give out this much light relative to the rest (1 = stable; past 1 the screen is raised and the rest dimmed by as much). Set by the game.
 static OBJECT_BRIGHTNESS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000); // 1.0
 pub fn set_object_brightness(k: f32) { OBJECT_BRIGHTNESS.store(k.to_bits(), std::sync::atomic::Ordering::Relaxed) }
 fn object_light() -> f32 { f32::from_bits(OBJECT_BRIGHTNESS.load(std::sync::atomic::Ordering::Relaxed)) }

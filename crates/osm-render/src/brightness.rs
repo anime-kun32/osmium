@@ -3,8 +3,8 @@
 //! the full light and so shine k times brighter than the rest.
 //!
 //! KDE Plasma's `org.kde.ScreenBrightness` (session bus, through `busctl`): the built-in display (else the first one). With HDR on that is
-//! KWin's SDR white level, without it the backlight; both close to linear in the value (measured on the user's laptop with HDR: 10 % → 60
-//! nits, 20 % → 114, 40 % → 223). Elsewhere `brightnessctl` (the first backlight device, through logind: no root), which can only raise a
+//! KWin's SDR white level, without it the backlight. Light ∝ value + 1 % of the maximum (`light_offset`; fitted on the user's laptop with
+//! HDR: 10 % → 60 nits, 20 % → 114, 40 % → 223, i.e. 0.0544 nits per unit + 5.6), so 0 % still gives light and can be raised. Elsewhere `brightnessctl` (the first backlight device, through logind: no root), which can only raise a
 //! backlight that isn't at its maximum already.
 //! shortcut: one display (not necessarily the window's).
 //!
@@ -85,6 +85,16 @@ pub fn set_lift(k: f32) {
 /// The factor the screen is raised by now (1: not raised).
 pub fn lift() -> f32 { f32::from_bits(LIFT.load(Relaxed)) }
 
+/// The light at brightness 0, in brightness units: 1 % of the maximum (light ∝ value + this).
+fn light_offset(max: i32) -> f32 { max as f32 / 100.0 }
+
+/// The brightness value giving `k` times the light of `orig`, and the factor that value really gives (rounded, capped at `max`).
+fn value_for(orig: i32, max: i32, k: f32) -> (i32, f32) {
+    let o = light_offset(max);
+    let v = (((orig as f32 + o) * k - o).round() as i32).clamp(0, max);
+    (v, (v as f32 + o) / (orig as f32 + o))
+}
+
 /// The next factor on the way from `cur` to `want`: at most `PER_SECOND`^(tick / 1 s) times per step.
 fn step(cur: f32, want: f32) -> f32 {
     let s = PER_SECOND.powf(TICK_MS as f32 / 1000.0);
@@ -99,15 +109,15 @@ fn worker() {
         let mut raised = RAISED.lock().unwrap();
         if raised.is_none() {
             if want <= 1.0 { LIFT.store(1f32.to_bits(), Relaxed); continue }
-            let Some((path, now, max)) = find().filter(|f| f.1 > 0 && f.2 > f.1) else { WANT.store(1f32.to_bits(), Relaxed); continue };
+            let Some((path, now, max)) = find().filter(|f| f.1 >= 0 && f.2 > f.1) else { WANT.store(1f32.to_bits(), Relaxed); continue };
             if let Some(f) = SAVE.lock().unwrap().as_ref() { let _ = std::fs::write(f, format!("{path} {now}")); }
             *raised = Some((path, now, max));
         }
         let (path, orig, max) = raised.clone().unwrap();
-        let next = step(cur, want.min(max as f32 / orig as f32));
-        let v = ((orig as f32 * next).round() as i32).clamp(1, max);
+        let top = value_for(orig, max, f32::MAX).1;
+        let (v, reached) = value_for(orig, max, step(cur, want.min(top)));
         if !set(&path, v) { continue }
-        LIFT.store((v as f32 / orig as f32).to_bits(), Relaxed);
+        LIFT.store(reached.to_bits(), Relaxed);
         // back where it started: nothing to restore any more
         if v == orig && want <= 1.0 {
             *raised = None;
@@ -134,6 +144,18 @@ mod tests {
         let paths: Vec<String> = names.split('"').skip(1).step_by(2).map(|n| format!("/org/kde/ScreenBrightness/{n}")).collect();
         assert_eq!(paths, ["/org/kde/ScreenBrightness/display0", "/org/kde/ScreenBrightness/display1"]);
         assert_eq!(super::parse_brightnessctl("intel_backlight,backlight,248,50%,496\n"), Some(("intel_backlight".into(), 248, 496)));
+    }
+
+    /// The light model matches the laptop's measurements, and 0 % can be raised.
+    #[test]
+    fn values_follow_the_light() {
+        // 1000 → 60 nits, 2000 → 114: doubling the light from 1000 needs a bit more than 2000
+        let (v, k) = super::value_for(1000, 10000, 114.0 / 60.0);
+        assert!((v - 2000).abs() <= 25 && (k - 1.9).abs() < 0.01, "{v} {k}");
+        // from 0 %: 3× is 200 units, and the reached factor says so
+        assert_eq!(super::value_for(0, 10000, 3.0), (200, 3.0));
+        // capped at the maximum
+        assert_eq!(super::value_for(5000, 10000, 4.0).0, 10000);
     }
 
     /// A 4× change takes about 0.6 s either way, never overshooting.

@@ -103,10 +103,19 @@ static FRAME_DIM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::n
 pub fn set_frame_dim(d: f32) { FRAME_DIM.store(d.clamp(0.01, 1.0).to_bits(), std::sync::atomic::Ordering::Relaxed) }
 fn frame_dim() -> f32 { f32::from_bits(FRAME_DIM.load(std::sync::atomic::Ordering::Relaxed)) }
 
-/// HDR output: the screen's peak over its SDR white (from the compositor), f32 bits; infinite (no limit) until known.
-static HDR_HEADROOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x7f80_0000);
-pub fn set_hdr_headroom(h: f32) { HDR_HEADROOM.store(h.max(1.0).to_bits(), std::sync::atomic::Ordering::Relaxed) }
-pub fn hdr_headroom() -> f32 { f32::from_bits(HDR_HEADROOM.load(std::sync::atomic::Ordering::Relaxed)) }
+/// The screen's SDR white and peak luminance (cd/m², from the compositor: its preferred description's reference and target maximum), f32
+/// bits; 0 until known.
+static SCREEN_LUM: [std::sync::atomic::AtomicU32; 2] = [std::sync::atomic::AtomicU32::new(0), std::sync::atomic::AtomicU32::new(0)];
+pub fn set_screen_luminance(sdr_white: f32, peak: f32) {
+    for (a, v) in SCREEN_LUM.iter().zip([sdr_white, peak]) { a.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed) }
+}
+/// The screen's SDR white in nits, when the compositor said.
+pub fn sdr_white_nits() -> Option<f32> { Some(f32::from_bits(SCREEN_LUM[0].load(std::sync::atomic::Ordering::Relaxed))).filter(|&n| n > 0.0) }
+/// HDR output: the screen's peak over its SDR white; infinite (no limit) until known.
+pub fn hdr_headroom() -> f32 {
+    let p = f32::from_bits(SCREEN_LUM[1].load(std::sync::atomic::Ordering::Relaxed));
+    sdr_white_nits().filter(|_| p > 0.0).map_or(f32::INFINITY, |w| (p / w).max(1.0))
+}
 
 /// The frame's target: half-float (values past 1.0 kept) when HDR is on and the driver can render to it, else 8-bit.
 unsafe fn target_texture(gl: &glow::Context, w: u32, h: u32, float: bool) -> (glow::Framebuffer, glow::Texture) {

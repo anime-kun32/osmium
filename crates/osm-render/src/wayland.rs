@@ -57,7 +57,7 @@ pub struct Wl { conn: Connection, queue: EventQueue<Data>, data: Data, alpha: Op
     sent: std::cell::Cell<f64>,
     /// the colour manager, and the surface's colour-management object once it has a description (dropping it would reset it)
     color: Option<WpColorManagerV1>, color_surface: Option<WpColorManagementSurfaceV1>,
-    /// the surface's preferred-description feedback (HDR output: the screen's headroom, `gpu::set_hdr_headroom`)
+    /// the surface's preferred-description feedback: the screen's SDR white and peak luminance (`gpu::set_screen_luminance`)
     feedback: Option<WpColorManagementSurfaceFeedbackV1> }
 
 
@@ -84,7 +84,9 @@ impl Wl {
         let presentation = globals.bind(&qh, 1..=1, ()).ok();
         let color = globals.bind::<WpColorManagerV1, _, _>(&qh, 1..=1, ()).ok();
         queue.roundtrip(&mut data).ok()?;
-        Some(Self { conn, queue, data, alpha, compositor, tearing, tears: std::cell::Cell::new(false), presentation, sent: std::cell::Cell::new(1.0), color, color_surface: None, feedback: None })
+        // the screen's luminances (SDR white, peak) whatever the surface's description: the hit object brightness's nits and HDR's headroom
+        let feedback = color.as_ref().map(|m| { let f = m.get_surface_feedback(&data.surface, &qh, ()); f.get_preferred(&qh, 1u8); f });
+        Some(Self { conn, queue, data, alpha, compositor, tearing, tears: std::cell::Cell::new(false), presentation, sent: std::cell::Cell::new(1.0), color, color_surface: None, feedback })
     }
 
     /// The compositor takes scRGB surfaces (linear, sRGB primaries, 1.0 = 80 nits, reference white 203 nits) with the perceptual intent.
@@ -106,10 +108,6 @@ impl Wl {
             let s = m.get_surface(&self.data.surface, &qh, ());
             s.set_image_description(&desc, wp_color_manager_v1::RenderIntent::Perceptual);
             self.color_surface = Some(s);
-            // the screen's headroom, and again whenever the compositor's preference changes (another output)
-            let f = m.get_surface_feedback(&self.data.surface, &qh, ());
-            f.get_preferred(&qh, 1u8);
-            self.feedback = Some(f);
         }
         desc.destroy();
         let _ = self.conn.flush();
@@ -222,7 +220,7 @@ impl Dispatch<WpImageDescriptionInfoV1, ()> for Data {
             E::Luminances { reference_lum, .. } => d.pref_lum.0 = reference_lum,
             E::TargetLuminance { max_lum, .. } => d.pref_lum.1 = max_lum,
             E::Done => if d.pref_lum.0 > 0 && d.pref_lum.1 > 0 {
-                crate::gpu::set_hdr_headroom(d.pref_lum.1 as f32 / d.pref_lum.0 as f32);
+                crate::gpu::set_screen_luminance(d.pref_lum.0 as f32, d.pref_lum.1 as f32);
             },
             _ => {}
         }
