@@ -76,6 +76,18 @@ pub fn init(save: PathBuf) {
     *SAVE.lock().unwrap() = Some(save);
 }
 
+/// The light factor from the screen's brightness now (before any raise) to `p` (0..1) of its maximum brightness, by the light model:
+/// what makes something look as it would at that setting of the screen's own slider. None without a screen to control. Blocks for a few
+/// `busctl` calls when nothing is raised.
+pub fn factor_to(p: f32) -> Option<f32> {
+    let (orig, max) = match RAISED.lock().unwrap().as_ref() { Some((_, o, m)) => (*o, *m), None => { let (_, c, m) = find()?; (c, m) } };
+    Some(factor(orig, max, p))
+}
+fn factor(orig: i32, max: i32, p: f32) -> f32 {
+    let o = light_offset(max);
+    (p.clamp(0.0, 1.0) * max as f32 + o) / (orig as f32 + o)
+}
+
 /// Ask for the screen `k` times brighter than before (1: as it was); reached gradually, see `lift`.
 pub fn set_lift(k: f32) {
     WANT.store(k.max(1.0).to_bits(), Relaxed);
@@ -158,6 +170,9 @@ mod tests {
         assert_eq!(super::value_for(0, 10000, 3.0), (200, 3.0));
         // capped at the maximum
         assert_eq!(super::value_for(5000, 10000, 4.0).0, 10000);
+        // the setting's percentage lands on that value of the screen's own slider: 10 % → 80 %, and below it a dimming factor
+        assert_eq!(super::value_for(1000, 10000, super::factor(1000, 10000, 0.8)).0, 8000);
+        assert!(super::factor(5000, 10000, 0.1) < 1.0);
     }
 
     /// A 4× change takes about 0.6 s either way, never overshooting.
