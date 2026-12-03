@@ -554,6 +554,8 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.sub("Options_General", &[], false);
     t.slider("FunSpoiler_BackgroundDim", "DimLevel", 80.0, 0.0, 100.0, true, true, "%");
     t.check("Options_HateFun", "IHateHavingFun", false);
+    // osmium's own: hit circles, sliders, approach circles and the cursor dimmer (OLED glare / burn-in) or brighter (past SDR white with HDR output)
+    if crate::extras::enabled() { t.slider("Hit object brightness", "HitObjectBrightness", 100.0, 10.0, 300.0, true, true, "%") }
     t.check_lit("Show leaderboard during gameplay", "Affects both solo and multiplayer.", "ScoreboardVisible", true);
     let o = t.opts(&[("Options_Graphics_Progress1", "Pie"), ("Options_Graphics_Progress2", "TopRight"), ("Options_Graphics_Progress3", "BottomRight"), ("Options_Graphics_Progress4", "Bottom")]);
     t.drop("Options_Graphics_Progress", "ProgressBarType", "Pie", o);

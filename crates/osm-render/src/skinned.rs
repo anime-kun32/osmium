@@ -209,6 +209,24 @@ pub fn step_layer(a: f32, target: f32, dt_ms: f64) -> f32 {
 
 /// Player's playfield-layer target (`num2`): hidden while song time < −1000 and the first object is past 6000 ms, and once the play
 /// is passed (the objects and the mania stage fade out at the end).
+/// osmium's hit object brightness (Options > Gameplay, for OLED / HDR screens): circles, sliders, approach circles and the gameplay cursor (with
+/// its trail) are drawn with their
+/// colours times this (1 = stable; past 1 they go brighter, past SDR white with HDR output). Set by the game.
+static OBJECT_BRIGHTNESS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000); // 1.0
+pub fn set_object_brightness(k: f32) { OBJECT_BRIGHTNESS.store(k.to_bits(), std::sync::atomic::Ordering::Relaxed) }
+fn object_brightness() -> f32 { f32::from_bits(OBJECT_BRIGHTNESS.load(std::sync::atomic::Ordering::Relaxed)) }
+
+/// Multiply the colour of the commands in `range` by `k` (sprites and slider bodies: tint; flat shapes: their colour).
+fn brighten(cv: &mut Canvas, range: std::ops::Range<usize>, k: f32) {
+    for c in &mut cv.cmds[range] {
+        match c {
+            Cmd::Sprite { tint, .. } | Cmd::Body { tint, .. } => for v in tint { *v *= k },
+            Cmd::Tris { rgb, .. } => for v in rgb { *v *= k },
+            _ => {}
+        }
+    }
+}
+
 pub fn playfield_target(t: i32, first: i32, passed: bool) -> f32 { if t < -1000 && first > 6000 || passed { 0.0 } else { 1.0 } }
 
 /// 0 (shown) .. 1 (hidden) for a HUD element's break tween (`Scene::hud_break`): `hide` over `dur` ms from the break start, then `show` back
@@ -1222,6 +1240,11 @@ impl Scene {
         let approaches_from = cv.cmds.len();
         for (cx, cy, c, f) in approaches { blit(&mut cv, &sp.approach, cx, cy, unit, f.approach_scale, c, f.approach_alpha) }
         fall.push((approaches_from..cv.cmds.len(), None, 0.0));
+        // the hit object brightness: every circle / slider's commands and the approach circles
+        let k = object_brightness();
+        if k != 1.0 {
+            for r in fall.iter().filter(|f| f.1.is_some()).map(|f| f.0.clone()).chain([approaches_from..cv.cmds.len()]).collect::<Vec<_>>() { brighten(&mut cv, r, k) }
+        }
         }
         let playfield_end = cv.cmds.len();
         cv.overlay = playfield_end;
@@ -2060,9 +2083,13 @@ pub fn draw_cursor_fading(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
         }
     }
     let pos = pos_at(t);
-    if a <= 0.001 { return }
+    // the hit object brightness takes the cursor and its trail along
+    let from = cv.cursor.unwrap_or(cv.cmds.len());
+    let brighten_cursor = |cv: &mut Canvas| { let k = object_brightness(); if k != 1.0 { let n = cv.cmds.len(); brighten(cv, from..n, k) } };
+    if a <= 0.001 { return brighten_cursor(cv) }
     cursor_sprite(cv, sp, &c.cursor, pos, ratio, scale_at(t) * size, cursor_angle(sp, t, 0), a);
     if let Some(mid) = &c.middle { cursor_sprite(cv, sp, mid, pos, ratio, size, 0.0, a) }
+    brighten_cursor(cv)
 }
 
 /// Song time -> game-clock ms (stable's sprite clock 0, which keeps running through pauses and ignores the mod rate; osmium's wall clock):

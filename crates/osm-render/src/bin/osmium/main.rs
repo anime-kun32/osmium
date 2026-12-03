@@ -659,6 +659,8 @@ impl Ctx<'_> {
         if (compat != self.compat.replace(compat)) | (threaded != self.threaded.replace(threaded)) | (hdr != self.hdr.replace(hdr)) && !self.restart.replace(true) && self.screen.get() != Screen::Menu { self.start_exit() }
         // "Use lazer skin layouts" changed: the skin reloads with or without its layout
         if osm_render::hud_layout::set_enabled(o.cfg.bool("LazerSkinLayout", true)) { self.force_reskin.set(true) }
+        // the hit object brightness (osmium's own; stable's 100 % with LEGACY=1)
+        osm_render::skinned::set_object_brightness(if osm_render::extras::enabled() { (o.cfg.num("HitObjectBrightness", 100.0).clamp(10.0, 300.0) / 100.0) as f32 } else { 1.0 });
         // the resolution list (Options > Graphics), and a size picked from it (`GameBase.SetScreenSize`, saved for the current mode)
         if o.is_open() {
             let (fs, lb) = (o.cfg.bool("Fullscreen", true), o.cfg.bool("Letterboxing", o.cfg.bool("Fullscreen", true)));
