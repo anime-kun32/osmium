@@ -210,6 +210,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     away: std::cell::Cell<bool>, opts_shown: std::cell::Cell<Option<bool>>,
     /// CompatibilityContext as last seen (a change restarts the game) and the restart pending
     compat: std::cell::Cell<bool>, threaded: std::cell::Cell<bool>, hdr: std::cell::Cell<bool>, restart: std::cell::Cell<bool>,
+    /// osmium's hit object brightness past 100 %: the factor the screen's brightness is raised by now (1: not raised)
+    lift: std::cell::Cell<f32>,
     /// the next `game` watches the replay of the play just finished: it keeps that play's DT / HT rates
     keep_rates: std::cell::Cell<bool>,
     /// Options > Audio > Offset wizard was clicked (the menu / song select open it)
@@ -659,12 +661,12 @@ impl Ctx<'_> {
         if (compat != self.compat.replace(compat)) | (threaded != self.threaded.replace(threaded)) | (hdr != self.hdr.replace(hdr)) && !self.restart.replace(true) && self.screen.get() != Screen::Menu { self.start_exit() }
         // "Use lazer skin layouts" changed: the skin reloads with or without its layout
         if osm_render::hud_layout::set_enabled(o.cfg.bool("LazerSkinLayout", true)) { self.force_reskin.set(true) }
-        // the hit object brightness (osmium's own; stable's 100 % with LEGACY=1): more light than SDR white only with HDR output
-        let k = if osm_render::extras::enabled() { (o.cfg.num("HitObjectBrightness", 100.0).clamp(10.0, 500.0) / 100.0) as f32 } else { 1.0 };
-        // (at most what the screen can show over SDR white, as the compositor says; an HDR surface on an SDR screen has no headroom to give,
-        // and asking past it only clipped colours toward white)
-        let headroom = if win.hdr() { Some(osm_render::gpu::hdr_headroom()).filter(|h| h.is_finite()).unwrap_or(1.0) } else { 1.0 };
-        osm_render::skinned::set_object_brightness(k.min(headroom));
+        // the hit object brightness (osmium's own; stable's 100 % with LEGACY=1): below 100 % the objects dimmed; past it, while gameplay has
+        // the screen raised (`game`), the frame drawn at 1/k of the light and the objects' white parts at full
+        let k = if osm_render::extras::enabled() { (o.cfg.num("HitObjectBrightness", 100.0).clamp(10.0, 1000.0) / 100.0) as f32 } else { 1.0 };
+        let lift = self.lift.get();
+        osm_render::skinned::set_object_brightness(if k < 1.0 { k } else { lift });
+        osm_render::gpu::set_frame_dim(1.0 / lift);
         // the resolution list (Options > Graphics), and a size picked from it (`GameBase.SetScreenSize`, saved for the current mode)
         if o.is_open() {
             let (fs, lb) = (o.cfg.bool("Fullscreen", true), o.cfg.bool("Letterboxing", o.cfg.bool("Fullscreen", true)));
@@ -2035,6 +2037,8 @@ fn game_main() {
     let builtin: &'static [&'static Resources] = Box::leak(res.iter().collect::<Vec<_>>().into_boxed_slice());
     let mods: i32 = std::env::var("OSM_MODS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let cfg = options::Cfg::load(inst);
+    // a screen brightness a killed game left raised goes back (osmium's hit object brightness)
+    osm_render::brightness::init(inst.join("Data").join("brightness-restore"));
     let skin_dir = skin_dir(inst, &cfg);
     let sample_dir = skin_dir.clone().filter(|_| cfg.bool("SkinSamples", true));
     // the screen setup comes from the cfg (`screen_setup`, applied once the window is up) unless a size is given on the command line;
@@ -2076,7 +2080,7 @@ fn game_main() {
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, builtin)), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, builtin)), account: RefCell::new(osm_render::account::AccountDialog::new(&skin, builtin)), account_replies: mpsc::channel(), last_username: osu_db_player(inst), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, builtin)), force_reskin: Default::default(), skin_load: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), crash_hold: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), retry_from_play: Default::default(), dim_level: Default::default(), touch_device: Default::default(), submitting: Default::default(), submission: Default::default(), favourite_sets: Default::default(), play_count: Default::default(), retry_count: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), unsubmitted: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), play_exit: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
-        display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), threaded: std::cell::Cell::new(cfg_threaded), hdr: std::cell::Cell::new(cfg_hdr), keep_rates: Default::default(), restart: Default::default(), offset_wizard: Default::default(),
+        display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), threaded: std::cell::Cell::new(cfg_threaded), hdr: std::cell::Cell::new(cfg_hdr), keep_rates: Default::default(), lift: std::cell::Cell::new(1.0), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), discord: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
@@ -4242,6 +4246,12 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // watching a replay drops Cinema (and Auto with it) from the selected mods
     if replay.is_some() && ctx.mods.get() & osm_render::modselect::CINEMA != 0 { ctx.mods.set(ctx.mods.get() & !(osm_render::modselect::AUTO | osm_render::modselect::CINEMA)) }
     let mods = ctx.mods.get();
+    // osmium's hit object brightness past 100 %: the screen raised while playing with focus, back as the Player goes (any return)
+    let lift_to = if osm_render::extras::enabled() { (ctx.opts.borrow().cfg.num("HitObjectBrightness", 100.0).clamp(10.0, 1000.0) / 100.0) as f32 } else { 1.0 };
+    struct Unlift<'a>(&'a std::cell::Cell<f32>);
+    impl Drop for Unlift<'_> { fn drop(&mut self) { osm_render::brightness::restore(); self.0.set(1.0) } }
+    let _unlift = Unlift(&ctx.lift);
+    let mut lifted = false;
     // the player's own speeds for DT / NC / HT (osmium's custom speed); a watched replay plays at stable's
     // (the replay of the play just finished keeps the rates it was played at)
     if !(replay.is_some() && ctx.keep_rates.take()) {
@@ -4932,6 +4942,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         ctx.playing.set(active_play && !(replaying || generated));
         // the window gaining / losing focus (minimised, alt-tabbed): an active play pauses (not in multiplayer, which isn't ported), and
         // the pause screen's Retry / Back are locked while it is away
+        // raised while the window has focus (the desktop isn't left bright behind an alt-tab)
+        if (lift_to > 1.0 && win.focused()) != lifted {
+            lifted = !lifted;
+            if lifted { ctx.lift.set(osm_render::brightness::raise(lift_to)) } else { osm_render::brightness::restore(); ctx.lift.set(1.0) }
+        }
         if win.focused() != was_focused {
             was_focused = win.focused();
             // (stable: unpaused and not playing, nothing happens)
@@ -5781,6 +5796,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     }
     ctx.paused.set(false);
     ctx.player_bloom.set(false);
+    // the play is over: the screen's brightness back before the ranking (not gameplay)
+    osm_render::brightness::restore();
+    ctx.lift.set(1.0);
     // the play screen ends (stable's Player disposal): a play counts, and a retry adds to the retries in a row, any other exit ends them
     // (Auto and watched replays are replay mode: neither)
     if !(replaying || generated) {

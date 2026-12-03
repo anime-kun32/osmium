@@ -3,7 +3,8 @@
 //! - local pp on the ranking screen (rosu-pp; `ranking.rs`, `performance` callers in the game binary)
 //! - HDR output and its option (half-float frame shown as scRGB, additive light past SDR white): 8-bit SDR output (`window`, `gpu`, `hdr_output`)
 //! - custom Double Time / Nightcore / Half Time speeds and their options (such plays unsubmitted, unsaved): stable's 1.5x / 0.75x (`user_rates`, `score::rate`)
-//! - the hit object brightness option (circles, sliders, approach circles dimmed or brightened): stable's colours (`skinned::set_object_brightness`)
+//! - the hit object brightness option (below 100 %: objects dimmed; past it the screen's brightness raised during gameplay and the frame drawn darker
+//!   by as much, so only the objects' white parts get brighter): stable's colours, the screen untouched (`skinned`, `gpu::set_frame_dim`, `brightness`)
 //! - the "Threading mode" option (multi-threaded game / draw): hidden, always single-threaded (`options.rs`, `multi_threaded`)
 //! - per-server sign-ins (cfg `ServerLogins`): stable's one sign-in, dropped when the server changes (`options.rs`)
 //! - the bancho server in the options panel's Sign In header ("Sign In (<domain>)"): just "Sign In" (`options.rs`, `tree`)

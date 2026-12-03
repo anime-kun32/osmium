@@ -6,6 +6,7 @@ pub mod back;
 pub mod bancho;
 pub mod beatmap_import;
 pub mod bindings;
+pub mod brightness;
 pub mod chat;
 pub mod collections;
 pub mod countdown;

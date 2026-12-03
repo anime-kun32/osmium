@@ -48,7 +48,9 @@ pub struct Gpu {
     /// `out` is the framebuffer the frame goes to (the target, or None = the window)
     game: Option<(glow::Framebuffer, glow::Texture, usize, usize)>, out: Option<glow::Framebuffer>,
     /// HDR output: the program writing the frame to the window as scRGB, and its peak uniform
-    hdr: Option<Prog>, hdr_cap: Option<glow::UniformLocation>,
+    hdr: Option<Prog>, hdr_cap: Option<glow::UniformLocation>, hdr_dim: Option<glow::UniformLocation>,
+    /// the SDR dimmed output (`DIM_FS`) and its factor uniform; whether the frame's target is half-float
+    dim: Option<(Prog, Option<glow::UniformLocation>)>, game_float: bool,
     /// the hit object highlight boost (`Cmd::Boost`), its `u_Boost` uniform (None: no boost, objects drawn plainly)
     boost: Option<(Prog, Option<glow::UniformLocation>)>,
 }
@@ -62,8 +64,9 @@ varying vec4 v_Colour;
 varying vec2 v_TexCoord;
 uniform sampler2D m_Sampler;
 uniform float u_Cap;
+uniform float u_Dim;
 void main(void) {
-    vec3 c = pow(max(texture2D(m_Sampler, v_TexCoord).rgb, 0.0), vec3(2.2)) * (203.0 / 80.0);
+    vec3 c = pow(max(texture2D(m_Sampler, v_TexCoord).rgb, 0.0), vec3(2.2)) * (203.0 / 80.0 * u_Dim);
     float m = max(max(c.r, c.g), c.b);
     if (m > u_Cap) c *= u_Cap / m;
     gl_FragColor = vec4(c, 1.0);
@@ -86,6 +89,24 @@ void main(void) {
     gl_FragColor = vec4(c.rgb * pow(1.0 + (u_Boost - 1.0) * white, 1.0 / 2.2), c.a);
 }
 ";
+/// The finished frame to an SDR window dimmed (`set_frame_dim`; colours are gamma 2.2, so the light factor d is d^(1/2.2) on them) and
+/// clamped; values past 1.0 (hit objects' white parts, boosted) come out up to full.
+const DIM_FS: &str = "#ifdef GL_ES\nprecision highp float;\n#endif
+varying vec4 v_Colour;
+varying vec2 v_TexCoord;
+uniform sampler2D m_Sampler;
+uniform float u_DimG;
+void main(void) {
+    gl_FragColor = vec4(min(max(texture2D(m_Sampler, v_TexCoord).rgb, 0.0) * u_DimG, 1.0), 1.0);
+}
+";
+
+/// The light the whole frame is drawn at (osmium's hit object brightness past 100 %: the screen is raised k times and the frame drawn at
+/// 1/k, `brightness`), f32 bits; 1 = as is.
+static FRAME_DIM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+pub fn set_frame_dim(d: f32) { FRAME_DIM.store(d.clamp(0.01, 1.0).to_bits(), std::sync::atomic::Ordering::Relaxed) }
+fn frame_dim() -> f32 { f32::from_bits(FRAME_DIM.load(std::sync::atomic::Ordering::Relaxed)) }
+
 /// HDR output: the screen's peak over its SDR white (from the compositor), f32 bits; infinite (no limit) until known.
 static HDR_HEADROOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x7f80_0000);
 pub fn set_hdr_headroom(h: f32) { HDR_HEADROOM.store(h.max(1.0).to_bits(), std::sync::atomic::Ordering::Relaxed) }
@@ -190,6 +211,8 @@ impl Gpu {
             // (no program: the window would show linear light as gamma-encoded, so that is an error)
             let hdr = if hdr { Some(program(&gl, &src("Texture2D_vs")?, HDR_FS)?) } else { None };
             let hdr_cap = hdr.as_ref().and_then(|p| gl.get_uniform_location(p.id, "u_Cap"));
+            let hdr_dim = hdr.as_ref().and_then(|p| gl.get_uniform_location(p.id, "u_Dim"));
+            let dim = program(&gl, &src("Texture2D_vs")?, DIM_FS).map_err(|e| eprintln!("osmium: dim shader: {e}")).ok().map(|p| { let u = gl.get_uniform_location(p.id, "u_DimG"); (p, u) });
             let boost = program(&gl, &src("Texture2D_vs")?, BOOST_FS).map_err(|e| eprintln!("osmium: boost shader: {e}")).ok().map(|p| { let u = gl.get_uniform_location(p.id, "u_Boost"); (p, u) });
             let white = texture(&gl, 1, 1, Some(&[255; 4]));
             let grad = texture(&gl, TEX_W as u32, 1, None);
@@ -201,14 +224,16 @@ impl Gpu {
                 for (i, n) in ["u_Y", "u_U", "u_V"].iter().enumerate() { gl.uniform_1_i32(gl.get_uniform_location(p, n).as_ref(), i as i32) }
                 (p, gl.get_uniform_location(p, "u_Size"))
             });
-            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), tex: HashMap::new(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap, boost })
+            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), tex: HashMap::new(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap, hdr_dim, dim, game_float: false, boost })
         }
     }
 
     /// Draw the list into a `window`-sized window with the frame's top-left at `at`, `size` px large there (letterboxing, or a frame
     /// stretched over the window: rendered into its own target, then put there over black); the plain `draw` when the frame fills the window.
     pub fn draw_in(&mut self, cv: &Canvas, window: (usize, usize), at: (i32, i32), size: (usize, usize)) {
-        if window == (cv.w, cv.h) && at == (0, 0) && self.hdr.is_none() {
+        // (a dimmed frame goes through the target too, half-float so the boosted whites survive until the dim)
+        let dimmed = frame_dim() < 1.0 && self.dim.is_some();
+        if window == (cv.w, cv.h) && at == (0, 0) && self.hdr.is_none() && !dimmed {
             if let Some((f, t, ..)) = self.game.take() { unsafe { self.gl.delete_framebuffer(f); self.gl.delete_texture(t) } }
             self.out = None;
             unsafe { self.gl.bind_framebuffer(glow::FRAMEBUFFER, None) }
@@ -216,9 +241,11 @@ impl Gpu {
         }
         unsafe {
             let gl = &self.gl;
-            if !matches!(self.game, Some((.., w, h)) if (w, h) == (cv.w, cv.h)) {
+            let float = self.hdr.is_some() || dimmed;
+            if !matches!(self.game, Some((.., w, h)) if (w, h) == (cv.w, cv.h)) || self.game_float != float {
                 if let Some((f, t, ..)) = self.game.take() { gl.delete_framebuffer(f); gl.delete_texture(t) }
-                let (f, t) = target_texture(gl, cv.w as u32, cv.h as u32, self.hdr.is_some());
+                self.game_float = float;
+                let (f, t) = target_texture(gl, cv.w as u32, cv.h as u32, float);
                 self.game = Some((f, t, cv.w, cv.h));
             }
             let (f, ..) = self.game.unwrap();
@@ -234,11 +261,12 @@ impl Gpu {
             gl.disable(glow::SCISSOR_TEST);
             gl.clear_color(0.0, 0.0, 0.0, 1.0);
             gl.clear(glow::COLOR_BUFFER_BIT);
-            let p = self.hdr.as_ref().unwrap_or(&self.p2);
+            let p = self.hdr.as_ref().or(self.dim.as_ref().filter(|_| dimmed).map(|d| &d.0)).unwrap_or(&self.p2);
             gl.use_program(Some(p.id));
             gl.uniform_matrix_4_f32_slice(Some(&p.proj), false, &ortho(window.0, window.1));
             // (scRGB units: SDR white is 203 / 80)
-            if self.hdr.is_some() { gl.uniform_1_f32(self.hdr_cap.as_ref(), (hdr_headroom() * 203.0 / 80.0).min(1e30)) }
+            if self.hdr.is_some() { gl.uniform_1_f32(self.hdr_cap.as_ref(), (hdr_headroom() * 203.0 / 80.0).min(1e30)); gl.uniform_1_f32(self.hdr_dim.as_ref(), frame_dim()) }
+            else if let Some((_, u)) = self.dim.as_ref().filter(|_| dimmed) { gl.uniform_1_f32(u.as_ref(), frame_dim().powf(1.0 / 2.2)) }
             self.proj_size = None;
             // the target's row 0 is the frame's bottom: flip v
             let (x0, y0, x1, y1) = (at.0 as f32, at.1 as f32, (at.0 + size.0 as i32) as f32, (at.1 + size.1 as i32) as f32);
@@ -246,10 +274,8 @@ impl Gpu {
             let (a, b, c, d) = (q(x0, y0, 0.0, 1.0), q(x1, y0, 1.0, 1.0), q(x1, y1, 1.0, 0.0), q(x0, y1, 0.0, 0.0));
             gl.disable(glow::BLEND);
             let v = [a, b, c, a, c, d].concat();
-            match &self.hdr {
-                Some(_) => { gl.bind_texture(glow::TEXTURE_2D, Some(t)); self.upload(&v, &[2, 4, 2]); gl.draw_arrays(glow::TRIANGLES, 0, 6) }
-                None => self.tris2(t, &v, false),
-            }
+            if self.hdr.is_some() || dimmed { gl.bind_texture(glow::TEXTURE_2D, Some(t)); self.upload(&v, &[2, 4, 2]); gl.draw_arrays(glow::TRIANGLES, 0, 6) }
+            else { self.tris2(t, &v, false) }
             gl.enable(glow::BLEND);
             // the target stays readable for a screenshot of the frame
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(f));
