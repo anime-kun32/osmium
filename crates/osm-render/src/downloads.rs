@@ -587,15 +587,26 @@ impl Panel {
             // each: the dialog's artist (12 bold Orchid) / title (12 bold) / "by" (12) lines, STACK_STEP apart, fading in with the dialog
             let (left, a, t0) = (vw - rsp.x, prog(now, rsp.at, 100.0), rsp.at);
             let tw = text_w(rsp.x);
+            // the dialog's image + buttons block on screen: an entry moving down through it (a replaced dialog's text on its way to its
+            // slot) passes behind it, hidden there
+            let (fold, dy) = rsp.unfold(sy, now);
+            let lift = if rsp.pinned || pinning { pin } else { 0.0 };
+            let btop = DIALOG_Y + 36.0 + dy - sy;
+            let bbot = btop + fold * rsp.block_h(lift);
+            let [cx0, cy0, cx1, cy1] = clip.unwrap_or([0.0, 0.0, cv.w as f32, cv.h as f32]);
             for (k, (id, m)) in self.stack.clone().iter().enumerate() {
                 let y = self.stack_y.get(id).filter(|v| !v.1.is_nan()).map_or(t + STACK_STEP * k as f32, |&v| move_y(v, now)) - sy;
                 // (listed entries are already there: only a list appearing with its dialog fades in)
                 let a = if self.stack_y.get(id).is_some_and(|v| v.2 < t0 || v.0 == DIALOG_Y) { 1.0 } else { a };
                 if y > 70.0 + self.list_h || y + 38.0 < 70.0 + pin { continue }
-                self.marquee(cv, &m.artist, 12.0, true, (left, y), tw, [218, 112, 214], a, (now, t0), clip);
-                self.marquee(cv, &m.title, 12.0, true, (left, y + 12.0), tw, [255; 3], a, (now, t0), clip);
-                self.marquee(cv, &format!("by {}", m.creator), 12.0, false, (left, y + 24.0), tw, [255; 3], a, (now, t0), clip);
+                let c = if y + 36.0 <= btop { [cx0, cy0, cx1, cy1] } else if y < btop { [cx0, cy0, cx1, (btop * r).min(cy1)] } else { [cx0, (bbot * r).max(cy0), cx1, cy1] };
+                let c = Some(c);
+                cv.cmds.push(Cmd::Clip(c));
+                self.marquee(cv, &m.artist, 12.0, true, (left, y), tw, [218, 112, 214], a, (now, t0), c);
+                self.marquee(cv, &m.title, 12.0, true, (left, y + 12.0), tw, [255; 3], a, (now, t0), c);
+                self.marquee(cv, &format!("by {}", m.creator), 12.0, false, (left, y + 24.0), tw, [255; 3], a, (now, t0), c);
             }
+            cv.cmds.push(Cmd::Clip(clip));
         }
         if let Some(rsp) = self.response.take() {
             // unfolding out of its stack entry: the text from there up to its place, image and buttons opening under it
