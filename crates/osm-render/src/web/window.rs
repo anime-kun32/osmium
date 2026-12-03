@@ -102,13 +102,15 @@ fn info() -> [f64; 10] { let mut i = [0.0; 10]; unsafe { sys::win_info(i.as_mut_
 impl Window {
     /// `res`: the resource DLLs with stable's shaders. `fullscreen`: over the whole screen (`set_display` changes it later). The context
     /// is always WebGL 1 (OpenGL ES 2.0), whatever `_gles` asks.
-    pub fn new(title: &str, w: usize, h: usize, fullscreen: bool, _gles: bool, res: &[&Resources]) -> Result<Self, String> {
+    /// HDR output: never here (SDR only).
+    pub fn hdr(&self) -> bool { false }
+    pub fn new(title: &str, w: usize, h: usize, fullscreen: bool, _gles: bool, _hdr: bool, res: &[&Resources]) -> Result<Self, String> {
         let names = KEY_NAMES.join("\n");
         let renderer = unsafe { sys::win_open(names.as_ptr(), names.len()) };
         if renderer == 0 { return Err("this browser has neither WebGPU nor WebGL".into()) }
         let i = info();
         let st = State { size: (i[0] as usize, i[1] as usize), focused: i[5] != 0.0, was_focused: i[5] != 0.0, hidden: i[6] != 0.0, mouse: (i[7] as f32, i[8] as f32), ..State::default() };
-        let gpu = Gpu::new(unsafe { glow::Context::new() }, res)?;
+        let gpu = Gpu::new(unsafe { glow::Context::new() }, res, false)?;
         let mut win = Self { gpu, st, fade_in: Some((0.0, Instant::now())), game: None, desktop: (i[2] as u32, i[3] as u32), refresh: i[4], force_flush: false, prof: (0.0, 0.0), webgl_fallback: renderer == 1, confine: None, text_boxes: vec![], dialog: None };
         win.set_title(title);
         win.apply_opacity(0.0);
@@ -121,7 +123,7 @@ impl Window {
     pub fn dialog(title: &str, w: usize, h: usize, res: &[&Resources]) -> Result<Self, String> {
         let i = info();
         let st = State { size: (i[0] as usize, i[1] as usize), focused: i[5] != 0.0, was_focused: i[5] != 0.0, hidden: i[6] != 0.0, mouse: (i[7] as f32, i[8] as f32), ..State::default() };
-        let gpu = Gpu::new(unsafe { glow::Context::new() }, res)?;
+        let gpu = Gpu::new(unsafe { glow::Context::new() }, res, false)?;
         let mut win = Self { gpu, st, fade_in: Some((0.0, Instant::now())), game: None, desktop: (i[2] as u32, i[3] as u32), refresh: i[4], force_flush: false, prof: (0.0, 0.0), webgl_fallback: false, confine: None, text_boxes: vec![], dialog: Some((w, h)) };
         win.set_title(title);
         // the crash window shows at once (no fade-in like the game window's)

@@ -93,7 +93,9 @@ unsafe impl Send for Keyboard {}
 
 impl Window {
     /// `res`: the resource DLLs with stable's shaders. The size, fullscreen and GLES arguments are ignored: the console's screens are fixed.
-    pub fn new(title: &str, _w: usize, _h: usize, _fullscreen: bool, _gles: bool, res: &[&Resources]) -> Result<Self, String> {
+    /// HDR output: never here (SDR only).
+    pub fn hdr(&self) -> bool { false }
+    pub fn new(title: &str, _w: usize, _h: usize, _fullscreen: bool, _gles: bool, _hdr: bool, res: &[&Resources]) -> Result<Self, String> {
         Self::open(title, res, None)
     }
 
@@ -107,7 +109,7 @@ impl Window {
     fn open(_title: &str, res: &[&Resources], dialog: Option<(usize, usize)>) -> Result<Self, String> {
         crate::cafe::init_system();
         // (the crash window gets a handle to the game's GPU context)
-        let gpu = Gpu::new(unsafe { glow::Context::new(SIZE.0 as u32, SIZE.1 as u32)? }, res)?;
+        let gpu = Gpu::new(unsafe { glow::Context::new(SIZE.0 as u32, SIZE.1 as u32)? }, res, false)?;
         let st = State { focused: true, was_focused: true, mouse: (SIZE.0 as f32 / 2.0, SIZE.1 as f32 / 2.0), ..State::default() };
         let mut win = Self { gl: Gl::Here(gpu), st, game: None, force_flush: false, prof: (0.0, 0.0), dialog, keyboard: Default::default(), boxes: vec![] };
         win.centre_dialog();

@@ -24,6 +24,7 @@ pub const DEPTH_TEST: u32 = 0x0B71;
 pub const FLOAT: u32 = 0x1406;
 pub const FRAGMENT_SHADER: u32 = 0x8B30;
 pub const FRAMEBUFFER: u32 = 0x8D40;
+pub const FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
 pub const LEQUAL: u32 = 0x0203;
 pub const LINEAR: u32 = 0x2601;
 pub const LUMINANCE: u32 = 0x1909;
@@ -35,6 +36,7 @@ pub const ONE_MINUS_SRC_ALPHA: u32 = 0x0303;
 pub const RENDERBUFFER: u32 = 0x8D41;
 pub const RGB: u32 = 0x1907;
 pub const RGBA: u32 = 0x1908;
+pub const RGBA16F: u32 = 0x881A;
 pub const SCISSOR_TEST: u32 = 0x0C11;
 pub const SRC_ALPHA: u32 = 0x0302;
 pub const STREAM_DRAW: u32 = 0x88E0;
@@ -704,6 +706,8 @@ pub trait HasContext {
     unsafe fn delete_texture(&self, t: Texture) { let mut s = self.st(); if let Some(mem) = s.textures.remove(&t.0).and_then(|t| t.mem) { s.retired.push(mem) } }
     unsafe fn delete_framebuffer(&self, f: Framebuffer) { self.st().fbs.remove(&f.0); }
     unsafe fn delete_renderbuffer(&self, r: Renderbuffer) { let mut s = self.st(); if let Some(rb) = s.rbs.remove(&r.0) { s.retired.push(rb._mem) } }
+    // no half-float targets here (only HDR / the brightness dim, neither on this target, ask): reported incomplete, so 8-bit is used
+    unsafe fn check_framebuffer_status(&self, _target: u32) -> u32 { 0 }
     unsafe fn bind_framebuffer(&self, _target: u32, f: Option<Framebuffer>) { self.st().fb = f.map_or(0, |f| f.0) }
     unsafe fn bind_texture(&self, _target: u32, t: Option<Texture>) { let mut s = self.st(); let u = s.unit; s.units[u] = t.map_or(0, |t| t.0) }
     unsafe fn bind_buffer(&self, _target: u32, b: Option<Buffer>) { self.st().buffer = b.map_or(0, |b| b.0) }
