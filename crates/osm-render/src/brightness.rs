@@ -107,6 +107,8 @@ fn worker() {
         let (want, cur) = (f32::from_bits(WANT.load(Relaxed)), lift());
         if (want - cur).abs() < 1e-3 { continue }
         let mut raised = RAISED.lock().unwrap();
+        // (again under the lock: a `restore` may have run since, and must not be raised over)
+        let want = f32::from_bits(WANT.load(Relaxed));
         if raised.is_none() {
             if want <= 1.0 { LIFT.store(1f32.to_bits(), Relaxed); continue }
             let Some((path, now, max)) = find().filter(|f| f.1 >= 0 && f.2 > f.1) else { WANT.store(1f32.to_bits(), Relaxed); continue };
@@ -127,7 +129,7 @@ fn worker() {
     }
 }
 
-/// Put the brightness back at once (quitting, a crash). Safe from a panic hook.
+/// Put the brightness back at once (focus lost, quitting, a crash). Safe from a panic hook.
 pub fn restore() {
     WANT.store(1f32.to_bits(), Relaxed);
     let Some((path, v, _)) = RAISED.lock().map(|mut r| r.take()).unwrap_or(None) else { return };

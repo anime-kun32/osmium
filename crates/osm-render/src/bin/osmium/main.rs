@@ -4953,8 +4953,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         ctx.playing.set(active_play && !(replaying || generated));
         // the window gaining / losing focus (minimised, alt-tabbed): an active play pauses (not in multiplayer, which isn't ported), and
         // the pause screen's Retry / Back are locked while it is away
-        // raised while the window has focus (the desktop isn't left bright behind an alt-tab)
-        osm_render::brightness::set_lift(if win.focused() { lift_to } else { 1.0 });
+        // raised (eased) while the window has focus; losing it puts the screen's own brightness back at once (no bright desktop behind an alt-tab)
+        if win.focused() { osm_render::brightness::set_lift(lift_to) } else { osm_render::brightness::restore() }
         if win.focused() != was_focused {
             was_focused = win.focused();
             // (stable: unpaused and not playing, nothing happens)
