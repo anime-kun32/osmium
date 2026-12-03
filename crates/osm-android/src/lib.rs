@@ -30,6 +30,8 @@ fn android_main(app: AndroidApp) {
     std::env::set_var("TMPDIR", &tmp);
     // no environment to set on Android: a `frame-stats.txt` in the data folder turns on OSM_FRAME_STATS (to the system log)
     if dir.join("frame-stats.txt").is_file() { std::env::set_var("OSM_FRAME_STATS", "1") }
+    // osu!direct's source (no command line to pass `--mirror`): the hinai mirror, as the browser build
+    std::env::set_var("OSMIUM_MIRROR", "https://mirror.hinamizawa.ai");
     if let Err(e) = unpack(&app, &dir.join("assets")) { eprintln!("osmium: unpacking the game files: {e}") }
     // a game: the screen stays on while it is in front (no touches during a break, a replay or a storyboard)
     app.set_window_flags(WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty());
