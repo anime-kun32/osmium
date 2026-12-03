@@ -3306,7 +3306,7 @@ pub(crate) fn text_image(font: &fontdue::Font, s: &str, px: f32) -> Option<Image
 
 /// Width of `s` as `gdi_text` lays it out, without the em/6 side padding.
 pub(crate) fn gdi_width(font: &fontdue::Font, s: &str, px: f32) -> f32 { width(script_font(s).unwrap_or(font), s, px) }
-pub(crate) fn width(font: &fontdue::Font, s: &str, px: f32) -> f32 { s.chars().map(|c| glyph_font(font, c).metrics(c, px).advance_width * GDI_ADVANCE).sum() }
+pub(crate) fn width(font: &fontdue::Font, s: &str, px: f32) -> f32 { s.chars().filter(|&c| !invisible(c)).map(|c| glyph_font(font, c).metrics(c, px).advance_width * GDI_ADVANCE).sum() }
 
 /// UI language (set by `Options`): picks the font for CJK ideographs like stable.
 pub(crate) static LANGUAGE: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
@@ -3398,9 +3398,19 @@ fn system_font(family: &str, ch: char) -> Option<&'static fontdue::Font> {
             Some(f) => f,
             None => { let loaded = load(file); with(|c| *c.files.entry(file.clone()).or_insert_with(|| loaded.map(|f| &*Box::leak(Box::new(f))))) }
         };
-        f.filter(|f| f.lookup_glyph_index(ch) != 0 && f.metrics(ch, 32.0).width > 0)
+        // blanks (spaces, zero-width and format characters) have no ink anywhere: requiring it loaded every font claiming them (seconds)
+        f.filter(|f| f.lookup_glyph_index(ch) != 0 && (blank(ch) || f.metrics(ch, 32.0).width > 0))
     });
     with(|c| *c.found.entry(key).or_insert(f))
+}
+
+/// Characters drawn without ink: whitespace and the invisible ones.
+fn blank(ch: char) -> bool { ch.is_whitespace() || invisible(ch) }
+
+/// Zero-width and format characters (zero-width space / joiners, direction marks, variation selectors, soft hyphen): GDI+ draws nothing
+/// for them, with no advance.
+fn invisible(ch: char) -> bool {
+    matches!(ch, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fe00}'..='\u{fe0f}')
 }
 
 /// Finds and loads the fallback fonts `texts` need (fontconfig queries + font files, ~0.5 s for the language list's scripts) on a
@@ -3432,15 +3442,15 @@ pub(crate) fn gdi_text_aligned(font: &fontdue::Font, s: &str, px: f32, shadow: b
     let pad = px / 6.0;
     let adv = |c: char| glyph_font(font, c).metrics(c, px).advance_width * GDI_ADVANCE;
     let lines: Vec<&str> = s.split('\n').collect();
-    let widest = lines.iter().map(|l| l.chars().map(adv).sum::<f32>()).fold(0.0, f32::max);
+    let widest = lines.iter().map(|l| l.chars().filter(|&c| !invisible(c)).map(adv).sum::<f32>()).fold(0.0, f32::max);
     let iw = (widest + 2.0 * pad + 1.0) as usize;
     let ih = (lm.new_line_size * lines.len() as f32 + 2.0) as usize;
     // coverage of the text and of the shadow, composited at the end (white over black α100·shadow)
     let (mut text, mut sh) = (vec![0u8; iw * ih], vec![0u8; iw * ih]);
     let put = |buf: &mut Vec<u8>, x: i32, y: i32, v: u8| if x >= 0 && y >= 0 && (x as usize) < iw && (y as usize) < ih { let a = &mut buf[y as usize * iw + x as usize]; *a = (*a).max(v) };
     for (i, l) in lines.iter().enumerate() {
-        let mut x = pad + if centre { (widest - l.chars().map(adv).sum::<f32>()) / 2.0 } else { 0.0 };
-        for c in l.chars() {
+        let mut x = pad + if centre { (widest - l.chars().filter(|&c| !invisible(c)).map(adv).sum::<f32>()) / 2.0 } else { 0.0 };
+        for c in l.chars().filter(|&c| !invisible(c)) {
             // coverage in thirds of a pixel across, so the glyph is drawn exactly at the pen's nearest third (no smearing)
             let (m, bmp) = glyph_font(font, c).rasterize_subpixel(c, px);
             // (the rasteriser puts the outline's left edge at its sub-px offset in thirds, not px: 2/3 of it short)
@@ -3545,6 +3555,18 @@ mod tests {
         let wrapped = wrapped_text(&font, "あいうえおあいうえお", 20.0, Some(70.0)).unwrap();
         assert!(one.w > 60 && one.rgba.chunks(4).any(|p| p[3] > 200), "kana drawn");
         assert!(wrapped.h >= 2 * one.h - 2 && wrapped.w <= 72, "{}x{} vs {}x{}", wrapped.w, wrapped.h, one.w, one.h);
+    }
+
+    #[test]
+    fn invisible_characters_draw_nothing_and_search_no_fonts() {
+        let res = osm_assets::builtin();
+        let Some(f) = res.iter().find_map(|r| r.bytes("Aller")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()) else { return };
+        // a leaderboard name: zero-width spaces and a variation selector used to load every installed font claiming them (seconds)
+        let t = std::time::Instant::now();
+        let with = super::gdi_text(&f, "[x\u{fe0f}\u{200b}y\u{200b}]", 18.0, false).unwrap();
+        assert!(t.elapsed().as_millis() < 2000, "{:?}", t.elapsed());
+        let without = super::gdi_text(&f, "[xy]", 18.0, false).unwrap();
+        assert_eq!((with.w, with.rgba), (without.w, without.rgba));
     }
 
     #[test]
