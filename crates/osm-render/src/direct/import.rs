@@ -693,10 +693,28 @@ mod tests {
     }
 
     #[test]
+    fn offline_opens_on_import_with_the_osu_direct_tab_greyed_out() {
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true };
+        let mut d = Direct::new(&skin, &[], |k| k.to_string(), None, 0.0);
+        d.set_import_sources(vec![Source::Stable]);
+        d.online = false;
+        let mut t = 0.0;
+        t += 16.0;
+        d.update(t, &frame(t, (0.0, 0.0), 0, &[], false, false), (640, 480));
+        // no search: straight to Import, its lists asked for
+        let ev = d.take_events();
+        assert!(d.import_tab() && ev.contains(&Event::ImportScan(Source::Stable)) && !ev.iter().any(|e| matches!(e, Event::Search(_))));
+        // the osu!direct tab takes no click
+        click(&mut d, &mut t, (540.0, 10.0));
+        assert!(d.import_tab());
+    }
+
+    #[test]
     fn switching_tabs_keeps_the_import_tab() {
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true };
         let mut d = Direct::new(&skin, &[], |k| k.to_string(), None, 0.0);
         d.set_import_sources(vec![Source::Stable]);
+        d.online = true;
         let mut t = 0.0;
         click(&mut d, &mut t, (600.0, 10.0));
         assert!(d.import_tab() && d.take_events().contains(&Event::ImportScan(Source::Stable)));

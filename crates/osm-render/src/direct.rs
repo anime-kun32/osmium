@@ -216,6 +216,8 @@ pub struct Direct {
     /// the installs maps can be imported from (the tabs show when there is one), the tabs' hovers, the pressed tab, the Import tab
     /// (made on its first visit, kept after) and whether it is the one shown
     sources: Vec<Source>, tab_hov: [bool; 2], tab_press: Option<usize>, import: Option<Box<import::ImportTab>>, on_import: bool,
+    /// there is somewhere to search (a mirror or bancho server): else the osu!direct tab is greyed out and Import is the one shown
+    online: bool,
 }
 
 impl Direct {
@@ -244,7 +246,7 @@ impl Direct {
             status: 1, mode: 0, show_dl: false, check_at: f64::MIN,
             drop: None, drop_close: None, drop_hov: None, head_hov: [(false, f64::MIN); 2], drop_press: None,
             btn_hov: [(false, f64::MIN); 3], flash: [f64::MIN; 3], press: None, since: now, focused: true, unfocused_at: f64::MIN, prev_t: now, prev_buttons: 0, inputs: vec![], vw: 640.0,
-            sources: vec![], tab_hov: [false; 2], tab_press: None, import: None, on_import: false }
+            sources: vec![], tab_hov: [false; 2], tab_press: None, import: None, on_import: false, online: available() }
     }
 
     /// The installs maps can be imported from (the osu!direct / Import tabs show when there is one).
@@ -424,10 +426,12 @@ impl Direct {
         }
         // the osu!direct / Import tabs (osmium): hover "click-short", a click (release over the pressed tab) switches at once; the Import
         // tab reads the installs on its first visit and keeps its lists and picks after
-        let mut switch = None;
+        // (offline: the Import tab, the osu!direct one greyed out and taking no clicks)
+        let mut switch = (!self.online && !self.sources.is_empty() && !self.on_import).then_some(1);
+        let quiet = switch.is_some();
         let mut on_tabs = false;
         if !self.sources.is_empty() && self.drop.is_none() {
-            for k in 0..2 {
+            for k in (!self.online) as usize..2 {
                 let on = inside(self.tab_rect(k));
                 on_tabs |= on;
                 if on != self.tab_hov[k] { self.tab_hov[k] = on; if on { sounds.push("click-short") } }
@@ -437,7 +441,7 @@ impl Direct {
             if released != 0 { self.tab_press = None }
         }
         if let Some(k) = switch.filter(|&k| (k == 1) != self.on_import) {
-            sounds.push("click-short-confirm");
+            if !quiet { sounds.push("click-short-confirm") }
             self.on_import = k == 1;
             let mut o = match self.import.take() {
                 Some(o) => o,
@@ -767,8 +771,10 @@ impl Direct {
             for (k, label) in ["osu!direct", "Import"].into_iter().enumerate() {
                 let [x0, y0, x1, y1] = self.tab_rect(k);
                 let (bg, a) = if k == cur { (DARK_PINK, 1.0) } else if self.tab_hov[k] { ([0; 3], 220.0 / 255.0) } else { ([0; 3], 128.0 / 255.0) };
-                rrect(&mut cv, x0, y0, x1, y1, [RAD; 4], bg, a, r);
-                self.text(&mut cv, label, 13.0, if k == cur { Face::Bold } else { Face::Regular }, ((x0 + x1) / 2.0, y0), (0.5, 0.0), WHITE, 1.0, false);
+                // (greyed out offline)
+                let ta = if k == 0 && !self.online { 0.35 } else { 1.0 };
+                rrect(&mut cv, x0, y0, x1, y1, [RAD; 4], bg, a * ta, r);
+                self.text(&mut cv, label, 13.0, if k == cur { Face::Bold } else { Face::Regular }, ((x0 + x1) / 2.0, y0), (0.5, 0.0), WHITE, ta, false);
             }
         }
         self.back.draw(&mut cv, now, 1.0);
