@@ -84,9 +84,16 @@ pub struct Scoreboard {
     bursts: Vec<(f64, (f32, f32))>, status: Option<(String, f64)>,
     bg: Option<Sp>, explosion: [Option<Sp>; 2], fonts: [Option<fontdue::Font>; 3],
     text: RefCell<HashMap<(String, u32, bool), Option<Arc<Image>>>>,
+    /// rows shown and the row's width (virtual units): stable's 6 and 90, or what a lazer skin layout's box holds (`fit_layout`)
+    rows: usize, width: f32,
 }
 
 const SHOWN: usize = 6;
+/// stable's row width: names are cut to it, the rank number and combo end 8 short of it
+const WIDTH: f32 = 90.0;
+/// lazer's leaderboard: rows start this far in from the box's left edge (the panels' shear + elastic lenience), and its default box
+const LAZER_INSET: f32 = 38.0 * 0.2 + 10.0;
+const LAZER_BOX: (f32, f32) = (260.0 + LAZER_INSET, 300.0);
 const SPACING: f32 = 36.0;
 /// lazer's leaderboard row pitch in its HUD units
 const LAZER_ROW: f32 = 38.0 + 2.5;
@@ -116,10 +123,26 @@ impl Scoreboard {
         let mut b = Self { entries, top_left, always_visible: visible, alpha: 0.0, tick_acc: 0.0, last_now: now, last_tracking_pos: 0, input_count, ranks, bursts: vec![], status: None,
             bg: skin.find("menu-button-background").map(|f| Sp { img: Arc::new(f.img), scale: f.scale }),
             explosion: [builtin("scoreboard-explosion-1"), builtin("scoreboard-explosion-2")],
-            fonts, text: Default::default() };
+            fonts, text: Default::default(), rows: SHOWN, width: WIDTH };
         if let Some(s) = status { b.show_status(s, now) }
         b.reorder(now, h);
         Some(b)
+    }
+
+    /// A lazer skin layout's leaderboard box (its first one in `ruleset`'s section) sets the board's size: as many rows as fit its height
+    /// at lazer's row pitch, each as wide as the box (less lazer's inset). Without one: stable's 6 rows, 90 wide.
+    pub fn fit_layout(&mut self, layout: Option<&crate::hud_layout::Layout>, ruleset: &str, now: f64, h: f32) {
+        use crate::hud_layout::{self as hl, Kind, Place};
+        let item = hl::places(layout, ruleset, Kind::Leaderboard).into_iter().find_map(|p| match p { Place::At(i) => Some(i), Place::Native => None });
+        let (rows, width) = item.map_or((SHOWN, WIDTH), |i| {
+            let (w, hh) = (i.size.0.unwrap_or(LAZER_BOX.0), i.size.1.unwrap_or(LAZER_BOX.1));
+            (((hh + 2.5) / LAZER_ROW).floor().max(1.0) as usize, ((w - LAZER_INSET) * SPACING / LAZER_ROW).max(WIDTH * 0.5))
+        });
+        if (rows, width) == (self.rows, self.width) { return }
+        (self.rows, self.width) = (rows, width);
+        // names are cut again for the new width
+        for e in &mut self.entries { (e.label, e.name_fixed) = (e.name.clone(), false) }
+        self.reposition(now, h);
     }
 
     /// `ShowStatus`: a bold 12 pt line above the board, fading out over 6 s.
@@ -171,12 +194,12 @@ impl Scoreboard {
         // the places that are known: the listed scores when watching a replay, else every row, less a trailing personal best
         let mut known = if self.ranks.replay && !self.ranks.auto { self.input_count as i32 - 1 } else { self.entries.len() as i32 - 1 };
         if !self.ranks.replay && self.entries.last().is_some_and(|e| e.personal_best) { known -= 1 }
-        let mut first = me.saturating_sub(SHOWN - 1);
+        let mut first = me.saturating_sub(self.rows - 1);
         if first > 0 { first += 1 }
         let mut slot = 0;
         let n = self.input_count as f32;
         for i in 0..self.entries.len() {
-            let shown = (i >= first && slot < SHOWN) || i == 0;
+            let shown = (i >= first && slot < self.rows) || i == 0;
             let e = &mut self.entries[i];
             if shown && !e.tracking && !e.fixed_rank { e.target = 0.8 - i as f32 / n * 0.3 }
             let place = i as i32 + 1;
@@ -185,8 +208,9 @@ impl Scoreboard {
             if e.visible != shown { e.alpha.to(if shown { e.target } else { 0.0 }, now, 600.0, false) }
             e.pos.to(dest, now, 600.0, true);
             if shown && !e.name_fixed {
-                // cut to 90 units wide, with "..."
-                let fits = |s: &str| self.fonts[0].as_ref().and_then(|f| crate::select::text_image(f, s, 14.0 * h / 768.0 * 4.0 / 3.0)).is_none_or(|i| i.w as f32 / (h / 480.0) <= 90.0);
+                // cut to the row's width (stable: 90 units), with "..."
+                let width = self.width;
+                let fits = |s: &str| self.fonts[0].as_ref().and_then(|f| crate::select::text_image(f, s, 14.0 * h / 768.0 * 4.0 / 3.0)).is_none_or(|i| i.w as f32 / (h / 480.0) <= width);
                 let mut cut = false;
                 while !e.label.is_empty() && !fits(&e.label) { e.label.pop(); cut = true }
                 if cut { e.label.push_str("...") }
@@ -263,13 +287,17 @@ impl Scoreboard {
             let k = 0.62 * 0.625;
             let (bw, bh) = (bg.img.w as f32 / bg.scale as f32 * k, bg.img.h as f32 / bg.scale as f32 * k);
             let (x0, y0) = (p.0 - 470.0 * k, p.1 - 20.0 * k);
+            let n = cv.cmds.len();
             sprite(cv, bg, (x0 + bw / 2.0) * r, (y0 + bh / 2.0) * r, r, k, 0.0, (c[0] as u8, c[1] as u8, c[2] as u8), a * byte(c[3]), false);
+            // a wider row (lazer layout) stretches the background to its right by the extra width
+            let extra = (self.width - WIDTH) * r;
+            if let Some(Cmd::Sprite { cx, w, .. }) = cv.cmds.get_mut(n).filter(|_| extra != 0.0) { *w += extra; *cx += extra / 2.0 }
         }
         for e in &self.entries {
             let a = e.alpha.at(now) * la;
             if a <= 0.0 || e.rank <= 0 { continue }
             let p = e.pos.at(now);
-            digits(cv, &e.rank.to_string(), p.0 + 82.0, p.1 - 2.0, 2.2, 3.0, true, (255, 255, 255), a * 80.0 / 255.0);
+            digits(cv, &e.rank.to_string(), p.0 + self.width - 8.0, p.1 - 2.0, 2.2, 3.0, true, (255, 255, 255), a * 80.0 / 255.0);
         }
         for e in &self.entries {
             let a = e.alpha.at(now) * la;
@@ -282,7 +310,7 @@ impl Scoreboard {
             let score = if e.score > 0 { grouped(e.score) } else { "-".into() };
             digits(cv, &score, p.0 + 2.0, p.1 + 18.0, 1.0, 2.5, false, (255, 255, 255), a);
             let combo = format!("{}{}", grouped(e.combo), if e.combo > 0 { "x" } else { "" });
-            digits(cv, &combo, p.0 + 82.0, p.1 + 18.0, 1.0, 2.5, true, (153, 251, 255), a);
+            digits(cv, &combo, p.0 + self.width - 8.0, p.1 + 18.0, 1.0, 2.5, true, (153, 251, 255), a);
         }
         // moved up: `scoreboard-explosion-2` (CentreLeft, additive) stretching 1 → 6 wide and 1.2 high over 200 ms (ease out), fading over
         // 400; `-1` growing to 1.3 high over 700 ms, fading over 700

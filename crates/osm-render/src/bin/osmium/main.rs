@@ -5337,6 +5337,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             let ev = session.events();
             for e in &ev[combo_seen.min(ev.len())..] { max_combo = max_combo.max(e.combo) }
             combo_seen = ev.len();
+            // a lazer skin layout's leaderboard box sets the board's rows and width
+            b.fit_layout(play_sprites.layout.as_ref(), ["osu", "taiko", "fruits", "mania"][mode_n.clamp(0, 3) as usize], now, h as f32);
             b.update(now, ev.last().map_or(0, |e| e.score), max_combo, break_mode, done, h as f32);
         }
         // mania scroll speed: IncreaseSpeed / DecreaseSpeed (or Ctrl + Plus / Minus), until 5 s past the first note (any time when watching)
