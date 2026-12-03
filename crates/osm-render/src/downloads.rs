@@ -178,6 +178,9 @@ impl Panel {
     /// `collapse`: the dialog shown is of a set still ticked (it goes into the list; else it just fades, as a plain click's does).
     pub fn respond_import(&mut self, now: f64, map: OnlineMap, exists: bool, pick: Option<u64>, collapse: bool) {
         let old = self.response.as_ref().and_then(|r| r.pick).filter(|_| pick.is_some() && collapse);
+        // (an Import still up at the list's top counts as pinned: the list may have emptied a moment before this dialog came)
+        let up = self.pin_p(now) > 0.0;
+        if let Some(r) = self.response.as_mut() { r.pinned |= up }
         // (its Import carries on as the new one's: pinned already, or collapsing into the list as the new one's pins)
         let pin_kept = self.response.as_ref().is_some_and(|r| r.pinned || (old.is_some() && r.buttons.iter().any(|b| matches!(b.4, Do::Import))));
         let sy = self.column_scroll(now);
@@ -262,7 +265,12 @@ impl Panel {
         if to != self.pin.1 { self.pin = (self.pin_p(now), to, now) }
     }
     /// The Import's y on screen: from its place in the dialog (`sy` scrolled) up to the list's top as it pins.
-    fn import_y(&self, b: &(String, [u8; 3], f32, f32, Do), sy: f32, now: f64) -> f32 { let p = self.pin_p(now); (b.2 - sy) * (1.0 - p) + 70.0 * p }
+    /// (its place unfolding with the dialog: it lands where the dialog's buttons are then)
+    fn import_y(&self, r: &Response, b: &(String, [u8; 3], f32, f32, Do), sy: f32, now: f64) -> f32 {
+        let (p, (fold, dy)) = (self.pin_p(now), r.unfold(sy, now));
+        let y = DIALOG_Y + 36.0 + dy + (b.2 - DIALOG_Y - 36.0) * fold;
+        (y - sy) * (1.0 - p) + 70.0 * p
+    }
 
     fn open_response(&mut self, now: f64, x: f32, map: OnlineMap, list: Vec<(String, [u8; 3], Do)>, h: f32) {
         let mut y = BUTTONS_Y;
@@ -412,7 +420,7 @@ impl Panel {
         }
         // the dialog's buttons (hover "click-short" is the host's; click on release over the pressed one: "click-short-confirm" + white flash)
         let (sy, pinning) = (self.column_scroll(now), self.pin_p(now) > 0.0);
-        let import_y = self.response.as_ref().and_then(|r| r.buttons.iter().find(|b| matches!(b.4, Do::Import))).map(|b| self.import_y(b, sy, now));
+        let import_y = self.response.as_ref().and_then(|r| r.buttons.iter().find(|b| matches!(b.4, Do::Import)).map(|b| self.import_y(r, b, sy, now)));
         if let Some(mut r) = self.response.take() {
             let left = vw - r.x;
             // (scrolled with its stack; the buttons only take the mouse inside the list area then)
@@ -589,7 +597,8 @@ impl Panel {
         }
         if let Some(rsp) = self.response.take() {
             // unfolding out of its stack entry: the text from there up to its place, image and buttons opening under it
-            let fold = rsp.expand.map_or((1.0, 0.0, true), |(y, t0)| { let k = ease_out(prog(now, t0, STACK_MOVE)); (k, (y + sy - DIALOG_Y) * (1.0 - k), true) });
+            let (k, dy) = rsp.unfold(sy, now);
+            let fold = (k, dy, true);
             let lift = if rsp.pinned || pinning { (pin, true) } else { (0.0, false) };
             self.draw_response(cv, &rsp, now, prog(now, rsp.at, 100.0), sy, clip, fold, lift);
             self.response = Some(rsp)
@@ -601,7 +610,7 @@ impl Panel {
         // the pinned Import, over the column's top (sliding there / back); no fade in when the replaced dialog's already was
         if let Some(rsp) = self.response.take() {
             if let (Some(k), Some(caps), true) = (rsp.buttons.iter().position(|b| matches!(b.4, Do::Import)), self.caps.clone(), rsp.pinned || pinning) {
-                let (y, h) = (self.import_y(&rsp.buttons[k], sy, now), rsp.buttons[k].3);
+                let (y, h) = (self.import_y(&rsp, &rsp.buttons[k], sy, now), rsp.buttons[k].3);
                 let a = if rsp.pin_kept { 1.0 } else { prog(now, rsp.at, 100.0) };
                 self.draw_button(cv, &caps, &rsp, k, (vw - rsp.x, y, h), a, now);
             }
@@ -621,6 +630,10 @@ impl Panel {
 }
 
 impl Response {
+    /// How far it has unfolded (1: not unfolding) and how far below its place its text is (`expand`), `sy` scrolled.
+    fn unfold(&self, sy: f32, now: f64) -> (f32, f32) {
+        self.expand.map_or((1.0, 0.0), |(y, t0)| { let k = ease_out(prog(now, t0, STACK_MOVE)); (k, (y + sy - DIALOG_Y) * (1.0 - k)) })
+    }
     /// `fadeInThumbnail` (only with the thumbnail loaded)
     fn fade_thumb(&mut self, now: f64, preview: bool) {
         if self.thumb.is_none() { return }

@@ -22,7 +22,7 @@ fn main() {
     let swap = std::env::var_os("OSM_SWAP").is_some();
     // with OSM_UNSWAP too, 99 is unticked at 900 ms (set 1's dialog unfolds back out of the list's top)
     let unswap = swap && std::env::var_os("OSM_UNSWAP").is_some();
-    // OSM_LATE=1: nothing stacked before 300 ms (one ticked set: Import in the dialog until the second tick pins it)
+    // OSM_LATE=1: no other ticked sets (one ticked set: Import in the dialog until the second tick (OSM_SWAP) pins it)
     let late = std::env::var_os("OSM_LATE").is_some();
     let id = |k: u64| osm_render::direct::IMPORT_ROW | k;
     let map = osm_render::direct::OnlineMap::parse("1 x.osz|nekodex|new beginnings (extended version for the long name check)|pishifat|1|9.2|2024-05-01 13:04:05|1011011|1|1|0|1000|800|Easy@0").unwrap();
@@ -39,7 +39,7 @@ fn main() {
         if picks {
             let swapped = swap && t >= 300.0 && !(unswap && t >= 900.0);
             let first = swapped.then(|| (id(1), map.clone()));
-            let rest = if late && t < 300.0 { 2..2 } else { 2..10 };
+            let rest = if late { 2..2 } else { 2..10 };
             p.set_stack(t, first.into_iter().chain(rest.map(|k| (id(k as u64), m(k)))).collect());
             if unswap && (900.0..916.6).contains(&t) { p.respond_import(t, map.clone(), false, Some(id(1)), false) }
         }
