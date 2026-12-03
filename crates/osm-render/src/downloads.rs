@@ -54,8 +54,9 @@ const STACK_STEP: f32 = 40.0;
 /// the dialog's text block's y (its artist line) and how long a stacked set takes to move / a replaced dialog to collapse (ms)
 const DIALOG_Y: f32 = 74.0;
 const STACK_MOVE: f64 = 300.0;
-/// With sets stacked under an import dialog its Import (every ticked set) is pinned at the top of the list area, out of the scrolling
-/// column, which starts this much lower (a 20-high button + 2)
+/// With sets stacked under an import dialog its Import ("Import all": every ticked set) is pinned at the top of the list area, out of the
+/// scrolling column, which starts this much lower (a 20-high button + 2); it slides there (and back) over `STACK_MOVE` ms, ease out,
+/// the buttons under it closing up meanwhile
 const PIN_H: f32 = 22.0;
 /// where the dialog's buttons start (under its text and image)
 const BUTTONS_Y: f32 = 50.0 + 24.0 + 12.0 + 12.0 + 14.0 + 100.0;
@@ -107,8 +108,8 @@ struct Response {
     /// a collapsing one (at the dialog's place); its text's on-screen y then and since: the text moves up from there while the image and
     /// buttons unfold under it over `STACK_MOVE` ms
     expand: Option<(f32, f64)>,
-    /// its Import is pinned at the list's top (`PIN_H`)
-    pinned: bool,
+    /// its Import is pinned at the list's top (`PIN_H`); it already was for the dialog this one replaced (no fade in then)
+    pinned: bool, pin_kept: bool,
 }
 
 pub struct Panel {
@@ -126,6 +127,8 @@ pub struct Panel {
     /// entries that just left the stack (on-screen y, since): the next dialog unfolds from there; the thumbnail (and its alpha, scale)
     /// each stacked set had as a dialog, given back when it unfolds
     left: HashMap<u64, (f32, f64)>, thumbs: HashMap<u64, (Arc<Image>, f32, f32)>,
+    /// the pinned Import's slide: from, to (0 in the dialog, 1 at the list's top), since
+    pin: (f32, f32, f64),
     /// the closed dialog fading out (since); `Some(id)`: an import dialog replaced by a newer tick, which collapses into the list's top
     /// entry instead (its text becomes that entry)
     caps: Option<(Sp, Sp, Sp)>, response: Option<Response>, gone_response: Option<(Response, f64, Option<u64>)>, flash_at: f64, events: Vec<Event>, sounds: Vec<&'static str>,
@@ -135,7 +138,7 @@ impl Panel {
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         Self { fonts: [font("Aller"), font("Aller_Bd"), font("Aller_Lt")], text: HashMap::new(), x: (2.0, 2.0, 0.0, 0.0), visible: false, last_show: f64::MIN, delay_close: false, blank: false,
-            must_hide: true, always: false, list_h: 250.0, rows: vec![], gone: vec![], stack: vec![], stack_y: HashMap::new(), left: HashMap::new(), thumbs: HashMap::new(),
+            must_hide: true, always: false, list_h: 250.0, rows: vec![], gone: vec![], stack: vec![], stack_y: HashMap::new(), left: HashMap::new(), thumbs: HashMap::new(), pin: (0.0, 0.0, 0.0),
             scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, drag: Drag::default(), held: false, thumb_a: (0.0, 0.0, f64::MIN), thumb_shown: false, last_t: f64::NAN,
             caps: button_caps(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: skin.builtin, hires: skin.hires }), response: None, gone_response: None, flash_at: f64::MIN, events: vec![], sounds: vec![] }
     }
@@ -174,6 +177,8 @@ impl Panel {
     /// A stacked set becoming the dialog again (its newer tick was unticked) unfolds out of its entry instead, with the thumbnail it had.
     pub fn respond_import(&mut self, now: f64, map: OnlineMap, exists: bool, pick: Option<u64>) {
         let old = self.response.as_ref().and_then(|r| r.pick).filter(|_| pick.is_some());
+        let pin_kept = self.response.as_ref().is_some_and(|r| r.pinned);
+        let sy = self.column_scroll(now);
         let expand = pick.and_then(|id| self.left.remove(&id)).map(|v| v.0);
         let saved = pick.and_then(|id| self.thumbs.remove(&id));
         self.hide_response(now, false);
@@ -194,10 +199,11 @@ impl Panel {
             // (already on screen: no fade in)
             if let Some(y) = expand { (r.expand, r.at) = (Some((y, now)), now - 100.0) }
             // replacing a dialog that collapses: its image and buttons unfold under its text meanwhile (fading in as usual)
-            else if old.is_some() { r.expand = Some((DIALOG_Y, now)) }
+            else if old.is_some() { r.expand = Some((DIALOG_Y - sy, now)) }
             if let Some((t, a, s)) = saved { (r.thumb, r.ta, r.ts) = (Some(t), (a, a, now, 0.0), (s, s, now, 0.0, false)) }
+            r.pin_kept = pin_kept;
         }
-        self.relayout();
+        self.sync_pin(now);
     }
 
     /// The Import tab's earlier ticked sets, listed under its dialog newest first (artist / title / "by" lines, the dialog's text
@@ -208,7 +214,7 @@ impl Panel {
         let showing = self.response.as_ref().and_then(|r| r.pick);
         let stack: Vec<_> = stack.into_iter().filter(|e| Some(e.0) != showing).collect();
         // (where the ones leaving are on screen, for a dialog unfolding out of one this frame)
-        let (top, sy) = (self.stack_top(), self.column_scroll());
+        let (top, sy) = (self.stack_top(), self.column_scroll(now));
         for (k, (id, _)) in self.stack.iter().enumerate().filter(|(_, e)| !stack.iter().any(|n| n.0 == e.0)) {
             let y = self.stack_y.get(id).filter(|v| !v.1.is_nan()).map_or(top.unwrap_or(DIALOG_Y) + STACK_STEP * k as f32, |&v| move_y(v, now));
             self.left.insert(*id, (y - sy, now));
@@ -217,7 +223,7 @@ impl Panel {
         self.thumbs.retain(|id, _| stack.iter().any(|e| e.0 == *id) || self.left.contains_key(id));
         if stack.is_empty() && !self.stack.is_empty() { self.scroll.pos = 0.0 }
         self.stack = stack;
-        self.relayout();
+        self.sync_pin(now);
         let Some(top) = self.stack_top() else { self.stack_y.retain(|_, v| v.1.is_nan()); return };
         for (k, &(id, _)) in self.stack.iter().enumerate() {
             let to = top + STACK_STEP * k as f32;
@@ -235,19 +241,26 @@ impl Panel {
     /// Where the stack starts (unscrolled y: 12 under the dialog's last button) and how far the column is scrolled (0 without a stack).
     fn stack_top(&self) -> Option<f32> {
         let r = self.response.as_ref().filter(|_| !self.stack.is_empty())?;
-        Some(r.buttons.last().map_or(212.0, |b| b.2 + b.3) + 12.0)
+        Some(r.buttons.last().map_or(212.0, |b| b.2 + b.3) + 12.0 - if r.pinned { PIN_H } else { 0.0 })
     }
-    fn column_scroll(&self) -> f32 { if self.stack_top().is_some() { self.scroll.pos - self.pin_h() } else { 0.0 } }
-    /// The dialog's Import is pinned (sets are stacked under it): how much lower the column starts.
-    fn pin_h(&self) -> f32 { if !self.stack.is_empty() && self.response.as_ref().is_some_and(|r| r.buttons.iter().any(|b| matches!(b.4, Do::Import))) { PIN_H } else { 0.0 } }
-    /// The dialog's buttons from `BUTTONS_Y`, 2 apart; a pinned Import out of the flow (its y is unused).
-    fn relayout(&mut self) {
-        let pin = self.pin_h() > 0.0;
-        let Some(r) = self.response.as_mut() else { return };
-        r.pinned = pin;
-        let mut y = BUTTONS_Y;
-        for b in &mut r.buttons { if pin && matches!(b.4, Do::Import) { continue } b.2 = y; y += b.3 + 2.0 }
+    fn column_scroll(&self, now: f64) -> f32 { (if self.stack_top().is_some() { self.scroll.pos } else { 0.0 }) - self.pin_h(now) }
+    /// How far the pinned Import has got to the list's top (0 .. 1).
+    fn pin_p(&self, now: f64) -> f32 { let (a, b, t0) = self.pin; a + (b - a) * ease_out(prog(now, t0, STACK_MOVE)) }
+    /// How much lower the column starts for the pinned Import now (the buttons under it are lifted as much).
+    fn pin_h(&self, now: f64) -> f32 { PIN_H * self.pin_p(now) }
+    /// The dialog's Import is pinned while sets are stacked under it ("Import all"); a change slides it.
+    fn sync_pin(&mut self, now: f64) {
+        let stacked = !self.stack.is_empty();
+        let to = self.response.as_mut().is_some_and(|r| {
+            r.pinned = stacked && r.buttons.iter().any(|b| matches!(b.4, Do::Import));
+            let label = if r.pinned { "Import all" } else { "Import" };
+            for b in r.buttons.iter_mut().filter(|b| matches!(b.4, Do::Import)) { b.0 = label.into() }
+            r.pinned
+        }) as u8 as f32;
+        if to != self.pin.1 { self.pin = (self.pin_p(now), to, now) }
     }
+    /// The Import's y on screen: from its place in the dialog (`sy` scrolled) up to the list's top as it pins.
+    fn import_y(&self, b: &(String, [u8; 3], f32, f32, Do), sy: f32, now: f64) -> f32 { let p = self.pin_p(now); (b.2 - sy) * (1.0 - p) + 70.0 * p }
 
     fn open_response(&mut self, now: f64, x: f32, map: OnlineMap, list: Vec<(String, [u8; 3], Do)>, h: f32) {
         let mut y = BUTTONS_Y;
@@ -255,7 +268,7 @@ impl Panel {
         let n = buttons.len();
         self.scroll.pos = 0.0;
         self.response = Some(Response { pick: None, map, x, at: now, buttons, hov: vec![(false, f64::MIN); n], flash: vec![f64::MIN; n], press: None,
-            thumb: None, ta: (0.0, 0.0, now, 0.0), ts: (0.7, 0.7, now, 0.0, false), expand: None, pinned: false });
+            thumb: None, ta: (0.0, 0.0, now, 0.0), ts: (0.7, 0.7, now, 0.0, false), expand: None, pinned: false, pin_kept: false });
     }
 
     /// The dialog's thumbnail arrived; `preview`: its preview is playing.
@@ -354,7 +367,7 @@ impl Panel {
         let area = [px, top, px + 120.0, top + self.list_h];
         // (with the Import tab's stack the dialog + stack column scrolls instead of the list)
         let column = self.stack_top();
-        let pin = self.pin_h();
+        let pin = self.pin_h(now);
         let in_pane = self.visible && (!i.responding || column.is_some()) && m.0 >= area[0] && m.0 < area[2] && m.1 >= area[1] + pin && m.1 < area[3];
         self.scroll.max = match column {
             Some(t) => (t + STACK_STEP * self.stack.len() as f32 + 10.0 - top - self.list_h + pin).max(0.0),
@@ -382,19 +395,22 @@ impl Panel {
         }
         // a press on a stacked set asks to untick it (as a press on a download row asks to cancel it)
         if let (Some(t), true) = (column, in_pane && i.pressed) {
-            let y = m.1 + self.column_scroll() - t;
+            let y = m.1 + self.column_scroll(now) - t;
             let k = (y / STACK_STEP).floor();
             if k >= 0.0 && y - k * STACK_STEP < 38.0 { if let Some(&(id, _)) = self.stack.get(k as usize) { self.events.push(Event::Abort(id)) } }
         }
         // the dialog's buttons (hover "click-short" is the host's; click on release over the pressed one: "click-short-confirm" + white flash)
-        let sy = self.column_scroll();
+        let (sy, pinning) = (self.column_scroll(now), self.pin_p(now) > 0.0);
+        let import_y = self.response.as_ref().and_then(|r| r.buttons.iter().find(|b| matches!(b.4, Do::Import))).map(|b| self.import_y(b, sy, now));
         if let Some(mut r) = self.response.take() {
             let left = vw - r.x;
             // (scrolled with its stack; the buttons only take the mouse inside the list area then)
             let inside = column.is_none() || in_pane;
-            // (the pinned Import: fixed at the list's top)
+            // (the pinned Import: at the list's top; the buttons under it lifted while it is out of the flow)
+            let out = r.pinned || pinning;
+            let lift = if out { sy + pin } else { sy };
             let over = r.buttons.iter().position(|b| {
-                let (y, inside) = if r.pinned && matches!(b.4, Do::Import) { (top, self.visible) } else { (b.2 - sy, inside) };
+                let (y, inside) = match (matches!(b.4, Do::Import), import_y) { (true, Some(y)) if out => (y, self.visible), _ => (b.2 - lift, inside) };
                 inside && m.0 >= left && m.0 < left + 120.0 && m.1 >= y && m.1 < y + b.3
             });
             for k in 0..r.buttons.len() { let on = over == Some(k); if on != r.hov[k].0 { r.hov[k] = (on, now); if on { self.sounds.push("click-short") } } }
@@ -527,9 +543,10 @@ impl Panel {
             self.text(cv, "panel", 12.0, true, (vw - (x - 40.0), 58.0), [255; 3], 1.0);
         }
         // with the Import tab's stack, dialog and stack scroll as one column clipped to the list area
-        let (column, sy) = (self.stack_top(), self.column_scroll());
+        let (column, sy) = (self.stack_top(), self.column_scroll(now));
         let px = (vw - x + 1.0).ceil();
-        let pin = self.pin_h();
+        let pin = self.pin_h(now);
+        let pinning = self.pin_p(now) > 0.0;
         let clip = column.map(|_| [px * r, (70.0 + pin) * r, (px + 120.0) * r, (70.0 + self.list_h) * r]);
         if clip.is_some() { cv.cmds.push(Cmd::Clip(clip)) }
         if let Some((g, t0, into)) = self.gone_response.take().filter(|_| !self.blank) {
@@ -539,7 +556,8 @@ impl Panel {
                 .map(|id| (ease_out(prog(now, t0, STACK_MOVE)), self.stack_y.get(&id).filter(|v| !v.1.is_nan()).map_or(0.0, |&v| move_y(v, now) - DIALOG_Y)));
             let a = match collapse { Some((k, _)) => 1.0 - k, None => 1.0 - prog(now, t0, 100.0) };
             let fold = collapse.map_or((1.0, 0.0, true), |(k, dy)| (1.0 - k, dy, false));
-            if a > 0.0 { self.draw_response(cv, &g, now, a, sy, clip, fold); self.gone_response = Some((g, t0, into)) }
+            let lift = if g.pinned { (pin, true) } else { (0.0, false) };
+            if a > 0.0 { self.draw_response(cv, &g, now, a, sy, clip, fold, lift); self.gone_response = Some((g, t0, into)) }
         }
         // (the list goes under the dialog: a replaced dialog's text moving down passes under the new one's buttons)
         if let (Some(t), Some(rsp)) = (column, self.response.as_ref()) {
@@ -559,18 +577,20 @@ impl Panel {
         if let Some(rsp) = self.response.take() {
             // unfolding out of its stack entry: the text from there up to its place, image and buttons opening under it
             let fold = rsp.expand.map_or((1.0, 0.0, true), |(y, t0)| { let k = ease_out(prog(now, t0, STACK_MOVE)); (k, (y + sy - DIALOG_Y) * (1.0 - k), true) });
-            self.draw_response(cv, &rsp, now, prog(now, rsp.at, 100.0), sy, clip, fold);
+            let lift = if rsp.pinned || pinning { (pin, true) } else { (0.0, false) };
+            self.draw_response(cv, &rsp, now, prog(now, rsp.at, 100.0), sy, clip, fold, lift);
             self.response = Some(rsp)
         }
         // the column's scrollbar thumb over all of it (the dialogs' images and buttons included)
         let ta = self.thumb_alpha(now);
         if let (Some(_), Some((tx, ty, th)), true) = (column, list_thumb(&self.scroll, [px, 70.0 + pin, px + 120.0, 70.0 + self.list_h]), ta > 0.0) { cv.rect(tx * r, ty * r, (tx + 6.0) * r, (ty + th) * r, [255.0; 3], ta, false) }
         if column.is_some() { cv.cmds.push(Cmd::Clip(None)) }
-        // the pinned Import, over the column's top
+        // the pinned Import, over the column's top (sliding there / back); no fade in when the replaced dialog's already was
         if let Some(rsp) = self.response.take() {
-            if let (Some(k), Some(caps), true) = (rsp.buttons.iter().position(|b| matches!(b.4, Do::Import)), self.caps.clone(), rsp.pinned) {
-                let h = rsp.buttons[k].3;
-                self.draw_button(cv, &caps, &rsp, k, (vw - rsp.x, 70.0, h), prog(now, rsp.at, 100.0), now);
+            if let (Some(k), Some(caps), true) = (rsp.buttons.iter().position(|b| matches!(b.4, Do::Import)), self.caps.clone(), rsp.pinned || pinning) {
+                let (y, h) = (self.import_y(&rsp.buttons[k], sy, now), rsp.buttons[k].3);
+                let a = if rsp.pin_kept { 1.0 } else { prog(now, rsp.at, 100.0) };
+                self.draw_button(cv, &caps, &rsp, k, (vw - rsp.x, y, h), a, now);
             }
             self.response = Some(rsp)
         }
@@ -610,7 +630,9 @@ impl Panel {
     /// buttons opened by `fold` (0..1) under the bottom of its text block, which is `dy` below the dialog's; the text only with `text` (a
     /// collapsing dialog's is a list entry by then, moving down to its slot: they go with it).
     #[allow(clippy::too_many_arguments)]
-    fn draw_response(&mut self, cv: &mut Canvas, rsp: &Response, now: f64, a: f32, sy: f32, clip: Option<[f32; 4]>, (fold, dy, text): (f32, f32, bool)) {
+    /// `(lift, pinned)`: the Import is out of the flow (drawn on its own, or gone with a replaced dialog) and the buttons under it are
+    /// lifted that much.
+    fn draw_response(&mut self, cv: &mut Canvas, rsp: &Response, now: f64, a: f32, sy: f32, clip: Option<[f32; 4]>, (fold, dy, text): (f32, f32, bool), (lift, pinned): (f32, bool)) {
         let r = cv.h as f32 / 480.0;
         let left = cv.w as f32 / r - rsp.x;
         let (m, tw) = (rsp.map.clone(), text_w(rsp.x));
@@ -627,9 +649,9 @@ impl Panel {
         }
         let Some(caps) = self.caps.clone() else { return };
         for k in 0..rsp.buttons.len() {
-            // (a pinned Import is drawn on its own, fixed (`draw`); a replaced dialog's goes, the new one's takes its place)
-            if rsp.pinned && matches!(rsp.buttons[k].4, Do::Import) { continue }
-            let (y, h) = (fy(rsp.buttons[k].2) - sy, rsp.buttons[k].3 * fold);
+            // (a pinned Import is drawn on its own (`draw`); a replaced dialog's goes, the new one's takes its place)
+            if pinned && matches!(rsp.buttons[k].4, Do::Import) { continue }
+            let (y, h) = (fy(rsp.buttons[k].2 - lift) - sy, rsp.buttons[k].3 * fold);
             if h < 1.0 { continue }
             self.draw_button(cv, &caps, rsp, k, (left, y, h), a, now);
         }
@@ -806,7 +828,9 @@ mod tests {
         p.set_stack(t, (2..=12).map(|k| (100 + k as u64, map(k))).collect());
         // Import is pinned at the list's top (70), the column 22 lower; the stack starts 12 under the dialog's last button (Cancel / View
         // Listing, 20 + 2 each from 212): 212 + 44 − 2 + 12, on screen 22 lower
-        assert_eq!((p.stack_top(), p.pin_h()), (Some(266.0), PIN_H));
+        assert_eq!((p.stack_top(), p.pin_h(t + 300.0)), (Some(266.0), PIN_H));
+        // (once it has slid there)
+        t += 300.0;
         p.update(t + 16.0, &at((600.0, 200.0), 0.0, false, false));
         // 11 entries 40 apart: the column is 288 + 440 + 10 − 70 high in a 410 list: 258 to scroll
         assert_eq!(p.scroll.max, 258.0);
