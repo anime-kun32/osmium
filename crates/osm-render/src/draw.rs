@@ -21,8 +21,8 @@ pub enum Cmd {
     Bloom { mag: f32, alpha: f32, redtint: f32, additive: bool },
     /// Scissor the commands that follow to [x0, y0, x1, y1] screen px (`None`: no clip), like stable's 4:3 storyboard managers.
     Clip(Option<[f32; 4]>),
-    /// osmium's hit object brightness past SDR white (HDR output): sprites from here on give out up to `k` times their light, the more
-    /// the brighter their texture is there (`gpu`'s boost shader); `Boost(1.0)` ends it. The CPU raster ignores it.
+    /// osmium's hit object brightness past 100 %: sprites from here on give out `k` times their light (`gpu`'s boost shader, into its
+    /// half-float target); `Boost(1.0)` ends it. The CPU raster ignores it.
     Boost(f32),
 }
 

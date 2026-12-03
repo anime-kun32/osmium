@@ -1,6 +1,6 @@
 //! The screen's own brightness, for osmium's hit object brightness past 100 % (an osmium extra): during gameplay the game raises the
-//! screen's brightness k times and draws everything 1/k as bright, so it looks the same, except the hit objects' solid white parts,
-//! which keep the full light and so shine k times brighter than the rest.
+//! screen's brightness k times and draws everything else 1/k as bright, so it looks the same, while the hit objects and the cursor keep
+//! the full light and so shine k times brighter than the rest.
 //!
 //! KDE Plasma's `org.kde.ScreenBrightness` (session bus, through `busctl`): the built-in display (else the first one). With HDR on that is
 //! KWin's SDR white level, without it the backlight; both close to linear in the value (measured on the user's laptop with HDR: 10 % → 60
@@ -8,15 +8,24 @@
 //! backlight that isn't at its maximum already.
 //! shortcut: one display (not necessarily the window's).
 //!
-//! The value it replaced goes into a file first (`init`), so a game that is killed while the screen is raised gets it back at the next start.
-use std::{path::PathBuf, process::Command, sync::Mutex};
+//! The game asks for a factor (`set_lift`); a thread of its own eases the screen there (`PER_SECOND`) in small steps, and `lift` is the
+//! factor reached so far (what the frame is dimmed by, so the screen and the picture move together). The value the raise replaced goes into
+//! a file first (`init`), so a game that is killed while the screen is raised gets it back at the next start.
+use std::{path::PathBuf, process::Command, sync::{atomic::{AtomicU32, Ordering::Relaxed}, Mutex}};
 
 const SERVICE: &str = "org.kde.ScreenBrightness";
+/// how fast the brightness eases (×10 per second either way, even to the eye: 4× in 0.6 s), and the worker's step
+const PER_SECOND: f32 = 10.0;
+const TICK_MS: u64 = 33;
 
-/// The raised display (its D-Bus path, or `brightnessctl:<device>`), the brightness it had before and the factor reached.
-static RAISED: Mutex<Option<(String, i32, f32)>> = Mutex::new(None);
+/// the factor asked for and the one reached (f32 bits)
+static WANT: AtomicU32 = AtomicU32::new(0x3f80_0000);
+static LIFT: AtomicU32 = AtomicU32::new(0x3f80_0000);
+/// The display being raised (its D-Bus path, or `brightnessctl:<device>`), the brightness it had before and its maximum.
+static RAISED: Mutex<Option<(String, i32, i32)>> = Mutex::new(None);
 /// Where the replaced brightness is kept while raised.
 static SAVE: Mutex<Option<PathBuf>> = Mutex::new(None);
+static WORKER: std::sync::Once = std::sync::Once::new();
 
 fn busctl(args: &[&str]) -> Option<String> {
     let out = Command::new("busctl").arg("--user").args(args).output().ok().filter(|o| o.status.success())?;
@@ -52,6 +61,12 @@ fn display() -> Option<String> {
     paths.iter().find(|p| busctl(&["get-property", SERVICE, p, "org.kde.ScreenBrightness.Display", "IsInternal"]).as_deref() == Some("b true")).or(paths.first()).cloned()
 }
 
+/// The display, its brightness now and its maximum (KDE first, else brightnessctl).
+fn find() -> Option<(String, i32, i32)> {
+    display().and_then(|p| Some((get_int(&p, "Brightness")?, get_int(&p, "MaxBrightness")?, p))).map(|(c, m, p)| (p, c, m))
+        .or_else(|| brightnessctl().map(|(d, c, m)| (format!("brightnessctl:{d}"), c, m)))
+}
+
 /// Start: where to keep the replaced brightness (the data folder), and a brightness left raised by a killed game put back.
 pub fn init(save: PathBuf) {
     if let Some((path, v)) = std::fs::read_to_string(&save).ok().and_then(|s| { let (p, v) = s.trim().split_once(' ')?; Some((p.to_string(), v.parse().ok()?)) }) {
@@ -61,40 +76,74 @@ pub fn init(save: PathBuf) {
     *SAVE.lock().unwrap() = Some(save);
 }
 
-/// Raise the screen's brightness about `k` times (as far as its maximum allows); the factor reached (1: nothing raised). Blocks for a
-/// few `busctl` calls (~10 ms each).
-pub fn raise(k: f32) -> f32 {
-    if k <= 1.0 { return 1.0 }
-    // (already raised, e.g. a replay watched straight from the play's ranking: the same factor)
-    if let Some((.., f)) = RAISED.lock().unwrap().as_ref() { return *f }
-    let found = display().and_then(|p| Some((get_int(&p, "Brightness")?, get_int(&p, "MaxBrightness")?, p)))
-        .or_else(|| brightnessctl().map(|(d, c, m)| (c, m, format!("brightnessctl:{d}"))));
-    let Some((cur, max, path)) = found else { return 1.0 };
-    if cur <= 0 { return 1.0 }
-    let new = ((cur as f32 * k).round() as i32).min(max);
-    if new <= cur { return 1.0 }
-    if let Some(f) = SAVE.lock().unwrap().as_ref() { let _ = std::fs::write(f, format!("{path} {cur}")); }
-    if !set(&path, new) { return 1.0 }
-    let f = new as f32 / cur as f32;
-    *RAISED.lock().unwrap() = Some((path, cur, f));
-    f
+/// Ask for the screen `k` times brighter than before (1: as it was); reached gradually, see `lift`.
+pub fn set_lift(k: f32) {
+    WANT.store(k.max(1.0).to_bits(), Relaxed);
+    if k > 1.0 { WORKER.call_once(|| { std::thread::Builder::new().name("brightness".into()).spawn(worker).ok(); }) }
 }
 
-/// Put the brightness back (no-op when nothing is raised). Safe from a panic hook.
+/// The factor the screen is raised by now (1: not raised).
+pub fn lift() -> f32 { f32::from_bits(LIFT.load(Relaxed)) }
+
+/// The next factor on the way from `cur` to `want`: at most `PER_SECOND`^(tick / 1 s) times per step.
+fn step(cur: f32, want: f32) -> f32 {
+    let s = PER_SECOND.powf(TICK_MS as f32 / 1000.0);
+    if want > cur { (cur * s).min(want) } else { (cur / s).max(want) }
+}
+
+fn worker() {
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(TICK_MS));
+        let (want, cur) = (f32::from_bits(WANT.load(Relaxed)), lift());
+        if (want - cur).abs() < 1e-3 { continue }
+        let mut raised = RAISED.lock().unwrap();
+        if raised.is_none() {
+            if want <= 1.0 { LIFT.store(1f32.to_bits(), Relaxed); continue }
+            let Some((path, now, max)) = find().filter(|f| f.1 > 0 && f.2 > f.1) else { WANT.store(1f32.to_bits(), Relaxed); continue };
+            if let Some(f) = SAVE.lock().unwrap().as_ref() { let _ = std::fs::write(f, format!("{path} {now}")); }
+            *raised = Some((path, now, max));
+        }
+        let (path, orig, max) = raised.clone().unwrap();
+        let next = step(cur, want.min(max as f32 / orig as f32));
+        let v = ((orig as f32 * next).round() as i32).clamp(1, max);
+        if !set(&path, v) { continue }
+        LIFT.store((v as f32 / orig as f32).to_bits(), Relaxed);
+        // back where it started: nothing to restore any more
+        if v == orig && want <= 1.0 {
+            *raised = None;
+            LIFT.store(1f32.to_bits(), Relaxed);
+            if let Some(f) = SAVE.lock().unwrap().as_ref() { let _ = std::fs::remove_file(f); }
+        }
+    }
+}
+
+/// Put the brightness back at once (quitting, a crash). Safe from a panic hook.
 pub fn restore() {
+    WANT.store(1f32.to_bits(), Relaxed);
     let Some((path, v, _)) = RAISED.lock().map(|mut r| r.take()).unwrap_or(None) else { return };
     set(&path, v);
+    LIFT.store(1f32.to_bits(), Relaxed);
     if let Some(f) = SAVE.lock().ok().and_then(|s| s.clone()) { let _ = std::fs::remove_file(f); }
 }
 
 #[cfg(test)]
 mod tests {
-    /// `display` reads `busctl`'s array output: names between quotes.
     #[test]
     fn parses_the_display_list() {
         let names = r#"as 2 "display0" "display1""#;
         let paths: Vec<String> = names.split('"').skip(1).step_by(2).map(|n| format!("/org/kde/ScreenBrightness/{n}")).collect();
         assert_eq!(paths, ["/org/kde/ScreenBrightness/display0", "/org/kde/ScreenBrightness/display1"]);
         assert_eq!(super::parse_brightnessctl("intel_backlight,backlight,248,50%,496\n"), Some(("intel_backlight".into(), 248, 496)));
+    }
+
+    /// A 4× change takes about 0.6 s either way, never overshooting.
+    #[test]
+    fn ramps_up_and_down_in_time() {
+        let n = (4f32.ln() / super::PER_SECOND.ln() * 1000.0 / super::TICK_MS as f32).ceil() as usize;
+        assert!((17..=20).contains(&n), "{n} steps");
+        let (mut up, mut down) = (1.0f32, 4.0f32);
+        for _ in 0..n { up = super::step(up, 4.0); down = super::step(down, 1.0) }
+        assert!((up - 4.0).abs() < 1e-3 && (down - 1.0).abs() < 1e-3, "{up} {down}");
+        assert!(super::step(1.0, 4.0) < 1.3, "a small first step");
     }
 }

@@ -73,9 +73,9 @@ void main(void) {
 }
 ";
 
-/// osmium's hit object brightness past SDR white (`Cmd::Boost`): only the plain white parts of the sprites (solid, all three channels
-/// near full, e.g. a hit circle's white rim and numbers) give out more light, up to k times in linear light; anything coloured
-/// (the combo-coloured fill, tinted approach circles) or darker stays exactly as at 100 %.
+/// osmium's hit object brightness (`Cmd::Boost`): hit objects and the cursor drawn with k times their light (the colour × k^(1/2.2), the
+/// colours being gamma 2.2), into the half-float target where it isn't clipped; the frame is then dimmed by 1/k with the screen raised k
+/// times (`brightness`), so they end at the screen's full light and everything else as it was.
 const BOOST_FS: &str = "#ifdef GL_ES\nprecision highp float;\n#endif
 varying vec4 v_Colour;
 varying vec2 v_TexCoord;
@@ -83,14 +83,10 @@ uniform sampler2D m_Sampler;
 uniform float u_Boost;
 void main(void) {
     vec4 c = v_Colour * texture2D(m_Sampler, v_TexCoord);
-    vec3 g = clamp(c.rgb, 0.0, 1.0);
-    // (solid white only: a translucent white layer, like an overlay's gloss, would wash the colour under it out)
-    float white = smoothstep(0.75, 0.95, min(min(g.r, g.g), g.b)) * smoothstep(0.85, 1.0, c.a);
-    gl_FragColor = vec4(c.rgb * pow(1.0 + (u_Boost - 1.0) * white, 1.0 / 2.2), c.a);
+    gl_FragColor = vec4(c.rgb * pow(u_Boost, 1.0 / 2.2), c.a);
 }
-";
-/// The finished frame to an SDR window dimmed (`set_frame_dim`; colours are gamma 2.2, so the light factor d is d^(1/2.2) on them) and
-/// clamped; values past 1.0 (hit objects' white parts, boosted) come out up to full.
+";/// The finished frame to an SDR window dimmed (`set_frame_dim`; colours are gamma 2.2, so the light factor d is d^(1/2.2) on them) and
+/// clamped; values past 1.0 (boosted hit objects) come out up to full.
 const DIM_FS: &str = "#ifdef GL_ES\nprecision highp float;\n#endif
 varying vec4 v_Colour;
 varying vec2 v_TexCoord;
