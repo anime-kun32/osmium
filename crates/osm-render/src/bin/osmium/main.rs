@@ -3160,10 +3160,17 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
                     let id = set.map.set_id;
                     ctx.stop_preview();
                     ctx.dl_panel.borrow_mut().respond_import(cnow, set.map.clone(), set.exists, Some(osm_render::direct::Direct::import_row_id(src, &set.folder)));
+                    // the row's small thumbnail stands in until the large one is read (osmium's Data/bt cache, stable's, else the web: then cached)
+                    if let Some(t) = d.import_row_thumb(id) { ctx.dl_panel.borrow_mut().response_placeholder(cnow, id, t) }
+                    let own = ctx.inst.join("Data").join("bt").join(format!("{id}l.jpg"));
                     let bt = stable.as_ref().filter(|_| src == Source::Stable).map(|s| s.join("Data").join("bt").join(format!("{id}l.jpg")));
                     let tx2 = tx.clone();
                     std::thread::spawn(move || {
-                        let b = bt.and_then(|bt| std::fs::read(bt).ok()).or_else(|| (id > 0).then(|| http_get(&format!("{}/thumb/{id}l.jpg", osm_render::bancho::web("b")))).flatten());
+                        let b = std::fs::read(&own).ok().or_else(|| std::fs::read(bt?).ok()).or_else(|| {
+                            let b = (id > 0).then(|| http_get(&format!("{}/thumb/{id}l.jpg", osm_render::bancho::web("b")))).flatten()?;
+                            let _ = std::fs::create_dir_all(own.parent()?).and_then(|_| std::fs::write(&own, &b));
+                            Some(b)
+                        });
                         let _ = tx2.send(Got::BigThumb(id, b.and_then(|b| osm_assets::decode_jpeg(&b))));
                     });
                     let audio = match src {

@@ -274,8 +274,17 @@ impl Panel {
     /// The dialog's thumbnail arrived; `preview`: its preview is playing.
     pub fn response_thumb(&mut self, now: f64, set: u32, img: Option<Image>, preview: bool) {
         let Some(r) = self.response.as_mut().filter(|r| r.map.set_id == set) else { return };
+        // (one already showing, a stand-in or the one it had: swapped in place, its fades going on)
+        let had = r.thumb.is_some();
         if let Some(i) = img { r.thumb = Some(Arc::new(i)) }
-        r.fade_thumb(now, preview);
+        if !had { r.fade_thumb(now, preview) }
+    }
+    /// An Import tab dialog's stand-in thumbnail (its row's, 80 × 60, drawn twice as large) until the large one arrives (osmium's: the
+    /// large one is often read from the web).
+    pub fn response_placeholder(&mut self, now: f64, set: u32, img: Arc<Image>) {
+        let Some(r) = self.response.as_mut().filter(|r| r.map.set_id == set && r.thumb.is_none()) else { return };
+        r.thumb = Some(img);
+        r.fade_thumb(now, false);
     }
     /// The dialog's preview started playing.
     pub fn preview_started(&mut self, now: f64, set: u32) { if let Some(r) = self.response.as_mut().filter(|r| r.map.set_id == set) { r.fade_thumb(now, true) } }
@@ -643,7 +652,8 @@ impl Panel {
             self.marquee(cv, &format!("by {}", m.creator), 12.0, false, (left, 98.0 + dy - sy), tw, [255; 3], a, (now, rsp.at), clip);
         }
         if let Some(img) = &rsp.thumb {
-            let s = rsp.scale(now) * 0.625;
+            // (a row thumbnail standing in for the large one: drawn at its size)
+            let s = rsp.scale(now) * 0.625 * if img.w <= 80 { 2.0 } else { 1.0 };
             let (tw, th) = (img.w as f32 * s, img.h as f32 * s * fold);
             cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (left + 60.0) * r, cy: (fy(160.0) - sy) * r, w: tw * r, h: th * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: rsp.alpha(now) * a, additive: false });
         }
@@ -874,6 +884,22 @@ mod tests {
         let mid = move_y(p.stack_y[&1], 1150.0);
         assert!(mid > DIALOG_Y && mid < top);
         assert_eq!((move_y(p.stack_y[&1], 1300.0), move_y(p.stack_y[&9], 1316.0)), (top, top + STACK_STEP));
+    }
+
+    #[test]
+    fn a_row_thumbnail_stands_in_until_the_large_one_arrives() {
+        let mut p = Panel::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[]);
+        let map = OnlineMap::parse("x|A|T|mapper|1|0|d|7|1|0|0|0").unwrap();
+        p.respond_import(0.0, map, false, Some(7));
+        p.response_placeholder(0.0, 7, Arc::new(Image { w: 80, h: 60, rgba: vec![255; 80 * 60 * 4] }));
+        p.preview_started(10.0, 7);
+        let r = p.response.as_ref().unwrap();
+        let (ta, ts) = (r.ta, r.ts);
+        assert_eq!(r.thumb.as_ref().unwrap().w, 80);
+        // the large one swaps in without restarting the fades
+        p.response_thumb(300.0, 7, Some(Image { w: 160, h: 120, rgba: vec![255; 160 * 120 * 4] }), true);
+        let r = p.response.as_ref().unwrap();
+        assert_eq!((r.thumb.as_ref().unwrap().w, r.ta, r.ts), (160, ta, ts));
     }
 
     #[test]

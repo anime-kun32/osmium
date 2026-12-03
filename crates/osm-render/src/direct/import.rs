@@ -325,6 +325,11 @@ impl ImportTab {
         }
     }
 
+    /// A set's loaded row thumbnail.
+    pub(super) fn row_thumb(&self, set: u32) -> Option<Arc<Image>> {
+        std::iter::once(&self.items).chain(self.stash.iter()).flatten().flatten().find(|i| set > 0 && i.set.map.set_id == set).and_then(|i| i.thumb.as_ref().map(|t| t.0.clone()))
+    }
+
     pub(super) fn thumb(&mut self, now: f64, set: u32, img: Arc<Image>) {
         for i in std::iter::once(&mut self.items).chain(self.stash.iter_mut()).flatten().flatten().filter(|i| i.set.map.set_id == set) { i.thumb = Some((img.clone(), now)) }
     }

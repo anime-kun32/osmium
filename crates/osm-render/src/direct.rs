@@ -280,6 +280,8 @@ impl Direct {
     }
     /// The ticked sets listed under the panel's dialog (newest first; the newest tick is the dialog itself).
     pub fn import_panel_stack(&self) -> Vec<(u64, OnlineMap)> { self.import.as_ref().filter(|_| self.on_import).map_or(vec![], |o| o.panel_stack()) }
+    /// The Import tab's loaded row thumbnail of a set (the beatmap dialog's stand-in until its large one is read).
+    pub fn import_row_thumb(&self, set: u32) -> Option<Arc<Image>> { self.import.as_ref().and_then(|o| o.row_thumb(set)) }
     /// The panel id of a listed set (`IMPORT_ROW` | its hash).
     pub fn import_row_id(source: Source, folder: &str) -> u64 { import::row_id(source, folder) }
 
