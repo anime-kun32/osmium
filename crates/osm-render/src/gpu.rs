@@ -47,21 +47,31 @@ pub struct Gpu {
     /// letterboxing: the game renders into this target (framebuffer, texture, size), which is then put on the window at an offset;
     /// `out` is the framebuffer the frame goes to (the target, or None = the window)
     game: Option<(glow::Framebuffer, glow::Texture, usize, usize)>, out: Option<glow::Framebuffer>,
-    /// HDR output: the program writing the frame to the window as scRGB
-    hdr: Option<Prog>,
+    /// HDR output: the program writing the frame to the window as scRGB, and its peak uniform
+    hdr: Option<Prog>, hdr_cap: Option<glow::UniformLocation>,
 }
 
 /// The finished frame to the window as scRGB (linear, 1.0 = 80 nits) for a compositor whose reference white is 203 nits: a value `v`
 /// is shown as the compositor shows `v` from an 8-bit sRGB window (gamma 2.2, 1.0 = SDR white), and past 1.0 brighter than SDR white.
+/// A pixel brighter than the screen can show (`u_Cap`: its peak in scRGB) is scaled down as a whole, keeping its colour, instead of
+/// each channel clipping on its own (which turns bright colours white).
 const HDR_FS: &str = "#ifdef GL_ES\nprecision highp float;\n#endif
 varying vec4 v_Colour;
 varying vec2 v_TexCoord;
 uniform sampler2D m_Sampler;
+uniform float u_Cap;
 void main(void) {
-    vec3 c = max(texture2D(m_Sampler, v_TexCoord).rgb, 0.0);
-    gl_FragColor = vec4(pow(c, vec3(2.2)) * (203.0 / 80.0), 1.0);
+    vec3 c = pow(max(texture2D(m_Sampler, v_TexCoord).rgb, 0.0), vec3(2.2)) * (203.0 / 80.0);
+    float m = max(max(c.r, c.g), c.b);
+    if (m > u_Cap) c *= u_Cap / m;
+    gl_FragColor = vec4(c, 1.0);
 }
 ";
+
+/// HDR output: the screen's peak over its SDR white (from the compositor), f32 bits; infinite (no limit) until known.
+static HDR_HEADROOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x7f80_0000);
+pub fn set_hdr_headroom(h: f32) { HDR_HEADROOM.store(h.max(1.0).to_bits(), std::sync::atomic::Ordering::Relaxed) }
+pub fn hdr_headroom() -> f32 { f32::from_bits(HDR_HEADROOM.load(std::sync::atomic::Ordering::Relaxed)) }
 
 /// The frame's target: half-float (values past 1.0 kept) when HDR is on and the driver can render to it, else 8-bit.
 unsafe fn target_texture(gl: &glow::Context, w: u32, h: u32, float: bool) -> (glow::Framebuffer, glow::Texture) {
@@ -161,6 +171,7 @@ impl Gpu {
             let bu = ["mag", "alpha", "redtint", "hirange"].map(|n| gl.get_uniform_location(bp.id, n));
             // (no program: the window would show linear light as gamma-encoded, so that is an error)
             let hdr = if hdr { Some(program(&gl, &src("Texture2D_vs")?, HDR_FS)?) } else { None };
+            let hdr_cap = hdr.as_ref().and_then(|p| gl.get_uniform_location(p.id, "u_Cap"));
             let white = texture(&gl, 1, 1, Some(&[255; 4]));
             let grad = texture(&gl, TEX_W as u32, 1, None);
             let vbo = gl.create_buffer()?;
@@ -171,7 +182,7 @@ impl Gpu {
                 for (i, n) in ["u_Y", "u_U", "u_V"].iter().enumerate() { gl.uniform_1_i32(gl.get_uniform_location(p, n).as_ref(), i as i32) }
                 (p, gl.get_uniform_location(p, "u_Size"))
             });
-            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), tex: HashMap::new(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr })
+            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), tex: HashMap::new(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap })
         }
     }
 
@@ -207,6 +218,8 @@ impl Gpu {
             let p = self.hdr.as_ref().unwrap_or(&self.p2);
             gl.use_program(Some(p.id));
             gl.uniform_matrix_4_f32_slice(Some(&p.proj), false, &ortho(window.0, window.1));
+            // (scRGB units: SDR white is 203 / 80)
+            if self.hdr.is_some() { gl.uniform_1_f32(self.hdr_cap.as_ref(), (hdr_headroom() * 203.0 / 80.0).min(1e30)) }
             self.proj_size = None;
             // the target's row 0 is the frame's bottom: flip v
             let (x0, y0, x1, y1) = (at.0 as f32, at.1 as f32, (at.0 + size.0 as i32) as f32, (at.1 + size.1 as i32) as f32);

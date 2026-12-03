@@ -210,11 +210,11 @@ pub fn step_layer(a: f32, target: f32, dt_ms: f64) -> f32 {
 /// Player's playfield-layer target (`num2`): hidden while song time < −1000 and the first object is past 6000 ms, and once the play
 /// is passed (the objects and the mania stage fade out at the end).
 /// osmium's hit object brightness (Options > Gameplay, for OLED / HDR screens): circles, sliders, approach circles and the gameplay cursor (with
-/// its trail) are drawn with their
-/// colours times this (1 = stable; past 1 they go brighter, past SDR white with HDR output). Set by the game.
+/// its trail) give out this much light (1 = stable; past 1 brighter, which needs HDR output: the game caps it at 1 without). Set by the game.
 static OBJECT_BRIGHTNESS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000); // 1.0
 pub fn set_object_brightness(k: f32) { OBJECT_BRIGHTNESS.store(k.to_bits(), std::sync::atomic::Ordering::Relaxed) }
-fn object_brightness() -> f32 { f32::from_bits(OBJECT_BRIGHTNESS.load(std::sync::atomic::Ordering::Relaxed)) }
+/// The colour factor for that light: colours are gamma-encoded (2.2), so k times the light is k^(1/2.2) on the colour.
+fn object_brightness() -> f32 { f32::from_bits(OBJECT_BRIGHTNESS.load(std::sync::atomic::Ordering::Relaxed)).powf(1.0 / 2.2) }
 
 /// Multiply the colour of the commands in `range` by `k` (sprites and slider bodies: tint; flat shapes: their colour).
 fn brighten(cv: &mut Canvas, range: std::ops::Range<usize>, k: f32) {

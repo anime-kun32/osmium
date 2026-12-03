@@ -7,7 +7,8 @@ use wayland_protocols::wp::{cursor_shape::v1::client::{wp_cursor_shape_device_v1
     alpha_modifier::v1::client::{wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1},
     pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1,
     color_management::v1::client::{wp_color_manager_v1::{self, WpColorManagerV1}, wp_color_management_surface_v1::WpColorManagementSurfaceV1,
-        wp_image_description_v1::{self, WpImageDescriptionV1}},
+        wp_color_management_surface_feedback_v1::{self, WpColorManagementSurfaceFeedbackV1},
+        wp_image_description_info_v1::{self, WpImageDescriptionInfoV1}, wp_image_description_v1::{self, WpImageDescriptionV1}},
     presentation_time::client::{wp_presentation::{self, WpPresentation}, wp_presentation_feedback::{self, Kind, WpPresentationFeedback}},
     tearing_control::v1::client::{wp_tearing_control_manager_v1::WpTearingControlManagerV1, wp_tearing_control_v1::{PresentationHint, WpTearingControlV1}},
     tablet::zv2::client::{zwp_tablet_manager_v2::ZwpTabletManagerV2, zwp_tablet_pad_group_v2::{self, ZwpTabletPadGroupV2}, zwp_tablet_pad_ring_v2::ZwpTabletPadRingV2,
@@ -34,7 +35,9 @@ struct Data { surface: WlSurface, warp: Option<WpPointerWarpV1>, pointer: Option
     /// the drag over our surface (an offer with a file list), the clipboard's offer (replaced as it changes), files dropped since `drops`
     drag: Option<WlDataOffer>, selection: Option<WlDataOffer>, drops: Vec<std::path::PathBuf>,
     /// the colour manager's supported features and rendering intents, and whether the last image description asked for is ready
-    color_features: Vec<u32>, color_intents: Vec<u32>, desc_ready: Option<bool> }
+    color_features: Vec<u32>, color_intents: Vec<u32>, desc_ready: Option<bool>,
+    /// the output's preferred description changed (ask again); its reference and peak luminance (cd/m²) as they arrive
+    pref_dirty: bool, pref_lum: (u32, u32) }
 
 /// What became of the frames tracked with `Wl::track_frame`: how many reached the screen and their swap → screen delay (ms, summed and
 /// worst), how many of those were shown at a vblank / scanned out without a compositor copy, and how many were replaced before being shown.
@@ -53,7 +56,10 @@ pub struct Wl { conn: Connection, queue: EventQueue<Data>, data: Data, alpha: Op
     /// the opacity last sent (the exit fade asks every frame)
     sent: std::cell::Cell<f64>,
     /// the colour manager, and the surface's colour-management object once it has a description (dropping it would reset it)
-    color: Option<WpColorManagerV1>, color_surface: Option<WpColorManagementSurfaceV1> }
+    color: Option<WpColorManagerV1>, color_surface: Option<WpColorManagementSurfaceV1>,
+    /// the surface's preferred-description feedback (HDR output: the screen's headroom, `gpu::set_hdr_headroom`)
+    feedback: Option<WpColorManagementSurfaceFeedbackV1> }
+
 
 impl Wl {
     /// None when the window is not a Wayland one. `egl_tears`: the GL library has its own way to ask for tearing, so the surface's
@@ -65,7 +71,7 @@ impl Wl {
         let surface = WlSurface::from_id(&conn, unsafe { ObjectId::from_ptr(WlSurface::interface(), s.surface.as_ptr().cast()) }.ok()?).ok()?;
         let (globals, mut queue) = registry_queue_init::<Data>(&conn).ok()?;
         let qh = queue.handle();
-        let mut data = Data { surface, warp: globals.bind(&qh, 1..=1, ()).ok(), pointer: None, enter: None, shapes: globals.bind(&qh, 1..=1, ()).ok(), pen: None, hide: true, out: Vec::new(), mono: false, shown: Shown::default(), drag: None, selection: None, drops: Vec::new(), color_features: vec![], color_intents: vec![], desc_ready: None };
+        let mut data = Data { surface, warp: globals.bind(&qh, 1..=1, ()).ok(), pointer: None, enter: None, shapes: globals.bind(&qh, 1..=1, ()).ok(), pen: None, hide: true, out: Vec::new(), mono: false, shown: Shown::default(), drag: None, selection: None, drops: Vec::new(), color_features: vec![], color_intents: vec![], desc_ready: None, pref_dirty: false, pref_lum: (0, 0) };
         let alpha = globals.bind::<WpAlphaModifierV1, _, _>(&qh, 1..=1, ()).ok().map(|m| m.get_surface(&data.surface, &qh, ()));
         // shortcut: one seat, bound once: a seat or tablet manager that appears later is not picked up; upgrade if hotplugged seats matter
         if let Ok(seat) = globals.bind::<WlSeat, _, _>(&qh, 1..=1, ()) {
@@ -78,7 +84,7 @@ impl Wl {
         let presentation = globals.bind(&qh, 1..=1, ()).ok();
         let color = globals.bind::<WpColorManagerV1, _, _>(&qh, 1..=1, ()).ok();
         queue.roundtrip(&mut data).ok()?;
-        Some(Self { conn, queue, data, alpha, compositor, tearing, tears: std::cell::Cell::new(false), presentation, sent: std::cell::Cell::new(1.0), color, color_surface: None })
+        Some(Self { conn, queue, data, alpha, compositor, tearing, tears: std::cell::Cell::new(false), presentation, sent: std::cell::Cell::new(1.0), color, color_surface: None, feedback: None })
     }
 
     /// The compositor takes scRGB surfaces (linear, sRGB primaries, 1.0 = 80 nits, reference white 203 nits) with the perceptual intent.
@@ -91,7 +97,7 @@ impl Wl {
     pub fn set_scrgb(&mut self) -> bool {
         let Some(m) = self.color.as_ref().filter(|_| self.scrgb_supported() && self.color_surface.is_none()) else { return false };
         let qh = self.queue.handle();
-        let desc = m.create_windows_scrgb(&qh, ());
+        let desc = m.create_windows_scrgb(&qh, 0u8);
         self.data.desc_ready = None;
         // (KWin answers at once; the description may only be used once it is ready)
         for _ in 0..10 { if self.data.desc_ready.is_some() || self.queue.roundtrip(&mut self.data).is_err() { break } }
@@ -100,6 +106,10 @@ impl Wl {
             let s = m.get_surface(&self.data.surface, &qh, ());
             s.set_image_description(&desc, wp_color_manager_v1::RenderIntent::Perceptual);
             self.color_surface = Some(s);
+            // the screen's headroom, and again whenever the compositor's preference changes (another output)
+            let f = m.get_surface_feedback(&self.data.surface, &qh, ());
+            f.get_preferred(&qh, 1u8);
+            self.feedback = Some(f);
         }
         desc.destroy();
         let _ = self.conn.flush();
@@ -110,6 +120,7 @@ impl Wl {
     pub fn poll(&mut self, hide: bool) -> Vec<Pen> {
         let _ = self.conn.backend().dispatch_inner_queue();
         let _ = self.queue.dispatch_pending(&mut self.data);
+        if std::mem::take(&mut self.data.pref_dirty) { if let Some(f) = &self.feedback { f.get_preferred(&self.queue.handle(), 1u8); } }
         if std::mem::replace(&mut self.data.hide, hide) != hide { self.data.pen_cursor(&self.queue.handle()) }
         let _ = self.conn.flush();
         std::mem::take(&mut self.data.out)
@@ -192,13 +203,34 @@ impl Dispatch<WpColorManagerV1, ()> for Data {
         }
     }
 }
-impl Dispatch<WpImageDescriptionV1, ()> for Data {
-    fn event(d: &mut Self, _: &WpImageDescriptionV1, ev: wp_image_description_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+/// user data: 0 our scRGB description (waited for), 1 the output's preferred one (its information read once ready)
+impl Dispatch<WpImageDescriptionV1, u8> for Data {
+    fn event(d: &mut Self, desc: &WpImageDescriptionV1, ev: wp_image_description_v1::Event, kind: &u8, _: &Connection, qh: &QueueHandle<Self>) {
+        use wp_image_description_v1::Event as E;
+        match (ev, *kind) {
+            (E::Ready { .. } | E::Ready2 { .. }, 0) => d.desc_ready = Some(true),
+            (E::Failed { .. }, 0) => d.desc_ready = Some(false),
+            (E::Ready { .. } | E::Ready2 { .. }, _) => { d.pref_lum = (0, 0); desc.get_information(qh, ()); desc.destroy() }
+            (_, _) => {}
+        }
+    }
+}
+impl Dispatch<WpImageDescriptionInfoV1, ()> for Data {
+    fn event(d: &mut Self, _: &WpImageDescriptionInfoV1, ev: wp_image_description_info_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        use wp_image_description_info_v1::Event as E;
         match ev {
-            wp_image_description_v1::Event::Ready { .. } | wp_image_description_v1::Event::Ready2 { .. } => d.desc_ready = Some(true),
-            wp_image_description_v1::Event::Failed { .. } => d.desc_ready = Some(false),
+            E::Luminances { reference_lum, .. } => d.pref_lum.0 = reference_lum,
+            E::TargetLuminance { max_lum, .. } => d.pref_lum.1 = max_lum,
+            E::Done => if d.pref_lum.0 > 0 && d.pref_lum.1 > 0 {
+                crate::gpu::set_hdr_headroom(d.pref_lum.1 as f32 / d.pref_lum.0 as f32);
+            },
             _ => {}
         }
+    }
+}
+impl Dispatch<WpColorManagementSurfaceFeedbackV1, ()> for Data {
+    fn event(d: &mut Self, _: &WpColorManagementSurfaceFeedbackV1, ev: wp_color_management_surface_feedback_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if matches!(ev, wp_color_management_surface_feedback_v1::Event::PreferredChanged { .. } | wp_color_management_surface_feedback_v1::Event::PreferredChanged2 { .. }) { d.pref_dirty = true }
     }
 }
 delegate_noop!(Data: ignore WpColorManagementSurfaceV1);
