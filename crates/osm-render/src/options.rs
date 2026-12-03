@@ -554,6 +554,8 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.sub("Options_General", &[], false);
     t.slider("FunSpoiler_BackgroundDim", "DimLevel", 80.0, 0.0, 100.0, true, true, "%");
     t.check("Options_HateFun", "IHateHavingFun", false);
+    // osmium's own: hit circles vanish at once when hit
+    if crate::extras::enabled() { t.check_lit("Instafade", "Hit circles disappear the moment they're hit instead of growing and fading out.", "Instafade", false) }
     // osmium's own: hit circles, sliders, approach circles and the cursor dimmer (OLED glare / burn-in) or brighter (past SDR white with HDR output)
     if crate::extras::enabled() {
         t.slider("Hit object brightness", "HitObjectNits", 0.0, 0.0, 1000.0, true, true, " nits");

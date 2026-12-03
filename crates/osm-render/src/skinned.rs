@@ -213,6 +213,12 @@ pub fn step_layer(a: f32, target: f32, dt_ms: f64) -> f32 {
 /// give out this much light relative to the rest (1 = stable; past 1 the screen is raised and the rest dimmed by as much). Set by the game.
 static OBJECT_BRIGHTNESS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000); // 1.0
 pub fn set_object_brightness(k: f32) { OBJECT_BRIGHTNESS.store(k.to_bits(), std::sync::atomic::Ordering::Relaxed) }
+/// osmium's instafade (Options > Gameplay): a hit circle, slider head and slider end / repeat circle vanish the moment they are hit instead
+/// of stable's 240 ms grow-and-fade (misses fade as usual). Set by the game.
+static INSTAFADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn set_instafade(on: bool) { INSTAFADE.store(on, std::sync::atomic::Ordering::Relaxed) }
+fn instafade() -> bool { INSTAFADE.load(std::sync::atomic::Ordering::Relaxed) }
+
 fn object_light() -> f32 { f32::from_bits(OBJECT_BRIGHTNESS.load(std::sync::atomic::Ordering::Relaxed)) }
 /// Dimming (below 1): the colour factor for that light (colours are gamma-encoded, 2.2), 1 otherwise.
 fn object_dim() -> f32 { object_light().min(1.0).powf(1.0 / 2.2) }
@@ -1042,7 +1048,7 @@ impl Scene {
             // a slider's head circle plays the circle hit animation from the time it was hit
             let head_ev = self.head_hit[oi].filter(|h| h.0 <= t);
             let head_t = head_ev.filter(|h| h.1).map(|h| h.0);
-            if plain { if hit_t.map_or(t > o.start + self.windows.2 + 60, |rt| t > rt + fade_out) { continue; } } else if t > o.end + 240 { continue; }
+            if plain { if hit_t.map_or(t > o.start + self.windows.2 + 60, |rt| t > rt + fade_out || instafade()) { continue; } } else if t > o.end + 240 { continue; }
             let fb = hitcircle::circle_frame(o.start, self.preempt, false, t);
             let f = hitcircle::circle_frame(o.start, self.preempt, hidden, t);
             let hp = match (plain, hit_t) { (true, Some(rt)) => (t - rt).max(0) as f32 / fade_out as f32, (true, None) => 0.0, _ => if t > o.end { (t - o.end) as f32 / fade_out as f32 } else { 0.0 } };
@@ -1102,7 +1108,7 @@ impl Scene {
                 for r in (0..sl.slides).rev() {
                     let (ap, e) = (appear(r), pass_end(r));
                     let gone = end_gone(e, o.end, self.judged.follow.iter().filter(|f| f.0 == oi).map(|f| (f.1, f.2)), hidden);
-                    if t < ap || t >= gone { continue }
+                    if t < ap || t >= gone || (instafade() && t >= e) { continue }
                     // hit animation: scale 1 -> 1.4 (ease out) + fade 1 -> 0 over 240 ms from `e`
                     let h = ((t - e) as f32 / 240.0).clamp(0.0, 1.0);
                     let (hs, ha) = (1.0 + 0.4 * ease_out(h), 1.0 - h);
@@ -1133,7 +1139,7 @@ impl Scene {
                 }
             }
             // head: plain circles use the result-driven values above; a slider head is visible until `start`, or plays the hit animation from its hit time
-            let (hh, show_head) = match (o.slider.is_some(), head_t) { (true, Some(ht)) => (((t - ht) as f32 / 240.0).clamp(0.0, 1.0), t < ht + 240), (true, None) => (0.0, t < o.start), _ => (hp, true) };
+            let (hh, show_head) = match (o.slider.is_some(), head_t) { (true, Some(ht)) => (((t - ht) as f32 / 240.0).clamp(0.0, 1.0), t < ht + 240 && !instafade()), (true, None) => (0.0, t < o.start), _ => (hp, true) };
             if show_head {
                 let (hcs, hns) = if o.slider.is_some() { let e = ease_out(hh); (1.0 + 0.4 * e, 0.8 + 0.32 * e) } else { (cs, ns) };
                 // a head clicked too early (a miss) fades out over 60 ms from the click

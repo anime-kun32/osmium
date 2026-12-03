@@ -5,6 +5,7 @@
 //! - custom Double Time / Nightcore / Half Time speeds and their options (such plays unsubmitted, unsaved): stable's 1.5x / 0.75x (`user_rates`, `score::rate`)
 //! - the hit object brightness option (below 100 %: objects dimmed; past it the screen's brightness raised during gameplay and the frame drawn darker
 //!   by as much, so only the hit objects and the cursor get brighter): stable's colours, the screen untouched (`skinned`, `gpu::set_frame_dim`, `brightness`)
+//! - instafade (hit circles / slider heads / ends vanish when hit) and its option: stable's 240 ms hit animation (`skinned::set_instafade`)
 //! - the "Threading mode" option (multi-threaded game / draw): hidden, always single-threaded (`options.rs`, `multi_threaded`)
 //! - per-server sign-ins (cfg `ServerLogins`): stable's one sign-in, dropped when the server changes (`options.rs`)
 //! - the bancho server in the options panel's Sign In header ("Sign In (<domain>)"): just "Sign In" (`options.rs`, `tree`)

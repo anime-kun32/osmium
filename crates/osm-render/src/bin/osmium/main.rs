@@ -663,6 +663,8 @@ impl Ctx<'_> {
         if osm_render::hud_layout::set_enabled(o.cfg.bool("LazerSkinLayout", true)) { self.force_reskin.set(true) }
         // the hit object brightness (osmium's own; stable's 100 % with LEGACY=1): below 100 % the objects dimmed; past it, as far as gameplay
         // has the screen raised by now (`game`, eased by `brightness`), the frame drawn at 1/that of the light and the objects at full
+        // osmium's instafade (off with LEGACY=1)
+        osm_render::skinned::set_instafade(osm_render::extras::enabled() && o.cfg.bool("Instafade", false));
         let lift = osm_render::brightness::lift();
         if lift == 1.0 { if let Some(w) = osm_render::gpu::sdr_white_nits() { self.base_nits.set(Some(w)) } }
         let k = object_target(&o.cfg, self.base_nits.get());
