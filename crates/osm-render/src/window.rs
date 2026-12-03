@@ -9,7 +9,9 @@ use glutin::{config::ConfigTemplateBuilder, context::{ContextApi, ContextAttribu
 use glutin_winit::{DisplayBuilder, GlWindow};
 use osm_assets::Resources;
 use glow::HasContext;
-use std::{cell::RefCell, collections::{HashMap, HashSet}, num::NonZeroU32, sync::{mpsc, Arc, Condvar, Mutex}, time::{Duration, Instant}};
+#[cfg(target_os = "linux")]
+use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashSet, num::NonZeroU32, sync::{mpsc, Arc, Condvar, Mutex}, time::{Duration, Instant}};
 use winit::{application::ApplicationHandler, event::{DeviceEvent, DeviceId, ElementState, MouseScrollDelta, WindowEvent}, event_loop::{ActiveEventLoop, EventLoop}, keyboard::PhysicalKey, platform::pump_events::{EventLoopExtPumpEvents, PumpStatus}, raw_window_handle::HasWindowHandle, window::{CursorGrabMode, Fullscreen, WindowAttributes, WindowId}};
 pub use winit::{event::MouseButton, keyboard::KeyCode};
 
@@ -69,6 +71,7 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>,
     /// the GL context to ask for first: GLES 2.0 (stable's compatibility mode, ANGLE) or desktop GL; `gles`: what was created
     want_gles: bool, gles: bool,
     /// HDR output asked for, and whether the window got it (a half-float surface the compositor takes as scRGB)
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     want_hdr: bool, hdr: bool,
     /// Tablet: a pen / touch is down; a contact began since the last update (it counts as held for that update even if already lifted)
     pen: bool, pen_pending: bool,
@@ -89,6 +92,7 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>,
 
 /// Raw handler maths. Absolute devices: `u` = position on the device (0..1) mapped onto the window, or `p` =
 /// the OS (screen-mapped) position in window px, both scaled about the window centre by `sens`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn abs_to_window(u: (f32, f32), sens: f32, size: (f32, f32)) -> (f32, f32) { (((u.0 - 0.5) * sens + 0.5) * size.0, ((u.1 - 0.5) * sens + 0.5) * size.1) }
 fn abs_screen(p: (f32, f32), sens: f32, size: (f32, f32)) -> (f32, f32) {
     let c = ((size.0 as i32 / 2) as f32, (size.1 as i32 / 2) as f32);
