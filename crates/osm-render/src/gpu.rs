@@ -4,6 +4,8 @@
 //! z=1, edges z=0, depth LEQUAL) with the 128x1 gradient into an offscreen target, then composited as one quad at the body alpha.
 //! Video frames arrive as YUV planes; each new one is converted into an RGBA texture once (`VideoGl`, stable's conversion in a shader of
 //! ours, integer-exact), which is then drawn like any sprite.
+//! HDR output (osmium's own, `Window::hdr`): the frame is drawn the same way (blending on gamma-encoded values, as stable's 8-bit target)
+//! into a half-float target, where additive light can go past 1.0 instead of clipping, then written to the window as scRGB (`HDR_FS`).
 use crate::draw::{Canvas, Cmd};
 use crate::slider_body::{Rgba, TEX_W};
 #[cfg(target_os = "wasi")]
@@ -45,6 +47,37 @@ pub struct Gpu {
     /// letterboxing: the game renders into this target (framebuffer, texture, size), which is then put on the window at an offset;
     /// `out` is the framebuffer the frame goes to (the target, or None = the window)
     game: Option<(glow::Framebuffer, glow::Texture, usize, usize)>, out: Option<glow::Framebuffer>,
+    /// HDR output: the program writing the frame to the window as scRGB
+    hdr: Option<Prog>,
+}
+
+/// The finished frame to the window as scRGB (linear, 1.0 = 80 nits) for a compositor whose reference white is 203 nits: a value `v`
+/// is shown as the compositor shows `v` from an 8-bit sRGB window (gamma 2.2, 1.0 = SDR white), and past 1.0 brighter than SDR white.
+const HDR_FS: &str = "#ifdef GL_ES\nprecision highp float;\n#endif
+varying vec4 v_Colour;
+varying vec2 v_TexCoord;
+uniform sampler2D m_Sampler;
+void main(void) {
+    vec3 c = max(texture2D(m_Sampler, v_TexCoord).rgb, 0.0);
+    gl_FragColor = vec4(pow(c, vec3(2.2)) * (203.0 / 80.0), 1.0);
+}
+";
+
+/// The frame's target: half-float (values past 1.0 kept) when HDR is on and the driver can render to it, else 8-bit.
+unsafe fn target_texture(gl: &glow::Context, w: u32, h: u32, float: bool) -> (glow::Framebuffer, glow::Texture) {
+    let f = gl.create_framebuffer().expect("fbo");
+    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(f));
+    if float {
+        let t = texture(gl, 1, 1, None);
+        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA16F as i32, w as i32, h as i32, 0, glow::RGBA, glow::FLOAT, PixelUnpackData::Slice(None));
+        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(t), 0);
+        if gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE { return (f, t) }
+        eprintln!("osmium: no half-float render target; HDR without highlights past SDR white");
+        gl.delete_texture(t);
+    }
+    let t = texture(gl, w, h, None);
+    gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(t), 0);
+    (f, t)
 }
 
 /// The playing video on the GPU: Y / U / V plane textures (updated in place), the RGBA texture they are converted into and its
@@ -116,7 +149,8 @@ fn ortho(w: usize, h: usize) -> [f32; 16] {
 
 impl Gpu {
     /// `res`: the resource DLLs holding stable's shaders.
-    pub fn new(gl: glow::Context, res: &[&Resources]) -> Result<Self, String> {
+    /// `hdr`: the window takes scRGB (every frame then goes through `HDR_FS`).
+    pub fn new(gl: glow::Context, res: &[&Resources], hdr: bool) -> Result<Self, String> {
         let src = |n: &str| shader_source(res, n).ok_or(format!("shader sh_{n} not found in the DLLs"));
         unsafe {
             osm_assets::set_max_texture_size(gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(1) as u32);
@@ -125,6 +159,8 @@ impl Gpu {
             let p3 = program(&gl, &src("Texture3D_vs")?, &fs)?;
             let bp = program(&gl, &src("Texture2D_vs")?, &src("Bloom_fs")?)?;
             let bu = ["mag", "alpha", "redtint", "hirange"].map(|n| gl.get_uniform_location(bp.id, n));
+            // (no program: the window would show linear light as gamma-encoded, so that is an error)
+            let hdr = if hdr { Some(program(&gl, &src("Texture2D_vs")?, HDR_FS)?) } else { None };
             let white = texture(&gl, 1, 1, Some(&[255; 4]));
             let grad = texture(&gl, TEX_W as u32, 1, None);
             let vbo = gl.create_buffer()?;
@@ -135,14 +171,14 @@ impl Gpu {
                 for (i, n) in ["u_Y", "u_U", "u_V"].iter().enumerate() { gl.uniform_1_i32(gl.get_uniform_location(p, n).as_ref(), i as i32) }
                 (p, gl.get_uniform_location(p, "u_Size"))
             });
-            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), tex: HashMap::new(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None })
+            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), tex: HashMap::new(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr })
         }
     }
 
     /// Draw the list into a `window`-sized window with the frame's top-left at `at`, `size` px large there (letterboxing, or a frame
     /// stretched over the window: rendered into its own target, then put there over black); the plain `draw` when the frame fills the window.
     pub fn draw_in(&mut self, cv: &Canvas, window: (usize, usize), at: (i32, i32), size: (usize, usize)) {
-        if window == (cv.w, cv.h) && at == (0, 0) {
+        if window == (cv.w, cv.h) && at == (0, 0) && self.hdr.is_none() {
             if let Some((f, t, ..)) = self.game.take() { unsafe { self.gl.delete_framebuffer(f); self.gl.delete_texture(t) } }
             self.out = None;
             unsafe { self.gl.bind_framebuffer(glow::FRAMEBUFFER, None) }
@@ -152,10 +188,7 @@ impl Gpu {
             let gl = &self.gl;
             if !matches!(self.game, Some((.., w, h)) if (w, h) == (cv.w, cv.h)) {
                 if let Some((f, t, ..)) = self.game.take() { gl.delete_framebuffer(f); gl.delete_texture(t) }
-                let t = texture(gl, cv.w as u32, cv.h as u32, None);
-                let f = gl.create_framebuffer().expect("fbo");
-                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(f));
-                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(t), 0);
+                let (f, t) = target_texture(gl, cv.w as u32, cv.h as u32, self.hdr.is_some());
                 self.game = Some((f, t, cv.w, cv.h));
             }
             let (f, ..) = self.game.unwrap();
@@ -171,15 +204,20 @@ impl Gpu {
             gl.disable(glow::SCISSOR_TEST);
             gl.clear_color(0.0, 0.0, 0.0, 1.0);
             gl.clear(glow::COLOR_BUFFER_BIT);
-            gl.use_program(Some(self.p2.id));
-            gl.uniform_matrix_4_f32_slice(Some(&self.p2.proj), false, &ortho(window.0, window.1));
+            let p = self.hdr.as_ref().unwrap_or(&self.p2);
+            gl.use_program(Some(p.id));
+            gl.uniform_matrix_4_f32_slice(Some(&p.proj), false, &ortho(window.0, window.1));
             self.proj_size = None;
             // the target's row 0 is the frame's bottom: flip v
             let (x0, y0, x1, y1) = (at.0 as f32, at.1 as f32, (at.0 + size.0 as i32) as f32, (at.1 + size.1 as i32) as f32);
             let q = |x: f32, y: f32, u: f32, v: f32| [x, y, 1.0, 1.0, 1.0, 1.0, u, v];
             let (a, b, c, d) = (q(x0, y0, 0.0, 1.0), q(x1, y0, 1.0, 1.0), q(x1, y1, 1.0, 0.0), q(x0, y1, 0.0, 0.0));
             gl.disable(glow::BLEND);
-            self.tris2(t, &[a, b, c, a, c, d].concat(), false);
+            let v = [a, b, c, a, c, d].concat();
+            match &self.hdr {
+                Some(_) => { gl.bind_texture(glow::TEXTURE_2D, Some(t)); self.upload(&v, &[2, 4, 2]); gl.draw_arrays(glow::TRIANGLES, 0, 6) }
+                None => self.tris2(t, &v, false),
+            }
             gl.enable(glow::BLEND);
             // the target stays readable for a screenshot of the frame
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(f));

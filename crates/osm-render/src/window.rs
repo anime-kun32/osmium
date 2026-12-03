@@ -68,6 +68,8 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>,
     blocked: bool,
     /// the GL context to ask for first: GLES 2.0 (stable's compatibility mode, ANGLE) or desktop GL; `gles`: what was created
     want_gles: bool, gles: bool,
+    /// HDR output asked for, and whether the window got it (a half-float surface the compositor takes as scRGB)
+    want_hdr: bool, hdr: bool,
     /// Tablet: a pen / touch is down; a contact began since the last update (it counts as held for that update even if already lifted)
     pen: bool, pen_pending: bool,
     #[cfg(target_os = "linux")]
@@ -225,15 +227,42 @@ impl State {
         let (window, config) = DisplayBuilder::new().with_window_attributes(self.attrs.take()).build(el, ConfigTemplateBuilder::new().with_alpha_size(0).with_transparency(false), |c| c.min_by_key(|c| (!c.hardware_accelerated(), if argb { (c.alpha_size() != 8) as u8 } else { c.alpha_size() }, c.num_samples())).expect("no GL config")).map_err(|e| e.to_string())?;
         let window = window.ok_or("no window")?;
         let display = config.display();
+        // (before any frame: the HDR choice below needs the compositor's colour manager)
+        #[cfg(target_os = "linux")]
+        { self.wl = crate::wayland::Wl::new(&window, matches!(&display, glutin::display::Display::Egl(d) if glutin::display::GetDisplayExtensions::extensions(d).contains("EGL_EXT_swap_tearing_hint"))); if let Some(w) = &self.wl { w.opacity(0.0) } }
+        // HDR output (osmium's own): a half-float buffer described to the compositor as scRGB; native Wayland with desktop GL only.
+        // shortcut: no HDR on X11, Windows or macOS (no colour description there), nor with GLES (no half-float render targets in ES 2.0)
+        #[cfg(target_os = "linux")]
+        let hdr_config = (self.want_hdr && !self.want_gles && self.wl.as_ref().is_some_and(|w| w.scrgb_supported())
+            && matches!(&display, glutin::display::Display::Egl(d) if glutin::display::GetDisplayExtensions::extensions(d).contains("EGL_EXT_pixel_format_float")))
+            .then(|| unsafe { display.find_configs(ConfigTemplateBuilder::new().with_float_pixels(true).with_alpha_size(0).with_transparency(false).build()) }.ok())
+            .flatten().and_then(|cs| cs.filter(|c| c.float_pixels() && matches!(c.color_buffer_type(), Some(glutin::config::ColorBufferType::Rgb { r_size: 16, .. })))
+                .min_by_key(|c| (!c.hardware_accelerated(), (c.alpha_size() == 0) as u8, c.num_samples())));
+        #[cfg(not(target_os = "linux"))]
+        let hdr_config: Option<glutin::config::Config> = None;
         let raw = window.window_handle().ok().map(|h| h.as_raw());
         // stable's renderer runs on desktop GL, or on ANGLE (GLES 2.0) in compatibility mode; either way the other is the fallback
         let gles2 = ContextAttributesBuilder::new().with_context_api(ContextApi::Gles(Some(Version::new(2, 0)))).build(raw);
         // a compatibility profile: stable's GL code has no vertex array objects, which core profiles require
         let desktop = ContextAttributesBuilder::new().with_context_api(ContextApi::OpenGl(Some(Version::new(2, 1)))).with_profile(glutin::context::GlProfile::Compatibility).build(raw);
         let (first, second) = if self.want_gles { (&gles2, &desktop) } else { (&desktop, &gles2) };
-        let (ctx, gles) = unsafe { display.create_context(&config, first).map(|c| (c, self.want_gles)).or_else(|_| display.create_context(&config, second).map(|c| (c, !self.want_gles))) }.map_err(|e| e.to_string())?;
+        let attrs = window.build_surface_attributes(Default::default()).map_err(|e| e.to_string())?;
+        // the half-float config when HDR is on and it takes a desktop GL context and a window surface, else the normal one
+        let hdr = hdr_config.and_then(|c| unsafe { let ctx = display.create_context(&c, &desktop).ok()?; let surface = display.create_window_surface(&c, &attrs).ok()?; Some((ctx, surface)) });
+        let float = hdr.is_some();
+        let (ctx, surface, gles) = match hdr {
+            Some((ctx, surface)) => (ctx, surface, false),
+            None => {
+                let (ctx, gles) = unsafe { display.create_context(&config, first).map(|c| (c, self.want_gles)).or_else(|_| display.create_context(&config, second).map(|c| (c, !self.want_gles))) }.map_err(|e| e.to_string())?;
+                (ctx, unsafe { display.create_window_surface(&config, &attrs) }.map_err(|e| e.to_string())?, gles)
+            }
+        };
         self.gles = gles;
-        let surface = unsafe { display.create_window_surface(&config, &window.build_surface_attributes(Default::default()).map_err(|e| e.to_string())?) }.map_err(|e| e.to_string())?;
+        // the colour description goes with the first frame (refused: the float buffer is shown as plain sRGB, drawn as without HDR)
+        #[cfg(target_os = "linux")]
+        { self.hdr = float && self.wl.as_mut().is_some_and(|w| w.set_scrgb()); }
+        #[cfg(not(target_os = "linux"))]
+        let _ = float;
         let ctx = ctx.make_current(&surface).map_err(|e| e.to_string())?;
         // no vsync: presenting must not block the 1 ms input poll on the same thread
         let _ = surface.set_swap_interval(&ctx, SwapInterval::DontWait);
@@ -244,8 +273,6 @@ impl State {
         // stable's game form starts at Opacity 0; mapped only after that so it never flashes opaque
         #[cfg(target_os = "linux")]
         { self.x11 = X11::new(window); if let Some(x) = &self.x11 { x.set(0.0); if window.fullscreen().is_some() { x.fullscreen() } } }
-        #[cfg(target_os = "linux")]
-        { self.wl = crate::wayland::Wl::new(window, matches!(&display, glutin::display::Display::Egl(d) if glutin::display::GetDisplayExtensions::extensions(d).contains("EGL_EXT_swap_tearing_hint"))); if let Some(w) = &self.wl { w.opacity(0.0) } }
         // stable always knows the cursor (it polls the OS position); winit only reports it on motion, so start from the X pointer
         #[cfg(target_os = "linux")]
         if let Some(p) = self.x11.as_ref().and_then(X11::pointer) { (self.mouse, self.os) = (p, p) }
@@ -597,7 +624,7 @@ impl Drop for Drawer {
 // drop order: GL (its thread ended), then this side's hold on the window; the event loop stays with its thread
 pub struct Window { gl: Drawer, sh: Arc<Mutex<State>>, st: Seen, w: Gl,
     /// a native Wayland window; the context is GLES; GL_MAX_TEXTURE_SIZE
-    wayland: bool, gles: bool, max_texture: i32,
+    wayland: bool, gles: bool, hdr: bool, max_texture: i32,
     /// stable's open fade: opacity and the time of its last 10 ms timer tick, until it reaches 1
     fade_in: Option<(f64, Instant)>,
     /// letterboxing: the game's size and its top-left in the window (None: the game fills the window)
@@ -619,10 +646,10 @@ const EMULATED_MODES: [(u32, u32); 15] = [(800, 600), (1024, 768), (1280, 960), 
 
 impl Window {
     /// `res`: the resource DLLs with stable's shaders. `fullscreen`: borderless on the current monitor (`set_display` changes it later);
-    /// `gles`: ask for a GLES 2.0 context first (compatibility mode), else desktop GL.
-    pub fn new(title: &str, w: usize, h: usize, fullscreen: bool, gles: bool, res: &[&Resources]) -> Result<Self, String> {
+    /// `gles`: ask for a GLES 2.0 context first (compatibility mode), else desktop GL. `hdr`: HDR output where the platform has it (`hdr()`).
+    pub fn new(title: &str, w: usize, h: usize, fullscreen: bool, gles: bool, hdr: bool, res: &[&Resources]) -> Result<Self, String> {
         let attrs = WindowAttributes::default().with_visible(false).with_title(title).with_inner_size(winit::dpi::PhysicalSize::new(w as u32, h as u32)).with_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
-        Self::open(attrs, gles, res)
+        Self::open(attrs, gles, hdr, res)
     }
 
     /// A fixed-size dialog window (WinForms FixedDialog without minimize / maximize, centred on the screen) with a `w` x `h` client area and
@@ -630,7 +657,7 @@ impl Window {
     pub fn dialog(title: &str, w: usize, h: usize, res: &[&Resources]) -> Result<Self, String> {
         let attrs = WindowAttributes::default().with_visible(false).with_title(title).with_inner_size(winit::dpi::PhysicalSize::new(w as u32, h as u32))
             .with_resizable(false).with_enabled_buttons(winit::window::WindowButtons::CLOSE);
-        let mut win = Self::open(attrs, false, res)?;
+        let mut win = Self::open(attrs, false, false, res)?;
         win.sh.lock().unwrap().fixed = Some((w as u32, h as u32));
         let g = &win.w.window;
         if let Some(m) = g.current_monitor() {
@@ -647,14 +674,14 @@ impl Window {
     /// The pointer is over the window.
     pub fn mouse_inside(&self) -> bool { self.st.inside }
 
-    fn open(attrs: WindowAttributes, gles: bool, res: &[&Resources]) -> Result<Self, String> {
+    fn open(attrs: WindowAttributes, gles: bool, hdr: bool, res: &[&Resources]) -> Result<Self, String> {
         let mut b = EventLoop::builder();
         // native Wayland when the session has it (winit's default; pens come through `wayland::Wl`); OSM_X11=1 forces X11 / XWayland
         #[cfg(target_os = "linux")]
         if std::env::var_os("OSM_X11").is_some() { winit::platform::x11::EventLoopBuilderExtX11::with_x11(&mut b); }
         let mut el = b.build().map_err(|e| e.to_string())?;
         let size = attrs.inner_size.map_or((0, 0), |s| { let s = s.to_physical::<u32>(1.0); (s.width, s.height) });
-        let mut st = State { attrs: Some(attrs), want_gles: gles, ..State::default() };
+        let mut st = State { attrs: Some(attrs), want_gles: gles, want_hdr: hdr, ..State::default() };
         while st.gl.is_none() && st.err.is_none() {
             if let PumpStatus::Exit(c) = el.pump_app_events(Some(Duration::from_millis(10)), &mut st) { return Err(format!("event loop exited ({c})")) }
         }
@@ -670,13 +697,13 @@ impl Window {
             if let PumpStatus::Exit(c) = el.pump_app_events(Some(Duration::from_millis(10)), &mut st) { return Err(format!("event loop exited ({c})")) }
         }
         let (Some(Parked((ctx, surface, fns))), Some(w)) = (st.made.take(), st.gl.clone()) else { return Err("no GL context".into()) };
-        let gpu = Gpu::new(fns, res)?;
+        let gpu = Gpu::new(fns, res, st.hdr)?;
         let max_texture = unsafe { gpu.gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) };
         let desktop = w.window.current_monitor().map_or(size, |m| { let s = m.size(); (s.width, s.height) });
-        let (wayland, gles, seen) = (st.wayland(), st.gles, st.seen());
+        let (wayland, gles, hdr, seen) = (st.wayland(), st.gles, st.hdr, st.seen());
         let sh = Arc::new(Mutex::new(st));
         PUMP.set(Some(Pump { sh: sh.clone(), el }));
-        Ok(Self { gl: Drawer { here: Some(Parked(GlSide { gpu, ctx, surface, sh: sh.clone(), sized: (0, 0) })), thread: None }, sh, st: seen, w, wayland, gles, max_texture,
+        Ok(Self { gl: Drawer { here: Some(Parked(GlSide { gpu, ctx, surface, sh: sh.clone(), sized: (0, 0) })), thread: None }, sh, st: seen, w, wayland, gles, hdr, max_texture,
             fade_in: Some((0.0, Instant::now())), game: None, desktop, force_flush: false, prof: (0.0, 0.0), tearing: false, track_frames: false, mode: None })
     }
 
@@ -816,6 +843,8 @@ impl Window {
     }
     /// The context is GLES (stable: running on ANGLE).
     pub fn gles(&self) -> bool { self.gles }
+    /// The window shows HDR: frames go out as scRGB, so additive light can go past SDR white.
+    pub fn hdr(&self) -> bool { self.hdr }
     /// A video mode of `size` exists (stable's test-only resolution change).
     pub fn can_change_to(&self, size: (u32, u32)) -> bool { self.video_modes().contains(&size) }
 

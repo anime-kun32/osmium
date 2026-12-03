@@ -209,7 +209,7 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// fullscreen left for the desktop while unfocused (alt-tab), put back on focus; the options panel was open last frame
     away: std::cell::Cell<bool>, opts_shown: std::cell::Cell<Option<bool>>,
     /// CompatibilityContext as last seen (a change restarts the game) and the restart pending
-    compat: std::cell::Cell<bool>, threaded: std::cell::Cell<bool>, restart: std::cell::Cell<bool>,
+    compat: std::cell::Cell<bool>, threaded: std::cell::Cell<bool>, hdr: std::cell::Cell<bool>, restart: std::cell::Cell<bool>,
     /// Options > Audio > Offset wizard was clicked (the menu / song select open it)
     offset_wizard: std::cell::Cell<bool>,
     /// DetectPerformanceIssues' background-app scan: on (shared with its thread) and what it found
@@ -648,7 +648,9 @@ impl Ctx<'_> {
         // (the menu runs its own exit sequence for it)
         // (so does the Threading mode: which thread runs what is set up at start)
         let threaded = multi_threaded(&o.cfg);
-        if (compat != self.compat.replace(compat)) | (threaded != self.threaded.replace(threaded)) && !self.restart.replace(true) && self.screen.get() != Screen::Menu { self.start_exit() }
+        // (and HDR output: the window's buffers are chosen when it opens)
+        let hdr = hdr_output(&o.cfg);
+        if (compat != self.compat.replace(compat)) | (threaded != self.threaded.replace(threaded)) | (hdr != self.hdr.replace(hdr)) && !self.restart.replace(true) && self.screen.get() != Screen::Menu { self.start_exit() }
         // "Use lazer skin layouts" changed: the skin reloads with or without its layout
         if osm_render::hud_layout::set_enabled(o.cfg.bool("LazerSkinLayout", true)) { self.force_reskin.set(true) }
         // the resolution list (Options > Graphics), and a size picked from it (`GameBase.SetScreenSize`, saved for the current mode)
@@ -2031,7 +2033,8 @@ fn game_main() {
     let (w, h) = fixed_size.unwrap_or((cfg_size("Width").unwrap_or(1280), cfg_size("Height").unwrap_or(720)));
     // the window first: the sprite resolution depends on its height. CompatibilityContext asks for GLES (stable's ANGLE)
     #[cfg_attr(any(target_os = "wasi", target_os = "cafe"), allow(unused_mut))]
-    let mut win = match Window::new("osu!", w, h, fullscreen, cfg.bool("CompatibilityContext", false), builtin) { Ok(w) => w, Err(e) => fatal(&format!("can't open the game window: {e}")) };
+    let mut win = match Window::new("osu!", w, h, fullscreen, cfg.bool("CompatibilityContext", false), hdr_output(&cfg), builtin) { Ok(w) => w, Err(e) => fatal(&format!("can't open the game window: {e}")) };
+    if hdr_output(&cfg) { eprintln!("osmium: HDR output {}", if win.hdr() { "on (scRGB)" } else { "unavailable here (SDR)" }) }
     // Threading mode (as in lazer). Multi-threaded: this thread keeps the window's events (input), the game runs on the update
     // thread and GL on the draw thread. Single-threaded: all of it here.
     #[cfg(not(target_os = "wasi"))]
@@ -2049,7 +2052,7 @@ fn game_main() {
     let opts = { let mut o = opts; o.cfg.set("Fullscreen", if win.page_fullscreen() { "1" } else { "0" }.into()); o };
     let (cfg_fs, cfg_compat) = (opts.cfg.bool("Fullscreen", true), opts.cfg.bool("CompatibilityContext", false));
     let cfg_lb = opts.cfg.bool("Letterboxing", cfg_fs);
-    let cfg_threaded = multi_threaded(&opts.cfg);
+    let (cfg_threaded, cfg_hdr) = (multi_threaded(&opts.cfg), hdr_output(&opts.cfg));
     osm_render::hud_layout::set_enabled(opts.cfg.bool("LazerSkinLayout", true));
     let (perf_scan, perf_rx) = start_perf_scan(opts.cfg.bool("DetectPerformanceIssues", true));
     // the audio output (AudioDevice, AudioCompatibility) before the first engine starts
@@ -2061,7 +2064,7 @@ fn game_main() {
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, builtin)), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, builtin)), account: RefCell::new(osm_render::account::AccountDialog::new(&skin, builtin)), account_replies: mpsc::channel(), last_username: osu_db_player(inst), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, builtin)), force_reskin: Default::default(), skin_load: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), crash_hold: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), retry_from_play: Default::default(), dim_level: Default::default(), touch_device: Default::default(), submitting: Default::default(), submission: Default::default(), favourite_sets: Default::default(), play_count: Default::default(), retry_count: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), unsubmitted: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), play_exit: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
-        display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), threaded: std::cell::Cell::new(cfg_threaded), restart: Default::default(), offset_wizard: Default::default(),
+        display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), threaded: std::cell::Cell::new(cfg_threaded), hdr: std::cell::Cell::new(cfg_hdr), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), discord: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
@@ -2146,6 +2149,9 @@ fn game_main() {
 }
 
 /// The Threading mode option: multi-threaded unless the cfg says SingleThread (stable mode, `LEGACY=1`: always single-threaded).
+/// osmium's HDR output option (Options > Graphics, default on; read at start: the window's buffers depend on it).
+fn hdr_output(cfg: &options::Cfg) -> bool { osm_render::extras::enabled() && cfg.bool("HdrOutput", true) }
+
 fn multi_threaded(cfg: &options::Cfg) -> bool { osm_render::extras::enabled() && cfg.str("ThreadingMode").unwrap_or("MultiThreaded") == "MultiThreaded" }
 
 /// A start-up error: printed, and on Windows also shown in a message box (a double-clicked osmium's console closes when it exits).

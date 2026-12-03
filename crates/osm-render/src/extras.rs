@@ -1,6 +1,7 @@
 //! osmium's own features, the ones osu!(stable) doesn't have. Every one of them checks `enabled()`; launching with
 //! `LEGACY=1` turns them all off and the game behaves as stable does there:
 //! - local pp on the ranking screen (rosu-pp; `ranking.rs`, `performance` callers in the game binary)
+//! - HDR output and its option (half-float frame shown as scRGB, additive light past SDR white): 8-bit SDR output (`window`, `gpu`, `hdr_output`)
 //! - the "Threading mode" option (multi-threaded game / draw): hidden, always single-threaded (`options.rs`, `multi_threaded`)
 //! - per-server sign-ins (cfg `ServerLogins`): stable's one sign-in, dropped when the server changes (`options.rs`)
 //! - the bancho server in the options panel's Sign In header ("Sign In (<domain>)"): just "Sign In" (`options.rs`, `tree`)

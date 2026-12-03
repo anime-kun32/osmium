@@ -1,10 +1,13 @@
 //! Native Wayland extras winit lacks, on its own event queue of winit's connection: drawing tablets (tablet-v2: pens reach
 //! a window only through it, e.g. OpenTabletDriver's artist mode), window opacity (alpha-modifier), pointer warps (pointer-warp) and
-//! files dragged onto the window (wl_data_device: winit has no drag & drop on Wayland).
+//! files dragged onto the window (wl_data_device: winit has no drag & drop on Wayland), and the surface's colour description for HDR
+//! output (color-management: scRGB).
 use wayland_client::{backend::{Backend, ObjectId}, delegate_noop, event_created_child, globals::{registry_queue_init, GlobalListContents}, protocol::{wl_compositor::WlCompositor, wl_data_device::{self, WlDataDevice}, wl_data_device_manager::{DndAction, WlDataDeviceManager}, wl_data_offer::{self, WlDataOffer}, wl_region::WlRegion, wl_pointer::{self, WlPointer}, wl_registry::WlRegistry, wl_seat::{self, WlSeat}, wl_surface::WlSurface}, Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::{cursor_shape::v1::client::{wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1}, wp_cursor_shape_manager_v1::WpCursorShapeManagerV1},
     alpha_modifier::v1::client::{wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1},
     pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1,
+    color_management::v1::client::{wp_color_manager_v1::{self, WpColorManagerV1}, wp_color_management_surface_v1::WpColorManagementSurfaceV1,
+        wp_image_description_v1::{self, WpImageDescriptionV1}},
     presentation_time::client::{wp_presentation::{self, WpPresentation}, wp_presentation_feedback::{self, Kind, WpPresentationFeedback}},
     tearing_control::v1::client::{wp_tearing_control_manager_v1::WpTearingControlManagerV1, wp_tearing_control_v1::{PresentationHint, WpTearingControlV1}},
     tablet::zv2::client::{zwp_tablet_manager_v2::ZwpTabletManagerV2, zwp_tablet_pad_group_v2::{self, ZwpTabletPadGroupV2}, zwp_tablet_pad_ring_v2::ZwpTabletPadRingV2,
@@ -29,7 +32,9 @@ struct Data { surface: WlSurface, warp: Option<WpPointerWarpV1>, pointer: Option
     /// the compositor's presentation clock is the monotonic one (what `mono_ns` reads), and the frames shown since `Wl::presented`
     mono: bool, shown: Shown,
     /// the drag over our surface (an offer with a file list), the clipboard's offer (replaced as it changes), files dropped since `drops`
-    drag: Option<WlDataOffer>, selection: Option<WlDataOffer>, drops: Vec<std::path::PathBuf> }
+    drag: Option<WlDataOffer>, selection: Option<WlDataOffer>, drops: Vec<std::path::PathBuf>,
+    /// the colour manager's supported features and rendering intents, and whether the last image description asked for is ready
+    color_features: Vec<u32>, color_intents: Vec<u32>, desc_ready: Option<bool> }
 
 /// What became of the frames tracked with `Wl::track_frame`: how many reached the screen and their swap → screen delay (ms, summed and
 /// worst), how many of those were shown at a vblank / scanned out without a compositor copy, and how many were replaced before being shown.
@@ -46,7 +51,9 @@ pub struct Wl { conn: Connection, queue: EventQueue<Data>, data: Data, alpha: Op
     /// the surface's tearing hint and the one last sent (true: frames may be shown mid-refresh), and the presentation clock
     tearing: Option<WpTearingControlV1>, tears: std::cell::Cell<bool>, presentation: Option<WpPresentation>,
     /// the opacity last sent (the exit fade asks every frame)
-    sent: std::cell::Cell<f64> }
+    sent: std::cell::Cell<f64>,
+    /// the colour manager, and the surface's colour-management object once it has a description (dropping it would reset it)
+    color: Option<WpColorManagerV1>, color_surface: Option<WpColorManagementSurfaceV1> }
 
 impl Wl {
     /// None when the window is not a Wayland one. `egl_tears`: the GL library has its own way to ask for tearing, so the surface's
@@ -58,7 +65,7 @@ impl Wl {
         let surface = WlSurface::from_id(&conn, unsafe { ObjectId::from_ptr(WlSurface::interface(), s.surface.as_ptr().cast()) }.ok()?).ok()?;
         let (globals, mut queue) = registry_queue_init::<Data>(&conn).ok()?;
         let qh = queue.handle();
-        let mut data = Data { surface, warp: globals.bind(&qh, 1..=1, ()).ok(), pointer: None, enter: None, shapes: globals.bind(&qh, 1..=1, ()).ok(), pen: None, hide: true, out: Vec::new(), mono: false, shown: Shown::default(), drag: None, selection: None, drops: Vec::new() };
+        let mut data = Data { surface, warp: globals.bind(&qh, 1..=1, ()).ok(), pointer: None, enter: None, shapes: globals.bind(&qh, 1..=1, ()).ok(), pen: None, hide: true, out: Vec::new(), mono: false, shown: Shown::default(), drag: None, selection: None, drops: Vec::new(), color_features: vec![], color_intents: vec![], desc_ready: None };
         let alpha = globals.bind::<WpAlphaModifierV1, _, _>(&qh, 1..=1, ()).ok().map(|m| m.get_surface(&data.surface, &qh, ()));
         // shortcut: one seat, bound once: a seat or tablet manager that appears later is not picked up; upgrade if hotplugged seats matter
         if let Ok(seat) = globals.bind::<WlSeat, _, _>(&qh, 1..=1, ()) {
@@ -69,8 +76,34 @@ impl Wl {
         // shortcut: with a GL library that takes the hint itself, frames stay vsynced; upgrade by setting its surface attribute
         let tearing = if egl_tears { None } else { globals.bind::<WpTearingControlManagerV1, _, _>(&qh, 1..=1, ()).ok().map(|m| m.get_tearing_control(&data.surface, &qh, ())) };
         let presentation = globals.bind(&qh, 1..=1, ()).ok();
+        let color = globals.bind::<WpColorManagerV1, _, _>(&qh, 1..=1, ()).ok();
         queue.roundtrip(&mut data).ok()?;
-        Some(Self { conn, queue, data, alpha, compositor, tearing, tears: std::cell::Cell::new(false), presentation, sent: std::cell::Cell::new(1.0) })
+        Some(Self { conn, queue, data, alpha, compositor, tearing, tears: std::cell::Cell::new(false), presentation, sent: std::cell::Cell::new(1.0), color, color_surface: None })
+    }
+
+    /// The compositor takes scRGB surfaces (linear, sRGB primaries, 1.0 = 80 nits, reference white 203 nits) with the perceptual intent.
+    pub fn scrgb_supported(&self) -> bool {
+        use wp_color_manager_v1::{Feature, RenderIntent};
+        self.color.is_some() && self.data.color_features.contains(&(Feature::WindowsScrgb as u32)) && self.data.color_intents.contains(&(RenderIntent::Perceptual as u32))
+    }
+
+    /// Describe the surface as scRGB from its next frame on (its buffers must be floating point); false when the compositor refused.
+    pub fn set_scrgb(&mut self) -> bool {
+        let Some(m) = self.color.as_ref().filter(|_| self.scrgb_supported() && self.color_surface.is_none()) else { return false };
+        let qh = self.queue.handle();
+        let desc = m.create_windows_scrgb(&qh, ());
+        self.data.desc_ready = None;
+        // (KWin answers at once; the description may only be used once it is ready)
+        for _ in 0..10 { if self.data.desc_ready.is_some() || self.queue.roundtrip(&mut self.data).is_err() { break } }
+        let ok = self.data.desc_ready == Some(true);
+        if ok {
+            let s = m.get_surface(&self.data.surface, &qh, ());
+            s.set_image_description(&desc, wp_color_manager_v1::RenderIntent::Perceptual);
+            self.color_surface = Some(s);
+        }
+        desc.destroy();
+        let _ = self.conn.flush();
+        ok
     }
 
     /// Pen events since the last call (winit's pump has read the socket by then); `hide`: pens entering the window show no cursor.
@@ -149,6 +182,26 @@ impl Data {
         }
     }
 }
+
+impl Dispatch<WpColorManagerV1, ()> for Data {
+    fn event(d: &mut Self, _: &WpColorManagerV1, ev: wp_color_manager_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match ev {
+            wp_color_manager_v1::Event::SupportedFeature { feature: WEnum::Value(f) } => d.color_features.push(f as u32),
+            wp_color_manager_v1::Event::SupportedIntent { render_intent: WEnum::Value(i) } => d.color_intents.push(i as u32),
+            _ => {}
+        }
+    }
+}
+impl Dispatch<WpImageDescriptionV1, ()> for Data {
+    fn event(d: &mut Self, _: &WpImageDescriptionV1, ev: wp_image_description_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match ev {
+            wp_image_description_v1::Event::Ready { .. } | wp_image_description_v1::Event::Ready2 { .. } => d.desc_ready = Some(true),
+            wp_image_description_v1::Event::Failed { .. } => d.desc_ready = Some(false),
+            _ => {}
+        }
+    }
+}
+delegate_noop!(Data: ignore WpColorManagementSurfaceV1);
 
 impl Dispatch<ZwpTabletToolV2, ()> for Data {
     fn event(d: &mut Self, tool: &ZwpTabletToolV2, ev: zwp_tablet_tool_v2::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) { d.tool(tool, ev, qh) }

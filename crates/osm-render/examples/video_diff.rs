@@ -15,7 +15,7 @@ fn main() {
     cv.cmds.push(Cmd::Video { frame, cx: w as f32 / 2.0, cy: h as f32 / 2.0, w: w as f32, h: h as f32, tint: [1.0; 3], alpha: 1.0 });
     let res = osm_assets::builtin();
     let builtin: Vec<_> = res.iter().collect();
-    let mut win = Window::new("video_diff", w, h, false, std::env::var_os("OSM_DESKTOP_GL").is_none(), &builtin).expect("window");
+    let mut win = Window::new("video_diff", w, h, false, std::env::var_os("OSM_DESKTOP_GL").is_none(), std::env::var_os("OSM_HDR").is_some(), &builtin).expect("window");
     assert_eq!(win.get_size(), (w, h), "window size differs from the request (HiDPI scaling?)");
     let (gpu, cpu) = (win.capture(&cv), cv.raster());
     let d: Vec<u32> = gpu.iter().zip(&cpu).map(|(g, c)| (0..3).map(|k| ((g >> (k * 8) & 255) as i32 - (c >> (k * 8) & 255) as i32).unsigned_abs()).max().unwrap()).collect();
