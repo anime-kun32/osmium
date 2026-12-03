@@ -208,7 +208,8 @@ impl Panel {
             if let Some((t, a, s)) = saved { (r.thumb, r.ta, r.ts) = (Some(t), (a, a, now, 0.0), (s, s, now, 0.0, false)) }
             r.pin_kept = pin_kept;
         }
-        self.sync_pin(now);
+        // (a dialog collapsing into the list: the list is coming (the host sends it next frame), the Import pins now)
+        self.sync_pin(now, old.is_some());
     }
 
     /// The Import tab's earlier ticked sets, listed under its dialog newest first (artist / title / "by" lines, the dialog's text
@@ -228,7 +229,7 @@ impl Panel {
         self.thumbs.retain(|id, _| stack.iter().any(|e| e.0 == *id) || self.left.contains_key(id));
         if stack.is_empty() && !self.stack.is_empty() { self.scroll.pos = 0.0 }
         self.stack = stack;
-        self.sync_pin(now);
+        self.sync_pin(now, false);
         let Some(top) = self.stack_top() else { self.stack_y.retain(|_, v| v.1.is_nan()); return };
         for (k, &(id, _)) in self.stack.iter().enumerate() {
             let to = top + STACK_STEP * k as f32;
@@ -254,8 +255,8 @@ impl Panel {
     /// How much lower the column starts for the pinned Import now (the buttons under it are lifted as much).
     fn pin_h(&self, now: f64) -> f32 { PIN_H * self.pin_p(now) }
     /// The dialog's Import is pinned while sets are stacked under it ("Import all"); a change slides it.
-    fn sync_pin(&mut self, now: f64) {
-        let stacked = !self.stack.is_empty();
+    fn sync_pin(&mut self, now: f64, coming: bool) {
+        let stacked = !self.stack.is_empty() || coming;
         let to = self.response.as_mut().is_some_and(|r| {
             r.pinned = stacked && r.buttons.iter().any(|b| matches!(b.4, Do::Import));
             let label = if r.pinned { "Import all" } else { "Import" };
@@ -265,9 +266,10 @@ impl Panel {
         if to != self.pin.1 { self.pin = (self.pin_p(now), to, now) }
     }
     /// The Import's y on screen: from its place in the dialog (`sy` scrolled) up to the list's top as it pins.
-    /// (its place unfolding with the dialog: it lands where the dialog's buttons are then)
+    /// (going down, its place unfolds with the dialog: it lands where the dialog's buttons are then)
     fn import_y(&self, r: &Response, b: &(String, [u8; 3], f32, f32, Do), sy: f32, now: f64) -> f32 {
-        let (p, (fold, dy)) = (self.pin_p(now), r.unfold(sy, now));
+        // (going up it leaves from the dialog's button place, as the replaced dialog had it: the new one's unfold doesn't move it)
+        let (p, (fold, dy)) = (self.pin_p(now), if self.pin.1 > 0.0 { (1.0, 0.0) } else { r.unfold(sy, now) });
         let y = DIALOG_Y + 36.0 + dy + (b.2 - DIALOG_Y - 36.0) * fold;
         (y - sy) * (1.0 - p) + 70.0 * p
     }
