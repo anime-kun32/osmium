@@ -88,6 +88,8 @@ pub struct Scoreboard {
 
 const SHOWN: usize = 6;
 const SPACING: f32 = 36.0;
+/// lazer's leaderboard row pitch in its HUD units
+const LAZER_ROW: f32 = 38.0 + 2.5;
 
 impl Scoreboard {
     /// The board for a play (`Player.InitializeOnlineData`): None without saved scores. `player`: the live row's name;
@@ -214,7 +216,9 @@ impl Scoreboard {
         let mut layer = Canvas::new(cv.w, cv.h, 0);
         self.draw(&mut layer, sp, now);
         let r = cv.h as f32 / 480.0;
-        let native = hl::Native { at: (0.0, top * r), k: 0.625 * r, rot: 0.0 };
+        // one stable row (SPACING virtual) as tall as one of lazer's (`DrawableGameplayLeaderboardScore.PANEL_HEIGHT` 38 + the flow's
+        // 2.5 spacing), so the layout's scale gives lazer's size (stable's board is otherwise ~1.42x lazer's)
+        let native = hl::Native { at: (0.0, top * r), k: SPACING * r / LAZER_ROW, rot: 0.0 };
         for p in hl::places(sp.layout.as_ref(), ruleset, Kind::Leaderboard) {
             let from = cv.cmds.len();
             cv.cmds.extend(layer.cmds.iter().cloned());
