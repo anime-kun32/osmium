@@ -21,6 +21,9 @@ pub enum Cmd {
     Bloom { mag: f32, alpha: f32, redtint: f32, additive: bool },
     /// Scissor the commands that follow to [x0, y0, x1, y1] screen px (`None`: no clip), like stable's 4:3 storyboard managers.
     Clip(Option<[f32; 4]>),
+    /// osmium's hit object brightness past SDR white (HDR output): sprites from here on give out up to `k` times their light, the more
+    /// the brighter their texture is there (`gpu`'s boost shader); `Boost(1.0)` ends it. The CPU raster ignores it.
+    Boost(f32),
 }
 
 /// Multiply the alpha of everything drawn since command `from` (a sprite layer's alpha).
@@ -35,7 +38,7 @@ pub fn shift_from(cv: &mut Canvas, from: usize, (dx, dy): (f32, f32)) {
             Cmd::Sprite { cx, cy, .. } | Cmd::Video { cx, cy, .. } => { *cx += dx; *cy += dy }
             Cmd::Tris { pts, .. } | Cmd::Body { path: pts, .. } => for p in pts { p.0 += dx; p.1 += dy },
             Cmd::Clip(Some(r)) => { r[0] += dx; r[2] += dx; r[1] += dy; r[3] += dy }
-            Cmd::Clip(None) | Cmd::Bloom { .. } => {}
+            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) => {}
         }
     }
 }
@@ -89,6 +92,7 @@ impl Canvas {
             let capture = !std::mem::replace(&mut prev_bloom, matches!(c, Cmd::Bloom { .. }));
             match c {
                 Cmd::Clip(r) => clip = r.unwrap_or([0.0, 0.0, w as f32, h as f32]),
+                Cmd::Boost(_) => {}
                 Cmd::Sprite { img, cx, cy, w: qw, h: qh, ang, uv, tint, alpha, additive } => sprite(&mut buf, (w, h), clip, img, (*cx, *cy, *qw, *qh, *ang), *uv, *tint, *alpha, *additive),
                 Cmd::Video { frame, cx, cy, w: qw, h: qh, tint, alpha } => sprite(&mut buf, (w, h), clip, &frame.to_rgba(), (*cx, *cy, *qw, *qh, 0.0), [0.0, 0.0, 1.0, 1.0], *tint, *alpha, false),
                 Cmd::Tris { pts, rgb, alpha, additive } => {

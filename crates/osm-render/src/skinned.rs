@@ -213,8 +213,11 @@ pub fn step_layer(a: f32, target: f32, dt_ms: f64) -> f32 {
 /// its trail) give out this much light (1 = stable; past 1 brighter, which needs HDR output: the game caps it at 1 without). Set by the game.
 static OBJECT_BRIGHTNESS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000); // 1.0
 pub fn set_object_brightness(k: f32) { OBJECT_BRIGHTNESS.store(k.to_bits(), std::sync::atomic::Ordering::Relaxed) }
-/// The colour factor for that light: colours are gamma-encoded (2.2), so k times the light is k^(1/2.2) on the colour.
-fn object_brightness() -> f32 { f32::from_bits(OBJECT_BRIGHTNESS.load(std::sync::atomic::Ordering::Relaxed)).powf(1.0 / 2.2) }
+fn object_light() -> f32 { f32::from_bits(OBJECT_BRIGHTNESS.load(std::sync::atomic::Ordering::Relaxed)) }
+/// Dimming (below 1): the colour factor for that light (colours are gamma-encoded, 2.2), 1 otherwise.
+fn object_dim() -> f32 { object_light().min(1.0).powf(1.0 / 2.2) }
+/// Brightening (past 1, HDR output): the highlights' light factor for `Cmd::Boost`, None otherwise.
+fn object_boost() -> Option<f32> { Some(object_light()).filter(|&k| k > 1.0) }
 
 /// Multiply the colour of the commands in `range` by `k` (sprites and slider bodies: tint; flat shapes: their colour).
 fn brighten(cv: &mut Canvas, range: std::ops::Range<usize>, k: f32) {
@@ -446,7 +449,7 @@ fn fail_fx(cmds: &mut [Cmd], n_all: f32, fall: &[(std::ops::Range<usize>, Option
                 }
                 Cmd::Tris { pts, .. } => pts.iter_mut().for_each(|p| p.1 = drop(p.1)),
                 // the fall is the playfield's; a video is never in these ranges
-                Cmd::Video { .. } | Cmd::Bloom { .. } | Cmd::Clip(_) => {}
+                Cmd::Video { .. } | Cmd::Bloom { .. } | Cmd::Clip(_) | Cmd::Boost(_) => {}
             }
         }
     }
@@ -1022,6 +1025,8 @@ impl Scene {
             }
         }
         let mut approaches = Vec::new();
+        // brighter objects: their highlights from here to the judgements
+        if let Some(k) = object_boost() { cv.cmds.push(Cmd::Boost(k)) }
         // objects that all ended over a second (plus the 50 window) before `t` have played out: start after them
         let first = self.end_max.partition_point(|&e| e + self.windows.2 + 1000 < t);
         for (oi, o) in self.objs.iter().enumerate().skip(first).rev() {
@@ -1205,6 +1210,7 @@ impl Scene {
             }
         }
         if let Some(l) = fall.last_mut().filter(|l| l.1.is_some()) { l.0.end = cv.cmds.len() }
+        if object_boost().is_some() { cv.cmds.push(Cmd::Boost(1.0)) }
         // judgement popups, one per circle / slider-final / spinner result and per missed slider head
         for e in self.recent_events(t, 1100).iter().filter(|e| matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin) || (e.part == judge::Part::Head && e.code == judge::MISS)) {
             let dt = t - e.t;
@@ -1238,10 +1244,12 @@ impl Scene {
         }
         // approach circles: the top of the hit-object layer (high-priority depth), over the objects and judgements, under the HUD
         let approaches_from = cv.cmds.len();
+        if let Some(k) = object_boost() { cv.cmds.push(Cmd::Boost(k)) }
         for (cx, cy, c, f) in approaches { blit(&mut cv, &sp.approach, cx, cy, unit, f.approach_scale, c, f.approach_alpha) }
+        if object_boost().is_some() { cv.cmds.push(Cmd::Boost(1.0)) }
         fall.push((approaches_from..cv.cmds.len(), None, 0.0));
-        // the hit object brightness: every circle / slider's commands and the approach circles
-        let k = object_brightness();
+        // dimmer objects: every circle / slider's commands and the approach circles
+        let k = object_dim();
         if k != 1.0 {
             for r in fall.iter().filter(|f| f.1.is_some()).map(|f| f.0.clone()).chain([approaches_from..cv.cmds.len()]).collect::<Vec<_>>() { brighten(&mut cv, r, k) }
         }
@@ -2085,7 +2093,9 @@ pub fn draw_cursor_fading(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
     let pos = pos_at(t);
     // the hit object brightness takes the cursor and its trail along
     let from = cv.cursor.unwrap_or(cv.cmds.len());
-    let brighten_cursor = |cv: &mut Canvas| { let k = object_brightness(); if k != 1.0 { let n = cv.cmds.len(); brighten(cv, from..n, k) } };
+    // dimmer: its colours; brighter: its highlights (a boost marker before it, ended after)
+    if let Some(k) = object_boost() { cv.cmds.insert(from, Cmd::Boost(k)) }
+    let brighten_cursor = |cv: &mut Canvas| { let k = object_dim(); if k != 1.0 { let n = cv.cmds.len(); brighten(cv, from..n, k) } if object_boost().is_some() { cv.cmds.push(Cmd::Boost(1.0)) } };
     if a <= 0.001 { return brighten_cursor(cv) }
     cursor_sprite(cv, sp, &c.cursor, pos, ratio, scale_at(t) * size, cursor_angle(sp, t, 0), a);
     if let Some(mid) = &c.middle { cursor_sprite(cv, sp, mid, pos, ratio, size, 0.0, a) }

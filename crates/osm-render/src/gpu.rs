@@ -49,6 +49,8 @@ pub struct Gpu {
     game: Option<(glow::Framebuffer, glow::Texture, usize, usize)>, out: Option<glow::Framebuffer>,
     /// HDR output: the program writing the frame to the window as scRGB, and its peak uniform
     hdr: Option<Prog>, hdr_cap: Option<glow::UniformLocation>,
+    /// the hit object highlight boost (`Cmd::Boost`), its `u_Boost` uniform (None: no boost, objects drawn plainly)
+    boost: Option<(Prog, Option<glow::UniformLocation>)>,
 }
 
 /// The finished frame to the window as scRGB (linear, 1.0 = 80 nits) for a compositor whose reference white is 203 nits: a value `v`
@@ -65,6 +67,22 @@ void main(void) {
     float m = max(max(c.r, c.g), c.b);
     if (m > u_Cap) c *= u_Cap / m;
     gl_FragColor = vec4(c, 1.0);
+}
+";
+
+/// osmium's hit object brightness past SDR white (`Cmd::Boost`): the sprite's colour (stable's `sh_Texture_fs`) with more light the
+/// closer it is to white, in linear light: × 1 + (k − 1)·L², L = its luminance (0..1). Near-white parts (rims, gloss, numbers) reach k
+/// times their light; the combo-coloured fill and the darker shading stay about as they are (colours aren't washed out, the shading
+/// keeps its contrast); each pixel keeps its colour.
+const BOOST_FS: &str = "#ifdef GL_ES\nprecision highp float;\n#endif
+varying vec4 v_Colour;
+varying vec2 v_TexCoord;
+uniform sampler2D m_Sampler;
+uniform float u_Boost;
+void main(void) {
+    vec4 c = v_Colour * texture2D(m_Sampler, v_TexCoord);
+    float l = dot(pow(clamp(c.rgb, 0.0, 1.0), vec3(2.2)), vec3(0.2126, 0.7152, 0.0722));
+    gl_FragColor = vec4(c.rgb * pow(1.0 + (u_Boost - 1.0) * l * l, 1.0 / 2.2), c.a);
 }
 ";
 
@@ -172,6 +190,7 @@ impl Gpu {
             // (no program: the window would show linear light as gamma-encoded, so that is an error)
             let hdr = if hdr { Some(program(&gl, &src("Texture2D_vs")?, HDR_FS)?) } else { None };
             let hdr_cap = hdr.as_ref().and_then(|p| gl.get_uniform_location(p.id, "u_Cap"));
+            let boost = program(&gl, &src("Texture2D_vs")?, BOOST_FS).map_err(|e| eprintln!("osmium: boost shader: {e}")).ok().map(|p| { let u = gl.get_uniform_location(p.id, "u_Boost"); (p, u) });
             let white = texture(&gl, 1, 1, Some(&[255; 4]));
             let grad = texture(&gl, TEX_W as u32, 1, None);
             let vbo = gl.create_buffer()?;
@@ -182,7 +201,7 @@ impl Gpu {
                 for (i, n) in ["u_Y", "u_U", "u_V"].iter().enumerate() { gl.uniform_1_i32(gl.get_uniform_location(p, n).as_ref(), i as i32) }
                 (p, gl.get_uniform_location(p, "u_Size"))
             });
-            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), tex: HashMap::new(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap })
+            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), tex: HashMap::new(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap, boost })
         }
     }
 
@@ -334,6 +353,7 @@ impl Gpu {
                     for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
                 }
                 // GL's scissor box is from the bottom-left
+                Cmd::Boost(k) => ops.push(Op::Boost(*k)),
                 Cmd::Clip(r) => ops.push(Op::Clip(r.map(|[x0, y0, x1, y1]| [x0 as i32, (h as f32 - y1) as i32, (x1 - x0) as i32, (y1 - y0) as i32]))),
             }
         }
@@ -345,7 +365,7 @@ impl Gpu {
             gl.clear(glow::COLOR_BUFFER_BIT);
             if self.proj_size != Some((w, h)) {
                 let proj = ortho(w, h);
-                for p in [&self.p2, &self.p3, &self.bloom.0] { gl.use_program(Some(p.id)); gl.uniform_matrix_4_f32_slice(Some(&p.proj), false, &proj) }
+                for p in [&self.p2, &self.p3, &self.bloom.0].into_iter().chain(self.boost.as_ref().map(|b| &b.0)) { gl.use_program(Some(p.id)); gl.uniform_matrix_4_f32_slice(Some(&p.proj), false, &proj) }
                 self.proj_size = Some((w, h));
             }
             gl.enable(glow::BLEND);
@@ -356,12 +376,15 @@ impl Gpu {
         }
         // what GL has set now: program, blend, texture (None: unknown)
         let mut state: (Option<glow::Program>, Option<bool>, Option<glow::Texture>) = (None, None, None);
+        // the highlight boost in force (1: none)
+        let mut boost = 1.0f32;
         for op in &ops {
             unsafe {
                 let gl = &self.gl;
                 match op {
                     Op::Draw { tex, additive, first, count } => {
-                        if state.0 != Some(self.p2.id) { gl.use_program(Some(self.p2.id)); state.0 = Some(self.p2.id) }
+                        let p = match &self.boost { Some((p, _)) if boost > 1.0 => p.id, _ => self.p2.id };
+                        if state.0 != Some(p) { gl.use_program(Some(p)); state.0 = Some(p) }
                         // alpha (ZERO, ONE): the window must stay opaque; a compositor treats a < 1 as translucent premultiplied pixels
                         // (overbright on KDE/HDR desktops, the desktop shows through)
                         if state.1 != Some(*additive) { gl.blend_func_separate(glow::SRC_ALPHA, if *additive { glow::ONE } else { glow::ONE_MINUS_SRC_ALPHA }, glow::ZERO, glow::ONE); state.1 = Some(*additive) }
@@ -380,6 +403,10 @@ impl Gpu {
                         state = (None, None, None);
                     }
                     Op::Clip(r) => { self.clip = *r; self.apply_clip() }
+                    Op::Boost(k) => {
+                        boost = *k;
+                        if let (Some((p, u)), true) = (&self.boost, boost > 1.0) { gl.use_program(Some(p.id)); gl.uniform_1_f32(u.as_ref(), boost); state.0 = Some(p.id) }
+                    }
                 }
             }
         }
@@ -617,6 +644,8 @@ enum Op<'a> {
     Body { path: &'a [(f32, f32)], radius: f32, grad: &'a [Rgba; TEX_W], bounds: [f32; 4], store: Option<u64> },
     Bloom { mag: f32, alpha: f32, redtint: f32, additive: bool, capture: bool, first: i32 },
     Clip(Option<[i32; 4]>),
+    /// the highlight boost for the draws that follow (1: none)
+    Boost(f32),
 }
 
 /// What a rendered slider body depends on (path, radius, gradient, frame size), hashed (FNV-1a over the 32-bit words).
