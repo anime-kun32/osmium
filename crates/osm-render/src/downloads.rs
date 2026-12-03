@@ -175,8 +175,9 @@ impl Panel {
     /// A ticked import dialog replaced by another collapses (image and buttons fold up and fade over `STACK_MOVE` ms) while its text slides
     /// down into the list (osmium's own; plain osu!direct dialogs just fade, as stable's).
     /// A stacked set becoming the dialog again (its newer tick was unticked) unfolds out of its entry instead, with the thumbnail it had.
-    pub fn respond_import(&mut self, now: f64, map: OnlineMap, exists: bool, pick: Option<u64>) {
-        let old = self.response.as_ref().and_then(|r| r.pick).filter(|_| pick.is_some());
+    /// `collapse`: the dialog shown is of a set still ticked (it goes into the list; else it just fades, as a plain click's does).
+    pub fn respond_import(&mut self, now: f64, map: OnlineMap, exists: bool, pick: Option<u64>, collapse: bool) {
+        let old = self.response.as_ref().and_then(|r| r.pick).filter(|_| pick.is_some() && collapse);
         let pin_kept = self.response.as_ref().is_some_and(|r| r.pinned);
         let sy = self.column_scroll(now);
         let expand = pick.and_then(|id| self.left.remove(&id)).map(|v| v.0);
@@ -836,7 +837,7 @@ mod tests {
         let at = |m: (f32, f32), wheel: f32, pressed: bool, released: bool| In { items: &[], mouse: m, pressed, released, wheel, size: (640, 480), in_direct: true, responding: true, playing: false, quiet: false };
         let mut t = 0.0;
         for _ in 0..30 { t += 16.0; p.update(t, &at((300.0, 200.0), 0.0, false, false)); }
-        p.respond_import(t, map(1), false, Some(101));
+        p.respond_import(t, map(1), false, Some(101), false);
         p.set_stack(t, (2..=12).map(|k| (100 + k as u64, map(k))).collect());
         // Import is pinned at the list's top (70), the column 22 lower; the stack starts 12 under the dialog's last button (Cancel / View
         // Listing, 20 + 2 each from 212): 212 + 44 − 2 + 12, on screen 22 lower
@@ -870,14 +871,14 @@ mod tests {
         let mut p = Panel::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[]);
         let map = |k: u32| OnlineMap::parse(&format!("x|Artist {k}|Title {k}|mapper|1|0|d|{k}|1|0|0|0")).unwrap();
         // ticked: 1 (the dialog), with 9 listed under it
-        p.respond_import(0.0, map(1), false, Some(1));
+        p.respond_import(0.0, map(1), false, Some(1), false);
         p.set_stack(0.0, vec![(9, map(9))]);
         let top = p.stack_top().unwrap();
         assert_eq!(move_y(p.stack_y[&9], 0.0), top);
         // 2 ticked: the list arrives first (1 is still the dialog: held back), then 2's dialog
         p.set_stack(1000.0, vec![(1, map(1)), (9, map(9))]);
         assert_eq!(p.stack.iter().map(|e| e.0).collect::<Vec<_>>(), [9]);
-        p.respond_import(1000.0, map(2), false, Some(2));
+        p.respond_import(1000.0, map(2), false, Some(2), true);
         assert_eq!(p.gone_response.as_ref().map(|g| g.2), Some(Some(1)));
         p.set_stack(1016.0, vec![(1, map(1)), (9, map(9))]);
         // 1 slides from the dialog's text down to the top slot, 9 one slot down, both over 300 ms (ease out)
@@ -892,7 +893,7 @@ mod tests {
     fn a_row_thumbnail_stands_in_until_the_large_one_arrives() {
         let mut p = Panel::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[]);
         let map = OnlineMap::parse("x|A|T|mapper|1|0|d|7|1|0|0|0").unwrap();
-        p.respond_import(0.0, map, false, Some(7));
+        p.respond_import(0.0, map, false, Some(7), false);
         p.response_placeholder(0.0, 7, Arc::new(Image { w: 80, h: 60, rgba: vec![255; 80 * 60 * 4] }));
         p.preview_started(10.0, 7);
         let r = p.response.as_ref().unwrap();
@@ -909,14 +910,14 @@ mod tests {
         let mut p = Panel::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[]);
         let map = |k: u32| OnlineMap::parse(&format!("x|Artist {k}|Title {k}|mapper|1|0|d|{k}|1|0|0|0")).unwrap();
         // 1 is the dialog with its thumbnail (preview playing: alpha 1, scale 1.2 once settled), then 2 is ticked: 1 collapses
-        p.respond_import(0.0, map(1), false, Some(1));
+        p.respond_import(0.0, map(1), false, Some(1), false);
         p.response_thumb(0.0, 1, Some(Image { w: 1, h: 1, rgba: vec![255; 4] }), true);
-        p.respond_import(1000.0, map(2), false, Some(2));
+        p.respond_import(1000.0, map(2), false, Some(2), true);
         p.set_stack(1016.0, vec![(1, map(1))]);
         let top = p.stack_top().unwrap();
         // 2 unticked: the list empties, then 1 is the dialog again, unfolding from its entry with the thumbnail as it was (no pop)
         p.set_stack(2000.0, vec![]);
-        p.respond_import(2000.0, map(1), false, Some(1));
+        p.respond_import(2000.0, map(1), false, Some(1), false);
         let r = p.response.as_ref().unwrap();
         // (on screen: the column is under the pinned Import)
         assert_eq!((r.expand, r.thumb.is_some(), r.alpha(2000.0), r.scale(2000.0)), (Some((top + PIN_H, 2000.0)), true, 1.0, 1.2));
@@ -925,10 +926,13 @@ mod tests {
         let r = p.response.as_ref().unwrap();
         assert_eq!((r.alpha(2100.0), r.scale(2100.0)), (1.0, 1.2));
         // a new tick replacing it unfolds in place (its text at the dialog's) while 1 collapses; the first dialog just opens
-        p.respond_import(3000.0, map(3), false, Some(3));
+        p.respond_import(3000.0, map(3), false, Some(3), true);
         assert_eq!(p.response.as_ref().unwrap().expand, Some((DIALOG_Y, 3000.0)));
+        // a plain click's dialog (nothing ticked) replacing it just opens: no unfold, no collapse
+        p.respond_import(4000.0, map(4), false, Some(4), false);
+        assert!(p.response.as_ref().unwrap().expand.is_none() && p.gone_response.as_ref().unwrap().2.is_none());
         let mut q = Panel::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[]);
-        q.respond_import(0.0, map(1), false, Some(1));
+        q.respond_import(0.0, map(1), false, Some(1), false);
         assert!(q.response.as_ref().unwrap().expand.is_none());
     }
 
@@ -939,7 +943,7 @@ mod tests {
         let at = |m: (f32, f32)| In { items: &[], mouse: m, pressed: false, released: false, wheel: 0.0, size: (640, 480), in_direct: true, responding: true, playing: false, quiet: false };
         let mut t = 0.0;
         for _ in 0..30 { t += 16.0; p.update(t, &at((300.0, 200.0))); }
-        p.respond_import(t, map(1), false, Some(1));
+        p.respond_import(t, map(1), false, Some(1), false);
         p.response_thumb(t, 1, Some(osm_assets::Image { w: 4, h: 4, rgba: vec![255; 64] }), false);
         p.set_stack(t, (2..=12).map(|k| (k as u64, map(k))).collect());
         // the mouse over the list shows the thumb (50 ms)

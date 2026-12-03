@@ -3155,11 +3155,11 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
                     });
                 }
                 // an install's set: the beatmap dialog, its large thumbnail (stable's cache, else the web), its own audio from the preview point
-                Event::RespondLocal(src, set) => {
+                Event::RespondLocal(src, set, collapse) => {
                     use osm_render::direct::Source;
                     let id = set.map.set_id;
                     ctx.stop_preview();
-                    ctx.dl_panel.borrow_mut().respond_import(cnow, set.map.clone(), set.exists, Some(osm_render::direct::Direct::import_row_id(src, &set.folder)));
+                    ctx.dl_panel.borrow_mut().respond_import(cnow, set.map.clone(), set.exists, Some(osm_render::direct::Direct::import_row_id(src, &set.folder)), collapse);
                     // the row's small thumbnail stands in until the large one is read (osmium's Data/bt cache, stable's, else the web: then cached)
                     if let Some(t) = d.import_row_thumb(id) { ctx.dl_panel.borrow_mut().response_placeholder(cnow, id, t) }
                     let own = ctx.inst.join("Data").join("bt").join(format!("{id}l.jpg"));

@@ -31,17 +31,17 @@ fn main() {
     while t < end {
         if dialog && t > 50.0 && p.responding().is_none() { p.respond(t, map.clone(), false, false) }
         if picks && t > 50.0 && p.responding().is_none() {
-            p.respond_import(t, map.clone(), false, Some(id(1)));
+            p.respond_import(t, map.clone(), false, Some(id(1)), false);
             // a 160 × 120 stand-in for the set's large thumbnail
             p.response_thumb(t, 1011011, Some(osm_assets::Image { w: 160, h: 120, rgba: [200, 120, 60, 255].repeat(160 * 120) }), true);
         }
-        if picks && swap && (300.0..316.6).contains(&t) { p.respond_import(t, m(99), false, Some(id(99))) }
+        if picks && swap && (300.0..316.6).contains(&t) { p.respond_import(t, m(99), false, Some(id(99)), true) }
         if picks {
             let swapped = swap && t >= 300.0 && !(unswap && t >= 900.0);
             let first = swapped.then(|| (id(1), map.clone()));
             let rest = if late && t < 300.0 { 2..2 } else { 2..10 };
             p.set_stack(t, first.into_iter().chain(rest.map(|k| (id(k as u64), m(k)))).collect());
-            if unswap && (900.0..916.6).contains(&t) { p.respond_import(t, map.clone(), false, Some(id(1))) }
+            if unswap && (900.0..916.6).contains(&t) { p.respond_import(t, map.clone(), false, Some(id(1)), false) }
         }
         let (mouse, wheel) = if picks { ((w as f32 - 40.0, h as f32 * 0.5), if (200.0..216.6).contains(&t) { -notches } else { 0.0 }) } else { ((w as f32 * 0.5, h as f32 * 0.5), 0.0) };
         p.update(t, &In { items: &items, mouse, pressed: false, released: false, wheel, size: (w, h), in_direct: dialog || picks, responding: p.responding().is_some(), playing: false, quiet: false });

@@ -111,8 +111,9 @@ pub enum Event {
     ImportScan(Source),
     /// import these sets (by folder) from that install (`copy_stable_set` / `copy_lazer_set`), answer each with `imported`
     Import(Source, Vec<String>),
-    /// an install's set was clicked: show it in the beatmap dialog (`Panel::respond_import`) with its preview
-    RespondLocal(Source, LocalSet),
+    /// an install's set was clicked or ticked: show it in the beatmap dialog (`Panel::respond_import`) with its preview; true: the
+    /// dialog it replaces is of a set still ticked (it collapses into the list)
+    RespondLocal(Source, LocalSet, bool),
     /// the tab changed, or the Import tab changed install: close the beatmap dialog
     ImportClosed,
 }

@@ -241,7 +241,9 @@ impl ImportTab {
         match top {
             Some(it) if shown(it) => self.dialog_ticked = true,
             Some(it) => {
-                d.events.push(Event::RespondLocal(self.source, it.set.clone()));
+                // (the dialog it replaces collapses into the list when its set is still ticked)
+                let collapse = self.responding.as_deref().is_some_and(|f| self.items.iter().flatten().any(|i| i.selected && i.set.folder == f));
+                d.events.push(Event::RespondLocal(self.source, it.set.clone(), collapse));
                 (self.responding, self.dialog_ticked) = (Some(it.set.folder.clone()), true);
             }
             None if self.dialog_ticked => {
@@ -497,7 +499,7 @@ impl ImportTab {
                             // (its dialog closes, as with the dialog's own Import)
                             if self.import_folder(now, &folder) { d.events.extend([Event::Import(self.source, vec![folder]), Event::ImportClosed]); self.responding = None }
                         } else {
-                            d.events.push(Event::RespondLocal(self.source, it.set.clone()));
+                            d.events.push(Event::RespondLocal(self.source, it.set.clone(), false));
                             (self.responding, self.dialog_ticked) = (Some(folder), false);
                         }
                     }
@@ -648,7 +650,7 @@ mod tests {
         assert_eq!(d.import.as_ref().unwrap().shown, [0, 1]);
         // nothing ticked: a row click opens its dialog, a second one with the dialog up imports it
         click(&mut d, &mut t, (100.0, 95.0));
-        assert!(matches!(&d.take_events()[..], [Event::RespondLocal(Source::Stable, s)] if s.folder == "1 a"));
+        assert!(matches!(&d.take_events()[..], [Event::RespondLocal(Source::Stable, s, false)] if s.folder == "1 a"));
         d.set_responding(Some(5));
         click(&mut d, &mut t, (100.0, 95.0));
         // (its dialog closes)
@@ -659,7 +661,7 @@ mod tests {
         click(&mut d, &mut t, (20.0, 125.0));
         let o = d.import.as_ref().unwrap();
         assert!(o.items.as_ref().unwrap()[1].selected && o.look(1, t, 640.0).bg.0 == PINK);
-        assert!(matches!(&d.take_events()[..], [Event::RespondLocal(Source::Stable, s)] if s.folder == "2 b"));
+        assert!(matches!(&d.take_events()[..], [Event::RespondLocal(Source::Stable, s, _)] if s.folder == "2 b"));
         click(&mut d, &mut t, (100.0, 125.0));
         assert!(!d.import.as_ref().unwrap().items.as_ref().unwrap()[1].selected);
         assert_eq!(d.take_events(), [Event::ImportClosed]);
@@ -680,7 +682,7 @@ mod tests {
         click(&mut d, &mut t, (380.0, 30.0));
         d.import_pick(t, "2 b");
         let ev = d.take_events();
-        assert!(matches!(&ev[..], [Event::RespondLocal(_, s), Event::Import(Source::Stable, f), Event::ImportClosed] if s.folder == "2 b" && f == &["2 b"]));
+        assert!(matches!(&ev[..], [Event::RespondLocal(_, s, _), Event::Import(Source::Stable, f), Event::ImportClosed] if s.folder == "2 b" && f == &["2 b"]));
         d.imported(t, Source::Stable, "1 a", true);
         d.imported(t, Source::Stable, "2 b", false);
         let o = d.import.as_ref().unwrap();
@@ -710,7 +712,7 @@ mod tests {
         click(&mut d, &mut t, (600.0, 10.0));
         let ev = d.take_events();
         assert!(d.import.as_ref().unwrap().items.as_ref().unwrap()[1].selected);
-        assert!(!ev.iter().any(|e| matches!(e, Event::ImportScan(_))) && ev.iter().any(|e| matches!(e, Event::RespondLocal(_, s) if s.folder == "2 b")));
+        assert!(!ev.iter().any(|e| matches!(e, Event::ImportScan(_))) && ev.iter().any(|e| matches!(e, Event::RespondLocal(_, s, _) if s.folder == "2 b")));
     }
 
     #[test]
@@ -815,7 +817,7 @@ mod tests {
         d.import = Some(Box::new(o));
         d.on_import = true;
         let mut t = 1000.0;
-        let dialog = |e: &[Event]| e.iter().find_map(|e| if let Event::RespondLocal(_, s) = e { Some(s.folder.clone()) } else { None });
+        let dialog = |e: &[Event]| e.iter().find_map(|e| if let Event::RespondLocal(_, s, _) = e { Some(s.folder.clone()) } else { None });
         // each tick becomes the dialog; the earlier ones are listed under it, newest first
         click(&mut d, &mut t, (20.0, 95.0));
         assert_eq!((dialog(&d.take_events()).as_deref(), d.import_panel_stack().len()), (Some("1 a"), 0));
