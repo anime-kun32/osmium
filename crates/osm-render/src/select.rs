@@ -2559,7 +2559,8 @@ impl SongSelect {
         }
     }
     /// a supporter-only ranking row: no hover effect (400)
-    fn drop_off(&self, j: usize, k: usize) -> bool { j == 2 && RANKS[k].2 }
+    /// A supporter-only ranking without supporter: grey, no hover (still clickable: it says supporter is needed), like stable.
+    fn drop_off(&self, j: usize, k: usize) -> bool { j == 2 && RANKS[k].2 && !self.supporter }
 
     /// pText's border effect (`TextBorder`): the text over itself in (20,20,20) α160 offset by a pixel each way; white.
     #[allow(clippy::too_many_arguments)]
