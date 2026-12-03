@@ -61,9 +61,13 @@ pub fn mirror() -> Option<&'static Mirror> { MIRROR.get() }
 /// osu!direct has somewhere to search and download: the mirror, else the bancho server's website (stable's routes).
 pub fn available() -> bool { mirror().is_some() || crate::bancho::server().is_some() }
 
-/// The main menu offers osu!direct: always in osmium (its Import tab works offline; searching without a server or mirror finds
-/// nothing), else only with somewhere to search, as before.
-pub fn shown() -> bool { available() || crate::extras::enabled() }
+static IMPORTABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// There is an osu!(stable) install / osu!(lazer) library to import from (osu!direct's Import tab).
+pub fn set_importable(on: bool) { IMPORTABLE.store(on, std::sync::atomic::Ordering::Relaxed) }
+
+/// The main menu offers osu!direct: with somewhere to search, or (osmium) offline with something to import (the Import tab); with
+/// neither, both its tabs would be dead: hidden.
+pub fn shown() -> bool { available() || (crate::extras::enabled() && IMPORTABLE.load(std::sync::atomic::Ordering::Relaxed)) }
 
 /// A set's download URL (`None`: no osu!direct). The bancho server gets the login, like stable; a mirror never does.
 pub fn download_url(set: u32, no_video: bool, user: &str, password_md5: &str) -> Option<String> {

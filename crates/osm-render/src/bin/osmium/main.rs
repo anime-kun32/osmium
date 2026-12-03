@@ -2090,6 +2090,8 @@ fn game_main() {
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), dl_events: Default::default(), import_rows: Default::default(), import_unpicks: Default::default(), import_chan: mpsc::channel(), import_events: Default::default(), import_progress: Default::default(), import_picks: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(), preview_fade: Default::default(), preview_out: Default::default(), preview_next: Default::default(), preview_t: std::cell::Cell::new(f64::NAN), preview_held: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
+    // osu!direct shows offline only with something to import
+    { let (s, l) = import_installs(ctx.inst); osm_render::direct::set_importable(s.is_some() || l.is_some()) }
     // decode before the menu runs: a sample decoded on first use stalls the frame ~50 ms (the 100 ms exit collapse was skipped entirely)
     // the cfg's screen setup, at once (no transition at start-up)
     let first = ctx.want_setup(&win, 0.0);
@@ -2975,6 +2977,13 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
 enum CopyMsg { One(osm_render::direct::Source, String, bool), Progress(osm_render::direct::Source, String, f64), Batch(Vec<String>, usize) }
 
 /// osu!direct (stable's OnlineSelection mode) over the menu background; returns when Back / Esc / a window close faded it out.
+/// The installs maps can be imported from: the osu!(stable) install (not when it is the data folder itself) and osu!(lazer)'s library
+/// (only ever read).
+fn import_installs(inst: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    (osm_assets::local::find_install().ok().filter(|p| canon(p) != canon(inst)), osm_db::lazer::find_data_dir())
+}
+
 fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_audio::Engine, bank: &osm_audio::Bank, bg: (Arc<osm_assets::Image>, f32)) {
     use osm_render::direct::{Action, Direct, Event, In};
     close_options(ctx);
@@ -2983,11 +2992,8 @@ fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_aud
     let library = || ctx.sets.borrow().iter().flatten().map(|m| m.ids[1] as u32).filter(|&s| s > 0).collect();
     d.set_library(0.0, library());
     let mut lib_gen = ctx.library_gen.get();
-    // the osu!(stable) install maps can be imported from (not when it is the data folder itself)
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let stable = osm_assets::local::find_install().ok().filter(|p| canon(p) != canon(ctx.inst));
-    // and osu!(lazer)'s library (only ever read): its sets' file lists once scanned, by the folder they get
-    let lazer = osm_db::lazer::find_data_dir();
+    let (stable, lazer) = import_installs(ctx.inst);
+    // osu!(lazer)'s sets' file lists once scanned, by the folder they get
     let mut lazer_files: std::collections::HashMap<String, osm_render::direct::LazerFiles> = Default::default();
     // each listed set's "Artist - Title", for the import notification
     let mut import_titles: std::collections::HashMap<(osm_render::direct::Source, String), String> = Default::default();
