@@ -210,6 +210,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     away: std::cell::Cell<bool>, opts_shown: std::cell::Cell<Option<bool>>,
     /// CompatibilityContext as last seen (a change restarts the game) and the restart pending
     compat: std::cell::Cell<bool>, threaded: std::cell::Cell<bool>, hdr: std::cell::Cell<bool>, restart: std::cell::Cell<bool>,
+    /// the next `game` watches the replay of the play just finished: it keeps that play's DT / HT rates
+    keep_rates: std::cell::Cell<bool>,
     /// Options > Audio > Offset wizard was clicked (the menu / song select open it)
     offset_wizard: std::cell::Cell<bool>,
     /// DetectPerformanceIssues' background-app scan: on (shared with its thread) and what it found
@@ -2064,7 +2066,7 @@ fn game_main() {
         dialogs: RefCell::new(osm_render::dialog::Dialogs::new(&skin, builtin)), keybinds: RefCell::new(osm_render::keybinds::KeyBindings::new(&skin, builtin)), collections: RefCell::new(osm_render::collections::CollectionDialog::new(&skin, builtin)), account: RefCell::new(osm_render::account::AccountDialog::new(&skin, builtin)), account_replies: mpsc::channel(), last_username: osu_db_player(inst), mania_layout: RefCell::new(osm_render::mania_layout::ManiaLayout::new(&skin, builtin)), force_reskin: Default::default(), skin_load: Default::default(), mod_select: RefCell::new(osm_render::modselect::ModSelect::new(&skin, builtin)), dialog_pick: Default::default(), dialog_buttons: Default::default(), fade: std::cell::Cell::new((0.0, Fade::Idle, f64::NAN)), music_k: std::cell::Cell::new(100.0), leaving_play: Default::default(), exiting: Default::default(), exit_at: std::cell::Cell::new(f64::NAN), boss: Default::default(), boss_pause: Default::default(), crash_hold: Default::default(), music_cap: std::cell::Cell::new(100.0), ui_last: std::cell::Cell::new(f64::MIN), active: std::cell::Cell::new(true),
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), retry_from_play: Default::default(), dim_level: Default::default(), touch_device: Default::default(), submitting: Default::default(), submission: Default::default(), favourite_sets: Default::default(), play_count: Default::default(), retry_count: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), unsubmitted: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), play_exit: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
-        display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), threaded: std::cell::Cell::new(cfg_threaded), hdr: std::cell::Cell::new(cfg_hdr), restart: Default::default(), offset_wizard: Default::default(),
+        display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), threaded: std::cell::Cell::new(cfg_threaded), hdr: std::cell::Cell::new(cfg_hdr), keep_rates: Default::default(), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), discord: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
@@ -2149,6 +2151,14 @@ fn game_main() {
 }
 
 /// The Threading mode option: multi-threaded unless the cfg says SingleThread (stable mode, `LEGACY=1`: always single-threaded).
+/// osmium's custom speeds (Options > Gameplay): the Double Time / Nightcore and Half Time rates, to the hundredth; stable's 1.5 / 0.75
+/// with `LEGACY=1`.
+fn user_rates(cfg: &options::Cfg) -> (f64, f64) {
+    if !osm_render::extras::enabled() { return osm_beatmap::score::STABLE_RATES }
+    let r = |k: &str, d: f64, lo: f64, hi: f64| (cfg.num(k, d).clamp(lo, hi) * 100.0).round() / 100.0;
+    (r("RateDoubleTime", 1.5, 1.01, 2.0), r("RateHalfTime", 0.75, 0.5, 0.99))
+}
+
 /// osmium's HDR output option (Options > Graphics, default on; read at start: the window's buffers depend on it).
 fn hdr_output(cfg: &options::Cfg) -> bool { osm_render::extras::enabled() && cfg.bool("HdrOutput", true) }
 
@@ -3454,6 +3464,8 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
     sel.lb = std::mem::take(&mut *ctx.leaderboards.borrow_mut());
     sel.clock_offset = t0.duration_since(ctx.t0).as_secs_f64() * 1000.0;
     let result = loop {
+        // song select shows BPM / length / pp at the player's speeds (a score's ranking opened from here sets stable's)
+        { let (dt, ht) = user_rates(&ctx.opts.borrow().cfg); osm_beatmap::score::set_rates(dt, ht) }
         let f0 = Instant::now();
         win.update();
         // closing the window runs the Exit transition over song select, then quits; a close during it goes through
@@ -4220,6 +4232,12 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // watching a replay drops Cinema (and Auto with it) from the selected mods
     if replay.is_some() && ctx.mods.get() & osm_render::modselect::CINEMA != 0 { ctx.mods.set(ctx.mods.get() & !(osm_render::modselect::AUTO | osm_render::modselect::CINEMA)) }
     let mods = ctx.mods.get();
+    // the player's own speeds for DT / NC / HT (osmium's custom speed); a watched replay plays at stable's
+    // (the replay of the play just finished keeps the rates it was played at)
+    if !(replay.is_some() && ctx.keep_rates.take()) {
+        let (dt, ht) = if replay.is_some() { osm_beatmap::score::STABLE_RATES } else { user_rates(&ctx.opts.borrow().cfg) };
+        osm_beatmap::score::set_rates(dt, ht);
+    }
     let cinema = mods & osm_render::modselect::CINEMA != 0;
     let src = osm_beatmap::decode(&std::fs::read(map_path).expect("read map"));
     let folder = map_path.parent().unwrap().to_path_buf();
@@ -4596,7 +4614,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             online: replaying && watch_online.1,
             supporter: osm_render::bancho::ME.read().ok().is_some_and(|m| m.as_ref().is_some_and(|m| m.privileges & 4 != 0)),
             show: ctx.opts.borrow().cfg.bool("ShowReplayComments", false) });
-        osm_render::replay_overlay::ReplayOverlay::new(&skin, ctx.builtin, (replaying || generated).then_some(name.as_str()), &title, mods & (AUTO | TARGET) != 0, comments, now0)
+        osm_render::replay_overlay::ReplayOverlay::new(&skin, ctx.builtin, (replaying || generated).then_some(name.as_str()), &title, mods & (AUTO | TARGET) != 0 || osm_beatmap::score::custom_rate(mods), comments, now0)
     };
     // the comment server's answers: the fetched comments, a posted one answered, a picked colour
     let (comment_tx, comment_rx) = mpsc::channel::<CommentReply>();
@@ -4753,14 +4771,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let ff_rate = std::cell::Cell::new(1.0f64);
     let (map_offset, universal_offset) = {
         let (local, online) = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or((0, 0), |d| d.offsets);
-        let rate = if mods & 0x40 != 0 { 1.5 } else if mods & 0x100 != 0 { 0.75 } else { 1.0 };
+        let rate = osm_beatmap::score::rate(mods);
         let v4 = if bm.format_version < 5 { 24.0 } else { 0.0 };
         (v4 + (local + online) as f64, ctx.opts.borrow().cfg.num("Offset", 0.0) * rate)
     };
     let clock_offset = || (map_offset - universal_offset * ff_rate.get()).trunc();
     // music engine started at song time `at` / its song time now
     // DT / HT change the tempo (pitch kept, stable's BASS_FX tempo stream), NC the channel frequency (pitch up)
-    let (tempo0, freq0) = if mods & osm_render::modselect::NC != 0 { (1.0, 1.5) } else if mods & osm_render::modselect::DT != 0 { (1.5, 1.0) } else if mods & osm_render::modselect::HT != 0 { (0.75, 1.0) } else { (1.0, 1.0) };
+    let (tempo0, freq0) = if mods & osm_render::modselect::NC != 0 { (1.0, osm_beatmap::score::rate(mods)) } else { (osm_beatmap::score::rate(mods), 1.0) };
     let music_speed = || if mods & osm_render::modselect::NC != 0 { (tempo0, freq0 * ff_rate.get()) } else { (tempo0 * ff_rate.get(), freq0) };
     let start_music = |m: Option<Arc<osm_audio::Music>>, at: f64| { let (tempo, freq) = music_speed(); osm_audio::Engine::start_with_speed(m, at + clock_offset(), tempo, freq) };
     let music_time = |e: &osm_audio::Engine| e.song_time().round_ties_even() - clock_offset();
@@ -5809,7 +5827,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // Auto plays as a replay in stable (replay mode on, score by "osu!"), so its result shows as a watched replay's
         match run_ranking(win, ctx, &bm, map_path, &j, replaying || generated, (replaying || generated).then_some(replay_player.as_str()), &engine, &rec, skip_boundary) {
             Action::Retry => return true,
-            Action::Replay => { let inputs = j.inputs.clone(); drop(engine); return game(win, ctx, map_path, Some(inputs)) }
+            // (the play's own replay keeps the play's speeds)
+            Action::Replay => { let inputs = j.inputs.clone(); drop(engine); ctx.keep_rates.set(true); return game(win, ctx, map_path, Some(inputs)) }
             _ => { if !nightcore { ctx.play_exit.set(Some((engine.song_time(), false))) } return false }
         }
     }
@@ -5833,7 +5852,8 @@ fn submit_play(ctx: &Ctx, map_path: &Path, mania: bool, convert_keys: Option<usi
     let ui = ctx.online.borrow();
     let not_submitted = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).is_some_and(|d| d.status == 1);
     let mods = sub.score.mods;
-    let unranked = mods & (AUTO | TARGET) != 0 || (mania && mods & (HR | RANDOM | COOP) != 0) || convert_keys.is_some_and(|k| !(4..=9).contains(&k));
+    // (osmium's custom speed never submits)
+    let unranked = mods & (AUTO | TARGET) != 0 || (mania && mods & (HR | RANDOM | COOP) != 0) || convert_keys.is_some_and(|k| !(4..=9).contains(&k)) || osm_beatmap::score::custom_rate(mods);
     if not_submitted || unranked { return false }
     // offline (no server) nothing is submitted, so no "Loading results..." either; signed out, stable still waits for one
     if !ui.net.enabled() { return false }
@@ -5895,7 +5915,8 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
     // the play as a local score: a passed play that is not watched, not Relax / Autopilot (stable's `loadLocalUserScore`)
-    let local = (!replaying && mods & (osm_render::modselect::RX | osm_render::modselect::AP) == 0).then(|| local_play(&s, &md5, j, false, rec, skip_boundary));
+    // (a custom speed isn't kept: scores.db has no place for the rate, the score would read as stable's DT / HT)
+    let local = (!replaying && mods & (osm_render::modselect::RX | osm_render::modselect::AP) == 0 && !osm_beatmap::score::custom_rate(mods)).then(|| local_play(&s, &md5, j, false, rec, skip_boundary));
     // the map's local scores in this mode, before this play is added
     let mode = if mania { 3 } else if catch { 2 } else { 0 };
     let kept: Vec<osm_db::Score> = std::fs::read(ctx.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok())
@@ -6023,6 +6044,8 @@ fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, online: Option
 /// online score's (online id, mode): its Replay downloads the replay (`osu-getreplay.php`), returned with the seed when it has frames.
 fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, mut rk: osm_render::ranking::Ranking, replaying: bool, applause: bool, local_online: i32, music: Option<&osm_audio::Engine>, export: &dyn Fn(f32), from_select: bool, online: Option<(i64, u8)>, net: Option<RankNet>) -> (osm_render::ranking::Action, osm_render::ranking::Ranking, Option<(Vec<osm_db::Frame>, i32)>) {
     use osm_render::ranking::Action;
+    // a score opened from song select was played at stable's speeds
+    if from_select { osm_beatmap::score::set_rates(osm_beatmap::score::STABLE_RATES.0, osm_beatmap::score::STABLE_RATES.1) }
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     // its sounds stop when the screen goes (applause + every sample)
     let sfx = osm_audio::Engine::start(None, 0.0);

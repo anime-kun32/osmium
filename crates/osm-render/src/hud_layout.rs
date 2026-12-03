@@ -135,7 +135,7 @@ impl Info {
         let m = |k: &str| bm.metadata.get(k).map_or(String::new(), |s| s.trim().to_owned());
         let pick = |orig: String, roman: String| if unicode && !orig.is_empty() { orig } else { roman };
         let d = |k: &str, def: f64| bm.difficulty.get(k).copied().unwrap_or(def);
-        let rate = if mods & (64 | 512) != 0 { 1.5 } else if mods & 256 != 0 { 0.75 } else { 1.0 };
+        let rate = osm_beatmap::score::rate(mods);
         let od = adjust(d("OverallDifficulty", 5.0), 1.4, mods);
         let ar = adjust(d("ApproachRate", d("OverallDifficulty", 5.0)), 1.4, mods);
         let mode = bm.general.get("Mode").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(0);

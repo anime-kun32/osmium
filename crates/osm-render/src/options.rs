@@ -565,6 +565,13 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     let stars = format!(" {}", t.l("Options_Gameplay_Stars"));
     t.slider("Options_Gameplay_MinimumStars", "DisplayStarsMinimum", 0.0, 0.0, 10.0, false, false, &stars);
     t.slider("Options_Gameplay_MaximumStars", "DisplayStarsMaximum", 10.0, 0.0, 10.0, false, false, "");
+    // osmium's own: the speed of Double Time / Nightcore and of Half Time (plays at other than stable's 1.5x / 0.75x are neither submitted nor saved)
+    if crate::extras::enabled() {
+        t.sub("Mod speed", &["double time", "nightcore", "half time", "rate"], false);
+        t.slider("Double Time / Nightcore speed", "RateDoubleTime", 1.5, 1.01, 2.0, false, false, "x");
+        t.slider("Half Time speed", "RateHalfTime", 0.75, 0.5, 0.99, false, false, "x");
+        t.label("Plays at other speeds than 1.5x / 0.75x are not submitted or saved.".into(), YELLOW, false);
+    }
 
     t.section("Options_TabAudio", 0xf026, "volume_off");
     t.sub("Options_Audio_Device", &[], false);

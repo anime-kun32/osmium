@@ -1,4 +1,5 @@
 //! Performance points of a local play, from rosu-pp (osu!lazer's pp algorithm). Stable itself only shows pp the server sent.
+//! DT / NC / HT play at `score::rate` (a custom speed included).
 use rosu_pp::{any::ScoreState, model::mode::GameMode, Beatmap, Difficulty, GradualPerformance, Performance};
 
 /// A play's judgement counts, as stable stores them (mania: geki = 320s, katu = 200s).
@@ -10,7 +11,7 @@ pub struct Hits { pub n300: u32, pub n100: u32, pub n50: u32, pub geki: u32, pub
 pub fn performance(bytes: &[u8], mode: i32, mods: i32, h: Hits, score: Option<i32>) -> Option<f64> {
     let map = Beatmap::from_bytes(bytes).ok()?;
     let mode = match mode { 1 => GameMode::Taiko, 2 => GameMode::Catch, 3 => GameMode::Mania, _ => GameMode::Osu };
-    let mut p = Performance::new(&map).try_mode(mode).ok()?.mods(mods as u32).lazer(false)
+    let mut p = Performance::new(&map).try_mode(mode).ok()?.mods(mods as u32).clock_rate(crate::score::rate(mods)).lazer(false)
         .n300(h.n300).n100(h.n100).n50(h.n50).n_geki(h.geki).n_katu(h.katu).misses(h.miss).combo(h.max_combo);
     if let Some(s) = score { p = p.legacy_total_score(s.max(0) as u32) }
     p.checked_calculate().ok().map(|a| a.pp())
@@ -20,7 +21,7 @@ pub fn performance(bytes: &[u8], mode: i32, mods: i32, h: Hits, score: Option<i3
 pub fn best(bytes: &[u8], mode: i32, mods: i32) -> Option<(f64, f64)> {
     let map = Beatmap::from_bytes(bytes).ok()?;
     let mode = match mode { 1 => GameMode::Taiko, 2 => GameMode::Catch, 3 => GameMode::Mania, _ => GameMode::Osu };
-    let a = Performance::new(&map).try_mode(mode).ok()?.mods(mods as u32).lazer(true).checked_calculate().ok()?;
+    let a = Performance::new(&map).try_mode(mode).ok()?.mods(mods as u32).clock_rate(crate::score::rate(mods)).lazer(true).checked_calculate().ok()?;
     Some((a.stars(), a.pp()))
 }
 
@@ -31,7 +32,7 @@ impl Live {
     pub fn new(bytes: &[u8], mode: i32, mods: i32) -> Option<Live> {
         let map = Beatmap::from_bytes(bytes).ok()?;
         let mode = match mode { 1 => GameMode::Taiko, 2 => GameMode::Catch, 3 => GameMode::Mania, _ => GameMode::Osu };
-        let gradual = GradualPerformance::new_with_mode(Difficulty::new().mods(mods as u32).lazer(false), &map, mode).ok()?;
+        let gradual = GradualPerformance::new_with_mode(Difficulty::new().mods(mods as u32).clock_rate(crate::score::rate(mods)).lazer(false), &map, mode).ok()?;
         Some(Live { gradual, done: 0, last: 0.0 })
     }
 

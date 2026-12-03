@@ -70,11 +70,11 @@ pub fn hit_object_radius(cs_scale: f64, window_height: u32) -> f32 {
 pub struct ManiaWindows { pub w320: i32, pub w300: i32, pub w200: i32, pub w100: i32, pub w50: i32, pub miss: i32 }
 
 /// `v2` = stable's branch taken when the player's score object has a flag set (ScoreV2-style windows, OD-ranged; semantics of that
-/// field not fully traced). Otherwise the classic windows: 300 = 34+3*(10-OD) etc. Each is scaled by HR (/1.4) or EZ (*1.4), then DT (*1.5) / HT (*0.75), truncated.
+/// field not fully traced). Otherwise the classic windows: 300 = 34+3*(10-OD) etc. Each is scaled by HR (/1.4) or EZ (*1.4), then by the play's rate (`score::rate`: DT 1.5, HT 0.75), truncated.
 pub fn mania_windows(od: f32, mods: i32, v2: bool) -> ManiaWindows {
     let adj = |w: f64| {
         let mut w = if mods & HARD_ROCK != 0 { w / 1.4 } else if mods & EASY != 0 { w * 1.4 } else { w };
-        if mods & DOUBLE_TIME != 0 { w *= 1.5 } else if mods & HALF_TIME != 0 { w *= 0.75 }
+        w *= crate::score::rate(mods);
         w as i32
     };
     let r = |a: f64, b: f64, c: f64| difficulty_range(od as f64, a, b, c, 0);

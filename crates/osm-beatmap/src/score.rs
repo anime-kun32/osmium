@@ -54,15 +54,35 @@ pub fn hit_score(base: i32, combo: i32, difficulty_multiplier: i32, mod_multipli
     base + ((combo - 1).max(0) as f64 * ((base / 25) as f64 * (difficulty_multiplier as f64 * mod_multiplier))) as i32
 }
 
-/// Scale by playback rate (DT 1.5x, HT 0.75x). Nightcore always carries DT.
-pub fn to_rate(v: f64, mods: i32) -> f64 {
-    if mods & Mods::DOUBLE_TIME != 0 { v * 1.5 } else if mods & Mods::HALF_TIME != 0 { v * 0.75 } else { v }
+/// The playback rates of Double Time (Nightcore always carries it) and Half Time: stable's 1.5 and 0.75, unless the player set their own
+/// (osmium's custom speed; the game sets it for its own plays, replays play at stable's).
+static RATES: [std::sync::atomic::AtomicU64; 2] = [std::sync::atomic::AtomicU64::new(1.5f64.to_bits()), std::sync::atomic::AtomicU64::new(0.75f64.to_bits())];
+pub const STABLE_RATES: (f64, f64) = (1.5, 0.75);
+
+/// Set the Double Time / Nightcore and Half Time rates (`STABLE_RATES` for stable's).
+pub fn set_rates(dt: f64, ht: f64) {
+    for (r, v) in RATES.iter().zip([dt, ht]) { r.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed) }
 }
 
-/// Inverse of `to_rate` (e.g. song-time ms -> real-time ms).
-pub fn from_rate(v: f64, mods: i32) -> f64 {
-    if mods & Mods::DOUBLE_TIME != 0 { v / 1.5 } else if mods & Mods::HALF_TIME != 0 { v / 0.75 } else { v }
+/// Playback rate of `mods`: the Double Time rate with DT (and NC), the Half Time rate with HT, else 1.
+pub fn rate(mods: i32) -> f64 {
+    let get = |i: usize| f64::from_bits(RATES[i].load(std::sync::atomic::Ordering::Relaxed));
+    if mods & Mods::DOUBLE_TIME != 0 { get(0) } else if mods & Mods::HALF_TIME != 0 { get(1) } else { 1.0 }
 }
+
+/// Stable's playback rate of `mods` (1.5 / 0.75 / 1), whatever the custom rates (star ratings as osu!.db keeps them).
+pub fn stable_rate(mods: i32) -> f64 {
+    if mods & Mods::DOUBLE_TIME != 0 { STABLE_RATES.0 } else if mods & Mods::HALF_TIME != 0 { STABLE_RATES.1 } else { 1.0 }
+}
+
+/// The play's rate isn't stable's (a custom speed): such a play is neither submitted nor kept as a local score.
+pub fn custom_rate(mods: i32) -> bool { rate(mods) != stable_rate(mods) }
+
+/// Scale by playback rate (`rate`: DT 1.5x, HT 0.75x unless set otherwise). Nightcore always carries DT.
+pub fn to_rate(v: f64, mods: i32) -> f64 { v * rate(mods) }
+
+/// Inverse of `to_rate` (e.g. song-time ms -> real-time ms).
+pub fn from_rate(v: f64, mods: i32) -> f64 { v / rate(mods) }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grade { F, D, C, B, A, S, SH, X, XH }

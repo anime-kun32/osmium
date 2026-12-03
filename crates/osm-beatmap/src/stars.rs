@@ -43,7 +43,8 @@ pub fn osu_all(text: &str, window_height: u32) -> Vec<(i32, f32)> {
 pub fn osu(bm: &Beatmap, mods: i32, window_height: u32) -> f64 {
     let map = prepare(bm, mods, window_height);
     if map.objects.is_empty() { return 0.0; }
-    let clock = if mods & DOUBLE_TIME != 0 { 1.5 } else if mods & HALF_TIME != 0 { 0.75 } else { 1.0 };
+    // (osu!.db's ratings: stable's rates whatever the custom speed)
+    let clock = crate::score::stable_rate(mods);
     let mut d: Vec<DiffObject> = Vec::with_capacity(map.objects.len());
     for i in 1..map.objects.len() {
         let o = DiffObject::new(&map.objects, i, &d, clock, map.hit_window, map.radius, map.preempt);
@@ -882,7 +883,7 @@ pub const MANIA_MODS: i32 = EASY | HARD_ROCK | DOUBLE_TIME | HALF_TIME | crate::
 /// weighted 0.9ⁿ, × 0.018. Notes come from the converter on the plain stage (no split, no special column).
 pub fn mania(bm: &Beatmap, mods: i32) -> f64 {
     use crate::mania::{keys, notes, SpecialStyle, Stage};
-    let rate = if mods & DOUBLE_TIME != 0 { 1.5 } else if mods & HALF_TIME != 0 { 0.75 } else { 1.0 };
+    let rate = crate::score::stable_rate(mods);
     let n = keys(bm, mods);
     let stage = Stage::new(n, false, SpecialStyle::None);
     let Ok(notes) = notes(bm, &stage, &(0..n).collect::<Vec<_>>()) else { return 0.0 };
@@ -971,7 +972,7 @@ pub fn catch_mod_combinations() -> Vec<i32> { mania_mod_combinations(true) }
 /// calculator's load had (bananas draw one more random number with any).
 pub fn catch(bm: &Beatmap, mods: i32, window_height: u32, combo_colours: usize) -> f64 {
     use crate::catch::{self as c, CatchKind};
-    let rate = if mods & DOUBLE_TIME != 0 { 1.5 } else if mods & HALF_TIME != 0 { 0.75 } else { 1.0 };
+    let rate = crate::score::stable_rate(mods);
     let width = c::catcher_width(bm, mods, window_height);
     let Ok(objs) = c::objects(bm, mods, width, combo_colours) else { return 0.0 };
     let cs = bm.difficulty.get("CircleSize").map_or(5.0, |&v| v as f32);

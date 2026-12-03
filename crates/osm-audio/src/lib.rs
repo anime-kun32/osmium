@@ -369,7 +369,7 @@ pub struct Scheduler { infos: Vec<Option<SliderInfo>>, ord: Vec<i32>, next: usiz
 /// HT 0.75, pitch included) only when the map sets `SamplesMatchPlaybackRate: 1`.
 pub fn samples_rate(bm: &Beatmap, mods: i32) -> f32 {
     let on = bm.general.get("SamplesMatchPlaybackRate").is_some_and(|v| v.trim_start().starts_with('1'));
-    if !on { 1.0 } else if mods & 0x240 != 0 { 1.5 } else if mods & 0x100 != 0 { 0.75 } else { 1.0 }
+    if !on { 1.0 } else { osm_beatmap::score::rate(mods) as f32 }
 }
 
 impl Scheduler {

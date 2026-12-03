@@ -184,7 +184,7 @@ pub fn windows(bm: &Beatmap, mods: i32, v2: bool) -> Windows {
     let od = diff(bm, "OverallDifficulty", 5.0);
     let adj = |w: f64| {
         let mut w = if mods & 0x10 != 0 { w / 1.4 } else if mods & 2 != 0 { w * 1.4 } else { w };
-        if mods & 0x40 != 0 { w *= 1.5 } else if mods & 0x100 != 0 { w *= 0.75 }
+        w *= crate::score::rate(mods);
         w as i32
     };
     let range = |a: f64, b: f64, c: f64| { let d = od as f64; if d > 5.0 { b + (c - b) * (d - 5.0) / 5.0 } else if d < 5.0 { b - (b - a) * (5.0 - d) / 5.0 } else { b } };
@@ -204,7 +204,7 @@ pub fn windows(bm: &Beatmap, mods: i32, v2: bool) -> Windows {
 /// stable's mania scroll: `speed` (1..40, cfg ManiaSpeed) is relative to the map's most common BPM (× the play rate) unless
 /// `bpm_scale` (cfg ManiaSpeedBPMScale) is on. Returns the relative speed the distances use.
 pub fn relative_speed(bm: &Beatmap, mods: i32, speed: i32, bpm_scale: bool) -> f64 {
-    let bpm = crate::bpm_range(&bm.timing_points, bm.total_length as f64).2 * if mods & 0x40 != 0 { 1.5 } else if mods & 0x100 != 0 { 0.75 } else { 1.0 };
+    let bpm = crate::bpm_range(&bm.timing_points, bm.total_length as f64).2 * crate::score::rate(mods);
     speed.clamp(1, 40) as f64 * if bpm_scale { 1.0 } else { 100.0 / bpm.max(1.0) }
 }
 

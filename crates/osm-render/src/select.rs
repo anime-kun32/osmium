@@ -3069,7 +3069,7 @@ impl SongSelect {
         use crate::modselect::{DT, EZ, HR, HT};
         let fade = |a: f64, b: f64| ((now - self.lb_at - a) / (b - a)).clamp(0.0, 1.0) as f32;
         let mods = self.mods;
-        let rate = if mods & DT != 0 { 1.5 } else if mods & HT != 0 { 0.75 } else { 1.0 };
+        let rate = osm_beatmap::score::rate(mods);
         let pink = [246.0, 154.0, 161.0];
         let blue = [173.0, 216.0, 230.0];
         let speed_col = if mods & DT != 0 { pink } else if mods & HT != 0 { blue } else { WHITE };

@@ -666,7 +666,7 @@ impl Scene {
                 // (stable's own: the angle steps at its 60 Hz updates)
                 (Some(a), _) if !crate::extras::enabled() => a.angle,
                 (Some(a), Some(b)) => a.angle + (b.angle - a.angle) * (t - a.t) as f64 / (b.t - a.t).max(1) as f64,
-                (Some(a), None) if t < end => a.angle + a.vel * (t - a.t).min(17) as f64 / if self.mods & 0x240 != 0 { 1.5 } else if self.mods & 0x100 != 0 { 0.75 } else { 1.0 },
+                (Some(a), None) if t < end => a.angle + a.vel * (t - a.t).min(17) as f64 / osm_beatmap::score::rate(self.mods),
                 (Some(a), None) => a.angle,
                 (None, _) => 0.0,
             } as f32;

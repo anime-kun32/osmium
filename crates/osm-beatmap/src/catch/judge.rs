@@ -113,7 +113,7 @@ impl Judge {
     pub fn new(bm: &Beatmap, mods: i32, objs: Vec<CatchObject>, catcher_width: f32) -> Self {
         let d = |k: &str, def: f64| bm.difficulty.get(k).copied().unwrap_or(def);
         let df = crate::difficulty::compute(d("CircleSize", 5.0), d("OverallDifficulty", 5.0), d("ApproachRate", d("OverallDifficulty", 5.0)), 1.4, 1.0, mods);
-        let base_speed = if mods & score::Mods::HALF_TIME != 0 { 0.75 } else if mods & score::Mods::DOUBLE_TIME != 0 { 1.5 } else { 1.0 };
+        let base_speed = score::rate(mods) as _;
         let spans: Vec<(i32, i32, bool)> = objs.iter().map(|o| (o.start, o.start, false)).collect();
         let n = objs.len();
         let mut j = Self { st: vec![State::default(); n], preempt: df.preempt, w50: df.hit50, mods, half: catcher_width / 2.0, margin: catcher_width * 0.1, base_speed,
@@ -124,7 +124,7 @@ impl Judge {
             fail: None, recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: vec![], replay: false, replay_to_end: false,
             events: vec![], catches: vec![], glows: vec![], update: 0, final_score: None, overlay: Default::default(), max_hp: vec![], objs };
         j.calibrate(bm);
-        if mods & score::Mods::HALF_TIME != 0 { j.rate *= 0.75 }
+        if mods & score::Mods::HALF_TIME != 0 { j.rate *= score::rate(mods) }
         j.hp_t = j.drain.first().map_or(0, |d| d.0);
         j
     }
@@ -425,7 +425,7 @@ pub fn grade(e: &Event, mods: i32) -> score::Grade {
 /// (stable appends them), x in osu!px, y 490. `start`: objects before it get no frames (marked hit by the judge).
 pub fn auto_inputs(objs: &[CatchObject], mods: i32, catcher_width: f32, start: i32) -> Vec<crate::judge::Input> {
     let frame = |t: i32, x: f32, keys: i32| crate::judge::Input { t, x, y: 490.0, keys };
-    let base = if mods & score::Mods::HALF_TIME != 0 { 0.75f32 } else if mods & score::Mods::DOUBLE_TIME != 0 { 1.5 } else { 1.0 };
+    let base = score::rate(mods) as f32;
     let (half, margin) = (catcher_width / 2.0, catcher_width * 0.1);
     let (walk, dash) = (base * 0.5, base);
     let (mut x, mut last_end) = (256.0f32, 0i32);

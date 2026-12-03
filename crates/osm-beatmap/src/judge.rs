@@ -890,8 +890,8 @@ pub fn auto_inputs(bm: &Beatmap, mods: i32, start: i32) -> Vec<Input> {
     let s = setup(bm, mods, Opts::default().window_height);
     if s.objs.is_empty() { return vec![] }
     // (song ms per real ms) and (real ms per song ms)
-    let to_song = |x: f64| if mods & score::Mods::DOUBLE_TIME != 0 { x * 1.5 } else if mods & score::Mods::HALF_TIME != 0 { x * 0.75 } else { x };
-    let to_real = |x: f64| if mods & score::Mods::DOUBLE_TIME != 0 { x / 1.5 } else if mods & score::Mods::HALF_TIME != 0 { x / 0.75 } else { x };
+    let to_song = |x: f64| x * score::rate(mods);
+    let to_real = |x: f64| x / score::rate(mods);
     // (Vector2): times narrowed to float
     let interp = |a: (f32, f32), b: (f32, f32), t: f64, t0: f64, t1: f32, e: i32| {
         let (n, d) = ((t - t0) as f32, (t1 as f64 - t0) as f32);
@@ -1092,8 +1092,8 @@ impl Session {
         let s = setup(bm, mods, opts.window_height);
         let (rate, mul, mulb, max_hp) = calibrate(bm, &s, mods);
         let drain = drain_intervals(bm, &s.objs.iter().map(|o| (o.start, o.end, o.spinner)).collect::<Vec<_>>());
-        let rate = if mods & score::Mods::HALF_TIME != 0 { rate * 0.75 } else { rate };
-        let time_rate = if mods & score::Mods::DOUBLE_TIME != 0 { 1.5 } else if mods & score::Mods::HALF_TIME != 0 { 0.75 } else { 1.0 };
+        let rate = if mods & score::Mods::HALF_TIME != 0 { rate * score::rate(mods) } else { rate };
+        let time_rate = score::rate(mods);
         let (t_end, t_start) = (s.objs.iter().map(|o| o.end).max().unwrap_or(0) + 500, s.objs.first().map_or(0, |o| o.start) - s.preempt - 1);
         let mut s = s;
         // Auto marks objects that end before the play's start (0, or the replay start time) as hit: they are never judged
@@ -1328,7 +1328,7 @@ impl Session {
     fn advance_catch(&mut self, t_to: i32) {
         use catch::judge::Move;
         let relax = self.mods & score::Mods::RELAX != 0;
-        let rate = if self.mods & score::Mods::DOUBLE_TIME != 0 { 1.5 } else if self.mods & score::Mods::HALF_TIME != 0 { 0.75 } else { 1.0 };
+        let rate = score::rate(self.mods);
         let c = self.catch.as_mut().unwrap();
         c.j.replay = self.replay;
         if !self.replay {
@@ -1451,8 +1451,8 @@ impl Judged {
         let first = bm.hit_objects.first().map_or(0, |o| o.time) as f64;
         let (mut fill, mut fill_from) = (0.02f64, if leadin > 0 { -(leadin as f64) } else { 0.0 });
         if first * 0.02 < 200.0 { fill = 200.0 / (first + leadin.max(0) as f64) } else if first > 10000.0 { fill_from = first - 10000.0 }
-        let tr = if mods & score::Mods::DOUBLE_TIME != 0 { 1.5 } else if mods & score::Mods::HALF_TIME != 0 { 0.75 } else { 1.0 };
-        if mods & score::Mods::DOUBLE_TIME != 0 { fill *= 1.5 }
+        let tr = score::rate(mods);
+        if mods & score::Mods::DOUBLE_TIME != 0 { fill *= tr }
         let t0 = t0 as f64;
         let (drain_from, first_event) = (self.drain.first().map_or(i32::MAX, |d| d.0), self.events.first().map_or(i32::MAX, |e| e.t));
         // Easy's recovery turns the fill flag back on (refilling in real time, modelled by `hold_display`); the look holds meanwhile

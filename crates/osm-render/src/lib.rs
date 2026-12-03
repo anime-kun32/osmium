@@ -212,7 +212,7 @@ fn kiai_timeline(bm: &Beatmap, mods: i32, last: i32) -> (Vec<(i32, i32)>, Vec<(i
             _ => if on { kiai.push((p.time as i32, i32::MAX)) },
         }
     }
-    let rate = if mods & 0x240 != 0 { 150.0 } else if mods & 0x100 != 0 { 75.0 } else { 100.0 };
+    let rate = osm_beatmap::score::rate(mods) * 100.0;
     let red: Vec<_> = bm.timing_points.iter().filter(|p| p.uninherited && p.beat_length > 0.0).collect();
     let mut beats = vec![];
     for (i, p) in red.iter().enumerate() {
