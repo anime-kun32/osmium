@@ -161,6 +161,9 @@ impl DragPan {
     /// Armed by a press at mouse y `y` (`thumb`: on the scrollbar thumb); the start compensates a current overscroll.
     pub(crate) fn new(y: f32, sc: &Scroll, thumb: bool) -> Self { let p = sc.pos; Self { y0: y, from: if thumb { p } else { p + (p - p.clamp(0.0, sc.max)) }, last: y, idle: 0.0, on: false, thumb } }
 
+    /// The mouse y of the last drag movement (the press's before the drag starts).
+    pub(crate) fn last_y(&self) -> f32 { if self.on { self.last } else { self.y0 } }
+
     /// One update with the mouse at `y`, the button `held`, `dt` ms; `thumb_k`: content units per thumb unit. The content follows the
     /// mouse with half-strength overscroll (pos = clamp(t)·0.5 + t·0.5), the thumb maps its travel onto the range (clamped); velocity =
     /// smoothed mouse speed, weight 0.9^ms when reversing / speeding up else 0.95^ms, decay −max(0.5, 0.996 − 0.002/|v|); release:

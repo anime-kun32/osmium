@@ -229,6 +229,9 @@ pub struct Ranking {
     pub online_replay: bool, loading: bool, replay_gone: Option<f64>, black: (f32, f32, f64),
     /// the back button hidden (a video export: nothing to click)
     pub no_back: bool,
+    /// the screen is fading out (stable's FadeState 0): hovers, the wheel, scrolling and releases go on; new presses, keys and drag
+    /// movement are dropped
+    pub leaving: bool,
     panel: Option<Sp>, graph: Option<Sp>, title_sp: Option<Sp>, overlay: Option<Sp>, grade: Option<Sp>, retry: Option<Sp>, replay: Option<Sp>,
     mods: Vec<Option<Sp>>, glyphs: Vec<(char, Sp)>,
     items: Vec<Item>,
@@ -381,7 +384,7 @@ impl Ranking {
         });
         let mut dialog = dialog;
         if let (Some(d), Some(setup)) = (dialog.as_mut(), dt.online) { d.net = Some(online::Online::new(setup, skin, res, (0.0, 0.0))) }
-        Self { replay_view, no_back: false, online_replay: false, loading: false, replay_gone: None, black: (0.0, -1.0, f64::NAN), panel: get("ranking-panel"), graph: get("ranking-graph"), title_sp: get("ranking-title"), overlay: get("ranking-background-overlay"),
+        Self { replay_view, no_back: false, leaving: false, online_replay: false, loading: false, replay_gone: None, black: (0.0, -1.0, f64::NAN), panel: get("ranking-panel"), graph: get("ranking-graph"), title_sp: get("ranking-title"), overlay: get("ranking-background-overlay"),
             grade: get(&format!("ranking-{}", s.grade())),
             // Old skins take `ranking-retry` / `ranking-replay` from anywhere; new-style ones only a skin-folder
             // `ranking-retry` (no replay one), else the pause buttons stand in
@@ -455,7 +458,8 @@ impl Ranking {
         let m = (mouse.0 / r, mouse.1 / r);
         let raw = buttons;
         let buttons = if taken { 0 } else { buttons };
-        let press = buttons & !self.prev_buttons != 0;
+        let press = buttons & !self.prev_buttons != 0 && !self.leaving;
+        let keys = if self.leaving { &[][..] } else { keys };
         // raw: a press an overlay took is not a new press here once the overlay lets go
         self.prev_buttons = raw;
         let mut sounds = vec![];
@@ -469,7 +473,8 @@ impl Ranking {
         self.last_t = now;
         let left = buttons & 3 != 0;
         // drag-scroll (`DragPan`)
-        let held = self.pan.as_mut().map(|p| p.update(&mut self.scroll, m.1, left, dt, (CONTENT - VIEW) / (VIEW - THUMB - 4.0)));
+        // (fading out: no drag events, so the drag holds where it last was, its idle time running, until the release)
+        let held = self.pan.as_mut().map(|p| { let y = if self.leaving && left { p.last_y() } else { m.1 }; p.update(&mut self.scroll, y, left, dt, (CONTENT - VIEW) / (VIEW - THUMB - 4.0)) });
         if held == Some(false) { self.pan = None }
         let panning = self.pan.as_ref().is_some_and(|p| p.dragging());
         // the container's update doesn't move it while dragging (returns 0)
@@ -1012,6 +1017,17 @@ mod tests {
     /// An online replay download: the sprites go half black (0.018 a frame); no data → the Replay button fades out over 100 ms and they
     /// brighten again.
     #[test]
+    fn leaving_drops_keys_and_presses() {
+        let mut r = bare(0.0);
+        r.leaving = true;
+        assert_eq!(r.update(100.0, (10.0, 10.0), 0, 0.0, &['\x1b'], (640, 480), false).1, Action::None);
+        r.update(120.0, (10.0, 10.0), 1, 0.0, &[], (640, 480), false);
+        assert!(r.pan.is_none());
+        r.leaving = false;
+        assert_eq!(r.update(140.0, (10.0, 10.0), 0, 0.0, &['\x1b'], (640, 480), false).1, Action::Back);
+    }
+
+    #[test]
     fn online_replay_loading_and_unavailable() {
         let mut r = bare(0.0);
         r.replay_loading(true);
@@ -1025,7 +1041,7 @@ mod tests {
 
     fn bare(now: f64) -> Ranking {
         let s = Score { n300: 10, score: 1234, ..Default::default() };
-        Ranking { replay_view: false, no_back: false, online_replay: false, loading: false, replay_gone: None, black: (0.0, -1.0, f64::NAN), panel: None, graph: None, title_sp: None, overlay: None, grade: None, retry: None, replay: None, mods: vec![], glyphs: vec![], items: vec![],
+        Ranking { replay_view: false, no_back: false, leaving: false, online_replay: false, loading: false, replay_gone: None, black: (0.0, -1.0, f64::NAN), panel: None, graph: None, title_sp: None, overlay: None, grade: None, retry: None, replay: None, mods: vec![], glyphs: vec![], items: vec![],
             fonts: [None, None], text: HashMap::new(), created: now, t0: now + 300.0, grade_at: now + 2700.0, skipped: false, digits_t0: now + 300.0, hover: [(false, f64::MIN, 0.7); 2],
             back: crate::back::BackButton::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[], true), beat: None, prev_buttons: 0, bg: None, dark: (0.5, f64::NAN), segs: vec![], s,
             scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 420.0 }, last_t: now, dialog: None,
