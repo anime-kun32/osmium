@@ -8,7 +8,7 @@ use std::io::Write;
 
 const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
   --map <file.osu>             the beatmap (default: found in Songs/ by the replay's MD5)
-  --size <w>x<h>               output size (default: the game's resolution)
+  --size <w>x<h>               output size (default 1920x1080)
   --fps <n>                    output frame rate (default 60)
   --blend <n>                  frames blended into each output frame, for motion blur (default 1: off)
   --dim <0-100>                background dim (default: the map's / the game's setting)
@@ -59,11 +59,7 @@ pub fn run(a: &[String], inst: &Path) {
         }
         i += 2;
     }
-    let cfg_size = |k: &str| cfg.str(k).and_then(|v| v.parse::<usize>().ok()).filter(|&v| v > 0 && v < 9999);
-    let (w, h) = size.unwrap_or_else(|| {
-        let (w, h) = if cfg.bool("Fullscreen", true) { (cfg_size("WidthFullscreen"), cfg_size("HeightFullscreen")) } else { (cfg_size("Width"), cfg_size("Height")) };
-        (w.unwrap_or(1920) & !1, h.unwrap_or(1080) & !1)
-    });
+    let (w, h) = size.unwrap_or((1920, 1080));
     load_volumes(&cfg);
 
     let r = std::fs::read(osr).ok().and_then(|b| osm_db::parse_osr(&b).ok()).unwrap_or_else(|| fatal(&format!("can't read the replay {osr}")));
