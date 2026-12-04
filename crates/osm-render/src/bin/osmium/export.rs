@@ -428,6 +428,8 @@ pub fn run(a: &[String], inst: &Path) {
         let card_player = osm_render::intro_card::Player { name: player.clone(), avatar, stats };
         Some((at, osm_render::intro_card::IntroCard::new(&skin, builtin, track, "rendered with osmium!", PROJECT_URL, Some(card_player), fade_by, h, 0.0)?))
     });
+    // song time the intro card is gone by: the skip point, or its own fade's end (`fade_at` + 500 real ms) if sooner
+    let card_gone = intro_card.as_ref().map(|(at, c)| (*at).min((start_at + (c.fade_at() + 500.0) * tempo * freq).ceil() as i32));
     // the scrolling song title comes in with the HUD, when the map starts
     if intro_card.is_some() { bg.title_from = session.t_start.max(0) }
     // the sound effect stream (plays on while the music is held)
@@ -697,7 +699,7 @@ pub fn run(a: &[String], inst: &Path) {
             if session.target_ended().is_some() && fail.is_none() && fade_st == Fade::Idle { fade_st = Fade::Out }
             if fade_st != Fade::Idle && frozen.is_none() { frozen = Some(t) }
             // the replay cursor (window px) and keys
-            let cursor = if mode == 0 {
+            let replay_cursor = |t: i32| {
                 let k = inputs.partition_point(|i| i.t <= t);
                 let (x, y) = match (k.checked_sub(1).map(|i| inputs[i]), inputs.get(k)) {
                     (Some(p), Some(n)) if n.t > p.t => { let f = (t - p.t) as f32 / (n.t - p.t) as f32; (p.x + (n.x - p.x) * f, p.y + (n.y - p.y) * f) }
@@ -705,8 +707,10 @@ pub fn run(a: &[String], inst: &Path) {
                     (None, n) => n.map_or((256.0, 192.0), |n| (n.x, n.y)),
                 };
                 (field_px(x, y), k.checked_sub(1).map_or(0, |i| inputs[i].keys))
-            } else { ((-1e4, -1e4), 0) };
-            last_cursor = cursor.0;
+            };
+            let cursor = if mode == 0 { replay_cursor(t) } else { ((-1e4, -1e4), 0) };
+            // the parallax follows the cursor from where it is when the intro card is gone: no jump as the card goes
+            last_cursor = match card_gone { Some(end) if mode == 0 && t < end => replay_cursor(end).0, _ => cursor.0 };
             if let Some(fl) = flashlight.as_mut() {
                 let combo = session.events().last().map_or(0, |e| e.combo);
                 match session.catcher() {
