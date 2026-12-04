@@ -355,7 +355,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         let stars_pp = if l.wants_difficulty() { std::fs::read(map_path).ok().and_then(|b| osm_beatmap::pp::best(&b, mode_n, mods)) } else { None };
         let status = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(0, |d| d.status);
         // the player's avatar and flag (lazer layouts, an osmium extra): yours when you play or watch yourself, a watched score's player's
-        // looked up on the bancho server off this thread and handed to the render thread when they arrive (Auto's "osu!" gets none)
+        // looked up on the bancho server, then osu.ppy.sh, off this thread and handed to the render thread when they arrive (Auto's "osu!" gets none)
         // (stable only uses user ids it already has: the sign-in, bancho's users, leaderboard rows; the server is asked by name only when
         // none of them knows the player)
         let known = (mods & osm_render::modselect::AUTO == 0).then(|| ctx.known_player(&player)).flatten();

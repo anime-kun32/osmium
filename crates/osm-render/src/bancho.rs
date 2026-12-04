@@ -539,6 +539,39 @@ pub fn parse_profile_stats(html: &str) -> Option<Stats> {
         play_count: num(&["Play", "Count"]).unwrap_or(0.0) as i32, rank: num(&["Global", "Ranking"]).unwrap_or(0.0) as i32, ..Default::default() })
 }
 
+/// A player's id, country and statistics from an osu.ppy.sh profile page (`/users/@<name>/<mode>`, no sign-in needed): the page's
+/// `data-initial-data` attribute, the profile as HTML-escaped JSON (`user.id`, `user.country_code`, `user.statistics` in the page's mode).
+pub fn parse_ppy_profile(html: &str) -> Option<(i32, Option<String>, Option<Stats>)> {
+    use crate::account::Json;
+    let key = "data-initial-data=\"";
+    let raw = &html[html.find(key)? + key.len()..];
+    let raw = &raw[..raw.find('"')?];
+    let json = raw.replace("&quot;", "\"").replace("&#039;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    let get = |o: &[(String, Json)], k: &str| o.iter().find(|e| e.0 == k).map(|e| e.1.clone());
+    let Json::Obj(top) = Json::parse(&json)? else { return None };
+    let Some(Json::Obj(user)) = get(&top, "user") else { return None };
+    let Some(Json::Num(id)) = get(&user, "id") else { return None };
+    let country = match get(&user, "country_code") { Some(Json::Str(c)) if c.len() == 2 => Some(c.to_uppercase()), _ => None };
+    let num = |o: &[(String, Json)], k: &str| match get(o, k) { Some(Json::Num(n)) => n, _ => 0.0 };
+    let stats = match get(&user, "statistics") {
+        Some(Json::Obj(s)) => Some(Stats { user_id: id as i32, pp: num(&s, "pp").round() as i32, accuracy: (num(&s, "hit_accuracy") / 100.0) as f32,
+            ranked_score: num(&s, "ranked_score") as i64, total_score: num(&s, "total_score") as i64, play_count: num(&s, "play_count") as i32,
+            rank: num(&s, "global_rank") as i32, ..Default::default() }),
+        _ => None,
+    };
+    Some((id as i32, country, stats))
+}
+
+#[test]
+fn ppy_profile_page() {
+    let html = r#"<div data-initial-data="{&quot;user&quot;:{&quot;id&quot;:2,&quot;username&quot;:&quot;peppy&#039;s&quot;,&quot;country_code&quot;:&quot;AU&quot;,&quot;statistics&quot;:{&quot;pp&quot;:1185.6,&quot;global_rank&quot;:null,&quot;ranked_score&quot;:471908294,&quot;hit_accuracy&quot;:96.8515,&quot;play_count&quot;:7825,&quot;total_score&quot;:2055063235}}}"></div>"#;
+    let (id, c, s) = parse_ppy_profile(html).unwrap();
+    let s = s.unwrap();
+    assert_eq!((id, c.as_deref(), s.pp, s.rank, s.play_count, s.total_score), (2, Some("AU"), 1186, 0, 7825, 2055063235));
+    assert!((s.accuracy - 0.968515).abs() < 1e-6);
+    assert_eq!(parse_ppy_profile("<title>User not found</title>"), None);
+}
+
 #[test]
 fn player_stats_from_each_api_and_the_profile_page() {
     let b = r#"{"status":"success","player":{"info":{"id":3,"country":"pt"},"stats":{"0":{"pp":211,"acc":72.93,"rscore":6508293,"tscore":51642404,"plays":246,"rank":2}}}}"#;

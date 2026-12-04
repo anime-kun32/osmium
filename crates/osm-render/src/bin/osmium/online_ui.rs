@@ -545,52 +545,73 @@ pub(crate) fn osu_get(url: &str) -> Option<Vec<u8>> { ureq::get(url).header("Use
 #[cfg(target_os = "wasi")]
 pub(crate) fn osu_get(url: &str) -> Option<Vec<u8>> { http_get(url) }
 
+/// A player name as a URL path / query part.
+fn url_name(name: &str) -> String { name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
+
+/// The player `who` (`@<name>` or a user id) on osu.ppy.sh, from their public profile page in `mode`: (id, country, statistics).
+/// Blocks on the network.
+fn ppy_profile(who: &str, mode: u8) -> Option<(i32, Option<String>, Option<osm_render::bancho::Stats>)> {
+    let m = ["osu", "taiko", "fruits", "mania"][mode.min(3) as usize];
+    http_get(&format!("https://osu.ppy.sh/users/{who}/{m}")).and_then(|b| osm_render::bancho::parse_ppy_profile(&String::from_utf8_lossy(&b)))
+}
+
 /// A watched replay's player's avatar and country flag for a lazer layout's items (osmium's own): by user id and country when known
 /// (the signed-in player), else looked up by name on the bancho server's API (`bancho::parse_player_info`); the avatar from
 /// `a.<server>/<id>`, the flag from lazer's flag textures. The lookup tries bancho.py's API, the Ripple-style one (Akatsuki), then the
-/// profile page (iridium!). Nothing without a bancho server. Blocks on the network: run it on a thread.
-/// The avatar is cached in `<data>/Data/a/` like stable's (`cached_avatar`).
+/// profile page (iridium!), then osu.ppy.sh (also the only source without a bancho server, where a known id is osu.ppy.sh's).
+/// Blocks on the network: run it on a thread. The avatar is cached in `<data>/Data/a/` like stable's (`cached_avatar`).
 pub(crate) fn player_images(inst: &Path, name: &str, known: Option<(i32, Option<String>)>) -> (Option<Arc<osm_assets::Image>>, Option<Arc<osm_assets::Image>>) {
     use osm_render::bancho;
-    if bancho::server().is_none() || name.trim().is_empty() { return (None, None) }
-    let enc: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-    let server = bancho::server().unwrap_or_default();
-    let lookup = || [format!("{}/v1/get_player_info?scope=info&name={enc}", bancho::web("api")), format!("https://{server}/api/v1/users?name={enc}")].iter()
+    if name.trim().is_empty() { return (None, None) }
+    let enc = url_name(name);
+    let on_server = |server: &str| [format!("{}/v1/get_player_info?scope=info&name={enc}", bancho::web("api")), format!("https://{server}/api/v1/users?name={enc}")].iter()
         .find_map(|u| osu_get(u).and_then(|b| bancho::parse_player_info(&String::from_utf8_lossy(&b))))
         .or_else(|| osu_get(&format!("{}/users/@{enc}", bancho::web("osu"))).and_then(|b| bancho::parse_profile_page(&String::from_utf8_lossy(&b))));
-    let Some((id, country)) = known.or_else(lookup) else { return (None, None) };
+    let ppy = || ppy_profile(&format!("@{enc}"), 0).map(|(id, c, _)| (PPY, (id, c)));
+    let found = match bancho::server() { Some(server) => known.or_else(|| on_server(server)).map(|k| (server, k)), None => known.map(|k| (PPY, k)) }.or_else(ppy);
+    let Some((host, (id, country))) = found else { return (None, None) };
     let image = |url: &str| osu_get(url).and_then(|b| osm_assets::decode_any(&b)).map(Arc::new);
     let flag = |c: &str| image(&format!("https://raw.githubusercontent.com/ppy/osu-resources/master/osu.Game.Resources/Textures/Flags/{c}.png"));
-    (cached_avatar(inst, id), country.and_then(|c| flag(&c)).or_else(|| flag("__")))
+    (cached_avatar(inst, host, id), country.and_then(|c| flag(&c)).or_else(|| flag("__")))
 }
 
 /// A watched replay's player's avatar and statistics in `mode` for the render's intro card (osmium's own), by `id` when known, else by
-/// name: bancho.py's API, the Ripple-style one (Akatsuki), then the profile page (iridium!). Nothing without a bancho server. Blocks on
-/// the network.
+/// name: bancho.py's API, the Ripple-style one (Akatsuki), then the profile page (iridium!), then osu.ppy.sh (also the only source
+/// without a bancho server, where a known id is osu.ppy.sh's). Blocks on the network.
 pub(crate) fn player_profile(inst: &Path, name: &str, id: Option<i32>, mode: u8) -> (Option<Arc<osm_assets::Image>>, Option<osm_render::bancho::Stats>) {
     use osm_render::bancho;
-    let Some(server) = bancho::server() else { return (None, None) };
     if name.trim().is_empty() { return (None, None) }
-    let enc: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-    let by = id.map_or(format!("name={enc}"), |id| format!("id={id}"));
+    let enc = url_name(name);
     let page = id.map_or(format!("@{enc}"), |id| id.to_string());
-    let found = [format!("{}/v1/get_player_info?scope=all&{by}", bancho::web("api")), format!("https://{server}/api/v1/users/full?{by}")].iter()
-        .find_map(|u| osu_get(u).and_then(|b| bancho::parse_player_stats(&String::from_utf8_lossy(&b), mode)).map(|(id, _, s)| (id, s)))
-        .or_else(|| osu_get(&format!("{}/users/{page}?mode={mode}", bancho::web("osu"))).and_then(|b| {
-            let html = String::from_utf8_lossy(&b);
-            Some((bancho::parse_profile_page(&html)?.0, bancho::parse_profile_stats(&html)))
-        }));
-    let (id, stats) = match found { Some((i, s)) => (Some(id.unwrap_or(i)), s), None => (id, None) };
-    (id.and_then(|id| cached_avatar(inst, id)), stats)
+    let on_server = |server: &str| {
+        let by = id.map_or(format!("name={enc}"), |id| format!("id={id}"));
+        [format!("{}/v1/get_player_info?scope=all&{by}", bancho::web("api")), format!("https://{server}/api/v1/users/full?{by}")].iter()
+            .find_map(|u| osu_get(u).and_then(|b| bancho::parse_player_stats(&String::from_utf8_lossy(&b), mode)).map(|(id, _, s)| (id, s)))
+            .or_else(|| osu_get(&format!("{}/users/{page}?mode={mode}", bancho::web("osu"))).and_then(|b| {
+                let html = String::from_utf8_lossy(&b);
+                Some((bancho::parse_profile_page(&html)?.0, bancho::parse_profile_stats(&html)))
+            }))
+    };
+    // (an id known for the server isn't osu.ppy.sh's: that lookup goes by name)
+    let ppy = |who: &str| ppy_profile(who, mode).map(|(i, _, s)| (PPY, i, s));
+    let found = match bancho::server() {
+        Some(server) => on_server(server).map(|(i, s)| (server, id.unwrap_or(i), s)).or_else(|| ppy(&format!("@{enc}"))),
+        None => ppy(&page),
+    };
+    match found { Some((host, id, stats)) => (cached_avatar(inst, host, id), stats), None => (None, None) }
 }
 
-/// The avatar of user `id`: stable's avatar cache file when it decodes (one that doesn't is deleted), else `a.<server>/<id>` downloaded
-/// into it. Stable keeps `Data/a/<id>`; here it's `Data/a/<server>/<id>`, as osmium signs in to several servers and their ids differ.
-pub(crate) fn cached_avatar(inst: &Path, id: i32) -> Option<Arc<osm_assets::Image>> {
-    let file = inst.join("Data").join("a").join(osm_render::bancho::server()?).join(id.to_string());
+/// osu.ppy.sh's domain (a replay's player is looked up there when the bancho server doesn't know them).
+const PPY: &str = "ppy.sh";
+
+/// The avatar of user `id` on `host` (the bancho server or osu.ppy.sh): stable's avatar cache file when it decodes (one that doesn't
+/// is deleted), else `a.<host>/<id>` downloaded into it. Stable keeps `Data/a/<id>`; here it's `Data/a/<host>/<id>`, as osmium signs
+/// in to several servers and their ids differ.
+pub(crate) fn cached_avatar(inst: &Path, host: &str, id: i32) -> Option<Arc<osm_assets::Image>> {
+    let file = inst.join("Data").join("a").join(host).join(id.to_string());
     if let Some(img) = std::fs::read(&file).ok().and_then(|b| osm_assets::decode_any(&b)) { return Some(Arc::new(img)) }
     let _ = std::fs::remove_file(&file);
-    let bytes = osu_get(&format!("{}/{id}", osm_render::bancho::web("a")))?;
+    let bytes = osu_get(&format!("https://a.{host}/{id}"))?;
     let img = osm_assets::decode_any(&bytes)?;
     if std::fs::create_dir_all(file.parent()?).is_ok() { let _ = std::fs::write(&file, &bytes); }
     Some(Arc::new(img))
