@@ -27,7 +27,7 @@ struct UserCard { avatar: Option<Arc<Image>>, name: Option<Arc<Image>>, rank: Op
 const USER_AT: f64 = 2000.0;
 const MOVE_MS: f64 = 700.0;
 /// when the avatar pops in, after the cookie starts moving (as it's nearly there)
-const POP_AT: f64 = 450.0;
+const POP_AT: f64 = 250.0;
 const COOKIE_X: f32 = 0.32;
 const COOKIE_K: f32 = 0.8;
 const CARD_X: f32 = 0.72;
@@ -36,7 +36,7 @@ const AVATAR: f32 = 150.0;
 const SETTLE: f64 = 500.0;
 const SETTLE_MS: f64 = 400.0;
 const DROP: f32 = 24.0;
-/// the level bar's width (units) and how long its fill grows (OutCubic) once it's in
+/// the level bar's width (units) and how long its fill grows (OutCubic), from when the lines start fading in
 const BAR_W: f32 = 160.0;
 const BAR_FILL_MS: f64 = 1000.0;
 
@@ -144,7 +144,7 @@ impl UserCard {
             y += h / r;
         }
         if let Some((bg, fill, f, bh)) = bar {
-            let fill_k = 1.0 - (1.0 - p(if av.is_some() { SETTLE } else { 0.0 } + SETTLE_MS, BAR_FILL_MS)).powi(3);
+            let fill_k = 1.0 - (1.0 - p(if av.is_some() { SETTLE } else { 0.0 }, BAR_FILL_MS)).powi(3);
             let (x0, y0) = (x - BAR_W / 2.0 * r, (y + 8.0) * r);
             // as the users panel: the background at 0.4, the fill (252, 184, 6) at 0.7 additive, cut to the level's fraction
             for (sp, cut, tint, a, add) in [(bg, 1.0, [1.0; 3], 0.4, false), (fill, f * fill_k, [252.0 / 255.0, 184.0 / 255.0, 6.0 / 255.0], 0.7, true)] {
