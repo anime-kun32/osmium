@@ -6,7 +6,7 @@
 //! ours, integer-exact), which is then drawn like any sprite.
 //! HDR output (osmium's own, `Window::hdr`): the frame is drawn the same way (blending on gamma-encoded values, as stable's 8-bit target)
 //! into a half-float target, where additive light can go past 1.0 instead of clipping, then written to the window as scRGB (`HDR_FS`).
-use crate::draw::{Canvas, Cmd};
+use crate::draw::{Canvas, Cmd, PrepOp, Prepared, TexRef};
 use crate::slider_body::{Rgba, TEX_W};
 #[cfg(target_os = "wasi")]
 use crate::web::gl as glow;
@@ -34,10 +34,9 @@ pub struct Gpu {
     frame_no: u64, proj_size: Option<(usize, usize)>,
     /// rendered slider bodies by `body_key`: their texture (once drawn two frames running) and the frame they were last drawn in
     bodies: HashMap<u64, (Option<glow::Texture>, u64)>,
-    /// uploaded images keyed by `Arc` address; the entry holds a clone so the address cannot be reused while cached
-    tex: HashMap<usize, Uploaded, std::hash::BuildHasherDefault<PtrHash>>,
-    /// the atlas pages small images move into (see `Atlas`)
-    atlas: Atlas,
+    /// the images in use and where they live, for `prepare` here (None once a draw thread's presenting side owns it, `take_book`);
+    /// the atlas pages' textures, and the images' own textures by `Arc` address
+    book: Option<Book>, page_tex: Vec<glow::Texture>, own: HashMap<usize, glow::Texture, std::hash::BuildHasherDefault<PtrHash>>,
     white: glow::Texture,
     grad: glow::Texture,
     /// slider-body target: colour texture + 16-bit depth, sized to the frame
@@ -197,8 +196,19 @@ impl std::hash::Hasher for PtrHash {
     fn write_usize(&mut self, n: usize) { self.0 = (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) }
 }
 
-/// An uploaded image: its own texture and / or its place in the atlas (page, texture coordinates), and the frame it was first drawn in.
-struct Uploaded { img: Arc<Image>, own: Option<glow::Texture>, atlas: Option<(usize, [f32; 4])>, first: u64 }
+/// The images in use and their places, owned by whichever thread prepares frames (`prepare`); the GL side learns what changed from
+/// each prepared frame (placements, frees), so the two never share a lock.
+#[derive(Default)]
+pub struct Book {
+    entries: HashMap<usize, Entry, std::hash::BuildHasherDefault<PtrHash>>,
+    pages: Vec<Page>, page_size: u32,
+    /// frames prepared
+    frame: u64,
+}
+
+/// An image in use: a clone (its address can't be reused while it is kept), the frame it was first drawn in, and its atlas place
+/// (page, x, y of its padded copy, texture coordinates).
+struct Entry { img: Arc<Image>, first: u64, atlas: Option<(usize, u32, u32, [f32; 4])> }
 
 /// Atlas pages: small images (skin elements, cached text) packed into shared textures, so the sprites of a frame mostly come from a
 /// few textures and consecutive ones batch into one draw call (a weak GPU's driver spends most of a frame on per-draw work otherwise).
@@ -207,10 +217,9 @@ struct Uploaded { img: Arc<Image>, own: Option<glow::Texture>, atlas: Option<(us
 /// rebuilt every frame would only churn the pages). A page is reused once nothing on it is in use.
 // shortcut: freed space only comes back with a whole page; once every page is full, new images keep their own textures (correct, just
 // unbatched); add compaction if long sessions show that
-#[derive(Default)]
-struct Atlas { pages: Vec<Page> }
+struct Atlas;
 
-struct Page { tex: glow::Texture, size: u32, shelves: Vec<Shelf>, top: u32, live: u32 }
+struct Page { shelves: Vec<Shelf>, top: u32, live: u32 }
 struct Shelf { y: u32, h: u32, x: u32 }
 
 impl Atlas {
@@ -219,23 +228,9 @@ impl Atlas {
     /// the largest side an image may have to go in (padding included)
     const MAX_SIDE: u32 = 512;
 
-    /// Copies `img` into a page: its page and texture coordinates, or None (too big, or no room).
-    unsafe fn place(&mut self, gl: &glow::Context, img: &Image) -> Option<(usize, [f32; 4])> {
+    /// Copies `img` with its copied edge into `page` at (x, y).
+    unsafe fn upload(gl: &glow::Context, page: glow::Texture, img: &Image, x: u32, y: u32) {
         let (w, h) = (img.w + 2, img.h + 2);
-        if w > Self::MAX_SIDE || h > Self::MAX_SIDE || img.rgba.len() != (img.w * img.h * 4) as usize || img.w == 0 || img.h == 0 { return None }
-        let size = Self::PAGE.min(gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(64) as u32);
-        let found = (0..self.pages.len()).find_map(|p| self.pages[p].alloc(w, h).map(|xy| (p, xy)));
-        let (p, (x, y)) = match found {
-            Some(f) => f,
-            None if self.pages.len() < Self::MAX_PAGES => {
-                let tex = texture(gl, size, size, None);
-                self.pages.push(Page { tex, size, shelves: vec![], top: 0, live: 0 });
-                let p = self.pages.len() - 1;
-                (p, self.pages[p].alloc(w, h)?)
-            }
-            None => return None,
-        };
-        // the image inside its copied edge
         let mut px = vec![0u8; (w * h * 4) as usize];
         for row in 0..h {
             let sy = row.saturating_sub(1).min(img.h - 1);
@@ -245,30 +240,110 @@ impl Atlas {
                 px[d..d + 4].copy_from_slice(&img.rgba[s..s + 4]);
             }
         }
-        let page = &mut self.pages[p];
-        gl.bind_texture(glow::TEXTURE_2D, Some(page.tex));
+        gl.bind_texture(glow::TEXTURE_2D, Some(page));
         gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, x as i32, y as i32, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(Some(&px)));
-        page.live += 1;
-        let s = page.size as f32;
-        Some((p, [(x + 1) as f32 / s, (y + 1) as f32 / s, (x + 1 + img.w) as f32 / s, (y + 1 + img.h) as f32 / s]))
     }
+}
 
-    fn release(&mut self, page: usize) {
-        let p = &mut self.pages[page];
-        p.live -= 1;
-        if p.live == 0 { (p.shelves, p.top) = (vec![], 0) }
+impl Book {
+    /// A place for `img` in a page (the frame being prepared tells the GL side to copy its pixels there): page, x, y, texture coordinates.
+    fn place(&mut self, img: &Image) -> Option<(usize, u32, u32, [f32; 4])> {
+        let (w, h) = (img.w + 2, img.h + 2);
+        if w > Atlas::MAX_SIDE || h > Atlas::MAX_SIDE || img.rgba.len() != (img.w * img.h * 4) as usize || img.w == 0 || img.h == 0 { return None }
+        let size = self.page_size;
+        let found = (0..self.pages.len()).find_map(|p| self.pages[p].alloc(size, w, h).map(|xy| (p, xy)));
+        let (p, (x, y)) = match found {
+            Some(f) => f,
+            None if self.pages.len() < Atlas::MAX_PAGES => {
+                self.pages.push(Page { shelves: vec![], top: 0, live: 0 });
+                let p = self.pages.len() - 1;
+                (p, self.pages[p].alloc(size, w, h)?)
+            }
+            None => return None,
+        };
+        self.pages[p].live += 1;
+        let s = size as f32;
+        Some((p, x, y, [(x + 1) as f32 / s, (y + 1) as f32 / s, (x + 1 + img.w) as f32 / s, (y + 1 + img.h) as f32 / s]))
     }
 }
 
 impl Page {
     /// A `w` x `h` place: on the first shelf it fits (not much taller than it), else on a new shelf.
-    fn alloc(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
-        if let Some(s) = self.shelves.iter_mut().find(|s| h <= s.h && h * 4 >= s.h * 3 && s.x + w <= self.size) { s.x += w; return Some((s.x - w, s.y)) }
-        if self.top + h > self.size || w > self.size { return None }
+    fn alloc(&mut self, size: u32, w: u32, h: u32) -> Option<(u32, u32)> {
+        if let Some(s) = self.shelves.iter_mut().find(|s| h <= s.h && h * 4 >= s.h * 3 && s.x + w <= size) { s.x += w; return Some((s.x - w, s.y)) }
+        if self.top + h > size || w > size { return None }
         self.shelves.push(Shelf { y: self.top, h, x: w });
         self.top += h;
         Some((0, self.top - h))
     }
+
+    fn release(&mut self) {
+        self.live -= 1;
+        if self.live == 0 { (self.shelves, self.top) = (vec![], 0) }
+    }
+}
+
+/// The list's sprites and flat shapes as vertex batches (`Prepared`), its other commands left for the GL side. Runs on any thread: the
+/// presenting one in the multi-threaded mode, so the GL thread only issues GL calls. An image used in an earlier frame too is given an
+/// atlas place here when it fits; one with texture coordinates past its edges draws from its own texture (they need its clamping).
+pub fn prepare(book: &mut Book, cv: &Canvas) -> Prepared {
+    book.frame += 1;
+    let frame = book.frame;
+    let (mut place, mut freed) = (vec![], vec![]);
+    // images nobody but the bookkeeping references any more (per-frame images, unloaded sprite sets; one in a frame still queued for
+    // the GL side is referenced by its draw list): their textures go, atlas space comes back once a whole page is unused
+    let Book { entries, pages, .. } = book;
+    entries.retain(|key, e| {
+        let keep = Arc::strong_count(&e.img) > 1;
+        if !keep { freed.push(*key); if let Some((page, ..)) = e.atlas { pages[page].release() } }
+        keep
+    });
+    for img in &cv.upload { book.entries.entry(Arc::as_ptr(img) as usize).or_insert_with(|| Entry { img: img.clone(), first: frame, atlas: None }); }
+    let mut verts: Vec<f32> = Vec::with_capacity(cv.cmds.len() * 48);
+    let mut ops: Vec<PrepOp> = Vec::with_capacity(cv.cmds.len() / 4 + 8);
+    let batch = |ops: &mut Vec<PrepOp>, verts: &Vec<f32>, tex: TexRef, additive: bool, n: usize| {
+        let first = (verts.len() / 8 - n) as i32;
+        match ops.last_mut() {
+            Some(PrepOp::Quads { tex: t, additive: a, count, .. }) if (*t, *a) == (tex, additive) => *count += n as i32,
+            _ => ops.push(PrepOp::Quads { tex, additive, first, count: n as i32 }),
+        }
+    };
+    for (i, cmd) in cv.cmds.iter().enumerate() {
+        match cmd {
+            Cmd::Sprite { img, cx, cy, w: qw, h: qh, ang, uv, tint, alpha, additive } => {
+                let key = Arc::as_ptr(img) as usize;
+                let e = book.entries.entry(key).or_insert_with(|| Entry { img: img.clone(), first: frame, atlas: None });
+                let (first, placed) = (e.first, e.atlas);
+                let placed = if placed.is_none() && first < frame {
+                    let p = book.place(img);
+                    if let Some(e) = book.entries.get_mut(&key) { e.atlas = p }
+                    if let Some((page, x, y, _)) = p { place.push((page, x, y, img.clone())) }
+                    p
+                } else { placed };
+                let own = uv.iter().any(|c| !(0.0..=1.0).contains(c));
+                let (tex, uv) = match placed {
+                    // into the image's place in its atlas page
+                    Some((p, .., r)) if !own => (TexRef::Page(p), [r[0] + (r[2] - r[0]) * uv[0], r[1] + (r[3] - r[1]) * uv[1], r[0] + (r[2] - r[0]) * uv[2], r[1] + (r[3] - r[1]) * uv[3]]),
+                    _ => (TexRef::Own { key, cmd: i }, *uv),
+                };
+                // (most sprites aren't rotated: no trigonometry for them)
+                let (sn, cs) = if *ang == 0.0 { (0.0, 1.0) } else { ang.sin_cos() };
+                let corner = |s: f32, t: f32| {
+                    let (lx, ly) = ((s - 0.5) * qw, (t - 0.5) * qh);
+                    [cx + lx * cs - ly * sn, cy + lx * sn + ly * cs, tint[0], tint[1], tint[2], *alpha, uv[0] + (uv[2] - uv[0]) * s, uv[1] + (uv[3] - uv[1]) * t]
+                };
+                let (a, b, c, d) = (corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0));
+                for x in [a, b, c, a, c, d] { verts.extend_from_slice(&x) }
+                batch(&mut ops, &verts, tex, *additive, 6);
+            }
+            Cmd::Tris { pts, rgb, alpha, additive } => {
+                for p in pts { verts.extend_from_slice(&[p.0, p.1, rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, *alpha, 0.5, 0.5]) }
+                batch(&mut ops, &verts, TexRef::White, *additive, pts.len());
+            }
+            _ => ops.push(PrepOp::Cmd(i)),
+        }
+    }
+    Prepared { verts, ops, cmds: cv.cmds.len(), place, preload: cv.upload.clone(), freed }
 }
 
 unsafe fn texture(gl: &glow::Context, w: u32, h: u32, rgba: Option<&[u8]>) -> glow::Texture {
@@ -315,7 +390,8 @@ impl Gpu {
                 for (i, n) in ["u_Y", "u_U", "u_V"].iter().enumerate() { gl.uniform_1_i32(gl.get_uniform_location(p, n).as_ref(), i as i32) }
                 (p, gl.get_uniform_location(p, "u_Size"))
             });
-            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), tex: HashMap::default(), atlas: Atlas::default(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap, hdr_dim, dim, game_float: false, boost })
+            let page_size = Atlas::PAGE.min(gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(64) as u32);
+            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), book: Some(Book { page_size, ..Book::default() }), page_tex: vec![], own: HashMap::default(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap, hdr_dim, dim, game_float: false, boost })
         }
     }
 
@@ -380,9 +456,27 @@ impl Gpu {
     ///
     /// The whole frame's 2D vertices go to the GPU in one buffer; each run of quads with the same texture and blend is one draw call
     /// into it (GL keeps primitive order within a call), and state is only set when it changes.
+    /// The bookkeeping `prepare` needs, handed to the thread that will prepare every frame from now on (the GL side keeps none).
+    pub fn take_book(&mut self) -> Book { self.book.take().unwrap_or_default() }
+
     pub fn draw(&mut self, cv: &Canvas) {
         let (w, h) = (cv.w, cv.h);
-        for img in &cv.upload { self.texture_of(img, false); }
+        // the list's sprites as vertices: made by the presenting thread, else here
+        let made;
+        let pre = match &cv.prepared {
+            Some(p) if p.cmds == cv.cmds.len() => p,
+            _ => { let page_size = self.page_size(); made = prepare(self.book.get_or_insert_with(|| Book { page_size, ..Book::default() }), cv); &made }
+        };
+        let gl = &self.gl;
+        // the GL work the list carries: textures of images gone, images placed in the atlas (into their pages; their own textures go),
+        // a load's images
+        for key in &pre.freed { if let Some(t) = self.own.remove(key) { unsafe { gl.delete_texture(t) } } }
+        for (page, x, y, img) in &pre.place {
+            while self.page_tex.len() <= *page { let n = self.page_size(); self.page_tex.push(unsafe { texture(gl, n, n, None) }) }
+            unsafe { Atlas::upload(gl, self.page_tex[*page], img, *x, *y) }
+            if let Some(t) = self.own.remove(&(Arc::as_ptr(img) as usize)) { unsafe { gl.delete_texture(t) } }
+        }
+        for img in &pre.preload { self.own.entry(Arc::as_ptr(img) as usize).or_insert_with(|| unsafe { texture(gl, img.w, img.h, Some(&img.rgba)) }); }
         // before the frame: the conversion renders into its own target
         let video = cv.cmds.iter().find_map(|c| if let Cmd::Video { frame, .. } = c { Some(frame.clone()) } else { None });
         let video_tex = video.map(|f| self.video_texture(&f));
@@ -390,9 +484,8 @@ impl Gpu {
         self.frame_no += 1;
         let mut verts = std::mem::take(&mut self.verts);
         verts.clear();
-        let mut ops: Vec<Op> = Vec::with_capacity(cv.cmds.len());
-        // back-to-back bloom passes read the same frame (stable draws each of them from one render target)
-        let mut prev_bloom = false;
+        verts.extend_from_slice(&pre.verts);
+        let mut ops: Vec<Op> = Vec::with_capacity(pre.ops.len());
         let quads = |ops: &mut Vec<Op>, verts: &mut Vec<f32>, tex: glow::Texture, additive: bool, v: &[[f32; 8]]| {
             let first = (verts.len() / 8) as i32;
             for x in v { verts.extend_from_slice(x) }
@@ -401,35 +494,38 @@ impl Gpu {
                 _ => ops.push(Op::Draw { tex, additive, first, count: v.len() as i32 }),
             }
         };
-        for cmd in &cv.cmds {
-            let capture = !std::mem::replace(&mut prev_bloom, matches!(cmd, Cmd::Bloom { .. }));
-            match cmd {
-                Cmd::Sprite { img, cx, cy, w: qw, h: qh, ang, uv, tint, alpha, additive } => {
-                    let (tex, rect) = self.texture_of(img, uv.iter().any(|c| !(0.0..=1.0).contains(c)));
-                    // into the image's place in its atlas page
-                    let uv = &rect.map_or(*uv, |r| [r[0] + (r[2] - r[0]) * uv[0], r[1] + (r[3] - r[1]) * uv[1], r[0] + (r[2] - r[0]) * uv[2], r[1] + (r[3] - r[1]) * uv[3]]);
-                    // (most sprites aren't rotated: no trigonometry for them)
-                    let (sn, cs) = if *ang == 0.0 { (0.0, 1.0) } else { ang.sin_cos() };
-                    let corner = |s: f32, t: f32| {
-                        let (lx, ly) = ((s - 0.5) * qw, (t - 0.5) * qh);
-                        [cx + lx * cs - ly * sn, cy + lx * sn + ly * cs, tint[0], tint[1], tint[2], *alpha, uv[0] + (uv[2] - uv[0]) * s, uv[1] + (uv[3] - uv[1]) * t]
+        for op in &pre.ops {
+            let i = match *op {
+                PrepOp::Quads { tex, additive, first, count } => {
+                    let tex = match tex {
+                        TexRef::White => self.white,
+                        TexRef::Page(p) => self.page_tex[p],
+                        TexRef::Own { key, cmd } => match (self.own.get(&key), &cv.cmds[cmd]) {
+                            (Some(&t), _) => t,
+                            (None, Cmd::Sprite { img, .. }) => {
+                                let t = unsafe { texture(&self.gl, img.w, img.h, Some(&img.rgba)) };
+                                self.own.insert(key, t);
+                                t
+                            }
+                            _ => continue,
+                        },
                     };
-                    let (a, b, c, d) = (corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0));
-                    quads(&mut ops, &mut verts, tex, *additive, &[a, b, c, a, c, d]);
+                    match ops.last_mut() {
+                        Some(Op::Draw { tex: t, additive: a, first: f, count: c }) if (*t, *a) == (tex, additive) && *f + *c == first => *c += count,
+                        _ => ops.push(Op::Draw { tex, additive, first, count }),
+                    }
+                    continue
                 }
+                PrepOp::Cmd(i) => i,
+            };
+            // back-to-back bloom passes read the same frame (stable draws each of them from one render target)
+            let capture = !(i > 0 && matches!(cv.cmds[i - 1], Cmd::Bloom { .. }));
+            match &cv.cmds[i] {
                 Cmd::Video { cx, cy, w: qw, h: qh, tint, alpha, .. } => {
                     let Some(tex) = video_tex else { continue };
                     let q = |s: f32, t: f32| [cx + (s - 0.5) * qw, cy + (t - 0.5) * qh, tint[0], tint[1], tint[2], *alpha, s, t];
                     let (a, b, c, d) = (q(0.0, 0.0), q(1.0, 0.0), q(1.0, 1.0), q(0.0, 1.0));
                     quads(&mut ops, &mut verts, tex, false, &[a, b, c, a, c, d]);
-                }
-                Cmd::Tris { pts, rgb, alpha, additive } => {
-                    let first = (verts.len() / 8) as i32;
-                    for p in pts { verts.extend_from_slice(&[p.0, p.1, rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, *alpha, 0.5, 0.5]) }
-                    match ops.last_mut() {
-                        Some(Op::Draw { tex, additive: a, count, .. }) if (*tex, *a) == (self.white, *additive) => *count += pts.len() as i32,
-                        _ => ops.push(Op::Draw { tex: self.white, additive: *additive, first, count: pts.len() as i32 }),
-                    }
                 }
                 Cmd::Body { path, radius, tex, alpha, tint, additive } => {
                     if path.is_empty() || *alpha <= 0.0 { continue }
@@ -475,6 +571,7 @@ impl Gpu {
                 // GL's scissor box is from the bottom-left
                 Cmd::Boost(k) => ops.push(Op::Boost(*k)),
                 Cmd::Clip(r) => ops.push(Op::Clip(r.map(|[x0, y0, x1, y1]| [x0 as i32, (h as f32 - y1) as i32, (x1 - x0) as i32, (y1 - y0) as i32]))),
+                Cmd::Sprite { .. } | Cmd::Tris { .. } => {}
             }
         }
         unsafe {
@@ -537,30 +634,10 @@ impl Gpu {
         // slider bodies not drawn this frame give their textures back
         let frame_no = self.frame_no;
         self.bodies.retain(|_, (t, last)| { let keep = *last == frame_no; if !keep { if let Some(t) = t.take() { unsafe { gl.delete_texture(t) } } } keep });
-        // drop textures nobody but the cache references any more (per-frame images, unloaded sprite sets); atlas space comes back
-        // once a whole page is unused
-        let atlas = &mut self.atlas;
-        self.tex.retain(|_, u| {
-            let keep = Arc::strong_count(&u.img) > 1;
-            if !keep {
-                if let Some(t) = u.own { unsafe { gl.delete_texture(t) } }
-                if let Some((page, _)) = u.atlas { atlas.release(page) }
-            }
-            keep
-        });
     }
 
-    /// The texture an image is drawn from, and where in it (None: all of it). An image used in an earlier frame too moves into the
-    /// atlas when it fits; `own`: its own texture regardless (texture coordinates past its edges need its clamping).
-    fn texture_of(&mut self, img: &Arc<Image>, own: bool) -> (glow::Texture, Option<[f32; 4]>) {
-        let (gl, frame_no) = (&self.gl, self.frame_no);
-        let u = self.tex.entry(Arc::as_ptr(img) as usize).or_insert_with(|| Uploaded { img: img.clone(), own: None, atlas: None, first: frame_no });
-        if u.atlas.is_none() && u.first < frame_no { u.atlas = unsafe { self.atlas.place(gl, img) }; if u.atlas.is_some() { if let Some(t) = u.own.take() { unsafe { gl.delete_texture(t) } } } }
-        match u.atlas {
-            Some((page, rect)) if !own => (self.atlas.pages[page].tex, Some(rect)),
-            _ => (*u.own.get_or_insert_with(|| unsafe { texture(gl, img.w, img.h, Some(&img.rgba)) }), None),
-        }
-    }
+    /// The atlas page side for this GL.
+    fn page_size(&self) -> u32 { Atlas::PAGE.min(unsafe { self.gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) }.max(64) as u32) }
 
     /// The RGBA texture of a video frame, converted on the GPU when it is a new frame (CPU fallback: an ordinary uploaded image).
     fn video_texture(&mut self, f: &Arc<Frame>) -> glow::Texture {
@@ -837,5 +914,42 @@ mod tests {
             let rim = |j: usize| [3.0 + 5.0 * ang(j).cos(), 4.0 + 5.0 * ang(j).sin()];
             assert_eq!((&v[i * 27 + 9..i * 27 + 11], &v[i * 27 + 18..i * 27 + 20]), (&rim(i)[..], &rim(i + 1)[..]));
         }
+    }
+}
+
+#[cfg(test)]
+mod prepare_tests {
+    use super::*;
+
+    fn sprite(img: &Arc<Image>, uv: [f32; 4]) -> Cmd { Cmd::Sprite { img: img.clone(), cx: 10.0, cy: 10.0, w: 4.0, h: 4.0, ang: 0.0, uv, tint: [1.0; 3], alpha: 1.0, additive: false } }
+
+    /// An image moves into the atlas on its second frame (the GL side is told where), sprites of one page batch together, texture
+    /// coordinates past the edges keep the image's own texture, and an image no longer referenced is reported freed.
+    #[test]
+    fn atlas_bookkeeping() {
+        let mut book = Book { page_size: 64, ..Book::default() };
+        let (a, b) = (Arc::new(Image { w: 2, h: 2, rgba: vec![255; 16] }), Arc::new(Image { w: 3, h: 1, rgba: vec![9; 12] }));
+        let mut cv = Canvas::new(100, 100, 0);
+        cv.cmds = vec![sprite(&a, [0.0, 0.0, 1.0, 1.0]), sprite(&b, [0.0, 0.0, 1.0, 1.0])];
+        let p1 = prepare(&mut book, &cv);
+        assert!(p1.place.is_empty());
+        assert!(matches!(p1.ops.as_slice(), [PrepOp::Quads { tex: TexRef::Own { .. }, count: 6, .. }, PrepOp::Quads { tex: TexRef::Own { .. }, count: 6, .. }]));
+        let p2 = prepare(&mut book, &cv);
+        assert_eq!(p2.place.len(), 2);
+        assert_eq!(p2.ops, [PrepOp::Quads { tex: TexRef::Page(0), additive: false, first: 0, count: 12 }]);
+        // the first sprite's corners map into its padded place: (1, 1) .. (3, 3) of 64
+        assert_eq!((p2.verts[6], p2.verts[7]), (1.0 / 64.0, 1.0 / 64.0));
+        cv.cmds = vec![sprite(&a, [0.0, 0.0, 2.0, 1.0])];
+        let p3 = prepare(&mut book, &cv);
+        assert!(matches!(p3.ops.as_slice(), [PrepOp::Quads { tex: TexRef::Own { cmd: 0, .. }, .. }]));
+        let key_b = Arc::as_ptr(&b) as usize;
+        // (drawn frames are dropped; a frame's placements hold their images until the GL side copied them)
+        drop((b, p1, p2, p3));
+        let mut p4 = prepare(&mut book, &cv);
+        assert_eq!(p4.freed, [key_b]);
+        // a replaced frame's work goes first
+        let mut old = Prepared { place: vec![(0, 5, 5, a.clone())], freed: vec![1], ..Prepared::default() };
+        p4.take_work_of(&mut old);
+        assert_eq!((p4.place.len(), p4.freed.as_slice(), old.place.len()), (1, [1, key_b].as_slice(), 0));
     }
 }

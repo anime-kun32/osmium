@@ -70,10 +70,45 @@ pub struct Canvas { pub w: usize, pub h: usize, /// 0x00RRGGBB
     /// the drawn cursor's history clock and its new button presses (press time, window px), for the game loop's cursor ripples
     pub presses: Option<(i32, Vec<(i32, (f32, f32))>)>,
     /// images to put on the GPU before this frame is drawn (a load's textures, so their first use does not upload mid-play)
-    pub upload: Vec<Arc<Image>> }
+    pub upload: Vec<Arc<Image>>,
+    /// the sprites and flat shapes already turned into vertices (`gpu::prepare`, on the thread that presents the frame, so the GL thread
+    /// only issues GL calls); None: the GL side does it
+    pub prepared: Option<Prepared> }
+
+/// A draw list's sprites and flat shapes as vertices (x, y, r, g, b, a, u, v each) in batches, and in their place the commands the GL
+/// side handles itself (slider bodies, video, bloom, clipping, boost). Made for exactly `cmds` commands.
+/// Also what the GL side must do first: copy newly placed images into their atlas pages (page, x, y, image), make own textures for a
+/// load's images, and free the textures of images no longer in use (by `Arc` address).
+#[derive(Clone, Default)]
+pub struct Prepared { pub verts: Vec<f32>, pub ops: Vec<PrepOp>, pub cmds: usize,
+    pub place: Vec<(usize, u32, u32, Arc<Image>)>, pub preload: Vec<Arc<Image>>, pub freed: Vec<usize> }
+
+impl Prepared {
+    /// A frame replaced before it was drawn: its GL work (placements, preloads, frees) goes ahead of this frame's.
+    pub fn take_work_of(&mut self, old: &mut Prepared) {
+        old.freed.append(&mut self.freed); std::mem::swap(&mut self.freed, &mut old.freed);
+        old.place.append(&mut self.place); std::mem::swap(&mut self.place, &mut old.place);
+        old.preload.append(&mut self.preload); std::mem::swap(&mut self.preload, &mut old.preload);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PrepOp { Quads { tex: TexRef, additive: bool, first: i32, count: i32 }, Cmd(usize) }
+
+/// The texture a batch is drawn from: the 1x1 white one (flat shapes), an atlas page, or an image's own (its `Arc` address, and a
+/// command drawing it).
+#[derive(Clone, Copy, Debug)]
+pub enum TexRef { White, Page(usize), Own { key: usize, cmd: usize } }
+
+impl PartialEq for TexRef {
+    /// the same texture (an own one by its image, whichever command)
+    fn eq(&self, o: &Self) -> bool {
+        match (self, o) { (TexRef::White, TexRef::White) => true, (TexRef::Page(a), TexRef::Page(b)) => a == b, (TexRef::Own { key: a, .. }, TexRef::Own { key: b, .. }) => a == b, _ => false }
+    }
+}
 
 impl Canvas {
-    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![], overlay: 0, cursor: None, hud: None, under: 0, bursts: 0..0, metadata_dark: 0.0, presses: None, upload: vec![] } }
+    pub fn new(w: usize, h: usize, clear: u32) -> Self { Self { w, h, clear, cmds: vec![], overlay: 0, cursor: None, hud: None, under: 0, bursts: 0..0, metadata_dark: 0.0, presses: None, upload: vec![], prepared: None } }
 
     /// Axis-aligned rectangle (top-left x0, y0) of flat colour.
     pub fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, rgb: [f32; 3], alpha: f32, additive: bool) {

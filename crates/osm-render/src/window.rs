@@ -118,7 +118,9 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>,
     #[cfg(target_os = "android")] text_boxes: Vec<[f32; 4]>,
     /// Android: the window's size, kept from its resize events: winit asks the native window each time, a call into the system's
     /// compositor (Android 5: the game loop spent most of its time there, down to ~40 polls a second)
-    #[cfg(target_os = "android")] size_px: (u32, u32) }
+    #[cfg(target_os = "android")] size_px: (u32, u32),
+    /// Android: the size the window's buffers are made at (an emulated video mode; None: the screen's), see `android_buffers`
+    #[cfg(target_os = "android")] buffers: Option<(usize, usize)> }
 
 
 /// Raw handler maths. Absolute devices: `u` = position on the device (0..1) mapped onto the window, or `p` =
@@ -668,6 +670,17 @@ impl GlSide {
     }
 }
 
+/// Android: the window's buffers made at `size` (None: the screen's own), which the display hardware scales to the screen when it shows
+/// them, like a monitor showing a lower video mode: a weak GPU fills only the mode's pixels, and no stretch pass is drawn.
+#[cfg(target_os = "android")]
+fn android_buffers(size: Option<(usize, usize)>) {
+    let Some(w) = ANDROID_APP.get().and_then(|a| a.native_window()) else { return };
+    let (bw, bh) = size.map_or((0, 0), |s| (s.0 as i32, s.1 as i32));
+    // (opaque, like the screen-sized buffers the display composes directly)
+    let format = size.map(|_| winit::platform::android::activity::ndk::hardware_buffer_format::HardwareBufferFormat::R8G8B8X8_UNORM);
+    if let Err(e) = w.set_buffers_geometry(bw, bh, format) { eprintln!("android: buffer size {bw}x{bh}: {e}") }
+}
+
 #[cfg(target_os = "android")]
 impl GlSide {
     /// Whether there is a surface to draw on: none in the background (nothing is drawn, and the game slows to ~60 updates a second
@@ -677,7 +690,9 @@ impl GlSide {
         if g.suspended { drop(g); std::thread::sleep(Duration::from_millis(16)); return false }
         if !std::mem::take(&mut g.new_surface) { return true }
         let Some(window) = g.gl.as_ref().map(|gl| gl.window.clone()) else { return false };
+        let buffers = g.buffers;
         drop(g);
+        android_buffers(buffers);
         let made = window.build_surface_attributes(Default::default()).ok().and_then(|a| unsafe { self.config.display().create_window_surface(&self.config, &a) }.ok());
         let Some(surface) = made else { eprintln!("android: no GL surface for the new window"); return false };
         if let Err(e) = self.ctx.make_current(&surface) { eprintln!("android: {e}"); return false }
@@ -697,7 +712,10 @@ struct Queue { next: Mutex<(Option<Frame>, bool)>, wake: Condvar, prof: Mutex<(f
 
 /// Where GL runs: on the window's own thread (`here`), or on the draw thread.
 // `here` is marked sendable for the `Window` around it, which changes threads only once GL has its own (`here` is None by then)
-struct Drawer { here: Option<Parked<GlSide>>, thread: Option<(Arc<Queue>, std::thread::JoinHandle<()>)> }
+struct Drawer { here: Option<Parked<GlSide>>, thread: Option<(Arc<Queue>, std::thread::JoinHandle<()>)>,
+    /// with the draw thread: the GPU's image bookkeeping, so frames are turned into vertices here (`gpu::prepare`) and the GL thread only
+    /// issues GL calls (on a slow phone that was a fifth of its time)
+    book: Option<crate::gpu::Book> }
 
 impl Drawer {
     /// Draw and show a frame: at once on this thread, or handed to the draw thread (a screenshot waits for it).
@@ -705,10 +723,15 @@ impl Drawer {
         if let Some(gl) = &mut self.here { return gl.0.run(&cv, Some(show), shot) }
         let Some((q, _)) = &self.thread else { return Default::default() };
         let (tx, rx) = mpsc::channel();
+        let mut cv = cv;
+        if let Some(b) = &mut self.book { cv.prepared = Some(crate::gpu::prepare(b, &cv)) }
         let mut f = Frame { cv, show, shot: shot.then_some(tx) };
         let mut next = q.next.lock().unwrap();
         // a frame the draw thread never got to: only its textures to upload are still wanted
-        if let Some(mut old) = next.0.take() { f.cv.upload.append(&mut old.cv.upload) }
+        if let Some(mut old) = next.0.take() {
+            f.cv.upload.append(&mut old.cv.upload);
+            if let (Some(new), Some(old)) = (f.cv.prepared.as_mut(), old.cv.prepared.as_mut()) { new.take_work_of(old) }
+        }
         next.0 = Some(f);
         drop(next);
         q.wake.notify_one();
@@ -813,7 +836,7 @@ impl Window {
         let config = st.config.clone().ok_or("no GL config")?;
         let sh = Arc::new(Mutex::new(st));
         PUMP.set(Some(Pump { sh: sh.clone(), el }));
-        Ok(Self { gl: Drawer { here: Some(Parked(GlSide { gpu, ctx, surface, sh: sh.clone(), sized: (0, 0), #[cfg(target_os = "android")] config, #[cfg(target_os = "android")] vsync: false })), thread: None }, sh, st: seen, w, wayland, gles, hdr, hdr_possible, max_texture,
+        Ok(Self { gl: Drawer { here: Some(Parked(GlSide { gpu, ctx, surface, sh: sh.clone(), sized: (0, 0), #[cfg(target_os = "android")] config, #[cfg(target_os = "android")] vsync: false })), thread: None, book: None }, sh, st: seen, w, wayland, gles, hdr, hdr_possible, max_texture,
             fade_in: Some((0.0, Instant::now())), game: None, desktop, force_flush: false, prof: (0.0, 0.0), tearing: false, track_frames: false, mode: None })
     }
 
@@ -821,6 +844,8 @@ impl Window {
     /// move to another thread (the update thread), leaving the one that made it to `pump_until`.
     pub fn start_draw_thread(&mut self) {
         let Some(Parked(GlSide { gpu, ctx, surface, sh, sized, #[cfg(target_os = "android")] config, .. })) = self.gl.here.take() else { return };
+        let mut gpu = gpu;
+        self.gl.book = Some(gpu.take_book());
         #[cfg(not(target_os = "android"))]
         let config = ();
         let parked = Parked((gpu, ctx.make_not_current().expect("releasing the GL context"), surface, sh, config));
@@ -929,6 +954,9 @@ impl Window {
     }
     /// How the frame is shown: the window's size, the frame's place in it, the swap's options.
     fn show(&self, cv: &Canvas) -> Show {
+        // Android: an emulated mode is the window's own buffer size (the display scales it, `android_buffers`), drawn as is
+        #[cfg(target_os = "android")]
+        if let (Some(m), None) = (self.mode, self.game) { return Show { win: m, at: (0, 0), size: m, tearing: self.tearing, track: self.track_frames, flush: self.force_flush } }
         let win = self.window_size();
         let (size, at) = if self.mode.is_some() && self.game.is_none() { (win, (0, 0)) } else { ((cv.w, cv.h), self.game.map_or((0, 0), |g| g.1)) };
         Show { win, at, size, tearing: self.tearing, track: self.track_frames, flush: self.force_flush }
@@ -986,6 +1014,8 @@ impl Window {
     /// falls back to borderless. Windowed is centred on the monitor. Wayland: exclusive is borderless with the mode emulated.
     pub fn set_display(&mut self, d: Display) {
         self.mode = match d { Display::Exclusive(w, h) if self.wayland || cfg!(target_os = "android") => Some((w as usize, h as usize)), _ => None };
+        #[cfg(target_os = "android")]
+        { self.sh.lock().unwrap().buffers = self.mode; android_buffers(self.mode); }
         let w = &self.w.window;
         match d {
             Display::Borderless => { w.set_fullscreen(Some(Fullscreen::Borderless(None))) }
