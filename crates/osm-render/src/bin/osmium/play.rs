@@ -723,13 +723,22 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let ff_rate = std::cell::Cell::new(1.0f64);
     // clicking a speed mod's icon while watching (stable's mod bypass): its factor on the playback rate, kept under the replay speed button's
     let mut bypass_rate = 1.0f64;
-    let (map_offset, universal_offset) = {
+    // (the local offset changes live with the offset keys)
+    let (map_offset, local_offset, universal_offset) = {
         let (local, online) = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or((0, 0), |d| d.offsets);
         let rate = osm_beatmap::score::rate(mods);
         let v4 = if bm.format_version < 5 { 24.0 } else { 0.0 };
-        (v4 + (local + online) as f64, ctx.opts.borrow().cfg.num("Offset", 0.0) * rate)
+        (v4 + online as f64, std::cell::Cell::new(local), ctx.opts.borrow().cfg.num("Offset", 0.0) * rate)
     };
-    let clock_offset = || (map_offset - universal_offset * ff_rate.get()).trunc();
+    // stable names a map's local offset as the load begins (replacing the Qualified / Loved warning shown just before)
+    if local_offset.get() != 0 {
+        let s = ctx.opts.borrow().l("Player_LocalBeatmapOffset").replace("{0}", &local_offset.get().to_string());
+        ctx.notice.borrow_mut().show(&s, 1000.0, now0, h as f32);
+        alpha_notice = alpha_notice.map(|a| a.max(now0 + 1150.0));
+    }
+    // wall ms of the last local offset change (stable: at most one per 150 ms)
+    let mut offset_changed = f64::NEG_INFINITY;
+    let clock_offset = || (map_offset + local_offset.get() as f64 - universal_offset * ff_rate.get()).trunc();
     // music engine started at song time `at` / its song time now
     // DT / HT change the tempo (pitch kept, stable's BASS_FX tempo stream), NC the channel frequency (pitch up)
     let (tempo0, freq0) = if mods & osm_render::modselect::NC != 0 { (1.0, osm_beatmap::score::rate(mods)) } else { (osm_beatmap::score::rate(mods), 1.0) };
@@ -1237,8 +1246,21 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             let game_keys = !(pause.menu() && ctx.chat.borrow().visible());
             let click = buttons & !prev_buttons != 0 || game_keys && (win.is_xna_pressed(left) || win.is_xna_pressed(right));
             prev_buttons = buttons;
+            // stable's pause keys per mode: Up / Down / Enter, Space too outside mania, and the mode's own keys (taiko: centres select,
+            // rims move; catch: Dash selects, Left / Right move). The Skip key is taken first (a skip, which does nothing while paused),
+            // so with Skip on Space (the default) Space doesn't select
             let mut keys = vec![];
-            for (k, c) in [(Key::ArrowUp, 'u'), (Key::ArrowDown, 'd'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Space, '\n'), (Key::Escape, '\x1b')] { if win.is_key_pressed(k) { keys.push(c) } }
+            {
+                let b = &ctx.opts.borrow().binds;
+                let skip_key = b.key(SKIP);
+                let mut named: Vec<(&str, char)> = vec![("Up", 'u'), ("Down", 'd'), ("Enter", '\n')];
+                if !mania { named.push(("Space", '\n')) }
+                if taiko { named.extend([(b.key(TAIKO_INNER_LEFT), '\n'), (b.key(TAIKO_INNER_RIGHT), '\n'), (b.key(TAIKO_OUTER_RIGHT), 'd'), (b.key(TAIKO_OUTER_LEFT), 'u')]) }
+                if catch { named.extend([(b.key(FRUITS_DASH), '\n'), (b.key(FRUITS_RIGHT), 'd'), (b.key(FRUITS_LEFT), 'u')]) }
+                for (k, c) in named { if k != skip_key && win.is_xna_pressed(k) && !keys.contains(&c) { keys.push(c) } }
+                // the Pause binding acts as Esc there too
+                if win.is_key_pressed(Key::Escape) || win.is_xna_pressed(pause_key) { keys.push('\x1b') }
+            }
             // the comment box's typing
             if typing { keys.clear() }
             if taken.keys { keys.retain(|c| !"ud".contains(*c)) }
@@ -1294,6 +1316,62 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             if nv != *v || f == 0.0 { if let Some(s) = bank.map_file("pause-loop").or_else(|| ctx.bank.named("pause-loop")) { sfx.loops(vec![osm_audio::LoopSpec { key: (usize::MAX, 0), s, vol: nv, rate: 1.0, pan: 0.0 }]) } }
             (*v, *last) = (nv, now);
         }
+        // (these keys work while paused too, as stable's key handler runs them before its pause-menu keys)
+        // ToggleScoreboard flips the leaderboard (once loaded, no transition running; not with Alt, and Shift + it is the interface toggle)
+        let (alt, shift) = (win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight), win.is_key_down(Key::ShiftLeft) || win.is_key_down(Key::ShiftRight));
+        let toggle = !taken.keys && !alt && !shift && loaded_at.is_some() && ctx.fade.get().1 == Fade::Idle && win.is_xna_pressed(ctx.opts.borrow().binds.key(TOGGLE_SCOREBOARD));
+        // Shift + it: the interface on / off (saved), "Interface enabled / disabled" for 1000 ms
+        if !taken.keys && !alt && shift && loaded_at.is_some() && ctx.fade.get().1 == Fade::Idle && win.is_xna_pressed(ctx.opts.borrow().binds.key(TOGGLE_SCOREBOARD)) {
+            let mut o = ctx.opts.borrow_mut();
+            let on = !o.cfg.bool(iface_key, iface_default);
+            o.cfg.set(iface_key, if on { "1" } else { "0" }.into());
+            let s = o.l(if on { "Player_InterfaceEnabled" } else { "Player_InterfaceDisabled" });
+            drop(o);
+            ctx.notice.borrow_mut().show(&s, 1000.0, now, h as f32);
+        }
+        if let Some(b) = board.as_mut().filter(|_| toggle) {
+            let (shown, hidden) = { let o = ctx.opts.borrow(); (o.l("Player_ScoreBoardShowStatus2"), o.l("Player_ScoreBoardShowStatus")) };
+            b.toggle(break_mode, shown, hidden, now);
+            if !(replaying || generated) { ctx.opts.borrow_mut().cfg.set("ScoreboardVisible", if b.always_visible { "1" } else { "0" }.into()) }
+        }
+        // mania scroll speed: IncreaseSpeed / DecreaseSpeed (or Ctrl + Plus / Minus; also while paused), until 5 s past the first note (any time when watching)
+        if mania && !taken.keys && loaded_at.is_some() && ctx.fade.get().1 == Fade::Idle && (t <= first_note + 5000 || replaying || generated) {
+            let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
+            let (inc, dec) = { let b = &ctx.opts.borrow().binds; (b.key(MANIA_FASTER), b.key(MANIA_SLOWER)) };
+            let d = if win.is_xna_pressed(inc) || ctrl && win.is_xna_pressed("OemPlus") { 1 } else if win.is_xna_pressed(dec) || ctrl && win.is_xna_pressed("OemMinus") { -1 } else { 0 };
+            if d != 0 {
+                // the player's change owns the speed: a watched replay's speeds no longer apply
+                speed_owned = true;
+                speed = (speed + d).clamp(1, 40);
+                relative_speed.store(osm_beatmap::mania::relative_speed(&bm, mods, speed, bpm_scale).to_bits(), Relaxed);
+                if !(replaying || generated) {
+                    ctx.opts.borrow_mut().cfg.set("ManiaSpeed", speed.to_string());
+                    if per_map { if let Some(d) = ctx.sets.borrow_mut().iter_mut().flatten().find(|d| d.path == map_path) { d.mania_speed = speed as u8 } }
+                }
+                let msg = ctx.opts.borrow().l("ConfigMania_OsuManiaSpeedSet").replace("{0}", &mania_speed_text(ctx, speed));
+                ctx.notice.borrow_mut().show(&msg, 1750.0, now, h as f32);
+            }
+        }
+        // IncreaseAudioOffset / DecreaseAudioOffset (Alt: 1 ms, else 5), also while watching: the map's local offset, live, within
+        // ±1000, only up to 10 s past the first object or in break mode, at most every 150 ms; while paused only a notice
+        // (mania: Ctrl + Plus / Minus is the scroll speed's)
+        if !taken.keys && !typing && loaded_at.is_some() && ctx.fade.get().1 == Fade::Idle {
+            let (inc, dec) = { let b = &ctx.opts.borrow().binds; (b.key(INCREASE_OFFSET).to_string(), b.key(DECREASE_OFFSET).to_string()) };
+            let speed_key = |k: &str| mania && (win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight)) && matches!(k, "OemPlus" | "OemMinus");
+            let step = if win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight) { 1 } else { 5 };
+            let d = if win.is_xna_pressed(&inc) && !speed_key(&inc) { step } else if win.is_xna_pressed(&dec) && !speed_key(&dec) { -step } else { 0 };
+            if d != 0 && (paused_at.is_some() || pause.active()) {
+                let s = ctx.opts.borrow().l("Player_OffsetChangeUnpause");
+                ctx.notice.borrow_mut().show(&s, 1000.0, now, h as f32);
+            } else if d != 0 && (t <= first_note.saturating_add(10000) || break_mode) && now - offset_changed >= 150.0 {
+                offset_changed = now;
+                local_offset.set((local_offset.get() + d).clamp(-1000, 1000));
+                // saved with the map's entry in osu!.db (its online block is written whole, from the values read)
+                if let Some(e) = ctx.sets.borrow_mut().iter_mut().flatten().find(|e| e.path == map_path) { (e.offsets.0, e.replied) = (local_offset.get(), true) }
+                let s = ctx.opts.borrow().l("Player_LocalBeatmapOffsetSet").replace("{0}", &local_offset.get().to_string());
+                ctx.notice.borrow_mut().show(&s, 1000.0, now, h as f32);
+            }
+        }
         if paused_at.is_some() {
             ctx.player_bloom.set(false);
             if let Some(s) = skip.as_mut() { s.pause_dim(t, pause.bg_alpha(now), now) }
@@ -1344,48 +1422,13 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             if let Some(s) = skip.as_mut() { s.reopen(now) }
         }
         let skip_key = !taken.keys && win.is_xna_pressed(ctx.opts.borrow().binds.key(SKIP));
-        // ToggleScoreboard flips the leaderboard (once loaded, no transition running; not with Alt, and Shift + it is the interface toggle)
-        let (alt, shift) = (win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight), win.is_key_down(Key::ShiftLeft) || win.is_key_down(Key::ShiftRight));
-        let toggle = !taken.keys && !alt && !shift && loaded_at.is_some() && ctx.fade.get().1 == Fade::Idle && win.is_xna_pressed(ctx.opts.borrow().binds.key(TOGGLE_SCOREBOARD));
-        // Shift + it: the interface on / off (saved), "Interface enabled / disabled" for 1000 ms
-        if !taken.keys && !alt && shift && loaded_at.is_some() && ctx.fade.get().1 == Fade::Idle && win.is_xna_pressed(ctx.opts.borrow().binds.key(TOGGLE_SCOREBOARD)) {
-            let mut o = ctx.opts.borrow_mut();
-            let on = !o.cfg.bool(iface_key, iface_default);
-            o.cfg.set(iface_key, if on { "1" } else { "0" }.into());
-            let s = o.l(if on { "Player_InterfaceEnabled" } else { "Player_InterfaceDisabled" });
-            drop(o);
-            ctx.notice.borrow_mut().show(&s, 1000.0, now, h as f32);
-        }
         if let Some(b) = board.as_mut() {
-            if toggle {
-                let (shown, hidden) = { let o = ctx.opts.borrow(); (o.l("Player_ScoreBoardShowStatus2"), o.l("Player_ScoreBoardShowStatus")) };
-                b.toggle(break_mode, shown, hidden, now);
-                if !(replaying || generated) { ctx.opts.borrow_mut().cfg.set("ScoreboardVisible", if b.always_visible { "1" } else { "0" }.into()) }
-            }
             let ev = session.events();
             for e in &ev[combo_seen.min(ev.len())..] { max_combo = max_combo.max(e.combo) }
             combo_seen = ev.len();
             // a lazer skin layout's leaderboard box sets the board's rows and width
             b.fit_layout(play_sprites.layout.as_ref(), ["osu", "taiko", "fruits", "mania"][mode_n.clamp(0, 3) as usize], now, h as f32);
             b.update(now, ev.last().map_or(0, |e| e.score), max_combo, break_mode, done, h as f32);
-        }
-        // mania scroll speed: IncreaseSpeed / DecreaseSpeed (or Ctrl + Plus / Minus), until 5 s past the first note (any time when watching)
-        if mania && !taken.keys && (t <= first_note + 5000 || replaying || generated) {
-            let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
-            let (inc, dec) = { let b = &ctx.opts.borrow().binds; (b.key(MANIA_FASTER), b.key(MANIA_SLOWER)) };
-            let d = if win.is_xna_pressed(inc) || ctrl && win.is_xna_pressed("OemPlus") { 1 } else if win.is_xna_pressed(dec) || ctrl && win.is_xna_pressed("OemMinus") { -1 } else { 0 };
-            if d != 0 {
-                // the player's change owns the speed: a watched replay's speeds no longer apply
-                speed_owned = true;
-                speed = (speed + d).clamp(1, 40);
-                relative_speed.store(osm_beatmap::mania::relative_speed(&bm, mods, speed, bpm_scale).to_bits(), Relaxed);
-                if !(replaying || generated) {
-                    ctx.opts.borrow_mut().cfg.set("ManiaSpeed", speed.to_string());
-                    if per_map { if let Some(d) = ctx.sets.borrow_mut().iter_mut().flatten().find(|d| d.path == map_path) { d.mania_speed = speed as u8 } }
-                }
-                let msg = ctx.opts.borrow().l("ConfigMania_OsuManiaSpeedSet").replace("{0}", &mania_speed_text(ctx, speed));
-                ctx.notice.borrow_mut().show(&msg, 1750.0, now, h as f32);
-            }
         }
         // a watched mania replay's scroll speed (its frames' y): a relative speed, or the speed setting for replays from 20141029 to
         // 20151010; not once the player changed the speed (stable's `SpeedMania.SetSpeed`, not owned)
