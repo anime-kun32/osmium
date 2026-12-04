@@ -1,6 +1,6 @@
 //! The video export's intro card (osmium's own): while a replay's beatmap sits in a long skippable intro, the HUD steps aside and the
 //! title screen's osu! cookie shows in the middle, animated as the title screen animates it to the map's music (`Menu::draw_logo`),
-//! "rendered with osmium!" above it and osmium's address below it. 2 s in, the replay's player's card (avatar, name, rank, the users
+//! "rendered with osmium!" above it and osmium's address below it. 1.5 s in, the replay's player's card (avatar, name, rank, the users
 //! panel's info lines, level bar; all centred) pops in on the right while the cookie and its texts move left and shrink.
 use crate::draw::{Canvas, Cmd};
 use crate::skinned::{ease_out, Sp};
@@ -24,7 +24,7 @@ struct UserCard { avatar: Option<Arc<Image>>, name: Option<Arc<Image>>, rank: Op
 /// middle, like osu!direct's beatmap thumbnail (fade to 1 over 400 ms, ×0.7 → ×1.2 over 600 ms elastic: here to its full size); `SETTLE`
 /// later it shrinks to `AVATAR` and moves up to its place over `SETTLE_MS` while the lines under it all fade in, sliding down `DROP` units
 /// into place (OutCubic).
-const USER_AT: f64 = 2000.0;
+const USER_AT: f64 = 1250.0;
 const MOVE_MS: f64 = 700.0;
 /// when the avatar pops in, after the cookie starts moving (as it's nearly there)
 const POP_AT: f64 = 250.0;
@@ -36,9 +36,8 @@ const AVATAR: f32 = 150.0;
 const SETTLE: f64 = 500.0;
 const SETTLE_MS: f64 = 400.0;
 const DROP: f32 = 24.0;
-/// the level bar's width (units) and how long its fill grows (OutCubic), from when the lines start fading in
+/// the level bar's width (units); its fill grows with the lines' fade in (`SETTLE_MS`, OutCubic)
 const BAR_W: f32 = 160.0;
-const BAR_FILL_MS: f64 = 1000.0;
 
 /// The entrance: the cookie rolls in from 320 units left over 1000 ms, the texts slide 40 units in over 700 ms from 300 ms on, all fading
 /// in as they move (OutCubic)
@@ -48,7 +47,7 @@ const SLIDE: (f64, f64, f32) = (300.0, 700.0, 40.0);
 impl IntroCard {
     /// `track`: the map's music (its beat, levels and spectrum drive the cookie); the texts `above` (Aller Bold, a 44 pt stable text's size)
     /// and `below` (Aller, 32 pt) the cookie, rendered for a `h` px tall frame with their shadows. None: the title screen's sprites aren't
-    /// there. `player`: the replay's player for the card that comes in 2 s later (None: no card).
+    /// there. `player`: the replay's player for the card that comes in 1.5 s later (None: no card).
     #[allow(clippy::too_many_arguments)]
     pub fn new(skin: &SkinLookup, res: &[&Resources], track: Track, above: &str, below: &str, player: Option<Player>, h: usize, now: f64) -> Option<Self> {
         let sprites = MenuSprites::load(skin, res, 4)?;
@@ -144,7 +143,7 @@ impl UserCard {
             y += h / r;
         }
         if let Some((bg, fill, f, bh)) = bar {
-            let fill_k = 1.0 - (1.0 - p(if av.is_some() { SETTLE } else { 0.0 }, BAR_FILL_MS)).powi(3);
+            let fill_k = k;
             let (x0, y0) = (x - BAR_W / 2.0 * r, (y + 8.0) * r);
             // as the users panel: the background at 0.4, the fill (252, 184, 6) at 0.7 additive, cut to the level's fraction
             for (sp, cut, tint, a, add) in [(bg, 1.0, [1.0; 3], 0.4, false), (fill, f * fill_k, [252.0 / 255.0, 184.0 / 255.0, 6.0 / 255.0], 0.7, true)] {
