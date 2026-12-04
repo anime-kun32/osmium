@@ -433,7 +433,7 @@ impl ImportTab {
         let pane = [0.0, 82.0, vw - 124.0, 432.0];
         // (an open list takes the rows' hover and clicks, as on osu!direct)
         let in_pane = !open && inside(pane);
-        if in_pane && i.wheel != 0.0 && self.press.is_none() && !self.drag.held() {  // (not while a press on a clickable is held, as stable's scroll areas)
+        if in_pane && i.wheel != 0.0 && !crate::click::held() {  // (not while a press on a clickable is held, as stable's scroll areas)
             if self.scroll.vel * i.wheel > 0.0 { self.scroll.vel = 0.0 }
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);
@@ -464,12 +464,12 @@ impl ImportTab {
         if pressed != 0 {
             // a list's row waits for its release within 10 units; anywhere else closes the list. A header opens its list
             if open {
-                if let Some(k) = src_opt { self.src_drop.press = Some((k, (mx, my))) } else if let Some(k) = mode_opt { self.mode_drop.press = Some((k, (mx, my))) }
+                if let Some(k) = src_opt { self.src_drop.press = Some((k, (mx, my))); crate::click::landed() } else if let Some(k) = mode_opt { self.mode_drop.press = Some((k, (mx, my))); crate::click::landed() }
                 else { self.src_drop.shut(now); self.mode_drop.shut(now) }
             }
             else if let Some(dd) = [&mut self.src_drop, &mut self.mode_drop].into_iter().find(|dd| dd.head.0) { (dd.open, dd.closing) = (Some(now), None); sounds.push("select-expand") }
-            else if let Some(b) = (0..2).find(|&b| self.btn_hov[b].0) { self.press = Some(b) }
-            else if inside(check) { self.press = Some(3) }
+            else if let Some(b) = (0..2).find(|&b| self.btn_hov[b].0) { self.press = Some(b); crate::click::landed() }
+            else if inside(check) { self.press = Some(3); crate::click::landed() }
             else if let Some(k) = over { self.release_on = Some((k, on_box, (mx, my))) }
         }
         if released != 0 {

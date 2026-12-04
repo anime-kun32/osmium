@@ -236,16 +236,14 @@ pub(crate) struct Grab { y0: f32, from: f32, thumb: bool }
 pub(crate) struct Drag { press_at: Option<(f32, f32)>, clicked_in: bool, pub(crate) grab: Option<Grab>, last: Option<f32>, idle: f32, checked: bool }
 
 impl Drag {
-    /// The left button is held since a press inside the area (its rows are clickable, so stable's scroll area ignores the wheel then).
-    pub(crate) fn held(&self) -> bool { self.press_at.is_some() && (self.clicked_in || self.grab.is_some()) }
-
     /// A press inside the area (`press_in`) can start a drag once the mouse leaves the press point: on the 6-wide `thumb` (x, y, height)
     /// it drags the thumb, elsewhere in `area` (virtual x0, y0, x1, y1) the content follows the mouse (past the ends at half strength).
     /// The speed is the mouse's, smoothed; on release it carries on (less 0.95 per ms the mouse stood still beyond 66 ms). Dragging the
     /// thumb measures the speed the content way, so a thumb drag flings the other way on release, as stable's does.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn update(&mut self, sc: &mut Scroll, buttons: i32, pressed: i32, m: (f32, f32), press_in: bool, taken: bool, area: [f32; 4], thumb: Option<(f32, f32, f32)>, dt: f32) {
-        if pressed & 1 != 0 { (self.press_at, self.clicked_in) = (Some(m), press_in) }
+        // (a press in the list lands on one of its rows)
+        if pressed & 1 != 0 { (self.press_at, self.clicked_in) = (Some(m), press_in); if press_in { crate::click::landed() } }
         let on_thumb = thumb.is_some_and(|(x, y, h)| m.0 >= x && m.0 < x + 6.0 && m.1 >= y && m.1 < y + h);
         if buttons & 1 == 0 {
             if let Some(g) = self.grab.take() {
@@ -1250,8 +1248,8 @@ impl Options {
         if self.side != goal { self.side = (goal + (self.side - goal) * 0.8f32.powf(fr)).max(40.0) }
         if (self.side - target).abs() < 1.0 { self.side_t = 300.0 }
         // wheel: 100 per notch from where the scroll would come to rest; over the sidebar it's the sidebar's own scroll area's
-        // (not while a press on an option or slider is held: stable's scroll areas ignore the wheel while a clickable is pressed)
-        if inside && mx >= self.side && i.wheel != 0.0 && self.pressed.is_none() && self.drag.is_none() {
+        // (not while a press on something clickable is held, anywhere: stable's scroll areas ignore the wheel then)
+        if inside && mx >= self.side && i.wheel != 0.0 && !crate::click::held() {
             if self.scroll.vel * i.wheel > 0.0 { self.scroll.vel = 0.0 }
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);
@@ -1319,6 +1317,7 @@ impl Options {
             let top = 240.0 - secs.len() as f32 * 20.0;
             if let Some(&s) = secs.iter().enumerate().find(|(k, _)| (top + *k as f32 * 40.0..top + *k as f32 * 40.0 + 40.0).contains(&my)).map(|(_, s)| s) {
                 sounds.push(("select-expand", 1.0));
+                crate::click::landed();
                 if self.items[s].h < 0.0 { self.search.clear(); self.layout(h) }
                 // The section's top (y − 70) less H/10, clamped to the scroll range, decay −0.99
                 let to = (self.items[s].y - 70.0 - 48.0).clamp(0.0, self.scroll.max);
@@ -1339,8 +1338,8 @@ impl Options {
                 let (x0, y0, lw) = self.drop_geom(d, h);
                 let on_header = mx >= x0 && mx <= x0 + lw + 2.0 && my >= y0 - sy && my < y0 - sy + 15.0;
                 match k {
-                    Some(k) => self.pressed = Some((Press::Option(k), (mx, my))),
-                    None if on_header => self.pressed = Some((Press::Row(d), (mx, my))),
+                    Some(k) => { self.pressed = Some((Press::Option(k), (mx, my))); crate::click::landed() }
+                    None if on_header => { self.pressed = Some((Press::Row(d), (mx, my))); crate::click::landed() }
                     None => { self.close_drop(now); return (sounds, true) }
                 }
             }
@@ -1384,6 +1383,7 @@ impl Options {
         // a press on a row: the control acts on release (`click`); a slider bar also arms its slide
         if let (Some(j), true, None) = (hov.filter(|&j| !self.items[j].off), press, self.pressed) {
             self.pressed = Some((Press::Row(j), (mx, my)));
+            crate::click::landed();
             if let Kind::Slider { .. } = self.items[j].kind { let (bx, bw) = self.bar_geom(j, h); if mx >= 40.0 + self.items[j].x && mx >= bx && mx <= bx + bw { self.drag = Some((j, (mx, my), false)) } }
         }
         // arrow keys step the hovered slider (1 for int settings, else 0.01)
@@ -2223,19 +2223,6 @@ mod tests {
         assert!(y < 49.5 && y > 0.0 && a < 1.0 && a > 0.0, "{y} {a}");
         assert!(drop_row_motion(2, 4, 1000.0, Some(120.0)).is_none());
     }
-    #[test]
-    fn a_press_held_in_a_list_holds_off_the_wheel() {
-        let (mut d, mut sc) = (super::Drag::default(), super::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 100.0 });
-        let area = [0.0, 0.0, 100.0, 100.0];
-        d.update(&mut sc, 1, 1, (50.0, 50.0), true, false, area, None, 16.0);
-        assert!(d.held());
-        d.update(&mut sc, 0, 0, (50.0, 50.0), true, false, area, None, 16.0);
-        assert!(!d.held());
-        // a press outside the list doesn't
-        d.update(&mut sc, 1, 1, (150.0, 50.0), false, false, area, None, 16.0);
-        assert!(!d.held());
-    }
-
     #[test]
     fn wheel_scroll_comes_to_rest_at_its_target() {
         let mut s = Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 1000.0 };

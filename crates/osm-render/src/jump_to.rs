@@ -219,7 +219,7 @@ impl JumpTo {
         let area = [10.0, TOP, self.vw - 10.0, TOP + VIEW];
         let in_area = !self.dd.is_open() && m.0 >= area[0] && m.0 < area[2] && m.1 >= area[1] && m.1 < area[3];
         self.scroll.max = (self.content - VIEW).max(0.0);
-        if in_area && i.wheel != 0.0 && self.pressed.is_none() && !self.drag.held() {  // (not while a press on a clickable is held, as stable's scroll areas)
+        if in_area && i.wheel != 0.0 && !crate::click::held() {  // (not while a press on a clickable is held, as stable's scroll areas)
             if self.scroll.vel * i.wheel > 0.0 { self.scroll.vel = 0.0 }
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);
@@ -242,7 +242,7 @@ impl JumpTo {
                 if on { self.items[k].alpha.go(0.6, 100.0, now) } else { self.items[k].alpha.go(0.001, 20.0, now) }
             }
         }
-        if press && !dd_took { self.pressed = under.map(|k| (k, m)) }
+        if press && !dd_took { self.pressed = under.map(|k| (k, m)); if under.is_some() { crate::click::landed() } }
         if release {
             if let Some((k, at)) = self.pressed.take().filter(|&(k, at)| under == Some(k) && (at.0 - m.0).hypot(at.1 - m.1) < 10.0) {
                 let _ = at;

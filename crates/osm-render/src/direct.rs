@@ -439,7 +439,7 @@ impl Direct {
                 let on = inside(self.tab_rect(k));
                 on_tabs |= on;
                 if on != self.tab_hov[k] { self.tab_hov[k] = on; if on { sounds.push("click-short") } }
-                if on && pressed != 0 { self.tab_press = Some(k) }
+                if on && pressed != 0 { self.tab_press = Some(k); crate::click::landed() }
                 if on && released != 0 && self.tab_press == Some(k) { switch = Some(k) }
             }
             if released != 0 { self.tab_press = None }
@@ -519,7 +519,7 @@ impl Direct {
         let dt = (dtf * 1000.0 / 60.0).max(0.0);
         let pane = [0.0, 82.0, self.vw - 124.0, 432.0];
         let in_pane = self.drop.is_none() && inside(pane);
-        if in_pane && i.wheel != 0.0 && self.press.is_none() && self.drop_press.is_none() && self.tab_press.is_none() && !self.drag.held() {  // (not while a press on a clickable is held, as stable's scroll areas)
+        if in_pane && i.wheel != 0.0 && !crate::click::held() {  // (not while a press on a clickable is held, as stable's scroll areas)
             if self.scroll.vel * i.wheel > 0.0 { self.scroll.vel = 0.0 }
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);
@@ -549,12 +549,12 @@ impl Direct {
         // buttons and the checkbox click on release over themselves (pSprite click confirmation)
         if pressed != 0 {
             if self.drop.is_some() {
-                if let Some(k) = opt { self.drop_press = Some((k, m)) } else { self.close_drop(now) }
+                if let Some(k) = opt { self.drop_press = Some((k, m)); crate::click::landed() } else { self.close_drop(now) }
             } else if let Some(j) = (0..2).find(|&j| self.head_hov[j].0) {
                 (self.drop, self.drop_close) = (Some((j, now)), None);
                 sounds.push("select-expand");
-            } else if let Some(b) = (0..3).find(|&b| self.btn_hov[b].0) { self.press = Some((b, m)) }
-            else if inside(check) { self.press = Some((3, m)) }
+            } else if let Some(b) = (0..3).find(|&b| self.btn_hov[b].0) { self.press = Some((b, m)); crate::click::landed() }
+            else if inside(check) { self.press = Some((3, m)); crate::click::landed() }
             else if let Some(k) = over_row { self.release_on = Some((k, m)) }
         }
         if released != 0 {

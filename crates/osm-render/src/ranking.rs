@@ -460,7 +460,7 @@ impl Ranking {
         self.prev_buttons = raw;
         let mut sounds = vec![];
         // wheel (input types 0 / 1): ±100 from where the scroll would come to rest, dropping velocity the other way
-        if wheel != 0.0 && self.scroll.max > 0.0 && self.check_press.is_none() {  // (not while a press on a clickable is held, as stable's scroll areas)
+        if wheel != 0.0 && self.scroll.max > 0.0 && !crate::click::held() {  // (not while a press on a clickable is held, as stable's scroll areas)
             if (wheel < 0.0 && self.scroll.vel < 0.0) || (wheel > 0.0 && self.scroll.vel > 0.0) { self.scroll.vel = 0.0 }
             let to = self.scroll.target() - 100.0 * wheel;
             self.scroll.go(to, 0.0);
@@ -530,6 +530,7 @@ impl Ranking {
             if hov { hit = Some(i) }
         }
         took |= hit.is_some();
+        if press && (took || self.check_press.is_some()) { crate::click::landed() }
         // A free press over the container arms the drag; the thumb (hovered) chooses the thumb mode. The start compensates a
         // current overscroll.
         if press && left && !took && self.mouse_in && range > 0.0 {

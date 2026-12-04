@@ -119,6 +119,7 @@ impl BackButton {
         }
         let clicked = hov && pressed;
         if clicked {
+            crate::click::landed();
             sounds.push("back-button-click|menuback");
             if self.anim.is_empty() { self.set_expanded(false, now, 400.0, Ease::InOutBack) }
         }

@@ -396,7 +396,7 @@ impl Panel {
         };
         let dt = if self.last_t.is_nan() { 0.0 } else { (now - self.last_t).clamp(0.0, 100.0) as f32 };
         self.last_t = now;
-        if in_pane && i.wheel != 0.0 && !self.drag.held() {  // (not while a press on a clickable is held, as stable's scroll areas)
+        if in_pane && i.wheel != 0.0 && !crate::click::held() {  // (not while a press on a clickable is held, as stable's scroll areas)
             if self.scroll.vel * i.wheel > 0.0 { self.scroll.vel = 0.0 }
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);
@@ -435,7 +435,7 @@ impl Panel {
                 inside && m.0 >= left && m.0 < left + 120.0 && m.1 >= y && m.1 < y + b.3
             });
             for k in 0..r.buttons.len() { let on = over == Some(k); if on != r.hov[k].0 { r.hov[k] = (on, now); if on { self.sounds.push("click-short") } } }
-            if i.pressed { r.press = over }
+            if i.pressed { r.press = over; if over.is_some() { crate::click::landed() } }
             let mut close = false;
             if i.released {
                 if let (Some(k), true) = (r.press.take(), true) {

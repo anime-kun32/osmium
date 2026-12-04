@@ -170,7 +170,7 @@ impl Dialogs {
             if hov { hit = Some(i) }
         }
         // pButtons click on release: the option pressed, if the mouse moved < 10 units since
-        if press { s.pressed = hit.map(|i| (i, m)) }
+        if press { s.pressed = hit.map(|i| (i, m)); if hit.is_some() { crate::click::landed() } }
         let released = if release { s.pressed.take().filter(|&(_, p)| (p.0 - m.0).hypot(p.1 - m.1) < 10.0).map(|(i, _)| i) } else { None };
         let pick = released.or_else(|| keys.iter().filter_map(|k| k.to_digit(10)).map(|d| d as usize).find(|&d| d >= 1 && d <= s.d.opts.len()).map(|d| d - 1));
         if let Some(i) = pick {

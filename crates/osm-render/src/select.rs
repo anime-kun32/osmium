@@ -1770,6 +1770,7 @@ impl SongSelect {
         }
         // the carousel's press (recorded below, from this frame's hover like stable's `UpdateHovering` first)
         let press_down = pressed & 3 != 0 && !took && !swallow;
+        if pressed & 3 != 0 && !taken && (chrome || self.hovered.is_some()) { crate::click::landed() }
         if press_down { self.follow = false }
         // left drag scrolls: the content follows the mouse; on release the velocity is damped if the mouse rested > 66 ms
         if pressed & 1 != 0 && !chrome { self.drag = Some((mouse.1, 0.0, false)); self.press = mouse; self.follow = false }
@@ -2790,7 +2791,7 @@ impl SongSelect {
         if show != self.score_bar.0 { self.score_bar = (show, now, self.score_bar_alpha(now)) }
         self.score_bar_hov = show && inside && m.0 >= -3.0 && m.0 < 3.0 && m.1 >= ty && m.1 < ty + th;
         // the wheel (not while a press is held on something)
-        if inside && wheel != 0.0 && !taken && self.score_press.is_none() {
+        if inside && wheel != 0.0 && !taken && !crate::click::held() {
             let sc = &mut self.score_scroll;
             if sc.vel * wheel > 0.0 { sc.vel = 0.0 }
             let to = sc.target() - 100.0 * wheel;

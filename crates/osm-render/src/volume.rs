@@ -180,13 +180,22 @@ impl Volume {
     }
 
     /// Advance to `now` (ms, any monotonic clock). Returns the `sliderbar` pitches to play and what input was taken.
-    /// A knob is hovered: the wheel is the volume's before any other layer sees it (stable's `Highest` input target).
-    pub fn hovered(&self) -> bool { self.hover.is_some() }
+    /// The knob under the mouse (window px), if the knobs take input (not while actively playing; a paused Player counts as not
+    /// playing). A hovered knob has the wheel before any other layer sees it (stable's `Highest` input target).
+    pub fn knob_at(&self, now: f64, mouse: (f32, f32), size: (usize, usize), playing: bool, paused: bool) -> Option<usize> {
+        let sp = self.sp.as_ref().filter(|_| !playing || paused)?;
+        (0..3).find(|&k| { let ((cx, cy), r) = self.knobs[k].rect(size, &sp.bg, now); self.knobs[k].shown && (mouse.0 - cx).abs() <= r && (mouse.1 - cy).abs() <= r })
+    }
 
     pub fn update(&mut self, now: f64, mode: Mode, i: &In) -> (Vec<f32>, Taken) {
         let dt = (now - self.last_t).clamp(0.0, 100.0);
         self.last_t = now;
         let (mut ticks, mut taken) = (vec![], Taken::default());
+        // this frame's hover first: stable updates hovering before it hands out the frame's wheel
+        let input = self.sp.is_some() && (!i.playing || i.paused);
+        let over = if input { self.knob_at(now, i.mouse, i.size, i.playing, i.paused) } else { None };
+        if let Some(k) = over.filter(|_| over != self.hover) { self.select(k, now) }
+        self.hover = over;
         // wheel: one ±5 step per notch
         self.wheel_acc += i.wheel;
         taken.wheel = i.wheel != 0.0 && self.allowed(mode, i.alt);
@@ -214,14 +223,11 @@ impl Volume {
         }
         // mouse (the bg sprites take input unless actively playing; a paused Player counts as not playing): hover selects, a click starts a vertical drag of that knob
         let left = i.buttons & 3 != 0;
-        if let Some(sp) = self.sp.as_ref().filter(|_| !i.playing || i.paused) {
-            let over = (0..3).find(|&k| { let ((cx, cy), r) = self.knobs[k].rect(i.size, &sp.bg, now); self.knobs[k].shown && (i.mouse.0 - cx).abs() <= r && (i.mouse.1 - cy).abs() <= r });
-            if let Some(k) = over.filter(|_| over != self.hover) { self.select(k, now) }
-            self.hover = over;
+        if input {
             // a hovered knob is the top-most input target: the screen under it gets no hover or clicks
             taken.mouse |= over.is_some();
-            if left && !self.prev_left { if let Some(k) = over { self.drag = Some((k, i.mouse.1)) } }
-        } else { self.hover = None }
+            if left && !self.prev_left { if let Some(k) = over { self.drag = Some((k, i.mouse.1)); crate::click::landed() } }
+        }
         if !left { self.drag = None }
         if let Some((k, y0)) = self.drag {
             taken.mouse = true;

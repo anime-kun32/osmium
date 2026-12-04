@@ -417,7 +417,7 @@ impl ModSelect {
         if self.speed_input(now, i, m, y0, vw, h, press, *mods, &mut sounds) { return sounds }
         let digit = match i.key { Some("D1") => Some(0), Some("D2") => Some(1), _ => None };
         // the options are pDialog pButtons: click on release within 10 units of the press
-        if press & 3 != 0 { self.pressed = hit.map(|k| (k, m)) }
+        if press & 3 != 0 { self.pressed = hit.map(|k| (k, m)); if hit.is_some() { crate::click::landed() } }
         let released = if release & 3 != 0 { self.pressed.take().filter(|&(_, p)| (p.0 - m.0).hypot(p.1 - m.1) < 10.0).map(|(k, _)| k) } else { None };
         let pick = released.or(digit);
         if let Some(k) = pick {

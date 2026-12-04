@@ -880,6 +880,7 @@ impl Menu {
         let on_user = !gate && self.sp.user.update(now, (hm.0 / ratio, hm.1 / ratio), pressed, &mut sounds);
         if on_user && pressed { action = Action::User }
         let logo_hit = self.hover_logo && pressed && clicked_btn.is_none() && !on_user;
+        if clicked_btn.is_some() || (on_user && pressed) || logo_hit { crate::click::landed() }
         if let Some(i) = clicked_btn { let n = self.sp.buttons[i].0; activate(self, n, now, &mut sounds, &mut action) }
         else if logo_hit {
             self.pop -= 0.08;

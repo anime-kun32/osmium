@@ -89,7 +89,7 @@ impl KeyBindings {
         let x0 = Self::x0(w, h);
         self.scroll.max = ((RESET as f32) * ROW - 420.0).max(0.0);
         let inside = m.0 >= x0 && m.0 < x0 + 420.0 && (30.0..450.0).contains(&m.1);
-        if inside && i.wheel != 0.0 && self.pressed.is_none() {  // (not while a press on a clickable is held, as stable's scroll areas)
+        if inside && i.wheel != 0.0 && !crate::click::held() {  // (not while a press on a clickable is held, as stable's scroll areas)
             if self.scroll.vel * i.wheel > 0.0 { self.scroll.vel = 0.0 }
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);
@@ -98,10 +98,11 @@ impl KeyBindings {
         self.hover = self.row_at(m, x0);
         // the reset row clicks on press, binding rows on release
         if press && self.hover == Some(RESET) {
+            crate::click::landed();
             opts.binds = Bindings::defaults();
             opts.binds.save(&mut opts.cfg);
             self.scroll.go(0.0, -0.99);
-        } else if press { self.pressed = self.hover.map(|b| (b, m)) }
+        } else if press { self.pressed = self.hover.map(|b| (b, m)); if self.pressed.is_some() { crate::click::landed() } }
         if release {
             // click on release: the pressed row, if the mouse moved < 10 units, wherever it is now
             if let Some((b, _)) = self.pressed.take().filter(|&(b, p)| b != RESET && (p.0 - m.0).hypot(p.1 - m.1) < 10.0) { self.waiting = Some((b, now)) }

@@ -3,6 +3,7 @@
 //! Visual rules (approach circle 4x -> 1x over preempt, fade in over 400 ms) follow stable's behaviour only loosely: this is a skeleton, not a port.
 pub mod account;
 pub mod back;
+pub mod click;
 pub mod bancho;
 pub mod beatmap_import;
 pub mod bindings;

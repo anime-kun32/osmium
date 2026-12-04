@@ -1442,13 +1442,14 @@ impl Chat {
         }
         // stable's CursorWithinChatBounds: the chat's background, not its toggle buttons outside it
         f.in_bounds = self.visible() && m.1 >= 320.0 + self.dy(now);
-        if on_button { f.mouse_taken = true; return }
+        if on_button { if press { crate::click::landed() } f.mouse_taken = true; return }
         if !self.visible() { return }
         let dy = self.dy(now);
         let in_chat = m.1 >= 320.0 + dy;
         let in_users = self.vis == 2 && m.1 < 320.0;
         if in_chat || in_users { f.mouse_taken = true }
-        if press { self.press = Some(m); if !(in_users && self.search_hit(m)) { self.search_focus = false } }
+        // (the chat's background takes clicks: a press on it is a handled click)
+        if press { self.press = Some(m); crate::click::landed(); if !(in_users && self.search_hit(m)) { self.search_focus = false } }
         let clicked = release && self.press.take().is_some_and(|p| (p.0 - m.0).abs() < 4.0 && (p.1 - m.1).abs() < 4.0);
         if !release && i.buttons & 1 == 0 { self.press = None }
         // tabs: the add tab, then the channel tabs (selected one on top, then the first)
@@ -1457,7 +1458,7 @@ impl Chat {
         let ay = self.area_y(now);
         let inside = m.0 >= 2.0 && m.0 < vw && m.1 >= ay && m.1 < ay + 132.0;
         self.thumb_vis.set(inside || self.scroll.vel.abs() > 0.01 || self.chat_drag.is_some(), 50.0, now);
-        if inside && i.wheel != 0.0 && self.press.is_none() {
+        if inside && i.wheel != 0.0 && !crate::click::held() {
             f.wheel_taken = true;
             let d = -i.wheel.signum();
             if self.scroll.vel * d < 0.0 { self.scroll.vel = 0.0 }
@@ -1855,7 +1856,7 @@ impl Chat {
         let (ax, ay, aw, ah) = self.users_rect(vw);
         let k = Self::panel_scale(vw);
         let inside = m.0 >= ax && m.0 < ax + aw && m.1 >= ay && m.1 < ay + ah;
-        if inside && i.wheel != 0.0 && self.press.is_none() {
+        if inside && i.wheel != 0.0 && !crate::click::held() {
             f.wheel_taken = true;
             let d = -i.wheel.signum();
             if self.users_scroll.vel * d < 0.0 { self.users_scroll.vel = 0.0 }
@@ -1913,7 +1914,7 @@ impl Chat {
         let before = l.search.clone();
         f.sounds.extend(l.edit.apply(&mut l.search, i.edits, true, 0));
         if l.search != before { l.scroll.pos = 0.0 }
-        if m.0 >= ox && m.0 < ox + 550.0 && m.1 >= 60.0 && m.1 < 381.0 && i.wheel != 0.0 {
+        if m.0 >= ox && m.0 < ox + 550.0 && m.1 >= 60.0 && m.1 < 381.0 && i.wheel != 0.0 && !crate::click::held() {
             if l.scroll.vel * i.wheel > 0.0 { l.scroll.vel = 0.0 }
             let t = l.scroll.target();
             l.scroll.go(t - i.wheel.signum() * 100.0, 0.0)
@@ -1926,6 +1927,7 @@ impl Chat {
         let bx = crate::half_width_scaled(vw) - 230.0;
         let on_close = m.0 >= bx && m.0 < bx + 460.0 && m.1 >= 400.0 && m.1 < 440.0;
         if on_close != l.close_hov.0 { l.close_hov = (on_close, now); if on_close { f.sounds.push("click-short") } }
+        if press && (on_close || row.is_some()) { crate::click::landed() }
         let close = (press && on_close) || i.keys.escape || i.keys.enter;
         if close { if press { f.sounds.push("click-short-confirm") } l.closing = Some(now); return }
         let Some(r) = row.filter(|_| press || right) else { return };

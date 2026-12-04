@@ -543,6 +543,8 @@ impl Ctx<'_> {
     fn volume(&self, win: &Window, mode: volume::Mode, sfx: &osm_audio::Engine, bank: &osm_audio::Bank) -> volume::Taken {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         self.mode.set(mode);
+        // a press held on something clickable keeps every scroll area off the wheel (stable's handled click)
+        osm_render::click::frame(win.mouse_buttons() & 3 != 0);
         // the Exit sequence turns input handling off: nothing is hovered or clicked (the window drops the buttons and keys; the
         // cursor still moves, for the menu's parallax)
         let exiting = !self.exit_at.get().is_nan();
@@ -598,7 +600,7 @@ impl Ctx<'_> {
         let mut o = self.opts.borrow_mut();
         // stable's Alt + wheel is bound above the options, chat, dialogs and online layers (`AltOverrides`), and the wheel over a volume
         // knob above everything (`Highest`): it's the volume's everywhere
-        let to_volume = alt_held(win) || self.vol.borrow().hovered();
+        let to_volume = alt_held(win) || self.vol.borrow().knob_at(now, mouse, win.get_size(), self.playing.get(), self.paused.get()).is_some();
         let wheel = if to_volume { 0.0 } else { win.wheel() };
         let mut kb = self.keybinds.borrow_mut();
         let kb_open = kb.active();
