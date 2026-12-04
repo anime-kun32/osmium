@@ -166,7 +166,7 @@ impl MenuSprites {
             awesome: res.iter().find_map(|r| r.bytes("FontAwesome")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
             np: get("menu-np"),
             // hidden without a mirror or bancho server to search
-            direct: (|| Some((builtin("menu-osudirect")?, builtin("menu-osudirect-over")?)))().filter(|_| crate::direct::shown()),
+            direct: (|| Some((builtin("menu-osudirect")?, builtin("menu-osudirect-over")?)))().filter(|_| crate::direct::available() || crate::direct::shown()),
             snow: skin.find_in("menu-snow", osm_assets::Source::Skin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale }),
             mode_small: ["mode-osu-small", "mode-taiko-small", "mode-fruits-small", "mode-mania-small"].map(builtin),
             fonts: ["Aller", "Aller_Lt"].map(|n| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())),
@@ -404,6 +404,8 @@ pub struct Menu {
     ui_a: f32,
     /// osu!direct tab: fade-in start (the menu's start, or the intro cover lifting) and the `-over` sprite's hover (on, since, alpha then)
     direct_at: f64, direct_hov: (bool, f64, f32),
+    /// osu!direct offered last frame; while not: when it stopped and the tab's alphas then (FadeOut(100) on both)
+    direct_on: bool, direct_off: Option<(f64, f32, f32)>,
     /// background darkness (of the background manager), kept across `reenter` like stable's global background
     bg_dark: f32,
     /// fade-in start of the current background (FadeInFromZero 50) and the replaced ones fading out (image, start, alpha then; FadeOut 250)
@@ -574,9 +576,11 @@ impl Menu {
     /// The background shown and its darkness (another screen keeps showing it, e.g. osu!direct).
     pub fn bg(&self) -> (Arc<Image>, f32) { (self.sp.bg.clone(), self.bg_dark) }
 
-    /// The osu!direct tab: `menu-osudirect` CentreRight at the right edge's middle, FadeIn(200) once the menu shows (stable: for
-    /// supporters; shortcut: [stale: sign-in exists now, `bancho::ME` privileges & 4 is the supporter bit] shown to everyone), its `-over` copy at 0.01 that fades from its alpha to 1 over 140 ms on hover (back on leave).
+    /// The osu!direct tab: `menu-osudirect` CentreRight at the right edge's middle, FadeIn(200) once the menu shows while osu!direct is
+    /// offered (stable: to supporters, fading in when that starts and out over 100 ms when it stops), its `-over` copy at 0.01 that fades
+    /// from its alpha to 1 over 140 ms on hover (back on leave).
     fn direct_alpha(&self, now: f64) -> (f32, f32) {
+        if let Some((t, a, o)) = self.direct_off { let k = (1.0 - (now - t) / 100.0).clamp(0.0, 1.0) as f32; return (a * k, o * k) }
         let (on, t, a0) = self.direct_hov;
         let over = if t == f64::MIN { 0.01 } else { a0 + (if on { 1.0 } else { 0.01 } - a0) * ((now - t) / 140.0).clamp(0.0, 1.0) as f32 };
         (((now - self.direct_at) / 200.0).clamp(0.0, 1.0) as f32, over)
@@ -599,7 +603,7 @@ impl Menu {
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
         Self { sp, snow_on: false, parallax_on: true, play_mode: 0, snow: Default::default(), my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]), ppy_press: None,
             music, bars: vec![0.0; BARS], bar_place: std::cell::Cell::new((f32::NAN, 0.0, 0.0)), data: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0, sync_beat: 0,
-            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_hov: (false, f64::MIN, 0.01) }
+            shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_on: crate::direct::shown(), direct_off: (!crate::direct::shown()).then_some((f64::MIN, 0.0, 0.0)), direct_hov: (false, f64::MIN, 0.01) }
     }
 
     /// Play the startup intro from `now`: black cover + `welcome_text`, the "welcome" voice at +100 ms,
@@ -932,11 +936,20 @@ impl Menu {
             if let Some(p) = self.ppy_press.take() { if (mouse.0 - p.0).hypot(mouse.1 - p.1) / ratio < 10.0 { action = Action::Copyright } }
         }
         // osu!direct tab (window px: right edge, vertically centred); a press opens osu!direct ("menu-direct-click", else "menuhit")
-        if let Some((_, over)) = &self.sp.direct {
+        // offered or not (stable re-checks on every permission change); the tab is hoverable only while drawn
+        let offered = crate::direct::shown();
+        if offered != self.direct_on {
+            self.direct_on = offered;
+            if offered { (self.direct_off, self.direct_at, self.direct_hov) = (None, self.direct_at.max(now), (false, f64::MIN, 0.01)) } else {
+                let (a, o) = self.direct_alpha(now);
+                self.direct_off = Some((now, a, o));
+            }
+        }
+        if let Some((_, over)) = self.sp.direct.as_ref().filter(|_| self.direct_alpha(now).1 > 0.0) {
             let (tw, th) = (over.img.w as f32 / over.scale as f32 * 0.625 * ratio, over.img.h as f32 / over.scale as f32 * 0.625 * ratio);
             let on = !gate && hm.0 >= w as f32 - tw && hm.0 < w as f32 && (hm.1 - h as f32 / 2.0).abs() < th / 2.0;
             if on != self.direct_hov.0 { self.direct_hov = (on, now, self.direct_alpha(now).1); if on { sounds.push("menu-direct-hover|menuclick") } }
-            if on && pressed { sounds.push("menu-direct-click|menuhit"); action = Action::Direct }
+            if on && pressed && offered { sounds.push("menu-direct-click|menuhit"); action = Action::Direct }
         }
         if self.tier == Tier::Main && keys.contains(&'d') && crate::direct::shown() { sounds.push("menu-direct-click|menuhit"); action = Action::Direct }
         self.prev_mouse = mouse;

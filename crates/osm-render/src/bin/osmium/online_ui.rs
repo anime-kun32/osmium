@@ -18,7 +18,7 @@ impl Ctx<'_> {
     /// stable's `OsuDirect.HandlePickup(checksum)`: a supporter's server is asked for the map (`osu-search-set.php`, "Looking up
     /// beatmap..."), and what it finds opens the beatmap dialog; nothing found, or not a supporter: "ScoreManager_DontHaveBeatmap".
     pub(crate) fn pickup_lookup(&self, md5: &str, now: f64, h: f32) {
-        let supporter = osm_render::bancho::ME.read().ok().is_some_and(|m| m.as_ref().is_some_and(|m| m.privileges & 4 != 0));
+        let supporter = osm_render::bancho::supporter();
         if !supporter { let s = self.opts.borrow().l("ScoreManager_DontHaveBeatmap"); self.notes.borrow_mut().show_default(&s, now, h); return }
         // (an empty checksum is never looked up, and nothing is said)
         if md5.is_empty() { return }
@@ -317,6 +317,22 @@ impl Ctx<'_> {
             ui.net.send(online::Cmd::Status { status: st.clone(), force: select });
             ui.sent = Some((st, select));
         }
+    }
+
+    /// `/np`'s current map (stable's `BeatmapManager.Current`) while not playing it: "listening to" it. Built only when the map changed.
+    pub(crate) fn np_listening(&self, path: &Path, make: impl FnOnce() -> osm_render::chat::NowPlaying) {
+        let mut last = self.np_path.borrow_mut();
+        if last.as_ref().is_some_and(|(p, playing)| p == path && !playing) { return }
+        *last = Some((path.to_path_buf(), false));
+        self.chat.borrow_mut().np = Some(make());
+    }
+
+    /// The map's "listening to" line from its file (ids from the library when it isn't lent to song select, else the file's).
+    pub(crate) fn np_of(&self, path: &Path, bm: &osm_beatmap::Beatmap) -> osm_render::chat::NowPlaying {
+        let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.trim());
+        let db = self.sets.try_borrow().ok().and_then(|s| s.iter().flatten().find(|d| d.path == path).map(|d| (d.ids[0], d.ids[1])));
+        let ids = db.unwrap_or_else(|| (m("BeatmapID").parse().unwrap_or(0), m("BeatmapSetID").parse().unwrap_or(0)));
+        osm_render::chat::NowPlaying::listening(m("Artist"), m("Title"), &path.file_name().unwrap_or_default().to_string_lossy(), ids)
     }
 
     /// What the user is doing (stable's `UpdateStatus`): the play's map while playing or watching, osu!direct, else idle.

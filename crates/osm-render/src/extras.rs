@@ -18,6 +18,7 @@
 //! - importing every `.osk` in Skins/ at start-up: only opened / dropped skins import (game binary, `osm_assets::import::skins`)
 //! - osu!direct's Import tab (sets from an osu!(stable) install / osu!(lazer), `direct/import.rs`): no tabs (`run_direct`)
 //! - the main menu's osu!direct tab without a bancho server or mirror (shown when there is something to import): hidden (`direct::shown`)
+//! - osu!direct (menu tab, D key) for everyone: only for a signed-in supporter, the tab fading in / out as that changes (`direct::shown`, `menu`)
 //! - long names scrolling in the downloads panel's beatmap dialog: they run off the edge (`downloads::Panel::marquee`)
 //! - the osu!mania / osu!catch alpha warning before a play (`game`)
 //! - the downloads panel coming back when osu!direct is reopened within 0.8 s: stays blank for that visit (`downloads::Panel::show`)
@@ -36,7 +37,7 @@
 /// Stable's supporter-only skin parts (the skin's `menu-background.jpg`, `welcome_text`, "welcome" / "seeya" voices, menu visualiser
 /// `MenuGlow`): osmium gives them to everyone; with `extras` off only a signed-in supporter gets them, as in stable (permission 4).
 pub fn supporter_skin() -> bool {
-    enabled() || crate::bancho::ME.read().ok().is_some_and(|m| m.as_ref().is_some_and(|m| m.privileges & 4 != 0))
+    enabled() || crate::bancho::supporter()
 }
 
 /// Whether osmium's own features are on (unless `LEGACY` is set to anything but "" / "0"). Read once.

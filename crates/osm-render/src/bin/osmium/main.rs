@@ -205,6 +205,10 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// osu!direct's beatmap pickup (an opened replay's missing map) and the beatmap dialog's downloads, on whatever screen is up
     pickup: (mpsc::Sender<Pickup>, mpsc::Receiver<Pickup>), /// the set ids of the library song select holds while it runs (`ctx.sets` is lent to it)
     lent_set_ids: RefCell<Option<std::collections::HashSet<u32>>>,
+    /// song select left for osu!direct (an empty library, signed in as a supporter)
+    direct_next: std::cell::Cell<bool>,
+    /// the map `/np` was last set for, and whether as played
+    np_path: RefCell<Option<(PathBuf, bool)>>,
     goto_set: std::cell::Cell<Option<u32>>, preview_audio: RefCell<Option<(u32, osm_audio::Engine, f64)>>,
     /// an import preview's song-select fades (`start_preview`): its level and start (`None`: osu!direct's, full volume as stable's), one
     /// fading out (engine, level), the next waiting for that fade (set, music, start, length), the last tick
@@ -224,6 +228,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     unsubmitted: RefCell<Vec<String>>,
     /// beatmap folders and .osu files deleted this session, dropped from osu!.db at its next write (`save_db`)
     db_deleted: RefCell<Vec<PathBuf>>,
+    /// Songs/' folder + file count osu!.db is to keep (stable's `FolderFileCount`; `None` until the first import pass or save)
+    folder_count: std::cell::Cell<Option<i32>>,
     /// Options > Skin > Preview: the map Auto plays next, from the screen running (`Player.StartAutoplay`), and stable's replay start time
     /// (the song ms that play starts at, taken by `game`)
     preview_play: RefCell<Option<PathBuf>>, replay_start: std::cell::Cell<i32>,
@@ -758,7 +764,7 @@ fn game_main() {
         full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), discord: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
         chat: RefCell::new(chat), chat_play: Default::default(), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_osr: Default::default(), renders: Default::default(), watch_replay: Default::default(), open_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), watch_online: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, builtin)), dl_abort: Default::default(), in_direct: Default::default(),
-        row_dls: Default::default(), dl_events: Default::default(), import_rows: Default::default(), import_unpicks: Default::default(), import_chan: mpsc::channel(), import_events: Default::default(), import_progress: Default::default(), import_picks: Default::default(), redownload: Default::default(), pickup: mpsc::channel(), lent_set_ids: Default::default(), goto_set: Default::default(), preview_audio: Default::default(), preview_fade: Default::default(), preview_out: Default::default(), preview_next: Default::default(), preview_t: std::cell::Cell::new(f64::NAN), preview_held: Default::default(),
+        row_dls: Default::default(), direct_next: Default::default(), np_path: Default::default(), folder_count: Default::default(), dl_events: Default::default(), import_rows: Default::default(), import_unpicks: Default::default(), import_chan: mpsc::channel(), import_events: Default::default(), import_progress: Default::default(), import_picks: Default::default(), redownload: Default::default(), pickup: mpsc::channel(), lent_set_ids: Default::default(), goto_set: Default::default(), preview_audio: Default::default(), preview_fade: Default::default(), preview_out: Default::default(), preview_next: Default::default(), preview_t: std::cell::Cell::new(f64::NAN), preview_held: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
     // osu!direct shows offline only with something to import
     { let (s, l) = import_installs(ctx.inst); osm_render::direct::set_importable(s.is_some() || l.is_some()) }
@@ -995,7 +1001,7 @@ mod tests {
         assert!(sets[0][0].stars_by[0].is_none());
         sets[0][0].mod_stars_by[0] = vec![(0, 1.25), (64, 1.5)];
         sets[0][0].grades = [3, 9, 9, 9];
-        super::save_db(&inst, &sets, &[], "me").unwrap();
+        super::save_db(&inst, &sets, &[], "me", None).unwrap();
         let db = osm_db::parse_osu_db(&std::fs::read(inst.join("osu!.db")).unwrap()).unwrap();
         let e = &db.beatmaps[0];
         assert_eq!((db.player.as_str(), db.folder_count, e.folder.as_str(), e.audio_file.as_str(), e.timing_points.len(), e.circles, e.od, e.ar), ("me", 1, "1 A - T", "a.mp3", 1, 2, 7.0, 7.0));
@@ -1003,7 +1009,7 @@ mod tests {
         assert_eq!((again[0][0].stars_by[0], again[0][0].grades[0], again[0][0].md5.len()), (Some(1.25), 3, 32));
         // nothing changed: the file stays as it is
         let before = std::fs::read(inst.join("osu!.db")).unwrap();
-        super::save_db(&inst, &again, &[], "me").unwrap();
+        super::save_db(&inst, &again, &[], "me", None).unwrap();
         assert_eq!(std::fs::read(inst.join("osu!.db")).unwrap(), before);
         std::fs::remove_dir_all(&inst).unwrap();
     }

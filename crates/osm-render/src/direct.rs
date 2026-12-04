@@ -65,9 +65,9 @@ static IMPORTABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// There is an osu!(stable) install / osu!(lazer) library to import from (osu!direct's Import tab).
 pub fn set_importable(on: bool) { IMPORTABLE.store(on, std::sync::atomic::Ordering::Relaxed) }
 
-/// The main menu offers osu!direct: with somewhere to search, or (osmium) offline with something to import (the Import tab); with
-/// neither, both its tabs would be dead: hidden.
-pub fn shown() -> bool { available() || (crate::extras::enabled() && IMPORTABLE.load(std::sync::atomic::Ordering::Relaxed)) }
+/// The main menu offers osu!direct: with somewhere to search, to supporters (stable; osmium: to everyone), or (osmium) offline with
+/// something to import (the Import tab); with neither, both its tabs would be dead: hidden.
+pub fn shown() -> bool { available() && (crate::extras::enabled() || crate::bancho::supporter()) || (crate::extras::enabled() && IMPORTABLE.load(std::sync::atomic::Ordering::Relaxed)) }
 
 /// A set's download URL (`None`: no osu!direct). The bancho server gets the login, like stable; a mirror never does.
 pub fn download_url(set: u32, no_video: bool, user: &str, password_md5: &str) -> Option<String> {

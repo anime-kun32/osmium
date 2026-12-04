@@ -217,6 +217,43 @@ pub struct In<'a> {
 }
 
 /// A request to the game.
+/// `/np`'s line: "/me is <verb> <map>" with the map linked to its set / beatmap page when it has ids (stable's now-playing components).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NowPlaying { pub title: String, pub extra: String, pub verb: &'static str, pub set_id: i32, pub map_id: i32 }
+
+impl NowPlaying {
+    /// Listening to the map (menu, song select, ranking): its sort title ("Artist - Title", else the title, else the file name).
+    pub fn listening(artist: &str, title: &str, file: &str, ids: (i32, i32)) -> Self {
+        let title = if !artist.is_empty() { format!("{artist} - {title}") } else if !title.is_empty() { title.to_string() } else { file.to_string() };
+        Self { title, extra: String::new(), verb: "listening to", set_id: ids.1, map_id: ids.0 }
+    }
+
+    /// Playing (or watching) it: the difficulty in brackets, the mode and the mods after the link. `keys`: mania's key count.
+    pub fn playing(mut self, version: &str, mode: u8, mods: i32, keys: Option<usize>, watching: bool) -> Self {
+        self.title = format!("{} [{version}]", self.title);
+        let mut e = match mode { 1 => " <Taiko>", 2 => " <CatchTheBeat>", 3 => " <osu!mania>", _ => "" }.to_string();
+        let has = |b: i32| mods & b != 0;
+        for (bit, s) in [(2, " -Easy"), (1, " -NoFail"), (8, " +Hidden")] { if has(bit) { e += s } }
+        if has(16384) { e += " +Perfect" } else if has(32) { e += " +SuddenDeath" }
+        if has(16) { e += " +HardRock" }
+        if has(512) { e += " +Nightcore" } else if has(64) { e += " +DoubleTime" }
+        for (bit, s) in [(256, " -HalfTime"), (1024, " +Flashlight"), (4096, " -SpunOut")] { if has(bit) { e += s } }
+        if has(4194304) { e += " |Cinema|" } else if has(2048) { e += " |Autoplay|" }
+        for (bit, s) in [(8388608, " ~Target~"), (128, " ~Relax~"), (8192, " ~Autopilot~")] { if has(bit) { e += s } }
+        if let Some(k) = keys.filter(|_| mode == 3) { e += &format!(" |{k}K|") }
+        (self.extra, self.verb) = (e, if watching { "watching" } else { "playing" });
+        self
+    }
+
+    /// The chat line; `web`: the website's base URL.
+    pub fn line(&self, web: &str) -> String {
+        let (t, e) = (&self.title, &self.extra);
+        let map = if self.map_id > 0 { format!("[{web}/beatmapsets/{}#/{} {t}]{e}", self.set_id, self.map_id) }
+            else if self.set_id > 0 { format!("[{web}/beatmapsets/{} {t}]{e}", self.set_id) } else { format!("{t}{e}") };
+        format!("/me is {} {map}", self.verb)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Out {
     Packet(u16, Vec<u8>), Presence(Vec<i32>), PresenceAll, Avatar(i32),
@@ -292,6 +329,8 @@ pub struct Chat {
     l: HashMap<String, String>, inst: std::path::PathBuf,
     /// window height (text sizes), the built-in resources, requests made outside `update`, a channel to remember as the last one
     h: f32, res: &'static [&'static Resources], pending: Vec<Out>, last_channel: Option<String>, me_id: i32,
+    /// what `/np` reports (the game sets it per screen), and the last title it sent with when (game ms)
+    pub np: Option<NowPlaying>, np_last: (String, f64),
     /// users whose panel background showed in the users area last frame (stable's `IsVisible`), and this frame's so far
     seen: HashSet<i32>, seen_next: HashSet<i32>,
     /// the users button's own fade, the buttons shown, the chat hidden by AutoChatHide, a link's hover start, the send line's text
@@ -340,7 +379,7 @@ impl Chat {
             lock, filtered: vec![], resort_at: 0.0, resort_every: 5000.0, update_mode: None, full_update: 0.0, near: 0.01, total: 0,
             users_scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, users_drag: None, users_scrolled: -1.0, sort_hov: [(false, f64::MIN); 5], sort_colour: std::array::from_fn(|t| if SORT_TABS[t] == sort { (Fader::new(WHITE), Fader::new([0; 3])) } else { (Fader::new(CRIMSON), Fader::new(WHITE)) }), list: None,
             mark: None, marked: None, press: None, prev_buttons: 0, last: f64::NAN, me: String::new(), hov_line: None, l, inst: inst.to_path_buf(),
-            h: 480.0, res, pending: vec![], last_channel: None, me_id: 0, seen: HashSet::new(), seen_next: HashSet::new(), online_fade: Fade::new(false), btn_vis: false, force_hide: false, link_hov: (false, f64::MIN), send_shown: String::new(), lists_seen: Default::default(),
+            h: 480.0, res, pending: vec![], last_channel: None, me_id: 0, np: None, np_last: (String::new(), f64::NEG_INFINITY), seen: HashSet::new(), seen_next: HashSet::new(), online_fade: Fade::new(false), btn_vis: false, force_hide: false, link_hov: (false, f64::MIN), send_shown: String::new(), lists_seen: Default::default(),
         };
         c.load_settings(cfg);
         let osu = c.add_channel("#osu", true, false, cfg, 0.0);
@@ -900,9 +939,13 @@ impl Chat {
                     match self.user_by_name(name).map(|u| u.name.clone()) { Some(n) => self.ignore_user(&n, flags, cfg), None => not_online(self) }
                 },
                 "unignore" => if let Some(a) = arg { match self.user_by_name(&a).map(|u| u.name.clone()) { Some(n) => self.unignore_user(&n, cfg), None => not_online(self) } },
-                "np" => {
-                    // shortcut: [stale: the game tracks the played map now (`Ctx::now_playing`), pass it to the chat] /np sends nothing
-                }
+                // the same map again is sent only after 60 s; nothing without a current map
+                "np" => if let Some(n) = self.np.clone() {
+                    if self.np_last.0 != n.title || now - self.np_last.1 > 60000.0 {
+                        self.np_last = (n.title.clone(), now);
+                        return self.send_message(&n.line(&bancho::web("osu")), channel, false, cfg, now, connected);
+                    }
+                },
                 "away" => { let msg = ChatMessage { text: arg.unwrap_or_default(), ..Default::default() }; let mut p = vec![]; msg.write(&mut p); self.send(out::SET_AWAY, p) }
                 "verify" => if let Some(a) = arg { self.pending.push(Out::Url(format!("{}/p/forgot-email?id={a}", bancho::web("osu")))) },
                 "watch" => {
@@ -2340,6 +2383,15 @@ impl Chat {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn now_playing_lines() {
+        let l = NowPlaying::listening("Ar", "Ti", "f.osu", (0, 0));
+        assert_eq!(l.line("https://w"), "/me is listening to Ar - Ti");
+        let p = NowPlaying::listening("", "Ti", "f.osu", (7, 3)).playing("Hard", 3, 64 | 512 | 8 | 32 | 16384, Some(7), true);
+        assert_eq!(p.line("https://w"), "/me is watching [https://w/beatmapsets/3#/7 Ti [Hard]] <osu!mania> +Hidden +Perfect +Nightcore |7K|");
+        assert_eq!(NowPlaying::listening("", "", "f.osu", (0, 5)).line("w"), "/me is listening to [w/beatmapsets/5 f.osu]");
+    }
+
     use super::*;
 
     #[test]

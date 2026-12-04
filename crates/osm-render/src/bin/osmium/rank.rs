@@ -7,6 +7,8 @@ use super::*;
 pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path: &Path, j: &osm_beatmap::judge::Judged, replaying: bool, player: Option<&str>, music: &osm_audio::Engine, rec: &scores::Recorder, skip_boundary: i32) -> osm_render::ranking::Action {
     close_options(ctx);
     use osm_render::ranking::{self, Ranking, Score};
+    // `/np` on the ranking screen: listening to the played map
+    ctx.np_listening(map_path, || ctx.np_of(map_path, bm));
     let mods = ctx.mods.get();
     let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str()).to_string();
     let (artist, title, version) = (m("Artist"), m("Title"), m("Version"));

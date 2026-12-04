@@ -426,6 +426,8 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             }
             true
         } else { reenter };
+        // song select went on to osu!direct
+        if ctx.direct_next.take() && win.is_open() && !ctx.exiting.get() { direct_next = true; continue }
         if back_here {
             if ctx.exiting.get() || !win.is_open() { return None }
             close_options(ctx);
@@ -439,6 +441,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             // Back: the menu continues with whatever the song select left playing
             if let Some(t) = &track { idx = maps.iter().position(|e| e.path == t.path).unwrap_or(idx) }
         }
+        if let Some(t) = &track { ctx.np_listening(&t.path, || ctx.np_of(&t.path, &t.bm)) }
         ctx.music_level(engine.as_ref());
         ctx.preview_hold(engine.as_ref());
         // outro: music volume follows (1 - p)^3, window opacity min(1, 3 - 3p)

@@ -551,6 +551,11 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
         let watching = (replaying || generated).then(|| replay_player.clone());
         *ctx.now_playing.borrow_mut() = Some((title, md5, m("BeatmapID").trim().parse().unwrap_or(0), mode_n as u8, watching));
+        // `/np`: playing / watching it, with the difficulty, mode and mods
+        let keys = (mode_n == 3).then(|| osm_beatmap::mania::keys(&bm, mods));
+        let np = ctx.np_of(map_path, &bm).playing(m("Version"), mode_n as u8, mods, keys, replaying || generated);
+        *ctx.np_path.borrow_mut() = Some((map_path.to_path_buf(), true));
+        ctx.chat.borrow_mut().np = Some(np);
     }
     // replay mode's marquee (the replay's player; Auto's is "osu!") and the unranked mods' sprite
     // osmium's Export button: only for a watched replay whose .osr the game has
@@ -564,7 +569,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         // the discussion button and its comment box: logged in, on a map with an online id
         let comments = (ctx.opts.borrow().has_login() && m("BeatmapID").trim().parse::<i32>().unwrap_or(0) > 0).then(|| osm_render::replay_overlay::CommentSetup {
             online: replaying && watch_online.1,
-            supporter: osm_render::bancho::ME.read().ok().is_some_and(|m| m.as_ref().is_some_and(|m| m.privileges & 4 != 0)),
+            supporter: osm_render::bancho::supporter(),
             show: ctx.opts.borrow().cfg.bool("ShowReplayComments", false) });
         osm_render::replay_overlay::ReplayOverlay::new(&skin, ctx.builtin, (replaying || generated).then_some(name.as_str()), &title, mods & (AUTO | TARGET) != 0 || osm_beatmap::score::custom_rate(mods), comments, export_osr.is_some(), now0)
     };

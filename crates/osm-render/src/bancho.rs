@@ -488,6 +488,9 @@ pub const COUNTRY_CODES: [&str; 253] = [
 /// The signed-in user; None = a guest.
 pub static ME: RwLock<Option<Me>> = RwLock::new(None);
 
+/// The signed-in user is a supporter (stable's permission 4).
+pub fn supporter() -> bool { ME.read().ok().is_some_and(|m| m.as_ref().is_some_and(|m| m.privileges & 4 != 0)) }
+
 /// Change the signed-in user (None: signed out) and bump its generation.
 pub fn update_me(f: impl FnOnce(&mut Option<Me>)) {
     let mut me = ME.write().unwrap();

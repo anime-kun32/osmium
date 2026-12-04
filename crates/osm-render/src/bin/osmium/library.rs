@@ -308,8 +308,8 @@ impl Ctx<'_> {
     pub(crate) fn save_db(&self, sets: &[Vec<osm_render::select::Diff>]) {
         let mut deleted = self.db_deleted.borrow_mut();
         let player = self.opts.borrow().cfg.str("Username").unwrap_or("").to_string();
-        match save_db(self.inst, sets, &deleted, &player) {
-            Ok(()) => deleted.clear(),
+        match save_db(self.inst, sets, &deleted, &player, self.folder_count.get()) {
+            Ok(n) => { deleted.clear(); self.folder_count.set(Some(n)) }
             Err(e) => eprintln!("saving osu!.db: {e}"),
         }
     }
@@ -318,7 +318,9 @@ impl Ctx<'_> {
 
 /// A running import (on its thread): status lines, the full-process question, failures, the new library.
 pub(crate) enum ImportMsg { Line(String), Ask, Failures(Vec<osm_assets::import::Failure>), /// the new library and its last-added map
-    Done(Vec<Vec<osm_render::select::Diff>>, Option<PathBuf>) }
+    Done(Vec<Vec<osm_render::select::Diff>>, Option<PathBuf>, i32),
+    /// Songs/' folder + file count differs from osu!.db's
+    Changed }
 
 pub(crate) struct ImportJob { rx: mpsc::Receiver<ImportMsg>, ans: Option<mpsc::Sender<bool>>, asked: bool, worker: std::thread::JoinHandle<()> }
 
@@ -329,8 +331,10 @@ impl Ctx<'_> {
     /// (`BeatmapImport_FullProcess`; no = done, unprocessed); then: changed folders are read again ("Loading new files
     /// only..."), a full process (or an empty library) reads every folder ("Reloading database...", "Removed {0} beatmaps...", "Loaded {0}
     /// maps."). The watcher is off meanwhile (`EnableRaisingEvents = false`).
-    // shortcut: the folder-count check against osu!.db ("A change was detected in your beatmaps folder while osu! was closed") is not ported
-    // [stale: the reason was that the port never wrote osu!.db; `save_db` now writes it with the folder count, so this can be ported]
+    /// With nothing imported, no changed folders and no full process asked for, Songs/' folder + file count is checked against the one
+    /// osu!.db keeps: osu!.db's was 0: "Time to populate an empty database!" and a full process without asking; else the "A change was
+    /// detected in your beatmaps folder while osu! was closed" notification (it doesn't process anything). The count then becomes the
+    /// stored one; imports add their new folders to it, deletions take theirs off (`save_db`).
     pub(crate) fn start_import(&self) {
         use osm_assets::import;
         use osm_render::select::rescan;
@@ -341,6 +345,7 @@ impl Ctx<'_> {
         // a full process reads the played flags back from osu!.db
         if !old.is_empty() { self.save_db(&old) }
         let (full, mut changed) = (self.full_import.take(), std::mem::take(&mut *self.changed.borrow_mut()));
+        let stored = self.folder_count.get();
         let sort = self.opts.borrow().cfg.str("TreeSortMode2").unwrap_or("Title").to_string();
         let loc = self.opts.borrow().strings().clone();
         let l = move |k: &str| loc.get(k).cloned().unwrap_or_else(|| k.to_string());
@@ -351,6 +356,9 @@ impl Ctx<'_> {
             let old = scan.map_or(old, |h| h.join().unwrap_or_default());
             let songs = inst.join("Songs");
             let line = |s: String| { let _ = tx.send(ImportMsg::Line(s)); };
+            let stored = stored.unwrap_or_else(|| std::fs::read(inst.join("osu!.db")).ok().filter(|b| b.len() >= 8).map_or(0, |b| i32::from_le_bytes([b[4], b[5], b[6], b[7]])));
+            let listing = || std::fs::read_dir(&songs).map(|r| r.flatten().map(|e| e.file_name()).collect::<std::collections::HashSet<_>>()).unwrap_or_default();
+            let before_import = listing();
             let mut failures = vec![];
             // "Importing {0}", names over 50 characters cut with "..."
             let imported = import::songs(&songs, &mut failures, &mut |n| {
@@ -358,11 +366,20 @@ impl Ctx<'_> {
                 line(l("BeatmapImport_Importing").replace("{0}", &if u.len() > 50 { String::from_utf16_lossy(&u[..50]) + "..." } else { n.to_string() }))
             });
             if !failures.is_empty() { let _ = tx.send(ImportMsg::Failures(failures)); }
-            let full = full && imported.is_none() && changed.is_empty();
+            let (mut count, mut populate) = (None, false);
+            if imported.is_none() && changed.is_empty() && !full {
+                let n = before_import.len() as i32;
+                if n != stored {
+                    if stored == 0 { line(l("BeatmapImport_TimeToPopulateAnEmptyDatabase")); populate = true } else { let _ = tx.send(ImportMsg::Changed); }
+                }
+                count = Some(n);
+            }
+            let created = imported.iter().flatten().filter(|d| d.file_name().is_some_and(|f| !before_import.contains(f))).count() as i32;
+            let full = (full || populate) && imported.is_none() && changed.is_empty();
             for d in imported.into_iter().flatten() { if !changed.contains(&d) { changed.push(d) } }
-            if full && old.iter().map(Vec::len).sum::<usize>() > 1000 {
+            if full && !populate && old.iter().map(Vec::len).sum::<usize>() > 1000 {
                 let _ = tx.send(ImportMsg::Ask);
-                if !ans_rx.recv().unwrap_or(false) { let _ = tx.send(ImportMsg::Done(old, None)); return }
+                if !ans_rx.recv().unwrap_or(false) { let _ = tx.send(ImportMsg::Done(old, None, stored + created)); return }
             }
             let before: std::collections::HashSet<PathBuf> = old.iter().flatten().map(|d| d.path.clone()).collect();
             let mut sets = old;
@@ -378,7 +395,7 @@ impl Ctx<'_> {
                 line(l("BeatmapManager_LoadedMaps").replace("{0}", &sets.iter().map(Vec::len).sum::<usize>().to_string()));
             }
             let last = osm_render::select::last_added(&before, &sets, &changed);
-            let _ = tx.send(ImportMsg::Done(sets, last));
+            let _ = tx.send(ImportMsg::Done(sets, last, count.unwrap_or(stored + created)));
         });
         *self.import_job.borrow_mut() = Some(ImportJob { rx, ans: Some(ans_tx), asked: false, worker });
     }
@@ -400,7 +417,8 @@ impl Ctx<'_> {
                     self.dialogs.borrow_mut().show(Dialog::new(o.l("BeatmapImport_FullProcess")).opt(o.l("General_Confirm"), YELLOW_GREEN, Some("full-process")).opt(o.l("General_Cancel"), ORANGE_RED, None));
                     j.asked = true;
                 }
-                ImportMsg::Done(sets, last) => { if last.is_some() { *self.last_added.borrow_mut() = last } done = Some(sets) }
+                ImportMsg::Done(sets, last, folders) => { if last.is_some() { *self.last_added.borrow_mut() = last } self.folder_count.set(Some(folders)); done = Some(sets) }
+                ImportMsg::Changed => { let s = self.opts.borrow().l("BeatmapImport_ChangeDetected"); self.notes.borrow_mut().show(&s, [255, 69, 0], 10000.0, None, now, h) }
             }
         }
         // the dialog closing any other way than Confirm is a no
@@ -465,7 +483,8 @@ pub(crate) fn osu_db_player(inst: &Path) -> String {
 /// osu!.db with the session's library changes, saved whole like stable's: each map's played flag, mania scroll speed, grades and star
 /// ratings, maps the file doesn't list added in file-name order (a new file when there is none, `player` its user), entries in
 /// `deleted` folders (and deleted .osu files) left out, the folder count lowered by the folders.
-pub(crate) fn save_db(inst: &Path, sets: &[Vec<osm_render::select::Diff>], deleted: &[PathBuf], player: &str) -> std::io::Result<()> {
+/// `folders`: Songs/' folder + file count to store (`None`: osu!.db's, or the folder's own for a new file); returns the count written.
+pub(crate) fn save_db(inst: &Path, sets: &[Vec<osm_render::select::Diff>], deleted: &[PathBuf], player: &str, folders: Option<i32>) -> std::io::Result<i32> {
     let path = inst.join("osu!.db");
     let b = match std::fs::read(&path) { Ok(b) => b, Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![], Err(e) => return Err(e) };
     let db = if b.is_empty() { osm_db::OsuDb { account_unlocked: true, player: player.to_string(), ..Default::default() } } else { osm_db::parse_osu_db(&b)? };
@@ -506,11 +525,11 @@ pub(crate) fn save_db(inst: &Path, sets: &[Vec<osm_render::select::Diff>], delet
         list.insert(at, osm_db::Entry::New(Box::new(e)));
     }
     // a new database: Songs' folder + file count, as stable stores it after its first import
-    let folders = if b.is_empty() { std::fs::read_dir(inst.join("Songs")).map_or(0, |r| r.count() as i32) } else { db.folder_count - removed };
+    let folders = folders.unwrap_or_else(|| if b.is_empty() { std::fs::read_dir(inst.join("Songs")).map_or(0, |r| r.count() as i32) } else { db.folder_count }) - removed;
     let out = osm_db::patch_osu_db(&b, &db, &list, folders);
-    if out == b { return Ok(()) }
+    if out == b { return Ok(folders) }
     let tmp = inst.join("osu!.db.tmp");
-    std::fs::write(&tmp, out).and_then(|_| std::fs::rename(&tmp, &path))
+    std::fs::write(&tmp, out).and_then(|_| std::fs::rename(&tmp, &path)).map(|_| folders)
 }
 
 /// The osu!.db entry stable makes for a map it finds in Songs (its header pass), with the session's grades, ratings and flags.

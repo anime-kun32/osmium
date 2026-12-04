@@ -48,10 +48,11 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
     sel.mods = ctx.mods.get();
     sel.enter(t0.elapsed().as_secs_f64() * 1000.0, want.as_deref(), added.is_some());
     // song select's ctor: no beatmaps = `SongSelection_NoBeatmaps` (centre, 5000 ms), the beatmap listing in the browser at
-    // 2500 ms, the menu at 5000 ms. shortcut: [stale: sign-in exists now, `bancho::ME` privileges & 4 is the supporter bit] supporters go to osu!direct instead (never here); the check ignores the
-    // half (a beatmap-manager flag count not ported), port it with that count.
+    // 2500 ms, the menu at 5000 ms; a supporter goes to osu!direct instead. (Stable also counts a library of only audio-only entries,
+    // editor stubs the port never makes, as empty.)
     sel.no_maps = empty;
-    let mut no_maps = empty.then(|| {
+    let to_direct = empty && osm_render::bancho::supporter();
+    let mut no_maps = (empty && !to_direct).then(|| {
         let now = t0.elapsed().as_secs_f64() * 1000.0;
         ctx.notice.borrow_mut().show(&ctx.opts.borrow().l("SongSelection_NoBeatmaps"), 5000.0, now, win.get_size().1 as f32);
         (now, false)
@@ -69,6 +70,7 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
     ctx.fade_in();
     // Play / Back chosen: the screen runs on without input until faded out
     let mut leaving: Option<Option<PathBuf>> = None;
+    if to_direct { ctx.direct_next.set(true); leaving = Some(None); ctx.fade_out(false) }
     // the library after a Maintenance deletion, taken over when the screen reloads; leaving for a skin preview / the offset wizard
     let (mut reloaded, mut previewing, mut wizard): (Option<Vec<Vec<osm_render::select::Diff>>>, bool, bool) = (None, false, false);
     // a leaderboard row clicked: its ranking once the screen faded out; `watched`: leaving to watch its replay
@@ -175,7 +177,7 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
         let was = std::mem::replace(&mut sel.connected, ctx.online.borrow().connected);
         if sel.connected && !was { sel.refresh_scores(now, false) }
         for map in ctx.submitted.take() { sel.score_submitted(now, &map) }
-        sel.supporter = sel.connected && osm_render::bancho::ME.read().ok().is_some_and(|m| m.as_ref().is_some_and(|m| m.privileges & 4 != 0));
+        sel.supporter = sel.connected && osm_render::bancho::supporter();
         if sel.friends != *ctx.chat.borrow().friends() { sel.friends = ctx.chat.borrow().friends().clone() }
         for got in ctx.lb_chan.1.try_iter() {
             match got {
@@ -389,6 +391,9 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
         // the preview loops from its preview point
         if let (Some(e), Some(t)) = (engine.as_mut(), track.as_ref()) {
             if e.song_time() > t.music.len_ms() - 200.0 { e.stop(); *engine = Some(osm_audio::Engine::start(Some(t.music.clone()), t.preview_ms)) }
+        }
+        if let Some(d) = sel.selected() {
+            ctx.np_listening(&d.path, || osm_render::chat::NowPlaying::listening(&d.artist, &d.title, &d.path.file_name().unwrap_or_default().to_string_lossy(), (d.ids[0], d.ids[1])));
         }
         ctx.music_level(engine.as_ref());
         ctx.preview_hold(engine.as_ref());

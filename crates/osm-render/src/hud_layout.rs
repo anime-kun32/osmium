@@ -139,12 +139,13 @@ impl Info {
         let od = adjust(d("OverallDifficulty", 5.0), 1.4, mods);
         let ar = adjust(d("ApproachRate", d("OverallDifficulty", 5.0)), 1.4, mods);
         let mode = bm.general.get("Mode").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(0);
-        // shortcut: only osu! / catch AR and osu! OD follow the rate, like lazer's rulesets there; taiko / mania OD shown unscaled [stale: taiko is ported now; check whether lazer rate-adjusts taiko OD and do the same]
+        // as lazer's rulesets show them: osu! / catch AR and osu! / taiko OD follow the rate through their windows (preempt, the 300 /
+        // great window: osu! 80 − 6·OD, taiko 50 − 3·OD); mania's windows don't depend on the rate, its OD stays
         let ar = if mode == 0 || mode == 2 {
             let preempt = if ar > 5.0 { 1200.0 - 150.0 * (ar - 5.0) } else { 1800.0 - 120.0 * ar } / rate;
             if preempt > 1200.0 { (1800.0 - preempt) / 120.0 } else { 5.0 + (1200.0 - preempt) / 150.0 }
         } else { ar };
-        let od = if mode == 0 { (80.0 - (80.0 - 6.0 * od) / rate) / 6.0 } else { od };
+        let od = match mode { 0 => (80.0 - (80.0 - 6.0 * od) / rate) / 6.0, 1 => (50.0 - (50.0 - 3.0 * od) / rate) / 3.0, _ => od };
         let len = ((span.1 - span.0).max(0) as f64 / rate).round() as i64 / 1000;
         let length = if len >= 3600 { format!("{:02}:{:02}:{:02}", len / 3600, len / 60 % 60, len % 60) } else { format!("{:02}:{:02}", len / 60, len % 60) };
         let status = match status { 4 => "Ranked", 5 => "Approved", 6 => "Qualified", 7 => "Loved", 2 => "Pending", _ => "Unknown" };
