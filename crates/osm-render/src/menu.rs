@@ -101,9 +101,19 @@ fn binary_search_spot(v: &[SongEntry], file: &str) -> usize {
 pub fn load_track(path: &Path) -> Option<Track> {
     let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(path).ok()?));
     let music = osm_audio::Music::open(&path.parent()?.join(bm.general.get("AudioFilename")?))?;
-    let preview_ms = bm.general.get("PreviewTime").and_then(|v| v.trim().parse::<f64>().ok()).filter(|&p| p > 0.0).unwrap_or(music.len_ms() * 0.4);
-    let offset = if bm.format_version < 5 { 24.0 } else { 0.0 };
-    Some(Track { path: path.to_path_buf(), bm, music, preview_ms, offset })
+    let mut t = Track { path: PathBuf::new(), bm: Beatmap::default(), music, preview_ms: 0.0, offset: 0.0 };
+    t.set_map(path, bm);
+    Some(t)
+}
+
+impl Track {
+    /// Points the playing track at another difficulty using the same audio file (stable's `AudioTrack.Beatmap = beatmap`):
+    /// its timing points, preview point and offset follow that map.
+    pub fn set_map(&mut self, path: &Path, bm: Beatmap) {
+        self.preview_ms = bm.general.get("PreviewTime").and_then(|v| v.trim().parse::<f64>().ok()).filter(|&p| p > 0.0).unwrap_or(self.music.len_ms() * 0.4);
+        self.offset = if bm.format_version < 5 { 24.0 } else { 0.0 };
+        (self.path, self.bm) = (path.to_path_buf(), bm);
+    }
 }
 
 /// "nekodex - circles!", the intro track stable plays first: the `bgm_welcome_circles` resource is an osz2 package

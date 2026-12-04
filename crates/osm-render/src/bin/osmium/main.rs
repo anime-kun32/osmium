@@ -3654,14 +3654,17 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
             // same set, other difficulty: stable keeps the track only when the AudioFilename matches too; another file loads at once
             // (no fade-out) and fades in from its preview point
             let audio = |bm: &osm_beatmap::Beatmap| bm.general.get("AudioFilename").cloned();
-            let new_audio = now_sel.as_deref().and_then(|p| std::fs::read(p).ok()).map(|b| audio(&osm_beatmap::parse_headers(&osm_beatmap::decode(&b))));
-            if let Some(p) = now_sel.as_ref().filter(|_| track.as_ref().is_none_or(|t| Some(audio(&t.bm)) != new_audio)) {
+            // shortcut: parses the whole .osu on the game thread (a hitch on huge maps), move to the loader if it shows
+            let new_bm = now_sel.as_deref().and_then(|p| std::fs::read(p).ok()).map(|b| osm_beatmap::parse(&osm_beatmap::decode(&b)));
+            let same_audio = track.as_ref().zip(new_bm.as_ref()).is_some_and(|(t, bm)| t.path.parent() == now_sel.as_deref().and_then(Path::parent) && audio(&t.bm) == audio(bm));
+            if let (Some(p), false) = (now_sel.as_ref(), same_audio) {
                 if let Some(mut e) = engine.take() { e.stop() }
                 loader.request(p, true);
                 (switch, *paused) = (None, false);
             }
-            // the same audio continues and cuts the level to a third (before 98 % of the track)
-            else if let (Some(e), Some(t)) = (engine.as_ref(), track.as_ref()) { if !*paused && e.song_time() / t.music.len_ms() < 0.98 { ctx.music_k.set((ctx.music_k.get() / 3.0).floor().max(10.0)) } }
+            // the same audio continues (now timed by the new map) and cuts the level to a third (before 98 % of the track)
+            else if let (Some(t), Some(p), Some(bm)) = (track.as_mut(), now_sel.as_ref(), new_bm) { t.set_map(p, bm) }
+            if let (true, Some(e), Some(t)) = (same_audio, engine.as_ref(), track.as_ref()) { if !*paused && e.song_time() / t.music.len_ms() < 0.98 { ctx.music_k.set((ctx.music_k.get() / 3.0).floor().max(10.0)) } }
         }
         last_sel = now_sel;
         if let Some(p) = switch.clone() {
