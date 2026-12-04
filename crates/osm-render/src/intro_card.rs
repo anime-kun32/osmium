@@ -33,7 +33,7 @@ const COOKIE_K: f32 = 0.8;
 const CARD_X: f32 = 0.72;
 const AVATAR_BIG: f32 = 220.0;
 const AVATAR: f32 = 150.0;
-const SETTLE: f64 = 500.0;
+const SETTLE: f64 = 300.0;
 const SETTLE_MS: f64 = 400.0;
 const DROP: f32 = 24.0;
 /// the level bar's width (units); its fill grows with the lines' fade in (`SETTLE_MS`, OutCubic)
