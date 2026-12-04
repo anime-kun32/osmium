@@ -43,6 +43,8 @@ const BAR_W: f32 = 160.0;
 /// in as they move (OutCubic)
 const ROLL: (f64, f64, f32) = (0.0, 1000.0, 320.0);
 const SLIDE: (f64, f64, f32) = (300.0, 700.0, 40.0);
+/// how long the finished card stays before it fades out (`fade_at`; the export fades it over 500 ms, or sooner at the skip point)
+const HOLD_MS: f64 = 2000.0;
 
 impl IntroCard {
     /// `track`: the map's music (its beat, levels and spectrum drive the cookie); the texts `above` (Aller Bold, a 44 pt stable text's size)
@@ -66,6 +68,12 @@ impl IntroCard {
             UserCard { avatar: p.avatar, name: text("Aller_Bd", &p.name, 32.0), rank, info, bar }
         });
         Some(Self { menu: Menu::new(sprites, now), track, above: text("Aller_Bd", above, 44.0), below: text("Aller", below, 32.0), logo_h, start: now, user })
+    }
+
+    /// When the card starts fading out (the card's clock): `HOLD_MS` after its last animation ends (the player card settled, or without
+    /// one the entrance).
+    pub fn fade_at(&self) -> f64 {
+        self.start + HOLD_MS + if self.user.is_some() { USER_AT + POP_AT + SETTLE + SETTLE_MS } else { ROLL.1.max(SLIDE.0 + SLIDE.1) }
     }
 
     /// One step of the title screen's logo at `now` (ms, the card's clock) with the music at `song_ms`.

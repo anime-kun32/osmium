@@ -748,9 +748,9 @@ pub fn run(a: &[String], inst: &Path) {
                     scene.clock = Some((gclock.clone(), now));
                     scene.flashlight = flashlight;
                     scene.knob_scale = knob(&recovery.0, now);
-                    // the intro card: fully shown until 500 ms before the skip point, fading out over them while the HUD fades in; the
+                    // the intro card: fully shown until 2 s after its animations end (`fade_at`) or 500 ms before the skip point, whichever is first, fading out over them while the HUD fades in; the
                     // ruleset's own HUD pieces (the hit error meter, mania's combo and health bar) come back halfway
-                    let card_a = intro_card.as_ref().map_or(0.0, |(at, _)| ((*at - t) as f32 / 500.0).clamp(0.0, 1.0));
+                    let card_a = intro_card.as_ref().map_or(0.0, |(at, c)| ((*at - t) as f32 / 500.0).min(((c.fade_at() + 500.0 - now) / 500.0) as f32).clamp(0.0, 1.0));
                     if let Some((_, card)) = intro_card.as_mut().filter(|_| card_a > 0.0) { card.update(now, pos, (w, h)) }
                     // with a card the HUD stays away until the map starts (its first object comes in), then fades in over 500 ms
                     let hud_a = if intro_card.is_some() { ((t - session.t_start) as f32 / 500.0).clamp(0.0, 1.0) } else { 1.0 };
