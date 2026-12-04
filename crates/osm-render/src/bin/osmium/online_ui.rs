@@ -564,6 +564,26 @@ pub(crate) fn player_images(inst: &Path, name: &str, known: Option<(i32, Option<
     (cached_avatar(inst, id), country.and_then(|c| flag(&c)).or_else(|| flag("__")))
 }
 
+/// A watched replay's player's avatar and statistics in `mode` for the render's intro card (osmium's own), by `id` when known, else by
+/// name: bancho.py's API, the Ripple-style one (Akatsuki), then the profile page (iridium!). Nothing without a bancho server. Blocks on
+/// the network.
+pub(crate) fn player_profile(inst: &Path, name: &str, id: Option<i32>, mode: u8) -> (Option<Arc<osm_assets::Image>>, Option<osm_render::bancho::Stats>) {
+    use osm_render::bancho;
+    let Some(server) = bancho::server() else { return (None, None) };
+    if name.trim().is_empty() { return (None, None) }
+    let enc: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    let by = id.map_or(format!("name={enc}"), |id| format!("id={id}"));
+    let page = id.map_or(format!("@{enc}"), |id| id.to_string());
+    let found = [format!("{}/v1/get_player_info?scope=all&{by}", bancho::web("api")), format!("https://{server}/api/v1/users/full?{by}")].iter()
+        .find_map(|u| osu_get(u).and_then(|b| bancho::parse_player_stats(&String::from_utf8_lossy(&b), mode)).map(|(id, _, s)| (id, s)))
+        .or_else(|| osu_get(&format!("{}/users/{page}?mode={mode}", bancho::web("osu"))).and_then(|b| {
+            let html = String::from_utf8_lossy(&b);
+            Some((bancho::parse_profile_page(&html)?.0, bancho::parse_profile_stats(&html)))
+        }));
+    let (id, stats) = match found { Some((i, s)) => (Some(id.unwrap_or(i)), s), None => (id, None) };
+    (id.and_then(|id| cached_avatar(inst, id)), stats)
+}
+
 /// The avatar of user `id`: stable's avatar cache file when it decodes (one that doesn't is deleted), else `a.<server>/<id>` downloaded
 /// into it. Stable keeps `Data/a/<id>`; here it's `Data/a/<server>/<id>`, as osmium signs in to several servers and their ids differ.
 pub(crate) fn cached_avatar(inst: &Path, id: i32) -> Option<Arc<osm_assets::Image>> {

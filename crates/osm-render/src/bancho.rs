@@ -498,6 +498,66 @@ pub fn parse_profile_page(html: &str) -> Option<(i32, Option<String>)> {
     Some((id, country))
 }
 
+/// A player's id, country and statistics in `mode` (0..3) from a bancho.py `get_player_info?scope=all` reply (`player.stats."<mode>"`)
+/// or a Ripple-style `users/full` one (`std` / `taiko` / `ctb` / `mania` at the top, or in Akatsuki's `stats[0]`).
+/// Accuracy comes as a percentage; `Stats` holds it as 0..1 like bancho's packet.
+pub fn parse_player_stats(body: &str, mode: u8) -> Option<(i32, Option<String>, Option<Stats>)> {
+    use crate::account::Json;
+    let (id, country) = parse_player_info(body)?;
+    let Json::Obj(top) = Json::parse(body)? else { return None };
+    let get = |o: &[(String, Json)], k: &str| o.iter().find(|e| e.0 == k).map(|e| e.1.clone());
+    let obj = |j: Option<Json>| match j { Some(Json::Obj(o)) => Some(o), _ => None };
+    let num = |o: &[(String, Json)], k: &str| match get(o, k) { Some(Json::Num(n)) => n, _ => 0.0 };
+    let stats = |s: Vec<(String, Json)>, [pp, acc, rs, ts, plays, rank]: [&str; 6]| Stats { user_id: id, pp: num(&s, pp) as i32,
+        accuracy: (num(&s, acc) / 100.0) as f32, ranked_score: num(&s, rs) as i64, total_score: num(&s, ts) as i64, play_count: num(&s, plays) as i32,
+        rank: num(&s, rank) as i32, ..Default::default() };
+    let mode = mode.min(3);
+    let bpy = obj(get(&top, "player")).and_then(|p| obj(get(&p, "stats"))).and_then(|s| obj(get(&s, &mode.to_string())));
+    let s = match bpy {
+        Some(s) => Some(stats(s, ["pp", "acc", "rscore", "tscore", "plays", "rank"])),
+        None => {
+            let ripple = match get(&top, "stats") { Some(Json::Arr(a)) => obj(a.first().cloned()), _ => Some(top.clone()) };
+            ripple.and_then(|r| obj(get(&r, ["std", "taiko", "ctb", "mania"][mode as usize])))
+                .map(|s| stats(s, ["pp", "accuracy", "ranked_score", "total_score", "playcount", "global_leaderboard_rank"]))
+        }
+    };
+    Some((id, country, s))
+}
+
+/// A player's statistics from a profile page (iridium!, no JSON API): the number after each label in the page's text (the first
+/// "Global Ranking" is the current one; the standalone "pp" label is the total). None: not a profile page.
+pub fn parse_profile_stats(html: &str) -> Option<Stats> {
+    let mut text = String::with_capacity(html.len());
+    let mut tag = false;
+    for c in html.chars() { match c { '<' => tag = true, '>' => { tag = false; text.push(' ') } _ if !tag => text.push(c), _ => {} } }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let after = |label: &[&str]| words.windows(label.len() + 1).find(|w| w[..label.len()] == *label).map(|w| w[label.len()]);
+    let num = |label: &[&str]| after(label).and_then(|v| v.trim_start_matches('#').trim_end_matches('%').replace(',', "").parse::<f64>().ok());
+    num(&["Hit", "Accuracy"])?;
+    Some(Stats { pp: num(&["pp"]).unwrap_or(0.0) as i32, accuracy: (num(&["Hit", "Accuracy"]).unwrap_or(0.0) / 100.0) as f32,
+        ranked_score: num(&["Ranked", "Score"]).unwrap_or(0.0) as i64, total_score: num(&["Total", "Score"]).unwrap_or(0.0) as i64,
+        play_count: num(&["Play", "Count"]).unwrap_or(0.0) as i32, rank: num(&["Global", "Ranking"]).unwrap_or(0.0) as i32, ..Default::default() })
+}
+
+#[test]
+fn player_stats_from_each_api_and_the_profile_page() {
+    let b = r#"{"status":"success","player":{"info":{"id":3,"country":"pt"},"stats":{"0":{"pp":211,"acc":72.93,"rscore":6508293,"tscore":51642404,"plays":246,"rank":2}}}}"#;
+    let (id, c, s) = parse_player_stats(b, 0).unwrap();
+    let s = s.unwrap();
+    assert_eq!((id, c.as_deref(), s.pp, s.rank, s.play_count, s.total_score), (3, Some("PT"), 211, 2, 246, 51642404));
+    assert!((s.accuracy - 0.7293).abs() < 1e-6);
+    let a = r#"{"code":200,"id":7,"country":"PT","stats":[{"std":{"ranked_score":5,"total_score":9,"playcount":130,"accuracy":76.5,"pp":447,"global_leaderboard_rank":2251}}]}"#;
+    let s = parse_player_stats(a, 0).unwrap().2.unwrap();
+    assert_eq!((s.pp, s.rank, s.play_count), (447, 2251, 130));
+    let r = r#"{"code":200,"id":7,"country":"PT","taiko":{"pp":12,"accuracy":50,"global_leaderboard_rank":null}}"#;
+    assert_eq!(parse_player_stats(r, 1).unwrap().2.map(|s| (s.pp, s.rank)), Some((12, 0)));
+    let html = "<p>Global Ranking #2</p><p>Country Ranking #2</p><span>Global Ranking #1</span><p>Medals</p><p>12</p><p>pp</p><p>211</p>\
+        <dt>Ranked Score</dt><dd>6,508,293</dd><dt>Hit Accuracy</dt><dd>72.93%</dd><dt>Play Count</dt><dd>246</dd><p>37pp</p>";
+    let s = parse_profile_stats(html).unwrap();
+    assert_eq!((s.rank, s.pp, s.ranked_score, s.play_count), (2, 211, 6508293, 246));
+    assert_eq!(parse_profile_stats("<title>Not found</title>"), None);
+}
+
 #[test]
 fn player_lookups_read_both_api_shapes() {
     assert_eq!(parse_profile_page(r#"<img src="/static/flags/pt.svg"><a href="/users/3" data-no-card>"#), Some((3, Some("PT".into()))));

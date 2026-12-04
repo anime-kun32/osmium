@@ -1,13 +1,38 @@
 //! The video export's intro card (osmium's own): while a replay's beatmap sits in a long skippable intro, the HUD steps aside and the
 //! title screen's osu! cookie shows in the middle, animated as the title screen animates it to the map's music (`Menu::draw_logo`),
-//! "rendered with osmium!" above it and osmium's address below it.
+//! "rendered with osmium!" above it and osmium's address below it. 2 s in, the replay's player's card (avatar, name, rank, the users
+//! panel's info lines, level bar; all centred) pops in on the right while the cookie and its texts move left and shrink.
 use crate::draw::{Canvas, Cmd};
+use crate::skinned::{ease_out, Sp};
 use crate::menu::{Audio, Menu, MenuSprites, Track};
 use osm_assets::{Image, Resources, SkinLookup};
 use std::sync::Arc;
 
 pub struct IntroCard { menu: Menu, track: Track, above: Option<Arc<Image>>, below: Option<Arc<Image>>, logo_h: f32, /// when it was made (its entrance)
-    start: f64 }
+    start: f64, user: Option<UserCard> }
+
+/// The replay's player as the card shows them: the avatar and statistics when the bancho server had them.
+pub struct Player { pub name: String, pub avatar: Option<Arc<Image>>, pub stats: Option<crate::bancho::Stats> }
+
+/// The player's card, rendered: avatar, name (Aller Bold), rank (Aller Light, the rank's colour), info lines (Aller, centred), and the
+/// level bar (`levelbar-bg` + `levelbar` cut to the level's fraction).
+struct UserCard { avatar: Option<Arc<Image>>, name: Option<Arc<Image>>, rank: Option<(Arc<Image>, [f32; 3])>, info: Option<Arc<Image>>,
+    bar: Option<(Sp, Sp, f32)> }
+
+/// The player's card: comes in at `USER_AT` ms; the cookie group moves to `COOKIE_X` of the width and shrinks to `COOKIE_K` over
+/// `MOVE_MS` (OutCubic), the card is centred at `CARD_X`. Its avatar pops in like osu!direct's beatmap thumbnail (fade to 1 over 400 ms,
+/// ×0.7 → ×1.2 over 600 ms elastic: here to its full 128 units), the lines under it fade in rising `LINE_RISE` units, `LINE_GAP` ms apart.
+const USER_AT: f64 = 2000.0;
+const MOVE_MS: f64 = 700.0;
+const COOKIE_X: f32 = 0.32;
+const COOKIE_K: f32 = 0.8;
+const CARD_X: f32 = 0.72;
+const AVATAR: f32 = 128.0;
+/// the lines: (first one's delay after the avatar, between lines, fade ms, rise in units)
+const LINES: (f64, f64, f64, f32) = (250.0, 80.0, 400.0, 16.0);
+/// the level bar's width (units) and how long its fill grows (OutCubic) once it's in
+const BAR_W: f32 = 160.0;
+const BAR_FILL_MS: f64 = 1000.0;
 
 /// The entrance: the cookie rolls in from 320 units left over 1000 ms, the texts slide 40 units in over 700 ms from 300 ms on, all fading
 /// in as they move (OutCubic)
@@ -17,14 +42,25 @@ const SLIDE: (f64, f64, f32) = (300.0, 700.0, 40.0);
 impl IntroCard {
     /// `track`: the map's music (its beat, levels and spectrum drive the cookie); the texts `above` (Aller Bold, a 44 pt stable text's size)
     /// and `below` (Aller, 32 pt) the cookie, rendered for a `h` px tall frame with their shadows. None: the title screen's sprites aren't
-    /// there.
+    /// there. `player`: the replay's player for the card that comes in 2 s later (None: no card).
     #[allow(clippy::too_many_arguments)]
-    pub fn new(skin: &SkinLookup, res: &[&Resources], track: Track, above: &str, below: &str, h: usize, now: f64) -> Option<Self> {
+    pub fn new(skin: &SkinLookup, res: &[&Resources], track: Track, above: &str, below: &str, player: Option<Player>, h: usize, now: f64) -> Option<Self> {
         let sprites = MenuSprites::load(skin, res, 4)?;
         let logo_h = skin.find_in("menu-osu", osm_assets::Source::Builtin).map_or(0.0, |f| f.img.h as f32 / f.scale as f32 * 0.625 * 1.05);
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         let text = |face: &str, s: &str, pt: f32| font(face).and_then(|f| crate::select::gdi_text(&f, s, pt * h as f32 / 768.0 * 4.0 / 3.0, true)).map(Arc::new);
-        Some(Self { menu: Menu::new(sprites, now), track, above: text("Aller_Bd", above, 44.0), below: text("Aller", below, 32.0), logo_h, start: now })
+        let user = player.map(|p| {
+            let get = |n: &str| skin.find_flags(n, 1).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
+            let rank = p.stats.as_ref().filter(|s| s.rank > 0).and_then(|s| {
+                let c = crate::bancho::rank_colour(s.rank).0.map(|v| v as f32 / 255.0);
+                text("Aller_Lt", &format!("#{}", crate::bancho::grouped(s.rank as i64)), 36.0).map(|i| (i, c))
+            });
+            let info = p.stats.as_ref().map(|s| crate::chat::info_ext(s, "Never played"));
+            let info = info.and_then(|t| font("Aller").and_then(|f| crate::select::gdi_text_aligned(&f, &t, 20.0 * h as f32 / 768.0 * 4.0 / 3.0, true, true))).map(Arc::new);
+            let bar = p.stats.as_ref().and_then(|s| Some((get("levelbar-bg")?, get("levelbar")?, crate::bancho::level(s.total_score).fract())));
+            UserCard { avatar: p.avatar, name: text("Aller_Bd", &p.name, 32.0), rank, info, bar }
+        });
+        Some(Self { menu: Menu::new(sprites, now), track, above: text("Aller_Bd", above, 44.0), below: text("Aller", below, 32.0), logo_h, start: now, user })
     }
 
     /// One step of the title screen's logo at `now` (ms, the card's clock) with the music at `song_ms`.
@@ -46,15 +82,66 @@ impl IntroCard {
         let dx = -ROLL.2 * (1.0 - k);
         let mut logo = self.menu.draw_logo(now, (cv.w, cv.h), sprites);
         roll(&mut logo.cmds, (cx, cy), dx / radius, dx * r);
-        crate::draw::fade_from(&mut logo, 0, alpha * k);
-        cv.cmds.extend(logo.cmds);
+        crate::draw::fade_from(&mut logo, 0, k);
         let (k, edge) = (ease(SLIDE), self.logo_h / 2.0 * r);
         for (t, above) in [(&self.above, true), (&self.below, false)] {
             let Some(t) = t else { continue };
             let (w, h) = (t.w as f32, t.h as f32);
             // the middle of the gap between the frame's edge and the cookie, started further out
             let y = if above { (cy - edge) / 2.0 - SLIDE.2 * r * (1.0 - k) } else { (cy + edge + cv.h as f32) / 2.0 + SLIDE.2 * r * (1.0 - k) };
-            cv.cmds.push(Cmd::Sprite { img: t.clone(), cx: cx.round(), cy: (y - h / 2.0).round() + h / 2.0, w, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: alpha * k, additive: false });
+            logo.cmds.push(Cmd::Sprite { img: t.clone(), cx: cx.round(), cy: (y - h / 2.0).round() + h / 2.0, w, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: k, additive: false });
+        }
+        // the player's card coming in: the cookie group moves left and shrinks
+        let t = now - self.start - USER_AT;
+        if let Some(u) = self.user.as_ref().filter(|_| t >= 0.0) {
+            let m = ease((USER_AT, MOVE_MS, 0.0));
+            let to = logo.cmds.len();
+            crate::draw::zoom_shift_to(&mut logo, to, 1.0 + (COOKIE_K - 1.0) * m, (cx, cy), ((COOKIE_X - 0.5) * cv.w as f32 * m, 0.0));
+            let at = cv.cmds.len();
+            u.draw(cv, t, CARD_X * cv.w as f32);
+            crate::draw::fade_from(cv, at, alpha);
+        }
+        crate::draw::fade_from(&mut logo, 0, alpha);
+        cv.cmds.extend(logo.cmds);
+    }
+}
+
+impl UserCard {
+    /// The card centred at `x` px and the frame's middle, `t` ms after it came in.
+    fn draw(&self, cv: &mut Canvas, t: f64, x: f32) {
+        let r = cv.h as f32 / 480.0;
+        let p = |from: f64, ms: f64| ((t - from) / ms).clamp(0.0, 1.0) as f32;
+        // the avatar fit to AVATAR units, then each line's height (units) and the level bar's
+        let av = self.avatar.as_ref().map(|a| { let k = AVATAR / a.w.max(a.h).max(1) as f32; (a, a.w as f32 * k, a.h as f32 * k) });
+        let bar = self.bar.as_ref().map(|(bg, fill, f)| { let k = BAR_W / (bg.img.w as f32 / bg.scale as f32); (bg, fill, *f, bg.img.h as f32 / bg.scale as f32 * k) });
+        let texts: Vec<(&Arc<Image>, [f32; 3])> = [self.name.as_ref().map(|i| (i, [1.0; 3])), self.rank.as_ref().map(|(i, c)| (i, *c)), self.info.as_ref().map(|i| (i, [1.0; 3]))].into_iter().flatten().collect();
+        let total = av.map_or(0.0, |a| a.2 + 10.0) + texts.iter().map(|(i, _)| i.h as f32 / r).sum::<f32>() + bar.map_or(0.0, |b| b.3 + 8.0);
+        let mut y = 240.0 - total / 2.0;
+        if let Some((img, w, h)) = av {
+            // osu!direct's thumbnail pop: fade in over 400 ms, ×0.7 → ×1.2 over 600 ms elastic (to the full size here)
+            let s = 0.7 / 1.2 + (1.0 - 0.7 / 1.2) * crate::back::out_elastic(p(0.0, 600.0));
+            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: x, cy: (y + h / 2.0) * r, w: w * s * r, h: h * s * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: ease_out(p(0.0, 400.0)), additive: false });
+            y += h + 10.0;
+        }
+        let (from, gap, ms, rise) = LINES;
+        let mut line = 0.0;
+        let fade = |line: &mut f64| { let k = p(from + gap * *line, ms); *line += 1.0; (1.0 - (1.0 - k).powi(3), rise * (1.0 - (1.0 - k).powi(3))) };
+        for (img, tint) in texts {
+            let (k, up) = fade(&mut line);
+            let (w, h) = (img.w as f32, img.h as f32);
+            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (x - w / 2.0).round() + w / 2.0, cy: ((y + rise - up) * r).round() + h / 2.0, w, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: k, additive: false });
+            y += h / r;
+        }
+        if let Some((bg, fill, f, bh)) = bar {
+            let (k, up) = fade(&mut line);
+            let fill_k = 1.0 - (1.0 - p(from + gap * line + ms, BAR_FILL_MS)).powi(3);
+            let (x0, y0) = (x - BAR_W / 2.0 * r, (y + 8.0 + rise - up) * r);
+            // as the users panel: the background at 0.4, the fill (252, 184, 6) at 0.7 additive, cut to the level's fraction
+            for (sp, cut, tint, a, add) in [(bg, 1.0, [1.0; 3], 0.4, false), (fill, f * fill_k, [252.0 / 255.0, 184.0 / 255.0, 6.0 / 255.0], 0.7, true)] {
+                if cut <= 0.0 { continue }
+                let w = BAR_W * r * sp.img.w as f32 / bg.img.w as f32 * bg.scale as f32 / sp.scale as f32 * cut;
+                cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: x0 + w / 2.0, cy: y0 + bh * r / 2.0, w, h: bh * r, ang: 0.0, uv: [0.0, 0.0, cut, 1.0], tint, alpha: a * k, additive: add });
+            }
         }
     }
 }

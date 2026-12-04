@@ -2033,7 +2033,7 @@ fn rect(cv: &mut Canvas, (x, y, w, h): (f32, f32, f32, f32), c: [u8; 3], a: f32)
 }
 
 /// The extended panel's info lines ("Play Count: n (Lvl)" last).
-fn info_ext(s: &Stats, never: &str) -> String {
+pub(crate) fn info_ext(s: &Stats, never: &str) -> String {
     let compact = bancho::info_text(s, never);
     match compact.rsplit_once('\n') { Some((head, _)) if s.pp > 0 || s.ranked_score > 0 => format!("{head}\nPlay Count: {} (Lv{})", bancho::grouped(s.play_count as i64), bancho::level(s.total_score) as i32), _ => compact }
 }
