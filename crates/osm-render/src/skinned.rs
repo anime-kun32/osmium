@@ -987,6 +987,8 @@ impl Scene {
         let from = inp.partition_point(|i| i.t < gc.song_at(now - 1500.0)).saturating_sub(1);
         // (and the next one: a replay's cursor is between two frames)
         let upto = (inp.partition_point(|i| i.t <= t) + 1).min(inp.len());
+        // song time can trail the game clock's look-back (the fail slow-down, end of play): keep at least the cursor's frame
+        let from = from.min(upto.saturating_sub(1));
         (inp[from..upto].iter().map(|i| judge::Input { t: gc.game_at(i.t).round() as i32, ..*i }).collect(), now.round() as i32)
     }
 
