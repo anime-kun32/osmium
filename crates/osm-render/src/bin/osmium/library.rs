@@ -329,8 +329,8 @@ impl Ctx<'_> {
     /// (`BeatmapImport_FullProcess`; no = done, unprocessed); then: changed folders are read again ("Loading new files
     /// only..."), a full process (or an empty library) reads every folder ("Reloading database...", "Removed {0} beatmaps...", "Loaded {0}
     /// maps."). The watcher is off meanwhile (`EnableRaisingEvents = false`).
-    // shortcut: the folder-count check against osu!.db ("A change was detected in your beatmaps folder while osu! was closed") is not ported:
-    // the port never writes osu!.db, so its count would always be stale
+    // shortcut: the folder-count check against osu!.db ("A change was detected in your beatmaps folder while osu! was closed") is not ported
+    // [stale: the reason was that the port never wrote osu!.db; `save_db` now writes it with the folder count, so this can be ported]
     pub(crate) fn start_import(&self) {
         use osm_assets::import;
         use osm_render::select::rescan;

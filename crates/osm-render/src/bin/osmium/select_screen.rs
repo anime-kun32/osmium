@@ -48,7 +48,7 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
     sel.mods = ctx.mods.get();
     sel.enter(t0.elapsed().as_secs_f64() * 1000.0, want.as_deref(), added.is_some());
     // song select's ctor: no beatmaps = `SongSelection_NoBeatmaps` (centre, 5000 ms), the beatmap listing in the browser at
-    // 2500 ms, the menu at 5000 ms. shortcut: supporters go to osu!direct instead (no login yet, so never); the check ignores the
+    // 2500 ms, the menu at 5000 ms. shortcut: [stale: sign-in exists now, `bancho::ME` privileges & 4 is the supporter bit] supporters go to osu!direct instead (never here); the check ignores the
     // half (a beatmap-manager flag count not ported), port it with that count.
     sel.no_maps = empty;
     let mut no_maps = empty.then(|| {

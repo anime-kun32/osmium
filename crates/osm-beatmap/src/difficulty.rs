@@ -86,13 +86,6 @@ pub fn mania_windows(od: f32, mods: i32, v2: bool) -> ManiaWindows {
     ManiaWindows { w320: adj(16.0), w300: adj(34.0 + 3.0 * n), w200: adj(67.0 + 3.0 * n), w100: adj(97.0 + 3.0 * n), w50: adj(121.0 + 3.0 * n), miss: adj(158.0 + 3.0 * n) }
 }
 
-/// osu!taiko hit windows (ms): (300/great, 100/good, 50-window=miss edge).
-/// shortcut: plain OD range, no mod adjust and no DT/HT scaling (taiko class may override the range fn; not traced).
-pub fn taiko_windows(od: f64) -> (i32, i32, i32) {
-    let r = |a, b, c| difficulty_range(od, a, b, c, 0) as i32;
-    (r(50.0, 35.0, 20.0), r(120.0, 80.0, 50.0), r(135.0, 95.0, 70.0))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,12 +117,5 @@ mod tests {
         assert_eq!(mania_windows(8.0, DOUBLE_TIME, false).w300, 60);
         assert_eq!(mania_windows(8.0, HARD_ROCK, false).w300, (40.0f64 / 1.4) as i32);
         assert_eq!(mania_windows(5.0, 0, true).w300, 49);
-    }
-
-    #[test]
-    fn taiko() {
-        assert_eq!(taiko_windows(5.0), (35, 80, 95));
-        assert_eq!(taiko_windows(10.0), (20, 50, 70));
-        assert_eq!(taiko_windows(0.0), (50, 120, 135));
     }
 }

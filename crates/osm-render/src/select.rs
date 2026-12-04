@@ -455,8 +455,6 @@ impl Diff {
     }
 }
 
-/// |star rating| of the map with the current mods (its own mode's table in osu!.db).
-/// shortcut: a combination osu!.db lacks falls back to nomod (stable gets 0 and rates it in the background).
 /// Stable's last-added map after an import (`BeatmapManager.LastAddedMap`): of the difficulties not in `before`, the last one processed —
 /// the changed folders in `order`'s order (a full process: every folder by name), each folder's .osu files by name.
 pub fn last_added(before: &std::collections::HashSet<PathBuf>, sets: &[Vec<Diff>], order: &[PathBuf]) -> Option<PathBuf> {
@@ -467,6 +465,8 @@ pub fn last_added(before: &std::collections::HashSet<PathBuf>, sets: &[Vec<Diff>
     }).map(|d| d.path.clone())
 }
 
+/// |star rating| of the map with the current mods (its own mode's table in osu!.db).
+/// shortcut: a combination osu!.db lacks falls back to nomod (stable gets 0 and rates it in the background).
 fn mod_stars(d: &Diff, mods: i32) -> f64 {
     let m = d.rating_mods(mods);
     d.mod_stars.iter().find(|s| s.0 == m).map(|s| s.1.abs()).or(d.stars).unwrap_or(0.0)
@@ -2702,7 +2702,6 @@ impl SongSelect {
 
     /// The status icon with no rows (stable's `ShowStatusIcon`): no records, except online: an update available, else by the map's
     /// status (unknown / not submitted / not ranked; ranked ones keep no records), lazer-only over all.
-    /// shortcut: the update icon neither pulses nor updates the map when clicked (no beatmap updating yet)
     fn status_icon_for(&self, map: &(String, u8)) -> usize {
         if !self.online_display() { return 0 }
         let board = self.lb.boards.get(map);

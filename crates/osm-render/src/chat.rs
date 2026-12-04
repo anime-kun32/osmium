@@ -901,7 +901,7 @@ impl Chat {
                 },
                 "unignore" => if let Some(a) = arg { match self.user_by_name(&a).map(|u| u.name.clone()) { Some(n) => self.unignore_user(&n, cfg), None => not_online(self) } },
                 "np" => {
-                    // shortcut: the game reports no current map to the chat, so /np sends nothing; wire `now_playing` in when a map is tracked here
+                    // shortcut: [stale: the game tracks the played map now (`Ctx::now_playing`), pass it to the chat] /np sends nothing
                 }
                 "away" => { let msg = ChatMessage { text: arg.unwrap_or_default(), ..Default::default() }; let mut p = vec![]; msg.write(&mut p); self.send(out::SET_AWAY, p) }
                 "verify" => if let Some(a) = arg { self.pending.push(Out::Url(format!("{}/p/forgot-email?id={a}", bancho::web("osu")))) },

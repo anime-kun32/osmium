@@ -837,8 +837,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     });
     // the play was completed and the ranking screen is due (3000 ms after the last object's end)
     let mut to_rank = false;
-    // the song time when the play ended, and whether input came in once loaded (stable: a key press, or a click on a circle;
-    // shortcut: any click counts here)
+    // the song time when the play ended, and whether input came in once loaded (stable: a key press, or a click on a circle)
     let (mut exit_song, mut flags, mut flag_keys, mut vis_dirty) = (0i32, osm_render::play_flags::PlayFlags::default(), 0i32, false);
     let (mut frames, mut iters, mut stat) = (0u32, 0u32, Instant::now());
     let verbose = std::env::var_os("OSM_PLAY_STATS").is_some();

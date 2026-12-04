@@ -139,7 +139,7 @@ impl Info {
         let od = adjust(d("OverallDifficulty", 5.0), 1.4, mods);
         let ar = adjust(d("ApproachRate", d("OverallDifficulty", 5.0)), 1.4, mods);
         let mode = bm.general.get("Mode").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(0);
-        // shortcut: only osu! / catch AR and osu! OD follow the rate, like lazer's rulesets there; taiko / mania OD shown unscaled, upgrade with taiko
+        // shortcut: only osu! / catch AR and osu! OD follow the rate, like lazer's rulesets there; taiko / mania OD shown unscaled [stale: taiko is ported now; check whether lazer rate-adjusts taiko OD and do the same]
         let ar = if mode == 0 || mode == 2 {
             let preempt = if ar > 5.0 { 1200.0 - 150.0 * (ar - 5.0) } else { 1800.0 - 120.0 * ar } / rate;
             if preempt > 1200.0 { (1800.0 - preempt) / 120.0 } else { 5.0 + (1200.0 - preempt) / 150.0 }

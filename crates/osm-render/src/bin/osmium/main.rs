@@ -136,7 +136,6 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     outro: RefCell<Option<(osm_render::select::SongSelect, Instant)>>,
     /// a screen's bloom pass for this frame, drawn by `present` over everything (stable's runs after the whole frame)
     bloom: std::cell::Cell<Option<(f32, f32)>>,
-    /// Visual Settings per beatmap folder (stable keeps them on the set's beatmap entries; shortcut: in memory, not written to osu!.db);
     /// the last play was left by the pause / fail menu's Retry (the drawer then opens without sliding); a tooltip from the play screen
     retry_from_play: std::cell::Cell<bool>,
     /// stable's per-map `DimLevel` (this session; folders): set by the dim slider when it differs from the global dim, and to the

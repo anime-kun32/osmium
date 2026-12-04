@@ -575,7 +575,7 @@ impl Menu {
     pub fn bg(&self) -> (Arc<Image>, f32) { (self.sp.bg.clone(), self.bg_dark) }
 
     /// The osu!direct tab: `menu-osudirect` CentreRight at the right edge's middle, FadeIn(200) once the menu shows (stable: for
-    /// supporters; shortcut: shown without login), its `-over` copy at 0.01 that fades from its alpha to 1 over 140 ms on hover (back on leave).
+    /// supporters; shortcut: [stale: sign-in exists now, `bancho::ME` privileges & 4 is the supporter bit] shown to everyone), its `-over` copy at 0.01 that fades from its alpha to 1 over 140 ms on hover (back on leave).
     fn direct_alpha(&self, now: f64) -> (f32, f32) {
         let (on, t, a0) = self.direct_hov;
         let over = if t == f64::MIN { 0.01 } else { a0 + (if on { 1.0 } else { 0.01 } - a0) * ((now - t) / 140.0).clamp(0.0, 1.0) as f32 };
