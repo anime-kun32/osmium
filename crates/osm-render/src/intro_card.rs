@@ -109,9 +109,10 @@ impl IntroCard {
             logo.cmds.push(Cmd::Sprite { img: t.clone(), cx: cx.round(), cy: (y - h / 2.0).round() + h / 2.0, w, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: k, additive: false });
         }
         // the player's card coming in: the cookie group moves left and shrinks
+        // (the short version, the player card brought forward: the cookie group is on the left from the start, rolling in there)
         let t = now - self.start - self.user_at;
-        if let Some(u) = self.user.as_ref().filter(|_| t >= 0.0) {
-            let m = ease((self.user_at, MOVE_MS, 0.0));
+        if let Some(u) = &self.user {
+            let m = if self.user_at < USER_AT { 1.0 } else { ease((self.user_at, MOVE_MS, 0.0)) };
             let to = logo.cmds.len();
             crate::draw::zoom_shift_to(&mut logo, to, 1.0 + (COOKIE_K - 1.0) * m, (cx, cy), ((COOKIE_X - 0.5) * cv.w as f32 * m, 0.0));
             let at = cv.cmds.len();
