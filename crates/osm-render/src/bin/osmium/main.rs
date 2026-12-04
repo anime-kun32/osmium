@@ -1184,7 +1184,8 @@ impl Ctx<'_> {
 
     /// osmium's Export button: the watched replay (`osr`) rendered to `Videos/<player> - <title>.mp4` by a separate `osmium --render`
     /// process (the options panel's Video export settings apply); `poll_renders` tells when it's done.
-    fn start_render(&self, osr: &[u8], title: &str, player: &str, h: f32) {
+    /// `rate`: the play's custom DT / NC / HT speed, if any.
+    fn start_render(&self, osr: &[u8], title: &str, player: &str, rate: Option<f64>, h: f32) {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         let dir = self.inst.join("Videos");
         let stem: String = format!("{} - {title}", if player.trim().is_empty() { "Guest" } else { player }).chars().filter(|c| !"\\/:*?\"<>|".contains(*c) && !c.is_control()).collect();
@@ -1192,7 +1193,7 @@ impl Ctx<'_> {
         let tmp = std::env::temp_dir().join(format!("osmium-export-{}-{}.osr", std::process::id(), self.renders.borrow().len() + now as usize));
         let log = std::fs::create_dir_all(self.inst.join("Logs")).and_then(|_| std::fs::File::create(self.inst.join("Logs").join("render.log")));
         let child = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&tmp, osr)).and_then(|_| std::env::current_exe()).and_then(|exe| osm_assets::command(exe)
-            .args(["--no-copy", "--render"]).arg(&tmp).arg(&out).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+            .args(["--no-copy", "--render"]).arg(&tmp).arg(&out).args(rate.map(|r| ["--rate".to_string(), r.to_string()]).into_iter().flatten()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
             .stderr(log.map_or(std::process::Stdio::null(), std::process::Stdio::from)).spawn());
         let mut n = self.notes.borrow_mut();
         match child {
@@ -5145,7 +5146,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                     Event::Clicked(Button::Export) => if let Some(osr) = &export_osr {
                         let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str());
                         let title = osm_render::replay_overlay::display_title(m("Artist"), m("Title"), m("Version"), &map_path.file_name().unwrap_or_default().to_string_lossy());
-                        ctx.start_render(osr, &title, &replay_player, h as f32);
+                        ctx.start_render(osr, &title, &replay_player, osm_beatmap::score::custom_rate(mods).then(|| osm_beatmap::score::rate(mods)), h as f32);
                     },
                     Event::Clicked(Button::Speed) if loaded_at.is_some() => {
                         let at = started.then(|| paused_at.unwrap_or_else(|| music_time(&engine).max(floor)));
