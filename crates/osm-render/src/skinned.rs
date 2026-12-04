@@ -1594,8 +1594,6 @@ impl Scene {
         let score_h = acc_y - if sp.new_style() { 3.0 } else { 0.0 };
         self.draw_score(&mut cv, sp, t, ratio, layer_a, if self.taiko.is_some() { acc_y + score_h * 0.8 } else { acc_y });
         if self.taiko.is_some() { self.draw_taiko_popups(&mut cv, sp, t, ratio, layer_a, score_h) }
-        // (where lazer's ruleset HUD section starts, see the knob below)
-        let layout_from = cv.cmds.len();
         self.draw_layout_items(&mut cv, sp, t, layer_a);
         let vw = w as f32 / ratio;
         let hb = self.hud_break(t);
@@ -1658,8 +1656,6 @@ impl Scene {
         let keys_at = cv.cmds.len();
         if self.key_overlay_on_top { cv.cmds.extend(keys) } else { cv.cmds.splice(hud_from..hud_from, keys); }
         let knob = knob.map(|(a, b)| if self.key_overlay_on_top { (a, b) } else { (a + keys_len, b + keys_len) });
-        // (the keys left from before it; on top they come back after it)
-        let layout_from = if self.key_overlay_on_top { layout_from - keys_len } else { layout_from };
         if fail > 0.0 {
             let fade = [0..stars, smoke_from..smoke_end, fade_from..playfield_end];
             fail_fx(&mut cv.cmds, fail, &fall, &fade, oy, ratio, &|k| self.draws.get(Fx::FailSpin, k, |r| vec![r.next_single(-0.02, 0.02)])[0]);
@@ -1701,14 +1697,9 @@ impl Scene {
             }
         }
         self.draw_sections(&mut cv, sp, t, w, h, ratio);
-        // the health bar's knob over everything drawn so far, under a replay's key overlay (stable draws that after the HUD layers).
-        // With a lazer layout (its health bar left in place: the layout has no global section) lazer draws its default global legacy HUD
-        // (score, accuracy, progress, the health bar last) and then the layout's ruleset section over it: the knob goes under those items.
-        if let (Some((a, b)), true) = (knob, sp.layout.is_some()) {
-            let k: Vec<Cmd> = cv.cmds.drain(a..b).collect();
-            let at = layout_from - k.len();
-            cv.cmds.splice(at..at, k);
-        } else if let Some((a, b)) = knob {
+        // the health bar's knob over everything drawn so far (a lazer layout's items too), under a replay's key overlay (stable draws that
+        // after the HUD layers)
+        if let Some((a, b)) = knob {
             let k: Vec<Cmd> = cv.cmds.drain(a..b).collect();
             let keys: Vec<Cmd> = if self.key_overlay_on_top { cv.cmds.drain(keys_at - k.len()..keys_at - k.len() + keys_len).collect() } else { vec![] };
             cv.cmds.extend(k);
@@ -2953,7 +2944,7 @@ mod cinema_tests {
     }
 
     #[test]
-    fn with_a_lazer_layout_the_knob_is_under_its_ruleset_section() {
+    fn with_a_lazer_layout_the_knob_is_over_its_ruleset_section() {
         let res = osm_assets::builtin();
         let b: Vec<&osm_assets::Resources> = res.iter().collect();
         let mut sp = super::Sprites::load(&osm_assets::SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true }).unwrap();
@@ -2970,7 +2961,7 @@ mod cinema_tests {
         let (k0, n0) = draw("");
         let (k1, n1) = draw(r#"{ "Type": "osu.Game.Skinning.Components.TextElement, osu.Game" }"#);
         assert!(n1 > n0, "the text item is drawn");
-        assert_eq!(k1, k0, "the text item goes after (over) the knob");
+        assert_eq!(k1 - k0, n1 - n0, "the text item goes before (under) the knob");
     }
 
     #[test]
