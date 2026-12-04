@@ -593,10 +593,12 @@ impl Ctx<'_> {
         if pick == Some("account-reset") { self.dialog_pick.set(None); open_url(&format!("{}/home/password-reset", osm_render::bancho::web("osu"))) }
         if pick == Some("skin-preview") { self.dialog_pick.set(None); self.lib(LibOp::SkinPreview, win.get_size().1 as f32) }
         let mut o = self.opts.borrow_mut();
+        // stable's Alt + wheel is bound above the options, chat, dialogs and online layers (`AltOverrides`): it's the volume's everywhere
+        let wheel = if alt_held(win) { 0.0 } else { win.wheel() };
         let mut kb = self.keybinds.borrow_mut();
         let kb_open = kb.active();
         if kb_open {
-            let ki = osm_render::keybinds::In { mouse, left: buttons & 3 != 0, wheel: win.wheel(), key: win.first_xna_pressed() };
+            let ki = osm_render::keybinds::In { mouse, left: buttons & 3 != 0, wheel, key: win.first_xna_pressed() };
             for n in kb.update(now, &ki, win.get_size(), &mut o) { pitched(n, 1.0) }
         }
         // the osu!mania layout dialog: every key goes to it
@@ -613,7 +615,7 @@ impl Ctx<'_> {
         let cd_open = cd.active();
         if cd_open {
             let digit = [Key::Digit1, Key::Digit2].iter().position(|&k| win.is_key_pressed(k)).map(|d| d + 1);
-            let ci = osm_render::collections::In { mouse, buttons, wheel: win.wheel(), edits: win.edits(),
+            let ci = osm_render::collections::In { mouse, buttons, wheel, edits: win.edits(),
                 enter: win.is_key_pressed(Key::Enter) || win.is_key_pressed(Key::NumpadEnter), escape: win.is_key_pressed(Key::Escape), digit };
             for n in cd.update(now, &ci, win.get_size()) { if n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
         }
@@ -645,7 +647,7 @@ impl Ctx<'_> {
         if ctrl_o { o.open(now) }
         let hit = |c| !dialog && (win.is_key_pressed(c) || win.key_repeats(c) > 0);
         let oi = if dialog || o_blank { options::In { mouse: if chat_mouse || dialog { (-1e4, -1e4) } else { mouse }, left: !chat_mouse && !dialog && buttons & 3 != 0, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false } } else {
-            options::In { mouse, left: buttons & 3 != 0, wheel: win.wheel(), edits: win.edits(), escape: win.is_key_pressed(Key::Escape), left_key: hit(Key::ArrowLeft), right_key: hit(Key::ArrowRight) } };
+            options::In { mouse, left: buttons & 3 != 0, wheel, edits: win.edits(), escape: win.is_key_pressed(Key::Escape), left_key: hit(Key::ArrowLeft), right_key: hit(Key::ArrowRight) } };
         if dialog { o.other_input(now, mouse, buttons != 0 || win.wheel() != 0.0 || !win.edits().is_empty() || win.first_xna_pressed().is_some()) }
         let (sounds, took) = o.update(now, &oi, win.get_size());
         // the button shows the dialog over the panel (which stays open under it, like stable's)
@@ -740,7 +742,7 @@ impl Ctx<'_> {
         let mut panel = self.dl_panel.borrow_mut();
         // (playing unpaused, not watching: the beatmap dialog closes)
         if mode == volume::Mode::Play && !self.paused.get() && !self.ripple_play.get().1 { panel.hide_response(now, true) }
-        let pi = osm_render::downloads::In { items: &items, mouse, pressed: !took && press, released: release, wheel: if took { 0.0 } else { win.wheel() }, size: win.get_size(),
+        let pi = osm_render::downloads::In { items: &items, mouse, pressed: !took && press, released: release, wheel: if took { 0.0 } else { wheel }, size: win.get_size(),
             in_direct: self.in_direct.get(), responding: panel.responding().is_some(), playing: self.playing.get(), quiet: self.playing.get() && !o.cfg.bool("PopupDuringGameplay", true) };
         panel.update(now, &pi);
         // (hovers through the UI sound throttle)
@@ -782,7 +784,7 @@ impl Ctx<'_> {
         let off = self.no_input.get() || exiting;
         let k = |c| if took || chat_keys || off { (false, 0) } else { (win.is_key_pressed(c), win.key_repeats(c)) };
         let kx = |n| if took || chat_keys || off { (false, 0) } else { win.xna_hits(n) };
-        let i = volume::In { mouse, buttons: if took || off { 0 } else { win.mouse_buttons() }, wheel: if took || off { 0.0 } else { win.wheel() }, alt: win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight),
+        let i = volume::In { mouse, buttons: if took || off { 0 } else { win.mouse_buttons() }, wheel: if off || (took && !alt_held(win)) { 0.0 } else { win.wheel() }, alt: alt_held(win),
             keys: [kx(o.binds.key(VOLUME_UP)), kx(o.binds.key(VOLUME_DOWN)), k(Key::ArrowLeft), k(Key::ArrowRight)], size: win.get_size(), paused: self.paused.get(), playing: self.playing.get(),
             arrows_play: self.playing.get() && [OSM_LEFT, OSM_RIGHT].iter().any(|&b| matches!(o.binds.key(b), "Left" | "Right")) };
         let (ticks, taken) = vol.update(now, mode, &i);
@@ -818,7 +820,7 @@ impl Ctx<'_> {
         let (me, me_id) = osm_render::bancho::ME.read().unwrap().as_ref().map_or((String::new(), 0), |m| (m.name.clone(), m.id));
         let connected = self.online.borrow().connected;
         if win.mouse_buttons() != 0 || !win.edits().is_empty() || win.first_xna_pressed().is_some() { self.last_input.set(now) }
-        let ci = osm_render::chat::In { mouse, buttons: if blocked { 0 } else { win.mouse_buttons() }, wheel: if blocked { 0.0 } else { win.wheel() }, edits: if blocked { &[] } else { win.edits() },
+        let ci = osm_render::chat::In { mouse, buttons: if blocked { 0 } else { win.mouse_buttons() }, wheel: if blocked || alt_held(win) { 0.0 } else { win.wheel() }, edits: if blocked { &[] } else { win.edits() },
             keys, size: win.get_size(), connected, logged_in: o.has_login(), me: &me, me_id, screen, dialog: blocked || self.dialogs.borrow().active(), options_open: o.is_open(),
             active: win.focused(), idle_ms: now - self.last_input.get(), mouse_taken: blocked };
         let f = self.chat.borrow_mut().update(now, &ci, &mut o.cfg);
@@ -1970,6 +1972,8 @@ impl Ctx<'_> {
         }
     }
 }
+
+fn alt_held(win: &Window) -> bool { win.is_key_down(Key::AltLeft) || win.is_key_down(Key::AltRight) }
 
 /// Startup volumes from the install's cfg files, as stable loads them. (saved back on exit with the rest of the cfg)
 fn load_volumes(cfg: &options::Cfg) {
