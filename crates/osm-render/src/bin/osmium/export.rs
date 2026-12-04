@@ -574,8 +574,9 @@ pub fn run(a: &[String], inst: &Path) {
                 sparkles.completed = Some(now);
             }
             if let Some(f) = fail.as_mut() { if fail_menu_at.is_none() && f.advance(now, |r| mix.set_rate(r)) { fail_menu_at = Some(now) } }
-            // the results come once the play is over and the storyboard ended
-            if done && fail.is_none() && fade_st == Fade::Idle && t >= session.t_end - 500 + 3000 && t >= sb.end - 500 { fade_st = Fade::Out }
+            // the fade to the results starts the moment the map is passed (the game waits 3 s past the last object and for the
+            // storyboard's end first)
+            if passed && fail.is_none() && fade_st == Fade::Idle { fade_st = Fade::Out }
             // Target Practice: a miss without No Fail ends the play as a pass
             if session.target_ended().is_some() && fail.is_none() && fade_st == Fade::Idle { fade_st = Fade::Out }
             if fade_st != Fade::Idle && frozen.is_none() { frozen = Some(t) }
