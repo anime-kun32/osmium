@@ -938,6 +938,8 @@ impl Ctx<'_> {
     /// (with the bancho server, and the player's id when the game knows it, for a lazer layout's avatar and flag)
     pub(crate) fn start_render(&self, osr: &[u8], title: &str, player: &str, h: f32) {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+        // the export reads the settings from the cfg file: options changed since the last save must be in it
+        if let Err(e) = self.opts.borrow_mut().save() { eprintln!("saving the cfg: {e}") }
         let dir = self.inst.join("Videos");
         let stem: String = format!("{} - {title}", if player.trim().is_empty() { "Guest" } else { player }).chars().filter(|c| !"\\/:*?\"<>|".contains(*c) && !c.is_control()).collect();
         let out = (0..).map(|n| dir.join(if n == 0 { format!("{stem}.mp4") } else { format!("{stem} ({n}).mp4") })).find(|p| !p.exists()).unwrap_or_default();
