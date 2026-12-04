@@ -22,8 +22,8 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
   --volume <0-100>  --music-volume <0-100>  --effects-volume <0-100>   (default: master 100, music and effects as in the game;
                                the game's master volume is how loud it plays on your speakers, not part of the video's mix)
   --cpu                        draw the frames on the CPU (default: on the GPU when there is one, like the game)
-  --parallax on|off            the background moves a little against the cursor, like the title screen's (default: Options > Video
-                               export > Background parallax, off)
+  --parallax <0-500>           how far the background moves against the cursor, in % of the title screen's (0: off; default:
+                               Options > Video export > Parallax sensitivity, 0)
   --cursor-trail on|off        the cursor's trail (default: Options > Video export > Cursor trail, else Options > Skin > Cursor trail)
   --smooth-cursor on|off       the cursor's path curves through the replay's frames instead of running straight between them (default:
                                Options > Video export > Smooth cursor path, off)
@@ -160,7 +160,7 @@ pub fn run(a: &[String], inst: &Path) {
     // the options panel's Video export skin / HUD / layout choices stand in for the game's settings
     if let Some(s) = cfg.str("RenderSkin").filter(|s| !s.is_empty()).map(str::to_string) { cfg.set("Skin", s) }
     let mut hide_hud = cfg.bool("RenderHideHud", false);
-    let mut parallax = cfg.bool("RenderParallax", false);
+    let mut parallax = cfg.num("RenderParallaxAmount", 0.0).clamp(0.0, 500.0) as f32 / 100.0;
     let mut smooth_cursor = cfg.bool("RenderSmoothCursor", false);
     if let Some(v) = cfg.str("RenderLazerLayout").filter(|v| !v.is_empty()).map(str::to_string) { cfg.set("LazerSkinLayout", v) }
     if let Some(v) = cfg.str("RenderCursorTrail").filter(|v| !v.is_empty()).map(str::to_string) { cfg.set("CursorTrail", v) }
@@ -207,7 +207,7 @@ pub fn run(a: &[String], inst: &Path) {
             "--player-country" => player_country = Some(val().to_uppercase()),
             "--skin" => cfg.set("Skin", val().to_string()),
             "--hud" => hide_hud = !on(),
-            "--parallax" => parallax = on(),
+            "--parallax" => parallax = num(0.0, 500.0) as f32 / 100.0,
             "--cursor-trail" => cfg.set("CursorTrail", if on() { "1" } else { "0" }.into()),
             "--smooth-cursor" => smooth_cursor = on(),
             "--lazer-layout" => cfg.set("LazerSkinLayout", if on() { "1" } else { "0" }.into()),
@@ -764,12 +764,13 @@ pub fn run(a: &[String], inst: &Path) {
                     let mut cv = play_frame(&scene, &mut bg, &sprites, t, now, (w, h), fail_ticks, bloom, fade, mods, vs.dim, music_hz, &mut fail_alpha_from);
                     // the title screen's background parallax with the replay cursor (stable's background manager: zoom 1.01, drawn
                     // (cursor − centre) / 180 px against it, no easing); the playfield and HUD stay. Without a game cursor (mania, catch,
-                    // taiko) it stays centred
-                    if parallax {
+                    // taiko) it stays centred. Sensitivity k scales the move, and the zoom with it (1 + 0.01 k: still covers the edges). The
+                    // song title stays put
+                    if parallax > 0.0 {
                         let c = (w as f32 / 2.0, h as f32 / 2.0);
                         let at = if mode == 0 { last_cursor } else { c };
-                        let under = cv.under;
-                        osm_render::draw::zoom_shift_to(&mut cv, under, 1.01, c, (-(at.0 - c.0) / 180.0, -(at.1 - c.1) / 180.0));
+                        let to = cv.title;
+                        osm_render::draw::zoom_shift_to(&mut cv, to, 1.0 + 0.01 * parallax, c, (-(at.0 - c.0) / 180.0 * parallax, -(at.1 - c.1) / 180.0 * parallax));
                     }
                     // the cursor goes over the Player's own layers; mania / catch / taiko show no game cursor when watching
                     let cursor = cv.cursor.map(|c| cv.cmds.split_off(c.min(cv.cmds.len()))).unwrap_or_default();

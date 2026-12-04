@@ -159,6 +159,7 @@ impl PlayBg {
         if let Some(b) = self.sb.as_mut().filter(|_| !front) { under.extend(b.layer(1, t, w, h, sb_dark)) }
         if covered { under.clear() }
         // stable draws this layer at any darkness (black at 100 % dim, still covering what is under it)
+        cv.title = under.len();
         if let Some(title) = self.title.as_ref() { under.extend(title.cmds(t - self.title_from, w, h, title_dark)) }
         cv.metadata_dark = title_dark;
         for c in [cv.cursor.as_mut(), cv.hud.as_mut()].into_iter().flatten() { *c += under.len() }

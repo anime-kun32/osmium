@@ -567,7 +567,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
         t.check_lit("Skip intro", "Skip the beatmap's intro, like the Skip button.", "RenderSkipIntro", false);
         // (all the way left, -1, the default: the game's background dim)
         t.slider("Background dim", "RenderDim", -1.0, -1.0, 100.0, true, false, "%");
-        t.check_lit("Background parallax", "The background moves a little against the cursor, like on the title screen.", "RenderParallax", false);
+        t.slider("Parallax sensitivity", "RenderParallaxAmount", 0.0, 0.0, 500.0, true, false, "%\nHow far the background moves against the cursor (100%: as on the title screen; 0%: off). The song title doesn't move.");
         t.drop("Cursor trail", "RenderCursorTrail", "", vec![("Game setting".into(), String::new()), ("On".into(), "1".into()), ("Off".into(), "0".into())]);
         t.check_lit("Smooth cursor path", "The cursor curves through the replay's recorded positions instead of moving in straight lines between them. Smoother, but not exactly where the player's cursor was.", "RenderSmoothCursor", false);
         t.check_lit("Hide HUD", "Leave the score, combo, health bar and the rest of the interface out of the video.", "RenderHideHud", false);
