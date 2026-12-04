@@ -144,13 +144,15 @@ unsafe fn target_texture(gl: &glow::Context, w: u32, h: u32, float: bool) -> (gl
 }
 
 /// The offline renders' YUV pass (`Gpu::read_yuv420`).
-struct ToYuv { prog: glow::Program, size: Option<glow::UniformLocation>, plane: Option<glow::UniformLocation>, targets: Vec<(glow::Framebuffer, glow::Texture)>, at: (usize, usize) }
+struct ToYuv { prog: glow::Program, size: Option<glow::UniformLocation>, plane: Option<glow::UniformLocation>, linear: Option<glow::UniformLocation>, targets: Vec<(glow::Framebuffer, glow::Texture)>, at: (usize, usize) }
 
 /// RGB -> BT.709 limited-range YUV, 4 samples packed per output pixel (Y: a row's 4 neighbours; Cb / Cr: 4 neighbouring 2 × 2 blocks
 /// averaged), rows top first; the frame texture's row 0 is its bottom. Same numbers as the export's CPU conversion (to rounding).
+/// `u_Linear` 1: the frame holds linear light (the motion blur's accumulator), sRGB-encoded first.
 const TO_YUV_FS: &str = "#ifdef GL_ES\nprecision highp float;\n#endif
-uniform sampler2D u_Frame; uniform vec2 u_Size; uniform float u_Plane;
-vec3 rgb(float x, float y) { return texture2D(u_Frame, vec2(x + 0.5, u_Size.y - y - 0.5) / u_Size).rgb * 255.0; }
+uniform sampler2D u_Frame; uniform vec2 u_Size; uniform float u_Plane; uniform float u_Linear;
+vec3 encode(vec3 c) { c = clamp(c, 0.0, 1.0); return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
+vec3 rgb(float x, float y) { vec3 c = texture2D(u_Frame, vec2(x + 0.5, u_Size.y - y - 0.5) / u_Size).rgb; return (u_Linear > 0.5 ? encode(c) : c) * 255.0; }
 float luma(float x, float y) { return 16.0 + dot(rgb(x, y), vec3(0.182586, 0.614231, 0.062007)); }
 float chroma(float cx, float cy) {
     vec3 c = rgb(2.0 * cx, 2.0 * cy) + rgb(2.0 * cx + 1.0, 2.0 * cy) + rgb(2.0 * cx, 2.0 * cy + 1.0) + rgb(2.0 * cx + 1.0, 2.0 * cy + 1.0);
@@ -165,11 +167,14 @@ void main(void) {
 }
 ";
 
-/// The motion blur accumulator: a `w` × `h` half-float target (RGBA16F) and the program adding a frame texture × `u_Weight` into it.
+/// The motion blur accumulator: a `w` × `h` half-float target (RGBA16F) and the program adding a frame texture × `u_Weight` into it, in
+/// linear light (sRGB decoded), as a camera's exposure adds up light: a moving bright object leaves a streak as bright as the light it
+/// spreads, not the darker one averaging the encoded values gives.
 unsafe fn accum_target(gl: &glow::Context, w: usize, h: usize) -> Result<(glow::Framebuffer, glow::Texture, glow::Program, usize, usize), ()> {
     const FS: &str = "#ifdef GL_ES\nprecision highp float;\n#endif
 uniform sampler2D u_Frame; uniform vec2 u_Size; uniform float u_Weight;
-void main(void) { gl_FragColor = vec4(texture2D(u_Frame, gl_FragCoord.xy / u_Size).rgb * u_Weight, 1.0); }
+vec3 decode(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
+void main(void) { gl_FragColor = vec4(decode(texture2D(u_Frame, gl_FragCoord.xy / u_Size).rgb) * u_Weight, 1.0); }
 ";
     let prog = link(gl, YUV_VS, FS).map_err(|e| eprintln!("osmium: motion blur shader: {e}; blending on the CPU"))?;
     let f = gl.create_framebuffer().map_err(drop)?;
@@ -521,18 +526,24 @@ impl Gpu {
     /// `read_frame`).
     pub fn read_yuv420(&mut self, cv: &Canvas) -> Option<Vec<u8>> {
         let (w, h) = (cv.w, cv.h);
-        if w % 8 != 0 || h % 2 != 0 { return None }
+        if w % 8 != 0 || h % 2 != 0 || !self.yuv_ready() { return None }
+        self.read_frame_target(cv);
+        let frame = self.game.unwrap().1;
+        self.yuv_pass(frame, w, h, false)
+    }
+
+    /// The YUV pass's program, made the first time; false: it doesn't build here.
+    fn yuv_ready(&mut self) -> bool {
         if self.to_yuv.is_none() {
             self.to_yuv = Some(unsafe { link(&self.gl, YUV_VS, TO_YUV_FS) }.map_err(|e| eprintln!("osmium: YUV shader: {e}; converting on the CPU")).map(|prog| unsafe {
                 let gl = &self.gl;
+                gl.use_program(Some(prog));
                 gl.uniform_1_i32(gl.get_uniform_location(prog, "u_Frame").as_ref(), 0);
-                ToYuv { prog, size: gl.get_uniform_location(prog, "u_Size"), plane: gl.get_uniform_location(prog, "u_Plane"), targets: vec![], at: (0, 0) }
+                let u = |n| gl.get_uniform_location(prog, n);
+                ToYuv { prog, size: u("u_Size"), plane: u("u_Plane"), linear: u("u_Linear"), targets: vec![], at: (0, 0) }
             }));
         }
-        if self.to_yuv.as_ref().is_some_and(|t| t.is_err()) { return None }
-        self.read_frame_target(cv);
-        let frame = self.game.unwrap().1;
-        self.yuv_pass(frame, w, h)
+        self.to_yuv.as_ref().is_some_and(|t| t.is_ok())
     }
 
     /// Several lists drawn and summed with their `weights` (summing to 1) in a half-float target, then read back like `read_yuv420`:
@@ -544,7 +555,7 @@ impl Gpu {
 
     fn blend_many(&mut self, frames: &[(&Canvas, f32)]) -> Option<Vec<u8>> {
         let (w, h) = (frames.first()?.0.w, frames.first()?.0.h);
-        if w % 8 != 0 || h % 2 != 0 || self.to_yuv.as_ref().is_some_and(|t| t.is_err()) { return None }
+        if w % 8 != 0 || h % 2 != 0 || !self.yuv_ready() { return None }
         unsafe {
             if self.accum.as_ref().is_none_or(|a| a.as_ref().is_ok_and(|a| (a.3, a.4) != (w, h))) {
                 if let Some(Ok((f, t, ..))) = self.accum.take() { self.gl.delete_framebuffer(f); self.gl.delete_texture(t) }
@@ -577,11 +588,11 @@ impl Gpu {
                 self.proj_size = None;
             }
         }
-        self.yuv_pass(tex, w, h)
+        self.yuv_pass(tex, w, h, true)
     }
 
-    /// The YUV 4:2:0 planes of the `w` × `h` texture `frame` (row 0 its bottom), converted on the GPU and read back.
-    fn yuv_pass(&mut self, frame: glow::Texture, w: usize, h: usize) -> Option<Vec<u8>> {
+    /// The YUV 4:2:0 planes of the `w` × `h` texture `frame` (row 0 its bottom; `linear`: linear light), converted on the GPU and read back.
+    fn yuv_pass(&mut self, frame: glow::Texture, w: usize, h: usize, linear: bool) -> Option<Vec<u8>> {
         let mut out = vec![0u8; w * h * 3 / 2];
         unsafe {
             let gl = &self.gl;
@@ -596,6 +607,7 @@ impl Gpu {
             gl.disable(glow::SCISSOR_TEST);
             gl.use_program(Some(ty.prog));
             gl.uniform_2_f32(ty.size.as_ref(), w as f32, h as f32);
+            gl.uniform_1_f32(ty.linear.as_ref(), if linear { 1.0 } else { 0.0 });
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(frame));
             let (prog_targets, plane) = (ty.targets.clone(), ty.plane);

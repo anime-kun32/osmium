@@ -480,8 +480,8 @@ pub fn run(a: &[String], inst: &Path) {
             loop {
                 let Ok((i, group)) = rx.lock().unwrap().recv() else { break };
                 let frames: Vec<(&Canvas, f32)> = group.iter().map(|(c, wt)| (&**c, *wt)).collect();
-                // (without a half-float target: each frame's YUV, blended on the CPU; the conversion is linear, so that is blending RGB)
-                let yuv = gl.blend_yuv420(&frames).unwrap_or_else(|| blend_weighted(frames.iter().map(|&(c, wt)| (gl.frame_yuv420(c).unwrap_or_else(|| to_yuv420(&gl.frame(c), w, h)), wt)).collect()));
+                // (without a half-float target: each frame read back and blended on the CPU)
+                let yuv = gl.blend_yuv420(&frames).unwrap_or_else(|| to_yuv420(&blend_weighted(frames.iter().map(|&(c, wt)| (gl.frame(c), wt)).collect()), w, h));
                 if tx.send((i, yuv)).is_err() { break }
             }
         }));
@@ -496,7 +496,7 @@ pub fn run(a: &[String], inst: &Path) {
             let (rx, tx) = (work_rx.clone(), done_tx.clone());
             std::thread::spawn(move || loop {
                 let Ok((i, group)) = rx.lock().unwrap().recv() else { break };
-                if tx.send((i, blend_weighted(group.iter().map(|(c, wt)| (to_yuv420(&to_rgba(&c.raster(), w), w, h), *wt)).collect()))).is_err() { break }
+                if tx.send((i, to_yuv420(&blend_weighted(group.iter().map(|(c, wt)| (to_rgba(&c.raster(), w), *wt)).collect()), w, h))).is_err() { break }
             })
         }));
     }
@@ -1006,12 +1006,20 @@ fn compress_fills_the_size_and_refuses_too_little() {
     assert_eq!(bitrates(0.5, 600.0), None);
 }
 
-/// Frames (bytes: RGBA or YUV planes) summed with their weights (summing to 1), rounded.
+/// sRGB frames (RGBA bytes) summed with their weights (summing to 1) in linear light, as the GPU's accumulator does (`Gpu::blend_yuv420`).
 fn blend_weighted(mut group: Vec<(Vec<u8>, f32)>) -> Vec<u8> {
+    use std::sync::OnceLock;
     if group.len() == 1 { return group.pop().unwrap().0 }
+    static LUTS: OnceLock<([f32; 256], Vec<u8>)> = OnceLock::new();
+    const STEPS: usize = 1 << 16;
+    let (decode, encode) = LUTS.get_or_init(|| {
+        let decode = std::array::from_fn(|v| { let c = v as f32 / 255.0; if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } });
+        let encode = (0..=STEPS).map(|i| { let l = i as f32 / STEPS as f32; let c = if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 }; (c * 255.0).round() as u8 }).collect();
+        (decode, encode)
+    });
     let mut sum = vec![0f32; group[0].0.len()];
-    for (f, wt) in &group { for (s, &v) in sum.iter_mut().zip(f) { *s += v as f32 * wt } }
-    sum.into_iter().map(|s| s.round().clamp(0.0, 255.0) as u8).collect()
+    for (f, wt) in &group { for (s, &v) in sum.iter_mut().zip(f) { *s += decode[v as usize] * wt } }
+    sum.into_iter().map(|s| encode[(s.clamp(0.0, 1.0) * STEPS as f32).round() as usize]).collect()
 }
 
 /// danser's motion blur weights (its default "GaussSymmetric" blend function, multiplier 1.5: 1 + 100 · e^−(1.5 (2t − 1))², t across the
@@ -1068,7 +1076,8 @@ fn yuv_is_bt709_limited_and_flipped() {
 #[test]
 fn blending_weighs_each_frame() {
     assert_eq!(blend_weighted(vec![(vec![7, 200], 1.0)]), [7, 200]);
-    assert_eq!(blend_weighted(vec![(vec![0, 200], 0.25), (vec![100, 0], 0.75)]), [75, 50]);
+    // in linear light: half of white over black is 50 % of the light (188), not 128; the same value stays put
+    assert_eq!(blend_weighted(vec![(vec![0, 255, 77], 0.5), (vec![255, 0, 77], 0.5)]), [188, 188, 77]);
     // danser's window: 1.5 × the frames, symmetric, peaking in the middle, summing to 1
     let w = blur_weights(16);
     assert_eq!(w.len(), 24);
