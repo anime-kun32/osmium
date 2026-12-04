@@ -139,6 +139,8 @@ fn merged_streak_keeps_a_still_cursor_and_spans_a_moving_one() {
 
 /// osmium's address, shown on the intro card
 const PROJECT_URL: &str = "github.com/nmac101/osmium";
+/// how long (real ms) the intro card shows before a map with no intro starts: its whole animation, 2 s held, and its 500 ms fade
+const CARD_PREROLL: f64 = 4500.0;
 
 /// ms of game time per 60 Hz frame (the rate stable's per-frame steps assume)
 const FRAME_60: f64 = 1000.0 / 60.0;
@@ -322,6 +324,10 @@ pub fn run(a: &[String], inst: &Path) {
     let skip_to = osm_render::skip::target(&bm, song_start, preempt).filter(|_| skip_intro && song_start <= 0);
     // a long intro left in (one the game offers to skip): the intro card covers it, the HUD out of the way, until the skip point
     let intro_at = osm_render::skip::target(&bm, song_start, preempt).filter(|_| skip_to.is_none() && song_start <= 0);
+    // no intro to cover (no skip point): the card gets `CARD_PREROLL` ms of its own before the map starts, the clock running from that
+    // much earlier (silence, nothing on the playfield yet), fading out as the map starts
+    let preroll = osm_render::skip::target(&bm, song_start, preempt).is_none();
+    let intro_at = intro_at.or(preroll.then_some(song_start));
 
     // the scene, set up as the game's Player sets it up for a watched replay
     // shortcut: the in-game leaderboard the game shows when watching isn't drawn; port the game's `make_board` (local scores) here if wanted
@@ -407,7 +413,7 @@ pub fn run(a: &[String], inst: &Path) {
     let clock_offset = (if bm.format_version < 5 { 24.0 } else { 0.0 } + diff.as_ref().map_or(0, |d| d.offsets.0 + d.offsets.1) as f64).trunc();
     let (tempo, freq) = if mods & modselect::NC != 0 { (1.0, osm_beatmap::score::rate(mods)) } else { (osm_beatmap::score::rate(mods), 1.0) };
     // shortcut: the skip lands exactly on the skip point (the game adds stable's random −80..90 ms) so renders repeat exactly
-    let start_at = skip_to.unwrap_or(song_start) as f64;
+    let start_at = skip_to.unwrap_or(song_start) as f64 - if preroll { CARD_PREROLL * tempo * freq } else { 0.0 };
     if skip_to.is_some() { session.skip(song_start, start_at as i32); if let Some(e) = epilepsy.as_mut() { e.skip(0.0) } }
     let mut pos = start_at + clock_offset;
     let mut mix = osm_audio::Mixer::with_speed(Some(music.clone()), pos, tempo, freq);
