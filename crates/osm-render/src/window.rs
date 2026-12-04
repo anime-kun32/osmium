@@ -663,6 +663,8 @@ impl GlSide {
         #[cfg(target_os = "linux")]
         if let Some(w) = self.sh.lock().unwrap().wl.as_ref() { w.tearing(s.tearing); if s.track { w.track_frame() } }
         if let Err(e) = self.surface.swap_buffers(&self.ctx) { eprintln!("swap: {e}") }
+        #[cfg(target_os = "android")]
+        if self.vsync { self.pace() }
         let prof = ((t1 - t).as_secs_f64() * 1000.0, t1.elapsed().as_secs_f64() * 1000.0);
         // ForceFrameFlush ("reduce dropped frames"): glFlush + glFinish after the swap
         if s.flush { unsafe { self.gpu.gl.flush(); self.gpu.gl.finish() } }
@@ -681,8 +683,40 @@ fn android_buffers(size: Option<(usize, usize)>) {
     if let Err(e) = w.set_buffers_geometry(bw, bh, format) { eprintln!("android: buffer size {bw}x{bh}: {e}") }
 }
 
+/// Whether the compositor has two or more of the window's frames queued (`NATIVE_WINDOW_CONSUMER_RUNNING_BEHIND`, as of the last queued
+/// frame). Android 5 has no NDK call for it (ANativeWindow_query came with Android 8), so it goes through the window's `query` entry,
+/// part of the fixed ABI every GPU driver uses to talk to the window: after the base object (magic, version, 4 reserved pointers,
+/// incRef, decRef), flags, min / max swap interval, xdpi, ydpi, 4 OEM words, then setSwapInterval and the three deprecated buffer
+/// calls.
+#[cfg(target_os = "android")]
+fn window_running_behind() -> bool {
+    const RUNNING_BEHIND: i32 = 9;
+    type Query = unsafe extern "C" fn(*const std::ffi::c_void, i32, *mut i32) -> i32;
+    let Some(w) = ANDROID_APP.get().and_then(|a| a.native_window()) else { return false };
+    let p = std::mem::size_of::<usize>();
+    let fields = (8 + 6 * p + 20).next_multiple_of(p);
+    let at = fields + 4 * p + 4 * p;
+    let base = w.ptr().as_ptr() as *const u8;
+    let mut v = 0;
+    let ok = unsafe {
+        let q = *(base.add(at) as *const Option<Query>);
+        q.is_some_and(|q| q(base.cast(), RUNNING_BEHIND, &mut v) == 0)
+    };
+    ok && v != 0
+}
+
 #[cfg(target_os = "android")]
 impl GlSide {
+    /// Stamps the frame about to be swapped "show now" (EGL_ANDROID_presentation_time, Android 4.3+): the compositor then drops a
+    /// queued frame once a newer one is due instead of showing every queued frame in turn, so the queue stops adding a frame of delay
+    /// per waiting buffer (Android 5 tablet: queue → screen 50 ms, three refreshes, before).
+    /// No frames waiting in line: after a swap, while the compositor still has two or more of the game's frames queued (it shows one per
+    /// refresh, so each waiting frame is a refresh of delay; an Android 5 tablet had three, 50 ms from swap to screen), the GL thread
+    /// waits a refresh before taking the next frame. Nothing is dropped, the queue just doesn't grow.
+    fn pace(&mut self) {
+        if window_running_behind() { std::thread::sleep(Duration::from_micros(16_400)) }
+    }
+
     /// Whether there is a surface to draw on: none in the background (nothing is drawn, and the game slows to ~60 updates a second
     /// meanwhile); back from it, a new one for the new window.
     fn android_surface(&mut self) -> bool {
