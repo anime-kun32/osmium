@@ -22,6 +22,8 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
   --volume <0-100>  --music-volume <0-100>  --effects-volume <0-100>   (default: master 100, music and effects as in the game;
                                the game's master volume is how loud it plays on your speakers, not part of the video's mix)
   --cpu                        draw the frames on the CPU (default: on the GPU when there is one, like the game)
+  --parallax on|off            the background moves a little against the cursor, like the title screen's (default: Options > Video
+                               export > Background parallax, off)
   --skip                       skip the intro, like pressing Skip (default: Options > Video export)
   --player-id <id> --player-country <XX>   the player's user id and country on the bancho server (for a lazer layout's avatar and
                                flag; default: looked up by the replay's player name)
@@ -53,6 +55,7 @@ pub fn run(a: &[String], inst: &Path) {
     // the options panel's Video export skin / HUD / layout choices stand in for the game's settings
     if let Some(s) = cfg.str("RenderSkin").filter(|s| !s.is_empty()).map(str::to_string) { cfg.set("Skin", s) }
     let mut hide_hud = cfg.bool("RenderHideHud", false);
+    let mut parallax = cfg.bool("RenderParallax", false);
     if let Some(v) = cfg.str("RenderLazerLayout").filter(|v| !v.is_empty()).map(str::to_string) { cfg.set("LazerSkinLayout", v) }
     // the options panel's Video export settings, then the command line
     let (mut map, mut size, mut fps, mut blend, mut skip_intro, mut results) = (None::<PathBuf>, parse_size(cfg.str("RenderResolution").unwrap_or("")),
@@ -97,6 +100,7 @@ pub fn run(a: &[String], inst: &Path) {
             "--player-country" => player_country = Some(val().to_uppercase()),
             "--skin" => cfg.set("Skin", val().to_string()),
             "--hud" => hide_hud = !on(),
+            "--parallax" => parallax = on(),
             "--lazer-layout" => cfg.set("LazerSkinLayout", if on() { "1" } else { "0" }.into()),
             "--volume" => master = num(0.0, 100.0) as i32,
             "--music-volume" => cfg.set("VolumeMusic", (num(0.0, 100.0) as i32).to_string()),
@@ -397,6 +401,8 @@ pub fn run(a: &[String], inst: &Path) {
     // Easy's recovery: (display HP, last step, knob pulse start), lives seen used
     let mut recovery: (Option<(f32, f64, f64)>, usize) = (None, 0);
     let mut fl_t = 0.0;
+    // the replay cursor at the last update (window px), for the background parallax
+    let mut last_cursor = (w as f32 / 2.0, h as f32 / 2.0);
     let mut flashlight = (mods & modselect::FL != 0 && !mania).then(|| osm_render::flashlight::Flashlight::new((w as f32, h as f32)));
     let mut sparkles = osm_render::sparkles::Sparkles::new(0.0);
     let mut sparkle_seen = 0;
@@ -562,6 +568,7 @@ pub fn run(a: &[String], inst: &Path) {
                 };
                 (field_px(x, y), k.checked_sub(1).map_or(0, |i| inputs[i].keys))
             } else { ((-1e4, -1e4), 0) };
+            last_cursor = cursor.0;
             if let Some(fl) = flashlight.as_mut() {
                 let combo = session.events().last().map_or(0, |e| e.combo);
                 match session.catcher() {
@@ -616,6 +623,15 @@ pub fn run(a: &[String], inst: &Path) {
                     let fade = (bloom && fade_st != Fade::Out && (fade_st != Fade::Idle || fade_v > 0.0)).then(|| ((fade_v.clamp(0.0, 100.0) / 100.0) as f32, fade_st == Fade::Idle));
                     let fail_ticks = fail.as_ref().map_or(0.0, |f| f.anim(now));
                     let mut cv = play_frame(&scene, &mut bg, &sprites, t, now, (w, h), fail_ticks, bloom, fade, mods, vs.dim, music_hz, &mut fail_alpha_from);
+                    // the title screen's background parallax with the replay cursor (stable's background manager: zoom 1.01, drawn
+                    // (cursor − centre) / 180 px against it, no easing); the playfield and HUD stay. Without a game cursor (mania, catch,
+                    // taiko) it stays centred
+                    if parallax {
+                        let c = (w as f32 / 2.0, h as f32 / 2.0);
+                        let at = if mode == 0 { last_cursor } else { c };
+                        let under = cv.under;
+                        osm_render::draw::zoom_shift_to(&mut cv, under, 1.01, c, (-(at.0 - c.0) / 180.0, -(at.1 - c.1) / 180.0));
+                    }
                     // the cursor goes over the Player's own layers; mania / catch / taiko show no game cursor when watching
                     let cursor = cv.cursor.map(|c| cv.cmds.split_off(c.min(cv.cmds.len()))).unwrap_or_default();
                     let (cursor, bloom_pass): (Vec<Cmd>, Vec<Cmd>) = cursor.into_iter().partition(|c| !matches!(c, Cmd::Bloom { .. }));

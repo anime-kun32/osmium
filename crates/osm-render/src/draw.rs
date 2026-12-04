@@ -43,6 +43,20 @@ pub fn shift_from(cv: &mut Canvas, from: usize, (dx, dy): (f32, f32)) {
     }
 }
 
+/// Zoom the commands `..to` by `k` about `centre`, then move them by (dx, dy) screen px (a background layer's parallax).
+pub fn zoom_shift_to(cv: &mut Canvas, to: usize, k: f32, centre: (f32, f32), (dx, dy): (f32, f32)) {
+    let p = |x: &mut f32, y: &mut f32| { *x = centre.0 + (*x - centre.0) * k + dx; *y = centre.1 + (*y - centre.1) * k + dy };
+    for c in &mut cv.cmds[..to] {
+        match c {
+            Cmd::Sprite { cx, cy, w, h, .. } | Cmd::Video { cx, cy, w, h, .. } => { p(cx, cy); *w *= k; *h *= k }
+            Cmd::Tris { pts, .. } => for q in pts { p(&mut q.0, &mut q.1) },
+            Cmd::Body { path, radius, .. } => { for q in path.iter_mut() { p(&mut q.0, &mut q.1) } *radius *= k }
+            Cmd::Clip(Some(r)) => { let [x0, y0, x1, y1] = r; p(x0, y0); p(x1, y1) }
+            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) => {}
+        }
+    }
+}
+
 /// Multiply the alpha of the commands `from .. to`.
 pub fn fade_from_range(cv: &mut Canvas, from: usize, to: usize, a: f32) {
     for c in &mut cv.cmds[from..to] { if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= a } }
@@ -233,6 +247,19 @@ mod tests {
         assert_eq!(b[10], 0xFF0000);
         assert_eq!(b[0], 0x000080);
         assert_eq!(b[15], 0);
+    }
+
+    #[test]
+    fn zoom_shift_moves_only_the_given_layer() {
+        let img = Arc::new(Image { w: 1, h: 1, rgba: vec![0; 4] });
+        let mut c = Canvas::new(200, 100, 0);
+        c.cmds.push(Cmd::Sprite { img: img.clone(), cx: 150.0, cy: 50.0, w: 10.0, h: 10.0, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
+        c.rect(0.0, 0.0, 10.0, 10.0, [0.0; 3], 1.0, false);
+        zoom_shift_to(&mut c, 1, 2.0, (100.0, 50.0), (-3.0, 1.0));
+        let Cmd::Sprite { cx, cy, w, .. } = &c.cmds[0] else { panic!() };
+        assert_eq!((*cx, *cy, *w), (197.0, 51.0, 20.0));
+        let Cmd::Tris { pts, .. } = &c.cmds[1] else { panic!() };
+        assert_eq!(pts[0], (0.0, 0.0));
     }
 
     #[test]
