@@ -38,6 +38,9 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
                                the CPU; cpu = x264; or an ffmpeg encoder name (default: Options > Video export, auto)
   --set <Key>=<Value>          any other game setting (osu!.<user>.cfg key) for this render, e.g. --set CursorSize=1.5";
 
+/// osmium's address, shown on the intro card
+const PROJECT_URL: &str = "github.com/nmac101/osmium";
+
 /// ms of game time per 60 Hz frame (the rate stable's per-frame steps assume)
 const FRAME_60: f64 = 1000.0 / 60.0;
 
@@ -218,6 +221,8 @@ pub fn run(a: &[String], inst: &Path) {
     let preempt = first - session.t_start - 1;
     let song_start = osm_render::skip::song_start_in(&bm, preempt, sb.earliest, mania);
     let skip_to = osm_render::skip::target(&bm, song_start, preempt).filter(|_| skip_intro && song_start <= 0);
+    // a long intro left in (one the game offers to skip): the intro card covers it, the HUD out of the way, until the skip point
+    let intro_at = osm_render::skip::target(&bm, song_start, preempt).filter(|_| skip_to.is_none() && song_start <= 0);
 
     // the scene, set up as the game's Player sets it up for a watched replay
     // shortcut: the in-game leaderboard the game shows when watching isn't drawn; port the game's `make_board` (local scores) here if wanted
@@ -307,6 +312,11 @@ pub fn run(a: &[String], inst: &Path) {
     if skip_to.is_some() { session.skip(song_start, start_at as i32); if let Some(e) = epilepsy.as_mut() { e.skip(0.0) } }
     let mut pos = start_at + clock_offset;
     let mut mix = osm_audio::Mixer::with_speed(Some(music.clone()), pos, tempo, freq);
+    // the intro card's cookie dances to the map's music like the title screen's (its offset: the map's, so its beat is the play's)
+    let mut intro_card = intro_at.and_then(|at| {
+        let track = osm_render::menu::Track { path: map_path.clone(), bm: bm.clone(), music: music.clone(), preview_ms: 0.0, offset: clock_offset };
+        Some((at, osm_render::intro_card::IntroCard::new(&skin, builtin, track, PROJECT_URL, h, 0.0)?))
+    });
     // the sound effect stream (plays on while the music is held)
     let mut sfx = osm_audio::Mixer::new(None, 0.0);
     let music_hz = music.native_hz() as f32;
@@ -629,6 +639,11 @@ pub fn run(a: &[String], inst: &Path) {
                     scene.clock = Some((gclock.clone(), now));
                     scene.flashlight = flashlight;
                     scene.knob_scale = knob(&recovery.0, now);
+                    // the intro card: fully shown until 500 ms before the skip point, fading out over them while the HUD fades in; the
+                    // ruleset's own HUD pieces (the hit error meter, mania's combo and health bar) come back halfway
+                    let card_a = intro_card.as_ref().map_or(0.0, |(at, _)| ((*at - t) as f32 / 500.0).clamp(0.0, 1.0));
+                    if let Some((_, card)) = intro_card.as_mut().filter(|_| card_a > 0.0) { card.update(now, pos, (w, h)) }
+                    scene.ruleset_hud_off = hide_hud || card_a > 0.5;
                     if let Some(b) = bg.sb.as_mut() { b.step(now, &bm, &scene.judged().events) }
                     bg.set_passing(scene.passing_at(t), t);
                     let fade = (bloom && fade_st != Fade::Out && (fade_st != Fade::Idle || fade_v > 0.0)).then(|| ((fade_v.clamp(0.0, 100.0) / 100.0) as f32, fade_st == Fade::Idle));
@@ -648,8 +663,10 @@ pub fn run(a: &[String], inst: &Path) {
                     let (cursor, bloom_pass): (Vec<Cmd>, Vec<Cmd>) = cursor.into_iter().partition(|c| !matches!(c, Cmd::Bloom { .. }));
                     // Hide HUD: everything the Player draws over the playfield goes (the hit error meter is the ruleset's, just under it)
                     if hide_hud { if let Some(at) = cv.hud { cv.cmds.truncate(at) } }
+                    if card_a > 0.0 { if let Some(at) = cv.hud { osm_render::draw::fade_from(&mut cv, at, 1.0 - card_a) } }
                     sparkles.draw(&mut cv, &sprites, now, 1.0);
                     if let Some(e) = &epilepsy { e.draw(&mut cv, now, true) }
+                    if let Some((_, card)) = intro_card.as_ref().filter(|_| card_a > 0.0) { card.draw(&mut cv, now, card_a, &sprites) }
                     if mode == 0 { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(cursor) }
                     cv.cmds.extend(bloom_pass);
                     cv

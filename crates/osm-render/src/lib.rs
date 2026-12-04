@@ -43,6 +43,8 @@ pub mod cafe;
 #[path = "cafe/glsl.rs"]
 mod cafe_glsl;
 pub mod hitcircle;
+#[cfg(feature = "window")]
+pub mod intro_card;
 pub mod hud_layout;
 pub mod jump_to;
 pub mod keybinds;

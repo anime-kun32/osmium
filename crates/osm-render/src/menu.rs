@@ -1253,6 +1253,24 @@ impl Menu {
         cv
     }
 
+    /// Only the title screen's cookie, centred, as `draw` animates it (beat bounce, ghost logo, shockwaves, the spectrum bars): no
+    /// background, bars, buttons, texts or cursor (the video export's intro card).
+    pub fn draw_logo(&self, now: f64, (w, h): (usize, usize), sprites: &Sprites) -> Canvas {
+        let ratio = h as f32 / 480.0;
+        let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+        let mut cv = Canvas::new(w, h, 0);
+        let (lx, pop) = (self.logo_x_at(now), self.pop);
+        let logo_s = 1.05 + pop - 0.05 * ease_out(self.v);
+        for &(t0, a, s, slx) in &self.shocks {
+            let f = ((now - t0) / 1000.0) as f32;
+            blit_mode(&mut cv, &self.sp.shock, cx + slx * ratio, cy, ratio, 0.625 * s * (1.0 + 0.4 * ease_out(f)), (255, 255, 255), a * (1.0 - f), true);
+        }
+        let glow = if sprites.default_skin || !crate::extras::supporter_skin() { None } else { sprites.ini.colour("MenuGlow") }.unwrap_or((128, 128, 160));
+        self.draw_bars(&mut cv, cx + lx * ratio, cy, ratio, lx, pop, None, now, glow);
+        self.draw_logo_layer(&mut cv, now, cx, cy, cx + lx * ratio, cy, ratio, logo_s);
+        cv
+    }
+
     /// The music controls again, over a dialog that draws them on top of itself (the Jump To window), under the cursor.
     pub fn draw_music_over(&self, cv: &mut Canvas, now: f64) {
         let cursor = cv.cmds.split_off(cv.cursor.unwrap_or(cv.cmds.len()));
