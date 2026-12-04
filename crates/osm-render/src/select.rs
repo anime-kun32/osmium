@@ -3401,6 +3401,8 @@ fn system_font(family: &str, ch: char) -> Option<&'static fontdue::Font> {
     let (found, list) = with(|c| (c.found.get(&key).copied(), c.lists.get(family).cloned()));
     if let Some(f) = found { return f }
     let list = list.unwrap_or_else(|| {
+        #[cfg(test)]
+        SLOW_LOOKUPS.with(|n| n.set(n.get() + 1));
         let out = std::process::Command::new("fc-match").args(["-a", "-f", "%{file}|%{index}|%{charset}\n", family]).output().ok().filter(|o| o.status.success());
         let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
         let list: List = Arc::new(text.lines().filter_map(|l| {
@@ -3412,6 +3414,8 @@ fn system_font(family: &str, ch: char) -> Option<&'static fontdue::Font> {
         with(|c| c.lists.entry(family.to_string()).or_insert(list).clone())
     });
     let load = |file: &str| file.split_once('|').and_then(|(path, i)| {
+        #[cfg(test)]
+        SLOW_LOOKUPS.with(|n| n.set(n.get() + 1));
         // fontconfig puts the named instance of a variable font in the high 16 bits
         let index = i.parse::<u32>().ok()? & 0xffff;
         // CFF2 (variable CFF) outlines come out of fontdue with contours left open: glyphs drawn as solid blocks. The table
@@ -3433,6 +3437,10 @@ fn system_font(family: &str, ch: char) -> Option<&'static fontdue::Font> {
     });
     with(|c| *c.found.entry(key).or_insert(f))
 }
+
+// fontconfig queries and font file loads made by this thread (what makes a first draw slow)
+#[cfg(test)]
+thread_local! { static SLOW_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 /// Characters drawn without ink: whitespace and the invisible ones.
 fn blank(ch: char) -> bool { ch.is_whitespace() || invisible(ch) }
@@ -3605,9 +3613,11 @@ mod tests {
         let Some(f) = res.iter().find_map(|r| r.bytes("Aller")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()) else { return };
         let names: Vec<String> = ["中文(简体)", "한국어", "ภาษาไทย", "Ελληνικά", "עברית"].iter().map(|s| s.to_string()).collect();
         super::warm_fallback_fonts(f.clone(), names.clone()).join().unwrap();
-        let t = std::time::Instant::now();
+        // the draws find every font cached: no fontconfig query or font file load on this thread (a timing bound failed under the full
+        // parallel test run's load)
+        let before = super::SLOW_LOOKUPS.with(|n| n.get());
         for n in &names { super::gdi_text(&f, n, 18.0, false); }
-        assert!(t.elapsed().as_millis() < 50, "{:?}", t.elapsed());
+        assert_eq!(super::SLOW_LOOKUPS.with(|n| n.get()), before);
     }
 
     #[test]
