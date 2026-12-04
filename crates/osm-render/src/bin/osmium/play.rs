@@ -810,6 +810,11 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         else if taiko { osm_beatmap::taiko::judge::auto_inputs(session.taiko_objects(), mods, start_at) } else { osm_beatmap::judge::auto_inputs(&bm, mods, start_at) }));
     // played back frame by frame like stable's replay playback (the judge takes each frame at its time)
     if let Some(au) = &auto { session.replay = true; session.generated = generated; for &f in au { session.push(f) } }
+    // the frame in effect at a time, as the game's replay playback walks the list (in its order, on to the next frame once its time has
+    // come): the frames before the first one still ahead of `t`, found on the running maximum of their times (replays aren't always in
+    // time order: stable's leading placeholder frames at 0 and -1 come before earlier real ones)
+    let reach: Vec<i32> = auto.as_deref().unwrap_or(&[]).iter().scan(i32::MIN, |m, i| { *m = (*m).max(i.t); Some(*m) }).collect();
+    let frames_by = |t: i32| reach.partition_point(|&m| m <= t);
     let (mut last_in, mut last_loops) = ((f32::NAN, f32::NAN, 0, i32::MIN), Instant::now());
     // the replay and score frames saved with a local score; a mania frame carries the key value of the held columns
     let mut rec = scores::Recorder::default();
@@ -1089,7 +1094,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         // (taiko's frames hold the drum keys: its cursor is the mouse too)
         let (cursor, replay_keys) = match auto.as_deref().filter(|a| !a.is_empty() && !mania && !catch && !taiko) {
             Some(a) => {
-                let k = a.partition_point(|i| i.t <= t);
+                let k = frames_by(t);
                 let (x, y) = match (k.checked_sub(1).map(|i| a[i]), a.get(k)) {
                     (Some(p), Some(n)) if n.t > p.t => { let f = (t - p.t) as f32 / (n.t - p.t) as f32; (p.x + (n.x - p.x) * f, p.y + (n.y - p.y) * f) }
                     (Some(p), _) => (p.x, p.y),
@@ -1457,7 +1462,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         // a watched mania replay's scroll speed (its frames' y): a relative speed, or the speed setting for replays from 20141029 to
         // 20151010; not once the player changed the speed (stable's `SpeedMania.SetSpeed`, not owned)
         if let (Some(ver), Some(frames), false) = (replay_speed, auto.as_ref(), speed_owned) {
-            if let Some(f) = frames.partition_point(|i| i.t <= t).checked_sub(1).map(|k| frames[k]).filter(|f| f.y > 0.0) {
+            if let Some(f) = frames_by(t).checked_sub(1).map(|k| frames[k]).filter(|f| f.y > 0.0) {
                 let bpm_k = osm_beatmap::mania::relative_speed(&bm, mods, 1, bpm_scale);
                 let rel = if (20141029..20151010).contains(&ver) { speed = (f.y as f64).round().clamp(1.0, 40.0) as i32; speed as f64 * bpm_k } else {
                     speed = (f.y as f64 / bpm_k).round().clamp(1.0, 40.0) as i32;

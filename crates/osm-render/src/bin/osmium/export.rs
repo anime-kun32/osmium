@@ -359,6 +359,11 @@ pub fn run(a: &[String], inst: &Path) {
     if let Some(e) = session.mania_load_error().or(session.catch_load_error()) { fatal(&format!("can't load the beatmap: {e}")) }
     session.replay = true;
     for &f in &inputs { session.push(f) }
+    // the frame in effect at a time, as the game's replay playback walks the list (in its order, on to the next frame once its time has
+    // come): the frames before the first one still ahead of `t`. Replays aren't always in time order (stable's leading placeholder
+    // frames at 0 and -1 come before earlier real ones), so it's found on the running maximum of their times
+    let reach: Vec<i32> = inputs.iter().scan(i32::MIN, |m, i| { *m = (*m).max(i.t); Some(*m) }).collect();
+    let frames_by = |t: i32| reach.partition_point(|&m| m <= t);
 
     let first = bm.hit_objects.first().map_or(0, |o| o.time);
     let sb = osm_beatmap::storyboard::parse(&src, osb.as_deref());
@@ -586,7 +591,8 @@ pub fn run(a: &[String], inst: &Path) {
     // the replay cursor at the last update (window px), for the background parallax
     let mut last_cursor = (w as f32 / 2.0, h as f32 / 2.0);
     // the replay's first frame with a real cursor position (stable starts replays with placeholder frames at (256, -500))
-    let first_real = inputs.iter().find(|i| i.y > -500.0).map_or(i32::MIN, |i| i.t);
+    // (when playback reaches it)
+    let first_real = inputs.iter().position(|i| i.y > -500.0).map_or(i32::MIN, |k| reach[k]);
     let mut flashlight = (mods & modselect::FL != 0 && !mania).then(|| osm_render::flashlight::Flashlight::new((w as f32, h as f32)));
     let mut sparkles = osm_render::sparkles::Sparkles::new(0.0);
     let mut sparkle_seen = 0;
@@ -629,7 +635,7 @@ pub fn run(a: &[String], inst: &Path) {
             }
             // a watched mania replay's scroll speed (its frames' y)
             if mania {
-                if let Some(f) = inputs.partition_point(|i| i.t <= t).checked_sub(1).map(|k| inputs[k]).filter(|f| f.y > 0.0) {
+                if let Some(f) = frames_by(t).checked_sub(1).map(|k| inputs[k]).filter(|f| f.y > 0.0) {
                     let bpm_k = osm_beatmap::mania::relative_speed(&bm, mods, 1, bpm_scale);
                     relative_speed = if (20141029..20151010).contains(&r.score.version) { speed = (f.y as f64).round().clamp(1.0, 40.0) as i32; speed as f64 * bpm_k } else { f.y as f64 };
                 }
@@ -745,7 +751,7 @@ pub fn run(a: &[String], inst: &Path) {
             if fade_st != Fade::Idle && frozen.is_none() { frozen = Some(t) }
             // the replay cursor (window px) and keys
             let replay_cursor = |t: i32| {
-                let k = inputs.partition_point(|i| i.t <= t);
+                let k = frames_by(t);
                 let (x, y) = match (k.checked_sub(1).map(|i| inputs[i]), inputs.get(k)) {
                     (Some(p), Some(n)) if n.t > p.t => { let f = (t - p.t) as f32 / (n.t - p.t) as f32; (p.x + (n.x - p.x) * f, p.y + (n.y - p.y) * f) }
                     (Some(p), _) => (p.x, p.y),
