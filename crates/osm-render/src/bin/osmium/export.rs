@@ -38,11 +38,13 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
                                the CPU; cpu = x264; or an ffmpeg encoder name (default: Options > Video export, auto)
   --set <Key>=<Value>          any other game setting (osu!.<user>.cfg key) for this render, e.g. --set CursorSize=1.5";
 
-/// The copies of one cursor sprite (with their weights) merged into a single sprite drawn like `centre` (its angle, tint, blending):
-/// each texel the most opaque copy there (the texture's alpha × the copy's alpha × its weight), so overlapping copies don't pile up.
-/// shortcut: every copy is taken at `centre`'s angle and size (the cursor turns once per 10 s and only grows on a press). None (the
-/// centre as it is): a mirrored or empty texture region. Works at about screen resolution: a texture larger than drawn is shrunk first
-/// (box filter, kept in `small` by texture and factor).
+/// The copies of one cursor sprite (in time order, with their weights) merged into a single sprite drawn like `centre` (its angle, tint,
+/// blending). The path between neighbouring copies is filled in texel by texel (a fast cursor leaves one smooth streak, not separate
+/// stamps). Each texel's opacity is the most opaque sample there (texture alpha × the copy's alpha × its weight), so overlapping copies
+/// don't pile up and the streak stays solid; its colour is the samples' weighted average in linear light, so the cursor's bright core
+/// smears along the streak as its glow does. shortcut: every copy is taken at `centre`'s angle and size (the cursor turns once per 10 s
+/// and only grows on a press). None (the centre as it is): a mirrored or empty texture region. Works at about screen resolution: a
+/// texture larger than drawn is shrunk first (box filter, kept in `small` by texture and factor).
 fn merge_streak(centre: &Cmd, copies: &[(&Cmd, f32)], small: &mut std::collections::HashMap<(usize, u32), Arc<osm_assets::Image>>) -> Option<Cmd> {
     let Cmd::Sprite { img, cx, cy, w, h, ang, uv, tint, additive, .. } = centre else { return None };
     if uv[2] <= uv[0] || uv[3] <= uv[1] || *w <= 0.0 || *h <= 0.0 { return Some(centre.clone()) }
@@ -53,42 +55,61 @@ fn merge_streak(centre: &Cmd, copies: &[(&Cmd, f32)], small: &mut std::collectio
     let (rw, rh) = ((((uv[2] - uv[0]) * img.w as f32).round() as i64).max(1), (((uv[3] - uv[1]) * img.h as f32).round() as i64).max(1));
     let (kx, ky) = (rw as f32 / w, rh as f32 / h);
     let (sn, cs) = ang.sin_cos();
-    // each copy's offset from the centre in texels (into the sprite's own axes), most opaque first per offset
-    let mut offs: Vec<(i64, i64, f32)> = vec![];
-    for (c, k) in copies {
-        let Cmd::Sprite { cx: x, cy: y, alpha, .. } = c else { continue };
+    // each copy's offset from the centre in texels (in the sprite's own axes) and strength
+    let pts: Vec<(f32, f32, f32)> = copies.iter().filter_map(|(c, k)| {
+        let Cmd::Sprite { cx: x, cy: y, alpha, .. } = c else { return None };
         let (dx, dy) = (x - cx, y - cy);
-        let (ox, oy) = (((dx * cs + dy * sn) * kx).round() as i64, ((-dx * sn + dy * cs) * ky).round() as i64);
-        match offs.iter_mut().find(|o| (o.0, o.1) == (ox, oy)) { Some(o) => o.2 = o.2.max(alpha * k), None => offs.push((ox, oy, alpha * k)) }
-    }
+        Some(((dx * cs + dy * sn) * kx, (-dx * sn + dy * cs) * ky, alpha * k))
+    }).collect();
     // (a cursor that stayed put: the centre copy as it is, no new texture)
-    if offs.len() == 1 { return Some(centre.clone()) }
+    if pts.iter().all(|p| p.0.round() == pts[0].0.round() && p.1.round() == pts[0].1.round()) { return Some(centre.clone()) }
+    // samples at most a texel apart along the path: (x, y, opacity, share of the time), each gap between copies one copy's time
+    let mut offs: Vec<(i64, i64, f32, f32)> = vec![];
+    for (i, &(x, y, m)) in pts.iter().enumerate() {
+        let Some(&(nx, ny, nm)) = pts.get(i + 1) else { offs.push((x.round() as i64, y.round() as i64, m, m)); break };
+        let n = (nx - x).abs().max((ny - y).abs()).ceil().max(1.0) as usize;
+        for s in 0..n {
+            let t = s as f32 / n as f32;
+            let m = m + (nm - m) * t;
+            offs.push(((x + (nx - x) * t).round() as i64, (y + (ny - y) * t).round() as i64, m, m / n as f32));
+        }
+    }
     let (x0, x1) = (offs.iter().map(|o| o.0).min()?, offs.iter().map(|o| o.0).max()?);
     let (y0, y1) = (offs.iter().map(|o| o.1).min()?, offs.iter().map(|o| o.1).max()?);
     let (ow, oh) = ((rw + x1 - x0) as usize, (rh + y1 - y0) as usize);
     let mut rgba = vec![0u8; ow * oh * 4];
-    // (alpha scales in 1/256ths; the output's rows split across the cores, each band taking every copy's rows that land in it)
-    let offs: Vec<(i64, i64, u32)> = offs.into_iter().map(|(x, y, m)| (x, y, (m.clamp(0.0, 1.0) * 256.0).round() as u32)).collect();
+    let (decode, encode) = srgb_tables();
+    // (the output's rows split across the cores, each band taking every sample's rows that land in it)
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(oh.max(1));
     let band = oh.div_ceil(threads);
     std::thread::scope(|sc| for (b, out) in rgba.chunks_mut(band * ow * 4).enumerate() {
         let (offs, img) = (&offs, &img);
         sc.spawn(move || {
-            let (b0, b1) = ((b * band) as i64, (b * band) as i64 + (out.len() / (ow * 4)) as i64);
-            for &(ox, oy, m) in offs {
+            let rows = out.len() / (ow * 4);
+            let (b0, b1) = ((b * band) as i64, (b * band + rows) as i64);
+            // per texel: linear colour × weight, weight, most opaque
+            let mut acc = vec![[0f32; 5]; ow * rows];
+            for &(ox, oy, m, share) in offs {
                 // source rows y landing on output rows y + oy − y0 within the band
                 let (from, to) = ((b0 - (oy - y0)).max(0), (b1 - (oy - y0)).min(rh));
                 for y in from..to {
                     let srow = ((sy0 + y) as usize * img.w as usize + sx0 as usize) * 4;
-                    let drow = ((y + oy - y0 - b0) as usize * ow + (ox - x0) as usize) * 4;
+                    let drow = (y + oy - y0 - b0) as usize * ow + (ox - x0) as usize;
                     for x in 0..rw as usize {
                         let s = &img.rgba[srow + x * 4..][..4];
                         if s[3] == 0 { continue }
-                        let a = ((s[3] as u32 * m + 128) >> 8) as u8;
-                        let d = &mut out[drow + x * 4..][..4];
-                        if a > d[3] { d.copy_from_slice(&[s[0], s[1], s[2], a]) }
+                        let a = s[3] as f32 / 255.0;
+                        let (d, wt) = (&mut acc[drow + x], a * share);
+                        for c in 0..3 { d[c] += decode[s[c] as usize] * wt }
+                        d[3] += wt;
+                        d[4] = d[4].max(a * m);
                     }
                 }
+            }
+            for (o, d) in out.chunks_exact_mut(4).zip(&acc) {
+                if d[3] <= 0.0 { continue }
+                for c in 0..3 { o[c] = encode[((d[c] / d[3]).clamp(0.0, 1.0) * SRGB_STEPS as f32).round() as usize] }
+                o[3] = (d[4].clamp(0.0, 1.0) * 255.0).round() as u8;
             }
         });
     });
@@ -96,6 +117,18 @@ fn merge_streak(centre: &Cmd, copies: &[(&Cmd, f32)], small: &mut std::collectio
     let (lx, ly) = ((x1 + x0) as f32 / 2.0 / kx, (y1 + y0) as f32 / 2.0 / ky);
     Some(Cmd::Sprite { img: Arc::new(osm_assets::Image { w: ow as u32, h: oh as u32, rgba }), cx: cx + lx * cs - ly * sn, cy: cy + lx * sn + ly * cs,
         w: ow as f32 / kx, h: oh as f32 / ky, ang: *ang, uv: [0.0, 0.0, 1.0, 1.0], tint: *tint, alpha: 1.0, additive: *additive })
+}
+
+const SRGB_STEPS: usize = 1 << 16;
+
+/// sRGB byte → linear light, and linear light in `SRGB_STEPS` steps → sRGB byte.
+fn srgb_tables() -> &'static ([f32; 256], Vec<u8>) {
+    static LUTS: std::sync::OnceLock<([f32; 256], Vec<u8>)> = std::sync::OnceLock::new();
+    LUTS.get_or_init(|| {
+        let decode = std::array::from_fn(|v| { let c = v as f32 / 255.0; if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } });
+        let encode = (0..=SRGB_STEPS).map(|i| { let l = i as f32 / SRGB_STEPS as f32; let c = if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 }; (c * 255.0).round() as u8 }).collect();
+        (decode, encode)
+    })
 }
 
 /// `img` shrunk `f` times (each pixel the average of an `f` × `f` block, colour weighted by alpha; the edges' partial blocks dropped).
@@ -131,10 +164,19 @@ fn merged_streak_keeps_a_still_cursor_and_spans_a_moving_one() {
     let (a, b) = (at(10.0, 1.0), at(10.0, 1.0));
     // (unmoved: the centre as it is)
     assert!(matches!(merge_streak(&a, &[(&a, 1.0), (&b, 0.5)], &mut Default::default()), Some(Cmd::Sprite { cx: 10.0, .. })));
-    // moved 2 px: 5 texels wide, centred between them, the opaque middle at full strength in both places
+    // moved 2 px: 5 texels wide, centred between them, the gap between the copies filled in: opaque all along the middle
     let c = at(12.0, 1.0);
     let Some(Cmd::Sprite { img: m, cx, w, .. }) = merge_streak(&a, &[(&a, 1.0), (&c, 1.0)], &mut Default::default()) else { panic!() };
-    assert_eq!((m.w, m.rgba.chunks(4).map(|p| p[3]).collect::<Vec<_>>(), cx, w), (5, vec![50, 255, 50, 255, 50], 11.0, 5.0));
+    assert_eq!((m.w, m.rgba.chunks(4).map(|p| p[3]).collect::<Vec<_>>(), cx, w), (5, vec![50, 255, 255, 255, 50], 11.0, 5.0));
+    // a far jump leaves no gaps: every texel between the copies' cores is covered
+    let d = at(40.0, 1.0);
+    let Some(Cmd::Sprite { img: m, .. }) = merge_streak(&a, &[(&a, 1.0), (&d, 1.0)], &mut Default::default()) else { panic!() };
+    assert!(m.rgba.chunks(4).skip(1).take(31).all(|p| p[3] == 255));
+    // colours average over the samples there: a white and a black copy cross into grey, not the colour of whichever came last
+    let wb = Arc::new(osm_assets::Image { w: 2, h: 1, rgba: vec![255, 255, 255, 255, 0, 0, 0, 255] });
+    let px = |x: f32| Cmd::Sprite { img: wb.clone(), cx: x, cy: 0.0, w: 2.0, h: 1.0, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false };
+    let Some(Cmd::Sprite { img: m, .. }) = merge_streak(&px(10.0), &[(&px(10.0), 1.0), (&px(11.0), 1.0)], &mut Default::default()) else { panic!() };
+    assert_eq!(m.rgba.chunks(4).map(|p| p[0]).collect::<Vec<_>>(), [255, 188, 0]);
 }
 
 /// osmium's address, shown on the intro card
@@ -1008,18 +1050,11 @@ fn compress_fills_the_size_and_refuses_too_little() {
 
 /// sRGB frames (RGBA bytes) summed with their weights (summing to 1) in linear light, as the GPU's accumulator does (`Gpu::blend_yuv420`).
 fn blend_weighted(mut group: Vec<(Vec<u8>, f32)>) -> Vec<u8> {
-    use std::sync::OnceLock;
     if group.len() == 1 { return group.pop().unwrap().0 }
-    static LUTS: OnceLock<([f32; 256], Vec<u8>)> = OnceLock::new();
-    const STEPS: usize = 1 << 16;
-    let (decode, encode) = LUTS.get_or_init(|| {
-        let decode = std::array::from_fn(|v| { let c = v as f32 / 255.0; if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } });
-        let encode = (0..=STEPS).map(|i| { let l = i as f32 / STEPS as f32; let c = if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 }; (c * 255.0).round() as u8 }).collect();
-        (decode, encode)
-    });
+    let (decode, encode) = srgb_tables();
     let mut sum = vec![0f32; group[0].0.len()];
     for (f, wt) in &group { for (s, &v) in sum.iter_mut().zip(f) { *s += decode[v as usize] * wt } }
-    sum.into_iter().map(|s| encode[(s.clamp(0.0, 1.0) * STEPS as f32).round() as usize]).collect()
+    sum.into_iter().map(|s| encode[(s.clamp(0.0, 1.0) * SRGB_STEPS as f32).round() as usize]).collect()
 }
 
 /// danser's motion blur weights (its default "GaussSymmetric" blend function, multiplier 1.5: 1 + 100 · e^−(1.5 (2t − 1))², t across the
