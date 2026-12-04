@@ -9,16 +9,16 @@ use std::sync::Arc;
 pub struct IntroCard { menu: Menu, track: Track, above: Option<Arc<Image>>, below: Option<Arc<Image>>, logo_h: f32 }
 
 impl IntroCard {
-    /// `track`: the map's music (its beat, levels and spectrum drive the cookie); the texts `above` / `below` the cookie rendered for a `h`
-    /// px tall frame (Aller, a 32 pt stable text's size there, with its shadow). None: the title screen's sprites aren't there.
+    /// `track`: the map's music (its beat, levels and spectrum drive the cookie); the texts `above` (Aller Bold, a 44 pt stable text's size)
+    /// and `below` (Aller, 32 pt) the cookie, rendered for a `h` px tall frame with their shadows. None: the title screen's sprites aren't
+    /// there.
     #[allow(clippy::too_many_arguments)]
     pub fn new(skin: &SkinLookup, res: &[&Resources], track: Track, above: &str, below: &str, h: usize, now: f64) -> Option<Self> {
         let sprites = MenuSprites::load(skin, res, 4)?;
         let logo_h = skin.find_in("menu-osu", osm_assets::Source::Builtin).map_or(0.0, |f| f.img.h as f32 / f.scale as f32 * 0.625 * 1.05);
-        let font = res.iter().find_map(|r| r.bytes("Aller")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
-        let px = 32.0 * h as f32 / 768.0 * 4.0 / 3.0;
-        let text = |s: &str| font.as_ref().and_then(|f| crate::select::gdi_text(f, s, px, true)).map(Arc::new);
-        Some(Self { menu: Menu::new(sprites, now), track, above: text(above), below: text(below), logo_h })
+        let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
+        let text = |face: &str, s: &str, pt: f32| font(face).and_then(|f| crate::select::gdi_text(&f, s, pt * h as f32 / 768.0 * 4.0 / 3.0, true)).map(Arc::new);
+        Some(Self { menu: Menu::new(sprites, now), track, above: text("Aller_Bd", above, 44.0), below: text("Aller", below, 32.0), logo_h })
     }
 
     /// One step of the title screen's logo at `now` (ms, the card's clock) with the music at `song_ms`.

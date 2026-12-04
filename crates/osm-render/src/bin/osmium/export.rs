@@ -668,8 +668,12 @@ pub fn run(a: &[String], inst: &Path) {
                     sparkles.draw(&mut cv, &sprites, now, 1.0);
                     if let Some(e) = &epilepsy { e.draw(&mut cv, now, true) }
                     if mode == 0 { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(cursor) }
-                    // the intro card over the cursor
-                    if let Some((_, card)) = intro_card.as_ref().filter(|_| card_a > 0.0) { card.draw(&mut cv, now, card_a, &sprites) }
+                    // the intro card over the cursor, everything under it blurred; the fade sharpens it (the blur's radius shrinks with
+                    // the card, nothing crossfades): σ up to 1.2 % of the frame's height
+                    if let Some((_, card)) = intro_card.as_ref().filter(|_| card_a > 0.0) {
+                        cv.cmds.push(Cmd::Blur(0.012 * h as f32 * card_a));
+                        card.draw(&mut cv, now, card_a, &sprites)
+                    }
                     cv.cmds.extend(bloom_pass);
                     cv
                 }

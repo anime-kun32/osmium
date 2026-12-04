@@ -887,7 +887,7 @@ fn darken(c: &mut Cmd, k: f32) {
     match c {
         Cmd::Sprite { tint, .. } | Cmd::Video { tint, .. } | Cmd::Body { tint, .. } => for v in tint { *v *= k },
         Cmd::Tris { rgb, .. } => for v in rgb { *v *= k },
-        Cmd::Bloom { .. } | Cmd::Clip(_) | Cmd::Boost(_) => {}
+        Cmd::Bloom { .. } | Cmd::Clip(_) | Cmd::Boost(_) | Cmd::Blur(_) => {}
     }
 }
 
@@ -896,7 +896,7 @@ fn shift(c: &mut Cmd, dy: f32) {
         Cmd::Sprite { cy, .. } | Cmd::Video { cy, .. } => *cy += dy,
         Cmd::Tris { pts, .. } => for p in pts { p.1 += dy },
         Cmd::Body { path, .. } => for p in path { p.1 += dy },
-        Cmd::Bloom { .. } | Cmd::Clip(_) | Cmd::Boost(_) => {}
+        Cmd::Bloom { .. } | Cmd::Clip(_) | Cmd::Boost(_) | Cmd::Blur(_) => {}
     }
 }
 

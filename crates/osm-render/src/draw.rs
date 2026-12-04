@@ -21,6 +21,8 @@ pub enum Cmd {
     Bloom { mag: f32, alpha: f32, redtint: f32, additive: bool },
     /// Scissor the commands that follow to [x0, y0, x1, y1] screen px (`None`: no clip), like stable's 4:3 storyboard managers.
     Clip(Option<[f32; 4]>),
+    /// Everything drawn so far blurred in place: a Gaussian of standard deviation σ px (osmium's video export intro card; 0: none).
+    Blur(f32),
     /// osmium's hit object brightness past 100 %: sprites from here on give out `k` times their light (`gpu`'s boost shader, into its
     /// half-float target); `Boost(1.0)` ends it. The CPU raster ignores it.
     Boost(f32),
@@ -38,7 +40,7 @@ pub fn shift_from(cv: &mut Canvas, from: usize, (dx, dy): (f32, f32)) {
             Cmd::Sprite { cx, cy, .. } | Cmd::Video { cx, cy, .. } => { *cx += dx; *cy += dy }
             Cmd::Tris { pts, .. } | Cmd::Body { path: pts, .. } => for p in pts { p.0 += dx; p.1 += dy },
             Cmd::Clip(Some(r)) => { r[0] += dx; r[2] += dx; r[1] += dy; r[3] += dy }
-            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) => {}
+            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) => {}
         }
     }
 }
@@ -52,7 +54,7 @@ pub fn zoom_shift_to(cv: &mut Canvas, to: usize, k: f32, centre: (f32, f32), (dx
             Cmd::Tris { pts, .. } => for q in pts { p(&mut q.0, &mut q.1) },
             Cmd::Body { path, radius, .. } => { for q in path.iter_mut() { p(&mut q.0, &mut q.1) } *radius *= k }
             Cmd::Clip(Some(r)) => { let [x0, y0, x1, y1] = r; p(x0, y0); p(x1, y1) }
-            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) => {}
+            Cmd::Clip(None) | Cmd::Bloom { .. } | Cmd::Boost(_) | Cmd::Blur(_) => {}
         }
     }
 }
@@ -142,6 +144,7 @@ impl Canvas {
             match c {
                 Cmd::Clip(r) => clip = r.unwrap_or([0.0, 0.0, w as f32, h as f32]),
                 Cmd::Boost(_) => {}
+                Cmd::Blur(s) => blur(&mut buf, (w, h), *s),
                 Cmd::Sprite { img, cx, cy, w: qw, h: qh, ang, uv, tint, alpha, additive } => sprite(&mut buf, (w, h), clip, img, (*cx, *cy, *qw, *qh, *ang), *uv, *tint, *alpha, *additive),
                 Cmd::Video { frame, cx, cy, w: qw, h: qh, tint, alpha } => sprite(&mut buf, (w, h), clip, &frame.to_rgba(), (*cx, *cy, *qw, *qh, 0.0), [0.0, 0.0, 1.0, 1.0], *tint, *alpha, false),
                 Cmd::Tris { pts, rgb, alpha, additive } => {
@@ -204,6 +207,32 @@ impl Canvas {
     }
 }
 
+/// `buf` blurred in place: a separable Gaussian, standard deviation `sigma` px (taps to 3σ, clamped at the edges).
+fn blur(buf: &mut [u32], (w, h): (usize, usize), sigma: f32) {
+    if sigma < 0.3 { return }
+    let r = (3.0 * sigma).ceil() as i64;
+    let k: Vec<f32> = (-r..=r).map(|i| (-0.5 * (i as f32 / sigma).powi(2)).exp()).collect();
+    let sum: f32 = k.iter().sum();
+    let pass = |src: &[u32], dst: &mut [u32], horizontal: bool| {
+        for y in 0..h {
+            for x in 0..w {
+                let mut c = [0f32; 3];
+                for (j, kv) in k.iter().enumerate() {
+                    let d = j as i64 - r;
+                    let (sx, sy) = if horizontal { ((x as i64 + d).clamp(0, w as i64 - 1) as usize, y) } else { (x, (y as i64 + d).clamp(0, h as i64 - 1) as usize) };
+                    let p = src[sy * w + sx];
+                    for (ch, sh) in c.iter_mut().zip([16, 8, 0]) { *ch += ((p >> sh) & 255) as f32 * kv }
+                }
+                let v = c.map(|v| (v / sum).round().clamp(0.0, 255.0) as u32);
+                dst[y * w + x] = v[0] << 16 | v[1] << 8 | v[2];
+            }
+        }
+    };
+    let mut tmp = vec![0u32; buf.len()];
+    pass(buf, &mut tmp, true);
+    pass(&tmp, buf, false);
+}
+
 /// A textured quad (`q` = centre x, y, size, angle) onto `buf`.
 #[allow(clippy::too_many_arguments)]
 fn sprite(buf: &mut [u32], (w, h): (usize, usize), clip: [f32; 4], img: &Image, (cx, cy, qw, qh, ang): (f32, f32, f32, f32, f32), uv: [f32; 4], tint: [f32; 3], alpha: f32, additive: bool) {
@@ -247,6 +276,23 @@ mod tests {
         assert_eq!(b[10], 0xFF0000);
         assert_eq!(b[0], 0x000080);
         assert_eq!(b[15], 0);
+    }
+
+    #[test]
+    fn blur_spreads_and_keeps_the_light() {
+        let mut c = Canvas::new(21, 21, 0);
+        c.rect(10.0, 10.0, 11.0, 11.0, [255.0; 3], 1.0, false);
+        let sharp = c.raster();
+        c.cmds.push(Cmd::Blur(2.0));
+        let b = c.raster();
+        let total = |v: &[u32]| v.iter().map(|p| p & 255).sum::<u32>();
+        assert!(b[10 * 21 + 10] & 255 < 255 && b[10 * 21 + 12] & 255 > 0);
+        // (rounding: within a few levels of the one bright pixel's light)
+        assert!((total(&b) as i32 - total(&sharp) as i32).abs() < 40);
+        // σ 0: nothing
+        c.cmds.pop();
+        c.cmds.push(Cmd::Blur(0.0));
+        assert_eq!(c.raster(), sharp);
     }
 
     #[test]
