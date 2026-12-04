@@ -317,6 +317,8 @@ pub fn run(a: &[String], inst: &Path) {
         let track = osm_render::menu::Track { path: map_path.clone(), bm: bm.clone(), music: music.clone(), preview_ms: 0.0, offset: clock_offset };
         Some((at, osm_render::intro_card::IntroCard::new(&skin, builtin, track, "rendered with osmium!", PROJECT_URL, h, 0.0)?))
     });
+    // the scrolling song title comes in with the HUD, when the map starts
+    if intro_card.is_some() { bg.title_from = session.t_start.max(0) }
     // the sound effect stream (plays on while the music is held)
     let mut sfx = osm_audio::Mixer::new(None, 0.0);
     let music_hz = music.native_hz() as f32;

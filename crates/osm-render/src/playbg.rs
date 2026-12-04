@@ -38,6 +38,8 @@ pub struct PlayBg {
     pub loaded: bool, armed: bool, last_on: Option<bool>,
     /// the start-of-play song title (`crate::title`), drawn in a layer sharing this darkness
     pub title: Option<crate::title::SongTitle>,
+    /// song ms the title's timeline starts at (0: the song's start, as in the game; the video export's intro card delays it to the map's)
+    pub title_from: i32,
     /// combo-burst kick factor (0.8 with the ComboBurst option, else 0.4)
     pub burst_k: f32,
     pub sb: Option<crate::storyboard::Board>,
@@ -57,7 +59,7 @@ impl PlayBg {
         let has_objs = !scene.objs.is_empty();
         let mut bg = Self { img, level: 0.0, break_level: 0.0,
             intro: if has_objs { scene.span.0 - scene.preempt } else { i32::MAX }, outro: if has_objs { scene.span.1 + scene.windows.2 } else { i32::MAX },
-            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None, tick: f64::NAN, bg_alpha: 1.0, loaded: true, armed: false, last_on: None, title: None, burst_k: 0.4, sb: None, scale_mode: 1, offset: (0.0, 0.0), tint: 1.0, cinema: scene.mods & crate::modselect::CINEMA != 0, shared: false };
+            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None, tick: f64::NAN, bg_alpha: 1.0, loaded: true, armed: false, last_on: None, title: None, title_from: 0, burst_k: 0.4, sb: None, scale_mode: 1, offset: (0.0, 0.0), tint: 1.0, cinema: scene.mods & crate::modselect::CINEMA != 0, shared: false };
         bg.set_level(dim_level, i_hate_fun);
         bg
     }
@@ -157,7 +159,7 @@ impl PlayBg {
         if let Some(b) = self.sb.as_mut().filter(|_| !front) { under.extend(b.layer(1, t, w, h, sb_dark)) }
         if covered { under.clear() }
         // stable draws this layer at any darkness (black at 100 % dim, still covering what is under it)
-        if let Some(title) = self.title.as_ref() { under.extend(title.cmds(t, w, h, title_dark)) }
+        if let Some(title) = self.title.as_ref() { under.extend(title.cmds(t - self.title_from, w, h, title_dark)) }
         cv.metadata_dark = title_dark;
         for c in [cv.cursor.as_mut(), cv.hud.as_mut()].into_iter().flatten() { *c += under.len() }
         cv.under = under.len();
