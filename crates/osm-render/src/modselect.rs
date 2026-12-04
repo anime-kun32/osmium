@@ -712,3 +712,38 @@ mod tests {
         assert!((s.slots[k].shown().scale.get(1000.0) - 1.2).abs() < 1e-3);
     }
 }
+
+/// The mods of a replay osmium can't play as recorded, by name: Target Practice (osu!), and from an osu!(lazer) replay's mod list
+/// (`lazer_info`, the score info JSON its .osr carries) every mod stable doesn't have and any mod setting but a rate's speed (lazer
+/// stores only settings changed from their defaults). Empty: it plays as recorded.
+pub fn unsupported_mods(mode: u8, mods: i32, lazer_info: Option<&str>) -> Vec<String> {
+    use crate::account::Json;
+    let mut out = vec![];
+    if mode == 0 && mods & TARGET != 0 { out.push("Target Practice".to_string()) }
+    let Some(Json::Obj(info)) = lazer_info.and_then(Json::parse) else { return out };
+    let Some(Json::Arr(list)) = info.iter().find(|e| e.0 == "mods").map(|e| &e.1) else { return out };
+    const STABLE: [&str; 29] = ["CL", "NF", "EZ", "TD", "HD", "HR", "SD", "DT", "RX", "HT", "NC", "FL", "AT", "SO", "AP", "PF", "FI", "RD", "CN", "1K", "2K", "3K",
+        "4K", "5K", "6K", "7K", "8K", "9K", "DS"];
+    for m in list {
+        let Json::Obj(m) = m else { continue };
+        let Some(Json::Str(acronym)) = m.iter().find(|e| e.0 == "acronym").map(|e| &e.1) else { continue };
+        // (TP already counted from the legacy bits; ScoreV2 and Mirror play)
+        if acronym == "TP" || matches!(acronym.as_str(), "SV2" | "MR") { continue }
+        let settings: Vec<&str> = match m.iter().find(|e| e.0 == "settings").map(|e| &e.1) { Some(Json::Obj(s)) => s.iter().map(|e| e.0.as_str()).collect(), _ => vec![] };
+        let rate = matches!(acronym.as_str(), "DT" | "NC" | "HT");
+        if !STABLE.contains(&acronym.as_str()) { out.push(acronym.clone()) }
+        else if settings.iter().any(|s| !(rate && *s == "speed_change")) { out.push(format!("{acronym} ({})", settings.join(", "))) }
+    }
+    out
+}
+
+#[test]
+fn unsupported_mods_from_legacy_bits_and_lazer_settings() {
+    assert_eq!(unsupported_mods(0, HD | DT, None), Vec::<String>::new());
+    assert_eq!(unsupported_mods(0, TARGET, None), ["Target Practice"]);
+    // (Target Practice is osu!'s only)
+    assert_eq!(unsupported_mods(3, TARGET, None), Vec::<String>::new());
+    let info = r#"{"mods":[{"acronym":"CL"},{"acronym":"DT","settings":{"speed_change":1.2}},{"acronym":"HD","settings":{"only_fade_approach_circles":true}},{"acronym":"WG"}]}"#;
+    assert_eq!(unsupported_mods(0, HD | DT, Some(info)), ["HD (only_fade_approach_circles)", "WG"]);
+    assert_eq!(unsupported_mods(0, DT, Some(r#"{"mods":[{"acronym":"DT","settings":{"speed_change":1.2,"adjust_pitch":true}}]}"#)), ["DT (speed_change, adjust_pitch)"]);
+}

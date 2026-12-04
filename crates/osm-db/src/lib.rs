@@ -377,12 +377,16 @@ fn lzma(text: &str) -> Vec<u8> {
     out
 }
 
-/// The rate mod's "speed_change" setting in the score info osu!(lazer) appends to an .osr (None: absent or unreadable).
-fn lazer_speed(r: &mut Reader) -> Option<f64> {
+/// The score info JSON osu!(lazer) appends to an .osr (None: absent or unreadable).
+fn lazer_info(r: &mut Reader) -> Option<String> {
     let n = usize::try_from(r.i32().ok()?).ok().filter(|&n| n > 0)?;
     let mut raw = vec![];
     lzma_rs::lzma_decompress(&mut io::Cursor::new(r.take(n).ok()?), &mut raw).ok()?;
-    let text = String::from_utf8_lossy(&raw);
+    Some(String::from_utf8_lossy(&raw).into_owned())
+}
+
+/// The rate mod's "speed_change" setting in lazer's score info.
+fn lazer_speed(text: &str) -> Option<f64> {
     let v = text[text.find("\"speed_change\"")? + 14..].trim_start().strip_prefix(':')?.trim_start();
     v[..v.find(|c: char| !(c.is_ascii_digit() || "+-.eE".contains(c))).unwrap_or(v.len())].parse().ok().filter(|x: &f64| x.is_finite() && *x > 0.0)
 }
@@ -559,6 +563,9 @@ pub struct Score {
     /// a rate mod's own speed (osmium's custom DT / NC / HT speed, lazer's "speed_change" mod setting): .osr files only, in the score
     /// info osu!(lazer) appends to them (`write_score`, `parse_osr`); None: stable's
     pub speed: Option<f64>,
+    /// the score info JSON osu!(lazer) appends to an .osr (its mods with their settings, statistics...), as read (`parse_osr`; never
+    /// written back: `write_score` makes its own from `speed`)
+    pub lazer_info: Option<String>,
 }
 
 fn read_score(r: &mut Reader) -> R<Score> {
@@ -639,7 +646,7 @@ pub fn parse_replay_data(compressed: &[u8]) -> io::Result<(Vec<Frame>, i32)> {
 pub fn parse_osr(b: &[u8]) -> io::Result<Replay> {
     let mut r = Reader::new(b);
     let mut score = read_score(&mut r)?;
-    if r.remaining() >= 4 { score.speed = lazer_speed(&mut r) }
+    if r.remaining() >= 4 { score.lazer_info = lazer_info(&mut r); score.speed = score.lazer_info.as_deref().and_then(lazer_speed) }
     let (frames, seed) = parse_replay_data(&score.replay_data)?;
     Ok(Replay { score, frames, seed })
 }

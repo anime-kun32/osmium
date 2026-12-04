@@ -81,6 +81,8 @@ pub fn run(a: &[String], inst: &Path) {
 
     let r = std::fs::read(osr).ok().and_then(|b| osm_db::parse_osr(&b).ok()).unwrap_or_else(|| fatal(&format!("can't read the replay {osr}")));
     if r.frames.is_empty() { fatal("the replay has no frames") }
+    let missing = osm_render::modselect::unsupported_mods(r.score.mode, r.score.mods, r.score.lazer_info.as_deref());
+    if !missing.is_empty() { eprintln!("osmium: warning: {}", unsupported_text(&missing)) }
     eprintln!("osmium: looking up the beatmap");
     let sets = osm_render::select::scan(inst, "Title");
     let diff = match &map {

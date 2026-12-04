@@ -6241,6 +6241,12 @@ fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, online: Option
     // an online score's replay: the downloaded frames with the score (stable's online scores carry the game's version)
     let r = match fetched { Some((frames, seed)) => osm_db::Replay { score: osm_db::Score { version: osm_assets::game_build(), ..sc.clone() }, frames, seed }, None => osr? };
     if act != Action::Replay { return None }
+    // (osmium's own: the port lacks them, so it says so before the replay goes wrong)
+    let missing = osm_render::modselect::unsupported_mods(r.score.mode, r.score.mods, r.score.lazer_info.as_deref());
+    if !missing.is_empty() {
+        let (now, h) = (ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+        ctx.notes.borrow_mut().show(&unsupported_text(&missing), [255, 140, 0], 8000.0, None, now, h);
+    }
     // osmium's own: a replay made at a custom speed (its .osr says so) plays at it
     if let Some(x) = r.score.speed.filter(|_| osm_render::extras::enabled()) { let (dt, ht) = osm_beatmap::score::rates_with(r.score.mods, x); osm_beatmap::score::set_rates(dt, ht); ctx.keep_rates.set(true) }
     *ctx.watch_osr.borrow_mut() = Some(osm_db::write_score(&osm_db::Score { replay_data: osm_db::compress_replay(&r.frames, r.seed), ..r.score.clone() }));
@@ -6256,6 +6262,11 @@ fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, online: Option
         None => Input { t: f.time, x: f.x, y: f.y, keys: f.buttons },
     }).collect();
     Some((inputs, r.score.mods, r.seed, r.score.player.clone(), r.score.version, online.map_or((sc.online_id, false), |o| (o.0, true))))
+}
+
+/// The notice for a replay with mods osmium doesn't have (`modselect::unsupported_mods`).
+fn unsupported_text(missing: &[String]) -> String {
+    format!("This replay uses {} osmium doesn't have: {}. It may not play back as it was recorded.", if missing.len() == 1 { "a mod" } else { "mods" }, missing.join(", "))
 }
 
 /// The ranking screen's loop for `rk` until it is left: the applause (or the animations skipped for a watched replay), the music's
