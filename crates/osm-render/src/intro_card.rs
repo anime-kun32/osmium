@@ -20,19 +20,21 @@ struct UserCard { avatar: Option<Arc<Image>>, name: Option<Arc<Image>>, rank: Op
     bar: Option<(Sp, Sp, f32)> }
 
 /// The player's card: comes in at `USER_AT` ms; the cookie group moves to `COOKIE_X` of the width and shrinks to `COOKIE_K` over
-/// `MOVE_MS` (OutCubic), the card is centred at `CARD_X`. Once the cookie is there the avatar pops in, `AVATAR_BIG` units at the frame's
+/// `MOVE_MS` (OutCubic), the card is centred at `CARD_X`. As the cookie is nearly there (`POP_AT`) the avatar pops in, `AVATAR_BIG` units at the frame's
 /// middle, like osu!direct's beatmap thumbnail (fade to 1 over 400 ms, ×0.7 → ×1.2 over 600 ms elastic: here to its full size); `SETTLE`
 /// later it shrinks to `AVATAR` and moves up to its place over `SETTLE_MS` while the lines under it all fade in, sliding down `DROP` units
 /// into place (OutCubic).
 const USER_AT: f64 = 2000.0;
 const MOVE_MS: f64 = 700.0;
+/// when the avatar pops in, after the cookie starts moving (as it's nearly there)
+const POP_AT: f64 = 450.0;
 const COOKIE_X: f32 = 0.32;
 const COOKIE_K: f32 = 0.8;
 const CARD_X: f32 = 0.72;
 const AVATAR_BIG: f32 = 220.0;
 const AVATAR: f32 = 150.0;
-const SETTLE: f64 = 800.0;
-const SETTLE_MS: f64 = 600.0;
+const SETTLE: f64 = 500.0;
+const SETTLE_MS: f64 = 400.0;
 const DROP: f32 = 24.0;
 /// the level bar's width (units) and how long its fill grows (OutCubic) once it's in
 const BAR_W: f32 = 160.0;
@@ -102,7 +104,7 @@ impl IntroCard {
             let to = logo.cmds.len();
             crate::draw::zoom_shift_to(&mut logo, to, 1.0 + (COOKIE_K - 1.0) * m, (cx, cy), ((COOKIE_X - 0.5) * cv.w as f32 * m, 0.0));
             let at = cv.cmds.len();
-            u.draw(cv, t - MOVE_MS, CARD_X * cv.w as f32);
+            u.draw(cv, t - POP_AT, CARD_X * cv.w as f32);
             crate::draw::fade_from(cv, at, alpha);
         }
         crate::draw::fade_from(&mut logo, 0, alpha);
