@@ -435,6 +435,24 @@ pub struct Me {
 #[derive(Clone, Debug)]
 pub struct StatChange { pub at: std::time::Instant, pub rank: Option<String>, pub score: Option<String>, pub acc: Option<(String, bool)>, pub info_before: String }
 
+impl StatChange {
+    /// What `new` changed from `old` (the same play mode; `rank`: the last rank shown), placed by `info_before`; None: nothing.
+    pub fn between(old: &Stats, new: &Stats, rank: i32, info_before: String) -> Option<Self> {
+        let acc = |a: f32| ((a * 100.0) as f64 * 100.0).round_ties_even() / 100.0;
+        let (a0, a1) = (acc(old.accuracy), acc(new.accuracy));
+        let d = new.ranked_score - old.ranked_score;
+        let c = StatChange { at: std::time::Instant::now(),
+            rank: (new.rank != rank).then(|| format!("{}{}", if rank > new.rank { "+" } else { "" }, rank - new.rank)),
+            score: (d != 0).then(|| format!("{}{}", if d > 0 { "+" } else { "" }, if d.abs() < 10 { format!("{}0{}", if d < 0 { "-" } else { "" }, d.abs()) } else { grouped(d) })),
+            acc: (a1 != a0).then(|| { let r = ((a1 - a0) * 100.0).round_ties_even() / 100.0; (format!("{}{}{:.2}", if a1 > a0 { "+" } else { "" }, if r < 0.0 { "-" } else { "" }, r.abs()), a1 > a0) }),
+            info_before };
+        (c.rank.is_some() || c.score.is_some() || c.acc.is_some()).then_some(c)
+    }
+
+    /// Still showing (the longest, the score and accuracy texts, fade over 6 s).
+    pub fn live(&self) -> bool { self.at.elapsed().as_secs_f64() < 6.0 }
+}
+
 impl Me {
     /// The user's own presence: its rank replaces the shown one (no change popup).
     pub fn receive_presence(&mut self, rank: i32) { self.rank = rank }
@@ -442,17 +460,10 @@ impl Me {
     /// New stats from the server. Changes show only after the first stats and while the play mode stays the same; the rank's
     /// against the last rank from either source.
     pub fn receive_stats(&mut self, s: Stats) {
-        self.changes.retain(|c| c.at.elapsed().as_secs_f64() < 6.0);
+        self.changes.retain(StatChange::live);
         if let Some(old) = self.stats.as_ref().filter(|o| o.status.mode == s.status.mode) {
-            let acc = |a: f32| ((a * 100.0) as f64 * 100.0).round_ties_even() / 100.0;
-            let (a0, a1) = (acc(old.accuracy), acc(s.accuracy));
-            let d = s.ranked_score - old.ranked_score;
-            let c = StatChange { at: std::time::Instant::now(),
-                rank: (s.rank != self.rank).then(|| format!("{}{}", if self.rank > s.rank { "+" } else { "" }, self.rank - s.rank)),
-                score: (d != 0).then(|| format!("{}{}", if d > 0 { "+" } else { "" }, if d.abs() < 10 { format!("{}0{}", if d < 0 { "-" } else { "" }, d.abs()) } else { grouped(d) })),
-                acc: (a1 != a0).then(|| { let r = ((a1 - a0) * 100.0).round_ties_even() / 100.0; (format!("{}{}{:.2}", if a1 > a0 { "+" } else { "" }, if r < 0.0 { "-" } else { "" }, r.abs()), a1 > a0) }),
-                info_before: self.info.clone().unwrap_or_else(|| info_text(old, "Never played")) };
-            if c.rank.is_some() || c.score.is_some() || c.acc.is_some() { self.changes.push(c) }
+            let info = self.info.clone().unwrap_or_else(|| info_text(old, "Never played"));
+            self.changes.extend(StatChange::between(old, &s, self.rank, info));
         }
         self.rank = s.rank;
         (self.stats, self.info) = (Some(s), None);

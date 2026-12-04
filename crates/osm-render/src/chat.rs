@@ -130,6 +130,8 @@ pub struct OnlineUser {
     pub id: i32, pub name: String, pub pres: Option<Presence>, pub stats: Option<Stats>, pub is_osu: bool, pub friend: bool, pub connected: bool,
     /// stable's `User.Rank`: from the presence or the stats, whichever came last
     rank: i32,
+    /// what new stats changed, popping up on the panel (`bancho::StatChange`)
+    changes: Vec<bancho::StatChange>,
     /// the first presence arrived; the status line ("HH:mm @ place\nAction map") and when it last changed (shown for 4 s, faded over 1)
     loaded: bool, status: String, status_at: f64,
     /// panel place in the users area (content units), hover (on, since), background colour, avatar
@@ -138,7 +140,7 @@ pub struct OnlineUser {
 
 impl OnlineUser {
     fn new(id: i32) -> Self {
-        Self { id, name: String::new(), pres: None, stats: None, rank: 0, is_osu: false, friend: false, connected: true, loaded: false, status: String::new(), status_at: f64::MIN,
+        Self { id, name: String::new(), pres: None, stats: None, rank: 0, changes: vec![], is_osu: false, friend: false, connected: true, loaded: false, status: String::new(), status_at: f64::MIN,
             pos: Mover::new((0.0, 0.0)), placed: false, hov: (false, f64::MIN), bg: Fader::new([10, 29, 75]), border: Fader::new(darken([10, 29, 75], 0.2)), avatar: None, avatar_asked: false }
     }
     fn rank(&self) -> i32 { self.rank }
@@ -290,6 +292,8 @@ pub struct Chat {
     l: HashMap<String, String>, inst: std::path::PathBuf,
     /// window height (text sizes), the built-in resources, requests made outside `update`, a channel to remember as the last one
     h: f32, res: &'static [&'static Resources], pending: Vec<Out>, last_channel: Option<String>, me_id: i32,
+    /// users whose panel background showed in the users area last frame (stable's `IsVisible`), and this frame's so far
+    seen: HashSet<i32>, seen_next: HashSet<i32>,
     /// the users button's own fade, the buttons shown, the chat hidden by AutoChatHide, a link's hover start, the send line's text
     online_fade: Fade, btn_vis: bool, force_hide: bool, link_hov: (bool, f64), send_shown: String,
     /// cfg HighlightWords / IgnoreList as last loaded (stable reloads them when they change)
@@ -336,7 +340,7 @@ impl Chat {
             lock, filtered: vec![], resort_at: 0.0, resort_every: 5000.0, update_mode: None, full_update: 0.0, near: 0.01, total: 0,
             users_scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, users_drag: None, users_scrolled: -1.0, sort_hov: [(false, f64::MIN); 5], sort_colour: std::array::from_fn(|t| if SORT_TABS[t] == sort { (Fader::new(WHITE), Fader::new([0; 3])) } else { (Fader::new(CRIMSON), Fader::new(WHITE)) }), list: None,
             mark: None, marked: None, press: None, prev_buttons: 0, last: f64::NAN, me: String::new(), hov_line: None, l, inst: inst.to_path_buf(),
-            h: 480.0, res, pending: vec![], last_channel: None, me_id: 0, online_fade: Fade::new(false), btn_vis: false, force_hide: false, link_hov: (false, f64::MIN), send_shown: String::new(), lists_seen: Default::default(),
+            h: 480.0, res, pending: vec![], last_channel: None, me_id: 0, seen: HashSet::new(), seen_next: HashSet::new(), online_fade: Fade::new(false), btn_vis: false, force_hide: false, link_hov: (false, f64::MIN), send_shown: String::new(), lists_seen: Default::default(),
         };
         c.load_settings(cfg);
         let osu = c.add_channel("#osu", true, false, cfg, 0.0);
@@ -579,7 +583,16 @@ impl Chat {
 
     pub fn stats(&mut self, s: Stats, now: f64) {
         let id = s.user_id;
-        if let Some(u) = self.users.get_mut(&id) { u.rank = s.rank; u.stats = Some(s); self.status_line(id, now) }
+        let never = self.l("User_Neverplayed");
+        let seen = self.seen.contains(&id);
+        if let Some(u) = self.users.get_mut(&id) {
+            // stable's change popups: not for the first stats, a play mode change, or a panel not on screen last frame
+            u.changes.retain(bancho::StatChange::live);
+            if let Some(old) = u.stats.as_ref().filter(|o| seen && o.status.mode == s.status.mode) { u.changes.extend(bancho::StatChange::between(old, &s, u.rank, info_ext(old, &never))) }
+            u.rank = s.rank;
+            u.stats = Some(s);
+            self.status_line(id, now)
+        }
         if id == self.me_id { self.modes = [false; 4]; let m = self.users.get(&id).map_or(0, |u| u.mode()) as usize; self.modes[m.min(3)] = true }
     }
 
@@ -1215,6 +1228,8 @@ impl Chat {
         let mut f = Frame::default();
         let dt = if self.last.is_nan() { 0.0 } else { (now - self.last).clamp(0.0, 1000.0) as f32 };
         self.last = now;
+        // (a frame without the users area drawn leaves nobody seen)
+        self.seen = std::mem::take(&mut self.seen_next);
         (self.me, self.me_id) = (i.me.to_string(), i.me_id);
         // stable's `UpdateButtonStates` (the Ticker / AutoChatHide settings changed): both buttons' effects and colours follow them
         let states = (cfg.bool("Ticker", false), cfg.bool("AutoChatHide", true));
@@ -2231,6 +2246,28 @@ impl Chat {
         self.text(cv, &name, 14.0 * k, 0, true, (px + 48.0 * k, py - 2.0 * k), (0.0, 0.0), WHITE, a, None);
         self.text(cv, &info, 10.0 * k, 0, true, (px + 48.0 * k, py + 12.0 * k), (0.0, 0.0), WHITE, a * (1.0 - st_a), Some(150.0 * k));
         self.text(cv, &status, 10.0 * k, 0, true, (px + 48.0 * k, py + 12.0 * k), (0.0, 0.0), WHITE, a * st_a, Some(150.0 * k));
+        // stat change popups (the dialog's copy has none): ranked score (YellowGreen) and accuracy (YellowGreen up, OrangeRed down, a line
+        // lower) from the middle of the info text then to 2 past its end over 1000 ms (Out), fading out over 6000 ms; the rank change,
+        // 30 pt white, rising 19 off the rank over 1000 ms (Out), fading out over 4000 ms
+        // shortcut: every popup follows the panel (stable moves only the newest along when the list re-places the panel)
+        if dialog { return }
+        let changes = self.users.get(&id).map_or(vec![], |u| u.changes.clone());
+        let h = cv.h as f32;
+        for c in changes {
+            let ms = c.at.elapsed().as_secs_f64() * 1000.0;
+            let p = (ms / 1000.0).min(1.0) as f32;
+            let out = p * (2.0 - p);
+            if ms < 6000.0 {
+                let w = self.texts.img_wrapped(&c.info_before, 10.0 * k, 0, true, h, Some(150.0 * k)).map_or(0.0, |i| i.w as f32 * 480.0 / h);
+                let x = px + 48.0 * k + w / 2.0 + (w / 2.0 + 2.0 * k) * out;
+                let fa = a * (1.0 - ms as f32 / 6000.0);
+                if let Some(t) = &c.score { self.text(cv, t, 10.0 * k, 0, true, (x, py + 12.0 * k), (0.0, 0.0), [154, 205, 50], fa, None) }
+                if let Some((t, up)) = &c.acc { self.text(cv, &format!("\n{t}%"), 10.0 * k, 0, true, (x, py + 12.0 * k), (0.0, 0.0), if *up { [154, 205, 50] } else { [255, 69, 0] }, fa, None) }
+            }
+            if let Some(t) = c.rank.as_ref().filter(|_| ms < 4000.0) {
+                self.text(cv, t, 30.0 * k, 0, false, (px + 204.0 * k, py + (14.0 - 19.0 * out) * k), (1.0, 0.0), WHITE, a * (1.0 - ms as f32 / 4000.0), None);
+            }
+        }
     }
 
     fn draw_panels(&mut self, cv: &mut Canvas, now: f64, vw: f32, a: f32) {
@@ -2244,7 +2281,11 @@ impl Chat {
         #[allow(clippy::unnecessary_to_owned)] // `draw_user` borrows `self` mutably
         for id in self.filtered[first.min(last)..last].to_vec() {
             let Some(p) = self.users.get(&id).map(|u| u.pos.get(now)) else { continue };
-            self.draw_user(cv, id, (ax + p.0 * k, ay + (p.1 - self.users_scroll.pos) * k), k, now, a, false);
+            let (x, y) = (ax + p.0 * k, ay + (p.1 - self.users_scroll.pos) * k);
+            self.draw_user(cv, id, (x, y), k, now, a, false);
+            // the background inside the area's view, the area not faded out: seen
+            let bh = self.tex.user_bg.as_ref().map_or(0.0, |b| b.img.h as f32 / b.scale as f32 * 0.625 * k);
+            if a >= 0.01 && y - 4.0 * k < ay + ah && y - 4.0 * k + bh > ay { self.seen_next.insert(id); }
         }
         crate::keybinds::clip_y(&mut cv.cmds[from..], ay * r, (ay + ah) * r);
         let disp = ah / k;
@@ -2300,6 +2341,33 @@ impl Chat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stat_popups_only_for_panels_seen_last_frame() {
+        let (mut c, mut cfg) = chat();
+        let cfgp = Cfg::default();
+        c.presence(Presence { user_id: 5, name: "a".into(), is_osu: true, rank: 9, ..Default::default() }, &cfgp, 0.0);
+        let st = |rank: i32, score: i64, mode: u8| Stats { user_id: 5, rank, ranked_score: score, status: bancho::Status { mode, ..Default::default() }, ..Default::default() };
+        let seen = |c: &mut Chat, cfg: &mut Cfg| { c.seen_next.insert(5); c.update(0.0, &input(Keys::default()), cfg); };
+        // the first stats: none, even on screen
+        seen(&mut c, &mut cfg);
+        c.stats(st(9, 100, 0), 0.0);
+        assert!(c.users[&5].changes.is_empty());
+        // not on screen last frame: none
+        c.update(0.0, &input(Keys::default()), &mut cfg);
+        c.stats(st(8, 200, 0), 0.0);
+        assert!(c.users[&5].changes.is_empty());
+        // on screen: rank counted from the last rank (stats 8 then presence 6), score diff
+        c.presence(Presence { user_id: 5, name: "a".into(), is_osu: true, rank: 6, ..Default::default() }, &cfgp, 0.0);
+        seen(&mut c, &mut cfg);
+        c.stats(st(7, 250, 0), 0.0);
+        let ch = &c.users[&5].changes[0];
+        assert_eq!((ch.rank.as_deref(), ch.score.as_deref()), (Some("-1"), Some("+50")));
+        // a play mode change: none
+        seen(&mut c, &mut cfg);
+        c.stats(st(3, 900, 1), 0.0);
+        assert_eq!(c.users[&5].changes.len(), 1);
+    }
 
     fn chat() -> (Chat, Cfg) {
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: false };
