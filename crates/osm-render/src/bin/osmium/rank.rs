@@ -34,7 +34,9 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
     let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
     // the play as a local score: a passed play that is not watched, not Relax / Autopilot (stable's `loadLocalUserScore`)
     // (a custom speed isn't kept: scores.db has no place for the rate, the score would read as stable's DT / HT)
-    let local = (!replaying && mods & (osm_render::modselect::RX | osm_render::modselect::AP) == 0 && !osm_beatmap::score::custom_rate(mods)).then(|| local_play(&s, &md5, j, false, rec, skip_boundary));
+    // (F2 still exports a Relax / Autopilot play: stable's ranking F2 takes the play's score whether or not it was kept)
+    let play = (!replaying).then(|| local_play(&s, &md5, j, false, rec, skip_boundary));
+    let local = play.clone().filter(|_| mods & (osm_render::modselect::RX | osm_render::modselect::AP) == 0 && !osm_beatmap::score::custom_rate(mods));
     // the map's local scores in this mode, before this play is added
     let mode = if mania { 3 } else if catch { 2 } else if taiko { 1 } else { 0 };
     let kept: Vec<osm_db::Score> = std::fs::read(ctx.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok())
@@ -75,7 +77,7 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
     });
     let mut rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, replaying, !j.inputs.is_empty(), bg, dark, ranking::DialogText { local_rank, name: &name, loc: &loc, online: setup });
     rk.shared_dark = true;
-    let export = |h: f32| match &local { Some(p) => ctx.export_replay(p, &s_title, h), None => ctx.not_implemented(h) };
+    let export = |h: f32| match &play { Some(p) => ctx.export_replay(p, &s_title, h), None => ctx.not_implemented(h) };
     let (act, rk, _) = ranking_screen(win, ctx, bm, rk, replaying, applause, local_online, Some(music), &export, false, None, net);
     // leaving closes the ranking dialog (stable's `RankingDialog.Close`, which does nothing while a medal is still to be shown): the
     // online favourite is added when ticked, and the score kept under the name in its box, exported too when "Save replay" is ticked
