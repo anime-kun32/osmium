@@ -24,6 +24,8 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
   --cpu                        draw the frames on the CPU (default: on the GPU when there is one, like the game)
   --parallax <0-500>           how far the background moves against the cursor, in % of the title screen's (0: off; default:
                                Options > Video export > Parallax sensitivity, 0)
+  --smooth-parallax on|off     the background eases after the cursor instead of following it exactly (default: Options > Video
+                               export > Smooth parallax, off)
   --cursor-trail on|off        the cursor's trail (default: Options > Video export > Cursor trail, else Options > Skin > Cursor trail)
   --smooth-cursor on|off       the cursor's path curves through the replay's frames instead of running straight between them (default:
                                Options > Video export > Smooth cursor path, off)
@@ -207,6 +209,7 @@ pub fn run(a: &[String], inst: &Path) {
     let mut hide_hud = cfg.bool("RenderHideHud", false);
     let mut parallax = cfg.num("RenderParallaxAmount", 0.0).clamp(0.0, 500.0) as f32 / 100.0;
     let mut smooth_cursor = cfg.bool("RenderSmoothCursor", false);
+    let mut smooth_parallax = cfg.bool("RenderSmoothParallax", false);
     if let Some(v) = cfg.str("RenderLazerLayout").filter(|v| !v.is_empty()).map(str::to_string) { cfg.set("LazerSkinLayout", v) }
     if let Some(v) = cfg.str("RenderCursorTrail").filter(|v| !v.is_empty()).map(str::to_string) { cfg.set("CursorTrail", v) }
     // the options panel's Video export settings, then the command line
@@ -255,6 +258,7 @@ pub fn run(a: &[String], inst: &Path) {
             "--parallax" => parallax = num(0.0, 500.0) as f32 / 100.0,
             "--cursor-trail" => cfg.set("CursorTrail", if on() { "1" } else { "0" }.into()),
             "--smooth-cursor" => smooth_cursor = on(),
+            "--smooth-parallax" => smooth_parallax = on(),
             "--lazer-layout" => cfg.set("LazerSkinLayout", if on() { "1" } else { "0" }.into()),
             "--volume" => master = num(0.0, 100.0) as i32,
             "--music-volume" => cfg.set("VolumeMusic", (num(0.0, 100.0) as i32).to_string()),
@@ -590,6 +594,8 @@ pub fn run(a: &[String], inst: &Path) {
     let mut shrunk = std::collections::HashMap::new();
     // the replay cursor at the last update (window px), for the background parallax
     let mut last_cursor = (w as f32 / 2.0, h as f32 / 2.0);
+    // smooth parallax: the eased position and when it was last stepped (real ms); it starts on the cursor
+    let mut eased: Option<((f32, f32), f64)> = None;
     // the replay's first frame with a real cursor position (stable starts replays with placeholder frames at (256, -500))
     // (when playback reaches it)
     let first_real = inputs.iter().position(|i| i.y > -500.0).map_or(i32::MIN, |k| reach[k]);
@@ -764,6 +770,13 @@ pub fn run(a: &[String], inst: &Path) {
             // replay's first real frame (stable's leading (256, -500) frames put the cursor far above the screen) it waits there
             let hold = card_gone.filter(|&end| t < end).unwrap_or(t).max(first_real);
             last_cursor = if mode == 0 { replay_cursor(hold).0 } else { cursor.0 };
+            // smooth parallax: eases toward it, closing 1 − e^(−dt / 150 ms) of the gap per step (frame-rate independent)
+            if smooth_parallax {
+                let (p, t0) = eased.unwrap_or((last_cursor, now));
+                let k = 1.0 - (-(now - t0) / 150.0).exp() as f32;
+                last_cursor = (p.0 + (last_cursor.0 - p.0) * k, p.1 + (last_cursor.1 - p.1) * k);
+                eased = Some((last_cursor, now));
+            }
             if let Some(fl) = flashlight.as_mut() {
                 let combo = session.events().last().map_or(0, |e| e.combo);
                 match session.catcher() {
