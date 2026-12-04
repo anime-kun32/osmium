@@ -12,7 +12,8 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
   --fps <n>                    output frame rate (default: Options > Video export, 60)
   --blend <n>                  motion blur: n frames drawn per video frame, each video frame a Gaussian-weighted blend of the 1.5 n
                                around its time (default: Options > Video export, 1: off)
-  --dim <0-100>                background dim (default: the map's / the game's setting)
+  --dim <0-100>                background dim, in play and on the results screen (default: Options > Video export > Background dim,
+                               else the map's / the game's setting)
   --storyboard on|off  --video on|off  --beatmap-skin on|off  --beatmap-hitsounds on|off   (default: the game's settings)
   --skin <name>                skin folder in Skins/ (default: Options > Video export, else the game's skin)
   --hud on|off                 the HUD: score, combo, health bar, key overlay, hit error meter... (default: off with Options > Video
@@ -57,7 +58,8 @@ pub fn run(a: &[String], inst: &Path) {
     let (mut map, mut size, mut fps, mut blend, mut skip_intro, mut results) = (None::<PathBuf>, parse_size(cfg.str("RenderResolution").unwrap_or("")),
         cfg.num("RenderFps", 60.0).clamp(1.0, 1000.0) as u32, cfg.num("RenderBlend", 1.0).clamp(1.0, 64.0) as u32, cfg.bool("RenderSkipIntro", false), cfg.num("RenderResults", 5.0).clamp(0.0, 3600.0));
     // storyboard, video, beatmap skin, beatmap hitsounds; dim
-    let (mut vis, mut dim): ([Option<bool>; 4], Option<f64>) = ([None; 4], None);
+    // (the options panel's render dim, "" = the game's)
+    let (mut vis, mut dim): ([Option<bool>; 4], Option<f64>) = ([None; 4], cfg.str("RenderDim").and_then(|v| v.trim().parse::<f64>().ok()).map(|v| v.clamp(0.0, 100.0)));
     // a file size to compress to (MB; 0: off)
     // the video's master volume (the game's own is the speakers' level: muted in the game must not mean a silent video)
     let mut master = 100;
@@ -665,7 +667,7 @@ pub fn run(a: &[String], inst: &Path) {
                 if music_k > 50.0 { music_k = (music_k - 8.0 * f).max(50.0) }
                 if fade_v >= 100.0 {
                     let j = session.snapshot(&bm, false);
-                    ranking = Some((results_screen(&bm, &map_path, &j, mods, &r.score, &player, &skin, builtin, &cfg, next), next));
+                    ranking = Some((results_screen(&bm, &map_path, &j, mods, &r.score, &player, &skin, builtin, &cfg, dim, next), next));
                     (fade_v, fade_st) = (140.0, Fade::In);
                 }
             }
@@ -868,7 +870,7 @@ fn blending_weighs_each_frame() {
 /// The results screen of a watched replay, as the game opens it (animations done, no Retry / Replay / back button, no ranking dialog).
 #[allow(clippy::too_many_arguments)]
 fn results_screen(bm: &osm_beatmap::Beatmap, map_path: &Path, j: &osm_beatmap::judge::Judged, mods: i32, sc: &osm_db::Score, player: &str, skin: &SkinLookup,
-    builtin: &[&Resources], cfg: &options::Cfg, now: f64) -> osm_render::ranking::Ranking {
+    builtin: &[&Resources], cfg: &options::Cfg, dim: Option<f64>, now: f64) -> osm_render::ranking::Ranking {
     use osm_render::ranking::{self, Ranking, Score};
     let mania = j.mania.is_some();
     let mut s = Score::from_judged(j, if mania { 0 } else { ranking::max_combo(bm, j, mods) }, mods);
@@ -881,7 +883,8 @@ fn results_screen(bm: &osm_beatmap::Beatmap, map_path: &Path, j: &osm_beatmap::j
     s.player = player.to_string();
     // the replay's own date (Windows ticks → Unix seconds)
     s.date = ranking::date_string((sc.timestamp_ticks - 621_355_968_000_000_000) / 10_000_000);
-    let level = cfg.num("DimLevel", 80.0).clamp(0.0, 100.0);
+    // (the render's dim when one is set, else the game's, as the game's results screen takes it)
+    let level = dim.unwrap_or_else(|| cfg.num("DimLevel", 80.0)).clamp(0.0, 100.0);
     let dark = (if cfg.bool("IHateHavingFun", false) { level } else { (level - 30.0).max(0.0) } / 100.0) as f32;
     let bg = bm.background.as_ref().and_then(|f| std::fs::read(osm_render::storyboard::find_ci(map_path.parent()?, f)?).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(Arc::new);
     let loc = std::collections::HashMap::new();

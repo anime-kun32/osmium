@@ -565,6 +565,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
         t.slider("Motion blur", "RenderBlend", 1.0, 1.0, 32.0, true, false, "x\nFrames drawn per video frame and blended (1: off), the way danser does it: each frame is a Gaussian-weighted blend of 1.5 times as many, centred on its time. 8-16 looks smooth; higher renders slower.");
         t.slider("Results screen", "RenderResults", 5.0, 0.0, 30.0, true, false, " s\nHow long the results screen shows at the end of the video.");
         t.check_lit("Skip intro", "Skip the beatmap's intro, like the Skip button.", "RenderSkipIntro", false);
+        t.drop("Background dim", "RenderDim", "", std::iter::once(("Game setting".to_string(), String::new())).chain((0..=10).map(|i| (format!("{}%", i * 10), (i * 10).to_string()))).collect());
         t.check_lit("Hide HUD", "Leave the score, combo, health bar and the rest of the interface out of the video.", "RenderHideHud", false);
         let game = || ("Game setting".to_string(), String::new());
         t.drop("Lazer skin layout", "RenderLazerLayout", "", vec![game(), ("On".into(), "1".into()), ("Off".into(), "0".into())]);
