@@ -2264,8 +2264,8 @@ fn draw_cursor_frac(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t: i32,
     // the size option scales the sprites and the trail's quads, not the trail's spacing
     let size = cursor_size();
     let trail_w = c.trail.img.w as f32 / c.trail.scale as f32;
-    // No trail when `cursortrail` is narrower than 5 px
-    if trail_w >= 5.0 {
+    // No trail when `cursortrail` is narrower than 5 px (or with osmium's cursor trail option off)
+    if trail_w >= 5.0 && CURSOR_TRAIL.load(std::sync::atomic::Ordering::Relaxed) {
         if c.middle.is_some() {
             // stable lays pieces every frame along the drawn (interpolated) cursor path, up to where the cursor is now: each at the
             // last piece, a spacing of trail width · 0.625 · cursor scale / 2.5 behind the cursor, stamped with the time the cursor
@@ -2491,6 +2491,10 @@ static CURSOR_SIZE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32:
 /// Sets the game cursor's size factor (`InputManager.UpdateCursorSize`).
 pub fn set_cursor_size(v: f32) { CURSOR_SIZE.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed) }
 fn cursor_size() -> f32 { f32::from_bits(CURSOR_SIZE.load(std::sync::atomic::Ordering::Relaxed)) }
+/// The cursor's trail is drawn (osmium's "Cursor trail" option, cfg CursorTrail; stable always draws it): on by default.
+static CURSOR_TRAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Turns the cursor trail on / off (osmium's option; with `extras` off it stays on, as in stable).
+pub fn set_cursor_trail(on: bool) { CURSOR_TRAIL.store(on || !crate::extras::enabled(), std::sync::atomic::Ordering::Relaxed) }
 /// Spin the cursor on one process-wide clock from now on (the game): stable's cursor is a single global sprite whose rotation loop runs on
 /// the game clock (sprite clock 0), so it never jumps between screens / song time / pause. Without it (offline renders) it follows `t`.
 pub fn use_game_clock() { GAME_CLOCK.get_or_init(std::time::Instant::now); }

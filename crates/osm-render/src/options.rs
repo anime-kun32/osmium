@@ -567,6 +567,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
         t.check_lit("Skip intro", "Skip the beatmap's intro, like the Skip button.", "RenderSkipIntro", false);
         t.drop("Background dim", "RenderDim", "", std::iter::once(("Game setting".to_string(), String::new())).chain((0..=10).map(|i| (format!("{}%", i * 10), (i * 10).to_string()))).collect());
         t.check_lit("Background parallax", "The background moves a little against the cursor, like on the title screen.", "RenderParallax", false);
+        t.drop("Cursor trail", "RenderCursorTrail", "", vec![("Game setting".into(), String::new()), ("On".into(), "1".into()), ("Off".into(), "0".into())]);
         t.check_lit("Smooth cursor path", "The cursor curves through the replay's recorded positions instead of moving in straight lines between them. Smoother, but not exactly where the player's cursor was.", "RenderSmoothCursor", false);
         t.check_lit("Hide HUD", "Leave the score, combo, health bar and the rest of the interface out of the video.", "RenderHideHud", false);
         let game = || ("Game setting".to_string(), String::new());
@@ -624,6 +625,8 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     for (l, k, d) in [("Options_TabSkin_IgnoreBeatmapSkins", "IgnoreBeatmapSkins", false), ("Options_UseSkinSamples", "SkinSamples", true), ("Options_UseTaikoSkin", "UseTaikoSkin", false), ("Options_UseSkinCursor", "UseSkinCursor", false)] { t.check(l, k, d) }
     t.slider("Options_CursorSize", "CursorSize", 1.0, 0.1, 2.0, false, true, "x");
     t.check("Options_AutomaticCursorSizing", "AutomaticCursorSizing", false);
+    // osmium's own: the cursor trail can be turned off (stable always draws the skin's)
+    if crate::extras::enabled() { t.check_lit("Cursor trail", "Draw the cursor's trail.", "CursorTrail", true) }
     t.check("Options_ComboColourSliderBall", "ComboColourSliderBall", true);
     // osmium's own: a skin's osu!(lazer) HUD layout (`hud_layout`), or stable's placement
     if crate::extras::enabled() { t.check_lit("Use lazer skin layouts", "Place the HUD where a skin's osu!(lazer) layout (MainHUDComponents.json) puts it.", "LazerSkinLayout", true) }

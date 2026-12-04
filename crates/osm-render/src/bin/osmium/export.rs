@@ -24,6 +24,7 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
   --cpu                        draw the frames on the CPU (default: on the GPU when there is one, like the game)
   --parallax on|off            the background moves a little against the cursor, like the title screen's (default: Options > Video
                                export > Background parallax, off)
+  --cursor-trail on|off        the cursor's trail (default: Options > Video export > Cursor trail, else Options > Skin > Cursor trail)
   --smooth-cursor on|off       the cursor's path curves through the replay's frames instead of running straight between them (default:
                                Options > Video export > Smooth cursor path, off)
   --skip                       skip the intro, like pressing Skip (default: Options > Video export)
@@ -60,6 +61,7 @@ pub fn run(a: &[String], inst: &Path) {
     let mut parallax = cfg.bool("RenderParallax", false);
     let mut smooth_cursor = cfg.bool("RenderSmoothCursor", false);
     if let Some(v) = cfg.str("RenderLazerLayout").filter(|v| !v.is_empty()).map(str::to_string) { cfg.set("LazerSkinLayout", v) }
+    if let Some(v) = cfg.str("RenderCursorTrail").filter(|v| !v.is_empty()).map(str::to_string) { cfg.set("CursorTrail", v) }
     // the options panel's Video export settings, then the command line
     let (mut map, mut size, mut fps, mut blend, mut skip_intro, mut results) = (None::<PathBuf>, parse_size(cfg.str("RenderResolution").unwrap_or("")),
         cfg.num("RenderFps", 60.0).clamp(1.0, 1000.0) as u32, cfg.num("RenderBlend", 1.0).clamp(1.0, 64.0) as u32, cfg.bool("RenderSkipIntro", false), cfg.num("RenderResults", 5.0).clamp(0.0, 3600.0));
@@ -104,6 +106,7 @@ pub fn run(a: &[String], inst: &Path) {
             "--skin" => cfg.set("Skin", val().to_string()),
             "--hud" => hide_hud = !on(),
             "--parallax" => parallax = on(),
+            "--cursor-trail" => cfg.set("CursorTrail", if on() { "1" } else { "0" }.into()),
             "--smooth-cursor" => smooth_cursor = on(),
             "--lazer-layout" => cfg.set("LazerSkinLayout", if on() { "1" } else { "0" }.into()),
             "--volume" => master = num(0.0, 100.0) as i32,
@@ -233,6 +236,7 @@ pub fn run(a: &[String], inst: &Path) {
     let cs = osm_beatmap::difficulty::adjust(bm.difficulty.get("CircleSize").copied().unwrap_or(5.0), 1.3, mods);
     let auto_size = if cfg.bool("AutomaticCursorSizing", false) && mode == 0 { 1.0 - 0.7 * (cs - 4.0) as f32 / 5.0 } else { 1.0 };
     osm_render::skinned::set_cursor_size(cfg.num("CursorSize", 1.0).clamp(0.1, 2.0) as f32 * auto_size);
+    osm_render::skinned::set_cursor_trail(cfg.bool("CursorTrail", true));
     let player = Some(r.score.player.clone()).filter(|p| !p.trim().is_empty()).unwrap_or_else(|| "Guest".into());
     if let Some(l) = sprites.layout.as_ref() {
         let stars_pp = if l.wants_difficulty() { std::fs::read(&map_path).ok().and_then(|b| osm_beatmap::pp::best(&b, mode, mods)) } else { None };
