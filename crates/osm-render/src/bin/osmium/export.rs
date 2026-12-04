@@ -8,7 +8,7 @@ use std::io::Write;
 
 const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
   --map <file.osu>             the beatmap (default: found in Songs/ by the replay's MD5)
-  --size <w>x<h>               output size (default: Options > Video export, 1920x1080)
+  --size <w>x<h>               output size (default: Options > Video export, 1280x720)
   --fps <n>                    output frame rate (default: Options > Video export, 60)
   --blend <n>                  frames blended into each output frame, for motion blur (default: Options > Video export, 1: off)
   --dim <0-100>                background dim (default: the map's / the game's setting)
@@ -19,8 +19,8 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
   --skip                       skip the intro, like pressing Skip (default: Options > Video export)
   --rate <x>                   the Double Time / Nightcore or Half Time speed (default: the replay's own, else 1.5 / 0.75)
   --results <seconds>          how long the results screen shows (default: Options > Video export, 5)
-  --compress <MB>              compress the video to about this file size (1 MB = 1,000,000 bytes; a second encode;
-                               default: Options > Video export, 0: off, best quality)
+  --compress <MB>              compress the video to about this file size when it would be bigger (1 MB = 1,000,000 bytes; a second encode;
+                               default: Options > Video export, 20; 0: off, best quality)
   --encoder auto|cpu|<name>    the video encoder: auto = the GPU's (NVIDIA, AMD, Intel, Apple) when ffmpeg can use it, else x264 on
                                the CPU; cpu = x264; or an ffmpeg encoder name (default: Options > Video export, auto)
   --set <Key>=<Value>          any other game setting (osu!.<user>.cfg key) for this render, e.g. --set CursorSize=1.5";
@@ -48,7 +48,7 @@ pub fn run(a: &[String], inst: &Path) {
     // storyboard, video, beatmap skin, beatmap hitsounds; dim
     let (mut vis, mut dim): ([Option<bool>; 4], Option<f64>) = ([None; 4], None);
     // a file size to compress to (MB; 0: off)
-    let mut compress = cfg.num("RenderTargetSize", 0.0).clamp(0.0, 100_000.0);
+    let mut compress = cfg.num("RenderTargetSize", 20.0).clamp(0.0, 100_000.0);
     let mut encoder_choice = cfg.str("RenderEncoder").unwrap_or("auto").to_string();
     // the replay's DT / NC / HT speed, over the one its .osr carries
     let mut rate = None::<f64>;
@@ -85,7 +85,7 @@ pub fn run(a: &[String], inst: &Path) {
         }
         i += 2;
     }
-    let (w, h) = size.unwrap_or((1920, 1080));
+    let (w, h) = size.unwrap_or((1280, 720));
     load_volumes(&cfg);
 
     let r = std::fs::read(osr).ok().and_then(|b| osm_db::parse_osr(&b).ok()).unwrap_or_else(|| fatal(&format!("can't read the replay {osr}")));
@@ -667,14 +667,18 @@ pub fn run(a: &[String], inst: &Path) {
     eprintln!("\rosmium: {written} frames rendered, encoding                ");
     let encoded = ff.wait().is_ok_and(|s| s.success());
     let audio_in = |c: &mut std::process::Command| { c.args(["-f", "f32le", "-ar", &osm_audio::RATE.to_string(), "-ac", "2", "-i"]).arg(&audio_tmp); };
-    let ok = encoded && match (compress > 0.0).then(|| bitrates(compress, written as f64 / fps as f64)) {
+    // (only a video that would come out bigger is compressed: a smaller one keeps its quality, not padded up to the size)
+    let secs = written as f64 / fps as f64;
+    let plain_mb = (std::fs::metadata(&video_tmp).map_or(0, |m| m.len()) as f64 + secs * 192_000.0 / 8.0) / 1e6;
+    if compress > 0.0 && plain_mb <= compress { eprintln!("osmium: {plain_mb:.1} MB, already under {compress} MB: not compressed") }
+    let ok = encoded && match (compress > 0.0 && plain_mb > compress).then(|| bitrates(compress, secs)) {
         None => {
             let mut c = osm_assets::command("ffmpeg");
             c.args(["-y", "-v", "error", "-i"]).arg(&video_tmp);
             audio_in(&mut c);
             c.args(["-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest"]).arg(out).status().is_ok_and(|s| s.success())
         }
-        Some(None) => fatal(&format!("{compress} MB is too small for a {:.0} s video", written as f64 / fps as f64)),
+        Some(None) => fatal(&format!("{compress} MB is too small for a {secs:.0} s video")),
         // a GPU encoder at a constant bitrate that fills the size (it lands on it)
         Some(Some((video_k, audio_k))) if enc.name != "libx264" => {
             eprintln!("osmium: compressing to {compress} MB ({video_k} kb/s video, {audio_k} kb/s audio)");
