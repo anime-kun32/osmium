@@ -225,6 +225,17 @@ fn object_dim() -> f32 { object_light().min(1.0).powf(1.0 / 2.2) }
 /// Brightening (past 1, HDR output): the highlights' light factor for `Cmd::Boost`, None otherwise.
 fn object_boost() -> Option<f32> { Some(object_light()).filter(|&k| k > 1.0) }
 
+/// Draw `f`'s commands at the hit object brightness (a spinner's middle and approach circle): boosted between `Boost` markers past 100 %,
+/// their colours dimmed below it.
+fn at_object_brightness(cv: &mut Canvas, f: impl FnOnce(&mut Canvas)) {
+    if let Some(k) = object_boost() { cv.cmds.push(Cmd::Boost(k)) }
+    let from = cv.cmds.len();
+    f(cv);
+    let k = object_dim();
+    if k != 1.0 { let n = cv.cmds.len(); brighten(cv, from..n, k) }
+    if object_boost().is_some() { cv.cmds.push(Cmd::Boost(1.0)) }
+}
+
 /// Multiply the colour of the commands in `range` by `k` (sprites and slider bodies: tint; flat shapes: their colour).
 fn brighten(cv: &mut Canvas, range: std::ops::Range<usize>, k: f32) {
     for c in &mut cv.cmds[range] {
@@ -733,19 +744,20 @@ impl Scene {
                             tint: [tint.0, tint.1, tint.2].map(|v| v as f32 / 255.0), alpha: a, additive: false });
                     }
                 }
-                if s.approach_shown && self.mods & 8 == 0 { blit(cv, &s.approach, cx, cy, ratio, k * lerp(1.86, 0.1, start, end), tint, a) }
+                if s.approach_shown && self.mods & 8 == 0 { at_object_brightness(cv, |cv| blit(cv, &s.approach, cx, cy, ratio, k * lerp(1.86, 0.1, start, end), tint, a)) }
             } else {
             if t >= start { blit_mode(cv, &s.glow, cx, cy, ratio, sc, glow_tint, prog * lerp(1.0, 0.0, end, end + 240), true) }
             blit_rot(cv, &s.bottom, cx, cy, ratio, sc, angle * 0.5 / 3.0, tint, a);
             blit_rot(cv, &s.top, cx, cy, ratio, sc, angle * 0.5, tint, a);
             // centre dot: rotates at the full spin rate (top gets 0.5 because it exists); like `spinner-middle` it is
             // created TransparentWhite, but stable's sprites take their alpha from the Fade transforms, so both show from the fade-in
-            if let Some(m2) = &s.middle2 { blit_rot(cv, m2, cx, cy, ratio, sc, angle, tint, a) }
-            if s.approach_shown && self.mods & 8 == 0 { blit(cv, &s.approach, cx, cy, ratio, k * lerp(1.86, 0.1, start, end), tint, a) }
+            // (the middle and the approach circle at the hit object brightness, osmium's own)
+            if let Some(m2) = &s.middle2 { at_object_brightness(cv, |cv| blit_rot(cv, m2, cx, cy, ratio, sc, angle, tint, a)) }
+            if s.approach_shown && self.mods & 8 == 0 { at_object_brightness(cv, |cv| blit(cv, &s.approach, cx, cy, ratio, k * lerp(1.86, 0.1, start, end), tint, a)) }
             // timer ring: white, then white -> red over the spinner's duration (tinted per update from the start)
             let f = ((t - start) as f32 / dur as f32).clamp(0.0, 1.0);
             let ring = (255, (255.0 * (1.0 - f)) as u8, (255.0 * (1.0 - f)) as u8);
-            blit(cv, &s.middle, cx, cy, ratio, sc, ring, a);
+            at_object_brightness(cv, |cv| blit(cv, &s.middle, cx, cy, ratio, sc, ring, a));
             }
             // "spin!" hint: fades in 200 ms before start, out over 400 ms before the end, and 300 ms after the hint threshold is reached
             let spin_a = lerp(0.0, 1.0, start - 200, start) * lerp(1.0, 0.0, end - dur.min(400), end) * state_t(1).map_or(1.0, |t1| 1.0 - ((t - t1) as f32 / 300.0).clamp(0.0, 1.0));
