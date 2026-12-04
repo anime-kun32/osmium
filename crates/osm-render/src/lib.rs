@@ -355,6 +355,10 @@ impl Scene {
     pub fn set_hud_info(&mut self, bm: &Beatmap, unicode: bool, status: u8, stars_pp: Option<(f64, f64)>, player: String, avatar: Option<std::sync::Arc<osm_assets::Image>>, flag: Option<std::sync::Arc<osm_assets::Image>>) {
         self.hud_info = std::sync::Arc::new(hud_layout::Info { avatar, flag, ..hud_layout::Info::new(bm, self.mods, self.span, unicode, status, stars_pp, player) });
     }
+    /// The player's avatar and flag for a layout's items, when they arrive after `set_hud_info`.
+    pub fn set_hud_images(&mut self, avatar: Option<std::sync::Arc<osm_assets::Image>>, flag: Option<std::sync::Arc<osm_assets::Image>>) {
+        self.hud_info = std::sync::Arc::new(hud_layout::Info { avatar, flag, ..(*self.hud_info).clone() });
+    }
     /// The pp counter's calculation (`osm_beatmap::pp::Live`) for a layout that shows one.
     pub fn set_live_pp(&mut self, live: Option<osm_beatmap::pp::LiveFeed>) {
         self.live_pp = live.map(|l| std::sync::Arc::new((l, std::sync::Mutex::new((0, 0)))));

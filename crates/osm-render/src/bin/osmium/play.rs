@@ -346,15 +346,22 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     // replay mode (a replay or Auto) keeps the mod icons on screen
     scene.mod_icons_stay = replay.is_some() || std::env::var_os("OSM_PLAY_AUTO").is_some() || mods & osm_render::modselect::AUTO != 0;
     // lazer skin layouts: what their text items show (the star rating / max pp only when one shows them: that calculation takes a moment)
+    // a watched player's avatar and flag, for the render thread's scene once looked up
+    let (images_tx, images_rx) = mpsc::channel::<(Option<Arc<osm_assets::Image>>, Option<Arc<osm_assets::Image>>)>();
     if let Some(l) = ctx.sprites().layout.as_ref() {
         // (the player as the replay overlay names them below: a watched score's player, Auto's "osu!", else the cfg name)
         let player = ctx.watch_player.borrow().clone().filter(|_| replay.is_some())
             .unwrap_or_else(|| if mods & osm_render::modselect::AUTO != 0 { "osu!".to_string() } else { ctx.opts.borrow().cfg.str("Username").unwrap_or("").to_string() });
         let stars_pp = if l.wants_difficulty() { std::fs::read(map_path).ok().and_then(|b| osm_beatmap::pp::best(&b, mode_n, mods)) } else { None };
         let status = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(0, |d| d.status);
-        // your own avatar when you play (lazer layouts, an osmium extra). shortcut: a watched score's player gets none: their user id is in
-        // the leaderboard entry, but the avatar arrives after the scene went to the render thread; send it over `reload_tx`'s channel when wanted
-        let (avatar, flag) = (replay.is_none() && mods & osm_render::modselect::AUTO == 0).then(|| osm_render::bancho::ME.read().ok()?.as_ref().map(|m| (m.avatar.clone(), m.flag.clone()))).flatten().unwrap_or_default();
+        // the player's avatar and flag (lazer layouts, an osmium extra): yours when you play or watch yourself, a watched score's player's
+        // looked up on the bancho server off this thread and handed to the render thread when they arrive (Auto's "osu!" gets none)
+        let (avatar, flag) = (mods & osm_render::modselect::AUTO == 0).then(|| osm_render::bancho::ME.read().ok()?.as_ref().filter(|m| m.name.eq_ignore_ascii_case(&player)).map(|m| (m.avatar.clone(), m.flag.clone()))).flatten().unwrap_or_default();
+        let shows = |k| l.places(["osu", "taiko", "fruits", "mania"][mode_n.clamp(0, 3) as usize], k).iter().any(|p| *p != osm_render::hud_layout::Place::Native);
+        if replay.is_some() && mods & osm_render::modselect::AUTO == 0 && avatar.is_none() && (shows(osm_render::hud_layout::Kind::Avatar) || shows(osm_render::hud_layout::Kind::Flag)) {
+            let (tx, name) = (images_tx.clone(), player.clone());
+            std::thread::spawn(move || { let _ = tx.send(player_images(&name, None)); });
+        }
         scene.set_hud_info(&bm, show_unicode(&ctx.opts.borrow().cfg), status, stars_pp, player, avatar, flag);
         // the pp counter's calculation, when the layout has one
         if l.places(["osu", "taiko", "fruits", "mania"][mode_n.clamp(0, 3) as usize], osm_render::hud_layout::Kind::Pp).iter().any(|p| *p != osm_render::hud_layout::Place::Native) {
@@ -500,6 +507,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                 upload = true
             }
             if let Ok(sp) = sprites_rx.try_recv() { sprites = sp }
+            if let Ok((avatar, flag)) = images_rx.try_recv() { scene.set_hud_images(avatar, flag) }
             scene.beatmap_skin = skin_on_r.load(Relaxed);
             scene.mouse_lamps = mouse_lamps_r.load(Relaxed);
             let Some((j, t, fail, bloom, layers, clock, fl, knob, fade)) = slot_r.lock().unwrap().take() else { return false };

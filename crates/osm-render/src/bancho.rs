@@ -471,6 +471,42 @@ impl Me {
 }
 
 /// ISO country codes by presence country code (the order of the country names; "--" unknown).
+/// A user lookup by name on the bancho server's web API: (user id, ISO country code, upper case). bancho.py's
+/// `/v1/get_player_info?scope=info` answer (`{"player":{"info":{"id":..,"country":"us"}}}`), or the Ripple-style `/api/v1/users`
+/// one (`{"id":..,"country":"US"}`).
+pub fn parse_player_info(body: &str) -> Option<(i32, Option<String>)> {
+    use crate::account::Json;
+    let get = |o: &[(String, Json)], k: &str| o.iter().find(|e| e.0 == k).map(|e| e.1.clone());
+    let Json::Obj(top) = Json::parse(body)? else { return None };
+    let user = match get(&top, "player") {
+        Some(Json::Obj(p)) => match get(&p, "info") { Some(Json::Obj(i)) => i, _ => return None },
+        _ => top,
+    };
+    let Some(Json::Num(id)) = get(&user, "id") else { return None };
+    let country = match get(&user, "country") { Some(Json::Str(c)) if c.len() == 2 => Some(c.to_uppercase()), _ => None };
+    Some((id as i32, country))
+}
+
+/// A user lookup by name on servers without a JSON API (iridium!): the profile page `osu.<server>/users/@<name>`, its first
+/// `href="/users/<id>"` link and its `flags/<cc>.` image.
+pub fn parse_profile_page(html: &str) -> Option<(i32, Option<String>)> {
+    let digits = |s: &str| s.chars().take_while(char::is_ascii_digit).collect::<String>();
+    let key = "href=\"/users/";
+    let id = digits(&html[html.find(key)? + key.len()..]).parse().ok()?;
+    let country = html.find("flags/").map(|i| &html[i + 6..]).filter(|s| s.len() > 2 && s.as_bytes()[2] == b'.' && s[..2].chars().all(|c| c.is_ascii_alphabetic()))
+        .map(|s| s[..2].to_uppercase());
+    Some((id, country))
+}
+
+#[test]
+fn player_lookups_read_both_api_shapes() {
+    assert_eq!(parse_profile_page(r#"<img src="/static/flags/pt.svg"><a href="/users/3" data-no-card>"#), Some((3, Some("PT".into()))));
+    assert_eq!(parse_profile_page("<title>Not found</title>"), None);
+    assert_eq!(parse_player_info(r#"{"status":"success","player":{"info":{"id":3,"name":"x","country":"pt","priv":3}}}"#), Some((3, Some("PT".into()))));
+    assert_eq!(parse_player_info(r#"{"code":200,"id":1001,"username":"y","country":"US"}"#), Some((1001, Some("US".into()))));
+    assert_eq!(parse_player_info(r#"{"status":"Player not found."}"#), None);
+}
+
 pub const COUNTRY_CODES: [&str; 253] = [
     "--", "AP", "EU", "AD", "AE", "AF", "AG", "AI", "AL", "AM", "AN", "AO", "AQ", "AR", "AS", "AT", "AU", "AW", "AZ", "BA", "BB", "BD", "BE", "BF",
     "BG", "BH", "BI", "BJ", "BM", "BN", "BO", "BR", "BS", "BT", "BV", "BW", "BY", "BZ", "CA", "CC", "CD", "CF", "CG", "CH", "CI", "CK", "CL", "CM",

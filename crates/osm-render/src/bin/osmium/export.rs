@@ -22,6 +22,8 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
                                the game's master volume is how loud it plays on your speakers, not part of the video's mix)
   --cpu                        draw the frames on the CPU (default: on the GPU when there is one, like the game)
   --skip                       skip the intro, like pressing Skip (default: Options > Video export)
+  --player-id <id> --player-country <XX>   the player's user id and country on the bancho server (for a lazer layout's avatar and
+                               flag; default: looked up by the replay's player name)
   --rate <x>                   the Double Time / Nightcore or Half Time speed (default: the replay's own, else 1.5 / 0.75)
   --results <seconds>          how long the results screen shows (default: Options > Video export, 5)
   --compress <MB>              compress the video to about this file size when it would be bigger (1 MB = 1,000,000 bytes; a second encode;
@@ -63,6 +65,8 @@ pub fn run(a: &[String], inst: &Path) {
     let mut encoder_choice = cfg.str("RenderEncoder").unwrap_or("auto").to_string();
     // the replay's DT / NC / HT speed, over the one its .osr carries
     let mut rate = None::<f64>;
+    // the player's user id and country code on the bancho server, when the caller knows them (else looked up by name)
+    let (mut player_id, mut player_country) = (None::<i32>, None::<String>);
     // draw on the CPU even with a GPU
     let mut cpu = false;
     let mut i = 2;
@@ -87,6 +91,8 @@ pub fn run(a: &[String], inst: &Path) {
             "--compress" => compress = num(0.0, 100_000.0),
             "--encoder" => encoder_choice = val().to_string(),
             "--rate" => rate = Some(num(0.5, 2.0)),
+            "--player-id" => player_id = Some(num(1.0, i32::MAX as f64) as i32),
+            "--player-country" => player_country = Some(val().to_uppercase()),
             "--skin" => cfg.set("Skin", val().to_string()),
             "--hud" => hide_hud = !on(),
             "--lazer-layout" => cfg.set("LazerSkinLayout", if on() { "1" } else { "0" }.into()),
@@ -217,7 +223,12 @@ pub fn run(a: &[String], inst: &Path) {
     let player = Some(r.score.player.clone()).filter(|p| !p.trim().is_empty()).unwrap_or_else(|| "Guest".into());
     if let Some(l) = sprites.layout.as_ref() {
         let stars_pp = if l.wants_difficulty() { std::fs::read(&map_path).ok().and_then(|b| osm_beatmap::pp::best(&b, mode, mods)) } else { None };
-        scene.set_hud_info(&bm, show_unicode(&cfg), diff.as_ref().map_or(0, |d| d.status), stars_pp, player.clone(), None, None);
+        // the player's avatar and flag, when the layout shows them (from the bancho server: needs one, `--devserver` / OSMIUM_SERVER)
+        let shows = |k| l.places(["osu", "taiko", "fruits", "mania"][mode.clamp(0, 3) as usize], k).iter().any(|p| *p != osm_render::hud_layout::Place::Native);
+        let (avatar, flag) = if shows(osm_render::hud_layout::Kind::Avatar) || shows(osm_render::hud_layout::Kind::Flag) {
+            player_images(&player, player_id.map(|id| (id, player_country.clone())))
+        } else { (None, None) };
+        scene.set_hud_info(&bm, show_unicode(&cfg), diff.as_ref().map_or(0, |d| d.status), stars_pp, player.clone(), avatar, flag);
         if l.places(["osu", "taiko", "fruits", "mania"][mode.clamp(0, 3) as usize], osm_render::hud_layout::Kind::Pp).iter().any(|p| *p != osm_render::hud_layout::Place::Native) {
             scene.set_live_pp(std::fs::read(&map_path).ok().map(|b| osm_beatmap::pp::LiveFeed::spawn(b, mode, mods)));
         }
@@ -894,6 +905,7 @@ impl Ctx<'_> {
 
     /// osmium's Export button: the watched replay (`osr`) rendered to `Videos/<player> - <title>.mp4` by a separate `osmium --render`
     /// process (the options panel's Video export settings apply); `poll_renders` tells when it's done.
+    /// (the bancho server for the player's avatar and flag, and their id when they're the signed-in player)
     pub(crate) fn start_render(&self, osr: &[u8], title: &str, player: &str, h: f32) {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         let dir = self.inst.join("Videos");
@@ -902,7 +914,7 @@ impl Ctx<'_> {
         let tmp = std::env::temp_dir().join(format!("osmium-export-{}-{}.osr", std::process::id(), self.renders.borrow().len() + now as usize));
         let log = std::fs::create_dir_all(self.inst.join("Logs")).and_then(|_| std::fs::File::create(self.inst.join("Logs").join("render.log")));
         let child = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&tmp, osr)).and_then(|_| std::env::current_exe()).and_then(|exe| osm_assets::command(exe)
-            .args(["--no-copy", "--render"]).arg(&tmp).arg(&out).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+            .args(["--no-copy", "--render"]).arg(&tmp).arg(&out).args(render_args(player)).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
             .stderr(log.map_or(std::process::Stdio::null(), std::process::Stdio::from)).spawn());
         let mut n = self.notes.borrow_mut();
         match child {
@@ -937,4 +949,16 @@ impl Ctx<'_> {
         }
     }
 
+}
+
+/// `start_render`'s extra arguments: the bancho server (the export looks the player up there) and, for the signed-in player, their id
+/// and country.
+fn render_args(player: &str) -> Vec<String> {
+    let mut a = vec![];
+    if let Some(s) = osm_render::bancho::server() { a.extend(["--devserver".to_string(), s.to_string()]) }
+    if let Some((id, country)) = me_as(player) {
+        a.extend(["--player-id".to_string(), id.to_string()]);
+        if let Some(c) = country { a.extend(["--player-country".to_string(), c]) }
+    }
+    a
 }

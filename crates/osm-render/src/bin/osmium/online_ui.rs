@@ -544,3 +544,28 @@ pub(crate) fn osu_get(url: &str) -> Option<Vec<u8>> { ureq::get(url).header("Use
 
 #[cfg(target_os = "wasi")]
 pub(crate) fn osu_get(url: &str) -> Option<Vec<u8>> { http_get(url) }
+
+/// A watched replay's player's avatar and country flag for a lazer layout's items (osmium's own): by user id and country when known
+/// (the signed-in player), else looked up by name on the bancho server's API (`bancho::parse_player_info`); the avatar from
+/// `a.<server>/<id>`, the flag from lazer's flag textures. The lookup tries bancho.py's API, the Ripple-style one (Akatsuki), then the
+/// profile page (iridium!). Nothing without a bancho server. Blocks on the network: run it on a thread.
+pub(crate) fn player_images(name: &str, known: Option<(i32, Option<String>)>) -> (Option<Arc<osm_assets::Image>>, Option<Arc<osm_assets::Image>>) {
+    use osm_render::bancho;
+    if bancho::server().is_none() || name.trim().is_empty() { return (None, None) }
+    let enc: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    let server = bancho::server().unwrap_or_default();
+    let lookup = || [format!("{}/v1/get_player_info?scope=info&name={enc}", bancho::web("api")), format!("https://{server}/api/v1/users?name={enc}")].iter()
+        .find_map(|u| osu_get(u).and_then(|b| bancho::parse_player_info(&String::from_utf8_lossy(&b))))
+        .or_else(|| osu_get(&format!("{}/users/@{enc}", bancho::web("osu"))).and_then(|b| bancho::parse_profile_page(&String::from_utf8_lossy(&b))));
+    let Some((id, country)) = known.or_else(lookup) else { return (None, None) };
+    let image = |url: &str| osu_get(url).and_then(|b| osm_assets::decode_any(&b)).map(Arc::new);
+    let flag = |c: &str| image(&format!("https://raw.githubusercontent.com/ppy/osu-resources/master/osu.Game.Resources/Textures/Flags/{c}.png"));
+    (image(&format!("{}/{id}", bancho::web("a"))), country.and_then(|c| flag(&c)).or_else(|| flag("__")))
+}
+
+/// The signed-in player's user id and country code, when `name` is them.
+pub(crate) fn me_as(name: &str) -> Option<(i32, Option<String>)> {
+    let me = osm_render::bancho::ME.read().ok()?;
+    let m = me.as_ref().filter(|m| m.name.eq_ignore_ascii_case(name))?;
+    Some((m.id, m.country.and_then(|c| osm_render::bancho::COUNTRY_CODES.get(c as usize)).filter(|c| c.len() == 2 && **c != "--").map(|c| c.to_string())))
+}
