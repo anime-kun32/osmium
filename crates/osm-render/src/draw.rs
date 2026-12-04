@@ -194,10 +194,11 @@ impl Canvas {
 #[allow(clippy::too_many_arguments)]
 fn sprite(buf: &mut [u32], (w, h): (usize, usize), clip: [f32; 4], img: &Image, (cx, cy, qw, qh, ang): (f32, f32, f32, f32, f32), uv: [f32; 4], tint: [f32; 3], alpha: f32, additive: bool) {
     if alpha <= 0.0 || qw == 0.0 || qh == 0.0 { return }
-    let r = qw.hypot(qh) / 2.0;
     let (sn, cs) = ang.sin_cos();
-    for y in ((cy - r).floor().max(clip[1].max(0.0)) as usize)..((cy + r).ceil().min(clip[3].min(h as f32)) as usize) {
-        for x in ((cx - r).floor().max(clip[0].max(0.0)) as usize)..((cx + r).ceil().min(clip[2].min(w as f32)) as usize) {
+    // the turned quad's bounding box (half extents)
+    let (ex, ey) = ((qw * cs).abs() / 2.0 + (qh * sn).abs() / 2.0, (qw * sn).abs() / 2.0 + (qh * cs).abs() / 2.0);
+    for y in ((cy - ey).floor().max(clip[1].max(0.0)) as usize)..((cy + ey).ceil().min(clip[3].min(h as f32)) as usize) {
+        for x in ((cx - ex).floor().max(clip[0].max(0.0)) as usize)..((cx + ex).ceil().min(clip[2].min(w as f32)) as usize) {
             let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
             let (s, t) = ((dx * cs + dy * sn) / qw + 0.5, (-dx * sn + dy * cs) / qh + 0.5);
             if !(0.0..1.0).contains(&s) || !(0.0..1.0).contains(&t) { continue }

@@ -15,6 +15,7 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
   --storyboard on|off  --video on|off  --beatmap-skin on|off  --beatmap-hitsounds on|off   (default: the game's settings)
   --skin <name>                skin folder in Skins/ (default: the game's skin)
   --volume <0-100>  --music-volume <0-100>  --effects-volume <0-100>   (default: the game's volumes)
+  --cpu                        draw the frames on the CPU (default: on the GPU when there is one, like the game)
   --skip                       skip the intro, like pressing Skip (default: Options > Video export)
   --rate <x>                   the Double Time / Nightcore or Half Time speed (default: the replay's own, else 1.5 / 0.75)
   --results <seconds>          how long the results screen shows (default: Options > Video export, 5)
@@ -44,6 +45,8 @@ pub fn run(a: &[String], inst: &Path) {
     let (mut vis, mut dim): ([Option<bool>; 4], Option<f64>) = ([None; 4], None);
     // the replay's DT / NC / HT speed, over the one its .osr carries
     let mut rate = None::<f64>;
+    // draw on the CPU even with a GPU
+    let mut cpu = false;
     let mut i = 2;
     while i < a.len() {
         let (flag, v) = (a[i].as_str(), a.get(i + 1).map(String::as_str));
@@ -52,6 +55,7 @@ pub fn run(a: &[String], inst: &Path) {
         let on = || match val() { "on" | "1" | "true" | "yes" => true, "off" | "0" | "false" | "no" => false, _ => arg_err(&format!("{flag}: on or off")) };
         match flag {
             "--skip" => { skip_intro = true; i += 1; continue }
+            "--cpu" => { cpu = true; i += 1; continue }
             "--map" => map = Some(PathBuf::from(val())),
             "--size" => size = Some(parse_size(val()).unwrap_or_else(|| arg_err("--size: <w>x<h>, both even"))),
             "--fps" => fps = num(1.0, 1000.0) as u32,
@@ -255,27 +259,69 @@ pub fn run(a: &[String], inst: &Path) {
     // ffmpeg: the frames to a video-only file, muxed with the audio at the end
     let tmp = std::env::temp_dir().join(format!("osmium-render-{}", std::process::id()));
     let (video_tmp, audio_tmp) = (tmp.with_extension("mkv"), tmp.with_extension("f32le"));
-    let mut ff = osm_assets::command("ffmpeg").args(["-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
-        .args(["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]).arg(&video_tmp)
+    // (the frames arrive as YUV 4:2:0, BT.709 limited range, converted here on every core: ffmpeg's own conversion and the pipe's
+    // bandwidth for RGBA held the export back)
+    let tags = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"];
+    let mut ff = osm_assets::command("ffmpeg").args(["-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", &format!("{w}x{h}"), "-r", &fps.to_string()]).args(tags).args(["-i", "-"])
+        .args(["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]).args(tags).arg(&video_tmp)
         .stdin(std::process::Stdio::piped()).spawn().unwrap_or_else(|e| fatal(&format!("can't run ffmpeg ({e}); it must be installed for video export")));
-    let mut video_out = ff.stdin.take().unwrap();
+    let video_out = ff.stdin.take().unwrap();
     let mut audio_out = std::io::BufWriter::new(std::fs::File::create(&audio_tmp).unwrap_or_else(|e| fatal(&format!("can't write {}: {e}", audio_tmp.display()))));
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let mut batch: Vec<Canvas> = vec![];
-    let mut written = 0usize;
-    // rasters a batch in parallel, blends each `blend` sub-frames into one and sends the frames to ffmpeg
-    let mut flush = |batch: &mut Vec<Canvas>, written: &mut usize| {
-        let bufs: Vec<Vec<u32>> = std::thread::scope(|sc| {
-            let per = batch.len().div_ceil(threads).max(1);
-            let hs: Vec<_> = batch.chunks(per).map(|c| sc.spawn(move || c.iter().map(Canvas::raster).collect::<Vec<_>>())).collect();
-            hs.into_iter().flat_map(|j| j.join().unwrap()).collect()
-        });
-        batch.clear();
-        for group in bufs.chunks(blend as usize) {
-            if video_out.write_all(&blend_rgb(group, w * h)).is_err() { fatal("ffmpeg stopped taking frames") }
-            *written += 1;
+    // the frames go out while the replay plays on: worker threads raster each output frame's sub-frames and blend them, a writer
+    // thread hands the frames to ffmpeg in order (bounded queues: the playback waits when the workers or ffmpeg fall behind)
+    let (work_tx, work_rx) = mpsc::sync_channel::<(usize, Vec<Canvas>)>(threads * 2);
+    let work_rx = Arc::new(Mutex::new(work_rx));
+    let (done_tx, done_rx) = mpsc::sync_channel::<(usize, Vec<u8>)>(threads * 2);
+    // the frames are drawn by the game's own GL renderer on a context without a window (one thread owns it; the blending and YUV
+    // conversion run on the other cores), or, without one (or with --cpu), by the CPU rasteriser on every core
+    let mut workers = vec![];
+    if !cpu {
+        let (rx, (ready_tx, ready_rx)) = (work_rx.clone(), mpsc::channel::<Result<(), String>>());
+        let (drawn_tx, drawn_rx) = mpsc::sync_channel::<(usize, Vec<Vec<u8>>)>(threads);
+        workers.push(std::thread::spawn(move || {
+            let mut gl = match osm_render::headless::Headless::new(builtin) { Ok(g) => { let _ = ready_tx.send(Ok(())); g } Err(e) => { let _ = ready_tx.send(Err(e)); return } };
+            loop {
+                let Ok((i, group)) = rx.lock().unwrap().recv() else { break };
+                if drawn_tx.send((i, group.iter().map(|c| gl.frame(c)).collect())).is_err() { break }
+            }
+        }));
+        let drawn_rx = Arc::new(Mutex::new(drawn_rx));
+        workers.extend((0..threads.saturating_sub(2).max(1)).map(|_| {
+            let (rx, tx) = (drawn_rx.clone(), done_tx.clone());
+            std::thread::spawn(move || loop {
+                let Ok((i, frames)) = rx.lock().unwrap().recv() else { break };
+                if tx.send((i, to_yuv420(&blend_rgb(frames), w, h))).is_err() { break }
+            })
+        }));
+        match ready_rx.recv() {
+            Ok(Ok(())) => eprintln!("osmium: drawing on the GPU"),
+            Ok(Err(e)) => { eprintln!("osmium: no GPU rendering ({e}), drawing on the CPU"); cpu = true }
+            Err(_) => { eprintln!("osmium: no GPU rendering, drawing on the CPU"); cpu = true }
         }
-    };
+    }
+    if cpu {
+        workers.extend((0..threads).map(|_| {
+            let (rx, tx) = (work_rx.clone(), done_tx.clone());
+            std::thread::spawn(move || loop {
+                let Ok((i, group)) = rx.lock().unwrap().recv() else { break };
+                if tx.send((i, to_yuv420(&blend_rgb(group.iter().map(|c| to_rgba(&c.raster(), w)).collect()), w, h))).is_err() { break }
+            })
+        }));
+    }
+    drop(done_tx);
+    let writer = std::thread::spawn(move || {
+        let (mut video_out, mut waiting, mut next) = (video_out, std::collections::BTreeMap::new(), 0usize);
+        for (i, f) in done_rx {
+            waiting.insert(i, f);
+            while let Some(f) = waiting.remove(&next) {
+                if video_out.write_all(&f).is_err() { return None }
+                next += 1;
+            }
+        }
+        Some(next)
+    });
+    let (mut group, mut queued): (Vec<Canvas>, usize) = (vec![], 0);
 
     // Player state (as in the game's play loop, replay mode)
     let (mut now, mut audio_frames) = (0.0f64, 0usize);
@@ -521,14 +567,18 @@ pub fn run(a: &[String], inst: &Path) {
                 cv.cmds.push(Cmd::Bloom { mag: 0.004, alpha, redtint: 0.0, additive: false });
             }
             if fade_v > 0.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], (fade_v.min(100.0) / 100.0) as f32, false) }
-            batch.push(cv);
+            group.push(cv);
             subs += 1;
             next_sub = subs as f64 * sub_ms;
-            if batch.len() >= threads * 2 * blend as usize { flush(&mut batch, &mut written); eprint!("\rosmium: {written} frames, song {:.1} s   ", t as f64 / 1000.0) }
+            if group.len() == blend as usize {
+                if work_tx.send((queued, std::mem::take(&mut group))).is_err() { fatal("the frame workers stopped") }
+                queued += 1;
+                if queued % 60 == 0 { eprint!("\rosmium: {queued} frames, song {:.1} s   ", t as f64 / 1000.0) }
+            }
         }
 
         let finished = ranking.as_ref().is_some_and(|(_, at)| now >= at + results * 1000.0) || fail_menu_at.is_some_and(|at| now >= at);
-        if finished && batch.len().is_multiple_of(blend as usize) { break }
+        if finished && group.is_empty() { break }
 
         // ---- time moves on to the next update (1 ms, or the next frame) ----
         let next = (now + 1.0).min(next_sub).max(now + 1e-3);
@@ -570,8 +620,9 @@ pub fn run(a: &[String], inst: &Path) {
         }
         now = next;
     }
-    if !batch.is_empty() { flush(&mut batch, &mut written) }
-    drop(video_out);
+    drop(work_tx);
+    for h in workers { let _ = h.join(); }
+    let written = writer.join().ok().flatten().unwrap_or_else(|| fatal("ffmpeg stopped taking frames"));
     drop(audio_out);
     eprintln!("\rosmium: {written} frames rendered, encoding                ");
     let ok = ff.wait().is_ok_and(|s| s.success()) && osm_assets::command("ffmpeg").args(["-y", "-v", "error", "-i"]).arg(&video_tmp)
@@ -584,19 +635,59 @@ pub fn run(a: &[String], inst: &Path) {
 }
 
 /// Frames (0x00RRGGBB pixels) averaged into one, as RGB bytes (rounded).
-fn blend_rgb(group: &[Vec<u32>], pixels: usize) -> Vec<u8> {
+fn blend_rgb(mut group: Vec<Vec<u8>>) -> Vec<u8> {
+    if group.len() == 1 { return group.pop().unwrap() }
     let n = group.len() as u32;
-    (0..pixels).flat_map(|p| {
-        let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
-        for f in group { let px = f[p]; r += px >> 16 & 255; g += px >> 8 & 255; b += px & 255 }
-        [((r + n / 2) / n) as u8, ((g + n / 2) / n) as u8, ((b + n / 2) / n) as u8]
-    }).collect()
+    let mut sum = vec![0u32; group[0].len()];
+    for f in &group { for (s, &v) in sum.iter_mut().zip(f) { *s += v as u32 } }
+    sum.into_iter().map(|s| ((s + n / 2) / n) as u8).collect()
+}
+
+/// The CPU rasteriser's 0x00RRGGBB pixels (`w` a row, top row first) as RGBA bytes bottom row first, like a GL read-back.
+fn to_rgba(px: &[u32], w: usize) -> Vec<u8> {
+    let mut out = vec![0u8; px.len() * 4];
+    for (o, row) in out.chunks_exact_mut(w * 4).zip(px.chunks_exact(w).rev()) {
+        for (o, &p) in o.as_chunks_mut::<4>().0.iter_mut().zip(row) { *o = [(p >> 16) as u8, (p >> 8) as u8, p as u8, 255] }
+    }
+    out
+}
+
+/// RGBA (bottom row first, as GL reads it back) as YUV 4:2:0 planes, top row first: BT.709, limited range, each chroma sample from
+/// its 2 × 2 pixels (`w`, `h` even).
+fn to_yuv420(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let mut out = vec![0u8; w * h * 3 / 2];
+    let (luma, chroma) = out.split_at_mut(w * h);
+    let (cb, cr) = chroma.split_at_mut(w * h / 4);
+    // (the coefficients × 65536)
+    let px = |x: usize, y: usize| { let p = &rgba[((h - 1 - y) * w + x) * 4..][..3]; [p[0] as i32, p[1] as i32, p[2] as i32] };
+    for y in 0..h {
+        for x in 0..w { let [r, g, b] = px(x, y); luma[y * w + x] = (16 + ((11966 * r + 40254 * g + 4064 * b + 32768) >> 16)) as u8 }
+    }
+    for y in 0..h / 2 {
+        for x in 0..w / 2 {
+            let mut s = [0i32; 3];
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] { let p = px(2 * x + dx, 2 * y + dy); for c in 0..3 { s[c] += p[c] } }
+            let [r, g, b] = s;
+            cb[y * w / 2 + x] = (128 + ((-6596 * r - 22189 * g + 28784 * b + (1 << 17)) >> 18)).clamp(0, 255) as u8;
+            cr[y * w / 2 + x] = (128 + ((28784 * r - 26145 * g - 2639 * b + (1 << 17)) >> 18)).clamp(0, 255) as u8;
+        }
+    }
+    out
+}
+
+#[test]
+fn yuv_is_bt709_limited_and_flipped() {
+    // a 2 × 2 frame: white top row, black bottom row (bottom row first in the buffer)
+    let rgba = [[0, 0, 0, 255], [0, 0, 0, 255], [255, 255, 255, 255], [255, 255, 255, 255]].concat();
+    assert_eq!(to_yuv420(&rgba, 2, 2), [235, 235, 16, 16, 128, 128]);
+    let red = [[255, 0, 0, 255]; 4].concat();
+    assert_eq!(to_yuv420(&red, 2, 2), [63, 63, 63, 63, 102, 240]);
 }
 
 #[test]
 fn blending_averages_each_channel() {
-    assert_eq!(blend_rgb(&[vec![0xff0000, 0x000001]], 2), [255, 0, 0, 0, 0, 1]);
-    assert_eq!(blend_rgb(&[vec![0xff0010], vec![0x0000ff]], 1), [128, 0, 136]);
+    assert_eq!(blend_rgb(vec![to_rgba(&[0xff0000, 0x000001, 0x020304, 0], 2)]), [2, 3, 4, 255, 0, 0, 0, 255, 255, 0, 0, 255, 0, 0, 1, 255]);
+    assert_eq!(blend_rgb(vec![to_rgba(&[0xff0010], 1), to_rgba(&[0x0000ff], 1)]), [128, 0, 136, 255]);
 }
 
 /// The results screen of a watched replay, as the game opens it (animations done, no Retry / Replay / back button, no ranking dialog).

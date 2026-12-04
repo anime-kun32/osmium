@@ -449,6 +449,30 @@ impl Gpu {
         }
     }
 
+    /// Draw the list into an 8-bit target of its own size and read it back: RGBA bytes as GL keeps them, bottom row first (offline
+    /// renders; flipping is left to the consumer, off this thread).
+    pub fn read_frame(&mut self, cv: &Canvas) -> Vec<u8> {
+        unsafe {
+            if !matches!(self.game, Some((.., w, h)) if (w, h) == (cv.w, cv.h)) || self.game_float {
+                if let Some((f, t, ..)) = self.game.take() { self.gl.delete_framebuffer(f); self.gl.delete_texture(t) }
+                self.game_float = false;
+                let (f, t) = target_texture(&self.gl, cv.w as u32, cv.h as u32, false);
+                self.game = Some((f, t, cv.w, cv.h));
+            }
+            let (f, ..) = self.game.unwrap();
+            self.out = Some(f);
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(f));
+        }
+        self.draw(cv);
+        let (w, h) = (cv.w, cv.h);
+        let mut rgba = vec![0u8; w * h * 4];
+        unsafe {
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, self.out);
+            self.gl.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut rgba)));
+        }
+        rgba
+    }
+
     /// After `draw_in`: the window's framebuffer back as the read / draw target.
     pub fn unbind(&mut self) { unsafe { self.gl.bind_framebuffer(glow::FRAMEBUFFER, None) } }
 
