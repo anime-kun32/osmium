@@ -38,6 +38,105 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
                                the CPU; cpu = x264; or an ffmpeg encoder name (default: Options > Video export, auto)
   --set <Key>=<Value>          any other game setting (osu!.<user>.cfg key) for this render, e.g. --set CursorSize=1.5";
 
+/// The copies of one cursor sprite (with their weights) merged into a single sprite drawn like `centre` (its angle, tint, blending):
+/// each texel the most opaque copy there (the texture's alpha × the copy's alpha × its weight), so overlapping copies don't pile up.
+/// shortcut: every copy is taken at `centre`'s angle and size (the cursor turns once per 10 s and only grows on a press). None (the
+/// centre as it is): a mirrored or empty texture region. Works at about screen resolution: a texture larger than drawn is shrunk first
+/// (box filter, kept in `small` by texture and factor).
+fn merge_streak(centre: &Cmd, copies: &[(&Cmd, f32)], small: &mut std::collections::HashMap<(usize, u32), Arc<osm_assets::Image>>) -> Option<Cmd> {
+    let Cmd::Sprite { img, cx, cy, w, h, ang, uv, tint, additive, .. } = centre else { return None };
+    if uv[2] <= uv[0] || uv[3] <= uv[1] || *w <= 0.0 || *h <= 0.0 { return Some(centre.clone()) }
+    // the texture region, shrunk by a whole factor to about its drawn size
+    let f = ((((uv[2] - uv[0]) * img.w as f32) / w).floor() as u32).max(1);
+    let img = &if f == 1 { img.clone() } else { small.entry((Arc::as_ptr(img) as usize, f)).or_insert_with(|| Arc::new(shrink(img, f))).clone() };
+    let (sx0, sy0) = ((uv[0] * img.w as f32) as i64, (uv[1] * img.h as f32) as i64);
+    let (rw, rh) = ((((uv[2] - uv[0]) * img.w as f32).round() as i64).max(1), (((uv[3] - uv[1]) * img.h as f32).round() as i64).max(1));
+    let (kx, ky) = (rw as f32 / w, rh as f32 / h);
+    let (sn, cs) = ang.sin_cos();
+    // each copy's offset from the centre in texels (into the sprite's own axes), most opaque first per offset
+    let mut offs: Vec<(i64, i64, f32)> = vec![];
+    for (c, k) in copies {
+        let Cmd::Sprite { cx: x, cy: y, alpha, .. } = c else { continue };
+        let (dx, dy) = (x - cx, y - cy);
+        let (ox, oy) = (((dx * cs + dy * sn) * kx).round() as i64, ((-dx * sn + dy * cs) * ky).round() as i64);
+        match offs.iter_mut().find(|o| (o.0, o.1) == (ox, oy)) { Some(o) => o.2 = o.2.max(alpha * k), None => offs.push((ox, oy, alpha * k)) }
+    }
+    // (a cursor that stayed put: the centre copy as it is, no new texture)
+    if offs.len() == 1 { return Some(centre.clone()) }
+    let (x0, x1) = (offs.iter().map(|o| o.0).min()?, offs.iter().map(|o| o.0).max()?);
+    let (y0, y1) = (offs.iter().map(|o| o.1).min()?, offs.iter().map(|o| o.1).max()?);
+    let (ow, oh) = ((rw + x1 - x0) as usize, (rh + y1 - y0) as usize);
+    let mut rgba = vec![0u8; ow * oh * 4];
+    // (alpha scales in 1/256ths; the output's rows split across the cores, each band taking every copy's rows that land in it)
+    let offs: Vec<(i64, i64, u32)> = offs.into_iter().map(|(x, y, m)| (x, y, (m.clamp(0.0, 1.0) * 256.0).round() as u32)).collect();
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(oh.max(1));
+    let band = oh.div_ceil(threads);
+    std::thread::scope(|sc| for (b, out) in rgba.chunks_mut(band * ow * 4).enumerate() {
+        let (offs, img) = (&offs, &img);
+        sc.spawn(move || {
+            let (b0, b1) = ((b * band) as i64, (b * band) as i64 + (out.len() / (ow * 4)) as i64);
+            for &(ox, oy, m) in offs {
+                // source rows y landing on output rows y + oy − y0 within the band
+                let (from, to) = ((b0 - (oy - y0)).max(0), (b1 - (oy - y0)).min(rh));
+                for y in from..to {
+                    let srow = ((sy0 + y) as usize * img.w as usize + sx0 as usize) * 4;
+                    let drow = ((y + oy - y0 - b0) as usize * ow + (ox - x0) as usize) * 4;
+                    for x in 0..rw as usize {
+                        let s = &img.rgba[srow + x * 4..][..4];
+                        if s[3] == 0 { continue }
+                        let a = ((s[3] as u32 * m + 128) >> 8) as u8;
+                        let d = &mut out[drow + x * 4..][..4];
+                        if a > d[3] { d.copy_from_slice(&[s[0], s[1], s[2], a]) }
+                    }
+                }
+            }
+        });
+    });
+    // the merged image's centre, from the centre copy's (in texels, then back to screen px through the angle)
+    let (lx, ly) = ((x1 + x0) as f32 / 2.0 / kx, (y1 + y0) as f32 / 2.0 / ky);
+    Some(Cmd::Sprite { img: Arc::new(osm_assets::Image { w: ow as u32, h: oh as u32, rgba }), cx: cx + lx * cs - ly * sn, cy: cy + lx * sn + ly * cs,
+        w: ow as f32 / kx, h: oh as f32 / ky, ang: *ang, uv: [0.0, 0.0, 1.0, 1.0], tint: *tint, alpha: 1.0, additive: *additive })
+}
+
+/// `img` shrunk `f` times (each pixel the average of an `f` × `f` block, colour weighted by alpha; the edges' partial blocks dropped).
+fn shrink(img: &osm_assets::Image, f: u32) -> osm_assets::Image {
+    let (w, h) = ((img.w / f).max(1), (img.h / f).max(1));
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let mut s = [0f32; 4];
+            for yy in y * f..((y + 1) * f).min(img.h) {
+                for xx in x * f..((x + 1) * f).min(img.w) {
+                    let p = &img.rgba[((yy * img.w + xx) * 4) as usize..][..4];
+                    let a = p[3] as f32;
+                    for c in 0..3 { s[c] += p[c] as f32 * a }
+                    s[3] += a;
+                }
+            }
+            let n = (f * f) as f32;
+            let px = &mut rgba[((y * w + x) * 4) as usize..][..4];
+            for c in 0..3 { px[c] = if s[3] > 0.0 { (s[c] / s[3]).round() as u8 } else { 0 } }
+            px[3] = (s[3] / n).round() as u8;
+        }
+    }
+    osm_assets::Image { w, h, rgba }
+}
+
+#[test]
+fn merged_streak_keeps_a_still_cursor_and_spans_a_moving_one() {
+    // a 3 × 1 texture, opaque in the middle, faint at the sides
+    let img = Arc::new(osm_assets::Image { w: 3, h: 1, rgba: vec![255, 0, 0, 50, 255, 0, 0, 255, 255, 0, 0, 50] });
+    let at = |x: f32, alpha: f32| Cmd::Sprite { img: img.clone(), cx: x, cy: 0.0, w: 3.0, h: 1.0, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha, additive: false };
+    // still: the same texels, the faint edge not piled up
+    let (a, b) = (at(10.0, 1.0), at(10.0, 1.0));
+    // (unmoved: the centre as it is)
+    assert!(matches!(merge_streak(&a, &[(&a, 1.0), (&b, 0.5)], &mut Default::default()), Some(Cmd::Sprite { cx: 10.0, .. })));
+    // moved 2 px: 5 texels wide, centred between them, the opaque middle at full strength in both places
+    let c = at(12.0, 1.0);
+    let Some(Cmd::Sprite { img: m, cx, w, .. }) = merge_streak(&a, &[(&a, 1.0), (&c, 1.0)], &mut Default::default()) else { panic!() };
+    assert_eq!((m.w, m.rgba.chunks(4).map(|p| p[3]).collect::<Vec<_>>(), cx, w), (5, vec![50, 255, 50, 255, 50], 11.0, 5.0));
+}
+
 /// osmium's address, shown on the intro card
 const PROJECT_URL: &str = "github.com/nmac101/osmium";
 
@@ -425,6 +524,8 @@ pub fn run(a: &[String], inst: &Path) {
     // Easy's recovery: (display HP, last step, knob pulse start), lives seen used
     let mut recovery: (Option<(f32, f64, f64)>, usize) = (None, 0);
     let mut fl_t = 0.0;
+    // the cursor's textures shrunk to about their drawn size, for the motion blur's merged streaks
+    let mut shrunk = std::collections::HashMap::new();
     // the replay cursor at the last update (window px), for the background parallax
     let mut last_cursor = (w as f32 / 2.0, h as f32 / 2.0);
     let mut flashlight = (mods & modselect::FL != 0 && !mania).then(|| osm_render::flashlight::Flashlight::new((w as f32, h as f32)));
@@ -708,22 +809,24 @@ pub fn run(a: &[String], inst: &Path) {
             // the video frame's window is complete
             if sub == start + weights.len() as i64 - 1 {
                 let members: Vec<_> = window.iter().filter(|e| e.0 >= start).collect();
-                // averaging spreads a fast cursor so thin it looks see-through: instead every sub-frame shows the same streak, the cursor
-                // stamped at each sub-frame's place with its blend weight's share of alpha (relative to the middle's: solid in the middle,
-                // fading to the ends), the middle one on top; being the same in all of them, the blend keeps it at full strength. Only the
-                // cursor itself is stamped: the rest of its commands (the trail) come from the middle sub-frame alone.
+                // averaging spreads a fast cursor so thin it looks see-through: instead every sub-frame shows the same streak, the
+                // cursor's copies from all the window's sub-frames merged into one image per texture, each texel the most opaque copy there
+                // (alpha × its blend weight / the middle's: solid in the middle, fading to the ends; a still cursor stays its own size);
+                // being the same in all of them, the blend keeps it at full strength. The rest of the cursor's commands (the trail) come
+                // from the middle sub-frame alone.
                 let streak: Vec<Cmd> = if members.len() > 1 && members.iter().all(|e| !e.2.is_empty()) {
                     let (mid, top) = (members.len() / 2, weights.iter().cloned().fold(0.0f32, f32::max));
-                    let mut order: Vec<usize> = (0..members.len()).collect();
-                    order.sort_by(|&a, &b| weights[a].total_cmp(&weights[b]).then((a == mid).cmp(&(b == mid))));
-                    order.into_iter().flat_map(|j| {
+                    let mid_cmds = &members[mid].1.cmds[members[mid].2.clone()];
+                    let copies: Vec<(&Cmd, f32)> = members.iter().enumerate().flat_map(|(j, e)| {
                         let k = weights[j] / top;
-                        let sprites = &sprites;
-                        members[j].1.cmds[members[j].2.clone()].iter().filter_map(move |c| match c {
-                            Cmd::Sprite { img, .. } if sprites.is_cursor(img) => { let mut c = c.clone(); if let Cmd::Sprite { alpha, .. } = &mut c { *alpha *= k } Some(c) }
-                            _ => (j == mid).then(|| c.clone()),
-                        })
-                    }).collect()
+                        e.1.cmds[e.2.clone()].iter().filter(|c| matches!(c, Cmd::Sprite { img, .. } if sprites.is_cursor(img))).map(move |c| (c, k))
+                    }).collect();
+                    let mut out: Vec<Cmd> = mid_cmds.iter().filter(|c| !matches!(c, Cmd::Sprite { img, .. } if sprites.is_cursor(img))).cloned().collect();
+                    for c in mid_cmds { if let Cmd::Sprite { img, .. } = c { if sprites.is_cursor(img) {
+                        let same: Vec<(&Cmd, f32)> = copies.iter().filter(|(d, _)| matches!(d, Cmd::Sprite { img: i2, .. } if Arc::ptr_eq(i2, img))).cloned().collect();
+                        out.extend(merge_streak(c, &same, &mut shrunk));
+                    } } }
+                    out
                 } else { vec![] };
                 let group = members.iter().zip(&weights).map(|(e, &wt)| {
                     if streak.is_empty() { return (e.1.clone(), wt) }
