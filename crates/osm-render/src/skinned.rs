@@ -1507,12 +1507,15 @@ impl Scene {
                     sprite(&mut cv, mk, kx, ky, ratio, 0.625 * sc, 0.0, (255, 255, 255), a, add);
                 }
             }
-            // shortcut: with a lazer layout for the bar its commands are re-emitted (maybe several times), so its knob stays in the bar's
-            // place there; upgrade by tracking the knob through `place` if a layout skin's knob gets covered
+            // lazer layouts: the bar's box is `scorebar-bg`; the knob is placed on its own so its copies can be raised over the HUD below
             let places = self.places(sp, Hud::Health);
-            if places[..] == [hud_layout::Place::Native] { knob = Some((knob_from, cv.cmds.len())) }
-            // lazer layouts: the bar's box is `scorebar-bg`
-            hud_layout::place(&mut cv, bar_from, &places, Native { at: (0.0, 0.0), k, rot: 0.0 }, Bounds::new((bg.img.w / bg.scale) as f32, (bg.img.h / bg.scale) as f32));
+            let (native, bounds) = (Native { at: (0.0, 0.0), k, rot: 0.0 }, Bounds::new((bg.img.w / bg.scale) as f32, (bg.img.h / bg.scale) as f32));
+            let knob_cmds: Vec<Cmd> = cv.cmds.drain(knob_from..).collect();
+            hud_layout::place(&mut cv, bar_from, &places, native, bounds);
+            let knob_from = cv.cmds.len();
+            cv.cmds.extend(knob_cmds);
+            hud_layout::place(&mut cv, knob_from, &places, native, bounds);
+            knob = Some((knob_from, cv.cmds.len()));
         }
         self.draw_progress(&mut cv, sp, t, ratio, layer_a, acc_y);
         // key overlay: background rotated 90° at (W, H/2-40) scale (1.05,1); keys K1,K2,M1,M2 at x=W-15, y = H/2-40+19+29.5*i
@@ -2954,14 +2957,21 @@ mod cinema_tests {
         let knob_img = sp.bar.as_ref().unwrap().2[0].as_ref().unwrap().img.clone();
         // no global section (the health bar stays stable's), and an osu! section without / with a text item
         let mut draw = |osu: &str| {
-            sp.layout = crate::hud_layout::Layout::parse(&format!(r#"{{ "Version": 1, "DrawableInfo": {{ "osu": [{osu}] }} }}"#));
+            sp.layout = crate::hud_layout::Layout::parse(&format!(r#"{{ "Version": 1, "DrawableInfo": {{ {osu} }} }}"#));
             let cmds = scene.draw_skinned(500, 640, 480, &sp).cmds;
             (cmds.iter().rposition(|c| matches!(c, Cmd::Sprite { img, .. } if std::sync::Arc::ptr_eq(img, &knob_img))).expect("the knob is drawn"), cmds.len())
         };
-        let (k0, n0) = draw("");
-        let (k1, n1) = draw(r#"{ "Type": "osu.Game.Skinning.Components.TextElement, osu.Game" }"#);
+        let text = r#"{ "Type": "osu.Game.Skinning.Components.TextElement, osu.Game" }"#;
+        let (k0, n0) = draw(r#""osu": []"#);
+        let (k1, n1) = draw(&format!(r#""osu": [{text}]"#));
         assert!(n1 > n0, "the text item is drawn");
         assert_eq!(k1 - k0, n1 - n0, "the text item goes before (under) the knob");
+        // the layout places the bar itself (global section), a text item after it: the knob is still on top
+        let bar = r#"{ "Type": "osu.Game.Skinning.LegacyHealthDisplay, osu.Game" }"#;
+        let (k2, n2) = draw(&format!(r#""global": [{bar}], "osu": []"#));
+        let (k3, n3) = draw(&format!(r#""global": [{bar}, {text}], "osu": [{text}]"#));
+        assert!(n3 > n2, "the text items are drawn");
+        assert_eq!(k3 - k2, n3 - n2, "the text items go before (under) the knob");
     }
 
     #[test]
