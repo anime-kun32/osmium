@@ -304,9 +304,13 @@ fn put_text(b: &mut Vec<u8>, x: &str) {
 /// One score as stable writes it, both a scores.db entry and a whole .osr file: mode, version, map MD5, player, the score's
 /// checksum (`replay_md5`), counts, score, max combo, perfect, mods, HP graph (null when empty), date ticks, the replay bytes
 /// (−1 = null when empty), online id (i64 since 20140721), Target Practice's position total.
+/// A score with its own rate mod `speed` is written as an osu!(lazer) replay (version `LAZER_VERSION`, its score info appended), so
+/// lazer plays it at that speed; osmium reads it back the same.
 pub fn write_score(s: &Score) -> Vec<u8> {
+    let lazer = s.speed.is_some();
+    let version = if lazer { LAZER_VERSION } else { s.version };
     let mut b = vec![s.mode];
-    b.extend(s.version.to_le_bytes());
+    b.extend(version.to_le_bytes());
     for x in [&s.beatmap_md5, &s.player, &s.replay_md5] { put_str(&mut b, x) }
     for x in [s.n300, s.n100, s.n50, s.geki, s.katu, s.miss] { b.extend(x.to_le_bytes()) }
     b.extend(s.score.to_le_bytes());
@@ -318,16 +322,51 @@ pub fn write_score(s: &Score) -> Vec<u8> {
     b.extend(if s.replay_data.is_empty() { -1 } else { s.replay_data.len() as i32 }.to_le_bytes());
     b.extend(&s.replay_data);
     // the online id's size follows the score's version, as the reader expects (stable writes current versions only: i64)
-    if s.version >= 20140721 { b.extend(s.online_id.to_le_bytes()) } else if s.version >= 20121008 { b.extend((s.online_id as i32).to_le_bytes()) }
-    if let Some(t) = s.target_practice_acc { b.extend(t.to_le_bytes()) }
-    // osu!(lazer)'s score info (its LegacyReplaySoloScoreInfo, LZMA'd JSON) with the rate mod's setting; stable stops reading before it
-    if let Some(x) = s.speed {
-        let acronym = if s.mods & 256 != 0 { "HT" } else if s.mods & 512 != 0 { "NC" } else { "DT" };
-        let info = lzma(&format!("{{\"online_id\":-1,\"mods\":[{{\"acronym\":\"{acronym}\",\"settings\":{{\"speed_change\":{x}}}}}]}}"));
-        b.extend((info.len() as i32).to_le_bytes());
-        b.extend(info);
+    if version >= 20140721 { b.extend(s.online_id.to_le_bytes()) } else if version >= 20121008 { b.extend((s.online_id as i32).to_le_bytes()) }
+    match s.speed {
+        None => if let Some(t) = s.target_practice_acc { b.extend(t.to_le_bytes()) },
+        // lazer's score info (no mod-specific data before it)
+        Some(x) => {
+            let info = lzma(&lazer_score_info(s, x));
+            b.extend((info.len() as i32).to_le_bytes());
+            b.extend(info);
+        }
     }
     b
+}
+
+/// The first osu!(lazer) replay version: lazer reads a file at or past it as its own (no Classic mod added, the score info's mods
+/// and counts taken).
+pub const FIRST_LAZER_VERSION: i32 = 30000000;
+/// The version osmium writes lazer-format replays with: lazer's latest (`LegacyScoreEncoder.LATEST_VERSION`), so it reads the score
+/// info and doesn't reconvert the total score.
+pub const LAZER_VERSION: i32 = 30000019;
+
+/// osu!(lazer)'s score info (its `LegacyReplaySoloScoreInfo` JSON) for `s`: the legacy mods as lazer converts them, plus Classic (lazer
+/// adds it to every stable score, for stable's mechanics), the rate mod with its `speed_change` setting, and the counts as lazer's
+/// statistics (its legacy count mapping per ruleset).
+fn lazer_score_info(s: &Score, speed: f64) -> String {
+    let m = s.mods;
+    let speed_mod = |a: &str| format!("{{\"acronym\":\"{a}\",\"settings\":{{\"speed_change\":{speed}}}}}");
+    let mut mods = vec![r#"{"acronym":"CL"}"#.to_string()];
+    if m & 512 != 0 { mods.push(speed_mod("NC")) } else if m & 64 != 0 { mods.push(speed_mod("DT")) }
+    if m & 256 != 0 { mods.push(speed_mod("HT")) }
+    if m & 16384 != 0 { mods.push(r#"{"acronym":"PF"}"#.into()) } else if m & 32 != 0 { mods.push(r#"{"acronym":"SD"}"#.into()) }
+    if m & (1 << 22) != 0 { mods.push(r#"{"acronym":"CN"}"#.into()) } else if m & 2048 != 0 { mods.push(r#"{"acronym":"AT"}"#.into()) }
+    let plain = [(1, "NF"), (2, "EZ"), (8, "HD"), (16, "HR"), (128, "RX"), (1024, "FL"), (4096, "SO"), (8192, "AP"), (1 << 23, "TP"), (1 << 20, "FI"), (1 << 21, "RD"),
+        (1 << 30, "MR"), (1 << 25, "DS"), (1 << 26, "1K"), (1 << 28, "2K"), (1 << 27, "3K"), (1 << 15, "4K"), (1 << 16, "5K"), (1 << 17, "6K"), (1 << 18, "7K"), (1 << 19, "8K"),
+        (1 << 24, "9K"), (1 << 29, "SV2")];
+    // (Touch Device is an osu! mod only)
+    mods.extend(plain.iter().chain(if s.mode == 0 { &[(4, "TD")][..] } else { &[] }).filter(|(bit, _)| m & bit != 0).map(|(_, a)| format!("{{\"acronym\":\"{a}\"}}")));
+    let n = |v: i16| v.max(0) as i32;
+    let stats: Vec<(&str, i32)> = match s.mode {
+        1 => vec![("great", n(s.n300)), ("ok", n(s.n100)), ("large_bonus", n(s.geki) + n(s.katu)), ("miss", n(s.miss))],
+        2 => vec![("great", n(s.n300)), ("large_tick_hit", n(s.n100)), ("small_tick_hit", n(s.n50)), ("small_tick_miss", n(s.katu)), ("miss", n(s.miss))],
+        3 => vec![("perfect", n(s.geki)), ("great", n(s.n300)), ("good", n(s.katu)), ("ok", n(s.n100)), ("meh", n(s.n50)), ("miss", n(s.miss))],
+        _ => vec![("great", n(s.n300)), ("ok", n(s.n100)), ("meh", n(s.n50)), ("miss", n(s.miss))],
+    };
+    let stats: Vec<String> = stats.into_iter().filter(|x| x.1 != 0).map(|(k, v)| format!("\"{k}\":{v}")).collect();
+    format!("{{\"online_id\":-1,\"mods\":[{}],\"statistics\":{{{}}},\"maximum_statistics\":{{}},\"client_version\":\"\",\"user_id\":-1,\"pauses\":[]}}", mods.join(","), stats.join(","))
 }
 
 /// `text` LZMA-compressed as stable and lazer store it: the 13-byte header with the unpacked size, no end marker.
@@ -531,7 +570,8 @@ fn read_score(r: &mut Reader) -> R<Score> {
     let n = r.i32()?; // replay byte array: len>0 => bytes follow, <0 => null
     if n > 0 { s.replay_data = r.take(n as usize)?.to_vec(); }
     if s.version >= 20140721 { s.online_id = r.i64()?; } else if s.version >= 20121008 { s.online_id = r.i32()? as i64; }
-    if s.mods & (1 << 23) != 0 { s.target_practice_acc = Some(r.f64()?); }
+    // (osu!(lazer)'s files carry no Target Practice total)
+    if s.mods & (1 << 23) != 0 && s.version < FIRST_LAZER_VERSION { s.target_practice_acc = Some(r.f64()?); }
     Ok(s)
 }
 
@@ -608,18 +648,23 @@ pub fn parse_osr(b: &[u8]) -> io::Result<Replay> {
 mod tests {
     use super::*;
 
-    /// A rate mod's own speed goes into lazer's score info after the stable fields and comes back; without one nothing is appended.
+    /// A rate mod's own speed makes the file a lazer replay (its version, its score info with the mods as lazer names them, Classic and
+    /// the speed setting, and the counts) that comes back the same; without one it stays stable's.
     #[test]
     fn osr_keeps_a_custom_speed() {
-        let s = Score { version: 99999999, mods: 64 | 512, replay_data: compress_replay(&[Frame { time: 5, x: 1.0, y: 2.0, buttons: 1 }], 3), speed: Some(1.25), ..Default::default() };
-        let r = parse_osr(&write_score(&s)).unwrap();
-        assert_eq!((r.score.speed, r.frames.len(), r.seed), (Some(1.25), 1, 3));
+        let s = Score { version: 20260924, mods: 64 | 512 | 8 | (1 << 23), n300: 10, n100: 2, miss: 1, replay_data: compress_replay(&[Frame { time: 5, x: 1.0, y: 2.0, buttons: 1 }], 3),
+            target_practice_acc: Some(5.0), speed: Some(1.25), ..Default::default() };
+        let b = write_score(&s);
+        assert_eq!(b[1..5], LAZER_VERSION.to_le_bytes());
+        let r = parse_osr(&b).unwrap();
+        assert_eq!((r.score.speed, r.score.version, r.score.target_practice_acc, r.frames.len(), r.seed), (Some(1.25), LAZER_VERSION, None, 1, 3));
+        assert_eq!(lazer_score_info(&s, 1.25), r#"{"online_id":-1,"mods":[{"acronym":"CL"},{"acronym":"NC","settings":{"speed_change":1.25}},{"acronym":"HD"},{"acronym":"TP"}],"statistics":{"great":10,"ok":2,"miss":1},"maximum_statistics":{},"client_version":"","user_id":-1,"pauses":[]}"#);
         let plain = write_score(&Score { speed: None, ..s.clone() });
-        assert_eq!(parse_osr(&plain).unwrap().score.speed, None);
-        assert!(write_score(&s).len() > plain.len());
+        let p = parse_osr(&plain).unwrap();
+        assert_eq!((p.score.speed, p.score.version, p.score.target_practice_acc), (None, 20260924, Some(5.0)));
     }
 
-    // test data uses version 99999999: any number past the format thresholds, not a game build
+    // test data uses version 29999999: past every stable format threshold, below osu!(lazer)'s versions, not a game build
     fn s(x: &str) -> Vec<u8> { let mut v = vec![0x0b, x.len() as u8]; v.extend(x.as_bytes()); v }
 
     /// A leaderboard reply's changes rewrite the entry whole; the next entry is untouched.
@@ -655,10 +700,10 @@ mod tests {
 
     #[test]
     fn collections_roundtrip() {
-        let mut b = 99999999i32.to_le_bytes().to_vec();
+        let mut b = 29999999i32.to_le_bytes().to_vec();
         b.extend(1i32.to_le_bytes()); b.extend(s("fav")); b.extend(2i32.to_le_bytes()); b.extend(s("aa")); b.extend(s("bb"));
         assert_eq!(parse_collections(&b).unwrap().1, vec![("fav".into(), vec!["aa".into(), "bb".into()])]);
-        assert_eq!(write_collections(99999999, &parse_collections(&b).unwrap().1), b);
+        assert_eq!(write_collections(29999999, &parse_collections(&b).unwrap().1), b);
         // a 200-byte name needs a two-byte length
         let long = vec![("x".repeat(200), vec![])];
         assert_eq!(parse_collections(&write_collections(1, &long)).unwrap(), (1, long));
@@ -666,9 +711,9 @@ mod tests {
 
     #[test]
     fn scores_roundtrip() {
-        let mut b = 99999999i32.to_le_bytes().to_vec();
+        let mut b = 29999999i32.to_le_bytes().to_vec();
         b.extend(1i32.to_le_bytes()); b.extend(s("md5")); b.extend(1i32.to_le_bytes());
-        b.push(0); b.extend(99999999i32.to_le_bytes()); b.extend(s("md5")); b.extend(s("me")); b.extend(s("rep"));
+        b.push(0); b.extend(29999999i32.to_le_bytes()); b.extend(s("md5")); b.extend(s("me")); b.extend(s("rep"));
         for x in [300i16, 10, 5, 20, 8, 1] { b.extend(x.to_le_bytes()); }
         b.extend(123456i32.to_le_bytes()); b.extend(400i16.to_le_bytes()); b.push(0);
         b.extend((1i32 << 23).to_le_bytes()); b.push(0);
@@ -702,13 +747,13 @@ mod tests {
     }
 
     fn sc(mode: u8, score: i32, ticks: i64) -> Score {
-        Score { mode, version: 99999999, beatmap_md5: "md5".into(), player: "me".into(), replay_md5: "chk".into(), score, timestamp_ticks: ticks, n300: 3, ..Default::default() }
+        Score { mode, version: 29999999, beatmap_md5: "md5".into(), player: "me".into(), replay_md5: "chk".into(), score, timestamp_ticks: ticks, n300: 3, ..Default::default() }
     }
 
     #[test]
     fn written_scores_read_back() {
         let s = Score { hp_graph: "0|1,".into(), replay_data: vec![9, 8], online_id: 5, mods: 1 << 23, target_practice_acc: Some(2.5), ..sc(0, 1000, 77) };
-        let mut db = 99999999i32.to_le_bytes().to_vec();
+        let mut db = 29999999i32.to_le_bytes().to_vec();
         db.extend(1i32.to_le_bytes()); db.extend(s_("md5")); db.extend(1i32.to_le_bytes()); db.extend(write_score(&s));
         let back = &parse_scores(&db).unwrap().1[0].1[0];
         assert_eq!((back.score, back.hp_graph.as_str(), back.replay_data.clone(), back.online_id, back.target_practice_acc), (1000, "0|1,", vec![9, 8], 5, Some(2.5)));
