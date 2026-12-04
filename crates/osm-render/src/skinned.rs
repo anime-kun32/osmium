@@ -975,22 +975,24 @@ impl Scene {
     fn border(&self, sp: &Sprites) -> [u8; 3] { let c = self.bm_border.filter(|_| self.beatmap_skin).unwrap_or(sp.border); [c.0, c.1, c.2] }
 
     fn draw_cursor(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32)) {
-        let (inp, t) = self.cursor_inputs(t);
-        draw_cursor_inputs(cv, sp, &inp, t, ratio, at)
+        let (inp, t, frac) = self.cursor_inputs(t);
+        draw_cursor_frac(cv, sp, &inp, t, frac, ratio, at, 1.0, f64::NEG_INFINITY..f64::INFINITY)
     }
 
     /// The cursor's recent frames and the time to draw them at on the game clock (stable fades the trail and runs the expand on game
     /// time, so DT / HT don't speed them up or slow them down); song time without a clock.
-    fn cursor_inputs(&self, t: i32) -> (std::borrow::Cow<'_, [judge::Input]>, i32) {
+    /// The third value: the clock's fraction of a ms past that time, with `cursor_sub_ms` (else 0: whole ms, as stable's clock).
+    fn cursor_inputs(&self, t: i32) -> (std::borrow::Cow<'_, [judge::Input]>, i32, f32) {
         let inp = &self.judged.inputs;
-        let Some((gc, now)) = &self.clock else { return (inp.into(), t) };
+        let Some((gc, now)) = &self.clock else { return (inp.into(), t, 0.0) };
         // the trail's 500 ms and the expand's look-back (1000 + 200 ms) of game time, and the frame before
         let from = inp.partition_point(|i| i.t < gc.song_at(now - 1500.0)).saturating_sub(1);
         // (and the next one: a replay's cursor is between two frames)
         let upto = (inp.partition_point(|i| i.t <= t) + 1).min(inp.len());
         // song time can trail the game clock's look-back (the fail slow-down, end of play): keep at least the cursor's frame
         let from = from.min(upto.saturating_sub(1));
-        (inp[from..upto].iter().map(|i| judge::Input { t: gc.game_at(i.t).round() as i32, ..*i }).collect(), now.round() as i32)
+        let frac = if self.cursor_sub_ms { (now - now.round()) as f32 } else { 0.0 };
+        (inp[from..upto].iter().map(|i| judge::Input { t: gc.game_at(i.t).round() as i32, ..*i }).collect(), now.round() as i32, frac)
     }
 
     pub fn render_skinned(&self, t: i32, w: usize, h: usize, sp: &Sprites) -> Vec<u32> { self.draw_skinned(t, w, h, sp).raster() }
@@ -1675,8 +1677,8 @@ impl Scene {
             cv.bursts = 0..0;
             let a = match (self.cursor_out, &self.clock) { (Some(t0), Some((_, now))) => (1.0 - (now - t0) / 300.0).clamp(0.0, 1.0) as f32, (Some(_), None) => 0.0, _ => 1.0 };
             // (no new trail pieces once it is invisible)
-            let (inp, t) = self.cursor_inputs(t);
-            draw_cursor_fading(&mut cv, sp, &inp, t, ratio, at, a, f64::NEG_INFINITY..if a > 0.001 { f64::INFINITY } else { f64::NEG_INFINITY });
+            let (inp, t, frac) = self.cursor_inputs(t);
+            draw_cursor_frac(&mut cv, sp, &inp, t, frac, ratio, at, a, f64::NEG_INFINITY..if a > 0.001 { f64::INFINITY } else { f64::NEG_INFINITY });
             return cv;
         }
         self.draw_break_rank(&mut cv, sp, t, ratio, layer_a, acc_y);
@@ -2212,19 +2214,28 @@ pub fn draw_cursor_inputs(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
 /// `draw_cursor_inputs` with the cursor sprite at alpha `a` (`cursormiddle` copies it); trail pieces spawn only while
 /// the cursor is visible (alpha > 0.001): within `trail` (from showing up to going), and they keep their own fades.
 pub fn draw_cursor_fading(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t: i32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32), a: f32, trail: std::ops::Range<f64>) {
+    draw_cursor_frac(cv, sp, inp, t, 0.0, ratio, at, a, trail)
+}
+
+/// `draw_cursor_fading` at `t` + `frac` ms for the cursor's position and its trail's head and ages (the expand and the legacy trail
+/// stay on whole ms): motion-blurred video sub-frames under a ms apart each get their own cursor position.
+#[allow(clippy::too_many_arguments)]
+fn draw_cursor_frac(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t: i32, frac: f32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32), a: f32, trail: std::ops::Range<f64>) {
+    let tf = t as f64 + frac as f64;
     cv.cursor = Some(cv.cmds.len());
     if inp.is_empty() { return }
     cv.presses = Some((t, presses(inp, t).map(|(pt, p)| (pt, at(p.0, p.1))).collect()));
     let Some(c) = &sp.cursor else { return };
     let screen = |i: &judge::Input| at(i.x, i.y);
-    let pos_at = |t: i32| {
-        let n = inp.partition_point(|i| i.t <= t);
+    let pos_at_f = |t: f64| {
+        let n = inp.partition_point(|i| i.t as f64 <= t);
         if n == 0 { screen(&inp[0]) } else if n == inp.len() { screen(&inp[n - 1]) } else {
             let (a, b) = (&inp[n - 1], &inp[n]);
-            let f = if b.t == a.t { 0.0 } else { (t - a.t) as f32 / (b.t - a.t) as f32 };
+            let f = if b.t == a.t { 0.0 } else { ((t - a.t as f64) / (b.t - a.t) as f64) as f32 };
             at(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
         }
     };
+    let pos_at = |t: i32| pos_at_f(t as f64);
     let expand = sp.ini.bool("CursorExpand", true);
     // trail pieces are at most 500 ms old
     let expansion = Expand::new(inp, t.saturating_sub(1000), t);
@@ -2243,7 +2254,7 @@ pub fn draw_cursor_fading(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
             let inside = |p: (f32, f32)| (-100.0..cw + 100.0).contains(&p.0.round()) && (-100.0..ch + 100.0).contains(&p.1.round());
             let mut path: Vec<(f64, (f32, f32))> = inp[inp.partition_point(|i| i.t < t - 500).saturating_sub(1)..].iter()
                 .take_while(|i| i.t <= t).map(|i| (i.t as f64, screen(i))).collect();
-            if path.last().is_some_and(|p| p.0 < t as f64) { path.push((t as f64, pos_at(t))) }
+            if path.last().is_some_and(|p| p.0 < tf) { path.push((tf, pos_at_f(tf))) }
             path.retain(|p| trail.contains(&p.0));
             let lerp = |a: (f32, f32), b: (f32, f32), f: f32| (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
             let mut pts = vec![];
@@ -2265,7 +2276,7 @@ pub fn draw_cursor_fading(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
                     let q = lerp(last, p, (i + 1) as f32 / n2);
                     let g = (((q.0 - a.0) * (p.0 - a.0) + (q.1 - a.1) * (p.1 - a.1)) / seg).clamp(0.0, 1.0) as f64;
                     // aged in the caller's clock (game time in play: `Scene::cursor_inputs`)
-                    let age = (t as f64 - (ta + (tb - ta) * g)) as f32;
+                    let age = (tf - (ta + (tb - ta) * g)) as f32;
                     if age < 500.0 { pts.push((lerp(last, p, i as f32 / n2), age)) }
                 }
                 if n2 >= 1.0 { last = lerp(last, p, n2.floor() / n2) }
@@ -2290,7 +2301,7 @@ pub fn draw_cursor_fading(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
             }
         }
     }
-    let pos = pos_at(t);
+    let pos = pos_at_f(tf);
     // the hit object brightness takes the cursor and its trail along
     let from = cv.cursor.unwrap_or(cv.cmds.len());
     // dimmer: its colours; brighter: its highlights (a boost marker before it, ended after)

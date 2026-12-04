@@ -222,6 +222,8 @@ pub fn run(a: &[String], inst: &Path) {
     (scene.key_overlay, scene.key_overlay_on_top, scene.mod_icons_stay, scene.mouse_lamps) = (true, true, true, true);
     scene.interface = cfg.bool("ShowInterface", true);
     scene.ruleset_hud_off = hide_hud;
+    // the cursor between whole ms: motion blur's sub-frames are closer together than that
+    scene.cursor_sub_ms = true;
     scene.mod_icons_at = Some(0.0);
     let cs = osm_beatmap::difficulty::adjust(bm.difficulty.get("CircleSize").copied().unwrap_or(5.0), 1.3, mods);
     let auto_size = if cfg.bool("AutomaticCursorSizing", false) && mode == 0 { 1.0 - 0.7 * (cs - 4.0) as f32 / 5.0 } else { 1.0 };
