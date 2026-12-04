@@ -32,6 +32,9 @@ pub const DON_L: i32 = 1;
 pub const DON_R: i32 = 4;
 pub const KAT_L: i32 = 2;
 pub const KAT_R: i32 = 8;
+/// Live input: the drum bits pressed anew this update, shifted up by this (a held half pressed again through another key counts too,
+/// which the held bits alone can't show)
+pub const PRESS_SHIFT: i32 = 24;
 
 /// A press the ruleset reacted to (stable's per-press click handler): the drum lights and plays it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -680,6 +683,20 @@ mod tests {
         // the big don hit with one key: its first hit only
         assert!(ev.iter().any(|e| e.obj == 2 && e.code == GREAT | FIRST_HIT));
         assert_eq!(s.taiko_drums().len(), 3);
+    }
+
+    #[test]
+    fn live_repress_of_a_held_half_counts() {
+        // centre left held from before the first don; the don is hit by pressing it again through another input (the press bits)
+        let bm = map();
+        let mut s = Session::new(&bm, 0, Opts { taiko: true, ..Opts::default() });
+        for f in 0..(1200 / 16) {
+            let t = f * 16;
+            let press = if t <= 1000 && 1000 < t + 16 { DON_L << PRESS_SHIFT } else { 0 };
+            s.push(Input { t, x: 0.0, y: 0.0, keys: DON_L | press });
+            s.advance_to(t + 1);
+        }
+        assert!(s.events().iter().any(|e| e.obj == 0 && e.code == GREAT), "{:?}", s.events());
     }
 
     #[test]

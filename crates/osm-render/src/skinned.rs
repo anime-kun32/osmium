@@ -31,7 +31,7 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
     pub(crate) entry: Vec<(char, Sp)>, /// stable's default faces: Aller, Aller Light, Aller Bold (key-overlay labels, lazer layout texts)
     pub(crate) label_font: [Option<fontdue::Font>; 3], /// rendered key-overlay labels by (key, px bits)
     labels: std::sync::Mutex<std::collections::HashMap<(usize, u32), Option<Arc<Image>>>>, pub(crate) font: Vec<(char, Sp)>, /// health bar: bg, colour, [normal, HP < 100, HP < 40] knob, marker layout (else the old `scorebar-ki` one)
-    bar: Option<(Sp, Vec<Sp>, [Option<Sp>; 3], bool)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, rate_arrow: Option<Sp>, mod_icons: Vec<(i32, Sp)>, lighting: Option<Sp>, pub(crate) star2: Option<Sp>,
+    bar: Option<(Sp, Vec<Sp>, [Option<Sp>; 3], bool)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, rate_arrow: Option<Sp>, mod_icons: Vec<(i32, Sp)>, pub(crate) lighting: Option<Sp>, pub(crate) star2: Option<Sp>,
     /// `particle50/100/300`, only when found in the same source as `hit<N>` (loads it from the judgement texture's source)
     particles: Vec<(i32, Sp)>,
     /// `comboburst-N` frames, else `comboburst` (std ruleset)
@@ -278,7 +278,7 @@ pub fn miss_frame(dt: i32, r: f32) -> (f32, f32, f32) {
 
 /// The play's random effects that stable spawns with RNG draws.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Fx { Particles, Fountain, Smoke, Miss, FailSpin, ManiaBurst }
+pub enum Fx { Particles, Fountain, Smoke, Miss, FailSpin, ManiaBurst, TaikoPopup }
 
 /// Stable's RNG draws for each effect instance, taken from the shared generator the first frame the instance shows (≈ when stable
 /// spawns it) and kept for the play, so redrawing a frame repeats it.
@@ -970,7 +970,7 @@ impl Scene {
             for (x, y, rot, a) in smoke(&self.judged.inputs, self.smoke_last, clock, now, (s.img.w / s.scale) as f32, ratio, at, &turn) { sprite(&mut cv, s, x, y, ratio, 0.625 * 0.5, rot, (255, 255, 255), a, true) }
         }
         let smoke_end = cv.cmds.len();
-        for (n, &(s, combo)) in self.combo_bursts().iter().enumerate().filter(|(_, b)| (b.0..b.0 + 1200).contains(&t)) {
+        for (n, &(s, combo)) in self.combo_bursts().iter().enumerate().filter(|(_, b)| (b.0..b.0 + if self.taiko.is_some() { 1900 } else { 1200 }).contains(&t)) {
             let bursts = self.catch.as_ref().map_or(&sp.bursts, |c| &c.sprites.bursts);
             let len = bursts.len().max(1);
             let random = sp.ini.bool("ComboBurstRandom", false).then_some(bursts.len());
@@ -981,6 +981,20 @@ impl Scene {
                     let a = self.completion_alpha(t, s, |t| if ((t - s) as f32) < life { 1.0 - ease_out((t - s) as f32 / life) } else { 0.0 });
                     sprite(&mut cv, star, x * ratio, y * ratio, ratio, 0.625 * sc, rot, (255, 255, 255), a, false)
                 }
+            }
+            // taiko: its own burst, `taiko-flower-group` frames in turn, rising out of the drum (BottomCentre at (54, 141)): fading in over
+            // 200 ms, growing 0.6 → 1 over 800 (ease out), fading out over [1600, 1900] (ease in)
+            if let Some(ts) = self.taiko.as_ref().filter(|_| self.combo_burst) {
+                let fl = &ts.sprites.flower;
+                if let Some(f) = fl.get(n % fl.len().max(1)) {
+                    let dt = (t - s) as f32;
+                    let sc = 0.6 + 0.4 * ease_out(dt / 800.0);
+                    let a = if dt < 200.0 { dt / 200.0 } else if dt < 1600.0 { 1.0 } else { 1.0 - ((dt - 1600.0) / 300.0).clamp(0.0, 1.0).powi(2) };
+                    let (fw, fh) = ((f.img.w / f.scale) as f32 * 0.625 * sc, (f.img.h / f.scale) as f32 * 0.625 * sc);
+                    sprite(&mut cv, f, 54.0 * ratio, (141.0 - fh / 2.0) * ratio, ratio, 0.625 * sc, 0.0, (255, 255, 255), a.max(0.0), false);
+                    let _ = fw;
+                }
+                continue;
             }
             let pick = d.pick.unwrap_or(n % len);
             let Some(b) = bursts.get(pick).filter(|_| self.combo_burst) else { continue };
@@ -1277,7 +1291,11 @@ impl Scene {
         let playfield_end = cv.cmds.len();
         cv.overlay = playfield_end;
         // Flashlight: the ruleset's layer after the hit objects (the storyboard Overlay layer goes under it), under the HUD
-        if let (Some(fl), Some(img)) = (&self.flashlight, &sp.flashlight) { fl.draw(&mut cv, img) }
+        if let (Some(fl), Some(img)) = (&self.flashlight, &sp.flashlight) {
+            fl.draw(&mut cv, img);
+            // taiko's Flashlight also blacks out everything right of the 4:3 field's 640 units
+            if self.taiko.is_some() && w as f32 > 640.0 * ratio { crate::taiko::rect(&mut cv, 640.0 * ratio, 0.0, w as f32 - 640.0 * ratio, h as f32, 1.0) }
+        }
         // the hit error meter is the ruleset's too (after the flashlight), so it goes under the scoreboard, the replay overlay and the HUD
         self.draw_hit_error(&mut cv, sp, t, ratio, w as f32 / ratio, self.hit_errors(t), self.windows);
         cv.hud = Some(cv.cmds.len());
@@ -1335,10 +1353,42 @@ impl Scene {
                 (_, Some(_)) => 1.0 + 0.6 * bar_h,
                 _ => 1.0,
             } };
-            let add = *marker && look >= 100.0;
+            let mut add = *marker && look >= 100.0;
             let bypass = *marker && look < 40.0;
+            let mut knob_rot = 0.0;
+            let mut ks = ks;
+            if self.taiko.is_some() {
+                let rate = osm_beatmap::score::to_rate(1.0, self.mods);
+                // the taiko bar's knob grows in (0 → 1) and turns from −4 rad over its first second (game ms from the load; an HP gain's
+                // bump replaces the growth)
+                let from_load = match (&self.clock, self.mod_icons_at) { (Some((_, now)), Some(at)) => now - at, _ => (t + self.lead_in) as f64 / rate };
+                let e = ease_out((from_load / 1000.0).clamp(0.0, 1.0) as f32);
+                if bump.is_none() && self.knob_scale.is_none() { ks = e }
+                knob_rot = -4.0 * (1.0 - e);
+                // a full bar (HP exactly 200, not Relax): an additive copy of the colour bar pulses 0.2 → 1 → 0.12 every 2 s (stable adds it
+                // to its layer twice), the knob turns additive; leaving 200 fades the copy out over 50 ms
+                let ev = &self.judged.events;
+                let upto = ev.partition_point(|x| x.t <= t);
+                if self.mods & 0x80 == 0 && upto > 0 {
+                    let full = |x: &judge::Event| x.hp == 200.0;
+                    let (run_end, out_at) = if full(&ev[upto - 1]) { (upto - 1, None) } else {
+                        let k = ev[..upto].iter().rposition(full);
+                        (k.unwrap_or(0), k.map(|k| ev[k + 1].t))
+                    };
+                    if full(&ev[run_end]) {
+                        let mut k0 = run_end;
+                        while k0 > 0 && full(&ev[k0 - 1]) { k0 -= 1 }
+                        let pulse = |at: i32| { let p = ((at - ev[k0].t) as f64 / rate).rem_euclid(2000.0) as f32; if p < 1000.0 { 0.2 + 0.8 * p / 1000.0 } else { 1.0 - 0.88 * (p - 1000.0) / 1000.0 } };
+                        let ga = match out_at { None => { add = true; pulse(t) } Some(o) => pulse(o) * (1.0 - ((t - o) as f64 / rate / 50.0).clamp(0.0, 1.0) as f32) };
+                        if ga > 0.0 {
+                            let (qw, qh) = (col.img.w as f32 / col.scale as f32 * k, col.img.h as f32 / col.scale as f32 * k);
+                            for _ in 0..2 { cv.cmds.push(Cmd::Sprite { img: col.img.clone(), cx: bx * ratio + qw / 2.0, cy: by * ratio + qh / 2.0, w: qw, h: qh, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [tc.0, tc.1, tc.2].map(|v| v as f32 / 255.0), alpha: ga * bar_a, additive: true }) }
+                        }
+                    }
+                }
+            }
             let knob_from = cv.cmds.len();
-            if let Some(mk) = knobs[if look < 40.0 { 2 } else if look < 100.0 { 1 } else { 0 }].as_ref().filter(|_| !bypass) { sprite(&mut cv, mk, kx, ky, ratio, 0.625 * ks, 0.0, tc, bar_a, add) }
+            if let Some(mk) = knobs[if look < 40.0 { 2 } else if look < 100.0 { 1 } else { 0 }].as_ref().filter(|_| !bypass) { sprite(&mut cv, mk, kx, ky, ratio, 0.625 * ks, knob_rot, tc, bar_a, add) }
             if let Some(mk) = &knobs[0] {
                 for (g, _) in self.hp_gains(t).take_while(|&(g, _)| t - g < 120).filter(|&(_, hp)| hp > 180.0) {
                     let e = ease_out((t - g) as f32 / 120.0);
@@ -1429,7 +1479,10 @@ impl Scene {
         }
         let keys_to = cv.cmds.len();
         self.draw_mod_icons(&mut cv, sp, ratio, layer_a);
-        self.draw_score(&mut cv, sp, t, ratio, layer_a, acc_y);
+        // taiko's accuracy sits 0.8 of the score's height lower (its progress pie and break letter stay); its score gains pop under the score
+        let score_h = acc_y - if sp.new_style() { 3.0 } else { 0.0 };
+        self.draw_score(&mut cv, sp, t, ratio, layer_a, if self.taiko.is_some() { acc_y + score_h * 0.8 } else { acc_y });
+        if self.taiko.is_some() { self.draw_taiko_popups(&mut cv, sp, t, ratio, layer_a, score_h) }
         // (where lazer's ruleset HUD section starts, see the knob below)
         let layout_from = cv.cmds.len();
         self.draw_layout_items(&mut cv, sp, t, layer_a);

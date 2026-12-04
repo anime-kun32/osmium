@@ -4950,6 +4950,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut catch_sounds = 0usize;
     // taiko: drum presses and results whose sounds were played; the map is a taiko map (its folder's taiko samples count)
     let (mut taiko_drums, mut taiko_results) = (0usize, 0usize);
+    // taiko: the drum keys down and the mouse sides held at the last update (for the instant presses)
+    let mut taiko_prev = ([false; 4], 0i32);
     let taiko_native = map_mode == 1;
     // section pass / fail sound: next break to judge, (song time due, pass) of the pending one
     let mut section: (usize, Option<(i32, bool)>) = (0, None);
@@ -5185,7 +5187,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // catch: on the catcher (no easing), sized by its own combo steps
             match session.catcher() {
                 Some(c) => { let r = h as f32 / 480.0; fl.step_catch(now - fl_t, ((w as f32 - 512.0 * r) / 2.0 + c.x * r, (h as f32 - 384.0 * r) / 4.0 * 3.0 + osm_beatmap::catch::PLATE_Y * r), combo, in_break, paused_at.is_some()) }
-                // taiko: fixed at (208, 208) on the playfield (shortcut: its black cover right of x 640 isn't drawn)
+                // taiko: fixed at (208, 208) on the playfield (its black cover right of x 640 is the scene's)
                 None if taiko => { let r = h as f32 / 480.0; fl.step(now - fl_t, ((w as f32 - 512.0 * r) / 2.0 + 208.0 * r, (h as f32 - 384.0 * r) / 4.0 * 3.0 + 208.0 * r), combo, in_break, false, paused_at.is_some()) }
                 None => fl.step(now - fl_t, cursor, combo, in_break, !session.open_follow().is_empty(), paused_at.is_some()),
             }
@@ -5549,11 +5551,19 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             } else if taiko {
                 // taiko: the left mouse button and the centre keys hit the centre (left / right half), the right button and the rim keys
                 // the rim; the bits are stable's replay buttons (Left1 / Left2 centre, Right1 / Right2 rim)
-                use osm_beatmap::taiko::judge::{DON_L, DON_R, KAT_L, KAT_R};
+                use osm_beatmap::taiko::judge::{DON_L, DON_R, KAT_L, KAT_R, PRESS_SHIFT};
                 let b = &ctx.opts.borrow().binds;
                 let mouse = if ctx.playing.get() && ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) { 0 } else { win.mouse_buttons() & 3 };
-                mouse | (win.is_xna_down(b.key(TAIKO_INNER_LEFT)) as i32 * DON_L) | (win.is_xna_down(b.key(TAIKO_INNER_RIGHT)) as i32 * DON_R)
-                    | (win.is_xna_down(b.key(TAIKO_OUTER_LEFT)) as i32 * KAT_L) | (win.is_xna_down(b.key(TAIKO_OUTER_RIGHT)) as i32 * KAT_R) | (win.is_xna_down(smoke) as i32 * 16)
+                let bits = [DON_L, DON_R, KAT_L, KAT_R];
+                let down = [TAIKO_INNER_LEFT, TAIKO_INNER_RIGHT, TAIKO_OUTER_LEFT, TAIKO_OUTER_RIGHT].map(|k| win.is_xna_down(b.key(k)));
+                let held = mouse | down.iter().zip(bits).fold(0, |a, (&d, bit)| a | d as i32 * bit) | (win.is_xna_down(smoke) as i32 * 16);
+                // stable's instant presses: a key down that wasn't at the last update, a mouse button down while its side (the button, or a
+                // key press on that side) wasn't
+                let mut new = (0..4).filter(|&k| down[k] && !taiko_prev.0[k]).fold(0, |a, k| a | bits[k]);
+                if mouse & 1 != 0 && taiko_prev.1 & 1 == 0 { new |= DON_L }
+                if mouse & 2 != 0 && taiko_prev.1 & 2 == 0 { new |= KAT_L }
+                taiko_prev = (down, (mouse & 1 != 0 || new & 5 != 0) as i32 | ((mouse & 2 != 0 || new & 10 != 0) as i32) << 1);
+                held | new << PRESS_SHIFT
             } else { k }
         };
         // input is recorded from the song's start (the cursor is drawn from it), judging only from `t_start`
@@ -5725,6 +5735,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             };
             // a catch frame also counts as important when the move / dash keys change (the ruleset's important frames)
             let catch_keys = keys & (osm_beatmap::judge::CATCH_LEFT | osm_beatmap::judge::CATCH_RIGHT | 5);
+            if taiko { rec.instant(t, pos, keys & 31, keys >> osm_beatmap::taiko::judge::PRESS_SHIFT & 15) }
             let rec_important = rec.update(sixty, t, pos, if mania { 0 } else { keys & 31 }, session.events().last(), fail.is_some(), session.v2_portions());
             let moved = catch && std::mem::replace(&mut catch_important, catch_keys) != catch_keys;
             if moved && !rec_important && !sixty { rec.force(t, pos, keys & 31) }

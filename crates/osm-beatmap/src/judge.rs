@@ -1423,8 +1423,9 @@ impl Session {
             let start = c.k.map_or(0, |k| k + 1);
             for i in start..self.inputs.len() {
                 if self.inputs[i].t > t { break }
-                new |= self.inputs[i].keys & !c.held;
-                c.held = self.inputs[i].keys;
+                let k = self.inputs[i].keys;
+                new |= (k & 15 & !c.held) | (k >> taiko::judge::PRESS_SHIFT & 15);
+                c.held = k & 15;
                 c.k = Some(i);
             }
             c.j.step(t, Keys { held: c.held, new }, true, false);

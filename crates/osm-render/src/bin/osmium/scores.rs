@@ -81,6 +81,19 @@ impl Recorder {
         important
     }
 
+    /// Taiko's instant-release frame (stable's replay writer with instantly released buttons): when the held buttons are the last update's
+    /// but some were pressed anew (through another input), a frame 1 ms earlier without those (stable's check of the first left button
+    /// also takes Right1 off). Call before `update`.
+    pub fn instant(&mut self, t: i32, (x, y): (f32, f32), buttons: i32, new: i32) {
+        if self.state.2 || buttons != self.buttons || new == 0 { return }
+        let mut b = buttons;
+        if new & 1 != 0 { b &= !1 }
+        if new & 4 != 0 { b &= !4 }
+        if new & 1 != 0 { b &= !2 }
+        if new & 8 != 0 { b &= !8 }
+        if b != buttons { self.frames.push(Frame { time: t - 1, x, y, buttons: b }) }
+    }
+
     /// A frame the ruleset found important outside `update`'s rules (catch: the move keys changed); not after the fail.
     pub fn force(&mut self, t: i32, (x, y): (f32, f32), buttons: i32) { if !self.state.2 { self.frames.push(Frame { time: t, x, y, buttons }) } }
 
@@ -211,6 +224,24 @@ mod tests {
             grade: "A", ticks: UNIX_TICKS + 1_700_000_000 * 10_000_000, hp: vec![(0.0, 1.0), (500.0, 0.954), (3000.0, 0.5), (3100.0, 0.25)],
             frames: vec![Frame { time: 0, x: 1.0, y: 2.0, buttons: 0 }, Frame { time: 16, x: 3.5, y: 4.0, buttons: 5 }], seed: 7,
             ghosts: vec![ScoreFrame { time: 5, score: 300, pass: true, ..Default::default() }], online_id: 0 }
+    }
+
+    #[test]
+    fn taiko_repress_writes_a_release_frame() {
+        let mut r = Recorder::default();
+        r.update(true, 100, (0.0, 9999.0), 1, None, false, None);
+        // Left1 still held but pressed anew (another input): a frame 1 ms before without it (and without Right1, stable's slip)
+        r.instant(117, (0.0, 9999.0), 3, 1);
+        assert!(r.frames.is_empty() || r.frames.last().unwrap().time == 100);
+        r.update(false, 116, (0.0, 9999.0), 3, None, false, None);
+        r.instant(133, (0.0, 9999.0), 3, 1);
+        let f = r.frames.last().unwrap();
+        assert_eq!((f.time, f.buttons), (132, 0));
+        // nothing new pressed, or the buttons changed: no extra frame
+        let n = r.frames.len();
+        r.instant(150, (0.0, 9999.0), 3, 0);
+        r.instant(150, (0.0, 9999.0), 1, 1);
+        assert_eq!(r.frames.len(), n);
     }
 
     #[test]

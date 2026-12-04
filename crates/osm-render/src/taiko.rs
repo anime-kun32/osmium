@@ -34,6 +34,10 @@ pub struct TaikoSprites {
     mascot: [Vec<Sp>; 4],
     /// skin.ini Version ≥ 2.1: the new bar layout
     new_bar: bool,
+    /// the skin's `taiko.ttf` (the title strip's face)
+    title_font: Option<fontdue::Font>,
+    /// `taiko-flower-group` frames (the combo burst with the ComboBurst option)
+    pub(crate) flower: Vec<Sp>,
 }
 
 fn sp(f: osm_assets::Found) -> Sp { Sp { img: Arc::new(f.img), scale: f.scale } }
@@ -63,7 +67,10 @@ impl TaikoSprites {
             warning: all("spinner-warning"), spinner_circle: mine("spinner-circle"), spinner_approach: mine("spinner-approachcircle"), banner: mine("taiko-slider"), banner_fail: mine("taiko-slider-fail"),
             judgements: ["hit0", "hit100", "hit100k", "hit300", "hit300k"].into_iter().map(judgement).collect(),
             mascot: ["pippidonidle", "pippidonkiai", "pippidonfail", "pippidonclear"].map(|n| skin.frames(n, false).into_iter().map(sp).collect()),
-            new_bar: ini.version >= 2.1 }
+            new_bar: ini.version >= 2.1,
+            title_font: skin.skin_dir.as_ref().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case("taiko.ttf"))
+                .and_then(|e| std::fs::read(e.path()).ok()).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()),
+            flower: skin.frames("taiko-flower-group", true).into_iter().map(sp).collect() }
     }
 }
 
@@ -163,6 +170,30 @@ impl TaikoScene {
         else { tween(HIT_X, HIT_X - (300.0 + extra) as f32, t, start as f64, (end + out) as f64, 0) }
     }
 
+    /// A note's own fade before it is judged: in over 400 ms from its appearance (1000 px / speed early), out over the 100 → 50 windows;
+    /// Hidden: in to 0.6 of that, out by 0.3.
+    fn circle_alpha(&self, i: usize, t: f64) -> f32 {
+        let o = &self.objs[i];
+        let p = (1000.0 / self.speed[i] * 1000.0) as i32;
+        let (h6, h3) = ((o.start - (p as f64 * 0.6) as i32) as f64, (o.start - (p as f64 * 0.3) as i32) as f64);
+        if self.hidden { if t < h6 { tween(0.0, 1.0, t, (o.start - p) as f64, h6, 0) } else { tween(1.0, 0.0, t, h6, h3, 0) } }
+        else if t < (o.start + self.w100) as f64 { tween(0.0, 1.0, t, (o.start - p) as f64, (o.start - p + 400) as f64, 0) } else { tween(1.0, 0.0, t, (o.start + self.w100) as f64, (o.start + self.w50) as f64, 0) }
+    }
+
+    /// How many beats pass from `a` to `b` (song ms), the beat length changing at each uninherited point.
+    fn beats_between(&self, a: f64, b: f64) -> f64 {
+        let mut n = 0.0;
+        let mut x = a;
+        while x < b {
+            let i = self.beats.iter().rposition(|p| p.0 as f64 <= x).unwrap_or(0);
+            let bl = self.beats.get(i).map_or(500.0, |p| p.1).max(1.0);
+            let next = self.beats.get(i + 1).map_or(b, |p| (p.0 as f64).min(b).max(x + 1e-9));
+            n += (next - x) / bl;
+            x = next;
+        }
+        n
+    }
+
     /// The beat length in effect at `t`.
     fn beat_at(&self, t: i32) -> f64 { self.beats.iter().rev().find(|b| b.0 <= t).or(self.beats.first()).map_or(500.0, |b| b.1) }
 }
@@ -200,6 +231,35 @@ impl crate::Scene {
             let uv = [0.0, 0.0, tw as f32 / i.img.w as f32, th as f32 / i.img.h as f32];
             if a > 0.0 { cv.cmds.push(crate::draw::Cmd::Sprite { img: i.img.clone(), cx, cy, w: tw as f32 * k * mult.0, h: th as f32 * k * mult.1, ang: 0.0, uv: if flip { [uv[2], uv[1], uv[0], uv[3]] } else { uv }, tint: [tint.0, tint.1, tint.2].map(|v| v as f32 / 255.0), alpha: a.min(1.0), additive: false }) }
         };
+        // Hidden: the hit-object layer (all of this) shows only the 640 units of a 4:3 field
+        let clip = ts.hidden && vw > 640.0;
+        if clip { cv.cmds.push(crate::draw::Cmd::Clip(Some([0.0, 0.0, 640.0 * r, h as f32]))) }
+        // kiai beat flashes (stable's ruleset, each beat in kiai): for every visible object not judged yet, a `lighting` at its position
+        // (the hit position: under the lane, depth 0) in its colour, and an additive copy of its first sprite (drawn after the objects)
+        let pre = |i: usize| (1000.0 / ts.speed[i] * 1000.0) as i32;
+        let mut copies: Vec<(usize, i32, i32)> = vec![];
+        for &(b, len) in self.kiai_beats.iter().filter(|&&(b, len)| t >= b && t < b + 2 * len.max(25)) {
+            for (i, o) in ts.objs.iter().enumerate() {
+                let end = play.ends.get(i).copied().unwrap_or(o.end);
+                let visible = match o.kind {
+                    TaikoKind::Circle => b >= o.start - pre(i) && b <= end + 240,
+                    TaikoKind::Roll => b >= o.start - ts.preempt && b <= end + 240,
+                    TaikoKind::Swell => b >= o.start - 400 && b <= end,
+                };
+                let judged = play.hit_at.get(i).copied().flatten().is_some_and(|h| h <= b) && !(o.kind == TaikoKind::Circle && o.big && !self.judged.events.iter().any(|e| e.obj == i && e.t <= b && e.code & tj::FIRST_HIT == 0));
+                let n = len.min(end - b);
+                if !visible || judged || n < 0 { continue }
+                let colour = match o.kind { TaikoKind::Circle => if o.don { DON } else { KAT }, TaikoKind::Roll => ROLL, TaikoKind::Swell => (255, 255, 255) };
+                if let Some(l) = sp.lighting.as_ref().filter(|_| self.hit_lighting) {
+                    let a = if t < b + 50 { tween(0.0, 0.5, tf, b as f64, (b + 50) as f64, 0) } else { tween(0.5, 0.0, tf, (b + 50) as f64, (b + 2 * n) as f64, 0) };
+                    let p = wide(HIT_X, HIT_Y);
+                    sprite(cv, l, p.0, p.1, r, FIELD_UNIT * 1.2, 0.0, colour, a, true);
+                }
+                // (a note hit already, e.g. a big note's first hit, has cleared its sprites: nothing to copy)
+                let cleared = o.kind == TaikoKind::Circle && self.judged.events.iter().any(|e| e.obj == i && e.t <= b && e.code > 0 && e.part == Part::Circle);
+                if t < b + n && !cleared { copies.push((i, b, n)) }
+            }
+        }
         // the lane: black under it, the right bar (stretched across a wide window), its kiai glow
         let stretch = if vw > 640.0 { s.bar_right.as_ref().map_or(1.0, |b| 2.0 + (vw - 640.0) / 0.625 / size(b).0) } else { 1.0 };
         rect(cv, 0.0, 143.0 * r, 1024.0 * stretch * r, 109.0 * r, 1.0);
@@ -228,7 +288,6 @@ impl crate::Scene {
         put(cv, &s.approach, hp, FIELD_UNIT * 0.73, (255, 255, 255), 180.0 / 255.0);
         put(cv, &s.big, hp, FIELD_UNIT * 0.7, (255, 255, 255), 120.0 / 255.0);
         // objects, later ones under earlier ones
-        let pre = |i: usize| (1000.0 / ts.speed[i] * 1000.0) as i32;
         let n = ts.objs.len();
         let last = ts.objs.partition_point(|o| o.start - 10000 <= t);
         let fail_at = self.judged.fail;
@@ -248,9 +307,7 @@ impl crate::Scene {
                     // hit: gone at once; else fading in and (unhit) out over the 100 → 50 windows; Hidden: gone before the hit position
                     let first = ev_by_obj[i].first();
                     if first.is_some_and(|e| e.code > 0) { continue }
-                    let p = pre(i);
-                    let a = if ts.hidden { if tf < (o.start - (p as f64 * 0.6) as i32) as f64 { tween(0.0, 1.0, tf, (o.start - p) as f64, (o.start - (p as f64 * 0.6) as i32) as f64, 0) } else { tween(1.0, 0.0, tf, (o.start - (p as f64 * 0.6) as i32) as f64, (o.start - (p as f64 * 0.3) as i32) as f64, 0) } }
-                        else if tf < (o.start + ts.w100) as f64 { tween(0.0, 1.0, tf, (o.start - p) as f64, (o.start - p + 400) as f64, 0) } else { tween(1.0, 0.0, tf, (o.start + ts.w100) as f64, (o.start + ts.w50) as f64, 0) };
+                    let a = ts.circle_alpha(i, tf);
                     if a <= 0.0 { continue }
                     let pos = wide(x, HIT_Y);
                     let (body, over) = if o.big { (&s.big, &s.big_overlay) } else { (&s.circle, &s.overlay) };
@@ -321,6 +378,40 @@ impl crate::Scene {
             if fail_at.is_some() { fall.push((from..cv.cmds.len(), Some(i as u32), 0.0)) }
             let _ = hit_at;
         }
+        // the kiai copies (over the objects): the first sprite where it is now, additive, tinted its colour + max(25, 300 − R − G − B),
+        // fading 0.3 × its alpha at the beat → 0 over n
+        for (i, b, n) in copies {
+            let o = &ts.objs[i];
+            let a = |alpha_b: f32| tween(0.3 * alpha_b, 0.0, tf, b as f64, (b + n) as f64, 0);
+            let lift = |c: Rgb| { let k = 25.max(300 - c.0 as i32 - c.1 as i32 - c.2 as i32); ((c.0 as i32 + k).min(255) as u8, (c.1 as i32 + k).min(255) as u8, (c.2 as i32 + k).min(255) as u8) };
+            let scale = if o.big { 1.0 } else { 0.65 };
+            let v = ts.speed[i] * ts.factor(vw);
+            match o.kind {
+                TaikoKind::Circle => {
+                    let p = wide(ts.x_at(o.start, o.end, ts.speed[i], 0.0, tf, vw), HIT_Y);
+                    if let Some(body) = if o.big { &s.big } else { &s.circle } { sprite(cv, body, p.0, p.1, r, FIELD_UNIT * scale, 0.0, lift(if o.don { DON } else { KAT }), a(ts.circle_alpha(i, b as f64)), true) }
+                }
+                TaikoKind::Roll => {
+                    let extra = o.length * ts.factor(vw);
+                    let p = wide(ts.x_at(o.start, o.end, ts.speed[i], extra, tf, vw), HIT_Y);
+                    let colour = lift(roll_colour(o, &ev_by_obj[i], b as f64));
+                    let head_a = tween(0.0, 1.0, b as f64, (o.start - pre(i)) as f64, (o.start - pre(i) + 400) as f64, 0);
+                    let body_a = tween(0.0, 1.0, b as f64, (o.start - ts.preempt) as f64, o.start as f64, 0);
+                    if let Some(body) = if o.big { &s.big } else { &s.circle } { sprite(cv, body, p.0, p.1, r, FIELD_UNIT * scale, 0.0, colour, a(head_a), true) }
+                    if let Some(m) = &s.roll_middle {
+                        let len = extra as f32;
+                        if len > 0.0 { cv.cmds.push(crate::draw::Cmd::Sprite { img: m.img.clone(), cx: p.0 + len * r / 2.0, cy: p.1, w: len * r, h: size(m).1 * FIELD_UNIT * scale * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [colour.0, colour.1, colour.2].map(|v| v as f32 / 255.0), alpha: a(body_a), additive: true }) }
+                    }
+                    if let Some(e) = &s.roll_end { blit_additive(cv, e, p.0 + extra as f32 * r + size(e).0 * FIELD_UNIT * scale * r / 2.0, p.1, r, FIELD_UNIT * scale, colour, a(body_a)) }
+                }
+                TaikoKind::Swell => if let Some(wn) = s.warning.as_ref().filter(|_| tf < o.start as f64) {
+                    let into = (ts.reach(vw) as f64 / v * 1000.0) as i32;
+                    let p = wide(tween(HIT_X + ts.reach(vw) as f32, HIT_X, tf, (o.start - into) as f64, o.start as f64, 0), HIT_Y);
+                    let wa = tween(0.0, 1.0, b as f64, (o.start - ts.preempt) as f64, (o.start - (ts.preempt as f64 * 0.6) as i32) as f64, 0);
+                    blit_additive(cv, wn, p.0, p.1, r, FIELD_UNIT, (255, 255, 255), a(wa));
+                },
+            }
+        }
         // drumroll counters (the score font at the hit position)
         for (i, o) in ts.objs[..last].iter().enumerate().filter(|(_, o)| o.kind == TaikoKind::Roll && o.start <= t && t <= o.end + 300) {
             let hits: Vec<i32> = ev_by_obj[i].iter().filter(|e| e.part == Part::Tick).map(|e| e.t).collect();
@@ -332,6 +423,16 @@ impl crate::Scene {
             let gh = glyphs.first().map_or(0.0, |g| size(g.0).1);
             let (x0, y0) = (HIT_X - gw * k / 2.0, HIT_Y + FIELD_Y - gh * k / 2.0);
             for (g, gx) in glyphs { let (w1, h1) = size(g); blit(cv, g, (x0 + gx * k + w1 * k / 2.0) * r, (y0 + h1 * k / 2.0) * r, r, k, (255, 255, 255), a) }
+        }
+        // the drum panel over the lane's left end, its halves lighting on presses, the key names fading out at the start
+        put_tl(cv, &s.bar_left, 0.0, 135.0, (0.625, 0.625), (255, 255, 255), 1.0, false);
+        let (inner, outer): ([(f32, f32); 2], [(f32, f32); 2]) = if s.new_bar { ([(0.0, 135.0), (56.0, 135.0)], [(0.0, 135.0), (56.0, 135.0)]) } else { ([(18.0, 166.0), (54.0, 166.0)], [(8.0, 158.0), (53.0, 158.0)]) };
+        for (k, bit, img, pos, flip) in [(0, tj::DON_L, &s.inner, inner[0], false), (1, tj::DON_R, &s.inner, inner[1], true), (2, tj::KAT_L, &s.outer, outer[0], true), (3, tj::KAT_R, &s.outer, outer[1], false)] {
+            let _ = k;
+            let Some(d) = play.drums.iter().rev().find(|d| d.keys & bit != 0 && d.t <= t) else { continue };
+            let dt = tf - d.t as f64;
+            let a = if dt < 80.0 { tween(0.0, 1.0, dt, 0.0, 80.0, 1) } else if dt < 100.0 { 1.0 } else { tween(1.0, 0.0, dt, 100.0, 150.0, 0) };
+            put_tl(cv, img, pos.0, pos.1, (0.625, 0.625), (255, 255, 255), a, flip);
         }
         // judgements over the hit position
         for e in self.judged.events.iter().filter(|e| e.part == Part::Circle && e.t <= t && t - e.t < 1100) {
@@ -355,16 +456,7 @@ impl crate::Scene {
                 sprite(cv, frame, p.0, p.1, r, FIELD_UNIT * sc, 0.0, (255, 255, 255), a, false);
             }
         }
-        // the drum panel over the lane's left end, its halves lighting on presses, the key names fading out at the start
-        put_tl(cv, &s.bar_left, 0.0, 135.0, (0.625, 0.625), (255, 255, 255), 1.0, false);
-        let (inner, outer): ([(f32, f32); 2], [(f32, f32); 2]) = if s.new_bar { ([(0.0, 135.0), (56.0, 135.0)], [(0.0, 135.0), (56.0, 135.0)]) } else { ([(18.0, 166.0), (54.0, 166.0)], [(8.0, 158.0), (53.0, 158.0)]) };
-        for (k, bit, img, pos, flip) in [(0, tj::DON_L, &s.inner, inner[0], false), (1, tj::DON_R, &s.inner, inner[1], true), (2, tj::KAT_L, &s.outer, outer[0], true), (3, tj::KAT_R, &s.outer, outer[1], false)] {
-            let _ = k;
-            let Some(d) = play.drums.iter().rev().find(|d| d.keys & bit != 0 && d.t <= t) else { continue };
-            let dt = tf - d.t as f64;
-            let a = if dt < 80.0 { tween(0.0, 1.0, dt, 0.0, 80.0, 1) } else if dt < 100.0 { 1.0 } else { tween(1.0, 0.0, dt, 100.0, 150.0, 0) };
-            put_tl(cv, img, pos.0, pos.1, (0.625, 0.625), (255, 255, 255), a, flip);
-        }
+        if clip { cv.cmds.push(crate::draw::Cmd::Clip(None)) }
         let _ = now;
     }
 
@@ -412,21 +504,61 @@ impl crate::Scene {
         let _ = (play, vw);
     }
 
-    /// The taiko layers drawn before the playfield: the scrolling banner above the lane (only without a storyboard), pass or fail.
+    /// The ruleset's pass state changes up to `t` (stable's `UpdatePassing`, called on a change only): a result other than a miss passes, a
+    /// miss fails (a swell left unfinished counts as passing); the end's check takes the accuracy over 80 %. Starts passing.
+    pub(crate) fn taiko_passing(&self, t: i32) -> Vec<(i32, bool)> {
+        let mut out = vec![];
+        let mut cur = true;
+        for e in self.judged.events.iter().take_while(|e| e.t <= t).filter(|e| e.code != 0) {
+            let pass = e.code != tj::MISS;
+            if pass != cur { out.push((e.t, pass)); cur = pass }
+        }
+        if let Some(c) = self.completed.filter(|&c| c <= t) {
+            let pass = self.judged.accuracy_at(c) > 80.0;
+            if pass != cur { out.push((c, pass)) }
+        }
+        out
+    }
+
+    /// The taiko layers drawn before the playfield: the scrolling banner above the lane (only without a storyboard), passing or failing,
+    /// and with Hidden on a wide window the black cover for the lane right of the 4:3 field.
     pub(crate) fn draw_taiko_banner(&self, cv: &mut Canvas, ts: &TaikoScene, t: i32, w: usize, h: usize) {
-        if ts.storyboard { return }
         let r = h as f32 / 480.0;
         let vw = w as f32 / r;
-        let passing = self.judged.events.iter().rev().find(|e| e.t <= t && e.code != 0).is_none_or(|e| e.code != tj::MISS);
-        let Some(img) = (if passing { &ts.sprites.banner } else { &ts.sprites.banner_fail }) else { return };
-        let (iw, ih) = size(img);
-        let tw = iw * 0.625 * 1.4;
-        // 1400 units every 34.4 s, from the lead-in's start
-        let x0 = -((t + self.lead_in) as f64 * 1400.0 / 34400.0) as f32;
-        let mut x = x0.rem_euclid(tw) - tw;
-        while x < vw {
-            blit(cv, img, (x + tw / 2.0) * r, ih * 0.625 * 1.4 / 2.0 * r, r, 0.625 * 1.4, (255, 255, 255), 1.0);
-            x += tw;
+        let tf = t as f64;
+        if !ts.storyboard {
+            // a pass state change fades the new banner in over 200 ms over the old one, which goes then
+            let changes = self.taiko_passing(t);
+            let (now_pass, since) = changes.last().map_or((true, None), |&(c, p)| (p, Some(c)));
+            let tex = |pass: bool| if pass { &ts.sprites.banner } else { &ts.sprites.banner_fail };
+            let tiles = |cv: &mut Canvas, img: &Sp, a: f32| {
+                let (iw, ih) = size(img);
+                let tw = iw * 0.625 * 1.4;
+                // 1400 units every 34.4 s, from the lead-in's start
+                let x0 = -((t + self.lead_in) as f64 * 1400.0 / 34400.0) as f32;
+                let mut x = x0.rem_euclid(tw) - tw;
+                while x < vw {
+                    blit(cv, img, (x + tw / 2.0) * r, ih * 0.625 * 1.4 / 2.0 * r, r, 0.625 * 1.4, (255, 255, 255), a);
+                    x += tw;
+                }
+            };
+            match since {
+                Some(c) if tf < (c + 200) as f64 => {
+                    if let Some(old) = tex(!now_pass) { tiles(cv, old, 1.0) }
+                    if let Some(new) = tex(now_pass) { tiles(cv, new, tween(0.0, 1.0, tf, c as f64, (c + 200) as f64, 0)) }
+                }
+                _ => if let Some(img) = tex(now_pass) { tiles(cv, img, 1.0) },
+            }
+        }
+        if ts.mods & 8 != 0 && vw > 640.0 {
+            if let Some(b) = &ts.sprites.bar_right {
+                let (bw, bh) = size(b);
+                let wv = (vw - 640.0) + 1.0 / r;
+                let frac = (wv / (bw * 0.625)).min(1.0);
+                let dw = bw * 0.625 * frac;
+                cv.cmds.push(crate::draw::Cmd::Sprite { img: b.img.clone(), cx: (640.0 + dw / 2.0) * r, cy: (135.0 + bh * 0.625 / 2.0) * r, w: dw * r, h: bh * 0.625 * r, ang: 0.0,
+                    uv: [0.0, 0.0, frac, 1.0], tint: [0.0; 3], alpha: 1.0, additive: false });
+            }
         }
     }
 
@@ -454,30 +586,33 @@ impl crate::Scene {
             if let Some(b) = body { sprite(cv, b, x * r, y * r, r, FIELD_UNIT * scale, 0.0, colour, a, false) }
             if let Some(ov) = over { sprite(cv, ov, x * r, y * r, r, FIELD_UNIT * scale, 0.0, (255, 255, 255), a, false) }
         }
-        // a bold text (`px` tall) with its right edge / left edge at `x` px, vertically centred / top at `y` px
-        let text = |cv: &mut Canvas, s: &str, px: f32, x: f32, y: f32, right: bool, a: f32| {
-            let Some(font) = sp.label_font[2].as_ref() else { return };
-            let img = ts.texts.lock().unwrap().entry((s.to_string(), px.to_bits())).or_insert_with(|| crate::select::text_image(font, s, px).map(Arc::new)).clone();
+        // a text (`px` tall; bold, or the skin's taiko font) with its right edge / left edge at `x` px, vertically centred / top at `y` px
+        let text = |cv: &mut Canvas, s: &str, px: f32, x: f32, y: f32, right: bool, a: f32, skin_font: bool| {
+            let Some(font) = (if skin_font { ts.sprites.title_font.as_ref() } else { None }).or(sp.label_font[2].as_ref()) else { return };
+            let img = ts.texts.lock().unwrap().entry((format!("{}{s}", skin_font as u8), px.to_bits())).or_insert_with(|| crate::select::text_image(font, s, px).map(Arc::new)).clone();
             let Some(img) = img else { return };
             let (iw, ih) = (img.w as f32, img.h as f32);
             let (cx, cy) = if right { (x - iw / 2.0, y) } else { (x + iw / 2.0, y + ih / 2.0) };
             if a > 0.0 { cv.cmds.push(crate::draw::Cmd::Sprite { img, cx: cx.round(), cy: cy.round(), w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false }) }
         };
-        // (shortcut: these start with the song's lead-in, stable's with the load finishing on the game clock)
-        let from_load = (t + self.lead_in) as f64;
-        // the title strip under the lane: black at 90 %, the title (bold 19) sliding in from the right edge to 5 units in (stable's skin-taiko
-        // face; shortcut: Aller Bold here)
+        // game ms since the Player finished loading (its sprites are made then; without a game clock, from the lead-in)
+        let from_load = match (&self.clock, self.mod_icons_at) { (Some((_, now)), Some(at)) => now - at, _ => (t + self.lead_in) as f64 };
+        // the title strip under the lane: black at 90 %, the title sliding in from the right edge to 5 units in. Its face is the skin's
+        // `taiko.ttf` (at a fixed 19 pt, regular), else bold 19 in a family the system lacks, which GDI swaps for its default sans
+        // (shortcut: Aller Bold here, that default isn't shipped)
         if !ts.cinema {
             rect(cv, 0.0, 253.0 * r, w as f32, 36.0 * r, 0.9 * layer_a);
             let x = tween(-20.0, 5.0, from_load, 0.0, 500.0, 1);
-            text(cv, &ts.title, 19.0 * h as f32 / 576.0, w as f32 - x * r, 271.0 * r, true, tween(0.0, 1.0, from_load, 0.0, 200.0, 0) * layer_a);
+            let skin_font = ts.sprites.title_font.is_some();
+            let px = if skin_font { 19.0 * 96.0 / 72.0 } else { 19.0 * h as f32 / 576.0 };
+            text(cv, &ts.title, px, w as f32 - x * r, 271.0 * r, true, tween(0.0, 1.0, from_load, 0.0, 200.0, 0) * layer_a, skin_font);
         }
         // the drum keys' names (bold 18), fading out over the first 5 s
         let ka = tween(1.0, 0.0, from_load, 0.0, 5000.0, 0) * layer_a;
         if ka > 0.0 {
             let n = if s.new_bar { 5.0 } else { 0.0 };
             for (k, (x, y)) in [(25.0, 185.0), (64.0, 185.0), (8.0, 158.0), (75.0, 158.0)].into_iter().enumerate() {
-                text(cv, &ts.key_names[k], 18.0 * h as f32 / 576.0, (x + n) * r, y * r, false, ka);
+                text(cv, &ts.key_names[k], 18.0 * h as f32 / 576.0, (x + n) * r, y * r, false, ka, false);
             }
         }
         // the mascot above the drum: its idle / kiai / fail loop one frame per beat, the clear animation once
@@ -492,23 +627,76 @@ impl crate::Scene {
         let _ = (w, play.preempt);
     }
 
-    /// The mascot's (animation, frame) at `t`: clear (once, 100 ms a frame) after a cleared swell, a combo milestone or the end; else
-    /// fail after a miss, kiai in kiai time, idle; the loops advance a frame per beat.
+    /// The mascot's (animation: idle / kiai / fail / clear, frame) at `t`, replaying stable's state changes: the pass state (fail after a
+    /// miss, back to idle or kiai), kiai starting / ending, and the clear animation played once (a cleared swell, a combo burst, the end),
+    /// during which the others only set what it returns to. A new animation restarts; the loops advance a frame per beat (the frame time
+    /// follows the beat length, keeping the position), the clear one 100 ms a frame through its 15-step sequence.
     fn mascot_state(&self, ts: &TaikoScene, t: i32) -> (usize, usize) {
         const CLEAR: [usize; 15] = [0, 1, 2, 3, 4, 5, 6, 5, 6, 5, 4, 3, 2, 1, 0];
+        let (idle_a, kiai_a, fail_a, clear_a) = (0usize, 1usize, 2usize, 3usize);
+        let mut calls: Vec<(i32, usize, bool)> = vec![];
+        for (c, pass) in self.taiko_passing(t) { calls.push((c, if !pass { fail_a } else if self.kiai_at(c) { kiai_a } else { idle_a }, false)) }
+        for k in &self.kiai {
+            if k.0 <= t { calls.push((k.0, kiai_a, false)) }
+            if k.1 <= t { calls.push((k.1, idle_a, false)) }
+        }
+        for e in self.judged.events.iter().take_while(|e| e.t <= t) { if e.code == tj::SWELL_CLEAR { calls.push((e.t, clear_a, true)) } }
+        for &(b, _) in self.combo_bursts().iter().filter(|b| b.0 <= t) { calls.push((b, clear_a, true)) }
+        if let Some(c) = self.completed.filter(|&c| c <= t) { calls.push((c, clear_a, true)) }
+        calls.sort_by_key(|c| c.0);
+        let (mut idle, mut anim, mut once, mut start) = (idle_a, idle_a, false, -(self.lead_in as f64));
+        let finish = |anim: &mut usize, once: &mut bool, start: &mut f64, idle: usize, at: f64| if *once && at >= *start + 1500.0 { *once = false; *anim = idle; *start += 1500.0 };
+        for (ct, st, o) in calls {
+            finish(&mut anim, &mut once, &mut start, idle, ct as f64);
+            if !o { idle = st }
+            if !once {
+                if anim != st { anim = st; start = ct as f64 }
+                once = o;
+            }
+        }
+        finish(&mut anim, &mut once, &mut start, idle, t as f64);
+        if once { return (clear_a, CLEAR[(((t as f64 - start) / 100.0).max(0.0) as usize).min(14)]) }
+        (anim, ts.beats_between(start, t as f64).max(0.0) as usize)
+    }
+
+    /// Taiko's score display additions: each scoring update that raised the score pops its gain in red under the score (the score font,
+    /// 0.96 × 0.8, right edge 10 units from the window's), sliding in 10 units from a random side over 100 ms, then up 30 and out over
+    /// [300, 420] (game ms).
+    pub(crate) fn draw_taiko_popups(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, layer_a: f32, score_h: f32) {
+        let rate = osm_beatmap::score::to_rate(1.0, self.mods);
+        let game = |st: i32| self.clock.as_ref().map(|c| c.0.game_at(st));
+        let now = self.clock.as_ref().map_or(t as f64 / rate, |c| c.1);
         let ev = &self.judged.events;
         let upto = ev.partition_point(|e| e.t <= t);
-        let mut clear_at = None;
-        for e in &ev[..upto] {
-            let milestone = e.combo == 50 || (e.combo > 99 && e.combo % 100 == 0);
-            if (e.code == tj::SWELL_CLEAR || (milestone && e.code > 0 && matches!(e.part, Part::Circle))) && clear_at.is_none_or(|c: i32| e.t >= c + 1500) { clear_at = Some(e.t) }
+        // the newest gains only: a popup lives 420 ms
+        let from = ev[..upto].partition_point(|e| (e.t as f64) < t as f64 - 600.0 * rate);
+        let w = cv.w as f32;
+        let mut k = from;
+        while k < upto {
+            let u = ev[k].update;
+            let mut j = k;
+            while j + 1 < upto && ev[j + 1].update == u { j += 1 }
+            let before = if k == 0 { 0 } else { ev[k - 1].score };
+            let gain = ev[j].score - before;
+            let at = ev[j].t;
+            k = j + 1;
+            if gain <= 0 { continue }
+            let dt = (now - game(at).unwrap_or(at as f64 / rate)) as f32;
+            if !(0.0..=420.0).contains(&dt) { continue }
+            let side = if self.draws.get(Fx::TaikoPopup, (at as u32 as u64) << 32 | u as u64, |r| vec![r.next_double() as f32])[0] < 0.5 { 10.0 } else { -10.0 };
+            let ease_in = |x: f32| x * x;
+            let dx = if dt < 100.0 { side * (1.0 - crate::skinned::ease_out(dt / 100.0)) } else { 0.0 };
+            let dy = if dt < 300.0 { 0.0 } else { -30.0 * ease_in(((dt - 300.0) / 120.0).min(1.0)) };
+            let a = (dt / 60.0).min(1.0) * if dt < 300.0 { 1.0 } else { 1.0 - ease_in(((dt - 300.0) / 120.0).min(1.0)) };
+            let (glyphs, gw) = text_layout(&sp.font, &gain.to_string(), false, sp.ini.overlap("ScoreOverlap") as f32);
+            let k2 = 0.625 * 0.96 * 0.8;
+            let right = w - (10.0 + dx) * ratio;
+            let top = (score_h + dy) * ratio;
+            for (g, gx) in glyphs {
+                let (gw1, gh1) = size(g);
+                sprite(cv, g, right - (gw - gx - gw1 / 2.0) * k2 * ratio, top + gh1 * k2 * ratio / 2.0, ratio, k2, 0.0, (255, 0, 0), a * layer_a, false);
+            }
         }
-        if let Some(c) = self.completed.filter(|&c| c <= t) { if clear_at.is_none_or(|x| c >= x + 1500) { clear_at = Some(c) } }
-        if let Some(c) = clear_at { let k = ((t - c) / 100) as usize; if k < CLEAR.len() { return (3, CLEAR[k]) } }
-        let failing = ev[..upto].iter().rev().find(|e| e.code != 0).is_some_and(|e| e.code == tj::MISS);
-        let bl = ts.beat_at(t).max(1.0);
-        let frame = ((t as f64) / bl).floor().max(0.0) as usize;
-        (if failing { 2 } else if self.kiai_at(t) { 1 } else { 0 }, frame)
     }
 
     /// Makes this a taiko play's scene (or not): no warning arrows, countdown or spinner covers.
@@ -519,6 +707,8 @@ impl crate::Scene {
     }
     pub fn taiko(&self) -> Option<&TaikoScene> { self.taiko.as_ref() }
 }
+
+fn blit_additive(cv: &mut Canvas, s: &Sp, x: f32, y: f32, r: f32, mult: f32, tint: Rgb, a: f32) { sprite(cv, s, x, y, r, mult, 0.0, tint, a, true) }
 
 /// A flat black rectangle (screen px).
 pub(crate) fn rect(cv: &mut Canvas, x: f32, y: f32, w: f32, h: f32, alpha: f32) {
