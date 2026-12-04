@@ -1,7 +1,7 @@
 //! Video export (osmium's own; stable can't record): `osmium --render <replay.osr> <out.mp4> [options]` plays a replay back on a
 //! simulated clock, the way the game shows a watched replay but with nothing to click (no replay overlay, no skip button), then shows its
-//! results screen. Frames are drawn on the CPU (in parallel), optionally blended from several sub-frames, and encoded with the mixed
-//! audio (music, hitsounds, the Player's sounds) by `ffmpeg`. Anything not given on the command line comes from the game's settings.
+//! results screen. Frames are drawn by the game's GL renderer without a window (the CPU rasteriser where there's no GPU), optionally
+//! motion-blurred from oversampled sub-frames, and encoded with the mixed audio (music, hitsounds, the Player's sounds) by `ffmpeg`. Anything not given on the command line comes from the game's settings.
 use super::*;
 use osm_render::{draw::{Canvas, Cmd}, modselect};
 use std::io::Write;
