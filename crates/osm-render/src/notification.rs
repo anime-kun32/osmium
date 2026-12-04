@@ -9,7 +9,32 @@ use crate::draw::{Canvas, Cmd};
 use crate::select::wrapped_text;
 use crate::skinned::Sp;
 use osm_assets::{Image, Resources, SkinLookup};
-use std::{collections::VecDeque, sync::Arc};
+use std::{collections::VecDeque, sync::{atomic::{AtomicU32, Ordering::Relaxed}, Arc}};
+
+static SOFT_ERRORS: AtomicU32 = AtomicU32::new(0);
+
+/// An error stable catches and keeps running after (`GameBase.softHandle`), reported where the port reproduces it; shown by `SoftErrors`.
+pub fn soft_error() { SOFT_ERRORS.fetch_add(1, Relaxed); }
+
+/// stable's soft-handled error count: each error counts for 1000 ms; the first one while none is counted shows the red
+/// "An error occurred somewhere in osu! and has been reported. osu! will attempt to keep running." for 5000 ms.
+/// shortcut: a third error while two are counted ends stable (the error is rethrown: its crash window); here it is only counted.
+#[derive(Default)]
+pub struct SoftErrors { until: Vec<f64> }
+
+impl SoftErrors {
+    pub const MESSAGE: &'static str = "An error occurred somewhere in osu! and has been reported. osu! will attempt to keep running.";
+    /// Once per frame: whether to show the message now.
+    pub fn poll(&mut self, now: f64) -> bool {
+        self.until.retain(|&t| t > now);
+        let mut show = false;
+        for _ in 0..SOFT_ERRORS.swap(0, Relaxed) {
+            show |= self.until.is_empty();
+            self.until.push(now + 1000.0);
+        }
+        show
+    }
+}
 
 /// XNA colours used by stable's callers
 pub const RED: [u8; 3] = [255, 0, 0];

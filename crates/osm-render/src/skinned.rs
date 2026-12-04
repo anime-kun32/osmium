@@ -304,7 +304,9 @@ pub enum Fx { Particles, Fountain, Smoke, Miss, FailSpin, ManiaBurst, TaikoPopup
 /// spawns it) and kept for the play, so redrawing a frame repeats it.
 /// (Locked: offline rendering draws frames on several threads.)
 #[derive(Default)]
-pub struct Draws { values: std::sync::Mutex<std::collections::HashMap<(Fx, u64), Arc<[f32]>>>, combos: std::sync::Mutex<std::collections::HashMap<u64, Arc<ComboDraws>>> }
+pub struct Draws { values: std::sync::Mutex<std::collections::HashMap<(Fx, u64), Arc<[f32]>>>, combos: std::sync::Mutex<std::collections::HashMap<u64, Arc<ComboDraws>>>,
+    /// the fail animation: (ticks, song time) of the last frame drawn, and each whole tick's song time
+    fail_ticks: std::sync::Mutex<(f32, i32, Vec<i32>)> }
 
 impl Draws {
     pub fn get(&self, fx: Fx, key: u64, draw: impl FnOnce(&mut Random) -> Vec<f32>) -> Arc<[f32]> {
@@ -315,7 +317,18 @@ impl Draws {
     /// tests running in parallel consume).
     #[cfg(test)]
     fn copy(&self) -> Self {
-        Self { values: std::sync::Mutex::new(self.values.lock().unwrap().clone()), combos: std::sync::Mutex::new(self.combos.lock().unwrap().clone()) }
+        Self { values: std::sync::Mutex::new(self.values.lock().unwrap().clone()), combos: std::sync::Mutex::new(self.combos.lock().unwrap().clone()), fail_ticks: Default::default() }
+    }
+    /// The song time of every whole fail tick up to `n` (song time `t` now, the fail at `fail_t`): a tick that fell between two drawn
+    /// frames takes the song time between them.
+    fn fail_tick_times(&self, fail_t: i32, t: i32, n: f32) -> Vec<i32> {
+        let mut g = self.fail_ticks.lock().unwrap_or_else(|e| e.into_inner());
+        let (n0, t0) = if g.0 == 0.0 { (0.0, fail_t) } else { (g.0, g.1) };
+        if n > n0 {
+            for k in (n0.floor() as i32 + 1)..=(n.floor() as i32) { g.2.push(t0 + ((t - t0) as f32 * ((k as f32 - n0) / (n - n0)).min(1.0)) as i32) }
+            (g.0, g.1) = (n, t);
+        }
+        g.2.clone()
     }
     fn combo(&self, key: u64, draw: impl FnOnce() -> ComboDraws) -> Arc<ComboDraws> {
         self.combos.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert_with(|| Arc::new(draw())).clone()
@@ -459,7 +472,7 @@ fn judgement_score(code: i32) -> i32 { match code { 256 | 257 => 50, 512..=514 =
 /// spinners / approach circles).
 /// Slider bodies are a screen-pixel TopLeft sprite: y ×1.01 from the window top and the spin turns the body around its
 /// texture's top-left corner, which is what swings them sideways.
-/// shortcut: every sprite counts from tick 1 (stable's sprites that appear mid-animation start at their own first tick).
+/// Each range counts from its own first tick (`skip`: the ticks before it came into the animation).
 /// `n` is fractional (the per-tick steps evaluated continuously, so the fall stays smooth above 60 fps; equal to stable's at whole ticks).
 fn fail_fx(cmds: &mut [Cmd], n_all: f32, fall: &[(std::ops::Range<usize>, Option<u32>, f32)], fade: &[std::ops::Range<usize>], oy: f32, ratio: f32, spin: &dyn Fn(u64) -> f32) {
     let a = (1.0 - 0.007 * n_all).max(0.0);
@@ -1105,6 +1118,10 @@ impl Scene {
             }
         }
         let mut approaches = Vec::new();
+        // the fail animation's ticks take the hit-object manager's range at each tick's song time: an object comes in once the one
+        // before it starts within the preempt (the range runs one object past the window), and counts its ticks from there
+        let fail_ticks = match self.judged.fail.filter(|_| fail > 0.0 && self.catch.is_none() && self.taiko.is_none()) { Some(f) => self.draws.fail_tick_times(f, t, fail), None => vec![] };
+        let fail_skip = |oi: usize| if oi == 0 || fail_ticks.is_empty() { 0.0 } else { fail_ticks.partition_point(|&tk| tk < self.objs[oi - 1].start - self.preempt) as f32 };
         // brighter objects: their highlights from here to the judgements
         if let Some(k) = object_boost() { cv.cmds.push(Cmd::Boost(k)) }
         // objects that all ended over a second (plus the 50 window) before `t` have played out: start after them
@@ -1112,7 +1129,7 @@ impl Scene {
         for (oi, o) in self.objs.iter().enumerate().skip(first).rev() {
             if o.spinner { continue }
             if let Some(l) = fall.last_mut().filter(|l| l.1.is_some()) { l.0.end = cv.cmds.len() }
-            fall.push((cv.cmds.len()..cv.cmds.len(), Some(oi as u32), 0.0));
+            fall.push((cv.cmds.len()..cv.cmds.len(), Some(oi as u32), fail_skip(oi)));
             let plain = o.slider.is_none() && o.end == o.start;
             // stable hit anim: 240 ms, circle+overlay scale 1->1.4 (ease out), number 0.8->1.12, all fade 1->0. Assumes every circle is hit on time.
             let fade_out = if plain { 240 } else { 200 };
@@ -1277,7 +1294,7 @@ impl Scene {
                 Some(_) if t <= o.start.min(o.start - self.preempt + 800) => Some(f.approach_alpha),
                 Some((e, false)) if !hidden => Some(hitcircle::circle_frame(o.start, self.preempt, false, e).approach_alpha * (1.0 - (t - e) as f32 / 60.0).max(0.0)),
                 Some(_) => None, None => Some(f.approach_alpha) };
-            if let Some(a) = approach_a.filter(|_| t < o.start && (o.end == o.start || o.slider.is_some()) && (!hidden || (oi == 0 && self.hidden_first_approach))) { approaches.push((cx, cy, self.col(o, sp), hitcircle::CircleFrame { approach_alpha: a, ..f })) }
+            if let Some(a) = approach_a.filter(|_| t < o.start && (o.end == o.start || o.slider.is_some()) && (!hidden || (oi == 0 && self.hidden_first_approach))) { approaches.push((oi, cx, cy, self.col(o, sp), hitcircle::CircleFrame { approach_alpha: a, ..f })) }
         }
         for (oi, b, n) in flashes {
             let o = &self.objs[oi];
@@ -1337,9 +1354,12 @@ impl Scene {
         // approach circles: the top of the hit-object layer (high-priority depth), over the objects and judgements, under the HUD
         let approaches_from = cv.cmds.len();
         if let Some(k) = object_boost() { cv.cmds.push(Cmd::Boost(k)) }
-        for (cx, cy, c, f) in approaches { blit(&mut cv, &sp.approach, cx, cy, unit, f.approach_scale, c, f.approach_alpha) }
+        for (oi, cx, cy, c, f) in approaches {
+            let from = cv.cmds.len();
+            blit(&mut cv, &sp.approach, cx, cy, unit, f.approach_scale, c, f.approach_alpha);
+            fall.push((from..cv.cmds.len(), None, fail_skip(oi)));
+        }
         if object_boost().is_some() { cv.cmds.push(Cmd::Boost(1.0)) }
-        fall.push((approaches_from..cv.cmds.len(), None, 0.0));
         // Target Practice: each hit breaks its circle into five pieces (top of the hit-object layer, the overlays over the rest) flying
         // apart at their speeds and falling (960 osu!px/s², real time) while they shrink to 0.8 and fade out over 600 ms (song time). They
         // move only while the Player updates: not while paused (song time stands still too), not once the exit fade began

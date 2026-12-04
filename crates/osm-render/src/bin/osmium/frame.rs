@@ -7,6 +7,7 @@ impl Ctx<'_> {
     pub(crate) fn volume(&self, win: &Window, mode: volume::Mode, sfx: &osm_audio::Engine, bank: &osm_audio::Bank) -> volume::Taken {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         self.mode.set(mode);
+        osm_render::set_window_active(win.focused());
         self.pickups(win, now);
         // a press held on something clickable keeps every scroll area off the wheel (stable's handled click)
         let mbits = |f: &dyn Fn(MouseButton) -> bool| [MouseButton::Left, MouseButton::Right, MouseButton::Middle].iter().enumerate().fold(0u8, |m, (k, &b)| m | (f(b) as u8) << k);
@@ -19,6 +20,10 @@ impl Ctx<'_> {
         let quiet = mode == volume::Mode::Play && self.playing.get() && !self.opts.borrow().cfg.bool("PopupDuringGameplay", true);
         let blocked = quiet || self.no_input.get() || exiting;
         self.notes.borrow_mut().set_blocked(blocked);
+        if self.soft_errors.borrow_mut().poll(now) {
+            use osm_render::notification::{SoftErrors, RED};
+            self.notes.borrow_mut().show(SoftErrors::MESSAGE, RED, 5000.0, None, now, win.get_size().1 as f32);
+        }
         let mouse = if exiting { (-1e4, -1e4) } else { win.get_mouse_pos() };
         {
             let (mx, my) = win.get_mouse_pos();

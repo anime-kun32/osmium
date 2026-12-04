@@ -635,6 +635,13 @@ impl Menu {
     pub fn handles_input(&self, now: f64) -> bool { !self.intro_held && self.intro.is_none_or(|t| now >= t + COVER_OFF) }
 
     /// The welcome sequence (the intro, from its hold to the end of its fade-in) is over, or there was none.
+    /// When a close asked for at `at` may start the Exit: stable defers a mode change asked for before the intro's end (`IntroLength`)
+    /// to 170 ms after it; None while the intro is held.
+    pub fn exit_due(&self, at: f64) -> Option<f64> {
+        if self.intro_held { return None }
+        Some(match self.intro { Some(s) if at < s + INTRO_MS => s + INTRO_MS + 170.0, _ => at })
+    }
+
     pub fn welcome_done(&self, now: f64) -> bool { !self.intro_held && self.intro.is_none_or(|t| now >= t + INTRO_END) }
 
     /// ms since the intro started, while it runs.
@@ -684,10 +691,8 @@ impl Menu {
             let ms = (now - start).max(0.0) as i64;
             let (h, m, sec) = (ms / 3_600_000, ms % 3_600_000 / 60_000, ms % 60_000 / 1000);
             let up = if h > 0 { format!("{h:02}:{m:02}:{sec:02}") } else if m > 0 { format!("{m:02}:{sec:02}") } else { secs.replace("{0}", &sec.to_string()) };
-            // en-US short time "h:mm tt" from the general "M/d/yyyy h:mm:ss tt"
-            let full = crate::ranking::date_string(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64));
-            let clock = full.split(' ').skip(1).collect::<Vec<_>>();
-            let clock = format!("{} {}", clock[0].rsplit_once(':').map_or(clock[0], |c| c.0), clock[1]);
+            // the culture's short time ("h:mm tt" in en-US)
+            let clock = crate::ranking::short_time_string(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64));
             s = s.replace("{1}", &up).replace("{2}", &clock);
         }
         Some(s)
@@ -701,6 +706,8 @@ impl Menu {
     }
 
     pub fn reenter(&mut self, now: f64) {
+        // the background manager's darkness goes on from the screen before
+        self.bg_dark = crate::bg_darkness();
         self.info_vis = (false, now, 0.0);
         (self.direct_at, self.direct_hov) = (now, (false, f64::MIN, 0.01));
         (self.collapse, self.idle, self.tier, self.last_active, self.logo_x) = (None, true, Tier::Main, 0.0, (0.0, 0.0, now, 1.0));
@@ -845,6 +852,7 @@ impl Menu {
         let target = if self.idle { 0.0 } else { 0.6 };
         let diff = target - self.bg_dark;
         self.bg_dark = if diff.abs() > 0.001 { self.bg_dark + diff * dtf.min(1.0) * 0.04 } else { target };
+        crate::set_bg_darkness(self.bg_dark);
         let par = self.parallax(now, mouse, (w, h));
         let (cx, cy) = (w as f32 / 2.0 - par.0, h as f32 / 2.0 - par.1);
         let lx = self.logo_x_at(now);
@@ -894,7 +902,7 @@ impl Menu {
         for i in 0..self.hover.len() {
             let on = hovered == Some(i);
             // OnHover sound: `menu-<name>-hover` (skin only), else "menuclick"
-            if on && !self.hover[i].on { sounds.push(match self.sp.buttons[i].0 { "play" => "menu-play-hover|menuclick", "edit" => "menu-edit-hover|menuclick", "options" => "menu-options-hover|menuclick",
+            if on && !self.hover[i].on && crate::window_active() { sounds.push(match self.sp.buttons[i].0 { "play" => "menu-play-hover|menuclick", "edit" => "menu-edit-hover|menuclick", "options" => "menu-options-hover|menuclick",
                 "exit" => "menu-exit-hover|menuclick", "freeplay" => "menu-freeplay-hover|menuclick", "multiplayer" => "menu-multiplayer-hover|menuclick", "back" => "menu-back-hover|menuclick", _ => "menuclick" }) }
             self.hover[i].set(on, now);
         }
@@ -948,7 +956,7 @@ impl Menu {
         if let Some((_, over)) = self.sp.direct.as_ref().filter(|_| self.direct_alpha(now).1 > 0.0) {
             let (tw, th) = (over.img.w as f32 / over.scale as f32 * 0.625 * ratio, over.img.h as f32 / over.scale as f32 * 0.625 * ratio);
             let on = !gate && hm.0 >= w as f32 - tw && hm.0 < w as f32 && (hm.1 - h as f32 / 2.0).abs() < th / 2.0;
-            if on != self.direct_hov.0 { self.direct_hov = (on, now, self.direct_alpha(now).1); if on { sounds.push("menu-direct-hover|menuclick") } }
+            if on != self.direct_hov.0 { self.direct_hov = (on, now, self.direct_alpha(now).1); if on && crate::window_active() { sounds.push("menu-direct-hover|menuclick") } }
             if on && pressed && offered { sounds.push("menu-direct-click|menuhit"); action = Action::Direct }
         }
         if self.tier == Tier::Main && keys.contains(&'d') && crate::direct::shown() { sounds.push("menu-direct-click|menuhit"); action = Action::Direct }
@@ -1051,7 +1059,7 @@ impl Menu {
         if bidx != self.beat {
             self.shocks.push((now, 0.1 * self.level_smooth, logo_s_prev, self.logo_x_at(now)));
             // (the caller drops it without window focus)
-            if self.hover_logo && (tp_idx > 0 || bidx >= 16) { sounds.push("!heartbeat") }
+            if self.hover_logo && crate::window_active() && (tp_idx > 0 || bidx >= 16) { sounds.push("!heartbeat") }
             self.beat = bidx;
         }
         // a new sync beat (the music playing): the ghost level latches, and the edge flashes: in kiai every beat, alternating left

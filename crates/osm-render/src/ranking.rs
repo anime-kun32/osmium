@@ -235,7 +235,8 @@ pub struct Ranking {
     panel: Option<Sp>, graph: Option<Sp>, title_sp: Option<Sp>, overlay: Option<Sp>, grade: Option<Sp>, retry: Option<Sp>, replay: Option<Sp>,
     mods: Vec<Option<Sp>>, glyphs: Vec<(char, Sp)>,
     items: Vec<Item>,
-    fonts: [Option<fontdue::Font>; 2], text: HashMap<(String, u32, bool), Arc<Image>>,
+    fonts: [Option<fontdue::Font>; 2], text: HashMap<(String, u32, bool), Arc<Image>>, /// Aller Bold (the name box's text)
+    bold: Option<fontdue::Font>,
     /// screen start, T0, grade start (T0 + N); skipped and the score digits' clock (T0, or skip time − 7000)
     created: f64, t0: f64, grade_at: f64, skipped: bool, digits_t0: f64,
     /// Retry / Replay hover: (hovered, since, alpha then)
@@ -245,6 +246,8 @@ pub struct Ranking {
     pub beat: Option<(i64, f64)>,
     prev_buttons: i32,
     bg: Option<Arc<Image>>, dark: (f32, f64),
+    /// the darkness is the game's background manager's (`crate::bg_darkness`; off for video exports)
+    pub shared_dark: bool,
     /// HP graph segments (virtual units), green
     segs: Vec<((f32, f32), (f32, f32), bool)>,
     /// the scroll container; last update (ms)
@@ -258,6 +261,9 @@ pub struct Ranking {
     check_press: Option<(f32, f32)>, check_release: bool,
 }
 
+
+/// the guest name box's length limit
+const NAME_LIMIT: usize = 20;
 
 /// Scroll view height (480 − the 60 top margin) and the content height with the dialog.
 const VIEW: f32 = 420.0;
@@ -276,6 +282,8 @@ struct RankDialog {
     hov: (bool, f64), vis: (bool, f64, f32),
     /// signed in (no guest name box); the online part; the English table
     logged_in: bool, net: Option<online::Online>, loc: HashMap<String, String>,
+    /// the guest name box (pTextBox 12, 130 wide, ≤ 20 characters): focused since, its caret, the box's press, red border (typing past the limit)
+    name_focus: Option<f64>, name_edit: crate::text_edit::TextEdit, name_press: Option<(f32, f32)>, name_red: bool,
 }
 
 const BLUE_VIOLET: [f32; 3] = [138.0, 43.0, 226.0];
@@ -381,6 +389,7 @@ impl Ranking {
             guest: l("RankingDialog_GuestPlayerName"), name: dt.name.to_string(), save_label: l("RankingDialog_SaveReplay"), rating: l("RankingDialog_CheckingMapRating"),
             online: "Online Ranking".into(), save: false, hov: (false, f64::MIN), vis: (true, f64::MIN, 1.0),
             logged_in: dt.online.as_ref().is_some_and(|o| o.logged_in), net: None, loc: dt.loc.clone(),
+            name_focus: None, name_edit: Default::default(), name_press: None, name_red: false,
         });
         let mut dialog = dialog;
         if let (Some(d), Some(setup)) = (dialog.as_mut(), dt.online) { d.net = Some(online::Online::new(setup, skin, res, (0.0, 0.0))) }
@@ -391,9 +400,9 @@ impl Ranking {
             retry: (if new_style { skin.skin_dir.clone().and_then(|d| SkinLookup { beatmap_dir: None, skin_dir: Some(d), builtin: &[], hires: skin.hires }.find("ranking-retry")).map(|f| Sp { img: Arc::new(f.img), scale: f.scale }) } else { get("ranking-retry") }).or_else(|| get("pause-retry")),
             replay: if has_replay { (if new_style { None } else { get("ranking-replay") }).or_else(|| get("pause-replay")) } else { None },
             mods: mod_slots(s.mods).iter().map(|n| get(&format!("selection-mod-{n}"))).collect(), glyphs, items,
-            fonts: [font("Aller"), font("Aller_Lt")], text: HashMap::new(), created: now, t0, grade_at, skipped: false, digits_t0: t0,
+            fonts: [font("Aller"), font("Aller_Lt")], bold: font("Aller_Bd"), text: HashMap::new(), created: now, t0, grade_at, skipped: false, digits_t0: t0,
             hover: [(false, f64::MIN, 0.7); 2], back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: !0,
-            bg, dark: (dark, f64::NAN), segs, s,
+            bg, dark: (dark, f64::NAN), shared_dark: false, segs, s,
             scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: if dialog.is_some() { CONTENT - VIEW } else { 0.0 } }, last_t: now, dialog,
             pan: None, bar: (false, f64::MIN, 0.0), bar_hov: false, mouse_in: false, check_press: None, check_release: false }
     }
@@ -421,6 +430,34 @@ impl Ranking {
 
     /// The ranking dialog's choices when it is shown: the name in its box and the Save replay checkbox.
     pub fn dialog_choice(&self) -> Option<(String, bool)> { self.dialog.as_ref().map(|d| (d.name.clone(), d.save)) }
+
+    /// The guest name box has the keyboard (Esc / Enter only end its editing then, Space types).
+    pub fn name_focused(&self) -> bool { self.dialog.as_ref().is_some_and(|d| d.name_focus.is_some()) }
+
+    /// Typing into the focused guest name box; returns its typing sounds. Past 20 characters a change is undone and the border turns red
+    /// (until the next accepted change).
+    pub fn type_name(&mut self, edits: &[crate::text_edit::Edit]) -> Vec<&'static str> {
+        let Some(d) = self.dialog.as_mut().filter(|d| d.name_focus.is_some() && !self.leaving) else { return vec![] };
+        let before = d.name.clone();
+        let sounds = d.name_edit.apply(&mut d.name, edits, true, NAME_LIMIT);
+        if d.name != before { d.name_red = false } else if edits.iter().any(|e| !e.text.is_empty()) && d.name.chars().count() >= NAME_LIMIT { d.name_red = true }
+        sounds
+    }
+
+    /// The guest name box in virtual units at scroll `sy`: (x, y, w, h).
+    fn name_rect(&mut self, vw: f32, sy: f32, h: f32) -> [f32; 4] {
+        let bh = self.bold_img("Ag", 12.0, h).map_or(12.0, |i| i.h as f32 * 480.0 / h);
+        [vw - 420.0, 480.0 - sy + 40.0, 130.0, bh]
+    }
+
+    fn bold_img(&mut self, s: &str, size: f32, h: f32) -> Option<Arc<Image>> {
+        let pt = size * h / 768.0;
+        let key = (format!("\u{1}{s}"), (pt * 4.0) as u32, false);
+        if let Some(i) = self.text.get(&key) { return Some(i.clone()) }
+        let img = Arc::new(crate::select::text_image(self.bold.as_ref().or(self.fonts[0].as_ref())?, s, pt * 4.0 / 3.0)?);
+        self.text.insert(key, img.clone());
+        Some(img)
+    }
 
     /// The watched-replay result opens with the animations done.
     pub fn skip(&mut self, now: f64) { self.try_skip(now); }
@@ -526,6 +563,15 @@ impl Ranking {
                 }
             }
         }
+        // the guest name box (signed out): a click on it (released still on it) focuses it; a press anywhere else ends the editing
+        if self.dialog.as_ref().is_some_and(|d| !d.logged_in) {
+            let [bx, by, bw, bh] = self.name_rect(vw, sy, h as f32);
+            let on = !taken && m.0 >= bx && m.0 < bx + bw && m.1 >= by && m.1 < by + bh;
+            let d = self.dialog.as_mut().unwrap();
+            if press && !on { d.name_focus = None }
+            if press && on { (d.name_press, took) = (Some(m), true) }
+            if !left && d.name_press.take().is_some() && on && d.name_focus.is_none() { (d.name_focus, d.name_edit) = (Some(now), Default::default()) }
+        }
         let mut hit = None;
         for (i, y) in self.buttons() {
             let Some(sp) = self.button_sp(i) else { continue };
@@ -549,6 +595,11 @@ impl Ranking {
                 Some(_) => if self.try_skip(now) { sounds.push("menuhit"); return (sounds, Action::Replay) }
                 None => { self.try_skip(now); }
             }
+        }
+        // the focused name box has the keys: Esc / Enter only end its editing
+        if let Some(d) = self.dialog.as_mut().filter(|d| d.name_focus.is_some()) {
+            if keys.iter().any(|&k| k == '\x1b' || k == '\n') { d.name_focus = None }
+            return (sounds, Action::None);
         }
         for &k in keys {
             match k {
@@ -661,6 +712,7 @@ impl Ranking {
         let diff = 0.4 - *d;
         *d = if diff.abs() > 0.001 { *d + diff * if last.is_nan() { 0.0 } else { ((now - *last) / (1000.0 / 60.0)).clamp(0.0, 1.0) as f32 * 0.04 } } else { 0.4 };
         *last = now;
+        if self.shared_dark { crate::set_bg_darkness(*d) }
         if let Some(img) = self.bg.clone().filter(|_| *d < 0.99) {
             let s = (w as f32 / img.w as f32).max(h as f32 / img.h as f32);
             cv.cmds.push(Cmd::Sprite { cx: w as f32 / 2.0, cy: h as f32 / 2.0, w: img.w as f32 * s, h: img.h as f32 * s, img, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0 - *d; 3], alpha: 1.0, additive: false });
@@ -701,8 +753,26 @@ impl Ranking {
             // the guest name box: only when signed out
             if !self.dialog.as_ref().unwrap().logged_in {
                 self.text_at(&mut dl, 0.95, &guest, 12.0, (num2 - 110.0, y0 + 40.0), (0.0, 0.0), [255.0; 3], fade, hh);
-                // shortcut: the name box is drawn as its text only (no box, not editable)
-                self.text_at(&mut dl, 0.95, &name, 12.0, (num2 - 10.0, y0 + 40.0), (0.0, 0.0), [255.0; 3], fade, hh);
+                // the box: (50,50,50) at 80/255 with a 2 px (180,180,180) border, focused 200/255 with a white one (red past the limit),
+                // bold white text, the caret blinking after the text before it (hidden at the limit)
+                let [bx, by, bw, bh] = self.name_rect(vw, sy, hh);
+                let d = self.dialog.as_ref().unwrap();
+                let focus = d.name_focus;
+                let (bg_a, border) = match focus { Some(_) => (200.0, if d.name_red { [255, 0, 0] } else { [255; 3] }), None => (80.0, if d.name_red { [255, 0, 0] } else { [180; 3] }) };
+                let caret = focus.filter(|_| name.chars().count() != NAME_LIMIT).map(|f| (d.name_edit.before_caret(&name).to_string(), f));
+                let mut bc = Canvas::new(w, h, 0);
+                crate::collections::boxed(&mut bc, [bx, by, bw, bh], [50; 3], bg_a / 255.0 * fade, border, 2.0, fade, r);
+                if let Some(img) = self.bold_img(&name, 12.0, hh).filter(|_| !name.is_empty()) {
+                    let (iw, ih) = (img.w as f32, img.h as f32);
+                    bc.cmds.push(Cmd::Sprite { img, cx: (bx * r).round() + iw / 2.0, cy: (by * r).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: fade, additive: false });
+                }
+                if let Some((pre, f)) = caret {
+                    let tw = self.bold_img(&pre, 12.0, hh).filter(|_| !pre.is_empty()).map_or(0.0, |i| i.w as f32 * 480.0 / hh);
+                    let cx = bx + (tw - 3.0).max(0.0);
+                    bc.rect(cx * r, (by + 2.0) * r, (cx + 1.25) * r, (by + 2.0 + 12.0 * 0.9375) * r, [255.0; 3], crate::collections::cursor_blink(f, now) * fade, false);
+                }
+                if focus.is_some() { crate::text_edit::text_box([bx, by, bx + bw, by + bh], r, &name, false) }
+                dl.extend(bc.cmds.into_iter().map(|c| (0.95, c)));
             }
             if let Some(c) = &check { dl.push((0.95, sprite(c, (vw - 152.0, y0 + 18.0), false, (0.5, 0.5), 0.7, 0.0, SKIN_PINK, fade, false))) }
             self.text_at(&mut dl, 0.95, &save_label, 15.0 * 0.7, (vw - 160.0 + 14.0, y0 + 18.0), (0.0, 0.5), [255.0; 3], fade, hh);
@@ -764,13 +834,15 @@ impl Ranking {
         // HP graph (depth 0.85), drawn along its length over 4 s from T0; before T0 the negative length draws a short stub backwards, like stable
         let total: f32 = self.segs.iter().map(|s| seg_len(s.0, s.1)).sum();
         let mut left = total * ((now - self.t0) / 4000.0).min(1.0) as f32;
+        let mut drawn = vec![];
         for &(a, b, green) in &self.segs {
             let l = seg_len(a, b);
             let end = if l < left { b } else { let k = left / l.max(1e-6); (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k) };
-            out.push((0.85, line(a, end, r, if green { GREEN } else { RED })));
+            drawn.push((a, end, if green { GREEN } else { RED }));
             if l >= left { break }
             left -= l;
         }
+        out.extend(graph_lines(&drawn, r).into_iter().map(|c| (0.85, c)));
         // everything so far scrolls; the header below (and the scrollbar) is flagged, which skips the container's offset
         for c in &mut out { shift(&mut c.1, -sy * r) }
         let bw = crate::width_scaled(vw) * r;
@@ -874,13 +946,30 @@ impl Ranking {
 
 fn seg_len(a: (f32, f32), b: (f32, f32)) -> f32 { (b.0 - a.0).hypot(b.1 - a.1) }
 
-/// A graph line in screen px. shortcut: 2 px either side, square ends (stable's line renderer "StandardNoGradient", width 2, unverified units).
-fn line(a: (f32, f32), b: (f32, f32), r: f32, rgb: [f32; 3]) -> Cmd {
-    let (a, b) = ((a.0 * r, a.1 * r), (b.0 * r, b.1 * r));
-    let l = seg_len(a, b).max(1e-6);
-    let (nx, ny) = (-(b.1 - a.1) / l * 2.0, (b.0 - a.0) / l * 2.0);
-    let p = [(a.0 + nx, a.1 + ny), (b.0 + nx, b.1 + ny), (b.0 - nx, b.1 - ny), (a.0 - nx, a.1 - ny)];
-    Cmd::Tris { pts: vec![p[0], p[1], p[2], p[0], p[2], p[3]], rgb, alpha: 1.0, additive: false }
+/// The graph's lines (virtual points, each its colour) as stable's line renderer draws them ("StandardNoGradient", round ends only):
+/// quads 2 screen px either side (the radius isn't scaled with the window), a half circle (15 steps) at the first line's start and the
+/// last one's end, and between two lines a 2-step fan on the outer side of the turn, in the first line's colour.
+fn graph_lines(lines: &[((f32, f32), (f32, f32), [f32; 3])], r: f32) -> Vec<Cmd> {
+    const RADIUS: f32 = 2.0;
+    let fan = |c: (f32, f32), start: f32, arc: f32, res: usize, rgb: [f32; 3]| {
+        let at = |k: usize| { let a = start + arc * k as f32 / res as f32; (c.0 + a.cos() * RADIUS, c.1 + a.sin() * RADIUS) };
+        Cmd::Tris { pts: (1..=res).flat_map(|k| [c, at(k - 1), at(k)]).collect(), rgb, alpha: 1.0, additive: false }
+    };
+    let px: Vec<_> = lines.iter().map(|&(a, b, rgb)| ((a.0 * r, a.1 * r), (b.0 * r, b.1 * r), rgb)).collect();
+    let theta = |(a, b, _): &((f32, f32), (f32, f32), [f32; 3])| (b.1 - a.1).atan2(b.0 - a.0);
+    let mut out = vec![];
+    for (i, l) in px.iter().enumerate() {
+        let (a, b, rgb) = *l;
+        let len = seg_len(a, b).max(1e-6);
+        let (nx, ny) = (RADIUS * (b.1 - a.1) / len, -RADIUS * (b.0 - a.0) / len);
+        out.push(Cmd::Tris { pts: vec![(a.0 + nx, a.1 + ny), (b.0 + nx, b.1 + ny), (b.0 - nx, b.1 - ny), (a.0 + nx, a.1 + ny), (b.0 - nx, b.1 - ny), (a.0 - nx, a.1 - ny)], rgb, alpha: 1.0, additive: false });
+        let t = theta(l);
+        if i == 0 { out.push(fan(a, t + 2.5 * std::f32::consts::PI, std::f32::consts::PI, 15, rgb)) }
+        if i + 1 == px.len() { out.push(fan(b, t + 1.5 * std::f32::consts::PI, std::f32::consts::PI, 15, rgb)); continue }
+        let t2 = theta(&px[i + 1]);
+        if t < t2 - 0.01 { out.push(fan(b, t + 1.5 * std::f32::consts::PI, t2 - t, 2, rgb)) } else if t2 < t - 0.01 { out.push(fan(b, t2 + 2.5 * std::f32::consts::PI, t - t2, 2, rgb)) }
+    }
+    out
 }
 
 /// ctor: the samples thinned to ≤ 100 (every other one removed from the end, repeatedly), mapped into `rect` (x, y, w, h);
@@ -898,9 +987,91 @@ fn graph_segments(hp: &[(f32, f32)], (rx, ry, rw, rh): (f32, f32, f32, f32)) -> 
     pts.windows(2).map(|w| (map(w[0]), map(w[1]), w[1].1 > 0.5)).collect()
 }
 
-/// "M/d/yyyy h:mm:ss tt" (.NET's en-US general format of `DateTime.ToLocalTime()`) for unix seconds `t`.
-/// shortcut: en-US format whatever the user's locale.
-pub fn date_string(t: i64) -> String {
+/// The user's date / time formats (.NET's current culture): short date, long time, short time, AM and PM designators.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DateFormats { pub short_date: String, pub long_time: String, pub short_time: String, pub am: String, pub pm: String }
+
+/// Windows' own patterns for the user's locale (what .NET reads, user overrides included); elsewhere the culture named by `LC_ALL` /
+/// `LC_TIME` / `LANG`, looked up in `CULTURES`.
+pub fn date_formats() -> &'static DateFormats {
+    static F: std::sync::OnceLock<DateFormats> = std::sync::OnceLock::new();
+    F.get_or_init(|| {
+        #[cfg(windows)]
+        if let Some(f) = windows_formats() { return f }
+        let v = ["LC_ALL", "LC_TIME", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())).unwrap_or_default();
+        culture_formats(&v.split(['.', '@']).next().unwrap_or("").replace('_', "-"))
+    })
+}
+
+/// Windows 10's patterns (short date, long time, short time, AM, PM) for common cultures; others take en-US.
+/// shortcut: off Windows, a table of common cultures without the user's own overrides; add a culture if a player's date looks wrong.
+const CULTURES: &[(&str, [&str; 5])] = &[
+    ("en-US", ["M/d/yyyy", "h:mm:ss tt", "h:mm tt", "AM", "PM"]), ("en-GB", ["dd/MM/yyyy", "HH:mm:ss", "HH:mm", "AM", "PM"]),
+    ("en-AU", ["d/MM/yyyy", "h:mm:ss tt", "h:mm tt", "AM", "PM"]), ("en-CA", ["yyyy-MM-dd", "h:mm:ss tt", "h:mm tt", "a.m.", "p.m."]),
+    ("de", ["dd.MM.yyyy", "HH:mm:ss", "HH:mm", "", ""]), ("fr", ["dd/MM/yyyy", "HH:mm:ss", "HH:mm", "", ""]),
+    ("es", ["dd/MM/yyyy", "H:mm:ss", "H:mm", "a. m.", "p. m."]), ("it", ["dd/MM/yyyy", "HH:mm:ss", "HH:mm", "", ""]),
+    ("pt", ["dd/MM/yyyy", "HH:mm:ss", "HH:mm", "", ""]), ("nl", ["d-M-yyyy", "HH:mm:ss", "HH:mm", "", ""]),
+    ("ru", ["dd.MM.yyyy", "H:mm:ss", "H:mm", "", ""]), ("uk", ["dd.MM.yyyy", "H:mm:ss", "H:mm", "", ""]),
+    ("pl", ["dd.MM.yyyy", "HH:mm:ss", "HH:mm", "", ""]), ("cs", ["dd.MM.yyyy", "H:mm:ss", "H:mm", "dop.", "odp."]),
+    ("tr", ["d.MM.yyyy", "HH:mm:ss", "HH:mm", "ÖÖ", "ÖS"]), ("sv", ["yyyy-MM-dd", "HH:mm:ss", "HH:mm", "", ""]),
+    ("fi", ["d.M.yyyy", "H.mm.ss", "H.mm", "ap.", "ip."]), ("da", ["dd-MM-yyyy", "HH:mm:ss", "HH:mm", "", ""]),
+    ("nb", ["dd.MM.yyyy", "HH:mm:ss", "HH:mm", "a.m.", "p.m."]), ("ro", ["dd.MM.yyyy", "HH:mm:ss", "HH:mm", "a.m.", "p.m."]),
+    ("hu", ["yyyy. MM. dd.", "H:mm:ss", "H:mm", "de.", "du."]), ("el", ["d/M/yyyy", "h:mm:ss tt", "h:mm tt", "π.μ.", "μ.μ."]),
+    ("ja", ["yyyy/MM/dd", "H:mm:ss", "H:mm", "午前", "午後"]), ("ko", ["yyyy-MM-dd", "tt h:mm:ss", "tt h:mm", "오전", "오후"]),
+    ("zh-TW", ["yyyy/M/d", "tt hh:mm:ss", "tt hh:mm", "上午", "下午"]), ("zh", ["yyyy/M/d", "H:mm:ss", "H:mm", "上午", "下午"]),
+    ("id", ["dd/MM/yyyy", "HH.mm.ss", "HH.mm", "", ""]), ("vi", ["dd/MM/yyyy", "h:mm:ss tt", "h:mm tt", "SA", "CH"]),
+];
+
+/// `name` ("pt-PT"): its own entry, else its language's, else en-US.
+fn culture_formats(name: &str) -> DateFormats {
+    let lang = name.split('-').next().unwrap_or("");
+    let f = CULTURES.iter().find(|c| c.0.eq_ignore_ascii_case(name)).or_else(|| CULTURES.iter().find(|c| c.0 == lang)).map_or(CULTURES[0].1, |c| c.1);
+    DateFormats { short_date: f[0].into(), long_time: f[1].into(), short_time: f[2].into(), am: f[3].into(), pm: f[4].into() }
+}
+
+#[cfg(windows)]
+fn windows_formats() -> Option<DateFormats> {
+    #[link(name = "kernel32")]
+    extern "system" { fn GetLocaleInfoEx(name: *const u16, kind: u32, data: *mut u16, len: i32) -> i32; }
+    let get = |kind: u32| {
+        let mut buf = [0u16; 128];
+        let n = unsafe { GetLocaleInfoEx(std::ptr::null(), kind, buf.as_mut_ptr(), buf.len() as i32) };
+        (n > 0).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
+    };
+    // LOCALE_SSHORTDATE, LOCALE_STIMEFORMAT, LOCALE_SSHORTTIME, LOCALE_S1159, LOCALE_S2359
+    Some(DateFormats { short_date: get(0x1F)?, long_time: get(0x1003)?, short_time: get(0x79).or_else(|| get(0x1003))?, am: get(0x28)?, pm: get(0x29)? })
+}
+
+/// A .NET custom date / time pattern: d dd M MM yyyy (yy) h hh H HH m mm s ss tt (t), '…' quoted literals, anything else as is.
+fn format_pattern(p: &str, (y, mo, d, hh, mi, ss): (i64, i64, i64, i64, i64, i64), f: &DateFormats) -> String {
+    let c: Vec<char> = p.chars().collect();
+    let (mut out, mut i) = (String::new(), 0);
+    while i < c.len() {
+        let ch = c[i];
+        let mut n = 1;
+        while i + n < c.len() && c[i + n] == ch { n += 1 }
+        let h12 = if hh % 12 == 0 { 12 } else { hh % 12 };
+        let num = |v: i64, w: usize| format!("{v:0w$}");
+        match ch {
+            'd' => out += &num(d, n.min(2)),
+            'M' => out += &num(mo, n.min(2)),
+            'y' => out += &if n <= 2 { num(y % 100, n) } else { num(y, n) },
+            'h' => out += &num(h12, n.min(2)),
+            'H' => out += &num(hh, n.min(2)),
+            'm' => out += &num(mi, n.min(2)),
+            's' => out += &num(ss, n.min(2)),
+            't' => { let d = if hh < 12 { &f.am } else { &f.pm }; out += if n == 1 { d.get(..d.chars().next().map_or(0, char::len_utf8)).unwrap_or("") } else { d } }
+            '\'' | '"' => { let end = c[i + 1..].iter().position(|&x| x == ch).map_or(c.len(), |k| i + 1 + k); out.extend(&c[i + 1..end]); i = end + 1; continue }
+            '\\' => { if let Some(&x) = c.get(i + 1) { out.push(x) } i += 2; continue }
+            _ => { out.extend(std::iter::repeat_n(ch, n)) }
+        }
+        i += n;
+    }
+    out
+}
+
+/// Local time fields (year, month, day, hour, minute, second) of unix seconds `t`.
+fn local_fields(t: i64) -> (i64, i64, i64, i64, i64, i64) {
     #[cfg(any(unix, windows))]
     let (y, mo, d, hh, mi, ss) = unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
@@ -923,8 +1094,18 @@ pub fn date_string(t: i64) -> String {
         let mo = if mp < 10 { mp + 3 } else { mp - 9 };
         (yoe + era * 400 + (mo <= 2) as i64, mo, d, secs / 3600, secs / 60 % 60, secs % 60)
     };
-    format!("{mo}/{d}/{y} {}:{mi:02}:{ss:02} {}", if hh % 12 == 0 { 12 } else { hh % 12 }, if hh < 12 { "AM" } else { "PM" })
+    (y, mo, d, hh, mi, ss)
 }
+
+/// .NET's general format of `DateTime.ToLocalTime()` (short date + long time, "M/d/yyyy h:mm:ss tt" in en-US) for unix seconds `t`.
+pub fn date_string(t: i64) -> String {
+    let f = date_formats();
+    let v = local_fields(t);
+    format!("{} {}", format_pattern(&f.short_date, v, f), format_pattern(&f.long_time, v, f))
+}
+
+/// .NET's short time ("h:mm tt" in en-US) of unix seconds `t`, local.
+pub fn short_time_string(t: i64) -> String { let f = date_formats(); format_pattern(&f.short_time, local_fields(t), f) }
 
 #[cfg(test)]
 mod tests {
@@ -1009,9 +1190,13 @@ mod tests {
     }
 
     #[test]
-    fn date_is_us_general_format() {
-        let s = date_string(0);
-        assert!(s.contains('/') && (s.ends_with(" AM") || s.ends_with(" PM")), "{s}");
+    fn dates_follow_the_culture() {
+        let v = (2026, 3, 4, 13, 5, 9);
+        let g = |c: &str| { let f = culture_formats(c); format!("{} {}", format_pattern(&f.short_date, v, &f), format_pattern(&f.long_time, v, &f)) };
+        assert_eq!([g("en-US"), g("pt-PT"), g("de-DE"), g("ko-KR"), g("xx"), g("fi-FI")],
+            ["3/4/2026 1:05:09 PM", "04/03/2026 13:05:09", "04.03.2026 13:05:09", "2026-03-04 오후 1:05:09", "3/4/2026 1:05:09 PM", "4.3.2026 13.05.09"]);
+        let f = culture_formats("en-US");
+        assert_eq!(format_pattern(&f.short_time, (2026, 1, 1, 0, 7, 0), &f), "12:07 AM");
     }
 
     /// An online replay download: the sprites go half black (0.018 a frame); no data → the Replay button fades out over 100 ms and they
@@ -1042,8 +1227,8 @@ mod tests {
     fn bare(now: f64) -> Ranking {
         let s = Score { n300: 10, score: 1234, ..Default::default() };
         Ranking { replay_view: false, no_back: false, leaving: false, online_replay: false, loading: false, replay_gone: None, black: (0.0, -1.0, f64::NAN), panel: None, graph: None, title_sp: None, overlay: None, grade: None, retry: None, replay: None, mods: vec![], glyphs: vec![], items: vec![],
-            fonts: [None, None], text: HashMap::new(), created: now, t0: now + 300.0, grade_at: now + 2700.0, skipped: false, digits_t0: now + 300.0, hover: [(false, f64::MIN, 0.7); 2],
-            back: crate::back::BackButton::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[], true), beat: None, prev_buttons: 0, bg: None, dark: (0.5, f64::NAN), segs: vec![], s,
+            fonts: [None, None], bold: None, text: HashMap::new(), created: now, t0: now + 300.0, grade_at: now + 2700.0, skipped: false, digits_t0: now + 300.0, hover: [(false, f64::MIN, 0.7); 2],
+            back: crate::back::BackButton::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[], true), beat: None, prev_buttons: 0, bg: None, dark: (0.5, f64::NAN), shared_dark: false, segs: vec![], s,
             scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 420.0 }, last_t: now, dialog: None,
             pan: None, bar: (false, f64::MIN, 0.0), bar_hov: false, mouse_in: false, check_press: None, check_release: false }
     }

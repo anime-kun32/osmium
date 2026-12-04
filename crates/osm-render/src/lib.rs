@@ -63,6 +63,16 @@ pub mod options;
 pub mod pause;
 pub mod play_flags;
 pub mod playbg;
+
+static WINDOW_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// The game window has the focus (stable's `GameBase.Instance.IsActive`: some hover sounds only play then); set by the game each frame.
+pub fn window_active() -> bool { WINDOW_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) }
+pub fn set_window_active(on: bool) { WINDOW_ACTIVE.store(on, std::sync::atomic::Ordering::Relaxed) }
+
+static BG_DARKNESS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// stable's one background manager darkness (`TransitionManager`): each screen eases it on from where the last one left it.
+pub fn bg_darkness() -> f32 { f32::from_bits(BG_DARKNESS.load(std::sync::atomic::Ordering::Relaxed)) }
+pub fn set_bg_darkness(d: f32) { BG_DARKNESS.store(d.to_bits(), std::sync::atomic::Ordering::Relaxed) }
 pub mod ranking;
 pub mod retries;
 pub mod screenshot;

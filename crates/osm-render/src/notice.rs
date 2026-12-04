@@ -6,9 +6,8 @@
 //! 600 ms); that drop replaces the bar's opening move (its height still opens) and freezes the stripes' drift.
 //! Types: 0 black bar; 1 warning (orange bar (255,186,0), text border (146,82,0), two `test-build-overlay` stripes along the bar's edges
 //! drifting 100 units over the message's time); 2 red bar. Lines are centred.
-//! shortcut: no word wrap at the screen width (stable lays the text out in a window-wide box; every message here fits).
+//! The text wraps at the window's width (stable lays it out in a window-wide box).
 use crate::draw::{Canvas, Cmd};
-use crate::select::gdi_text_aligned;
 use osm_assets::{Image, Resources};
 use std::sync::Arc;
 
@@ -25,22 +24,34 @@ struct Gone { t: f64, text: f32, bar: f32, stripe: f32, open: f32, drift: f32 }
 /// Aller Light and Aller (stable drops " Light" below 20 pt)
 pub struct Notice { light: Option<fontdue::Font>, regular: Option<fontdue::Font>, msgs: Vec<Msg>,
     /// built-in `test-build-overlay` (image, texture scale) for warnings
-    stripe: Option<(Arc<Image>, f32)> }
+    stripe: Option<(Arc<Image>, f32)>,
+    /// the window's width (px) at the last draw, the text's wrap width
+    width: f32 }
 
-/// Text effect 2: the string at (±d, ±d) in (20,20,20) alpha 160, then the white text over it.
-/// shortcut: d = 1 px; stable uses clamp(pt / 14, 0.5, 1), which is below 1 only for windows under ~600 px tall.
-pub(crate) fn bordered(t: &Image) -> Image { bordered_with(t, (20, 20, 20, 160)) }
+/// Text effect 2 for text of `pt` points (stable's size × H/768): the string at (±d, ±d) px, d = clamp(pt / 14, 0.5, 1), in (20,20,20)
+/// alpha 160, then the white text over it.
+pub(crate) fn bordered(t: &Image, pt: f32) -> Image { bordered_with(t, (20, 20, 20, 160), pt) }
 
 /// `bordered` with another border brush (r, g, b, alpha).
-pub(crate) fn bordered_with(t: &Image, (br, bg, bb, ba): (u8, u8, u8, u8)) -> Image {
+pub(crate) fn bordered_with(t: &Image, (br, bg, bb, ba): (u8, u8, u8, u8), pt: f32) -> Image {
+    let d = (pt / 14.0).clamp(0.5, 1.0);
     let (w, h) = (t.w as usize + 2, t.h as usize + 2);
     // premultiplied accumulation, 0..1
     let mut acc = vec![[0f32; 4]; w * h];
-    let cov = |x: usize, y: usize| t.rgba[(y * t.w as usize + x) * 4 + 3] as f32 / 255.0;
+    let cov = |x: i64, y: i64| if x < 0 || y < 0 || x >= t.w as i64 || y >= t.h as i64 { 0.0 } else { t.rgba[(y as usize * t.w as usize + x as usize) * 4 + 3] as f32 / 255.0 };
+    // the coverage shifted by a fraction of a pixel (bilinear)
+    let shifted = |x: i64, y: i64, (sx, sy): (f32, f32)| {
+        let (fx, fy) = (x as f32 - sx, y as f32 - sy);
+        let (x0, y0) = (fx.floor() as i64, fy.floor() as i64);
+        let (kx, ky) = (fx - fx.floor(), fy - fy.floor());
+        cov(x0, y0) * (1.0 - kx) * (1.0 - ky) + cov(x0 + 1, y0) * kx * (1.0 - ky) + cov(x0, y0 + 1) * (1.0 - kx) * ky + cov(x0 + 1, y0 + 1) * kx * ky
+    };
     let border = [br, bg, bb].map(|v| v as f32 / 255.0);
     let mut over = |x: usize, y: usize, rgb: [f32; 3], a: f32| { let p = &mut acc[y * w + x]; for c in 0..3 { p[c] = rgb[c] * a + p[c] * (1.0 - a) } p[3] = a + p[3] * (1.0 - a) };
-    for (ox, oy) in [(2, 2), (0, 2), (2, 0), (0, 0)] { for y in 0..t.h as usize { for x in 0..t.w as usize { over(x + ox, y + oy, border, cov(x, y) * ba as f32 / 255.0) } } }
-    for y in 0..t.h as usize { for x in 0..t.w as usize { over(x + 1, y + 1, [1.0; 3], cov(x, y)) } }
+    for s in [(1.0 + d, 1.0 + d), (1.0 - d, 1.0 + d), (1.0 + d, 1.0 - d), (1.0 - d, 1.0 - d)] {
+        for y in 0..h { for x in 0..w { let c = shifted(x as i64, y as i64, s); if c > 0.0 { over(x, y, border, c * ba as f32 / 255.0) } } }
+    }
+    for y in 0..t.h as usize { for x in 0..t.w as usize { over(x + 1, y + 1, [1.0; 3], cov(x as i64, y as i64)) } }
     let rgba = acc.iter().flat_map(|p| { let a = p[3]; let c = |v: f32| if a > 0.0 { (v / a * 255.0).round() as u8 } else { 0 }; [c(p[0]), c(p[1]), c(p[2]), (a * 255.0).round() as u8] }).collect();
     Image { w: w as u32, h: h as u32, rgba }
 }
@@ -53,7 +64,7 @@ impl Notice {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         let stripe = res.iter().find_map(|r| r.image("test-build-overlay@2x")).map(|i| (Arc::new(i), 2.0))
             .or_else(|| res.iter().find_map(|r| r.image("test-build-overlay")).map(|i| (Arc::new(i), 1.0)));
-        Self { light: font("Aller_Lt"), regular: font("Aller"), msgs: vec![], stripe }
+        Self { light: font("Aller_Lt"), regular: font("Aller"), msgs: vec![], stripe, width: f32::INFINITY }
     }
 
     /// A sprite's alpha before any clear: fades in over `fade_in` ms (that fade wins while it runs), out over [dur, dur + 150], times `top`.
@@ -84,7 +95,10 @@ impl Notice {
         let font = if pt < 20.0 { &self.regular } else { &self.light };
         // the warning's border colour only takes when the scaled border width rounds to 1 px (H < 1152); otherwise GDI's grey
         let border = if kind == Kind::Warning && (h / 768.0).round() == 1.0 { (146, 82, 0, 255) } else { (20, 20, 20, 160) };
-        if let Some(img) = font.as_ref().and_then(|f| gdi_text_aligned(f, text, pt * 4.0 / 3.0, false, true)) { self.msgs.push(Msg { text: Arc::new(bordered_with(&img, border)), start: now, dur: ms, kind, gone: None }) }
+        // laid out in a window-wide box: wrapped at the window's width
+        let px = pt * 4.0 / 3.0;
+        let wrap = self.width.is_finite().then_some(self.width);
+        if let Some(img) = font.as_ref().and_then(|f| crate::select::wrapped_text_aligned(f, text, px, wrap, true)) { self.msgs.push(Msg { text: Arc::new(bordered_with(&img, border, pt)), start: now, dur: ms, kind, gone: None }) }
     }
 
     /// Clears the shown message (stable on every screen change, and when a break ends in play): it fades out over 300 ms and drops
@@ -95,6 +109,7 @@ impl Notice {
 
     pub fn draw(&mut self, cv: &mut Canvas, now: f64) {
         let (w, h) = (cv.w as f32, cv.h as f32);
+        self.width = w;
         let r = h / 480.0;
         self.msgs.retain(|m| match m.gone { Some(g) => now - g.t < 600.0, None => now - m.start < m.dur + 150.0 });
         // under the cursor, like the volume overlay

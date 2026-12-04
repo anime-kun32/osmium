@@ -223,7 +223,7 @@ impl Pause {
                     let hov = self.usable(i) && self.button_rect(i, size, self.button_scale(i, now)).is_some_and(|(x, y, bw, bh)| (mouse.0 - x).abs() < bw / 2.0 && (mouse.1 - y).abs() < bh / 2.0);
                     if hov != self.hover[i].0 {
                         self.set_hover(i, hov, now);
-                        if hov { sounds.push([&["pause-continue-hover", "pause-hover"][..], &["pause-retry-hover", "pause-hover"], &["pause-back-hover", "pause-hover"]][i]) }
+                        if hov && crate::window_active() { sounds.push([&["pause-continue-hover", "pause-hover"][..], &["pause-retry-hover", "pause-hover"], &["pause-back-hover", "pause-hover"]][i]) }
                     }
                 }
                 if !input { return (sounds, Action::None) }

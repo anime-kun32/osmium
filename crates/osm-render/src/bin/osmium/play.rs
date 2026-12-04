@@ -474,6 +474,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         // decoded here, off the input thread (the screen is still fading in)
         let img = bg_path.and_then(|p| std::fs::read(p).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(Arc::new);
         let mut bg = osm_render::playbg::PlayBg::new(img, &scene, breaks, vs.dim, no_fun);
+        bg.share_darkness();
         bg.offset = (bg_offset.0 as f32, bg_offset.1 as f32);
         bg.title = title;
         bg.burst_k = if scene.combo_burst { 0.8 } else { 0.4 };
@@ -542,6 +543,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let now0 = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     // who plays: Auto's "osu!", a watched score's player, else the cfg name (a replay of this session's own play)
     let watch_online = if replaying { ctx.watch_online.take() } else { (0, false) };
+    let watch_date = ctx.watch_date.take().filter(|_| replaying);
     let replay_player = ctx.watch_player.borrow_mut().take().filter(|_| replaying)
         .unwrap_or_else(|| if mods & osm_render::modselect::AUTO != 0 { "osu!".to_string() } else { ctx.opts.borrow().cfg.str("Username").unwrap_or("").to_string() });
     // the status for bancho: the map's title, MD5, id and mode, and who plays it when watching
@@ -616,8 +618,8 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                     // friends' rows are pink
                     if e.score.player != player { rows.push(Saved { colour: chat.friends().contains(&e.user_id).then_some([255.0, 97.0, 175.0, 180.0]), ..row(e) }); continue }
                     // the player's own listed score is their row, unless the Top ranking also sent it as the personal best
-                    // shortcut: stable also skips the watched replay's own score (same date); the replay's date isn't kept here
-                    if b.personal.as_ref().is_none_or(|p| p.score.score != e.score.score) || rank_type != "Top" { personal = Some(own(e)) }
+                    // (not the watched score itself: same date)
+                    if (b.personal.as_ref().is_none_or(|p| p.score.score != e.score.score) || rank_type != "Top") && watch_date != Some(e.score.timestamp_ticks) { personal = Some(own(e)) }
                 }
                 let me = o.cfg.str("Username").unwrap_or("");
                 if personal.is_none() && (!(replaying || generated) || replay_player != me) {
@@ -1583,8 +1585,9 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                 taiko_results = ev.len();
                 engine.hits(hits);
             } else { engine.hits(sched.poll(&bm, &bank, session.events())) }
-            // shortcut: hit sounds share the music engine, so a pause also holds a hit sound mid-play (stable's direct samples play out) and a
-            // fail doesn't cut the queued samples (stable stops them); upgrade with a per-sound pause / stop in the engine
+            // (hit sounds share the music engine; a pause holds the music but lets sounds already playing finish, as stable's own channels do)
+            // shortcut: a fail doesn't stop storyboard / countdown sounds already playing (stable stops its sample events then); the engine
+            // can't tell them from hit sounds yet, give `Hit` a kind to stop them alone
             // Easy spent a life: the music pauses, `readys`, and the bar refills 0.08 HP per game ms until 5 short of the HP, then `gos`
             if session.recoveries() > recovery.1 {
                 recovery = (Some((session.snapshot(&bm, true).hp_display_at(t) as f32, now, now)), session.recoveries());

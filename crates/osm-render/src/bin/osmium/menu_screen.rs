@@ -158,19 +158,19 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         if let Some(t) = track { m.now_playing(np(t), now) }
     };
     if let (false, Some(t)) = (intro, &track) { m.now_playing(np(t), t0.elapsed().as_secs_f64() * 1000.0) }
-    let (mut close, mut close_pending, mut reload_menu, mut wizard_next) = (false, false, false, false);
+    let (mut close, mut close_pending, mut reload_menu, mut wizard_next) = (false, None::<f64>, false, false);
     // the current track's local + online offsets (looked up when the track changes)
     let mut track_offsets: Option<(PathBuf, i32)> = None;
     loop {
         win.update();
         // closing the window starts the Exit sequence (outro + window fade) instead, unless it already runs or the welcome sequence
         // does: then it closes at once (osmium's own). Stable (extras off) defers the Exit until the welcome sequence ends.
-        // shortcut: stable waits until the intro's end + 170 ms, this waits for `welcome_done`
+        // (a mode change asked for before the intro's end runs 170 ms after it)
         let t = t0.elapsed().as_secs_f64() * 1000.0;
         // (song select about to open, e.g. back from a play: the close is its own, the Exit runs over it as in stable. Taken here, the
         // menu's Exit started, "seeya" played, and song select still opened the same frame)
-        if !open_select && m.exit_progress(t).is_none() && (m.welcome_done(t) || !osm_render::extras::enabled()) && win.take_close_request() { close_pending = true }
-        if close_pending && m.welcome_done(t) { (close, close_pending) = (true, false) }
+        if !open_select && m.exit_progress(t).is_none() && (m.welcome_done(t) || !osm_render::extras::enabled()) && win.take_close_request() { close_pending = Some(t) }
+        if close_pending.and_then(|at| m.exit_due(at)).is_some_and(|due| t >= due) { (close, close_pending) = (true, None) }
         if !win.is_open() { return None }
         let now = t0.elapsed().as_secs_f64() * 1000.0;
         if std::mem::take(&mut music_due) { engine = track.as_ref().map(|t| osm_audio::Engine::start(Some(t.music.clone()), 0.0)) }

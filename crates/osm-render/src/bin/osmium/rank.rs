@@ -24,9 +24,8 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
     // the cfg Username (the signed-in user's), else "Guest"; a watched replay's own player
     s.player = player.filter(|p| !p.is_empty()).map(str::to_string).unwrap_or_else(|| o.cfg.str("Username").filter(|u| !u.trim().is_empty()).unwrap_or("Guest").to_string());
     s.date = ranking::date_string(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64));
-    // background darkness from the end of play: the outro counts as a break (PlayBg's break level)
-    let level = o.cfg.num("DimLevel", 80.0).clamp(0.0, 100.0);
-    let dark = (if o.cfg.bool("IHateHavingFun", false) { level } else { (level - 30.0).max(0.0) } / 100.0) as f32;
+    // the background manager's darkness as the play left it
+    let dark = osm_render::bg_darkness();
     drop(o);
     let bg = bm.background.as_ref().and_then(|f| std::fs::read(osm_render::storyboard::find_ci(map_path.parent()?, f)?).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(Arc::new);
     // (taiko: no break results, and its pass result is the accuracy over 80 %)
@@ -74,7 +73,8 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
         rate: st.logged_in.then(|| { let o = ctx.opts.borrow(); format!("{}/web/osu-rate.php?u={}&p={}&c={md5}", osm_render::bancho::web("osu"), o.cfg.str("Username").unwrap_or(""), o.password.clone().unwrap_or_default()) }),
         map: (md5.clone(), mode),
     });
-    let rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, replaying, !j.inputs.is_empty(), bg, dark, ranking::DialogText { local_rank, name: &name, loc: &loc, online: setup });
+    let mut rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, replaying, !j.inputs.is_empty(), bg, dark, ranking::DialogText { local_rank, name: &name, loc: &loc, online: setup });
+    rk.shared_dark = true;
     let export = |h: f32| match &local { Some(p) => ctx.export_replay(p, &s_title, h), None => ctx.not_implemented(h) };
     let (act, rk, _) = ranking_screen(win, ctx, bm, rk, replaying, applause, local_online, Some(music), &export, false, None, net);
     // leaving closes the ranking dialog (stable's `RankingDialog.Close`, which does nothing while a medal is still to be shown): the
@@ -129,12 +129,14 @@ pub(crate) fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, onl
     s.creator = m("Creator");
     s.pp = s.performance(&bytes);
     let title = s.title.clone();
-    let dark = { let o = ctx.opts.borrow(); let level = o.cfg.num("DimLevel", 80.0).clamp(0.0, 100.0); (if o.cfg.bool("IHateHavingFun", false) { level } else { (level - 30.0).max(0.0) } / 100.0) as f32 };
+    // the background manager's darkness as the screen before left it
+    let dark = osm_render::bg_darkness();
     let bg = bm.background.as_ref().and_then(|f| std::fs::read(osm_render::storyboard::find_ci(map_path.parent()?, f)?).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(Arc::new);
     let loc = ctx.opts.borrow().strings().clone();
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     let has_replay = online.map_or(osr.as_ref().is_some_and(|r| !r.frames.is_empty()), |o| o.1);
     let mut rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, true, has_replay, bg, dark, ranking::DialogText { local_rank: -1, name: "", loc: &loc, online: None });
+    rk.shared_dark = true;
     rk.online_replay = online.is_some();
     let export = |h: f32| ctx.export_saved(&rp, sc, &title, h);
     let (act, _, fetched) = ranking_screen(win, ctx, &bm, rk, true, false, local_online, music, &export, true, online.map(|o| (o.0, sc.mode)), None);
@@ -162,6 +164,8 @@ pub(crate) fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, onl
         Some(st) => Input { t: f.time, x: 0.0, y: f.y, keys: scores::mania_keys(f.x as i32, st.columns, st.special_right()) & ((1 << st.columns) - 1) },
         None => Input { t: f.time, x: f.x, y: f.y, keys: f.buttons },
     }).collect();
+    // its date: the in-game leaderboard leaves the watched score's own row out
+    ctx.watch_date.set(Some(sc.timestamp_ticks));
     Some((inputs, r.score.mods, r.seed, r.score.player.clone(), r.score.version, online.map_or((sc.online_id, false), |o| (o.0, true))))
 }
 
@@ -219,11 +223,17 @@ pub(crate) fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beat
         ctx.preview_hold(music);
         let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
         let mut keys = vec![];
-        for (k, c) in [(Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Space, '\n'), (Key::Escape, '\x1b')] { if win.is_key_pressed(k) { keys.push(c) } }
+        // (the focused guest name box types a space)
+        let typing = rk.name_focused();
+        for (k, c) in [(Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Space, '\n'), (Key::Escape, '\x1b')] { if win.is_key_pressed(k) && !(typing && k == Key::Space) { keys.push(c) } }
         // F2 exports the replay to Replays/
         // (no key presses reach the screen while it fades out)
         if !taken.keys && leaving.is_none() && win.is_key_pressed(Key::F2) { export(h as f32) }
         if ctx.opts_took.get() { keys.clear() }
+        if !taken.keys && !ctx.opts_took.get() {
+            let ts = rk.type_name(win.edits());
+            for n in ts { play(n) }
+        }
         // no beats once the track has ended (stable's audio clock stops there)
         rk.beat = music.filter(|m| !m.music_ended()).and_then(|m| osm_render::menu::audio_clock(bm, clock_offset(bm.format_version, local_online, &ctx.opts.borrow().cfg), m.song_time())).map(|c| (c.sync_beat, c.beat_len));
         // fading out, the screen still updates (hovers, wheel, releases); new presses and keys stop (`Ranking::leaving`)

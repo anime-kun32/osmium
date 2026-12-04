@@ -262,7 +262,7 @@ impl ManiaLayout {
         let size = (14.0 * scale).round().max(1.0);
         let texts: Vec<(String, f32)> = self.slots.iter().flatten().map(|s| (s.text.clone(), s.x + self.col_w / 2.0)).collect();
         for (t, x) in texts {
-            if let Some(img) = self.texts.img(&t, size, 0, false, h) { put(cv, &Arc::new(crate::notice::bordered(&img)), (x, 232.0), (0.5, 0.5), [255; 3], a) }
+            if let Some(img) = self.texts.img(&t, size, 0, false, h) { put(cv, &Arc::new(crate::notice::bordered(&img, size * h / 768.0)), (x, 232.0), (0.5, 0.5), [255; 3], a) }
         }
         for c in [&self.split, &self.alt, &self.upside, &self.judgement] { c.draw(cv, now, (&self.boxes.0, &self.boxes.1), &mut self.texts, a) }
         self.special_dd.draw(cv, now, &mut self.texts, a);

@@ -439,8 +439,7 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
 /// cfg ShowUnicode; on by default when the language is Chinese, Japanese or Korean.
 pub(crate) fn show_unicode(cfg: &options::Cfg) -> bool { cfg.bool("ShowUnicode", matches!(cfg.str("Language"), Some("zh" | "ja" | "ko"))) }
 
-/// Beatmap options. shortcut: always the full list (stable drops the last three when its flag is off,
-/// not traced; true in plain song select).
+/// Beatmap options (stable drops the last three in the editor's song select, which the port doesn't have).
 pub(crate) fn beatmap_options(ctx: &Ctx, d: &osm_render::select::Diff) -> osm_render::dialog::Dialog {
     use osm_render::dialog::*;
     let o = ctx.opts.borrow();

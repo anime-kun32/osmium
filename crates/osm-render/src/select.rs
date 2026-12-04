@@ -99,17 +99,23 @@ fn op_holds(o: std::cmp::Ordering, op: &str) -> bool {
 /// .NET's `Math.Round(x, 1)` (to even, on the scaled value)
 fn round1(x: f64) -> f64 { if x.abs() < 1e16 { (x * 10.0).round_ties_even() / 10.0 } else { x } }
 
-/// A filter value that is a number: a sign, digits with an optional point (or a point and a digit), more digits, an exponent.
-/// shortcut: ASCII digits only (stable's pattern takes any Unicode digit, then fails to parse it), and out-of-range values become
-/// infinite (stable's parse throws); nobody types those.
-fn filter_number(s: &str) -> Option<f64> {
-    let b = s.as_bytes();
-    let digits = |i: &mut usize| { let s = *i; while b.get(*i).is_some_and(u8::is_ascii_digit) { *i += 1 } *i - s };
-    let mut i = usize::from(matches!(b.first(), Some(b'+' | b'-')));
-    if digits(&mut i) > 0 { if b.get(i) == Some(&b'.') { i += 1 } } else if b.get(i) == Some(&b'.') && b.get(i + 1).is_some_and(u8::is_ascii_digit) { i += 1 } else { return None }
+/// The zero of every run of ten decimal digits in the Basic Multilingual Plane (Unicode `Nd`; .NET's regex `\d` sees UTF-16 units,
+/// so only these).
+const DIGIT_ZEROS: [u32; 37] = [0x30, 0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xde6, 0xe50, 0xed0,
+    0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90, 0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0,
+    0xa9f0, 0xaa50, 0xabf0, 0xff10];
+fn is_digit(c: char) -> bool { DIGIT_ZEROS.iter().any(|&z| (z..z + 10).contains(&(c as u32))) }
+
+/// A filter value that is a number (stable's pattern): a sign, digits with an optional point (or a point and a digit), more digits, an
+/// exponent. `Some(Err)`: it matches but .NET's parse throws (a non-ASCII digit, or out of double's range).
+fn filter_number(s: &str) -> Option<Result<f64, ()>> {
+    let b: Vec<char> = s.chars().collect();
+    let digits = |i: &mut usize| { let s = *i; while b.get(*i).is_some_and(|&c| is_digit(c)) { *i += 1 } *i - s };
+    let mut i = usize::from(matches!(b.first(), Some('+' | '-')));
+    if digits(&mut i) > 0 { if b.get(i) == Some(&'.') { i += 1 } } else if b.get(i) == Some(&'.') && b.get(i + 1).is_some_and(|&c| is_digit(c)) { i += 1 } else { return None }
     digits(&mut i);
-    if b.get(i) == Some(&b'e') { let mut j = i + 1; if matches!(b.get(j), Some(b'+' | b'-')) { j += 1 }; if digits(&mut j) > 0 { i = j } }
-    if i == b.len() { s.parse().ok() } else { None }
+    if b.get(i) == Some(&'e') { let mut j = i + 1; if matches!(b.get(j), Some('+' | '-')) { j += 1 }; if digits(&mut j) > 0 { i = j } }
+    (i == b.len()).then(|| s.parse::<f64>().ok().filter(|n| n.is_finite()).ok_or(()))
 }
 
 /// .NET ticks of `DateTime.UtcNow.AddDays(-days)`; out of range: the earliest date for a positive count, else the latest.
@@ -140,22 +146,34 @@ fn drain_secs(d: &Diff, c: &SearchCtx) -> i32 {
 }
 
 /// A term contained in "Artist - Title [Version]" (with a featured artist's licence " (…)"), creator, tags, source, unicode artist or title.
-/// shortcut: lowercased substring search; stable's invariant-culture ignore-case search also skips ignorable characters (zero-width etc.).
+/// Stable's invariant-culture ignore-case search: case-folded, and the zero-weight characters (zero-width, joiners, direction marks,
+/// soft hyphen, variation selectors) skipped on both sides (`d.search` has none; a term of only those matches everything).
 fn word_match(d: &Diff, w: &str) -> bool {
-    d.search.contains(w) || !d.licence.is_empty() && format!("{} ({})", d.search.lines().next().unwrap_or(""), d.licence.to_lowercase()).contains(w)
+    let w: String = w.chars().filter(|&c| !invisible(c)).collect();
+    d.search.contains(&w) || !d.licence.is_empty() && format!("{} ({})", d.search.lines().next().unwrap_or(""), d.licence.chars().filter(|&c| !invisible(c)).collect::<String>().to_lowercase()).contains(&w)
 }
 
 /// One search term's test (stable's filters, `now` = UTC .NET ticks): `key<op>value` with a number for stars, cs, hp, od, ar, keys, speed,
 /// bpm, length, drain, played (days ago); mode / status names, unplayed (empty value), creator / artist / title / difficulty text
 /// (contained for = and ==, else not); any other term: a whole number equal to the beatmap, set or thread id, or text (`word_match`).
-fn search_filter(w: &str, now: i64) -> Filter {
+fn search_filter(w: &str, now: i64) -> Result<Filter, ()> {
+    // a comparison whose value is a number stable can't parse throws (its search stops there, see `filter`)
+    let key_len = w.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(w.len());
+    let rest = &w[key_len..];
+    if let Some(op) = ["<=", ">=", "==", "!=", "<", ">", "="].into_iter().find(|o| rest.starts_with(o)) {
+        if let Some(Err(())) = filter_number(&rest[op.len()..].to_lowercase()) { return Err(()) }
+    }
+    Ok(term_filter(w, now))
+}
+
+fn term_filter(w: &str, now: i64) -> Filter {
     let key_len = w.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(w.len());
     let (key, rest) = w.split_at(key_len);
     if let Some(op) = ["<=", ">=", "==", "!=", "<", ">", "="].into_iter().find(|o| rest.starts_with(o)) {
         let val = rest[op.len()..].to_lowercase();
         let op = if op == "=" { "==" } else { op };
         let cmp = move |x: f64, n: f64| op_holds(net_cmp(x, n), op);
-        if let Some(n) = filter_number(&val) {
+        if let Some(Ok(n)) = filter_number(&val) {
             let f: Option<Filter> = match key {
                 "star" | "stars" => Some(Box::new(move |d, c| cmp((mod_stars(d, c.mods).abs() * 100.0).floor() / 100.0, n))),
                 "cs" => Some(Box::new(move |d, _| cmp(round1(d.cs as f32 as f64), n) && !matches!(own_mode(d), 1 | 3))),
@@ -227,7 +245,7 @@ pub fn read_diff(inst: &Path, path: &Path, e: Option<&osm_db::BeatmapEntry>) -> 
     let name = if m("Artist").is_empty() && m("Title").is_empty() { path.file_name()?.to_string_lossy().into_owned() } else {
         format!("{}{}", if m("Artist").is_empty() { m("Title") } else { format!("{} - {}", m("Artist"), m("Title")) },
             if m("Version").is_empty() { String::new() } else { format!(" [{}]", m("Version")) }) };
-    let search = [name, m("Creator"), m("Tags"), m("Source"), m("ArtistUnicode"), m("TitleUnicode")].join("\n").to_lowercase();
+    let search = [name, m("Creator"), m("Tags"), m("Source"), m("ArtistUnicode"), m("TitleUnicode")].join("\n").to_lowercase().chars().filter(|&c| !invisible(c)).collect();
     // a map new to osu!.db: without a set id in the file, the folder name's leading number (stable's header pass)
     let folder_id = || d.file_name().and_then(|f| f.to_string_lossy().split(' ').next()?.parse().ok()).unwrap_or(-1);
     let ids = [e.map_or_else(|| m("BeatmapID").parse().unwrap_or(0), |e| e.beatmap_id),
@@ -1049,10 +1067,10 @@ impl SongSelect {
 
     /// Every frame stable re-sorts the selected set's run of shown panels when it is out of order (`List.Sort` with the carousel's
     /// comparer), so its difficulties reorder as their star ratings come in. Each panel keeps its map (and eases to its new row).
-    /// shortcut: skipped during a random roll (it tracks panels by index); stable sorts then too.
+    /// Also during a random roll (its positions move along).
     fn sort_selected_set(&mut self) {
         let (s, d) = self.sel;
-        if self.roll.is_some() || s >= self.sets.len() || d >= self.sets[s].len() || !self.shown(s, d) { return }
+        if s >= self.sets.len() || d >= self.sets[s].len() || !self.shown(s, d) { return }
         let (mut a, mut b) = (d, d + 1);
         while a > 0 && self.shown(s, a - 1) { a -= 1 }
         while b < self.sets[s].len() && self.shown(s, b) { b += 1 }
@@ -1439,7 +1457,12 @@ impl SongSelect {
     fn filter(&mut self, sounds: &mut Vec<&'static str>, action: &mut Action) {
         // every term must hold
         let now = utc_ticks();
-        let fs: Vec<Filter> = terms(&self.search.to_lowercase()).iter().map(|t| search_filter(t, now)).collect();
+        // a term stable can't parse throws out of its search (soft-handled: "An error occurred..."): the list stays as it was, the
+        // results line keeps "Searching..." until the text changes
+        let Ok(fs) = terms(&self.search.to_lowercase()).iter().map(|t| search_filter(t, now)).collect::<Result<Vec<Filter>, ()>>() else {
+            crate::notification::soft_error();
+            return;
+        };
         let c = SearchCtx { mods: self.mods, read: &self.headers_read };
         self.vis = self.sets.iter().map(|s| s.iter().map(|d| fs.iter().all(|f| f(d, &c))).collect()).collect();
         let order = self.order();
@@ -2087,11 +2110,13 @@ impl SongSelect {
         if age >= 250.0 { self.bg_old = None }
         // darkness eases to 1 − brightness (0.6, reset on every mode change) by Δ·min(1, frame ratio)·0.04 a frame,
         // snapping within 0.001; sprites draw as colour·(1 − darkness)
-        // shortcut: starts from the awake menu's 0.6, entering from gameplay would start at the player's dim
+        // (from the darkness the last screen left: the menu's, or the player's dim straight from gameplay)
         let (d, last) = &mut self.bg_dim;
+        if last.is_nan() { *d = crate::bg_darkness() }
         let diff = 0.4 - *d;
         *d = if diff.abs() > 0.001 { *d + diff * ((now - *last) / (1000.0 / 60.0)).clamp(0.0, 1.0) as f32 * 0.04 } else { 0.4 };
         *last = now;
+        crate::set_bg_darkness(*d);
         let tint = [1.0 - *d; 3];
         // parallax of the global background manager (on again after every mode change, only the player
         // turns it off): offset (mouse − centre) / ratio / 180 field units, drawn at pos − offset, and VectorScale 1.01 to keep the edges covered
@@ -2573,7 +2598,7 @@ impl SongSelect {
         let key = (face, s.to_string(), (px * 4.0) as u32);
         let img = match self.bordered.get(&key) {
             Some(i) => i.clone(),
-            None => { let Some(t) = self.text_img(face, s, px) else { return }; let b = Arc::new(crate::notice::bordered(&t)); self.bordered.insert(key, b.clone()); b }
+            None => { let Some(t) = self.text_img(face, s, px) else { return }; let b = Arc::new(crate::notice::bordered(&t, size * h / 768.0)); self.bordered.insert(key, b.clone()); b }
         };
         let (iw, ih, r) = (img.w as f32, img.h as f32, h / 480.0);
         // the border adds a pixel on each side
@@ -3049,7 +3074,7 @@ impl SongSelect {
         let s = crate::modselect::mod_string(self.mods);
         if self.mods_img.as_ref().is_none_or(|m| m.0 != s || m.1 != cv.h) {
             let px = 30.0 * cv.h as f32 / 768.0 * 4.0 / 3.0;
-            let img = if s.is_empty() { None } else { self.fonts.get(&Face::Light).and_then(|f| text_image(f, &s, px)).map(|i| Arc::new(crate::notice::bordered(&i))) };
+            let img = if s.is_empty() { None } else { self.fonts.get(&Face::Light).and_then(|f| text_image(f, &s, px)).map(|i| Arc::new(crate::notice::bordered(&i, 30.0 * cv.h as f32 / 768.0))) };
             self.mods_img = Some((s, cv.h, img));
         }
         let Some(Some(img)) = self.mods_img.as_ref().map(|m| m.2.clone()) else { return };
@@ -4106,7 +4131,7 @@ mod tests {
             bpm: (0.0, 0.0, 0.0), cs: 0.0, ar: 0.0, od: 0.0, hp: 0.0, search: search.into(), ids, ..Default::default() };
         let read = std::collections::HashSet::new();
         let c = SearchCtx { mods: 0, read: &read };
-        let hit = |m: &Diff, q: &str| terms(q).iter().all(|t| search_filter(t, 0)(m, &c));
+        let hit = |m: &Diff, q: &str| terms(q).iter().all(|t| search_filter(t, 0).unwrap()(m, &c));
         let mut m = d("xi - freedom dive [four dimensions]\nnakagawa-kanon\ntags\n\n\n", [39804, 39804, 0]);
         assert!(hit(&m, "freedom four"));
         assert!(!hit(&m, "freedom five"));
@@ -4125,12 +4150,15 @@ mod tests {
         }
         // a selected map's drain: the file's, up to its last object's end
         let read: std::collections::HashSet<_> = [m.path.clone()].into();
-        assert!(search_filter("drain=250", 0)(&m, &SearchCtx { mods: 0, read: &read }));
+        assert!(search_filter("drain=250", 0).unwrap()(&m, &SearchCtx { mods: 0, read: &read }));
         // taiko maps have no cs / ar; numbers and dates
         m.mode = 1;
         assert!(!hit(&m, "cs=4") && hit(&m, "hp=5") && !hit(&m, "keys>0"));
         assert_eq!([filter_number("5."), filter_number(".5"), filter_number("+1e2"), filter_number("1e"), filter_number("."), filter_number("1.e5")],
-            [Some(5.0), Some(0.5), Some(100.0), None, None, Some(1e5)]);
+            [Some(Ok(5.0)), Some(Ok(0.5)), Some(Ok(100.0)), None, None, Some(Ok(1e5))]);
+        // full-width / Arabic-Indic digits match stable's pattern but its parse throws, as does a value past double's range; ² is no digit
+        assert_eq!([filter_number("\u{ff15}"), filter_number("\u{663}"), filter_number("1e400"), filter_number("\u{b2}")], [Some(Err(())), Some(Err(())), Some(Err(())), None]);
+        assert!(search_filter("ar>\u{ff15}", 0).is_err() && search_filter("foo\u{ff15}", 0).is_ok());
         assert_eq!((days_ago(1_000_000_000_000_000, 1.0), days_ago(0, 1.0), days_ago(0, -1e300)), (1_000_000_000_000_000 - 864_000_000_000, 0, 3_155_378_975_999_999_999));
         assert_eq!((round1(8.45f32 as f64), round1(0.25)), (8.4, 0.2));
     }

@@ -101,26 +101,7 @@ impl Mixer {
             }
             out.iter_mut().for_each(|v| *v *= mg);
         }
-        for v in &mut self.voices {
-            let len = v.s.l.len();
-            if v.rate == 1.0 {
-                let p = v.pos as usize;
-                let k = (len - p).min(n);
-                for i in 0..k { out[i * 2] += v.s.l[p + i] * v.gl * eg; out[i * 2 + 1] += v.s.r[p + i] * v.gr * eg }
-                v.pos += k as f64;
-            } else {
-                // linear interpolation at the sample's sped-up / slowed-down rate (pitch follows, like a BASS frequency change)
-                for i in 0..n {
-                    if v.pos >= len as f64 { break }
-                    let (a, f) = (v.pos as usize, v.pos.fract() as f32);
-                    let b = (a + 1).min(len - 1);
-                    out[i * 2] += (v.s.l[a] * (1.0 - f) + v.s.l[b] * f) * v.gl * eg;
-                    out[i * 2 + 1] += (v.s.r[a] * (1.0 - f) + v.s.r[b] * f) * v.gr * eg;
-                    v.pos += v.rate;
-                }
-            }
-        }
-        self.voices.retain(|v| v.pos < v.s.l.len() as f64);
+        mix_voices(&mut self.voices, out, eg);
         for l in self.loops.values_mut() {
             let len = l.s.l.len();
             if len == 0 { continue }
@@ -135,6 +116,31 @@ impl Mixer {
         }
         self.mpos += n as f64 * self.rate;
     }
+}
+
+/// Adds the playing hit sounds to `out` (interleaved stereo at the mixer's rate), moving them on; finished ones are dropped.
+fn mix_voices(voices: &mut Vec<Voice>, out: &mut [f32], eg: f32) {
+    let n = out.len() / 2;
+    for v in voices.iter_mut() {
+        let len = v.s.l.len();
+        if v.rate == 1.0 {
+            let p = v.pos as usize;
+            let k = (len - p).min(n);
+            for i in 0..k { out[i * 2] += v.s.l[p + i] * v.gl * eg; out[i * 2 + 1] += v.s.r[p + i] * v.gr * eg }
+            v.pos += k as f64;
+        } else {
+            // linear interpolation at the sample's sped-up / slowed-down rate (pitch follows, like a BASS frequency change)
+            for i in 0..n {
+                if v.pos >= len as f64 { break }
+                let (a, f) = (v.pos as usize, v.pos.fract() as f32);
+                let b = (a + 1).min(len - 1);
+                out[i * 2] += (v.s.l[a] * (1.0 - f) + v.s.l[b] * f) * v.gl * eg;
+                out[i * 2 + 1] += (v.s.r[a] * (1.0 - f) + v.s.r[b] * f) * v.gr * eg;
+                v.pos += v.rate;
+            }
+        }
+    }
+    voices.retain(|v| v.pos < v.s.l.len() as f64);
 }
 
 enum Cmd { Hits(Vec<Hit>), Loops(Vec<LoopSpec>), DropMusic, MusicVolume(f32), MusicRate(f64), Pause(bool), Stop }
@@ -232,9 +238,23 @@ impl Feed {
     }
 
     fn fill(&mut self, out: &mut [f32]) {
-        // paused: silence, and nothing (music, sounds, loops) moves on
-        if self.paused { out.fill(0.0); return }
         if self.stopped || self.silenced() { out.fill(0.0); return }
+        // paused: the music and loops hold where they are; hit sounds already playing play out (stable's samples are channels of
+        // their own, only the music channel pauses)
+        if self.paused {
+            out.fill(0.0);
+            if self.mixer.voices.is_empty() { return }
+            let frames = out.len() / self.channels;
+            let mut mix = vec![0.0; ((frames as f64 * self.step).ceil() as usize + 2) * 2];
+            mix_voices(&mut self.mixer.voices, &mut mix, gain(EFFECT));
+            for (j, o) in out.chunks_exact_mut(self.channels).enumerate() {
+                let p = j as f64 * self.step;
+                let (i, f) = (p as usize, (p - p.floor()) as f32);
+                let (l, r) = (mix[i * 2] * (1.0 - f) + mix[i * 2 + 2] * f, mix[i * 2 + 1] * (1.0 - f) + mix[i * 2 + 3] * f);
+                if self.channels == 1 { o[0] = (l + r) / 2.0 } else { o[0] = l; o[1] = r; o[2..].fill(0.0) }
+            }
+            return;
+        }
         for o in out.chunks_exact_mut(self.channels) {
             let i = self.pos as usize;
             while self.src.len() < (i + 2) * 2 { let n = self.src.len(); self.src.resize(n + CHUNK * 2, 0.0); self.mixer.render(&mut self.src[n..]) }
@@ -801,6 +821,22 @@ mod tests {
         f.commands();
         f.fill(&mut out);
         assert!(f.at() > at);
+    }
+
+    #[test]
+    fn paused_feed_plays_hit_sounds_out() {
+        let (tx, rx) = mpsc::channel();
+        let mut f = Feed::new(Mixer::new(None, 0.0), rx);
+        f.set_format(44100, 2);
+        tx.send(Cmd::Pause(true)).unwrap();
+        f.commands();
+        f.mixer.voices.push(Voice { s: Arc::new(Sample { l: vec![0.25; 1000], r: vec![0.25; 1000], native_rate: RATE as u32 }), pos: 0.0, gl: 1.0, gr: 1.0, rate: 1.0 });
+        let mut out = vec![0.0f32; 882];
+        f.fill(&mut out);
+        assert!(out.iter().any(|&v| v != 0.0) && f.at() == 0.0);
+        f.fill(&mut out);
+        f.fill(&mut out);
+        assert!(f.mixer.voices.is_empty());
     }
 
     #[test]

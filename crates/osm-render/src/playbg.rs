@@ -48,6 +48,8 @@ pub struct PlayBg {
     /// the background image's colour factor (catch dims it while hyperdashing)
     pub tint: f32,
     cinema: bool,
+    /// the darkness is the game's background manager's (`crate::bg_darkness`; off for video exports)
+    shared: bool,
 }
 
 impl PlayBg {
@@ -55,10 +57,13 @@ impl PlayBg {
         let has_objs = !scene.objs.is_empty();
         let mut bg = Self { img, level: 0.0, break_level: 0.0,
             intro: if has_objs { scene.span.0 - scene.preempt } else { i32::MAX }, outro: if has_objs { scene.span.1 + scene.windows.2 } else { i32::MAX },
-            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None, tick: f64::NAN, bg_alpha: 1.0, loaded: true, armed: false, last_on: None, title: None, burst_k: 0.4, sb: None, scale_mode: 1, offset: (0.0, 0.0), tint: 1.0, cinema: scene.mods & crate::modselect::CINEMA != 0 };
+            breaks, kiai_starts: scene.kiai.iter().map(|k| k.0).collect(), dim: 0.0, dark: 0.4, last: None, tick: f64::NAN, bg_alpha: 1.0, loaded: true, armed: false, last_on: None, title: None, burst_k: 0.4, sb: None, scale_mode: 1, offset: (0.0, 0.0), tint: 1.0, cinema: scene.mods & crate::modselect::CINEMA != 0, shared: false };
         bg.set_level(dim_level, i_hate_fun);
         bg
     }
+
+    /// Take over the game's background manager darkness (`crate::bg_darkness`): start from it, keep it updated.
+    pub fn share_darkness(&mut self) { (self.shared, self.dark) = (true, crate::bg_darkness()) }
 
     /// The dim level (percent; stable's int), also live from the Visual Settings slider.
     pub fn set_level(&mut self, dim_level: f64, i_hate_fun: bool) {
@@ -100,6 +105,7 @@ impl PlayBg {
         let d = want - self.dark;
         self.dark = if d.abs() > 0.001 { self.dark + d * ((now - lnow) / (1000.0 / 60.0)).clamp(0.0, 1.0) as f32 * 0.1 } else { want };
         self.last = Some((t, now));
+        if self.shared { crate::set_bg_darkness(self.dark) }
         let (w, h) = (cv.w as f32, cv.h as f32);
         // Cinema (watched as a replay) keeps drawing everything
         let spinner = spinner.filter(|_| !self.cinema);

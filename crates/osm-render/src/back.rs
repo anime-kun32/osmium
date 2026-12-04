@@ -112,8 +112,8 @@ impl BackButton {
         let hov = x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
         if hov != self.hovered {
             self.hovered = hov;
-            // shortcut: stable only plays it while the window is focused; needs the focus passed to every screen hosting the button
-            if hov { sounds.push("back-button-hover|menuclick") }
+            // (only while the window has the focus)
+            if hov && crate::window_active() { sounds.push("back-button-hover|menuclick") }
             self.set_expanded(hov, now, 600.0, Ease::OutElastic);
             self.glow.retarget(now, if hov { 0.4 } else { 1.0 / 255.0 }, now, now + 250.0, Ease::Linear);
         }
