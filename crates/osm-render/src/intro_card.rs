@@ -20,16 +20,20 @@ struct UserCard { avatar: Option<Arc<Image>>, name: Option<Arc<Image>>, rank: Op
     bar: Option<(Sp, Sp, f32)> }
 
 /// The player's card: comes in at `USER_AT` ms; the cookie group moves to `COOKIE_X` of the width and shrinks to `COOKIE_K` over
-/// `MOVE_MS` (OutCubic), the card is centred at `CARD_X`. Its avatar pops in like osu!direct's beatmap thumbnail (fade to 1 over 400 ms,
-/// ×0.7 → ×1.2 over 600 ms elastic: here to its full 128 units), the lines under it fade in one after another (`LINES`).
+/// `MOVE_MS` (OutCubic), the card is centred at `CARD_X`. Once the cookie is there the avatar pops in, `AVATAR_BIG` units at the frame's
+/// middle, like osu!direct's beatmap thumbnail (fade to 1 over 400 ms, ×0.7 → ×1.2 over 600 ms elastic: here to its full size); `SETTLE`
+/// later it shrinks to `AVATAR` and moves up to its place over `SETTLE_MS` while the lines under it all fade in, sliding down `DROP` units
+/// into place (OutCubic).
 const USER_AT: f64 = 2000.0;
 const MOVE_MS: f64 = 700.0;
 const COOKIE_X: f32 = 0.32;
 const COOKIE_K: f32 = 0.8;
 const CARD_X: f32 = 0.72;
-const AVATAR: f32 = 128.0;
-/// the lines: (first one's delay after the avatar, between lines, fade ms)
-const LINES: (f64, f64, f64) = (250.0, 80.0, 400.0);
+const AVATAR_BIG: f32 = 220.0;
+const AVATAR: f32 = 150.0;
+const SETTLE: f64 = 800.0;
+const SETTLE_MS: f64 = 600.0;
+const DROP: f32 = 24.0;
 /// the level bar's width (units) and how long its fill grows (OutCubic) once it's in
 const BAR_W: f32 = 160.0;
 const BAR_FILL_MS: f64 = 1000.0;
@@ -98,7 +102,7 @@ impl IntroCard {
             let to = logo.cmds.len();
             crate::draw::zoom_shift_to(&mut logo, to, 1.0 + (COOKIE_K - 1.0) * m, (cx, cy), ((COOKIE_X - 0.5) * cv.w as f32 * m, 0.0));
             let at = cv.cmds.len();
-            u.draw(cv, t, CARD_X * cv.w as f32);
+            u.draw(cv, t - MOVE_MS, CARD_X * cv.w as f32);
             crate::draw::fade_from(cv, at, alpha);
         }
         crate::draw::fade_from(&mut logo, 0, alpha);
@@ -107,8 +111,9 @@ impl IntroCard {
 }
 
 impl UserCard {
-    /// The card centred at `x` px and the frame's middle, `t` ms after it came in.
+    /// The card centred at `x` px and the frame's middle, `t` ms after it came in (nothing before).
     fn draw(&self, cv: &mut Canvas, t: f64, x: f32) {
+        if t < 0.0 { return }
         let r = cv.h as f32 / 480.0;
         let p = |from: f64, ms: f64| ((t - from) / ms).clamp(0.0, 1.0) as f32;
         // the avatar fit to AVATAR units, then each line's height (units) and the level bar's
@@ -117,24 +122,25 @@ impl UserCard {
         let texts: Vec<(&Arc<Image>, [f32; 3])> = [self.name.as_ref().map(|i| (i, [1.0; 3])), self.rank.as_ref().map(|(i, c)| (i, *c)), self.info.as_ref().map(|i| (i, [1.0; 3]))].into_iter().flatten().collect();
         let total = av.map_or(0.0, |a| a.2 + 10.0) + texts.iter().map(|(i, _)| i.h as f32 / r).sum::<f32>() + bar.map_or(0.0, |b| b.3 + 8.0);
         let mut y = 240.0 - total / 2.0;
+        // settling: the avatar from big at the middle to its place, the lines sliding down into theirs; both fade in with it
+        let k = 1.0 - (1.0 - p(SETTLE, SETTLE_MS)).powi(3);
         if let Some((img, w, h)) = av {
             // osu!direct's thumbnail pop: fade in over 400 ms, ×0.7 → ×1.2 over 600 ms elastic (to the full size here)
-            let s = 0.7 / 1.2 + (1.0 - 0.7 / 1.2) * crate::back::out_elastic(p(0.0, 600.0));
-            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: x, cy: (y + h / 2.0) * r, w: w * s * r, h: h * s * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: ease_out(p(0.0, 400.0)), additive: false });
+            let s = (0.7 / 1.2 + (1.0 - 0.7 / 1.2) * crate::back::out_elastic(p(0.0, 600.0))) * (AVATAR_BIG + (AVATAR - AVATAR_BIG) * k) / AVATAR;
+            let cy = 240.0 + (y + h / 2.0 - 240.0) * k;
+            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: x, cy: cy * r, w: w * s * r, h: h * s * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: ease_out(p(0.0, 400.0)), additive: false });
             y += h + 10.0;
         }
-        let (from, gap, ms) = LINES;
-        let mut line = 0.0;
-        let fade = |line: &mut f64| { let k = p(from + gap * *line, ms); *line += 1.0; 1.0 - (1.0 - k).powi(3) };
+        // (no avatar: the lines come in at once)
+        let k = if av.is_some() { k } else { 1.0 - (1.0 - p(0.0, SETTLE_MS)).powi(3) };
+        y -= DROP * (1.0 - k);
         for (img, tint) in texts {
-            let k = fade(&mut line);
             let (w, h) = (img.w as f32, img.h as f32);
             cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (x - w / 2.0).round() + w / 2.0, cy: (y * r).round() + h / 2.0, w, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: k, additive: false });
             y += h / r;
         }
         if let Some((bg, fill, f, bh)) = bar {
-            let k = fade(&mut line);
-            let fill_k = 1.0 - (1.0 - p(from + gap * line + ms, BAR_FILL_MS)).powi(3);
+            let fill_k = 1.0 - (1.0 - p(if av.is_some() { SETTLE } else { 0.0 } + SETTLE_MS, BAR_FILL_MS)).powi(3);
             let (x0, y0) = (x - BAR_W / 2.0 * r, (y + 8.0) * r);
             // as the users panel: the background at 0.4, the fill (252, 184, 6) at 0.7 additive, cut to the level's fraction
             for (sp, cut, tint, a, add) in [(bg, 1.0, [1.0; 3], 0.4, false), (fill, f * fill_k, [252.0 / 255.0, 184.0 / 255.0, 6.0 / 255.0], 0.7, true)] {
