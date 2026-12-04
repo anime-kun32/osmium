@@ -689,7 +689,7 @@ fn flashlight(a: &At, hidden: bool) -> f64 {
 // ---- skills --------------------------------------------------------------------------------------------------------
 
 /// .NET's double ordering: NaN below everything.
-fn net_cmp(a: f64, b: f64) -> Ordering {
+pub(crate) fn net_cmp(a: f64, b: f64) -> Ordering {
     a.partial_cmp(&b).unwrap_or_else(|| if a.is_nan() { if b.is_nan() { Ordering::Equal } else { Ordering::Less } } else { Ordering::Greater })
 }
 
@@ -1058,6 +1058,20 @@ pub fn catch_all(text: &str, window_height: u32, combo_colours: usize) -> Vec<(i
     catch_mod_combinations().into_iter().map(|m| (m, catch(if m & HARD_ROCK != 0 { &flipped } else { &plain }, m, window_height, combo_colours) as f32)).collect()
 }
 
+// ---- osu!taiko ---------------------------------------------------------------------------------------------------------
+
+/// The mods osu!taiko ratings depend on.
+pub const TAIKO_MODS: i32 = EASY | HARD_ROCK | DOUBLE_TIME | HALF_TIME;
+
+/// osu!taiko star rating of `bm` for `mods` (stable's taiko calculator, `crate::taiko::stars`).
+pub fn taiko(bm: &Beatmap, mods: i32) -> f64 { crate::taiko::stars::stars(bm, mods) }
+
+/// Every taiko rating stable stores for the map: (mods, stars) per every subset of DT HT EZ HR (no DT+HT, no EZ+HR).
+pub fn taiko_all(text: &str) -> Vec<(i32, f32)> {
+    let bm = crate::parse(text);
+    mania_mod_combinations(true).into_iter().map(|m| (m, taiko(&bm, m) as f32)).collect()
+}
+
 // ---- math helpers (stable's) ---------------------------------------------------------------------------------------
 
 trait Radians { fn to_radians_net(self) -> f64; }
@@ -1065,15 +1079,15 @@ impl Radians for f64 { fn to_radians_net(self) -> f64 { self * std::f64::consts:
 
 fn clamp(v: f64, lo: f64, hi: f64) -> f64 { if lo.is_nan() || hi.is_nan() { f64::NAN } else if v > hi { hi } else if v < lo { lo } else { v } }
 fn lerp(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
-fn reverse_lerp(x: f64, start: f64, end: f64) -> f64 { clamp((x - start) / (end - start), 0.0, 1.0) }
+pub(crate) fn reverse_lerp(x: f64, start: f64, end: f64) -> f64 { clamp((x - start) / (end - start), 0.0, 1.0) }
 fn smoothstep(x: f64, start: f64, end: f64) -> f64 { let x = clamp((x - start) / (end - start), 0.0, 1.0); x * x * (3.0 - 2.0 * x) }
-fn smootherstep(x: f64, start: f64, end: f64) -> f64 { let x = clamp((x - start) / (end - start), 0.0, 1.0); x * x * x * (x * (6.0 * x - 15.0) + 10.0) }
+pub(crate) fn smootherstep(x: f64, start: f64, end: f64) -> f64 { let x = clamp((x - start) / (end - start), 0.0, 1.0); x * x * x * (x * (6.0 * x - 15.0) + 10.0) }
 fn smoothstep_bell(x: f64) -> f64 { let x = clamp((0.5 - (x - 0.5).abs()) * 2.0, 0.0, 1.0); x * x * (3.0 - 2.0 * x) }
-fn logistic(x: f64, midpoint: f64, multiplier: f64, max: f64) -> f64 { max / (1.0 + (multiplier * (midpoint - x)).exp()) }
-fn logistic_exp(exponent: f64, max: f64) -> f64 { max / (1.0 + exponent.exp()) }
+pub(crate) fn logistic(x: f64, midpoint: f64, multiplier: f64, max: f64) -> f64 { max / (1.0 + (multiplier * (midpoint - x)).exp()) }
+pub(crate) fn logistic_exp(exponent: f64, max: f64) -> f64 { max / (1.0 + exponent.exp()) }
 fn ms_to_bpm(ms: f64, delimiter: i32) -> f64 { 60000.0 / (ms * delimiter as f64) }
 fn bpm_to_ms(bpm: f64, delimiter: i32) -> f64 { 60000.0 / delimiter as f64 / bpm }
-fn norm(p: f64, values: &[f64]) -> f64 { values.iter().map(|x| x.powf(p)).sum::<f64>().powf(1.0 / p) }
+pub(crate) fn norm(p: f64, values: &[f64]) -> f64 { values.iter().map(|x| x.powf(p)).sum::<f64>().powf(1.0 / p) }
 /// stable's integer power: plain products up to 5
 fn pow_i(x: f64, n: i32) -> f64 { match n { 0 => 1.0, 1 => x, 2 => x * x, 3 => x * x * x, 4 => x * x * x * x, 5 => x * x * x * x * x, _ => x.powf(n as f64) } }
 fn pow_f(x: f64, e: f64) -> f64 { x.powf(e) }

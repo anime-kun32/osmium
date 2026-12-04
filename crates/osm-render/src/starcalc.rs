@@ -1,6 +1,6 @@
 //! Song select's background star ratings, as stable runs them: a single worker thread that always takes the highest-priority
 //! map waiting (oldest first within a priority) and rates it for every mod combination.
-//! shortcuts: osu!, osu!catch and osu!mania ratings only (no taiko calculator yet); the worker runs at normal thread priority (stable: below
+//! shortcuts: the worker runs at normal thread priority (stable: below
 //! normal) and has no one-minute timeout per map.
 use std::{collections::HashSet, path::PathBuf, sync::{mpsc, Arc, Condvar, Mutex}};
 
@@ -38,13 +38,13 @@ impl StarCalc {
                 let (_, p, h, mode) = g.0.remove(at);
                 (p, h, mode)
             };
-            let ratings = std::fs::read(&path).map(|b| { let t = osm_beatmap::decode(&b); match mode { 3 => osm_beatmap::stars::mania_all(&t), 2 => osm_beatmap::stars::catch_all(&t, h, CATCH_COLOURS), _ => osm_beatmap::stars::osu_all(&t, h) } }).unwrap_or_default();
+            let ratings = std::fs::read(&path).map(|b| { let t = osm_beatmap::decode(&b); match mode { 3 => osm_beatmap::stars::mania_all(&t), 2 => osm_beatmap::stars::catch_all(&t, h, CATCH_COLOURS), 1 => osm_beatmap::stars::taiko_all(&t), _ => osm_beatmap::stars::osu_all(&t, h) } }).unwrap_or_default();
             if tx.send((path, mode, ratings.into_iter().map(|(m, s)| (m, s as f64)).collect())).is_err() { return }
         }).expect("star rating thread");
         Self { queue, done, waiting: HashSet::new() }
     }
 
-    /// Queues `map` for play mode `mode` (0 osu!, 2 catch, 3 mania) unless it is already waiting; true if it was queued.
+    /// Queues `map` for play mode `mode` (0 osu!, 1 taiko, 2 catch, 3 mania) unless it is already waiting; true if it was queued.
     pub fn schedule(&mut self, map: PathBuf, priority: u8, window_height: u32, mode: i32) -> bool {
         if !self.waiting.insert((map.clone(), mode)) { return false }
         self.queue.0.lock().unwrap().0.push((priority, map, window_height, mode));

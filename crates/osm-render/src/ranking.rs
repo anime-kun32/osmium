@@ -54,6 +54,8 @@ pub struct Score {
     pub mania: bool, pub v2: bool,
     /// an osu!catch play (its accuracy / grade rules and count sprites)
     pub catch: bool,
+    /// an osu!taiko play (its accuracy rule and count sprites)
+    pub taiko: bool,
     /// max combo ≥ the map's (base ruleset)
     pub perfect: bool,
     /// HP graph samples (song ms, HP / 200), one per judgement in `0x1F000706` (hits and misses; Player)
@@ -78,6 +80,15 @@ impl Score {
             let total = s.n300 + s.n100 + s.n50 + s.miss + s.geki + s.katu;
             s.perfect = s.miss + s.n50 + s.n100 == 0 && (s.katu as f32 / total as f32) < 0.1;
             s.hp = hp_graph(j);
+            return s;
+        }
+        if let Some(tp) = &j.taiko {
+            // taiko: gekis / katus are big notes hit with both keys (great / good); the score is the final total
+            s.taiko = true;
+            if let Some(e) = last { (s.geki, s.katu) = (e.geki, e.katu) }
+            s.score = tp.final_score.unwrap_or(s.score);
+            s.hp = hp_graph(j);
+            s.perfect = map_max - s.max_combo <= 0;
             return s;
         }
         if j.catch.is_some() {
@@ -105,12 +116,13 @@ impl Score {
         // .NET ticks → Unix seconds
         let unix = (s.timestamp_ticks - 621_355_968_000_000_000).div_euclid(10_000_000);
         Score { n300: n(s.n300), n100: n(s.n100), n50: n(s.n50), geki: n(s.geki), katu: n(s.katu), miss: n(s.miss), max_combo: n(s.max_combo), score: s.score,
-            mods: s.mods, mania: s.mode == 3, catch: s.mode == 2, v2: s.mods & crate::modselect::SCORE_V2 != 0, perfect: s.perfect, hp, player: s.player.clone(), date: date_string(unix), ..Default::default() }
+            mods: s.mods, mania: s.mode == 3, catch: s.mode == 2, taiko: s.mode == 1, v2: s.mods & crate::modselect::SCORE_V2 != 0, perfect: s.perfect, hp, player: s.player.clone(), date: date_string(unix), ..Default::default() }
     }
 
     /// (50·n50 + 100·n100 + 300·n300) / (300·total), f32 like stable
     pub fn accuracy(&self) -> f32 {
         if self.catch { return osm_beatmap::catch::judge::accuracy(&self.event()) as f32 }
+        if self.taiko { return osm_beatmap::taiko::judge::accuracy(&self.event()) as f32 }
         if self.mania {
             let e = osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: 0, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300: self.n300, n100: self.n100, n50: self.n50, miss: self.miss, geki: self.geki, katu: self.katu, update: 0 };
             return (osm_beatmap::mania::judge::accuracy(&e, self.v2) / 100.0) as f32;
@@ -130,7 +142,7 @@ impl Score {
         let h = osm_beatmap::pp::Hits { n300: u(self.n300), n100: u(self.n100), n50: u(self.n50), geki: u(self.geki), katu: u(self.katu), miss: u(self.miss), max_combo: u(self.max_combo) };
         // ScoreV2's total isn't the classic score rosu-pp estimates slider breaks from
         let classic = (self.mods & crate::modselect::SCORE_V2 == 0).then_some(self.score);
-        osm_beatmap::pp::performance(bytes, if self.mania { 3 } else if self.catch { 2 } else { 0 }, self.mods, h, classic)
+        osm_beatmap::pp::performance(bytes, if self.mania { 3 } else if self.catch { 2 } else if self.taiko { 1 } else { 0 }, self.mods, h, classic)
     }
 
     /// The grade of a passed play.
@@ -166,6 +178,7 @@ fn hp_graph(j: &Judged) -> Vec<(f32, f32)> {
 
 /// The play's max combo for its ruleset: catch counts its fruits and droplets, osu! a perfect play's (`map_max_combo`).
 pub fn max_combo(bm: &osm_beatmap::Beatmap, j: &Judged, mods: i32) -> i32 {
+    if let Some(t) = &j.taiko { return t.hits_possible }
     match &j.catch {
         Some(c) => c.objs.iter().filter(|o| matches!(o.kind, osm_beatmap::catch::CatchKind::Fruit | osm_beatmap::catch::CatchKind::Droplet)).count() as i32,
         None => map_max_combo(bm, mods),
@@ -294,13 +307,17 @@ impl Ranking {
         let t0 = now + 300.0;
         let mut items = vec![];
         let mut k = 0.0;
-        // each count's judgement sprite (its first frame); shortcut: the taiko layout is not ported (its ruleset isn't)
+        // each count's judgement sprite (its first frame)
         let first = |n: &str| skin.frames(n, true).into_iter().next().map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
-        let counts = if s.mania {
-            [("mania-hit300", (40.0, 160.0), s.n300), ("mania-hit200", (40.0, 220.0), s.katu), ("mania-hit50", (40.0, 280.0), s.n50),
+        let counts: Vec<(&str, (f32, f32), i32)> = if s.mania {
+            vec![("mania-hit300", (40.0, 160.0), s.n300), ("mania-hit200", (40.0, 220.0), s.katu), ("mania-hit50", (40.0, 280.0), s.n50),
                 ("mania-hit300g", (240.0, 160.0), s.geki), ("mania-hit100", (240.0, 220.0), s.n100), ("mania-hit0", (240.0, 280.0), s.miss)]
+        } else if s.taiko {
+            // taiko: greats and goods without the big ones, misses, then the big greats and goods
+            vec![("taiko-hit300", (40.0, 160.0), s.n300 - s.geki), ("taiko-hit100", (40.0, 220.0), s.n100 - s.katu), ("taiko-hit0", (40.0, 280.0), s.miss),
+                ("taiko-hit300g", (240.0, 160.0), s.geki), ("taiko-hit100k", (240.0, 220.0), s.katu)]
         } else {
-            [("hit300", (40.0, 160.0), s.n300), ("hit100", (40.0, 220.0), s.n100), ("hit50", (40.0, 280.0), s.n50),
+            vec![("hit300", (40.0, 160.0), s.n300), ("hit100", (40.0, 220.0), s.n100), ("hit50", (40.0, 280.0), s.n50),
                 ("hit300g", (240.0, 160.0), s.geki), ("hit100k", (240.0, 220.0), s.katu), ("hit0", (240.0, 280.0), s.miss)]
         };
         let text_at = |pos: (f32, f32)| (pos.0 + 40.0, pos.1 - if new_style { 16.0 } else { 25.0 });

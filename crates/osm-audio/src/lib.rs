@@ -138,6 +138,21 @@ impl<'a> Bank<'a> {
         self.cache.borrow_mut().insert(key, found.clone());
         found
     }
+    /// A taiko play's hit sample `taiko-{set}-{base}`: the beatmap folder's (custom index ≥ 1, taiko maps only: a converted map's
+    /// folder isn't asked), else the skin's, else the game's (whose drum set swaps normal and finish).
+    pub fn taiko(&self, set: i32, base: &str, custom: i32, native: bool) -> Option<Arc<Sample>> {
+        let stem = format!("taiko-{}-{base}", set_name(set));
+        let key = format!("~{stem}#{custom}#{native}");
+        if let Some(c) = self.cache.borrow().get(&key) { return c.clone() }
+        let found = (native && custom >= 1).then(|| Self::found(&self.beatmap_dir, &format!("{stem}{}", if custom > 1 { custom.to_string() } else { String::new() }), self.legacy.get().then_some(base), 1024)).flatten()
+            .or_else(|| Self::skin_file(&self.skin_dir.borrow(), &stem))
+            .or_else(|| {
+                let builtin = match stem.as_str() { "taiko-drum-hitnormal" => "drum-hitfinish", "taiko-drum-hitclap" => "drum-hitclap", "taiko-drum-hitfinish" => "drum-hitnormal", "taiko-drum-hitwhistle" => "drum-hitwhistle", s => s };
+                self.builtin.iter().find_map(|r| r.bytes(builtin)).and_then(decode).map(Arc::new)
+            });
+        self.cache.borrow_mut().insert(key, found.clone());
+        found
+    }
     /// skin folder, then built-in (`spinnerspin`, `spinnerbonus`, ...). `a|b` = stable's `string[]` play: every name in the skin, then every name built in.
     pub fn named(&self, name: &str) -> Option<Arc<Sample>> {
         let key = format!("={name}");
@@ -337,6 +352,38 @@ pub fn catch_hits(bm: &Beatmap, bank: &Bank, o: &osm_beatmap::catch::CatchObject
     if throw && o.kind == CatchKind::Banana { fruit_sound(&mut mix) }
     for x in &mut mix.hits { if x.rate == 1.0 { x.rate = rate } }
     mix.hits
+}
+
+/// The drum sounds of a taiko press (stable's taiko click handler): a centre press plays the set's `hitnormal` (×0.8), a rim press its
+/// `hitclap` (×0.85), in the sample set and custom index in effect at `t` at the volume 2 ms on (8 at least), panned 0.2 to the side of
+/// the key pressed (left for a first button). `native`: a taiko map (its folder's samples count).
+pub fn taiko_drum(bm: &Beatmap, bank: &Bank, t: i32, keys: i32, native: bool, rate: f32) -> Vec<Hit> {
+    let (tp, tv) = (tp_at(bm, t as f64), tp_at(bm, t as f64 + 2.0));
+    let (set, custom, vol) = (tp.map_or(1, |p| p.sample_set), tp.map_or(0, |p| p.sample_index), tv.map_or(100, |p| p.volume).max(8));
+    let mut out = vec![];
+    for (side, first, base, k) in [(5, 1, "hitnormal", 0.8), (10, 2, "hitclap", 0.85)] {
+        if keys & side == 0 { continue }
+        let pan = if keys & first != 0 { -0.2 } else { 0.2 };
+        if let Some(s) = bank.taiko(set, base, custom, native) { out.push(Hit { rate, t: 0.0, s, vol: (vol as f64 * k) as i32 as f32 / 100.0, pan }) }
+    }
+    out
+}
+
+/// A taiko result's sounds: a big note hit (its first hit, or both keys at once) plays the finish (centre) or whistle (rim) of the
+/// control point 5 ms after it at the note's volume (else the point's); a cleared swell `spinner-osu`.
+pub fn taiko_result(bm: &Beatmap, bank: &Bank, o: &osm_beatmap::taiko::TaikoObject, code: i32, native: bool, rate: f32) -> Vec<Hit> {
+    use osm_beatmap::taiko::{judge as tj, TaikoKind};
+    let mut out = vec![];
+    if o.kind == TaikoKind::Swell && code > 0 && code & 0x200000 != 0 {
+        if let Some(s) = bank.map_named("spinner-osu") { out.push(Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }) }
+    } else if o.kind == TaikoKind::Circle && o.big && code > 0 && code & tj::SECOND_HIT == 0 {
+        let tp = tp_at(bm, o.start as f64 + 5.0);
+        let (set, custom) = (tp.map_or(1, |p| p.sample_set), tp.map_or(0, |p| p.sample_index));
+        let vol = if o.volume != 0 { o.volume } else { tp.map_or(100, |p| p.volume) }.max(8);
+        let (base, k) = if o.don { ("hitfinish", 1.0) } else { ("hitwhistle", 0.85) };
+        if let Some(s) = bank.taiko(set, base, custom, native) { out.push(Hit { rate, t: 0.0, s, vol: (vol as f64 * k) as i32 as f32 / 100.0, pan: 0.0 }) }
+    }
+    out
 }
 
 /// A held osu!mania long note's slider loop (a converted slider's or spinner's): `sliderwhistle` with a whistle, else `sliderslide`, in the

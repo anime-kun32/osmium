@@ -18,7 +18,7 @@ mod view;
 use osm_render::window::{Display, KeyCode as Key, MouseButton, Window};
 use osm_assets::{Resources, SkinLookup};
 use osm_beatmap::judge::{Input, Opts, Session};
-use osm_render::bindings::{FRUITS_DASH, FRUITS_LEFT, FRUITS_RIGHT, TOGGLE_SCOREBOARD, MANIA_FASTER, MANIA_SLOWER, BOSS_KEY, DISABLE_MOUSE, FRAME_LIMITER, SCREENSHOT, OSM_LEFT, OSM_RIGHT, OSM_SMOKE, PAUSE, QUICK_RETRY, SKIP, VOLUME_DOWN, VOLUME_UP};
+use osm_render::bindings::{FRUITS_DASH, FRUITS_LEFT, FRUITS_RIGHT, TAIKO_INNER_LEFT, TAIKO_INNER_RIGHT, TAIKO_OUTER_LEFT, TAIKO_OUTER_RIGHT, TOGGLE_SCOREBOARD, MANIA_FASTER, MANIA_SLOWER, BOSS_KEY, DISABLE_MOUSE, FRAME_LIMITER, SCREENSHOT, OSM_LEFT, OSM_RIGHT, OSM_SMOKE, PAUSE, QUICK_RETRY, SKIP, VOLUME_DOWN, VOLUME_UP};
 use osm_render::{menu, notification::{self, Notifications}, options::{self, Options}, volume::{self, Volume}, Scene};
 use std::{cell::RefCell, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
 
@@ -1481,9 +1481,7 @@ impl Ctx<'_> {
                     if pick.is_some_and(fits) { break }
                     pick = Some(all[rng().next_range(0, all.len() as i32) as usize]);
                 }
-                // shortcut: taiko / catch can't be played yet, so their previews fail like an empty library; stable then also goes to the
-                // menu, here the screen stays
-                let Some(d) = pick.filter(|d| fits(d) && !matches!(mode, 1 | 2)) else {
+                let Some(d) = pick.filter(|d| fits(d)) else {
                     return self.notes.borrow_mut().show_default("Failed to find a map to preview with! Please download more beatmaps!", now, h);
                 };
                 let preview = std::fs::read(&d.path).ok().map(|b| osm_beatmap::parse(&osm_beatmap::decode(&b)))
@@ -3795,8 +3793,6 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
                 ctx.mods.set(m);
             }
             // no fade: the player starts at once over the song select's outro (`ChangeMode(Play, false, 1000)`)
-            // osu!, catch and mania are ported: taiko maps, and osu! maps converted to taiko, can't be played yet
-            Action::Play if sel.selected().is_some_and(|d| d.app_mode == 1) => ctx.not_implemented(h as f32),
             Action::Play => if let Some(p) = sel.selected().map(|d| d.path.clone()) { sel.start_play(now); break Some(p) }
             Action::Back => { leaving = Some(None); ctx.fade_out(false) }
             Action::Score(k) if leaving.is_none() => { score_view = Some(k); leaving = Some(None); ctx.fade_out(false) }
@@ -4254,6 +4250,10 @@ static BLOOM_ALPHA: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32:
 static PLAY_SEED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 /// The play mode song select left (cfg `LastPlayMode`: enum name, or its number).
+/// A taiko replay frame's position (stable's taiko ruleset cursor): x 0 with a first button (Left1 / Right1) held, 640 with only a second
+/// one, else 320; y 9999.
+fn taiko_frame_pos(keys: i32) -> (f32, f32) { (if keys & 3 != 0 { 0.0 } else if keys & 12 != 0 { 640.0 } else { 320.0 }, 9999.0) }
+
 fn last_play_mode(ctx: &Ctx) -> i32 {
     let o = ctx.opts.borrow();
     let lpm = o.cfg.str("LastPlayMode").unwrap_or("Osu");
@@ -4350,14 +4350,15 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let map_mode = bm.general.get("Mode").and_then(|m| m.trim().parse::<i32>().ok()).unwrap_or(0);
     let mania = if map_mode == 0 { last_play_mode(ctx) == 3 } else { map_mode == 3 };
     let catch = if map_mode == 0 { last_play_mode(ctx) == 2 } else { map_mode == 2 };
+    let taiko = if map_mode == 0 { last_play_mode(ctx) == 1 } else { map_mode == 1 };
     // the mode the play counts in (scores, leaderboards, the status line)
-    let mode_n = if mania { 3 } else if catch { 2 } else { map_mode.clamp(0, 3) };
+    let mode_n = if mania { 3 } else if catch { 2 } else if taiko { 1 } else { map_mode.clamp(0, 3) };
     // osu! / catch plays of maps with 7000+ objects (the header count) always play with ScoreV2 (added to the selected mods, where it stays)
-    if !mania && bm.object_count >= 7000 { ctx.mods.set(ctx.mods.get() | osm_render::modselect::SCORE_V2) }
+    if !mania && !taiko && bm.object_count >= 7000 { ctx.mods.set(ctx.mods.get() | osm_render::modselect::SCORE_V2) }
     let mods = ctx.mods.get();
     // AutomaticCursorSizing (osu! plays): 1 − 0.7 · (CS after Easy / Hard Rock − 4) / 5
     let cs = osm_beatmap::difficulty::adjust(bm.difficulty.get("CircleSize").copied().unwrap_or(5.0), 1.3, mods);
-    ctx.cursor_auto.set(if ctx.opts.borrow().cfg.bool("AutomaticCursorSizing", false) && !mania && !catch { 1.0 - 0.7 * (cs - 4.0) as f32 / 5.0 } else { 1.0 });
+    ctx.cursor_auto.set(if ctx.opts.borrow().cfg.bool("AutomaticCursorSizing", false) && !mania && !catch && !taiko { 1.0 - 0.7 * (cs - 4.0) as f32 / 5.0 } else { 1.0 });
     // mania: the skin's stage for the key count, the scroll speed (relative to the map's main BPM unless ManiaSpeedBPMScale), the seed
     // (the game clock, except for Auto and replays, which keep the last one)
     let stage_cfg = mania.then(|| osm_render::mania::StageConfig::new(&ctx.sprites().ini, osm_beatmap::mania::keys(&bm, mods)));
@@ -4408,7 +4409,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let catch_colours: Vec<(u8, u8, u8)> = if !vs.skin_off && bm.has_colours { (1..=8).filter_map(|i| bm.colours.get(&format!("Combo{i}")).copied()).collect() }
         else { Some(ctx.sprites().ini.combo_colours()).filter(|c| !c.is_empty()).unwrap_or_else(|| vec![(255, 192, 0), (0, 202, 0), (18, 124, 255), (242, 24, 57)]) };
     let catch_opts = catch.then(|| osm_beatmap::judge::CatchOpts { combo_colours: catch_colours.len() });
-    let mut session = Session::new(&bm, mods, Opts { window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, catch: catch_opts, start: start_at, ..Opts::default() });
+    let mut session = Session::new(&bm, mods, Opts { window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, catch: catch_opts, taiko, start: start_at, ..Opts::default() });
     // stable's mania converter throws on some maps (a slider without repeats), its catch converter on sliders over a minute: the map can't load
     if let Some(e) = session.mania_load_error().or(session.catch_load_error()) {
         eprintln!("map not loaded: {e}");
@@ -4496,6 +4497,16 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let skin = SkinLookup { beatmap_dir: (!vs.skin_off).then(|| folder.clone()), ..ctx.skin() };
         let cs = osm_beatmap::difficulty::cs_scale(bm.difficulty.get("CircleSize").copied().unwrap_or(5.0), mods);
         scene.set_catch(Some(osm_render::catch::CatchScene::new(session.catch_objects(), osm_render::catch::CatchSprites::load(&skin, &ctx.sprites().ini), &catch_colours, cs, mods, catcher_width)));
+    }
+    // taiko: the playfield (its notes may come from the map's folder unless beatmap skins are off; the bar from the skin)
+    if taiko {
+        let skin = SkinLookup { beatmap_dir: (!vs.skin_off).then(|| folder.clone()), ..ctx.skin() };
+        let windows = osm_beatmap::taiko::judge::Judge::new(&bm, mods, vec![]).windows();
+        let mut ts = osm_render::taiko::TaikoScene::new(&bm, session.taiko_objects(), osm_render::taiko::TaikoSprites::load(&skin, &ctx.sprites().ini), mods, windows);
+        // (stable leaves out the scrolling banner when the storyboard has 10 sprites or more)
+        ts.storyboard = sb.sprites.len() >= 10;
+        ts.key_names = [TAIKO_INNER_LEFT, TAIKO_INNER_RIGHT, TAIKO_OUTER_LEFT, TAIKO_OUTER_RIGHT].map(|k| osm_render::bindings::display(ctx.opts.borrow().binds.key(k)));
+        scene.set_taiko(Some(ts));
     }
 
     // render thread: always draws the latest snapshot it was handed
@@ -4768,7 +4779,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let visible = replaying || generated || o.cfg.bool("ScoreboardVisible", true);
         let hint = visible.then(|| o.l("Player_ToggleScoreboard").replace("{0}", o.binds.key(TOGGLE_SCOREBOARD)));
         let skin = SkinLookup { beatmap_dir: (!vs.skin_off).then(|| folder.clone()), ..ctx.skin() };
-        osm_render::scoreboard::Scoreboard::new(&skin, ctx.builtin, &player, saved, ranks, if mania { (0.0, 135.0) } else if catch { (0.0, 100.0) } else { (0.0, 205.0) }, visible, hint, now, h)
+        osm_render::scoreboard::Scoreboard::new(&skin, ctx.builtin, &player, saved, ranks, if mania { (0.0, 135.0) } else if catch { (0.0, 100.0) } else if taiko { (0.0, 264.0) } else { (0.0, 205.0) }, visible, hint, now, h)
     };
     let mut board = None;
     // the play's max combo so far and how many events it has looked at
@@ -4806,7 +4817,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         let mut lines = vec![];
         if retries > 0 && retries % 10 == 0 {
             let title = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(String::new(), |d| d.display_title_full(false));
-            lines.push(o.l("Userlog_RetryCount").replace("{0}", &retries.to_string()).replace("{1}", &title).replace("{2}", if mania { "osu!mania" } else if catch { "osu!catch" } else { "osu!" }));
+            lines.push(o.l("Userlog_RetryCount").replace("{0}", &retries.to_string()).replace("{1}", &title).replace("{2}", if mania { "osu!mania" } else if catch { "osu!catch" } else if taiko { "osu!taiko" } else { "osu!" }));
         }
         if plays > 0 && plays % 50 == 0 { lines.push(o.l("Userlog_PlayCount").replace("{0}", &plays.to_string())) }
         for l in lines { ctx.chat.borrow_mut().user_log(&l, &mut o.cfg, now) }
@@ -4816,8 +4827,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // leaderboard replies to check again (until one gives it a status)
     let status = ctx.status_warning(map_path, now0, h as f32, !instant);
     let mut status_listen = matches!(status, 0 | 2);
-    // osmium extra (not in stable): the osu!mania and osu!catch ports are new, so their plays open with a warning like the Loved one (after it, when shown)
-    let mut alpha_notice = ((mania || catch) && !instant && osm_render::extras::enabled()).then_some(if !instant && matches!(status, 6 | 7) { now0 + 5150.0 } else { now0 });
+    // osmium extra (not in stable): the osu!mania, osu!catch and osu!taiko ports are new, so their plays open with a warning like the Loved one (after it, when shown)
+    let mut alpha_notice = ((mania || catch || taiko) && !instant && osm_render::extras::enabled()).then_some(if !instant && matches!(status, 6 | 7) { now0 + 5150.0 } else { now0 });
     // then the DisableMouseButtons reminder and the volume warning, still before the audio loads
     ctx.play_warnings(win);
     // the interface toggle (Shift + Toggle Scoreboard): its own setting under Relax / Autopilot (local play only); hidden, a reminder once per run
@@ -4908,7 +4919,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     sched.sample_rate = osm_audio::samples_rate(&bm, mods);
     // OSM_PLAY_AUTO=1: perfect-play inputs instead of the mouse (smoke test / demo); a replay's recorded inputs likewise
     let auto = replay.filter(|r| !r.is_empty()).or_else(|| generated.then(|| if mania { osm_beatmap::mania::judge::auto_inputs(session.mania_notes(), start_at) }
-        else if catch { osm_beatmap::catch::judge::auto_inputs(session.catch_objects(), mods, catcher_width, start_at) } else { osm_beatmap::judge::auto_inputs(&bm, mods, start_at) }));
+        else if catch { osm_beatmap::catch::judge::auto_inputs(session.catch_objects(), mods, catcher_width, start_at) }
+        else if taiko { osm_beatmap::taiko::judge::auto_inputs(session.taiko_objects(), mods, start_at) } else { osm_beatmap::judge::auto_inputs(&bm, mods, start_at) }));
     // played back frame by frame like stable's replay playback (the judge takes each frame at its time)
     if let Some(au) = &auto { session.replay = true; session.generated = generated; for &f in au { session.push(f) } }
     let (mut last_in, mut last_loops) = ((f32::NAN, f32::NAN, 0, i32::MIN), Instant::now());
@@ -4931,11 +4943,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         if from + 8 >= custom_burst.0.len() && names.iter().any(|n| ctx.bank.named(n).is_none()) { break }
     }
     // (catch has no spinner objects: its spinners are banana showers)
-    let mut spinner_spans = if catch { vec![] } else { osm_beatmap::judge::spinner_spans(&bm) };
+    let mut spinner_spans = if catch || taiko { vec![] } else { osm_beatmap::judge::spinner_spans(&bm) };
     // mania sounds played so far
     let mut mania_sounds = 0usize;
     // catch results whose sounds were played
     let mut catch_sounds = 0usize;
+    // taiko: drum presses and results whose sounds were played; the map is a taiko map (its folder's taiko samples count)
+    let (mut taiko_drums, mut taiko_results) = (0usize, 0usize);
+    let taiko_native = map_mode == 1;
     // section pass / fail sound: next break to judge, (song time due, pass) of the pending one
     let mut section: (usize, Option<(i32, bool)>) = (0, None);
     // countdown sounds still to play (time, sample, fallback), played within 400 ms of their time like stable's sample events
@@ -5149,7 +5164,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // the game cursor (window px; the replay's while watching / Auto) and the replay frame's keys (None: live input)
         // (mania's frames hold column keys, not positions: its cursor is the mouse)
         // (catch's are the catcher's x: its cursor is the mouse too)
-        let (cursor, replay_keys) = match auto.as_deref().filter(|a| !a.is_empty() && !mania && !catch) {
+        // (taiko's frames hold the drum keys: its cursor is the mouse too)
+        let (cursor, replay_keys) = match auto.as_deref().filter(|a| !a.is_empty() && !mania && !catch && !taiko) {
             Some(a) => {
                 let k = a.partition_point(|i| i.t <= t);
                 let (x, y) = match (k.checked_sub(1).map(|i| a[i]), a.get(k)) {
@@ -5169,6 +5185,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // catch: on the catcher (no easing), sized by its own combo steps
             match session.catcher() {
                 Some(c) => { let r = h as f32 / 480.0; fl.step_catch(now - fl_t, ((w as f32 - 512.0 * r) / 2.0 + c.x * r, (h as f32 - 384.0 * r) / 4.0 * 3.0 + osm_beatmap::catch::PLATE_Y * r), combo, in_break, paused_at.is_some()) }
+                // taiko: fixed at (208, 208) on the playfield (shortcut: its black cover right of x 640 isn't drawn)
+                None if taiko => { let r = h as f32 / 480.0; fl.step(now - fl_t, ((w as f32 - 512.0 * r) / 2.0 + 208.0 * r, (h as f32 - 384.0 * r) / 4.0 * 3.0 + 208.0 * r), combo, in_break, false, paused_at.is_some()) }
                 None => fl.step(now - fl_t, cursor, combo, in_break, !session.open_follow().is_empty(), paused_at.is_some()),
             }
         }
@@ -5237,7 +5255,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if let Some(m) = &music { music_hz.store((m.native_hz() as f32).to_bits(), Relaxed) }
             // stable's loader ends spinners 50 ms before the track's end; the song has not started, so judging restarts on the clamped map
             if music.as_ref().is_some_and(|m| bm.clamp_spinner_ends(m.len_ms() as i32)) && session.events().is_empty() {
-                session = Session::new(&bm, mods, Opts { window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, catch: catch_opts, ..Opts::default() });
+                session = Session::new(&bm, mods, Opts { window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, catch: catch_opts, taiko, ..Opts::default() });
                 frames_sent = 0;
                 if let Some(au) = &auto { session.replay = true; session.generated = generated; for &f in au { session.push(f) } }
                 sched = osm_audio::Scheduler::new(&bm);
@@ -5328,7 +5346,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // the chat (or the options panel) has the keyboard
             if ctx.opts_took.get() { keys.clear() }
             // the pause menu takes no input under the open drawer
-            let instant = no_pause_wait || mods & (128 | 8192) != 0 || mania || catch;
+            let instant = no_pause_wait || mods & (128 | 8192) != 0 || mania || catch || taiko;
             let (sounds, act) = pause.update(now, (mx, my), click, &keys, (w, h), !ctx.fading_out() && !drawer_open, instant);
             for s in sounds { play_ui(s) }
             use osm_render::pause::Action;
@@ -5412,7 +5430,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             ctx.poll_sleep(win);
             continue;
         }
-        if !passed && fail.is_none() && recovery.0.is_none() && t > session.t_end - 300 {
+        // (taiko: once its judge has completed the play: under half a bar there fails it instead)
+        if !passed && fail.is_none() && recovery.0.is_none() && t > session.t_end - 300 && (!taiko || session.completed()) {
             (passed, passed_at) = (true, now);
             // stable's `Ruleset.OnCompletion`: the additive layer (kiai / burst stars, cursor sparks) fades out over 700 ms
             completed.store(t, Relaxed);
@@ -5527,6 +5546,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 // catch: the dash key counts as M1 (like stable's left button); the move keys ride on bits a replay frame never has
                 let b = &ctx.opts.borrow().binds;
                 k | (win.is_xna_down(b.key(FRUITS_DASH)) as i32) | (win.is_xna_down(b.key(FRUITS_LEFT)) as i32 * osm_beatmap::judge::CATCH_LEFT) | (win.is_xna_down(b.key(FRUITS_RIGHT)) as i32 * osm_beatmap::judge::CATCH_RIGHT)
+            } else if taiko {
+                // taiko: the left mouse button and the centre keys hit the centre (left / right half), the right button and the rim keys
+                // the rim; the bits are stable's replay buttons (Left1 / Left2 centre, Right1 / Right2 rim)
+                use osm_beatmap::taiko::judge::{DON_L, DON_R, KAT_L, KAT_R};
+                let b = &ctx.opts.borrow().binds;
+                let mouse = if ctx.playing.get() && ctx.opts.borrow().cfg.bool("MouseDisableButtons", false) { 0 } else { win.mouse_buttons() & 3 };
+                mouse | (win.is_xna_down(b.key(TAIKO_INNER_LEFT)) as i32 * DON_L) | (win.is_xna_down(b.key(TAIKO_INNER_RIGHT)) as i32 * DON_R)
+                    | (win.is_xna_down(b.key(TAIKO_OUTER_LEFT)) as i32 * KAT_L) | (win.is_xna_down(b.key(TAIKO_OUTER_RIGHT)) as i32 * KAT_R) | (win.is_xna_down(smoke) as i32 * 16)
             } else { k }
         };
         // input is recorded from the song's start (the cursor is drawn from it), judging only from `t_start`
@@ -5560,7 +5587,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         }
         let sixty = sixty_clock.tick(now);
         // (catch: the catcher moves from the song's start, not only once the first object approaches, like stable's ruleset input)
-        if !done && (t >= session.t_start || (catch && started)) {
+        // (taiko: presses sound the drum from the song's start too, like stable's game-press handler)
+        if !done && (t >= session.t_start || ((catch || taiko) && started)) {
             session.sixty_now = Some(sixty);
             // (catch moves the catcher by the update's real time; stable's catcher doesn't move while paused)
             session.elapsed_now = Some(now - catch_last.unwrap_or(now));
@@ -5584,6 +5612,16 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                     catch_sounds = session.catch_count();
                     engine.hits(hits);
                 }
+            } else if taiko {
+                // taiko: every press plays its drum sounds (from its key's side), a big note's hit its finish / whistle, a cleared swell
+                // `spinner-osu`
+                let rate = osm_audio::samples_rate(&bm, mods);
+                let mut hits: Vec<osm_audio::Hit> = session.taiko_drums()[taiko_drums..].iter().flat_map(|d| osm_audio::taiko_drum(&bm, &bank, d.t, d.keys, taiko_native, rate)).collect();
+                taiko_drums = session.taiko_drums().len();
+                let (objs, ev) = (session.taiko_objects(), session.events());
+                hits.extend(ev[taiko_results.min(ev.len())..].iter().filter(|e| e.part == osm_beatmap::judge::Part::Circle).flat_map(|e| osm_audio::taiko_result(&bm, &bank, &objs[e.obj], e.code, taiko_native, rate)));
+                taiko_results = ev.len();
+                engine.hits(hits);
             } else { engine.hits(sched.poll(&bm, &bank, session.events())) }
             // shortcut: hit sounds share the music engine, so a pause also holds a hit sound mid-play (stable's direct samples play out) and a
             // fail doesn't cut the queued samples (stable stops them); upgrade with a per-sound pause / stop in the engine
@@ -5671,7 +5709,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 let hz = music.as_ref().map_or(44100.0, |m| m.native_hz() as f64);
                 let (tempo, freq) = music_speed();
                 fail = Some(Fail { freq: hz, initial: hz, tempo, rate: tempo * freq, ticks: 0, last: now, song: music_time(&engine).max(floor), t0: now });
-                if !mania && !catch && !(replaying || generated) { rec.fail(t, (x, y)) }
+                if !mania && !catch && !(replaying || generated) { rec.fail(t, if taiko { taiko_frame_pos(keys) } else { (x, y) }) }
                 engine.loops(vec![]);
                 if let Some(s) = bank.map_named("failsound") { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
@@ -5682,6 +5720,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             let pos = match (&mania_stage, session.catcher()) {
                 (Some(st), _) => (scores::mania_key_value(keys, st.columns, st.special_right()) as f32, f64::from_bits(relative_speed.load(Relaxed)) as f32),
                 (None, Some(c)) => (c.x, 9999.0),
+                (None, None) if taiko => taiko_frame_pos(keys),
                 (None, None) => (x, y),
             };
             // a catch frame also counts as important when the move / dash keys change (the ruleset's important frames)
@@ -5691,7 +5730,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if moved && !rec_important && !sixty { rec.force(t, pos, keys & 31) }
             let important = rec_important || moved;
             // stable's play flags (osu!): a game click on a hittable object, the touch-device and aim-assist patterns
-            if !mania && !catch {
+            if !mania && !catch && !taiko {
                 let hovered = session.circle_at(t, (x, y));
                 let click = keys & 15 & !flag_keys != 0;
                 flag_keys = keys;
@@ -5703,14 +5742,14 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         // once the play is over (failed or finished) the session takes no input, but the cursor still follows the mouse; same before the
         // start (Visual Settings open), where song time stands still and the playfield's trail would never fade
         // (mania's game cursor is always the live mouse: its input frames hold keys, not positions)
-        if ((done || !started) || mania || catch) && paused_at.is_none() {
+        if ((done || !started) || mania || catch || taiko) && paused_at.is_none() {
             track_cursor(&mut hist, Input { t: now as i32, x: mx, y: my, keys: if taken.mouse { 0 } else { win.mouse_buttons() } | (win.is_xna_down(left) as i32 * 5) | (win.is_xna_down(right) as i32 * 10) });
         }
         // mania hides the game cursor while playing (`RulesetMania.AllowMouseHide`; replays too), elsewhere after 1 s without moving; fade out 300 ms,
         // in 100 ms, each from the current alpha
-        if mania || catch {
-            // (catch: replays too, `RulesetFruits.AllowMouseHide`)
-            let hide = (active_play || ctx.ripple_play.get().0 || (catch && (replaying || generated) && started)) && paused_at.is_none();
+        if mania || catch || taiko {
+            // (catch and taiko: replays too, their rulesets' `AllowMouseHide`)
+            let hide = (active_play || ctx.ripple_play.get().0 || ((catch || taiko) && (replaying || generated) && started)) && paused_at.is_none();
             if hide != mania_cursor.0 {
                 let a = mania_cursor.2 + (if mania_cursor.0 { 0.0 } else { 1.0 } - mania_cursor.2) * ((now - mania_cursor.1) / if mania_cursor.0 { 300.0 } else { 100.0 }).clamp(0.0, 1.0) as f32;
                 mania_cursor = (hide, now, a);
@@ -5734,7 +5773,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 .filter(|e| relax && e.code > 0 && matches!(e.part, osm_beatmap::judge::Part::Circle | osm_beatmap::judge::Part::Head))
                 .map(|e| (objects.colour(e.obj, skin_on.load(Relaxed), &play_sprites), e.part == osm_beatmap::judge::Part::Circle)).collect();
             sparkle_seen = events.len();
-            let k = if mania || catch { win.mouse_buttons() } else { replay_keys.unwrap_or(keys) };
+            let k = if mania || catch || taiko { win.mouse_buttons() } else { replay_keys.unwrap_or(keys) };
             let (sliding, spinning) = if fail.is_some() { (false, false) } else { objects.active(t) };
             sparkles.update(&osm_render::sparkles::Frame { now, cursor, cursor_alpha: 1.0, ratio: h as f32 / 480.0,
                 can_burst: started && loaded_at.is_some() && paused_at.is_none() && !pause.active() && fail.is_none() && !ctx.ripple_play.get().0 && !cinema,
@@ -5802,7 +5841,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             let mut overlay_at = cv.hud.filter(|&i| i <= cv.cmds.len());
             if let (Some(b), Some(at)) = (board.as_ref(), overlay_at) {
                 let mut layer = osm_render::draw::Canvas::new(cv.w, cv.h, 0);
-                b.draw_laid_out(&mut layer, &play_sprites, now, ["osu", "taiko", "fruits", "mania"][mode_n.clamp(0, 3) as usize], if mania { 135.0 } else if catch { 100.0 } else { 205.0 });
+                b.draw_laid_out(&mut layer, &play_sprites, now, ["osu", "taiko", "fruits", "mania"][mode_n.clamp(0, 3) as usize], if mania { 135.0 } else if catch { 100.0 } else if taiko { 264.0 } else { 205.0 });
                 if let Some(c) = cv.cursor.as_mut().filter(|c| **c >= at) { *c += layer.cmds.len() }
                 overlay_at = Some(at + layer.cmds.len());
                 cv.cmds.splice(at..at, layer.cmds);
@@ -5814,7 +5853,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 osm_render::skinned::draw_cursor_inputs(&mut cv, &play_sprites, &hist, now as i32, h as f32 / 480.0, |x, y| (x, y));
                 cv.cmds.extend(tail.into_iter().filter(|c| matches!(c, osm_render::draw::Cmd::Bloom { .. })));
             }
-            if mania || catch {
+            if mania || catch || taiko {
                 let (hidden, since, from) = mania_cursor;
                 let a = from + (if hidden { 0.0 } else { 1.0 } - from) * ((now - since) / if hidden { 300.0 } else { 100.0 }).clamp(0.0, 1.0) as f32;
                 // the bloom pass stays last
@@ -5932,7 +5971,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
 /// A play as a local score: the ranking's counts and grade (F when `failed`), the recorder's replay and score frames.
 fn local_play(s: &osm_render::ranking::Score, map_md5: &str, j: &osm_beatmap::judge::Judged, failed: bool, rec: &scores::Recorder, skip_boundary: i32) -> scores::Play {
     scores::Play {
-        mode: if j.mania.is_some() { 3 } else if j.catch.is_some() { 2 } else { 0 }, map_md5: map_md5.to_string(), player: s.player.clone(), n300: s.n300, n100: s.n100, n50: s.n50, geki: s.geki, katu: s.katu, miss: s.miss,
+        mode: if j.mania.is_some() { 3 } else if j.catch.is_some() { 2 } else if j.taiko.is_some() { 1 } else { 0 }, map_md5: map_md5.to_string(), player: s.player.clone(), n300: s.n300, n100: s.n100, n50: s.n50, geki: s.geki, katu: s.katu, miss: s.miss,
         score: s.score, max_combo: s.max_combo, perfect: s.perfect, mods: s.mods, grade: if failed { "F" } else { s.grade() }, ticks: scores::now_ticks(), hp: s.hp.clone(),
         frames: rec.replay(skip_boundary), ghosts: rec.ghosts.clone(), seed: PLAY_SEED.load(Relaxed), online_id: 0 }
 }
@@ -5987,7 +6026,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     let mods = ctx.mods.get();
     let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str()).to_string();
     let (artist, title, version) = (m("Artist"), m("Title"), m("Version"));
-    let (mania, catch) = (j.mania.is_some(), j.catch.is_some());
+    let (mania, catch, taiko) = (j.mania.is_some(), j.catch.is_some(), j.taiko.is_some());
     let mut s = Score::from_judged(j, if mania { 0 } else { ranking::max_combo(bm, j, mods) }, mods);
     // a mania score records the key mod of the key count played (none when it is the map's own)
     if mania { s.mods = osm_beatmap::mania::canonical_key_mods(bm, mods) }
@@ -6004,14 +6043,15 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
     let dark = (if o.cfg.bool("IHateHavingFun", false) { level } else { (level - 30.0).max(0.0) } / 100.0) as f32;
     drop(o);
     let bg = bm.background.as_ref().and_then(|f| std::fs::read(osm_render::storyboard::find_ci(map_path.parent()?, f)?).ok()).and_then(|b| osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))).map(Arc::new);
-    let applause = applause(bm, j.events.last().map_or(0, |e| e.t), |t| j.hp_at(t), mania);
+    // (taiko: no break results, and its pass result is the accuracy over 80 %)
+    let applause = if taiko { s.accuracy() > 0.8 } else { applause(bm, j.events.last().map_or(0, |e| e.t), |t| j.hp_at(t), mania) };
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
     // the play as a local score: a passed play that is not watched, not Relax / Autopilot (stable's `loadLocalUserScore`)
     // (a custom speed isn't kept: scores.db has no place for the rate, the score would read as stable's DT / HT)
     let local = (!replaying && mods & (osm_render::modselect::RX | osm_render::modselect::AP) == 0 && !osm_beatmap::score::custom_rate(mods)).then(|| local_play(&s, &md5, j, false, rec, skip_boundary));
     // the map's local scores in this mode, before this play is added
-    let mode = if mania { 3 } else if catch { 2 } else { 0 };
+    let mode = if mania { 3 } else if catch { 2 } else if taiko { 1 } else { 0 };
     let kept: Vec<osm_db::Score> = std::fs::read(ctx.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok())
         .and_then(|(_, maps)| maps.into_iter().find(|m| m.0 == md5)).map(|(_, v)| v.into_iter().filter(|x| x.mode == mode).collect()).unwrap_or_default();
     // local rank (dry run): 1 + local scores scoring at least as much; −1 from 250 on
@@ -6042,7 +6082,7 @@ fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path:
         favourite: (diff.as_ref().is_some_and(|d| d.ids[1] > 0) && !name.is_empty()).then(|| diff.as_ref().is_some_and(|d| ctx.favourite_sets.borrow().contains(&d.ids[1]))),
         title: osm_render::replay_overlay::display_title(&artist, &m("Title"), &version, &map_path.file_name().unwrap_or_default().to_string_lossy()),
         creator: m("Creator"), title_full: diff.as_ref().map_or_else(|| s_title.clone(), |d| d.display_title_full(false)), mode,
-        own_mode: if mania { osm_beatmap::mania::is_native(bm) } else if catch { bm.general.get("Mode").is_some_and(|m| m.trim() == "2") } else { true }, ranked: diff.as_ref().is_some_and(|d| d.status == 4),
+        own_mode: if mania { osm_beatmap::mania::is_native(bm) } else if catch { bm.general.get("Mode").is_some_and(|m| m.trim() == "2") } else if taiko { bm.general.get("Mode").is_some_and(|m| m.trim() == "1") } else { true }, ranked: diff.as_ref().is_some_and(|d| d.status == 4),
     });
     let net = setup.as_ref().map(|st| RankNet {
         rate: st.logged_in.then(|| { let o = ctx.opts.borrow(); format!("{}/web/osu-rate.php?u={}&p={}&c={md5}", osm_render::bancho::web("osu"), o.cfg.str("Username").unwrap_or(""), o.password.clone().unwrap_or_default()) }),

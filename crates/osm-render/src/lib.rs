@@ -46,6 +46,7 @@ pub mod keybinds;
 pub mod leaderboard;
 pub mod links;
 pub mod catch;
+pub mod taiko;
 pub mod mania;
 pub mod mania_layout;
 pub mod menu;
@@ -178,7 +179,9 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     /// an osu!mania play's stage (None: osu!)
     mania: Option<mania::ManiaScene>,
     /// an osu!catch play's playfield (None: osu!)
-    catch: Option<catch::CatchScene> }
+    catch: Option<catch::CatchScene>,
+    /// an osu!taiko play's playfield (None: osu!)
+    taiko: Option<taiko::TaikoScene> }
 
 /// `Scene::object_info`: per object (start, end, slider, spinner) and its colour indices; the beatmap's combo colours.
 #[derive(Clone, Default)]
@@ -275,6 +278,7 @@ impl Scene {
         s.draws = std::mem::take(&mut self.draws);
         s.set_mania(self.mania.take().map(|m| m.reset_cache()));
         s.set_catch(self.catch.take().map(|c| c.reloaded(bm)));
+        s.set_taiko(self.taiko.take().map(|c| c.reloaded(bm)));
         (s.hit_lighting, s.my_pc_sucks, s.score_meter_scale, s.hud_info, s.live_pp) = (self.hit_lighting, self.my_pc_sucks, self.score_meter_scale, self.hud_info.clone(), self.live_pp.clone());
         (s.snaking, s.combo_burst, s.combo_ball, s.key_overlay, s.key_overlay_on_top, s.mouse_lamps, s.interface, s.lead_in, s.layers, s.clock, s.beatmap_skin, s.progress_bar, s.score_meter, s.hidden_first_approach, s.cursor_out) = (self.snaking, self.combo_burst, self.combo_ball, self.key_overlay, self.key_overlay_on_top, self.mouse_lamps, self.interface, self.lead_in, self.layers, self.clock.take(), self.beatmap_skin, self.progress_bar, self.score_meter, self.hidden_first_approach, self.cursor_out);
         *self = s;
@@ -312,7 +316,7 @@ impl Scene {
         let end_max = objs.iter().scan(i32::MIN, |m, o| { *m = (*m).max(o.end); Some(*m) }).collect();
         let mut scene = Self { objs, judged, smoke_last, spins, results, head_hit, ev: EventCache::default(), end_max, mods, span, preempt: df.preempt, radius: df.circle_radius as f32, cs_scale: difficulty::cs_scale(d("CircleSize", 5.0), mods), stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, key_overlay_on_top: false, mouse_lamps: true, interface: true, lead_in: -skip::song_start(bm, df.preempt, 0), layers: (1.0, 1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
             // countdown on when the key is missing (stable's default)
-            warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, score_meter: 2, score_meter_scale: 1.0, hud_info: Default::default(), live_pp: None, hit_lighting: true, my_pc_sucks: false, hidden_first_approach: true, cursor_out: None, mod_icons_at: None, mod_icons_stay: false, flashlight: None, knob_scale: None, completed: None, draws: Default::default(), mania: None, catch: None,
+            warnings: skinned::warning_flashes(&bm.breaks, span.0, df.preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, score_meter: 2, score_meter_scale: 1.0, hud_info: Default::default(), live_pp: None, hit_lighting: true, my_pc_sucks: false, hidden_first_approach: true, cursor_out: None, mod_icons_at: None, mod_icons_stay: false, flashlight: None, knob_scale: None, completed: None, draws: Default::default(), mania: None, catch: None, taiko: None,
             overlay_above: match bm.general.get("OverlayPosition").map(|v| v.trim().to_ascii_lowercase()).as_deref() { Some("above" | "2") => Some(true), Some("below" | "1") => Some(false), _ => None },
             bm_combo, beatmap_skin: true, bm_border: bm.colours.get("SliderBorder").copied(), bm_track: bm.colours.get("SliderTrackOverride").copied() };
         scene.ev = scene.event_cache();
@@ -378,7 +382,11 @@ impl Scene {
                 // catch: a tiny droplet doesn't bump the health bar
                 e.hp > before + 1e-9 && !(self.catch.is_some() && e.code == osm_beatmap::catch::judge::TINY)
             }).map(|(_, e)| (e.t, e.hp)).collect(),
-            hits: ev.iter().filter(|e| matches!(e.part, Part::Circle | Part::Head) && e.code > 0 && e.obj < self.objs.len()).map(|e| (e.t, (e.t - self.objs[e.obj].start) as f32)).collect(),
+            hits: if let Some(ts) = &self.taiko {
+                // (taiko: the notes' hits, each press that scored)
+                let objs = ts.objects();
+                ev.iter().filter(|e| e.part == Part::Circle && e.code > 0 && objs.get(e.obj).is_some_and(|o| o.kind == osm_beatmap::taiko::TaikoKind::Circle)).map(|e| (e.t, (e.t - objs[e.obj].start) as f32)).collect()
+            } else { ev.iter().filter(|e| matches!(e.part, Part::Circle | Part::Head) && e.code > 0 && e.obj < self.objs.len()).map(|e| (e.t, (e.t - self.objs[e.obj].start) as f32)).collect() },
             meter: ev.iter().filter(|e| e.code != 0 && !(mania && e.code == osm_beatmap::mania::judge::HOLD_BREAK)).filter_map(|e| Some((e.t, skinned::meter_colour(e.code)?))).collect(),
             runs,
         }
@@ -432,6 +440,8 @@ impl Scene {
     /// Section pass / fail per break: (shown at, pass). Judged at the break's start (Player: song time past the first object, not
     /// failed): pass = real HP ≥ 100 (base ruleset). None on the "osu! tutorial" map.
     pub fn sections(&self) -> Vec<(i32, bool)> {
+        // (taiko has none: its ruleset allows no warning arrows, which also gates the section results)
+        if self.taiko.is_some() { return vec![] }
         self.breaks.iter().filter(|b| b.0 > self.span.0 && !self.judged.fail.is_some_and(|f| f <= b.0))
             .filter_map(|&(s, e)| skinned::section_time(s, e).map(|at| (at, self.judged.hp_at(s) >= self.passing_hp()))).collect()
     }
@@ -489,6 +499,11 @@ impl Scene {
         if self.mods & modselect::CINEMA != 0 { return vec![] }
         let rate = osm_beatmap::score::to_rate(1.0, self.mods);
         if self.mania.is_some() { return judge::combo_bursts_mania(judge::update_combos(&self.judged.events), rate) }
+        // taiko's milestones: 50, then every hundred
+        if self.taiko.is_some() {
+            let mut last = 0;
+            return judge::update_combos(&self.judged.events).filter(|&(_, c)| { let hit = c != last && (c == 50 || (c > 99 && c % 100 == 0)); last = c; hit }).collect();
+        }
         self.judged.combo_bursts(&self.spinner_spans, rate)
     }
 

@@ -13,7 +13,7 @@
 //! F1 / Enter / Esc close, 1 / 2 click the options.
 //! osu!mania (its play mode in song select) swaps Hidden for Fade In / Hidden, drops Relax / Autopilot / Spun Out and puts the key mods,
 //! Co-op, Mirror and Random first on the Special row; its multiplier is mania's (key count against the map's own).
-//! shortcut: taiko / catch rows not ported (their rulesets aren't).
+//! osu!taiko and osu!catch drop Autopilot and Spun Out; catch has its own multipliers, taiko osu!'s (ScoreV2 only drops No Fail).
 //! osmium's own (with `extras`): while DT / NC or HT is on, a speed slider under the options sets that mod's rate (`rates`, the
 //! Options > Gameplay > Mod speed values), drawn like stable's options sliders (`pSliderBar`): the label, then a 200-unit line, pink up
 //! to the `circle-empty` nub (pink), pink at half alpha after it, the nub easing to a new value over 100 ms; drag it, or Left / Right
@@ -299,6 +299,8 @@ impl ModSelect {
     fn mode_multiplier(&self, mods: i32) -> f64 {
         // catch: its own table (Hard Rock 1.12, Double Time 1.06; ScoreV2 counts neither, nor Hidden)
         if self.mode == 2 { return if mods & SCORE_V2 != 0 { osm_beatmap::catch::judge::mod_multiplier_v2(mods) } else { osm_beatmap::catch::judge::mod_multiplier(mods) } }
+        // taiko: osu!'s table; ScoreV2 only leaves out No Fail
+        if self.mode == 1 { return osm_beatmap::score::mod_multiplier(if mods & SCORE_V2 != 0 { mods & !NF } else { mods }, false) }
         if self.mode != 3 { return Self::multiplier(mods) }
         let (native, own) = self.mania_map.unwrap_or((true, 4));
         let m = mods & !osm_beatmap::mania::mods::SCORE_INCREASE;

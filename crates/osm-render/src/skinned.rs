@@ -29,8 +29,8 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
     arrow_builtin: bool, digits: Vec<Sp>, /// judgement frames (`hit300-N`, else `hit300`)
     hits: Vec<(&'static str, Vec<Sp>)>, /// the `scoreentry` font (digits, comma, dot, percent, x)
     pub(crate) entry: Vec<(char, Sp)>, /// stable's default faces: Aller, Aller Light, Aller Bold (key-overlay labels, lazer layout texts)
-    label_font: [Option<fontdue::Font>; 3], /// rendered key-overlay labels by (key, px bits)
-    labels: std::sync::Mutex<std::collections::HashMap<(usize, u32), Option<Arc<Image>>>>, font: Vec<(char, Sp)>, /// health bar: bg, colour, [normal, HP < 100, HP < 40] knob, marker layout (else the old `scorebar-ki` one)
+    pub(crate) label_font: [Option<fontdue::Font>; 3], /// rendered key-overlay labels by (key, px bits)
+    labels: std::sync::Mutex<std::collections::HashMap<(usize, u32), Option<Arc<Image>>>>, pub(crate) font: Vec<(char, Sp)>, /// health bar: bg, colour, [normal, HP < 100, HP < 40] knob, marker layout (else the old `scorebar-ki` one)
     bar: Option<(Sp, Vec<Sp>, [Option<Sp>; 3], bool)>, pie: Option<Sp>, key: Option<Sp>, key_bg: Option<Sp>, rate_arrow: Option<Sp>, mod_icons: Vec<(i32, Sp)>, lighting: Option<Sp>, pub(crate) star2: Option<Sp>,
     /// `particle50/100/300`, only when found in the same source as `hit<N>` (loads it from the judgement texture's source)
     particles: Vec<(i32, Sp)>,
@@ -946,7 +946,9 @@ impl Scene {
         let rad = self.radius * ratio; // logical radius * ratio = D/2 (incl. the 1.00041 factor)
         let unit = rad * 2.0 / 128.0;
         let at = |x: f32, y: f32| (ox + x * ratio, oy + y * ratio);
-        if self.catch.is_none() { self.draw_spinners(&mut cv, sp, t, ratio) }
+        // taiko: the scrolling banner under everything else of the play
+        if let Some(ts) = &self.taiko { self.draw_taiko_banner(&mut cv, ts, t, w, h) }
+        if self.catch.is_none() && self.taiko.is_none() { self.draw_spinners(&mut cv, sp, t, ratio) }
         // draw-list ranges for the fail animation: hit-object sprites fall + fade, other playfield sprites only fade
         // (range, spin seed: the object index, None = from the sprite's position, for sprites that never move)
         let mut fall: Vec<(std::ops::Range<usize>, Option<u32>, f32)> = vec![(0..cv.cmds.len(), None, 0.0)];
@@ -992,7 +994,7 @@ impl Scene {
         // the countdown (field 10, the Player's below-hit-objects layer)
         if let Some(c) = &self.countdown { c.draw(&mut cv, &sp.countdown, sp.new_style(), t) }
         let fade_from = cv.cmds.len();
-        if let Some(cs) = &self.catch { self.draw_catch(&mut cv, cs, t, ratio, &at, &mut fall, fail) } else {
+        if let Some(cs) = &self.catch { self.draw_catch(&mut cv, cs, t, ratio, &at, &mut fall, fail) } else if let Some(ts) = &self.taiko { self.draw_taiko(&mut cv, ts, sp, t, w, h, &mut fall) } else {
         // follow points (depth 0 in the playfield, added at load: under the lighting and the objects)
         if !sp.followpoint.is_empty() {
             // animation: loops from the fade-in start, one pass per second (or skin.ini AnimationFramerate)
@@ -1298,6 +1300,8 @@ impl Scene {
         // the knob's commands: stable's knob (depth 0.97, its bump copy 1.0) is the top of the HUD's widescreen layer, drawn after every
         // other HUD layer, so it goes over the score, combo, mod icons, progress, key overlay and the rest (moved there below)
         let mut knob: Option<(usize, usize)> = None;
+        // the colour bar's end (screen px): taiko's hit notes fly to it
+        let mut bar_end = 0.0f32;
         if let Some((bg, cols, knobs, marker)) = &sp.bar {
             let col = &cols[((t.max(0) as f64 / anim_delay(sp, cols.len())) as usize) % cols.len()];
             let k = 0.625 * ratio;
@@ -1319,6 +1323,9 @@ impl Scene {
             }
             let cw = nw as f32 / col.scale as f32 * 0.625;
             let (kx, ky) = ((bx + cw) * ratio, ky * ratio);
+            bar_end = kx;
+            // taiko's knob stays at the full bar's end (its x is set once, in px from the bar's x in units)
+            let kx = if self.taiko.is_some() { bx + col.img.w as f32 / col.scale as f32 * 0.625 * ratio } else { kx };
             // latest 1.2 -> 0.8 bump: an HP gain (150 ms) or an intro-fill pulse (`judge::Judged::fill_pulses`, both layouts)
             let pulses = &self.judged.fill_pulses;
             let pulse = pulses[..pulses.partition_point(|p| p.0 <= t)].last().copied();
@@ -1350,7 +1357,8 @@ impl Scene {
         // key overlay: background rotated 90° at (W, H/2-40) scale (1.05,1); keys K1,K2,M1,M2 at x=W-15, y = H/2-40+19+29.5*i
         // (drawn here, moved into its layer below)
         let keys_from = cv.cmds.len();
-        if let (true, Some(bg), Some(key)) = (self.key_overlay, &sp.key_bg, &sp.key) {
+        // (taiko has no key overlay)
+        if let (true, Some(bg), Some(key)) = (self.key_overlay && self.taiko.is_none(), &sp.key_bg, &sp.key) {
             let vw = crate::width_scaled(w as f32 / ratio);
             let top = 240.0 - 40.0;
             let (bw, bh) = (bg.img.w as f32 / bg.scale as f32 * 0.625, bg.img.h as f32 / bg.scale as f32 * 0.625);
@@ -1427,7 +1435,7 @@ impl Scene {
         self.draw_layout_items(&mut cv, sp, t, layer_a);
         let vw = w as f32 / ratio;
         let hb = self.hud_break(t);
-        if self.catch.is_none() {
+        if self.catch.is_none() && self.taiko.is_none() {
         // combo counter: "Nx" at x=2 virtual, bottom at y=478.7 (measured; stable's origin maths gave 9 px above 472, which was too high), scale 1.28 (pops 1.28->1.4->1.28 over 100 ms on +1);
         // a second additive copy (origin x 3, i.e. shifted left) shrinks 2->1.28 while fading 0.6->0 over 300 ms
         let runs = |i: usize| self.ev.runs[i];
@@ -1461,7 +1469,24 @@ impl Scene {
             let k = 0.625 * 1.28 * ratio;
             hud_layout::place(&mut cv, from, &self.places(sp, Hud::Combo), Native { at: (2.0 * ratio, y(1.28)), k, rot: 0.0 }, Bounds { w: l.1, h: gh, margin: [10.0; 4] });
         }
-        } else if let Some(cs) = &self.catch { self.draw_catch_combo(&mut cv, cs, sp, t, ratio, &at, layer_a) }
+        } else if let Some(cs) = &self.catch { self.draw_catch_combo(&mut cv, cs, sp, t, ratio, &at, layer_a) } else if let Some(ts) = &self.taiko {
+            // taiko's combo: the number alone, centred on the drum (bottom at y 211), 0.8, stretched 1.4 → 1 tall over 300 ms on each rise
+            let runs = |i: usize| self.ev.runs[i];
+            let (combo, combo_a, since) = combo_display(&self.judged.events, |e| (e.t, e.combo), t, runs);
+            if combo_a > 0.0 && combo > 0 {
+                let dt = t.saturating_sub(since) as f32;
+                let sy = if dt < 300.0 { 1.4 - 0.4 * ease_out(dt / 300.0) } else { 1.0 };
+                let (l, gw) = text_layout(&sp.combo_font, &combo.to_string(), sp.new_style(), sp.ini.overlap("ComboOverlap") as f32);
+                let k = 0.625 * 0.8;
+                let x0 = if sp.new_style() { 56.0 } else { 53.0 } - gw * k / 2.0;
+                for (g, gx) in l {
+                    let (gw1, gh1) = (g.img.w as f32 / g.scale as f32, g.img.h as f32 / g.scale as f32);
+                    let (dw, dh) = (gw1 * k * ratio, gh1 * k * sy * ratio);
+                    cv.cmds.push(Cmd::Sprite { img: g.img.clone(), cx: (x0 + gx * k) * ratio + dw / 2.0, cy: 211.0 * ratio - dh / 2.0, w: dw, h: dh, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: combo_a * layer_a, additive: false });
+                }
+            }
+            self.draw_taiko_hud(&mut cv, ts, sp, t, w, h, layer_a, bar_end);
+        }
         // stable draws the key overlay right after the scoreboard, under every HUD layer; in replay mode after them all instead
         let keys: Vec<Cmd> = cv.cmds.drain(keys_from..keys_to).collect();
         let keys_len = keys.len();
@@ -1525,7 +1550,7 @@ impl Scene {
             cv.cmds.extend(keys);
         }
         // (catch's game cursor is the live mouse, drawn by the caller: the inputs hold the catcher's moves)
-        if self.catch.is_none() { self.draw_cursor(&mut cv, sp, t, ratio, at) }
+        if self.catch.is_none() && self.taiko.is_none() { self.draw_cursor(&mut cv, sp, t, ratio, at) }
         cv
     }
 }

@@ -5,7 +5,7 @@
 //! Stepping is 1 ms of song time. Replay playback follows: clicks on a rising edge of any of the 4 key bits at
 //! the frame's time and position, the cursor lerps between frames. shortcuts: spinners run on a 60 fps (real time) virtual frame grid;
 //! old (<v8) break length and mania/taiko/catch are not modelled. Replay frames sharing a ms each get their own step.
-use crate::{catch, mania, difficulty::{self, difficulty_range as range}, score, slider::SliderInfo, stacking, Beatmap, Kind};
+use crate::{catch, mania, taiko, difficulty::{self, difficulty_range as range}, score, slider::SliderInfo, stacking, Beatmap, Kind};
 
 pub const MISS: i32 = -131072;
 pub const TICK_MISS: i32 = -262144;
@@ -72,6 +72,8 @@ pub struct Judged {
     pub mania: Option<std::sync::Arc<mania::judge::ManiaPlay>>,
     /// a catch play's playfield state (None: osu! / mania)
     pub catch: Option<std::sync::Arc<catch::judge::CatchPlay>>,
+    /// a taiko play's playfield state (None: the other modes)
+    pub taiko: Option<std::sync::Arc<taiko::judge::TaikoPlay>>,
     /// per object (osu!: the map's, mania: the notes, catch: its objects) the HP a perfect play has after it (stable's `MaxHp`): the
     /// ranking graph plots HP over it
     pub max_hp: std::sync::Arc<Vec<f64>>,
@@ -194,6 +196,8 @@ impl Judged {
     pub fn accuracy_at(&self, t: i32) -> f64 {
         if let Some(m) = &self.mania { return self.last(t).map_or(100.0, |e| mania::judge::accuracy(e, m.v2)) }
         if self.catch.is_some() { return self.last(t).map_or(100.0, |e| catch::judge::accuracy(e) * 100.0) }
+        // (taiko's accuracy is 0 until something is judged)
+        if self.taiko.is_some() { return self.last(t).map_or(0.0, |e| taiko::judge::accuracy(e) * 100.0) }
         self.last(t).map_or(100.0, |e| {
             let total = e.n300 + e.n100 + e.n50 + e.miss;
             if total == 0 { 100.0 } else { score::accuracy(e.n300, e.n100, e.n50, e.miss) as f64 * 100.0 }
@@ -383,11 +387,13 @@ pub struct Opts {
     pub mania: Option<ManiaOpts>,
     /// play the map as osu!catch; None: osu! (or mania)
     pub catch: Option<CatchOpts>,
+    /// play the map as osu!taiko
+    pub taiko: bool,
     /// song ms the play starts at (stable's replay start time; a skin preview starts Auto at the preview point): with Auto, objects
     /// ending before it are marked hit and never judged, and judging (and drain) begins there
     pub start: i32,
 }
-impl Default for Opts { fn default() -> Self { Self { version: 20260101, window_height: 480, replay_to_end: false, mania: None, catch: None, start: 0 } } }
+impl Default for Opts { fn default() -> Self { Self { version: 20260101, window_height: 480, replay_to_end: false, mania: None, catch: None, taiko: false, start: 0 } } }
 
 /// How a catch play is set up: how many combo colours it has (the banana conversion draws one at random).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -414,6 +420,8 @@ impl ManiaOpts {
 struct CatchRun { j: catch::judge::Judge, objs: std::sync::Arc<Vec<catch::CatchObject>>, t: Option<i32>, k: Option<usize>, dash: bool, load_error: Option<String>, last: std::cell::RefCell<Option<catch::judge::CatchPlay>> }
 
 #[derive(Clone)]
+/// A taiko play inside `Session`: its judge, objects, the next step, the replay frame taken last and the keys held.
+struct TaikoRun { j: taiko::judge::Judge, objs: std::sync::Arc<Vec<taiko::TaikoObject>>, t: Option<i32>, k: Option<usize>, held: i32, last: std::cell::RefCell<Option<taiko::judge::TaikoPlay>> }
 struct ManiaRun { j: mania::judge::Judge, t: Option<i32>, k: usize, keys: i32, load_error: Option<String> }
 
 #[derive(Clone)]
@@ -1032,6 +1040,7 @@ pub struct Session {
     key_spans: [Vec<(i32, i32)>; 4], lamps: [bool; 4],
     mania: Option<Box<ManiaRun>>,
     catch: Option<Box<CatchRun>>,
+    taiko: Option<Box<TaikoRun>>,
     max_hp: std::sync::Arc<Vec<f64>>,
     /// live play: this update's real-time length in ms, set by the game (None: the song time since the last update over the play rate)
     pub elapsed_now: Option<f64>,
@@ -1103,7 +1112,7 @@ impl Session {
         let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], gk: (0, 0), c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0,
             v2,
             recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: vec![], replay_to_end: opts.replay_to_end };
-        let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, key_spans: Default::default(), lamps: [false; 4], mania: None, catch: None, max_hp: std::sync::Arc::new(max_hp), elapsed_now: None, replay: false, generated: false, sixty_now: None, live_clock: SixtyClock::default(), t: t_start, t_start, t_end, skips: vec![], grid: SixtyGrid::default(), disp: Default::default(), shared: Default::default() };
+        let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, key_spans: Default::default(), lamps: [false; 4], mania: None, catch: None, taiko: None, max_hp: std::sync::Arc::new(max_hp), elapsed_now: None, replay: false, generated: false, sixty_now: None, live_clock: SixtyClock::default(), t: t_start, t_start, t_end, skips: vec![], grid: SixtyGrid::default(), disp: Default::default(), shared: Default::default() };
         if let Some(mo) = opts.mania {
             let stage = mo.stage(bm, mods);
             let (notes, load_error) = match mania::notes(bm, &stage, &stage.physical_map(mods, mo.seed)) { Ok(n) => (n, None), Err(e) => (vec![], Some(e)) };
@@ -1130,6 +1139,17 @@ impl Session {
             let t = (opts.start > 0 && start > session.t_start).then_some(start);
             let objs = std::sync::Arc::new(j.objects().to_vec());
             session.catch = Some(Box::new(CatchRun { j, objs, t, k: None, dash: false, load_error, last: Default::default() }));
+        } else if opts.taiko {
+            let objs = taiko::objects(bm, mods, mods & score::Mods::SCORE_V2 != 0);
+            let mut j = taiko::judge::Judge::new(bm, mods, objs);
+            j.replay_to_end = opts.replay_to_end;
+            if mods & 0x800 != 0 { j.skip_before(start) }
+            let o = j.objects();
+            (session.t_start, session.t_end) = (o.first().map_or(0, |x| x.start) - j.preempt() - 1, o.iter().map(|x| x.end).max().unwrap_or(0) + 500);
+            session.t = session.t_start;
+            let t = (opts.start > 0 && start > session.t_start).then_some(start);
+            let objs = std::sync::Arc::new(j.objects().to_vec());
+            session.taiko = Some(Box::new(TaikoRun { j, objs, t, k: None, held: 0, last: Default::default() }));
         } else if opts.start > 0 && start > session.t_start {
             (session.t, session.r.hp_t) = (start, start);
             // no drain before it; the health bar's intro fill takes the jump in one step
@@ -1144,6 +1164,13 @@ impl Session {
     /// A catch play: why the map can't be converted (stable's loader would throw).
     pub fn catch_load_error(&self) -> Option<&str> { self.catch.as_ref()?.load_error.as_deref() }
     pub fn is_catch(&self) -> bool { self.catch.is_some() }
+    pub fn is_taiko(&self) -> bool { self.taiko.is_some() }
+    /// A taiko play passed its end check (the bar over half full at 200 ms past the last object).
+    pub fn completed(&self) -> bool { self.taiko.as_ref().is_some_and(|c| c.j.is_completed()) }
+    /// A taiko play's objects (empty otherwise).
+    pub fn taiko_objects(&self) -> &[taiko::TaikoObject] { self.taiko.as_ref().map_or(&[], |c| &c.objs) }
+    /// A taiko play's drum presses so far.
+    pub fn taiko_drums(&self) -> &[taiko::judge::Drum] { self.taiko.as_ref().map_or(&[], |c| c.j.drums()) }
     /// A catch play's objects (empty otherwise).
     pub fn catch_objects(&self) -> &[catch::CatchObject] { self.catch.as_ref().map_or(&[], |c| &c.objs) }
     /// A catch play's results so far (with what the plate did).
@@ -1169,12 +1196,13 @@ impl Session {
     /// Time of the next step (everything before it is judged).
     pub fn now(&self) -> i32 {
         if let Some(c) = &self.catch { return c.t.unwrap_or(self.t) }
+        if let Some(c) = &self.taiko { return c.t.unwrap_or(self.t) }
         self.mania.as_ref().map_or(self.t, |m| m.t.unwrap_or(self.t))
     }
-    pub fn failed(&self) -> Option<i32> { if let Some(c) = &self.catch { return c.j.fail } self.mania.as_ref().map_or(self.r.fail, |m| m.j.fail) }
+    pub fn failed(&self) -> Option<i32> { if let Some(c) = &self.catch { return c.j.fail } if let Some(c) = &self.taiko { return c.j.fail } self.mania.as_ref().map_or(self.r.fail, |m| m.j.fail) }
     /// Easy lives used so far, and the real HP now
-    pub fn recoveries(&self) -> usize { if let Some(c) = &self.catch { return c.j.recovered.len() } self.mania.as_ref().map_or(self.r.recovered.len(), |m| m.j.recovered.len()) }
-    pub fn hp(&self) -> f64 { if let Some(c) = &self.catch { return c.j.hp } self.mania.as_ref().map_or(self.r.hp, |m| m.j.hp) }
+    pub fn recoveries(&self) -> usize { if let Some(c) = &self.catch { return c.j.recovered.len() } if let Some(c) = &self.taiko { return c.j.recovered.len() } self.mania.as_ref().map_or(self.r.recovered.len(), |m| m.j.recovered.len()) }
+    pub fn hp(&self) -> f64 { if let Some(c) = &self.catch { return c.j.hp } if let Some(c) = &self.taiko { return c.j.hp } self.mania.as_ref().map_or(self.r.hp, |m| m.j.hp) }
     pub fn push(&mut self, i: Input) {
         let now = Judged::lamps(i.keys);
         for l in 0..4 {
@@ -1186,11 +1214,12 @@ impl Session {
     }
     /// The song was seeked from `from` to `to` (intro skip): the HP display's intro fill takes the whole jump in one frame.
     pub fn skip(&mut self, from: i32, to: i32) { self.skips.push((from, to)) }
-    pub fn events(&self) -> &[Event] { if let Some(c) = &self.catch { return &c.j.events } self.mania.as_ref().map_or(&self.r.events, |m| &m.j.events) }
+    pub fn events(&self) -> &[Event] { if let Some(c) = &self.catch { return &c.j.events } if let Some(c) = &self.taiko { return &c.j.events } self.mania.as_ref().map_or(&self.r.events, |m| &m.j.events) }
     /// ScoreV2's (combo portion, bonus portion) so far (stable's `ScoreProcessor.ComboPortion` / `BonusPortion`; mania has no bonus);
     /// None with classic scoring.
     pub fn v2_portions(&self) -> Option<(f64, f64)> {
         if let Some(c) = &self.catch { return c.j.v2_portion().map(|p| (p, 0.0)) }
+        if let Some(c) = &self.taiko { return c.j.v2_portions() }
         match &self.mania { Some(m) => m.j.v2_portion().map(|p| (p, 0.0)), None => self.r.v2.as_ref().map(|v| (v.combo_portion, v.bonus)) }
     }
     /// A mania play's stage state so far (sounds, lights, note states).
@@ -1220,6 +1249,7 @@ impl Session {
     /// Judge every millisecond up to and including `t_to - 1`.
     pub fn advance_to(&mut self, t_to: i32) {
         if self.catch.is_some() { return self.advance_catch(t_to) }
+        if self.taiko.is_some() { return self.advance_taiko(t_to) }
         if let Some(m) = self.mania.as_mut() {
             // mania runs from the first call on (a press in the lead-in plays the column's first note's sound); one update per ms with the keys of
             // the last frame at or before it
@@ -1378,6 +1408,56 @@ impl Session {
         self.t = t;
     }
 
+    /// `advance_to` for a taiko play: live, one update per call with the keys of the latest inputs (a key down that wasn't at the last
+    /// update is a press); a replay steps each ms, every frame its own update (its keys not held on the frame before are presses), the
+    /// manager judging only on frames (every update once the replay has ended). The end (200 ms past the last object) checks the pass.
+    fn advance_taiko(&mut self, t_to: i32) {
+        use taiko::judge::Keys;
+        let t_done = self.t_end - 300;
+        let c = self.taiko.as_mut().unwrap();
+        c.j.replay = self.replay;
+        if !self.replay {
+            let t = t_to - 1;
+            if c.j.fail.is_some() || c.t.is_some_and(|p| t < p - 1) { return }
+            let mut new = 0;
+            let start = c.k.map_or(0, |k| k + 1);
+            for i in start..self.inputs.len() {
+                if self.inputs[i].t > t { break }
+                new |= self.inputs[i].keys & !c.held;
+                c.held = self.inputs[i].keys;
+                c.k = Some(i);
+            }
+            c.j.step(t, Keys { held: c.held, new }, true, false);
+            if t > t_done { c.j.complete(t); }
+            c.t = Some(t + 1);
+            self.t = t + 1;
+            return;
+        }
+        let inputs = &self.inputs;
+        let mut t = c.t.unwrap_or((t_to - 1).min(self.t_start));
+        while t < t_to && c.j.fail.is_none() {
+            loop {
+                let ended = c.k.is_some_and(|k| k + 1 >= inputs.len());
+                let next = c.k.map_or(0, |k| k + 1);
+                let new_frame = next < inputs.len() && inputs[next].t <= t;
+                let mut keys = Keys { held: c.held, new: 0 };
+                if new_frame {
+                    c.k = Some(next);
+                    keys = Keys { held: inputs[next].keys, new: inputs[next].keys & !c.held };
+                    c.held = inputs[next].keys;
+                }
+                if ended && !inputs.is_empty() { c.j.replay_to_end = true }
+                c.j.step(t, keys, new_frame || ended, self.generated);
+                let more = new_frame && inputs.get(next + 1).is_some_and(|i| i.t <= t);
+                if !more || c.j.fail.is_some() { break }
+            }
+            if t > t_done { c.j.complete(t); }
+            t += 1;
+        }
+        c.t = Some(t);
+        self.t = t;
+    }
+
     /// Results so far. `live`: also report the slider spans that are being tracked right now (ending at the current step).
     pub fn snapshot(&self, bm: &Beatmap, live: bool) -> Judged { self.snapshot_after(bm, live, 0) }
 
@@ -1409,15 +1489,26 @@ impl Session {
             let play = c.j.snapshot_play(last.as_ref(), &c.objs);
             *last = Some(play.clone());
             let mut j = Judged { events: self.share_events(&c.j.events), inputs, inputs_from: have, drain_rate: c.j.rate, drain: c.j.drain.clone(), fail: c.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: c.j.recovered.clone(), max_hp: std::sync::Arc::new(c.j.max_hp.clone()),
-                mania: None, catch: Some(std::sync::Arc::new(play)),
+                mania: None, catch: Some(std::sync::Arc::new(play)), taiko: None,
                 // catch's overlay: L / R / D from the ruleset's move and dash flags, the fourth slot unused
                 key_spans: [c.j.overlay[0].clone(), c.j.overlay[1].clone(), c.j.overlay[2].clone(), vec![]] };
             j.build_display_cached(bm, -(leadin.max(0)), true, self.mods, t, &self.skips, !self.replay, live.then(|| &mut *cache));
             return j;
         }
+        if let Some(c) = &self.taiko {
+            let t = if live { self.t } else { self.t_end };
+            let mut last = c.last.borrow_mut();
+            let play = c.j.snapshot_play(last.as_ref(), &c.objs);
+            *last = Some(play.clone());
+            let mut j = Judged { events: self.share_events(&c.j.events), inputs, inputs_from: have, drain_rate: 0.0, drain: vec![], fail: c.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: c.j.recovered.clone(),
+                max_hp: std::sync::Arc::new(vec![200.0; c.objs.len()]), mania: None, catch: None, taiko: Some(std::sync::Arc::new(play)), key_spans: self.key_spans.clone() };
+            // the taiko bar has no intro fill: it eases up from empty
+            j.build_display_cached(bm, -(leadin.max(0)), false, self.mods, t, &self.skips, !self.replay, live.then(|| &mut *cache));
+            return j;
+        }
         if let Some(m) = &self.mania {
             let t = if live { self.t } else { self.t_end };
-            let mut j = Judged { events: self.share_events(&m.j.events), inputs, inputs_from: have, drain_rate: 0.0, drain: vec![], fail: m.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: m.j.recovered.clone(), catch: None, max_hp: std::sync::Arc::new(m.j.max_hp.clone()),
+            let mut j = Judged { events: self.share_events(&m.j.events), inputs, inputs_from: have, drain_rate: 0.0, drain: vec![], fail: m.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: m.j.recovered.clone(), catch: None, taiko: None, max_hp: std::sync::Arc::new(m.j.max_hp.clone()),
                 mania: Some(std::sync::Arc::new(m.j.snapshot_play(t))), key_spans: self.key_spans.clone() };
             // the mania health bar has no intro fill: it eases up from empty from the start of the lead-in (1800 ms before the first note at least)
             let first = m.j.notes().first().map_or(0, |n| n.start);
@@ -1426,7 +1517,7 @@ impl Session {
         }
         let mut follow = self.r.follow.clone();
         if live { follow.extend(self.r.objs.iter().enumerate().filter(|(_, o)| o.slider.is_some() && o.tracking).map(|(i, o)| (i, o.track_since, self.t))) }
-        let mut j = Judged { events: self.share_events(&self.r.events), inputs, inputs_from: have, drain_rate: self.rate, drain: self.drain.clone(), fail: self.r.fail, follow, spins: self.share_spins(&self.r.spins), shakes: self.r.shakes.clone(), disp: vec![], fill_pulses: vec![], recoveries: self.r.recovered.clone(), mania: None, catch: None, max_hp: self.max_hp.clone(), key_spans: self.key_spans.clone() };
+        let mut j = Judged { events: self.share_events(&self.r.events), inputs, inputs_from: have, drain_rate: self.rate, drain: self.drain.clone(), fail: self.r.fail, follow, spins: self.share_spins(&self.r.spins), shakes: self.r.shakes.clone(), disp: vec![], fill_pulses: vec![], recoveries: self.r.recovered.clone(), mania: None, catch: None, taiko: None, max_hp: self.max_hp.clone(), key_spans: self.key_spans.clone() };
         j.build_display_cached(bm, -(leadin.max(0)), true, self.mods, if live { self.t } else { self.t_end }, &self.skips, !self.replay, live.then(|| &mut *cache));
         j
     }
@@ -1571,7 +1662,7 @@ mod tests {
         #[test]
     fn hud_score_eases() {
         let ev = |t, score, n300, miss| Event { t, obj: 0, part: Part::Circle, code: 0, pos: (0.0, 0.0), score, combo: 0, hp: 200.0, n300, n100: 0, n50: 0, miss, geki: 0, katu: 0, update: 0 };
-        let j = Judged { events: vec![ev(0, 300, 1, 0), ev(1000, 300, 1, 1)].into(), inputs: vec![], inputs_from: 0, drain_rate: 0.0, drain: vec![], fail: None, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: vec![], mania: None, catch: None, max_hp: Default::default(), key_spans: Default::default() };
+        let j = Judged { events: vec![ev(0, 300, 1, 0), ev(1000, 300, 1, 1)].into(), inputs: vec![], inputs_from: 0, drain_rate: 0.0, drain: vec![], fail: None, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: vec![], mania: None, catch: None, taiko: None, max_hp: Default::default(), key_spans: Default::default() };
         // one 60 fps frame after the hit: 300 − 300·0.75
         assert!((j.score_display_at(17) - 300.0 * 0.25).abs() < 2.0);
         assert_eq!(j.score_display_at(999), 300.0);
