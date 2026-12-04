@@ -35,7 +35,7 @@ pub struct Gpu {
     /// rendered slider bodies by `body_key`: their texture (once drawn two frames running) and the frame they were last drawn in
     bodies: HashMap<u64, (Option<glow::Texture>, u64)>,
     /// uploaded images keyed by `Arc` address; the entry holds a clone so the address cannot be reused while cached
-    tex: HashMap<usize, Uploaded>,
+    tex: HashMap<usize, Uploaded, std::hash::BuildHasherDefault<PtrHash>>,
     /// the atlas pages small images move into (see `Atlas`)
     atlas: Atlas,
     white: glow::Texture,
@@ -187,6 +187,16 @@ unsafe fn link(gl: &glow::Context, vs: &str, fs: &str) -> Result<glow::Program, 
     Ok(p)
 }
 
+/// The texture cache's hasher: its keys are `Arc` addresses, already unique, so one multiply spreads them (every sprite of a frame
+/// looks its image up; SipHash is a real share of that on a slow phone).
+#[derive(Default)]
+struct PtrHash(u64);
+impl std::hash::Hasher for PtrHash {
+    fn finish(&self) -> u64 { self.0 }
+    fn write(&mut self, b: &[u8]) { for &x in b { self.0 = (self.0.rotate_left(8) ^ x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) } }
+    fn write_usize(&mut self, n: usize) { self.0 = (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) }
+}
+
 /// An uploaded image: its own texture and / or its place in the atlas (page, texture coordinates), and the frame it was first drawn in.
 struct Uploaded { img: Arc<Image>, own: Option<glow::Texture>, atlas: Option<(usize, [f32; 4])>, first: u64 }
 
@@ -305,7 +315,7 @@ impl Gpu {
                 for (i, n) in ["u_Y", "u_U", "u_V"].iter().enumerate() { gl.uniform_1_i32(gl.get_uniform_location(p, n).as_ref(), i as i32) }
                 (p, gl.get_uniform_location(p, "u_Size"))
             });
-            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), tex: HashMap::new(), atlas: Atlas::default(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap, hdr_dim, dim, game_float: false, boost })
+            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), tex: HashMap::default(), atlas: Atlas::default(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap, hdr_dim, dim, game_float: false, boost })
         }
     }
 
@@ -398,7 +408,8 @@ impl Gpu {
                     let (tex, rect) = self.texture_of(img, uv.iter().any(|c| !(0.0..=1.0).contains(c)));
                     // into the image's place in its atlas page
                     let uv = &rect.map_or(*uv, |r| [r[0] + (r[2] - r[0]) * uv[0], r[1] + (r[3] - r[1]) * uv[1], r[0] + (r[2] - r[0]) * uv[2], r[1] + (r[3] - r[1]) * uv[3]]);
-                    let (sn, cs) = ang.sin_cos();
+                    // (most sprites aren't rotated: no trigonometry for them)
+                    let (sn, cs) = if *ang == 0.0 { (0.0, 1.0) } else { ang.sin_cos() };
                     let corner = |s: f32, t: f32| {
                         let (lx, ly) = ((s - 0.5) * qw, (t - 0.5) * qh);
                         [cx + lx * cs - ly * sn, cy + lx * sn + ly * cs, tint[0], tint[1], tint[2], *alpha, uv[0] + (uv[2] - uv[0]) * s, uv[1] + (uv[3] - uv[1]) * t]
