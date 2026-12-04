@@ -669,7 +669,8 @@ pub fn run(a: &[String], inst: &Path) {
     let audio_in = |c: &mut std::process::Command| { c.args(["-f", "f32le", "-ar", &osm_audio::RATE.to_string(), "-ac", "2", "-i"]).arg(&audio_tmp); };
     // (only a video that would come out bigger is compressed: a smaller one keeps its quality, not padded up to the size)
     let secs = written as f64 / fps as f64;
-    let plain_mb = (std::fs::metadata(&video_tmp).map_or(0, |m| m.len()) as f64 + secs * 192_000.0 / 8.0) / 1e6;
+    // (on the safe side: AAC runs a little over its 192 kb/s, and the container adds ~1 %)
+    let plain_mb = (std::fs::metadata(&video_tmp).map_or(0, |m| m.len()) as f64 + secs * 200_000.0 / 8.0) * 1.02 / 1e6;
     if compress > 0.0 && plain_mb <= compress { eprintln!("osmium: {plain_mb:.1} MB, already under {compress} MB: not compressed") }
     let ok = encoded && match (compress > 0.0 && plain_mb > compress).then(|| bitrates(compress, secs)) {
         None => {
