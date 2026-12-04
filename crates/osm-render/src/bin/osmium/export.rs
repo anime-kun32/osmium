@@ -644,7 +644,9 @@ pub fn run(a: &[String], inst: &Path) {
                     // ruleset's own HUD pieces (the hit error meter, mania's combo and health bar) come back halfway
                     let card_a = intro_card.as_ref().map_or(0.0, |(at, _)| ((*at - t) as f32 / 500.0).clamp(0.0, 1.0));
                     if let Some((_, card)) = intro_card.as_mut().filter(|_| card_a > 0.0) { card.update(now, pos, (w, h)) }
-                    scene.ruleset_hud_off = hide_hud || card_a > 0.5;
+                    // with a card the HUD stays away until the map starts (its first object comes in), then fades in over 500 ms
+                    let hud_a = if intro_card.is_some() { ((t - session.t_start) as f32 / 500.0).clamp(0.0, 1.0) } else { 1.0 };
+                    scene.ruleset_hud_off = hide_hud || hud_a < 0.5;
                     if let Some(b) = bg.sb.as_mut() { b.step(now, &bm, &scene.judged().events) }
                     bg.set_passing(scene.passing_at(t), t);
                     let fade = (bloom && fade_st != Fade::Out && (fade_st != Fade::Idle || fade_v > 0.0)).then(|| ((fade_v.clamp(0.0, 100.0) / 100.0) as f32, fade_st == Fade::Idle));
@@ -664,14 +666,15 @@ pub fn run(a: &[String], inst: &Path) {
                     let (cursor, bloom_pass): (Vec<Cmd>, Vec<Cmd>) = cursor.into_iter().partition(|c| !matches!(c, Cmd::Bloom { .. }));
                     // Hide HUD: everything the Player draws over the playfield goes (the hit error meter is the ruleset's, just under it)
                     if hide_hud { if let Some(at) = cv.hud { cv.cmds.truncate(at) } }
-                    if card_a > 0.0 { if let Some(at) = cv.hud { osm_render::draw::fade_from(&mut cv, at, 1.0 - card_a) } }
+                    if hud_a < 1.0 { if let Some(at) = cv.hud { osm_render::draw::fade_from(&mut cv, at, hud_a) } }
                     sparkles.draw(&mut cv, &sprites, now, 1.0);
                     if let Some(e) = &epilepsy { e.draw(&mut cv, now, true) }
                     if mode == 0 { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(cursor) }
-                    // the intro card over the cursor, everything under it blurred; the fade sharpens it (the blur's radius shrinks with
-                    // the card, nothing crossfades): σ up to 1.2 % of the frame's height
+                    // the intro card over the cursor, everything under it blurred (σ up to 2 % of the frame's height) and darkened (30 %
+                    // black); its fade sharpens and lightens it (the blur's radius shrinks with the card, nothing crossfades)
                     if let Some((_, card)) = intro_card.as_ref().filter(|_| card_a > 0.0) {
-                        cv.cmds.push(Cmd::Blur(0.012 * h as f32 * card_a));
+                        cv.cmds.push(Cmd::Blur(0.02 * h as f32 * card_a));
+                        cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], 0.3 * card_a, false);
                         card.draw(&mut cv, now, card_a, &sprites)
                     }
                     cv.cmds.extend(bloom_pass);
