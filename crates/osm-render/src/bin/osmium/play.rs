@@ -199,6 +199,11 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     // stable builds the mania stage (and starts its key labels' fade) as its background load begins, before the map is read
     let entered = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     close_options(ctx);
+    // the loader runs from here until the Player's load completes (cleared on any way out)
+    struct Loading<'a>(&'a std::cell::Cell<bool>);
+    impl Drop for Loading<'_> { fn drop(&mut self) { self.0.set(false) } }
+    ctx.bg_loading.set(true);
+    let _loading = Loading(&ctx.bg_loading);
     // stable's replay start time (a skin preview: Auto from the preview point), reset once the Player loaded
     let start_at = ctx.replay_start.take().max(0);
     // the skin preview keeps the options open (expanded) over the play
@@ -347,7 +352,8 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             .unwrap_or_else(|| if mods & osm_render::modselect::AUTO != 0 { "osu!".to_string() } else { ctx.opts.borrow().cfg.str("Username").unwrap_or("").to_string() });
         let stars_pp = if l.wants_difficulty() { std::fs::read(map_path).ok().and_then(|b| osm_beatmap::pp::best(&b, mode_n, mods)) } else { None };
         let status = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(0, |d| d.status);
-        // your own avatar when you play (shortcut: a watched score's player gets none, upgrade once the watch carries their user id)
+        // your own avatar when you play (lazer layouts, an osmium extra). shortcut: a watched score's player gets none: their user id is in
+        // the leaderboard entry, but the avatar arrives after the scene went to the render thread; send it over `reload_tx`'s channel when wanted
         let (avatar, flag) = (replay.is_none() && mods & osm_render::modselect::AUTO == 0).then(|| osm_render::bancho::ME.read().ok()?.as_ref().map(|m| (m.avatar.clone(), m.flag.clone()))).flatten().unwrap_or_default();
         scene.set_hud_info(&bm, show_unicode(&ctx.opts.borrow().cfg), status, stars_pp, player, avatar, flag);
         // the pp counter's calculation, when the layout has one
@@ -1118,7 +1124,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                 && { let c = &ctx.opts.borrow().cfg; !c.bool("MouseDisableWheel", false) && !c.bool("MouseDisableButtons", false) };
         if let Some(v) = visual.as_mut() {
             let vi = osm_render::visual::In { mouse: (mx, my), left: !taken.mouse && win.mouse_buttons() & 3 != 0, size: (w, h), started, paused: pause.menu(),
-                replay: replaying || generated, skip_hovered: skip.as_ref().is_some_and(|s| s.hovered()) };
+                replay: replaying || generated, skip_hovered: skip.as_ref().is_some_and(|s| s.hovered()), chat: ctx.chat.borrow().visible() };
             let (sounds, changes) = v.update(now, &vi);
             // the slider's sound goes through the UI sound throttle, the checkbox's does not
             for (n, p) in sounds { let (n, pan) = ctx.ui_voice(n); if let Some(s) = ctx.bank.named(n).filter(|_| n != "sliderbar" || ctx.ui_sound()) { ctx.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s: Arc::new(s.pitched(p)), vol: 1.0, pan }]) } }
@@ -1201,6 +1207,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         if let Some(e) = &mut preview { if prev_vol <= 0.0 { e.stop(); preview = None } else { e.music_volume(prev_vol as f32) } }
         if loaded_at.is_none() && loaded && prev_vol <= 0.0 && load_spinner.gone(now) && !visual.as_ref().is_some_and(|v| v.is_open()) {
             loaded_at = Some(now + if replaying || generated { 0.0 } else { rng().next_range(0, 600) as f64 });
+            ctx.bg_loading.set(false);
             // a replay with mods: its buttons move down for the mod icons
             if mods != 0 { replay_overlay.push_down(now) }
             // stable's load completion: the storyboard takes over the background here, before the start jitter

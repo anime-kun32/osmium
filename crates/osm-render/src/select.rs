@@ -483,11 +483,11 @@ pub fn last_added(before: &std::collections::HashSet<PathBuf>, sets: &[Vec<Diff>
     }).map(|d| d.path.clone())
 }
 
-/// |star rating| of the map with the current mods (its own mode's table in osu!.db).
-/// shortcut: a combination osu!.db lacks falls back to nomod (stable gets 0 and rates it in the background).
+/// |star rating| of the map with the current mods (its own mode's table in osu!.db); 0 for a combination it lacks (song select rates
+/// the selected set's maps for it in the background).
 fn mod_stars(d: &Diff, mods: i32) -> f64 {
     let m = d.rating_mods(mods);
-    d.mod_stars.iter().find(|s| s.0 == m).map(|s| s.1.abs()).or(d.stars).unwrap_or(0.0)
+    d.mod_stars.iter().find(|s| s.0 == m).map(|s| s.1.abs()).or(d.stars.filter(|_| m == 0)).unwrap_or(0.0)
 }
 
 /// The signed-in user's recommended star rating: pp^0.4 · 0.195 once their stats arrived with pp > 0, else 0 (guests: the easiest).
@@ -866,7 +866,8 @@ pub struct SongSelect {
     picker: Picker,
     /// background star ratings: the worker, the next library map to check (one is scheduled per frame), the top-right status text
     /// (None: hidden), the "running in the background" notification shown; for the caller: notifications (text, colour, ms)
-    calc: crate::starcalc::StarCalc, calc_next: usize, calc_text: Option<String>, calc_noted: bool, pub notify: Vec<(String, [u8; 3], f64)>,
+    calc: crate::starcalc::StarCalc, calc_next: usize, /// maps rated this session (every combination they have)
+    rated: std::collections::HashSet<(PathBuf, i32)>, calc_text: Option<String>, calc_noted: bool, pub notify: Vec<(String, [u8; 3], f64)>,
 }
 
 /// The mode menu above the Mode button: four rows from the bottom (osu! first), each 280×80 at (button x, 344 − 80·i).
@@ -957,7 +958,7 @@ impl SongSelect {
             // everything sits 4 units right/down of a fresh panel: the box reaches the bottom edge
             user: crate::menu::UserPanel::new(skin, res, (0.0, 433.0)), started: None, mods: 0, mods_img: None,
             play_mode: 0, mode_at: f64::NAN, big_old: None, speed_label: String::new(), no_maps: false, picker: Picker { hov: [(false, f64::MIN, 1.0, 0.0); 4], col: [(false, f64::MIN); 4], ..Default::default() },
-            calc: crate::starcalc::StarCalc::new(), calc_next: 0, calc_text: None, calc_noted: false, notify: vec![] };
+            calc: crate::starcalc::StarCalc::new(), calc_next: 0, rated: Default::default(), calc_text: None, calc_noted: false, notify: vec![] };
         s.rebuild(f64::NAN);
         if let Some(at) = start.and_then(|p| s.locate(&p, None)) { s.sel = at }
         s.lb_for = s.sel;
@@ -1978,6 +1979,7 @@ impl SongSelect {
         let finished = self.calc.finished();
         for (path, mode, ratings) in &finished {
             let m = (*mode).clamp(0, 3) as usize;
+            self.rated.insert((path.clone(), *mode));
             for d in self.all.iter_mut().chain(self.sets.iter_mut()).flatten().filter(|d| &d.path == path) {
                 d.stars_by[m] = ratings.iter().find(|r| r.0 == 0).map(|r| r.1);
                 d.mod_stars_by[m] = ratings.clone();
@@ -1989,7 +1991,10 @@ impl SongSelect {
             self.calc_text = (n > 0).then(|| format!("Difficulty calculation in progress ({n} beatmaps remaining)"));
         }
         let needs = |d: &Diff| matches!(d.app_mode, 0..=3) && d.stars.is_none_or(|s| s < 0.0);
-        let selected: Vec<(PathBuf, i32)> = self.sets.get(self.sel.0).into_iter().flatten().filter(|d| needs(d)).map(|d| (d.path.clone(), d.app_mode)).collect();
+        // (the selected set's maps also when their table lacks the selected mods' combination, once a session)
+        let (mods, rated) = (self.mods, &self.rated);
+        let lacks = |d: &Diff| matches!(d.app_mode, 0..=3) && !rated.contains(&(d.path.clone(), d.app_mode)) && d.mod_stars.iter().all(|s| s.0 != d.rating_mods(mods));
+        let selected: Vec<(PathBuf, i32)> = self.sets.get(self.sel.0).into_iter().flatten().filter(|d| needs(d) || lacks(d)).map(|d| (d.path.clone(), d.app_mode)).collect();
         for (p, m) in selected { self.schedule(p, crate::starcalc::HIGH, h, m) }
         let total: usize = self.all.iter().map(Vec::len).sum();
         while self.calc_next < total {
@@ -3087,7 +3092,7 @@ impl SongSelect {
     /// DT / HT scale the BPM ×1.5 / ×0.75 and the length ÷ the same and colour that line (246,154,161) / LightBlue; EZ / HR adjust CS
     /// (ratio 1.3) and AR / OD / HP (1.4), colour the last line the same way, and DT / HT mark AR, OD and HP with ▴ / ▾. The star rating is
     /// osu!.db's for the map's difficulty mods.
-    /// shortcut: a mod combination osu!.db has no rating for shows the nomod one (stable computes it).
+    /// (A combination osu!.db has no rating for shows none until the background rating has it.)
     /// On every beatmap change the lines fade in staggered: title [0, 400], creator [100, 500], length/BPM [200, 600],
     /// object counts [200, 700], difficulty line(s) [300, 800] ms after `lb_at`.
     fn draw_info(&mut self, cv: &mut Canvas, now: f64) {
@@ -3116,9 +3121,9 @@ impl SongSelect {
         let f = |v: f64| { let s = format!("{:.2}", (v * 100.0).round() / 100.0); s.trim_end_matches('0').trim_end_matches('.').to_string() };
         let mut l5 = if d.app_mode == 3 { format!("Keys:{} ", d.mania_keys_with(mods)) } else if d.app_mode == 1 { String::new() } else { format!("CS:{} AR:{}{arrow} ", f(adj(d.cs, 1.3)), f(adj(d.ar, 1.4))) };
         l5 += &format!("OD:{}{arrow} HP:{}{arrow} ", f(adj(d.od, 1.4)), f(adj(d.hp, 1.4)));
-        let dm = d.rating_mods(mods);
-        // the rating is floored to 2 decimals (stable's FloorToDecimalPlaces), then shown "0.##"
-        if let Some(s) = d.mod_stars.iter().find(|s| s.0 == dm).map(|s| s.1).or(d.stars).filter(|&s| s >= 0.0) { l5 += &format!("Star Rating: {}★", f((s * 100.0).floor() / 100.0)) }
+        // the rating (its absolute value, 0 without one: always shown) floored to 2 decimals (stable's FloorToDecimalPlaces), then "0.##"
+        let s = mod_stars(d, mods);
+        l5 += &format!("Star Rating: {}★", f((s * 100.0).floor() / 100.0));
         let sign = |v: i32| if v > 0 { "+" } else { "" };
         let l6 = (d.offsets != (0, 0)).then(|| self.l("SongSelection_CustomOffset").replace("{0}", sign(d.offsets.0)).replace("{1}", &d.offsets.0.to_string())
             .replace("{2}", sign(d.offsets.1)).replace("{3}", &d.offsets.1.to_string()));

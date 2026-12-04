@@ -17,7 +17,7 @@ const ORANGE: (u8, u8, u8) = (255, 149, 24);
 const RED: (u8, u8, u8) = (255, 36, 0);
 
 /// Stable's update rate (the counter's target) for cfg `FrameSync` / `CustomFrameLimit`: VSync = unlimited;
-/// outside play the rate is cut to max(min(960, rate) / 4, 2·refresh). shortcut: ignores the "can run slow" caps (inactive window, idle).
+/// outside play the rate is cut to max(min(960, rate) / 4, 2·refresh). The "can run slowly" caps are the caller's (`Ctx::frame_rate`).
 pub fn update_rate(frame_sync: Option<&str>, custom: Option<f64>, play: bool, refresh: f64) -> f64 {
     let rate = match frame_sync {
         Some("VSync") => return f64::INFINITY,

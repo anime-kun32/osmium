@@ -284,10 +284,11 @@ impl Ctx<'_> {
         let refresh = win.refresh_rate();
         let play = self.mode.get() == volume::Mode::Play && !self.paused.get();
         let rate = osm_render::fps::update_rate(o.cfg.str("FrameSync"), o.cfg.str("CustomFrameLimit").and_then(|v| v.parse().ok()), play, refresh);
-        // "can run slowly": minimized 15, unfocused 30, except while playing or watching (VSync is never capped)
+        // "can run slowly" (minimized, unfocused, or the Player still loading; never while playing or watching): minimized 15,
+        // unfocused 30, else the display's refresh rate (VSync is never capped)
         let watching = self.mode.get() == volume::Mode::Play && self.ripple_play.get().1;
-        let slow = (win.minimized() || !win.focused()) && !self.playing.get() && !watching;
-        (if slow && o.cfg.str("FrameSync") != Some("VSync") { rate.min(if win.minimized() { 15.0 } else { 30.0 }) } else { rate }, refresh, slow)
+        let slow = (win.minimized() || !win.focused() || self.bg_loading.get()) && !self.playing.get() && !watching;
+        (if slow && o.cfg.str("FrameSync") != Some("VSync") { rate.min(if win.minimized() { 15.0 } else if win.focused() { refresh } else { 30.0 }) } else { rate }, refresh, slow)
     }
 
     /// ms per frame for the limiter. shortcut: VSync paces at the refresh rate here (the port presents without vsync), upgrade with a swap interval
@@ -527,11 +528,13 @@ impl Ctx<'_> {
         // music level: fading out −5 per *update* down to 10 (leaving gameplay −1 per update while over 50, not scaled by frame
         // time); fading in / idle +2 per 60 fps tick up to 100. Update rate with the default "Optimal"
         // limiter: min(960, 8·refresh) in play, max(that / 4, 2·refresh) elsewhere, i.e.
-        // 480 / 120 per second at 60 Hz. shortcut: assumes a 60 Hz display and the Optimal limiter; upgrade by reading the monitor rate.
+        // 480 / 120 per second at 60 Hz: the updates in this frame's time at the limiter's rate (unlimited: one per frame)
         let k = self.music_k.get();
+        let ups = self.frame_rate(win).0;
+        let updates = if ups.is_finite() { ups / 60.0 * f } else if last.is_nan() { 0.0 } else { 1.0 };
         self.music_k.set(match st {
-            Fade::Out if self.leaving_play.get() => if k > 50.0 { (k - 8.0 * f).max(50.0) } else { k },
-            Fade::Out => (k - 5.0 * 2.0 * f).max(10.0),
+            Fade::Out if self.leaving_play.get() => if k > 50.0 { (k - updates).max(50.0) } else { k },
+            Fade::Out => (k - 5.0 * updates).max(10.0),
             Fade::In | Fade::Idle if k < self.music_cap.get() => (k + 2.0 * f).min(100.0),
             Fade::In | Fade::Idle => k,
             Fade::Done => k,

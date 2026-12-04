@@ -4,7 +4,7 @@
 //! slides in from 100 units right (800 ms, OutElasticHalf) and pushes the others up by its height (800 ms, OutElasticQuarter). Fade in 200 ms,
 //! out over the last 500 ms of 200 + duration (InQuad); hovering turns the box white (60 ms) and holds it, a click dismisses it (fade 100) and
 //! runs its action. While popups are blocked (gameplay with `PopupDuringGameplay` off) new messages queue and come out one per 500 ms.
-//! shortcuts: the top-of-screen position mode (mode 0) is not ported; colour fades assume the previous one had finished.
+//! (Stable's top anchoring is never switched on; a hover colour fade starts from the colour shown, as its colour starts are.)
 use crate::draw::{Canvas, Cmd};
 use crate::select::wrapped_text;
 use crate::skinned::Sp;

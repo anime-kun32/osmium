@@ -11,8 +11,8 @@
 //! 400 ms ease in when that moves it up, 600 ms OutBounce when down. While open the pause menu fades (alpha
 //! 1 − (offset − 75) / 75) and takes no input.
 //! stable's dim slider takes no arrow keys (its key flag stays off, see NOTES).
-//! shortcuts: the slider's 100 ms nub glide (only while the nub itself is hovered) are not ported; the chat-overlay and
-//! window-focus conditions of the hover test are not checked.
+//! The hover test also needs the chat hidden, and the drawer opens only while the window has the focus. A dim change glides the nub
+//! there over 100 ms (ease out) while the drawer shows, the bar's halves following the nub.
 use crate::dialog::{out_bounce, shadowed};
 use crate::draw::{Canvas, Cmd};
 use crate::select::wrapped_text;
@@ -52,13 +52,16 @@ impl Settings {
 pub enum Change { Dim, Storyboard, Video, Skin, Hitsounds }
 
 /// One frame's input. `mouse` in window px; `started`: the song runs; `replay`: a replay / Auto (stable's replay mode).
-pub struct In { pub mouse: (f32, f32), pub left: bool, pub size: (usize, usize), pub started: bool, pub paused: bool, pub replay: bool, pub skip_hovered: bool }
+pub struct In { pub mouse: (f32, f32), pub left: bool, pub size: (usize, usize), pub started: bool, pub paused: bool, pub replay: bool, pub skip_hovered: bool, /// the chat is shown
+    pub chat: bool }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Target { Check(usize), Slider }
 
 pub struct Visual {
     pub s: Settings,
+    /// the slider nub's glide: from, to (dim), start
+    nub: (f64, f64, f64),
     /// checkboxes that take clicks (greyed out otherwise)
     enabled: [bool; 4],
     open: bool, hidden: bool,
@@ -94,7 +97,7 @@ impl Visual {
         let r = h.max(1) as f32 / 480.0;
         // the boxes checked at load pop like a toggle (from the unchecked ctor state)
         let flags = [s.storyboard_off, s.video_off, s.skin_off, s.hitsounds_off];
-        Self { s, enabled: [s.storyboard_off || has_sb, video_cfg && (s.video_off || has_video), true, true], open: false, hidden: replay, close_at: 0.0,
+        Self { nub: (s.dim, s.dim, f64::MIN), s, enabled: [s.storyboard_off || has_sb, video_cfg && (s.video_off || has_video), true, true], open: false, hidden: replay, close_at: 0.0,
             moved: false, mouse0: (mouse.0 / r, mouse.1 / r), off: (0.0, 0.0, now, 0.0, 1), pop: flags.map(|f| if f { now } else { f64::MIN }),
             press: None, sliding: false, slider_hover: false, prev_left: false, label_w: [0.0; 4],
             labels: ["FunSpoiler_BackgroundDim", "FunSpoiler_Toggles", "FunSpoiler_Storyboard", "FunSpoiler_Video", "FunSpoiler_Skin", "FunSpoiler_Hitsounds", "FunSpoiler_Dim_Tooltip"].map(l),
@@ -131,9 +134,14 @@ impl Visual {
         self.open = false;
     }
 
-    fn set_dim(&mut self, v: f64, sound: bool, out: &mut (Vec<(&'static str, f32)>, Vec<Change>)) {
+    /// The nub's dim value at `now`.
+    fn nub_at(&self, now: f64) -> f64 { let (a, b, t) = self.nub; a + (b - a) * ease_out(((now - t) / 100.0) as f32) as f64 }
+
+    fn set_dim(&mut self, v: f64, sound: bool, now: f64, out: &mut (Vec<(&'static str, f32)>, Vec<Change>)) {
         let v = v.clamp(0.0, 100.0);
         if v == self.s.dim { return }
+        // (it glides while drawn, else jumps)
+        self.nub = if self.off_at(now) > 0.0 { (self.nub_at(now), v, now) } else { (v, v, f64::MIN) };
         self.s.dim = v;
         out.1.push(Change::Dim);
         if sound { out.0.push(("sliderbar", 1.0 + v as f32 / 100.0 * 0.2)) }
@@ -157,9 +165,9 @@ impl Visual {
         let r = i.size.1.max(1) as f32 / 480.0;
         let (vw, m) = (i.size.0 as f32 / r, (i.mouse.0 / r, i.mouse.1 / r));
         if !self.moved && (m.0 - self.mouse0.0).hypot(m.1 - self.mouse0.1) > 30.0 { self.moved = true }
-        let hover = m.1 > 480.0 - if self.open { OPEN } else { PEEK } && m.1 < 500.0 && m.0 >= 0.0 && m.0 < vw && self.moved;
+        let hover = !i.chat && m.1 > 480.0 - if self.open { OPEN } else { PEEK } && m.1 < 500.0 && m.0 >= 0.0 && m.0 < vw && self.moved;
         let hide = if i.replay { !hover } else { i.started && !i.paused };
-        if !hide && hover && !i.skip_hovered { self.show(false, false, now) } else { self.close(hide, now) }
+        if !hide && hover && !i.skip_hovered && crate::window_active() { self.show(false, false, now) } else { self.close(hide, now) }
         // the controls (in the drawer's sprite manager, at their current positions); clicks on release within 10 units
         let base = 480.0 - self.off_at(now);
         let visible = self.off_at(now) > 0.0;
@@ -178,8 +186,8 @@ impl Visual {
                 if !self.sliding && dy.abs() >= 5.0 { self.press = None }
                 else {
                     self.sliding |= dx.abs() > 2.5;
-                    if self.sliding { self.set_dim(value(m), true, &mut out) }
-                    if release { self.set_dim(value(m), false, &mut out); (self.press, self.sliding) = (None, false) }
+                    if self.sliding { self.set_dim(value(m), true, now, &mut out) }
+                    if release { self.set_dim(value(m), false, now, &mut out); (self.press, self.sliding) = (None, false) }
                 }
             }
             Some((Target::Check(k), p0)) if release => {
@@ -232,7 +240,7 @@ impl Visual {
         };
         // slider: pink bar left of the nub, α0.5 right of it, `circle-empty` nub centred on the bar's top
         let (sx, sy, sw) = (SLIDER.0, base + SLIDER.1, SLIDER.2);
-        let nx = sx + sw * (self.s.dim / 100.0) as f32;
+        let nx = sx + sw * (self.nub_at(now) / 100.0) as f32;
         let nw = self.circle.as_ref().map_or(10.0, |c| c.1.img.w as f32 * 0.625 / c.1.scale as f32);
         rect(cv, sx, sy, (nx - nw / 2.0).max(sx), sy + 0.94, PINK, 1.0);
         let right = (nx + nw / 2.0).min(sx + sw);
@@ -282,10 +290,10 @@ mod tests {
 
     fn bare(replay: bool) -> Visual {
         let s = Settings { dim: 80.0, storyboard_off: false, video_off: false, skin_off: false, hitsounds_off: false };
-        Visual { s, enabled: [false, false, true, true], open: false, hidden: replay, close_at: 0.0, moved: false, mouse0: (320.0, 240.0), off: (0.0, 0.0, 0.0, 0.0, 1),
+        Visual { nub: (s.dim, s.dim, f64::MIN), s, enabled: [false, false, true, true], open: false, hidden: replay, close_at: 0.0, moved: false, mouse0: (320.0, 240.0), off: (0.0, 0.0, 0.0, 0.0, 1),
             pop: [f64::MIN; 4], press: None, sliding: false, slider_hover: false, prev_left: false, label_w: [0.0; 4], labels: Default::default(), circle: None, fonts: [None, None, None], text: HashMap::new() }
     }
-    fn at(m: (f32, f32), left: bool, started: bool, paused: bool) -> In { In { mouse: m, left, size: (640, 480), started, paused, replay: false, skip_hovered: false } }
+    fn at(m: (f32, f32), left: bool, started: bool, paused: bool) -> In { In { mouse: m, left, size: (640, 480), started, paused, replay: false, skip_hovered: false, chat: false } }
 
     #[test]
     fn opens_at_load_holds_while_hovered_and_hides_once_playing() {
