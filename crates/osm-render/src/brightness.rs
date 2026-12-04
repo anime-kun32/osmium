@@ -11,8 +11,11 @@
 //! step, so the ease takes longer there). No admin rights needed for either.
 //! shortcut: one display (the built-in one, else the first / primary), not necessarily the window's.
 //!
-//! The game asks for a factor (`set_lift`); a thread of its own eases the screen there (`PER_SECOND`) in small steps, and `lift` is the
-//! factor reached so far (what the frame is dimmed by, so the screen and the picture move together). The value the raise replaced goes into
+//! The game asks for a factor (`set_lift`); a thread of its own takes the screen there, and `lift` is the factor the screen shows now
+//! (what the frame is dimmed by, so the screen and the picture move together). KWin animates a built-in display's brightness itself, every
+//! frame at the display's refresh rate (its compositor: the gamma-2.2-encoded brightness moves at most 3 per second), so there the target is
+//! set once and `lift` replays that animation for the moment it is asked (`Kwin`): both move at the screen's rate. Elsewhere (brightnessctl,
+//! Windows, KDE's external displays) the thread eases it in small steps (`PER_SECOND`). The value the raise replaced goes into
 //! a file first (`init`), so a game that is killed while the screen is raised gets it back at the next start.
 use std::{path::PathBuf, process::Command, sync::{atomic::{AtomicU32, Ordering::Relaxed}, Mutex}};
 
@@ -26,6 +29,36 @@ static WANT: AtomicU32 = AtomicU32::new(0x3f80_0000);
 static LIFT: AtomicU32 = AtomicU32::new(0x3f80_0000);
 /// The display being raised (its D-Bus path, or `brightnessctl:<device>`), the brightness it had before and its maximum.
 static RAISED: Mutex<Option<(String, i32, i32)>> = Mutex::new(None);
+/// KWin's own brightness animation as last started: from / to (gamma-encoded brightness 0..1), its start, the value the raise replaced and
+/// the maximum, and the value set (the target). None: not a KWin-animated display, or never set.
+static KWIN: Mutex<Option<Kwin>> = Mutex::new(None);
+#[derive(Clone, Copy)]
+struct Kwin { from: f32, to: f32, t0: std::time::Instant, orig: i32, max: i32, target: i32 }
+/// KWin's brightness animation speed: gamma-encoded brightness per second
+const KWIN_PER_SECOND: f32 = 3.0;
+
+impl Kwin {
+    /// The gamma-encoded brightness KWin shows now.
+    fn g(&self) -> f32 {
+        let d = KWIN_PER_SECOND * self.t0.elapsed().as_secs_f32();
+        self.from + (self.to - self.from).clamp(-d, d)
+    }
+    /// The light factor that brightness gives over the original's (the light model).
+    fn factor(&self) -> f32 {
+        let o = light_offset(self.max);
+        (self.g().max(0.0).powf(2.2) * self.max as f32 + o) / (self.orig as f32 + o)
+    }
+    fn done(&self) -> bool { (self.g() - self.to).abs() < 1e-6 }
+    /// Start the animation towards `v` from where it is now.
+    fn retarget(&mut self, v: i32) {
+        (self.from, self.to, self.t0, self.target) = (self.g(), (v as f32 / self.max as f32).powf(1.0 / 2.2), std::time::Instant::now(), v);
+    }
+}
+
+/// Whether KWin animates this display's brightness itself (a built-in display; external ones only with HDR on, not detected: stepped).
+fn kwin_animates(path: &str) -> bool {
+    path.starts_with("/org/kde/") && busctl(&["get-property", SERVICE, path, "org.kde.ScreenBrightness.Display", "IsInternal"]).as_deref() == Some("b true")
+}
 /// Where the replaced brightness is kept while raised.
 static SAVE: Mutex<Option<PathBuf>> = Mutex::new(None);
 static WORKER: std::sync::Once = std::sync::Once::new();
@@ -106,8 +139,11 @@ pub fn set_lift(k: f32) {
     if k > 1.0 { WORKER.call_once(|| { std::thread::Builder::new().name("brightness".into()).spawn(worker).ok(); }) }
 }
 
-/// The factor the screen is raised by now (1: not raised).
-pub fn lift() -> f32 { f32::from_bits(LIFT.load(Relaxed)) }
+/// The factor the screen is raised by now (1: not raised); for a KWin-animated display, where its animation is at this moment.
+pub fn lift() -> f32 {
+    if let Some(k) = *KWIN.lock().unwrap() { return if k.done() && k.target == k.orig { 1.0 } else { k.factor() } }
+    f32::from_bits(LIFT.load(Relaxed))
+}
 
 /// The light at brightness 0, in brightness units: 1 % of the maximum (light ∝ value + this).
 fn light_offset(max: i32) -> f32 { max as f32 / 100.0 }
@@ -129,17 +165,36 @@ fn worker() {
     loop {
         std::thread::sleep(std::time::Duration::from_millis(TICK_MS));
         let (want, cur) = (f32::from_bits(WANT.load(Relaxed)), lift());
-        if (want - cur).abs() < 1e-3 { continue }
+        let kwin = *KWIN.lock().unwrap();
+        // (a KWin display: only a new target matters, its animation runs on its own)
+        if kwin.is_none() && (want - cur).abs() < 1e-3 { continue }
         let mut raised = RAISED.lock().unwrap();
         // (again under the lock: a `restore` may have run since, and must not be raised over)
         let want = f32::from_bits(WANT.load(Relaxed));
         if raised.is_none() {
-            if want <= 1.0 { LIFT.store(1f32.to_bits(), Relaxed); continue }
+            if want <= 1.0 { if kwin.is_none() { LIFT.store(1f32.to_bits(), Relaxed) } continue }
             let Some((path, now, max)) = find().filter(|f| f.1 >= 0 && f.2 > f.1) else { WANT.store(1f32.to_bits(), Relaxed); continue };
             if let Some(f) = SAVE.lock().unwrap().as_ref() { let _ = std::fs::write(f, format!("{path} {now}")); }
+            // KWin animates it: the animation from where it is (a fall still running) or from the brightness now
+            if kwin_animates(&path) {
+                let g = kwin.filter(|k| !k.done()).map_or((now as f32 / max as f32).powf(1.0 / 2.2), |k| k.g());
+                *KWIN.lock().unwrap() = Some(Kwin { from: g, to: g, t0: std::time::Instant::now(), orig: now, max, target: now });
+            } else { *KWIN.lock().unwrap() = None }
             *raised = Some((path, now, max));
         }
         let (path, orig, max) = raised.clone().unwrap();
+        let mut kw = KWIN.lock().unwrap();
+        if let Some(k) = kw.as_mut() {
+            // the target once; KWin animates there and `lift` follows its animation
+            let v = if want <= 1.0 { orig } else { value_for(orig, max, want).0 };
+            if v != k.target && set(&path, v) { k.retarget(v) }
+            if v == orig && k.done() {
+                *raised = None;
+                if let Some(f) = SAVE.lock().unwrap().as_ref() { let _ = std::fs::remove_file(f); }
+            }
+            continue;
+        }
+        drop(kw);
         let top = value_for(orig, max, f32::MAX).1;
         let (v, reached) = value_for(orig, max, step(cur, want.min(top)));
         if !set(&path, v) { continue }
@@ -154,10 +209,12 @@ fn worker() {
 }
 
 /// Put the brightness back at once (focus lost, quitting, a crash). Safe from a panic hook.
+/// (KWin still animates a built-in display back, ~0.2 s; `lift` follows that, so the picture matches the screen.)
 pub fn restore() {
     WANT.store(1f32.to_bits(), Relaxed);
     let Some((path, v, _)) = RAISED.lock().map(|mut r| r.take()).unwrap_or(None) else { return };
     set(&path, v);
+    if let Ok(mut k) = KWIN.lock() { if let Some(k) = k.as_mut() { k.retarget(v) } }
     LIFT.store(1f32.to_bits(), Relaxed);
     if let Some(f) = SAVE.lock().ok().and_then(|s| s.clone()) { let _ = std::fs::remove_file(f); }
 }
@@ -287,6 +344,17 @@ mod tests {
         // the setting's percentage lands on that value of the screen's own slider: 10 % → 80 %, and below it a dimming factor
         assert_eq!(super::value_for(1000, 10000, super::factor(1000, 10000, 0.8)).0, 8000);
         assert!(super::factor(5000, 10000, 0.1) < 1.0);
+    }
+
+    /// The KWin replay: 3 per second in gamma-encoded brightness, then the factor of the target.
+    #[test]
+    fn follows_kwins_animation() {
+        let mut k = super::Kwin { from: 0.1f32.powf(1.0 / 2.2), to: 0.1f32.powf(1.0 / 2.2), t0: std::time::Instant::now(), orig: 1000, max: 10000, target: 1000 };
+        assert!((k.factor() - 1.0).abs() < 1e-4);
+        k.retarget(8000);
+        assert!(k.factor() < 1.2, "starts where it was");
+        k.t0 -= std::time::Duration::from_millis(1000);
+        assert!(k.done() && (k.factor() - super::value_for(1000, 10000, 8100.0 / 1100.0).1).abs() < 1e-3, "{}", k.factor());
     }
 
     /// A 4× change takes about 0.6 s either way, never overshooting.
