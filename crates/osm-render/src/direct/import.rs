@@ -434,7 +434,7 @@ impl ImportTab {
         // (an open list takes the rows' hover and clicks, as on osu!direct)
         let in_pane = !open && inside(pane);
         if in_pane && i.wheel != 0.0 {
-            if self.scroll.vel < 0.0 && i.wheel < 0.0 { self.scroll.vel = 0.0 }
+            if self.scroll.vel * i.wheel > 0.0 { self.scroll.vel = 0.0 }
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);
         }

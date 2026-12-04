@@ -495,7 +495,7 @@ pub fn show(error: &str, picture: Option<Image>, res: &[&Resources], mut report:
             if focus == Focus::Button(b) { if b == 0 { return Ok(Choice::Restart) } else { report() } }
         }
         if shown && over == Some(0) {
-            let notches = win.wheel();
+            let notches = win.wheel_notches();
             details.top = (details.top as f32 - notches * WHEEL_LINES).clamp(0.0, details.max_top() as f32) as usize;
         }
 

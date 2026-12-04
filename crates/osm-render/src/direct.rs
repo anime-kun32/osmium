@@ -520,7 +520,7 @@ impl Direct {
         let pane = [0.0, 82.0, self.vw - 124.0, 432.0];
         let in_pane = self.drop.is_none() && inside(pane);
         if in_pane && i.wheel != 0.0 {
-            if self.scroll.vel < 0.0 && i.wheel < 0.0 { self.scroll.vel = 0.0 }
+            if self.scroll.vel * i.wheel > 0.0 { self.scroll.vel = 0.0 }
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);
         }

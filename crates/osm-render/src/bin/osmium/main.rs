@@ -641,7 +641,7 @@ impl Ctx<'_> {
         }
         let dialog = was_open || self.dialogs.borrow().active() || kb_open || ms_open || ml_open || cd_open || ac_open;
         // the chat (its own input layer over the screens and the options panel; the channel list takes everything, like a dialog)
-        let (chat_keys, chat_mouse, chat_tip) = self.chat_frame(win, now, mouse, dialog || kb_open || ml_open, &mut o, &pitched);
+        let (chat_keys, chat_mouse, chat_wheel, chat_tip) = self.chat_frame(win, now, mouse, dialog || kb_open || ml_open, &mut o, &pitched);
         let dialog = dialog || chat_mouse && self.chat.borrow().modal();
         let o_blank = chat_keys || chat_mouse;
         // Ctrl+O opens the panel outside gameplay
@@ -666,6 +666,8 @@ impl Ctx<'_> {
         let profile = clicked.as_deref() == Some("options_loggedin");
         if clicked.is_some() && clicked == Some(o.l("Options_CreateAnAccount").to_lowercase()) { self.create_account_pressed(now) }
         drop(kb);
+        // the wheel: the panel's or a dialog's; over the chat only its scroll areas take it
+        let wheel_took = took || dialog || chat_wheel;
         let took = took || dialog || chat_mouse;
         // DetectPerformanceIssues: the scan runs while the option is on and no play is running; a find is an orange notification
         self.perf_scan.store(o.cfg.bool("DetectPerformanceIssues", true) && !self.playing.get(), Relaxed);
@@ -738,6 +740,7 @@ impl Ctx<'_> {
             o = o2;
         }
         if act.as_deref() == Some("restore-volume") { for (i, d) in [(osm_audio::MUSIC, 80), (osm_audio::MASTER, 100)] { if osm_audio::VOLUME[i].load(Relaxed) == 0 { osm_audio::VOLUME[i].store(d, Relaxed) } } }
+        // (a notification takes the mouse but not the wheel: stable binds no wheel handler for them)
         let took = took || (on_note && mode != volume::Mode::Play);
         // the osu!direct panel (over the screen, under the dialogs): a clicked row asks to cancel its download
         let mut items = self.downloads.borrow().items();
@@ -745,12 +748,13 @@ impl Ctx<'_> {
         let mut panel = self.dl_panel.borrow_mut();
         // (playing unpaused, not watching: the beatmap dialog closes)
         if mode == volume::Mode::Play && !self.paused.get() && !self.ripple_play.get().1 { panel.hide_response(now, true) }
-        let pi = osm_render::downloads::In { items: &items, mouse, pressed: !took && press, released: release, wheel: if took { 0.0 } else { wheel }, size: win.get_size(),
+        let pi = osm_render::downloads::In { items: &items, mouse, pressed: !took && press, released: release, wheel: if wheel_took { 0.0 } else { wheel }, size: win.get_size(),
             in_direct: self.in_direct.get(), responding: panel.responding().is_some(), playing: self.playing.get(), quiet: self.playing.get() && !o.cfg.bool("PopupDuringGameplay", true) };
         panel.update(now, &pi);
         // (hovers through the UI sound throttle)
         for n in panel.take_sounds() { if n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
-        let took = took || panel.over(now, mouse, win.get_size());
+        let over_panel = panel.over(now, mouse, win.get_size());
+        let (took, wheel_took) = (took || over_panel, wheel_took || over_panel);
         let events = panel.take_events();
         drop(panel);
         drop(o);
@@ -787,22 +791,23 @@ impl Ctx<'_> {
         let off = self.no_input.get() || exiting;
         let k = |c| if took || chat_keys || off { (false, 0) } else { (win.is_key_pressed(c), win.key_repeats(c)) };
         let kx = |n| if took || chat_keys || off { (false, 0) } else { win.xna_hits(n) };
-        let i = volume::In { mouse, buttons: if took || off { 0 } else { win.mouse_buttons() }, wheel: if off || (took && !alt_held(win)) { 0.0 } else { win.wheel() }, alt: alt_held(win),
+        // (the wheel: not over the chat or with it extended unless Alt is held, stable's `ValidInCurrentMode`)
+        let i = volume::In { mouse, buttons: if took || off { 0 } else { win.mouse_buttons() }, wheel: if off || (!alt_held(win) && (wheel_took || chat_mouse || self.chat.borrow().extended())) { 0.0 } else { win.wheel() }, alt: alt_held(win),
             keys: [kx(o.binds.key(VOLUME_UP)), kx(o.binds.key(VOLUME_DOWN)), k(Key::ArrowLeft), k(Key::ArrowRight)], size: win.get_size(), paused: self.paused.get(), playing: self.playing.get(),
             arrows_play: self.playing.get() && [OSM_LEFT, OSM_RIGHT].iter().any(|&b| matches!(o.binds.key(b), "Left" | "Right")) };
         let (ticks, taken) = vol.update(now, mode, &i);
         if let Some(&p) = ticks.last() { pitched("sliderbar", p) }
         drop((vol, o));
         if let Some(c) = clicked { self.options_button(&c, win) }
-        volume::Taken { keys: taken.keys || took || exiting || chat_keys, mouse: taken.mouse || took || exiting, wheel: taken.wheel || took || exiting }
+        volume::Taken { keys: taken.keys || took || exiting || chat_keys, mouse: taken.mouse || took || exiting, wheel: taken.wheel || wheel_took || exiting }
     }
 
     /// One frame of the chat: its keys (F8 / F9 and typing while it shows), its mouse, and its requests. Returns (keys taken, mouse
     /// taken, tooltip). `blocked`: a dialog has the input.
-    fn chat_frame(&self, win: &Window, now: f64, mouse: (f32, f32), blocked: bool, o: &mut Options, pitched: &dyn Fn(&str, f32)) -> (bool, bool, Option<String>) {
+    fn chat_frame(&self, win: &Window, now: f64, mouse: (f32, f32), blocked: bool, o: &mut Options, pitched: &dyn Fn(&str, f32)) -> (bool, bool, bool, Option<String>) {
         use osm_render::chat::{Keys, Screen as CS};
         // offline there is no chat: F8 / F9 do nothing
-        if osm_render::bancho::offline() { return (false, false, None) }
+        if osm_render::bancho::offline() { return (false, false, false, None) }
         let p = |k: Key| !blocked && win.is_key_pressed(k);
         let held = |a: Key, b: Key| win.is_key_down(a) || win.is_key_down(b);
         let rep = |k: Key| !blocked && (win.is_key_pressed(k) || win.key_repeats(k) > 0);
@@ -830,7 +835,7 @@ impl Ctx<'_> {
         self.online.borrow().net.set_chat_open(self.chat.borrow().visible());
         for n in &f.sounds { if *n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
         self.chat_out(f.out, win, now, o);
-        (f.keys_taken, f.mouse_taken, f.tooltip)
+        (f.keys_taken, f.mouse_taken, f.wheel_taken, f.tooltip)
     }
 
     /// The chat's requests.

@@ -90,7 +90,7 @@ impl KeyBindings {
         self.scroll.max = ((RESET as f32) * ROW - 420.0).max(0.0);
         let inside = m.0 >= x0 && m.0 < x0 + 420.0 && (30.0..450.0).contains(&m.1);
         if inside && i.wheel != 0.0 {
-            if self.scroll.vel < 0.0 && i.wheel < 0.0 { self.scroll.vel = 0.0 }
+            if self.scroll.vel * i.wheel > 0.0 { self.scroll.vel = 0.0 }
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);
         }

@@ -500,7 +500,8 @@ impl ApplicationHandler for State {
             // touchpads report pixels: ~one notch per 50 px
             WindowEvent::MouseWheel { delta, .. } => match delta {
                 MouseScrollDelta::LineDelta(_, y) => self.wheel += y,
-                // touchpads send many small pixel deltas; only whole notches reach the game (song select counts any nonzero wheel as one)
+                // touchpads send many small pixel deltas; osmium passes on only whole notches (stable: any movement in a frame is a notch)
+                MouseScrollDelta::PixelDelta(p) if !crate::extras::enabled() => self.wheel += p.y as f32,
                 MouseScrollDelta::PixelDelta(p) => {
                     self.wheel_px += p.y as f32;
                     let n = (self.wheel_px / 50.0).trunc();
@@ -1091,8 +1092,10 @@ impl Window {
     pub fn is_key_pressed(&self, k: KeyCode) -> bool { self.st.pressed.contains(&k) }
     /// Auto-repeat events of `k` seen by the last `update`.
     pub fn key_repeats(&self, k: KeyCode) -> usize { self.st.repeated.iter().filter(|&&r| r == k).count() }
-    /// Wheel movement since the last `update`, in notches (+ = away from the user).
-    pub fn wheel(&self) -> f32 { self.st.wheel }
+    /// The wheel since the last `update`: +1 up, −1 down, 0 none. Stable sends one wheel event per frame whatever the distance moved.
+    pub fn wheel(&self) -> f32 { if self.st.wheel == 0.0 { 0.0 } else { self.st.wheel.signum() } }
+    /// Wheel movement since the last `update`, in notches (+ = away from the user), for native-style text boxes.
+    pub fn wheel_notches(&self) -> f32 { self.st.wheel }
     pub fn typed(&self) -> &str { &self.st.typed }
     pub fn set_title(&self, t: &str) { self.w.window.set_title(t) }
 

@@ -249,7 +249,7 @@ impl Window {
     pub fn is_mouse_pressed(&self, b: MouseButton) -> bool { self.st.clicked.contains(&b) }
     pub fn is_key_pressed(&self, k: KeyCode) -> bool { self.st.pressed.contains(&k) }
     pub fn key_repeats(&self, k: KeyCode) -> usize { self.st.repeated.iter().filter(|&&r| r == k).count() }
-    pub fn wheel(&self) -> f32 { self.st.wheel }
+    pub fn wheel(&self) -> f32 { if self.st.wheel == 0.0 { 0.0 } else { self.st.wheel.signum() } }
     pub fn typed(&self) -> &str { &self.st.typed }
     pub fn set_title(&self, t: &str) { unsafe { sys::win_title(t.as_ptr(), t.len()) } }
 

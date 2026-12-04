@@ -1246,9 +1246,9 @@ impl Options {
         if self.side_t > 0.0 { if target != self.side && (target == 40.0 || now - self.last_move > 200.0) { self.side_t -= dt } } else { goal = target }
         if self.side != goal { self.side = (goal + (self.side - goal) * 0.8f32.powf(fr)).max(40.0) }
         if (self.side - target).abs() < 1.0 { self.side_t = 300.0 }
-        // wheel: 100 per notch from where the scroll would come to rest
-        if inside && i.wheel != 0.0 {
-            if self.scroll.vel < 0.0 && i.wheel < 0.0 { self.scroll.vel = 0.0 }
+        // wheel: 100 per notch from where the scroll would come to rest; over the sidebar it's the sidebar's own scroll area's
+        if inside && mx >= self.side && i.wheel != 0.0 {
+            if self.scroll.vel * i.wheel > 0.0 { self.scroll.vel = 0.0 }
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);
         }

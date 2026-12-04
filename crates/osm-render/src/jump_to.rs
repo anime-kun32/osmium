@@ -220,7 +220,7 @@ impl JumpTo {
         let in_area = !self.dd.is_open() && m.0 >= area[0] && m.0 < area[2] && m.1 >= area[1] && m.1 < area[3];
         self.scroll.max = (self.content - VIEW).max(0.0);
         if in_area && i.wheel != 0.0 {
-            if self.scroll.vel < 0.0 && i.wheel < 0.0 { self.scroll.vel = 0.0 }
+            if self.scroll.vel * i.wheel > 0.0 { self.scroll.vel = 0.0 }
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);
         }

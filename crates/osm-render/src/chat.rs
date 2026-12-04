@@ -230,7 +230,8 @@ pub enum Out {
 
 /// One frame's results.
 #[derive(Default)]
-pub struct Frame { pub sounds: Vec<&'static str>, pub out: Vec<Out>, pub keys_taken: bool, pub mouse_taken: bool, pub tooltip: Option<String> }
+/// `wheel_taken`: the wheel scrolled one of its scroll areas (or the channel list has it); elsewhere over the chat it passes on, as in stable.
+pub struct Frame { pub sounds: Vec<&'static str>, pub out: Vec<Out>, pub keys_taken: bool, pub mouse_taken: bool, pub wheel_taken: bool, pub tooltip: Option<String> }
 
 struct Tex { tab: Option<Sp>, tab_close: Option<Sp>, tab_add: Option<Sp>, show: Option<Sp>, hide: Option<Sp>, online: Option<Sp>, hidemode: [Option<Sp>; 2], ticker: [Option<Sp>; 2],
     user_bg: Option<Sp>, user_border: Option<Sp>, modes: [Option<Sp>; 4], boxes: (Option<Sp>, Option<Sp>), caps: Option<(Sp, Sp, Sp)> }
@@ -1236,7 +1237,7 @@ impl Chat {
         // the channel list takes everything while it is up
         if self.list.is_some() {
             self.update_list(now, i, m, press, right_press, cfg, &mut f);
-            if self.modal() { f.keys_taken = true; f.mouse_taken = true }
+            if self.modal() { f.keys_taken = true; f.mouse_taken = true; f.wheel_taken = true }
         }
         let modal = self.modal();
         // F8 / F9 (before anything else sees the key)
@@ -1454,6 +1455,7 @@ impl Chat {
         let inside = m.0 >= 2.0 && m.0 < vw && m.1 >= ay && m.1 < ay + 132.0;
         self.thumb_vis.set(inside || self.scroll.vel.abs() > 0.01 || self.chat_drag.is_some(), 50.0, now);
         if inside && i.wheel != 0.0 && self.press.is_none() {
+            f.wheel_taken = true;
             let d = -i.wheel.signum();
             if self.scroll.vel * d < 0.0 { self.scroll.vel = 0.0 }
             for _ in 0..(i.wheel.abs().round().max(1.0) as i32) { self.scroll_by(d * 100.0 * 0.36) }
@@ -1851,6 +1853,7 @@ impl Chat {
         let k = Self::panel_scale(vw);
         let inside = m.0 >= ax && m.0 < ax + aw && m.1 >= ay && m.1 < ay + ah;
         if inside && i.wheel != 0.0 {
+            f.wheel_taken = true;
             let d = -i.wheel.signum();
             if self.users_scroll.vel * d < 0.0 { self.users_scroll.vel = 0.0 }
             let t = self.users_scroll.target();
@@ -1907,7 +1910,11 @@ impl Chat {
         let before = l.search.clone();
         f.sounds.extend(l.edit.apply(&mut l.search, i.edits, true, 0));
         if l.search != before { l.scroll.pos = 0.0 }
-        if m.1 >= 60.0 && m.1 < 381.0 && i.wheel != 0.0 { let t = l.scroll.target(); l.scroll.go(t - i.wheel.signum() * 100.0, 0.0) }
+        if m.0 >= ox && m.0 < ox + 550.0 && m.1 >= 60.0 && m.1 < 381.0 && i.wheel != 0.0 {
+            if l.scroll.vel * i.wheel > 0.0 { l.scroll.vel = 0.0 }
+            let t = l.scroll.target();
+            l.scroll.go(t - i.wheel.signum() * 100.0, 0.0)
+        }
         l.scroll.step(16.0);
         let row = if m.0 >= ox + 95.0 && m.0 < ox + 540.0 && m.1 >= 60.0 && m.1 < 381.0 { let k = ((m.1 - 60.0 + l.scroll.pos) / 33.0) as usize; rows.get(k).filter(|_| (m.1 - 60.0 + l.scroll.pos) % 33.0 < 30.0).copied() } else { None };
         let name = row.map(|r| self.channels[r].name.clone());

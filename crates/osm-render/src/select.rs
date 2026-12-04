@@ -1645,8 +1645,9 @@ impl SongSelect {
             };
             if let Some(to) = to { self.select(to, &mut sounds, &mut action) }
         }
-        // wheel: ±0.4·(1 + min(|v|/2, 5)) per notch, decay 0.994, stops following
-        if wheel != 0.0 && !taken && !Self::over_scores(m) {
+        // wheel: ±0.4·(1 + min(|v|/2, 5)) per notch, decay 0.994, stops following; anywhere but the leaderboard, even over something
+        // hovered (the layers that take the wheel already zeroed it)
+        if wheel != 0.0 && !Self::over_scores(m) {
             for _ in 0..wheel.abs().round().max(1.0) as i32 { self.vel -= wheel.signum() as f64 * 0.4 * (1.0 + (self.vel.abs() / 2.0).min(5.0)) }
             self.decay = 0.994;
             self.follow = false;
