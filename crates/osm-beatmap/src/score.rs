@@ -76,6 +76,9 @@ pub fn stable_rate(mods: i32) -> f64 {
     if mods & Mods::DOUBLE_TIME != 0 { STABLE_RATES.0 } else if mods & Mods::HALF_TIME != 0 { STABLE_RATES.1 } else { 1.0 }
 }
 
+/// The (Double Time / Nightcore, Half Time) rates of a play made at `speed` with `mods` (stable's for the other mod).
+pub fn rates_with(mods: i32, speed: f64) -> (f64, f64) { if mods & Mods::HALF_TIME != 0 { (STABLE_RATES.0, speed) } else { (speed, STABLE_RATES.1) } }
+
 /// The play's rate isn't stable's (a custom speed): such a play is neither submitted nor kept as a local score.
 pub fn custom_rate(mods: i32) -> bool { rate(mods) != stable_rate(mods) }
 

@@ -320,7 +320,32 @@ pub fn write_score(s: &Score) -> Vec<u8> {
     // the online id's size follows the score's version, as the reader expects (stable writes current versions only: i64)
     if s.version >= 20140721 { b.extend(s.online_id.to_le_bytes()) } else if s.version >= 20121008 { b.extend((s.online_id as i32).to_le_bytes()) }
     if let Some(t) = s.target_practice_acc { b.extend(t.to_le_bytes()) }
+    // osu!(lazer)'s score info (its LegacyReplaySoloScoreInfo, LZMA'd JSON) with the rate mod's setting; stable stops reading before it
+    if let Some(x) = s.speed {
+        let acronym = if s.mods & 256 != 0 { "HT" } else if s.mods & 512 != 0 { "NC" } else { "DT" };
+        let info = lzma(&format!("{{\"online_id\":-1,\"mods\":[{{\"acronym\":\"{acronym}\",\"settings\":{{\"speed_change\":{x}}}}}]}}"));
+        b.extend((info.len() as i32).to_le_bytes());
+        b.extend(info);
+    }
     b
+}
+
+/// `text` LZMA-compressed as stable and lazer store it: the 13-byte header with the unpacked size, no end marker.
+fn lzma(text: &str) -> Vec<u8> {
+    let mut out = vec![];
+    let opts = lzma_rs::compress::Options { unpacked_size: lzma_rs::compress::UnpackedSize::WriteToHeader(Some(text.len() as u64)) };
+    lzma_rs::lzma_compress_with_options(&mut text.as_bytes(), &mut out, &opts).expect("writing to memory");
+    out
+}
+
+/// The rate mod's "speed_change" setting in the score info osu!(lazer) appends to an .osr (None: absent or unreadable).
+fn lazer_speed(r: &mut Reader) -> Option<f64> {
+    let n = usize::try_from(r.i32().ok()?).ok().filter(|&n| n > 0)?;
+    let mut raw = vec![];
+    lzma_rs::lzma_decompress(&mut io::Cursor::new(r.take(n).ok()?), &mut raw).ok()?;
+    let text = String::from_utf8_lossy(&raw);
+    let v = text[text.find("\"speed_change\"")? + 14..].trim_start().strip_prefix(':')?.trim_start();
+    v[..v.find(|c: char| !(c.is_ascii_digit() || "+-.eE".contains(c))).unwrap_or(v.len())].parse().ok().filter(|x: &f64| x.is_finite() && *x > 0.0)
 }
 
 /// What `insert_score` did.
@@ -340,7 +365,7 @@ pub enum Inserted {
 /// good; with 250 of that mode already kept, the lowest worse one makes room. The header gets `version`; everything else stays byte
 /// for byte.
 pub fn insert_score(db: &[u8], version: i32, s: &Score) -> R<Inserted> {
-    let entry = write_score(&Score { replay_data: vec![], hp_graph: String::new(), ..s.clone() });
+    let entry = write_score(&Score { replay_data: vec![], hp_graph: String::new(), speed: None, ..s.clone() });
     let mut r = Reader::new(db);
     let maps = if db.is_empty() { 0 } else { r.i32()?; r.i32()? };
     let mut out = version.to_le_bytes().to_vec();
@@ -452,10 +477,7 @@ pub fn compress_replay(frames: &[Frame], seed: i32) -> Vec<u8> {
         prev = f.time;
     }
     let _ = write!(t, "-12345|0|0|{seed},");
-    let mut out = vec![];
-    let opts = lzma_rs::compress::Options { unpacked_size: lzma_rs::compress::UnpackedSize::WriteToHeader(Some(t.len() as u64)) };
-    lzma_rs::lzma_compress_with_options(&mut t.as_bytes(), &mut out, &opts).expect("writing to memory");
-    out
+    lzma(&t)
 }
 
 /// A float as .NET Framework's `float.ToString()` prints it: 7 significant digits, no trailing zeros.
@@ -495,6 +517,9 @@ pub struct Score {
     pub timestamp_ticks: i64, pub online_id: i64, pub replay_data: Vec<u8>, pub target_practice_acc: Option<f64>,
     /// "time|hp," samples (hp 0..1); empty in scores.db
     pub hp_graph: String,
+    /// a rate mod's own speed (osmium's custom DT / NC / HT speed, lazer's "speed_change" mod setting): .osr files only, in the score
+    /// info osu!(lazer) appends to them (`write_score`, `parse_osr`); None: stable's
+    pub speed: Option<f64>,
 }
 
 fn read_score(r: &mut Reader) -> R<Score> {
@@ -573,7 +598,8 @@ pub fn parse_replay_data(compressed: &[u8]) -> io::Result<(Vec<Frame>, i32)> {
 /// A .osr file = one scores.db entry (same field layout) whose replay byte array is the LZMA frame stream.
 pub fn parse_osr(b: &[u8]) -> io::Result<Replay> {
     let mut r = Reader::new(b);
-    let score = read_score(&mut r)?;
+    let mut score = read_score(&mut r)?;
+    if r.remaining() >= 4 { score.speed = lazer_speed(&mut r) }
     let (frames, seed) = parse_replay_data(&score.replay_data)?;
     Ok(Replay { score, frames, seed })
 }
@@ -581,6 +607,17 @@ pub fn parse_osr(b: &[u8]) -> io::Result<Replay> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A rate mod's own speed goes into lazer's score info after the stable fields and comes back; without one nothing is appended.
+    #[test]
+    fn osr_keeps_a_custom_speed() {
+        let s = Score { version: 99999999, mods: 64 | 512, replay_data: compress_replay(&[Frame { time: 5, x: 1.0, y: 2.0, buttons: 1 }], 3), speed: Some(1.25), ..Default::default() };
+        let r = parse_osr(&write_score(&s)).unwrap();
+        assert_eq!((r.score.speed, r.frames.len(), r.seed), (Some(1.25), 1, 3));
+        let plain = write_score(&Score { speed: None, ..s.clone() });
+        assert_eq!(parse_osr(&plain).unwrap().score.speed, None);
+        assert!(write_score(&s).len() > plain.len());
+    }
 
     // test data uses version 99999999: any number past the format thresholds, not a game build
     fn s(x: &str) -> Vec<u8> { let mut v = vec![0x0b, x.len() as u8]; v.extend(x.as_bytes()); v }

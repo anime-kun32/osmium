@@ -16,7 +16,7 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
   --skin <name>                skin folder in Skins/ (default: the game's skin)
   --volume <0-100>  --music-volume <0-100>  --effects-volume <0-100>   (default: the game's volumes)
   --skip                       skip the intro, like pressing Skip (default: Options > Video export)
-  --rate <x>                   the Double Time / Nightcore or Half Time speed the replay was played at (default 1.5 / 0.75)
+  --rate <x>                   the Double Time / Nightcore or Half Time speed (default: the replay's own, else 1.5 / 0.75)
   --results <seconds>          how long the results screen shows (default: Options > Video export, 5)
   --set <Key>=<Value>          any other game setting (osu!.<user>.cfg key) for this render, e.g. --set CursorSize=1.5";
 
@@ -42,7 +42,7 @@ pub fn run(a: &[String], inst: &Path) {
         cfg.num("RenderFps", 60.0).clamp(1.0, 1000.0) as u32, cfg.num("RenderBlend", 1.0).clamp(1.0, 64.0) as u32, cfg.bool("RenderSkipIntro", false), cfg.num("RenderResults", 5.0).clamp(0.0, 3600.0));
     // storyboard, video, beatmap skin, beatmap hitsounds; dim
     let (mut vis, mut dim): ([Option<bool>; 4], Option<f64>) = ([None; 4], None);
-    // the replay's DT / NC / HT speed (osmium's custom speeds; an .osr has no place for it)
+    // the replay's DT / NC / HT speed, over the one its .osr carries
     let mut rate = None::<f64>;
     let mut i = 2;
     while i < a.len() {
@@ -87,8 +87,7 @@ pub fn run(a: &[String], inst: &Path) {
 
     // a watched replay: its own mods (without Auto / Cinema), speed (stable's unless given) and seed
     let mods = r.score.mods & !(modselect::AUTO | modselect::CINEMA);
-    let (dt, ht) = osm_beatmap::score::STABLE_RATES;
-    let (dt, ht) = match rate { Some(x) if mods & modselect::HT != 0 => (dt, x), Some(x) => (x, ht), None => (dt, ht) };
+    let (dt, ht) = rate.or(r.score.speed).map_or(osm_beatmap::score::STABLE_RATES, |x| osm_beatmap::score::rates_with(mods, x));
     osm_beatmap::score::set_rates(dt, ht);
     PLAY_SEED.store(r.seed, Relaxed);
     let src = osm_beatmap::decode(&std::fs::read(&map_path).unwrap_or_else(|_| fatal("can't read the beatmap")));

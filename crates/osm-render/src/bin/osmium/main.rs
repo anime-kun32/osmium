@@ -1184,8 +1184,7 @@ impl Ctx<'_> {
 
     /// osmium's Export button: the watched replay (`osr`) rendered to `Videos/<player> - <title>.mp4` by a separate `osmium --render`
     /// process (the options panel's Video export settings apply); `poll_renders` tells when it's done.
-    /// `rate`: the play's custom DT / NC / HT speed, if any.
-    fn start_render(&self, osr: &[u8], title: &str, player: &str, rate: Option<f64>, h: f32) {
+    fn start_render(&self, osr: &[u8], title: &str, player: &str, h: f32) {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         let dir = self.inst.join("Videos");
         let stem: String = format!("{} - {title}", if player.trim().is_empty() { "Guest" } else { player }).chars().filter(|c| !"\\/:*?\"<>|".contains(*c) && !c.is_control()).collect();
@@ -1193,7 +1192,7 @@ impl Ctx<'_> {
         let tmp = std::env::temp_dir().join(format!("osmium-export-{}-{}.osr", std::process::id(), self.renders.borrow().len() + now as usize));
         let log = std::fs::create_dir_all(self.inst.join("Logs")).and_then(|_| std::fs::File::create(self.inst.join("Logs").join("render.log")));
         let child = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&tmp, osr)).and_then(|_| std::env::current_exe()).and_then(|exe| osm_assets::command(exe)
-            .args(["--no-copy", "--render"]).arg(&tmp).arg(&out).args(rate.map(|r| ["--rate".to_string(), r.to_string()]).into_iter().flatten()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+            .args(["--no-copy", "--render"]).arg(&tmp).arg(&out).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
             .stderr(log.map_or(std::process::Stdio::null(), std::process::Stdio::from)).spawn());
         let mut n = self.notes.borrow_mut();
         match child {
@@ -5146,7 +5145,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                     Event::Clicked(Button::Export) => if let Some(osr) = &export_osr {
                         let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str());
                         let title = osm_render::replay_overlay::display_title(m("Artist"), m("Title"), m("Version"), &map_path.file_name().unwrap_or_default().to_string_lossy());
-                        ctx.start_render(osr, &title, &replay_player, osm_beatmap::score::custom_rate(mods).then(|| osm_beatmap::score::rate(mods)), h as f32);
+                        ctx.start_render(osr, &title, &replay_player, h as f32);
                     },
                     Event::Clicked(Button::Speed) if loaded_at.is_some() => {
                         let at = started.then(|| paused_at.unwrap_or_else(|| music_time(&engine).max(floor)));
@@ -6058,7 +6057,8 @@ fn local_play(s: &osm_render::ranking::Score, map_md5: &str, j: &osm_beatmap::ju
     scores::Play {
         mode: if j.mania.is_some() { 3 } else if j.catch.is_some() { 2 } else if j.taiko.is_some() { 1 } else { 0 }, map_md5: map_md5.to_string(), player: s.player.clone(), n300: s.n300, n100: s.n100, n50: s.n50, geki: s.geki, katu: s.katu, miss: s.miss,
         score: s.score, max_combo: s.max_combo, perfect: s.perfect, mods: s.mods, grade: if failed { "F" } else { s.grade() }, ticks: scores::now_ticks(), hp: s.hp.clone(),
-        frames: rec.replay(skip_boundary), ghosts: rec.ghosts.clone(), seed: PLAY_SEED.load(Relaxed), online_id: 0 }
+        frames: rec.replay(skip_boundary), ghosts: rec.ghosts.clone(), seed: PLAY_SEED.load(Relaxed), online_id: 0,
+        speed: osm_beatmap::score::custom_rate(s.mods).then(|| osm_beatmap::score::rate(s.mods)) }
 }
 
 /// Sends a finished play to the server (stable's `Score.Submit`) when signed in, unless the map is known as not submitted (status 1),
@@ -6241,6 +6241,8 @@ fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, online: Option
     // an online score's replay: the downloaded frames with the score (stable's online scores carry the game's version)
     let r = match fetched { Some((frames, seed)) => osm_db::Replay { score: osm_db::Score { version: osm_assets::game_build(), ..sc.clone() }, frames, seed }, None => osr? };
     if act != Action::Replay { return None }
+    // osmium's own: a replay made at a custom speed (its .osr says so) plays at it
+    if let Some(x) = r.score.speed.filter(|_| osm_render::extras::enabled()) { let (dt, ht) = osm_beatmap::score::rates_with(r.score.mods, x); osm_beatmap::score::set_rates(dt, ht); ctx.keep_rates.set(true) }
     *ctx.watch_osr.borrow_mut() = Some(osm_db::write_score(&osm_db::Score { replay_data: osm_db::compress_replay(&r.frames, r.seed), ..r.score.clone() }));
     // a mania frame's x is the key value: back to held columns (the skin's special column on the right shifts them)
     let stage = (r.score.mode == 3).then(|| {
