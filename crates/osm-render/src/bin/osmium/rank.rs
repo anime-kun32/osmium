@@ -78,7 +78,9 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
     let mut rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, replaying, !j.inputs.is_empty(), bg, dark, ranking::DialogText { local_rank, name: &name, loc: &loc, online: setup });
     rk.shared_dark = true;
     let export = |h: f32| match &play { Some(p) => ctx.export_replay(p, &s_title, h), None => ctx.not_implemented(h) };
-    let (act, rk, _) = ranking_screen(win, ctx, bm, rk, replaying, applause, local_online, Some(music), &export, false, None, net);
+    // (osmium's F3: the play rendered to a video; a watched replay has its overlay's Export button instead)
+    let render = |h: f32| if let Some(p) = &play { ctx.start_render(&p.osr(), &s_title, &p.player, h) };
+    let (act, rk, _) = ranking_screen(win, ctx, bm, rk, replaying, applause, local_online, Some(music), &export, &render, false, None, net);
     // leaving closes the ranking dialog (stable's `RankingDialog.Close`, which does nothing while a medal is still to be shown): the
     // online favourite is added when ticked, and the score kept under the name in its box, exported too when "Save replay" is ticked
     if rk.medals_seen() {
@@ -141,7 +143,9 @@ pub(crate) fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, onl
     rk.shared_dark = true;
     rk.online_replay = online.is_some();
     let export = |h: f32| ctx.export_saved(&rp, sc, &title, h);
-    let (act, _, fetched) = ranking_screen(win, ctx, &bm, rk, true, false, local_online, music, &export, true, online.map(|o| (o.0, sc.mode)), None);
+    // (an online score's replay isn't kept locally)
+    let render = |h: f32| if let (None, Ok(b)) = (online, std::fs::read(&rp)) { ctx.start_render(&b, &title, &sc.player, h) };
+    let (act, _, fetched) = ranking_screen(win, ctx, &bm, rk, true, false, local_online, music, &export, &render, true, online.map(|o| (o.0, sc.mode)), None);
     ctx.forget_boards(&sc.beatmap_md5);
     // an online score's replay: the downloaded frames with the score (stable's online scores carry the game's version)
     let r = match fetched { Some((frames, seed)) => osm_db::Replay { score: osm_db::Score { version: osm_assets::game_build(), ..sc.clone() }, frames, seed }, None => osr? };
@@ -177,11 +181,11 @@ pub(crate) fn unsupported_text(missing: &[String]) -> String {
 }
 
 /// The ranking screen's loop for `rk` until it is left: the applause (or the animations skipped for a watched replay), the music's
-/// beat for the back button (`music`: the track playing on, if any), F2 = `export`. Returns how it was left, and the screen.
+/// beat for the back button (`music`: the track playing on, if any), F2 = `export`, F3 = `render` (osmium's video export). Returns how it was left, and the screen.
 #[allow(clippy::too_many_arguments)]
 /// `from_select`: opened over song select (which holds the library), so imports and dropped files wait until it is back. `online`: an
 /// online score's (online id, mode): its Replay downloads the replay (`osu-getreplay.php`), returned with the seed when it has frames.
-pub(crate) fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, mut rk: osm_render::ranking::Ranking, replaying: bool, applause: bool, local_online: i32, music: Option<&osm_audio::Engine>, export: &dyn Fn(f32), from_select: bool, online: Option<(i64, u8)>, net: Option<RankNet>) -> (osm_render::ranking::Action, osm_render::ranking::Ranking, Option<(Vec<osm_db::Frame>, i32)>) {
+pub(crate) fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, mut rk: osm_render::ranking::Ranking, replaying: bool, applause: bool, local_online: i32, music: Option<&osm_audio::Engine>, export: &dyn Fn(f32), render: &dyn Fn(f32), from_select: bool, online: Option<(i64, u8)>, net: Option<RankNet>) -> (osm_render::ranking::Action, osm_render::ranking::Ranking, Option<(Vec<osm_db::Frame>, i32)>) {
     use osm_render::ranking::Action;
     // a score opened from song select was played at stable's speeds
     if from_select { osm_beatmap::score::set_rates(osm_beatmap::score::STABLE_RATES.0, osm_beatmap::score::STABLE_RATES.1) }
@@ -231,6 +235,8 @@ pub(crate) fn ranking_screen(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beat
         // F2 exports the replay to Replays/
         // (no key presses reach the screen while it fades out)
         if !taken.keys && leaving.is_none() && win.is_key_pressed(Key::F2) { export(h as f32) }
+        // F3 renders it to a video (osmium's own)
+        if osm_render::extras::enabled() && !taken.keys && leaving.is_none() && win.is_key_pressed(Key::F3) { render(h as f32) }
         if ctx.opts_took.get() { keys.clear() }
         if !taken.keys && !ctx.opts_took.get() {
             let ts = rk.type_name(win.edits());
