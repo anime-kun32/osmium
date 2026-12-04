@@ -450,7 +450,7 @@ impl Ranking {
         self.prev_buttons = raw;
         let mut sounds = vec![];
         // wheel (input types 0 / 1): ±100 from where the scroll would come to rest, dropping velocity the other way
-        if wheel != 0.0 && self.scroll.max > 0.0 {
+        if wheel != 0.0 && self.scroll.max > 0.0 && self.check_press.is_none() {  // (not while a press on a clickable is held, as stable's scroll areas)
             if (wheel < 0.0 && self.scroll.vel < 0.0) || (wheel > 0.0 && self.scroll.vel > 0.0) { self.scroll.vel = 0.0 }
             let to = self.scroll.target() - 100.0 * wheel;
             self.scroll.go(to, 0.0);

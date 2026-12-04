@@ -231,7 +231,8 @@ pub enum Out {
 /// One frame's results.
 #[derive(Default)]
 /// `wheel_taken`: the wheel scrolled one of its scroll areas (or the channel list has it); elsewhere over the chat it passes on, as in stable.
-pub struct Frame { pub sounds: Vec<&'static str>, pub out: Vec<Out>, pub keys_taken: bool, pub mouse_taken: bool, pub wheel_taken: bool, pub tooltip: Option<String> }
+pub struct Frame { pub sounds: Vec<&'static str>, pub out: Vec<Out>, pub keys_taken: bool, pub mouse_taken: bool, pub wheel_taken: bool, /// the cursor is over the chat's background
+    pub in_bounds: bool, pub tooltip: Option<String> }
 
 struct Tex { tab: Option<Sp>, tab_close: Option<Sp>, tab_add: Option<Sp>, show: Option<Sp>, hide: Option<Sp>, online: Option<Sp>, hidemode: [Option<Sp>; 2], ticker: [Option<Sp>; 2],
     user_bg: Option<Sp>, user_border: Option<Sp>, modes: [Option<Sp>; 4], boxes: (Option<Sp>, Option<Sp>), caps: Option<(Sp, Sp, Sp)> }
@@ -1439,6 +1440,8 @@ impl Chat {
                 }
             }
         }
+        // stable's CursorWithinChatBounds: the chat's background, not its toggle buttons outside it
+        f.in_bounds = self.visible() && m.1 >= 320.0 + self.dy(now);
         if on_button { f.mouse_taken = true; return }
         if !self.visible() { return }
         let dy = self.dy(now);
@@ -1852,7 +1855,7 @@ impl Chat {
         let (ax, ay, aw, ah) = self.users_rect(vw);
         let k = Self::panel_scale(vw);
         let inside = m.0 >= ax && m.0 < ax + aw && m.1 >= ay && m.1 < ay + ah;
-        if inside && i.wheel != 0.0 {
+        if inside && i.wheel != 0.0 && self.press.is_none() {
             f.wheel_taken = true;
             let d = -i.wheel.signum();
             if self.users_scroll.vel * d < 0.0 { self.users_scroll.vel = 0.0 }

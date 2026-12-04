@@ -236,6 +236,9 @@ pub(crate) struct Grab { y0: f32, from: f32, thumb: bool }
 pub(crate) struct Drag { press_at: Option<(f32, f32)>, clicked_in: bool, pub(crate) grab: Option<Grab>, last: Option<f32>, idle: f32, checked: bool }
 
 impl Drag {
+    /// The left button is held since a press inside the area (its rows are clickable, so stable's scroll area ignores the wheel then).
+    pub(crate) fn held(&self) -> bool { self.press_at.is_some() && (self.clicked_in || self.grab.is_some()) }
+
     /// A press inside the area (`press_in`) can start a drag once the mouse leaves the press point: on the 6-wide `thumb` (x, y, height)
     /// it drags the thumb, elsewhere in `area` (virtual x0, y0, x1, y1) the content follows the mouse (past the ends at half strength).
     /// The speed is the mouse's, smoothed; on release it carries on (less 0.95 per ms the mouse stood still beyond 66 ms). Dragging the
@@ -1247,7 +1250,8 @@ impl Options {
         if self.side != goal { self.side = (goal + (self.side - goal) * 0.8f32.powf(fr)).max(40.0) }
         if (self.side - target).abs() < 1.0 { self.side_t = 300.0 }
         // wheel: 100 per notch from where the scroll would come to rest; over the sidebar it's the sidebar's own scroll area's
-        if inside && mx >= self.side && i.wheel != 0.0 {
+        // (not while a press on an option or slider is held: stable's scroll areas ignore the wheel while a clickable is pressed)
+        if inside && mx >= self.side && i.wheel != 0.0 && self.pressed.is_none() && self.drag.is_none() {
             if self.scroll.vel * i.wheel > 0.0 { self.scroll.vel = 0.0 }
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);
@@ -2219,6 +2223,19 @@ mod tests {
         assert!(y < 49.5 && y > 0.0 && a < 1.0 && a > 0.0, "{y} {a}");
         assert!(drop_row_motion(2, 4, 1000.0, Some(120.0)).is_none());
     }
+    #[test]
+    fn a_press_held_in_a_list_holds_off_the_wheel() {
+        let (mut d, mut sc) = (super::Drag::default(), super::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 100.0 });
+        let area = [0.0, 0.0, 100.0, 100.0];
+        d.update(&mut sc, 1, 1, (50.0, 50.0), true, false, area, None, 16.0);
+        assert!(d.held());
+        d.update(&mut sc, 0, 0, (50.0, 50.0), true, false, area, None, 16.0);
+        assert!(!d.held());
+        // a press outside the list doesn't
+        d.update(&mut sc, 1, 1, (150.0, 50.0), false, false, area, None, 16.0);
+        assert!(!d.held());
+    }
+
     #[test]
     fn wheel_scroll_comes_to_rest_at_its_target() {
         let mut s = Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 1000.0 };

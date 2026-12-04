@@ -396,7 +396,7 @@ impl Panel {
         };
         let dt = if self.last_t.is_nan() { 0.0 } else { (now - self.last_t).clamp(0.0, 100.0) as f32 };
         self.last_t = now;
-        if in_pane && i.wheel != 0.0 {
+        if in_pane && i.wheel != 0.0 && !self.drag.held() {  // (not while a press on a clickable is held, as stable's scroll areas)
             if self.scroll.vel * i.wheel > 0.0 { self.scroll.vel = 0.0 }
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);

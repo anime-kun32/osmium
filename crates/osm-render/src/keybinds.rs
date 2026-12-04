@@ -89,7 +89,7 @@ impl KeyBindings {
         let x0 = Self::x0(w, h);
         self.scroll.max = ((RESET as f32) * ROW - 420.0).max(0.0);
         let inside = m.0 >= x0 && m.0 < x0 + 420.0 && (30.0..450.0).contains(&m.1);
-        if inside && i.wheel != 0.0 {
+        if inside && i.wheel != 0.0 && self.pressed.is_none() {  // (not while a press on a clickable is held, as stable's scroll areas)
             if self.scroll.vel * i.wheel > 0.0 { self.scroll.vel = 0.0 }
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);

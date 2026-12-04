@@ -596,8 +596,10 @@ impl Ctx<'_> {
         if pick == Some("account-reset") { self.dialog_pick.set(None); open_url(&format!("{}/home/password-reset", osm_render::bancho::web("osu"))) }
         if pick == Some("skin-preview") { self.dialog_pick.set(None); self.lib(LibOp::SkinPreview, win.get_size().1 as f32) }
         let mut o = self.opts.borrow_mut();
-        // stable's Alt + wheel is bound above the options, chat, dialogs and online layers (`AltOverrides`): it's the volume's everywhere
-        let wheel = if alt_held(win) { 0.0 } else { win.wheel() };
+        // stable's Alt + wheel is bound above the options, chat, dialogs and online layers (`AltOverrides`), and the wheel over a volume
+        // knob above everything (`Highest`): it's the volume's everywhere
+        let to_volume = alt_held(win) || self.vol.borrow().hovered();
+        let wheel = if to_volume { 0.0 } else { win.wheel() };
         let mut kb = self.keybinds.borrow_mut();
         let kb_open = kb.active();
         if kb_open {
@@ -641,7 +643,7 @@ impl Ctx<'_> {
         }
         let dialog = was_open || self.dialogs.borrow().active() || kb_open || ms_open || ml_open || cd_open || ac_open;
         // the chat (its own input layer over the screens and the options panel; the channel list takes everything, like a dialog)
-        let (chat_keys, chat_mouse, chat_wheel, chat_tip) = self.chat_frame(win, now, mouse, dialog || kb_open || ml_open, &mut o, &pitched);
+        let (chat_keys, chat_mouse, chat_wheel, chat_in_bounds, chat_tip) = self.chat_frame(win, now, mouse, dialog || kb_open || ml_open, to_volume, &mut o, &pitched);
         let dialog = dialog || chat_mouse && self.chat.borrow().modal();
         let o_blank = chat_keys || chat_mouse;
         // Ctrl+O opens the panel outside gameplay
@@ -792,7 +794,7 @@ impl Ctx<'_> {
         let k = |c| if took || chat_keys || off { (false, 0) } else { (win.is_key_pressed(c), win.key_repeats(c)) };
         let kx = |n| if took || chat_keys || off { (false, 0) } else { win.xna_hits(n) };
         // (the wheel: not over the chat or with it extended unless Alt is held, stable's `ValidInCurrentMode`)
-        let i = volume::In { mouse, buttons: if took || off { 0 } else { win.mouse_buttons() }, wheel: if off || (!alt_held(win) && (wheel_took || chat_mouse || self.chat.borrow().extended())) { 0.0 } else { win.wheel() }, alt: alt_held(win),
+        let i = volume::In { mouse, buttons: if took || off { 0 } else { win.mouse_buttons() }, wheel: if off || (!to_volume && (wheel_took || chat_in_bounds || self.chat.borrow().extended())) { 0.0 } else { win.wheel() }, alt: alt_held(win),
             keys: [kx(o.binds.key(VOLUME_UP)), kx(o.binds.key(VOLUME_DOWN)), k(Key::ArrowLeft), k(Key::ArrowRight)], size: win.get_size(), paused: self.paused.get(), playing: self.playing.get(),
             arrows_play: self.playing.get() && [OSM_LEFT, OSM_RIGHT].iter().any(|&b| matches!(o.binds.key(b), "Left" | "Right")) };
         let (ticks, taken) = vol.update(now, mode, &i);
@@ -803,11 +805,11 @@ impl Ctx<'_> {
     }
 
     /// One frame of the chat: its keys (F8 / F9 and typing while it shows), its mouse, and its requests. Returns (keys taken, mouse
-    /// taken, tooltip). `blocked`: a dialog has the input.
-    fn chat_frame(&self, win: &Window, now: f64, mouse: (f32, f32), blocked: bool, o: &mut Options, pitched: &dyn Fn(&str, f32)) -> (bool, bool, bool, Option<String>) {
+    /// taken, wheel taken, cursor over the chat's background, tooltip). `blocked`: a dialog has the input; `to_volume`: the wheel is the volume's.
+    fn chat_frame(&self, win: &Window, now: f64, mouse: (f32, f32), blocked: bool, to_volume: bool, o: &mut Options, pitched: &dyn Fn(&str, f32)) -> (bool, bool, bool, bool, Option<String>) {
         use osm_render::chat::{Keys, Screen as CS};
         // offline there is no chat: F8 / F9 do nothing
-        if osm_render::bancho::offline() { return (false, false, false, None) }
+        if osm_render::bancho::offline() { return (false, false, false, false, None) }
         let p = |k: Key| !blocked && win.is_key_pressed(k);
         let held = |a: Key, b: Key| win.is_key_down(a) || win.is_key_down(b);
         let rep = |k: Key| !blocked && (win.is_key_pressed(k) || win.key_repeats(k) > 0);
@@ -828,14 +830,14 @@ impl Ctx<'_> {
         let (me, me_id) = osm_render::bancho::ME.read().unwrap().as_ref().map_or((String::new(), 0), |m| (m.name.clone(), m.id));
         let connected = self.online.borrow().connected;
         if win.mouse_buttons() != 0 || !win.edits().is_empty() || win.first_xna_pressed().is_some() { self.last_input.set(now) }
-        let ci = osm_render::chat::In { mouse, buttons: if blocked { 0 } else { win.mouse_buttons() }, wheel: if blocked || alt_held(win) { 0.0 } else { win.wheel() }, edits: if blocked { &[] } else { win.edits() },
+        let ci = osm_render::chat::In { mouse, buttons: if blocked { 0 } else { win.mouse_buttons() }, wheel: if blocked || to_volume { 0.0 } else { win.wheel() }, edits: if blocked { &[] } else { win.edits() },
             keys, size: win.get_size(), connected, logged_in: o.has_login(), me: &me, me_id, screen, dialog: blocked || self.dialogs.borrow().active(), options_open: o.is_open(),
             active: win.focused(), idle_ms: now - self.last_input.get(), mouse_taken: blocked };
         let f = self.chat.borrow_mut().update(now, &ci, &mut o.cfg);
         self.online.borrow().net.set_chat_open(self.chat.borrow().visible());
         for n in &f.sounds { if *n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
         self.chat_out(f.out, win, now, o);
-        (f.keys_taken, f.mouse_taken, f.wheel_taken, f.tooltip)
+        (f.keys_taken, f.mouse_taken, f.wheel_taken, f.in_bounds, f.tooltip)
     }
 
     /// The chat's requests.

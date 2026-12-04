@@ -290,7 +290,7 @@ impl CollectionDialog {
         let in_area = inside(area);
         // scroll area: the wheel (100 per notch) while the mouse is over it
         self.scroll.max = (ROW * self.rows.len() as f32 - (AREA[3] - AREA[1])).max(0.0);
-        if in_area && i.wheel != 0.0 {
+        if in_area && i.wheel != 0.0 && self.pressed.is_none() && !self.drag.held() {  // (not while a press on a clickable is held, as stable's scroll areas)
             if self.scroll.vel * i.wheel > 0.0 { self.scroll.vel = 0.0 }
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);

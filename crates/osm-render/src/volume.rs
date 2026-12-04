@@ -180,6 +180,9 @@ impl Volume {
     }
 
     /// Advance to `now` (ms, any monotonic clock). Returns the `sliderbar` pitches to play and what input was taken.
+    /// A knob is hovered: the wheel is the volume's before any other layer sees it (stable's `Highest` input target).
+    pub fn hovered(&self) -> bool { self.hover.is_some() }
+
     pub fn update(&mut self, now: f64, mode: Mode, i: &In) -> (Vec<f32>, Taken) {
         let dt = (now - self.last_t).clamp(0.0, 100.0);
         self.last_t = now;
