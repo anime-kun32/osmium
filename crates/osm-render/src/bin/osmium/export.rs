@@ -15,7 +15,8 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
   --dim <0-100>                background dim (default: the map's / the game's setting)
   --storyboard on|off  --video on|off  --beatmap-skin on|off  --beatmap-hitsounds on|off   (default: the game's settings)
   --skin <name>                skin folder in Skins/ (default: the game's skin)
-  --volume <0-100>  --music-volume <0-100>  --effects-volume <0-100>   (default: the game's volumes)
+  --volume <0-100>  --music-volume <0-100>  --effects-volume <0-100>   (default: master 100, music and effects as in the game;
+                               the game's master volume is how loud it plays on your speakers, not part of the video's mix)
   --cpu                        draw the frames on the CPU (default: on the GPU when there is one, like the game)
   --skip                       skip the intro, like pressing Skip (default: Options > Video export)
   --rate <x>                   the Double Time / Nightcore or Half Time speed (default: the replay's own, else 1.5 / 0.75)
@@ -49,6 +50,8 @@ pub fn run(a: &[String], inst: &Path) {
     // storyboard, video, beatmap skin, beatmap hitsounds; dim
     let (mut vis, mut dim): ([Option<bool>; 4], Option<f64>) = ([None; 4], None);
     // a file size to compress to (MB; 0: off)
+    // the video's master volume (the game's own is the speakers' level: muted in the game must not mean a silent video)
+    let mut master = 100;
     let mut compress = cfg.num("RenderTargetSize", 20.0).clamp(0.0, 100_000.0);
     let mut encoder_choice = cfg.str("RenderEncoder").unwrap_or("auto").to_string();
     // the replay's DT / NC / HT speed, over the one its .osr carries
@@ -78,7 +81,7 @@ pub fn run(a: &[String], inst: &Path) {
             "--encoder" => encoder_choice = val().to_string(),
             "--rate" => rate = Some(num(0.5, 2.0)),
             "--skin" => cfg.set("Skin", val().to_string()),
-            "--volume" => cfg.set("VolumeUniversal", (num(0.0, 100.0) as i32).to_string()),
+            "--volume" => master = num(0.0, 100.0) as i32,
             "--music-volume" => cfg.set("VolumeMusic", (num(0.0, 100.0) as i32).to_string()),
             "--effects-volume" => cfg.set("VolumeEffect", (num(0.0, 100.0) as i32).to_string()),
             "--set" => { let (k, x) = val().split_once('=').unwrap_or_else(|| arg_err("--set: <Key>=<Value>")); cfg.set(k.trim(), x.trim().to_string()) }
@@ -88,6 +91,7 @@ pub fn run(a: &[String], inst: &Path) {
     }
     let (w, h) = size.unwrap_or((1280, 720));
     load_volumes(&cfg);
+    osm_audio::VOLUME[osm_audio::MASTER].store(master, Relaxed);
 
     let r = std::fs::read(osr).ok().and_then(|b| osm_db::parse_osr(&b).ok()).unwrap_or_else(|| fatal(&format!("can't read the replay {osr}")));
     if r.frames.is_empty() { fatal("the replay has no frames") }
