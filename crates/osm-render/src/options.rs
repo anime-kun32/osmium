@@ -545,6 +545,17 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
         ("Options_Graphics_HitLighting", "HitLighting", true), ("Options_Graphics_Shader", "Shaders", false), ("Options_Graphics_Softening", "BloomSoftening", false)] { t.check(l, k, d) }
     let o = t.opts(&[("Options_Graphics_Screenshot1", "Png"), ("Options_Graphics_Screenshot2", "Jpg")]);
     t.drop("Options_Graphics_Screenshot", "ScreenshotFormat", "Jpg", o);
+    // osmium's own: the defaults of a replay's video export (the replay screen's Export button, `osmium --render`)
+    if crate::extras::enabled() {
+        t.sub("Video export", &["render", "record", "replay", "video"], false);
+        let res = ["1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160"];
+        t.drop("Resolution", "RenderResolution", "1920x1080", res.iter().map(|r| (r.to_string(), r.to_string())).collect());
+        t.slider("Frame rate", "RenderFps", 60.0, 24.0, 240.0, true, false, " fps");
+        t.slider("Frame blending", "RenderBlend", 1.0, 1.0, 16.0, true, false, "x\nFrames blended into each video frame, for motion blur (1: off). Higher is smoother and renders slower.");
+        t.slider("Results screen", "RenderResults", 5.0, 0.0, 30.0, true, false, " s\nHow long the results screen shows at the end of the video.");
+        t.check_lit("Skip intro", "Skip the beatmap's intro, like the Skip button.", "RenderSkipIntro", false);
+        t.label("While watching a replay, Export renders it to the Videos folder with these settings and your gameplay, skin and audio settings.".into(), WHITE, false);
+    }
     t.sub("Options_Graphics_Menu", &[], false);
     for (l, k, d) in [("Options_Menu_Snow", "MenuSnow", false), ("Options_Menu_Parallax", "MenuParallax", true), ("Options_Menu_ShowTips", "ShowMenuTips", true), ("Options_Menu_Voice", "MenuVoice", true), ("Options_Menu_Music", "MenuMusic", true)] { t.check(l, k, d) }
     let o = t.opts(&[("Options_Seasonal1", "Sometimes"), ("Options_Seasonal2", "Never"), ("Options_Seasonal3", "Always")]);

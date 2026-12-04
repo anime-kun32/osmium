@@ -11,6 +11,8 @@
 //!   player's creation; hover tints White → (255,247,197) over 100 ms from the current colour (back the same way); a left or right press
 //!   over one clicks it. Played with mods (the load completes), all move down 55 over 500 ms (quad out). Not drawn / clickable with
 //!   Cinema or after H.
+//! - osmium's own (not in stable): an Export button under End Replay (`overlay-endreplay`'s look, a film icon and "Export"), which
+//!   renders the watched replay to a video file.
 //! - Discussion: toggles the comment box (every part fades in / out over 100 ms from where it is; the button shows
 //!   `overlay-discussion2` while it is open). Built-in `commentbox`, TopRight at 70 from the right, 24 above the button: its top 52
 //!   texture rows, one middle row stretched to the text's extra lines, then the rest. Inside: a pTextBox 12 (bold) 6 right of the box's
@@ -40,7 +42,9 @@ use std::sync::Arc;
 
 /// A replay-mode button.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Button { Collections, Discussion, Speed, End }
+pub enum Button { Collections, Discussion, Speed, End,
+    /// osmium's own: render the watched replay to a video file
+    Export }
 
 /// Replay speed (stable's FF cycle): normal → fast (× 1.5) → half (÷ 1.5) → normal.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -170,8 +174,9 @@ struct Marquee { text: String, /// Aller, Aller Light
 impl ReplayOverlay {
     /// `watching`: replay mode (`player` is the replay's name, "osu!" for Auto); `title`: the map's display title; `unranked`: the
     /// mods can't rank; `now`: the player's creation (wall ms).
-    /// `comments`: the discussion button and its comment box (logged in, the map has an online id).
-    pub fn new(skin: &SkinLookup, res: &[&Resources], watching: Option<&str>, title: &str, unranked: bool, comments: Option<CommentSetup>, now: f64) -> Self {
+    /// `comments`: the discussion button and its comment box (logged in, the map has an online id). `export`: the Export button.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(skin: &SkinLookup, res: &[&Resources], watching: Option<&str>, title: &str, unranked: bool, comments: Option<CommentSetup>, export: bool, now: f64) -> Self {
         let discussion = comments.is_some() && watching.is_some();
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         let marquee = watching.map(|p| Marquee { text: format!("REPLAY MODE - Watching {p} play {title}"), font: [font("Aller"), font("Aller_Lt")], img: None });
@@ -183,8 +188,9 @@ impl ReplayOverlay {
             for name in ["overlay-collections", "overlay-discussion", "overlay-discussion2", "overlay-1x", "overlay-2x", "overlay-half", "overlay-endreplay"] {
                 if let Some(f) = skin.find_flags(name, 1) { textures.insert(name, sp(f)); }
             }
-            let kinds = [Button::Collections, Button::Discussion, Button::Speed, Button::End];
-            buttons = kinds.into_iter().filter(|&k| k != Button::Discussion || discussion)
+            if let Some(e) = textures.get("overlay-endreplay").filter(|_| export).and_then(|b| export_button(b, res)) { textures.insert("overlay-export", e); }
+            let kinds = [Button::Collections, Button::Discussion, Button::Speed, Button::End, Button::Export];
+            buttons = kinds.into_iter().filter(|&k| (k != Button::Discussion || discussion) && (k != Button::Export || export))
                 .map(|kind| OverlayButton { kind, img: None, hovered: false, tint: (WHITE, WHITE, f64::MIN) }).collect();
         }
         let comment_box = comments.filter(|_| discussion).map(|c| {
@@ -265,6 +271,7 @@ impl ReplayOverlay {
                 Button::Discussion => if self.discussion_open { "overlay-discussion2" } else { "overlay-discussion" },
                 Button::Speed => self.speed.texture(),
                 Button::End => "overlay-endreplay",
+                Button::Export => "overlay-export",
             };
             b.img = self.textures.get(name).cloned();
         }
@@ -399,6 +406,44 @@ impl ReplayOverlay {
         let at = at.or(cv.cursor).unwrap_or(cv.cmds.len()).min(cv.cmds.len());
         if let Some(c) = cv.cursor.as_mut().filter(|c| **c >= at) { *c += cmds.len() }
         cv.cmds.splice(at..at, cmds);
+    }
+}
+
+/// The Export button in the built-in buttons' look: `overlay-endreplay`'s frame and gradient (its border is `scale` texels wide), a
+/// film icon where its cross is and "Export" in white Aller Bold where its label is.
+fn export_button(base: &Sp, res: &[&Resources]) -> Option<Sp> {
+    let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
+    let (label, icons) = (font("Aller_Bd")?, font("FontAwesome")?);
+    let (w, h, b) = (base.img.w as usize, base.img.h as usize, base.scale.max(1) as usize);
+    if w <= 2 * b || h <= 2 * b { return None }
+    let mut rgba = base.img.rgba.clone();
+    // the inside: every row in its gradient colour (the row's first inner texel), over the old icon and label
+    for y in b..h - b {
+        let row: [u8; 4] = rgba[(y * w + b) * 4..][..4].try_into().ok()?;
+        for x in b..w - b { rgba[(y * w + x) * 4..][..4].copy_from_slice(&row) }
+    }
+    let baseline = (h as f32 * 0.70).round();
+    stamp(&mut rgba, (w, h), &icons, "\u{f008}", h as f32 * 0.46, w as f32 * 0.075, baseline);
+    stamp(&mut rgba, (w, h), &label, "Export", h as f32 * 0.52, w as f32 * 0.27, baseline);
+    Some(Sp { img: Arc::new(Image { w: w as u32, h: h as u32, rgba }), scale: base.scale })
+}
+
+/// White `text` blended into straight-alpha RGBA, from `x` on a baseline at `baseline` (px).
+fn stamp(rgba: &mut [u8], (w, h): (usize, usize), font: &fontdue::Font, text: &str, px: f32, mut x: f32, baseline: f32) {
+    for ch in text.chars() {
+        let (m, cov) = font.rasterize(ch, px);
+        let (x0, y0) = (x.round() as i32 + m.xmin, baseline as i32 - m.height as i32 - m.ymin);
+        for gy in 0..m.height {
+            for gx in 0..m.width {
+                let (px_, py) = (x0 + gx as i32, y0 + gy as i32);
+                if px_ < 0 || py < 0 || px_ as usize >= w || py as usize >= h { continue }
+                let k = cov[gy * m.width + gx] as f32 / 255.0;
+                let p = &mut rgba[(py as usize * w + px_ as usize) * 4..][..4];
+                for c in &mut p[..3] { *c = (*c as f32 * (1.0 - k) + 255.0 * k).round() as u8 }
+                p[3] = (p[3] as f32 * (1.0 - k) + 255.0 * k).round() as u8;
+            }
+        }
+        x += m.advance_width;
     }
 }
 
@@ -595,7 +640,7 @@ fn comments_parse_like_stable() {
 #[test]
 fn comment_box_commits_like_stable() {
     let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: false };
-    let mut o = ReplayOverlay::new(&skin, &[], Some("p"), "t", false, Some(CommentSetup { online: true, supporter: false, show: false }), 0.0);
+    let mut o = ReplayOverlay::new(&skin, &[], Some("p"), "t", false, Some(CommentSetup { online: true, supporter: false, show: false }), false, 0.0);
     let b = o.comment_box.as_mut().unwrap();
     let i = In { mouse: None, buttons: 0, edits: &[], song: 1000, paused: false, size: (640, 480), cinema: false };
     let mut out = vec![];

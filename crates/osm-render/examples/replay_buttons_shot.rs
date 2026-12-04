@@ -1,6 +1,6 @@
 // dev aid: the replay overlay headless. usage: replay_buttons_shot <w> <h> <out.ppm> [map.osu time_ms]
 // With a map: an Auto play's frame (key overlay on, replay mode) with the overlay spliced in at the HUD, as the game does.
-// OSM_SKIN=<skin folder> uses that skin; OSM_MOUSE=x,y hovers; OSM_COMMENTS=1 opens the comment box (supporter, online replay) with two comments on screen.
+// OSM_EXPORT=1 adds the Export button; OSM_SKIN=<skin folder> uses that skin; OSM_MOUSE=x,y hovers; OSM_COMMENTS=1 opens the comment box (supporter, online replay) with two comments on screen.
 use osm_assets::{Resources, SkinLookup};
 use osm_render::replay_overlay::{parse_comments, CommentSetup, In, ReplayOverlay};
 fn main() {
@@ -10,7 +10,7 @@ fn main() {
     let b: Vec<&Resources> = res.iter().collect();
     let skin = SkinLookup { beatmap_dir: None, skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &b, hires: true };
     let comments = std::env::var_os("OSM_COMMENTS").is_some();
-    let mut o = ReplayOverlay::new(&skin, &b, Some("osu!"), "xi - FREEDOM DiVE [Asteroid]", true, Some(CommentSetup { online: true, supporter: true, show: true }), 0.0);
+    let mut o = ReplayOverlay::new(&skin, &b, Some("osu!"), "xi - FREEDOM DiVE [Asteroid]", true, Some(CommentSetup { online: true, supporter: true, show: true }), std::env::var_os("OSM_EXPORT").is_some(), 0.0);
     o.push_down(0.0);
     let mouse = std::env::var("OSM_MOUSE").ok().and_then(|m| { let (x, y) = m.split_once(',')?; Some((x.parse().ok()?, y.parse().ok()?)) });
     let input = |mouse, buttons| In { mouse, buttons, edits: &[], song: 2000, paused: false, size: (w, h), cinema: false };

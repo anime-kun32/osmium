@@ -161,6 +161,8 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// Easy's recovery) and no resume click is awaited)
     chat_play: std::cell::Cell<(bool, bool)>,
     /// a leaderboard replay to watch next: its inputs, mods and seed
+    /// the next watched replay as an .osr file's bytes (osmium's Export button renders it); video exports running: (process, video, temp .osr)
+    watch_osr: RefCell<Option<Vec<u8>>>, renders: RefCell<Vec<(std::process::Child, PathBuf, PathBuf)>>,
     watch_replay: RefCell<Option<(Vec<Input>, i32, i32, String, i32, (i64, bool))>>, /// the watched replay's player (the next play's marquee and status)
     watch_player: RefCell<Option<String>>, /// the watched replay's score version (its mania scroll speeds)
     watch_version: std::cell::Cell<Option<i32>>,
@@ -1180,6 +1182,40 @@ impl Ctx<'_> {
         }
     }
 
+    /// osmium's Export button: the watched replay (`osr`) rendered to `Videos/<player> - <title>.mp4` by a separate `osmium --render`
+    /// process (the options panel's Video export settings apply); `poll_renders` tells when it's done.
+    fn start_render(&self, osr: &[u8], title: &str, player: &str, h: f32) {
+        let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+        let dir = self.inst.join("Videos");
+        let stem: String = format!("{} - {title}", if player.trim().is_empty() { "Guest" } else { player }).chars().filter(|c| !"\\/:*?\"<>|".contains(*c) && !c.is_control()).collect();
+        let out = (0..).map(|n| dir.join(if n == 0 { format!("{stem}.mp4") } else { format!("{stem} ({n}).mp4") })).find(|p| !p.exists()).unwrap_or_default();
+        let tmp = std::env::temp_dir().join(format!("osmium-export-{}-{}.osr", std::process::id(), self.renders.borrow().len() + now as usize));
+        let log = std::fs::create_dir_all(self.inst.join("Logs")).and_then(|_| std::fs::File::create(self.inst.join("Logs").join("render.log")));
+        let child = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&tmp, osr)).and_then(|_| std::env::current_exe()).and_then(|exe| osm_assets::command(exe)
+            .args(["--no-copy", "--render"]).arg(&tmp).arg(&out).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+            .stderr(log.map_or(std::process::Stdio::null(), std::process::Stdio::from)).spawn());
+        let mut n = self.notes.borrow_mut();
+        match child {
+            Ok(c) => { self.renders.borrow_mut().push((c, out, tmp)); n.show("Rendering the replay to a video in the background...", [138, 43, 226], 4000.0, None, now, h) }
+            Err(e) => { let _ = std::fs::remove_file(&tmp); n.show_default(&format!("Couldn't start the video export: {e}"), now, h) }
+        }
+    }
+
+    /// Video exports that finished: a notification each (the video opens on a click), their temporary replay files removed.
+    fn poll_renders(&self, h: f32) {
+        let mut rs = self.renders.borrow_mut();
+        if rs.is_empty() { return }
+        let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+        rs.retain_mut(|(c, out, tmp)| {
+            let Ok(Some(st)) = c.try_wait() else { return true };
+            let _ = std::fs::remove_file(&*tmp);
+            let mut n = self.notes.borrow_mut();
+            if st.success() { n.show(&format!("Video saved to {}", out.display()), [138, 43, 226], 6000.0, Some(format!("file:{}", out.display())), now, h) }
+            else { n.show_default("The video export failed (see Logs/render.log).", now, h) }
+            false
+        });
+    }
+
     /// A saved score's export (its replay file), like `export_replay`.
     fn export_saved(&self, osr: &Path, sc: &osm_db::Score, title: &str, h: f32) {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
@@ -1633,6 +1669,7 @@ impl Ctx<'_> {
         // the browser build: the player fullscreening the browser (F11, or Esc out of the page's fullscreen) changes the Fullscreen option, like Alt+Enter
         #[cfg(target_os = "wasi")]
         if let Some(fs) = win.take_fullscreen_change() { self.opts.borrow_mut().cfg.set("Fullscreen", if fs { "1" } else { "0" }.into()) }
+        self.poll_renders(win.get_size().1 as f32);
         let was_active = self.active.replace(win.focused());
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         // fullscreen losing focus (after the first second): exclusive fullscreen is left for the desktop, and with MinimiseOnAltTabFullscreen
@@ -2116,7 +2153,7 @@ fn game_main() {
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), discord: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
-        chat: RefCell::new(chat), chat_play: Default::default(), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), watch_online: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
+        chat: RefCell::new(chat), chat_play: Default::default(), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_osr: Default::default(), renders: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), watch_online: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), dl_events: Default::default(), import_rows: Default::default(), import_unpicks: Default::default(), import_chan: mpsc::channel(), import_events: Default::default(), import_progress: Default::default(), import_picks: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(), preview_fade: Default::default(), preview_out: Default::default(), preview_next: Default::default(), preview_t: std::cell::Cell::new(f64::NAN), preview_held: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
@@ -4729,6 +4766,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         *ctx.now_playing.borrow_mut() = Some((title, md5, m("BeatmapID").trim().parse().unwrap_or(0), mode_n as u8, watching));
     }
     // replay mode's marquee (the replay's player; Auto's is "osu!") and the unranked mods' sprite
+    // osmium's Export button: only for a watched replay whose .osr the game has
+    let export_osr = ctx.watch_osr.borrow_mut().take().filter(|_| replay.is_some() && osm_render::extras::enabled());
     let mut replay_overlay = {
         use osm_render::modselect::{AUTO, TARGET};
         let name = replay_player.clone();
@@ -4740,7 +4779,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             online: replaying && watch_online.1,
             supporter: osm_render::bancho::ME.read().ok().is_some_and(|m| m.as_ref().is_some_and(|m| m.privileges & 4 != 0)),
             show: ctx.opts.borrow().cfg.bool("ShowReplayComments", false) });
-        osm_render::replay_overlay::ReplayOverlay::new(&skin, ctx.builtin, (replaying || generated).then_some(name.as_str()), &title, mods & (AUTO | TARGET) != 0 || osm_beatmap::score::custom_rate(mods), comments, now0)
+        osm_render::replay_overlay::ReplayOverlay::new(&skin, ctx.builtin, (replaying || generated).then_some(name.as_str()), &title, mods & (AUTO | TARGET) != 0 || osm_beatmap::score::custom_rate(mods), comments, export_osr.is_some(), now0)
     };
     // the comment server's answers: the fetched comments, a posted one answered, a picked colour
     let (comment_tx, comment_rx) = mpsc::channel::<CommentReply>();
@@ -5103,6 +5142,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             for e in events {
                 match e {
                     Event::Clicked(Button::End) if !ctx.fading_out() => { (retry, to_rank) = (false, false); ctx.fade_out(true) }
+                    Event::Clicked(Button::Export) => if let Some(osr) = &export_osr {
+                        let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str());
+                        let title = osm_render::replay_overlay::display_title(m("Artist"), m("Title"), m("Version"), &map_path.file_name().unwrap_or_default().to_string_lossy());
+                        ctx.start_render(osr, &title, &replay_player, h as f32);
+                    },
                     Event::Clicked(Button::Speed) if loaded_at.is_some() => {
                         let at = started.then(|| paused_at.unwrap_or_else(|| music_time(&engine).max(floor)));
                         ff_rate.set(replay_overlay.next_speed().factor());
@@ -5954,6 +5998,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     }
     // stable submits the play as the Player closes (`HandleScoreSubmission`): a pass, a fail or a quit / retry
     ctx.submitting.set(false);
+    // the play as a replay file, for the Export button when it's watched next
+    let mut own_osr = None;
     if !(replaying || generated) {
         // stable's Pass: set on completion, so leaving after it (Esc, quick retry) still submits a pass
         let passed = (passed || to_rank) && fail.is_none() && session.failed().is_none();
@@ -5973,6 +6019,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         ctx.touch_device.set(flags.touch_device());
         if flags.touch_device() { s.mods |= osm_render::modselect::TD }
         let play = local_play(&s, &md5, &j, !passed, &rec, skip_boundary);
+        own_osr = Some(play.osr());
         // stable's conditions that change during the play: past 8 s after the skip point and over 10,000 score, or passed, and some input
         let counts = (passed || (exit_song - skip_boundary > 8000 && s.score > 10000)) && flags.input_seen;
         if counts {
@@ -5986,7 +6033,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     }
     // the Visual Settings drawer closes with the Player: changed settings give the map its slider's dim
     if vis_dirty { if let Some(v) = &visual { ctx.dim_level.borrow_mut().insert(folder.clone(), v.s.dim as i32); } }
-    if watch_failed && win.is_open() { ctx.replay_to_end.set(true); let inputs = j.inputs.clone(); drop(engine); return game(win, ctx, map_path, Some(inputs)) }
+    if watch_failed && win.is_open() { *ctx.watch_osr.borrow_mut() = own_osr; ctx.replay_to_end.set(true); let inputs = j.inputs.clone(); drop(engine); return game(win, ctx, map_path, Some(inputs)) }
     // stable keeps a Nightcore play's speed on the track, which sends song select back to the preview point
     let nightcore = mods & osm_render::modselect::NC != 0;
     if !nightcore { ctx.play_exit.set(Some((engine.song_time(), !to_rank))) }
@@ -5997,7 +6044,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         match run_ranking(win, ctx, &bm, map_path, &j, replaying || generated, (replaying || generated).then_some(replay_player.as_str()), &engine, &rec, skip_boundary) {
             Action::Retry => return true,
             // (the play's own replay keeps the play's speeds)
-            Action::Replay => { let inputs = j.inputs.clone(); drop(engine); ctx.keep_rates.set(true); return game(win, ctx, map_path, Some(inputs)) }
+            Action::Replay => { *ctx.watch_osr.borrow_mut() = own_osr; let inputs = j.inputs.clone(); drop(engine); ctx.keep_rates.set(true); return game(win, ctx, map_path, Some(inputs)) }
             _ => { if !nightcore { ctx.play_exit.set(Some((engine.song_time(), false))) } return false }
         }
     }
@@ -6193,6 +6240,7 @@ fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, online: Option
     // an online score's replay: the downloaded frames with the score (stable's online scores carry the game's version)
     let r = match fetched { Some((frames, seed)) => osm_db::Replay { score: osm_db::Score { version: osm_assets::game_build(), ..sc.clone() }, frames, seed }, None => osr? };
     if act != Action::Replay { return None }
+    *ctx.watch_osr.borrow_mut() = Some(osm_db::write_score(&osm_db::Score { replay_data: osm_db::compress_replay(&r.frames, r.seed), ..r.score.clone() }));
     // a mania frame's x is the key value: back to held columns (the skin's special column on the right shifts them)
     let stage = (r.score.mode == 3).then(|| {
         let keys = osm_beatmap::mania::keys(&bm, r.score.mods);

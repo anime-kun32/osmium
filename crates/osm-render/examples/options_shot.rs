@@ -1,5 +1,6 @@
 // dev aid: render the options panel headless in a language (downloads `Localisation/<lang>.txt` into the install if missing), 1 s after it opened.
-// usage: options_shot <install> <w> <h> <out.ppm> [lang]  (OSM_LOGIN_ONLY=1: the sign-in panel shown after the intro)
+// usage: options_shot <install> <w> <h> <out.ppm> [lang]  (OSM_LOGIN_ONLY=1: the sign-in panel shown after the intro;
+// OSM_SEARCH=<text>: typed into the search box)
 use osm_assets::{Resources, SkinLookup};
 use osm_render::{draw::Canvas, options::{In, Options}};
 fn main() {
@@ -17,7 +18,8 @@ fn main() {
     for _ in 0..300 { o.update(0.0, &i, (w, h)); if o.lang_gen != gen { break } std::thread::sleep(std::time::Duration::from_millis(100)) }
     if std::env::var_os("OSM_LOGIN_ONLY").is_some() { o.open_login(0.0) } else { o.set_open(true, 0.0) }
     let mut t = 0.0;
-    while t <= 1000.0 { o.update(t, &i, (w, h)); t += 16.0 }
+    let typed = std::env::var("OSM_SEARCH").ok().map(|s| vec![osm_render::text_edit::Edit::typed(&s)]).unwrap_or_default();
+    while t <= 1000.0 { o.update(t, &In { edits: if t == 0.0 { &typed } else { &[] }, ..i }, (w, h)); t += 16.0 }
     let mut cv = Canvas::new(w, h, 0x406080);
     o.draw(&mut cv, t);
     let mut out = format!("P6 {w} {h} 255\n").into_bytes();

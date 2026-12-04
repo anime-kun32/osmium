@@ -153,6 +153,9 @@ impl Play {
         osm_render::submit::Submission { score, replay, exited, fail_time, play_time, visual, storyboard_md5 }
     }
 
+    /// The .osr file's bytes.
+    pub fn osr(&self) -> Vec<u8> { osm_db::write_score(&self.score()) }
+
     /// The whole score: the .osr file's contents (scores.db keeps it without replay data and graph).
     fn score(&self) -> Score {
         let n = |v: i32| v.clamp(0, u16::MAX as i32) as u16 as i16;

@@ -8,15 +8,15 @@ use std::io::Write;
 
 const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
   --map <file.osu>             the beatmap (default: found in Songs/ by the replay's MD5)
-  --size <w>x<h>               output size (default 1920x1080)
-  --fps <n>                    output frame rate (default 60)
-  --blend <n>                  frames blended into each output frame, for motion blur (default 1: off)
+  --size <w>x<h>               output size (default: Options > Video export, 1920x1080)
+  --fps <n>                    output frame rate (default: Options > Video export, 60)
+  --blend <n>                  frames blended into each output frame, for motion blur (default: Options > Video export, 1: off)
   --dim <0-100>                background dim (default: the map's / the game's setting)
   --storyboard on|off  --video on|off  --beatmap-skin on|off  --beatmap-hitsounds on|off   (default: the game's settings)
   --skin <name>                skin folder in Skins/ (default: the game's skin)
   --volume <0-100>  --music-volume <0-100>  --effects-volume <0-100>   (default: the game's volumes)
-  --skip                       skip the intro, like pressing Skip
-  --results <seconds>          how long the results screen shows (default 5)
+  --skip                       skip the intro, like pressing Skip (default: Options > Video export)
+  --results <seconds>          how long the results screen shows (default: Options > Video export, 5)
   --set <Key>=<Value>          any other game setting (osu!.<user>.cfg key) for this render, e.g. --set CursorSize=1.5";
 
 /// ms of game time per 60 Hz frame (the rate stable's per-frame steps assume)
@@ -24,11 +24,21 @@ const FRAME_60: f64 = 1000.0 / 60.0;
 
 fn arg_err(msg: &str) -> ! { fatal(&format!("{msg}\n{USAGE}")) }
 
+/// "<w>x<h>", both even (H.264's 4:2:0) and at least 16.
+fn parse_size(v: &str) -> Option<(usize, usize)> {
+    v.split_once(['x', 'X']).and_then(|(w, h)| Some((w.trim().parse().ok()?, h.trim().parse().ok()?))).filter(|&(w, h): &(usize, usize)| w >= 16 && h >= 16 && w % 2 == 0 && h % 2 == 0)
+}
+
 pub fn run(a: &[String], inst: &Path) {
     if !osm_render::extras::enabled() { fatal("video export is an osmium feature, off with LEGACY set") }
     let (Some(osr), Some(out)) = (a.first().filter(|s| !s.starts_with("--")), a.get(1).filter(|s| !s.starts_with("--"))) else { arg_err("missing the replay or the output file") };
+    // (the game starts exports in the background: they shouldn't take the CPU from it)
+    #[cfg(unix)]
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
     let mut cfg = options::Cfg::load(inst);
-    let (mut map, mut size, mut fps, mut blend, mut skip_intro, mut results) = (None::<PathBuf>, None::<(usize, usize)>, 60u32, 1u32, false, 5.0f64);
+    // the options panel's Video export settings, then the command line
+    let (mut map, mut size, mut fps, mut blend, mut skip_intro, mut results) = (None::<PathBuf>, parse_size(cfg.str("RenderResolution").unwrap_or("")),
+        cfg.num("RenderFps", 60.0).clamp(1.0, 1000.0) as u32, cfg.num("RenderBlend", 1.0).clamp(1.0, 64.0) as u32, cfg.bool("RenderSkipIntro", false), cfg.num("RenderResults", 5.0).clamp(0.0, 3600.0));
     // storyboard, video, beatmap skin, beatmap hitsounds; dim
     let (mut vis, mut dim): ([Option<bool>; 4], Option<f64>) = ([None; 4], None);
     let mut i = 2;
@@ -40,8 +50,7 @@ pub fn run(a: &[String], inst: &Path) {
         match flag {
             "--skip" => { skip_intro = true; i += 1; continue }
             "--map" => map = Some(PathBuf::from(val())),
-            "--size" => size = Some(val().split_once(['x', 'X']).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).filter(|&(w, h): &(usize, usize)| w >= 16 && h >= 16 && w % 2 == 0 && h % 2 == 0)
-                .unwrap_or_else(|| arg_err("--size: <w>x<h>, both even"))),
+            "--size" => size = Some(parse_size(val()).unwrap_or_else(|| arg_err("--size: <w>x<h>, both even"))),
             "--fps" => fps = num(1.0, 1000.0) as u32,
             "--blend" => blend = num(1.0, 64.0) as u32,
             "--dim" => dim = Some(num(0.0, 100.0)),
