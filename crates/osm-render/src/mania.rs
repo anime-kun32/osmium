@@ -734,7 +734,7 @@ impl crate::Scene {
         if let Some(f) = m.sprites.flashlight.as_ref().filter(|_| self.mods & 0x400 != 0) {
             let k = 1.4 * ratio;
             let (fw, fh) = (f.img.w as f32 * k, f.img.h as f32 * k);
-            cv.cmds.push(Cmd::Sprite { img: f.img.clone(), cx: fw / 2.0, cy: 220.0 * ratio, w: fw, h: fh, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
+            cv.cmds.push(Cmd::Sprite { img: f.img.clone(), cx: fw / 2.0, cy: 220.0 * ratio, w: fw, h: fh, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: if self.mod_half & 0x400 != 0 { 0.4 } else { 1.0 }, additive: false });
         }
         self.mania_combo(&mut cv, m, &play, &lay, sp, t, ratio);
         cv.hud = Some(cv.cmds.len());

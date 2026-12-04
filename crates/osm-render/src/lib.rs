@@ -166,7 +166,8 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     pub cursor_out: Option<f64>,
     /// game-clock ms the Player finished loading (its mod icons start appearing); None: icons shown still. `mod_icons_stay`: replay mode
     /// (a replay or Auto), where they don't fade out
-    pub mod_icons_at: Option<f64>, pub mod_icons_stay: bool,
+    pub mod_icons_at: Option<f64>, pub mod_icons_stay: bool, /// mods whose icon a click dimmed to half while watching (their mod bypassed)
+    pub mod_half: i32,
     /// the beatmap's OverlayPosition: Some(true) Above, Some(false) Below, None NoChange (the skin decides)
     overlay_above: Option<bool>,
     /// cfg ProgressBarType: 0 Off, 1 Pie (default), 2 TopRight, 3 BottomRight, 4 Bottom
@@ -326,7 +327,7 @@ impl Scene {
         let target = bm.target.as_ref().map(|_| objs.iter().map(|o| osm_beatmap::slider::beat_length_at(&bm.timing_points, o.start as f64, false) as i32).collect());
         let mut scene = Self { objs, judged, smoke_last, target, spins, results, head_hit, ev: EventCache::default(), end_max, mods, span, preempt, radius: df.circle_radius as f32, cs_scale: difficulty::cs_scale(d("CircleSize", 5.0), mods), stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, key_overlay_on_top: false, mouse_lamps: true, interface: true, lead_in: -skip::song_start(bm, preempt, 0), layers: (1.0, 1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
             // countdown on when the key is missing (stable's default)
-            warnings: skinned::warning_flashes(&bm.breaks, span.0, preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, score_meter: 2, score_meter_scale: 1.0, hud_info: Default::default(), live_pp: None, hit_lighting: true, my_pc_sucks: false, hidden_first_approach: true, cursor_out: None, mod_icons_at: None, mod_icons_stay: false, flashlight: None, knob_scale: None, completed: None, frozen: None, draws: Default::default(), mania: None, catch: None, taiko: None,
+            warnings: skinned::warning_flashes(&bm.breaks, span.0, preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, score_meter: 2, score_meter_scale: 1.0, hud_info: Default::default(), live_pp: None, hit_lighting: true, my_pc_sucks: false, hidden_first_approach: true, cursor_out: None, mod_icons_at: None, mod_icons_stay: false, mod_half: 0, flashlight: None, knob_scale: None, completed: None, frozen: None, draws: Default::default(), mania: None, catch: None, taiko: None,
             overlay_above: match bm.general.get("OverlayPosition").map(|v| v.trim().to_ascii_lowercase()).as_deref() { Some("above" | "2") => Some(true), Some("below" | "1") => Some(false), _ => None },
             bm_combo, beatmap_skin: true, bm_border: bm.colours.get("SliderBorder").copied(), bm_track: bm.colours.get("SliderTrackOverride").copied() };
         scene.ev = scene.event_cache();

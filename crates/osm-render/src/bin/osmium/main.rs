@@ -544,7 +544,8 @@ impl Ctx<'_> {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         self.mode.set(mode);
         // a press held on something clickable keeps every scroll area off the wheel (stable's handled click)
-        osm_render::click::frame(win.mouse_buttons() & 3 != 0);
+        let mbits = |f: &dyn Fn(MouseButton) -> bool| [MouseButton::Left, MouseButton::Right, MouseButton::Middle].iter().enumerate().fold(0u8, |m, (k, &b)| m | (f(b) as u8) << k);
+        osm_render::click::frame(mbits(&|b| win.get_mouse_down(b)), mbits(&|b| win.is_mouse_pressed(b)));
         // the Exit sequence turns input handling off: nothing is hovered or clicked (the window drops the buttons and keys; the
         // cursor still moves, for the menu's parallax)
         let exiting = !self.exit_at.get().is_nan();
@@ -4674,6 +4675,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // game-clock ms of the load completion (f64 bits, NaN until then): the mod icons start from it
     let load_time = Arc::new(osm_audio::AtomicU64::new(f64::NAN.to_bits()));
     let load_time_r = load_time.clone();
+    // the mod icons dimmed to half by a click (their mod bypassed), for the draw thread
+    let mod_half = Arc::new(std::sync::atomic::AtomicI32::new(0));
+    let mod_half_r = mod_half.clone();
     let sb_skin = osm_render::storyboard::SkinSprites { skin_dir: ctx.skin_dir.borrow().clone(), builtin: ctx.builtin, game_dir: ctx.inst.to_path_buf(), beatmap_skin_off: vs.skin_off };
     let (sb_r, bm_r, folder_r, skin_dir_r, border) = (sb.clone(), bm.clone(), folder.clone(), Some(sb_skin), ctx.skin().find("masking-border"));
     let scale_mode = match ctx.opts.borrow().cfg.str("ScaleMode") { Some("Letterbox" | "0") => 0, Some("WidescreenAlways" | "2") => 2, _ => 1 };
@@ -4736,6 +4740,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             scene.layers = layers;
             scene.clock = Some(clock);
             scene.flashlight = fl;
+            scene.mod_half = mod_half_r.load(Relaxed);
             scene.knob_scale = knob;
             bg.set_level(f64::from_bits(dim_r.load(Relaxed)), no_fun);
             bg.loaded = load_done_r.load(Relaxed);
@@ -4951,6 +4956,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // the replay speed button's factor: stable's playback rate change goes to the frequency with NC (pitch follows), else the tempo;
     // the offset follows the current rate (stable works it out on every update)
     let ff_rate = std::cell::Cell::new(1.0f64);
+    // clicking a speed mod's icon while watching (stable's mod bypass): its factor on the playback rate, kept under the replay speed button's
+    let mut bypass_rate = 1.0f64;
     let (map_offset, universal_offset) = {
         let (local, online) = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or((0, 0), |d| d.offsets);
         let rate = osm_beatmap::score::rate(mods);
@@ -5158,6 +5165,31 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             let mut events = if loaded_at.is_some() { replay_overlay.update(now, &input) } else { vec![] };
             let typing = typing || replay_overlay.typing();
             if (replaying || generated) && !taken.keys && !typing && win.is_key_pressed(Key::KeyF) { events.push(Event::Clicked(Button::Speed)) }
+            // the music's position before a playback rate change this frame (restarted there at the new rate below)
+            let mut retempo = None;
+            // while watching, the mod icons are clickable: Flashlight / the speed mods toggle off and on ("bypassed": the icon at half
+            // alpha, the light at 0.4 and its slider dimming lighter, the speed undone). A click while the icon still pops in finds it
+            // short of full alpha, so it takes the switching-back-on path: the light stays full, a speed mod speeds up once more.
+            let mouse_press = [MouseButton::Left, MouseButton::Right].iter().any(|&b| win.is_mouse_pressed(b));
+            if let (true, true, false, Some(at)) = (replaying || generated, mouse_press, taken.mouse, Some(f64::from_bits(load_time.load(Relaxed))).filter(|t| !t.is_nan())) {
+                let (mx, my) = win.get_mouse_pos();
+                let r = h as f32 / 480.0;
+                if let Some((bit, popping)) = osm_render::skinned::mod_icon_at(&ctx.sprites.borrow(), mods, now - at, (mx / r, my / r), w as f32 / r) {
+                    osm_render::click::landed();
+                    let half = mod_half.load(Relaxed) & bit != 0;
+                    let bypass = !popping && !half;
+                    use osm_render::modselect::{DT, FL, HT, NC};
+                    let speed = match bit { b if b == DT || b == NC => Some(1.5), b if b == HT => Some(0.75), _ => None };
+                    if speed.is_some() || bit == FL {
+                        if !popping { mod_half.fetch_xor(bit, Relaxed); }
+                        if let Some(k) = speed {
+                            if loaded_at.is_some() { retempo = Some(started.then(|| paused_at.unwrap_or_else(|| music_time(&engine).max(floor)))) }
+                            bypass_rate *= if bypass { 1.0 / k } else { k };
+                            ff_rate.set(replay_overlay.speed().factor() * bypass_rate);
+                        }
+                    }
+                }
+            }
             for e in events {
                 match e {
                     Event::Clicked(Button::End) if !ctx.fading_out() => { (retry, to_rank) = (false, false); ctx.fade_out(true) }
@@ -5167,19 +5199,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                         ctx.start_render(osr, &title, &replay_player, h as f32);
                     },
                     Event::Clicked(Button::Speed) if loaded_at.is_some() => {
-                        let at = started.then(|| paused_at.unwrap_or_else(|| music_time(&engine).max(floor)));
-                        ff_rate.set(replay_overlay.next_speed().factor());
-                        match fail.as_mut() {
-                            // failing: the tempo changes under the fail's frequency drop (with NC the frequency changes, and the next
-                            // drop step sets its own again); the fail menu has the music stopped
-                            Some(f) => if paused_at.is_none() && mods & osm_render::modselect::NC == 0 {
-                                let at = f.retempo(now, music_speed().0);
-                                engine = start_music(music.clone(), at);
-                                engine.music_rate(f.freq_ratio());
-                            }
-                            // the music restarts where it is at the new speed (paused: and stays paused)
-                            None => if let Some(at) = at { engine = start_music(music.clone(), at); floor = at; if paused_at.is_some() { engine.pause(true) } }
-                        }
+                        retempo = Some(started.then(|| paused_at.unwrap_or_else(|| music_time(&engine).max(floor))));
+                        ff_rate.set(replay_overlay.next_speed().factor() * bypass_rate);
                     }
                     Event::Clicked(Button::Collections) => {
                         let db = std::fs::read(ctx.inst.join("collection.db")).ok().and_then(|b| osm_db::parse_collections(&b).ok());
@@ -5214,6 +5235,19 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                     Event::ShowComments(on) => ctx.opts.borrow_mut().cfg.set("ShowReplayComments", if on { "1" } else { "0" }.into()),
                     Event::Notice(text, ms) => ctx.notice.borrow_mut().show(&text, ms, now, h as f32),
                     Event::Sound(n) => play_ui(&[n]),
+                }
+            }
+            if let Some(at) = retempo {
+                match fail.as_mut() {
+                    // failing: the tempo changes under the fail's frequency drop (with NC the frequency changes, and the next
+                    // drop step sets its own again); the fail menu has the music stopped
+                    Some(f) => if paused_at.is_none() && mods & osm_render::modselect::NC == 0 {
+                        let at = f.retempo(now, music_speed().0);
+                        engine = start_music(music.clone(), at);
+                        engine.music_rate(f.freq_ratio());
+                    }
+                    // the music restarts where it is at the new speed (paused: and stays paused)
+                    None => if let Some(at) = at { engine = start_music(music.clone(), at); floor = at; if paused_at.is_some() { engine.pause(true) } }
                 }
             }
             if let Some(tip) = replay_overlay.tooltip() { ctx.tip.borrow_mut().set(Some(tip), now) }
@@ -5294,6 +5328,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         ctx.ripple_play.set((!active && idle.0 > 1000.0 && paused_at.is_none() && visual.as_ref().is_none_or(|v| v.hidden()) && !ctx.dialogs.borrow().open(), replaying || generated));
         // The Pause binding or Esc
         let (left, right, smoke, pause_key) = { let b = &ctx.opts.borrow().binds; (b.key(OSM_LEFT), b.key(OSM_RIGHT), b.key(OSM_SMOKE), b.key(PAUSE)) };
+        // the game keys click like the mouse buttons (not while watching: the replay's presses don't click)
+        if !(replaying || generated) { osm_render::click::game(win.is_xna_down(left) || win.is_xna_down(right), win.is_xna_pressed(left) || win.is_xna_pressed(right)) }
         // (not while the chat has the keyboard: there Esc only closes it; F-keys still get through, so an F-key Pause binding works)
         let f_key = pause_key.strip_prefix('F').is_some_and(|n| n.parse::<u32>().is_ok());
         let esc = !typing && (!ctx.opts_took.get() && win.is_key_pressed(Key::Escape) || (!ctx.opts_took.get() || f_key) && win.is_xna_pressed(pause_key))

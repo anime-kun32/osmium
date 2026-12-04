@@ -264,6 +264,22 @@ fn hud_tween(hb: Option<(i32, i32)>, t: i32, dur: f32, hide: fn(f32) -> f32, sho
 /// Mod icon `dt` game-clock ms after its appearance (icon k appears k·500 ms after the load): (alpha, scale). Fade 0 -> 1 and scale
 /// 2 -> 1 (ease out) over 400 ms; outside replay mode a 1 -> 0 fade over 5000 ms from the same start takes over once the first ends
 /// (the first active fade wins), then the icon is gone.
+/// The mod icon under the mouse while watching (virtual units, `vw` the field width), `since_load` ms after the Player loaded:
+/// (its Mods bit, still popping in). Icons take clicks once they show; a later one lies over an earlier.
+pub fn mod_icon_at(sp: &Sprites, mods: i32, since_load: f64, m: (f32, f32), vw: f32) -> Option<(i32, bool)> {
+    let mut hit = None;
+    for (k, (bit, _)) in crate::ranking::MODS.iter().filter(|m| crate::ranking::mod_slots(mods).contains(&m.1)).enumerate() {
+        let dt = since_load - 500.0 * k as f64;
+        let x = vw - (30.0 + 50.0 * k as f32);
+        let Some((_, sc)) = mod_icon_frame(dt, true).filter(|f| f.0 > 0.0) else { continue };
+        if let Some((_, icon)) = sp.mod_icons.iter().find(|i| i.0 == *bit) {
+            let (hw, hh) = (icon.img.w as f32 / icon.scale as f32 * 0.625 * sc / 2.0, icon.img.h as f32 / icon.scale as f32 * 0.625 * sc / 2.0);
+            if (m.0 - x).abs() <= hw && (m.1 - 94.0).abs() <= hh { hit = Some((*bit, dt <= 400.0)) }
+        }
+    }
+    hit
+}
+
 pub fn mod_icon_frame(dt: f64, stay: bool) -> Option<(f32, f32)> {
     let x = (dt / 400.0).clamp(0.0, 1.0) as f32;
     let scale = 2.0 - x * (2.0 - x);
@@ -1340,7 +1356,7 @@ impl Scene {
         cv.overlay = playfield_end;
         // Flashlight: the ruleset's layer after the hit objects (the storyboard Overlay layer goes under it), under the HUD
         if let (Some(fl), Some(img)) = (&self.flashlight, &sp.flashlight) {
-            fl.draw(&mut cv, img);
+            fl.draw(&mut cv, img, self.mod_half & crate::modselect::FL != 0);
             // taiko's Flashlight also blacks out everything right of the 4:3 field's 640 units
             if self.taiko.is_some() && w as f32 > 640.0 * ratio { crate::taiko::rect(&mut cv, 640.0 * ratio, 0.0, w as f32 - 640.0 * ratio, h as f32, 1.0) }
         }
@@ -1793,6 +1809,8 @@ impl Scene {
         let icons_dt = self.mod_icons_at.zip(self.clock.as_ref()).map(|(at, c)| c.1 - at);
         for (k, (bit, _)) in crate::ranking::MODS.iter().filter(|m| crate::ranking::mod_slots(self.mods).contains(&m.1)).enumerate() {
             let (a, sc) = match icons_dt { Some(dt) => mod_icon_frame(dt - 500.0 * k as f64, self.mod_icons_stay).unwrap_or((0.0, 1.0)), None => (1.0, 1.0) };
+            // (clicked while watching: half alpha once its pop-in is over)
+            let a = if self.mod_half & bit != 0 && icons_dt.is_some_and(|dt| dt - 500.0 * k as f64 > 400.0) { 0.5 } else { a };
             if let Some((_, icon)) = sp.mod_icons.iter().find(|i| i.0 == *bit).filter(|_| a > 0.0) { blit(cv, icon, (w as f32 / ratio - mx) * ratio, 94.0 * ratio, ratio, 0.625 * sc, (255, 255, 255), a * layer_a) }
             mx += if self.mod_icons_stay { 50.0 } else { 10.0 };
         }

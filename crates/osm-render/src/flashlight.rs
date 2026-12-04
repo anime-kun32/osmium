@@ -49,13 +49,14 @@ impl Flashlight {
         self.scale = if self.scale > goal { (self.scale - d).max(goal) } else { (self.scale + d).min(goal) };
     }
 
-    pub(crate) fn draw(&self, cv: &mut Canvas, img: &Sp) {
+    /// `bypassed`: its mod icon clicked off while watching: the light at 0.4 alpha, the slider dimming at 120/255 of its own.
+    pub(crate) fn draw(&self, cv: &mut Canvas, img: &Sp, bypassed: bool) {
         let r = self.size.1 / 480.0;
         if self.lights_out > 0.0 {
             let (w, h) = self.size;
-            cv.cmds.push(Cmd::Tris { pts: vec![(0.0, 0.0), (w, 0.0), (w, h), (0.0, 0.0), (w, h), (0.0, h)], rgb: [0.0; 3], alpha: self.lights_out, additive: false });
+            cv.cmds.push(Cmd::Tris { pts: vec![(0.0, 0.0), (w, 0.0), (w, h), (0.0, 0.0), (w, h), (0.0, h)], rgb: [0.0; 3], alpha: self.lights_out * if bypassed { 120.0 / 255.0 } else { 1.0 }, additive: false });
         }
-        sprite(cv, img, self.pos.0, self.pos.1, r, self.scale, 0.0, (0, 0, 0), 1.0, false);
+        sprite(cv, img, self.pos.0, self.pos.1, r, self.scale, 0.0, (0, 0, 0), if bypassed { 0.4 } else { 1.0 }, false);
     }
 }
 

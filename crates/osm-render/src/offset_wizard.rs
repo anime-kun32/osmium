@@ -102,7 +102,7 @@ impl OffsetWizard {
             (m.0 - (c.pos.0 + 8.0)).abs() <= 8.0 && (m.1 - (c.pos.1 + 8.0)).abs() <= 8.0 || (m.0 >= c.pos.0 + 20.0 && m.0 <= c.pos.0 + 20.0 + lw && (m.1 - (c.pos.1 + 8.0)).abs() <= 8.0)
         };
         let which = [hit(&self.half, self), hit(&self.double, self), hit(&self.other, self)].iter().position(|&b| b).map(|k| k as u8);
-        if i.press { self.pressed = which }
+        if i.press { self.pressed = which; if which.is_some() { crate::click::landed() } }
         if i.release {
             if let (Some(k), true) = (self.pressed.take(), true) {
                 if which == Some(k) {

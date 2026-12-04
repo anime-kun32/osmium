@@ -91,6 +91,7 @@ impl Skip {
         if !self.active { return false }
         let hov = self.rect(size).is_some_and(|(x, y, w, h)| mouse.0 >= x && mouse.0 < x + w && mouse.1 >= y && mouse.1 < y + h);
         if hov != self.hovered { self.hovered = hov; self.tween(if hov { 1.0 } else { 0.6 }, 300.0, now) }
+        if click && hov { crate::click::landed() }
         if (click && hov || key) && self.pending.is_none() { self.pending = Some(now + delay) }
         if t >= self.target { self.active = false; self.tween(0.0, 200.0, now); return false }
         if self.pending.is_some_and(|p| now >= p) {

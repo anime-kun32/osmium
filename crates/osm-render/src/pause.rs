@@ -227,7 +227,7 @@ impl Pause {
                     }
                 }
                 if !input { return (sounds, Action::None) }
-                if click { if let Some(i) = (0..3).find(|&i| self.hover[i].0) { let a = self.activate(i, now, &mut sounds); return (sounds, a) } }
+                if click { if let Some(i) = (0..3).find(|&i| self.hover[i].0) { crate::click::landed(); let a = self.activate(i, now, &mut sounds); return (sounds, a) } }
                 for &k in keys {
                     match k {
                         '\x1b' if self.failed => return (sounds, Action::Back),
@@ -256,6 +256,8 @@ impl Pause {
                 let hov = (mouse.0 - self.at.0).powi(2) + (mouse.1 - self.at.1).powi(2) < r * r;
                 if hov != self.cur_hover.0 { self.cur_hover = (hov, now) }
                 if keys.contains(&'\x1b') { self.pause(now, mouse, size); return (sounds, Action::Pause) }
+                // (the resume cursor is a clickable sprite)
+                if input && hov && click { crate::click::landed() }
                 if (self.instant || input && hov && click) && now - self.since >= 800.0 { self.state = State::Hidden; return (sounds, Action::Resume) }
                 (sounds, Action::None)
             }

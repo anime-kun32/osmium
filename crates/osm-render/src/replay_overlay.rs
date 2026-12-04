@@ -284,6 +284,7 @@ impl ReplayOverlay {
     pub fn push_down(&mut self, now: f64) { if self.pushed.is_none() { self.pushed = Some(now) } }
 
     /// The speed button's next step (its click or F); returns the new speed.
+    pub fn speed(&self) -> Speed { self.speed }
     pub fn next_speed(&mut self) -> Speed { self.speed = self.speed.next(); self.retexture(); self.speed }
 
     /// The discussion button: its comment box opens / closes.
@@ -329,7 +330,7 @@ impl ReplayOverlay {
                 b.hovered = hov;
                 b.tint = (tint_at(b.tint, now), if hov { HOVER } else { WHITE }, now);
             }
-            if hov && press { out.push(Event::Clicked(b.kind)) }
+            if hov && press { crate::click::landed(); out.push(Event::Clicked(b.kind)) }
         }
         if out.contains(&Event::Clicked(Button::Discussion)) { self.toggle_discussion(now) }
         out
@@ -541,6 +542,7 @@ impl CommentBox {
                     else if let Some(k) = (0..checks).find(|&k| self.checks[k].hit(p, label_w[k])) { Some(Press::Check(k)) }
                     else if self.show.hit(p, show_w) { Some(Press::Show) }
                     else { if swatch(p) { out.push(Event::PickColour) } None };
+                if what.is_some() { crate::click::landed() }
                 what.map(|w| (w, p))
             });
         }
