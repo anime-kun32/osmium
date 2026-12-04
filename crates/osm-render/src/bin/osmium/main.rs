@@ -3651,8 +3651,17 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         if action == Action::Preview || action == Action::Options && !same_set { switch = now_sel.clone() }
         // (not for the roll's silent selections: no preview call, is in the skipped change block)
         else if now_sel != last_sel && same_set && !sel.rolling() {
-            // same set, other difficulty: the same audio continues and cuts the level to a third (before 98 % of the track)
-            if let (Some(e), Some(t)) = (engine.as_ref(), track.as_ref()) { if !*paused && e.song_time() / t.music.len_ms() < 0.98 { ctx.music_k.set((ctx.music_k.get() / 3.0).floor().max(10.0)) } }
+            // same set, other difficulty: stable keeps the track only when the AudioFilename matches too; another file loads at once
+            // (no fade-out) and fades in from its preview point
+            let audio = |bm: &osm_beatmap::Beatmap| bm.general.get("AudioFilename").cloned();
+            let new_audio = now_sel.as_deref().and_then(|p| std::fs::read(p).ok()).map(|b| audio(&osm_beatmap::parse_headers(&osm_beatmap::decode(&b))));
+            if let Some(p) = now_sel.as_ref().filter(|_| track.as_ref().is_none_or(|t| Some(audio(&t.bm)) != new_audio)) {
+                if let Some(mut e) = engine.take() { e.stop() }
+                loader.request(p, true);
+                (switch, *paused) = (None, false);
+            }
+            // the same audio continues and cuts the level to a third (before 98 % of the track)
+            else if let (Some(e), Some(t)) = (engine.as_ref(), track.as_ref()) { if !*paused && e.song_time() / t.music.len_ms() < 0.98 { ctx.music_k.set((ctx.music_k.get() / 3.0).floor().max(10.0)) } }
         }
         last_sel = now_sel;
         if let Some(p) = switch.clone() {

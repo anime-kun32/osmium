@@ -129,6 +129,13 @@ pub struct Load<'a> {
     pub storyboard: Option<&'a str>,
 }
 
+/// Only the header sections ([General], [Metadata], [Difficulty], ...), like stable's header read on selection.
+pub fn parse_headers(text: &str) -> Beatmap {
+    let mut bm = Beatmap { format_version: 14, ..Default::default() };
+    loader::header_pass(&mut bm, text);
+    bm
+}
+
 pub fn parse_with(text: &str, load: &Load) -> Beatmap {
     let mut bm = Beatmap { format_version: 14, ..Default::default() };
     loader::header_pass(&mut bm, text);
