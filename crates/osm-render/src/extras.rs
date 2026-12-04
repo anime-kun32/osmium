@@ -29,6 +29,7 @@
 //! - video export (`osmium --render <replay.osr> <out>`: a replay and its results rendered to a video file): refused (game binary, `export`)
 //! - touch aiming while playing (the first finger moves the cursor, the others press): stable's touch handler, where the first two
 //!   fingers press and the newest one moves the cursor (`window_touch.rs`, `Input::touch_aim`)
+//! - the replay overlay (buttons, marquee, comments) drawn above the HUD and key overlay: under them, as in stable (game binary, `play`)
 //! - touchpad scrolling passed on in whole notches (50 px each): any movement in a frame is a wheel step, as in stable (`window.rs`)
 //!
 //! Not covered (they replace things the port can't do as stable does, or are platform glue): the "Not implemented" notice, the

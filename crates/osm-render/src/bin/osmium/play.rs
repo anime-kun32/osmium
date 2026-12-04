@@ -1840,6 +1840,8 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             // cursor after the whole Player
             let cursor = cv.cursor.map(|c| cv.cmds.split_off(c.min(cv.cmds.len())));
             sparkles.draw(&mut cv, &play_sprites, now, 1.0);
+            // osmium: above the HUD and key overlay, so they don't cover the buttons (stable: under them)
+            let overlay_at = overlay_at.filter(|_| !osm_render::extras::enabled());
             if loaded_at.is_some() { replay_overlay.draw(&mut cv, now, t, layers.1, cinema, overlay_at) }
             if let Some(s) = skip.as_ref().filter(|_| !cinema) { s.draw(&mut cv, now) } // Cinema: its layer is at alpha 0
             if let Some(e) = &epilepsy { e.draw(&mut cv, now, loaded_at.is_some()) }
