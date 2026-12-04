@@ -128,6 +128,8 @@ impl Channel {
 /// A user the server told us about (stable's `User` in the online list).
 pub struct OnlineUser {
     pub id: i32, pub name: String, pub pres: Option<Presence>, pub stats: Option<Stats>, pub is_osu: bool, pub friend: bool, pub connected: bool,
+    /// stable's `User.Rank`: from the presence or the stats, whichever came last
+    rank: i32,
     /// the first presence arrived; the status line ("HH:mm @ place\nAction map") and when it last changed (shown for 4 s, faded over 1)
     loaded: bool, status: String, status_at: f64,
     /// panel place in the users area (content units), hover (on, since), background colour, avatar
@@ -136,10 +138,10 @@ pub struct OnlineUser {
 
 impl OnlineUser {
     fn new(id: i32) -> Self {
-        Self { id, name: String::new(), pres: None, stats: None, is_osu: false, friend: false, connected: true, loaded: false, status: String::new(), status_at: f64::MIN,
+        Self { id, name: String::new(), pres: None, stats: None, rank: 0, is_osu: false, friend: false, connected: true, loaded: false, status: String::new(), status_at: f64::MIN,
             pos: Mover::new((0.0, 0.0)), placed: false, hov: (false, f64::MIN), bg: Fader::new([10, 29, 75]), border: Fader::new(darken([10, 29, 75], 0.2)), avatar: None, avatar_asked: false }
     }
-    fn rank(&self) -> i32 { self.stats.as_ref().map(|s| s.rank).or(self.pres.as_ref().map(|p| p.rank)).unwrap_or(0) }
+    fn rank(&self) -> i32 { self.rank }
     fn mode(&self) -> u8 { self.stats.as_ref().map(|s| s.status.mode).or(self.pres.as_ref().map(|p| p.mode)).unwrap_or(0) }
     fn location(&self) -> &'static str { COUNTRIES.get(self.pres.as_ref().map_or(0, |p| p.country) as usize).copied().unwrap_or("Unknown") }
     fn permissions(&self) -> u8 { self.pres.as_ref().map_or(0, |p| p.permissions) }
@@ -564,6 +566,7 @@ impl Chat {
         let u = self.users.get_mut(&id).unwrap();
         u.name = p.name.clone();
         if !u.is_osu || p.is_osu { u.is_osu = p.is_osu }
+        u.rank = p.rank;
         u.pres = Some(p);
         if !u.loaded {
             u.loaded = true;
@@ -576,7 +579,7 @@ impl Chat {
 
     pub fn stats(&mut self, s: Stats, now: f64) {
         let id = s.user_id;
-        if let Some(u) = self.users.get_mut(&id) { u.stats = Some(s); self.status_line(id, now) }
+        if let Some(u) = self.users.get_mut(&id) { u.rank = s.rank; u.stats = Some(s); self.status_line(id, now) }
         if id == self.me_id { self.modes = [false; 4]; let m = self.users.get(&id).map_or(0, |u| u.mode()) as usize; self.modes[m.min(3)] = true }
     }
 
@@ -2220,7 +2223,8 @@ impl Chat {
             cv.cmds.push(Cmd::Sprite { img: av, cx: (px + 23.0 * k) * r, cy: (py + 23.0 * k) * r, w: w * r, h: h * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: a, additive: false });
         }
         if let Some(m) = mode.and_then(|m| self.tex.modes[m].clone()) { sprite_tl(cv, &m, (px + 176.0 * k, py), k, WHITE, mode_a * a) }
-        if rank != 0 {
+        // ("#rank" only once stats arrived: stable's rank text is empty until then)
+        if rank != 0 && u.stats.is_some() {
             let (c, ra) = bancho::rank_colour(rank);
             self.text(cv, &format!("#{rank}"), 36.0 * k, 0, false, (px + 204.0 * k, py + 14.0 * k), (1.0, 0.0), c, ra as f32 / 255.0 * a, None);
         }

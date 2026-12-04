@@ -424,16 +424,37 @@ pub struct Me {
     pub privileges: i32,
     /// text shown in place of the stats line until new stats arrive (score submission's "Submitting score...")
     pub info: Option<String>,
-    /// the last rank change ("+3" up, "-1" down) and when it arrived: the panel shows it rising off the rank
-    pub rank_change: Option<(String, std::time::Instant)>,
+    /// stable's `User.Rank`: set by the user's presence and by stats, whichever came last (shown once stats arrived)
+    pub rank: i32,
+    /// what new stats changed, for the panel's popups (kept while they show)
+    pub changes: Vec<StatChange>,
 }
 
+/// What one stats update changed (stable's `User.ReceiveUserStats`): the rank ("+3" up, "-1" down), the ranked score ("+1,234",
+/// .NET's "0,0": at least two digits) and the accuracy ("+0.12", .NET's "n"; up or down), with the info text they're placed by.
+#[derive(Clone, Debug)]
+pub struct StatChange { pub at: std::time::Instant, pub rank: Option<String>, pub score: Option<String>, pub acc: Option<(String, bool)>, pub info_before: String }
+
 impl Me {
-    /// New stats from the server; a rank change shows only after the first stats and while the play mode stays the same.
+    /// The user's own presence: its rank replaces the shown one (no change popup).
+    pub fn receive_presence(&mut self, rank: i32) { self.rank = rank }
+
+    /// New stats from the server. Changes show only after the first stats and while the play mode stays the same; the rank's
+    /// against the last rank from either source.
     pub fn receive_stats(&mut self, s: Stats) {
-        if let Some(old) = self.stats.as_ref().filter(|o| o.status.mode == s.status.mode && o.rank != s.rank) {
-            self.rank_change = Some((format!("{}{}", if old.rank > s.rank { "+" } else { "" }, old.rank - s.rank), std::time::Instant::now()));
+        self.changes.retain(|c| c.at.elapsed().as_secs_f64() < 6.0);
+        if let Some(old) = self.stats.as_ref().filter(|o| o.status.mode == s.status.mode) {
+            let acc = |a: f32| ((a * 100.0) as f64 * 100.0).round_ties_even() / 100.0;
+            let (a0, a1) = (acc(old.accuracy), acc(s.accuracy));
+            let d = s.ranked_score - old.ranked_score;
+            let c = StatChange { at: std::time::Instant::now(),
+                rank: (s.rank != self.rank).then(|| format!("{}{}", if self.rank > s.rank { "+" } else { "" }, self.rank - s.rank)),
+                score: (d != 0).then(|| format!("{}{}", if d > 0 { "+" } else { "" }, if d.abs() < 10 { format!("{}0{}", if d < 0 { "-" } else { "" }, d.abs()) } else { grouped(d) })),
+                acc: (a1 != a0).then(|| { let r = ((a1 - a0) * 100.0).round_ties_even() / 100.0; (format!("{}{}{:.2}", if a1 > a0 { "+" } else { "" }, if r < 0.0 { "-" } else { "" }, r.abs()), a1 > a0) }),
+                info_before: self.info.clone().unwrap_or_else(|| info_text(old, "Never played")) };
+            if c.rank.is_some() || c.score.is_some() || c.acc.is_some() { self.changes.push(c) }
         }
+        self.rank = s.rank;
         (self.stats, self.info) = (Some(s), None);
     }
 }
@@ -471,15 +492,21 @@ mod tests {
     #[test]
     fn rank_changes_after_the_first_stats() {
         let mut me = Me::default();
+        let last = |me: &Me| me.changes.last().map(|c| (c.rank.clone(), c.score.clone(), c.acc.clone()));
         me.receive_stats(Stats { rank: 10, ..Default::default() });
-        assert!(me.rank_change.is_none());
+        assert!(me.changes.is_empty());
         me.receive_stats(Stats { rank: 11, ..Default::default() });
-        assert_eq!(me.rank_change.as_ref().unwrap().0, "-1");
-        me.receive_stats(Stats { rank: 8, ..Default::default() });
-        assert_eq!(me.rank_change.as_ref().unwrap().0, "+3");
-        me.rank_change = None;
+        assert_eq!(last(&me), Some((Some("-1".into()), None, None)));
+        me.receive_stats(Stats { rank: 8, ranked_score: 5, accuracy: 0.9512, ..Default::default() });
+        assert_eq!(last(&me), Some((Some("+3".into()), Some("+05".into()), Some(("+95.12".into(), true)))));
+        // the presence's rank is the one the next change counts from, and the one shown
+        me.receive_presence(6);
+        me.receive_stats(Stats { rank: 6, ranked_score: 1234, accuracy: 0.95, ..Default::default() });
+        assert_eq!(last(&me), Some((None, Some("+1,229".into()), Some(("-0.12".into(), false)))));
+        assert_eq!(me.rank, 6);
+        let n = me.changes.len();
         me.receive_stats(Stats { rank: 9, status: Status { mode: 1, ..Default::default() }, ..Default::default() });
-        assert!(me.rank_change.is_none());
+        assert_eq!(me.changes.len(), n);
     }
 
     #[test]

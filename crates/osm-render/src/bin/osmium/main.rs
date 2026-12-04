@@ -1157,7 +1157,7 @@ impl Ctx<'_> {
                 online::Event::Presence(p) if Some(p.user_id) == me_id => {
                     o.cfg.set("Username", p.name.clone());
                     let new_country = bancho::ME.read().unwrap().as_ref().is_some_and(|m| m.country != Some(p.country));
-                    bancho::update_me(|m| if let Some(m) = m { m.name = p.name; m.country = Some(p.country) });
+                    bancho::update_me(|m| if let Some(m) = m { m.name = p.name; m.country = Some(p.country); m.receive_presence(p.rank) });
                     // the skin layouts' `PlayerFlag`
                     if new_country { ui.net.send(online::Cmd::Flag(bancho::COUNTRY_CODES.get(p.country as usize).copied().unwrap_or("__").into())) }
                 }

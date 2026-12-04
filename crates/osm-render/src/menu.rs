@@ -196,7 +196,11 @@ pub struct UserPanel { bg: Option<Sp>, levelbar_bg: Option<Sp>, levelbar: Option
     hover: (bool, f64) }
 
 struct PanelText { h: usize, gen: u64, /// the offline player name drawn
-    offline: String, name: Option<Arc<Image>>, info: Option<Arc<Image>>, rank: Option<Arc<Image>>, change: Option<Arc<Image>> }
+    offline: String, name: Option<Arc<Image>>, info: Option<Arc<Image>>, rank: Option<Arc<Image>>,
+    /// per stats change: its rank, ranked score and accuracy texts and the width (virtual) of the info text then
+    changes: Vec<ChangeText> }
+
+struct ChangeText { rank: Option<Arc<Image>>, score: Option<Arc<Image>>, acc: Option<(Arc<Image>, bool)>, info_w: f32 }
 
 impl UserPanel {
     pub(crate) fn new(skin: &SkinLookup, res: &[&Resources], pos: (f32, f32)) -> Self {
@@ -277,31 +281,45 @@ impl UserPanel {
                 None => ("Guest".to_string(), "Click to sign in!".to_string()),
                 Some(m) => (m.name.clone(), m.info.clone().unwrap_or_else(|| m.stats.as_ref().map_or(String::new(), |s| crate::bancho::info_text(s, "Never played")))),
             };
-            let rank = stats.as_ref().filter(|s| s.rank != 0).and_then(|s| crate::select::text_image(face(36.0), &format!("#{}", s.rank), px_of(36.0)).map(Arc::new));
+            // "#rank" once stats arrived, the rank from them or the presence, whichever came last; none for rank 0
+            let rank = me.as_ref().filter(|m| m.stats.is_some() && m.rank != 0).and_then(|m| crate::select::text_image(face(36.0), &format!("#{}", m.rank), px_of(36.0)).map(Arc::new));
             let lines = crate::select::wrap_lines(face(10.0), &info, px_of(10.0), Some(150.0 * h as f32 / 480.0)).join("\n");
             let info = crate::select::gdi_text(face(10.0), &lines, px_of(10.0), true).map(Arc::new);
-            let change = me.as_ref().and_then(|m| m.rank_change.as_ref()).and_then(|(c, _)| crate::select::text_image(face(30.0), c, px_of(30.0)).map(Arc::new));
-            *cache = Some(PanelText { h, gen, offline, name: img(&name, 14.0), info, rank, change });
+            let wrap = |t: &str| crate::select::wrap_lines(face(10.0), t, px_of(10.0), Some(150.0 * h as f32 / 480.0)).join("\n");
+            let changes = me.as_ref().map_or(vec![], |m| m.changes.iter().map(|c| ChangeText {
+                rank: c.rank.as_ref().and_then(|t| crate::select::text_image(face(30.0), t, px_of(30.0)).map(Arc::new)),
+                score: c.score.as_ref().and_then(|t| img(t, 10.0)),
+                acc: c.acc.as_ref().and_then(|(t, up)| img(&format!("\n{t}%"), 10.0).map(|i| (i, *up))),
+                info_w: crate::select::gdi_text(face(10.0), &wrap(&c.info_before), px_of(10.0), true).map_or(0.0, |i| i.w as f32 * 480.0 / h as f32),
+            }).collect());
+            *cache = Some(PanelText { h, gen, offline, name: img(&name, 14.0), info, rank, changes });
         }
         let t = cache.as_ref().unwrap();
         let text = |cv: &mut Canvas, img: &Arc<Image>, x: f32, y: f32, ax: f32, tint: [f32; 3], a: f32| {
             let (iw, ih) = (img.w as f32, img.h as f32);
             cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: ((px + x) * ratio - iw * ax).round() + iw / 2.0, cy: ((py + y) * ratio).round() + ih / 2.0, w: iw, h: ih, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: a, additive: false });
         };
-        if let (Some(r), Some(s)) = (&t.rank, &stats) {
-            let (c, a) = crate::bancho::rank_colour(s.rank);
+        if let (Some(r), Some(m)) = (&t.rank, &me) {
+            let (c, a) = crate::bancho::rank_colour(m.rank);
             text(cv, r, 204.0, 7.0, 1.0, c.map(|v| v as f32 / 255.0), a as f32 / 255.0);
         }
         if let Some(n) = &t.name { text(cv, n, 48.0, -2.0, 0.0, [1.0; 3], 1.0) }
         if let Some(i) = &t.info { text(cv, i, 48.0, 12.0, 0.0, [1.0; 3], 1.0) }
         // a rank change: 30 pt white TopRight at the rank, rising 19 over 1000 ms (Out) while fading out over 4000 ms (overlay layer)
         // shortcut: stable leaves it on the overlay where it spawned; here it follows whichever screen's panel is drawn
-        if let (Some(c), Some((_, at))) = (&t.change, me.as_ref().and_then(|m| m.rank_change.as_ref())) {
+        // ranked score (YellowGreen) and accuracy (YellowGreen up, OrangeRed down, a line lower) changes: 10 pt from the middle of the
+        // info text then to 2 past its end over 1000 ms (Out), fading out over 6000 ms
+        for (c, at) in t.changes.iter().zip(me.as_ref().map_or(&[][..], |m| &m.changes[..]).iter().map(|c| c.at)) {
             let ms = at.elapsed().as_secs_f64() * 1000.0;
-            if ms < 4000.0 {
-                let p = (ms / 1000.0).min(1.0) as f32;
-                text(cv, c, 204.0, 7.0 - 19.0 * p * (2.0 - p), 1.0, [1.0; 3], 1.0 - ms as f32 / 4000.0);
+            let p = (ms / 1000.0).min(1.0) as f32;
+            let out = p * (2.0 - p);
+            if ms < 6000.0 {
+                let x = 48.0 + c.info_w / 2.0 + (c.info_w / 2.0 + 2.0) * out;
+                let a = 1.0 - ms as f32 / 6000.0;
+                if let Some(i) = &c.score { text(cv, i, x, 12.0, 0.0, [154.0 / 255.0, 205.0 / 255.0, 50.0 / 255.0], a) }
+                if let Some((i, up)) = &c.acc { text(cv, i, x, 12.0, 0.0, if *up { [154.0 / 255.0, 205.0 / 255.0, 50.0 / 255.0] } else { [1.0, 69.0 / 255.0, 0.0] }, a) }
             }
+            if let Some(r) = c.rank.as_ref().filter(|_| ms < 4000.0) { text(cv, r, 204.0, 7.0 - 19.0 * out, 1.0, [1.0; 3], 1.0 - ms as f32 / 4000.0) }
         }
     }
 }
