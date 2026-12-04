@@ -90,6 +90,8 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>,
     /// HDR output asked for, and whether the window got it (a half-float surface the compositor takes as scRGB)
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     want_hdr: bool, hdr: bool,
+    /// the window could show HDR (a colour-managed native Wayland compositor taking scRGB, and float EGL configs), asked for or not
+    hdr_possible: bool,
     /// Tablet: a pen / touch is down; a contact began since the last update (it counts as held for that update even if already lifted)
     pen: bool, pen_pending: bool,
     #[cfg(target_os = "linux")]
@@ -266,8 +268,10 @@ impl State {
         // HDR output (osmium's own): a half-float buffer described to the compositor as scRGB; native Wayland with desktop GL only.
         // shortcut: no HDR on X11, Windows or macOS (no colour description there), nor with GLES (no half-float render targets in ES 2.0)
         #[cfg(target_os = "linux")]
-        let hdr_config = (self.want_hdr && !self.want_gles && self.wl.as_ref().is_some_and(|w| w.scrgb_supported())
-            && matches!(&display, glutin::display::Display::Egl(d) if glutin::display::GetDisplayExtensions::extensions(d).contains("EGL_EXT_pixel_format_float")))
+        { self.hdr_possible = self.wl.as_ref().is_some_and(|w| w.scrgb_supported())
+            && matches!(&display, glutin::display::Display::Egl(d) if glutin::display::GetDisplayExtensions::extensions(d).contains("EGL_EXT_pixel_format_float")); }
+        #[cfg(target_os = "linux")]
+        let hdr_config = (self.want_hdr && !self.want_gles && self.hdr_possible)
             .then(|| unsafe { display.find_configs(ConfigTemplateBuilder::new().with_float_pixels(true).with_alpha_size(0).with_transparency(false).build()) }.ok())
             .flatten().and_then(|cs| cs.filter(|c| c.float_pixels() && matches!(c.color_buffer_type(), Some(glutin::config::ColorBufferType::Rgb { r_size: 16, .. })))
                 .min_by_key(|c| (!c.hardware_accelerated(), (c.alpha_size() == 0) as u8, c.num_samples())));
@@ -725,7 +729,7 @@ impl Drop for Drawer {
 // drop order: GL (its thread ended), then this side's hold on the window; the event loop stays with its thread
 pub struct Window { gl: Drawer, sh: Arc<Mutex<State>>, st: Seen, w: Gl,
     /// a native Wayland window; the context is GLES; GL_MAX_TEXTURE_SIZE
-    wayland: bool, gles: bool, hdr: bool, max_texture: i32,
+    wayland: bool, gles: bool, hdr: bool, hdr_possible: bool, max_texture: i32,
     /// stable's open fade: opacity and the time of its last 10 ms timer tick, until it reaches 1
     fade_in: Option<(f64, Instant)>,
     /// letterboxing: the game's size and its top-left in the window (None: the game fills the window)
@@ -804,12 +808,12 @@ impl Window {
         let gpu = Gpu::new(fns, res, st.hdr)?;
         let max_texture = unsafe { gpu.gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) };
         let desktop = w.window.current_monitor().map_or(size, |m| { let s = m.size(); (s.width, s.height) });
-        let (wayland, gles, hdr, seen) = (st.wayland(), st.gles, st.hdr, st.seen());
+        let (wayland, gles, hdr, hdr_possible, seen) = (st.wayland(), st.gles, st.hdr, st.hdr_possible, st.seen());
         #[cfg(target_os = "android")]
         let config = st.config.clone().ok_or("no GL config")?;
         let sh = Arc::new(Mutex::new(st));
         PUMP.set(Some(Pump { sh: sh.clone(), el }));
-        Ok(Self { gl: Drawer { here: Some(Parked(GlSide { gpu, ctx, surface, sh: sh.clone(), sized: (0, 0), #[cfg(target_os = "android")] config, #[cfg(target_os = "android")] vsync: false })), thread: None }, sh, st: seen, w, wayland, gles, hdr, max_texture,
+        Ok(Self { gl: Drawer { here: Some(Parked(GlSide { gpu, ctx, surface, sh: sh.clone(), sized: (0, 0), #[cfg(target_os = "android")] config, #[cfg(target_os = "android")] vsync: false })), thread: None }, sh, st: seen, w, wayland, gles, hdr, hdr_possible, max_texture,
             fade_in: Some((0.0, Instant::now())), game: None, desktop, force_flush: false, prof: (0.0, 0.0), tearing: false, track_frames: false, mode: None })
     }
 
@@ -973,6 +977,8 @@ impl Window {
     pub fn gles(&self) -> bool { self.gles }
     /// The window shows HDR: frames go out as scRGB, so additive light can go past SDR white.
     pub fn hdr(&self) -> bool { self.hdr }
+    /// HDR output can work here (whether or not it is on).
+    pub fn hdr_possible(&self) -> bool { self.hdr_possible }
     /// A video mode of `size` exists (stable's test-only resolution change).
     pub fn can_change_to(&self, size: (u32, u32)) -> bool { self.video_modes().contains(&size) }
 

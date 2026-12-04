@@ -262,6 +262,22 @@ fn screen_setup(cfg: &mut options::Cfg, desktop: (u32, u32), modes: &[(u32, u32)
     (Setup { display, game: (w as usize, h as usize), at, letterbox: lb }, failed)
 }
 
+/// The settings this device can't use, greyed out in the options panel: HDR output where the window can't show it, and on Android,
+/// the browser, the Wii U and macOS what their windows, input and audio can't do (one GL kind, no raw mouse, no confining the pointer,
+/// always fullscreen, no device list).
+fn unavailable_options(win: &Window) -> Vec<&'static str> {
+    #[cfg(not(any(target_os = "wasi", target_os = "cafe")))]
+    let hdr = win.hdr_possible();
+    #[cfg(any(target_os = "wasi", target_os = "cafe"))]
+    let hdr = { let _ = win; false };
+    let mut off = vec![];
+    if !hdr { off.push("HdrOutput") }
+    if cfg!(any(target_os = "android", target_os = "wasi", target_os = "cafe")) { off.extend(["CompatibilityContext", "RawInput", "AbsoluteToOsuWindow", "AudioDevice"]) }
+    if cfg!(any(target_os = "android", target_os = "cafe", target_os = "macos")) { off.push("ConfineMouse") }
+    if cfg!(any(target_os = "android", target_os = "cafe")) { off.extend(["Fullscreen", "MinimiseOnAltTabFullscreen", "Tablet"]) }
+    off
+}
+
 /// Options > Graphics > resolution list (`Options.UpdateResolutions`): the monitor's modes, sorted, deduplicated, under 800x600 dropped
 /// (stable's loop never checks the last one), plus a standard set when windowed or letterboxed; 4:3-or-narrower ones under a "standard"
 /// header, wider under "widescreen". Fullscreen lists sizes up to the native height ("(native)" on it), windowed sizes up to the desktop
@@ -676,6 +692,7 @@ impl Ctx<'_> {
             let (list, sel) = resolution_options(&self.modes, fs, lb, win.desktop_size(), cur, |k| o.l(k));
             o.set_resolutions(list, sel);
             o.gles = win.gles();
+            o.set_unavailable(&unavailable_options(win));
             // the device list is read when the panel opens and when compatibility mode switches the audio API (stable: on every device
             // set-up); enumerating every frame costs too much
             let compat = o.cfg.bool("AudioCompatibility", false);

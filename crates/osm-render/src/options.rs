@@ -138,6 +138,8 @@ const BUILD: &str = env!("OSMIUM_BUILD");
 
 struct Item {
     kind: Kind, label: String, terms: Vec<String>, parent: Option<usize>, hidden: bool,
+    /// greyed out and not clickable: this device can't do it (stable's disabled controls, e.g. its compatibility mode checkbox)
+    off: bool,
     /// checkbox tooltip; for sliders the value suffix (the tooltip is value + suffix, none without a suffix)
     tip: String,
     /// layout of this frame (virtual units, content coordinates before scrolling)
@@ -435,7 +437,7 @@ impl Tree<'_> {
     fn push(&mut self, kind: Kind, label: String, terms: Vec<String>) -> usize {
         let parent = match kind { Kind::Section { .. } | Kind::Version => None, Kind::Sub => self.sec, _ => self.sub };
         let terms = terms.into_iter().chain([label.clone()]).map(|t| t.to_lowercase()).collect();
-        self.items.push(Item { kind, label, terms, parent, hidden: false, tip: String::new(), x: 0.0, y: 0.0, h: 0.0, t_click: f64::MIN, t_hover: None, nub: (f32::NAN, 0.0), pending: None });
+        self.items.push(Item { kind, label, terms, parent, hidden: false, off: false, tip: String::new(), x: 0.0, y: 0.0, h: 0.0, t_click: f64::MIN, t_hover: None, nub: (f32::NAN, 0.0), pending: None });
         self.items.len() - 1
     }
     /// `icon_name`: the icon's name, also a search term in stable
@@ -818,6 +820,14 @@ impl Options {
         if let Some(Kind::Drop { opts: o, def, .. }) = self.items.iter_mut().map(|i| &mut i.kind).find(|k| matches!(k, Kind::Drop { key: "", .. })) { (*o, *def) = (opts, current) }
     }
     /// The audio device list: "Default" (the system's) then each output device by name.
+    /// Grey out the settings `keys` (cfg keys): ones this device can't use. Stable's disabled look: every part of the control tinted
+    /// grey, clicks ignored.
+    pub fn set_unavailable(&mut self, keys: &[&str]) {
+        for it in &mut self.items {
+            if let Kind::Check { key, .. } | Kind::Slider { key, .. } | Kind::Drop { key, .. } = &it.kind { it.off = !key.is_empty() && keys.contains(key) }
+        }
+    }
+
     pub fn set_audio_devices(&mut self, names: Vec<String>) {
         if let Some(Kind::Drop { opts, .. }) = self.items.iter_mut().map(|i| &mut i.kind).find(|k| matches!(k, Kind::Drop { key: "AudioDevice", .. })) {
             opts.truncate(1);
@@ -1082,6 +1092,7 @@ impl Options {
                 }
                 return;
             }
+            Press::Row(j) if self.items[j].off => return,
             Press::Row(j) => j,
         };
         if mx < 40.0 + self.items[j].x { if !self.is_default(j) { self.reset(j) } return }
@@ -1356,12 +1367,12 @@ impl Options {
         // a press anywhere but on a sign-in box takes the focus off it
         if press && self.focus.is_some() && !hov.is_some_and(|j| matches!(self.items[j].kind, Kind::Field { .. })) { self.focus_field(None, now, &mut sounds) }
         // a press on a row: the control acts on release (`click`); a slider bar also arms its slide
-        if let (Some(j), true, None) = (hov, press, self.pressed) {
+        if let (Some(j), true, None) = (hov.filter(|&j| !self.items[j].off), press, self.pressed) {
             self.pressed = Some((Press::Row(j), (mx, my)));
             if let Kind::Slider { .. } = self.items[j].kind { let (bx, bw) = self.bar_geom(j, h); if mx >= 40.0 + self.items[j].x && mx >= bx && mx <= bx + bw { self.drag = Some((j, (mx, my), false)) } }
         }
         // arrow keys step the hovered slider (1 for int settings, else 0.01)
-        if let Some(j) = self.hover { if let Kind::Slider { int, .. } = self.items[j].kind {
+        if let Some(j) = self.hover.filter(|&j| !self.items[j].off) { if let Kind::Slider { int, .. } = self.items[j].kind {
             let d = (i.right_key as i32 - i.left_key as i32) as f64 * if int { 1.0 } else { 0.01 };
             if d != 0.0 { let v = self.value(j) + d; self.set_slider(j, v, true, true, &mut sounds) }
         } }
@@ -1410,6 +1421,18 @@ impl Options {
     }
 
     fn draw_item(&mut self, cv: &mut Canvas, j: usize, now: f64, sy: f32, a: f32, h: f32) {
+        let from = cv.cmds.len();
+        self.draw_item_parts(cv, j, now, sy, a, h);
+        // greyed out: stable's Color.Gray on every sprite of the control
+        if self.items[j].off {
+            const GREY: f32 = 128.0 / 255.0;
+            for c in &mut cv.cmds[from..] {
+                match c { Cmd::Sprite { tint, .. } => *tint = tint.map(|v| v * GREY), Cmd::Tris { rgb, .. } => *rgb = rgb.map(|v| v * GREY), _ => {} }
+            }
+        }
+    }
+
+    fn draw_item_parts(&mut self, cv: &mut Canvas, j: usize, now: f64, sy: f32, a: f32, h: f32) {
         let r = h / 480.0;
         let (x, y, ih) = (40.0 + self.items[j].x, self.items[j].y - sy, self.items[j].h);
         if y > 480.0 || y + ih + 10.0 < 0.0 { return }
@@ -1999,6 +2022,28 @@ mod tests {
         o.click(super::Press::Row(j), (200.0, 0.0), 10.0, &mut vec![]);
         assert_eq!(o.preview.set, 1);
         assert_eq!(o.preview.shown.len(), 2);
+    }
+
+    /// A setting this device can't use is greyed out: its clicks do nothing, and drawing tints it grey; it comes back when allowed again.
+    #[test]
+    fn unavailable_settings_are_greyed_out() {
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let mut o = Options::new(&inst, &skin, &b);
+        let j = o.items.iter().position(|it| matches!(it.kind, Kind::Check { key: "RawInput", .. })).unwrap();
+        o.set_unavailable(&["RawInput"]);
+        assert!(o.items[j].off && o.items.iter().filter(|it| it.off).count() == 1);
+        o.click(super::Press::Row(j), (200.0, 0.0), 10.0, &mut vec![]);
+        assert!(!o.cfg.bool("RawInput", false));
+        let mut cv = Canvas::new(800, 600, 0);
+        o.draw_item(&mut cv, j, 0.0, o.items[j].y, 1.0, 600.0);
+        assert!(cv.cmds.iter().any(|c| matches!(c, Cmd::Sprite { tint, .. } if tint[0] < 0.51)));
+        o.set_unavailable(&[]);
+        o.click(super::Press::Row(j), (200.0, 0.0), 10.0, &mut vec![]);
+        assert!(o.cfg.bool("RawInput", false));
     }
 
     /// The open list is on top: hovering one of its options keeps the hover (highlight, tooltip) on the dropdown, not the row behind.
