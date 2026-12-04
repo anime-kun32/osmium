@@ -27,7 +27,7 @@ struct UserCard { avatar: Option<Arc<Image>>, name: Option<Arc<Image>>, rank: Op
 const USER_AT: f64 = 1250.0;
 const MOVE_MS: f64 = 700.0;
 /// when the avatar pops in, after the cookie starts moving (as it's nearly there)
-const POP_AT: f64 = 250.0;
+const POP_AT: f64 = 100.0;
 const COOKIE_X: f32 = 0.32;
 const COOKIE_K: f32 = 0.8;
 const CARD_X: f32 = 0.72;
