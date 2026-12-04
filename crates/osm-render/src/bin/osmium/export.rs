@@ -38,9 +38,6 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
                                the CPU; cpu = x264; or an ffmpeg encoder name (default: Options > Video export, auto)
   --set <Key>=<Value>          any other game setting (osu!.<user>.cfg key) for this render, e.g. --set CursorSize=1.5";
 
-/// motion blur: the share of the cursor's alpha drawn at the window's middle in every sub-frame (the rest moves and streaks)
-const CURSOR_HOLD: f32 = 0.8;
-
 /// osmium's address, shown on the intro card
 const PROJECT_URL: &str = "github.com/nmac101/osmium";
 
@@ -711,17 +708,27 @@ pub fn run(a: &[String], inst: &Path) {
             // the video frame's window is complete
             if sub == start + weights.len() as i64 - 1 {
                 let members: Vec<_> = window.iter().filter(|e| e.0 >= start).collect();
-                // motion blur spreads a fast cursor so thin it looks see-through: every sub-frame also gets the window's middle cursor at
-                // CURSOR_HOLD of its alpha (its own at the rest), so the frame's cursor stays mostly solid with a short streak
-                let held: Vec<Cmd> = members.get(members.len() / 2).filter(|_| members.len() > 1).map_or(vec![], |e| e.1.cmds[e.2.clone()].to_vec());
+                // averaging spreads a fast cursor so thin it looks see-through: instead every sub-frame shows the same streak, the cursor
+                // stamped at each sub-frame's place with its blend weight's share of alpha (relative to the middle's: solid in the middle,
+                // fading to the ends), the middle one on top; being the same in all of them, the blend keeps it at full strength. Only the
+                // cursor itself is stamped: the rest of its commands (the trail) come from the middle sub-frame alone.
+                let streak: Vec<Cmd> = if members.len() > 1 && members.iter().all(|e| !e.2.is_empty()) {
+                    let (mid, top) = (members.len() / 2, weights.iter().cloned().fold(0.0f32, f32::max));
+                    let mut order: Vec<usize> = (0..members.len()).collect();
+                    order.sort_by(|&a, &b| weights[a].total_cmp(&weights[b]).then((a == mid).cmp(&(b == mid))));
+                    order.into_iter().flat_map(|j| {
+                        let k = weights[j] / top;
+                        let sprites = &sprites;
+                        members[j].1.cmds[members[j].2.clone()].iter().filter_map(move |c| match c {
+                            Cmd::Sprite { img, .. } if sprites.is_cursor(img) => { let mut c = c.clone(); if let Cmd::Sprite { alpha, .. } = &mut c { *alpha *= k } Some(c) }
+                            _ => (j == mid).then(|| c.clone()),
+                        })
+                    }).collect()
+                } else { vec![] };
                 let group = members.iter().zip(&weights).map(|(e, &wt)| {
-                    if held.is_empty() || e.2.is_empty() { return (e.1.clone(), wt) }
+                    if streak.is_empty() { return (e.1.clone(), wt) }
                     let mut cv = (*e.1).clone();
-                    osm_render::draw::fade_from_range(&mut cv, e.2.start, e.2.end, 1.0 - CURSOR_HOLD);
-                    let mut add = Canvas::new(cv.w, cv.h, 0);
-                    add.cmds = held.clone();
-                    osm_render::draw::fade_from(&mut add, 0, CURSOR_HOLD);
-                    cv.cmds.splice(e.2.end..e.2.end, add.cmds);
+                    cv.cmds.splice(e.2.clone(), streak.iter().cloned());
                     (Arc::new(cv), wt)
                 }).collect();
                 if work_tx.send((queued, group)).is_err() { fatal("the frame workers stopped") }

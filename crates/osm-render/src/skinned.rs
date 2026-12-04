@@ -70,6 +70,11 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
 pub(crate) struct Sp { pub(crate) img: Arc<Image>, pub(crate) scale: u32 }
 
 impl Sprites {
+    /// `img` is the game cursor's own texture (`cursor` / `cursormiddle`, not its trail's).
+    pub fn is_cursor(&self, img: &Arc<osm_assets::Image>) -> bool {
+        self.cursor.as_ref().is_some_and(|c| Arc::ptr_eq(&c.cursor.img, img) || c.middle.as_ref().is_some_and(|m| Arc::ptr_eq(&m.img, img)))
+    }
+
     /// `img` is the warning arrows' texture (a draw command's, to tell them apart from the HUD around them).
     pub fn is_warning_arrow(&self, img: &Arc<osm_assets::Image>) -> bool { self.warn.as_ref().is_some_and(|w| Arc::ptr_eq(&w.0.img, img)) }
 
