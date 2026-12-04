@@ -124,11 +124,13 @@ impl UserCard {
         let mut y = 240.0 - total / 2.0;
         // settling: the avatar from big at the middle to its place, the lines sliding down into theirs; both fade in with it
         let k = 1.0 - (1.0 - p(SETTLE, SETTLE_MS)).powi(3);
+        // (drawn last: the lines slide out from behind it)
+        let mut avatar = None;
         if let Some((img, w, h)) = av {
             // osu!direct's thumbnail pop: fade in over 400 ms, ×0.7 → ×1.2 over 600 ms elastic (to the full size here)
             let s = (0.7 / 1.2 + (1.0 - 0.7 / 1.2) * crate::back::out_elastic(p(0.0, 600.0))) * (AVATAR_BIG + (AVATAR - AVATAR_BIG) * k) / AVATAR;
             let cy = 240.0 + (y + h / 2.0 - 240.0) * k;
-            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: x, cy: cy * r, w: w * s * r, h: h * s * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: ease_out(p(0.0, 400.0)), additive: false });
+            avatar = Some(Cmd::Sprite { img: img.clone(), cx: x, cy: cy * r, w: w * s * r, h: h * s * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: ease_out(p(0.0, 400.0)), additive: false });
             y += h + 10.0;
         }
         // (no avatar: the lines come in at once)
@@ -149,6 +151,7 @@ impl UserCard {
                 cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: x0 + w / 2.0, cy: y0 + bh * r / 2.0, w, h: bh * r, ang: 0.0, uv: [0.0, 0.0, cut, 1.0], tint, alpha: a * k, additive: add });
             }
         }
+        cv.cmds.extend(avatar);
     }
 }
 
