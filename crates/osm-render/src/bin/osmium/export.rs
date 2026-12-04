@@ -666,7 +666,16 @@ pub fn run(a: &[String], inst: &Path) {
                     let (cursor, bloom_pass): (Vec<Cmd>, Vec<Cmd>) = cursor.into_iter().partition(|c| !matches!(c, Cmd::Bloom { .. }));
                     // Hide HUD: everything the Player draws over the playfield goes (the hit error meter is the ruleset's, just under it)
                     if hide_hud { if let Some(at) = cv.hud { cv.cmds.truncate(at) } }
-                    if hud_a < 1.0 { if let Some(at) = cv.hud { osm_render::draw::fade_from(&mut cv, at, hud_a) } }
+                    // (the warning arrows before the map's start aren't the HUD: they show at once)
+                    if hud_a < 1.0 {
+                        for c in cv.cmds.iter_mut().skip(cv.hud.unwrap_or(usize::MAX)) {
+                            match c {
+                                Cmd::Sprite { img, .. } if sprites.is_warning_arrow(img) => {}
+                                Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } => *alpha *= hud_a,
+                                _ => {}
+                            }
+                        }
+                    }
                     sparkles.draw(&mut cv, &sprites, now, 1.0);
                     if let Some(e) = &epilepsy { e.draw(&mut cv, now, true) }
                     if mode == 0 { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(cursor) }
