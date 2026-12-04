@@ -358,7 +358,8 @@ impl State {
     fn size(&self) -> (f32, f32) { self.gl.as_ref().map_or((0.0, 0.0), |g| { let s = g.window.inner_size(); (s.width as f32, s.height as f32) }) }
     /// A mouse event now is the OS's stand-in for a touch (within 300 ms of one, or while a finger is down), not a mouse's.
     // shortcut: a real mouse moved within 300 ms of a touch is ignored too; filter by the event's source (Windows' message signature) if that matters
-    fn touch_mouse(&self) -> bool { !self.touch.down.is_empty() || self.touched.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) }
+    // (Android makes up no mouse events: its mouse events are a pen's, which must come through right after a palm or a finger)
+    fn touch_mouse(&self) -> bool { !cfg!(target_os = "android") && (!self.touch.down.is_empty() || self.touched.is_some_and(|t| t.elapsed() < Duration::from_millis(300))) }
     #[cfg(target_os = "linux")]
     fn x11_raw(&self) -> bool { self.x11.as_ref().is_some_and(|x| x.raw) }
     #[cfg(not(target_os = "linux"))]
