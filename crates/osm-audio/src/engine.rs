@@ -67,6 +67,9 @@ impl Mixer {
         }
     }
 
+    /// The music's speed (and pitch) relative to the file's, like `Engine::music_rate`.
+    pub fn set_rate(&mut self, r: f64) { self.rate = r }
+
     /// The music is decoded far enough to render the next `frames` frames (the browser and Wii U builds wait for it instead of mixing silence).
     #[cfg(any(test, target_os = "wasi", target_os = "cafe"))]
     pub(crate) fn music_ready(&self, frames: usize) -> bool {
@@ -737,6 +740,9 @@ impl Music {
 
     /// The file's own sample rate (Hz).
     pub fn native_hz(&self) -> u32 { self.native_hz }
+
+    /// The whole file is decoded.
+    pub fn decoded(&self) -> bool { self.done.load(Ordering::Acquire) }
 
     /// Frames before `end` are decoded (or the decode is done).
     #[cfg(any(test, target_os = "wasi", target_os = "cafe"))]

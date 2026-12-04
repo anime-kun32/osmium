@@ -25,6 +25,7 @@
 //! - spinners turning smoothly between their 60 Hz updates: the angle steps (`skinned`, spinner drawing)
 //! - the supporter-only skin parts for everyone: only for a signed-in supporter (`supporter_skin`)
 //! - the ppy logo opening osmium's project page: the server's website (`run_menu`)
+//! - video export (`osmium --render <replay.osr> <out>`: a replay and its results rendered to a video file): refused (game binary, `export`)
 //! - touch aiming while playing (the first finger moves the cursor, the others press): stable's touch handler, where the first two
 //!   fingers press and the newest one moves the cursor (`window_touch.rs`, `Input::touch_aim`)
 //!

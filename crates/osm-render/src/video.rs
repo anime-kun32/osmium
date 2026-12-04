@@ -70,6 +70,8 @@ pub struct Video {
     cur: Option<(f64, Arc<Frame>)>,
     /// the frame on screen: the last one decoded, kept across seeks
     shown: Option<Arc<Frame>>,
+    /// wait for the decoder instead of showing the last frame it had ready (offline renders)
+    pub wait: bool,
 }
 
 /// Width / height / frame rate / duration (ms) of the first video stream, via `ffprobe`; Err when it can't be run (no FFmpeg).
@@ -93,7 +95,7 @@ fn probe_output(stdout: &[u8]) -> Option<(u32, u32, f64, f64)> {
 impl Video {
     pub fn open(path: &Path) -> Option<Self> {
         let (builtin, (w, h, fps, duration)) = match probe(path) { Ok(p) => (false, p?), Err(()) => (true, crate::video_mp4::probe(path)?) };
-        Some(Self { path: path.to_path_buf(), w, h, fps, duration, builtin, rate: 1.0, dec: None, cur: None, shown: None })
+        Some(Self { path: path.to_path_buf(), w, h, fps, duration, builtin, rate: 1.0, dec: None, cur: None, shown: None, wait: false })
     }
 
     fn spawn(&mut self, at_ms: f64) {
@@ -132,7 +134,7 @@ impl Video {
         if self.dec.as_ref().is_none_or(|d| next(d) < ms - drift) || self.cur.as_ref().is_some_and(|c| c.0 > ms + drift) { self.spawn(ms) }
         let d = self.dec.as_mut()?;
         while self.cur.is_none() || next(d) <= ms {
-            let Ok(img) = d.1.try_recv() else { break };
+            let Ok(img) = (if self.wait { d.1.recv().map_err(drop) } else { d.1.try_recv().map_err(drop) }) else { break };
             self.cur = Some((next(d), img));
             d.3 += 1;
         }

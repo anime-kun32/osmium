@@ -9,6 +9,7 @@
 #![windows_subsystem = "windows"]
 mod discord;
 mod downloads;
+mod export;
 mod featured;
 mod online;
 mod scores;
@@ -2053,6 +2054,7 @@ fn game_main() {
     };
     let inst = inst.as_path();
     if let Err(e) = osm_assets::local::prepare() { fatal(e) }
+    if a.first().is_some_and(|f| f == "--render") { return export::run(&a[1..], inst) }
     osm_render::skinned::use_game_clock();
     let map = a.first().filter(|s| s.ends_with(".osu")).cloned();
     // any other file goes through the open-file handler, as a drop on the menu (stable: on the start-up argument, its mode replaces the intro)
@@ -4208,12 +4210,12 @@ impl Fail {
         (if osm_render::extras::enabled() { k } else { k.floor() }) as f32
     }
     /// Runs the ticks due by `now`; true once the menu should open.
-    fn advance(&mut self, now: f64, engine: &osm_audio::Engine) -> bool {
+    fn advance(&mut self, now: f64, mut set_rate: impl FnMut(f64)) -> bool {
         while now >= self.last + Self::TICK || self.ticks == 0 {
             let at = if self.ticks == 0 { now } else { self.last + Self::TICK };
             if self.freq <= 101.0 { return true }
             (self.song, self.last) = (self.song_at(at), at);
-            engine.music_rate(self.freq / self.initial);
+            set_rate(self.freq / self.initial);
             self.rate = self.tempo * self.freq / self.initial;
             self.freq -= 300.0;
             self.ticks += 1;
@@ -4249,6 +4251,80 @@ impl Epilepsy {
 /// stable's bloom renderer alpha: a static (0.2 at start-up) every bloom effect sets, so a fail fades its blur in from what the last
 /// effect left (`game`'s render thread).
 static BLOOM_ALPHA: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3E4CCCCD);
+
+/// The map's storyboard file "Artist - Title (Creator).osb", named from the .osu's headers (`src`), in its `folder`.
+fn read_osb(src: &str, folder: &Path) -> Option<Vec<u8>> {
+    let head = osm_beatmap::parse(src);
+    let m = |k: &str| head.metadata.get(k).map_or("", |s| s.as_str());
+    let name = osm_beatmap::storyboard::osb_name(m("Artist"), m("Title"), m("Creator"), {
+        // the audio file's name without its folder (either separator) and extension
+        let f = head.general.get("AudioFilename").map_or("", |s| s.as_str()).rsplit(['/', '\\']).next().unwrap_or("");
+        f.rfind('.').map_or(f, |i| &f[..i])
+    });
+    osm_render::storyboard::find_ci(folder, &name).and_then(|p| std::fs::read(p).ok())
+}
+
+/// The gameplay options a play's scene takes from the cfg (game and video export).
+fn scene_options(scene: &mut Scene, cfg: &options::Cfg) {
+    scene.snaking = cfg.bool("SnakingSliders", true);
+    scene.hidden_first_approach = cfg.bool("HiddenShowFirstApproach", true);
+    scene.progress_bar = match cfg.str("ProgressBarType") { Some("Off" | "0") => 0, Some("TopRight" | "2") => 2, Some("BottomRight" | "3") => 3, Some("Bottom" | "4") => 4, _ => 1 };
+    scene.combo_burst = cfg.bool("ComboBurst", false);
+    scene.score_meter = match cfg.str("ScoreMeter") { Some("None" | "0") => 0, Some("Colour" | "1") => 1, _ => 2 };
+    scene.score_meter_scale = cfg.num("ScoreMeterScale", 1.0).clamp(0.5, 5.0) as f32;
+    scene.hit_lighting = cfg.bool("HitLighting", true);
+    scene.my_pc_sucks = cfg.bool("MyPcSucks", false);
+    scene.combo_ball = cfg.bool("ComboColourSliderBall", true);
+}
+
+/// The Player's frame under its own overlays (game and video export): the scene at song time `t`, the background / storyboard under it
+/// (`wall`: game clock ms) and stable's bloom pass. `fail`: fail animation ticks; `bloom`: cfg Shaders (not paused); `fade`: a screen
+/// fade's bloom (alpha, transition idle); `dim`: the dim level; `music_hz`: the music file's rate; `fail_alpha_from`: the shared alpha when
+/// failing started.
+#[allow(clippy::too_many_arguments)]
+fn play_frame(scene: &Scene, bg: &mut osm_render::playbg::PlayBg, sprites: &osm_render::skinned::Sprites, t: i32, wall: f64, (w, h): (usize, usize), fail: f32, bloom: bool,
+    fade: Option<(f32, bool)>, mods: i32, dim: f64, music_hz: f32, fail_alpha_from: &mut Option<f32>) -> osm_render::draw::Canvas {
+    let mut cv = scene.draw_skinned_failing(t, w, h, sprites, fail);
+    bg.tint = scene.catch().map_or(1.0, |c| c.bg_tint(scene.clock.as_ref().map_or(0.0, |c| c.1)));
+    let bursts: Vec<i32> = scene.combo_bursts().iter().map(|b| b.0).collect();
+    bg.draw(&mut cv, t, wall, &bursts, scene.spinner_cover(t, sprites, fail));
+    // Player flash (below the low-HP and spinner cases): 1 at a combo burst (dim level < 100) or a kiai start (the fountain, any
+    // dim), −0.05 per 60 Hz frame; additive bloom at 0.2 of it
+    let burst = bursts.iter().copied().filter(|&b| b <= t && dim < 100.0).max();
+    let flash = burst.into_iter().chain(scene.kiai_starts().filter(|&k| k <= t)).max().map_or(0.0, |s| (1.0 - (t - s) as f32 * 0.003).max(0.0));
+    // stable's bloom pass (UpdateBloomEffects), one alpha shared by all its uses and kept across plays (`BLOOM_ALPHA`):
+    // - real HP < 40 (not NoFail / Relax / Autopilot): the frame again through the bloom shader, red + (40 − shown HP) / 160, alpha 1;
+    //   while failing the blur widens with the dropping frequency (0.006 · (initial − freq) / initial, initial = the file's rate) and
+    //   the alpha climbs 0.01 per 60 Hz frame from wherever the last effect left it
+    // - else a spinner as the current object, unless a screen fade set the pass this frame: additive, 0.008,
+    //   alpha min(0.5, (rotations − required + 1) / (0.6 · required))
+    // - else the combo-burst flash: additive, alpha 0.2 of it
+    // - else no pass, which also cancels a screen fade's
+    // `fade` (alpha, transition idle): the screen fade's pass, set earlier in the same update (it writes the shared alpha); the
+    // low-HP case needs the transition idle. Failing under a fade: stable's 60 Hz ticks re-set the fail pass, every other update
+    // keeps the fade's (0.004, its alpha) with the last red tint; drawn as the latter, the climb continuing from the fade's alpha.
+    let mut a = fade.map_or(f32::from_bits(BLOOM_ALPHA.load(Relaxed)), |f| f.0);
+    if bloom && scene.hp_at(t) < 40.0 && mods & (1 | 128 | 8192) == 0 && fade.is_none_or(|f| f.1) {
+        let red = ((40.0 - scene.judged().hp_display_at(t)) / 160.0).max(0.0) as f32;
+        let mag = if fail > 0.0 && fade.is_some() {
+            *fail_alpha_from = Some(a - 0.01 * fail.floor());
+            0.004
+        } else if fail > 0.0 {
+            let from = *fail_alpha_from.get_or_insert(a);
+            a = (from + 0.01 * fail.floor()).min(1.0);
+            0.006 * 300.0 * fail.floor() / music_hz
+        } else { a = 1.0; 0.0001 };
+        cv.cmds.push(osm_render::draw::Cmd::Bloom { mag, alpha: a, redtint: red, additive: false });
+    } else if let Some((rot, req)) = scene.spinning_at(t).filter(|_| bloom && fade.is_none()) {
+        a = ((rot.abs() - req + 1) as f32 / (req as f32 * 0.6)).clamp(0.0, 0.5);
+        cv.cmds.push(osm_render::draw::Cmd::Bloom { mag: 0.008, alpha: a, redtint: 0.0, additive: true });
+    } else if bloom && flash > 0.0 {
+        a = flash * 0.2;
+        cv.cmds.push(osm_render::draw::Cmd::Bloom { mag: 0.0001, alpha: a, redtint: 0.0, additive: true });
+    }
+    BLOOM_ALPHA.store(a.to_bits(), Relaxed);
+    cv
+}
 
 /// stable's play seed (mania's Random mod): the game clock at a play's start, kept for Auto and replays.
 static PLAY_SEED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
@@ -4335,16 +4411,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let src = osm_beatmap::decode(&std::fs::read(map_path).expect("read map"));
     let folder = map_path.parent().unwrap().to_path_buf();
     // storyboard: the .osu's [Events] then "Artist - Title (Creator).osb", named from the map's headers
-    let osb = {
-        let head = osm_beatmap::parse(&src);
-        let m = |k: &str| head.metadata.get(k).map_or("", |s| s.as_str());
-        let name = osm_beatmap::storyboard::osb_name(m("Artist"), m("Title"), m("Creator"), {
-            // the audio file's name without its folder (either separator) and extension
-            let f = head.general.get("AudioFilename").map_or("", |s| s.as_str()).rsplit(['/', '\\']).next().unwrap_or("");
-            f.rfind('.').map_or(f, |i| &f[..i])
-        });
-        osm_render::storyboard::find_ci(&folder, &name).and_then(|p| std::fs::read(p).ok())
-    };
+    let osb = read_osb(&src, &folder);
     // the .osb's MD5 goes with a score submission
     let osb_md5 = osb.as_deref().map_or(String::new(), osm_render::bancho::md5_hex);
     let osb = osb.map(|b| osm_beatmap::decode(&b));
@@ -4448,17 +4515,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     let mut scene = Scene::from_judged(&bm, mods, session.snapshot(&bm, true));
     // input frames the render thread's scene has: each snapshot posted to it carries only the ones after
     let mut frames_sent = session.input_count();
-    scene.snaking = ctx.opts.borrow().cfg.bool("SnakingSliders", true);
-    scene.hidden_first_approach = ctx.opts.borrow().cfg.bool("HiddenShowFirstApproach", true);
+    scene_options(&mut scene, &ctx.opts.borrow().cfg);
     scene.beatmap_skin = !vs.skin_off;
-    scene.progress_bar = match ctx.opts.borrow().cfg.str("ProgressBarType") { Some("Off" | "0") => 0, Some("TopRight" | "2") => 2, Some("BottomRight" | "3") => 3, Some("Bottom" | "4") => 4, _ => 1 };
-    scene.combo_burst = ctx.opts.borrow().cfg.bool("ComboBurst", false);
-    scene.score_meter = match ctx.opts.borrow().cfg.str("ScoreMeter") { Some("None" | "0") => 0, Some("Colour" | "1") => 1, _ => 2 };
-    scene.score_meter_scale = ctx.opts.borrow().cfg.num("ScoreMeterScale", 1.0).clamp(0.5, 5.0) as f32;
-    scene.hit_lighting = ctx.opts.borrow().cfg.bool("HitLighting", true);
-    scene.my_pc_sucks = ctx.opts.borrow().cfg.bool("MyPcSucks", false);
     scene.lead_in = lead_in;
-    scene.combo_ball = ctx.opts.borrow().cfg.bool("ComboColourSliderBall", true);
     scene.key_overlay = (ctx.opts.borrow().cfg.bool("KeyOverlay", false) || replay.is_some() || mods & 0x800 != 0) && !cinema; // Cinema disposes it
     scene.key_overlay_on_top = replay.is_some() || mods & 0x800 != 0;
     // Cinema hides the game cursor for the whole play (paused too): it fades out from here
@@ -4636,46 +4695,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             let (w, h) = (size_r.0.load(Relaxed), size_r.1.load(Relaxed));
             if w == 0 || h == 0 { return true }
             // the draw list is recorded here; the main thread (which owns the GL context) only submits it
-            let mut cv = scene.draw_skinned_failing(t, w, h, &sprites, fail);
+            let mut cv = play_frame(&scene, &mut bg, &sprites, t, t0.elapsed().as_secs_f64() * 1000.0, (w, h), fail, bloom, fade, mods, f64::from_bits(dim_r.load(Relaxed)),
+                f32::from_bits(music_hz_r.load(Relaxed)), &mut fail_alpha_from);
             if std::mem::take(&mut upload) { cv.upload = bg.sb.iter().flat_map(|b| b.images()).cloned().collect() }
-            bg.tint = scene.catch().map_or(1.0, |c| c.bg_tint(scene.clock.as_ref().map_or(0.0, |c| c.1)));
-            let bursts: Vec<i32> = scene.combo_bursts().iter().map(|b| b.0).collect();
-            bg.draw(&mut cv, t, t0.elapsed().as_secs_f64() * 1000.0, &bursts, scene.spinner_cover(t, &sprites, fail));
-            // Player flash (below the low-HP and spinner cases): 1 at a combo burst (dim level < 100) or a kiai start (the fountain, any
-            // dim), −0.05 per 60 Hz frame; additive bloom at 0.2 of it
-            let burst = bursts.iter().copied().filter(|&b| b <= t && f64::from_bits(dim_r.load(Relaxed)) < 100.0).max();
-            let flash = burst.into_iter().chain(scene.kiai_starts().filter(|&k| k <= t)).max().map_or(0.0, |s| (1.0 - (t - s) as f32 * 0.003).max(0.0));
-            // stable's bloom pass (UpdateBloomEffects), one alpha shared by all its uses and kept across plays (`BLOOM_ALPHA`):
-            // - real HP < 40 (not NoFail / Relax / Autopilot): the frame again through the bloom shader, red + (40 − shown HP) / 160, alpha 1;
-            //   while failing the blur widens with the dropping frequency (0.006 · (initial − freq) / initial, initial = the file's rate) and
-            //   the alpha climbs 0.01 per 60 Hz frame from wherever the last effect left it
-            // - else a spinner as the current object, unless a screen fade set the pass this frame: additive, 0.008,
-            //   alpha min(0.5, (rotations − required + 1) / (0.6 · required))
-            // - else the combo-burst flash: additive, alpha 0.2 of it
-            // - else no pass, which also cancels a screen fade's
-            // `fade` (alpha, transition idle): the screen fade's pass, set earlier in the same update (it writes the shared alpha); the
-            // low-HP case needs the transition idle. Failing under a fade: stable's 60 Hz ticks re-set the fail pass, every other update
-            // keeps the fade's (0.004, its alpha) with the last red tint; drawn as the latter, the climb continuing from the fade's alpha.
-            let mut a = fade.map_or(f32::from_bits(BLOOM_ALPHA.load(Relaxed)), |f| f.0);
-            if bloom && scene.hp_at(t) < 40.0 && mods & (1 | 128 | 8192) == 0 && fade.is_none_or(|f| f.1) {
-                let red = ((40.0 - scene.judged().hp_display_at(t)) / 160.0).max(0.0) as f32;
-                let mag = if fail > 0.0 && fade.is_some() {
-                    fail_alpha_from = Some(a - 0.01 * fail.floor());
-                    0.004
-                } else if fail > 0.0 {
-                    let from = *fail_alpha_from.get_or_insert(a);
-                    a = (from + 0.01 * fail.floor()).min(1.0);
-                    0.006 * 300.0 * fail.floor() / f32::from_bits(music_hz_r.load(Relaxed))
-                } else { a = 1.0; 0.0001 };
-                cv.cmds.push(osm_render::draw::Cmd::Bloom { mag, alpha: a, redtint: red, additive: false });
-            } else if let Some((rot, req)) = scene.spinning_at(t).filter(|_| bloom && fade.is_none()) {
-                a = ((rot.abs() - req + 1) as f32 / (req as f32 * 0.6)).clamp(0.0, 0.5);
-                cv.cmds.push(osm_render::draw::Cmd::Bloom { mag: 0.008, alpha: a, redtint: 0.0, additive: true });
-            } else if bloom && flash > 0.0 {
-                a = flash * 0.2;
-                cv.cmds.push(osm_render::draw::Cmd::Bloom { mag: 0.0001, alpha: a, redtint: 0.0, additive: true });
-            }
-            BLOOM_ALPHA.store(a.to_bits(), Relaxed);
             let _ = tx.send(cv);
             true
         }
@@ -5771,7 +5793,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             }
         }
         if let Some(f) = fail.as_mut().filter(|_| paused_at.is_none()) {
-            if f.advance(now, &engine) {
+            if f.advance(now, |r| engine.music_rate(r)) {
                 // the fail menu: music paused, `pause-loop`
                 paused_at = Some(f.song_at(now));
                 engine.stop();

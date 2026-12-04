@@ -217,6 +217,8 @@ pub struct Ranking {
     /// an online score (its replay is downloaded); the download running; the Replay button gone (since); the scrolling sprites'
     /// blackness (now, target, last step)
     pub online_replay: bool, loading: bool, replay_gone: Option<f64>, black: (f32, f32, f64),
+    /// the back button hidden (a video export: nothing to click)
+    pub no_back: bool,
     panel: Option<Sp>, graph: Option<Sp>, title_sp: Option<Sp>, overlay: Option<Sp>, grade: Option<Sp>, retry: Option<Sp>, replay: Option<Sp>,
     mods: Vec<Option<Sp>>, glyphs: Vec<(char, Sp)>,
     items: Vec<Item>,
@@ -369,7 +371,7 @@ impl Ranking {
         });
         let mut dialog = dialog;
         if let (Some(d), Some(setup)) = (dialog.as_mut(), dt.online) { d.net = Some(online::Online::new(setup, skin, res, (0.0, 0.0))) }
-        Self { replay_view, online_replay: false, loading: false, replay_gone: None, black: (0.0, -1.0, f64::NAN), panel: get("ranking-panel"), graph: get("ranking-graph"), title_sp: get("ranking-title"), overlay: get("ranking-background-overlay"),
+        Self { replay_view, no_back: false, online_replay: false, loading: false, replay_gone: None, black: (0.0, -1.0, f64::NAN), panel: get("ranking-panel"), graph: get("ranking-graph"), title_sp: get("ranking-title"), overlay: get("ranking-background-overlay"),
             grade: get(&format!("ranking-{}", s.grade())),
             // Old skins take `ranking-retry` / `ranking-replay` from anywhere; new-style ones only a skin-folder
             // `ranking-retry` (no replay one), else the pause buttons stand in
@@ -781,7 +783,7 @@ impl Ranking {
         out.sort_by(|a, b| a.0.total_cmp(&b.0));
         cv.cmds.extend(out.into_iter().map(|c| c.1));
         // the last manager: back button, Online Ranking button, then the white flash (removed by a skip)
-        self.back.draw(&mut cv, now, 1.0);
+        if !self.no_back { self.back.draw(&mut cv, now, 1.0) }
         if self.dialog.is_some() { self.draw_online_button(&mut cv, now, vw, r) }
         if !self.skipped && now >= self.grade_at + 1000.0 {
             cv.rect(0.0, 0.0, w as f32, h as f32, [255.0; 3], 0.5 * (1.0 - prog(now, self.grade_at + 1000.0, 1400.0)), true);
@@ -1012,7 +1014,7 @@ mod tests {
 
     fn bare(now: f64) -> Ranking {
         let s = Score { n300: 10, score: 1234, ..Default::default() };
-        Ranking { replay_view: false, online_replay: false, loading: false, replay_gone: None, black: (0.0, -1.0, f64::NAN), panel: None, graph: None, title_sp: None, overlay: None, grade: None, retry: None, replay: None, mods: vec![], glyphs: vec![], items: vec![],
+        Ranking { replay_view: false, no_back: false, online_replay: false, loading: false, replay_gone: None, black: (0.0, -1.0, f64::NAN), panel: None, graph: None, title_sp: None, overlay: None, grade: None, retry: None, replay: None, mods: vec![], glyphs: vec![], items: vec![],
             fonts: [None, None], text: HashMap::new(), created: now, t0: now + 300.0, grade_at: now + 2700.0, skipped: false, digits_t0: now + 300.0, hover: [(false, f64::MIN, 0.7); 2],
             back: crate::back::BackButton::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[], true), beat: None, prev_buttons: 0, bg: None, dark: (0.5, f64::NAN), segs: vec![], s,
             scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 420.0 }, last_t: now, dialog: None,
