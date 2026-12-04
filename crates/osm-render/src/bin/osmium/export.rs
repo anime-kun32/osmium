@@ -169,7 +169,7 @@ pub fn run(a: &[String], inst: &Path) {
         cfg.num("RenderFps", 60.0).clamp(1.0, 1000.0) as u32, cfg.num("RenderBlend", 1.0).clamp(1.0, 64.0) as u32, cfg.bool("RenderSkipIntro", false), cfg.num("RenderResults", 5.0).clamp(0.0, 3600.0));
     // storyboard, video, beatmap skin, beatmap hitsounds; dim
     // (the options panel's render dim, "" = the game's)
-    let (mut vis, mut dim): ([Option<bool>; 4], Option<f64>) = ([None; 4], cfg.str("RenderDim").and_then(|v| v.trim().parse::<f64>().ok()).map(|v| v.clamp(0.0, 100.0)));
+    let (mut vis, mut dim): ([Option<bool>; 4], Option<f64>) = ([None; 4], cfg.str("RenderDim").and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| *v >= 0.0).map(|v| v.min(100.0)));
     // a file size to compress to (MB; 0: off)
     // the video's master volume (the game's own is the speakers' level: muted in the game must not mean a silent video)
     let mut master = 100;

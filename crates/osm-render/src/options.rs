@@ -565,8 +565,8 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
         t.slider("Motion blur", "RenderBlend", 1.0, 1.0, 32.0, true, false, "x\nFrames drawn per video frame and blended (1: off), the way danser does it: each frame is a Gaussian-weighted blend of 1.5 times as many, centred on its time. 8-16 looks smooth; higher renders slower.");
         t.slider("Results screen", "RenderResults", 5.0, 0.0, 30.0, true, false, " s\nHow long the results screen shows at the end of the video.");
         t.check_lit("Skip intro", "Skip the beatmap's intro, like the Skip button.", "RenderSkipIntro", false);
-        // (not set yet: the game's background dim, which the export uses then)
-        t.slider("Background dim", "RenderDim", cfg.num("DimLevel", 80.0).clamp(0.0, 100.0), 0.0, 100.0, true, false, "%");
+        // (all the way left, -1, the default: the game's background dim)
+        t.slider("Background dim", "RenderDim", -1.0, -1.0, 100.0, true, false, "%");
         t.check_lit("Background parallax", "The background moves a little against the cursor, like on the title screen.", "RenderParallax", false);
         t.drop("Cursor trail", "RenderCursorTrail", "", vec![("Game setting".into(), String::new()), ("On".into(), "1".into()), ("Off".into(), "0".into())]);
         t.check_lit("Smooth cursor path", "The cursor curves through the replay's recorded positions instead of moving in straight lines between them. Smoother, but not exactly where the player's cursor was.", "RenderSmoothCursor", false);
@@ -969,6 +969,7 @@ impl Options {
         match self.items[j].kind {
             Kind::Check { .. } => Some(tip.clone()),
             // + 0.0 turns -0 into 0 (.NET 3.5 prints "0")
+            Kind::Slider { key: "RenderDim", .. } if self.value(j) < 0.0 => Some("Game setting".into()),
             Kind::Slider { int: true, .. } => Some(format!("{}{tip}", self.value(j).round() + 0.0)),
             Kind::Slider { .. } => {
                 let v = format!("{:.2}", (self.value(j) * 100.0).round() / 100.0 + 0.0);
