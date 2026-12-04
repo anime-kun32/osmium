@@ -11,7 +11,7 @@
 //!   player's creation; hover tints White → (255,247,197) over 100 ms from the current colour (back the same way); a left or right press
 //!   over one clicks it. Played with mods (the load completes), all move down 55 over 500 ms (quad out). Not drawn / clickable with
 //!   Cinema or after H.
-//! - osmium's own (not in stable): an Export button under End Replay (`overlay-endreplay`'s look, a film icon and "Export"), which
+//! - osmium's own (not in stable): an Export button under End Replay (`overlay-endreplay`'s look, a video camera icon and "Export"), which
 //!   renders the watched replay to a video file.
 //! - Discussion: toggles the comment box (every part fades in / out over 100 ms from where it is; the button shows
 //!   `overlay-discussion2` while it is open). Built-in `commentbox`, TopRight at 70 from the right, 24 above the button: its top 52
@@ -411,7 +411,7 @@ impl ReplayOverlay {
 }
 
 /// The Export button in the built-in buttons' look: `overlay-endreplay`'s frame and gradient (its border is `scale` texels wide), a
-/// film icon where its cross is and "Export" in white Aller Bold where its label is.
+/// video camera icon where its cross is and "Export" in white Aller Bold where its label is.
 fn export_button(base: &Sp, res: &[&Resources]) -> Option<Sp> {
     let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
     let (label, icons) = (font("Aller_Bd")?, font("FontAwesome")?);
@@ -423,9 +423,18 @@ fn export_button(base: &Sp, res: &[&Resources]) -> Option<Sp> {
         let row: [u8; 4] = rgba[(y * w + b) * 4..][..4].try_into().ok()?;
         for x in b..w - b { rgba[(y * w + x) * 4..][..4].copy_from_slice(&row) }
     }
-    let baseline = (h as f32 * 0.70).round();
-    stamp(&mut rgba, (w, h), &icons, "\u{f008}", h as f32 * 0.46, w as f32 * 0.075, baseline);
-    stamp(&mut rgba, (w, h), &label, "Export", h as f32 * 0.52, w as f32 * 0.27, baseline);
+    // measured off the built-in buttons (@2x, 178×50): labels' ink starts at x 52 with an 18 px cap height on baseline 35; icons are
+    // solid and fill a ~30×20 box centred at (23, 24.5)
+    let (sx, sy) = (w as f32 / 178.0, h as f32 / 50.0);
+    // the size whose `ch` is `tall` px high
+    let fit = |f: &fontdue::Font, ch: char, tall: f32| tall * tall / (f.metrics(ch, tall).height as f32).max(1.0);
+    let px = fit(&label, 'E', 18.0 * sy);
+    stamp(&mut rgba, (w, h), &label, "Export", px, 52.0 * sx - label.metrics('E', px).xmin as f32, 35.0 * sy);
+    // FontAwesome's video camera: solid like the others' icons
+    let icon = '\u{f03d}';
+    let ipx = fit(&icons, icon, 20.0 * sy);
+    let m = icons.metrics(icon, ipx);
+    stamp(&mut rgba, (w, h), &icons, &icon.to_string(), ipx, 23.0 * sx - m.width as f32 / 2.0 - m.xmin as f32, 24.5 * sy + m.height as f32 / 2.0 + m.ymin as f32);
     Some(Sp { img: Arc::new(Image { w: w as u32, h: h as u32, rgba }), scale: base.scale })
 }
 
