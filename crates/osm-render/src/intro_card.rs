@@ -9,7 +9,8 @@ use osm_assets::{Image, Resources, SkinLookup};
 use std::sync::Arc;
 
 pub struct IntroCard { menu: Menu, track: Track, above: Option<Arc<Image>>, below: Option<Arc<Image>>, logo_h: f32, /// when it was made (its entrance)
-    start: f64, user: Option<UserCard> }
+    start: f64, user: Option<UserCard>, /// when the player card comes in (card clock ms after `start`): `USER_AT`, earlier for short intros
+    user_at: f64 }
 
 /// The replay's player as the card shows them: the avatar and statistics when the bancho server had them.
 pub struct Player { pub name: String, pub avatar: Option<Arc<Image>>, pub stats: Option<crate::bancho::Stats> }
@@ -19,7 +20,7 @@ pub struct Player { pub name: String, pub avatar: Option<Arc<Image>>, pub stats:
 struct UserCard { avatar: Option<Arc<Image>>, name: Option<Arc<Image>>, rank: Option<(Arc<Image>, [f32; 3])>, info: Option<Arc<Image>>,
     bar: Option<(Sp, Sp, f32)> }
 
-/// The player's card: comes in at `USER_AT` ms; the cookie group moves to `COOKIE_X` of the width and shrinks to `COOKIE_K` over
+/// The player's card: comes in at `USER_AT` ms (earlier in short intros, `user_at`); the cookie group moves to `COOKIE_X` of the width and shrinks to `COOKIE_K` over
 /// `MOVE_MS` (OutCubic), the card is centred at `CARD_X`. As the cookie is nearly there (`POP_AT`) the avatar pops in, `AVATAR_BIG` units at the frame's
 /// middle, like osu!direct's beatmap thumbnail (fade to 1 over 400 ms, ×0.7 → ×1.2 over 600 ms elastic: here to its full size); `SETTLE`
 /// later it shrinks to `AVATAR` and moves up to its place over `SETTLE_MS` while the lines under it all fade in, sliding down `DROP` units
@@ -49,9 +50,10 @@ const HOLD_MS: f64 = 2000.0;
 impl IntroCard {
     /// `track`: the map's music (its beat, levels and spectrum drive the cookie); the texts `above` (Aller Bold, a 44 pt stable text's size)
     /// and `below` (Aller, 32 pt) the cookie, rendered for a `h` px tall frame with their shadows. None: the title screen's sprites aren't
-    /// there. `player`: the replay's player for the card that comes in 1.5 s later (None: no card).
+    /// there. `player`: the replay's player for the card that comes in 1.5 s later (None: no card), earlier when the card has to start
+    /// fading out `fade_by` ms after `now` (a short intro), so it's in place `HOLD_MS` before that when it can be.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(skin: &SkinLookup, res: &[&Resources], track: Track, above: &str, below: &str, player: Option<Player>, h: usize, now: f64) -> Option<Self> {
+    pub fn new(skin: &SkinLookup, res: &[&Resources], track: Track, above: &str, below: &str, player: Option<Player>, fade_by: f64, h: usize, now: f64) -> Option<Self> {
         let sprites = MenuSprites::load(skin, res, 4)?;
         let logo_h = skin.find_in("menu-osu", osm_assets::Source::Builtin).map_or(0.0, |f| f.img.h as f32 / f.scale as f32 * 0.625 * 1.05);
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
@@ -67,13 +69,14 @@ impl IntroCard {
             let bar = p.stats.as_ref().and_then(|s| Some((get("levelbar-bg")?, get("levelbar")?, crate::bancho::level(s.total_score).fract())));
             UserCard { avatar: p.avatar, name: text("Aller_Bd", &p.name, 32.0), rank, info, bar }
         });
-        Some(Self { menu: Menu::new(sprites, now), track, above: text("Aller_Bd", above, 44.0), below: text("Aller", below, 32.0), logo_h, start: now, user })
+        Some(Self { menu: Menu::new(sprites, now), track, above: text("Aller_Bd", above, 44.0), below: text("Aller", below, 32.0), logo_h, start: now, user,
+            user_at: (fade_by - (POP_AT + SETTLE + SETTLE_MS) - HOLD_MS).clamp(0.0, USER_AT) })
     }
 
     /// When the card starts fading out (the card's clock): `HOLD_MS` after its last animation ends (the player card settled, or without
     /// one the entrance).
     pub fn fade_at(&self) -> f64 {
-        self.start + HOLD_MS + if self.user.is_some() { USER_AT + POP_AT + SETTLE + SETTLE_MS } else { ROLL.1.max(SLIDE.0 + SLIDE.1) }
+        self.start + HOLD_MS + if self.user.is_some() { self.user_at + POP_AT + SETTLE + SETTLE_MS } else { ROLL.1.max(SLIDE.0 + SLIDE.1) }
     }
 
     /// One step of the title screen's logo at `now` (ms, the card's clock) with the music at `song_ms`.
@@ -105,9 +108,9 @@ impl IntroCard {
             logo.cmds.push(Cmd::Sprite { img: t.clone(), cx: cx.round(), cy: (y - h / 2.0).round() + h / 2.0, w, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: k, additive: false });
         }
         // the player's card coming in: the cookie group moves left and shrinks
-        let t = now - self.start - USER_AT;
+        let t = now - self.start - self.user_at;
         if let Some(u) = self.user.as_ref().filter(|_| t >= 0.0) {
-            let m = ease((USER_AT, MOVE_MS, 0.0));
+            let m = ease((self.user_at, MOVE_MS, 0.0));
             let to = logo.cmds.len();
             crate::draw::zoom_shift_to(&mut logo, to, 1.0 + (COOKIE_K - 1.0) * m, (cx, cy), ((COOKIE_X - 0.5) * cv.w as f32 * m, 0.0));
             let at = cv.cmds.len();

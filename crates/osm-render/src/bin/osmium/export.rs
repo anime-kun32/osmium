@@ -414,10 +414,12 @@ pub fn run(a: &[String], inst: &Path) {
     // the intro card's cookie dances to the map's music like the title screen's (its offset: the map's, so its beat is the play's)
     let mut intro_card = intro_at.and_then(|at| {
         let track = osm_render::menu::Track { path: map_path.clone(), bm: bm.clone(), music: music.clone(), preview_ms: 0.0, offset: clock_offset };
+        // (the card fades out from 500 ms before the skip point: that far in, in real ms)
+        let fade_by = (at as f64 - 500.0 - start_at) / (tempo * freq);
         // the player's card (avatar and stats from the bancho server, when there is one)
         let (avatar, stats) = player_profile(inst, &player, player_id, mode.clamp(0, 3) as u8);
         let card_player = osm_render::intro_card::Player { name: player.clone(), avatar, stats };
-        Some((at, osm_render::intro_card::IntroCard::new(&skin, builtin, track, "rendered with osmium!", PROJECT_URL, Some(card_player), h, 0.0)?))
+        Some((at, osm_render::intro_card::IntroCard::new(&skin, builtin, track, "rendered with osmium!", PROJECT_URL, Some(card_player), fade_by, h, 0.0)?))
     });
     // the scrolling song title comes in with the HUD, when the map starts
     if intro_card.is_some() { bg.title_from = session.t_start.max(0) }
