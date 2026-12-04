@@ -355,11 +355,32 @@ mod net {
             self.emit(Event::Connecting);
             let (user, pass, city, block) = self.creds.clone().unwrap();
             let body = bancho::login_body(&user, &pass, &self.build, utc_offset_hours(), city, &self.hash, block);
-            let res = (|| -> Result<(String, Vec<u8>), Failure> {
-                let mut r = self.agent.post(self.endpoint()).header("User-Agent", "osu!").header("osu-version", &self.build).send(&body[..])?;
-                let token = r.headers().get("cho-token").and_then(|v| v.to_str().ok()).map(str::to_string).ok_or(Failure(None))?;
-                Ok((token, r.body_mut().with_config().limit(16 << 20).read_to_vec().map_err(Failure::from)?))
-            })();
+            // stable's web request: gives up after 16384 ms without progress (not in total), and a failure before any of the
+            // answer arrived is tried twice more straight away (not for 403/404/405)
+            let idle = Some(Duration::from_millis(16384));
+            let mut retries = 2;
+            let res = loop {
+                let mut got = 0usize;
+                let r = (|| -> Result<(Option<String>, Vec<u8>), Failure> {
+                    let mut r = self.agent.post(self.endpoint()).header("User-Agent", "osu!").header("osu-version", &self.build).config()
+                        .timeout_global(None).timeout_resolve(idle).timeout_connect(idle).timeout_per_read(idle).timeout_per_write(idle).build()
+                        .send(&body[..])?;
+                    let token = r.headers().get("cho-token").and_then(|v| v.to_str().ok()).map(str::to_string);
+                    let (mut out, mut buf) = (vec![], [0u8; 8192]);
+                    let mut rd = r.body_mut().with_config().limit(16 << 20).reader();
+                    loop {
+                        let n = std::io::Read::read(&mut rd, &mut buf).map_err(|_| Failure(None))?;
+                        if n == 0 { break Ok((token, out)) }
+                        got += n;
+                        out.extend_from_slice(&buf[..n]);
+                    }
+                })();
+                match r {
+                    Err(Failure(c)) if got == 0 && !matches!(c, Some(403 | 404 | 405)) && retries > 0 => retries -= 1,
+                    // no token = a finished answer without a login, not retried
+                    r => break r.and_then(|(t, b)| Ok((t.ok_or(Failure(None))?, b))),
+                }
+            };
             match res {
                 Ok((token, body)) => {
                     (self.token, self.connected, self.error_retry, self.first_fail, self.restarting) = (Some(token), true, 3000.0, true, false);
@@ -659,7 +680,10 @@ mod net {
         use std::io::{Read, Write};
 
         /// A one-request-at-a-time HTTP server answering with `reply(request body) -> (headers, body)`.
-        fn serve(reply: impl Fn(&[u8]) -> (String, Vec<u8>) + Send + 'static) -> String {
+        fn serve(reply: impl Fn(&[u8]) -> (String, Vec<u8>) + Send + 'static) -> String { serve_or_drop(move |r| Some(reply(r))) }
+
+        /// `serve`, but `None` hangs up without an answer.
+        fn serve_or_drop(reply: impl Fn(&[u8]) -> Option<(String, Vec<u8>)> + Send + 'static) -> String {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = format!("http://{}", l.local_addr().unwrap());
             std::thread::spawn(move || for s in l.incoming() {
@@ -677,7 +701,7 @@ mod net {
                 let head = String::from_utf8_lossy(&buf[..at]).to_lowercase();
                 let len = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
                 while buf.len() < at + len { let n = s.read(&mut tmp).unwrap_or(0); if n == 0 { break } buf.extend_from_slice(&tmp[..n]) }
-                let (headers, body) = reply(&buf[at..]);
+                let Some((headers, body)) = reply(&buf[at..]) else { continue };
                 let _ = write!(s, "HTTP/1.1 200 OK\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                 let _ = s.write_all(&body);
             });
@@ -745,6 +769,24 @@ mod net {
             c.command(Cmd::Presence(vec![5, 6]));
             c.last_send = -50000.0;
             assert!(c.send(false).is_ok() && c.pending.is_empty() && c.asked == vec![5, 6]);
+        }
+
+        /// Like stable, a sign-in that got no answer at all is tried twice more before it counts as failed.
+        #[test]
+        fn sign_in_retries_twice() {
+            // the failure report goes to the web server: keep it off the network
+            bancho::set_server("osmium.invalid".into());
+            for (drops, ok) in [(2, true), (3, false)] {
+                let n = std::sync::atomic::AtomicU32::new(0);
+                let url = serve_or_drop(move |_| (n.fetch_add(1, Relaxed) >= drops)
+                    .then(|| ("cho-token: x\r\n".into(), bancho::packet(inc::LOGIN_REPLY, &1000i32.to_le_bytes()))));
+                let (etx, _erx) = channel();
+                let mut c = Client::new(vec![url], "h".into(), etx, Default::default(), Instant::now());
+                c.ready = true;
+                c.command(Cmd::Login { user: "a".into(), pass_md5: "b".into(), city: false, block_pms: false });
+                c.connect();
+                assert_eq!(c.connected, ok, "{drops} dropped");
+            }
         }
 
         #[test]
