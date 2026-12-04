@@ -731,6 +731,7 @@ pub struct Window { gl: Drawer, sh: Arc<Mutex<State>>, st: Seen, w: Gl,
     /// letterboxing: the game's size and its top-left in the window (None: the game fills the window)
     game: Option<((usize, usize), (i32, i32))>,
     /// the monitor's mode when the window opened (stable's InitialDesktopResolution); glFinish after each swap (ForceFrameFlush)
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     desktop: (u32, u32), pub force_flush: bool,
     /// ms the last frame drawn spent submitting the draw list, and swapping
     pub prof: (f64, f64),
@@ -947,10 +948,22 @@ impl Window {
     /// Letterboxing: the game at `size`, its top-left at `at` in the window (None: it fills the window).
     pub fn set_letterbox(&mut self, g: Option<((usize, usize), (i32, i32))>) { self.game = g }
     /// The monitor's resolution when the game started.
+    #[cfg(not(target_os = "android"))]
     pub fn desktop_size(&self) -> (u32, u32) { self.desktop }
+    /// (Android: the screen as the game holds it, landscape, whichever way it was when the app started)
+    #[cfg(target_os = "android")]
+    pub fn desktop_size(&self) -> (u32, u32) { let (w, h) = self.window_size(); (w.max(h) as u32, w.min(h) as u32) }
     /// The current monitor's video mode sizes (stable's EnumDisplaySettings list). Wayland tells only the current one: the usual sizes
     /// that fit in it are offered too (emulated, see `mode`).
     pub fn video_modes(&self) -> Vec<(u32, u32)> {
+        // Android: no modes either; emulated like Wayland's, plus three quarters of the screen's own size (same shape, ~half the pixels
+        // for a GPU that can't fill the whole screen fast enough)
+        #[cfg(target_os = "android")]
+        {
+            let n = self.desktop_size();
+            return EMULATED_MODES.into_iter().chain([(n.0 * 3 / 4, n.1 * 3 / 4)]).filter(|&e| e.0 <= n.0 && e.1 <= n.1 && e != n).chain([n]).collect();
+        }
+        #[allow(unreachable_code)]
         let Some(m) = self.w.window.current_monitor() else { return vec![] };
         if !self.wayland { return m.video_modes().map(|v| { let s = v.size(); (s.width, s.height) }).collect() }
         let n = (m.size().width, m.size().height);
@@ -966,7 +979,7 @@ impl Window {
     /// Put the window in `d`. Exclusive picks the mode of that size at the monitor's refresh rate (else the fastest); a size no mode has
     /// falls back to borderless. Windowed is centred on the monitor. Wayland: exclusive is borderless with the mode emulated.
     pub fn set_display(&mut self, d: Display) {
-        self.mode = match d { Display::Exclusive(w, h) if self.wayland => Some((w as usize, h as usize)), _ => None };
+        self.mode = match d { Display::Exclusive(w, h) if self.wayland || cfg!(target_os = "android") => Some((w as usize, h as usize)), _ => None };
         let w = &self.w.window;
         match d {
             Display::Borderless => { w.set_fullscreen(Some(Fullscreen::Borderless(None))) }
@@ -1032,7 +1045,10 @@ impl Window {
     }
 
     /// The window's monitor height in px (a fullscreen window's size before the WM has applied it).
+    #[cfg(not(target_os = "android"))]
     pub fn monitor_height(&self) -> Option<usize> { self.w.window.current_monitor().map(|m| m.size().height as usize) }
+    #[cfg(target_os = "android")]
+    pub fn monitor_height(&self) -> Option<usize> { Some(self.desktop_size().1 as usize) }
 
     /// GL_MAX_TEXTURE_SIZE (stable's `MaxTextureSize`).
     pub fn max_texture_size(&self) -> i32 { self.max_texture }

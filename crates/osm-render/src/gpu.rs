@@ -35,7 +35,9 @@ pub struct Gpu {
     /// rendered slider bodies by `body_key`: their texture (once drawn two frames running) and the frame they were last drawn in
     bodies: HashMap<u64, (Option<glow::Texture>, u64)>,
     /// uploaded images keyed by `Arc` address; the entry holds a clone so the address cannot be reused while cached
-    tex: HashMap<usize, (Arc<Image>, glow::Texture)>,
+    tex: HashMap<usize, Uploaded>,
+    /// the atlas pages small images move into (see `Atlas`)
+    atlas: Atlas,
     white: glow::Texture,
     grad: glow::Texture,
     /// slider-body target: colour texture + 16-bit depth, sized to the frame
@@ -185,6 +187,80 @@ unsafe fn link(gl: &glow::Context, vs: &str, fs: &str) -> Result<glow::Program, 
     Ok(p)
 }
 
+/// An uploaded image: its own texture and / or its place in the atlas (page, texture coordinates), and the frame it was first drawn in.
+struct Uploaded { img: Arc<Image>, own: Option<glow::Texture>, atlas: Option<(usize, [f32; 4])>, first: u64 }
+
+/// Atlas pages: small images (skin elements, cached text) packed into shared textures, so the sprites of a frame mostly come from a
+/// few textures and consecutive ones batch into one draw call (a weak GPU's driver spends most of a frame on per-draw work otherwise).
+/// Rows ("shelves") of images, each with a 1 px border copied from its edges: linear filtering then reads the same texels at an edge as
+/// clamping its own texture would, so sprites look exactly as before. Images only move in once drawn in two different frames (text
+/// rebuilt every frame would only churn the pages). A page is reused once nothing on it is in use.
+// shortcut: freed space only comes back with a whole page; once every page is full, new images keep their own textures (correct, just
+// unbatched); add compaction if long sessions show that
+#[derive(Default)]
+struct Atlas { pages: Vec<Page> }
+
+struct Page { tex: glow::Texture, size: u32, shelves: Vec<Shelf>, top: u32, live: u32 }
+struct Shelf { y: u32, h: u32, x: u32 }
+
+impl Atlas {
+    const PAGE: u32 = 2048;
+    const MAX_PAGES: usize = 4;
+    /// the largest side an image may have to go in (padding included)
+    const MAX_SIDE: u32 = 512;
+
+    /// Copies `img` into a page: its page and texture coordinates, or None (too big, or no room).
+    unsafe fn place(&mut self, gl: &glow::Context, img: &Image) -> Option<(usize, [f32; 4])> {
+        let (w, h) = (img.w + 2, img.h + 2);
+        if w > Self::MAX_SIDE || h > Self::MAX_SIDE || img.rgba.len() != (img.w * img.h * 4) as usize || img.w == 0 || img.h == 0 { return None }
+        let size = Self::PAGE.min(gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(64) as u32);
+        let found = (0..self.pages.len()).find_map(|p| self.pages[p].alloc(w, h).map(|xy| (p, xy)));
+        let (p, (x, y)) = match found {
+            Some(f) => f,
+            None if self.pages.len() < Self::MAX_PAGES => {
+                let tex = texture(gl, size, size, None);
+                self.pages.push(Page { tex, size, shelves: vec![], top: 0, live: 0 });
+                let p = self.pages.len() - 1;
+                (p, self.pages[p].alloc(w, h)?)
+            }
+            None => return None,
+        };
+        // the image inside its copied edge
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        for row in 0..h {
+            let sy = row.saturating_sub(1).min(img.h - 1);
+            for col in 0..w {
+                let sx = col.saturating_sub(1).min(img.w - 1);
+                let (d, s) = (((row * w + col) * 4) as usize, ((sy * img.w + sx) * 4) as usize);
+                px[d..d + 4].copy_from_slice(&img.rgba[s..s + 4]);
+            }
+        }
+        let page = &mut self.pages[p];
+        gl.bind_texture(glow::TEXTURE_2D, Some(page.tex));
+        gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, x as i32, y as i32, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, PixelUnpackData::Slice(Some(&px)));
+        page.live += 1;
+        let s = page.size as f32;
+        Some((p, [(x + 1) as f32 / s, (y + 1) as f32 / s, (x + 1 + img.w) as f32 / s, (y + 1 + img.h) as f32 / s]))
+    }
+
+    fn release(&mut self, page: usize) {
+        let p = &mut self.pages[page];
+        p.live -= 1;
+        if p.live == 0 { (p.shelves, p.top) = (vec![], 0) }
+    }
+}
+
+impl Page {
+    /// A `w` x `h` place: on the first shelf it fits (not much taller than it), else on a new shelf.
+    fn alloc(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
+        if let Some(s) = self.shelves.iter_mut().find(|s| h <= s.h && h * 4 >= s.h * 3 && s.x + w <= self.size) { s.x += w; return Some((s.x - w, s.y)) }
+        if self.top + h > self.size || w > self.size { return None }
+        self.shelves.push(Shelf { y: self.top, h, x: w });
+        self.top += h;
+        Some((0, self.top - h))
+    }
+}
+
 unsafe fn texture(gl: &glow::Context, w: u32, h: u32, rgba: Option<&[u8]>) -> glow::Texture {
     let t = gl.create_texture().expect("texture");
     gl.bind_texture(glow::TEXTURE_2D, Some(t));
@@ -229,7 +305,7 @@ impl Gpu {
                 for (i, n) in ["u_Y", "u_U", "u_V"].iter().enumerate() { gl.uniform_1_i32(gl.get_uniform_location(p, n).as_ref(), i as i32) }
                 (p, gl.get_uniform_location(p, "u_Size"))
             });
-            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), tex: HashMap::new(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap, hdr_dim, dim, game_float: false, boost })
+            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), tex: HashMap::new(), atlas: Atlas::default(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap, hdr_dim, dim, game_float: false, boost })
         }
     }
 
@@ -296,7 +372,7 @@ impl Gpu {
     /// into it (GL keeps primitive order within a call), and state is only set when it changes.
     pub fn draw(&mut self, cv: &Canvas) {
         let (w, h) = (cv.w, cv.h);
-        for img in &cv.upload { self.texture_of(img); }
+        for img in &cv.upload { self.texture_of(img, false); }
         // before the frame: the conversion renders into its own target
         let video = cv.cmds.iter().find_map(|c| if let Cmd::Video { frame, .. } = c { Some(frame.clone()) } else { None });
         let video_tex = video.map(|f| self.video_texture(&f));
@@ -319,7 +395,9 @@ impl Gpu {
             let capture = !std::mem::replace(&mut prev_bloom, matches!(cmd, Cmd::Bloom { .. }));
             match cmd {
                 Cmd::Sprite { img, cx, cy, w: qw, h: qh, ang, uv, tint, alpha, additive } => {
-                    let tex = self.texture_of(img);
+                    let (tex, rect) = self.texture_of(img, uv.iter().any(|c| !(0.0..=1.0).contains(c)));
+                    // into the image's place in its atlas page
+                    let uv = &rect.map_or(*uv, |r| [r[0] + (r[2] - r[0]) * uv[0], r[1] + (r[3] - r[1]) * uv[1], r[0] + (r[2] - r[0]) * uv[2], r[1] + (r[3] - r[1]) * uv[3]]);
                     let (sn, cs) = ang.sin_cos();
                     let corner = |s: f32, t: f32| {
                         let (lx, ly) = ((s - 0.5) * qw, (t - 0.5) * qh);
@@ -448,13 +526,29 @@ impl Gpu {
         // slider bodies not drawn this frame give their textures back
         let frame_no = self.frame_no;
         self.bodies.retain(|_, (t, last)| { let keep = *last == frame_no; if !keep { if let Some(t) = t.take() { unsafe { gl.delete_texture(t) } } } keep });
-        // drop textures nobody but the cache references any more (per-frame images, unloaded sprite sets)
-        self.tex.retain(|_, (img, t)| { let keep = Arc::strong_count(img) > 1; if !keep { unsafe { gl.delete_texture(*t) } } keep });
+        // drop textures nobody but the cache references any more (per-frame images, unloaded sprite sets); atlas space comes back
+        // once a whole page is unused
+        let atlas = &mut self.atlas;
+        self.tex.retain(|_, u| {
+            let keep = Arc::strong_count(&u.img) > 1;
+            if !keep {
+                if let Some(t) = u.own { unsafe { gl.delete_texture(t) } }
+                if let Some((page, _)) = u.atlas { atlas.release(page) }
+            }
+            keep
+        });
     }
 
-    fn texture_of(&mut self, img: &Arc<Image>) -> glow::Texture {
-        let gl = &self.gl;
-        self.tex.entry(Arc::as_ptr(img) as usize).or_insert_with(|| (img.clone(), unsafe { texture(gl, img.w, img.h, Some(&img.rgba)) })).1
+    /// The texture an image is drawn from, and where in it (None: all of it). An image used in an earlier frame too moves into the
+    /// atlas when it fits; `own`: its own texture regardless (texture coordinates past its edges need its clamping).
+    fn texture_of(&mut self, img: &Arc<Image>, own: bool) -> (glow::Texture, Option<[f32; 4]>) {
+        let (gl, frame_no) = (&self.gl, self.frame_no);
+        let u = self.tex.entry(Arc::as_ptr(img) as usize).or_insert_with(|| Uploaded { img: img.clone(), own: None, atlas: None, first: frame_no });
+        if u.atlas.is_none() && u.first < frame_no { u.atlas = unsafe { self.atlas.place(gl, img) }; if u.atlas.is_some() { if let Some(t) = u.own.take() { unsafe { gl.delete_texture(t) } } } }
+        match u.atlas {
+            Some((page, rect)) if !own => (self.atlas.pages[page].tex, Some(rect)),
+            _ => (*u.own.get_or_insert_with(|| unsafe { texture(gl, img.w, img.h, Some(&img.rgba)) }), None),
+        }
     }
 
     /// The RGBA texture of a video frame, converted on the GPU when it is a new frame (CPU fallback: an ordinary uploaded image).

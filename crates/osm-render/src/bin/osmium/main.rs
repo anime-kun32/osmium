@@ -1581,6 +1581,11 @@ impl Ctx<'_> {
     /// fullscreen resets the fullscreen size to the desktop's.
     fn want_setup(&self, win: &Window, now: f64) -> Setup {
         let mut o = self.opts.borrow_mut();
+        // Android: always fullscreen (an app has no window to shrink); the resolution and letterboxing options work as on a monitor, its
+        // modes emulated (the game drawn at the chosen size and stretched over the screen, `Window::set_display`), which also lets a weak
+        // GPU fill fewer pixels
+        #[cfg(target_os = "android")]
+        if !o.cfg.bool("Fullscreen", true) { o.cfg.set("Fullscreen", "1".into()) }
         let desktop = win.desktop_size();
         let fs = o.cfg.bool("Fullscreen", true);
         let (pfs, plb) = self.screen_cfg.get();
@@ -1592,9 +1597,6 @@ impl Ctx<'_> {
         // shortcut: the resolution and letterboxing options do nothing there
         #[cfg(target_os = "wasi")]
         { let _ = now; return Setup { display: if fs { Display::Borderless } else { Display::Windowed(0, 0) }, game: (0, 0), at: (0, 0), letterbox: false } }
-        // Android: the same, always over the whole screen (which turns: the app may start in portrait before going landscape)
-        #[cfg(target_os = "android")]
-        { let _ = now; return Setup { display: Display::Borderless, game: (0, 0), at: (0, 0), letterbox: false } }
         #[allow(unreachable_code)]
         let (setup, failed) = screen_setup(&mut o.cfg, desktop, &self.modes, self.fixed_size);
         if failed { let s = o.l("GameBase_ResolutionChangeFailed"); drop(o); self.notes.borrow_mut().show_default(&s, now, win.get_size().1 as f32) }

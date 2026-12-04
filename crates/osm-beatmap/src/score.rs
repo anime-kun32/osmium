@@ -56,17 +56,18 @@ pub fn hit_score(base: i32, combo: i32, difficulty_multiplier: i32, mod_multipli
 
 /// The playback rates of Double Time (Nightcore always carries it) and Half Time: stable's 1.5 and 0.75, unless the player set their own
 /// (osmium's custom speed; the game sets it for its own plays, replays play at stable's).
-static RATES: [std::sync::atomic::AtomicU64; 2] = [std::sync::atomic::AtomicU64::new(1.5f64.to_bits()), std::sync::atomic::AtomicU64::new(0.75f64.to_bits())];
+/// (a lock, not 64-bit atomics: 32-bit PowerPC, the Wii U's, has none)
+static RATES: std::sync::RwLock<[f64; 2]> = std::sync::RwLock::new([1.5, 0.75]);
 pub const STABLE_RATES: (f64, f64) = (1.5, 0.75);
 
 /// Set the Double Time / Nightcore and Half Time rates (`STABLE_RATES` for stable's).
 pub fn set_rates(dt: f64, ht: f64) {
-    for (r, v) in RATES.iter().zip([dt, ht]) { r.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed) }
+    *RATES.write().unwrap_or_else(|e| e.into_inner()) = [dt, ht];
 }
 
 /// Playback rate of `mods`: the Double Time rate with DT (and NC), the Half Time rate with HT, else 1.
 pub fn rate(mods: i32) -> f64 {
-    let get = |i: usize| f64::from_bits(RATES[i].load(std::sync::atomic::Ordering::Relaxed));
+    let get = |i: usize| RATES.read().unwrap_or_else(|e| e.into_inner())[i];
     if mods & Mods::DOUBLE_TIME != 0 { get(0) } else if mods & Mods::HALF_TIME != 0 { get(1) } else { 1.0 }
 }
 

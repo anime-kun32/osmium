@@ -20,8 +20,13 @@ fn main() {
     let (gw, gh) = win.get_size();
     assert_eq!((gw, gh), (w, h), "window size differs from the request (HiDPI scaling?)");
     let (gpu, cpu) = (win.capture(&cv), cv.raster());
-    // the same list again: slider bodies come from their kept textures from the third frame on, which must not change a pixel
-    for n in 2..=4 { assert!(win.capture(&cv) == gpu, "frame {n} of the same draw list differs from the first") }
+    // the same list again: slider bodies come from their kept textures from the third frame on, and images from the atlas from the
+    // second (texture coordinates remapped into a page: last-bit rounding, at most 2/255 on a few pixels), which must not visibly change
+    for n in 2..=4 {
+        let f = win.capture(&cv);
+        let worst = f.iter().zip(&gpu).map(|(a, b)| (0..4).map(|k| ((a >> (k * 8) & 255) as i32 - (b >> (k * 8) & 255) as i32).unsigned_abs()).max().unwrap()).max().unwrap_or(0);
+        assert!(worst <= 2, "frame {n} of the same draw list differs from the first by {worst}")
+    }
     let d: Vec<u32> = gpu.iter().zip(&cpu).map(|(g, c)| (0..3).map(|k| ((g >> (k * 8) & 255) as i32 - (c >> (k * 8) & 255) as i32).unsigned_abs()).max().unwrap()).collect();
     let mean = d.iter().map(|&v| v as f64).sum::<f64>() / d.len() as f64;
     println!("{} draw cmds | mean |diff| {mean:.3} | max {} | pixels >8: {} | >32: {}", cv.cmds.len(), d.iter().max().unwrap(), d.iter().filter(|&&v| v > 8).count(), d.iter().filter(|&&v| v > 32).count());
