@@ -961,7 +961,20 @@ impl Scene {
     fn border(&self, sp: &Sprites) -> [u8; 3] { let c = self.bm_border.filter(|_| self.beatmap_skin).unwrap_or(sp.border); [c.0, c.1, c.2] }
 
     fn draw_cursor(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32)) {
-        draw_cursor_inputs(cv, sp, &self.judged.inputs, t, ratio, at)
+        let (inp, t) = self.cursor_inputs(t);
+        draw_cursor_inputs(cv, sp, &inp, t, ratio, at)
+    }
+
+    /// The cursor's recent frames and the time to draw them at on the game clock (stable fades the trail and runs the expand on game
+    /// time, so DT / HT don't speed them up or slow them down); song time without a clock.
+    fn cursor_inputs(&self, t: i32) -> (std::borrow::Cow<'_, [judge::Input]>, i32) {
+        let inp = &self.judged.inputs;
+        let Some((gc, now)) = &self.clock else { return (inp.into(), t) };
+        // the trail's 500 ms and the expand's look-back (1000 + 200 ms) of game time, and the frame before
+        let from = inp.partition_point(|i| i.t < gc.song_at(now - 1500.0)).saturating_sub(1);
+        // (and the next one: a replay's cursor is between two frames)
+        let upto = (inp.partition_point(|i| i.t <= t) + 1).min(inp.len());
+        (inp[from..upto].iter().map(|i| judge::Input { t: gc.game_at(i.t).round() as i32, ..*i }).collect(), now.round() as i32)
     }
 
     pub fn render_skinned(&self, t: i32, w: usize, h: usize, sp: &Sprites) -> Vec<u32> { self.draw_skinned(t, w, h, sp).raster() }
@@ -1639,7 +1652,8 @@ impl Scene {
             cv.bursts = 0..0;
             let a = match (self.cursor_out, &self.clock) { (Some(t0), Some((_, now))) => (1.0 - (now - t0) / 300.0).clamp(0.0, 1.0) as f32, (Some(_), None) => 0.0, _ => 1.0 };
             // (no new trail pieces once it is invisible)
-            draw_cursor_fading(&mut cv, sp, &self.judged.inputs, t, ratio, at, a, f64::NEG_INFINITY..if a > 0.001 { f64::INFINITY } else { f64::NEG_INFINITY });
+            let (inp, t) = self.cursor_inputs(t);
+            draw_cursor_fading(&mut cv, sp, &inp, t, ratio, at, a, f64::NEG_INFINITY..if a > 0.001 { f64::INFINITY } else { f64::NEG_INFINITY });
             return cv;
         }
         self.draw_break_rank(&mut cv, sp, t, ratio, layer_a, acc_y);
@@ -2006,10 +2020,10 @@ impl Scene {
             let ah = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32) * acc_mult;
             let (x, y) = ((vw - 6.0 - aw - 24.0 - if self.progress_bar == 1 { 28.0 } else { 0.0 }) * ratio, (acc_y + ah / 2.0) * ratio);
             let (a, ga, gs) = break_rank_frame(t - s, e - s);
-            // interface hidden: no glow copy, the letter at scale 1 (in the hidden interface layer)
-            // shortcut: stable decides both at the break's start; this follows the current toggle, upgrade by keeping it per break
-            if self.interface { sprite(cv, r, x, y, ratio, 0.625 * gs, 0.0, (255, 255, 255), ga, true) }
-            blit(cv, r, x, y, ratio, 0.625 * if self.interface { 0.8 } else { 1.0 }, (255, 255, 255), a * layer_a);
+            // interface hidden: no glow copy, the letter at scale 1 (in the hidden interface layer); decided when the break began
+            let on = self.break_interface.iter().find(|b| b.0 == s).map_or(self.interface, |b| b.1);
+            if on { sprite(cv, r, x, y, ratio, 0.625 * gs, 0.0, (255, 255, 255), ga, true) }
+            blit(cv, r, x, y, ratio, 0.625 * if on { 0.8 } else { 1.0 }, (255, 255, 255), a * layer_a);
         }
     }
 
@@ -2227,7 +2241,7 @@ pub fn draw_cursor_fading(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
                     // when the cursor passed the next piece's spot (projected onto this segment)
                     let q = lerp(last, p, (i + 1) as f32 / n2);
                     let g = (((q.0 - a.0) * (p.0 - a.0) + (q.1 - a.1) * (p.1 - a.1)) / seg).clamp(0.0, 1.0) as f64;
-                    // shortcut: aged in the caller's clock (song time in play); stable fades by game time, so DT/HT fade 1.5x/0.75x too fast/slow here
+                    // aged in the caller's clock (game time in play: `Scene::cursor_inputs`)
                     let age = (t as f64 - (ta + (tb - ta) * g)) as f32;
                     if age < 500.0 { pts.push((lerp(last, p, i as f32 / n2), age)) }
                 }

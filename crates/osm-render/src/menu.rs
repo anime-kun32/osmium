@@ -991,8 +991,12 @@ impl Menu {
         let target = (1.0 - (phase * 0.5 + num15 * 0.5)).clamp(0.0, 1.0);
         let k = 0.5f32.powf(dtf);
         self.v = self.v * k + target * (1.0 - k);
-        // shortcut: stable fades the flashes out over 50 ms when the music stops; cut instantly
-        if !running { self.flashes = [(f64::MIN, 0.0, 300.0); 2] }
+        // music stopped: stable re-issues FadeOut(50) every frame, from the alpha now and started the frame's (whole) elapsed ms back,
+        // so each frame keeps 50 / (50 + elapsed) of it; held as a level with no fade of its own
+        if !running {
+            let keep = (50.0 / (50.0 + dt.floor())) as f32;
+            for f in &mut self.flashes { *f = (now - 64.0, flash_alpha(*f, now) * keep, f64::INFINITY) }
+        }
         // kiai start: a star fountain, unless one fired < 500 ms ago or the song is > 500 ms past the timing point that starts it
         let raw_kiai = audio.track.and_then(|tr| active_points(&tr.bm, atime).map(|(_, k)| tr.bm.timing_points[k].effects & 1 != 0)).unwrap_or(false);
         if raw_kiai != self.kiai_prev {
@@ -1117,8 +1121,7 @@ impl Menu {
         // edge flashes
         if let Some(f) = &self.sp.flash {
             for (side, &(t0, lvl, dur)) in self.flashes.iter().enumerate() {
-                let t = now - t0;
-                let a = if t < 64.0 { lvl * (t / 64.0) as f32 } else { { let f = ((t - 64.0) / (dur - 64.0)).clamp(0.0, 1.0) as f32; lvl * (1.0 - f * f) } }; // fade out: easing 2 (InQuad)
+                let a = flash_alpha((t0, lvl, dur), now);
                 if a <= 0.001 { continue }
                 let fw = f.img.w as f32 / f.scale as f32 * 0.625 * ratio;
                 // the flashes ignore the layer's parallax offset
@@ -1375,6 +1378,12 @@ fn line_add(cv: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, rgb: (u8, u8, u
 /// Black overlay with alpha over rows `y0..y1`.
 fn shade(cv: &mut Canvas, y0: usize, y1: usize, a: f32) { let w = cv.w as f32; cv.rect(0.0, y0 as f32, w, y1 as f32, [0.0; 3], a, false) }
 
+
+/// An edge flash's alpha at `now`: to its level over 64 ms, then out (easing 2, InQuad) until `dur`.
+fn flash_alpha((t0, lvl, dur): (f64, f32, f64), now: f64) -> f32 {
+    let t = now - t0;
+    if t < 64.0 { lvl * (t / 64.0) as f32 } else { let f = ((t - 64.0) / (dur - 64.0)).clamp(0.0, 1.0) as f32; lvl * (1.0 - f * f) }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1849,6 +1858,11 @@ mod tests {
         }
         assert_eq!(spawned, 200);
         assert!(both >= 1 && left >= 2 && right >= 2 && (left - right).abs() <= 1, "{both} {left} {right}");
+        // the music stopped: each frame keeps 50 / (50 + elapsed) of the flash
+        m.flashes[0] = (t - 64.0, 0.5, f64::INFINITY);
+        m.update(t, (640.0, 700.0), 0, &[], (1280, 720), &Audio { track: Some(&track), song_ms: 14500.0, playing: true, level: 1.0 }, false);
+        m.update(t + 16.0, (640.0, 700.0), 0, &[], (1280, 720), &Audio { track: Some(&track), song_ms: 14500.0, playing: false, level: 1.0 }, false);
+        assert!((flash_alpha(m.flashes[0], t + 16.0) - 0.5 * 50.0 / 66.0).abs() < 1e-6);
     }
 
     #[test]

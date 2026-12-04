@@ -15,7 +15,7 @@
 //! (depth 0.985, between the quad and the buttons) scaled to the full height (768 / its height) fades in over 600 ms. ↓ first selects Retry and the
 //! arrows only toggle Retry / Back; Enter without a selection does nothing; Esc goes back to song select (no click sound).
 //! The fail menu also shows "Press F1 to view replay\nPress F2 to save replay" (text 16, bold, shadowed, white, at (10, 10)); F1 watches the
-//! failed play as a replay (osmium `game`). shortcut: F2 (export the .osr to Replays/) is not ported: there is no .osr writer yet.
+//! failed play as a replay, F2 exports its .osr to Replays/ (both in osmium `game`).
 //! Replay mode (watching / Auto): no menu; the black quad fades 0 → 0.5 over 500 ms and the built-in `menu-osu` cookie (Centre, scale
 //! 0.6, (100,100,100)) fades in over 500; resuming fades them out (800 / 300) with no cursor; Esc leaves to song select.
 use crate::draw::{Canvas, Cmd};

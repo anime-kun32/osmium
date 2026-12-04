@@ -13,6 +13,30 @@ pub fn now_ticks() -> i64 {
     UNIX_TICKS + d.as_secs() as i64 * 10_000_000 + d.subsec_nanos() as i64 / 100
 }
 
+/// .NET ticks of 2051-01-01: a date from then on has a year past 2050.
+const TICKS_2051: i64 = 646_917_408_000_000_000;
+const TICKS_PER_DAY: i64 = 864_000_000_000;
+
+/// stable's checks on an opened replay file (`ReadReplayFromFile`): unreadable, or dated 1825 days or more ahead: corrupt (None). A
+/// missing date (or one past 2050) is taken from the path's `-<file time>` (the second '-'-separated piece of the whole path, ".osr"
+/// removed); still past 2050: the file is deleted and it is corrupt.
+pub fn read_replay_file(path: &Path) -> Option<Score> {
+    let mut s = osm_db::parse_osr(&std::fs::read(path).ok()?).ok()?.score;
+    if s.timestamp_ticks >= now_ticks() + 1825 * TICKS_PER_DAY { return None }
+    if s.timestamp_ticks >= TICKS_2051 || s.timestamp_ticks == 0 {
+        if let Some(t) = name_date(&path.to_string_lossy()) { s.timestamp_ticks = t }
+    }
+    if s.timestamp_ticks >= TICKS_2051 { let _ = std::fs::remove_file(path); return None }
+    Some(s)
+}
+
+/// The date (ticks) in a replay path's second '-' piece, as stable reads it there.
+fn name_date(path: &str) -> Option<i64> {
+    let ft = path.split('-').nth(1)?.replace(".osr", "").trim().parse::<i64>().ok()?;
+    // shortcut: a file time out of DateTime's range throws in stable (uncaught there); here the date is left as it was
+    (0..=3_155_378_975_999_999_999 - FILETIME_TICKS).contains(&ft).then_some(ft + FILETIME_TICKS)
+}
+
 /// (year, month, day, hour, minute, second) of UTC ticks.
 fn civil(ticks: i64) -> (i64, i64, i64, i64, i64, i64) {
     let t = (ticks - UNIX_TICKS).div_euclid(10_000_000);
@@ -175,22 +199,24 @@ pub fn replay_path(inst: &Path, map_md5: &str, ticks: i64) -> PathBuf { inst.joi
 
 /// stable's `InsertScore` (with the replay saved): the replay file, then scores.db. The local rank, or None when 250 better scores
 /// of the map and mode are kept already.
-pub fn save_local(inst: &Path, play: &Play) -> std::io::Result<Option<i32>> {
-    let score = play.score();
+pub fn save_local(inst: &Path, play: &Play) -> std::io::Result<Option<i32>> { save_score(inst, &play.score(), &play.ghosts) }
+
+/// `save_local` for any score (an opened .osr: no ghost frames).
+pub fn save_score(inst: &Path, score: &Score, ghosts: &[osm_db::ScoreFrame]) -> std::io::Result<Option<i32>> {
     let db_path = inst.join("scores.db");
     let db = std::fs::read(&db_path).unwrap_or_default();
-    let (db, rank, purged) = match osm_db::insert_score(&db, osm_assets::local::game_build(), &score)? {
+    let (db, rank, purged) = match osm_db::insert_score(&db, osm_assets::local::game_build(), score)? {
         Inserted::Added { db, rank, purged } => (db, rank, purged),
         Inserted::Exists(rank) => return Ok(Some(rank)),
         Inserted::TooLow => return Ok(None),
     };
-    let rp = replay_path(inst, &play.map_md5, play.ticks);
+    let rp = replay_path(inst, &score.beatmap_md5, score.timestamp_ticks);
     if let Some(dir) = rp.parent() { std::fs::create_dir_all(dir)? }
-    std::fs::write(&rp, osm_db::write_score(&score))?;
+    std::fs::write(&rp, osm_db::write_score(score))?;
     // the score pushed out takes its replay (and ghost) along
     // the ghost (score frames) next to it
-    if !play.ghosts.is_empty() { std::fs::write(rp.with_extension("osg"), osm_db::write_ghosts(osm_assets::local::game_build(), &play.ghosts))? }
-    if let Some(t) = purged { let p = replay_path(inst, &play.map_md5, t); let _ = std::fs::remove_file(&p); let _ = std::fs::remove_file(p.with_extension("osg")); }
+    if !ghosts.is_empty() { std::fs::write(rp.with_extension("osg"), osm_db::write_ghosts(osm_assets::local::game_build(), ghosts))? }
+    if let Some(t) = purged { let p = replay_path(inst, &score.beatmap_md5, t); let _ = std::fs::remove_file(&p); let _ = std::fs::remove_file(p.with_extension("osg")); }
     let tmp = db_path.with_extension("db.tmp");
     std::fs::write(&tmp, db)?;
     std::fs::rename(&tmp, &db_path)?;
@@ -277,6 +303,12 @@ mod tests {
         assert_eq!(civil(play().ticks), (2023, 11, 14, 22, 13, 20));
         assert_eq!(play().graph(), "0|1,3000|0.5,3100|0.25,");
         assert_eq!(replay_path(Path::new("i"), "abc", FILETIME_TICKS + 5), Path::new("i/Data/r/abc-5.osr"));
+        assert_eq!(civil(TICKS_2051).0, 2051);
+        assert_eq!(civil(TICKS_2051 - 1).0, 2050);
+        assert_eq!(name_date("/r/abc-5.osr"), Some(FILETIME_TICKS + 5));
+        // the second piece of the whole path, whatever folder it is in
+        assert_eq!(name_date("/my-replays/abc-5.osr"), None);
+        assert_eq!(name_date("/r/abc.osr"), None);
     }
 
     #[test]

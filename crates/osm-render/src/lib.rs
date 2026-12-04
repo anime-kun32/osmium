@@ -136,6 +136,8 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     pub mouse_lamps: bool,
     /// the interface is shown (stable's `showInterfaceToggle`, Shift + Toggle Scoreboard): the break rank letter's glow copy, its scale
     pub interface: bool,
+    /// per break start: `interface` when the break began (stable decides the break letter's look then; `set_interface`)
+    break_interface: Vec<(i32, bool)>,
     /// the play starts at song time −lead_in (`skip::song_start`; Player): the progress pie runs green backwards over it.
     /// Defaults to no storyboard; osmium sets it with the storyboard's earliest command.
     pub lead_in: i32,
@@ -325,7 +327,7 @@ impl Scene {
         let end_max = objs.iter().scan(i32::MIN, |m, o| { *m = (*m).max(o.end); Some(*m) }).collect();
         let preempt = if bm.target.is_some() { osm_beatmap::target::PREEMPT } else { df.preempt };
         let target = bm.target.as_ref().map(|_| objs.iter().map(|o| osm_beatmap::slider::beat_length_at(&bm.timing_points, o.start as f64, false) as i32).collect());
-        let mut scene = Self { objs, judged, smoke_last, target, spins, results, head_hit, ev: EventCache::default(), end_max, mods, span, preempt, radius: df.circle_radius as f32, cs_scale: difficulty::cs_scale(d("CircleSize", 5.0), mods), stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, key_overlay_on_top: false, mouse_lamps: true, interface: true, lead_in: -skip::song_start(bm, preempt, 0), layers: (1.0, 1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
+        let mut scene = Self { objs, judged, smoke_last, target, spins, results, head_hit, ev: EventCache::default(), end_max, mods, span, preempt, radius: df.circle_radius as f32, cs_scale: difficulty::cs_scale(d("CircleSize", 5.0), mods), stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, key_overlay_on_top: false, mouse_lamps: true, interface: true, break_interface: vec![], lead_in: -skip::song_start(bm, preempt, 0), layers: (1.0, 1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
             // countdown on when the key is missing (stable's default)
             warnings: skinned::warning_flashes(&bm.breaks, span.0, preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, score_meter: 2, score_meter_scale: 1.0, hud_info: Default::default(), live_pp: None, hit_lighting: true, my_pc_sucks: false, hidden_first_approach: true, cursor_out: None, mod_icons_at: None, mod_icons_stay: false, mod_half: 0, flashlight: None, knob_scale: None, completed: None, frozen: None, draws: Default::default(), mania: None, catch: None, taiko: None,
             overlay_above: match bm.general.get("OverlayPosition").map(|v| v.trim().to_ascii_lowercase()).as_deref() { Some("above" | "2") => Some(true), Some("below" | "1") => Some(false), _ => None },
@@ -474,6 +476,12 @@ impl Scene {
     /// Cinema or on the tutorial.
     /// Warning arrows shown at `t` (100 ms on / 100 off per blink).
     pub fn warning_on(&self, t: i32) -> bool { self.warnings.iter().any(|&(s, n)| t >= s && (t - s) / 200 < n && (t - s) % 200 < 100) }
+
+    /// This frame's interface toggle at song `t`: breaks that have begun keep the value they began with.
+    pub fn set_interface(&mut self, on: bool, t: i32) {
+        self.interface = on;
+        for &(s, _) in self.breaks.iter().filter(|b| b.0 <= t) { if !self.break_interface.iter().any(|b| b.0 == s) { self.break_interface.push((s, on)) } }
+    }
 
     pub fn break_ranks(&self) -> Vec<(i32, i32, osm_beatmap::score::Grade)> {
         if self.mods & modselect::CINEMA != 0 { return vec![] }

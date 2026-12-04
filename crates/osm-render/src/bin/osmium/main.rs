@@ -163,7 +163,9 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// a leaderboard replay to watch next: its inputs, mods and seed
     /// the next watched replay as an .osr file's bytes (osmium's Export button renders it); video exports running: (process, video, temp .osr)
     watch_osr: RefCell<Option<Vec<u8>>>, renders: RefCell<Vec<(std::process::Child, PathBuf, PathBuf)>>,
-    watch_replay: RefCell<Option<(Vec<Input>, i32, i32, String, i32, (i64, bool))>>, /// the watched replay's player (the next play's marquee and status)
+    watch_replay: RefCell<Option<(Vec<Input>, i32, i32, String, i32, (i64, bool))>>, /// an opened .osr's ranking to show (its map, the
+    /// score, the map's local + online offsets): song select opens it before anything else
+    open_replay: RefCell<Option<(PathBuf, osm_db::Score, i32)>>, /// the watched replay's player (the next play's marquee and status)
     watch_player: RefCell<Option<String>>, /// the watched replay's score version (its mania scroll speeds)
     watch_version: std::cell::Cell<Option<i32>>,
     /// the watched replay's online score id and whether it came from the online rankings (its comments' target)
@@ -1326,8 +1328,11 @@ impl Ctx<'_> {
 
     /// Files opened / dropped, all taken as the first one's type. Beatmap packages move into Songs/ and song
     /// select (re)opens to import them; the first skin that imports is selected and the options open at its section, in the menu.
-    // shortcut: replays (.osr) and audio files (→ a new map in the editor) are ignored: no replay loading from files, no editor
-    fn open_files(&self, win: &Window, files: &[PathBuf], screen: Screen) -> Goto {
+    // shortcut: audio files (→ a new map in the editor) are ignored: no editor
+    fn open_files(&self, win: &Window, files: &[PathBuf], screen: Screen) -> Goto { self.open_files_in(win, files, screen, None) }
+
+    /// `open_files` with the library song select holds (`ctx.sets` is lent to it while it runs)
+    fn open_files_in(&self, win: &Window, files: &[PathBuf], screen: Screen, lib: Option<&[Vec<osm_render::select::Diff>]>) -> Goto {
         use osm_assets::import::{self, Failure};
         let Some(first) = files.first() else { return Goto::Stay };
         let (now, h) = (self.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
@@ -1368,7 +1373,24 @@ impl Ctx<'_> {
                 }
                 to
             }
-            "osr" | "mp3" | "ogg" => Goto::Stay,
+            // stable's replay file: read and kept with the local scores, then its ranking (watched-replay view) over song select;
+            // in Play only the centre notice (the score is kept all the same)
+            "osr" => {
+                let sc = scores::read_replay_file(first);
+                let o = self.opts.borrow();
+                let find = |l: &[Vec<osm_render::select::Diff>], md5: &str| l.iter().flatten().find(|d| d.md5 == md5).map(|d| (d.path.clone(), d.offsets.0 + d.offsets.1));
+                let map = sc.as_ref().and_then(|s| match lib { Some(l) => find(l, &s.beatmap_md5), None => find(&self.sets.borrow(), &s.beatmap_md5) });
+                match (&sc, &map) {
+                    (None, _) => self.notes.borrow_mut().show_default(&o.l("ScoreManager_ReplayCorrupt"), now, h),
+                    // shortcut: stable first asks osu!direct for the map (opening its download); osmium has no checksum pickup, so only
+                    // the notice stable shows when that finds nothing
+                    (Some(_), None) => self.notes.borrow_mut().show_default(&o.l("ScoreManager_DontHaveBeatmap"), now, h),
+                    (Some(s), Some(_)) => if let Err(e) = scores::save_score(self.inst, s, &[]) { eprintln!("osmium: couldn't save the replay's score: {e}") },
+                }
+                if screen == Screen::Play { self.notice.borrow_mut().show("Replay has been loaded.", 1000.0, now, h); return Goto::Stay }
+                match (sc, map) { (Some(s), Some((p, offs))) => { *self.open_replay.borrow_mut() = Some((p, s, offs)); Goto::Select } _ => Goto::Stay }
+            }
+            "mp3" | "ogg" => Goto::Stay,
             "png" | "jpg" | "jpeg" | "avi" | "flv" | "mp4" | "m4v" | "mpg" | "wmv" => { self.notes.borrow_mut().show_default(&self.opts.borrow().l("General_File_EnterEditor"), now, h); Goto::Stay }
             _ => {
                 let p = first.to_string_lossy();
@@ -2163,7 +2185,7 @@ fn game_main() {
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), discord: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
-        chat: RefCell::new(chat), chat_play: Default::default(), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_osr: Default::default(), renders: Default::default(), watch_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), watch_online: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
+        chat: RefCell::new(chat), chat_play: Default::default(), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_osr: Default::default(), renders: Default::default(), watch_replay: Default::default(), open_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), watch_online: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), dl_events: Default::default(), import_rows: Default::default(), import_unpicks: Default::default(), import_chan: mpsc::channel(), import_events: Default::default(), import_progress: Default::default(), import_picks: Default::default(), redownload: Default::default(), goto_set: Default::default(), preview_audio: Default::default(), preview_fade: Default::default(), preview_out: Default::default(), preview_next: Default::default(), preview_t: std::cell::Cell::new(f64::NAN), preview_held: Default::default(),
         scan: std::cell::Cell::new(Some({ let (i, sort) = (inst.to_path_buf(), opts_sort); std::thread::spawn(move || osm_render::select::scan(&i, &sort)) })) };
@@ -3011,6 +3033,20 @@ fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, intro: bool) 
             true
         } else if std::mem::take(&mut open_select) {
             loop {
+                // an opened replay: its map's music (kept when it is the same audio, else from the start, as stable's preview load),
+                // then its ranking; Replay watches it, back goes to song select on that map
+                if let Some((p, sc, offs)) = ctx.open_replay.take() {
+                    let same = |t: &menu::Track| t.path.parent() == p.parent() && osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(&p).unwrap_or_default())).general.get("AudioFilename") == t.bm.general.get("AudioFilename");
+                    if !track.as_ref().is_some_and(same) {
+                        if let Some(t) = menu::load_track(&p) { if let Some(mut e) = engine.take() { e.stop() } engine = Some(osm_audio::Engine::start(Some(t.music.clone()), 0.0)); track = Some(t) }
+                    } else if let Some(t) = track.as_mut() { if let Ok(b) = std::fs::read(&p) { t.set_map(&p, osm_beatmap::parse(&osm_beatmap::decode(&b))) } }
+                    if let Some(w) = saved_ranking(win, ctx, &sc, None, &p, engine.as_ref(), offs) {
+                        *ctx.watch_replay.borrow_mut() = Some(w);
+                        *ctx.preview.borrow_mut() = engine.take();
+                        return Some(p)
+                    }
+                    if ctx.exiting.get() || !win.is_open() { return None }
+                }
                 // An empty library also goes through the import (it picks up finished downloads)
                 if ctx.import_pending.get() || ctx.import_job.borrow().is_some() || ctx.sets.borrow().iter().all(Vec::is_empty) { run_import(win, ctx, &sfx); if !win.is_open() { return None } }
                 if let Some(p) = run_select(win, ctx, &mut ctx.sets.borrow_mut(), &play, &sfx, bank, t0, &mut track, &mut engine, &mut paused, &mut loader, !std::mem::take(&mut after_play)) {
@@ -3628,7 +3664,7 @@ fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select
         ctx.watch_songs(win, true);
         // F5 and dropped beatmaps re-enter song select through the import; a dropped skin goes to the menu
         let dropped = win.take_dropped();
-        let goto = if leaving.is_none() && !ctx.opts_took.get() && win.is_key_pressed(Key::F5) { ctx.import_pending.set(true); ctx.full_import.set(true); Goto::Select } else { ctx.open_files(win, &dropped, Screen::Select) };
+        let goto = if leaving.is_none() && !ctx.opts_took.get() && win.is_key_pressed(Key::F5) { ctx.import_pending.set(true); ctx.full_import.set(true); Goto::Select } else { ctx.open_files_in(win, &dropped, Screen::Select, Some(&sel.sets)) };
         if goto != Goto::Stay && leaving.is_none() { ctx.reimport.set(goto == Goto::Select); leaving = Some(None); ctx.fade_out(false) }
         let mut keys = vec![];
         for (k, c) in [(Key::ArrowLeft, 'l'), (Key::ArrowRight, 'r'), (Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Escape, '\x1b'), (Key::F1, '\u{F001}'), (Key::F2, '\u{F002}'), (Key::F3, '\u{F003}')] { if win.is_key_pressed(k) { keys.push(c) } }
@@ -4730,8 +4766,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if let Ok(sp) = sprites_rx.try_recv() { sprites = sp }
             scene.beatmap_skin = skin_on_r.load(Relaxed);
             scene.mouse_lamps = mouse_lamps_r.load(Relaxed);
-            scene.interface = interface_r.load(Relaxed);
             let Some((j, t, fail, bloom, layers, clock, fl, knob, fade)) = slot_r.lock().unwrap().take() else { return false };
+            scene.set_interface(interface_r.load(Relaxed), t);
             if let Ok(nb) = reload_rx.try_recv() { scene.reload_map(&nb) }
             scene.update(j);
             if let Some(m) = scene.mania_mut() { m.relative_speed = f64::from_bits(relative_speed_r.load(Relaxed)) }

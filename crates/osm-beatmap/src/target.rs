@@ -25,8 +25,8 @@ pub fn generate(bm: &Beatmap, mods: i32, seed: i32, window_height: u32) -> Beatm
     let mut rng = Random::new(seed);
     let radius = difficulty::hit_object_radius(difficulty::cs_scale(bm.difficulty.get("CircleSize").copied().unwrap_or(5.0), mods), window_height);
     // the map's objects in the order the loader handed them over (file order)
-    // (end time, object); shortcut: spinner ends aren't clamped to the track yet (stable's loader does that first), upgrade if a map
-    // ending on a spinner past its audio shows a difference
+    // (end time, object); `bm`'s spinners are expected clamped to the track already (stable's loader does that first; the game makes
+    // the circles again once the audio length is known)
     let intended: Vec<(i32, &HitObject)> = bm.file_order.iter().map(|&i| {
         let h = &bm.hit_objects[i];
         let end = match &h.kind { Kind::Slider { .. } => SliderInfo::new(bm, i).map_or(h.time, |s| s.end_time), Kind::Spinner { end_time } | Kind::Hold { end_time } => *end_time, Kind::Circle => h.time };
