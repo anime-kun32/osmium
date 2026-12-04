@@ -585,6 +585,8 @@ pub fn run(a: &[String], inst: &Path) {
     let mut shrunk = std::collections::HashMap::new();
     // the replay cursor at the last update (window px), for the background parallax
     let mut last_cursor = (w as f32 / 2.0, h as f32 / 2.0);
+    // the replay's first frame with a real cursor position (stable starts replays with placeholder frames at (256, -500))
+    let first_real = inputs.iter().find(|i| i.y > -500.0).map_or(i32::MIN, |i| i.t);
     let mut flashlight = (mods & modselect::FL != 0 && !mania).then(|| osm_render::flashlight::Flashlight::new((w as f32, h as f32)));
     let mut sparkles = osm_render::sparkles::Sparkles::new(0.0);
     let mut sparkle_seen = 0;
@@ -752,8 +754,10 @@ pub fn run(a: &[String], inst: &Path) {
                 (field_px(x, y), k.checked_sub(1).map_or(0, |i| inputs[i].keys))
             };
             let cursor = if mode == 0 { replay_cursor(t) } else { ((-1e4, -1e4), 0) };
-            // the parallax follows the cursor from where it is when the intro card is gone: no jump as the card goes
-            last_cursor = match card_gone { Some(end) if mode == 0 && t < end => replay_cursor(end).0, _ => cursor.0 };
+            // the parallax follows the cursor from where it is when the intro card is gone: no jump as the card goes. Before the
+            // replay's first real frame (stable's leading (256, -500) frames put the cursor far above the screen) it waits there
+            let hold = card_gone.filter(|&end| t < end).unwrap_or(t).max(first_real);
+            last_cursor = if mode == 0 { replay_cursor(hold).0 } else { cursor.0 };
             if let Some(fl) = flashlight.as_mut() {
                 let combo = session.events().last().map_or(0, |e| e.combo);
                 match session.catcher() {
