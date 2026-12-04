@@ -14,7 +14,10 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
                                around its time (default: Options > Video export, 1: off)
   --dim <0-100>                background dim (default: the map's / the game's setting)
   --storyboard on|off  --video on|off  --beatmap-skin on|off  --beatmap-hitsounds on|off   (default: the game's settings)
-  --skin <name>                skin folder in Skins/ (default: the game's skin)
+  --skin <name>                skin folder in Skins/ (default: Options > Video export, else the game's skin)
+  --hud on|off                 the HUD: score, combo, health bar, key overlay, hit error meter... (default: off with Options > Video
+                               export > Hide HUD, else as the game shows it)
+  --lazer-layout on|off        skins' osu!(lazer) HUD layouts (default: Options > Video export, else the game's setting)
   --volume <0-100>  --music-volume <0-100>  --effects-volume <0-100>   (default: master 100, music and effects as in the game;
                                the game's master volume is how loud it plays on your speakers, not part of the video's mix)
   --cpu                        draw the frames on the CPU (default: on the GPU when there is one, like the game)
@@ -44,6 +47,10 @@ pub fn run(a: &[String], inst: &Path) {
     #[cfg(unix)]
     unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
     let mut cfg = options::Cfg::load(inst);
+    // the options panel's Video export skin / HUD / layout choices stand in for the game's settings
+    if let Some(s) = cfg.str("RenderSkin").filter(|s| !s.is_empty()).map(str::to_string) { cfg.set("Skin", s) }
+    let mut hide_hud = cfg.bool("RenderHideHud", false);
+    if let Some(v) = cfg.str("RenderLazerLayout").filter(|v| !v.is_empty()).map(str::to_string) { cfg.set("LazerSkinLayout", v) }
     // the options panel's Video export settings, then the command line
     let (mut map, mut size, mut fps, mut blend, mut skip_intro, mut results) = (None::<PathBuf>, parse_size(cfg.str("RenderResolution").unwrap_or("")),
         cfg.num("RenderFps", 60.0).clamp(1.0, 1000.0) as u32, cfg.num("RenderBlend", 1.0).clamp(1.0, 64.0) as u32, cfg.bool("RenderSkipIntro", false), cfg.num("RenderResults", 5.0).clamp(0.0, 3600.0));
@@ -81,6 +88,8 @@ pub fn run(a: &[String], inst: &Path) {
             "--encoder" => encoder_choice = val().to_string(),
             "--rate" => rate = Some(num(0.5, 2.0)),
             "--skin" => cfg.set("Skin", val().to_string()),
+            "--hud" => hide_hud = !on(),
+            "--lazer-layout" => cfg.set("LazerSkinLayout", if on() { "1" } else { "0" }.into()),
             "--volume" => master = num(0.0, 100.0) as i32,
             "--music-volume" => cfg.set("VolumeMusic", (num(0.0, 100.0) as i32).to_string()),
             "--effects-volume" => cfg.set("VolumeEffect", (num(0.0, 100.0) as i32).to_string()),
@@ -134,6 +143,7 @@ pub fn run(a: &[String], inst: &Path) {
     // the skin and its sprites (the map's own images too, unless beatmap skins are off)
     let res: &'static [Resources] = Box::leak(osm_assets::builtin().into_boxed_slice());
     let builtin: &'static [&'static Resources] = Box::leak(res.iter().collect::<Vec<_>>().into_boxed_slice());
+    osm_render::hud_layout::set_enabled(cfg.bool("LazerSkinLayout", true));
     let skin_dir = skin_dir(inst, &cfg);
     if cfg.str("Skin").is_some_and(|s| s != "Default" && !s.is_empty()) && skin_dir.is_none() { eprintln!("osmium: skin {:?} not found, using the default skin", cfg.str("Skin").unwrap_or("")) }
     let skin = SkinLookup { beatmap_dir: None, skin_dir: skin_dir.clone(), builtin, hires: use_hires(h, &cfg, i32::MAX) };
@@ -199,6 +209,7 @@ pub fn run(a: &[String], inst: &Path) {
     scene.lead_in = -song_start;
     (scene.key_overlay, scene.key_overlay_on_top, scene.mod_icons_stay, scene.mouse_lamps) = (true, true, true, true);
     scene.interface = cfg.bool("ShowInterface", true);
+    scene.ruleset_hud_off = hide_hud;
     scene.mod_icons_at = Some(0.0);
     let cs = osm_beatmap::difficulty::adjust(bm.difficulty.get("CircleSize").copied().unwrap_or(5.0), 1.3, mods);
     let auto_size = if cfg.bool("AutomaticCursorSizing", false) && mode == 0 { 1.0 - 0.7 * (cs - 4.0) as f32 / 5.0 } else { 1.0 };
@@ -595,6 +606,8 @@ pub fn run(a: &[String], inst: &Path) {
                     // the cursor goes over the Player's own layers; mania / catch / taiko show no game cursor when watching
                     let cursor = cv.cursor.map(|c| cv.cmds.split_off(c.min(cv.cmds.len()))).unwrap_or_default();
                     let (cursor, bloom_pass): (Vec<Cmd>, Vec<Cmd>) = cursor.into_iter().partition(|c| !matches!(c, Cmd::Bloom { .. }));
+                    // Hide HUD: everything the Player draws over the playfield goes (the hit error meter is the ruleset's, just under it)
+                    if hide_hud { if let Some(at) = cv.hud { cv.cmds.truncate(at) } }
                     sparkles.draw(&mut cv, &sprites, now, 1.0);
                     if let Some(e) = &epilepsy { e.draw(&mut cv, now, true) }
                     if mode == 0 { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(cursor) }

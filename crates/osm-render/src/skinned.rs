@@ -831,6 +831,7 @@ impl Scene {
     /// 1.875 px tick (alpha 0.4), arrow (scale 0.6s) smoothed `x = 0.8 x + 0.2 err` toward each hit over 800 ms.
     /// Ticks fade out linearly over 10000 ms, the arrow moves over 800 ms (ease out); errors are `hit time - object time` of hit circles / slider heads.
     fn draw_hit_error(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, vw: f32, hits: &[(i32, f32)], windows: (i32, i32, i32)) {
+        if self.ruleset_hud_off { return }
         let vw = crate::width_scaled(vw);
         // (Target Practice brings the error bar when the option shows no meter)
         let style = if self.score_meter == 1 || (self.catch.is_some() && self.score_meter != 0) { 1 } else if self.target.is_some() { 2 } else { self.score_meter };

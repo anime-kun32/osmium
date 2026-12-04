@@ -649,7 +649,7 @@ impl crate::Scene {
             if let Some(l) = &s.left { let (dw, _) = disp(l); quad(&mut cv, &v, &l.img, (st.left + 0.05 - dw / 1.6, 0.0, st.left + 0.05, 480.0), (0.0, 1.0), false, [1.0; 3], alpha, false) }
             if let Some(r) = &s.right { let (dw, _) = disp(r); quad(&mut cv, &v, &r.img, (st.left + st.width + 0.05, 0.0, st.left + st.width + 0.05 + dw / 1.6, 480.0), (0.0, 1.0), false, [1.0; 3], alpha, false) }
         }
-        if let Some(st) = lay.stages.last() { self.mania_hp_bar(&mut cv, s, st, t, ratio, alpha * self.layers.2) }
+        if let Some(st) = lay.stages.last().filter(|_| !self.ruleset_hud_off) { self.mania_hp_bar(&mut cv, s, st, t, ratio, alpha * self.layers.2) }
         // -- the stage: column backgrounds, column lines, the judgement line, stage lights (and keys if under the notes)
         for st in &lay.stages {
             for c in st.first..st.first + st.count {
@@ -736,7 +736,7 @@ impl crate::Scene {
             let (fw, fh) = (f.img.w as f32 * k, f.img.h as f32 * k);
             cv.cmds.push(Cmd::Sprite { img: f.img.clone(), cx: fw / 2.0, cy: 220.0 * ratio, w: fw, h: fh, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: if self.mod_half & 0x400 != 0 { 0.4 } else { 1.0 }, additive: false });
         }
-        self.mania_combo(&mut cv, m, &play, &lay, sp, t, ratio);
+        if !self.ruleset_hud_off { self.mania_combo(&mut cv, m, &play, &lay, sp, t, ratio) }
         cv.hud = Some(cv.cmds.len());
         self.draw_hud(&mut cv, sp, t, w, h, &play.errors.iter().map(|&(a, b)| (a, b as f32)).collect::<Vec<_>>(), (play.windows.w300, play.windows.w100, play.windows.w50));
         cv
