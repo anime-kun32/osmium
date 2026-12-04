@@ -589,9 +589,10 @@ impl crate::Scene {
             if let Some(ov) = over { sprite(cv, ov, x * r, y * r, r, FIELD_UNIT * scale, 0.0, (255, 255, 255), a, false) }
         }
         // a text (`px` tall; bold, or the skin's taiko font) with its right edge / left edge at `x` px, vertically centred / top at `y` px
-        let text = |cv: &mut Canvas, s: &str, px: f32, x: f32, y: f32, right: bool, a: f32, skin_font: bool| {
-            let Some(font) = (if skin_font { ts.sprites.title_font.as_ref() } else { None }).or(sp.label_font[2].as_ref()) else { return };
-            let img = ts.texts.lock().unwrap().entry((format!("{}{s}", skin_font as u8), px.to_bits())).or_insert_with(|| crate::select::text_image(font, s, px).map(Arc::new)).clone();
+        // (`title`: the title strip's face, the skin's taiko.ttf or the stand-in for the system default; else Aller Bold)
+        let text = |cv: &mut Canvas, s: &str, px: f32, x: f32, y: f32, right: bool, a: f32, title: bool| {
+            let Some(font) = (if title { ts.sprites.title_font.as_ref().or(Some(title_fallback())) } else { None }).or(sp.label_font[2].as_ref()) else { return };
+            let img = ts.texts.lock().unwrap().entry((format!("{}{s}", title as u8), px.to_bits())).or_insert_with(|| crate::select::text_image(font, s, px).map(Arc::new)).clone();
             let Some(img) = img else { return };
             let (iw, ih) = (img.w as f32, img.h as f32);
             let (cx, cy) = if right { (x - iw / 2.0, y) } else { (x + iw / 2.0, y + ih / 2.0) };
@@ -600,14 +601,14 @@ impl crate::Scene {
         // game ms since the Player finished loading (its sprites are made then; without a game clock, from the lead-in)
         let from_load = match (&self.clock, self.mod_icons_at) { (Some((_, now)), Some(at)) => now - at, _ => (t + self.lead_in) as f64 };
         // the title strip under the lane: black at 90 %, the title sliding in from the right edge to 5 units in. Its face is the skin's
-        // `taiko.ttf` (at a fixed 19 pt, regular), else bold 19 in a family the system lacks, which GDI swaps for its default sans
-        // (shortcut: Aller Bold here, that default isn't shipped)
+        // `taiko.ttf` (at a fixed 19 pt, regular), else bold 19 in a family the system lacks, which Windows swaps for Microsoft Sans Serif:
+        // Liberation Sans Bold stands in for that here (Microsoft's font can't be shipped)
         if !ts.cinema {
             rect(cv, 0.0, 253.0 * r, w as f32, 36.0 * r, 0.9 * layer_a);
             let x = tween(-20.0, 5.0, from_load, 0.0, 500.0, 1);
             let skin_font = ts.sprites.title_font.is_some();
             let px = if skin_font { 19.0 * 96.0 / 72.0 } else { 19.0 * h as f32 / 576.0 };
-            text(cv, &ts.title, px, w as f32 - x * r, 271.0 * r, true, tween(0.0, 1.0, from_load, 0.0, 200.0, 0) * layer_a, skin_font);
+            text(cv, &ts.title, px, w as f32 - x * r, 271.0 * r, true, tween(0.0, 1.0, from_load, 0.0, 200.0, 0) * layer_a, true);
         }
         // the drum keys' names (bold 18), fading out over the first 5 s
         let ka = tween(1.0, 0.0, from_load, 0.0, 5000.0, 0) * layer_a;
@@ -711,6 +712,13 @@ impl crate::Scene {
 }
 
 fn blit_additive(cv: &mut Canvas, s: &Sp, x: f32, y: f32, r: f32, mult: f32, tint: Rgb, a: f32) { sprite(cv, s, x, y, r, mult, 0.0, tint, a, true) }
+
+/// The title strip's face without a skin font: Liberation Sans Bold (SIL OFL 1.1, `assets/fonts/LiberationSans-LICENSE.txt`), the free
+/// lookalike of Microsoft Sans Serif Bold that Windows uses there.
+fn title_fallback() -> &'static fontdue::Font {
+    static FONT: std::sync::OnceLock<fontdue::Font> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| fontdue::Font::from_bytes(&include_bytes!("../assets/fonts/LiberationSans-Bold.ttf")[..], fontdue::FontSettings::default()).expect("bundled font"))
+}
 
 /// A flat black rectangle (screen px).
 pub(crate) fn rect(cv: &mut Canvas, x: f32, y: f32, w: f32, h: f32, alpha: f32) {
