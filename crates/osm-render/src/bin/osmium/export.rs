@@ -38,6 +38,9 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
                                the CPU; cpu = x264; or an ffmpeg encoder name (default: Options > Video export, auto)
   --set <Key>=<Value>          any other game setting (osu!.<user>.cfg key) for this render, e.g. --set CursorSize=1.5";
 
+/// motion blur: the share of the cursor's alpha drawn at the window's middle in every sub-frame (the rest moves and streaks)
+const CURSOR_HOLD: f32 = 0.8;
+
 /// osmium's address, shown on the intro card
 const PROJECT_URL: &str = "github.com/nmac101/osmium";
 
@@ -404,7 +407,8 @@ pub fn run(a: &[String], inst: &Path) {
     // (m + `off`) · `sub_ms`; video frame k's window starts at sub-frame k · blend − window / 2 (times before 0 show the start).
     let weights = blur_weights(blend);
     let off = if weights.len().is_multiple_of(2) { 0.5 } else { 0.0 };
-    let (mut window, mut queued): (std::collections::VecDeque<(i64, Arc<Canvas>)>, usize) = (Default::default(), 0);
+    // (each sub-frame with the range of its cursor's commands)
+    let (mut window, mut queued): (std::collections::VecDeque<(i64, Arc<Canvas>, std::ops::Range<usize>)>, usize) = (Default::default(), 0);
 
     // Player state (as in the game's play loop, replay mode)
     let (mut now, mut audio_frames) = (0.0f64, 0usize);
@@ -628,6 +632,7 @@ pub fn run(a: &[String], inst: &Path) {
 
         // ---- the frames due now ----
         while next_sub <= now {
+            let mut cursor_at = 0..0;
             let mut cv = match ranking.as_mut() {
                 Some((rk, _)) => { rk.update(now, (-1e4, -1e4), 0, 0.0, &[], (w, h), true); rk.draw(now, (w, h)) }
                 None => {
@@ -680,7 +685,7 @@ pub fn run(a: &[String], inst: &Path) {
                     }
                     sparkles.draw(&mut cv, &sprites, now, 1.0);
                     if let Some(e) = &epilepsy { e.draw(&mut cv, now, true) }
-                    if mode == 0 { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(cursor) }
+                    if mode == 0 { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(cursor); cursor_at = cv.cursor.unwrap_or(0)..cv.cmds.len() }
                     // the intro card over the cursor, everything under it blurred (σ up to 2 % of the frame's height) and darkened (30 %
                     // black); its fade sharpens and lightens it (the blur's radius shrinks with the card, nothing crossfades)
                     if let Some((_, card)) = intro_card.as_ref().filter(|_| card_a > 0.0) {
@@ -701,11 +706,24 @@ pub fn run(a: &[String], inst: &Path) {
                 cv.cmds.push(Cmd::Bloom { mag: 0.004, alpha, redtint: 0.0, additive: false });
             }
             if fade_v > 0.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], (fade_v.min(100.0) / 100.0) as f32, false) }
-            window.push_back((sub, Arc::new(cv)));
+            window.push_back((sub, Arc::new(cv), cursor_at));
             let start = queued as i64 * blend as i64 - weights.len() as i64 / 2;
             // the video frame's window is complete
             if sub == start + weights.len() as i64 - 1 {
-                let group = window.iter().filter(|e| e.0 >= start).zip(&weights).map(|(e, &wt)| (e.1.clone(), wt)).collect();
+                let members: Vec<_> = window.iter().filter(|e| e.0 >= start).collect();
+                // motion blur spreads a fast cursor so thin it looks see-through: every sub-frame also gets the window's middle cursor at
+                // CURSOR_HOLD of its alpha (its own at the rest), so the frame's cursor stays mostly solid with a short streak
+                let held: Vec<Cmd> = members.get(members.len() / 2).filter(|_| members.len() > 1).map_or(vec![], |e| e.1.cmds[e.2.clone()].to_vec());
+                let group = members.iter().zip(&weights).map(|(e, &wt)| {
+                    if held.is_empty() || e.2.is_empty() { return (e.1.clone(), wt) }
+                    let mut cv = (*e.1).clone();
+                    osm_render::draw::fade_from_range(&mut cv, e.2.start, e.2.end, 1.0 - CURSOR_HOLD);
+                    let mut add = Canvas::new(cv.w, cv.h, 0);
+                    add.cmds = held.clone();
+                    osm_render::draw::fade_from(&mut add, 0, CURSOR_HOLD);
+                    cv.cmds.splice(e.2.end..e.2.end, add.cmds);
+                    (Arc::new(cv), wt)
+                }).collect();
                 if work_tx.send((queued, group)).is_err() { fatal("the frame workers stopped") }
                 queued += 1;
                 let next_start = start + blend as i64;
