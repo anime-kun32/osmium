@@ -160,13 +160,14 @@ impl TaikoScene {
     fn reach(&self, vw: f32) -> i32 { if self.hidden { 600 } else { vw as i32 - 40 } }
 
     /// An object's x at `t`: it slides in from `reach` right of the hit position, reaching it at its time, then on left (300 units plus
-    /// a drumroll's length) until it has passed. shortcut: before its slide starts stable's code leaves it at the hit position (the fade-in
-    /// runs first); drawn at the slide's start here (off the right edge) until checked in stable.
+    /// a drumroll's length) until it has passed. Before its slide starts it is at its own position, the hit position: stable's sprites only
+    /// move while a movement runs, and a note's fade-in (1000 px / speed before its time) starts before the slide ((W − 40) px / speed).
     fn x_at(&self, start: i32, end: i32, speed: f64, extra: f64, t: f64, vw: f32) -> f32 {
         let v = speed * self.factor(vw);
         let reach = self.reach(vw);
         let (into, out) = ((reach as f64 / v * 1000.0) as i32, (300.0 / v * 1000.0) as i32);
-        if t < start as f64 { tween(HIT_X + reach as f32, HIT_X, t, (start - into) as f64, start as f64, 0) }
+        if t < (start - into) as f64 { HIT_X }
+        else if t < start as f64 { tween(HIT_X + reach as f32, HIT_X, t, (start - into) as f64, start as f64, 0) }
         else { tween(HIT_X, HIT_X - (300.0 + extra) as f32, t, start as f64, (end + out) as f64, 0) }
     }
 
@@ -363,7 +364,8 @@ impl crate::Scene {
                         let into = (ts.reach(vw) as f64 / v * 1000.0) as i32;
                         let a = tween(0.0, 1.0, tf, (o.start - ts.preempt) as f64, (o.start - (ts.preempt as f64 * 0.6) as i32) as f64, 0);
                         if tf < o.start as f64 {
-                            let wx = tween(HIT_X + ts.reach(vw) as f32, HIT_X, tf, (o.start - into) as f64, o.start as f64, 0);
+                            // (at the hit position until its slide starts, like the notes)
+                            let wx = if tf < (o.start - into) as f64 { HIT_X } else { tween(HIT_X + ts.reach(vw) as f32, HIT_X, tf, (o.start - into) as f64, o.start as f64, 0) };
                             let p = wide(wx, HIT_Y);
                             blit(cv, wn, p.0, p.1, r, FIELD_UNIT, (255, 255, 255), a);
                         } else if tf < (o.start + 200) as f64 {
@@ -406,7 +408,7 @@ impl crate::Scene {
                 }
                 TaikoKind::Swell => if let Some(wn) = s.warning.as_ref().filter(|_| tf < o.start as f64) {
                     let into = (ts.reach(vw) as f64 / v * 1000.0) as i32;
-                    let p = wide(tween(HIT_X + ts.reach(vw) as f32, HIT_X, tf, (o.start - into) as f64, o.start as f64, 0), HIT_Y);
+                    let p = wide(if tf < (o.start - into) as f64 { HIT_X } else { tween(HIT_X + ts.reach(vw) as f32, HIT_X, tf, (o.start - into) as f64, o.start as f64, 0) }, HIT_Y);
                     let wa = tween(0.0, 1.0, b as f64, (o.start - ts.preempt) as f64, (o.start - (ts.preempt as f64 * 0.6) as i32) as f64, 0);
                     blit_additive(cv, wn, p.0, p.1, r, FIELD_UNIT, (255, 255, 255), a(wa));
                 },
