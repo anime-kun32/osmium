@@ -10,7 +10,8 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
   --map <file.osu>             the beatmap (default: found in Songs/ by the replay's MD5)
   --size <w>x<h>               output size (default: Options > Video export, 1280x720)
   --fps <n>                    output frame rate (default: Options > Video export, 60)
-  --blend <n>                  frames blended into each output frame, for motion blur (default: Options > Video export, 1: off)
+  --blend <n>                  motion blur: n frames drawn per video frame, each video frame a Gaussian-weighted blend of the 1.5 n
+                               around its time (default: Options > Video export, 1: off)
   --dim <0-100>                background dim (default: the map's / the game's setting)
   --storyboard on|off  --video on|off  --beatmap-skin on|off  --beatmap-hitsounds on|off   (default: the game's settings)
   --skin <name>                skin folder in Skins/ (default: the game's skin)
@@ -298,30 +299,23 @@ pub fn run(a: &[String], inst: &Path) {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     // the frames go out while the replay plays on: worker threads raster each output frame's sub-frames and blend them, a writer
     // thread hands the frames to ffmpeg in order (bounded queues: the playback waits when the workers or ffmpeg fall behind)
-    let (work_tx, work_rx) = mpsc::sync_channel::<(usize, Vec<Canvas>)>(threads * 2);
+    let (work_tx, work_rx) = mpsc::sync_channel::<(usize, Vec<(Arc<Canvas>, f32)>)>(threads * 2);
     let work_rx = Arc::new(Mutex::new(work_rx));
     let (done_tx, done_rx) = mpsc::sync_channel::<(usize, Vec<u8>)>(threads * 2);
-    // the frames are drawn by the game's own GL renderer on a context without a window (one thread owns it; it converts them to YUV
-    // too, the blending runs on the other cores), or, without one (or with --cpu), by the CPU rasteriser on every core
+    // the frames are drawn by the game's own GL renderer on a context without a window (one thread owns it; it blends and converts
+    // them to YUV too), or, without one (or with --cpu), by the CPU rasteriser on every core
     let mut workers = vec![];
     if !cpu {
-        let (rx, (ready_tx, ready_rx)) = (work_rx.clone(), mpsc::channel::<Result<(), String>>());
-        let (drawn_tx, drawn_rx) = mpsc::sync_channel::<(usize, Vec<Vec<u8>>)>(threads);
+        let (rx, tx, (ready_tx, ready_rx)) = (work_rx.clone(), done_tx.clone(), mpsc::channel::<Result<(), String>>());
         workers.push(std::thread::spawn(move || {
             let mut gl = match osm_render::headless::Headless::new(builtin) { Ok(g) => { let _ = ready_tx.send(Ok(())); g } Err(e) => { let _ = ready_tx.send(Err(e)); return } };
             loop {
                 let Ok((i, group)) = rx.lock().unwrap().recv() else { break };
-                // (YUV straight from the GPU; averaging YUV is averaging RGB, the conversion being linear, to rounding)
-                if drawn_tx.send((i, group.iter().map(|c| gl.frame_yuv420(c).unwrap_or_else(|| to_yuv420(&gl.frame(c), w, h))).collect())).is_err() { break }
+                let frames: Vec<(&Canvas, f32)> = group.iter().map(|(c, wt)| (&**c, *wt)).collect();
+                // (without a half-float target: each frame's YUV, blended on the CPU; the conversion is linear, so that is blending RGB)
+                let yuv = gl.blend_yuv420(&frames).unwrap_or_else(|| blend_weighted(frames.iter().map(|&(c, wt)| (gl.frame_yuv420(c).unwrap_or_else(|| to_yuv420(&gl.frame(c), w, h)), wt)).collect()));
+                if tx.send((i, yuv)).is_err() { break }
             }
-        }));
-        let drawn_rx = Arc::new(Mutex::new(drawn_rx));
-        workers.extend((0..threads.saturating_sub(2).max(1)).map(|_| {
-            let (rx, tx) = (drawn_rx.clone(), done_tx.clone());
-            std::thread::spawn(move || loop {
-                let Ok((i, frames)) = rx.lock().unwrap().recv() else { break };
-                if tx.send((i, blend_rgb(frames))).is_err() { break }
-            })
         }));
         match ready_rx.recv() {
             Ok(Ok(())) => eprintln!("osmium: drawing on the GPU"),
@@ -334,7 +328,7 @@ pub fn run(a: &[String], inst: &Path) {
             let (rx, tx) = (work_rx.clone(), done_tx.clone());
             std::thread::spawn(move || loop {
                 let Ok((i, group)) = rx.lock().unwrap().recv() else { break };
-                if tx.send((i, to_yuv420(&blend_rgb(group.iter().map(|c| to_rgba(&c.raster(), w)).collect()), w, h))).is_err() { break }
+                if tx.send((i, blend_weighted(group.iter().map(|(c, wt)| (to_yuv420(&to_rgba(&c.raster(), w), w, h), *wt)).collect()))).is_err() { break }
             })
         }));
     }
@@ -350,13 +344,19 @@ pub fn run(a: &[String], inst: &Path) {
         }
         Some(next)
     });
-    let (mut group, mut queued): (Vec<Canvas>, usize) = (vec![], 0);
+    // motion blur as danser does it: `blend` frames drawn per video frame, each video frame the Gaussian-weighted sum of a window of
+    // 1.5 × as many (so neighbouring windows overlap), here centred on the frame's time (danser's trails it). Sub-frame `m` is at
+    // (m + `off`) · `sub_ms`; video frame k's window starts at sub-frame k · blend − window / 2 (times before 0 show the start).
+    let weights = blur_weights(blend);
+    let off = if weights.len().is_multiple_of(2) { 0.5 } else { 0.0 };
+    let (mut window, mut queued): (std::collections::VecDeque<(i64, Arc<Canvas>)>, usize) = (Default::default(), 0);
 
     // Player state (as in the game's play loop, replay mode)
     let (mut now, mut audio_frames) = (0.0f64, 0usize);
     let sub_ms = 1000.0 / (fps * blend) as f64;
-    let mut subs = 0u64;
-    let mut next_sub = 0.0f64;
+    let sub_at = |m: i64| ((m as f64 + off) * sub_ms).max(0.0);
+    let mut sub = -(weights.len() as i64 / 2);
+    let mut next_sub = sub_at(sub);
     let mut sixty_clock = osm_beatmap::judge::SixtyClock::default();
     let mut gclock = osm_render::skinned::GameClock::default();
     let mut layers = (0.0f32, 0.0f32, 1.0f32);
@@ -388,7 +388,7 @@ pub fn run(a: &[String], inst: &Path) {
     let r_px = h as f32 / 480.0;
     let field_px = |x: f32, y: f32| ((w as f32 - 512.0 * r_px) / 2.0 + x * r_px, (h as f32 - 384.0 * r_px) / 4.0 * 3.0 - 16.0 * r_px + y * r_px);
     let hit = |s: Arc<osm_audio::Sample>| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 };
-    eprintln!("osmium: rendering {}x{} at {fps} fps{} to {out}", w, h, if blend > 1 { format!(" ({blend} frames blended)") } else { String::new() });
+    eprintln!("osmium: rendering {}x{} at {fps} fps{} to {out}", w, h, if blend > 1 { format!(" (motion blur: {blend} frames a frame, {}-frame window)", weights.len()) } else { String::new() });
 
     loop {
         // ---- one update at `now` (the play's, until the results screen) ----
@@ -607,18 +607,23 @@ pub fn run(a: &[String], inst: &Path) {
                 cv.cmds.push(Cmd::Bloom { mag: 0.004, alpha, redtint: 0.0, additive: false });
             }
             if fade_v > 0.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], (fade_v.min(100.0) / 100.0) as f32, false) }
-            group.push(cv);
-            subs += 1;
-            next_sub = subs as f64 * sub_ms;
-            if group.len() == blend as usize {
-                if work_tx.send((queued, std::mem::take(&mut group))).is_err() { fatal("the frame workers stopped") }
+            window.push_back((sub, Arc::new(cv)));
+            let start = queued as i64 * blend as i64 - weights.len() as i64 / 2;
+            // the video frame's window is complete
+            if sub == start + weights.len() as i64 - 1 {
+                let group = window.iter().filter(|e| e.0 >= start).zip(&weights).map(|(e, &wt)| (e.1.clone(), wt)).collect();
+                if work_tx.send((queued, group)).is_err() { fatal("the frame workers stopped") }
                 queued += 1;
+                let next_start = start + blend as i64;
+                window.retain(|e| e.0 >= next_start);
                 if queued % 60 == 0 { eprint!("\rosmium: {queued} frames, song {:.1} s   ", t as f64 / 1000.0) }
             }
+            sub += 1;
+            next_sub = sub_at(sub);
         }
 
         let finished = ranking.as_ref().is_some_and(|(_, at)| now >= at + results * 1000.0) || fail_menu_at.is_some_and(|at| now >= at);
-        if finished && group.is_empty() { break }
+        if finished { break }
 
         // ---- time moves on to the next update (1 ms, or the next frame) ----
         let next = (now + 1.0).min(next_sub).max(now + 1e-3);
@@ -762,13 +767,22 @@ fn compress_fills_the_size_and_refuses_too_little() {
     assert_eq!(bitrates(0.5, 600.0), None);
 }
 
-/// Frames (0x00RRGGBB pixels) averaged into one, as RGB bytes (rounded).
-fn blend_rgb(mut group: Vec<Vec<u8>>) -> Vec<u8> {
-    if group.len() == 1 { return group.pop().unwrap() }
-    let n = group.len() as u32;
-    let mut sum = vec![0u32; group[0].len()];
-    for f in &group { for (s, &v) in sum.iter_mut().zip(f) { *s += v as u32 } }
-    sum.into_iter().map(|s| ((s + n / 2) / n) as u8).collect()
+/// Frames (bytes: RGBA or YUV planes) summed with their weights (summing to 1), rounded.
+fn blend_weighted(mut group: Vec<(Vec<u8>, f32)>) -> Vec<u8> {
+    if group.len() == 1 { return group.pop().unwrap().0 }
+    let mut sum = vec![0f32; group[0].0.len()];
+    for (f, wt) in &group { for (s, &v) in sum.iter_mut().zip(f) { *s += v as f32 * wt } }
+    sum.into_iter().map(|s| s.round().clamp(0.0, 255.0) as u8).collect()
+}
+
+/// danser's motion blur weights (its default "GaussSymmetric" blend function, multiplier 1.5: 1 + 100 · e^−(1.5 (2t − 1))², t across the
+/// window), normalised, for a window of 1.5 × `oversample` frames (danser's recommended BlendFrames); one frame of weight 1 without blur.
+fn blur_weights(oversample: u32) -> Vec<f32> {
+    if oversample <= 1 { return vec![1.0] }
+    let n = (1.5 * oversample as f64).round() as usize;
+    let w: Vec<f64> = (0..n).map(|i| 1.0 + 100.0 * (-(1.5 * (2.0 * i as f64 / (n - 1) as f64 - 1.0)).powi(2)).exp()).collect();
+    let sum: f64 = w.iter().sum();
+    w.into_iter().map(|v| (v / sum) as f32).collect()
 }
 
 /// The CPU rasteriser's 0x00RRGGBB pixels (`w` a row, top row first) as RGBA bytes bottom row first, like a GL read-back.
@@ -813,9 +827,14 @@ fn yuv_is_bt709_limited_and_flipped() {
 }
 
 #[test]
-fn blending_averages_each_channel() {
-    assert_eq!(blend_rgb(vec![to_rgba(&[0xff0000, 0x000001, 0x020304, 0], 2)]), [2, 3, 4, 255, 0, 0, 0, 255, 255, 0, 0, 255, 0, 0, 1, 255]);
-    assert_eq!(blend_rgb(vec![to_rgba(&[0xff0010], 1), to_rgba(&[0x0000ff], 1)]), [128, 0, 136, 255]);
+fn blending_weighs_each_frame() {
+    assert_eq!(blend_weighted(vec![(vec![7, 200], 1.0)]), [7, 200]);
+    assert_eq!(blend_weighted(vec![(vec![0, 200], 0.25), (vec![100, 0], 0.75)]), [75, 50]);
+    // danser's window: 1.5 × the frames, symmetric, peaking in the middle, summing to 1
+    let w = blur_weights(16);
+    assert_eq!(w.len(), 24);
+    assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-5 && (w[0] - w[23]).abs() < 1e-7 && w[11] > w[5] && w[5] > w[0]);
+    assert_eq!(blur_weights(1), [1.0]);
 }
 
 /// The results screen of a watched replay, as the game opens it (animations done, no Retry / Replay / back button, no ranking dialog).

@@ -57,6 +57,9 @@ pub struct Gpu {
     /// offline renders' RGB -> YUV 4:2:0 pass (`read_yuv420`): its program and uniforms (frame size, plane), the Y / Cb / Cr targets
     /// and the frame size they were made for (None until first used; Err: the program didn't build here)
     to_yuv: Option<Result<ToYuv, ()>>,
+    /// the motion blur accumulator (`blend_yuv420`): half-float target, its texture, the weighted-copy program, its size (Err: no
+    /// half-float render target or program here)
+    accum: Option<Result<(glow::Framebuffer, glow::Texture, glow::Program, usize, usize), ()>>,
 }
 
 /// The finished frame to the window as scRGB (linear, 1.0 = 80 nits) for a compositor whose reference white is 203 nits: a value `v`
@@ -159,6 +162,30 @@ void main(void) {
     gl_FragColor = floor(clamp(v, 0.0, 255.0) + 0.5) / 255.0;
 }
 ";
+
+/// The motion blur accumulator: a `w` × `h` half-float target (RGBA16F) and the program adding a frame texture × `u_Weight` into it.
+unsafe fn accum_target(gl: &glow::Context, w: usize, h: usize) -> Result<(glow::Framebuffer, glow::Texture, glow::Program, usize, usize), ()> {
+    const FS: &str = "#ifdef GL_ES\nprecision highp float;\n#endif
+uniform sampler2D u_Frame; uniform vec2 u_Size; uniform float u_Weight;
+void main(void) { gl_FragColor = vec4(texture2D(u_Frame, gl_FragCoord.xy / u_Size).rgb * u_Weight, 1.0); }
+";
+    let prog = link(gl, YUV_VS, FS).map_err(|e| eprintln!("osmium: motion blur shader: {e}; blending on the CPU"))?;
+    let f = gl.create_framebuffer().map_err(drop)?;
+    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(f));
+    let t = texture(gl, 1, 1, None);
+    gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA16F as i32, w as i32, h as i32, 0, glow::RGBA, glow::FLOAT, PixelUnpackData::Slice(None));
+    // (read at texel centres only; half-float linear filtering is an extension of its own)
+    for k in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] { gl.tex_parameter_i32(glow::TEXTURE_2D, k, glow::NEAREST as i32) }
+    gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(t), 0);
+    if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
+        eprintln!("osmium: no half-float render target; blending on the CPU");
+        gl.delete_framebuffer(f);
+        gl.delete_texture(t);
+        gl.delete_program(prog);
+        return Err(());
+    }
+    Ok((f, t, prog, w, h))
+}
 
 /// The playing video on the GPU: Y / U / V plane textures (updated in place), the RGBA texture they are converted into and its
 /// framebuffer, and the frame last converted.
@@ -416,7 +443,7 @@ impl Gpu {
                 (p, gl.get_uniform_location(p, "u_Size"))
             });
             let page_size = Atlas::PAGE.min(gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(64) as u32);
-            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), book: Some(Book { page_size, ..Book::default() }), page_tex: vec![], own: HashMap::default(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap, hdr_dim, dim, game_float: false, boost, to_yuv: None })
+            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), book: Some(Book { page_size, ..Book::default() }), page_tex: vec![], own: HashMap::default(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap, hdr_dim, dim, game_float: false, boost, to_yuv: None, accum: None })
         }
     }
 
@@ -503,6 +530,56 @@ impl Gpu {
         if self.to_yuv.as_ref().is_some_and(|t| t.is_err()) { return None }
         self.read_frame_target(cv);
         let frame = self.game.unwrap().1;
+        self.yuv_pass(frame, w, h)
+    }
+
+    /// Several lists drawn and summed with their `weights` (summing to 1) in a half-float target, then read back like `read_yuv420`:
+    /// motion blur at full precision, one read-back a frame. None: no half-float render target here, or `read_yuv420`'s cases.
+    pub fn blend_yuv420(&mut self, frames: &[(&Canvas, f32)]) -> Option<Vec<u8>> {
+        let [(cv, _)] = frames else { return self.blend_many(frames) };
+        self.read_yuv420(cv)
+    }
+
+    fn blend_many(&mut self, frames: &[(&Canvas, f32)]) -> Option<Vec<u8>> {
+        let (w, h) = (frames.first()?.0.w, frames.first()?.0.h);
+        if w % 8 != 0 || h % 2 != 0 || self.to_yuv.as_ref().is_some_and(|t| t.is_err()) { return None }
+        unsafe {
+            if self.accum.as_ref().is_none_or(|a| a.as_ref().is_ok_and(|a| (a.3, a.4) != (w, h))) {
+                if let Some(Ok((f, t, ..))) = self.accum.take() { self.gl.delete_framebuffer(f); self.gl.delete_texture(t) }
+                self.accum = Some(accum_target(&self.gl, w, h));
+            }
+        }
+        let Some(Ok((fbo, tex, prog, ..))) = self.accum else { return None };
+        for (i, (cv, weight)) in frames.iter().enumerate() {
+            self.read_frame_target(cv);
+            let frame = self.game.unwrap().1;
+            unsafe {
+                let gl = &self.gl;
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+                gl.viewport(0, 0, w as i32, h as i32);
+                gl.disable(glow::SCISSOR_TEST);
+                if i == 0 { gl.clear_color(0.0, 0.0, 0.0, 0.0); gl.clear(glow::COLOR_BUFFER_BIT) }
+                gl.enable(glow::BLEND);
+                gl.blend_func(glow::ONE, glow::ONE);
+                gl.use_program(Some(prog));
+                gl.uniform_1_i32(gl.get_uniform_location(prog, "u_Frame").as_ref(), 0);
+                gl.uniform_2_f32(gl.get_uniform_location(prog, "u_Size").as_ref(), w as f32, h as f32);
+                gl.uniform_1_f32(gl.get_uniform_location(prog, "u_Weight").as_ref(), *weight);
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(glow::TEXTURE_2D, Some(frame));
+                let q = |x: f32, y: f32| [x, y, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+                let (a, b, c, d) = (q(-1.0, -1.0), q(1.0, -1.0), q(1.0, 1.0), q(-1.0, 1.0));
+                self.upload(&[a, b, c, a, c, d].concat(), &[2, 4, 2]);
+                gl.draw_arrays(glow::TRIANGLES, 0, 6);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, self.out);
+                self.proj_size = None;
+            }
+        }
+        self.yuv_pass(tex, w, h)
+    }
+
+    /// The YUV 4:2:0 planes of the `w` × `h` texture `frame` (row 0 its bottom), converted on the GPU and read back.
+    fn yuv_pass(&mut self, frame: glow::Texture, w: usize, h: usize) -> Option<Vec<u8>> {
         let mut out = vec![0u8; w * h * 3 / 2];
         unsafe {
             let gl = &self.gl;

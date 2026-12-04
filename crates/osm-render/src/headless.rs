@@ -25,4 +25,7 @@ impl Headless {
 
     /// The frame as YUV 4:2:0 planes (BT.709 limited range), converted on the GPU; None: not possible for its size here (`Gpu::read_yuv420`).
     pub fn frame_yuv420(&mut self, cv: &Canvas) -> Option<Vec<u8>> { self.gpu.read_yuv420(cv) }
+
+    /// Frames summed with their weights (motion blur), as YUV 4:2:0 planes; None: not possible here (`Gpu::blend_yuv420`).
+    pub fn blend_yuv420(&mut self, frames: &[(&Canvas, f32)]) -> Option<Vec<u8>> { self.gpu.blend_yuv420(frames) }
 }

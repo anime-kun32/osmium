@@ -562,7 +562,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
         let res = ["1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160"];
         t.drop("Resolution", "RenderResolution", "1280x720", res.iter().map(|r| (r.to_string(), r.to_string())).collect());
         t.slider("Frame rate", "RenderFps", 60.0, 24.0, 240.0, true, false, " fps");
-        t.slider("Frame blending", "RenderBlend", 1.0, 1.0, 16.0, true, false, "x\nFrames blended into each video frame, for motion blur (1: off). Higher is smoother and renders slower.");
+        t.slider("Motion blur", "RenderBlend", 1.0, 1.0, 32.0, true, false, "x\nFrames drawn per video frame and blended (1: off), the way danser does it: each frame is a Gaussian-weighted blend of 1.5 times as many, centred on its time. 8-16 looks smooth; higher renders slower.");
         t.slider("Results screen", "RenderResults", 5.0, 0.0, 30.0, true, false, " s\nHow long the results screen shows at the end of the video.");
         t.check_lit("Skip intro", "Skip the beatmap's intro, like the Skip button.", "RenderSkipIntro", false);
         t.drop("Encoder", "RenderEncoder", "auto", vec![("Automatic (GPU when available)".into(), "auto".into()), ("CPU (x264)".into(), "cpu".into())]);
