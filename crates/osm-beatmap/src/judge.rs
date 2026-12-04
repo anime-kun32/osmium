@@ -78,7 +78,26 @@ pub struct Judged {
     /// ranking graph plots HP over it
     pub max_hp: std::sync::Arc<Vec<f64>>,
     key_spans: [Vec<(i32, i32)>; 4],
+    /// a Target Practice play's hits (None: not one)
+    pub target: Option<std::sync::Arc<Vec<TargetHit>>>,
 }
+
+/// A Target Practice hit: how close to the centre it was and the five pieces the circle breaks into.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TargetHit {
+    pub t: i32, pub obj: usize,
+    /// cursor − circle centre (osu!px), and 1 − its length / the radius
+    pub offset: (f32, f32), pub accuracy: f32,
+    /// the accuracies summed so far (stable's position total: the play's accuracy is it over the objects judged)
+    pub total: f32,
+    /// the pieces' rotation (rad) and their speeds (osu!px / s)
+    pub rotation: f32, pub pieces: [(f32, f32); 5],
+}
+
+/// A Target Practice play inside the std judge: the generator's random state (the pieces draw from it, hit by hit), the hits, and
+/// when a miss ended the play (without No Fail stable goes to the results at the first miss).
+#[derive(Clone)]
+struct TargetRun { rng: crate::random::Random, hits: std::sync::Arc<Vec<TargetHit>>, ended: Option<i32>, timing: Vec<crate::TimingPoint> }
 
 /// how far behind the judged time (song ms) a live display resumes from: results land up to a step behind the clock
 const DISP_HORIZON: i32 = 1000;
@@ -194,6 +213,7 @@ impl Judged {
     pub fn combo_at(&self, t: i32) -> (i32, i32) { self.last(t).map_or((0, i32::MIN), |e| (e.combo, e.t)) }
     /// accuracy in percent (100 with nothing judged yet)
     pub fn accuracy_at(&self, t: i32) -> f64 {
+        if self.target.is_some() { return self.last(t).map_or(100.0, |e| self.target_accuracy(e) as f64 * 100.0) }
         if let Some(m) = &self.mania { return self.last(t).map_or(100.0, |e| mania::judge::accuracy(e, m.v2)) }
         if self.catch.is_some() { return self.last(t).map_or(100.0, |e| catch::judge::accuracy(e) * 100.0) }
         // (taiko's accuracy is 0 until something is judged)
@@ -202,6 +222,12 @@ impl Judged {
             let total = e.n300 + e.n100 + e.n50 + e.miss;
             if total == 0 { 100.0 } else { score::accuracy(e.n300, e.n100, e.n50, e.miss) as f64 * 100.0 }
         })
+    }
+    /// Target Practice's accuracy as of event `e`: the hits' accuracies summed over the objects judged (single precision).
+    pub fn target_accuracy(&self, e: &Event) -> f32 {
+        let hits = self.target.as_deref().map_or(&[][..], |h| &h[..]);
+        let total = hits[..hits.partition_point(|h| h.t <= e.t)].last().map_or(0.0, |h| h.total);
+        total / (e.n300 + e.n100 + e.n50 + e.miss) as f32
     }
     /// HUD score / accuracy as stable shows them: each frame the shown value moves to
     /// target + (shown − target)·r^(dt / 16.67 ms), r = 0.75 (score, snap < 0.5) / 0.5 (accuracy rounded to 2 dp, snap < 0.005).
@@ -455,7 +481,8 @@ struct Run {
     recoveries: i32, recovered: Vec<i32>, replay_to_end: bool,
     /// ScoreV2's score processor (None: classic scoring)
     v2: Option<ScoreV2>,
-
+    /// Target Practice (None: a normal play), and where the cursor was at the click being judged
+    target: Option<TargetRun>, aim: Option<(f32, f32)>,
 }
 
 impl Run {
@@ -470,6 +497,7 @@ impl Run {
     /// . `counts` = the object counts towards accuracy stats (false for a slider's head child).
     fn handler(&mut self, code: i32, oi: usize, part: Part, t: i32, counts: bool) {
         if code == 0 || self.fail.is_some() { return; }
+        if self.target.is_some() { return self.target_result(code, oi, part, t) }
         self.drain_to(t);
         let is_slider = self.objs[oi].slider.is_some();
         let hit_family = matches!(code, 256..=257 | 512..=514 | 1024..=1028);
@@ -518,6 +546,40 @@ impl Run {
         };
         if counts { match code { 1028 => self.gk.0 += 1, 514 | 1026 => self.gk.1 += 1, _ => {} } }
         self.events.push(Event { t, obj: oi, part, code, pos, score, combo: self.combo, hp: self.hp, n300: self.n[0], n100: self.n[1], n50: self.n[2], miss: self.n[3], geki: self.gk.0, katu: self.gk.1, update: self.update });
+    }
+
+    /// Target Practice's scoring (it replaces the ruleset's): a hit adds its accuracy (1 − cursor distance / radius) to the total and
+    /// accuracy × 300 / 100 / 50 × BPM / 120 to the score, and breaks its circle into pieces; HP never changes. A miss ends the play
+    /// as a pass, unless No Fail is on: then it only breaks the combo.
+    fn target_result(&mut self, code: i32, oi: usize, part: Part, t: i32) {
+        let tg = self.target.as_mut().unwrap();
+        if tg.ended.is_some() { return }
+        let o = &self.objs[oi];
+        if code < 0 {
+            if self.mods & score::Mods::NO_FAIL == 0 { tg.ended = Some(t); return }
+            (self.combo, self.n[3]) = (0, self.n[3] + 1);
+        } else {
+            self.combo += 1;
+            let p = self.aim.unwrap_or(o.pos);
+            let offset = (p.0 - o.pos.0, p.1 - o.pos.1);
+            let accuracy = 1.0 - (offset.0 * offset.0 + offset.1 * offset.1).sqrt() / self.radius;
+            let value = match code & 0x1F00_0706 { 1024 | 1026 | 1028 => { self.n[0] += 1; 300 } 512 | 514 => { self.n[1] += 1; 100 } 256 => { self.n[2] += 1; 50 } _ => 0 };
+            // the active timing point's BPM (the last uninherited one up to 5 ms ahead, else the first point)
+            let tp = tg.timing.iter().rev().find(|p| p.uninherited && p.time <= (t + 5) as f64).or(tg.timing.first());
+            let bpm = tp.map_or(0.0, |p| if p.beat_length > 0.0 { 1000.0 / p.beat_length * 60.0 } else { 0.0 });
+            self.score += ((accuracy * value as f32) as f64 * bpm / 120.0) as i32;
+            let rotation = (tg.rng.next_double() * std::f64::consts::PI * 2.0) as f32;
+            let pieces = [-std::f64::consts::FRAC_PI_2, 0.0, std::f64::consts::FRAC_PI_3, std::f64::consts::FRAC_PI_2, std::f64::consts::PI].map(|a| {
+                let a = a + rotation as f64;
+                let mut speed = 300.0 + tg.rng.next_double() * 100.0;
+                match code & 0x1F00_0700 { 512 => speed *= 0.4, 256 => speed *= 0.01, _ => {} }
+                speed *= (accuracy as f64).powf(4.0);
+                ((speed * a.cos()) as f32, (speed * a.sin()) as f32)
+            });
+            let total = tg.hits.last().map_or(0.0, |h| h.total) + accuracy;
+            std::sync::Arc::make_mut(&mut tg.hits).push(TargetHit { t, obj: oi, offset, accuracy, total, rotation, pieces });
+        }
+        self.events.push(Event { t, obj: oi, part, code, pos: o.pos, score: self.score, combo: self.combo, hp: self.hp, n300: self.n[0], n100: self.n[1], n50: self.n[2], miss: self.n[3], geki: self.gk.0, katu: self.gk.1, update: self.update });
     }
 
     fn slider_pos(&self, oi: usize, p: (f32, f32)) -> (f32, f32) {
@@ -575,7 +637,9 @@ impl Run {
             if code > 0 { self.objs[i].head_code = code }
             if code > 0 { self.objs[i].head_hit = true; self.objs[i].hit_pts += 1; self.handler(HEAD, i, Part::Head, t, false) } else { self.handler(TICK_MISS, i, Part::Head, t, false) }
         } else {
+            self.aim = Some(p);
             self.manager(i, code, t, false);
+            self.aim = None;
         }
     }
 
@@ -787,14 +851,15 @@ fn setup(bm: &Beatmap, mods: i32, window_height: u32) -> Setup {
     let stacks = stacking::stack_heights(bm, mods);
     let radius = difficulty::hit_object_radius(difficulty::cs_scale(d("CircleSize", 5.0), mods), window_height);
     let n = bm.hit_objects.len();
+    let target = bm.target.as_deref();
     let objs = bm.hit_objects.iter().enumerate().map(|(i, h)| {
         let slider = SliderInfo::new(bm, i).map(std::rc::Rc::new);
         let (end, spinner) = match &h.kind { Kind::Slider { .. } => (slider.as_ref().map_or(h.time, |s| s.end_time), false), Kind::Spinner { end_time } | Kind::Hold { end_time } => (*end_time, matches!(h.kind, Kind::Spinner { .. })), Kind::Circle => (h.time, false) };
         let off = stacks[i] as f32 * radius / 10.0;
         let req = if spinner { ((end - h.time) as f32 / 1000.0) as f64 * df.spinner_ratio } else { 0.0 } as i32;
-        Obj { start: h.time, end, pos: (h.x as f32 - off, h.y as f32 - off), stack: stacks[i], last_of_combo: i + 1 == n || bm.hit_objects[i + 1].new_combo, slider, spinner, judged: false, head_judged: false, head_hit: false, hit_pts: 0, miss_pts: 0, tracking: false, track_since: 0, latch: 0, head_code: 0, sp: Spin { req, ft: FRAME, ..Default::default() } }
+        Obj { start: h.time, end, pos: target.map_or((h.x as f32 - off, h.y as f32 - off), |g| g.pos[i]), stack: stacks[i], last_of_combo: i + 1 == n || bm.hit_objects[i + 1].new_combo, slider, spinner, judged: false, head_judged: false, head_hit: false, hit_pts: 0, miss_pts: 0, tracking: false, track_since: 0, latch: 0, head_code: 0, sp: Spin { req, ft: FRAME, ..Default::default() } }
     }).collect();
-    Setup { objs, radius, preempt: df.preempt, w: [df.hit300, df.hit100, df.hit50],
+    Setup { objs, radius, preempt: if target.is_some() { crate::target::PREEMPT } else { df.preempt }, w: [df.hit300, df.hit100, df.hit50],
         dm: score::difficulty_multiplier(d("HPDrainRate", 5.0) as f32, d("OverallDifficulty", 5.0) as f32, d("CircleSize", 5.0) as f32, bm.object_count, score::drain_seconds(bm)),
         mm: score::mod_multiplier(mods, false), hpdr: d("HPDrainRate", 5.0) }
 }
@@ -1102,6 +1167,8 @@ impl Session {
         let (rate, mul, mulb, max_hp) = calibrate(bm, &s, mods);
         let drain = drain_intervals(bm, &s.objs.iter().map(|o| (o.start, o.end, o.spinner)).collect::<Vec<_>>());
         let rate = if mods & score::Mods::HALF_TIME != 0 { rate * score::rate(mods) } else { rate };
+        // Target Practice: no drain (and no health bar)
+        let rate = if bm.target.is_some() { 0.0 } else { rate };
         let time_rate = score::rate(mods);
         let (t_end, t_start) = (s.objs.iter().map(|o| o.end).max().unwrap_or(0) + 500, s.objs.first().map_or(0, |o| o.start) - s.preempt - 1);
         let mut s = s;
@@ -1110,7 +1177,7 @@ impl Session {
         if mods & 0x800 != 0 { for o in s.objs.iter_mut().filter(|o| o.end < start) { (o.judged, o.head_judged) = (true, true) } }
         let v2 = (mods & score::Mods::SCORE_V2 != 0).then(|| ScoreV2::new(&s.objs, mods));
         let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], gk: (0, 0), c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0,
-            v2,
+            v2, target: bm.target.as_ref().map(|g| TargetRun { rng: g.rng.clone(), hits: Default::default(), ended: None, timing: bm.timing_points.clone() }), aim: None,
             recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: vec![], replay_to_end: opts.replay_to_end };
         let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, key_spans: Default::default(), lamps: [false; 4], mania: None, catch: None, taiko: None, max_hp: std::sync::Arc::new(max_hp), elapsed_now: None, replay: false, generated: false, sixty_now: None, live_clock: SixtyClock::default(), t: t_start, t_start, t_end, skips: vec![], grid: SixtyGrid::default(), disp: Default::default(), shared: Default::default() };
         if let Some(mo) = opts.mania {
@@ -1199,6 +1266,8 @@ impl Session {
         if let Some(c) = &self.taiko { return c.t.unwrap_or(self.t) }
         self.mania.as_ref().map_or(self.t, |m| m.t.unwrap_or(self.t))
     }
+    /// Target Practice: when a miss ended the play (stable then goes to the results).
+    pub fn target_ended(&self) -> Option<i32> { self.r.target.as_ref()?.ended }
     pub fn failed(&self) -> Option<i32> { if let Some(c) = &self.catch { return c.j.fail } if let Some(c) = &self.taiko { return c.j.fail } self.mania.as_ref().map_or(self.r.fail, |m| m.j.fail) }
     /// Easy lives used so far, and the real HP now
     pub fn recoveries(&self) -> usize { if let Some(c) = &self.catch { return c.j.recovered.len() } if let Some(c) = &self.taiko { return c.j.recovered.len() } self.mania.as_ref().map_or(self.r.recovered.len(), |m| m.j.recovered.len()) }
@@ -1489,7 +1558,7 @@ impl Session {
             let mut last = c.last.borrow_mut();
             let play = c.j.snapshot_play(last.as_ref(), &c.objs);
             *last = Some(play.clone());
-            let mut j = Judged { events: self.share_events(&c.j.events), inputs, inputs_from: have, drain_rate: c.j.rate, drain: c.j.drain.clone(), fail: c.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: c.j.recovered.clone(), max_hp: std::sync::Arc::new(c.j.max_hp.clone()),
+            let mut j = Judged { target: None, events: self.share_events(&c.j.events), inputs, inputs_from: have, drain_rate: c.j.rate, drain: c.j.drain.clone(), fail: c.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: c.j.recovered.clone(), max_hp: std::sync::Arc::new(c.j.max_hp.clone()),
                 mania: None, catch: Some(std::sync::Arc::new(play)), taiko: None,
                 // catch's overlay: L / R / D from the ruleset's move and dash flags, the fourth slot unused
                 key_spans: [c.j.overlay[0].clone(), c.j.overlay[1].clone(), c.j.overlay[2].clone(), vec![]] };
@@ -1501,7 +1570,7 @@ impl Session {
             let mut last = c.last.borrow_mut();
             let play = c.j.snapshot_play(last.as_ref(), &c.objs);
             *last = Some(play.clone());
-            let mut j = Judged { events: self.share_events(&c.j.events), inputs, inputs_from: have, drain_rate: 0.0, drain: vec![], fail: c.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: c.j.recovered.clone(),
+            let mut j = Judged { target: None, events: self.share_events(&c.j.events), inputs, inputs_from: have, drain_rate: 0.0, drain: vec![], fail: c.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: c.j.recovered.clone(),
                 max_hp: std::sync::Arc::new(vec![200.0; c.objs.len()]), mania: None, catch: None, taiko: Some(std::sync::Arc::new(play)), key_spans: self.key_spans.clone() };
             // the taiko bar has no intro fill: it eases up from empty
             j.build_display_cached(bm, -(leadin.max(0)), false, self.mods, t, &self.skips, !self.replay, live.then(|| &mut *cache));
@@ -1509,7 +1578,7 @@ impl Session {
         }
         if let Some(m) = &self.mania {
             let t = if live { self.t } else { self.t_end };
-            let mut j = Judged { events: self.share_events(&m.j.events), inputs, inputs_from: have, drain_rate: 0.0, drain: vec![], fail: m.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: m.j.recovered.clone(), catch: None, taiko: None, max_hp: std::sync::Arc::new(m.j.max_hp.clone()),
+            let mut j = Judged { target: None, events: self.share_events(&m.j.events), inputs, inputs_from: have, drain_rate: 0.0, drain: vec![], fail: m.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: m.j.recovered.clone(), catch: None, taiko: None, max_hp: std::sync::Arc::new(m.j.max_hp.clone()),
                 mania: Some(std::sync::Arc::new(m.j.snapshot_play(t))), key_spans: self.key_spans.clone() };
             // the mania health bar has no intro fill: it eases up from empty from the start of the lead-in (1800 ms before the first note at least)
             let first = m.j.notes().first().map_or(0, |n| n.start);
@@ -1518,7 +1587,8 @@ impl Session {
         }
         let mut follow = self.r.follow.clone();
         if live { follow.extend(self.r.objs.iter().enumerate().filter(|(_, o)| o.slider.is_some() && o.tracking).map(|(i, o)| (i, o.track_since, self.t))) }
-        let mut j = Judged { events: self.share_events(&self.r.events), inputs, inputs_from: have, drain_rate: self.rate, drain: self.drain.clone(), fail: self.r.fail, follow, spins: self.share_spins(&self.r.spins), shakes: self.r.shakes.clone(), disp: vec![], fill_pulses: vec![], recoveries: self.r.recovered.clone(), mania: None, catch: None, taiko: None, max_hp: self.max_hp.clone(), key_spans: self.key_spans.clone() };
+        let mut j = Judged { events: self.share_events(&self.r.events), inputs, inputs_from: have, drain_rate: self.rate, drain: self.drain.clone(), fail: self.r.fail, follow, spins: self.share_spins(&self.r.spins), shakes: self.r.shakes.clone(), disp: vec![], fill_pulses: vec![], recoveries: self.r.recovered.clone(), mania: None, catch: None, taiko: None, max_hp: self.max_hp.clone(), key_spans: self.key_spans.clone(),
+            target: self.r.target.as_ref().map(|g| g.hits.clone()) };
         j.build_display_cached(bm, -(leadin.max(0)), true, self.mods, if live { self.t } else { self.t_end }, &self.skips, !self.replay, live.then(|| &mut *cache));
         j
     }
@@ -1663,7 +1733,7 @@ mod tests {
         #[test]
     fn hud_score_eases() {
         let ev = |t, score, n300, miss| Event { t, obj: 0, part: Part::Circle, code: 0, pos: (0.0, 0.0), score, combo: 0, hp: 200.0, n300, n100: 0, n50: 0, miss, geki: 0, katu: 0, update: 0 };
-        let j = Judged { events: vec![ev(0, 300, 1, 0), ev(1000, 300, 1, 1)].into(), inputs: vec![], inputs_from: 0, drain_rate: 0.0, drain: vec![], fail: None, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: vec![], mania: None, catch: None, taiko: None, max_hp: Default::default(), key_spans: Default::default() };
+        let j = Judged { target: None, events: vec![ev(0, 300, 1, 0), ev(1000, 300, 1, 1)].into(), inputs: vec![], inputs_from: 0, drain_rate: 0.0, drain: vec![], fail: None, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: vec![], mania: None, catch: None, taiko: None, max_hp: Default::default(), key_spans: Default::default() };
         // one 60 fps frame after the hit: 300 − 300·0.75
         assert!((j.score_display_at(17) - 300.0 * 0.25).abs() < 2.0);
         assert_eq!(j.score_display_at(999), 300.0);

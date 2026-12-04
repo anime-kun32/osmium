@@ -9,6 +9,13 @@ use crate::draw::Canvas;
 use crate::skinned::{sprite, Sp};
 use osm_beatmap::Beatmap;
 
+/// Target Practice's beat counter (stable's sync beat at song time `t`): whole beats of the active timing point (the last uninherited one
+/// up to 5 ms ahead, else the first point) since its offset, one less before it. Each change after the countdown's "3" plays `count`.
+pub fn sync_beat(tps: &[osm_beatmap::TimingPoint], t: i32) -> i32 {
+    let Some(p) = tps.iter().rev().find(|p| p.uninherited && p.time <= (t + 5) as f64).or(tps.first()) else { return 0 };
+    ((t as f64 - p.time) / p.beat_length) as i32 - ((t as f64) < p.time) as i32
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Countdown {
     /// "go" time
@@ -41,13 +48,14 @@ impl Countdown {
             k = if pos > 1.5 && pos < 3.5 { 2.0 } else { 1.0 };
         }
         t -= step;
-        (t - 4.0 * step > 0.0 && setting != 0).then_some(Self { go: t as i32, beat: step as i32 })
+        // (Target Practice always counts down, without the sounds: see `sync_beat`)
+        ((t - 4.0 * step > 0.0 && setting != 0) || bm.target.is_some()).then_some(Self { go: t as i32, beat: step as i32 })
     }
 
     /// End of the intro skip.
     pub fn skip_boundary(&self) -> i32 { self.go - 6 * self.beat }
 
-    /// The countdown sounds: (song time, sample, fallback when the skin has no `count3s`).
+    /// The countdown sounds: (song time, sample, fallback when the skin has no `count3s`). Target Practice plays none.
     pub fn sounds(&self) -> [(i32, &'static str, Option<&'static str>); 5] {
         let (g, b) = (self.go, self.beat);
         [((g as f64 - 5.9 * b as f64) as i32, "readys", None), (g - 3 * b, "count3s", Some("count")), (g - 2 * b, "count2s", Some("count")), (g - b, "count1s", Some("count")), (g, "gos", Some("count"))]

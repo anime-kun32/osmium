@@ -15,6 +15,7 @@ pub mod slider;
 pub mod stacking;
 pub mod stars;
 pub mod storyboard;
+pub mod target;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -104,6 +105,8 @@ pub struct Beatmap {
     pub event_images: Vec<EventImage>,
     /// Why stable's loader would refuse the map ("can't load beatmap"); the objects are cleared then.
     pub load_error: Option<String>,
+    /// Target Practice's circles (`target::generate`) replaced the objects; None for a normal map.
+    pub target: Option<std::sync::Arc<target::Target>>,
 }
 
 /// A `Background` / `Video` event line.

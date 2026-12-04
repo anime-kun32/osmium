@@ -1,6 +1,7 @@
 // dev aid: a frame of the fail animation, headless. usage: fail_shot <install (unused: assets are built in)> <map.osu> <song ms> <ticks> <out.ppm> [w h] [menu]
 // (perfect-play results; `ticks` 60 Hz fail ticks into the animation (0: no fail); `menu`: the fail menu 1 s after it opened, ↓ pressed;
-// OSM_BLOOM=<display hp>: the Shaders low-HP pass as at that shown HP; OSM_COMBO_BURST: the ComboBurst option on, burst times printed; OSM_FLASHLIGHT=<combo>: the Flashlight overlay)
+// OSM_BLOOM=<display hp>: the Shaders low-HP pass as at that shown HP; OSM_COMBO_BURST: the ComboBurst option on, burst times printed; OSM_FLASHLIGHT=<combo>: the Flashlight overlay;
+// OSM_TARGET=<seed>: Target Practice's circles)
 use osm_assets::{Resources, SkinLookup};
 use osm_render::{pause::Pause, Scene};
 fn main() {
@@ -12,7 +13,9 @@ fn main() {
     let bm = osm_beatmap::parse(&osm_beatmap::decode(&std::fs::read(&a[1]).unwrap()));
     let (t, ticks): (i32, f32) = (a[2].parse().unwrap(), a[3].parse().unwrap());
     let (w, h): (usize, usize) = (a.get(5).map_or(1280, |v| v.parse().unwrap()), a.get(6).map_or(720, |v| v.parse().unwrap()));
-    let mut scene = Scene::new(&bm, 0);
+    let target = std::env::var("OSM_TARGET").ok().and_then(|v| v.parse().ok());
+    let bm = match target { Some(seed) => osm_beatmap::target::generate(&bm, osm_render::modselect::TARGET, seed, h as u32), None => bm };
+    let mut scene = Scene::new(&bm, if target.is_some() { osm_render::modselect::TARGET } else { 0 });
     scene.combo_burst = std::env::var_os("OSM_COMBO_BURST").is_some();
     if scene.combo_burst { eprintln!("combo bursts: {:?} (max combo {:?}, last {:?})", scene.combo_bursts(), scene.judged().events.iter().map(|e| e.combo).max(), scene.judged().events.last()) }
     // OSM_FLASHLIGHT=<combo>: the Flashlight overlay settled at the screen centre

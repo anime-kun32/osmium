@@ -81,7 +81,7 @@ pub fn run(a: &[String], inst: &Path) {
 
     let r = std::fs::read(osr).ok().and_then(|b| osm_db::parse_osr(&b).ok()).unwrap_or_else(|| fatal(&format!("can't read the replay {osr}")));
     if r.frames.is_empty() { fatal("the replay has no frames") }
-    let missing = osm_render::modselect::unsupported_mods(r.score.mode, r.score.mods, r.score.lazer_info.as_deref());
+    let missing = osm_render::modselect::unsupported_mods(r.score.lazer_info.as_deref());
     if !missing.is_empty() { eprintln!("osmium: warning: {}", unsupported_text(&missing)) }
     eprintln!("osmium: looking up the beatmap");
     let sets = osm_render::select::scan(inst, "Title");
@@ -135,6 +135,8 @@ pub fn run(a: &[String], inst: &Path) {
     while !music.decoded() { std::thread::sleep(Duration::from_millis(5)) }
     // stable's loader ends spinners 50 ms before the track's end
     bm.clamp_spinner_ends(music.len_ms() as i32);
+    // Target Practice: the objects become its circles, from the replay's seed
+    if mode == 0 && mods & modselect::TARGET != 0 { bm = osm_beatmap::target::generate(&bm, mods, r.seed, h as u32) }
 
     // the replay's frames (a mania frame's x is the key value: back to held columns)
     let stage_cfg = mania.then(|| osm_render::mania::StageConfig::new(&sprites.ini, osm_beatmap::mania::keys(&bm, mods)));
@@ -248,7 +250,9 @@ pub fn run(a: &[String], inst: &Path) {
     let mut sched = osm_audio::Scheduler::new(&bm);
     sched.sample_rate = osm_audio::samples_rate(&bm, mods);
     let mut nightcore = (mods & modselect::NC != 0).then(|| osm_audio::NightcoreBeat::new(&bm));
-    let mut countdown: Vec<(i32, &str, Option<&str>)> = if skip_to.is_some() { vec![] } else { osm_render::countdown::Countdown::new(&bm).map_or(vec![], |c| c.sounds().to_vec()) };
+    let mut countdown: Vec<(i32, &str, Option<&str>)> = if skip_to.is_some() { vec![] } else { osm_render::countdown::Countdown::new(&bm).filter(|_| bm.target.is_none()).map_or(vec![], |c| c.sounds().to_vec()) };
+    // Target Practice counts every beat from its countdown's "3" instead (with the last beat counted)
+    let mut target_count = osm_render::countdown::Countdown::new(&bm).filter(|_| bm.target.is_some()).map(|c| (c.go - 3 * c.beat, i32::MIN));
     let countdown_fallback = bank.map_file("count3s").or_else(|| ui.named("count3s")).is_none();
     let sb_samples: std::collections::HashMap<String, Option<Arc<osm_audio::Sample>>> = sb.samples.iter().map(|x| (x.path.clone(),
         osm_render::storyboard::find_ci(&folder, &x.path).and_then(|p| std::fs::read(p).ok()).and_then(|b| osm_audio::decode(&b)).map(Arc::new))).collect();
@@ -375,6 +379,11 @@ pub fn run(a: &[String], inst: &Path) {
                 if let Some(s) = named(if countdown_fallback { fallback.unwrap_or(name) } else { name }).filter(|_| t - at < 400) { mix.play(&hit(s)) }
             }
             if let Some(nc) = nightcore.as_mut() { for n in nc.update(&bm, t) { if let Some(s) = bank.named(n) { mix.play(&hit(s)) } } }
+            if let Some((from, last)) = target_count.as_mut() {
+                let beat = osm_render::countdown::sync_beat(&bm.timing_points, t);
+                if beat != *last && t > *from { if let Some(s) = ui.named("count") { mix.play(&hit(s)) } }
+                *last = beat;
+            }
             // a watched mania replay's scroll speed (its frames' y)
             if mania {
                 if let Some(f) = inputs.partition_point(|i| i.t <= t).checked_sub(1).map(|k| inputs[k]).filter(|f| f.y > 0.0) {
@@ -487,6 +496,8 @@ pub fn run(a: &[String], inst: &Path) {
             if let Some(f) = fail.as_mut() { if fail_menu_at.is_none() && f.advance(now, |r| mix.set_rate(r)) { fail_menu_at = Some(now) } }
             // the results come once the play is over and the storyboard ended
             if done && fail.is_none() && fade_st == Fade::Idle && t >= session.t_end - 500 + 3000 && t >= sb.end - 500 { fade_st = Fade::Out }
+            // Target Practice: a miss without No Fail ends the play as a pass
+            if session.target_ended().is_some() && fail.is_none() && fade_st == Fade::Idle { fade_st = Fade::Out }
             // the replay cursor (window px) and keys
             let cursor = if mode == 0 {
                 let k = inputs.partition_point(|i| i.t <= t);

@@ -58,6 +58,8 @@ pub struct Score {
     pub taiko: bool,
     /// max combo ≥ the map's (base ruleset)
     pub perfect: bool,
+    /// a Target Practice play: its hits' accuracies summed (its accuracy is that over the objects judged)
+    pub target: Option<f32>,
     /// HP graph samples (song ms, HP / 200), one per judgement in `0x1F000706` (hits and misses; Player)
     pub hp: Vec<(f32, f32)>,
     /// "Artist - Title [Version]", mapper, player, date shown
@@ -100,7 +102,9 @@ impl Score {
             s.perfect = map_max - s.max_combo <= 0;
             return s;
         }
-        for e in j.events.iter() {
+        // (Target Practice's scoring counts neither)
+        if let Some(hits) = &j.target { s.target = Some(hits.last().map_or(0.0, |h| h.total)) }
+        for e in j.events.iter().filter(|_| j.target.is_none()) {
             // base ruleset handler: 514 / 1026 count a katu, 1028 a geki
             match e.code { 514 | 1026 => s.katu += 1, 1028 => s.geki += 1, _ => {} }
         }
@@ -116,11 +120,13 @@ impl Score {
         // .NET ticks → Unix seconds
         let unix = (s.timestamp_ticks - 621_355_968_000_000_000).div_euclid(10_000_000);
         Score { n300: n(s.n300), n100: n(s.n100), n50: n(s.n50), geki: n(s.geki), katu: n(s.katu), miss: n(s.miss), max_combo: n(s.max_combo), score: s.score,
-            mods: s.mods, mania: s.mode == 3, catch: s.mode == 2, taiko: s.mode == 1, v2: s.mods & crate::modselect::SCORE_V2 != 0, perfect: s.perfect, hp, player: s.player.clone(), date: date_string(unix), ..Default::default() }
+            mods: s.mods, mania: s.mode == 3, catch: s.mode == 2, taiko: s.mode == 1, v2: s.mods & crate::modselect::SCORE_V2 != 0, perfect: s.perfect, hp, player: s.player.clone(), date: date_string(unix),
+            target: s.target_practice_acc.filter(|_| s.mods & crate::modselect::TARGET != 0).map(|v| v as f32), ..Default::default() }
     }
 
     /// (50·n50 + 100·n100 + 300·n300) / (300·total), f32 like stable
     pub fn accuracy(&self) -> f32 {
+        if let Some(total) = self.target { return total / (self.n300 + self.n100 + self.n50 + self.miss) as f32 }
         if self.catch { return osm_beatmap::catch::judge::accuracy(&self.event()) as f32 }
         if self.taiko { return osm_beatmap::taiko::judge::accuracy(&self.event()) as f32 }
         if self.mania {
@@ -137,7 +143,8 @@ impl Score {
 
     /// This play's pp on the `.osu` file `bytes` (osmium's own: none with `extras` off).
     pub fn performance(&self, bytes: &[u8]) -> Option<f64> {
-        if !crate::extras::enabled() { return None }
+        // (none for Target Practice: its circles aren't the map's)
+        if !crate::extras::enabled() || self.target.is_some() { return None }
         let u = |v: i32| v.max(0) as u32;
         let h = osm_beatmap::pp::Hits { n300: u(self.n300), n100: u(self.n100), n50: u(self.n50), geki: u(self.geki), katu: u(self.katu), miss: u(self.miss), max_combo: u(self.max_combo) };
         // ScoreV2's total isn't the classic score rosu-pp estimates slider breaks from
@@ -154,6 +161,9 @@ impl Score {
         if self.mania {
             let e = osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: 0, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300: self.n300, n100: self.n100, n50: self.n50, miss: self.miss, geki: self.geki, katu: self.katu, update: 0 };
             return match osm_beatmap::mania::judge::grade(&e, self.v2, self.mods) { XH => "XH", SH => "SH", X => "X", S => "S", A => "A", B => "B", C => "C", D => "D", _ => "D" };
+        }
+        if self.target.is_some() {
+            return match osm_beatmap::score::target_grade(self.accuracy(), self.n50, self.n300 + self.n100 + self.n50 + self.miss, self.perfect, self.mods) { XH => "XH", SH => "SH", X => "X", S => "S", A => "A", B => "B", C => "C", _ => "D" };
         }
         let total = (self.n300 + self.n100 + self.n50 + self.miss) as f32;
         let (r300, r50) = (self.n300 as f32 / total, self.n50 as f32 / total);

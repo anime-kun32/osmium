@@ -37,9 +37,38 @@ pub fn armed_alpha(fade_in_end: i32, fade_in: f32, e: i32, from: f32, len: i32, 
     if t <= fade_in_end { fade_in } else { from * (1.0 - ((t - e) as f32 / len as f32).clamp(0.0, 1.0)) }
 }
 
+/// Target Practice's circle at `t`: (alpha, scale), None once it's gone. It fades in like a hit circle while growing 0.5 → 1 until its
+/// time. Unjudged it fades over the 100 → 50 windows (`windows`); a hit leaves it as it is until its time (no hit animation), a miss fades
+/// it out over 60 ms. Hidden: in by start − 0.6·preempt, out by start − 0.3·preempt, and a hit takes that fade-out away.
+pub fn target_frame(start: i32, preempt: i32, hidden: bool, windows: (i32, i32), result: Option<(i32, bool)>, t: i32) -> Option<(f32, f32)> {
+    let t0 = start - preempt;
+    if t < t0 { return None }
+    let scale = lerp(0.5, 1.0, t0, start, t);
+    let fade_end = if hidden { start - (preempt as f64 * 0.6) as i32 } else { t0 + FADE_IN };
+    let fade_in = lerp(0.0, 1.0, t0, fade_end, t);
+    let unhit = |x: i32| circle_frame(start, preempt, hidden, x).body_alpha * if hidden { 1.0 } else { lerp(1.0, 0.0, start + windows.0, start + windows.1, x) };
+    match result {
+        Some((_, true)) => (t <= start).then_some((fade_in, scale)),
+        Some((e, false)) => (t <= start.max(e + 60)).then(|| (armed_alpha(fade_end, fade_in, e, if hidden { 0.0 } else { unhit(e) }, 60, t), scale)),
+        None => (t <= if hidden { start } else { start + windows.1 }).then(|| (unhit(t), scale)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn target_circle() {
+        // half grown and fully faded in halfway, gone at its time after an early hit, fading over the 100 → 50 windows unhit
+        assert_eq!(target_frame(2000, 1500, false, (100, 150), None, 1250), Some((1.0, 0.75)));
+        assert_eq!(target_frame(2000, 1500, false, (100, 150), Some((1950, true)), 2000), Some((1.0, 1.0)));
+        assert_eq!(target_frame(2000, 1500, false, (100, 150), Some((1950, true)), 2001), None);
+        assert_eq!(target_frame(2000, 1500, false, (100, 150), None, 2125), Some((0.5, 1.0)));
+        assert_eq!(target_frame(2000, 1500, false, (100, 150), None, 2151), None);
+        // Hidden: a hit while fading out brings it back
+        assert_eq!(target_frame(2000, 1500, true, (100, 150), Some((1400, true)), 1500).map(|f| f.0), Some(1.0));
+    }
 
     #[test]
     fn judged_fade_waits_for_the_fade_in() {

@@ -4517,6 +4517,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
         return false;
     }
     win.set_title(&format!("osu! - {} - {}", bm.metadata.get("Title").map_or("", |s| s.as_str()), bm.metadata.get("Version").map_or("", |s| s.as_str())));
+    // Target Practice (osu! plays): the objects become its circles, from the play's seed
+    if mode_n == 0 && mods & osm_render::modselect::TARGET != 0 { bm = osm_beatmap::target::generate(&bm, mods, PLAY_SEED.load(Relaxed), h as u32) }
     let mut bank = osm_audio::Bank::new(map_path.parent().filter(|_| !vs.hitsounds_off), ctx.sample_dir.borrow().as_deref(), ctx.builtin);
     bank.preload_map(&bm);
 
@@ -5028,7 +5030,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // section pass / fail sound: next break to judge, (song time due, pass) of the pending one
     let mut section: (usize, Option<(i32, bool)>) = (0, None);
     // countdown sounds still to play (time, sample, fallback), played within 400 ms of their time like stable's sample events
-    let mut countdown_sounds: Vec<(i32, &str, Option<&str>)> = osm_render::countdown::Countdown::new(&bm).map_or(vec![], |c| c.sounds().to_vec());
+    // (Target Practice's countdown is silent: it counts every beat from its "3" instead, with the last beat counted so far)
+    let mut countdown_sounds: Vec<(i32, &str, Option<&str>)> = osm_render::countdown::Countdown::new(&bm).filter(|_| bm.target.is_none()).map_or(vec![], |c| c.sounds().to_vec());
+    let mut target_count = osm_render::countdown::Countdown::new(&bm).filter(|_| bm.target.is_some()).map(|c| (c.go - 3 * c.beat, i32::MIN));
     let countdown_fallback = bank.map_file("count3s").or_else(|| ctx.bank.named("count3s")).is_none();
     // Player's pass state, song time storyboard samples were played up to, their decoded files
     let (mut passing, mut sb_last) = (true, i32::MIN);
@@ -5391,6 +5395,8 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             // is dropped (stable consumes it before its audio setup has run)
             // Esc once passed goes to the results (stable's DoPass), not back to song select
             else if esc && passed && fail.is_none() { to_rank = !cinema; ctx.fade_out(true) }
+            // Target Practice: a miss without No Fail ends the play as a pass (stable's DoPass)
+            else if session.target_ended().is_some() { to_rank = !cinema; ctx.fade_out(true) }
             else if paused_at.is_none() && music_time(&engine) >= quit_at as f64 || esc && (done || auto.is_some() || loaded_at.is_none()) { ctx.fade_out(true) }
             // and the storyboard ended (its last command time − 500)
             // (Cinema goes back to song select)
@@ -5668,6 +5674,11 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
                 // stable's song-time sample queue (countdown, section pass / fail, storyboard samples) pauses with the game: the music engine's stream
                 if let Some(s) = bank.map_file(name).or_else(|| ctx.bank.named(name)).filter(|_| t - at < 400) { engine.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
+        }
+        if let Some((from, last)) = target_count.as_mut().filter(|_| started && paused_at.is_none()) {
+            let beat = osm_render::countdown::sync_beat(&bm.timing_points, t);
+            if beat != *last && t > *from { if let Some(s) = bank.named("count") { engine.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) } }
+            *last = beat;
         }
         if let Some(nc) = nightcore.as_mut().filter(|_| started) {
             engine.hits(nc.update(&bm, t).iter().filter_map(|n| bank.named(n)).map(|s| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }).collect());
@@ -6064,7 +6075,7 @@ fn local_play(s: &osm_render::ranking::Score, map_md5: &str, j: &osm_beatmap::ju
     scores::Play {
         mode: if j.mania.is_some() { 3 } else if j.catch.is_some() { 2 } else if j.taiko.is_some() { 1 } else { 0 }, map_md5: map_md5.to_string(), player: s.player.clone(), n300: s.n300, n100: s.n100, n50: s.n50, geki: s.geki, katu: s.katu, miss: s.miss,
         score: s.score, max_combo: s.max_combo, perfect: s.perfect, mods: s.mods, grade: if failed { "F" } else { s.grade() }, ticks: scores::now_ticks(), hp: s.hp.clone(),
-        frames: rec.replay(skip_boundary), ghosts: rec.ghosts.clone(), seed: PLAY_SEED.load(Relaxed), online_id: 0,
+        frames: rec.replay(skip_boundary), ghosts: rec.ghosts.clone(), seed: PLAY_SEED.load(Relaxed), online_id: 0, target: s.target,
         speed: osm_beatmap::score::custom_rate(s.mods).then(|| osm_beatmap::score::rate(s.mods)) }
 }
 
@@ -6249,7 +6260,7 @@ fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, online: Option
     let r = match fetched { Some((frames, seed)) => osm_db::Replay { score: osm_db::Score { version: osm_assets::game_build(), ..sc.clone() }, frames, seed }, None => osr? };
     if act != Action::Replay { return None }
     // (osmium's own: the port lacks them, so it says so before the replay goes wrong)
-    let missing = osm_render::modselect::unsupported_mods(r.score.mode, r.score.mods, r.score.lazer_info.as_deref());
+    let missing = osm_render::modselect::unsupported_mods(r.score.lazer_info.as_deref());
     if !missing.is_empty() {
         let (now, h) = (ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
         ctx.notes.borrow_mut().show(&unsupported_text(&missing), [255, 140, 0], 8000.0, None, now, h);

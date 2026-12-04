@@ -110,9 +110,31 @@ pub fn grade(n300: i32, n100: i32, n50: i32, miss: i32, mods: i32) -> Grade {
     if r300 as f64 > 0.6 { Grade::C } else { Grade::D }
 }
 
+/// Target Practice's grade: from its accuracy (the hits' accuracies over the objects judged) and the 50 ratio; S and X need `perfect`
+/// (the play completed at full combo), A and B take a lower accuracy with it. Never F.
+pub fn target_grade(accuracy: f32, n50: i32, total: i32, perfect: bool, mods: i32) -> Grade {
+    let r50 = n50 as f32 / total as f32;
+    let silver = mods & (Mods::HIDDEN | Mods::FLASHLIGHT) != 0;
+    let acc = accuracy as f64;
+    if accuracy == 1.0 && perfect { return if silver { Grade::XH } else { Grade::X } }
+    if acc > 0.9 && r50 as f64 <= 0.01 && perfect { return if silver { Grade::SH } else { Grade::S } }
+    if (acc > 0.8 && perfect) || acc > 0.9 { return Grade::A }
+    if (acc > 0.7 && perfect) || acc > 0.8 { return Grade::B }
+    if acc > 0.6 { Grade::C } else { Grade::D }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn target_grades() {
+        assert_eq!(target_grade(1.0, 0, 10, true, 8), Grade::XH);
+        assert_eq!(target_grade(1.0, 0, 10, false, 0), Grade::A);
+        assert_eq!(target_grade(0.85, 0, 10, true, 0), Grade::A);
+        assert_eq!(target_grade(0.85, 0, 10, false, 0), Grade::B);
+        assert_eq!(target_grade(0.5, 0, 10, true, 0), Grade::D);
+    }
 
     #[test]
     fn multiplier_and_scores() {

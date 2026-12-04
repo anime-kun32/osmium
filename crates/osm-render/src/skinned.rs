@@ -57,6 +57,9 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
     /// slider head / tail circle + overlay: first existing of `sliderstartcircle` / `sliderendcircle` and `hitcircle`, overlay = that name + "overlay"
     /// (some objects override the names); a missing overlay is not drawn
     head: (Sp, Option<Sp>), tail: (Sp, Option<Sp>),
+    /// Target Practice: its circle (`target`, else `hitcircle`, + overlay) and the pieces a hit breaks it into (`target-pt-N` +
+    /// `targetoverlay-pt-N`)
+    target: (Sp, Option<Sp>), target_pieces: Vec<(Option<Sp>, Option<Sp>)>,
     /// lazer's HUD layout from the skin folder (`hud_layout`), and the images its `SkinnableSprite`s name
     pub layout: Option<crate::hud_layout::Layout>, layout_sprites: Vec<(String, Sp)>,
     /// rendered layout texts by (text, face, px bits)
@@ -136,6 +139,7 @@ impl Sprites {
             ball_combo: ball_builtin || ini.bool("AllowSliderBallTint", false),
             ball_tint: if ball_builtin { ini.colour("SliderBall").unwrap_or((255, 255, 255)) } else { (255, 255, 255) },
             head: circle_pair("sliderstartcircle")?, tail: circle_pair("sliderendcircle")?,
+            target: circle_pair("target")?, target_pieces: (1..=5).map(|i| (get(&format!("target-pt-{i}")), get(&format!("targetoverlay-pt-{i}")))).collect(),
             layout_sprites: layout.iter().flat_map(|l| l.sprite_names()).filter_map(|n| get(n.trim_end_matches(".png")).map(|s| (n.to_owned(), s))).collect(),
             layout, layout_texts: Default::default(), layout_avatars: Default::default(), ini, default_skin: skin.skin_dir.is_none(),
         })
@@ -501,9 +505,12 @@ pub fn ball_frame(sl: &osm_beatmap::slider::SliderInfo, n: usize, t: i32) -> usi
 /// Pre-hit dim: a colour transform over [`at` - 400, `at` - 300] on the object's dim list; a circle
 /// (tag 1) goes 0.75 × colour -> colour, the white sprites (overlays, slider body, first reverse arrow) (195,195,195) -> white. Its start
 /// value holds before it (pSprite applies a pending transform's start value), so objects appear dimmed.
-pub(crate) fn dimmed(c: (u8, u8, u8), white: bool, at: i32, t: i32) -> (u8, u8, u8) {
-    let f = ((t - (at - 400)) as f32 / 100.0).clamp(0.0, 1.0);
-    let ch = |v: u8| { let (a, b) = if white { (195.0, 255.0) } else { ((v as f32 * 0.75).floor(), v as f32) }; (a + (b - a) * f).round() as u8 };
+pub(crate) fn dimmed(c: (u8, u8, u8), white: bool, at: i32, t: i32) -> (u8, u8, u8) { dim_between(c, white, 0.75, at - 400, at - 300, t) }
+
+/// `dimmed` with its own factor and span (Target Practice's circles: 0.45 × colour over the 96 ms ending a beat before their time).
+pub(crate) fn dim_between(c: (u8, u8, u8), white: bool, k: f32, from: i32, to: i32, t: i32) -> (u8, u8, u8) {
+    let f = ((t - from) as f32 / (to - from).max(1) as f32).clamp(0.0, 1.0);
+    let ch = |v: u8| { let (a, b) = if white { (195.0, 255.0) } else { ((v as f32 * k).floor(), v as f32) }; (a + (b - a) * f).round() as u8 };
     (ch(c.0), ch(c.1), ch(c.2))
 }
 
@@ -796,7 +803,8 @@ impl Scene {
     /// Ticks fade out linearly over 10000 ms, the arrow moves over 800 ms (ease out); errors are `hit time - object time` of hit circles / slider heads.
     fn draw_hit_error(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, vw: f32, hits: &[(i32, f32)], windows: (i32, i32, i32)) {
         let vw = crate::width_scaled(vw);
-        let style = if self.score_meter == 1 || (self.catch.is_some() && self.score_meter != 0) { 1 } else { self.score_meter };
+        // (Target Practice brings the error bar when the option shows no meter)
+        let style = if self.score_meter == 1 || (self.catch.is_some() && self.score_meter != 0) { 1 } else if self.target.is_some() { 2 } else { self.score_meter };
         // lazer layouts: a `BarHitErrorMeter` is this bar, a `ColourHitErrorMeter` the colour meter, whatever the option says (catch has
         // only the colour one). Lazer's meters stand upright, early at the top: the bar's box is it turned a quarter left.
         // (sizes in lazer units without the meter scale option: a layout's scale stands for it, like lazer's)
@@ -846,6 +854,9 @@ impl Scene {
             cv.rect((x - wd / 2.0) * ratio, (cy - ht / 2.0) * ratio, (x + wd / 2.0) * ratio, (cy + ht / 2.0) * ratio, [c.0 as f32 * dark, c.1 as f32 * dark, c.2 as f32 * dark], a * alpha, false)
         };
         let band = |e: f32| if e < w300 { (50, 188, 231) } else if e < w100 { (87, 227, 19) } else { (218, 174, 70) };
+        // Target Practice's meter adds a taller panel (0.4) under the bar's own; its target and hit marks are gamefield sprites in a
+        // manager with no gamefield scale, so stable draws them at size 0
+        if self.target.is_some() { rect(cv, cx, w50 * s, 72.0 * s, (0, 0, 0), 0.4) }
         rect(cv, cx, w50 * s, 12.0 * s, (0, 0, 0), 0.6);
         rect(cv, cx, w50 * s, 3.0 * s, band(w50), 1.0);
         rect(cv, cx, w100 * s, 3.0 * s, band(w100 - 1.0), 1.0);
@@ -917,6 +928,12 @@ impl Scene {
     /// Combo colour: the beatmap's when it has `[Colours]` combos, else the skin's (as in the Beatmap class).
     /// stable's combo colour: the beatmap's Combo1-8 when it has a `[Colours]` section and beatmap skins are used, else the
     /// skin's; colour skips only with beatmap skins; no colours at all leaves the circles white
+    /// An object's pre-hit dim (`dimmed`; Target Practice's circles: `dim_between` at 0.45 over the 96 ms ending a beat before their time).
+    fn obj_dim(&self, oi: usize, c: (u8, u8, u8), white: bool, t: i32) -> (u8, u8, u8) {
+        let start = self.objs[oi].start;
+        match &self.target { Some(beats) => dim_between(c, white, 0.45, start - beats[oi] - 96, start - beats[oi], t), None => dimmed(c, white, start, t) }
+    }
+
     fn col(&self, o: &Obj, sp: &Sprites) -> (u8, u8, u8) {
         crate::combo_colour(if self.beatmap_skin { o.combo_ix } else { o.combo_ix_plain }, self.beatmap_skin && self.bm_colours, &self.bm_combo, sp)
     }
@@ -1073,6 +1090,16 @@ impl Scene {
             // result known at `t` (replay-driven): hit -> hit anim from the hit time; unhit -> scheduled fade over [start+w100, start+w50]
             let hit_t = self.results[oi].filter(|r| r.0 <= t && r.1 > 0).map(|r| r.0);
             if t < o.start - self.preempt { continue; }
+            if self.target.is_some() {
+                let arm = self.results[oi].filter(|r| r.0 <= t).map(|r| (r.0, r.1 > 0));
+                if let Some((a, sc)) = hitcircle::target_frame(o.start, self.preempt, hidden, (self.windows.1, self.windows.2), arm, t) {
+                    let (cx, cy) = at(o.x, o.y);
+                    // (no number, no approach circle; the overlay over the circle)
+                    blit(&mut cv, &sp.target.0, cx, cy, unit, sc, self.obj_dim(oi, self.col(o, sp), false, t), a);
+                    if let Some(ov) = &sp.target.1 { blit(&mut cv, ov, cx, cy, unit, sc, self.obj_dim(oi, (255, 255, 255), true, t), a) }
+                }
+                continue;
+            }
             // a slider's head circle plays the circle hit animation from the time it was hit
             let head_ev = self.head_hit[oi].filter(|h| h.0 <= t);
             let head_t = head_ev.filter(|h| h.1).map(|h| h.0);
@@ -1227,7 +1254,7 @@ impl Scene {
             let o = &self.objs[oi];
             // the clone keeps the dim colour transform (only fades are stripped), and transforms beat the combo + max(25, 300-R-G-B) colour
             // set on it: a circle flashes in its dimmed combo colour, a slider body in grey -> white
-            let c = dimmed(self.col(o, sp), o.slider.is_some(), o.start, t);
+            let c = self.obj_dim(oi, self.col(o, sp), o.slider.is_some(), t);
             let tint = [c.0, c.1, c.2];
             let fb = hitcircle::circle_frame(o.start, self.preempt, false, b).body_alpha;
             let a = lerp(1.0, 0.0, b, b + n) * 0.3;
@@ -1240,7 +1267,9 @@ impl Scene {
                 cv.cmds.push(Cmd::Body { path, radius: rad, tex: Box::new(tex), alpha: a0 * a, tint: tint.map(|v| v as f32 / 255.0), additive: true });
             } else {
                 let (cx, cy) = at(o.x, o.y);
-                blit_mode(&mut cv, &sp.circle, cx, cy, unit, 1.0, (tint[0], tint[1], tint[2]), hitcircle::circle_frame(o.start, self.preempt, hidden, b).body_alpha * a, true);
+                // (Target Practice: its circle keeps growing)
+                let (tex, sc) = if self.target.is_some() { (&sp.target.0, 0.5 + 0.5 * ((t - (o.start - self.preempt)) as f32 / self.preempt as f32).clamp(0.0, 1.0)) } else { (&sp.circle, 1.0) };
+                blit_mode(&mut cv, tex, cx, cy, unit, sc, (tint[0], tint[1], tint[2]), hitcircle::circle_frame(o.start, self.preempt, hidden, b).body_alpha * a, true);
             }
         }
         if let Some(l) = fall.last_mut().filter(|l| l.1.is_some()) { l.0.end = cv.cmds.len() }
@@ -1282,6 +1311,24 @@ impl Scene {
         for (cx, cy, c, f) in approaches { blit(&mut cv, &sp.approach, cx, cy, unit, f.approach_scale, c, f.approach_alpha) }
         if object_boost().is_some() { cv.cmds.push(Cmd::Boost(1.0)) }
         fall.push((approaches_from..cv.cmds.len(), None, 0.0));
+        // Target Practice: each hit breaks its circle into five pieces (top of the hit-object layer, the overlays over the rest) flying
+        // apart at their speeds and falling (960 osu!px/s², real time) while they shrink to 0.8 and fade out over 600 ms (song time)
+        if let Some(hits) = self.judged.target.as_deref() {
+            let recent = &hits[hits.partition_point(|h| h.t <= t - 600)..hits.partition_point(|h| h.t <= t)];
+            let rate = osm_beatmap::score::rate(self.mods) as f32;
+            for overlay in [false, true] {
+                for h in recent.iter().rev() {
+                    let o = &self.objs[h.obj];
+                    let (f, s) = ((t - h.t) as f32 / 600.0, (t - h.t) as f32 / rate / 1000.0);
+                    for (i, &(vx, vy)) in h.pieces.iter().enumerate().rev() {
+                        let (pt, ov) = &sp.target_pieces[i];
+                        let Some(tex) = (if overlay { ov } else { pt }) else { continue };
+                        let (px, py) = at(o.x + vx * s, o.y + vy * s + 480.0 * s * s);
+                        blit_rot(&mut cv, tex, px, py, unit, 1.0 - 0.2 * f, h.rotation, if overlay { (255, 255, 255) } else { self.col(o, sp) }, 1.0 - f);
+                    }
+                }
+            }
+        }
         // dimmer objects: every circle / slider's commands and the approach circles
         let k = object_dim();
         if k != 1.0 {
@@ -1320,7 +1367,8 @@ impl Scene {
         let mut knob: Option<(usize, usize)> = None;
         // the colour bar's end (screen px): taiko's hit notes fly to it
         let mut bar_end = 0.0f32;
-        if let Some((bg, cols, knobs, marker)) = &sp.bar {
+        // (Target Practice has no health bar)
+        if let Some((bg, cols, knobs, marker)) = sp.bar.as_ref().filter(|_| self.target.is_none()) {
             let col = &cols[((t.max(0) as f64 / anim_delay(sp, cols.len())) as usize) % cols.len()];
             let k = 0.625 * ratio;
             // low-HP tint of colour bar + marker (std only): HP<40 Black->Red by (40-hp)/40, HP<100 White->Black by (100-hp)/100

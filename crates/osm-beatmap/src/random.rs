@@ -6,7 +6,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 const MBIG: i32 = i32::MAX;
 const MSEED: i32 = 161_803_398;
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Random { seeds: [i32; 56], inext: usize, inextp: usize }
 
 impl Random {
