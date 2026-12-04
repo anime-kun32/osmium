@@ -1312,14 +1312,15 @@ impl Scene {
         if object_boost().is_some() { cv.cmds.push(Cmd::Boost(1.0)) }
         fall.push((approaches_from..cv.cmds.len(), None, 0.0));
         // Target Practice: each hit breaks its circle into five pieces (top of the hit-object layer, the overlays over the rest) flying
-        // apart at their speeds and falling (960 osu!px/s², real time) while they shrink to 0.8 and fade out over 600 ms (song time)
+        // apart at their speeds and falling (960 osu!px/s², real time) while they shrink to 0.8 and fade out over 600 ms (song time). They
+        // move only while the Player updates: not while paused (song time stands still too), not once the exit fade began
         if let Some(hits) = self.judged.target.as_deref() {
             let recent = &hits[hits.partition_point(|h| h.t <= t - 600)..hits.partition_point(|h| h.t <= t)];
             let rate = osm_beatmap::score::rate(self.mods) as f32;
             for overlay in [false, true] {
                 for h in recent.iter().rev() {
                     let o = &self.objs[h.obj];
-                    let (f, s) = ((t - h.t) as f32 / 600.0, (t - h.t) as f32 / rate / 1000.0);
+                    let (f, s) = ((t - h.t) as f32 / 600.0, (t.min(self.frozen.unwrap_or(t)) - h.t).max(0) as f32 / rate / 1000.0);
                     for (i, &(vx, vy)) in h.pieces.iter().enumerate().rev() {
                         let (pt, ov) = &sp.target_pieces[i];
                         let Some(tex) = (if overlay { ov } else { pt }) else { continue };

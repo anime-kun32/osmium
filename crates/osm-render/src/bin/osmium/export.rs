@@ -339,6 +339,8 @@ pub fn run(a: &[String], inst: &Path) {
     let mut layers = (0.0f32, 0.0f32, 1.0f32);
     let (mut done, mut passed, mut passed_at) = (false, false, f64::INFINITY);
     let mut completed: Option<i32> = None;
+    // song time the fade to the results began: the Player stops updating there (Target Practice's pieces stop moving)
+    let mut frozen: Option<i32> = None;
     let mut fail: Option<Fail> = None;
     let mut fail_alpha_from = None;
     // Easy's recovery: (display HP, last step, knob pulse start), lives seen used
@@ -498,6 +500,7 @@ pub fn run(a: &[String], inst: &Path) {
             if done && fail.is_none() && fade_st == Fade::Idle && t >= session.t_end - 500 + 3000 && t >= sb.end - 500 { fade_st = Fade::Out }
             // Target Practice: a miss without No Fail ends the play as a pass
             if session.target_ended().is_some() && fail.is_none() && fade_st == Fade::Idle { fade_st = Fade::Out }
+            if fade_st != Fade::Idle && frozen.is_none() { frozen = Some(t) }
             // the replay cursor (window px) and keys
             let cursor = if mode == 0 {
                 let k = inputs.partition_point(|i| i.t <= t);
@@ -552,6 +555,7 @@ pub fn run(a: &[String], inst: &Path) {
                     scene.update(j);
                     if let Some(m) = scene.mania_mut() { m.relative_speed = relative_speed }
                     scene.completed = completed;
+                    scene.frozen = frozen;
                     scene.layers = layers;
                     scene.clock = Some((gclock.clone(), now));
                     scene.flashlight = flashlight;

@@ -4520,7 +4520,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     }
     win.set_title(&format!("osu! - {} - {}", bm.metadata.get("Title").map_or("", |s| s.as_str()), bm.metadata.get("Version").map_or("", |s| s.as_str())));
     // Target Practice (osu! plays): the objects become its circles, from the play's seed
-    if mode_n == 0 && mods & osm_render::modselect::TARGET != 0 { bm = osm_beatmap::target::generate(&bm, mods, PLAY_SEED.load(Relaxed), h as u32) }
+    // (the map as read is kept: once the audio length is known its spinners are clamped and the circles made again from it)
+    let mut target_src = (mode_n == 0 && mods & osm_render::modselect::TARGET != 0).then(|| (bm.clone(), PLAY_SEED.load(Relaxed), h as u32));
+    if let Some((src, seed, height)) = &target_src { bm = osm_beatmap::target::generate(src, mods, *seed, *height) }
     let mut bank = osm_audio::Bank::new(map_path.parent().filter(|_| !vs.hitsounds_off), ctx.sample_dir.borrow().as_deref(), ctx.builtin);
     bank.preload_map(&bm);
 
@@ -4686,6 +4688,9 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
     // song time the play completed (i32::MIN: not yet), for the render thread's scene
     let completed = Arc::new(std::sync::atomic::AtomicI32::new(i32::MIN));
     let completed_r = completed.clone();
+    // song time the exit fade began (i32::MIN: not yet): the Player stops updating there (Target Practice's pieces stop moving)
+    let frozen = Arc::new(std::sync::atomic::AtomicI32::new(i32::MIN));
+    let frozen_r = frozen.clone();
     let mut sparkles = osm_render::sparkles::Sparkles::new(ctx.t0.elapsed().as_secs_f64() * 1000.0);
     let mut sparkle_seen = 0;
     // the draw-list recorder: one call takes the posted snapshot (false: none) and sends its draw list. Multi-threaded (opt-in, like
@@ -4727,6 +4732,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             scene.update(j);
             if let Some(m) = scene.mania_mut() { m.relative_speed = f64::from_bits(relative_speed_r.load(Relaxed)) }
             scene.completed = Some(completed_r.load(Relaxed)).filter(|&c| c != i32::MIN);
+            scene.frozen = Some(frozen_r.load(Relaxed)).filter(|&c| c != i32::MIN);
             scene.layers = layers;
             scene.clock = Some(clock);
             scene.flashlight = fl;
@@ -5339,7 +5345,12 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             if music.is_none() { eprintln!("warning: no music decoded (unreadable or missing AudioFilename)") }
             if let Some(m) = &music { music_hz.store((m.native_hz() as f32).to_bits(), Relaxed) }
             // stable's loader ends spinners 50 ms before the track's end; the song has not started, so judging restarts on the clamped map
-            if music.as_ref().is_some_and(|m| bm.clamp_spinner_ends(m.len_ms() as i32)) && session.events().is_empty() {
+            let clamped = music.as_ref().is_some_and(|m| match target_src.as_mut() {
+                // Target Practice: stable clamps before its circles are made (the last object's end bounds them)
+                Some((src, seed, height)) => src.clamp_spinner_ends(m.len_ms() as i32) && session.events().is_empty() && { bm = osm_beatmap::target::generate(src, mods, *seed, *height); true },
+                None => bm.clamp_spinner_ends(m.len_ms() as i32),
+            });
+            if clamped && session.events().is_empty() {
                 session = Session::new(&bm, mods, Opts { window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, catch: catch_opts, taiko, ..Opts::default() });
                 frames_sent = 0;
                 if let Some(au) = &auto { session.replay = true; session.generated = generated; for &f in au { session.push(f) } }
@@ -5517,6 +5528,7 @@ fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<Vec<Input>>
             ctx.poll_sleep(win);
             continue;
         }
+        if ctx.fading_out() { let _ = frozen.compare_exchange(i32::MIN, t, Relaxed, Relaxed); }
         // (taiko: once its judge has completed the play: under half a bar there fails it instead)
         if !passed && fail.is_none() && recovery.0.is_none() && t > session.t_end - 300 && (!taiko || session.completed()) {
             (passed, passed_at) = (true, now);
