@@ -21,15 +21,15 @@ struct UserCard { avatar: Option<Arc<Image>>, name: Option<Arc<Image>>, rank: Op
 
 /// The player's card: comes in at `USER_AT` ms; the cookie group moves to `COOKIE_X` of the width and shrinks to `COOKIE_K` over
 /// `MOVE_MS` (OutCubic), the card is centred at `CARD_X`. Its avatar pops in like osu!direct's beatmap thumbnail (fade to 1 over 400 ms,
-/// ×0.7 → ×1.2 over 600 ms elastic: here to its full 128 units), the lines under it fade in rising `LINE_RISE` units, `LINE_GAP` ms apart.
+/// ×0.7 → ×1.2 over 600 ms elastic: here to its full 128 units), the lines under it fade in one after another (`LINES`).
 const USER_AT: f64 = 2000.0;
 const MOVE_MS: f64 = 700.0;
 const COOKIE_X: f32 = 0.32;
 const COOKIE_K: f32 = 0.8;
 const CARD_X: f32 = 0.72;
 const AVATAR: f32 = 128.0;
-/// the lines: (first one's delay after the avatar, between lines, fade ms, rise in units)
-const LINES: (f64, f64, f64, f32) = (250.0, 80.0, 400.0, 16.0);
+/// the lines: (first one's delay after the avatar, between lines, fade ms)
+const LINES: (f64, f64, f64) = (250.0, 80.0, 400.0);
 /// the level bar's width (units) and how long its fill grows (OutCubic) once it's in
 const BAR_W: f32 = 160.0;
 const BAR_FILL_MS: f64 = 1000.0;
@@ -123,19 +123,19 @@ impl UserCard {
             cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: x, cy: (y + h / 2.0) * r, w: w * s * r, h: h * s * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: ease_out(p(0.0, 400.0)), additive: false });
             y += h + 10.0;
         }
-        let (from, gap, ms, rise) = LINES;
+        let (from, gap, ms) = LINES;
         let mut line = 0.0;
-        let fade = |line: &mut f64| { let k = p(from + gap * *line, ms); *line += 1.0; (1.0 - (1.0 - k).powi(3), rise * (1.0 - (1.0 - k).powi(3))) };
+        let fade = |line: &mut f64| { let k = p(from + gap * *line, ms); *line += 1.0; 1.0 - (1.0 - k).powi(3) };
         for (img, tint) in texts {
-            let (k, up) = fade(&mut line);
+            let k = fade(&mut line);
             let (w, h) = (img.w as f32, img.h as f32);
-            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (x - w / 2.0).round() + w / 2.0, cy: ((y + rise - up) * r).round() + h / 2.0, w, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: k, additive: false });
+            cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (x - w / 2.0).round() + w / 2.0, cy: (y * r).round() + h / 2.0, w, h, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint, alpha: k, additive: false });
             y += h / r;
         }
         if let Some((bg, fill, f, bh)) = bar {
-            let (k, up) = fade(&mut line);
+            let k = fade(&mut line);
             let fill_k = 1.0 - (1.0 - p(from + gap * line + ms, BAR_FILL_MS)).powi(3);
-            let (x0, y0) = (x - BAR_W / 2.0 * r, (y + 8.0 + rise - up) * r);
+            let (x0, y0) = (x - BAR_W / 2.0 * r, (y + 8.0) * r);
             // as the users panel: the background at 0.4, the fill (252, 184, 6) at 0.7 additive, cut to the level's fraction
             for (sp, cut, tint, a, add) in [(bg, 1.0, [1.0; 3], 0.4, false), (fill, f * fill_k, [252.0 / 255.0, 184.0 / 255.0, 6.0 / 255.0], 0.7, true)] {
                 if cut <= 0.0 { continue }
