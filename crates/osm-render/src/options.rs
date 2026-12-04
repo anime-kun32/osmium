@@ -565,7 +565,8 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
         t.slider("Motion blur", "RenderBlend", 1.0, 1.0, 32.0, true, false, "x\nFrames drawn per video frame and blended (1: off), the way danser does it: each frame is a Gaussian-weighted blend of 1.5 times as many, centred on its time. 8-16 looks smooth; higher renders slower.");
         t.slider("Results screen", "RenderResults", 5.0, 0.0, 30.0, true, false, " s\nHow long the results screen shows at the end of the video.");
         t.check_lit("Skip intro", "Skip the beatmap's intro, like the Skip button.", "RenderSkipIntro", false);
-        t.drop("Background dim", "RenderDim", "", std::iter::once(("Game setting".to_string(), String::new())).chain((0..=10).map(|i| (format!("{}%", i * 10), (i * 10).to_string()))).collect());
+        // (not set yet: the game's background dim, which the export uses then)
+        t.slider("Background dim", "RenderDim", cfg.num("DimLevel", 80.0).clamp(0.0, 100.0), 0.0, 100.0, true, false, "%");
         t.check_lit("Background parallax", "The background moves a little against the cursor, like on the title screen.", "RenderParallax", false);
         t.drop("Cursor trail", "RenderCursorTrail", "", vec![("Game setting".into(), String::new()), ("On".into(), "1".into()), ("Off".into(), "0".into())]);
         t.check_lit("Smooth cursor path", "The cursor curves through the replay's recorded positions instead of moving in straight lines between them. Smoother, but not exactly where the player's cursor was.", "RenderSmoothCursor", false);
