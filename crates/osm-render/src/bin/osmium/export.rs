@@ -559,8 +559,9 @@ pub fn run(a: &[String], inst: &Path) {
     // (m + `off`) · `sub_ms`; video frame k's window starts at sub-frame k · blend − window / 2 (times before 0 show the start).
     let weights = blur_weights(blend);
     let off = if weights.len().is_multiple_of(2) { 0.5 } else { 0.0 };
-    // (each sub-frame with the range of its cursor's commands)
-    let (mut window, mut queued): (std::collections::VecDeque<(i64, Arc<Canvas>, std::ops::Range<usize>)>, usize) = (Default::default(), 0);
+    // (each sub-frame with the range of its cursor's commands and the song's whole ms it was drawn at, None: the song's clock isn't
+    // what moves the frame)
+    let (mut window, mut queued): (std::collections::VecDeque<(i64, Arc<Canvas>, std::ops::Range<usize>, Option<i32>)>, usize) = (Default::default(), 0);
 
     // Player state (as in the game's play loop, replay mode)
     let (mut now, mut audio_frames) = (0.0f64, 0usize);
@@ -863,7 +864,9 @@ pub fn run(a: &[String], inst: &Path) {
                 cv.cmds.push(Cmd::Bloom { mag: 0.004, alpha, redtint: 0.0, additive: false });
             }
             if fade_v > 0.0 { cv.rect(0.0, 0.0, w as f32, h as f32, [0.0; 3], (fade_v.min(100.0) / 100.0) as f32, false) }
-            window.push_back((sub, Arc::new(cv), cursor_at));
+            // (the results screen, the fail's slow-down and Easy's held music animate on the wall clock while the song's stands still)
+            let song_ms = (ranking.is_none() && fail.is_none() && recovery.0.is_none()).then_some(t);
+            window.push_back((sub, Arc::new(cv), cursor_at, song_ms));
             let start = queued as i64 * blend as i64 - weights.len() as i64 / 2;
             // the video frame's window is complete
             if sub == start + weights.len() as i64 - 1 {
@@ -887,12 +890,20 @@ pub fn run(a: &[String], inst: &Path) {
                     } } }
                     out
                 } else { vec![] };
-                let group = members.iter().zip(&weights).map(|(e, &wt)| {
-                    if streak.is_empty() { return (e.1.clone(), wt) }
+                // the play moves on whole ms of song time (only the cursor and a few wall-clock fades in between): sub-frames under a ms
+                // apart (blend 32 at 60 fps: 0.52 ms) mostly show the same frame, so neighbours from the same song ms are drawn once with
+                // their weights summed. Only where their cursors are the same too: the shared streak, or no cursor at all.
+                let same_cursor = !streak.is_empty() || members.iter().all(|e| e.2.is_empty());
+                let mut group: Vec<(Arc<Canvas>, f32)> = vec![];
+                let mut last_ms = None;
+                for (e, &wt) in members.iter().zip(&weights) {
+                    if same_cursor && e.3.is_some() && last_ms == e.3 { group.last_mut().unwrap().1 += wt; continue }
+                    last_ms = e.3;
+                    if streak.is_empty() { group.push((e.1.clone(), wt)); continue }
                     let mut cv = (*e.1).clone();
                     cv.cmds.splice(e.2.clone(), streak.iter().cloned());
-                    (Arc::new(cv), wt)
-                }).collect();
+                    group.push((Arc::new(cv), wt));
+                }
                 if work_tx.send((queued, group)).is_err() { fatal("the frame workers stopped") }
                 queued += 1;
                 let next_start = start + blend as i64;
