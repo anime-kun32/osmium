@@ -81,8 +81,9 @@ impl IntroCard {
 
     /// One step of the title screen's logo at `now` (ms, the card's clock) with the music at `song_ms`.
     pub fn update(&mut self, now: f64, song_ms: f64, size: (usize, usize)) {
-        // no mouse (no hover, no parallax: the card's logo stays centred)
-        let audio = Audio { track: Some(&self.track), song_ms, playing: true, level: 1.0 };
+        // no mouse (no hover, no parallax: the card's logo stays centred). Before the music (a render's pre-roll) there's no beat or
+        // level to follow: the title screen's idle heartbeat, as with no music playing
+        let audio = Audio { track: Some(&self.track), song_ms, playing: song_ms >= 0.0, level: 1.0 };
         self.menu.update(now, (f32::NAN, f32::NAN), 0, &[], size, &audio, true);
     }
 

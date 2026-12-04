@@ -139,8 +139,9 @@ fn merged_streak_keeps_a_still_cursor_and_spans_a_moving_one() {
 
 /// osmium's address, shown on the intro card
 const PROJECT_URL: &str = "github.com/nmac101/osmium";
-/// how long (real ms) the intro card shows before a map with no intro starts: its whole animation, 2 s held, and its 500 ms fade
-const CARD_PREROLL: f64 = 4500.0;
+/// how long (real ms) the intro card shows before a map with no intro starts: its short version (the player card comes in ~0.3 s in,
+/// as for a short intro), held, and its 500 ms fade
+const CARD_PREROLL: f64 = 3500.0;
 
 /// ms of game time per 60 Hz frame (the rate stable's per-frame steps assume)
 const FRAME_60: f64 = 1000.0 / 60.0;
