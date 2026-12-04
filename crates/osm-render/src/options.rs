@@ -521,15 +521,15 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     let o = vec![(t.l("Options_Graphics_FrameLimiter_VSync"), "VSync".into()), ("Power Saving".into(), "PowerSaving".into()), ("Optimal".into(), "Optimal".into()), (t.l("Options_Graphics_FrameLimiter_UnlimGreen"), "Unlimited".into())];
     t.drop("Options_Graphics_FrameLimiter", "FrameSync", "Optimal", o);
     t.label(LIMITER_WARNING.into(), YELLOW, cfg.str("FrameSync") != Some("Unlimited"));
-    // osmium's own (lazer's threading mode): gameplay's draw lists on their own thread, or on the main thread; read when a play starts
-    if crate::extras::enabled() { t.drop("Threading mode", "ThreadingMode", "MultiThreaded", vec![("Single thread".into(), "SingleThread".into()), ("Multi-threaded".into(), "MultiThreaded".into())]) }
-    // osmium's own: HDR output on HDR screens (native Wayland), light past SDR white; the game restarts on a change
-    if crate::extras::enabled() { t.check_lit("HDR output", "On an HDR screen, let bright additive effects (hit lighting, flashes, glows) shine past SDR white. Restarts the game.", "HdrOutput", true) }
     t.check("Options_Graphics_FpsCounter", "FpsCounter", false);
     t.check("Options_CompatibilityMode", "CompatibilityContext", false);
     t.label(t.l("Options_CompatibilityModeWarning"), YELLOW, true);
     t.check("Options_ReduceDroppedFrames", "ForceFrameFlush", false);
     t.check("Options_DetectPerformanceIssues", "DetectPerformanceIssues", true);
+    // osmium's own (lazer's threading mode): gameplay's draw lists on their own thread, or on the main thread; read when a play starts
+    if crate::extras::enabled() { t.drop("Threading mode", "ThreadingMode", "MultiThreaded", vec![("Single thread".into(), "SingleThread".into()), ("Multi-threaded".into(), "MultiThreaded".into())]) }
+    // osmium's own: HDR output on HDR screens (native Wayland), light past SDR white; the game restarts on a change
+    if crate::extras::enabled() { t.check_lit("HDR output", "On an HDR screen, let bright additive effects (hit lighting, flashes, glows) shine past SDR white. Restarts the game.", "HdrOutput", true) }
     adv_sub!("Options_Graphics_ScreenResolution", &[]);
     t.drop_late("Options_Graphics_SelectResolution", "", "", vec![]);
     t.check("Options_Graphics_Fullscreen", "Fullscreen", true);
@@ -549,6 +549,13 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
         ("Options_Graphics_HitLighting", "HitLighting", true), ("Options_Graphics_Shader", "Shaders", false), ("Options_Graphics_Softening", "BloomSoftening", false)] { t.check(l, k, d) }
     let o = t.opts(&[("Options_Graphics_Screenshot1", "Png"), ("Options_Graphics_Screenshot2", "Jpg")]);
     t.drop("Options_Graphics_Screenshot", "ScreenshotFormat", "Jpg", o);
+    t.sub("Options_Graphics_Menu", &[], false);
+    for (l, k, d) in [("Options_Menu_Snow", "MenuSnow", false), ("Options_Menu_Parallax", "MenuParallax", true), ("Options_Menu_ShowTips", "ShowMenuTips", true), ("Options_Menu_Voice", "MenuVoice", true), ("Options_Menu_Music", "MenuMusic", true)] { t.check(l, k, d) }
+    let o = t.opts(&[("Options_Seasonal1", "Sometimes"), ("Options_Seasonal2", "Never"), ("Options_Seasonal3", "Always")]);
+    t.drop("Options_SeasonalMenuBackgrounds", "SeasonalBackgrounds", "Sometimes", o);
+    t.sub("Options_SongSelect", &[], false);
+    t.check("Options_SongSelect_Thumbnails", "SongSelectThumbnails", true);
+
     // osmium's own: the defaults of a replay's video export (the replay screen's Export button, `osmium --render`)
     if crate::extras::enabled() {
         t.sub("Video export", &["render", "record", "replay", "video"], false);
@@ -560,24 +567,10 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
         t.check_lit("Skip intro", "Skip the beatmap's intro, like the Skip button.", "RenderSkipIntro", false);
         t.label("While watching a replay, Export renders it to the Videos folder with these settings and your gameplay, skin and audio settings.".into(), WHITE, false);
     }
-    t.sub("Options_Graphics_Menu", &[], false);
-    for (l, k, d) in [("Options_Menu_Snow", "MenuSnow", false), ("Options_Menu_Parallax", "MenuParallax", true), ("Options_Menu_ShowTips", "ShowMenuTips", true), ("Options_Menu_Voice", "MenuVoice", true), ("Options_Menu_Music", "MenuMusic", true)] { t.check(l, k, d) }
-    let o = t.opts(&[("Options_Seasonal1", "Sometimes"), ("Options_Seasonal2", "Never"), ("Options_Seasonal3", "Always")]);
-    t.drop("Options_SeasonalMenuBackgrounds", "SeasonalBackgrounds", "Sometimes", o);
-    t.sub("Options_SongSelect", &[], false);
-    t.check("Options_SongSelect_Thumbnails", "SongSelectThumbnails", true);
-
     t.section("Options_TabGameplay", 0xf10c, "circle_o");
     t.sub("Options_General", &[], false);
     t.slider("FunSpoiler_BackgroundDim", "DimLevel", 80.0, 0.0, 100.0, true, true, "%");
     t.check("Options_HateFun", "IHateHavingFun", false);
-    // osmium's own: hit circles vanish at once when hit
-    if crate::extras::enabled() { t.check_lit("Instafade", "Hit circles disappear the moment they're hit instead of growing and fading out.", "Instafade", false) }
-    // osmium's own: hit circles, sliders, approach circles and the cursor dimmer (OLED glare / burn-in) or brighter (past SDR white with HDR output)
-    if crate::extras::enabled() {
-        // (the tooltip: the value, then what it does)
-        t.slider("Hit object brightness", "HitObjectLevel", 0.0, 0.0, 100.0, true, true, "%\nWhile playing, hit circles and the cursor look as they would at this screen brightness, everything else stays at yours (0%: off). Above your brightness the screen is turned up and the game drawn darker by as much. Needs KDE Plasma, brightnessctl or Windows.");
-    }
     t.check_lit("Show leaderboard during gameplay", "Affects both solo and multiplayer.", "ScoreboardVisible", true);
     let o = t.opts(&[("Options_Graphics_Progress1", "Pie"), ("Options_Graphics_Progress2", "TopRight"), ("Options_Graphics_Progress3", "BottomRight"), ("Options_Graphics_Progress4", "Bottom")]);
     t.drop("Options_Graphics_Progress", "ProgressBarType", "Pie", o);
@@ -585,17 +578,17 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.drop("Options_TabSkin_ScoreMeter", "ScoreMeter", "Error", o);
     t.slider("Options_ScoreMeterScale", "ScoreMeterScale", 1.0, 0.5, 5.0, false, true, "x");
     for (l, k, d) in [("Options_KeyOverlay", "KeyOverlay", false), ("Options_Gameplay_Hidden_Approach", "HiddenShowFirstApproach", true), ("Options_ScaleManiaSpeedWithBPM", "ManiaSpeedBPMScale", false), ("Options_UsePerBeatmapManiaSpeed", "UsePerBeatmapManiaSpeed", false)] { t.check(l, k, d) }
+    // osmium's own: hit circles vanish at once when hit
+    if crate::extras::enabled() { t.check_lit("Instafade", "Hit circles disappear the moment they're hit instead of growing and fading out.", "Instafade", false) }
+    // osmium's own: hit circles, sliders, approach circles and the cursor dimmer (OLED glare / burn-in) or brighter (past SDR white with HDR output)
+    if crate::extras::enabled() {
+        // (the tooltip: the value, then what it does)
+        t.slider("Hit object brightness", "HitObjectLevel", 0.0, 0.0, 100.0, true, true, "%\nWhile playing, hit circles and the cursor look as they would at this screen brightness, everything else stays at yours (0%: off). Above your brightness the screen is turned up and the game drawn darker by as much. Needs KDE Plasma, brightnessctl or Windows.");
+    }
     t.sub("Options_SongSelect", &["difficulty"], false);
     let stars = format!(" {}", t.l("Options_Gameplay_Stars"));
     t.slider("Options_Gameplay_MinimumStars", "DisplayStarsMinimum", 0.0, 0.0, 10.0, false, false, &stars);
     t.slider("Options_Gameplay_MaximumStars", "DisplayStarsMaximum", 10.0, 0.0, 10.0, false, false, "");
-    // osmium's own: the speed of Double Time / Nightcore and of Half Time (plays at other than stable's 1.5x / 0.75x are neither submitted nor saved)
-    if crate::extras::enabled() {
-        t.sub("Mod speed", &["double time", "nightcore", "half time", "rate"], false);
-        t.slider("Double Time / Nightcore speed", "RateDoubleTime", 1.5, 1.01, 2.0, false, false, "x");
-        t.slider("Half Time speed", "RateHalfTime", 0.75, 0.5, 0.99, false, false, "x");
-        t.label("Plays at other speeds than 1.5x / 0.75x are not submitted or saved.".into(), YELLOW, false);
-    }
 
     t.section("Options_TabAudio", 0xf026, "volume_off");
     t.sub("Options_Audio_Device", &[], false);
@@ -620,11 +613,11 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     let n = t.items.len();
     for i in n - 3..n { adv.push(i) }
     for (l, k, d) in [("Options_TabSkin_IgnoreBeatmapSkins", "IgnoreBeatmapSkins", false), ("Options_UseSkinSamples", "SkinSamples", true), ("Options_UseTaikoSkin", "UseTaikoSkin", false), ("Options_UseSkinCursor", "UseSkinCursor", false)] { t.check(l, k, d) }
-    // osmium's own: a skin's osu!(lazer) HUD layout (`hud_layout`), or stable's placement
-    if crate::extras::enabled() { t.check_lit("Use lazer skin layouts", "Place the HUD where a skin's osu!(lazer) layout (MainHUDComponents.json) puts it.", "LazerSkinLayout", true) }
     t.slider("Options_CursorSize", "CursorSize", 1.0, 0.1, 2.0, false, true, "x");
     t.check("Options_AutomaticCursorSizing", "AutomaticCursorSizing", false);
     t.check("Options_ComboColourSliderBall", "ComboColourSliderBall", true);
+    // osmium's own: a skin's osu!(lazer) HUD layout (`hud_layout`), or stable's placement
+    if crate::extras::enabled() { t.check_lit("Use lazer skin layouts", "Place the HUD where a skin's osu!(lazer) layout (MainHUDComponents.json) puts it.", "LazerSkinLayout", true) }
 
     t.section("Options_TabInput", 0xf11b, "gamepad");
     t.sub("Options_Input_Mouse", &[], false);

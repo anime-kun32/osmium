@@ -14,8 +14,8 @@
 //! osu!mania (its play mode in song select) swaps Hidden for Fade In / Hidden, drops Relax / Autopilot / Spun Out and puts the key mods,
 //! Co-op, Mirror and Random first on the Special row; its multiplier is mania's (key count against the map's own).
 //! osu!taiko and osu!catch drop Autopilot and Spun Out; catch has its own multipliers, taiko osu!'s (ScoreV2 only drops No Fail).
-//! osmium's own (with `extras`): while DT / NC or HT is on, a speed slider under the options sets that mod's rate (`rates`, the
-//! Options > Gameplay > Mod speed values), drawn like stable's options sliders (`pSliderBar`): the label, then a 200-unit line, pink up
+//! osmium's own (with `extras`): while DT / NC or HT is on, a speed slider under the options sets that mod's rate (`rates`, kept as
+//! the RateDoubleTime / RateHalfTime settings), drawn like stable's options sliders (`pSliderBar`): the label, then a 200-unit line, pink up
 //! to the `circle-empty` nub (pink), pink at half alpha after it, the nub easing to a new value over 100 ms; drag it, or Left / Right
 //! for 0.01 steps, `sliderbar` at 1 + 0.2 × the position.
 use crate::{back::out_elastic, bindings::{Bindings, LIST}, dialog::{button_caps, button_tint, draw_button, out_bounce, prog, shadowed},

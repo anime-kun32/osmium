@@ -696,7 +696,7 @@ impl Ctx<'_> {
             let shift = win.is_key_down(Key::ShiftLeft) || win.is_key_down(Key::ShiftRight);
             let mi = osm_render::modselect::In { mouse, buttons, key: win.first_xna_pressed(), shift };
             let mut m = self.mods.get();
-            // osmium's speed slider: the Options > Gameplay > Mod speed values, written back when moved
+            // osmium's speed slider: the RateDoubleTime / RateHalfTime settings, written back when moved
             ms.rates = osm_render::extras::enabled().then(|| user_rates(&o.cfg));
             let before = ms.rates;
             // all of its sounds go through the UI sound throttle except the option click
