@@ -315,7 +315,7 @@ pub fn run(a: &[String], inst: &Path) {
     // the intro card's cookie dances to the map's music like the title screen's (its offset: the map's, so its beat is the play's)
     let mut intro_card = intro_at.and_then(|at| {
         let track = osm_render::menu::Track { path: map_path.clone(), bm: bm.clone(), music: music.clone(), preview_ms: 0.0, offset: clock_offset };
-        Some((at, osm_render::intro_card::IntroCard::new(&skin, builtin, track, PROJECT_URL, h, 0.0)?))
+        Some((at, osm_render::intro_card::IntroCard::new(&skin, builtin, track, "rendered with osmium!", PROJECT_URL, h, 0.0)?))
     });
     // the sound effect stream (plays on while the music is held)
     let mut sfx = osm_audio::Mixer::new(None, 0.0);
@@ -667,8 +667,9 @@ pub fn run(a: &[String], inst: &Path) {
                     if card_a > 0.0 { if let Some(at) = cv.hud { osm_render::draw::fade_from(&mut cv, at, 1.0 - card_a) } }
                     sparkles.draw(&mut cv, &sprites, now, 1.0);
                     if let Some(e) = &epilepsy { e.draw(&mut cv, now, true) }
-                    if let Some((_, card)) = intro_card.as_ref().filter(|_| card_a > 0.0) { card.draw(&mut cv, now, card_a, &sprites) }
                     if mode == 0 { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(cursor) }
+                    // the intro card over the cursor
+                    if let Some((_, card)) = intro_card.as_ref().filter(|_| card_a > 0.0) { card.draw(&mut cv, now, card_a, &sprites) }
                     cv.cmds.extend(bloom_pass);
                     cv
                 }
