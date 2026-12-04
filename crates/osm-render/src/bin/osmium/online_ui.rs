@@ -549,7 +549,8 @@ pub(crate) fn osu_get(url: &str) -> Option<Vec<u8>> { http_get(url) }
 /// (the signed-in player), else looked up by name on the bancho server's API (`bancho::parse_player_info`); the avatar from
 /// `a.<server>/<id>`, the flag from lazer's flag textures. The lookup tries bancho.py's API, the Ripple-style one (Akatsuki), then the
 /// profile page (iridium!). Nothing without a bancho server. Blocks on the network: run it on a thread.
-pub(crate) fn player_images(name: &str, known: Option<(i32, Option<String>)>) -> (Option<Arc<osm_assets::Image>>, Option<Arc<osm_assets::Image>>) {
+/// The avatar is cached in `<data>/Data/a/` like stable's (`cached_avatar`).
+pub(crate) fn player_images(inst: &Path, name: &str, known: Option<(i32, Option<String>)>) -> (Option<Arc<osm_assets::Image>>, Option<Arc<osm_assets::Image>>) {
     use osm_render::bancho;
     if bancho::server().is_none() || name.trim().is_empty() { return (None, None) }
     let enc: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
@@ -560,12 +561,35 @@ pub(crate) fn player_images(name: &str, known: Option<(i32, Option<String>)>) ->
     let Some((id, country)) = known.or_else(lookup) else { return (None, None) };
     let image = |url: &str| osu_get(url).and_then(|b| osm_assets::decode_any(&b)).map(Arc::new);
     let flag = |c: &str| image(&format!("https://raw.githubusercontent.com/ppy/osu-resources/master/osu.Game.Resources/Textures/Flags/{c}.png"));
-    (image(&format!("{}/{id}", bancho::web("a"))), country.and_then(|c| flag(&c)).or_else(|| flag("__")))
+    (cached_avatar(inst, id), country.and_then(|c| flag(&c)).or_else(|| flag("__")))
 }
 
-/// The signed-in player's user id and country code, when `name` is them.
-pub(crate) fn me_as(name: &str) -> Option<(i32, Option<String>)> {
-    let me = osm_render::bancho::ME.read().ok()?;
-    let m = me.as_ref().filter(|m| m.name.eq_ignore_ascii_case(name))?;
-    Some((m.id, m.country.and_then(|c| osm_render::bancho::COUNTRY_CODES.get(c as usize)).filter(|c| c.len() == 2 && **c != "--").map(|c| c.to_string())))
+/// The avatar of user `id`: stable's avatar cache file when it decodes (one that doesn't is deleted), else `a.<server>/<id>` downloaded
+/// into it. Stable keeps `Data/a/<id>`; here it's `Data/a/<server>/<id>`, as osmium signs in to several servers and their ids differ.
+pub(crate) fn cached_avatar(inst: &Path, id: i32) -> Option<Arc<osm_assets::Image>> {
+    let file = inst.join("Data").join("a").join(osm_render::bancho::server()?).join(id.to_string());
+    if let Some(img) = std::fs::read(&file).ok().and_then(|b| osm_assets::decode_any(&b)) { return Some(Arc::new(img)) }
+    let _ = std::fs::remove_file(&file);
+    let bytes = osu_get(&format!("{}/{id}", osm_render::bancho::web("a")))?;
+    let img = osm_assets::decode_any(&bytes)?;
+    if std::fs::create_dir_all(file.parent()?).is_ok() { let _ = std::fs::write(&file, &bytes); }
+    Some(Arc::new(img))
+}
+
+/// A country index (`bancho::COUNTRY_CODES`) as an ISO code (None: unknown).
+fn country_code(c: u8) -> Option<String> { osm_render::bancho::COUNTRY_CODES.get(c as usize).filter(|c| c.len() == 2 && **c != "--").map(|c| c.to_string()) }
+
+/// What the game already knows about the player `name`, before asking the server (stable only uses ids it has): the signed-in player,
+/// a user bancho told us about, an online leaderboard row (its user id). (user id, country code, avatar and flag when already loaded).
+pub(crate) type KnownPlayer = ((i32, Option<String>), (Option<Arc<osm_assets::Image>>, Option<Arc<osm_assets::Image>>));
+impl Ctx<'_> {
+    pub(crate) fn known_player(&self, name: &str) -> Option<KnownPlayer> {
+        if let Some(m) = osm_render::bancho::ME.read().ok().and_then(|m| m.as_ref().filter(|m| m.name.eq_ignore_ascii_case(name)).cloned()) {
+            return Some(((m.id, m.country.and_then(country_code)), (m.avatar.clone(), m.flag.clone())));
+        }
+        if let Some((id, country, avatar)) = self.chat.borrow().user_named(name) { return Some(((id, country.and_then(country_code)), (avatar, None))) }
+        let lb = self.leaderboards.borrow();
+        let id = lb.boards.values().flat_map(|b| b.scores.iter().chain(&b.personal)).find(|e| e.user_id > 0 && e.score.player.eq_ignore_ascii_case(name)).map(|e| e.user_id)?;
+        Some(((id, None), (lb.avatars.get(&id).cloned().flatten(), None)))
+    }
 }

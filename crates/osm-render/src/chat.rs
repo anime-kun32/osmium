@@ -138,6 +138,16 @@ pub struct OnlineUser {
     pos: Mover, placed: bool, hov: (bool, f64), bg: Fader, border: Fader, avatar: Option<Arc<Image>>, avatar_asked: bool,
 }
 
+impl Chat {
+    /// A user bancho told us about, by name (stable's `GetUserByNameEx`: case-insensitive, then with spaces as underscores): id,
+    /// country index (`bancho::COUNTRY_CODES`, from the presence), avatar when loaded.
+    pub fn user_named(&self, name: &str) -> Option<(i32, Option<u8>, Option<Arc<Image>>)> {
+        let find = |n: &str| self.users.values().find(|u| u.id > 0 && u.connected && u.name.eq_ignore_ascii_case(n));
+        let u = find(name).or_else(|| find(&name.replace(' ', "_")))?;
+        Some((u.id, u.pres.as_ref().map(|p| p.country), u.avatar.clone()))
+    }
+}
+
 impl OnlineUser {
     fn new(id: i32) -> Self {
         Self { id, name: String::new(), pres: None, stats: None, rank: 0, changes: vec![], is_osu: false, friend: false, connected: true, loaded: false, status: String::new(), status_at: f64::MIN,
@@ -2393,6 +2403,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn users_found_by_name_like_stable() {
+        let (mut c, _) = chat();
+        c.presence(Presence { user_id: 7, name: "Some_Player".into(), country: 3, is_osu: true, ..Default::default() }, &Cfg::default(), 0.0);
+        assert_eq!(c.user_named("some_player").map(|u| (u.0, u.1)), Some((7, Some(3))));
+        // a replay's name with spaces finds the underscored user
+        assert_eq!(c.user_named("Some Player").map(|u| u.0), Some(7));
+        assert!(c.user_named("nobody").is_none());
+    }
 
     #[test]
     fn stat_popups_only_for_panels_seen_last_frame() {

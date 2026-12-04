@@ -356,11 +356,14 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         let status = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map_or(0, |d| d.status);
         // the player's avatar and flag (lazer layouts, an osmium extra): yours when you play or watch yourself, a watched score's player's
         // looked up on the bancho server off this thread and handed to the render thread when they arrive (Auto's "osu!" gets none)
-        let (avatar, flag) = (mods & osm_render::modselect::AUTO == 0).then(|| osm_render::bancho::ME.read().ok()?.as_ref().filter(|m| m.name.eq_ignore_ascii_case(&player)).map(|m| (m.avatar.clone(), m.flag.clone()))).flatten().unwrap_or_default();
+        // (stable only uses user ids it already has: the sign-in, bancho's users, leaderboard rows; the server is asked by name only when
+        // none of them knows the player)
+        let known = (mods & osm_render::modselect::AUTO == 0).then(|| ctx.known_player(&player)).flatten();
+        let (id, (avatar, flag)) = known.map_or((None, (None, None)), |(id, images)| (Some(id), images));
         let shows = |k| l.places(["osu", "taiko", "fruits", "mania"][mode_n.clamp(0, 3) as usize], k).iter().any(|p| *p != osm_render::hud_layout::Place::Native);
-        if replay.is_some() && mods & osm_render::modselect::AUTO == 0 && avatar.is_none() && (shows(osm_render::hud_layout::Kind::Avatar) || shows(osm_render::hud_layout::Kind::Flag)) {
-            let (tx, name) = (images_tx.clone(), player.clone());
-            std::thread::spawn(move || { let _ = tx.send(player_images(&name, None)); });
+        if (replay.is_some() || id.is_some()) && mods & osm_render::modselect::AUTO == 0 && (avatar.is_none() || flag.is_none()) && (shows(osm_render::hud_layout::Kind::Avatar) || shows(osm_render::hud_layout::Kind::Flag)) {
+            let (tx, name, inst, (a0, f0)) = (images_tx.clone(), player.clone(), ctx.inst.to_path_buf(), (avatar.clone(), flag.clone()));
+            std::thread::spawn(move || { let (a, f) = player_images(&inst, &name, id); let _ = tx.send((a0.or(a), f0.or(f))); });
         }
         scene.set_hud_info(&bm, show_unicode(&ctx.opts.borrow().cfg), status, stars_pp, player, avatar, flag);
         // the pp counter's calculation, when the layout has one

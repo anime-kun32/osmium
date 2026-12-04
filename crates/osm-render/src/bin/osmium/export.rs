@@ -226,7 +226,7 @@ pub fn run(a: &[String], inst: &Path) {
         // the player's avatar and flag, when the layout shows them (from the bancho server: needs one, `--devserver` / OSMIUM_SERVER)
         let shows = |k| l.places(["osu", "taiko", "fruits", "mania"][mode.clamp(0, 3) as usize], k).iter().any(|p| *p != osm_render::hud_layout::Place::Native);
         let (avatar, flag) = if shows(osm_render::hud_layout::Kind::Avatar) || shows(osm_render::hud_layout::Kind::Flag) {
-            player_images(&player, player_id.map(|id| (id, player_country.clone())))
+            player_images(inst, &player, player_id.map(|id| (id, player_country.clone())))
         } else { (None, None) };
         scene.set_hud_info(&bm, show_unicode(&cfg), diff.as_ref().map_or(0, |d| d.status), stars_pp, player.clone(), avatar, flag);
         if l.places(["osu", "taiko", "fruits", "mania"][mode.clamp(0, 3) as usize], osm_render::hud_layout::Kind::Pp).iter().any(|p| *p != osm_render::hud_layout::Place::Native) {
@@ -905,7 +905,7 @@ impl Ctx<'_> {
 
     /// osmium's Export button: the watched replay (`osr`) rendered to `Videos/<player> - <title>.mp4` by a separate `osmium --render`
     /// process (the options panel's Video export settings apply); `poll_renders` tells when it's done.
-    /// (the bancho server for the player's avatar and flag, and their id when they're the signed-in player)
+    /// (with the bancho server, and the player's id when the game knows it, for a lazer layout's avatar and flag)
     pub(crate) fn start_render(&self, osr: &[u8], title: &str, player: &str, h: f32) {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         let dir = self.inst.join("Videos");
@@ -914,7 +914,7 @@ impl Ctx<'_> {
         let tmp = std::env::temp_dir().join(format!("osmium-export-{}-{}.osr", std::process::id(), self.renders.borrow().len() + now as usize));
         let log = std::fs::create_dir_all(self.inst.join("Logs")).and_then(|_| std::fs::File::create(self.inst.join("Logs").join("render.log")));
         let child = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&tmp, osr)).and_then(|_| std::env::current_exe()).and_then(|exe| osm_assets::command(exe)
-            .args(["--no-copy", "--render"]).arg(&tmp).arg(&out).args(render_args(player)).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+            .args(["--no-copy", "--render"]).arg(&tmp).arg(&out).args(render_args(self.known_player(player).map(|k| k.0))).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
             .stderr(log.map_or(std::process::Stdio::null(), std::process::Stdio::from)).spawn());
         let mut n = self.notes.borrow_mut();
         match child {
@@ -951,12 +951,12 @@ impl Ctx<'_> {
 
 }
 
-/// `start_render`'s extra arguments: the bancho server (the export looks the player up there) and, for the signed-in player, their id
-/// and country.
-fn render_args(player: &str) -> Vec<String> {
+/// `start_render`'s extra arguments: the bancho server (the export looks the player up there) and the player's id and country when the
+/// game knows them (`Ctx::known_player`).
+fn render_args(known: Option<(i32, Option<String>)>) -> Vec<String> {
     let mut a = vec![];
     if let Some(s) = osm_render::bancho::server() { a.extend(["--devserver".to_string(), s.to_string()]) }
-    if let Some((id, country)) = me_as(player) {
+    if let Some((id, country)) = known {
         a.extend(["--player-id".to_string(), id.to_string()]);
         if let Some(c) = country { a.extend(["--player-country".to_string(), c]) }
     }
