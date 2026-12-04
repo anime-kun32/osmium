@@ -732,3 +732,62 @@ fn results_screen(bm: &osm_beatmap::Beatmap, map_path: &Path, j: &osm_beatmap::j
     rk.skip(now);
     rk
 }
+
+impl Ctx<'_> {
+    /// stable's replay export: the file in Replays/ and a notification (a click opens its folder), or the failure notice.
+    pub(crate) fn export_replay(&self, p: &scores::Play, title: &str, h: f32) {
+        let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+        let o = self.opts.borrow();
+        let mut n = self.notes.borrow_mut();
+        match scores::export(self.inst, p, title) {
+            Ok(path) => n.show(&o.l("ScoreManager_SavedReplayToFile").replace("{0}", &path.to_string_lossy()), [138, 43, 226], 6000.0, Some(format!("file:{}", path.display())), now, h),
+            Err(_) => n.show_default(&o.l("ScoreManager_ReplayFailed"), now, h),
+        }
+    }
+
+    /// osmium's Export button: the watched replay (`osr`) rendered to `Videos/<player> - <title>.mp4` by a separate `osmium --render`
+    /// process (the options panel's Video export settings apply); `poll_renders` tells when it's done.
+    pub(crate) fn start_render(&self, osr: &[u8], title: &str, player: &str, h: f32) {
+        let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+        let dir = self.inst.join("Videos");
+        let stem: String = format!("{} - {title}", if player.trim().is_empty() { "Guest" } else { player }).chars().filter(|c| !"\\/:*?\"<>|".contains(*c) && !c.is_control()).collect();
+        let out = (0..).map(|n| dir.join(if n == 0 { format!("{stem}.mp4") } else { format!("{stem} ({n}).mp4") })).find(|p| !p.exists()).unwrap_or_default();
+        let tmp = std::env::temp_dir().join(format!("osmium-export-{}-{}.osr", std::process::id(), self.renders.borrow().len() + now as usize));
+        let log = std::fs::create_dir_all(self.inst.join("Logs")).and_then(|_| std::fs::File::create(self.inst.join("Logs").join("render.log")));
+        let child = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&tmp, osr)).and_then(|_| std::env::current_exe()).and_then(|exe| osm_assets::command(exe)
+            .args(["--no-copy", "--render"]).arg(&tmp).arg(&out).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+            .stderr(log.map_or(std::process::Stdio::null(), std::process::Stdio::from)).spawn());
+        let mut n = self.notes.borrow_mut();
+        match child {
+            Ok(c) => { self.renders.borrow_mut().push((c, out, tmp)); n.show("Rendering the replay to a video in the background...", [138, 43, 226], 4000.0, None, now, h) }
+            Err(e) => { let _ = std::fs::remove_file(&tmp); n.show_default(&format!("Couldn't start the video export: {e}"), now, h) }
+        }
+    }
+
+    /// Video exports that finished: a notification each (the video opens on a click), their temporary replay files removed.
+    pub(crate) fn poll_renders(&self, h: f32) {
+        let mut rs = self.renders.borrow_mut();
+        if rs.is_empty() { return }
+        let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+        rs.retain_mut(|(c, out, tmp)| {
+            let Ok(Some(st)) = c.try_wait() else { return true };
+            let _ = std::fs::remove_file(&*tmp);
+            let mut n = self.notes.borrow_mut();
+            if st.success() { n.show(&format!("Video saved to {}", out.display()), [138, 43, 226], 6000.0, Some(format!("file:{}", out.display())), now, h) }
+            else { n.show_default("The video export failed (see Logs/render.log).", now, h) }
+            false
+        });
+    }
+
+    /// A saved score's export (its replay file), like `export_replay`.
+    pub(crate) fn export_saved(&self, osr: &Path, sc: &osm_db::Score, title: &str, h: f32) {
+        let now = self.t0.elapsed().as_secs_f64() * 1000.0;
+        let o = self.opts.borrow();
+        let mut n = self.notes.borrow_mut();
+        match std::fs::read(osr).map_err(|_| ()).and_then(|b| scores::export_bytes(self.inst, &b, &sc.player, title, sc.timestamp_ticks, sc.mode).map_err(|_| ())) {
+            Ok(path) => n.show(&o.l("ScoreManager_SavedReplayToFile").replace("{0}", &path.to_string_lossy()), [138, 43, 226], 6000.0, Some(format!("file:{}", path.display())), now, h),
+            Err(_) => n.show_default(&o.l("ScoreManager_ReplayFailed"), now, h),
+        }
+    }
+
+}
