@@ -662,6 +662,27 @@ mod tests {
     }
 
     #[test]
+    fn live_play_hits_on_presses() {
+        // 60 fps frames; a centre press on the frame nearest each don, nothing else: the dons hit, the kats and the rest miss
+        let bm = map();
+        let mut s = Session::new(&bm, 0, Opts { taiko: true, ..Opts::default() });
+        let dons = [1000i32, 2000, 7500];
+        for f in 0..(8200 / 16) {
+            let t = f * 16;
+            let keys = if dons.iter().any(|&d| t <= d && d < t + 16) { DON_L } else { 0 };
+            s.push(Input { t, x: 0.0, y: 0.0, keys });
+            s.advance_to(t + 1);
+        }
+        let ev = s.events();
+        let great = |o: usize| ev.iter().any(|e| e.obj == o && e.code & 0x7FF == GREAT);
+        assert!(great(0) && great(2) && great(6), "{ev:?}");
+        assert!(ev.iter().any(|e| e.obj == 1 && e.code == MISS) && ev.iter().any(|e| e.obj == 3 && e.code == MISS));
+        // the big don hit with one key: its first hit only
+        assert!(ev.iter().any(|e| e.obj == 2 && e.code == GREAT | FIRST_HIT));
+        assert_eq!(s.taiko_drums().len(), 3);
+    }
+
+    #[test]
     fn swell_needs_alternating_keys() {
         let bm = map();
         let k = |t, keys| Input { t, x: 0.0, y: 0.0, keys };
