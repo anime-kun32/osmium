@@ -19,8 +19,10 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
   --skip                       skip the intro, like pressing Skip (default: Options > Video export)
   --rate <x>                   the Double Time / Nightcore or Half Time speed (default: the replay's own, else 1.5 / 0.75)
   --results <seconds>          how long the results screen shows (default: Options > Video export, 5)
-  --compress <MB>              compress the video to about this file size (1 MB = 1,000,000 bytes; a two-pass encode;
+  --compress <MB>              compress the video to about this file size (1 MB = 1,000,000 bytes; a second encode;
                                default: Options > Video export, 0: off, best quality)
+  --encoder auto|cpu|<name>    the video encoder: auto = the GPU's (NVIDIA, AMD, Intel, Apple) when ffmpeg can use it, else x264 on
+                               the CPU; cpu = x264; or an ffmpeg encoder name (default: Options > Video export, auto)
   --set <Key>=<Value>          any other game setting (osu!.<user>.cfg key) for this render, e.g. --set CursorSize=1.5";
 
 /// ms of game time per 60 Hz frame (the rate stable's per-frame steps assume)
@@ -47,6 +49,7 @@ pub fn run(a: &[String], inst: &Path) {
     let (mut vis, mut dim): ([Option<bool>; 4], Option<f64>) = ([None; 4], None);
     // a file size to compress to (MB; 0: off)
     let mut compress = cfg.num("RenderTargetSize", 0.0).clamp(0.0, 100_000.0);
+    let mut encoder_choice = cfg.str("RenderEncoder").unwrap_or("auto").to_string();
     // the replay's DT / NC / HT speed, over the one its .osr carries
     let mut rate = None::<f64>;
     // draw on the CPU even with a GPU
@@ -71,6 +74,7 @@ pub fn run(a: &[String], inst: &Path) {
             "--beatmap-hitsounds" => vis[3] = Some(on()),
             "--results" => results = num(0.0, 3600.0),
             "--compress" => compress = num(0.0, 100_000.0),
+            "--encoder" => encoder_choice = val().to_string(),
             "--rate" => rate = Some(num(0.5, 2.0)),
             "--skin" => cfg.set("Skin", val().to_string()),
             "--volume" => cfg.set("VolumeUniversal", (num(0.0, 100.0) as i32).to_string()),
@@ -89,11 +93,22 @@ pub fn run(a: &[String], inst: &Path) {
     let missing = osm_render::modselect::unsupported_mods(r.score.lazer_info.as_deref());
     if !missing.is_empty() { eprintln!("osmium: warning: {}", unsupported_text(&missing)) }
     eprintln!("osmium: looking up the beatmap");
-    let sets = osm_render::select::scan(inst, "Title");
-    let diff = match &map {
-        Some(p) => sets.iter().flatten().find(|d| d.path == *p).cloned(),
-        None => sets.iter().flatten().find(|d| map_md5(d) == r.score.beatmap_md5).cloned(),
-    };
+    // osu!.db's entry for the map first (its offsets and visual settings), the whole Songs folder read only when it has none
+    let from_db = std::fs::read(inst.join("osu!.db")).ok().and_then(|b| osm_db::parse_osu_db(&b).ok()).and_then(|db| {
+        let songs = inst.join("Songs");
+        db.beatmaps.iter().find_map(|e| {
+            let path = songs.join(&e.folder).join(&e.osu_file);
+            let ok = match &map { Some(p) => *p == path, None => e.md5 == r.score.beatmap_md5 };
+            ok.then(|| osm_render::select::read_diff(inst, &path, Some(e))).flatten()
+        })
+    }).filter(|d| map.is_some() || map_md5(d) == r.score.beatmap_md5);
+    let diff = from_db.or_else(|| {
+        let sets = osm_render::select::scan(inst, "Title");
+        match &map {
+            Some(p) => sets.iter().flatten().find(|d| d.path == *p).cloned(),
+            None => sets.iter().flatten().find(|d| map_md5(d) == r.score.beatmap_md5).cloned(),
+        }
+    });
     let map_path = map.or_else(|| diff.as_ref().map(|d| d.path.clone())).unwrap_or_else(|| fatal("the replay's beatmap isn't in Songs/ (give it with --map)"));
 
     // a watched replay: its own mods (without Auto / Cinema), speed (stable's unless given) and seed
@@ -273,8 +288,10 @@ pub fn run(a: &[String], inst: &Path) {
     // (the frames arrive as YUV 4:2:0, BT.709 limited range, converted here on every core: ffmpeg's own conversion and the pipe's
     // bandwidth for RGBA held the export back)
     let tags = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"];
+    let enc = pick_encoder(&encoder_choice);
+    eprintln!("osmium: encoding with {}", enc.name);
     let mut ff = osm_assets::command("ffmpeg").args(["-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", &format!("{w}x{h}"), "-r", &fps.to_string()]).args(tags).args(["-i", "-"])
-        .args(["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]).args(tags).arg(&video_tmp)
+        .args(["-c:v", enc.name]).args(enc.quality).args(tags).arg(&video_tmp)
         .stdin(std::process::Stdio::piped()).spawn().unwrap_or_else(|e| fatal(&format!("can't run ffmpeg ({e}); it must be installed for video export")));
     let video_out = ff.stdin.take().unwrap();
     let mut audio_out = std::io::BufWriter::new(std::fs::File::create(&audio_tmp).unwrap_or_else(|e| fatal(&format!("can't write {}: {e}", audio_tmp.display()))));
@@ -284,8 +301,8 @@ pub fn run(a: &[String], inst: &Path) {
     let (work_tx, work_rx) = mpsc::sync_channel::<(usize, Vec<Canvas>)>(threads * 2);
     let work_rx = Arc::new(Mutex::new(work_rx));
     let (done_tx, done_rx) = mpsc::sync_channel::<(usize, Vec<u8>)>(threads * 2);
-    // the frames are drawn by the game's own GL renderer on a context without a window (one thread owns it; the blending and YUV
-    // conversion run on the other cores), or, without one (or with --cpu), by the CPU rasteriser on every core
+    // the frames are drawn by the game's own GL renderer on a context without a window (one thread owns it; it converts them to YUV
+    // too, the blending runs on the other cores), or, without one (or with --cpu), by the CPU rasteriser on every core
     let mut workers = vec![];
     if !cpu {
         let (rx, (ready_tx, ready_rx)) = (work_rx.clone(), mpsc::channel::<Result<(), String>>());
@@ -294,7 +311,8 @@ pub fn run(a: &[String], inst: &Path) {
             let mut gl = match osm_render::headless::Headless::new(builtin) { Ok(g) => { let _ = ready_tx.send(Ok(())); g } Err(e) => { let _ = ready_tx.send(Err(e)); return } };
             loop {
                 let Ok((i, group)) = rx.lock().unwrap().recv() else { break };
-                if drawn_tx.send((i, group.iter().map(|c| gl.frame(c)).collect())).is_err() { break }
+                // (YUV straight from the GPU; averaging YUV is averaging RGB, the conversion being linear, to rounding)
+                if drawn_tx.send((i, group.iter().map(|c| gl.frame_yuv420(c).unwrap_or_else(|| to_yuv420(&gl.frame(c), w, h))).collect())).is_err() { break }
             }
         }));
         let drawn_rx = Arc::new(Mutex::new(drawn_rx));
@@ -302,7 +320,7 @@ pub fn run(a: &[String], inst: &Path) {
             let (rx, tx) = (drawn_rx.clone(), done_tx.clone());
             std::thread::spawn(move || loop {
                 let Ok((i, frames)) = rx.lock().unwrap().recv() else { break };
-                if tx.send((i, to_yuv420(&blend_rgb(frames), w, h))).is_err() { break }
+                if tx.send((i, blend_rgb(frames))).is_err() { break }
             })
         }));
         match ready_rx.recv() {
@@ -657,7 +675,16 @@ pub fn run(a: &[String], inst: &Path) {
             c.args(["-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest"]).arg(out).status().is_ok_and(|s| s.success())
         }
         Some(None) => fatal(&format!("{compress} MB is too small for a {:.0} s video", written as f64 / fps as f64)),
-        // two passes at the bitrate that fills the size: the first one measures, the second one encodes
+        // a GPU encoder at a constant bitrate that fills the size (it lands on it)
+        Some(Some((video_k, audio_k))) if enc.name != "libx264" => {
+            eprintln!("osmium: compressing to {compress} MB ({video_k} kb/s video, {audio_k} kb/s audio)");
+            let mut c = osm_assets::command("ffmpeg");
+            c.args(["-y", "-v", "error", "-i"]).arg(&video_tmp);
+            audio_in(&mut c);
+            c.args(["-c:v", enc.name]).args((enc.bitrate)(video_k)).args(tags).args(["-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", &format!("{audio_k}k"), "-shortest"]).arg(out);
+            c.status().is_ok_and(|s| s.success())
+        }
+        // x264: two passes at the bitrate that fills the size: the first one measures, the second one encodes
         Some(Some((video_k, audio_k))) => {
             eprintln!("osmium: compressing to {compress} MB ({video_k} kb/s video, {audio_k} kb/s audio)");
             let log = tmp.with_extension("pass");
@@ -678,6 +705,39 @@ pub fn run(a: &[String], inst: &Path) {
     if !ok { fatal("ffmpeg failed to encode the video") }
     let size = std::fs::metadata(out).map_or(0.0, |m| m.len() as f64 / 1e6);
     eprintln!("osmium: wrote {out} ({size:.1} MB)");
+}
+
+/// A video encoder: its ffmpeg name, its constant-quality arguments and its arguments for a constant bitrate (kb/s).
+struct Encoder { name: &'static str, quality: &'static [&'static str], bitrate: fn(u32) -> Vec<String> }
+
+/// The GPUs' H.264 encoders (NVIDIA, AMD, Intel, Apple), tried in that order, then x264 on the CPU.
+/// shortcut: only NVENC was tried for quality and size here (cq 24 ≈ x264 crf 18 by eye; CBR lands on the size); the AMD, Intel and Apple
+/// settings are their encoders' usual constant-quality / bitrate options, unchecked on real hardware.
+const ENCODERS: [Encoder; 5] = [
+    Encoder { name: "h264_nvenc", quality: &["-preset", "p4", "-rc", "vbr", "-cq", "26", "-b:v", "0"],
+        bitrate: |k| ["-preset", "p4", "-rc", "cbr", "-multipass", "fullres", "-b:v"].map(String::from).into_iter().chain([format!("{k}k")]).collect() },
+    Encoder { name: "h264_amf", quality: &["-quality", "quality", "-rc", "cqp", "-qp_i", "20", "-qp_p", "22", "-qp_b", "24"],
+        bitrate: |k| vec!["-quality".into(), "quality".into(), "-rc".into(), "cbr".into(), "-b:v".into(), format!("{k}k")] },
+    Encoder { name: "h264_qsv", quality: &["-preset", "slow", "-global_quality", "22"],
+        bitrate: |k| vec!["-preset".into(), "slow".into(), "-b:v".into(), format!("{k}k"), "-maxrate".into(), format!("{k}k")] },
+    Encoder { name: "h264_videotoolbox", quality: &["-q:v", "65"], bitrate: |k| vec!["-b:v".into(), format!("{k}k")] },
+    Encoder { name: "libx264", quality: &["-preset", "medium", "-crf", "18"], bitrate: |k| vec!["-preset".into(), "medium".into(), "-b:v".into(), format!("{k}k")] },
+];
+
+/// The encoder for `choice` ("auto": the first GPU one ffmpeg can open here, "cpu": x264, else that name; one it can't open falls back
+/// to x264), checked with a 3-frame test encode.
+fn pick_encoder(choice: &str) -> &'static Encoder {
+    let x264 = &ENCODERS[4];
+    let works = |e: &Encoder| osm_assets::command("ffmpeg").args(["-v", "error", "-f", "lavfi", "-i", "color=black:s=320x240:r=60", "-frames:v", "3", "-pix_fmt", "yuv420p", "-c:v", e.name])
+        .args(e.quality).args(["-f", "null", "-"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+    match choice {
+        "cpu" | "libx264" => x264,
+        "auto" | "" => ENCODERS[..4].iter().find(|e| works(e)).unwrap_or(x264),
+        name => match ENCODERS.iter().find(|e| e.name == name) {
+            Some(e) if works(e) => e,
+            _ => { eprintln!("osmium: the encoder {name} isn't usable here, using libx264"); x264 }
+        },
+    }
 }
 
 /// The (video, audio) bitrates (kb/s) that fill `mb` megabytes (10^6 bytes) over `secs` seconds, 3 % kept for the container and the

@@ -54,6 +54,9 @@ pub struct Gpu {
     dim: Option<(Prog, Option<glow::UniformLocation>)>, game_float: bool,
     /// the hit object highlight boost (`Cmd::Boost`), its `u_Boost` uniform (None: no boost, objects drawn plainly)
     boost: Option<(Prog, Option<glow::UniformLocation>)>,
+    /// offline renders' RGB -> YUV 4:2:0 pass (`read_yuv420`): its program and uniforms (frame size, plane), the Y / Cb / Cr targets
+    /// and the frame size they were made for (None until first used; Err: the program didn't build here)
+    to_yuv: Option<Result<ToYuv, ()>>,
 }
 
 /// The finished frame to the window as scRGB (linear, 1.0 = 80 nits) for a compositor whose reference white is 203 nits: a value `v`
@@ -134,6 +137,28 @@ unsafe fn target_texture(gl: &glow::Context, w: u32, h: u32, float: bool) -> (gl
     gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(t), 0);
     (f, t)
 }
+
+/// The offline renders' YUV pass (`Gpu::read_yuv420`).
+struct ToYuv { prog: glow::Program, size: Option<glow::UniformLocation>, plane: Option<glow::UniformLocation>, targets: Vec<(glow::Framebuffer, glow::Texture)>, at: (usize, usize) }
+
+/// RGB -> BT.709 limited-range YUV, 4 samples packed per output pixel (Y: a row's 4 neighbours; Cb / Cr: 4 neighbouring 2 × 2 blocks
+/// averaged), rows top first; the frame texture's row 0 is its bottom. Same numbers as the export's CPU conversion (to rounding).
+const TO_YUV_FS: &str = "#ifdef GL_ES\nprecision highp float;\n#endif
+uniform sampler2D u_Frame; uniform vec2 u_Size; uniform float u_Plane;
+vec3 rgb(float x, float y) { return texture2D(u_Frame, vec2(x + 0.5, u_Size.y - y - 0.5) / u_Size).rgb * 255.0; }
+float luma(float x, float y) { return 16.0 + dot(rgb(x, y), vec3(0.182586, 0.614231, 0.062007)); }
+float chroma(float cx, float cy) {
+    vec3 c = rgb(2.0 * cx, 2.0 * cy) + rgb(2.0 * cx + 1.0, 2.0 * cy) + rgb(2.0 * cx, 2.0 * cy + 1.0) + rgb(2.0 * cx + 1.0, 2.0 * cy + 1.0);
+    vec3 k = u_Plane < 1.5 ? vec3(-0.100644, -0.338572, 0.439216) : vec3(0.439216, -0.398942, -0.040274);
+    return 128.0 + dot(c, k) / 4.0;
+}
+void main(void) {
+    vec2 o = floor(gl_FragCoord.xy);
+    vec4 v = u_Plane < 0.5 ? vec4(luma(4.0 * o.x, o.y), luma(4.0 * o.x + 1.0, o.y), luma(4.0 * o.x + 2.0, o.y), luma(4.0 * o.x + 3.0, o.y))
+        : vec4(chroma(4.0 * o.x, o.y), chroma(4.0 * o.x + 1.0, o.y), chroma(4.0 * o.x + 2.0, o.y), chroma(4.0 * o.x + 3.0, o.y));
+    gl_FragColor = floor(clamp(v, 0.0, 255.0) + 0.5) / 255.0;
+}
+";
 
 /// The playing video on the GPU: Y / U / V plane textures (updated in place), the RGBA texture they are converted into and its
 /// framebuffer, and the frame last converted.
@@ -391,7 +416,7 @@ impl Gpu {
                 (p, gl.get_uniform_location(p, "u_Size"))
             });
             let page_size = Atlas::PAGE.min(gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(64) as u32);
-            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), book: Some(Book { page_size, ..Book::default() }), page_tex: vec![], own: HashMap::default(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap, hdr_dim, dim, game_float: false, boost })
+            Ok(Self { gl, p2, p3, bloom: (bp, bu), frame: None, vbo, mesh_vbo, verts: vec![], frame_no: 0, proj_size: None, bodies: HashMap::new(), book: Some(Book { page_size, ..Book::default() }), page_tex: vec![], own: HashMap::default(), white, grad, body: None, clip: None, yuv, video: None, game: None, out: None, hdr, hdr_cap, hdr_dim, dim, game_float: false, boost, to_yuv: None })
         }
     }
 
@@ -452,6 +477,70 @@ impl Gpu {
     /// Draw the list into an 8-bit target of its own size and read it back: RGBA bytes as GL keeps them, bottom row first (offline
     /// renders; flipping is left to the consumer, off this thread).
     pub fn read_frame(&mut self, cv: &Canvas) -> Vec<u8> {
+        self.read_frame_target(cv);
+        let (w, h) = (cv.w, cv.h);
+        let mut rgba = vec![0u8; w * h * 4];
+        unsafe {
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, self.out);
+            self.gl.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut rgba)));
+        }
+        rgba
+    }
+
+    /// Draw the list and read it back as YUV 4:2:0 planes (BT.709 limited range, rows top first), converted on the GPU: 1.5 bytes a
+    /// pixel to read instead of 4 and no CPU conversion. None: a width not a multiple of 8, an odd height or no shader here (use
+    /// `read_frame`).
+    pub fn read_yuv420(&mut self, cv: &Canvas) -> Option<Vec<u8>> {
+        let (w, h) = (cv.w, cv.h);
+        if w % 8 != 0 || h % 2 != 0 { return None }
+        if self.to_yuv.is_none() {
+            self.to_yuv = Some(unsafe { link(&self.gl, YUV_VS, TO_YUV_FS) }.map_err(|e| eprintln!("osmium: YUV shader: {e}; converting on the CPU")).map(|prog| unsafe {
+                let gl = &self.gl;
+                gl.uniform_1_i32(gl.get_uniform_location(prog, "u_Frame").as_ref(), 0);
+                ToYuv { prog, size: gl.get_uniform_location(prog, "u_Size"), plane: gl.get_uniform_location(prog, "u_Plane"), targets: vec![], at: (0, 0) }
+            }));
+        }
+        if self.to_yuv.as_ref().is_some_and(|t| t.is_err()) { return None }
+        self.read_frame_target(cv);
+        let frame = self.game.unwrap().1;
+        let mut out = vec![0u8; w * h * 3 / 2];
+        unsafe {
+            let gl = &self.gl;
+            let Some(Ok(ty)) = self.to_yuv.as_mut() else { return None };
+            let sizes = [(w / 4, h), (w / 8, h / 2), (w / 8, h / 2)];
+            if ty.at != (w, h) {
+                for (f, t) in ty.targets.drain(..) { gl.delete_framebuffer(f); gl.delete_texture(t) }
+                ty.targets = sizes.iter().map(|&(tw, th)| target_texture(gl, tw as u32, th as u32, false)).collect();
+                ty.at = (w, h);
+            }
+            gl.disable(glow::BLEND);
+            gl.disable(glow::SCISSOR_TEST);
+            gl.use_program(Some(ty.prog));
+            gl.uniform_2_f32(ty.size.as_ref(), w as f32, h as f32);
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(frame));
+            let (prog_targets, plane) = (ty.targets.clone(), ty.plane);
+            let q = |x: f32, y: f32| [x, y, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            let (a, b, c, d) = (q(-1.0, -1.0), q(1.0, -1.0), q(1.0, 1.0), q(-1.0, 1.0));
+            let mut at = 0;
+            for (i, ((f, _), (tw, th))) in prog_targets.into_iter().zip(sizes).enumerate() {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(f));
+                gl.viewport(0, 0, tw as i32, th as i32);
+                gl.uniform_1_f32(plane.as_ref(), i as f32);
+                self.upload(&[a, b, c, a, c, d].concat(), &[2, 4, 2]);
+                gl.draw_arrays(glow::TRIANGLES, 0, 6);
+                gl.read_pixels(0, 0, tw as i32, th as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut out[at..at + tw * th * 4])));
+                at += tw * th * 4;
+            }
+            gl.enable(glow::BLEND);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, self.out);
+            self.proj_size = None;
+        }
+        Some(out)
+    }
+
+    /// Draws the list into the 8-bit offline target (made / remade for its size) and leaves it bound.
+    fn read_frame_target(&mut self, cv: &Canvas) {
         unsafe {
             if !matches!(self.game, Some((.., w, h)) if (w, h) == (cv.w, cv.h)) || self.game_float {
                 if let Some((f, t, ..)) = self.game.take() { self.gl.delete_framebuffer(f); self.gl.delete_texture(t) }
@@ -464,13 +553,6 @@ impl Gpu {
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(f));
         }
         self.draw(cv);
-        let (w, h) = (cv.w, cv.h);
-        let mut rgba = vec![0u8; w * h * 4];
-        unsafe {
-            self.gl.bind_framebuffer(glow::FRAMEBUFFER, self.out);
-            self.gl.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut rgba)));
-        }
-        rgba
     }
 
     /// After `draw_in`: the window's framebuffer back as the read / draw target.

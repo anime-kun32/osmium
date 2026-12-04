@@ -22,4 +22,7 @@ impl Headless {
 
     /// The frame as RGBA bytes, bottom row first.
     pub fn frame(&mut self, cv: &Canvas) -> Vec<u8> { self.gpu.read_frame(cv) }
+
+    /// The frame as YUV 4:2:0 planes (BT.709 limited range), converted on the GPU; None: not possible for its size here (`Gpu::read_yuv420`).
+    pub fn frame_yuv420(&mut self, cv: &Canvas) -> Option<Vec<u8>> { self.gpu.read_yuv420(cv) }
 }
