@@ -68,7 +68,14 @@ pub(super) fn open_stream(feed: Arc<Mutex<Feed>>, t0: Instant, (lag, measure): (
     // before Android 8.1 (OpenSL ES) Oboe can't ask the system for the output's own rate and burst size; without them a stream is resampled
     // and kept off the low-latency (fast) mixer path: ~130 ms to the speaker instead of ~40 on a Galaxy Tab A (Android 5.1)
     static DEFAULTS: std::sync::Once = std::sync::Once::new();
-    DEFAULTS.call_once(|| if let Err(e) = oboe::DefaultStreamValues::init() { eprintln!("audio: no output defaults ({e})") });
+    DEFAULTS.call_once(|| {
+        if let Err(e) = oboe::DefaultStreamValues::init() { eprintln!("audio: no output defaults ({e})") }
+        // OpenSL ES queues two bursts of ours ahead of the system's own buffering: a quarter of the system's burst each (240 frames on a
+        // Galaxy Tab A, 5 ms) instead of a whole one cuts ~33 ms off the time to the speaker, which is what a hit sound waits (no
+        // underruns there; AAudio sizes its own buffers and ignores this)
+        let burst = oboe::DefaultStreamValues::get_frames_per_burst();
+        if burst > 0 { oboe::DefaultStreamValues::set_frames_per_burst((burst / 4).max(96)) }
+    });
     let api = if COMPAT.load(Ordering::Relaxed) { AudioApi::OpenSLES } else { AudioApi::Unspecified };
     let cb = Callback { feed: feed.clone(), clock: Clock { t0, lag, measure, smooth: None, rate: 44100.0, channels: 2 }, mix: vec![], opensl: None };
     let mut stream = AudioStreamBuilder::default().set_audio_api(api).set_performance_mode(PerformanceMode::LowLatency).set_sharing_mode(SharingMode::Shared)
