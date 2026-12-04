@@ -471,6 +471,10 @@ impl Gpu {
         // the GL work the list carries: textures of images gone, images placed in the atlas (into their pages; their own textures go),
         // a load's images
         for key in &pre.freed { if let Some(t) = self.own.remove(key) { unsafe { gl.delete_texture(t) } } }
+        // (the GPU done with earlier frames first: writing into a page they still sample makes a driver copy the whole page first, e.g.
+        // a Mali-400 took 300-400 ms per write into a 2048² page, a visible freeze each time new images appeared; the wait is one
+        // frame's GPU work, and only on frames that place something)
+        if !pre.place.is_empty() { unsafe { gl.finish() } }
         for (page, x, y, img) in &pre.place {
             while self.page_tex.len() <= *page { let n = self.page_size(); self.page_tex.push(unsafe { texture(gl, n, n, None) }) }
             unsafe { Atlas::upload(gl, self.page_tex[*page], img, *x, *y) }
