@@ -567,6 +567,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
         t.check_lit("Skip intro", "Skip the beatmap's intro, like the Skip button.", "RenderSkipIntro", false);
         t.drop("Background dim", "RenderDim", "", std::iter::once(("Game setting".to_string(), String::new())).chain((0..=10).map(|i| (format!("{}%", i * 10), (i * 10).to_string()))).collect());
         t.check_lit("Background parallax", "The background moves a little against the cursor, like on the title screen.", "RenderParallax", false);
+        t.check_lit("Smooth cursor path", "The cursor curves through the replay's recorded positions instead of moving in straight lines between them. Smoother, but not exactly where the player's cursor was.", "RenderSmoothCursor", false);
         t.check_lit("Hide HUD", "Leave the score, combo, health bar and the rest of the interface out of the video.", "RenderHideHud", false);
         let game = || ("Game setting".to_string(), String::new());
         t.drop("Lazer skin layout", "RenderLazerLayout", "", vec![game(), ("On".into(), "1".into()), ("Off".into(), "0".into())]);

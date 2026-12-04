@@ -24,6 +24,8 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
   --cpu                        draw the frames on the CPU (default: on the GPU when there is one, like the game)
   --parallax on|off            the background moves a little against the cursor, like the title screen's (default: Options > Video
                                export > Background parallax, off)
+  --smooth-cursor on|off       the cursor's path curves through the replay's frames instead of running straight between them (default:
+                               Options > Video export > Smooth cursor path, off)
   --skip                       skip the intro, like pressing Skip (default: Options > Video export)
   --player-id <id> --player-country <XX>   the player's user id and country on the bancho server (for a lazer layout's avatar and
                                flag; default: looked up by the replay's player name)
@@ -56,6 +58,7 @@ pub fn run(a: &[String], inst: &Path) {
     if let Some(s) = cfg.str("RenderSkin").filter(|s| !s.is_empty()).map(str::to_string) { cfg.set("Skin", s) }
     let mut hide_hud = cfg.bool("RenderHideHud", false);
     let mut parallax = cfg.bool("RenderParallax", false);
+    let mut smooth_cursor = cfg.bool("RenderSmoothCursor", false);
     if let Some(v) = cfg.str("RenderLazerLayout").filter(|v| !v.is_empty()).map(str::to_string) { cfg.set("LazerSkinLayout", v) }
     // the options panel's Video export settings, then the command line
     let (mut map, mut size, mut fps, mut blend, mut skip_intro, mut results) = (None::<PathBuf>, parse_size(cfg.str("RenderResolution").unwrap_or("")),
@@ -101,6 +104,7 @@ pub fn run(a: &[String], inst: &Path) {
             "--skin" => cfg.set("Skin", val().to_string()),
             "--hud" => hide_hud = !on(),
             "--parallax" => parallax = on(),
+            "--smooth-cursor" => smooth_cursor = on(),
             "--lazer-layout" => cfg.set("LazerSkinLayout", if on() { "1" } else { "0" }.into()),
             "--volume" => master = num(0.0, 100.0) as i32,
             "--music-volume" => cfg.set("VolumeMusic", (num(0.0, 100.0) as i32).to_string()),
@@ -224,6 +228,7 @@ pub fn run(a: &[String], inst: &Path) {
     scene.ruleset_hud_off = hide_hud;
     // the cursor between whole ms: motion blur's sub-frames are closer together than that
     scene.cursor_sub_ms = true;
+    scene.cursor_smooth = smooth_cursor;
     scene.mod_icons_at = Some(0.0);
     let cs = osm_beatmap::difficulty::adjust(bm.difficulty.get("CircleSize").copied().unwrap_or(5.0), 1.3, mods);
     let auto_size = if cfg.bool("AutomaticCursorSizing", false) && mode == 0 { 1.0 - 0.7 * (cs - 4.0) as f32 / 5.0 } else { 1.0 };

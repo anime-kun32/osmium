@@ -976,7 +976,7 @@ impl Scene {
 
     fn draw_cursor(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32)) {
         let (inp, t, frac) = self.cursor_inputs(t);
-        draw_cursor_frac(cv, sp, &inp, t, frac, ratio, at, 1.0, f64::NEG_INFINITY..f64::INFINITY)
+        draw_cursor_frac(cv, sp, &inp, t, frac, self.cursor_smooth, ratio, at, 1.0, f64::NEG_INFINITY..f64::INFINITY)
     }
 
     /// The cursor's recent frames and the time to draw them at on the game clock (stable fades the trail and runs the expand on game
@@ -987,8 +987,8 @@ impl Scene {
         let Some((gc, now)) = &self.clock else { return (inp.into(), t, 0.0) };
         // the trail's 500 ms and the expand's look-back (1000 + 200 ms) of game time, and the frame before
         let from = inp.partition_point(|i| i.t < gc.song_at(now - 1500.0)).saturating_sub(1);
-        // (and the next one: a replay's cursor is between two frames)
-        let upto = (inp.partition_point(|i| i.t <= t) + 1).min(inp.len());
+        // (and the next one: a replay's cursor is between two frames; a smoothed path needs the one after too)
+        let upto = (inp.partition_point(|i| i.t <= t) + if self.cursor_smooth { 2 } else { 1 }).min(inp.len());
         // song time can trail the game clock's look-back (the fail slow-down, end of play): keep at least the cursor's frame
         let from = from.min(upto.saturating_sub(1));
         let frac = if self.cursor_sub_ms { (now - now.round()) as f32 } else { 0.0 };
@@ -1678,7 +1678,7 @@ impl Scene {
             let a = match (self.cursor_out, &self.clock) { (Some(t0), Some((_, now))) => (1.0 - (now - t0) / 300.0).clamp(0.0, 1.0) as f32, (Some(_), None) => 0.0, _ => 1.0 };
             // (no new trail pieces once it is invisible)
             let (inp, t, frac) = self.cursor_inputs(t);
-            draw_cursor_frac(&mut cv, sp, &inp, t, frac, ratio, at, a, f64::NEG_INFINITY..if a > 0.001 { f64::INFINITY } else { f64::NEG_INFINITY });
+            draw_cursor_frac(&mut cv, sp, &inp, t, frac, self.cursor_smooth, ratio, at, a, f64::NEG_INFINITY..if a > 0.001 { f64::INFINITY } else { f64::NEG_INFINITY });
             return cv;
         }
         self.draw_break_rank(&mut cv, sp, t, ratio, layer_a, acc_y);
@@ -2211,16 +2211,37 @@ pub fn draw_cursor_inputs(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t
     draw_cursor_fading(cv, sp, inp, t, ratio, at, 1.0, f64::NEG_INFINITY..f64::INFINITY)
 }
 
+/// The cursor between frames `n − 1` and `n` at time `t`, on a cubic Hermite curve in time (field units): each frame's velocity is the
+/// central difference of its neighbours (one-sided where a neighbour is over 100 ms away), so the path passes through every frame
+/// and turns smoothly; a gap over 100 ms (a break, the replay's leading frames) stays straight.
+fn smooth_path_pos(inp: &[judge::Input], n: usize, t: f64) -> (f32, f32) {
+    let (a, b) = (&inp[n - 1], &inp[n]);
+    let dt = (b.t - a.t) as f64;
+    let s = if dt > 0.0 { ((t - a.t as f64) / dt).clamp(0.0, 1.0) } else { 0.0 } as f32;
+    if dt <= 0.0 || dt > 100.0 { return (a.x + (b.x - a.x) * s, a.y + (b.y - a.y) * s) }
+    let near = |i: usize, j: usize| inp.get(j).filter(|q| (q.t - inp[i].t).abs() <= 100 && q.t != inp[i].t);
+    let vel = |i: usize| -> (f32, f32) {
+        let (p, q) = (i.checked_sub(1).and_then(|j| near(i, j)).unwrap_or(&inp[i]), near(i, i + 1).unwrap_or(&inp[i]));
+        let d = (q.t - p.t) as f32;
+        if d <= 0.0 { (0.0, 0.0) } else { ((q.x - p.x) / d, (q.y - p.y) / d) }
+    };
+    let (va, vb, d) = (vel(n - 1), vel(n), dt as f32);
+    let (s2, s3) = (s * s, s * s * s);
+    let (h00, h10, h01, h11) = (2.0 * s3 - 3.0 * s2 + 1.0, s3 - 2.0 * s2 + s, -2.0 * s3 + 3.0 * s2, s3 - s2);
+    (h00 * a.x + h10 * d * va.0 + h01 * b.x + h11 * d * vb.0, h00 * a.y + h10 * d * va.1 + h01 * b.y + h11 * d * vb.1)
+}
+
 /// `draw_cursor_inputs` with the cursor sprite at alpha `a` (`cursormiddle` copies it); trail pieces spawn only while
 /// the cursor is visible (alpha > 0.001): within `trail` (from showing up to going), and they keep their own fades.
 pub fn draw_cursor_fading(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t: i32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32), a: f32, trail: std::ops::Range<f64>) {
-    draw_cursor_frac(cv, sp, inp, t, 0.0, ratio, at, a, trail)
+    draw_cursor_frac(cv, sp, inp, t, 0.0, false, ratio, at, a, trail)
 }
 
 /// `draw_cursor_fading` at `t` + `frac` ms for the cursor's position and its trail's head and ages (the expand and the legacy trail
-/// stay on whole ms): motion-blurred video sub-frames under a ms apart each get their own cursor position.
+/// stay on whole ms): motion-blurred video sub-frames under a ms apart each get their own cursor position. `smooth`: the path curves
+/// through the frames (`smooth_path_pos`) instead of running straight between them.
 #[allow(clippy::too_many_arguments)]
-fn draw_cursor_frac(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t: i32, frac: f32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32), a: f32, trail: std::ops::Range<f64>) {
+fn draw_cursor_frac(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t: i32, frac: f32, smooth: bool, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32), a: f32, trail: std::ops::Range<f64>) {
     let tf = t as f64 + frac as f64;
     cv.cursor = Some(cv.cmds.len());
     if inp.is_empty() { return }
@@ -2229,7 +2250,7 @@ fn draw_cursor_frac(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t: i32,
     let screen = |i: &judge::Input| at(i.x, i.y);
     let pos_at_f = |t: f64| {
         let n = inp.partition_point(|i| i.t as f64 <= t);
-        if n == 0 { screen(&inp[0]) } else if n == inp.len() { screen(&inp[n - 1]) } else {
+        if n == 0 { screen(&inp[0]) } else if n == inp.len() { screen(&inp[n - 1]) } else if smooth { let (x, y) = smooth_path_pos(inp, n, t); at(x, y) } else {
             let (a, b) = (&inp[n - 1], &inp[n]);
             let f = if b.t == a.t { 0.0 } else { ((t - a.t as f64) / (b.t - a.t) as f64) as f32 };
             at(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
@@ -2254,6 +2275,11 @@ fn draw_cursor_frac(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t: i32,
             let inside = |p: (f32, f32)| (-100.0..cw + 100.0).contains(&p.0.round()) && (-100.0..ch + 100.0).contains(&p.1.round());
             let mut path: Vec<(f64, (f32, f32))> = inp[inp.partition_point(|i| i.t < t - 500).saturating_sub(1)..].iter()
                 .take_while(|i| i.t <= t).map(|i| (i.t as f64, screen(i))).collect();
+            // a smoothed path: the trail follows the curve too (4 points per frame gap)
+            if smooth {
+                path = path.windows(2).flat_map(|w| (0..4).map(move |k| w[0].0 + (w[1].0 - w[0].0) * k as f64 / 4.0)).chain(path.last().map(|p| p.0))
+                    .map(|tt| (tt, pos_at_f(tt))).collect();
+            }
             if path.last().is_some_and(|p| p.0 < tf) { path.push((tf, pos_at_f(tf))) }
             path.retain(|p| trail.contains(&p.0));
             let lerp = |a: (f32, f32), b: (f32, f32), f: f32| (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
@@ -2681,6 +2707,23 @@ mod judgement_tests {
 #[cfg(test)]
 mod slider_anim_tests {
     use super::*;
+
+    #[test]
+    fn smoothed_cursor_path_passes_the_frames_and_curves_between() {
+        let f = |t: i32, x: f32, y: f32| judge::Input { t, x, y, keys: 0 };
+        // a straight, even path stays straight
+        let line = [f(0, 0.0, 0.0), f(16, 16.0, 0.0), f(32, 32.0, 0.0), f(48, 48.0, 0.0)];
+        let p = smooth_path_pos(&line, 2, 24.0);
+        assert!((p.0 - 24.0).abs() < 1e-4 && p.1.abs() < 1e-4);
+        // a corner: through the frames, and rounded off (bulges past the straight segment)
+        let corner = [f(0, 0.0, 0.0), f(16, 16.0, 0.0), f(32, 16.0, 16.0), f(48, 16.0, 32.0)];
+        assert_eq!(smooth_path_pos(&corner, 1, 0.0), (0.0, 0.0));
+        assert_eq!(smooth_path_pos(&corner, 2, 32.0), (16.0, 16.0));
+        assert!(smooth_path_pos(&corner, 2, 24.0).0 > 16.0);
+        // a gap over 100 ms stays straight
+        let gap = [f(0, 0.0, 0.0), f(16, 16.0, 0.0), f(500, 16.0, 100.0), f(516, 0.0, 100.0)];
+        assert_eq!(smooth_path_pos(&gap, 2, 258.0), (16.0, 50.0));
+    }
 
     #[test]
     fn combo_counts_down_and_fades() {
