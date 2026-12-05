@@ -657,12 +657,12 @@ impl Run {
             if self.fail.is_some() { return; }
             if self.objs[i].spinner && !self.objs[i].judged { self.spinner(i, t, cur, btn != 0 || self.relax()) }
         }
-        if !at_frame { return; }
         // tracking runs for the Player's current object only: the first slider/spinner that has
         // started and is still running or unjudged
         if let Some(i) = (0..hi).find(|&i| { let o = &self.objs[i]; o.end != o.start && o.start <= t && (o.end >= t || !o.judged) }) {
-            if self.objs[i].slider.is_some() && !self.objs[i].judged { self.track(i, t, cur, btn, new_press) }
+            if self.objs[i].slider.is_some() && !self.objs[i].judged { self.track(i, t, cur, btn, new_press, !at_frame) }
         }
+        if !at_frame { return; }
         // then the manager's per-object checks; the slider head miss applies even when the slider already finished
         for i in 0..hi {
             if self.fail.is_some() { return; }
@@ -705,8 +705,9 @@ impl Run {
         self.follow.push((i, from, t));
     }
 
-    /// slider ball tracking + score points
-    fn track(&mut self, i: usize, t: i32, cur: (f32, f32), btn: i32, new_press: bool) {
+    /// slider ball tracking + score points. `between_frames`: a replay update with no frame of its own: live stable ran it too but
+    /// recorded nothing, so it can only have been silent (no tracking change, no score point): then only the button latch moves.
+    fn track(&mut self, i: usize, t: i32, cur: (f32, f32), btn: i32, new_press: bool, between_frames: bool) {
         let relax = self.relax();
         let o = &self.objs[i];
         let sl = o.slider.as_ref().unwrap();
@@ -731,10 +732,13 @@ impl Run {
         let idx = o.hit_pts - o.head_hit as i32 + o.miss_pts;
         let point_t = sl.score_points.get(idx as usize).copied();
         let tracking = o.tracking;
+        if between_frames {
+            if flag == tracking && idx >= passed { self.objs[i].latch = latch }
+            return;
+        }
         self.objs[i].latch = latch;
         let mut since = self.objs[i].track_since;
         if flag && !tracking { self.objs[i].tracking = true; self.objs[i].track_since = t; since = t }
-        else if !flag && tracking && idx < count { self.close_follow(i, t) }
         if idx < passed {
             if flag && since <= point_t.unwrap_or(i32::MAX) {
                 self.objs[i].hit_pts += 1;
@@ -746,6 +750,9 @@ impl Run {
                 self.handler(code, i, if code == END_MISS { Part::End } else { Part::Tick }, t, false);
             }
         }
+        // the follow circle drops after this update's point: missing the end itself keeps it (nothing left to track)
+        let o = &self.objs[i];
+        if !flag && tracking && o.hit_pts - o.head_hit as i32 + o.miss_pts < count { self.close_follow(i, t) }
     }
 
     /// One millisecond of a spinner. Stable runs many updates per audio millisecond: the first one integrates (velocity eased
@@ -1135,29 +1142,31 @@ pub struct Session {
 
 /// Recovers which recorded frames were the recorder's 60 Hz frames. Stable records a frame on every 60 Hz tick plus on
 /// any tick with an important change (buttons, combo, slider tracking); only the 60 Hz ticks ran the scoring pass. The
-/// ticks sit on a phase-locked 16.67 ms grid: the grid phase is the one that fits most of the last 40 frames (extra frames
+/// ticks sit on a phase-locked 16.67 ms real-time grid (× the play rate in song time): the grid phase is the one that fits most of the last 40 frames (extra frames
 /// are spread evenly and get outvoted), and a frame within 3 ms of it, at least half a period after the previous 60 Hz
 /// frame, is a 60 Hz frame.
 #[derive(Default, Clone)]
-struct SixtyGrid { recent: std::collections::VecDeque<i32>, last: Option<i32> }
+struct SixtyGrid { recent: std::collections::VecDeque<i32>, last: Option<i32>, rate: f64 }
 
 impl SixtyGrid {
     fn classify(&mut self, t: i32) -> bool {
-        let wrap = |x: f64| (x + FRAME / 2.0).rem_euclid(FRAME) - FRAME / 2.0;
+        // the flag ticks in real time: one period is 16.67 ms times the play rate in song time (25 ms with DT)
+        let period = FRAME * if self.rate > 0.0 { self.rate } else { 1.0 };
+        let wrap = |x: f64| (x + period / 2.0).rem_euclid(period) - period / 2.0;
         if self.recent.len() == 40 { self.recent.pop_front(); }
         self.recent.push_back(t);
         // frame times folded onto one period (twice, so a window can wrap); the best phase is the centre of the 4 ms window
         // holding the most of them, and such a window can always start at one of them
         let mut buf = [0f64; 40];
         let res = &mut buf[..self.recent.len()];
-        for (r, &f) in res.iter_mut().zip(&self.recent) { *r = (f as f64).rem_euclid(FRAME) }
+        for (r, &f) in res.iter_mut().zip(&self.recent) { *r = (f as f64).rem_euclid(period) }
         res.sort_unstable_by(f64::total_cmp);
         let mut best = (0, t as f64);
         for (k, &r) in res.iter().enumerate() {
-            let n = res.partition_point(|&x| x <= r + 4.0) - k + res.partition_point(|&x| x <= r + 4.0 - FRAME);
+            let n = res.partition_point(|&x| x <= r + 4.0) - k + res.partition_point(|&x| x <= r + 4.0 - period);
             if n > best.0 { best = (n, r + 2.0) }
         }
-        let sixty = wrap(t as f64 - best.1).abs() <= 3.0 && self.last.is_none_or(|l| (t - l) as f64 >= FRAME / 2.0);
+        let sixty = wrap(t as f64 - best.1).abs() <= 3.0 && self.last.is_none_or(|l| (t - l) as f64 >= period / 2.0);
         if sixty { self.last = Some(t) }
         sixty
     }
@@ -1181,7 +1190,7 @@ impl Session {
         let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], gk: (0, 0), c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0,
             v2, target: bm.target.as_ref().map(|g| TargetRun { rng: g.rng.clone(), hits: Default::default(), ended: None, timing: bm.timing_points.clone() }), aim: None,
             recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: vec![], replay_to_end: opts.replay_to_end };
-        let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, catch_up: (i32::MIN, 0), key_spans: Default::default(), lamps: [false; 4], mania: None, catch: None, taiko: None, max_hp: std::sync::Arc::new(max_hp), elapsed_now: None, replay: false, generated: false, sixty_now: None, live_clock: SixtyClock::default(), t: t_start, t_start, t_end, skips: vec![], grid: SixtyGrid::default(), disp: Default::default(), shared: Default::default() };
+        let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, catch_up: (i32::MIN, 0), key_spans: Default::default(), lamps: [false; 4], mania: None, catch: None, taiko: None, max_hp: std::sync::Arc::new(max_hp), elapsed_now: None, replay: false, generated: false, sixty_now: None, live_clock: SixtyClock::default(), t: t_start, t_start, t_end, skips: vec![], grid: SixtyGrid { rate: score::rate(mods), ..SixtyGrid::default() }, disp: Default::default(), shared: Default::default() };
         if let Some(mo) = opts.mania {
             let stage = mo.stage(bm, mods);
             let (notes, load_error) = match mania::notes(bm, &stage, &stage.physical_map(mods, mo.seed)) { Ok(n) => (n, None), Err(e) => (vec![], Some(e)) };
@@ -2017,17 +2026,21 @@ mod tests {
 
     #[test]
     fn sixty_hz_frames_are_told_from_extra_frames() {
-        // a jittered 60 Hz grid (phase 5 ms) with extra frames in between, after a synthetic frame at 0
-        let mut g = SixtyGrid::default();
-        let mut got = vec![];
-        for k in 0..120 {
-            let t = 5 + (k as f64 * FRAME).round() as i32 + [0, 1, -1, 2][k % 4];
-            if k > 1 { got.push((t, g.classify(t))) }
-            if k % 7 == 3 { got.push((t + 6, g.classify(t + 6))) }
+        // a jittered 60 Hz grid (phase 5 ms) with extra frames in between, after a synthetic frame at 0; with DT the grid is
+        // 25 song ms
+        for rate in [1.0, 1.5] {
+            let p = FRAME * rate;
+            let mut g = SixtyGrid { rate, ..SixtyGrid::default() };
+            let mut got = vec![];
+            for k in 0..120 {
+                let t = 5 + (k as f64 * p).round() as i32 + [0, 1, -1, 2][k % 4];
+                if k > 1 { got.push((t, g.classify(t))) }
+                if k % 7 == 3 { got.push((t + 6, g.classify(t + 6))) }
+            }
+            // after the window fills, every grid frame is a 60 Hz frame and every extra one is not
+            let late: Vec<_> = got.iter().filter(|(t, _)| *t > 1000).collect();
+            assert!(late.iter().all(|&&(t, sixty)| sixty == (((t - 5) as f64 / p - ((t - 5) as f64 / p).round()).abs() < 0.2)), "rate {rate}");
         }
-        // after the window fills, every grid frame is a 60 Hz frame and every extra one is not
-        let late: Vec<_> = got.iter().filter(|(t, _)| *t > 1000).collect();
-        assert!(late.iter().all(|&&(t, sixty)| sixty == (((t - 5) as f64 / FRAME - ((t - 5) as f64 / FRAME).round()).abs() < 0.2)));
     }
 
     #[test]

@@ -61,7 +61,8 @@ impl SliderInfo {
         let mut cum = Vec::with_capacity(path.len());
         let mut acc = 0.0;
         for w in path.windows(2) {
-            acc += ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt() as f64;
+            // `Line.rho` = XNA Length(): squares and root at full precision (x87), rounded to a float once
+            acc += (((w[1].0 - w[0].0) as f64).powi(2) + ((w[1].1 - w[0].1) as f64).powi(2)).sqrt() as f32 as f64;
             cum.push(acc);
         }
         let plen = acc;
