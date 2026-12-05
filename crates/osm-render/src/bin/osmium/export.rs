@@ -14,7 +14,8 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
                                around its time (default: Options > Video export, 1: off)
   --dim <0-100>                background dim, in play and on the results screen (default: Options > Video export > Background dim,
                                else the map's / the game's setting)
-  --storyboard on|off  --video on|off  --beatmap-skin on|off  --beatmap-hitsounds on|off   (default: the game's settings)
+  --storyboard on|off  --video on|off   (default: Options > Video export, else the game's settings)
+  --beatmap-skin on|off  --beatmap-hitsounds on|off   (default: the game's settings)
   --skin <name>                skin folder in Skins/ (default: Options > Video export, else the game's skin)
   --hud on|off                 the HUD: score, combo, health bar, key overlay, hit error meter... (default: off with Options > Video
                                export > Hide HUD, else as the game shows it)
@@ -218,7 +219,9 @@ pub fn run(a: &[String], inst: &Path) {
         cfg.num("RenderFps", 60.0).clamp(1.0, 1000.0) as u32, cfg.num("RenderBlend", 1.0).clamp(1.0, 64.0) as u32, cfg.bool("RenderSkipIntro", false), cfg.num("RenderResults", 5.0).clamp(0.0, 3600.0));
     // storyboard, video, beatmap skin, beatmap hitsounds; dim
     // (the options panel's render dim, "" = the game's)
-    let (mut vis, mut dim): ([Option<bool>; 4], Option<f64>) = ([None; 4], cfg.str("RenderDim").and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| *v >= 0.0).map(|v| v.min(100.0)));
+    // (the options panel's storyboard / video choices, "" = the game's)
+    let panel = |k: &str| cfg.str(k).filter(|v| !v.is_empty()).map(|v| v == "1");
+    let (mut vis, mut dim): ([Option<bool>; 4], Option<f64>) = ([panel("RenderStoryboard"), panel("RenderVideo"), None, None], cfg.str("RenderDim").and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| *v >= 0.0).map(|v| v.min(100.0)));
     // a file size to compress to (MB; 0: off)
     // the video's master volume (the game's own is the speakers' level: muted in the game must not mean a silent video)
     let mut master = 100;

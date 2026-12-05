@@ -573,7 +573,9 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
         t.check_lit("Smooth cursor path", "The cursor curves through the replay's recorded positions instead of moving in straight lines between them. Smoother, but not exactly where the player's cursor was.", "RenderSmoothCursor", false);
         t.check_lit("Hide HUD", "Leave the score, combo, health bar and the rest of the interface out of the video.", "RenderHideHud", false);
         let game = || ("Game setting".to_string(), String::new());
-        t.drop("Lazer skin layout", "RenderLazerLayout", "", vec![game(), ("On".into(), "1".into()), ("Off".into(), "0".into())]);
+        for (l, k) in [("Lazer skin layout", "RenderLazerLayout"), ("Storyboard", "RenderStoryboard"), ("Video", "RenderVideo")] {
+            t.drop(l, k, "", vec![game(), ("On".into(), "1".into()), ("Off".into(), "0".into())]);
+        }
         t.drop_late("Skin", "RenderSkin", "", std::iter::once(game()).chain(skins.iter().map(|s| (s.clone(), s.clone()))).collect());
         t.drop("Encoder", "RenderEncoder", "auto", vec![("Automatic (GPU when available)".into(), "auto".into()), ("CPU (x264)".into(), "cpu".into())]);
         t.slider("Compress to", "RenderTargetSize", 20.0, 0.0, 500.0, true, false, " MB\nCompress videos that would be bigger to about this file size (0: off, best quality). Takes a second encoding pass.");
