@@ -7,7 +7,7 @@ use std::{collections::HashMap, fs, path::Path};
 fn fnv(b: &[u8]) -> u64 { b.iter().fold(0xcbf29ce484222325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x100000001b3)) }
 
 #[test]
-#[ignore = "needs the osu!(stable) install"]
+#[ignore = "needs the osu!(stable) install; the reference data came from a 64-bit (SSE) run of stable, so float rounding differs from the real 32-bit (x87) client and some entries no longer match: regenerate from a 32-bit run"]
 fn catch_objects_match_stable() {
     use osm_beatmap::catch::{self, CatchKind};
     let songs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)/Songs");

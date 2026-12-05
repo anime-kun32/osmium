@@ -3,7 +3,7 @@
 use std::{fs, path::Path};
 
 #[test]
-#[ignore = "needs the osu!(stable) install"]
+#[ignore = "needs the osu!(stable) install; the reference data came from a 64-bit (SSE) run of stable, so float rounding differs from the real 32-bit (x87) client and some entries no longer match: regenerate from a 32-bit run"]
 fn osu_star_ratings_match_stable() {
     let songs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)/Songs");
     let data = include_str!("data/stable_osu_stars_480.tsv");

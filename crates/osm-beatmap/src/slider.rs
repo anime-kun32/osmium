@@ -19,10 +19,12 @@ pub fn beat_length_at_mode(tps: &[TimingPoint], t: f64, with_sv: bool, mode: i32
     base.beat_length * f
 }
 
-/// -beatLength clamped to 10..1000 (taiko / mania: 10..10000), /100 in single precision (it is 1/SV).
+/// -beatLength as a float clamped to 10..1000 (taiko / mania: 10..10000), /100 (it is 1/SV). The quotient is NOT rounded to
+/// single precision: stable is 32-bit .NET, whose x87 code keeps the float division at full precision when it is used straight away
+/// (checked against real replays: slider end times and taiko converts only match this way).
 fn sv_factor(tp: &TimingPoint, mode: i32) -> f64 {
     let max = if mode == 1 || mode == 3 { 10000.0 } else { 1000.0 };
-    if tp.beat_length >= 0.0 { 1.0 } else { ((-tp.beat_length as f32).clamp(10.0, max) / 100.0) as f64 }
+    if tp.beat_length >= 0.0 { 1.0 } else { (-tp.beat_length as f32).clamp(10.0, max) as f64 / 100.0 }
 }
 
 #[derive(Debug, Clone)]

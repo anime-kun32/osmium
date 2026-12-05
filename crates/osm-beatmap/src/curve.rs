@@ -1,5 +1,6 @@
 //! Slider path generation, ported from stable's Slider curve builder and its helpers.
-//! f32 throughout to match XNA arithmetic. Output is a polyline.
+//! f32 values like XNA's, but stable runs on 32-bit .NET (x87): temporaries that are never stored keep full precision, which
+//! decides slider end times on borderline lengths (checked against real replays). Output is a polyline.
 use std::ops::{Add, Div, Mul, Sub};
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -9,7 +10,8 @@ impl Sub for V { type Output = V; fn sub(self, o: V) -> V { V(self.0 - o.0, self
 impl Mul<f32> for V { type Output = V; fn mul(self, k: f32) -> V { V(self.0 * k, self.1 * k) } }
 impl Div<f32> for V { type Output = V; fn div(self, k: f32) -> V { V(self.0 / k, self.1 / k) } }
 impl V {
-    pub(crate) fn len(self) -> f32 { self.len2().sqrt() }
+    /// XNA `Length()`: the sum of squares and the root at full precision (stable's x87 code), rounded to a float once
+    pub(crate) fn len(self) -> f32 { ((self.0 as f64).powi(2) + (self.1 as f64).powi(2)).sqrt() as f32 }
     fn len2(self) -> f32 { self.0 * self.0 + self.1 * self.1 }
     pub(crate) fn dist(self, o: V) -> f32 { (self - o).len() }
 }
@@ -112,15 +114,20 @@ fn bezier(pts: &[V], version: i32) -> Vec<(V, V)> {
 }
 
 /// Circle through three points: centre, radius, start and end angle (end may be below start: clockwise).
+/// Stable's float maths runs on the x87 unit (32-bit .NET), so the intermediates are kept at full precision and only the
+/// stored centre and radius are rounded to floats.
 fn circle_through(a: V, b: V, c: V) -> (V, f32, f64, f64) {
-    let d = 2.0 * (a.0 * (b.1 - c.1) + b.0 * (c.1 - a.1) + c.0 * (a.1 - b.1));
-    let (a2, b2, c2) = (a.len2(), b.len2(), c.len2());
+    let w = |v: V| (v.0 as f64, v.1 as f64);
+    let ((ax, ay), (bx, by), (cx, cy)) = (w(a), w(b), w(c));
+    let d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+    let (a2, b2, c2) = (ax * ax + ay * ay, bx * bx + by * by, cx * cx + cy * cy);
     let centre = V(
-        (a2 * (b.1 - c.1) + b2 * (c.1 - a.1) + c2 * (a.1 - b.1)) / d,
-        (a2 * (c.0 - b.0) + b2 * (a.0 - c.0) + c2 * (b.0 - a.0)) / d,
+        ((a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d) as f32,
+        ((a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d) as f32,
     );
-    let r = centre.dist(a);
-    let ang = |p: V| ((p.1 - centre.1) as f64).atan2((p.0 - centre.0) as f64);
+    let (ox, oy) = w(centre);
+    let r = ((ox - ax).powi(2) + (oy - ay).powi(2)).sqrt() as f32;
+    let ang = |p: V| (p.1 as f64 - oy).atan2(p.0 as f64 - ox);
     let tau = 6.2831854820251465; // stable's full turn is the single-precision 2*pi widened to double
     let start = ang(a);
     let mut mid = ang(b);
@@ -204,9 +211,10 @@ pub fn slider_path_len(curve_type: char, head: (i32, i32), points: &[(i32, i32)]
             let d = a.dist(b) as f64;
             if d > excess + 0.0001 {
                 if a != b {
-                    // XNA normalises by multiplying with the reciprocal length, and the new length is a float difference
-                    let inv = 1.0 / (b - a).len();
-                    let dir = V((b.0 - a.0) * inv, (b.1 - a.1) * inv);
+                    // XNA normalises by multiplying with the reciprocal length, and the new length is a float difference.
+                    // On stable's x87 code the reciprocal stays at full precision (only the stored components are floats).
+                    let inv = 1.0 / (b - a).len() as f64;
+                    let dir = V(((b.0 - a.0) as f64 * inv) as f32, ((b.1 - a.1) as f64 * inv) as f32);
                     let last = s.len() - 1;
                     s[last].1 = a + dir * (d as f32 - excess as f32);
                 }
