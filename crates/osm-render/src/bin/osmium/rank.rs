@@ -3,8 +3,9 @@ use super::*;
 /// The ranking screen after a completed play (`replaying`: of a watched replay; `auto`: an Auto play). Returns how it was left.
 /// `rec`: the play's recorder, `skip_boundary` its skip point (the saved replay).
 #[allow(clippy::too_many_arguments)]
-/// `player`: who played a watched replay (Auto: "osu!").
-pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path: &Path, j: &osm_beatmap::judge::Judged, replaying: bool, player: Option<&str>, music: &osm_audio::Engine, rec: &scores::Recorder, skip_boundary: i32) -> osm_render::ranking::Action {
+/// `player`: who played a watched replay (Auto: "osu!"). `watched`: the watched score as saved, which stable's ranking shows (with the
+/// playback's own result only for what the score doesn't keep).
+pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path: &Path, j: &osm_beatmap::judge::Judged, replaying: bool, player: Option<&str>, watched: Option<&osm_db::Score>, music: &osm_audio::Engine, rec: &scores::Recorder, skip_boundary: i32) -> osm_render::ranking::Action {
     close_options(ctx);
     use osm_render::ranking::{self, Ranking, Score};
     // `/np` on the ranking screen: listening to the played map
@@ -13,9 +14,9 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
     let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str()).to_string();
     let (artist, title, version) = (m("Artist"), m("Title"), m("Version"));
     let (mania, catch, taiko) = (j.mania.is_some(), j.catch.is_some(), j.taiko.is_some());
-    let mut s = Score::from_judged(j, if mania { 0 } else { ranking::max_combo(bm, j, mods) }, mods);
+    let mut s = match watched { Some(w) => Score::from_saved(w), None => Score::from_judged(j, if mania { 0 } else { ranking::max_combo(bm, j, mods) }, mods) };
     // a mania score records the key mod of the key count played (none when it is the map's own)
-    if mania { s.mods = osm_beatmap::mania::canonical_key_mods(bm, mods) }
+    if mania && watched.is_none() { s.mods = osm_beatmap::mania::canonical_key_mods(bm, mods) }
     // "Artist - Title [Version]"
     s.title = format!("{}{}", if artist.is_empty() { title } else { format!("{artist} - {title}") }, if version.is_empty() { String::new() } else { format!(" [{version}]") });
     s.creator = m("Creator");
@@ -23,7 +24,7 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
     let o = ctx.opts.borrow();
     // the cfg Username (the signed-in user's), else "Guest"; a watched replay's own player
     s.player = player.filter(|p| !p.is_empty()).map(str::to_string).unwrap_or_else(|| o.cfg.str("Username").filter(|u| !u.trim().is_empty()).unwrap_or("Guest").to_string());
-    s.date = ranking::date_string(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64));
+    if watched.is_none() { s.date = ranking::date_string(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)) }
     // the background manager's darkness as the play left it
     let dark = osm_render::bg_darkness();
     drop(o);

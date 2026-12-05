@@ -21,9 +21,11 @@ impl Mods {
 }
 
 /// Beatmap "star" multiplier: round((HP+OD+CS+clamp(objects/drainSeconds*8, 0, 16)) / 38 * 5), banker's rounding like .NET.
+/// The float sum is never stored, so stable's x87 code keeps it at full precision: (5.5 + 9.3 + 3.4 + 16) / 38 · 5 is 4.50000004
+/// there (→ 5), exactly 4.5 in single precision (→ 4).
 pub fn difficulty_multiplier(hp: f32, od: f32, cs: f32, objects: i32, drain_secs: i32) -> i32 {
     let density = if drain_secs == 0 { f32::INFINITY } else { objects as f32 / drain_secs as f32 * 8.0 };
-    let v = (hp + od + cs + density.clamp(0.0, 16.0)) / 38.0 * 5.0;
+    let v = (hp as f64 + od as f64 + cs as f64 + density.clamp(0.0, 16.0) as f64) / 38.0 * 5.0;
     v.round_ties_even() as i32
 }
 
@@ -142,6 +144,8 @@ mod tests {
         assert_eq!(difficulty_multiplier(5.0, 5.0, 5.0, 100, 100), 3);
         // banker's rounding: 2.5 -> 2 (HP+OD+CS+density = 19 -> 19/38*5 = 2.5)
         assert_eq!(difficulty_multiplier(3.0, 3.0, 3.0, 10, 10), 2);
+        // a sum that is exactly 4.5 in floats but not at x87 precision
+        assert_eq!(difficulty_multiplier(5.5, 9.3, 3.4, 363, 80), 5);
         // first hit: no combo bonus; 11th: 300 + 10*(12*3) = 660
         assert_eq!(hit_score(300, 0, 3, 1.0), 300);
         assert_eq!(hit_score(300, 11, 3, 1.0), 300 + 360);

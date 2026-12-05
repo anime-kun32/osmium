@@ -578,7 +578,10 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     }
     // replay mode's marquee (the replay's player; Auto's is "osu!") and the unranked mods' sprite
     // osmium's Export button: only for a watched replay whose .osr the game has
-    let export_osr = ctx.watch_osr.borrow_mut().take().filter(|_| replay.is_some() && osm_render::extras::enabled());
+    let watched_osr = ctx.watch_osr.borrow_mut().take().filter(|_| replay.is_some());
+    // the watched score as saved: stable's ranking after a replay shows it, not the playback's result
+    let watched = watched_osr.as_deref().and_then(|b| osm_db::parse_osr(b).ok()).map(|r| r.score);
+    let export_osr = watched_osr.filter(|_| osm_render::extras::enabled());
     let mut replay_overlay = {
         use osm_render::modselect::{AUTO, TARGET};
         let name = replay_player.clone();
@@ -1949,7 +1952,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         // the music plays on under the ranking screen
         use osm_render::ranking::Action;
         // Auto plays as a replay in stable (replay mode on, score by "osu!"), so its result shows as a watched replay's
-        match run_ranking(win, ctx, &bm, map_path, &j, replaying || generated, (replaying || generated).then_some(replay_player.as_str()), &engine, &rec, skip_boundary) {
+        match run_ranking(win, ctx, &bm, map_path, &j, replaying || generated, (replaying || generated).then_some(replay_player.as_str()), watched.as_ref(), &engine, &rec, skip_boundary) {
             Action::Retry => return true,
             // (the play's own replay keeps the play's speeds)
             Action::Replay => { *ctx.watch_osr.borrow_mut() = own_osr; let inputs = j.inputs.clone(); drop(engine); ctx.keep_rates.set(true); return game(win, ctx, map_path, Some(inputs)) }
