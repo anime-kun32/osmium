@@ -166,6 +166,10 @@ impl Judge {
     fn relax(&self) -> bool { self.mods & score::Mods::RELAX != 0 }
     fn is_v2(&self) -> bool { self.v2.is_some() }
     /// Objects ending before `t` count as judged without a result (Auto started later).
+    /// Stable's `Player.IsSpinning` at `t`: the active object (the first long one started and not over, or not hit yet) is a swell.
+    pub fn spinning(&self, t: i32) -> bool {
+        self.objs.iter().zip(&self.st).find(|(o, s)| o.start != o.end && o.start <= t && (s.end >= t || !s.is_hit)).is_some_and(|(o, _)| o.kind == TaikoKind::Swell)
+    }
     pub fn skip_before(&mut self, t: i32) { for (s, o) in self.st.iter_mut().zip(&self.objs) { if o.end < t { s.is_hit = true } } }
 
     /// stable's ScoreV2 maxima: the perfect play's score changes (every note great, every drumroll tick and swell hit, each drumroll and

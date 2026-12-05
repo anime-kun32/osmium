@@ -1101,6 +1101,8 @@ pub fn judge_with(bm: &Beatmap, mods: i32, inputs: &[Input], opts: Opts) -> Judg
 pub struct Session {
     r: Run, drain: Vec<(i32, i32, f64)>, rate: f64, mods: i32,
     inputs: Vec<Input>, k: usize, prev_keys: i32,
+    /// replay catch-up updates run at this ms (stable repeats its update for a frame more than 16 ms behind, at most 30 times a frame)
+    catch_up: (i32, u32),
     /// press spans per overlay lamp of `inputs`, kept up as frames come in (`Judged::key_spans`)
     key_spans: [Vec<(i32, i32)>; 4], lamps: [bool; 4],
     mania: Option<Box<ManiaRun>>,
@@ -1179,7 +1181,7 @@ impl Session {
         let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], gk: (0, 0), c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0,
             v2, target: bm.target.as_ref().map(|g| TargetRun { rng: g.rng.clone(), hits: Default::default(), ended: None, timing: bm.timing_points.clone() }), aim: None,
             recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: vec![], replay_to_end: opts.replay_to_end };
-        let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, key_spans: Default::default(), lamps: [false; 4], mania: None, catch: None, taiko: None, max_hp: std::sync::Arc::new(max_hp), elapsed_now: None, replay: false, generated: false, sixty_now: None, live_clock: SixtyClock::default(), t: t_start, t_start, t_end, skips: vec![], grid: SixtyGrid::default(), disp: Default::default(), shared: Default::default() };
+        let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, catch_up: (i32::MIN, 0), key_spans: Default::default(), lamps: [false; 4], mania: None, catch: None, taiko: None, max_hp: std::sync::Arc::new(max_hp), elapsed_now: None, replay: false, generated: false, sixty_now: None, live_clock: SixtyClock::default(), t: t_start, t_start, t_end, skips: vec![], grid: SixtyGrid::default(), disp: Default::default(), shared: Default::default() };
         if let Some(mo) = opts.mania {
             let stage = mo.stage(bm, mods);
             let (notes, load_error) = match mania::notes(bm, &stage, &stage.physical_map(mods, mo.seed)) { Ok(n) => (n, None), Err(e) => (vec![], Some(e)) };
@@ -1339,16 +1341,25 @@ impl Session {
             let mut t = m.t.unwrap_or((t_to - 1).min(self.t_start));
             while t < t_to && m.j.fail.is_none() {
                 // replay frames sharing this ms each get their own update (playback takes one frame per update), as for osu!
+                // a frame more than 16 ms behind (a replay listed out of time order) is its own update at its own time, up to 30 in
+                // a game frame (mania replays don't skip frames)
+                let mut catch_up = 0;
                 loop {
                     let mut split = false;
-                    while m.k < self.inputs.len() && self.inputs[m.k].t <= t {
+                    let mut at = t;
+                    if self.replay && catch_up < 30 && m.k < self.inputs.len() && self.inputs[m.k].t < t - 16 {
+                        catch_up += 1;
+                        (m.keys, at, split) = (self.inputs[m.k].keys, self.inputs[m.k].t, true);
+                        m.k += 1;
+                    }
+                    while !split && m.k < self.inputs.len() && self.inputs[m.k].t <= t && !(self.replay && self.inputs[m.k].t < t - 16) {
                         m.keys = self.inputs[m.k].keys;
                         m.k += 1;
                         split = self.replay && self.inputs[m.k - 1].t == t && self.inputs.get(m.k).is_some_and(|i| i.t == t);
                         if split { break }
                     }
                     if m.k >= self.inputs.len() && self.replay { m.j.replay_to_end = true }
-                    m.j.step(t, m.keys);
+                    m.j.step(at, m.keys);
                     if !split || m.j.fail.is_some() { break }
                 }
                 if t >= self.t_end - 500 { m.j.complete() }
@@ -1365,14 +1376,33 @@ impl Session {
         let r = &mut self.r;
         let inputs = &self.inputs;
         while self.t < t_to && r.fail.is_none() {
-            let t = self.t;
+            let mut t = self.t;
             let (mut lnew, mut rnew) = (false, false);
             let mut frame_pos = None;
             // replay frames sharing this ms each get their own update: playback takes one frame per update and sets the clock to its time,
             // e.g. Auto's press + release at a circle's start, hold + release at a slider's end
             let mut split = false;
             let mut sixty = false;
-            while self.k < inputs.len() && inputs[self.k].t <= t {
+            // a frame more than 16 ms behind the clock (a replay listed out of time order, e.g. real frames after stable's leading
+            // placeholder ones): playback takes it as its own update at its own time, first skipping on past frames with no button down
+            // and nothing changed (not while spinning), and repeats the update for the next one, up to 30 times a game frame
+            if self.catch_up.0 != t { self.catch_up = (t, 0) }
+            if self.replay && self.catch_up.1 < 30 && self.k < inputs.len() && inputs[self.k].t < t - 16 {
+                self.catch_up.1 += 1;
+                self.k += 1;
+                let spinning = r.objs.iter().find(|o| o.start != o.end && o.start <= t && (o.end >= t || !o.judged)).is_some_and(|o| o.spinner);
+                let last = sides(self.prev_keys);
+                while self.k < inputs.len() && inputs[self.k].t <= t && sides(inputs[self.k - 1].keys) == 0 && last == 0 && inputs[self.k - 1].keys == self.prev_keys && !spinning { self.k += 1 }
+                let f = inputs[self.k - 1];
+                let e = sides(f.keys) & !sides(self.prev_keys);
+                (lnew, rnew) = (e & 1 != 0, e & 2 != 0);
+                self.prev_keys = f.keys;
+                frame_pos = Some((f.x, f.y));
+                sixty = self.generated || self.grid.classify(f.t);
+                (t, split) = (f.t, true);
+            }
+            // (a late frame is left for the catch-up above: its own update, in the next one)
+            while !split && self.k < inputs.len() && inputs[self.k].t <= t && !(self.replay && inputs[self.k].t < t - 16) {
                 // a click is a side (M1|K1 or M2|K2) going from released to pressed: K1 added while M1 is held is not one
                 let e = sides(inputs[self.k].keys) & !sides(self.prev_keys);
                 (lnew, rnew) = (lnew || e & 1 != 0, rnew || e & 2 != 0);
@@ -1446,10 +1476,17 @@ impl Session {
         let inputs = &self.inputs;
         let mut t = c.t.unwrap_or((t_to - 1).min(self.t_start));
         while t < t_to && c.j.fail.is_none() {
+            let mut catch_up = 0;
             loop {
-                // one frame per update (stable's playback); frames sharing a ms each get theirs
+                // one frame per update (stable's playback); frames sharing a ms each get theirs. A frame more than 16 ms behind (a replay
+                // listed out of time order) is played at its own time, up to 30 in a game frame (catch replays don't skip frames)
                 let next = c.k.map_or(0, |k| k + 1);
+                let late = next < inputs.len() && inputs[next].t < t - 16;
+                if late && catch_up >= 30 { break }
+                catch_up += late as u32;
                 let new = next < inputs.len() && inputs[next].t <= t;
+                // (the clock for this update; `t` stays the game's)
+                let at = if late { inputs[next].t } else { t };
                 if new { c.k = Some(next); c.dash = inputs[next].keys & 5 != 0 }
                 let ended = c.k.is_none_or(|k| k + 1 >= inputs.len());
                 if ended && !inputs.is_empty() { c.j.replay_to_end = true }
@@ -1457,16 +1494,16 @@ impl Session {
                     None => inputs.first().map_or(256.0, |i| i.x),
                     Some(k) => {
                         let cur = inputs[k];
-                        if new || k + 1 >= inputs.len() || inputs[k + 1].t == cur.t { cur.x } else if cur.t >= t {
+                        if new || k + 1 >= inputs.len() || inputs[k + 1].t == cur.t { cur.x } else if cur.t >= at {
                             let p = inputs[k.saturating_sub(1)];
-                            if cur.t == p.t { p.x } else { p.x + (cur.x - p.x) * (1.0 - (cur.t - t) as f32 / (cur.t - p.t) as f32).max(0.0) }
+                            if cur.t == p.t { p.x } else { p.x + (cur.x - p.x) * (1.0 - (cur.t - at) as f32 / (cur.t - p.t) as f32).max(0.0) }
                         } else {
                             let n = inputs[k + 1];
-                            cur.x + (n.x - cur.x) * (1.0 - (n.t - t) as f32 / (n.t - cur.t) as f32).max(0.0)
+                            cur.x + (n.x - cur.x) * (1.0 - (n.t - at) as f32 / (n.t - cur.t) as f32).max(0.0)
                         }
                     }
                 }.clamp(-500.0, 1000.0);
-                c.j.step(t, Move::Cursor { x, dash: c.dash, new_frame: new }, new || self.generated || ended);
+                c.j.step(at, Move::Cursor { x, dash: c.dash, new_frame: new }, new || self.generated || ended);
                 let more = new && inputs.get(next + 1).is_some_and(|i| i.t <= t);
                 if !more || c.j.fail.is_some() { break }
             }
@@ -1506,9 +1543,20 @@ impl Session {
         let inputs = &self.inputs;
         let mut t = c.t.unwrap_or((t_to - 1).min(self.t_start));
         while t < t_to && c.j.fail.is_none() {
+            let mut catch_up = 0;
             loop {
                 let ended = c.k.is_some_and(|k| k + 1 >= inputs.len());
-                let next = c.k.map_or(0, |k| k + 1);
+                let mut next = c.k.map_or(0, |k| k + 1);
+                // a frame more than 16 ms behind (a replay listed out of time order): played at its own time, up to 30 in a game frame,
+                // first skipping on past frames with no button down and nothing changed (not while a swell is active)
+                let late = next < inputs.len() && inputs[next].t < t - 16;
+                if late && catch_up >= 30 { break }
+                catch_up += late as u32;
+                if late && !c.j.spinning(t) {
+                    while next + 1 < inputs.len() && inputs[next + 1].t <= t && sides(inputs[next].keys) == 0 && sides(c.held) == 0 && inputs[next].keys == c.held { next += 1 }
+                }
+                // (the clock for this update; `t` stays the game's)
+                let at = if late { inputs[next].t } else { t };
                 let new_frame = next < inputs.len() && inputs[next].t <= t;
                 let mut keys = Keys { held: c.held, new: 0 };
                 if new_frame {
@@ -1517,7 +1565,7 @@ impl Session {
                     c.held = inputs[next].keys;
                 }
                 if ended && !inputs.is_empty() { c.j.replay_to_end = true }
-                c.j.step(t, keys, new_frame || ended, self.generated);
+                c.j.step(at, keys, new_frame || ended, self.generated);
                 let more = new_frame && inputs.get(next + 1).is_some_and(|i| i.t <= t);
                 if !more || c.j.fail.is_some() { break }
             }
@@ -1697,6 +1745,16 @@ mod tests {
             }
             assert!(s.events().iter().any(|e| e.code == MISS) && s.events().len() >= 60);
         }
+    }
+
+    #[test]
+    fn late_listed_frames_play_at_their_own_time() {
+        // listed after a later frame (as real frames after stable's leading placeholders): playback takes the press at 1990 as its own
+        // update at 1990 (a 300), not merged into the clock's ms at 2120 (a 50)
+        let bm = crate::parse("osu file format v14\n[General]\nAudioLeadIn: 0\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,2000,1,0\n");
+        let f = |t, x, y, keys| Input { t, x, y, keys };
+        let j = judge(&bm, 0, &[f(2120, 0.0, 0.0, 0), f(1990, 256.0, 192.0, 1), f(2000, 256.0, 192.0, 0)]);
+        assert!(j.events.iter().any(|e| e.code & !7 == H300), "{:?}", j.events.iter().map(|e| (e.t, e.code)).collect::<Vec<_>>());
     }
 
     #[test]
