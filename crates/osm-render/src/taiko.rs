@@ -319,7 +319,7 @@ impl crate::Scene {
                     let p0 = (o.start - ts.preempt) as f64;
                     let fade_out = |a: f32| if tf > o.end as f64 { tween(1.0, 0.0, tf, o.end as f64, (o.end + (ts.preempt as f32 * 2.0 / 3.0) as i32) as f64, 0) * a } else { a };
                     let a = fade_out(tween(0.0, 1.0, tf, p0, o.start as f64, 0));
-                    let colour = roll_colour(o, &ev_by_obj[i], tf);
+                    let colour = roll_colour(o, &ev_by_obj[i], tf, osm_beatmap::score::to_rate(1.0, self.mods));
                     let radius = 45.44 * scale;
                     // body: from the head's centre `length` units right; the end cap past it
                     let pos = wide(x, HIT_Y);
@@ -396,7 +396,7 @@ impl crate::Scene {
                 TaikoKind::Roll => {
                     let extra = o.length * ts.factor(vw);
                     let p = wide(ts.x_at(o.start, o.end, ts.speed[i], extra, tf, vw), HIT_Y);
-                    let colour = lift(roll_colour(o, &ev_by_obj[i], b as f64));
+                    let colour = lift(roll_colour(o, &ev_by_obj[i], b as f64, osm_beatmap::score::to_rate(1.0, self.mods)));
                     let head_a = tween(0.0, 1.0, b as f64, (o.start - pre(i)) as f64, (o.start - pre(i) + 400) as f64, 0);
                     let body_a = tween(0.0, 1.0, b as f64, (o.start - ts.preempt) as f64, o.start as f64, 0);
                     if let Some(body) = if o.big { &s.big } else { &s.circle } { sprite(cv, body, p.0, p.1, r, FIELD_UNIT * scale, 0.0, colour, a(head_a), true) }
@@ -570,19 +570,24 @@ impl crate::Scene {
         let r = h as f32 / 480.0;
         let tf = t as f64;
         let s = &ts.sprites;
-        // flying notes: per 60 Hz frame x eases 6.5 % toward the bar's end, the scale shrinks 3.5 %, y rises (169 − 7k) / 11.5; fading
-        // out over 300 ms from the 15th frame, gone after the 29th
-        for d in play.drums.iter().filter(|d| d.fly && d.t <= t && tf - (d.t as f64) < 600.0) {
+        // flying notes: per 60 Hz frame (game clock) x eases 6.5 % toward the bar's end, the scale shrinks 3.5 %, y rises (169 − 7k) / 11.5;
+        // fading out over 300 ms from the 15th frame, gone after the 29th. osmium extra: drawn between the frames too (stable steps them)
+        let rate = osm_beatmap::score::to_rate(1.0, self.mods);
+        let now = self.clock.as_ref().map_or(tf / rate, |c| c.1);
+        let game = |st: i32| self.clock.as_ref().map_or(st as f64 / rate, |c| c.0.game_at(st));
+        for d in play.drums.iter().filter(|d| d.fly && d.t <= t && tf - (d.t as f64) < 600.0 * rate) {
             let Some(i) = d.obj else { continue };
             let o = &ts.objs[i];
-            let n = ((tf - d.t as f64) / (1000.0 / 60.0)) as i32;
-            if n > 28 { continue }
+            let el = now - game(d.t);
+            let nf = (el / (1000.0 / 60.0)) as f32;
+            if nf >= 29.0 { continue }
+            let n = if crate::extras::enabled() { nf } else { nf.floor() };
             let target = bar_x / r + 2.0;
-            let x = target + (HIT_X - target) * 0.935f32.powi(n);
-            let y = HIT_Y + FIELD_Y - (0..n).map(|k| (169 - 7 * k) as f32 / 11.5).sum::<f32>();
-            let scale = if o.big { 1.0 } else { 0.65 } * 0.965f32.powi(n);
-            let fade_from = d.t as f64 + 15.0 * 1000.0 / 60.0;
-            let a = tween(1.0, 0.0, tf, fade_from, fade_from + 300.0, 0) * layer_a;
+            let x = target + (HIT_X - target) * 0.935f32.powf(n);
+            // Σ_{k<n} (169 − 7k) / 11.5
+            let y = HIT_Y + FIELD_Y - (169.0 * n - 3.5 * n * (n - 1.0)) / 11.5;
+            let scale = if o.big { 1.0 } else { 0.65 } * 0.965f32.powf(n);
+            let a = tween(1.0, 0.0, el, 15.0 * 1000.0 / 60.0, 15.0 * 1000.0 / 60.0 + 300.0, 0) * layer_a;
             let colour = if o.kind == TaikoKind::Roll { ROLL } else if o.don { DON } else { KAT };
             let (body, over) = if o.big { (&s.big, s.big_overlay.first()) } else { (&s.circle, s.overlay.first()) };
             if let Some(b) = body { sprite(cv, b, x * r, y * r, r, FIELD_UNIT * scale, 0.0, colour, a, false) }
@@ -737,22 +742,27 @@ fn tick_consumed(o: &TaikoObject, k: usize, hits: &[i32]) -> Option<i32> {
     None
 }
 
-/// A drumroll's colour at `t`: yellow, reddening while hit fast (stable's per-60 Hz smoothing of +2 per hit, −0.2 per frame).
-fn roll_colour(o: &TaikoObject, ev: &[&Event], t: f64) -> Rgb {
+/// A drumroll's colour at song time `t`: yellow, reddening while hit fast (stable's smoothing on its 60 Hz game-clock frames: +2 per hit,
+/// −0.2 per frame; `rate`: song ms per game ms). osmium extra: blended between the frames (stable steps it).
+fn roll_colour(o: &TaikoObject, ev: &[&Event], t: f64, rate: f64) -> Rgb {
     let hits: Vec<i32> = ev.iter().filter(|e| e.part == Part::Tick).map(|e| e.t).collect();
     if hits.is_empty() || t < o.start as f64 { return ROLL }
-    let frame = 1000.0 / 60.0;
-    let (mut prev, mut smooth) = (0f32, 0f32);
+    let frame = 1000.0 / 60.0 * rate;
+    let (mut prev, mut smooth, mut last) = (0f32, 0f32, 0f32);
     let mut k = 0;
     let mut ft = hits[0] as f64;
-    while ft <= t {
+    while ft <= t + frame {
+        last = smooth;
         while k < hits.len() && (hits[k] as f64) <= ft { prev += 2.0; k += 1 }
         if smooth < prev { smooth += 0.4 } else { smooth = prev }
         prev = (prev - 0.2).max(0.0);
         ft += frame;
     }
-    let rate = (1.0 - smooth / 10.0).max(0.0);
-    (252, (184.0 * rate) as u8, (6.0 * rate) as u8)
+    // (the loop ran one frame past `t`: `last` is the value at `t`, `smooth` the next frame's)
+    let into = ((t - (ft - 2.0 * frame)) / frame).clamp(0.0, 1.0) as f32;
+    let v = if crate::extras::enabled() { last + (smooth - last) * into } else { last };
+    let k = (1.0 - v / 10.0).max(0.0);
+    (252, (184.0 * k) as u8, (6.0 * k) as u8)
 }
 
 #[cfg(test)]

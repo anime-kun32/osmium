@@ -24,6 +24,7 @@
 //! - the downloads panel coming back when osu!direct is reopened within 0.8 s: stays blank for that visit (`downloads::Panel::show`)
 //! - the fail animation drawn between its 60 Hz ticks: whole ticks (`Fail::anim`)
 //! - spinners turning smoothly between their 60 Hz updates: the angle steps (`skinned`, spinner drawing)
+//! - taiko's flying hit notes and drumroll reddening drawn between their 60 Hz updates: they step (`taiko`)
 //! - the supporter-only skin parts for everyone: only for a signed-in supporter (`supporter_skin`)
 //! - the ppy logo opening osmium's project page: the server's website (`run_menu`)
 //! - the "Cursor trail" option (cfg CursorTrail) turning the cursor's trail off: always drawn, as the skin has it (`skinned::set_cursor_trail`)
