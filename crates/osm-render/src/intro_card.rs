@@ -37,7 +37,7 @@ const AVATAR: f32 = 150.0;
 const SETTLE: f64 = 300.0;
 const SETTLE_MS: f64 = 400.0;
 const DROP: f32 = 24.0;
-/// the level bar's width (units); its fill grows with the lines' fade in (`SETTLE_MS`, OutCubic)
+/// the level bar's width (units); it fades in with the lines, its fill already at the level's fraction
 const BAR_W: f32 = 160.0;
 
 /// The entrance: the cookie rolls in from 320 units left over 1000 ms, the texts slide 40 units in over 700 ms from 300 ms on, all fading
@@ -156,10 +156,9 @@ impl UserCard {
             y += h / r;
         }
         if let Some((bg, fill, f, bh)) = bar {
-            let fill_k = k;
             let (x0, y0) = (x - BAR_W / 2.0 * r, (y + 8.0) * r);
             // as the users panel: the background at 0.4, the fill (252, 184, 6) at 0.7 additive, cut to the level's fraction
-            for (sp, cut, tint, a, add) in [(bg, 1.0, [1.0; 3], 0.4, false), (fill, f * fill_k, [252.0 / 255.0, 184.0 / 255.0, 6.0 / 255.0], 0.7, true)] {
+            for (sp, cut, tint, a, add) in [(bg, 1.0, [1.0; 3], 0.4, false), (fill, f, [252.0 / 255.0, 184.0 / 255.0, 6.0 / 255.0], 0.7, true)] {
                 if cut <= 0.0 { continue }
                 let w = BAR_W * r * sp.img.w as f32 / bg.img.w as f32 * bg.scale as f32 / sp.scale as f32 * cut;
                 cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: x0 + w / 2.0, cy: y0 + bh * r / 2.0, w, h: bh * r, ang: 0.0, uv: [0.0, 0.0, cut, 1.0], tint, alpha: a * k, additive: add });
