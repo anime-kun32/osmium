@@ -376,7 +376,9 @@ impl Ctx<'_> {
         let mut o = self.opts.borrow_mut();
         let c = &o.cfg;
         // ConfineMouse falls back to the legacy ConfineMouseToFullscreen (default on = Fullscreen)
-        let confine = match c.str("ConfineMouse") { Some("Always") => true, Some("Never") => false, Some(_) => self.fullscreen.get(), None => c.bool("ConfineMouseToFullscreen", true) && self.fullscreen.get() };
+        // the editor: stable shows the OS pointer (no game cursor), its raw handler is off and the cursor isn't confined
+        let edit = self.mode.get() == volume::Mode::Edit;
+        let confine = !edit && match c.str("ConfineMouse") { Some("Always") => true, Some("Never") => false, Some(_) => self.fullscreen.get(), None => c.bool("ConfineMouseToFullscreen", true) && self.fullscreen.get() };
         // watching in Play (replay / Auto): the OS pointer shows and raw input is off until the play ends. Exit:
         // input handling stops and the OS pointer shows (`Cursor.Show()`, next mode Exit); the screens fade the game cursor
         let exiting = !self.exit_at.get().is_nan();
@@ -387,8 +389,8 @@ impl Ctx<'_> {
         // 100), except while watching in Play, where stable keeps the game cursor too (`MouseManager.UpdateMouseCursorVisibility`)
         let extended = self.chat.borrow().extended();
         // stable's raw handler is inactive while the OS pointer's window cursor shows (the extended chat too): the OS pointer drives
-        let raw = c.bool("RawInput", false) && !watching && !exiting && !extended;
-        win.set_input(osm_render::window::Input { raw, sens: c.num("MouseSpeed", 1.0) as f32, abs_to_window: c.bool("AbsoluteToOsuWindow", raw), confine, os_cursor: watching || exiting || extended, tablet: c.bool("Tablet", false), alternate_touch: play && !self.paused.get() && !watching,
+        let raw = c.bool("RawInput", false) && !watching && !exiting && !extended && !edit;
+        win.set_input(osm_render::window::Input { raw, sens: c.num("MouseSpeed", 1.0) as f32, abs_to_window: c.bool("AbsoluteToOsuWindow", raw), confine, os_cursor: watching || exiting || extended || edit, tablet: c.bool("Tablet", false), alternate_touch: play && !self.paused.get() && !watching,
             touch_aim: play && !self.paused.get() && !watching && osm_render::extras::enabled() });
         let fade = |(shown, since, from): (bool, f64, f32)| from + (if shown { 1.0 } else { 0.0 } - from) * ((now - since) / if shown { 100.0 } else { 300.0 }).clamp(0.0, 1.0) as f32;
         let show_game = !extended || watching;
