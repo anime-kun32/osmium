@@ -38,7 +38,6 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
   --results <seconds>          how long the results screen shows (default: Options > Video export, 5)
   --compress <MB>              compress the video to about this file size when it would be bigger (1 MB = 1,000,000 bytes; a second encode;
                                a long video that would get too few bits is scaled down to as low as 360 lines, which looks better;
-                               a render that comes out bigger with the background parallax on is rendered again without it;
                                default: Options > Video export, 20; 0: off, best quality)
   --encoder auto|cpu|<name>    the video encoder: auto = the GPU's (NVIDIA, AMD, Intel, Apple) when ffmpeg can use it, else x264 on
                                the CPU; cpu = x264; or an ffmpeg encoder name (default: Options > Video export, auto)
@@ -487,8 +486,8 @@ pub fn run(a: &[String], inst: &Path) {
     });
     // song time the intro card is gone by: the skip point, or its own fade's end (`fade_at` + 500 real ms) if sooner
     let card_gone = intro_card.as_ref().map(|(at, c)| (*at).min((start_at + (c.fade_at() + 500.0) * tempo * freq).ceil() as i32));
-    // the scrolling song title comes in once the intro card is gone
-    if let Some(gone) = card_gone { bg.title_from = gone.max(0) }
+    // the scrolling song title comes in with the HUD, when the map starts
+    if intro_card.is_some() { bg.title_from = session.t_start.max(0) }
     // the sound effect stream (plays on while the music is held)
     let mut sfx = osm_audio::Mixer::new(None, 0.0);
     let music_hz = music.native_hz() as f32;
@@ -1005,15 +1004,6 @@ pub fn run(a: &[String], inst: &Path) {
     // (on the safe side: AAC runs a little over its 192 kb/s, and the container adds ~1 %)
     let plain_mb = (std::fs::metadata(&video_tmp).map_or(0, |m| m.len()) as f64 + secs * 200_000.0 / 8.0) * 1.02 / 1e6;
     if compress > 0.0 && plain_mb <= compress { eprintln!("osmium: {plain_mb:.1} MB, already under {compress} MB: not compressed") }
-    // over the size with the background parallax on: rendered again without it (a background that moves all the time costs most of
-    // the bits, so the compressed video looks better without it); stdout tells the game, for its notification
-    if encoded && compress > 0.0 && plain_mb > compress && parallax > 0.0 {
-        let _ = (std::fs::remove_file(&video_tmp), std::fs::remove_file(&audio_tmp));
-        eprintln!("osmium: {plain_mb:.1} MB is over {compress} MB: rendering again without the parallax");
-        run(&[a, &["--parallax".to_string(), "0".to_string()]].concat(), inst);
-        println!("{PARALLAX_OFF} {compress} MB)");
-        return;
-    }
     let ok = encoded && match (compress > 0.0 && plain_mb > compress).then(|| bitrates(compress, secs)) {
         None => {
             let mut c = osm_assets::command("ffmpeg");
@@ -1251,7 +1241,7 @@ impl Ctx<'_> {
         let tmp = std::env::temp_dir().join(format!("osmium-export-{}-{}.osr", std::process::id(), self.renders.borrow().len() + now as usize));
         let log = std::fs::create_dir_all(self.inst.join("Logs")).and_then(|_| std::fs::File::create(self.inst.join("Logs").join("render.log")));
         let child = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&tmp, osr)).and_then(|_| std::env::current_exe()).and_then(|exe| osm_assets::command(exe)
-            .args(["--no-copy", "--render"]).arg(&tmp).arg(&out).args(render_args(self.known_player(player).map(|k| k.0))).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped())
+            .args(["--no-copy", "--render"]).arg(&tmp).arg(&out).args(render_args(self.known_player(player).map(|k| k.0))).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
             .stderr(log.map_or(std::process::Stdio::null(), std::process::Stdio::from)).spawn());
         let mut n = self.notes.borrow_mut();
         match child {
@@ -1269,11 +1259,7 @@ impl Ctx<'_> {
             let Ok(Some(st)) = c.try_wait() else { return true };
             let _ = std::fs::remove_file(&*tmp);
             let mut n = self.notes.borrow_mut();
-            // (its stdout: one short line at most, read once it has exited)
-            let mut said = String::new();
-            if let Some(mut o) = c.stdout.take() { let _ = std::io::Read::read_to_string(&mut o, &mut said); }
-            let note = said.lines().find(|l| l.starts_with(PARALLAX_OFF)).map_or(String::new(), |l| format!(". {l}"));
-            if st.success() { n.show(&format!("Video saved to {}{note}", out.display()), [138, 43, 226], 6000.0, Some(format!("file:{}", out.display())), now, h) }
+            if st.success() { n.show(&format!("Video saved to {}", out.display()), [138, 43, 226], 6000.0, Some(format!("file:{}", out.display())), now, h) }
             else { n.show_default("The video export failed (see Logs/render.log).", now, h) }
             false
         });
@@ -1294,9 +1280,6 @@ impl Ctx<'_> {
 
 /// `start_render`'s extra arguments: the bancho server (the export looks the player up there) and the player's id and country when the
 /// game knows them (`Ctx::known_player`).
-/// The start of the line an export prints on stdout when it turned the parallax off (the game shows it with its notification).
-const PARALLAX_OFF: &str = "Background parallax turned off (the video was over";
-
 fn render_args(known: Option<(i32, Option<String>)>) -> Vec<String> {
     let mut a = vec![];
     if let Some(s) = osm_render::bancho::server() { a.extend(["--devserver".to_string(), s.to_string()]) }
