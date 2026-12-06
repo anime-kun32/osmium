@@ -25,13 +25,14 @@ pub enum Tier { Main, Play }
 
 /// What the menu wants the caller to do.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { None, Solo, Exit, /// the osu!direct tab or D: open osu!direct
+pub enum Action { None, Solo, /// the Edit button: song select for the editor
+    Edit, Exit, /// the osu!direct tab or D: open osu!direct
     Direct, /// a music control (top right) or its key
     Music(crate::music::Music), /// the Options button: toggle the options panel
     Options,
     /// Esc / Q on the main tier, or Exit with `confirm_exit`: ask first, then call `exit` if confirmed
     ConfirmExit,
-    /// a feature this port doesn't have yet (editor, multiplayer): "Not implemented"
+    /// a feature this port doesn't have yet (multiplayer): "Not implemented"
     NotImplemented,
     /// the user panel was clicked: sign in, or the profile
     User,
@@ -879,11 +880,12 @@ impl Menu {
                 "play" => this.goto(Tier::Play, now),
                 "back" => this.goto(Tier::Main, now),
                 "freeplay" => { *action = Action::Solo; this.start_collapse(now, idx) }
+                "edit" => { *action = Action::Edit; this.start_collapse(now, idx) }
                 "exit" if this.confirm_exit => *action = Action::ConfirmExit,
                 "exit" => { this.start_exit(now, sounds); *action = Action::Exit }
                 // Opens the options panel (expanded)
                 "options" => *action = Action::Options,
-                _ => *action = Action::NotImplemented, // edit / multiplayer
+                _ => *action = Action::NotImplemented, // multiplayer
             }
         };
         // buttons: hover + click (front-most first). The logo (depth 0.98) is above the buttons (0.8), so it takes the mouse first.
@@ -1583,7 +1585,7 @@ mod tests {
     }
 
     #[test]
-    fn edit_is_not_implemented() {
+    fn edit_opens_the_editor_select() {
         let inst = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
         if !inst.exists() { return eprintln!("skip: no install") }
         let res: Vec<Resources> = osm_assets::builtin();
@@ -1592,8 +1594,8 @@ mod tests {
         let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
         let audio = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
         // the first E only wakes the idle menu, the next one is the Edit button
-        assert!(m.update(100.0, (0.0, 0.0), 0, &['e'], (1280, 720), &audio, false).1 != Action::NotImplemented);
-        assert!(m.update(200.0, (0.0, 0.0), 0, &['e'], (1280, 720), &audio, false).1 == Action::NotImplemented);
+        assert!(m.update(100.0, (0.0, 0.0), 0, &['e'], (1280, 720), &audio, false).1 != Action::Edit);
+        assert!(m.update(200.0, (0.0, 0.0), 0, &['e'], (1280, 720), &audio, false).1 == Action::Edit);
     }
 
     #[test]

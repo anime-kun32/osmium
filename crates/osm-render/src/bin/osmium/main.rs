@@ -1,5 +1,5 @@
 //! usage: [OSU_PATH=<osu! install>] [OSMIUM_DATA=<data folder>] osmium [map.osu] [w h]      (needs `--features window`; no OSMIUM_DATA = the per-user data folder, see `default_dir`)
-//!        osmium --frame|--skinned|--menu|--video ...   (headless frame / video dumps, see `view.rs`)
+//!        osmium --frame|--skinned|--menu|--video|--edit ...   (headless frame / video dumps, see `view.rs`)
 //! Without a map: title screen + menu; Play > Solo opens song select (↑↓ difficulty, ←→ set, Enter / click the selected panel plays, Esc back),
 //! which comes back after each play. The first menu plays stable's intro ("welcome to osu!"); Exit plays the outro ("see ya", fade to black). With a map: straight into that map.
 //! Fullscreen (borderless) when the cfg says `Fullscreen = 1` (default) and no [w h] is given; Alt+Enter (menu / song select) toggles. The window is resizable (frames are re-rendered at the new size). Z / X (the osu! click bindings, or the mouse buttons) hit, Esc leaves. OSM_MODS=<bitmask> sets the starting mods (song select's mod selection changes them),
@@ -22,6 +22,7 @@ mod platform;
 mod menu_screen;
 mod direct_screen;
 mod wizard;
+mod edit;
 mod select_screen;
 mod play;
 mod rank;
@@ -33,6 +34,7 @@ use platform::*;
 use menu_screen::*;
 use direct_screen::*;
 use wizard::*;
+use edit::*;
 use select_screen::*;
 use play::*;
 use rank::*;
@@ -160,6 +162,10 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     full_import: std::cell::Cell<bool>, changed: RefCell<Vec<PathBuf>>,
     /// Songs/ folders whose changes the watcher ignores, until (game ms; stable turns its watcher off while a map updates)
     watch_mute: RefCell<Vec<(PathBuf, f64)>>,
+    /// song select's beatmap options picked Edit: the map it returns opens in the editor, not in play
+    edit_next: std::cell::Cell<bool>,
+    /// song select was opened by the menu's Edit button: picking a map edits it (until song select is left with Back)
+    edit_select: std::cell::Cell<bool>,
     /// the last map an import added, selected when song select opens next
     // shortcut: only imports set it; stable also sets it for maps the startup scan finds that the database lacks, do that when the scan reports them
     last_added: RefCell<Option<PathBuf>>, library_gen: std::cell::Cell<u32>, /// `menu-background-N` index, 0 = not picked yet (stable keeps it for the session)
@@ -687,7 +693,7 @@ fn game_main() {
     };
     if let Some(raw) = mirror { match osm_render::direct::parse_mirror(&raw) { Ok(m) => osm_render::direct::set_mirror(m), Err(e) => fatal(&e) } }
     if regen { osm_assets::local::regenerate() }
-    if a.first().is_some_and(|f| ["--frame", "--skinned", "--menu", "--video"].contains(&f.as_str())) { return view::run(&a) }
+    if a.first().is_some_and(|f| ["--frame", "--skinned", "--menu", "--video", "--edit"].contains(&f.as_str())) { return view::run(&a) }
     // (the Wii U runs from its app folder on the SD card; with OSMIUM_DATA it runs in place too)
     let own_data = osm_assets::env_var("OSMIUM_DATA").is_none();
     if !no_copy && own_data && !cfg!(target_os = "cafe") {
@@ -766,7 +772,7 @@ fn game_main() {
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), threaded: std::cell::Cell::new(cfg_threaded), hdr: std::cell::Cell::new(cfg_hdr), keep_rates: Default::default(), object_k: std::cell::Cell::new(1.0), restart: Default::default(), offset_wizard: Default::default(),
         perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
-        full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), discord: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
+        full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), edit_next: Default::default(), edit_select: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), discord: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
         chat: RefCell::new(chat), chat_play: Default::default(), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_osr: Default::default(), renders: Default::default(), watch_replay: Default::default(), open_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), watch_online: Default::default(), watch_date: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
         downloads: Default::default(), dl_panel: RefCell::new(osm_render::downloads::Panel::new(&skin, builtin)), dl_abort: Default::default(), in_direct: Default::default(),
         row_dls: Default::default(), direct_next: Default::default(), bg_loading: Default::default(), np_path: Default::default(), folder_count: Default::default(), dl_events: Default::default(), import_rows: Default::default(), import_unpicks: Default::default(), import_chan: mpsc::channel(), import_events: Default::default(), import_progress: Default::default(), import_picks: Default::default(), redownload: Default::default(), pickup: mpsc::channel(), lent_set_ids: Default::default(), goto_set: Default::default(), preview_audio: Default::default(), preview_fade: Default::default(), preview_out: Default::default(), preview_next: Default::default(), preview_t: std::cell::Cell::new(f64::NAN), preview_held: Default::default(),
@@ -804,7 +810,7 @@ fn game_main() {
                     PLAY_SEED.store(seed, Relaxed);
                     game(&mut win, &ctx, &m, Some(inputs));
                     ctx.mods.set(keep);
-                } else { while game(&mut win, &ctx, &m, None) {} }
+                } else if ctx.edit_next.take() { run_editor(&mut win, &ctx, &m) } else { while game(&mut win, &ctx, &m, None) {} }
                 match ctx.preview_play.take() { Some(p) if win.is_open() => m = p, _ => break }
             }
             // the Exit sequence (or a restart, e.g. CompatibilityContext switched in the options) ran during the play / its ranking

@@ -293,6 +293,8 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
                 if let Some(name) = coll_delete.take().filter(|_| id == "coll-delete-yes") { cd.remove(&name) }
                 cd.reopen(now);
             }
+            // Edit: the editor on the selected map (stable's ChangeMode(Edit))
+            Some("edit") if leaving.is_none() => if let Some(p) = sel.selected().map(|d| d.path.clone()) { ctx.edit_next.set(true); leaving = Some(Some(p)); ctx.fade_out(false) },
             Some(id) if beatmap_option(ctx, &mut sel, id, h as f32, &mut || { if let Some(mut e) = engine.take() { e.stop() } *track = None }) => {
                 switch = sel.selected().map(|d| d.path.clone());
             }
@@ -351,8 +353,10 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
                 ctx.mods.set(m);
             }
             // no fade: the player starts at once over the song select's outro (`ChangeMode(Play, false, 1000)`)
+            // the editor's song select fades out to the editor
+            Action::Play if ctx.edit_select.get() => if let Some(p) = sel.selected().map(|d| d.path.clone()).filter(|_| leaving.is_none()) { ctx.edit_next.set(true); leaving = Some(Some(p)); ctx.fade_out(false) },
             Action::Play => if let Some(p) = sel.selected().map(|d| d.path.clone()) { sel.start_play(now); break Some(p) }
-            Action::Back => { leaving = Some(None); ctx.fade_out(false) }
+            Action::Back => { ctx.edit_select.set(false); leaving = Some(None); ctx.fade_out(false) }
             Action::Score(k) if leaving.is_none() => { score_view = Some(k); leaving = Some(None); ctx.fade_out(false) }
             Action::ScoreMenu(k) => if let Some(sc) = sel.score(k).cloned() {
                 use osm_render::dialog::{Dialog, GRAY, YELLOW_GREEN};
@@ -470,7 +474,6 @@ pub(crate) fn delete_options(ctx: &Ctx, sel: &osm_render::select::SongSelect) ->
 
 /// A beatmap options pick (and the prompts it opens). Remove from Unplayed: clears the flag and notifies in SkyBlue for 3000 ms.
 /// Deleting stops the music first (`free_music`) and returns true: the selection moved, its preview starts anew.
-/// shortcut: the editor is not ported (the "Not implemented" notice).
 pub(crate) fn beatmap_option(ctx: &Ctx, sel: &mut osm_render::select::SongSelect, id: &str, h: f32, free_music: &mut dyn FnMut()) -> bool {
     use osm_render::dialog::*;
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;

@@ -10,7 +10,9 @@ use std::{collections::HashMap, sync::{atomic::Ordering::Relaxed, Arc}};
 
 /// stable's OsuModes as far as the overlay cares: `Select` stands for every mode that is neither Menu nor Play (ranking too).
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Mode { Menu, Select, Play }
+pub enum Mode { Menu, Select, Play,
+    /// the editor: its own wheel and key handlers sit above the overlay's priority and take everything, Alt or not
+    Edit }
 
 /// What the overlay took this frame, so the screen underneath ignores it.
 #[derive(Default, Debug, PartialEq)]
@@ -170,7 +172,7 @@ impl Volume {
 
     /// Volume input allowed in this mode (stable's `ValidInCurrentMode`): Alt held or a knob hovered (stable's `Visible` is the hover, not
     /// the overlay being shown), else only in the menu and in play (MouseDisableWheel off). Elsewhere the screen gets the wheel / arrows.
-    fn allowed(&self, mode: Mode, alt: bool) -> bool { alt || self.hover.is_some() || mode == Mode::Menu || (mode == Mode::Play && !self.wheel_disabled) }
+    fn allowed(&self, mode: Mode, alt: bool) -> bool { mode != Mode::Edit && (alt || self.hover.is_some() || mode == Mode::Menu || (mode == Mode::Play && !self.wheel_disabled)) }
 
     /// The first step only shows the overlay.
     fn step(&mut self, d: i32, now: f64, mode: Mode, alt: bool, ticks: &mut Vec<f32>) -> bool {

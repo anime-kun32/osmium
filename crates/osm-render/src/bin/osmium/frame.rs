@@ -121,7 +121,7 @@ impl Ctx<'_> {
         let o_blank = chat_keys || chat_mouse;
         // Ctrl+O opens the panel outside gameplay
         let ctrl = win.is_key_down(Key::ControlLeft) || win.is_key_down(Key::ControlRight);
-        let ctrl_o = ctrl && win.is_key_pressed(Key::KeyO) && mode != volume::Mode::Play && !dialog;
+        let ctrl_o = ctrl && win.is_key_pressed(Key::KeyO) && mode != volume::Mode::Play && mode != volume::Mode::Edit && !dialog;
         if ctrl_o { o.open(now) }
         let hit = |c| !dialog && (win.is_key_pressed(c) || win.key_repeats(c) > 0);
         let oi = if dialog || o_blank { options::In { mouse: if chat_mouse || dialog { (-1e4, -1e4) } else { mouse }, left: !chat_mouse && !dialog && buttons & 3 != 0, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false } } else {

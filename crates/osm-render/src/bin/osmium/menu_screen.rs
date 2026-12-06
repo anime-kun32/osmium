@@ -274,6 +274,8 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         match action {
             // Solo: song select once the screen faded to black
             menu::Action::Solo => ctx.fade_out(false),
+            // stable's SelectEdit: song select whose pick opens the editor
+            menu::Action::Edit => { ctx.edit_select.set(true); ctx.fade_out(false) }
             menu::Action::Direct => if !ctx.fading_out() { direct_next = true; ctx.fade_out(false) }
             menu::Action::Exit => {}
             menu::Action::NotImplemented => ctx.not_implemented(h as f32),

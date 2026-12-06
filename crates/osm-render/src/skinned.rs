@@ -22,11 +22,11 @@ struct OldSpinner { bg: Option<Sp>, circle: Sp, metre: Option<Sp> }
 struct CursorSprites { cursor: Sp, middle: Option<Sp>, trail: Sp }
 
 pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any source), else the built-in `menu-osu-shockwave`
-    ripple: Option<Sp>, spinner: Option<SpinnerSprites>, circle: Sp, overlay: Sp, approach: Sp, ball: Vec<Sp>, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, /// `followpoint-N` frames (else `followpoint`)
+    ripple: Option<Sp>, spinner: Option<SpinnerSprites>, pub(crate) circle: Sp, pub(crate) overlay: Sp, pub(crate) approach: Sp, pub(crate) ball: Vec<Sp>, ball_spec: Option<Sp>, ball_nd: Option<Sp>, follow: Sp, /// `followpoint-N` frames (else `followpoint`)
     followpoint: Vec<Sp>, tick: Sp, /// `sliderscorepoint` is the built-in one (drawn additive)
     tick_builtin: bool, /// the built-in `flashlightv2` overlay (Flashlight mod)
-    flashlight: Option<Sp>, arrow: Sp, /// `reversearrow` is the built-in one (turns black on bright combo colours)
-    arrow_builtin: bool, digits: Vec<Sp>, /// judgement frames (`hit300-N`, else `hit300`)
+    flashlight: Option<Sp>, pub(crate) arrow: Sp, /// `reversearrow` is the built-in one (turns black on bright combo colours)
+    pub(crate) arrow_builtin: bool, digits: Vec<Sp>, /// judgement frames (`hit300-N`, else `hit300`)
     hits: Vec<(&'static str, Vec<Sp>)>, /// the `scoreentry` font (digits, comma, dot, percent, x)
     pub(crate) entry: Vec<(char, Sp)>, /// stable's default faces: Aller, Aller Light, Aller Bold (key-overlay labels, lazer layout texts)
     pub(crate) label_font: [Option<fontdue::Font>; 3], /// rendered key-overlay labels by (key, px bits)
@@ -49,14 +49,14 @@ pub struct Sprites { cursor: Option<CursorSprites>, /// `cursor-ripple` (any sou
     /// the skin's skin.ini (defaults for the Default skin); `default_skin`: no user skin folder
     pub ini: osm_assets::skin::SkinIni, pub default_skin: bool,
     /// skin Combo1..8 (used when the beatmap has none), SliderBorder, SliderTrackOverride, SliderBall
-    pub(crate) combo: Vec<(u8, u8, u8)>, border: (u8, u8, u8), track: Option<(u8, u8, u8)>, ball_tint: (u8, u8, u8),
+    pub(crate) combo: Vec<(u8, u8, u8)>, border: (u8, u8, u8), track: Option<(u8, u8, u8)>, pub(crate) ball_tint: (u8, u8, u8),
     /// the ball may take the combo colour: built-in frames or skin.ini AllowSliderBallTint
-    ball_combo: bool,
+    pub(crate) ball_combo: bool,
     /// FontCombo glyphs (`font` is FontScore)
     pub(crate) combo_font: Vec<(char, Sp)>,
     /// slider head / tail circle + overlay: first existing of `sliderstartcircle` / `sliderendcircle` and `hitcircle`, overlay = that name + "overlay"
     /// (some objects override the names); a missing overlay is not drawn
-    head: (Sp, Option<Sp>), tail: (Sp, Option<Sp>),
+    pub(crate) head: (Sp, Option<Sp>), pub(crate) tail: (Sp, Option<Sp>),
     /// Target Practice: its circle (`target`, else `hitcircle`, + overlay) and the pieces a hit breaks it into (`target-pt-N` +
     /// `targetoverlay-pt-N`)
     target: (Sp, Option<Sp>), target_pieces: Vec<(Option<Sp>, Option<Sp>)>,
@@ -705,7 +705,7 @@ impl Scene {
 
     /// Spinners (new-style art): all sprites sit at the screen centre x, y = 248 (virtual; `29 + 219`, std play), 0.625 sprite scale.
     /// The drawn part of a slider's path at `t`: snaking grows it over [start - preempt, start - preempt*2/3]
-    fn body_path<'a>(&self, start: i32, sl: &'a osm_beatmap::slider::SliderInfo, t: i32) -> std::borrow::Cow<'a, [(f32, f32)]> {
+    pub(crate) fn body_path<'a>(&self, start: i32, sl: &'a osm_beatmap::slider::SliderInfo, t: i32) -> std::borrow::Cow<'a, [(f32, f32)]> {
         let k = if self.snaking { ((t - (start - self.preempt)) as f32 / (self.preempt as f32 / 3.0)).min(1.0) } else { 1.0 };
         if k >= 1.0 { sl.path.as_slice().into() } else { slider_body::snake(&sl.path, k.max(0.0) * sl.length as f32).into() }
     }
@@ -723,7 +723,7 @@ impl Scene {
         })
     }
 
-    fn draw_spinners(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32) {
+    pub(crate) fn draw_spinners(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32) {
         let w = cv.w;
         let Some(s) = &sp.spinner else { return };
         let (cx, cy, k) = (w as f32 / 2.0, 248.0 * ratio, 0.625);
@@ -972,15 +972,15 @@ impl Scene {
         match &self.target { Some(beats) => dim_between(c, white, 0.45, start - beats[oi] - 96, start - beats[oi], t), None => dimmed(c, white, start, t) }
     }
 
-    fn col(&self, o: &Obj, sp: &Sprites) -> (u8, u8, u8) {
+    pub(crate) fn col(&self, o: &Obj, sp: &Sprites) -> (u8, u8, u8) {
         crate::combo_colour(if self.beatmap_skin { o.combo_ix } else { o.combo_ix_plain }, self.beatmap_skin && self.bm_colours, &self.bm_combo, sp)
     }
 
     /// Slider track colour: SliderTrackOverride (beatmap, then skin) when set, else the combo colour.
-    fn track(&self, o: &Obj, sp: &Sprites) -> [u8; 3] { let c = self.bm_track.filter(|_| self.beatmap_skin).or(sp.track).unwrap_or_else(|| self.col(o, sp)); [c.0, c.1, c.2] }
+    pub(crate) fn track(&self, o: &Obj, sp: &Sprites) -> [u8; 3] { let c = self.bm_track.filter(|_| self.beatmap_skin).or(sp.track).unwrap_or_else(|| self.col(o, sp)); [c.0, c.1, c.2] }
 
     /// SliderBorder: the beatmap's, else the skin's.
-    fn border(&self, sp: &Sprites) -> [u8; 3] { let c = self.bm_border.filter(|_| self.beatmap_skin).unwrap_or(sp.border); [c.0, c.1, c.2] }
+    pub(crate) fn border(&self, sp: &Sprites) -> [u8; 3] { let c = self.bm_border.filter(|_| self.beatmap_skin).unwrap_or(sp.border); [c.0, c.1, c.2] }
 
     fn draw_cursor(&self, cv: &mut Canvas, sp: &Sprites, t: i32, ratio: f32, at: impl Fn(f32, f32) -> (f32, f32)) {
         let (inp, t, frac) = self.cursor_inputs(t);
@@ -2197,7 +2197,7 @@ fn hud_text_add(cv: &mut Canvas, sp: &Sprites, text: &str, x: f32, y: f32, ratio
     }
 }
 
-fn number(cv: &mut Canvas, sp: &Sprites, cx: f32, cy: f32, unit: f32, n: i32, alpha: f32, ts: f32) {
+pub(crate) fn number(cv: &mut Canvas, sp: &Sprites, cx: f32, cy: f32, unit: f32, n: i32, alpha: f32, ts: f32) {
     let ds: Vec<&Sp> = n.to_string().bytes().map(|b| &sp.digits[(b - b'0') as usize]).collect();
     let lw = |d: &Sp| d.img.w as f32 / d.scale as f32 * ts; // logical px at text scale
     let gap = -sp.ini.overlap("HitCircleOverlap") as f32 * ts;

@@ -115,6 +115,35 @@ pub fn run(a: &[String]) {
         std::fs::write(&a[4], to_ppm(&buf, w, h)).expect("write");
         return;
     }
+    if a.first().map(String::as_str) == Some("--edit") {
+        // osmium --edit <map.osu> <time_ms> <out.ppm> [w h]   (an editor frame; OSM_EDIT_KEYS="ctrl+A,D3,...": keys pressed first, OSM_EDIT_CLICK=x,y: a click, OSM_EDIT_MOUSE=x,y: the mouse)
+        use osm_assets::{Resources, SkinLookup};
+        let res: Vec<Resources> = osm_assets::builtin();
+        let builtin: Vec<&Resources> = res.iter().collect();
+        let path = std::path::PathBuf::from(&a[1]);
+        let skin = SkinLookup { beatmap_dir: path.parent().map(Into::into), skin_dir: std::env::var_os("OSM_SKIN").map(Into::into), builtin: &builtin, hires: true };
+        let sprites = osm_render::skinned::Sprites::load(&skin).expect("default sprites");
+        let (w, h) = (a.get(4).and_then(|s| s.parse().ok()).unwrap_or(1280), a.get(5).and_then(|s| s.parse().ok()).unwrap_or(720));
+        let src = osm_beatmap::decode(&std::fs::read(&path).expect("read map"));
+        let mut ed = osm_render::editor::Editor::new(path, src, 300000.0, &skin, &builtin, &osm_render::options::Cfg::default(), None, "tip".into(), 0.0);
+        ed.set_time(a[2].parse().expect("time_ms"));
+        let mouse = std::env::var("OSM_EDIT_MOUSE").ok().and_then(|m| { let (x, y) = m.split_once(',')?; Some((x.parse().ok()?, y.parse().ok()?)) }).unwrap_or((0.0, 0.0));
+        let binds: Vec<(&'static str, &'static str)> = osm_render::bindings::LIST.iter().map(|l| (l.0, l.2)).collect();
+        for k in std::env::var("OSM_EDIT_KEYS").unwrap_or_default().split(',').filter(|k| !k.is_empty()) {
+            let (ctrl, k) = match k.strip_prefix("ctrl+") { Some(k) => (true, k), None => (false, k) };
+            let k: &'static str = Box::leak(k.to_string().into_boxed_str());
+            ed.update(0.0, &osm_render::editor::In { mouse, ctrl, keys: vec![(k, true)], binds: binds.clone(), ..Default::default() }, (w, h));
+        }
+        if let Some((x, y)) = std::env::var("OSM_EDIT_CLICK").ok().and_then(|m| { let (x, y) = m.split_once(',')?; Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?)) }) {
+            ed.update(0.0, &osm_render::editor::In { mouse: (x, y), binds: binds.clone(), ..Default::default() }, (w, h));
+            ed.update(0.0, &osm_render::editor::In { mouse: (x, y), left: true, left_down: true, binds: binds.clone(), ..Default::default() }, (w, h));
+            ed.update(0.0, &osm_render::editor::In { mouse: (x, y), left_up: true, binds: binds.clone(), ..Default::default() }, (w, h));
+        }
+        ed.update(20000.0, &osm_render::editor::In { mouse, binds, ..Default::default() }, (w, h));
+        let cv = ed.draw(20000.0, (w, h), &sprites, mouse);
+        std::fs::write(&a[3], to_ppm(&cv.raster(), w, h)).expect("write");
+        return;
+    }
     let a = &a[1..]; // --frame
     let (w, h) = (a.get(3).and_then(|s| s.parse().ok()).unwrap_or(640), a.get(4).and_then(|s| s.parse().ok()).unwrap_or(480));
     let buf = Scene::new(&load(&a[0]), 0).render(a[1].parse().expect("time_ms"), w, h);
