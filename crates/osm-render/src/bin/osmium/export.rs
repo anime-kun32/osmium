@@ -37,6 +37,7 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
   --rate <x>                   the Double Time / Nightcore or Half Time speed (default: the replay's own, else 1.5 / 0.75)
   --results <seconds>          how long the results screen shows (default: Options > Video export, 5)
   --compress <MB>              compress the video to about this file size when it would be bigger (1 MB = 1,000,000 bytes; a second encode;
+                               a long video that would get too few bits is scaled down to as low as 360 lines, which looks better;
                                default: Options > Video export, 20; 0: off, best quality)
   --encoder auto|cpu|<name>    the video encoder: auto = the GPU's (NVIDIA, AMD, Intel, Apple) when ffmpeg can use it, else x264 on
                                the CPU; cpu = x264; or an ffmpeg encoder name (default: Options > Video export, auto)
@@ -1013,22 +1014,26 @@ pub fn run(a: &[String], inst: &Path) {
         Some(None) => fatal(&format!("{compress} MB is too small for a {secs:.0} s video")),
         // a GPU encoder at a constant bitrate that fills the size (it lands on it)
         Some(Some((video_k, audio_k))) if enc.name != "libx264" => {
-            eprintln!("osmium: compressing to {compress} MB ({video_k} kb/s video, {audio_k} kb/s audio)");
+            let (sw, sh) = compress_size(w, h, fps, video_k);
+            let scale = ["-vf".to_string(), format!("scale={sw}:{sh}:flags=lanczos")];
+            eprintln!("osmium: compressing to {compress} MB ({video_k} kb/s video at {sw}x{sh}, {audio_k} kb/s audio)");
             let mut c = osm_assets::command("ffmpeg");
             c.args(["-y", "-v", "error", "-i"]).arg(&video_tmp);
             audio_in(&mut c);
-            c.args(["-c:v", enc.name]).args((enc.bitrate)(video_k)).args(tags).args(["-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", &format!("{audio_k}k"), "-shortest"]).arg(out);
+            c.args(&scale).args(["-c:v", enc.name]).args((enc.bitrate)(video_k)).args(tags).args(["-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", &format!("{audio_k}k"), "-shortest"]).arg(out);
             c.status().is_ok_and(|s| s.success())
         }
         // x264: two passes at the bitrate that fills the size: the first one measures, the second one encodes
         Some(Some((video_k, audio_k))) => {
-            eprintln!("osmium: compressing to {compress} MB ({video_k} kb/s video, {audio_k} kb/s audio)");
+            let (sw, sh) = compress_size(w, h, fps, video_k);
+            let scale = ["-vf".to_string(), format!("scale={sw}:{sh}:flags=lanczos")];
+            eprintln!("osmium: compressing to {compress} MB ({video_k} kb/s video at {sw}x{sh}, {audio_k} kb/s audio)");
             let log = tmp.with_extension("pass");
             let pass = |n: &str| {
                 let mut c = osm_assets::command("ffmpeg");
                 c.args(["-y", "-v", "error", "-i"]).arg(&video_tmp);
                 if n == "2" { audio_in(&mut c) }
-                c.args(["-c:v", "libx264", "-preset", "medium", "-b:v", &format!("{video_k}k"), "-pass", n, "-passlogfile"]).arg(&log).args(tags);
+                c.args(&scale).args(["-c:v", "libx264", "-preset", "slow", "-b:v", &format!("{video_k}k"), "-pass", n, "-passlogfile"]).arg(&log).args(tags);
                 if n == "1" { c.args(["-an", "-f", "null", "-"]); } else { c.args(["-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", &format!("{audio_k}k"), "-shortest"]).arg(out); }
                 c.status().is_ok_and(|s| s.success())
             };
@@ -1083,6 +1088,25 @@ fn bitrates(mb: f64, secs: f64) -> Option<(u32, u32)> {
     let audio = if total >= 2000.0 { 192.0 } else if total >= 800.0 { 128.0 } else { 64.0 };
     let video = total - audio;
     (video >= 50.0).then_some((video as u32, audio as u32))
+}
+
+/// The size a compressed video is encoded at: the render's own while it gets at least 0.017 bits a pixel a frame, else the largest of
+/// 1080, 900, 720, 540, 480 and 360 lines (same aspect, even sizes) that does, 360 at the least. Measured (VMAF on a 149 s replay at
+/// 720p60, blur 32): at 450 kb/s 720p scores 72.6, 480p 77.0 (worst 5 % 60 -> 72); at 1400 kb/s 720p stays best; 900 kb/s is the turn.
+fn compress_size(w: usize, h: usize, fps: u32, video_k: u32) -> (usize, usize) {
+    let fits = |sw: usize, sh: usize| video_k as f64 * 1000.0 / (sw as f64 * sh as f64 * fps as f64) >= 0.017;
+    if fits(w, h) { return (w, h) }
+    let at = |lines: usize| (((w as f64 * lines as f64 / h as f64 / 2.0).round() as usize * 2).max(2), lines);
+    [1080, 900, 720, 540, 480].into_iter().filter(|&l| l < h).map(at).find(|&(sw, sh)| fits(sw, sh)).unwrap_or(if h > 360 { at(360) } else { (w, h) })
+}
+
+#[test]
+fn compress_lowers_the_size_only_when_the_bitrate_is_short() {
+    assert_eq!(compress_size(1280, 720, 60, 1400), (1280, 720));
+    assert_eq!(compress_size(1280, 720, 60, 900), (960, 540));
+    assert_eq!(compress_size(1280, 720, 60, 450), (854, 480));
+    assert_eq!(compress_size(1280, 720, 60, 100), (640, 360));
+    assert_eq!(compress_size(320, 240, 60, 10), (320, 240));
 }
 
 #[test]
