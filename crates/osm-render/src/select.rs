@@ -3544,6 +3544,13 @@ pub(crate) fn wrap_lines(font: &fontdue::Font, s: &str, px: f32, max: Option<f32
                 let sep = if k > 0 && n == 0 { " " } else { "" };
                 let cand = format!("{cur}{}{piece}", if cur.is_empty() { "" } else { sep });
                 if room.is_some_and(|m| width(font, &cand, px) > m) && !cur.is_empty() { lines.push(std::mem::replace(&mut cur, piece)) } else { cur = cand }
+                // a word wider than the box on its own line: GDI+ breaks it between characters
+                while let Some(m) = room.filter(|&m| width(font, &cur, px) > m && cur.chars().count() > 1) {
+                    let mut cut = cur.char_indices().skip(1).take_while(|&(i, _)| width(font, &cur[..i], px) <= m).last().map_or(0, |(i, _)| i);
+                    if cut == 0 { cut = cur.char_indices().nth(1).unwrap().0 }
+                    let rest = cur.split_off(cut);
+                    lines.push(std::mem::replace(&mut cur, rest));
+                }
             }
         }
         lines.push(cur);

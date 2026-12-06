@@ -280,3 +280,19 @@ mod play_warnings {
         assert!(n.boxes.is_empty() && n.queue.len() == 1);
     }
 }
+
+#[cfg(test)]
+mod long_words {
+    #[test]
+    fn a_word_wider_than_the_box_breaks_inside_it() {
+        let res = osm_assets::builtin();
+        let b: Vec<&osm_assets::Resources> = res.iter().collect();
+        if b.is_empty() { return eprintln!("skip: no assets") }
+        let skin = osm_assets::SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut n = super::Notifications::new(&skin, &b);
+        n.show("Saved replay to /home/user/.local/share/osmium/Replays/someone_-_Some_Artist_-_Song_Title_Easy_2026-12-06_Osu.osr", super::RED, 5000.0, None, 0.0, 1080.0);
+        let t = n.tex.as_ref().unwrap();
+        let inner = t.img.w as f32 / t.scale as f32 * 0.625 * 0.9 * 1080.0 / 480.0;
+        assert!(n.boxes[0].img.w as f32 <= inner + 1.0, "{} > {inner}", n.boxes[0].img.w);
+    }
+}
