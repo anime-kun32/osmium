@@ -870,6 +870,13 @@ pub fn run(a: &[String], inst: &Path) {
                     }
                     sparkles.draw(&mut cv, &sprites, now, 1.0);
                     if let Some(e) = &epilepsy { e.draw(&mut cv, now, true) }
+                    // the cursor stays hidden under the intro card, coming in as it fades
+                    let mut cursor = cursor;
+                    if card_a > 0.0 {
+                        for c in &mut cursor {
+                            if let Cmd::Sprite { alpha, .. } | Cmd::Video { alpha, .. } | Cmd::Tris { alpha, .. } | Cmd::Body { alpha, .. } = c { *alpha *= 1.0 - card_a }
+                        }
+                    }
                     if mode == 0 { cv.cursor = Some(cv.cmds.len()); cv.cmds.extend(cursor); cursor_at = cv.cursor.unwrap_or(0)..cv.cmds.len() }
                     // the intro card over the cursor, everything under it blurred (σ up to 2 % of the frame's height) and darkened (30 %
                     // black); its fade sharpens and lightens it (the blur's radius shrinks with the card, nothing crossfades)

@@ -205,6 +205,18 @@ pub fn slider_path_len(curve_type: char, head: (i32, i32), points: &[(i32, i32)]
     }
     let total: f64 = s.iter().map(|(a, b)| a.dist(*b) as f64).sum();
     let length = if length == 0.0 { total } else { length };
+    trim(&mut s, total, length);
+    (polyline(&s), length)
+}
+
+fn polyline(s: &[(V, V)]) -> Vec<(f32, f32)> {
+    let mut path: Vec<(f32, f32)> = s.iter().map(|(a, _)| (a.0, a.1)).collect();
+    if let Some((_, e)) = s.last() { path.push((e.0, e.1)); }
+    path
+}
+
+/// Cut the pieces (whose lengths add up to `total`) to `length`, or stretch the last one out to it.
+fn trim(s: &mut Vec<(V, V)>, total: f64, length: f64) {
     if total > 0.0 {
         let mut excess = total - length; // negative = extend the last segment
         while let Some(&(a, b)) = s.last() {
@@ -224,9 +236,66 @@ pub fn slider_path_len(curve_type: char, head: (i32, i32), points: &[(i32, i32)]
             excess -= d;
         }
     }
-    let mut path: Vec<(f32, f32)> = s.iter().map(|(a, _)| (a.0, a.1)).collect();
-    if let Some((_, e)) = s.last() { path.push((e.0, e.1)); }
-    (path, length)
+}
+
+/// A slider curve as stable's editor builds it from its control points (head first): the pieces before trimming, their length, and the
+/// curve type a save writes. The editor (only) turns a perfect-circle arc into a Bezier when the arc's bounding box is wider or taller
+/// than 640, or than 512 x 384 while a new point is being placed (`placing`); a perfect curve of more than 3 points is a Bezier, one of
+/// fewer is a line, 3 points in a line stay a perfect curve.
+pub struct EditorCurve { segs: Vec<(V, V)>, pub total: f64, pub savable: char }
+
+impl EditorCurve {
+    pub fn new(curve_type: char, pts: &[(f32, f32)], version: i32, placing: bool) -> Self {
+        let pts: Vec<V> = pts.iter().map(|p| V(p.0, p.1)).collect();
+        let mut s = vec![];
+        let savable = match curve_type {
+            'C' => {
+                for i in 0..pts.len().saturating_sub(1) {
+                    let p1 = pts[i];
+                    let p0 = if i >= 1 { pts[i - 1] } else { p1 };
+                    let p2 = pts[i + 1];
+                    let p3 = pts.get(i + 2).copied().unwrap_or(p2 + (p2 - p1));
+                    for k in 0..50 { s.push((catmull_rom(p0, p1, p2, p3, k as f32 / 50.0), catmull_rom(p0, p1, p2, p3, (k + 1) as f32 / 50.0))) }
+                }
+                'C'
+            }
+            'B' => { s = bezier(&pts, version); 'B' }
+            'P' if pts.len() > 3 => { s = bezier(&pts, version); 'B' }
+            'P' if pts.len() == 3 => match perfect(&pts).filter(|_| !arc_too_big(&pts, placing)) {
+                Some(v) => { s = v; 'P' }
+                None if (pts[1].0 - pts[0].0) * (pts[2].1 - pts[0].1) - (pts[2].0 - pts[0].0) * (pts[1].1 - pts[0].1) == 0.0 => { segs(&pts, &mut s); 'P' }
+                None => { s = bezier(&pts, version); 'B' }
+            },
+            _ => { segs(&pts, &mut s); 'L' }
+        };
+        let total = s.iter().map(|(a, b)| a.dist(*b) as f64).sum();
+        Self { segs: s, total, savable }
+    }
+
+    /// The polyline cut to `length` (0: the whole curve).
+    pub fn path(&self, length: f64) -> Vec<(f32, f32)> {
+        let mut s = self.segs.clone();
+        trim(&mut s, self.total, if length == 0.0 { self.total } else { length });
+        polyline(&s)
+    }
+}
+
+/// The editor's size check on a perfect-circle arc through three points: its bounding box (both ends and every quarter-turn point the
+/// arc passes).
+fn arc_too_big(p: &[V], placing: bool) -> bool {
+    let (centre, r, t0, t1) = circle_through(p[0], p[1], p[2]);
+    let at = |t: f64| V((t.cos() * r as f64) as f32, (t.sin() * r as f64) as f32) + centre;
+    let (a, b) = (at(t0), at(t1));
+    let (mut lo, mut hi) = (V(a.0.min(b.0), a.1.min(b.1)), V(a.0.max(b.0), a.1.max(b.1)));
+    let (from, to) = (t0.min(t1), t0.max(t1));
+    let mut i = (from * 2.0 / std::f64::consts::PI + 1.0) as i32;
+    while (i as f32 * 0.5) as f64 * std::f64::consts::PI < to {
+        let q = at((i as f32 * 0.5) as f64 * std::f64::consts::PI);
+        (lo, hi) = (V(lo.0.min(q.0), lo.1.min(q.1)), V(hi.0.max(q.0), hi.1.max(q.1)));
+        i += 1;
+    }
+    let (w, h) = (hi.0 - lo.0, hi.1 - lo.1);
+    (placing && (w > 512.0 || h > 384.0)) || w > 640.0 || h > 640.0
 }
 
 #[cfg(test)]

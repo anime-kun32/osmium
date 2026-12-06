@@ -1,6 +1,7 @@
 //! .osu parser. Format per stable's Beatmap writer.
 pub mod curve;
 pub mod difficulty;
+pub mod edit;
 pub mod judge;
 mod loader;
 pub mod catch;
