@@ -1559,8 +1559,8 @@ impl Editor {
         let ty = [80.0, 140.0, 180.0, 220.0, 260.0, 320.0, 380.0];
         for k in 0..7 { if let Some(s) = &self.tex.toggles[k] { tl(cv, s, vw - 50.0, ty[k], r, 1.0, [255; 3], Self::fade_alpha(self.toggle_fade[k], now), false) } }
         // beat snap divisor
-        let title = "Beat Snap Divisor:";
-        if let Some(img) = self.texts.img(title, 14.0, 0, false, h as f32) { put(cv, &img, (vw.ceil() - 200.0, 0.0), (0.0, 0.0), [255; 3], 1.0) }
+        let title = format!("{}:", self.l("EditorModeCompose_BeatSnapDivisor"));
+        if let Some(img) = self.texts.img(&title, 14.0, 0, false, h as f32) { put(cv, &img, (vw.ceil() - 200.0, 0.0), (0.0, 0.0), [255; 3], 1.0) }
         let d = format!("1/{}", self.divisor);
         if let Some(img) = self.texts.img(&d, 14.0, 0, false, h as f32) { put(cv, &img, (vw.ceil() - 40.0, 15.0), (0.0, 0.0), [255; 3], 1.0) }
         let (bx, by, bw) = (vw.ceil() - 190.0, 25.0, 140.0);
