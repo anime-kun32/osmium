@@ -52,7 +52,7 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
         o.l(&format!("EditorTip_{}", n + 1)).replace("\\n", "\n")
     };
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
-    let mut ed = osm_render::editor::Editor::new(map_path.to_path_buf(), src, music.len_ms(), &ctx.skin(), ctx.builtin, &ctx.opts.borrow().cfg, bg, tip, now);
+    let mut ed = osm_render::editor::Editor::new(map_path.to_path_buf(), src, music.len_ms(), &ctx.skin(), ctx.builtin, &ctx.opts.borrow().cfg, bg, tip, now, ctx.opts.borrow().strings().clone());
     ed.set_time(at);
     // leaving for a test play (once faded out)
     let mut test: Option<i32> = None;
@@ -122,6 +122,12 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
             ctx.dialogs.borrow_mut().show(Dialog::new("Remove all bookmarks?").opt("OK", YELLOW_GREEN, Some("edit-bm-reset")).opt("Cancel", GRAY, None));
         }
         if let Some(n) = &out.notice { ctx.notice.borrow_mut().show(n, 1000.0, now, h as f32) }
+        if let Some((n, ms)) = &out.big { ctx.notice.borrow_mut().show(n, *ms, now, h as f32) }
+        // stable's MessageBox (OK)
+        if let Some(m) = out.message { ctx.dialogs.borrow_mut().show(osm_render::dialog::Dialog::new(m).opt("OK", osm_render::dialog::GRAY, None)) }
+        // the metronome's ticks and the UI's clicks
+        let ticks: Vec<osm_audio::Hit> = out.ticks.iter().filter_map(|&(n, v)| Some(osm_audio::Hit { t: 0.0, s: ctx.bank.named(n)?, vol: v, pan: 0.0, rate: 1.0 })).chain(out.sounds.iter().filter_map(|n| Some(osm_audio::Hit { t: 0.0, s: ctx.bank.named(n)?, vol: 1.0, pan: 0.0, rate: 1.0 }))).collect();
+        sfx.hits(ticks);
         if let Some(what) = out.not_ported { ctx.notice.borrow_mut().show(&format!("{what}: not implemented yet"), 1000.0, now, h as f32) }
         // the test play (stable's TestMode): not without objects; the map must be saved first (asked); not without a timing point
         if out.test && !leaving && !ed.bm.hit_objects.is_empty() {

@@ -11,6 +11,8 @@ use osm_assets::{Resources, SkinLookup};
 use osm_beatmap::{edit, slider::beat_length_at, Beatmap, HitObject, Kind, Sample};
 use std::sync::Arc;
 
+mod timing;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tool { Select, Circle, Slider, Spinner }
 
@@ -55,6 +57,12 @@ pub struct Out {
     pub sounds: Vec<&'static str>,
     /// a mode the port doesn't have yet was asked for
     pub not_ported: Option<&'static str>,
+    /// a message box (stable's WinForms MessageBox, OK only)
+    pub message: Option<&'static str>,
+    /// a big centre message and how long it stays (stable's ShowMessageMassive)
+    pub big: Option<(String, f64)>,
+    /// metronome ticks: (sample, volume)
+    pub ticks: Vec<(&'static str, f32)>,
 }
 
 #[derive(Clone)]
@@ -66,8 +74,9 @@ struct Obj { h: HitObject, id: u64, sel: bool,
 /// the slider, and the length (in snap steps) at the last placed point.
 struct Placing { id: u64, point: Option<(i32, i32)>, valid: bool, success: bool, success_len: i32, allow_new: bool }
 
+/// The state an undo step brings back: objects, bookmarks, timing points, slider velocity and tick rate.
 #[derive(Clone)]
-struct Snapshot { objs: Vec<Obj>, bookmarks: Vec<i32> }
+struct Snapshot { objs: Vec<Obj>, bookmarks: Vec<i32>, tps: Vec<osm_beatmap::TimingPoint>, sm: Option<f64>, tr: Option<f64> }
 
 /// A left-button drag: in the playfield or on the timeline.
 #[derive(Clone, Copy, PartialEq)]
@@ -104,6 +113,30 @@ pub struct Editor {
     pub snaking: bool, pub hit_animations: bool, pub follow_points: bool,
     /// the game time of the frame being handled (for effects started deep in the handlers)
     clock: f64,
+    /// the game's English strings (stable's LocalisationManager)
+    pub loc: std::collections::HashMap<String, String>,
+    timing: timing::TimingPanel,
+    /// the top tab selection's move: from (x), since (game ms)
+    mode_changed: f64, tab_from: f32,
+    /// the left button is held (pending timing changes wait for its release)
+    mouse_held: bool,
+}
+
+/// A round-ended line of one colour (stable's line manager, "Standard"), `radius` px, from `a` to `b` (equal: a dot).
+pub(crate) fn round_line(cv: &mut Canvas, a: (f32, f32), b: (f32, f32), radius: f32, c: [u8; 4]) {
+    let tex = [[c[0] as f32, c[1] as f32, c[2] as f32, 255.0]; crate::slider_body::TEX_W];
+    cv.cmds.push(Cmd::Body { path: vec![a, b], radius, tex: Box::new(tex), alpha: c[3] as f32 / 255.0, tint: [1.0; 3], additive: false });
+}
+
+/// "{0:0.###}"
+pub(crate) fn fmt_bpm(v: f64) -> String { let s = format!("{:.3}", v); s.trim_end_matches('0').trim_end_matches('.').to_string() }
+
+/// "{0:#,0}"
+pub(crate) fn fmt_thousands(v: i64) -> String {
+    let d = v.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (i, c) in d.chars().enumerate() { if i > 0 && (d.len() - i) % 3 == 0 { out.push(',') } out.push(c) }
+    if v < 0 { format!("-{out}") } else { out }
 }
 
 fn sp(skin: &SkinLookup, name: &str, builtin: bool) -> Option<Sp> {
@@ -116,7 +149,7 @@ fn size(s: &Sp) -> (f32, f32) { (s.img.w as f32 / s.scale as f32 * 0.625, s.img.
 
 impl Editor {
     /// `src`: the .osu text; `audio_len`: the track's length (ms); `bg`: the beatmap's background image.
-    pub fn new(path: std::path::PathBuf, src: String, audio_len: f64, skin: &SkinLookup, res: &[&Resources], cfg: &crate::options::Cfg, bg: Option<Arc<osm_assets::Image>>, tip: String, now: f64) -> Self {
+    pub fn new(path: std::path::PathBuf, src: String, audio_len: f64, skin: &SkinLookup, res: &[&Resources], cfg: &crate::options::Cfg, bg: Option<Arc<osm_assets::Image>>, tip: String, now: f64, loc: std::collections::HashMap<String, String>) -> Self {
         let mut bm = osm_beatmap::parse(&src);
         let settings = edit::read_editor_settings(&src);
         let objs: Vec<Obj> = bm.hit_objects.drain(..).enumerate().map(|(i, h)| { let ct = match &h.kind { Kind::Slider { curve_type, .. } => *curve_type, _ => 'P' }; Obj { h, id: i as u64, sel: false, ct } }).collect();
@@ -143,6 +176,7 @@ impl Editor {
             bm_menu: (false, f64::MIN), ask_reset_bookmarks: false, drawn_at: 0.0, tool_fade: [(0.0, 0.4, now); 4], toggle_fade: [(0.0, 0.4, now); 7], rate_from: (100.0, 100.0, f64::MIN), kiai_on: (false, f64::MIN), opened: now,
             tex, select_sp: sp(skin, "hitcircleselect", false), texts: Texts::new(res), tip, coord_text: String::new(), bg,
             snaking: cfg.bool("SnakingSliders", true) && cfg.bool("EditorSnakingSliders", true), hit_animations: cfg.bool("EditorHitAnimations", false), follow_points: cfg.bool("EditorFollowPoints", true), settings, clock: now,
+            timing: timing::TimingPanel::new(skin, &|k| loc.get(k).cloned().unwrap_or_else(|| k.to_string())), loc, mode_changed: f64::MIN, tab_from: 0.0, mouse_held: false,
         };
         // stable recomputes every slider on load (its curve type written back as what the curve is) and starts with the select tool,
         // or the circle tool on an empty map
@@ -151,6 +185,8 @@ impl Editor {
         ed.fade_tools(now);
         for k in 0..7 { ed.fade_toggle(k, now) }
         ed.rebuild();
+        // an untimed map opens in the timing mode
+        if ed.bm.timing_points.is_empty() { ed.mode = Mode::Timing; ed.enter_timing() }
         ed
     }
 
@@ -176,11 +212,19 @@ impl Editor {
         self.version += 1;
     }
 
+    /// A string of the game's table (the key when missing).
+    pub(crate) fn l(&self, k: &str) -> String { self.loc.get(k).cloned().unwrap_or_else(|| k.to_string()).replace("\\n", "\n") }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot { objs: self.objs.clone(), bookmarks: self.settings.bookmarks.clone(), tps: self.bm.timing_points.clone(),
+            sm: self.bm.difficulty.get("SliderMultiplier").copied(), tr: self.bm.difficulty.get("SliderTickRate").copied() }
+    }
+
     fn idx(&self, id: u64) -> Option<usize> { self.objs.iter().position(|o| o.id == id) }
 
     /// Remember the state before a change (undo).
     fn checkpoint(&mut self) {
-        self.undo.push(Snapshot { objs: self.objs.clone(), bookmarks: self.settings.bookmarks.clone() });
+        self.undo.push(self.snapshot());
         if self.undo.len() > 200 { self.undo.remove(0); }
         self.redo.clear();
         self.dirty = true;
@@ -189,16 +233,18 @@ impl Editor {
     fn restore(&mut self, s: Snapshot) {
         self.objs = s.objs;
         self.settings.bookmarks = s.bookmarks;
+        self.bm.timing_points = s.tps;
+        for (k, v) in [("SliderMultiplier", s.sm), ("SliderTickRate", s.tr)] { match v { Some(v) => { self.bm.difficulty.insert(k.into(), v); } None => { self.bm.difficulty.remove(k); } } }
         (self.placing, self.spinner_placing, self.hovered, self.drag_point) = (None, None, None, None);
         self.rebuild();
     }
 
     pub fn undo(&mut self) {
-        if let Some(s) = self.undo.pop() { self.redo.push(Snapshot { objs: self.objs.clone(), bookmarks: self.settings.bookmarks.clone() }); self.restore(s); self.dirty = true }
+        if let Some(s) = self.undo.pop() { self.redo.push(self.snapshot()); self.restore(s); self.dirty = true }
     }
 
     pub fn redo(&mut self) {
-        if let Some(s) = self.redo.pop() { self.undo.push(Snapshot { objs: self.objs.clone(), bookmarks: self.settings.bookmarks.clone() }); self.restore(s); self.dirty = true }
+        if let Some(s) = self.redo.pop() { self.undo.push(self.snapshot()); self.restore(s); self.dirty = true }
     }
 
     // ---- timing ----
@@ -206,15 +252,9 @@ impl Editor {
     fn tps(&self) -> &[osm_beatmap::TimingPoint] { &self.bm.timing_points }
 
     /// Stable's active beat length: the last uninherited point before time + 5.
-    fn beat_length(&self) -> f64 {
-        let t = self.time as i32 as f64 + 5.0;
-        self.tps().iter().filter(|p| p.uninherited && p.time < t).last().or(self.tps().iter().find(|p| p.uninherited)).map_or(0.0, |p| p.beat_length)
-    }
+    fn beat_length(&self) -> f64 { self.active_point().map_or(0.0, |p| p.beat_length) }
 
-    fn active_point(&self) -> Option<&osm_beatmap::TimingPoint> {
-        let t = self.time as i32 as f64 + 5.0;
-        self.tps().iter().filter(|p| p.uninherited && p.time < t).last().or(self.tps().iter().find(|p| p.uninherited))
-    }
+    fn active_point(&self) -> Option<&osm_beatmap::TimingPoint> { self.active_index().map(|i| &self.tps()[i]) }
 
     fn snap(&self, t: f64) -> i32 { edit::beat_snap(self.tps(), t, self.divisor, t) }
     fn snap_from(&self, t: f64, original: f64) -> i32 { edit::beat_snap(self.tps(), t, self.divisor, original) }
@@ -454,6 +494,7 @@ impl Editor {
     pub fn update(&mut self, now: f64, i: &In, (w, h): (usize, usize)) -> Out {
         let mut out = Out::default();
         self.clock = now;
+        self.mouse_held = i.left_down;
         let shown: [bool; 7] = self.toggles;
         if let Some(s) = i.song.filter(|_| self.playing) { self.time = s }
         if self.playing && self.time >= self.audio_len { self.playing = false; out.play = Some(false); self.time = self.audio_len }
@@ -529,7 +570,7 @@ impl Editor {
         if i.left {
             if let Some(a) = self.click_ui(mv, vw, &mut out, now, i) { let _ = a; }
             else if mv.1 <= 16.0 && mv.0 >= 0.0 && mv.0 <= 400.0 {
-                match (mv.0 / 100.0) as i32 { 0 => self.mode = Mode::Compose, 1 => out.not_ported = Some("Design"), 2 => out.not_ported = Some("Timing"), _ => out.not_ported = Some("Song Setup") }
+                match (mv.0 / 100.0) as i32 { 0 => self.change_mode(Mode::Compose, &mut out), 1 => out.not_ported = Some("Design"), 2 => self.change_mode(Mode::Timing, &mut out), _ => out.not_ported = Some("Song Setup") }
             } else if in_seek { out.seek = Some(((m.0 - sx) / sw) as f64 * self.audio_len); self.drag = DragKind::Seekbar }
             // over the bookmark buttons' area (not the bar itself) clicks go nowhere while they show
             else if self.bm_menu.0 && in_seek2 { }
@@ -545,6 +586,7 @@ impl Editor {
         if i.left_up { self.drag_end(); self.ignore_drag = false; self.drag_from = (0.0, 0.0) }
         if i.left { self.drag_from = m }
         for k in 0..7 { if self.toggles[k] != shown[k] { self.fade_toggle(k, now) } }
+        if self.mode == Mode::Timing { self.timing_update(i, &mut out) }
         // the coordinate readout (top right)
         self.coord_text = match self.selected().first() { Some(&k) => format!("x:{} y:{}", self.objs[k].h.x, self.objs[k].h.y), None => format!("x:{} y:{}", snapped.0, snapped.1) };
         out
@@ -654,6 +696,7 @@ impl Editor {
             }
             if k.is_some() { return Some(()) }
         }
+        if self.mode == Mode::Timing { return self.timing_click(m, vw, i, out).then_some(()) }
         if self.mode != Mode::Compose { return None }
         // tools (left), toggles (right)
         if self.placing.is_none() && self.drag_point.is_none() {
@@ -838,7 +881,7 @@ impl Editor {
         let _ = m;
         let hov = self.hovered.and_then(|id| self.idx(id));
         self.drag_moved = false;
-        self.drag_snapshot = Some(Snapshot { objs: self.objs.clone(), bookmarks: self.settings.bookmarks.clone() });
+        self.drag_snapshot = Some(self.snapshot());
         if in_tl && self.drag_point.is_none() {
             self.drag = DragKind::Timeline;
             let t = self.x_to_time(self.drag_from.0, w, h);
@@ -1010,8 +1053,15 @@ impl Editor {
 
     fn key(&mut self, k: &'static str, first: bool, i: &In, out: &mut Out, now: f64, w: usize, h: usize) {
         let _ = (w, h);
-        // the compose mode first
+        // the mode first
         if self.mode == Mode::Compose && self.compose_key(k, first, i, out, now) { return }
+        if self.mode == Mode::Timing {
+            match k {
+                "T" if first && !i.ctrl => return self.tap(out),
+                "R" if !i.ctrl => return self.timing_reset(out),
+                _ => {}
+            }
+        }
         if i.ctrl {
             match k {
                 "Down" => { let r = (self.rate - if i.shift { 3.0 } else { 25.0 }).max(25.0); self.set_rate(r, now); out.rate = Some(r); return }
@@ -1040,6 +1090,8 @@ impl Editor {
                 "C" => self.copy(),
                 "V" => self.paste(),
                 "N" => if !self.objs.is_empty() { self.checkpoint(); self.objs.clear(); self.rebuild() },
+                "P" => self.timing_add(!i.shift, out),
+                "I" if !i.shift => self.timing_delete(),
                 "D1" => self.grid = GRID[0], "D2" => self.grid = GRID[1], "D3" => self.grid = GRID[2], "D4" => self.grid = GRID[3],
                 _ => {}
             }
@@ -1061,9 +1113,9 @@ impl Editor {
         if bound("GridChange") && self.mode == Mode::Compose { self.grid = if self.grid * 2 > 32 { 4 } else { self.grid * 2 }; out.notice = Some(format!("Grid Size: {}", grid_name(self.grid))); return }
         if !i.alt {
             match k {
-                "F1" => self.mode = Mode::Compose,
+                "F1" => self.change_mode(Mode::Compose, out),
                 "F2" => out.not_ported = Some("Design"),
-                "F3" => out.not_ported = Some("Timing"),
+                "F3" => self.change_mode(Mode::Timing, out),
                 "F4" => out.not_ported = Some("Song Setup"),
                 "F5" => out.test = true,
                 "F6" => out.not_ported = Some("Timing Setup"),
@@ -1308,10 +1360,16 @@ impl Editor {
         if let Some(s) = &self.tex.menu_top { let (_, sh) = size(s); cv.cmds.push(Cmd::Sprite { img: s.img.clone(), cx: w as f32 / 2.0, cy: sh * r / 2.0, w: w as f32, h: sh * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false }) }
         if let Some(s) = &self.tex.menu_bottom { let (_, sh) = size(s); cv.cmds.push(Cmd::Sprite { img: s.img.clone(), cx: w as f32 / 2.0, cy: h as f32 - sh * r / 2.0, w: w as f32, h: sh * r, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false }) }
         if let Some(s) = &self.tex.topmenu { tl(&mut cv, s, 0.0, 0.0, r, 1.0, [255; 3], 1.0, false) }
-        if let Some(s) = &self.tex.topmenu_sel { tl(&mut cv, s, 0.0, 0.0, r, 1.0, [255; 3], 1.0, true) }
+        // the tab selection moves to its tab over 300 ms (ease out)
+        let target = match self.mode { Mode::Compose => 0.0, Mode::Design => 100.0, Mode::Timing => 200.0 };
+        let k = 1.0 - (1.0 - ((now - self.mode_changed) / 300.0).clamp(0.0, 1.0) as f32).powi(2);
+        let sel_x = if self.mode_changed == f64::MIN { target } else { self.tab_from + (target - self.tab_from) * k };
+        if k >= 1.0 { self.tab_from = target }
+        if let Some(s) = &self.tex.topmenu_sel { tl(&mut cv, s, sel_x, 0.0, r, 1.0, [255; 3], 1.0, true) }
         self.draw_timeline(&mut cv, sprites, w, h);
         self.draw_seekbar(&mut cv, w, h);
         if self.mode == Mode::Compose { self.draw_compose(&mut cv, now, w, h, mouse) }
+        if self.mode == Mode::Timing { self.draw_timing(&mut cv, w, h) }
         // the bottom bar: time, percentage, rate, buttons, kiai alert
         let time_text = if t >= 0 { format!("{:02}:{:02}:{:03}", t / 60000, t % 60000 / 1000, t.max(0) % 1000) } else { format!("-{:02}:{:02}:{:03}", -t / 60000, -t % 60000 / 1000, (-t).max(0) % 1000) };
         let pct = if t < 0 { "intro".to_string() } else if t as f64 > self.audio_len { "outro".into() } else { format!("{:.1}%", t as f64 / self.audio_len * 100.0) };
@@ -1368,56 +1426,24 @@ impl Editor {
         // spans of sliders / spinners on the timeline (under the circles): combo-coloured round-ended bars, fading at the ends
         let rad = 128.0 / 8.0 * r - 1.0;
         let cy = y0 + 3.0 * r + th / 2.0;
-        for k in 0..self.objs.len() {
+        for k in (0..self.objs.len()).filter(|_| self.mode == Mode::Compose) {
             let (s, e) = (self.objs[k].h.time, self.end_time(k));
             if e == s || !(s >= left && s <= right || e >= left && e <= right || s < left && e > right) { continue }
             let (a, b) = (self.time_to_x(s as f64, w, h).max(x0 + rad), self.time_to_x(e as f64, w, h).min(x0 + tw - rad));
             if a > b { continue }
             let c = self.scene.col(&self.scene.objs[k], sp);
-            let alpha = if self.objs[k].sel { 1.0 } else { 170.0 / 255.0 };
-            cv.cmds.push(Cmd::Body { path: vec![(a, cy), (b, cy)], radius: rad, tex: Box::new(crate::slider_body::gradient([c.0, c.1, c.2], [c.0, c.1, c.2], rad)), alpha, tint: [1.0; 3], additive: false });
+            // (fading within 40 units of the timeline's ends, from the side the object is on)
+            let (va, vb) = (a / r - 20.0, b / r - 20.0);
+            let edge = |v: f32| 170.0 * (v.min(tw / r - v) / 40.0).clamp(0.0, 1.0);
+            let alpha = if self.objs[k].sel { 255.0 } else if va > tw / r / 2.0 { edge(va) } else if vb < tw / r / 2.0 { edge(vb) } else { 170.0 };
+            round_line(cv, (a, cy), (b, cy), rad, [c.0, c.1, c.2, alpha as u8]);
         }
-        // timing lines, the preview point, the centre line, beat ticks, bookmarks
-        let pv = self.bm.general.get("PreviewTime").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(-1);
-        if pv >= 0 && pv >= left && pv <= right { let x = self.time_to_x(pv as f64, w, h); Self::line(cv, (x, y0), (x, bottom), [255, 247, 17, 150]) }
-        for p in self.tps() {
-            if p.time >= left as f64 && p.time <= right as f64 {
-                let x = self.time_to_x(p.time, w, h);
-                Self::line(cv, (x, y0), (x, bottom), if p.uninherited { [180, 20, 20, 150] } else { [156, 255, 0, 150] });
-            }
-        }
-        Self::line(cv, (x0, bottom), (x0 + tw, bottom), [255; 4]);
-        let mid = x0 + (tw / 2.0).trunc();
-        Self::line(cv, (mid - 1.0, y0), (mid - 1.0, bottom), [255; 4]);
-        Self::line(cv, (mid + 1.0, y0), (mid + 1.0, bottom), [255; 4]);
-        let ap = self.active_point().cloned();
-        let syncing = ap.as_ref().is_some_and(|p| p.beat_length > 0.0);
-        let spacing = if syncing { ap.as_ref().unwrap().beat_length / self.divisor as f64 } else { 250.0 };
-        let (mut beat, mut t) = if let Some(p) = ap.as_ref().filter(|_| syncing) { let n = ((left as f64 - p.time) / p.beat_length).floor() as i32; (n, n as f64 * p.beat_length + p.time) } else { (0, left as f64 / spacing) };
-        let sig = ap.as_ref().map_or(4, |p| p.meter.max(1));
-        let tick_h = 12.0f32;
-        let d = self.divisor;
-        let mut n = 0;
-        if spacing > 1e-5 {
-            while t < right as f64 {
-                let j = n % d;
-                let c = if j == 0 { [255, 255, 255, 220] } else if j * 2 % d == 0 { [255, 0, 0, 225] } else if j * 3 % d == 0 { [200, 0, 200, 225] } else if j * 4 % d == 0 { [50, 128, 255, 225] }
-                    else if j * 5 % d == 0 { [255, 255, 0, 225] } else if j * 6 % d == 0 { [144, 64, 144, 225] } else if j * 7 % d == 0 || j * 8 % d == 0 || j * 9 % d == 0 { [255, 255, 0, 225] } else { [160, 160, 160, 225] };
-                if t >= left as f64 {
-                    let x = self.time_to_x(t, w, h);
-                    let top = if j == 0 { bottom - tick_h * r.trunc().max(1.0) * if beat % sig != 0 { 1.0 } else { 2.0 } / r.trunc().max(1.0) * r } else { bottom - (tick_h / 8.0 * 7.0).trunc() * r };
-                    Self::line(cv, (x, top), (x, bottom), c);
-                }
-                if j == 0 { beat += 1 }
-                n += 1;
-                t += spacing;
-            }
-        }
-        for &b in &self.settings.bookmarks { if b >= left && b <= right { let x = self.time_to_x(b as f64, w, h); Self::line(cv, (x, y0), (x, bottom), [58, 110, 170, 240]) } }
+        // the mode's timeline sprites (compose: the objects; timing: BPM / SV markers), under the lines
         // objects: hit circles at 0.4 scale on the timeline, faded towards its ends; ends and repeats of sliders; selection rings
         let (mut last_t, mut stack) = (-60000, 0);
+        let shown = if self.mode == Mode::Compose { self.objs.len() } else { 0 };
         let unit = 0.4 * 128.0 * 0.625 / 128.0;
-        for k in 0..self.objs.len() {
+        for k in 0..shown {
             let (s, e) = (self.objs[k].h.time, self.end_time(k));
             stack = if s == last_t { stack + 1 } else { 0 };
             last_t = s;
@@ -1440,6 +1466,44 @@ impl Editor {
                 for rp in 1..sl.slides { let rt = s + (span * rp as f64) as i32; if rt >= left && rt <= right { draw_at(cv, rt, false, true, false) } }
             }
         }
+        if self.mode == Mode::Timing { self.draw_timing_markers(cv, w, h) }
+        // timing lines and the preview point (not in timing), the centre line, beat ticks, bookmarks
+        let pv = self.bm.general.get("PreviewTime").and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(-1);
+        if self.mode != Mode::Timing && pv >= 0 && pv >= left && pv <= right { let x = self.time_to_x(pv as f64, w, h); Self::line(cv, (x, y0), (x, bottom), [255, 247, 17, 150]) }
+        for p in self.tps().iter().filter(|_| self.mode != Mode::Timing) {
+            if p.time >= left as f64 && p.time <= right as f64 {
+                let x = self.time_to_x(p.time, w, h);
+                Self::line(cv, (x, y0), (x, bottom), if p.uninherited { [180, 20, 20, 150] } else { [156, 255, 0, 150] });
+            }
+        }
+        Self::line(cv, (x0, bottom), (x0 + tw, bottom), [255; 4]);
+        let mid = x0 + (tw / 2.0).trunc();
+        Self::line(cv, (mid - 1.0, y0), (mid - 1.0, bottom), [255; 4]);
+        Self::line(cv, (mid + 1.0, y0), (mid + 1.0, bottom), [255; 4]);
+        let ap = self.active_point().cloned();
+        let syncing = ap.as_ref().is_some_and(|p| p.beat_length > 0.0);
+        let spacing = if syncing { ap.as_ref().unwrap().beat_length / self.divisor as f64 } else { 250.0 };
+        let (mut beat, mut t) = if let Some(p) = ap.as_ref().filter(|_| syncing) { let n = ((left as f64 - p.time) / p.beat_length).floor() as i32; (n, n as f64 * p.beat_length + p.time) } else { (0, left as f64 / spacing) };
+        let sig = ap.as_ref().map_or(4, |p| p.meter.max(1));
+        let tick_h = if self.mode == Mode::Timing { 6.0f32 } else { 12.0 };
+        let d = self.divisor;
+        let mut n = 0;
+        if spacing > 1e-5 {
+            while t < right as f64 {
+                let j = n % d;
+                let c = if j == 0 { [255, 255, 255, 220] } else if j * 2 % d == 0 { [255, 0, 0, 225] } else if j * 3 % d == 0 { [200, 0, 200, 225] } else if j * 4 % d == 0 { [50, 128, 255, 225] }
+                    else if j * 5 % d == 0 { [255, 255, 0, 225] } else if j * 6 % d == 0 { [144, 64, 144, 225] } else if j * 7 % d == 0 || j * 8 % d == 0 || j * 9 % d == 0 { [255, 255, 0, 225] } else { [160, 160, 160, 225] };
+                if t >= left as f64 {
+                    let x = self.time_to_x(t, w, h);
+                    let top = if j == 0 { bottom - tick_h * r.trunc().max(1.0) * if beat % sig != 0 { 1.0 } else { 2.0 } / r.trunc().max(1.0) * r } else { bottom - (tick_h / 8.0 * 7.0).trunc() * r };
+                    Self::line(cv, (x, top), (x, bottom), c);
+                }
+                if j == 0 { beat += 1 }
+                n += 1;
+                t += spacing;
+            }
+        }
+        for &b in &self.settings.bookmarks { if b >= left && b <= right { let x = self.time_to_x(b as f64, w, h); Self::line(cv, (x, y0), (x, bottom), [58, 110, 170, 240]) } }
         // the drag box on the timeline
         if self.drag == DragKind::Timeline && self.drag_select && self.timeline_drag.0 != self.timeline_drag.1 {
             let a = self.time_to_x(self.timeline_drag.0.min(self.timeline_drag.1) as f64, w, h).max(x0);
@@ -1651,7 +1715,7 @@ mod tests {
         let res = osm_assets::builtin();
         let builtin: Vec<&Resources> = res.iter().collect();
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &builtin, hires: false };
-        Editor::new("t.osu".into(), src.into(), 60000.0, &skin, &builtin, &crate::options::Cfg::default(), None, String::new(), 0.0)
+        Editor::new("t.osu".into(), src.into(), 60000.0, &skin, &builtin, &crate::options::Cfg::default(), None, String::new(), 0.0, Default::default())
     }
 
     /// Window px of field point `p` (1280x720: the field is 768x576 from (256, 108)).

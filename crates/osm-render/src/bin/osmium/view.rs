@@ -125,7 +125,7 @@ pub fn run(a: &[String]) {
         let sprites = osm_render::skinned::Sprites::load(&skin).expect("default sprites");
         let (w, h) = (a.get(4).and_then(|s| s.parse().ok()).unwrap_or(1280), a.get(5).and_then(|s| s.parse().ok()).unwrap_or(720));
         let src = osm_beatmap::decode(&std::fs::read(&path).expect("read map"));
-        let mut ed = osm_render::editor::Editor::new(path, src, 300000.0, &skin, &builtin, &osm_render::options::Cfg::default(), None, "tip".into(), 0.0);
+        let mut ed = osm_render::editor::Editor::new(path, src, 300000.0, &skin, &builtin, &osm_render::options::Cfg::default(), None, "tip".into(), 0.0, Default::default());
         ed.set_time(a[2].parse().expect("time_ms"));
         let mouse = std::env::var("OSM_EDIT_MOUSE").ok().and_then(|m| { let (x, y) = m.split_once(',')?; Some((x.parse().ok()?, y.parse().ok()?)) }).unwrap_or((0.0, 0.0));
         let binds: Vec<(&'static str, &'static str)> = osm_render::bindings::LIST.iter().map(|l| (l.0, l.2)).collect();
