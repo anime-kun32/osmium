@@ -418,8 +418,10 @@ pub struct Opts {
     /// song ms the play starts at (stable's replay start time; a skin preview starts Auto at the preview point): with Auto, objects
     /// ending before it are marked hit and never judged, and judging (and drain) begins there
     pub start: i32,
+    /// the editor's test play: it never fails
+    pub test: bool,
 }
-impl Default for Opts { fn default() -> Self { Self { version: 20260101, window_height: 480, replay_to_end: false, mania: None, catch: None, taiko: false, start: 0 } } }
+impl Default for Opts { fn default() -> Self { Self { version: 20260101, window_height: 480, replay_to_end: false, mania: None, catch: None, taiko: false, start: 0, test: false } } }
 
 /// How a catch play is set up: how many combo colours it has (the banana conversion draws one at random).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -478,7 +480,7 @@ struct Run {
     /// game updates run so far
     update: u32,
     /// Easy's lives left, the times they were used; a replay's last frame was reached (or `Opts::replay_to_end`)
-    recoveries: i32, recovered: Vec<i32>, replay_to_end: bool,
+    recoveries: i32, recovered: Vec<i32>, replay_to_end: bool, test: bool,
     /// ScoreV2's score processor (None: classic scoring)
     v2: Option<ScoreV2>,
     /// Target Practice (None: a normal play), and where the cursor was at the click being judged
@@ -515,9 +517,10 @@ impl Run {
         }
         let d = hp_delta(code, self.hpdr, self.mods, self.mul, self.mulb);
         self.hp = if sd_fail { 0.0 } else if d > 0.0 { (self.hp + d).min(200.0) } else { (self.hp + d).max(0.0) };
-        // stable checks for a fail after every score change: never with NoFail, Relax or AutoPilot, nor in a replay before its end;
+        // stable checks for a fail after every score change: never with NoFail, Relax or AutoPilot, nor in a replay before its end, nor
+        // in the editor's test play;
         // Easy (without SuddenDeath) first spends a life: +160 HP
-        let can_fail = self.mods & (score::Mods::NO_FAIL | score::Mods::RELAX | score::Mods::RELAX2) == 0 && (!self.replay || self.replay_to_end);
+        let can_fail = self.mods & (score::Mods::NO_FAIL | score::Mods::RELAX | score::Mods::RELAX2) == 0 && (!self.replay || self.replay_to_end) && !self.test;
         if self.hp <= 0.0 && can_fail {
             if self.recoveries > 0 {
                 self.recoveries -= 1;
@@ -1155,7 +1158,7 @@ impl Session {
         let v2 = (mods & score::Mods::SCORE_V2 != 0).then(|| ScoreV2::new(&s.objs, mods));
         let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], gk: (0, 0), c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0,
             v2, target: bm.target.as_ref().map(|g| TargetRun { rng: g.rng.clone(), hits: Default::default(), ended: None, timing: bm.timing_points.clone() }), aim: None,
-            recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: vec![], replay_to_end: opts.replay_to_end };
+            recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: vec![], replay_to_end: opts.replay_to_end, test: opts.test };
         let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, catch_up: (i32::MIN, 0), key_spans: Default::default(), lamps: [false; 4], mania: None, catch: None, taiko: None, max_hp: std::sync::Arc::new(max_hp), elapsed_now: None, replay: false, generated: false, sixty_now: None, live_clock: SixtyClock::default(), t: t_start, t_start, t_end, skips: vec![], disp: Default::default(), shared: Default::default() };
         if let Some(mo) = opts.mania {
             let stage = mo.stage(bm, mods);

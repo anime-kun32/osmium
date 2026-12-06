@@ -347,7 +347,10 @@ impl Editor {
         self.toggle_fade[k] = if self.toggles[k] { (1.0, 0.9, now) } else { (Self::fade_alpha(self.toggle_fade[k], now), 0.4, now) };
     }
 
-    fn finish_placement(&mut self) {
+    /// Every object's end time.
+    pub fn end_times(&self) -> impl Iterator<Item = i32> + '_ { (0..self.objs.len()).map(|i| self.end_time(i)) }
+
+    pub fn finish_placement(&mut self) {
         self.slider_placement_end(true);
         self.spinner_placement_end(None);
     }
@@ -1156,7 +1159,7 @@ impl Editor {
         self.checkpoint();
         for k in self.selected() {
             let f = |p: (i32, i32)| if horizontal { (512 - p.0, p.1) } else { (p.0, 384 - p.1) };
-            if matches!(self.objs[k].h.kind, Kind::Slider { .. }) { let cp: Vec<_> = self.control_points(k).into_iter().map(f).collect(); self.set_control_points(k, &cp) } else { let p = f((self.objs[k].h.x, self.objs[k].h.y)); (self.objs[k].h.x, self.objs[k].h.y) = p }
+            if matches!(self.objs[k].h.kind, Kind::Slider { .. }) { let cp: Vec<_> = self.control_points(k).into_iter().map(f).collect(); self.set_control_points(k, &cp); self.update_slider(k, None) } else { let p = f((self.objs[k].h.x, self.objs[k].h.y)); (self.objs[k].h.x, self.objs[k].h.y) = p }
         }
         self.rebuild();
     }
@@ -1167,7 +1170,7 @@ impl Editor {
         self.checkpoint();
         for k in self.selected() {
             let f = |p: (i32, i32)| { let (x, y) = (p.0 - 256, p.1 - 192); if clockwise { (256 - y, 192 + x) } else { (256 + y, 192 - x) } };
-            if matches!(self.objs[k].h.kind, Kind::Slider { .. }) { let cp: Vec<_> = self.control_points(k).into_iter().map(f).collect(); self.set_control_points(k, &cp) } else { let p = f((self.objs[k].h.x, self.objs[k].h.y)); (self.objs[k].h.x, self.objs[k].h.y) = p }
+            if matches!(self.objs[k].h.kind, Kind::Slider { .. }) { let cp: Vec<_> = self.control_points(k).into_iter().map(f).collect(); self.set_control_points(k, &cp); self.update_slider(k, None) } else { let p = f((self.objs[k].h.x, self.objs[k].h.y)); (self.objs[k].h.x, self.objs[k].h.y) = p }
         }
         self.rebuild();
     }
@@ -1184,16 +1187,35 @@ impl Editor {
             self.objs[k].h.new_combo = nc[sel.len() - 1 - n];
             let e = self.end_time(k);
             let d = start + (end - e) - self.objs[k].h.time;
-            if let Some(sl) = self.scene.objs[k].slider.clone() {
-                let mut cp = self.control_points(k);
-                cp.reverse();
-                let end_pt = *sl.path.last().unwrap();
-                cp[0] = (end_pt.0 as i32, end_pt.1 as i32);
-                self.set_control_points(k, &cp);
-            }
+            if let Some(sl) = self.scene.objs[k].slider.clone() { self.reverse_slider(k, *sl.path.last().unwrap()) }
             self.shift_time(k, d);
         }
         self.rebuild();
+    }
+
+    /// A slider run backwards (stable's Reverse): a perfect-circle arc gets three new points on its circle from its end back to its head;
+    /// other curves get their points reversed, starting at where the slider really ends when its length cuts the curve short.
+    fn reverse_slider(&mut self, k: usize, end: (f32, f32)) {
+        let cp = self.control_points(k);
+        let f: Vec<(f32, f32)> = cp.iter().map(|p| (p.0 as f32, p.1 as f32)).collect();
+        let (ct, len) = match &self.objs[k].h.kind { Kind::Slider { length, .. } => (self.objs[k].ct, *length), _ => return };
+        let straight = |a: (f32, f32), b: (f32, f32), c: (f32, f32)| (b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1) == 0.0;
+        let new: Vec<(i32, i32)> = if ct == 'P' && f.len() == 3 && !straight(f[0], f[1], f[2]) {
+            let (c, r, t0, t1) = osm_beatmap::curve::raw::circle_through(f[0], f[1], f[2]);
+            let tau = std::f64::consts::TAU;
+            let mut te = ((end.1 - c.1) as f64).atan2((end.0 - c.0) as f64);
+            while te < t0 { te += tau }
+            if t0 > t1 { te -= tau }
+            let at = |t: f64| ((c.0 as f64 + t.cos() * r as f64) as f32 as i32, (c.1 as f64 + t.sin() * r as f64) as f32 as i32);
+            vec![at(te), at((te + t0) * 0.5), at(t0)]
+        } else {
+            let total = osm_beatmap::curve::EditorCurve::new(ct, &f, self.bm.format_version, false).total;
+            let mut r: Vec<(i32, i32)> = cp.iter().rev().copied().collect();
+            if total + 1.0 <= len || total - 1.0 >= len { r[0] = (end.0 as i32, end.1 as i32) }
+            r
+        };
+        self.set_control_points(k, &new);
+        self.update_slider(k, None);
     }
 
     fn copy(&mut self) { self.copied = self.selected().into_iter().map(|k| self.objs[k].clone()).collect() }

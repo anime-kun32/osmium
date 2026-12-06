@@ -205,9 +205,11 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     ctx.bg_loading.set(true);
     let _loading = Loading(&ctx.bg_loading);
     // stable's replay start time (a skin preview: Auto from the preview point), reset once the Player loaded
-    let start_at = ctx.replay_start.take().max(0);
+    // the editor's test play starts where the editor was (it never fails, shows no ranking and records no score)
+    let test = ctx.test_time.get();
+    let start_at = test.unwrap_or_else(|| ctx.replay_start.take().max(0));
     // the skin preview keeps the options open (expanded) over the play
-    if start_at > 0 { ctx.opts.borrow_mut().open(ctx.t0.elapsed().as_secs_f64() * 1000.0) }
+    if start_at > 0 && test.is_none() { ctx.opts.borrow_mut().open(ctx.t0.elapsed().as_secs_f64() * 1000.0) }
     let (mut w, mut h) = win.get_size();
     // watching a replay drops Cinema (and Auto with it) from the selected mods
     if replay.is_some() && ctx.mods.get() & osm_render::modselect::CINEMA != 0 { ctx.mods.set(ctx.mods.get() & !(osm_render::modselect::AUTO | osm_render::modselect::CINEMA)) }
@@ -301,7 +303,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let catch_colours: Vec<(u8, u8, u8)> = if !vs.skin_off && bm.has_colours { (1..=8).filter_map(|i| bm.colours.get(&format!("Combo{i}")).copied()).collect() }
         else { Some(ctx.sprites().ini.combo_colours()).filter(|c| !c.is_empty()).unwrap_or_else(|| vec![(255, 192, 0), (0, 202, 0), (18, 124, 255), (242, 24, 57)]) };
     let catch_opts = catch.then(|| osm_beatmap::judge::CatchOpts { combo_colours: catch_colours.len() });
-    let mut session = Session::new(&bm, mods, Opts { window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, catch: catch_opts, taiko, start: start_at, ..Opts::default() });
+    let mut session = Session::new(&bm, mods, Opts { window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, catch: catch_opts, taiko, start: start_at, test: test.is_some(), ..Opts::default() });
     // stable's mania converter throws on some maps (a slider without repeats), its catch converter on sliders over a minute: the map can't load
     if let Some(e) = session.mania_load_error().or(session.catch_load_error()) {
         eprintln!("map not loaded: {e}");
@@ -316,7 +318,10 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let preempt = first - session.t_start - 1;
     let song_start = osm_render::skip::song_start_in(&bm, preempt, sb.earliest, mania);
     // a start time past the lead-in: the song starts 5 ms after it, no intro to skip
-    let (lead_in, song_start) = (-song_start, if start_at > 0 && start_at + 5 >= -song_start { start_at + 5 } else { song_start });
+    // (a test play starts at its time when that is past the lead-in's length, else from the lead-in)
+    let (lead_in, song_start) = (-song_start, match test {
+        Some(t) => if t >= -song_start { t } else { song_start },
+        None => if start_at > 0 && start_at + 5 >= -song_start { start_at + 5 } else { song_start } });
     let framerate = ctx.sprites().ini.get("General", "AnimationFramerate").and_then(|v| v.trim().parse().ok());
     let mut skip = osm_render::skip::target(&bm, song_start, preempt).filter(|_| song_start <= 0).map(|tg| osm_render::skip::Skip::new(tg, ctx.t0.elapsed().as_secs_f64() * 1000.0));
     // its animation (hundreds of frames in some skins) decodes on a thread like the rest of the load, not in front of the outro
@@ -717,10 +722,10 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         let s = { let o = ctx.opts.borrow(); o.l("Player_InterfaceDisabledWarning").replace("{0}", &format!("Shift + {}", o.binds.key(TOGGLE_SCOREBOARD))) };
         ctx.notes.borrow_mut().show(&s, notification::BEIGE, 10000.0, None, now0, h as f32);
     }
-    let mut epilepsy = (bm.general.get("EpilepsyWarning").is_some_and(|v| v.starts_with('1')) && !instant)
+    let mut epilepsy = (bm.general.get("EpilepsyWarning").is_some_and(|v| v.starts_with('1')) && !instant && test.is_none())
         .then(|| ctx.skin().find_in("epilepsy", osm_assets::Source::Builtin)).flatten()
         .map(|f| Epilepsy { img: Arc::new(f.img), scale: f.scale, start: now0, out: None });
-    let mut visual = (mods & osm_render::modselect::CINEMA == 0).then(|| {
+    let mut visual = (mods & osm_render::modselect::CINEMA == 0 && test.is_none()).then(|| {
         let o = ctx.opts.borrow();
         let mut v = osm_render::visual::Visual::new(&ctx.skin(), ctx.builtin, o.strings(), vs, sb.has_sprites(), !sb.videos.is_empty(), o.cfg.bool("Video", true),
             replaying || generated, win.get_mouse_pos(), h, now0);
@@ -1225,7 +1230,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         prev_t = now;
         if let Some(e) = &mut preview { if prev_vol <= 0.0 { e.stop(); preview = None } else { e.music_volume(prev_vol as f32) } }
         if loaded_at.is_none() && loaded && prev_vol <= 0.0 && load_spinner.gone(now) && !visual.as_ref().is_some_and(|v| v.is_open()) {
-            loaded_at = Some(now + if replaying || generated { 0.0 } else { rng().next_range(0, 600) as f64 });
+            loaded_at = Some(now + if replaying || generated || test.is_some() { 0.0 } else { rng().next_range(0, 600) as f64 });
             ctx.bg_loading.set(false);
             // a replay with mods: its buttons move down for the mod icons
             if mods != 0 { replay_overlay.push_down(now) }
@@ -1911,7 +1916,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     ctx.submitting.set(false);
     // the play as a replay file, for the Export button when it's watched next
     let mut own_osr = None;
-    if !(replaying || generated) {
+    if !(replaying || generated) && test.is_none() {
         // stable's Pass: set on completion, so leaving after it (Esc, quick retry) still submits a pass
         let passed = (passed || to_rank) && fail.is_none() && session.failed().is_none();
         let failed_at = session.failed();
@@ -1948,6 +1953,8 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     // stable keeps a Nightcore play's speed on the track, which sends song select back to the preview point
     let nightcore = mods & osm_render::modselect::NC != 0;
     if !nightcore { ctx.play_exit.set(Some((engine.song_time(), !to_rank))) }
+    // a test play goes back to the editor (also from its end)
+    if test.is_some() { return false }
     if to_rank && win.is_open() {
         // the music plays on under the ranking screen
         use osm_render::ranking::Action;

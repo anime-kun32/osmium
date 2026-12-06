@@ -8,19 +8,35 @@ const EDIT_KEYS: &[&str] = &["Left", "Right", "Up", "Down", "Delete", "Escape", 
 /// The editor on `map_path` (stable's Edit mode) until it is left; then song select comes back.
 /// shortcut: no editor song select (stable's SelectEdit): it is entered from song select's beatmap options and goes back there.
 pub(crate) fn run_editor(win: &mut Window, ctx: &Ctx, map_path: &Path) {
+    // entering the editor resets the selected mods (stable's ModManager.Reset)
+    ctx.mods.set(0);
+    let mut at = 0.0;
+    // the test play (F5) leaves the editor and comes back to it at the time it started from
+    while let Some(t) = editor_session(win, ctx, map_path, at) {
+        ctx.test_time.set(Some(t));
+        while game(win, ctx, map_path, None) && win.is_open() {}
+        ctx.test_time.set(None);
+        if !win.is_open() { break }
+        at = t as f64;
+    }
+}
+
+/// One editor (stable makes a new one each time it is entered): Some(time) when it left for a test play from there.
+fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Option<i32> {
     close_options(ctx);
     *ctx.outro.borrow_mut() = None;
     // song select's preview stops: the editor plays the track itself
     if let Some(mut e) = ctx.preview.borrow_mut().take() { e.stop() }
-    let Ok(bytes) = std::fs::read(map_path) else { return ctx.notes.borrow_mut().show_default(&ctx.opts.borrow().l("Player_CantLoadBeatmap"), ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32) };
+    let Ok(bytes) = std::fs::read(map_path) else { ctx.notes.borrow_mut().show_default(&ctx.opts.borrow().l("Player_CantLoadBeatmap"), ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32); return None };
     let src = osm_beatmap::decode(&bytes);
     let folder = map_path.parent().unwrap_or(Path::new(".")).to_path_buf();
     let bm = osm_beatmap::parse(&src);
     // shortcut: only osu! maps open (stable's taiko / catch compose modes and its mania one are not ported yet)
     let mode = bm.general.get("Mode").and_then(|m| m.trim().parse::<i32>().ok()).unwrap_or(0);
-    if mode != 0 { return ctx.notice.borrow_mut().show(&format!("Editing {} maps is not implemented yet", ["osu!", "osu!taiko", "osu!catch", "osu!mania"][mode.clamp(0, 3) as usize]), 2000.0, ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32) }
+    if mode != 0 { ctx.notice.borrow_mut().show(&format!("Editing {} maps is not implemented yet", ["osu!", "osu!taiko", "osu!catch", "osu!mania"][mode.clamp(0, 3) as usize]), 2000.0, ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32); return None }
     let Some(music) = bm.general.get("AudioFilename").and_then(|a| osm_audio::Music::open(&folder.join(a.trim()))) else {
-        return ctx.notes.borrow_mut().show(&ctx.opts.borrow().l("Player_CantLoadAudio"), osm_render::notification::RED, 2000.0, None, ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+        ctx.notes.borrow_mut().show(&ctx.opts.borrow().l("Player_CantLoadAudio"), osm_render::notification::RED, 2000.0, None, ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
+        return None;
     };
     // the background: the last background event's image (the editor's dim is 30 %)
     let bg = bm.event_images.iter().rev().filter(|e| !e.video).find_map(|e| osm_render::storyboard::find_ci(&folder, &e.file))
@@ -37,6 +53,9 @@ pub(crate) fn run_editor(win: &mut Window, ctx: &Ctx, map_path: &Path) {
     };
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     let mut ed = osm_render::editor::Editor::new(map_path.to_path_buf(), src, music.len_ms(), &ctx.skin(), ctx.builtin, &ctx.opts.borrow().cfg, bg, tip, now);
+    ed.set_time(at);
+    // leaving for a test play (once faded out)
+    let mut test: Option<i32> = None;
     let binds: Vec<(&'static str, &'static str)> = { let o = ctx.opts.borrow(); osm_render::bindings::LIST.iter().enumerate().filter(|(_, l)| !l.0.starts_with('_')).map(|(k, l)| (l.0, o.binds.key(k))).collect() };
     let sfx = osm_audio::Engine::start(None, 0.0);
     let mut engine: Option<osm_audio::Engine> = None;
@@ -60,6 +79,7 @@ pub(crate) fn run_editor(win: &mut Window, ctx: &Ctx, map_path: &Path) {
             Some("edit-save") => { save(ctx, &mut ed, h as f32); leaving = true; ctx.fade_out(false) }
             Some("edit-discard") => { leaving = true; ctx.fade_out(false) }
             Some("edit-bm-reset") => ed.reset_bookmarks(),
+            Some("edit-test") => { save(ctx, &mut ed, h as f32); if !ed.dirty { test = Some(test_time(&ed)); leaving = true; ctx.fade_out(false) } }
             _ => if asked && !ctx.dialogs.borrow().active() { asked = false }
         }
         let close = win.take_close_request();
@@ -99,19 +119,29 @@ pub(crate) fn run_editor(win: &mut Window, ctx: &Ctx, map_path: &Path) {
         if out.save { save(ctx, &mut ed, h as f32) }
         if std::mem::take(&mut ed.ask_reset_bookmarks) {
             use osm_render::dialog::{Dialog, GRAY, YELLOW_GREEN};
-            let o = ctx.opts.borrow();
-            ctx.dialogs.borrow_mut().show(Dialog::new("Remove all bookmarks?").opt(o.l("General_Confirm"), YELLOW_GREEN, Some("edit-bm-reset")).opt(o.l("General_Cancel"), GRAY, None));
+            ctx.dialogs.borrow_mut().show(Dialog::new("Remove all bookmarks?").opt("OK", YELLOW_GREEN, Some("edit-bm-reset")).opt("Cancel", GRAY, None));
         }
         if let Some(n) = &out.notice { ctx.notice.borrow_mut().show(n, 1000.0, now, h as f32) }
         if let Some(what) = out.not_ported { ctx.notice.borrow_mut().show(&format!("{what}: not implemented yet"), 1000.0, now, h as f32) }
-        if out.test { ctx.not_implemented(h as f32) }
+        // the test play (stable's TestMode): not without objects; the map must be saved first (asked); not without a timing point
+        if out.test && !leaving && !ed.bm.hit_objects.is_empty() {
+            if ed.playing { ed.playing = false; if let Some(mut e) = engine.take() { e.stop() } }
+            ed.finish_placement();
+            let o = ctx.opts.borrow();
+            if !ed.bm.timing_points.iter().any(|p| p.uninherited && p.beat_length > 0.0) {
+                ctx.notice.borrow_mut().show(&o.l("EditorControl_OneSectionRequiredWarning"), 2000.0, now, h as f32);
+            } else if ed.dirty {
+                use osm_render::dialog::{Dialog, GRAY, YELLOW_GREEN};
+                ctx.dialogs.borrow_mut().show(Dialog::new(o.l("HitObjectManager_LoadSave_TestModeDirtyDialog")).opt("OK", YELLOW_GREEN, Some("edit-test")).opt("Cancel", GRAY, None));
+            } else { test = Some(test_time(&ed)); leaving = true; ctx.fade_out(false) }
+        }
         // leaving: unsaved changes ask first (stable's Yes / No / Cancel)
         if (out.exit || close) && !leaving && !asked {
             if ed.dirty {
                 use osm_render::dialog::{Dialog, GRAY, ORANGE_RED, YELLOW_GREEN};
                 let o = ctx.opts.borrow();
-                ctx.dialogs.borrow_mut().show(Dialog::new(o.l("HitObjectManager_LoadSave_SaveChangesDialog")).opt(o.l("General_Yes"), YELLOW_GREEN, Some("edit-save"))
-                    .opt(o.l("General_No"), ORANGE_RED, Some("edit-discard")).opt(o.l("General_Cancel"), GRAY, None));
+                ctx.dialogs.borrow_mut().show(Dialog::new(o.l("HitObjectManager_LoadSave_SaveChangesDialog")).opt("Yes", YELLOW_GREEN, Some("edit-save"))
+                    .opt("No", ORANGE_RED, Some("edit-discard")).opt("Cancel", GRAY, None));
                 asked = true;
             } else { leaving = true; ctx.fade_out(false) }
         }
@@ -121,7 +151,18 @@ pub(crate) fn run_editor(win: &mut Window, ctx: &Ctx, map_path: &Path) {
         ctx.limit(win);
     }
     if let Some(mut e) = engine.take() { e.stop() }
-    // the editor's settings go back to the game's
+    save_settings(ctx, &ed);
+    test
+}
+
+/// Where a test play starts: the editor's time, or the start when nothing ends after it.
+fn test_time(ed: &osm_render::editor::Editor) -> i32 {
+    let t = ed.time as i32;
+    if ed.end_times().all(|e| e <= t) { 0 } else { t }
+}
+
+/// The editor's settings go back to the game's.
+fn save_settings(ctx: &Ctx, ed: &osm_render::editor::Editor) {
     let mut o = ctx.opts.borrow_mut();
     o.cfg.set("EditorBeatDivisor", ed.divisor.to_string());
     o.cfg.set("DistanceSpacing", ed.distance_spacing.to_string());
