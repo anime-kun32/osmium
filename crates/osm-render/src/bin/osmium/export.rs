@@ -24,7 +24,7 @@ const USAGE: &str = "usage: osmium --render <replay.osr> <out.mp4> [options]
                                the game's master volume is how loud it plays on your speakers, not part of the video's mix)
   --cpu                        draw the frames on the CPU (default: on the GPU when there is one, like the game)
   --parallax <0-500>           how far the background moves against the cursor, in % of the title screen's (0: off; default:
-                               Options > Video export > Parallax sensitivity, 0)
+                               Options > Video export > Parallax sensitivity, 0; off when --compress has to lower the resolution)
   --smooth-parallax on|off     the background eases after the cursor instead of following it exactly (default: Options > Video
                                export > Smooth parallax, off)
   --cursor-trail on|off        the cursor's trail (default: Options > Video export > Cursor trail, else Options > Skin > Cursor trail)
@@ -644,6 +644,11 @@ pub fn run(a: &[String], inst: &Path) {
     // the progress shown in the game: the play's length estimated from the map's (its last object, at the play's speed, plus about a
     // second to the results screen), then the results screen's time
     let play_ms = ((bm.total_length as f64 - start_at) / (tempo * freq)).max(0.0) + 1000.0;
+    // a compression that has to lower the resolution can't spare bits for a background that moves every frame: parallax off
+    if parallax > 0.0 && compress > 0.0 && bitrates(compress, play_ms / 1000.0).is_some_and(|(k, _)| compress_size(w, h, fps, k) != (w, h)) {
+        eprintln!("osmium: {compress} MB is a tight fit for this video: background parallax off");
+        parallax = 0.0;
+    }
     let mut shown = None;
     eprintln!("osmium: rendering {}x{} at {fps} fps{} to {out}", w, h, if blend > 1 { format!(" (motion blur: {blend} frames a frame, {}-frame window)", weights.len()) } else { String::new() });
 
