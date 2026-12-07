@@ -52,7 +52,8 @@ struct St {
     /// this add-on's settings (short key -> value)
     cfg: HashMap<String, String>,
     options: Vec<OptionDecl>, buttons: Vec<Function>,
-    mods: Vec<(ModDecl, Table)>,
+    /// (with the settings a replay records for it: None = all of the add-on's options)
+    mods: Vec<(ModDecl, Table, Option<Vec<String>>)>,
     rulesets: Vec<(String, String, Table)>,
     input: InputSnap,
     samples: HashMap<String, Arc<osm_audio::Sample>>,
@@ -278,7 +279,8 @@ fn install(lua: &Lua) -> mlua::Result<()> {
     c.set("get", lua.create_function(|lua, k: String| {
         let s = st(lua);
         let full = format!("Addon.{}.{k}", s.id);
-        let v = s.cfg.get(&k).cloned();
+        // a watched replay's recorded settings win
+        let v = replay_setting(&s.id, &k).or_else(|| s.cfg.get(&k).cloned());
         let kind = s.options.iter().find(|o| o.key == full).map(|o| o.kind.clone());
         Ok(match (kind, v) {
             (Some(OptKind::Check { def }), v) => Value::Boolean(v.map_or(def, |v| v == "1")),
@@ -372,10 +374,11 @@ fn install(lua: &Lua) -> mlua::Result<()> {
         let acronym: String = t.get::<Option<String>>("acronym")?.unwrap_or_else(|| id.to_uppercase()).chars().take(4).collect();
         let d = ModDecl { addon: s.name.clone(), key: format!("Addon.{}.mod.{id}", s.id), acronym,
             name: t.get::<Option<String>>("name")?.unwrap_or_else(|| id.clone()), description: t.get::<Option<String>>("description")?.unwrap_or_default(), icon, on: false };
-        s.mods.push((d, t));
+        let settings = t.get::<Option<Vec<String>>>("settings")?;
+        s.mods.push((d, t, settings));
         Ok(())
     })?)?;
-    m.set("active", lua.create_function(|lua, id: String| { let s = st(lua); Ok(s.cfg.get(&format!("mod.{id}")).is_some_and(|v| v == "1")) })?)?;
+    m.set("active", lua.create_function(|lua, id: String| { let s = st(lua); Ok(s.mods.iter().any(|m| m.0.key.ends_with(&format!(".mod.{id}")) && mod_on(&s, &m.0))) })?)?;
     o.set("mods", m)?;
     let r = lua.create_table()?;
     r.set("register", lua.create_function(|lua, t: Table| {
@@ -427,10 +430,11 @@ fn play_table(lua: &Lua, p: &PlayInfo) -> mlua::Result<Table> {
 }
 
 /// A beatmap as the Lua table `beatmap` hooks and rulesets get.
-fn map_table(lua: &Lua, bm: &osm_beatmap::Beatmap, mode: i32, mods: i32) -> mlua::Result<Table> {
+fn map_table(lua: &Lua, bm: &osm_beatmap::Beatmap, mode: i32, mods: i32, seed: i32) -> mlua::Result<Table> {
     use osm_beatmap::Kind;
     let t = lua.create_table()?;
     t.set("mode", mode)?;
+    t.set("seed", seed)?;
     t.set("mods", mods)?;
     let d = lua.create_table()?;
     for (k, v) in &bm.difficulty { d.set(k.as_str(), *v)? }
@@ -549,7 +553,7 @@ impl Host {
     fn handlers(&self, i: usize, ev: &str) -> Vec<Function> {
         let Some(s) = self.addons[i].lua.app_data_ref::<St>() else { return vec![] };
         let mut v = s.handlers.get(ev).cloned().unwrap_or_default();
-        for (_, t) in s.mods.iter().filter(|m| mod_on(&s, &m.0)) {
+        for (_, t, _) in s.mods.iter().filter(|m| mod_on(&s, &m.0)) {
             if let Ok(Some(f)) = t.get::<Option<Function>>(ev) { v.push(f) }
         }
         v
@@ -569,8 +573,48 @@ impl Host {
     }
 }
 
-/// The mod is switched on (its cfg key, cached in the add-on's settings).
-fn mod_on(s: &St, d: &ModDecl) -> bool { s.cfg.get(&d.key[format!("Addon.{}.", s.id).len()..]).is_some_and(|v| v == "1") }
+/// The mod is switched on (its cfg key, cached in the add-on's settings); while a replay with add-on mods is watched, the replay's
+/// mods are the ones on.
+fn mod_on(s: &St, d: &ModDecl) -> bool {
+    if let Some(r) = REPLAY.read().unwrap().as_ref() { return r.iter().any(|m| m.key() == d.key) }
+    s.cfg.get(&d.key[format!("Addon.{}.", s.id).len()..]).is_some_and(|v| v == "1")
+}
+
+/// The watched replay's add-on mods (`set_replay_mods`).
+static REPLAY: RwLock<Option<Vec<RecordedMod>>> = RwLock::new(None);
+
+/// A setting of add-on `id` as the watched replay recorded it.
+fn replay_setting(id: &str, k: &str) -> Option<String> {
+    REPLAY.read().unwrap().as_ref()?.iter().filter(|m| m.addon == id).find_map(|m| m.settings.iter().find(|s| s.0 == k).map(|s| s.1.clone()))
+}
+
+/// While a replay is watched: the add-on mods it recorded (with their settings) are the ones on, instead of the player's; None after.
+pub fn set_replay_mods(m: Option<Vec<RecordedMod>>) { *REPLAY.write().unwrap() = m }
+
+/// The recorded add-on mods that aren't loaded now ("acronym (add-on id)").
+pub fn missing_mods(rec: &[RecordedMod]) -> Vec<String> {
+    let have = mods();
+    rec.iter().filter(|r| !have.iter().any(|m| m.key == r.key())).map(|r| format!("{} (add-on {})", r.acronym, r.addon)).collect()
+}
+
+/// The mods that are on, as a replay records them: each with its settings (those it names, else every option of its add-on).
+fn recorded_now() -> Vec<RecordedMod> {
+    let g = HOST.lock().unwrap();
+    let Some(h) = g.as_ref() else { return vec![] };
+    let mut out = vec![];
+    for a in h.addons.iter().filter(|a| !a.dead) {
+        let Some(s) = a.lua.app_data_ref::<St>() else { continue };
+        let prefix = format!("Addon.{}.", s.id);
+        let options: Vec<String> = s.options.iter().filter(|o| matches!(o.kind, OptKind::Check { .. } | OptKind::Slider { .. } | OptKind::Drop { .. })).map(|o| o.key[prefix.len()..].to_string()).collect();
+        for (d, _, names) in s.mods.iter().filter(|m| mod_on(&s, &m.0)) {
+            let value = |k: &str| replay_setting(&s.id, k).or_else(|| s.cfg.get(k).cloned()).or_else(|| s.options.iter().find(|o| o.key[prefix.len()..] == *k).map(|o| match &o.kind {
+                OptKind::Check { def } => if *def { "1" } else { "0" }.to_string(), OptKind::Slider { def, .. } => def.to_string(), OptKind::Drop { def, .. } => def.clone(), _ => String::new() }));
+            let settings = names.as_ref().unwrap_or(&options).iter().filter_map(|k| value(k).map(|v| (k.clone(), v))).collect();
+            out.push(RecordedMod { addon: s.id.clone(), id: d.key[prefix.len() + 4..].to_string(), acronym: d.acronym.clone(), settings });
+        }
+    }
+    out
+}
 
 /// The add-on's id from its folder name (letters, digits, `-`, `_`; others dropped).
 fn id_of(folder: &str) -> String { folder.chars().filter(|c| c.is_ascii_alphanumeric() || "-_".contains(*c)).take(48).collect() }
@@ -735,9 +779,9 @@ pub fn set_mod_on(key: &str, on: bool) {
     }
 }
 
-/// The add-on mods the last play ran with (cfg keys; none for a watched replay or the editor's test play).
-pub fn played_mods() -> Vec<String> { PLAYED.read().unwrap().clone() }
-static PLAYED: RwLock<Vec<String>> = RwLock::new(Vec::new());
+/// The add-on mods the last play ran with, with their settings (none for the editor's test play; a watched replay's own).
+pub fn played_mods() -> Vec<RecordedMod> { PLAYED.read().unwrap().clone() }
+static PLAYED: RwLock<Vec<RecordedMod>> = RwLock::new(Vec::new());
 
 /// The rulesets: (`<add-on id>/<ruleset id>`, name).
 pub fn rulesets() -> Vec<(String, String)> {
@@ -812,7 +856,8 @@ use mlua::IntoLuaMulti;
 
 /// Before a play: the add-ons' "beatmap" handlers (and their active mods') may change the map. True when they did (the play is
 /// then marked altered).
-pub fn beatmap(bm: &mut osm_beatmap::Beatmap, mode: i32, mods: i32) -> bool {
+/// `seed`: the play's random seed (a replay's own), for mods that place things randomly.
+pub fn beatmap(bm: &mut osm_beatmap::Beatmap, mode: i32, mods: i32, seed: i32) -> bool {
     let mut g = HOST.lock().unwrap();
     let Some(h) = g.as_mut() else { return false };
     let mut changed = false;
@@ -820,7 +865,7 @@ pub fn beatmap(bm: &mut osm_beatmap::Beatmap, mode: i32, mods: i32) -> bool {
         let hs = h.handlers(i, "beatmap");
         if hs.is_empty() { continue }
         let r = h.run(i, LOAD_LIMIT, |lua| {
-            let t = map_table(lua, bm, mode, mods)?;
+            let t = map_table(lua, bm, mode, mods, seed)?;
             for f in hs { f.call::<()>(t.clone())? }
             Ok(t)
         });
@@ -836,7 +881,7 @@ pub fn beatmap(bm: &mut osm_beatmap::Beatmap, mode: i32, mods: i32) -> bool {
 pub fn play_start(p: PlayInfo, hooks: bool) {
     FAIL.store(false, Relaxed);
     *PLAY.write().unwrap() = Some(p.clone());
-    *PLAYED.write().unwrap() = if hooks { mods().into_iter().filter(|m| m.on).map(|m| m.key).collect() } else { vec![] };
+    *PLAYED.write().unwrap() = if hooks { recorded_now() } else { vec![] };
     let mut g = HOST.lock().unwrap();
     let Some(h) = g.as_mut() else { return };
     if h.any_active_mod() { ALTERED.store(true, Relaxed) }
@@ -885,7 +930,7 @@ pub fn ruleset_start(key: &str, bm: &osm_beatmap::Beatmap, mode: i32, mods: i32)
     let Some((id, rid)) = key.split_once('/') else { return false };
     let Some(i) = h.addons.iter().position(|a| a.id == id && !a.dead) else { return false };
     let Some(t) = h.addons[i].lua.app_data_ref::<St>().and_then(|s| s.rulesets.iter().find(|r| r.0 == rid).map(|r| r.2.clone())) else { return false };
-    let ok = h.run(i, LOAD_LIMIT, |lua| { if let Some(f) = t.get::<Option<Function>>("start")? { f.call::<()>(map_table(lua, bm, mode, mods)?)? } Ok(()) }).is_some();
+    let ok = h.run(i, LOAD_LIMIT, |lua| { if let Some(f) = t.get::<Option<Function>>("start")? { f.call::<()>(map_table(lua, bm, mode, mods, 0)?)? } Ok(()) }).is_some();
     if ok { h.ruleset = Some((i, t)) }
     ok
 }
@@ -962,7 +1007,7 @@ mod tests {
         // the mods change the map (Random moves objects too, so only the difficulty is checked here)
         let src = "osu file format v14\n[Difficulty]\nApproachRate:5\nOverallDifficulty:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n100,200,1000,1,0,0:0:0:0:\n300,100,1500,2,0,B|350:150,1,100\n256,192,2500,12,0,3000,0:0:0:0:\n";
         let mut bm = osm_beatmap::parse(src);
-        assert!(beatmap(&mut bm, 0, 0));
+        assert!(beatmap(&mut bm, 0, 0, 7));
         assert_eq!(bm.difficulty["ApproachRate"], 9.5);
         assert!(bm.hit_objects.windows(2).all(|w| w[0].time <= w[1].time));
         // a play: the HUD draws, a low accuracy fails it (Accuracy Challenge at 95 %)
@@ -996,6 +1041,48 @@ mod tests {
         assert!(ruleset_frame(&mut cv, &idle, 5000.0).done);
         let (result, _) = ruleset_end(false);
         assert!(result.is_some_and(|r| r.contains("1 great") && r.contains("2 miss")), "the result line");
+        let _ = load(&root, &|_| Some("0".into()));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A play records its add-on mods with their settings; a replay of it runs those (not the player's current ones), and Random
+    /// places the objects the same way again from the same seed.
+    #[test]
+    fn replays_run_their_recorded_mods() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join("osm_addons_replay");
+        let _ = std::fs::remove_dir_all(&root);
+        copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../addons/lazer-mods"), &root.join("lazer-mods"));
+        let map = || osm_beatmap::parse("osu file format v14\n[Difficulty]\nApproachRate:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n100,200,1000,1,0,0:0:0:0:\n300,100,1500,1,0,0:0:0:0:\n200,300,2000,1,0,0:0:0:0:\n");
+        // the player plays with Mirror (horizontal) and Random
+        let playing = |k: &str| Some(match k { "Addon.lazer-mods" | "Addon.lazer-mods.mod.mirror" | "Addon.lazer-mods.mod.random" => "1", "Addon.lazer-mods.mirror_axis" => "h", _ => return None }.to_string());
+        load(&root, &playing);
+        let mut played = map();
+        assert!(beatmap(&mut played, 0, 0, 1234));
+        play_start(PlayInfo::default(), true);
+        let rec = played_mods();
+        assert_eq!(rec.iter().map(|m| (m.acronym.as_str(), m.settings.clone())).collect::<Vec<_>>(),
+            [("MR", vec![("mirror_axis".to_string(), "h".to_string())]), ("RD", vec![("rd_angle".to_string(), "7".to_string())])]);
+        play_end(true);
+        // the .osr's score info, read back
+        let info = format!(r#"{{"mods":[{{"acronym":"CL"}},{}]}}"#, rec.iter().map(|m| m.json()).collect::<Vec<_>>().join(","));
+        let back = RecordedMod::from_lazer_info(Some(&info));
+        assert_eq!(back, rec);
+        // later the player has Mirror vertical and no Random on: the replay still plays as recorded
+        let now = |k: &str| Some(match k { "Addon.lazer-mods" | "Addon.lazer-mods.mod.mirror" => "1", "Addon.lazer-mods.mirror_axis" => "v", _ => return None }.to_string());
+        load(&root, &now);
+        set_replay_mods(Some(back));
+        let mut replayed = map();
+        assert!(beatmap(&mut replayed, 0, 0, 1234));
+        assert_eq!(replayed.hit_objects.iter().map(|o| (o.x, o.y)).collect::<Vec<_>>(), played.hit_objects.iter().map(|o| (o.x, o.y)).collect::<Vec<_>>());
+        // a replay without add-on mods runs none of the player's
+        set_replay_mods(Some(vec![]));
+        let mut plain = map();
+        assert!(!beatmap(&mut plain, 0, 0, 1234));
+        set_replay_mods(None);
+        let mut own = map();
+        assert!(beatmap(&mut own, 0, 0, 1234));
+        assert_eq!(own.hit_objects[0].y, 384 - 200, "the player's own Mirror (vertical) again");
         let _ = load(&root, &|_| Some("0".into()));
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -1038,7 +1125,7 @@ mod tests {
         assert_eq!(mods()[0].acronym, "MR");
         // the beatmap hook
         let mut bm = osm_beatmap::parse("osu file format v14\n[Difficulty]\nApproachRate:5\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n100,200,1000,1,0,0:0:0:0:\n");
-        assert!(beatmap(&mut bm, 0, 0));
+        assert!(beatmap(&mut bm, 0, 0, 0));
         assert_eq!((bm.hit_objects[0].x, bm.difficulty["ApproachRate"]), (412, 10.0));
         // a frame: drawing, and the spinning add-on stopped by the time limit
         let mut cv = Canvas::new(640, 480, 0);

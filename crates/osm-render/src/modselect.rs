@@ -900,7 +900,8 @@ mod tests {
 
 /// The mods of a replay osmium can't play as recorded, by name: from an osu!(lazer) replay's mod list
 /// (`lazer_info`, the score info JSON its .osr carries) every mod stable doesn't have and any mod setting but a rate's speed (lazer
-/// stores only settings changed from their defaults). Empty: it plays as recorded.
+/// stores only settings changed from their defaults); osmium's add-on mods (`addons::RecordedMod`) only when that add-on mod isn't
+/// loaded. Empty: it plays as recorded.
 pub fn unsupported_mods(lazer_info: Option<&str>) -> Vec<String> {
     use crate::account::Json;
     let mut out = vec![];
@@ -911,6 +912,8 @@ pub fn unsupported_mods(lazer_info: Option<&str>) -> Vec<String> {
     for m in list {
         let Json::Obj(m) = m else { continue };
         let Some(Json::Str(acronym)) = m.iter().find(|e| e.0 == "acronym").map(|e| &e.1) else { continue };
+        // (an add-on mod: checked below, by its add-on)
+        if let Some(Json::Obj(s)) = m.iter().find(|e| e.0 == "settings").map(|e| &e.1) { if s.iter().any(|e| e.0 == "osmium_addon") { continue } }
         // (ScoreV2 and Mirror play; lazer's own Target Practice, "TP", places its circles its own way: listed)
         if matches!(acronym.as_str(), "SV2" | "MR") { continue }
         let settings: Vec<&str> = match m.iter().find(|e| e.0 == "settings").map(|e| &e.1) { Some(Json::Obj(s)) => s.iter().map(|e| e.0.as_str()).collect(), _ => vec![] };
@@ -918,6 +921,7 @@ pub fn unsupported_mods(lazer_info: Option<&str>) -> Vec<String> {
         if !STABLE.contains(&acronym.as_str()) { out.push(acronym.clone()) }
         else if settings.iter().any(|s| !(rate && *s == "speed_change")) { out.push(format!("{acronym} ({})", settings.join(", "))) }
     }
+    out.extend(crate::addons::missing_mods(&crate::addons::RecordedMod::from_lazer_info(lazer_info)));
     out
 }
 

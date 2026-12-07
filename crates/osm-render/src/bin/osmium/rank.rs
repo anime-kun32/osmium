@@ -20,7 +20,7 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
     // a mania score records the key mod of the key count played (none when it is the map's own)
     if mania && watched.is_none() { s.mods = osm_beatmap::mania::canonical_key_mods(bm, mods) }
     // (osmium's add-on mods the play ran with)
-    if watched.is_none() { s.addon_mods = osm_render::addons::played_mods() }
+    if watched.is_none() { s.addon_mods = osm_render::addons::played_mods().iter().map(|m| m.key()).collect() }
     // "Artist - Title [Version]"
     s.title = format!("{}{}", if artist.is_empty() { title } else { format!("{artist} - {title}") }, if version.is_empty() { String::new() } else { format!(" [{version}]") });
     s.creator = m("Creator");
@@ -99,12 +99,14 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
             let (now, h) = (ctx.t0.elapsed().as_secs_f64() * 1000.0, win.get_size().1 as f32);
             if reply.is_empty() { ctx.notice.borrow_mut().show(&added, 1000.0, now, h) } else { ctx.notice.borrow_mut().show(&reply, 2000.0, now, h) }
         }
-        if let (Some(mut p), Some((name, save))) = (local.clone(), rk.dialog_choice()) {
+        // (osmium's own: a play with add-on mods isn't kept as a local score, but its replay can be saved, the mods in it)
+        let addon_play = osm_render::extras::enabled() && osm_render::addons::altered();
+        if let (Some(mut p), Some((name, save))) = (if addon_play { play.clone() } else { local.clone() }, rk.dialog_choice()) {
             if !name.is_empty() && !logged_in { p.player = name }
             p.online_id = rk.online_score_id().unwrap_or(0);
             let h = win.get_size().1 as f32;
             if save { ctx.export_replay(&p, &s_title, h) }
-            if local_rank > -1 { if let Err(e) = scores::save_local(ctx.inst, &p) { eprintln!("osmium: couldn't save the score: {e}") } }
+            if local_rank > -1 && local.is_some() { if let Err(e) = scores::save_local(ctx.inst, &p) { eprintln!("osmium: couldn't save the score: {e}") } }
         }
     }
     ctx.forget_boards(&md5);
@@ -134,6 +136,8 @@ pub(crate) fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, onl
     let rp = scores::replay_path(ctx.inst, &sc.beatmap_md5, sc.timestamp_ticks);
     let osr = std::fs::read(&rp).ok().filter(|_| online.is_none()).and_then(|b| osm_db::parse_osr(&b).ok());
     let mut s = Score::from_saved(osr.as_ref().map_or(sc, |r| &r.score));
+    // (osmium's add-on mods the replay recorded)
+    s.addon_mods = osm_render::addons::RecordedMod::from_lazer_info(osr.as_ref().and_then(|r| r.score.lazer_info.as_deref())).iter().map(|m| m.key()).collect();
     let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str()).to_string();
     s.title = osm_render::replay_overlay::display_title(&m("Artist"), &m("Title"), &m("Version"), &map_path.file_name().unwrap_or_default().to_string_lossy());
     s.creator = m("Creator");
@@ -164,7 +168,9 @@ pub(crate) fn saved_ranking(win: &mut Window, ctx: &Ctx, sc: &osm_db::Score, onl
     }
     // osmium's own: a replay made at a custom speed (its .osr says so) plays at it
     if let Some(x) = r.score.speed.filter(|_| osm_render::extras::enabled()) { let (dt, ht) = osm_beatmap::score::rates_with(r.score.mods, x); osm_beatmap::score::set_rates(dt, ht); ctx.keep_rates.set(true) }
-    *ctx.watch_osr.borrow_mut() = Some(osm_db::write_score(&osm_db::Score { replay_data: osm_db::compress_replay(&r.frames, r.seed), ..r.score.clone() }));
+    // (osmium's add-on mods stay in it: the replay runs them)
+    let extra_mods = osm_render::addons::RecordedMod::from_lazer_info(r.score.lazer_info.as_deref()).iter().map(|m| m.json()).collect();
+    *ctx.watch_osr.borrow_mut() = Some(osm_db::write_score(&osm_db::Score { replay_data: osm_db::compress_replay(&r.frames, r.seed), extra_mods, ..r.score.clone() }));
     // a mania frame's x is the key value: back to held columns (the skin's special column on the right shifts them)
     let stage = (r.score.mode == 3).then(|| {
         let keys = osm_beatmap::mania::keys(&bm, r.score.mods);

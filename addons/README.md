@@ -56,7 +56,7 @@ Add-ons run sandboxed. They **can't**:
 - use more than 64 MiB of memory, or run longer than 250 ms in one call (3 s while loading): they are stopped with an error;
 - take the game down: an error is shown as a notification, and after 10 errors the add-on is switched off until the next start;
 - submit or save scores from plays they change: a play with an add-on mod switched on, a beatmap an add-on changed, or a fail an
-  add-on forced is never submitted online and never saved to the local leaderboard.
+  add-on forced is never submitted online and never kept on the local leaderboard (its replay can still be saved, see Replays).
 
 Only turn on add-ons you trust anyway: an add-on can still show misleading text on screen.
 
@@ -88,7 +88,8 @@ Only turn on add-ons you trust anyway: an add-on can still show misleading text 
 (stable's raw result bits), `object` (1-based), `part` (`"circle"`, `"head"`, `"tick"`, `"repeat"`, `"end"`, `"final"`, `"spin"`,
 `"catch"`), `x`, `y`, `score`, `combo`, `hp` (0–1).
 
-Watched replays and the editor's test play don't run `beatmap` / `judgement` handlers or mods.
+The editor's test play doesn't run `beatmap` / `judgement` handlers or mods. A watched replay runs them only when it was recorded
+with add-on mods, and then only the mods it recorded, with their recorded settings (see Replays).
 
 ## Drawing (`osmium.draw`, inside `frame` only)
 
@@ -160,6 +161,7 @@ so replacing them needs a restart.
 osmium.mods.register {
   id = "mirror", acronym = "MR", name = "Mirror", description = "Flip objects.",
   icon = "mirror.png",                 -- optional; else a badge with the acronym (up to 4 letters)
+  settings = { "mirror_axis" },        -- optional: the add-on settings its replays keep (default: all of the add-on's options)
   beatmap = function(map) ... end,     -- any event name: run only while the mod is switched on
   judgement = function(j) ... end,
   frame = function(info) ... end,
@@ -177,13 +179,32 @@ is on. `osmium.play.fail()` fails the running play (as running out of HP does).
 
 A `beatmap` handler gets the map as a table and changes it in place:
 
-- `map.mode`, `map.mods`, `map.metadata`, `map.general` (read only), `map.timing_points` (read only: `time`, `beat_length`,
+- `map.mode`, `map.mods`, `map.seed` (the play's random seed: a replay has the same one, so use it for anything random),
+  `map.metadata`, `map.general` (read only), `map.timing_points` (read only: `time`, `beat_length`,
   `meter`, `uninherited`, `kiai`);
 - `map.difficulty`: `CircleSize`, `ApproachRate`, `OverallDifficulty`, `HPDrainRate`, `SliderMultiplier`, `SliderTickRate`
   (writable);
 - `map.objects`: one table per hit object with `kind` (`"circle"`, `"slider"`, `"spinner"`, `"hold"`), `x`, `y` (osu! pixels,
   512 × 384), `time`, `new_combo`, `hitsound`; sliders also `points` (`{{x, y}, ...}`, writable), `curve`, `slides`, `length`
   (writable); spinners and holds `end_time` (writable). Objects can be moved and retimed, not added or removed.
+
+### Replays
+
+A replay of a play with add-on mods can be saved like any other (F2 on the results screen or the fail menu, or "Save replay" in the
+results dialog). Its `.osr` is written the way osu!(lazer) writes its own: version 30000019, with lazer's score info appended,
+listing the game's mods (as lazer names them, plus Classic) and each add-on mod as a lazer mod:
+
+```json
+{"acronym":"MR","settings":{"osmium_addon":"lazer-mods/mirror","mirror_axis":"h"}}
+```
+
+`osmium_addon` names the add-on (its folder) and the mod; the other settings are the add-on settings the mod lists in `settings`
+(all of the add-on's options when it lists none), as they were during the play. Watching the replay in osmium, or rendering it to
+a video, runs exactly those add-on mods with those settings, whatever is switched on now; a replay without add-on mods runs none.
+When the add-on isn't installed or turned on, the game says so before the replay starts (it may then not play back as recorded).
+osu!(lazer) reads these files too; it ignores the settings it doesn't know.
+
+Make anything random depend on `map.seed` (as the Random mod in `lazer-mods` does), or a replay won't match its play.
 
 ## Rulesets (`osmium.rulesets`)
 

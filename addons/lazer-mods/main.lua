@@ -1,6 +1,7 @@
 -- osu!(lazer)-only mods for osmium!, as an add-on.
 -- Switch each one on in Options > Add-ons > Add-on mods; their settings are under "lazer! mods" further down.
--- Plays with any of them on are not submitted or saved.
+-- Plays with any of them on are not submitted or kept as local scores; their replays can be saved (F2 / "Save replay"), with the mods
+-- and the settings below in them (each mod's `settings`), and play back with them.
 
 local W, H = 512, 384 -- the osu! playfield
 
@@ -22,6 +23,7 @@ end
 osmium.mods.register {
   id = "mirror", acronym = "MR", name = "Mirror",
   description = "Flip objects on the chosen axes.",
+  settings = { "mirror_axis" },
   beatmap = function(map)
     if map.mode ~= 0 then return end
     local axis = osmium.config.get("mirror_axis")
@@ -44,6 +46,7 @@ end
 osmium.mods.register {
   id = "difficulty_adjust", acronym = "DA", name = "Difficulty Adjust",
   description = "Override a beatmap's difficulty settings.",
+  settings = { "da_cs_on", "da_cs", "da_ar_on", "da_ar", "da_od_on", "da_od", "da_hp_on", "da_hp" },
   beatmap = function(map)
     for _, s in ipairs(stats) do
       if osmium.config.get("da_" .. s.key .. "_on") then
@@ -65,10 +68,11 @@ local total = 0
 osmium.mods.register {
   id = "accuracy_challenge", acronym = "AC", name = "Accuracy Challenge",
   description = "Fail if your accuracy drops too low!",
+  settings = { "ac_min", "ac_mode" },
   beatmap = function(map) total = #map.objects end,
   frame = function(info)
     local p = info.play
-    if not p or p.failed or p.replay then return end
+    if not p or p.failed then return end
     local judged = p.n300 + p.n100 + p.n50 + p.miss
     if judged == 0 then return end
     local acc = p.accuracy
@@ -86,11 +90,13 @@ osmium.options.slider { key = "rd_angle", label = "Random: angle sharpness", min
 osmium.mods.register {
   id = "random", acronym = "RD", name = "Random",
   description = "It never gets boring!",
+  settings = { "rd_angle" },
   beatmap = function(map)
     if map.mode ~= 0 then return end
     local objs = map.objects
     if #objs < 2 then return end
-    math.randomseed(os.time())
+    -- the play's seed: a replay places them the same way again
+    math.randomseed(map.seed)
     local spread = osmium.config.get("rd_angle") / 10 * math.pi
     local angle = math.random() * 2 * math.pi
     local px, py = objs[1].x, objs[1].y
@@ -123,6 +129,7 @@ osmium.options.dropdown { key = "co_direction", label = "Cover: direction", defa
 osmium.mods.register {
   id = "cover", acronym = "CO", name = "Cover",
   description = "Decrease the playfield's viewing area (osu!mania).",
+  settings = { "co_coverage", "co_direction" },
   frame = function(info)
     local p = info.play
     if not p or p.mode ~= 3 or info.screen ~= "play" then return end

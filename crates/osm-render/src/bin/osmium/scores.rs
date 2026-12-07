@@ -72,6 +72,8 @@ pub struct Play {
     pub speed: Option<f64>,
     /// Target Practice: the hits' accuracies summed (kept with the score)
     pub target: Option<f32>,
+    /// osmium's add-on mods it ran with, as lazer mod JSON (`addons::RecordedMod::json`): they make its .osr a lazer replay
+    pub addon_mods: Vec<String>,
 }
 
 /// stable's play recorder: replay frames (`Player.UpdateReplay`: one on every 60 Hz tick of the game clock and on every update with
@@ -190,7 +192,7 @@ impl Play {
         Score { mode: self.mode, version: osm_assets::local::game_build(), beatmap_md5: self.map_md5.clone(), player: self.player.clone(), replay_md5: self.checksum(),
             n300: n(self.n300), n100: n(self.n100), n50: n(self.n50), geki: n(self.geki), katu: n(self.katu), miss: n(self.miss),
             score: self.score, max_combo: n(self.max_combo), perfect: self.perfect, mods: self.mods, timestamp_ticks: self.ticks,
-            replay_data: osm_db::compress_replay(&self.frames, self.seed), hp_graph: self.graph(), online_id: self.online_id, speed: self.speed, target_practice_acc: self.target.map(f64::from), ..Default::default() }
+            replay_data: osm_db::compress_replay(&self.frames, self.seed), hp_graph: self.graph(), online_id: self.online_id, speed: self.speed, target_practice_acc: self.target.map(f64::from), extra_mods: self.addon_mods.clone(), ..Default::default() }
     }
 }
 

@@ -13,10 +13,12 @@ pub fn rulesets() -> Vec<(String, String)> { vec![] }
 pub fn button(_: &str, _: &dyn Fn(&str) -> Option<String>) -> Vec<Out> { vec![] }
 pub fn strings(_: &str, _: &mut [(String, String)]) {}
 pub fn frame(_: &mut Canvas, _: &FrameInput) -> Vec<Out> { vec![] }
-pub fn beatmap(_: &mut osm_beatmap::Beatmap, _: i32, _: i32) -> bool { false }
+pub fn beatmap(_: &mut osm_beatmap::Beatmap, _: i32, _: i32, _: i32) -> bool { false }
 pub fn play_start(_: PlayInfo, _: bool) {}
 pub fn set_mod_on(_: &str, _: bool) {}
-pub fn played_mods() -> Vec<String> { vec![] }
+pub fn played_mods() -> Vec<RecordedMod> { vec![] }
+pub fn set_replay_mods(_: Option<Vec<RecordedMod>>) {}
+pub fn missing_mods(_: &[RecordedMod]) -> Vec<String> { vec![] }
 pub fn play_update(_: PlayInfo) {}
 pub fn judgement(_: &osm_beatmap::judge::Event) {}
 pub fn play_end(_: bool) {}

@@ -279,6 +279,10 @@ pub fn run(a: &[String], inst: &Path) {
 
     let r = std::fs::read(osr).ok().and_then(|b| osm_db::parse_osr(&b).ok()).unwrap_or_else(|| fatal(&format!("can't read the replay {osr}")));
     if r.frames.is_empty() { fatal("the replay has no frames") }
+    // osmium's add-ons, as the game loads them (their replaced assets, HUDs); the replay's recorded add-on mods run instead of the player's
+    let _ = osm_render::addons::load(&addons_dir(inst), &|k| cfg.str(k).map(str::to_string));
+    let addon_mods = osm_render::addons::RecordedMod::from_lazer_info(r.score.lazer_info.as_deref());
+    osm_render::addons::set_replay_mods(Some(addon_mods.clone()));
     let missing = osm_render::modselect::unsupported_mods(r.score.lazer_info.as_deref());
     if !missing.is_empty() { eprintln!("osmium: warning: {}", unsupported_text(&missing)) }
     eprintln!("osmium: looking up the beatmap");
@@ -314,6 +318,12 @@ pub fn run(a: &[String], inst: &Path) {
     // an osu! map plays in the replay's mode (a convert)
     let mode = if map_mode == 0 { r.score.mode as i32 } else { map_mode };
     let (taiko, catch, mania) = (mode == 1, mode == 2, mode == 3);
+    let addon_hooks = !addon_mods.is_empty();
+    if addon_hooks { osm_render::addons::beatmap(&mut bm, mode, mods, r.seed); }
+    let addon_base = { let m = |k: &str| bm.metadata.get(k).cloned().unwrap_or_default();
+        osm_render::addons::PlayInfo { mods, mode, replay: true, artist: m("Artist"), title: m("Title"), version: m("Version"), creator: m("Creator"), ..Default::default() } };
+    osm_render::addons::play_start(addon_base.clone(), addon_hooks);
+    let (mut addon_seen, mut addon_max_combo) = (0usize, 0);
 
     // the skin and its sprites (the map's own images too, unless beatmap skins are off)
     let res: &'static [Resources] = Box::leak(osm_assets::builtin().into_boxed_slice());
@@ -660,6 +670,15 @@ pub fn run(a: &[String], inst: &Path) {
                 session.elapsed_now = Some(now - catch_last.unwrap_or(now));
                 catch_last = Some(now);
                 session.advance_to(t + 1);
+                // add-ons: the judgements, the play's state, a recorded mod's fail (as when the replay is watched in the game)
+                {
+                    let ev = session.events();
+                    if ev.len() < addon_seen { addon_seen = 0 }
+                    for e in &ev[addon_seen..] { addon_max_combo = addon_max_combo.max(e.combo); if addon_hooks { osm_render::addons::judgement(e) } }
+                    addon_seen = ev.len();
+                    osm_render::addons::play_update(addon_base.at(t as f64, ev.last(), addon_max_combo, false, session.failed().is_some()));
+                    if osm_render::addons::take_fail() && addon_hooks && session.failed().is_none() { session.force_fail(t) }
+                }
                 let rate = osm_audio::samples_rate(&bm, mods);
                 let hits: Vec<osm_audio::Hit> = if let Some(play) = session.mania_play() {
                     let cols = play.columns.max(1) as f32;
@@ -874,6 +893,13 @@ pub fn run(a: &[String], inst: &Path) {
                         }
                     }
                     sparkles.draw(&mut cv, &sprites, now, 1.0);
+                    // add-ons draw over the play (their HUDs, a mod's cover), as on the game's play screen
+                    let addon_cfg = |k: &str| cfg.str(k).map(str::to_string);
+                    // (the cursor was taken off already: drawn at the end, the cursor index left as it was)
+                    let cursor_index = cv.cursor.take();
+                    let _ = osm_render::addons::frame(&mut cv, &osm_render::addons::FrameInput { screen: "play", now, size: (w, h), mouse: (-1e4, -1e4), buttons: 0, clicked: 0, wheel: 0.0,
+                        keys_down: vec![], keys_pressed: vec![], typed: "", cfg: &addon_cfg });
+                    cv.cursor = cursor_index;
                     if let Some(e) = &epilepsy { e.draw(&mut cv, now, true) }
                     // the cursor stays hidden under the intro card, coming in as it fades
                     let mut cursor = cursor;

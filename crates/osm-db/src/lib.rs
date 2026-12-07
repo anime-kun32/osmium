@@ -304,10 +304,10 @@ fn put_text(b: &mut Vec<u8>, x: &str) {
 /// One score as stable writes it, both a scores.db entry and a whole .osr file: mode, version, map MD5, player, the score's
 /// checksum (`replay_md5`), counts, score, max combo, perfect, mods, HP graph (null when empty), date ticks, the replay bytes
 /// (−1 = null when empty), online id (i64 since 20140721), Target Practice's position total.
-/// A score with its own rate mod `speed` is written as an osu!(lazer) replay (version `LAZER_VERSION`, its score info appended), so
-/// lazer plays it at that speed; osmium reads it back the same.
+/// A score with its own rate mod `speed` or `extra_mods` is written as an osu!(lazer) replay (version `LAZER_VERSION`, its score info
+/// appended), so lazer plays it at that speed; osmium reads it back the same.
 pub fn write_score(s: &Score) -> Vec<u8> {
-    let lazer = s.speed.is_some();
+    let lazer = s.speed.is_some() || !s.extra_mods.is_empty();
     let version = if lazer { LAZER_VERSION } else { s.version };
     let mut b = vec![s.mode];
     b.extend(version.to_le_bytes());
@@ -323,15 +323,12 @@ pub fn write_score(s: &Score) -> Vec<u8> {
     b.extend(&s.replay_data);
     // the online id's size follows the score's version, as the reader expects (stable writes current versions only: i64)
     if version >= 20140721 { b.extend(s.online_id.to_le_bytes()) } else if version >= 20121008 { b.extend((s.online_id as i32).to_le_bytes()) }
-    match s.speed {
-        None => if let Some(t) = s.target_practice_acc { b.extend(t.to_le_bytes()) },
+    if lazer {
         // lazer's score info (no mod-specific data before it)
-        Some(x) => {
-            let info = lzma(&lazer_score_info(s, x));
-            b.extend((info.len() as i32).to_le_bytes());
-            b.extend(info);
-        }
-    }
+        let info = lzma(&lazer_score_info(s));
+        b.extend((info.len() as i32).to_le_bytes());
+        b.extend(info);
+    } else if let Some(t) = s.target_practice_acc { b.extend(t.to_le_bytes()) }
     b
 }
 
@@ -343,11 +340,11 @@ pub const FIRST_LAZER_VERSION: i32 = 30000000;
 pub const LAZER_VERSION: i32 = 30000019;
 
 /// osu!(lazer)'s score info (its `LegacyReplaySoloScoreInfo` JSON) for `s`: the legacy mods as lazer converts them, plus Classic (lazer
-/// adds it to every stable score, for stable's mechanics), the rate mod with its `speed_change` setting, and the counts as lazer's
-/// statistics (its legacy count mapping per ruleset).
-fn lazer_score_info(s: &Score, speed: f64) -> String {
+/// adds it to every stable score, for stable's mechanics), the rate mod with its `speed_change` setting (when `speed`), `extra_mods`,
+/// and the counts as lazer's statistics (its legacy count mapping per ruleset).
+fn lazer_score_info(s: &Score) -> String {
     let m = s.mods;
-    let speed_mod = |a: &str| format!("{{\"acronym\":\"{a}\",\"settings\":{{\"speed_change\":{speed}}}}}");
+    let speed_mod = |a: &str| match s.speed { Some(x) => format!("{{\"acronym\":\"{a}\",\"settings\":{{\"speed_change\":{x}}}}}"), None => format!("{{\"acronym\":\"{a}\"}}") };
     let mut mods = vec![r#"{"acronym":"CL"}"#.to_string()];
     if m & 512 != 0 { mods.push(speed_mod("NC")) } else if m & 64 != 0 { mods.push(speed_mod("DT")) }
     if m & 256 != 0 { mods.push(speed_mod("HT")) }
@@ -358,6 +355,7 @@ fn lazer_score_info(s: &Score, speed: f64) -> String {
         (1 << 24, "9K"), (1 << 29, "SV2")];
     // (Touch Device is an osu! mod only)
     mods.extend(plain.iter().chain(if s.mode == 0 { &[(4, "TD")][..] } else { &[] }).filter(|(bit, _)| m & bit != 0).map(|(_, a)| format!("{{\"acronym\":\"{a}\"}}")));
+    mods.extend(s.extra_mods.iter().cloned());
     let n = |v: i16| v.max(0) as i32;
     let stats: Vec<(&str, i32)> = match s.mode {
         1 => vec![("great", n(s.n300)), ("ok", n(s.n100)), ("large_bonus", n(s.geki) + n(s.katu)), ("miss", n(s.miss))],
@@ -408,7 +406,7 @@ pub enum Inserted {
 /// good; with 250 of that mode already kept, the lowest worse one makes room. The header gets `version`; everything else stays byte
 /// for byte.
 pub fn insert_score(db: &[u8], version: i32, s: &Score) -> R<Inserted> {
-    let entry = write_score(&Score { replay_data: vec![], hp_graph: String::new(), speed: None, ..s.clone() });
+    let entry = write_score(&Score { replay_data: vec![], hp_graph: String::new(), speed: None, extra_mods: vec![], ..s.clone() });
     let mut r = Reader::new(db);
     let maps = if db.is_empty() { 0 } else { r.i32()?; r.i32()? };
     let mut out = version.to_le_bytes().to_vec();
@@ -564,8 +562,10 @@ pub struct Score {
     /// info osu!(lazer) appends to them (`write_score`, `parse_osr`); None: stable's
     pub speed: Option<f64>,
     /// the score info JSON osu!(lazer) appends to an .osr (its mods with their settings, statistics...), as read (`parse_osr`; never
-    /// written back: `write_score` makes its own from `speed`)
+    /// written back: `write_score` makes its own from `speed` and `extra_mods`)
     pub lazer_info: Option<String>,
+    /// more mods for that score info, each a lazer mod JSON object (`{"acronym":..,"settings":{..}}`; osmium's add-on mods): .osr only
+    pub extra_mods: Vec<String>,
 }
 
 fn read_score(r: &mut Reader) -> R<Score> {
@@ -665,10 +665,22 @@ mod tests {
         assert_eq!(b[1..5], LAZER_VERSION.to_le_bytes());
         let r = parse_osr(&b).unwrap();
         assert_eq!((r.score.speed, r.score.version, r.score.target_practice_acc, r.frames.len(), r.seed), (Some(1.25), LAZER_VERSION, None, 1, 3));
-        assert_eq!(lazer_score_info(&s, 1.25), r#"{"online_id":-1,"mods":[{"acronym":"CL"},{"acronym":"NC","settings":{"speed_change":1.25}},{"acronym":"HD"},{"acronym":"TP"}],"statistics":{"great":10,"ok":2,"miss":1},"maximum_statistics":{},"client_version":"","user_id":-1,"pauses":[]}"#);
+        assert_eq!(lazer_score_info(&s), r#"{"online_id":-1,"mods":[{"acronym":"CL"},{"acronym":"NC","settings":{"speed_change":1.25}},{"acronym":"HD"},{"acronym":"TP"}],"statistics":{"great":10,"ok":2,"miss":1},"maximum_statistics":{},"client_version":"","user_id":-1,"pauses":[]}"#);
         let plain = write_score(&Score { speed: None, ..s.clone() });
         let p = parse_osr(&plain).unwrap();
         assert_eq!((p.score.speed, p.score.version, p.score.target_practice_acc), (None, 20260924, Some(5.0)));
+    }
+
+    /// Extra (add-on) mods make a lazer replay too, after the game's own (a plain rate mod without its speed setting); scores.db
+    /// entries never carry them.
+    #[test]
+    fn osr_keeps_extra_mods() {
+        let s = Score { version: 20260924, mods: 64 | 16, n300: 3, replay_data: compress_replay(&[Frame { time: 5, x: 1.0, y: 2.0, buttons: 1 }], 3), extra_mods: vec![r#"{"acronym":"MR","settings":{"osmium_addon":"x/mirror"}}"#.into()], ..Default::default() };
+        let r = parse_osr(&write_score(&s)).unwrap();
+        assert_eq!((r.score.version, r.score.speed, r.score.mods), (LAZER_VERSION, None, 64 | 16));
+        assert_eq!(r.score.lazer_info.as_deref(), Some(r#"{"online_id":-1,"mods":[{"acronym":"CL"},{"acronym":"DT"},{"acronym":"HR"},{"acronym":"MR","settings":{"osmium_addon":"x/mirror"}}],"statistics":{"great":3},"maximum_statistics":{},"client_version":"","user_id":-1,"pauses":[]}"#));
+        let Ok(Inserted::Added { db, .. }) = insert_score(&[], 20260924, &s) else { panic!("not added") };
+        assert_eq!(parse_scores(&db).unwrap().1[0].1[0].version, 20260924);
     }
 
     // test data uses version 29999999: past every stable format threshold, below osu!(lazer)'s versions, not a game build

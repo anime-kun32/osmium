@@ -243,10 +243,19 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let taiko = if map_mode == 0 { last_play_mode(ctx) == 1 } else { map_mode == 1 };
     // the mode the play counts in (scores, leaderboards, the status line)
     let mode_n = if mania { 3 } else if catch { 2 } else if taiko { 1 } else { map_mode.clamp(0, 3) };
-    // osmium's add-ons may change the map (their mods' and "beatmap" handlers), not for watched replays or the editor's test play
-    let addon_hooks = replay.is_none() && test.is_none();
+    // the play's seed (a replay keeps its own); osmium's add-on mods take it too
+    if replay.is_none() && ctx.mods.get() & osm_render::modselect::AUTO == 0 && std::env::var_os("OSM_PLAY_AUTO").is_none() { PLAY_SEED.store(ctx.t0.elapsed().as_millis() as i32, Relaxed) }
+    // osmium's add-ons may change the map (their mods' and "beatmap" handlers), not for the editor's test play. A watched replay runs
+    // the add-on mods its .osr recorded, with their settings (none: no add-on mod), instead of the player's
+    let replay_addons = replay.as_ref().and(ctx.watch_osr.borrow().as_deref()).and_then(|b| osm_db::parse_osr(b).ok())
+        .map(|r| osm_render::addons::RecordedMod::from_lazer_info(r.score.lazer_info.as_deref())).unwrap_or_default();
+    let addon_hooks = test.is_none() && (replay.is_none() || !replay_addons.is_empty());
+    struct ReplayAddons;
+    impl Drop for ReplayAddons { fn drop(&mut self) { osm_render::addons::set_replay_mods(None) } }
+    let _replay_addons = ReplayAddons;
+    osm_render::addons::set_replay_mods(replay.is_some().then_some(replay_addons));
     osm_render::addons::reset_altered();
-    if addon_hooks { osm_render::addons::beatmap(&mut bm, mode_n, ctx.mods.get()); }
+    if addon_hooks { osm_render::addons::beatmap(&mut bm, mode_n, ctx.mods.get(), PLAY_SEED.load(Relaxed)); }
     // osu! / catch plays of maps with 7000+ objects (the header count) always play with ScoreV2 (added to the selected mods, where it stays)
     if !mania && !taiko && bm.object_count >= 7000 { ctx.mods.set(ctx.mods.get() | osm_render::modselect::SCORE_V2) }
     let mods = ctx.mods.get();
@@ -274,7 +283,6 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             ctx.opts.borrow_mut().cfg.set("GuideTips", format!("1{}", tips.get(1..).unwrap_or("")));
         }
     }
-    if replay.is_none() && mods & osm_render::modselect::AUTO == 0 && std::env::var_os("OSM_PLAY_AUTO").is_none() { PLAY_SEED.store(ctx.t0.elapsed().as_millis() as i32, Relaxed) }
     let relative_speed = Arc::new(osm_audio::AtomicU64::new(osm_beatmap::mania::relative_speed(&bm, mods, speed, bpm_scale).to_bits()));
     let mania_opts = stage_cfg.as_ref().map(|c| osm_beatmap::judge::ManiaOpts { relative_speed: f64::from_bits(relative_speed.load(Relaxed)), hit_position: c.hit_position,
         split: c.split(mods), special: c.special, seed: PLAY_SEED.load(Relaxed) });
@@ -900,21 +908,9 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let mut idle = (0.0, (f32::NAN, f32::NAN), ctx.t0.elapsed().as_secs_f64() * 1000.0);
     // add-ons: the play starts; the judgements they were told about
     let mut addon_seen = 0usize;
-    let addon_meta = ["Artist", "Title", "Version", "Creator"].map(|k| bm.metadata.get(k).cloned().unwrap_or_default());
-    let addon_info = |t: f64, ev: Option<&osm_beatmap::judge::Event>, max_combo: i32, paused: bool, failed: bool| {
-        let [artist, title, version, creator] = addon_meta.clone();
-        let e = ev.copied().unwrap_or(osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: 0, pos: (0.0, 0.0), score: 0, combo: 0, hp: 200.0, n300: 0, n100: 0, n50: 0, miss: 0, geki: 0, katu: 0, update: 0 });
-        let (n300, n100, n50, miss, geki, katu) = (e.n300 as f64, e.n100 as f64, e.n50 as f64, e.miss as f64, e.geki as f64, e.katu as f64);
-        // each mode's accuracy from the counts
-        let accuracy = match mode_n {
-            1 => { let n = n300 + n100 + miss; if n > 0.0 { (n300 + n100 / 2.0) / n } else { 1.0 } }
-            2 => { let n = n300 + n100 + n50 + miss + katu; if n > 0.0 { (n300 + n100 + n50) / n } else { 1.0 } }
-            3 => { let n = n300 + geki + katu + n100 + n50 + miss; if n > 0.0 { (300.0 * (n300 + geki) + 200.0 * katu + 100.0 * n100 + 50.0 * n50) / (300.0 * n) } else { 1.0 } }
-            _ => { let n = n300 + n100 + n50 + miss; if n > 0.0 { (300.0 * n300 + 100.0 * n100 + 50.0 * n50) / (300.0 * n) } else { 1.0 } }
-        };
-        osm_render::addons::PlayInfo { time: t, score: e.score as i64, combo: e.combo, max_combo, accuracy, hp: e.hp / 200.0, n300: e.n300, n100: e.n100, n50: e.n50, miss: e.miss, geki: e.geki, katu: e.katu,
-            mods, mode: mode_n, paused, failed, replay: replaying || generated, artist, title, version, creator }
-    };
+    let addon_base = { let m = |k: &str| bm.metadata.get(k).cloned().unwrap_or_default();
+        osm_render::addons::PlayInfo { mods, mode: mode_n, replay: replaying || generated, artist: m("Artist"), title: m("Title"), version: m("Version"), creator: m("Creator"), ..Default::default() } };
+    let addon_info = |t: f64, ev: Option<&osm_beatmap::judge::Event>, max_combo: i32, paused: bool, failed: bool| addon_base.at(t, ev, max_combo, paused, failed);
     let mut addon_max_combo = 0;
     osm_render::addons::play_start(addon_info(0.0, None, 0, false, false), addon_hooks);
     // Esc pauses (leaves once failed / finished / auto, or with the quit hook); the play ends once the screen is black
@@ -2017,6 +2013,7 @@ pub(crate) fn local_play(s: &osm_render::ranking::Score, map_md5: &str, j: &osm_
         mode: if j.mania.is_some() { 3 } else if j.catch.is_some() { 2 } else if j.taiko.is_some() { 1 } else { 0 }, map_md5: map_md5.to_string(), player: s.player.clone(), n300: s.n300, n100: s.n100, n50: s.n50, geki: s.geki, katu: s.katu, miss: s.miss,
         score: s.score, max_combo: s.max_combo, perfect: s.perfect, mods: s.mods, grade: if failed { "F" } else { s.grade() }, ticks: scores::now_ticks(), hp: s.hp.clone(),
         frames: rec.replay(skip_boundary), ghosts: rec.ghosts.clone(), seed: PLAY_SEED.load(Relaxed), online_id: 0, target: s.target,
+        addon_mods: osm_render::addons::played_mods().iter().map(|m| m.json()).collect(),
         speed: osm_beatmap::score::custom_rate(s.mods).then(|| osm_beatmap::score::rate(s.mods)) }
 }
 

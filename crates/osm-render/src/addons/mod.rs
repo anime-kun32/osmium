@@ -101,6 +101,75 @@ pub struct PlayInfo {
     pub artist: String, pub title: String, pub version: String, pub creator: String,
 }
 
+/// An add-on mod as a replay keeps it: in the osu!(lazer) score info its .osr carries, as a lazer mod whose settings hold
+/// `osmium_addon` (`<add-on id>/<mod id>`) and the add-on's settings the play ran with (as text). osu!(lazer) ignores settings it
+/// doesn't know.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordedMod { pub addon: String, pub id: String, pub acronym: String, pub settings: Vec<(String, String)> }
+
+impl RecordedMod {
+    /// Its cfg key (`Addon.<add-on>.mod.<mod>`, as `ModDecl::key`).
+    pub fn key(&self) -> String { format!("Addon.{}.mod.{}", self.addon, self.id) }
+
+    /// The lazer mod JSON object.
+    pub fn json(&self) -> String {
+        let q = |s: &str| {
+            let mut o = String::from("\"");
+            for c in s.chars() { match c { '"' => o += "\\\"", '\\' => o += "\\\\", c if (c as u32) < 0x20 => o += &format!("\\u{:04x}", c as u32), c => o.push(c) } }
+            o + "\""
+        };
+        let settings = std::iter::once(("osmium_addon".to_string(), format!("{}/{}", self.addon, self.id))).chain(self.settings.iter().cloned())
+            .map(|(k, v)| format!("{}:{}", q(&k), q(&v))).collect::<Vec<_>>().join(",");
+        format!("{{\"acronym\":{},\"settings\":{{{settings}}}}}", q(&self.acronym))
+    }
+
+    /// The add-on mods in a score info JSON (`osm_db::Score::lazer_info`).
+    pub fn from_lazer_info(info: Option<&str>) -> Vec<RecordedMod> {
+        use crate::account::Json;
+        let Some(Json::Obj(info)) = info.and_then(Json::parse) else { return vec![] };
+        let Some(Json::Arr(list)) = info.iter().find(|e| e.0 == "mods").map(|e| &e.1) else { return vec![] };
+        list.iter().filter_map(|m| {
+            let Json::Obj(m) = m else { return None };
+            let acronym = match m.iter().find(|e| e.0 == "acronym").map(|e| &e.1) { Some(Json::Str(a)) => a.clone(), _ => return None };
+            let Some(Json::Obj(set)) = m.iter().find(|e| e.0 == "settings").map(|e| &e.1) else { return None };
+            let Some(Json::Str(who)) = set.iter().find(|e| e.0 == "osmium_addon").map(|e| &e.1) else { return None };
+            let (addon, id) = who.split_once('/')?;
+            let settings = set.iter().filter(|e| e.0 != "osmium_addon").map(|(k, v)| (k.clone(), match v { Json::Str(s) => s.clone(), Json::Num(n) => n.to_string(), Json::Bool(b) => if *b { "1" } else { "0" }.into(), _ => String::new() })).collect();
+            Some(RecordedMod { addon: addon.into(), id: id.into(), acronym, settings })
+        }).collect()
+    }
+}
+
+#[test]
+fn recorded_mods_round_trip() {
+    let m = RecordedMod { addon: "lazer-mods".into(), id: "mirror".into(), acronym: "MR".into(), settings: vec![("mirror_axis".into(), "h\"v\\".into())] };
+    let info = format!(r#"{{"mods":[{{"acronym":"CL"}},{{"acronym":"DT","settings":{{"speed_change":1.2}}}},{}]}}"#, m.json());
+    assert_eq!(RecordedMod::from_lazer_info(Some(&info)), [m.clone()]);
+    assert_eq!(m.key(), "Addon.lazer-mods.mod.mirror");
+    assert!(RecordedMod::from_lazer_info(None).is_empty());
+    // through a whole .osr
+    let osr = osm_db::write_score(&osm_db::Score { replay_data: osm_db::compress_replay(&[osm_db::Frame { time: 0, x: 1.0, y: 1.0, buttons: 0 }], 1), extra_mods: vec![m.json()], ..Default::default() });
+    assert_eq!(RecordedMod::from_lazer_info(osm_db::parse_osr(&osr).unwrap().score.lazer_info.as_deref()), [m]);
+}
+
+impl PlayInfo {
+    /// The play's state at song time `t` from its last judgement `e` (None: nothing judged yet): its counts, score, combo, HP and the
+    /// mode's accuracy from the counts.
+    pub fn at(&self, t: f64, e: Option<&osm_beatmap::judge::Event>, max_combo: i32, paused: bool, failed: bool) -> PlayInfo {
+        let Some(e) = e else { return PlayInfo { time: t, accuracy: 1.0, hp: 1.0, paused, failed, max_combo, ..self.clone() } };
+        let (n300, n100, n50, miss, geki, katu) = (e.n300 as f64, e.n100 as f64, e.n50 as f64, e.miss as f64, e.geki as f64, e.katu as f64);
+        let ratio = |num: f64, n: f64| if n > 0.0 { num / n } else { 1.0 };
+        let accuracy = match self.mode {
+            1 => ratio(n300 + n100 / 2.0, n300 + n100 + miss),
+            2 => ratio(n300 + n100 + n50, n300 + n100 + n50 + miss + katu),
+            3 => ratio(300.0 * (n300 + geki) + 200.0 * katu + 100.0 * n100 + 50.0 * n50, 300.0 * (n300 + geki + katu + n100 + n50 + miss)),
+            _ => ratio(300.0 * n300 + 100.0 * n100 + 50.0 * n50, 300.0 * (n300 + n100 + n50 + miss)),
+        };
+        PlayInfo { time: t, score: e.score as i64, combo: e.combo, max_combo, accuracy, hp: e.hp / 200.0, n300: e.n300, n100: e.n100, n50: e.n50, miss: e.miss,
+            geki: e.geki, katu: e.katu, paused, failed, ..self.clone() }
+    }
+}
+
 /// A ruleset's frame result.
 #[derive(Clone, Debug, Default)]
 pub struct RulesetStep { pub done: bool }
