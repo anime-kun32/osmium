@@ -10,14 +10,16 @@ use std::{collections::HashMap, sync::Arc};
 pub enum Entry { Item(Item), Sep }
 
 /// A menu item: a top-level menu (its drop-down in `sub`) or an entry of one. `id` comes back when it is picked (items with a
-/// sub-menu are never picked); `shortcut`: the key text shown on its right; `checked`: a check item, and its state.
+/// sub-menu are never picked); `shortcut`: the key text shown on its right; `checked`: a check item, and its state; `red`: drawn in red
+/// while enabled (stable's `ForeColor = Red` on its destructive items).
 #[derive(Clone, PartialEq, Debug)]
-pub struct Item { pub id: u32, pub text: String, pub shortcut: &'static str, pub enabled: bool, pub checked: Option<bool>, pub sub: Vec<Entry> }
+pub struct Item { pub id: u32, pub text: String, pub shortcut: &'static str, pub enabled: bool, pub checked: Option<bool>, pub red: bool, pub sub: Vec<Entry> }
 
 impl Item {
-    pub fn new(id: u32, text: impl Into<String>, shortcut: &'static str) -> Self { Self { id, text: text.into(), shortcut, enabled: true, checked: None, sub: vec![] } }
+    pub fn new(id: u32, text: impl Into<String>, shortcut: &'static str) -> Self { Self { id, text: text.into(), shortcut, enabled: true, checked: None, red: false, sub: vec![] } }
     pub fn enabled(mut self, on: bool) -> Self { self.enabled = on; self }
     pub fn checked(mut self, on: bool) -> Self { self.checked = Some(on); self }
+    pub fn red(mut self) -> Self { self.red = true; self }
     pub fn sub(mut self, sub: Vec<Entry>) -> Self { self.sub = sub; self }
 }
 
@@ -37,6 +39,7 @@ const HOT_BORDER: [f32; 3] = [153.0, 209.0, 255.0];
 const SEP: [f32; 3] = [215.0, 215.0, 215.0];
 const TEXT: [u8; 3] = [0, 0, 0];
 const GREY_TEXT: [u8; 3] = [109, 109, 109];
+const RED_TEXT: [u8; 3] = [255, 0, 0];
 
 /// One frame's input, in frame px (the bar's top-left is (0, 0)).
 #[derive(Default)]
@@ -222,7 +225,7 @@ impl MenuBar {
                     Entry::Sep => cv.rect(r[0] + 30.0 * s, ((r[1] + r[3]) / 2.0).floor(), r[2] - 1.0 * s, ((r[1] + r[3]) / 2.0).floor() + s.max(1.0), SEP, 1.0, false),
                     Entry::Item(it) => {
                         if hover == Some(k) && it.enabled { box_(&mut cv, r, HOT, HOT_BORDER, s) }
-                        let col = if it.enabled { TEXT } else { GREY_TEXT };
+                        let col = if !it.enabled { GREY_TEXT } else if it.red { RED_TEXT } else { TEXT };
                         let cy = (r[1] + r[3]) / 2.0;
                         if it.checked == Some(true) {
                             box_(&mut cv, [r[0] + 2.0 * s, r[1] + 1.0 * s, r[0] + 22.0 * s, r[3] - 1.0 * s], HOT, HOT_BORDER, s);
