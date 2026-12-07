@@ -365,8 +365,13 @@ fn install(lua: &Lua) -> mlua::Result<()> {
         if id.is_empty() || id.len() > 32 || !id.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c)) { return Err(err(format!("bad mod id '{id}'"))) }
         let mut s = st(lua);
         if !s.loading { return Err(err("mods can only be registered while the add-on loads")) }
-        let d = ModDecl { addon: s.name.clone(), key: format!("Addon.{}.mod.{id}", s.id), acronym: t.get::<Option<String>>("acronym")?.unwrap_or_else(|| id.to_uppercase()),
-            name: t.get::<Option<String>>("name")?.unwrap_or_else(|| id.clone()), description: t.get::<Option<String>>("description")?.unwrap_or_default() };
+        let icon = match t.get::<Option<String>>("icon")? {
+            Some(p) => Some(Arc::new(osm_assets::decode_any(&sandbox::read(&s.dir, &p).map_err(err)?).ok_or_else(|| err(format!("{p}: not a PNG or JPEG image")))?)),
+            None => None,
+        };
+        let acronym: String = t.get::<Option<String>>("acronym")?.unwrap_or_else(|| id.to_uppercase()).chars().take(4).collect();
+        let d = ModDecl { addon: s.name.clone(), key: format!("Addon.{}.mod.{id}", s.id), acronym,
+            name: t.get::<Option<String>>("name")?.unwrap_or_else(|| id.clone()), description: t.get::<Option<String>>("description")?.unwrap_or_default(), icon, on: false };
         s.mods.push((d, t));
         Ok(())
     })?)?;
@@ -714,10 +719,25 @@ pub fn options() -> Vec<OptionDecl> {
     HOST.lock().unwrap().as_ref().map_or_else(Vec::new, |h| h.addons.iter().filter(|a| !a.dead).flat_map(|a| a.lua.app_data_ref::<St>().map(|s| s.options.clone()).unwrap_or_default()).collect())
 }
 
-/// The mods the running add-ons registered.
+/// The mods the running add-ons registered, with whether each is on.
 pub fn mods() -> Vec<ModDecl> {
-    HOST.lock().unwrap().as_ref().map_or_else(Vec::new, |h| h.addons.iter().filter(|a| !a.dead).flat_map(|a| a.lua.app_data_ref::<St>().map(|s| s.mods.iter().map(|m| m.0.clone()).collect::<Vec<_>>()).unwrap_or_default()).collect())
+    HOST.lock().unwrap().as_ref().map_or_else(Vec::new, |h| h.addons.iter().filter(|a| !a.dead)
+        .flat_map(|a| a.lua.app_data_ref::<St>().map(|s| s.mods.iter().map(|m| ModDecl { on: mod_on(&s, &m.0), ..m.0.clone() }).collect::<Vec<_>>()).unwrap_or_default()).collect())
 }
+
+/// Switch an add-on mod (its cfg key) on or off at once (the game writes the cfg itself).
+pub fn set_mod_on(key: &str, on: bool) {
+    let g = HOST.lock().unwrap();
+    let Some(h) = g.as_ref() else { return };
+    for a in &h.addons {
+        let Some(mut s) = a.lua.app_data_mut::<St>() else { continue };
+        if let Some(short) = key.strip_prefix(&format!("Addon.{}.", s.id)) { s.cfg.insert(short.to_string(), if on { "1" } else { "0" }.into()); }
+    }
+}
+
+/// The add-on mods the last play ran with (cfg keys; none for a watched replay or the editor's test play).
+pub fn played_mods() -> Vec<String> { PLAYED.read().unwrap().clone() }
+static PLAYED: RwLock<Vec<String>> = RwLock::new(Vec::new());
 
 /// The rulesets: (`<add-on id>/<ruleset id>`, name).
 pub fn rulesets() -> Vec<(String, String)> {
@@ -811,10 +831,12 @@ pub fn beatmap(bm: &mut osm_beatmap::Beatmap, mode: i32, mods: i32) -> bool {
     changed
 }
 
-/// A play starts (after `beatmap`): "start" handlers; any active add-on mod marks the play altered.
-pub fn play_start(p: PlayInfo) {
+/// A play starts (after `beatmap`): "start" handlers; any active add-on mod marks the play altered. `hooks`: the add-ons' mods
+/// apply to it (not a watched replay or a test play).
+pub fn play_start(p: PlayInfo, hooks: bool) {
     FAIL.store(false, Relaxed);
     *PLAY.write().unwrap() = Some(p.clone());
+    *PLAYED.write().unwrap() = if hooks { mods().into_iter().filter(|m| m.on).map(|m| m.key).collect() } else { vec![] };
     let mut g = HOST.lock().unwrap();
     let Some(h) = g.as_mut() else { return };
     if h.any_active_mod() { ALTERED.store(true, Relaxed) }
@@ -912,8 +934,7 @@ mod tests {
 
     fn on(_: &str) -> Option<String> { Some("1".into()) }
 
-    /// The add-on host is global: the tests take turns.
-    static TURN: Mutex<()> = Mutex::new(());
+    use super::super::TEST_TURN as TURN;
 
     fn copy_dir(from: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
@@ -946,7 +967,7 @@ mod tests {
         assert!(bm.hit_objects.windows(2).all(|w| w[0].time <= w[1].time));
         // a play: the HUD draws, a low accuracy fails it (Accuracy Challenge at 95 %)
         reset_altered();
-        play_start(PlayInfo::default());
+        play_start(PlayInfo::default(), true);
         assert!(altered());
         play_update(PlayInfo { n300: 1, miss: 1, accuracy: 0.5, mode: 0, ..PlayInfo::default() });
         let mut cv = Canvas::new(1280, 720, 0);
@@ -1033,7 +1054,7 @@ mod tests {
         assert_eq!(table[0].1, "Nope");
         // a miss fails the play
         reset_altered();
-        play_start(PlayInfo::default());
+        play_start(PlayInfo::default(), true);
         assert!(altered(), "an active add-on mod alters the play");
         judgement(&osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: osm_beatmap::judge::MISS, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300: 0, n100: 0, n50: 0, miss: 1, geki: 0, katu: 0, update: 0 });
         assert!(take_fail());

@@ -3074,9 +3074,10 @@ impl SongSelect {
     }
 
     /// The mods text: ModManager's long mod names, size 30 at (60, 397), white α128 (drawn at 64), border effect 2,
-    /// depth 0.3 (under the bars).
+    /// depth 0.3 (under the bars). osmium's add-on mods that are on follow them, by name.
     fn draw_mods(&mut self, cv: &mut Canvas) {
-        let s = crate::modselect::mod_string(self.mods);
+        let addon: Vec<String> = if crate::addons::supported() { crate::addons::mods().into_iter().filter(|m| m.on).map(|m| m.name).collect() } else { vec![] };
+        let s = std::iter::once(crate::modselect::mod_string(self.mods)).chain(addon).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(",");
         if self.mods_img.as_ref().is_none_or(|m| m.0 != s || m.1 != cv.h) {
             let px = 30.0 * cv.h as f32 / 768.0 * 4.0 / 3.0;
             let img = if s.is_empty() { None } else { self.fonts.get(&Face::Light).and_then(|f| text_image(f, &s, px)).map(|i| Arc::new(crate::notice::bordered(&i, 30.0 * cv.h as f32 / 768.0))) };

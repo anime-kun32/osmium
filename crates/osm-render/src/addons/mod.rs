@@ -18,6 +18,10 @@ mod stub;
 #[cfg(any(target_os = "wasi", target_os = "cafe"))]
 pub use stub::*;
 
+/// The add-on host is global: tests that load add-ons take turns.
+#[cfg(test)]
+pub(crate) static TEST_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// An installed add-on as the options panel lists it.
 #[derive(Clone, Debug, Default)]
 pub struct Listing { pub id: String, pub name: String, pub version: String, pub author: String, pub description: String, pub enabled: bool,
@@ -35,9 +39,13 @@ pub struct OptionDecl {
     /// the cfg key (`Addon.<id>.<key>`), or for a button the id its click is reported with (`addon:<id>:<n>`)
     pub key: String, pub label: String, pub tip: String, pub kind: OptKind }
 
-/// A mod an add-on registered; switched on in Options > Add-ons (cfg `key`).
-#[derive(Clone, Debug)]
-pub struct ModDecl { pub addon: String, pub key: String, pub acronym: String, pub name: String, pub description: String }
+/// A mod an add-on registered; switched on in Options > Add-ons or the mod selection (cfg `key`).
+#[derive(Clone)]
+pub struct ModDecl { pub addon: String, pub key: String, pub acronym: String, pub name: String, pub description: String,
+    /// its icon (the add-on's `icon` image), else the game draws a badge with the acronym
+    pub icon: Option<std::sync::Arc<osm_assets::Image>>,
+    /// switched on now
+    pub on: bool }
 
 /// What the game hands the add-ons each frame.
 pub struct FrameInput<'a> {

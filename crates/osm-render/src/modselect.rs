@@ -18,6 +18,9 @@
 //! the RateDoubleTime / RateHalfTime settings), drawn like stable's options sliders (`pSliderBar`): the label, then a 200-unit line, pink up
 //! to the `circle-empty` nub (pink), pink at half alpha after it, the nub easing to a new value over 100 ms; drag it, or Left / Right
 //! for 0.01 steps, `sliderbar` at 1 + 0.2 × the position.
+//! osmium's own (with `extras`): the add-ons' mods (`crate::addons`) get a compact "Add-ons" row under Special (icons at ¾ size, eight a
+//! row, so the options and the speed slider still fit on screen; they move down 25 units, 42 more per further row); an icon toggles its mod (the same switch as in Options > Add-ons), Reset All Mods turns them off too.
+//! Their icon is the add-on's own image, else a badge with the mod's acronym, made the size of the skin's mod icons (`addon_icon`).
 use crate::{back::out_elastic, bindings::{Bindings, LIST}, dialog::{button_caps, button_tint, draw_button, out_bounce, prog, shadowed},
     draw::{Canvas, Cmd}, select::wrapped_text, skinned::{ease_out, Sp}};
 use osm_assets::{Image, Resources, SkinLookup};
@@ -187,6 +190,96 @@ impl Slot {
     fn shown(&self) -> &Icon { self.icons.iter().find(|i| i.m == self.state).unwrap_or(&self.icons[0]) }
 }
 
+/// An add-on mod's icon in the dialog.
+struct AddonSlot { key: String, name: String, description: String, on: bool, sp: Option<Sp>, scale: Tw, rot: Tw, light: Tw }
+
+impl AddonSlot {
+    /// Selected (grow, tilt, glow) or not, from where it is.
+    fn set(&mut self, now: f64, on: bool) {
+        self.on = on;
+        self.scale.go(now, if on { 1.2 } else { 1.0 }, 400.0, true);
+        self.rot.go(now, if on { 0.1 } else { 0.0 }, 400.0, true);
+        self.light.go(now, if on { 0.2 } else { 0.0 }, 100.0, false);
+    }
+}
+
+/// Add-on mod icons a row, their size against the slots' icons, the first row's offset under row 0 and the row spacing (units).
+const ADDON_COLS: usize = 8;
+const ADDON_SCALE: f32 = 0.75;
+const ADDON_Y: f32 = 165.0;
+const ADDON_ROW: f32 = 42.0;
+
+/// An add-on mod's icon, `like` a skin mod icon (same pixel size and scale): its own image fitted in, else a rounded badge in a
+/// colour of its acronym with the acronym on it. Made once per mod and size.
+pub(crate) fn addon_icon(m: &crate::addons::ModDecl, like: &Sp) -> Sp {
+    static CACHE: std::sync::Mutex<Option<HashMap<(String, u32, u32), Arc<Image>>>> = std::sync::Mutex::new(None);
+    let (w, h) = (like.img.w, like.img.h);
+    let key = (m.key.clone(), w, h);
+    if let Some(i) = CACHE.lock().unwrap().get_or_insert_default().get(&key) { return Sp { img: i.clone(), scale: like.scale } }
+    let img = Arc::new(match &m.icon { Some(i) => fit(i, w, h), None => badge(&m.acronym, w, h) });
+    CACHE.lock().unwrap().get_or_insert_default().insert(key, img.clone());
+    Sp { img, scale: like.scale }
+}
+
+/// `src` scaled to fit `w` × `h` (bilinear), centred on transparency.
+fn fit(src: &Image, w: u32, h: u32) -> Image {
+    let k = (w as f32 / src.w as f32).min(h as f32 / src.h as f32);
+    let (dw, dh) = ((src.w as f32 * k).round().max(1.0), (src.h as f32 * k).round().max(1.0));
+    let (ox, oy) = ((w as f32 - dw) / 2.0, (h as f32 - dh) / 2.0);
+    let px = |x: i64, y: i64, c: usize| src.rgba[((y.clamp(0, src.h as i64 - 1) as usize) * src.w as usize + x.clamp(0, src.w as i64 - 1) as usize) * 4 + c] as f32;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h { for x in 0..w {
+        let (fx, fy) = ((x as f32 + 0.5 - ox) / k - 0.5, (y as f32 + 0.5 - oy) / k - 0.5);
+        if fx < -0.5 || fy < -0.5 || fx > src.w as f32 - 0.5 || fy > src.h as f32 - 0.5 { continue }
+        let (x0, y0) = (fx.floor() as i64, fy.floor() as i64);
+        let (tx, ty) = (fx - fx.floor(), fy - fy.floor());
+        for c in 0..4 {
+            let v = px(x0, y0, c) * (1.0 - tx) * (1.0 - ty) + px(x0 + 1, y0, c) * tx * (1.0 - ty) + px(x0, y0 + 1, c) * (1.0 - tx) * ty + px(x0 + 1, y0 + 1, c) * tx * ty;
+            rgba[((y * w + x) * 4) as usize + c] = v.round() as u8;
+        }
+    } }
+    Image { w, h, rgba }
+}
+
+/// A rounded badge `w` × `h` coloured from `text` (a hue of its hash), darker rim, `text` in bold white centred on it.
+fn badge(text: &str, w: u32, h: u32) -> Image {
+    let hash = text.bytes().fold(2166136261u32, |a, b| (a ^ b as u32).wrapping_mul(16777619));
+    let hue = (hash % 360) as f32;
+    let rgb = |l: f32| { let c = 0.55 * l; let x = c * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs()); let m = l - c / 2.0;
+        let (r, g, b) = match (hue / 60.0) as u32 { 0 => (c, x, 0.0), 1 => (x, c, 0.0), 2 => (0.0, c, x), 3 => (0.0, x, c), 4 => (x, 0.0, c), _ => (c, 0.0, x) };
+        [r + m, g + m, b + m] };
+    let (fill, rim) = (rgb(0.55), rgb(0.3));
+    // (the skin's icons fill most of their image)
+    let (bw, bh) = (w as f32 * 0.86, h as f32 * 0.82);
+    let (x0, y0) = ((w as f32 - bw) / 2.0, (h as f32 - bh) / 2.0);
+    let (rad, border) = (bh * 0.2, (h as f32 / 30.0).max(1.0));
+    let mut acc = vec![[0f32; 4]; (w * h) as usize];
+    for y in 0..h { for x in 0..w {
+        let (px, py) = (x as f32 + 0.5 - x0 - bw / 2.0, y as f32 + 0.5 - y0 - bh / 2.0);
+        let (qx, qy) = (px.abs() - (bw / 2.0 - rad), py.abs() - (bh / 2.0 - rad));
+        let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - rad;
+        let a = (0.5 - d).clamp(0.0, 1.0);
+        if a <= 0.0 { continue }
+        let inner = (0.5 - (d + border)).clamp(0.0, 1.0);
+        let c: Vec<f32> = (0..3).map(|i| fill[i] * inner + rim[i] * (1.0 - inner)).collect();
+        acc[(y * w + x) as usize] = [c[0], c[1], c[2], a];
+    } }
+    static FONT: std::sync::OnceLock<Option<fontdue::Font>> = std::sync::OnceLock::new();
+    let font = FONT.get_or_init(|| osm_assets::builtin().iter().find_map(|r| r.bytes("Aller_Bd").map(<[u8]>::to_vec)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()));
+    if let Some(t) = font.as_ref().and_then(|f| wrapped_text(f, text, bh * if text.chars().count() > 2 { 0.36 } else { 0.46 }, None)) {
+        let (tx, ty) = (((w as f32 - t.w as f32) / 2.0).round() as i64, ((h as f32 - t.h as f32) / 2.0).round() as i64);
+        for y in 0..t.h as i64 { for x in 0..t.w as i64 {
+            let (dx, dy) = (x + tx, y + ty);
+            if dx < 0 || dy < 0 || dx >= w as i64 || dy >= h as i64 { continue }
+            let a = t.rgba[((y * t.w as i64 + x) * 4 + 3) as usize] as f32 / 255.0;
+            let p = &mut acc[(dy as u32 * w + dx as u32) as usize];
+            for c in 0..3 { p[c] = p[c] * (1.0 - a) + a }
+            p[3] = p[3].max(a);
+        } }
+    }
+    Image { w, h, rgba: acc.iter().flat_map(|p| [(p[0] * 255.0).round() as u8, (p[1] * 255.0).round() as u8, (p[2] * 255.0).round() as u8, (p[3] * 255.0).round() as u8]).collect() }
+}
+
 /// One frame of input: mouse in window px, buttons (1 left, 2 right), the first key pressed (XNA name), Shift held.
 pub struct In { pub mouse: (f32, f32), pub buttons: i32, pub key: Option<&'static str>, pub shift: bool }
 
@@ -215,6 +308,8 @@ pub struct ModSelect {
     pub rates: Option<(f64, f64)>,
     /// the speed slider is being dragged; its nub's last move (from fraction, start); its nub sprite
     speed_drag: bool, speed_nub: (f32, f64), nub: Option<Sp>,
+    /// the add-ons' mods (osmium's own), and the switches flipped here for the game to save (cfg key, on)
+    addon: Vec<AddonSlot>, addon_toggles: Vec<(String, bool)>,
 }
 
 /// The speed slider's ranges: Double Time / Nightcore, Half Time (lazer's)
@@ -240,13 +335,42 @@ impl ModSelect {
     pub fn reskin(&mut self, skin: &SkinLookup) {
         (self.icons, self.lighting, self.caps, self.nub) = Self::sprites(skin);
         for i in self.slots.iter_mut().flat_map(|s| &mut s.icons) { i.sp = self.icons.iter().find(|x| x.0 == i.m).and_then(|x| x.1.clone()) }
+        if !self.addon.is_empty() { self.load_addon_mods(f64::MIN) }
+    }
+
+    /// The add-ons' mods as icons (none with LEGACY=1), selected as they are now (animated from rest at `now`).
+    fn load_addon_mods(&mut self, now: f64) {
+        let like = self.icons.iter().find(|i| i.0 == HR).and_then(|i| i.1.clone());
+        self.addon = if crate::addons::supported() { crate::addons::mods() } else { vec![] }.into_iter().map(|m| {
+            let mut s = AddonSlot { sp: like.as_ref().map(|l| addon_icon(&m, l)), key: m.key, name: format!("{} ({})", m.name, m.acronym), description: m.description, on: false,
+                scale: Tw::at(1.0), rot: Tw::at(0.0), light: Tw::at(0.0) };
+            s.set(now, m.on);
+            s
+        }).collect();
+    }
+
+    /// The add-on mods switched here since the last call: (cfg key, on), for the game to save.
+    pub fn take_addon_toggles(&mut self) -> Vec<(String, bool)> { std::mem::take(&mut self.addon_toggles) }
+
+    /// How far the add-on rows move the options and the slider down (units).
+    fn addon_shift(&self) -> f32 { match self.addon.len().div_ceil(ADDON_COLS) { 0 => 0.0, n => 25.0 + ADDON_ROW * (n - 1) as f32 } }
+
+    fn addon_centre(i: usize, y0: f32) -> (f32, f32) { (240.0 + 66.0 * ADDON_SCALE * (i % ADDON_COLS) as f32, y0 + ADDON_Y + ADDON_ROW * (i / ADDON_COLS) as f32) }
+
+    /// Switch add-on mod `i` (`on`), with the slot's sound.
+    fn toggle_addon(&mut self, now: f64, i: usize, on: bool, sounds: &mut Vec<&'static str>) {
+        let s = &mut self.addon[i];
+        if s.on == on { return }
+        s.set(now, on);
+        self.addon_toggles.push((s.key.clone(), on));
+        sounds.push(if on { "check-on" } else { "check-off" });
     }
     pub fn new(skin: &SkinLookup, res: &[&Resources]) -> Self {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         let (icons, lighting, caps, nub) = Self::sprites(skin);
         let mut s = Self { open: None, closed: None, slots: vec![], lighting, caps, mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
             hover_slot: None, prev_buttons: 0, pressed: None, regular: font("Aller"), light: font("Aller_Lt"), text: HashMap::new(), title: String::new(), title_img: None,
-            mode: -1, mania_map: None, icons, rates: None, speed_drag: false, speed_nub: (f32::NAN, 0.0), nub };
+            mode: -1, mania_map: None, icons, rates: None, speed_drag: false, speed_nub: (f32::NAN, 0.0), nub, addon: vec![], addon_toggles: vec![] };
         s.set_mode(0);
         s
     }
@@ -273,6 +397,7 @@ impl ModSelect {
         (self.open, self.closed, self.hover, self.flash, self.hover_slot, self.prev_buttons, self.pressed) = (Some(now), None, [(false, f64::MIN); 2], [f64::MIN; 2], None, buttons, None);
         for s in &mut self.slots { s.state = 0; s.light = Tw::at(0.0); for i in &mut s.icons { (i.alpha, i.scale, i.rot) = (Tw::at(0.0), Tw::at(1.0), Tw::at(0.0)) } }
         self.mult = [Tw::at(1.0); 3];
+        self.load_addon_mods(now);
         self.refresh(now, mods);
     }
     pub fn active(&self) -> bool { self.open.is_some() && self.closed.is_none() }
@@ -335,14 +460,14 @@ impl ModSelect {
     }
 
     /// The slot under the mouse (virtual): its shown icon's box at its current scale.
+    /// (Past the slots: the add-on mods, `slots.len() + i`.)
     fn slot_at(&self, now: f64, m: (f32, f32), y0: f32) -> Option<usize> {
-        self.slots.iter().position(|s| {
-            let i = s.shown();
-            let Some(sp) = &i.sp else { return false };
-            let k = 0.625 * i.scale.get(now) / sp.scale as f32;
-            let (c, hw, hh) = (s.centre(y0), sp.img.w as f32 * k / 2.0, sp.img.h as f32 * k / 2.0);
-            (m.0 - c.0).abs() <= hw && (m.1 - c.1).abs() <= hh
-        })
+        let over = |sp: &Sp, scale: f32, c: (f32, f32)| {
+            let k = 0.625 * scale / sp.scale as f32;
+            (m.0 - c.0).abs() <= sp.img.w as f32 * k / 2.0 && (m.1 - c.1).abs() <= sp.img.h as f32 * k / 2.0
+        };
+        self.slots.iter().position(|s| { let i = s.shown(); i.sp.as_ref().is_some_and(|sp| over(sp, i.scale.get(now), s.centre(y0))) })
+            .or_else(|| self.addon.iter().enumerate().position(|(k, a)| a.sp.as_ref().is_some_and(|sp| over(sp, a.scale.get(now) * ADDON_SCALE, Self::addon_centre(k, y0)))).map(|k| self.slots.len() + k))
     }
 
     /// The speed slider's label text for `mods`.
@@ -353,7 +478,9 @@ impl ModSelect {
     /// The speed slider's line: (x, centre y, length) in virtual units, label and line centred together under the options.
     fn speed_bar(&mut self, y0: f32, vw: f32, h: usize, label: &str) -> (f32, f32, f32) {
         let lw = self.img(label, 12.0, h, None).map_or(0.0, |t| t.w as f32 / (h as f32 / 480.0));
-        (crate::half_width_scaled(vw) - (lw + 5.0 + SPEED_W) / 2.0 + lw + 5.0, y0 + 305.0, SPEED_W)
+        // (with add-on rows: kept on screen, still under the options)
+        let y = if self.addon.is_empty() { y0 + 305.0 } else { (y0 + 305.0 + self.addon_shift()).min(454.0).max(y0 + 284.0 + self.addon_shift()) };
+        (crate::half_width_scaled(vw) - (lw + 5.0 + SPEED_W) / 2.0 + lw + 5.0, y, SPEED_W)
     }
 
     /// The speed slider's value position (0..1) for `mods`.
@@ -402,7 +529,7 @@ impl ModSelect {
         let r = h as f32 / 480.0;
         let m = (i.mouse.0 / r, i.mouse.1 / r);
         let (_, y0) = self.rows((w, h));
-        let opt_y = y0 + 180.0;
+        let opt_y = y0 + 180.0 + self.addon_shift();
         let at = self.open.unwrap();
         let vw = w as f32 / r;
         let mut hit = None;
@@ -423,10 +550,17 @@ impl ModSelect {
         if let Some(k) = pick {
             sounds.push("!click-short-confirm");
             self.flash[k] = now;
-            if k == 0 { *mods = 0; self.refresh(now, mods) } else { self.close(now, Some(k)) }
+            if k == 0 {
+                *mods = 0;
+                self.refresh(now, mods);
+                for i in 0..self.addon.len() { self.toggle_addon(now, i, false, &mut vec![]) }
+            } else { self.close(now, Some(k)) }
             return sounds;
         }
-        if let (Some(k), true) = (slot, press & 3 != 0) {
+        if let (Some(k), true) = (slot.filter(|&k| k >= self.slots.len()), press & 3 != 0) {
+            let i = k - self.slots.len();
+            self.toggle_addon(now, i, !self.addon[i].on, &mut sounds);
+        } else if let (Some(k), true) = (slot, press & 3 != 0) {
             let s = &mut self.slots[k];
             // either button clicks (NOTES "Right mouse button clicks UI too"); backwards while the right one is held
             if s.cycle(now, i.buttons & 2 != 0) { sounds.push(if s.state != 0 { "check-on" } else { "check-off" }) }
@@ -459,7 +593,11 @@ impl ModSelect {
     /// The hovered icon's tooltip (`ModSelection_Mod_<Mod>`, `\n` as a line break); Cinema has none.
     pub fn tooltip(&self, loc: &HashMap<String, String>) -> Option<String> {
         if !self.active() { return None }
-        let m = self.slots[self.hover_slot?].shown().m;
+        let k = self.hover_slot?;
+        if let Some(a) = k.checked_sub(self.slots.len()).and_then(|i| self.addon.get(i)) {
+            return Some(if a.description.is_empty() { a.name.clone() } else { format!("{}\n{}", a.name, a.description) })
+        }
+        let m = self.slots[k].shown().m;
         let name = [(EZ, "Easy"), (NF, "NoFail"), (HT, "HalfTime"), (HR, "HardRock"), (SD, "SuddenDeath"), (PF, "Perfect"), (DT, "DoubleTime"), (NC, "Nightcore"),
             (HD, "Hidden"), (FL, "Flashlight"), (RX, "Relax"), (AP, "Relax2"), (SO, "SpunOut"), (AUTO, "Autoplay"), (SCORE_V2, "ScoreV2"), (FI, "FadeIn"),
             (COOP, "KeyCoop"), (MIRROR, "Mirror"), (RANDOM, "Random"), (KEYS[0], "Key4")].iter().find(|x| x.0 == m)?.1;
@@ -511,10 +649,14 @@ impl ModSelect {
         for (row, (k, c)) in [("ModSelection_Reduction", [50.0, 205.0, 50.0]), ("ModSelection_Increase", [255.0, 69.0, 0.0]), ("ModSelection_Special", [255.0; 3])].into_iter().enumerate() {
             if let Some(t) = self.img(&l(k), 24.0, cv.h, None) { quad(cv, &t, 20.0 * r, (y0 + 60.0 * row as f32 - 13.0) * r, c.map(|v| v / 255.0), base) }
         }
+        if !self.addon.is_empty() {
+            if let Some(t) = self.img("Add-ons", 20.0, cv.h, None) { quad(cv, &t, 20.0 * r, (y0 + ADDON_Y - 11.0) * r, [1.0, 102.0 / 255.0, 170.0 / 255.0], base) }
+        }
+        let shift = self.addon_shift();
         for (k, (key, colour)) in OPTS.iter().enumerate() {
             let a = ease_out(prog(now, at + 60.0 * k as f64, 800.0)) * close_k(Some(k));
             if a <= 0.0 { continue }
-            let (x, y) = (crate::half_width_scaled(vw) - 230.0 + dx(k, at, now), y0 + 180.0 + 50.0 * k as f32);
+            let (x, y) = (crate::half_width_scaled(vw) - 230.0 + dx(k, at, now), y0 + 180.0 + shift + 50.0 * k as f32);
             if let Some(caps) = &self.caps { draw_button(cv, caps, x, y, button_tint(*colour, self.hover[k], self.flash[k], now), a, r) }
             if let Some(t) = self.img(&format!("{}. {}", k + 1, l(key)), 14.0 * 40.0 / 18.0, cv.h, None) {
                 quad(cv, &t, (x + 230.0) * r - t.w as f32 / 2.0, (y + 20.0) * r - t.h as f32 / 2.0, [1.0; 3], a);
@@ -562,6 +704,12 @@ impl ModSelect {
                 };
                 icon(cv, sp, cx, cy, sc, rot, a * k, tint, light, r);
             }
+            for (i, s) in self.addon.iter().enumerate() {
+                let (cx, cy) = Self::addon_centre(i, y0);
+                if light { if let Some(sp) = &self.lighting { icon(cv, sp, cx, cy, ADDON_SCALE, 0.0, s.light.get(now) * k, [135.0 / 255.0, 206.0 / 255.0, 235.0 / 255.0], true, r) } }
+                // (fading in over 100 ms with the dialog, like the slots' icons)
+                else if let Some(sp) = &s.sp { icon(cv, sp, cx, cy, s.scale.get(now) * ADDON_SCALE, s.rot.get(now), prog(now, at, 100.0) * k, [1.0; 3], false, r) }
+            }
         }
         cv.cursor = Some(cv.cmds.len());
         cv.cmds.extend(cursor);
@@ -587,7 +735,7 @@ mod tests {
             icons: ms.iter().map(|&m| Icon { m, sp: None, alpha: Tw::at(0.0), scale: Tw::at(1.0), rot: Tw::at(0.0) }).collect() }).collect();
         ModSelect { open: None, closed: None, slots, lighting: None, caps: None, mult: [Tw::at(1.0); 3], hover: [(false, f64::MIN); 2], flash: [f64::MIN; 2],
             hover_slot: None, prev_buttons: 0, pressed: None, regular: None, light: None, text: HashMap::new(), title: String::new(), title_img: None,
-            mode: 0, mania_map: None, icons: vec![], rates: None, speed_drag: false, speed_nub: (f32::NAN, 0.0), nub: None }
+            mode: 0, mania_map: None, icons: vec![], rates: None, speed_drag: false, speed_nub: (f32::NAN, 0.0), nub: None, addon: vec![], addon_toggles: vec![] }
     }
 
     #[test]
@@ -639,6 +787,43 @@ mod tests {
         at(&mut s, (x + w / 2.0, y), 0, None, &mut mods);
         assert_eq!(s.rates, Some((1.99, 0.75)), "(0.5 + 0.99) / 2 rounds to 0.745 → 0.75");
         assert_eq!(mods, HT, "the press didn't reach the slots");
+    }
+
+    #[test]
+    fn addon_mods_row() {
+        let _turn = crate::addons::TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let res = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        if b.is_empty() || !crate::addons::supported() { return eprintln!("skip: no assets / add-ons") }
+        let root = std::env::temp_dir().join(format!("osm-modselect-addons-{}", std::process::id()));
+        let d = root.join("m");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("icon.png"), crate::screenshot::encode(&[255, 0, 0, 0, 255, 0], 2, 1, false).unwrap()).unwrap();
+        std::fs::write(d.join("main.lua"), "osmium.mods.register { id = 'one', acronym = 'ON', name = 'One', description = 'first' }\nosmium.mods.register { id = 'two', name = 'Two', icon = 'icon.png' }").unwrap();
+        let cfg = |k: &str| match k { "Addon.m" | "Addon.m.mod.two" => Some("1".to_string()), _ => None };
+        crate::addons::load(&root, &cfg);
+        let mut s = ModSelect::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: false }, &b);
+        let mut mods = 0;
+        s.show(0.0, &mut mods, 0, String::new());
+        assert_eq!(s.addon.iter().map(|a| (a.key.as_str(), a.on)).collect::<Vec<_>>(), [("Addon.m.mod.one", false), ("Addon.m.mod.two", true)]);
+        // both icons are the skin's icon size: the badge and the fitted image
+        let hr = s.icons.iter().find(|i| i.0 == HR).and_then(|i| i.1.clone()).unwrap();
+        assert!(s.addon.iter().all(|a| a.sp.as_ref().is_some_and(|sp| (sp.img.w, sp.img.h, sp.scale) == (hr.img.w, hr.img.h, hr.scale))));
+        // a click on the first one switches it on; its tooltip; Reset All Mods switches both off
+        let y0 = s.rows((640, 480)).1;
+        let (x, y) = ModSelect::addon_centre(0, y0);
+        let binds = Bindings::defaults();
+        let mut step = |s: &mut ModSelect, t: f64, m: (f32, f32), buttons: i32, key| s.update(t, &In { mouse: m, buttons, key, shift: false }, (640, 480), &binds, &mut mods);
+        step(&mut s, 500.0, (x, y), 1, None);
+        step(&mut s, 520.0, (x, y), 0, None);
+        assert_eq!(s.take_addon_toggles(), [("Addon.m.mod.one".to_string(), true)]);
+        assert_eq!(s.tooltip(&HashMap::new()).as_deref(), Some("One (ON)\nfirst"));
+        // the options moved down a row: "1. Reset All Mods" by its key
+        step(&mut s, 600.0, (0.0, 0.0), 0, Some("D1"));
+        assert_eq!(s.take_addon_toggles(), [("Addon.m.mod.one".to_string(), false), ("Addon.m.mod.two".to_string(), false)]);
+        assert_eq!(s.addon_shift(), 25.0);
+        let _ = crate::addons::load(&root, &|_| Some("0".into()));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

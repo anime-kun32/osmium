@@ -159,13 +159,17 @@ so replacing them needs a restart.
 ```lua
 osmium.mods.register {
   id = "mirror", acronym = "MR", name = "Mirror", description = "Flip objects.",
+  icon = "mirror.png",                 -- optional; else a badge with the acronym (up to 4 letters)
   beatmap = function(map) ... end,     -- any event name: run only while the mod is switched on
   judgement = function(j) ... end,
   frame = function(info) ... end,
 }
 ```
 
-A registered mod gets a switch in Options > Add-ons > Add-on mods. Its fields named like events run only while it is on; every play
+A registered mod shows in the mod selection (F1 in song select), in its own "Add-ons" row under Special, and as a switch in
+Options > Add-ons > Add-on mods (the two are the same setting; Reset All Mods turns add-on mods off too). Its icon is scaled to
+the skin's mod icons. Song select lists the add-on mods that are on after the game's own, and the results screen shows their
+icons after the game's. Its fields named like events run only while it is on; every play
 with an add-on mod on is unranked (not submitted, not saved). `osmium.mods.active(id)` tells whether one of the add-on's own mods
 is on. `osmium.play.fail()` fails the running play (as running out of HP does).
 

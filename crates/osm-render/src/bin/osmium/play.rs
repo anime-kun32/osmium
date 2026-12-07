@@ -916,7 +916,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             mods, mode: mode_n, paused, failed, replay: replaying || generated, artist, title, version, creator }
     };
     let mut addon_max_combo = 0;
-    osm_render::addons::play_start(addon_info(0.0, None, 0, false, false));
+    osm_render::addons::play_start(addon_info(0.0, None, 0, false, false), addon_hooks);
     // Esc pauses (leaves once failed / finished / auto, or with the quit hook); the play ends once the screen is black
     while win.is_open() && !ctx.faded() {
         ctx.paused.set(paused_at.is_some());

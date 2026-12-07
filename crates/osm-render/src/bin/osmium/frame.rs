@@ -112,6 +112,8 @@ impl Ctx<'_> {
             // all of its sounds go through the UI sound throttle except the option click
             for n in ms.update(now, &mi, win.get_size(), &o.binds, &mut m) { if (self.ui_voice(n).0 == "click-short-confirm" && self.active.get()) || self.ui_sound() { pitched(n, if n == "sliderbar" { ms.slider_pitch(m) } else { 1.0 }) } }
             self.mods.set(m);
+            // osmium's add-on mods switched in the dialog: saved like their Options > Add-ons switches
+            for (k, on) in ms.take_addon_toggles() { o.cfg.set(&k, if on { "1" } else { "0" }.into()); osm_render::addons::set_mod_on(&k, on) }
             if let Some((dt, ht)) = ms.rates.filter(|_| ms.rates != before) { o.cfg.set("RateDoubleTime", format!("{dt:.2}")); o.cfg.set("RateHalfTime", format!("{ht:.2}")) }
         }
         let dialog = was_open || self.dialogs.borrow().active() || kb_open || ms_open || ml_open || cd_open || ac_open;

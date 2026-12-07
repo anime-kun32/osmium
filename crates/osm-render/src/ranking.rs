@@ -64,6 +64,8 @@ pub struct Score {
     pub hp: Vec<(f32, f32)>,
     /// "Artist - Title [Version]", mapper, player, date shown
     pub title: String, pub creator: String, pub player: String, pub date: String,
+    /// osmium's add-on mods the play ran with (their cfg keys; `addons::played_mods`): their icons follow the mods'
+    pub addon_mods: Vec<String>,
     /// local pp (rosu-pp; stable shows none offline)
     pub pp: Option<f64>,
 }
@@ -198,6 +200,13 @@ pub fn max_combo(bm: &osm_beatmap::Beatmap, j: &Judged, mods: i32) -> i32 {
 /// The map's max combo: a perfect play's.
 pub fn map_max_combo(bm: &osm_beatmap::Beatmap, mods: i32) -> i32 {
     osm_beatmap::judge::judge(bm, mods, &osm_beatmap::judge::auto_inputs(bm, mods, 0)).events.iter().map(|e| e.combo).max().unwrap_or(0)
+}
+
+/// Icons of the add-on mods with these cfg keys (those still loaded), made like the skin's `like` icon.
+fn addon_icons(keys: &[String], like: Option<Sp>) -> Vec<Option<Sp>> {
+    let (Some(like), false) = (like, keys.is_empty()) else { return vec![] };
+    let all = crate::addons::mods();
+    keys.iter().filter_map(|k| all.iter().find(|m| &m.key == k)).map(|m| Some(crate::modselect::addon_icon(m, &like))).collect()
 }
 
 /// `Enum.GetValues(typeof(Mods))` order (by value, composites included), lowercased for `selection-mod-<name>`.
@@ -399,7 +408,7 @@ impl Ranking {
             // `ranking-retry` (no replay one), else the pause buttons stand in
             retry: (if new_style { skin.skin_dir.clone().and_then(|d| SkinLookup { beatmap_dir: None, skin_dir: Some(d), builtin: &[], hires: skin.hires }.find("ranking-retry")).map(|f| Sp { img: Arc::new(f.img), scale: f.scale }) } else { get("ranking-retry") }).or_else(|| get("pause-retry")),
             replay: if has_replay { (if new_style { None } else { get("ranking-replay") }).or_else(|| get("pause-replay")) } else { None },
-            mods: mod_slots(s.mods).iter().map(|n| get(&format!("selection-mod-{n}"))).collect(), glyphs, items,
+            mods: mod_slots(s.mods).iter().map(|n| get(&format!("selection-mod-{n}"))).chain(addon_icons(&s.addon_mods, get("selection-mod-hardrock"))).collect(), glyphs, items,
             fonts: [font("Aller"), font("Aller_Lt")], bold: font("Aller_Bd"), text: HashMap::new(), created: now, t0, grade_at, skipped: false, digits_t0: t0,
             hover: [(false, f64::MIN, 0.7); 2], back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: !0,
             bg, dark: (dark, f64::NAN), shared_dark: false, segs, s,
