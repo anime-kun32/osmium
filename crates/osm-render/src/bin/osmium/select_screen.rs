@@ -4,6 +4,8 @@ use super::*;
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_render::select::Diff>>, play: &dyn Fn(&[&str]), sfx: &osm_audio::Engine, bank: &osm_audio::Bank, t0: Instant, track: &mut Option<menu::Track>, engine: &mut Option<osm_audio::Engine>, paused: &mut bool, loader: &mut Loader, random: bool) -> Option<PathBuf> {
     close_options(ctx);
+    // (stable's mode change resets the window title)
+    win.set_title("osu!");
     use osm_render::select::{Action, SongSelect};
     let cur = loader.want.clone().or_else(|| track.as_ref().map(|t| t.path.clone()));
     // random: any set, any of its difficulties; its preview replaces the menu music

@@ -12,6 +12,8 @@ use osm_beatmap::{edit, slider::beat_length_at, Beatmap, HitObject, Kind, Sample
 use std::sync::Arc;
 
 mod timing;
+mod menu;
+pub use menu::Ask;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tool { Select, Circle, Slider, Spinner }
@@ -58,7 +60,11 @@ pub struct Out {
     /// a mode the port doesn't have yet was asked for
     pub not_ported: Option<&'static str>,
     /// a message box (stable's WinForms MessageBox, OK only)
-    pub message: Option<&'static str>,
+    pub message: Option<String>,
+    /// a yes / no question (stable's MessageBox), answered with `Editor::answered`
+    pub ask: Option<Ask>,
+    /// open a web page / folder, or (true) a text file in the text editor
+    pub open: Option<(String, bool)>,
     /// a big centre message and how long it stays (stable's ShowMessageMassive)
     pub big: Option<(String, f64)>,
     /// metronome ticks: (sample, volume)
@@ -120,7 +126,13 @@ pub struct Editor {
     mode_changed: f64, tab_from: f32,
     /// the left button is held (pending timing changes wait for its release)
     mouse_held: bool,
+    /// the View menu's switches the port only keeps (cfg EditorVideo, EditorDim, the sample names, EditorStacking)
+    pub view: ViewOpts,
 }
+
+#[derive(Clone, Copy)]
+pub struct ViewOpts { pub video: bool, pub dim: bool, pub sample_names: bool, pub stacking: bool, /// cfg EditorSnakingSliders, and the game's SnakingSliders (both needed)
+    pub snaking: bool, snaking_option: bool }
 
 /// A round-ended line of one colour (stable's line manager, "Standard"), `radius` px, from `a` to `b` (equal: a dot).
 pub(crate) fn round_line(cv: &mut Canvas, a: (f32, f32), b: (f32, f32), radius: f32, c: [u8; 4]) {
@@ -177,6 +189,7 @@ impl Editor {
             tex, select_sp: sp(skin, "hitcircleselect", false), texts: Texts::new(res), tip, coord_text: String::new(), bg,
             snaking: cfg.bool("SnakingSliders", true) && cfg.bool("EditorSnakingSliders", true), hit_animations: cfg.bool("EditorHitAnimations", false), follow_points: cfg.bool("EditorFollowPoints", true), settings, clock: now,
             timing: timing::TimingPanel::new(skin, &|k| loc.get(k).cloned().unwrap_or_else(|| k.to_string())), loc, mode_changed: f64::MIN, tab_from: 0.0, mouse_held: false,
+            view: ViewOpts { video: cfg.bool("EditorVideo", true), dim: cfg.bool("EditorDim", false), sample_names: true, stacking: cfg.bool("EditorStacking", true), snaking: cfg.bool("EditorSnakingSliders", true), snaking_option: cfg.bool("SnakingSliders", true) },
         };
         // stable recomputes every slider on load (its curve type written back as what the curve is) and starts with the select tool,
         // or the circle tool on an empty map
@@ -1089,7 +1102,7 @@ impl Editor {
                 "Y" => self.redo(),
                 "C" => self.copy(),
                 "V" => self.paste(),
-                "N" => if !self.objs.is_empty() { self.checkpoint(); self.objs.clear(); self.rebuild() },
+                "N" => self.ask_clear(out),
                 "P" => self.timing_add(!i.shift, out),
                 "I" if !i.shift => self.timing_delete(),
                 "D1" => self.grid = GRID[0], "D2" => self.grid = GRID[1], "D3" => self.grid = GRID[2], "D4" => self.grid = GRID[3],

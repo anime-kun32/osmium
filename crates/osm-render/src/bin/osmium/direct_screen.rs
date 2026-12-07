@@ -12,6 +12,8 @@ pub(crate) fn import_installs(inst: &Path) -> (Option<PathBuf>, Option<PathBuf>)
 }
 
 pub(crate) fn run_direct(win: &mut Window, ctx: &Ctx, play: &dyn Fn(&[&str]), sfx: &osm_audio::Engine, bank: &osm_audio::Bank, bg: (Arc<osm_assets::Image>, f32)) {
+    // (stable's mode change resets the window title)
+    win.set_title("osu!");
     use osm_render::direct::{Action, Direct, Event, In};
     close_options(ctx);
     let t0 = Instant::now();

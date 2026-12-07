@@ -86,6 +86,8 @@ pub struct Window { gpu: Gpu, st: State,
     fade_in: Option<(f64, Instant)>,
     /// letterboxing: the game's size and its top-left in the window (None: the game fills the window)
     game: Option<((usize, usize), (i32, i32))>,
+    /// a drawn menu bar's strip
+    inset: crate::menubar::Inset,
     /// the screen's size when the game started; refresh rate; glFinish after each present (ForceFrameFlush)
     desktop: (u32, u32), refresh: f64, pub force_flush: bool,
     /// ms the last `present` spent submitting the draw list, and swapping (not measured here)
@@ -111,7 +113,7 @@ impl Window {
         let i = info();
         let st = State { size: (i[0] as usize, i[1] as usize), focused: i[5] != 0.0, was_focused: i[5] != 0.0, hidden: i[6] != 0.0, mouse: (i[7] as f32, i[8] as f32), ..State::default() };
         let gpu = Gpu::new(unsafe { glow::Context::new() }, res, false)?;
-        let mut win = Self { gpu, st, fade_in: Some((0.0, Instant::now())), game: None, desktop: (i[2] as u32, i[3] as u32), refresh: i[4], force_flush: false, prof: (0.0, 0.0), webgl_fallback: renderer == 1, confine: None, text_boxes: vec![], dialog: None };
+        let mut win = Self { gpu, st, fade_in: Some((0.0, Instant::now())), game: None, inset: Default::default(), desktop: (i[2] as u32, i[3] as u32), refresh: i[4], force_flush: false, prof: (0.0, 0.0), webgl_fallback: renderer == 1, confine: None, text_boxes: vec![], dialog: None };
         win.set_title(title);
         win.apply_opacity(0.0);
         win.set_display(if fullscreen { Display::Borderless } else { Display::Windowed(w as u32, h as u32) });
@@ -124,7 +126,7 @@ impl Window {
         let i = info();
         let st = State { size: (i[0] as usize, i[1] as usize), focused: i[5] != 0.0, was_focused: i[5] != 0.0, hidden: i[6] != 0.0, mouse: (i[7] as f32, i[8] as f32), ..State::default() };
         let gpu = Gpu::new(unsafe { glow::Context::new() }, res, false)?;
-        let mut win = Self { gpu, st, fade_in: Some((0.0, Instant::now())), game: None, desktop: (i[2] as u32, i[3] as u32), refresh: i[4], force_flush: false, prof: (0.0, 0.0), webgl_fallback: false, confine: None, text_boxes: vec![], dialog: Some((w, h)) };
+        let mut win = Self { gpu, st, fade_in: Some((0.0, Instant::now())), game: None, inset: Default::default(), desktop: (i[2] as u32, i[3] as u32), refresh: i[4], force_flush: false, prof: (0.0, 0.0), webgl_fallback: false, confine: None, text_boxes: vec![], dialog: Some((w, h)) };
         win.set_title(title);
         // the crash window shows at once (no fade-in like the game window's)
         win.set_opacity(1.0);
@@ -206,7 +208,7 @@ impl Window {
     /// No close requests on a page.
     pub fn take_close_request(&mut self) -> bool { false }
     /// The game's size: the canvas, or the letterboxed area within it.
-    pub fn get_size(&self) -> (usize, usize) { self.game.map_or_else(|| self.window_size(), |g| g.0) }
+    pub fn get_size(&self) -> (usize, usize) { self.inset.game(self.game.map_or_else(|| self.window_size(), |g| g.0)) }
     /// Where the frame goes in the canvas: its size there, and its top-left. A page has no video mode to emulate, so the frame is always
     /// drawn at the canvas's own size and only shifted by the letterbox offset.
     fn frame_rect(&self, cv: &Canvas) -> ((usize, usize), (i32, i32)) {
@@ -216,11 +218,25 @@ impl Window {
     pub fn window_size(&self) -> (usize, usize) { self.st.size }
     fn offset(&self) -> (f32, f32) { self.game.map_or((0.0, 0.0), |g| (g.1 .0 as f32, g.1 .1 as f32)) }
     /// Cursor position in game pixels (the canvas's, less the letterbox offset).
-    pub fn get_mouse_pos(&self) -> (f32, f32) { let o = self.offset(); (self.st.mouse.0 - o.0, self.st.mouse.1 - o.1) }
+    pub fn get_mouse_pos(&self) -> (f32, f32) { let o = self.offset(); (self.st.mouse.0 - o.0, self.st.mouse.1 - o.1 - self.inset.px as f32) }
     /// shortcut: pages can't move the pointer, so this is a no-op; upgrade with pointer lock and a cursor of our own
     pub fn set_mouse_pos(&mut self, _p: (f32, f32)) {}
 
     pub fn set_letterbox(&mut self, g: Option<((usize, usize), (i32, i32))>) { self.game = g }
+
+    /// A strip of `px` at the top of the frame for a drawn menu bar (0: none): the game gets the rest (`get_size`, the mouse).
+    pub fn set_bar(&mut self, px: usize) { self.inset.px = px; if px == 0 { self.inset.chrome = None } }
+    /// The drawn bar's canvas (frame-sized) for the next `present`.
+    pub fn set_chrome(&mut self, cv: crate::draw::Canvas) { self.inset.chrome = Some(cv) }
+    /// The frame's size: the game's plus the bar's strip.
+    pub fn frame_size(&self) -> (usize, usize) { let g = self.get_size(); (g.0, g.1 + self.inset.px) }
+    /// No native menu bars here (the editor draws its own).
+    pub fn native_menu(&self) -> bool { false }
+    pub fn set_menu(&mut self, _m: Option<Vec<crate::menubar::Item>>) {}
+    pub fn take_menu_clicks(&mut self) -> Vec<u32> { vec![] }
+    pub fn set_maximizable(&self, _on: bool) {}
+    /// The display's scale (DPI / 96).
+    pub fn scale_factor(&self) -> f32 { 1.0 }
     /// The screen's resolution when the game started.
     pub fn desktop_size(&self) -> (u32, u32) { self.desktop }
     /// A page can't change the screen's mode: its only "mode" is the screen's own.
@@ -289,7 +305,7 @@ impl Window {
 
     /// Draw the list on the GPU and present it.
     pub fn present(&mut self, cv: Canvas) {
-        let cv = &cv;
+        let cv = &self.inset.compose(cv);
         let (win, (size, at)) = (self.window_size(), self.frame_rect(cv));
         self.gpu.draw_in(cv, win, at, size);
         self.gpu.unbind();

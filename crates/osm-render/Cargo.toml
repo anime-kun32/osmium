@@ -31,6 +31,10 @@ ureq = { version = "3.5.1", optional = true }
 [target.'cfg(not(any(target_os = "wasi", target_os = "cafe", target_os = "android")))'.dependencies]
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"], optional = true }
 
+# the editor's native menu bar (Windows: the window's menu; macOS: the screen's menu bar); Linux draws stable's own bar
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+muda = { version = "0.22", default-features = false, optional = true }
+
 # Android: winit runs as a NativeActivity (no Java code in the app)
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30", features = ["android-native-activity"], optional = true }
@@ -51,7 +55,7 @@ wayland-backend = { version = "0.3", features = ["client_system"], optional = tr
 wayland-protocols = { version = "0.32", features = ["client", "staging"], optional = true }
 
 [features]
-window = ["dep:skrifa", "dep:ureq", "dep:glow", "dep:glutin", "dep:glutin-winit", "dep:winit", "dep:x11rb", "dep:wayland-client", "dep:wayland-backend", "dep:wayland-protocols", "dep:arboard"]
+window = ["dep:skrifa", "dep:ureq", "dep:glow", "dep:glutin", "dep:glutin-winit", "dep:winit", "dep:x11rb", "dep:wayland-client", "dep:wayland-backend", "dep:wayland-protocols", "dep:arboard", "dep:muda"]
 
 [[bin]]
 name = "osmium"

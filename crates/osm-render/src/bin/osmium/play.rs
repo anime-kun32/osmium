@@ -291,7 +291,12 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         ctx.notes.borrow_mut().show_default(&ctx.opts.borrow().l("Player_CantLoadBeatmap"), now, h);
         return false;
     }
-    win.set_title(&format!("osu! - {} - {}", bm.metadata.get("Title").map_or("", |s| s.as_str()), bm.metadata.get("Version").map_or("", |s| s.as_str())));
+    // stable's Player title: "osu!  - " (the build's empty sub-version and name) + the map's display title, "Artist - Title [Version]"
+    let shown = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).map(display_title).unwrap_or_else(|| {
+        let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str());
+        format!("{} - {} [{}]", m("Artist"), m("Title"), m("Version"))
+    });
+    win.set_title(&format!("osu!  - {shown}"));
     // Target Practice (osu! plays): the objects become its circles, from the play's seed
     // (the map as read is kept: once the audio length is known its spinners are clamped and the circles made again from it)
     let mut target_src = (mode_n == 0 && mods & osm_render::modselect::TARGET != 0).then(|| (bm.clone(), PLAY_SEED.load(Relaxed), h as u32));

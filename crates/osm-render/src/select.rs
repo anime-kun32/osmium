@@ -3383,7 +3383,7 @@ fn has_table(b: &[u8], index: u32, tag: &[u8; 4]) -> bool {
 /// The first installed font in fontconfig's order for `family` (`fc-match -a`, untrimmed) that can draw `ch`: the font a `charset=ch`
 /// query picks, bar rare ties (fontdue has no CFF2, so e.g. the Noto CJK variable fonts are skipped). One fontconfig call per family lists
 /// every font with its coverage, so a new character costs no process spawn (~15 ms each); font files load once, when first picked.
-fn system_font(family: &str, ch: char) -> Option<&'static fontdue::Font> {
+pub(crate) fn system_font(family: &str, ch: char) -> Option<&'static fontdue::Font> {
     type List = Arc<Vec<(String, Vec<(u32, u32)>)>>;
     struct Cache {
         /// per family: fontconfig's order of (file, index, covered ranges)

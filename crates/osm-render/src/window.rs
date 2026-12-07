@@ -120,7 +120,10 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>,
     /// compositor (Android 5: the game loop spent most of its time there, down to ~40 polls a second)
     #[cfg(target_os = "android")] size_px: (u32, u32),
     /// Android: the size the window's buffers are made at (an emulated video mode; None: the screen's), see `android_buffers`
-    #[cfg(target_os = "android")] buffers: Option<(usize, usize)> }
+    #[cfg(target_os = "android")] buffers: Option<(usize, usize)>,
+    /// the native menu bar to show (None: none), until the event loop's thread takes it; its items picked since the last call
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+    menu_want: Option<Option<Vec<crate::menubar::Item>>>, menu_clicks: Vec<u32> }
 
 
 /// Raw handler maths. Absolute devices: `u` = position on the device (0..1) mapped onto the window, or `p` =
@@ -594,6 +597,13 @@ impl Pump {
         #[cfg(target_os = "linux")]
         { let mut g = self.sh.lock().unwrap(); for m in g.x11.as_mut().map(X11::motion).unwrap_or_default() { match m { Motion::Rel(x, y) => g.rel((x, y)), Motion::Abs(u, v) => g.abs((u, v)) } } }
         let exit = matches!(self.el.pump_app_events(Some(wait), &mut Locked(&self.sh)), PumpStatus::Exit(_));
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            let (want, window) = { let mut g = self.sh.lock().unwrap(); (g.menu_want.take(), g.gl.as_ref().map(|g| g.window.clone())) };
+            if let (Some(m), Some(w)) = (want, window) { native_menu::apply(m, &w) }
+            let picked = native_menu::picked();
+            if !picked.is_empty() { self.sh.lock().unwrap().menu_clicks.extend(picked) }
+        }
         let mut g = self.sh.lock().unwrap();
         let g = &mut *g;
         if exit { g.closed = true }
@@ -616,6 +626,100 @@ impl Pump {
             g.grab = Some(want)
         }
     }
+}
+
+/// The native menu bar (Windows: the window's own; macOS: the screen's), made and changed on the event loop's thread, which owns it.
+#[cfg(any(windows, target_os = "macos"))]
+mod native_menu {
+    use crate::menubar::{Entry, Item};
+    use muda::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+    use std::cell::RefCell;
+
+    /// An item's handle, to change its state in place.
+    enum Handle { Item(MenuItem), Check(CheckMenuItem), Sub(Submenu, Vec<Handle>), Sep }
+
+    thread_local! { static SHOWN: RefCell<Option<(Menu, Vec<Item>, Vec<Handle>)>> = const { RefCell::new(None) } }
+
+    /// The text shown: Windows puts the shortcut after a tab (right-aligned, as WinForms shows it); macOS shows key equivalents only.
+    fn label(i: &Item) -> String { if cfg!(windows) && !i.shortcut.is_empty() { format!("{}\t{}", i.text, i.shortcut) } else { i.text.clone() } }
+
+    /// macOS: a Ctrl shortcut as the item's key equivalent (it then also works from the menu bar's side). Windows shows the text only;
+    /// the game reads its keys itself.
+    fn accel(i: &Item) -> Option<muda::accelerator::Accelerator> {
+        if cfg!(target_os = "macos") && i.shortcut.starts_with("Ctrl+") { i.shortcut.parse().ok() } else { None }
+    }
+
+    fn build(items: &[Entry], add: &dyn Fn(&dyn IsMenuItem)) -> Vec<Handle> {
+        items.iter().map(|e| match e {
+            Entry::Sep => { add(&PredefinedMenuItem::separator()); Handle::Sep }
+            Entry::Item(i) if !i.sub.is_empty() => {
+                let s = Submenu::new(label(i), i.enabled);
+                let kids = build(&i.sub, &|k| { let _ = s.append(k); });
+                add(&s);
+                Handle::Sub(s, kids)
+            }
+            Entry::Item(i) => match i.checked {
+                Some(c) => { let m = CheckMenuItem::with_id(i.id.to_string(), label(i), i.enabled, c, accel(i)); add(&m); Handle::Check(m) }
+                None => { let m = MenuItem::with_id(i.id.to_string(), label(i), i.enabled, accel(i)); add(&m); Handle::Item(m) }
+            },
+        }).collect()
+    }
+
+    /// Same items, only their states may differ.
+    fn same_shape(a: &[Entry], b: &[Entry]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| match (a, b) {
+            (Entry::Sep, Entry::Sep) => true,
+            (Entry::Item(a), Entry::Item(b)) => a.id == b.id && a.text == b.text && a.shortcut == b.shortcut && a.checked.is_some() == b.checked.is_some() && same_shape(&a.sub, &b.sub),
+            _ => false,
+        })
+    }
+
+    fn update(items: &[Entry], hs: &[Handle]) {
+        for (e, h) in items.iter().zip(hs) {
+            let Entry::Item(i) = e else { continue };
+            match h {
+                Handle::Item(m) => if m.is_enabled() != i.enabled { m.set_enabled(i.enabled) },
+                Handle::Check(m) => { if m.is_enabled() != i.enabled { m.set_enabled(i.enabled) } if Some(m.is_checked()) != i.checked { m.set_checked(i.checked == Some(true)) } }
+                Handle::Sub(s, kids) => { if s.is_enabled() != i.enabled { s.set_enabled(i.enabled) } update(&i.sub, kids) }
+                Handle::Sep => {}
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn hwnd(w: &winit::window::Window) -> Option<isize> {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        match w.window_handle().ok()?.as_raw() { RawWindowHandle::Win32(h) => Some(h.hwnd.get()), _ => None }
+    }
+
+    fn attach(m: &Menu, w: &winit::window::Window, on: bool) {
+        #[cfg(windows)]
+        if let Some(h) = hwnd(w) { let r = unsafe { if on { m.init_for_hwnd(h) } else { m.remove_for_hwnd(h) } }; if let Err(e) = r { eprintln!("menu bar: {e}") } }
+        #[cfg(target_os = "macos")]
+        { let _ = w; if on { m.init_for_nsapp() } else { m.remove_for_nsapp() } }
+    }
+
+    /// Show `want` (None: no menu bar): states change in place when the items are the same, else the menu is made anew.
+    pub(super) fn apply(want: Option<Vec<Item>>, w: &winit::window::Window) {
+        SHOWN.with_borrow_mut(|shown| {
+            let tops = |v: &[Item]| v.iter().cloned().map(Entry::Item).collect::<Vec<_>>();
+            if let (Some((_, items, hs)), Some(want)) = (shown.as_mut(), want.as_ref()) {
+                if same_shape(&tops(items), &tops(want)) { update(&tops(want), hs); *items = want.clone(); return }
+            }
+            if let Some((m, ..)) = shown.take() { attach(&m, w, false) }
+            let Some(want) = want else { return };
+            let menu = Menu::new();
+            // macOS: the first menu is the application's (named after it by the system)
+            #[cfg(target_os = "macos")]
+            { let app = Submenu::new("osmium", true); let _ = app.append_items(&[&PredefinedMenuItem::hide(None), &PredefinedMenuItem::hide_others(None), &PredefinedMenuItem::show_all(None)]); let _ = menu.append(&app); }
+            let hs = build(&tops(&want), &|k| { let _ = menu.append(k); });
+            attach(&menu, w, true);
+            *shown = Some((menu, want, hs));
+        })
+    }
+
+    /// The ids of the items picked since the last call.
+    pub(super) fn picked() -> Vec<u32> { std::iter::from_fn(|| muda::MenuEvent::receiver().try_recv().ok()).filter_map(|e| e.id.0.parse().ok()).collect() }
 }
 
 /// Run this thread's event loop (the window made here) until `done`, about 1000 times a second: the input thread of the multi-threaded
@@ -803,7 +907,9 @@ pub struct Window { gl: Drawer, sh: Arc<Mutex<State>>, st: Seen, w: Gl,
     pub tearing: bool, pub track_frames: bool,
     /// Wayland has no video mode switches: exclusive fullscreen there is a borderless window with the game rendered at the mode's size
     /// and stretched over it (what the monitor does with a real mode)
-    mode: Option<(usize, usize)> }
+    mode: Option<(usize, usize)>,
+    /// a drawn menu bar's strip at the top of the frame; the native menu last asked for
+    inset: crate::menubar::Inset, menu_sent: Option<Vec<crate::menubar::Item>> }
 
 /// The sizes offered as video modes where the monitor's own list is unknown (Wayland), besides its current one.
 const EMULATED_MODES: [(u32, u32); 15] = [(800, 600), (1024, 768), (1280, 960), (1600, 1200), (1920, 1440), (1024, 600), (1280, 720), (1280, 800), (1366, 768), (1440, 900), (1600, 900), (1680, 1050), (1920, 1080), (1920, 1200), (2560, 1440)];
@@ -873,7 +979,7 @@ impl Window {
         let sh = Arc::new(Mutex::new(st));
         PUMP.set(Some(Pump { sh: sh.clone(), el }));
         Ok(Self { gl: Drawer { here: Some(Parked(GlSide { gpu, ctx, surface, sh: sh.clone(), sized: (0, 0), #[cfg(target_os = "android")] config, #[cfg(target_os = "android")] vsync: false })), thread: None, book: None }, sh, st: seen, w, wayland, gles, hdr, hdr_possible, max_texture,
-            fade_in: Some((0.0, Instant::now())), game: None, desktop, force_flush: false, prof: (0.0, 0.0), tearing: false, track_frames: false, mode: None })
+            fade_in: Some((0.0, Instant::now())), game: None, desktop, force_flush: false, prof: (0.0, 0.0), tearing: false, track_frames: false, mode: None, inset: Default::default(), menu_sent: None })
     }
 
     /// Hand GL to a thread of its own (the draw thread), which draws the newest frame `present` was given. From then on the window may
@@ -982,7 +1088,32 @@ impl Window {
         std::mem::take(&mut g.close_req) && { (g.closed, self.st.closed) = (false, false); true }
     }
     /// The game's size: the window's client area, the letterboxed area within it, or the emulated video mode's.
-    pub fn get_size(&self) -> (usize, usize) { self.game.map(|g| g.0).or(self.mode).unwrap_or_else(|| self.window_size()) }
+    pub fn get_size(&self) -> (usize, usize) { self.inset.game(self.frame_size()) }
+    /// The frame's size: the game's plus a drawn menu bar's strip (the window, its letterboxed area or the emulated mode).
+    pub fn frame_size(&self) -> (usize, usize) { self.game.map(|g| g.0).or(self.mode).unwrap_or_else(|| self.window_size()) }
+    /// A strip of `px` at the top of the frame for a drawn menu bar (0: none): the game gets the rest (`get_size`, the mouse).
+    pub fn set_bar(&mut self, px: usize) { self.inset.px = px; if px == 0 { self.inset.chrome = None } }
+    /// The drawn bar's canvas (frame-sized) for the next `present`.
+    pub fn set_chrome(&mut self, cv: Canvas) { self.inset.chrome = Some(cv) }
+    /// The window shows a native menu bar (`set_menu`): the window's own on Windows, the screen's on macOS. Elsewhere, and in stable
+    /// mode (LEGACY=1, where stable's WinForms bar is drawn instead), none.
+    pub fn native_menu(&self) -> bool { cfg!(any(windows, target_os = "macos")) && crate::extras::enabled() }
+    /// The native menu bar's contents (None: none); its items picked come back from `take_menu_clicks`.
+    pub fn set_menu(&mut self, m: Option<Vec<crate::menubar::Item>>) {
+        if self.menu_sent == m || !self.native_menu() { return }
+        self.menu_sent = m.clone();
+        self.sh.lock().unwrap().menu_want = Some(m);
+    }
+    pub fn take_menu_clicks(&mut self) -> Vec<u32> { std::mem::take(&mut self.sh.lock().unwrap().menu_clicks) }
+    /// The title bar's maximize button (stable turns it off outside song select and a few other screens).
+    pub fn set_maximizable(&self, on: bool) {
+        #[cfg(not(target_os = "android"))]
+        { let b = self.w.window.enabled_buttons(); self.w.window.set_enabled_buttons(if on { b | winit::window::WindowButtons::MAXIMIZE } else { b - winit::window::WindowButtons::MAXIMIZE }) }
+        #[cfg(target_os = "android")]
+        let _ = on;
+    }
+    /// The display's scale (DPI / 96).
+    pub fn scale_factor(&self) -> f32 { self.w.window.scale_factor() as f32 }
     /// Window px per game px (1 unless a video mode is emulated).
     fn scale(&self) -> (f32, f32) {
         let (w, m) = (self.window_size(), self.mode.filter(|m| self.game.is_none() && m.0 > 0 && m.1 > 0));
@@ -1004,13 +1135,13 @@ impl Window {
     pub fn window_size(&self) -> (usize, usize) { (self.st.size.0 as usize, self.st.size.1 as usize) }
     fn offset(&self) -> (f32, f32) { self.game.map_or((0.0, 0.0), |g| (g.1 .0 as f32, g.1 .1 as f32)) }
     /// Cursor position in game pixels (the window's, less the letterbox offset).
-    pub fn get_mouse_pos(&self) -> (f32, f32) { let (o, s) = (self.offset(), self.scale()); ((self.st.mouse.0 - o.0) / s.0, (self.st.mouse.1 - o.1) / s.1) }
+    pub fn get_mouse_pos(&self) -> (f32, f32) { let (o, s) = (self.offset(), self.scale()); ((self.st.mouse.0 - o.0) / s.0, (self.st.mouse.1 - o.1) / s.1 - self.inset.px as f32) }
     /// Move the OS cursor (game pixels), only while the window is focused and the cursor inside it.
     /// Wayland compositors without pointer-warp refuse: no-op there.
     pub fn set_mouse_pos(&mut self, p: (f32, f32)) {
         let (o, s) = (self.offset(), self.scale());
         let mut g = self.sh.lock().unwrap();
-        if g.warp_to((p.0 * s.0 + o.0, p.1 * s.1 + o.1)) { self.st.mouse = g.mouse }
+        if g.warp_to((p.0 * s.0 + o.0, (p.1 + self.inset.px as f32) * s.1 + o.1)) { self.st.mouse = g.mouse }
     }
 
     /// Letterboxing: the game at `size`, its top-left at `at` in the window (None: it fills the window).
@@ -1154,6 +1285,7 @@ impl Window {
 
     /// Draw the list on the GPU and swap: at once, or as the draw thread gets to it (unless a newer frame comes first).
     pub fn present(&mut self, cv: Canvas) {
+        let cv = self.inset.compose(cv);
         #[cfg(target_os = "android")]
         self.take_text_boxes();
         let show = self.show(&cv);

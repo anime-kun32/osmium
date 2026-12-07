@@ -64,6 +64,16 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
     let mut sounded = 0.0f64;
     let (mut prev_buttons, mut last_click) = (0, (f64::MIN, (0.0f32, 0.0f32)));
     let (mut leaving, mut asked) = (false, false);
+    // stable's window in the editor: the .osu file's name in the title, no maximize button, the WinForms menu strip on top (the
+    // platform's own menu bar where it has one, else drawn in the window's top 24 px)
+    let title = |ed: &osm_render::editor::Editor| format!("osu!  - {}", ed.path.file_name().unwrap_or_default().to_string_lossy());
+    win.set_title(&title(&ed));
+    win.set_maximizable(false);
+    let native = win.native_menu();
+    let mut bar = (!native).then(|| osm_render::menubar::MenuBar::new(ctx.builtin));
+    let mut bar_buttons = 0;
+    // a question of the editor's (stable's MessageBox) waiting for its answer, and one answered yes
+    let (mut asking, mut answer): (Option<u32>, Option<u32>) = (None, None);
     ctx.fade_in();
     while win.is_open() {
         win.update();
@@ -80,10 +90,32 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
             Some("edit-discard") => { leaving = true; ctx.fade_out(false) }
             Some("edit-bm-reset") => ed.reset_bookmarks(),
             Some("edit-test") => { save(ctx, &mut ed, h as f32); if !ed.dirty { test = Some(test_time(&ed)); leaving = true; ctx.fade_out(false) } }
+            Some("edit-ask") => answer = asking.take(),
             _ => if asked && !ctx.dialogs.borrow().active() { asked = false }
         }
         let close = win.take_close_request();
-        let blocked = taken.keys || taken.mouse || ctx.dialogs.borrow().active() || leaving || ctx.opts_took.get();
+        let dialog = ctx.dialogs.borrow().active();
+        // the menu bar first (a menu open takes the input, like WinForms' menu loop; a message box blocks it)
+        let items = ed.menu();
+        let mut picks = vec![];
+        let mut bar_takes = false;
+        if let Some(b) = bar.as_mut() {
+            let scale = win.scale_factor();
+            win.set_bar(osm_render::menubar::MenuBar::height(scale));
+            let px = osm_render::menubar::MenuBar::height(scale) as f32;
+            let buttons = if dialog || leaving || taken.mouse { 0 } else { win.mouse_buttons() & 1 };
+            let m = win.get_mouse_pos();
+            let mut keys = vec![];
+            if b.active() && !dialog { for k in ["Escape", "Up", "Down", "Left", "Right", "Enter"] { let (p, n) = win.xna_hits(k); for _ in 0..p as usize + n { keys.push(k) } } }
+            let o = b.update(&items, now, &osm_render::menubar::In { mouse: (m.0, m.1 + px), press: buttons & !bar_buttons != 0, release: bar_buttons & !buttons != 0, keys }, scale);
+            bar_buttons = buttons;
+            bar_takes = o.takes && !dialog;
+            picks.extend(o.pick);
+        } else {
+            win.set_menu(Some(items.clone()));
+            picks = win.take_menu_clicks();
+        }
+        let blocked = taken.keys || taken.mouse || dialog || leaving || ctx.opts_took.get() || bar_takes;
         let buttons = if blocked { 0 } else { win.mouse_buttons() };
         let pressed = buttons & !prev_buttons;
         prev_buttons = buttons;
@@ -97,7 +129,9 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
             wheel: if blocked || taken.wheel { 0.0 } else { win.wheel() }, ctrl, shift: win.is_key_down(Key::ShiftLeft) || win.is_key_down(Key::ShiftRight), alt: alt_held(win), keys,
             song: engine.as_ref().map(|e| e.song_time()), binds: binds.clone() };
         let i = osm_render::editor::In { left_up: buttons & 1 == 0, ..i };
-        let out = ed.update(now, &i, (w, h));
+        let mut out = ed.update(now, &i, (w, h));
+        if let Some(id) = answer.take() { ed.answered(id, &mut out) }
+        for id in picks { if !leaving && !dialog { ed.menu_pick(id, &mut out) } }
         // the music follows the editor: seeks restart it where asked, pause stops it, the rate is its tempo
         let restart = |ed: &osm_render::editor::Editor, engine: &mut Option<osm_audio::Engine>| {
             if let Some(mut e) = engine.take() { e.stop() }
@@ -116,7 +150,19 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
             if let Some(e) = &engine { e.hits(hits) }
             sounded = ed.time;
         }
-        if out.save { save(ctx, &mut ed, h as f32) }
+        if out.save { save(ctx, &mut ed, h as f32); win.set_title(&title(&ed)) }
+        if let Some(a) = out.ask.take() {
+            use osm_render::dialog::{Dialog, GRAY, YELLOW_GREEN};
+            let (yes, no) = if a.ok_cancel { ("OK", "Cancel") } else { ("Yes", "No") };
+            ctx.dialogs.borrow_mut().show(Dialog::new(a.text).opt(yes, YELLOW_GREEN, Some("edit-ask")).opt(no, GRAY, None));
+            asking = Some(a.id);
+        }
+        // the song folder / a web page in the system's handler; the .osu / .osb in Notepad on Windows (stable's), else the system's editor
+        match out.open.take() {
+            Some((p, true)) if cfg!(windows) => { let _ = std::process::Command::new("notepad.exe").arg(p).spawn(); }
+            Some((p, _)) => open_url(&p),
+            None => {}
+        }
         if std::mem::take(&mut ed.ask_reset_bookmarks) {
             use osm_render::dialog::{Dialog, GRAY, YELLOW_GREEN};
             ctx.dialogs.borrow_mut().show(Dialog::new("Remove all bookmarks?").opt("OK", YELLOW_GREEN, Some("edit-bm-reset")).opt("Cancel", GRAY, None));
@@ -153,11 +199,17 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
         }
         if leaving && ctx.faded() { break }
         let cv = ed.draw(now, (w, h), &sprites, mouse);
+        if let Some(b) = bar.as_mut() { win.set_chrome(b.draw(&items, win.frame_size())) }
         ctx.present(win, cv);
         ctx.limit(win);
     }
     if let Some(mut e) = engine.take() { e.stop() }
     save_settings(ctx, &ed);
+    // the window as the other screens have it (stable's mode change resets the title)
+    win.set_menu(None);
+    win.set_bar(0);
+    win.set_title("osu!");
+    win.set_maximizable(true);
     test
 }
 
@@ -175,6 +227,9 @@ fn save_settings(ctx: &Ctx, ed: &osm_render::editor::Editor) {
     o.cfg.set("EditorGridSize", ed.grid.to_string());
     o.cfg.set("EditorGrid", if ed.toggles[osm_render::editor::GRID_SNAP] { "1" } else { "0" }.into());
     o.cfg.set("DistanceSpacingEnabled", if ed.toggles[osm_render::editor::DIST_SNAP] { "1" } else { "0" }.into());
+    // the View menu's switches
+    let b = |v: bool| if v { "1" } else { "0" }.to_string();
+    for (k, v) in [("EditorVideo", ed.view.video), ("EditorDim", ed.view.dim), ("EditorSnakingSliders", ed.view.snaking), ("EditorHitAnimations", ed.hit_animations), ("EditorFollowPoints", ed.follow_points), ("EditorStacking", ed.view.stacking)] { o.cfg.set(k, b(v)) }
 }
 
 /// Ctrl+S: the map written the way stable writes it (via a temp file, so a failed write leaves the old one), "Saved Beatmap" in the middle.

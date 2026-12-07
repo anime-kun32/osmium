@@ -6,6 +6,8 @@ use super::*;
 /// `player`: who played a watched replay (Auto: "osu!"). `watched`: the watched score as saved, which stable's ranking shows (with the
 /// playback's own result only for what the score doesn't keep).
 pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path: &Path, j: &osm_beatmap::judge::Judged, replaying: bool, player: Option<&str>, watched: Option<&osm_db::Score>, music: &osm_audio::Engine, rec: &scores::Recorder, skip_boundary: i32) -> osm_render::ranking::Action {
+    // (stable's mode change resets the window title)
+    win.set_title("osu!");
     close_options(ctx);
     use osm_render::ranking::{self, Ranking, Score};
     // `/np` on the ranking screen: listening to the played map

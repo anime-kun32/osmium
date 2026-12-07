@@ -67,7 +67,8 @@ pub(crate) struct TimingPanel { pub move_notes: Checkbox, boxes: (Option<Sp>, Op
     metro_bg: Option<Sp>, beat_light: Option<Sp>, timing_info: Option<Sp>, caps: Option<(Sp, Sp, Sp)>,
     /// a BPM / offset change waiting for the mouse button's release: (timing point index, beat length and offset before it)
     pending: Option<(usize, f64, f64, bool, bool)>, slider_pending: bool,
-    taps: Vec<i32>, last_beat: i64, last2x: i64, last3x: i64, disable_count: i32,
+    taps: Vec<i32>, /// the Timing menu's "Metronome Clicks"
+    pub metronome: bool, last_beat: i64, last2x: i64, last3x: i64, disable_count: i32,
     /// the timeline was zoomed out for this mode (×0.4 on entering, undone on leaving)
     zoomed: bool }
 
@@ -77,7 +78,7 @@ impl TimingPanel {
         Self { move_notes: Checkbox::new((145.0, 216.0), loc("EditorModeTiming_MoveAlreadyPlacedNotes"), true), boxes: Checkbox::boxes(skin), window_bg: b("editor-timing-window-bg"),
             selector: b("editor-beat-selector-back"), left: b("editor-beat-selector-buttonleft"), right: b("editor-beat-selector-buttonright"), manual: b("editor-timing-manual"),
             metro_bg: b("editor-metronome-bg"), beat_light: b("editor-metronome-beat-lighting"), timing_info: sp(skin, "editor-timeline-timinginfo", false), caps: crate::dialog::button_caps(skin),
-            pending: None, slider_pending: false, taps: vec![], last_beat: 0, last2x: 0, last3x: 0, disable_count: 0, zoomed: false }
+            pending: None, slider_pending: false, taps: vec![], metronome: true, last_beat: 0, last2x: 0, last3x: 0, disable_count: 0, zoomed: false }
     }
 }
 
@@ -90,13 +91,13 @@ impl Editor {
     }
 
     /// Stable's active control point of any kind (index), the first one before any.
-    fn active_any_index(&self) -> Option<usize> {
+    pub(super) fn active_any_index(&self) -> Option<usize> {
         if self.tps().is_empty() { return None }
         let t = self.time as i32 as f64 + 5.0;
         Some(self.tps().iter().rposition(|p| p.time < t).unwrap_or(0))
     }
 
-    fn syncing(&self) -> bool { self.active_index().is_some_and(|i| self.tps()[i].beat_length > 0.0) }
+    pub(super) fn syncing(&self) -> bool { self.active_index().is_some_and(|i| self.tps()[i].beat_length > 0.0) }
 
     pub(super) fn enter_timing(&mut self) {
         self.select_none();
@@ -111,7 +112,7 @@ impl Editor {
     /// stable's mode change: refused without timing points; leaving / entering timing adjusts the timeline zoom.
     pub(super) fn change_mode(&mut self, m: Mode, out: &mut Out) {
         if self.tps().is_empty() && m != Mode::Timing {
-            out.message = Some("Please time the song first!  This is imperative to creating a good beatmap.  Read the guide on the site if you don't understand timing, or ask in the Beatmap Help forum.");
+            out.message = Some(String::from("Please time the song first!  This is imperative to creating a good beatmap.  Read the guide on the site if you don't understand timing, or ask in the Beatmap Help forum."));
             return;
         }
         if m == self.mode { return }
@@ -289,7 +290,7 @@ impl Editor {
         if self.time - p.time < 0.0 { beat += 3 }
         let (n2, n3) = ((2.0 * beats) as i64, (3.0 * beats) as i64);
         let half = if self.divisor % 3 == 0 { n3 > self.timing.last3x } else { n2 > self.timing.last2x };
-        if self.playing {
+        if self.playing && self.timing.metronome {
             if self.timing.last_beat == total - 1 || self.timing.last_beat > total {
                 if self.timing.disable_count == 0 {
                     let s = if sig == 4 { match beat { 0 => ("metronomehigh", 1.0), 2 => ("metronomelow", 0.6), _ => ("metronomelow", 0.8) } } else if beat == 0 { ("metronomehigh", 1.0) } else { ("metronomelow", 0.8) };

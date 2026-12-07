@@ -12,6 +12,8 @@ pub(crate) fn wizard_ready(ctx: &Ctx, track: Option<&menu::Track>, h: f32) -> bo
 /// (`restart`), the menu's track carries on. `local_online`: the map's own offsets. Back / Esc / closing the window returns.
 pub(crate) fn run_offset_wizard(win: &mut Window, ctx: &Ctx, track: &menu::Track, engine: &mut Option<osm_audio::Engine>, restart: bool, local_online: i32, bg: Option<(Arc<osm_assets::Image>, f32)>) {
     close_options(ctx);
+    // (stable's mode change resets the window title)
+    win.set_title("osu!");
     if restart { if let Some(mut e) = engine.take() { e.stop() } *engine = Some(osm_audio::Engine::start(Some(track.music.clone()), 0.0)) }
     let sfx = osm_audio::Engine::start(None, 0.0);
     let loc = ctx.opts.borrow().strings().clone();

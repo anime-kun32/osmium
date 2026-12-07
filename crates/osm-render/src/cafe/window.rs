@@ -77,6 +77,8 @@ thread_local! { static MAIN: std::cell::RefCell<Option<MainSide>> = const { std:
 pub struct Window { gl: Gl, st: State,
     /// letterboxing: the game's size and its top-left in the frame (the crash window, centred), None: the game fills it
     game: Option<((usize, usize), (i32, i32))>,
+    /// a drawn menu bar's strip
+    inset: crate::menubar::Inset,
     /// glFinish after each present (ForceFrameFlush)
     pub force_flush: bool,
     /// ms the last `present` spent submitting the draw list, and swapping (waiting for the TV's flip)
@@ -111,7 +113,7 @@ impl Window {
         // (the crash window gets a handle to the game's GPU context)
         let gpu = Gpu::new(unsafe { glow::Context::new(SIZE.0 as u32, SIZE.1 as u32)? }, res, false)?;
         let st = State { focused: true, was_focused: true, mouse: (SIZE.0 as f32 / 2.0, SIZE.1 as f32 / 2.0), ..State::default() };
-        let mut win = Self { gl: Gl::Here(gpu), st, game: None, force_flush: false, prof: (0.0, 0.0), dialog, keyboard: Default::default(), boxes: vec![] };
+        let mut win = Self { gl: Gl::Here(gpu), st, game: None, inset: Default::default(), force_flush: false, prof: (0.0, 0.0), dialog, keyboard: Default::default(), boxes: vec![] };
         win.centre_dialog();
         Ok(win)
     }
@@ -207,13 +209,27 @@ impl Window {
     pub fn push_dropped(&mut self, _p: std::path::PathBuf) {}
     pub fn take_close_request(&mut self) -> bool { false }
     /// The game's size: the frame, or the letterboxed area within it.
-    pub fn get_size(&self) -> (usize, usize) { self.game.map_or(SIZE, |g| g.0) }
+    pub fn get_size(&self) -> (usize, usize) { self.inset.game(self.game.map_or(SIZE, |g| g.0)) }
     pub fn window_size(&self) -> (usize, usize) { SIZE }
     fn offset(&self) -> (f32, f32) { self.game.map_or((0.0, 0.0), |g| (g.1 .0 as f32, g.1 .1 as f32)) }
     /// Cursor position in game pixels.
-    pub fn get_mouse_pos(&self) -> (f32, f32) { let o = self.offset(); (self.st.mouse.0 - o.0, self.st.mouse.1 - o.1) }
-    pub fn set_mouse_pos(&mut self, p: (f32, f32)) { let o = self.offset(); self.st.mouse = (p.0 + o.0, p.1 + o.1) }
+    pub fn get_mouse_pos(&self) -> (f32, f32) { let o = self.offset(); (self.st.mouse.0 - o.0, self.st.mouse.1 - o.1 - self.inset.px as f32) }
+    pub fn set_mouse_pos(&mut self, p: (f32, f32)) { let o = self.offset(); self.st.mouse = (p.0 + o.0, p.1 + o.1 + self.inset.px as f32) }
     pub fn set_letterbox(&mut self, g: Option<((usize, usize), (i32, i32))>) { self.game = g }
+
+    /// A strip of `px` at the top of the frame for a drawn menu bar (0: none): the game gets the rest (`get_size`, the mouse).
+    pub fn set_bar(&mut self, px: usize) { self.inset.px = px; if px == 0 { self.inset.chrome = None } }
+    /// The drawn bar's canvas (frame-sized) for the next `present`.
+    pub fn set_chrome(&mut self, cv: crate::draw::Canvas) { self.inset.chrome = Some(cv) }
+    /// The frame's size: the game's plus the bar's strip.
+    pub fn frame_size(&self) -> (usize, usize) { let g = self.get_size(); (g.0, g.1 + self.inset.px) }
+    /// No native menu bars here (the editor draws its own).
+    pub fn native_menu(&self) -> bool { false }
+    pub fn set_menu(&mut self, _m: Option<Vec<crate::menubar::Item>>) {}
+    pub fn take_menu_clicks(&mut self) -> Vec<u32> { vec![] }
+    pub fn set_maximizable(&self, _on: bool) {}
+    /// The display's scale (DPI / 96).
+    pub fn scale_factor(&self) -> f32 { 1.0 }
     pub fn desktop_size(&self) -> (u32, u32) { (SIZE.0 as u32, SIZE.1 as u32) }
     pub fn video_modes(&self) -> Vec<(u32, u32)> { vec![self.desktop_size()] }
     /// GX2 runs the game's GLSL ES shaders (stable: OpenGL ES on ANGLE).
@@ -259,7 +275,7 @@ impl Window {
     pub fn minimize(&self) {}
 
     /// Draw the list on the GPU and present it.
-    pub fn present(&mut self, cv: Canvas) { self.frame(cv, Kind::Show); }
+    pub fn present(&mut self, cv: Canvas) { let cv = self.inset.compose(cv); self.frame(cv, Kind::Show); }
 
     /// Draw a frame: here, or handed to the main thread (which draws the newest one it was given; a capture waits for its pixels).
     fn frame(&mut self, cv: Canvas, kind: Kind) -> Vec<u8> {

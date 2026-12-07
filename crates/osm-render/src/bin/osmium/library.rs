@@ -445,6 +445,8 @@ impl Ctx<'_> {
 /// normally only when song select opens before the start-up import finished, after F5, or after Songs/ changed. It shows at once
 /// (no fade-in), attaches to the running import or starts one, and fades out to song select once it finished.
 pub(crate) fn run_import(win: &mut Window, ctx: &Ctx, sfx: &osm_audio::Engine) {
+    // (stable's mode change resets the window title)
+    win.set_title("osu!");
     close_options(ctx);
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     let mut screen = osm_render::beatmap_import::ImportScreen::new(&ctx.skin(), ctx.builtin, now);
