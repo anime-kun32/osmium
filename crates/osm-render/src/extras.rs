@@ -39,6 +39,7 @@
 //!   WinForms menu strip, drawn in the window's top 24 px (Linux and the other builds always draw it) (`menubar`, `window::native_menu`)
 //! - add-ons (Lua scripts in the data folder's `Add-ons`, their Options section, mods, rulesets, replaced assets / strings and drawing):
 //!   none load, no section (`addons::supported`)
+//! - Discord Rich Presence showing "osmium!(alpha)" as the game name: the application's own "osu!" (`discord::activity`)
 //!
 //! Not covered (they replace things the port can't do as stable does, or are platform glue): the "Not implemented" notice, the
 //! beatmap mirror, the colour picker notice, and the browser / Wii U builds.

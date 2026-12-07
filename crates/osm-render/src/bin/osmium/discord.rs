@@ -76,7 +76,10 @@ pub fn activity(st: &Status, title: &str, p: &Player) -> String {
     j.push_str("},\"secrets\":{");
     field(&mut j, "match", &encrypt(&solo));
     j.pop();
-    j.push_str("},\"instance\":false}");
+    j.push_str("},\"instance\":false");
+    // the shown game name ("Playing …"), over the application's own "osu!"; stable sends none
+    if osm_render::extras::enabled() { j.push_str(",\"name\":\"osmium!(alpha)\""); }
+    j.push('}');
     j
 }
 
@@ -223,7 +226,7 @@ mod tests {
     fn presence_matches_stable() {
         let st = Status { action: action::PLAYING, mode: 3, ..Status::default() };
         let a = activity(&st, "Artist - Title [Hard]", &Player { name: "Tester", rank: 12345, id: Some(7) });
-        assert_eq!(a, format!("{{\"state\":\"Smashing keys\",\"details\":\"Artist - Title [Hard]\",\"assets\":{{\"large_image\":\"osu_logo\",\"large_text\":\"Tester (rank #12,345)\",\"small_image\":\"mode_3\",\"small_text\":\"osu!mania\"}},\"secrets\":{{\"match\":\"{}\"}},\"instance\":false}}", encrypt("solo-7")));
+        assert_eq!(a, format!("{{\"state\":\"Smashing keys\",\"details\":\"Artist - Title [Hard]\",\"assets\":{{\"large_image\":\"osu_logo\",\"large_text\":\"Tester (rank #12,345)\",\"small_image\":\"mode_3\",\"small_text\":\"osu!mania\"}},\"secrets\":{{\"match\":\"{}\"}},\"instance\":false,\"name\":\"osmium!(alpha)\"}}", encrypt("solo-7")));
         let w = Status { action: action::WATCHING, ..Status::default() };
         let a = activity(&w, "A - \"B\" [C]", &Player { name: "", rank: 0, id: None });
         assert!(a.starts_with("{\"state\":\"Spectating\",\"details\":\"A - \\\"B\\\" [C]\",\"assets\":{\"large_image\":\"osu_logo\",\"small_image\":\"mode_0\""), "{a}");
