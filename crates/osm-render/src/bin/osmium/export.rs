@@ -278,7 +278,9 @@ pub fn run(a: &[String], inst: &Path) {
     osm_audio::VOLUME[osm_audio::MASTER].store(master, Relaxed);
 
     let r = std::fs::read(osr).ok().and_then(|b| osm_db::parse_osr(&b).ok()).unwrap_or_else(|| fatal(&format!("can't read the replay {osr}")));
-    if r.frames.is_empty() { fatal("the replay has no frames") }
+    // an Auto play's .osr from the game has no frames: Auto plays it again, as the game's Player does
+    let auto = r.frames.is_empty() && r.score.mods & modselect::AUTO != 0;
+    if r.frames.is_empty() && !auto { fatal("the replay has no frames") }
     // osmium's add-ons, as the game loads them (their replaced assets, HUDs); the replay's recorded add-on mods run instead of the player's
     let _ = osm_render::addons::load(&addons_dir(inst), &|k| cfg.str(k).map(str::to_string));
     let addon_mods = osm_render::addons::RecordedMod::from_lazer_info(r.score.lazer_info.as_deref());
@@ -305,7 +307,7 @@ pub fn run(a: &[String], inst: &Path) {
     let map_path = map.or_else(|| diff.as_ref().map(|d| d.path.clone())).unwrap_or_else(|| fatal("the replay's beatmap isn't in Songs/ (give it with --map)"));
 
     // a watched replay: its own mods (without Auto / Cinema), speed (stable's unless given) and seed
-    let mods = r.score.mods & !(modselect::AUTO | modselect::CINEMA);
+    let mods = r.score.mods & !(modselect::CINEMA | if auto { 0 } else { modselect::AUTO });
     let (dt, ht) = rate.or(r.score.speed).map_or(osm_beatmap::score::STABLE_RATES, |x| osm_beatmap::score::rates_with(mods, x));
     osm_beatmap::score::set_rates(dt, ht);
     PLAY_SEED.store(r.seed, Relaxed);
@@ -360,7 +362,7 @@ pub fn run(a: &[String], inst: &Path) {
 
     // the replay's frames (a mania frame's x is the key value: back to held columns)
     let stage_cfg = mania.then(|| osm_render::mania::StageConfig::new(&sprites.ini, osm_beatmap::mania::keys(&bm, mods)));
-    let inputs: Vec<Input> = r.frames.iter().map(|f| match &stage_cfg {
+    let mut inputs: Vec<Input> = r.frames.iter().map(|f| match &stage_cfg {
         Some(c) => {
             let st = osm_beatmap::mania::Stage::new(osm_beatmap::mania::keys(&bm, mods), c.split(mods), c.special);
             Input { t: f.time, x: 0.0, y: f.y, keys: scores::mania_keys(f.x as i32, st.columns, st.special_right()) & ((1 << st.columns) - 1) }
@@ -377,6 +379,12 @@ pub fn run(a: &[String], inst: &Path) {
     let mut session = Session::new(&bm, mods, Opts { version: r.score.version, window_height: h as u32, mania: mania_opts, catch: catch_opts, taiko, ..Opts::default() });
     if let Some(e) = session.mania_load_error().or(session.catch_load_error()) { fatal(&format!("can't load the beatmap: {e}")) }
     session.replay = true;
+    if auto {
+        inputs = if mania { osm_beatmap::mania::judge::auto_inputs(session.mania_notes(), 0) }
+            else if catch { osm_beatmap::catch::judge::auto_inputs(session.catch_objects(), mods, osm_beatmap::catch::catcher_width(&bm, mods, h as u32), 0) }
+            else if taiko { osm_beatmap::taiko::judge::auto_inputs(session.taiko_objects(), mods, 0) } else { osm_beatmap::judge::auto_inputs(&bm, mods, 0) };
+        session.generated = true;
+    }
     for &f in &inputs { session.push(f) }
     // the frame in effect at a time, as the game's replay playback walks the list (in its order, on to the next frame once its time has
     // come): the frames before the first one still ahead of `t`. Replays aren't always in time order (stable's leading placeholder

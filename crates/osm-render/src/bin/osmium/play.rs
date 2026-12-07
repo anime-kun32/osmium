@@ -604,6 +604,8 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     // the watched score as saved: stable's ranking after a replay shows it, not the playback's result
     let watched = watched_osr.as_deref().and_then(|b| osm_db::parse_osr(b).ok()).map(|r| r.score);
     let export_osr = watched_osr.filter(|_| osm_render::extras::enabled());
+    // Auto renders too: its .osr (made on demand) carries no frames, the exporter plays Auto again
+    let auto_render = generated && osm_render::extras::enabled();
     let mut replay_overlay = {
         use osm_render::modselect::{AUTO, TARGET};
         let name = replay_player.clone();
@@ -615,7 +617,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             online: replaying && watch_online.1,
             supporter: osm_render::bancho::supporter(),
             show: ctx.opts.borrow().cfg.bool("ShowReplayComments", false) });
-        osm_render::replay_overlay::ReplayOverlay::new(&skin, ctx.builtin, (replaying || generated).then_some(name.as_str()), &title, mods & (AUTO | TARGET) != 0 || osm_beatmap::score::custom_rate(mods), comments, export_osr.is_some(), now0)
+        osm_render::replay_overlay::ReplayOverlay::new(&skin, ctx.builtin, (replaying || generated).then_some(name.as_str()), &title, mods & (AUTO | TARGET) != 0 || osm_beatmap::score::custom_rate(mods), comments, export_osr.is_some() || auto_render, now0)
     };
     // the comment server's answers: the fetched comments, a posted one answered, a picked colour
     let (comment_tx, comment_rx) = mpsc::channel::<CommentReply>();
@@ -1027,7 +1029,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             for e in events {
                 match e {
                     Event::Clicked(Button::End) if !ctx.fading_out() => { (retry, to_rank) = (false, false); ctx.fade_out(true) }
-                    Event::Clicked(Button::Export) => if let Some(osr) = &export_osr {
+                    Event::Clicked(Button::Export) => if let Some(osr) = &export_osr.clone().or_else(|| auto_render.then(|| auto_osr(map_path, mode_n, mods))) {
                         let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str());
                         let title = osm_render::replay_overlay::display_title(m("Artist"), m("Title"), m("Version"), &map_path.file_name().unwrap_or_default().to_string_lossy());
                         ctx.start_render(osr, &title, &replay_player, h as f32);
@@ -1996,7 +1998,8 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         // the music plays on under the ranking screen
         use osm_render::ranking::Action;
         // Auto plays as a replay in stable (replay mode on, score by "osu!"), so its result shows as a watched replay's
-        match run_ranking(win, ctx, &bm, map_path, &j, replaying || generated, (replaying || generated).then_some(replay_player.as_str()), watched.as_ref(), &engine, &rec, skip_boundary) {
+        let auto = auto_render.then(|| auto_osr(map_path, mode_n, mods));
+        match run_ranking(win, ctx, &bm, map_path, &j, replaying || generated, (replaying || generated).then_some(replay_player.as_str()), watched.as_ref(), auto.as_deref(), &engine, &rec, skip_boundary) {
             Action::Retry => return true,
             // (the play's own replay keeps the play's speeds)
             Action::Replay => { *ctx.watch_osr.borrow_mut() = own_osr; let inputs = j.inputs.clone(); drop(engine); ctx.keep_rates.set(true); return game(win, ctx, map_path, Some(inputs)) }
@@ -2005,6 +2008,14 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     }
     ctx.retry_from_play.set(retry);
     retry && win.is_open()
+}
+
+/// osmium's Auto render: an .osr of the Auto play's map, mode, mods, speed, add-on mods and seed with no frames (`export` generates
+/// Auto's inputs again from them).
+fn auto_osr(map_path: &Path, mode: i32, mods: i32) -> Vec<u8> {
+    osm_db::write_score(&osm_db::Score { mode: mode as u8, version: osm_assets::local::game_build(), beatmap_md5: std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default(),
+        player: "osu!".into(), mods: mods | osm_render::modselect::AUTO, timestamp_ticks: scores::now_ticks(), replay_data: osm_db::compress_replay(&[], PLAY_SEED.load(Relaxed)),
+        speed: osm_beatmap::score::custom_rate(mods).then(|| osm_beatmap::score::rate(mods)), extra_mods: osm_render::addons::played_mods().iter().map(|m| m.json()).collect(), ..Default::default() })
 }
 
 /// A play as a local score: the ranking's counts and grade (F when `failed`), the recorder's replay and score frames.

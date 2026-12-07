@@ -258,7 +258,7 @@ mod tests {
         Play { mode: 0, map_md5: "abc".into(), player: "me".into(), n300: 10, n100: 1, n50: 0, geki: 2, katu: 1, miss: 0, score: 12345, max_combo: 20, perfect: false, mods: 8,
             grade: "A", ticks: UNIX_TICKS + 1_700_000_000 * 10_000_000, hp: vec![(0.0, 1.0), (500.0, 0.954), (3000.0, 0.5), (3100.0, 0.25)],
             frames: vec![Frame { time: 0, x: 1.0, y: 2.0, buttons: 0 }, Frame { time: 16, x: 3.5, y: 4.0, buttons: 5 }], seed: 7,
-            ghosts: vec![ScoreFrame { time: 5, score: 300, pass: true, ..Default::default() }], online_id: 0, speed: None, target: None }
+            ghosts: vec![ScoreFrame { time: 5, score: 300, pass: true, ..Default::default() }], online_id: 0, speed: None, target: None, addon_mods: vec![] }
     }
 
     #[test]

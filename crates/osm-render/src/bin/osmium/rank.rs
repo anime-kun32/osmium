@@ -5,7 +5,7 @@ use super::*;
 #[allow(clippy::too_many_arguments)]
 /// `player`: who played a watched replay (Auto: "osu!"). `watched`: the watched score as saved, which stable's ranking shows (with the
 /// playback's own result only for what the score doesn't keep).
-pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path: &Path, j: &osm_beatmap::judge::Judged, replaying: bool, player: Option<&str>, watched: Option<&osm_db::Score>, music: &osm_audio::Engine, rec: &scores::Recorder, skip_boundary: i32) -> osm_render::ranking::Action {
+pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap, map_path: &Path, j: &osm_beatmap::judge::Judged, replaying: bool, player: Option<&str>, watched: Option<&osm_db::Score>, auto_osr: Option<&[u8]>, music: &osm_audio::Engine, rec: &scores::Recorder, skip_boundary: i32) -> osm_render::ranking::Action {
     // (stable's mode change resets the window title)
     win.set_title("osu!");
     close_options(ctx);
@@ -84,8 +84,8 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
     let mut rk = Ranking::new(s, &ctx.skin(), ctx.builtin, now, replaying, !j.inputs.is_empty(), bg, dark, ranking::DialogText { local_rank, name: &name, loc: &loc, online: setup });
     rk.shared_dark = true;
     let export = |h: f32| match &play { Some(p) => ctx.export_replay(p, &s_title, h), None => ctx.not_implemented(h) };
-    // (osmium's F3: the play rendered to a video; a watched replay has its overlay's Export button instead)
-    let render = |h: f32| if let Some(p) = &play { ctx.start_render(&p.osr(), &s_title, &p.player, h) };
+    // (osmium's F3: the play rendered to a video, Auto's too; a watched replay has its overlay's Export button instead)
+    let render = |h: f32| if let Some(p) = &play { ctx.start_render(&p.osr(), &s_title, &p.player, h) } else if let Some(b) = auto_osr { ctx.start_render(b, &s_title, "osu!", h) };
     let (act, rk, _) = ranking_screen(win, ctx, bm, rk, replaying, applause, local_online, Some(music), &export, &render, false, None, net);
     // leaving closes the ranking dialog (stable's `RankingDialog.Close`, which does nothing while a medal is still to be shown): the
     // online favourite is added when ticked, and the score kept under the name in its box, exported too when "Save replay" is ticked
