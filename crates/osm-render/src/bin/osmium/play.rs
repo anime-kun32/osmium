@@ -243,6 +243,10 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let taiko = if map_mode == 0 { last_play_mode(ctx) == 1 } else { map_mode == 1 };
     // the mode the play counts in (scores, leaderboards, the status line)
     let mode_n = if mania { 3 } else if catch { 2 } else if taiko { 1 } else { map_mode.clamp(0, 3) };
+    // osmium's add-ons may change the map (their mods' and "beatmap" handlers), not for watched replays or the editor's test play
+    let addon_hooks = replay.is_none() && test.is_none();
+    osm_render::addons::reset_altered();
+    if addon_hooks { osm_render::addons::beatmap(&mut bm, mode_n, ctx.mods.get()); }
     // osu! / catch plays of maps with 7000+ objects (the header count) always play with ScoreV2 (added to the selected mods, where it stays)
     if !mania && !taiko && bm.object_count >= 7000 { ctx.mods.set(ctx.mods.get() | osm_render::modselect::SCORE_V2) }
     let mods = ctx.mods.get();
@@ -894,6 +898,25 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let (mut catch_last, mut catch_important): (Option<f64>, i32) = (None, 0);
     // idle cursor: ms still, last mouse position, last update (wall ms)
     let mut idle = (0.0, (f32::NAN, f32::NAN), ctx.t0.elapsed().as_secs_f64() * 1000.0);
+    // add-ons: the play starts; the judgements they were told about
+    let mut addon_seen = 0usize;
+    let addon_meta = ["Artist", "Title", "Version", "Creator"].map(|k| bm.metadata.get(k).cloned().unwrap_or_default());
+    let addon_info = |t: f64, ev: Option<&osm_beatmap::judge::Event>, max_combo: i32, paused: bool, failed: bool| {
+        let [artist, title, version, creator] = addon_meta.clone();
+        let e = ev.copied().unwrap_or(osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: 0, pos: (0.0, 0.0), score: 0, combo: 0, hp: 200.0, n300: 0, n100: 0, n50: 0, miss: 0, geki: 0, katu: 0, update: 0 });
+        let (n300, n100, n50, miss, geki, katu) = (e.n300 as f64, e.n100 as f64, e.n50 as f64, e.miss as f64, e.geki as f64, e.katu as f64);
+        // each mode's accuracy from the counts
+        let accuracy = match mode_n {
+            1 => { let n = n300 + n100 + miss; if n > 0.0 { (n300 + n100 / 2.0) / n } else { 1.0 } }
+            2 => { let n = n300 + n100 + n50 + miss + katu; if n > 0.0 { (n300 + n100 + n50) / n } else { 1.0 } }
+            3 => { let n = n300 + geki + katu + n100 + n50 + miss; if n > 0.0 { (300.0 * (n300 + geki) + 200.0 * katu + 100.0 * n100 + 50.0 * n50) / (300.0 * n) } else { 1.0 } }
+            _ => { let n = n300 + n100 + n50 + miss; if n > 0.0 { (300.0 * n300 + 100.0 * n100 + 50.0 * n50) / (300.0 * n) } else { 1.0 } }
+        };
+        osm_render::addons::PlayInfo { time: t, score: e.score as i64, combo: e.combo, max_combo, accuracy, hp: e.hp / 200.0, n300: e.n300, n100: e.n100, n50: e.n50, miss: e.miss, geki: e.geki, katu: e.katu,
+            mods, mode: mode_n, paused, failed, replay: replaying || generated, artist, title, version, creator }
+    };
+    let mut addon_max_combo = 0;
+    osm_render::addons::play_start(addon_info(0.0, None, 0, false, false));
     // Esc pauses (leaves once failed / finished / auto, or with the quit hook); the play ends once the screen is black
     while win.is_open() && !ctx.faded() {
         ctx.paused.set(paused_at.is_some());
@@ -1595,6 +1618,15 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             session.elapsed_now = Some(now - catch_last.unwrap_or(now));
             catch_last = Some(now);
             if !(catch && paused_at.is_some()) { session.advance_to(t + 1) }
+            // add-ons see each new judgement, and may fail the play
+            {
+                let ev = session.events();
+                if ev.len() < addon_seen { addon_seen = 0 }
+                for e in &ev[addon_seen..] { addon_max_combo = addon_max_combo.max(e.combo); if addon_hooks { osm_render::addons::judgement(e) } }
+                addon_seen = ev.len();
+                osm_render::addons::play_update(addon_info(t as f64, ev.last(), addon_max_combo, paused_at.is_some(), session.failed().is_some()));
+                if osm_render::addons::take_fail() && addon_hooks && session.failed().is_none() { session.force_fail(t) }
+            }
             if let Some(play) = session.mania_play() {
                 // mania plays a note's sound when its key is pressed (or the column's next note's on an empty press)
                 let rate = osm_audio::samples_rate(&bm, mods);
@@ -1917,6 +1949,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     quit.store(true, Relaxed);
     if let Renderer::Thread(r) = renderer { let _ = r.join(); }
     let j = session.snapshot(&bm, false);
+    osm_render::addons::play_end((passed || to_rank) && fail.is_none() && session.failed().is_none());
     if let Some(e) = j.events.last() {
         println!("{} score {} | combo {} | accuracy {:.2}% | 300:{} 100:{} 50:{} miss:{}", if fail.is_some() { "FAILED" } else { "finished" }, e.score, e.combo, j.accuracy_at(i32::MAX), e.n300, e.n100, e.n50, e.miss);
     }
@@ -1996,7 +2029,9 @@ pub(crate) fn submit_play(ctx: &Ctx, map_path: &Path, mania: bool, convert_keys:
     let not_submitted = ctx.sets.borrow().iter().flatten().find(|d| d.path == map_path).is_some_and(|d| d.status == 1);
     let mods = sub.score.mods;
     // (osmium's custom speed never submits)
-    let unranked = mods & (AUTO | TARGET) != 0 || (mania && mods & (HR | RANDOM | COOP) != 0) || convert_keys.is_some_and(|k| !(4..=9).contains(&k)) || osm_beatmap::score::custom_rate(mods);
+    // (nor does a play an add-on changed)
+    let unranked = mods & (AUTO | TARGET) != 0 || (mania && mods & (HR | RANDOM | COOP) != 0) || convert_keys.is_some_and(|k| !(4..=9).contains(&k)) || osm_beatmap::score::custom_rate(mods)
+        || osm_render::addons::altered();
     if not_submitted || unranked { return false }
     // offline (no server) nothing is submitted, so no "Loading results..." either; signed out, stable still waits for one
     if !ui.net.enabled() { return false }

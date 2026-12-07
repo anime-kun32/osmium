@@ -198,8 +198,8 @@ impl Resources {
 
     pub fn names(&self) -> impl Iterator<Item = &str> { self.entries.keys().map(String::as_str) }
 
-    /// Raw payload (byte[] / stream bytes, or the serialized object for bitmaps).
-    pub fn bytes(&self, name: &str) -> Option<&[u8]> { self.entries.get(name).map(|&(s, e)| &self.data[s..e]) }
+    /// Raw payload (byte[] / stream bytes, or the serialized object for bitmaps); an add-on's replacement (`set_override`) comes first.
+    pub fn bytes(&self, name: &str) -> Option<&[u8]> { overridden(name).or_else(|| self.entries.get(name).map(|&(s, e)| &self.data[s..e])) }
 
     /// PNG file bytes of a `System.Drawing.Bitmap` entry (stable stores them as BinaryFormatter blobs wrapping a PNG).
     /// shortcut: scans for the PNG signature/IEND; the 16 non-PNG bitmaps (BMP etc.) return None.
@@ -223,6 +223,31 @@ impl Resources {
     /// PNG- or JPEG-backed bitmap entry.
     pub fn image_any(&self, name: &str) -> Option<Image> { self.image(name).or_else(|| decode_jpeg(self.jpeg(name)?)) }
 }
+
+/// Add-on replacements of built-in entries (name -> file bytes: PNG / JPEG for images, WAV / OGG / MP3 for samples, TTF for fonts,
+/// GLSL text for shaders). Kept for the whole run: a replaced entry's bytes are borrowed like the DLL's own (`bytes`).
+static OVERRIDES: std::sync::RwLock<Option<HashMap<String, &'static [u8]>>> = std::sync::RwLock::new(None);
+
+fn overridden(name: &str) -> Option<&'static [u8]> {
+    let o = OVERRIDES.read().unwrap();
+    let m = o.as_ref()?;
+    m.get(name).or_else(|| m.get(&name.to_lowercase())).copied()
+}
+
+/// Replace the built-in entry `name` (also matched lowercased) with `bytes`, or put it back (`None`). The bytes are leaked: every
+/// replacement stays in memory for the run, so add-ons (re)loading the same file many times grow it.
+/// shortcut: leaked rather than reference-counted, because `bytes` hands out `&[u8]` tied to the `Resources`; fine for one load per start / reload.
+pub fn set_override(name: &str, bytes: Option<Vec<u8>>) {
+    let mut o = OVERRIDES.write().unwrap();
+    let m = o.get_or_insert_default();
+    match bytes {
+        Some(b) => { m.insert(name.to_string(), Box::leak(b.into_boxed_slice())); }
+        None => { m.remove(name); }
+    }
+}
+
+/// Drop every replacement (`set_override`).
+pub fn clear_overrides() { *OVERRIDES.write().unwrap() = None }
 
 pub fn decode_png(bytes: &[u8]) -> Option<Image> {
     let mut dec = png::Decoder::new(bytes);

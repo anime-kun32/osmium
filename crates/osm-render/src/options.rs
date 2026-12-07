@@ -469,6 +469,61 @@ impl Tree<'_> {
     fn field(&mut self, label: &str, which: usize) { let l = self.l(label); self.push(Kind::Field { which }, l, vec![label.into()]); }
 }
 
+/// A cfg key that lives for the run (the add-ons' option keys are made at run time; each distinct one is leaked once).
+fn interned(k: &str) -> &'static str {
+    static KEYS: std::sync::Mutex<Option<std::collections::HashSet<&'static str>>> = std::sync::Mutex::new(None);
+    let mut g = KEYS.lock().unwrap();
+    let set = g.get_or_insert_default();
+    if let Some(&s) = set.get(k) { return s }
+    let s: &'static str = Box::leak(k.to_string().into_boxed_str());
+    set.insert(s);
+    s
+}
+
+/// osmium's Add-ons section: each installed add-on's on / off switch, the add-ons' mods, the ruleset choice, then each running
+/// add-on's own controls (`crate::addons`).
+fn addons_section(t: &mut Tree) {
+    const RED: [u8; 3] = [255, 90, 90];
+    t.section("Add-ons", 0xf12e, "puzzle_piece");
+    t.sub("Installed", &["addons", "lua", "plugins", "mods"], false);
+    let list = crate::addons::listing();
+    if list.is_empty() { t.label("No add-ons yet: put them in the Add-ons folder.".into(), WHITE, false) }
+    for a in &list {
+        let by = if a.author.is_empty() { String::new() } else { format!(" by {}", a.author) };
+        let label = format!("{}{}{by}", a.name, if a.version.is_empty() { String::new() } else { format!(" v{}", a.version) });
+        let tip = if a.description.is_empty() { "Lets this add-on run. Only turn on add-ons you trust.".to_string() } else { a.description.clone() };
+        t.check_lit(&label, &tip, interned(&format!("Addon.{}", a.id)), false);
+        if let Some(e) = &a.error { t.label(e.lines().next().unwrap_or("").chars().take(120).collect(), RED, false) }
+    }
+    let i = t.push(Kind::Button { colour: BLUE }, "Reload add-ons".into(), vec!["addons:reload".into()]);
+    t.items[i].tip.clear();
+    t.push(Kind::Button { colour: BLUE }, "Open Add-ons folder".into(), vec!["addons:open".into()]);
+    let mods = crate::addons::mods();
+    if !mods.is_empty() {
+        t.sub("Add-on mods", &["mods"], false);
+        t.label("Plays with add-on mods are not submitted or saved.".into(), YELLOW, false);
+        for m in &mods { t.check_lit(&format!("{} ({}) - {}", m.name, m.acronym, m.addon), &m.description, interned(&m.key), false) }
+    }
+    let rulesets = crate::addons::rulesets();
+    if !rulesets.is_empty() {
+        t.sub("Add-on rulesets", &["ruleset", "game mode"], false);
+        let opts = std::iter::once(("osu! (the game's own)".to_string(), String::new())).chain(rulesets.into_iter().map(|(k, n)| (n, k))).collect();
+        t.drop("Play beatmaps with", "AddonRuleset", "", opts);
+    }
+    let mut last = String::new();
+    for o in crate::addons::options() {
+        if o.addon != last { t.sub(&o.addon, &[], false); last = o.addon.clone() }
+        let key = interned(&o.key);
+        match o.kind {
+            crate::addons::OptKind::Check { def } => t.check_lit(&o.label, &o.tip, key, def),
+            crate::addons::OptKind::Slider { def, min, max, int } => { let i = t.push(Kind::Slider { key, def, min, max, int, live: true }, o.label.clone(), vec![]); t.items[i].tip = o.tip.clone() }
+            crate::addons::OptKind::Drop { def, opts } => { t.push(Kind::Drop { key, def, opts, reset: true }, o.label.clone(), vec![]); }
+            crate::addons::OptKind::Button => { t.push(Kind::Button { colour: BLUE }, o.label.clone(), vec![o.key.clone()]); }
+            crate::addons::OptKind::Label => t.label(o.label.clone(), WHITE, false),
+        }
+    }
+}
+
 /// shown only while the frame limiter is Unlimited (re-checked every update)
 const LIMITER_WARNING: &str = "Using unlimited frame limiter can lead to stutters. \"Optimal\" is recommended.";
 
@@ -671,6 +726,8 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.field("Options_Online_ChatHighlights", 3);
     }
 
+    if crate::addons::supported() { addons_section(&mut t) }
+
     t.section("Options_TabMaintenance", 0xf0ad, "wrench");
     adv.push(t.items.len() - 1);
     t.sub("Options_General", &[], false);
@@ -733,7 +790,9 @@ impl Options {
 
     /// Switch the labels to `lang` (English when its file is missing) and rebuild the tree.
     fn apply_language(&mut self, lang: &str) {
-        let table = osm_assets::loc::localised(&self.english, &self.inst, lang).unwrap_or_else(|| self.english.clone());
+        let mut table = osm_assets::loc::localised(&self.english, &self.inst, lang).unwrap_or_else(|| self.english.clone());
+        // add-ons' strings over the game's (osmium's own)
+        crate::addons::strings(lang, &mut table);
         let l = |k: &str| table.iter().find(|e| e.0 == k).map_or_else(|| k.to_string(), |e| e.1.clone());
         self.title = [l("Options_Options"), l("Options_HeaderBlurb"), l("SongSelection_TypeToBegin")];
         let mut skins: Vec<String> = std::fs::read_dir(self.inst.join("Skins")).into_iter().flatten().flatten().filter(|e| osm_assets::entry_is_dir(e)).filter_map(|e| e.file_name().into_string().ok()).collect();
@@ -750,6 +809,9 @@ impl Options {
     }
 
     pub fn is_open(&self) -> bool { self.open }
+
+    /// Build the tree and strings again (add-ons were reloaded: their strings and controls changed).
+    pub fn rebuild(&mut self) { let l = self.lang.clone(); self.apply_language(&l) }
 
     /// stable's saved sign-in at start-up: the password (only an MD5 saved by osmium is readable; stable's encrypted one counts as
     /// none). When they were saved for another server (cfg CredentialEndpoint), the ones last used on this server are taken from

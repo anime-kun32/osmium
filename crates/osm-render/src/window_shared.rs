@@ -96,6 +96,10 @@ const XNA: &[(&str, KeyCode)] = {
 pub fn xna_name(k: KeyCode) -> Option<&'static str> { XNA.iter().find(|x| x.1 == k).map(|x| x.0) }
 
 impl Window {
+    /// The XNA names of the keys held now and of those pressed by the last `update` (add-ons' input).
+    pub fn xna_keys(&self) -> (Vec<&'static str>, Vec<&'static str>) {
+        (XNA.iter().filter(|x| self.is_key_down(x.1)).map(|x| x.0).collect(), XNA.iter().filter(|x| self.is_key_pressed(x.1)).map(|x| x.0).collect())
+    }
     /// A binding's key is held (`bindings::Bindings::key`; "" = unbound).
     pub fn is_xna_down(&self, name: &str) -> bool { XNA.iter().any(|&(n, k)| n == name && self.is_key_down(k)) }
     pub fn is_xna_pressed(&self, name: &str) -> bool { XNA.iter().any(|&(n, k)| n == name && self.is_key_pressed(k)) }

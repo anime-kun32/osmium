@@ -26,6 +26,8 @@ glutin = { version = "0.32", optional = true }
 glutin-winit = { version = "0.5", optional = true }
 winit = { version = "0.30", optional = true }
 ureq = { version = "3.5.1", optional = true }
+# add-ons: Lua 5.4 built from source (no system library), one sandboxed state per add-on (`addons`)
+mlua = { version = "0.12", features = ["lua54", "vendored", "send"] }
 
 # the system clipboard (none on Android yet)
 [target.'cfg(not(any(target_os = "wasi", target_os = "cafe", target_os = "android")))'.dependencies]

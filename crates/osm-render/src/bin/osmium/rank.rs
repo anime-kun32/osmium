@@ -39,7 +39,8 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
     // (a custom speed isn't kept: scores.db has no place for the rate, the score would read as stable's DT / HT)
     // (F2 still exports a Relax / Autopilot play: stable's ranking F2 takes the play's score whether or not it was kept)
     let play = (!replaying).then(|| local_play(&s, &md5, j, false, rec, skip_boundary));
-    let local = play.clone().filter(|_| mods & (osm_render::modselect::RX | osm_render::modselect::AP) == 0 && !osm_beatmap::score::custom_rate(mods));
+    // (nor a play an add-on changed)
+    let local = play.clone().filter(|_| mods & (osm_render::modselect::RX | osm_render::modselect::AP) == 0 && !osm_beatmap::score::custom_rate(mods) && !osm_render::addons::altered());
     // the map's local scores in this mode, before this play is added
     let mode = if mania { 3 } else if catch { 2 } else if taiko { 1 } else { 0 };
     let kept: Vec<osm_db::Score> = std::fs::read(ctx.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok())

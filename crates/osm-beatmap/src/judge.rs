@@ -1248,6 +1248,11 @@ impl Session {
     }
     /// Target Practice: when a miss ended the play (stable then goes to the results).
     pub fn target_ended(&self) -> Option<i32> { self.r.target.as_ref()?.ended }
+    /// Fail the play at `t` now (an add-on's rule), unless it already failed.
+    pub fn force_fail(&mut self, t: i32) {
+        let f = if let Some(c) = &mut self.catch { &mut c.j.fail } else if let Some(c) = &mut self.taiko { &mut c.j.fail } else if let Some(m) = &mut self.mania { &mut m.j.fail } else { &mut self.r.fail };
+        f.get_or_insert(t);
+    }
     pub fn failed(&self) -> Option<i32> { if let Some(c) = &self.catch { return c.j.fail } if let Some(c) = &self.taiko { return c.j.fail } self.mania.as_ref().map_or(self.r.fail, |m| m.j.fail) }
     /// Easy lives used so far, and the real HP now
     pub fn recoveries(&self) -> usize { if let Some(c) = &self.catch { return c.j.recovered.len() } if let Some(c) = &self.taiko { return c.j.recovered.len() } self.mania.as_ref().map_or(self.r.recovered.len(), |m| m.j.recovered.len()) }

@@ -26,6 +26,7 @@ mod edit;
 mod select_screen;
 mod play;
 mod rank;
+mod addons;
 
 use frame::*;
 use online_ui::*;
@@ -38,6 +39,7 @@ use edit::*;
 use select_screen::*;
 use play::*;
 use rank::*;
+use addons::*;
 
 use osm_render::window::{Display, KeyCode as Key, MouseButton, Window};
 use osm_assets::{Resources, SkinLookup};
@@ -265,7 +267,9 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// Options > Audio > Offset wizard was clicked (the menu / song select open it)
     offset_wizard: std::cell::Cell<bool>,
     /// DetectPerformanceIssues' background-app scan: on (shared with its thread) and what it found
-    perf_scan: Arc<AtomicBool>, perf_found: Mutex<mpsc::Receiver<&'static str>> }
+    perf_scan: Arc<AtomicBool>, perf_found: Mutex<mpsc::Receiver<&'static str>>,
+    /// osmium's add-ons: what they asked for before the next frame; an add-on's ruleset is playing
+    addons_out: RefCell<Vec<osm_render::addons::Out>>, in_ruleset: std::cell::Cell<bool> }
 
 /// The screen setup (stable's `GameBase.SetScreenSize` / `ResizeGL` / `OsuGlControl.ResetViewport`): how the window shows the game, the game's
 /// size, and its top-left in the window (letterboxing).
@@ -634,6 +638,7 @@ impl Ctx<'_> {
                 self.dialogs.borrow_mut().show(Dialog::new("Preview your current skin in gameplay?").opt(o.l("General_Confirm"), YELLOW_GREEN, Some("skin-preview")).opt(o.l("General_Cancel"), ORANGE_RED, None));
             }
             "options_deleteallunrankedmaps" => self.lib(LibOp::AskDeleteUnranked, h),
+            k if k.starts_with("addon") => self.addon_button(k, h),
             _ => {}
         }
     }
@@ -729,6 +734,8 @@ fn game_main() {
     let builtin: &'static [&'static Resources] = Box::leak(res.iter().collect::<Vec<_>>().into_boxed_slice());
     let mods: i32 = std::env::var("OSM_MODS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let cfg = options::Cfg::load(inst);
+    // osmium's add-ons, before anything reads the game's assets (they can replace them)
+    let addons_out = osm_render::addons::load(&addons_dir(inst), &|k| cfg.str(k).map(str::to_string));
     // a screen brightness a killed game left raised goes back (osmium's hit object brightness)
     osm_render::brightness::init(inst.join("Data").join("brightness-restore"));
     let skin_dir = skin_dir(inst, &cfg);
@@ -773,7 +780,7 @@ fn game_main() {
         sets: Default::default(), preview: Default::default(), playing: Default::default(), outro: Default::default(), bloom: Default::default(), retry_from_play: Default::default(), dim_level: Default::default(), touch_device: Default::default(), submitting: Default::default(), submission: Default::default(), favourite_sets: Default::default(), play_count: Default::default(), retry_count: Default::default(), frames: Default::default(), replay_to_end: Default::default(), play_tip: Default::default(), ripples: Default::default(), ripple_clock: Default::default(), ripple_play: Default::default(), ui_pan: Default::default(),
         screen: std::cell::Cell::new(Screen::Menu), reload: Default::default(), lib_op: Default::default(), unsubmitted: Default::default(), db_deleted: Default::default(), preview_play: Default::default(), replay_start: Default::default(), play_exit: Default::default(), cursor_auto: std::cell::Cell::new(1.0),
         display: Default::default(), screen_cfg: std::cell::Cell::new((cfg_fs, cfg_lb)), modes, fixed_size, away: Default::default(), opts_shown: Default::default(), compat: std::cell::Cell::new(cfg_compat), threaded: std::cell::Cell::new(cfg_threaded), hdr: std::cell::Cell::new(cfg_hdr), keep_rates: Default::default(), object_k: std::cell::Cell::new(1.0), restart: Default::default(), offset_wizard: Default::default(),
-        perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx),
+        perf_scan: perf_scan.clone(), perf_found: Mutex::new(perf_rx), addons_out: RefCell::new(addons_out), in_ruleset: Default::default(),
         watch: osm_assets::import::Watch::start(inst.join("Songs")), import_pending: std::cell::Cell::new(true), reimport: Default::default(),
         full_import: Default::default(), changed: Default::default(), watch_mute: Default::default(), edit_next: Default::default(), edit_select: Default::default(), test_time: Default::default(), last_added: Default::default(), library_gen: Default::default(), menu_bg: Default::default(), seasonal: Default::default(), to_menu: Default::default(), import_job: Default::default(), featured: Default::default(), leaderboards: Default::default(), lb_chan: std::sync::mpsc::channel(), submitted: Default::default(), discord: Default::default(), online: RefCell::new(OnlineUi { net: online::Online::start(&online::id_dir(inst)), overlay: osm_render::online_overlay::OnlineOverlay::new(&skin, builtin), sent: None, mouse: (f32::NAN, 0.0), connected: false }),
         chat: RefCell::new(chat), chat_play: Default::default(), profile_user: Default::default(), menu_idle: Default::default(), last_input: Default::default(), now_playing: Default::default(), watch_osr: Default::default(), renders: Default::default(), watch_replay: Default::default(), open_replay: Default::default(), watch_player: Default::default(), watch_version: Default::default(), watch_online: Default::default(), watch_date: Default::default(), game_cursor: std::cell::Cell::new((true, f64::MIN, 1.0)), no_input: Default::default(), bg_save: std::cell::Cell::new(BgSave { last: f64::NAN, check: 0.0, input: 0.0, mouse: (0.0, 0.0), changes: 0, screen: Screen::Menu, due: false }),
@@ -813,7 +820,10 @@ fn game_main() {
                     PLAY_SEED.store(seed, Relaxed);
                     game(&mut win, &ctx, &m, Some(inputs));
                     ctx.mods.set(keep);
-                } else if ctx.edit_next.take() { run_editor(&mut win, &ctx, &m) } else { while game(&mut win, &ctx, &m, None) {} }
+                } else if ctx.edit_next.take() { run_editor(&mut win, &ctx, &m) }
+                // (osmium's add-on rulesets)
+                else if let Some(r) = ctx.addon_ruleset() { run_ruleset(&mut win, &ctx, &m, &r) }
+                else { while game(&mut win, &ctx, &m, None) {} }
                 match ctx.preview_play.take() { Some(p) if win.is_open() => m = p, _ => break }
             }
             // the Exit sequence (or a restart, e.g. CompatibilityContext switched in the options) ran during the play / its ranking

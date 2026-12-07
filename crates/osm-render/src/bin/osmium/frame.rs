@@ -350,6 +350,7 @@ impl Ctx<'_> {
         #[cfg(target_os = "wasi")]
         if let Some(fs) = win.take_fullscreen_change() { self.opts.borrow_mut().cfg.set("Fullscreen", if fs { "1" } else { "0" }.into()) }
         self.poll_renders(win.get_size().1 as f32);
+        self.addons_frame(win, &mut cv);
         let was_active = self.active.replace(win.focused());
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         // fullscreen losing focus (after the first second): exclusive fullscreen is left for the desktop, and with MinimiseOnAltTabFullscreen

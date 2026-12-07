@@ -2,6 +2,7 @@
 //! OpenGL ES 2.0 (`gpu`, `window`; feature `window`).
 //! Visual rules (approach circle 4x -> 1x over preempt, fade in over 400 ms) follow stable's behaviour only loosely: this is a skeleton, not a port.
 pub mod account;
+pub mod addons;
 pub mod back;
 pub mod click;
 pub mod bancho;
