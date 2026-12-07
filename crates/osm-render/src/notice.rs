@@ -15,7 +15,8 @@ use std::sync::Arc;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind { Normal, Warning, Error }
 
-struct Msg { text: Arc<Image>, start: f64, dur: f64, kind: Kind, gone: Option<Gone> }
+/// (`progress`: osmium's own progress message, updated in place, shown until `end_progress`)
+struct Msg { text: Arc<Image>, start: f64, dur: f64, kind: Kind, gone: Option<Gone>, progress: bool }
 
 /// A cleared message: when, and its sprites' state then (text / bar / stripe alpha, bar opening, stripe drift)
 #[derive(Clone, Copy)]
@@ -26,7 +27,9 @@ pub struct Notice { light: Option<fontdue::Font>, regular: Option<fontdue::Font>
     /// built-in `test-build-overlay` (image, texture scale) for warnings
     stripe: Option<(Arc<Image>, f32)>,
     /// the window's width (px) at the last draw, the text's wrap width
-    width: f32 }
+    width: f32,
+    /// the progress message's text as last drawn
+    progress_text: String }
 
 /// Text effect 2 for text of `pt` points (stable's size × H/768): the string at (±d, ±d) px, d = clamp(pt / 14, 0.5, 1), in (20,20,20)
 /// alpha 160, then the white text over it.
@@ -64,7 +67,7 @@ impl Notice {
         let font = |n: &str| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok());
         let stripe = res.iter().find_map(|r| r.image("test-build-overlay@2x")).map(|i| (Arc::new(i), 2.0))
             .or_else(|| res.iter().find_map(|r| r.image("test-build-overlay")).map(|i| (Arc::new(i), 1.0)));
-        Self { light: font("Aller_Lt"), regular: font("Aller"), msgs: vec![], stripe, width: f32::INFINITY }
+        Self { light: font("Aller_Lt"), regular: font("Aller"), msgs: vec![], stripe, width: f32::INFINITY, progress_text: String::new() }
     }
 
     /// A sprite's alpha before any clear: fades in over `fade_in` ms (that fade wins while it runs), out over [dur, dur + 150], times `top`.
@@ -90,15 +93,38 @@ impl Notice {
         // the previous message fades from where it is, only if it is still visible (alpha > 0.01)
         self.msgs.retain(|m| m.gone.is_some_and(|g| now - g.t < 600.0) || (m.gone.is_none() && Self::visible(m, now)));
         for m in self.msgs.iter_mut().filter(|m| m.gone.is_none()) { m.gone = Some(Self::gone_at(m, now)) }
+        // the warning's border colour only takes when the scaled border width rounds to 1 px (H < 1152); otherwise GDI's grey
+        let border = if kind == Kind::Warning && (h / 768.0).round() == 1.0 { (146, 82, 0, 255) } else { (20, 20, 20, 160) };
+        // (laid out in a window-wide box: wrapped at the window's width)
+        if let Some(text) = self.text_image(text, h, border) { self.msgs.push(Msg { text, start: now, dur: ms, kind, gone: None, progress: false }) }
+    }
+
+    /// The bordered, wrapped text image of a message at window height `h`.
+    fn text_image(&self, text: &str, h: f32, border: (u8, u8, u8, u8)) -> Option<Arc<Image>> {
         // pSpriteText size 18 -> 18·H/768 pt -> px at 96/72
         let pt = 18.0 * h / 768.0;
         let font = if pt < 20.0 { &self.regular } else { &self.light };
-        // the warning's border colour only takes when the scaled border width rounds to 1 px (H < 1152); otherwise GDI's grey
-        let border = if kind == Kind::Warning && (h / 768.0).round() == 1.0 { (146, 82, 0, 255) } else { (20, 20, 20, 160) };
-        // laid out in a window-wide box: wrapped at the window's width
-        let px = pt * 4.0 / 3.0;
         let wrap = self.width.is_finite().then_some(self.width);
-        if let Some(img) = font.as_ref().and_then(|f| crate::select::wrapped_text_aligned(f, text, px, wrap, true)) { self.msgs.push(Msg { text: Arc::new(bordered_with(&img, border, pt)), start: now, dur: ms, kind, gone: None }) }
+        font.as_ref().and_then(|f| crate::select::wrapped_text_aligned(f, text, pt * 4.0 / 3.0, wrap, true)).map(|img| Arc::new(bordered_with(&img, border, pt)))
+    }
+
+    /// osmium's progress message (e.g. a video export's), called every frame: its text changes in place while it shows, it stays until
+    /// `end_progress`. Another message (or a clear) replaces it as usual; it comes back once nothing else shows (it never cuts another
+    /// message short).
+    pub fn progress(&mut self, text: &str, now: f64, h: f32) {
+        if let Some(i) = self.msgs.iter().position(|m| m.progress && m.gone.is_none()) {
+            if text == self.progress_text { return }
+            if let Some(t) = self.text_image(text, h, (20, 20, 20, 160)) { self.msgs[i].text = t; self.progress_text = text.to_string() }
+            return;
+        }
+        if self.msgs.iter().any(|m| m.gone.is_none() && Self::visible(m, now)) { return }
+        self.show(text, f64::INFINITY, now, h);
+        if let Some(m) = self.msgs.last_mut().filter(|m| m.start == now) { m.progress = true; self.progress_text = text.to_string() }
+    }
+
+    /// The progress message fades out (as a cleared one).
+    pub fn end_progress(&mut self, now: f64) {
+        for m in self.msgs.iter_mut().filter(|m| m.progress && m.gone.is_none()) { m.gone = Some(Self::gone_at(m, now)) }
     }
 
     /// Clears the shown message (stable on every screen change, and when a break ends in play): it fades out over 300 ms and drops
@@ -161,15 +187,32 @@ mod tests {
     #[test]
     fn clear_fades_out_earlier_messages_only() {
         let mut n = super::Notice::new(&[]);
-        let msg = |t: f64| super::Msg { text: std::sync::Arc::new(osm_assets::Image { w: 1, h: 1, rgba: vec![255; 4] }), start: t, dur: 5000.0, kind: super::Kind::Warning, gone: None };
+        let msg = |t: f64| super::Msg { text: std::sync::Arc::new(osm_assets::Image { w: 1, h: 1, rgba: vec![255; 4] }), start: t, dur: 5000.0, kind: super::Kind::Warning, gone: None, progress: false };
         n.msgs = vec![msg(0.0), msg(1000.0)];
         n.clear(1000.0);
         assert!(n.msgs[0].gone.is_some_and(|g| g.t == 1000.0 && g.text == 1.0) && n.msgs[1].gone.is_none());
     }
 
     #[test]
+    fn progress_updates_in_place_and_waits_for_other_messages() {
+        let mut n = super::Notice::new(&[]);
+        let msg = |t: f64, progress: bool| super::Msg { text: std::sync::Arc::new(osm_assets::Image { w: 1, h: 1, rgba: vec![255; 4] }), start: t, dur: if progress { f64::INFINITY } else { 1000.0 }, kind: super::Kind::Normal, gone: None, progress };
+        // another message showing: the progress waits
+        n.msgs = vec![msg(0.0, false)];
+        n.progress("x", 500.0, 768.0);
+        assert!(n.msgs.len() == 1 && !n.msgs[0].progress);
+        // a live progress message keeps its start (no new opening animation), and ends on end_progress
+        n.msgs = vec![msg(0.0, true)];
+        n.progress_text = "x".into();
+        n.progress("x", 500.0, 768.0);
+        assert!(n.msgs.len() == 1 && n.msgs[0].start == 0.0 && super::Notice::visible(&n.msgs[0], 1e9));
+        n.end_progress(600.0);
+        assert!(n.msgs[0].gone.is_some());
+    }
+
+    #[test]
     fn bar_shows_at_once_and_counts_as_visible() {
-        let m = super::Msg { text: std::sync::Arc::new(osm_assets::Image { w: 1, h: 1, rgba: vec![255; 4] }), start: 0.0, dur: 1000.0, kind: super::Kind::Normal, gone: None };
+        let m = super::Msg { text: std::sync::Arc::new(osm_assets::Image { w: 1, h: 1, rgba: vec![255; 4] }), start: 0.0, dur: 1000.0, kind: super::Kind::Normal, gone: None, progress: false };
         // the text is still at 0, the bar is not: a message replaced in its first frame still fades out
         assert!(super::Notice::text_alpha(&m, 0.0) == 0.0 && super::Notice::bar_alpha(&m, 0.0) == 180.0 / 255.0 && super::Notice::visible(&m, 0.0));
         assert!(!super::Notice::visible(&m, 1150.0));

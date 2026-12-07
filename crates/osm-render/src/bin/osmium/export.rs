@@ -623,6 +623,10 @@ pub fn run(a: &[String], inst: &Path) {
     let r_px = h as f32 / 480.0;
     let field_px = |x: f32, y: f32| ((w as f32 - 512.0 * r_px) / 2.0 + x * r_px, (h as f32 - 384.0 * r_px) / 4.0 * 3.0 - 16.0 * r_px + y * r_px);
     let hit = |s: Arc<osm_audio::Sample>| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 };
+    // the progress shown in the game: the play's length estimated from the map's (its last object, at the play's speed, plus about a
+    // second to the results screen), then the results screen's time
+    let play_ms = ((bm.total_length as f64 - start_at) / (tempo * freq)).max(0.0) + 1000.0;
+    let mut shown = None;
     eprintln!("osmium: rendering {}x{} at {fps} fps{} to {out}", w, h, if blend > 1 { format!(" (motion blur: {blend} frames a frame, {}-frame window)", weights.len()) } else { String::new() });
 
     loop {
@@ -943,6 +947,8 @@ pub fn run(a: &[String], inst: &Path) {
                 queued += 1;
                 let next_start = start + blend as i64;
                 window.retain(|e| e.0 >= next_start);
+                let done = match &ranking { Some((_, at)) => play_ms + (now - at), None => now.min(play_ms) };
+                report(Stage::Render, done / (play_ms + results * 1000.0), &mut shown);
                 if queued % 60 == 0 { eprint!("\rosmium: {queued} frames, song {:.1} s   ", t as f64 / 1000.0) }
             }
             sub += 1;
@@ -1004,6 +1010,7 @@ pub fn run(a: &[String], inst: &Path) {
     // (on the safe side: AAC runs a little over its 192 kb/s, and the container adds ~1 %)
     let plain_mb = (std::fs::metadata(&video_tmp).map_or(0, |m| m.len()) as f64 + secs * 200_000.0 / 8.0) * 1.02 / 1e6;
     if compress > 0.0 && plain_mb <= compress { eprintln!("osmium: {plain_mb:.1} MB, already under {compress} MB: not compressed") }
+    let mut shown = None;
     let ok = encoded && match (compress > 0.0 && plain_mb > compress).then(|| bitrates(compress, secs)) {
         None => {
             let mut c = osm_assets::command("ffmpeg");
@@ -1018,10 +1025,10 @@ pub fn run(a: &[String], inst: &Path) {
             let scale = ["-vf".to_string(), format!("scale={sw}:{sh}:flags=lanczos")];
             eprintln!("osmium: compressing to {compress} MB ({video_k} kb/s video at {sw}x{sh}, {audio_k} kb/s audio)");
             let mut c = osm_assets::command("ffmpeg");
-            c.args(["-y", "-v", "error", "-i"]).arg(&video_tmp);
+            c.args(["-y", "-v", "error", "-progress", "pipe:1", "-nostats", "-i"]).arg(&video_tmp);
             audio_in(&mut c);
             c.args(&scale).args(["-c:v", enc.name]).args((enc.bitrate)(video_k)).args(tags).args(["-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", &format!("{audio_k}k"), "-shortest"]).arg(out);
-            c.status().is_ok_and(|s| s.success())
+            encode_reporting(&mut c, secs, 0.0, 1.0, &mut shown)
         }
         // x264: two passes at the bitrate that fills the size: the first one measures, the second one encodes
         Some(Some((video_k, audio_k))) => {
@@ -1029,13 +1036,14 @@ pub fn run(a: &[String], inst: &Path) {
             let scale = ["-vf".to_string(), format!("scale={sw}:{sh}:flags=lanczos")];
             eprintln!("osmium: compressing to {compress} MB ({video_k} kb/s video at {sw}x{sh}, {audio_k} kb/s audio)");
             let log = tmp.with_extension("pass");
-            let pass = |n: &str| {
+            let mut pass = |n: &str| {
                 let mut c = osm_assets::command("ffmpeg");
-                c.args(["-y", "-v", "error", "-i"]).arg(&video_tmp);
+                c.args(["-y", "-v", "error", "-progress", "pipe:1", "-nostats", "-i"]).arg(&video_tmp);
                 if n == "2" { audio_in(&mut c) }
                 c.args(&scale).args(["-c:v", "libx264", "-preset", "slow", "-b:v", &format!("{video_k}k"), "-pass", n, "-passlogfile"]).arg(&log).args(tags);
                 if n == "1" { c.args(["-an", "-f", "null", "-"]); } else { c.args(["-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", &format!("{audio_k}k"), "-shortest"]).arg(out); }
-                c.status().is_ok_and(|s| s.success())
+                // (the passes take about as long as each other: half the progress each)
+                encode_reporting(&mut c, secs, if n == "1" { 0.0 } else { 0.5 }, 0.5, &mut shown)
             };
             let ok = pass("1") && pass("2");
             for ext in ["-0.log", "-0.log.mbtree"] { let mut p = log.clone().into_os_string(); p.push(ext); let _ = std::fs::remove_file(p); }
@@ -1088,6 +1096,45 @@ fn bitrates(mb: f64, secs: f64) -> Option<(u32, u32)> {
     let audio = if total >= 2000.0 { 192.0 } else if total >= 800.0 { 128.0 } else { 64.0 };
     let video = total - audio;
     (video >= 50.0).then_some((video as u32, audio as u32))
+}
+
+/// What an export is doing, for the game's progress message.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Stage { Render, Compress }
+
+/// The start of an export's progress lines on stdout: `osmium-progress render|compress <0-100>`, read by the game (`poll_renders`).
+const PROGRESS: &str = "osmium-progress";
+
+/// Prints the progress line for `frac` (0-1) of `stage`, only when its whole percent changed since the last one (`shown`).
+fn report(stage: Stage, frac: f64, shown: &mut Option<(Stage, u32)>) {
+    let now = (stage, (frac.clamp(0.0, 1.0) * 100.0) as u32);
+    if *shown == Some(now) { return }
+    *shown = Some(now);
+    println!("{PROGRESS} {} {}", if stage == Stage::Render { "render" } else { "compress" }, now.1);
+}
+
+/// A progress line's stage and percent.
+fn parse_progress(line: &str) -> Option<(Stage, u32)> {
+    let (stage, pct) = line.strip_prefix(PROGRESS)?.trim().split_once(' ')?;
+    Some((match stage { "render" => Stage::Render, "compress" => Stage::Compress, _ => return None }, pct.trim().parse().ok()?))
+}
+
+#[test]
+fn progress_lines_round_trip() {
+    assert_eq!(parse_progress("osmium-progress compress 42"), Some((Stage::Compress, 42)));
+    assert_eq!(parse_progress("osmium-progress render 7"), Some((Stage::Render, 7)));
+    assert_eq!(parse_progress("pci id for fd 11"), None);
+}
+
+/// Runs an ffmpeg encode (given `-progress pipe:1`) of a `secs`-long video, reporting it as `from` to `from + span` of the compression.
+fn encode_reporting(c: &mut std::process::Command, secs: f64, from: f64, span: f64, shown: &mut Option<(Stage, u32)>) -> bool {
+    let Ok(mut child) = c.stdout(std::process::Stdio::piped()).spawn() else { return false };
+    for line in std::io::BufRead::lines(std::io::BufReader::new(child.stdout.take().unwrap())).map_while(Result::ok) {
+        if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.trim().parse::<f64>().ok()) {
+            report(Stage::Compress, from + span * (us / 1e6 / secs.max(0.001)).clamp(0.0, 1.0), shown);
+        }
+    }
+    child.wait().is_ok_and(|s| s.success())
 }
 
 /// The size a compressed video is encoded at: the render's own while it gets at least 0.017 bits a pixel a frame, else the largest of
@@ -1241,21 +1288,31 @@ impl Ctx<'_> {
         let tmp = std::env::temp_dir().join(format!("osmium-export-{}-{}.osr", std::process::id(), self.renders.borrow().len() + now as usize));
         let log = std::fs::create_dir_all(self.inst.join("Logs")).and_then(|_| std::fs::File::create(self.inst.join("Logs").join("render.log")));
         let child = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&tmp, osr)).and_then(|_| std::env::current_exe()).and_then(|exe| osm_assets::command(exe)
-            .args(["--no-copy", "--render"]).arg(&tmp).arg(&out).args(render_args(self.known_player(player).map(|k| k.0))).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+            .args(["--no-copy", "--render"]).arg(&tmp).arg(&out).args(render_args(self.known_player(player).map(|k| k.0))).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped())
             .stderr(log.map_or(std::process::Stdio::null(), std::process::Stdio::from)).spawn());
-        let mut n = self.notes.borrow_mut();
         match child {
-            Ok(c) => { self.renders.borrow_mut().push((c, out, tmp)); n.show("Rendering the replay to a video in the background...", [138, 43, 226], 4000.0, None, now, h) }
-            Err(e) => { let _ = std::fs::remove_file(&tmp); n.show_default(&format!("Couldn't start the video export: {e}"), now, h) }
+            Ok(mut c) => {
+                // its progress lines, read on a thread (the latest kept for `poll_renders`)
+                let progress = Arc::new(Mutex::new(None));
+                if let Some(o) = c.stdout.take() {
+                    let p = progress.clone();
+                    std::thread::spawn(move || for line in std::io::BufRead::lines(std::io::BufReader::new(o)).map_while(Result::ok) {
+                        if let Some(x) = parse_progress(&line) { *p.lock().unwrap() = Some(x) }
+                    });
+                }
+                self.renders.borrow_mut().push((c, out, tmp, progress));
+            }
+            Err(e) => { let _ = std::fs::remove_file(&tmp); self.notes.borrow_mut().show_default(&format!("Couldn't start the video export: {e}"), now, h) }
         }
     }
 
-    /// Video exports that finished: a notification each (the video opens on a click), their temporary replay files removed.
+    /// The running video exports' progress in the centre message (the first one's), and the ones that finished: a notification each (the
+    /// video opens on a click), their temporary replay files removed.
     pub(crate) fn poll_renders(&self, h: f32) {
         let mut rs = self.renders.borrow_mut();
         if rs.is_empty() { return }
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
-        rs.retain_mut(|(c, out, tmp)| {
+        rs.retain_mut(|(c, out, tmp, _)| {
             let Ok(Some(st)) = c.try_wait() else { return true };
             let _ = std::fs::remove_file(&*tmp);
             let mut n = self.notes.borrow_mut();
@@ -1263,6 +1320,15 @@ impl Ctx<'_> {
             else { n.show_default("The video export failed (see Logs/render.log).", now, h) }
             false
         });
+        let mut notice = self.notice.borrow_mut();
+        match rs.first() {
+            Some((.., p)) => {
+                let (stage, pct) = p.lock().unwrap().unwrap_or((Stage::Render, 0));
+                let doing = if stage == Stage::Render { "Rendering" } else { "Compressing" };
+                notice.progress(&format!("{doing} MP4, please wait... ({pct}%)\nThis might slow down your computer."), now, h);
+            }
+            None => notice.end_progress(now),
+        }
     }
 
     /// A saved score's export (its replay file), like `export_replay`.

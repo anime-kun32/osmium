@@ -191,8 +191,9 @@ struct Ctx<'a> { inst: &'a Path, builtin: &'static [&'static Resources], sprites
     /// Easy's recovery) and no resume click is awaited)
     chat_play: std::cell::Cell<(bool, bool)>,
     /// a leaderboard replay to watch next: its inputs, mods and seed
-    /// the next watched replay as an .osr file's bytes (osmium's Export button renders it); video exports running: (process, video, temp .osr)
-    watch_osr: RefCell<Option<Vec<u8>>>, renders: RefCell<Vec<(std::process::Child, PathBuf, PathBuf)>>,
+    /// the next watched replay as an .osr file's bytes (osmium's Export button renders it); video exports running: (process, video, temp .osr,
+    /// its latest progress)
+    watch_osr: RefCell<Option<Vec<u8>>>, renders: RefCell<Vec<(std::process::Child, PathBuf, PathBuf, Arc<Mutex<Option<(export::Stage, u32)>>>)>>,
     watch_replay: RefCell<Option<(Vec<Input>, i32, i32, String, i32, (i64, bool))>>, /// an opened .osr's ranking to show (its map, the
     /// score, the map's local + online offsets): song select opens it before anything else
     open_replay: RefCell<Option<(PathBuf, osm_db::Score, i32)>>, /// the watched replay's player (the next play's marquee and status)
