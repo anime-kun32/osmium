@@ -29,7 +29,8 @@
 //! - the ppy logo opening osmium's project page: the server's website (`run_menu`)
 //! - the "Cursor trail" option (cfg CursorTrail) turning the cursor's trail off: always drawn, as the skin has it (`skinned::set_cursor_trail`)
 //! - video export (`osmium --render <replay.osr> <out>`: a replay and its results rendered to a video file), and F3 on the ranking screen
-//!   rendering the play shown there: refused / ignored (game binary, `export`, `rank`)
+//!   rendering the play shown there, and on the fail menu (with its "Press F3 to render replay" line) rendering the failed play: refused /
+//!   ignored, the line not shown (game binary, `export`, `rank`, `play`, `pause`)
 //! - touch aiming while playing (the first finger moves the cursor, the others press): stable's touch handler, where the first two
 //!   fingers press and the newest one moves the cursor (`window_touch.rs`, `Input::touch_aim`)
 //! - the replay overlay (buttons, marquee, comments) drawn above the HUD and key overlay: under them, as in stable (game binary, `play`)

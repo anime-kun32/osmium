@@ -1320,15 +1320,18 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             if pause.resume_hovered(now) { ctx.tip.borrow_mut().set(Some(&ctx.opts.borrow().l("Player_ClickToResume")), now) }
             // F1 on the fail menu (not when watching): the failed play again as a replay, at once
             if pause.failed_menu() && !(replaying || generated) && !taken.keys && win.is_key_pressed(Key::F1) { watch_failed = true; break }
-            // F2 (offered by the fail menu's text): the failed play's replay to Replays/
-            if pause.failed_menu() && !(replaying || generated) && !taken.keys && win.is_key_pressed(Key::F2) {
+            // F2 (offered by the fail menu's text): the failed play's replay to Replays/; F3 (osmium's own line): rendered to a video
+            let (save, render) = (win.is_key_pressed(Key::F2), osm_render::extras::enabled() && win.is_key_pressed(Key::F3));
+            if pause.failed_menu() && !(replaying || generated) && !taken.keys && (save || render) {
                 let j = session.snapshot(&bm, false);
                 let mut s = osm_render::ranking::Score::from_judged(&j, if mania { 0 } else { osm_render::ranking::max_combo(&bm, &j, mods) }, mods);
                 s.player = ctx.opts.borrow().cfg.str("Username").filter(|u| !u.trim().is_empty()).unwrap_or("Guest").to_string();
                 let md5 = std::fs::read(map_path).map(|b| osm_render::bancho::md5_hex(&b)).unwrap_or_default();
                 let m = |k: &str| bm.metadata.get(k).map_or("", |s| s.as_str());
                 let title = osm_render::replay_overlay::display_title(m("Artist"), m("Title"), m("Version"), &map_path.file_name().unwrap_or_default().to_string_lossy());
-                ctx.export_replay(&local_play(&s, &md5, &j, true, &rec, skip_boundary), &title, h as f32);
+                let play = local_play(&s, &md5, &j, true, &rec, skip_boundary);
+                if save { ctx.export_replay(&play, &title, h as f32) }
+                if render { ctx.start_render(&play.osr(), &title, &play.player, h as f32) }
             }
             track_cursor(&mut hist, Input { t: now as i32, x: mx, y: my, keys: buttons | (win.is_xna_down(left) as i32 * 5) | (win.is_xna_down(right) as i32 * 10) });
         }

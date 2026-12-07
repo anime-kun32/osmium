@@ -15,7 +15,8 @@
 //! (depth 0.985, between the quad and the buttons) scaled to the full height (768 / its height) fades in over 600 ms. ↓ first selects Retry and the
 //! arrows only toggle Retry / Back; Enter without a selection does nothing; Esc goes back to song select (no click sound).
 //! The fail menu also shows "Press F1 to view replay\nPress F2 to save replay" (text 16, bold, shadowed, white, at (10, 10)); F1 watches the
-//! failed play as a replay, F2 exports its .osr to Replays/ (both in osmium `game`).
+//! failed play as a replay, F2 exports its .osr to Replays/ (both in osmium `game`). osmium adds "Press F3 to render replay" (its video
+//! export of the failed play; off with LEGACY=1).
 //! Replay mode (watching / Auto): no menu; the black quad fades 0 → 0.5 over 500 ms and the built-in `menu-osu` cookie (Centre, scale
 //! 0.6, (100,100,100)) fades in over 500; resuming fades them out (800 / 300) with no cursor; Esc leaves to song select.
 use crate::draw::{Canvas, Cmd};
@@ -156,7 +157,8 @@ impl Pause {
     pub fn fail(&mut self, now: f64, view_replay: &str, builtin: &[&osm_assets::Resources]) {
         self.failed = true;
         self.hint = builtin.iter().find_map(|r| r.bytes("Aller_Bd")).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())
-            .map(|f| (format!("{view_replay}\nPress F2 to save replay"), f));
+            // (osmium's own third line: F3 renders the play to a video)
+            .map(|f| (format!("{view_replay}\nPress F2 to save replay{}", if crate::extras::enabled() { "\nPress F3 to render replay" } else { "" }), f));
         self.bg_from = self.bg_alpha(now);
         (self.ov_from, self.btn_from) = self.layer_alpha(now);
         (self.state, self.since, self.sel) = (State::Paused, now, None);
