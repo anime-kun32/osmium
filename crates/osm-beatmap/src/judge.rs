@@ -7,6 +7,9 @@
 //! old (<v8) break length and mania/taiko/catch are not modelled. Replay frames sharing a ms each get their own step.
 use crate::{catch, mania, taiko, difficulty::{self, difficulty_range as range}, score, slider::SliderInfo, stacking, Beatmap, Kind};
 
+#[path = "judge_lazer.rs"]
+pub mod lazer;
+
 pub const MISS: i32 = -131072;
 pub const TICK_MISS: i32 = -262144;
 pub const END_MISS: i32 = -524288;
@@ -80,6 +83,8 @@ pub struct Judged {
     key_spans: [Vec<(i32, i32)>; 4],
     /// a Target Practice play's hits (None: not one)
     pub target: Option<std::sync::Arc<Vec<TargetHit>>>,
+    /// a play under osu!(lazer)'s rules (the Lazer mod): its accuracy per event and result counts (None: stable's rules)
+    pub lazer: Option<std::sync::Arc<lazer::LazerPlay>>,
 }
 
 /// A Target Practice hit: how close to the centre it was and the five pieces the circle breaks into.
@@ -214,6 +219,7 @@ impl Judged {
     /// accuracy in percent (100 with nothing judged yet)
     pub fn accuracy_at(&self, t: i32) -> f64 {
         if self.target.is_some() { return self.last(t).map_or(100.0, |e| self.target_accuracy(e) as f64 * 100.0) }
+        if let Some(l) = &self.lazer { return self.events.partition_point(|e| e.t <= t).checked_sub(1).and_then(|i| l.accuracy.get(i)).map_or(100.0, |a| a * 100.0) }
         if let Some(m) = &self.mania { return self.last(t).map_or(100.0, |e| mania::judge::accuracy(e, m.v2)) }
         if self.catch.is_some() { return self.last(t).map_or(100.0, |e| catch::judge::accuracy(e) * 100.0) }
         // (taiko's accuracy is 0 until something is judged)
@@ -485,6 +491,8 @@ struct Run {
     v2: Option<ScoreV2>,
     /// Target Practice (None: a normal play), and where the cursor was at the click being judged
     target: Option<TargetRun>, aim: Option<(f32, f32)>,
+    /// osu!(lazer)'s rules in place of stable's (the Lazer mod)
+    lazer: Option<Box<lazer::Lazer>>,
 }
 
 impl Run {
@@ -1139,27 +1147,32 @@ pub struct Session {
     disp: std::cell::RefCell<DispCache>,
     /// the events and spinner frames handed out by the last snapshot, reused while nothing was added
     shared: std::cell::RefCell<(std::sync::Arc<Vec<Event>>, std::sync::Arc<Vec<SpinSample>>)>,
+    shared_lazer: std::cell::RefCell<Option<std::sync::Arc<lazer::LazerPlay>>>,
 }
 
 impl Session {
     pub fn new(bm: &Beatmap, mods: i32, opts: Opts) -> Self {
-        let s = setup(bm, mods, opts.window_height);
+        let mut s = setup(bm, mods, opts.window_height);
         let (rate, mul, mulb, max_hp) = calibrate(bm, &s, mods);
         let drain = drain_intervals(bm, &s.objs.iter().map(|o| (o.start, o.end, o.spinner)).collect::<Vec<_>>());
         let rate = if mods & score::Mods::HALF_TIME != 0 { rate * score::rate(mods) } else { rate };
+        // the Lazer mod: osu!(lazer)'s rules for an osu! play (its own drain, approach time, circle size and windows)
+        let osu = opts.mania.is_none() && opts.catch.is_none() && !opts.taiko && bm.target.is_none();
+        let start = opts.start.max(0);
+        if mods & 0x800 != 0 { for o in s.objs.iter_mut().filter(|o| o.end < start) { (o.judged, o.head_judged) = (true, true) } }
+        let lz = (osu && mods & score::Mods::LAZER != 0).then(|| lazer::Lazer::new(bm, mods, &mut s.objs, s.radius));
+        let (rate, drain, max_hp) = match &lz { Some((_, r, d, ..)) => (*r, d.clone(), vec![200.0; s.objs.len()]), None => (rate, drain, max_hp) };
+        let lz = lz.map(|(l, _, _, preempt, radius, w)| { (s.preempt, s.radius, s.w) = (preempt, radius, w); Box::new(l) });
         // Target Practice: no drain (and no health bar)
         let rate = if bm.target.is_some() { 0.0 } else { rate };
         let time_rate = score::rate(mods);
         let (t_end, t_start) = (s.objs.iter().map(|o| o.end).max().unwrap_or(0) + 500, s.objs.first().map_or(0, |o| o.start) - s.preempt - 1);
-        let mut s = s;
-        // Auto marks objects that end before the play's start (0, or the replay start time) as hit: they are never judged
-        let start = opts.start.max(0);
-        if mods & 0x800 != 0 { for o in s.objs.iter_mut().filter(|o| o.end < start) { (o.judged, o.head_judged) = (true, true) } }
+        // (Auto marked objects that end before the play's start (0, or the replay start time) as hit above: they are never judged)
         let v2 = (mods & score::Mods::SCORE_V2 != 0).then(|| ScoreV2::new(&s.objs, mods));
         let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], gk: (0, 0), c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0,
             v2, target: bm.target.as_ref().map(|g| TargetRun { rng: g.rng.clone(), hits: Default::default(), ended: None, timing: bm.timing_points.clone() }), aim: None,
-            recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: vec![], replay_to_end: opts.replay_to_end, test: opts.test };
-        let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, catch_up: (i32::MIN, 0), key_spans: Default::default(), lamps: [false; 4], mania: None, catch: None, taiko: None, max_hp: std::sync::Arc::new(max_hp), elapsed_now: None, replay: false, generated: false, sixty_now: None, live_clock: SixtyClock::default(), t: t_start, t_start, t_end, skips: vec![], disp: Default::default(), shared: Default::default() };
+            recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: vec![], replay_to_end: opts.replay_to_end, test: opts.test, lazer: lz };
+        let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, catch_up: (i32::MIN, 0), key_spans: Default::default(), lamps: [false; 4], mania: None, catch: None, taiko: None, max_hp: std::sync::Arc::new(max_hp), elapsed_now: None, replay: false, generated: false, sixty_now: None, live_clock: SixtyClock::default(), t: t_start, t_start, t_end, skips: vec![], disp: Default::default(), shared: Default::default(), shared_lazer: Default::default() };
         if let Some(mo) = opts.mania {
             let stage = mo.stage(bm, mods);
             let (notes, load_error) = match mania::notes(bm, &stage, &stage.physical_map(mods, mo.seed)) { Ok(n) => (n, None), Err(e) => (vec![], Some(e)) };
@@ -1413,7 +1426,10 @@ impl Session {
             (r.replay, r.frame, r.sixty) = (self.replay, frame_pos.is_some(), live_sixty.unwrap_or(sixty));
             if self.k >= inputs.len() { r.replay_to_end = true }
             r.update += 1;
-            if !self.replay || frame_pos.is_some() {
+            if r.lazer.is_some() {
+                // lazer updates every step, with the cursor between replay frames lerped
+                r.lazer_step(t, cur, btn, lnew, rnew);
+            } else if !self.replay || frame_pos.is_some() {
                 // one click per side that went down (enqueues the handler for a new left and a new right press), then the Player update;
                 // with Relax the handler ignores real presses (only its own auto-clicks hit)
                 if !r.relax() { for _ in 0..(r.lnew as u8 + r.rnew as u8) { r.click(t, cur) } }
@@ -1574,6 +1590,12 @@ impl Session {
         sh.1.clone()
     }
 
+    /// `share_events` for a lazer play's accuracies and counts.
+    fn share_lazer(&self, p: &lazer::LazerPlay) -> std::sync::Arc<lazer::LazerPlay> {
+        let mut sh = self.shared_lazer.borrow_mut();
+        match &*sh { Some(a) if a.accuracy.len() == p.accuracy.len() => a.clone(), _ => sh.insert(std::sync::Arc::new(p.clone())).clone() }
+    }
+
     /// How many input frames the play has so far.
     pub fn input_count(&self) -> usize { self.inputs.len() }
 
@@ -1591,7 +1613,7 @@ impl Session {
             let mut j = Judged { target: None, events: self.share_events(&c.j.events), inputs, inputs_from: have, drain_rate: c.j.rate, drain: c.j.drain.clone(), fail: c.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: c.j.recovered.clone(), max_hp: std::sync::Arc::new(c.j.max_hp.clone()),
                 mania: None, catch: Some(std::sync::Arc::new(play)), taiko: None,
                 // catch's overlay: L / R / D from the ruleset's move and dash flags, the fourth slot unused
-                key_spans: [c.j.overlay[0].clone(), c.j.overlay[1].clone(), c.j.overlay[2].clone(), vec![]] };
+                key_spans: [c.j.overlay[0].clone(), c.j.overlay[1].clone(), c.j.overlay[2].clone(), vec![]], lazer: None };
             j.build_display_cached(bm, -(leadin.max(0)), true, self.mods, t, &self.skips, !self.replay, live.then(|| &mut *cache));
             return j;
         }
@@ -1601,7 +1623,7 @@ impl Session {
             let play = c.j.snapshot_play(last.as_ref(), &c.objs);
             *last = Some(play.clone());
             let mut j = Judged { target: None, events: self.share_events(&c.j.events), inputs, inputs_from: have, drain_rate: 0.0, drain: vec![], fail: c.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: c.j.recovered.clone(),
-                max_hp: std::sync::Arc::new(vec![200.0; c.objs.len()]), mania: None, catch: None, taiko: Some(std::sync::Arc::new(play)), key_spans: self.key_spans.clone() };
+                max_hp: std::sync::Arc::new(vec![200.0; c.objs.len()]), mania: None, catch: None, taiko: Some(std::sync::Arc::new(play)), key_spans: self.key_spans.clone(), lazer: None };
             // the taiko bar has no intro fill: it eases up from empty
             j.build_display_cached(bm, -(leadin.max(0)), false, self.mods, t, &self.skips, !self.replay, live.then(|| &mut *cache));
             return j;
@@ -1609,7 +1631,7 @@ impl Session {
         if let Some(m) = &self.mania {
             let t = if live { self.t } else { self.t_end };
             let mut j = Judged { target: None, events: self.share_events(&m.j.events), inputs, inputs_from: have, drain_rate: 0.0, drain: vec![], fail: m.j.fail, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: m.j.recovered.clone(), catch: None, taiko: None, max_hp: std::sync::Arc::new(m.j.max_hp.clone()),
-                mania: Some(std::sync::Arc::new(m.j.snapshot_play(t))), key_spans: self.key_spans.clone() };
+                mania: Some(std::sync::Arc::new(m.j.snapshot_play(t))), key_spans: self.key_spans.clone(), lazer: None };
             // the mania health bar has no intro fill: it eases up from empty from the start of the lead-in (1800 ms before the first note at least)
             let first = m.j.notes().first().map_or(0, |n| n.start);
             j.build_display_cached(bm, -(leadin.max(1800 - first).max(0)), false, self.mods, t, &self.skips, !self.replay, live.then(|| &mut *cache));
@@ -1618,7 +1640,7 @@ impl Session {
         let mut follow = self.r.follow.clone();
         if live { follow.extend(self.r.objs.iter().enumerate().filter(|(_, o)| o.slider.is_some() && o.tracking).map(|(i, o)| (i, o.track_since, self.t))) }
         let mut j = Judged { events: self.share_events(&self.r.events), inputs, inputs_from: have, drain_rate: self.rate, drain: self.drain.clone(), fail: self.r.fail, follow, spins: self.share_spins(&self.r.spins), shakes: self.r.shakes.clone(), disp: vec![], fill_pulses: vec![], recoveries: self.r.recovered.clone(), mania: None, catch: None, taiko: None, max_hp: self.max_hp.clone(), key_spans: self.key_spans.clone(),
-            target: self.r.target.as_ref().map(|g| g.hits.clone()) };
+            target: self.r.target.as_ref().map(|g| g.hits.clone()), lazer: self.r.lazer.as_ref().map(|l| self.share_lazer(&l.play)) };
         j.build_display_cached(bm, -(leadin.max(0)), true, self.mods, if live { self.t } else { self.t_end }, &self.skips, !self.replay, live.then(|| &mut *cache));
         j
     }
@@ -1773,7 +1795,7 @@ mod tests {
         #[test]
     fn hud_score_eases() {
         let ev = |t, score, n300, miss| Event { t, obj: 0, part: Part::Circle, code: 0, pos: (0.0, 0.0), score, combo: 0, hp: 200.0, n300, n100: 0, n50: 0, miss, geki: 0, katu: 0, update: 0 };
-        let j = Judged { target: None, events: vec![ev(0, 300, 1, 0), ev(1000, 300, 1, 1)].into(), inputs: vec![], inputs_from: 0, drain_rate: 0.0, drain: vec![], fail: None, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: vec![], mania: None, catch: None, taiko: None, max_hp: Default::default(), key_spans: Default::default() };
+        let j = Judged { target: None, events: vec![ev(0, 300, 1, 0), ev(1000, 300, 1, 1)].into(), inputs: vec![], inputs_from: 0, drain_rate: 0.0, drain: vec![], fail: None, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: vec![], mania: None, catch: None, taiko: None, max_hp: Default::default(), key_spans: Default::default(), lazer: None };
         // one 60 fps frame after the hit: 300 − 300·0.75
         assert!((j.score_display_at(17) - 300.0 * 0.25).abs() < 2.0);
         assert_eq!(j.score_display_at(999), 300.0);

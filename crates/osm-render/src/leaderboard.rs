@@ -51,6 +51,8 @@ pub fn url_encode(s: &str) -> String {
 /// `a` is always 0: stable sets it when its start-up scan finds one of four hashed names in the AppData folder; the user asked for
 /// that scan not to be ported, so nothing about their files is reported.
 pub fn query(rank: &str, md5: &str, file_name: &str, mode: u8, set_id: i32, mods: i32) -> String {
+    // (osmium's Lazer mod never goes out)
+    let mods = mods & !crate::modselect::LAZER;
     format!("/web/osu-osz2-getscores.php?s=0&vv=4&v={}&c={md5}&f={}&m={mode}&i={set_id}&mods={mods}&h=&a=0", rank_type_id(rank), url_encode(file_name))
 }
 

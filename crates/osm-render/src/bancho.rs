@@ -190,7 +190,8 @@ impl Status {
         v.push(self.action);
         write_str(v, &self.text);
         write_str(v, &self.checksum);
-        v.extend_from_slice(&self.mods.to_le_bytes());
+        // (osmium's Lazer mod never goes out)
+        v.extend_from_slice(&(self.mods & !(crate::modselect::LAZER as u32)).to_le_bytes());
         v.push(self.mode);
         v.extend_from_slice(&self.beatmap_id.to_le_bytes());
     }

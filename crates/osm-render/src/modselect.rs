@@ -31,6 +31,8 @@ pub const RX: i32 = 128; pub const HT: i32 = 256; pub const NC: i32 = 512; pub c
 pub const SO: i32 = 4096; pub const AP: i32 = 8192; pub const PF: i32 = 16384; pub const FI: i32 = 0x100000; pub const RANDOM: i32 = 0x200000;
 pub const CINEMA: i32 = 0x400000; pub const TARGET: i32 = 0x800000; pub const KEY_MOD: i32 = 0x1F0F8000 | 0x2000000; pub const SCORE_V2: i32 = 0x20000000;
 pub const MIRROR: i32 = 0x40000000;
+/// osmium's Lazer mod: osu!(lazer)'s gameplay rules (osu! only; `osm_beatmap::judge::lazer`)
+pub const LAZER: i32 = osm_beatmap::score::Mods::LAZER;
 pub const COOP: i32 = 0x2000000;
 /// the key mods in their slot's order
 const KEYS: [i32; 9] = [0x8000, 0x10000, 0x20000, 0x40000, 0x80000, 0x1000000, 0x4000000, 0x10000000, 0x8000000];
@@ -42,6 +44,7 @@ pub fn format_mods(m: i32, map_mode: i32, short: bool) -> String {
     let mut out: Vec<&str> = vec![];
     let mut add = |on: bool, s: &'static str, l: &'static str| if on { out.push(if short { s } else { l }) };
     add(m & SCORE_V2 != 0, "ScoreV2", "ScoreV2");
+    add(osu && m & LAZER != 0, "LZ", "Lazer");
     if m & CINEMA != 0 { add(true, "Cinema", "Cinema") } else { add(m & AUTO != 0, "Auto", "Auto") }
     add(osu && m & TARGET != 0, "TP", "TargetPractice");
     add(osu && m & SO != 0, "SO", "SpunOut");
@@ -74,9 +77,11 @@ pub fn format_mods(m: i32, map_mode: i32, short: bool) -> String {
 /// Autopilot in mania), then resolve the conflicts of `changed` (0: of every mod from NoFail to Mirror).
 pub fn normalize_in(mut m: i32, changed: i32, mode: i32) -> i32 {
     let mania = mode == 3;
-    match mode { 1 | 2 => m &= !(SO | AP | TARGET), 3 => m &= !(RX | SO | AP | TARGET), _ => {} }
+    match mode { 1 | 2 => m &= !(SO | AP | TARGET | LAZER), 3 => m &= !(RX | SO | AP | TARGET | LAZER), _ => {} }
+    // (the Lazer mod is osmium's own)
+    if !crate::extras::enabled() { m &= !LAZER }
     if !mania { m &= !(KEY_MOD | FI | RANDOM | MIRROR) }
-    let bits: Vec<i32> = if changed != 0 { vec![changed] } else { (0..31).map(|i| 1 << i).collect() };
+    let bits: Vec<i32> = if changed != 0 { vec![changed] } else { (0..32).map(|i| 1i32 << i).collect() };
     for b in bits {
         match m & b {
             HD if mania => m &= !(FL | FI),
@@ -109,6 +114,9 @@ fn normalize_bit(mut m: i32, b: i32) -> i32 {
             RX => m &= !(AP | NF | SD | PF),
             AP => m &= !(SO | RX | NF | SD | PF),
             SO => m &= !AP,
+            // lazer's rules replace stable's scoring and its Target Practice
+            LAZER => m &= !(SCORE_V2 | TARGET),
+            SCORE_V2 | TARGET => m &= !LAZER,
             _ => {}
         }
     }
@@ -118,7 +126,7 @@ fn normalize_bit(mut m: i32, b: i32) -> i32 {
 /// in osu! mode: the long names joined by ',' ("" for none); song select shows it.
 pub fn mod_string(m: i32) -> String {
     let has = |b: i32| m & b != 0;
-    let names = [(has(SCORE_V2), "ScoreV2"), (has(CINEMA), "Cinema"), (has(AUTO) && !has(CINEMA), "Auto"), (has(TARGET), "TargetPractice"),
+    let names = [(has(SCORE_V2), "ScoreV2"), (has(LAZER), "Lazer"), (has(CINEMA), "Cinema"), (has(AUTO) && !has(CINEMA), "Auto"), (has(TARGET), "TargetPractice"),
         (has(SO), "SpunOut"), (has(EZ), "Easy"), (has(NF), "NoFail"), (has(HD), "Hidden"), (!has(HD) && has(FI), "FadeIn"), (has(NC), "Nightcore"),
         (has(DT) && !has(NC), "DoubleTime"), (has(HT), "HalfTime"), (has(HR), "HardRock"), (has(RX), "Relax"), (has(AP), "AutoPilot"), (has(PF), "Perfect"),
         (has(SD) && !has(PF), "SuddenDeath"), (has(FL), "Flashlight"), (has(4), "TouchDevice")];
@@ -137,8 +145,8 @@ fn key_mod(binds: &Bindings, key: &str, shift: bool, mode: i32) -> i32 {
 }
 
 /// Slots in osu! mode: (row, col, mods cycled through).
-const SLOTS: [(u8, u8, &[i32]); 13] = [(0, 0, &[EZ]), (0, 1, &[NF]), (0, 2, &[HT]), (1, 0, &[HR]), (1, 1, &[SD, PF]), (1, 2, &[DT, NC]), (1, 3, &[HD]),
-    (1, 4, &[FL]), (2, 0, &[RX]), (2, 1, &[AP]), (2, 2, &[SO]), (2, 3, &[AUTO, CINEMA]), (2, 4, &[SCORE_V2])];
+const SLOTS: [(u8, u8, &[i32]); 14] = [(0, 0, &[EZ]), (0, 1, &[NF]), (0, 2, &[HT]), (1, 0, &[HR]), (1, 1, &[SD, PF]), (1, 2, &[DT, NC]), (1, 3, &[HD]),
+    (1, 4, &[FL]), (2, 0, &[RX]), (2, 1, &[AP]), (2, 2, &[SO]), (2, 3, &[AUTO, CINEMA]), (2, 4, &[SCORE_V2]), (2, 5, &[LAZER])];
 /// Slots in osu!mania.
 const SLOTS_MANIA: [(u8, u8, &[i32]); 14] = [(0, 0, &[EZ]), (0, 1, &[NF]), (0, 2, &[HT]), (1, 0, &[HR]), (1, 1, &[SD, PF]), (1, 2, &[DT, NC]), (1, 3, &[FI, HD]),
     (1, 4, &[FL]), (2, 0, &KEYS), (2, 1, &[COOP]), (2, 2, &[MIRROR]), (2, 3, &[RANDOM]), (2, 4, &[AUTO, CINEMA]), (2, 5, &[SCORE_V2])];
@@ -218,6 +226,14 @@ pub(crate) fn addon_icon(m: &crate::addons::ModDecl, like: &Sp) -> Sp {
     if let Some(i) = CACHE.lock().unwrap().get_or_insert_default().get(&key) { return Sp { img: i.clone(), scale: like.scale } }
     let img = Arc::new(match &m.icon { Some(i) => fit(i, w, h), None => badge(&m.acronym, w, h) });
     CACHE.lock().unwrap().get_or_insert_default().insert(key, img.clone());
+    Sp { img, scale: like.scale }
+}
+
+/// The Lazer mod's icon, `like` a skin mod icon: an "LZ" badge. Made once per size.
+pub(crate) fn lazer_icon(like: &Sp) -> Sp {
+    static CACHE: std::sync::Mutex<Option<HashMap<(u32, u32), Arc<Image>>>> = std::sync::Mutex::new(None);
+    let key = (like.img.w, like.img.h);
+    let img = CACHE.lock().unwrap().get_or_insert_default().entry(key).or_insert_with(|| Arc::new(badge("LZ", key.0, key.1))).clone();
     Sp { img, scale: like.scale }
 }
 
@@ -326,7 +342,10 @@ impl ModSelect {
     fn sprites(skin: &SkinLookup) -> (Vec<(i32, Option<Sp>)>, Option<Sp>, Option<(Sp, Sp, Sp)>, Option<Sp>) {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let icons = SLOTS.iter().chain(SLOTS_MANIA.iter()).flat_map(|s| s.2.iter().copied())
-            .map(|m| (m, crate::ranking::MODS.iter().find(|x| x.0 == m).and_then(|x| get(&format!("selection-mod-{}", x.1))))).collect();
+            .map(|m| (m, crate::ranking::MODS.iter().find(|x| x.0 == m).and_then(|x| get(&format!("selection-mod-{}", x.1))))).collect::<Vec<_>>();
+        // (the Lazer mod has no skin icon: a badge the size of the others)
+        let like = icons.iter().find(|i| i.0 == HR).and_then(|i| i.1.clone());
+        let icons = icons.into_iter().map(|(m, sp)| (m, if m == LAZER { like.as_ref().map(lazer_icon) } else { sp })).collect();
         // the glow is always the built-in one: a skin's `lighting` (hit lighting) doesn't replace it
         let lighting = skin.find_in("lighting", osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         (icons, lighting, button_caps(skin), get("circle-empty"))
@@ -380,7 +399,8 @@ impl ModSelect {
         if mode == self.mode { return }
         self.mode = mode;
         let tex = |m: i32| self.icons.iter().find(|i| i.0 == m).and_then(|i| i.1.clone());
-        self.slots = slots_for(mode).iter().map(|&(row, col, ms)| Slot { row, col, state: 0, light: Tw::at(0.0),
+        // (no Lazer slot with LEGACY=1)
+        self.slots = slots_for(mode).iter().filter(|s| s.2 != [LAZER] || crate::extras::enabled()).map(|&(row, col, ms)| Slot { row, col, state: 0, light: Tw::at(0.0),
             icons: ms.iter().map(|&m| Icon { m, sp: tex(m), alpha: Tw::at(0.0), scale: Tw::at(1.0), rot: Tw::at(0.0) }).collect() }).collect();
     }
 
@@ -405,7 +425,7 @@ impl ModSelect {
     /// Normalise the mods and put every slot on them, then the multiplier text.
     fn refresh(&mut self, now: f64, mods: &mut i32) {
         *mods = normalize_in(*mods, 0, self.mode);
-        for b in (0..31).map(|i| 1i32 << i) {
+        for b in (0..32).map(|i| 1i32 << i) {
             let Some(s) = self.slots.iter_mut().find(|s| s.icons.iter().any(|i| i.m == b)) else { continue };
             let on = *mods & b != 0;
             // a slot keeps the mod it shows while that one is still on
@@ -418,7 +438,11 @@ impl ModSelect {
     }
 
     /// in osu! mode (ScoreV2 uses its own table)
-    pub fn multiplier(mods: i32) -> f64 { osm_beatmap::score::mod_multiplier(mods, mods & SCORE_V2 != 0) }
+    pub fn multiplier(mods: i32) -> f64 {
+        // (the Lazer mod: lazer's multipliers)
+        if mods & LAZER != 0 { return osm_beatmap::judge::lazer::mod_multiplier(mods) }
+        osm_beatmap::score::mod_multiplier(mods, mods & SCORE_V2 != 0)
+    }
 
     /// The multiplier shown for the dialog's mode: mania's ignores the score-increase mods and weighs the key count against the map's.
     fn mode_multiplier(&self, mods: i32) -> f64 {
@@ -600,7 +624,10 @@ impl ModSelect {
         let m = self.slots[k].shown().m;
         let name = [(EZ, "Easy"), (NF, "NoFail"), (HT, "HalfTime"), (HR, "HardRock"), (SD, "SuddenDeath"), (PF, "Perfect"), (DT, "DoubleTime"), (NC, "Nightcore"),
             (HD, "Hidden"), (FL, "Flashlight"), (RX, "Relax"), (AP, "Relax2"), (SO, "SpunOut"), (AUTO, "Autoplay"), (SCORE_V2, "ScoreV2"), (FI, "FadeIn"),
-            (COOP, "KeyCoop"), (MIRROR, "Mirror"), (RANDOM, "Random"), (KEYS[0], "Key4")].iter().find(|x| x.0 == m)?.1;
+            (COOP, "KeyCoop"), (MIRROR, "Mirror"), (RANDOM, "Random"), (KEYS[0], "Key4")].iter().find(|x| x.0 == m);
+        // (osmium's own mod: its text isn't in stable's tables)
+        if m == LAZER { return Some("Lazer\nPlay with osu!(lazer)'s gameplay: its hit windows, slider and spinner judging, notelock, health and scoring.".into()) }
+        let name = name?.1;
         // a mode's own text first (`_OsuMania`, …), else the general one
         let own = [(1, "Taiko"), (2, "CatchTheBeat"), (3, "OsuMania")].iter().find(|x| x.0 == self.mode).and_then(|x| loc.get(&format!("ModSelection_Mod_{name}_{}", x.1)));
         own.or_else(|| loc.get(&format!("ModSelection_Mod_{name}"))).map(|s| s.replace("\\n", "\n"))
@@ -728,6 +755,17 @@ fn icon(cv: &mut Canvas, sp: &Sp, x: f32, y: f32, scale: f32, ang: f32, alpha: f
 
 #[cfg(test)]
 mod tests {
+    /// The Lazer mod: osu! only, replaces ScoreV2 / Target Practice (and they it), shows as "LZ" (bit 31, past stable's mods).
+    #[test]
+    fn lazer_mod_conflicts() {
+        assert_eq!(normalize_in(LAZER | SCORE_V2 | HD, LAZER, 0), LAZER | HD);
+        assert_eq!(normalize_in(LAZER | TARGET, TARGET, 0), TARGET);
+        assert_eq!(normalize_in(LAZER | HD, 0, 3), HD);
+        assert_eq!(normalize_in(LAZER | DT, 0, 0), LAZER | DT);
+        assert_eq!(format_mods(LAZER | HD, 0, true), "LZ,HD");
+        assert!((ModSelect::multiplier(LAZER | HD) - 1.04).abs() < 1e-9);
+    }
+
     use super::*;
 
     fn bare() -> ModSelect {

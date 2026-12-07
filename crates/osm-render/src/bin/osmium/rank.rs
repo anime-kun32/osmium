@@ -42,7 +42,8 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
     // (F2 still exports a Relax / Autopilot play: stable's ranking F2 takes the play's score whether or not it was kept)
     let play = (!replaying).then(|| local_play(&s, &md5, j, false, rec, skip_boundary));
     // (nor a play an add-on changed)
-    let local = play.clone().filter(|_| mods & (osm_render::modselect::RX | osm_render::modselect::AP) == 0 && !osm_beatmap::score::custom_rate(mods) && !osm_render::addons::altered());
+    // (nor a Lazer mod play: scores.db has no place for its rules, its score would read as stable's)
+    let local = play.clone().filter(|_| mods & (osm_render::modselect::RX | osm_render::modselect::AP | osm_render::modselect::LAZER) == 0 && !osm_beatmap::score::custom_rate(mods) && !osm_render::addons::altered());
     // the map's local scores in this mode, before this play is added
     let mode = if mania { 3 } else if catch { 2 } else if taiko { 1 } else { 0 };
     let kept: Vec<osm_db::Score> = std::fs::read(ctx.inst.join("scores.db")).ok().and_then(|b| osm_db::parse_scores(&b).ok())
@@ -100,7 +101,7 @@ pub(crate) fn run_ranking(win: &mut Window, ctx: &Ctx, bm: &osm_beatmap::Beatmap
             if reply.is_empty() { ctx.notice.borrow_mut().show(&added, 1000.0, now, h) } else { ctx.notice.borrow_mut().show(&reply, 2000.0, now, h) }
         }
         // (osmium's own: a play with add-on mods isn't kept as a local score, but its replay can be saved, the mods in it)
-        let addon_play = osm_render::extras::enabled() && osm_render::addons::altered();
+        let addon_play = osm_render::extras::enabled() && (osm_render::addons::altered() || mods & osm_render::modselect::LAZER != 0);
         if let (Some(mut p), Some((name, save))) = (if addon_play { play.clone() } else { local.clone() }, rk.dialog_choice()) {
             if !name.is_empty() && !logged_in { p.player = name }
             p.online_id = rk.online_score_id().unwrap_or(0);

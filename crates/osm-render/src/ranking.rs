@@ -68,6 +68,8 @@ pub struct Score {
     pub addon_mods: Vec<String>,
     /// local pp (rosu-pp; stable shows none offline)
     pub pp: Option<f64>,
+    /// a play under the Lazer mod: its accuracy and (slider ticks / repeats, tails) hit, which its accuracy, rank and pp go by
+    pub lazer: Option<(f32, (u32, u32))>,
 }
 
 impl Score {
@@ -76,6 +78,14 @@ impl Score {
         let last = j.events.last();
         let mut s = Score { mods, score: last.map_or(0, |e| e.score), max_combo: j.events.iter().map(|e| e.combo).max().unwrap_or(0), ..Default::default() };
         if let Some(e) = last { (s.n300, s.n100, s.n50, s.miss) = (e.n300, e.n100, e.n50, e.miss) }
+        if let Some(l) = &j.lazer {
+            // lazer: its accuracy, a perfect play's combo, and the health after every result
+            use osm_beatmap::judge::lazer::Res;
+            s.lazer = Some((l.accuracy.last().copied().unwrap_or(1.0) as f32, ((l.count(Res::LargeTickHit)) as u32, l.count(Res::SliderTailHit) as u32)));
+            s.perfect = s.max_combo >= l.max_combo;
+            s.hp = j.events.iter().map(|e| (e.t as f32, (e.hp / 200.0) as f32)).collect();
+            return s;
+        }
         if let Some(m) = &j.mania {
             // mania: 320s count as gekis, 200s as katus; the score is the rounded final total; perfect = no 100 / 50 / miss and under 10 % 200s
             (s.mania, s.v2) = (true, m.v2);
@@ -129,6 +139,7 @@ impl Score {
     /// (50·n50 + 100·n100 + 300·n300) / (300·total), f32 like stable
     pub fn accuracy(&self) -> f32 {
         if let Some(total) = self.target { return total / (self.n300 + self.n100 + self.n50 + self.miss) as f32 }
+        if let Some((acc, _)) = self.lazer { return acc }
         if self.catch { return osm_beatmap::catch::judge::accuracy(&self.event()) as f32 }
         if self.taiko { return osm_beatmap::taiko::judge::accuracy(&self.event()) as f32 }
         if self.mania {
@@ -148,7 +159,7 @@ impl Score {
         // (none for Target Practice: its circles aren't the map's)
         if !crate::extras::enabled() || self.target.is_some() { return None }
         let u = |v: i32| v.max(0) as u32;
-        let h = osm_beatmap::pp::Hits { n300: u(self.n300), n100: u(self.n100), n50: u(self.n50), geki: u(self.geki), katu: u(self.katu), miss: u(self.miss), max_combo: u(self.max_combo) };
+        let h = osm_beatmap::pp::Hits { n300: u(self.n300), n100: u(self.n100), n50: u(self.n50), geki: u(self.geki), katu: u(self.katu), miss: u(self.miss), max_combo: u(self.max_combo), lazer_ticks: self.lazer.map(|l| l.1) };
         // ScoreV2's total isn't the classic score rosu-pp estimates slider breaks from
         let classic = (self.mods & crate::modselect::SCORE_V2 == 0).then_some(self.score);
         osm_beatmap::pp::performance(bytes, if self.mania { 3 } else if self.catch { 2 } else if self.taiko { 1 } else { 0 }, self.mods, h, classic)
@@ -163,6 +174,9 @@ impl Score {
         if self.mania {
             let e = osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: 0, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300: self.n300, n100: self.n100, n50: self.n50, miss: self.miss, geki: self.geki, katu: self.katu, update: 0 };
             return match osm_beatmap::mania::judge::grade(&e, self.v2, self.mods) { XH => "XH", SH => "SH", X => "X", S => "S", A => "A", B => "B", C => "C", D => "D", _ => "D" };
+        }
+        if let Some((acc, _)) = self.lazer {
+            return match osm_beatmap::judge::lazer::grade(acc as f64, self.miss, self.mods) { XH => "XH", SH => "SH", X => "X", S => "S", A => "A", B => "B", C => "C", _ => "D" };
         }
         if self.target.is_some() {
             return match osm_beatmap::score::target_grade(self.accuracy(), self.n50, self.n300 + self.n100 + self.n50 + self.miss, self.perfect, self.mods) { XH => "XH", SH => "SH", X => "X", S => "S", A => "A", B => "B", C => "C", _ => "D" };
@@ -210,15 +224,17 @@ fn addon_icons(keys: &[String], like: Option<Sp>) -> Vec<Option<Sp>> {
 }
 
 /// `Enum.GetValues(typeof(Mods))` order (by value, composites included), lowercased for `selection-mod-<name>`.
-pub(crate) const MODS: [(i32, &str); 34] = [(1, "nofail"), (2, "easy"), (4, "touchdevice"), (8, "hidden"), (16, "hardrock"), (32, "suddendeath"), (64, "doubletime"),
+pub(crate) const MODS: [(i32, &str); 35] = [(1, "nofail"), (2, "easy"), (4, "touchdevice"), (8, "hidden"), (16, "hardrock"), (32, "suddendeath"), (64, "doubletime"),
     (128, "relax"), (256, "halftime"), (512, "nightcore"), (1024, "flashlight"), (2048, "autoplay"), (4096, "spunout"), (8192, "relax2"), (16384, "perfect"),
     (0x8000, "key4"), (0x10000, "key5"), (0x20000, "key6"), (0x40000, "key7"), (0x80000, "key8"), (0x100000, "fadein"), (0x100458, "scoreincreasemods"),
     (0x200000, "random"), (0x400000, "cinema"), (0x800000, "target"), (0x1000000, "key9"), (0x2000000, "keycoop"), (0x4000000, "key1"), (0x8000000, "key3"),
-    (0x10000000, "key2"), (0x1F0F8000, "keymod"), (0x20000000, "scorev2"), (0x40000000, "mirror"), (0x5F1FB4BB, "freemodallowed")];
+    (0x10000000, "key2"), (0x1F0F8000, "keymod"), (0x20000000, "scorev2"), (0x40000000, "mirror"), (0x5F1FB4BB, "freemodallowed"),
+    // osmium's Lazer mod (no skin texture: `modselect::lazer_icon`)
+    (crate::modselect::LAZER, "lazer")];
 
 /// Mod icon names shown for `mods`, in slot order (a composite keeps its slot though no texture exists for it).
 pub fn mod_slots(mods: i32) -> Vec<&'static str> {
-    MODS.iter().filter(|&&(v, _)| mods & v > 0 && !(v == 64 && mods & 512 > 0) && !(v == 32 && mods & 16384 > 0)).map(|m| m.1).collect()
+    MODS.iter().filter(|&&(v, _)| mods & v != 0 && !(v == 64 && mods & 512 > 0) && !(v == 32 && mods & 16384 > 0)).map(|m| m.1).collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -408,7 +424,7 @@ impl Ranking {
             // `ranking-retry` (no replay one), else the pause buttons stand in
             retry: (if new_style { skin.skin_dir.clone().and_then(|d| SkinLookup { beatmap_dir: None, skin_dir: Some(d), builtin: &[], hires: skin.hires }.find("ranking-retry")).map(|f| Sp { img: Arc::new(f.img), scale: f.scale }) } else { get("ranking-retry") }).or_else(|| get("pause-retry")),
             replay: if has_replay { (if new_style { None } else { get("ranking-replay") }).or_else(|| get("pause-replay")) } else { None },
-            mods: mod_slots(s.mods).iter().map(|n| get(&format!("selection-mod-{n}"))).chain(addon_icons(&s.addon_mods, get("selection-mod-hardrock"))).collect(), glyphs, items,
+            mods: mod_slots(s.mods).iter().map(|n| if *n == "lazer" { get("selection-mod-hardrock").as_ref().map(crate::modselect::lazer_icon) } else { get(&format!("selection-mod-{n}")) }).chain(addon_icons(&s.addon_mods, get("selection-mod-hardrock"))).collect(), glyphs, items,
             fonts: [font("Aller"), font("Aller_Lt")], bold: font("Aller_Bd"), text: HashMap::new(), created: now, t0, grade_at, skipped: false, digits_t0: t0,
             hover: [(false, f64::MIN, 0.7); 2], back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: !0,
             bg, dark: (dark, f64::NAN), shared_dark: false, segs, s,

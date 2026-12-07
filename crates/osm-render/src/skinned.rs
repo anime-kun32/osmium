@@ -128,7 +128,7 @@ impl Sprites {
             bursts: { let v: Vec<Sp> = (0..).map(|i| get(&format!("comboburst-{i}"))).take_while(Option::is_some).flatten().collect(); if v.is_empty() { get("comboburst").into_iter().collect() } else { v } },
             particles: [50, 100, 300].into_iter().filter_map(|n| { let h = skin.frames(&format!("hit{n}"), true).into_iter().next()?; let p = skin.find_in(&format!("particle{n}"), h.source)?; Some((n, Sp { img: Arc::new(p.img), scale: p.scale })) }).collect(),
             pie: get_flags("circularmetre", 1), key: get("inputoverlay-key"), key_bg: get("inputoverlay-background"), rate_arrow: get_flags("editor-rate-arrow", 1),
-            mod_icons: crate::ranking::MODS.iter().filter_map(|&(b, n)| get(&format!("selection-mod-{n}")).map(|s| (b, s))).collect(),
+            mod_icons: crate::ranking::MODS.iter().filter_map(|&(b, n)| if b == crate::modselect::LAZER { get("selection-mod-hardrock").as_ref().map(crate::modselect::lazer_icon) } else { get(&format!("selection-mod-{n}")) }.map(|s| (b, s))).collect(),
             // ctor: the marker layout when `scorebar-colour` is built-in or `scorebar-marker` comes from the skin folder;
             // otherwise `scorebar-ki` / `-kidanger` / `-kidanger2` (each may be missing: not drawn)
             // the colour bar animates (`scorebar-colour-N`); a built-in `-0` stands for the plain sprite
@@ -1095,7 +1095,7 @@ impl Scene {
         // hit lighting (depth 0 in the playfield: under the objects), on every non-miss circle / slider-end / spinner result, combo colour, additive;
         // spin ticks/bonuses (4096/8192/16384) skip the judgement handler that spawns it, so they get none
         if let Some(l) = sp.lighting.as_ref().filter(|_| self.hit_lighting) {
-            for e in self.recent_events(t, 1400).iter().filter(|e| (256..=1028).contains(&e.code) && matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin)) {
+            for e in self.recent_events(t, 1400).iter().filter(|e| (256..=1028).contains(&e.code) && matches!(e.part, judge::Part::Circle | judge::Part::Head | judge::Part::Final | judge::Part::Spin)) {
                 if !(0..1400).contains(&(t - e.t)) { continue }
                 let (a, sc) = hit_lighting_frame(t - e.t, self.kiai_at(e.t) && !self.my_pc_sucks, sp.new_style());
                 let (lx, ly) = at(e.pos.0, e.pos.1);
@@ -1103,7 +1103,7 @@ impl Scene {
             }
         }
         // judgement particles (std, no Cinema, depth 0 like the lighting), white, additive
-        for e in self.recent_events(t, 1200).iter().filter(|e| (256..=1028).contains(&e.code) && matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin)) {
+        for e in self.recent_events(t, 1200).iter().filter(|e| (256..=1028).contains(&e.code) && matches!(e.part, judge::Part::Circle | judge::Part::Head | judge::Part::Final | judge::Part::Spin)) {
             let age = t - e.t;
             if !(0..1200).contains(&age) { continue }
             let Some(p) = sp.particles.iter().find(|(n, _)| *n == judgement_score(e.code)).map(|(_, s)| s) else { continue };
@@ -1334,7 +1334,9 @@ impl Scene {
         if let Some(l) = fall.last_mut().filter(|l| l.1.is_some()) { l.0.end = cv.cmds.len() }
         if object_boost().is_some() { cv.cmds.push(Cmd::Boost(1.0)) }
         // judgement popups, one per circle / slider-final / spinner result and per missed slider head
-        for e in self.recent_events(t, 1100).iter().filter(|e| matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin) || (e.part == judge::Part::Head && e.code == judge::MISS)) {
+        // (under the Lazer mod slider heads show their own result, and a slider's own (`IGNORE_*`) shows nothing)
+        for e in self.recent_events(t, 1100).iter().filter(|e| (matches!(e.part, judge::Part::Circle | judge::Part::Final | judge::Part::Spin) && e.code != judge::lazer::IGNORE_MISS)
+            || (e.part == judge::Part::Head && (e.code == judge::MISS || (256..=1028).contains(&e.code)))) {
             let dt = t - e.t;
             if !(0..1100).contains(&dt) { continue; }
             let name = match e.code { c if c < 0 => "hit0", 256 | 257 => "hit50", 512 | 513 => "hit100", 514 => "hit100k", 1024 | 1025 => "hit300", 1026 => "hit300k", 1028 => "hit300g", _ => continue };

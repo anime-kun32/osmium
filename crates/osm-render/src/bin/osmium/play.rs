@@ -2038,7 +2038,8 @@ pub(crate) fn submit_play(ctx: &Ctx, map_path: &Path, mania: bool, convert_keys:
     let mods = sub.score.mods;
     // (osmium's custom speed never submits)
     // (nor does a play an add-on changed)
-    let unranked = mods & (AUTO | TARGET) != 0 || (mania && mods & (HR | RANDOM | COOP) != 0) || convert_keys.is_some_and(|k| !(4..=9).contains(&k)) || osm_beatmap::score::custom_rate(mods)
+    // (nor does a Lazer mod play: stable's servers rank stable's rules)
+    let unranked = mods & (AUTO | TARGET | osm_render::modselect::LAZER) != 0 || (mania && mods & (HR | RANDOM | COOP) != 0) || convert_keys.is_some_and(|k| !(4..=9).contains(&k)) || osm_beatmap::score::custom_rate(mods)
         || osm_render::addons::altered();
     if not_submitted || unranked { return false }
     // offline (no server) nothing is submitted, so no "Loading results..." either; signed out, stable still waits for one

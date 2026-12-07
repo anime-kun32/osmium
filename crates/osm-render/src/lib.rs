@@ -201,7 +201,7 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     /// what a lazer skin layout's text items show (`hud_layout::Info`, set by the game)
     pub hud_info: std::sync::Arc<hud_layout::Info>,
     /// a lazer layout's pp counter: the gradual calculation and the (time, pp) changes worked out so far (`set_live_pp`)
-    live_pp: Option<std::sync::Arc<(osm_beatmap::pp::LiveFeed, std::sync::Mutex<(usize, i32)>)>>,
+    live_pp: Option<std::sync::Arc<(osm_beatmap::pp::LiveFeed, std::sync::Mutex<(usize, i32, (u32, u32, u32))>)>>,
     /// beatmap skin elements are used (not IgnoreBeatmapSkins / the Visual Settings toggle): its colours and colour skips
     pub beatmap_skin: bool,
     /// the beatmap has a `[Colours]` section (its Combo1-8, possibly none, replace the skin's); those colours; its SliderBorder / SliderTrackOverride
@@ -370,7 +370,7 @@ impl Scene {
     }
     /// The pp counter's calculation (`osm_beatmap::pp::Live`) for a layout that shows one.
     pub fn set_live_pp(&mut self, live: Option<osm_beatmap::pp::LiveFeed>) {
-        self.live_pp = live.map(|l| std::sync::Arc::new((l, std::sync::Mutex::new((0, 0)))));
+        self.live_pp = live.map(|l| std::sync::Arc::new((l, std::sync::Mutex::new((0, 0, (0, 0, 0))))));
     }
 
     /// The pp at `t`: each judged object's pp (worked out as the events come), rolled to over 1000 ms with an ease out like lazer's
@@ -381,12 +381,21 @@ impl Scene {
         // each new event's counts go to the calculation (events only grow; (sent events, running max combo))
         {
             let mut g = sent.lock().ok()?;
-            let (seen, max_combo) = &mut *g;
+            let (seen, max_combo, (objects, ticks, ends)) = &mut *g;
             for e in ev.iter().skip(*seen) {
                 *max_combo = (*max_combo).max(e.combo);
-                let n = self.judged_count(e);
+                // (under the Lazer mod slider heads have results too: the objects judged are the circle / slider / spinner results; its pp
+                // also counts the slider ticks / repeats and tails hit)
+                let lazer = self.judged.lazer.is_some().then(|| {
+                    use osm_beatmap::judge::lazer::{LARGE_BONUS, SMALL_BONUS};
+                    if matches!(e.part, Part::Circle | Part::Final) || (e.part == Part::Spin && !matches!(e.code, SMALL_BONUS | LARGE_BONUS)) { *objects += 1 }
+                    if e.code > 0 && matches!(e.part, Part::Tick | Part::Repeat) { *ticks += 1 }
+                    if e.code > 0 && e.part == Part::End { *ends += 1 }
+                    (*ticks, *ends)
+                });
+                let n = if lazer.is_some() { *objects as i32 } else { self.judged_count(e) };
                 if n <= 0 { continue }
-                feed.send(e.t, n as usize, osm_beatmap::pp::Hits { n300: e.n300 as u32, n100: e.n100 as u32, n50: e.n50 as u32, geki: e.geki as u32, katu: e.katu as u32, miss: e.miss as u32, max_combo: *max_combo as u32 });
+                feed.send(e.t, n as usize, osm_beatmap::pp::Hits { n300: e.n300 as u32, n100: e.n100 as u32, n50: e.n50 as u32, geki: e.geki as u32, katu: e.katu as u32, miss: e.miss as u32, max_combo: *max_combo as u32, lazer_ticks: lazer });
             }
             *seen = (*seen).max(ev.len());
         }
@@ -527,6 +536,10 @@ impl Scene {
     pub(crate) fn grade_of(&self, e: &judge::Event) -> osm_beatmap::score::Grade {
         if self.judged.catch.is_some() { return osm_beatmap::catch::judge::grade(e, self.mods) }
         if let Some(m) = &self.judged.mania { return osm_beatmap::mania::judge::grade(e, m.v2, self.mods) }
+        if let Some(l) = &self.judged.lazer {
+            let i = self.judged.events.iter().rposition(|x| std::ptr::eq(x, e)).or_else(|| self.judged.events.partition_point(|x| x.t <= e.t).checked_sub(1));
+            return osm_beatmap::judge::lazer::grade(i.and_then(|i| l.accuracy.get(i)).copied().unwrap_or(1.0), e.miss, self.mods);
+        }
         // (Target Practice: the score isn't perfect until the play completes)
         if self.judged.target.is_some() { return osm_beatmap::score::target_grade(self.judged.target_accuracy(e), e.n50, e.n300 + e.n100 + e.n50 + e.miss, false, self.mods) }
         osm_beatmap::score::grade(e.n300, e.n100, e.n50, e.miss, self.mods)

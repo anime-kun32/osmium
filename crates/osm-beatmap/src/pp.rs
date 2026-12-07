@@ -2,18 +2,24 @@
 //! DT / NC / HT play at `score::rate` (a custom speed included).
 use rosu_pp::{any::ScoreState, model::mode::GameMode, Beatmap, Difficulty, GradualPerformance, Performance};
 
-/// A play's judgement counts, as stable stores them (mania: geki = 320s, katu = 200s).
+/// A play's judgement counts, as stable stores them (mania: geki = 320s, katu = 200s); a play under the Lazer mod also has its slider
+/// ticks / repeats and tails hit.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Hits { pub n300: u32, pub n100: u32, pub n50: u32, pub geki: u32, pub katu: u32, pub miss: u32, pub max_combo: u32 }
+pub struct Hits { pub n300: u32, pub n100: u32, pub n50: u32, pub geki: u32, pub katu: u32, pub miss: u32, pub max_combo: u32, pub lazer_ticks: Option<(u32, u32)> }
+
+/// rosu-pp's mods and scoring for `mods`: the Lazer mod (osmium's bit) plays by lazer's rules.
+fn split(mods: i32) -> (u32, bool) { ((mods & !crate::score::Mods::LAZER) as u32, mods & crate::score::Mods::LAZER != 0) }
 
 /// pp of a stable play on the `.osu` file `bytes` in play mode `mode` (0 osu!, 1 taiko, 2 catch, 3 mania) with `mods` and its classic
 /// `score` (None when it isn't one, e.g. ScoreV2's); None for a map rosu-pp can't read, can't convert to `mode` or deems too suspicious to rate.
 pub fn performance(bytes: &[u8], mode: i32, mods: i32, h: Hits, score: Option<i32>) -> Option<f64> {
     let map = Beatmap::from_bytes(bytes).ok()?;
     let mode = match mode { 1 => GameMode::Taiko, 2 => GameMode::Catch, 3 => GameMode::Mania, _ => GameMode::Osu };
-    let mut p = Performance::new(&map).try_mode(mode).ok()?.mods(mods as u32).clock_rate(crate::score::rate(mods)).lazer(false)
+    let (m, lazer) = split(mods);
+    let mut p = Performance::new(&map).try_mode(mode).ok()?.mods(m).clock_rate(crate::score::rate(mods)).lazer(lazer)
         .n300(h.n300).n100(h.n100).n50(h.n50).n_geki(h.geki).n_katu(h.katu).misses(h.miss).combo(h.max_combo);
-    if let Some(s) = score { p = p.legacy_total_score(s.max(0) as u32) }
+    if let Some((ticks, ends)) = h.lazer_ticks { p = p.large_tick_hits(ticks).slider_end_hits(ends) }
+    if let (Some(s), false) = (score, lazer) { p = p.legacy_total_score(s.max(0) as u32) }
     p.checked_calculate().ok().map(|a| a.pp())
 }
 
@@ -21,7 +27,7 @@ pub fn performance(bytes: &[u8], mode: i32, mods: i32, h: Hits, score: Option<i3
 pub fn best(bytes: &[u8], mode: i32, mods: i32) -> Option<(f64, f64)> {
     let map = Beatmap::from_bytes(bytes).ok()?;
     let mode = match mode { 1 => GameMode::Taiko, 2 => GameMode::Catch, 3 => GameMode::Mania, _ => GameMode::Osu };
-    let a = Performance::new(&map).try_mode(mode).ok()?.mods(mods as u32).clock_rate(crate::score::rate(mods)).lazer(true).checked_calculate().ok()?;
+    let a = Performance::new(&map).try_mode(mode).ok()?.mods(split(mods).0).clock_rate(crate::score::rate(mods)).lazer(true).checked_calculate().ok()?;
     Some((a.stars(), a.pp()))
 }
 
@@ -32,14 +38,16 @@ impl Live {
     pub fn new(bytes: &[u8], mode: i32, mods: i32) -> Option<Live> {
         let map = Beatmap::from_bytes(bytes).ok()?;
         let mode = match mode { 1 => GameMode::Taiko, 2 => GameMode::Catch, 3 => GameMode::Mania, _ => GameMode::Osu };
-        let gradual = GradualPerformance::new_with_mode(Difficulty::new().mods(mods as u32).clock_rate(crate::score::rate(mods)).lazer(false), &map, mode).ok()?;
+        let (m, lazer) = split(mods);
+        let gradual = GradualPerformance::new_with_mode(Difficulty::new().mods(m).clock_rate(crate::score::rate(mods)).lazer(lazer), &map, mode).ok()?;
         Some(Live { gradual, done: 0, last: 0.0 })
     }
 
     /// The pp once `judged` objects have results `h` (the calculation only goes forward: fewer than before keeps the last value).
     pub fn at(&mut self, judged: usize, h: Hits) -> f64 {
         if judged > self.done {
-            let state = ScoreState { max_combo: h.max_combo, n_geki: h.geki, n_katu: h.katu, n300: h.n300, n100: h.n100, n50: h.n50, misses: h.miss, ..ScoreState::new() };
+            let (osu_large_tick_hits, slider_end_hits) = h.lazer_ticks.unwrap_or_default();
+            let state = ScoreState { max_combo: h.max_combo, n_geki: h.geki, n_katu: h.katu, n300: h.n300, n100: h.n100, n50: h.n50, misses: h.miss, osu_large_tick_hits, slider_end_hits, ..ScoreState::new() };
             if let Some(a) = self.gradual.nth(state, judged - self.done - 1) { self.last = a.pp() }
             self.done = judged;
         }

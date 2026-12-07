@@ -410,7 +410,8 @@ fn tick_sound(bm: &Beatmap, bank: &Bank, mix: &mut Mix, oi: usize, t: f64, pan: 
 
 /// Turns judge events into hit sounds, once each; keeps the per-slider score-point ordinals.
 /// `cinema`: no `spinnerbonus`. `sample_rate`: playback rate of the hit sounds and ticks (`samples_rate`; not the spinner bonus).
-pub struct Scheduler { infos: Vec<Option<SliderInfo>>, ord: Vec<i32>, next: usize, pub cinema: bool, pub sample_rate: f32 }
+/// (`lazer`: per object, its slider plays by the Lazer mod's rules, seen from its head's result: lazer judges the head like a circle)
+pub struct Scheduler { infos: Vec<Option<SliderInfo>>, ord: Vec<i32>, lazer: Vec<bool>, next: usize, pub cinema: bool, pub sample_rate: f32 }
 
 /// Stable plays hit sounds, slider ticks, per-object sample files and storyboard samples at the music's playback rate (DT/NC 1.5,
 /// HT 0.75, pitch included) only when the map sets `SamplesMatchPlaybackRate: 1`.
@@ -421,7 +422,7 @@ pub fn samples_rate(bm: &Beatmap, mods: i32) -> f32 {
 
 impl Scheduler {
     pub fn new(bm: &Beatmap) -> Self {
-        Self { infos: (0..bm.hit_objects.len()).map(|i| SliderInfo::new(bm, i)).collect(), ord: vec![0; bm.hit_objects.len()], next: 0, cinema: false, sample_rate: 1.0 }
+        Self { infos: (0..bm.hit_objects.len()).map(|i| SliderInfo::new(bm, i)).collect(), ord: vec![0; bm.hit_objects.len()], lazer: vec![false; bm.hit_objects.len()], next: 0, cinema: false, sample_rate: 1.0 }
     }
 
     /// Hit sounds for the events not seen by an earlier call (`events` only ever grows).
@@ -436,7 +437,17 @@ impl Scheduler {
             let pan = pan_of(e.pos.0);
             match (e.part, &h.kind) {
                 (Part::Circle, Kind::Circle) if e.code > 0 => object_sound(bm, bank, &mut mix, e.obj, t, pan),
-                (Part::Head, Kind::Slider { .. }) if e.code > 0 => edge_sound(bm, bank, &mut mix, e.obj, 0, t, pan),
+                (Part::Head, Kind::Slider { .. }) => {
+                    if matches!(e.code, judge::H300 | judge::H100 | judge::H50 | judge::MISS) { self.lazer[e.obj] = true }
+                    if e.code > 0 { edge_sound(bm, bank, &mut mix, e.obj, 0, t, pan) }
+                }
+                // lazer: a tick its tick sound, the n-th repeat its node's sound, the tail none (the slider's result plays it)
+                (Part::Tick, Kind::Slider { .. }) if self.lazer[e.obj] => if e.code > 0 { tick_sound(bm, bank, &mut mix, e.obj, t, pan) },
+                (Part::Repeat, Kind::Slider { .. }) if self.lazer[e.obj] => {
+                    self.ord[e.obj] += 1;
+                    if e.code > 0 { edge_sound(bm, bank, &mut mix, e.obj, self.ord[e.obj], t, pan) }
+                }
+                (Part::End, Kind::Slider { .. }) if self.lazer[e.obj] => {}
                 (Part::Tick | Part::Repeat | Part::End, Kind::Slider { slides, .. }) => {
                     // every score point yields exactly one event (hit or miss), in order; the last one is the end (no sound of its own)
                     let p = self.ord[e.obj];
@@ -445,7 +456,8 @@ impl Scheduler {
                     let per_pass = (n / (*slides).max(1)).max(1);
                     if e.code > 0 && e.part != Part::End { if (p + 1) % per_pass > 0 { tick_sound(bm, bank, &mut mix, e.obj, t, pan) } else { edge_sound(bm, bank, &mut mix, e.obj, (p + 1) / per_pass, t, pan) } }
                 }
-                (Part::Final, Kind::Slider { slides, .. }) if e.code > 0 => {
+                // (lazer: only when its tail was hit)
+                (Part::Final, Kind::Slider { slides, .. }) if e.code > 0 && e.code != judge::lazer::IGNORE_HIT => {
                     let mid = h.time + (self.infos[e.obj].as_ref().map_or(h.time, |s| s.end_time) - h.time) / 2;
                     edge_sound(bm, bank, &mut mix, e.obj, if e.t > mid { *slides } else { 0 }, t, pan)
                 }
