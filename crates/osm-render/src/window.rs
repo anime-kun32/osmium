@@ -44,6 +44,27 @@ impl Gl {
         if let Some(b) = &self.blank { return if on { self.window.set_cursor(winit::window::CursorIcon::Default) } else { self.window.set_cursor(b.clone()) } }
         self.window.set_cursor_visible(on)
     }
+    /// WinForms' Form.Opacity: a layered window with a constant alpha of (byte)(a * 255); fully opaque drops the layered style again.
+    #[cfg(windows)]
+    fn opacity(&self, a: f64) {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetWindowLongPtrW(h: isize, i: i32) -> isize;
+            fn SetWindowLongPtrW(h: isize, i: i32, v: isize) -> isize;
+            fn SetLayeredWindowAttributes(h: isize, key: u32, alpha: u8, flags: u32) -> i32;
+        }
+        const GWL_EXSTYLE: i32 = -20;
+        const WS_EX_LAYERED: isize = 0x80000;
+        let Some(h) = self.window.window_handle().ok().and_then(|h| match h.as_raw() { RawWindowHandle::Win32(h) => Some(h.hwnd.get()), _ => None }) else { return };
+        unsafe {
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            if a >= 1.0 { if ex & WS_EX_LAYERED != 0 { SetWindowLongPtrW(h, GWL_EXSTYLE, ex & !WS_EX_LAYERED); } return }
+            if ex & WS_EX_LAYERED == 0 { SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED); }
+            // LWA_ALPHA
+            SetLayeredWindowAttributes(h, 0, (a.max(0.0) * 255.0) as u8, 2);
+        }
+    }
 }
 
 /// GL things on their way from the thread that made them to the one that uses them: a context is handed over only while it is current
@@ -318,6 +339,8 @@ impl State {
         // stable always knows the cursor (it polls the OS position); winit only reports it on motion, so start from the X pointer
         #[cfg(target_os = "linux")]
         if let Some(p) = self.x11.as_ref().and_then(X11::pointer) { (self.mouse, self.os) = (p, p) }
+        #[cfg(windows)]
+        gl.opacity(0.0);
         window.set_visible(true); // mapping is async: the cursor is confined on `Focused`
         self.made = Some(Parked((ctx, surface, glow)));
         // Android: a touch screen, the pointer is always "inside"
@@ -1067,13 +1090,15 @@ impl Window {
         if flip { self.w.show_cursor(i.os_cursor) }
     }
 
-    /// Window opacity (0..1; X11, or a Wayland compositor with alpha-modifier); stops the opening fade.
+    /// Window opacity (0..1; X11, Windows, or a Wayland compositor with alpha-modifier); stops the opening fade.
     pub fn set_opacity(&mut self, a: f64) { self.fade_in = None; self.apply_opacity(a) }
 
     fn apply_opacity(&self, a: f64) {
         #[cfg(target_os = "linux")]
         { let g = self.sh.lock().unwrap(); if let Some(x) = &g.x11 { x.set(a) } if let Some(w) = &g.wl { w.opacity(a) } }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        self.w.opacity(a);
+        #[cfg(not(any(target_os = "linux", windows)))]
         let _ = a;
     }
 
