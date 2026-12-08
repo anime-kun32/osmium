@@ -70,6 +70,8 @@ pub struct Score {
     pub pp: Option<f64>,
     /// a play under the Lazer mod: its accuracy and (slider ticks / repeats, tails) hit, which its accuracy, rank and pp go by
     pub lazer: Option<(f32, (u32, u32))>,
+    /// ...and its statistics as its replay's score info keeps them
+    pub lazer_score: Option<osm_db::LazerScoreInfo>,
 }
 
 impl Score {
@@ -83,6 +85,9 @@ impl Score {
             use osm_beatmap::judge::lazer::Res;
             s.lazer = Some((l.accuracy.last().copied().unwrap_or(1.0) as f32, ((l.count(Res::LargeTickHit)) as u32, l.count(Res::SliderTailHit) as u32)));
             s.perfect = s.max_combo >= l.max_combo;
+            let (stats, max) = l.statistics();
+            let owned = |v: Vec<(&str, i32)>| v.into_iter().map(|(k, n)| (k.to_string(), n)).collect();
+            s.lazer_score = Some(osm_db::LazerScoreInfo { statistics: owned(stats), maximum_statistics: owned(max), total_score_without_mods: l.score_without_mods });
             s.hp = j.events.iter().map(|e| (e.t as f32, (e.hp / 200.0) as f32)).collect();
             return s;
         }

@@ -870,8 +870,10 @@ fn setup(bm: &Beatmap, mods: i32, window_height: u32) -> Setup {
     let radius = difficulty::hit_object_radius(difficulty::cs_scale(d("CircleSize", 5.0), mods), window_height);
     let n = bm.hit_objects.len();
     let target = bm.target.as_deref();
+    // (the Lazer mod: sliders as osu!(lazer) shapes and times them)
+    let lazer_points = (mods & score::Mods::LAZER != 0).then(|| crate::lazer_curve::control_points(bm));
     let objs = bm.hit_objects.iter().enumerate().map(|(i, h)| {
-        let slider = SliderInfo::new(bm, i).map(std::rc::Rc::new);
+        let slider = match &lazer_points { Some((t, v)) => SliderInfo::lazer_with(bm, i, t, v), None => SliderInfo::new(bm, i) }.map(std::rc::Rc::new);
         let (end, spinner) = match &h.kind { Kind::Slider { .. } => (slider.as_ref().map_or(h.time, |s| s.end_time), false), Kind::Spinner { end_time } | Kind::Hold { end_time } => (*end_time, matches!(h.kind, Kind::Spinner { .. })), Kind::Circle => (h.time, false) };
         let off = stacks[i] as f32 * radius / 10.0;
         let req = if spinner { ((end - h.time) as f32 / 1000.0) as f64 * df.spinner_ratio } else { 0.0 } as i32;
@@ -978,6 +980,8 @@ fn calibrate(bm: &Beatmap, s: &Setup, mods: i32) -> (f64, f64, f64, Vec<f64>) {
 /// `start`: objects ending before it get no frames (stable's replay start time; 0 for a normal play).
 #[allow(clippy::neg_cmp_op_on_partial_ord)] // `!(x > y)` is deliberately true for NaN
 pub fn auto_inputs(bm: &Beatmap, mods: i32, start: i32) -> Vec<Input> {
+    // (the Lazer mod: lazer's own Autoplay)
+    if mods & score::Mods::LAZER != 0 { return lazer::auto_inputs(bm, mods) }
     let s = setup(bm, mods, Opts::default().window_height);
     if s.objs.is_empty() { return vec![] }
     // (song ms per real ms) and (real ms per song ms)
@@ -1148,6 +1152,8 @@ pub struct Session {
     /// the events and spinner frames handed out by the last snapshot, reused while nothing was added
     shared: std::cell::RefCell<(std::sync::Arc<Vec<Event>>, std::sync::Arc<Vec<SpinSample>>)>,
     shared_lazer: std::cell::RefCell<Option<std::sync::Arc<lazer::LazerPlay>>>,
+    /// the Lazer mod's replay frames were cleaned up as lazer reads them
+    lazer_frames: bool,
 }
 
 impl Session {
@@ -1160,7 +1166,7 @@ impl Session {
         let osu = opts.mania.is_none() && opts.catch.is_none() && !opts.taiko && bm.target.is_none();
         let start = opts.start.max(0);
         if mods & 0x800 != 0 { for o in s.objs.iter_mut().filter(|o| o.end < start) { (o.judged, o.head_judged) = (true, true) } }
-        let lz = (osu && mods & score::Mods::LAZER != 0).then(|| lazer::Lazer::new(bm, mods, &mut s.objs, s.radius));
+        let lz = (osu && mods & score::Mods::LAZER != 0).then(|| lazer::Lazer::new(bm, mods, &mut s.objs, s.radius, opts.version));
         let (rate, drain, max_hp) = match &lz { Some((_, r, d, ..)) => (*r, d.clone(), vec![200.0; s.objs.len()]), None => (rate, drain, max_hp) };
         let lz = lz.map(|(l, _, _, preempt, radius, w)| { (s.preempt, s.radius, s.w) = (preempt, radius, w); Box::new(l) });
         // Target Practice: no drain (and no health bar)
@@ -1172,7 +1178,7 @@ impl Session {
         let r = Run { mods, old_spinner: opts.version < 20190510, hpdr: s.hpdr, dm: s.dm, mm: s.mm, mul, mulb, rate, time_rate, objs: s.objs, drain: drain.clone(), hp: 200.0, hp_t: t_start, score: 0, combo: 0, n: [0; 4], gk: (0, 0), c100: 0, c50miss: 0, events: vec![], fail: None, follow: vec![], spins: vec![], shakes: vec![], w: s.w, radius: s.radius, preempt: s.preempt, prev_btn: 0, bst: [0; 3], held: false, lnew: false, rnew: false, replay: false, frame: false, last_scorable: 0, sixty: false, update: 0,
             v2, target: bm.target.as_ref().map(|g| TargetRun { rng: g.rng.clone(), hits: Default::default(), ended: None, timing: bm.timing_points.clone() }), aim: None,
             recoveries: if mods & 0x20 == 0 && mods & score::Mods::EASY != 0 { 2 } else { 0 }, recovered: vec![], replay_to_end: opts.replay_to_end, test: opts.test, lazer: lz };
-        let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, catch_up: (i32::MIN, 0), key_spans: Default::default(), lamps: [false; 4], mania: None, catch: None, taiko: None, max_hp: std::sync::Arc::new(max_hp), elapsed_now: None, replay: false, generated: false, sixty_now: None, live_clock: SixtyClock::default(), t: t_start, t_start, t_end, skips: vec![], disp: Default::default(), shared: Default::default(), shared_lazer: Default::default() };
+        let mut session = Self { r, drain, rate, mods, inputs: vec![], k: 0, prev_keys: 0, catch_up: (i32::MIN, 0), key_spans: Default::default(), lamps: [false; 4], mania: None, catch: None, taiko: None, max_hp: std::sync::Arc::new(max_hp), elapsed_now: None, replay: false, generated: false, sixty_now: None, live_clock: SixtyClock::default(), t: t_start, t_start, t_end, skips: vec![], disp: Default::default(), shared: Default::default(), shared_lazer: Default::default(), lazer_frames: false };
         if let Some(mo) = opts.mania {
             let stage = mo.stage(bm, mods);
             let (notes, load_error) = match mania::notes(bm, &stage, &stage.physical_map(mods, mo.seed)) { Ok(n) => (n, None), Err(e) => (vec![], Some(e)) };
@@ -1308,6 +1314,8 @@ impl Session {
     }
 
     pub fn open_follow(&self) -> Vec<(usize, i32)> { self.r.objs.iter().enumerate().filter(|(_, o)| o.slider.is_some() && o.tracking).map(|(i, o)| (i, o.track_since)).collect() }
+    /// Under the Lazer mod with Relax: the buttons Relax holds now (lazer records those in the play's replay).
+    pub fn lazer_relax_keys(&self) -> Option<i32> { self.r.lazer_relax_keys() }
     /// most recent spinner frame
     pub fn last_spin(&self) -> Option<SpinSample> { self.r.spins.last().copied() }
     /// A slider's ball (stacked osu!px) at song time `t`.
@@ -1365,6 +1373,8 @@ impl Session {
             self.t = t;
             return;
         }
+        // a replay under the Lazer mod: lazer's playback
+        if self.r.lazer.is_some() && self.replay { return self.advance_lazer_replay(t_to) }
         // live play: one update per call, at its time (stable judges once per frame with the input as polled then; a frame at the same
         // song time as the last is an update too)
         let live_sixty = (!self.replay).then(|| self.sixty_now.take().unwrap_or_else(|| self.live_clock.tick((t_to - 1) as f64 / self.r.time_rate)));
@@ -1446,6 +1456,47 @@ impl Session {
             } else {
                 r.step_objects(t, cur, btn, new_press, false);
             }
+        }
+    }
+
+    /// `advance_to` for a replay under the Lazer mod, as lazer plays one back: its frames cleaned up as lazer reads a legacy replay,
+    /// then each frame its own update at its own time (several at one ms each get theirs); between frames an update every ms with
+    /// the cursor lerped and the last frame's buttons (lazer at a 1000 Hz update rate).
+    fn advance_lazer_replay(&mut self, t_to: i32) {
+        if !self.lazer_frames {
+            self.lazer_frames = true;
+            lazer::clean_frames(&mut self.inputs);
+        }
+        let r = &mut self.r;
+        let inputs = &self.inputs;
+        let last = inputs.last().map_or(i32::MIN, |i| i.t);
+        r.replay = true;
+        while self.t < t_to && r.fail.is_none() {
+            let t = self.t;
+            let mut any = false;
+            while self.k < inputs.len() && inputs[self.k].t <= t && r.fail.is_none() {
+                let f = inputs[self.k];
+                self.k += 1;
+                any = true;
+                let e = sides(f.keys) & !sides(self.prev_keys);
+                self.prev_keys = f.keys;
+                (r.prev_btn, r.update) = (sides(f.keys), r.update + 1);
+                // (a replay can only fail once its last frame's time is reached)
+                if f.t >= last { r.replay_to_end = true }
+                r.lazer_step(f.t, (f.x, f.y), sides(f.keys), e & 1 != 0, e & 2 != 0);
+            }
+            if !any && r.fail.is_none() {
+                let k = self.k;
+                let cur = if k == 0 { inputs.first().map_or((0.0, 0.0), |i| (i.x, i.y)) } else if k >= inputs.len() { let i = inputs[k - 1]; (i.x, i.y) } else {
+                    let (a, b) = (inputs[k - 1], inputs[k]);
+                    let f = if b.t == a.t { 0.0 } else { ((t - a.t) as f64 / (b.t - a.t) as f64) as f32 };
+                    (a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
+                };
+                if t >= last { r.replay_to_end = true }
+                (r.prev_btn, r.update) = (sides(self.prev_keys), r.update + 1);
+                r.lazer_step(t, cur, sides(self.prev_keys), false, false);
+            }
+            self.t += 1;
         }
     }
 

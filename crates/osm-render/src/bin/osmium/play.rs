@@ -251,6 +251,9 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let replay_addons = replay.as_ref().and(ctx.watch_osr.borrow().as_deref()).and_then(|b| osm_db::parse_osr(b).ok())
         .map(|r| osm_render::addons::RecordedMod::from_lazer_info(r.score.lazer_info.as_deref())).unwrap_or_default();
     let addon_hooks = test.is_none() && (replay.is_none() || !replay_addons.is_empty());
+    // a watched replay's version: under the Lazer mod it tells a lazer-format replay (Relax's presses in its frames) from a legacy one
+    let lazer_version = replay.as_ref().and(ctx.watch_osr.borrow().as_deref()).and_then(|b| osm_db::parse_osr(b).ok()).map(|r| r.score.version)
+        .filter(|_| ctx.mods.get() & osm_render::modselect::LAZER != 0).unwrap_or(Opts::default().version);
     struct ReplayAddons;
     impl Drop for ReplayAddons { fn drop(&mut self) { osm_render::addons::set_replay_mods(None) } }
     let _replay_addons = ReplayAddons;
@@ -321,7 +324,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let catch_colours: Vec<(u8, u8, u8)> = if !vs.skin_off && bm.has_colours { (1..=8).filter_map(|i| bm.colours.get(&format!("Combo{i}")).copied()).collect() }
         else { Some(ctx.sprites().ini.combo_colours()).filter(|c| !c.is_empty()).unwrap_or_else(|| vec![(255, 192, 0), (0, 202, 0), (18, 124, 255), (242, 24, 57)]) };
     let catch_opts = catch.then(|| osm_beatmap::judge::CatchOpts { combo_colours: catch_colours.len() });
-    let mut session = Session::new(&bm, mods, Opts { window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, catch: catch_opts, taiko, start: start_at, test: test.is_some(), ..Opts::default() });
+    let mut session = Session::new(&bm, mods, Opts { version: lazer_version, window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, catch: catch_opts, taiko, start: start_at, test: test.is_some(), ..Opts::default() });
     // stable's mania converter throws on some maps (a slider without repeats), its catch converter on sliders over a minute: the map can't load
     if let Some(e) = session.mania_load_error().or(session.catch_load_error()) {
         eprintln!("map not loaded: {e}");
@@ -838,6 +841,10 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         else if taiko { osm_beatmap::taiko::judge::auto_inputs(session.taiko_objects(), mods, start_at) } else { osm_beatmap::judge::auto_inputs(&bm, mods, start_at) }));
     // played back frame by frame like stable's replay playback (the judge takes each frame at its time)
     if let Some(au) = &auto { session.replay = true; session.generated = generated; for &f in au { session.push(f) } }
+    // the Lazer mod's Autopilot: the cursor jumps to the nearest frame of lazer's Autoplay, one frame further at most each update (the
+    // player's own cursor doesn't count); (frames, current frame)
+    let mut lazer_ap = (mods & osm_render::modselect::LAZER != 0 && mods & osm_render::modselect::AP != 0 && !(replaying || generated) && !mania && !catch && !taiko)
+        .then(|| (osm_beatmap::judge::auto_inputs(&bm, mods, 0), -1i64));
     // the frame in effect at a time, as the game's replay playback walks the list (in its order, on to the next frame once its time has
     // come): the frames before the first one still ahead of `t`, found on the running maximum of their times (replays aren't always in
     // time order: stable's leading placeholder frames at 0 and -1 come before earlier real ones)
@@ -1140,6 +1147,13 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             }
             None => ((mx, my), None),
         };
+        let ap_pos = lazer_ap.as_mut().filter(|a| started && !a.0.is_empty()).map(|(f, cur)| {
+            let k = *cur;
+            if k < f.len() as i64 - 1 && (k < 0 || (f[k as usize + 1].t - t).abs() <= (f[k as usize].t - t).abs()) { *cur += 1 }
+            let p = f[(*cur).max(0) as usize];
+            (p.x, p.y)
+        });
+        let cursor = ap_pos.map_or(cursor, |(x, y)| { let r = h as f32 / 480.0; ((w as f32 - 512.0 * r) / 2.0 + x * r, (h as f32 - 384.0 * r) / 4.0 * 3.0 - 16.0 * r + y * r) });
         // Flashlight follows the game cursor, every frame from the load
         if let Some(fl) = flashlight.as_mut() {
             let combo = session.events().last().map_or(0, |e| e.combo);
@@ -1224,8 +1238,9 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                 None => bm.clamp_spinner_ends(m.len_ms() as i32),
             });
             if clamped && session.events().is_empty() {
-                session = Session::new(&bm, mods, Opts { window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, catch: catch_opts, taiko, ..Opts::default() });
+                session = Session::new(&bm, mods, Opts { version: lazer_version, window_height: h as u32, replay_to_end: ctx.replay_to_end.get(), mania: mania_opts, catch: catch_opts, taiko, ..Opts::default() });
                 frames_sent = 0;
+                if let Some(a) = lazer_ap.as_mut() { *a = (osm_beatmap::judge::auto_inputs(&bm, mods, 0), -1) }
                 if let Some(au) = &auto { session.replay = true; session.generated = generated; for &f in au { session.push(f) } }
                 sched = osm_audio::Scheduler::new(&bm);
                 sched.cinema = cinema;
@@ -1542,7 +1557,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             }
         }
         // (catch's playfield isn't raised 16 like osu!'s)
-        let (x, y) = Scene::screen_to_field(mx, my, w, h);
+        let (x, y) = ap_pos.unwrap_or_else(|| Scene::screen_to_field(mx, my, w, h));
         let y = if catch { y - 16.0 } else { y };
         mouse_lamps.store(replaying || generated || !ctx.opts.borrow().cfg.bool("MouseDisableButtons", false), Relaxed);
         // DisableMouseButtons masks the mouse only while playing (stable's active-play window): in the lead-in, breaks and outro mouse
@@ -1759,7 +1774,9 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             // a catch frame also counts as important when the move / dash keys change (the ruleset's important frames)
             let catch_keys = keys & (osm_beatmap::judge::CATCH_LEFT | osm_beatmap::judge::CATCH_RIGHT | 5);
             if taiko { rec.instant(t, pos, keys & 31, keys >> osm_beatmap::taiko::judge::PRESS_SHIFT & 15) }
-            let rec_important = rec.update(sixty, t, pos, if mania { 0 } else { keys & 31 }, session.events().last(), fail.is_some(), session.v2_portions());
+            // (the Lazer mod's Relax: its own presses are what the replay keeps, as lazer records them)
+            let rec_keys = session.lazer_relax_keys().map_or(keys & 31, |k| k | (keys & 16));
+            let rec_important = rec.update(sixty, t, pos, if mania { 0 } else { rec_keys }, session.events().last(), fail.is_some(), session.v2_portions());
             let moved = catch && std::mem::replace(&mut catch_important, catch_keys) != catch_keys;
             if moved && !rec_important && !sixty { rec.force(t, pos, keys & 31) }
             let important = rec_important || moved;
@@ -2025,7 +2042,7 @@ pub(crate) fn local_play(s: &osm_render::ranking::Score, map_md5: &str, j: &osm_
         mode: if j.mania.is_some() { 3 } else if j.catch.is_some() { 2 } else if j.taiko.is_some() { 1 } else { 0 }, map_md5: map_md5.to_string(), player: s.player.clone(), n300: s.n300, n100: s.n100, n50: s.n50, geki: s.geki, katu: s.katu, miss: s.miss,
         score: s.score, max_combo: s.max_combo, perfect: s.perfect, mods: s.mods, grade: if failed { "F" } else { s.grade() }, ticks: scores::now_ticks(), hp: s.hp.clone(),
         frames: rec.replay(skip_boundary), ghosts: rec.ghosts.clone(), seed: PLAY_SEED.load(Relaxed), online_id: 0, target: s.target,
-        addon_mods: osm_render::addons::played_mods().iter().map(|m| m.json()).collect(),
+        addon_mods: osm_render::addons::played_mods().iter().map(|m| m.json()).collect(), lazer_score: s.lazer_score.clone(),
         speed: osm_beatmap::score::custom_rate(s.mods).then(|| osm_beatmap::score::rate(s.mods)) }
 }
 

@@ -3,6 +3,7 @@ pub mod curve;
 pub mod difficulty;
 pub mod edit;
 pub mod judge;
+pub mod lazer_curve;
 mod loader;
 pub mod catch;
 pub mod taiko;

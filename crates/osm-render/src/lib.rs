@@ -326,6 +326,10 @@ impl Scene {
         let d = |k: &str, def: f64| bm.difficulty.get(k).copied().unwrap_or(def);
         let df = difficulty::compute(d("CircleSize", 5.0), d("OverallDifficulty", 5.0), bm.difficulty.get("ApproachRate").copied().unwrap_or(d("OverallDifficulty", 5.0)), d("SliderMultiplier", 1.4), d("SliderTickRate", 1.0), mods);
         let stacks = stacking::stack_heights(bm, mods);
+        // the Lazer mod: osu!(lazer)'s circle size and slider shapes
+        let lazer = mods & osm_beatmap::score::Mods::LAZER != 0;
+        let lazer_points = lazer.then(|| osm_beatmap::lazer_curve::control_points(bm));
+        let radius = if lazer { judge::lazer::map_radius(bm, mods) } else { df.circle_radius as f32 };
         let bm_combo: Vec<(u8, u8, u8)> = (1..=8).filter_map(|i| bm.colours.get(&format!("Combo{i}")).copied()).collect();
         let colours = if bm.has_colours { bm_combo.clone() } else { DEFAULT_COLOURS.to_vec() };
         // stable's combo numbering and colour index: the object after each break starts a combo; a spinner never advances the
@@ -339,8 +343,8 @@ impl Scene {
             } else if pending || new_combo || i == 0 {
                 (ci, ci_plain, n, pending) = (ci + 1 + h.combo_skip as usize, ci_plain + 1, 1, false);
             } else { n += 1 }
-            let off = stacks[i] as f32 * (df.circle_radius as f32 / 10.0);
-            let slider = SliderInfo::new(bm, i);
+            let off = stacks[i] as f32 * (radius / 10.0);
+            let slider = match &lazer_points { Some((t, v)) => SliderInfo::lazer_with(bm, i, t, v), None => SliderInfo::new(bm, i) };
             let end = match &h.kind { Kind::Slider { .. } => slider.as_ref().map_or(h.time, |s| s.end_time), Kind::Spinner { end_time } | Kind::Hold { end_time } => *end_time, Kind::Circle => h.time };
             let (x, y) = bm.target.as_ref().map_or((h.x as f32 - off, h.y as f32 - off), |g| g.pos[i]);
             Obj { x, y, start: h.time, end, colour: if colours.is_empty() { (255, 255, 255) } else { colours[ci % colours.len()] }, combo_ix: ci, combo_ix_plain: ci_plain, combo_no: n, new_combo: new_combo || i == 0, slider, spinner: matches!(h.kind, Kind::Spinner { .. }), req: if matches!(h.kind, Kind::Spinner { .. }) { (((end - h.time) as f32 / 1000.0) as f64 * df.spinner_ratio) as i32 } else { 0 } }
@@ -352,7 +356,7 @@ impl Scene {
         let end_max = objs.iter().scan(i32::MIN, |m, o| { *m = (*m).max(o.end); Some(*m) }).collect();
         let preempt = if bm.target.is_some() { osm_beatmap::target::PREEMPT } else { df.preempt };
         let target = bm.target.as_ref().map(|_| objs.iter().map(|o| osm_beatmap::slider::beat_length_at(&bm.timing_points, o.start as f64, false) as i32).collect());
-        let mut scene = Self { objs, judged, smoke_last, target, spins, results, head_hit, ev: EventCache::default(), end_max, mods, span, preempt, radius: df.circle_radius as f32, cs_scale: difficulty::cs_scale(d("CircleSize", 5.0), mods), stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, snaking_out: false, combo_burst: false, combo_ball: true, key_overlay: true, key_overlay_on_top: false, mouse_lamps: true, cursor_sub_ms: false, cursor_smooth: false, ruleset_hud_off: false, interface: true, break_interface: vec![], lead_in: -skip::song_start(bm, preempt, 0), layers: (1.0, 1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
+        let mut scene = Self { objs, judged, smoke_last, target, spins, results, head_hit, ev: EventCache::default(), end_max, mods, span, preempt, radius, cs_scale: difficulty::cs_scale(d("CircleSize", 5.0), mods), stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, snaking_out: false, combo_burst: false, combo_ball: true, key_overlay: true, key_overlay_on_top: false, mouse_lamps: true, cursor_sub_ms: false, cursor_smooth: false, ruleset_hud_off: false, interface: true, break_interface: vec![], lead_in: -skip::song_start(bm, preempt, 0), layers: (1.0, 1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
             // countdown on when the key is missing (stable's default)
             warnings: skinned::warning_flashes(&bm.breaks, span.0, preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, score_meter: 2, score_meter_scale: 1.0, hud_info: Default::default(), live_pp: None, hit_lighting: true, my_pc_sucks: false, hidden_first_approach: true, cursor_out: None, mod_icons_at: None, mod_icons_stay: false, mod_half: 0, flashlight: None, knob_scale: None, completed: None, frozen: None, draws: Default::default(), mania: None, catch: None, taiko: None,
             overlay_above: match bm.general.get("OverlayPosition").map(|v| v.trim().to_ascii_lowercase()).as_deref() { Some("above" | "2") => Some(true), Some("below" | "1") => Some(false), _ => None },

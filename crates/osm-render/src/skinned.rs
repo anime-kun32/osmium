@@ -1231,7 +1231,8 @@ impl Scene {
                     // ticks within a circle radius (stable's, from the window height) of the head or the curve's end still score but get no sprite
                     let hr = osm_beatmap::difficulty::hit_object_radius(self.cs_scale, h as u32);
                     let near = |e: (f32, f32)| (q.0 - e.0).powi(2) + (q.1 - e.1).powi(2) < hr * hr;
-                    if near(sl.path[0]) || near(sl.path[sl.path.len() - 1]) { continue }
+                    // (lazer's ticks all get theirs)
+                    if sl.lazer.is_none() && (near(sl.path[0]) || near(sl.path[sl.path.len() - 1])) { continue }
                     let (tx, ty) = at(q.0 + off, q.1 + off);
                     // Hidden: ticks fade out over the last second before the tick
                     let hd = if hidden { 1.0 - ((t - (p - 1000).max(0)) as f32 / 1000.0).clamp(0.0, 1.0) } else { 1.0 };
@@ -1249,9 +1250,15 @@ impl Scene {
                     let (hs, ha) = (1.0 + 0.4 * ease_out(h), 1.0 - h);
                     // the pass end (`vector9`): path end on even passes, path start on odd ones; `vector10` = the other end of its last segment
                     let n = sl.path.len();
-                    let (mut end_pt, prev_pt) = if r % 2 == 0 { (sl.path[n - 1], sl.path[n.saturating_sub(2)]) } else { (sl.path[0], sl.path[1.min(n - 1)]) };
-                    // snaking out (osu!(lazer)'s): end circles ride the ends of the shrinking body
-                    if self.snaked_out(oi, t) { end_pt = if r % 2 == 0 { body[body.len() - 1] } else { body[0] } }
+                    let (mut end_pt, mut prev_pt) = if r % 2 == 0 { (sl.path[n - 1], sl.path[n.saturating_sub(2)]) } else { (sl.path[0], sl.path[1.min(n - 1)]) };
+                    // snaking out (osu!(lazer)'s): end circles ride the ends of the shrinking body, the arrow aiming at the body's first
+                    // point from there that isn't on the circle (a collapsed body keeps the old aim, shifted along)
+                    if self.snaked_out(oi, t) {
+                        let mut pts: Box<dyn Iterator<Item = (f32, f32)>> = if r % 2 == 0 { Box::new(body.iter().rev().copied()) } else { Box::new(body.iter().copied()) };
+                        let e = pts.next().unwrap_or(end_pt);
+                        prev_pt = pts.find(|p| (p.0 - e.0).abs() > 1e-3 || (p.1 - e.1).abs() > 1e-3).unwrap_or((e.0 + prev_pt.0 - end_pt.0, e.1 + prev_pt.1 - end_pt.1));
+                        end_pt = e;
+                    }
                     let (ex, ey) = at(end_pt.0 + off, end_pt.1 + off);
                     // circle fade-in [appear, min(e, appear + 400)]; Hidden: the first fades out over [start - 0.6p, start - 0.3p], later ones are removed
                     let ca = if hidden {

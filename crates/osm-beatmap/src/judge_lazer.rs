@@ -10,7 +10,7 @@
 //! shortcut: slider paths are stable's curve (lazer's own approximation differs by sub-pixel amounts); upgrade with lazer's path code.
 //! shortcut: a judged circle counts as a notelock blocker forever (lazer drops it once its hit animation ends); upgrade with lifetimes.
 use super::{Event, Obj, Part, Run, SpinSample, END_MISS, H100, H300, H50, HEAD, MISS, SLIDER_END, TICK, TICK_MISS};
-use crate::{score::Mods, slider, Beatmap, Kind};
+use crate::{score::Mods, Beatmap, Kind};
 
 /// A slider's own result, which lazer never shows: something on it was hit (with / without its tail) or nothing was.
 pub const IGNORE_HIT_TAIL: i32 = 2;
@@ -61,10 +61,17 @@ fn adjusted(v: f64, hr: f32, mods: i32) -> f64 {
 
 /// The map's (CS, AR, OD, HP) with Easy / Hard Rock.
 fn difficulty(bm: &Beatmap, mods: i32) -> (f64, f64, f64, f64) {
-    let d = |k: &str, def: f64| bm.difficulty.get(k).copied().unwrap_or(def);
+    // (lazer keeps the map's values within 0..10)
+    let d = |k: &str, def: f64| bm.difficulty.get(k).copied().unwrap_or(def).clamp(0.0, 10.0);
     let od = d("OverallDifficulty", 5.0);
     (adjusted(d("CircleSize", 5.0), 1.3, mods), adjusted(d("ApproachRate", od), 1.4, mods), adjusted(od, 1.4, mods), adjusted(d("HPDrainRate", 5.0), 1.4, mods))
 }
+
+/// The approach time of `bm` with `mods`.
+pub fn map_preempt(bm: &Beatmap, mods: i32) -> i32 { preempt(difficulty(bm, mods).1) }
+
+/// The circle radius (osu! px) of `bm` with `mods`.
+pub fn map_radius(bm: &Beatmap, mods: i32) -> f32 { radius(difficulty(bm, mods).0) }
 
 /// The hit windows (great, ok, meh) in ms for overall difficulty `od`: |offset| at most this gives that result.
 pub fn hit_windows(od: f64) -> [f64; 3] { [(80.0, 50.0, 20.0), (140.0, 100.0, 60.0), (200.0, 150.0, 100.0)].map(|(a, b, c)| range(od, a, b, c).floor() - 0.5) }
@@ -111,13 +118,20 @@ pub fn grade(accuracy: f64, misses: i32, mods: i32) -> crate::score::Grade {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LazerPlay {
     pub accuracy: Vec<f64>,
-    /// counts per `Res::ALL`
-    pub counts: [i32; 11],
+    /// counts per `Res::ALL`, a perfect play's
+    pub counts: [i32; 11], pub max_counts: [i32; 11],
     pub max_combo: i32,
+    /// the total before lazer's mod multiplier, last result's
+    pub score_without_mods: i64,
 }
 
 impl LazerPlay {
     pub fn count(&self, r: Res) -> i32 { self.counts[Res::ALL.iter().position(|&x| x == r).unwrap()] }
+    /// (lazer's name, count) of every result, and a perfect play's
+    #[allow(clippy::type_complexity)]
+    pub fn statistics(&self) -> (Vec<(&'static str, i32)>, Vec<(&'static str, i32)>) {
+        (Res::ALL.iter().zip(self.counts).map(|(r, n)| (r.key(), n)).collect(), Res::ALL.iter().zip(self.max_counts).map(|(r, n)| (r.key(), n)).collect())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -157,6 +171,8 @@ struct LObj {
     new_combo: bool, last_in_combo: bool,
     /// its own result was a hit (circle, slider, spinner)
     hit: bool,
+    /// when its drawable expires once judged: 800 ms after a circle's result, 240 ms after a slider's end
+    expires: Option<f64>,
     // slider
     nested: Vec<Nested>, end: f64, duration: f64, slides: i32, length: f64,
     action: Option<i32>, accept_after: Option<i32>, last_pressed: i32, tracking: bool, mouse: bool,
@@ -177,27 +193,18 @@ pub(super) struct Lazer {
     multiplier: f64, combo_result: u8, retries: i32,
     pub(super) play: LazerPlay,
     relax: Relax, prev_cur: Option<(f32, f32)>, prev_t: Option<i32>,
-}
-
-/// lazer's slider velocity and tick spacing (osu! px per ms, px) for slider `i`.
-fn slider_speed(bm: &Beatmap, i: usize) -> (f64, f64) {
-    let t = bm.hit_objects[i].time as f64;
-    let (sm, tr) = (bm.difficulty.get("SliderMultiplier").copied().unwrap_or(1.4), bm.difficulty.get("SliderTickRate").copied().unwrap_or(1.0));
-    let (adjusted, raw) = (slider::beat_length_at(&bm.timing_points, t, true), slider::beat_length_at(&bm.timing_points, t, false));
-    if adjusted <= 0.0 { return (0.0, f64::INFINITY) }
-    let velocity = 100.0 * sm / adjusted;
-    // (maps before format 8 space ticks without the slider velocity)
-    let tick = if bm.format_version < 8 { 100.0 * sm / tr } else { velocity * raw / tr };
-    (velocity, tick)
+    /// a replay recorded by lazer (or as lazer records them): Relax's presses are in its frames
+    lazer_format: bool,
 }
 
 /// A slider's head, ticks, repeats and tail in time order (lazer's slider event generator; its legacy last tick isn't judged).
-fn slider_nested(start: f64, span: f64, velocity: f64, tick: f64, length: f64, slides: i32) -> Vec<Nested> {
+/// (`whole`: the slider's duration, end − start, which progress along it is measured over)
+fn slider_nested(start: f64, span: f64, velocity: f64, tick: f64, length: f64, slides: i32, whole: f64) -> Vec<Nested> {
     let length = length.min(100000.0);
     let tick = tick.clamp(0.0, length);
     let min_from_end = velocity * 10.0;
     let duration = span * slides as f64;
-    let progress = |t: f64| if duration > 0.0 { ((t - start) / duration).clamp(0.0, 1.0) } else { 0.0 };
+    let progress = |t: f64| if whole > 0.0 { ((t - start) / whole).clamp(0.0, 1.0) } else { 0.0 };
     let mut out = vec![Nested { t: start, kind: NKind::Head, progress: 0.0, judged: None }];
     for s in 0..slides {
         let span_start = start + s as f64 * span;
@@ -222,6 +229,11 @@ fn slider_nested(start: f64, span: f64, velocity: f64, tick: f64, length: f64, s
     out
 }
 
+/// The times of a slider's ticks, repeats and tail (lazer's nested objects after its head).
+pub fn nested_times(start: f64, span: f64, velocity: f64, tick: f64, length: f64, slides: i32) -> Vec<f64> {
+    slider_nested(start, span, velocity, tick, length, slides, span * slides as f64).iter().skip(1).map(|n| n.t).collect()
+}
+
 /// The judgements a perfect play gets, in lazer's order (each object's nested results before its own).
 fn perfect_results(objs: &[LObj], spinner: impl Fn(usize) -> bool) -> Vec<(usize, Of, Res, f64)> {
     let mut out = vec![];
@@ -244,25 +256,29 @@ impl Lazer {
     /// The lazer rules for `bm` with `mods`, re-placing `objs` (stacked with lazer's circle size). Returns it with its drain rate
     /// (health 0..200 per ms), drain spans, approach time, circle radius and (great, ok, meh) windows rounded down to whole ms.
     #[allow(clippy::type_complexity)]
-    pub(super) fn new(bm: &Beatmap, mods: i32, objs: &mut [Obj], stable_radius: f32) -> (Self, f64, Vec<(i32, i32, f64)>, i32, f32, [i32; 3]) {
+    pub(super) fn new(bm: &Beatmap, mods: i32, objs: &mut [Obj], stable_radius: f32, version: i32) -> (Self, f64, Vec<(i32, i32, f64)>, i32, f32, [i32; 3]) {
         let (cs, ar, od, hp) = difficulty(bm, mods);
         let (windows, r, preempt) = (hit_windows(od), radius(cs), preempt(ar));
         let n = objs.len();
         let spinner = |i: usize| matches!(bm.hit_objects[i].kind, Kind::Spinner { .. });
+        // lazer starts a combo with the first object after a break
+        let mut after_break = vec![false; n];
+        let mut b = 0;
+        for (i, h) in bm.hit_objects.iter().enumerate() {
+            while b < bm.breaks.len() && bm.breaks[b].0.max(bm.breaks[b].1) < h.time { after_break[i] = true; b += 1 }
+        }
+        let new_combo = |i: usize| after_break[i] || if spinner(i) { bm.hit_objects[i].file_new_combo } else { bm.hit_objects[i].new_combo };
         let mut lo: Vec<LObj> = (0..n).map(|i| {
             let h = &bm.hit_objects[i];
-            let next = bm.hit_objects.get(i + 1);
             let mut o = LObj {
-                new_combo: if spinner(i) { h.file_new_combo } else { h.new_combo },
-                last_in_combo: next.is_some_and(|x| !matches!(x.kind, Kind::Spinner { .. }) && x.new_combo),
+                new_combo: new_combo(i),
+                last_in_combo: i + 1 < n && !spinner(i + 1) && new_combo(i + 1),
                 end: objs[i].end as f64, ..Default::default()
             };
-            if let (Some(sl), Kind::Slider { .. }) = (&objs[i].slider, &h.kind) {
-                let (velocity, tick) = slider_speed(bm, i);
-                let span = if velocity > 0.0 { sl.length / velocity } else { 0.0 };
-                (o.slides, o.length, o.duration) = (sl.slides, sl.length, span * sl.slides as f64);
-                o.end = h.time as f64 + o.duration;
-                o.nested = slider_nested(h.time as f64, span, velocity, tick, sl.length, sl.slides);
+            if let (Some(sl), Some(lt)) = (&objs[i].slider, objs[i].slider.as_ref().and_then(|s| s.lazer.as_ref())) {
+                (o.slides, o.length, o.duration) = (sl.slides, sl.length, lt.duration(sl.slides));
+                o.end = lt.end;
+                o.nested = slider_nested(h.time as f64, lt.span, lt.velocity, lt.tick_distance, sl.length, sl.slides, o.duration);
             }
             if let Kind::Spinner { end_time } = h.kind {
                 let secs = (end_time - h.time) as f64 / 1000.0;
@@ -280,7 +296,7 @@ impl Lazer {
             if o.judged { for x in &mut l.nested { x.judged = Some(true) } if let Some(s) = &mut l.spin { s.ticks_done = s.ticks } }
         }
         let mut lz = Self { windows, hp, preempt, objs: vec![], base: 0.0, base_max: 0.0, judged_acc: 0, combo_portion: 0.0, bonus: 0.0, max_base: 0.0, max_combo_portion: 0.0, max_judged_acc: 0, max_combo: 0,
-            multiplier: mod_multiplier(mods), combo_result: 2, retries: if mods & Mods::EASY != 0 { 2 } else { 0 }, play: LazerPlay::default(), relax: Relax::default(), prev_cur: None, prev_t: None };
+            multiplier: mod_multiplier(mods), combo_result: 2, retries: if mods & Mods::EASY != 0 { 2 } else { 0 }, play: LazerPlay::default(), relax: Relax::default(), prev_cur: None, prev_t: None, lazer_format: version >= 30000000 };
         // a perfect play: the score maxima and the health gains the drain rate is fitted to
         let perfect = perfect_results(&lo, spinner);
         let mut combo = 0;
@@ -291,6 +307,7 @@ impl Lazer {
             if res.affects_accuracy() { lz.max_base += res.base(); lz.max_judged_acc += 1 }
             if !res.is_bonus() && res.scorable() { lz.max_combo_portion += res.base() * (combo as f64).sqrt() }
             if !res.is_bonus() { gains.push((t, lz.health_gain(res, of))) }
+            lz.play.max_counts[Res::ALL.iter().position(|&x| x == res).unwrap()] += 1;
             let _ = i;
         }
         lz.play.max_combo = lz.max_combo;
@@ -364,6 +381,9 @@ fn drain_rate(gains: &[(f64, f64)], start: f64, breaks: &[(i32, i32)], target: f
 }
 
 impl Run {
+    /// Relax's buttons now (1 left, 2 right), under the Lazer mod and Relax.
+    pub(super) fn lazer_relax_keys(&self) -> Option<i32> { self.lazer.as_ref().filter(|_| self.mods & Mods::RELAX != 0).map(|l| l.relax.pressed) }
+
     fn lz_alive(&self, lz: &Lazer, t: i32) -> usize { self.objs.partition_point(|o| o.start - lz.preempt <= t) }
 
     fn lz_hovered(&self, i: usize, p: (f32, f32)) -> bool {
@@ -373,11 +393,10 @@ impl Run {
 
     /// A slider's follow position at whole-slider `progress` (0..1), stacked.
     fn lz_curve(&self, lz: &Lazer, i: usize, progress: f64) -> (f32, f32) {
-        let (o, l) = (&self.objs[i], &lz.objs[i]);
-        let Some(sl) = &o.slider else { return o.pos };
-        let p = progress.clamp(0.0, 1.0) * l.slides as f64;
-        let q = if (p as i32) % 2 == 1 { 1.0 - p % 1.0 } else { p % 1.0 };
-        self.slider_pos(i, sl.at_distance((q * l.length) as f32))
+        let _ = lz;
+        let o = &self.objs[i];
+        let Some((sl, lt)) = o.slider.as_ref().and_then(|s| Some((s, s.lazer.as_ref()?))) else { return o.pos };
+        self.slider_pos(i, lt.curve_at(sl.slides, progress))
     }
 
     fn lz_in_follow(&self, lz: &Lazer, i: usize, t: i32, cur: (f32, f32), expanded: bool) -> bool {
@@ -399,14 +418,14 @@ impl Run {
         let hi = self.lz_alive(&lz, t);
         // a cursor move reaches the sliders and spinners on screen (they forget it when they appear)
         if moved { for l in &mut lz.objs[..hi] { l.mouse = true; if let Some(s) = &mut l.spin { s.mouse = true } } }
-        // (Relax ignores the player's buttons: it presses for them)
-        // shortcut: a lazer-recorded Relax replay already holds Relax's presses, which lazer then uses; osmium presses again from the
-        // cursor (the same presses unless lazer's frames fell elsewhere); upgrade by using the recorded presses for lazer replays.
-        let held = if self.mods & Mods::RELAX != 0 { self.lz_relax(&mut lz, t, cur) } else {
+        // Relax presses for the player (whose own buttons don't count live); a lazer-format replay already holds its presses, a legacy
+        // one gets them on top of its own
+        let relax = self.mods & Mods::RELAX != 0 && !(self.replay && lz.lazer_format);
+        if !relax || self.replay {
             if lnew { self.lz_press(&mut lz, t, cur, 1) }
             if rnew && self.fail.is_none() { self.lz_press(&mut lz, t, cur, 2) }
-            held
-        };
+        }
+        let held = if relax { let r = self.lz_relax(&mut lz, t, cur); if self.replay { held | r } else { r } } else { held };
         for i in (0..hi).rev() {
             if self.fail.is_some() { break }
             if lz.objs[i].spin.is_some() { self.lz_spinner(&mut lz, i, t, cur, held, elapsed) }
@@ -427,7 +446,8 @@ impl Run {
         let start = self.objs[i].start;
         let res = lz.result_for((t - start) as f64);
         // blocked while the last circle or slider head before it is unjudged and still ahead in time
-        let before = (0..i).rev().find(|&j| self.objs[j].start < start && lz.objs[j].spin.is_none());
+        // (among the objects still on screen)
+        let before = (0..i).rev().find(|&j| self.objs[j].start < start && lz.objs[j].spin.is_none() && lz.objs[j].expires.is_none_or(|e| (t as f64) < e));
         let blocked = before.is_some_and(|j| { let o = &self.objs[j]; !(if o.slider.is_some() { o.head_judged } else { o.judged }) && t < o.start });
         let is_slider = self.objs[i].slider.is_some();
         match res.filter(|_| !blocked) {
@@ -461,7 +481,7 @@ impl Run {
         let all = due.iter().all(|&k| { let c = self.lz_curve(lz, i, lz.objs[i].nested[k].progress); (c.0 - cur.0).powi(2) + (c.1 - cur.1).powi(2) <= r * r });
         for k in due { self.lz_nested(lz, i, k, all, t) }
         let inner = self.lz_in_follow(lz, i, t, cur, false);
-        let held = if self.mods & Mods::RELAX != 0 { lz.relax.pressed } else { self.prev_btn };
+        let held = if self.mods & Mods::RELAX != 0 && !(self.replay && lz.lazer_format) { lz.relax.pressed | if self.replay { self.prev_btn } else { 0 } } else { self.prev_btn };
         self.lz_track(lz, i, t, all || inner, held);
     }
 
@@ -483,7 +503,7 @@ impl Run {
     fn lz_nested(&mut self, lz: &mut Lazer, i: usize, k: usize, hit: bool, t: i32) {
         lz.objs[i].nested[k].judged = Some(hit);
         let n = lz.objs[i].nested[k];
-        let (of, max, miss) = match n.kind { NKind::Tail => (Of::Tail, Res::SliderTailHit, Res::LargeTickMiss), NKind::Repeat => (Of::Repeat, Res::LargeTickHit, Res::LargeTickMiss), _ => (Of::Tick, Res::LargeTickHit, Res::LargeTickMiss) };
+        let (of, max, miss) = match n.kind { NKind::Tail => (Of::Tail, Res::SliderTailHit, Res::IgnoreMiss), NKind::Repeat => (Of::Repeat, Res::LargeTickHit, Res::LargeTickMiss), _ => (Of::Tick, Res::LargeTickHit, Res::LargeTickMiss) };
         let pos = self.lz_curve(lz, i, n.progress);
         self.lz_apply_at(lz, i, of, if hit { max } else { miss }, max, t, pos);
     }
@@ -538,7 +558,8 @@ impl Run {
         let rate = crate::score::rate(self.mods) as f32;
         let spun_out = self.mods & Mods::SPUN_OUT != 0;
         let judged = self.objs[i].judged;
-        let centre = self.objs[i].pos;
+        // (lazer puts every spinner at the playfield's centre)
+        let centre = (256.0f32, 192.0f32);
         let s = lz.objs[i].spin.as_mut().unwrap();
         let spinnable = start <= t && t < end;
         let add = |s: &mut Spin, delta: f32| if spinnable { let d = delta * rate.abs(); s.rotation += d; s.report(d) };
@@ -559,6 +580,7 @@ impl Run {
         let progress = s.progress();
         if t >= start && t >= end {
             // the end: unearned bonus spins lapse, then the spinner's own result
+            lz.play.counts[Res::ALL.iter().position(|&x| x == Res::IgnoreMiss).unwrap()] += s.ticks - s.ticks_done;
             s.ticks_done = s.ticks;
             let res = if progress >= 1.0 { Res::Great } else if progress > 0.9 { Res::Ok } else if progress > 0.75 { Res::Meh } else { Res::Miss };
             self.objs[i].judged = true;
@@ -597,6 +619,7 @@ impl Run {
             let o = &self.objs[i];
             if (t as f64) < o.start as f64 - 12.0 { break }
             if o.start - lz.preempt > t { break }
+            if lz.objs[i].expires.is_some_and(|e| t as f64 >= e) { continue }
             if lz.objs[i].hit || (o.end != o.start && (t as f64) > lz.objs[i].end) { continue }
             let circle = |r: &Self| r.lz_hovered(i, cur) && (t - r.objs[i].start) as f64 <= lz.windows[2];
             if lz.objs[i].spin.is_some() { hold |= lz.objs[i].spin.as_ref().unwrap().required > 0 }
@@ -633,7 +656,10 @@ impl Run {
         // health: the combo's worst result so far decides the bonus its last object's hit adds
         let top = matches!(of, Of::Circle | Of::Slider | Of::Spinner);
         let (new_combo, last_in_combo) = (lz.objs[i].new_combo, lz.objs[i].last_in_combo);
-        if top { lz.objs[i].hit = res.is_hit() }
+        if top {
+            lz.objs[i].hit = res.is_hit();
+            lz.objs[i].expires = match of { Of::Circle => Some(t as f64 + 800.0), Of::Slider => Some(lz.objs[i].end + 240.0), _ => None };
+        }
         if top && new_combo { lz.combo_result = 2 }
         match res { Res::LargeTickMiss | Res::Ok => lz.combo_result = lz.combo_result.min(1), Res::Meh | Res::Miss => lz.combo_result = 0, _ => {} }
         if of == Of::Tail && !res.is_hit() { lz.combo_result = lz.combo_result.min(1) }
@@ -644,7 +670,7 @@ impl Run {
         let low = !max.is_bonus() && res != Res::IgnoreHit && self.hp / 200.0 < 1e-7;
         let sd = self.mods & 0x20 != 0 && res.affects_combo() && !res.is_hit();
         let relevant = |r: Res| r.affects_accuracy() || r.affects_combo();
-        let min = match max { Res::Great => Res::Miss, Res::IgnoreHit | Res::SmallBonus | Res::LargeBonus => Res::IgnoreMiss, _ => Res::LargeTickMiss };
+        let min = match max { Res::Great => Res::Miss, Res::IgnoreHit | Res::SmallBonus | Res::LargeBonus | Res::SliderTailHit => Res::IgnoreMiss, _ => Res::LargeTickMiss };
         let pf = self.mods & Mods::PERFECT != 0 && (relevant(min) || relevant(max) || relevant(res)) && res != max;
         let can_fail = self.mods & Mods::NO_FAIL == 0 && (!self.replay || self.replay_to_end) && !self.test;
         if (low || sd || pf) && can_fail {
@@ -660,6 +686,7 @@ impl Run {
         let acc_progress = if lz.max_judged_acc > 0 { lz.judged_acc as f64 / lz.max_judged_acc as f64 } else { 1.0 };
         let raw = (500000.0 * accuracy * combo_progress + 500000.0 * accuracy.powi(5) * acc_progress + lz.bonus).round_ties_even();
         self.score = (raw * lz.multiplier).round_ties_even() as i32;
+        lz.play.score_without_mods = raw as i64;
         match res { Res::Great => self.n[0] += 1, Res::Ok => self.n[1] += 1, Res::Meh => self.n[2] += 1, Res::Miss => self.n[3] += 1, _ => {} }
         lz.play.counts[Res::ALL.iter().position(|&x| x == res).unwrap()] += 1;
         lz.play.accuracy.push(accuracy);
@@ -670,6 +697,18 @@ impl Run {
     }
 }
 
+/// A legacy replay's frames as lazer reads them: stable's two leading frames put in order, its (256, −500) placeholder frames
+/// dropped, then any frame earlier than the one before it.
+pub fn clean_frames(f: &mut Vec<super::Input>) {
+    if f.len() >= 2 && f[1].t < f[0].t { (f[1].t, f[0].t) = (f[0].t, 0) }
+    if f.len() >= 3 && f[0].t > f[2].t { (f[0].t, f[1].t) = (f[2].t, f[2].t) }
+    let placeholder = |i: &super::Input| i.x == 256.0 && i.y == -500.0;
+    if f.len() >= 2 && placeholder(&f[1]) { f.remove(1); }
+    if !f.is_empty() && placeholder(&f[0]) { f.remove(0); }
+    let mut last = i32::MIN;
+    f.retain(|i| { let keep = i.t >= last; if keep { last = i.t } keep });
+}
+
 /// The event code a result shows as (stable's codes, so sounds and drawing follow).
 fn code_of(of: Of, res: Res) -> i32 {
     match res {
@@ -678,7 +717,7 @@ fn code_of(of: Of, res: Res) -> i32 {
         Res::LargeTickMiss => if of == Of::Tail { END_MISS } else { TICK_MISS },
         Res::SliderTailHit => SLIDER_END,
         Res::SmallBonus => SMALL_BONUS, Res::LargeBonus => LARGE_BONUS,
-        Res::IgnoreHit => IGNORE_HIT, Res::IgnoreMiss => IGNORE_MISS,
+        Res::IgnoreHit => IGNORE_HIT, Res::IgnoreMiss => if of == Of::Tail { END_MISS } else { IGNORE_MISS },
     }
 }
 
@@ -704,13 +743,13 @@ mod tests {
     #[test]
     fn slider_parts() {
         // 2 passes of 100 px at 0.1 px/ms, ticks every 25 px: 3 ticks a pass, a repeat, the tail
-        let n = slider_nested(0.0, 1000.0, 0.1, 25.0, 100.0, 2);
+        let n = slider_nested(0.0, 1000.0, 0.1, 25.0, 100.0, 2, 2000.0);
         let kinds: Vec<_> = n.iter().map(|x| x.kind).collect();
         use NKind::*;
         assert_eq!(kinds, vec![Head, Tick, Tick, Tick, Repeat, Tick, Tick, Tick, Tail]);
         assert_eq!(n.iter().map(|x| x.t).collect::<Vec<_>>(), vec![0.0, 250.0, 500.0, 750.0, 1000.0, 1250.0, 1500.0, 1750.0, 2000.0]);
         // a tick within 10 ms of travel of the end is dropped
-        assert_eq!(slider_nested(0.0, 1000.0, 0.1, 99.5, 100.0, 1).len(), 2);
+        assert_eq!(slider_nested(0.0, 1000.0, 0.1, 99.5, 100.0, 1, 1000.0).len(), 2);
     }
 
     #[test]
@@ -732,4 +771,159 @@ mod tests {
         for &(_, a) in &gains { h -= 500.0 * r; low = low.min(h); h = (h + a).min(1.0) }
         assert!((low - 0.9).abs() <= 0.01, "{low}");
     }
+}
+
+/// osu!(lazer)'s Autoplay for `bm` with `mods` (its `OsuAutoGenerator`): eased moves at 60 Hz (× rate) from 100 ms (× rate) after each
+/// object shows, buttons alternating on streams under 266 ms apart, the ball followed, spinners spun on a 50 px circle. Frame times
+/// are rounded down to whole ms. Its frames share button lists the way lazer's do (a later click rewrites them).
+pub fn auto_inputs(bm: &Beatmap, mods: i32) -> Vec<super::Input> {
+    let mut s = super::setup(bm, mods, super::Opts::default().window_height);
+    if s.objs.is_empty() { return vec![] }
+    let (lz, ..) = Lazer::new(bm, mods, &mut s.objs, s.radius, 0);
+    let radius = map_radius(bm, mods);
+    let rate = crate::score::rate(mods);
+    let delay = 1000.0 / 60.0 * rate;
+    let centre = (256.0f32, 192.0f32);
+    // frames: (time, position, button list id, key-up frame); button lists: bits 1 left, 2 right
+    let mut frames: Vec<(f64, (f32, f32), usize, bool)> = vec![];
+    let mut lists: Vec<u8> = vec![];
+    let new_list = |lists: &mut Vec<u8>, b: u8| { lists.push(b); lists.len() - 1 };
+    let insertion = |frames: &[(f64, (f32, f32), usize, bool)], t: f64| {
+        // .NET's BinarySearch on time, then past the run of equal times
+        let (mut lo, mut hi) = (0i64, frames.len() as i64 - 1);
+        let mut found = None;
+        while lo <= hi { let m = lo + ((hi - lo) >> 1); let x = frames[m as usize].0; if x == t { found = Some(m as usize); break } if x < t { lo = m + 1 } else { hi = m - 1 } }
+        match found { None => lo as usize, Some(mut i) => { while i < frames.len() && frames[i].0 == t { i += 1 } i } }
+    };
+    let ease = |e: u8, x: f64| match e { 1 => x * (2.0 - x), 2 => x * x, _ => x };
+    let value_at = |time: f64, a: (f32, f32), b: (f32, f32), t0: f64, t1: f64, e: u8| {
+        let (cur, dur) = ((time - t0) as f32, (t1 - t0) as f32);
+        if dur == 0.0 || cur == 0.0 { return a }
+        let k = ease(e, (cur / dur) as f64) as f32;
+        (a.0 + k * (b.0 - a.0), a.1 + k * (b.1 - a.1))
+    };
+    let first = s.objs[0].start as f64;
+    let l0 = new_list(&mut lists, 0);
+    frames.push((first - 1500.0, (256.0, 500.0), l0, false));
+    let mut button = 0usize;
+    let offset = |i: usize| s.objs[i].stack as f32 * -radius / 10.0;
+    for i in 0..s.objs.len() {
+        let o = &s.objs[i];
+        let spinner = lz.objs[i].spin.as_ref();
+        let (start, end) = (o.start as f64, lz.objs[i].end);
+        let mut target = o.pos;
+        let (mut easing, mut direction) = (1u8, -1.0f32);
+        if let Some(sp) = spinner {
+            if sp.required == 0 { continue }
+            let prev = frames.last().unwrap().1;
+            let off = (centre.0 - prev.0, centre.1 - prev.1);
+            let dist = (off.0 * off.0 + off.1 * off.1).sqrt();
+            if dist > 50.0 {
+                let to_tangent = (dist * dist - 50.0 * 50.0).sqrt();
+                let angle = (50.0 / dist).asin();
+                direction = if angle > 0.0 { -1.0 } else { 1.0 };
+                // (lazer turns y with the already turned x)
+                let x = off.0 * angle.cos() - off.1 * angle.sin();
+                let y = x * angle.sin() + off.1 * angle.cos();
+                let scale = 1.0 / (x * x + y * y).sqrt();
+                target = (prev.0 + x * scale * to_tangent, prev.1 + y * scale * to_tangent);
+                easing = 2;
+            } else if dist > 0.0 {
+                let k = 50.0 / dist;
+                target = (centre.0 - off.0 * k, centre.1 - off.1 * k);
+                direction = 1.0;
+            } else { target = (centre.0, centre.1 - 50.0); direction = 1.0 }
+        }
+        // move there
+        {
+            let preempt = lz.preempt as f64;
+            let wait = start - (preempt - 100.0 * rate).max(0.0);
+            let mut last = *frames.last().unwrap();
+            let mut waited = false;
+            if wait > last.0 { last = (wait, last.1, last.2, false); frames.push(last); waited = true }
+            let diff = (start - last.0) / rate;
+            if diff >= 0.0 {
+                let n = frames.len();
+                if n >= 2 && last.3 && !waited {
+                    let ll = frames[n - 2].0;
+                    let p = value_at(last.0, last.1, target, ll, start, easing);
+                    frames[n - 1].1 = p;
+                    last.1 = p;
+                }
+                let from = last.1;
+                let mut t = last.0 + delay;
+                while t < start {
+                    let p = value_at(t, from, target, last.0, start, easing);
+                    let at = insertion(&frames, (t as i64) as f64);
+                    frames.insert(at, ((t as i64) as f64, p, last.2, false));
+                    t += delay;
+                }
+            }
+            if (0.0..266.0).contains(&diff) { button += 1 } else { button = 0 }
+        }
+        // the click
+        let mut action: u8 = if button % 2 == 0 { 1 } else { 2 };
+        let start_list = new_list(&mut lists, action);
+        let mut start_frame = (start, target, start_list, false);
+        let end_list = new_list(&mut lists, 0);
+        let stacked_end = match spinner { Some(_) => centre, None => o.slider.as_ref().and_then(|sl| sl.lazer.as_ref().map(|l| { let e = l.curve_at(sl.slides, 1.0); (e.0 + offset(i), e.1 + offset(i)) })).unwrap_or(o.pos) };
+        let mut end_frame = (end + 50.0 + if spinner.is_some() { 1.0 } else { 0.0 }, stacked_end, end_list, true);
+        let index = insertion(&frames, start) as i64 - 1;
+        if index >= 0 {
+            let index = index as usize;
+            let prev_list = frames[index].2;
+            if lists[prev_list] != 0 {
+                if lists[prev_list] & action != 0 { action = 3 - action; lists[start_list] = action; start_frame.2 = start_list }
+                let end_index = insertion(&frames, end_frame.0);
+                if index < frames.len() - 1 { let upto = end_index.max(index + 1).min(frames.len()); frames.drain(index + 1..upto); }
+                // (compared with the previous frame's list as it is then: a shared one has just been rewritten)
+                for j in index + 1..frames.len() {
+                    let l = frames[j].2;
+                    if j < frames.len() - 1 || lists[l] == lists[prev_list] { lists[l] = action }
+                }
+            }
+        }
+        let at = insertion(&frames, start);
+        frames.insert(at, start_frame);
+        if let Some(sp) = spinner {
+            let _ = sp;
+            let rads = (0.05f32 / (2.0 * std::f32::consts::PI) * 60000.0 * 360.0).to_radians() / 60000.0;
+            let d = (target.0 - centre.0, target.1 - centre.1);
+            let r = (d.0 * d.0 + d.1 * d.1).sqrt();
+            let mut angle = if r == 0.0 { 0.0 } else { d.1.atan2(d.0) };
+            let circle = |a: f32| (centre.0 + ((a as f64).cos() * 50.0) as f32, centre.1 + ((a as f64).sin() * 50.0) as f32);
+            let mut prev = start;
+            let mut next = start + delay;
+            while next < end {
+                angle += (((next - prev) / rate) * direction as f64) as f32 * rads;
+                let l = new_list(&mut lists, action);
+                let t = (next as i64) as f64;
+                let at = insertion(&frames, t);
+                frames.insert(at, (t, circle(angle), l, false));
+                prev = next;
+                next += delay;
+            }
+            angle += (((end - prev) / rate) * direction as f64) as f32 * rads;
+            let l = new_list(&mut lists, action);
+            let p = circle(angle);
+            let at = insertion(&frames, end);
+            frames.insert(at, (end, p, l, false));
+            end_frame.1 = p;
+        } else if let Some((sl, lt)) = o.slider.as_ref().and_then(|s| Some((s, s.lazer.as_ref()?))) {
+            let duration = lt.duration(sl.slides);
+            let mut j = delay;
+            while j < duration {
+                let p = lt.curve_at(sl.slides, j / duration);
+                let l = new_list(&mut lists, action);
+                let at = insertion(&frames, start + j);
+                frames.insert(at, (start + j, (p.0 + offset(i), p.1 + offset(i)), l, false));
+                j += delay;
+            }
+            let l = new_list(&mut lists, action);
+            let at = insertion(&frames, end);
+            frames.insert(at, (end, stacked_end, l, false));
+        }
+        if frames.last().unwrap().0 <= end_frame.0 { let at = insertion(&frames, end_frame.0); frames.insert(at, end_frame) }
+    }
+    frames.iter().map(|f| super::Input { t: f.0.floor() as i32, x: f.1 .0, y: f.1 .1, keys: lists[f.2] as i32 }).collect()
 }

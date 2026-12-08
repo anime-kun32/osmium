@@ -367,6 +367,11 @@ fn lazer_score_info(s: &Score) -> String {
         _ => vec![("great", n(s.n300)), ("ok", n(s.n100)), ("meh", n(s.n50)), ("miss", n(s.miss))],
     };
     let stats: Vec<String> = stats.into_iter().filter(|x| x.1 != 0).map(|(k, v)| format!("\"{k}\":{v}")).collect();
+    if let Some(l) = &s.lazer_score {
+        let list = |v: &[(String, i32)]| v.iter().filter(|x| x.1 != 0).map(|(k, v)| format!("\"{k}\":{v}")).collect::<Vec<_>>().join(",");
+        return format!("{{\"online_id\":-1,\"mods\":[{}],\"statistics\":{{{}}},\"maximum_statistics\":{{{}}},\"client_version\":\"\",\"user_id\":-1,\"total_score_without_mods\":{},\"pauses\":[]}}",
+            mods.join(","), list(&l.statistics), list(&l.maximum_statistics), l.total_score_without_mods);
+    }
     format!("{{\"online_id\":-1,\"mods\":[{}],\"statistics\":{{{}}},\"maximum_statistics\":{{}},\"client_version\":\"\",\"user_id\":-1,\"pauses\":[]}}", mods.join(","), stats.join(","))
 }
 
@@ -409,7 +414,7 @@ pub enum Inserted {
 /// good; with 250 of that mode already kept, the lowest worse one makes room. The header gets `version`; everything else stays byte
 /// for byte.
 pub fn insert_score(db: &[u8], version: i32, s: &Score) -> R<Inserted> {
-    let entry = write_score(&Score { replay_data: vec![], hp_graph: String::new(), speed: None, extra_mods: vec![], ..s.clone() });
+    let entry = write_score(&Score { replay_data: vec![], hp_graph: String::new(), speed: None, extra_mods: vec![], lazer_score: None, ..s.clone() });
     let mut r = Reader::new(db);
     let maps = if db.is_empty() { 0 } else { r.i32()?; r.i32()? };
     let mut out = version.to_le_bytes().to_vec();
@@ -569,7 +574,13 @@ pub struct Score {
     pub lazer_info: Option<String>,
     /// more mods for that score info, each a lazer mod JSON object (`{"acronym":..,"settings":{..}}`; osmium's add-on mods): .osr only
     pub extra_mods: Vec<String>,
+    /// a play under osmium's Lazer mod: the statistics its score info gets instead of the four stable counts
+    pub lazer_score: Option<LazerScoreInfo>,
 }
+
+/// A lazer play's results for its score info: its result counts and a perfect play's (by lazer's names), its total before mods.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LazerScoreInfo { pub statistics: Vec<(String, i32)>, pub maximum_statistics: Vec<(String, i32)>, pub total_score_without_mods: i64 }
 
 fn read_score(r: &mut Reader) -> R<Score> {
     let mut s = Score { mode: r.u8()?, version: r.i32()?, beatmap_md5: r.string()?, player: r.string()?, replay_md5: r.string()?, ..Default::default() };

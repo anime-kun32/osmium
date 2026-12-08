@@ -43,6 +43,24 @@ pub struct SliderInfo {
     cum: Vec<f64>,
     /// tick, repeat and end times in order (the last entry is the end, pulled 36 ms early like stable's lenient end)
     pub score_points: Vec<i32>,
+    /// a slider as osu!(lazer) shapes and times it (the Lazer mod); None: stable's
+    pub lazer: Option<LazerTiming>,
+}
+
+/// A lazer slider's own path (relative to its head) and timing.
+#[derive(Debug, Clone)]
+pub struct LazerTiming { pub path: crate::lazer_curve::LazerPath, pub head: (f32, f32), pub start: f64, pub end: f64, pub span: f64, pub velocity: f64, pub tick_distance: f64 }
+
+impl LazerTiming {
+    /// The slider's whole length in ms.
+    pub fn duration(&self, slides: i32) -> f64 { let _ = slides; self.end - self.start }
+    /// The ball at whole-slider `progress` (0..1; passes run back and forth), unstacked.
+    pub fn curve_at(&self, slides: i32, progress: f64) -> (f32, f32) {
+        let p = progress.clamp(0.0, 1.0) * slides as f64;
+        let q = if (p as i32) % 2 == 1 { 1.0 - p % 1.0 } else { p % 1.0 };
+        let (x, y) = self.path.position_at(q);
+        (self.head.0 + x, self.head.1 + y)
+    }
 }
 
 impl SliderInfo {
@@ -72,7 +90,7 @@ impl SliderInfo {
         let mut tick_distance = if bm.format_version < 8 { scoring } else { scoring / sv };
         if plen > 0.0 && tick_distance > length { tick_distance = length; }
 
-        let mut s = Self { start, end_time: start, slides, length, velocity, tick_distance, path, cum, score_points: vec![] };
+        let mut s = Self { start, end_time: start, slides, length, velocity, tick_distance, path, cum, score_points: vec![], lazer: None };
         if let Some(last) = s.movements().last() {
             s.end_time = last.3;
             s.score_points = scoring_points(plen, slides, tick_distance, velocity, start, s.end_time);
@@ -80,10 +98,38 @@ impl SliderInfo {
         Some(s)
     }
 
+    /// Slider `i` as osu!(lazer) has it: its path, length, velocity and passes; `score_points` its ticks, repeats and end.
+    pub fn lazer(bm: &Beatmap, i: usize) -> Option<Self> {
+        let (timing, sv) = crate::lazer_curve::control_points(bm);
+        Self::lazer_with(bm, i, &timing, &sv)
+    }
+
+    /// `lazer` with the map's control points worked out (`lazer_curve::control_points`).
+    pub fn lazer_with(bm: &Beatmap, i: usize, timing: &[(f64, f64)], sv: &[(f64, f64)]) -> Option<Self> {
+        let o = &bm.hit_objects[i];
+        let Kind::Slider { curve_type, points, slides, length, .. } = &o.kind else { return None };
+        let lp = crate::lazer_curve::path(*curve_type, (o.x, o.y), points, *length, bm.format_version);
+        let (velocity, tick_distance) = crate::lazer_curve::slider_speed_with(bm, i, timing, sv);
+        let slides = (*slides).max(1);
+        let distance = lp.distance();
+        // (lazer's end time is start + passes × distance / velocity, its duration end − start, a pass the duration / passes)
+        let end = o.time as f64 + if velocity > 0.0 { slides as f64 * distance / velocity } else { 0.0 };
+        let span = (end - o.time as f64) / slides as f64;
+        let head = (o.x as f32, o.y as f32);
+        let path: Vec<(f32, f32)> = lp.points.iter().map(|p| (head.0 + p.0, head.1 + p.1)).collect();
+        let mut cum: Vec<f64> = lp.cumulative.iter().skip(1).copied().collect();
+        cum.truncate(path.len().saturating_sub(1));
+        let path = if path.is_empty() { vec![head] } else { path };
+        let timing = LazerTiming { path: lp, head, start: o.time as f64, end, span, velocity, tick_distance };
+        let score_points = crate::judge::lazer::nested_times(o.time as f64, span, velocity, tick_distance, distance, slides).into_iter().map(|t| t as i32).collect();
+        Some(Self { start: o.time, end_time: end as i32, slides, length: distance, velocity: velocity * 1000.0, tick_distance, path, cum, score_points, lazer: Some(timing) })
+    }
+
     /// Position at song time `t` (clamped to the slider's span): the polyline walked at `velocity` with passes chained
     /// back to back, so a pass lasts polyline_length/velocity. Stable has no such time lookup for osu! sliders (its
     /// ball follows the per-segment transforms, see `ball_at`); this is a smooth helper for drawing and event positions.
     pub fn position_at(&self, t: i32) -> (f32, f32) {
+        if let Some(l) = &self.lazer { return l.curve_at(self.slides, if l.duration(self.slides) > 0.0 { (t as f64 - l.start) / l.duration(self.slides) } else { 0.0 }) }
         let plen = self.cum.last().copied().unwrap_or(0.0);
         let t = t.clamp(self.start, self.end_time);
         if plen <= 0.0 || self.velocity <= 0.0 { return self.path[0]; }
@@ -99,6 +145,7 @@ impl SliderInfo {
     /// to int while the running time stays a double; the lookup takes the first Movement with start <= t <= end
     /// and lerps in f32, past the last one it extrapolates that one. Differs from `position_at` by up to ~1 ms of travel.
     pub fn ball_at(&self, t: i32) -> (f32, f32) {
+        if self.lazer.is_some() { return self.position_at(t) }
         if self.velocity <= 0.0 { return self.path[0]; }
         let lerp = |p1: (f32, f32), p2: (f32, f32), s: i32, e: i32| {
             if e == s { return p2 }
