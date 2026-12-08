@@ -620,6 +620,8 @@ impl ModSelect {
             Some(k) => {
                 let mm = key_mod(binds, k, i.shift, self.mode);
                 if mm != 0 { self.toggle(now, mm, mods, &mut sounds) }
+                // (N: osmium's Lazer mod, where it has a slot: osu! mode, not with LEGACY=1)
+                else if k == "N" { self.toggle(now, LAZER, mods, &mut sounds) }
                 else if self.mode == 3 {
                     // mania: 0 turns the key mod off, 3-9 pick a key count
                     let digit = k.strip_prefix('D').and_then(|d| d.parse::<usize>().ok());
@@ -937,6 +939,23 @@ mod tests {
         key(&mut s, &mut mods, "D9");
         assert_eq!(mods, 0x1000000);
         key(&mut s, &mut mods, "D0");
+        assert_eq!(mods, 0);
+    }
+
+    /// N toggles the Lazer mod in osu! mode (no slot, so nothing, in the other modes)
+    #[test]
+    fn n_toggles_lazer() {
+        let mut s = bare();
+        let mut mods = 0;
+        s.show(0.0, &mut mods, 0, String::new());
+        let b = Bindings::defaults();
+        let key = |s: &mut ModSelect, mods: &mut i32, k: &'static str| { s.update(100.0, &In { mouse: (0.0, 0.0), buttons: 0, key: Some(k), shift: false }, (640, 480), &b, mods); };
+        key(&mut s, &mut mods, "N");
+        assert_eq!(mods, LAZER);
+        key(&mut s, &mut mods, "N");
+        assert_eq!(mods, 0);
+        s.set_mode(3);
+        key(&mut s, &mut mods, "N");
         assert_eq!(mods, 0);
     }
 
