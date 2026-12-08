@@ -622,7 +622,9 @@ pub fn run(a: &[String], inst: &Path) {
     // the replay's first frame with a real cursor position (stable starts replays with placeholder frames at (256, -500))
     // (when playback reaches it)
     let first_real = inputs.iter().position(|i| i.y > -500.0).map_or(i32::MIN, |k| reach[k]);
-    let mut flashlight = (mods & modselect::FL != 0 && !mania).then(|| osm_render::flashlight::Flashlight::new((w as f32, h as f32)));
+    let lazer_fl = mods & modselect::LAZER != 0 && !catch && !taiko;
+    let mut flashlight = (mods & modselect::FL != 0 && !mania).then(|| if lazer_fl { osm_render::flashlight::Flashlight::new_lazer((w as f32, h as f32), -100000.0) } else { osm_render::flashlight::Flashlight::new((w as f32, h as f32)) });
+    let mut fl_song = None::<i32>;
     let mut sparkles = osm_render::sparkles::Sparkles::new(0.0);
     let mut sparkle_seen = 0;
     let (mut mania_sounds, mut catch_sounds, mut taiko_drums, mut taiko_results) = (0usize, 0usize, 0usize, 0usize);
@@ -823,10 +825,15 @@ pub fn run(a: &[String], inst: &Path) {
                 match session.catcher() {
                     Some(c) => fl.step_catch(now - fl_t, ((w as f32 - 512.0 * r_px) / 2.0 + c.x * r_px, (h as f32 - 384.0 * r_px) / 4.0 * 3.0 + osm_beatmap::catch::PLATE_Y * r_px), combo, in_break, false),
                     None if taiko => fl.step(now - fl_t, ((w as f32 - 512.0 * r_px) / 2.0 + 208.0 * r_px, (h as f32 - 384.0 * r_px) / 4.0 * 3.0 + 208.0 * r_px), combo, in_break, false, false),
+                    None if lazer_fl => {
+                        let el = fl_song.map_or(0, |p| t - p) as f64;
+                        fl.step_lazer(t as f64, el, cursor.0, combo, osm_render::flashlight::lazer_break(&bm, t, session.t_end - 500), osm_render::flashlight::lazer_sliding(&bm, &session.open_follow(), t));
+                    }
                     None => fl.step(now - fl_t, cursor.0, combo, in_break, !session.open_follow().is_empty(), false),
                 }
             }
             fl_t = now;
+            fl_song = Some(t);
             // sparkles: Relax / Autopilot hits burst in their combo colour
             {
                 let relax = mods & (modselect::RX | modselect::AP) != 0;

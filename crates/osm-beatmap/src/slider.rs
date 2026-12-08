@@ -178,6 +178,13 @@ impl SliderInfo {
 
     /// The ball's pass and its distance from the head along the path at `t`, where `ball_at` puts it (held at the ends outside the slider).
     pub fn ball_distance(&self, t: i32) -> (i32, f32) {
+        // (a lazer slider: its pass and the point along the path by its own timing)
+        if let Some(l) = &self.lazer {
+            let d = l.duration(self.slides);
+            let p = if d > 0.0 { ((t as f64 - l.start) / d).clamp(0.0, 1.0) } else { 1.0 } * self.slides as f64;
+            let q = if (p as i32) % 2 == 1 { 1.0 - p % 1.0 } else { p % 1.0 };
+            return ((p as i32).min(self.slides - 1), (q * self.length) as f32);
+        }
         let n = self.cum.len();
         if n == 0 || self.velocity <= 0.0 || t <= self.start { return (0, 0.0) }
         let mut last = (0, 0.0);

@@ -822,7 +822,9 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     // Nightcore's drum track (samples decoded now, not at their first beat)
     let mut nightcore = (mods & osm_render::modselect::NC != 0).then(|| { bank.preload(&["nightcore-kick", "nightcore-finish", "nightcore-clap", "nightcore-hat"]); osm_audio::NightcoreBeat::new(&bm) });
     // the Flashlight overlay (not with Cinema, which draws no ruleset layers) and the wall ms of its last step
-    let (mut flashlight, mut fl_t) = ((mods & osm_render::modselect::FL != 0 && !cinema && !mania).then(|| osm_render::flashlight::Flashlight::new((w as f32, h as f32))), now0);
+    let lazer_fl = mods & osm_render::modselect::LAZER != 0 && !catch && !taiko;
+    let (mut flashlight, mut fl_t) = ((mods & osm_render::modselect::FL != 0 && !cinema && !mania).then(|| if lazer_fl { osm_render::flashlight::Flashlight::new_lazer((w as f32, h as f32), -100000.0) } else { osm_render::flashlight::Flashlight::new((w as f32, h as f32)) }), now0);
+    let mut fl_song = None::<i32>;
     // the play was in a break last frame
     let mut was_break = false;
     // Easy's recovery in progress (display HP, wall ms of its last step, start of the knob's current 150 ms pulse) and the lives seen used
@@ -1163,10 +1165,16 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                 Some(c) => { let r = h as f32 / 480.0; fl.step_catch(now - fl_t, ((w as f32 - 512.0 * r) / 2.0 + c.x * r, (h as f32 - 384.0 * r) / 4.0 * 3.0 + osm_beatmap::catch::PLATE_Y * r), combo, in_break, paused_at.is_some()) }
                 // taiko: fixed at (208, 208) on the playfield (its black cover right of x 640 is the scene's)
                 None if taiko => { let r = h as f32 / 480.0; fl.step(now - fl_t, ((w as f32 - 512.0 * r) / 2.0 + 208.0 * r, (h as f32 - 384.0 * r) / 4.0 * 3.0 + 208.0 * r), combo, in_break, false, paused_at.is_some()) }
+                None if lazer_fl => {
+                    // (lazer's runs on song time)
+                    let el = fl_song.map_or(0, |p| t - p) as f64;
+                    fl.step_lazer(t as f64, el, cursor, combo, osm_render::flashlight::lazer_break(&bm, t, session.t_end - 500), osm_render::flashlight::lazer_sliding(&bm, &session.open_follow(), t));
+                }
                 None => fl.step(now - fl_t, cursor, combo, in_break, !session.open_follow().is_empty(), paused_at.is_some()),
             }
         }
         fl_t = now;
+        fl_song = Some(t);
         // idle cursor (Player, ruleset): outside active play the time the mouse moved
         // < 10 px per update adds up; idle after 1000 ms, while not paused, the Visual Settings drawer retracted (or absent) and no dialog open
         // (active play is stable's `Playing`: not in a break either, so a still mouse hides there too)
