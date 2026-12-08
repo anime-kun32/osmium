@@ -102,8 +102,10 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>,
     /// the raw cursor stopped on the edge pixel and the OS pointer has been put on it (or that failed): the OS pointer drives now
     handed_off: bool,
     #[cfg(test)] test_size: (f32, f32),
-    /// cursor grab as last applied (None: re-apply, the OS drops it on focus loss)
-    grab: Option<bool>,
+    /// cursor grab as last applied: the clip rect in window px, or none (None: re-apply, the OS drops it on focus loss)
+    grab: Option<Option<Area>>,
+    /// the clip area that is kept by warping the pointer back into it (see `apply_confine`)
+    soft_clip: Option<Area>,
     /// buttons, keys, wheel and typed text are dropped (`block_input`); the cursor still moves
     blocked: bool,
     /// the GL context to ask for first: GLES 2.0 (stable's compatibility mode, ANGLE) or desktop GL; `gles`: what was created
@@ -123,6 +125,8 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>,
     wl: Option<crate::wayland::Wl>,
     /// window px per game px while a video mode is emulated (see `Window::mode`)
     mode_scale: Option<(f32, f32)>,
+    /// the letterboxed game area in the window (None: the whole window), stable's viewport (`ClientBounds`)
+    letterbox: Option<Area>,
     /// a fixed-size window's client size, put back whenever the compositor resizes it (some window managers, e.g. tiling ones, resize a window past its max size)
     fixed: Option<(u32, u32)>,
     /// a windowed size asked for while leaving fullscreen: the compositor's leave-fullscreen resize brings back the size from before
@@ -146,6 +150,26 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>,
     #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     menu_want: Option<Option<Vec<crate::menubar::Item>>>, menu_clicks: Vec<u32> }
 
+
+/// A rectangle of the window in window px (the game's area).
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Area { at: (f32, f32), size: (f32, f32) }
+impl Area {
+    fn to_local(self, p: (f32, f32)) -> (f32, f32) { (p.0 - self.at.0, p.1 - self.at.1) }
+    fn from_local(self, p: (f32, f32)) -> (f32, f32) { (p.0 + self.at.0, p.1 + self.at.1) }
+    /// `p` clamped to the area's pixels ([0, size − 1] in it)
+    fn clamp(self, p: (f32, f32)) -> (f32, f32) {
+        let l = self.to_local(p);
+        self.from_local((l.0.clamp(0.0, (self.size.0 - 1.0).max(0.0)), l.1.clamp(0.0, (self.size.1 - 1.0).max(0.0))))
+    }
+    fn contains(self, p: (f32, f32)) -> bool { let l = self.to_local(p); l.0 >= 0.0 && l.1 >= 0.0 && l.0 < self.size.0 && l.1 < self.size.1 }
+    /// (x, y, w, h) in whole units of `1 / scale` px (Wayland's surface units)
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn units(self, scale: f64) -> (i32, i32, i32, i32) {
+        let u = |v: f32| (v as f64 / scale).round() as i32;
+        (u(self.at.0), u(self.at.1), u(self.size.0), u(self.size.1))
+    }
+}
 
 /// Raw handler maths. Absolute devices: `u` = position on the device (0..1) mapped onto the window, or `p` =
 /// the OS (screen-mapped) position in window px, both scaled about the window centre by `sens`.
@@ -394,9 +418,13 @@ impl State {
     fn wayland(&self) -> bool { self.wl.is_some() }
     #[cfg(not(target_os = "linux"))]
     fn wayland(&self) -> bool { false }
-    /// `p` rounded lies at least `margin` px inside the window (stable's client-rect test).
+    /// The game's area in the window: the letterboxed one, else the whole window. stable's cursor tests, clamps and clip are all
+    /// relative to it (its viewport).
+    fn area(&self) -> Area { self.letterbox.unwrap_or(Area { at: (0.0, 0.0), size: self.size() }) }
+    /// `p` rounded lies at least `margin` px inside the game area (stable's client-rect test).
     fn in_window(&self, p: (f32, f32), margin: f32) -> bool {
-        let ((w, h), (x, y)) = (self.size(), (p.0.round_ties_even(), p.1.round_ties_even()));
+        let (a, (x, y)) = (self.area(), (p.0.round_ties_even(), p.1.round_ties_even()));
+        let (x, y, (w, h)) = (x - a.at.0, y - a.at.1, a.size);
         x >= margin && x < w - margin && y >= margin && y < h - margin
     }
     /// Relative raw input drives the cursor: the game cursor is at least 1 px inside the window. The clamp to [0, size − 1] puts it on the
@@ -410,10 +438,26 @@ impl State {
     /// Clip while active, if raw relative input drives the cursor, or per ConfineMouse.
     /// shortcut: the editor exception (`!= OsuModes.Edit`) and the mode-specific gameplay clip (false in osu!) are not ported.
     fn confined(&self) -> bool { self.focused && (self.raw_drives() || self.input.confine) }
-    /// stable clamps the raw cursor to the window only while it clips the OS cursor
+    /// Clip the OS cursor to `want` (window px) or release it. stable clips to its viewport, the letterboxed area; where only the whole
+    /// window can be confined, the pointer is put back when it leaves the area (`soft_clip`).
+    fn apply_confine(&mut self, want: Option<Area>) {
+        self.soft_clip = None;
+        let Some(gl) = &self.gl else { return };
+        #[cfg(windows)]
+        return clip_cursor(&gl.window, want);
+        #[cfg(target_os = "linux")]
+        if let Some(w) = self.wl.as_mut().filter(|w| w.can_confine()) { return w.confine(want.map(|a| a.units(gl.window.scale_factor()))) }
+        #[allow(unreachable_code)]
+        {
+            confine(&gl.window, want.is_some());
+            // shortcut: X11 and macOS confine only to the whole window; the pointer is warped back into a letterboxed area instead
+            // (a pointer grab of our own would take winit's events); upgrade with an XFixes pointer barrier if the warp shows
+            self.soft_clip = want.filter(|a| *a != Area { at: (0.0, 0.0), size: self.size() });
+        }
+    }
+    /// stable clamps the raw cursor to the game area only while it clips the OS cursor
     fn clamp(&mut self) {
-        let (w, h) = self.size();
-        if self.confined() { self.mouse = (self.mouse.0.clamp(0.0, (w - 1.0).max(0.0)), self.mouse.1.clamp(0.0, (h - 1.0).max(0.0))) }
+        if self.confined() { self.mouse = self.area().clamp(self.mouse) }
     }
     /// A relative raw delta: moves the game cursor by delta × sensitivity while the window is active and the pointer inside.
     fn rel(&mut self, d: (f64, f64)) {
@@ -433,7 +477,8 @@ impl State {
         if !self.input.raw { return }
         (self.abs, self.abs_raw) = (true, self.input.abs_to_window);
         if !self.focused || !self.input.abs_to_window { return }
-        self.mouse = abs_to_window((u.0 as f32, u.1 as f32), self.input.sens, self.size());
+        let a = self.area();
+        self.mouse = a.from_local(abs_to_window((u.0 as f32, u.1 as f32), self.input.sens, a.size));
         self.clamp();
     }
     /// A pen on a native Wayland window (`p` in window px): an absolute device that only reports where it is on the window.
@@ -452,6 +497,10 @@ impl State {
     }
     fn cursor_moved(&mut self, p: (f32, f32)) {
         if rawlog() { eprintln!("rawlog: CursorMoved {p:?} game {:?} raw {} abs {} focused {} inside {}", self.mouse, self.input.raw, self.abs, self.focused, self.inside) }
+        // a soft clip: the pointer left the letterboxed area, put it back on its edge
+        if let Some(a) = self.soft_clip.filter(|a| !a.contains(p)) {
+            if self.warp_to(a.clamp(p)) { self.os = p; return }
+        }
         self.os = p;
         let waiting = self.awaiting_handoff();
         let warped = match self.warp.take() {
@@ -467,7 +516,7 @@ impl State {
         if warped || self.awaiting_handoff() { return }
         // shortcut: without the X11 source device, a move with no raw delta before it is taken as an absolute device (winit reports only relative motion)
         if !self.x11_raw() && !rel { (self.abs, self.abs_raw) = (true, false) }
-        if self.abs { if !self.abs_raw { self.mouse = abs_screen(p, self.input.sens, self.size()); self.clamp() } }
+        if self.abs { if !self.abs_raw { let a = self.area(); self.mouse = a.from_local(abs_screen(a.to_local(p), self.input.sens, a.size)); self.clamp() } }
         else if !self.raw_drives() { self.mouse = p }
     }
 }
@@ -515,6 +564,9 @@ impl ApplicationHandler for State {
             }
             WindowEvent::ModifiersChanged(m) => { let m = m.state(); self.sync_modifiers(m.control_key(), m.shift_key(), m.alt_key()) }
             WindowEvent::CursorLeft { .. } => self.inside = false,
+            // Windows' clip is in screen coordinates: moving the window moves it (stable re-clips on LocationChanged)
+            #[cfg(windows)]
+            WindowEvent::Moved(_) => self.grab = None,
             WindowEvent::Resized(_) if self.windowed_size.is_some() && self.gl.as_ref().is_some_and(|g| g.window.fullscreen().is_none()) => if let (Some(gl), Some(s)) = (&self.gl, self.windowed_size.take()) {
                 let _ = gl.window.request_inner_size(winit::dpi::PhysicalSize::new(s.0, s.1));
             },
@@ -592,6 +644,18 @@ fn confine(w: &winit::window::Window, on: bool) {
     if let Err(e) = w.set_cursor_grab(if on { CursorGrabMode::Confined } else { CursorGrabMode::None }) { eprintln!("cursor confine: {e}") }
 }
 
+/// Windows: clip the cursor to `a` (window px) or release it, as stable does (`Cursor.Clip`, its viewport's screen rect).
+#[cfg(windows)]
+fn clip_cursor(w: &winit::window::Window, a: Option<Area>) {
+    #[repr(C)]
+    struct Rect { left: i32, top: i32, right: i32, bottom: i32 }
+    #[link(name = "user32")]
+    extern "system" { fn ClipCursor(r: *const Rect) -> i32; }
+    let o = w.inner_position().unwrap_or_default();
+    let r = a.map(|a| { let (x, y) = (o.x + a.at.0 as i32, o.y + a.at.1 as i32); Rect { left: x, top: y, right: x + a.size.0 as i32, bottom: y + a.size.1 as i32 } });
+    unsafe { ClipCursor(r.as_ref().map_or(std::ptr::null(), |r| r as *const Rect)) };
+}
+
 /// What the game sees of the input between two `update`s (the shared `State` moves on meanwhile when another thread runs the event loop).
 #[derive(Default)]
 struct Seen { mouse: (f32, f32), buttons: HashSet<MouseButton>, keys: HashSet<KeyCode>, focused: bool, inside: bool, closed: bool, pen: bool,
@@ -642,10 +706,10 @@ impl Pump {
         // a relative raw cursor that stopped driving (on the edge pixel) while the OS pointer is in the window: the OS pointer is put on
         // it and drives from there, so leaving the window does not jump
         if g.awaiting_handoff() && g.warp.is_none() && (g.os == g.mouse || !g.warp_to(g.mouse)) { g.handed_off = true }
-        let want = g.confined();
+        let want = g.confined().then(|| g.area());
         if g.grab != Some(want) {
-            if rawlog() { eprintln!("rawlog: confine {want}") }
-            if let Some(gl) = &g.gl { confine(&gl.window, want) }
+            if rawlog() { eprintln!("rawlog: confine {want:?}") }
+            g.apply_confine(want);
             g.grab = Some(want)
         }
     }
@@ -1170,7 +1234,10 @@ impl Window {
     }
 
     /// Letterboxing: the game at `size`, its top-left at `at` in the window (None: it fills the window).
-    pub fn set_letterbox(&mut self, g: Option<((usize, usize), (i32, i32))>) { self.game = g }
+    pub fn set_letterbox(&mut self, g: Option<((usize, usize), (i32, i32))>) {
+        self.game = g;
+        self.sh.lock().unwrap().letterbox = g.map(|(s, at)| Area { at: (at.0 as f32, at.1 as f32), size: (s.0 as f32, s.1 as f32) });
+    }
     /// The monitor's resolution when the game started.
     #[cfg(not(target_os = "android"))]
     pub fn desktop_size(&self) -> (u32, u32) { self.desktop }
@@ -1325,6 +1392,16 @@ fn raw_absolute_maps() {
     assert_eq!(abs_to_window((0.75, 0.5), 2.0, (800.0, 600.0)), (800.0, 300.0));
     assert_eq!(abs_screen((10.0, 20.0), 1.0, (801.0, 600.0)), (10.0, 20.0));
     assert_eq!(abs_screen((500.0, 300.0), 2.0, (800.0, 600.0)), (600.0, 300.0));
+}
+
+#[test]
+fn raw_cursor_clamps_to_letterboxed_area() {
+    let area = Area { at: (100.0, 50.0), size: (600.0, 500.0) };
+    let mut st = State { test_size: (800.0, 600.0), focused: true, inside: true, mouse: (690.0, 300.0), letterbox: Some(area), ..State::default() };
+    (st.input.raw, st.input.sens, st.input.confine) = (true, 1.0, true);
+    st.rel((50.0, 0.0));
+    assert_eq!(st.mouse, (699.0, 300.0)); // the area's last pixel, not the window's
+    assert!(st.confined() && st.area() == area);
 }
 
 #[test]

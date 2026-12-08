@@ -6,6 +6,7 @@ use wayland_client::{backend::{Backend, ObjectId}, delegate_noop, event_created_
 use wayland_protocols::wp::{cursor_shape::v1::client::{wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1}, wp_cursor_shape_manager_v1::WpCursorShapeManagerV1},
     alpha_modifier::v1::client::{wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1},
     pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1,
+    pointer_constraints::zv1::client::{zwp_confined_pointer_v1::ZwpConfinedPointerV1, zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1}},
     color_management::v1::client::{wp_color_manager_v1::{self, WpColorManagerV1}, wp_color_management_surface_v1::WpColorManagementSurfaceV1,
         wp_color_management_surface_feedback_v1::{self, WpColorManagementSurfaceFeedbackV1},
         wp_image_description_info_v1::{self, WpImageDescriptionInfoV1}, wp_image_description_v1::{self, WpImageDescriptionV1}},
@@ -26,6 +27,8 @@ fn pen_button(code: u32) -> Option<MouseButton> {
 }
 
 struct Data { surface: WlSurface, warp: Option<WpPointerWarpV1>, pointer: Option<WlPointer>,
+    /// a pointer object of our own is wanted (pointer warps or confinement)
+    want_pointer: bool,
     /// serial of the pointer's last enter on our surface (a warp needs it)
     enter: Option<u32>,
     /// the pen over our surface with its entry serial; its cursor is hidden (else the arrow); events since the last `poll`
@@ -51,6 +54,8 @@ fn mono_ns() -> u64 {
 }
 
 pub struct Wl { conn: Connection, queue: EventQueue<Data>, data: Data, alpha: Option<WpAlphaModifierSurfaceV1>, compositor: Option<WlCompositor>,
+    /// pointer-constraints, and the pointer's confinement to a region of the surface while one is asked for
+    constraints: Option<ZwpPointerConstraintsV1>, confined: Option<ZwpConfinedPointerV1>,
     /// the surface's tearing hint and the one last sent (true: frames may be shown mid-refresh), and the presentation clock
     tearing: Option<WpTearingControlV1>, tears: std::cell::Cell<bool>, presentation: Option<WpPresentation>,
     /// the opacity last sent (the exit fade asks every frame)
@@ -71,7 +76,9 @@ impl Wl {
         let surface = WlSurface::from_id(&conn, unsafe { ObjectId::from_ptr(WlSurface::interface(), s.surface.as_ptr().cast()) }.ok()?).ok()?;
         let (globals, mut queue) = registry_queue_init::<Data>(&conn).ok()?;
         let qh = queue.handle();
-        let mut data = Data { surface, warp: globals.bind(&qh, 1..=1, ()).ok(), pointer: None, enter: None, shapes: globals.bind(&qh, 1..=1, ()).ok(), pen: None, hide: true, out: Vec::new(), mono: false, shown: Shown::default(), drag: None, selection: None, drops: Vec::new(), color_features: vec![], color_intents: vec![], desc_ready: None, pref_dirty: false, pref_lum: (0, 0) };
+        let warp: Option<WpPointerWarpV1> = globals.bind(&qh, 1..=1, ()).ok();
+        let constraints: Option<ZwpPointerConstraintsV1> = globals.bind(&qh, 1..=1, ()).ok();
+        let mut data = Data { surface, want_pointer: warp.is_some() || constraints.is_some(), warp, pointer: None, enter: None, shapes: globals.bind(&qh, 1..=1, ()).ok(), pen: None, hide: true, out: Vec::new(), mono: false, shown: Shown::default(), drag: None, selection: None, drops: Vec::new(), color_features: vec![], color_intents: vec![], desc_ready: None, pref_dirty: false, pref_lum: (0, 0) };
         let alpha = globals.bind::<WpAlphaModifierV1, _, _>(&qh, 1..=1, ()).ok().map(|m| m.get_surface(&data.surface, &qh, ()));
         // shortcut: one seat, bound once: a seat or tablet manager that appears later is not picked up; upgrade if hotplugged seats matter
         if let Ok(seat) = globals.bind::<WlSeat, _, _>(&qh, 1..=1, ()) {
@@ -86,7 +93,7 @@ impl Wl {
         queue.roundtrip(&mut data).ok()?;
         // the screen's luminances (SDR white, peak) whatever the surface's description: the hit object brightness's nits and HDR's headroom
         let feedback = color.as_ref().map(|m| { let f = m.get_surface_feedback(&data.surface, &qh, ()); f.get_preferred(&qh, 1u8); f });
-        Some(Self { conn, queue, data, alpha, compositor, tearing, tears: std::cell::Cell::new(false), presentation, sent: std::cell::Cell::new(1.0), color, color_surface: None, feedback })
+        Some(Self { conn, queue, data, alpha, compositor, constraints, confined: None, tearing, tears: std::cell::Cell::new(false), presentation, sent: std::cell::Cell::new(1.0), color, color_surface: None, feedback })
     }
 
     /// The compositor takes scRGB surfaces (linear, sRGB primaries, 1.0 = 80 nits, reference white 203 nits) with the perceptual intent.
@@ -166,6 +173,33 @@ impl Wl {
     }
 }
 
+impl Wl {
+    /// The compositor can confine the pointer to a region of the window (`confine`); else winit's whole-window confine is used.
+    pub fn can_confine(&self) -> bool { self.constraints.is_some() && self.compositor.is_some() }
+
+    /// Keep the pointer inside `r` (x, y, w, h in surface units) or let it go. The confinement lasts across focus changes (the
+    /// compositor resumes it when the pointer comes back); a new rect applies with the surface's next commit.
+    /// shortcut: before the seat reports a pointer nothing is confined; the next change of focus or area applies it.
+    pub fn confine(&mut self, r: Option<(i32, i32, i32, i32)>) {
+        let (Some(c), Some(comp)) = (&self.constraints, &self.compositor) else { return };
+        let qh = self.queue.handle();
+        match r {
+            None => if let Some(p) = self.confined.take() { p.destroy() },
+            Some((x, y, w, h)) => {
+                let Some(ptr) = &self.data.pointer else { return };
+                let region = comp.create_region(&qh, ());
+                region.add(x, y, w, h);
+                match &self.confined {
+                    Some(p) => p.set_region(Some(&region)),
+                    None => self.confined = Some(c.confine_pointer(&self.data.surface, ptr, Some(&region), Lifetime::Persistent, &qh, ())),
+                }
+                region.destroy();
+            }
+        }
+        let _ = self.conn.flush();
+    }
+}
+
 impl Data {
     /// The pen's cursor follows the pointer's: none over the game, the arrow where the OS cursor shows.
     fn pen_cursor(&self, qh: &QueueHandle<Self>) {
@@ -238,9 +272,9 @@ impl Dispatch<ZwpTabletToolV2, ()> for Data {
 }
 impl Dispatch<WlSeat, ()> for Data {
     fn event(d: &mut Self, seat: &WlSeat, ev: wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
-        // our own pointer object, only for the enter serial a warp must quote
+        // our own pointer object: the enter serial a warp must quote, and what a confinement holds
         if let wl_seat::Event::Capabilities { capabilities: WEnum::Value(c) } = ev {
-            if c.contains(wl_seat::Capability::Pointer) && d.pointer.is_none() && d.warp.is_some() { d.pointer = Some(seat.get_pointer(qh, ())) }
+            if c.contains(wl_seat::Capability::Pointer) && d.pointer.is_none() && d.want_pointer { d.pointer = Some(seat.get_pointer(qh, ())) }
         }
     }
 }
@@ -369,6 +403,8 @@ delegate_noop!(Data: ZwpTabletManagerV2);
 delegate_noop!(Data: WpAlphaModifierV1);
 delegate_noop!(Data: WpAlphaModifierSurfaceV1);
 delegate_noop!(Data: WpPointerWarpV1);
+delegate_noop!(Data: ZwpPointerConstraintsV1);
+delegate_noop!(Data: ignore ZwpConfinedPointerV1);
 delegate_noop!(Data: WlCompositor);
 delegate_noop!(Data: WlRegion);
 delegate_noop!(Data: WpCursorShapeManagerV1);
