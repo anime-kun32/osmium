@@ -89,9 +89,34 @@ pub fn normalize_in(mut m: i32, changed: i32, mode: i32) -> i32 {
             FL if mania => m &= !(HD | FI),
             _ => {}
         }
-        m = normalize_bit(m, b);
+        m = if m & LAZER != 0 { lazer_bit(m, b) } else { normalize_bit(m, b) };
     }
-    if m & AUTO != 0 { m &= !(SO | RX | AP | SD | PF) }
+    // (lazer's Autoplay takes Sudden Death / Perfect; its Cinema doesn't, nor No Fail)
+    if m & AUTO != 0 { m &= if m & LAZER != 0 { !(SO | RX | AP | TD | if m & CINEMA != 0 { NF | SD | PF } else { 0 }) } else { !(SO | RX | AP | SD | PF) } }
+    m
+}
+
+/// The conflicts under the Lazer mod: osu!(lazer)'s (Relax goes with No Fail, Sudden Death and Perfect; No Fail only shuts out the
+/// fail conditions and Cinema). Perfect keeps stable's Sudden Death bit with it (the mod slot cycles them), and Nightcore its Double Time.
+fn lazer_bit(mut m: i32, b: i32) -> i32 {
+    match m & b {
+        CINEMA => { m |= AUTO; m &= !(NF | SD | PF | RX | AP | SO | TD) }
+        AUTO => m &= !(RX | AP | SO | TD),
+        NF => m &= !(SD | PF | CINEMA),
+        SD => m &= !(NF | CINEMA | TARGET),
+        PF => { m |= SD; m &= !(NF | CINEMA | TARGET) }
+        EZ => m &= !HR,
+        HR => m &= !EZ,
+        DT => m &= !HT,
+        NC => m |= DT,
+        HT => m &= !(DT | NC),
+        RX => m &= !(AP | AUTO | CINEMA),
+        AP => m &= !(SO | RX | AUTO | CINEMA | TD),
+        SO => m &= !(AP | AUTO | CINEMA | TARGET),
+        LAZER => m &= !(SCORE_V2 | TARGET),
+        SCORE_V2 | TARGET => m &= !LAZER,
+        _ => {}
+    }
     m
 }
 
@@ -764,6 +789,14 @@ mod tests {
         assert_eq!(normalize_in(LAZER | DT, 0, 0), LAZER | DT);
         assert_eq!(format_mods(LAZER | HD, 0, true), "LZ,HD");
         assert!((ModSelect::multiplier(LAZER | HD) - 1.04).abs() < 1e-9);
+        // lazer's conflicts: Relax with No Fail (either picked last), Autopilot still out
+        assert_eq!(normalize_in(LAZER | NF | RX, RX, 0), LAZER | NF | RX);
+        assert_eq!(normalize_in(LAZER | NF | RX, NF, 0), LAZER | NF | RX);
+        assert_eq!(normalize_in(LAZER | RX | SD, 0, 0), LAZER | RX | SD);
+        assert_eq!(normalize_in(LAZER | RX | AP, AP, 0), LAZER | AP);
+        assert_eq!(normalize_in(LAZER | NF | SD, SD, 0), LAZER | SD);
+        // (stable's stay)
+        assert_eq!(normalize_in(NF | RX, RX, 0), RX);
     }
 
     use super::*;
