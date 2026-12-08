@@ -837,11 +837,29 @@ impl Scene {
             // rpm label + value: slide up 50 px while fading in
             let up = 50.0 * (1.0 - ease_out(fin));
             tl(cv, &s.rpm, cx / ratio - 87.0, 445.0 + up, k, tint, a);
-            let rpm = cur.map_or(0.0, |f| f.rpm).round() as i64;
+            // (lazer truncates its)
+            let lazer = self.mods & crate::modselect::LAZER != 0;
+            let rpm = cur.map_or(0.0, |f| if lazer { f.rpm.trunc() } else { f.rpm.round() }) as i64;
             hud_text_a(cv, sp, &rpm.to_string(), (cx / ratio + 80.0) * ratio, (448.0 + up) * ratio, ratio, k * 0.9, true, tint, a);
             // bonus score popup (1000 per extra 2 rotations): scale 2 -> 1.28, fade 1 -> 0 over 800 ms
             // one reused sprite: a newer bonus replaces the previous text
-            if let Some(e) = self.judged.events.iter().rfind(|e| e.obj == oi && e.part == judge::Part::Spin && e.code == 16384 && (0..800).contains(&(t - e.t))) {
+            // lazer's: 50 per bonus spin (whole spins past the required + 2, up to its most), shown on each whole spin: 2 -> 1.28 and
+            // fading over 800 ms (ease out); at the most 1.4 -> 1.8 over 1000 ms (raw scale), fading over 500 ms
+            if lazer {
+                let k_at = frames.partition_point(|f| f.t <= t);
+                let spun = (1..k_at).rev().find(|&i| frames[i].count > frames[i - 1].count && (0..1000).contains(&(t - frames[i].t)));
+                if let Some(f) = spun.map(|i| frames[i]) {
+                    let bonus = (f.count - f.bonus_from).clamp(0, f.bonus_max);
+                    let dt = (t - f.t) as f32;
+                    let (m, alpha) = if bonus == f.bonus_max { (1.4 + 0.4 * ease_out(dt / 1000.0), 1.0 - ease_out(dt / 500.0)) } else { (k * (2.0 + (1.28 - 2.0) * ease_out(dt / 800.0)), 1.0 - ease_out(dt / 800.0)) };
+                    if bonus > 0 && alpha > 0.0 {
+                        let text = (50 * bonus).to_string();
+                        let gh = sp.font.iter().find(|(c, _)| *c == '0').map_or(0.0, |(_, g)| g.img.h as f32 / g.scale as f32) * m;
+                        let x = cx - hud_width(sp, &text, m) * ratio / 2.0;
+                        hud_text_a(cv, sp, &text, x, (328.0 - gh / 2.0) * ratio, ratio, m, false, tint, alpha);
+                    }
+                }
+            } else if let Some(e) = self.judged.events.iter().rfind(|e| e.obj == oi && e.part == judge::Part::Spin && e.code == 16384 && (0..800).contains(&(t - e.t))) {
                 let n = frames.partition_point(|f| f.t <= e.t).checked_sub(1).map_or(0, |i| frames[i].count);
                 let text = (1000 * (n - (o.req + 3)) / 2).to_string();
                 let m = k * (2.0 + (1.28 - 2.0) * ease_out((t - e.t) as f32 / 800.0));

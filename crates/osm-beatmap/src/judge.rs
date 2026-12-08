@@ -403,6 +403,8 @@ pub struct SpinSample {
     pub vel: f64,
     /// 0 = spinning, 1 = past the `spinner-spin` hint threshold, 2 = cleared
     pub state: u8,
+    /// under the Lazer mod: the whole spins after which bonus spins start, and how many bonus spins count (0, 0 otherwise)
+    pub bonus_from: i32, pub bonus_max: i32,
 }
 
 /// Replay-dependent options.
@@ -791,7 +793,7 @@ impl Run {
         }
         if scorable {
             let s = &self.objs[i].sp;
-            let sample = SpinSample { obj: i, t, angle: s.angle, rot: s.rot as f64, count: s.count, req: s.req, rpm: s.rpm, vel: s.vel, state: s.state };
+            let sample = SpinSample { bonus_from: 0, bonus_max: 0, obj: i, t, angle: s.angle, rot: s.rot as f64, count: s.count, req: s.req, rpm: s.rpm, vel: s.vel, state: s.state };
             self.spins.push(sample);
         }
     }

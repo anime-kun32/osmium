@@ -590,22 +590,30 @@ impl Run {
         // spins per minute over the last 595 ms
         if t <= end && s.last_t != Some(t) {
             let total = s.total();
-            s.spm.retain(|&(st, _)| t as f64 - st <= 595.0);
-            if let Some(&(st, rot)) = s.spm.first() { if t as f64 > st { s.rpm = (total - rot) as f64 / (t as f64 - st) * 1000.0 * 60.0 / 360.0 } }
+            // (against the newest record that dropped out of the 595 ms, else the oldest one)
+            if let Some(&first) = s.spm.first() {
+                let kept = s.spm.iter().position(|&(st, _)| t as f64 - st <= 595.0).unwrap_or(s.spm.len());
+                let (st, rot) = if kept > 0 { s.spm[kept - 1] } else { first };
+                s.spm.drain(..kept);
+                s.rpm = (total - rot) as f64 / (t as f64 - st) * 1000.0 * 60.0 / 360.0;
+            }
             s.spm.push((t as f64, total));
             s.last_t = Some(t);
         }
         // a whole turn earns the next bonus spin
         let spins = (s.total() / 360.0) as i32;
         let mut earned = vec![];
+        let turned = s.completed != spins;
         while s.completed < spins {
             if s.ticks_done < s.ticks { earned.push(s.ticks_done < s.small_ticks); s.ticks_done += 1 }
             s.completed += 1;
         }
-        if t >= start && s.sampled.is_none_or(|p| t - p >= 16) {
+        // (and on every whole spin: the bonus counter changes then)
+        if t >= start && (turned || s.sampled.is_none_or(|p| t - p >= 16)) {
             s.sampled = Some(t);
             let state = if progress >= 1.0 { 2 } else if s.completed >= s.required / 4 { 1 } else { 0 };
-            let sample = SpinSample { obj: i, t, angle: (s.rotation as f64).to_radians(), rot: s.total() as f64 / 360.0, count: s.completed, req: s.required.max(1), rpm: s.rpm, vel: 0.0, state };
+            let sample = SpinSample { obj: i, t, angle: (s.rotation as f64).to_radians(), rot: s.total() as f64 / 360.0, count: s.completed, req: s.required.max(1), rpm: s.rpm, vel: 0.0, state,
+                bonus_from: s.small_ticks, bonus_max: s.ticks - s.small_ticks };
             self.spins.push(sample);
         }
         for small in earned { self.lz_apply(lz, i, Of::SpinTick, if small { Res::SmallBonus } else { Res::LargeBonus }, if small { Res::SmallBonus } else { Res::LargeBonus }, t) }
