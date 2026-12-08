@@ -429,7 +429,7 @@ impl Ranking {
             // `ranking-retry` (no replay one), else the pause buttons stand in
             retry: (if new_style { skin.skin_dir.clone().and_then(|d| SkinLookup { beatmap_dir: None, skin_dir: Some(d), builtin: &[], hires: skin.hires }.find("ranking-retry")).map(|f| Sp { img: Arc::new(f.img), scale: f.scale }) } else { get("ranking-retry") }).or_else(|| get("pause-retry")),
             replay: if has_replay { (if new_style { None } else { get("ranking-replay") }).or_else(|| get("pause-replay")) } else { None },
-            mods: mod_slots(s.mods).iter().map(|n| if *n == "lazer" { get("selection-mod-hardrock").as_ref().map(crate::modselect::lazer_icon) } else { get(&format!("selection-mod-{n}")) }).chain(addon_icons(&s.addon_mods, get("selection-mod-hardrock"))).collect(), glyphs, items,
+            mods: mod_slots(s.mods).iter().map(|n| if *n == "lazer" { get("selection-mod-scorev2").as_ref().map(crate::modselect::lazer_icon) } else { get(&format!("selection-mod-{n}")) }).chain(addon_icons(&s.addon_mods, get("selection-mod-hardrock"))).collect(), glyphs, items,
             fonts: [font("Aller"), font("Aller_Lt")], bold: font("Aller_Bd"), text: HashMap::new(), created: now, t0, grade_at, skipped: false, digits_t0: t0,
             hover: [(false, f64::MIN, 0.7); 2], back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: !0,
             bg, dark: (dark, f64::NAN), shared_dark: false, segs, s,

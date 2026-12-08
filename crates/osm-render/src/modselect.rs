@@ -255,11 +255,91 @@ pub(crate) fn addon_icon(m: &crate::addons::ModDecl, like: &Sp) -> Sp {
 }
 
 /// The Lazer mod's icon, `like` a skin mod icon: an "LZ" badge. Made once per size.
-pub(crate) fn lazer_icon(like: &Sp) -> Sp {
-    static CACHE: std::sync::Mutex<Option<HashMap<(u32, u32), Arc<Image>>>> = std::sync::Mutex::new(None);
-    let key = (like.img.w, like.img.h);
-    let img = CACHE.lock().unwrap().get_or_insert_default().entry(key).or_insert_with(|| Arc::new(badge("LZ", key.0, key.1))).clone();
-    Sp { img, scale: like.scale }
+/// The Lazer mod's icon, made from the skin's Score V2 icon (`base`, a Special-row tile) the way the skin's icons look: its tile with the
+/// contents cleared to the tile's own gradient, then a white triangle (lazer's motif) and "Lazer" in Aller Light, both with the icons'
+/// soft white glow. Made once per base image.
+pub(crate) fn lazer_icon(base: &Sp) -> Sp {
+    static CACHE: std::sync::Mutex<Option<HashMap<(u32, u32, u64), Arc<Image>>>> = std::sync::Mutex::new(None);
+    // (by content: callers load their own copies of the skin's image)
+    let key = (base.img.w, base.img.h, base.img.rgba.iter().fold(0xcbf29ce484222325u64, |a, &b| (a ^ b as u64).wrapping_mul(0x100000001b3)));
+    let img = CACHE.lock().unwrap().get_or_insert_default().entry(key).or_insert_with(|| Arc::new(lazer_tile(&base.img))).clone();
+    Sp { img, scale: base.scale }
+}
+
+/// `lazer_icon`'s image on tile `src` (laid out on the default icons' 136 × 132 grid).
+fn lazer_tile(src: &Image) -> Image {
+    let (w, h) = (src.w as usize, src.h as usize);
+    let k = h as f32 / 132.0;
+    let mut out = src.rgba.clone();
+    // clear the tile: each row's inside to the colour just inside its left edge
+    let inset = (3.0 * k).ceil() as usize;
+    for y in 0..h {
+        let row = &src.rgba[y * w * 4..(y + 1) * w * 4];
+        let opaque: Vec<usize> = (0..w).filter(|&x| row[x * 4 + 3] >= 250).collect();
+        let (Some(&x0), Some(&x1)) = (opaque.first(), opaque.last()) else { continue };
+        if x1 < x0 + 2 * inset { continue }
+        let c = [row[(x0 + inset) * 4], row[(x0 + inset) * 4 + 1], row[(x0 + inset) * 4 + 2]];
+        for x in x0 + inset..=x1 - inset { out[(y * w + x) * 4..(y * w + x) * 4 + 3].copy_from_slice(&c) }
+    }
+    // the contents' coverage: a hollow upward triangle in the glyph area, the name on the text baseline
+    let mut cover = vec![0f32; w * h];
+    let (cx, cy, size, stroke) = (68.0 * k, 50.0 * k, 66.0 * k, 11.0 * k);
+    let inside = |px: f32, py: f32, s: f32| {
+        // an equilateral triangle of height `s` centred on its centroid (cx, cy + s/6)
+        let (top, base) = (cy - s / 2.0, cy + s / 2.0);
+        let half = s / 3f32.sqrt();
+        py >= top && py <= base && (px - cx).abs() <= (py - top) / s * half
+    };
+    let inner = size - stroke * 3.0;
+    for y in 0..h { for x in 0..w {
+        let mut n = 0;
+        for sy in 0..4 { for sx in 0..4 {
+            let (px, py) = (x as f32 + (sx as f32 + 0.5) / 4.0, y as f32 + (sy as f32 + 0.5) / 4.0);
+            // (the hole sits a little low, like a stroke of even width)
+            if inside(px, py, size) && !inside(px, py - stroke * 0.5, inner) { n += 1 }
+        } }
+        cover[y * w + x] = n as f32 / 16.0;
+    } }
+    static FONT: std::sync::OnceLock<Option<fontdue::Font>> = std::sync::OnceLock::new();
+    let font = FONT.get_or_init(|| osm_assets::builtin().iter().find_map(|r| r.bytes("Aller_Lt").map(<[u8]>::to_vec)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()));
+    if let Some(f) = font.as_ref() {
+        let px = 36.0 * k;
+        let glyphs: Vec<(fontdue::Metrics, Vec<u8>)> = "Lazer".chars().map(|c| f.rasterize(c, px)).collect();
+        let width: f32 = glyphs.iter().map(|g| g.0.advance_width).sum();
+        let (mut pen, base) = ((w as f32 - width) / 2.0, 115.0 * k);
+        for (m, bmp) in &glyphs {
+            let (gx, gy) = ((pen + m.xmin as f32).round() as i64, (base - m.ymin as f32 - m.height as f32).round() as i64);
+            for yy in 0..m.height { for xx in 0..m.width {
+                let (x, y) = (gx + xx as i64, gy + yy as i64);
+                if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 { continue }
+                let c = &mut cover[y as usize * w + x as usize];
+                *c = c.max(bmp[yy * m.width + xx] as f32 / 255.0);
+            } }
+            pen += m.advance_width;
+        }
+    }
+    // the glow: the coverage blurred (three box passes ≈ a gaussian of σ 2.6 px at 132 px), at 0.55
+    let mut glow = cover.clone();
+    let r = ((2.6 * k) * 3f32.sqrt()).round().max(1.0) as i64;
+    for _ in 0..3 {
+        for pass in 0..2 {
+            let src = glow.clone();
+            for y in 0..h as i64 { for x in 0..w as i64 {
+                let (mut sum, mut n) = (0.0, 0);
+                for d in -r..=r {
+                    let (xx, yy) = if pass == 0 { (x + d, y) } else { (x, y + d) };
+                    if xx >= 0 && yy >= 0 && xx < w as i64 && yy < h as i64 { sum += src[yy as usize * w + xx as usize]; n += 1 }
+                }
+                glow[y as usize * w + x as usize] = sum / n as f32;
+            } }
+        }
+    }
+    for i in 0..w * h {
+        if out[i * 4 + 3] < 250 { continue }
+        let a = (glow[i] * 0.55).max(cover[i]).min(1.0);
+        for c in 0..3 { out[i * 4 + c] = (out[i * 4 + c] as f32 * (1.0 - a) + 255.0 * a).round() as u8 }
+    }
+    Image { w: src.w, h: src.h, rgba: out }
 }
 
 /// `src` scaled to fit `w` × `h` (bilinear), centred on transparency.
@@ -368,8 +448,8 @@ impl ModSelect {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let icons = SLOTS.iter().chain(SLOTS_MANIA.iter()).flat_map(|s| s.2.iter().copied())
             .map(|m| (m, crate::ranking::MODS.iter().find(|x| x.0 == m).and_then(|x| get(&format!("selection-mod-{}", x.1))))).collect::<Vec<_>>();
-        // (the Lazer mod has no skin icon: a badge the size of the others)
-        let like = icons.iter().find(|i| i.0 == HR).and_then(|i| i.1.clone());
+        // (the Lazer mod has no skin icon: one made from the skin's Score V2 tile)
+        let like = icons.iter().find(|i| i.0 == SCORE_V2).and_then(|i| i.1.clone());
         let icons = icons.into_iter().map(|(m, sp)| (m, if m == LAZER { like.as_ref().map(lazer_icon) } else { sp })).collect();
         // the glow is always the built-in one: a skin's `lighting` (hit lighting) doesn't replace it
         let lighting = skin.find_in("lighting", osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
@@ -940,6 +1020,19 @@ mod tests {
         assert_eq!(mods, 0x1000000);
         key(&mut s, &mut mods, "D0");
         assert_eq!(mods, 0);
+    }
+
+    /// The Lazer mod's icon from the built-in Score V2 tile: same frame and corners, new contents (LZ_ICON_OUT=<path> writes it as raw RGBA).
+    #[test]
+    fn lazer_icon_from_the_score_v2_tile() {
+        let Some(img) = osm_assets::builtin().iter().find_map(|r| r.image("selection-mod-scorev2@2x").or_else(|| r.image("selection-mod-scorev2"))) else { return };
+        let out = lazer_tile(&img);
+        assert_eq!((out.w, out.h), (img.w, img.h));
+        // the corners (transparent / shadow) stay, the middle changed
+        assert_eq!(&out.rgba[..4], &img.rgba[..4]);
+        assert_ne!(out.rgba, img.rgba);
+        // (raw RGBA, its size in the name)
+        if let Ok(p) = std::env::var("LZ_ICON_OUT") { std::fs::write(format!("{p}.{}x{}.rgba", out.w, out.h), &out.rgba).unwrap() }
     }
 
     /// N toggles the Lazer mod in osu! mode (no slot, so nothing, in the other modes)
