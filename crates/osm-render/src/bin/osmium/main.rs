@@ -445,7 +445,7 @@ impl Ctx<'_> {
         use osm_render::dialog::*;
         let o = self.opts.borrow();
         let text = if self.downloading() { "Exiting will cancel all active downloads!\nAre you sure you want to exit osu!?" } else { "Are you sure you want to exit osu!?" };
-        self.dialogs.borrow_mut().show(Dialog::new(text).opt(o.l("General_Confirm"), YELLOW_GREEN, Some("exit")).opt(o.l("General_Cancel"), ORANGE_RED, None));
+        self.dialogs.borrow_mut().show(Dialog::new(text).overlay().opt(o.l("General_Confirm"), YELLOW_GREEN, Some("exit")).opt(o.l("General_Cancel"), ORANGE_RED, None));
     }
     /// osu!direct downloads queued or running: exiting asks first, whatever ConfirmExit says
     fn downloading(&self) -> bool { self.downloads.borrow().active() }
@@ -635,7 +635,7 @@ impl Ctx<'_> {
             "options_skinpreview" => {
                 use osm_render::dialog::{Dialog, ORANGE_RED};
                 let o = self.opts.borrow();
-                self.dialogs.borrow_mut().show(Dialog::new("Preview your current skin in gameplay?").opt(o.l("General_Confirm"), YELLOW_GREEN, Some("skin-preview")).opt(o.l("General_Cancel"), ORANGE_RED, None));
+                self.dialogs.borrow_mut().show(Dialog::new("Preview your current skin in gameplay?").overlay().opt(o.l("General_Confirm"), YELLOW_GREEN, Some("skin-preview")).opt(o.l("General_Cancel"), ORANGE_RED, None));
             }
             "options_deleteallunrankedmaps" => self.lib(LibOp::AskDeleteUnranked, h),
             k if k.starts_with("addon") => self.addon_button(k, h),

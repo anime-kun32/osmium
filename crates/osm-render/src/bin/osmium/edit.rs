@@ -154,7 +154,7 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
         if let Some(a) = out.ask.take() {
             use osm_render::dialog::{Dialog, GRAY, YELLOW_GREEN};
             let (yes, no) = if a.ok_cancel { ("OK", "Cancel") } else { ("Yes", "No") };
-            ctx.dialogs.borrow_mut().show(Dialog::new(a.text).opt(yes, YELLOW_GREEN, Some("edit-ask")).opt(no, GRAY, None));
+            ctx.dialogs.borrow_mut().show(Dialog::new(a.text).overlay().opt(yes, YELLOW_GREEN, Some("edit-ask")).opt(no, GRAY, None));
             asking = Some(a.id);
         }
         // the song folder / a web page in the system's handler; the .osu / .osb in Notepad on Windows (stable's), else the system's editor
@@ -165,12 +165,12 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
         }
         if std::mem::take(&mut ed.ask_reset_bookmarks) {
             use osm_render::dialog::{Dialog, GRAY, YELLOW_GREEN};
-            ctx.dialogs.borrow_mut().show(Dialog::new("Remove all bookmarks?").opt("OK", YELLOW_GREEN, Some("edit-bm-reset")).opt("Cancel", GRAY, None));
+            ctx.dialogs.borrow_mut().show(Dialog::new("Remove all bookmarks?").overlay().opt("OK", YELLOW_GREEN, Some("edit-bm-reset")).opt("Cancel", GRAY, None));
         }
         if let Some(n) = &out.notice { ctx.notice.borrow_mut().show(n, 1000.0, now, h as f32) }
         if let Some((n, ms)) = &out.big { ctx.notice.borrow_mut().show(n, *ms, now, h as f32) }
         // stable's MessageBox (OK)
-        if let Some(m) = out.message { ctx.dialogs.borrow_mut().show(osm_render::dialog::Dialog::new(m).opt("OK", osm_render::dialog::GRAY, None)) }
+        if let Some(m) = out.message { ctx.dialogs.borrow_mut().show(osm_render::dialog::Dialog::new(m).overlay().opt("OK", osm_render::dialog::GRAY, None)) }
         // the metronome's ticks and the UI's clicks
         let ticks: Vec<osm_audio::Hit> = out.ticks.iter().filter_map(|&(n, v)| Some(osm_audio::Hit { t: 0.0, s: ctx.bank.named(n)?, vol: v, pan: 0.0, rate: 1.0 })).chain(out.sounds.iter().filter_map(|n| Some(osm_audio::Hit { t: 0.0, s: ctx.bank.named(n)?, vol: 1.0, pan: 0.0, rate: 1.0 }))).collect();
         sfx.hits(ticks);
@@ -184,7 +184,7 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
                 ctx.notice.borrow_mut().show(&o.l("EditorControl_OneSectionRequiredWarning"), 2000.0, now, h as f32);
             } else if ed.dirty {
                 use osm_render::dialog::{Dialog, GRAY, YELLOW_GREEN};
-                ctx.dialogs.borrow_mut().show(Dialog::new(o.l("HitObjectManager_LoadSave_TestModeDirtyDialog")).opt("OK", YELLOW_GREEN, Some("edit-test")).opt("Cancel", GRAY, None));
+                ctx.dialogs.borrow_mut().show(Dialog::new(o.l("HitObjectManager_LoadSave_TestModeDirtyDialog")).overlay().opt("OK", YELLOW_GREEN, Some("edit-test")).opt("Cancel", GRAY, None));
             } else { test = Some(test_time(&ed)); leaving = true; ctx.fade_out(false) }
         }
         // leaving: unsaved changes ask first (stable's Yes / No / Cancel)
@@ -192,7 +192,7 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
             if ed.dirty {
                 use osm_render::dialog::{Dialog, GRAY, ORANGE_RED, YELLOW_GREEN};
                 let o = ctx.opts.borrow();
-                ctx.dialogs.borrow_mut().show(Dialog::new(o.l("HitObjectManager_LoadSave_SaveChangesDialog")).opt("Yes", YELLOW_GREEN, Some("edit-save"))
+                ctx.dialogs.borrow_mut().show(Dialog::new(o.l("HitObjectManager_LoadSave_SaveChangesDialog")).overlay().opt("Yes", YELLOW_GREEN, Some("edit-save"))
                     .opt("No", ORANGE_RED, Some("edit-discard")).opt("Cancel", GRAY, None));
                 asked = true;
             } else { leaving = true; ctx.fade_out(false) }

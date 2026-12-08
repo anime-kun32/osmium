@@ -1115,7 +1115,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                         let o = ctx.opts.borrow();
                         use osm_render::dialog::{Dialog, ORANGE_RED, YELLOW_GREEN};
                         ctx.dialogs.borrow_mut().show(Dialog::new(o.l("CollectionDialog_ConfirmDeleteCollection").replace("{0}", &name))
-                            .opt(o.l("General_Confirm"), YELLOW_GREEN, Some("coll-delete-yes")).opt(o.l("General_Cancel"), ORANGE_RED, Some("coll-delete-no")));
+                            .overlay().opt(o.l("General_Confirm"), YELLOW_GREEN, Some("coll-delete-yes")).opt(o.l("General_Cancel"), ORANGE_RED, Some("coll-delete-no")));
                         coll.1 = Some(name);
                     }
                     Event::Closed => {}

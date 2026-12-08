@@ -276,7 +276,7 @@ impl Ctx<'_> {
             }
             LibOp::AskDeleteUnranked => {
                 let count: usize = sets.iter().filter(|s| unranked(s)).map(|s| s.iter().filter(|d| matches!(d.status, 1 | 2) && d.creator != user).count()).sum();
-                let d = Dialog::new(o.l("Options_DeleteWarning").replace("{0}", &count.to_string())).opt(o.l("General_Confirm"), YELLOW_GREEN, Some("delete-unranked")).opt(o.l("General_Cancel"), ORANGE_RED, None);
+                let d = Dialog::new(o.l("Options_DeleteWarning").replace("{0}", &count.to_string())).overlay().opt(o.l("General_Confirm"), YELLOW_GREEN, Some("delete-unranked")).opt(o.l("General_Cancel"), ORANGE_RED, None);
                 drop(o);
                 self.dialogs.borrow_mut().show(d);
             }
@@ -414,7 +414,7 @@ impl Ctx<'_> {
                 ImportMsg::Ask => {
                     use osm_render::dialog::{Dialog, ORANGE_RED, YELLOW_GREEN};
                     let o = self.opts.borrow();
-                    self.dialogs.borrow_mut().show(Dialog::new(o.l("BeatmapImport_FullProcess")).opt(o.l("General_Confirm"), YELLOW_GREEN, Some("full-process")).opt(o.l("General_Cancel"), ORANGE_RED, None));
+                    self.dialogs.borrow_mut().show(Dialog::new(o.l("BeatmapImport_FullProcess")).overlay().opt(o.l("General_Confirm"), YELLOW_GREEN, Some("full-process")).opt(o.l("General_Cancel"), ORANGE_RED, None));
                     j.asked = true;
                 }
                 ImportMsg::Done(sets, last, folders) => { if last.is_some() { *self.last_added.borrow_mut() = last } self.folder_count.set(Some(folders)); done = Some(sets) }

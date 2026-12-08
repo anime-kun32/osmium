@@ -25,6 +25,14 @@ impl Ctx<'_> {
             self.notes.borrow_mut().show(SoftErrors::MESSAGE, RED, 5000.0, None, now, win.get_size().1 as f32);
         }
         let mouse = if exiting { (-1e4, -1e4) } else { win.get_mouse_pos() };
+        // stable's notifications sit in a high-pass input layer: over ordinary dialogs (mod select, collections, beatmap options) a box
+        // under the mouse takes the hover and the click, while the dialogs that take overlay input (confirmations, profile menus, key
+        // bindings, the mania layout, account creation) keep it from them
+        // shortcut: the chat's channel list still blocks the notifications (stable's is an ordinary dialog), until the chat's input layering is ported
+        let over_high = self.dialogs.borrow().overlay_open() || self.keybinds.borrow().active() || self.mania_layout.borrow().active()
+            || self.account.borrow().active() || self.chat.borrow().modal();
+        let on_note = !over_high && self.notes.borrow().over(now, mouse, win.get_size());
+        let (dmouse, dbuttons) = if on_note { ((-1e4, -1e4), 0) } else { (mouse, win.mouse_buttons()) };
         {
             let (mx, my) = win.get_mouse_pos();
             let (w, h) = win.get_size();
@@ -42,7 +50,7 @@ impl Ctx<'_> {
         for (k, c) in [(Key::Enter, '\n'), (Key::NumpadEnter, '\n'), (Key::Escape, '\x1b'), (Key::Digit1, '1'), (Key::Digit2, '2'), (Key::Digit3, '3'), (Key::Digit4, '4'),
             (Key::Digit5, '5'), (Key::Digit6, '6'), (Key::Digit7, '7'), (Key::Digit8, '8'), (Key::Digit9, '9')] { if win.is_key_pressed(k) { dkeys.push(c) } }
         // a waiting dialog opens unless actually playing (a pause or a break is not), or over the extended chat
-        let (dsounds, pick) = dlg.update(now, mouse, (press && was_open, release), if was_open { &dkeys } else { &[] }, win.get_size(), self.playing.get() && !self.chat.borrow().extended());
+        let (dsounds, pick) = dlg.update(now, dmouse, (press && was_open && !on_note, release), if was_open { &dkeys } else { &[] }, win.get_size(), self.playing.get() && !self.chat.borrow().extended());
         self.dialog_pick.set(pick);
         if pick == Some("dl-abort") { self.dialog_pick.set(None); if let Some(id) = self.dl_abort.take() { self.downloads.borrow_mut().abort(id) } }
         if let Some(p) = pick.filter(|p| p.starts_with("profile-")) { self.dialog_pick.set(None); drop(dlg); self.profile_pick(p); dlg = self.dialogs.borrow_mut() }
@@ -93,7 +101,7 @@ impl Ctx<'_> {
         let cd_open = cd.active();
         if cd_open {
             let digit = [Key::Digit1, Key::Digit2].iter().position(|&k| win.is_key_pressed(k)).map(|d| d + 1);
-            let ci = osm_render::collections::In { mouse, buttons, wheel, edits: win.edits(),
+            let ci = osm_render::collections::In { mouse: dmouse, buttons: dbuttons, wheel, edits: win.edits(),
                 enter: win.is_key_pressed(Key::Enter) || win.is_key_pressed(Key::NumpadEnter), escape: win.is_key_pressed(Key::Escape), digit };
             for n in cd.update(now, &ci, win.get_size()) { if n != "click-short" || self.ui_sound() { pitched(n, 1.0) } }
         }
@@ -104,7 +112,7 @@ impl Ctx<'_> {
         let ms_open = ms.active();
         if ms_open {
             let shift = win.is_key_down(Key::ShiftLeft) || win.is_key_down(Key::ShiftRight);
-            let mi = osm_render::modselect::In { mouse, buttons, key: win.first_xna_pressed(), shift };
+            let mi = osm_render::modselect::In { mouse: dmouse, buttons: dbuttons, key: win.first_xna_pressed(), shift };
             let mut m = self.mods.get();
             // osmium's speed slider: the RateDoubleTime / RateHalfTime settings, written back when moved
             ms.rates = osm_render::extras::enabled().then(|| user_rates(&o.cfg));
@@ -202,7 +210,7 @@ impl Ctx<'_> {
         self.tip.borrow_mut().set(chat_tip.or_else(|| o.tooltip()).or_else(|| ms.tooltip(o.strings())).or_else(|| cd.tooltip().map(str::to_string)).or_else(|| self.play_tip.borrow_mut().take()).as_deref(), now);
         drop((ms, cd));
         if profile { drop(o); self.user_panel(mode == volume::Mode::Menu); o = self.opts.borrow_mut() }
-        let (act, on_note) = self.notes.borrow_mut().update(now, mouse, !dialog && buttons & 3 != 0, win.get_size(), blocked, quiet, self.playing.get());
+        let (act, on_note) = self.notes.borrow_mut().update(now, if over_high { (-1e4, -1e4) } else { mouse }, !over_high && buttons & 3 != 0, win.get_size(), blocked, quiet, self.playing.get());
         // Music / master back to their defaults if 0
         if let Some(u) = act.as_deref().and_then(|a| a.strip_prefix("url:")) { open_url(u) }
         // shortcut: opens the file's folder (stable on Windows also selects the file in Explorer)

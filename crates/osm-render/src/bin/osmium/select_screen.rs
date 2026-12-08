@@ -312,7 +312,7 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
                     let o = ctx.opts.borrow();
                     use osm_render::dialog::{Dialog, ORANGE_RED, YELLOW_GREEN};
                     ctx.dialogs.borrow_mut().show(Dialog::new(o.l("CollectionDialog_ConfirmDeleteCollection").replace("{0}", &name))
-                        .opt(o.l("General_Confirm"), YELLOW_GREEN, Some("coll-delete-yes")).opt(o.l("General_Cancel"), ORANGE_RED, Some("coll-delete-no")));
+                        .overlay().opt(o.l("General_Confirm"), YELLOW_GREEN, Some("coll-delete-yes")).opt(o.l("General_Cancel"), ORANGE_RED, Some("coll-delete-no")));
                     coll_delete = Some(name);
                 }
                 Event::Closed => sel.reload_collections(now),
@@ -480,7 +480,7 @@ pub(crate) fn beatmap_option(ctx: &Ctx, sel: &mut osm_render::select::SongSelect
     use osm_render::dialog::*;
     let now = ctx.t0.elapsed().as_secs_f64() * 1000.0;
     let Some(d) = sel.selected().cloned() else { return false };
-    let confirm = |q: String, id: &'static str| { let o = ctx.opts.borrow(); Dialog::new(q).opt(o.l("General_Confirm"), YELLOW_GREEN, Some(id)).opt(o.l("General_Cancel"), ORANGE_RED, None) };
+    let confirm = |q: String, id: &'static str| { let o = ctx.opts.borrow(); Dialog::new(q).overlay().opt(o.l("General_Confirm"), YELLOW_GREEN, Some(id)).opt(o.l("General_Cancel"), ORANGE_RED, None) };
     match id {
         "unplayed" => {
             sel.edit_selected(|d| d.played = true);

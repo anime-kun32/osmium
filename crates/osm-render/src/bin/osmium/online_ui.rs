@@ -126,7 +126,7 @@ impl Ctx<'_> {
         let Some(u) = chat.users.get(&id) else { return };
         self.profile_user.set(id);
         // shortcut: no Start / Stop Spectating (spectating isn't ported), no Report User (its dialog isn't), no invite (no multiplayer)
-        let mut d = Dialog::new("").with_panel(id).opt(o.l("UserProfile_ViewProfile"), [58, 110, 165], Some("uprof-view")).opt(o.l("UserProfile_StartChat"), [147, 112, 219], Some("uprof-chat"))
+        let mut d = Dialog::new("").with_panel(id).overlay().opt(o.l("UserProfile_ViewProfile"), [58, 110, 165], Some("uprof-view")).opt(o.l("UserProfile_StartChat"), [147, 112, 219], Some("uprof-chat"))
             .opt(o.l(if u.friend { "UserProfile_CancelFriendship" } else { "UserProfile_AddFriend" }), [255, 192, 203], Some("uprof-friend"));
         if extras && id > 0 { d = d.opt(o.l(if chat.ignored(&u.name) { "UserProfile_UnignoreUser" } else { "UserProfile_IgnoreUser" }), [128, 128, 128], Some("uprof-ignore")) }
         d = d.opt(o.l("General_Close"), [169, 169, 169], None);
@@ -378,7 +378,7 @@ impl Ctx<'_> {
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         if !o.has_login() { return o.open_login(now) }
         let me = osm_render::bancho::ME.read().unwrap().as_ref().map_or(0, |m| m.id);
-        let mut d = Dialog::new("").with_panel(me).opt(o.l("UserProfile_ViewProfile"), [58, 110, 165], Some("profile-view"));
+        let mut d = Dialog::new("").with_panel(me).overlay().opt(o.l("UserProfile_ViewProfile"), [58, 110, 165], Some("profile-view"));
         if in_menu { d = d.opt(o.l("UserProfile_SignOut"), [255, 165, 0], Some("profile-signout")) }
         d = d.opt(o.l("UserProfile_ChangeAvatar"), [255, 165, 0], Some("profile-avatar")).opt(o.l("General_Close"), [169, 169, 169], None);
         self.dialogs.borrow_mut().show(d);

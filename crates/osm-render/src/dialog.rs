@@ -25,10 +25,14 @@ pub struct Dialog { pub title: String, pub opts: Vec<Opt>,
     /// a sprite (image, texture scale) Centre at 60 units above the screen centre, fading in and out with the title
     pub image: Option<(Arc<Image>, f32)>,
     /// the first button's y instead of under the title (`currentVerticalSpace` set by the caller)
-    pub top: Option<f32> }
+    pub top: Option<f32>,
+    /// stable's `HandleOverlayInput` (confirmations, profile menus, the editor's message boxes): it takes the mouse ahead of the
+    /// notifications; ordinary dialogs sit under them, so a notification stays clickable over those
+    pub overlay: bool }
 
 impl Dialog {
-    pub fn new(title: impl Into<String>) -> Self { Self { title: title.into(), opts: vec![], panel: None, image: None, top: None } }
+    pub fn new(title: impl Into<String>) -> Self { Self { title: title.into(), opts: vec![], panel: None, image: None, top: None, overlay: false } }
+    pub fn overlay(mut self) -> Self { self.overlay = true; self }
     pub fn with_panel(mut self, user: i32) -> Self { self.panel = Some(user); self }
     pub fn with_image(mut self, img: Arc<Image>, scale: f32) -> Self { self.image = Some((img, scale)); self }
     pub fn buttons_at(mut self, y: f32) -> Self { self.top = Some(y); self }
@@ -141,6 +145,8 @@ impl Dialogs {
     pub fn active(&self) -> bool { self.cur.is_some() || !self.queue.is_empty() }
     /// a dialog is on screen (GameBase)
     pub fn open(&self) -> bool { self.cur.is_some() }
+    /// the dialog on screen takes overlay input (see `Dialog::overlay`)
+    pub fn overlay_open(&self) -> bool { self.cur.as_ref().is_some_and(|s| s.d.overlay) }
 
     fn close(&mut self, now: f64, clicked: Option<usize>) {
         if let Some(mut s) = self.cur.take() { s.closed = Some((now, clicked)); self.fading.push(s) }

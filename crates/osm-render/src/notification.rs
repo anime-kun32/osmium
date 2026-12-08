@@ -134,6 +134,13 @@ impl Notifications {
         [right - tw * r, top, right, top + b.h * r]
     }
 
+    /// The box under `mouse` (window px); the newest is drawn on top, so it gets the mouse.
+    fn box_at(&self, now: f64, mouse: (f32, f32), size: (f32, f32)) -> Option<usize> {
+        (0..self.boxes.len()).rev().find(|&i| { let [x0, y0, x1, y1] = self.rect(&self.boxes[i], now, size); (x0..x1).contains(&mouse.0) && (y0..y1).contains(&mouse.1) && self.boxes[i].alpha(now) > 0.0 })
+    }
+    /// A box is under `mouse`: it takes the mouse ahead of ordinary dialogs (stable's high-pass overlay layer).
+    pub fn over(&self, now: f64, mouse: (f32, f32), size: (usize, usize)) -> bool { self.box_at(now, mouse, (size.0 as f32, size.1 as f32)).is_some() }
+
     /// Whether new messages queue (see `update`), set before anything this frame can show one.
     pub fn set_blocked(&mut self, blocked: bool) { self.blocked = blocked }
 
@@ -155,9 +162,7 @@ impl Notifications {
         let click = left && !self.prev_left;
         self.prev_left = left;
         let (mut action, mut took) = (None, false);
-        let rects: Vec<[f32; 4]> = self.boxes.iter().map(|b| self.rect(b, now, (w, h))).collect();
-        // the newest box is drawn on top, so it gets the mouse
-        let over = (0..self.boxes.len()).rev().find(|&i| { let [x0, y0, x1, y1] = rects[i]; (x0..x1).contains(&mouse.0) && (y0..y1).contains(&mouse.1) && self.boxes[i].alpha(now) > 0.0 });
+        let over = self.box_at(now, mouse, (w, h));
         for (i, b) in self.boxes.iter_mut().enumerate() {
             if b.gone.is_some() { continue }
             let hov = over == Some(i);
