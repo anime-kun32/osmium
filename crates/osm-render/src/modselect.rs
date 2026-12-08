@@ -255,25 +255,167 @@ pub(crate) fn addon_icon(m: &crate::addons::ModDecl, like: &Sp) -> Sp {
 }
 
 /// The Lazer mod's icon, `like` a skin mod icon: an "LZ" badge. Made once per size.
-/// The Lazer mod's icon, made from the skin's Score V2 icon (`base`, a Special-row tile) the way the skin's icons look: its tile with the
-/// contents cleared to the tile's own gradient, then a white triangle (lazer's motif) and "Lazer" in Aller Light, both with the icons'
-/// soft white glow. Made once per base image.
-pub(crate) fn lazer_icon(base: &Sp) -> Sp {
-    static CACHE: std::sync::Mutex<Option<HashMap<(u32, u32, u64), Arc<Image>>>> = std::sync::Mutex::new(None);
-    // (by content: callers load their own copies of the skin's image)
-    let key = (base.img.w, base.img.h, base.img.rgba.iter().fold(0xcbf29ce484222325u64, |a, &b| (a ^ b as u64).wrapping_mul(0x100000001b3)));
-    let img = CACHE.lock().unwrap().get_or_insert_default().entry(key).or_insert_with(|| Arc::new(lazer_tile(&base.img))).clone();
-    Sp { img, scale: base.scale }
+/// The Lazer mod's icon for `skin`, made to sit among its own mod icons:
+/// - the skin's own `selection-mod-lazer`, when it has one;
+/// - with the default icons (built-in, or a skin's copies of them): the default style (`lazer_tile` on the Score V2 tile);
+/// - otherwise from the skin's Special-row icons (Relax ... Target Practice), which share a frame and colour: their per-pixel median
+///   is that frame; where they differ (each mod's glyph / label, grown over strokes they share) it's filled in from its edges and
+///   "LZ" goes there in the labels' colour and opacity, in Aller of about their weight, as large as fits. All of them identical: that icon. No common frame (a picture
+///   or a bare glyph per mod): the default glyph and label on their own.
+pub(crate) fn lazer_icon(skin: &SkinLookup) -> Option<Sp> {
+    use osm_assets::Source;
+    let sp = |f: osm_assets::Found| Sp { img: Arc::new(f.img), scale: f.scale };
+    if let Some(f) = skin.find("selection-mod-lazer").filter(|f| f.source != Source::Builtin) { return Some(sp(f)) }
+    const SPECIAL: [&str; 7] = ["relax", "relax2", "spunout", "autoplay", "cinema", "scorev2", "target"];
+    let own: Vec<(osm_assets::Found, Option<osm_assets::Found>)> = SPECIAL.iter().filter_map(|n| {
+        let name = format!("selection-mod-{n}");
+        skin.find(&name).filter(|f| f.source != Source::Builtin).map(|f| (f, skin.find_in(&name, Source::Builtin)))
+    }).collect();
+    let default_like = own.iter().all(|(f, b)| b.as_ref().is_some_and(|b| (b.img.w, b.img.h) == (f.img.w, f.img.h)
+        && f.img.rgba.iter().zip(&b.img.rgba).map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs() as u64).sum::<u64>() < 8 * f.img.rgba.len() as u64));
+    if default_like {
+        let base = skin.find("selection-mod-scorev2").or_else(|| skin.find_in("selection-mod-scorev2", Source::Builtin))?;
+        return Some(cached(("tile", base.img.w, base.img.h, hash(&base.img.rgba)), base.scale, || lazer_tile(&base.img)));
+    }
+    // the most common size among the skin's own
+    let mut sizes: Vec<(u32, u32, u32)> = own.iter().map(|(f, _)| (f.img.w, f.img.h, f.scale)).collect();
+    sizes.sort();
+    let (w, h, scale) = *sizes.iter().max_by_key(|s| sizes.iter().filter(|t| t == s).count())?;
+    let group: Vec<&Image> = own.iter().map(|(f, _)| &f.img).filter(|i| (i.w, i.h) == (w, h)).collect();
+    let key = ("skin", w, h, group.iter().fold(0u64, |a, i| a.rotate_left(7) ^ hash(&i.rgba)));
+    Some(cached(key, scale, || skin_tile(&group, w, h)))
 }
 
-/// `lazer_icon`'s image on tile `src` (laid out on the default icons' 136 × 132 grid).
-fn lazer_tile(src: &Image) -> Image {
-    let (w, h) = (src.w as usize, src.h as usize);
+fn hash(b: &[u8]) -> u64 { b.iter().fold(0xcbf29ce484222325u64, |a, &x| (a ^ x as u64).wrapping_mul(0x100000001b3)) }
+
+/// An icon image made once per key.
+fn cached(key: (&'static str, u32, u32, u64), scale: u32, make: impl FnOnce() -> Image) -> Sp {
+    static CACHE: std::sync::Mutex<Option<HashMap<(&'static str, u32, u32, u64), Arc<Image>>>> = std::sync::Mutex::new(None);
+    if let Some(i) = CACHE.lock().unwrap().get_or_insert_default().get(&key) { return Sp { img: i.clone(), scale } }
+    let img = Arc::new(make());
+    CACHE.lock().unwrap().get_or_insert_default().insert(key, img.clone());
+    Sp { img, scale }
+}
+
+/// `lazer_icon` from a skin's own icons of one size (see there).
+fn skin_tile(icons: &[&Image], w: u32, h: u32) -> Image {
+    let (w, h) = (w as usize, h as usize);
+    if icons.len() < 3 { return lazer_contents(w as u32, h as u32, None) }
+    let n = icons.len();
+    // the per-pixel median, and how many icons are far from it
+    let mut med = vec![0u8; w * h * 4];
+    let mut off = vec![0f32; w * h];
+    let mut v = vec![0u8; n];
+    for p in 0..w * h {
+        for c in 0..4 { for (k, i) in icons.iter().enumerate() { v[k] = i.rgba[p * 4 + c] } v.sort_unstable(); med[p * 4 + c] = v[n / 2] }
+        off[p] = icons.iter().filter(|i| (0..4).any(|c| (i.rgba[p * 4 + c] as i32 - med[p * 4 + c] as i32).abs() >= 28)).count() as f32 / n as f32;
+    }
+    let strong: Vec<usize> = (0..w * h).filter(|&p| off[p] > 0.4).collect();
+    if strong.is_empty() { return Image { w: w as u32, h: h as u32, rgba: med } }
+    let (mut x0, mut x1, mut y0, mut y1) = (w, 0, h, 0);
+    for &p in &strong { let (x, y) = (p % w, p / w); x0 = x0.min(x); x1 = x1.max(x); y0 = y0.min(y); y1 = y1.max(y) }
+    // grow over the strokes most of them share (a few still differ there)
+    let weak = |x: usize, y: usize| off[y * w + x] > 0.15;
+    loop {
+        let mut grew = false;
+        let row = |y: usize, x0: usize, x1: usize| (x0..=x1).filter(|&x| weak(x, y)).count() as f32 / (x1 - x0 + 1) as f32;
+        let col = |x: usize, y0: usize, y1: usize| (y0..=y1).filter(|&y| weak(x, y)).count() as f32 / (y1 - y0 + 1) as f32;
+        if y0 > 0 && row(y0 - 1, x0, x1) > 0.1 { y0 -= 1; grew = true }
+        if y1 + 1 < h && row(y1 + 1, x0, x1) > 0.1 { y1 += 1; grew = true }
+        if x0 > 0 && col(x0 - 1, y0, y1) > 0.1 { x0 -= 1; grew = true }
+        if x1 + 1 < w && col(x1 + 1, y0, y1) > 0.1 { x1 += 1; grew = true }
+        if !grew { break }
+    }
+    (x0, y0, x1, y1) = (x0.saturating_sub(1), y0.saturating_sub(1), (x1 + 1).min(w - 1), (y1 + 1).min(h - 1));
+    let frame = (0..w * h).filter(|&p| { let (x, y) = (p % w, p / w); !(x0..=x1).contains(&x) || !(y0..=y1).contains(&y) }).filter(|&p| med[p * 4 + 3] > 40).count();
+    // no frame they share (not even a border around a picture): a bare glyph per mod
+    if (x1 - x0 + 1) * (y1 - y0 + 1) * 10 > w * h * 9 || frame * 100 < w * h { return lazer_contents(w as u32, h as u32, None) }
+    // fill the content in from its four edges (the across and the down blends averaged)
+    let mut out = med.clone();
+    // (an edge pixel the frame doesn't cover isn't one to fill from; where none is left, a picture card: its shared border's colour)
+    let solid = |p: usize| med[p * 4 + 3] >= 16;
+    let ring: Vec<usize> = (y0..=y1).flat_map(|y| (x0..=x1).map(move |x| y * w + x)).filter(|&p| off[p] <= 0.15 && med[p * 4 + 3] > 200).collect();
+    let ring_rgb = [0, 1, 2].map(|c| ring.iter().map(|&p| med[p * 4 + c] as f32).sum::<f32>() / ring.len().max(1) as f32);
+    let edge = |a: Option<usize>, b: Option<usize>, t: f32, c: usize| match (a.filter(|&p| solid(p)), b.filter(|&p| solid(p))) {
+        (Some(a), Some(b)) => Some(med[a * 4 + c] as f32 * (1.0 - t) + med[b * 4 + c] as f32 * t),
+        (Some(e), None) | (None, Some(e)) => Some(med[e * 4 + c] as f32),
+        (None, None) => None,
+    };
+    for y in y0..=y1 { for x in x0..=x1 {
+        let (l, r) = ((x0 > 0).then(|| y * w + x0 - 1), (x1 + 1 < w).then(|| y * w + x1 + 1));
+        let (u, d) = ((y0 > 0).then(|| (y0 - 1) * w + x), (y1 + 1 < h).then(|| (y1 + 1) * w + x));
+        let (tx, ty) = ((x - x0 + 1) as f32 / (x1 - x0 + 2) as f32, (y - y0 + 1) as f32 / (y1 - y0 + 2) as f32);
+        for c in 0..4 {
+            let q = (y * w + x) * 4 + c;
+            let v = match (edge(l, r, tx, c), edge(u, d, ty, c)) {
+                (Some(a), Some(b)) => (a + b) / 2.0, (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => { out[q] = if c == 3 { med[q] } else { ring_rgb[c].round() as u8 }; continue }
+            };
+            // (alpha: no more than the shared shape's, nor than the edges give: rounded corners stay, shared strokes go)
+            out[q] = if c == 3 { (v.round() as u8).min(med[q]) } else { v.round() as u8 };
+        }
+    } }
+    // the labels: their pixels (far from the filled-in background), their average colour and opacity, and how much of the content
+    // box their strokes cover (the weight: light, regular or bold)
+    let mut px: Vec<[u8; 4]> = vec![];
+    for i in icons { for y in y0..=y1 { for x in x0..=x1 {
+        let q = (y * w + x) * 4;
+        if (0..4).any(|c| (i.rgba[q + c] as i32 - out[q + c] as i32).abs() >= 60) { px.push([i.rgba[q], i.rgba[q + 1], i.rgba[q + 2], i.rgba[q + 3]]) }
+    } } }
+    let cover = px.len() as f32 / (icons.len() * (x1 - x0 + 1) * (y1 - y0 + 1)) as f32;
+    // (colour from the brighter half: the strokes, not their anti-aliased edges; opacity from all of them)
+    let alpha = (px.iter().map(|p| p[3] as u64).sum::<u64>() / px.len().max(1) as u64) as u8;
+    px.sort_by_key(|p| p[0] as u32 + p[1] as u32 + p[2] as u32);
+    let bright = &px[px.len() / 2..];
+    let rgb = [0, 1, 2].map(|c| (bright.iter().map(|p| p[c] as u64).sum::<u64>() / bright.len().max(1) as u64) as u8);
+    let label = [rgb[0], rgb[1], rgb[2], alpha];
+    let weight = if cover < 0.3 { "Aller_Lt" } else if cover < 0.45 { "Aller" } else { "Aller_Bd" };
+    // "LZ", as large as fits the content box (cap height up to its height, 90 % of its width)
+    static FONTS: std::sync::OnceLock<Vec<(&'static str, fontdue::Font)>> = std::sync::OnceLock::new();
+    let fonts = FONTS.get_or_init(|| ["Aller_Lt", "Aller", "Aller_Bd"].into_iter().filter_map(|n| {
+        let b = osm_assets::builtin().iter().find_map(|r| r.bytes(n).map(<[u8]>::to_vec))?;
+        Some((n, fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()?))
+    }).collect());
+    let Some(f) = fonts.iter().find(|x| x.0 == weight).or(fonts.last()).map(|x| &x.1) else { return Image { w: w as u32, h: h as u32, rgba: out } };
+    let (bw, bh) = ((x1 - x0 + 1) as f32, (y1 - y0 + 1) as f32);
+    let mut size = bh * 1.6;
+    let layout = |size: f32| -> (Vec<(fontdue::Metrics, Vec<u8>)>, f32, f32) {
+        let g: Vec<(fontdue::Metrics, Vec<u8>)> = "LZ".chars().map(|c| f.rasterize(c, size)).collect();
+        let width = g.iter().map(|g| g.0.advance_width).sum::<f32>();
+        let cap = g.iter().map(|g| g.0.height as f32).fold(0.0, f32::max);
+        (g, width, cap)
+    };
+    let (mut glyphs, mut width, mut cap) = layout(size);
+    while size > 4.0 && (cap > bh || width > bw * 0.9) { size -= 1.0; (glyphs, width, cap) = layout(size) }
+    let (mut pen, base) = (x0 as f32 + (bw - width) / 2.0, y0 as f32 + (bh + cap) / 2.0);
+    for (m, bmp) in &glyphs {
+        let (gx, gy) = ((pen + m.xmin as f32).round() as i64, (base - m.ymin as f32 - m.height as f32).round() as i64);
+        for yy in 0..m.height { for xx in 0..m.width {
+            let (x, y) = (gx + xx as i64, gy + yy as i64);
+            if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 { continue }
+            // (towards the labels' colour and opacity: see-through labels stay see-through)
+            let a = bmp[yy * m.width + xx] as f32 / 255.0;
+            let q = (y as usize * w + x as usize) * 4;
+            for c in 0..4 { out[q + c] = (out[q + c] as f32 * (1.0 - a) + label[c] as f32 * a).round() as u8 }
+        } }
+        pen += m.advance_width;
+    }
+    Image { w: w as u32, h: h as u32, rgba: out }
+}
+
+/// The default style on the default Score V2 tile `src`: its frame kept, its contents cleared to the tile's own gradient, then
+/// `lazer_contents`.
+fn lazer_tile(src: &Image) -> Image { lazer_contents(src.w, src.h, Some(src)) }
+
+/// The default glyph and label, on tile `src` or alone (laid out on the default icons' 136 × 132 grid).
+fn lazer_contents(w: u32, h: u32, src: Option<&Image>) -> Image {
+    let (w, h) = (w as usize, h as usize);
     let k = h as f32 / 132.0;
-    let mut out = src.rgba.clone();
+    let mut out = src.map_or_else(|| vec![0; w * h * 4], |s| s.rgba.clone());
     // clear the tile: each row's inside to the colour just inside its left edge
     let inset = (3.0 * k).ceil() as usize;
-    for y in 0..h {
+    for y in (0..h).filter(|_| src.is_some()) {
+        let src = src.unwrap();
         let row = &src.rgba[y * w * 4..(y + 1) * w * 4];
         let opaque: Vec<usize> = (0..w).filter(|&x| row[x * 4 + 3] >= 250).collect();
         let (Some(&x0), Some(&x1)) = (opaque.first(), opaque.last()) else { continue };
@@ -335,11 +477,13 @@ fn lazer_tile(src: &Image) -> Image {
         }
     }
     for i in 0..w * h {
-        if out[i * 4 + 3] < 250 { continue }
         let a = (glow[i] * 0.55).max(cover[i]).min(1.0);
+        // on the tile: over its colours; alone: white at that alpha
+        if src.is_none() { out[i * 4..i * 4 + 4].copy_from_slice(&[255, 255, 255, (a * 255.0).round() as u8]); continue }
+        if out[i * 4 + 3] < 250 { continue }
         for c in 0..3 { out[i * 4 + c] = (out[i * 4 + c] as f32 * (1.0 - a) + 255.0 * a).round() as u8 }
     }
-    Image { w: src.w, h: src.h, rgba: out }
+    Image { w: w as u32, h: h as u32, rgba: out }
 }
 
 /// `src` scaled to fit `w` × `h` (bilinear), centred on transparency.
@@ -448,9 +592,8 @@ impl ModSelect {
         let get = |n: &str| skin.find(n).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         let icons = SLOTS.iter().chain(SLOTS_MANIA.iter()).flat_map(|s| s.2.iter().copied())
             .map(|m| (m, crate::ranking::MODS.iter().find(|x| x.0 == m).and_then(|x| get(&format!("selection-mod-{}", x.1))))).collect::<Vec<_>>();
-        // (the Lazer mod has no skin icon: one made from the skin's Score V2 tile)
-        let like = icons.iter().find(|i| i.0 == SCORE_V2).and_then(|i| i.1.clone());
-        let icons = icons.into_iter().map(|(m, sp)| (m, if m == LAZER { like.as_ref().map(lazer_icon) } else { sp })).collect();
+        // (the Lazer mod has no icon of stable's: one made to sit with the skin's)
+        let icons = icons.into_iter().map(|(m, sp)| (m, if m == LAZER { lazer_icon(skin) } else { sp })).collect();
         // the glow is always the built-in one: a skin's `lighting` (hit lighting) doesn't replace it
         let lighting = skin.find_in("lighting", osm_assets::Source::Builtin).map(|f| Sp { img: Arc::new(f.img), scale: f.scale });
         (icons, lighting, button_caps(skin), get("circle-empty"))
@@ -1033,6 +1176,40 @@ mod tests {
         assert_ne!(out.rgba, img.rgba);
         // (raw RGBA, its size in the name)
         if let Ok(p) = std::env::var("LZ_ICON_OUT") { std::fs::write(format!("{p}.{}x{}.rgba", out.w, out.h), &out.rgba).unwrap() }
+    }
+
+    /// A skin's frame-and-label icons: the shared frame kept, its middle filled in, "LZ" in the labels' colour there; identical icons:
+    /// that icon; nothing shared: the default glyph alone.
+    #[test]
+    fn lazer_icon_from_a_skins_icons() {
+        let (w, h) = (40u32, 30u32);
+        // grey tiles with a red 2-px border and a white block at a different place each (their "labels")
+        let icon = |k: u32| Image { w, h, rgba: (0..w * h).flat_map(|p| {
+            let (x, y) = (p % w, p / w);
+            if x < 2 || y < 2 || x >= w - 2 || y >= h - 2 { [200, 0, 0, 255] } else if (10 + 4 * k..16 + 4 * k).contains(&x) && (10..20).contains(&y) { [255, 255, 255, 255] } else { [60, 60, 60, 255] }
+        }).collect() };
+        let icons: Vec<Image> = (0..4).map(icon).collect();
+        let out = skin_tile(&icons.iter().collect::<Vec<_>>(), w, h);
+        let px = |x: u32, y: u32| &out.rgba[((y * w + x) * 4) as usize..((y * w + x) * 4 + 4) as usize];
+        assert_eq!((px(0, 0), px(2, 5)), (&[200, 0, 0, 255][..], &[60, 60, 60, 255][..]));
+        // the middle: grey with white "LZ" strokes in it
+        assert!((8..30).any(|x| (9..21).any(|y| px(x, y)[0] > 200)), "no label");
+        let same = skin_tile(&[&icons[0], &icons[0], &icons[0]], w, h);
+        assert_eq!(same.rgba, icons[0].rgba);
+    }
+
+    /// LZ_SKINS=<skins folder> LZ_ICON_OUT=<dir>: each skin's Lazer icon as raw RGBA (`<skin index>.<w>x<h>.rgba`), for a look.
+    #[test]
+    fn lazer_icon_per_skin() {
+        let (Ok(dir), Ok(out)) = (std::env::var("LZ_SKINS"), std::env::var("LZ_ICON_OUT")) else { return };
+        let builtin = osm_assets::builtin();
+        let builtin: Vec<&osm_assets::Resources> = builtin.iter().collect();
+        let mut dirs: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        dirs.sort();
+        for (k, d) in dirs.iter().enumerate() {
+            let skin = SkinLookup { beatmap_dir: None, skin_dir: Some(d.clone()), builtin: &builtin, hires: true };
+            if let Some(sp) = lazer_icon(&skin) { std::fs::write(format!("{out}/{k}.{}x{}.rgba", sp.img.w, sp.img.h), &sp.img.rgba).unwrap() }
+        }
     }
 
     /// N toggles the Lazer mod in osu! mode (no slot, so nothing, in the other modes)

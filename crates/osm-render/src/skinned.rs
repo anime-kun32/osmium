@@ -128,7 +128,7 @@ impl Sprites {
             bursts: { let v: Vec<Sp> = (0..).map(|i| get(&format!("comboburst-{i}"))).take_while(Option::is_some).flatten().collect(); if v.is_empty() { get("comboburst").into_iter().collect() } else { v } },
             particles: [50, 100, 300].into_iter().filter_map(|n| { let h = skin.frames(&format!("hit{n}"), true).into_iter().next()?; let p = skin.find_in(&format!("particle{n}"), h.source)?; Some((n, Sp { img: Arc::new(p.img), scale: p.scale })) }).collect(),
             pie: get_flags("circularmetre", 1), key: get("inputoverlay-key"), key_bg: get("inputoverlay-background"), rate_arrow: get_flags("editor-rate-arrow", 1),
-            mod_icons: crate::ranking::MODS.iter().filter_map(|&(b, n)| if b == crate::modselect::LAZER { get("selection-mod-scorev2").as_ref().map(crate::modselect::lazer_icon) } else { get(&format!("selection-mod-{n}")) }.map(|s| (b, s))).collect(),
+            mod_icons: crate::ranking::MODS.iter().filter_map(|&(b, n)| if b == crate::modselect::LAZER { crate::modselect::lazer_icon(skin) } else { get(&format!("selection-mod-{n}")) }.map(|s| (b, s))).collect(),
             // ctor: the marker layout when `scorebar-colour` is built-in or `scorebar-marker` comes from the skin folder;
             // otherwise `scorebar-ki` / `-kidanger` / `-kidanger2` (each may be missing: not drawn)
             // the colour bar animates (`scorebar-colour-N`); a built-in `-0` stands for the plain sprite
