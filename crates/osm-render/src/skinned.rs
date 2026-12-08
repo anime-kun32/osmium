@@ -706,20 +706,28 @@ impl Scene {
     /// Spinners (new-style art): all sprites sit at the screen centre x, y = 248 (virtual; `29 + 219`, std play), 0.625 sprite scale.
     /// The drawn part of a slider's path at `t`: snaking grows it over [start - preempt, start - preempt*2/3];
     /// snaking out (osmium's) shrinks it from the side the ball left over the last pass
-    pub(crate) fn body_path<'a>(&self, start: i32, sl: &'a osm_beatmap::slider::SliderInfo, t: i32) -> std::borrow::Cow<'a, [(f32, f32)]> {
-        if self.snaking_out && t > sl.start {
-            let span = (sl.end_time - sl.start).max(1) as f32 / sl.slides as f32;
-            let el = (t - sl.start) as f32;
-            let pass = ((el / span) as i32).min(sl.slides - 1);
+    pub(crate) fn body_path<'a>(&self, oi: usize, start: i32, sl: &'a osm_beatmap::slider::SliderInfo, t: i32) -> std::borrow::Cow<'a, [(f32, f32)]> {
+        if self.snaked_out(oi, t) {
+            // cut exactly at the ball (frozen with it at a fail), as osu!(lazer) does
+            let (pass, d) = sl.ball_distance(self.judged.fail.map_or(t, |f| t.min(f)));
             if pass == sl.slides - 1 {
                 let len: f32 = sl.path.windows(2).map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt()).sum();
-                let gone = ((el - pass as f32 * span) / span).clamp(0.0, 1.0) * len;
                 // a forward last pass leaves the head side behind, a reversed one the end side
-                return if pass % 2 == 0 { slider_body::sub_path(&sl.path, gone, len) } else { slider_body::snake(&sl.path, len - gone) }.into();
+                return if pass % 2 == 0 { slider_body::sub_path(&sl.path, d, len) } else { slider_body::snake(&sl.path, d) }.into();
             }
         }
         let k = if self.snaking { ((t - (start - self.preempt)) as f32 / (self.preempt as f32 / 3.0)).min(1.0) } else { 1.0 };
         if k >= 1.0 { sl.path.as_slice().into() } else { slider_body::snake(&sl.path, k.max(0.0) * sl.length as f32).into() }
+    }
+
+    /// Snaking out applies to slider `oi` at `t`: the option is on and its head was hit (osu!(lazer) keeps a missed head's body whole).
+    fn snaked_out(&self, oi: usize, t: i32) -> bool {
+        self.snaking_out && self.head_hit[oi].is_some_and(|h| h.1 && h.0 <= t)
+    }
+
+    /// A snaked-out slider's body fades over 40 ms from a hit judgement (osu!(lazer)'s), leaving no disc at its end.
+    fn snaked_out_alpha(&self, oi: usize, t: i32) -> f32 {
+        match self.results[oi] { Some((rt, code, ..)) if code > 0 && rt <= t && self.snaked_out(oi, t) => 1.0 - ((t - rt) as f32 / 40.0).min(1.0), _ => 1.0 }
     }
 
     /// With SpinnerFadePlayfield (osu! mode): the fade-in alpha of a spinner showing and not yet judged at `t` (its black strips are
@@ -1201,10 +1209,11 @@ impl Scene {
             let (cx, cy) = at(o.x + if plain { shake_x(&self.judged.shakes, oi, t) } else { 0.0 }, o.y);
             if let Some(sl) = &o.slider {
                 let off = o.x - sl.path[0].0; // stack offset
-                let path: Vec<(f32, f32)> = self.body_path(o.start, sl, t).iter().map(|&(x, y)| at(x + off, y + off)).collect();
+                let body = self.body_path(oi, o.start, sl, t);
+                let path: Vec<(f32, f32)> = body.iter().map(|&(x, y)| at(x + off, y + off)).collect();
                 let tex = slider_body::gradient(self.track(o, sp), self.border(sp), rad);
                 let g = dimmed((255, 255, 255), true, o.start, t).0 as f32 / 255.0;
-                cv.cmds.push(Cmd::Body { path, radius: rad, tex: Box::new(tex), alpha: body_a, tint: [g; 3], additive: false });
+                cv.cmds.push(Cmd::Body { path, radius: rad, tex: Box::new(tex), alpha: body_a * self.snaked_out_alpha(oi, t), tint: [g; 3], additive: false });
                 let span = (sl.end_time - sl.start) as f32 / sl.slides as f32;
                 // end/repeat circle of pass r (it stays at the path's real end while the
                 // body snakes): the first appears once the
@@ -1240,7 +1249,9 @@ impl Scene {
                     let (hs, ha) = (1.0 + 0.4 * ease_out(h), 1.0 - h);
                     // the pass end (`vector9`): path end on even passes, path start on odd ones; `vector10` = the other end of its last segment
                     let n = sl.path.len();
-                    let (end_pt, prev_pt) = if r % 2 == 0 { (sl.path[n - 1], sl.path[n.saturating_sub(2)]) } else { (sl.path[0], sl.path[1.min(n - 1)]) };
+                    let (mut end_pt, prev_pt) = if r % 2 == 0 { (sl.path[n - 1], sl.path[n.saturating_sub(2)]) } else { (sl.path[0], sl.path[1.min(n - 1)]) };
+                    // snaking out (osu!(lazer)'s): end circles ride the ends of the shrinking body
+                    if self.snaked_out(oi, t) { end_pt = if r % 2 == 0 { body[body.len() - 1] } else { body[0] } }
                     let (ex, ey) = at(end_pt.0 + off, end_pt.1 + off);
                     // circle fade-in [appear, min(e, appear + 400)]; Hidden: the first fades out over [start - 0.6p, start - 0.3p], later ones are removed
                     let ca = if hidden {
@@ -1333,9 +1344,9 @@ impl Scene {
                 let t1 = o.start - self.preempt + 400;
                 let a0 = if hidden { fb * (1.0 - ease_out((b - t1) as f32 / (o.end - t1).max(1) as f32)) } else { fb };
                 let off = o.x - sl.path[0].0;
-                let path: Vec<(f32, f32)> = self.body_path(o.start, sl, t).iter().map(|&(x, y)| at(x + off, y + off)).collect();
+                let path: Vec<(f32, f32)> = self.body_path(oi, o.start, sl, t).iter().map(|&(x, y)| at(x + off, y + off)).collect();
                 let tex = slider_body::gradient(self.track(o, sp), self.border(sp), rad);
-                cv.cmds.push(Cmd::Body { path, radius: rad, tex: Box::new(tex), alpha: a0 * a, tint: tint.map(|v| v as f32 / 255.0), additive: true });
+                cv.cmds.push(Cmd::Body { path, radius: rad, tex: Box::new(tex), alpha: a0 * a * self.snaked_out_alpha(oi, t), tint: tint.map(|v| v as f32 / 255.0), additive: true });
             } else {
                 let (cx, cy) = at(o.x, o.y);
                 // (Target Practice: its circle keeps growing)

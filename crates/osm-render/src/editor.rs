@@ -1645,7 +1645,7 @@ impl Editor {
             let sel = self.objs[oi].sel;
             if let Some(sl) = &o.slider {
                 let off = x - sl.path[0].0;
-                let path: Vec<(f32, f32)> = sc.body_path(o.start, sl, t).iter().map(|&(px, py)| at(px + off, py + off)).collect();
+                let path: Vec<(f32, f32)> = sc.body_path(oi, o.start, sl, t).iter().map(|&(px, py)| at(px + off, py + off)).collect();
                 let border = if sel { [49, 151, 255] } else { sc.border(sp) };
                 let tex = crate::slider_body::gradient(sc.track(o, sp), border, rad);
                 let a = fade_in * lerp(1.0, 0.0, o.end, o.end + 240);

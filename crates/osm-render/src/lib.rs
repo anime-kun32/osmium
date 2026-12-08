@@ -719,6 +719,17 @@ mod tests {
     }
 
     #[test]
+    fn snaking_out_cuts_at_the_ball() {
+        let mut s = Scene::new(&bm(), 0);
+        let i = s.objs.iter().position(|o| o.slider.is_some()).unwrap();
+        let sl = s.objs[i].slider.clone().unwrap();
+        let mid = (sl.start + sl.end_time) / 2;
+        assert_eq!(s.body_path(i, sl.start, &sl, mid).len(), sl.path.len(), "off: the whole body");
+        s.snaking_out = true;
+        assert_eq!(s.body_path(i, sl.start, &sl, mid)[0], sl.ball_at(mid));
+    }
+
+    #[test]
     fn follow_points_between_circles() {
         // circles 200 px apart, 1000 ms apart: dots at d = 48, 80, ..., 144 (< 200 - 32); the third circle starts a new combo
         let bm = osm_beatmap::parse("osu file format v14\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n100,100,1000,1,0,0:0:0:0:\n300,100,2000,1,0,0:0:0:0:\n100,300,3000,5,0,0:0:0:0:\n");

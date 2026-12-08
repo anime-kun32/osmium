@@ -129,6 +129,23 @@ impl SliderInfo {
         })
     }
 
+    /// The ball's pass and its distance from the head along the path at `t`, where `ball_at` puts it (held at the ends outside the slider).
+    pub fn ball_distance(&self, t: i32) -> (i32, f32) {
+        let n = self.cum.len();
+        if n == 0 || self.velocity <= 0.0 || t <= self.start { return (0, 0.0) }
+        let mut last = (0, 0.0);
+        for (m, (_, _, s, e)) in self.movements().enumerate() {
+            let (pass, k) = ((m / n) as i32, m % n);
+            let i = if pass % 2 == 1 { n - 1 - k } else { k };
+            let (lo, hi) = (if i == 0 { 0.0 } else { self.cum[i - 1] as f32 }, self.cum[i] as f32);
+            let f = if e == s { 1.0 } else { (1.0 - (e - t) as f32 / (e - s) as f32).clamp(0.0, 1.0) };
+            let d = if pass % 2 == 1 { hi - (hi - lo) * f } else { lo + (hi - lo) * f };
+            if s <= t && e >= t { return (pass, d) }
+            last = (pass, d);
+        }
+        last
+    }
+
     pub(crate) fn at_distance(&self, d: f32) -> (f32, f32) {
         if self.cum.is_empty() || d == 0.0 { return self.path[0]; }
         if d as f64 >= *self.cum.last().unwrap() { return *self.path.last().unwrap(); }
@@ -181,6 +198,13 @@ mod tests {
         assert_eq!(s.position_at(1500), (50.0, 0.0));
         assert_eq!(s.position_at(1000), (100.0, 0.0));
         assert_eq!(s.score_points, vec![500, 1000, 1500, 1964]);
+    }
+
+    #[test]
+    fn ball_distance_follows_the_ball() {
+        let s = SliderInfo::new(&bm(2, 2.0), 0).unwrap();
+        assert_eq!([-5, 250, 1250, 2500].map(|t| s.ball_distance(t)), [(0, 0.0), (0, 25.0), (1, 75.0), (1, 0.0)]);
+        for t in [250, 1250] { assert_eq!(s.at_distance(s.ball_distance(t).1), s.ball_at(t)) }
     }
 
     #[test]
