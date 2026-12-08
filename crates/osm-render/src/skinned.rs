@@ -704,8 +704,20 @@ impl Scene {
     }
 
     /// Spinners (new-style art): all sprites sit at the screen centre x, y = 248 (virtual; `29 + 219`, std play), 0.625 sprite scale.
-    /// The drawn part of a slider's path at `t`: snaking grows it over [start - preempt, start - preempt*2/3]
+    /// The drawn part of a slider's path at `t`: snaking grows it over [start - preempt, start - preempt*2/3];
+    /// snaking out (osmium's) shrinks it from the side the ball left over the last pass
     pub(crate) fn body_path<'a>(&self, start: i32, sl: &'a osm_beatmap::slider::SliderInfo, t: i32) -> std::borrow::Cow<'a, [(f32, f32)]> {
+        if self.snaking_out && t > sl.start {
+            let span = (sl.end_time - sl.start).max(1) as f32 / sl.slides as f32;
+            let el = (t - sl.start) as f32;
+            let pass = ((el / span) as i32).min(sl.slides - 1);
+            if pass == sl.slides - 1 {
+                let len: f32 = sl.path.windows(2).map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt()).sum();
+                let gone = ((el - pass as f32 * span) / span).clamp(0.0, 1.0) * len;
+                // a forward last pass leaves the head side behind, a reversed one the end side
+                return if pass % 2 == 0 { slider_body::sub_path(&sl.path, gone, len) } else { slider_body::snake(&sl.path, len - gone) }.into();
+            }
+        }
         let k = if self.snaking { ((t - (start - self.preempt)) as f32 / (self.preempt as f32 / 3.0)).min(1.0) } else { 1.0 };
         if k >= 1.0 { sl.path.as_slice().into() } else { slider_body::snake(&sl.path, k.max(0.0) * sl.length as f32).into() }
     }

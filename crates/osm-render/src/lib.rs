@@ -135,6 +135,8 @@ pub struct Scene { objs: Vec<Obj>, judged: Judged,
     kiai_beats: Vec<(i32, i32)>,
     /// "SnakingSliders" option: bodies grow from the head over the first third of the preempt
     pub snaking: bool,
+    /// osmium's "Snaking out sliders" option (cfg SnakingOutSliders, off with LEGACY=1): on the last pass the body shrinks behind the ball
+    pub snaking_out: bool,
     /// "ComboBurst" option: the `comboburst` sprite slides in at each burst (the stars, flash and sound come regardless)
     pub combo_burst: bool,
     /// "HitLighting" option: `lighting` on hits and on the kiai beat flash
@@ -311,6 +313,7 @@ impl Scene {
         s.set_mania(self.mania.take().map(|m| m.reset_cache()));
         s.set_catch(self.catch.take().map(|c| c.reloaded(bm)));
         s.set_taiko(self.taiko.take().map(|c| c.reloaded(bm)));
+        s.snaking_out = self.snaking_out;
         (s.hit_lighting, s.my_pc_sucks, s.score_meter_scale, s.hud_info, s.live_pp) = (self.hit_lighting, self.my_pc_sucks, self.score_meter_scale, self.hud_info.clone(), self.live_pp.clone());
         (s.snaking, s.combo_burst, s.combo_ball, s.key_overlay, s.key_overlay_on_top, s.mouse_lamps, s.cursor_sub_ms, s.cursor_smooth, s.ruleset_hud_off, s.interface, s.lead_in, s.layers, s.clock, s.beatmap_skin, s.progress_bar, s.score_meter, s.hidden_first_approach, s.cursor_out) = (self.snaking, self.combo_burst, self.combo_ball, self.key_overlay, self.key_overlay_on_top, self.mouse_lamps, self.cursor_sub_ms, self.cursor_smooth, self.ruleset_hud_off, self.interface, self.lead_in, self.layers, self.clock.take(), self.beatmap_skin, self.progress_bar, self.score_meter, self.hidden_first_approach, self.cursor_out);
         *self = s;
@@ -349,7 +352,7 @@ impl Scene {
         let end_max = objs.iter().scan(i32::MIN, |m, o| { *m = (*m).max(o.end); Some(*m) }).collect();
         let preempt = if bm.target.is_some() { osm_beatmap::target::PREEMPT } else { df.preempt };
         let target = bm.target.as_ref().map(|_| objs.iter().map(|o| osm_beatmap::slider::beat_length_at(&bm.timing_points, o.start as f64, false) as i32).collect());
-        let mut scene = Self { objs, judged, smoke_last, target, spins, results, head_hit, ev: EventCache::default(), end_max, mods, span, preempt, radius: df.circle_radius as f32, cs_scale: difficulty::cs_scale(d("CircleSize", 5.0), mods), stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, combo_burst: false, combo_ball: true, key_overlay: true, key_overlay_on_top: false, mouse_lamps: true, cursor_sub_ms: false, cursor_smooth: false, ruleset_hud_off: false, interface: true, break_interface: vec![], lead_in: -skip::song_start(bm, preempt, 0), layers: (1.0, 1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
+        let mut scene = Self { objs, judged, smoke_last, target, spins, results, head_hit, ev: EventCache::default(), end_max, mods, span, preempt, radius: df.circle_radius as f32, cs_scale: difficulty::cs_scale(d("CircleSize", 5.0), mods), stack_offset: 0.0, windows: (df.hit300, df.hit100, df.hit50), kiai, kiai_beats, snaking: true, snaking_out: false, combo_burst: false, combo_ball: true, key_overlay: true, key_overlay_on_top: false, mouse_lamps: true, cursor_sub_ms: false, cursor_smooth: false, ruleset_hud_off: false, interface: true, break_interface: vec![], lead_in: -skip::song_start(bm, preempt, 0), layers: (1.0, 1.0, 1.0), clock: None, spinner_spans: judge::spinner_spans(bm), breaks: if bm.metadata.get("Title").map(String::as_str) == Some("osu! tutorial") { vec![] } else { bm.breaks.clone() }, bm_colours: bm.has_colours,
             // countdown on when the key is missing (stable's default)
             warnings: skinned::warning_flashes(&bm.breaks, span.0, preempt, countdown::Countdown::new(bm).is_some()), countdown: countdown::Countdown::new(bm), progress_bar: 1, score_meter: 2, score_meter_scale: 1.0, hud_info: Default::default(), live_pp: None, hit_lighting: true, my_pc_sucks: false, hidden_first_approach: true, cursor_out: None, mod_icons_at: None, mod_icons_stay: false, mod_half: 0, flashlight: None, knob_scale: None, completed: None, frozen: None, draws: Default::default(), mania: None, catch: None, taiko: None,
             overlay_above: match bm.general.get("OverlayPosition").map(|v| v.trim().to_ascii_lowercase()).as_deref() { Some("above" | "2") => Some(true), Some("below" | "1") => Some(false), _ => None },

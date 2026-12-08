@@ -84,6 +84,7 @@ pub(crate) fn read_osb(src: &str, folder: &Path) -> Option<Vec<u8>> {
 /// The gameplay options a play's scene takes from the cfg (game and video export).
 pub(crate) fn scene_options(scene: &mut Scene, cfg: &options::Cfg) {
     scene.snaking = cfg.bool("SnakingSliders", true);
+    scene.snaking_out = osm_render::extras::enabled() && cfg.bool("SnakingOutSliders", false);
     scene.hidden_first_approach = cfg.bool("HiddenShowFirstApproach", true);
     scene.progress_bar = match cfg.str("ProgressBarType") { Some("Off" | "0") => 0, Some("TopRight" | "2") => 2, Some("BottomRight" | "3") => 3, Some("Bottom" | "4") => 4, _ => 1 };
     scene.combo_burst = cfg.bool("ComboBurst", false);

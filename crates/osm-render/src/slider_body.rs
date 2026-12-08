@@ -85,9 +85,26 @@ pub fn snake(path: &[(f32, f32)], len: f32) -> Vec<(f32, f32)> {
     out
 }
 
+/// Snaking out: the path from `from` along its length to `to`.
+pub fn sub_path(path: &[(f32, f32)], from: f32, to: f32) -> Vec<(f32, f32)> {
+    let mut rev = snake(path, to);
+    rev.reverse();
+    let len: f32 = rev.windows(2).map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt()).sum();
+    let mut out = snake(&rev, (len - from).max(0.0));
+    out.reverse();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sub_path_cuts_both_ends() {
+        let p = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)];
+        assert_eq!(sub_path(&p, 5.0, 15.0), vec![(5.0, 0.0), (10.0, 0.0), (10.0, 5.0)]);
+        assert_eq!(sub_path(&p, 20.0, 20.0), vec![(10.0, 10.0), (10.0, 10.0)]);
+    }
 
     #[test]
     fn snake_cuts_at_length() {
