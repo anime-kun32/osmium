@@ -876,7 +876,7 @@ impl ModSelect {
             (HD, "Hidden"), (FL, "Flashlight"), (RX, "Relax"), (AP, "Relax2"), (SO, "SpunOut"), (AUTO, "Autoplay"), (SCORE_V2, "ScoreV2"), (FI, "FadeIn"),
             (COOP, "KeyCoop"), (MIRROR, "Mirror"), (RANDOM, "Random"), (KEYS[0], "Key4")].iter().find(|x| x.0 == m);
         // (osmium's own mod: its text isn't in stable's tables)
-        if m == LAZER { return Some("Lazer\nPlay with osu!(lazer)'s gameplay: its hit windows, slider and spinner judging, notelock, health and scoring.".into()) }
+        if m == LAZER { return Some("Play with osu!(lazer)'s gameplay: its hit windows, slider and spinner judging, notelock, health and scoring.".into()) }
         let name = name?.1;
         // a mode's own text first (`_OsuMania`, …), else the general one
         let own = [(1, "Taiko"), (2, "CatchTheBeat"), (3, "OsuMania")].iter().find(|x| x.0 == self.mode).and_then(|x| loc.get(&format!("ModSelection_Mod_{name}_{}", x.1)));
