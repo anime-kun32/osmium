@@ -145,8 +145,8 @@ pub struct MenuSprites { logo: Sp, shock: Sp, flash: Option<Sp>, star: Option<Sp
     /// osmium's own: an add-on's replaced logo's edge (`logo_outline`), which the visualiser's bars start from (None: stable's circle)
     outline: Option<Vec<f32>>,
     /// osmium's own: an add-on's `menu-copyright-untinted`, drawn over `menu-copyright` in the same box but never tinted (the hover tint
-    /// stays on the text); stable has no such image
-    copyright_untinted: Option<Sp> }
+    /// stays on the text); stable has no such image. Its `-hover` version (`menu-copyright-hover`) replaces it while hovered
+    copyright_untinted: Option<Sp>, copyright_hover: Option<Sp> }
 
 /// Directions `logo_outline` samples, evenly around the logo from +x, clockwise on screen.
 const OUTLINE_DIRS: usize = 720;
@@ -189,7 +189,7 @@ impl MenuSprites {
         Some(Self {
             // built-in only (source flag 1): skins never replace the cookie, its shockwave and flash, the fountain stars, the copyright, the visualiser.
             // The intro's welcome text is the skin's for supporters (source 7, the beatmap folder masked out in the menu), else built-in
-            logo, outline, shock: builtin("menu-osu-shockwave")?, flash: builtin("menu-flash"), star: builtin("star2"), copyright: builtin("menu-copyright"), copyright_untinted: builtin("menu-copyright-untinted").filter(|_| crate::extras::enabled()), welcome: if crate::extras::supporter_skin() { get("welcome_text") } else { builtin("welcome_text") }, vis: builtin("menu-vis"),
+            logo, outline, shock: builtin("menu-osu-shockwave")?, flash: builtin("menu-flash"), star: builtin("star2"), copyright: builtin("menu-copyright"), copyright_untinted: builtin("menu-copyright-untinted").filter(|_| crate::extras::enabled()), copyright_hover: builtin("menu-copyright-hover").filter(|_| crate::extras::enabled()), welcome: if crate::extras::supporter_skin() { get("welcome_text") } else { builtin("welcome_text") }, vis: builtin("menu-vis"),
             buttons: [btn("play", Tier::Main, -125.0), btn("edit", Tier::Main, -60.0), btn("options", Tier::Main, 5.0), btn("exit", Tier::Main, 70.0),
                 btn("freeplay", Tier::Play, -92.5), btn("multiplayer", Tier::Play, -27.5), btn("back", Tier::Play, 37.5)].into_iter().collect::<Option<Vec<_>>>()
                 // offline: no multiplayer; solo and back close up around the same centre
@@ -1263,7 +1263,8 @@ impl Menu {
             let (tint, s) = self.ppy_look(now);
             let (cw, ch) = (c.img.w as f32 / c.scale as f32 * 0.625 * ratio * s, c.img.h as f32 / c.scale as f32 * 0.625 * ratio * s);
             cv.cmds.push(Cmd::Sprite { img: c.img.clone(), cx: 2.0 * ratio + cw / 2.0, cy: h as f32 - 2.0 * ratio - ch / 2.0, w: cw, h: ch, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: tint.map(|v| v / 255.0), alpha: 1.0, additive: false });
-            if let Some(u) = &self.sp.copyright_untinted {
+            let hovered = self.sp.copyright_hover.as_ref().filter(|_| self.ppy.0);
+            if let Some(u) = hovered.or(self.sp.copyright_untinted.as_ref()) {
                 cv.cmds.push(Cmd::Sprite { img: u.img.clone(), cx: 2.0 * ratio + cw / 2.0, cy: h as f32 - 2.0 * ratio - ch / 2.0, w: cw, h: ch, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
             }
         }

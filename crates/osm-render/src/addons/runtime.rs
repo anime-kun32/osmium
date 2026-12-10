@@ -23,7 +23,8 @@ struct Builtin { id: &'static str, name: &'static str, description: &'static str
 const BUILTINS: [Builtin; 1] = [Builtin { id: "osmium-logo", name: "osmium! branding", description: "Shows osmium!'s own logo in place of the osu! cookie, credits osmium!'s author in place of the ppy logo, and calls the game \"osmium!\" where it says \"osu!\" (window title, messages, options; not ruleset names like osu!mania).",
     assets: &[("menu-osu", include_bytes!("../../assets/osmium-logo/menu-osu.png")), ("menu-osu@2x", include_bytes!("../../assets/osmium-logo/menu-osu@2x.png")),
         ("menu-copyright", include_bytes!("../../assets/osmium-logo/menu-copyright.png")), ("menu-copyright@2x", include_bytes!("../../assets/osmium-logo/menu-copyright@2x.png")),
-        ("menu-copyright-untinted", include_bytes!("../../assets/osmium-logo/menu-copyright-untinted.png")), ("menu-copyright-untinted@2x", include_bytes!("../../assets/osmium-logo/menu-copyright-untinted@2x.png"))] }];
+        ("menu-copyright-untinted", include_bytes!("../../assets/osmium-logo/menu-copyright-untinted.png")), ("menu-copyright-untinted@2x", include_bytes!("../../assets/osmium-logo/menu-copyright-untinted@2x.png")),
+        ("menu-copyright-hover", include_bytes!("../../assets/osmium-logo/menu-copyright-hover.png")), ("menu-copyright-hover@2x", include_bytes!("../../assets/osmium-logo/menu-copyright-hover@2x.png"))] }];
 
 /// Whether the add-on `id` may run: its `Addon.<id>` flag is "1"; a built-in one runs while it has no flag yet too.
 fn flag_on(id: &str, cfg: &dyn Fn(&str) -> Option<String>) -> bool {
