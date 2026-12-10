@@ -141,7 +141,34 @@ pub struct MenuSprites { logo: Sp, shock: Sp, flash: Option<Sp>, star: Option<Sp
     /// the osu!direct tab: `menu-osudirect` and its `-over` (built-in only)
     direct: Option<(Sp, Sp)>,
     /// snow flakes: the skin's `menu-snow`, else the built-in `mode-*-small` icons (osu!, taiko, catch, mania)
-    snow: Option<Sp>, mode_small: [Option<Sp>; 4] }
+    snow: Option<Sp>, mode_small: [Option<Sp>; 4],
+    /// osmium's own: an add-on's replaced logo's edge (`logo_outline`), which the visualiser's bars start from (None: stable's circle)
+    outline: Option<Vec<f32>> }
+
+/// Directions `logo_outline` samples, evenly around the logo from +x, clockwise on screen.
+const OUTLINE_DIRS: usize = 720;
+/// stable's cookie's edge (its first pixel of alpha >= 128 from the outside) from its centre, as a share of its width, the same in
+/// every direction: its bars start at the circle that matches it
+const COOKIE_EDGE: f32 = 0.471;
+
+/// A logo's edge in each of `OUTLINE_DIRS` directions from its centre: the farthest pixel of alpha >= 128, as a share of its width.
+fn logo_outline(img: &Image) -> Vec<f32> {
+    let (w, h) = (img.w as f32, img.h as f32);
+    let alpha = |x: f32, y: f32| { let (x, y) = (x as i64, y as i64); x >= 0 && y >= 0 && x < img.w as i64 && y < img.h as i64 && img.rgba[(y as usize * img.w as usize + x as usize) * 4 + 3] >= 128 };
+    let steps = (w.max(h) * 2.0) as usize;
+    (0..OUTLINE_DIRS).map(|i| {
+        let (s, c) = (std::f32::consts::TAU * i as f32 / OUTLINE_DIRS as f32).sin_cos();
+        let r = (0..=steps).rev().map(|k| k as f32 / 4.0).find(|r| alpha(w / 2.0 + c * r, h / 2.0 + s * r)).unwrap_or(0.0);
+        r / w
+    }).collect()
+}
+
+/// The edge of `logo_outline` in direction `ang` (rad, clockwise on screen), linearly between its samples.
+fn outline_at(o: &[f32], ang: f32) -> f32 {
+    let f = ang.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * o.len() as f32;
+    let (i, k) = (f as usize % o.len(), f.fract());
+    o[i] + (o[(i + 1) % o.len()] - o[i]) * k
+}
 
 impl MenuSprites {
     /// `bg_index` 1..=7: the `menu-background-N` JPEG used behind everything.
@@ -153,10 +180,13 @@ impl MenuSprites {
         let custom = skin.skin_dir.clone().filter(|_| crate::extras::supporter_skin()).and_then(|d| SkinLookup { beatmap_dir: None, skin_dir: Some(d), builtin: &[], hires: skin.hires }.find("menu-background.jpg"));
         let skin_bg = custom.map(|f| Arc::new(f.img));
         let bg = skin_bg.clone().or_else(|| Self::builtin_bg(res, bg_index).map(Arc::new))?;
+        let logo = builtin("menu-osu")?;
+        let replaced = ["menu-osu", "menu-osu@2x"].into_iter().any(osm_assets::has_override);
+        let outline = (crate::extras::enabled() && replaced).then(|| logo_outline(&logo.img));
         Some(Self {
             // built-in only (source flag 1): skins never replace the cookie, its shockwave and flash, the fountain stars, the copyright, the visualiser.
             // The intro's welcome text is the skin's for supporters (source 7, the beatmap folder masked out in the menu), else built-in
-            logo: builtin("menu-osu")?, shock: builtin("menu-osu-shockwave")?, flash: builtin("menu-flash"), star: builtin("star2"), copyright: builtin("menu-copyright"), welcome: if crate::extras::supporter_skin() { get("welcome_text") } else { builtin("welcome_text") }, vis: builtin("menu-vis"),
+            logo, outline, shock: builtin("menu-osu-shockwave")?, flash: builtin("menu-flash"), star: builtin("star2"), copyright: builtin("menu-copyright"), welcome: if crate::extras::supporter_skin() { get("welcome_text") } else { builtin("welcome_text") }, vis: builtin("menu-vis"),
             buttons: [btn("play", Tier::Main, -125.0), btn("edit", Tier::Main, -60.0), btn("options", Tier::Main, 5.0), btn("exit", Tier::Main, 70.0),
                 btn("freeplay", Tier::Play, -92.5), btn("multiplayer", Tier::Play, -27.5), btn("back", Tier::Play, 37.5)].into_iter().collect::<Option<Vec<_>>>()
                 // offline: no multiplayer; solo and back close up around the same centre
@@ -1378,6 +1408,8 @@ impl Menu {
             if a <= 0.0 { continue }
             let ang = std::f32::consts::TAU * (0.4 + i as f32 / BARS as f32 * 4.0);
             let (c, s) = (ang.cos(), ang.sin());
+            // osmium's own: a replaced logo's bars start at its edge (where stable's sit against its cookie), turning with it
+            let radius = self.sp.outline.as_ref().map_or(radius, |o| radius * outline_at(o, ang - self.rot) / COOKIE_EDGE);
             let (x0, y0) = (lcx + c * radius, lcy + s * radius);
             match vis {
                 Some(v) => {
@@ -1504,6 +1536,17 @@ mod tests {
         // a frame over a second is skipped
         m.step_bars(1500.0);
         assert_eq!(m.fft_off, 50);
+    }
+
+    /// stable's cookie measures as the circle its bars sit on; osmium's hexagon is farthest at its corners (left / right, flat top).
+    #[test]
+    fn logo_outline_follows_the_edge() {
+        let hex = logo_outline(&osm_assets::decode_png(include_bytes!("../assets/osmium-logo/menu-osu@2x.png")).unwrap());
+        let at = |deg: f32| outline_at(&hex, deg.to_radians());
+        assert!(at(0.0) > at(30.0) + 0.03 && (at(0.0) - at(60.0)).abs() < 0.005 && (at(90.0) - at(30.0)).abs() < 0.005, "{} {} {}", at(0.0), at(30.0), at(90.0));
+        let res: Vec<Resources> = osm_assets::builtin();
+        let Some(cookie) = res.iter().find_map(|r| r.image("menu-osu@2x")) else { return eprintln!("skip: no assets") };
+        assert!(logo_outline(&cookie).iter().all(|e| (e - COOKIE_EDGE).abs() < 0.003));
     }
 
     #[test]
