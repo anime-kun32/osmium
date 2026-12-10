@@ -487,7 +487,7 @@ fn addons_section(t: &mut Tree) {
     t.section("Add-ons", 0xf12e, "puzzle_piece");
     t.sub("Installed", &["addons", "lua", "plugins", "mods"], false);
     let list = crate::addons::listing();
-    if list.is_empty() { t.label("No add-ons yet: put them in the Add-ons folder.".into(), WHITE, false) }
+    if list.is_empty() { t.label("You don't have any add-ons installed!".into(), WHITE, false) }
     for a in &list {
         let by = if a.author.is_empty() { String::new() } else { format!(" by {}", a.author) };
         let label = format!("{}{}{by}", a.name, if a.version.is_empty() { String::new() } else { format!(" v{}", a.version) });
