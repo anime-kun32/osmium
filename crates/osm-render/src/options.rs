@@ -636,7 +636,6 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
         t.drop_late("Skin", "RenderSkin", "", std::iter::once(game()).chain(skins.iter().map(|s| (s.clone(), s.clone()))).collect());
         t.drop("Encoder", "RenderEncoder", "auto", vec![("Automatic (GPU when available)".into(), "auto".into()), ("CPU (x264)".into(), "cpu".into())]);
         t.slider("Compress to", "RenderTargetSize", 20.0, 0.0, 500.0, true, false, " MB\nCompress videos that would be bigger to about this file size (0: off, best quality). Takes a second encoding pass.");
-        t.label("While watching a replay, Export renders it to the Videos folder with these settings and your gameplay, skin and audio settings.".into(), WHITE, false);
     }
     t.section("Options_TabGameplay", 0xf10c, "circle_o");
     t.sub("Options_General", &[], false);
