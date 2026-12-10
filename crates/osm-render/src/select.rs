@@ -253,7 +253,7 @@ pub fn read_diff(inst: &Path, path: &Path, e: Option<&osm_db::BeatmapEntry>) -> 
     let top = bm.timing_points.iter().filter(|t| t.uninherited).map(|t| t.beat_length).fold(5000.0, f64::min);
     Some(Diff { search, ids, drain: [bm.drain_length, bm.real_drain_length], db_drain: e.map(|e| e.drain_time), title_font: e.map(|e| e.title_font.clone()).unwrap_or_default(), licence: String::new(), replied: false, reread: false, offsets: e.map_or((0, 0), |e| (e.local_offset as i32, e.online_offset as i32)), mania_speed: e.map_or(0, |e| e.mania_scroll_speed),
         db_visual: e.map_or([false; 5], |e| [e.ignore_sound, e.ignore_skin, e.disable_storyboard, e.disable_video, e.visual_override]),
-        md5: e.map(|e| e.md5.clone()).unwrap_or_default(), date: e.map_or(0, |e| e.last_modified), last_played: e.map_or(0, |e| e.last_played), osz2: e.is_some_and(|e| e.osz2),
+        md5: e.map(|e| e.md5.clone()).unwrap_or_default(), date: e.map_or_else(|| file_ticks(path), |e| e.last_modified), last_played: e.map_or(0, |e| e.last_played), osz2: e.is_some_and(|e| e.osz2),
         top_bpm: if bm.timing_points.is_empty() || top == 0.0 { 0.0 } else { 60000.0 / top },
         title: m("Title"), artist: m("Artist"), creator: m("Creator"), version: m("Version"),
         title_unicode: m("TitleUnicode"), artist_unicode: m("ArtistUnicode"), source: m("Source"),
@@ -266,6 +266,11 @@ pub fn read_diff(inst: &Path, path: &Path, e: Option<&osm_db::BeatmapEntry>) -> 
         circles: count(0), sliders: count(1), spinners: count(2), length_ms, bpm: bpm_range(&bm.timing_points, length_ms),
         cs: dif("CircleSize", 5.0), ar: dif("ApproachRate", od), od, hp: dif("HPDrainRate", 5.0), path: path.to_path_buf(),
     }).map(|mut d| { d.set_play_mode(0); d })
+}
+
+/// A map new to osu!.db: its .osu's last write time in UTC .NET ticks (stable's header pass), so By Date Added puts a fresh import last.
+fn file_ticks(path: &Path) -> i64 {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i64 / 100 + TICKS_UNIX)
 }
 
 /// `<inst>/osu!.db`, parsed once while the file stays the same (size and modified time): the menu's track list and song select's
@@ -4271,6 +4276,18 @@ mod tests {
         // a full process: folders by name
         assert_eq!(last_added(&before, &sets, &[]), Some(PathBuf::from("/S/c/w.osu")));
         assert_eq!(last_added(&sets.iter().flatten().map(|d| d.path.clone()).collect(), &sets, &[]), None);
+    }
+
+    #[test]
+    fn a_map_new_to_osu_db_is_dated_by_its_file() {
+        let dir = std::env::temp_dir().join(format!("osm-date-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("1 a")).unwrap();
+        let p = dir.join("1 a").join("x.osu");
+        std::fs::write(&p, "osu file format v14\n[Metadata]\nTitle:t\n").unwrap();
+        let now = utc_ticks();
+        let d = read_diff(&dir, &p, None).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!((d.date - now).abs() < 600_000_000, "{} vs {now}", d.date);
     }
 
     #[test]

@@ -855,6 +855,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let (mut last_in, mut last_loops) = ((f32::NAN, f32::NAN, 0, i32::MIN), Instant::now());
     // the replay and score frames saved with a local score; a mania frame carries the key value of the held columns
     let mut rec = scores::Recorder::default();
+    let fake_live = std::env::var_os("OSM_FAKE_LIVE").map(|_| osm_beatmap::judge::auto_inputs(&bm, mods, 0)); // TEMP
     // GameBase's 60 Hz flag, ticked once per update: the live judge's spinner scoring and the recorder's replay frames share it
     let mut sixty_clock = osm_beatmap::judge::SixtyClock::default();
     let mania_stage = mania_opts.as_ref().map(|o| o.stage(&bm, mods));
@@ -1600,6 +1601,9 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                 held | new << PRESS_SHIFT
             } else { k }
         };
+        let (x, y, keys) = match fake_live.as_ref() { Some(f) => { let n = f.partition_point(|i| i.t <= t).max(1); let a = f[n - 1]; let b = f.get(n).copied().unwrap_or(a);
+            let k = if b.t > a.t { (t - a.t) as f32 / (b.t - a.t) as f32 } else { 0.0 }; let jit = ((t.wrapping_mul(2654435761u32 as i32) >> 16) & 63) as f32 - 32.0;
+            (a.x + (b.x - a.x) * k + jit, a.y + (b.y - a.y) * k, if t.rem_euclid(60) < 30 { if (t.div_euclid(60)) % 2 == 0 { 5 } else { 10 } } else { 0 }) } None => (x, y, keys) }; // TEMP
         // input is recorded from the song's start (the cursor is drawn from it), judging only from `t_start`
         // an input frame whenever the mouse / keys changed, plus a heartbeat so the cursor lerp never runs far ahead of a stale frame.
         // Not before the start: song time stands still there, so the frames would pile up at one time and pop out as one trail when the clock moves.
