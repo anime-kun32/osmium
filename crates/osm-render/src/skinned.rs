@@ -2406,11 +2406,15 @@ fn draw_cursor_frac(cv: &mut Canvas, sp: &Sprites, inp: &[judge::Input], t: i32,
 /// Song time -> game-clock ms (stable's sprite clock 0, which keeps running through pauses and ignores the mod rate; osmium's wall clock):
 /// segments (song ms, game ms, song ms per game ms) — the mod rate while the song plays, 0 while it stands still.
 #[derive(Clone, Debug, Default)]
-pub struct GameClock { segs: Vec<(i32, f64, f64)>, prev: i32 }
+pub struct GameClock { segs: Vec<(i32, f64, f64)>, prev: i32, /// game ms of the updates that were stable's 60 Hz ticks (shared, append-only); empty: a tick on every 60 Hz grid point
+    ticks: Arc<std::sync::Mutex<Vec<f64>>> }
 
 impl GameClock {
+    /// The update at game ms `now` was a 60 Hz tick (`judge::SixtyClock`).
+    pub fn sixty_tick(&self, now: f64) { self.ticks.lock().unwrap().push(now) }
+
     /// The song clock at the mod rate, game time 0 at song time 0 (offline renders).
-    pub fn song_rate(mods: i32) -> Self { Self { segs: vec![(0, 0.0, osm_beatmap::score::to_rate(1.0, mods))], prev: 0 } }
+    pub fn song_rate(mods: i32) -> Self { Self { segs: vec![(0, 0.0, osm_beatmap::score::to_rate(1.0, mods))], ..Self::default() } }
 
     /// One play-loop frame at song `t`, wall `now`: a new segment when the frame is more than 2 ms off the current one (pause, resume, skip,
     /// the fail slow-down), standing still when the song did not move since the previous frame.
@@ -2462,9 +2466,14 @@ fn smoke(inp: &[judge::Input], last_held: Option<usize>, clock: &GameClock, now:
         for mut p in stroke.drain(..).filter(|p| g < p.s + 4000.0) { p.refade = Some((g + k, fade(&p, g))); k += 2.0; done.push(p) }
     };
     let mut j = from.saturating_sub(1);
-    // shortcut: a tick on every 60 Hz grid point, sampled at it; stable ticks at most once per game frame (falls behind below 60 fps) and samples at the frame time, needs frame times in the input history
-    for tick in (clock.game_at(inp[j].t) / TICK).ceil() as i64..=(now / TICK).floor() as i64 {
-        let g = tick as f64 * TICK;
+    // the updates that were ticks (at most one per update, so below 60 fps they fall behind the grid), or the grid when none were recorded (offline renders)
+    let start = clock.game_at(inp[j].t);
+    let recorded = clock.ticks.lock().unwrap();
+    let ticks: Vec<f64> = if recorded.is_empty() {
+        ((start / TICK).ceil() as i64..=(now / TICK).floor() as i64).map(|k| k as f64 * TICK).collect()
+    } else { recorded[recorded.partition_point(|&g| g < start)..recorded.partition_point(|&g| g <= now)].to_vec() };
+    drop(recorded);
+    for g in ticks {
         let st = clock.song_at(g);
         while j + 1 < inp.len() && inp[j + 1].t <= st { j += 1 }
         if !held(&inp[j]) || inp[j].t > st { clear(&mut stroke, &mut done, g); last = None; continue }
@@ -2479,8 +2488,7 @@ fn smoke(inp: &[judge::Input], last_held: Option<usize>, clock: &GameClock, now:
             let from = last.map_or(cur, |l| { let k = d.min(step) / d; (l.0 + (cur.0 - l.0) * k, l.1 + (cur.1 - l.1) * k) });
             for i in 0..n {
                 let f = i as f32 / n as f32;
-                let seed = (tick as u32).wrapping_mul(977) ^ (i as u32) << 20;
-                let (rot, turn) = turn(seed as u64);
+                let (rot, turn) = turn(g.to_bits() ^ (i as u64) << 54);
                 let p = Puff { x: from.0 + (cur.0 - from.0) * f, y: from.1 + (cur.1 - from.1) * f, s: g, rot, turn, refade: None };
                 last = Some((p.x, p.y));
                 stroke.push(p);
@@ -2634,6 +2642,13 @@ mod judgement_tests {
         assert!(smoke(&inp, 10000).is_empty());
         // never held: nothing
         assert!(smoke(&[i(0, 0.0, 1), i(500, 50.0, 1)], 400).is_empty());
+        // 30 fps updates: the 60 Hz clock ticks once per update, so half the grid's quads, each at its update's cursor
+        let c30 = GameClock::song_rate(0);
+        let mut sixty = osm_beatmap::judge::SixtyClock::default();
+        for f in 0..=15 { let now = f as f64 * 1000.0 / 30.0; if sixty.tick(now) { c30.sixty_tick(now) } }
+        let slow = super::smoke(&inp, inp.iter().rposition(|i| i.keys & 16 != 0), &c30, 500.0, 12.8, 2.0, id, &|_| (0.0, 0.1));
+        assert_eq!(slow.len(), 16);
+        assert!(slow.windows(2).all(|w| (w[1].0 - w[0].0 - 100.0 / 30.0).abs() < 0.1));
     }
 
     #[test]

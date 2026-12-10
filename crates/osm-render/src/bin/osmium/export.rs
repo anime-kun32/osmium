@@ -658,7 +658,9 @@ pub fn run(a: &[String], inst: &Path) {
         // ---- one update at `now` (the play's, until the results screen) ----
         if ranking.is_none() {
             t = match &fail { Some(f) => f.song_at(now), None => pos.round_ties_even() - clock_offset }.floor() as i32;
-            let sixty = sixty_clock.tick(now);
+            // (always watching: stable keeps the 60 Hz grid)
+            let sixty = sixty_clock.update(now, true, false);
+            if sixty { gclock.sixty_tick(now) }
             let (span_from, span_to) = session.active_span();
             let in_break = bm.breaks.iter().any(|b| (b.0..=b.1).contains(&t));
             let break_mode = in_break || !(span_from..=span_to).contains(&t);

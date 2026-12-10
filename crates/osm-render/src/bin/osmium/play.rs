@@ -1493,6 +1493,9 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             }
             drop(sl);
             renderer.flush();
+            // stable's 60 Hz clock runs on while paused (the Player's update, smoke included, does not)
+            let keep_grid = replaying || generated || fail.is_none() && { let (sliding, spinning) = objects.active(t); sliding || spinning };
+            sixty_clock.update(now, keep_grid, win.minimized() || !win.focused());
             layers_t = now; // paused: the fades hold
             ctx.poll_sleep(win);
             continue;
@@ -1631,7 +1634,10 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         if let Some(nc) = nightcore.as_mut().filter(|_| started) {
             engine.hits(nc.update(&bm, t).iter().filter_map(|n| bank.named(n)).map(|s| osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }).collect());
         }
-        let sixty = sixty_clock.tick(now);
+        // (stable keeps the 60 Hz grid through a stall while sliding, spinning or watching, and restarts it at every tick while unfocused)
+        let keep_grid = replaying || generated || fail.is_none() && { let (sliding, spinning) = objects.active(t); sliding || spinning };
+        let sixty = sixty_clock.update(now, keep_grid, win.minimized() || !win.focused());
+        if sixty { gclock.sixty_tick(now) }
         // (catch: the catcher moves from the song's start, not only once the first object approaches, like stable's ruleset input)
         // (taiko: presses sound the drum from the song's start too, like stable's game-press handler)
         if !done && (t >= session.t_start || ((catch || taiko) && started)) {

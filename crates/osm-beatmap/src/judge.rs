@@ -127,10 +127,14 @@ const FRAME: f64 = 1000.0 / 60.0;
 pub struct SixtyClock { last: Option<f64> }
 
 impl SixtyClock {
-    pub fn tick(&mut self, now: f64) -> bool {
+    pub fn tick(&mut self, now: f64) -> bool { self.update(now, false, false) }
+
+    /// `tick` with stable's exceptions: the grid is kept (no 500 ms restart) while sliding, spinning or watching a replay / auto
+    /// (`keep_grid`), and restarts at every tick while the window is minimized or unfocused (`unfocused`: then every update ticks).
+    pub fn update(&mut self, now: f64, keep_grid: bool, unfocused: bool) -> bool {
         match self.last {
             None => { self.last = Some(now); true }
-            Some(s) if now - s >= FRAME => { let len = now - s; self.last = Some(if len > 500.0 { now - FRAME } else { now - (len - FRAME) }); true }
+            Some(s) if now - s >= FRAME => { let len = now - s; self.last = Some(if !keep_grid && (unfocused || len > 500.0) { now - FRAME } else { now - (len - FRAME) }); true }
             Some(_) => false,
         }
     }
