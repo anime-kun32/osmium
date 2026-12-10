@@ -600,10 +600,11 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
         it.terms.extend(["letterboxing".into(), "offset".into()]);
     }
     t.sub("Options_Graphics_Detail", &[], false);
-    for (l, k, d) in [("Options_Graphics_Snaking", "SnakingSliders", true), ("Options_Graphics_Video", "Video", true), ("Options_Graphics_Storyboards", "ShowStoryboard", true), ("Options_Graphics_Combo", "ComboBurst", false),
-        ("Options_Graphics_HitLighting", "HitLighting", true), ("Options_Graphics_Shader", "Shaders", false), ("Options_Graphics_Softening", "BloomSoftening", false)] { t.check(l, k, d) }
+    t.check("Options_Graphics_Snaking", "SnakingSliders", true);
     // osmium's own: slider bodies shrink behind the ball on their last pass
     if crate::extras::enabled() { t.check_lit("Snaking out sliders", "Slider bodies shrink behind the ball on its last pass.", "SnakingOutSliders", false) }
+    for (l, k, d) in [("Options_Graphics_Video", "Video", true), ("Options_Graphics_Storyboards", "ShowStoryboard", true), ("Options_Graphics_Combo", "ComboBurst", false),
+        ("Options_Graphics_HitLighting", "HitLighting", true), ("Options_Graphics_Shader", "Shaders", false), ("Options_Graphics_Softening", "BloomSoftening", false)] { t.check(l, k, d) }
     let o = t.opts(&[("Options_Graphics_Screenshot1", "Png"), ("Options_Graphics_Screenshot2", "Jpg")]);
     t.drop("Options_Graphics_Screenshot", "ScreenshotFormat", "Jpg", o);
     t.sub("Options_Graphics_Menu", &[], false);
