@@ -159,8 +159,8 @@ Every file in `assets/` replaces the game's default asset of the same name witho
 so replacing them needs a restart.
 
 osmium!-only images an add-on can add: `menu-copyright-hover` (with `@2x`), the main menu's bottom-left credit while hovered. With
-it, the credit (`menu-copyright`) isn't tinted on hover; instead this image fades in over it, on the timing the tint would have
-had. It's drawn over the normal image, so it can hold just the parts that change.
+it, the credit (`menu-copyright`) isn't tinted on hover; instead it fades into this image (pixel by pixel), on the timing the
+tint would have had. Make both images the same size; this one is shown whole, so it needs everything (not just what changes).
 
 `strings/all.txt` (every language) and `strings/<language>.txt` (`en`, `de`, `pt`, ... as in Options > Language) hold
 `Key=Text` lines replacing the game's text (the keys are stable's string names, e.g. `Options_HeaderBlurb`).
