@@ -15,7 +15,7 @@ The examples next to this file:
 
 Add-ons are an osmium! feature: with `LEGACY=1` none of them load. The browser and Wii U builds have no add-ons.
 
-One add-on is built into the game: "osmium! logo" (id `osmium-logo`) shows osmium!'s logo in place of the osu! cookie. Unlike
+One add-on is built into the game: "osmium! branding" (id `osmium-logo`) shows osmium!'s logo in place of the osu! cookie. Unlike
 others it starts on; switch it off in Options > Add-ons (`Addon.osmium-logo = 0`).
 
 ## Installing

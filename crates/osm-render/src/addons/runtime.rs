@@ -20,7 +20,7 @@ pub fn supported() -> bool { crate::extras::enabled() }
 /// An add-on built into the game: replaced assets only, no script; on until the player switches it off.
 struct Builtin { id: &'static str, name: &'static str, description: &'static str, assets: &'static [(&'static str, &'static [u8])] }
 
-const BUILTINS: [Builtin; 1] = [Builtin { id: "osmium-logo", name: "osmium! logo", description: "Shows osmium!'s own logo in place of the osu! cookie everywhere.",
+const BUILTINS: [Builtin; 1] = [Builtin { id: "osmium-logo", name: "osmium! branding", description: "Shows osmium!'s own logo in place of the osu! cookie everywhere.",
     assets: &[("menu-osu", include_bytes!("../../assets/osmium-logo/menu-osu.png")), ("menu-osu@2x", include_bytes!("../../assets/osmium-logo/menu-osu@2x.png"))] }];
 
 /// Whether the add-on `id` may run: its `Addon.<id>` flag is "1"; a built-in one runs while it has no flag yet too.
