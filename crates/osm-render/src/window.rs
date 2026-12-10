@@ -9,9 +9,7 @@ use glutin::{config::ConfigTemplateBuilder, context::{ContextApi, ContextAttribu
 use glutin_winit::{DisplayBuilder, GlWindow};
 use osm_assets::Resources;
 use glow::HasContext;
-#[cfg(target_os = "linux")]
-use std::collections::HashMap;
-use std::{cell::RefCell, collections::HashSet, num::NonZeroU32, sync::{mpsc, Arc, Condvar, Mutex}, time::{Duration, Instant}};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, num::NonZeroU32, sync::{mpsc, Arc, Condvar, Mutex}, time::{Duration, Instant}};
 use winit::{application::ApplicationHandler, event::{DeviceEvent, DeviceId, ElementState, MouseScrollDelta, WindowEvent}, event_loop::{ActiveEventLoop, EventLoop}, keyboard::PhysicalKey, platform::pump_events::{EventLoopExtPumpEvents, PumpStatus}, raw_window_handle::HasWindowHandle, window::{CursorGrabMode, Fullscreen, WindowAttributes, WindowId}};
 pub use winit::{event::MouseButton, keyboard::KeyCode};
 
@@ -80,6 +78,8 @@ struct State { attrs: Option<WindowAttributes>, gl: Option<Gl>,
     #[cfg(target_os = "android")] config: Option<glutin::config::Config>, err: Option<String>, closed: bool, close_req: bool, mouse: (f32, f32), buttons: HashSet<MouseButton>, clicked: Vec<MouseButton>, keys: HashSet<KeyCode>, pressed: Vec<KeyCode>,
     /// key repeats (stable's own timer, see `update`), and wheel notches (+ = up) seen by the last `update`
     repeated: Vec<KeyCode>, wheel: f32,
+    /// layout remaps of punctuation keys (`layout_key`), and the code each held physical key was pressed as (its release ends that)
+    swaps: HashMap<KeyCode, KeyCode>, held_as: HashMap<KeyCode, KeyCode>,
     /// the repeat timer (ms), the last `update`, the window was focused then
     repeat_tick: f64, last_update: Option<std::time::Instant>, was_focused: bool,
     /// files dropped on the window, until taken (`take_dropped`)
@@ -541,7 +541,7 @@ impl ApplicationHandler for State {
     }
 
     #[cfg(target_os = "android")]
-    fn suspended(&mut self, _: &ActiveEventLoop) { (self.suspended, self.focused) = (true, false); self.keys.clear(); self.buttons.clear(); self.touch = Touch::default() }
+    fn suspended(&mut self, _: &ActiveEventLoop) { (self.suspended, self.focused) = (true, false); self.keys.clear(); self.held_as.clear(); self.buttons.clear(); self.touch = Touch::default() }
 
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
         #[cfg(target_os = "android")]
@@ -560,7 +560,7 @@ impl ApplicationHandler for State {
                 #[cfg(target_os = "linux")]
                 if self.x11.as_ref().is_some_and(X11::has_focus) { self.grab_focus = true; return }
                 (self.focused, self.grab_focus) = (false, false);
-                self.keys.clear()
+                self.keys.clear(); self.held_as.clear();
             }
             WindowEvent::ModifiersChanged(m) => { let m = m.state(); self.sync_modifiers(m.control_key(), m.shift_key(), m.alt_key()) }
             WindowEvent::CursorLeft { .. } => self.inside = false,
@@ -615,8 +615,16 @@ impl ApplicationHandler for State {
             WindowEvent::KeyboardInput { event: winit::event::KeyEvent { physical_key: PhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Android(4)), state, repeat, .. }, .. } => {
                 if state == ElementState::Pressed { if !repeat { self.pressed.push(KeyCode::Escape) } self.keys.insert(KeyCode::Escape); } else { self.keys.remove(&KeyCode::Escape); }
             }
-            WindowEvent::KeyboardInput { event, is_synthetic, .. } => if let PhysicalKey::Code(k) = event.physical_key {
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => if let PhysicalKey::Code(phys) = event.physical_key {
                 if !is_synthetic { self.grab_focus = false }
+                let k = if event.state == ElementState::Pressed {
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    let unshifted = { use winit::platform::modifier_supplement::KeyEventExtModifierSupplement; event.key_without_modifiers() };
+                    #[cfg(any(target_os = "android", target_os = "ios"))]
+                    let unshifted = event.logical_key.clone();
+                    let k = layout_key(phys, unshifted.to_text(), &mut self.swaps);
+                    *self.held_as.entry(phys).or_insert(k)
+                } else { self.held_as.remove(&phys).unwrap_or(phys) };
                 if event.state == ElementState::Pressed {
                     let text: String = event.text.iter().flat_map(|t| t.chars()).filter(|c| !c.is_control()).collect();
                     self.typed.push_str(&text);
@@ -1119,7 +1127,7 @@ impl Window {
         if let Some(t) = crate::text_edit::take_copied() { if let Some(c) = g.clipboard() { let _ = c.set_text(t); } }
         if g.blocked {
             let st = &mut *g;
-            st.pressed.clear(); st.clicked.clear(); st.repeated.clear(); st.typed.clear(); st.edits.clear(); st.buttons.clear(); st.keys.clear();
+            st.pressed.clear(); st.clicked.clear(); st.repeated.clear(); st.typed.clear(); st.edits.clear(); st.buttons.clear(); st.keys.clear(); st.held_as.clear();
             (st.pen, st.pen_pending) = (false, false);
             st.wheel = 0.0;
         }

@@ -92,6 +92,38 @@ const XNA: &[(&str, KeyCode)] = {
     ("Multiply", NumpadMultiply), ("Add", NumpadAdd), ("Subtract", NumpadSubtract), ("Decimal", NumpadDecimal), ("Divide", NumpadDivide)]
 };
 
+/// The key code a punctuation key reports, from the character it types unshifted on the active layout. Windows' virtual keys for
+/// + - , . (XNA OemPlus/OemMinus/OemComma/OemPeriod) are whichever keys type them on the layout (on Portuguese, + is beside P and - beside
+/// right Shift), so those go to the US slots (Equal/Minus/Comma/Period). A key pushed out of one of those slots takes the slot the key that
+/// moved there left (Portuguese « → BracketRight, as Windows), learned in `swaps`; until then F35 (no XNA name), never a false Oem key.
+/// Other keys keep their physical code.
+// shortcut: letters keep US positions (Windows' A..Z virtual keys follow the layout: AZERTY/QWERTZ binds differ from stable), fix with a
+// full layout map
+pub(crate) fn layout_key(k: KeyCode, unshifted: Option<&str>, swaps: &mut std::collections::HashMap<KeyCode, KeyCode>) -> KeyCode {
+    use KeyCode::*;
+    if !matches!(k, Backquote | Minus | Equal | BracketLeft | BracketRight | Backslash | Semicolon | Quote | Comma | Period | Slash | IntlBackslash) { return k }
+    let slot = match unshifted { Some("+" | "=") => Some(Equal), Some("-") => Some(Minus), Some(",") => Some(Comma), Some(".") => Some(Period), _ => None };
+    match slot {
+        Some(s) => { if s != k { swaps.insert(s, k); } s }
+        None if matches!(k, Minus | Equal | Comma | Period) => swaps.get(&k).copied().unwrap_or(F35),
+        None => k,
+    }
+}
+
+#[test]
+fn layout_key_follows_the_layout() {
+    use KeyCode::*;
+    let mut s = std::collections::HashMap::new();
+    // US: unchanged
+    assert_eq!((layout_key(Equal, Some("="), &mut s), layout_key(Minus, Some("-"), &mut s), layout_key(KeyA, Some("q"), &mut s)), (Equal, Minus, KeyA));
+    assert!(s.is_empty());
+    // Portuguese: + beside P, - beside right Shift, « where US = is, ' where US - is
+    assert_eq!(layout_key(Equal, Some("«"), &mut s), F35);
+    assert_eq!(layout_key(BracketRight, Some("+"), &mut s), Equal);
+    assert_eq!(layout_key(Slash, Some("-"), &mut s), Minus);
+    assert_eq!((layout_key(Equal, Some("«"), &mut s), layout_key(Minus, Some("'"), &mut s)), (BracketRight, Slash));
+}
+
 /// The XNA name of a physical key (US-layout positions, like XNA's virtual keys on a US layout).
 pub fn xna_name(k: KeyCode) -> Option<&'static str> { XNA.iter().find(|x| x.1 == k).map(|x| x.0) }
 
