@@ -492,7 +492,7 @@ fn addons_section(t: &mut Tree) {
         let by = if a.author.is_empty() { String::new() } else { format!(" by {}", a.author) };
         let label = format!("{}{}{by}", a.name, if a.version.is_empty() { String::new() } else { format!(" v{}", a.version) });
         let tip = if a.description.is_empty() { "Lets this add-on run. Only turn on add-ons you trust.".to_string() } else { a.description.clone() };
-        t.check_lit(&label, &tip, interned(&format!("Addon.{}", a.id)), false);
+        t.check_lit(&label, &tip, interned(&format!("Addon.{}", a.id)), a.builtin);
         if let Some(e) = &a.error { t.label(e.lines().next().unwrap_or("").chars().take(120).collect(), RED, false) }
     }
     let i = t.push(Kind::Button { colour: BLUE }, "Reload add-ons".into(), vec!["addons:reload".into()]);

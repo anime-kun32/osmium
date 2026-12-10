@@ -17,6 +17,17 @@ const ASSET_EXTS: [&str; 9] = ["png", "jpg", "jpeg", "wav", "ogg", "mp3", "ttf",
 
 pub fn supported() -> bool { crate::extras::enabled() }
 
+/// An add-on built into the game: replaced assets only, no script; on until the player switches it off.
+struct Builtin { id: &'static str, name: &'static str, description: &'static str, assets: &'static [(&'static str, &'static [u8])] }
+
+const BUILTINS: [Builtin; 1] = [Builtin { id: "osmium-logo", name: "osmium! logo", description: "Shows osmium!'s own logo in place of the osu! cookie everywhere.",
+    assets: &[("menu-osu", include_bytes!("../../assets/osmium-logo/menu-osu.png")), ("menu-osu@2x", include_bytes!("../../assets/osmium-logo/menu-osu@2x.png"))] }];
+
+/// Whether the add-on `id` may run: its `Addon.<id>` flag is "1"; a built-in one runs while it has no flag yet too.
+fn flag_on(id: &str, cfg: &dyn Fn(&str) -> Option<String>) -> bool {
+    match cfg(&format!("Addon.{id}")) { Some(v) => v == "1", None => BUILTINS.iter().any(|b| b.id == id) }
+}
+
 struct Addon { id: String, name: String, lua: Lua, errors: u32, dead: bool }
 
 struct Host {
@@ -705,6 +716,12 @@ pub fn load(root: &Path, cfg: &dyn Fn(&str) -> Option<String>) -> Vec<Out> {
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(root).into_iter().flatten().flatten().filter(osm_assets::entry_is_dir).map(|e| e.path()).collect();
     dirs.sort();
     let mut h = Host { root: root.into(), addons: vec![], listing: vec![], flags: vec![], out: vec![], screen: "menu", ruleset: None };
+    for b in &BUILTINS {
+        let enabled = flag_on(b.id, cfg);
+        if enabled { for (name, bytes) in b.assets { osm_assets::set_override(name, Some(bytes.to_vec())) } }
+        h.flags.push((b.id.into(), enabled));
+        h.listing.push(Listing { id: b.id.into(), name: b.name.into(), description: b.description.into(), enabled, builtin: true, ..Default::default() });
+    }
     for dir in dirs {
         let folder = dir.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
         let id = id_of(&folder);
@@ -718,10 +735,10 @@ pub fn load(root: &Path, cfg: &dyn Fn(&str) -> Option<String>) -> Vec<Out> {
             out.push(Out::Config(format!("Addon.{id}"), "0".into()));
             out.push(Out::Notify(format!("New add-on found: \"{name}\". Turn it on in Options > Add-ons if you trust it."), [255, 200, 0]));
         }
-        let enabled = flag.as_deref() == Some("1");
+        let enabled = flag_on(&id, cfg);
         h.flags.push((id.clone(), enabled));
         let mut l = Listing { id: id.clone(), name: name.clone(), version: m.get("version").cloned().unwrap_or_default(), author: m.get("author").cloned().unwrap_or_default(),
-            description: m.get("description").cloned().unwrap_or_default(), enabled, error: None };
+            description: m.get("description").cloned().unwrap_or_default(), enabled, builtin: false, error: None };
         if enabled {
             let errs = load_assets(&dir);
             load_strings(&dir);
@@ -754,7 +771,7 @@ pub fn sync(cfg: &dyn Fn(&str) -> Option<String>) -> Vec<Out> {
     let root = {
         let g = HOST.lock().unwrap();
         let Some(h) = g.as_ref() else { return vec![] };
-        if h.flags.iter().all(|(id, on)| (cfg(&format!("Addon.{id}")).as_deref() == Some("1")) == *on) { return vec![] }
+        if h.flags.iter().all(|(id, on)| flag_on(id, cfg) == *on) { return vec![] }
         h.root.clone()
     };
     load(&root, cfg)
@@ -1009,6 +1026,22 @@ mod tests {
 
     use super::super::TEST_TURN as TURN;
 
+    /// The built-in logo add-on is on with no flag, listed as built-in, and off with its flag "0".
+    #[test]
+    fn builtin_logo_on_by_default() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join("osm_addons_builtin");
+        let _ = std::fs::remove_dir_all(&root);
+        let logo = || osm_assets::has_override("menu-osu@2x");
+        load(&root, &|_| None);
+        assert!(listing().iter().any(|l| l.id == "osmium-logo" && l.enabled && l.builtin));
+        assert!(logo());
+        assert!(sync(&|_| None).is_empty(), "no flag yet: no reload every frame");
+        load(&root, &|_| Some("0".into()));
+        assert!(!logo());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     fn copy_dir(from: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
         for e in std::fs::read_dir(from).unwrap().flatten() {
@@ -1028,7 +1061,7 @@ mod tests {
         let cfg = |k: &str| Some(match k { "Addon.lazer-mods.mirror_axis" => "hv", "Addon.lazer-mods.da_ar" => "9.5", "Addon.lazer-mods.ac_min" => "95", k if k.ends_with("_on") || k.contains(".mod.") || !k.contains('.') || k.matches('.').count() == 1 => "1", _ => return None }.to_string());
         let out = load(&root, &cfg);
         assert!(!out.iter().any(|o| matches!(o, Out::Notify(..))), "{out:?}");
-        assert_eq!(listing().len(), 4);
+        assert_eq!(listing().len(), 4 + BUILTINS.len());
         assert_eq!(mods().len(), 5);
         assert_eq!(rulesets(), [("beat-tapper/tapper".to_string(), "Beat Tapper".to_string())]);
         assert!(options().len() > 10);
@@ -1147,7 +1180,7 @@ mod tests {
         let cfg = |k: &str| if k == "Addon.off" { Some("0".into()) } else if k.starts_with("Addon.escape.mod.") { Some("1".into()) } else { on(k) };
         let out = load(&root, &cfg);
         assert!(!out.iter().any(|o| matches!(o, Out::Notify(t, _) if t.contains("error") || t.contains("failed"))), "{out:?}");
-        assert_eq!(listing().len(), 3);
+        assert_eq!(listing().len(), 3 + BUILTINS.len());
         assert!(listing().iter().any(|l| l.id == "off" && !l.enabled));
         assert_eq!(options().len(), 1);
         assert_eq!(mods()[0].acronym, "MR");

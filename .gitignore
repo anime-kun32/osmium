@@ -17,6 +17,8 @@
 *.wav
 # osmium's own crash sound (not a game asset)
 !/crates/osm-render/assets/crash.wav
+# osmium's own logo (the built-in osmium logo add-on)
+!/crates/osm-render/assets/osmium-logo/*.png
 *.mp3
 *.ogg
 *.osu

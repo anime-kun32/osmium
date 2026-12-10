@@ -25,6 +25,8 @@ pub(crate) static TEST_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// An installed add-on as the options panel lists it.
 #[derive(Clone, Debug, Default)]
 pub struct Listing { pub id: String, pub name: String, pub version: String, pub author: String, pub description: String, pub enabled: bool,
+    /// built into the game and on until switched off (its `Addon.<id>` flag defaults to on)
+    pub builtin: bool,
     /// why it isn't running (a load error, switched off after errors)
     pub error: Option<String> }
 
