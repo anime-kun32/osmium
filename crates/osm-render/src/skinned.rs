@@ -1280,8 +1280,9 @@ impl Scene {
                     let n = sl.path.len();
                     let (mut end_pt, mut prev_pt) = if r % 2 == 0 { (sl.path[n - 1], sl.path[n.saturating_sub(2)]) } else { (sl.path[0], sl.path[1.min(n - 1)]) };
                     // snaking out (osu!(lazer)'s): end circles ride the ends of the shrinking body, the arrow aiming at the body's first
-                    // point from there that isn't on the circle (a collapsed body keeps the old aim, shifted along)
-                    if self.snaked_out(oi, t) {
+                    // point from there that isn't on the circle (a collapsed body keeps the old aim, shifted along); a passed repeat plays its
+                    // hit animation on the spot, as lazer's does, instead of riding along behind the ball
+                    if self.snaked_out(oi, t) && t < e {
                         let mut pts: Box<dyn Iterator<Item = (f32, f32)>> = if r % 2 == 0 { Box::new(body.iter().rev().copied()) } else { Box::new(body.iter().copied()) };
                         let e = pts.next().unwrap_or(end_pt);
                         prev_pt = pts.find(|p| (p.0 - e.0).abs() > 1e-3 || (p.1 - e.1).abs() > 1e-3).unwrap_or((e.0 + prev_pt.0 - end_pt.0, e.1 + prev_pt.1 - end_pt.1));
