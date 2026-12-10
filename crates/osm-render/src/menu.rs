@@ -144,9 +144,9 @@ pub struct MenuSprites { logo: Sp, shock: Sp, flash: Option<Sp>, star: Option<Sp
     snow: Option<Sp>, mode_small: [Option<Sp>; 4],
     /// osmium's own: an add-on's replaced logo's edge (`logo_outline`), which the visualiser's bars start from (None: stable's circle)
     outline: Option<Vec<f32>>,
-    /// osmium's own: an add-on's `menu-copyright-untinted`, drawn over `menu-copyright` in the same box but never tinted (the hover tint
-    /// stays on the text); stable has no such image. Its `-hover` version (`menu-copyright-hover`) replaces it while hovered
-    copyright_untinted: Option<Sp>, copyright_hover: Option<Sp> }
+    /// osmium's own: an add-on's `menu-copyright-hover` (stable has none). With it, nothing is tinted on hover: it fades in over
+    /// `menu-copyright` instead, as the tint would have
+    copyright_hover: Option<Sp> }
 
 /// Directions `logo_outline` samples, evenly around the logo from +x, clockwise on screen.
 const OUTLINE_DIRS: usize = 720;
@@ -189,7 +189,7 @@ impl MenuSprites {
         Some(Self {
             // built-in only (source flag 1): skins never replace the cookie, its shockwave and flash, the fountain stars, the copyright, the visualiser.
             // The intro's welcome text is the skin's for supporters (source 7, the beatmap folder masked out in the menu), else built-in
-            logo, outline, shock: builtin("menu-osu-shockwave")?, flash: builtin("menu-flash"), star: builtin("star2"), copyright: builtin("menu-copyright"), copyright_untinted: builtin("menu-copyright-untinted").filter(|_| crate::extras::enabled()), copyright_hover: builtin("menu-copyright-hover").filter(|_| crate::extras::enabled()), welcome: if crate::extras::supporter_skin() { get("welcome_text") } else { builtin("welcome_text") }, vis: builtin("menu-vis"),
+            logo, outline, shock: builtin("menu-osu-shockwave")?, flash: builtin("menu-flash"), star: builtin("star2"), copyright: builtin("menu-copyright"), copyright_hover: builtin("menu-copyright-hover").filter(|_| crate::extras::enabled()), welcome: if crate::extras::supporter_skin() { get("welcome_text") } else { builtin("welcome_text") }, vis: builtin("menu-vis"),
             buttons: [btn("play", Tier::Main, -125.0), btn("edit", Tier::Main, -60.0), btn("options", Tier::Main, 5.0), btn("exit", Tier::Main, 70.0),
                 btn("freeplay", Tier::Play, -92.5), btn("multiplayer", Tier::Play, -27.5), btn("back", Tier::Play, 37.5)].into_iter().collect::<Option<Vec<_>>>()
                 // offline: no multiplayer; solo and back close up around the same centre
@@ -1262,12 +1262,11 @@ impl Menu {
         if let Some(c) = &self.sp.copyright {
             let (tint, s) = self.ppy_look(now);
             let (cw, ch) = (c.img.w as f32 / c.scale as f32 * 0.625 * ratio * s, c.img.h as f32 / c.scale as f32 * 0.625 * ratio * s);
-            cv.cmds.push(Cmd::Sprite { img: c.img.clone(), cx: 2.0 * ratio + cw / 2.0, cy: h as f32 - 2.0 * ratio - ch / 2.0, w: cw, h: ch, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: tint.map(|v| v / 255.0), alpha: 1.0, additive: false });
-            // the hover picture fades over the plain one as far as the tint has gone from white towards its hover colour
+            // with a hover sprite: no tint; it fades in over the plain one as far as the tint has gone from white to its hover colour
             let hover_a = (255.0 - tint[2]) / (255.0 - 59.0);
-            for (u, alpha) in [(self.sp.copyright_untinted.as_ref(), 1.0), (self.sp.copyright_hover.as_ref(), hover_a)] {
-                let Some(u) = u.filter(|_| alpha > 0.0) else { continue };
-                cv.cmds.push(Cmd::Sprite { img: u.img.clone(), cx: 2.0 * ratio + cw / 2.0, cy: h as f32 - 2.0 * ratio - ch / 2.0, w: cw, h: ch, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha, additive: false });
+            let layers = match &self.sp.copyright_hover { Some(hov) => [(c, [255.0; 3], 1.0), (hov, [255.0; 3], hover_a)].to_vec(), None => vec![(c, tint, 1.0)] };
+            for (sp, tint, alpha) in layers.into_iter().filter(|l| l.2 > 0.0) {
+                cv.cmds.push(Cmd::Sprite { img: sp.img.clone(), cx: 2.0 * ratio + cw / 2.0, cy: h as f32 - 2.0 * ratio - ch / 2.0, w: cw, h: ch, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: tint.map(|v| v / 255.0), alpha, additive: false });
             }
         }
         if let Some((bg, over)) = &self.sp.direct {
@@ -1653,7 +1652,7 @@ mod tests {
         assert!(m.update(200.0, (0.0, 0.0), 0, &['e'], (1280, 720), &audio, false).1 == Action::Edit);
     }
 
-    /// An add-on's hover picture for the credit fades in and out with the hover tint (100 ms in, 400 ms out).
+    /// An add-on's hover sprite for the credit fades in and out as the hover tint would (100 ms in, 400 ms out), with nothing tinted.
     #[test]
     fn credit_hover_picture_fades_with_the_tint() {
         let res: Vec<Resources> = osm_assets::builtin();
@@ -1662,17 +1661,24 @@ mod tests {
         let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
         let mut sp = MenuSprites::load(&skin, &b, 1).unwrap();
         let (plain, hover) = (Arc::new(Image { w: 1, h: 1, rgba: vec![255; 4] }), Arc::new(Image { w: 1, h: 1, rgba: vec![255; 4] }));
-        sp.copyright_untinted = Some(Sp { img: plain.clone(), scale: 1 });
+        sp.copyright = Some(Sp { img: plain.clone(), scale: 1 });
         sp.copyright_hover = Some(Sp { img: hover.clone(), scale: 1 });
         let sprites = crate::skinned::Sprites::load(&skin).unwrap();
         let mut m = Menu::new(sp, 0.0);
-        let alpha = |m: &Menu, now: f64, img: &Arc<Image>| m.draw(now, (1280, 720), &sprites).cmds.iter().find_map(|c| match c { Cmd::Sprite { img: i, alpha, .. } if Arc::ptr_eq(i, img) => Some(*alpha), _ => None });
+        let look = |m: &Menu, now: f64, img: &Arc<Image>| m.draw(now, (1280, 720), &sprites).cmds.iter().find_map(|c| match c { Cmd::Sprite { img: i, alpha, tint, .. } if Arc::ptr_eq(i, img) => Some((*alpha, *tint)), _ => None });
+        let alpha = |m: &Menu, now: f64, img: &Arc<Image>| look(m, now, img).map(|l| l.0);
         m.ppy = (true, 1000.0, [255.0; 3]);
         assert!((alpha(&m, 1050.0, &hover).unwrap() - 0.5).abs() < 0.01);
-        assert_eq!(alpha(&m, 1050.0, &plain), Some(1.0));
+        // nothing tinted
+        assert_eq!(look(&m, 1050.0, &plain), Some((1.0, [1.0; 3])));
+        assert_eq!(look(&m, 1050.0, &hover).unwrap().1, [1.0; 3]);
         m.ppy = (false, 2000.0, [255.0, 179.0, 59.0]);
         assert!((alpha(&m, 2200.0, &hover).unwrap() - 0.5).abs() < 0.01);
         assert_eq!(alpha(&m, 2400.0, &hover), None);
+        // a lone sprite is tinted whole, as stable does
+        m.sp.copyright_hover = None;
+        m.ppy = (true, 3000.0, [255.0; 3]);
+        assert_eq!(look(&m, 3200.0, &plain).unwrap().1, [1.0, 179.0 / 255.0, 59.0 / 255.0]);
     }
 
     #[test]
