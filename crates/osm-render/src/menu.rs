@@ -1263,9 +1263,11 @@ impl Menu {
             let (tint, s) = self.ppy_look(now);
             let (cw, ch) = (c.img.w as f32 / c.scale as f32 * 0.625 * ratio * s, c.img.h as f32 / c.scale as f32 * 0.625 * ratio * s);
             cv.cmds.push(Cmd::Sprite { img: c.img.clone(), cx: 2.0 * ratio + cw / 2.0, cy: h as f32 - 2.0 * ratio - ch / 2.0, w: cw, h: ch, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: tint.map(|v| v / 255.0), alpha: 1.0, additive: false });
-            let hovered = self.sp.copyright_hover.as_ref().filter(|_| self.ppy.0);
-            if let Some(u) = hovered.or(self.sp.copyright_untinted.as_ref()) {
-                cv.cmds.push(Cmd::Sprite { img: u.img.clone(), cx: 2.0 * ratio + cw / 2.0, cy: h as f32 - 2.0 * ratio - ch / 2.0, w: cw, h: ch, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: 1.0, additive: false });
+            // the hover picture fades over the plain one as far as the tint has gone from white towards its hover colour
+            let hover_a = (255.0 - tint[2]) / (255.0 - 59.0);
+            for (u, alpha) in [(self.sp.copyright_untinted.as_ref(), 1.0), (self.sp.copyright_hover.as_ref(), hover_a)] {
+                let Some(u) = u.filter(|_| alpha > 0.0) else { continue };
+                cv.cmds.push(Cmd::Sprite { img: u.img.clone(), cx: 2.0 * ratio + cw / 2.0, cy: h as f32 - 2.0 * ratio - ch / 2.0, w: cw, h: ch, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha, additive: false });
             }
         }
         if let Some((bg, over)) = &self.sp.direct {
@@ -1649,6 +1651,28 @@ mod tests {
         // the first E only wakes the idle menu, the next one is the Edit button
         assert!(m.update(100.0, (0.0, 0.0), 0, &['e'], (1280, 720), &audio, false).1 != Action::Edit);
         assert!(m.update(200.0, (0.0, 0.0), 0, &['e'], (1280, 720), &audio, false).1 == Action::Edit);
+    }
+
+    /// An add-on's hover picture for the credit fades in and out with the hover tint (100 ms in, 400 ms out).
+    #[test]
+    fn credit_hover_picture_fades_with_the_tint() {
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        if b.is_empty() { return eprintln!("skip: no assets") }
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut sp = MenuSprites::load(&skin, &b, 1).unwrap();
+        let (plain, hover) = (Arc::new(Image { w: 1, h: 1, rgba: vec![255; 4] }), Arc::new(Image { w: 1, h: 1, rgba: vec![255; 4] }));
+        sp.copyright_untinted = Some(Sp { img: plain.clone(), scale: 1 });
+        sp.copyright_hover = Some(Sp { img: hover.clone(), scale: 1 });
+        let sprites = crate::skinned::Sprites::load(&skin).unwrap();
+        let mut m = Menu::new(sp, 0.0);
+        let alpha = |m: &Menu, now: f64, img: &Arc<Image>| m.draw(now, (1280, 720), &sprites).cmds.iter().find_map(|c| match c { Cmd::Sprite { img: i, alpha, .. } if Arc::ptr_eq(i, img) => Some(*alpha), _ => None });
+        m.ppy = (true, 1000.0, [255.0; 3]);
+        assert!((alpha(&m, 1050.0, &hover).unwrap() - 0.5).abs() < 0.01);
+        assert_eq!(alpha(&m, 1050.0, &plain), Some(1.0));
+        m.ppy = (false, 2000.0, [255.0, 179.0, 59.0]);
+        assert!((alpha(&m, 2200.0, &hover).unwrap() - 0.5).abs() < 0.01);
+        assert_eq!(alpha(&m, 2400.0, &hover), None);
     }
 
     #[test]
