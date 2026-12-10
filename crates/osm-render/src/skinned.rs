@@ -1073,7 +1073,8 @@ impl Scene {
         let vw = w as f32 / ratio;
         // cursor smoke: same layer, depth 0 (under the burst's 1); window px, scale 0.5 at the 0.625 sprite rule
         let smoke_from = cv.cmds.len();
-        if let Some(s) = &sp.smoke {
+        // only osu!'s ruleset draws it (taiko / catch replays still record the key)
+        if let Some(s) = sp.smoke.as_ref().filter(|_| self.catch.is_none() && self.taiko.is_none()) {
             let fallback;
             let (clock, now) = match &self.clock { Some((c, now)) => (c, *now), None => { fallback = GameClock::song_rate(self.mods); (&fallback, fallback.game_at(t)) } };
             // per quad: rotation NextSingle(10), turn NextSingle(-0.25, 0.25)
