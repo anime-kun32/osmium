@@ -1544,6 +1544,9 @@ mod tests {
         let hex = logo_outline(&osm_assets::decode_png(include_bytes!("../assets/osmium-logo/menu-osu@2x.png")).unwrap());
         let at = |deg: f32| outline_at(&hex, deg.to_radians());
         assert!(at(0.0) > at(30.0) + 0.03 && (at(0.0) - at(60.0)).abs() < 0.005 && (at(90.0) - at(30.0)).abs() < 0.005, "{} {} {}", at(0.0), at(30.0), at(90.0));
+        // stable's own cookie: no add-on's replacement (the add-on tests set them)
+        let _turn = crate::addons::TEST_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        osm_assets::clear_overrides();
         let res: Vec<Resources> = osm_assets::builtin();
         let Some(cookie) = res.iter().find_map(|r| r.image("menu-osu@2x")) else { return eprintln!("skip: no assets") };
         assert!(logo_outline(&cookie).iter().all(|e| (e - COOKIE_EDGE).abs() < 0.003));
