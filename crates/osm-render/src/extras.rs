@@ -22,6 +22,7 @@
 //! - osu!direct (menu tab, D key) for everyone: only for a signed-in supporter, the tab fading in / out as that changes (`direct::shown`, `menu`)
 //! - long names scrolling in the downloads panel's beatmap dialog: they run off the edge (`downloads::Panel::marquee`)
 //! - the osu!mania / osu!catch alpha warning before a play (`game`)
+//! - osu!direct searches asked for while one runs (a Display / mode pick, a preset, the checkbox) running once it answers: ignored (`Direct::search`)
 //! - the downloads panel coming back when osu!direct is reopened within 0.8 s: stays blank for that visit (`downloads::Panel::show`)
 //! - the fail animation drawn between its 60 Hz ticks: whole ticks (`Fail::anim`)
 //! - spinners turning smoothly between their 60 Hz updates: the angle steps (`skinned`, spinner drawing)

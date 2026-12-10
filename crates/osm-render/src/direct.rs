@@ -209,6 +209,8 @@ pub struct Direct {
     back: BackButton,
     bg: Option<Arc<Image>>, dark: f32,
     query: String, query_edit: TextEdit, last_search: Option<String>, next_search: f64, searching: bool, failed: bool, info: &'static str, spinner_a: Fade,
+    /// a new search asked for while one was waiting on its response (osmium): it runs in place of that response
+    queued: bool,
     status: usize, mode: usize, show_dl: bool, check_at: f64,
     /// open list (dropdown, since), closing list (dropdown, since, age at close), hovered row, header hovers, pressed row
     drop: Option<(usize, f64)>, drop_close: Option<(usize, f64, f64)>, drop_hov: Option<usize>, head_hov: [(bool, f64); 2], drop_press: Option<(usize, (f32, f32))>,
@@ -244,7 +246,7 @@ impl Direct {
             have: Default::default(), responding: None, release_on: None,
             drag: Drag::default(),
             thumb_a: Fade { from: 0.0, to: 0.0, t0: now, dur: 50.0 }, thumb_shown: false, thumb_hov: false,
-            query: String::new(), query_edit: TextEdit::default(), last_search: None, next_search: -1.0, searching: false, failed: false, info: "SongSelection_TypeToBegin",
+            query: String::new(), query_edit: TextEdit::default(), last_search: None, next_search: -1.0, searching: false, failed: false, info: "SongSelection_TypeToBegin", queued: false,
             spinner_a: Fade { from: 0.0, to: 0.0, t0: now, dur: 0.0 },
             // the status list starts on All, then the screen's start selects Ranked (searching)
             status: 1, mode: 0, show_dl: false, check_at: f64::MIN,
@@ -293,8 +295,12 @@ impl Direct {
     pub fn import_row_id(source: Source, folder: &str) -> u64 { import::row_id(source, folder) }
 
     /// A search: "Searching..." (a new one: page 0, the spinner fades in, the rows dim); none while one runs.
+    /// (osmium: a new one while a request is out is queued instead of dropped, so a Display / mode pick made during a search applies)
     fn search(&mut self, now: f64, new: bool) {
-        if self.searching { return }
+        if self.searching {
+            if new && !self.failed && crate::extras::enabled() { self.queued = true }
+            return;
+        }
         if new { (self.page, self.more) = (0, false) }
         self.searching = true;
         self.info = if new { "General_Searching" } else { "General_Loading" };
@@ -310,6 +316,8 @@ impl Direct {
     /// The search response (`None`: the request failed). Page 0 replaces the rows; "count\nrow…" (count < 0: "Error: " + line 1);
     /// anything unparseable is dropped silently, keeping the rows read before it.
     pub fn response(&mut self, now: f64, body: Option<&str>) {
+        // the answer to a superseded search: dropped, the queued one goes out with the current settings
+        if std::mem::take(&mut self.queued) { self.searching = false; return self.search(now, true) }
         if self.page == 0 {
             for mut r in self.rows.drain(..) { r.leaving = Some((now, false)); self.gone_rows.push(r) }
             self.scroll = Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 };
@@ -1047,5 +1055,19 @@ mod tests {
         d.search(40.0, true);
         d.response(50.0, Some("-1\nbad"));
         assert_eq!(d.info_text.as_deref(), Some("Error: bad"));
+    }
+
+    #[test]
+    fn a_pick_during_a_search_searches_again() {
+        let mut d = direct();
+        d.update(0.0, &frame(&[], false), (640, 480));
+        d.take_events();
+        d.status = 6;
+        d.search(10.0, true);
+        assert!(d.take_events().is_empty());
+        d.response(20.0, Some(&format!("1\n{LINE}")));
+        let ev = d.take_events();
+        assert!(matches!(ev.as_slice(), [Event::Search(q)] if q.starts_with(&format!("r={}&", STATUS[6].1))));
+        assert!(d.rows.is_empty() && d.searching);
     }
 }
