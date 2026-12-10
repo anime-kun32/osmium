@@ -18,6 +18,44 @@ mod stub;
 #[cfg(any(target_os = "wasi", target_os = "cafe"))]
 pub use stub::*;
 
+/// The built-in "osmium! branding" add-on is running: the game's text says "osmium!" where it says "osu!" (`brand`).
+static BRANDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn branding() -> bool { BRANDING.load(std::sync::atomic::Ordering::Relaxed) }
+#[cfg_attr(any(target_os = "wasi", target_os = "cafe"), allow(dead_code))]
+fn set_branding(on: bool) { BRANDING.store(on, std::sync::atomic::Ordering::Relaxed) }
+
+/// `s` with each "osu!" naming the game as "osmium!" while `branding` is on. Names that only start with it stay: the rulesets
+/// (osu!mania, osu!taiko), osu!direct, osu!stable / osu!lazer / osu!(lazer), osu!Bancho, file names (osu!.exe, osu!.cfg); so does
+/// "the osu! website" (ppy's site, not this game's).
+pub fn brand(s: &str) -> String { if branding() { rebrand(s) } else { s.to_string() } }
+
+fn rebrand(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("osu!") {
+        let (before, after) = (&rest[..i], &rest[i + 4..]);
+        let next = after.chars().next();
+        let name = next.is_some_and(|c| c.is_alphanumeric() || c == '(' || c == '_' || c == '-')
+            || (next == Some('.') && after[1..].starts_with(|c: char| c.is_alphanumeric()))
+            || after.starts_with(" website") || after.starts_with(" web site");
+        out += before;
+        out += if name { "osu!" } else { "osmium!" };
+        rest = after;
+    }
+    out + rest
+}
+
+#[test]
+fn rebrand_keeps_names() {
+    assert_eq!(rebrand("Change the way osu! behaves"), "Change the way osmium! behaves");
+    assert_eq!(rebrand("niceties of osu!.\nThis"), "niceties of osmium!.\nThis");
+    assert_eq!(rebrand("osu!  - A - B [C]"), "osmium!  - A - B [C]");
+    // the table's line breaks are a literal backslash-n
+    assert_eq!(rebrand("available!\\nosu! has been running"), "available!\\nosmium! has been running");
+    assert_eq!(rebrand("osu!mania layout, osu!direct, osu!(lazer), osu!stable, osu!Bancho, osu!.exe"), "osu!mania layout, osu!direct, osu!(lazer), osu!stable, osu!Bancho, osu!.exe");
+    assert_eq!(rebrand("the osu! website; the osu! web site; osu!'s"), "the osu! website; the osu! web site; osmium!'s");
+}
+
 /// The add-on host is global: tests that load add-ons take turns.
 #[cfg(test)]
 pub(crate) static TEST_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());

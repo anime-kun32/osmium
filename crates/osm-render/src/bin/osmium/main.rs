@@ -445,7 +445,7 @@ impl Ctx<'_> {
         use osm_render::dialog::*;
         let o = self.opts.borrow();
         let text = if self.downloading() { "Exiting will cancel all active downloads!\nAre you sure you want to exit osu!?" } else { "Are you sure you want to exit osu!?" };
-        self.dialogs.borrow_mut().show(Dialog::new(text).overlay().opt(o.l("General_Confirm"), YELLOW_GREEN, Some("exit")).opt(o.l("General_Cancel"), ORANGE_RED, None));
+        self.dialogs.borrow_mut().show(Dialog::new(osm_render::addons::brand(text)).overlay().opt(o.l("General_Confirm"), YELLOW_GREEN, Some("exit")).opt(o.l("General_Cancel"), ORANGE_RED, None));
     }
     /// osu!direct downloads queued or running: exiting asks first, whatever ConfirmExit says
     fn downloading(&self) -> bool { self.downloads.borrow().active() }

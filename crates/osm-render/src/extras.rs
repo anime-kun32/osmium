@@ -40,7 +40,7 @@
 //! - the editor's menu bar as the platform's own (Windows: the window's menu bar; macOS: the menu bar at the top of the screen): stable's
 //!   WinForms menu strip, drawn in the window's top 24 px (Linux and the other builds always draw it) (`menubar`, `window::native_menu`)
 //! - add-ons (Lua scripts in the data folder's `Add-ons`, their Options section, mods, rulesets, replaced assets / strings and drawing):
-//!   none load, no section (`addons::supported`); so the built-in "osmium! branding" add-on (osmium's logo for `menu-osu`) is off too
+//!   none load, no section (`addons::supported`); so the built-in "osmium! branding" add-on (osmium's logo for `menu-osu`, "osu!" -> "osmium!" in the text) is off too
 //! - Discord Rich Presence showing "osmium!(alpha)" as the game name: the application's own "osu!" (`discord::activity`)
 //! - the Lazer mod (osu!(lazer)'s gameplay rules for osu! plays, `osm_beatmap::judge::lazer`): no mod slot, the bit dropped from the mods
 //!   (`modselect::normalize_in`, `set_mode`)

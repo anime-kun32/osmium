@@ -20,7 +20,7 @@ pub fn supported() -> bool { crate::extras::enabled() }
 /// An add-on built into the game: replaced assets only, no script; on until the player switches it off.
 struct Builtin { id: &'static str, name: &'static str, description: &'static str, assets: &'static [(&'static str, &'static [u8])] }
 
-const BUILTINS: [Builtin; 1] = [Builtin { id: "osmium-logo", name: "osmium! branding", description: "Shows osmium!'s own logo in place of the osu! cookie everywhere.",
+const BUILTINS: [Builtin; 1] = [Builtin { id: "osmium-logo", name: "osmium! branding", description: "Shows osmium!'s own logo in place of the osu! cookie and calls the game \"osmium!\" where it says \"osu!\" (window title, messages, options; not ruleset names like osu!mania).",
     assets: &[("menu-osu", include_bytes!("../../assets/osmium-logo/menu-osu.png")), ("menu-osu@2x", include_bytes!("../../assets/osmium-logo/menu-osu@2x.png"))] }];
 
 /// Whether the add-on `id` may run: its `Addon.<id>` flag is "1"; a built-in one runs while it has no flag yet too.
@@ -716,8 +716,10 @@ pub fn load(root: &Path, cfg: &dyn Fn(&str) -> Option<String>) -> Vec<Out> {
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(root).into_iter().flatten().flatten().filter(osm_assets::entry_is_dir).map(|e| e.path()).collect();
     dirs.sort();
     let mut h = Host { root: root.into(), addons: vec![], listing: vec![], flags: vec![], out: vec![], screen: "menu", ruleset: None };
+    set_branding(false);
     for b in &BUILTINS {
         let enabled = flag_on(b.id, cfg);
+        if b.id == "osmium-logo" { set_branding(enabled) }
         if enabled { for (name, bytes) in b.assets { osm_assets::set_override(name, Some(bytes.to_vec())) } }
         h.flags.push((b.id.into(), enabled));
         h.listing.push(Listing { id: b.id.into(), name: b.name.into(), description: b.description.into(), enabled, builtin: true, ..Default::default() });
@@ -833,6 +835,8 @@ pub fn strings(lang: &str, table: &mut [(String, String)]) {
         let over: HashMap<&str, &str> = sets.iter().filter(|s| s.0.is_empty()).chain(sets.iter().filter(|s| s.0 == lang)).map(|s| (s.1.as_str(), s.2.as_str())).collect();
         for (k, v) in table.iter_mut() { if let Some(o) = over.get(k.as_str()) { *v = o.to_string() } }
     }
+    // the built-in "osmium! branding": "osu!" -> "osmium!" (after the add-ons' own strings, so theirs are branded too)
+    if branding() { for (_, v) in table.iter_mut() { *v = rebrand(v) } }
     *STRINGS.write().unwrap() = Some(table.iter().cloned().collect());
 }
 
@@ -1037,8 +1041,11 @@ mod tests {
         assert!(listing().iter().any(|l| l.id == "osmium-logo" && l.enabled && l.builtin));
         assert!(logo());
         assert!(sync(&|_| None).is_empty(), "no flag yet: no reload every frame");
+        let table = || { let mut t = vec![("K".to_string(), "Exit osu!? osu!mania".to_string())]; strings("en", &mut t); t[0].1.clone() };
+        assert_eq!(table(), "Exit osmium!? osu!mania");
         load(&root, &|_| Some("0".into()));
         assert!(!logo());
+        assert_eq!(table(), "Exit osu!? osu!mania");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -22,7 +22,7 @@ impl Ctx<'_> {
         self.notes.borrow_mut().set_blocked(blocked);
         if self.soft_errors.borrow_mut().poll(now) {
             use osm_render::notification::{SoftErrors, RED};
-            self.notes.borrow_mut().show(SoftErrors::MESSAGE, RED, 5000.0, None, now, win.get_size().1 as f32);
+            self.notes.borrow_mut().show(&osm_render::addons::brand(SoftErrors::MESSAGE), RED, 5000.0, None, now, win.get_size().1 as f32);
         }
         let mouse = if exiting { (-1e4, -1e4) } else { win.get_mouse_pos() };
         // stable's notifications sit in a high-pass input layer: over ordinary dialogs (mod select, collections, beatmap options) a box
