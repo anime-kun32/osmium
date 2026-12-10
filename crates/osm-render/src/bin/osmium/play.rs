@@ -372,8 +372,8 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     // replay mode (a replay or Auto) keeps the mod icons on screen
     scene.mod_icons_stay = replay.is_some() || std::env::var_os("OSM_PLAY_AUTO").is_some() || mods & osm_render::modselect::AUTO != 0;
     // lazer skin layouts: what their text items show (the star rating / max pp only when one shows them: that calculation takes a moment)
-    // a watched player's avatar and flag, for the render thread's scene once looked up
-    let (images_tx, images_rx) = mpsc::channel::<(Option<Arc<osm_assets::Image>>, Option<Arc<osm_assets::Image>>)>();
+    // a watched player's avatar, country and team flags, for the render thread's scene once looked up
+    let (images_tx, images_rx) = mpsc::channel::<(Option<Arc<osm_assets::Image>>, Option<Arc<osm_assets::Image>>, Option<Arc<osm_assets::Image>>)>();
     if let Some(l) = ctx.sprites().layout.as_ref() {
         // (the player as the replay overlay names them below: a watched score's player, Auto's "osu!", else the cfg name)
         let player = ctx.watch_player.borrow().clone().filter(|_| replay.is_some())
@@ -387,9 +387,14 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
         let known = (mods & osm_render::modselect::AUTO == 0).then(|| ctx.known_player(&player)).flatten();
         let (id, (avatar, flag)) = known.map_or((None, (None, None)), |(id, images)| (Some(id), images));
         let shows = |k| l.places(["osu", "taiko", "fruits", "mania"][mode_n.clamp(0, 3) as usize], k).iter().any(|p| *p != osm_render::hud_layout::Place::Native);
-        if (replay.is_some() || id.is_some()) && mods & osm_render::modselect::AUTO == 0 && (avatar.is_none() || flag.is_none()) && (shows(osm_render::hud_layout::Kind::Avatar) || shows(osm_render::hud_layout::Kind::Flag)) {
+        let want_images = (avatar.is_none() || flag.is_none()) && (shows(osm_render::hud_layout::Kind::Avatar) || shows(osm_render::hud_layout::Kind::Flag));
+        let want_team = shows(osm_render::hud_layout::Kind::TeamFlag);
+        if (replay.is_some() || id.is_some()) && mods & osm_render::modselect::AUTO == 0 && (want_images || want_team) {
             let (tx, name, inst, (a0, f0)) = (images_tx.clone(), player.clone(), ctx.inst.to_path_buf(), (avatar.clone(), flag.clone()));
-            std::thread::spawn(move || { let (a, f) = player_images(&inst, &name, id); let _ = tx.send((a0.or(a), f0.or(f))); });
+            std::thread::spawn(move || {
+                let (a, f) = if want_images { player_images(&inst, &name, id) } else { (None, None) };
+                let _ = tx.send((a0.or(a), f0.or(f), want_team.then(|| team_flag(&name)).flatten()));
+            });
         }
         scene.set_hud_info(&bm, show_unicode(&ctx.opts.borrow().cfg), status, stars_pp, player, avatar, flag);
         // the pp counter's calculation, when the layout has one
@@ -536,7 +541,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                 upload = true
             }
             if let Ok(sp) = sprites_rx.try_recv() { sprites = sp }
-            if let Ok((avatar, flag)) = images_rx.try_recv() { scene.set_hud_images(avatar, flag) }
+            if let Ok((avatar, flag, team)) = images_rx.try_recv() { scene.set_hud_images(avatar, flag, team) }
             scene.beatmap_skin = skin_on_r.load(Relaxed);
             scene.mouse_lamps = mouse_lamps_r.load(Relaxed);
             let Some((j, t, fail, bloom, layers, clock, fl, knob, fade)) = slot_r.lock().unwrap().take() else { return false };

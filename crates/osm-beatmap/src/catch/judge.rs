@@ -380,7 +380,7 @@ impl Judge {
         let score = self.v2.as_ref().map_or(self.score, |v| v.total());
         let c = self.counts;
         self.events.push(Event { t, obj: i, part: Part::Catch, code, pos: (self.objs[i].x, super::PLATE_Y), score, combo: self.combo, hp: self.hp,
-            n300: c[C300], n100: c[C100], n50: c[C50], miss: c[CMISS], geki: c[CGEKI], katu: c[CKATU], update: self.update });
+            n300: c[C300], n100: c[C100], n50: c[C50], miss: c[CMISS], geki: c[CGEKI], katu: c[CKATU], update: self.update, aim: None });
     }
 
     /// The play reached its end: the final score.
@@ -567,7 +567,7 @@ mod tests {
 
     #[test]
     fn grades() {
-        let e = |n300, miss| Event { t: 0, obj: 0, part: Part::Catch, code: 0, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300, n100: 0, n50: 0, miss, geki: 0, katu: 0, update: 0 };
+        let e = |n300, miss| Event { t: 0, obj: 0, part: Part::Catch, code: 0, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300, n100: 0, n50: 0, miss, geki: 0, katu: 0, update: 0, aim: None };
         use score::Grade::*;
         assert_eq!((grade(&e(10, 0), 0), grade(&e(10, 0), 8), grade(&e(99, 1), 0), grade(&e(95, 5), 0), grade(&e(80, 20), 0)), (X, XH, S, A, D));
     }

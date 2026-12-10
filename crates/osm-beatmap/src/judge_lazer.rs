@@ -473,7 +473,9 @@ impl Run {
         self.objs[i].head_code = code_of(Of::Head, res);
         lz.objs[i].nested[0].judged = Some(res.is_hit());
         self.lz_unblock(lz, i, t);
+        self.aim = cur;
         self.lz_apply(lz, i, Of::Head, res, Res::Great, t);
+        self.aim = None;
         let Some(cur) = cur.filter(|_| res.is_hit()) else { return };
         if !self.lz_in_follow(lz, i, t, cur, true) { return }
         let due: Vec<usize> = (0..lz.objs[i].nested.len()).take_while(|&k| lz.objs[i].nested[k].t <= t as f64).filter(|&k| lz.objs[i].nested[k].judged.is_none()).collect();
@@ -701,7 +703,7 @@ impl Run {
         let part = match of { Of::Circle => Part::Circle, Of::Head => Part::Head, Of::Tick => Part::Tick, Of::Repeat => Part::Repeat, Of::Tail => Part::End, Of::Slider => Part::Final, Of::Spinner | Of::SpinTick => Part::Spin };
         let mut code = code_of(of, res);
         if of == Of::Slider && res == Res::IgnoreHit && lz.objs[i].nested.last().is_some_and(|x| x.judged == Some(true)) { code = IGNORE_HIT_TAIL }
-        self.events.push(Event { t, obj: i, part, code, pos, score: self.score, combo: self.combo, hp: self.hp, n300: self.n[0], n100: self.n[1], n50: self.n[2], miss: self.n[3], geki: 0, katu: 0, update: self.update });
+        self.events.push(Event { t, obj: i, part, code, pos, score: self.score, combo: self.combo, hp: self.hp, n300: self.n[0], n100: self.n[1], n50: self.n[2], miss: self.n[3], geki: 0, katu: 0, update: self.update, aim: self.aim });
     }
 }
 

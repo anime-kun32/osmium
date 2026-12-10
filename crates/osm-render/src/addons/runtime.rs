@@ -1143,7 +1143,7 @@ mod tests {
         reset_altered();
         play_start(PlayInfo::default(), true);
         assert!(altered(), "an active add-on mod alters the play");
-        judgement(&osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: osm_beatmap::judge::MISS, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300: 0, n100: 0, n50: 0, miss: 1, geki: 0, katu: 0, update: 0 });
+        judgement(&osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: osm_beatmap::judge::MISS, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300: 0, n100: 0, n50: 0, miss: 1, geki: 0, katu: 0, update: 0, aim: None });
         assert!(take_fail());
         play_end(false);
         std::fs::remove_dir_all(&root).unwrap();

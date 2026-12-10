@@ -430,7 +430,8 @@ pub fn run(a: &[String], inst: &Path) {
         let (avatar, flag) = if shows(osm_render::hud_layout::Kind::Avatar) || shows(osm_render::hud_layout::Kind::Flag) {
             player_images(inst, &player, player_id.map(|id| (id, player_country.clone())))
         } else { (None, None) };
-        scene.set_hud_info(&bm, show_unicode(&cfg), diff.as_ref().map_or(0, |d| d.status), stars_pp, player.clone(), avatar, flag);
+        scene.set_hud_info(&bm, show_unicode(&cfg), diff.as_ref().map_or(0, |d| d.status), stars_pp, player.clone(), avatar.clone(), flag.clone());
+        if shows(osm_render::hud_layout::Kind::TeamFlag) { scene.set_hud_images(avatar, flag, team_flag(&player)) }
         if l.places(["osu", "taiko", "fruits", "mania"][mode.clamp(0, 3) as usize], osm_render::hud_layout::Kind::Pp).iter().any(|p| *p != osm_render::hud_layout::Place::Native) {
             scene.set_live_pp(std::fs::read(&map_path).ok().map(|b| osm_beatmap::pp::LiveFeed::spawn(b, mode, mods)));
         }

@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn recorder_like_stable() {
-        let ev = |score, combo| osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: 0, pos: (0.0, 0.0), score, combo, hp: 180.0, n300: 1, n100: 0, n50: 0, miss: 0, geki: 0, katu: 0, update: 0 };
+        let ev = |score, combo| osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: 0, pos: (0.0, 0.0), score, combo, hp: 180.0, n300: 1, n100: 0, n50: 0, miss: 0, geki: 0, katu: 0, update: 0, aim: None };
         let mut r = Recorder::default();
         let mut clock = osm_beatmap::judge::SixtyClock::default();
         // updates 4 ms apart: a frame on the first and then every 60 Hz tick

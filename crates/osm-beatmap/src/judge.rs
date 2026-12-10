@@ -46,6 +46,8 @@ pub struct Event {
     pub geki: i32, pub katu: i32,
     /// index of the game update that produced it (several updates can share a millisecond)
     pub update: u32,
+    /// the cursor (playfield coordinates) where a click judged a circle or slider head; None for everything else
+    pub aim: Option<(f32, f32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -562,7 +564,7 @@ impl Run {
             _ => o.slider.as_ref().map_or(o.pos, |s| self.slider_pos(oi, s.ball_at(t))),
         };
         if counts { match code { 1028 => self.gk.0 += 1, 514 | 1026 => self.gk.1 += 1, _ => {} } }
-        self.events.push(Event { t, obj: oi, part, code, pos, score, combo: self.combo, hp: self.hp, n300: self.n[0], n100: self.n[1], n50: self.n[2], miss: self.n[3], geki: self.gk.0, katu: self.gk.1, update: self.update });
+        self.events.push(Event { t, obj: oi, part, code, pos, score, combo: self.combo, hp: self.hp, n300: self.n[0], n100: self.n[1], n50: self.n[2], miss: self.n[3], geki: self.gk.0, katu: self.gk.1, update: self.update, aim: self.aim });
     }
 
     /// Target Practice's scoring (it replaces the ruleset's): a hit adds its accuracy (1 − cursor distance / radius) to the total and
@@ -596,7 +598,7 @@ impl Run {
             let total = tg.hits.last().map_or(0.0, |h| h.total) + accuracy;
             std::sync::Arc::make_mut(&mut tg.hits).push(TargetHit { t, obj: oi, offset, accuracy, total, rotation, pieces });
         }
-        self.events.push(Event { t, obj: oi, part, code, pos: o.pos, score: self.score, combo: self.combo, hp: self.hp, n300: self.n[0], n100: self.n[1], n50: self.n[2], miss: self.n[3], geki: self.gk.0, katu: self.gk.1, update: self.update });
+        self.events.push(Event { t, obj: oi, part, code, pos: o.pos, score: self.score, combo: self.combo, hp: self.hp, n300: self.n[0], n100: self.n[1], n50: self.n[2], miss: self.n[3], geki: self.gk.0, katu: self.gk.1, update: self.update, aim: None });
     }
 
     fn slider_pos(&self, oi: usize, p: (f32, f32)) -> (f32, f32) {
@@ -652,7 +654,9 @@ impl Run {
             // head click latches the newly pressed button
             if self.lnew || self.rnew { self.objs[i].latch = if self.lnew { 1 } else { 2 } }
             if code > 0 { self.objs[i].head_code = code }
+            self.aim = Some(p);
             if code > 0 { self.objs[i].head_hit = true; self.objs[i].hit_pts += 1; self.handler(HEAD, i, Part::Head, t, false) } else { self.handler(TICK_MISS, i, Part::Head, t, false) }
+            self.aim = None;
         } else {
             self.aim = Some(p);
             self.manager(i, code, t, false);
@@ -1851,7 +1855,7 @@ mod tests {
 
         #[test]
     fn hud_score_eases() {
-        let ev = |t, score, n300, miss| Event { t, obj: 0, part: Part::Circle, code: 0, pos: (0.0, 0.0), score, combo: 0, hp: 200.0, n300, n100: 0, n50: 0, miss, geki: 0, katu: 0, update: 0 };
+        let ev = |t, score, n300, miss| Event { t, obj: 0, part: Part::Circle, code: 0, pos: (0.0, 0.0), score, combo: 0, hp: 200.0, n300, n100: 0, n50: 0, miss, geki: 0, katu: 0, update: 0, aim: None };
         let j = Judged { target: None, events: vec![ev(0, 300, 1, 0), ev(1000, 300, 1, 1)].into(), inputs: vec![], inputs_from: 0, drain_rate: 0.0, drain: vec![], fail: None, follow: vec![], spins: Default::default(), shakes: vec![], disp: vec![], fill_pulses: vec![], recoveries: vec![], mania: None, catch: None, taiko: None, max_hp: Default::default(), key_spans: Default::default(), lazer: None };
         // one 60 fps frame after the hit: 300 − 300·0.75
         assert!((j.score_display_at(17) - 300.0 * 0.25).abs() < 2.0);

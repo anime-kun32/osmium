@@ -103,7 +103,10 @@ pub fn run(a: &[String]) {
             Err(_) => Scene::new(&bm, mods),
         };
         // a lazer skin layout's text items (player "osmium"; OSM_AVATAR=<image>: their avatar)
-        if sprites.layout.is_some() { scene.set_hud_info(&bm, false, 0, std::fs::read(&a[2]).ok().and_then(|b| osm_beatmap::pp::best(&b, 0, mods)), "osmium".into(), std::env::var_os("OSM_AVATAR").and_then(|p| osm_assets::decode_any(&std::fs::read(p).ok()?)).map(std::sync::Arc::new), std::env::var_os("OSM_FLAG").and_then(|p| osm_assets::decode_any(&std::fs::read(p).ok()?)).map(std::sync::Arc::new)) }
+        if sprites.layout.is_some() { scene.set_hud_info(&bm, false, 0, std::fs::read(&a[2]).ok().and_then(|b| osm_beatmap::pp::best(&b, 0, mods)), "osmium".into(), std::env::var_os("OSM_AVATAR").and_then(|p| osm_assets::decode_any(&std::fs::read(p).ok()?)).map(std::sync::Arc::new), std::env::var_os("OSM_FLAG").and_then(|p| osm_assets::decode_any(&std::fs::read(p).ok()?)).map(std::sync::Arc::new));
+            let i = scene.hud_info.clone();
+            scene.set_hud_images(i.avatar.clone(), i.flag.clone(), std::env::var_os("OSM_TEAM").and_then(|p| osm_assets::decode_any(&std::fs::read(p).ok()?)).map(std::sync::Arc::new));
+        }
         // its pp counter: the calculation runs on its own thread, fed by a first render
         if let Some(l) = sprites.layout.as_ref().filter(|l| l.places("osu", osm_render::hud_layout::Kind::Pp).iter().any(|p| *p != osm_render::hud_layout::Place::Native)) {
             let _ = l;

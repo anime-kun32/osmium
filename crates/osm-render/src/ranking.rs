@@ -148,7 +148,7 @@ impl Score {
         if self.catch { return osm_beatmap::catch::judge::accuracy(&self.event()) as f32 }
         if self.taiko { return osm_beatmap::taiko::judge::accuracy(&self.event()) as f32 }
         if self.mania {
-            let e = osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: 0, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300: self.n300, n100: self.n100, n50: self.n50, miss: self.miss, geki: self.geki, katu: self.katu, update: 0 };
+            let e = osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: 0, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300: self.n300, n100: self.n100, n50: self.n50, miss: self.miss, geki: self.geki, katu: self.katu, update: 0, aim: None };
             return (osm_beatmap::mania::judge::accuracy(&e, self.v2) / 100.0) as f32;
         }
         (50 * self.n50 + 100 * self.n100 + 300 * self.n300) as f32 / (300 * (self.n300 + self.n100 + self.n50 + self.miss)) as f32
@@ -156,7 +156,7 @@ impl Score {
 
     /// The counts as a judge event (for the rulesets' accuracy / grade rules).
     fn event(&self) -> osm_beatmap::judge::Event {
-        osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: 0, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300: self.n300, n100: self.n100, n50: self.n50, miss: self.miss, geki: self.geki, katu: self.katu, update: 0 }
+        osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: 0, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300: self.n300, n100: self.n100, n50: self.n50, miss: self.miss, geki: self.geki, katu: self.katu, update: 0, aim: None }
     }
 
     /// This play's pp on the `.osu` file `bytes` (osmium's own: none with `extras` off).
@@ -177,7 +177,7 @@ impl Score {
             return match osm_beatmap::catch::judge::grade(&self.event(), self.mods) { XH => "XH", SH => "SH", X => "X", S => "S", A => "A", B => "B", C => "C", _ => "D" };
         }
         if self.mania {
-            let e = osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: 0, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300: self.n300, n100: self.n100, n50: self.n50, miss: self.miss, geki: self.geki, katu: self.katu, update: 0 };
+            let e = osm_beatmap::judge::Event { t: 0, obj: 0, part: osm_beatmap::judge::Part::Circle, code: 0, pos: (0.0, 0.0), score: 0, combo: 0, hp: 0.0, n300: self.n300, n100: self.n100, n50: self.n50, miss: self.miss, geki: self.geki, katu: self.katu, update: 0, aim: None };
             return match osm_beatmap::mania::judge::grade(&e, self.v2, self.mods) { XH => "XH", SH => "SH", X => "X", S => "S", A => "A", B => "B", C => "C", D => "D", _ => "D" };
         }
         if let Some((acc, _)) = self.lazer {

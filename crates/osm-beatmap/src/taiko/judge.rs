@@ -489,7 +489,7 @@ impl Judge {
         let score = self.current_score();
         let c = self.counts;
         self.events.push(Event { t, obj: i, part, code: value, pos: (super::HIT_X, super::HIT_Y), score, combo: self.combo, hp: self.hp,
-            n300: c[C300], n100: c[C100], n50: c[C50], miss: c[CMISS], geki: c[CGEKI], katu: c[CKATU], update: self.update });
+            n300: c[C300], n100: c[C100], n50: c[C50], miss: c[CMISS], geki: c[CGEKI], katu: c[CKATU], update: self.update, aim: None });
         self.check_failed(t);
     }
 

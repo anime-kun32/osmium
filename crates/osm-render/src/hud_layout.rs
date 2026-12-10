@@ -1,7 +1,7 @@
 //! osu!(lazer)'s skin layouts (an osmium extra, off with `LEGACY=1`): a skin's `MainHUDComponents.json`, written by lazer's skin
 //! editor, places the HUD items. The stable items lazer has a "legacy" counterpart of (score, accuracy, combo, health bar, song progress
 //! pie, key overlay, hit error meters) are drawn the stable way and moved to where the layout puts them; `SkinnableSprite`s draw the skin
-//! image they name; the text items (`TextElement`, `BeatmapAttributeText`, `PlayerName`) are drawn in stable's default font (Aller). Lazer-only components (Argon / Triangles pieces, pp counter, leaderboard, avatars, texts…) are not drawn; `PlayerAvatar` and `PlayerFlag` show the signed-in player's avatar and country flag.
+//! image they name; the text items (`TextElement`, `BeatmapAttributeText`, `PlayerName`, `LongestComboCounter`) are drawn in stable's default font (Aller). `PlayerAvatar`, `PlayerFlag` and `PlayerTeamFlag` show the player's avatar, country and team flags; `AimErrorMeter` is lazer's own shapes. `SpectatorList` only shows while someone spectates you (never offline), so it is not read.
 //!
 //! Coordinates are lazer's: the HUD fills the window at a 1024x768 draw size kept by the smaller axis (`min(w / 1024, h / 768)`
 //! px per unit), each item at `anchor point + position`, rotated and scaled about its origin point on its box (content plus margin).
@@ -17,7 +17,9 @@ pub enum Kind { Score, Accuracy, Combo, Health, Progress, Keys, ErrorBar, ErrorC
     Leaderboard, Mods, ErrorBarLegacy,
     /// lazer-styled items drawn with a stable look in lazer's own shape: the bar song progress (stable's bottom bar look), the key counter row
     /// (lazer's runs left to right: stable's overlay turned to lie along it), the Argon wedge (lazer's own, no counterpart)
-    ProgressBar, KeysRow, Wedge }
+    ProgressBar, KeysRow, Wedge,
+    /// lazer's own: the highest combo so far, the cursor's offset from each hit circle's centre, the player's team flag
+    LongestCombo, AimError, TeamFlag }
 
 impl Kind {
     /// The kind of a serialised type name ("osu.Game.Skinning.LegacyScoreCounter, osu.Game, …"), with lazer's renames.
@@ -47,6 +49,9 @@ impl Kind {
             "PlayerName" => Kind::PlayerName,
             "PlayerAvatar" => Kind::Avatar,
             "PlayerFlag" => Kind::Flag,
+            "PlayerTeamFlag" => Kind::TeamFlag,
+            "LongestComboCounter" => Kind::LongestCombo,
+            "AimErrorMeter" => Kind::AimError,
             _ => return None,
         })
     }
@@ -85,7 +90,22 @@ pub struct Item {
     pub invert_shear: bool,
     /// a lazer-styled counter's text height: the legacy one drawn in its place is scaled to it (`Kind::lazer_text_height`)
     pub fit_height: Option<f32>,
+    /// `AimErrorMeter`'s settings
+    pub aim: AimSettings,
 }
+
+/// `AimErrorMeter`'s settings (lazer's defaults when missing).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AimSettings {
+    /// hit marker size (0..12 units), its style (false: x, true: +)
+    pub hit_size: f32, pub hit_plus: bool,
+    /// average marker size (7..25 units), its style
+    pub average_size: f32, pub average_plus: bool,
+    /// positions relative to the movement into each circle (lazer's "Normalised"), else as hit ("Absolute")
+    pub normalised: bool,
+}
+
+impl Default for AimSettings { fn default() -> Self { Self { hit_size: 7.0, hit_plus: false, average_size: 12.0, average_plus: true, normalised: false } } }
 
 /// A text item's settings (lazer's defaults when missing).
 #[derive(Clone, Debug, PartialEq)]
@@ -107,7 +127,9 @@ pub const ATTRIBUTES: [(&str, &str); 14] = [("CircleSize", "Circle Size"), ("HPD
 
 /// What the text items show (each `BeatmapAttribute`'s value text, the player's name), the player's avatar and country flag.
 #[derive(Clone, Default)]
-pub struct Info { pub attributes: [String; 14], pub player: String, pub avatar: Option<std::sync::Arc<osm_assets::Image>>, pub flag: Option<std::sync::Arc<osm_assets::Image>> }
+pub struct Info { pub attributes: [String; 14], pub player: String, pub avatar: Option<std::sync::Arc<osm_assets::Image>>, pub flag: Option<std::sync::Arc<osm_assets::Image>>,
+    /// the player's team flag (osu.ppy.sh teams)
+    pub team: Option<std::sync::Arc<osm_assets::Image>> }
 
 impl Item {
     /// The text a text item shows (None for the other kinds).
@@ -153,7 +175,7 @@ impl Info {
         Info { attributes: [two(adjust(d("CircleSize", 5.0), 1.3, mods)), two(adjust(d("HPDrainRate", 5.0), 1.4, mods)), two(od), two(ar),
             format!("{:.2}", (stars * 100.0).floor() / 100.0), pick(m("TitleUnicode"), m("Title")), pick(m("ArtistUnicode"), m("Artist")), m("Version"), m("Creator"),
             length, status.into(), ((60000.0 / most_common_beat_length(&bm.timing_points, span.1 as f64)) * rate).round().to_string(), m("Source"),
-            pp.round().to_string()], player, avatar: None, flag: None }
+            pp.round().to_string()], player, avatar: None, flag: None, team: None }
     }
 }
 
@@ -233,6 +255,10 @@ impl Layout {
                 let flag = |k: &str, d: bool| match get(&settings, k) { Some(Json::Bool(b)) => b, _ => d };
                 let (relative_width, invert_shear, collapse) = (flag("use_relative_size", true), flag("invert_shear", false), flag("collapse_during_gameplay", true));
                 let kind = Kind::of(&ty)?;
+                let setting = |k: &str, d: f32| num(get(&settings, k).as_ref()).unwrap_or(d);
+                let aim = AimSettings { hit_size: setting("hit_marker_size", 7.0).clamp(0.0, 12.0), hit_plus: setting("hit_marker_style", 0.0) == 1.0,
+                    average_size: setting("average_marker_size", 12.0).clamp(7.0, 25.0), average_plus: setting("average_marker_style", 1.0) == 1.0,
+                    normalised: setting("position_display_style", 0.0) == 1.0 };
                 let text = TextSettings {
                     text: str_of(if kind == Kind::Text { "text" } else { "template" }).unwrap_or_else(|| if kind == Kind::Text { "Circles!" } else { "{Label}: {Value}" }.into()),
                     attribute: num(get(&settings, "attribute").as_ref()).map_or(4, |n| n.max(0.0) as usize),
@@ -240,7 +266,7 @@ impl Layout {
                     colour: str_of("text_colour").or_else(|| str_of("accent_colour")).and_then(|c| hex_colour(&c)).unwrap_or(if kind == Kind::Wedge { [0.4, 0.8, 1.0, 1.0] } else { [1.0; 4] }),
                 };
                 Some(Item { kind, anchor: num(get(o, "Anchor").as_ref()).unwrap_or(9.0) as u32, origin: num(get(o, "Origin").as_ref()).unwrap_or(9.0) as u32,
-                    pos: vec2(get(o, "Position"), 0.0), rot: num(get(o, "Rotation").as_ref()).unwrap_or(0.0), scale: vec2(get(o, "Scale"), 1.0), sprite, text, size, corner_radius, relative_width, collapse, invert_shear, fit_height: Kind::lazer_text_height(&ty) })
+                    pos: vec2(get(o, "Position"), 0.0), rot: num(get(o, "Rotation").as_ref()).unwrap_or(0.0), scale: vec2(get(o, "Scale"), 1.0), sprite, text, size, corner_radius, relative_width, collapse, invert_shear, fit_height: Kind::lazer_text_height(&ty), aim })
             }).collect()
         };
         let mut l = Layout::default();
@@ -316,6 +342,27 @@ pub fn rounded_fill(img: &osm_assets::Image, w: u32, h: u32, r: f32) -> osm_asse
             let di = ((y * w + x) * 4) as usize;
             rgba[di..di + 3].copy_from_slice(&img.rgba[si..si + 3]);
             rgba[di + 3] = (img.rgba[si + 3] as f32 * cover).round() as u8;
+        }
+    }
+    osm_assets::Image { w, h, rgba }
+}
+
+/// `img` fitted inside a `w` x `h` px box over `bg` (centred, aspect kept: lazer's `FillMode.Fit`; the team flag's dark backing).
+pub fn fit_on(img: &osm_assets::Image, w: u32, h: u32, bg: [u8; 3]) -> osm_assets::Image {
+    let k = (img.w.max(1) as f32 / w as f32).max(img.h.max(1) as f32 / h as f32); // source texels per output px
+    let (fw, fh) = (img.w as f32 / k, img.h as f32 / k);
+    let (ox, oy) = ((w as f32 - fw) / 2.0, (h as f32 - fh) / 2.0);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (px, py) = (x as f32 + 0.5 - ox, y as f32 + 0.5 - oy);
+            let src = (px >= 0.0 && py >= 0.0 && px < fw && py < fh).then(|| {
+                let si = ((((py * k) as u32).min(img.h - 1) * img.w + ((px * k) as u32).min(img.w - 1)) * 4) as usize;
+                &img.rgba[si..si + 4]
+            });
+            let a = src.map_or(0.0, |s| s[3] as f32 / 255.0);
+            for c in 0..3 { rgba.push((src.map_or(0.0, |s| s[c] as f32) * a + bg[c] as f32 * (1.0 - a)).round() as u8) }
+            rgba.push(255);
         }
     }
     osm_assets::Image { w, h, rgba }
@@ -434,6 +481,12 @@ mod tests {
         assert_eq!(Kind::of("osu.Game.Screens.Play.ArgonKeyCounterDisplay, osu.Game"), Some(Kind::KeysRow));
         assert_eq!(Kind::lazer_text_height("osu.Game.Skinning.Triangles.TrianglesPerformancePointsCounter, osu.Game"), Some(16.0));
         assert_eq!(Kind::of("osu.Game.Screens.Play.HUD.ArgonFooBar, osu.Game"), None);
+        assert_eq!(Kind::of("osu.Game.Screens.Play.HUD.LongestComboCounter, osu.Game"), Some(Kind::LongestCombo));
+        assert_eq!(Kind::of("osu.Game.Screens.Play.HUD.PlayerTeamFlag, osu.Game"), Some(Kind::TeamFlag));
+        let aim = Layout::parse(r#"{ "Version": 1, "DrawableInfo": { "osu": [ { "Type": "osu.Game.Rulesets.Osu.HUD.AimErrorMeter, osu.Game.Rulesets.Osu",
+            "Settings": { "hit_marker_size": 9.0, "hit_marker_style": 1, "average_marker_style": 0, "position_display_style": 1 } } ] } }"#).unwrap();
+        let [Place::Native, Place::At(a)] = aim.places("osu", Kind::AimError)[..] else { panic!() };
+        assert_eq!(a.aim, AimSettings { hit_size: 9.0, hit_plus: true, average_size: 12.0, average_plus: false, normalised: true });
         assert_eq!(l.places("osu", Kind::Mods), vec![Place::Native]);
         assert_eq!(l.places("osu", Kind::Sprite).len(), 1);
         assert!(matches!(l.places("osu", Kind::Sprite)[0], Place::At(i) if i.sprite.as_deref() == Some("cat.png")));
@@ -466,6 +519,9 @@ mod tests {
         let r = rounded_fill(&wide, 4, 4, 2.0);
         assert!(r.rgba[3] < 128 && r.rgba[(5 * 4 + 3) as usize] == 255, "{} {}", r.rgba[3], r.rgba[23]);
         assert_eq!(r.rgba[5 * 4], 10, "the second column of the centre square");
+        // the team flag: a 4x2 image fitted into 4x4 sits in the middle rows over the backing
+        let f = fit_on(&wide, 4, 4, [51; 3]);
+        assert_eq!((&f.rgba[0..4], f.rgba[(4 + 1) * 4]), (&[51, 51, 51, 255][..], 10));
         let none = Layout::parse(r#"[ { "Type": "osu.Game.Screens.Play.HUD.PlayerAvatar, osu.Game", "Width": 80.0, "Height": 60.0, "Settings": { "corner_radius": 0.5 } } ]"#).unwrap();
         let a = &none.global.as_ref().unwrap()[0];
         assert_eq!((a.kind, a.size, a.corner_radius), (Kind::Avatar, (Some(80.0), Some(60.0)), 0.5));
@@ -481,7 +537,7 @@ mod tests {
         let draw = |cv: &mut Canvas| cv.rect(0.0, 0.0, 100.0, 20.0, [255.0; 3], 1.0, false);
         let b = Bounds { w: 100.0, h: 20.0, margin: [10.0; 4] };
         let n = Native { at: (0.0, 0.0), k: 1.0, rot: 0.0 };
-        let item = Item { kind: Kind::Score, anchor: 33, origin: 33, pos: (-5.0, 0.0), rot: 0.0, scale: (2.0, 2.0), sprite: None, text: TextSettings { text: String::new(), attribute: 4, weight: 400, colour: [1.0; 4] }, size: (None, None), corner_radius: 0.25, relative_width: true, collapse: true, invert_shear: false, fit_height: None };
+        let item = Item { kind: Kind::Score, anchor: 33, origin: 33, pos: (-5.0, 0.0), rot: 0.0, scale: (2.0, 2.0), sprite: None, text: TextSettings { text: String::new(), attribute: 4, weight: 400, colour: [1.0; 4] }, size: (None, None), corner_radius: 0.25, relative_width: true, collapse: true, invert_shear: false, fit_height: None, aim: AimSettings::default() };
         draw(&mut cv);
         place(&mut cv, 0, &[Place::At(&item)], n, b);
         // top right: the box (120 x 40 units) ends 5 left of the edge at scale 2: content right edge = 1024 − 5 − 2·10

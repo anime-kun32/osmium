@@ -575,6 +575,15 @@ pub(crate) fn player_images(inst: &Path, name: &str, known: Option<(i32, Option<
     (cached_avatar(inst, host, id), country.and_then(|c| flag(&c)).or_else(|| flag("__")))
 }
 
+/// The player's team flag for a lazer layout's `PlayerTeamFlag` (osmium's own): teams are osu.ppy.sh's, so it is looked up there by
+/// name (the profile page's team). None without a team. Blocks on the network.
+pub(crate) fn team_flag(name: &str) -> Option<Arc<osm_assets::Image>> {
+    if name.trim().is_empty() { return None }
+    let html = http_get(&format!("https://osu.ppy.sh/users/@{}", url_name(name)))?;
+    let url = osm_render::bancho::parse_ppy_team_flag(&String::from_utf8_lossy(&html))?;
+    http_get(&url).and_then(|b| osm_assets::decode_any(&b)).map(Arc::new)
+}
+
 /// A watched replay's player's avatar and statistics in `mode` for the render's intro card (osmium's own), by `id` when known, else by
 /// name: bancho.py's API, the Ripple-style one (Akatsuki), then the profile page (iridium!), then osu.ppy.sh (also the only source
 /// without a bancho server, where a known id is osu.ppy.sh's). Blocks on the network.

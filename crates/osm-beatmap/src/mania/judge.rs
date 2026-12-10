@@ -457,7 +457,7 @@ impl Judge {
         let score = self.current_score();
         let c = self.counts;
         let x = (self.notes[i].column as f32 + 0.5) / self.n as f32 * 512.0;
-        self.events.push(Event { t, obj: i, part, code, pos: (x, 0.0), score, combo: self.combo, hp: self.hp, n300: c[1], n100: c[3], n50: c[4], miss: c[5], geki: c[0], katu: c[2], update: self.update });
+        self.events.push(Event { t, obj: i, part, code, pos: (x, 0.0), score, combo: self.combo, hp: self.hp, n300: c[1], n100: c[3], n50: c[4], miss: c[5], geki: c[0], katu: c[2], update: self.update, aim: None });
     }
 
     fn current_score(&self) -> i32 {

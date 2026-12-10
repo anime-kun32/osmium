@@ -544,13 +544,8 @@ pub fn parse_profile_stats(html: &str) -> Option<Stats> {
 /// `data-initial-data` attribute, the profile as HTML-escaped JSON (`user.id`, `user.country_code`, `user.statistics` in the page's mode).
 pub fn parse_ppy_profile(html: &str) -> Option<(i32, Option<String>, Option<Stats>)> {
     use crate::account::Json;
-    let key = "data-initial-data=\"";
-    let raw = &html[html.find(key)? + key.len()..];
-    let raw = &raw[..raw.find('"')?];
-    let json = raw.replace("&quot;", "\"").replace("&#039;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
     let get = |o: &[(String, Json)], k: &str| o.iter().find(|e| e.0 == k).map(|e| e.1.clone());
-    let Json::Obj(top) = Json::parse(&json)? else { return None };
-    let Some(Json::Obj(user)) = get(&top, "user") else { return None };
+    let user = ppy_profile_user(html)?;
     let Some(Json::Num(id)) = get(&user, "id") else { return None };
     let country = match get(&user, "country_code") { Some(Json::Str(c)) if c.len() == 2 => Some(c.to_uppercase()), _ => None };
     let num = |o: &[(String, Json)], k: &str| match get(o, k) { Some(Json::Num(n)) => n, _ => 0.0 };
@@ -563,6 +558,24 @@ pub fn parse_ppy_profile(html: &str) -> Option<(i32, Option<String>, Option<Stat
     Some((id as i32, country, stats))
 }
 
+/// The `user` object of an osu.ppy.sh profile page's `data-initial-data` attribute (HTML-escaped JSON).
+fn ppy_profile_user(html: &str) -> Option<Vec<(String, crate::account::Json)>> {
+    use crate::account::Json;
+    let key = "data-initial-data=\"";
+    let raw = &html[html.find(key)? + key.len()..];
+    let raw = &raw[..raw.find('"')?];
+    let json = raw.replace("&quot;", "\"").replace("&#039;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    let Json::Obj(top) = Json::parse(&json)? else { return None };
+    match top.into_iter().find(|e| e.0 == "user")?.1 { Json::Obj(user) => Some(user), _ => None }
+}
+
+/// The team flag's image URL from an osu.ppy.sh profile page (`user.team.flag_url`); None without a team.
+pub fn parse_ppy_team_flag(html: &str) -> Option<String> {
+    use crate::account::Json;
+    let Json::Obj(team) = ppy_profile_user(html)?.into_iter().find(|e| e.0 == "team")?.1 else { return None };
+    match team.into_iter().find(|e| e.0 == "flag_url")?.1 { Json::Str(u) => Some(u), _ => None }
+}
+
 #[test]
 fn ppy_profile_page() {
     let html = r#"<div data-initial-data="{&quot;user&quot;:{&quot;id&quot;:2,&quot;username&quot;:&quot;peppy&#039;s&quot;,&quot;country_code&quot;:&quot;AU&quot;,&quot;statistics&quot;:{&quot;pp&quot;:1185.6,&quot;global_rank&quot;:null,&quot;ranked_score&quot;:471908294,&quot;hit_accuracy&quot;:96.8515,&quot;play_count&quot;:7825,&quot;total_score&quot;:2055063235}}}"></div>"#;
@@ -571,6 +584,9 @@ fn ppy_profile_page() {
     assert_eq!((id, c.as_deref(), s.pp, s.rank, s.play_count, s.total_score), (2, Some("AU"), 1186, 0, 7825, 2055063235));
     assert!((s.accuracy - 0.968515).abs() < 1e-6);
     assert_eq!(parse_ppy_profile("<title>User not found</title>"), None);
+    assert_eq!(parse_ppy_team_flag(html), None);
+    let team = r#"<div data-initial-data="{&quot;user&quot;:{&quot;id&quot;:3,&quot;team&quot;:{&quot;flag_url&quot;:&quot;https:\/\/assets.ppy.sh\/teams\/flag\/1\/a.png&quot;,&quot;id&quot;:1}}}"></div>"#;
+    assert_eq!(parse_ppy_team_flag(team).as_deref(), Some("https://assets.ppy.sh/teams/flag/1/a.png"));
 }
 
 #[test]

@@ -2053,6 +2053,48 @@ impl Scene {
                 hud_layout::place(cv, from, &[p], Native { at: (0.0, 0.0), k: s, rot: 0.0 }, Bounds::new(bw, bh));
             }
         }
+        // `PlayerTeamFlag`: a Width x Height box (40 x 20 by default) masked with corners of a 1/8 of its height, the flag fitted over a #333
+        // backing; no team: nothing
+        if let Some(team) = self.hud_info.team.as_ref() {
+            for p in self.places(sp, Hud::TeamFlag) {
+                let Place::At(item) = p else { continue };
+                let (bw, bh) = (item.size.0.unwrap_or(40.0), item.size.1.unwrap_or(20.0));
+                let (sx, sy) = (item.scale.0.abs(), item.scale.1.abs());
+                let (pw, ph) = (((bw * s * sx).round() as u32).max(1), ((bh * s * sy).round() as u32).max(1));
+                let r = bh / 8.0 * s * sx.min(sy);
+                let key = (Arc::as_ptr(team) as usize, pw, ph, r.to_bits());
+                let img = sp.layout_avatars.lock().unwrap().entry(key).or_insert_with(|| Arc::new(hud_layout::rounded_fill(&hud_layout::fit_on(team, pw, ph, [0x33; 3]), pw, ph, r))).clone();
+                let from = cv.cmds.len();
+                cv.cmds.push(Cmd::Sprite { img, cx: bw * s / 2.0, cy: bh * s / 2.0, w: bw * s, h: bh * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: layer_a, additive: false });
+                hud_layout::place(cv, from, &[p], Native { at: (0.0, 0.0), k: s, rot: 0.0 }, Bounds::new(bw, bh));
+            }
+        }
+        // `LongestComboCounter`: "<highest combo>x" (20 units) and a stacked "longest" / "combo" (8 units, 3 units of padding under it) 2 units
+        // to its right, bottoms lined up, all in #ffffdd; lazer's Venera Bold drawn as stable's Aller Bold (as the text items)
+        let longest = self.places(sp, Hud::LongestCombo);
+        if longest.iter().any(|p| *p != Place::Native) {
+            let shown = &self.judged.events[..self.judged.events.partition_point(|e| e.t <= t)];
+            let best = shown.iter().map(|e| e.combo).max().unwrap_or(0).max(0);
+            for p in longest {
+                let Place::At(item) = p else { continue };
+                let k = s * item.scale.1.abs().max(1e-3);
+                let Some(font) = sp.label_font[2].as_ref().or(sp.label_font[0].as_ref()) else { continue };
+                let pieces = [(format!("{best}x"), 20.0), ("longest".to_owned(), 8.0), ("combo".to_owned(), 8.0)];
+                let widths = pieces.each_ref().map(|(text, size)| crate::select::gdi_width(font, text, size * k) / k);
+                let small_x = widths[0] + 2.0;
+                let bw = small_x + widths[1].max(widths[2]);
+                let from = cv.cmds.len();
+                // (x, top) of each text box in a 20 unit tall row
+                for ((text, size), (w, (x, y))) in pieces.iter().zip(widths.iter().zip([(0.0, 0.0), (small_x, 1.0), (small_x, 9.0)])) {
+                    let px = size * k;
+                    let img = sp.layout_texts.lock().unwrap().entry((text.clone(), 2, px.to_bits())).or_insert_with(|| crate::select::text_image(font, text, px).map(Arc::new)).clone();
+                    let Some(img) = img else { continue };
+                    cv.cmds.push(Cmd::Sprite { img: img.clone(), cx: (x + w / 2.0) * k, cy: (y + size / 2.0) * k, w: img.w as f32, h: img.h as f32, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0, 1.0, 221.0 / 255.0], alpha: layer_a, additive: false });
+                }
+                hud_layout::place(cv, from, &[p], Native { at: (0.0, 0.0), k, rot: 0.0 }, Bounds::new(bw, 20.0));
+            }
+        }
+        self.draw_aim_error(cv, sp, t, layer_a);
         // `LegacyRankDisplay`: the running grade's `ranking-<grade>-small` (lazer: a change shows at most every 1500 ms, an additive copy
         // growing to 1.625x while fading out over 500 ms). The grade is stable's for the running counts. shortcut: no rank-up / rank-down
         // sounds (lazer's own samples, stable has none), upgrade if a skin sample convention appears
@@ -2093,6 +2135,125 @@ impl Scene {
             let from = cv.cmds.len();
             cv.cmds.push(Cmd::Sprite { img: img.img.clone(), cx: bw * s / 2.0, cy: bh * s / 2.0, w: bw * s, h: bh * s, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha: layer_a, additive: false });
             hud_layout::place(cv, from, &[p], Native { at: (0.0, 0.0), k: s, rot: 0.0 }, Bounds::new(bw, bh));
+        }
+    }
+
+    /// Lazer's `AimErrorMeter` (osu! only): a 100 unit box with an 85 unit grey disc (white 2 unit rim), a cross (and with Normalised
+    /// positions an arrow pointing the way the cursor came), an x / + marker per circle or slider head hit where the cursor was against
+    /// the object (its radius = 42.5 units), coloured by distance, growing in over 100 ms and fading over 5 s (above 30 markers the oldest
+    /// lasting one fades over 300 ms), and the average marker (10% towards each hit) easing there over 800 ms. With Absolute positions
+    /// the meter stays upright whatever the item's rotation; markers always do.
+    /// shortcut: non-uniform item scale is taken as its y scale (lazer's upright containers keep the aspect too, but the rest stretches)
+    fn draw_aim_error(&self, cv: &mut Canvas, sp: &Sprites, t: i32, layer_a: f32) {
+        if self.mania.is_some() || self.catch.is_some() || self.taiko.is_some() { return }
+        let places: Vec<Place> = self.places(sp, Hud::AimError).into_iter().filter(|p| *p != Place::Native).collect();
+        if places.is_empty() { return }
+        const INNER: f32 = 0.85;
+        let out_quint = |x: f32| 1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(5);
+        let radius = osm_beatmap::judge::lazer::radius(self.cs_scale * 5.0 + 5.0);
+        let (s, _) = hud_layout::units(cv.w, cv.h);
+        for p in places {
+            let Place::At(item) = p else { continue };
+            let set = item.aim;
+            // the markers: (hit time, position (−0.5..0.5 of the box), colour, quick fade start)
+            struct Marker { at: i32, pos: (f32, f32), rgb: [f32; 3], quick: Option<i32> }
+            let mut markers: Vec<Marker> = vec![];
+            let (mut average, mut avg_move): (Option<(f32, f32)>, ((f32, f32), (f32, f32), i32)) = (None, ((0.0, 0.0), (0.0, 0.0), i32::MIN));
+            let mut last_obj: Option<(f32, f32)> = None;
+            let ends = |m: &Marker| m.quick.map_or(m.at + 5100, |q| q + 300);
+            for e in &self.judged.events[..self.judged.events.partition_point(|e| e.t <= t)] {
+                let Some(aim) = e.aim.filter(|_| e.code > 0 && matches!(e.part, osm_beatmap::judge::Part::Circle | osm_beatmap::judge::Part::Head)) else { continue };
+                let Some(o) = self.objs.get(e.obj) else { continue };
+                if markers.iter().filter(|m| ends(m) > e.t).count() > 30 {
+                    if let Some(old) = markers.iter_mut().find(|m| ends(m) > e.t + 330) { old.quick = Some(e.t) }
+                }
+                let hit = match last_obj.filter(|_| set.normalised) {
+                    Some(prev) => {
+                        let a1 = (o.y - aim.1).atan2(aim.0 - o.x) as f64;
+                        let a2 = (o.y - prev.1).atan2(prev.0 - o.x) as f64;
+                        let a = a2 - a1 - 45f64.to_radians();
+                        let d = (aim.0 - o.x).hypot(aim.1 - o.y) / radius;
+                        (-d * a.cos() as f32 * INNER / 2.0, -d * a.sin() as f32 * INNER / 2.0)
+                    }
+                    None => ((aim.0 - o.x) / radius / 2.0 * INNER, (aim.1 - o.y) / radius / 2.0 * INNER),
+                };
+                let hit = (hit.0.clamp(-0.5, 0.5), hit.1.clamp(-0.5, 0.5));
+                let d = hit.0.hypot(hit.1);
+                let rgb = if d >= 0.5 * INNER { [237.0, 17.0, 33.0] } else if d >= 0.35 * INNER { [255.0, 204.0, 34.0] } else if d >= 0.2 * INNER { [136.0, 179.0, 0.0] } else { [102.0, 204.0, 255.0] };
+                markers.push(Marker { at: e.t, pos: hit, rgb, quick: None });
+                let now = { let (f, to, at) = avg_move; let k = out_quint((e.t - at) as f32 / 800.0); (f.0 + (to.0 - f.0) * k, f.1 + (to.1 - f.1) * k) };
+                let avg = average.map_or(hit, |a| (0.1 * hit.0 + 0.9 * a.0, 0.1 * hit.1 + 0.9 * a.1));
+                (average, avg_move, last_obj) = (Some(avg), (now, avg, e.t), Some((o.x, o.y)));
+            }
+            // Absolute: the meter upright about its box centre
+            let n = Native { at: (0.0, 0.0), k: s, rot: 0.0 };
+            let b = Bounds::new(100.0, 100.0);
+            let item = if set.normalised { item.clone() } else {
+                let up = hud_layout::Item { rot: 0.0, ..item.clone() };
+                let (c1, c0) = (hud_layout::map_point(cv, item, n, b, (50.0 * s, 50.0 * s)), hud_layout::map_point(cv, &up, n, b, (50.0 * s, 50.0 * s)));
+                hud_layout::Item { pos: (up.pos.0 + (c1.0 - c0.0) / s, up.pos.1 + (c1.1 - c0.1) / s), ..up }
+            };
+            let k = s * item.scale.1.abs();
+            let turn = item.rot.to_radians();
+            // a box-local point (units from the box's centre) on screen
+            let dims = Canvas::new(cv.w, cv.h, 0);
+            let at = |x: f32, y: f32| hud_layout::map_point(&dims, &item, n, b, ((50.0 + x) * s, (50.0 + y) * s));
+            // lazer's `Circle`: a box with fully rounded ends; `len` along its axis, turned `ang` rad clockwise from upright
+            let capsule = |cv: &mut Canvas, c: (f32, f32), len: f32, thick: f32, ang: f32, rgb: [f32; 3], alpha: f32| {
+                let (len, thick) = (len * k, thick * k);
+                let r = thick.min(len) / 2.0;
+                let half = (len / 2.0 - r).max(0.0);
+                let (ax, ay) = (ang.sin(), -ang.cos());
+                let mut pts = vec![];
+                for (end, dir) in [(half, 0.0f32), (-half, std::f32::consts::PI)] {
+                    for i in 0..=8 {
+                        let a = ang - std::f32::consts::FRAC_PI_2 + dir + std::f32::consts::PI * i as f32 / 8.0;
+                        pts.push((c.0 + ax * end + r * a.sin(), c.1 + ay * end - r * a.cos()));
+                    }
+                }
+                let tris = (1..pts.len() - 1).flat_map(|i| [pts[0], pts[i], pts[i + 1]]).collect();
+                cv.cmds.push(Cmd::Tris { pts: tris, rgb, alpha: alpha * layer_a, additive: false });
+            };
+            let disc = |cv: &mut Canvas, r0: f32, r1: f32, rgb: [f32; 3], alpha: f32| {
+                let c = at(0.0, 0.0);
+                let pt = |r: f32, i: usize| { let a = std::f32::consts::TAU * i as f32 / 64.0; (c.0 + r * k * a.cos(), c.1 + r * k * a.sin()) };
+                let tris = (0..64).flat_map(|i| [pt(r0, i), pt(r1, i), pt(r1, i + 1), pt(r0, i), pt(r1, i + 1), pt(r0, i + 1)]).collect();
+                cv.cmds.push(Cmd::Tris { pts: tris, rgb, alpha: alpha * layer_a, additive: false });
+            };
+            let r = 50.0 * INNER;
+            disc(cv, 0.0, r, [127.5; 3], 0.3);
+            disc(cv, r - 2.0, r, [255.0; 3], 1.0);
+            let deg = |d: f32| d.to_radians();
+            if set.normalised {
+                // the arrow, turned 45°: a 105 unit shaft, its head two 5 unit strokes hung 0.5 below the shaft's top end
+                let rot = |(x, y): (f32, f32), a: f32| (x * a.cos() - y * a.sin(), x * a.sin() + y * a.cos());
+                capsule(cv, at(0.0, 0.0), 50.0 * (INNER + 0.2) * 2.0, 1.0, turn + deg(45.0), [255.0; 3], 1.0);
+                for side in [-45.0, 45.0] {
+                    let o = rot((0.0, -50.0 * (INNER + 0.2) + 0.5), deg(45.0));
+                    let d = rot(rot((0.0, 2.0), deg(side)), deg(45.0));
+                    capsule(cv, at(o.0 + d.0, o.1 + d.1), 5.0, 1.0, turn + deg(45.0 + side), [255.0; 3], 1.0);
+                }
+            }
+            for (thick, alpha, a) in [(2.0, 0.5, 0.0), (2.0, 0.5, 90.0), (1.0, 0.2, 45.0), (1.0, 0.2, 135.0)] {
+                capsule(cv, at(0.0, 0.0), 100.0 * INNER * 0.9, thick, turn + deg(a), [255.0; 3], alpha);
+            }
+            for m in &markers {
+                let dt = (t - m.at) as f32;
+                if t >= ends(m) { continue }
+                // grows in over 100 ms, then fades out over 5 s; a quick fade stops it where it was and fades that out over 300 ms
+                let frame = |x: f32| if x < 100.0 { (out_quint(x / 100.0), out_quint(x / 100.0)) } else { (1.0 - (x - 100.0) / 5000.0, 1.0) };
+                let (alpha, size) = match m.quick {
+                    Some(q) => { let (a, sz) = frame((q - m.at) as f32); (a * (1.0 - (t - q) as f32 / 300.0), sz) }
+                    None => frame(dt),
+                };
+                let size = size * set.hit_size;
+                let c = at(m.pos.0 * 100.0, m.pos.1 * 100.0);
+                for a in [-45.0, 45.0] { capsule(cv, c, size, size * 0.25, deg(a + if set.hit_plus { 45.0 } else { 0.0 }), m.rgb, alpha.max(0.0)) }
+            }
+            let (f, to, at0) = avg_move;
+            let kk = if at0 == i32::MIN { 1.0 } else { out_quint((t - at0) as f32 / 800.0) };
+            let c = at((f.0 + (to.0 - f.0) * kk) * 100.0, (f.1 + (to.1 - f.1) * kk) * 100.0);
+            for a in [0.0, 90.0] { capsule(cv, c, set.average_size, set.average_size * 0.25, deg(a + if set.average_plus { 0.0 } else { 45.0 }), [255.0; 3], 1.0) }
         }
     }
 
