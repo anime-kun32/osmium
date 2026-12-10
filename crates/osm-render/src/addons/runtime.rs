@@ -32,7 +32,8 @@ struct Host {
 }
 
 static HOST: Mutex<Option<Host>> = Mutex::new(None);
-/// The play was changed by an add-on (its mods, a changed beatmap, a forced fail): it isn't submitted or saved.
+/// The play was changed by an add-on (its mods, a changed beatmap, a forced fail, anything it showed or played during it): it isn't
+/// submitted or saved.
 static ALTERED: AtomicBool = AtomicBool::new(false);
 /// An add-on asked the running play to fail.
 static FAIL: AtomicBool = AtomicBool::new(false);
@@ -116,8 +117,11 @@ fn text_image(s: &str, px: f32, wrap: Option<f32>) -> Option<Arc<Image>> {
     Some(img)
 }
 
+/// An add-on drew, showed or played something: during a play that makes it unranked (it could be a hint the game doesn't give).
+fn output() { if PLAY.read().unwrap().is_some() { ALTERED.store(true, Relaxed) } }
+
 fn push_draw(lua: &Lua, cmd: Cmd) -> mlua::Result<()> {
-    match st(lua).draw.as_mut() { Some(d) => { d.push(cmd); Ok(()) } None => Err(err("drawing only works inside a \"frame\" handler or a ruleset's draw")) }
+    match st(lua).draw.as_mut() { Some(d) => { d.push(cmd); output(); Ok(()) } None => Err(err("drawing only works inside a \"frame\" handler or a ruleset's draw")) }
 }
 
 /// The `osmium` table and the sandbox's globals.
@@ -146,8 +150,8 @@ fn install(lua: &Lua) -> mlua::Result<()> {
     })?;
     g.set("print", log.clone())?;
     o.set("log", log)?;
-    o.set("notify", lua.create_function(|lua, (text, c): (String, Value)| { let c = colour(&c)?; st(lua).out.push(Out::Notify(text, c.map(|v| v as u8))); Ok(()) })?)?;
-    o.set("notice", lua.create_function(|lua, text: String| { st(lua).out.push(Out::Notice(text)); Ok(()) })?)?;
+    o.set("notify", lua.create_function(|lua, (text, c): (String, Value)| { let c = colour(&c)?; st(lua).out.push(Out::Notify(text, c.map(|v| v as u8))); output(); Ok(()) })?)?;
+    o.set("notice", lua.create_function(|lua, text: String| { st(lua).out.push(Out::Notice(text)); output(); Ok(()) })?)?;
     o.set("time", lua.create_function(|_, ()| { static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new(); Ok(T0.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0) })?)?;
     o.set("legacy", false)?;
 
@@ -258,6 +262,7 @@ fn install(lua: &Lua) -> mlua::Result<()> {
             };
             st.out.push(Out::Sample(sample, vol));
         } else { st.out.push(Out::Sound(name, vol)) }
+        output();
         Ok(())
     })?)?;
     o.set("sound", s)?;
@@ -978,6 +983,29 @@ mod tests {
     }
 
     fn on(_: &str) -> Option<String> { Some("1".into()) }
+
+    /// An add-on with no mods that only draws keeps plays ranked unless it draws during one.
+    #[test]
+    fn output_during_play_unranks() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join("osm_addons_output");
+        let _ = std::fs::remove_dir_all(&root);
+        addon(&root, "hud", "osmium.on('frame', function(i) if i.screen == 'play' then osmium.draw.rect(0, 0, 5, 5) end end)");
+        load(&root, &on);
+        let mut cv = Canvas::new(640, 480, 0);
+        let input = |screen| FrameInput { screen, now: 0.0, size: (640, 480), mouse: (0.0, 0.0), buttons: 0, clicked: 0, wheel: 0.0, keys_down: vec![], keys_pressed: vec![], typed: "", cfg: &on };
+        reset_altered();
+        play_start(PlayInfo::default(), true);
+        frame(&mut cv, &input("pause"));
+        assert!(!altered(), "nothing shown");
+        frame(&mut cv, &input("play"));
+        assert!(altered(), "drawn during the play");
+        play_end(true);
+        reset_altered();
+        frame(&mut cv, &input("play"));
+        assert!(!altered(), "no play running");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     use super::super::TEST_TURN as TURN;
 

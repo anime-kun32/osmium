@@ -55,8 +55,10 @@ Add-ons run sandboxed. They **can't**:
 - use Lua's `io`, `debug` or `package` libraries, `dofile` / `loadfile`, or `os` beyond `time`, `clock`, `date` and `difftime`;
 - use more than 64 MiB of memory, or run longer than 250 ms in one call (3 s while loading): they are stopped with an error;
 - take the game down: an error is shown as a notification, and after 10 errors the add-on is switched off until the next start;
-- submit or save scores from plays they change: a play with an add-on mod switched on, a beatmap an add-on changed, or a fail an
-  add-on forced is never submitted online and never kept on the local leaderboard (its replay can still be saved, see Replays).
+- submit or save scores from plays they change: a play with an add-on mod switched on, a beatmap an add-on changed, a fail an
+  add-on forced, or anything an add-on drew, showed (notify / notice) or played (sound) while it ran is never submitted online and
+  never kept on the local leaderboard (its replay can still be saved, see Replays). A HUD like live-stats therefore makes the plays
+  it draws over unranked; add-ons that only act outside plays (menus, song select, results) don't.
 
 Only turn on add-ons you trust anyway: an add-on can still show misleading text on screen.
 
