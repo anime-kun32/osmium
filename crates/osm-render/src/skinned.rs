@@ -2462,6 +2462,7 @@ fn smoke(inp: &[judge::Input], last_held: Option<usize>, clock: &GameClock, now:
         for mut p in stroke.drain(..).filter(|p| g < p.s + 4000.0) { p.refade = Some((g + k, fade(&p, g))); k += 2.0; done.push(p) }
     };
     let mut j = from.saturating_sub(1);
+    // shortcut: a tick on every 60 Hz grid point, sampled at it; stable ticks at most once per game frame (falls behind below 60 fps) and samples at the frame time, needs frame times in the input history
     for tick in (clock.game_at(inp[j].t) / TICK).ceil() as i64..=(now / TICK).floor() as i64 {
         let g = tick as f64 * TICK;
         let st = clock.song_at(g);
