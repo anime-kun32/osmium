@@ -165,8 +165,9 @@ pub(crate) struct Scroll { pub(crate) pos: f32, pub(crate) vel: f32, pub(crate) 
 pub(crate) struct DragPan { y0: f32, from: f32, last: f32, idle: f32, on: bool, thumb: bool }
 
 impl DragPan {
-    /// Armed by a press at mouse y `y` (`thumb`: on the scrollbar thumb); the start compensates a current overscroll.
-    pub(crate) fn new(y: f32, sc: &Scroll, thumb: bool) -> Self { let p = sc.pos; Self { y0: y, from: if thumb { p } else { p + (p - p.clamp(0.0, sc.max)) }, last: y, idle: 0.0, on: false, thumb } }
+    /// Armed by a press at mouse y `y` (`thumb`: on the scrollbar thumb). Like stable, the drag's mouse and scroll origins are taken
+    /// when it starts moving (the list may still be coasting while the press is held still); the start compensates a current overscroll.
+    pub(crate) fn new(y: f32, thumb: bool) -> Self { Self { y0: y, from: 0.0, last: y, idle: 0.0, on: false, thumb } }
 
     /// The mouse y of the last drag movement (the press's before the drag starts).
     pub(crate) fn last_y(&self) -> f32 { if self.on { self.last } else { self.y0 } }
@@ -181,7 +182,11 @@ impl DragPan {
             if self.on { sc.vel *= 0.95f32.powf((self.idle - 66.0).max(0.0)) }
             return false;
         }
-        if !self.on && y != self.y0 { self.on = true; self.last = self.y0; self.idle = 0.0 }
+        if !self.on && y != self.y0 {
+            let p = sc.pos;
+            (self.on, self.last, self.idle, self.y0) = (true, self.y0, 0.0, y);
+            self.from = if self.thumb { p } else { p + (p - p.clamp(0.0, sc.max)) };
+        }
         if self.on {
             sc.decay = if sc.vel == 0.0 { 0.5 } else { -(0.996 - 0.002 / sc.vel.abs()).max(0.5) };
             self.idle += dt;
@@ -1459,7 +1464,8 @@ impl Options {
                 self.pan = None;
                 false
             } else {
-                if !p.on && my != p.y0 { p.on = true; p.last = p.y0; p.idle = 0.0 }
+                // (the origins are taken when the drag starts moving, as in stable: the list may have coasted since the press)
+                if !p.on && my != p.y0 { let q = sc.pos; (p.on, p.last, p.idle, p.y0, p.from) = (true, p.y0, 0.0, my, q + (q - q.clamp(0.0, sc.max))) }
                 if p.on {
                     sc.decay = if sc.vel == 0.0 { 0.5 } else { -(0.996 - 0.002 / sc.vel.abs()).max(0.5) };
                     p.idle += dt;
@@ -1550,10 +1556,9 @@ impl Options {
             if let Some(j) = hov { if let Kind::Button { .. } = self.items[j].kind { self.items[j].t_hover = Some(now); sounds.push(("click-short", 1.0)) } }
             self.hover = hov;
         }
-        // a press anywhere on the column may become a drag-scroll (the start compensates a current overscroll)
+        // a press anywhere on the column may become a drag-scroll
         if press && in_area {
-            let p = self.scroll.pos;
-            self.pan = Some(Pan { y0: my, from: p + (p - p.clamp(0.0, self.scroll.max)), last: my, idle: 0.0, on: false });
+            self.pan = Some(Pan { y0: my, from: 0.0, last: my, idle: 0.0, on: false });
         }
         // a press anywhere but on a sign-in box takes the focus off it
         if press && self.focus.is_some() && !hov.is_some_and(|j| matches!(self.items[j].kind, Kind::Field { .. })) { self.focus_field(None, now, &mut sounds) }
@@ -2384,6 +2389,31 @@ mod tests {
         let Cmd::Sprite { cx, cy, h, ang, .. } = cv.cmds[0] else { panic!() };
         let (sn, cs) = ang.sin_cos();
         assert!(((cx + h / 2.0 * sn) - 100.0).abs() < 1e-3 && ((cy - h / 2.0 * cs) - 50.0).abs() < 1e-3);
+    }
+
+    /// A press held still while the list coasts, then moved: the drag starts from where the list is then, not from the press.
+    #[test]
+    fn a_drag_starts_where_the_coasting_list_is() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut o = Options::new(&inst, &skin, &b);
+        let mut t = 0.0;
+        let mut step = |o: &mut Options, mouse: (f32, f32), left: bool| { t += 16.0; o.update(t, &In { mouse, left, wheel: 0.0, edits: &[], escape: false, left_key: false, right_key: false }, (1280, 720)); };
+        o.set_open(true, 0.0);
+        for _ in 0..200 { step(&mut o, (300.0, 700.0), false) }
+        // fling up, release: the list coasts on
+        step(&mut o, (300.0, 600.0), true);
+        for k in 1..=10 { step(&mut o, (300.0, 600.0 - k as f32 * 30.0), true) }
+        step(&mut o, (300.0, 300.0), false);
+        // press while it coasts, hold still, then move 1 px
+        step(&mut o, (300.0, 300.0), true);
+        for _ in 0..5 { step(&mut o, (300.0, 300.0), true) }
+        let held = o.scroll.pos;
+        step(&mut o, (300.0, 299.0), true);
+        assert!((o.scroll.pos - held).abs() < 2.0, "jumped back: {held} -> {}", o.scroll.pos);
     }
 
     /// Drag-scrolling from a control must not use it; a tap (release within 10 units) does.

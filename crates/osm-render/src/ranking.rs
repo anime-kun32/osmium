@@ -616,7 +616,7 @@ impl Ranking {
         // A free press over the container arms the drag; the thumb (hovered) chooses the thumb mode. The start compensates a
         // current overscroll.
         if press && left && !took && self.mouse_in {
-            self.pan = Some(crate::options::DragPan::new(m.1, &self.scroll, self.bar_hov));
+            self.pan = Some(crate::options::DragPan::new(m.1, self.bar_hov));
         }
         if press {
             match hit {
@@ -1280,25 +1280,27 @@ mod tests {
     #[test]
     fn drag_scrolls_content_and_thumb() {
         let size = (640, 480);
-        // content: 100 units up while held follows exactly; overscroll past the top is halved; release coasts on
+        // content: follows the mouse exactly from where the drag starts moving (the first move sets the origin, as in stable); overscroll past the top is halved; release coasts on
         let mut rk = bare(0.0);
         rk.update(5000.0, (300.0, 300.0), 0, 0.0, &[], size, false);
         rk.update(6000.0, (300.0, 300.0), 1, 0.0, &[], size, false);
         for i in 1..=10 { rk.update(6000.0 + 16.0 * i as f64, (300.0, 300.0 - 10.0 * i as f32), 1, 0.0, &[], size, false); }
-        assert!((rk.scroll.pos - 100.0).abs() < 1e-3, "{}", rk.scroll.pos);
+        assert!((rk.scroll.pos - 90.0).abs() < 1e-3, "{}", rk.scroll.pos);
         rk.update(6200.0, (300.0, 200.0), 0, 0.0, &[], size, false);
         for i in 1..100 { rk.update(6200.0 + 16.0 * i as f64, (300.0, 200.0), 0, 0.0, &[], size, false); }
         assert!(rk.scroll.pos > 150.0 && rk.scroll.pos <= 420.0, "coasts on after the release: {}", rk.scroll.pos);
         let mut rk = bare(0.0);
         rk.update(6000.0, (300.0, 300.0), 1, 0.0, &[], size, false);
-        rk.update(6016.0, (300.0, 400.0), 1, 0.0, &[], size, false);
+        rk.update(6016.0, (300.0, 301.0), 1, 0.0, &[], size, false);
+        rk.update(6032.0, (300.0, 401.0), 1, 0.0, &[], size, false);
         assert!((rk.scroll.pos + 50.0).abs() < 1e-3, "half-strength overscroll: {}", rk.scroll.pos);
         // thumb at (vw − 8, 62): dragging it the whole track scrolls the whole range
         let mut rk = bare(0.0);
         rk.update(6000.0, (636.0, 100.0), 0, 0.0, &[], size, false);
         assert!(rk.bar_hov);
         rk.update(6016.0, (636.0, 100.0), 1, 0.0, &[], size, false);
-        rk.update(6032.0, (636.0, 100.0 + VIEW - THUMB - 4.0), 1, 0.0, &[], size, false);
+        rk.update(6024.0, (636.0, 101.0), 1, 0.0, &[], size, false);
+        rk.update(6032.0, (636.0, 101.0 + VIEW - THUMB - 4.0), 1, 0.0, &[], size, false);
         assert!((rk.scroll.pos - 420.0).abs() < 1e-2, "{}", rk.scroll.pos);
     }
 

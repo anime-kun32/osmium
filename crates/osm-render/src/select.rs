@@ -2845,7 +2845,7 @@ impl SongSelect {
         if hov != self.score_hov.0 { if hov.is_some() { sounds.push("click-short") } self.score_hov = (hov, now) }
         if pressed & 3 != 0 && !taken {
             self.score_press = hov.map(|k| (k, m, pressed & 1 == 0));
-            if pressed & 1 != 0 && (self.score_bar_hov || hov.is_some_and(|k| k != PERSONAL_BEST)) { self.score_pan = Some(crate::options::DragPan::new(m.1, &self.score_scroll, self.score_bar_hov)) }
+            if pressed & 1 != 0 && (self.score_bar_hov || hov.is_some_and(|k| k != PERSONAL_BEST)) { self.score_pan = Some(crate::options::DragPan::new(m.1, self.score_bar_hov)) }
         }
         if released & 3 != 0 {
             if let Some((k, p0, right)) = self.score_press.take() {

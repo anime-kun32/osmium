@@ -1550,7 +1550,7 @@ impl Chat {
             let th = (disp / self.content.max(1.0) * disp - 4.0).max(14.0);
             let ty = ay + 2.0 + (self.clamp + self.scroll.pos) / (self.content - disp).max(1.0) * (disp - th - 4.0);
             let on_thumb = self.content > disp && m.0 >= vw - 10.0 && m.1 >= ty && m.1 <= ty + th;
-            if on_thumb || hov.is_none() { self.chat_drag = Some(crate::options::DragPan::new(m.1, &self.scroll, on_thumb)) }
+            if on_thumb || hov.is_none() { self.chat_drag = Some(crate::options::DragPan::new(m.1, on_thumb)) }
         }
         if self.vis == 2 && in_users { self.users_mouse(now, i, m, vw, press, clicked, cfg, f) }
     }
@@ -1935,7 +1935,7 @@ impl Chat {
             self.users_scroll.go(t + d * 100.0, 0.0);
             self.users_scrolled = now;
         }
-        if press && inside && self.users_drag.is_none() { self.users_drag = Some(crate::options::DragPan::new(m.1, &self.users_scroll, false)) }
+        if press && inside && self.users_drag.is_none() { self.users_drag = Some(crate::options::DragPan::new(m.1, false)) }
         let dragging = self.users_drag.as_ref().is_some_and(|d| d.dragging());
         let mut hovered = None;
         if inside && !dragging {
