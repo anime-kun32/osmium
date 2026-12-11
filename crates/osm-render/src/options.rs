@@ -639,31 +639,6 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.drop("Options_SeasonalMenuBackgrounds", "SeasonalBackgrounds", "Sometimes", o);
     t.sub("Options_SongSelect", &[], false);
     t.check("Options_SongSelect_Thumbnails", "SongSelectThumbnails", true);
-
-    // osmium's own: the defaults of a replay's video export (the replay screen's Export button, `osmium --render`)
-    if crate::extras::enabled() {
-        t.sub("Video export", &["render", "record", "replay", "video"], false);
-        let res = ["1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160"];
-        t.drop("Resolution", "RenderResolution", "1280x720", res.iter().map(|r| (r.to_string(), r.to_string())).collect());
-        t.slider("Frame rate", "RenderFps", 60.0, 24.0, 240.0, true, false, " fps");
-        t.slider("Motion blur", "RenderBlend", 1.0, 1.0, 32.0, true, false, "x\nFrames drawn per video frame and blended (1: off), the way danser does it: each frame is a Gaussian-weighted blend of 1.5 times as many, centred on its time. 8-16 looks smooth; higher renders slower.");
-        t.drop("Encoder", "RenderEncoder", "auto", vec![("Automatic".into(), "auto".into()), ("CPU (x264)".into(), "cpu".into())]);
-        t.slider("Compress to", "RenderTargetSize", 20.0, 0.0, 500.0, true, false, " MB\nCompress videos that would be bigger to about this file size (0: off, best quality). Takes a second encoding pass.");
-        t.check_lit("Skip intro", "Skip the beatmap's intro, like the Skip button.", "RenderSkipIntro", false);
-        t.slider("Results screen", "RenderResults", 5.0, 0.0, 30.0, true, false, " s\nHow long the results screen shows at the end of the video.");
-        let game = || ("Game setting".to_string(), String::new());
-        t.drop_late("Skin", "RenderSkin", "", std::iter::once(game()).chain(skins.iter().map(|s| (s.clone(), s.clone()))).collect());
-        for (l, k) in [("Lazer skin layout", "RenderLazerLayout"), ("Storyboard", "RenderStoryboard"), ("Video", "RenderVideo")] {
-            t.drop(l, k, "", vec![game(), ("On".into(), "1".into()), ("Off".into(), "0".into())]);
-        }
-        t.check_lit("Hide HUD", "Leave the score, combo, health bar and the rest of the interface out of the video.", "RenderHideHud", false);
-        // (all the way left, -1, the default: the game's background dim)
-        t.slider("Background dim", "RenderDim", -1.0, -1.0, 100.0, true, false, "%");
-        t.slider("Parallax sensitivity", "RenderParallaxAmount", 0.0, 0.0, 500.0, true, false, "%\nHow far the background moves against the cursor (100%: as on the title screen; 0%: off). Off when \"Compress to\" has to lower the resolution.");
-        t.check_lit("Smooth parallax", "The background eases after the cursor instead of following it exactly.", "RenderSmoothParallax", false);
-        t.drop("Cursor trail", "RenderCursorTrail", "", vec![("Game setting".into(), String::new()), ("On".into(), "1".into()), ("Off".into(), "0".into())]);
-        t.check_lit("Smooth cursor path", "The cursor curves through the replay's recorded positions instead of moving in straight lines between them. Smoother, but not exactly where the player's cursor was.", "RenderSmoothCursor", false);
-    }
     t.section("Options_TabGameplay", 0xf10c, "circle_o");
     t.sub("Options_General", &[], false);
     t.slider("FunSpoiler_BackgroundDim", "DimLevel", 80.0, 0.0, 100.0, true, true, "%");
@@ -703,7 +678,7 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     t.section("Options_TabSkin", 0xf1fc, "fa_paint_brush");
     t.sub("Options_Skin", &[], false);
     t.push(Kind::SkinPreview, String::new(), vec![]);
-    t.drop_late("Options_SkinSelect", "Skin", "Default", skins.into_iter().map(|s| (s.clone(), s)).collect());
+    t.drop_late("Options_SkinSelect", "Skin", "Default", skins.iter().map(|s| (s.clone(), s.clone())).collect());
     t.button("Options_SkinPreview", PINK);
     t.button("Options_OpenSkinFolder", BLUE);
     t.button("OptionsSkin_ExportAsOsk", BLUE);
@@ -755,6 +730,32 @@ fn tree(loc: &[(String, String)], cfg: &Cfg, skins: Vec<String>, login: &Login, 
     }
 
     if crate::addons::supported() { addons_section(&mut t) }
+
+    // osmium's own section, Special: the defaults of a replay's video export (the replay screen's Export button, `osmium --render`)
+    if crate::extras::enabled() {
+        t.section("Special", 0xf005, "star");
+        t.sub("Video export", &["render", "record", "replay", "video"], false);
+        let res = ["1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160"];
+        t.drop("Resolution", "RenderResolution", "1280x720", res.iter().map(|r| (r.to_string(), r.to_string())).collect());
+        t.slider("Frame rate", "RenderFps", 60.0, 24.0, 240.0, true, false, " fps");
+        t.slider("Motion blur", "RenderBlend", 1.0, 1.0, 32.0, true, false, "x\nFrames drawn per video frame and blended (1: off), the way danser does it: each frame is a Gaussian-weighted blend of 1.5 times as many, centred on its time. 8-16 looks smooth; higher renders slower.");
+        t.drop("Encoder", "RenderEncoder", "auto", vec![("Automatic".into(), "auto".into()), ("CPU (x264)".into(), "cpu".into())]);
+        t.slider("Compress to", "RenderTargetSize", 20.0, 0.0, 500.0, true, false, " MB\nCompress videos that would be bigger to about this file size (0: off, best quality). Takes a second encoding pass.");
+        t.check_lit("Skip intro", "Skip the beatmap's intro, like the Skip button.", "RenderSkipIntro", false);
+        t.slider("Results screen", "RenderResults", 5.0, 0.0, 30.0, true, false, " s\nHow long the results screen shows at the end of the video.");
+        let game = || ("Game setting".to_string(), String::new());
+        t.drop_late("Skin", "RenderSkin", "", std::iter::once(game()).chain(skins.iter().map(|s| (s.clone(), s.clone()))).collect());
+        for (l, k) in [("Lazer skin layout", "RenderLazerLayout"), ("Storyboard", "RenderStoryboard"), ("Video", "RenderVideo")] {
+            t.drop(l, k, "", vec![game(), ("On".into(), "1".into()), ("Off".into(), "0".into())]);
+        }
+        t.check_lit("Hide HUD", "Leave the score, combo, health bar and the rest of the interface out of the video.", "RenderHideHud", false);
+        // (all the way left, -1, the default: the game's background dim)
+        t.slider("Background dim", "RenderDim", -1.0, -1.0, 100.0, true, false, "%");
+        t.slider("Parallax sensitivity", "RenderParallaxAmount", 0.0, 0.0, 500.0, true, false, "%\nHow far the background moves against the cursor (100%: as on the title screen; 0%: off). Off when \"Compress to\" has to lower the resolution.");
+        t.check_lit("Smooth parallax", "The background eases after the cursor instead of following it exactly.", "RenderSmoothParallax", false);
+        t.drop("Cursor trail", "RenderCursorTrail", "", vec![("Game setting".into(), String::new()), ("On".into(), "1".into()), ("Off".into(), "0".into())]);
+        t.check_lit("Smooth cursor path", "The cursor curves through the replay's recorded positions instead of moving in straight lines between them. Smoother, but not exactly where the player's cursor was.", "RenderSmoothCursor", false);
+    }
 
     t.section("Options_TabMaintenance", 0xf0ad, "wrench");
     adv.push(t.items.len() - 1);
