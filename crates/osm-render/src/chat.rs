@@ -135,7 +135,8 @@ pub struct OnlineUser {
     /// the first presence arrived; the status line ("HH:mm @ place\nAction map") and when it last changed (shown for 4 s, faded over 1)
     loaded: bool, status: String, status_at: f64,
     /// panel place in the users area (content units), hover (on, since), background colour, avatar
-    /// the list index its panel was first built at (in view): its depth, 0.92 + index · 0.0001, kept through resorts
+    /// the list index its panel was first built at (every user passing the filter gets one, in view or not): its depth,
+    /// 0.92 + index · 0.0001, kept through resorts
     built_at: Option<usize>,
     pos: Mover, placed: bool, hov: (bool, f64), bg: Fader, border: Fader, avatar: Option<Arc<Image>>, avatar_asked: bool,
 }
@@ -1862,7 +1863,8 @@ impl Chat {
                         && (searching || filter != 3 || me.as_ref().zip(u.pres.as_ref()).is_some_and(|(a, b)| (b.lat - a.lat).abs() < self.near && (b.lon - a.lon).abs() < self.near))
                         && (searching || filter != 2 || me.as_ref().zip(u.pres.as_ref()).is_some_and(|(a, b)| a.country == b.country))
                         && (modes_off || self.modes[u.mode().min(3) as usize]);
-                    if ok { self.filtered.push(*id) }
+                    // (a panel is built as its user passes, at its filtered index then, even in a pass a wider "Near" radius redoes)
+                    if ok { let n = self.filtered.len(); if let Some(u) = self.users.get_mut(id) { u.built_at.get_or_insert(n); } self.filtered.push(*id) }
                 }
                 self.total = total;
                 if filter != 3 || loaded <= 1000 || self.filtered.len() >= 5 || self.near >= 5.0 {
@@ -1895,7 +1897,6 @@ impl Chat {
             let hov = u.hov.0;
             u.bg.set(if hov { plus(bg, [40; 3]) } else { bg }, if hov { 200.0 } else { 300.0 }, now);
             u.border.set(if hov { WHITE } else { darken(bg, 0.2) }, if hov { 200.0 } else { 300.0 }, now);
-            if n >= first && n < last && u.built_at.is_none() { u.built_at = Some(n) }
             if n >= first && n < last && !u.avatar_asked && u.id > 0 { u.avatar_asked = true; f.out.push(Out::Avatar(u.id)) }
         }
         let _ = cfg;
@@ -2701,6 +2702,8 @@ mod tests {
             t += 16.0;
         };
         frame(&mut c, &mut cfg, (-1.0, -1.0), 0);
+        // every user passing the filter has a panel built at its filtered index, on screen or not
+        assert!(c.filtered.len() > 40 && c.filtered.iter().enumerate().all(|(n, id)| c.users[id].built_at == Some(n)));
         // the thumb fades in with the mouse over the area, then is hovered where it was drawn: the panel under it isn't
         let (_, [x, y, _, th]) = c.users_thumb(vw).expect("the panels overflow the view");
         let m = (x + 1.0, y + th / 2.0);
