@@ -605,6 +605,26 @@ mod tests {
         assert_eq!(j.play.vis[0].unfreeze, Some(1500));
     }
 
+    /// First press in the middle of a hold: the head is a hold break once its 50 window passes unheld; the late press then holds
+    /// (ticks, head sound) without freezing the head, and an on-time release is a 50. A key already held when the note comes in does nothing
+    /// until released (no break while held), then breaks.
+    #[test]
+    fn hold_pressed_mid_note() {
+        let (bm, n, k) = setup("64,192,1000,128,0,3000:0:0:0:0:\n", 0);
+        let w50 = super::super::windows(&bm, 0, false).w50;
+        let inputs = [Input { t: 2000, x: 0.0, y: 0.0, keys: 1 }, Input { t: 3000, x: 0.0, y: 0.0, keys: 0 }];
+        let j = run(&bm, n.clone(), k, 0, &inputs, 4000);
+        let r: Vec<(i32, i32)> = j.events.iter().filter(|e| e.code != TICK).map(|e| (e.t, e.code)).collect();
+        // stable's quirk: an update exactly at start + 50 window breaks without greying the note, so the next update breaks again
+        assert_eq!(r, vec![(1000 + w50, HOLD_BREAK), (1000 + w50 + 1, HOLD_BREAK), (3000, H50)]);
+        assert_eq!(j.events.iter().filter(|e| e.code == TICK).count(), 9);
+        assert_eq!(j.play.vis[0].freeze, None);
+        assert!(j.play.sounds.contains(&(2000, 0, Sound::Head)));
+        let inputs = [Input { t: 500, x: 0.0, y: 0.0, keys: 1 }, Input { t: 2000, x: 0.0, y: 0.0, keys: 0 }];
+        let j = run(&bm, n, k, 0, &inputs, 4000);
+        assert_eq!(j.events.iter().map(|e| (e.t, e.code)).collect::<Vec<_>>()[0], (2000, HOLD_BREAK));
+    }
+
     #[test]
     fn session_plays_mania() {
         use crate::judge::{ManiaOpts, Opts, Session};
