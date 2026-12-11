@@ -661,6 +661,24 @@ mod tests {
         assert_eq!(j.events.last().unwrap().code, H320);
     }
 
+    /// The total is rounded once the last note's end + 200 ms has passed (stable's pass check), so a hold held past its end, judged at
+    /// end + the 50 window, still counts.
+    #[test]
+    fn final_score_waits_for_late_judgements() {
+        use crate::judge::{ManiaOpts, Opts, Session};
+        let (bm, _, _) = setup("64,192,1000,1,0,0:0:0:0:\n192,192,1500,128,0,2500:0:0:0:0:\n", 0);
+        let mo = ManiaOpts { relative_speed: 10.0, hit_position: 402, split: false, special: crate::mania::SpecialStyle::None, seed: 0 };
+        let mut s = Session::new(&bm, 0, Opts { mania: Some(mo), ..Opts::default() });
+        for t in 900..=3000 {
+            s.push(Input { t, x: 0.0, y: 0.0, keys: if t == 1000 { 1 } else if (1500..2900).contains(&t) { 2 } else { 0 } });
+            s.advance_to(t + 1);
+        }
+        let j = s.snapshot(&bm, false);
+        let last = j.events.last().unwrap();
+        assert!(last.t > 2500 && last.code == H200);
+        assert!((j.mania.as_ref().unwrap().final_score.unwrap() - last.score).abs() <= 1);
+    }
+
     /// A replay's press and release in the same ms are two updates: the tap hits.
     #[test]
     fn same_ms_replay_frames_each_get_an_update() {

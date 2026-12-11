@@ -1346,7 +1346,8 @@ impl Session {
                 if m.j.fail.is_none() && m.t.is_none_or(|p| t >= p - 1) {
                     while m.k < self.inputs.len() && self.inputs[m.k].t <= t { m.keys = self.inputs[m.k].keys; m.k += 1 }
                     m.j.step(t, m.keys);
-                    if t >= self.t_end - 500 { m.j.complete() }
+                    // stable's pass check: the first update past the last note's end + 200 ms (t_end is that end + 500)
+                    if t > self.t_end - 300 { m.j.complete() }
                     m.t = Some(t + 1);
                     self.t = t + 1;
                 }
@@ -1376,7 +1377,7 @@ impl Session {
                     m.j.step(at, m.keys);
                     if !split || m.j.fail.is_some() { break }
                 }
-                if t >= self.t_end - 500 { m.j.complete() }
+                if t > self.t_end - 300 { m.j.complete() }
                 t += 1;
             }
             m.t = Some(t);
