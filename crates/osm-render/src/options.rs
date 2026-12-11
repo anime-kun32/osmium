@@ -21,6 +21,8 @@ const DARK: [f32; 3] = [8.0; 3];
 /// content column width / element width
 const COL: f32 = 274.0;
 const ELEM: f32 = 244.0;
+/// width of an add-on row's settings button, at the row's right end (osmium's own)
+const GEAR_W: f32 = 20.0;
 
 /// Lighten a colour by `f`.
 fn lighten(c: [u8; 3], f: f32) -> [u8; 3] { let f = f * 0.5; c.map(|v| (v as f32 * (1.0 + 0.5 * f) + 255.0 * f).min(255.0) as u8) }
@@ -148,7 +150,12 @@ struct Item {
     t_click: f64, t_hover: Option<f64>,
     /// slider nub animation: (from fraction, start); value shown while a non-live slider is dragged
     nub: (f32, f64), pending: Option<f64>,
+    /// an add-on's row: the settings button at its end, opening the overlay of its settings group (None: greyed out, nothing to set)
+    gear: Option<Option<usize>>,
 }
+
+/// The add-on settings overlay: the group it lists, when it opened, the panel's own scroll (the overlay scrolls in its place).
+struct View { sub: usize, at: f64, main_scroll: Scroll }
 
 /// Scroll container physics (elasticity 2): position, velocity (px/ms) and decay.
 pub(crate) struct Scroll { pub(crate) pos: f32, pub(crate) vel: f32, pub(crate) decay: f32, pub(crate) max: f32 }
@@ -421,6 +428,8 @@ pub struct Options {
     pub lang_gen: u32,
     /// the GL context is GLES (stable: on ANGLE): the compatibility-mode warning shows; a resolution picked from the list (`take_resolution`)
     pub gles: bool, resolution: Option<String>,
+    /// the open add-on settings overlay, and its left edge's offset from the column's (centred on the screen)
+    view: Option<View>, view_x: f32,
 }
 
 /// The sign-in section: the form, a spinner while signing in (in one of stable's default colours), or who is signed in.
@@ -441,7 +450,7 @@ impl Tree<'_> {
     fn push(&mut self, kind: Kind, label: String, terms: Vec<String>) -> usize {
         let parent = match kind { Kind::Section { .. } | Kind::Version => None, Kind::Sub => self.sec, _ => self.sub };
         let terms = terms.into_iter().chain([label.clone()]).map(|t| t.to_lowercase()).collect();
-        self.items.push(Item { kind, label, terms, parent, hidden: false, off: false, tip: String::new(), x: 0.0, y: 0.0, h: 0.0, t_click: f64::MIN, t_hover: None, nub: (f32::NAN, 0.0), pending: None });
+        self.items.push(Item { kind, label, terms, parent, hidden: false, off: false, tip: String::new(), x: 0.0, y: 0.0, h: 0.0, t_click: f64::MIN, t_hover: None, nub: (f32::NAN, 0.0), pending: None, gear: None });
         self.items.len() - 1
     }
     /// `icon_name`: the icon's name, also a search term in stable
@@ -488,11 +497,21 @@ fn addons_section(t: &mut Tree) {
     t.sub("Installed", &["addons", "lua", "plugins", "mods"], false);
     let list = crate::addons::listing();
     if list.is_empty() { t.label("You don't have any add-ons installed!".into(), WHITE, false) }
+    let all = crate::addons::options();
+    // (add-on row, name, its settings): the settings go into hidden groups the rows' settings buttons open as an overlay
+    let mut groups = vec![];
     for a in &list {
         let by = if a.author.is_empty() { String::new() } else { format!(" by {}", a.author) };
         let label = format!("{}{}{by}", a.name, if a.version.is_empty() { String::new() } else { format!(" v{}", a.version) });
         let tip = if a.description.is_empty() { "Lets this add-on run. Only turn on add-ons you trust.".to_string() } else { a.description.clone() };
         t.check_lit(&label, &tip, interned(&format!("Addon.{}", a.id)), a.builtin);
+        let row = t.items.len() - 1;
+        let (cfg, button) = (format!("Addon.{}.", a.id), format!("addon:{}:", a.id));
+        let mine: Vec<_> = all.iter().filter(|o| o.key.starts_with(&cfg) || o.key.starts_with(&button)).cloned().collect();
+        // searching for a setting finds its add-on's row
+        t.items[row].terms.extend(mine.iter().map(|o| o.label.to_lowercase()));
+        t.items[row].gear = Some(None);
+        if mine.iter().any(|o| !matches!(o.kind, crate::addons::OptKind::Label)) { groups.push((row, a.name.clone(), mine)) }
         if let Some(e) = &a.error { t.label(e.lines().next().unwrap_or("").chars().take(120).collect(), RED, false) }
     }
     let i = t.push(Kind::Button { colour: BLUE }, "Reload add-ons".into(), vec!["addons:reload".into()]);
@@ -510,17 +529,24 @@ fn addons_section(t: &mut Tree) {
         let opts = std::iter::once(("osu! (the game's own)".to_string(), String::new())).chain(rulesets.into_iter().map(|(k, n)| (n, k))).collect();
         t.drop("Play beatmaps with", "AddonRuleset", "", opts);
     }
-    let mut last = String::new();
-    for o in crate::addons::options() {
-        if o.addon != last { t.sub(&o.addon, &[], false); last = o.addon.clone() }
-        let key = interned(&o.key);
-        match o.kind {
-            crate::addons::OptKind::Check { def } => t.check_lit(&o.label, &o.tip, key, def),
-            crate::addons::OptKind::Slider { def, min, max, int } => { let i = t.push(Kind::Slider { key, def, min, max, int, live: true }, o.label.clone(), vec![]); t.items[i].tip = o.tip.clone() }
-            crate::addons::OptKind::Drop { def, opts } => { t.push(Kind::Drop { key, def, opts, reset: true }, o.label.clone(), vec![]); }
-            crate::addons::OptKind::Button => { t.push(Kind::Button { colour: BLUE }, o.label.clone(), vec![o.key.clone()]); }
-            crate::addons::OptKind::Label => t.label(o.label.clone(), WHITE, false),
-        }
+    for (row, name, opts) in groups {
+        let s = t.push(Kind::Sub, name, vec![]);
+        t.sub = Some(s);
+        t.items[row].gear = Some(Some(s));
+        for o in opts { addon_option(t, o) }
+        for it in &mut t.items[s..] { it.hidden = true }
+    }
+}
+
+/// One of an add-on's own controls.
+fn addon_option(t: &mut Tree, o: crate::addons::OptionDecl) {
+    let key = interned(&o.key);
+    match o.kind {
+        crate::addons::OptKind::Check { def } => t.check_lit(&o.label, &o.tip, key, def),
+        crate::addons::OptKind::Slider { def, min, max, int } => { let i = t.push(Kind::Slider { key, def, min, max, int, live: true }, o.label.clone(), vec![]); t.items[i].tip = o.tip.clone() }
+        crate::addons::OptKind::Drop { def, opts } => { t.push(Kind::Drop { key, def, opts, reset: true }, o.label.clone(), vec![]); }
+        crate::addons::OptKind::Button => { t.push(Kind::Button { colour: BLUE }, o.label.clone(), vec![o.key.clone()]); }
+        crate::addons::OptKind::Label => t.label(o.label.clone(), WHITE, false),
     }
 }
 
@@ -752,7 +778,7 @@ impl Options {
         let tex = Self::tex_of(skin);
         let fonts = [(Face::Light, "Aller_Lt"), (Face::Regular, "Aller"), (Face::Bold, "Aller_Bd"), (Face::Awesome, "FontAwesome")].into_iter()
             .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
-        let mut o = Self { items: vec![], binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc: HashMap::new(), tex, preview: Preview::new(skin), fonts, text: HashMap::new(), title: Default::default(), open: false, first: true, jump_skin: false, login_only: false, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
+        let mut o = Self { items: vec![], binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc: HashMap::new(), tex, preview: Preview::new(skin), fonts, text: HashMap::new(), title: Default::default(), open: false, first: true, jump_skin: false, login_only: false, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, view: None, view_x: 0.0,
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, search_tilt: [0.0; 2], search_edit: TextEdit::default(), hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
             active: None, active_t: vec![], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: None, back: crate::back::BackButton::new(skin, res, false), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0), other_mouse: (0.0, 0.0),
             inst: inst.to_path_buf(), english, lang: String::new(), lang_job: None, lang_gen: 0, gles: false, resolution: None,
@@ -792,6 +818,8 @@ impl Options {
 
     /// Switch the labels to `lang` (English when its file is missing) and rebuild the tree.
     fn apply_language(&mut self, lang: &str) {
+        // (the overlay's group is rebuilt with the rest)
+        self.close_view(self.last_t);
         let mut table = osm_assets::loc::localised(&self.english, &self.inst, lang).unwrap_or_else(|| self.english.clone());
         // add-ons' strings over the game's (osmium's own)
         crate::addons::strings(lang, &mut table);
@@ -928,7 +956,34 @@ impl Options {
     /// A skin was imported: the skin list is read again.
     pub fn refresh_skins(&mut self) { let l = self.lang.clone(); self.apply_language(&l) }
     /// After an `.osk` import: open the panel and scroll to the Skin subsection.
-    pub fn show_skin_section(&mut self, now: f64) { self.set_open(true, now); self.jump_skin = true }
+    pub fn show_skin_section(&mut self, now: f64) { self.set_open(true, now); self.close_view(now); self.jump_skin = true }
+
+    /// Open the add-on settings overlay on the group `sub`: it takes the input and scrolls on its own until closed.
+    fn open_view(&mut self, sub: usize, now: f64) {
+        self.forget_pointer(now);
+        let main = std::mem::replace(&mut self.scroll, Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 });
+        self.view = Some(View { sub, at: now, main_scroll: main });
+    }
+
+    fn close_view(&mut self, now: f64) {
+        let Some(v) = self.view.take() else { return };
+        self.forget_pointer(now);
+        self.scroll = v.main_scroll;
+    }
+
+    /// Between the panel and the overlay: no open list, press, drag or hover carries over.
+    fn forget_pointer(&mut self, now: f64) {
+        self.close_drop(now);
+        (self.drop_close, self.drag, self.pan, self.pressed) = (None, None, None, None);
+        if let Some(j) = self.hover.take() { self.items[j].t_hover = None }
+        self.bar_fade = (f64::MIN, false);
+    }
+
+    /// A control of the open overlay.
+    fn in_view(&self, j: usize) -> bool { self.view.as_ref().is_some_and(|v| self.items[j].parent == Some(v.sub)) }
+
+    /// The x range (virtual) that takes the pointer: the overlay's box while it is open, else the column right of the sidebar.
+    fn pointer_area(&self) -> (f32, f32) { if self.view.is_some() { (40.0 + self.view_x, 40.0 + self.view_x + COL) } else { (self.side, 40.0 + self.w) } }
 
     /// The skin changed (stable's skin-changed event): the preview shows the new skin's sprites.
     pub fn reskin(&mut self, skin: &SkinLookup) { self.tex = Self::tex_of(skin); self.preview.load(skin); self.preview.show(self.last_t) }
@@ -960,7 +1015,7 @@ impl Options {
         self.open = open;
         self.last_input = now;
         if open && std::mem::take(&mut self.first) { self.scroll.go(-100.0, 0.5) }
-        if !open { self.close_drop(now); self.drag = None; self.pan = None; self.pressed = None; self.focus_field(None, now, &mut vec![]) }
+        if !open { self.close_view(now); self.close_drop(now); self.drag = None; self.pan = None; self.pressed = None; self.focus_field(None, now, &mut vec![]) }
     }
 
     /// Rendered text (white coverage) for `face` at stable text size `size` (pt = size·H/768, px = pt·4/3; Aller Light below 20 pt falls back to Aller),
@@ -1103,32 +1158,57 @@ impl Options {
             if !show[i] { self.items[i].h = -1.0; continue }
             let header = matches!(self.items[i].kind, Kind::Section { .. } | Kind::Sub | Kind::Version);
             if matches!(self.items[i].kind, Kind::Sub) { y += 20.0 }
-            let label = self.items[i].label.clone();
-            let lh = self.tsize(Face::Light, &label, 12.0, h, None).1;
-            let ih = match &self.items[i].kind {
-                Kind::Section { .. } => 10.0,
-                Kind::Sub => 14.0,
-                Kind::Check { .. } => self.tsize(Face::Light, &label, 12.0, h, Some(ELEM - 16.0)).1,
-                Kind::Slider { .. } | Kind::Drop { .. } => lh,
-                Kind::Button { .. } => 20.0,
-                Kind::Label { .. } => self.tsize(Face::Light, &label, 12.0, h, Some(ELEM)).1,
-                Kind::Field { .. } => lh + 5.0 + lh,
-                Kind::Link => self.tsize(Face::Light, &label, 12.0, h, Some(ELEM)).1,
-                Kind::Spinner { .. } => 30.0,
-                // the label twice: it and the blank line under it
-                // stable's: the build line (12 pt) 10 units below and above
-                Kind::Version if !crate::extras::enabled() => self.tsize(Face::Light, &label, 12.0, h, None).1 + 20.0,
-                Kind::Version => lh + 2.0 * self.tsize(Face::Light, &label, 9.0, h, None).1 + BUILD.split('|').map(|l| self.tsize(Face::Light, l, 9.0, h, None).1).sum::<f32>() + 10.0,
-                Kind::SkinPreview => PREVIEW_H,
-            };
+            let ih = self.item_h(i, h);
             let it = &mut self.items[i];
             (it.x, it.y, it.h) = (if header { 10.0 } else { 20.0 }, y, ih);
             // an open list only extends the scrollable height, it overlaps the rows below
             if let (Kind::Drop { opts, .. }, Some((d, _))) = (&it.kind, self.drop) { if d == i { bottom = bottom.max(y + 16.5 * (opts.len() as f32 + 1.0)) } }
             y += ih + 10.0;
         }
+        let max = (y.max(bottom) + 100.0 - 480.0).max(0.0);
+        let Some(v) = &mut self.view else { self.scroll.max = max; return };
+        v.main_scroll.max = max;
+        // the overlay's controls, under its 100-unit title, at the column's x offsets moved onto the overlay's box
+        let sub = v.sub;
+        let (mut y, mut bottom) = (100.0, 0.0f32);
+        for i in 0..n {
+            if self.items[i].parent != Some(sub) { continue }
+            let ih = self.item_h(i, h);
+            let it = &mut self.items[i];
+            (it.x, it.y, it.h) = (20.0 + self.view_x, y, ih);
+            if let (Kind::Drop { opts, .. }, Some((d, _))) = (&it.kind, self.drop) { if d == i { bottom = bottom.max(y + 16.5 * (opts.len() as f32 + 1.0)) } }
+            y += ih + 10.0;
+        }
         self.scroll.max = (y.max(bottom) + 100.0 - 480.0).max(0.0);
     }
+
+    /// Item `i`'s height (virtual) at screen height `h`.
+    fn item_h(&mut self, i: usize, h: f32) -> f32 {
+        let label = self.items[i].label.clone();
+        let lh = self.tsize(Face::Light, &label, 12.0, h, None).1;
+        match &self.items[i].kind {
+            Kind::Section { .. } => 10.0,
+            Kind::Sub => 14.0,
+            Kind::Check { .. } => { let w = self.check_wrap(i); self.tsize(Face::Light, &label, 12.0, h, Some(w)).1 }
+            Kind::Slider { .. } | Kind::Drop { .. } => lh,
+            Kind::Button { .. } => 20.0,
+            Kind::Label { .. } => self.tsize(Face::Light, &label, 12.0, h, Some(ELEM)).1,
+            Kind::Field { .. } => lh + 5.0 + lh,
+            Kind::Link => self.tsize(Face::Light, &label, 12.0, h, Some(ELEM)).1,
+            Kind::Spinner { .. } => 30.0,
+            // the label twice: it and the blank line under it
+            // stable's: the build line (12 pt) 10 units below and above
+            Kind::Version if !crate::extras::enabled() => self.tsize(Face::Light, &label, 12.0, h, None).1 + 20.0,
+            Kind::Version => lh + 2.0 * self.tsize(Face::Light, &label, 9.0, h, None).1 + BUILD.split('|').map(|l| self.tsize(Face::Light, l, 9.0, h, None).1).sum::<f32>() + 10.0,
+            Kind::SkinPreview => PREVIEW_H,
+        }
+    }
+
+    /// A checkbox label's wrap width: an add-on row leaves room for its settings button.
+    fn check_wrap(&self, i: usize) -> f32 { if self.items[i].gear.is_some() { ELEM - 16.0 - GEAR_W } else { ELEM - 16.0 } }
+
+    /// Whether virtual x `mx` is on item `j`'s settings button.
+    fn on_gear(&self, j: usize, mx: f32) -> bool { self.items[j].gear.is_some() && mx >= 40.0 + self.items[j].x + ELEM - GEAR_W }
 
     /// slider bar start x and width (virtual)
     fn bar_geom(&mut self, j: usize, h: f32) -> (f32, f32) {
@@ -1185,6 +1265,11 @@ impl Options {
             Press::Row(j) => j,
         };
         if mx < 40.0 + self.items[j].x { if !self.is_default(j) { self.reset(j) } return }
+        // an add-on row's settings button (greyed out: does nothing, and doesn't toggle the add-on either)
+        if self.on_gear(j, mx) {
+            if let Some(Some(sub)) = self.items[j].gear { sounds.push(("!click-short-confirm", 1.0)); self.open_view(sub, now) }
+            return;
+        }
         match &self.items[j].kind {
             Kind::Check { key, def } => {
                 let (k, v) = (*key, !self.cfg.bool(key, *def));
@@ -1243,7 +1328,7 @@ impl Options {
     fn sections(&self) -> Vec<usize> { (0..self.items.len()).filter(|&j| matches!(self.items[j].kind, Kind::Section { .. })).collect() }
 
     /// Advance to `now` (ms). Returns sounds (name, pitch) and whether the panel took the input.
-    pub fn update(&mut self, now: f64, i: &In, (_, sh): (usize, usize)) -> (Vec<(&'static str, f32)>, bool) {
+    pub fn update(&mut self, now: f64, i: &In, (sw, sh): (usize, usize)) -> (Vec<(&'static str, f32)>, bool) {
         self.poll_language();
         let dt = (now - self.last_t).clamp(0.0, 100.0) as f32;
         self.last_t = now;
@@ -1251,6 +1336,7 @@ impl Options {
         let mut sounds = vec![];
         let h = sh as f32;
         let r = h / 480.0;
+        self.view_x = sw as f32 / r / 2.0 - 40.0 - COL / 2.0;
         // open / close slide: w → 275, alpha → 1, at 0.1 per 60 Hz frame
         let (tw, ta) = if self.open { (COL + 1.0, 1.0) } else { (0.0, 0.0) };
         if fr < 4.0 && (self.w > 0.0 || self.w != tw) {
@@ -1267,7 +1353,8 @@ impl Options {
             sounds.extend(bs.into_iter().map(|n| (n, 1.0)));
             hc
         } else { (false, false) };
-        if back_click { self.set_open(false, now); return (sounds, true) }
+        // (over the overlay it closes the overlay)
+        if back_click { if self.view.is_some() { self.close_view(now) } else { self.set_open(false, now) } return (sounds, true) }
         let press = press && !back_hov;
         self.prev_left = i.left;
         if !self.open && self.w == 0.0 { return (sounds, false) }
@@ -1279,7 +1366,11 @@ impl Options {
         if self.open && now - self.last_input > 30000.0 { self.set_open(false, now) }
         if self.close_at.is_some_and(|t| now >= t) { self.close_at = None; self.set_open(false, now) }
         let (mx, my) = (i.mouse.0 / r, i.mouse.1 / r);
-        let inside = self.open && mx < 40.0 + self.w;
+        // the overlay takes all of the input; a press outside its box (with no list open) closes it
+        let inside = self.open && (mx < 40.0 + self.w || self.view.is_some());
+        let (lo, hi) = self.pointer_area();
+        let in_area = self.open && mx >= lo && mx < hi;
+        if self.view.is_some() && press && !in_area && self.drop.is_none() { self.close_view(now); return (sounds, true) }
         // the Esc that closes the panel is still the panel's (else the menu behind sees it and exits)
         let was_open = self.open;
         // search box: typing goes there; Esc clears it first, then closes
@@ -1290,6 +1381,8 @@ impl Options {
                 sounds.extend(self.field_edit.apply(&mut self.fields[f], &edits, true, 0).into_iter().map(|s| (s, 1.0)));
                 if edits.iter().any(|e| e.key == Key::Enter) { if f < 2 { self.perform_login() } else { self.focus_field(None, now, &mut sounds) } }
                 if i.escape { self.focus_field(None, now, &mut sounds) }
+            } else if self.view.is_some() {
+                if i.escape { self.close_view(now) }
             } else {
                 // the search box is disabled in login-only mode
                 if !self.login_only {
@@ -1326,7 +1419,7 @@ impl Options {
         if (self.side - target).abs() < 1.0 { self.side_t = 300.0 }
         // wheel: 100 per notch from where the scroll would come to rest; over the sidebar it's the sidebar's own scroll area's
         // (not while a press on something clickable is held, anywhere: stable's scroll areas ignore the wheel then)
-        if inside && mx >= self.side && i.wheel != 0.0 && !crate::click::held() {
+        if in_area && i.wheel != 0.0 && !crate::click::held() {
             if self.scroll.vel * i.wheel > 0.0 { self.scroll.vel = 0.0 }
             let to = self.scroll.target() - 100.0 * i.wheel;
             self.scroll.go(to, 0.0);
@@ -1381,15 +1474,17 @@ impl Options {
         if !panning { self.scroll.step(dt) }
         let sy = self.scroll.pos;
         // active section: the last one whose (y − 70) − H/4 is above the scroll position
+        // (kept while the overlay is open: its scroll isn't the panel's)
         let mut act = None;
         for j in 0..self.items.len() {
+            if self.view.is_some() { act = self.active; break }
             if self.items[j].h < 0.0 { continue }
             if self.items[j].y - 70.0 - 120.0 > sy { break }
             if matches!(self.items[j].kind, Kind::Section { .. }) { act = Some(j) }
         }
         if act != self.active { for a in [self.active, act].into_iter().flatten() { self.active_t[a] = now } self.active = act }
         // sidebar buttons: click scrolls to the section (clears a search that hides it)
-        if self.open && press && mx < self.side && !self.login_only {
+        if self.open && press && mx < self.side && !self.login_only && self.view.is_none() {
             let secs = self.sections();
             let top = 240.0 - secs.len() as f32 * 20.0;
             if let Some(&s) = secs.iter().enumerate().find(|(k, _)| (top + *k as f32 * 40.0..top + *k as f32 * 40.0 + 40.0).contains(&my)).map(|(_, s)| s) {
@@ -1430,10 +1525,10 @@ impl Options {
         if panning { return (sounds, true) }
         // hover highlight: rows of non-header items from the sidebar edge; click on a row = click on its control
         let mut hov = None;
-        if self.open && mx >= self.side && mx < 40.0 + self.w {
+        if in_area {
             // the open list is on top: over one of its options the dropdown keeps the hover, not the row under it
             if let (Some((d, _)), Some(_)) = (self.drop, self.drop_hov) { hov = Some(d) }
-            else if !back_hov { hov = (0..self.items.len()).find(|&j| { let it = &self.items[j]; it.h >= 0.0 && !matches!(it.kind, Kind::Section { .. } | Kind::Sub) && my >= it.y - sy - 5.0 && my < it.y - sy + it.h + 5.0 }) }
+            else if !back_hov { hov = (0..self.items.len()).find(|&j| { let it = &self.items[j]; it.h >= 0.0 && (self.view.is_none() || self.in_view(j)) && !matches!(it.kind, Kind::Section { .. } | Kind::Sub) && my >= it.y - sy - 5.0 && my < it.y - sy + it.h + 5.0 }) }
         }
         // a rebuilt list (sign-in) forgets its hovered row with the bar still lit: it fades out, or slides to the row now under the mouse
         if hov != self.hover || (hov.is_none() && self.bar_fade.1) {
@@ -1451,7 +1546,7 @@ impl Options {
             self.hover = hov;
         }
         // a press anywhere on the column may become a drag-scroll (the start compensates a current overscroll)
-        if press && self.open && mx >= self.side && mx < 40.0 + self.w {
+        if press && in_area {
             let p = self.scroll.pos;
             self.pan = Some(Pan { y0: my, from: p + (p - p.clamp(0.0, self.scroll.max)), last: my, idle: 0.0, on: false });
         }
@@ -1558,7 +1653,17 @@ impl Options {
                 let e = ease_out(((now - self.items[j].t_click) / 350.0) as f32);
                 let pop = if self.items[j].t_click == f64::MIN { 1.0 } else if on { 1.2 - 0.2 * e } else { 0.8 + 0.2 * e };
                 if let Some(t) = &self.tex { Self::tex(cv, if on { &t.full } else { &t.empty }, x + 8.0, y + ih / 2.0, 0.8 * pop, None, PINK, a, r) }
-                if let Some(img) = self.text(Face::Light, &label, 12.0, h, Some(ELEM - 16.0)) { let th = img.h as f32 / r; self.put(cv, img, x + 16.0, y + ih / 2.0 - th / 2.0, 0.0, WHITE, a, r) }
+                let wrap = self.check_wrap(j);
+                if let Some(img) = self.text(Face::Light, &label, 12.0, h, Some(wrap)) { let th = img.h as f32 / r; self.put(cv, img, x + 16.0, y + ih / 2.0 - th / 2.0, 0.0, WHITE, a, r) }
+                // an add-on row's settings button: lit while hovered, greyed out when the add-on has nothing to set
+                if let Some(g) = self.items[j].gear {
+                    let lit = self.hover == Some(j) && self.on_gear(j, self.prev_mouse.0 / r);
+                    let (col, ga) = match g { None => ([128; 3], 0.4), Some(_) if lit => (WHITE, 1.0), Some(_) => ([190; 3], 1.0) };
+                    if let Some(img) = self.text(Face::Awesome, "\u{f013}", 14.0, h, None) {
+                        let (iw, gh) = (img.w as f32 / r, img.h as f32 / r);
+                        self.put(cv, img, x + ELEM - GEAR_W / 2.0 - iw / 2.0, y + ih / 2.0 - gh / 2.0, 0.0, col, ga * a, r)
+                    }
+                }
             }
             Kind::Slider { min, max, .. } => {
                 let (min, max) = (*min, *max);
@@ -1668,6 +1773,36 @@ impl Options {
     /// **bold** for the current value, padded (12, 3) × H/768 px; the first row has its top corners rounded, the last its bottom ones.
     /// Each row carries a FontAwesome chevron_right (10 pt at (6, 9)) coloured TransparentBlack: alpha byte 0 is ignored, so it is black,
     /// only visible on the hover colour. Positions/alpha: `drop_row`.
+    /// The add-on settings overlay (osmium's own): the screen dimmed by black α0.5 and a column-wide box in the middle, both fading in
+    /// over 200 ms; the add-on's name (20 pt) and "Settings" (14 pt, pink) on top as the panel's title, its controls under them as the
+    /// panel draws its own (hover bar, open list, scrollbar), clipped to the box.
+    fn draw_view(&mut self, cv: &mut Canvas, now: f64, a: f32) {
+        let Some(v) = &self.view else { return };
+        let (sub, k) = (v.sub, a * ((now - v.at) / 200.0).clamp(0.0, 1.0) as f32);
+        let h = cv.h as f32;
+        let r = h / 480.0;
+        let (x0, x1) = (40.0 + self.view_x, 40.0 + self.view_x + COL);
+        let sy = self.scroll.pos;
+        cv.rect(0.0, 0.0, cv.w as f32, h, [0.0; 3], 0.5 * k, false);
+        let from = cv.cmds.len();
+        cv.rect(x0 * r, 0.0, x1 * r, h, DARK, 0.9 * k, false);
+        let bar = self.bar_at(now);
+        let fade = ((now - self.bar_fade.0) / if self.bar_fade.1 { 100.0 } else { 500.0 }).clamp(0.0, 1.0) as f32;
+        let ba = if self.bar_fade.1 { fade } else { 1.0 - fade };
+        if self.bar_fade.0 > f64::MIN { cv.rect(x0 * r, (bar[0] - sy) * r, x1 * r, (bar[0] + bar[1] - sy) * r, DARK, 0.7 * ba * k, false) }
+        for j in 0..self.items.len() { if self.items[j].h >= 0.0 && self.in_view(j) { self.draw_item(cv, j, now, sy, k, h) } }
+        // the title stays on top: the controls scroll under it
+        cv.rect(x0 * r, 0.0, x1 * r, 90.0 * r, DARK, 0.9 * k, false);
+        let cx = (x0 + x1) / 2.0;
+        let name = self.items[sub].label.clone();
+        if let Some(t) = self.text(Face::Light, &name, 20.0, h, Some(COL - 20.0)) { let tw = t.w as f32 / r; self.put_cut(cv, t, cx - tw / 2.0, 40.0, 25.0, WHITE, k, r) }
+        if let Some(t) = self.text(Face::Light, "Settings", 14.0, h, None) { self.put(cv, t, cx, 65.0, 0.5, PINK, k, r) }
+        let list = self.drop.map(|o| o.0).or(self.drop_close.map(|c| c.0));
+        if let Some(d) = list.filter(|&d| self.in_view(d)) { self.draw_drop_list(cv, d, now, sy, k, h) }
+        scrollbar(cv, x1, sy, self.scroll.max, k, r);
+        clip(&mut cv.cmds[from..], x0 * r, x1 * r);
+    }
+
     fn draw_drop_list(&mut self, cv: &mut Canvas, d: usize, now: f64, sy: f32, a: f32, h: f32) {
         let r = h / 480.0;
         let (x0, y0, lw) = self.drop_geom(d, h);
@@ -1695,7 +1830,8 @@ impl Options {
         let r = h / 480.0;
         let cursor = cv.cmds.split_off(cv.cursor.unwrap_or(cv.cmds.len()));
         let (w, a) = (self.w, self.a);
-        let sy = self.scroll.pos;
+        // under the overlay the panel stays where it was scrolled
+        let (sy, smax) = self.view.as_ref().map_or((self.scroll.pos, self.scroll.max), |v| (v.main_scroll.pos, v.main_scroll.max));
         let bg_a = (a * 4.0).min(1.0);
         // background: (8,8,8) α0.7, 314 wide, clipped to 40 + w
         cv.rect(0.0, 0.0, (40.0 + w).min(314.0) * r, h, DARK, 0.7 * bg_a, false);
@@ -1704,8 +1840,8 @@ impl Options {
         let bar = self.bar_at(now);
         let fade = ((now - self.bar_fade.0) / if self.bar_fade.1 { 100.0 } else { 500.0 }).clamp(0.0, 1.0) as f32;
         let ba = if self.bar_fade.1 { fade } else { 1.0 - fade };
-        if self.bar_fade.0 > f64::MIN { cv.rect(40.0 * r, (bar[0] - sy) * r, (40.0 + COL) * r, (bar[0] + bar[1] - sy) * r, DARK, 0.7 * ba * a, false) }
-        for j in 0..self.items.len() { if self.items[j].h >= 0.0 { self.draw_item(cv, j, now, sy, a, h) } }
+        if self.bar_fade.0 > f64::MIN && self.view.is_none() { cv.rect(40.0 * r, (bar[0] - sy) * r, (40.0 + COL) * r, (bar[0] + bar[1] - sy) * r, DARK, 0.7 * ba * a, false) }
+        for j in 0..self.items.len() { if self.items[j].h >= 0.0 && !self.in_view(j) { self.draw_item(cv, j, now, sy, a, h) } }
         // sticky header: scrolls up to 90 then stays; the bar under it darkens with the scroll (α min(0.5, scroll/90))
         let stick = sy.clamp(0.0, 90.0);
         let cx = 40.0 + w / 2.0;
@@ -1724,13 +1860,10 @@ impl Options {
             self.put_rot(cv, t, cx + 9.0, 100.0 - stick, 0.5, qcol, a * if placeholder { 0.6 } else { 1.0 }, r, ta);
             if let Some(ic) = self.text(Face::Awesome, "\u{f002}", 20.0, h, None) { self.put_rot(cv, ic, cx - tw / 2.0, 101.8 - stick, 0.5, qcol, a, r, ia) }
         }
-        if let Some(d) = self.drop.map(|o| o.0).or(self.drop_close.map(|c| c.0)) { self.draw_drop_list(cv, d, now, sy, a, h) }
+        let list = self.drop.map(|o| o.0).or(self.drop_close.map(|c| c.0));
+        if let Some(d) = list.filter(|&d| !self.in_view(d)) { self.draw_drop_list(cv, d, now, sy, a, h) }
         // scrollbar: 6 wide, 8 from the column's right edge, white α0.5 (shown while the column scrolls)
-        if self.scroll.max > 0.0 {
-            let bh = (480.0 / (self.scroll.max + 480.0) * 480.0 - 4.0).max(14.0);
-            let by = 2.0 + (sy.clamp(0.0, self.scroll.max) / self.scroll.max) * (480.0 - bh - 4.0);
-            Self::rect(cv, 40.0 + w - 8.0, by, 40.0 + w - 2.0, by + bh, WHITE, 0.5 * a, r);
-        }
+        scrollbar(cv, 40.0 + w, sy, smax, a, r);
         // the column is clipped to x ∈ [40, 40 + w]
         clip(&mut cv.cmds[clip_from..], 40.0 * r, (40.0 + w) * r);
         // sidebar: opaque (8,8,8) clipped to its width; one 40-high button per section, centred vertically
@@ -1764,9 +1897,18 @@ impl Options {
         }
         clip(&mut cv.cmds[side_from..], 0.0, self.side * r);
         self.back.draw(cv, now, a);
+        self.draw_view(cv, now, a);
         cv.cursor = Some(cv.cmds.len());
         cv.cmds.extend(cursor);
     }
+}
+
+/// A scroll area's scrollbar: 6 wide, 8 from its right edge `right`, white α0.5, while there is something to scroll (virtual units).
+fn scrollbar(cv: &mut Canvas, right: f32, pos: f32, max: f32, a: f32, r: f32) {
+    if max <= 0.0 { return }
+    let bh = (480.0 / (max + 480.0) * 480.0 - 4.0).max(14.0);
+    let by = 2.0 + (pos.clamp(0.0, max) / max) * (480.0 - bh - 4.0);
+    Options::rect(cv, right - 8.0, by, right - 2.0, by + bh, WHITE, 0.5 * a, r);
 }
 
 /// Trim axis-aligned quads / rectangles to x ∈ [x0, x1] (stable clips the column and the sidebar to their containers).
@@ -2288,6 +2430,65 @@ mod tests {
         step(&mut o, (p.0 + 2.0, p.1 - 100.0 * r), false);
         assert_eq!(o.value(slider), v0, "drag-scroll changed the slider");
     }
+    /// An add-on row's settings button opens the overlay of its settings (which then take the clicks); greyed out it does nothing.
+    #[test]
+    fn addon_settings_button_opens_the_overlay() {
+        let inst = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../osu!(stable)");
+        if !inst.exists() { return eprintln!("skip: no install") }
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut o = Options::new(&inst, &skin, &b);
+        // two add-on rows (as `addons_section` makes them): one with a setting in its hidden group, one with nothing to set
+        let empty = std::collections::HashMap::new();
+        let mut t = super::Tree { loc: &empty, next: &empty, items: std::mem::take(&mut o.items), sec: None, sub: None, adv: false };
+        t.check_lit("Has settings", "", "Addon.osm-test-a", false);
+        let row = t.items.len() - 1;
+        t.check_lit("Nothing to set", "", "Addon.osm-test-b", false);
+        let grey = t.items.len() - 1;
+        t.items[grey].gear = Some(None);
+        let s = t.push(Kind::Sub, "Has settings".into(), vec![]);
+        t.sub = Some(s);
+        t.check_lit("Setting", "", "Addon.osm-test-a.x", false);
+        let opt = t.items.len() - 1;
+        for it in &mut t.items[s..] { it.hidden = true }
+        t.items[row].gear = Some(Some(s));
+        o.items = t.items;
+        o.active_t = vec![f64::MIN; o.items.len()];
+        let size = (1280, 720);
+        let r = 720.0 / 480.0;
+        let mut t = 0.0;
+        let mut step = |o: &mut Options, mouse: (f32, f32), left: bool, escape: bool| { t += 16.0; o.update(t, &In { mouse, left, wheel: 0.0, edits: &[], escape, left_key: false, right_key: false }, size); };
+        o.set_open(true, 0.0);
+        for _ in 0..100 { step(&mut o, (300.0, 700.0), false, false) }
+        assert!(o.items[opt].h < 0.0, "the setting shows in the panel");
+        o.scroll.pos = o.items[row].y - 200.0;
+        o.scroll.vel = 0.0;
+        for _ in 0..100 { step(&mut o, (300.0, 700.0), false, false) }
+        let tap = |o: &mut Options, step: &mut dyn FnMut(&mut Options, (f32, f32), bool, bool), x: f32, j: usize| {
+            let p = (x * r, (o.items[j].y - o.scroll.pos + 6.0) * r);
+            step(o, p, false, false); step(o, p, true, false); step(o, p, false, false);
+        };
+        let gear = |o: &Options, j: usize| 40.0 + o.items[j].x + super::ELEM - 10.0;
+        // the greyed-out button neither opens anything nor toggles the add-on
+        let x = gear(&o, grey);
+        tap(&mut o, &mut step, x, grey);
+        assert!(o.view.is_none() && !o.cfg.bool("Addon.osm-test-b", false));
+        let (x, main) = (gear(&o, row), o.scroll.pos);
+        tap(&mut o, &mut step, x, row);
+        assert!(o.view.is_some() && !o.cfg.bool("Addon.osm-test-a", false), "the settings button didn't open the overlay");
+        for _ in 0..5 { step(&mut o, (640.0, 700.0), false, false) }
+        // the overlay lists the setting, centred on the screen, and its clicks reach it
+        assert!(o.items[opt].h >= 0.0 && o.items[opt].y < 480.0);
+        let x = 40.0 + o.items[opt].x + 8.0;
+        assert!((x - 640.0 / r).abs() < super::COL / 2.0);
+        tap(&mut o, &mut step, x, opt);
+        assert!(o.cfg.bool("Addon.osm-test-a.x", false));
+        // Esc closes it: the panel is back where it was
+        step(&mut o, (640.0, 700.0), false, true);
+        assert!(o.view.is_none() && o.scroll.pos == main && o.open);
+    }
+
     #[test]
     fn dropdown_rows_open_below_the_header_and_close_back() {
         // open: row k ends 16.5·(k+1) below the header, fully faded in
