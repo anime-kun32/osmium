@@ -344,7 +344,11 @@ impl Preview {
                         Some((nm, c)) => { let v: Vec<u8> = c.trim_end_matches(')').split(',').filter_map(|p| p.parse().ok()).collect(); (nm, [v[0], v[1], v[2]]) }
                         None => (layer, WHITE),
                     };
-                    let Some(f) = skin.find(&name.replace("{default}", &hit).replace("{score}", &score)) else { continue };
+                    let name = name.replace("{default}", &hit).replace("{score}", &score);
+                    // osmium's own: a skin's own first animation frame (`hit50-0`), as gameplay draws it; stable loads only the static
+                    // image, which animated skins often leave blank
+                    let frame = crate::extras::enabled().then(|| skin.find(&format!("{name}-0"))).flatten().filter(|f| f.source == osm_assets::Source::Skin);
+                    let Some(f) = frame.or_else(|| skin.find(&name)) else { continue };
                     let (w, h) = ((f.img.w / f.scale) as f32, (f.img.h / f.scale) as f32);
                     scale = scale.min(((244 / (n + 1)) as f32 / (w / 1.6)).min(PREVIEW_H / (h / 1.6)));
                     layers.push(PvSprite { sp: Sp { img: Arc::new(f.img), scale: f.scale }, x, scale: 1.0, col });
