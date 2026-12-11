@@ -1481,8 +1481,8 @@ impl Options {
         // sidebar buttons: click scrolls to the section (clears a search that hides it)
         if self.open && press && mx < self.side && !self.login_only && self.view.is_none() {
             let secs = self.sections();
-            let top = 240.0 - secs.len() as f32 * 20.0;
-            if let Some(&s) = secs.iter().enumerate().find(|(k, _)| (top + *k as f32 * 40.0..top + *k as f32 * 40.0 + 40.0).contains(&my)).map(|(_, s)| s) {
+            let (top, pitch) = side_rows(secs.len());
+            if let Some(&s) = secs.iter().enumerate().find(|(k, _)| (top + *k as f32 * pitch..top + (*k + 1) as f32 * pitch).contains(&my)).map(|(_, s)| s) {
                 sounds.push(("select-expand", 1.0));
                 crate::click::landed();
                 if self.items[s].h < 0.0 { self.search.clear(); self.layout(h) }
@@ -1864,28 +1864,28 @@ impl Options {
         if !self.login_only { cv.rect(0.0, 0.0, 140.0 * r, h, DARK, a, false) }
         let side_a = if self.login_only { 0.0 } else { (a * 4.0).min(1.0) };
         let secs = self.sections();
-        let top = 240.0 - secs.len() as f32 * 20.0;
+        let (top, pitch) = side_rows(secs.len());
         let (mx, my) = (self.prev_mouse.0 / r, self.prev_mouse.1 / r);
         for (k, &s) in secs.iter().enumerate() {
-            let y = top + k as f32 * 40.0;
+            let y = top + k as f32 * pitch;
             let on = self.active == Some(s);
             let ever = self.active_t[s] > f64::MIN;
             let t = ((now - self.active_t[s]) / if on { 100.0 } else { 300.0 }).clamp(0.0, 1.0) as f32;
             let bg = if on { 0.01 + 0.99 * t } else if ever { 1.0 - 0.99 * t } else { 0.01 };
-            Self::rect(cv, 0.0, y, 140.0, y + 40.0, [8; 3], bg * 191.0 / 255.0 * side_a, r);
+            Self::rect(cv, 0.0, y, 140.0, y + pitch, [8; 3], bg * 191.0 / 255.0 * side_a, r);
             // pink bar on the sidebar's right edge (OutCubic 300)
             let t7 = 1.0 - (1.0 - ((now - self.active_t[s]) / 300.0).clamp(0.0, 1.0) as f32).powi(3);
             let pa = if on { t7 } else if ever { 1.0 - t7 } else { 0.0 };
-            Self::rect(cv, self.side - 4.0, y, self.side, y + 40.0, PINK, pa * side_a, r);
-            let hovered = self.open && mx < self.side && (y..y + 40.0).contains(&my);
+            Self::rect(cv, self.side - 4.0, y, self.side, y + pitch, PINK, pa * side_a, r);
+            let hovered = self.open && mx < self.side && (y..y + pitch).contains(&my);
             let dim = if self.items[s].h < 0.0 { 0.2 } else { 1.0 };
             let Kind::Section { icon } = self.items[s].kind else { continue };
             if let Some(g) = self.text(Face::Awesome, &icon.to_string(), 18.0, h, None) {
                 let (gw, gh) = (g.w as f32 / r, g.h as f32 / r);
-                self.put(cv, g, 20.0 - gw / 2.0, y + 20.0 - gh / 2.0, 0.0, if on || hovered { WHITE } else { [153; 3] }, side_a * dim, r)
+                self.put(cv, g, 20.0 - gw / 2.0, y + pitch / 2.0 - gh / 2.0, 0.0, if on || hovered { WHITE } else { [153; 3] }, side_a * dim, r)
             }
             let label = self.items[s].label.clone();
-            if let Some(g) = self.text(Face::Light, &label, 14.0, h, None) { let gh = g.h as f32 / r; self.put(cv, g, 45.0, y + 20.0 - gh / 2.0, 0.0, WHITE, side_a * dim, r) }
+            if let Some(g) = self.text(Face::Light, &label, 14.0, h, None) { let gh = g.h as f32 / r; self.put(cv, g, 45.0, y + pitch / 2.0 - gh / 2.0, 0.0, WHITE, side_a * dim, r) }
         }
         clip(&mut cv.cmds[side_from..], 0.0, self.side * r);
         self.back.draw(cv, now, a);
@@ -1894,6 +1894,10 @@ impl Options {
         cv.cmds.extend(cursor);
     }
 }
+
+/// The sidebar's (top, pitch) for `n` section buttons, centred vertically: stable's 40-high buttons, squeezed into stable's own
+/// nine-tab span (y 60-420, clear of the back button) when osmium's extra sections make more.
+fn side_rows(n: usize) -> (f32, f32) { let pitch = if n > 9 { 360.0 / n as f32 } else { 40.0 }; (240.0 - n as f32 * pitch / 2.0, pitch) }
 
 /// A scroll area's scrollbar: 6 wide, 8 from its right edge `right`, white α0.5, while there is something to scroll (virtual units).
 fn scrollbar(cv: &mut Canvas, right: f32, pos: f32, max: f32, a: f32, r: f32) {
@@ -2216,9 +2220,9 @@ mod tests {
         o.set_open(true, 0.0);
         for _ in 0..100 { step(&mut o, (600.0, 300.0), false) }
         let secs = o.sections();
-        let top = 240.0 - secs.len() as f32 * 20.0;
+        let (top, pitch) = super::side_rows(secs.len());
         for (k, &s) in secs.iter().enumerate() {
-            let at = (20.0 * r, (top + k as f32 * 40.0 + 20.0) * r);
+            let at = (20.0 * r, (top + (k as f32 + 0.5) * pitch) * r);
             step(&mut o, at, false);
             step(&mut o, at, true);
             step(&mut o, at, false);
