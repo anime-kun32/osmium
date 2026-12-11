@@ -284,7 +284,7 @@ pub struct Ranking {
     scroll: crate::options::Scroll, last_t: f64,
     dialog: Option<RankDialog>,
     /// drag-scroll after a press nothing took
-    pan: Option<crate::options::DragPan>,
+    pan: crate::options::DragPan,
     /// scrollbar thumb: (shown, since, alpha then), hovered; mouse inside the window last update
     bar: (bool, f64, f32), bar_hov: bool, mouse_in: bool,
     /// Save replay checkbox press waiting for its release, virtual; the left button was down last update
@@ -434,7 +434,7 @@ impl Ranking {
             hover: [(false, f64::MIN, 0.7); 2], back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: !0,
             bg, dark: (dark, f64::NAN), shared_dark: false, segs, s,
             scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: if dialog.is_some() { CONTENT - VIEW } else { 0.0 } }, last_t: now, dialog,
-            pan: None, bar: (false, f64::MIN, 0.0), bar_hov: false, mouse_in: false, check_press: None, check_release: false }
+            pan: Default::default(), bar: (false, f64::MIN, 0.0), bar_hov: false, mouse_in: false, check_press: None, check_release: false }
     }
 
     /// The skin changed: its sprites (and the layout its style decides), keeping the screen's state. The same screen built again
@@ -542,9 +542,12 @@ impl Ranking {
         let left = buttons & 3 != 0;
         // drag-scroll (`DragPan`)
         // (fading out: no drag events, so the drag holds where it last was, its idle time running, until the release)
-        let held = self.pan.as_mut().map(|p| { let y = if self.leaving && left { p.last_y() } else { m.1 }; p.update(&mut self.scroll, y, left, dt, (CONTENT - VIEW) / (VIEW - THUMB - 4.0)) });
-        if held == Some(false) { self.pan = None }
-        let panning = self.pan.as_ref().is_some_and(|p| p.dragging());
+        // (the thumb's hover is last frame's, as the dragger sprite's is when the drag event runs)
+        if self.leaving && left { self.pan.stall(dt) } else {
+            let contained = !taken && m.0 >= 0.0 && m.0 < vw && m.1 >= 0.0 && m.1 < 480.0;
+            self.pan.update(&mut self.scroll, m, left, contained, self.bar_hov, dt, (CONTENT - VIEW) / (VIEW - THUMB - 4.0));
+        }
+        let panning = self.pan.dragging();
         // the container's update doesn't move it while dragging (returns 0)
         if !panning { self.scroll.step(dt) }
         let sy = self.scroll.pos;
@@ -613,11 +616,8 @@ impl Ranking {
         }
         took |= hit.is_some();
         if press && (took || self.check_press.is_some()) { crate::click::landed() }
-        // A free press over the container arms the drag; the thumb (hovered) chooses the thumb mode. The start compensates a
-        // current overscroll.
-        if press && left && !took && self.mouse_in {
-            self.pan = Some(crate::options::DragPan::new(m.1, self.bar_hov));
-        }
+        // a free press over the container may become a drag (on the thumb, if it's hovered when the drag starts)
+        if press && left { self.pan.arm(m, !took && self.mouse_in) }
         if press {
             match hit {
                 // (neither while a replay downloads)
@@ -1238,7 +1238,7 @@ mod tests {
         r.leaving = true;
         assert_eq!(r.update(100.0, (10.0, 10.0), 0, 0.0, &['\x1b'], (640, 480), false).1, Action::None);
         r.update(120.0, (10.0, 10.0), 1, 0.0, &[], (640, 480), false);
-        assert!(r.pan.is_none());
+        assert!(!r.pan.armed());
         r.leaving = false;
         assert_eq!(r.update(140.0, (10.0, 10.0), 0, 0.0, &['\x1b'], (640, 480), false).1, Action::Back);
     }
@@ -1261,7 +1261,7 @@ mod tests {
             fonts: [None, None], bold: None, text: HashMap::new(), created: now, t0: now + 300.0, grade_at: now + 2700.0, skipped: false, digits_t0: now + 300.0, hover: [(false, f64::MIN, 0.7); 2],
             back: crate::back::BackButton::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[], true), beat: None, prev_buttons: 0, bg: None, dark: (0.5, f64::NAN), shared_dark: false, segs: vec![], s,
             scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 420.0 }, last_t: now, dialog: None,
-            pan: None, bar: (false, f64::MIN, 0.0), bar_hov: false, mouse_in: false, check_press: None, check_release: false }
+            pan: Default::default(), bar: (false, f64::MIN, 0.0), bar_hov: false, mouse_in: false, check_press: None, check_release: false }
     }
 
     #[test]

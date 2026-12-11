@@ -306,7 +306,7 @@ pub struct Chat {
     /// incoming messages waiting (one is shown per update), with the time each may show
     queue: VecDeque<(f64, Incoming)>,
     /// the active channel's layout cache and its width; scroll (in content units from the clamping start)
-    lay: Vec<Option<Layout>>, lay_w: f32, scroll: Scroll, clamp: f32, content: f32, chat_drag: Option<crate::options::DragPan>, thumb_vis: Fade,
+    lay: Vec<Option<Layout>>, lay_w: f32, scroll: Scroll, clamp: f32, content: f32, chat_drag: crate::options::DragPan, thumb_vis: Fade,
     /// typing: the text box, history, the last private correspondent, now playing
     text: String, edit: TextEdit, history: Vec<String>, hist_at: usize, last_private: Option<String>,
     /// the send line's text offset (scrolled for long text), its length, whether the text changed this frame
@@ -327,7 +327,7 @@ pub struct Chat {
     /// the users panel: sort mode, filter, search, mode filter, lock, filtered ids, resort time, update mode sent, last full update
     sort: usize, filter: Dropdown, search: String, search_edit: TextEdit, search_focus: bool, modes: [bool; 4], mode_tint: [Fader; 4], mode_hov: [bool; 4],
     lock: Checkbox, filtered: Vec<i32>, resort_at: f64, resort_every: f64, update_mode: Option<i32>, full_update: f64, near: f32, total: usize,
-    users_scroll: Scroll, users_drag: Option<crate::options::DragPan>, users_scrolled: f64, sort_hov: [(bool, f64); 5], sort_colour: [(Fader, Fader); 5],
+    users_scroll: Scroll, users_drag: crate::options::DragPan, users_scrolled: f64, sort_hov: [(bool, f64); 5], sort_colour: [(Fader, Fader); 5],
     /// the channel list dialog
     list: Option<ChannelList>,
     /// mark-as-read: (channel, due)
@@ -376,7 +376,7 @@ impl Chat {
             tex, texts: Texts::new(res), skin_emoji: SkinLookup { beatmap_dir: None, skin_dir: skin.skin_dir.clone(), builtin: res, hires: skin.hires }, emoji: HashMap::new(),
             vis: 0, last_vis: 0, toggled: f64::MIN, bottom: Fade::new(false), bottom_y: Mover::new((0.0, 80.0)), users_fade: Fade::new(false),
             channels: vec![], tabs: vec![], add_hov: (false, f64::MIN), active: 0, drag_tab: None, local: vec![], restored_last: false, sep: 6.0, queue: VecDeque::new(),
-            lay: vec![], lay_w: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, clamp: 0.0, content: 0.0, chat_drag: None, thumb_vis: Fade::new(false),
+            lay: vec![], lay_w: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, clamp: 0.0, content: 0.0, chat_drag: Default::default(), thumb_vis: Fade::new(false),
             text: String::new(), edit: TextEdit::default(), history: vec![], hist_at: 0, last_private: None, send_off: 0, send_len: 0.0, send_changed: false, cursor_at: 0.0, silenced: f64::MIN,
             ticker: None, ticker_last: 0, buttons: Fade::new(false), btn_hov: [(false, f64::MIN); 4], btn_fade: [Fade::new(true); 2],
             // the online users button starts grey (the chat is hidden) but with the toggle button's white → pink effect until the chat
@@ -387,7 +387,7 @@ impl Chat {
             users: HashMap::new(), order: vec![], friends: HashSet::new(), ignore: Default::default(), highlights: vec![], alerts: (vec![], vec![], 0.0, 0.0),
             sort, filter, search: String::new(), search_edit: TextEdit::default(), search_focus: false, modes: [true; 4], mode_tint: [Fader::new(WHITE); 4], mode_hov: [false; 4],
             lock, filtered: vec![], resort_at: 0.0, resort_every: 5000.0, update_mode: None, full_update: 0.0, near: 0.01, total: 0,
-            users_scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, users_drag: None, users_scrolled: -1.0, sort_hov: [(false, f64::MIN); 5], sort_colour: std::array::from_fn(|t| if SORT_TABS[t] == sort { (Fader::new(WHITE), Fader::new([0; 3])) } else { (Fader::new(CRIMSON), Fader::new(WHITE)) }), list: None,
+            users_scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, users_drag: Default::default(), users_scrolled: -1.0, sort_hov: [(false, f64::MIN); 5], sort_colour: std::array::from_fn(|t| if SORT_TABS[t] == sort { (Fader::new(WHITE), Fader::new([0; 3])) } else { (Fader::new(CRIMSON), Fader::new(WHITE)) }), list: None,
             mark: None, marked: None, press: None, prev_buttons: 0, last: f64::NAN, me: String::new(), hov_line: None, l, inst: inst.to_path_buf(),
             h: 480.0, res, pending: vec![], last_channel: None, me_id: 0, np: None, np_last: (String::new(), f64::NEG_INFINITY), seen: HashSet::new(), seen_next: HashSet::new(), online_fade: Fade::new(false), btn_vis: false, force_hide: false, link_hov: (false, f64::MIN), send_shown: String::new(), lists_seen: Default::default(),
         };
@@ -1337,15 +1337,18 @@ impl Chat {
         let disp = 131.0;
         self.scroll.max = (self.content - disp - self.clamp).max(0.0);
         if self.scroll.pos == f32::MAX { self.scroll.pos = self.scroll.max }
-        if let Some(d) = &mut self.chat_drag { let th = (disp / self.content.max(1.0) * disp - 4.0).max(14.0); if !d.update(&mut self.scroll, m.1, i.buttons & 1 != 0, dt, (self.content - disp) / (disp - th - 4.0).max(1.0)) { self.chat_drag = None } }
-        if self.chat_drag.as_ref().is_none_or(|d| !d.dragging()) { self.scroll.step(dt) }
+        let (inside, on_thumb, th) = self.messages_hit(m, vw, now);
+        self.chat_drag.update(&mut self.scroll, m, i.buttons & 1 != 0, inside, on_thumb, dt, (self.content - disp) / (disp - th - 4.0).max(1.0));
+        if !self.chat_drag.dragging() { self.scroll.step(dt) }
         if self.vis == 2 && now - self.toggled > 400.0 { self.users_update(now, i, vw, cfg, &mut f) } else if self.vis != 2 && self.full_update > 0.0 && now - self.full_update > 40000.0 {
             self.full_update = 0.0;
             self.set_update_mode(0, i.connected);
             self.filtered.clear();
         }
-        if let Some(d) = &mut self.users_drag { if !d.update(&mut self.users_scroll, m.1, i.buttons & 1 != 0, dt, 1.0) { self.users_drag = None; self.users_scrolled = now } }
-        if self.users_drag.as_ref().is_none_or(|d| !d.dragging()) { let before = self.users_scroll.pos; self.users_scroll.step(dt); if self.users_scroll.pos != before { self.users_scrolled = now } }
+        let (ax, ay, aw, ah) = self.users_rect(vw);
+        if self.users_drag.armed() && i.buttons & 1 == 0 { self.users_scrolled = now }
+        self.users_drag.update(&mut self.users_scroll, m, i.buttons & 1 != 0, m.0 >= ax && m.0 < ax + aw && m.1 >= ay && m.1 < ay + ah, false, dt, 1.0);
+        if !self.users_drag.dragging() { let before = self.users_scroll.pos; self.users_scroll.step(dt); if self.users_scroll.pos != before { self.users_scrolled = now } }
         self.send_line(vw);
         // the tab rows spread while a tab is hovered or dragged
         let sep = if self.drag_tab.is_some() || self.tabs.iter().any(|t| t.hov.0) || self.add_hov.0 { 13.0 } else { 6.0 };
@@ -1528,7 +1531,7 @@ impl Chat {
         // messages
         let ay = self.area_y(now);
         let inside = m.0 >= 2.0 && m.0 < vw && m.1 >= ay && m.1 < ay + 132.0;
-        self.thumb_vis.set(inside || self.scroll.vel.abs() > 0.01 || self.chat_drag.is_some(), 50.0, now);
+        self.thumb_vis.set(inside || self.scroll.vel.abs() > 0.01 || self.chat_drag.armed(), 50.0, now);
         if inside && i.wheel != 0.0 && !crate::click::held() {
             f.wheel_taken = true;
             let d = -i.wheel.signum();
@@ -1545,14 +1548,18 @@ impl Chat {
                 else { let url = msg.links[l].url.clone(); self.handle_link(&url, cfg, now, f) }
             }
         }
-        if press && inside && self.chat_drag.is_none() {
-            let disp = 131.0;
-            let th = (disp / self.content.max(1.0) * disp - 4.0).max(14.0);
-            let ty = ay + 2.0 + (self.clamp + self.scroll.pos) / (self.content - disp).max(1.0) * (disp - th - 4.0);
-            let on_thumb = self.content > disp && m.0 >= vw - 10.0 && m.1 >= ty && m.1 <= ty + th;
-            if on_thumb || hov.is_none() { self.chat_drag = Some(crate::options::DragPan::new(m.1, on_thumb)) }
-        }
+        // a press inside on the thumb or off the lines may become a drag
+        if press { let on_thumb = self.messages_hit(m, vw, now).1; self.chat_drag.arm(m, inside && (on_thumb || hov.is_none())) }
         if self.vis == 2 && in_users { self.users_mouse(now, i, m, vw, press, clicked, cfg, f) }
+    }
+
+    /// The message area at `m`: inside it, on its scrollbar thumb, and the thumb's height.
+    fn messages_hit(&self, m: (f32, f32), vw: f32, now: f64) -> (bool, bool, f32) {
+        let (ay, disp) = (self.area_y(now), 131.0);
+        let th = (disp / self.content.max(1.0) * disp - 4.0).max(14.0);
+        let ty = ay + 2.0 + (self.clamp + self.scroll.pos) / (self.content - disp).max(1.0) * (disp - th - 4.0);
+        let inside = m.0 >= 2.0 && m.0 < vw && m.1 >= ay && m.1 < ay + 132.0;
+        (inside, inside && self.content > disp && m.0 >= vw - 10.0 && m.1 >= ty && m.1 <= ty + th, th)
     }
 
     /// The show / hide button: shows (or hides) the chat alone.
@@ -1935,8 +1942,8 @@ impl Chat {
             self.users_scroll.go(t + d * 100.0, 0.0);
             self.users_scrolled = now;
         }
-        if press && inside && self.users_drag.is_none() { self.users_drag = Some(crate::options::DragPan::new(m.1, false)) }
-        let dragging = self.users_drag.as_ref().is_some_and(|d| d.dragging());
+        if press { self.users_drag.arm(m, inside) }
+        let dragging = self.users_drag.dragging();
         let mut hovered = None;
         if inside && !dragging {
             for id in &self.filtered {

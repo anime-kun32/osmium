@@ -160,55 +160,63 @@ struct View { sub: usize, at: f64, main_scroll: Scroll }
 /// Scroll container physics (elasticity 2): position, velocity (px/ms) and decay.
 pub(crate) struct Scroll { pub(crate) pos: f32, pub(crate) vel: f32, pub(crate) decay: f32, pub(crate) max: f32 }
 
-/// A `pScrollableArea` drag: mouse y at the press, scroll position it starts from, last mouse y, ms since the velocity last changed,
-/// started (moved), on the scrollbar thumb (else the content follows the mouse).
-pub(crate) struct DragPan { y0: f32, from: f32, last: f32, idle: f32, on: bool, thumb: bool }
+/// A scroll area's drag-scrolling, kept for the area's lifetime: the press point, whether that press was within the area (`arm`), a
+/// drag refused until the release, the drag itself (started, on the scrollbar thumb, mouse y and scroll position it started from), the
+/// last mouse y the speed is measured from (kept after a thumb drag, as stable's is) and ms since the speed last changed.
+#[derive(Default)]
+pub(crate) struct DragPan { press: Option<(f32, f32)>, within: bool, refused: bool, on: bool, thumb: bool, y0: f32, from: f32, last: Option<f32>, idle: f32 }
 
 impl DragPan {
-    /// Armed by a press at mouse y `y` (`thumb`: on the scrollbar thumb). Like stable, the drag's mouse and scroll origins are taken
-    /// when it starts moving (the list may still be coasting while the press is held still); the start compensates a current overscroll.
-    pub(crate) fn new(y: f32, thumb: bool) -> Self { Self { y0: y, from: 0.0, last: y, idle: 0.0, on: false, thumb } }
+    /// A left press at `m`; `within`: it may start a drag (inside the area, on whatever the area needs a press on).
+    pub(crate) fn arm(&mut self, m: (f32, f32), within: bool) { (self.press, self.within) = (Some(m), within) }
 
-    /// The mouse y of the last drag movement (the press's before the drag starts).
-    pub(crate) fn last_y(&self) -> f32 { if self.on { self.last } else { self.y0 } }
-
-    /// One update with the mouse at `y`, the button `held`, `dt` ms; `thumb_k`: content units per thumb unit. The content follows the
-    /// mouse with half-strength overscroll (pos = clamp(t)·0.5 + t·0.5), the thumb maps its travel onto the range (clamped); velocity =
-    /// smoothed mouse speed, weight 0.9^ms when reversing / speeding up else 0.95^ms, decay −max(0.5, 0.996 − 0.002/|v|); release:
-    /// v ·= 0.95^max(0, ms idle − 66). False once released (drop the pan). `dragging` reports whether it moves the content.
-    /// shortcut: the velocity is sampled per frame (stable: per mouse-move event)
-    /// shortcut: starts on vertical movement only, samples a speed on the first drag frame, ignores where the mouse is at the start, and
-    /// forgets the last mouse y between drags (stable keeps it after a thumb drag); the `Drag` scroll areas have all of these, switch to it
-    pub(crate) fn update(&mut self, sc: &mut Scroll, y: f32, held: bool, dt: f32, thumb_k: f32) -> bool {
+    /// One update with the mouse at `m`, the button `held`, `dt` ms; `contained`: the mouse is over the area, `on_thumb`: over its
+    /// scrollbar thumb; `thumb_k`: content units per thumb unit. Each frame the mouse is off the press point drives the drag; it starts
+    /// there if the press was within and the mouse is on the thumb (thumb mode) or over the area (else refused until the release),
+    /// taking its origins then (the start compensates a current overscroll). The content follows the mouse with half-strength
+    /// overscroll, the thumb maps its travel onto the range (clamped); velocity = smoothed mouse speed (in mouse units in both modes,
+    /// so a thumb drag coasts against the drag, as stable's does), weight 0.9^ms when reversing / speeding up else 0.95^ms, decay
+    /// −max(0.5, 0.996 − 0.002/|v|); release: v ·= 0.95^max(0, ms idle − 66).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn update(&mut self, sc: &mut Scroll, m: (f32, f32), held: bool, contained: bool, on_thumb: bool, dt: f32, thumb_k: f32) {
         if !held {
-            if self.on { sc.vel *= 0.95f32.powf((self.idle - 66.0).max(0.0)) }
-            return false;
+            if std::mem::take(&mut self.on) {
+                if !self.thumb { self.last = None }
+                sc.vel *= 0.95f32.powf((self.idle - 66.0).max(0.0));
+                self.idle = 0.0;
+            }
+            (self.press, self.within, self.refused) = (None, false, false);
+            return;
         }
-        if !self.on && y != self.y0 {
+        if self.press.is_none_or(|p| p == m) || self.refused { return }
+        if !self.on {
+            if !self.within || (!on_thumb && !contained) { self.refused = true; return }
             let p = sc.pos;
-            (self.on, self.last, self.idle, self.y0) = (true, self.y0, 0.0, y);
-            self.from = if self.thumb { p } else { p + (p - p.clamp(0.0, sc.max)) };
+            (self.on, self.thumb, self.idle, self.y0, self.from) = (true, on_thumb, 0.0, m.1, p + (p - p.clamp(0.0, sc.max)));
         }
-        if self.on {
-            sc.decay = if sc.vel == 0.0 { 0.5 } else { -(0.996 - 0.002 / sc.vel.abs()).max(0.5) };
+        self.within = false;
+        sc.decay = if sc.vel == 0.0 { 0.5 } else { -(0.996 - 0.002 / sc.vel.abs()).max(0.5) };
+        if let Some(last) = self.last.filter(|_| dt > 0.0) {
             self.idle += dt;
-            // in mouse units in both modes, so after a thumb drag the content coasts against the drag (stable's quirk, kept)
-            let v = if self.idle > 0.0 { (self.last - y) / self.idle } else { 0.0 };
+            let v = (last - m.1) / self.idle;
             if v != 0.0 {
                 let k = if v.signum() == -sc.vel.signum() || v.abs() > sc.vel.abs() { 0.9f32 } else { 0.95 }.powf(self.idle);
                 sc.vel = sc.vel * k + (1.0 - k) * v;
                 self.idle = 0.0;
             }
-            self.last = y;
-            sc.pos = if self.thumb { (self.from + (y - self.y0) * thumb_k).clamp(0.0, sc.max) } else {
-                let t = self.from + (self.y0 - y);
-                t.clamp(0.0, sc.max) * 0.5 + t * 0.5
-            };
         }
-        true
+        self.last = Some(m.1);
+        sc.pos = if self.thumb { (self.from + (m.1 - self.y0) * thumb_k).clamp(0.0, sc.max) } else {
+            let t = self.from + (self.y0 - m.1);
+            t.clamp(0.0, sc.max) * 0.5 + t * 0.5
+        };
     }
+    /// A frame with no drag event (the mouse held where it is): only the idle time runs.
+    pub(crate) fn stall(&mut self, dt: f32) { if self.on && self.last.is_some() && dt > 0.0 { self.idle += dt } }
     /// Moving the content (the area's own scrolling stops meanwhile).
     pub(crate) fn dragging(&self) -> bool { self.on }
+    /// A press within the area is held (it may still become a drag), or a drag runs.
+    pub(crate) fn armed(&self) -> bool { self.on || (self.within && !self.refused) }
 }
 
 impl Scroll {
@@ -299,10 +307,6 @@ impl Drag {
         sc.pos = t.clamp(0.0, sc.max) * clamp + t * (1.0 - clamp);
     }
 }
-
-/// Drag-scroll state: the press point (the drag's mouse origin once it starts), scroll position the drag started from, last mouse y
-/// (none on the first drag frame), ms since the velocity was last updated, dragging yet, refused (started outside the area) until release.
-struct Pan { x0: f32, y0: f32, from: f32, last: Option<f32>, idle: f32, on: bool, refused: bool }
 
 /// A pressed control: a row (its control, or the reset strip left of it) or an option of the open dropdown.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -421,8 +425,8 @@ pub struct Options {
     pressed: Option<(Press, (f32, f32))>,
     /// closing dropdown: (item, closed at, open age at the close)
     drop_close: Option<(usize, f64, f64)>,
-    /// mouse held on the column: drag-scrolls it
-    pan: Option<Pan>,
+    /// the column's drag-scrolling
+    pan: DragPan,
     /// the panel's back button (layer style, in the manager whose alpha is the panel's slide alpha); closes the panel
     back: crate::back::BackButton,
     /// (beat index, beat length) of the music, set by the caller each frame: the back chevron's heartbeat
@@ -792,7 +796,7 @@ impl Options {
             .filter_map(|(f, n)| res.iter().find_map(|r| r.bytes(n)).and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).map(|x| (f, x))).collect();
         let mut o = Self { items: vec![], binds: crate::bindings::Bindings::load(&cfg), clicked: None, cfg, loc: HashMap::new(), tex, preview: Preview::new(skin), fonts, text: HashMap::new(), title: Default::default(), open: false, first: true, jump_skin: false, login_only: false, w: 0.0, a: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, view: None, view_x: 0.0,
             side: 40.0, side_t: 300.0, search: String::new(), search_shake: f64::MIN, search_tilt: [0.0; 2], search_edit: TextEdit::default(), hover: None, bar: ([0.0; 2], [0.0; 2], f64::MIN), bar_fade: (f64::MIN, false),
-            active: None, active_t: vec![], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: None, back: crate::back::BackButton::new(skin, res, false), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0), other_mouse: (0.0, 0.0),
+            active: None, active_t: vec![], drag: None, drop: None, drop_hov: None, drop_close: None, pressed: None, pan: DragPan::default(), back: crate::back::BackButton::new(skin, res, false), beat: None, prev_left: false, last_t: 0.0, last_input: 0.0, last_move: 0.0, prev_mouse: (0.0, 0.0), other_mouse: (0.0, 0.0),
             inst: inst.to_path_buf(), english, lang: String::new(), lang_job: None, lang_gen: 0, gles: false, resolution: None,
             login: Login::Form, fields: Default::default(), focus: None, focus_at: 0.0, field_edit: TextEdit::default(), login_request: None, close_at: None, password: None, offline: crate::bancho::offline() };
         o.load_credentials();
@@ -986,7 +990,7 @@ impl Options {
     /// Between the panel and the overlay: no open list, press, drag or hover carries over.
     fn forget_pointer(&mut self, now: f64) {
         self.close_drop(now);
-        (self.drop_close, self.drag, self.pan, self.pressed) = (None, None, None, None);
+        (self.drop_close, self.drag, self.pan, self.pressed) = (None, None, DragPan::default(), None);
         if let Some(j) = self.hover.take() { self.items[j].t_hover = None }
         self.bar_fade = (f64::MIN, false);
     }
@@ -1027,7 +1031,7 @@ impl Options {
         self.open = open;
         self.last_input = now;
         if open && std::mem::take(&mut self.first) { self.scroll.go(-100.0, 0.5) }
-        if !open { self.close_view(now); self.close_drop(now); self.drag = None; self.pan = None; self.pressed = None; self.focus_field(None, now, &mut vec![]) }
+        if !open { self.close_view(now); self.close_drop(now); self.drag = None; self.pan = DragPan::default(); self.pressed = None; self.focus_field(None, now, &mut vec![]) }
     }
 
     /// Rendered text (white coverage) for `face` at stable text size `size` (pt = size·H/768, px = pt·4/3; Aller Light below 20 pt falls back to Aller),
@@ -1459,37 +1463,9 @@ impl Options {
         }
         // drag-scroll: the content follows the mouse (overscroll at half strength); the velocity is a smoothed mouse speed, kept on release
         // (minus 0.95^ms beyond 66 ms of standing still), then the normal decay runs
-        let panning = if let Some(p) = &mut self.pan {
-            let sc = &mut self.scroll;
-            if !i.left {
-                if p.on { sc.vel *= 0.95f32.powf((p.idle - 66.0).max(0.0)) }
-                self.pan = None;
-                false
-            } else {
-                // starts once the mouse leaves the press point (either axis), if it's still in the area (else refused until the release);
-                // the origins are taken then, as in stable: the list may have coasted since the press
-                if !p.on && !p.refused && (mx, my) != (p.x0, p.y0) {
-                    if !in_area { p.refused = true } else { let q = sc.pos; (p.on, p.last, p.idle, p.y0, p.from) = (true, None, 0.0, my, q + (q - q.clamp(0.0, sc.max))) }
-                }
-                if p.on {
-                    sc.decay = if sc.vel == 0.0 { 0.5 } else { -(0.996 - 0.002 / sc.vel.abs()).max(0.5) };
-                    // (no speed sample on the first drag frame: the panel has no scrollbar thumb, so stable's last mouse is always unset then)
-                    if let Some(last) = p.last.filter(|_| dt > 0.0) {
-                        p.idle += dt;
-                        let v = (last - my) / p.idle;
-                        if v != 0.0 {
-                            let k = if v.signum() == -sc.vel.signum() || v.abs() > sc.vel.abs() { 0.9f32 } else { 0.95 }.powf(p.idle);
-                            sc.vel = sc.vel * k + (1.0 - k) * v;
-                            p.idle = 0.0;
-                        }
-                    }
-                    p.last = Some(my);
-                    let t = p.from + (p.y0 - my);
-                    sc.pos = t.clamp(0.0, sc.max) * 0.5 + t * 0.5;
-                }
-                p.on
-            }
-        } else { false };
+        // (the panel has no scrollbar thumb)
+        self.pan.update(&mut self.scroll, (mx, my), i.left, in_area, false, dt, 1.0);
+        let panning = self.pan.dragging();
         if !panning { self.scroll.step(dt) }
         let sy = self.scroll.pos;
         // active section: the last one whose (y − 70) − H/4 is above the scroll position
@@ -1565,9 +1541,7 @@ impl Options {
             self.hover = hov;
         }
         // a press anywhere on the column may become a drag-scroll
-        if press && in_area {
-            self.pan = Some(Pan { x0: mx, y0: my, from: 0.0, last: None, idle: 0.0, on: false, refused: false });
-        }
+        if press { self.pan.arm((mx, my), in_area) }
         // a press anywhere but on a sign-in box takes the focus off it
         if press && self.focus.is_some() && !hov.is_some_and(|j| matches!(self.items[j].kind, Kind::Field { .. })) { self.focus_field(None, now, &mut sounds) }
         // a press on a row: the control acts on release (`click`); a slider bar also arms its slide
@@ -2397,6 +2371,40 @@ mod tests {
         let Cmd::Sprite { cx, cy, h, ang, .. } = cv.cmds[0] else { panic!() };
         let (sn, cs) = ang.sin_cos();
         assert!(((cx + h / 2.0 * sn) - 100.0).abs() < 1e-3 && ((cy - h / 2.0 * cs) - 50.0).abs() < 1e-3);
+    }
+
+    /// `DragPan`: starts on either axis; the first drag frame samples no speed after a content drag, but does from where a thumb drag
+    /// left the mouse; a drag that would start outside the area is refused until the release.
+    #[test]
+    fn drag_pan_follows_stables_scroll_area() {
+        let mut sc = Scroll { pos: 100.0, vel: 0.0, decay: -0.98, max: 1000.0 };
+        let mut d = super::DragPan::default();
+        let mut run = |d: &mut super::DragPan, sc: &mut Scroll, path: &[(f32, f32)], thumb: bool| {
+            d.arm(path[0], true);
+            for &m in path { d.update(sc, m, true, true, thumb, 16.0, 1.0) }
+            d.update(sc, *path.last().unwrap(), false, true, thumb, 16.0, 1.0);
+        };
+        // sideways only: the drag starts (and takes no speed sample)
+        d.arm((10.0, 10.0), true);
+        d.update(&mut sc, (11.0, 10.0), true, true, false, 16.0, 1.0);
+        assert!(d.dragging() && sc.vel == 0.0 && sc.pos == 100.0);
+        d.update(&mut sc, (11.0, 10.0), false, true, false, 16.0, 1.0);
+        // after a content drag: none on the next drag's first frame either
+        run(&mut d, &mut sc, &[(0.0, 500.0), (0.0, 400.0)], false);
+        assert_eq!(sc.vel, 0.0);
+        // a thumb drag ending at y 400; the next drag's first frame (y 0) measures from there
+        run(&mut d, &mut sc, &[(0.0, 300.0), (0.0, 400.0)], true);
+        sc.vel = 0.0;
+        d.arm((0.0, 50.0), true);
+        d.update(&mut sc, (0.0, 0.0), true, true, false, 16.0, 1.0);
+        assert!(sc.vel > 0.0, "no speed from the thumb drag's last mouse: {}", sc.vel);
+        d.update(&mut sc, (0.0, 0.0), false, true, false, 16.0, 1.0);
+        // outside the area when it would start: refused until the release, even back inside
+        let pos = sc.pos;
+        d.arm((0.0, 0.0), true);
+        d.update(&mut sc, (0.0, 5.0), true, false, false, 16.0, 1.0);
+        d.update(&mut sc, (0.0, 50.0), true, true, false, 16.0, 1.0);
+        assert!(!d.dragging() && sc.pos == pos);
     }
 
     /// A press held still while the list coasts, then moved: the drag starts from where the list is then, not from the press.
