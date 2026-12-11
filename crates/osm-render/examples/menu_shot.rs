@@ -21,6 +21,8 @@ fn main() {
     // OSM_SNOW=1: MenuSnow on
     m.snow_on = std::env::var_os("OSM_SNOW").is_some();
     let audio = Audio { track: None, song_ms: 0.0, playing: false, level: 1.0 };
+    // OSM_BANNER=<file.png>: an online menu image (a hi-res `@2x` one at half scale), loaded at 0 ms
+    if let Some(img) = std::env::var_os("OSM_BANNER").and_then(|f| osm_assets::decode_any(&std::fs::read(f).ok()?)) { m.banner_in(std::sync::Arc::new(img), if h >= 800 { 0.5 } else { 1.0 }, None, 0.0) }
     let mut t = 0.0;
     while t < ms { m.update(t, (40.0, 40.0), 0, &[], (w, h), &audio, false); t += 16.0 }
     let cv = m.draw(t, (w, h), &sprites);

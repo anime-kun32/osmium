@@ -82,6 +82,9 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
     // stable's game clock on the menu's: the background parallax and the intro visualiser run on it
     m.game_start = -(t0.duration_since(ctx.t0).as_secs_f64() * 1000.0);
     m.set_tip(menu_tip(ctx), 0.0);
+    // the online images at the bottom (`Data/a` like stable's avatar cache)
+    let mut banners = super::menu_banner::Banners::default();
+    let banner_dir = ctx.inst.join("Data").join("a");
     // stable counts difficulties; online text whenever a username is configured, signed in or not
     let count_maps = || std::fs::read_dir(ctx.inst.join("Songs")).into_iter().flatten().flatten().filter_map(|d| std::fs::read_dir(d.path()).ok())
         .map(|f| f.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "osu")).count()).sum::<usize>();
@@ -281,6 +284,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             menu::Action::NotImplemented => ctx.not_implemented(h as f32),
             menu::Action::User => ctx.user_panel(true),
             // stable opens the server's website
+            menu::Action::Banner => if !ctx.chat.borrow().visible() { if let Some(u) = m.banner_clicked(now) { open_url(&u) } },
             menu::Action::Copyright => if !ctx.chat.borrow().visible() { open_url(&if osm_render::extras::enabled() { "https://github.com/nmac101/osmium".to_string() } else { format!("{}/", osm_render::bancho::web("osu")) }) },
             // One prompt at a time; the text is hard-coded English in stable
             menu::Action::ConfirmExit => if !ctx.dialogs.borrow().active() && m.exit_progress(now).is_none() { ctx.exit_prompt() }
@@ -377,6 +381,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             seasonal::Event::Loaded(None) => next_bg(&mut m, now),
             seasonal::Event::None => {}
         }
+        banners.update(&mut m, now, &banner_dir, ctx.hires.get());
         // the options dropdown re-picks
         if seasonal_mode() != last_seasonal { last_seasonal = seasonal_mode(); next_bg(&mut m, now) }
         // the beatmap dialog's "Go to map" (the dialog outlives osu!direct): song select with that map
@@ -436,6 +441,7 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
             if lib_gen != ctx.library_gen.get() { lib_gen = ctx.library_gen.get(); maps = menu::scan_maps(&ctx.inst.join("Songs")); n_maps.set(count_maps()); set_info(&mut m) }
             if menu_skin != skin_now() { menu_skin = skin_now(); if let Some(sp) = menu::MenuSprites::load(&ctx.skin(), ctx.builtin, ctx.menu_bg.get()) { m.reskin(sp) } }
             m.reenter(t0.elapsed().as_secs_f64() * 1000.0);
+            banners.reset(t0.elapsed().as_secs_f64() * 1000.0);
             next_bg(&mut m, t0.elapsed().as_secs_f64() * 1000.0);
             ctx.fade_in();
             m.set_tip(menu_tip(ctx), t0.elapsed().as_secs_f64() * 1000.0);

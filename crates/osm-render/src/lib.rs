@@ -58,6 +58,7 @@ pub mod taiko;
 pub mod mania;
 pub mod mania_layout;
 pub mod menu;
+pub mod menu_content;
 pub mod modselect;
 pub mod music;
 pub mod notice;

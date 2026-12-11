@@ -37,7 +37,26 @@ pub enum Action { None, Solo, /// the Edit button: song select for the editor
     /// the user panel was clicked: sign in, or the profile
     User,
     /// the ppy logo was clicked: open the project's page (unless the chat is showing)
-    Copyright }
+    Copyright,
+    /// an online menu image with a link was clicked: `banner_clicked` (unless the chat is showing)
+    Banner }
+
+/// One of the title screen's online images (`menu_content`), BottomCentre at the bottom centre of the bars layer: fades in over
+/// 1000 ms once loaded; a replaced one fades out over 500 ms and stays hoverable / clickable until gone, as in stable. Hover
+/// scales it to 1.1× (500 ms OutBounce), leaving back (500 ms OutCubic); transforms start a frame early.
+#[derive(Clone)]
+struct Banner { img: Arc<Image>, /// 0.5 for a hi-res `@2x` image, else 1
+    base: f32, link: Option<String>, /// fade: (start, ms, from, to)
+    fade: (f64, f64, f32, f32), /// scale tween: (start, ms, from, to, easing)
+    scale: (f64, f64, f32, f32, i32), hover: bool, press: Option<(f32, f32)> }
+
+impl Banner {
+    fn alpha(&self, now: f64) -> f32 { let (t, d, a, b) = self.fade; a + (b - a) * ((now - t) / d).clamp(0.0, 1.0) as f32 }
+    fn scale_at(&self, now: f64) -> f32 { let (t, d, a, b, e) = self.scale; osm_beatmap::storyboard::ease(e, (now - t).clamp(0.0, d), a as f64, (b - a) as f64, d) as f32 }
+    /// on-screen size in window px
+    fn size(&self, now: f64, ratio: f32) -> (f32, f32) { let k = self.scale_at(now) * 0.625 * ratio; (self.img.w as f32 * k, self.img.h as f32 * k) }
+    fn gone(&self, now: f64) -> bool { self.fade.3 == 0.0 && now >= self.fade.0 + self.fade.1 }
+}
 
 /// The track playing behind the menu.
 /// `offset`: stable's audio clock offset for this track (24 ms for maps older than format v5, + the map's local and online offsets,
@@ -459,6 +478,10 @@ pub struct Menu {
     /// menu tip: text, when the menu loaded, rendered lines for a window size
     tip: Option<(String, f64)>,
     tip_lines: std::cell::RefCell<Option<((usize, usize), Vec<Arc<Image>>)>>,
+    /// the tip's FadeOut(200) when an online image loaded: (start, ms, alpha then)
+    tip_out: Option<(f64, f64, f32)>,
+    /// online menu images: the current one (last), the replaced ones fading out before it; the additive click flashes
+    banners: Vec<Banner>, banner_current: bool, banner_flashes: Vec<Banner>, banner_click: Option<usize>,
     /// general information: format, "{0} seconds" (None = signed out), beatmap count, game start (menu ms); see `info_text`
     info: Option<(String, Option<String>, usize, f64)>,
     /// info text fade (shown, since, alpha at the change) and its rendered image for (text, window height)
@@ -538,6 +561,14 @@ pub struct Menu {
     logo_a: f32,
     /// when the bars start fading from blue to grey (200 ms)
     vis_grey_at: f64,
+}
+
+/// An online menu image: BottomCentre at the screen's bottom centre.
+fn draw_banner(cv: &mut Canvas, b: &Banner, now: f64, (w, h): (usize, usize), additive: bool) {
+    let alpha = b.alpha(now);
+    if alpha <= 0.0 { return }
+    let (bw, bh) = b.size(now, h as f32 / 480.0);
+    cv.cmds.push(Cmd::Sprite { img: b.img.clone(), cx: w as f32 / 2.0, cy: h as f32 - bh / 2.0, w: bw, h: bh, ang: 0.0, uv: [0.0, 0.0, 1.0, 1.0], tint: [1.0; 3], alpha, additive });
 }
 
 fn tw(from: f32, to: f32, t0: f64, dur: f64, now: f64) -> f32 { from + (to - from) * ease_out(((now - t0) / dur.max(1.0)) as f32) }
@@ -665,7 +696,7 @@ impl Menu {
         let btn = sp.buttons.iter().map(|_| Btn { since: now, ..Btn::default() }).collect();
         let hover = vec![Hover::default(); sp.buttons.len()];
         let music = crate::music::MusicControls::new(sp.awesome.clone(), sp.fonts.clone(), sp.np.clone());
-        Self { sp, snow_on: false, parallax_on: true, play_mode: 0, snow: Default::default(), my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]), ppy_press: None,
+        Self { sp, snow_on: false, parallax_on: true, play_mode: 0, snow: Default::default(), my_pc_sucks: false, tier: Tier::Main, idle: true, last_active: 0.0, logo_x: (0.0, 0.0, now, 1.0), pop: 0.0, btn, hover, collapse: None, clicks: vec![], cursor_a: 1.0, cursor_gone: f64::INFINITY, last_input: now, ui_a: 1.0, bg_dark: 0.0, bg_in: f64::MIN, bg_fade: 50.0, login_due: None, bg_out: vec![], bg_online: false, tip: None, tip_lines: Default::default(), tip_out: None, banners: vec![], banner_current: false, banner_flashes: vec![], banner_click: None, info: None, info_vis: (false, now, 0.0), info_img: Default::default(), progress: None, ppy: (false, f64::MIN, [255.0; 3]), ppy_press: None,
             music, bars: vec![0.0; BARS], bar_place: std::cell::Cell::new((f32::NAN, 0.0, 0.0)), data: vec![0.0; BARS], fft_off: 0, off_acc: 0.0, v: 0.0, lvl: 0.0, avg: 0.0, tick_acc: 0.0, beat: 0, sync_beat: 0,
             shocks: vec![], flashes: [(f64::MIN, 0.0, 300.0); 2], prev_mouse: (f32::NAN, 0.0), prev_buttons: 0, prev_t: now, frame_ms: 0.0, hover_logo: false, inputs: vec![], exit_at: None, confirm_exit: false, music_over_dialog: false, level_smooth: 0.5, ghost_level: 0.0, kiai: false, kiai_prev: false, fountain_at: f64::MIN, stars: vec![], intro: None, intro_held: false, intro_lead: 0.0, lift: None, game_start: 0.0, welcomed: false, warp_due: false, rot: 0.0, logo_a: 1.0, vis_grey_at: now, direct_at: now, direct_on: crate::direct::shown(), direct_off: (!crate::direct::shown()).then_some((f64::MIN, 0.0, 0.0)), direct_hov: (false, f64::MIN, 0.01) }
     }
@@ -740,7 +771,62 @@ impl Menu {
 
     /// Coming back to the menu (stable builds a new, idle menu each time): main tier, logo centred, no buttons.
     /// Show a tip as the menu (re)loads at `now` (stable picks a new one each time the menu screen is created).
-    pub fn set_tip(&mut self, tip: Option<String>, now: f64) { self.tip = tip.map(|t| (t, now)); *self.tip_lines.borrow_mut() = None }
+    pub fn set_tip(&mut self, tip: Option<String>, now: f64) { self.tip = tip.map(|t| (t, now)); self.tip_out = None; *self.tip_lines.borrow_mut() = None }
+
+    /// Online menu images: hover (the first one under the mouse with a link; the old ones fading out come first) and click (a press on
+    /// one, released within 10 units of it).
+    #[allow(clippy::too_many_arguments)]
+    fn update_banners(&mut self, now: f64, hm: (f32, f32), mouse: (f32, f32), pressed: bool, raw: i32, gate: bool, (w, h): (usize, usize), action: &mut Action) {
+        let ratio = h as f32 / 480.0;
+        let (n, cur) = (self.banners.len(), self.banner_current);
+        let mut i = 0;
+        self.banners.retain(|b| { i += 1; i == n && cur || !b.gone(now) });
+        self.banner_flashes.retain(|b| !b.gone(now));
+        let lead = self.frame_ms.floor();
+        let mut hovered = None;
+        for (i, b) in self.banners.iter().enumerate() {
+            let (bw, bh) = b.size(now, ratio);
+            if !gate && hovered.is_none() && b.link.is_some() && (hm.0 - w as f32 / 2.0).abs() <= bw / 2.0 && hm.1 >= h as f32 - bh && hm.1 <= h as f32 { hovered = Some(i) }
+        }
+        for (i, b) in self.banners.iter_mut().enumerate() {
+            let on = hovered == Some(i);
+            if on != b.hover {
+                b.hover = on;
+                // ScaleTo from the current scale (nothing when already there)
+                let (cur, to, e) = (b.scale_at(now), if on { 1.1 * b.base } else { b.base }, if on { 33 } else { 7 });
+                if cur != to { b.scale = (now - lead, 500.0 + lead, cur, to, e) }
+            }
+            if on && pressed { b.press = Some(mouse); crate::click::landed() }
+            if raw & 3 == 0 { if let Some(p) = b.press.take() { if (mouse.0 - p.0).hypot(mouse.1 - p.1) / ratio < 10.0 { *action = Action::Banner; self.banner_click = Some(i) } } }
+        }
+    }
+
+    /// A new online menu image finished loading (`base` scale 0.5 for a hi-res `@2x` one): FadeInFromZero(1000), and the tip fades
+    /// out (200 ms). Hoverable / clickable only with a link.
+    pub fn banner_in(&mut self, img: Arc<Image>, base: f32, link: Option<String>, now: f64) {
+        let lead = self.frame_ms.floor();
+        self.banners.push(Banner { img, base, link: link.filter(|l| !l.is_empty()), fade: (now - lead, 1000.0 + lead, 0.0, 1.0), scale: (now, 0.0, base, base, 0), hover: false, press: None });
+        self.banner_current = true;
+        if self.tip.is_some() { let a = self.tip_alpha(now); self.tip_out = Some((now - lead, 200.0 + lead, a)) }
+    }
+
+    /// The current online menu image is replaced or dropped: FadeOut(500) from its alpha.
+    pub fn banner_out(&mut self, now: f64) {
+        let lead = self.frame_ms.floor();
+        // (an invisible one just goes)
+        if std::mem::take(&mut self.banner_current) { if let Some(b) = self.banners.last_mut() { let a = b.alpha(now); b.fade = if a < f32::EPSILON { (now, 0.0, 0.0, 0.0) } else { (now - lead, 500.0 + lead, a, 0.0) } } }
+    }
+
+    /// The current online menu image is hovered (stable then skips its 7.5 s rotation).
+    pub fn banner_hovered(&self) -> bool { self.banner_current && self.banners.last().is_some_and(|b| b.hover) }
+
+    /// After `Action::Banner`: the clicked image's link, and its additive copy flashing out (FadeOutFromOne(400)) on top.
+    pub fn banner_clicked(&mut self, now: f64) -> Option<String> {
+        let b = self.banners.get(self.banner_click.take()?)?.clone();
+        let lead = self.frame_ms.floor();
+        self.banner_flashes.push(Banner { fade: (now - lead, 400.0 + lead, 1.0, 0.0), ..b.clone() });
+        b.link
+    }
 
     /// The general information text: `fmt` = `Menu_GeneralInformation` (online: `secs` = `Menu_RunningSeconds`) or `..._Offline` (`secs` None),
     /// `maps` = beatmaps (difficulties) available, `start` = when the game started, in menu ms.
@@ -780,6 +866,8 @@ impl Menu {
         (self.v, self.lvl, self.avg, self.level_smooth, self.ghost_level, self.beat, self.pop) = (0.0, 0.0, 0.0, 0.5, 0.0, 0, 0.0);
         self.shocks.clear();
         for b in &mut self.btn { *b = Btn { since: now, ..Btn::default() } }
+        // (the online image belongs to the old menu)
+        (self.banners, self.banner_current, self.banner_flashes, self.banner_click) = (vec![], false, vec![], None);
     }
 
     /// 100 star pairs from (100, 490) and (vw − 100, 490), the i-th starting i·10 ms from now; both stars of a pair share the transforms.
@@ -1008,6 +1096,7 @@ impl Menu {
         if raw & 3 == 0 {
             if let Some(p) = self.ppy_press.take() { if (mouse.0 - p.0).hypot(mouse.1 - p.1) / ratio < 10.0 { action = Action::Copyright } }
         }
+        self.update_banners(now, hm, mouse, pressed, raw, gate, (w, h), &mut action);
         // osu!direct tab (window px: right edge, vertically centred); a press opens osu!direct ("menu-direct-click", else "menuhit")
         // offered or not (stable re-checks on every permission change); the tab is hoverable only while drawn
         let offered = crate::direct::shown();
@@ -1307,6 +1396,9 @@ impl Menu {
             }
         }
         self.draw_tip(&mut cv, now, (w, h), ratio);
+        // online menu images (depth 0.99, over the tip), their click flashes (depth 1) on top
+        for b in &self.banners { draw_banner(&mut cv, b, now, (w, h), false) }
+        for b in &self.banner_flashes { draw_banner(&mut cv, b, now, (w, h), true) }
         self.draw_info(&mut cv, now, ratio);
         fade_from(&mut cv, layer, self.ui_a);
         if it.is_some_and(|t| t < COVER_OFF) { return cv }
@@ -1371,10 +1463,16 @@ impl Menu {
     /// Menu tip: pSpriteText 16, field 13 (bottom centre) at (0, 52), TopCentre, centred in a box the screen's
     /// width wide, white, in the bars layer. Fade 0 → 1 over [load + 2558, +1000], 1 → 0 over [load + 14558, +500] (= 2558
     /// whether or not the intro plays).
-    fn draw_tip(&self, cv: &mut Canvas, now: f64, (w, h): (usize, usize), ratio: f32) {
-        let Some((text, at)) = &self.tip else { return };
+    fn tip_alpha(&self, now: f64) -> f32 {
+        if let Some((t, d, a)) = self.tip_out { return a * (1.0 - ((now - t) / d).clamp(0.0, 1.0)) as f32 }
+        let Some((_, at)) = &self.tip else { return 0.0 };
         let t = now - at - INTRO_MS;
-        let a = ((t / 1000.0).clamp(0.0, 1.0) - ((t - 12000.0) / 500.0).clamp(0.0, 1.0)) as f32;
+        ((t / 1000.0).clamp(0.0, 1.0) - ((t - 12000.0) / 500.0).clamp(0.0, 1.0)) as f32
+    }
+
+    fn draw_tip(&self, cv: &mut Canvas, now: f64, (w, h): (usize, usize), ratio: f32) {
+        let Some((text, _)) = &self.tip else { return };
+        let a = self.tip_alpha(now);
         if a <= 0.0 { return }
         let mut cache = self.tip_lines.borrow_mut();
         if cache.as_ref().is_none_or(|c| c.0 != (w, h)) {
@@ -1574,6 +1672,35 @@ mod tests {
         // a frame over a second is skipped
         m.step_bars(1500.0);
         assert_eq!(m.fft_off, 50);
+    }
+
+    #[test]
+    fn online_image_hover_click_and_swap() {
+        let res: Vec<Resources> = osm_assets::builtin();
+        let b: Vec<&Resources> = res.iter().collect();
+        if b.is_empty() { return eprintln!("skip: no assets") }
+        let skin = SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &b, hires: true };
+        let mut m = Menu::new(MenuSprites::load(&skin, &b, 1).unwrap(), 0.0);
+        m.set_tip(Some("tip".into()), 0.0);
+        // 1000x180 @2x at half scale: 312.5 x 56.25 units, bottom centre of a 640x480 window
+        m.banner_in(Arc::new(Image { w: 1000, h: 180, rgba: vec![] }), 0.5, Some("https://x".into()), 5000.0);
+        assert_eq!((m.tip_alpha(5100.0), m.tip_alpha(5200.0)), (0.5, 0.0));
+        assert!((m.banners[0].alpha(5500.0) - 0.5).abs() < 1e-6);
+        let mut act = Action::None;
+        // press on it, release within 10 units: a click, flashing its copy
+        m.update_banners(6000.0, (320.0, 470.0), (320.0, 470.0), true, 1, false, (640, 480), &mut act);
+        assert!(m.banner_hovered() && act == Action::None);
+        m.update_banners(6010.0, (325.0, 470.0), (325.0, 470.0), false, 0, false, (640, 480), &mut act);
+        assert_eq!((act, m.banner_clicked(6010.0).as_deref()), (Action::Banner, Some("https://x")));
+        assert_eq!(m.banner_flashes.len(), 1);
+        // hover grows it to 1.1x over 500 ms; outside the box no hover
+        assert!((m.banners[0].scale_at(6600.0) - 0.55).abs() < 1e-6);
+        m.update_banners(6600.0, (100.0, 470.0), (100.0, 470.0), false, 0, false, (640, 480), &mut act);
+        assert!(!m.banner_hovered());
+        // replaced: fades out over 500 ms, then dropped
+        m.banner_out(7000.0);
+        m.update_banners(7600.0, (0.0, 0.0), (0.0, 0.0), false, 0, false, (640, 480), &mut act);
+        assert!(m.banners.is_empty() && m.banner_flashes.is_empty());
     }
 
     /// stable's cookie measures as the circle its bars sit on; osmium's hexagon is farthest at its corners (left / right, flat top).

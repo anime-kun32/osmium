@@ -14,6 +14,7 @@ mod featured;
 mod online;
 mod scores;
 mod seasonal;
+mod menu_banner;
 mod view;
 mod frame;
 mod online_ui;

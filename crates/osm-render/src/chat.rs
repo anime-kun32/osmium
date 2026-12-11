@@ -893,7 +893,7 @@ fn local_now() -> (i64, i64, i64) {
     (days_from_civil(t.year as i64, t.month as i64, t.day as i64), t.hour as i64, t.minute as i64)
 }
 
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
