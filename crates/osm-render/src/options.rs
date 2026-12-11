@@ -177,6 +177,8 @@ impl DragPan {
     /// smoothed mouse speed, weight 0.9^ms when reversing / speeding up else 0.95^ms, decay −max(0.5, 0.996 − 0.002/|v|); release:
     /// v ·= 0.95^max(0, ms idle − 66). False once released (drop the pan). `dragging` reports whether it moves the content.
     /// shortcut: the velocity is sampled per frame (stable: per mouse-move event)
+    /// shortcut: starts on vertical movement only, samples a speed on the first drag frame, ignores where the mouse is at the start, and
+    /// forgets the last mouse y between drags (stable keeps it after a thumb drag); the `Drag` scroll areas have all of these, switch to it
     pub(crate) fn update(&mut self, sc: &mut Scroll, y: f32, held: bool, dt: f32, thumb_k: f32) -> bool {
         if !held {
             if self.on { sc.vel *= 0.95f32.powf((self.idle - 66.0).max(0.0)) }
@@ -298,9 +300,9 @@ impl Drag {
     }
 }
 
-/// Drag-scroll state: mouse y at the press, scroll position the drag started from,
-/// last mouse y, ms since the velocity was last updated, dragging yet.
-struct Pan { y0: f32, from: f32, last: f32, idle: f32, on: bool }
+/// Drag-scroll state: the press point (the drag's mouse origin once it starts), scroll position the drag started from, last mouse y
+/// (none on the first drag frame), ms since the velocity was last updated, dragging yet, refused (started outside the area) until release.
+struct Pan { x0: f32, y0: f32, from: f32, last: Option<f32>, idle: f32, on: bool, refused: bool }
 
 /// A pressed control: a row (its control, or the reset strip left of it) or an option of the open dropdown.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1442,8 +1444,8 @@ impl Options {
             if !sliding && dy.abs() >= 5.0 { self.drag = None }
             else {
                 let sliding = sliding || dx.abs() > 2.5;
+                // (a drag-scroll already started stays frozen until the release, as stable's scroll area stays dragging)
                 if sliding {
-                    self.pan = None;
                     self.pressed = None;
                     if let Some(v) = self.slider_at(d, mx, h) { self.set_slider(d, v, false, true, &mut sounds) }
                 }
@@ -1464,18 +1466,24 @@ impl Options {
                 self.pan = None;
                 false
             } else {
-                // (the origins are taken when the drag starts moving, as in stable: the list may have coasted since the press)
-                if !p.on && my != p.y0 { let q = sc.pos; (p.on, p.last, p.idle, p.y0, p.from) = (true, p.y0, 0.0, my, q + (q - q.clamp(0.0, sc.max))) }
+                // starts once the mouse leaves the press point (either axis), if it's still in the area (else refused until the release);
+                // the origins are taken then, as in stable: the list may have coasted since the press
+                if !p.on && !p.refused && (mx, my) != (p.x0, p.y0) {
+                    if !in_area { p.refused = true } else { let q = sc.pos; (p.on, p.last, p.idle, p.y0, p.from) = (true, None, 0.0, my, q + (q - q.clamp(0.0, sc.max))) }
+                }
                 if p.on {
                     sc.decay = if sc.vel == 0.0 { 0.5 } else { -(0.996 - 0.002 / sc.vel.abs()).max(0.5) };
-                    p.idle += dt;
-                    let v = if p.idle > 0.0 { (p.last - my) / p.idle } else { 0.0 };
-                    if v != 0.0 {
-                        let k = if v.signum() == -sc.vel.signum() || v.abs() > sc.vel.abs() { 0.9f32 } else { 0.95 }.powf(p.idle);
-                        sc.vel = sc.vel * k + (1.0 - k) * v;
-                        p.idle = 0.0;
+                    // (no speed sample on the first drag frame: the panel has no scrollbar thumb, so stable's last mouse is always unset then)
+                    if let Some(last) = p.last.filter(|_| dt > 0.0) {
+                        p.idle += dt;
+                        let v = (last - my) / p.idle;
+                        if v != 0.0 {
+                            let k = if v.signum() == -sc.vel.signum() || v.abs() > sc.vel.abs() { 0.9f32 } else { 0.95 }.powf(p.idle);
+                            sc.vel = sc.vel * k + (1.0 - k) * v;
+                            p.idle = 0.0;
+                        }
                     }
-                    p.last = my;
+                    p.last = Some(my);
                     let t = p.from + (p.y0 - my);
                     sc.pos = t.clamp(0.0, sc.max) * 0.5 + t * 0.5;
                 }
@@ -1558,7 +1566,7 @@ impl Options {
         }
         // a press anywhere on the column may become a drag-scroll
         if press && in_area {
-            self.pan = Some(Pan { y0: my, from: 0.0, last: my, idle: 0.0, on: false });
+            self.pan = Some(Pan { x0: mx, y0: my, from: 0.0, last: None, idle: 0.0, on: false, refused: false });
         }
         // a press anywhere but on a sign-in box takes the focus off it
         if press && self.focus.is_some() && !hov.is_some_and(|j| matches!(self.items[j].kind, Kind::Field { .. })) { self.focus_field(None, now, &mut sounds) }
@@ -2414,6 +2422,17 @@ mod tests {
         let held = o.scroll.pos;
         step(&mut o, (300.0, 299.0), true);
         assert!((o.scroll.pos - held).abs() < 2.0, "jumped back: {held} -> {}", o.scroll.pos);
+        step(&mut o, (300.0, 300.0), false);
+        for _ in 0..200 { step(&mut o, (300.0, 700.0), false) }
+        // a sideways nudge starts the drag too (either axis leaves the press point): it catches the coasting list
+        step(&mut o, (300.0, 600.0), true);
+        for k in 1..=10 { step(&mut o, (300.0, 600.0 - k as f32 * 30.0), true) }
+        step(&mut o, (300.0, 300.0), false);
+        step(&mut o, (300.0, 300.0), true);
+        step(&mut o, (301.0, 300.0), true);
+        let caught = o.scroll.pos;
+        for _ in 0..5 { step(&mut o, (301.0, 300.0), true) }
+        assert_eq!(o.scroll.pos, caught, "kept coasting during a sideways drag");
     }
 
     /// Drag-scrolling from a control must not use it; a tap (release within 10 units) does.
