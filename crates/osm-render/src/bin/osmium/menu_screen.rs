@@ -206,8 +206,9 @@ pub(crate) fn run_menu(win: &mut Window, ctx: &Ctx, back_to: Option<PathBuf>, in
         // the offset wizard (a mode of its own), with the menu's track
         if ctx.offset_wizard.take() && !ctx.fading_out() && wizard_ready(ctx, track.as_ref(), win.get_size().1 as f32) { wizard_next = true; ctx.fade_out(false) }
         if ctx.faded() { if let Some(p) = ctx.preview_play.take() { return Some(p) } }
-        // the language changed (stable reloads the menu): its texts
-        if std::mem::replace(&mut lang_gen, ctx.opts.borrow().lang_gen) != lang_gen { set_info(&mut m); m.set_tip(menu_tip(ctx), now) }
+        // the language changed (stable reloads the menu): its texts, and the online image starts over (a new tip under the old image
+        // would overlap it; the reloaded image fades the tip out again)
+        if std::mem::replace(&mut lang_gen, ctx.opts.borrow().lang_gen) != lang_gen { set_info(&mut m); m.set_tip(menu_tip(ctx), now); m.clear_banners(); banners.reset(now) }
         let down = win.mouse_buttons();
         let mut keys = vec![];
         for (k, c) in [(Key::KeyP, 'p'), (Key::KeyE, 'e'), (Key::KeyO, 'o'), (Key::KeyQ, 'q'), (Key::Escape, '\x1b'), (Key::KeyZ, 'z'), (Key::KeyX, 'x'), (Key::KeyC, 'c'),

@@ -817,6 +817,9 @@ impl Menu {
         if std::mem::take(&mut self.banner_current) { if let Some(b) = self.banners.last_mut() { let a = b.alpha(now); b.fade = if a < f32::EPSILON { (now, 0.0, 0.0, 0.0) } else { (now - lead, 500.0 + lead, a, 0.0) } } }
     }
 
+    /// Drops the online images at once (they belong to the old menu when stable builds a new one).
+    pub fn clear_banners(&mut self) { (self.banners, self.banner_current, self.banner_flashes, self.banner_click) = (vec![], false, vec![], None) }
+
     /// The current online menu image is hovered (stable then skips its 7.5 s rotation).
     pub fn banner_hovered(&self) -> bool { self.banner_current && self.banners.last().is_some_and(|b| b.hover) }
 
@@ -866,8 +869,7 @@ impl Menu {
         (self.v, self.lvl, self.avg, self.level_smooth, self.ghost_level, self.beat, self.pop) = (0.0, 0.0, 0.0, 0.5, 0.0, 0, 0.0);
         self.shocks.clear();
         for b in &mut self.btn { *b = Btn { since: now, ..Btn::default() } }
-        // (the online image belongs to the old menu)
-        (self.banners, self.banner_current, self.banner_flashes, self.banner_click) = (vec![], false, vec![], None);
+        self.clear_banners();
     }
 
     /// 100 star pairs from (100, 490) and (vw − 100, 490), the i-th starting i·10 ms from now; both stars of a pair share the transforms.
