@@ -2,7 +2,8 @@
 //! Runs every osu!mania replay in the folder (recorded by osu!(stable)) through the port's mania judge and compares the result with the one
 //! stored in the .osr header: 320/300/200/100/50/miss, max combo, score. Maps are found by MD5 anywhere below the maps folder.
 //! Stable writes a replay frame on every update that changed the keys, combo, score or misses (plus every 60 Hz frame), so judging once
-//! per frame, at its time and in list order (the clock can step back), replays every update of the live play that mattered.
+//! per frame, at its time and in list order (the clock can step back), replays every update of the live play that changed something;
+//! between frames the live play's unrecorded updates are emulated with `Judge::idle` every ms (`NO_IDLE=1`: off).
 //! `EVENTS=<name part>` lists that replay's judgements (`TICKS=1`: hold ticks too); `NOTES=<replay id>:<i>,<i>…` shows those notes
 //! with their column's key changes around them.
 use osm_beatmap::judge::Input;
@@ -36,9 +37,12 @@ fn main() {
             let notes = osm_beatmap::mania::notes(&bm, &stage, &stage.physical_map(s.mods, r.seed.unwrap_or(0))).unwrap_or_default();
             let mut j = osm_beatmap::mania::judge::Judge::new(&bm, s.mods, notes, stage.columns, relative_speed, 402);
             let last_end = j.notes().iter().map(|n| n.end).max().unwrap_or(0);
+            let idle = std::env::var("NO_IDLE").is_err();
             // (the two leading placeholder frames skipped)
             let mut last = i32::MIN;
             for i in inputs.iter().skip(2) {
+                // the live updates between two frames that changed nothing a frame would show (assumed every ms)
+                if idle && last != i32::MIN { for t in last + 1..i.t { j.idle(t) } }
                 j.step(i.t, i.keys);
                 if i.t > last_end + 200 { j.complete() }
                 last = last.max(i.t);

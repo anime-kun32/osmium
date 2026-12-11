@@ -183,11 +183,7 @@ impl Judge {
         self.update += 1;
         self.set_keys(bits);
         let n = self.n;
-        // stable's in-range list: from a .NET binary search on end times for t − preempt − 200, through the first note starting after t + 300
-        let from = net_lower_bound_end(&self.notes, t - self.preempt - 200);
-        let mut to = from;
-        while to + 1 < self.notes.len() && self.notes[to].start <= t + 300 { to += 1 }
-        let range = if from >= self.notes.len() { 0..0 } else { from..to + 1 };
+        let range = self.in_range(t);
         let mut sliding = false;
         let mut taken = vec![false; n];
         // ScoreV2: the note each column's press may hit (an earlier unjudged note keeps it while its 50 window, and the gap to the next, allow)
@@ -266,6 +262,64 @@ impl Judge {
             if taken[c] || !self.keys[c] || self.keys_last[c] { continue }
             if self.next_sound[c].is_none() { self.next_sound[c] = self.notes.iter().position(|x| x.start > t && x.column == c) }
             if let Some(i) = self.next_sound[c] { self.note_sound(i, t) }
+        }
+    }
+
+    /// stable's in-range list: from a .NET binary search on end times for t − preempt − 200, through the first note starting after t + 300.
+    fn in_range(&self, t: i32) -> std::ops::Range<usize> {
+        let from = net_lower_bound_end(&self.notes, t - self.preempt - 200);
+        let mut to = from;
+        while to + 1 < self.notes.len() && self.notes[to].start <= t + 300 { to += 1 }
+        if from >= self.notes.len() { 0..0 } else { from..to + 1 }
+    }
+
+    /// A live update at `t` with the keys unchanged that a stable replay can't show: stable writes a frame on every update that changes
+    /// the keys, combo, score or misses, so between two frames the live play may have had updates that changed none of them. The only
+    /// lasting effect such an update can have is on a long note let go (or never held) with the combo already at 0: a hold break that
+    /// changes nothing on screen, which marks the note missing once its head's 50 window has passed (a missing note isn't judged on
+    /// later updates while its key is up). Does nothing when anything visible (a tick, a miss, a result, a combo break) would happen at
+    /// `t`: then stable had no update there. ScoreV1 only, not with Sudden Death or Perfect (a hold break fails the play).
+    pub fn idle(&mut self, t: i32) {
+        if self.fail.is_some() || self.v2.is_some() || self.mods & 0x20 != 0 || self.perfect { return }
+        let (w, n) = (self.w, self.n);
+        let mut taken = vec![false; n];
+        let mut breaks = vec![];
+        // (the keys are those of the last update: nothing went down or up since)
+        let held = self.keys.clone();
+        for i in self.in_range(t) {
+            let (note, s) = (&self.notes[i], &self.st[i]);
+            let c = note.column;
+            if s.is_hit { if note.start > t { taken[c] = true } continue }
+            if taken[c] || t < note.start - w.early { continue }
+            if t as f32 >= note.end as f32 + w.w100 as f32 {
+                // the miss check judges it: nothing shows only for a long note still held before end + the 50 window
+                if note.is_long() && s.pressed && t < note.end + w.w50 { continue }
+                return;
+            }
+            if held[c] {
+                if note.is_long() && s.pressed {
+                    taken[c] = true;
+                    if s.last_score != -1 && t <= note.end && t >= note.start && t - s.last_score >= COMBO_INTERVAL { return }
+                }
+            } else if note.is_long() {
+                if s.pressed { return }
+                if s.missing { continue }
+                if t < note.start + w.w50 && s.time_press == 0 { continue }
+                if t >= note.end - w.w50 || self.combo != 0 { return }
+                breaks.push(i);
+            }
+        }
+        self.keys_last.clone_from(&self.keys);
+        for i in breaks {
+            let missing = t > self.notes[i].start + w.w50;
+            self.set_missing(i, missing, t);
+            self.stop_anim(i, t);
+            self.st[i].last_score = -1;
+            if self.notes[i].kind == NoteKind::Long { self.play.slide_stops.push(t) }
+            self.unfreeze(i, t);
+            self.st[i].hold_break = true;
+            self.set_long_light(self.notes[i].column, false, t);
+            self.on_hit(HOLD_BREAK, i, Part::Circle, t);
         }
     }
 
@@ -677,6 +731,26 @@ mod tests {
         let last = j.events.last().unwrap();
         assert!(last.t > 2500 && last.code == H200);
         assert!((j.mania.as_ref().unwrap().final_score.unwrap() - last.score).abs() <= 1);
+    }
+
+    /// A long note let go early with the combo at 0: an unrecorded live update after its head's 50 window marks it missing (an invisible
+    /// hold break), so the update at the next frame doesn't judge it and a later re-press still scores; without one it's a miss there.
+    #[test]
+    fn idle_update_marks_a_let_go_long_note_missing() {
+        let (bm, n, k) = setup("64,192,2000,128,0,2400:0:0:0:0:\n", 0);
+        let frames = [(1990, 1), (2050, 0), (2300, 0), (2310, 1), (2400, 0), (2700, 0)];
+        let finals = |idle: bool| {
+            let mut j = Judge::new(&bm, 0, n.clone(), k, 10.0, 402);
+            let mut last = None;
+            for &(t, keys) in &frames {
+                if let (true, Some(l)) = (idle, last) { for u in l + 1..t { j.idle(u) } }
+                j.step(t, keys);
+                last = Some(t);
+            }
+            j.events.iter().filter(|e| e.code != HOLD_BREAK).map(|e| e.code).collect::<Vec<_>>()
+        };
+        assert_eq!(finals(false), vec![MISS]);
+        assert_eq!(finals(true), vec![H50]);
     }
 
     /// A replay's press and release in the same ms are two updates: the tap hits.
