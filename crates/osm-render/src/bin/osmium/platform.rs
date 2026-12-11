@@ -231,6 +231,23 @@ pub(crate) fn allow_user_writes(dir: &Path) {
 }
 
 /// An http(s) URL opens in the default browser
+/// Opens a text file in the system's text editor: `.osu`/`.osb` are often associated with osu! itself, so not their own handler.
+pub(crate) fn open_text(path: &str) {
+    let cmd = if cfg!(windows) { Some(osm_assets::command("notepad.exe")) }
+        else if cfg!(target_os = "macos") { let mut c = osm_assets::command("open"); c.arg("-t"); Some(c) }
+        else if cfg!(any(target_os = "wasi", target_os = "android")) { None }
+        else {
+            // the text/plain default (freedesktop), launched through gtk-launch
+            std::process::Command::new("xdg-mime").args(["query", "default", "text/plain"]).output().ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).filter(|d| !d.is_empty())
+                .map(|d| { let mut c = osm_assets::command("gtk-launch"); c.arg(d); c })
+        };
+    let Some(mut c) = cmd else { return open_url(path) };
+    c.arg(path);
+    let path = path.to_owned();
+    std::thread::spawn(move || { if !c.status().is_ok_and(|s| s.success()) { open_url(&path) } });
+}
+
 pub(crate) fn open_url(url: &str) {
     #[cfg(target_os = "wasi")]
     return osm_render::web::open_url(url);

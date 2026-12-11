@@ -157,9 +157,9 @@ fn editor_session(win: &mut Window, ctx: &Ctx, map_path: &Path, at: f64) -> Opti
             ctx.dialogs.borrow_mut().show(Dialog::new(a.text).overlay().opt(yes, YELLOW_GREEN, Some("edit-ask")).opt(no, GRAY, None));
             asking = Some(a.id);
         }
-        // the song folder / a web page in the system's handler; the .osu / .osb in Notepad on Windows (stable's), else the system's editor
+        // the song folder / a web page in the system's handler; the .osu / .osb in Notepad on Windows (stable's), else the system's text editor
         match out.open.take() {
-            Some((p, true)) if cfg!(windows) => { let _ = std::process::Command::new("notepad.exe").arg(p).spawn(); }
+            Some((p, true)) => open_text(&p),
             Some((p, _)) => open_url(&p),
             None => {}
         }
