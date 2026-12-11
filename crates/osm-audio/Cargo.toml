@@ -22,7 +22,10 @@ jni = "0.21"
 ndk-context = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-cpal = { version = "0.18.2", features = ["pipewire"] }
+# PipeWire's own API, else PulseAudio's (a Rust client, nothing linked), else ALSA: the lowest-latency path the system has
+cpal = { version = "0.18.2", features = ["pipewire", "pulseaudio"] }
+# the ALSA / PulseAudio callback thread asks for real-time scheduling
+libc = "0.2"
 # cpal's PipeWire bindings (opened at run time, see third_party/pipewire-sys): whether the system's PipeWire can be used
 pipewire-sys = "0.10"
 

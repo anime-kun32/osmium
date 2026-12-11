@@ -287,16 +287,59 @@ pub fn set_output(device: &str, compat: bool) {
     OUTPUT_GEN.fetch_add(1, Ordering::Relaxed);
 }
 
-/// The audio API: compatibility mode takes the platform's default one (Linux: ALSA, higher latency, works everywhere); otherwise
-/// Linux uses PipeWire's own API when it runs (its ALSA plugin adds ~25 ms of buffering), else ALSA (no libpipewire, or one older than 0.3.50).
+/// The audio API: compatibility mode takes the platform's default one (Linux: ALSA's default device, higher latency, works everywhere);
+/// otherwise Linux uses the sound server's own API, the lowest latency there: PipeWire's when it runs (its ALSA plugin adds ~25 ms of
+/// buffering; needs libpipewire 0.3.50+), else PulseAudio's (PulseAudio, or pipewire-pulse beside an older libpipewire), else ALSA,
+/// which then plays straight to the card (`open_cpal`).
 #[cfg(not(target_os = "android"))]
 fn host() -> cpal::Host {
     #[cfg(target_os = "linux")]
     {
-        let pipewire = !COMPAT.load(Ordering::Relaxed) && pipewire_sys::available();
-        if let Ok(h) = cpal::host_from_id(if pipewire { cpal::HostId::PipeWire } else { cpal::HostId::Alsa }) { return h }
+        let compat = COMPAT.load(Ordering::Relaxed);
+        if !compat && pipewire_sys::available() { if let Ok(h) = cpal::host_from_id(cpal::HostId::PipeWire) { return h } }
+        if !compat {
+            pulse_cookie();
+            if let Ok(h) = cpal::host_from_id(cpal::HostId::PulseAudio) { return h }
+        }
+        if let Ok(h) = cpal::host_from_id(cpal::HostId::Alsa) { return h }
     }
     cpal::default_host()
+}
+
+/// With no sound server, ALSA's default device mixes through dmix, whose fixed buffer is ~85 ms (4096 frames): the default card is
+/// opened directly instead (`plughw`, converting the format), with the game's own small buffer. It holds the card while the game plays
+/// (other programs get no sound; busy -> the default device). A user's own ALSA setup (`~/.asoundrc`, `/etc/asound.conf`) may route the
+/// default elsewhere, so it is kept then. The card is ALSA's default: `ALSA_CARD` / `ALSA_PCM_CARD`, else 0 (as alsa.conf does).
+/// PulseAudio's client cookie, made like libpulse makes it when there is none (256 random bytes, `~/.config/pulse/cookie`): the Rust
+/// client sends none without one, which the server refuses.
+#[cfg(target_os = "linux")]
+fn pulse_cookie() {
+    use std::io::Read;
+    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else { return };
+    let path = home.join(".config/pulse/cookie");
+    if std::env::var_os("PULSE_COOKIE").is_some() || path.exists() || home.join(".pulse-cookie").exists() { return }
+    let mut key = [0u8; 256];
+    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut key)).is_err() { return }
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = std::fs::create_dir_all(home.join(".config/pulse"))
+        .and_then(|_| std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path))
+        .and_then(|mut f| std::io::Write::write_all(&mut f, &key));
+}
+
+/// The ALSA buffer (frames per period), doubled at each underrun for the rest of the run.
+#[cfg(target_os = "linux")]
+static ALSA_FRAMES: AtomicUsize = AtomicUsize::new(128);
+
+#[cfg(target_os = "linux")]
+fn alsa_card(host: &cpal::Host) -> Option<cpal::Device> {
+    use cpal::traits::HostTrait;
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    // (Fedora ships an /etc/asound.conf of comments only)
+    let configured = |p: &Path| std::fs::read_to_string(p).is_ok_and(|s| s.lines().any(|l| !l.trim().is_empty() && !l.trim().starts_with('#')));
+    if configured(&home.join(".asoundrc")) || configured(Path::new("/etc/asound.conf")) { return None }
+    let card = std::env::var("ALSA_PCM_CARD").or_else(|_| std::env::var("ALSA_CARD")).unwrap_or_else(|_| "0".into());
+    let dev = std::env::var("ALSA_PCM_DEVICE").unwrap_or_else(|_| "0".into());
+    host.device_by_id(&format!("alsa:plughw:CARD={card},DEV={dev}").parse().ok()?)
 }
 
 /// The output devices' names, like stable's list of BASS devices with a driver (aliases such as PipeWire's default nodes have none);
@@ -308,8 +351,14 @@ pub fn output_devices() -> Vec<String> { vec![] }
 pub fn output_devices() -> Vec<String> {
     use cpal::traits::{DeviceTrait, HostTrait};
     let mut out: Vec<String> = vec![];
-    for d in host().output_devices().into_iter().flatten() {
-        if d.description().is_ok_and(|x| x.driver().is_some()) && !out.contains(&d.to_string()) { out.push(d.to_string()) }
+    let host = host();
+    // PulseAudio's sinks are all real outputs and name no driver
+    #[cfg(target_os = "linux")]
+    let any = host.id() == cpal::HostId::PulseAudio;
+    #[cfg(not(target_os = "linux"))]
+    let any = false;
+    for d in host.output_devices().into_iter().flatten() {
+        if (any || d.description().is_ok_and(|x| x.driver().is_some())) && !out.contains(&d.to_string()) { out.push(d.to_string()) }
     }
     out
 }
@@ -617,34 +666,70 @@ mod wiiu {
     }
 }
 
-/// Opens the chosen output device (missing: the default one): 44.1 kHz stereo f32 when it takes it, else its default f32 format
-/// (resampled); ~10 ms buffers, on PipeWire 128 frames (compatibility mode: the device's default buffering).
+/// Opens the chosen output device (missing: the default one; on ALSA without a sound server the card itself, see `alsa_card`): 44.1 kHz
+/// stereo f32 when it takes it, else its default f32 format (resampled); 128-frame buffers on Linux (ALSA: growing on underruns), ~10 ms
+/// elsewhere (compatibility mode: the device's default buffering).
 /// shortcut: f32 devices only (every WASAPI shared / CoreAudio / PipeWire one); add i16 when one shows up.
 /// `lag`: where to publish the lag, and whether to measure it (else it stays fixed, moved on only by paused time).
 #[cfg(not(any(target_os = "wasi", target_os = "cafe", target_os = "android")))]
 fn open_cpal(feed: Arc<std::sync::Mutex<Feed>>, t0: Instant, (lag, measure): (Arc<AtomicU64>, bool)) -> Option<cpal::Stream> {
-    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use cpal::traits::HostTrait;
     let host = host();
     let name = DEVICE.lock().unwrap().clone();
-    let dev = (!name.is_empty()).then(|| host.output_devices().ok()?.find(|d| d.to_string() == name)).flatten().or_else(|| host.default_output_device())?;
+    let chosen = (!name.is_empty()).then(|| host.output_devices().ok()?.find(|d| d.to_string() == name)).flatten();
+    #[cfg(target_os = "linux")]
+    if chosen.is_none() && !COMPAT.load(Ordering::Relaxed) && host.id() == cpal::HostId::Alsa {
+        if let Some(s) = alsa_card(&host).and_then(|d| open_device(&host, d, feed.clone(), t0, (lag.clone(), measure))) { return Some(s) }
+    }
+    open_device(&host, chosen.or_else(|| host.default_output_device())?, feed, t0, (lag, measure))
+}
+
+#[cfg(not(any(target_os = "wasi", target_os = "cafe", target_os = "android")))]
+fn open_device(#[cfg_attr(not(target_os = "linux"), allow(unused_variables))] host: &cpal::Host, dev: cpal::Device, feed: Arc<std::sync::Mutex<Feed>>, t0: Instant, (lag, measure): (Arc<AtomicU64>, bool)) -> Option<cpal::Stream> {
+    use cpal::traits::{DeviceTrait, StreamTrait};
     let f32_ = cpal::SampleFormat::F32;
     let sup = dev.supported_output_configs().ok()?.find(|c| c.sample_format() == f32_ && c.channels() == 2 && (c.min_sample_rate()..=c.max_sample_rate()).contains(&(RATE as u32)))
         .map(|c| c.with_sample_rate(RATE as u32)).or_else(|| dev.default_output_config().ok().filter(|c| c.sample_format() == f32_))?;
     let mut cfg = sup.config();
     // PipeWire runs its whole graph at the smallest buffer a client asks for and plays a buffer two of them (+ ~2.7 ms) after handing
     // it out, so the buffer sets how long after a press its hit sound is heard: 128 frames (2.7 ms; ~9 ms press to sound, 256 gave ~16).
-    // `OSM_AUDIO_BUF=<frames>` overrides it (64 / 32 for less still, more if the sound crackles).
+    // PulseAudio (latency target = 2 buffers) gets the same; the server raises it itself when it underruns. ALSA (2 periods of it,
+    // ~6.5 ms from callback to sound on the card here) starts at 128 too and doubles at each underrun (`ALSA_FRAMES`, up to 1024; the
+    // stream reopens), since its callback thread isn't real-time like PipeWire's. `OSM_AUDIO_BUF=<frames>` fixes it (less for lower
+    // latency, more if the sound crackles).
     #[cfg(target_os = "linux")]
-    let frames = (host.id() == cpal::HostId::PipeWire).then(|| std::env::var("OSM_AUDIO_BUF").ok().and_then(|v| v.parse().ok()).unwrap_or(128));
+    let realtime = host.id() != cpal::HostId::PipeWire;
+    #[cfg(target_os = "linux")]
+    let fixed = std::env::var("OSM_AUDIO_BUF").ok().and_then(|v| v.parse().ok());
+    #[cfg(target_os = "linux")]
+    let alsa = host.id() == cpal::HostId::Alsa;
+    #[cfg(target_os = "linux")]
+    let frames = Some(fixed.unwrap_or(if alsa { ALSA_FRAMES.load(Ordering::Relaxed) as u32 } else { 128 }));
     #[cfg(not(target_os = "linux"))]
     let frames = None;
     if let (cpal::SupportedBufferSize::Range { min, max }, false) = (sup.buffer_size(), COMPAT.load(Ordering::Relaxed)) { cfg.buffer_size = cpal::BufferSize::Fixed(frames.unwrap_or(cfg.sample_rate / 100).clamp(*min, *max)) }
     feed.lock().unwrap().set_format(cfg.sample_rate, cfg.channels as usize);
     let mut clock = Clock { t0, lag, measure, smooth: None, rate: cfg.sample_rate as f64, channels: cfg.channels as usize };
+    #[cfg(target_os = "linux")]
+    let mut first = true;
     let stream = dev.build_output_stream(cfg, move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+        // shortcut: SCHED_FIFO works only where the user may (rtprio limit, e.g. the audio group); asking RealtimeKit over D-Bus would
+        // reach more systems, add it if crackles show up there
+        #[cfg(target_os = "linux")]
+        if std::mem::take(&mut first) && realtime { unsafe { libc::sched_setscheduler(0, libc::SCHED_FIFO, &libc::sched_param { sched_priority: 10 }); } }
         let ts = info.timestamp();
         clock.fill(&mut feed.lock().unwrap(), data, ts.playback.duration_since(ts.callback).as_secs_f64() * 1000.0);
-    }, |e| eprintln!("audio: {e}"), None).ok()?;
+    }, move |e| {
+        eprintln!("audio: {e}");
+        #[cfg(target_os = "linux")]
+        if alsa && fixed.is_none() && e.kind() == cpal::ErrorKind::Xrun {
+            let f = ALSA_FRAMES.load(Ordering::Relaxed);
+            if f < 1024 && ALSA_FRAMES.compare_exchange(f, f * 2, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                eprintln!("audio: underrun, ALSA buffer {f} -> {} frames", f * 2);
+                OUTPUT_GEN.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }, None).ok()?;
     stream.play().ok()?;
     Some(stream)
 }
