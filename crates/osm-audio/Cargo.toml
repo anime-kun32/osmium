@@ -23,6 +23,8 @@ ndk-context = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = { version = "0.18.2", features = ["pipewire"] }
+# cpal's PipeWire bindings (opened at run time, see third_party/pipewire-sys): whether the system's PipeWire can be used
+pipewire-sys = "0.10"
 
 [dev-dependencies]
 # examples/music_sync: the monotonic clock the audio timestamps are on

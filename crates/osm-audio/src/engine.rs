@@ -288,11 +288,14 @@ pub fn set_output(device: &str, compat: bool) {
 }
 
 /// The audio API: compatibility mode takes the platform's default one (Linux: ALSA, higher latency, works everywhere); otherwise
-/// Linux uses PipeWire's own API when it runs (its ALSA plugin adds ~25 ms of buffering).
+/// Linux uses PipeWire's own API when it runs (its ALSA plugin adds ~25 ms of buffering), else ALSA (no libpipewire, or one older than 0.3.50).
 #[cfg(not(target_os = "android"))]
 fn host() -> cpal::Host {
     #[cfg(target_os = "linux")]
-    if let Ok(h) = cpal::host_from_id(if COMPAT.load(Ordering::Relaxed) { cpal::HostId::Alsa } else { cpal::HostId::PipeWire }) { return h }
+    {
+        let pipewire = !COMPAT.load(Ordering::Relaxed) && pipewire_sys::available();
+        if let Ok(h) = cpal::host_from_id(if pipewire { cpal::HostId::PipeWire } else { cpal::HostId::Alsa }) { return h }
+    }
     cpal::default_host()
 }
 

@@ -29,3 +29,5 @@ opt-level = 2
 # winit with an Android patch: pens (S Pen and the like) report hover and contact as the mouse (see third_party/winit/OSMIUM.md)
 [patch.crates-io]
 winit = { path = "third_party/winit" }
+# libpipewire opened at run time, so the game starts without PipeWire (or with one too old) and uses ALSA (see third_party/pipewire-sys/OSMIUM.md)
+pipewire-sys = { path = "third_party/pipewire-sys" }
