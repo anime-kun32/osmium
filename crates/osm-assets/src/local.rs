@@ -62,7 +62,17 @@ pub(crate) fn base() -> PathBuf {
     if cfg!(target_os = "android") { return env::current_dir().unwrap_or_default() }
     let exe = env::current_exe().unwrap_or_default();
     let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+    // an AppImage is read-only and mounted somewhere new each run: the per-user folder a plain osmium copies itself to
+    if appimage() {
+        let var = |k| env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+        if let Some(d) = var("XDG_DATA_HOME").or_else(|| var("HOME").map(|h| h.join(".local/share"))) { return d.join("osmium") }
+    }
     if dir.file_name().is_some_and(|n| n == "deps" || n == "examples") { dir.parent().unwrap_or(&dir).to_path_buf() } else { dir }
+}
+
+/// Running from an AppImage (its `AppRun` sets `APPDIR`, the folder the binary is in).
+pub(crate) fn appimage() -> bool {
+    cfg!(target_os = "linux") && env::var_os("APPDIR").is_some_and(|a| !a.is_empty() && env::current_exe().is_ok_and(|e| e.starts_with(a)))
 }
 
 fn source(inst: &Path) -> Result<String, String> {

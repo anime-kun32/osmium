@@ -21,7 +21,8 @@ pub fn path(program: &OsStr) -> Option<PathBuf> {
 pub fn ready() -> Option<&'static Path> {
     static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
     DIR.get_or_init(|| {
-        if FILES.is_empty() { return None }
+        // an AppImage carries its own on PATH, set up to run on the system's libc (the built-in one needs the build machine's)
+        if FILES.is_empty() || crate::local::appimage() { return None }
         unpack(&crate::local::base().join("ffmpeg")).map_err(|e| eprintln!("osmium: can't write out the built-in FFmpeg ({e}); using one on PATH")).ok()
     }).as_deref()
 }
