@@ -29,7 +29,7 @@ fn video(a: &[String]) {
     let pcm = osm_audio::render(&osm_audio::schedule(&bm, scene.judged(), &bank), start as f64, end as f64);
     let hs_path = std::env::temp_dir().join(format!("osm-hitsounds-{}.f32le", std::process::id()));
     osm_audio::write_f32le(&hs_path, &pcm).expect("write hitsounds");
-    let mut ff = std::process::Command::new("ffmpeg")
+    let mut ff = osm_assets::command("ffmpeg")
         .args(["-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
         .args(["-ss", &format!("{:.3}", start as f64 / 1000.0), "-i"]).arg(audio)
         .args(["-f", "f32le", "-ar", "44100", "-ac", "2", "-i"]).arg(&hs_path)

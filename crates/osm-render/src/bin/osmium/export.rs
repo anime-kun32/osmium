@@ -575,7 +575,8 @@ pub fn run(a: &[String], inst: &Path) {
             })
         }));
     }
-    drop(done_tx);
+    // (only the workers keep the queue: when they stop because ffmpeg did, queueing a frame fails instead of waiting forever)
+    drop((done_tx, work_rx));
     let writer = std::thread::spawn(move || {
         let (mut video_out, mut waiting, mut next) = (video_out, std::collections::BTreeMap::new(), 0usize);
         for (i, f) in done_rx {

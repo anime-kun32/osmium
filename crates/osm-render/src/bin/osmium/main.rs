@@ -720,6 +720,8 @@ fn game_main() {
     };
     let inst = inst.as_path();
     if let Err(e) = osm_assets::local::prepare() { fatal(e) }
+    // the built-in FFmpeg written out now (once per osmium build), not when the first video or export needs it
+    std::thread::spawn(osm_assets::ffmpeg::ready);
     if a.first().is_some_and(|f| f == "--render") { return export::run(&a[1..], inst) }
     osm_render::skinned::use_game_clock();
     let map = a.first().filter(|s| s.ends_with(".osu")).cloned();

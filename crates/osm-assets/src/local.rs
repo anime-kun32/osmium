@@ -56,7 +56,7 @@ pub fn find_install() -> Result<PathBuf, String> {
 pub fn app_dir() -> PathBuf { PathBuf::from("/vol/external01/wiiu/apps/osmium") }
 
 /// The binary's folder (a test or example binary's: the profile folder above `deps` / `examples`; the Wii U's app folder).
-fn base() -> PathBuf {
+pub(crate) fn base() -> PathBuf {
     if cfg!(target_os = "cafe") { return app_dir() }
     // Android: the app's data folder (the app's entry point makes it the working directory; the binary is the system's app_process)
     if cfg!(target_os = "android") { return env::current_dir().unwrap_or_default() }

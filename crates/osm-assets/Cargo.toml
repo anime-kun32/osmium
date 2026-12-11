@@ -10,5 +10,8 @@ flate2 = "1"
 notify = "8"
 libc = "0.2"
 
+[build-dependencies]
+flate2 = "1"
+
 [lints]
 workspace = true

@@ -1,5 +1,6 @@
 //! Reads stable's built-in assets (default skin, samples, fonts, GLSL). They live as a .NET `.resources` blob embedded in `osu!ui.dll` /
 //! `osu!gameplay.dll` / `osu!seasonal.dll`; the first two are copied from the user's install into the `assets` folder, see `local`.
+pub mod ffmpeg;
 pub mod loc;
 pub mod local;
 pub use local::{game_build, game_version};
@@ -9,7 +10,7 @@ pub use local::{game_build, game_version};
 /// child would get a new window.
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     #[allow(unused_mut)]
-    let mut c = std::process::Command::new(program);
+    let mut c = match ffmpeg::path(program.as_ref()) { Some(p) => std::process::Command::new(p), None => std::process::Command::new(program) };
     // CREATE_NO_WINDOW
     #[cfg(windows)] std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
     c
