@@ -286,7 +286,7 @@ pub struct Ranking {
     /// drag-scroll after a press nothing took
     pan: crate::options::DragPan,
     /// scrollbar thumb: (shown, since, alpha then), hovered; mouse inside the window last update
-    bar: (bool, f64, f32), bar_hov: bool, mouse_in: bool,
+    bar: (bool, f64, f32), bar_hov: bool, bar_drawn: Option<[f32; 4]>, mouse_in: bool,
     /// Save replay checkbox press waiting for its release, virtual; the left button was down last update
     check_press: Option<(f32, f32)>, check_release: bool,
 }
@@ -434,7 +434,7 @@ impl Ranking {
             hover: [(false, f64::MIN, 0.7); 2], back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: !0,
             bg, dark: (dark, f64::NAN), shared_dark: false, segs, s,
             scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: if dialog.is_some() { CONTENT - VIEW } else { 0.0 } }, last_t: now, dialog,
-            pan: Default::default(), bar: (false, f64::MIN, 0.0), bar_hov: false, mouse_in: false, check_press: None, check_release: false }
+            pan: Default::default(), bar: (false, f64::MIN, 0.0), bar_hov: false, bar_drawn: None, mouse_in: false, check_press: None, check_release: false }
     }
 
     /// The skin changed: its sprites (and the layout its style decides), keeping the screen's state. The same screen built again
@@ -554,11 +554,13 @@ impl Ranking {
         // scrollbar thumb: 6 × THUMB at (vw − 8, 62 + pos / range · (view − THUMB − 4)), not scrolled with the content;
         // shown (FadeIn / FadeOut 50) while the mouse is over the container or it is scrolling, YellowGreen while hovered
         let range = self.scroll.max;
-        let by = 62.0 + if range > 0.0 { sy / range * (VIEW - THUMB - 4.0) } else { 0.0 };
         self.mouse_in = !taken && m.0 >= 0.0 && m.0 < vw && m.1 >= 0.0 && m.1 < 480.0;
         let show = range > 0.0 && (self.mouse_in || self.scroll.vel.abs() > 0.01 || panning);
         if show != self.bar.0 { self.bar = (show, now, self.bar_alpha(now)) }
-        self.bar_hov = show && self.mouse_in && m.0 >= vw - 8.0 && m.0 < vw - 2.0 && m.1 >= by && m.1 < by + THUMB;
+        // hovered as last drawn; it's in the content's manager at depth 1.1, so it takes the hover from the buttons and the dialog's
+        // parts under it (the dialog's manager is older); the newer back / online ranking buttons can't reach the right edge
+        self.bar_hov = self.mouse_in && crate::options::thumb_hit(self.bar_drawn, m);
+        let mc = if self.bar_hov { (-1e4, -1e4) } else { m };
         // what this press lands on: a clickable sprite takes it, so it cannot start a drag
         let mut took = false;
         // the dialog's online part (a medal dialog takes everything)
@@ -566,10 +568,10 @@ impl Ranking {
         self.check_release = left;
         self.online_pending(now, vw);
         if self.medal_open() {
-            self.online_update(now, m, 480.0 - sy, press && !taken, release, keys, vw, &mut sounds);
+            self.online_update(now, mc, 480.0 - sy, press && !taken, release, keys, vw, &mut sounds);
             return (sounds, Action::None);
         }
-        if self.dialog.as_ref().is_some_and(|d| d.net.is_some()) && !taken { took |= self.online_update(now, m, 480.0 - sy, press, release, keys, vw, &mut sounds) }
+        if self.dialog.as_ref().is_some_and(|d| d.net.is_some()) && !taken { took |= self.online_update(now, mc, 480.0 - sy, press, release, keys, vw, &mut sounds) }
         let (back_hov, back) = self.back.update(now, if taken { (-1e4, -1e4) } else { m }, press, self.beat, &mut sounds);
         if back { return (sounds, Action::Back) }
         took |= back_hov;
@@ -589,7 +591,7 @@ impl Ranking {
             let cy = 480.0 - sy + 18.0;
             let lw = self.text_w(&self.dialog.as_ref().unwrap().save_label.clone(), 15.0 * 0.7, h as f32);
             let d = self.dialog.as_mut().unwrap();
-            let on_check = !taken && m.0 >= vw - 160.0 && m.0 < vw - 160.0 + 14.0 + lw && (m.1 - cy).abs() < 8.0;
+            let on_check = !taken && mc.0 >= vw - 160.0 && mc.0 < vw - 160.0 + 14.0 + lw && (mc.1 - cy).abs() < 8.0;
             if press && on_check { self.check_press = Some(m) }
             if !left {
                 if let Some(p) = self.check_press.take() {
@@ -600,7 +602,7 @@ impl Ranking {
         // the guest name box (signed out): a click on it (released still on it) focuses it; a press anywhere else ends the editing
         if self.dialog.as_ref().is_some_and(|d| !d.logged_in) {
             let [bx, by, bw, bh] = self.name_rect(vw, sy, h as f32);
-            let on = !taken && m.0 >= bx && m.0 < bx + bw && m.1 >= by && m.1 < by + bh;
+            let on = !taken && mc.0 >= bx && mc.0 < bx + bw && mc.1 >= by && mc.1 < by + bh;
             let d = self.dialog.as_mut().unwrap();
             if press && !on { d.name_focus = None }
             if press && on { (d.name_press, took) = (Some(m), true) }
@@ -610,7 +612,7 @@ impl Ranking {
         for (i, y) in self.buttons() {
             let Some(sp) = self.button_sp(i) else { continue };
             let (bw, bh) = (sp.img.w as f32 / sp.scale as f32 * 0.625, sp.img.h as f32 / sp.scale as f32 * 0.625);
-            let hov = !taken && !(i == 1 && self.replay_gone.is_some()) && m.0 >= vw - bw && m.0 < vw && (m.1 + sy - y).abs() < bh / 2.0;
+            let hov = !taken && !(i == 1 && self.replay_gone.is_some()) && mc.0 >= vw - bw && mc.0 < vw && (mc.1 + sy - y).abs() < bh / 2.0;
             if hov != self.hover[i].0 { self.hover[i] = (hov, now, self.button_alpha(i, now)) }
             if hov { hit = Some(i) }
         }
@@ -887,8 +889,10 @@ impl Ranking {
         }
         if let Some(t) = &self.title_sp { out.push((0.991, sprite(t, (20.0, 0.0), true, (1.0, 0.0), 1.0, 0.0, [255.0; 3], 1.0, false))) }
         let ba = self.bar_alpha(now);
+        self.bar_drawn = None;
         if ba > 0.0 && self.scroll.max > 0.0 {
             let by = 62.0 + sy / self.scroll.max * (VIEW - THUMB - 4.0);
+            if ba > 0.001 { self.bar_drawn = Some([vw - 8.0, by, 6.0, THUMB]) }
             let rgb = if self.bar_hov { YELLOW_GREEN } else { [255.0; 3] };
             out.push((1.1, Cmd::Tris { pts: vec![((vw - 8.0) * r, by * r), ((vw - 2.0) * r, by * r), ((vw - 2.0) * r, (by + THUMB) * r), ((vw - 8.0) * r, by * r), ((vw - 2.0) * r, (by + THUMB) * r), ((vw - 8.0) * r, (by + THUMB) * r)], rgb, alpha: ba, additive: false }));
         }
@@ -1261,7 +1265,7 @@ mod tests {
             fonts: [None, None], bold: None, text: HashMap::new(), created: now, t0: now + 300.0, grade_at: now + 2700.0, skipped: false, digits_t0: now + 300.0, hover: [(false, f64::MIN, 0.7); 2],
             back: crate::back::BackButton::new(&SkinLookup { beatmap_dir: None, skin_dir: None, builtin: &[], hires: true }, &[], true), beat: None, prev_buttons: 0, bg: None, dark: (0.5, f64::NAN), shared_dark: false, segs: vec![], s,
             scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 420.0 }, last_t: now, dialog: None,
-            pan: Default::default(), bar: (false, f64::MIN, 0.0), bar_hov: false, mouse_in: false, check_press: None, check_release: false }
+            pan: Default::default(), bar: (false, f64::MIN, 0.0), bar_hov: false, bar_drawn: None, mouse_in: false, check_press: None, check_release: false }
     }
 
     #[test]
@@ -1296,6 +1300,9 @@ mod tests {
         assert!((rk.scroll.pos + 50.0).abs() < 1e-3, "half-strength overscroll: {}", rk.scroll.pos);
         // thumb at (vw − 8, 62): dragging it the whole track scrolls the whole range
         let mut rk = bare(0.0);
+        // (hovered as last drawn: shown, then drawn, then hovered)
+        rk.update(5900.0, (636.0, 100.0), 0, 0.0, &[], size, false);
+        let _ = rk.draw(5960.0, size);
         rk.update(6000.0, (636.0, 100.0), 0, 0.0, &[], size, false);
         assert!(rk.bar_hov);
         rk.update(6016.0, (636.0, 100.0), 1, 0.0, &[], size, false);

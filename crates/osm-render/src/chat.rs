@@ -135,6 +135,8 @@ pub struct OnlineUser {
     /// the first presence arrived; the status line ("HH:mm @ place\nAction map") and when it last changed (shown for 4 s, faded over 1)
     loaded: bool, status: String, status_at: f64,
     /// panel place in the users area (content units), hover (on, since), background colour, avatar
+    /// the list index its panel was first built at (in view): its depth, 0.92 + index · 0.0001, kept through resorts
+    built_at: Option<usize>,
     pos: Mover, placed: bool, hov: (bool, f64), bg: Fader, border: Fader, avatar: Option<Arc<Image>>, avatar_asked: bool,
 }
 
@@ -151,7 +153,7 @@ impl Chat {
 impl OnlineUser {
     fn new(id: i32) -> Self {
         Self { id, name: String::new(), pres: None, stats: None, rank: 0, changes: vec![], is_osu: false, friend: false, connected: true, loaded: false, status: String::new(), status_at: f64::MIN,
-            pos: Mover::new((0.0, 0.0)), placed: false, hov: (false, f64::MIN), bg: Fader::new([10, 29, 75]), border: Fader::new(darken([10, 29, 75], 0.2)), avatar: None, avatar_asked: false }
+            built_at: None, pos: Mover::new((0.0, 0.0)), placed: false, hov: (false, f64::MIN), bg: Fader::new([10, 29, 75]), border: Fader::new(darken([10, 29, 75], 0.2)), avatar: None, avatar_asked: false }
     }
     fn rank(&self) -> i32 { self.rank }
     fn mode(&self) -> u8 { self.stats.as_ref().map(|s| s.status.mode).or(self.pres.as_ref().map(|p| p.mode)).unwrap_or(0) }
@@ -306,7 +308,7 @@ pub struct Chat {
     /// incoming messages waiting (one is shown per update), with the time each may show
     queue: VecDeque<(f64, Incoming)>,
     /// the active channel's layout cache and its width; scroll (in content units from the clamping start)
-    lay: Vec<Option<Layout>>, lay_w: f32, scroll: Scroll, clamp: f32, content: f32, chat_drag: crate::options::DragPan, thumb_hov: bool, thumb_vis: Fade,
+    lay: Vec<Option<Layout>>, lay_w: f32, scroll: Scroll, clamp: f32, content: f32, chat_drag: crate::options::DragPan, thumb_hov: (bool, bool), thumb_drawn: Option<[f32; 4]>, thumb_vis: Fade,
     /// typing: the text box, history, the last private correspondent, now playing
     text: String, edit: TextEdit, history: Vec<String>, hist_at: usize, last_private: Option<String>,
     /// the send line's text offset (scrolled for long text), its length, whether the text changed this frame
@@ -327,7 +329,9 @@ pub struct Chat {
     /// the users panel: sort mode, filter, search, mode filter, lock, filtered ids, resort time, update mode sent, last full update
     sort: usize, filter: Dropdown, search: String, search_edit: TextEdit, search_focus: bool, modes: [bool; 4], mode_tint: [Fader; 4], mode_hov: [bool; 4],
     lock: Checkbox, filtered: Vec<i32>, resort_at: f64, resort_every: f64, update_mode: Option<i32>, full_update: f64, near: f32, total: usize,
-    users_scroll: Scroll, users_drag: crate::options::DragPan, users_scrolled: f64, sort_hov: [(bool, f64); 5], sort_colour: [(Fader, Fader); 5],
+    users_scroll: Scroll, users_drag: crate::options::DragPan, users_scrolled: f64,
+    /// the user panel's scrollbar thumb: shown, as last drawn, hovered (last frame, this frame), the area's alpha as last drawn
+    users_thumb_vis: Fade, users_thumb_drawn: Option<[f32; 4]>, users_thumb_hov: (bool, bool), users_a: f32, sort_hov: [(bool, f64); 5], sort_colour: [(Fader, Fader); 5],
     /// the channel list dialog
     list: Option<ChannelList>,
     /// mark-as-read: (channel, due)
@@ -376,7 +380,7 @@ impl Chat {
             tex, texts: Texts::new(res), skin_emoji: SkinLookup { beatmap_dir: None, skin_dir: skin.skin_dir.clone(), builtin: res, hires: skin.hires }, emoji: HashMap::new(),
             vis: 0, last_vis: 0, toggled: f64::MIN, bottom: Fade::new(false), bottom_y: Mover::new((0.0, 80.0)), users_fade: Fade::new(false),
             channels: vec![], tabs: vec![], add_hov: (false, f64::MIN), active: 0, drag_tab: None, local: vec![], restored_last: false, sep: 6.0, queue: VecDeque::new(),
-            lay: vec![], lay_w: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, clamp: 0.0, content: 0.0, chat_drag: Default::default(), thumb_hov: false, thumb_vis: Fade::new(false),
+            lay: vec![], lay_w: 0.0, scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, clamp: 0.0, content: 0.0, chat_drag: Default::default(), thumb_hov: (false, false), thumb_drawn: None, thumb_vis: Fade::new(false),
             text: String::new(), edit: TextEdit::default(), history: vec![], hist_at: 0, last_private: None, send_off: 0, send_len: 0.0, send_changed: false, cursor_at: 0.0, silenced: f64::MIN,
             ticker: None, ticker_last: 0, buttons: Fade::new(false), btn_hov: [(false, f64::MIN); 4], btn_fade: [Fade::new(true); 2],
             // the online users button starts grey (the chat is hidden) but with the toggle button's white → pink effect until the chat
@@ -387,7 +391,7 @@ impl Chat {
             users: HashMap::new(), order: vec![], friends: HashSet::new(), ignore: Default::default(), highlights: vec![], alerts: (vec![], vec![], 0.0, 0.0),
             sort, filter, search: String::new(), search_edit: TextEdit::default(), search_focus: false, modes: [true; 4], mode_tint: [Fader::new(WHITE); 4], mode_hov: [false; 4],
             lock, filtered: vec![], resort_at: 0.0, resort_every: 5000.0, update_mode: None, full_update: 0.0, near: 0.01, total: 0,
-            users_scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, users_drag: Default::default(), users_scrolled: -1.0, sort_hov: [(false, f64::MIN); 5], sort_colour: std::array::from_fn(|t| if SORT_TABS[t] == sort { (Fader::new(WHITE), Fader::new([0; 3])) } else { (Fader::new(CRIMSON), Fader::new(WHITE)) }), list: None,
+            users_scroll: Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 }, users_drag: Default::default(), users_scrolled: -1.0, users_thumb_vis: Fade::new(false), users_thumb_drawn: None, users_thumb_hov: (false, false), users_a: 0.0, sort_hov: [(false, f64::MIN); 5], sort_colour: std::array::from_fn(|t| if SORT_TABS[t] == sort { (Fader::new(WHITE), Fader::new([0; 3])) } else { (Fader::new(CRIMSON), Fader::new(WHITE)) }), list: None,
             mark: None, marked: None, press: None, prev_buttons: 0, last: f64::NAN, me: String::new(), hov_line: None, l, inst: inst.to_path_buf(),
             h: 480.0, res, pending: vec![], last_channel: None, me_id: 0, np: None, np_last: (String::new(), f64::NEG_INFINITY), seen: HashSet::new(), seen_next: HashSet::new(), online_fade: Fade::new(false), btn_vis: false, force_hide: false, link_hov: (false, f64::MIN), send_shown: String::new(), lists_seen: Default::default(),
         };
@@ -1330,6 +1334,12 @@ impl Chat {
             f.keys_taken = true;
             if !(k.toggle || k.extended) { self.keys(now, i, cfg, &mut f) }
         }
+        // the message area's thumb hover (last frame's, this frame's): stable's clicks and drags see last frame's, as it hover-tests
+        // after them, against where the thumb was last drawn; at depth 1.1 it beats the lines (0.97)
+        let on_thumb = !modal && !i.mouse_taken && self.messages_hit(m, vw, now).0 && crate::options::thumb_hit(self.thumb_drawn, m);
+        self.thumb_hov = (self.thumb_hov.1, on_thumb);
+        // (the user panel's is set by its mouse handling, when that runs)
+        self.users_thumb_hov = (self.users_thumb_hov.1, false);
         // the mouse
         if !modal && !i.mouse_taken { self.mouse(now, i, m, vw, press, release, cfg, &mut f) }
         // scroll areas
@@ -1337,20 +1347,23 @@ impl Chat {
         let disp = 131.0;
         self.scroll.max = (self.content - disp - self.clamp).max(0.0);
         if self.scroll.pos == f32::MAX { self.scroll.pos = self.scroll.max }
-        // (the thumb's hover is last frame's: stable checks hovers after the frame's drag events)
-        let (inside, _, th) = self.messages_hit(m, vw, now);
-        self.chat_drag.update(&mut self.scroll, m, i.buttons & 1 != 0, inside, self.thumb_hov, dt, (self.content - disp) / (disp - th - 4.0).max(1.0));
+        let (inside, th) = self.messages_hit(m, vw, now);
+        self.chat_drag.update(&mut self.scroll, m, i.buttons & 1 != 0, inside, self.thumb_hov.0, dt, (self.content - disp) / (disp - th - 4.0).max(1.0));
         if !self.chat_drag.dragging() { self.scroll.step(dt) }
-        self.thumb_hov = !modal && !i.mouse_taken && self.messages_hit(m, vw, now).1;
         if self.vis == 2 && now - self.toggled > 400.0 { self.users_update(now, i, vw, cfg, &mut f) } else if self.vis != 2 && self.full_update > 0.0 && now - self.full_update > 40000.0 {
             self.full_update = 0.0;
             self.set_update_mode(0, i.connected);
             self.filtered.clear();
         }
         let (ax, ay, aw, ah) = self.users_rect(vw);
+        let contained = m.0 >= ax && m.0 < ax + aw && m.1 >= ay && m.1 < ay + ah;
+        let thumb_k = self.users_thumb(vw).map_or(1.0, |(content, [_, _, _, th])| (content - ah) / (ah - th - 4.0));
         if self.users_drag.armed() && i.buttons & 1 == 0 { self.users_scrolled = now }
-        self.users_drag.update(&mut self.users_scroll, m, i.buttons & 1 != 0, m.0 >= ax && m.0 < ax + aw && m.1 >= ay && m.1 < ay + ah, false, dt, 1.0);
+        self.users_drag.update(&mut self.users_scroll, m, i.buttons & 1 != 0, contained, self.users_thumb_hov.0, dt, thumb_k);
         if !self.users_drag.dragging() { let before = self.users_scroll.pos; self.users_scroll.step(dt); if self.users_scroll.pos != before { self.users_scrolled = now } }
+        // the thumb shows (fade 50) while the area is (alpha ≥ 0.01 as last drawn) and the mouse is over it or it scrolls
+        let show = self.users_a >= 0.01 && self.users_thumb(vw).is_some() && (contained || self.users_scroll.vel.abs() > 0.01 || self.users_drag.dragging());
+        self.users_thumb_vis.set(show, 50.0, now);
         self.send_line(vw);
         // the tab rows spread while a tab is hovered or dragged
         let sep = if self.drag_tab.is_some() || self.tabs.iter().any(|t| t.hov.0) || self.add_hov.0 { 13.0 } else { 6.0 };
@@ -1533,14 +1546,14 @@ impl Chat {
         // messages
         let ay = self.area_y(now);
         let inside = m.0 >= 2.0 && m.0 < vw && m.1 >= ay && m.1 < ay + 132.0;
-        self.thumb_vis.set(inside || self.scroll.vel.abs() > 0.01 || self.chat_drag.armed(), 50.0, now);
+        self.thumb_vis.set(inside || self.scroll.vel.abs() > 0.01 || self.chat_drag.dragging(), 50.0, now);
         if inside && i.wheel != 0.0 && !crate::click::held() {
             f.wheel_taken = true;
             let d = -i.wheel.signum();
             if self.scroll.vel * d < 0.0 { self.scroll.vel = 0.0 }
             for _ in 0..(i.wheel.abs().round().max(1.0) as i32) { self.scroll_by(d * 100.0 * 0.36) }
         }
-        let hov = if inside { self.line_at(m, ay) } else { None };
+        let hov = if inside && !self.thumb_hov.1 { self.line_at(m, ay) } else { None };
         if hov != self.hov_line { if let Some((_, l)) = hov { if l != usize::MAX { self.link_hov = (true, now) } } self.hov_line = hov }
         if let Some((mi, l)) = hov {
             let msg = &self.channels[self.active].buffer[mi];
@@ -1551,17 +1564,14 @@ impl Chat {
             }
         }
         // a press inside on the thumb or off the lines may become a drag
-        if press { self.chat_drag.arm(m, inside && (self.thumb_hov || hov.is_none())) }
+        if press { self.chat_drag.arm(m, inside && (self.thumb_hov.0 || hov.is_none())) }
         if self.vis == 2 && in_users { self.users_mouse(now, i, m, vw, press, clicked, cfg, f) }
     }
 
-    /// The message area at `m`: inside it, on its scrollbar thumb, and the thumb's height.
-    fn messages_hit(&self, m: (f32, f32), vw: f32, now: f64) -> (bool, bool, f32) {
+    /// The message area at `m`: inside it, and its scrollbar thumb's height.
+    fn messages_hit(&self, m: (f32, f32), vw: f32, now: f64) -> (bool, f32) {
         let (ay, disp) = (self.area_y(now), 131.0);
-        let th = (disp / self.content.max(1.0) * disp - 4.0).max(14.0);
-        let ty = ay + 2.0 + (self.clamp + self.scroll.pos) / (self.content - disp).max(1.0) * (disp - th - 4.0);
-        let inside = m.0 >= 2.0 && m.0 < vw && m.1 >= ay && m.1 < ay + 132.0;
-        (inside, inside && self.content > disp && m.0 >= vw - 10.0 && m.1 >= ty && m.1 <= ty + th, th)
+        (m.0 >= 2.0 && m.0 < vw && m.1 >= ay && m.1 < ay + 132.0, (disp / self.content.max(1.0) * disp - 4.0).max(14.0))
     }
 
     /// The show / hide button: shows (or hides) the chat alone.
@@ -1828,7 +1838,6 @@ impl Chat {
         self.set_update_mode(if friends_only { 2 } else { 1 }, i.connected);
         self.full_update = now;
         let cols = Self::columns(vw);
-        let k = Self::panel_scale(vw);
         let scrolling = self.users_scrolled > 0.0 && now - self.users_scrolled <= 10000.0;
         let idle = !i.active || i.idle_ms > 60000.0;
         if now - self.resort_at > self.resort_every * if idle { 4.0 } else { 1.0 } || self.resort_at == 0.0 {
@@ -1871,8 +1880,8 @@ impl Chat {
             for c in visible.chunks(32) { f.out.push(Out::Packet(out::USER_STATS_REQUEST, bancho::int_list(c))) }
         }
         let rows = self.filtered.len() / cols;
-        let disp = self.users_rect(vw).3 / k;
-        self.users_scroll.max = ((rows as f32 * 52.0 + 52.0) - disp).max(0.0);
+        // (stable's range is the content less the view's unscaled height, though the panels are drawn scaled)
+        self.users_scroll.max = ((rows as f32 * 52.0 + 52.0) - self.users_rect(vw).3).max(0.0);
         // panel places: moving there over 500 ms (OutElasticHalf) once placed
         let first = (((self.users_scroll.pos - 200.0) / 52.0) * cols as f32).max(0.0) as usize;
         let last = ((((self.users_scroll.pos + 400.0) / 52.0) * cols as f32) as usize).min(self.filtered.len());
@@ -1886,6 +1895,7 @@ impl Chat {
             let hov = u.hov.0;
             u.bg.set(if hov { plus(bg, [40; 3]) } else { bg }, if hov { 200.0 } else { 300.0 }, now);
             u.border.set(if hov { WHITE } else { darken(bg, 0.2) }, if hov { 200.0 } else { 300.0 }, now);
+            if n >= first && n < last && u.built_at.is_none() { u.built_at = Some(n) }
             if n >= first && n < last && !u.avatar_asked && u.id > 0 { u.avatar_asked = true; f.out.push(Out::Avatar(u.id)) }
         }
         let _ = cfg;
@@ -1948,13 +1958,19 @@ impl Chat {
         let dragging = self.users_drag.dragging();
         let mut hovered = None;
         if inside && !dragging {
-            for id in &self.filtered {
+            for (n, id) in self.filtered.iter().enumerate() {
                 let u = &self.users[id];
                 let p = u.pos.get(now);
                 let (x, y) = (ax + (p.0 - 4.0) * k, ay + (p.1 - 4.0 - self.users_scroll.pos) * k);
-                if m.0 >= x && m.0 < x + 210.0 * k && m.1 >= y && m.1 < y + 50.0 * k { hovered = Some(*id); break }
+                if m.0 >= x && m.0 < x + 210.0 * k && m.1 >= y && m.1 < y + 50.0 * k { hovered = Some((*id, u.built_at.unwrap_or(n))); break }
             }
         }
+        // the thumb (as last drawn, the area shown) shares the panels' manager at depth 1.1: it takes the hover from a panel under it,
+        // unless that panel is deeper (built at index > 1800: 0.92 + index · 0.0001 > 1.1)
+        let mut on_thumb = self.users_a >= 0.01 && inside && crate::options::thumb_hit(self.users_thumb_drawn, m);
+        if on_thumb { if hovered.is_some_and(|(_, b)| 0.92f32 + b as f32 * 0.0001 > 1.1) { on_thumb = false } else { hovered = None } }
+        self.users_thumb_hov.1 = on_thumb;
+        let hovered = hovered.map(|(id, _)| id);
         for (id, u) in self.users.iter_mut() {
             let on = hovered == Some(*id);
             if on != u.hov.0 { u.hov = (on, now); if on { f.sounds.push("click-short") } }
@@ -2097,6 +2113,7 @@ impl Chat {
         }
         // the messages, clipped to their area
         if ba > 0.0 { self.draw_messages(cv, now, vw, ba) }
+        if ua <= 0.0 { (self.users_a, self.users_thumb_drawn) = (0.0, None) }
         if ua > 0.0 {
             self.draw_panels(cv, now, vw, ua);
             let mut texts = std::mem::replace(&mut self.texts, Texts::empty());
@@ -2209,11 +2226,14 @@ impl Chat {
         crate::keybinds::clip_y(&mut cv.cmds[from..], ay * r, (ay + 132.0) * r);
         // the scrollbar: shown while the mouse is over the messages or they move
         let disp = 131.0;
+        self.thumb_drawn = None;
         if self.content > disp {
             let ta = self.thumb_vis.get(now) * a;
             let th = (disp / self.content * disp - 4.0).max(14.0);
             let ty = ay + 2.0 + top / (self.content - disp) * (disp - th - 4.0);
-            rect(cv, (vw - 8.0, ty, 6.0, th), WHITE, ta);
+            // (YellowGreen while hovered, as every scroll area's thumb)
+            rect(cv, (vw - 8.0, ty, 6.0, th), if self.thumb_hov.1 { YELLOW_GREEN } else { WHITE }, ta);
+            if ta > 0.001 { self.thumb_drawn = Some([vw - 8.0, ty, 6.0, th]) }
         }
     }
 
@@ -2334,7 +2354,7 @@ impl Chat {
 
     fn draw_panels(&mut self, cv: &mut Canvas, now: f64, vw: f32, a: f32) {
         let r = cv.h as f32 / 480.0;
-        let (ax, ay, aw, ah) = self.users_rect(vw);
+        let (ax, ay, _, ah) = self.users_rect(vw);
         let k = Self::panel_scale(vw);
         let cols = Self::columns(vw);
         let from = cv.cmds.len();
@@ -2350,13 +2370,25 @@ impl Chat {
             if a >= 0.01 && y - 4.0 * k < ay + ah && y - 4.0 * k + bh > ay { self.seen_next.insert(id); }
         }
         crate::keybinds::clip_y(&mut cv.cmds[from..], ay * r, (ay + ah) * r);
-        let disp = ah / k;
-        let content = (self.filtered.len() / cols) as f32 * 52.0 + 52.0;
-        if content > disp {
-            let th = (disp / content * disp - 4.0).max(14.0);
-            let ty = ay + (2.0 + self.users_scroll.pos / (content - disp) * (disp - th - 4.0)) * k;
-            rect(cv, (ax + aw - 8.0, ty, 6.0, th * k), WHITE, 0.6 * a);
+        // the scrollbar thumb: fades with the area, YellowGreen while hovered
+        self.users_a = a;
+        self.users_thumb_drawn = None;
+        if let Some((_, [x, y, w, th])) = self.users_thumb(vw) {
+            let ta = self.users_thumb_vis.get(now) * a;
+            rect(cv, (x, y, w, th), if self.users_thumb_hov.1 { YELLOW_GREEN } else { WHITE }, ta);
+            if ta > 0.001 { self.users_thumb_drawn = Some([x, y, w, th]) }
         }
+    }
+
+    /// The user panel's scrollbar thumb, while the panels are taller than the view: (content height, virtual x, y, w, h). It isn't
+    /// scaled with the panels (stable's thumb is immune to its manager's scale): (view w − 8, 2 + pos / range · (view − h − 4)) in
+    /// the area, 6 × max(14, view / content · view − 4).
+    fn users_thumb(&self, vw: f32) -> Option<(f32, [f32; 4])> {
+        let (ax, ay, aw, ah) = self.users_rect(vw);
+        let content = (self.filtered.len() / Self::columns(vw)) as f32 * 52.0 + 52.0;
+        if content <= ah { return None }
+        let th = (ah / content * ah - 4.0).max(14.0);
+        Some((content, [ax + aw - 8.0, ay + 2.0 + self.users_scroll.pos / (content - ah) * (ah - th - 4.0), 6.0, th]))
     }
 
     /// The channel list dialog (drawn with the dialogs, over everything else).
@@ -2649,6 +2681,47 @@ mod tests {
         c.incoming(Incoming::UserQuit(7, 0), 0.0, 2100.0);
         c.update(2200.0, &input(Keys::default()), &mut cfg);
         assert!(!c.users.contains_key(&7));
+    }
+
+    /// The user panel's scrollbar thumb: hovered as last drawn, over the panel under it (depth 1.1 against 0.92 + index · 0.0001)
+    /// unless that panel was built past index 1800; a press on it drags the thumb.
+    #[test]
+    fn users_panel_thumb_hover_and_drag() {
+        let (mut c, mut cfg) = chat();
+        let ids: Vec<i32> = (2..60).collect();
+        c.incoming(Incoming::PresenceIds(ids.clone()), 0.0, 0.0);
+        c.update(0.0, &input(Keys::default()), &mut cfg);
+        for &id in &ids { c.presence(Presence { user_id: id, name: format!("u{id}"), is_osu: true, rank: id, ..Default::default() }, &cfg, 100.0) }
+        c.update(1600.0, &input(Keys { extended: true, ..Default::default() }), &mut cfg);
+        let vw = 1280.0 / 1.5;
+        let mut t = 2100.0;
+        let mut frame = |c: &mut Chat, cfg: &mut Cfg, m: (f32, f32), buttons: i32| {
+            c.update(t, &In { mouse: (m.0 * 1.5, m.1 * 1.5), buttons, ..input(Keys::default()) }, cfg);
+            c.draw(&mut Canvas::new(1280, 720, 0), t, cfg);
+            t += 16.0;
+        };
+        frame(&mut c, &mut cfg, (-1.0, -1.0), 0);
+        // the thumb fades in with the mouse over the area, then is hovered where it was drawn: the panel under it isn't
+        let (_, [x, y, _, th]) = c.users_thumb(vw).expect("the panels overflow the view");
+        let m = (x + 1.0, y + th / 2.0);
+        for _ in 0..10 { frame(&mut c, &mut cfg, m, 0) }
+        assert!(c.users_thumb_hov.1, "thumb not hovered");
+        assert!(c.users.values().all(|u| !u.hov.0), "a panel kept the hover under the thumb");
+        // a panel built past index 1800 is deeper than the thumb: it takes the hover
+        for u in c.users.values_mut() { u.built_at = Some(2000) }
+        frame(&mut c, &mut cfg, m, 0);
+        assert!(!c.users_thumb_hov.1 && c.users.values().any(|u| u.hov.0), "the deep panel lost the hover");
+        for u in c.users.values_mut() { u.built_at = Some(0) }
+        frame(&mut c, &mut cfg, m, 0);
+        frame(&mut c, &mut cfg, m, 0);
+        // a press on it drags the thumb: the content moves by range / track per unit
+        let (content, ah) = (c.users_thumb(vw).unwrap().0, c.users_rect(vw).3);
+        let p0 = c.users_scroll.pos;
+        frame(&mut c, &mut cfg, m, 1);
+        frame(&mut c, &mut cfg, (m.0, m.1 + 1.0), 1);
+        frame(&mut c, &mut cfg, (m.0, m.1 + 21.0), 1);
+        let want = (p0 + 20.0 * (content - ah) / (ah - th - 4.0)).min(c.users_scroll.max);
+        assert!((c.users_scroll.pos - want).abs() < 1e-2, "thumb drag: {} -> {}, want {want}", p0, c.users_scroll.pos);
     }
 
     #[test]

@@ -219,6 +219,10 @@ impl DragPan {
     pub(crate) fn armed(&self) -> bool { self.on || (self.within && !self.refused) }
 }
 
+/// A scroll area's scrollbar thumb as last drawn (virtual x, y, w, h), kept only while it shows (alpha > 0.001). Stable hover-tests a
+/// sprite against where it was last drawn, at the end of the frame's update (after its clicks and drags): this frame's hover.
+pub(crate) fn thumb_hit(drawn: Option<[f32; 4]>, m: (f32, f32)) -> bool { drawn.is_some_and(|[x, y, w, h]| m.0 >= x && m.0 < x + w && m.1 >= y && m.1 < y + h) }
+
 impl Scroll {
     pub(crate) fn target(&self) -> f32 { if self.decay < 0.0 { self.pos + (self.vel.signum() * 0.01 - self.vel) / (-self.decay).ln() } else if self.decay > 0.0 { self.pos + self.vel / self.decay * (self.vel / 2.0) * self.vel.signum() } else { self.pos } }
     pub(crate) fn go(&mut self, to: f32, decay: f32) {

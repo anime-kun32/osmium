@@ -848,7 +848,7 @@ pub struct SongSelect {
     /// each row's background alpha (0.3, hovered 0.6, eased 0.3 per 200 ms) and the last draw's time
     score_bg: Vec<RowHover>,
     /// the list's drag, its scrollbar thumb (shown, since, alpha then) and the thumb hovered; bordered texts (pText's border effect)
-    score_pan: crate::options::DragPan, score_bar: (bool, f64, f32), score_bar_hov: bool, bordered: HashMap<(Face, String, u32), Arc<Image>>,
+    score_pan: crate::options::DragPan, score_bar: (bool, f64, f32), score_bar_hov: bool, score_bar_drawn: Option<[f32; 4]>, bordered: HashMap<(Face, String, u32), Arc<Image>>,
     /// Random's roll, while it runs; the maps selected before each roll (last 20); Shift held (set by
     /// the caller). The carousel's "menuclick"s (hover, keyboard cursor, roll) are stable's UI sound call: the caller plays them through
     /// its shared gate (dropped within 50 ms of the last UI sound, or while the window is inactive)
@@ -957,7 +957,7 @@ impl SongSelect {
             back: crate::back::BackButton::new(skin, res, true), beat: None, prev_buttons: 0, entered: f64::NAN, prev_t: f64::NAN, inputs: vec![], exit_at: f64::NAN, leaving: false,
             loc: HashMap::new(), sort: "Title".into(), clock: None, stars: vec![], prev_song: f64::NAN, headers_read: Default::default(), search: String::new(), search_edit: Default::default(), search_due: None, search_on: (false, f64::MIN), found: None,
             vis: vec![], ui_hov: [(false, f64::MIN); 8], lb_at: f64::NAN, lb_for: sel, inst: PathBuf::new(), scores: vec![], score_scroll: crate::options::Scroll { pos: 0.0, vel: 0.0, decay: -0.98, max: 0.0 },
-            score_hov: (None, f64::MIN), score_press: None, pulse: (f64::NAN, 1050.0), score_bg: vec![], score_pan: Default::default(), score_bar: (false, f64::MIN, 0.0), score_bar_hov: false, bordered: HashMap::new(), roll: None, history: vec![], shift: false, hover_ix: None,
+            score_hov: (None, f64::MIN), score_press: None, pulse: (f64::NAN, 1050.0), score_bg: vec![], score_pan: Default::default(), score_bar: (false, f64::MIN, 0.0), score_bar_hov: false, score_bar_drawn: None, bordered: HashMap::new(), roll: None, history: vec![], shift: false, hover_ix: None,
             // the user panel sits right of the options button (x after the buttons + 96, y 429). The panel was built by the
             // title screen, and moving it puts `user-bg` (not the (−4, −4)-offset origin) at the new spot, so
             // everything sits 4 units right/down of a fresh panel: the box reaches the bottom edge
@@ -2813,7 +2813,7 @@ impl SongSelect {
     #[allow(clippy::too_many_arguments)]
     fn score_input(&mut self, now: f64, dt: f32, m: (f32, f32), covered: bool, buttons: i32, pressed: i32, released: i32, wheel: f32, taken: bool, sounds: &mut Vec<&'static str>, action: &mut Action) {
         let inside = Self::over_scores(m);
-        let (content, th, ty) = self.score_thumb();
+        let (content, th, _) = self.score_thumb();
         let range = self.score_scroll.max;
         // dragging
         // (the thumb's hover is last frame's, as the dragger sprite's is when the drag event runs)
@@ -2823,7 +2823,8 @@ impl SongSelect {
         // the thumb: shown (fade 50) with more scores than fit while the mouse is over the list or it scrolls; YellowGreen hovered
         let show = range > 0.0 && (inside || self.score_scroll.vel.abs() > 0.01 || panning);
         if show != self.score_bar.0 { self.score_bar = (show, now, self.score_bar_alpha(now)) }
-        self.score_bar_hov = show && inside && m.0 >= -3.0 && m.0 < 3.0 && m.1 >= ty && m.1 < ty + th;
+        // hovered as last drawn, unless a newer manager has the hover (an open mode menu's row over the list); it beats the rows (1.1)
+        self.score_bar_hov = !covered && inside && crate::options::thumb_hit(self.score_bar_drawn, m);
         // the wheel (not while a press is held on something)
         if inside && wheel != 0.0 && !taken && !crate::click::held() {
             let sc = &mut self.score_scroll;
@@ -2915,8 +2916,10 @@ impl SongSelect {
         }
         // the scrollbar thumb (depth 1.1, over the rows)
         let ba = self.score_bar_alpha(now) * alpha;
+        self.score_bar_drawn = None;
         if ba > 0.0 && self.score_scroll.max > 0.0 {
             let (_, th, ty) = self.score_thumb();
+            if ba > 0.001 { self.score_bar_drawn = Some([-3.0, ty, 6.0, th]) }
             cv.rect(-3.0 * r, ty * r, 3.0 * r, (ty + th) * r, if self.score_bar_hov { [154.0, 205.0, 50.0] } else { WHITE }, ba, false);
         }
         crate::keybinds::clip_y(&mut cv.cmds[from..], 92.0 * r, 359.0 * r);
