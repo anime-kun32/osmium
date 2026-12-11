@@ -39,6 +39,8 @@ pub struct Mixer {
     /// the tempo stream (DT / HT) the music is read through
     stretch: Option<Stretch>,
     voices: Vec<Voice>,
+    /// song-time sample events (storyboard samples, countdown, section pass / fail): unlike hit sounds they pause with the music
+    events: Vec<Voice>,
     loops: HashMap<(usize, u8), LoopVoice>,
 }
 
@@ -49,7 +51,7 @@ impl Mixer {
     pub fn with_speed(music: Option<Arc<Music>>, song_ms0: f64, tempo: f64, freq: f64) -> Self {
         let first = (song_ms0 * RATE as f64 / 1000.0).floor();
         let stretch = (tempo != 1.0).then(|| Stretch::new(tempo, first as i64));
-        Self { music, music_vol: 1.0, mpos: if stretch.is_some() { 0.0 } else { first }, rate: freq, stretch, voices: vec![], loops: HashMap::new() }
+        Self { music, music_vol: 1.0, mpos: if stretch.is_some() { 0.0 } else { first }, rate: freq, stretch, voices: vec![], events: vec![], loops: HashMap::new() }
     }
 
     /// Starts at the next rendered frame.
@@ -102,6 +104,7 @@ impl Mixer {
             out.iter_mut().for_each(|v| *v *= mg);
         }
         mix_voices(&mut self.voices, out, eg);
+        mix_voices(&mut self.events, out, eg);
         for l in self.loops.values_mut() {
             let len = l.s.l.len();
             if len == 0 { continue }
@@ -143,7 +146,7 @@ fn mix_voices(voices: &mut Vec<Voice>, out: &mut [f32], eg: f32) {
     voices.retain(|v| v.pos < v.s.l.len() as f64);
 }
 
-enum Cmd { Hits(Vec<Hit>), Loops(Vec<LoopSpec>), DropMusic, MusicVolume(f32), MusicRate(f64), Pause(bool), Stop }
+enum Cmd { Hits(Vec<Hit>), Events(Vec<Hit>), StopEvents, Loops(Vec<LoopSpec>), DropMusic, MusicVolume(f32), MusicRate(f64), Pause(bool), Stop }
 
 pub struct Engine {
     tx: mpsc::Sender<Cmd>,
@@ -192,7 +195,7 @@ impl Feed {
 
     fn apply(&mut self, c: Cmd) {
         let m = &mut self.mixer;
-        match c { Cmd::Hits(h) => h.iter().for_each(|h| m.play(h)), Cmd::Loops(l) => m.set_loops(l), Cmd::DropMusic => m.music = None, Cmd::MusicVolume(v) => m.music_vol = v, Cmd::MusicRate(r) => m.rate = r, Cmd::Pause(p) => self.paused = p, Cmd::Stop => self.stopped = true }
+        match c { Cmd::Hits(h) => h.iter().for_each(|h| m.play(h)), Cmd::Events(h) => h.iter().for_each(|h| { m.play(h); m.events.extend(m.voices.pop()) }), Cmd::StopEvents => m.events.clear(), Cmd::Loops(l) => m.set_loops(l), Cmd::DropMusic => m.music = None, Cmd::MusicVolume(v) => m.music_vol = v, Cmd::MusicRate(r) => m.rate = r, Cmd::Pause(p) => self.paused = p, Cmd::Stop => self.stopped = true }
     }
 
     /// The browser build's hit sounds: started inside audio already queued for the player instead of after it. The ring's frames
@@ -239,8 +242,8 @@ impl Feed {
 
     fn fill(&mut self, out: &mut [f32]) {
         if self.stopped || self.silenced() { out.fill(0.0); return }
-        // paused: the music and loops hold where they are; hit sounds already playing play out (stable's samples are channels of
-        // their own, only the music channel pauses)
+        // paused: the music, loops and sample events hold where they are; hit sounds already playing play out (stable's hit samples
+        // are channels of their own; its pause pauses the music channel and the sample events)
         if self.paused {
             out.fill(0.0);
             if self.mixer.voices.is_empty() { return }
@@ -693,6 +696,10 @@ impl Engine {
     pub fn output_lag(&self) -> f64 { f64::from_bits(self.lag_ms.load(Ordering::Relaxed)) }
 
     pub fn hits(&self, h: Vec<Hit>) { if !h.is_empty() { let _ = self.tx.send(Cmd::Hits(h)); } }
+    /// Song-time sample events (storyboard samples, countdown, section pass / fail): held by `pause` like the music.
+    pub fn events(&self, h: Vec<Hit>) { if !h.is_empty() { let _ = self.tx.send(Cmd::Events(h)); } }
+    /// Stops every sample event still playing (stable's fail).
+    pub fn stop_events(&self) { let _ = self.tx.send(Cmd::StopEvents); }
     pub fn loops(&self, l: Vec<LoopSpec>) { let _ = self.tx.send(Cmd::Loops(l)); }
     /// Music gain 0..1 (hit sounds keep theirs).
     pub fn music_volume(&self, v: f32) { let _ = self.tx.send(Cmd::MusicVolume(v)); }
@@ -837,6 +844,27 @@ mod tests {
         f.fill(&mut out);
         f.fill(&mut out);
         assert!(f.mixer.voices.is_empty());
+    }
+
+    #[test]
+    fn paused_feed_holds_sample_events() {
+        let (tx, rx) = mpsc::channel();
+        let mut f = Feed::new(Mixer::new(None, 0.0), rx);
+        f.set_format(44100, 2);
+        let s = Arc::new(Sample { l: vec![0.25; 1000], r: vec![0.25; 1000], native_rate: RATE as u32 });
+        tx.send(Cmd::Events(vec![Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }])).unwrap();
+        tx.send(Cmd::Pause(true)).unwrap();
+        f.commands();
+        let mut out = vec![0.0f32; 882];
+        f.fill(&mut out);
+        assert!(out.iter().all(|&v| v == 0.0) && f.mixer.events.len() == 1 && f.mixer.events[0].pos == 0.0);
+        tx.send(Cmd::Pause(false)).unwrap();
+        f.commands();
+        f.fill(&mut out);
+        assert!(out.iter().any(|&v| v != 0.0));
+        tx.send(Cmd::StopEvents).unwrap();
+        f.commands();
+        assert!(f.mixer.events.is_empty());
     }
 
     #[test]

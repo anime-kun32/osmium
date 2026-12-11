@@ -1628,7 +1628,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                 countdown_sounds.remove(0);
                 let name = if countdown_fallback { fallback.unwrap_or(name) } else { name };
                 // stable's song-time sample queue (countdown, section pass / fail, storyboard samples) pauses with the game: the music engine's stream
-                if let Some(s) = bank.map_file(name).or_else(|| ctx.bank.named(name)).filter(|_| t - at < 400) { engine.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                if let Some(s) = bank.map_file(name).or_else(|| ctx.bank.named(name)).filter(|_| t - at < 400) { engine.events(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
         }
         if let Some((from, last)) = target_count.as_mut().filter(|_| started && paused_at.is_none()) {
@@ -1690,8 +1690,6 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                 engine.hits(hits);
             } else { engine.hits(sched.poll(&bm, &bank, session.events())) }
             // (hit sounds share the music engine; a pause holds the music but lets sounds already playing finish, as stable's own channels do)
-            // shortcut: a fail doesn't stop storyboard / countdown sounds already playing (stable stops its sample events then); the engine
-            // can't tell them from hit sounds yet, give `Hit` a kind to stop them alone
             // Easy spent a life: the music pauses, `readys`, and the bar refills 0.08 HP per game ms until 5 short of the HP, then `gos`
             if session.recoveries() > recovery.1 {
                 recovery = (Some((session.snapshot(&bm, true).hp_display_at(t) as f32, now, now)), session.recoveries());
@@ -1747,12 +1745,12 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                 let due: Vec<usize> = (0..sb.samples.len()).filter(|&i| { let x = &sb.samples[i]; !sb_played[i] && x.time <= t && x.time > t - 400 && match x.layer {
                     osm_beatmap::storyboard::Layer::Fail => !passing, osm_beatmap::storyboard::Layer::Pass => passing, _ => true } }).collect();
                 for &i in &due { sb_played[i] = true }
-                engine.hits(due.iter().filter_map(|&i| { let x = &sb.samples[i]; Some(osm_audio::Hit { rate: osm_audio::samples_rate(&bm, mods), t: 0.0, s: sb_samples.get(&x.path)?.clone()?, vol: x.volume as f32 / 100.0, pan: 0.0 }) }).collect());
+                engine.events(due.iter().filter_map(|&i| { let x = &sb.samples[i]; Some(osm_audio::Hit { rate: osm_audio::samples_rate(&bm, mods), t: 0.0, s: sb_samples.get(&x.path)?.clone()?, vol: x.volume as f32 / 100.0, pan: 0.0 }) }).collect());
             }
             sb_last = t;
             if let Some((at, pass)) = section.1.filter(|d| t >= d.0) {
                 section.1 = None;
-                if let Some(s) = bank.map_file(if pass { "sectionpass" } else { "sectionfail" }).or_else(|| ctx.bank.named(if pass { "sectionpass" } else { "sectionfail" })).filter(|_| t < at + 500) { engine.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+                if let Some(s) = bank.map_file(if pass { "sectionpass" } else { "sectionfail" }).or_else(|| ctx.bank.named(if pass { "sectionpass" } else { "sectionfail" })).filter(|_| t < at + 500) { engine.events(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
             if last_loops.elapsed() >= Duration::from_millis(8) {
                 if let Some(play) = session.mania_play() {
@@ -1778,6 +1776,8 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
                 fail = Some(Fail { freq: hz, initial: hz, tempo, rate: tempo * freq, ticks: 0, last: now, song: music_time(&engine).max(floor), t0: now });
                 if !mania && !catch && !(replaying || generated) { rec.fail(t, if taiko { taiko_frame_pos(keys) } else { (x, y) }) }
                 engine.loops(vec![]);
+                // stable stops its sample events (storyboard samples, countdown) on a fail
+                engine.stop_events();
                 if let Some(s) = bank.map_named("failsound") { sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
             }
             if fail.is_some() || t > session.t_end { done = true }
