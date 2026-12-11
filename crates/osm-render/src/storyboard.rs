@@ -23,7 +23,8 @@ pub fn find_ci(dir: &Path, rel: &str) -> Option<PathBuf> {
 
 fn load_image(path: &Path) -> Option<Image> {
     let b = std::fs::read(path).ok()?;
-    osm_assets::decode_png(&b).or_else(|| osm_assets::decode_jpeg(&b))
+    // cut to GL_MAX_TEXTURE_SIZE like stable's textures
+    osm_assets::decode_any(&b)
 }
 
 /// What `UseSkinSprites` adds to the beatmap folder: the user skin (None for Default), the built-in skin (a name with a folder
@@ -221,6 +222,11 @@ impl Board {
             out.push(Cmd::Sprite { img: img.clone(), cx: px + dx * cs - dy * sn, cy: py + dx * sn + dy * cs, w: qw, h: qh, ang: st.rot, uv,
                 tint: st.colour.map(|c| (c as f32 * (1.0 - dark)).clamp(0.0, 255.0).floor() / 255.0), alpha: a, additive: st.additive });
         }
+        // the managers with masking are scissored; the border's manager isn't (it lies outside the 4:3 area)
+        if !self.sb.widescreen && !out.is_empty() {
+            out.insert(0, Cmd::Clip(Some(Self::area(w, h))));
+            out.push(Cmd::Clip(None));
+        }
         if g == 1 && !self.sb.widescreen && self.shown() {
             // `masking-border` (field 7, x from the centre): TopRight at −319.5 and a mirrored TopLeft copy at +319.5, scale
             // (k, 768 / height) in 1.6-per-pixel units, k widening it for screens over ~16:9
@@ -233,10 +239,6 @@ impl Board {
                     out.push(Cmd::Sprite { img: img.clone(), cx: x0 + bw / 2.0, cy: bh / 2.0, w: bw, h: bh, ang: 0.0, uv, tint, alpha: self.alpha, additive: false });
                 }
             }
-        }
-        if !self.sb.widescreen && !out.is_empty() {
-            out.insert(0, Cmd::Clip(Some(Self::area(w, h))));
-            out.push(Cmd::Clip(None));
         }
         out
     }
@@ -278,6 +280,12 @@ pub(crate) mod tests {
         assert!((tint[0] - 127.0 / 255.0).abs() < 1e-6, "colour × (1 − dim), truncated");
         b.passing = false;
         assert_eq!(b.layer(1, 500, 1280.0, 720.0, 0.0).len(), 4, "failing: the Fail sprite shows");
+        // the masking border is drawn outside the 4:3 scissor (its manager has no masking)
+        b.border = Some((Arc::new(Image { w: 2, h: 2, rgba: vec![255; 16] }), 1.0));
+        let cmds = b.layer(1, 500, 1280.0, 720.0, 0.0);
+        let end = cmds.iter().position(|c| matches!(c, Cmd::Clip(None))).unwrap();
+        assert_eq!((end, cmds.len()), (3, 6));
+        assert!(cmds[4..].iter().all(|c| matches!(c, Cmd::Sprite { .. })));
     }
 
     /// A temp folder with 1x1 PNGs at the given relative paths.

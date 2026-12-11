@@ -271,7 +271,8 @@ fn event_sprite(sb: &mut Storyboard, kind: i32, f: &[&str], version: i32, depth_
                 let delay = if version < 6 { (0.015 * delay).round() * 1.186 * (1000.0 / 60.0) } else { delay };
                 Some(Anim { frames: int(6)?, delay, once })
             } else { None };
-            if sb.background.as_deref() == Some(path.as_str()) { sb.replaces_bg = true }
+            // only a Background-layer sprite takes the background's place
+            if ly == Layer::Background && sb.background.as_deref() == Some(path.as_str()) { sb.replaces_bg = true }
             // One global counter in f32
             *depth_n += 0.0001;
             Some(Sprite { layer: ly, origin: org, path, anim, depth: 0.5 + ly as i32 as f32 * 0.1 + *depth_n, cmds: vec![], triggers: vec![], fired: vec![], always: false,
@@ -729,6 +730,9 @@ mod tests {
         let sb = parse("[Events]\nSample,-300,0,\"a.wav\"\nBackground,0,\"bg.jpg\"\n F,0,-700,5000,1\n", None);
         assert_eq!((sb.earliest, sb.end), (-700, 5000));
         assert_eq!(parse("[Events]\nSample,-300,0,\"a.wav\"\n", None).earliest, -300);
+        // only a Background-layer sprite with the background's file replaces it
+        assert!(!parse("[Events]\n0,0,\"bg.jpg\"\nSprite,Foreground,Centre,\"bg.jpg\",0,0\n F,0,0,1,1\n", None).replaces_bg);
+        assert!(parse("[Events]\n0,0,\"bg.jpg\"\nSprite,Background,Centre,\"bg.jpg\",0,0\n F,0,0,1,1\n", None).replaces_bg);
         // an unknown section header leaves the current one open
         assert_eq!(parse("[Events]\n[Storyboard Layer 0]\nSprite,Background,TopLeft,\"a.png\",0,0\n F,0,0,1,1\n", None).sprites.len(), 1);
         assert_eq!(trigger_kind("HitSound+1"), None);
