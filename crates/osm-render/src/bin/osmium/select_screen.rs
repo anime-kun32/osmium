@@ -174,6 +174,10 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
         sel.leaving = leaving.is_some();
         // no beatmaps: stable's screen never took input (its input flag is only set once it initialises, which it doesn't)
         if sel.no_maps { keys.clear() }
+        // Ctrl+A toggles Autoplay (the play song select only), then the mods are checked against the play mode
+        if ctrl && win.is_xna_pressed("A") && !ctx.opts_took.get() && leaving.is_none() && !sel.no_maps && !ctx.edit_select.get() {
+            ctx.mods.set(osm_render::modselect::normalize_in(ctx.mods.get() ^ osm_render::modselect::AUTO, 0, sel.play_mode));
+        }
         // online leaderboards: the connection, supporter status and friends; the replies and avatars that arrived
         // (connecting asks for the leaderboard again, like stable's connect handler)
         let was = std::mem::replace(&mut sel.connected, ctx.online.borrow().connected);
@@ -357,7 +361,12 @@ pub(crate) fn run_select(win: &mut Window, ctx: &Ctx, sets: &mut Vec<Vec<osm_ren
             // no fade: the player starts at once over the song select's outro (`ChangeMode(Play, false, 1000)`)
             // the editor's song select fades out to the editor
             Action::Play if ctx.edit_select.get() => if let Some(p) = sel.selected().map(|d| d.path.clone()).filter(|_| leaving.is_none()) { ctx.edit_next.set(true); leaving = Some(Some(p)); ctx.fade_out(false) },
-            Action::Play => if let Some(p) = sel.selected().map(|d| d.path.clone()) { sel.start_play(now); break Some(p) }
+            Action::Play => if let Some(p) = sel.selected().map(|d| d.path.clone()) {
+                // starting with Ctrl held adds Autoplay (Ctrl+Shift: Cinema too); the Player checks the mods against the play mode
+                use osm_render::modselect::{normalize_in, AUTO, CINEMA};
+                if ctrl { ctx.mods.set(normalize_in(ctx.mods.get() | AUTO | if sel.shift { CINEMA } else { 0 }, 0, sel.play_mode)) }
+                sel.start_play(now); break Some(p)
+            }
             Action::Back => { ctx.edit_select.set(false); leaving = Some(None); ctx.fade_out(false) }
             Action::Score(k) if leaving.is_none() => { score_view = Some(k); leaving = Some(None); ctx.fade_out(false) }
             Action::ScoreMenu(k) => if let Some(sc) = sel.score(k).cloned() {

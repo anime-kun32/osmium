@@ -215,6 +215,9 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     // watching a replay drops Cinema (and Auto with it) from the selected mods
     if replay.is_some() && ctx.mods.get() & osm_render::modselect::CINEMA != 0 { ctx.mods.set(ctx.mods.get() & !(osm_render::modselect::AUTO | osm_render::modselect::CINEMA)) }
     let mods = ctx.mods.get();
+    // leaving a played (not watched) map for anything but another play deselects Auto and Cinema
+    let played = replay.is_none();
+    let drop_auto = |ctx: &Ctx| if played { ctx.mods.set(ctx.mods.get() & !(osm_render::modselect::AUTO | osm_render::modselect::CINEMA)) };
     // osmium's hit object brightness past 100 %: the screen raised (eased) while playing with focus, eased back as the Player goes (any return)
     let lift_to = object_target(&ctx.opts.borrow().cfg);
     ctx.object_k.set(lift_to);
@@ -2030,7 +2033,7 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
     let nightcore = mods & osm_render::modselect::NC != 0;
     if !nightcore { ctx.play_exit.set(Some((engine.song_time(), !to_rank))) }
     // a test play goes back to the editor (also from its end)
-    if test.is_some() { return false }
+    if test.is_some() { drop_auto(ctx); return false }
     if to_rank && win.is_open() {
         // the music plays on under the ranking screen
         use osm_render::ranking::Action;
@@ -2040,10 +2043,11 @@ pub(crate) fn game(win: &mut Window, ctx: &Ctx, map_path: &Path, replay: Option<
             Action::Retry => return true,
             // (the play's own replay keeps the play's speeds)
             Action::Replay => { *ctx.watch_osr.borrow_mut() = own_osr; let inputs = j.inputs.clone(); drop(engine); ctx.keep_rates.set(true); return game(win, ctx, map_path, Some(inputs)) }
-            _ => { if !nightcore { ctx.play_exit.set(Some((engine.song_time(), false))) } return false }
+            _ => { if !nightcore { ctx.play_exit.set(Some((engine.song_time(), false))) } drop_auto(ctx); return false }
         }
     }
     ctx.retry_from_play.set(retry);
+    if !retry { drop_auto(ctx) }
     retry && win.is_open()
 }
 
