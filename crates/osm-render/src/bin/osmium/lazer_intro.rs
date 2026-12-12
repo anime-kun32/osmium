@@ -46,6 +46,11 @@ static GOT: AtomicU64 = AtomicU64::new(0);
 /// The running download's progress in percent, for the centre message.
 pub(crate) fn progress() -> Option<u64> { GOT.load(Relaxed).checked_sub(1).map(|got| (got * 100 / TOTAL).min(100)) }
 
+/// The download just finished with every file in (until `take_finished`).
+static FINISHED: AtomicBool = AtomicBool::new(false);
+/// True once, after the download finished: time for its notification.
+pub(crate) fn take_finished() -> bool { FINISHED.swap(false, Relaxed) }
+
 /// GET `url` into `path`, counting its bytes into `GOT` as they arrive.
 fn fetch(url: &str, path: &Path) -> Option<()> {
     #[cfg(not(target_os = "wasi"))]
@@ -83,7 +88,10 @@ pub(crate) fn fetch_if_wanted(ctx: &Ctx) {
             if fetch(&format!("{SOURCE}{f}"), &path).is_none() { eprintln!("Triangles intro: couldn't fetch {f}"); GOT.store(0, Relaxed); return }
         }
         let mut bad = vec![];
-        if let Err(e) = osm_assets::import::unzip(&d.join("Tracks/triangles.osz"), &d.join("triangles"), &mut bad) { eprintln!("Triangles intro: {e}") }
+        match osm_assets::import::unzip(&d.join("Tracks/triangles.osz"), &d.join("triangles"), &mut bad) {
+            Ok(()) => FINISHED.store(ready(&d), Relaxed),
+            Err(e) => eprintln!("Triangles intro: {e}"),
+        }
         GOT.store(0, Relaxed);
     });
 }

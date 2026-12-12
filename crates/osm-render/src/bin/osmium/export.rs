@@ -1360,7 +1360,6 @@ impl Ctx<'_> {
     /// video opens on a click), their temporary replay files removed.
     pub(crate) fn poll_renders(&self, h: f32) {
         let mut rs = self.renders.borrow_mut();
-        if rs.is_empty() { return }
         let now = self.t0.elapsed().as_secs_f64() * 1000.0;
         rs.retain_mut(|(c, out, tmp, _)| {
             let Ok(Some(st)) = c.try_wait() else { return true };
@@ -1370,6 +1369,13 @@ impl Ctx<'_> {
             else { n.show_default("The video export failed (see Logs/render.log).", now, h) }
             false
         });
+        // the Triangles intro's download finished: a notification and sound like an osu!direct download's
+        if super::lazer_intro::take_finished() {
+            self.notes.borrow_mut().show("Finished downloading Triangles. Restart osmium! to apply the change.", [255; 3], 3000.0, None, now, h);
+            if !(self.playing.get() && !self.opts.borrow().cfg.bool("PopupDuringGameplay", true)) {
+                if let Some(s) = self.bank.named("match-confirm") { self.ui_sfx.hits(vec![osm_audio::Hit { rate: 1.0, t: 0.0, s, vol: 1.0, pan: 0.0 }]) }
+            }
+        }
         let mut notice = self.notice.borrow_mut();
         match rs.first() {
             Some((.., p)) => {
